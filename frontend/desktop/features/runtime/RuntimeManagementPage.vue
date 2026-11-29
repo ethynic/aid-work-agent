@@ -1,10 +1,10 @@
 <template>
-  <section class="workspace-page runtime-page" aria-labelledby="runtime-title">
-    <div class="page-kicker">RUNTIME</div>
+  <section class="workspace-page runtime-page" :class="{ 'runtime-page-section': inShell }" aria-labelledby="runtime-title">
+    <div v-if="!inShell" class="page-kicker">RUNTIME</div>
     <div class="home-heading">
-      <div><h1 id="runtime-title">{{ controller.automaticConnection ? '连接这台电脑' : '本机执行环境' }}</h1><p>{{ controller.automaticConnection ? '在网页安排任务，由这台电脑执行。' : '连接企业服务并管理本机第一方插件。' }}</p></div>
-      <button v-if="!controller.automaticConnection" type="button" class="runtime-secondary" :disabled="view.connecting || view.busy || recovery.busy" @click="controller.connect()">{{ view.connecting ? '连接中…' : view.connected ? '重新连接管理服务' : '连接管理服务' }}</button>
-      <button v-if="controller.automaticConnection" type="button" class="runtime-secondary" :aria-expanded="logsVisible" @click="toggleLogs">{{ logsVisible ? '收起日志' : '查看日志' }}</button>
+      <div><h1 id="runtime-title">{{ pageTitle }}</h1><p v-if="showConnection">{{ controller.automaticConnection ? '在网页安排任务，由这台电脑执行。' : '连接企业服务并管理本机第一方插件。' }}</p></div>
+      <button v-if="showConnection && !controller.automaticConnection" type="button" class="runtime-secondary" :disabled="view.connecting || view.busy || recovery.busy" @click="controller.connect()">{{ view.connecting ? '连接中…' : view.connected ? '重新连接管理服务' : '连接管理服务' }}</button>
+      <button v-if="showConnection && controller.automaticConnection" type="button" class="runtime-secondary" :aria-expanded="inShell ? undefined : logsVisible" @click="toggleLogs">{{ logsVisible ? '收起日志' : '查看日志' }}</button>
     </div>
 
     <div v-if="view.error" class="inline-notice error" role="alert">{{ view.error }} <button v-if="view.retryAvailable" type="button" class="status-action" :disabled="view.busy || recovery.busy" @click="controller.retry()">查询原请求结果</button><button v-if="controller.supportsRecovery && !controller.automaticConnection" type="button" class="status-action" @click="showRecovery">查看连接处理步骤</button></div>
@@ -13,11 +13,12 @@
 
     <div v-if="!controller.automaticConnection && view.connected && view.stateDirty && !view.refreshing && view.error" class="inline-notice warning" role="status">设备状态未能完整读取，请按连接处理步骤检查。<button v-if="controller.supportsRecovery && !controller.automaticConnection" type="button" class="status-action" @click="showRecovery">查看连接处理步骤</button></div>
 
-    <section v-if="controller.automaticConnection && !firstPairing" class="runtime-panel runtime-connection" aria-labelledby="connection-summary">
+    <section v-if="controller.automaticConnection && !firstPairing" v-show="showConnection" class="runtime-panel runtime-connection" aria-labelledby="connection-summary">
       <div class="runtime-connection-header">
         <div class="runtime-connection-heading">
           <div class="runtime-connection-title"><h2 id="connection-summary">{{ connectionTitle }}</h2><span v-if="view.state?.device" class="runtime-device-name">{{ view.state.device.name || '这台电脑' }}</span></div>
           <p class="runtime-muted">{{ connectionHint }}</p>
+          <p v-if="inShell && view.state?.device" class="runtime-muted runtime-server-fact">服务器 {{ view.server || '暂不可读取' }}</p>
         </div>
         <div class="runtime-actions runtime-connection-actions">
           <span class="runtime-connection-badge" role="status" :class="{ ready: online }">{{ online ? '已连接' : connectionStatus }}</span>
@@ -47,7 +48,7 @@
       <p v-if="recovery.diagnosis && !recovery.diagnosis.service_verified" class="runtime-muted">{{ recovery.diagnosis.summary }}</p>
       <details v-if="view.state" class="runtime-details"><summary>连接详情</summary>
         <dl class="runtime-connection-facts">
-          <div v-if="props.port.connectionInfo" class="runtime-server-fact"><dt>服务器地址</dt><dd>{{ view.server || '暂不可读取' }}</dd></div>
+          <div v-if="!inShell && props.port.connectionInfo" class="runtime-server-fact"><dt>服务器地址</dt><dd>{{ view.server || '暂不可读取' }}</dd></div>
           <div><dt>服务连接</dt><dd>{{ connectionLabels[view.state.connection] }}</dd></div>
           <div v-if="view.state.device"><dt>设备编号</dt><dd class="runtime-device-id">{{ view.state.device.device_id }}</dd></div>
           <div><dt>执行状态</dt><dd>{{ stateLabels[view.state.state] }}</dd></div>
@@ -55,12 +56,13 @@
         <p v-if="view.state.blocked_reason" class="runtime-muted">{{ view.state.blocked_reason }}</p>
         <div class="runtime-connection-footer">
           <p class="runtime-muted">关闭窗口后仍在后台运行；需要退出时，请使用托盘菜单。</p>
-          <button type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy || view.connecting" @click="togglePairing">{{ pairExpanded ? '收起配对设置' : '更换服务器 / 重新配对' }}</button>
+          <button v-if="inShell" type="button" class="runtime-secondary" @click="emit('navigate', 'settings')">服务器设置</button>
+          <button v-else type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy || view.connecting" @click="togglePairing">{{ pairExpanded ? '收起配对设置' : '更换服务器 / 重新配对' }}</button>
         </div>
       </details>
     </section>
 
-    <section v-if="controller.supportsRecovery && !controller.automaticConnection" ref="recoveryPanel" class="runtime-panel" aria-labelledby="recovery-title" aria-live="polite" tabindex="-1">
+    <section v-if="controller.supportsRecovery && !controller.automaticConnection" v-show="showConnection" ref="recoveryPanel" class="runtime-panel" aria-labelledby="recovery-title" aria-live="polite" tabindex="-1">
       <div class="runtime-section-heading"><h2 id="recovery-title">{{ controller.automaticConnection ? '连接状态' : '连接检查与恢复' }}</h2><button v-if="!controller.automaticConnection && !recoveryDetailsVisible" type="button" class="status-action" @click="showRecovery">查看处理步骤</button><button type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy" @click="controller.diagnoseConnection()">{{ recovery.busy ? '正在检查…' : controller.automaticConnection ? '检查连接' : '检查连接并给出处理方式' }}</button></div>
       <div v-if="recoveryDetailsVisible">
       <p v-if="controller.automaticConnection" class="runtime-muted">有效配置自动复用；重新配对会自动切换新连接。旧版本历史状态不影响本次连接。</p>
@@ -96,7 +98,7 @@
       </div>
     </section>
 
-    <section v-if="!controller.automaticConnection" class="runtime-panel" aria-labelledby="connection-title">
+    <section v-if="!controller.automaticConnection" v-show="showConnection" class="runtime-panel" aria-labelledby="connection-title">
       <div class="runtime-section-heading"><h2 id="connection-title">设备连接</h2><button type="button" class="status-action" :disabled="!view.connected || recovery.busy || view.busy" @click="controller.refresh()">刷新状态</button></div>
       <p v-if="!view.state" class="runtime-muted">{{ view.connected ? '正在读取设备状态…' : '管理连接未建立。' }}</p>
       <template v-else>
@@ -116,19 +118,24 @@
     </section>
 
 
-      <form v-if="showPairForm" ref="pairPanel" class="runtime-pair-form runtime-panel runtime-pair-panel" @submit.prevent="pair">
+      <form v-if="showPairForm" v-show="showConnection" ref="pairPanel" class="runtime-pair-form runtime-panel runtime-pair-panel" @submit.prevent="pair">
         <div class="runtime-section-heading"><h3>{{ view.state?.device ? '更换服务器或重新配对' : '首次连接' }}</h3></div>
-        <p v-if="controller.automaticConnection" class="runtime-muted">{{ firstPairing ? '在网页的设备管理中生成配对码，填入下方即可连接。' : '请填写目标服务器地址和该服务器生成的配对码。确认后切换连接，原任务记录保留，不会自动重放。' }}</p>
+        <p v-if="controller.automaticConnection" class="runtime-muted">{{ firstPairing ? '在网页的设备管理中生成配对码，填入下方即可连接。' : inShell ? '使用目标服务器生成的配对码。配对成功后才会切换当前连接。' : '请填写目标服务器地址和该服务器生成的配对码。确认后切换连接，原任务记录保留，不会自动重放。' }}</p>
         <p v-else class="runtime-muted">执行运行时，临时网络中断会自动重试；已停止需启动执行，待核对或已阻断需处理对应原因。配对会生成新的设备编号，名称可沿用；完成后需在网页中选定新设备。配对前需停止执行，未确认的旧任务仍保留在原设备。</p>
-        <div class="field"><label for="runtime-server">服务地址</label><input id="runtime-server" ref="pairServer" v-model.trim="form.server" type="url" placeholder="https://企业服务地址" autocomplete="url" required :disabled="!canPair"></div>
+        <div v-if="inShell" class="field">
+          <label for="runtime-server">{{ view.state?.device ? '待配对服务器' : '服务器地址' }}</label>
+          <input id="runtime-server" :value="pairingServer" type="url" readonly>
+          <button type="button" class="status-action" @click="emit('navigate', 'settings')">服务器设置</button>
+        </div>
+        <div v-else class="field"><label for="runtime-server">服务地址</label><input id="runtime-server" ref="pairServer" v-model.trim="form.server" type="url" placeholder="https://企业服务地址" autocomplete="url" required :disabled="!canPair"></div>
         <div class="field"><label for="runtime-device-name">设备名称</label><input id="runtime-device-name" v-model.trim="form.device_name" maxlength="100" placeholder="例如 办公室电脑" autocomplete="off" required :disabled="!canPair"></div>
-        <div class="field"><label for="runtime-pairing-code">一次性配对码</label><input id="runtime-pairing-code" v-model.trim="form.pairing_code" type="password" autocomplete="off" placeholder="输入网页生成的配对码" required :disabled="!canPair"></div>
-        <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canPair">{{ view.busy ? '处理中…' : '确认配对' }}</button><button v-if="controller.automaticConnection && pairExpanded" type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy" @click="togglePairing">取消</button></div>
+        <div class="field"><label for="runtime-pairing-code">一次性配对码</label><input id="runtime-pairing-code" ref="pairCode" v-model.trim="form.pairing_code" type="password" autocomplete="off" placeholder="输入网页生成的配对码" required :disabled="!canPair"></div>
+        <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canSubmitPairing">{{ view.busy || (inShell && recovery.busy) ? '处理中…' : '确认配对' }}</button><button v-if="controller.automaticConnection && pairExpanded" type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy" @click="togglePairing">取消</button></div>
       </form>
 
-    <section class="runtime-panel" aria-labelledby="plugins-title">
-      <div class="runtime-section-heading"><h2 id="plugins-title">插件</h2><button v-if="controller.supportsPlugins" type="button" class="primary-button runtime-primary" :disabled="cannotAct || !view.plugins" @click="controller.importPackage()">安装 / 升级离线包</button></div>
-      <p v-if="!controller.supportsPlugins" class="runtime-muted">{{ needsRecovery ? '当前故障状态下暂不读取插件列表，原安装资料会保留。先按上方连接处理步骤恢复。' : '当前 Runtime 尚未提供第一方插件管理能力。' }}</p>
+    <section v-show="showPlugins" class="runtime-panel" aria-labelledby="plugins-title">
+      <div class="runtime-section-heading"><h2 id="plugins-title">{{ inShell ? '已安装插件' : '插件' }}</h2><button v-if="controller.supportsPlugins" type="button" class="primary-button runtime-primary" :disabled="cannotAct || !view.plugins" @click="controller.importPackage()">安装 / 升级离线包</button></div>
+      <p v-if="!controller.supportsPlugins" class="runtime-muted">{{ needsRecovery ? (inShell ? '暂时无法读取插件，原安装资料会保留。请在连接页检查。' : '当前故障状态下暂不读取插件列表，原安装资料会保留。先按上方连接处理步骤恢复。') : '当前 Runtime 尚未提供第一方插件管理能力。' }}</p>
       <p v-else class="runtime-muted">{{ controller.automaticConnection ? '安装插件后，即可在网页使用对应的本机工具。' : '选择已签名的兼容离线包，可安装、重装或回退。就绪状态为最近检查结果。' }}</p>
       <p v-if="view.selectionLabel" class="runtime-muted">已选择：{{ view.selectionLabel }}</p>
       <p v-if="view.plugins && !view.plugins.plugins.length" class="runtime-empty">尚未安装插件。设备连接与插件安装可分别完成。</p>
@@ -149,13 +156,30 @@
       </ul>
     </section>
     <div v-if="logsVisible" ref="logsPanel" tabindex="-1"><RuntimeLogsPanel :logs="logs" /></div>
-    <section v-if="view.operation && (!controller.automaticConnection || view.operation.status !== 'succeeded')" class="runtime-panel" aria-labelledby="operation-title" aria-live="polite">
+    <section v-if="view.operation && (!controller.automaticConnection || view.operation.status !== 'succeeded')" v-show="!showSettings" class="runtime-panel" aria-labelledby="operation-title" aria-live="polite">
       <div class="runtime-section-heading"><h2 id="operation-title">管理操作</h2><button class="status-action" type="button" :disabled="!view.connected" @click="controller.refreshOperation()">刷新进度</button></div>
       <p>{{ operationLabels[view.operation.operation] }} · {{ operationStatusLabels[view.operation.status] }}</p>
       <p v-if="view.operation.message" class="runtime-muted">{{ view.operation.message }}</p>
       <p v-if="view.operation.error" class="field-error" role="alert">{{ view.operation.error }}（代码 {{ view.operation.code }}）</p>
       <p class="runtime-operation-id">操作编号：{{ view.operation.operation_id }}</p>
     </section>
+    <template v-if="showSettings">
+      <section class="runtime-panel" aria-labelledby="server-settings-title">
+        <div class="runtime-section-heading"><h2 id="server-settings-title">服务器设置</h2></div>
+        <p v-if="view.state?.device" class="runtime-muted runtime-server-fact">当前服务器 {{ view.server || '暂不可读取' }}</p>
+        <form v-if="view.state" class="runtime-pair-form runtime-settings-form" @submit.prevent="applyServerDraft">
+          <div class="field">
+            <label for="runtime-settings-server">{{ view.state.device ? '待配对服务器' : '服务器地址' }}</label>
+            <input id="runtime-settings-server" v-model.trim="serverInput" type="url" autocomplete="url" required :disabled="!canPair">
+          </div>
+          <p class="runtime-muted">{{ view.state.device ? '继续后，在连接页使用目标服务器生成的配对码。配对成功后才会切换。' : '此地址用于本次运行中的配对。' }}</p>
+          <p v-if="serverError" class="field-error" role="alert">{{ serverError }}</p>
+          <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canPair">{{ view.state.device ? '继续配对' : '使用此地址' }}</button></div>
+        </form>
+        <p v-else class="runtime-muted">正在读取本机连接信息。无法连接时，可在连接页重试。</p>
+      </section>
+      <slot name="settings" />
+    </template>
   </section>
 </template>
 
@@ -166,28 +190,47 @@ import type { RuntimeManagementPort, ConnectionRecoveryInput } from './contracts
 import type { RuntimeLogsPort } from './logContracts'
 import RuntimeLogsPanel from './RuntimeLogsPanel.vue'
 
-const props = defineProps<{ port: RuntimeManagementPort; logs?: RuntimeLogsPort }>()
+const props = defineProps<{ port: RuntimeManagementPort; logs?: RuntimeLogsPort; section?: 'connection' | 'plugins' | 'settings' }>()
+const emit = defineEmits<{ navigate: [section: 'connection' | 'settings' | 'logs'] }>()
 const controller = new RuntimeController(props.port)
 const view = controller.view
 const recovery = controller.recovery
+const inShell = computed(() => props.section !== undefined)
+const showConnection = computed(() => !inShell.value || props.section === 'connection')
+const showPlugins = computed(() => !inShell.value || props.section === 'plugins')
+const showSettings = computed(() => props.section === 'settings')
+const pageTitle = computed(() => {
+  if (inShell.value) return showSettings.value ? '设置' : showPlugins.value ? '插件' : '连接'
+  return controller.automaticConnection ? '连接这台电脑' : '本机执行环境'
+})
 const recoveryPanel = ref<HTMLElement | null>(null)
 const recoveryExpanded = ref(false)
 const logsVisible = ref(false)
 const logsPanel = ref<HTMLElement | null>(null)
 async function toggleLogs() {
+  if (inShell.value) { emit('navigate', 'logs'); return }
   logsVisible.value = !logsVisible.value
   if (logsVisible.value) { await nextTick(); logsPanel.value?.scrollIntoView?.({ block: 'start' }); logsPanel.value?.focus({ preventScroll: true }) }
 }
 const pairExpanded = ref(false)
 const pairPanel = ref<HTMLFormElement | null>(null)
 const pairServer = ref<HTMLInputElement | null>(null)
-async function togglePairing() {
-  pairExpanded.value = !pairExpanded.value
-  if (!pairExpanded.value) { form.pairing_code = ''; return }
-  if (!form.device_name) form.device_name = view.state?.device?.name || ''
+const pairCode = ref<HTMLInputElement | null>(null)
+async function focusPairing() {
   await nextTick()
   pairPanel.value?.scrollIntoView?.({ block: 'start' })
-  pairServer.value?.focus({ preventScroll: true })
+  const field = inShell.value ? pairCode.value : pairServer.value
+  field?.focus({ preventScroll: true })
+}
+async function togglePairing() {
+  pairExpanded.value = !pairExpanded.value
+  if (!pairExpanded.value) {
+    form.pairing_code = ''
+    if (inShell.value && view.state?.device) form.server = ''
+    return
+  }
+  if (!form.device_name) form.device_name = view.state?.device?.name || ''
+  await focusPairing()
 }
 const logs = computed(() => props.logs)
 const online = computed(() => view.state?.connection === 'online' && !['blocked', 'reconciling'].includes(view.state.state))
@@ -234,21 +277,52 @@ const recoveryMode = ref<ConnectionRecoveryInput['mode'] | ''>('')
 const recoveryConfirmed = ref(false)
 const recoveryForm = reactive({ server: '', device_name: '', pairing_code: '' })
 const form = reactive({ server: '', device_name: '', pairing_code: '' })
+const defaultRuntimeServer = 'https://agent.aidingyi.cn'
+const pairingServer = computed(() => form.server || view.server || (view.state?.connection === 'unpaired' && !view.state.device ? defaultRuntimeServer : ''))
+const serverDraft = ref<string | null>(null)
+const serverError = ref('')
+const serverInput = computed({
+  get: () => serverDraft.value ?? pairingServer.value,
+  set: (value: string) => { serverDraft.value = value; serverError.value = '' },
+})
 const confirmRemoval = ref('')
 const cannotAct = computed(() => !view.connected || view.busy || recovery.busy || view.retryAvailable || view.operation?.status === 'running' || (view.stateDirty && !!view.error))
 const cannotStop = computed(() => !view.connected || view.busy || recovery.busy || view.retryAvailable || view.operation?.status === 'running' || (view.stateDirty && !!view.error))
 const canPair = computed(() => controller.automaticConnection ? !recovery.busy && !view.busy && !view.connecting : !cannotAct.value && view.state?.state === 'stopped')
+const canSubmitPairing = computed(() => canPair.value && (!inShell.value || !!pairingServer.value))
 const stateLabels = { stopped: '已停止', starting: '启动中', running: '运行中', draining: '收尾中', reconciling: '待核对', blocked: '已阻断' }
 const connectionLabels = { unpaired: '未配对', connecting: '连接中', online: '在线', offline: '离线', revoked: '授权已撤回' }
 const operationLabels = { start: '启动', stop: '停止', pair: '配对', import: '安装 / 升级', enable: '启用', disable: '停用', uninstall: '卸载', 'screen.stop': '停止画面查看' }
 const operationStatusLabels = { running: '处理中', succeeded: '已完成', failed: '失败', reconciling: '待核对' }
+async function applyServerDraft() {
+  if (!canPair.value || !view.state) return
+  const address = serverInput.value.trim()
+  let valid = false
+  try {
+    const url = new URL(address)
+    valid = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
+  } catch { /* The renderer reports invalid input without changing the pairing target. */ }
+  if (!valid) { serverError.value = '请填写管理员提供的企业服务地址。'; return }
+  if (form.server !== address) form.pairing_code = ''
+  form.server = address
+  serverDraft.value = null
+  if (view.state.device) {
+    pairExpanded.value = true
+    if (!form.device_name) form.device_name = view.state.device.name || ''
+  }
+  emit('navigate', 'connection')
+  if (view.state.device) await focusPairing()
+}
 async function pair() {
-  if (!canPair.value) return
-  const params = { ...form }
+  if (!canSubmitPairing.value) return
+  const params = { ...form, server: inShell.value ? pairingServer.value : form.server }
   form.pairing_code = ''
   if (controller.supportsRegistration) await controller.reconfigureConnection({ mode: 'register_new', confirmed: true, ...params })
   else await controller.mutate('pair', params)
-  if (recovery.diagnosis?.service_verified || view.operation?.operation === 'pair' && view.operation.status === 'succeeded') pairExpanded.value = false
+  if (recovery.diagnosis?.service_verified || view.operation?.operation === 'pair' && view.operation.status === 'succeeded') {
+    pairExpanded.value = false
+    if (inShell.value) form.server = ''
+  }
 }
 async function uninstall(installationId: string) {
   confirmRemoval.value = ''
@@ -274,6 +348,12 @@ onUnmounted(() => { form.pairing_code = ''; recoveryForm.pairing_code = ''; cont
 <style scoped>
 .runtime-page { max-width: none; width: 100%; padding: 28px 32px; }
 .runtime-page .home-heading h1 { font-size: 32px; }
+.runtime-page-section { max-width: 1040px; margin: 0 auto; }
+.runtime-page-section .home-heading { padding-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+.runtime-page-section .home-heading h1 { margin-bottom: 4px; }
+.runtime-page-section .runtime-connection-actions { max-width: 100%; }
+.runtime-settings-form { max-width: 560px; margin-top: 16px; padding-top: 0; border-top: 0; }
+.runtime-settings-form .runtime-actions { margin-top: 0; }
 .runtime-connection-badge { flex-shrink: 0; padding: 5px 10px; border: 1px solid var(--d-line); color: var(--d-text-muted); border-radius: var(--d-radius); }
 .runtime-connection-badge.ready { border-color: var(--d-ready); color: var(--d-ready); }
 .runtime-connection-header { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; }
