@@ -39,6 +39,42 @@ function controlledHost() {
 const description = { api_major: 1, host_version: 'fixture', features: ['events'], instance_id: 'fixture-instance', revision: 0 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
+test('desktop occupancy accepts only the negotiated Runtime child, instance and increasing sequence', async () => {
+  const fixture = controlledHost()
+  const state: string[] = []
+  const supervisor = new RuntimeSupervisor({
+    nodeExecutable: process.execPath, hostEntry: 'isolated-occupancy-fixture', home: os.tmpdir(), supervisor: 'runtime_app',
+    spawnChild(_node, args) {
+      assert.ok(args.includes('--desktop-occupancy=1'))
+      return fixture.child
+    },
+    takeSelectedPackage: async () => { throw new Error('unused selection') }, onEvent() {},
+    onDesktopOccupancy: occupied => state.push(occupied ? 'held' : 'released'),
+    onDisconnect: () => state.push('disconnected'),
+  })
+  const frame = { kind: 'runtime_desktop_occupancy', version: 1, instance_id: 'fixture-instance', sequence: 10, occupied: true }
+  try {
+    const connection = supervisor.request({ request_id: 'occupancy-handshake', method: 'describe', params: {} })
+    fixture.child.emit('message', frame)
+    assert.deepEqual(state, [], 'before the Host handshake there is no authorized owner')
+    fixture.respond(description)
+    await flush()
+    fixture.respond(description)
+    await connection
+    fixture.child.emit('message', { ...frame, instance_id: 'earlier-instance' })
+    fixture.child.emit('message', { ...frame, occupied: 'true' })
+    fixture.child.emit('message', { ...frame, extra: 'private task data' })
+    fixture.child.emit('message', frame)
+    fixture.child.emit('message', { ...frame, sequence: 9, occupied: false })
+    fixture.child.emit('message', { ...frame, occupied: false })
+    assert.deepEqual(state, ['held'])
+    fixture.child.emit('message', { ...frame, sequence: 11, occupied: false })
+    fixture.child.disconnect()
+    fixture.child.emit('message', { ...frame, sequence: 12 })
+    assert.deepEqual(state, ['held', 'released', 'disconnected'])
+  } finally { if (fixture.child.connected) fixture.child.disconnect() }
+})
+
 test('a normal mutation awaiting handshake is rechecked before it reaches a pairing-protected Host', async () => {
   const f = controlledHost()
   let pairing = false

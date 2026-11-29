@@ -81,6 +81,7 @@ export interface RunnerDeps {
   prepareProviderCall?: (inv: ClaimedInvocation, permit: WritePermit, signal: AbortSignal) => Promise<Record<string, unknown>>
   onEvent?: (message: string) => void
   onLocalResult?: (status: ExecutionStatus) => void
+  onDesktopOccupancy?: (occupied: boolean) => void
   /** 契约 2.20：并行作业执行——跳过桌面资源锁（声明 parallel 的工具可与任何作业并发），
    *  Provider 调用走并行 lane（同 Provider 可与串行调用并发）。v2 门禁、写许可、journal、
    *  beforeProviderCall、取消/进度/租约/回执/补传通路全部不变；缺省串行（现状）。 */
@@ -500,7 +501,8 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     const enterLock = deps.parallel === true
       ? (body: () => Promise<Record<string, unknown> | null>) => body()
       : (body: () => Promise<Record<string, unknown> | null>) =>
-        withDesktopLock(lockName, body, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal })
+        withDesktopLock(lockName, body, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal,
+          onOccupancy: deps.onDesktopOccupancy })
     if (abortController.signal.aborted) {
       lockPreabort = preabortFinal({ success: false, code: forwarder.authorityLost ? 'EXECUTION_AUTHORITY_LOST' : 'CANCELLED',
         message: '执行已停止，未开始 Provider 调用', retryable: false, safe_to_retry: false })

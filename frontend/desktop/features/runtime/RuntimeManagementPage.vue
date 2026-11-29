@@ -13,6 +13,28 @@
 
     <div v-if="!controller.automaticConnection && view.connected && view.stateDirty && !view.refreshing && view.error" class="inline-notice warning" role="status">设备状态未能完整读取，请按连接处理步骤检查。<button v-if="controller.supportsRecovery && !controller.automaticConnection" type="button" class="status-action" @click="showRecovery">查看连接处理步骤</button></div>
 
+    <!-- A single Host session projection stays actionable across all Runtime tabs. -->
+    <Teleport defer to="#runtime-screen-notice" :disabled="!inShell">
+      <section v-if="view.state?.screen" :class="['inline-notice', 'runtime-screen-status', view.state.screen.state === 'renewing' ? 'warning' : 'error']" aria-label="桌面实时画面">
+        <template v-if="view.state.screen.state === 'connecting'">
+          <p role="status">收到远程查看请求，正在建立连接。此时尚未采集画面，拒绝后不会开始。</p>
+          <p>若网页无法连接，请在 Windows 防火墙提示中允许 Runtime 访问网络。</p>
+          <div class="runtime-actions runtime-screen-actions"><button type="button" class="runtime-secondary" :disabled="view.busy || recovery.busy" @click="stopScreen">拒绝</button></div>
+        </template>
+        <template v-else>
+          <p><span role="status">{{ screenTitle }}</span>{{ screenTiming }}</p>
+          <p v-if="view.state.screen.state === 'renewing'">已 {{ view.state.screen.seconds_since_renewal ?? 0 }} 秒没有收到服务器确认，超过 30 秒会自动停止画面。自动停止的只是画面，不会影响这台电脑上的任务。</p>
+          <p v-if="view.state.screen.state === 'locked'" role="status">本机已锁屏，解锁后自动恢复。</p>
+          <div class="runtime-actions runtime-screen-actions"><button type="button" class="runtime-secondary" :disabled="view.busy || recovery.busy" @click="stopScreen">停止查看</button></div>
+        </template>
+        <p v-if="view.state.screen.degraded">本机正在执行任务、资源不足，已降低画面画质；任务不受影响。</p>
+      </section>
+      <div v-else-if="inShell && screenEnded" class="inline-notice runtime-screen-ended">
+        <span role="status">远程查看已结束。</span>
+        <button type="button" class="runtime-secondary" @click="screenEnded = false">知道了</button>
+      </div>
+    </Teleport>
+
     <section v-if="controller.automaticConnection && !firstPairing" v-show="showConnection" class="runtime-panel runtime-connection" aria-labelledby="connection-summary">
       <div class="runtime-connection-header">
         <div class="runtime-connection-heading">
@@ -27,21 +49,6 @@
           <button v-if="view.state?.device && view.state.state === 'stopped'" type="button" class="primary-button runtime-primary" :disabled="cannotAct" @click="controller.mutate('start')">启动执行</button>
           <button v-if="view.state?.device && ['starting', 'running', 'reconciling'].includes(view.state.state)" type="button" class="runtime-secondary" :disabled="cannotStop" @click="controller.mutate('stop')">停止执行</button>
         </div>
-      </div>
-      <!-- 契约 2.25：本机画面横幅（设计 §10）。「拒绝」「停止查看」都发起 screen.stop，Host 按阶段区分 rejected/stopped -->
-      <div v-if="view.state?.screen" :class="['inline-notice', view.state.screen.state === 'renewing' ? 'warning' : 'error']" role="alert">
-        <template v-if="view.state.screen.state === 'connecting'">
-          <p>收到远程查看请求，正在建立连接。此时尚未采集画面，拒绝后不会开始。</p>
-          <p>若网页无法连接，请在 Windows 防火墙提示中允许 Runtime 访问网络。</p>
-          <div class="runtime-actions runtime-screen-actions"><button type="button" class="runtime-secondary" :disabled="view.busy || recovery.busy" @click="stopScreen">拒绝</button></div>
-        </template>
-        <template v-else>
-          <p>{{ screenTitle }}{{ screenTiming }}</p>
-          <p v-if="view.state.screen.state === 'renewing'">已 {{ view.state.screen.seconds_since_renewal ?? 0 }} 秒没有收到服务器确认，超过 30 秒会自动停止画面。自动停止的只是画面，不会影响这台电脑上的任务。</p>
-          <p v-if="view.state.screen.state === 'locked'">本机已锁屏，解锁后自动恢复。</p>
-          <div class="runtime-actions runtime-screen-actions"><button type="button" class="runtime-secondary" :disabled="view.busy || recovery.busy" @click="stopScreen">停止查看</button></div>
-        </template>
-        <p v-if="view.state.screen.degraded">本机正在执行任务、资源不足，已降低画面画质；任务不受影响。</p>
       </div>
       <p v-if="recovery.error" class="field-error" role="alert">{{ recovery.error }}</p>
       <p v-if="recovery.newDevice && recovery.diagnosis?.service_verified" class="runtime-muted" role="status">{{ recovery.diagnosis.summary }}</p>
@@ -60,6 +67,12 @@
           <button v-else type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy || view.connecting" @click="togglePairing">{{ pairExpanded ? '收起配对设置' : '更换服务器 / 重新配对' }}</button>
         </div>
       </details>
+    </section>
+
+    <section v-if="inShell && showConnection && !view.state?.screen" class="runtime-panel" aria-labelledby="runtime-screen-title">
+      <div class="runtime-section-heading"><h2 id="runtime-screen-title">桌面实时画面</h2></div>
+      <p class="runtime-muted">{{ view.connected && view.state ? '当前没有远程查看会话。' : '正在确认本机查看状态。' }}</p>
+      <p class="runtime-muted">在企业网页的「本地工具 → 设备」选择这台电脑的「实时画面」。</p>
     </section>
 
     <section v-if="inShell && showConnection" class="runtime-panel" aria-labelledby="runtime-execution-title">
@@ -215,7 +228,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RuntimeController } from './controller'
 import type { RuntimeManagementPort, ConnectionRecoveryInput } from './contracts'
 import type { RuntimeLogsPort } from './logContracts'
@@ -288,6 +301,14 @@ async function retryConnection() {
 }
 // 画面横幅的时长按秒走（契约 2.25）；开始时间取自 host-state 的 started_at
 const screenNow = ref(Date.now())
+const screenEnded = ref(false)
+watch(() => view.state, (state, previous) => {
+  if (!state || !previous || state.instance_id !== previous.instance_id || state.device?.device_id !== previous.device?.device_id || state.screen) {
+    screenEnded.value = false
+  } else if (previous.screen) {
+    screenEnded.value = true
+  }
+})
 const screenTicker = setInterval(() => { screenNow.value = Date.now() }, 1000)
 onUnmounted(() => clearInterval(screenTicker))
 const screenTitle = computed(() => view.state?.screen?.degraded ? '正在远程查看本机画面（已降低画质）' : '正在远程查看本机画面')
@@ -467,7 +488,10 @@ onUnmounted(() => { form.pairing_code = ''; recoveryForm.pairing_code = ''; cont
 @media (max-width: 760px) { .runtime-plugin-list > li { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; }.runtime-plugin-state { grid-column: 1; }.runtime-plugin-actions { grid-column: 2; grid-row: 1 / span 2; } }
 @media (max-width: 480px) { .runtime-plugin-list > li { grid-template-columns: minmax(0, 1fr); }.runtime-plugin-actions { grid-column: 1; grid-row: auto; } }
 .runtime-page > .inline-notice { margin-top: 20px; }.runtime-plugin-list .inline-notice { margin-top: 14px; }
-.runtime-connection .inline-notice { margin-top: 14px; }.runtime-screen-actions { margin: 8px 0 0; }
+.runtime-screen-status { margin-top: 14px; }
+.runtime-screen-status p { margin-bottom: 6px; }
+.runtime-screen-actions { margin: 8px 0 0; }
+.runtime-screen-ended { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .runtime-operation-id { color: var(--d-text-muted); font: 11px var(--d-font-mono); overflow-wrap: anywhere; }
 .runtime-recovery-steps { padding-left: 24px; line-height: 1.8; overflow-wrap: anywhere; }.runtime-confirm { display: flex; align-items: center; gap: 8px; }
 @media (max-width: 620px) { .runtime-panel { padding: 16px; }.runtime-section-heading { align-items: flex-start; flex-direction: column; }.runtime-facts { grid-template-columns: 1fr; }.runtime-page { padding: 20px; } }

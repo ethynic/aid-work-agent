@@ -1,0 +1,20 @@
+[
+  {
+    "name": "desktop_mutex_acquired",
+    "schema": "desktop-occupancy.schema.json",
+    "valid": true,
+    "value": { "kind": "runtime_desktop_occupancy", "version": 1, "instance_id": "host-1", "sequence": 1, "occupied": true }
+  },
+  {
+    "name": "desktop_mutex_released",
+    "schema": "desktop-occupancy.schema.json",
+    "valid": true,
+    "value": { "kind": "runtime_desktop_occupancy", "version": 1, "instance_id": "host-1", "sequence": 2, "occupied": false }
+  },
+  {
+    "name": "desktop_mutex_signals_cannot_include_task_parameters",
+    "schema": "desktop-occupancy.schema.json",
+    "valid": false,
+    "value": { "kind": "runtime_desktop_occupancy", "version": 1, "instance_id": "host-1", "sequence": 3, "occupied": true, "task": "not-exposed" }
+  }
+]

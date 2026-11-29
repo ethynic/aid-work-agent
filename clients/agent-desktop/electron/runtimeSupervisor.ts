@@ -73,6 +73,7 @@ export interface RuntimeSupervisorOptions {
   screenCapture?: boolean
   /** Host→Main 画面帧的 B 轮去处：校验通过后交付（C 轮接采集窗口）；缺省校验后丢弃 */
   onScreenFrame?: (frame: RuntimeScreenHostFrame) => void
+  onDesktopOccupancy?: (occupied: boolean) => void
   /** Test seam; production always starts the trusted absolute Node/entry. */
   spawnChild?: (node: string, args: string[], options: Parameters<typeof spawn>[2]) => ChildProcess
 }
@@ -103,9 +104,11 @@ export class RuntimeSupervisor {
     env.AIDWORK_RUNTIME_HOME = this.options.home
     if (this.options.supervisor === 'runtime_app') env.AIDWORK_RUNTIME_CLEAN_GENERATION = '1'
     const child = (this.options.spawnChild ?? spawn)(this.options.nodeExecutable,
-      [this.options.hostEntry, `--supervisor=${this.options.supervisor}`, ...(this.options.screenCapture ? ['--screen-capture=1'] : [])],
+      [this.options.hostEntry, `--supervisor=${this.options.supervisor}`, ...(this.options.screenCapture ? ['--screen-capture=1'] : []),
+        ...(this.options.supervisor === 'runtime_app' && this.options.onDesktopOccupancy ? ['--desktop-occupancy=1'] : [])],
       { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     this.child = child
+    let occupancySequence = 0
     // Consume diagnostics without retaining package paths, pairing data or arbitrary logs.
     child.stdout?.resume(); child.stderr?.resume()
     this.exited = new Promise(resolve => child.once('exit', code => {
@@ -118,7 +121,10 @@ export class RuntimeSupervisor {
       if (wasReady) this.options.onDisconnect()
       resolve(code)
     }))
-    child.once('error', () => { this.failPending('Runtime无法启动，请核对安装资源'); this.ready = undefined; this.childExited = true })
+    child.once('error', () => {
+      this.failPending('Runtime无法启动，请核对安装资源'); this.ready = undefined; this.childExited = true
+      if (occupancySequence) this.options.onDesktopOccupancy?.(false)
+    })
     child.on('disconnect', () => {
       this.failPending('Runtime管理连接已断开，操作结果需核对')
       const wasReady = !!this.instanceId
@@ -127,6 +133,15 @@ export class RuntimeSupervisor {
     })
     child.on('message', message => {
       if (generation !== this.generation || this.childExited) return
+      if (object(message) && message.kind === 'runtime_desktop_occupancy') {
+        if (this.options.supervisor !== 'runtime_app' || !child.connected || !this.instanceId || message.instance_id !== this.instanceId
+          || Object.keys(message).sort().join(',') !== 'instance_id,kind,occupied,sequence,version' || message.version !== 1
+          || !Number.isSafeInteger(message.sequence) || Number(message.sequence) <= occupancySequence
+          || typeof message.occupied !== 'boolean') return
+        occupancySequence = Number(message.sequence)
+        this.options.onDesktopOccupancy?.(message.occupied)
+        return
+      }
       if (object(message) && message.kind === 'runtime_lifecycle') {
         if (Object.keys(message).sort().join(',') === 'idle_exit,instance_id,kind,version' && message.idle_exit === true && message.version === 1 && typeof message.instance_id === 'string' && message.instance_id) this.lifecycleInstanceId = message.instance_id
         return

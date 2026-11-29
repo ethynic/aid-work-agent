@@ -9,6 +9,7 @@ files:
   - dist/electron/preload.cjs
   - dist/electron/screen-preload.cjs
   - dist/electron/screenCaptureSession.js
+  - dist/electron/runtimeDesktopOccupancy.js
   - dist/electron/credentials.js
   - dist/electron/apiConfiguration.js
   - dist/electron/desktopUpdater.js

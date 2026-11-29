@@ -20,6 +20,7 @@
       </footer>
     </aside>
     <main ref="workspace" class="runtime-workspace" tabindex="-1">
+      <div id="runtime-screen-notice" class="runtime-screen-notice"></div>
       <p v-if="acceptance" class="inline-notice warning runtime-profile" role="status">人工验收版 · 使用独立设备数据与测试插件。请安装正式版本后用于正式任务。</p>
       <RuntimeManagementPage v-if="port" v-show="activePage !== 'logs'" :port="port" :section="managementPage" @navigate="showPage($event, true)">
         <template #settings>
@@ -163,6 +164,14 @@ onMounted(async () => {
 .runtime-version { color: var(--d-text-muted); font: 10px/1.2 var(--d-font-mono); }
 .runtime-product strong { font: 600 13px/1.25 var(--d-font-display); overflow-wrap: anywhere; }
 .runtime-workspace { min-width: 0; min-height: 0; overflow: auto; }
+.runtime-screen-notice:not(:empty) {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  padding: 14px 32px;
+  background: var(--d-bg);
+  border-bottom: 1px solid var(--d-line);
+}
 .runtime-workspace:focus { outline: none; }
 .runtime-profile { width: calc(100% - 64px); max-width: 976px; margin: 20px auto 0; }
 .runtime-shell-page { width: 100%; max-width: 1040px; margin: 0 auto; padding: 28px 32px; }
@@ -184,6 +193,7 @@ onMounted(async () => {
   .runtime-sidebar .nav-item { padding-inline: 10px; }
   .runtime-product { align-items: flex-start; flex-direction: column; }
   .runtime-shell-page { padding: 20px; }
+  .runtime-screen-notice:not(:empty) { padding: 10px 20px; }
   .runtime-profile { width: calc(100% - 40px); }
   .runtime-settings-card { padding: 16px; }
 }

@@ -2,7 +2,7 @@ import { existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import electronUpdater from 'electron-updater'
 import { EncryptedCredentialStore, isAllowedCredentialKey, isAllowedCredentialValue } from './credentials.js'
@@ -12,6 +12,7 @@ import { resolveUpdateConfiguration } from './updateConfiguration.js'
 import { resolveProductConfiguration } from './productConfiguration.js'
 import { RuntimeSupervisor, type RuntimeScreenHostFrame } from './runtimeSupervisor.js'
 import { ScreenCaptureSession } from './screenCaptureSession.js'
+import { RuntimeDesktopOccupancy } from './runtimeDesktopOccupancy.js'
 import { RuntimeLogs } from './runtimeLogs.js'
 import { RuntimeConnectionRecovery } from './runtimeConnectionRecovery.js'
 import { RuntimeCleanConnection, RuntimeServerPreference, readRuntimeConnectionInfo } from './runtimeCleanConnection.js'
@@ -123,9 +124,10 @@ function assertRuntimeManagementAvailable(method: string): void {
 }
 
 function attachRuntimeSupervisor(home: string): void {
+  runtimeDesktopOccupancy?.setOccupied(false)
   product.runtimeHome = home
   runtimeSelections = new RuntimeSelections(home)
-  runtimeSupervisor = new RuntimeSupervisor({
+  const supervisor = new RuntimeSupervisor({
     nodeExecutable: product.nodeExecutable!, hostEntry: product.hostEntry!, home,
     supervisor: product.kind === 'runtime' ? 'runtime_app' : 'desktop',
     // 契约 2.25：Runtime 产品形态带隐藏采集窗口；spawn 参数据此声明 --screen-capture=1
@@ -135,15 +137,23 @@ function attachRuntimeSupervisor(home: string): void {
       if (!mainWindow || mainWindow.isDestroyed() || !runtimeSelections) throw new Error('选包窗口已失效')
       return runtimeSelections.take(input, mainWindow.webContents.id)
     },
-    onEvent: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:runtime:event', event) },
-    onScreenFrame: handleScreenFrame,
+    onEvent: event => {
+      if (runtimeSupervisor === supervisor && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:runtime:event', event)
+    },
+    onScreenFrame: frame => { if (runtimeSupervisor === supervisor) handleScreenFrame(frame) },
+    ...(runtimeDesktopOccupancy ? { onDesktopOccupancy: (occupied: boolean) => {
+      if (runtimeSupervisor === supervisor) runtimeDesktopOccupancy?.setOccupied(occupied)
+    } } : {}),
     onDisconnect: () => {
+      if (runtimeSupervisor !== supervisor) return
+      runtimeDesktopOccupancy?.setOccupied(false)
       // Host 进程已结束，画面会话随之结束：采集窗口不再有续期来源，直接销毁（设计 4.4）
       screenCapture.destroy()
       void runtimeSelections?.invalidate()
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:runtime:disconnected')
     },
   })
+  runtimeSupervisor = supervisor
   if (product.kind === 'runtime' && !smokeMode) {
     const protectionModule = () => import(pathToFileURL(path.join(path.dirname(product.hostEntry!), 'dpapi.js')).href)
     updateIntent = new RuntimeUpdateIntent(app.getPath('userData'), product.appId, home, {
@@ -151,6 +161,51 @@ function attachRuntimeSupervisor(home: string): void {
       unprotect: async value => (await protectionModule()).dpapiUnprotect(value),
     })
   }
+}
+
+let runtimeDesktopOccupancy: RuntimeDesktopOccupancy | undefined
+function initializeRuntimeDesktopOccupancy(): void {
+  if (product.kind !== 'runtime' || process.platform !== 'win32') return
+  const occupancy = new RuntimeDesktopOccupancy({
+    displays: () => ({ all: screen.getAllDisplays(), primaryId: screen.getPrimaryDisplay().id }),
+    createWindow: bounds => {
+      const window = new BrowserWindow({ ...bounds, show: false, frame: false, transparent: true,
+        focusable: false, skipTaskbar: true, movable: false, resizable: false,
+        minimizable: false, maximizable: false, fullscreenable: false, hasShadow: false,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } })
+      try {
+        // The initial Windows placement can still use the taskbar's work area.
+        window.setBounds(bounds)
+        window.setAlwaysOnTop(true, 'screen-saver')
+        window.setIgnoreMouseEvents(true)
+        // Older Windows renders a protected window as black instead of excluding it.
+        if (Number(process.getSystemVersion().split('.')[2]) >= 19041) window.setContentProtection(true)
+        window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        window.webContents.on('will-navigate', event => event.preventDefault())
+        window.webContents.on('render-process-gone', () => {
+          if (!window.isDestroyed()) window.destroy()
+          logLifecycle('runtime-desktop-occupancy-window-failed')
+        })
+      } catch (error) {
+        window.destroy()
+        throw error
+      }
+      return window
+    },
+    reportFailure: () => logLifecycle('runtime-desktop-occupancy-window-failed'),
+  })
+  runtimeDesktopOccupancy = occupancy
+  occupancy.setLocked(powerMonitor.getSystemIdleState(1) === 'locked')
+  screen.on('display-added', () => occupancy.syncDisplays())
+  screen.on('display-removed', () => occupancy.syncDisplays())
+  screen.on('display-metrics-changed', () => occupancy.syncDisplays())
+  powerMonitor.on('lock-screen', () => occupancy.setLocked(true))
+  powerMonitor.on('unlock-screen', () => occupancy.setLocked(false))
+  powerMonitor.on('suspend', () => occupancy.setSuspended(true))
+  powerMonitor.on('resume', () => {
+    occupancy.setLocked(powerMonitor.getSystemIdleState(1) === 'locked')
+    occupancy.setSuspended(false)
+  })
 }
 
 function revealWindow(window: BrowserWindow): void {
@@ -686,6 +741,7 @@ if (!hasSingleInstanceLock) {
     const menuTemplate = applicationMenuTemplate(process.platform, product.kind)
     Menu.setApplicationMenu(menuTemplate.length ? Menu.buildFromTemplate(menuTemplate) : null)
     initializeDesktopUpdater()
+    initializeRuntimeDesktopOccupancy()
     let cleanInstallation: Awaited<ReturnType<typeof prepareRuntimeInstallation>> | undefined
     try {
       if (product.runtimeEnabled && product.nodeExecutable && product.hostEntry && product.runtimeHome) {
@@ -801,7 +857,11 @@ if (!hasSingleInstanceLock) {
     // 退出清理（设计 6.1）：先销毁采集窗口，不等网络（画面随窗口消失）
     screenCapture.destroy()
     if (runtimeConnectionRecovery instanceof RuntimeCleanConnection) runtimeConnectionRecovery.dispose()
-    if (!runtimeSupervisor || exitAllowed) { runtimeTray?.destroy(); return }
+    if (!runtimeSupervisor || exitAllowed) {
+      runtimeDesktopOccupancy?.setOccupied(false)
+      runtimeTray?.destroy()
+      return
+    }
     if (runtimeConnectionRecovery?.busy) { event.preventDefault(); if (mainWindow) revealWindow(mainWindow); return }
     event.preventDefault(); quitting = true
     if (exitPending) return

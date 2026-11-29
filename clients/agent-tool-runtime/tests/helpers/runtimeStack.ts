@@ -42,6 +42,7 @@ export interface TestStackOptions {
   desktopResourceKey?: string
   /** 仲裁等待超时（默认 desktopLock 常量 120s；超时类测试注入短值） */
   desktopLockTimeoutMs?: number
+  onDesktopOccupancy?: (occupied: boolean) => void
   /** v2 数据根目录（journal/ + result-outbox/；默认每栈独立 tmpdir；重启重投测试传共享目录） */
   runtimeDataDir?: string
   /** 测试注入 manifest 覆盖（v2 契约样例：protocol_version 2 + shared_lock_capable） */
@@ -108,6 +109,7 @@ export async function startTestStack(opts: TestStackOptions = {}): Promise<TestS
       // 隔离各栈（真实部署同机同会话恒同锁）；需要验证同机互斥的测试显式传 deriveResourceKey()
       desktopResourceKey: opts.desktopResourceKey ?? deriveResourceKey(randomUUID()),
       desktopLockTimeoutMs: opts.desktopLockTimeoutMs,
+      onDesktopOccupancy: opts.onDesktopOccupancy,
       runtimeDataDir: dataDir,
       resultOutbox: outbox,
       manifests: opts.manifests,

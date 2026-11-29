@@ -119,6 +119,12 @@ async function main(): Promise<void> {
   let failure: ManagementError | undefined
   let failureTimer: NodeJS.Timeout | undefined
   let connected = true
+  let desktopOccupancySequence = 0
+  const onDesktopOccupancy = supervisor === 'runtime_app' && process.argv.includes('--desktop-occupancy=1')
+    ? (occupied: boolean) => {
+      if (host) channel.send({ kind: 'runtime_desktop_occupancy', version: 1, instance_id: host.instanceId,
+        sequence: ++desktopOccupancySequence, occupied })
+    } : undefined
   const failHandshake = (request: Record<string, unknown>) => {
     clearTimeout(failureTimer)
     const response = { request_id: request.request_id, method: 'describe', code: failure!.code, error: failure!.message, result: null }
@@ -142,7 +148,7 @@ async function main(): Promise<void> {
   try {
     host = await openRuntimeHost({ nodeExecutable: process.execPath, supervisor, platform,
       cleanGeneration: supervisor === 'runtime_app' && process.env.AIDWORK_RUNTIME_CLEAN_GENERATION === '1',
-      ...(screen ? { screen } : {}) })
+      ...(screen ? { screen } : {}), ...(onDesktopOccupancy ? { onDesktopOccupancy } : {}) })
     attachManagementIpc(host, channel, screen)
     channel.send({ kind: 'runtime_lifecycle', instance_id: host.instanceId, idle_exit: true, version: 1 })
     if (host.recoveredAfterInterruption) channel.send({ kind: 'runtime_recovery', instance_id: host.instanceId, processes_stopped: true })

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RuntimeApp from '../RuntimeApp.vue'
-import type { RuntimeManagementPort } from '../features/runtime/contracts'
+import type { RuntimeManagementPort, ScreenState } from '../features/runtime/contracts'
 import type { RuntimeLogsPort } from '../features/runtime/logContracts'
 
 const wrappers: VueWrapper[] = []
@@ -65,6 +65,41 @@ async function navigate(wrapper: VueWrapper, page: string) {
 }
 
 describe('Runtime application tabs', () => {
+  it('keeps the same session actionable on every tab and reports the Host-confirmed end', async () => {
+    const port = host(true)
+    let screen: ScreenState | undefined = { session_id: 'viewer-1', state: 'connecting',
+      degraded: false, started_at: null, seconds_since_renewal: null }
+    const normalRequest = port.request.getMockImplementation()!
+    port.request.mockImplementation(async message => {
+      const reply = await normalRequest(message) as { result: object }
+      if (message.method === 'getState') return { ...reply, result: { ...reply.result, ...(screen ? { screen } : {}) } }
+      if (message.method === 'screen.stop') {
+        screen = undefined
+        return { ...reply, result: { operation_id: 'stopped-view', operation: 'screen.stop', status: 'succeeded', code: 0, error: '' } }
+      }
+      return reply
+    })
+    const { wrapper } = render(port)
+    await flushPromises()
+    const notice = wrapper.get('#runtime-screen-notice')
+    for (const tab of ['连接', '插件', '设置', '日志']) {
+      await navigate(wrapper, tab)
+      expect(notice.get('button').text()).toBe('拒绝')
+      expect(notice.get('button').isVisible()).toBe(true)
+    }
+    await notice.get('button').trigger('click')
+    await flushPromises()
+    expect(port.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'screen.stop', params: expect.objectContaining({ session_id: 'viewer-1' }),
+    }))
+    expect(notice.text()).toContain('远程查看已结束。')
+    expect(notice.findAll('button').map(button => button.text())).toEqual(['知道了'])
+    await notice.get('button').trigger('click')
+    await navigate(wrapper, '连接')
+    expect(wrapper.get('[aria-labelledby="runtime-screen-title"]').text()).toContain('当前没有远程查看会话。')
+    expect(port.observe).toHaveBeenCalledOnce()
+  })
+
   it('retains one Host subscription and exposes the existing plugin controls only when the plugin page is shown', async () => {
     const port = host(true)
     const { wrapper, getState } = render(port)
