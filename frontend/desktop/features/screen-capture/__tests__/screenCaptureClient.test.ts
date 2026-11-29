@@ -150,12 +150,16 @@ describe('纯函数', () => {
     expect(classifyAddressKind('10.200.100.9')).toBe('private')
     expect(classifyAddressKind('192.168.1.4')).toBe('private')
     expect(classifyAddressKind('172.17.0.1')).toBe('private')
+    // IPv6 链路本地地址（fe80::/10）与 core 一致归内网；两端都是这类地址按局域网直连
+    expect(classifyAddressKind('fe80::1234')).toBe('private')
+    expect(classifyAddressKind('FE80::ABCD')).toBe('private')
     expect(classifyAddressKind('100.100.1.2')).toBe('shared')
     expect(classifyAddressKind('8.8.8.8')).toBe('public')
     expect(classifyAddressKind('')).toBe('other')
     expect(derivePath('10.0.0.1', 'a1b2.local')).toBe('lan')
     expect(derivePath('10.0.0.1', '8.8.8.8')).toBe('p2p')
     expect(derivePath(null, '10.0.0.1')).toBe('p2p')
+    expect(derivePath('fe80::1', 'FE80::ABCD')).toBe('lan')
   })
 
   it('peer-ports 从成功候选对里取对端端口并去重；线路按两端地址分类', () => {
@@ -227,6 +231,41 @@ describe('Host 消息', () => {
     expect(pc.addIceCandidate).toHaveBeenCalledWith({ candidate: WEB_LINE, sdpMid: null, sdpMLineIndex: 1 })
     emit({ kind: 'resolved', id: 1, address: null })
     expect(sent.filter((message) => message['kind'] === 'resolved')).toHaveLength(0)
+  })
+
+  it('早到的网页候选先暂存：answer 设置成功后按到达顺序加入，设置完成前一次都不加', async () => {
+    const { emit, bridge } = fakeBridge()
+    const pc = await startClient(bridge)
+    let resolveRemote: (() => void) | null = null
+    pc.setRemoteDescription = vi.fn(async () => {
+      await new Promise<void>((resolve) => { resolveRemote = resolve })
+    })
+    emit({ kind: 'candidate', candidate: WEB_LINE, sdp_mid: '0', sdp_mline_index: 0 })
+    emit({ kind: 'candidate', candidate: SRFLX_LINE, sdp_mid: '0', sdp_mline_index: 1 })
+    await flush()
+    expect(pc.addIceCandidate).not.toHaveBeenCalled()
+    emit({ kind: 'answer', sdp: 'v=0-answer' })
+    await flush()
+    expect(pc.setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: 'v=0-answer' })
+    expect(pc.addIceCandidate).not.toHaveBeenCalled()
+    resolve()
+    await flush()
+    expect(pc.addIceCandidate).toHaveBeenCalledTimes(2)
+    expect(pc.addIceCandidate).toHaveBeenNthCalledWith(1, { candidate: WEB_LINE, sdpMid: '0', sdpMLineIndex: 0 })
+    expect(pc.addIceCandidate).toHaveBeenNthCalledWith(2, { candidate: SRFLX_LINE, sdpMid: '0', sdpMLineIndex: 1 })
+    /** 闭包里取最新的 resolve：TypeScript 看不到异步赋值，直接调用会按初始的 null 收窄 */
+    function resolve(): void { resolveRemote?.() }
+  })
+
+  it('answer 设置失败：早到候选被丢弃，不再尝试加入也不抛出', async () => {
+    const { emit, bridge } = fakeBridge()
+    const pc = await startClient(bridge)
+    pc.setRemoteDescription = vi.fn(async () => { throw new Error('bad sdp') })
+    emit({ kind: 'candidate', candidate: WEB_LINE, sdp_mid: null, sdp_mline_index: null })
+    await flush()
+    emit({ kind: 'answer', sdp: 'v=0-answer' })
+    await flush()
+    expect(pc.addIceCandidate).not.toHaveBeenCalled()
   })
 
   it('verdict same/unknown 不采集：closed 分别带协议允许的 same_machine / machine_check_unknown', async () => {

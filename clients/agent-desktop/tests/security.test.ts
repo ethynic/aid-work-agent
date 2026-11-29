@@ -8,6 +8,7 @@ import {
   isAllowedMainFrameNavigation,
   isScreenCapturePageUrl,
   isScreenCapturePermissionAllowed,
+  isScreenCapturePermissionSender,
   isTrustedIpcSender,
   mapSchemeRequest,
   normalizeApiBaseUrl,
@@ -134,4 +135,17 @@ test('采集分区权限矩阵：只放行采集页的屏幕采集（media 且 m
   assert.equal(isScreenCapturePermissionAllowed({ ...base, permission: 'display-capture' }), false)
   assert.equal(isScreenCapturePermissionAllowed({ permission: 'media', isCapturePage: false }), false, '不是采集页一律拒绝')
   assert.equal(isScreenCapturePermissionAllowed({ permission: 'media', isCapturePage: false, mediaTypes: [] }), false)
+})
+
+test('采集分区权限发送方判定：当前采集窗口的加载中与采集页地址放行，其余一律拒绝', () => {
+  const current = { isCurrentWindow: true }
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: '' }), true, '页面还没开始加载')
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'about:blank' }), true, '加载中的初始地址')
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'aidagent://app/screen.html' }), true, '采集页')
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'aidagent://app/screen.html#x' }), true)
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'aidagent://app/t/acme/chat' }), false, '其他 aidagent 路由')
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'https://example.com' }), false, 'http(s) 页面')
+  assert.equal(isScreenCapturePermissionSender({ ...current, url: 'not a url' }), false)
+  assert.equal(isScreenCapturePermissionSender({ isCurrentWindow: false, url: '' }), false, '不是当前采集窗口一律拒绝')
+  assert.equal(isScreenCapturePermissionSender({ isCurrentWindow: false, url: 'aidagent://app/screen.html' }), false)
 })

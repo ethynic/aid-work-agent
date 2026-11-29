@@ -558,6 +558,22 @@ describe('「本地网络访问」权限提示', () => {
     expect(v.state.localNetworkPrompt).toBe(false)
     expect(mockCreate).toHaveBeenCalledTimes(1)
   })
+
+  it('权限查询期间用户已关闭弹框：查询返回后不再创建会话', async () => {
+    let resolveQuery: ((status: PermissionStatus) => void) | null = null
+    const query = vi.fn(() => new Promise<PermissionStatus>((resolve) => { resolveQuery = resolve }))
+    vi.stubGlobal('navigator', { permissions: { query } })
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    expect(query).toHaveBeenCalled()
+    expect(mockCreate).not.toHaveBeenCalled()
+    v.endByUser()
+    resolveQuery?.({ state: 'prompt' } as PermissionStatus)
+    await drive(0)
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(v.state.phase).toBe('ended')
+  })
 })
 
 describe('结束态文案表', () => {

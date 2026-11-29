@@ -40,7 +40,7 @@ export function classifyAddressKind(address: string | null | undefined): Address
   if (!normalized) return 'other'
   if (/\.local$/i.test(normalized)) return 'mdns'
   if (/^(127\.|::1$)/i.test(normalized)) return 'loopback'
-  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(normalized) || /^f[cd]/i.test(normalized)) return 'private'
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(normalized) || /^f[cd]/i.test(normalized) || /^fe[89ab]/i.test(normalized)) return 'private'
   if (/^(198\.1[89]\.|198\.19\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(normalized)) return 'shared'
   return 'public'
 }
@@ -113,6 +113,8 @@ export class ScreenCaptureClient {
   private finished = false
   private connectedEmitted = false
   private remoteDescriptionSet = false
+  /** 远端描述就绪前到达的网页候选：answer 与候选是并发的 HTTP 请求，候选可能先到 */
+  private readonly earlyCandidates: RTCIceCandidateInit[] = []
   private captureStarted = false
   private cpuLimitedReported = false
   private savedConstraints: MediaTrackConstraints = {}
@@ -253,8 +255,14 @@ export class ScreenCaptureClient {
       case 'answer': {
         const sdp = message['sdp']
         if (typeof sdp !== 'string' || !this.pc || this.remoteDescriptionSet) return
-        this.remoteDescriptionSet = true
-        void this.pc.setRemoteDescription({ type: 'answer', sdp }).catch(() => {})
+        // 设置成功后才放行后续候选：设置失败时连接走超时或 failed 路径，早到候选一并丢弃
+        void this.pc.setRemoteDescription({ type: 'answer', sdp }).then(() => {
+          this.remoteDescriptionSet = true
+          const held = this.earlyCandidates.splice(0)
+          for (const candidate of held) void this.pc?.addIceCandidate(candidate).catch(() => {})
+        }, () => {
+          this.earlyCandidates.length = 0
+        })
         return
       }
       case 'candidate': {
@@ -262,11 +270,17 @@ export class ScreenCaptureClient {
         if (typeof candidate !== 'string' || !candidate || !this.pc) return
         // 网页的候选既是 ICE 输入，也是同机判定的证据；Host 按收到 remote-candidate 的顺序编号解析
         this.emit({ kind: 'remote-candidate', candidate })
-        void this.pc.addIceCandidate({
+        const init: RTCIceCandidateInit = {
           candidate,
           sdpMid: textOrNull(message['sdp_mid']),
           sdpMLineIndex: numberOrNull(message['sdp_mline_index']),
-        }).catch(() => {})
+        }
+        // 远端描述还没设置成功时直接 addIceCandidate 会被浏览器拒绝，候选就丢了：先暂存
+        if (!this.remoteDescriptionSet) {
+          this.earlyCandidates.push(init)
+          return
+        }
+        void this.pc.addIceCandidate(init).catch(() => {})
         return
       }
       case 'resolved':

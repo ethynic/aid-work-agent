@@ -426,6 +426,8 @@ test('两端公网出口不同时，内网类地址的候选不下发；其余�
   const f = harness()
   const c = new ScreenSessionController(f.ports)
   await toConnecting(t, f, c)
+  // 契约保证 offer 先于 candidate 下发：本机的邀约先发，再看候选的暂存与过滤
+  c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
   c.onShellMessage(SID, { kind: 'mapped', address: '1.2.3.4' })
   c.onShellMessage(SID, { kind: 'remote-candidate', candidate: WEB_MAPPED_OTHER })
   const candidates = [own('192.168.1.5'), own('1.2.3.4', 'srflx', 2), own('abcd-1234.local', 'host', 3), own('100.64.0.1', 'host', 4), own('127.0.0.1', 'host', 5)]
@@ -456,6 +458,7 @@ test('两端公网出口相同时，暂存的内网候选在网页映射地址�
   const f = harness()
   const c = new ScreenSessionController(f.ports)
   await toConnecting(t, f, c)
+  c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
   c.onShellMessage(SID, { kind: 'mapped', address: '1.2.3.4' })
   // Runtime 的内网候选先报（实际时序就是这样），此时还比不出两端出口
   c.onShellMessage(SID, { kind: 'candidate', candidate: own('192.168.1.5'), sdp_mid: null, sdp_mline_index: null })
@@ -473,6 +476,7 @@ test('信息不全时（缺少任一端的映射地址），暂存到期后照�
     const f = harness()
     const c = new ScreenSessionController(f.ports)
     await toConnecting(t, f, c)
+    c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
     if (ownMapped) c.onShellMessage(SID, { kind: 'mapped', address: ownMapped })
     if (webMapped) c.onShellMessage(SID, { kind: 'remote-candidate', candidate: webMapped })
     c.onShellMessage(SID, { kind: 'candidate', candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 })
@@ -491,10 +495,30 @@ test('没有配置 STUN 时不暂存：内网候选直接下发', async t => {
   f.state.stunUrlsInRead = []
   const c = new ScreenSessionController(f.ports)
   await toConnecting(t, f, c)
+  c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
   c.onShellMessage(SID, { kind: 'candidate', candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 })
   await drain()
   assert.deepEqual(f.posted.at(-1), { id: SID, type: 'candidate', payload: { candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 } })
   assert.equal(f.logs.some(log => log.event === 'screen_candidate_filtered'), false)
+})
+
+test('offer 之前的候选先排队：契约保证 prepared、offer 先于 candidate 下发', async t => {
+  restartTimers(t)
+  const f = harness()
+  const c = new ScreenSessionController(f.ports)
+  await toConnecting(t, f, c)
+  // 页面在 setLocalDescription 前注册 onicecandidate，本机候选可能先于 offer 报到
+  c.onShellMessage(SID, { kind: 'candidate', candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 })
+  c.onShellMessage(SID, { kind: 'candidate', candidate: own('8.8.8.8', 'srflx', 2), sdp_mid: '0', sdp_mline_index: 1 })
+  await drain()
+  assert.deepEqual(f.types(), ['prepared'], 'offer 没发出之前候选不下发')
+  c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0 offer' })
+  await drain()
+  assert.deepEqual(f.types(), ['prepared', 'offer', 'candidate'])
+  assert.deepEqual(f.posted.at(-1), { id: SID, type: 'candidate', payload: { candidate: own('8.8.8.8', 'srflx', 2), sdp_mid: '0', sdp_mline_index: 1 } }, '排队候选按原顺序处理：内网类照常暂存，公网类立即下发')
+  assert.equal(f.logs.some(log => log.event === 'screen_candidate_filtered'), false)
+  await advance(t, 3_100)
+  assert.deepEqual(f.posted.at(-1).payload, { candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 }, '暂存到期且出口比不出来时照常下发')
 })
 
 test('建连 30 秒内没有连上：先关窗口，再以 connect_failed 结束', async t => {

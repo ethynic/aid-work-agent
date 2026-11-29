@@ -27,8 +27,8 @@ import {
   DESKTOP_ORIGIN,
   DESKTOP_SCHEME,
   isAllowedMainFrameNavigation,
-  isScreenCapturePageUrl,
   isScreenCapturePermissionAllowed,
+  isScreenCapturePermissionSender,
   isTrustedIpcSender,
   mapSchemeRequest,
   parseAgentDeepLink,
@@ -168,6 +168,9 @@ function refreshTrayMenu(): void {
 // ---- 隐藏采集窗口（契约 2.25、设计 6.1）----
 
 const SCREEN_CAPTURE_PARTITION = 'aid-screen-capture'
+// 采集页启动失败且桥不可用时的 console 标记（frontend/desktop/features/screen-capture/index.ts）：
+// 页面无法经桥上报时只剩 console 输出可用，Main 按它立即结算，不等 30 秒建连超时
+const SCREEN_CAPTURE_START_FAILED_MARK = 'screen-capture-start-failed'
 
 /** Host→Main 的 runtime_screen 帧：open 建窗、send 转发采集页、close 关窗 */
 function handleScreenFrame(frame: RuntimeScreenHostFrame): void {
@@ -202,6 +205,14 @@ function onScreenCaptureWindowGone(window: BrowserWindow): void {
   if (frame) runtimeSupervisor?.sendScreenFrame(frame)
 }
 
+/** 采集分区权限的发送方判定：采集分区里只有采集窗口本身（主窗口不在里面），
+ *  isCurrentWindow 用 screenCapture.current() 的引用比较，加载中的 URL 判定交给 security.ts */
+function isScreenCaptureSender(webContents: Electron.WebContents): boolean {
+  const window = screenCapture.current()
+  if (!window || window.isDestroyed() || window.webContents !== webContents) return false
+  return isScreenCapturePermissionSender({ isCurrentWindow: true, url: webContents.getURL() })
+}
+
 function createScreenCaptureWindow(sessionId: string, stunUrls: string[]): BrowserWindow {
   if (!existsSync(screenPreloadPath)) throw new Error(`screen preload output missing: ${screenPreloadPath}`)
   const window = new BrowserWindow({
@@ -233,6 +244,11 @@ function createScreenCaptureWindow(sessionId: string, stunUrls: string[]): Brows
     logLifecycle('screen-capture-load-failed', `${errorCode}-${errorDescription}`)
     onScreenCaptureWindowGone(window)
   })
+  // 页面脚本抛出的异常不触发 did-fail-load / render-process-gone：桥不可用时采集页只能经
+  // console 留下固定标记，按它立即结算（index.ts 的 startScreenCapture）
+  window.webContents.on('console-message', (details) => {
+    if (details.message.includes(SCREEN_CAPTURE_START_FAILED_MARK)) onScreenCaptureWindowGone(window)
+  })
   void window.loadURL(`${DESKTOP_ORIGIN}/screen.html`).catch(() => onScreenCaptureWindowGone(window))
   return window
 }
@@ -242,12 +258,12 @@ function installScreenCapturePermissions(captureSession: Electron.Session): void
   captureSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     // mediaTypes 只有摄像头/麦克风申请（MediaAccessPermissionRequest）才带；屏幕采集的 media 申请为空
     const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined
-    callback(isScreenCapturePermissionAllowed({ permission, mediaTypes, isCapturePage: isScreenCapturePageUrl(webContents.getURL()) }))
+    callback(isScreenCapturePermissionAllowed({ permission, mediaTypes, isCapturePage: isScreenCaptureSender(webContents) }))
   })
   captureSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
     if (!webContents) return false
     // 权限查询（permissions API）与实际申请不同：mediaType 单数只是查询方向，真正的门在申请与 display handler
-    return isScreenCapturePermissionAllowed({ permission, isCapturePage: isScreenCapturePageUrl(webContents.getURL()) })
+    return isScreenCapturePermissionAllowed({ permission, isCapturePage: isScreenCaptureSender(webContents) })
   })
   // 必须注册并直接指定主显示器，否则 getDisplayMedia 立即报不支持；不弹系统选择框（Electron 43）
   captureSession.setDisplayMediaRequestHandler(async (_request, callback) => {

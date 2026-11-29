@@ -111,6 +111,10 @@ interface Session {
   peerPortsWaiter: ((ports: PeerPort[] | null) => void) | null
   /** 暂存的内网类候选：配了 STUN 时等能比较两端公网出口再决定发不发；null 表示不在暂存 */
   heldCandidates: Array<{ candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }> | null
+  /** 本会话是否已把采集页的 offer 发给网页（契约保证 offer 先于 candidate 下发） */
+  offerSent: boolean
+  /** offer 发出之前到达的本机候选：页面在 setLocalDescription 前注册 onicecandidate，候选可能先到 */
+  readonly preOfferCandidates: Array<{ candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }>
   // 任务优先
   readonly policy: ResourcePolicy
   encoderCpuLimited: boolean
@@ -157,7 +161,13 @@ export class ScreenSessionController {
       if (this.disposed || !s || s.id !== sessionId || !isRecord(message)) return
       switch (message.kind) {
         case 'offer':
-          if (typeof message.sdp === 'string') this.send(s, 'offer', { sdp: message.sdp })
+          if (typeof message.sdp === 'string') {
+            this.send(s, 'offer', { sdp: message.sdp })
+            s.offerSent = true
+            // offer 之前排队的候选按原顺序补交：STUN 暂存与出口过滤照常生效
+            const queued = s.preOfferCandidates.splice(0)
+            for (const entry of queued) this.onLocalCandidate(s, { kind: 'candidate', ...entry })
+          }
           return
         case 'candidate':
           this.onLocalCandidate(s, message)
@@ -238,6 +248,7 @@ export class ScreenSessionController {
       id, createdAt: Date.now(), phase: 'prepared', seq: 0, stunUrls: [...this.ports.stunUrls], timers: new Set(),
       polling: false, pollInFlight: false,
       remotes: [], mapped: [], mappedReported: false, pendingResolves: 0, resolveSeq: 0, peerPorts: null, peerPortsWaiter: null, heldCandidates: null,
+      offerSent: false, preOfferCandidates: [],
       policy: new ResourcePolicy(), encoderCpuLimited: false, degraded: false,
       interactive: true, lockCheckInFlight: false, startedAt: null, lastRenewAt: 0,
     }
@@ -352,6 +363,12 @@ export class ScreenSessionController {
   private onLocalCandidate(s: Session, message: Extract<FromPageMessage, { kind: 'candidate' }>): void {
     if (typeof message.candidate !== 'string' || message.candidate === '') return
     const entry = { candidate: message.candidate, sdp_mid: message.sdp_mid ?? null, sdp_mline_index: message.sdp_mline_index ?? null }
+    // 本机的 offer 还没发出时先按到达顺序排队，避免 candidate 先于 offer 到达网页（设计 4.1）；
+    // 发出后从这里补交，STUN 暂存与出口过滤照常生效
+    if (!s.offerSent) {
+      s.preOfferCandidates.push(entry)
+      return
+    }
     const kind = classifyCandidate(message.candidate).kind
     if (!HIDDEN_WHEN_EGRESS_DIFFERS.has(kind)) return this.sendCandidate(s, entry)
     // 内网类候选：Runtime 的地址几乎总是先于网页的映射地址发出，发送时判断会漏（设计 4.1）。

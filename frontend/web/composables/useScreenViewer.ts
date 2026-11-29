@@ -651,6 +651,8 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
   async function run(target: ScreenViewerDevice): Promise<void> {
     // 建连前查询「本地网络访问」权限：处于 prompt 时先给一句说明，不让弹窗凭空出现（设计 6.3）
     state.localNetworkPrompt = await isLocalNetworkPermissionPrompt()
+    // 权限查询期间用户已关闭弹框就不再创建会话：否则要多一次无谓会话，还可能短暂触发「已有窗口正在查看」
+    if (finished) return
     let created: ScreenSessionCreated
     try {
       created = await api.createSession(target.device_id)

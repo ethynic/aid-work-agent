@@ -169,6 +169,15 @@ export function isScreenCapturePageUrl(url: string): boolean {
   }
 }
 
+/** 采集分区权限的发送方判定（设计 6.1）：只认当前采集窗口，且页面已就绪或仍在加载。
+ *  页面脚本开始收集 ICE 候选时 getURL() 可能还是 about:blank 或空串，只按页面 URL 判定会把
+ *  media 权限拒掉，本机候选被 mDNS 名字混淆，跨网段观看端解析不出。采集分区只有采集窗口
+ *  （主窗口不在里面），「还在加载」只可能是采集窗口自己的初始状态 */
+export function isScreenCapturePermissionSender(input: { isCurrentWindow: boolean; url: string }): boolean {
+  if (!input.isCurrentWindow) return false
+  return input.url === '' || input.url === 'about:blank' || isScreenCapturePageUrl(input.url)
+}
+
 /** 采集分区的权限矩阵（设计 6.1）：只放行采集页发起的屏幕采集。
  *  Electron 43 里屏幕采集申请的权限名是 media，且 mediaTypes 为空；摄像头/麦克风
  *  的 mediaTypes 非空，一律拒绝；其余 permission 一律拒绝 */
