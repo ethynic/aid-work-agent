@@ -208,7 +208,7 @@ export class LegacyExecution implements HostAdapter {
         const snapshot_id = randomUUID(); const file = join(directory, `${snapshot_id}.zip`)
         writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 })
         const persisted = openSync(file, 'r+'); try { fsyncSync(persisted) } finally { closeSync(persisted) }
-        return { snapshot_id, sha256: snapshot.sha256 }
+        return { snapshot_id, sha256: snapshot.sha256, ...(snapshot.online_release ? { online_release: snapshot.online_release } : {}) }
       }
       this.mutatePlugin = async (method, params, context) => {
         const store = this.pluginStore!
@@ -219,7 +219,7 @@ export class LegacyExecution implements HostAdapter {
           if (lstatSync(file).isSymbolicLink() || lstatSync(file).size > PACKAGE_LIMITS.archive) throw new ManagementError(11, '已接单离线包快照无效，需核对')
           const bytes = readFileSync(file)
           if (sha256(bytes) !== prepared.sha256) throw new ManagementError(11, '已接单离线包快照已变化，需核对')
-          await store.import(bytes)
+          await store.import(bytes, prepared.online_release)
         } else if (method === 'plugins.enable') await store.enable(params.installation_id!)
       else if (method === 'plugins.disable') await store.disable(params.installation_id!)
       else if (method === 'plugins.uninstall') await store.uninstall(params.installation_id!)
@@ -461,6 +461,12 @@ export class LegacyExecution implements HostAdapter {
         desktopCheck: async () => (await checkDesktopInteractive()).interactive,
         desktopResourceKey: deriveResourceKey(),
         ...(this.onDesktopOccupancy ? { onDesktopOccupancy: this.onDesktopOccupancy } : {}),
+        onDesktopPhase: this.executionSummary ? (invocationId, desktopPhase) => {
+          const execution = this.inFlight.get(invocationId)
+          if (this.executionDevice !== config.device_id || !execution || execution.parallel) return
+          this.inFlight.set(invocationId, { ...execution, desktop_phase: desktopPhase })
+          this.executionChanged?.()
+        } : undefined,
         runtimeDataDir: dataDir,
         resultOutbox: new ResultOutbox(resultOutboxDir(dataDir)),
       },
@@ -479,7 +485,8 @@ export class LegacyExecution implements HostAdapter {
           const execution = this.inFlight.get(inv.invocation_id)
           if (!execution) return
           this.inFlight.delete(inv.invocation_id)
-          this.recent = { ...execution, finished_at: Math.max(Date.now(), execution.started_at), status }
+          const { invocation_id, tool_name, started_at, parallel } = execution
+          this.recent = { invocation_id, tool_name, started_at, parallel, finished_at: Math.max(Date.now(), started_at), status }
           try { atomicWrite(join(this.home, 'execution-summary-v1.json'), JSON.stringify({ version: 1, device_id: config.device_id, recent: this.recent })) }
           catch { logInfo('[runtime] 无法保存最近本机执行摘要') }
           this.executionChanged?.()

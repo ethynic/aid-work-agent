@@ -2,13 +2,16 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { acquireHostLease, type InstanceLease } from './instanceLease.js'
+import { validSelectedOnlineRelease, type SelectedOnlineRelease } from './platform.js'
 
 export type HostStatus = 'stopped' | 'starting' | 'running' | 'draining' | 'reconciling' | 'blocked'
 export type ConnectionStatus = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked'
 export interface DeviceSummary { device_id: string; name?: string }
 export type ExecutionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unconfirmed'
-export interface ActiveExecution { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
-export interface RecentExecution extends ActiveExecution { finished_at: number; status: ExecutionStatus }
+export type DesktopPhase = 'waiting' | 'holding' | 'reporting'
+interface ExecutionItem { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export interface ActiveExecution extends ExecutionItem { desktop_phase?: DesktopPhase }
+export interface RecentExecution extends ExecutionItem { finished_at: number; status: ExecutionStatus }
 export interface ExecutionSummary { active: ActiveExecution[]; recent: RecentExecution | null }
 export interface PluginSummary {
   installation_id: string; plugin_id: string; display_name: string; release_id: string
@@ -21,7 +24,7 @@ export interface ManagementOperation {
 export class ManagementError extends Error {
   constructor(readonly code: number, message: string) { super(message) }
 }
-export interface PreparedPluginImport { snapshot_id: string; sha256: string }
+export interface PreparedPluginImport { snapshot_id: string; sha256: string; online_release?: SelectedOnlineRelease }
 export interface HostAdapter {
   beforeManagementInit?(): Promise<void>
   pauseForConnectionRecovery?(): void
@@ -57,6 +60,13 @@ interface Request { request_id: string; method: string; params: Record<string, s
 /** Interrupted-execution recheck cadence; the adapter decides when evidence suffices. */
 const RECOVERY_POLL_MS = 10_000
 
+function validPreparedPluginImport(entry: PreparedPluginImport | undefined): entry is PreparedPluginImport {
+  return Boolean(entry && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(entry.snapshot_id)
+    && /^[0-9a-f]{64}$/.test(entry.sha256)
+    && Object.keys(entry).every(key => ['snapshot_id', 'sha256', 'online_release'].includes(key))
+    && (entry.online_release === undefined || validSelectedOnlineRelease(entry.online_release)))
+}
+
 function readOperations(file: string): Record<string, StoredOperation> {
   const operations: Record<string, StoredOperation> = Object.create(null)
   if (!existsSync(file)) return operations
@@ -76,7 +86,7 @@ function readOperations(file: string): Record<string, StoredOperation> {
       || Object.keys(op).some(field => !['operation_id', 'operation', 'status', 'code', 'error', 'message'].includes(field))
       || (Object.hasOwn(op, 'message') && (typeof op.message !== 'string' || !op.message))
       || (op.status === 'failed' ? op.code < 1 || !op.error : op.code !== 0 || op.error !== '')) throw new ManagementError(11, '管理操作记录字段无效，原文件已保留')
-    if (entry.prepared_import && (op.operation !== 'import' || !/^[0-9a-f-]{36}$/.test(entry.prepared_import.snapshot_id) || !/^[0-9a-f]{64}$/.test(entry.prepared_import.sha256))) throw new ManagementError(11, '旧插件安装快照记录无效，原文件已保留')
+    if (entry.prepared_import !== undefined && (op.operation !== 'import' || !validPreparedPluginImport(entry.prepared_import))) throw new ManagementError(11, '旧插件安装快照记录无效，原文件已保留')
     // Projection only. Opening a management connection must never require rewriting
     // valid historical records or imply that an interrupted operation was completed.
     if (op.status === 'running') op.status = 'reconciling'
@@ -383,8 +393,7 @@ export class RuntimeHost {
     if (request.method === 'plugins.import') {
       if (!this.adapter.preparePluginImport) throw new ManagementError(3, '本机文件选择通道尚未就绪')
       preparedImport = await this.adapter.preparePluginImport(request.params, { instance_id: this.instanceId })
-      if (!preparedImport || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(preparedImport.snapshot_id)
-        || !/^[0-9a-f]{64}$/.test(preparedImport.sha256) || Object.keys(preparedImport).sort().join(',') !== 'sha256,snapshot_id') throw new ManagementError(11, 'Host离线包快照记录无效')
+      if (!validPreparedPluginImport(preparedImport)) throw new ManagementError(11, 'Host离线包快照记录无效')
     }
     if (this.closed || this.closing) throw new ManagementError(4, 'Runtime管理连接已关闭')
     const operation: ManagementOperation = { operation_id: randomUUID(), operation: request.method.replace(/^plugins\./, ''), status: 'running', code: 0, error: '' }

@@ -208,21 +208,35 @@ function extractHost(archive, stage) {
   return pkg.version
 }
 
+export function parseReleasePublicKeyDescriptor(raw, profile) {
+  let input
+  try { input = JSON.parse(raw) } catch { throw new Error('Runtime release public key configuration invalid') }
+  if (!input || Object.keys(input).sort().join(',') !== 'profile,publicKey,schemaVersion'
+      || input.profile !== profile || input.schemaVersion !== 1 || typeof input.publicKey !== 'string'
+      || !/^[A-Za-z0-9+/]{43}=$/.test(input.publicKey)) throw new Error('Runtime release public key configuration invalid')
+  const bytes = Buffer.from(input.publicKey, 'base64')
+  if (bytes.length !== 32 || bytes.toString('base64') !== input.publicKey) throw new Error('Runtime release public key configuration invalid')
+  return { schemaVersion: 1, profile, publicKey: input.publicKey }
+}
+
 export async function main(argv) {
   const options = {}
   for (let index = 0; index < argv.length; index++) {
     const key = argv[index]
     if (key === '--node-only') { options['node-only'] = true; continue }
-    if (!['--profile', '--host-package', '--host-sha256', '--trust-roots', '--node-archive'].includes(key) || !argv[index + 1] || Object.hasOwn(options, key.slice(2))) throw new Error('Invalid prepare-runtime arguments')
+    if (!['--profile', '--host-package', '--host-sha256', '--trust-roots', '--node-archive', '--release-public-key'].includes(key) || !argv[index + 1] || Object.hasOwn(options, key.slice(2))) throw new Error('Invalid prepare-runtime arguments')
     options[key.slice(2)] = argv[++index]
   }
-  let trustBytes, hostBytes
+  let trustBytes, hostBytes, releasePublicKey
   if (!options['node-only']) {
     if (!['acceptance', 'production'].includes(options.profile) || !options['host-package'] || !/^[a-f0-9]{64}$/.test(options['host-sha256'] ?? '') || !options['trust-roots']) throw new Error('Explicit profile, Host package/digest and publisher trust required')
     hostBytes = readFileSync(path.resolve(options['host-package']))
     if (digest(hostBytes) !== options['host-sha256']) throw new Error('Host package SHA-256 mismatch')
     trustBytes = readFileSync(path.resolve(options['trust-roots']))
     assertRegisteredPublisherTrust(JSON.parse(trustBytes.toString('utf8')), options.profile)
+    if (options['release-public-key']) {
+      releasePublicKey = parseReleasePublicKeyDescriptor(readFileSync(path.resolve(options['release-public-key']), 'utf8'), options.profile)
+    }
   }
   const node = await prepareNode(options)
   if (options['node-only']) { console.log(JSON.stringify({ node: node.node, facts: nodeFacts(node.node), archiveSha256: nodeSpecification.sha256 })); return }
@@ -242,6 +256,7 @@ export async function main(argv) {
     writeFileSync(path.join(resources, 'runtime/trust-roots.json'), trustBytes, { flag: 'wx' })
     mkdirSync(path.join(resources, 'config'), { recursive: true })
     writeFileSync(path.join(resources, 'config/runtime-product.json'), JSON.stringify({ schemaVersion: 1, productKind: 'runtime', profile: options.profile }, null, 2) + '\n')
+    if (releasePublicKey) writeFileSync(path.join(resources, 'config/runtime-release-public-key.json'), JSON.stringify(releasePublicKey) + '\n', { flag: 'wx' })
     assertNoSensitiveAssets(resources)
     verifyHostDependencyGraph(path.join(nodeFolder, 'node.exe'), path.join(resources, 'runtime/host/managed-entry.js'))
     const manifest = {

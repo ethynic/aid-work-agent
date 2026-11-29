@@ -35,9 +35,11 @@ export interface HostState {
 export interface PluginSummary { installation_id: string; plugin_id: string; display_name: string; release_id: string; enabled: boolean; ready: boolean; reason?: string; version?: string }
 export interface PluginList { instance_id: string; revision: number; plugins: PluginSummary[] }
 export interface Description { api_major: 1; host_version: string; features: string[]; instance_id: string; revision: number }
-export interface ActiveExecution { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export type DesktopPhase = 'waiting' | 'holding' | 'reporting'
+interface ExecutionItem { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export interface ActiveExecution extends ExecutionItem { desktop_phase?: DesktopPhase }
 export type ExecutionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unconfirmed'
-export interface RecentExecution extends ActiveExecution { finished_at: number; status: ExecutionStatus }
+export interface RecentExecution extends ExecutionItem { finished_at: number; status: ExecutionStatus }
 export interface ExecutionSummary { instance_id: string; revision: number; active: ActiveExecution[]; recent: RecentExecution | null }
 export interface ManagementOperation { operation_id: string; operation: 'start' | 'stop' | 'pair' | 'import' | 'enable' | 'disable' | 'uninstall' | 'screen.stop'; status: 'running' | 'succeeded' | 'failed' | 'reconciling'; code: number; error: string; message?: string }
 export interface ManagementResponse { request_id: string; method: ManagementMethod; code: number; error: string; result: Description | HostState | ExecutionSummary | PluginList | ManagementOperation | null }
@@ -80,11 +82,12 @@ export function isPluginList(value: unknown): value is PluginList {
 export function isDescription(value: unknown): value is Description {
   return object(value) && keys(value, ['api_major', 'host_version', 'features', 'instance_id', 'revision']) && value.api_major === 1 && text(value.host_version) && revision(value) && Array.isArray(value.features) && value.features.every(text) && new Set(value.features).size === value.features.length
 }
-function isExecutionItem(value: unknown, terminal: boolean): value is ActiveExecution {
-  return object(value) && keys(value, ['invocation_id', 'tool_name', 'started_at', 'parallel', ...(terminal ? ['finished_at', 'status'] : [])])
+function isExecutionItem(value: unknown, terminal: boolean): value is ExecutionItem {
+  return object(value) && keys(value, ['invocation_id', 'tool_name', 'started_at', 'parallel', ...(terminal ? ['finished_at', 'status'] : [])], terminal ? [] : ['desktop_phase'])
     && typeof value.invocation_id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(value.invocation_id)
     && typeof value.tool_name === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(value.tool_name)
     && integer(value.started_at) && Number(value.started_at) <= 8_640_000_000_000_000 && typeof value.parallel === 'boolean'
+    && (!Object.prototype.hasOwnProperty.call(value, 'desktop_phase') || (!value.parallel && member(value.desktop_phase, ['waiting', 'holding', 'reporting'])))
     && (!terminal || (integer(value.finished_at) && Number(value.finished_at) <= 8_640_000_000_000_000 && Number(value.finished_at) >= Number(value.started_at)
       && member(value.status, ['succeeded', 'failed', 'cancelled', 'unconfirmed'])))
 }

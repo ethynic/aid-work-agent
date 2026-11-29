@@ -22,11 +22,19 @@
     <main ref="workspace" class="runtime-workspace" tabindex="-1">
       <div id="runtime-screen-notice" class="runtime-screen-notice"></div>
       <p v-if="acceptance" class="inline-notice warning runtime-profile" role="status">人工验收版 · 使用独立设备数据与测试插件。请安装正式版本后用于正式任务。</p>
-      <RuntimeManagementPage v-if="port" v-show="activePage !== 'logs'" :port="port" :section="managementPage" @navigate="showPage($event, true)">
+      <RuntimeManagementPage v-if="port" v-show="activePage !== 'logs'" :port="port" :section="managementPage" @navigate="showPage($event, true)" @open-catalog="checkCatalogOnOpen">
+        <template #plugin-center>
+          <RuntimePluginCenter :state="releaseState" :error="releaseError"
+            @check="runReleaseAction(releases => releases.check())" @install="value => runReleaseAction(releases => releases.installPlugin(value))" />
+        </template>
         <template #settings>
+          <RuntimeReleaseSettings :state="releaseState" :error="releaseError"
+            @check="runReleaseAction(releases => releases.check())" @download="runReleaseAction(releases => releases.downloadRuntime())"
+            @open="value => runReleaseAction(releases => releases.openInstaller(value))"
+            @preferences="value => runReleaseAction(releases => releases.savePreferences(value))" />
           <section class="runtime-settings-card" aria-labelledby="runtime-version-title">
             <h2 id="runtime-version-title">版本信息</h2>
-            <p>{{ version || '暂不可读取' }}<template v-if="acceptance"> · 验收版</template></p>
+            <p>{{ version || '暂不可读取' }} · {{ releaseChannel }}<template v-if="runtimeProduct"> · Windows x64</template></p>
           </section>
         </template>
       </RuntimeManagementPage>
@@ -40,7 +48,7 @@
           </section>
           <section class="runtime-settings-card" aria-labelledby="runtime-fallback-version-title">
             <h2 id="runtime-fallback-version-title">版本信息</h2>
-            <p>{{ version || '暂不可读取' }}<template v-if="acceptance"> · 验收版</template></p>
+            <p>{{ version || '暂不可读取' }} · {{ releaseChannel }}<template v-if="runtimeProduct"> · Windows x64</template></p>
           </section>
         </template>
       </section>
@@ -53,15 +61,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { RuntimeManagementPage } from './features/runtime'
 import RuntimeLogsPanel from './features/runtime/RuntimeLogsPanel.vue'
+import RuntimePluginCenter from './features/runtime/RuntimePluginCenter.vue'
+import RuntimeReleaseSettings from './features/runtime/RuntimeReleaseSettings.vue'
+import type { RuntimeReleasePort, RuntimeReleaseView } from './features/runtime/releaseContracts'
 import runtimeIcon from './assets/runtime.ico'
 
 const bridge = window.agentDesktop
 const port = bridge?.runtimeHost
 const logs = bridge?.logs
+const releases = bridge?.runtimeReleases
 const acceptance = bridge?.runtime.productProfile === 'acceptance'
+const runtimeProduct = bridge?.runtime.productKind === 'runtime'
+const releaseChannel = acceptance ? '验收通道' : '正式通道'
 const pages = [
   { id: 'connection', label: '连接' },
   { id: 'plugins', label: '插件' },
@@ -74,6 +88,20 @@ const managementPage = computed(() => activePage.value === 'logs' ? 'connection'
 const pageLabel = computed(() => pages.find(page => page.id === activePage.value)?.label)
 const workspace = ref<HTMLElement | null>(null)
 const version = ref('')
+const releaseState = ref<RuntimeReleaseView>()
+const releaseError = ref('')
+let unlistenReleases: (() => void) | undefined
+
+async function runReleaseAction(action: (port: RuntimeReleasePort) => Promise<void>) {
+  if (!releases) return
+  releaseError.value = ''
+  try { await action(releases) }
+  catch { releaseError.value = '本机更新操作未完成，请重试。' }
+}
+
+function checkCatalogOnOpen() {
+  if (!releaseState.value?.available && !releaseState.value?.busy) void runReleaseAction(port => port.check())
+}
 
 async function showPage(page: Page, focusWorkspace = false) {
   if (activePage.value === page) return
@@ -84,11 +112,14 @@ async function showPage(page: Page, focusWorkspace = false) {
   if (focusWorkspace) workspace.value.focus({ preventScroll: true })
 }
 
-onMounted(async () => {
-  try {
-    version.value = (await bridge?.updates?.getState())?.currentVersion || ''
-  } catch { /* The version remains unavailable if Main cannot provide it. */ }
+onMounted(() => {
+  void bridge?.updates?.getState().then(state => { version.value = state.currentVersion || '' }).catch(() => {})
+  if (!releases) return
+  let observed = false
+  unlistenReleases = releases.onState(state => { observed = true; releaseState.value = state })
+  void releases.getState().then(state => { if (!observed) releaseState.value = state }).catch(() => {})
 })
+onUnmounted(() => unlistenReleases?.())
 </script>
 
 <style scoped>

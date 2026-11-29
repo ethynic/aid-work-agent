@@ -12,7 +12,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/item",
-        "unevaluatedProperties": false
+        "unevaluatedProperties": false,
+        "properties": {
+          "desktop_phase": { "enum": ["waiting", "holding", "reporting"] }
+        },
+        "dependentSchemas": {
+          "desktop_phase": { "properties": { "parallel": { "const": false } } }
+        }
       }
     },
     "recent": {

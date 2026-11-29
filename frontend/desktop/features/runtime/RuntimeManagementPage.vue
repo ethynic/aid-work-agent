@@ -89,7 +89,7 @@
           <ul class="runtime-execution-list">
             <li v-for="item in view.execution.active" :key="item.invocation_id">
               <strong>{{ item.tool_name }}</strong>
-              <span class="runtime-muted">{{ item.parallel ? '并行' : '串行' }} · 开始于 {{ executionTime(item.started_at) }}</span>
+              <span class="runtime-muted">{{ item.parallel ? '并行' : '串行' }}<template v-if="item.desktop_phase"> · {{ desktopPhaseLabels[item.desktop_phase] }}</template> · 开始于 {{ executionTime(item.started_at) }}</span>
             </li>
           </ul>
         </div>
@@ -177,8 +177,16 @@
         <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canSubmitPairing">{{ view.busy || (inShell && recovery.busy) ? '处理中…' : '确认配对' }}</button><button v-if="controller.automaticConnection && pairExpanded" type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy" @click="togglePairing">取消</button></div>
       </form>
 
-    <section v-show="showPlugins" class="runtime-panel" aria-labelledby="plugins-title">
-      <div class="runtime-section-heading"><h2 id="plugins-title">{{ inShell ? '已安装插件' : '插件' }}</h2><button v-if="controller.supportsPlugins" type="button" class="primary-button runtime-primary" :disabled="cannotAct || !view.plugins" @click="controller.importPackage()">安装 / 升级离线包</button></div>
+    <div v-if="showPlugins && inShell" class="runtime-plugin-navigation">
+      <div class="runtime-actions" role="group" aria-label="插件页面">
+        <button type="button" class="runtime-secondary" :aria-pressed="pluginPage === 'installed'" @click="pluginPage = 'installed'">已安装</button>
+        <button type="button" class="runtime-secondary" :aria-pressed="pluginPage === 'center'" @click="showPluginCenter">插件中心</button>
+      </div>
+      <button v-if="controller.supportsPlugins" type="button" class="primary-button runtime-primary" :disabled="cannotAct || !view.plugins" @click="controller.importPackage()">安装 / 升级离线包</button>
+    </div>
+    <slot v-if="showPlugins && inShell && pluginPage === 'center'" name="plugin-center" />
+    <section v-show="showPlugins && (!inShell || pluginPage === 'installed')" class="runtime-panel" aria-labelledby="plugins-title">
+      <div class="runtime-section-heading"><h2 id="plugins-title">{{ inShell ? '已安装插件' : '插件' }}</h2><button v-if="!inShell && controller.supportsPlugins" type="button" class="primary-button runtime-primary" :disabled="cannotAct || !view.plugins" @click="controller.importPackage()">安装 / 升级离线包</button></div>
       <p v-if="!controller.supportsPlugins" class="runtime-muted">{{ needsRecovery ? (inShell ? '暂时无法读取插件，原安装资料会保留。请在连接页检查。' : '当前故障状态下暂不读取插件列表，原安装资料会保留。先按上方连接处理步骤恢复。') : '当前 Runtime 尚未提供第一方插件管理能力。' }}</p>
       <p v-else class="runtime-muted">{{ controller.automaticConnection ? '安装插件后，即可在网页使用对应的本机工具。' : '选择已签名的兼容离线包，可安装、重装或回退。就绪状态为最近检查结果。' }}</p>
       <p v-if="view.selectionLabel" class="runtime-muted">已选择：{{ view.selectionLabel }}</p>
@@ -235,7 +243,7 @@ import type { RuntimeLogsPort } from './logContracts'
 import RuntimeLogsPanel from './RuntimeLogsPanel.vue'
 
 const props = defineProps<{ port: RuntimeManagementPort; logs?: RuntimeLogsPort; section?: 'connection' | 'plugins' | 'settings' }>()
-const emit = defineEmits<{ navigate: [section: 'connection' | 'settings' | 'logs'] }>()
+const emit = defineEmits<{ navigate: [section: 'connection' | 'settings' | 'logs']; openCatalog: [] }>()
 const controller = new RuntimeController(props.port)
 const view = controller.view
 const recovery = controller.recovery
@@ -243,6 +251,13 @@ const inShell = computed(() => props.section !== undefined)
 const showConnection = computed(() => !inShell.value || props.section === 'connection')
 const showPlugins = computed(() => !inShell.value || props.section === 'plugins')
 const showSettings = computed(() => props.section === 'settings')
+const pluginPage = ref<'installed' | 'center'>('installed')
+const desktopPhaseLabels = { waiting: '等待桌面', holding: '正在使用桌面', reporting: '结果回报中' }
+function showPluginCenter() {
+  if (pluginPage.value === 'center') return
+  pluginPage.value = 'center'
+  emit('openCatalog')
+}
 const pageTitle = computed(() => {
   if (inShell.value) return showSettings.value ? '设置' : showPlugins.value ? '插件' : '连接'
   return controller.automaticConnection ? '连接这台电脑' : '本机执行环境'
@@ -477,6 +492,9 @@ onUnmounted(() => { form.pairing_code = ''; recoveryForm.pairing_code = ''; cont
 .runtime-danger { color: var(--d-danger); }
 .runtime-pair-form { display: grid; gap: 16px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--d-line); }.runtime-pair-form .runtime-muted { margin: 0; }
 .runtime-plugin-list { padding: 0; margin: 12px 0 0; list-style: none; }
+.runtime-plugin-navigation { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin: 0 0 16px; }
+.runtime-plugin-navigation .runtime-actions { margin: 0; }
+.runtime-plugin-navigation [aria-pressed="true"] { border-color: var(--d-accent); color: var(--d-accent); }
 .runtime-plugin-list > li { display: grid; grid-template-columns: minmax(160px, 1fr) auto auto; align-items: center; gap: 10px 24px; padding: 14px 0; border-top: 1px solid var(--d-line); }
 .runtime-plugin-list > li:last-child { padding-bottom: 0; }
 .runtime-plugin-info { min-width: 0; }.runtime-plugin-info > .runtime-muted { margin: 4px 0 0; }

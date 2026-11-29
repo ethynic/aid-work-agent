@@ -27,10 +27,12 @@ function parallelOnlySequence(stack: TestStack): boolean[] {
 
 test('空闲领取不带 parallel_only；串行执行中带 parallel_only 并领走并行作业；串行结束恢复空参数', async () => {
   const occupancy: boolean[] = []
+  const desktopPhases: Array<[string, string]> = []
   const stack = await startTestStack({
     parallelTools: PARALLEL_TOOLS,
     claimWaitSeconds: 1,
     onDesktopOccupancy: occupied => occupancy.push(occupied),
+    onDesktopPhase: (id, phase) => desktopPhases.push([id, phase]),
   })
   stack.cloud.parallelClaimSupported = true
   try {
@@ -43,9 +45,12 @@ test('空闲领取不带 parallel_only；串行执行中带 parallel_only 并领
     await stack.cloud.waitFor(() => stack.cloud.getInvocation(c)!.state === 'succeeded', 15_000, '并行 C 在串行 A 执行中完成')
     assert.equal(stack.cloud.getInvocation(a)!.state === 'succeeded', false, '串行 A 尚未结束时 C 已完成（两调用并发在途）')
     assert.deepEqual(occupancy, [true], '并行完成不会清除串行任务的提示')
+    assert.deepEqual(desktopPhases, [[a, 'waiting'], [a, 'holding']], '并行不产生桌面状态，串行实际持锁后进入执行')
 
     await stack.cloud.waitFor(() => stack.cloud.getInvocation(b)!.state === 'succeeded', 15_000, '串行 B 在 A 结束后领取完成')
     assert.deepEqual(occupancy, [true, false, true, false], '只有实际持有桌面锁的两次串行任务各发一对通知')
+    assert.deepEqual(desktopPhases, [a, b].flatMap(id => [[id, 'waiting'], [id, 'holding'], [id, 'reporting']]),
+      '正常释放后才进入上报状态')
 
     const seq = parallelOnlySequence(stack)
     assert.equal(seq[0], false, '空闲首领不带 parallel_only')
@@ -115,6 +120,7 @@ test('旧服务端（心跳无 parallel_claim）：永远不带 parallel_only，
 
 test('并行作业不取桌面锁：外部占锁时串行 DESKTOP_RESOURCE_BUSY、并行照常成功', async () => {
   const occupancy: boolean[] = []
+  const desktopPhases: Array<[string, string]> = []
   const lockKey = 'a'.repeat(64)
   const holder = net.createServer((sock) => sock.destroy())
   await new Promise<void>((resolve) => holder.listen(desktopLockName(lockKey), () => resolve()))
@@ -125,6 +131,7 @@ test('并行作业不取桌面锁：外部占锁时串行 DESKTOP_RESOURCE_BUSY�
       desktopLockTimeoutMs: 1500,
       claimWaitSeconds: 1,
       onDesktopOccupancy: occupied => occupancy.push(occupied),
+      onDesktopPhase: (id, phase) => desktopPhases.push([id, phase]),
     })
     try {
       stack.cloud.parallelClaimSupported = true
@@ -138,6 +145,7 @@ test('并行作业不取桌面锁：外部占锁时串行 DESKTOP_RESOURCE_BUSY�
       // 若并行 C 也走了桌面锁，它同样会超时失败——成功即证明未取锁
       assert.equal(stack.cloud.callsFor(c).find((e) => e.type === 'result')!.payload['success'], true)
       assert.deepEqual(occupancy, [], '外部持锁时，本 Host 的等待和并行调用都不显示占用')
+      assert.deepEqual(desktopPhases, [[a, 'waiting'], [a, 'reporting']], '桌面仍被外部持有时，串行任务直接从等待转入上报超时')
     } finally {
       await stack.stop()
     }

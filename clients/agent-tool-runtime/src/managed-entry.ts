@@ -1,6 +1,6 @@
 /** Trusted direct Node child entry for H3; no TCP listener or CLI side effects. */
 import { randomUUID } from 'node:crypto'
-import { ManagementError, type RuntimeHost, type RuntimePlatform, type RuntimePlatformResponse } from '@aid/local-tool-host-core'
+import { ManagementError, validSelectedOnlineRelease, type RuntimeHost, type RuntimePlatform, type RuntimePlatformResponse } from '@aid/local-tool-host-core'
 import { openRuntimeHost, type RuntimeScreenIpc } from './runtimeHost.js'
 import { runtimeHomeDir } from './config.js'
 import { inspectConnectionRecovery, type RecoveryAction } from './connectionRecoveryInspection.js'
@@ -179,7 +179,8 @@ export function createRuntimePlatformIpc(channel: ManagementIpc, timeoutMs = 30_
     if (response.code !== 0) { item.reject(new ManagementError(response.code, response.error)); return }
     const snapshot = response.result
     if (!snapshot || typeof snapshot.staged_path !== 'string' || !snapshot.staged_path || !Number.isSafeInteger(snapshot.size)
-      || snapshot.size < 1 || typeof snapshot.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.sha256)) {
+      || snapshot.size < 1 || typeof snapshot.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.sha256)
+      || (snapshot.online_release !== undefined && !validSelectedOnlineRelease(snapshot.online_release))) {
       item.reject(new ManagementError(11, '本机文件选择快照无效')); return
     }
     item.resolve(snapshot)

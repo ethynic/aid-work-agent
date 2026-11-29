@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RuntimeApp from '../RuntimeApp.vue'
 import type { RuntimeManagementPort, ScreenState } from '../features/runtime/contracts'
 import type { RuntimeLogsPort } from '../features/runtime/logContracts'
+import type { RuntimeReleasePort, RuntimeReleaseView } from '../features/runtime/releaseContracts'
 
 const wrappers: VueWrapper[] = []
 const originalBridge = Object.getOwnPropertyDescriptor(window, 'agentDesktop')
@@ -48,10 +49,10 @@ function host(paired: boolean) {
   return port
 }
 
-function render(runtimeHost?: RuntimeManagementPort, logs?: RuntimeLogsPort) {
+function render(runtimeHost?: RuntimeManagementPort, logs?: RuntimeLogsPort, runtimeReleases?: RuntimeReleasePort) {
   const getState = vi.fn(async () => ({ status: 'disabled', currentVersion: '2.0.0' }))
   Object.defineProperty(window, 'agentDesktop', {
-    configurable: true, value: { runtime: { productProfile: 'acceptance' }, runtimeHost, logs, updates: { getState } },
+    configurable: true, value: { runtime: { productKind: 'runtime', productProfile: 'acceptance' }, runtimeHost, logs, runtimeReleases, updates: { getState } },
   })
   const wrapper = mount(RuntimeApp, { attachTo: document.body })
   wrappers.push(wrapper)
@@ -119,11 +120,59 @@ describe('Runtime application tabs', () => {
     }))
     await navigate(wrapper, '设置')
     expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('2.0.0')
+    expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('验收通道 · Windows x64')
     await navigate(wrapper, '日志')
     await navigate(wrapper, '连接')
     expect(wrapper.get('.runtime-connection').text()).toContain('原设备')
     expect(port.observe).toHaveBeenCalledOnce()
     expect(getState).toHaveBeenCalledOnce()
+  })
+
+  it('confirms the exact catalog release, keeps offline import available and opens a Runtime update only explicitly', async () => {
+    const port = host(true)
+    const initial: RuntimeReleaseView = {
+      channel: 'acceptance', currentVersion: '2.0.0', preferences: { runtime: false, plugins: false },
+      available: false, busy: false, catalog: [],
+    }
+    let listener: (state: RuntimeReleaseView) => void = () => {}
+    const releasePort = {
+      getState: vi.fn(async () => initial),
+      onState: vi.fn((callback: typeof listener) => { listener = callback; return vi.fn() }),
+      check: vi.fn(async () => {
+        listener({ ...initial, available: true, catalog: [{ id: 'ai.aidwork.wecom', version: '1.2.0', action: 'install' }], runtime: { version: '2.1.0', status: 'available' } })
+      }),
+      savePreferences: vi.fn(async () => {}),
+      installPlugin: vi.fn(async () => {}),
+      downloadRuntime: vi.fn(async () => {
+        listener({ ...initial, available: true, runtime: { version: '2.1.0', status: 'downloaded' } })
+      }),
+      openInstaller: vi.fn(async () => {}),
+    }
+    const { wrapper } = render(port, undefined, releasePort)
+    await flushPromises()
+    await navigate(wrapper, '插件')
+    await wrapper.findAll('button').find(button => button.text() === '插件中心')!.trigger('click')
+    await flushPromises()
+    expect(releasePort.check).toHaveBeenCalledOnce()
+    const center = wrapper.get('[aria-labelledby="plugin-center-title"]')
+    expect(center.text()).toContain('企业微信')
+    expect(wrapper.findAll('button').find(button => button.text() === '安装 / 升级离线包')!.isVisible()).toBe(true)
+    await center.findAll('button').find(button => button.text() === '安装')!.trigger('click')
+    expect(releasePort.installPlugin).not.toHaveBeenCalled()
+    await center.findAll('button').find(button => button.text() === '确认安装')!.trigger('click')
+    expect(releasePort.installPlugin).toHaveBeenCalledWith({ id: 'ai.aidwork.wecom', version: '1.2.0' })
+    await navigate(wrapper, '设置')
+    const settings = wrapper.get('[aria-labelledby="runtime-release-title"]')
+    const toggles = settings.findAll('input')
+    expect(toggles.every(input => !input.element.checked)).toBe(true)
+    await toggles[1]!.setValue(true)
+    expect(releasePort.savePreferences).toHaveBeenLastCalledWith({ runtime: false, plugins: true })
+    expect(releasePort.openInstaller).not.toHaveBeenCalled()
+    await settings.findAll('button').find(button => button.text() === '下载更新')!.trigger('click')
+    await flushPromises()
+    expect(releasePort.openInstaller).not.toHaveBeenCalled()
+    await settings.findAll('button').find(button => button.text() === '打开安装包')!.trigger('click')
+    expect(releasePort.openInstaller).toHaveBeenCalledWith('2.1.0')
   })
 
   it('uses the configured address for first pairing and retains the draft data when changing tabs', async () => {
@@ -195,7 +244,7 @@ describe('Runtime application tabs', () => {
       if (request.method === 'describe') return { ...base, result: { ...identity, api_major: 1, host_version: '0.2.28', features: ['events', 'execution_summary_v1'] } }
       if (request.method === 'getState') return { ...base, result: { ...identity, state: 'draining', connection: 'offline', supervisor: 'runtime_app', device: { device_id: 'preserved-device' } } }
       if (request.method === 'execution.summary') return { ...base, result: { ...identity, active: [
-        { invocation_id: 'one', tool_name: 'boss_list_jobs', started_at: 1795950010000, parallel: false },
+        { invocation_id: 'one', tool_name: 'boss_list_jobs', started_at: 1795950010000, parallel: false, desktop_phase: 'waiting' },
         { invocation_id: 'two', tool_name: 'wecom_send_status', started_at: 1795950011000, parallel: true },
       ], recent: { invocation_id: 'older', tool_name: 'wecom_probe', started_at: 1795950001000, finished_at: 1795950002000, parallel: false, status: 'unconfirmed' } } }
       return orig(request)
@@ -205,6 +254,7 @@ describe('Runtime application tabs', () => {
     expect(wrapper.get(execution).text()).toContain('正在收尾')
     expect(wrapper.get(execution).text()).toContain('当前本机工具调用（2）')
     expect(wrapper.get(execution).text()).toContain('boss_list_jobs')
+    expect(wrapper.get(execution).text()).toContain('等待桌面')
     expect(wrapper.get(execution).text()).toContain('wecom_send_status')
     expect(wrapper.get(execution).text()).toContain('结果待确认')
   })

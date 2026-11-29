@@ -54,6 +54,32 @@ test('new install is enabled but app readiness is independent and can recover on
   assert.equal(changed, 2, 'Installation and readiness each publish one synchronized fact change')
 })
 
+test('online releases bind identity and can neither overwrite a newer queued offline import nor reinstall a removed plugin', async t => {
+  const { store } = fixture(t)
+  const id = 'ai.aidwork.weixin'
+  const old = await pack({ version: '1.0.0', release: 'online-1' })
+  const later = await pack({ version: '2.0.0', release: 'offline-2' })
+  await store.initialize()
+  const wrongIdentity = { plugin_id: 'ai.aidwork.wecom', version: '1.0.0', require_installed: false }
+  await assert.rejects(store.import(old, wrongIdentity), /身份或版本/)
+  await assert.rejects(store.import(old, { ...wrongIdentity, plugin_id: id, version: '1.1.0' }), /身份或版本/)
+  assert.equal(store.list().length, 0, 'A valid publisher signature does not approve a different catalog identity')
+  await store.import(old, { plugin_id: id, version: '1.0.0', require_installed: false })
+  await store.disable(store.list()[0].installation_id)
+  const offline = store.import(later)
+  const online = store.import(old, { plugin_id: id, version: '1.0.0', require_installed: true })
+  await assert.rejects(online, /不会降级/)
+  await offline
+  assert.deepEqual(store.list().map(plugin => [plugin.version, plugin.enabled]), [['2.0.0', false]])
+  const removed = store.uninstall(store.list()[0].installation_id)
+  const upgrade = store.import(later, { plugin_id: id, version: '2.0.0', require_installed: true })
+  await assert.rejects(upgrade, /不在本机安装列表/)
+  await removed
+  assert.equal(store.list().length, 0, 'A queued update must respect the uninstall that committed ahead of it')
+  await store.import(old)
+  assert.equal(store.list()[0].version, '1.0.0', 'The explicit offline entry retains its normal recovery and downgrade behavior')
+})
+
 test('verified BOSS remains available without a provider-specific bootstrap exception', async t => {
   const { store, options } = fixture(t, async () => ({ ready: false, reason: '调试 Chrome 尚未启动' }))
   await store.initialize(); await store.import(await pack({ provider: 'ai.aidwork.boss-recruiting' }))

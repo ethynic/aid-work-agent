@@ -4,6 +4,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import semver from 'semver'
 import { ManagementError, type PluginSummary } from '../management.js'
+import type { SelectedOnlineRelease } from '../platform.js'
 import { extractVerifiedPackage, FIRST_PARTY_PROVIDERS, PACKAGE_LIMITS, parseToolDeclaration, readSignedEnvelope, sha256, verifyOfflinePackage, verifyReleasePlatform, verifyRuntimeManifest, type PackagePlatform, type PublisherTrust, type ReleaseEnvelope, type RuntimeManifest, type ToolDeclaration, type VerifiedPackage } from './package.js'
 import { providerKeyOfPlugin } from '../legacy/providers.js'
 
@@ -249,15 +250,28 @@ export class PluginStore {
     if (changed) this.options.onChanged?.()
   }
 
-  async import(bytes: Buffer): Promise<void> {
+  async import(bytes: Buffer, online?: SelectedOnlineRelease): Promise<void> {
     // Freeze the selected byte snapshot before the first await; callers retain their own Buffer.
     const snapshot = Buffer.from(bytes)
     return this.serialize(async () => {
       this.clearPending()
       const verificationInputs = this.verificationInputs()
       const pkg = await verifyOfflinePackage(snapshot, this.options.trust, this.options.platform, this.allowedProviders)
-      await this.assertRetainedRelease(pkg)
       const previous = this.records.find(record => record.plugin_id === pkg.envelope.provider_id)
+      if (online) {
+        if (pkg.envelope.provider_id !== online.plugin_id || pkg.envelope.provider_version !== online.version) {
+          throw new ManagementError(8, '插件包身份或版本与批准的发行记录不匹配')
+        }
+        if ((!previous || previous.uninstalled) && online.require_installed) throw new ManagementError(8, '该插件已不在本机安装列表，升级已取消')
+        if (previous && !previous.uninstalled) {
+          if (semver.gt(previous.version, online.version)) throw new ManagementError(8, '本机已有更高版本，在线安装不会降级')
+          if (previous.version === online.version && (previous.release_id !== pkg.envelope.provider_release_id
+              || previous.package_digest !== pkg.envelope.package_digest || previous.manifest_digest !== pkg.envelope.manifest_digest)) {
+            throw new ManagementError(8, '同一发布版本的内容发生变化')
+          }
+        }
+      }
+      await this.assertRetainedRelease(pkg)
       if (previous) {
         if (previous.release_id === pkg.envelope.provider_release_id) {
           if (previous.package_digest !== pkg.envelope.package_digest || previous.manifest_digest !== pkg.envelope.manifest_digest) throw new ManagementError(8, '同一发布版本的内容发生变化')

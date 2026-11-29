@@ -18,6 +18,9 @@ import { RuntimeConnectionRecovery } from './runtimeConnectionRecovery.js'
 import { RuntimeCleanConnection, RuntimeServerPreference, readRuntimeConnectionInfo } from './runtimeCleanConnection.js'
 import { cleanupRuntimePreviousHome, prepareRuntimeInstallation, rotateRuntimeConnection, selectRuntimeConnection } from './runtimeInstallation.js'
 import { RuntimeSelections } from './runtimeSelection.js'
+import { RuntimeReleases } from './runtimeReleases.js'
+import { RuntimeReleaseError, type RuntimeReleaseEntry } from './runtimeReleaseIndex.js'
+import { installApprovedPlugin, readRuntimeReleaseBinding, readRuntimeReleaseInventory, scheduleRuntimeInstaller } from './runtimeReleaseIntegration.js'
 import { RuntimeStartup, runtimeLoginLaunch, resumeRuntimeAtLogin } from './runtimeStartup.js'
 import { RuntimeUpdateIntent, runtimeUpdateExit, RUNTIME_UPDATE_EXIT_ARGUMENT, shouldResumeRuntime, type RuntimeExitMode } from './runtimeUpdate.js'
 import { applicationMenuTemplate, resolvePlatformWindowOptions, shouldQuitWhenAllWindowsClosed } from './platform.js'
@@ -99,6 +102,9 @@ let pendingDeepLink: string | null = null
 let runtimeSupervisor: RuntimeSupervisor | null = null
 let runtimeConnectionRecovery: RuntimeConnectionRecovery | RuntimeCleanConnection | null = null
 let runtimeSelections: RuntimeSelections | null = null
+let runtimeReleases: RuntimeReleases | null = null
+const runtimeReleaseDirectory = path.join(app.getPath('userData'), 'online-releases-v1')
+let pendingReleaseInstaller: { entry: RuntimeReleaseEntry; file: string; expiresAt: number } | null = null
 let runtimeTray: Tray | null = null
 let trayStartup: RuntimeStartup | null = null
 /** 画面会话期间托盘提示「正在被远程查看」（设计 6.1）；状态由 Main 保存 */
@@ -154,6 +160,7 @@ function attachRuntimeSupervisor(home: string): void {
     },
   })
   runtimeSupervisor = supervisor
+  runtimeReleases?.bindingChanged()
   if (product.kind === 'runtime' && !smokeMode) {
     const protectionModule = () => import(pathToFileURL(path.join(path.dirname(product.hostEntry!), 'dpapi.js')).href)
     updateIntent = new RuntimeUpdateIntent(app.getPath('userData'), product.appId, home, {
@@ -161,6 +168,65 @@ function attachRuntimeSupervisor(home: string): void {
       unprotect: async value => (await protectionModule()).dpapiUnprotect(value),
     })
   }
+}
+
+function initializeRuntimeReleases(): void {
+  if (product.kind !== 'runtime' || process.platform !== 'win32' || !product.hostEntry || !app.isPackaged || smokeMode) return
+  const hostEntry = product.hostEntry
+  runtimeReleases = new RuntimeReleases({
+    channel: product.profile, currentVersion: app.getVersion(), publicKey: product.releasePublicKey,
+    directory: runtimeReleaseDirectory,
+    binding: async () => {
+      const home = product.runtimeHome
+      const changing = () => runtimeConnectionRecovery?.busy || maintenanceRequested || exitPending
+      if (changing()) return null
+      const binding = await readRuntimeReleaseBinding(home, async value => {
+        const { dpapiUnprotect } = await import(pathToFileURL(path.join(path.dirname(hostEntry), 'dpapi.js')).href)
+        return dpapiUnprotect(value)
+      })
+      return changing() || product.runtimeHome !== home ? null : binding
+    },
+    inventory: async () => {
+      if (!runtimeSupervisor) throw new RuntimeReleaseError('本机 Runtime 尚未就绪。')
+      return readRuntimeReleaseInventory(runtimeSupervisor)
+    },
+    installPlugin: async (entry, file, operationFile, requireInstalled) => {
+      const host = runtimeSupervisor, selections = runtimeSelections, window = mainWindow
+      if (!host || !selections || !window || window.isDestroyed()) throw new RuntimeReleaseError('本机 Runtime 尚未就绪。')
+      const owner = window.webContents.id
+      return installApprovedPlugin({
+        host, selections, owner, entry, file, operationFile, requireInstalled,
+        current: () => runtimeSupervisor === host && runtimeSelections === selections && mainWindow === window && !window.isDestroyed()
+          && !runtimeConnectionRecovery?.busy && !exitPending && !maintenanceRequested,
+      })
+    },
+    openInstaller: async (entry, file, markPending, expiresAt) => {
+      const host = runtimeSupervisor
+      const unavailable = () => !host || host !== runtimeSupervisor || !updateIntent || runtimeConnectionRecovery?.busy || maintenanceRequested || exitPending
+      if (unavailable() || !host) throw new RuntimeReleaseError('连接或退出操作正在进行，请稍后打开安装包。')
+      const state = await host.request({ request_id: randomUUID(), method: 'getState', params: {} })
+      const result = state.result as { state?: string; instance_id?: string } | null
+      if (state.code !== 0 || result?.instance_id !== host.instanceId || !['running', 'stopped'].includes(result?.state ?? '')) {
+        throw new RuntimeReleaseError('请等待 Runtime 稳定后再打开安装包。')
+      }
+      if (result?.state === 'running') {
+        const summary = await host.request({ request_id: randomUUID(), method: 'execution.summary', params: {} })
+        const execution = summary.result as { active?: unknown[]; instance_id?: string } | null
+        if (summary.code !== 0 || execution?.instance_id !== host.instanceId || !Array.isArray(execution?.active) || execution.active.length) {
+          throw new RuntimeReleaseError('请等待当前任务完成后再打开安装包。')
+        }
+      }
+      if (unavailable()) throw new RuntimeReleaseError('连接或退出操作正在进行，请稍后打开安装包。')
+      markPending()
+      pendingReleaseInstaller = { entry, file, expiresAt }
+      maintenanceRequested = true
+      updateRequested = true
+      app.quit()
+    },
+    onChange: state => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:runtime:releases:changed', state)
+    },
+  })
 }
 
 let runtimeDesktopOccupancy: RuntimeDesktopOccupancy | undefined
@@ -424,6 +490,15 @@ function registerDesktopIpc(): void {
     if (!runtimeLogs) throw new Error('当前产品没有本机日志功能')
     return runtimeLogs.export(input)
   })
+  const releases = runtimeReleases
+  if (releases) {
+    ipcMain.handle('desktop:runtime:releases:state', event => { assertTrustedSender(event); return releases.snapshot() })
+    ipcMain.handle('desktop:runtime:releases:check', event => { assertTrustedSender(event); return releases.check() })
+    ipcMain.handle('desktop:runtime:releases:preferences', (event, value: unknown) => { assertTrustedSender(event); releases.setPreferences(value) })
+    ipcMain.handle('desktop:runtime:releases:download', event => { assertTrustedSender(event); return releases.downloadRuntime() })
+    ipcMain.handle('desktop:runtime:releases:open-installer', (event, value: unknown) => { assertTrustedSender(event); return releases.openRuntimeInstaller(value) })
+    ipcMain.handle('desktop:runtime:releases:install-plugin', (event, value: unknown) => { assertTrustedSender(event); return releases.installPlugin(value) })
+  }
   ipcMain.handle('desktop:runtime:request', async (event, request: unknown) => {
     assertTrustedSender(event)
     if (!runtimeSupervisor) throw new Error('当前产品没有本机Runtime管理能力')
@@ -471,7 +546,9 @@ function registerDesktopIpc(): void {
   ipcMain.handle('desktop:runtime:reconfigure-connection', async (event, input: unknown) => {
     assertTrustedSender(event)
     if (product.kind !== 'runtime' || !runtimeConnectionRecovery || maintenanceRequested || exitPending) throw new Error('当前状态不能恢复连接，请等待退出或更新完成')
-    return runtimeConnectionRecovery.reconfigure(input)
+    const result = await runtimeConnectionRecovery.reconfigure(input)
+    if (result.status === 'complete') runtimeReleases?.bindingChanged()
+    return result
   })
   ipcMain.handle('desktop:runtime:choose-package', async (event, input: unknown) => {
     assertTrustedSender(event)
@@ -756,8 +833,9 @@ if (!hasSingleInstanceLock) {
           runtimeConnectionRecovery = new RuntimeCleanConnection({ metadataHome: cleanInstallation.metadataHome,
             hostEntry: product.hostEntry, legacyHome, previousHome: cleanInstallation.priorHome,
             home: () => product.runtimeHome!, supervisor: () => runtimeSupervisor!,
-            beforeChange: async () => { await runtimeSelections?.invalidate(); await updateIntent?.clear() },
+            beforeChange: async () => { runtimeReleases?.bindingChanged(); await runtimeSelections?.invalidate(); await updateIntent?.clear() },
             afterChange: async () => {
+              runtimeReleases?.bindingChanged()
               for (const home of pendingCleanup) await cleanupRuntimePreviousHome(installationOptions, home).catch(() => 'cleanup_failed')
               pendingCleanup.clear()
             },
@@ -792,9 +870,11 @@ if (!hasSingleInstanceLock) {
       // Existing local logs remain available even when Host initialization fails.
       logLifecycle('runtime-host-initialization-failed')
     }
+    initializeRuntimeReleases()
     registerDesktopIpc()
     await registerRendererProtocol()
     await createWindow()
+    runtimeReleases?.start()
     if (product.kind === 'runtime' && !smokeMode) {
       const startup = app.isPackaged && process.platform === 'win32'
         ? new RuntimeStartup(app, app.getPath('userData'), process.execPath, product.appId) : null
@@ -856,8 +936,9 @@ if (!hasSingleInstanceLock) {
     desktopUpdater?.stop()
     // 退出清理（设计 6.1）：先销毁采集窗口，不等网络（画面随窗口消失）
     screenCapture.destroy()
-    if (runtimeConnectionRecovery instanceof RuntimeCleanConnection) runtimeConnectionRecovery.dispose()
     if (!runtimeSupervisor || exitAllowed) {
+      if (runtimeConnectionRecovery instanceof RuntimeCleanConnection) runtimeConnectionRecovery.dispose()
+      runtimeReleases?.dispose()
       runtimeDesktopOccupancy?.setOccupied(false)
       runtimeTray?.destroy()
       return
@@ -868,7 +949,7 @@ if (!hasSingleInstanceLock) {
     exitPending = true
     void (async () => {
       const intent = updateIntent
-      const exitMode = (): RuntimeExitMode => updateRequested ? 'update' : maintenanceRequested ? 'uninstall' : 'quit'
+      const exitMode = (): RuntimeExitMode => pendingReleaseInstaller || updateRequested ? 'update' : maintenanceRequested ? 'uninstall' : 'quit'
       let previousState: unknown
       let recordedMode: RuntimeExitMode | undefined
       await runtimeSupervisor!.stopAndExit(undefined, intent ? async ({ state }) => {
@@ -884,12 +965,27 @@ if (!hasSingleInstanceLock) {
         recordedMode = mode
         mode = exitMode()
       }
+      if (pendingReleaseInstaller) {
+        const { file, entry, expiresAt } = pendingReleaseInstaller
+        try {
+          await scheduleRuntimeInstaller(file, entry, { nodeExecutable: product.nodeExecutable!, stateDirectory: runtimeReleaseDirectory,
+            systemRoot: process.env.SystemRoot ?? 'C:\\Windows', pid: process.pid, executable: process.execPath, expiresAt })
+        } catch {
+          attachRuntimeSupervisor(product.runtimeHome!)
+          throw new RuntimeReleaseError('无法打开 Windows 安装包，请重试。')
+        }
+      }
       exitAllowed = true; app.quit()
-    })().catch(async () => {
+    })().catch(async (error: unknown) => {
       quitting = false
       const action = maintenanceRequested ? (updateRequested ? '升级' : '卸载') : '退出'
       maintenanceRequested = false; updateRequested = false
+      pendingReleaseInstaller = null
       if (mainWindow) revealWindow(mainWindow)
+      if (error instanceof RuntimeReleaseError) {
+        await dialog.showMessageBox({ type: 'warning', title: '未能打开安装包', message: error.message })
+        return
+      }
       await dialog.showMessageBox({ type: 'warning', title: '执行仍需收尾', message: `当前任务仍在收尾，${action}暂未完成。程序和任务记录保留。请在“连接检查与恢复”中检查并恢复网络；停止仍失败时点击“登记重启恢复”，登记成功后正常重启Windows，再继续恢复或安装。历史记录待核对不会阻止退出客户端。` })
     }).finally(() => { exitPending = false })
   })

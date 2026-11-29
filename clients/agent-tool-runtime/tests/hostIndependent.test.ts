@@ -158,7 +158,7 @@ test('managed Runtime only restores its own device’s bounded execution summary
   try {
     const metadata = join(home, 'execution-summary-v1.json')
     const config = join(home, 'config.json')
-    writeFileSync(metadata, JSON.stringify({ version: 1, device_id: 'original', recent: { ...stored, arguments: ['private'] } }))
+    writeFileSync(metadata, JSON.stringify({ version: 1, device_id: 'original', recent: { ...stored, arguments: ['private'], desktop_phase: 'reporting' } }))
     writeFileSync(join(home, 'credentials.bin'), await dpapiProtect('f'.repeat(64)))
     writeFileSync(config, JSON.stringify({ server: 'http://127.0.0.1:1', device_id: 'original' }))
     const review = async (expected: RecentExecution | null) => {

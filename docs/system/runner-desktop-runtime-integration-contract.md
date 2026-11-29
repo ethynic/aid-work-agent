@@ -511,13 +511,17 @@ Host 以已有桌面互斥锁的实际取得与释放为唯一来源，向当前
 
 画面会话继续沿用 `HostState.screen` 与 `screen.stop`。Runtime 壳跨页展示同一会话投影，停止画面与释放桌面锁各自生效。实施与验收见[客户端计划](../plans/plan-runtime-console-updates.md)和[串流计划](../plans/plan-runtime-screen-stream.md)。
 
+只读 `execution.summary` 的串行活动项可带 `desktop_phase`，依次表示实际等待桌面锁 `waiting`、持有 `holding` 或结果回报 `reporting`。缺省保持既有展示。并行项及最近记录不携带该字段。此字段用于本机显示，执行、许可与结果投递继续走现有流程。
+
 ### 8.5 Runtime 制品分发与更新索引 v1
 
 已配对 Runtime 经当前服务的 HTTPS 使用原设备 Bearer 认证访问 `GET /api/local-tools/runtime/releases/{channel}/index` 和 `GET /api/local-tools/runtime/releases/{channel}/artifacts/{artifact_id}`。`channel` 为 acceptance 或 production。服务端从有效设备记录取租户及设备身份，为两个入口独立校验发布范围。旧端无需调用新增 API。
 
 索引响应是 `{payload,signature}`，两字段均为标准 Base64，签名为 Ed25519，覆盖解码后的原始 UTF-8 JSON 字节。payload 必填 `schema_version=1`、`product="aid-runtime"`、channel、tenant_id、sequence、expires_at、entries，`device_ids` 可选且仅在非空时限制指定设备。sequence 按同一分发范围递增，expires_at 是 Unix 毫秒整数。每项必填 kind、id、version、artifact_id、filename、platform、bytes、sha256、install_mode。kind 为 runtime 或 plugin，平台 v1 为 win-x64，Runtime 模式 manual，插件模式 plugin。version 为三段式数字版本。artifact_id 等于该制品的小写 SHA-256，filename 为经过约束的独立 EXE 或插件 ZIP 文件名。条目可选最低 Runtime/Host 版本及最高 Runtime 版本，字段为 `min_runtime_version`、`min_host_version`、`max_runtime_version`。
 
-授权的本地发布步骤是索引的唯一写入者。制品按 SHA-256 保存在 `artifacts/<artifact_id>`，当前批准索引按通道及租户分开。仅分发仍在当前有效签名索引中的制品。单制品最多 512 MiB，索引最多 256 项，签名载荷和响应分别最多 384 KiB 和 530 KiB。Main 按产品通道使用随包发布的公钥验证，并核对适用范围、序号、期限以及安装字节，使用只读投影提供给 renderer。插件继续通过 Host 原有包信任、暂存和安装事务。详见[客户端设计](runtime-plugin-host-architecture-design.md#172-发行索引和客户下载)与[计划](../plans/plan-runtime-console-updates.md)。
+授权的本地发布步骤是索引的唯一写入者。制品按 SHA-256 保存在 `artifacts/<artifact_id>`，当前批准索引按通道及租户分开。仅分发仍在当前有效签名索引中的制品。单制品最多 512 MiB，索引最多 256 项，签名载荷和响应分别最多 384 KiB 和 530 KiB。Main 使用完整的 HTTPS 配对地址，包括配对时使用的部署路径前缀。发行索引和制品请求均拒绝重定向。Main 按产品通道使用随包发布的公钥验证，并核对适用范围、序号、期限以及安装字节，使用只读投影提供给 renderer。插件继续通过 Host 原有包信任、暂存和安装事务。详见[客户端设计](runtime-plugin-host-architecture-design.md#172-发行索引和客户下载)与[计划](../plans/plan-runtime-console-updates.md)。
+
+H3 私有选包快照与 Host 对应的持久暂存记录可选带 `online_release: {plugin_id, version, require_installed}`。Main 从已验签索引下载并校验制品后写入。首装传 `require_installed: false`，手动和自动升级传 `true`。Host 在既有安装队列中核对真实签名包的标识、版本和当前已安装版本。排队期间已卸载的插件不会被本次升级重新安装。普通离线选包沿用缺省行为。H1 管理方法、参数、响应和已保存离线记录维持兼容。
 
 ## 9. 兼容验收矩阵
 

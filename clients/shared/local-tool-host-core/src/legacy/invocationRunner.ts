@@ -26,7 +26,7 @@ import { ProviderCheckError, ProviderCrashError } from './providerManager.js'
 import { DesktopLockTimeoutError, desktopLockName, withDesktopLock } from './desktopLock.js'
 import { appendJournalEntry, JournalWriteError } from './journal.js'
 import { backoffSleep, deliverOutboxEntry, type OutboxEntry, type OutboxOutcome, ResultOutbox, resultOutboxDir } from './resultOutbox.js'
-import type { ExecutionStatus } from '../management.js'
+import type { DesktopPhase, ExecutionStatus } from '../management.js'
 import { runtimeHomeDir } from './config.js'
 import { logError, logInfo } from './log.js'
 import { acquireWritePermit, PermitAcquireError, type WritePermit } from './writeAuthorize.js'
@@ -82,6 +82,7 @@ export interface RunnerDeps {
   onEvent?: (message: string) => void
   onLocalResult?: (status: ExecutionStatus) => void
   onDesktopOccupancy?: (occupied: boolean) => void
+  onDesktopPhase?: (invocationId: string, phase: DesktopPhase) => void
   /** 契约 2.20：并行作业执行——跳过桌面资源锁（声明 parallel 的工具可与任何作业并发），
    *  Provider 调用走并行 lane（同 Provider 可与串行调用并发）。v2 门禁、写许可、journal、
    *  beforeProviderCall、取消/进度/租约/回执/补传通路全部不变；缺省串行（现状）。 */
@@ -487,6 +488,9 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   let lockBusy = false
   let providerStarted = false
   let lockEnterMs = Date.now()
+  const notifyDesktopPhase = (desktopPhase: DesktopPhase) => {
+    try { deps.onDesktopPhase?.(inv.invocation_id, desktopPhase) } catch { /* Advisory execution summary. */ }
+  }
   try {
     // started has been accepted and the forwarder renews the lease during slow disk reads.
     // Plugin integrity is established before acquiring the desktop or requesting a write permit.
@@ -500,9 +504,18 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     // 并行作业（契约 2.20）：声明 parallel 的工具不取桌面锁，锁内前置与 Provider 调用同序直接执行。
     const enterLock = deps.parallel === true
       ? (body: () => Promise<Record<string, unknown> | null>) => body()
-      : (body: () => Promise<Record<string, unknown> | null>) =>
-        withDesktopLock(lockName, body, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal,
-          onOccupancy: deps.onDesktopOccupancy })
+      : async (body: () => Promise<Record<string, unknown> | null>) => {
+        notifyDesktopPhase('waiting')
+        try {
+          return await withDesktopLock(lockName, () => {
+            notifyDesktopPhase('holding')
+            return body()
+          }, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal,
+            onOccupancy: deps.onDesktopOccupancy })
+        } finally {
+          notifyDesktopPhase('reporting')
+        }
+      }
     if (abortController.signal.aborted) {
       lockPreabort = preabortFinal({ success: false, code: forwarder.authorityLost ? 'EXECUTION_AUTHORITY_LOST' : 'CANCELLED',
         message: '执行已停止，未开始 Provider 调用', retryable: false, safe_to_retry: false })

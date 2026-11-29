@@ -14,12 +14,43 @@
       "result": {
         "instance_id": "host-B-1", "revision": 5,
         "active": [
-          { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false },
+          { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "desktop_phase": "waiting" },
           { "invocation_id": "parallel-1", "tool_name": "wecom_send_status", "started_at": 1795950012000, "parallel": true }
         ],
         "recent": { "invocation_id": "earlier", "tool_name": "wecom_probe", "started_at": 1795950001000, "parallel": true, "finished_at": 1795950002000, "status": "unconfirmed" }
       }
     }
+  },
+  {
+    "name": "execution_summary_legacy_phase_omission",
+    "schema": "execution-summary.schema.json",
+    "valid": true,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false }
+    ], "recent": null }
+  },
+  {
+    "name": "execution_summary_rejects_phase_on_parallel_item",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "parallel-1", "tool_name": "wecom_send_status", "started_at": 1795950012000, "parallel": true, "desktop_phase": "holding" }
+    ], "recent": null }
+  },
+  {
+    "name": "execution_summary_rejects_phase_on_recent_item",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [],
+      "recent": { "invocation_id": "earlier", "tool_name": "wecom_probe", "started_at": 1795950001000, "finished_at": 1795950002000, "parallel": false, "status": "unconfirmed", "desktop_phase": "reporting" } }
+  },
+  {
+    "name": "execution_summary_rejects_unknown_desktop_phase",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "desktop_phase": "queued" }
+    ], "recent": null }
   },
   {
     "name": "execution_summary_rejects_payload",
