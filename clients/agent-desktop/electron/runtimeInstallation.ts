@@ -242,27 +242,38 @@ export async function prepareRuntimeInstallation(options: RuntimeInstallationOpt
   }
   return { home: current.home, metadataHome: root, metadataDirectory: root, installationId: current.id, priorHome: current.priorHome, migrated, fresh }
 }
-/** Called after the owned Host is stopped, under the Main registration lease. */
-export async function rotateRuntimeConnection(options: RuntimeInstallationOptions, currentHome: string): Promise<string> {
+/** Prepare candidate data before changing the active pointer, under the Main registration lease. */
+export async function rotateRuntimeConnection(options: RuntimeInstallationOptions, currentHome: string, prepare?: (home: string) => Promise<void>): Promise<string> {
   const root = runtimeInstallationMetadata(options), current = readPointer(root)
   if (!current || !same(current.home, currentHome)) throw new Error('连接已被另一个客户端更新，请刷新连接状态')
   const home = path.join(path.dirname(root), 'connections', randomUUID()); assertDirectory(home)
   await migratePlugins(options, currentHome, home)
+  await prepare?.(home)
+  if (prepare) {
+    const latest = readPointer(root)
+    if (latest?.id !== current.id || !same(latest.home, current.home)) throw new Error('连接已被另一个客户端更新，请刷新连接状态')
+  }
   atomic(path.join(root, 'current.json'), JSON.stringify({ ...current, home, priorHome: currentHome, initialized: true }))
   // The current registration may still reference the former home; cleanup
   // recognizes that and defers. Main can call the same helper after activation.
-  await cleanupRuntimePreviousHome(options, currentHome)
+  if (!prepare) await cleanupRuntimePreviousHome(options, currentHome)
   return home
 }
 /** Resume only a previously allocated connection in the current installation. */
-export async function selectRuntimeConnection(options: RuntimeInstallationOptions, target: string): Promise<string> {
+export async function selectRuntimeConnection(options: RuntimeInstallationOptions, target: string, prepare?: (home: string) => Promise<void>): Promise<string> {
   const root = runtimeInstallationMetadata(options), current = readPointer(root)
   if (!current) throw new Error('当前安装尚未登记')
   if (current.priorHome && same(target, current.priorHome) && !same(target, current.home)) throw new Error('旧连接已被替换，请继续使用新的连接目录')
   assertHome(root, target, current.id)
   if (!existsSync(target)) throw new Error('已分配的新连接目录不存在')
   assertDirectory(target)
-  atomic(path.join(root, 'current.json'), JSON.stringify({ ...current, home: target, initialized: true }))
+  await prepare?.(target)
+  if (prepare) {
+    const latest = readPointer(root)
+    if (latest?.id !== current.id || !same(latest.home, current.home)) throw new Error('连接已被另一个客户端更新，请刷新连接状态')
+  }
+  atomic(path.join(root, 'current.json'), JSON.stringify({ ...current, home: target,
+    ...(prepare && !same(target, current.home) ? { priorHome: current.home } : {}), initialized: true }))
   return target
 }
 /** Best effort only. Never deletes stable registration or follows old links. */

@@ -1,5 +1,35 @@
 [
   {
+    "name": "execution_summary_request",
+    "schema": "management-request.schema.json",
+    "valid": true,
+    "value": { "request_id": "read-execution", "method": "execution.summary", "params": {} }
+  },
+  {
+    "name": "execution_summary_response",
+    "schema": "management-response.schema.json",
+    "valid": true,
+    "value": {
+      "request_id": "read-execution", "method": "execution.summary", "code": 0, "error": "",
+      "result": {
+        "instance_id": "host-B-1", "revision": 5,
+        "active": [
+          { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false },
+          { "invocation_id": "parallel-1", "tool_name": "wecom_send_status", "started_at": 1795950012000, "parallel": true }
+        ],
+        "recent": { "invocation_id": "earlier", "tool_name": "wecom_probe", "started_at": 1795950001000, "parallel": true, "finished_at": 1795950002000, "status": "unconfirmed" }
+      }
+    }
+  },
+  {
+    "name": "execution_summary_rejects_payload",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "arguments": {} }
+    ], "recent": null }
+  },
+  {
     "name": "describe_request",
     "schema": "management-request.schema.json",
     "valid": true,

@@ -21,10 +21,11 @@ import { replayPendingOutbox } from './resultOutbox.js'
 import { pruneCompletedJournals } from './completionProof.js'
 import { dirname } from 'node:path'
 import { logError, logInfo } from './log.js'
+import type { ExecutionStatus } from '../management.js'
 
 export interface PollLoopOptions {
   api: ApiClient
-  runnerDeps: Omit<RunnerDeps, 'api' | 'shutdownSignal' | 'onEvent'>
+  runnerDeps: Omit<RunnerDeps, 'api' | 'shutdownSignal' | 'onEvent' | 'onLocalResult'>
   heartbeatIntervalMs?: number
   claimWaitSeconds?: number
   backoffBaseMs?: number
@@ -32,8 +33,8 @@ export interface PollLoopOptions {
   onEvent?: (message: string) => void
   /** 测试钩子：每次心跳尝试的时间戳（退避序列断言用） */
   onHeartbeatAttempt?: (timestamp: number) => void
-  onInvocationStart?: (inv: ClaimedInvocation) => void
-  onInvocationEnd?: (inv: ClaimedInvocation) => void
+  onInvocationStart?: (inv: ClaimedInvocation, parallel: boolean) => void
+  onInvocationEnd?: (inv: ClaimedInvocation, status: ExecutionStatus) => void
   capabilities?: () => Record<string, unknown>
   /** Re-read local dispatch metadata so first-use failure withdraws both digest and body. */
   pluginManifests?: Record<string, SignedPluginManifest> | (() => Record<string, SignedPluginManifest>)
@@ -346,7 +347,7 @@ export class PollLoop {
   private handleClaimed(inv: ClaimedInvocation): Promise<void> | null {
     const parallel = this.serverParallelClaim && this.isParallelInvocation(inv)
     this.emit(`领取 invocation ${inv.invocation_id} tool=${inv.tool_name}${parallel ? '（并行）' : ''}`)
-    this.opts.onInvocationStart?.(inv)
+    this.opts.onInvocationStart?.(inv, parallel)
     if (parallel) {
       this.startRunner(inv, { parallel: true, releaseSerial: false })
       return null
@@ -365,6 +366,7 @@ export class PollLoop {
   /** 启动 tracked runner（串行 + 并行统一入账）：promise 永不 reject（runner 内部已兜底），
    *  settle 时清理在途记录并按需解除串行占用。 */
   private startRunner(inv: ClaimedInvocation, opts: { parallel: boolean; releaseSerial: boolean }): Promise<void> {
+    let status: ExecutionStatus = 'unconfirmed'
     const runner = (async () => {
       try {
         await runInvocation(inv, {
@@ -372,6 +374,7 @@ export class PollLoop {
           api: this.opts.api,
           shutdownSignal: this.runnerShutdown.signal,
           onEvent: this.opts.onEvent,
+          onLocalResult: result => { status = result },
           ...(opts.parallel ? { parallel: true } : {}),
         })
       } catch (err) {
@@ -382,7 +385,7 @@ export class PollLoop {
     const tracked = runner.finally(() => {
       this.inFlight.delete(tracked)
       if (opts.releaseSerial) this.serialOccupied = false
-      this.opts.onInvocationEnd?.(inv)
+      this.opts.onInvocationEnd?.(inv, status)
     })
     this.inFlight.set(tracked, inv.invocation_id)
     return tracked

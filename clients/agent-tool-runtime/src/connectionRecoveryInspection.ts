@@ -1,10 +1,19 @@
 import { type RuntimeHost } from '@aid/local-tool-host-core'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { diagnosis, diagnoseConnection, identityDigest, type ConnectionDiagnosis } from './connectionDiagnosis.js'
 import { checkConnectionRecoveryResources, registerConnectionRecoveryReboot } from './connectionRecoveryResources.js'
 
-export type RecoveryAction = 'diagnose' | 'prepare_preserve' | 'prepare_new' | 'prepare_reboot'
+export type RecoveryAction = 'diagnose' | 'prepare_preserve' | 'prepare_new' | 'prepare_reboot' | 'pairing_ready'
 export interface RecoveryInspection { diagnosis: ConnectionDiagnosis; resources_safe: boolean; identity_digest: string | null }
 export async function inspectConnectionRecovery(host: RuntimeHost, home: string, node: string, action: RecoveryAction): Promise<RecoveryInspection> {
+  if (action === 'pairing_ready') return host.inspectConnectionRecovery(async owns => {
+    const { state } = host.getState()
+    const idle = !owns && (state === 'stopped' || (state === 'blocked' && !existsSync(join(home, 'host-running.json'))))
+    return { diagnosis: idle ? diagnosis('PAIRING_READY', '当前执行已停稳，可以配对', [])
+      : diagnosis('EXECUTION_ACTIVE', '原执行尚未停稳', ['先停止当前执行并等待任务收尾。']),
+      resources_safe: idle, identity_digest: null }
+  })
   return host.inspectConnectionRecovery(async owns => {
     if (owns) {
       if (action === 'prepare_reboot') {

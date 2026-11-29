@@ -35,6 +35,29 @@ function request(host, method, params = {}) { return host.request({ request_id: 
 function lifecycleDeferred() { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 async function drain() { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)) }
 
+test('execution summary negotiates independently of the original Host state and shares revision notifications', async t => {
+  const producer = adapter()
+  const active = [{ invocation_id: 'exec-1', tool_name: 'boss_list_jobs', started_at: 1000, parallel: false }]
+  const recent = { ...active[0], invocation_id: 'exec-0', finished_at: 1100, status: 'unconfirmed' }
+  let changed
+  producer.observeExecution = listener => { changed = listener }
+  producer.executionSummary = () => ({ active, recent })
+  const { host } = await open(t, producer)
+  assert.ok((await request(host, 'describe')).result.features.includes('execution_summary_v1'))
+  const state = (await request(host, 'getState')).result
+  let event
+  const unsubscribe = host.observe(value => { event = value })
+  t.after(unsubscribe)
+  changed()
+  const summary = (await request(host, 'execution.summary')).result
+  assert.deepEqual(summary, { instance_id: state.instance_id, revision: event.revision, active, recent })
+  assert.ok(summary.revision > state.revision)
+  assert.deepEqual(Object.keys((await request(host, 'getState')).result), Object.keys(state), 'a strict legacy consumer must keep its original state shape')
+  const older = await open(t)
+  assert.ok(!(await request(older.host, 'describe')).result.features.includes('execution_summary_v1'))
+  assert.equal((await request(older.host, 'execution.summary')).result, null)
+})
+
 // Interrupted-execution confirmation (runtime_app): marker present, recover false at
 // open, and a Host-side recheck loop that archives once the adapter confirms stop.
 const OLD_MARKER = JSON.stringify({ instance_id: '8dd360ac-bcda-4d25-9280-b9659e91cd65' })

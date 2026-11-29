@@ -9,7 +9,7 @@ interface Request { request_id: string; method: string; params: Record<string, s
 interface Reply { request_id: string; method: string; code: number; error: string; result: unknown }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const methods: Record<string, string[]> = {
-  describe: [], getState: [], 'plugins.list': [], 'operations.get': ['operation_id'],
+  describe: [], getState: [], 'execution.summary': [], 'plugins.list': [], 'operations.get': ['operation_id'],
   start: ['request_key'], stop: ['request_key'], pair: ['request_key', 'server', 'device_name', 'pairing_code'],
   'plugins.import': ['request_key', 'selection_ref'], 'plugins.enable': ['request_key', 'installation_id'],
   'plugins.disable': ['request_key', 'installation_id'], 'plugins.uninstall': ['request_key', 'installation_id'],
@@ -67,6 +67,7 @@ export interface RuntimeSupervisorOptions {
   nodeExecutable: string; hostEntry: string; home: string; supervisor: 'desktop' | 'runtime_app'
   takeSelectedPackage(request: RuntimePlatformRequest['params']): Promise<SelectedPackageSnapshot>
   onEvent(event: unknown): void; onDisconnect(): void
+  beforeManagementRequest?(method: string): void
   requestTimeoutMs?: number; drainTimeoutMs?: number
   /** 契约 2.25：本产品形态带采集窗口时为 true，spawn 参数据此声明 --screen-capture=1 */
   screenCapture?: boolean
@@ -196,6 +197,9 @@ export class RuntimeSupervisor {
     signal?.throwIfAborted()
     if (!this.accepting) throw new Error('Runtime正在退出，请等待执行收尾')
     if (startup.code !== 0) return { ...startup, request_id: request.request_id, method: request.method }
+    // Main can enter a local connection transaction while this request waits
+    // for the trusted child handshake. Reapply its admission decision at send.
+    this.options.beforeManagementRequest?.(request.method)
     const reply = await this.send(request.method, request.params)
     if (request.method === 'start' && reply.code === 0) this.stopOperation = undefined
     return { ...reply, request_id: request.request_id }
@@ -238,14 +242,14 @@ export class RuntimeSupervisor {
     const ready = await this.ensure()
     return ready.code === 0 ? this.send(request.method, request.params) : ready
   }
-  async connectionInspection(action: 'diagnose' | 'prepare_preserve' | 'prepare_new' | 'prepare_reboot'): Promise<RecoveryInspection> {
-    if (typeof action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot'].includes(action)) throw new Error('连接恢复操作无效')
+  async connectionInspection(action: 'diagnose' | 'prepare_preserve' | 'prepare_new' | 'prepare_reboot' | 'pairing_ready'): Promise<RecoveryInspection> {
+    if (typeof action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot', 'pairing_ready'].includes(action)) throw new Error('连接恢复操作无效')
     if (this.options.supervisor !== 'runtime_app') throw new Error('当前产品不支持连接恢复')
     const ready = await this.ensure()
     if (ready.code !== 0 || !this.instanceId || !this.child?.connected || this.childExited) throw new Error('管理连接未建立')
     const id = randomUUID(); const instance = this.instanceId
     const reply = await new Promise<Reply>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('连接检查未完成')) }, 120_000)
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('连接检查未完成')) }, action === 'pairing_ready' ? 15_000 : 120_000)
       this.pending.set(id, { method: 'runtime.connection', connectionInstance: instance, resolve, reject, timer })
       this.child!.send({ kind: 'runtime_connection_request', version: 1, request_id: id, instance_id: instance, action }, error => {
         if (!error) return

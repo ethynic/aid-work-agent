@@ -47,6 +47,16 @@ class RuntimeContractTests(unittest.TestCase):
         }
         self.assertEqual(set(methods), fixtures)
 
+    def test_pairing_readiness_is_private_and_instance_bound(self):
+        schema = SCHEMAS["connection-recovery.schema.json"]
+        request = {"kind": "runtime_connection_request", "version": 1, "request_id": "pre-pair",
+                   "instance_id": "host-B-1", "action": "pairing_ready"}
+        private = Draft202012Validator({**schema, "$ref": "#/$defs/privateRequest"})
+        self.assertTrue(private.is_valid(request))
+        self.assertFalse(private.is_valid({**request, "instance_id": ""}))
+        self.assertFalse(private.is_valid({**request, "pairing_code": "never-in-local-probe"}))
+        self.assertFalse(Draft202012Validator(schema).is_valid(request))
+
     def test_reply_codes_are_unambiguous_and_old_envelopes_are_rejected(self):
         validator = Draft202012Validator(SCHEMAS["management-response.schema.json"], registry=REGISTRY)
         value = {"request_id": "test", "method": "plugins.list", "code": 0, "error": "", "result": {"instance_id": "host", "revision": 0, "plugins": []}}

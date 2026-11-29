@@ -39,6 +39,24 @@ function controlledHost() {
 const description = { api_major: 1, host_version: 'fixture', features: ['events'], instance_id: 'fixture-instance', revision: 0 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
+test('a normal mutation awaiting handshake is rechecked before it reaches a pairing-protected Host', async () => {
+  const f = controlledHost()
+  let pairing = false
+  const supervisor = new RuntimeSupervisor({
+    nodeExecutable: process.execPath, hostEntry: 'isolated-pairing-fixture', home: os.tmpdir(), supervisor: 'runtime_app',
+    spawnChild: () => f.child, takeSelectedPackage: async () => { throw new Error('unused selection') }, onEvent() {}, onDisconnect() {},
+    beforeManagementRequest(method) { if (pairing && method === 'start') throw new Error('pairing in progress') },
+  })
+  try {
+    const start = supervisor.request({ request_id: 'delayed-start', method: 'start', params: { request_key: 'fixture-start' } })
+    assert.equal(f.child.sent[0]?.method, 'describe')
+    pairing = true
+    f.respond(description)
+    await assert.rejects(start, /pairing in progress/)
+    assert.equal(f.child.sent.some(request => request.method === 'start'), false)
+  } finally { f.child.disconnect() }
+})
+
 function lifecycleHost(advert: 'valid' | 'malformed' | 'absent', proof: 'closed' | 'refused' | 'unbound') {
   const f = controlledHost(); let state = 'reconciling'; let kills = 0, events = 0
   f.child.kill = (() => { kills++; return false }) as ChildProcess['kill']

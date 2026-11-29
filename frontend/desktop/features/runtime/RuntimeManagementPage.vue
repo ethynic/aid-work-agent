@@ -62,6 +62,37 @@
       </details>
     </section>
 
+    <section v-if="inShell && showConnection" class="runtime-panel" aria-labelledby="runtime-execution-title">
+      <div class="runtime-section-heading">
+        <h2 id="runtime-execution-title">执行状态</h2>
+        <span v-if="view.state" class="runtime-muted" role="status">{{ executionLabel }}</span>
+      </div>
+      <p v-if="!view.state" class="runtime-muted">正在读取本机执行状态。</p>
+      <p v-else-if="!view.state.device" class="runtime-muted">配对后可查看本机执行详情。</p>
+      <p v-else-if="!view.execution" class="runtime-muted">执行详情暂不可用。</p>
+      <template v-else>
+        <div v-if="view.execution.active.length" class="runtime-execution-group">
+          <h3>当前本机工具调用（{{ view.execution.active.length }}）</h3>
+          <ul class="runtime-execution-list">
+            <li v-for="item in view.execution.active" :key="item.invocation_id">
+              <strong>{{ item.tool_name }}</strong>
+              <span class="runtime-muted">{{ item.parallel ? '并行' : '串行' }} · 开始于 {{ executionTime(item.started_at) }}</span>
+            </li>
+          </ul>
+        </div>
+        <div class="runtime-execution-group">
+          <h3>最近一次本机工具调用</h3>
+          <ul v-if="view.execution.recent" class="runtime-execution-list">
+            <li>
+              <strong>{{ view.execution.recent.tool_name }}</strong>
+              <span class="runtime-muted">{{ executionResults[view.execution.recent.status] }} · 结束于 {{ executionTime(view.execution.recent.finished_at) }}</span>
+            </li>
+          </ul>
+          <p v-else class="runtime-muted">暂无本机执行记录。</p>
+        </div>
+      </template>
+    </section>
+
     <section v-if="controller.supportsRecovery && !controller.automaticConnection" v-show="showConnection" ref="recoveryPanel" class="runtime-panel" aria-labelledby="recovery-title" aria-live="polite" tabindex="-1">
       <div class="runtime-section-heading"><h2 id="recovery-title">{{ controller.automaticConnection ? '连接状态' : '连接检查与恢复' }}</h2><button v-if="!controller.automaticConnection && !recoveryDetailsVisible" type="button" class="status-action" @click="showRecovery">查看处理步骤</button><button type="button" class="runtime-secondary" :disabled="recovery.busy || view.busy" @click="controller.diagnoseConnection()">{{ recovery.busy ? '正在检查…' : controller.automaticConnection ? '检查连接' : '检查连接并给出处理方式' }}</button></div>
       <div v-if="recoveryDetailsVisible">
@@ -172,9 +203,9 @@
             <label for="runtime-settings-server">{{ view.state.device ? '待配对服务器' : '服务器地址' }}</label>
             <input id="runtime-settings-server" v-model.trim="serverInput" type="url" autocomplete="url" required :disabled="!canPair">
           </div>
-          <p class="runtime-muted">{{ view.state.device ? '继续后，在连接页使用目标服务器生成的配对码。配对成功后才会切换。' : '此地址用于本次运行中的配对。' }}</p>
+          <p class="runtime-muted">{{ view.state.device ? '继续后，在连接页使用目标服务器生成的配对码。配对成功后才会切换。' : props.port.saveServerPreference ? '地址保存后用于首次配对。' : '此地址用于本次运行中的配对。' }}</p>
           <p v-if="serverError" class="field-error" role="alert">{{ serverError }}</p>
-          <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canPair">{{ view.state.device ? '继续配对' : '使用此地址' }}</button></div>
+          <div class="runtime-actions"><button type="submit" class="primary-button runtime-primary" :disabled="!canPair">{{ serverSaving ? '保存中…' : view.state.device ? '继续配对' : '使用此地址' }}</button></div>
         </form>
         <p v-else class="runtime-muted">正在读取本机连接信息。无法连接时，可在连接页重试。</p>
       </section>
@@ -278,7 +309,10 @@ const recoveryConfirmed = ref(false)
 const recoveryForm = reactive({ server: '', device_name: '', pairing_code: '' })
 const form = reactive({ server: '', device_name: '', pairing_code: '' })
 const defaultRuntimeServer = 'https://agent.aidingyi.cn'
-const pairingServer = computed(() => form.server || view.server || (view.state?.connection === 'unpaired' && !view.state.device ? defaultRuntimeServer : ''))
+const preferredServer = ref(defaultRuntimeServer)
+const preferenceLoading = ref(typeof props.port.getServerPreference === 'function')
+const serverSaving = ref(false)
+const pairingServer = computed(() => form.server || view.server || (view.state?.connection === 'unpaired' && !view.state.device && !preferenceLoading.value ? preferredServer.value : ''))
 const serverDraft = ref<string | null>(null)
 const serverError = ref('')
 const serverInput = computed({
@@ -288,9 +322,19 @@ const serverInput = computed({
 const confirmRemoval = ref('')
 const cannotAct = computed(() => !view.connected || view.busy || recovery.busy || view.retryAvailable || view.operation?.status === 'running' || (view.stateDirty && !!view.error))
 const cannotStop = computed(() => !view.connected || view.busy || recovery.busy || view.retryAvailable || view.operation?.status === 'running' || (view.stateDirty && !!view.error))
-const canPair = computed(() => controller.automaticConnection ? !recovery.busy && !view.busy && !view.connecting : !cannotAct.value && view.state?.state === 'stopped')
+const canPair = computed(() => controller.automaticConnection ? !recovery.busy && !view.busy && !view.connecting && !serverSaving.value && (!inShell.value || !!view.state?.device || !preferenceLoading.value) : !cannotAct.value && view.state?.state === 'stopped')
 const canSubmitPairing = computed(() => canPair.value && (!inShell.value || !!pairingServer.value))
 const stateLabels = { stopped: '已停止', starting: '启动中', running: '运行中', draining: '收尾中', reconciling: '待核对', blocked: '已阻断' }
+const executionLabel = computed(() => {
+  const state = view.state
+  if (!state) return ''
+  if (state.state === 'draining') return '正在收尾'
+  if (view.execution?.active.length) return `正在执行 · ${view.execution.active.length} 项`
+  if (state.state === 'running' && view.execution) return state.connection === 'online' ? '等待任务' : '等待服务连接'
+  return stateLabels[state.state]
+})
+const executionResults = { succeeded: '已完成', failed: '失败', cancelled: '已取消', unconfirmed: '结果待确认' }
+function executionTime(value: number): string { return new Date(value).toLocaleString() }
 const connectionLabels = { unpaired: '未配对', connecting: '连接中', online: '在线', offline: '离线', revoked: '授权已撤回' }
 const operationLabels = { start: '启动', stop: '停止', pair: '配对', import: '安装 / 升级', enable: '启用', disable: '停用', uninstall: '卸载', 'screen.stop': '停止画面查看' }
 const operationStatusLabels = { running: '处理中', succeeded: '已完成', failed: '失败', reconciling: '待核对' }
@@ -303,8 +347,15 @@ async function applyServerDraft() {
     valid = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
   } catch { /* The renderer reports invalid input without changing the pairing target. */ }
   if (!valid) { serverError.value = '请填写管理员提供的企业服务地址。'; return }
-  if (form.server !== address) form.pairing_code = ''
-  form.server = address
+  let target = address
+  if (!view.state.device && props.port.saveServerPreference) {
+    serverSaving.value = true
+    try { target = await props.port.saveServerPreference(address); preferredServer.value = target }
+    catch { serverError.value = '服务器地址未能保存，请检查客户端数据目录权限后重试。'; return }
+    finally { serverSaving.value = false }
+  }
+  if (form.server !== target) form.pairing_code = ''
+  form.server = target
   serverDraft.value = null
   if (view.state.device) {
     pairExpanded.value = true
@@ -317,9 +368,15 @@ async function pair() {
   if (!canSubmitPairing.value) return
   const params = { ...form, server: inShell.value ? pairingServer.value : form.server }
   form.pairing_code = ''
-  if (controller.supportsRegistration) await controller.reconfigureConnection({ mode: 'register_new', confirmed: true, ...params })
-  else await controller.mutate('pair', params)
-  if (recovery.diagnosis?.service_verified || view.operation?.operation === 'pair' && view.operation.status === 'succeeded') {
+  let completed = false
+  if (controller.supportsRegistration) {
+    const result = await controller.reconfigureConnection({ mode: 'register_new', confirmed: true, ...params })
+    completed = result?.status === 'complete' && result.diagnosis.service_verified
+  } else {
+    await controller.mutate('pair', params)
+    completed = view.operation?.operation === 'pair' && view.operation.status === 'succeeded'
+  }
+  if (completed) {
     pairExpanded.value = false
     if (inShell.value) form.server = ''
   }
@@ -341,7 +398,13 @@ async function showRecovery() {
   recoveryPanel.value?.scrollIntoView?.({ block: 'start' })
   recoveryPanel.value?.focus({ preventScroll: true })
 }
-onMounted(() => { void controller.connect() })
+onMounted(() => {
+  void controller.connect()
+  if (props.port.getServerPreference) {
+    void props.port.getServerPreference().then(server => { preferredServer.value = server })
+      .catch(() => {}).finally(() => { preferenceLoading.value = false })
+  }
+})
 onUnmounted(() => { form.pairing_code = ''; recoveryForm.pairing_code = ''; controller.dispose() })
 </script>
 
@@ -354,6 +417,10 @@ onUnmounted(() => { form.pairing_code = ''; recoveryForm.pairing_code = ''; cont
 .runtime-page-section .runtime-connection-actions { max-width: 100%; }
 .runtime-settings-form { max-width: 560px; margin-top: 16px; padding-top: 0; border-top: 0; }
 .runtime-settings-form .runtime-actions { margin-top: 0; }
+.runtime-execution-group { margin-top: 16px; }
+.runtime-execution-group h3 { margin: 0 0 8px; font: 500 14px var(--d-font-display); }
+.runtime-execution-list { margin: 0; padding: 0; list-style: none; }
+.runtime-execution-list li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--d-line); overflow-wrap: anywhere; }
 .runtime-connection-badge { flex-shrink: 0; padding: 5px 10px; border: 1px solid var(--d-line); color: var(--d-text-muted); border-radius: var(--d-radius); }
 .runtime-connection-badge.ready { border-color: var(--d-ready); color: var(--d-ready); }
 .runtime-connection-header { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; }

@@ -25,7 +25,8 @@ import type { ProviderSet, ProviderManager } from './providerManager.js'
 import { ProviderCheckError, ProviderCrashError } from './providerManager.js'
 import { DesktopLockTimeoutError, desktopLockName, withDesktopLock } from './desktopLock.js'
 import { appendJournalEntry, JournalWriteError } from './journal.js'
-import { backoffSleep, deliverOutboxEntry, type OutboxEntry, ResultOutbox, resultOutboxDir } from './resultOutbox.js'
+import { backoffSleep, deliverOutboxEntry, type OutboxEntry, type OutboxOutcome, ResultOutbox, resultOutboxDir } from './resultOutbox.js'
+import type { ExecutionStatus } from '../management.js'
 import { runtimeHomeDir } from './config.js'
 import { logError, logInfo } from './log.js'
 import { acquireWritePermit, PermitAcquireError, type WritePermit } from './writeAuthorize.js'
@@ -79,6 +80,7 @@ export interface RunnerDeps {
   /** Runtime-only bridge; called after lock/precheck/permit/journal, never by a model. */
   prepareProviderCall?: (inv: ClaimedInvocation, permit: WritePermit, signal: AbortSignal) => Promise<Record<string, unknown>>
   onEvent?: (message: string) => void
+  onLocalResult?: (status: ExecutionStatus) => void
   /** 契约 2.20：并行作业执行——跳过桌面资源锁（声明 parallel 的工具可与任何作业并发），
    *  Provider 调用走并行 lane（同 Provider 可与串行调用并发）。v2 门禁、写许可、journal、
    *  beforeProviderCall、取消/进度/租约/回执/补传通路全部不变；缺省串行（现状）。 */
@@ -268,7 +270,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
 
   /** 旧链路终态回传（/result）：payload 逐键显式构造——键集与顺序和改造前一致，
    *  FinalResult 的 v2 专用字段绝不进入旧路径（逐字节兼容，含计费语义） */
-  const sendFinalResultLegacy = async (final: FinalResult): Promise<void> => {
+  const sendFinalResultLegacy = async (final: FinalResult): Promise<OutboxOutcome> => {
     const payload: InvocationResultPayload = {
       claim_token: inv.claim_token,
       success: final.success,
@@ -283,12 +285,12 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
       entry = outbox.saveLegacy(inv.invocation_id, payload)
     } catch {
       logError(`invocation ${inv.invocation_id} v1 outbox 落盘失败，直接发送原结果一次（无重启保障）`)
-      try { await deps.api.result(inv.invocation_id, payload) } catch {
+      try { await deps.api.result(inv.invocation_id, payload); return 'acked' } catch {
         logError(`invocation ${inv.invocation_id} v1 原结果未获 ACK 且无法持久化，需核对原调用`)
+        return 'retry-exhausted'
       }
-      return
     }
-    await deliverOutboxEntry(deps.api, outbox, entry, {
+    return deliverOutboxEntry(deps.api, outbox, entry, {
       retryBaseMs: retryBase,
       retryMaxMs: retryMax,
       shutdownSignal: deps.shutdownSignal,
@@ -299,7 +301,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   /** v2 终态回传（operation-result）：先原子落 result outbox 再发送；仅 2xx ACK 删条目（R21），
    *  确定性 4xx 保留条目并标记 gave_up（停止主动重试、永不删除），5xx/断网退避重试
    *  （详见 resultOutbox.deliverOutboxEntry） */
-  const sendFinalResultV2 = async (final: FinalResult): Promise<void> => {
+  const sendFinalResultV2 = async (final: FinalResult): Promise<OutboxOutcome> => {
     const payload: OperationResultPayload = {
       claim_token: inv.claim_token,
       request_id: requestId,
@@ -328,12 +330,13 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
       try {
         await deps.api.operationResult(inv.invocation_id, payload)
         emit(`invocation ${inv.invocation_id} v2 终态已直发成功（无 outbox 保障）`)
+        return 'acked'
       } catch (err) {
         logError(`invocation ${inv.invocation_id} v2 终态直发失败: ${err instanceof Error ? err.message : String(err)}`)
+        return 'retry-exhausted'
       }
-      return
     }
-    await deliverOutboxEntry(deps.api, outbox!, entry, {
+    return deliverOutboxEntry(deps.api, outbox!, entry, {
       retryBaseMs: retryBase,
       retryMaxMs: retryMax,
       shutdownSignal: deps.shutdownSignal,
@@ -341,7 +344,11 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     })
   }
 
-  const sendFinalResult = isV2Invocation ? sendFinalResultV2 : sendFinalResultLegacy
+  const sendFinalResult = async (result: FinalResult): Promise<void> => {
+    const outcome = await (isV2Invocation ? sendFinalResultV2(result) : sendFinalResultLegacy(result))
+    deps.onLocalResult?.(outcome !== 'acked' || result.effect === 'unknown' || result.phase === 'unknown' ? 'unconfirmed'
+      : result.code === 'CANCELLED' ? 'cancelled' : result.success ? 'succeeded' : 'failed')
+  }
 
   // 0. Provider 路由：invocation 级 provider_key（服务端旧数据无该字段 → 设备默认 boss，现状不变）。
   const providerKey = inv.provider ?? 'boss-recruiting'

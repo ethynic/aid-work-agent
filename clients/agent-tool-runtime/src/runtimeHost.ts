@@ -23,7 +23,8 @@ import { logInfo } from './log.js'
 import { readdirSync } from 'node:fs'
 
 
-import { ManagementError, RuntimeHost, PACKAGE_LIMITS, sha256, type ConnectionStatus, type HostAdapter, type PublisherTrust, type RuntimePlatform } from '@aid/local-tool-host-core'
+import { ManagementError, RuntimeHost, PACKAGE_LIMITS, sha256, type ActiveExecution, type ConnectionStatus,
+  type HostAdapter, type PublisherTrust, type RecentExecution, type RuntimePlatform } from '@aid/local-tool-host-core'
 import { PluginStore } from '@aid/local-tool-host-core/plugins/store'
 import { ScreenSessionController, type ScreenShellPort, type ScreenSummary } from '@aid/local-tool-host-core/screen/session'
 import type { FromPageMessage } from '@aid/local-tool-host-core/screen/messages'
@@ -136,10 +137,34 @@ export function assembleScreenPorts(transport: ScreenTransport, shell: RuntimeSc
   return controller
 }
 
+const executionId = /^[a-z0-9_-]{1,128}$/i
+const executionTool = /^[a-z0-9_.:-]{1,128}$/i
+function readRecentExecution(file: string, deviceId: string): RecentExecution | null {
+  try {
+    const stat = lstatSync(file)
+    if (!stat.isFile() || stat.size > 4096) return null
+    const stored = JSON.parse(readFileSync(file, 'utf8'))
+    const item = stored?.recent
+    if (stored?.version !== 1 || stored.device_id !== deviceId || !item
+      || typeof item.invocation_id !== 'string' || !executionId.test(item.invocation_id)
+      || typeof item.tool_name !== 'string' || !executionTool.test(item.tool_name)
+      || typeof item.parallel !== 'boolean' || !Number.isSafeInteger(item.started_at) || item.started_at < 0
+      || !Number.isSafeInteger(item.finished_at) || item.finished_at < item.started_at
+      || !['succeeded', 'failed', 'cancelled', 'unconfirmed'].includes(item.status)) return null
+    const { invocation_id, tool_name, parallel, started_at, finished_at, status } = item
+    return { invocation_id, tool_name, parallel, started_at, finished_at, status }
+  } catch { return null }
+}
+
 export class LegacyExecution implements HostAdapter {
   private pluginStore: PluginStore | null = null
   private pluginsChanged: (() => void) | undefined
   private screenChanged: (() => void) | undefined
+  private executionChanged: (() => void) | undefined
+  private executionDevice: string | undefined
+  private inFlight = new Map<string, ActiveExecution>()
+  private recent: RecentExecution | null = null
+  executionSummary?: HostAdapter['executionSummary']
   mutatePlugin?: HostAdapter['mutatePlugin']
   preparePluginImport?: HostAdapter['preparePluginImport']
   private loop: PollLoop | null = null
@@ -153,6 +178,10 @@ export class LegacyExecution implements HostAdapter {
   private screen: { controller: ScreenSessionController; changeTimer: ReturnType<typeof setInterval>; lastSummaryKey: string } | null = null
   constructor(private nodeExecutable: string, private home: string = runtimeHomeDir(), private pluginOptions?: { trust: PublisherTrust[]; platform?: RuntimePlatform }, private cleanGeneration = false, private readonly screenShell?: RuntimeScreenIpc) {
     this.supervision = new ProcessSupervision(home, nodeExecutable)
+    if (cleanGeneration) this.executionSummary = () => {
+      this.setExecutionDevice(this.device()?.device_id)
+      return { active: [...this.inFlight.values()], recent: this.recent }
+    }
     if (pluginOptions?.platform) {
       this.preparePluginImport = async (params, context) => {
         const snapshot = await pluginOptions.platform!.takeSelectedPackage({ selection_ref: params.selection_ref!, request_key: params.request_key!, instance_id: context.instance_id })
@@ -199,6 +228,13 @@ export class LegacyExecution implements HostAdapter {
     }
   }
   observePlugins(listener: () => void): void { this.pluginsChanged = listener }
+  observeExecution(listener: () => void): void { this.executionChanged = listener }
+  private setExecutionDevice(deviceId?: string): void {
+    if (this.executionDevice === deviceId) return
+    this.executionDevice = deviceId
+    this.inFlight.clear()
+    this.recent = deviceId ? readRecentExecution(join(this.home, 'execution-summary-v1.json'), deviceId) : null
+  }
   observeScreen(listener: () => void): void { this.screenChanged = listener }
   /** host-state 的可选 screen 对象（wire 候选 0.4，snake_case）；无会话返回 null */
   screenSummary(): Record<string, unknown> | null {
@@ -369,6 +405,7 @@ export class LegacyExecution implements HostAdapter {
     logInfo(`[runtime] providers: ${Object.keys(entries).join(', ')}`)
     // v2 写路径数据目录（journal/ + result-outbox/，跟随 runtime home；启动重投共用同一 outbox 实例）
     const dataDir = runtimeHomeDir()
+    if (this.executionSummary) this.setExecutionDevice(config.device_id)
     const recoveryCapabilities = (available: Record<string, string>, active: ReturnType<typeof declared>) => {
       const boss = active.find(plugin => plugin.provider_key === 'boss-recruiting')?.manifest
       const probe = '../main/operations/bossRecoveryProbe.js'
@@ -430,6 +467,23 @@ export class LegacyExecution implements HostAdapter {
       // stdout，服务化启动无重定向时文件日志全无回传链路痕迹（2026-09-10 客户现场诊断包实证）。
       // logInfo = stderr + %APPDATA% 文件双写，前缀格式不变。
       onEvent: (msg) => logInfo(msg),
+      ...(this.executionSummary ? {
+        onInvocationStart: (inv, parallel) => {
+          if (this.executionDevice !== config.device_id || !executionId.test(inv.invocation_id) || !executionTool.test(inv.tool_name)) return
+          this.inFlight.set(inv.invocation_id, { invocation_id: inv.invocation_id, tool_name: inv.tool_name, started_at: Date.now(), parallel })
+          this.executionChanged?.()
+        },
+        onInvocationEnd: (inv, status) => {
+          if (this.executionDevice !== config.device_id) return
+          const execution = this.inFlight.get(inv.invocation_id)
+          if (!execution) return
+          this.inFlight.delete(inv.invocation_id)
+          this.recent = { ...execution, finished_at: Math.max(Date.now(), execution.started_at), status }
+          try { atomicWrite(join(this.home, 'execution-summary-v1.json'), JSON.stringify({ version: 1, device_id: config.device_id, recent: this.recent })) }
+          catch { logInfo('[runtime] 无法保存最近本机执行摘要') }
+          this.executionChanged?.()
+        },
+      } satisfies Partial<ConstructorParameters<typeof PollLoop>[0]> : {}),
       capabilities,
       // 契约 2.25：心跳成功后把响应交给画面会话（设计 4.4 隔离；回调异常由 PollLoop 消化）
       onScreenHeartbeat: hb => { this.screen?.controller.onHeartbeatScreen(hb) },

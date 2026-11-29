@@ -60,6 +60,8 @@ const runtimeHost = readArgument('aidagent-runtime-enabled') === '1' ? Object.fr
   ...(runtime.productKind === 'runtime' ? {
     automaticConnection: true,
     connectionInfo: () => ipcRenderer.invoke('desktop:runtime:connection-info') as Promise<{ server: string | null }>,
+    getServerPreference: () => ipcRenderer.invoke('desktop:runtime:get-server-preference') as Promise<string>,
+    saveServerPreference: (server: string) => ipcRenderer.invoke('desktop:runtime:save-server-preference', server) as Promise<string>,
     diagnoseConnection: () => ipcRenderer.invoke('desktop:runtime:diagnose-connection') as Promise<unknown>,
     registrationStatus: () => ipcRenderer.invoke('desktop:runtime:registration-status') as Promise<unknown>,
     reconfigureConnection: (input: unknown) => ipcRenderer.invoke('desktop:runtime:reconfigure-connection', input) as Promise<unknown>,

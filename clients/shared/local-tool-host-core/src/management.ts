@@ -6,6 +6,10 @@ import { acquireHostLease, type InstanceLease } from './instanceLease.js'
 export type HostStatus = 'stopped' | 'starting' | 'running' | 'draining' | 'reconciling' | 'blocked'
 export type ConnectionStatus = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked'
 export interface DeviceSummary { device_id: string; name?: string }
+export type ExecutionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unconfirmed'
+export interface ActiveExecution { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export interface RecentExecution extends ActiveExecution { finished_at: number; status: ExecutionStatus }
+export interface ExecutionSummary { active: ActiveExecution[]; recent: RecentExecution | null }
 export interface PluginSummary {
   installation_id: string; plugin_id: string; display_name: string; release_id: string
   enabled: boolean; ready: boolean; reason?: string; version?: string
@@ -35,6 +39,8 @@ export interface HostAdapter {
   plugins?(): PluginSummary[]
   refreshPlugins?(): Promise<void>
   observePlugins?(listener: () => void): void
+  observeExecution?(listener: () => void): void
+  executionSummary?(): ExecutionSummary
   /** 契约 2.25（wire 候选 0.4）：画面会话可见状态变化时触发界面刷新 */
   observeScreen?(listener: () => void): void
   /** 契约 2.25：当前画面会话摘要（host-state 的可选 screen 对象，snake_case）；无会话返回 null */
@@ -105,7 +111,7 @@ function parseRequest(input: unknown): Request {
     throw new ManagementError(1, '管理请求格式无效')
   }
   const fields: Record<string, string[]> = {
-    describe: [], getState: [], 'plugins.list': [], start: ['request_key'], stop: ['request_key'],
+    describe: [], getState: [], 'execution.summary': [], 'plugins.list': [], start: ['request_key'], stop: ['request_key'],
     pair: ['request_key', 'server', 'device_name', 'pairing_code'],
     'plugins.import': ['request_key', 'selection_ref'],
     'plugins.enable': ['request_key', 'installation_id'], 'plugins.disable': ['request_key', 'installation_id'],
@@ -159,6 +165,7 @@ export class RuntimeHost {
     }
     this.connection = adapter.device() ? 'offline' : 'unpaired'
     adapter.observePlugins?.(() => this.changed())
+    adapter.observeExecution?.(() => this.changed())
     adapter.observeScreen?.(() => this.changed())
     this.operations = readOperations(this.operationsFile)
     if (existsSync(this.markerFile)) this.state = 'reconciling'
@@ -319,8 +326,14 @@ export class RuntimeHost {
       if (this.closed || this.closing) throw new ManagementError(4, 'Runtime管理连接已关闭')
       let result: unknown
       switch (request.method) {
-        case 'describe': result = { api_major: 1, host_version: this.version, features: ['events', ...(!this.startupFailure && this.adapter.mutatePlugin ? ['first_party_plugins'] : [])], instance_id: this.instanceId, revision: this.revision }; break
+        case 'describe': result = { api_major: 1, host_version: this.version, features: ['events', ...(!this.startupFailure && this.adapter.mutatePlugin ? ['first_party_plugins'] : []),
+          ...(!this.startupFailure && this.adapter.executionSummary ? ['execution_summary_v1'] : [])], instance_id: this.instanceId, revision: this.revision }; break
         case 'getState': result = this.getState(); break
+        case 'execution.summary': {
+          if (this.startupFailure) throw this.startupFailure
+          if (!this.adapter.executionSummary) throw new ManagementError(1, '当前Runtime不提供执行详情')
+          result = { instance_id: this.instanceId, revision: this.revision, ...this.adapter.executionSummary() }; break
+        }
         case 'plugins.list': {
           if (this.startupFailure) throw this.startupFailure
           const plugins = this.adapter.plugins?.() ?? []

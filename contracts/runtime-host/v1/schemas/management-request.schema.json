@@ -18,6 +18,7 @@
       "enum": [
         "describe",
         "getState",
+        "execution.summary",
         "start",
         "stop",
         "pair",
@@ -51,7 +52,7 @@
     {
       "properties": {
         "method": {
-          "const": "getState"
+          "enum": ["getState", "execution.summary"]
         },
         "params": {
           "type": "object",

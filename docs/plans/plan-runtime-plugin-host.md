@@ -133,6 +133,7 @@ B2 保留设备私有契约视图、调用版本固定、资源/取消/unknown/�
 | 检查点 | 主导/唯一写入范围 | 当前状态 |
 |---|---|---|
 | H1管理port/wire | Runtime：contracts/runtime-host/v1、core管理producer；Desktop消费验证 | 候选0.3真实两端已验证，未共同登记冻结 |
+| [H1/H3 本机执行详情](../system/runner-desktop-runtime-integration-contract.md#83-runtime-本机执行详情实施约定2026-11-29) | Runtime Host 写入只读摘要，Main 持有首次配对偏好和切换准入 | 已实现并独立验证，见[客户端计划](plan-runtime-console-updates.md#phase-1-服务器持久化和执行详情) |
 | H2设备/workspace/许可 | Desktop主导服务端与共享输入；Runtime消费核验adapter | 未冻结，不自行补协议 |
 | H3公共壳/实例监管 | Desktop：main/preload、选择/监管、package/lock、Node/产品构建和全局入口 | 首期隔离Runtime产品已交付，人工项待验收 |
 | H4插件描述/结果/资源 | Runtime主导，与Device/Runner/Desktop共同验证 | 描述/输出格式已交付；新登记、资源及产物链未完成 |

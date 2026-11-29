@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidwork.local/contracts/runtime-host/v1/execution-summary.schema.json",
+  "title": "RuntimeExecutionSummaryV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["instance_id", "revision", "active", "recent"],
+  "properties": {
+    "instance_id": { "type": "string", "minLength": 1 },
+    "revision": { "type": "integer", "minimum": 0 },
+    "active": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item",
+        "unevaluatedProperties": false
+      }
+    },
+    "recent": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "$ref": "#/$defs/item",
+          "unevaluatedProperties": false,
+          "required": ["finished_at", "status"],
+          "properties": {
+            "finished_at": { "$ref": "#/$defs/time" },
+            "status": { "enum": ["succeeded", "failed", "cancelled", "unconfirmed"] }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "time": { "type": "integer", "minimum": 0, "maximum": 8640000000000000 },
+    "item": {
+      "type": "object",
+      "required": ["invocation_id", "tool_name", "started_at", "parallel"],
+      "properties": {
+        "invocation_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "tool_name": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "parallel": { "type": "boolean" }
+      }
+    }
+  }
+}

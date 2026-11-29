@@ -497,6 +497,14 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 
 C09～C11不变：旧任务固定旧设备，不迁移/重放旧结果；停止证明与业务结案不同。pending注册阻止本产品自动/普通start和pair，stop/退出仍可用；真正旧CLI停止需资源证明。注册和凭据写入成功且资源交接后才撤销旧身份；服务不可用、身份无效、保护/权限/并发失败须明确可操作阶段，未知HTTP不能显示成功。旧服务器不支持替换接口时明确升级服务端，不降级误撤。
 
+### 8.3 Runtime 本机执行详情（实施约定，2026-11-29）
+
+维持 H1 `api_major=1` 与旧 `getState` 键集。Host 在 `describe.features` 以 `execution_summary_v1` 协商独立只读请求 `execution.summary`，参数为空。成功结果含当前 `instance_id`、`revision`、在途列表 `active` 和当前设备最近结束项 `recent`。在途项字段为 `invocation_id`、`tool_name`、毫秒时间戳 `started_at` 与 `parallel`。最近项增加毫秒时间戳 `finished_at` 与 `status`（`succeeded`、`failed`、`cancelled`、`unconfirmed`），无记录为 null。H1 的原响应包络和失败码继续适用。原 `state_changed` 事件通知主控刷新。消费者能力缺失、响应超时和格式错误只影响执行详情，按实例和身份隔离迟到结果。
+
+Runtime Host 是执行投影唯一写入者，连接页只读。领取阶段没有可信 Runner 任务标题时取真实工具名并注明为本机工具调用。完成仅表示已有本机结果及回执，遇到效果未知、回执未确认或运行异常展示未确认。摘要不传工具参数、凭据或正文。此增量不调整 Device wire、任务执行和计费语义。
+
+Main 独占未配对服务器偏好。已配对切换使用 H3 私有 `runtime_connection_request` v1 的 `pairing_ready` 动作验证已接收的管理操作和执行都已停稳，读取本机事实。返回继续沿用原连接检查响应，`resources_safe` 为布尔值。检查过期或拒绝时保留原本机连接，目标服务确认后先写好新配置和凭据，再切换生效目录。详见[客户端计划](../plans/plan-runtime-console-updates.md)。
+
 ## 9. 兼容验收矩阵
 
 ### 2026-10-14 用户批准的干净安装增量（2.1）

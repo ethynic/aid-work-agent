@@ -1,9 +1,11 @@
-export type ManagementMethod = 'describe' | 'getState' | 'plugins.list' | 'operations.get' | 'start' | 'stop' | 'pair' | 'plugins.import' | 'plugins.enable' | 'plugins.disable' | 'plugins.uninstall' | 'screen.stop'
+export type ManagementMethod = 'describe' | 'getState' | 'execution.summary' | 'plugins.list' | 'operations.get' | 'start' | 'stop' | 'pair' | 'plugins.import' | 'plugins.enable' | 'plugins.disable' | 'plugins.uninstall' | 'screen.stop'
 export interface ManagementRequest { request_id: string; method: ManagementMethod; params: Record<string, string> }
 /** H3 supplies this port from the trusted preload; no executable, path or business invocation. */
 export interface RuntimeManagementPort {
   readonly automaticConnection?: boolean
   connectionInfo?(): Promise<{ server: string | null }>
+  getServerPreference?(): Promise<string>
+  saveServerPreference?(server: string): Promise<string>
   request(request: ManagementRequest): Promise<unknown>
   observe(listener: (event: unknown) => void): () => void
   onDisconnect?(listener: () => void): () => void
@@ -33,8 +35,12 @@ export interface HostState {
 export interface PluginSummary { installation_id: string; plugin_id: string; display_name: string; release_id: string; enabled: boolean; ready: boolean; reason?: string; version?: string }
 export interface PluginList { instance_id: string; revision: number; plugins: PluginSummary[] }
 export interface Description { api_major: 1; host_version: string; features: string[]; instance_id: string; revision: number }
+export interface ActiveExecution { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export type ExecutionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unconfirmed'
+export interface RecentExecution extends ActiveExecution { finished_at: number; status: ExecutionStatus }
+export interface ExecutionSummary { instance_id: string; revision: number; active: ActiveExecution[]; recent: RecentExecution | null }
 export interface ManagementOperation { operation_id: string; operation: 'start' | 'stop' | 'pair' | 'import' | 'enable' | 'disable' | 'uninstall' | 'screen.stop'; status: 'running' | 'succeeded' | 'failed' | 'reconciling'; code: number; error: string; message?: string }
-export interface ManagementResponse { request_id: string; method: ManagementMethod; code: number; error: string; result: Description | HostState | PluginList | ManagementOperation | null }
+export interface ManagementResponse { request_id: string; method: ManagementMethod; code: number; error: string; result: Description | HostState | ExecutionSummary | PluginList | ManagementOperation | null }
 export interface HostEvent { event: 'state_changed'; instance_id: string; revision: number }
 
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -74,6 +80,19 @@ export function isPluginList(value: unknown): value is PluginList {
 export function isDescription(value: unknown): value is Description {
   return object(value) && keys(value, ['api_major', 'host_version', 'features', 'instance_id', 'revision']) && value.api_major === 1 && text(value.host_version) && revision(value) && Array.isArray(value.features) && value.features.every(text) && new Set(value.features).size === value.features.length
 }
+function isExecutionItem(value: unknown, terminal: boolean): value is ActiveExecution {
+  return object(value) && keys(value, ['invocation_id', 'tool_name', 'started_at', 'parallel', ...(terminal ? ['finished_at', 'status'] : [])])
+    && typeof value.invocation_id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(value.invocation_id)
+    && typeof value.tool_name === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(value.tool_name)
+    && integer(value.started_at) && Number(value.started_at) <= 8_640_000_000_000_000 && typeof value.parallel === 'boolean'
+    && (!terminal || (integer(value.finished_at) && Number(value.finished_at) <= 8_640_000_000_000_000 && Number(value.finished_at) >= Number(value.started_at)
+      && member(value.status, ['succeeded', 'failed', 'cancelled', 'unconfirmed'])))
+}
+export function isExecutionSummary(value: unknown): value is ExecutionSummary {
+  return object(value) && keys(value, ['instance_id', 'revision', 'active', 'recent']) && revision(value)
+    && Array.isArray(value.active) && value.active.every(item => isExecutionItem(item, false))
+    && (value.recent === null || isExecutionItem(value.recent, true))
+}
 export function isOperation(value: unknown): value is ManagementOperation {
   if (!object(value) || !keys(value, ['operation_id', 'operation', 'status', 'code', 'error'], ['message']) || !text(value.operation_id) || !integer(value.code) || typeof value.error !== 'string' || !member(value.operation, ['start', 'stop', 'pair', 'import', 'enable', 'disable', 'uninstall', 'screen.stop']) || !member(value.status, ['running', 'succeeded', 'failed', 'reconciling'])) return false
   if (Object.prototype.hasOwnProperty.call(value, 'message') && !text(value.message)) return false
@@ -86,7 +105,8 @@ export function decodeResponse(value: unknown, request: ManagementRequest): Mana
     if (!text(value.error) || value.result !== null) throw new Error('Runtime 管理错误格式不兼容')
   } else {
     if (value.error !== '') throw new Error('Runtime 管理回复格式不兼容')
-    const valid = request.method === 'describe' ? isDescription(value.result) : request.method === 'getState' ? isHostState(value.result) : request.method === 'plugins.list' ? isPluginList(value.result) : isOperation(value.result)
+    const valid = request.method === 'describe' ? isDescription(value.result) : request.method === 'getState' ? isHostState(value.result)
+      : request.method === 'execution.summary' ? isExecutionSummary(value.result) : request.method === 'plugins.list' ? isPluginList(value.result) : isOperation(value.result)
     if (!valid) throw new Error('Runtime 管理结果格式不兼容')
     if (isOperation(value.result) && request.method !== 'operations.get' && value.result.operation !== request.method.replace('plugins.', '')) throw new Error('Runtime 操作类型不匹配')
   }

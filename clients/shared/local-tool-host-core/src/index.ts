@@ -13,6 +13,7 @@ export interface LocalToolHostCore {
 
 export { RuntimeHost, ManagementError } from './management.js'
 export type { HostAdapter, HostStatus, ConnectionStatus, DeviceSummary, PluginSummary, ManagementOperation, PreparedPluginImport } from './management.js'
+export type { ActiveExecution, ExecutionSummary, ExecutionStatus, RecentExecution } from './management.js'
 export { acquireHostLease } from './instanceLease.js'
 export type { SelectedPackageInput, SelectedPackageSnapshot, RuntimePlatform, RuntimePlatformRequest, RuntimePlatformResponse } from './platform.js'
 export { verifyOfflinePackage, extractVerifiedPackage, safePackagePath, canonicalJson, sha256, PACKAGE_LIMITS, publisherPublicKey, parseToolDeclaration } from './plugins/package.js'

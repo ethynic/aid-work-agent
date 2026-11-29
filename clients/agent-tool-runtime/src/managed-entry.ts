@@ -57,7 +57,7 @@ export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc, s
     if (frame?.kind === 'runtime_connection_request') {
       if (frame.version !== 1 || Object.keys(frame).sort().join(',') !== 'action,instance_id,kind,request_id,version'
         || frame.instance_id !== host.instanceId || typeof frame.request_id !== 'string' || !frame.request_id || frame.request_id.length > 200
-        || typeof frame.action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot'].includes(frame.action) || disconnected || closing) return
+        || typeof frame.action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot', 'pairing_ready'].includes(frame.action) || disconnected || closing) return
       closing = true
       void inspectConnectionRecovery(host, runtimeHomeDir(), process.execPath, frame.action as RecoveryAction).then(result => {
         send({ kind: 'runtime_connection_response', version: 1, request_id: frame.request_id, instance_id: host.instanceId, method: 'runtime.connection', code: 0, error: '', result })

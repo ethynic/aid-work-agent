@@ -116,6 +116,64 @@ describe('Runtime application tabs', () => {
     })
   })
 
+  it('reads a saved first-pair address on restart and keeps it when a later save fails', async () => {
+    const port: RuntimeManagementPort = host(false)
+    let persisted = 'https://agent.aidingyi.cn'
+    const save = vi.fn(async (server: string) => { persisted = server; return persisted })
+    port.getServerPreference = async () => persisted
+    port.saveServerPreference = save
+    const first = render(port).wrapper
+    await flushPromises()
+    await navigate(first, '设置')
+    await first.get('#runtime-settings-server').setValue('https://saved.example/api')
+    await first.get('.runtime-settings-form').trigger('submit')
+    await flushPromises()
+    expect(save).toHaveBeenCalledExactlyOnceWith('https://saved.example/api')
+    expect(first.get<HTMLInputElement>('#runtime-server').element.value).toBe(persisted)
+    first.unmount()
+    const { wrapper } = render(port)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://saved.example/api')
+    await navigate(wrapper, '设置')
+    save.mockRejectedValueOnce(new Error('denied'))
+    await wrapper.get('#runtime-settings-server').setValue('https://rejected.example')
+    await wrapper.get('.runtime-settings-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('.runtime-settings-form [role="alert"]').text()).toContain('地址未能保存')
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('设置')
+    await navigate(wrapper, '连接')
+    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://saved.example/api')
+  })
+
+  it('shows in-flight tools during a dropped connection and omits details when an older Host has no capability', async () => {
+    const port = host(true)
+    const older = render(port).wrapper
+    await flushPromises()
+    const execution = '[aria-labelledby="runtime-execution-title"]'
+    expect(older.get(execution).text()).toContain('执行详情暂不可用')
+    expect(port.request.mock.calls.some(([request]) => request.method === 'execution.summary')).toBe(false)
+    older.unmount()
+    const orig = port.request.getMockImplementation()!
+    port.request.mockImplementation(async request => {
+      const base = { request_id: request.request_id, method: request.method, code: 0, error: '' }
+      const identity = { instance_id: 'same-runtime', revision: 2 }
+      if (request.method === 'describe') return { ...base, result: { ...identity, api_major: 1, host_version: '0.2.28', features: ['events', 'execution_summary_v1'] } }
+      if (request.method === 'getState') return { ...base, result: { ...identity, state: 'draining', connection: 'offline', supervisor: 'runtime_app', device: { device_id: 'preserved-device' } } }
+      if (request.method === 'execution.summary') return { ...base, result: { ...identity, active: [
+        { invocation_id: 'one', tool_name: 'boss_list_jobs', started_at: 1795950010000, parallel: false },
+        { invocation_id: 'two', tool_name: 'wecom_send_status', started_at: 1795950011000, parallel: true },
+      ], recent: { invocation_id: 'older', tool_name: 'wecom_probe', started_at: 1795950001000, finished_at: 1795950002000, parallel: false, status: 'unconfirmed' } } }
+      return orig(request)
+    })
+    const { wrapper } = render(port)
+    await flushPromises()
+    expect(wrapper.get(execution).text()).toContain('正在收尾')
+    expect(wrapper.get(execution).text()).toContain('当前本机工具调用（2）')
+    expect(wrapper.get(execution).text()).toContain('boss_list_jobs')
+    expect(wrapper.get(execution).text()).toContain('wecom_send_status')
+    expect(wrapper.get(execution).text()).toContain('结果待确认')
+  })
+
   it('keeps the original paired server fact through a failed switch and clears the target when cancelled', async () => {
     const port = host(true)
     const { wrapper } = render(port)
@@ -125,6 +183,7 @@ describe('Runtime application tabs', () => {
     await wrapper.get('.runtime-settings-form').trigger('submit')
     await flushPromises()
     expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://original.example')
+    expect(port.observe).toHaveBeenCalledOnce()
     expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://target.example')
     expect(port.reconfigureConnection).not.toHaveBeenCalled()
     await wrapper.get('#runtime-pairing-code').setValue('target-code')

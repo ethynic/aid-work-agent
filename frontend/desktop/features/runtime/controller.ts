@@ -1,12 +1,12 @@
 import { reactive } from 'vue'
-import { decodeResponse, decodeSelection, decodeConnectionDiagnosis, decodeConnectionRecoveryResult, isDescription, isHostEvent, isHostState, isOperation, isPluginList, type ConnectionDiagnosis, type ConnectionRecoveryInput, type Description, type HostState, type ManagementMethod, type ManagementOperation, type PluginList, type RuntimeManagementPort } from './contracts'
+import { decodeResponse, decodeSelection, decodeConnectionDiagnosis, decodeConnectionRecoveryResult, isDescription, isHostEvent, isHostState, isOperation, isPluginList, isExecutionSummary, type ConnectionDiagnosis, type ConnectionRecoveryInput, type Description, type ExecutionSummary, type HostState, type ManagementMethod, type ManagementOperation, type PluginList, type RuntimeManagementPort } from './contracts'
 
 class RejectedManagementRequest extends Error {}
 
 export class RuntimeController {
   readonly recovery = reactive({ busy: false, diagnosis: null as ConnectionDiagnosis | null, error: '', newDevice: false, registered: false })
   private recoverySequence = 0
-  readonly view = reactive({ connected: false, connecting: false, refreshing: false, server: null as string | null, state: null as HostState | null, plugins: null as PluginList | null, description: null as Description | null, stateDirty: true, pluginsDirty: true, error: '', operation: null as ManagementOperation | null, busy: false, retryAvailable: false, selectionLabel: '' })
+  readonly view = reactive({ connected: false, connecting: false, refreshing: false, server: null as string | null, state: null as HostState | null, execution: null as ExecutionSummary | null, plugins: null as PluginList | null, description: null as Description | null, stateDirty: true, pluginsDirty: true, error: '', operation: null as ManagementOperation | null, busy: false, retryAvailable: false, selectionLabel: '' })
   private generation = 0
   private instance = ''
   private knownInstance = ''
@@ -16,6 +16,7 @@ export class RuntimeController {
   private sequence = 0
   private appliedState = 0
   private appliedList = 0
+  private executionSequence = 0
   private stateFailed = false
   private listFailed = false
   private operationQuery = 0
@@ -83,8 +84,12 @@ export class RuntimeController {
         if (sequence !== this.recoverySequence || this.disposed) return
         this.recovery.registered = pending !== null && ['REGISTRATION_PENDING', 'REGISTRATION_CLEANUP_PENDING'].includes(decodeConnectionDiagnosis(pending).category)
       }
-      this.resetConnection(true)
-      await this.connect(this.port, true)
+      if (this.automaticConnection && this.view.state?.device && result.status !== 'complete') await this.refresh()
+      else {
+        this.resetConnection(true)
+        await this.connect(this.port, true)
+      }
+      return result
     } catch { if (sequence === this.recoverySequence) this.recovery.error = '恢复请求的结果尚未确认。重新打开客户端会继续本机恢复；点击检查连接，不要自动重复配对。' }
     finally { if (sequence === this.recoverySequence) { this.recovery.busy = false; if (this.recovery.diagnosis?.category === 'CONNECTING') this.scheduleAutomaticStatus() } }
   }
@@ -164,7 +169,7 @@ export class RuntimeController {
     this.stateFailed = false; this.listFailed = false
     this.operationQuery = 0; this.appliedOperationQuery = 0
     if (clearIntent) { this.intent = undefined; this.knownInstance = ''; this.view.operation = null; this.view.selectionLabel = '' }
-    Object.assign(this.view, { connected: false, connecting: false, refreshing: false, server: null, state: null, plugins: null, description: null, stateDirty: true, pluginsDirty: true, busy: false, retryAvailable: false })
+    Object.assign(this.view, { connected: false, connecting: false, refreshing: false, server: null, state: null, execution: null, plugins: null, description: null, stateDirty: true, pluginsDirty: true, busy: false, retryAvailable: false })
   }
   dispose() { this.disposed = true; clearTimeout(this.automaticTimer); ++this.recoverySequence; this.recovery.busy = false; this.resetConnection(true) }
   private message(error: unknown) { return error instanceof Error ? error.message : 'Runtime 管理操作失败' }
@@ -180,7 +185,7 @@ export class RuntimeController {
         if (error) reject(error); else resolve(value)
       }
       const cancel = () => finish(new Error('Runtime 管理连接已变更'))
-      const timer = setTimeout(() => finish(new Error('Runtime 管理请求超时，操作结果尚未确认。')), this.timeoutMs)
+      const timer = setTimeout(() => finish(new Error('Runtime 管理请求超时，操作结果尚未确认。')), method === 'execution.summary' ? Math.min(5000, this.timeoutMs) : this.timeoutMs)
       this.cancellations.add(cancel)
       Promise.resolve().then(() => port.request(request)).then((raw) => {
         if (generation !== this.generation) { cancel(); return }
@@ -204,7 +209,22 @@ export class RuntimeController {
     if (generation !== this.generation || !isHostState(state)) return
     if (state.instance_id !== this.instance) { this.stateFailed = true; this.view.stateDirty = true; throw new Error('Runtime 实例已变更，请重新连接。') }
     if (state.revision < this.watermark || (state.revision === this.view.state?.revision && sequence < this.appliedState)) return
+    if (this.view.state?.device?.device_id !== state.device?.device_id) this.view.execution = null
     this.view.state = state; this.appliedState = sequence; this.stateFailed = false; this.advance(state.revision)
+    const device = state.device?.device_id
+    if (device && this.view.description?.features.includes('execution_summary_v1')) void this.refreshExecution(device)
+  }
+  private async refreshExecution(device: string) {
+    const generation = this.generation
+    const sequence = ++this.executionSequence
+    try {
+      const result = await this.query('execution.summary')
+      if (generation !== this.generation || sequence !== this.executionSequence || this.view.state?.device?.device_id !== device) return
+      if (isExecutionSummary(result) && result.instance_id === this.instance && result.revision >= this.watermark) this.view.execution = result
+      else if (this.view.execution && this.view.execution.revision < this.watermark) this.view.execution = null
+    } catch {
+      if (generation === this.generation && sequence === this.executionSequence && this.view.state?.device?.device_id === device) this.view.execution = null
+    }
   }
   async refreshPlugins() {
     if (!this.supportsPlugins) { this.view.plugins = null; this.listFailed = false; this.view.pluginsDirty = false; return }

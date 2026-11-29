@@ -14,7 +14,7 @@ import { RuntimeSupervisor, type RuntimeScreenHostFrame } from './runtimeSupervi
 import { ScreenCaptureSession } from './screenCaptureSession.js'
 import { RuntimeLogs } from './runtimeLogs.js'
 import { RuntimeConnectionRecovery } from './runtimeConnectionRecovery.js'
-import { RuntimeCleanConnection, readRuntimeConnectionInfo } from './runtimeCleanConnection.js'
+import { RuntimeCleanConnection, RuntimeServerPreference, readRuntimeConnectionInfo } from './runtimeCleanConnection.js'
 import { cleanupRuntimePreviousHome, prepareRuntimeInstallation, rotateRuntimeConnection, selectRuntimeConnection } from './runtimeInstallation.js'
 import { RuntimeSelections } from './runtimeSelection.js'
 import { RuntimeStartup, runtimeLoginLaunch, resumeRuntimeAtLogin } from './runtimeStartup.js'
@@ -116,6 +116,12 @@ const runtimeLogs = product.runtimeEnabled ? new RuntimeLogs({
   },
 }) : null
 
+function assertRuntimeManagementAvailable(method: string): void {
+  if (runtimeConnectionRecovery?.busy && !['describe', 'getState', 'execution.summary', 'plugins.list', 'operations.get'].includes(method)) {
+    throw new Error('连接恢复正在进行，请等待处理完成')
+  }
+}
+
 function attachRuntimeSupervisor(home: string): void {
   product.runtimeHome = home
   runtimeSelections = new RuntimeSelections(home)
@@ -124,6 +130,7 @@ function attachRuntimeSupervisor(home: string): void {
     supervisor: product.kind === 'runtime' ? 'runtime_app' : 'desktop',
     // 契约 2.25：Runtime 产品形态带隐藏采集窗口；spawn 参数据此声明 --screen-capture=1
     screenCapture: product.kind === 'runtime',
+    beforeManagementRequest: assertRuntimeManagementAvailable,
     takeSelectedPackage: input => {
       if (!mainWindow || mainWindow.isDestroyed() || !runtimeSelections) throw new Error('选包窗口已失效')
       return runtimeSelections.take(input, mainWindow.webContents.id)
@@ -367,7 +374,7 @@ function registerDesktopIpc(): void {
     if (!runtimeSupervisor) throw new Error('当前产品没有本机Runtime管理能力')
     const method = (request as { method?: string })?.method ?? ''
     if (method === 'stop') runtimeStartupAbort.abort()
-    if (runtimeConnectionRecovery?.busy) throw new Error('连接恢复正在进行，请等待处理完成')
+    assertRuntimeManagementAvailable(method)
     if (product.kind === 'runtime' && method === 'pair') throw new Error('请使用一次配对连接入口')
     if (['start', 'pair'].includes(method) && await runtimeConnectionRecovery?.registrationBlocksExecution()) throw new Error('正在自动完成设备连接，请等待网络恢复；可停止执行或退出')
     const reply = await runtimeSupervisor.request(request)
@@ -382,6 +389,20 @@ function registerDesktopIpc(): void {
     if (product.kind !== 'runtime') throw new Error('当前产品没有Runtime连接信息')
     return readRuntimeConnectionInfo(product.runtimeHome)
   })
+  if (product.kind === 'runtime') {
+    const preference = new RuntimeServerPreference(app.getPath('userData'))
+    ipcMain.handle('desktop:runtime:get-server-preference', event => {
+      assertTrustedSender(event)
+      return preference.read()
+    })
+    ipcMain.handle('desktop:runtime:save-server-preference', (event, value: unknown) => {
+      assertTrustedSender(event)
+      if (runtimeConnectionRecovery?.busy || readRuntimeConnectionInfo(product.runtimeHome).server) {
+        throw new Error('原设备连接已配置，请通过配对切换服务器')
+      }
+      return preference.save(value)
+    })
+  }
   ipcMain.handle('desktop:runtime:diagnose-connection', async event => {
     assertTrustedSender(event)
     if (product.kind !== 'runtime' || !runtimeConnectionRecovery || maintenanceRequested || exitPending) throw new Error('当前状态不能检查连接，请等待退出或更新完成')
@@ -675,7 +696,7 @@ if (!hasSingleInstanceLock) {
             ...(smokeMode ? { stopLegacy: async () => {} } : {}) }
           cleanInstallation = await prepareRuntimeInstallation(installationOptions)
           attachRuntimeSupervisor(cleanInstallation.home)
-          const pendingCleanup = new Set<string>()
+          const pendingCleanup = new Set<string>(cleanInstallation.priorHome ? [cleanInstallation.priorHome] : [])
           runtimeConnectionRecovery = new RuntimeCleanConnection({ metadataHome: cleanInstallation.metadataHome,
             hostEntry: product.hostEntry, legacyHome, previousHome: cleanInstallation.priorHome,
             home: () => product.runtimeHome!, supervisor: () => runtimeSupervisor!,
@@ -684,12 +705,27 @@ if (!hasSingleInstanceLock) {
               for (const home of pendingCleanup) await cleanupRuntimePreviousHome(installationOptions, home).catch(() => 'cleanup_failed')
               pendingCleanup.clear()
             },
-            replaceHome: async target => {
-              await runtimeSupervisor!.exitForReplacement()
-              pendingCleanup.add(product.runtimeHome!)
-              const home = target
-                ? await selectRuntimeConnection(installationOptions, target).catch(async () => rotateRuntimeConnection(installationOptions, product.runtimeHome!))
-                : await rotateRuntimeConnection(installationOptions, product.runtimeHome!)
+            replaceHome: async (target, prepare) => {
+              const previous = product.runtimeHome!
+              const oldSupervisor = runtimeSupervisor!
+              let retired = false
+              const prepareAndClose = async (home: string) => {
+                await prepare(home)
+                if (oldSupervisor.instanceId) await oldSupervisor.closeForConnectionRecovery()
+                else await oldSupervisor.exitForReplacement()
+                retired = true
+              }
+              let home: string
+              try {
+                home = target
+                  ? await selectRuntimeConnection(installationOptions, target, prepareAndClose)
+                  : await rotateRuntimeConnection(installationOptions, previous, prepareAndClose)
+              } catch (error) {
+                if (retired) attachRuntimeSupervisor(previous)
+                else oldSupervisor.suspend(false)
+                throw error
+              }
+              if (previous !== home) pendingCleanup.add(previous)
               attachRuntimeSupervisor(home)
               return home
             } })
