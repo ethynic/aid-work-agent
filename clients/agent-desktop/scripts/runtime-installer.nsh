@@ -1,9 +1,11 @@
 ﻿; Installation uses CurrentUser callbacks even when the file-copy section elevates.
 !include "FileFunc.nsh"
-; Main executable file name is defined by electron-builder's common.nsh (PRODUCT_FILENAME.exe).
-; The isolated compile test has no builder environment; the fallback name only exists in that compile.
-!ifndef APP_EXECUTABLE_FILENAME
-  !define APP_EXECUTABLE_FILENAME "AID Work Agent.exe"
+; The custom include loads before common.nsh. Use the builder's product
+; filename without defining its APP_EXECUTABLE_FILENAME macro.
+!ifdef PRODUCT_FILENAME
+  !define RUNTIME_FIREWALL_EXECUTABLE "${PRODUCT_FILENAME}.exe"
+!else
+  !define RUNTIME_FIREWALL_EXECUTABLE "AID Work Agent.exe"
 !endif
 !ifdef BUILD_UNINSTALLER
   !define RUNTIME_GUARD_FUNCTION "un.runtimeCheckAppRunning"
@@ -292,11 +294,11 @@
     ; 任意端口（内网直连的关键条件）与 5353（供系统解析器解析 mDNS 名字）。不可提权时
     ; netsh 失败，只记安装日志、不阻断安装（管理界面提示在防火墙提示里点「允许访问」）。
     Function runtimeAddFirewallRules
-      nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="AID Runtime" dir=in action=allow protocol=udp program="$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+      nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="AID Runtime" dir=in action=allow protocol=udp program="$INSTDIR\${RUNTIME_FIREWALL_EXECUTABLE}"'
       Pop $R0
       Pop $R1
       StrCpy $R4 $R0
-      nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="AID Runtime mDNS" dir=in action=allow protocol=udp localport=5353 program="$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+      nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="AID Runtime mDNS" dir=in action=allow protocol=udp localport=5353 program="$INSTDIR\${RUNTIME_FIREWALL_EXECUTABLE}"'
       Pop $R0
       Pop $R1
       StrCpy $R5 $R0
