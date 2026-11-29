@@ -9,7 +9,7 @@
           class="nav-item"
           :aria-current="activePage === page.id ? 'page' : undefined"
           @click="showPage(page.id)"
-        >{{ page.label }}</button>
+        ><span class="console-icon" :class="`console-icon-${page.id}`" aria-hidden="true"></span>{{ page.label }}</button>
       </nav>
       <footer class="runtime-product">
         <img :src="runtimeIcon" alt="" width="30" height="30">
@@ -22,9 +22,20 @@
     <main ref="workspace" class="runtime-workspace" tabindex="-1">
       <div id="runtime-screen-notice" class="runtime-screen-notice"></div>
       <p v-if="acceptance" class="inline-notice warning runtime-profile" role="status">人工验收版 · 使用独立设备数据与测试插件。请安装正式版本后用于正式任务。</p>
-      <RuntimeManagementPage v-if="port" v-show="activePage !== 'logs'" :port="port" :section="managementPage" @navigate="showPage($event, true)" @open-catalog="checkCatalogOnOpen">
-        <template #plugin-center>
-          <RuntimePluginCenter :state="releaseState" :error="releaseError"
+      <RuntimeManagementPage v-if="port" v-show="activePage !== 'logs'" :port="port" :logs="logs" :release-state="releaseState" :section="activePage"
+        @navigate="showPage($event, true)" @open-catalog="checkCatalogOnOpen" @install-release="value => runReleaseAction(releases => releases.installPlugin(value))">
+        <template #connection-update>
+          <div v-if="releaseState?.runtime" class="console-card console-card-content runtime-update-notice">
+            <div>
+              <strong>Runtime {{ releaseState.runtime.version }} {{ updateLabels[releaseState.runtime.status] }}</strong>
+              <p v-if="releaseState.runtime.status === 'available'" class="console-muted">可在设置中下载更新。</p>
+              <progress v-if="releaseState.runtime.status === 'downloading'" :value="releaseState.runtime.percent ?? 0" max="100" aria-label="Runtime 下载进度" />
+            </div>
+            <button type="button" class="console-button" @click="showPage('settings', true)">查看更新</button>
+          </div>
+        </template>
+        <template #plugin-center="{ plugins }">
+          <RuntimePluginCenter :state="releaseState" :error="releaseError" :local-plugins="plugins"
             @check="runReleaseAction(releases => releases.check())" @install="value => runReleaseAction(releases => releases.installPlugin(value))" />
         </template>
         <template #settings>
@@ -32,9 +43,13 @@
             @check="runReleaseAction(releases => releases.check())" @download="runReleaseAction(releases => releases.downloadRuntime())"
             @open="value => runReleaseAction(releases => releases.openInstaller(value))"
             @preferences="value => runReleaseAction(releases => releases.savePreferences(value))" />
-          <section class="runtime-settings-card" aria-labelledby="runtime-version-title">
-            <h2 id="runtime-version-title">版本信息</h2>
-            <p>{{ version || '暂不可读取' }} · {{ releaseChannel }}<template v-if="runtimeProduct"> · Windows x64</template></p>
+          <section class="console-card console-card-content runtime-settings-card" aria-labelledby="runtime-version-title">
+            <div class="console-card-head"><h2 id="runtime-version-title">版本信息</h2></div>
+            <dl>
+              <div class="console-data-row"><dt>Runtime</dt><dd class="console-mono">{{ version || '暂不可读取' }}</dd></div>
+              <div class="console-data-row"><dt>更新通道</dt><dd>{{ releaseChannel }}</dd></div>
+              <div v-if="runtimeProduct" class="console-data-row"><dt>平台</dt><dd class="console-mono">Windows x64</dd></div>
+            </dl>
           </section>
         </template>
       </RuntimeManagementPage>
@@ -52,10 +67,7 @@
           </section>
         </template>
       </section>
-      <section v-if="activePage === 'logs'" class="runtime-shell-page" aria-labelledby="runtime-log-page-title">
-        <h1 id="runtime-log-page-title">日志</h1>
-        <RuntimeLogsPanel :logs="logs" />
-      </section>
+      <RuntimeLogsPanel v-if="activePage === 'logs'" class="runtime-shell-page" :logs="logs" shell />
     </main>
   </div>
 </template>
@@ -68,6 +80,7 @@ import RuntimePluginCenter from './features/runtime/RuntimePluginCenter.vue'
 import RuntimeReleaseSettings from './features/runtime/RuntimeReleaseSettings.vue'
 import type { RuntimeReleasePort, RuntimeReleaseView } from './features/runtime/releaseContracts'
 import runtimeIcon from './assets/runtime.ico'
+import './styles/runtime-console.css'
 
 const bridge = window.agentDesktop
 const port = bridge?.runtimeHost
@@ -82,9 +95,9 @@ const pages = [
   { id: 'settings', label: '设置' },
   { id: 'logs', label: '日志' },
 ] as const
+const updateLabels = { available: '可用', downloading: '正在下载', downloaded: '已下载并校验' }
 type Page = typeof pages[number]['id']
 const activePage = ref<Page>('connection')
-const managementPage = computed(() => activePage.value === 'logs' ? 'connection' : activePage.value)
 const pageLabel = computed(() => pages.find(page => page.id === activePage.value)?.label)
 const workspace = ref<HTMLElement | null>(null)
 const version = ref('')
@@ -109,7 +122,7 @@ async function showPage(page: Page, focusWorkspace = false) {
   await nextTick()
   if (!workspace.value) return
   workspace.value.scrollTop = 0
-  if (focusWorkspace) workspace.value.focus({ preventScroll: true })
+  if (focusWorkspace && !workspace.value.querySelector('dialog[open]')) workspace.value.focus({ preventScroll: true })
 }
 
 onMounted(() => {
@@ -125,72 +138,87 @@ onUnmounted(() => unlistenReleases?.())
 <style scoped>
 .runtime-app {
   color-scheme: light;
-  --d-bg: #f3f6fb;
+  --d-bg: #f4f7fc;
   --d-surface: #fff;
-  --d-surface-raised: #f8faff;
-  --d-line: #d8e3f1;
-  --d-line-strong: #9eb3ce;
-  --d-text: #111f33;
-  --d-text-muted: #4d607b;
+  --d-surface-raised: #ebf1fa;
+  --d-sidebar: #f8faff;
+  --d-line: #dbe4f2;
+  --d-line-strong: #a4b5cd;
+  --d-text: #15253d;
+  --d-text-muted: #486079;
   --d-accent: #003a8c;
   --d-accent-ink: #fff;
-  --d-warning: #8b5105;
-  --d-danger: #a12828;
-  --d-ready: #14664c;
-  --d-focus: var(--d-accent);
-  --d-radius: 8px;
+  --d-accent-soft: #e6f0ff;
+  --d-warning: #7d4906;
+  --d-warning-soft: #fcf1dc;
+  --d-danger: #9f3328;
+  --d-danger-soft: #fff0ed;
+  --d-ready: #20633d;
+  --d-ready-soft: #e5f1e7;
+  --d-focus: #0066ff;
+  --d-dialog-shadow: 0 12px 42px #00173829;
+  --d-dialog-backdrop: #0017387a;
+  --d-font-display: "Segoe UI Variable Display", "Microsoft YaHei UI", system-ui, sans-serif;
+  --d-font-body: "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  --d-font-mono: "Cascadia Mono", Consolas, monospace;
+  --d-radius: 12px;
   display: grid;
-  grid-template-columns: clamp(138px, 23vw, 220px) minmax(0, 1fr);
+  grid-template-columns: 210px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
   background: var(--d-bg);
   color: var(--d-text);
+  font: 14px/1.55 var(--d-font-body);
 }
 @media (prefers-color-scheme: dark) {
   .runtime-app {
     color-scheme: dark;
-    --d-bg: #0b1320;
-    --d-surface: #121e2f;
-    --d-surface-raised: #1a2a40;
-    --d-line: #273b55;
-    --d-line-strong: #4a6486;
-    --d-text: #e7effb;
-    --d-text-muted: #a5b7d0;
-    --d-accent: #8ab6ff;
-    --d-accent-ink: #071a36;
-    --d-warning: #f7c171;
-    --d-danger: #ffa098;
-    --d-ready: #77dab1;
-    --d-focus: #c0d8ff;
+    --d-bg: #101827;
+    --d-surface: #162236;
+    --d-surface-raised: #1c2d47;
+    --d-sidebar: #131e30;
+    --d-line: #2c405e;
+    --d-line-strong: #546e91;
+    --d-text: #edf4ff;
+    --d-text-muted: #aec0da;
+    --d-accent: #99c2ff;
+    --d-accent-ink: #001738;
+    --d-accent-soft: #203b63;
+    --d-warning: #f5ce86;
+    --d-warning-soft: #392d1c;
+    --d-danger: #ffb1a8;
+    --d-danger-soft: #3c2524;
+    --d-ready: #a1e3b3;
+    --d-ready-soft: #20382a;
+    --d-focus: #99c2ff;
+    --d-dialog-shadow: 0 12px 42px #0006;
   }
 }
 .runtime-sidebar {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
   min-width: 0;
-  gap: 20px;
-  padding: 24px 12px 16px;
-  overflow: auto;
   border-right: 1px solid var(--d-line);
-  background: var(--d-surface);
+  background: var(--d-sidebar);
 }
-.runtime-sidebar nav { display: grid; gap: 6px; }
-.runtime-sidebar .nav-item { padding: 8px 14px; min-height: 44px; border-radius: var(--d-radius); cursor: pointer; }
+.runtime-sidebar nav { display: grid; align-content: start; gap: 7px; overflow: auto; padding: 32px 16px 20px; }
+.runtime-sidebar .nav-item { position: relative; display: flex; align-items: center; gap: 12px; padding: 10px 13px; min-height: 45px; border: 1px solid transparent; border-radius: 8px; font: inherit; font-weight: 620; cursor: pointer; }
 .runtime-sidebar .nav-item:hover { background: var(--d-surface-raised); color: var(--d-text); }
 .runtime-sidebar .nav-item[aria-current="page"] {
-  border-left-color: var(--d-accent);
-  background: color-mix(in srgb, var(--d-accent) 12%, var(--d-surface));
+  background: var(--d-accent-soft);
   color: var(--d-accent);
-  font-weight: 700;
 }
+.runtime-sidebar .nav-item[aria-current="page"]::before { position: absolute; inset: 10px auto 10px -1px; width: 3px; border-radius: 5px; background: currentColor; content: ""; }
 .runtime-product {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 14px 3px 0;
+  gap: 9px;
+  padding: 12px;
   border-top: 1px solid var(--d-line);
+  color: var(--d-accent);
 }
+.runtime-product img { flex: 0 0 auto; }
 .runtime-product div { display: grid; min-width: 0; gap: 3px; }
 .runtime-version { color: var(--d-text-muted); font: 10px/1.2 var(--d-font-mono); }
 .runtime-product strong { font: 600 13px/1.25 var(--d-font-display); overflow-wrap: anywhere; }
@@ -204,12 +232,16 @@ onUnmounted(() => unlistenReleases?.())
   border-bottom: 1px solid var(--d-line);
 }
 .runtime-workspace:focus { outline: none; }
-.runtime-profile { width: calc(100% - 64px); max-width: 976px; margin: 20px auto 0; }
-.runtime-shell-page { width: 100%; max-width: 1040px; margin: 0 auto; padding: 28px 32px; }
-.runtime-shell-page h1 { margin-bottom: 20px; font: 500 32px/1.05 var(--d-font-display); }
-.runtime-settings-card { margin-top: 24px; padding: 24px; border: 1px solid var(--d-line); background: var(--d-surface); }
-.runtime-settings-card h2 { margin-bottom: 8px; font: 500 20px var(--d-font-display); }
-.runtime-settings-card p { margin-bottom: 0; color: var(--d-text-muted); }
+.runtime-profile { width: calc(100% - 2 * clamp(22px, 4.2vw, 62px)); max-width: 1136px; margin: 16px auto 0; }
+.runtime-shell-page { width: 100%; max-width: 1260px; margin: 0 auto; padding: 36px clamp(22px, 4.2vw, 62px) 48px; }
+.runtime-shell-page > h1 { margin-bottom: 24px; font: 750 clamp(30px, 4vw, 43px)/1.15 var(--d-font-display); }
+.runtime-settings-card dl { margin: 0; }
+.runtime-settings-card dt { color: var(--d-text-muted); font-size: 12px; }
+.runtime-settings-card dd { font-weight: 620; }
+.runtime-update-notice { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.runtime-update-notice p { margin: 4px 0 0; }
+.runtime-update-notice progress { width: 100%; accent-color: var(--d-accent); }
+.runtime-shell-page > .runtime-settings-card { margin-top: 16px; }
 .runtime-app :deep(.field label) { color: var(--d-text-muted); }
 .runtime-app :deep(.field input) { background: var(--d-surface-raised); }
 .runtime-app :deep(.inline-notice.error) { color: var(--d-danger); }
@@ -218,14 +250,19 @@ onUnmounted(() => unlistenReleases?.())
   background: var(--d-surface-raised);
   color: var(--d-text-muted);
 }
+@media (max-width: 840px) {
+  .runtime-app { grid-template-columns: 158px minmax(0, 1fr); }
+  .runtime-sidebar nav { padding-inline: 10px; }
+}
 @media (max-width: 620px) {
-  .runtime-app { grid-template-columns: 86px minmax(0, 1fr); }
-  .runtime-sidebar { padding: 14px 8px 12px; }
-  .runtime-sidebar .nav-item { padding-inline: 10px; }
-  .runtime-product { align-items: flex-start; flex-direction: column; }
-  .runtime-shell-page { padding: 20px; }
-  .runtime-screen-notice:not(:empty) { padding: 10px 20px; }
-  .runtime-profile { width: calc(100% - 40px); }
-  .runtime-settings-card { padding: 16px; }
+  .runtime-app { grid-template-columns: 58px minmax(0, 1fr); }
+  .runtime-sidebar nav { padding: 15px 4px 10px; }
+  .runtime-sidebar .nav-item { justify-content: center; flex-direction: column; gap: 3px; padding: 6px 3px; font-size: 12px; }
+  .runtime-product { flex-direction: column; gap: 5px; padding: 8px 3px; text-align: center; }
+  .runtime-product img { width: 22px; height: 22px; }
+  .runtime-product strong { font-size: 11px; }
+  .runtime-shell-page { padding: 17px 10px 27px; }
+  .runtime-screen-notice:not(:empty) { padding: 10px; }
+  .runtime-profile { width: calc(100% - 20px); }
 }
 </style>

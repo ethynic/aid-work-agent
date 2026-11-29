@@ -64,6 +64,10 @@ async function navigate(wrapper: VueWrapper, page: string) {
   await flushPromises()
   expect(wrapper.get('nav [aria-current="page"]').text()).toBe(page)
 }
+async function press(wrapper: VueWrapper, label: string) {
+  await wrapper.findAll('button').find(button => button.text() === label && button.isVisible())!.trigger('click')
+  await flushPromises()
+}
 
 describe('Runtime application tabs', () => {
   it('keeps the same session actionable on every tab and reports the Host-confirmed end', async () => {
@@ -82,12 +86,13 @@ describe('Runtime application tabs', () => {
     })
     const { wrapper } = render(port)
     await flushPromises()
-    const notice = wrapper.get('#runtime-screen-notice')
     for (const tab of ['连接', '插件', '设置', '日志']) {
       await navigate(wrapper, tab)
+      const notice = wrapper.get(tab === '连接' ? '#runtime-screen-in-page' : '#runtime-screen-notice')
       expect(notice.get('button').text()).toBe('拒绝')
       expect(notice.get('button').isVisible()).toBe(true)
     }
+    const notice = wrapper.get('#runtime-screen-notice')
     await notice.get('button').trigger('click')
     await flushPromises()
     expect(port.request).toHaveBeenCalledWith(expect.objectContaining({
@@ -107,11 +112,12 @@ describe('Runtime application tabs', () => {
     await flushPromises()
     expect(wrapper.get('nav [aria-current="page"]').text()).toBe('连接')
     expect(wrapper.get('.runtime-connection').isVisible()).toBe(true)
-    expect(wrapper.get('[aria-labelledby="plugins-title"]').isVisible()).toBe(false)
+    expect(wrapper.get('#runtime-installed-panel').isVisible()).toBe(false)
     expect(wrapper.get('aside footer').text()).toContain('v2.0.0AID Remote Runtime')
     await navigate(wrapper, '插件')
     expect(wrapper.get('.runtime-connection').isVisible()).toBe(false)
-    expect(wrapper.get('[aria-labelledby="plugins-title"]').isVisible()).toBe(true)
+    expect(wrapper.get('#runtime-installed-panel').isVisible()).toBe(true)
+    await press(wrapper, '管理')
     const disable = wrapper.findAll('button').find(button => button.text() === '停用')!
     await disable.trigger('click')
     await flushPromises()
@@ -120,7 +126,8 @@ describe('Runtime application tabs', () => {
     }))
     await navigate(wrapper, '设置')
     expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('2.0.0')
-    expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('验收通道 · Windows x64')
+    expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('更新通道验收通道')
+    expect(wrapper.get('[aria-labelledby="runtime-version-title"]').text()).toContain('平台Windows x64')
     await navigate(wrapper, '日志')
     await navigate(wrapper, '连接')
     expect(wrapper.get('.runtime-connection').text()).toContain('原设备')
@@ -156,7 +163,7 @@ describe('Runtime application tabs', () => {
     expect(releasePort.check).toHaveBeenCalledOnce()
     const center = wrapper.get('[aria-labelledby="plugin-center-title"]')
     expect(center.text()).toContain('企业微信')
-    expect(wrapper.findAll('button').find(button => button.text() === '安装 / 升级离线包')!.isVisible()).toBe(true)
+    expect(wrapper.findAll('button').find(button => button.text() === '导入离线 ZIP')!.isVisible()).toBe(true)
     await center.findAll('button').find(button => button.text() === '安装')!.trigger('click')
     expect(releasePort.installPlugin).not.toHaveBeenCalled()
     await center.findAll('button').find(button => button.text() === '确认安装')!.trigger('click')
@@ -175,23 +182,34 @@ describe('Runtime application tabs', () => {
     expect(releasePort.openInstaller).toHaveBeenCalledWith('2.1.0')
   })
 
-  it('uses the configured address for first pairing and retains the draft data when changing tabs', async () => {
+  it('opens first pairing on demand, uses the saved address and clears the code on cancellation', async () => {
     const port = host(false)
     const { wrapper } = render(port)
     await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://agent.aidingyi.cn')
-    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.readOnly).toBe(true)
+    expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://agent.aidingyi.cn')
+    expect(wrapper.find('dialog').exists()).toBe(false)
     await navigate(wrapper, '设置')
+    await press(wrapper, '修改服务器')
     await wrapper.get('#runtime-settings-server').setValue('https://local.example')
     await wrapper.get('.runtime-settings-form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('连接')
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('设置')
+    await navigate(wrapper, '连接')
+    expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://local.example')
+    await press(wrapper, '连接这台电脑')
     expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://local.example')
+    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.readOnly).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('#runtime-device-name').element)
     expect(port.reconfigureConnection).not.toHaveBeenCalled()
     await wrapper.get('#runtime-device-name').setValue('测试设备')
+    await wrapper.get('#runtime-pairing-code').setValue('cancelled-code')
+    await press(wrapper, '取消')
+    expect(wrapper.find('dialog').exists()).toBe(false)
     await navigate(wrapper, '日志')
     await navigate(wrapper, '连接')
+    await press(wrapper, '连接这台电脑')
     expect(wrapper.get<HTMLInputElement>('#runtime-device-name').element.value).toBe('测试设备')
+    expect(wrapper.get<HTMLInputElement>('#runtime-pairing-code').element.value).toBe('')
     await wrapper.get('#runtime-pairing-code').setValue('test-code')
     await wrapper.get('.runtime-pair-panel').trigger('submit')
     await flushPromises()
@@ -209,24 +227,27 @@ describe('Runtime application tabs', () => {
     const first = render(port).wrapper
     await flushPromises()
     await navigate(first, '设置')
+    await press(first, '修改服务器')
     await first.get('#runtime-settings-server').setValue('https://saved.example/api')
     await first.get('.runtime-settings-form').trigger('submit')
     await flushPromises()
     expect(save).toHaveBeenCalledExactlyOnceWith('https://saved.example/api')
-    expect(first.get<HTMLInputElement>('#runtime-server').element.value).toBe(persisted)
+    expect(first.get('[aria-labelledby="server-settings-title"]').text()).toContain(persisted)
     first.unmount()
     const { wrapper } = render(port)
     await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://saved.example/api')
+    expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://saved.example/api')
     await navigate(wrapper, '设置')
+    await press(wrapper, '修改服务器')
     save.mockRejectedValueOnce(new Error('denied'))
     await wrapper.get('#runtime-settings-server').setValue('https://rejected.example')
     await wrapper.get('.runtime-settings-form').trigger('submit')
     await flushPromises()
     expect(wrapper.get('.runtime-settings-form [role="alert"]').text()).toContain('地址未能保存')
     expect(wrapper.get('nav [aria-current="page"]').text()).toBe('设置')
+    await press(wrapper, '取消')
     await navigate(wrapper, '连接')
-    expect(wrapper.get<HTMLInputElement>('#runtime-server').element.value).toBe('https://saved.example/api')
+    expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://saved.example/api')
   })
 
   it('shows in-flight tools during a dropped connection and omits details when an older Host has no capability', async () => {
@@ -252,7 +273,8 @@ describe('Runtime application tabs', () => {
     const { wrapper } = render(port)
     await flushPromises()
     expect(wrapper.get(execution).text()).toContain('正在收尾')
-    expect(wrapper.get(execution).text()).toContain('当前本机工具调用（2）')
+    expect(wrapper.get(execution).text()).toContain('当前任务')
+    expect(wrapper.get(execution).text()).toContain('最近一次执行')
     expect(wrapper.get(execution).text()).toContain('boss_list_jobs')
     expect(wrapper.get(execution).text()).toContain('等待桌面')
     expect(wrapper.get(execution).text()).toContain('wecom_send_status')
@@ -264,6 +286,7 @@ describe('Runtime application tabs', () => {
     const { wrapper } = render(port)
     await flushPromises()
     await navigate(wrapper, '设置')
+    await press(wrapper, '修改服务器')
     await wrapper.get('#runtime-settings-server').setValue('https://target.example')
     await wrapper.get('.runtime-settings-form').trigger('submit')
     await flushPromises()
@@ -278,9 +301,11 @@ describe('Runtime application tabs', () => {
       mode: 'register_new', confirmed: true, server: 'https://target.example', device_name: '原设备', pairing_code: 'target-code',
     })
     expect(wrapper.get('.runtime-connection').text()).toContain('目标服务器未连接')
+    expect(wrapper.get('.runtime-connection [role="status"]').text()).toBe('已连接')
     expect(wrapper.get('.runtime-connection .runtime-server-fact').text()).toContain('https://original.example')
     await wrapper.findAll('.runtime-pair-panel button').find(button => button.text() === '取消')!.trigger('click')
     await navigate(wrapper, '设置')
+    await press(wrapper, '修改服务器')
     expect(wrapper.get<HTMLInputElement>('#runtime-settings-server').element.value).toBe('https://original.example')
     expect(port.reconfigureConnection).toHaveBeenCalledOnce()
   })
@@ -298,5 +323,35 @@ describe('Runtime application tabs', () => {
     await flushPromises()
     expect(logs.export).toHaveBeenCalledExactlyOnceWith({ hours: 24 })
     expect(wrapper.text()).toContain('test-log.zip')
+  })
+
+  it('shows the latest redacted activity and filters displayed events without narrowing the ZIP export', async () => {
+    const port = host(true)
+    const when = '2026-11-29T05:02:00.000Z'
+    const logs: RuntimeLogsPort = {
+      read: vi.fn<RuntimeLogsPort['read']>(async ({ hours = 24 } = {}) => ({
+        version: 1, generatedAt: when, hours, range: { from: when, to: when, observedFrom: when, observedTo: when },
+        versions: { app: '2.0.0', host: null, core: null },
+        entries: [
+          { at: when, source: 'desktop', level: 'info', event: 'api-configuration-loaded', summary: '客户端配置已加载' },
+          { at: when, source: 'runtime', level: 'info', event: 'runtime-status', summary: '云端连接已恢复' },
+          { at: when, source: 'runtime', level: 'info', event: 'plugin-startup-timing', summary: '企业微信就绪检查' },
+        ],
+        sources: [], health: null, truncated: false,
+      })),
+      export: vi.fn(async () => ({ canceled: false, fileName: 'test-log.zip' })),
+    }
+    const { wrapper } = render(port, logs)
+    await flushPromises()
+    expect(wrapper.get('[aria-labelledby="runtime-activity-title"]').text()).toContain('企业微信就绪检查')
+    expect(wrapper.get('[aria-labelledby="runtime-activity-title"]').text()).not.toContain('客户端配置已加载')
+    await navigate(wrapper, '日志')
+    await wrapper.get('#runtime-log-range').setValue('1')
+    await flushPromises()
+    await wrapper.get('#runtime-log-kind').setValue('connection')
+    expect(wrapper.get('[aria-label="运行记录"]').text()).toContain('云端连接已恢复')
+    expect(wrapper.get('[aria-label="运行记录"]').text()).not.toContain('企业微信就绪检查')
+    await press(wrapper, '导出日志')
+    expect(logs.export).toHaveBeenCalledExactlyOnceWith({ hours: 1 })
   })
 })

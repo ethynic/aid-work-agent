@@ -1,29 +1,33 @@
 <template>
-  <section class="release-panel" aria-labelledby="runtime-release-title">
-    <h2 id="runtime-release-title">自动升级</h2>
+  <section class="console-card console-card-content" aria-labelledby="runtime-release-title">
+    <div class="console-card-head">
+      <h2 id="runtime-release-title">自动升级</h2>
+      <button v-if="state" type="button" class="console-button" :disabled="state.busy" @click="$emit('check')">{{ state.busy ? '处理中…' : '检查更新' }}</button>
+    </div>
     <template v-if="state">
-      <label>
-        <input type="checkbox" :checked="state.preferences.runtime" @change="setPreference('runtime', $event)">
-        自动检查并下载 Runtime 更新
+      <label class="release-setting">
+        <span><strong id="runtime-auto-download-label">自动检查并下载 Runtime 更新</strong><small id="runtime-auto-download-help">下载并校验完成后，由你打开安装包。</small></span>
+        <input type="checkbox" role="switch" class="console-toggle" aria-labelledby="runtime-auto-download-label" aria-describedby="runtime-auto-download-help" :checked="state.preferences.runtime" @change="setPreference('runtime', $event)">
       </label>
-      <label>
-        <input type="checkbox" :checked="state.preferences.plugins" @change="setPreference('plugins', $event)">
-        自动升级已安装的插件
+      <label class="release-setting">
+        <span><strong id="runtime-auto-plugin-label">自动升级已安装的插件</strong><small id="runtime-auto-plugin-help">保留各插件已有的启用状态。</small></span>
+        <input type="checkbox" role="switch" class="console-toggle" aria-labelledby="runtime-auto-plugin-label" aria-describedby="runtime-auto-plugin-help" :checked="state.preferences.plugins" @change="setPreference('plugins', $event)">
       </label>
-      <p v-if="state.runtime?.status === 'available'">发现 Runtime {{ state.runtime.version }}</p>
-      <p v-else-if="state.runtime?.status === 'downloading'" role="status">正在下载 Runtime {{ state.runtime.version }} · {{ state.runtime.percent ?? 0 }}%</p>
-      <p v-else-if="state.runtime?.status === 'downloaded'" role="status">Runtime {{ state.runtime.version }} 已下载并校验。打开安装包后请按 Windows 提示完成安装。</p>
-      <p v-if="state.install?.status === 'awaiting'" role="status">Runtime {{ state.install.version }} 安装待确认，当前版本 {{ state.currentVersion }}。安装中断时可重新打开安装包。</p>
-      <p v-else-if="state.install?.status === 'completed'" role="status">Runtime 已更新到 {{ state.currentVersion }}。</p>
-      <p v-if="error || state.message" role="status">{{ error || state.message }}</p>
-      <p v-else-if="state.available && !state.runtime && !state.install">Runtime 已是当前可用版本。</p>
-      <div class="release-actions">
-        <button type="button" :disabled="state.busy" @click="$emit('check')">{{ state.busy ? '处理中…' : '检查更新' }}</button>
-        <button v-if="state.runtime?.status === 'available'" type="button" :disabled="state.busy" @click="$emit('download')">下载更新</button>
-        <button v-if="state.runtime?.status === 'downloaded'" type="button" :disabled="state.busy" @click="$emit('open', state.runtime.version)">打开安装包</button>
+      <div v-if="state.runtime || state.install || error || state.message || state.available" class="release-feedback">
+        <div>
+          <p v-if="state.runtime?.status === 'available'">发现 Runtime {{ state.runtime.version }}</p>
+          <template v-else-if="state.runtime?.status === 'downloading'"><p role="status">正在下载 Runtime {{ state.runtime.version }} · {{ state.runtime.percent ?? 0 }}%</p><progress :value="state.runtime.percent ?? 0" max="100" aria-label="下载进度" /></template>
+          <p v-else-if="state.runtime?.status === 'downloaded'" role="status">Runtime {{ state.runtime.version }} 已下载并校验。打开安装包后请按 Windows 提示完成安装。</p>
+          <p v-if="state.install?.status === 'awaiting'" role="status">Runtime {{ state.install.version }} 安装待确认，当前版本 {{ state.currentVersion }}。安装中断时可重新打开安装包。</p>
+          <p v-else-if="state.install?.status === 'completed'" role="status">Runtime 已更新到 {{ state.currentVersion }}。</p>
+          <p v-if="error || state.message" role="status">{{ error || state.message }}</p>
+          <p v-else-if="state.available && !state.runtime && !state.install">Runtime 已是当前可用版本。</p>
+        </div>
+        <button v-if="state.runtime?.status === 'available'" type="button" class="console-button console-button-primary" :disabled="state.busy" @click="$emit('download')">下载更新</button>
+        <button v-if="state.runtime?.status === 'downloaded'" type="button" class="console-button console-button-primary" :disabled="state.busy" @click="$emit('open', state.runtime.version)">打开安装包</button>
       </div>
     </template>
-    <p v-else>当前安装包未提供在线更新。</p>
+    <p v-else class="console-muted">当前安装包未提供在线更新。</p>
   </section>
 </template>
 
@@ -41,12 +45,16 @@ function setPreference(key: keyof RuntimeReleasePreferences, event: Event) {
 </script>
 
 <style scoped>
-.release-panel { margin-top: 24px; padding: 20px; border: 1px solid var(--d-line); border-radius: var(--d-radius); background: var(--d-surface); }
-.release-panel h2 { margin: 0 0 10px; font: 500 20px var(--d-font-display); }
-.release-panel label { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
-.release-panel input { margin: 0; accent-color: var(--d-accent); }
-.release-panel p { margin: 10px 0 0; color: var(--d-text-muted); }
-.release-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.release-actions button { color: var(--d-accent); background: transparent; border: 1px solid var(--d-line-strong); border-radius: var(--d-radius); padding: 6px 12px; cursor: pointer; }
-.release-actions button:disabled { color: var(--d-text-muted); cursor: default; }
+.release-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 0; border-top: 1px solid var(--d-line); cursor: pointer; }
+.release-setting:last-child { padding-bottom: 0; }
+.release-setting small { display: block; margin-top: 3px; color: var(--d-text-muted); }
+.console-toggle { appearance: none; display: grid; align-items: center; flex: 0 0 auto; width: 42px; height: 24px; margin: 0; padding: 0; border: 1px solid var(--d-line-strong); border-radius: 25px; background: var(--d-surface-raised); cursor: pointer; }
+.console-toggle::before { content: ""; width: 16px; height: 16px; margin-left: 3px; border-radius: 50%; background: var(--d-text-muted); transition: transform 150ms; }
+.console-toggle:checked { border-color: var(--d-accent); background: var(--d-accent); }
+.console-toggle:checked::before { transform: translateX(17px); background: var(--d-accent-ink); }
+.release-feedback { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 15px; border: 1px solid var(--d-line); border-radius: 9px; background: var(--d-surface-raised); overflow-wrap: anywhere; }
+.release-feedback p { margin: 0; }
+.release-feedback p + p { margin-top: 4px; }
+.release-feedback progress { width: 100%; accent-color: var(--d-accent); }
+@media (prefers-reduced-motion: reduce) { .console-toggle::before { transition: none; } }
 </style>
