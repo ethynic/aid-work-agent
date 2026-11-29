@@ -2,6 +2,8 @@
 
 [设计文档](../system/runtime-screen-stream-design.md) · [调研报告](../research/runtime-screen-stream-feasibility-research.md) · [交互原型](../design/prototypes/runtime-screen-stream-prototype.html)
 
+2026-11-29，桌面实时画面与新版客户端共同作为 [AID Remote Runtime 2.0.0](plan-runtime-console-updates.md) 的交付范围，在 `runtime-optimization` 继续开发。本文仍记录串流三端与 Phase 4 验收；四页签壳的会话提示、产品信息区及占用光晕见 [2.0.0 设计](../system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29)。
+
 ## 开发进度
 
 | 阶段 | 内容 | 状态 | 完成记录 |

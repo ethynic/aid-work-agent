@@ -487,7 +487,7 @@ table.dev td.name { font-weight:500; }
 
   /* ================= 数据 ================= */
   const DEVICES = {
-    d1: { id: 'd1', name: 'BOSS-专用机-01', selected: true },
+    d1: { id: 'd1', name: '招聘工作站 01', selected: true },
     d2: { id: 'd2', name: '招聘-张三-笔记本', selected: false },
     d3: { id: 'd3', name: '客服-企微-台式机', selected: false },
   };
@@ -627,9 +627,9 @@ table.dev td.name { font-weight:500; }
   function renderTable() {
     const sc = SCENARIOS[S.scenario];
     const rows = [
-      { ...DEVICES.d1, online: true, supported: true, version: '0.0.40', seen: '刚刚' }, // 「Runtime 实际离线」场景演示的是列表尚未刷新的情况
+      { ...DEVICES.d1, online: true, supported: true, version: '2.0.0', seen: '刚刚' }, // 「Runtime 实际离线」场景演示的是列表尚未刷新的情况
       { ...DEVICES.d2, online: true, supported: false, version: '0.0.38', seen: '1 分钟前' },
-      { ...DEVICES.d3, online: false, supported: true, version: '0.0.40', seen: '今天 18:02' },
+      { ...DEVICES.d3, online: false, supported: true, version: '2.0.0', seen: '今天 18:02' },
     ];
     $('devBody').innerHTML = rows.map((r, i) => {
       const status = r.online ? '<span class="badge badge-success">在线</span>' : '<span class="badge badge-neutral">离线</span>';

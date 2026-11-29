@@ -2,6 +2,8 @@
 
 ## 开发进度
 
+2026-11-29，Runtime 2.0.0 客户端改版在 `runtime-optimization` 继续开发，见[设计第 17 节](../system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29)和[专项开发计划](plan-runtime-console-updates.md)。桌面实时画面三端的历史进度与真机验收见[串流计划](plan-runtime-screen-stream.md)。
+
 > **2026-10-30 S1～S5简化开发、独测与CR已通过；S5最新Runtime/插件打包及自有fixture安装升级验收完成，现用客户端未替换。用户后续已授权提交与推送本任务及清理打包临时文件，仍禁止部署、替换当前客户端或恢复监听；第三方B1/B2与v2写路径泛化不随本轮启动。生产签名、真实业务及普通Main自启不在本轮通过范围。**
 >
 > 更新：2026-10-30。简化目标见设计第13节、计划第12节。唯一架构：[Runtime 设计](../system/runtime-plugin-host-architecture-design.md)；当前共同契约2.11；本轮不改wire，旧记录保留原版本。本计划整合旧 M1/M2 及 Runtime M0.4，不再维护独立阶段文档。
