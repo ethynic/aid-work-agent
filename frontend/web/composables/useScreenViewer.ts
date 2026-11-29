@@ -12,6 +12,11 @@
  * 轮询节奏：未出画面 500ms 一次、出画面后 5 秒一次（兼作存活证明），都从收到上一次
  * 响应时起算并加 100ms 内随机抖动（服务端占用闸不排队，固定节拍会同步成批）。
  * 503 SCREEN_STREAM_BUSY 与网络错误稍后重试、不结束会话；409/404 按结束处理。
+ *
+ * 观看代号（generation）：每次 start 递增，创建、轮询、信令和 WebRTC 的每个异步续体
+ * 在继续前核对自己仍是一场观看；关闭 A 后马上查看 B 时，A 的迟到响应只清理 A 自己的
+ * 会话，绝不碰当前观看的状态。用户主动结束的 end 请求同样只认自己的会话 ID，在后台
+ * 有限重试（关闭立即生效，503 稍后再试）。
  */
 
 import { reactive, shallowRef } from 'vue'
@@ -304,6 +309,8 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
   let peer: RTCPeerConnection | null = null
   /** 无活动会话时为 true：所有异步回调用它做统一护栏 */
   let finished = true
+  /** 观看代号：每次 start 递增；迟到的旧会话续体凭代号识别自己已过期，只清理自己 */
+  let generation = 0
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let statsTimer: ReturnType<typeof setInterval> | null = null
   let pollIntervalMs = PREPARED_POLL_INTERVAL_MS
@@ -316,6 +323,11 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
   const earlyCandidates: RemoteCandidateInit[] = []
 
   // ==================== 本地清理 ====================
+
+  /** 迟到判定：本场观看已结束，或已有更新的观看（代号不匹配）。过期的续体不得再碰当前状态 */
+  function isStale(gen: number): boolean {
+    return finished || gen !== generation
+  }
 
   function clearTimers(): void {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null }
@@ -370,8 +382,31 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
   }
 
   /**
+   * 结束请求的后台有限重试：只认传入的会话 ID，不依赖组合函数当前状态——
+   * 用户关闭 A 后可能已经开始看另一台设备，重试绝不能落在新会话上。
+   * 间隔与次数沿用信令重试口径（500ms × 20 次，约 10 秒）：503 繁忙或网络错误稍后再试，
+   * 成功或返回 SCREEN_SESSION_ENDED / SCREEN_SESSION_NOT_FOUND（会话已经结束）即停。
+   */
+  function endSessionDetached(deviceId: string, sessionId: string): void {
+    void (async () => {
+      for (let attempt = 1; attempt <= SIGNAL_MAX_ATTEMPTS; attempt++) {
+        try {
+          await api.endSession(deviceId, sessionId)
+          return
+        } catch (error) {
+          if (error instanceof ScreenStreamApiError
+            && (error.code === 'SCREEN_SESSION_ENDED' || error.code === 'SCREEN_SESSION_NOT_FOUND')) return
+          if (attempt < SIGNAL_MAX_ATTEMPTS) await delay(SIGNAL_RETRY_DELAY_MS)
+        }
+      }
+      // 重试用尽仍失败：结束幂等且不阻塞用户，会话由服务端超时收敛
+    })()
+  }
+
+  /**
    * 用户主动结束（关闭弹框、Esc、结束按钮）：立即补发 end 再收尾。
    * 同步置位防重复，连点只发一次；结束幂等且不造成损失，不弹确认。
+   * 弹框立即关闭，end 遇 503 时由 endSessionDetached 在后台对原会话重试。
    */
   function endByUser(): void {
     if (finished) return
@@ -383,21 +418,22 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     state.phase = 'ended'
     state.end = null
     if (target) {
-      void api.endSession(target.deviceId, target.sessionId).catch(() => { /* 结束失败不影响本地收尾；会话由服务端超时收敛 */ })
+      endSessionDetached(target.deviceId, target.sessionId)
     }
   }
 
   // ==================== 信令发送 ====================
 
-  /** 发送网页信令；会话已结束时按缓存原因收尾，繁忙/网络错误稍后重试（不结束会话） */
-  async function sendSignalWithRetry(type: ViewerSignalType, payload: Record<string, any>, maxAttempts: number): Promise<void> {
+  /** 发送网页信令；本场观看过期即停，会话已结束时按缓存原因收尾，繁忙/网络错误稍后重试（不结束会话） */
+  async function sendSignalWithRetry(type: ViewerSignalType, payload: Record<string, any>, maxAttempts: number, gen: number): Promise<void> {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (finished || !session) return
+      if (isStale(gen) || !session) return
+      const target = session
       try {
-        await api.sendSignal(session.deviceId, session.sessionId, type, payload)
+        await api.sendSignal(target.deviceId, target.sessionId, type, payload)
         return
       } catch (error) {
-        if (finished) return
+        if (isStale(gen)) return
         if (error instanceof ScreenStreamApiError
           && (error.code === 'SCREEN_SESSION_ENDED' || error.code === 'SCREEN_SESSION_NOT_FOUND')) {
           finishWithReason(lastEndReason)
@@ -406,10 +442,16 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
         if (attempt < maxAttempts) await delay(SIGNAL_RETRY_DELAY_MS)
       }
     }
-    // 重试用尽：不结束会话；answer/start 发不出去时，会话由服务端超时收敛，轮询随后可见
+    // answer / candidate 重试用尽：不结束会话，会话由服务端超时收敛，轮询随后可见。
+    // start 例外：网页轮询会一直刷新 viewer_seen_at，服务端 prepared 的 60 秒超时永远不会触发，
+    // 会话会一直占着设备——必须自己收尾：结束会话并进入可重试的结束态
+    if (isStale(gen) || type !== 'start') return
+    const target = session
+    finishWithKey('failed', '当前画面服务持续繁忙，连接未能建立，请稍后重新查看。')
+    if (target) endSessionDetached(target.deviceId, target.sessionId)
   }
 
-  function sendLocalCandidate(candidate: RTCIceCandidate): void {
+  function sendLocalCandidate(candidate: RTCIceCandidate, gen: number): void {
     const json = typeof candidate.toJSON === 'function'
       ? candidate.toJSON()
       : { candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex }
@@ -417,13 +459,13 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
       candidate: json.candidate ?? '',
       sdp_mid: json.sdpMid ?? null,
       sdp_mline_index: typeof json.sdpMLineIndex === 'number' ? json.sdpMLineIndex : null,
-    }, CANDIDATE_MAX_ATTEMPTS)
+    }, CANDIDATE_MAX_ATTEMPTS, gen)
   }
 
   // ==================== WebRTC ====================
 
-  function attachTrack(incoming: MediaStreamTrack): void {
-    if (finished) return
+  function attachTrack(incoming: MediaStreamTrack, gen: number): void {
+    if (isStale(gen)) return
     track.value = incoming
     try {
       stream.value = new MediaStream([incoming])
@@ -433,8 +475,8 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     }
   }
 
-  function onConnectionStateChange(mine: RTCPeerConnection): void {
-    if (finished || peer !== mine) return
+  function onConnectionStateChange(mine: RTCPeerConnection, gen: number): void {
+    if (isStale(gen) || peer !== mine) return
     const connectionState = mine.connectionState
     if (connectionState === 'failed' || connectionState === 'closed') {
       // 观看中掉线 → Runtime 掉线；出画面前失败 → 无法直连。disconnected 先等恢复或转 failed
@@ -450,27 +492,31 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     }
   }
 
-  async function handleOffer(payload: Record<string, any>): Promise<void> {
+  async function handleOffer(payload: Record<string, any>, gen: number): Promise<void> {
     const mine = peer
     const sdp = payload?.sdp
     if (!mine || typeof sdp !== 'string' || remoteReady) return
     try {
       remoteReady = false
       await mine.setRemoteDescription({ type: 'offer', sdp })
+      if (isStale(gen)) return
       remoteReady = true
       // 早到的候选：远端描述就绪后按到达顺序加入
       const pending = earlyCandidates.splice(0)
       for (const item of pending) await addRemoteCandidate(mine, item)
+      if (isStale(gen)) return
       const answer = await mine.createAnswer()
       await mine.setLocalDescription(answer)
+      if (isStale(gen)) return
       const description = mine.currentLocalDescription ?? mine.localDescription
-      void sendSignalWithRetry('answer', { sdp: description?.sdp ?? answer.sdp }, SIGNAL_MAX_ATTEMPTS)
+      void sendSignalWithRetry('answer', { sdp: description?.sdp ?? answer.sdp }, SIGNAL_MAX_ATTEMPTS, gen)
     } catch {
       // 协商失败：不重复结束，交由会话超时收敛（connecting 30 秒），轮询随后可见
     }
   }
 
-  function handleRemoteCandidate(payload: Record<string, any>): void {
+  function handleRemoteCandidate(payload: Record<string, any>, gen: number): void {
+    if (isStale(gen)) return
     const mine = peer
     const candidate = payload?.candidate
     if (!mine || typeof candidate !== 'string' || !candidate) return
@@ -487,7 +533,7 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     void addRemoteCandidate(mine, item)
   }
 
-  function enterWatching(path: string | null | undefined): void {
+  function enterWatching(path: string | null | undefined, gen: number): void {
     if (state.phase === 'watching') {
       if (path === 'lan' || path === 'p2p') state.path = path
       return
@@ -500,11 +546,11 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     pollIntervalMs = WATCH_POLL_INTERVAL_MS
     lastSample = null
     if (!statsTimer) {
-      statsTimer = setInterval(() => void refreshStats(), STATS_INTERVAL_MS)
+      statsTimer = setInterval(() => void refreshStats(gen), STATS_INTERVAL_MS)
     }
   }
 
-  function handleStatus(payload: Record<string, any>): void {
+  function handleStatus(payload: Record<string, any>, gen: number): void {
     const statusState = payload?.state
     switch (statusState) {
       case 'connected':
@@ -512,7 +558,7 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
         if (state.phase === 'connecting') state.step = 3
         return
       case 'streaming':
-        enterWatching(payload?.path)
+        enterWatching(payload?.path, gen)
         return
       case 'locked':
         state.locked = true
@@ -534,12 +580,12 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
 
   // ==================== 观看统计 ====================
 
-  async function refreshStats(): Promise<void> {
+  async function refreshStats(gen: number): Promise<void> {
     const mine = peer
-    if (!mine || finished || state.phase !== 'watching') return
+    if (!mine || isStale(gen) || state.phase !== 'watching') return
     try {
       const report = await mine.getStats()
-      if (finished) return
+      if (isStale(gen)) return
       if (!state.path) {
         const path = pathFromStats(report)
         if (path) state.path = path
@@ -561,30 +607,31 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
 
   // ==================== 信令轮询 ====================
 
-  function schedulePoll(delayMs?: number): void {
+  function schedulePoll(gen: number, delayMs?: number): void {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null }
-    if (finished || !session) return
+    if (isStale(gen) || !session) return
     const wait = delayMs ?? (pollIntervalMs + random() * POLL_JITTER_MS)
-    pollTimer = setTimeout(() => void pollOnce(), wait)
+    pollTimer = setTimeout(() => void pollOnce(gen), wait)
   }
 
-  async function pollOnce(): Promise<void> {
-    if (finished || !session) return
+  async function pollOnce(gen: number): Promise<void> {
+    if (isStale(gen) || !session) return
+    const target = session
     let result: ScreenSessionSignals
     try {
-      result = await api.pollSession(session.deviceId, session.sessionId, seq)
+      result = await api.pollSession(target.deviceId, target.sessionId, seq)
     } catch (error) {
-      if (finished) return
+      if (isStale(gen)) return
       // 会话已结束或不存在：结束本地观看；503 / 网络错误：稍后重试，不结束会话
       if (error instanceof ScreenStreamApiError
         && (error.code === 'SCREEN_SESSION_NOT_FOUND' || error.code === 'SCREEN_SESSION_ENDED')) {
         finishWithReason(lastEndReason)
         return
       }
-      schedulePoll(RETRY_POLL_DELAY_MS)
+      schedulePoll(gen, RETRY_POLL_DELAY_MS)
       return
     }
-    if (finished || !session) return
+    if (isStale(gen)) return
     const summary = result.session
     if (summary.end_reason) lastEndReason = summary.end_reason
     if (summary.state === 'ended') {
@@ -593,14 +640,14 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     }
     for (const signal of result.signals) {
       if (signal.seq > seq) seq = signal.seq
-      await handleSignal(signal)
-      if (finished) return
+      await handleSignal(signal, gen)
+      if (isStale(gen)) return
     }
     // 下一次轮询从收到本响应时起算 + 抖动
-    schedulePoll()
+    schedulePoll(gen)
   }
 
-  async function handleSignal(signal: ScreenSignal): Promise<void> {
+  async function handleSignal(signal: ScreenSignal, gen: number): Promise<void> {
     const payload = signal.payload && typeof signal.payload === 'object' ? signal.payload : {}
     switch (signal.type) {
       case 'prepared':
@@ -608,17 +655,17 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
         if (!startSent) {
           startSent = true
           state.step = 2
-          void sendSignalWithRetry('start', {}, SIGNAL_MAX_ATTEMPTS)
+          void sendSignalWithRetry('start', {}, SIGNAL_MAX_ATTEMPTS, gen)
         }
         return
       case 'offer':
-        await handleOffer(payload)
+        await handleOffer(payload, gen)
         return
       case 'candidate':
-        handleRemoteCandidate(payload)
+        handleRemoteCandidate(payload, gen)
         return
       case 'status':
-        handleStatus(payload)
+        handleStatus(payload, gen)
         return
       case 'end':
         finishWithReason(typeof payload?.reason === 'string' ? payload.reason : null)
@@ -630,16 +677,17 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
 
   // ==================== 启动 ====================
 
-  function openPeerConnection(stunUrls: string[]): boolean {
+  function openPeerConnection(stunUrls: string[], gen: number): boolean {
     try {
       const mine = new RTCPeerConnection({
         iceServers: stunUrls.map((urls) => ({ urls })),
         bundlePolicy: 'max-bundle',
       })
       peer = mine
-      mine.ontrack = (event) => attachTrack(event.track)
-      mine.onicecandidate = (event) => { if (event.candidate) sendLocalCandidate(event.candidate) }
-      mine.onconnectionstatechange = () => onConnectionStateChange(mine)
+      // 回调绑定本场观看的代号：换设备后旧连接的迟到回调不再碰当前状态
+      mine.ontrack = (event) => attachTrack(event.track, gen)
+      mine.onicecandidate = (event) => { if (event.candidate) sendLocalCandidate(event.candidate, gen) }
+      mine.onconnectionstatechange = () => onConnectionStateChange(mine, gen)
       return true
     } catch {
       // 浏览器不支持 WebRTC：按无法直连收尾
@@ -648,24 +696,24 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     }
   }
 
-  async function run(target: ScreenViewerDevice): Promise<void> {
+  async function run(target: ScreenViewerDevice, gen: number): Promise<void> {
     // 建连前查询「本地网络访问」权限：处于 prompt 时先给一句说明，不让弹窗凭空出现（设计 6.3）
     state.localNetworkPrompt = await isLocalNetworkPermissionPrompt()
-    // 权限查询期间用户已关闭弹框就不再创建会话：否则要多一次无谓会话，还可能短暂触发「已有窗口正在查看」
-    if (finished) return
+    // 权限查询期间用户已关闭弹框（或已换到别的设备）就不再创建会话：否则要多一次无谓会话，还可能短暂触发「已有窗口正在查看」
+    if (isStale(gen)) return
     let created: ScreenSessionCreated
     try {
       created = await api.createSession(target.device_id)
     } catch (error) {
-      if (finished) return
+      if (isStale(gen)) return
       const key = endKeyFromCreateError(error)
       const message = error instanceof Error && error.message ? error.message : undefined
       finishWithKey(key, key === 'failed' ? message : undefined)
       return
     }
-    if (finished) {
-      // 取消发生在会话创建之后：补发 end，不留悬挂会话
-      void api.endSession(target.device_id, created.sessionId).catch(() => { /* 会话由服务端超时收敛 */ })
+    if (isStale(gen)) {
+      // 迟到的创建响应（观看已取消，或已换到别的设备）：只清理自己创建的会话，绝不碰当前观看的状态
+      endSessionDetached(target.device_id, created.sessionId)
       return
     }
     session = { deviceId: target.device_id, sessionId: created.sessionId }
@@ -674,8 +722,8 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     remoteReady = false
     lastEndReason = null
     pollIntervalMs = PREPARED_POLL_INTERVAL_MS
-    if (!openPeerConnection(created.stunUrls)) return
-    schedulePoll(0)
+    if (!openPeerConnection(created.stunUrls, gen)) return
+    schedulePoll(gen, 0)
   }
 
   /** 开始观看一场新的会话；进行中重复调用直接忽略（防重复提交） */
@@ -687,8 +735,9 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     device = target
     resetView()
     finished = false
+    generation++
     state.deviceName = target.name || '未命名设备'
-    void run(target)
+    void run(target, generation)
   }
 
   /** 结束态的「重新查看」：用同一台设备重开一场会话 */

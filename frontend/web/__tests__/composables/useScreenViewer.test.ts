@@ -6,15 +6,29 @@
  * - 轮询节奏从响应起算 + 抖动；503 与网络错误重试且不结束会话
  * - 早到的候选缓存、远端描述就绪后按顺序加入
  * - 结束路径：Runtime end 信令、轮询发现 ended、404、用户结束（连点只发一次）
+ * - 关闭 A 后马上查看 B：迟到的旧会话只清理自己，不碰当前观看（观看代号隔离）
+ * - 用户关闭的 end 遇 503 在后台对原会话有限重试；404/409 停止
+ * - start 重试用尽明确收尾：结束会话、可重试的结束态；恢复后正常推进
  * - 锁屏 / 降画质 / 线路与观看统计
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ScreenStreamApiError, createScreenSession, pollScreenSession, sendScreenSignal, endScreenSession, type ScreenSignal } from '@/api/screenStream'
+import {
+  ScreenStreamApiError,
+  createScreenSession,
+  pollScreenSession,
+  sendScreenSignal,
+  endScreenSession,
+  type ScreenSessionCreated,
+  type ScreenSessionSignals,
+  type ScreenSignal,
+} from '@/api/screenStream'
 import {
   PREPARED_POLL_INTERVAL_MS,
   POLL_JITTER_MS,
   WATCH_POLL_INTERVAL_MS,
   SCREEN_VIEWER_ENDS,
+  SIGNAL_MAX_ATTEMPTS,
+  SIGNAL_RETRY_DELAY_MS,
   useScreenViewer,
   type ScreenViewerApi,
   type ScreenViewerState,
@@ -453,6 +467,208 @@ describe('结束路径', () => {
   })
 })
 
+describe('关闭 A 后马上查看 B：观看代号隔离', () => {
+  const DEVICE_A = { device_id: 'dev-a', name: '电脑A' }
+  const DEVICE_B = { device_id: 'dev-b', name: '电脑B' }
+
+  function createdFor(sessionId: string): ScreenSessionCreated {
+    return { sessionId, state: 'pending', stunUrls: ['stun:stun.example.com:3478'] }
+  }
+
+  function pendingFor(id: string): ScreenSessionSignals {
+    return { session: { id, state: 'pending', end_reason: null }, signals: [] }
+  }
+
+  /** 创建请求按设备挂起，用例手动控制响应返回顺序 */
+  function holdCreateByDevice(release: { a?: (value: ScreenSessionCreated) => void; b?: (value: ScreenSessionCreated) => void }): void {
+    mockCreate.mockImplementation((deviceId: string) => new Promise<ScreenSessionCreated>((resolve) => {
+      if (deviceId === 'dev-a') release.a = resolve
+      else release.b = resolve
+    }))
+  }
+
+  it('创建响应乱序（先 B 后 A）：轮询/信令/结束都只针对 B，A 只收到一次结束请求', async () => {
+    const release: { a?: (value: ScreenSessionCreated) => void; b?: (value: ScreenSessionCreated) => void } = {}
+    holdCreateByDevice(release)
+    mockPoll.mockImplementation(async (_deviceId: string, sessionId: string) => pendingFor(sessionId))
+    const v = createViewer()
+    v.start(DEVICE_A)
+    await drive(0) // A 的创建请求在途
+    v.endByUser()
+    v.start(DEVICE_B)
+    await drive(0) // B 的创建请求在途
+    expect(v.state.deviceName).toBe('电脑B')
+
+    // 先返回 B 的创建响应：B 成为当前观看并开始轮询
+    release.b!(createdFor('sess-b'))
+    await drive(0)
+    expect(mockPoll).toHaveBeenCalledExactlyOnceWith('dev-b', 'sess-b', 0)
+
+    // 再返回 A 的迟到响应：只补发针对 A 的结束请求，不产生对 A 的轮询，也不碰当前观看
+    release.a!(createdFor('sess-a'))
+    await drive(0)
+    expect(mockEnd).toHaveBeenCalledExactlyOnceWith('dev-a', 'sess-a')
+    expect(mockPoll.mock.calls.every((call) => call[0] === 'dev-b' && call[1] === 'sess-b')).toBe(true)
+    expect(v.state.deviceName).toBe('电脑B')
+
+    // B 的信令发给 B（A 完全没有信令）
+    FakePeerConnection.instances[0]!.onicecandidate?.({ candidate: fakeCandidate })
+    await drive(0)
+    expect(mockSend.mock.calls.every((call) => call[0] === 'dev-b' && call[1] === 'sess-b')).toBe(true)
+    expect(mockSend).toHaveBeenCalledExactlyOnceWith('dev-b', 'sess-b', 'candidate', expect.anything())
+
+    // 再点结束：请求发给 B
+    mockEnd.mockClear()
+    v.endByUser()
+    expect(mockEnd).toHaveBeenCalledExactlyOnceWith('dev-b', 'sess-b')
+  })
+
+  it('创建响应按序返回（先 A 后 B）：行为相同，A 的迟到响应只清理自己', async () => {
+    const release: { a?: (value: ScreenSessionCreated) => void; b?: (value: ScreenSessionCreated) => void } = {}
+    holdCreateByDevice(release)
+    mockPoll.mockImplementation(async (_deviceId: string, sessionId: string) => pendingFor(sessionId))
+    const v = createViewer()
+    v.start(DEVICE_A)
+    await drive(0)
+    v.endByUser()
+    v.start(DEVICE_B)
+    await drive(0)
+
+    // 先返回 A：观看已切到 B，A 只收到一次结束请求，此刻还没有任何轮询
+    release.a!(createdFor('sess-a'))
+    await drive(0)
+    expect(mockEnd).toHaveBeenCalledExactlyOnceWith('dev-a', 'sess-a')
+    expect(mockPoll).not.toHaveBeenCalled()
+
+    // 再返回 B：B 正常成为当前观看，轮询目标始终是 B，没有对 B 的结束请求
+    release.b!(createdFor('sess-b'))
+    await drive(0)
+    expect(mockEnd).toHaveBeenCalledTimes(1)
+    expect(mockPoll.mock.calls.every((call) => call[0] === 'dev-b' && call[1] === 'sess-b')).toBe(true)
+    expect(mockPoll).toHaveBeenCalled()
+
+    mockEnd.mockClear()
+    v.endByUser()
+    expect(mockEnd).toHaveBeenCalledExactlyOnceWith('dev-b', 'sess-b')
+  })
+})
+
+describe('用户关闭时的结束请求后台重试', () => {
+  it('结束接口第一次返回 503：弹框立即收尾，后台对原会话再发直至成功', async () => {
+    mockPoll.mockResolvedValue(PENDING)
+    mockEnd
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_STREAM_BUSY', '繁忙'))
+      .mockResolvedValueOnce(undefined)
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    v.endByUser()
+    expect(v.state.phase).toBe('ended')
+    expect(mockEnd).toHaveBeenCalledTimes(1)
+    // 500ms 后台重试第二次成功，之后不再发送
+    await drive(SIGNAL_RETRY_DELAY_MS)
+    expect(mockEnd).toHaveBeenCalledTimes(2)
+    expect(mockEnd).toHaveBeenLastCalledWith('dev-1', 'sess-1')
+    await drive(SIGNAL_RETRY_DELAY_MS)
+    expect(mockEnd).toHaveBeenCalledTimes(2)
+  })
+
+  it('结束接口返回 404/409（会话已经结束）时不再重试', async () => {
+    mockPoll.mockResolvedValue(PENDING)
+    mockEnd
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_SESSION_NOT_FOUND', '会话不存在'))
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_SESSION_ENDED', '会话已结束'))
+    let v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    v.endByUser()
+    expect(mockEnd).toHaveBeenCalledTimes(1)
+    await drive(SIGNAL_RETRY_DELAY_MS * 3)
+    expect(mockEnd).toHaveBeenCalledTimes(1) // 404：停止重试
+
+    v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    v.endByUser()
+    expect(mockEnd).toHaveBeenCalledTimes(2)
+    await drive(SIGNAL_RETRY_DELAY_MS * 3)
+    expect(mockEnd).toHaveBeenCalledTimes(2) // 409：停止重试
+  })
+
+  it('结束重试期间 start 另一台设备不受影响：新会话正常创建与轮询，重试只认原会话', async () => {
+    mockPoll.mockResolvedValue(PENDING)
+    mockEnd
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_STREAM_BUSY', '繁忙'))
+      .mockResolvedValue(undefined)
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    v.endByUser() // 第一次 end：503，转入后台重试
+    expect(mockEnd).toHaveBeenCalledTimes(1)
+
+    mockCreate.mockResolvedValueOnce({ ...CREATED, sessionId: 'sess-2' })
+    mockPoll.mockClear() // 只核对换设备之后的轮询目标
+    v.start({ device_id: 'dev-2', name: '另一台' })
+    await drive(0)
+    expect(mockCreate).toHaveBeenLastCalledWith('dev-2')
+    expect(v.state.deviceName).toBe('另一台')
+
+    // 后台重试只针对原会话 sess-1；新会话的轮询目标始终是 dev-2
+    await drive(SIGNAL_RETRY_DELAY_MS)
+    expect(mockEnd).toHaveBeenCalledTimes(2)
+    expect(mockEnd).toHaveBeenLastCalledWith('dev-1', 'sess-1')
+    expect(mockPoll.mock.calls.every((call) => call[0] === 'dev-2')).toBe(true)
+    expect(mockPoll).toHaveBeenCalled()
+  })
+})
+
+describe('start 重试用尽的收尾', () => {
+  it('start 连续繁忙直至重试用尽：结束会话、进入可重试的结束态，restart 能重开一场', async () => {
+    mockPoll.mockResolvedValue(pendingSignals([{ seq: 1, type: 'prepared', payload: {} }]))
+    mockSend.mockRejectedValue(new ScreenStreamApiError('SCREEN_STREAM_BUSY', '繁忙'))
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    expect(mockSend).toHaveBeenCalledTimes(1)
+    // 20 次尝试：首次发送 + 19 次 500ms 间隔重试
+    await drive(SIGNAL_RETRY_DELAY_MS * (SIGNAL_MAX_ATTEMPTS - 1))
+    expect(mockSend).toHaveBeenCalledTimes(SIGNAL_MAX_ATTEMPTS)
+    expect(mockEnd).toHaveBeenCalledExactlyOnceWith('dev-1', 'sess-1')
+    expect(v.state.phase).toBe('ended')
+    expect(v.state.end?.key).toBe('failed')
+    expect(v.state.end?.retryable).toBe(true)
+    expect(v.state.end?.description).toContain('繁忙')
+
+    // 结束态可重试：restart 用同一台设备重开一场
+    mockSend.mockResolvedValue(2)
+    mockPoll.mockResolvedValue(PENDING)
+    v.restart()
+    await drive(0)
+    expect(mockCreate).toHaveBeenCalledTimes(2)
+    expect(v.state.phase).toBe('connecting')
+    expect(v.state.end).toBe(null)
+  })
+
+  it('start 前几次繁忙后恢复：start 最终发出一次，不重复、不结束会话', async () => {
+    mockPoll
+      .mockResolvedValueOnce(pendingSignals([{ seq: 1, type: 'prepared', payload: {} }]))
+      .mockResolvedValue(PENDING)
+    mockSend
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_STREAM_BUSY', '繁忙'))
+      .mockRejectedValueOnce(new ScreenStreamApiError('SCREEN_STREAM_BUSY', '繁忙'))
+      .mockResolvedValueOnce(3)
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(0)
+    expect(mockSend).toHaveBeenCalledTimes(1)
+    await drive(SIGNAL_RETRY_DELAY_MS * 2)
+    expect(mockSend).toHaveBeenCalledTimes(3)
+    expect(mockSend).toHaveBeenLastCalledWith('dev-1', 'sess-1', 'start', {})
+    expect(mockEnd).not.toHaveBeenCalled()
+    expect(v.state.phase).toBe('connecting')
+  })
+})
+
 describe('锁屏、降画质与观看统计', () => {
   async function enterWatching(): Promise<ReturnType<typeof useScreenViewer>> {
     mockPoll
@@ -560,8 +776,9 @@ describe('「本地网络访问」权限提示', () => {
   })
 
   it('权限查询期间用户已关闭弹框：查询返回后不再创建会话', async () => {
-    let resolveQuery: ((status: PermissionStatus) => void) | null = null
-    const query = vi.fn(() => new Promise<PermissionStatus>((resolve) => { resolveQuery = resolve }))
+    // resolve 存进对象属性：Promise 执行器回调里的赋值 TS 控制流看不到，普通 let 会被收窄成 null（TS2349）
+    const pendingQuery: { resolve?: (status: PermissionStatus) => void } = {}
+    const query = vi.fn(() => new Promise<PermissionStatus>((resolve) => { pendingQuery.resolve = resolve }))
     vi.stubGlobal('navigator', { permissions: { query } })
     const v = createViewer()
     v.start(DEVICE)
@@ -569,7 +786,7 @@ describe('「本地网络访问」权限提示', () => {
     expect(query).toHaveBeenCalled()
     expect(mockCreate).not.toHaveBeenCalled()
     v.endByUser()
-    resolveQuery?.({ state: 'prompt' } as PermissionStatus)
+    pendingQuery.resolve?.({ state: 'prompt' } as PermissionStatus)
     await drive(0)
     expect(mockCreate).not.toHaveBeenCalled()
     expect(v.state.phase).toBe('ended')
