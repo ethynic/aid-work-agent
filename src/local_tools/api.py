@@ -41,6 +41,7 @@ from src.local_tools.models import (
 )
 from src.local_tools.plugin_manifests import PLUGIN_PHASE, client_capabilities
 from src.local_tools.pricing import RESUME_RECOGNITION_TOOL_NAME, resume_recognition_price
+from src.local_tools.runtime_releases import ReleaseUnavailable, artifact_headers, load_release_scope
 from src.services import recruiting_match_service, resume_vl_service
 from src.services.boss_visual_service import BossVisualRequestBody, RuntimeVisualCaller, diagnose_visual
 from src.saas.db.tenant_db import TenantDB
@@ -580,6 +581,27 @@ async def end_device_screen_session(request: Request, device_id: str, session_id
 
 
 # ==================== Runtime API ====================
+
+
+@router.get("/runtime/releases/{channel}/index")
+def runtime_release_index(channel: str, device: Dict = Depends(_require_device)):
+    """Serve the original signed envelope for this active device's publication scope."""
+    try:
+        _, envelope, _ = load_release_scope(settings.runtime_releases, channel, str(device["tenant_id"]), str(device["id"]))
+    except ReleaseUnavailable:
+        raise _http_error(404, "当前设备没有可用的更新索引") from None
+    return Response(json.dumps(envelope, separators=(",", ":")), media_type="application/json",
+                    headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/runtime/releases/{channel}/artifacts/{artifact_id}")
+def runtime_release_artifact(channel: str, artifact_id: str, device: Dict = Depends(_require_device)):
+    """Authorize each download or Range retry before Nginx reads the immutable bytes."""
+    try:
+        headers = artifact_headers(settings.runtime_releases, channel, str(device["tenant_id"]), str(device["id"]), artifact_id)
+    except ReleaseUnavailable:
+        raise _http_error(404, "当前设备没有可用的安装包") from None
+    return Response(headers=headers)
 
 
 @router.post("/runtime/pair")

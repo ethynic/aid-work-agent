@@ -836,6 +836,14 @@ class ScreenStreamConfig(BaseModel):
         return kept
 
 
+class RuntimeReleasesConfig(BaseModel):
+    """Approved release files and the independent channel verification keys."""
+
+    root: str = ""
+    acceptance_public_key: str = ""
+    production_public_key: str = ""
+
+
 class NotificationPreviousKey(BaseModel):
     private_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     accept_until: datetime | None = None
@@ -921,6 +929,7 @@ class Settings(BaseModel):
     desktop_agent: DesktopAgentConfig = Field(default_factory=DesktopAgentConfig)
     agent_runner: AgentRunnerConfig = Field(default_factory=AgentRunnerConfig)
     screen_stream: ScreenStreamConfig = Field(default_factory=ScreenStreamConfig)
+    runtime_releases: RuntimeReleasesConfig = Field(default_factory=RuntimeReleasesConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
@@ -1126,6 +1135,13 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
             push_cfg[field] = os.environ[name]
     if os.getenv('WEB_PUSH_VAPID_PREVIOUS_KEYS') is not None:
         push_cfg['previous_keys'] = json.loads(os.environ['WEB_PUSH_VAPID_PREVIOUS_KEYS'])
+
+    releases_cfg = yaml_config.get("runtime_releases") or {}
+    yaml_config["runtime_releases"] = releases_cfg
+    for field in ("root", "acceptance_public_key", "production_public_key"):
+        value = os.getenv("RUNTIME_RELEASES_" + field.upper())
+        if value is not None:
+            releases_cfg[field] = value
 
     runner_cfg = yaml_config.setdefault("agent_runner", {})
     if os.getenv("AGENT_RUNNER_WEB_ENABLED") is not None:

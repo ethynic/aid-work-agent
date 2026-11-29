@@ -40,6 +40,7 @@ Host/plugin可见状态变化共用Host revision，每次提交增加水位；de
 |---|---|
 | [management-request](schemas/management-request.schema.json) / [management-response](schemas/management-response.schema.json) | 管理请求、固定回复与管理operation |
 | [host-state](schemas/host-state.schema.json) / [host-event](schemas/host-event.schema.json) | 实例状态与刷新通知 |
+| [desktop-occupancy](schemas/desktop-occupancy.schema.json) | 直属 Host 至 Runtime Main 的 H3 桌面锁占用通知 |
 | [plugin-contract](schemas/plugin-contract.schema.json) | 原始手册/skill入口/代码地图，或MCP工具描述 |
 | [plugin-inventory](schemas/plugin-inventory.schema.json) | 安装、版本、启用与就绪清单 |
 | [tool-output](schemas/tool-output.schema.json) | 执行结果内容、效果、完整性及产物引用 |

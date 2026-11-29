@@ -133,7 +133,21 @@ python.exe clients/runtime-plugin-packaging/verify-offline.py --directory $outpu
 
 以每批 ZIP 内的“先读我.md”为准。组合包先安装或升级 Runtime，再导入本批选择的插件。只更新插件时，直接在已验证兼容的 Runtime 中导入对应 `.aidplugin.zip`。Runtime 安装器与插件分别升级，客户已有配对和配置按安装器的既有迁移规则处理。
 
-## 9. 排查入口
+## 9. 在线制品发布
+
+在线发布先按本手册生成独立制品及验包记录。服务器和 Runtime 使用同一发行通道的 Ed25519 公开信任，插件仍沿用该通道的插件发布者信任。发行公钥文件为 UTF-8 JSON，包含 `schemaVersion: 1`、`profile` 和 `publicKey`，公钥值为 32 字节原始公钥的标准 Base64。打配套 Runtime 时将其传给 `release-batch.ps1 -ReleasePublicKeyFile`。私钥留在授权发布机器，由发布工具读取本机 PEM。
+
+批准文件的字段和索引原始字节签名见[分发契约 v1](../../system/runner-desktop-runtime-integration-contract.md#85-runtime-制品分发与更新索引-v1)。在 Windows 发布机使用项目 Python 依赖，指定本批独立制品的交付目录。存在插件时提供相应通道的插件公开信任文件。`--artifacts` 可重复指定多个交付目录。
+
+```powershell
+python clients/agent-desktop/scripts/publish-runtime-release.py --root $releaseRoot --approval $approvalFile --signing-key $signingKeyFile --artifacts $deliveryDirectory --plugin-trust $pluginTrustFile
+```
+
+本地发布器校验构建和制品，按内容摘要归档，通过读回验证后原子替换当前索引。同一个通道和版本的字节固定，撤回后也沿用这一约束。向已有服务器交付时，先同步制品并复核完整性，再原子替换索引。现有生产 Compose 可追加 `docker-compose.runtime-releases.yml`，将宿主 `/var/lib/aid-runtime-releases` 只读挂载到 API 的 `/app/runtime-releases`。Nginx 读取同一宿主目录。按通道提供 `RUNTIME_RELEASES_ACCEPTANCE_PUBLIC_KEY` 或 `RUNTIME_RELEASES_PRODUCTION_PUBLIC_KEY`。实际部署按项目授权流程执行。新接口缺配置时返回不可用，离线交付仍沿本手册。
+
+试点前核对现有业务带宽。按当前通用下载限速，首 1 MiB 之后每个连接 128 KiB/s，128 MB 安装器完整下载约需 16 分钟。预留任务和对话流量，分批开放新索引。
+
+## 10. 排查入口
 
 | 表现 | 处理 |
 |---|---|

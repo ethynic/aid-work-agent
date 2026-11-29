@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidwork.local/contracts/runtime-host/v1/release-index.schema.json",
+  "title": "RuntimeReleaseIndexV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "product", "channel", "tenant_id", "sequence", "expires_at", "entries"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "product": { "const": "aid-runtime" },
+    "channel": { "enum": ["acceptance", "production"] },
+    "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+    "sequence": { "$ref": "#/$defs/counter" },
+    "expires_at": { "$ref": "#/$defs/counter" },
+    "device_ids": {
+      "type": "array", "maxItems": 4096, "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+    },
+    "entries": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/entry" } }
+  },
+  "$defs": {
+    "counter": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,15})(\\.(0|[1-9][0-9]{0,15})){2}$" },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "version", "artifact_id", "filename", "platform", "bytes", "sha256", "install_mode"],
+      "properties": {
+        "kind": { "enum": ["runtime", "plugin"] },
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+        "version": { "$ref": "#/$defs/version" },
+        "artifact_id": { "$ref": "#/$defs/digest", "description": "Equal to sha256." },
+        "filename": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,179}$" },
+        "platform": { "const": "win-x64" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 536870912 },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "install_mode": { "enum": ["manual", "plugin"] },
+        "min_runtime_version": { "$ref": "#/$defs/version" },
+        "max_runtime_version": { "$ref": "#/$defs/version" },
+        "min_host_version": { "$ref": "#/$defs/version" }
+      },
+      "if": { "properties": { "kind": { "const": "runtime" } } },
+      "then": { "properties": { "id": { "const": "runtime" }, "install_mode": { "const": "manual" }, "filename": { "pattern": "\\.exe$" } } },
+      "else": { "properties": { "install_mode": { "const": "plugin" }, "filename": { "pattern": "\\.aidplugin\\.zip$" } } }
+    }
+  }
+}

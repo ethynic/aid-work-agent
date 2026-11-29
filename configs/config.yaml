@@ -628,3 +628,9 @@ tencent_docs:
 screen_stream:
   enabled: true
   stun_urls: []
+
+# Runtime 在线制品。为空时不提供索引及下载。公钥为 32 字节 Ed25519 原始公钥的标准 Base64。
+runtime_releases:
+  root: ""
+  acceptance_public_key: ""
+  production_public_key: ""

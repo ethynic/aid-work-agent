@@ -1,0 +1,12 @@
+# Opt-in overlay for the existing FastAPI service. Nginx reads the same host directory.
+services:
+  aid-agent-api:
+    environment:
+      RUNTIME_RELEASES_ROOT: /app/runtime-releases
+    volumes:
+      - type: bind
+        source: /var/lib/aid-runtime-releases
+        target: /app/runtime-releases
+        read_only: true
+        bind:
+          create_host_path: false
