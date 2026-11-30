@@ -31,6 +31,20 @@ python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output "$env:LO
 - 插件默认读取归档源码中对应的 `package.json`。也可分别使用 `-BossVersion`、`-WecomVersion`、`-WeixinVersion`、`-BrowserVersion` 覆盖所选插件版本。覆盖只写隔离副本，新内容发布时使用新版本。
 - `-Plan` 不运行 Git 或 npm，不读取签名配置，不生成文件。未显式指定的插件版本及最终版本目录在实际构建时解析。
 
+### 版本打包日志
+
+Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出新版本的验收或正式交付包，都在对应日志登记一条。
+
+| 组件 | 打包日志 |
+| --- | --- |
+| Runtime | [Runtime 打包日志](release-logs/runtime.md) |
+| BOSS 招聘 | [BOSS 招聘打包日志](release-logs/boss.md) |
+| 企业微信 | [企业微信打包日志](release-logs/wecom.md) |
+| 微信 | [微信打包日志](release-logs/weixin.md) |
+| 浏览器 | [浏览器打包日志](release-logs/browser.md) |
+
+出包前写版本号和本版更新内容。验包通过后，按本批 `build-info.json` 的 `builtAt` 补记实际打包时间（含时区），并提交日志。内容写清用户能看到的变化、修复的问题或交付上的调整。同一版本只维护一条，补发沿用原批次记录。
+
 ## 4. 稳定签名者与公开信任
 
 验收插件沿用已登记的稳定签名者。以下配置路径相对于本机 `%LOCALAPPDATA%\AidWorkBuild\signers\`。
