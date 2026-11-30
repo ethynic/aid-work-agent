@@ -136,7 +136,7 @@ python.exe clients/runtime-plugin-packaging/verify-offline.py --directory $outpu
 
 ## 9. 在线制品发布
 
-agent2 日常发布按操作教程执行。打完包后将交付目录传给发布脚本，脚本会签名、上传和激活。续期、撤回也走同一入口。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
+在打包命令加 `-PublishTo agent2`，本次批次通过验包和 ZIP 校验后会自动签名、上传和激活。补发、续期和撤回使用独立发布入口。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
 
 在线发布先按本手册生成独立制品及验包记录。服务器和 Runtime 使用同一发行通道的 Ed25519 公开信任，插件仍沿用该通道的插件发布者信任。发行公钥文件为 UTF-8 JSON，包含 `schemaVersion: 1`、`profile` 和 `publicKey`，公钥值为 32 字节原始公钥的标准 Base64。打配套 Runtime 时将其传给 `release-batch.ps1 -ReleasePublicKeyFile`。私钥留在授权发布机器，由发布工具读取本机 PEM。
 

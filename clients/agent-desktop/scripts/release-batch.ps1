@@ -16,8 +16,11 @@ param(
     [string]$TargetRuntimeResources,
     [string]$SourceRef = 'HEAD',
     [string]$OutputDirectory,
+    [ValidateSet('agent2')][string]$PublishTo,
+    [string]$PublishIdentityFile,
     [switch]$WorkspacePrepared,
     [string]$SourceCommit,
+    [string]$DeliveryReceiptPath,
     [switch]$Unsigned,
     [switch]$Plan
 )
@@ -28,6 +31,13 @@ $includeBoss = $Component -in @('All', 'Both', 'Boss')
 $includeWecom = $Component -in @('All', 'Wecom', 'RuntimeWecom')
 $includePlugin = $includeBoss -or $includeWecom
 $localBuildRoot = Join-Path $env:LOCALAPPDATA 'AidWorkBuild'
+if ($PublishTo -and $ReleaseProfile -ne 'acceptance') { throw '-PublishTo agent2 只支持 acceptance 发行配置' }
+if ($PublishTo -and $WorkspacePrepared) { throw '-PublishTo 仅适用于外层打包入口' }
+if ($PublishIdentityFile -and !$PublishTo) { throw '-PublishIdentityFile 需要搭配 -PublishTo agent2' }
+if ($DeliveryReceiptPath -and !$WorkspacePrepared) { throw '-DeliveryReceiptPath 仅供隔离构建进程使用' }
+if ($PublishTo -and $includeRuntime -and !$ReleasePublicKeyFile) {
+    $ReleasePublicKeyFile = Join-Path $localBuildRoot 'release-channels/agent2-acceptance/runtime-release-public-key.json'
+}
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $downloads = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders', '{374DE290-123F-4565-9164-39C4925E467B}', $null)
     if (!$downloads) { $downloads = Join-Path $env:USERPROFILE 'Downloads' }
@@ -84,11 +94,16 @@ if ($Plan) {
         signing = if ($includePlugin) { 'external-stable' } else { 'not_selected' }
         releaseId = if ($releaseIds.Count -eq 1) { @($releaseIds.Values)[0] } else { $ReleaseId }; releaseIds = $releaseIds; trustRoots = $TrustRoots
         onlineReleaseTrust = [bool]$ReleasePublicKeyFile
-        steps = @('isolate-source', 'shared-build', 'fixed-node') + $(if ($includeBoss) { @('boss-build') } else { @() }) + $(if ($includeWecom) { @('wecom-build') } else { @() }) + $(if ($includePlugin) { @('sign-plugin', 'verify-plugin') } else { @() }) + $(if ($includeRuntime) { @('runtime-build', 'package-installer', 'verify-runtime') } else { @() }) + $(if ($includeWecom -or ($includeBoss -and ($includeRuntime -or $TargetRuntimeResources))) { @('verify-target-runtime') } else { @() }) + @('delivery-zip')
+        releasePublicKeyFile = if ($ReleasePublicKeyFile) { $ReleasePublicKeyFile } else { $null }
+        publishTo = if ($PublishTo) { 'agent2' } else { $null }
+        steps = @('isolate-source', 'shared-build', 'fixed-node') + $(if ($includeBoss) { @('boss-build') } else { @() }) + $(if ($includeWecom) { @('wecom-build') } else { @() }) + $(if ($includePlugin) { @('sign-plugin', 'verify-plugin') } else { @() }) + $(if ($includeRuntime) { @('runtime-build', 'package-installer', 'verify-runtime') } else { @() }) + $(if ($includeWecom -or ($includeBoss -and ($includeRuntime -or $TargetRuntimeResources))) { @('verify-target-runtime') } else { @() }) + @('delivery-zip') + $(if ($PublishTo) { @('publish-agent2') } else { @() })
     } | ConvertTo-Json -Depth 5
     return
 }
 # Plan returns before external tools, version writes, output creation or private-key access.
+if ($PublishTo -and $includeRuntime -and !(Test-Path -LiteralPath $ReleasePublicKeyFile -PathType Leaf)) {
+    throw "缺少 agent2 Runtime 发行公钥文件：$ReleasePublicKeyFile。请准备默认公钥文件，或使用 -ReleasePublicKeyFile 指定。"
+}
 if ($includePlugin -and !(Test-Path -LiteralPath $Signer -PathType Leaf)) {
     throw "Signer 配置不存在：$Signer。请由构建机管理员配置已登记的签名者，或使用 -Signer 指定已有配置。"
 }
@@ -129,16 +144,44 @@ if (!$WorkspacePrepared) {
     }
     $forward = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $workspace 'clients/agent-desktop/scripts/release-batch.ps1'), '-WorkspacePrepared', '-SourceCommit', $commit, '-OutputDirectory', $OutputDirectory)
     foreach ($key in $PSBoundParameters.Keys) {
-        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'LocaldbPythonDirectory', 'OutputDirectory')) { continue }
+        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
         if ($key -eq 'Unsigned') { if ($Unsigned) { $forward += '-Unsigned' }; continue }
         $value = $PSBoundParameters[$key]
-        if ($key -in @('TrustRoots', 'TargetRuntimeResources', 'ReleasePublicKeyFile')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
+        if ($key -in @('TrustRoots', 'TargetRuntimeResources')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
         $forward += @("-$key", [string]$value)
     }
     if ($includePlugin) { $forward += @('-Signer', $Signer) }
     if ($includeWecom) { $forward += @('-LocaldbPythonDirectory', $LocaldbPythonDirectory) }
+    if ($ReleasePublicKeyFile) { $forward += @('-ReleasePublicKeyFile', $ReleasePublicKeyFile) }
+    if ($PublishTo) {
+        $receiptPath = Join-Path $isolatedRoot 'delivery-receipt.json'
+        $forward += @('-DeliveryReceiptPath', $receiptPath)
+    }
     & powershell.exe @forward
     if ($LASTEXITCODE -ne 0) { throw '隔离打包失败；保留隔离目录供诊断' }
+    if ($PublishTo) {
+        if (!(Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw '隔离打包没有返回已校验的交付回执，未发起发布' }
+        $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($receipt.schemaVersion -ne 1 -or $receipt.sourceCommit -ne $commit -or !$receipt.directory) {
+            throw '交付回执无效，未发起发布'
+        }
+        $batch = Get-Item -LiteralPath $receipt.directory
+        if (!$batch.PSIsContainer -or $batch.Parent.FullName -ne (Get-Item -LiteralPath $OutputDirectory).FullName -or
+            !(Test-Path -LiteralPath "$($batch.FullName).zip" -PathType Leaf) -or
+            !(Test-Path -LiteralPath "$($batch.FullName).zip.sha256" -PathType Leaf)) {
+            throw '交付回执未指向本次输出中的完整批次，未发起发布'
+        }
+        $publisher = Join-Path $PSScriptRoot 'publish-agent2-runtime-release.ps1'
+        $publishArgs = @('-NoProfile', '-NonInteractive', '-File', $publisher, '-Artifacts', $batch.FullName)
+        if ($PublishIdentityFile) { $publishArgs += @('-IdentityFile', $PublishIdentityFile) }
+        Write-Host '[stage 10] 发布本批到 agent2'
+        try {
+            & powershell.exe @publishArgs
+            if ($LASTEXITCODE -ne 0) { throw "发布进程退出码 $LASTEXITCODE" }
+        } catch {
+            throw "agent2 发布未获确认。已保留本批目录及 ZIP：$($batch.FullName)。核对 agent2 当前索引后，可用 publish-agent2-runtime-release.ps1 -Artifacts 指定该目录补发。$($_.Exception.Message)"
+        }
+    }
     return
 }
 Set-Location -LiteralPath $repo
@@ -508,7 +551,13 @@ try {
 } finally { $zip.Dispose() }
 $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Utf8 "$zipPath.sha256" ("$zipSha  $([IO.Path]::GetFileName($zipPath))`n")
-Write-Host '=== ALL DONE ==='
+if ($DeliveryReceiptPath) {
+    $receipt = @{ schemaVersion = 1; sourceCommit = $sourceBaseCommit; directory = $deliveryRoot }
+    Write-Utf8 $DeliveryReceiptPath ($receipt | ConvertTo-Json -Compress)
+    Write-Host '=== 打包和交付 ZIP 校验完成 ==='
+} else {
+    Write-Host '=== ALL DONE ==='
+}
 Write-Host "交付目录：$deliveryRoot"
 Write-Host "交付 ZIP：$zipPath"
 Get-Item -LiteralPath $zipPath, "$zipPath.sha256" | Select-Object FullName, Length

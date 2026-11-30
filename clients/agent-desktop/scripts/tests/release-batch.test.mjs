@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -171,5 +172,170 @@ test('isolated source extraction preserves real git archive Chinese filenames an
     writeFileSync(resolve(dependency, 'package.json'), '{}')
     symlinkSync(dependency, link, 'junction')
     assert.equal(existsSync(resolve(link, 'package.json')), true, 'A clean build must resolve npm workspace dependencies through real junctions')
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test('agent2 is explicit and acceptance-only, and planning requires no keys or valid SourceRef', () => {
+  const home = mkdtempSync(resolve(tmpdir(), 'aid-release-publish-plan-'))
+  try {
+    const output = resolve(home, 'would-be output')
+    const defaultKey = resolve(home, 'AidWorkBuild/release-channels/agent2-acceptance/runtime-release-public-key.json')
+    const run = (...args) => spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-File', script, '-SourceRef', 'invalid-for-this-fixture', '-OutputDirectory', output, ...args,
+    ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LOCALAPPDATA: home } })
+    const plan = (...args) => {
+      const result = run(...args, '-Plan')
+      assert.equal(result.status, 0, result.stderr)
+      return JSON.parse(result.stdout)
+    }
+    const local = plan('-Component', 'Runtime')
+    assert.equal(local.publishTo, null)
+    assert.equal(local.onlineReleaseTrust, false)
+    assert.ok(!local.steps.includes('publish-agent2'))
+    const online = plan('-Component', 'Runtime', '-PublishTo', 'agent2', '-PublishIdentityFile', resolve(home, 'no SSH key'))
+    assert.equal(online.publishTo, 'agent2')
+    assert.equal(resolve(online.releasePublicKeyFile), defaultKey)
+    assert.deepEqual(online.steps.slice(-2), ['delivery-zip', 'publish-agent2'])
+    const explicitKey = resolve(home, 'explicit public key.json')
+    assert.equal(plan('-Component', 'Runtime', '-PublishTo', 'agent2', '-ReleasePublicKeyFile', explicitKey).releasePublicKeyFile, explicitKey)
+    assert.equal(plan('-Component', 'Wecom', '-PublishTo', 'agent2').onlineReleaseTrust, false)
+    assert.equal(existsSync(output), false)
+    for (const mode of [[], ['-Plan']]) {
+      const rejected = run('-Component', 'Runtime', '-Profile', 'production', '-PublishTo', 'agent2', ...mode)
+      assert.notEqual(rejected.status, 0)
+      assert.match(rejected.stderr, /-PublishTo agent2.*acceptance/)
+    }
+    assert.notEqual(run('-Component', 'Runtime', '-PublishTo', 'production', '-Plan').status, 0)
+    assert.notEqual(run('-Component', 'Runtime', '-PublishIdentityFile', 'unused', '-Plan').status, 0)
+    const missing = run('-Component', 'Runtime', '-PublishTo', 'agent2')
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.stderr, /runtime-release-public-key\.json/)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test('the Windows batch entry publishes only the verified current delivery through the current publisher', () => {
+  const home = mkdtempSync(resolve(tmpdir(), 'aid-release-publish-'))
+  try {
+    const fixtureRepo = resolve(home, 'current worktree'), temp = resolve(home, 'isolated temp')
+    mkdirSync(fixtureRepo); mkdirSync(temp)
+    const put = (path, content) => {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, content)
+    }
+    for (const directory of ['agent-desktop', 'boss-resume-assistant', 'wecom-cli']) {
+      put(resolve(fixtureRepo, 'clients', directory, 'package.json'), '{"version":"1.2.3"}')
+    }
+    const releaseScript = resolve(fixtureRepo, 'clients/agent-desktop/scripts/release-batch.ps1')
+    const publisher = resolve(fixtureRepo, 'clients/agent-desktop/scripts/publish-agent2-runtime-release.ps1')
+    put(releaseScript, "throw 'historical batch script must be overlaid'")
+    put(publisher, "throw 'historical publisher must not run'")
+    const git = args => execFileSync('git', ['-C', fixtureRepo, ...args], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' })
+    git(['init']); git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'older source'])
+    const oldCommit = git(['rev-parse', 'HEAD']).trim()
+
+    const source = readFileSync(script, 'utf8')
+    const overlay = source.match(/foreach \(\$relative in @\(([^)\r\n]+)\)\)/)?.[1]
+    const writeUtf8 = source.match(/function Write-Utf8 \{[\s\S]*?\r?\n\}/)?.[0]
+    assert.ok(overlay && writeUtf8)
+    for (const [, file] of overlay.matchAll(/'([^']+)'/g)) {
+      put(resolve(fixtureRepo, file), readFileSync(resolve(root, file)))
+    }
+    const startBuild = source.indexOf('Set-Location -LiteralPath $repo')
+    const finalZip = source.indexOf("Write-Host '[stage 9]")
+    const checkZip = source.indexOf('$zip = [IO.Compression.ZipFile]::OpenRead($zipPath)')
+    assert.ok(startBuild > 0 && finalZip > startBuild && checkZip > finalZip)
+    // Substitute only package production. Use real Git isolation, PowerShell child, ZIP
+    // compression and validation, and the parent receipt/publisher call.
+    const testInputs = [
+      writeUtf8,
+      "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')",
+      "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psd1')",
+      "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'artifact-failed') { throw 'fixture package verification failed' }",
+      '$sourceBaseCommit = $SourceCommit',
+      "$deliveryRoot = Join-Path $OutputDirectory 'current batch'",
+      '$zipPath = "$deliveryRoot.zip"',
+      'New-Item -ItemType Directory -Path $deliveryRoot | Out-Null',
+      "Write-Utf8 (Join-Path $deliveryRoot 'fixture-artifact.txt') 'current artifact bytes'",
+      "Write-Utf8 (Join-Path $deliveryRoot 'configured-public-key.txt') $ReleasePublicKeyFile",
+      '',
+    ].join('\r\n')
+    const corruptZip = "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'zip-failed') { [IO.File]::WriteAllText($zipPath, 'bad ZIP bytes') }\r\n"
+    put(releaseScript, source.slice(0, startBuild) + testInputs + source.slice(finalZip, checkZip) + corruptZip + source.slice(checkZip))
+    put(publisher, [
+      'param([string[]]$Artifacts, [string]$IdentityFile)',
+      '$record = @{ artifacts = @($Artifacts); identityFile = $IdentityFile } | ConvertTo-Json -Compress',
+      '[IO.File]::WriteAllText($env:AID_RELEASE_FIXTURE_PUBLISH_RECORD, $record)',
+      "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'publish-failed') { exit 23 }",
+      "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'cleanup-warning') { & powershell.exe -NoProfile -Command 'exit 7'; Write-Warning 'fixture cleanup failed' }",
+      '',
+    ].join('\r\n'))
+    const key = resolve(home, 'AidWorkBuild/release-channels/agent2-acceptance/runtime-release-public-key.json')
+    put(key, '{}')
+    put(resolve(home, 'AidWorkBuild/signers/acceptance-cli-v1/signer.json'), '{}')
+    const identityFile = resolve(home, 'optional SSH identity')
+    const run = (scenario, { component = 'Runtime', args = [] } = {}) => {
+      const output = resolve(home, scenario, 'output')
+      const current = resolve(output, 'current batch')
+      const foreign = resolve(output, 'newer unrelated batch')
+      put(resolve(foreign, 'foreign.txt'), 'do not publish this unrelated delivery')
+      put(foreign + '.zip', 'unrelated ZIP')
+      put(foreign + '.zip.sha256', 'unrelated checksum')
+      const future = new Date(Date.now() + 86400 * 1000)
+      utimesSync(foreign, future, future)
+      const recordPath = resolve(home, scenario, 'publish.json')
+      const child = spawnSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-File', releaseScript, '-Component', component, '-SourceRef', oldCommit,
+        '-OutputDirectory', output, ...args,
+      ], {
+        encoding: 'utf8', windowsHide: true, timeout: 45_000,
+        env: { ...process.env, LOCALAPPDATA: home, TEMP: temp, TMP: temp, AID_RELEASE_FIXTURE_CASE: scenario,
+          AID_RELEASE_FIXTURE_PUBLISH_RECORD: recordPath },
+      })
+      assert.ifError(child.error)
+      const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) : null
+      return { ...child, record, current }
+    }
+    const verifyLocalDelivery = ({ current }) => {
+      assert.ok(existsSync(resolve(current, 'fixture-artifact.txt')))
+      const expected = createHash('sha256').update(readFileSync(current + '.zip')).digest('hex')
+      assert.equal(readFileSync(current + '.zip.sha256', 'utf8').split(' ')[0], expected)
+    }
+
+    const local = run('local')
+    assert.equal(local.status, 0, local.stderr)
+    assert.equal(local.record, null)
+    assert.equal(readFileSync(resolve(local.current, 'configured-public-key.txt'), 'utf8'), '')
+    verifyLocalDelivery(local)
+
+    const success = run('success', { args: ['-PublishTo', 'agent2', '-PublishIdentityFile', identityFile] })
+    assert.equal(success.status, 0, success.stderr)
+    assert.deepEqual(success.record, { artifacts: [success.current], identityFile })
+    assert.equal(resolve(readFileSync(resolve(success.current, 'configured-public-key.txt'), 'utf8')), key)
+    verifyLocalDelivery(success)
+
+    const plugin = run('plugin', { component: 'Boss', args: ['-PublishTo', 'agent2'] })
+    assert.equal(plugin.status, 0, plugin.stderr)
+    assert.deepEqual(plugin.record.artifacts, [plugin.current])
+    assert.equal(readFileSync(resolve(plugin.current, 'configured-public-key.txt'), 'utf8'), '')
+    verifyLocalDelivery(plugin)
+
+    for (const scenario of ['artifact-failed', 'zip-failed']) {
+      const failed = run(scenario, { args: ['-PublishTo', 'agent2'] })
+      assert.notEqual(failed.status, 0)
+      assert.equal(failed.record, null)
+      assert.equal(existsSync(failed.current + '.zip.sha256'), false)
+    }
+
+    const failedPublish = run('publish-failed', { args: ['-PublishTo', 'agent2'] })
+    assert.notEqual(failedPublish.status, 0)
+    assert.deepEqual(failedPublish.record.artifacts, [failedPublish.current])
+    assert.match(failedPublish.stderr, /publish-agent2-runtime-release\.ps1/)
+    assert.match(failedPublish.stderr, /23/)
+    verifyLocalDelivery(failedPublish)
+
+    const cleanupWarning = run('cleanup-warning', { args: ['-PublishTo', 'agent2'] })
+    assert.equal(cleanupWarning.status, 0, cleanupWarning.stderr)
+    assert.deepEqual(cleanupWarning.record.artifacts, [cleanupWarning.current])
+    assert.match(cleanupWarning.stdout, /fixture cleanup failed/)
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
