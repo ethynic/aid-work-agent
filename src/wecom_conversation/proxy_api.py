@@ -183,7 +183,7 @@ async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_
     return data, None
 
 
-async def _baseline_read(tenant_id, user_id, device, locator):
+async def _baseline_read(tenant_id, user_id, device, locator, *, monitor_account=None):
     """单目标无游标首读记水位（initial 基线/编辑加入共用；按 has_more 有界排空）。
 
     返回 ({'cursor','generation','watermark','self_user_id'}, None)；游标逐目标
@@ -198,7 +198,11 @@ async def _baseline_read(tenant_id, user_id, device, locator):
         arguments = {'sessions': [locator], 'limit': 50}
         if cursor:
             arguments['cursor'] = cursor
-        data, error = await _read_sessions_call(tenant_id, user_id, device, arguments)
+        if monitor_account is None:
+            data, error = await _read_sessions_call(tenant_id, user_id, device, arguments)
+        else:
+            data, error = await _read_sessions_call(
+                tenant_id, user_id, device, arguments, monitor_account=monitor_account)
         if error:
             return None, error
         # CLI 批量读对单目标失败仍返回总体成功＋failed 数组，且游标照常返回
@@ -211,6 +215,14 @@ async def _baseline_read(tenant_id, user_id, device, locator):
             return None, _err(409, '目标会话本地读取未完成，未建立基线；请核对会话状态后重试', code)
         self_user_id = data.get('self_user_id')
         generation = data.get('source_generation')
+        if monitor_account is not None:
+            if self_user_id != monitor_account:
+                return None, _err(409, '设备当前企微账号与任务固定账号不一致，未恢复',
+                                  'PROXY_ACCOUNT_MISMATCH')
+            observed = (*(data.get('sessions') or []), *(data.get('resolved_targets') or []))
+            if not generation or not any(isinstance(row, dict) and row.get('session') == locator
+                                         for row in observed):
+                return None, _err(409, '本地读取结果未确认原会话，未恢复', 'PROXY_READ_INVALID')
         cursor = data.get('cursor')
         if not isinstance(cursor, str) or not cursor:
             return None, _err(409, '本地读取结果缺少游标，无法记录基线', 'PROXY_CURSOR_MISSING')
@@ -352,11 +364,16 @@ async def start_proxy_task(task_id: int, request: Request):
                                            proxy_tasks.RUNTIME_TOOL_NAMES)
         if error:
             return error
-        pending = [item for item in targets if item['wb1_cursor'] is None]
+        pending = [item for item in targets
+                   if item['wb1_cursor'] is None or proxy_tasks.monitor_target_needs_baseline(item)]
         baselines = {}
         identity = None
         for target in pending:
-            baseline, error = await _baseline_read(tenant_id, user_id, device, target['session'])
+            if proxy_tasks.monitor_target_needs_baseline(target):
+                baseline, error = await _baseline_read(
+                    tenant_id, user_id, device, target['session'], monitor_account=task['wecom_account_id'])
+            else:
+                baseline, error = await _baseline_read(tenant_id, user_id, device, target['session'])
             if error:
                 return error
             # 逐基线核对当前登录账号（P4 遗留②，与编辑路径一致），不取最后一个基线

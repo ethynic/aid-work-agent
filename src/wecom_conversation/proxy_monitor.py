@@ -39,7 +39,7 @@ _TRANSIENT_READ_CODES = frozenset({
     'BUSY', 'LOCAL_RECOVERY_BUSY',
     'DEVICE_OFFLINE', 'DEVICE_UNAVAILABLE', 'PROXY_CAPABILITY_MISSING',
     'LOCAL_DEVICE_OFFLINE', 'LOCAL_DEVICE_UNSUPPORTED', 'LOCAL_DEVICE_NOT_READY',
-    'IDENTITY_UNCONFIRMED',
+    'IDENTITY_UNCONFIRMED', *proxy_tasks.MONITOR_READ_RECOVERY_REASONS,
 })
 
 # 会话占用状态：未决批次（pending/running/waiting/reconcile_hold，契约 §4 队列
@@ -157,19 +157,21 @@ def _load_work_items(group_key=None):
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        query = '''SELECT t.id AS task_id, t.tenant_id, t.user_id, t.device_id,
+        query = f'''SELECT t.id AS task_id, t.tenant_id, t.user_id, t.device_id,
                       t.wecom_account_id, t.agent_id, t.instruction, t.stop_requested,
                       s.id AS target_id, s.session, s.web_session_id, s.source_generation,
+                      s.status, s.halted_reason,
                       s.wb1_cursor, s.processed_position
                FROM bs_wecom_proxy_tasks t
                JOIN bs_wecom_proxy_task_sessions s
                  ON s.tenant_id=t.tenant_id AND s.task_id=t.id
-               WHERE t.status=%s AND s.status=%s'''
-        params = [proxy_tasks.TASK_RUNNING, proxy_tasks.TARGET_ACTIVE]
+               WHERE t.status=%s AND {proxy_tasks.MONITOR_TARGET_CONDITION}'''
+        params = [proxy_tasks.TASK_RUNNING, list(proxy_tasks.MONITOR_READ_RECOVERY_REASONS)]
         if group_key is not None:
             query += ' AND t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
             params.extend(group_key)
-        cursor.execute(query + ' ORDER BY t.id, s.id', params)
+        # An already active monitor gets precedence over a historical halted target.
+        cursor.execute(query + " ORDER BY (s.status='active') DESC, t.id, s.id", params)
         return [dict(row) for row in cursor.fetchall()]
 
 
@@ -329,6 +331,15 @@ async def _run_group_locked(items):
             continue  # stop_requested 任务不读不建新批（契约 §4 停止检查点）
         if locator in occupied:
             continue  # 会话已有未决/失败批：不重读不重建（推进属 P6/人工）
+        if proxy_tasks.monitor_target_needs_baseline(item):
+            baseline, error = await proxy_api._baseline_read(
+                tenant_id, user_id, device, locator, monitor_account=item['wecom_account_id'])
+            if error is not None:
+                code, _ = _error_parts(error)
+                logger.warning(f'后端日志：企微原监控恢复基线待重试 task={item["task_id"]} code={code}')
+            elif await asyncio.to_thread(proxy_tasks.resume_running_monitor_target, item, baseline):
+                logger.info(f'后端日志：企微原监控已从当前水位恢复 task={item["task_id"]} target={item["target_id"]}')
+            continue
         if not item['wb1_cursor']:
             # 无基线不读（启动流程保证有基线；防御中途数据异常避免盲读）
             logger.warning(f'后端日志：企微代理目标缺少基线游标本轮跳过 '
