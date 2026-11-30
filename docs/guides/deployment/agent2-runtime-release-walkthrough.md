@@ -14,8 +14,8 @@
 
 | 组件 | 打包选项 | 交付目录 |
 | --- | --- | --- |
-| Runtime | `-Component Runtime -RuntimeVersion 2.0.3` | `runtime/2.0.3/` |
-| BOSS | `-Component Boss -BossVersion 1.0.4` | `boss/1.0.4/` |
+| Runtime | `-Component Runtime -RuntimeVersion 2.0.4` | `runtime/2.0.4/` |
+| BOSS | `-Component Boss`（读取源码中的版本号） | `boss/1.2.1/` |
 | 企业微信 | `-Component Wecom -WecomVersion 1.3.4` | `wecom/1.3.4/` |
 | 微信 | `-Component Weixin -WeixinVersion 0.1.10` | `weixin/0.1.10/` |
 | 浏览器 | `-Component Browser -BrowserVersion 0.1.2` | `browser/0.1.2/` |
