@@ -1415,19 +1415,20 @@ class ScheduledTaskManager:
 
     # ===== 企微代理设备组登记与独立回调（每组各 10s）=====
     def _load_wecom_proxy_groups(self):
-        """登记有活动目标或停止请求的任务，以及待结算批次的设备组。"""
+        """登记有活动或可恢复目标，以及等待停止或结算的设备组。"""
         from src.db.database import get_db_connection
+        from src.wecom_conversation import proxy_tasks
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                '''SELECT tenant_id, device_id, wecom_account_id FROM (
+                f'''SELECT tenant_id, device_id, wecom_account_id FROM (
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_tasks t
                       WHERE t.status='running' AND (t.stop_requested=TRUE OR EXISTS (
                             SELECT 1 FROM bs_wecom_proxy_task_sessions s
                              WHERE s.tenant_id=t.tenant_id AND s.task_id=t.id
-                               AND s.status='active'))
+                               AND {proxy_tasks.MONITOR_TARGET_CONDITION}))
                      UNION
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_batches b
@@ -1456,7 +1457,8 @@ class ScheduledTaskManager:
                                         OR i.result_json->'_late_result'->'data' ? 'receipt_id'))
                               OR i.result_json ? '_late_result' OR r.result_json ? '_late_result'
                               OR r.state IN ('queued','claimed','running','cancel_requested','succeeded')))
-                   ) groups ORDER BY tenant_id, device_id, wecom_account_id''')
+                   ) groups ORDER BY tenant_id, device_id, wecom_account_id''',
+                (list(proxy_tasks.MONITOR_READ_RECOVERY_REASONS),))
             return [(row['tenant_id'], str(row['device_id']), row['wecom_account_id'])
                     for row in cursor.fetchall()]
 
