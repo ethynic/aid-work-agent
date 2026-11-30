@@ -36,11 +36,11 @@ test('detectInstall：指定 PID 只查询该 WXWork 进程，不拿首个其他
 })
 
 test('detectInstall：进程命中 → 版本以进程 executable 为准 + 实例锚点（epoch ms），调用契约固定', async () => {
-  const calls: Array<{ file: string; args: string[] }> = []
+  const calls: Array<{ file: string; args: string[]; timeout: number | undefined }> = []
   const startedAt = 1_760_000_000_000
   const info = await detectInstall({
-    execFileFn: async (file, args) => {
-      calls.push({ file, args })
+    execFileFn: async (file, args, timeout) => {
+      calls.push({ file, args, timeout })
       return {
         stdout: [procLine(4242, startedAt, 'C:\\Program Files (x86)\\WXWork\\5.0.11.6029\\WXWork.exe'), 'VERSION=5.0.11.6029', ''].join('\r\n'),
       }
@@ -54,6 +54,7 @@ test('detectInstall：进程命中 → 版本以进程 executable 为准 + 实�
   // parseProcessProbeOutput 解析契约一致——否则探针脚本回归在罐头输出单测下零失败逃逸。
   assert.equal(calls.length, 1)
   assert.equal(calls[0]!.file, 'powershell.exe')
+  assert.equal(calls[0]!.timeout, 15_000)
   assert.ok(calls[0]!.args.includes('-NoProfile'))
   assert.ok(calls[0]!.args.includes('-Command'))
   const probeCommand = calls[0]!.args[calls[0]!.args.indexOf('-Command') + 1] ?? ''
@@ -130,6 +131,34 @@ test('detectInstall：进程行 CREATED 段落空 → 锚点 null（不可得时
   assert.equal(info.installed, true)
   assert.equal(info.pid, 777)
   assert.equal(info.process_started_at, null)
+})
+
+test('detectInstall：只记录确切的超时，已安装目录版本不能替代运行版本', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wc-localdb-version-timeout-'))
+  try {
+    const installRoot = join(root, 'installed')
+    mkdirSync(join(installRoot, '5.0.11.6029'), { recursive: true })
+    writeFileSync(join(installRoot, '5.0.11.6029', 'WXWork.exe'), '')
+    const probe = (error: object, directory = installRoot) => detectInstall({
+      installRoot: directory,
+      appData: root,
+      execFileFn: async () => { throw Object.assign(new Error('probe failed'), error) },
+    })
+    const info = await probe({ killed: true, code: null, signal: 'SIGTERM' })
+    assert.equal(info.process_probe_timed_out, true)
+    assert.equal(info.installed, true)
+    assert.equal(info.install_version, '5.0.11.6029')
+    assert.equal(info.version, null)
+    assert.equal(info.version_source, null)
+    assert.equal(info.pid, null)
+    const missing = await probe({ code: 'ETIMEDOUT' }, join(root, 'missing'))
+    assert.equal(missing.installed, false)
+    assert.equal(missing.process_probe_timed_out, true)
+    for (const failure of [
+      { code: 'ENOENT' }, { code: 1 }, { killed: false, code: null, signal: 'SIGTERM' },
+      { killed: true, code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', signal: 'SIGTERM' },
+    ]) assert.equal((await probe(failure)).process_probe_timed_out, undefined)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 test('detectInstall：进程查询失败 + 安装目录残留 5.0.11.6029 → version 必须 null、version_source 非 process、矩阵 validated 不得命中', async () => {

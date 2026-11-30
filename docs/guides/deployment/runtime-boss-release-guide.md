@@ -95,7 +95,7 @@ powershell.exe -NoProfile -File $release -Component Wecom -TargetRuntimeResource
 
 可用 `git show HEAD:clients/wecom-cli/package.json` 核对当前提交的源码版本，BOSS 和 Runtime 分别查看 `clients/boss-resume-assistant/package.json` 与 `clients/agent-desktop/package.json`。
 
-默认交付到「下载 → AID-Work-Releases」。单件批次放在 `runtime`、`boss`、`wecom`、`weixin` 或 `browser` 目录，组合批次放在 `combined`。每批内各组件也有独立目录，ZIP 和 `SHA256SUMS.txt` 沿用相同的相对路径。可用 `-OutputDirectory` 覆盖交付根。脚本会输出本批目录和 ZIP 的完整路径。
+默认交付到「下载 → AID-Work-Releases」。单组件按 `<组件>/<版本>/` 归档，例如 `wecom/1.3.4/`，该目录下并列保存本批交付目录、外层 ZIP 和 `.zip.sha256`。同版本的不同批次按时间区分。历史组合批次放在 `combined`。可用 `-OutputDirectory` 覆盖交付根。脚本会输出本批目录和 ZIP 的完整路径。
 
 ## 6. 其他包形态
 

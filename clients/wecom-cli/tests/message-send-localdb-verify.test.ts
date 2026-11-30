@@ -167,6 +167,31 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
   } finally { f.close() }
 })
 
+test('发送基线探测超时保留旧服务端已知未发错误码，且不调用发送驱动', windows, async () => {
+  const f = await fixture()
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    f.deps.detectInstallFn = async opts => ({
+      ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true,
+    })
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({
+      runDriverFn: makeRunDriver(mock),
+      verifyRefFn: () => ({ name: 'Peer', type: 'other', subtitle: '' }),
+      artifactDirFn: () => f.artifactRoot,
+      localdb: f.deps,
+    })
+    const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic text' }, silentCtx())
+    assert.equal(r.success, false)
+    assert.equal(r.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(r.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(r.effect, 'none')
+    assert.equal(r.retryable, true)
+    assert.match(r.message, /运行版本探测超时（15 秒）.*重试/)
+    assert.equal(mock.calls.length, 0)
+  } finally { f.close() }
+})
+
 test('本地库正文不匹配：即使截图核验可能成功也保持 unknown', windows, async () => {
   const f = await fixture()
   try {

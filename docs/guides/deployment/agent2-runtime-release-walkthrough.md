@@ -10,15 +10,15 @@
 
 ## 2. 在 Windows 独立打包
 
-在仓库根目录打开 PowerShell。每个组件单独运行一次 `release-batch.ps1`，按下面表格选择组件和版本参数。原始制品和独立交付 ZIP 会放到「下载 → AID-Work-Releases」下该组件自己的目录。
+在仓库根目录打开 PowerShell。每个组件单独运行一次 `release-batch.ps1`，按下面表格选择组件和版本参数。交付目录、独立 ZIP 和 `.zip.sha256` 会放到「下载 → AID-Work-Releases」下的 `<组件>/<版本>/`。
 
 | 组件 | 打包选项 | 交付目录 |
 | --- | --- | --- |
-| Runtime | `-Component Runtime -RuntimeVersion 2.0.3` | `runtime` |
-| BOSS | `-Component Boss -BossVersion 1.0.4` | `boss` |
-| 企业微信 | `-Component Wecom -WecomVersion 1.3.3` | `wecom` |
-| 微信 | `-Component Weixin -WeixinVersion 0.1.10` | `weixin` |
-| 浏览器 | `-Component Browser -BrowserVersion 0.1.2` | `browser` |
+| Runtime | `-Component Runtime -RuntimeVersion 2.0.3` | `runtime/2.0.3/` |
+| BOSS | `-Component Boss -BossVersion 1.0.4` | `boss/1.0.4/` |
+| 企业微信 | `-Component Wecom -WecomVersion 1.3.4` | `wecom/1.3.4/` |
+| 微信 | `-Component Weixin -WeixinVersion 0.1.10` | `weixin/0.1.10/` |
+| 浏览器 | `-Component Browser -BrowserVersion 0.1.2` | `browser/0.1.2/` |
 
 为 agent2 单独打 Runtime 时，传 `-ReleasePublicKeyFile "$env:LOCALAPPDATA\AidWorkBuild\release-channels\agent2-acceptance\runtime-release-public-key.json"`，以便客户端校验验收 Catalog。BOSS 和企微共用登记的签名者，构建机使用非默认位置时传 `-Signer`。企微便携 Python 使用非默认位置时加 `-LocaldbPythonDirectory`。各插件可传 `-TargetRuntimeResources` 验证目标 Runtime 的兼容性。 [统一打包手册](runtime-boss-release-guide.md)
 
@@ -26,10 +26,10 @@
 
 ## 3. 一次上架五个独立批次
 
-将五个脚本输出的「交付目录」传给 `-Artifacts`，用逗号分隔。每个路径都应指向带版本和时间的具体批次。脚本从批次内读取 EXE、清单和签名插件。SSH 需要单独身份文件时加 `-IdentityFile 'C:\路径\SSH 身份文件'`。以下命令可先带 `-Plan` 核对批次，去掉后执行发布。
+将打包脚本输出的「交付目录」传给 `-Artifacts`，多个目录用逗号分隔。路径应指向版本目录内带时间的具体批次，例如 `wecom\1.3.4\AID-Work-WeCom-1.3.4-<时间>`。旧批次也可照原路径发布。SSH 需要单独身份文件时加 `-IdentityFile 'C:\路径\SSH 身份文件'`。以下命令可先带 `-Plan` 核对批次，去掉后执行发布。
 
 ```powershell
-.\clients\agent-desktop\scripts\publish-agent2-runtime-release.ps1 -Artifacts 'C:\交付\runtime\本次批次','C:\交付\boss\本次批次','C:\交付\wecom\本次批次','C:\交付\weixin\本次批次','C:\交付\browser\本次批次' -Plan
+.\clients\agent-desktop\scripts\publish-agent2-runtime-release.ps1 -Artifacts 'C:\交付\runtime\版本\本次批次','C:\交付\boss\版本\本次批次','C:\交付\wecom\版本\本次批次','C:\交付\weixin\版本\本次批次','C:\交付\browser\版本\本次批次' -Plan
 ```
 
 脚本沿用 agent2 原试点设备范围，校验五件制品并一次激活签名索引。看到 `activated` 时，核对输出中的 `sequence` 和 `versions`。发布保留原有组件版本，撤回走维护命令。

@@ -89,8 +89,15 @@ $TrustRoots = [IO.Path]::GetFullPath($TrustRoots)
 if ($ReleasePublicKeyFile -and !$includeRuntime) { throw '-ReleasePublicKeyFile 仅适用于包含 Runtime 安装器的批次' }
 if ($ReleasePublicKeyFile) { $ReleasePublicKeyFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleasePublicKeyFile) }
 function Read-Version {
-    param([string]$Directory)
-    (Get-Content -LiteralPath (Join-Path $repo "$Directory/package.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    param([string]$Directory, [string]$SourceRoot = $repo)
+    (Get-Content -LiteralPath (Join-Path $SourceRoot "$Directory/package.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+}
+function Get-VersionOutputDirectory {
+    param([string]$ComponentDirectory, [string]$Version)
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+        throw '单组件版本无效，无法确定交付目录'
+    }
+    Join-Path $ComponentDirectory $Version
 }
 function Expand-SourceArchive {
     param([string]$Archive, [string]$Workspace)
@@ -113,6 +120,21 @@ foreach ($provider in $providers) {
     $pluginVersions[$provider] = if ($version) { $version } else { $null }
     $releaseIds[$provider] = if (![string]::IsNullOrWhiteSpace($ReleaseId)) { $ReleaseId } elseif ($version) { "$provider-$version" } else { $null }
 }
+$batchVersion = $null
+$versionPackage = $null
+if ($category -ne 'combined') {
+    if ($includeRuntime) {
+        $versionPackage = 'clients/agent-desktop'
+        $batchVersion = $uiVersion
+    } else {
+        $provider = $providers[0]
+        $versionPackage = $pluginDefinitions[$provider].directory
+        $batchVersion = $pluginVersions[$provider]
+    }
+    if ($batchVersion -or ($WorkspacePrepared -and !$Plan)) {
+        $releaseRoot = Get-VersionOutputDirectory $releaseRoot $batchVersion
+    }
+}
 if ($Plan) {
     [ordered]@{
         component = $Component; profile = $ReleaseProfile; runtime = $includeRuntime; boss = $includeBoss
@@ -121,7 +143,7 @@ if ($Plan) {
         weixin = 'weixin' -in $providers; weixinVersion = $pluginVersions['weixin']
         browser = 'browser' -in $providers; browserVersion = $pluginVersions['browser']
         runtimeSigning = if (!$includeRuntime) { 'not_selected' } elseif ($Unsigned -or $ReleaseProfile -eq 'acceptance') { 'unsigned' } else { 'signed' }
-        versionDefaults = 'Unspecified selected versions come from SourceRef and are resolved during isolation; Plan does not execute git.'
+        versionDefaults = 'Unspecified selected versions and single-component version folders are resolved from SourceRef during isolation; Plan does not execute git.'
         sourceRef = $SourceRef; isolated = $true; outputDirectory = $OutputDirectory; batchOutputDirectory = $releaseRoot
         signing = if ($includePlugin) { 'external-stable' } else { 'not_selected' }
         releaseId = if ($releaseIds.Count -eq 1) { @($releaseIds.Values)[0] } else { $ReleaseId }; releaseIds = $releaseIds; trustRoots = $TrustRoots
@@ -199,6 +221,9 @@ if (!$WorkspacePrepared) {
         $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($receipt.schemaVersion -ne 1 -or $receipt.sourceCommit -ne $commit -or !$receipt.directory) {
             throw '交付回执无效，未发起发布'
+        }
+        if ($versionPackage -and !$batchVersion) {
+            $releaseRoot = Get-VersionOutputDirectory $releaseRoot (Read-Version $versionPackage $workspace)
         }
         $batch = Get-Item -LiteralPath $receipt.directory
         if (!$batch.PSIsContainer -or $batch.Parent.FullName -ne (Get-Item -LiteralPath $releaseRoot).FullName -or

@@ -26,6 +26,7 @@ test('release plan selects components independently and never edits versions or 
   const runtime = runPlan('-Component', 'Runtime', '-RuntimeVersion', '2.3.4')
   assert.equal(runtime.runtime, true); assert.equal(runtime.boss, false)
   assert.equal(runtime.versions.runtime, '2.3.4')
+  assert.equal(runtime.batchOutputDirectory, resolve(runtime.outputDirectory, 'runtime', '2.3.4'))
   assert.equal(resolve(runtime.trustRoots), resolve(root, trustRegistry))
   assert.ok(!runtime.steps.includes('sign-plugin'), 'Runtime-only packaging must not replace the BOSS signer or package')
   const unsigned = runPlan('-Component', 'Runtime', '-Profile', 'production', '-TrustRoots', 'C:/isolated-fixture/public-roots.json', '-Unsigned')
@@ -97,6 +98,7 @@ test('WeCom delivery is independent of BOSS and can include its required Runtime
   const plugin = runPlan('-Component', 'Wecom', ...args)
   assert.equal(plugin.wecom, true); assert.equal(plugin.runtime, false); assert.equal(plugin.boss, false)
   assert.equal(plugin.wecomVersion, '3.4.5'); assert.equal(plugin.releaseId, 'wecom-3.4.5')
+  assert.equal(plugin.batchOutputDirectory, resolve(plugin.outputDirectory, 'wecom', '3.4.5'))
   assert.ok(!plugin.steps.includes('boss-build'))
   const pair = runPlan('-Component', 'RuntimeWecom', '-RuntimeVersion', '4.5.6', ...args)
   assert.equal(pair.runtime, true); assert.equal(pair.boss, false)
@@ -251,6 +253,7 @@ test('the Windows batch entry publishes only the verified current delivery throu
     git(['add', 'clients/weixin-cli', 'clients/browser-provider'])
     git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'new provider sources'])
     const withNewProviders = git(['rev-parse', 'HEAD']).trim()
+    put(resolve(fixtureRepo, 'clients/agent-desktop/package.json'), '{"version":"9.9.9"}')
 
     const source = readFileSync(script, 'utf8')
     const overlay = source.match(/foreach \(\$relative in @\(([^)\r\n]+)\)\)/)?.[1]
@@ -269,6 +272,7 @@ test('the Windows batch entry publishes only the verified current delivery throu
       writeUtf8,
       "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')",
       "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'artifact-failed') { throw 'fixture package verification failed' }",
+      "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'wrong-version') { $releaseRoot = Join-Path (Split-Path -Parent $releaseRoot) '9.9.9' }",
       '$sourceBaseCommit = $SourceCommit',
       "$deliveryRoot = Join-Path $releaseRoot 'current batch'",
       '$zipPath = "$deliveryRoot.zip"',
@@ -302,11 +306,12 @@ test('the Windows batch entry publishes only the verified current delivery throu
       put(fixtureSigners[signer], '{}')
     }
     const identityFile = resolve(home, 'optional SSH identity')
-    const run = (scenario, { component = 'Runtime', ref = oldCommit, args = [] } = {}) => {
+    const run = (scenario, { component = 'Runtime', version = '1.2.3', ref = oldCommit, args = [] } = {}) => {
       const output = resolve(home, scenario, 'output')
       const category = component === 'Both' ? 'combined' : component.toLowerCase()
-      const current = resolve(output, category, 'current batch')
-      const foreign = resolve(output, category, 'newer unrelated batch')
+      const deliveryRoot = category === 'combined' ? resolve(output, category) : resolve(output, category, version)
+      const current = resolve(deliveryRoot, 'current batch')
+      const foreign = resolve(deliveryRoot, 'newer unrelated batch')
       put(resolve(foreign, 'foreign.txt'), 'do not publish this unrelated delivery')
       put(foreign + '.zip', 'unrelated ZIP')
       put(foreign + '.zip.sha256', 'unrelated checksum')
@@ -351,6 +356,11 @@ test('the Windows batch entry publishes only the verified current delivery throu
     assert.equal(resolve(readFileSync(resolve(success.current, 'configured-public-key.txt'), 'utf8')), key)
     verifyLocalDelivery(success)
 
+    const explicit = run('explicit', { version: '2.3.4', args: ['-RuntimeVersion', '2.3.4', '-PublishTo', 'agent2'] })
+    assert.equal(explicit.status, 0, explicit.stderr)
+    assert.deepEqual(explicit.record.artifacts, [explicit.current])
+    verifyLocalDelivery(explicit)
+
     const plugin = run('plugin', { component: 'Boss', args: ['-PublishTo', 'agent2'] })
     assert.equal(plugin.status, 0, plugin.stderr)
     assert.deepEqual(plugin.record.artifacts, [plugin.current])
@@ -381,6 +391,11 @@ test('the Windows batch entry publishes only the verified current delivery throu
       assert.equal(failed.record, null)
       assert.equal(existsSync(failed.current + '.zip.sha256'), false)
     }
+
+    const wrongVersion = run('wrong-version', { args: ['-PublishTo', 'agent2'] })
+    assert.notEqual(wrongVersion.status, 0)
+    assert.equal(wrongVersion.record, null)
+    verifyLocalDelivery({ current: resolve(dirname(dirname(wrongVersion.current)), '9.9.9', 'current batch') })
 
     const failedPublish = run('publish-failed', { args: ['-PublishTo', 'agent2'] })
     assert.notEqual(failedPublish.status, 0)
