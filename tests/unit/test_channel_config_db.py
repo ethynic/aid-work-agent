@@ -1321,7 +1321,7 @@ class TestChannelConfigDBWecomAppNotify:
         from src.saas.db.channel_config_db import ChannelConfigDB
 
         mock_cursor = MagicMock()
-        mock_cursor.fetchone.return_value = {"config_id": "chan_wan"}
+        mock_cursor.fetchone.return_value = None
         mock_conn = MagicMock()
         mock_conn.cursor.return_value = mock_cursor
         with (
@@ -1333,7 +1333,9 @@ class TestChannelConfigDBWecomAppNotify:
                 tenant_id="tenant_001", channel_type="wecom_app_notify",
                 name="企微应用通知", config=config,
             )
-        written = json.loads(mock_cursor.execute.call_args_list[0][0][1][4])
+        insert = next(call for call in mock_cursor.execute.call_args_list
+                      if 'INSERT INTO tenant_channel_configs' in call.args[0])
+        written = json.loads(insert.args[1][4])
         return result, written
 
     def test_create_secret_encrypted(self, master_key):
@@ -1512,7 +1514,7 @@ class TestGetLatestWecomNotifyUsageDecrypted:
 
     def test_queries_wecom_notify_usage_latest_row(self):
         """SQL 按 tenant + wecom + notify_usage IN (both, notify_only) 过滤，
-        参数化取 id 最大一条"""
+        仅通知优先，同用途取 id 最大一条"""
         from src.saas.db.channel_config_db import ChannelConfigDB
 
         mock_cursor = MagicMock()
@@ -1534,7 +1536,7 @@ class TestGetLatestWecomNotifyUsageDecrypted:
         sql = mock_cursor.execute.call_args[0][0]
         params = mock_cursor.execute.call_args[0][1]
         assert "notify_usage" in sql
-        assert "ORDER BY id DESC LIMIT 1" in sql
+        assert "ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1" in sql
         # 参数化：tenant_id / wecom / both / notify_only
         assert params == ("tenant_001", "wecom", "both", "notify_only")
         assert row["config_id"] == "chan_w2"
@@ -1558,7 +1560,7 @@ class TestGetLatestFeishuNotifyUsageDecrypted:
 
     def test_queries_feishu_notify_usage_latest_row(self):
         """SQL 按 tenant + feishu + notify_usage IN (both, notify_only) 过滤，
-        参数化取 id 最大一条"""
+        仅通知优先，同用途取 id 最大一条"""
         from src.saas.db.channel_config_db import ChannelConfigDB
 
         mock_cursor = MagicMock()
@@ -1581,7 +1583,7 @@ class TestGetLatestFeishuNotifyUsageDecrypted:
         sql = mock_cursor.execute.call_args[0][0]
         params = mock_cursor.execute.call_args[0][1]
         assert "notify_usage" in sql
-        assert "ORDER BY id DESC LIMIT 1" in sql
+        assert "ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1" in sql
         # 参数化：tenant_id / feishu / both / notify_only（缺省 agent_only 的
         # 存量配置不含任一取值，天然不命中）
         assert params == ("tenant_001", "feishu", "both", "notify_only")
@@ -1606,7 +1608,7 @@ class TestGetLatestDingtalkNotifyUsageDecrypted:
 
     def test_queries_dingtalk_notify_usage_latest_row(self):
         """SQL 按 tenant + dingtalk + notify_usage IN (both, notify_only) 过滤，
-        参数化取 id 最大一条"""
+        仅通知优先，同用途取 id 最大一条"""
         from src.saas.db.channel_config_db import ChannelConfigDB
 
         mock_cursor = MagicMock()
@@ -1630,7 +1632,7 @@ class TestGetLatestDingtalkNotifyUsageDecrypted:
         sql = mock_cursor.execute.call_args[0][0]
         params = mock_cursor.execute.call_args[0][1]
         assert "notify_usage" in sql
-        assert "ORDER BY id DESC LIMIT 1" in sql
+        assert "ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1" in sql
         # 参数化：tenant_id / dingtalk / both / notify_only（缺省 agent_only 的
         # 存量配置不含任一取值，天然不命中）
         assert params == ("tenant_001", "dingtalk", "both", "notify_only")

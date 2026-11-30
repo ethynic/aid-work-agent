@@ -93,6 +93,34 @@ def _has_sensitive_fields(channel_type: Optional[str]) -> bool:
     return _is_wechat_mp(channel_type) or _is_wecom_app_notify(channel_type)
 
 
+class NotifyOnlyConflict(ValueError):
+    "同一个租户和渠道已有仅通知配置。"
+
+
+def _uses_notify_only(channel_type, config):
+    return channel_type == "wecom_app_notify" or (
+        channel_type in ("wecom", "feishu", "dingtalk") and config.get("notify_usage") == "notify_only"
+    )
+
+
+def _lock_notify_only(cursor, tenant_id, channel_type):
+    family = "wecom" if channel_type == "wecom_app_notify" else channel_type
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))",
+                   (f"notify_only:{family}", tenant_id))
+    return family
+
+
+def _assert_notify_only_available(cursor, tenant_id, family, config_id=None):
+    types = [family, "wecom_app_notify"] if family == "wecom" else [family]
+    cursor.execute(
+        '''SELECT 1 FROM tenant_channel_configs WHERE tenant_id=%s AND channel_type=ANY(%s)
+           AND (%s::text IS NULL OR config_id<>%s)
+           AND (channel_type='wecom_app_notify' OR config::jsonb->>'notify_usage'='notify_only')
+           LIMIT 1''', (tenant_id, types, config_id, config_id))
+    if cursor.fetchone():
+        raise NotifyOnlyConflict("已有其他同渠道应用配置了仅通知，无法配置")
+
+
 class ChannelConfigDB:
     """租户渠道配置数据库访问类"""
 
@@ -147,6 +175,9 @@ class ChannelConfigDB:
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
+            if _uses_notify_only(channel_type, config_to_write):
+                family = _lock_notify_only(cursor, tenant_id, channel_type)
+                _assert_notify_only_available(cursor, tenant_id, family)
             try:
                 cursor.execute(
                     """
@@ -376,13 +407,7 @@ class ChannelConfigDB:
 
     @staticmethod
     def get_latest_wecom_notify_usage_decrypted(tenant_id: str) -> Optional[Dict[str, Any]]:
-        """按 tenant_id 取最新一条「通知用途」企微应用配置（渠道合并 2026-11-15）。
-
-        channel_type=wecom 且 config.notify_usage ∈ {both, notify_only}，同租户
-        多条时取 id 最大（最新保存）一条；仅供企微应用通知凭据借用链服务端内部
-        使用。wecom 类型敏感字段明文存储，无需解密（与
-        get_by_tenant_and_type_decrypted 返回结构一致，decrypt 分支仅作形态对齐）。
-        """
+        """取用于绑定的企微通知应用，优先「仅通知」，同用途取最新配置。"""
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -390,7 +415,7 @@ class ChannelConfigDB:
                 SELECT * FROM tenant_channel_configs
                 WHERE tenant_id = %s AND channel_type = %s
                   AND (config::jsonb)->>'notify_usage' IN (%s, %s)
-                ORDER BY id DESC LIMIT 1
+                ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1
                 """,
                 (tenant_id, _WECOM_CHANNEL_TYPE, "both", "notify_only"),
             )
@@ -405,14 +430,7 @@ class ChannelConfigDB:
 
     @staticmethod
     def get_latest_feishu_notify_usage_decrypted(tenant_id: str) -> Optional[Dict[str, Any]]:
-        """按 tenant_id 取最新一条「通知用途」飞书应用配置（飞书通知接入 2026-11-15）。
-
-        channel_type=feishu 且 config.notify_usage ∈ {both, notify_only}，同租户
-        多条时取 id 最大（最新保存）一条；仅供飞书应用通知凭据解析服务端内部
-        使用。feishu 类型敏感字段明文存储，无需解密（与
-        get_latest_wecom_notify_usage_decrypted 返回结构一致，decrypt 分支仅作
-        形态对齐）。
-        """
+        """取用于绑定的飞书通知应用，优先「仅通知」，同用途取最新配置。"""
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -420,7 +438,7 @@ class ChannelConfigDB:
                 SELECT * FROM tenant_channel_configs
                 WHERE tenant_id = %s AND channel_type = %s
                   AND (config::jsonb)->>'notify_usage' IN (%s, %s)
-                ORDER BY id DESC LIMIT 1
+                ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1
                 """,
                 (tenant_id, _FEISHU_CHANNEL_TYPE, "both", "notify_only"),
             )
@@ -435,14 +453,7 @@ class ChannelConfigDB:
 
     @staticmethod
     def get_latest_dingtalk_notify_usage_decrypted(tenant_id: str) -> Optional[Dict[str, Any]]:
-        """按 tenant_id 取最新一条「通知用途」钉钉应用配置（钉钉通知接入 2026-11-16）。
-
-        channel_type=dingtalk 且 config.notify_usage ∈ {both, notify_only}，同租户
-        多条时取 id 最大（最新保存）一条；仅供钉钉应用通知凭据解析服务端内部
-        使用。dingtalk 类型敏感字段明文存储，无需解密（与
-        get_latest_feishu_notify_usage_decrypted 返回结构一致，decrypt 分支仅作
-        形态对齐）。
-        """
+        """取用于绑定的钉钉通知应用，优先「仅通知」，同用途取最新配置。"""
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -450,7 +461,7 @@ class ChannelConfigDB:
                 SELECT * FROM tenant_channel_configs
                 WHERE tenant_id = %s AND channel_type = %s
                   AND (config::jsonb)->>'notify_usage' IN (%s, %s)
-                ORDER BY id DESC LIMIT 1
+                ORDER BY ((config::jsonb)->>'notify_usage'='notify_only') DESC, id DESC LIMIT 1
                 """,
                 (tenant_id, _DINGTALK_CHANNEL_TYPE, "both", "notify_only"),
             )
@@ -479,7 +490,7 @@ class ChannelConfigDB:
 
             # 先取现有配置（用于判断类型 + 保留运行时字段）
             cursor.execute(
-                "SELECT channel_type, config FROM tenant_channel_configs WHERE config_id = %s",
+                "SELECT tenant_id, channel_type, config FROM tenant_channel_configs WHERE config_id = %s",
                 (config_id,),
             )
             row = cursor.fetchone()
@@ -493,6 +504,17 @@ class ChannelConfigDB:
             )
 
             new_config = dict(config or {})
+            if existing_channel_type != "wecom_app_notify" and _uses_notify_only(existing_channel_type, new_config):
+                # 同一行也可能被并发切换。加锁后重读用途。
+                family = _lock_notify_only(cursor, row["tenant_id"], existing_channel_type)
+                cursor.execute("SELECT config FROM tenant_channel_configs WHERE config_id=%s FOR UPDATE",
+                               (config_id,))
+                latest = cursor.fetchone()
+                if not latest:
+                    return False
+                existing_config = json.loads(latest["config"] or "{}")
+                if not _uses_notify_only(existing_channel_type, existing_config):
+                    _assert_notify_only_available(cursor, row["tenant_id"], family, config_id)
             # WP11：wechat_mp 自定义回调 Token 标记（仅 wechat_mp 分支会赋值）
             custom_token = ""
 

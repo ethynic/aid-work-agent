@@ -67,9 +67,9 @@ const preferenceEnabled = ref(false)
 const suggestMissed = computed(() => !bound.value && suggest.value?.matched === false)
 // 行说明（对齐企微行口径）：绑定状态融入说明文字；未配置租户时由行下方提示条说明
 const feishuRowDesc = computed(() => {
-  if (!status.value?.app_available) return '任务完成或失败时通过飞书应用消息提醒'
-  if (bound.value) return `任务完成或失败时通过飞书应用消息提醒${status.value?.name ? ' · 已绑定 ' + status.value.name : ''}`
-  return suggest.value?.matched ? '识别到飞书账号，正在自动绑定…' : '识别飞书账号后，任务完成或失败时通过飞书应用消息提醒'
+  if (!status.value?.app_available) return '任务完成、执行失败或需要回答时，通过飞书应用消息提醒'
+  if (bound.value) return `任务完成、执行失败或需要回答时，通过飞书应用消息提醒${status.value?.name ? ' · 已绑定 ' + status.value.name : ''}`
+  return suggest.value?.matched ? '识别到飞书账号，正在自动绑定…' : '识别飞书账号后，任务完成、执行失败或需要回答时，通过飞书应用消息提醒'
 })
 const emit = defineEmits<{ availability: [available: boolean] }>()
 

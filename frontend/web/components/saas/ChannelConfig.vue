@@ -110,7 +110,7 @@
         <!-- 存量企微应用通知迁移提示：类型已合并进「企业微信」的通知用途（2026-11-15），
              存量行保留展示与编辑，仍有效 -->
         <div v-if="editingId && form.channel_type === 'wecom_app_notify'" class="bg-primary-50 border border-primary-200 rounded-lg p-3 mb-3 text-sm text-primary-800">
-          该配置仍有效，任务通知继续经此应用发送。新配置建议直接在「企业微信」渠道的「通知用途」中选择「智能体接入 + 通知」或「仅通知」，无需再单独新建通知渠道。
+          该配置继续用于企微任务通知，并占用本租户的企微「仅通知」名额。
         </div>
 
         <!-- 渠道类型选择 -->
@@ -1382,8 +1382,8 @@ const channelFieldMap: Record<string, { key: string; label: string; placeholder:
 // 表单只填发消息凭据——企微 corp_id/agent_id/secret 三项、飞书 app_id/app_secret 两项）
 const NOTIFY_USAGES = [
   { value: 'agent_only', label: '仅智能体接入', desc: '默认；仅用于 IM 对话，不发任务通知' },
-  { value: 'both', label: '智能体接入 + 通知', desc: '对话接入，且任务通知借用此应用凭据发送' },
-  { value: 'notify_only', label: '仅通知', desc: '不接对话；只填发消息所需凭据' },
+  { value: 'both', label: '智能体接入 + 通知', desc: '接入对话并为关联智能体发送个人通知' },
+  { value: 'notify_only', label: '仅通知', desc: '同一渠道限一个，作为通用通知应用' },
 ]
 
 const supportsNotifyUsage = computed(() =>

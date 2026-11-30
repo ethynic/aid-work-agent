@@ -62,6 +62,7 @@ class StubBindRepository:
     def __init__(self, targets=(), register_error=None, profile=None, adapter=None):
         self._targets = list(targets)
         self.revoked = []
+        self.preferences = []
         self.registered = []
         self.register_error = register_error
         # Phase 4 状态端点：registry.get('wecom_app','wecom_app') 判应用可用性；
@@ -81,6 +82,9 @@ class StubBindRepository:
     def revoke_target(self, subject, target_id, version):
         self.revoked.append((target_id, version))
         return {'target_id': target_id, 'state': 'revoked'}
+
+    def set_preference(self, subject, body):
+        self.preferences.append((body.channel, body.enabled))
 
     def register_target(self, subject, body, *, identity_preverified=False):
         # identity_preverified=True（wecom_bind 绑定路径标记，四轮回炉）不影响本桩断言
@@ -547,6 +551,7 @@ class TestUnbind:
         assert resp.json() == {'success': True}
         # 只撤销 wecom_app target，不动其他渠道
         assert repository.revoked == [('target_wecom_1', 1)]
+        assert repository.preferences == [('wecom_app', False)]
         assert saved['saved'] == [('user_1', None)]
 
     def test_no_targets_still_clears(self, saved):

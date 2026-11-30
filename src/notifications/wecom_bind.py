@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, Request
 from loguru import logger
 
 from src.core.cache_utils import CacheKeys, get_cached, set_cached, delete_cached
-from src.notifications.contracts import (NotificationError, Subject,
+from src.notifications.contracts import (NotificationError, PreferenceRequest, Subject,
                                          WecomAppTargetRegistration, WecomBindConfirm)
 from src.notifications.service import notification_repository
 from src.notifications.web_push import PinnedHTTPSConnection, public_addresses
@@ -202,9 +202,8 @@ def create_bind_router(config=None, repository=None, user_loader=None,
             raise NotificationError('NOTIFICATION_WECOM_APP_UNAVAILABLE', 503)
         return credentials
 
-    def _wecom_client(current):
+    def _wecom_client(credentials):
         """按租户凭据构造企微 API 客户端；测试可注入固定 wecom_client。"""
-        credentials = _require_app(current)
         return wecom_client if wecom_client is not None else WecomClient(
             credentials, config.timeout_seconds)
 
@@ -221,9 +220,9 @@ def create_bind_router(config=None, repository=None, user_loader=None,
             raise NotificationError('NOTIFICATION_BIND_PHONE_REQUIRED')
         return phone
 
-    def _bind(current, userid):
+    def _bind(current, userid, client):
         """可见范围校验 + 租户内唯一性校验 + 落库，返回成员姓名。"""
-        member = _wecom_client(current).member(userid)
+        member = client.member(userid)
         if not member or member.get('status') != WECOM_MEMBER_STATUS_ACTIVE:
             raise NotificationError('NOTIFICATION_BIND_NOT_IN_SCOPE')
         existing = UserDB.get_by_wecom_userid_in_tenant(userid, current.tenant_id)
@@ -232,7 +231,7 @@ def create_bind_router(config=None, repository=None, user_loader=None,
         UserDB.set_wecom_userid(current.user_id, userid)
         return member.get('name') or ''
 
-    def _register_target(current, userid, name):
+    def _register_target(current, userid, name, credentials):
         """绑定落库成功后登记 wecom_app 投递目标（Phase 3，设计 §4.1/§4.3）。
 
         幂等 upsert：复用 repository.register_target 的归属/幂等语义——同用户
@@ -250,20 +249,20 @@ def create_bind_router(config=None, repository=None, user_loader=None,
             installation_ref='wecom_bind_' + str(current.user_id),
             expected_binding_version=existing['binding_version'] if existing else None,
             configuration={'wecom_userid': userid, 'bound_user_name': name,
-                           'tenant_id': current.tenant_id or ''})
+                           'tenant_id': current.tenant_id or '', 'binding_app': credentials.app_identity})
         # 四轮回炉（Web Push 回归）：identity_preverified=True 标记本登记由
         # 服务端已核验企微身份（member() 可见范围+active 状态+租户内唯一）的
         # 绑定流程发起，repository 据此对接手/复活非 active 行豁免版本钉扎；
         # Web Push 用户 API 不带此标记，保持版本校验（用户关闭必须被尊重）。
         return repository.register_target(current, body, identity_preverified=True)
 
-    def _bind_and_register(current, userid):
+    def _bind_and_register(current, userid, credentials, client):
         """落库 + target 登记：登记失败不影响绑定落库本身，结果在响应
         （target_registered 字段）与日志可见。"""
-        name = _bind(current, userid)
+        name = _bind(current, userid, client)
         registered = True
         try:
-            _register_target(current, userid, name)
+            _register_target(current, userid, name, credentials)
         except Exception:
             registered = False
             logger.opt(exception=True).warning(
@@ -296,26 +295,29 @@ def create_bind_router(config=None, repository=None, user_loader=None,
         bound = bool(row.get('wecom_userid'))
         profile = (repository.wecom_bind_profile(current) if bound
                    else {'target_state': None, 'name': None})
+        target_state = profile.get('target_state')
+        if profile.get('needs_phone_verification') and not row.get('phone'):
+            target_state = 'invalid'
         return {'app_available': _credentials_for(current.tenant_id) is not None,
-                'bound': bound, 'name': profile.get('name'),
-                'target_state': profile.get('target_state')}
+                'bound': bound, 'name': profile.get('name'), 'target_state': target_state}
 
     @router.get('/wecom/bind/callback')
     def wecom_bind_callback(request: Request, current: Subject = Depends(subject)):
-        _require_app(current)
+        credentials = _require_app(current)
         # state 绑定发起用户与发起租户：与当前登录 subject 不一致按无效 state 拒绝
         # （复审 3：平台管理员的租户由 X-Tenant-Id 决定，带发起租户头才能命中）
         if not state_store.consume(request.query_params.get('state', ''),
                                    current.user_id, current.tenant_id):
             raise NotificationError('NOTIFICATION_BIND_STATE_INVALID')
-        userid = _wecom_client(current).oauth_userid(request.query_params.get('code', ''))
+        client = _wecom_client(credentials)
+        userid = client.oauth_userid(request.query_params.get('code', ''))
         if not userid:
             raise NotificationError('NOTIFICATION_BIND_FAILED')
-        return _bind_and_register(current, userid)
+        return _bind_and_register(current, userid, credentials, client)
 
     @router.get('/wecom/bind/suggest')
     def wecom_bind_suggest(current: Subject = Depends(subject)):
-        wecom_client_for_tenant = _wecom_client(current)
+        wecom_client_for_tenant = _wecom_client(_require_app(current))
         userid = wecom_client_for_tenant.userid_by_phone(_current_phone(current))
         if not userid:
             return {'matched': False}
@@ -324,12 +326,13 @@ def create_bind_router(config=None, repository=None, user_loader=None,
 
     @router.post('/wecom/bind/confirm')
     def wecom_bind_confirm(body: WecomBindConfirm, current: Subject = Depends(subject)):
-        wecom_client_for_tenant = _wecom_client(current)
+        credentials = _require_app(current)
+        wecom_client_for_tenant = _wecom_client(credentials)
         # 服务端以登录用户手机号重查核实，不信任前端传的 userid
         server_userid = wecom_client_for_tenant.userid_by_phone(_current_phone(current))
         if not server_userid or server_userid != body.userid:
             raise NotificationError('NOTIFICATION_BIND_MISMATCH')
-        return _bind_and_register(current, server_userid)
+        return _bind_and_register(current, server_userid, credentials, wecom_client_for_tenant)
 
     @router.delete('/wecom/bind')
     def wecom_bind_unbind(current: Subject = Depends(subject)):
@@ -339,6 +342,8 @@ def create_bind_router(config=None, repository=None, user_loader=None,
             if target.get('channel') == 'wecom_app' and target.get('state') == 'active':
                 repository.revoke_target(current, target['target_id'], target['binding_version'])
         UserDB.set_wecom_userid(current.user_id, None)
+        repository.set_preference(current, PreferenceRequest(
+            category='task', channel='wecom_app', provider='wecom_app', enabled=False))
         return {'success': True}
 
     return router

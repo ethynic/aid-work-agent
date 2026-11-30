@@ -83,15 +83,13 @@ def _runner_duration_seconds(runner):
 def _should_notify_terminal(runner, config):
     """runner 终态通知触发判定（wecom-app-task-notification-design §4.2）：
 
-    web 渠道用户自有会话才发布；时长阈值仅作用于 source=chat 的手动任务
-    （避免快问快答被推送），scheduled 定时任务通过归属过滤后照常发布，
-    不受时长门禁。平台告警 runner.long_running（publish_platform_runner_alert_in_tx）
-    不经过本判定。"""
+    Web 用户自有任务才发布。时长阈值仅作用于手动聊天任务成功，
+    失败和定时任务通过归属过滤后直接发布。"""
     if not _user_owned_web_runner(runner):
         return False
     if runner['source'] != 'chat':
         return True
-    if _local_recovery_summary(runner):
+    if runner.get('status') == 'failed':
         return True
     return _runner_duration_seconds(runner) >= config.wecom_task_min_seconds
 
@@ -200,8 +198,7 @@ def publish_runner_terminal_in_tx(cursor, runner, config=None):
     if config is None:
         from src.config.settings import settings
         config = settings.notifications
-    # 触发判定（设计 §4.2）：web 渠道会话过滤 + 手动任务（chat）时长 ≥ 阈值，
-    # 均在发布前判定；不满足直接返回，短任务连 notification_messages 行都不写。
+    # Web 用户自有任务失败立即发布，手动聊天任务成功仍需达到时长阈值。
     if runner['status'] not in ('completed', 'failed') or not _should_notify_terminal(runner, config):
         return
     subject = Subject(runner['user_id'], runner['tenant_id'])
