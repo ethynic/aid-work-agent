@@ -11,7 +11,7 @@
     </AppHeader>
 
     <!-- Main Content -->
-    <div class="page-content p-6">
+    <div class="page-content p-6 overflow-y-auto">
       <div class="page-toolbar">
         <div></div>
         <div class="page-toolbar-right">
