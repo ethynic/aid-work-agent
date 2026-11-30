@@ -136,15 +136,11 @@ python.exe clients/runtime-plugin-packaging/verify-offline.py --directory $outpu
 
 ## 9. 在线制品发布
 
-agent2 的完整步骤可照着操作，从出包、上传、激活到维护插件中心和撤回版本。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
+agent2 日常发布按操作教程执行。打完包后将交付目录传给发布脚本，脚本会签名、上传和激活。续期、撤回也走同一入口。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
 
 在线发布先按本手册生成独立制品及验包记录。服务器和 Runtime 使用同一发行通道的 Ed25519 公开信任，插件仍沿用该通道的插件发布者信任。发行公钥文件为 UTF-8 JSON，包含 `schemaVersion: 1`、`profile` 和 `publicKey`，公钥值为 32 字节原始公钥的标准 Base64。打配套 Runtime 时将其传给 `release-batch.ps1 -ReleasePublicKeyFile`。私钥留在授权发布机器，由发布工具读取本机 PEM。
 
-批准文件的字段和索引原始字节签名见[分发契约 v1](../../system/runner-desktop-runtime-integration-contract.md#85-runtime-制品分发与更新索引-v1)。在 Windows 发布机使用项目 Python 依赖，指定本批独立制品的交付目录。存在插件时提供相应通道的插件公开信任文件。`--artifacts` 可重复指定多个交付目录。
-
-```powershell
-python clients/agent-desktop/scripts/publish-runtime-release.py --root $releaseRoot --approval $approvalFile --signing-key $signingKeyFile --artifacts $deliveryDirectory --plugin-trust $pluginTrustFile
-```
+首次初始化通道或调试发布器时，批准文件和索引签名格式见 [分发契约 v1](../../system/runner-desktop-runtime-integration-contract.md#85-runtime-制品分发与更新索引-v1)，底层工具的参数见 [发布器](../../../clients/agent-desktop/scripts/publish-runtime-release.py)。
 
 本地发布器校验构建和制品，按内容摘要归档，通过读回验证后原子替换当前索引。同一个通道和版本的字节固定，撤回后也沿用这一约束。向已有服务器交付时，先同步制品并复核完整性，再原子替换索引。现有生产 Compose 可追加 `docker-compose.runtime-releases.yml`，将宿主 `/var/lib/aid-runtime-releases` 只读挂载到 API 的 `/app/runtime-releases`。Nginx 读取同一宿主目录。按通道提供 `RUNTIME_RELEASES_ACCEPTANCE_PUBLIC_KEY` 或 `RUNTIME_RELEASES_PRODUCTION_PUBLIC_KEY`。实际部署按项目授权流程执行。新接口缺配置时返回不可用，离线交付仍沿本手册。
 

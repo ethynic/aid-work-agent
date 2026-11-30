@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import select
 import struct
 import subprocess
 import sys
@@ -209,3 +210,166 @@ def test_publisher_validates_release_manifest_and_never_overwrites_the_approved_
         json.dumps({**manifest, "size": new_entry["bytes"], "sha256": new_entry["sha256"]}), encoding="utf-8")
     assert run(candidate) == 1  # Withdrawal does not permit reopening a version with new bytes.
     assert current.read_bytes() == withdrawn
+
+
+@pytest.fixture
+def agent2_publication(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    key_file = tmp_path / "test-signing-key.pem"
+    key_file.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    root = tmp_path / "published"
+    plugin_digest = hashlib.sha256(CONTENT).hexdigest()
+    plugin = {
+        "kind": "plugin", "id": "ai.aidwork.wecom", "version": "1.3.1", "install_mode": "plugin",
+        "filename": "wecom-1.3.1.aidplugin.zip", "bytes": len(CONTENT), "platform": "win-x64",
+        "artifact_id": plugin_digest, "sha256": plugin_digest, "min_host_version": "0.2.25",
+    }
+    store_index(root, payload_for(entries=[plugin]), key)
+    (root / "versions" / "acceptance").mkdir(parents=True)
+    (root / "artifacts").mkdir()
+    (root / "artifacts" / plugin_digest).write_bytes(CONTENT)
+
+    def prepare(name, *args, expected=0):
+        upload = tmp_path / name
+        result = subprocess.run([sys.executable, str(PUBLISHER), "prepare-agent2", "--snapshot", str(root),
+                                 "--upload", str(upload), "--signing-key", str(key_file),
+                                 "--plugin-trust", str(tmp_path / "not-needed.json"), *map(str, args)],
+                                capture_output=True, check=False)
+        assert result.returncode == expected, result.stderr.decode()
+        assert b"test-signing-key.pem" not in result.stdout + result.stderr
+        return upload
+
+    def promote(upload, *, expected=0, trust=key):
+        result = subprocess.run([sys.executable, str(PUBLISHER), "promote-agent2", "--root", str(root),
+                                 "--upload", str(upload)], input=public_key(trust).encode(),
+                                capture_output=True, check=False)
+        assert result.returncode == expected, result.stderr.decode()
+        return result
+
+    def installer(label, suffix=b""):
+        directory = tmp_path / label
+        directory.mkdir()
+        content = bytearray(68)
+        content[:2] = b"MZ"
+        struct.pack_into("<I", content, 60, 64)
+        content[64:] = b"PE\0\0"
+        content += suffix
+        entry = payload_for(content)["entries"][0]
+        (directory / entry["filename"]).write_bytes(content)
+        manifest = {"schemaVersion": 1, "profile": "acceptance", "appId": "cn.aidingyi.agent.runtime.acceptance",
+                    "platform": "win32", "arch": "x64", "fileName": entry["filename"], "size": entry["bytes"],
+                    "sha256": entry["sha256"], "version": entry["version"]}
+        (directory / "runtime-release-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return directory, entry
+
+    return key, root, plugin, prepare, promote, installer
+
+
+def test_agent2_publish_keeps_signed_entries_and_device_scope_without_old_local_packages(agent2_publication):
+    key, root, plugin, prepare, promote, installer = agent2_publication
+    current = index_path(root, "acceptance", "tenant-a")
+    original = current.read_bytes()
+    batch, entry = installer("batch")
+    upload = prepare("upload", "--artifacts", batch)
+    assert current.read_bytes() == original
+    assert list((upload / "artifacts").iterdir()) == [upload / "artifacts" / entry["sha256"]]
+
+    result = json.loads(promote(upload).stdout)
+    assert result["state"] == "activated"
+    assert result["sequence"] == 2
+    assert result["versions"] == ["ai.aidwork.wecom@1.3.1", "runtime@2.0.0"]
+    _, index = parse_signed_index(current.read_bytes(), key.public_key())
+    assert index.device_ids == ["device-a"]
+    assert index.entries[0].model_dump(exclude_none=True) == plugin
+    assert 6.99 * 86400 * 1000 < index.expires_at - time.time_ns() // 1_000_000 <= 7 * 86400 * 1000
+    assert (root / "artifacts" / entry["sha256"]).read_bytes() == (batch / entry["filename"]).read_bytes()
+
+
+def test_agent2_renew_refuses_missing_content_wrong_trust_and_stale_publication(agent2_publication):
+    key, root, plugin, prepare, promote, _ = agent2_publication
+    current = index_path(root, "acceptance", "tenant-a")
+    original = current.read_bytes()
+    candidate = prepare("candidate", "--renew", "--device-id", "device-b")
+    competing = prepare("competing", "--renew")
+    assert not list((candidate / "artifacts").iterdir())
+    promote(candidate, expected=1, trust=Ed25519PrivateKey.generate())
+    assert current.read_bytes() == original
+    artifact = root / "artifacts" / plugin["sha256"]
+    artifact.unlink()
+    promote(candidate, expected=1)
+    assert current.read_bytes() == original
+    artifact.write_bytes(CONTENT)
+
+    promote(candidate)
+    latest = current.read_bytes()
+    _, index = parse_signed_index(latest, key.public_key())
+    assert index.sequence == 2
+    assert index.device_ids == ["device-b"]
+    promote(competing, expected=1)
+    assert current.read_bytes() == latest
+
+
+def test_agent2_withdraw_is_explicit_and_retains_historical_version_binding(agent2_publication):
+    key, root, _, prepare, promote, installer = agent2_publication
+    current = index_path(root, "acceptance", "tenant-a")
+    batch, entry = installer("old")
+    promote(prepare("initial", "--artifacts", batch))
+    prepare("typo", "--withdraw", "runtime@2.0.1", expected=1)
+    promote(prepare("withdraw", "--withdraw", "runtime@2.0.0"))
+    withdrawn = current.read_bytes()
+    _, index = parse_signed_index(withdrawn, key.public_key())
+    assert [entry.id for entry in index.entries] == ["ai.aidwork.wecom"]
+    assert (root / "artifacts" / entry["sha256"]).is_file()
+
+    changed_batch, changed_entry = installer("changed", b"rebuilt under the same version")
+    promote(prepare("changed-upload", "--artifacts", changed_batch), expected=1)
+    assert current.read_bytes() == withdrawn
+    assert not (root / "artifacts" / changed_entry["sha256"]).exists()
+
+
+def test_agent2_requires_explicit_selection_when_multiple_scopes_exist(agent2_publication):
+    key, root, plugin, prepare, promote, _ = agent2_publication
+    other = index_path(root, "acceptance", "tenant-b")
+    store_index(root, payload_for(tenant_id="tenant-b", device_ids=["device-b"], entries=[plugin]), key)
+    original = other.read_bytes()
+    prepare("ambiguous", "--renew", expected=1)
+    promote(prepare("selected", "--renew", "--tenant-id", "tenant-a"))
+    assert other.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Agent2 promotion locks run on Linux")
+def test_agent2_promotion_can_resume_after_the_publisher_is_killed(agent2_publication):
+    key, root, _, prepare, promote, _ = agent2_publication
+    current = index_path(root, "acceptance", "tenant-a")
+    lock_path = root / ".acceptance-publish.lock"
+    original = current.read_bytes()
+    upload = prepare("interrupted", "--renew")
+    hold_before_replace = """
+import os, runpy, signal, sys
+
+def hold(*args):
+    print("ready to replace", flush=True)
+    signal.pause()
+
+os.replace = hold
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    arguments = [sys.executable, "-c", hold_before_replace, str(PUBLISHER), "promote-agent2",
+                 "--root", str(root), "--upload", str(upload)]
+    with subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as publisher:
+        try:
+            publisher.stdin.write(public_key(key))
+            publisher.stdin.close()
+            assert select.select([publisher.stdout], [], [], 10)[0], "publisher never reached index replacement"
+            assert publisher.stdout.readline().strip() == "ready to replace"
+            assert "已有发布" in promote(upload, expected=1).stderr.decode()
+            assert current.read_bytes() == original
+            lock_inode = lock_path.stat().st_ino
+        finally:
+            publisher.kill()
+            publisher.wait(timeout=5)
+
+    assert current.read_bytes() == original
+    assert json.loads(promote(upload).stdout)["sequence"] == 2
+    assert lock_path.stat().st_ino == lock_inode
