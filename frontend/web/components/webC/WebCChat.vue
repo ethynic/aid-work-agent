@@ -436,11 +436,13 @@ function onVisualViewportChange() {
   if (vv.scale > 1.01) return
   // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
   if (window.scrollY > 0) window.scrollTo(0, 0)
-  const wasNearBottom = isNearBottom()
   root.style.height = `${vv.height}px`
-  // 键盘弹出导致容器收缩时，消息区可视底部上移，回底保证流式回复不被键盘遮挡
-  if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD && wasNearBottom) {
-    console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，nearBottom=${wasNearBottom}，回底`)
+  // 键盘弹出导致容器收缩（2026-11-30 华为真机定版）：无条件回底。
+  // 此前仅 nearBottom 时回底，看历史时弹键盘后最新消息落到可视区外，
+  // 被感知为「键盘遮挡最下面的消息」。键盘弹出是明确的交互意图，
+  // 回底让最新消息与流式回复始终可见；关闭键盘不回跳（保留在底部）。
+  if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD) {
+    console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，回底`)
     void scrollToBottomAfterRender()
   }
 }

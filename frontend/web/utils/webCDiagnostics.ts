@@ -27,6 +27,10 @@ interface Snapshot {
   vvHeight: number | null
   vvOffsetLeft: number | null
   vvOffsetTop: number | null
+  /** 消息列表滚动位置：scrollTop/clientHeight/scrollHeight，核验是否在底部 */
+  scTop: number | null
+  scCH: number | null
+  scSH: number | null
 }
 
 const MAX_HISTORY = 60
@@ -98,6 +102,7 @@ function collectReport(tag: string, refs: DiagRefs): string {
 /** 快照入历史并打到 console（vConsole 面板可见） */
 function logSnapshot(tag: string, refs: DiagRefs): void {
   const vv = window.visualViewport
+  const sc = refs.getScrollContainer()
   const snap: Snapshot = {
     ts: now(),
     tag,
@@ -110,6 +115,9 @@ function logSnapshot(tag: string, refs: DiagRefs): void {
     vvHeight: vv ? Math.round(vv.height) : null,
     vvOffsetLeft: vv ? Math.round(vv.offsetLeft) : null,
     vvOffsetTop: vv ? Math.round(vv.offsetTop) : null,
+    scTop: sc ? Math.round(sc.scrollTop) : null,
+    scCH: sc ? sc.clientHeight : null,
+    scSH: sc ? sc.scrollHeight : null,
   }
   history.push(snap)
   if (history.length > MAX_HISTORY) history.shift()
@@ -140,7 +148,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 /** 诊断历史拼成复制文本：快照流水 + 当前完整明细 */
 function buildCopyText(refs: DiagRefs): string {
   const rows = history.map(s =>
-    `${s.ts} [${s.tag}] inner=${s.innerW}x${s.innerH} client=${s.clientW} docSW=${s.docSW} vv.scale=${s.vvScale} vv.w=${s.vvWidth} vv.h=${s.vvHeight} vv.dy=${s.vvOffsetTop}`)
+    `${s.ts} [${s.tag}] inner=${s.innerW}x${s.innerH} vv.scale=${s.vvScale} vv.h=${s.vvHeight} vv.dy=${s.vvOffsetTop} 消息区=${s.scTop}/${s.scCH}/${s.scSH}`)
   return `webC 真机诊断报告\n${rows.join('\n')}\n\n${collectReport('复制时快照', refs)}`
 }
 
