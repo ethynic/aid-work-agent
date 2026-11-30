@@ -2,9 +2,14 @@
 
 ## 构建入口
 
-- Runtime 安装器、BOSS 和 WeCom 离线插件见[统一打包手册](../docs/guides/deployment/runtime-boss-release-guide.md)。安装使用本批 ZIP 中的“先读我.md”。
+- Runtime 安装器和 BOSS、企微、微信、浏览器离线插件各自出包，见[统一打包手册](../docs/guides/deployment/runtime-boss-release-guide.md)。安装使用对应交付 ZIP 中的“先读我.md”。
+- agent2 验收通道见[单组件打包与发布教程](../docs/guides/deployment/agent2-runtime-release-walkthrough.md)。
 - 完整桌面对话客户端见[桌面客户端构建手册](../docs/guides/clients/desktop-agent-client-build-manual.md)。
-- 插件容器格式和其他 Provider 资产见[插件打包说明](runtime-plugin-packaging/README.md)。
+- 插件容器格式和构建资产见[插件打包说明](runtime-plugin-packaging/README.md)。
+
+### 外部 MCP Host 的 BOSS 独立 CLI
+
+在 Windows x64 构建机先运行 `npm --prefix clients/shared ci --ignore-scripts` 和 `npm --prefix clients/boss-resume-assistant ci --ignore-scripts`，再从仓库根用 Git Bash 运行 `bash clients/boss-resume-assistant/scripts/pack-release.sh`。生成的 `boss-resume-assistant-<版本>.tgz` 携带已构建的 Win32 模块和 Koffi 原生依赖。交付前在空目录安装，并验证 `createKoffiApi()` 可加载。外部客户机需 Node 22 或以上且可访问 npm registry，运行 `npm install -g <tgz路径>` 安装。
 
 ## 九、客户端计费接入规范（三模式，新客户端必读）
 

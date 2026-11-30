@@ -385,6 +385,25 @@ test('步骤 1 未安装 → 终态报告：success=false、mode=unset、不写�
   assert.equal(h.events.filter((e) => e.type === 'mode_decided').length, 0)
 })
 
+test('安装探测或主窗版本复核超时：独立提示重试，不写兼容状态或扫描密钥', async () => {
+  for (const timedOutStep of [1, 4]) {
+    const h = makeHarness()
+    h.deps.detectInstallFn = async opts => (opts?.processPid ? timedOutStep === 4 : timedOutStep === 1)
+      ? { ...INSTALL, installed: false, version: null, version_source: null, pid: null, process_probe_timed_out: true }
+      : INSTALL
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.success, false)
+    assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(report.mode_decision.mode, 'unset')
+    assert.equal(report.state_saved, false)
+    assert.equal(step(report, timedOutStep)!.error_code, report.error_code)
+    assert.match(report.mode_decision.reason, /运行版本探测超时.*重试/)
+    assert.doesNotMatch((report.guidance ?? []).join('\n'), /未安装|兼容性失败/)
+    assert.equal(h.states.length, 0)
+    assert.equal(pyCallsOf(h, 'keyscan').length, 0)
+  }
+})
+
 test('步骤 2 未登录（need_login）→ 终态：mode=unset、不写状态、登录引导文案', async () => {
   const h = makeHarness({ loginState: 'need_login' })
   const r = await runLocaldbDoctor({}, h.deps)
@@ -501,6 +520,29 @@ test('扫描仅加入同版本候选；复用缓存密钥时不探测其他 PID'
     else {
       assert.deepEqual(seen, [4321, 4322, 4323, 4324])
       assert.equal(pyCallsOf(h, 'keyscan')[0]!.args[2], '4321,4324')
+    }
+  }
+})
+
+test('扫描跳过版本复核超时的候选 PID：已查到钥可继续，否则给出可重试超时', async () => {
+  for (const hit of [true, false]) {
+    const h = makeHarness({
+      pids: [4321, 4322, 4324],
+      ...(hit ? {} : { keyscanPayload: { ok: false, error: 'KEY_NOT_FOUND' } }),
+    })
+    h.deps.detectInstallFn = async opts => opts?.processPid === 4322
+      ? { ...INSTALL, pid: null, version: null, version_source: null, process_probe_timed_out: true }
+      : { ...INSTALL, pid: opts?.processPid ?? 4321 }
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(pyCallsOf(h, 'keyscan')[0]!.args[2], '4321,4324')
+    if (hit) {
+      assert.equal(report.mode_decision.mode, 'db')
+      assert.equal(report.error_code, undefined)
+    } else {
+      assert.equal(report.mode_decision.mode, 'unset')
+      assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+      assert.equal(step(report, 6)!.error_code, report.error_code)
+      assert.equal(h.states.length, 0)
     }
   }
 })
@@ -900,6 +942,23 @@ test('CLI doctor --localdb：深检结论 ui → 退出 0 + 醒目提示；引�
   )
   assert.equal(guidance.code, 1) // 引导阶段失败 → 1
   assert.ok(guidance.out.includes('登录'))
+})
+
+test('CLI doctor --localdb 的文本和 JSON 都保留版本探测超时', async () => {
+  for (const json of [false, true]) {
+    const h = makeHarness({ install: { process_probe_timed_out: true, version: null, version_source: null } })
+    const result = await captureConsole(() =>
+      doctorCommand({ json, env: CLI_ENV, localdb: true, localdbDeps: h.deps, localdbStateDir: null }),
+    )
+    assert.equal(result.code, 1)
+    if (json) {
+      const data = JSON.parse(result.out) as { localdb: LocaldbDoctorReport }
+      assert.equal(data.localdb.error_code, 'VERSION_PROBE_TIMEOUT')
+    } else {
+      assert.match(result.out, /运行版本探测超时.*重试/)
+      assert.doesNotMatch(result.out, /未安装|回退 UI 通道/)
+    }
+  }
 })
 
 test('CLI doctor（无 --localdb）：state 缺失时尾部建议运行 --localdb', async () => {

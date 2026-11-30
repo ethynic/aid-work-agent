@@ -12,7 +12,7 @@
  * --localdb 深检退出码语义（诊断命令，设计 §2 双就绪独立报告）：
  * - 深检结论 db / ui 都算"成功完成检查"（doctor 的诊断目的已达成）→ 退出 0；
  *   结论 ui 时输出醒目提示（本地库未就绪，业务回退 UI 通道）。
- * - 退出 1 仅用于引导阶段失败（未安装/未登录/登录态无法确认）——检查本身没能完成。
+ * - 引导阶段失败（未安装/未登录/登录态无法确认）或运行版本探测超时 → 退出 1。
  * - 基础门禁项属于 UI 通道就绪范畴：失败仍展示 ❌，但不改变 --localdb 的退出码
  *   （本地库就绪不继承交互桌面会话门禁，设计 §2）。
  *
@@ -31,6 +31,7 @@ import {
   type LocaldbDoctorReport,
 } from '../../platform/localdb/index.js'
 import { runLocaldbDoctor } from '../../platform/localdb/doctorLocaldb.js'
+import { VERSION_PROBE_TIMEOUT } from '../../platform/localdb/version.js'
 
 export interface DoctorCheck {
   name: string
@@ -142,7 +143,7 @@ function printLocaldbReport(report: LocaldbDoctorReport): void {
     `模式结论：mode=${report.mode_decision.mode}${report.mode_decision.kind ? ` kind=${report.mode_decision.kind}` : ''}，版本 ${report.mode_decision.version ?? '未知'}，${report.mode_decision.checked_at}`,
   )
   for (const g of report.guidance ?? []) console.log(`- ${g}`)
-  if (!report.localdb_ready) {
+  if (!report.localdb_ready && report.error_code !== VERSION_PROBE_TIMEOUT) {
     // 醒目提示：深检结论 ui 也算诊断完成（退出 0），但本地库未就绪必须显式可见
     console.log('\n⚠️ 本地库通道未就绪——业务读取将回退 UI 通道（详见上方结论与建议）')
   }
@@ -165,9 +166,9 @@ export async function doctorCommand(opts: DoctorCommandOptions): Promise<number>
     }
   }
   if (localdb !== null) {
-    // --localdb 退出码见文件头注释：引导阶段失败=1；深检结论 db/ui=0（诊断完成）
+    // 引导失败或版本探测超时=1；深检结论 db/ui=0（诊断完成）。
     if (!localdb.success) {
-      if (!opts.json) console.log('\n深检未能完成（引导阶段未通过），请按建议处理后重试')
+      if (!opts.json && localdb.error_code !== VERSION_PROBE_TIMEOUT) console.log('\n深检未能完成（引导阶段未通过），请按建议处理后重试')
       return 1
     }
     return 0

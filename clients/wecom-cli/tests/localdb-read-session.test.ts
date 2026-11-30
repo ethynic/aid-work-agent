@@ -162,6 +162,53 @@ test('实际scan失败在state持久化，第二调用不重扫；doctor时刻�
   } finally { f.close() }
 })
 
+test('主窗口版本探测超时在读消息操作中可重试，且已请求的取消优先', windows, async () => {
+  const f = await fixture(1)
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    const pending = await detectInstall()
+    const timeout = { ...pending, pid: null, version: null, version_source: null, process_probe_timed_out: true as const }
+    f.deps.detectInstallFn = async () => timeout
+    f.deps.runPyFn = async () => assert.fail('主窗口运行版本未确认时不执行本地库读取')
+    const operation = createWecomReadSessionOperation({ localdb: f.deps })
+    const result = await operation.execute({ target_name: 'Peer' }, ctx())
+    assert.equal(result.success, false)
+    assert.equal(result.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(result.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(result.effect, 'none')
+    assert.equal(result.retryable, true)
+    assert.match(result.message, /运行版本探测超时（15 秒）.*重试/)
+
+    const controller = new AbortController()
+    f.deps.detectInstallFn = async () => { controller.abort(); return timeout }
+    const cancelled = await operation.execute({ target_name: 'Peer' }, { signal: controller.signal, progress() {} })
+    assert.equal(cancelled.code, 'CANCELLED')
+  } finally { f.close() }
+})
+
+test('候选 PID 版本超时后只扫描已确认 PID，未找到密钥时不写扫描负缓存', windows, async () => {
+  const f = await fixture(1)
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    f.deps.detectInstallFn = async opts => opts?.processPid === 4243
+      ? { ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true }
+      : detectInstall(opts)
+    f.deps.detectRunningFn = async () => ({ running: true, pids: [4242, 4243], probe: 'ok' })
+    f.deps.loadKeyFn = async () => null
+    f.deps.runPyFn = async args => {
+      assert.deepEqual(args.slice(0, 3), ['keyscan', '--pids', '4242'])
+      return { ok: true, data: { ok: false, error: 'KEY_NOT_FOUND' }, raw_last_line: null }
+    }
+    const operation = createWecomReadSessionOperation({ localdb: f.deps })
+    const result = await operation.execute({ target_name: 'Peer' }, ctx())
+    assert.equal(result.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(result.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(result.retryable, true)
+    assert.equal(readLocalState(f.stateDir)!.scan_failure, undefined)
+    assert.deepEqual(readdirSync(f.deps.workBaseDir!), [])
+  } finally { f.close() }
+})
+
 test('contact已有实际S时不依赖可选session；空S无可用session明确报告能力不足', windows, async () => {
   for (const count of [0, 1]) {
     for (const issue of ['missing', 'schema', 'cipher']) {

@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { CodedOperationError, CancelledError, type ErrorCode, type OpContext } from '../../operations/types.js'
-import { detectInstall, type DetectInstallDeps, type InstallInfo } from './version.js'
+import { detectInstall, VERSION_PROBE_TIMEOUT, VERSION_PROBE_TIMEOUT_MESSAGE, type DetectInstallDeps, type InstallInfo } from './version.js'
 import { detectRunning, type RunningInfo } from './running.js'
 import { loadMatrix, lookupCachedVersionBaseline, lookupVersion, type LocalDbState, type VersionMatrix } from './matrix.js'
 import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResult } from './fingerprint.js'
@@ -51,6 +51,11 @@ export interface LocaldbAccessDeps {
 
 export const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const unavailable = (message: string): CodedOperationError => new CodedOperationError('LOCALDB_UNAVAILABLE', message)
+
+function versionProbeTimeout(): CodedOperationError {
+  // Keep the existing known-no-send code for older servers. The precise reason is additive.
+  return new CodedOperationError('LOCALDB_UNAVAILABLE', VERSION_PROBE_TIMEOUT_MESSAGE, 'none', { reason: VERSION_PROBE_TIMEOUT })
+}
 
 /** 源文件身份稳定于普通写入，替换/重新创建则变化；绝不使用复制品的文件身份。 */
 export function fileIdentity(path: string): string {
@@ -93,6 +98,9 @@ export async function admitLocaldbVersion(
 ): Promise<VersionAdmission> {
   const install = await (deps.detectInstallFn ?? detectInstall)({ processPid: current.windowPid })
   checkCancelled(ctx.signal)
+  if (install.process_probe_timed_out) {
+    throw versionProbeTimeout()
+  }
   const version = install.version
   if (install.pid !== current.windowPid || install.version_source !== 'process' || !version) {
     throw new CodedOperationError('VERSION_UNSUPPORTED', '当前操作主窗口版本不满足本地库准入，请运行 doctor --localdb 核对')
@@ -188,17 +196,22 @@ export async function prepareDecryptedDbs(
       throw new CodedOperationError('KEY_SCAN_FAILED', '最近一次密钥扫描未命中，正在等待重试；可重跑 doctor --localdb')
     }
     const pids = [current.windowPid]
+    let candidateTimedOut = false
     for (const pid of candidates) {
       if (pid === current.windowPid) continue
       const other = await (deps.detectInstallFn ?? detectInstall)({ processPid: pid })
       checkCancelled(ctx.signal)
-      if (other.pid === pid && other.version_source === 'process' && other.version === version) pids.push(pid)
+      if (other.process_probe_timed_out) candidateTimedOut = true
+      else if (other.pid === pid && other.version_source === 'process' && other.version === version) pids.push(pid)
     }
     const result = await runPy(['keyscan', '--pids', pids.join(','), '--db', sourceDb], { signal: ctx.signal, timeoutMs: 600_000 })
     checkCancelled(ctx.signal)
     const value = result.data
     const hit = result.ok && value?.ok === true && typeof value.key_hex === 'string' && /^[0-9a-f]{32}$/i.test(value.key_hex)
-    log({ type: 'keyscan_result', reason: hit ? 'hit' : 'scan_failed' })
+    log({ type: 'keyscan_result', reason: hit ? 'hit' : candidateTimedOut ? VERSION_PROBE_TIMEOUT : 'scan_failed' })
+    if (!hit && candidateTimedOut) {
+      throw versionProbeTimeout()
+    }
     const latest = getState()
     let cacheSaved = true
     if (latest?.checked_at === state?.checked_at) {

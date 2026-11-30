@@ -4,11 +4,14 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const WECOM_BUSINESS_TOOLS = ['wecom_read_session', 'wecom_read_sessions', 'wecom_message_send', 'wecom_session_directory']
-const providerIds = { boss: 'ai.aidwork.boss-recruiting', wecom: 'ai.aidwork.wecom' }
+const providerIds = {
+  boss: 'ai.aidwork.boss-recruiting', wecom: 'ai.aidwork.wecom',
+  weixin: 'ai.aidwork.weixin', browser: 'ai.aidwork.browser',
+}
 
 // Read only the target's public resources. Do not import a plugin or modify its trust store.
 export async function verifyPluginRuntime(resources, packagePath, provider = 'wecom') {
-  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss or wecom as the target provider')
+  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss, wecom, weixin or browser as the target provider')
   const runtime = existsSync(join(resources, 'runtime/trust-roots.json')) ? join(resources, 'runtime') : resolve(resources)
   const core = join(runtime, 'host/node_modules/@aid/local-tool-host-core')
   const version = JSON.parse(readFileSync(join(core, 'package.json'), 'utf8')).version
@@ -18,7 +21,11 @@ export async function verifyPluginRuntime(resources, packagePath, provider = 'we
   const facts = JSON.parse(execFileSync(node, ['-e', 'console.log(JSON.stringify({platform:process.platform,arch:process.arch,node_version:process.versions.node,node_abi:process.versions.modules}))'], { encoding: 'utf8', windowsHide: true }))
   const { verifyOfflinePackage } = await import(pathToFileURL(join(core, 'dist/plugins/package.js')).href)
   const { RUNTIME_VERSION: runtimeVersion } = await import(pathToFileURL(join(core, 'dist/legacy/config.js')).href)
-  const verified = await verifyOfflinePackage(readFileSync(packagePath), roots, { ...facts, runtime_version: runtimeVersion })
+  const productTrust = join(runtime, 'host/productTrust.js')
+  const providers = existsSync(productTrust)
+    ? (await import(pathToFileURL(productTrust).href)).providerIdsOfTrust?.(roots)
+    : undefined
+  const verified = await verifyOfflinePackage(readFileSync(packagePath), roots, { ...facts, runtime_version: runtimeVersion }, providers)
   if (verified.manifest.provider_id !== providerIds[provider]) throw new Error(`Expected a ${provider} plugin`)
   const report = { result: `${provider.toUpperCase()}_TARGET_RUNTIME_PASS`, resources: runtime, runtimeVersion, hostVersion, coreVersion: version, providerVersion: verified.manifest.provider_version, publisher: verified.envelope.publisher_key_id }
   if (provider === 'wecom') {

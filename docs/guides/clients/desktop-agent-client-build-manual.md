@@ -1,6 +1,6 @@
 # Windows 桌面客户端编译与打包手册
 
-> 独立 Runtime 安装器与 BOSS、WeCom 插件见[统一打包手册](../deployment/runtime-boss-release-guide.md)。本页用于完整桌面客户端 Shell。
+> 独立 Runtime 安装器和插件见[统一打包手册](../deployment/runtime-boss-release-guide.md)。本页用于完整桌面客户端 Shell。
 
 > 新版产品设计与后续实施见[桌面客户端 v3](../../system/desktop-agent-client-design.md)和[开发计划](../../plans/plan-desktop-agent-client.md)。本手册描述现有 Shell 的构建链路；构建成功不表示 Runner 对话或本地工具已接入。
 
@@ -320,10 +320,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 
 ## 12. 独立Runtime首期验收包
 
-现行流程见[统一打包手册](../deployment/runtime-boss-release-guide.md)。首期签名摘要、测试和交付记录见[Runtime 计划](../../plans/plan-runtime-plugin-host.md#10-最终交付与验证记录)；组合包历史交付记录见 [Runtime 架构设计 §7](../../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)。
-
-### 12.1 BOSS完整人工验收：构建到招聘智能体调用
-
-收件人步骤见[统一打包手册的安装和升级说明](../deployment/runtime-boss-release-guide.md#8-安装和升级说明)。
-
-人工验收仍区分实际 NSIS 安装、Runtime 管理启动/退出、插件导入及版本升级、同租户同用户设备配对/选定，以及真实 BOSS 业务。验包不自动执行业务或部署服务器；真实外发先确认具体候选人和动作。以本批 `build-info.json` 和原始报告记录实际完成项，未执行不标为通过。视觉恢复使用 Runtime 配对身份及后台设备 API，按后台 20 倍规则计费，不要求用户另配 API token。
+独立 Runtime 和各插件现行构建、安装与验收入口见[统一打包手册](../deployment/runtime-boss-release-guide.md)及[agent2 发布教程](../deployment/agent2-runtime-release-walkthrough.md)。首期交付证据见[Runtime 计划](../../plans/plan-runtime-plugin-host.md#10-最终交付与验证记录)。

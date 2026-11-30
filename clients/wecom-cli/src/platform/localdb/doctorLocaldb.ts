@@ -34,7 +34,7 @@
  */
 import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { detectInstall, type InstallInfo, type DetectInstallDeps } from './version.js'
+import { detectInstall, VERSION_PROBE_TIMEOUT, VERSION_PROBE_TIMEOUT_MESSAGE, type InstallInfo, type DetectInstallDeps } from './version.js'
 import { detectRunning, type RunningInfo } from './running.js'
 import { locateDataDir, type DataDirInfo, type LocateDataDirDeps } from './datadir.js'
 import {
@@ -65,6 +65,7 @@ export interface LocaldbDoctorStep {
   name: string
   ok: boolean
   kind?: LocaldbDoctorKind
+  error_code?: typeof VERSION_PROBE_TIMEOUT
   detail: string
   elapsed_ms: number
 }
@@ -88,8 +89,9 @@ export interface LocaldbModeDecision {
 }
 
 export interface LocaldbDoctorReport {
-  /** 诊断命令自身是否完成：false 仅限引导阶段失败（未安装/未登录），深检结论 ui 仍为 true */
+  /** 诊断命令自身是否完成：引导失败或版本探测超时为 false，明确的深检结论 ui 仍为 true。 */
   success: boolean
+  error_code?: typeof VERSION_PROBE_TIMEOUT
   /** 本地库通道就绪 = mode_decision.mode === 'db' */
   localdb_ready: boolean
   ui_ready: LocaldbUiReadiness
@@ -165,7 +167,12 @@ export interface LocaldbDoctorDeps {
 interface StepOutcome {
   ok: boolean
   kind?: LocaldbDoctorKind
+  error_code?: typeof VERSION_PROBE_TIMEOUT
   detail: string
+}
+
+const versionProbeTimeout: StepOutcome = {
+  ok: false, error_code: VERSION_PROBE_TIMEOUT, detail: VERSION_PROBE_TIMEOUT_MESSAGE,
 }
 
 /** 可信快照捕获总尝试次数（含首次；§3.3「整体重试（N 次小退避）」，评审 v6 §2 快照类短退避） */
@@ -250,6 +257,7 @@ export async function runLocaldbDoctor(
       name,
       ok: outcome.ok,
       ...(outcome.kind !== undefined ? { kind: outcome.kind } : {}),
+      ...(outcome.error_code !== undefined ? { error_code: outcome.error_code } : {}),
       detail: outcome.detail,
       elapsed_ms: now().getTime() - t0,
     })
@@ -267,8 +275,14 @@ export async function runLocaldbDoctor(
     guidance: [...guidance],
   })
 
+  const concludeVersionProbeTimeout = (): LocaldbDoctorReport => {
+    guidance.push(VERSION_PROBE_TIMEOUT_MESSAGE)
+    return { ...concludeGuidance(VERSION_PROBE_TIMEOUT_MESSAGE), error_code: VERSION_PROBE_TIMEOUT }
+  }
+
   /** 深检终态：写 localdb-state.json + mode_decided 日志（必产出 db/ui，§5） */
   const concludeDeep = (failure: StepOutcome | undefined): LocaldbDoctorReport => {
+    if (failure?.error_code === VERSION_PROBE_TIMEOUT) return concludeVersionProbeTimeout()
     const allOk = failure === undefined
     const failedStep = allOk ? undefined : steps.find((s) => !s.ok)
     const mode: 'db' | 'ui' = allOk ? 'db' : 'ui'
@@ -356,6 +370,7 @@ export async function runLocaldbDoctor(
     const outcome = await runStep(1, '企业微信安装检测', async () => {
       install = await (deps.detectInstallFn ?? (() => detectInstall()))()
       installVersion = install.version
+      if (install.process_probe_timed_out) return versionProbeTimeout
       if (!install.installed) {
         return { ok: false, detail: '未检测到企业微信（运行进程与默认安装目录均未命中）' }
       }
@@ -365,6 +380,7 @@ export async function runLocaldbDoctor(
       }
     })
     if (!outcome.ok) {
+      if (outcome.error_code === VERSION_PROBE_TIMEOUT) return concludeVersionProbeTimeout()
       guidance.push(
         '未检测到企业微信安装或运行',
         '请安装并启动企业微信（至少完成一次登录）后重试：aid-wecom doctor --localdb',
@@ -435,6 +451,7 @@ export async function runLocaldbDoctor(
       const windowPid = (login as unknown as LoginProbeResult).window_pid!
       assertedInstall = await (deps.detectInstallFn ?? detectInstall)({ processPid: windowPid })
       installVersion = assertedInstall.version
+      if (assertedInstall.process_probe_timed_out) return versionProbeTimeout
       if (assertedInstall.pid !== windowPid || assertedInstall.version_source !== 'process' || !assertedInstall.version) {
         return { ok: false, kind: 'compat' as const, detail: '操作主窗口进程版本不可确认，禁止硬扫' }
       }
@@ -501,10 +518,14 @@ export async function runLocaldbDoctor(
     const run = await (deps.detectRunningFn ?? (() => detectRunning()))()
     const pids = [assertedInstall.pid!]
     let skipped = 0
+    let candidateTimedOut = false
     for (const pid of new Set(run.pids)) {
       if (pid === assertedInstall.pid) continue
       const info = await (deps.detectInstallFn ?? detectInstall)({ processPid: pid })
-      if (info.pid === pid && info.version_source === 'process' && info.version === assertedInstall.version) pids.push(pid)
+      if (info.process_probe_timed_out) {
+        candidateTimedOut = true
+        skipped++
+      } else if (info.pid === pid && info.version_source === 'process' && info.version === assertedInstall.version) pids.push(pid)
       else skipped++
     }
     const args = ['keyscan', '--pids', pids.join(','), '--db', dbPath]
@@ -518,10 +539,11 @@ export async function runLocaldbDoctor(
     // keyscan_result 事件（§2 五类事件之一）：只记命中与否与候选数/耗时，不含 key_hex
     log({
       type: 'keyscan_result',
-      reason: hit ? 'hit' : scanError,
+      reason: hit ? 'hit' : candidateTimedOut ? VERSION_PROBE_TIMEOUT : scanError,
       detail: `pids=${pids.length} skipped_unverified=${skipped} elapsed_ms=${typeof data?.['elapsed_ms'] === 'number' ? data['elapsed_ms'] : 'unknown'}`,
     })
     if (!hit) {
+      if (candidateTimedOut) return versionProbeTimeout
       return { ok: false, kind: 'transient', detail: `内存扫描未命中（${scanError}）：本次兜底 UI，可重跑 doctor 或等运行时自愈` }
     }
     const hitKey = String(data['key_hex']) // 已过 32-hex 正则校验
@@ -607,9 +629,10 @@ export async function runLocaldbDoctor(
             ...steps[step6Index]!,
             ok: false,
             kind: 'transient',
+            ...(rescan.error_code !== undefined ? { error_code: rescan.error_code } : {}),
             detail: `缓存密钥页 1 核验失败已清除，重扫未命中：${rescan.detail}`,
           }
-          return { ok: false, kind: 'transient' as const, detail: `解密失败（缓存密钥失效且重扫未果）：${rescan.detail}` }
+          return { ...rescan, kind: 'transient' as const, detail: `解密失败（缓存密钥失效且重扫未果）：${rescan.detail}` }
         }
         steps[step6Index] = { ...steps[step6Index]!, ok: true, detail: `缓存密钥页 1 核验失败已清除；${rescan.detail}` }
         dec = await runPy(decryptArgs(), { stdin: keyHex ?? '', timeoutMs: opts.pyTimeoutMs })

@@ -15,7 +15,7 @@ P11证实单独新插件并不满足当前客户机测试前提：当前Runtime�
 
 2026-11-10 构建机输入约定：acceptance 的 BOSS/WeCom 共用已登记的 `aidwork-acceptance-cli-v1`，未传 `-Signer` 时使用 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式参数优先，production 仍要求显式签名配置及公开根。WeCom 沿用已准备的仓库资产，缺失时从同一构建目录下的 `assets\localdb-python-final` 取用，缺件直接给出准备命令。签名与目标 Runtime 验包沿既有流程，`-Plan` 可在输入缺失时查看，构建输入路径见[打包手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
-2026-11-10 交付入口收口：`release-batch.ps1 -Component All` 在一个 `SourceRef` 上构建一次 Runtime，并分别生成、验签 BOSS 与 WeCom 的 `.aidplugin.zip`，以同批 Runtime 的实际资源逐包核验。已有单件和双件模式保留，单插件可用 `-TargetRuntimeResources` 核对目标 Runtime。默认输出到 Windows「下载」的 `AID-Work-Releases`，用户可覆盖输出目录，签名配置、构建资产和隔离临时目录仍在原构建位置。安装器、离线插件、外层交付 ZIP 与 BOSS 独立 npm tgz 的用途在[统一手册](../../guides/deployment/runtime-boss-release-guide.md)区分。只改打包和验包入口，使用现有 Runtime 信任和包格式。
+企微独立使用 `release-batch.ps1 -Component Wecom` 生成并验签 `.aidplugin.zip`。用 `-TargetRuntimeResources` 核对目标 Runtime，未指定时构建机会尝试其标准安装目录。默认输出到 Windows「下载」的 `AID-Work-Releases/wecom/<版本>/`。构建参数、公开信任和交付步骤见[统一手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
 ## P10 图片与文件时间线及按需读取（2026-10-30，设计草案）
 
@@ -560,3 +560,5 @@ MCP工具清单和schema_digest同源更新；Runtime受信wecom面从既有6项
 ## 14. 稳定会话发送的本地库准入（2026-11-06）
 
 `wecom_message_send(session,text)` 先经本地库把 `session` 解析为当前账号的会话 ID。此后 doctor 动态状态缺失、处于 UI 兼容态或版本记录滞后时，仍沿与强制会话读取相同的进程版本矩阵和库指纹准入，建立该 ID 的发送前基线；准入并不跳过实际版本、账号及快照检查。发送前本地库不可用则明确报未发送，不降级到驱动内 OCR 成功判定。按 Enter 后仅用原加密凭据与本地出站记录对账，未知保持 unknown，绝不自动重发。旧 `target_ref` / `target_name` 入口保留原兼容分派。
+
+Windows 实际运行版本探测的单次上限为 15 秒。超时由版本探测入口单独记录，诊断和业务准入提示超时及重试，安装目录仅供诊断。只有读到当前运行进程版本后才按既有矩阵判断兼容性。 [开发计划 P14](../../plans/plan-wecom-cli-localdb.md#p14-企业微信运行版本探测超时2026-11-30)

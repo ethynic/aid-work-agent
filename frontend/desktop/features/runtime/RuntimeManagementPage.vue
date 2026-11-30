@@ -122,7 +122,7 @@
         <section class="console-card console-card-content" aria-labelledby="runtime-plugin-summary-title">
           <div class="console-card-head"><h2 id="runtime-plugin-summary-title">插件状态</h2><button type="button" class="console-button console-button-quiet" @click="emit('navigate', 'plugins')">管理插件 →</button></div>
           <ul v-if="view.plugins?.plugins.length" class="console-summary-list">
-            <li v-for="plugin in view.plugins.plugins" :key="plugin.installation_id" class="console-data-row"><strong>{{ plugin.display_name }}</strong><span class="console-pill" :data-tone="plugin.enabled ? plugin.ready ? 'good' : 'warn' : undefined">{{ pluginBadge(plugin) }}</span></li>
+            <li v-for="{ plugin, presentation } in installedRows" :key="plugin.installation_id" class="console-data-row"><strong>{{ presentation.name }}</strong><span class="console-pill" :data-tone="plugin.enabled ? plugin.ready ? 'good' : 'warn' : undefined">{{ pluginBadge(plugin) }}</span></li>
           </ul>
           <p v-else class="runtime-muted">{{ view.plugins ? '尚未安装插件。' : '暂未读取到插件状态。' }}</p>
         </section>
@@ -262,12 +262,12 @@
           <button type="button" class="console-button console-button-quiet" @click="showPluginCenter">浏览插件中心</button>
         </div>
         <ul v-else class="console-plugin-rows">
-          <li v-for="plugin in view.plugins.plugins" :key="plugin.installation_id" class="console-plugin-row">
-            <div class="console-plugin-info"><span class="console-plugin-icon" aria-hidden="true">{{ pluginIcon(plugin.plugin_id, plugin.display_name) }}</span><div><h3>{{ plugin.display_name }}</h3><p v-if="pluginDescription(plugin.plugin_id)" class="runtime-muted">{{ pluginDescription(plugin.plugin_id) }}</p><p v-if="plugin.reason" class="runtime-muted">{{ plugin.reason }}</p></div></div>
+          <li v-for="{ plugin, presentation } in installedRows" :key="plugin.installation_id" class="console-plugin-row">
+            <div class="console-plugin-info"><span class="console-plugin-icon" aria-hidden="true">{{ presentation.icon }}</span><div><h3>{{ presentation.name }}</h3><p v-if="presentation.description" class="runtime-muted">{{ presentation.description }}</p><p v-if="plugin.reason" class="runtime-muted">{{ plugin.reason }}</p></div></div>
             <div class="console-plugin-state"><span class="console-pill" :data-tone="plugin.enabled ? plugin.ready ? 'good' : 'warn' : undefined">{{ pluginBadge(plugin) }}</span><small class="console-mono runtime-muted">本机 {{ plugin.version || '版本未知' }}</small></div>
             <div class="console-cluster console-plugin-actions">
               <button v-if="availableUpgrade(plugin.plugin_id)" type="button" class="console-button console-button-primary" :disabled="releaseState?.busy || cannotAct" @click="upgradePlugin = plugin.plugin_id">升级</button>
-              <button type="button" class="console-button" :aria-label="`管理 ${plugin.display_name}`" @click="managePlugin = plugin.installation_id">管理</button>
+              <button type="button" class="console-button" :aria-label="`管理 ${presentation.name}`" @click="managePlugin = plugin.installation_id">管理</button>
             </div>
           </li>
         </ul>
@@ -275,9 +275,9 @@
       </section>
       <div v-show="pluginPage === 'center'" id="runtime-center-panel" role="tabpanel" aria-labelledby="runtime-center-tab"><slot v-if="showPlugins && pluginPage === 'center'" name="plugin-center" :plugins="view.plugins?.plugins" /></div>
     </div>
-    <RuntimeDialog v-if="showPlugins && managedPlugin" :title="`管理 ${managedPlugin.display_name}`" title-id="runtime-manage-plugin-title" @dismiss="closePluginManagement">
+    <RuntimeDialog v-if="showPlugins && managedPlugin" :title="`管理 ${installedPresentation(managedPlugin).name}`" title-id="runtime-manage-plugin-title" @dismiss="closePluginManagement">
       <template v-if="confirmRemoval === managedPlugin.installation_id">
-        <p class="runtime-muted">确认卸载 {{ managedPlugin.display_name }}？执行记录和未确认结果会保留。</p>
+        <p class="runtime-muted">确认卸载 {{ installedPresentation(managedPlugin).name }}？执行记录和未确认结果会保留。</p>
         <div class="console-dialog-actions"><button type="button" class="console-button" @click="confirmRemoval = ''">取消</button><button type="button" class="console-button console-button-danger" :disabled="cannotAct || !view.plugins" @click="uninstall(managedPlugin.installation_id)">确认卸载</button></div>
       </template>
       <template v-else>
@@ -290,7 +290,7 @@
         </div>
       </template>
     </RuntimeDialog>
-    <RuntimeDialog v-if="showPlugins && upgradeCandidate" :title="`升级 ${pluginName(upgradeCandidate.id)}`" title-id="runtime-upgrade-plugin-title" @dismiss="upgradePlugin = ''">
+    <RuntimeDialog v-if="showPlugins && upgradeCandidate" :title="`升级 ${upgradePluginName}`" title-id="runtime-upgrade-plugin-title" @dismiss="upgradePlugin = ''">
       <p class="runtime-muted">本机 {{ upgradeCandidate.installedVersion }} → 目标 {{ upgradeCandidate.version }}。升级会保留当前启用状态。</p>
       <div class="console-dialog-actions"><button type="button" class="console-button" autofocus @click="upgradePlugin = ''">取消</button><button type="button" class="console-button console-button-primary" :disabled="releaseState?.busy || cannotAct" @click="confirmPluginUpgrade">确认升级</button></div>
     </RuntimeDialog>
@@ -303,15 +303,15 @@
       <p v-if="view.plugins && !view.plugins.plugins.length" class="runtime-empty">尚未安装插件。设备连接与插件安装可分别完成。</p>
       <p v-else-if="controller.supportsPlugins && !view.plugins" class="runtime-muted">{{ view.connected ? (view.refreshing ? '正在读取插件列表…' : '插件列表未能读取，请刷新或按连接处理步骤检查。') : '连接后查看已安装插件。' }}</p>
       <ul v-if="view.plugins" class="runtime-plugin-list">
-        <li v-for="plugin in view.plugins.plugins" :key="plugin.installation_id">
-          <div class="runtime-plugin-info"><div class="runtime-plugin-heading"><h3>{{ plugin.display_name }}</h3><span class="runtime-muted">{{ plugin.version || '版本未知' }}</span></div><p v-if="plugin.reason" class="runtime-muted">{{ plugin.reason }}</p></div>
+        <li v-for="{ plugin, presentation } in installedRows" :key="plugin.installation_id">
+          <div class="runtime-plugin-info"><div class="runtime-plugin-heading"><h3>{{ presentation.name }}</h3><span class="runtime-muted">{{ plugin.version || '版本未知' }}</span></div><p v-if="plugin.reason" class="runtime-muted">{{ plugin.reason }}</p></div>
           <p class="runtime-plugin-state"><span>{{ plugin.enabled ? '已启用' : '已停用' }}</span><span v-if="plugin.ready || !plugin.reason" :class="plugin.ready ? 'ready' : 'pending'">{{ plugin.ready ? '最近检查：已就绪' : '最近检查：未就绪' }}</span></p>
           <div v-if="controller.supportsPlugins" class="runtime-actions runtime-plugin-actions">
             <button type="button" class="runtime-secondary" :disabled="cannotAct || !view.plugins" @click="controller.mutate(plugin.enabled ? 'plugins.disable' : 'plugins.enable', { installation_id: plugin.installation_id })">{{ plugin.enabled ? '停用' : '启用' }}</button>
             <button type="button" class="runtime-secondary runtime-danger" :disabled="cannotAct || !view.plugins" @click="confirmRemoval = plugin.installation_id">卸载</button>
           </div>
           <div v-if="confirmRemoval === plugin.installation_id" class="inline-notice warning" role="alert">
-            确认卸载 {{ plugin.display_name }}？执行记录和未确认结果会保留。
+            确认卸载 {{ presentation.name }}？执行记录和未确认结果会保留。
             <div class="runtime-actions"><button class="runtime-secondary runtime-danger" type="button" :disabled="cannotAct || !view.plugins" @click="uninstall(plugin.installation_id)">确认卸载</button><button class="runtime-secondary" type="button" @click="confirmRemoval = ''">取消</button></div>
           </div>
         </li>
@@ -355,7 +355,7 @@ import type { RuntimeLogEntry, RuntimeLogsPort } from './logContracts'
 import type { RuntimeReleaseView } from './releaseContracts'
 import RuntimeLogsPanel from './RuntimeLogsPanel.vue'
 import RuntimeDialog from './RuntimeDialog.vue'
-import { pluginDescription, pluginIcon, pluginName } from './pluginPresentation'
+import { resolvePluginPresentation } from './pluginPresentation'
 
 const props = defineProps<{ port: RuntimeManagementPort; logs?: RuntimeLogsPort; section?: 'connection' | 'plugins' | 'settings' | 'logs'; releaseState?: RuntimeReleaseView }>()
 const emit = defineEmits<{ navigate: [section: 'connection' | 'plugins' | 'settings' | 'logs']; openCatalog: []; installRelease: [selection: { id: string; version: string }] }>()
@@ -390,11 +390,18 @@ async function movePluginTab(event: KeyboardEvent) {
   tablist.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
 }
 function pluginBadge(plugin: PluginSummary) { return !plugin.enabled ? '已停用' : plugin.ready ? '已就绪' : '未就绪' }
+function installedPresentation(plugin: PluginSummary) { return resolvePluginPresentation(plugin.plugin_id, plugin.display_name) }
+const installedRows = computed(() => (view.plugins?.plugins ?? []).map(plugin => ({ plugin, presentation: installedPresentation(plugin) })))
 const managePlugin = ref('')
 const managedPlugin = computed(() => view.plugins?.plugins.find(plugin => plugin.installation_id === managePlugin.value))
 const upgradePlugin = ref('')
 function availableUpgrade(id: string) { return props.releaseState?.catalog.find(entry => entry.id === id && entry.action === 'upgrade') }
 const upgradeCandidate = computed(() => availableUpgrade(upgradePlugin.value))
+const upgradePluginName = computed(() => {
+  const id = upgradePlugin.value
+  const local = view.plugins?.plugins.find(plugin => plugin.plugin_id === id)
+  return resolvePluginPresentation(id, local?.display_name).name
+})
 function confirmPluginUpgrade() {
   const entry = upgradeCandidate.value
   if (!entry || props.releaseState?.busy || cannotAct.value) return

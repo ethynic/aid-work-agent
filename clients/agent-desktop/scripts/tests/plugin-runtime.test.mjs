@@ -18,7 +18,7 @@ test('installation preflight uses the target public roots and Host tools, not th
     mkdirSync(join(home, 'node/win-x64'), { recursive: true })
     copyFileSync(process.execPath, join(home, 'node/win-x64/node.exe'))
     writeFileSync(join(core, 'package.json'), JSON.stringify({ type: 'module', version: '0.2.10' }))
-    writeFileSync(join(home, 'host/package.json'), JSON.stringify({ version: '0.2.25' }))
+    writeFileSync(join(home, 'host/package.json'), JSON.stringify({ type: 'module', version: '0.2.25' }))
     const verifier = pathToFileURL(join(root, 'clients/shared/local-tool-host-core/dist/plugins/package.js')).href
     writeFileSync(join(core, 'dist/plugins/package.js'), `export { verifyOfflinePackage } from ${JSON.stringify(verifier)}`)
     const config = pathToFileURL(join(root, 'clients/shared/local-tool-host-core/dist/legacy/config.js')).href
@@ -52,10 +52,25 @@ test('installation preflight uses the target public roots and Host tools, not th
     await assert.rejects(verifyPluginRuntime(home, bossPath, 'boss'), 'A WeCom-only publisher cannot sign an importable BOSS package')
     writeFileSync(roots, JSON.stringify({ roots: [{ ...trust, providers: [...trust.providers, bossManifest.provider_id] }] }))
     assert.equal((await verifyPluginRuntime(home, bossPath, 'boss')).result, 'BOSS_TARGET_RUNTIME_PASS')
+    writeFileSync(join(home, 'host/productTrust.js'),
+      'export const providerIdsOfTrust = roots => [...new Set(roots.flatMap(root => root.providers))]')
+    for (const provider of ['weixin', 'browser']) {
+      const optionalManifest = { ...manifest, provider_id: 'ai.aidwork.' + provider, tools: [{ name: provider + '_fixture' }] }
+      const optionalPayload = await zipBytes([['runtime-manifest.json', Buffer.from(JSON.stringify(optionalManifest))], ['index.js', cli]])
+      const optional = await createOfflinePackage(optionalPayload, optionalManifest,
+        { release_id: 'fixture-' + provider, key_id: trust.key_id, created_at: '2026-11-02T00:00:00Z' },
+        pair.privateKey.export({ format: 'pem', type: 'pkcs8' }))
+      const optionalPath = join(home, provider + '.aidplugin.zip'); writeFileSync(optionalPath, optional.archive)
+      await assert.rejects(verifyPluginRuntime(home, optionalPath, provider), 'Each plugin needs its own target trust coverage')
+      writeFileSync(roots, JSON.stringify({ roots: [{ ...trust, providers: [...trust.providers, optionalManifest.provider_id] }] }))
+      assert.equal((await verifyPluginRuntime(home, optionalPath, provider)).result, provider.toUpperCase() + '_TARGET_RUNTIME_PASS')
+    }
     // A separate resource tree models an old Host whose allowlist lacks the new directory tool.
     const old = join(home, 'old'); mkdirSync(old)
     const { cpSync } = await import('node:fs'); cpSync(join(home, 'host'), join(old, 'host'), { recursive: true })
     cpSync(join(home, 'node'), join(old, 'node'), { recursive: true }); cpSync(roots, join(old, 'trust-roots.json'))
+    rmSync(join(old, 'host/productTrust.js'))
+    await assert.rejects(verifyPluginRuntime(old, join(home, 'browser.aidplugin.zip'), 'browser'), /第一方/)
     writeFileSync(join(old, 'host/node_modules/@aid/local-tool-host-core/dist/legacy/providers.js'), `export const getProviderManifest=()=>({tools:['wecom_read_session','wecom_read_sessions','wecom_message_send']})`)
     await assert.rejects(verifyPluginRuntime(old, pkg), /wecom_session_directory/)
   } finally { rmSync(home, { recursive: true, force: true }) }
