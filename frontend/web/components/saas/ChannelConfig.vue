@@ -21,10 +21,15 @@
 
     <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
 
-    <!-- 渠道列表 -->
+    <!-- 渠道列表：卡片样式 + 奇偶行斑马线交替底色 -->
     <div v-else-if="channels.length > 0" class="space-y-4">
-      <div v-for="(ch, index) in channels" :key="ch.config_id" class="bg-surface rounded-lg border border-default p-5">
-        <div class="flex items-center justify-between mb-3">
+      <div
+        v-for="(ch, index) in channels"
+        :key="ch.config_id"
+        class="rounded-lg border border-default p-5"
+        :class="index % 2 === 1 ? 'bg-canvas' : 'bg-surface'"
+      >
+        <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
             <span class="text-sm text-muted">{{ index + 1 }}</span>
             <span v-if="ch.name" class="text-sm font-medium text-default">{{ ch.name }}</span>
@@ -37,25 +42,20 @@
             </BaseBadge>
           </div>
           <div class="flex items-center gap-2">
+            <!-- 微信客服：客服账号名称并入首行右侧（多个用「、」拼接）；
+                 回调地址一律不在列表页展示，统一在编辑详情中提供 -->
+            <span v-if="ch.channel_type === 'wecom_kf'" class="text-sm text-muted mr-2 whitespace-nowrap">
+              客服账号：<span class="text-default">{{ kfAccountNamesJoined(ch.config_id) || '未添加' }}</span>
+            </span>
             <BaseButton v-if="ch.channel_type !== 'wecom_app_notify'" intent="ghost" size="sm" :disabled="verifying" @click="handleVerify(ch.config_id)">验证连接</BaseButton>
             <BaseButton intent="ghost" size="sm" @click="editChannel(ch)">编辑</BaseButton>
             <BaseButton intent="ghost" size="sm" @click="openAbusePolicy(ch)">防滥用</BaseButton>
             <BaseButton intent="danger-ghost" size="sm" :disabled="deletingChannel" @click="handleDelete(ch.config_id)">删除</BaseButton>
           </div>
         </div>
-        <!-- 回调地址展示（企业微信应用通知为纯外发通知渠道，无回调地址；
-             企微/飞书应用「仅通知」用途同样不接回调；
-             web_c 为前端嵌入直连 API 渠道，后端无回调端点，同样不展示） -->
-        <div v-if="tenant && ch.channel_type !== 'wecom_app_notify' && ch.channel_type !== 'web_c' && ch.config?.notify_usage !== 'notify_only'" class="bg-canvas rounded-lg p-3 text-sm">
-          <span class="text-muted">回调地址：</span>
-          <code class="text-primary-600 select-all font-mono">{{ ch.callback_url || getCallbackUrl(ch.channel_type, ch.config_id) }}</code>
-          <BaseButton intent="ghost" size="sm" @click="copyUrl(ch.callback_url || getCallbackUrl(ch.channel_type, ch.config_id), ch.config_id)">
-            {{ copied[ch.config_id] ? '已复制' : '复制' }}
-          </BaseButton>
-        </div>
         <!-- 公众号内容：清单源绑定 + 回调三态展示（WP13 主通道） -->
         <div v-if="ch.channel_type === 'wechat_mp'" class="mt-2 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-          <div class="bg-canvas rounded-md px-3 py-2">
+          <div class="bg-canvas border border-default rounded-md px-3 py-2">
             <div class="text-muted mb-0.5">清单源（扫码绑定）</div>
             <div v-if="ch.config?.list_session_token" :class="listStatusClass(ch.config?.list_sync_status)">
               {{ ch.config?.list_account_nickname || '已绑定' }}
@@ -63,17 +63,17 @@
             </div>
             <div v-else class="text-warning-700">未绑定（点「编辑」扫码授权）</div>
           </div>
-          <div class="bg-canvas rounded-md px-3 py-2">
+          <div class="bg-canvas border border-default rounded-md px-3 py-2">
             <div class="text-muted mb-0.5">URL 验证</div>
             <div :class="ch.config?.config_verified_at ? 'text-success-700' : 'text-warning-700'">
               {{ ch.config?.config_verified_at ? `已验证 ${ch.config.config_verified_at}` : '未验证（请在公众平台后台保存服务器配置）' }}
             </div>
           </div>
-          <div class="bg-canvas rounded-md px-3 py-2">
+          <div class="bg-canvas border border-default rounded-md px-3 py-2">
             <div class="text-muted mb-0.5">最近收到事件</div>
             <div class="text-default">{{ ch.config?.last_event_at || '暂无（低频发文不影响可用性）' }}</div>
           </div>
-          <div class="bg-canvas rounded-md px-3 py-2">
+          <div class="bg-canvas border border-default rounded-md px-3 py-2">
             <div class="text-muted mb-0.5">最近错误</div>
             <div :class="ch.config?.last_error ? 'text-danger-600' : 'text-default'">{{ ch.config?.last_error || '无' }}</div>
           </div>
@@ -729,14 +729,7 @@
           <div>
             <label class="text-sm text-muted mb-1 block">人工接待人员（企微 userid）</label>
             <BaseInput v-model="kfForm.servicer_userid_list" placeholder="zhangsan, lisi" />
-            <p class="mt-0.5 text-xs text-muted">多个用逗号分隔；在企业微信「通讯录 → 组织架构」选中成员后，右侧信息面板中的「账号」即为 userid</p>
-          </div>
-          <div>
-            <label class="text-sm text-muted mb-1 block">转人工开关</label>
-            <div class="flex items-center h-10">
-              <input type="checkbox" v-model="kfForm.allow_agent_transfer" class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-              <span class="ml-2 text-sm text-default">允许 Agent 主动转人工</span>
-            </div>
+            <p class="mt-0.5 text-xs text-muted">多个用逗号分隔；在企业微信「通讯录 → 组织架构」选中成员后，右侧信息面板中的「账号」即为 userid；留空表示该账号不支持转人工</p>
           </div>
           <div>
             <label class="text-sm text-muted mb-1 block">到期日期</label>
@@ -967,7 +960,6 @@ const kfForm = ref({
   subagent_type: '',
   welcome_message: '',
   servicer_userid_list: '',
-  allow_agent_transfer: true,
   expire_at: '',
   credit_limit: '',
   qr_title: '',
@@ -1027,12 +1019,17 @@ async function loadKfAccounts() {
 
 // 账号视图（_to_account_view）转存储格式，剔除 config_id / qr_data_url / referral_count 等派生字段，
 // 避免这些只读字段写回 config JSON 造成脏数据
+// 渠道列表页展示用：该渠道下全部客服账号名称拼接（无账号返回空串，模板显示「未添加」）
+function kfAccountNamesJoined(configId: string): string {
+  const accounts = kfAccountMap.value[configId] || []
+  return accounts.map((a: any) => a.name).filter(Boolean).join('、')
+}
+
 function kfViewToStorage(acc: any) {
   const out: any = {
     name: acc.name || '',
     open_kfid: acc.open_kfid,
     subagent_type: acc.subagent_type || '',
-    allow_agent_transfer: acc.allow_agent_transfer !== false,
     tenant_user_id: acc.tenant_user_id || '',
     scene: acc.scene || '',
     contact_url: acc.contact_url || '',
@@ -1062,7 +1059,6 @@ function resetKfForm() {
     subagent_type: '',
     welcome_message: '',
     servicer_userid_list: '',
-    allow_agent_transfer: true,
     expire_at: '',
     credit_limit: '',
     qr_title: '',
@@ -1094,7 +1090,6 @@ function openKfAccountEdit(ch: any, acc: any) {
     subagent_type: acc.subagent_type || '',
     welcome_message: acc.welcome_message || '',
     servicer_userid_list: Array.isArray(acc.servicer_userid_list) ? acc.servicer_userid_list.join(', ') : (acc.servicer_userid_list || ''),
-    allow_agent_transfer: acc.allow_agent_transfer !== false,
     expire_at: acc.expire_at || '',
     credit_limit: acc.credit_limit !== undefined && acc.credit_limit !== null ? String(acc.credit_limit) : '',
     qr_title: acc.qr_title || '',
@@ -1193,7 +1188,6 @@ async function handleKfSubmit() {
     subagent_type: kfForm.value.subagent_type || undefined,
     // 始终传字符串：空串表示清空欢迎语，undefined 会被 JSON 丢弃导致后端视为"未传"不修改
     welcome_message: kfForm.value.welcome_message ?? '',
-    allow_agent_transfer: kfForm.value.allow_agent_transfer,
     expire_at: kfForm.value.expire_at || null,
     credit_limit: kfForm.value.credit_limit === '' ? 0 : Number(kfForm.value.credit_limit) || 0,
     qr_title: kfForm.value.qr_title || undefined,

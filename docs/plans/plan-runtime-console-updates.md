@@ -15,6 +15,7 @@
 | Phase 5 | Windows 实包、真实旧端组合与发布验收 | 🔧 进行中 | 本地覆盖、插件及 Runtime 更新验收通过，跨机与试点待验 |
 | Phase 5A | Windows 客户端四页签与动态稿对齐 | ✅ 完成（2026-11-29） | 四页逐页对照，Windows 新包的首配及跨重启保存实测通过 |
 | Phase 5B | agent2 在线制品与企业微信自动升级 | ✅ 完成（2026-11-30） | 隔离及已配对真机均自动安装 1.3.1，定时发信通过 |
+| Phase 5C | agent2 常规部署保留 Runtime 制品只读挂载 | ✅ 完成（2026-11-30） | 挂载修复收敛至 master，34 项隔离部署回归通过 |
 
 ## 范围与实施顺序
 
@@ -104,8 +105,13 @@
 - 使用本地发布器生成 Ed25519 签名索引。本次仅批准已配对的试点设备，索引有效期为七天。agent2 使用只读制品挂载和 Nginx 内部下载路径。API 重建后健康检查通过，匿名索引返回 401、直接访问内部制品路径返回 404。
 - 使用设备已配对身份走真实 agent2 HTTPS。Runtime 和企业微信制品的 Range 请求均返回 206，尾段字节与本地验收包一致。隔离 Windows Host 预装企业微信 1.3.0 并停用。开启插件自动升级后下载 1.3.1，完整 SHA-256 与发布时一致，自动导入操作落盘为成功，停用状态保留。首次等待超过客户端当轮查询期限，刷新插件中心的目录后识别 1.3.1 已安装。
 - 线上验收使用的 Runtime 2.0.1 安装器 SHA-256 为 `b70c921cbebdddec0f42b3a20028085e105fb4b9c37b63354f0bd166111e98a7`，企业微信 1.3.1 插件 SHA-256 为 `094e5210c8c5f5d487767523e42558992381f3c4c3275eda79d2130a31a841a0`。物理跨机串流待验。
-- 后续重建 agent2 API 时带上现有 `docker-compose.test.yml`、`docker-compose.agent-runner.yml` 与 `docker-compose.runtime-releases.yml`。现行代码更新脚本的 Compose 参数尚未包括制品 overlay。
+- 当时重建 agent2 API 使用 `docker-compose.test.yml`、`docker-compose.agent-runner.yml` 和 `docker-compose.runtime-releases.yml`。常规代码部署的挂载检查见 Phase 5C。
 - 同日本机 2.0.0 正常退出后原位覆盖至 2.0.1，原活动配对目录、设备配置、加密凭据、登录启动标记和升级前插件清单摘要一致。原设备重新认证心跳，连接页正常。随后从设置开启插件自动升级，实际在线包 SHA-256 一致，企业微信 1.3.1 保留启用。测试群一次性定时消息核验成功。
+
+## Phase 5C agent2 常规部署保留 Runtime 制品只读挂载
+
+- agent2 API 重建时应保留 `/var/lib/aid-runtime-releases` 到 `/app/runtime-releases` 的只读绑定。缺少挂载会让仍有原制品的配对客户端收到 Catalog `404`。
+- `deploy/agent2_update.sh` 对已启用制品分发的环境自动加入 `docker-compose.runtime-releases.yml`。目录或 overlay 缺失时，在重建前报告错误；部署收尾核对新 API 的实际宿主路径和只读属性。独立 `tests/integration/test_agent2_branch_deploy.sh` 34 个部署场景通过。
 
 ## 原型验收路径
 

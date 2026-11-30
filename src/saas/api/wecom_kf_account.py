@@ -54,8 +54,7 @@ class KfAccountCreate(BaseModel):
     avatar_base64: Optional[str] = Field(None, description="头像 base64（可选，缺省走租户logo/默认占位兜底）")
     subagent_type: Optional[str] = Field(None, description="绑定的子智能体类型")
     welcome_message: Optional[str] = Field(None, description="欢迎语")
-    servicer_userid_list: Optional[List[str]] = Field(None, description="人工接待人员企微 userid")
-    allow_agent_transfer: bool = Field(True, description="允许 Agent 主动转人工")
+    servicer_userid_list: Optional[List[str]] = Field(None, description="人工接待人员企微 userid，空=该账号不支持转人工")
     expire_at: Optional[str] = Field(None, description="到期日期 YYYY-MM-DD，空=不限制")
     credit_limit: int = Field(0, ge=0, description="积分上限，0=不限")
     qr_title: Optional[str] = Field(None, description="二维码标题")
@@ -68,8 +67,7 @@ class KfAccountUpdate(BaseModel):
     tenant_user_id: Optional[str] = Field(None, description="换绑引流员工（仅影响后续新扫码归因）")
     subagent_type: Optional[str] = Field(None, description="绑定的子智能体类型")
     welcome_message: Optional[str] = Field(None, description="欢迎语")
-    servicer_userid_list: Optional[List[str]] = Field(None, description="人工接待人员企微 userid")
-    allow_agent_transfer: Optional[bool] = Field(None, description="允许 Agent 主动转人工")
+    servicer_userid_list: Optional[List[str]] = Field(None, description="人工接待人员企微 userid，空=该账号不支持转人工")
     expire_at: Optional[str] = Field(None, description="到期日期 YYYY-MM-DD，传 null 清除限制")
     credit_limit: Optional[int] = Field(None, ge=0, description="积分上限，0=不限")
     qr_title: Optional[str] = Field(None, description="二维码标题")
@@ -475,7 +473,6 @@ def _to_account_view(kf: Dict[str, Any], tenant_id: str, config_id: str) -> Dict
         "qr_title": kf.get("qr_title", ""),
         "welcome_message": kf.get("welcome_message", ""),
         "servicer_userid_list": kf.get("servicer_userid_list", []),
-        "allow_agent_transfer": kf.get("allow_agent_transfer", True),
         "qr_data_url": _build_qr_data_url(kf.get("contact_url", "")),
         "avatar_file_id": kf.get("avatar_file_id"),
         "avatar_download_url": (
@@ -578,7 +575,6 @@ async def create_kf_account(request: Request, body: KfAccountCreate):
         "name": body.name,
         "open_kfid": open_kfid,
         "subagent_type": body.subagent_type or "",
-        "allow_agent_transfer": body.allow_agent_transfer,
         "tenant_user_id": body.tenant_user_id,
         "scene": scene,
         "contact_url": contact_url,
@@ -703,8 +699,6 @@ async def update_kf_account(request: Request, open_kfid: str, body: KfAccountUpd
             kf["servicer_userid_list"] = body.servicer_userid_list
         else:
             kf.pop("servicer_userid_list", None)
-    if body.allow_agent_transfer is not None:
-        kf["allow_agent_transfer"] = body.allow_agent_transfer
     # 用 model_fields_set 区分"未传"与"显式传 null"：传 null 时 body.expire_at 为 None，
     # 若用 `is not None` 判断会跳过赋值，导致无法清除到期日期
     if "expire_at" in body.model_fields_set:

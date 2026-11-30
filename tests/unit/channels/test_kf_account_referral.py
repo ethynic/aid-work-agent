@@ -409,7 +409,11 @@ class TestKfAvatarPersistence:
         from src.saas.api.wecom_kf_account import _to_account_view
 
         kf = {"open_kfid": "wk_1", "name": "高老师", "avatar_file_id": "file_abc"}
-        view = _to_account_view(kf, "t1", "cfg_a")
+        with (
+            patch("src.saas.api.wecom_kf_account.CustomerReferralDB.count_by_open_kfid", return_value=0),
+            patch("src.saas.api.wecom_kf_account.CustomerReferralDB.sum_kf_account_credit", return_value=0),
+        ):
+            view = _to_account_view(kf, "t1", "cfg_a")
         assert view["avatar_file_id"] == "file_abc"
         assert view["avatar_download_url"] == "/api/files/file_abc/download"
 
@@ -418,7 +422,11 @@ class TestKfAvatarPersistence:
         from src.saas.api.wecom_kf_account import _to_account_view
 
         kf = {"open_kfid": "wk_1", "name": "高老师"}
-        view = _to_account_view(kf, "t1", "cfg_a")
+        with (
+            patch("src.saas.api.wecom_kf_account.CustomerReferralDB.count_by_open_kfid", return_value=0),
+            patch("src.saas.api.wecom_kf_account.CustomerReferralDB.sum_kf_account_credit", return_value=0),
+        ):
+            view = _to_account_view(kf, "t1", "cfg_a")
         assert view["avatar_file_id"] is None
         assert view["avatar_download_url"] == ""
 
@@ -470,7 +478,7 @@ class TestKfAvatarPersistence:
         ]
         body = KfAccountCreate(
             config_id="cfg_a", name="高老师", tenant_user_id="u1",
-            avatar_base64="cG5n", allow_agent_transfer=True,
+            avatar_base64="cG5n",
         )
         with (
             patches[0], patches[1], patches[2], patches[3], patches[4],
@@ -599,7 +607,7 @@ class TestCreateKfAccountConfigId:
         patches, mock_create, mock_update = self._patches([cfg_a, cfg_b], adapter, "cfg_b")
         body = KfAccountCreate(
             config_id="cfg_b", name="高老师", tenant_user_id="u1",
-            subagent_type="pre-sales", allow_agent_transfer=True,
+            subagent_type="pre-sales",
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = await create_kf_account(MagicMock(), body)
@@ -625,7 +633,6 @@ class TestCreateKfAccountConfigId:
         patches, mock_create, mock_update = self._patches([cfg_a], adapter, "cfg_b")
         body = KfAccountCreate(
             config_id="cfg_b", name="高老师", tenant_user_id="u1",
-            allow_agent_transfer=True,
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             with pytest.raises(HTTPException) as exc:
@@ -644,7 +651,7 @@ class TestCreateKfAccountConfigId:
         adapter = self._mock_adapter()
         patches, mock_create, mock_update = self._patches([cfg_a, cfg_b], adapter, "cfg_b")
         body = KfAccountCreate(
-            name="高老师", tenant_user_id="u1", allow_agent_transfer=True,
+            name="高老师", tenant_user_id="u1",
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = await create_kf_account(MagicMock(), body)

@@ -26,6 +26,7 @@ from src.services.agent_runner.control_contracts import RunnerControl
 from src.services.agent_runner.control_repository import ControlRepository
 from src.services.agent_runner.execution_repository import ExecutionRepository
 from src.services.agent_runner.ownership import Attempt
+from src.services.agent_runner.recovery_repository import RecoveryRepository
 from src.services.agent_runner.repository import RunnerRepository
 
 from .test_notifications import terminal
@@ -355,8 +356,8 @@ def test_cross_app_feishu_looks_up_recipient_with_selected_app(
     assert sent == []
 
 
-@pytest.mark.parametrize('stale', ['another_wait', 'answered'])
-def test_parking_notifies_only_while_the_answer_is_actionable(
+@pytest.mark.parametrize('stale', ['another_wait', 'answered', 'running', 'completed', 'failed'])
+def test_waiting_notification_keeps_its_session_link_but_only_sends_while_actionable(
         enterprise_repo, actors, service_database, stale):
     actor = actors['a']
     wecom(actor.tenant_id, 1000001, 'notify_only')
@@ -375,15 +376,20 @@ def test_parking_notifies_only_while_the_answer_is_actionable(
     }}}
     checkpoint = {'execution': {'execution_id': 'fixture-execution',
                                 'waiting': {**snapshot['waiting'], 'wait_id': 'wait-1'}}}
-    execution.park(attempt, owned['revision'], 'waiting', checkpoint, snapshot)
+    parked = execution.park(attempt, owned['revision'], 'waiting', checkpoint, snapshot)
+    [message] = service_database.rows(
+        'SELECT notification_ref FROM notification_messages WHERE recipient_user_id=%s', (actor.user_id,))
+    message_url = '/api/notifications/messages/' + message['notification_ref']
+    client = notification_client(enterprise_repo, actor)
+    assert client.get(message_url).json()['resource']['session_id'] == actor.session_id
     assert enterprise_repo.expand() == 1
     [claim] = enterprise_repo.claim('fixture-ask-delivery', 8)
     _, _, payload, _ = enterprise_repo.prepare_send(claim)
     assert '提问待回答' in payload['title']
     assert '内部问题' not in json.dumps(payload, ensure_ascii=False)
 
-    if stale == 'answered':
-        _, accepted = ControlRepository(service_database.connect).submit(
+    if stale != 'another_wait':
+        control, accepted = ControlRepository(service_database.connect).submit(
             principal, runner['runner_id'], RunnerControl(
                 client_request_id=uuid.uuid4().hex, action='reply', wait_id='wait-1',
                 target_execution_id='fixture-execution', answer='回答已提交'))
@@ -391,6 +397,17 @@ def test_parking_notifies_only_while_the_answer_is_actionable(
         [row] = service_database.rows(
             'SELECT status,resume_control_id FROM agent_runners WHERE runner_id=%s', (runner['runner_id'],))
         assert row['status'] == 'waiting' and row['resume_control_id']
+        if stale != 'answered':
+            resumed = RecoveryRepository(service_database.connect).claim_resume(
+                runner['runner_id'], 'fixture-resume-worker', 30, revision=parked['revision'],
+                control_id=control['control_id'],
+                checkpoint={'applied_control_id': control['control_id'],
+                            'execution': {'execution_id': 'fixture-execution'}})
+            assert resumed['status'] == 'running'
+            if stale in ('completed', 'failed'):
+                service_database.rows('''UPDATE agent_runners
+                    SET status=%s,finished_at=clock_timestamp(),worker_id=NULL,lease_until=NULL
+                    WHERE runner_id=%s''', (stale, runner['runner_id']))
     else:
         # A resumed runner can enter another wait before queued delivery retries.
         snapshot['waiting']['form']['wait_id'] = 'wait-2'
@@ -401,6 +418,17 @@ def test_parking_notifies_only_while_the_answer_is_actionable(
         'SELECT state,error_class FROM notification_deliveries WHERE notification_id=%s',
         (claim['notification_id'],))
     assert delivery == {'state': 'skipped', 'error_class': 'resource_revoked'}
+    response = client.get(message_url)
+    assert response.status_code == 200
+    resource = response.json()['resource']
+    assert (resource['session_id'], resource['runner_id']) == (actor.session_id, runner['runner_id'])
+
+    if stale == 'completed':
+        assert notification_client(enterprise_repo, actors['a_other']).get(message_url).status_code == 404
+        assert notification_client(enterprise_repo, actors['b']).get(message_url).status_code == 404
+        assert client.get(message_url, headers={'X-Tenant-Id': actors['b'].tenant_id}).status_code == 403
+        service_database.rows('DELETE FROM chat_sessions WHERE session_id=%s', (actor.session_id,))
+        assert client.get(message_url).status_code == 404
 
 
 def test_notify_only_create_and_mode_switch_are_atomic(

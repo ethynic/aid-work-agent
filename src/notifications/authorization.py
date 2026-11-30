@@ -58,12 +58,9 @@ def resource_in_tx(cursor, message, *, require_current_wait=False):
             raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
         return {**dict(row), 'type': ref['type'], 'tenant_id': subject.tenant_id}
     if ref['type'] == 'runner_waiting':
-        # 提问等待通知（Phase 2，设计 §5.6/§7.1）：runner 仍处于 waiting 且
-        # 归属/入口一致；点击解析后前端带 _load_session 回到会话即可见待答卡片。
-        # scheduled 来源（Phase 3 复核：非提问类等待 needs_action）同为 web
-        # 会话、属主即接收人——system/scheduler actor 不参与归属判定，
-        # 以 runner.user_id 与会话归属为准（租户/用户/会话三方核对）。
-        status_clause = "r.status = 'waiting'"
+        # 历史聊天追问仍指向原会话，只有外发投递与定时任务等待需要当前等待态。
+        historical_question = not require_current_wait and message.get('event_type') == 'task.waiting_input'
+        status_clause = "(r.status = 'waiting' OR r.source = 'chat')" if historical_question else "r.status = 'waiting'"
         actor_clause = "(r.actor_kind='user' AND r.actor_id=%(user)s AND r.source='chat' " \
                        "OR (r.source='scheduled' AND r.user_id=%(user)s))"
     elif ref['type'] == 'runner_result':
