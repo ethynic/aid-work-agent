@@ -454,9 +454,7 @@ agent2 验收制品发布复用统一打包产物。Windows 发布入口读取�
 
 Windows 批次打包默认本地交付。显式选择 `-PublishTo agent2` 后，统一入口在批次及外层 ZIP 验证完成时把本次交付目录交给现有验收发布器。独立入口用于补发已有批次、续期和撤回。正式渠道接入以正式签名验收为前置条件。
 
-Windows 本地交付按 `<组件>/<版本>/` 归档，交付目录、ZIP 和摘要三者并列。agent2 发布可以一次激活多个独立批次，兼容原有批次补发。线上索引继续按内容摘要和既有 Provider 身份寻址。 [发布教程](../guides/deployment/agent2-runtime-release-walkthrough.md)
-
-Windows 单组件交付在组件目录下按版本归档，每批的目录、ZIP 及 ZIP 摘要并列保存。发布回执指向本次已校验的批次，手工补发也传具体批次目录。历史交付目录可以直接复用。
+Windows 本地交付按 `<组件>/<版本>/` 归档，交付目录、ZIP 和摘要三者并列。发布回执指向本次已校验的批次。补发传具体批次目录，可以一次激活多个独立批次。线上索引继续按内容摘要和既有 Provider 身份寻址。 [发布教程](../guides/deployment/agent2-runtime-release-walkthrough.md)
 
 ### 17.3 自动更新与失败恢复
 
