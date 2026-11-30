@@ -243,6 +243,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261130-1312 | 企微任务通知会话回跳修复 | ✅ 已完成开发，登录后直达原会话，任务继续后待答通知仍可打开。 | [设计](system/wecom-app-task-notification-design.md#44-点击回跳决策-4) | [计划](plans/plan-wecom-app-task-notification.md#十一轮通知登录后直达原会话2026-11-30设计-44) |
 | 20261113-1126 | 企业微信/飞书/钉钉个人任务通知 | ✅ 已完成开发，企微按开关绑定，澄清和失败提醒按智能体择一发送。 | [设计](system/wecom-app-task-notification-design.md) | [计划](plans/plan-wecom-app-task-notification.md) |
 | 20261110-1313 | 企业微信首次启动发送与定时消息发送 | ✅ 已完成开发（定时群发已验证，待完整验收） | [首次启动](design/wecom/wecom-conversation-operations-design.md#921-监控配置首次启动发送p0) / [定时发送](design/wecom/wecom-scheduled-send-design.md) | [计划](plans/plan-wecom-scheduled-send.md) |
 | 20261106-2052 | wecom-cli 登录探测移除 OCR | ✅ 已完成开发；登录态按窗口枚举判断，扫码截图保留，待真机复验。 | [设计](design/wecom/wecom-cli-design.md) | — |
