@@ -4,21 +4,21 @@
 
 ## 1. 确认本次要发布的内容
 
-- 确认可发的 Git 提交 SHA 和本次组件版本。Runtime 2.0 修复只提高第三位，例如 `2.0.1` → `2.0.2`。内容变更时使用新版本。
+- 切到本次要发布的分支，同步并确认它包含本次改动。脚本默认读取当前检出的提交（`HEAD`）。Runtime 2.0 修复只提高第三位，例如 `2.0.1` → `2.0.2`。
 - 使用已配好构建依赖、插件签名和 SSH 的 Windows 发布机。给 Runtime 出包时使用同一 agent2 验收发行公钥；发行私钥保留在发布机上。换机按[打包手册](runtime-boss-release-guide.md#2-构建机条件)恢复环境。
 - 发布签名复用 Windows 上 Ubuntu-22.04 的 Docker Engine 和本地 `aid-agent-api:latest` 镜像。新机器按[本地镜像准备说明](../development/local-dev-environments.md#首次初始化)准备镜像。
 
 ## 2. 在 Windows 打包
 
-在仓库根目录打开 PowerShell。以下示例同时打包 Runtime `2.0.2` 和企业微信 `1.3.2`，先替换 `-SourceRef` 后的值，再执行。
+在仓库根目录打开 PowerShell。以下示例同时打包 Runtime `2.0.2` 和企业微信 `1.3.2`。
 
 ```powershell
-.\clients\agent-desktop\scripts\release-batch.ps1 -Component RuntimeWecom -Profile acceptance -SourceRef '填入已核对的提交SHA' -RuntimeVersion 2.0.2 -WecomVersion 1.3.2 -ReleasePublicKeyFile "$env:LOCALAPPDATA\AidWorkBuild\release-channels\agent2-acceptance\runtime-release-public-key.json" -Plan
+.\clients\agent-desktop\scripts\release-batch.ps1 -Component RuntimeWecom -Profile acceptance -RuntimeVersion 2.0.2 -WecomVersion 1.3.2 -ReleasePublicKeyFile "$env:LOCALAPPDATA\AidWorkBuild\release-channels\agent2-acceptance\runtime-release-public-key.json" -Plan
 ```
 
 核对组件、版本和输出位置后，去掉 `-Plan` 执行同一行。需要单独出包时改用 `Runtime`、`Wecom` 或 `Boss`，只传对应版本参数。只有包含 Runtime 的批次才传 `-ReleasePublicKeyFile`。非默认构建机路径可通过 `-Signer` 和 `-LocaldbPythonDirectory` 指定。 [统一打包手册](runtime-boss-release-guide.md)
 
-出现 `ALL DONE` 后，复制脚本显示的「交付目录」。默认位于「下载 → AID-Work-Releases」。归档这个目录及其中的验包记录，发布直接使用该目录内的安装器、清单与插件包。
+出现 `ALL DONE` 后，复制脚本显示的「交付目录」。默认位于「下载 → AID-Work-Releases」。其中的 `build-info.json` 会记录实际打包的 Git SHA（`baseCommit`）。保留交付目录，下一步直接用它发布。
 
 ## 3. 发布到 agent2
 

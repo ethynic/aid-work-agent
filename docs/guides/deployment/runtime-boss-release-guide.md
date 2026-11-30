@@ -32,7 +32,7 @@ python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output (Join-Pa
 
 - Runtime 2.0 的首个交付版本为 `2.0.0`。这轮真机测试反馈归入 `2.0.x` 修复线，后续出包只递增第三位，例如 `2.0.1`、`2.0.2`。从已核对的集成提交出包，并显式传 `-RuntimeVersion`。Runtime 内部 Host 和 Core 的版本独立维护。
 - 既有 Runtime 1.x、BOSS CLI 与 WeCom CLI 的交付使用原 `主版本.次版本` 约定（如 `1.0`、`1.1`）。npm、安装器和离线插件清单继续使用三段式版本（如 `1.0.0`、`1.1.0`）。
-- 一个批次使用同一个 Git `-SourceRef`（默认 `HEAD`）。先确认该提交已包含所有所选组件的改动。若各组件还在不同分支，使用已包含所需改动的集成提交，或分别指定来源出包。
+- 每批默认从当前检出的 Git 提交（`HEAD`）打包，脚本将解析后的 SHA 写入 `build-info.json` 的 `baseCommit`。先确认当前分支包含本次所选组件的改动。需要覆盖默认来源时，可用 `-SourceRef` 指定分支、标签或历史提交。
 - 脚本在 `%TEMP%\aid-release-…\workspace` 归档已提交源码，仅叠加入口列明的打包相关文件。未提交的业务源码不会进入包。仓库工作区中的版本和锁文件由各自开发任务维护。
 - `-RuntimeVersion`、`-BossVersion`、`-WecomVersion` 可分别设置，省略时取源码提交中的版本。显式版本只写隔离副本，不会把旧源码变成新版本的实现。新内容应使用新版本与发行 ID，已经交付的版本及摘要保留用于追溯。
 - `-Plan` 只查看计划，不运行 Git 或 npm，不读签名配置，不生成文件。未显式指定的版本和相应发行 ID 在计划里留空，实际出包时从隔离源码解析。
@@ -63,7 +63,7 @@ if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) { throw '配置引用
 Write-Output "可用签名配置：$signer"
 ```
 
-从仓库根目录用 `-Signer $signer` 显式出包。例如 `powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Boss -SourceRef HEAD -Signer $signer`。`HEAD` 应替换为已核对的源码提交，WeCom 同理使用 `-Component Wecom`。`-Plan` 不读取签名配置，能运行 `-Plan` 只代表参数和构建计划可用。检查时仅输出配置文件路径和必要的通过状态，密钥内容、配置正文和密钥路径留在构建机。
+从仓库根目录用 `-Signer $signer` 显式出包。例如 `powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Boss -Signer $signer`。WeCom 同理使用 `-Component Wecom`。`-Plan` 不读取签名配置，能运行 `-Plan` 只代表参数和构建计划可用。检查时仅输出配置文件路径和必要的通过状态，密钥内容、配置正文和密钥路径留在构建机。
 
 两个位置都不可访问时，先找原构建会话或由管理员恢复既有签名者。确认确实无法恢复时再安排发布者轮换与 Runtime 配套验证。第 6 节的随机测试根只用于隔离试验，现有客户 Runtime 需要信任发布者才能导入。
 
@@ -79,20 +79,20 @@ Write-Output "可用签名配置：$signer"
 $release = 'clients/agent-desktop/scripts/release-batch.ps1'
 
 # 三件一起出，先核对计划
-powershell.exe -NoProfile -File $release -Component All -SourceRef HEAD -Plan
-powershell.exe -NoProfile -File $release -Component All -SourceRef HEAD
+powershell.exe -NoProfile -File $release -Component All -Plan
+powershell.exe -NoProfile -File $release -Component All
 
 # 只出指定组件
-powershell.exe -NoProfile -File $release -Component Runtime -SourceRef HEAD
-powershell.exe -NoProfile -File $release -Component Boss -SourceRef HEAD
-powershell.exe -NoProfile -File $release -Component Wecom -SourceRef HEAD
+powershell.exe -NoProfile -File $release -Component Runtime
+powershell.exe -NoProfile -File $release -Component Boss
+powershell.exe -NoProfile -File $release -Component Wecom
 
 # 单插件核对指定 Runtime 的实际 resources 或 resources/runtime 目录
-powershell.exe -NoProfile -File $release -Component Boss -SourceRef HEAD -TargetRuntimeResources 'C:\target-runtime\resources'
-powershell.exe -NoProfile -File $release -Component Wecom -SourceRef HEAD -TargetRuntimeResources 'C:\target-runtime\resources'
+powershell.exe -NoProfile -File $release -Component Boss -TargetRuntimeResources 'C:\target-runtime\resources'
+powershell.exe -NoProfile -File $release -Component Wecom -TargetRuntimeResources 'C:\target-runtime\resources'
 ```
 
-用前请将 `HEAD` 换成需要的已提交源码（若当前 HEAD 正确可原样使用）。可用 `git show HEAD:clients/wecom-cli/package.json` 核对源码版本，BOSS 和 Runtime 分别查看 `clients/boss-resume-assistant/package.json` 与 `clients/agent-desktop/package.json`。
+可用 `git show HEAD:clients/wecom-cli/package.json` 核对当前提交的源码版本，BOSS 和 Runtime 分别查看 `clients/boss-resume-assistant/package.json` 与 `clients/agent-desktop/package.json`。
 
 默认交付到当前 Windows 用户的「下载」→ `AID-Work-Releases`，可用 `explorer.exe shell:Downloads` 打开下载目录，或用 `-OutputDirectory` 覆盖位置。成功时脚本输出批次目录和 ZIP 的完整路径。构建临时文件在 Temp，签名配置及便携 Python 仍在构建目录。
 
@@ -152,6 +152,6 @@ agent2 日常发布按操作教程执行。打完包后将交付目录传给发�
 |---|---|
 | 找不到 Signer 或看不到 AidWorkBuild | 按第 4 节检查默认位置和 Codex 重定向位置，在当前会话核对后显式传 `-Signer` |
 | 找不到 WeCom 便携 Python | 按第 2 节准备资产或指定现有资产目录 |
-| 版本对了但功能没进包 | 对照 `build-info.json` 的 `baseCommit`，检查该功能是否在 `-SourceRef` 中 |
+| 版本对了但功能没进包 | 查看 `build-info.json` 的 `baseCommit`，确认该提交是否包含所需功能 |
 | 插件验签通过，目标机仍拒绝 | 传该目标的 `-TargetRuntimeResources` 做兼容预检，必要时重新配套出包 |
 | 找不到交付 ZIP | 在资源管理器侧栏打开「下载」→ `AID-Work-Releases`，或核对脚本打印的最终路径 |
