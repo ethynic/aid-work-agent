@@ -1,13 +1,13 @@
 """Render Markdown syntax as native Word paragraphs, lists, tables and images."""
 
 from collections.abc import Mapping
-from copy import deepcopy
 from html.parser import HTMLParser
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
 
 from docx.document import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -18,7 +18,10 @@ from markdown_it.rules_block.table import escapedSplit
 from markdown_it.tree import SyntaxTreeNode
 
 from .markdown_numbering import INDENT_STEP, MAX_LIST_LEVEL, MarkdownNumbering, element, set_number
-from .markdown_reference import content_width, format_cell, format_table, new_document, set_run_east_asia, style_east_asia
+from .markdown_reference import (
+    apply_run_formatting, content_width, default_east_asia, format_cell, format_table,
+    new_document, set_run_east_asia, style_east_asia,
+)
 
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -165,7 +168,7 @@ class _WordMarkdown:
         self.width = content_width(document)
         self.numbering = MarkdownNumbering(document)
         self.style_fonts = {}
-        self.default_font = style_east_asia(document.styles["Normal"]) or "SimSun"
+        self.default_font = default_east_asia(document)
         self.bookmarks = {}
         self.regions = {}
 
@@ -268,8 +271,10 @@ class _WordMarkdown:
                 reference, reference_run = format_cell(cell, sample)
                 paragraph = cell.paragraphs[0]
                 if reference is not None:
-                    paragraph.style = reference.style
+                    paragraph.style = self.document.styles.get_by_id(reference.style.style_id, WD_STYLE_TYPE.PARAGRAPH)
                     paragraph.alignment = reference.alignment
+                if is_header and len(markdown_rows) > 1:
+                    paragraph.paragraph_format.keep_with_next = True
                 alignment = _ALIGNMENTS.get(markdown_cell.attrs.get("style"))
                 if alignment is not None:
                     paragraph.alignment = alignment
@@ -287,11 +292,8 @@ class _WordMarkdown:
 
     def _run(self, paragraph, text, *, base_run=None, bold=None, italic=None, strike=None, link=None, code=False):
         run = paragraph.add_run(text)
-        if base_run is not None and base_run._r.rPr is not None:
-            properties = deepcopy(base_run._r.rPr)
-            for change in properties.findall(qn("w:rPrChange")):
-                properties.remove(change)
-            run._r.insert(0, properties)
+        if base_run is not None:
+            apply_run_formatting(run, base_run)
         if link is not None:
             link.append(run._r)
             if "Hyperlink" in self.document.styles:

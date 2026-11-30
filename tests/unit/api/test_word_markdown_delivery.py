@@ -3,8 +3,10 @@
 from base64 import b64decode
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from zipfile import ZipFile
 
 from docx import Document
+from docx.shared import Pt
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -29,6 +31,7 @@ ENDPOINT = "/api/word/md-to-docx"
 def _reference(path, header):
     path.parent.mkdir(parents=True, exist_ok=True)
     template = Document()
+    template.styles["Heading 1"].font.size = Pt(23)
     template.sections[0].header.paragraphs[0].text = header
     template.add_paragraph("Old template body")
     template.save(path)
@@ -103,7 +106,9 @@ def test_rest_publishes_native_docx_with_owned_reference_and_unique_physical_nam
     restored = Document(resolved["path"])
     assert a["file_size"] == Path(resolved["path"]).stat().st_size
     assert restored.core_properties.title == "Sample"
-    assert restored.sections[0].header.paragraphs[0].text == "Acme stationery"
+    assert restored.styles["Heading 1"].font.size == Pt(23)
+    with ZipFile(resolved["path"]) as archive:
+        assert not any(name.startswith("word/header") for name in archive.namelist())
     assert "Old template body" not in [p.text for p in restored.paragraphs]
     assert restored.tables[0].cell(1, 0).text == "值"
     assert len(restored.inline_shapes) == 1

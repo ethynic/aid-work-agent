@@ -1,7 +1,7 @@
 """Word 客户模板格式参考生成单元测试
 
 覆盖「场景二：用户上传 Word 模板 docx，按模板整体格式生成新文档」链路：
-- 格式参考生成：客户模板的东亚字体传入实际 Word 正文，内置参考样式仍提供默认字体
+- 格式参考生成：客户模板的东亚字体传入实际 Word 正文，内建样式仍提供默认字体
 - _handle_md_to_word 的 template_file：解析成功传 convert / 失败 fail loud / 不传行为不变
 - md 来源守卫：file_paths 只有 .docx 时不把二进制当 md 读
 - 路由 prompt 与工具描述更新
@@ -103,15 +103,16 @@ class TestConvertWithReferenceTemplate:
         assert _run_east_asia(body.runs[0]) != "SimSun"
         assert _effective_east_asia(body) == "KaiTi"
 
-    def test_default_template_still_writes_sim_sun(self):
-        """无客户模板（内置默认）→ run 级仍写 SimSun（既有行为不变）"""
+    @pytest.mark.parametrize("name", [None, "default", "default.docx", "formal"])
+    def test_default_template_keeps_sim_sun(self, name):
+        """省略模板和旧命名模板都应使用内建字体。"""
         from src.tools.word.md_to_word import convert
 
-        doc = convert("# 标题\n\n正文段落", template="default")
+        doc = convert("# 标题\n\n正文段落", template=name)
 
         body = _find_paragraph(doc, "正文段落")
         assert body is not None
-        assert _run_east_asia(body.runs[0]) == "SimSun"
+        assert _effective_east_asia(body) == "SimSun"
 
 
 # =============================================================================

@@ -44,7 +44,7 @@ class MarkdownNumbering:
             numbering.insert_element_before(definition, "w:num", "w:numIdMacAtCleanup")
             self.definitions[key] = abstract_id
         instance = numbering.add_num(self.definitions[key])
-        if ordered and start != 1:
+        if ordered:
             instance.add_lvlOverride(level).add_startOverride(start)
         return instance.numId
 

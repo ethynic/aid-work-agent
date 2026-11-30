@@ -11,8 +11,6 @@ from loguru import logger
 
 # ============== 公共 API ==============
 
-# 默认样式参考文档路径
-_DEFAULT_REFERENCE_DOC = Path(__file__).parent / "assets" / "reference" / "default.docx"
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -71,7 +69,7 @@ def _reference_doc(template: Optional[str], tenant_id: Optional[str]) -> Optiona
             if source.suffix.lower() != ".docx":
                 raise ValueError("格式参考模板仅支持 DOCX 文件")
             return source
-    return _DEFAULT_REFERENCE_DOC if _DEFAULT_REFERENCE_DOC.exists() else None
+    return None
 
 
 def _image_inputs(md_text: str, tenant_id: Optional[str]) -> tuple[Dict[str, Path], list[str]]:

@@ -103,7 +103,7 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
 不要自己生成文件内容，一律交给本工具。工具会自动判断并执行合适的操作。
 
 调用要点（参数说明见各字段）：
-- 生成Word时无需指定模板路径：若用户上传了docx模板并要求按该模板的格式/样式生成，工具会自动将该附件作为格式参考；未提供模板时自动使用内置默认模板
+- 生成Word时无需指定模板路径：若用户上传了docx模板并要求按该模板的格式/样式生成，工具会自动将该附件作为格式参考；未提供模板时使用 Word Service 的内建样式
 - output_name 不传时从 Markdown 标题推断文件名
 - 模板填充支持多占位符语法（{{变量}}、{变量}、【变量】、[变量]、%变量%）；variables 值可为字符串（普通替换）或数组（表格行循环填充，数组元素为对象、键为字段名）
 - 填充模板前可先用扫描查看模板里有哪些占位符（scan_placeholders，只读操作）
@@ -750,7 +750,7 @@ class WordProcessTool(BaseTool):
         md_text = self._extract_markdown_body(md_text)
         template = params.get("template")
         # template_file：用户上传的 docx 格式参考文件（file_id 或路径），优先于命名模板 template。
-        # 按可信租户解析引用，显式模板无效时不回退默认模板。
+        # 按可信租户解析引用，显式模板无效时不回退内建样式。
         template_file = params.get("template_file")
         if template_file:
             try:

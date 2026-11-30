@@ -73,7 +73,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |------|------|------|---------|---------|
-| 20261130-word-markdown | Word Markdown 原生渲染器 | ✅ 已完成开发，工具和 API 切换完成，无 Pandoc 镜像验证通过。 | [设计](tools/word/word_tool_design.md#13-markdown-转-word-原生渲染) | [计划](plans/plan-word-markdown-renderer.md) |
+| 20261130-word-markdown | Word Markdown 原生渲染器 | ✅ 已完成开发，内建样式、参考样式提取及编号重启通过 Word 验收。 | [设计](tools/word/word_tool_design.md#13-markdown-转-word-原生渲染) | [计划](plans/plan-word-markdown-renderer.md) |
 | 20261130-word-docx-service | Word DOCX 样版复刻服务 | ✅ 已完成开发，DOCX 服务通过独立评测并接入工具和技能。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
 | 20261127-1304 | 微信好友流程使用系统鼠标输入 | ✅ 已完成开发，保留坐标缓存和逐条关窗，真机只查通过。 | [设计](design/weixin/weixin-cli-design.md#12-本机添加好友) | [计划](plans/plan-weixin-agent-friend-requests.md#phase-6-好友流程使用-windows-系统鼠标输入) |
 | 20261127-wecom-desktop-readiness | 企业微信插件交互桌面判定 | ✅ 已完成开发，企微 1.3.0 真机自动检查已就绪。 | [设计](design/wecom/wecom-cli-design.md#windows-交互桌面检查2026-11-27) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w33-企微交互桌面误判修复2026-11-27) |
