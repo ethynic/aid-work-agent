@@ -1,8 +1,9 @@
 /**
  * C4 版本有效性矩阵加载/比对 + 本地动态状态读写（设计 §3.1、§3.2 C4；状态 shape 见 §2）。
  *
- * - version-matrix.json 是随代码发布的只读权威文件；精确命中决定原有准入。
- *   未登记构建只可尝试同系列的已验证基线与已有缓存，精确查找仍返回 unknown；
+ * - version-matrix.json 是随代码发布的只读权威文件；精确条目优先（含显式 broken/损坏拒绝）。
+ *   未登记的 4 段版本若前两段（major.minor，如 5.0）命中矩阵内一致的已验证基线，
+ *   则按同系列兼容放行（支持首次缓存初始化与完整本地库路径）；精确查找 lookupVersion 仍返回 unknown；
  * - localdb-state.json 是本机动态状态（{mode, kind, reason, version, checked_at} + 附加字段，
  *   §2 通道模式），写入走「同目录临时文件 + rename 覆盖」原子路径；读取失败/JSON 损坏/
  *   缺 mode 一律返回 null（视为 unset，不抛出）；
@@ -189,15 +190,37 @@ export function lookupVersion(matrix: VersionMatrix | null, version: string | nu
   return { entry, status: 'unknown' }
 }
 
-/** 只寻找既有缓存的兼容基线；结果不代表当前构建通过精确准入。 */
-export function lookupCachedVersionBaseline(matrix: VersionMatrix | null, version: string): MatrixEntry | null {
-  const buildPattern = /^(5\.0\.(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)$/
-  const series = buildPattern.exec(version)?.[1]
+/** 严格 4 段无前导零版本号：捕获前两段 major.minor（如 5.0.14.6001 -> 5.0）。 */
+const FOUR_SEGMENT_VERSION_PATTERN = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
+
+/** 提取 4 段版本号的前两段系列标识（major.minor）；格式不符返回 null。 */
+export function versionSeriesOf(version: string | null | undefined): string | null {
+  if (typeof version !== 'string') return null
+  return FOUR_SEGMENT_VERSION_PATTERN.exec(version)?.[1] ?? null
+}
+
+/** 判断两个版本号是否属于同一兼容系列（完全相同，或均为合法 4 段且前两段 major.minor 一致）。 */
+export function isSameVersionSeries(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length === 0 || b.length === 0) return false
+  if (a === b) return true
+  const sa = versionSeriesOf(a)
+  const sb = versionSeriesOf(b)
+  return sa !== null && sa === sb
+}
+
+/**
+ * 为未精确登记的 4 段版本寻找同 major.minor 系列的已验证兼容基线。
+ * - 精确存在于 matrix.entries 的版本（含 broken/损坏条目）一律返回 null，由精确查找决定；
+ * - 同系列下所有 validated 条目的关键兼容字段必须完全一致且算法为 wxaes128cbc-nonlegacy，
+ *   出现分歧则返回 null（保守拒绝）。
+ */
+export function lookupCompatibleVersionBaseline(matrix: VersionMatrix | null, version: string): MatrixEntry | null {
+  const series = versionSeriesOf(version)
   if (!matrix || !series || Object.hasOwn(matrix.entries, version)) return null
   const compatibilityFields = [...REQUIRED_VALIDATED_STRING_FIELDS, PAGE_SIZE_FIELD]
   let baseline: MatrixEntry | null = null
   for (const [build, entry] of Object.entries(matrix.entries)) {
-    if (buildPattern.exec(build)?.[1] !== series ||
+    if (versionSeriesOf(build) !== series ||
         entry.status !== 'validated' || downgradeIncompleteValidated(entry).status !== 'validated') continue
     if (baseline && compatibilityFields.some(field => baseline?.[field] !== entry[field])) {
       return null
