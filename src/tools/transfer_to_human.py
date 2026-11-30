@@ -99,24 +99,17 @@ class TransferToHumanTool(BaseTool):
                 }
             return {"success": False, "error": "缺少必要的会话上下文"}
 
-        allow_agent_transfer = kf_config.get("allow_agent_transfer", True)
-        if not allow_agent_transfer:
+        servicer_list = kf_config.get("servicer_userid_list", [])
+        if not servicer_list:
+            # 未配置人工接待人员 = 该账号不支持转人工（2026-11-30 起删除独立开关，
+            # 是否可转完全由 servicer_userid_list 是否配置决定）
             logger.info(
-                f"转人工被拒绝（管理员禁用 Agent 主动转人工）: "
-                f"open_kfid={open_kfid}, user={external_userid}, reason={reason}"
+                f"转人工被拒绝（未配置人工接待人员）: open_kfid={open_kfid}, user={external_userid}, reason={reason}"
             )
             return {
                 "success": False,
-                "error": "管理员已禁用 Agent 主动转人工",
-                "hint": "请改为直接用文字回复用户处理其问题",
-            }
-
-        servicer_list = kf_config.get("servicer_userid_list", [])
-        if not servicer_list:
-            return {
-                "success": False,
-                "error": "当前客服账号未配置人工客服人员，无法转接",
-                "hint": "请联系管理员在客服账号配置中添加 servicer_userid_list",
+                "error": "当前客服账号未配置人工接待人员，无法转接",
+                "hint": "当前没有可用的人工客服。请直接用文字回复用户，说明人工客服暂不可用，并尽力解决用户的问题。",
             }
 
         servicer_userid = servicer_list[0]
