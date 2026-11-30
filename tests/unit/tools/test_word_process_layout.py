@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 
 from docx import Document
+from docx.shared import Inches
 import pytest
 
 from src.tools.context import ToolExecutionContext, tool_execution_scope
 from src.tools.file.cp_tool import CpTool
 from src.tools.file.read_tool import ReadTool
 from src.tools.word.word_process_tool import WordProcessTool
+from tests.unit.test_doc_layout_clone import SCRIPTS, _run
 
 
 def _save_document(path, paragraphs):
@@ -20,8 +22,60 @@ def _save_document(path, paragraphs):
     document.save(path)
 
 
+def _save_sample(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = Document()
+    project = doc.add_paragraph("Project:")
+    project.add_run("\tOLD ").bold = True
+    project.add_run("CLIENT").italic = True
+    project.add_run(" / fixed")
+    doc.add_paragraph("unchanged")
+    section = doc.sections[0]
+    section.left_margin = Inches(1.25)
+    section.header.paragraphs[0].text = "Prepared for OLD HEADER"
+    table = doc.add_table(rows=3, cols=3)
+    table.style = "Table Grid"
+    table.columns[0].width = Inches(2)
+    for row, values in zip(table.rows, [
+        ["Item", "Quantity", "Amount"], ["SAMPLE ITEM", "1", "19"], ["Total", "", "19"],
+    ], strict=True):
+        for cell, value in zip(row.cells, values, strict=True):
+            cell.text = value
+    table.cell(1, 2).paragraphs[0].runs[0].italic = True
+    doc.save(path)
+
+
+def _legacy_fill(template, work_dir, fields, answers):
+    work_dir.mkdir()
+    prepared = _run([SCRIPTS / "prep.py", "--work", work_dir, "--templates", template], cwd=work_dir)
+    assert prepared.returncode == 0, prepared.stderr
+    prep = json.loads(prepared.stdout)
+    assert "P000|Project:\\tOLD CLIENT / fixed" in prep["compact_dump"]
+    assert "H0-0|Prepared for OLD HEADER" in prep["compact_dump"]
+    assert prep["tables_schema"][0]["rows"] == 3
+    analysis, output = work_dir / "analysis.json", work_dir / "filled.docx"
+    analysis.write_text(json.dumps({
+        "fields": fields,
+        "list_tables": [{
+            "table_index": 0, "sample_rows": [1], "footer_rows": [2],
+            "columns": [
+                {"col": 0, "key": "name"}, {"col": 1, "key": "quantity"},
+                {"col": 2, "key": "amount", "formula": "quantity*unit_price"},
+            ],
+            "total_cells": [{"footer_index": 0, "col": 2, "formula": "sum:amount"}],
+        }],
+    }), encoding="utf-8")
+    filled = _run([SCRIPTS / "fill_doc.py", prep["working_template"], analysis, "-", output,
+                   "--cache-dir", work_dir / "cache", "--cache-key", prep["selected"]["hash"]],
+                  stdin=json.dumps(answers, ensure_ascii=False), cwd=work_dir)
+    assert filled.returncode == 0, filled.stdout + filled.stderr
+    report = json.loads(filled.stdout)
+    assert report["ok"] and report["layout"]["identical"], report
+    return output
+
+
 @pytest.mark.asyncio
-async def test_layout_file_id_inspect_fill_and_cp_publish_same_service_output(tmp_path, monkeypatch):
+async def test_layout_inspect_fill_and_cp_match_independent_skill_on_same_sample(tmp_path, monkeypatch):
     from src.services.files import asset_store, download_registry
 
     monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
@@ -33,18 +87,42 @@ async def test_layout_file_id_inspect_fill_and_cp_publish_same_service_output(tm
 
     monkeypatch.setattr(download_registry, "register_download_metadata", register)
     template = tmp_path / "tenants" / "acme" / "conversation" / "file_sample.docx"
-    _save_document(template, ["Project:\tOLD CLIENT", "unchanged"])
+    _save_sample(template)
     original = template.read_bytes()
+    answers = {"project": "NEW CLIENT", "header": "ACME", "items": [
+        {"name": "Setup", "quantity": 2, "unit_price": 15},
+        {"name": "Support", "quantity": 3, "unit_price": 25},
+    ]}
+    fields = [
+        {"key": "project", "required": True, "locators": [
+            {"kind": "literal", "where": "body", "paragraph_index": 0, "text": "OLD CLIENT"},
+        ]},
+        {"key": "header", "required": True, "locators": [
+            {"kind": "literal", "where": "headerfooter", "text": "OLD HEADER"},
+        ]},
+    ]
+    legacy = _legacy_fill(template, tmp_path / "legacy", fields, answers)
+    amounts = [item["quantity"] * item["unit_price"] for item in answers["items"]]
     tool = WordProcessTool()
     with tool_execution_scope(ToolExecutionContext(tenant_id="tenant_acme", user_id="user")):
         checked = await tool.execute(layout_action="inspect", file_paths=["file_sample"])
         assert checked["success"], checked
-        assert checked["anchors"][0]["text"] == "Project:\tOLD CLIENT"
-        template_sha256 = checked["template_sha256"]
+        anchors = {anchor["coord"]: anchor["text"] for anchor in checked["anchors"]}
+        assert anchors["P000"] == "Project:\tOLD CLIENT / fixed"
+        assert anchors["H0-0"] == "Prepared for OLD HEADER"
+        assert anchors["T0 R01 C00"] == "SAMPLE ITEM"
+        assert checked["tables_schema"][0]["rows"] == 3
         plan = {
-            "template_sha256": template_sha256, "sample_values": ["OLD CLIENT"],
-            "fields": [{"key": "project", "required": True, "value": "NEW CLIENT",
-                        "locators": [{"kind": "after_label", "label": "Project:"}]}],
+            "template_sha256": checked["template_sha256"],
+            "sample_values": ["OLD CLIENT", "OLD HEADER", "SAMPLE ITEM"],
+            "fields": [{**field, "value": answers[field["key"]]} for field in fields],
+            "tables": [{
+                "table_index": 0, "sample_rows": [1], "footer_rows": [2],
+                "rows": [[{"col": 0, "value": item["name"]}, {"col": 1, "value": item["quantity"]},
+                          {"col": 2, "value": amount}]
+                         for item, amount in zip(answers["items"], amounts, strict=True)],
+                "total_cells": [{"footer_index": 0, "col": 2, "value": sum(amounts)}],
+            }],
         }
         first = await tool.execute(layout_action="fill", file_paths=["file_sample"],
                                    layout_plan=plan, output_name="../交付.docx")
@@ -58,7 +136,20 @@ async def test_layout_file_id_inspect_fill_and_cp_publish_same_service_output(tm
     assert "error" not in delivered, delivered
     assert delivered["download_url"].endswith("/download")
     assert registration["display_name"] == "交付.docx"
-    assert [p.text for p in Document(registration["path"]).paragraphs] == ["Project:\tNEW CLIENT", "unchanged"]
+    source = Document(template)
+    for output in (legacy, registration["path"]):
+        saved = Document(output)
+        assert [p.text for p in saved.paragraphs] == ["Project:\tNEW CLIENT / fixed", "unchanged"]
+        assert next(run for run in saved.paragraphs[0].runs if "NEW CLIENT" in run.text).bold
+        assert saved.sections[0].header.paragraphs[0].text == "Prepared for ACME"
+        assert saved.sections[0].left_margin == source.sections[0].left_margin
+        table = saved.tables[0]
+        assert table.style.name == source.tables[0].style.name
+        assert table.columns[0].width == source.tables[0].columns[0].width
+        assert [[cell.text for cell in row.cells] for row in table.rows] == [
+            ["Item", "Quantity", "Amount"], ["Setup", "2", "30"], ["Support", "3", "75"], ["Total", "", "105"],
+        ]
+        assert all(table.cell(row, 2).paragraphs[0].runs[0].italic for row in (1, 2))
     assert template.read_bytes() == original
 
 
@@ -111,6 +202,7 @@ async def test_layout_rejects_unowned_attachments_and_non_docx_and_sanitizes_rep
     assert result["unmatched_locators"] == [{"field": "project", "index": 0}]
     assert "internal raw selector" not in json.dumps(result)
     assert "file_path" not in result
+    assert not list((tmp_path / "tenants" / "acme" / "conversation").glob("*.docx"))
 
 
 def test_waiting_policy_only_matches_layout_fill():

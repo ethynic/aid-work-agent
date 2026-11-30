@@ -2,6 +2,8 @@
 
 调研日期 2026-11-30，源码基线为 `origin/master` 上的 `f6e7f2ffb`。
 
+DOCX 样版复刻的现行接入方案见设计第 12 节。原技能继续独立运行，Word Service 支撑 `word_process`，待替代验收后再决定入口切换。 [现行设计](../tools/word/word_tool_design.md#12-docx-样版复刻服务)
+
 建议将通用 Word 操作逐步抽到进程内 Python 包 `src/services/word/`，让 `word_process` 成为 Agent 的统一 Word 工具。先用原样版分析、定位回填和结果校验验证服务边界。候选服务通过独立评测后，再让现有工具、技能和 HTTP API 按各自契约调用它。合同定价、知识库取数和分轮问答继续由各自的业务流程负责。
 
 ## 现有能力与重复实现
