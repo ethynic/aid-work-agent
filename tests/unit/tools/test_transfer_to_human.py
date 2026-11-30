@@ -3,7 +3,8 @@
 验证：
 - reason 必填
 - 渠道隔离（非微信客服渠道返回友好失败提示）
-- 微信客服渠道内：servicer 列表为空、allow_agent_transfer=false、成功转接、metadata 字段
+- 微信客服渠道内：servicer 列表为空拒绝转人工（2026-11-30 起删除独立开关，
+  是否可转完全由 servicer_userid_list 是否配置决定）、成功转接、metadata 字段
 """
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -99,15 +100,21 @@ class TestTransferToHumanExecute:
             result = await tool.execute(reason="out_of_scope")
 
         assert result["success"] is False
-        assert "未配置人工客服人员" in result["error"]
+        assert "未配置人工接待人员" in result["error"]
+        # hint 必须是面向客户的兜底话术，禁止出现管理员视角配置指引（防 LLM 复述给客户）
+        assert "servicer_userid_list" not in result.get("hint", "")
+        assert "管理员" not in result.get("hint", "")
 
     @pytest.mark.asyncio
-    async def test_allow_agent_transfer_false_returns_failure(self):
-        """allow_agent_transfer=false 时拒绝转人工"""
+    async def test_legacy_allow_agent_transfer_key_is_ignored(self):
+        """存量 kf_config 中的 allow_agent_transfer 键为惰性死数据，不再影响行为（2026-11-30 开关删除）"""
         from src.tools.transfer_to_human import TransferToHumanTool
 
+        adapter = MagicMock()
+        adapter.transfer_to_human = AsyncMock(return_value=True)
+
         ctx = {
-            "adapter": MagicMock(),
+            "adapter": adapter,
             "open_kfid": "kfAAA",
             "external_userid": "user1",
             "kf_config": {
@@ -119,12 +126,14 @@ class TestTransferToHumanExecute:
         with patch(
             "src.channels.wecom_kf.context.get_kf_context",
             return_value=ctx,
+        ), patch(
+            "src.channels.session.channel_session_manager.update_session"
         ):
             tool = TransferToHumanTool()
             result = await tool.execute(reason="user_request")
 
-        assert result["success"] is False
-        assert "管理员已禁用" in result["error"]
+        # 开关已删除：即使存量数据遗留 false，只要配置了接待人员就允许转接
+        assert result["success"] is True
 
     @pytest.mark.asyncio
     async def test_success_path_updates_metadata_with_source(self):
@@ -173,8 +182,8 @@ class TestTransferToHumanExecute:
         assert metadata["transfer_source"] == "agent"
 
     @pytest.mark.asyncio
-    async def test_success_default_allow_agent_transfer(self):
-        """kf_config 不配置 allow_agent_transfer 时默认允许"""
+    async def test_success_with_servicer_configured(self):
+        """kf_config 未带任何开关字段、仅配置接待人员时允许转接"""
         from src.tools.transfer_to_human import TransferToHumanTool
 
         adapter = MagicMock()
