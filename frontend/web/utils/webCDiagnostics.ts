@@ -34,7 +34,23 @@ interface Snapshot {
 }
 
 const MAX_HISTORY = 60
-const history: Snapshot[] = []
+const HISTORY_STORAGE_KEY = 'webc_diag_history'
+const history: Snapshot[] = loadHistory()
+
+/** 历史持久化到 sessionStorage：复制报告前若页面刷新（复现问题常伴随刷新），
+ * 内存历史会丢，导致报告缺少聚焦/resize 关键事件（2026-11-30 华为首次点击排查） */
+function loadHistory(): Snapshot[] {
+  try {
+    const raw = sessionStorage.getItem(HISTORY_STORAGE_KEY)
+    return raw ? (JSON.parse(raw) as Snapshot[]) : []
+  } catch {
+    return []
+  }
+}
+
+function persistHistory(): void {
+  try { sessionStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history)) } catch { /* 隐私模式等场景忽略 */ }
+}
 
 function now(): string {
   const d = new Date()
@@ -121,6 +137,7 @@ function logSnapshot(tag: string, refs: DiagRefs): void {
   }
   history.push(snap)
   if (history.length > MAX_HISTORY) history.shift()
+  persistHistory()
   console.log(`[webC诊断] ${tag}\n${collectReport(tag, refs)}`)
 }
 

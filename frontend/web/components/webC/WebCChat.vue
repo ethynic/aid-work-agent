@@ -444,6 +444,23 @@ function onVisualViewportChange() {
   if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD) {
     console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，回底`)
     void scrollToBottomAfterRender()
+    scheduleKeyboardOpenRescroll()
+  }
+}
+
+/** 键盘弹出回底后的延迟补滚：XWEB 首次弹键盘时内核收缩布局相对 resize 事件
+ * 异步完成，nextTick 回底可能滚到旧布局的底部，内核随后再收缩且不再发事件，
+ * 最新消息留在可视区外（真机表现：首次点击遮挡、第二次正常）。
+ * 延迟补滚在布局稳定后再次回底；键盘已收起则不干预（用户可能已上翻）。 */
+function scheduleKeyboardOpenRescroll() {
+  for (const delay of [200, 500]) {
+    setTimeout(() => {
+      const vv = window.visualViewport
+      if (!vv) return
+      // 键盘已收起（vv 高度回到接近 innerHeight）时不再干预
+      if (vv.height > window.innerHeight - 20) return
+      scrollToBottom()
+    }, delay)
   }
 }
 
