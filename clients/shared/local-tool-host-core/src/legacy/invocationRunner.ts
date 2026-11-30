@@ -346,9 +346,9 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     })
   }
 
-  const sendFinalResult = async (result: FinalResult): Promise<void> => {
+  const sendFinalResult = async (result: FinalResult, uncertainReceipt = false): Promise<void> => {
     const outcome = await (isV2Invocation ? sendFinalResultV2(result) : sendFinalResultLegacy(result))
-    deps.onLocalResult?.(outcome !== 'acked' || result.effect === 'unknown' || result.phase === 'unknown' ? 'unconfirmed'
+    deps.onLocalResult?.(outcome !== 'acked' || result.effect === 'unknown' || result.phase === 'unknown' || uncertainReceipt ? 'unconfirmed'
       : result.code === 'CANCELLED' ? 'cancelled' : result.success ? 'succeeded' : 'failed')
   }
 
@@ -900,13 +900,16 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   for (const diagnostic of receiptValidation.diagnostics) {
     logError(`invocation ${inv.invocation_id} 执行回执扩展验证: ${diagnostic}`)
   }
+  const contradictoryReceipt = !receiptValidation.strip && data['receipt_version'] === '1.1'
+    && receiptEffectContradiction(r['effect'], data['known_effect'])
   if (receiptValidation.strip) {
     for (const key of RECEIPT_DATA_KEYS) delete data[key]
-  } else if (data['receipt_version'] === '1.1' && receiptEffectContradiction(r['effect'], data['known_effect'])) {
+  } else if (contradictoryReceipt) {
     logError(`invocation ${inv.invocation_id} 执行回执效果矛盾: known_effect 与外层 effect 不一致，保留原结果原扩展（自动恢复按 unknown 判断，禁止据此重试写动作）`)
   }
   // v1（旧 /result）：Provider 结果缺 effect 时键缺省——与 HEAD 逐字节一致，不注入默认值
   const rawEffect = strField(r['effect'])
+  const rawPhase = r['phase']
   await sendFinalResult({
     success: Boolean(r['success']),
     code: strField(r['code']),
@@ -914,12 +917,12 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     effect: isV2Invocation ? sanitizeEffect(rawEffect, writeTool) : rawEffect,
     data: Object.keys(data).length > 0 ? data : undefined,
     retryable: typeof r['retryable'] === 'boolean' ? r['retryable'] : undefined,
-    // v2 Provider 未按契约回报 phase 时保守收敛（phase 仅 v2 路径携带）
-    phase: sanitizePhase(strField(r['phase']), writeTool),
+    // v1 的旧回执允许无 phase；只有 v2 缺失或显式提供非法 phase 才走归一化。
+    phase: isV2Invocation || rawPhase !== undefined ? sanitizePhase(strField(rawPhase), writeTool) : undefined,
     safe_to_retry: typeof r['safe_to_retry'] === 'boolean' ? r['safe_to_retry'] : undefined,
     evidence_ref: strField(r['evidence_ref']),
     ...permitFields,
-  })
+  }, contradictoryReceipt)
 }
 
 /** 服务端 effect 枚举（R10）；v2 回执非法/缺失 effect 一律收敛 unknown（防 422 永久拒绝） */
