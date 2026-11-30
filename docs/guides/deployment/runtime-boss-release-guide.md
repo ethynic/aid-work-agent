@@ -1,6 +1,6 @@
 # Runtime 与插件统一打包手册
 
-从仓库根目录使用 [release-batch.ps1](../../../clients/agent-desktop/scripts/release-batch.ps1)。验收批次用 `-Component All` 构建 Runtime 和全部四个插件。先带 `-Plan` 核对组件、源码及交付位置，确认后去掉 `-Plan` 执行。
+从仓库根目录使用 [release-batch.ps1](../../../clients/agent-desktop/scripts/release-batch.ps1)。独立交付时，每次指定一个组件，成品归入该组件自己的目录。先带 `-Plan` 核对组件、源码及交付位置，确认后去掉 `-Plan` 执行。
 
 ## 1. 选组件与交付格式
 
@@ -80,11 +80,8 @@ Write-Output "可用签名配置：$signer"
 ```powershell
 $release = 'clients/agent-desktop/scripts/release-batch.ps1'
 
-# 验收全组件先核对计划
-powershell.exe -NoProfile -File $release -Component All -Plan
-powershell.exe -NoProfile -File $release -Component All
-
-# 只出指定组件
+# 每次出一个独立批次
+powershell.exe -NoProfile -File $release -Component Runtime -Plan
 powershell.exe -NoProfile -File $release -Component Runtime
 powershell.exe -NoProfile -File $release -Component Boss
 powershell.exe -NoProfile -File $release -Component Wecom
@@ -126,7 +123,7 @@ powershell.exe -NoProfile -File $release -Component Wecom -TargetRuntimeResource
 
 ## 9. 在线制品发布
 
-在打包命令加 `-PublishTo agent2`，本次批次通过验包和 ZIP 校验后会自动签名、上传和激活。补发、续期和撤回使用独立发布入口。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
+独立制品可用 `publish-agent2-runtime-release.ps1 -Artifacts` 在同一个签名索引中一次上架。只发一个组件时，可在它的打包命令加 `-PublishTo agent2`。补发、续期和撤回也使用独立发布入口。 [agent2 在线发布教程](agent2-runtime-release-walkthrough.md)
 
 在线发布先按本手册生成独立制品及验包记录。服务器和 Runtime 使用同一发行通道的 Ed25519 公开信任，插件仍沿用该通道的插件发布者信任。发行公钥文件为 UTF-8 JSON，包含 `schemaVersion: 1`、`profile` 和 `publicKey`，公钥值为 32 字节原始公钥的标准 Base64。打配套 Runtime 时将其传给 `release-batch.ps1 -ReleasePublicKeyFile`。私钥留在授权发布机器，由发布工具读取本机 PEM。
 

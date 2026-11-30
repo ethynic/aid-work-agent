@@ -1,6 +1,6 @@
 # agent2 Runtime 与插件发布教程
 
-在 Windows 构建机用一条命令打包、验包，并把本次交付发布到 agent2 的 `acceptance` 验收通道。
+在 Windows 构建机独立打包 Runtime 和各插件，再把要上线的批次一次发布到 agent2 的 `acceptance` 验收通道。
 
 ## 1. 确认本次要发布的内容
 
@@ -8,27 +8,41 @@
 - 使用已配好构建依赖、插件签名和 SSH 的 Windows 发布机。脚本默认从 `%LOCALAPPDATA%\AidWorkBuild\release-channels\agent2-acceptance` 使用发行密钥配置。私钥留在发布机。如果公钥存放在其他位置，可用 `-ReleasePublicKeyFile` 指向同一 agent2 验收公钥。 [统一打包手册](runtime-boss-release-guide.md#2-构建机条件)
 - 发布签名复用 Windows 上 Ubuntu-22.04 的 Docker Engine 和本地 `aid-agent-api:latest` 镜像。新机器按[本地镜像准备说明](../development/local-dev-environments.md#首次初始化)准备镜像。
 
-## 2. 在 Windows 打包并发布
+## 2. 在 Windows 独立打包
 
-在仓库根目录打开 PowerShell。以下示例打包 Runtime 和四个插件。执行时按本次发布调整版本号。
+在仓库根目录打开 PowerShell。每个组件单独运行一次 `release-batch.ps1`，按下面表格选择组件和版本参数。原始制品和独立交付 ZIP 会放到「下载 → AID-Work-Releases」下该组件自己的目录。
+
+| 组件 | 打包选项 | 交付目录 |
+| --- | --- | --- |
+| Runtime | `-Component Runtime -RuntimeVersion 2.0.3` | `runtime` |
+| BOSS | `-Component Boss -BossVersion 1.0.4` | `boss` |
+| 企业微信 | `-Component Wecom -WecomVersion 1.3.3` | `wecom` |
+| 微信 | `-Component Weixin -WeixinVersion 0.1.10` | `weixin` |
+| 浏览器 | `-Component Browser -BrowserVersion 0.1.2` | `browser` |
+
+为 agent2 单独打 Runtime 时，传 `-ReleasePublicKeyFile "$env:LOCALAPPDATA\AidWorkBuild\release-channels\agent2-acceptance\runtime-release-public-key.json"`，以便客户端校验验收 Catalog。BOSS 和企微共用登记的签名者，构建机使用非默认位置时传 `-Signer`。企微便携 Python 使用非默认位置时加 `-LocaldbPythonDirectory`。各插件可传 `-TargetRuntimeResources` 验证目标 Runtime 的兼容性。 [统一打包手册](runtime-boss-release-guide.md)
+
+可先加 `-Plan` 预览。打包成功后记录各次输出的「交付目录」。`build-info.json` 的 `baseCommit` 记录实际源码提交。只发一个组件时也可在它的打包命令上加 `-PublishTo agent2`，验包成功后立即上架。
+
+## 3. 一次上架五个独立批次
+
+将五个脚本输出的「交付目录」传给 `-Artifacts`，用逗号分隔。每个路径都应指向带版本和时间的具体批次。脚本从批次内读取 EXE、清单和签名插件。SSH 需要单独身份文件时加 `-IdentityFile 'C:\路径\SSH 身份文件'`。以下命令可先带 `-Plan` 核对批次，去掉后执行发布。
 
 ```powershell
-.\clients\agent-desktop\scripts\release-batch.ps1 -Component All -RuntimeVersion 2.0.2 -BossVersion 1.0.3 -WecomVersion 1.3.2 -WeixinVersion 0.1.9 -BrowserVersion 0.1.1 -PublishTo agent2
+.\clients\agent-desktop\scripts\publish-agent2-runtime-release.ps1 -Artifacts 'C:\交付\runtime\本次批次','C:\交付\boss\本次批次','C:\交付\wecom\本次批次','C:\交付\weixin\本次批次','C:\交付\browser\本次批次' -Plan
 ```
 
-可先加 `-Plan` 预览。省略 `-PublishTo` 时只生成本地交付物。单独出包时改用 `Runtime`、`Boss`、`Wecom`、`Weixin` 或 `Browser`，只传对应版本参数。SSH 使用单独的身份文件时，加 `-PublishIdentityFile 'C:\路径\SSH 身份文件'`。
+脚本沿用 agent2 原试点设备范围，校验五件制品并一次激活签名索引。看到 `activated` 时，核对输出中的 `sequence` 和 `versions`。发布保留原有组件版本，撤回走维护命令。
 
-组件、交付 ZIP 和摘要全部校验成功后，脚本自动发布本次批次。看到 `activated` 时，核对输出中的索引序号和版本。组合批次保存在「下载 → AID-Work-Releases → combined」，批次内按组件分目录。单件批次归入对应组件目录。`build-info.json` 的 `baseCommit` 记录实际源码提交。
-
-## 3. 验收发布
+## 4. 在 Runtime 验收在线升级
 
 1. 打开已配对到 agent2、且内置验收公钥的试点 Runtime。
-2. 在「插件中心」刷新，核对新插件或新版本。首次安装由使用者确认；已有插件开启自动升级后，确认安装成功并保留原启用状态。
-3. 如发布了 Runtime，在「设置」核对更新提示。验收通道可下载并校验安装器，安装由使用者确认。
+2. 刷新「插件中心」，核对新插件或可升级版本。首次安装由使用者确认。「设置 → 自动升级」启用「自动升级已安装的插件」后，已安装的兼容插件可自动下载并安装新版本，保留原启用状态。
+3. 在「设置 → 自动升级」点「检查更新」，或开启「自动检查并下载 Runtime 更新」。安装器下载校验完成后由使用者确认运行。
 
 制品目录已只读挂载时，发布只更新宿主制品和签名索引，API 无需重启。服务端代码部署或制品挂载恢复，沿用常规 agent2 部署流程。 [agent2 部署脚本](../../../deploy/agent2_update.sh) · [全组件验收记录](../../plans/plan-runtime-console-updates.md#phase-5f-windows-交付目录整理与全组件发布)
 
-## 4. 补发和维护
+## 5. 补发和维护
 
 | 操作 | 怎么做 |
 | --- | --- |
