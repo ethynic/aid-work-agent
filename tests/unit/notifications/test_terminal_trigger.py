@@ -179,8 +179,8 @@ class TestWebSessionOnly:
 
 class TestTerminalKinds:
     @pytest.mark.parametrize('status', ['completed', 'failed'])
-    def test_completed_and_failed_share_the_same_gate(self, published, status):
-        """task.failed 与 task.completed 同口径：同阈值、同事件键格式。"""
+    def test_duration_threshold_only_suppresses_completed_chat(self, published, status):
+        """短任务失败需提醒，短任务成功继续保持静默。"""
         long_cursor = MagicMock()
         long_cursor.fetchone.return_value = {'title': '会话A'}
         publish_runner_terminal_in_tx(long_cursor, runner(600, status=status),
@@ -189,10 +189,17 @@ class TestTerminalKinds:
         assert published[-1]['event_key'] == 'terminal:runner'
 
         short_cursor = MagicMock()
-        publish_runner_terminal_in_tx(short_cursor, runner(299, status=status),
+        short_cursor.fetchone.return_value = {'title': '会话A'}
+        published.clear()
+        publish_runner_terminal_in_tx(short_cursor, runner(0, status=status),
                                       NotificationsConfig())
-        assert short_cursor.execute.call_count == 0
-        assert len(published) == 1  # 短任务未追加发布
+        if status == 'failed':
+            assert [(event['event_type'], event['event_key']) for event in published] == [
+                ('task.failed', 'terminal:runner'),
+            ]
+        else:
+            assert published == []
+            short_cursor.execute.assert_not_called()
 
 
 class TestPlatformAlertUnaffected:

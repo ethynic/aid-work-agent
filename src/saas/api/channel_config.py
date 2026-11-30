@@ -19,7 +19,7 @@ except ImportError:  # psycopg2 未安装（开发/测试场景）
 
 from src.core import master_agent
 from src.saas.api.tenant_auth import require_admin
-from src.saas.db.channel_config_db import ChannelConfigDB
+from src.saas.db.channel_config_db import ChannelConfigDB, NotifyOnlyConflict
 from src.saas.db.subscription_db import SubscriptionDB
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType
 from src.saas.services.channel_factory import (
@@ -431,13 +431,16 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
     _validate_channel_subagent(admin["tenant_id"], body.subagent_type)
 
     try:
-        config = ChannelConfigDB.create(
+        config = await asyncio.to_thread(
+            ChannelConfigDB.create,
             tenant_id=admin["tenant_id"],
             channel_type=body.channel_type,
             name=body.name,
             config=body.config,
             subagent_type=body.subagent_type,
         )
+    except NotifyOnlyConflict as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         # IntegrityError 为 DB 部分唯一索引拦截（如 wechat_mp 同租户同 appid 并发创建）
         if IntegrityError is not None and isinstance(e, IntegrityError):
@@ -543,7 +546,10 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
     _validate_channel_subagent(admin["tenant_id"], body.subagent_type)
 
     try:
-        success = ChannelConfigDB.update(config_id, body.config, subagent_type=body.subagent_type, name=body.name)
+        success = await asyncio.to_thread(
+            ChannelConfigDB.update, config_id, body.config, subagent_type=body.subagent_type, name=body.name)
+    except NotifyOnlyConflict as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         # wechat_mp appid 变更撞同租户唯一索引 → 友好 409（与 create 对称）
         if (

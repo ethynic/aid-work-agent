@@ -18,7 +18,7 @@ def assert_subject_in_tx(cursor, subject):
     return user
 
 
-def resource_in_tx(cursor, message):
+def resource_in_tx(cursor, message, *, require_current_wait=False):
     subject = Subject(message['recipient_user_id'], message['tenant_id'])
     if subject.scope_key != message['scope_key']:
         raise NotificationError('NOTIFICATION_FORBIDDEN', 403)
@@ -77,16 +77,30 @@ def resource_in_tx(cursor, message):
     # scheduled_task_id（Phase 5 二轮评审第 8 项）：scheduled 来源的 runner 资源
     # 透出所属任务行 id（scheduled_tasks.session_id UNIQUE，子查询至多一行），
     # 通知入口据此直接路由任务视图，不再经任务列表匹配。任务已删除时为 NULL。
-    cursor.execute(f'''SELECT r.runner_id,r.session_id,r.profile_id,s.subagent_id,s.instance_id,s.title,
+    check_wait = (require_current_wait and ref['type'] == 'runner_waiting'
+                  and message.get('event_type') == 'task.waiting_input')
+    wait_snapshot = 'r.public_snapshot,' if check_wait else ''
+    # A reply already accepted by the API can be queued while the runner still
+    # reports waiting. Its notification is no longer actionable.
+    wait_unanswered = 'AND r.resume_control_id IS NULL' if check_wait else ''
+    cursor.execute(f'''SELECT r.runner_id,r.session_id,r.profile_id,s.subagent_id,s.instance_id,s.title,{wait_snapshot}
         (SELECT t.task_id FROM scheduled_tasks t WHERE t.session_id=r.session_id) AS scheduled_task_id
         FROM agent_runners r JOIN chat_sessions s ON s.session_id=r.session_id
         WHERE r.runner_id=%(runner)s AND r.scope_key=%(scope)s
         AND r.tenant_id IS NOT DISTINCT FROM %(tenant)s
         AND r.user_id=%(user)s AND r.session_kind='web' AND {status_clause}
-        AND {actor_clause}
+        AND {actor_clause} {wait_unanswered}
         AND s.user_id=%(user)s AND s.tenant_id IS NOT DISTINCT FROM %(tenant)s''',
         params)
     resource = cursor.fetchone()
     if not resource:
         raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
-    return {**dict(resource), 'tenant_id':subject.tenant_id}
+    resource = dict(resource)
+    if check_wait:
+        from .producer import _clarification_leaf
+
+        leaf = _clarification_leaf((resource.pop('public_snapshot') or {}).get('waiting'))
+        wait_id = (leaf['form'].get('wait_id') or leaf.get('wait_id')) if leaf else None
+        if not wait_id or message['event_key'] != f'waiting:{resource["runner_id"]}:{wait_id}':
+            raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
+    return {**resource, 'tenant_id':subject.tenant_id}

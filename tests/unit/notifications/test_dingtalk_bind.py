@@ -467,9 +467,9 @@ class TestContractsAndRegistry:
             DingtalkBindConfirm.model_validate({'userid': USERID, 'open_id': 'x'})
 
     def test_provider_whitelist_contains_dingtalk_app(self):
-        """渠道事件白名单含 dingtalk_app（completed/failed，与 wecom/feishu 同口径）。"""
+        """渠道事件白名单含 dingtalk_app（任务终态和结构化待答均可发应用通知）。"""
         from src.notifications.repository import PROVIDER_ALLOWED_EVENT_TYPES
-        assert PROVIDER_ALLOWED_EVENT_TYPES['dingtalk_app'] == ('task.completed', 'task.failed')
+        assert PROVIDER_ALLOWED_EVENT_TYPES['dingtalk_app'] == ('task.completed', 'task.failed', 'task.waiting_input')
 
 
 def test_unconfigured_tenant_blocks_suggest_and_confirm(saved):

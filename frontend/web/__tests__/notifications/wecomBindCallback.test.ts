@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 const bindCallback = vi.hoisted(() => vi.fn())
+const setPreference = vi.hoisted(() => vi.fn())
 const credentialGet = vi.hoisted(() => vi.fn())
 vi.mock('@/api/notifications', () => ({
-  notificationsAPI: { wecomBindCallback: bindCallback },
+  notificationsAPI: { wecomBindCallback: bindCallback, wecomSetPreference: setPreference },
 }))
 vi.mock('@/platform/credentialStore', () => ({ credentialGet }))
 import WecomBindCallback from '@/notifications/WecomBindCallback.vue'
@@ -29,7 +30,7 @@ async function mountPage(query = 'code=c&state=s') {
 
 beforeEach(() => {
   localStorage.clear()
-  bindCallback.mockReset(); credentialGet.mockReset()
+  bindCallback.mockReset(); credentialGet.mockReset(); setPreference.mockReset()
 })
 
 describe('wecom bind callback landing page', () => {
@@ -45,6 +46,19 @@ describe('wecom bind callback landing page', () => {
     })
     expect(wrapper.text()).toContain('绑定成功（张三）')
     expect(localStorage.getItem(contextKey('s'))).toBeNull()
+    expect(setPreference).not.toHaveBeenCalled()
+  })
+
+  it('enables after successful OAuth only when requested and uses the initiating tenant', async () => {
+    localStorage.setItem(contextKey('s'), JSON.stringify({ ...JSON.parse(CONTEXT), enable_after_bind: true }))
+    credentialGet.mockReturnValue('fake-token')
+    bindCallback.mockResolvedValue({ success: true, userid: 'zhangsan', target_registered: true })
+    setPreference.mockResolvedValue({ enabled: true })
+    const wrapper = await mountPage()
+    expect(setPreference).toHaveBeenCalledWith(true, {
+      Authorization: 'Bearer fake-token', 'X-Tenant-Id': 'tenant-1',
+    })
+    expect(wrapper.text()).toContain('企微任务通知已开启')
   })
 
   it('only consumes the context of the callback state and leaves other states intact', async () => {

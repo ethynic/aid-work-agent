@@ -16,7 +16,7 @@ WecomAppAdapter/FeishuAppAdapter）：
   repository/expand/binding 的租户感知点调用；无 available_for_tenant 语义的
   全局 available() 恒 False（平台无全局通知应用，不带租户上下文的 gate 一律
   fail-closed）。凭据每次实时读库（租户保存配置立即生效）；
-- access_token 按租户缓存（expires_in 提前 300 秒作废）；发送返回 40014 时
+- access_token 按租户和应用缓存（expires_in 提前 300 秒作废）；发送返回 40014 时
   强制刷新该租户 token 并重试一次（2026-11-16 官方文档查证 access_token
   失效码即 40014）。
 
@@ -70,6 +70,14 @@ class DingtalkAppCredentials:
     app_secret: str
     agent_id: int
 
+    @property
+    def app_identity(self):
+        return f'{self.app_key}/{self.agent_id}'
+
+    @property
+    def token_key(self):
+        return self.tenant_id, self.app_identity, hashlib.sha256(self.app_secret.encode()).digest()
+
 
 def _credentials_from_channel_config(tenant_id, config):
     """从钉钉渠道 config 提取通知凭据（app_key/app_secret/agent_id 全齐才有效；
@@ -89,8 +97,7 @@ def _credentials_from_channel_config(tenant_id, config):
 
 
 def _default_credentials_source(tenant_id):
-    """默认租户凭据解析：钉钉应用配置 channel_type=dingtalk 中通知用途为
-    both/notify_only 的最新一条；无则 None。"""
+    """默认绑定优先使用通用「仅通知」应用，缺省时取最新的两用应用。"""
     from src.saas.db.channel_config_db import ChannelConfigDB
     row = ChannelConfigDB.get_latest_dingtalk_notify_usage_decrypted(tenant_id)
     if not row:
@@ -143,7 +150,7 @@ class DingTalkAppAdapter:
     def __init__(self, timeout_seconds=10, credentials_source=None):
         self.timeout_seconds = timeout_seconds
         self._credentials_source = credentials_source or _default_credentials_source
-        # tenant_id -> (access_token, expires_at)
+        # 应用与凭据版本 -> (access_token, expires_at)
         self._tokens = {}
 
     def available(self):
@@ -188,15 +195,14 @@ class DingTalkAppAdapter:
 
     @staticmethod
     def _card_text(event_type, parameters):
-        """卡片文案（对齐 feishu_app._card_text）：钉钉渠道仅终态通知
-        （PROVIDER_ALLOWED_EVENT_TYPES），只渲染 completed/failed；waiting_input
-        等非终态映射已删除，误接事件 fail loud。会话名快照沿用事件参数；
-        时长取事件参数 duration_seconds（0/缺省=未知）走旧文案兜底。"""
+        """渲染任务终态或待答提醒，仅包含会话标题与简要状态。"""
         from .events import weixin_batch_text
 
         if batch := weixin_batch_text(parameters):
             return batch
         session = parameters.get('session_title') or '任务'
+        if event_type == 'task.waiting_input':
+            return f'{session}有提问待回答', '智能体正在等待你的回复，请返回会话回答。'
         duration = _duration_label(parameters.get('duration_seconds'))
         if event_type == 'task.completed':
             description = (f'任务已执行 {duration}，点击查看结果。' if duration
@@ -256,10 +262,10 @@ class DingTalkAppAdapter:
                 connection.close()
 
     def _access_token(self, address, credentials):
-        """按租户缓存 access_token（expires_in 提前 300 秒作废，过期后下次发送
+        """按租户和应用缓存 access_token（expires_in 提前 300 秒作废，过期后下次发送
         强制取新 token）；获取失败返回 None。gettoken 的 token 参数在 URL query
         （appkey/appsecret 同）——日志只含接口名与 errcode，不含 URL/凭据。"""
-        cached = self._tokens.get(credentials.tenant_id)
+        cached = self._tokens.get(credentials.token_key)
         if cached and cached[1] > time.time():
             return cached[0]
         path = (f'/gettoken?appkey={quote(credentials.app_key, safe="")}'
@@ -271,13 +277,13 @@ class DingTalkAppAdapter:
             logger.warning(f'钉钉通知 gettoken 失败: errcode={data.get("errcode", "N/A") if data else "N/A"}')
             return None
         expires_in = data.get('expires_in')
-        self._tokens[credentials.tenant_id] = (
+        self._tokens[credentials.token_key] = (
             token,
             time.time() + (expires_in if isinstance(expires_in, int) and expires_in > 300 else 7200) - 300)
         return token
 
-    def _invalidate_token(self, tenant_id):
-        self._tokens.pop(tenant_id, None)
+    def _invalidate_token(self, credentials):
+        self._tokens.pop(credentials.token_key, None)
 
     def _exchange(self, address, credentials, body):
         """取 token 并发一次 asyncsend_v2；token 失效（40014）返回 retryable
@@ -318,10 +324,25 @@ class DingTalkAppAdapter:
         """发送凭据按 target 配置里的 tenant_id 延迟解析（租户自备）；租户
         无可用凭据（配置已删/不全/缺 agent_id）按配置类失败不重试。"""
         tenant_id = str((configuration or {}).get('tenant_id') or '').strip()
-        credentials = self.credentials_for_tenant(tenant_id) if tenant_id else None
+        credentials = configuration.get('_app_credentials') if configuration else None
+        if credentials is None and tenant_id:
+            credentials = self.credentials_for_tenant(tenant_id)
         if credentials is None:
             return SendResult('permanent_failure', 'provider_configuration')
         try:
+            if phone := configuration.get('_app_lookup_phone'):
+                from .dingtalk_bind import DingtalkClient
+
+                origin = configuration['_app_origin_credentials']
+                verified = DingtalkClient(origin, self.timeout_seconds).userid_by_mobile(phone)
+                if verified != configuration['dingtalk_userid']:
+                    return SendResult('permanent_failure', 'provider_recipient_unverified')
+                recipient = verified
+                if origin.app_identity != credentials.app_identity:
+                    recipient = DingtalkClient(credentials, self.timeout_seconds).userid_by_mobile(phone)
+                if not recipient or not _USERID_PATTERN.fullmatch(recipient):
+                    return SendResult('permanent_failure', 'provider_recipient_unverified')
+                configuration = {**configuration, 'dingtalk_userid': recipient}
             address = public_addresses(self.host)[0]
             body = json.dumps(self._request_body(configuration, payload, credentials),
                               ensure_ascii=False).encode()
@@ -333,8 +354,10 @@ class DingTalkAppAdapter:
             result = self._exchange(address, credentials, body)
             if result.outcome == 'retryable' and result.error_class == 'token_expired':
                 # 40014：access_token 失效，强制刷新后重试一次
-                self._invalidate_token(credentials.tenant_id)
+                self._invalidate_token(credentials)
                 result = self._exchange(address, credentials, body)
+            if configuration.get('_app_not_binding_source') and result.outcome == 'target_invalid':
+                return SendResult('permanent_failure', result.error_class)
             return result
         except NotificationError:
             return SendResult('permanent_failure', 'endpoint_forbidden')

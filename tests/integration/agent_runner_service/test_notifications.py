@@ -73,18 +73,18 @@ def enroll(database,actor,count=1,enabled=True):
     return identifiers
 
 
-def terminal(database,actor,status='completed'):
+def terminal(database,actor,status='completed', *, profile_id='main', duration_seconds=600):
     principal=Principal(Identity(actor.tenant_id,actor.user_id,actor.session_id),'user',actor.user_id,'notification_fixture')
     repo=RunnerRepository(database.connect)
     row,_=repo.submit(principal,RunnerSubmit(client_request_id=uuid.uuid4().hex,text='fixture',
-        session={'kind':'web','session_id':actor.session_id}),'fixture')
+        session={'kind':'web','session_id':actor.session_id},profile_id=profile_id),'fixture')
     with database.connect() as conn,conn.cursor() as cursor:
         cursor.execute('SELECT * FROM agent_runners WHERE runner_id=%s FOR UPDATE',(row['runner_id'],))
         before=decoded(cursor.fetchone())
         # Phase 2 触发判定：终态通知需时长 ≥ wecom_task_min_seconds（默认 300s）
         cursor.execute('''UPDATE agent_runners SET status=%s,finished_at=clock_timestamp(),
-            execution_started_at=clock_timestamp()-interval '10 minutes',
-            view_revision=view_revision+1 WHERE runner_id=%s RETURNING *''',(status,row['runner_id']))
+            execution_started_at=clock_timestamp()-(%s * interval '1 second'),
+            view_revision=view_revision+1 WHERE runner_id=%s RETURNING *''',(status,duration_seconds,row['runner_id']))
         return EventRepository.notify_in_tx(cursor,before,after=decoded(cursor.fetchone()),kind='terminal')
 
 

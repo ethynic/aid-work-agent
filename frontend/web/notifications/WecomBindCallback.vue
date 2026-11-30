@@ -59,7 +59,7 @@ async function resolve(): Promise<void> {
   // 复审 2：按回调 state 读取对应上下文并只删该键——其他标签页并发绑定
   // 各持不同 state，互不影响；找不到该 state 的上下文走未登录提示路径
   const contextKey = bindContextKey(state)
-  let context: { token_key?: string; return_path?: string; tenant?: string } | null = null
+  let context: { token_key?: string; return_path?: string; tenant?: string; enable_after_bind?: boolean } | null = null
   try { context = JSON.parse(localStorage.getItem(contextKey) || 'null') } catch { context = null }
   // 一次性消费：避免残留旧 return_path / token key 指向
   localStorage.removeItem(contextKey)
@@ -89,6 +89,14 @@ async function resolve(): Promise<void> {
     if (result.target_registered === false) {
       warn.value = true
       message.value = '绑定成功，但通知目标登记失败，请稍后在通知设置页重试解绑后重新绑定。'
+    } else if (context?.enable_after_bind) {
+      try {
+        await notificationsAPI.wecomSetPreference(true, headers)
+        message.value = `绑定成功（${result.name || result.userid}），企微任务通知已开启。`
+      } catch (e) {
+        warn.value = true
+        message.value = describe(e, '绑定成功，但开启通知失败。请返回通知设置重试。')
+      }
     } else {
       message.value = `绑定成功（${result.name || result.userid}），可以关闭此页或返回通知设置开启通知。`
     }

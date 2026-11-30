@@ -50,6 +50,25 @@ def _capture_update(monkeypatch):
     return calls
 
 
+def test_notify_only_conflict_message_reaches_create_and_update_clients(client, monkeypatch):
+    def occupied(*args, **kwargs):
+        raise cc.NotifyOnlyConflict("已有其他同渠道应用配置了仅通知，无法配置")
+
+    monkeypatch.setattr(cc.ChannelConfigDB, "create", staticmethod(occupied))
+    monkeypatch.setattr(cc.ChannelConfigDB, "update", staticmethod(occupied))
+    monkeypatch.setattr(cc.ChannelConfigDB, "get_by_id", staticmethod(lambda _: {
+        "config_id": "chan_existing", "tenant_id": _ADMIN["tenant_id"],
+        "config": _WECOM_FULL, "channel_type": "wecom",
+    }))
+    created = client.post("/api/saas/channels", json={
+        "channel_type": "wecom", "config": _WECOM_NOTIFY_ONLY,
+    })
+    updated = client.put("/api/saas/channels/chan_existing", json={"config": _WECOM_NOTIFY_ONLY})
+    for response in (created, updated):
+        assert response.status_code == 409
+        assert response.json()["detail"] == "已有其他同渠道应用配置了仅通知，无法配置"
+
+
 class TestCreateUsageBranch:
     def test_notify_only_three_fields_accepted(self, client, monkeypatch):
         """notify_only：仅 3 项必填，token/encoding_aes_key 缺省通过。"""

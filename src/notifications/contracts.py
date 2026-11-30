@@ -93,6 +93,7 @@ class WecomAppConfiguration(StrictDTO):
     # 绑定成员姓名快照（企微 user/get 返回，设置页展示用，非机密）
     bound_user_name: str = Field(default='', max_length=128)
     tenant_id: str = Field(default='', max_length=64)
+    binding_app: str = ''
 
 
 class WecomAppTargetRegistration(StrictDTO):
@@ -114,6 +115,7 @@ class FeishuAppConfiguration(StrictDTO):
     # 绑定成员姓名快照（batch_get_id 不返回姓名，本期留空；设置页展示用，非机密）
     bound_user_name: str = Field(default='', max_length=128)
     tenant_id: str = Field(default='', max_length=64)
+    binding_app: str = ''
 
 
 class FeishuAppTargetRegistration(StrictDTO):
@@ -141,6 +143,7 @@ class DingtalkAppConfiguration(StrictDTO):
     # 绑定成员姓名快照（getbymobile 不返回姓名，本期留空；设置页展示用，非机密）
     bound_user_name: str = Field(default='', max_length=128)
     tenant_id: str = Field(default='', max_length=64)
+    binding_app: str = ''
 
 
 class DingtalkAppTargetRegistration(StrictDTO):
