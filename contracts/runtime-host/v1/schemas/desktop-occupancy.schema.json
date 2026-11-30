@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aidwork.local/contracts/runtime-host/v1/desktop-occupancy.schema.json",
+  "title": "RuntimeDesktopOccupancyV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "version", "instance_id", "sequence", "occupied"],
+  "properties": {
+    "kind": { "const": "runtime_desktop_occupancy" },
+    "version": { "const": 1 },
+    "instance_id": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "occupied": { "type": "boolean" }
+  }
+}

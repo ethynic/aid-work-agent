@@ -145,15 +145,20 @@ function releaseServer(server: net.Server): Promise<void> {
 export async function withDesktopLock<T>(
   lockName: string,
   fn: () => Promise<T>,
-  opts: { timeoutMs?: number; signal?: AbortSignal; platform?: NodeJS.Platform } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; platform?: NodeJS.Platform; onOccupancy?: (occupied: boolean) => void } = {},
 ): Promise<T> {
   const timeoutMs = opts.timeoutMs ?? DESKTOP_LOCK_DEFAULT_TIMEOUT_MS
   const platform = opts.platform ?? process.platform
   const deadline = Date.now() + timeoutMs
   const server = await acquireServer(lockName, platform, deadline, timeoutMs, opts.signal)
+  const notify = (occupied: boolean) => {
+    try { opts.onOccupancy?.(occupied) } catch { /* Presentation must not affect execution or lock release. */ }
+  }
   try {
+    notify(true)
     return await fn()
   } finally {
     await releaseServer(server)
+    notify(false)
   }
 }

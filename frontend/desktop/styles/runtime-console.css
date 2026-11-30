@@ -1,0 +1,69 @@
+.runtime-app .console-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 0 0 24px; }
+.runtime-app .console-heading h1 { margin: 0; font: 750 clamp(30px, 4vw, 43px)/1.15 var(--d-font-display); letter-spacing: -.045em; }
+.runtime-app .console-heading p { color: var(--d-text-muted); margin: 7px 0 0; }
+.runtime-app :where(.console-card, .console-dialog) { min-width: 0; border: 1px solid var(--d-line); border-radius: var(--d-radius); background: var(--d-surface); color: var(--d-text); }
+.runtime-app .console-card-content { padding: 20px 22px; }
+.runtime-app .console-card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.runtime-app :where(.console-card, .console-dialog) h2 { margin: 0; font: 700 19px/1.25 var(--d-font-display); }
+.runtime-app .console-cluster { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.runtime-app .console-muted { color: var(--d-text-muted); }
+.runtime-app .console-mono { font-family: var(--d-font-mono); }
+.runtime-app .console-button { width: fit-content; min-height: 36px; padding: 6px 12px; border: 1px solid var(--d-line-strong); border-radius: 7px; background: var(--d-surface); color: var(--d-text); font: inherit; font-weight: 640; cursor: pointer; }
+.runtime-app .console-button:not(:disabled):hover { background: var(--d-surface-raised); }
+.runtime-app .console-button-primary { border-color: var(--d-accent); background: var(--d-accent); color: var(--d-accent-ink); }
+.runtime-app .console-button-primary:not(:disabled):hover { background: var(--d-accent); filter: brightness(.9); }
+.runtime-app .console-button-quiet { min-height: 32px; padding-inline: 7px; border-color: transparent; background: transparent; color: var(--d-accent); }
+.runtime-app .console-button-danger { color: var(--d-danger); }
+.runtime-app .console-button:disabled { opacity: .6; cursor: not-allowed; }
+.runtime-app :where(.console-button, .console-toggle, .console-switcher button):focus-visible { outline: 2px solid var(--d-focus); outline-offset: 3px; }
+.runtime-app .console-pill { display: inline-flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; padding: 3px 9px; border-radius: 20px; color: var(--d-text-muted); background: var(--d-surface-raised); font-size: 12px; font-weight: 660; }
+.runtime-app .console-pill::before, .runtime-app .console-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: currentColor; content: ""; }
+.runtime-app .console-pill[data-tone="good"] { background: var(--d-ready-soft); color: var(--d-ready); }
+.runtime-app .console-pill[data-tone="warn"] { background: var(--d-warning-soft); color: var(--d-warning); }
+.runtime-app .console-pill[data-tone="bad"] { background: var(--d-danger-soft); color: var(--d-danger); }
+.runtime-app .console-icon { position: relative; display: inline-grid; flex: 0 0 auto; width: 18px; height: 18px; place-items: center; }
+.runtime-app .console-icon::before, .runtime-app .console-icon::after { content: ""; position: absolute; }
+.runtime-app .console-icon-connection { transform: rotate(-40deg); }
+.runtime-app .console-icon-connection::before, .runtime-app .console-icon-connection::after { width: 10px; height: 7px; border: 1.6px solid; border-radius: 6px; }
+.runtime-app .console-icon-connection::before { left: 0; }
+.runtime-app .console-icon-connection::after { right: 0; }
+.runtime-app .console-icon-plugins::before { width: 13px; height: 13px; border: 1.6px solid; border-radius: 4px; }
+.runtime-app .console-icon-plugins::after { width: 5px; height: 5px; top: 1px; right: 1px; border-radius: 2px; background: currentColor; }
+.runtime-app .console-icon-settings::before { width: 14px; height: 14px; border: 1.6px dashed; border-radius: 50%; }
+.runtime-app .console-icon-settings::after { width: 6px; height: 6px; border: 1.6px solid; border-radius: 50%; }
+.runtime-app .console-icon-logs::before { width: 13px; height: 15px; border: 1.6px solid; border-radius: 2px; }
+.runtime-app .console-icon-logs::after { width: 6px; height: 5px; border-top: 1.5px solid; border-bottom: 1.5px solid; }
+.runtime-app .console-icon-device::before { width: 17px; height: 12px; top: 1px; border: 1.6px solid; border-radius: 2px; }
+.runtime-app .console-icon-device::after { width: 9px; height: 5px; bottom: 1px; border-bottom: 1.6px solid; background: linear-gradient(currentColor, currentColor) center / 1.5px 5px no-repeat; }
+.runtime-app .console-icon-server::before { width: 16px; height: 14px; border: 1.6px solid; border-radius: 3px; }
+.runtime-app .console-icon-server::after { width: 14px; border-top: 1.6px solid; }
+.runtime-app .console-dialog { width: min(500px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); padding: 20px 22px; box-shadow: var(--d-dialog-shadow); }
+.runtime-app .console-dialog::backdrop { background: var(--d-dialog-backdrop); }
+.runtime-app .console-dialog h2 { margin-bottom: 12px; }
+.runtime-app .console-dialog :where(.field label) { font: inherit; font-weight: 650; }
+.runtime-app .console-dialog .field input { min-height: 36px; padding: 7px 10px; }
+.runtime-app .console-dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 14px; }
+.runtime-app .console-data-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 7px; padding: 10px 0; border-top: 1px solid var(--d-line); overflow-wrap: anywhere; }
+.runtime-app .console-data-row:last-child { padding-bottom: 0; }
+.runtime-app .console-data-row :where(p, dd) { margin: 0; }
+.runtime-app .console-plugin-rows { margin: 0; padding: 0; list-style: none; }
+.runtime-app .console-plugin-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(126px, 19%) minmax(102px, auto); align-items: center; gap: 12px; padding: 16px 19px; }
+.runtime-app .console-plugin-row + .console-plugin-row { border-top: 1px solid var(--d-line); }
+.runtime-app .console-plugin-info { display: flex; align-items: start; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.runtime-app .console-plugin-info :where(h3, p) { margin: 0; }
+.runtime-app .console-plugin-info p { margin-top: 4px; }
+.runtime-app .console-plugin-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 auto; border: 1px solid var(--d-line); border-radius: 9px; background: var(--d-accent-soft); color: var(--d-accent); font: 750 15px var(--d-font-display); }
+.runtime-app .console-plugin-state { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.runtime-app .console-plugin-actions { justify-content: end; }
+.runtime-app .console-empty { padding: 30px 22px; text-align: center; color: var(--d-text-muted); }
+.runtime-app .console-empty p { margin: 0; }
+
+@media (max-width: 740px) {
+  .runtime-app .console-plugin-row { grid-template-columns: minmax(0, 1fr) minmax(110px, auto); }
+  .runtime-app .console-plugin-actions { grid-column: 1/-1; justify-content: start; }
+}
+@media (max-width: 620px) {
+  .runtime-app .console-heading { align-items: start; flex-direction: column; margin-bottom: 16px; }
+  .runtime-app .console-card-content, .runtime-app .console-plugin-row { padding: 12px; }
+  .runtime-app .console-plugin-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}

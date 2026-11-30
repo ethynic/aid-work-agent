@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>AID Remote Runtime 2.0.0 · 交互原型</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="titlebar">
+    <strong id="preview-title">客户端预览</strong>
+    <div class="preview-controls" aria-label="原型预览控制">
+      <label class="preview-label" for="scenario">原型场景</label>
+      <select id="scenario" aria-label="原型场景">
+        <option value="online">已连接</option><option value="unpaired">首次连接</option><option value="offline">连接中断</option>
+        <option value="recovery">连接需处理</option><option value="task-running">串行任务占用桌面</option><option value="serial-wait">串行任务等待桌面</option>
+        <option value="parallel-running">仅并行任务</option><option value="mixed-running">串行与并行同时运行</option><option value="busy">新版可用 · 任务执行中</option><option value="auto">新版可用 · 自动安装</option>
+        <option value="failed">更新校验失败</option><option value="catalog-error">插件中心不可用</option>
+        <optgroup label="桌面实时画面">
+          <option value="screen-request">网页发起查看</option><option value="screen-live">网页正在查看</option><option value="screen-locked">观看中 · 本机锁屏</option><option value="screen-renewing">观看中 · 等待续期</option><option value="screen-degraded">观看中 · 任务优先</option><option value="screen-task">观看中 · 串行占用桌面</option>
+        </optgroup>
+      </select>
+      <select id="theme" aria-label="预览主题"><option value="system">跟随系统</option><option value="light">浅色预览</option><option value="dark">深色预览</option></select>
+      <button id="screen-demo" class="action" data-action="screen-demo" type="button" hidden></button>
+      <button id="preview-mode" class="action" type="button" aria-pressed="false">桌面预览</button>
+      <button id="fullscreen" class="action" type="button" hidden>全屏预览</button>
+    </div>
+  </header>
+
+  <div class="preview-stage" id="desktop-stage">
+    <div class="desk-window" aria-hidden="true" hidden>
+      <div class="desk-window-title"><span>工作窗口</span><span>− &nbsp; □</span></div>
+      <div class="desk-window-document"><span></span><span></span><span></span><span></span></div>
+    </div>
+    <section class="runtime-window" id="runtime-window" aria-label="Runtime 应用窗口">
+      <header class="runtime-window-title" hidden><strong>Runtime 控制台</strong><button id="minimize-runtime" class="action" type="button">收起到托盘</button></header>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Runtime 导航">
+          <nav aria-label="主要功能">
+            <button class="nav-button" type="button" data-page="connection" aria-current="page"><span class="icon icon-link" aria-hidden="true"></span><span>连接</span></button>
+            <button class="nav-button" type="button" data-page="plugins"><span class="icon icon-plugin" aria-hidden="true"></span><span>插件</span><span id="plugin-count" class="nav-count" hidden></span></button>
+            <button class="nav-button" type="button" data-page="settings"><span class="icon icon-settings" aria-hidden="true"></span><span>设置</span></button>
+            <button class="nav-button" type="button" data-page="logs"><span class="icon icon-logs" aria-hidden="true"></span><span>日志</span></button>
+          </nav>
+          <footer class="sidebar-product">
+            <img src="../../../frontend/desktop/assets/runtime.ico" alt="" width="28" height="28">
+            <div><small id="runtime-version"></small><strong>AID Remote Runtime</strong></div>
+          </footer>
+        </aside>
+        <main id="main" tabindex="-1" aria-label="Runtime 工作区"></main>
+      </div>
+    </section>
+    <div id="desktop-taskbar" class="desktop-taskbar" hidden>
+      <button id="restore-runtime" class="desktop-task-button" type="button" aria-controls="runtime-window" aria-expanded="true"><img src="../../../frontend/desktop/assets/runtime.ico" alt="" width="20" height="20"><span>Runtime 窗口</span></button>
+      <button id="exit-fullscreen" class="desktop-task-button" type="button" hidden>退出全屏</button>
+    </div>
+
+    <div id="desktop-overlay" class="desktop-overlay" hidden>
+      <div class="desktop-glow" aria-hidden="true"></div>
+      <p class="desktop-warning"><span class="status-dot" aria-hidden="true"></span>AID Runtime正在使用此电脑，请勿触碰键盘鼠标！</p>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+    <div id="announcement" class="visually-hidden" role="status"></div>
+    <div id="toast" class="toast" aria-hidden="true" hidden></div>
+  </div>
+</body>
+</html>

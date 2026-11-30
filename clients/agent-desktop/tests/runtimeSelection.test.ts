@@ -41,6 +41,24 @@ test('expired or changed selections cannot import bytes the user did not select'
   } finally { await selections.invalidate(); await rm(root, { recursive: true, force: true }) }
 })
 
+test('online snapshots bind the approved archive and release metadata to the private choice', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'h3-online-selection-'))
+  const selections = new RuntimeSelections(root)
+  try {
+    const file = path.join(root, 'online.zip')
+    const bytes = Buffer.from('verified outer ZIP bytes')
+    await writeFile(file, bytes)
+    const onlineRelease = { plugin_id: 'ai.aidwork.wecom', version: '2.0.0', require_installed: true }
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    await assert.rejects(selections.choose(file, 1, 'instance', 'stale', { size: bytes.length, sha256: 'a'.repeat(64), onlineRelease }), /匹配/)
+    const chosen = await selections.choose(file, 1, 'instance', 'approved', { size: bytes.length, sha256, onlineRelease })
+    assert.deepEqual(Object.keys(chosen).sort(), ['label', 'selection_ref'])
+    const result = await selections.take({ selection_ref: chosen.selection_ref, request_key: 'approved', instance_id: 'instance' }, 1)
+    assert.deepEqual(result.online_release, onlineRelease)
+    assert.equal(result.sha256, sha256)
+  } finally { await selections.invalidate(); await rm(root, { recursive: true, force: true }) }
+})
+
 test('filesystem failures from the native picker are safe to display without disclosing paths', async () => {
   const selections = new RuntimeSelections(os.tmpdir())
   const missing = path.join(os.tmpdir(), `missing-private-selection-${Date.now()}`, 'private-package.zip')

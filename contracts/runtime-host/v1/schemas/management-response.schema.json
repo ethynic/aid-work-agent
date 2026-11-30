@@ -106,6 +106,17 @@
         "result"
       ],
       "properties": {
+        "method": { "const": "execution.summary" },
+        "result": { "$ref": "execution-summary.schema.json" },
+        "code": { "const": 0 },
+        "error": { "const": "" }
+      }
+    },
+    {
+      "required": [
+        "result"
+      ],
+      "properties": {
         "method": {
           "const": "plugins.list"
         },
@@ -197,7 +208,8 @@
             "plugins.enable",
             "plugins.disable",
             "plugins.uninstall",
-            "operations.get"
+            "operations.get",
+            "screen.stop"
           ]
         },
         "result": {
@@ -223,7 +235,8 @@
                 "import",
                 "enable",
                 "disable",
-                "uninstall"
+                "uninstall",
+                "screen.stop"
               ]
             },
             "status": {
@@ -456,6 +469,29 @@
             "properties": {
               "operation": {
                 "const": "uninstall"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "method": {
+            "const": "screen.stop"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "properties": {
+              "operation": {
+                "const": "screen.stop"
               }
             }
           }

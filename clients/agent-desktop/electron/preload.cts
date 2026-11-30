@@ -60,6 +60,8 @@ const runtimeHost = readArgument('aidagent-runtime-enabled') === '1' ? Object.fr
   ...(runtime.productKind === 'runtime' ? {
     automaticConnection: true,
     connectionInfo: () => ipcRenderer.invoke('desktop:runtime:connection-info') as Promise<{ server: string | null }>,
+    getServerPreference: () => ipcRenderer.invoke('desktop:runtime:get-server-preference') as Promise<string>,
+    saveServerPreference: (server: string) => ipcRenderer.invoke('desktop:runtime:save-server-preference', server) as Promise<string>,
     diagnoseConnection: () => ipcRenderer.invoke('desktop:runtime:diagnose-connection') as Promise<unknown>,
     registrationStatus: () => ipcRenderer.invoke('desktop:runtime:registration-status') as Promise<unknown>,
     reconfigureConnection: (input: unknown) => ipcRenderer.invoke('desktop:runtime:reconfigure-connection', input) as Promise<unknown>,
@@ -79,4 +81,19 @@ const logs = readArgument('aidagent-runtime-enabled') === '1' ? Object.freeze({
   read: (input?: unknown) => ipcRenderer.invoke('desktop:logs:read', input) as Promise<unknown>,
   export: (input?: unknown) => ipcRenderer.invoke('desktop:logs:export', input) as Promise<unknown>,
 }) : undefined
-contextBridge.exposeInMainWorld('agentDesktop', Object.freeze({ version: 3 as const, runtime, startup, credentials, system, updates, runtimeHost, logs }))
+type ReleaseView = import('./runtimeReleases.js').RuntimeReleaseView
+type ReleasePreferences = import('./runtimeReleases.js').RuntimeUpdatePreferences
+const runtimeReleases = runtime.productKind === 'runtime' ? Object.freeze({
+  getState: () => ipcRenderer.invoke('desktop:runtime:releases:state') as Promise<ReleaseView>,
+  onState: (callback: (view: ReleaseView) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, view: ReleaseView) => callback(view)
+    ipcRenderer.on('desktop:runtime:releases:changed', listener)
+    return () => ipcRenderer.removeListener('desktop:runtime:releases:changed', listener)
+  },
+  check: () => ipcRenderer.invoke('desktop:runtime:releases:check') as Promise<void>,
+  savePreferences: (value: ReleasePreferences) => ipcRenderer.invoke('desktop:runtime:releases:preferences', value) as Promise<void>,
+  downloadRuntime: () => ipcRenderer.invoke('desktop:runtime:releases:download') as Promise<void>,
+  openInstaller: (version: string) => ipcRenderer.invoke('desktop:runtime:releases:open-installer', version) as Promise<void>,
+  installPlugin: (value: { id: string; version: string }) => ipcRenderer.invoke('desktop:runtime:releases:install-plugin', value) as Promise<void>,
+}) : undefined
+contextBridge.exposeInMainWorld('agentDesktop', Object.freeze({ version: 3 as const, runtime, startup, credentials, system, updates, runtimeHost, logs, runtimeReleases }))

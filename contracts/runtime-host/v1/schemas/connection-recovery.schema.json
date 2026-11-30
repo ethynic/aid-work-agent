@@ -25,7 +25,7 @@
       "properties": {
         "kind": {"const": "runtime_connection_request"}, "version": {"const": 1},
         "request_id": {"type": "string", "minLength": 1, "maxLength": 200}, "instance_id": {"type": "string", "minLength": 1},
-        "action": {"enum": ["diagnose", "prepare_preserve", "prepare_new", "prepare_reboot"]}
+        "action": {"enum": ["diagnose", "prepare_preserve", "prepare_new", "prepare_reboot", "pairing_ready"]}
       }
     },
     "recoveryInput": {

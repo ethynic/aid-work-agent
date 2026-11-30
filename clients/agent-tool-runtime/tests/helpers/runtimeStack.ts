@@ -42,6 +42,8 @@ export interface TestStackOptions {
   desktopResourceKey?: string
   /** 仲裁等待超时（默认 desktopLock 常量 120s；超时类测试注入短值） */
   desktopLockTimeoutMs?: number
+  onDesktopOccupancy?: (occupied: boolean) => void
+  onDesktopPhase?: ConstructorParameters<typeof PollLoop>[0]['runnerDeps']['onDesktopPhase']
   /** v2 数据根目录（journal/ + result-outbox/；默认每栈独立 tmpdir；重启重投测试传共享目录） */
   runtimeDataDir?: string
   /** 测试注入 manifest 覆盖（v2 契约样例：protocol_version 2 + shared_lock_capable） */
@@ -58,6 +60,10 @@ export interface TestStackOptions {
   capabilities?: () => Record<string, unknown>
   /** 契约 2.20：本设备已上报的并行工具映射（PollLoop 串行/并行判定；缺省全部串行=现状） */
   parallelTools?: Record<string, readonly string[]>
+  /** 契约 2.25：心跳成功后交给画面会话（画面与心跳隔离测试用） */
+  onScreenHeartbeat?: (response: unknown) => void
+  /** 连接状态观测（在线/离线断言用） */
+  onConnection?: (state: 'online' | 'offline' | 'revoked') => void
 }
 
 export interface TestStack {
@@ -104,6 +110,8 @@ export async function startTestStack(opts: TestStackOptions = {}): Promise<TestS
       // 隔离各栈（真实部署同机同会话恒同锁）；需要验证同机互斥的测试显式传 deriveResourceKey()
       desktopResourceKey: opts.desktopResourceKey ?? deriveResourceKey(randomUUID()),
       desktopLockTimeoutMs: opts.desktopLockTimeoutMs,
+      onDesktopOccupancy: opts.onDesktopOccupancy,
+      onDesktopPhase: opts.onDesktopPhase,
       runtimeDataDir: dataDir,
       resultOutbox: outbox,
       manifests: opts.manifests,
@@ -117,6 +125,8 @@ export async function startTestStack(opts: TestStackOptions = {}): Promise<TestS
     onEvent: opts.onEvent,
     capabilities: opts.capabilities,
     parallelTools: opts.parallelTools,
+    onScreenHeartbeat: opts.onScreenHeartbeat,
+    onConnection: opts.onConnection,
   })
   const runPromise = loop.run()
   const stop = async () => {

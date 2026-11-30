@@ -97,6 +97,37 @@ test('desktopLock：fn 抛异常/被中止后锁必释放（异常路径不泄�
   assert.equal(after, 'ok2')
 })
 
+test('desktop occupancy follows the held mutex and does not change cancellation or execution', async () => {
+  const name = uniqueLockName()
+  const held: boolean[] = []
+  const waiting: boolean[] = []
+  let entered!: () => void
+  let release!: () => void
+  const enteredBody = new Promise<void>(resolve => { entered = resolve })
+  const releaseBody = new Promise<void>(resolve => { release = resolve })
+  const first = withDesktopLock(name, async () => {
+    entered()
+    await releaseBody
+    throw new Error('original body error')
+  }, { onOccupancy: occupied => { held.push(occupied); throw new Error('overlay error') } })
+  await enteredBody
+  try {
+    assert.deepEqual(held, [true], 'the visual signal starts only after holding the desktop')
+    const controller = new AbortController()
+    const second = withDesktopLock(name, async () => assert.fail('waiting work cannot enter the held lock'), {
+      signal: controller.signal, onOccupancy: occupied => waiting.push(occupied),
+    })
+    controller.abort()
+    await assert.rejects(second, /中止/)
+    assert.deepEqual(waiting, [], 'cancelling a waiting task must not show or clear the owner’s glow')
+  } finally {
+    release()
+    await assert.rejects(first, /original body error/)
+  }
+  assert.deepEqual(held, [true, false])
+  assert.equal(await withDesktopLock(name, async () => 'released'), 'released')
+})
+
 test('desktopLock：真实跨进程互斥——外部 node 进程持锁时本进程 acquire 超时，外部退出后可获得', async () => {
   const name = uniqueLockName()
   // 外部进程直接 net.createServer 监听同一管道名（不经被测代码路径，杜绝 mock 掩盖）

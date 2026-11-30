@@ -1,5 +1,5 @@
 import { createPublicKey } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 export type ProductKind = 'desktop' | 'runtime'
@@ -15,6 +15,7 @@ export interface ProductConfiguration {
   nodeExecutable: string | null
   hostEntry: string | null
   trustRootsPath: string | null
+  releasePublicKey?: string
 }
 
 export const RUNTIME_IDENTITIES = {
@@ -25,6 +26,20 @@ export const RUNTIME_IDENTITIES = {
 function isPublicKeyPem(value: unknown): value is string {
   // createPublicKey also accepts private keys; reject them before invoking it.
   return typeof value === 'string' && /^-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/]{1,64}={0,2}\r?\n)+-----END PUBLIC KEY-----\r?\n?$/.test(value)
+}
+
+function readReleasePublicKey(resourcesPath: string, profile: ProductProfile): string | undefined {
+  const file = path.join(resourcesPath, 'config/runtime-release-public-key.json')
+  try {
+    const info = lstatSync(file)
+    if (!info.isFile() || info.size > 1024) return undefined
+    const input = JSON.parse(readFileSync(file, 'utf8'))
+    if (!input || Object.keys(input).sort().join(',') !== 'profile,publicKey,schemaVersion'
+        || input.profile !== profile || input.schemaVersion !== 1 || typeof input.publicKey !== 'string'
+        || !/^[A-Za-z0-9+/]{43}=$/.test(input.publicKey)) return undefined
+    const raw = Buffer.from(input.publicKey, 'base64')
+    return raw.length === 32 && raw.toString('base64') === input.publicKey ? input.publicKey : undefined
+  } catch { return undefined }
 }
 
 export function resolveProductConfiguration(input: { resourcesPath: string; isPackaged: boolean; appDataPath: string }): ProductConfiguration {
@@ -62,9 +77,11 @@ export function resolveProductConfiguration(input: { resourcesPath: string; isPa
     if (profile === 'production' && root.test_only) throw new Error('Production Runtime cannot contain test publisher trust')
     keys.add(root.key_id)
   }
+  const releasePublicKey = record.productKind === 'runtime' ? readReleasePublicKey(input.resourcesPath, profile) : undefined
   return {
     kind: record.productKind, profile, ...{ appId: identity.appId, productName: identity.productName },
     userDataPath: identity.userData ? path.join(input.appDataPath, identity.userData) : null, runtimeEnabled: true,
     runtimeHome: path.join(input.appDataPath, identity.home), nodeExecutable, hostEntry, trustRootsPath,
+    ...(releasePublicKey ? { releasePublicKey } : {}),
   }
 }

@@ -21,6 +21,7 @@ for (const mode of ['old server', 'requested snapshot', 'withdrawn plugin'] as c
     const claims = new Map<boolean, Record<string, unknown>>()
     let sentSerial = false
     let drainedSerial = false
+    let windowResult: string | undefined
     let pluginAValid = true
     let finish!: () => void
     const complete = new Promise<void>(resolve => { finish = resolve })
@@ -68,7 +69,7 @@ for (const mode of ['old server', 'requested snapshot', 'withdrawn plugin'] as c
       runnerDeps: { providers: new ProviderSet({}), desktopCheck: async () => true,
         desktopResourceKey: 'fixture-manifest-sync', runtimeDataDir: dataDir },
       parallelTools: { b: ['tool_b'] },
-      onInvocationEnd: () => { drainedSerial = true; finishIfReady() },
+      onInvocationEnd: (_invocation, status) => { drainedSerial = true; windowResult = status; finishIfReady() },
       heartbeatIntervalMs: 15,
       capabilities: () => ({ declared_tools: { ...(pluginAValid ? { a: ['tool_a'] } : {}), b: ['tool_b'] } }),
       pluginManifests: () => ({ ...(pluginAValid ? { a } : {}), b }),
@@ -89,6 +90,7 @@ for (const mode of ['old server', 'requested snapshot', 'withdrawn plugin'] as c
       for (const claim of claims.values()) {
         assert.deepEqual(claim, { plugin_manifest_digests: { ...(pluginAValid ? { a: a.envelope.manifest_digest } : {}), b: b.envelope.manifest_digest } })
       }
+      if (supportsSync) assert.equal(windowResult, 'failed', 'an acknowledged local tool error must not appear as a successful task')
     } finally {
       loop.shutdown()
       await processing

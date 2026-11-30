@@ -1,5 +1,66 @@
 [
   {
+    "name": "execution_summary_request",
+    "schema": "management-request.schema.json",
+    "valid": true,
+    "value": { "request_id": "read-execution", "method": "execution.summary", "params": {} }
+  },
+  {
+    "name": "execution_summary_response",
+    "schema": "management-response.schema.json",
+    "valid": true,
+    "value": {
+      "request_id": "read-execution", "method": "execution.summary", "code": 0, "error": "",
+      "result": {
+        "instance_id": "host-B-1", "revision": 5,
+        "active": [
+          { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "desktop_phase": "waiting" },
+          { "invocation_id": "parallel-1", "tool_name": "wecom_send_status", "started_at": 1795950012000, "parallel": true }
+        ],
+        "recent": { "invocation_id": "earlier", "tool_name": "wecom_probe", "started_at": 1795950001000, "parallel": true, "finished_at": 1795950002000, "status": "unconfirmed" }
+      }
+    }
+  },
+  {
+    "name": "execution_summary_legacy_phase_omission",
+    "schema": "execution-summary.schema.json",
+    "valid": true,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false }
+    ], "recent": null }
+  },
+  {
+    "name": "execution_summary_rejects_phase_on_parallel_item",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "parallel-1", "tool_name": "wecom_send_status", "started_at": 1795950012000, "parallel": true, "desktop_phase": "holding" }
+    ], "recent": null }
+  },
+  {
+    "name": "execution_summary_rejects_phase_on_recent_item",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [],
+      "recent": { "invocation_id": "earlier", "tool_name": "wecom_probe", "started_at": 1795950001000, "finished_at": 1795950002000, "parallel": false, "status": "unconfirmed", "desktop_phase": "reporting" } }
+  },
+  {
+    "name": "execution_summary_rejects_unknown_desktop_phase",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "desktop_phase": "queued" }
+    ], "recent": null }
+  },
+  {
+    "name": "execution_summary_rejects_payload",
+    "schema": "execution-summary.schema.json",
+    "valid": false,
+    "value": { "instance_id": "host-B-1", "revision": 5, "active": [
+      { "invocation_id": "serial-1", "tool_name": "boss_list_jobs", "started_at": 1795950010000, "parallel": false, "arguments": {} }
+    ], "recent": null }
+  },
+  {
     "name": "describe_request",
     "schema": "management-request.schema.json",
     "valid": true,
@@ -343,6 +404,82 @@
       "params": {
         "request_key": "feature-once-1",
         "selection_ref": "selected-zip-1"
+      }
+    }
+  },
+  {
+    "name": "screen_stop_request",
+    "schema": "management-request.schema.json",
+    "valid": true,
+    "value": {
+      "request_id": "screen-1",
+      "method": "screen.stop",
+      "params": {
+        "request_key": "screen-once-1",
+        "session_id": "sess-1"
+      }
+    }
+  },
+  {
+    "name": "screen_stop_response",
+    "schema": "management-response.schema.json",
+    "valid": true,
+    "value": {
+      "request_id": "screen-1",
+      "method": "screen.stop",
+      "result": {
+        "operation_id": "screen-op-1",
+        "operation": "screen.stop",
+        "status": "running",
+        "code": 0,
+        "error": ""
+      },
+      "code": 0,
+      "error": ""
+    }
+  },
+  {
+    "name": "screen_streaming_host",
+    "schema": "host-state.schema.json",
+    "valid": true,
+    "value": {
+      "instance_id": "host-B-1",
+      "revision": 7,
+      "supervisor": "runtime_app",
+      "state": "running",
+      "connection": "online",
+      "device": {
+        "device_id": "device-B",
+        "name": "专用执行电脑"
+      },
+      "screen": {
+        "session_id": "sess-1",
+        "state": "streaming",
+        "degraded": false,
+        "started_at": 1730000000000,
+        "seconds_since_renewal": 0
+      }
+    }
+  },
+  {
+    "name": "screen_renewing_host",
+    "schema": "host-state.schema.json",
+    "valid": true,
+    "value": {
+      "instance_id": "host-B-1",
+      "revision": 8,
+      "supervisor": "runtime_app",
+      "state": "running",
+      "connection": "online",
+      "device": {
+        "device_id": "device-B"
+      },
+      "screen": {
+        "session_id": "sess-1",
+        "state": "renewing",
+        "degraded": true,
+        "started_at": 1730000000000,
+        "seconds_since_renewal": 12
       }
     }
   }

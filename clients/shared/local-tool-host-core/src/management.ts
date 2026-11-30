@@ -2,10 +2,17 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { acquireHostLease, type InstanceLease } from './instanceLease.js'
+import { validSelectedOnlineRelease, type SelectedOnlineRelease } from './platform.js'
 
 export type HostStatus = 'stopped' | 'starting' | 'running' | 'draining' | 'reconciling' | 'blocked'
 export type ConnectionStatus = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked'
 export interface DeviceSummary { device_id: string; name?: string }
+export type ExecutionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unconfirmed'
+export type DesktopPhase = 'waiting' | 'holding' | 'reporting'
+interface ExecutionItem { invocation_id: string; tool_name: string; started_at: number; parallel: boolean }
+export interface ActiveExecution extends ExecutionItem { desktop_phase?: DesktopPhase }
+export interface RecentExecution extends ExecutionItem { finished_at: number; status: ExecutionStatus }
+export interface ExecutionSummary { active: ActiveExecution[]; recent: RecentExecution | null }
 export interface PluginSummary {
   installation_id: string; plugin_id: string; display_name: string; release_id: string
   enabled: boolean; ready: boolean; reason?: string; version?: string
@@ -17,7 +24,7 @@ export interface ManagementOperation {
 export class ManagementError extends Error {
   constructor(readonly code: number, message: string) { super(message) }
 }
-export interface PreparedPluginImport { snapshot_id: string; sha256: string }
+export interface PreparedPluginImport { snapshot_id: string; sha256: string; online_release?: SelectedOnlineRelease }
 export interface HostAdapter {
   beforeManagementInit?(): Promise<void>
   pauseForConnectionRecovery?(): void
@@ -35,6 +42,14 @@ export interface HostAdapter {
   plugins?(): PluginSummary[]
   refreshPlugins?(): Promise<void>
   observePlugins?(listener: () => void): void
+  observeExecution?(listener: () => void): void
+  executionSummary?(): ExecutionSummary
+  /** 契约 2.25（wire 候选 0.4）：画面会话可见状态变化时触发界面刷新 */
+  observeScreen?(listener: () => void): void
+  /** 契约 2.25：当前画面会话摘要（host-state 的可选 screen 对象，snake_case）；无会话返回 null */
+  screenSummary?(): Record<string, unknown> | null
+  /** 契约 2.25：本机用户停止/拒绝查看。可重复调用；对不存在或不匹配的会话编号没有效果 */
+  screenStop?(sessionId: string): void
   preparePluginImport?(params: Record<string, string>, context: { instance_id: string }): Promise<PreparedPluginImport>
   cleanupPluginImports?(retained: readonly string[]): Promise<void> | void
   canChangePlugins?(method?: string): Promise<boolean>
@@ -44,6 +59,13 @@ interface StoredOperation { digest: string; operation: ManagementOperation; prep
 interface Request { request_id: string; method: string; params: Record<string, string> }
 /** Interrupted-execution recheck cadence; the adapter decides when evidence suffices. */
 const RECOVERY_POLL_MS = 10_000
+
+function validPreparedPluginImport(entry: PreparedPluginImport | undefined): entry is PreparedPluginImport {
+  return Boolean(entry && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(entry.snapshot_id)
+    && /^[0-9a-f]{64}$/.test(entry.sha256)
+    && Object.keys(entry).every(key => ['snapshot_id', 'sha256', 'online_release'].includes(key))
+    && (entry.online_release === undefined || validSelectedOnlineRelease(entry.online_release)))
+}
 
 function readOperations(file: string): Record<string, StoredOperation> {
   const operations: Record<string, StoredOperation> = Object.create(null)
@@ -58,13 +80,13 @@ function readOperations(file: string): Record<string, StoredOperation> {
     const op = entry?.operation
     if (!key || !entry || typeof entry.digest !== 'string' || !/^[0-9a-f]{64}$/.test(entry.digest)
       || !op || typeof op.operation_id !== 'string' || !op.operation_id
-      || !['start', 'stop', 'pair', 'import', 'enable', 'disable', 'uninstall'].includes(op.operation)
+      || !['start', 'stop', 'pair', 'import', 'enable', 'disable', 'uninstall', 'screen.stop'].includes(op.operation)
       || !['running', 'succeeded', 'failed', 'reconciling'].includes(op.status)
       || !Number.isSafeInteger(op.code) || typeof op.error !== 'string'
       || Object.keys(op).some(field => !['operation_id', 'operation', 'status', 'code', 'error', 'message'].includes(field))
       || (Object.hasOwn(op, 'message') && (typeof op.message !== 'string' || !op.message))
       || (op.status === 'failed' ? op.code < 1 || !op.error : op.code !== 0 || op.error !== '')) throw new ManagementError(11, '管理操作记录字段无效，原文件已保留')
-    if (entry.prepared_import && (op.operation !== 'import' || !/^[0-9a-f-]{36}$/.test(entry.prepared_import.snapshot_id) || !/^[0-9a-f]{64}$/.test(entry.prepared_import.sha256))) throw new ManagementError(11, '旧插件安装快照记录无效，原文件已保留')
+    if (entry.prepared_import !== undefined && (op.operation !== 'import' || !validPreparedPluginImport(entry.prepared_import))) throw new ManagementError(11, '旧插件安装快照记录无效，原文件已保留')
     // Projection only. Opening a management connection must never require rewriting
     // valid historical records or imply that an interrupted operation was completed.
     if (op.status === 'running') op.status = 'reconciling'
@@ -99,11 +121,13 @@ function parseRequest(input: unknown): Request {
     throw new ManagementError(1, '管理请求格式无效')
   }
   const fields: Record<string, string[]> = {
-    describe: [], getState: [], 'plugins.list': [], start: ['request_key'], stop: ['request_key'],
+    describe: [], getState: [], 'execution.summary': [], 'plugins.list': [], start: ['request_key'], stop: ['request_key'],
     pair: ['request_key', 'server', 'device_name', 'pairing_code'],
     'plugins.import': ['request_key', 'selection_ref'],
     'plugins.enable': ['request_key', 'installation_id'], 'plugins.disable': ['request_key', 'installation_id'],
     'plugins.uninstall': ['request_key', 'installation_id'], 'operations.get': ['operation_id'],
+    // screen.stop 走与其他变更方法相同的 request_key 幂等机制（可重复调用），外加会话编号
+    'screen.stop': ['request_key', 'session_id'],
   }
   const required = Object.hasOwn(fields, request.method) ? fields[request.method] : undefined
   const params = request.params as Record<string, unknown>
@@ -112,7 +136,7 @@ function parseRequest(input: unknown): Request {
   return request as unknown as Request
 }
 
-/** Candidate 0.3 producer. The caller must already be a trusted in-process/IPC adapter. */
+/** Candidate 0.4 producer. The caller must already be a trusted in-process/IPC adapter. */
 export class RuntimeHost {
   readonly instanceId = randomUUID()
   private revision = 0
@@ -151,6 +175,8 @@ export class RuntimeHost {
     }
     this.connection = adapter.device() ? 'offline' : 'unpaired'
     adapter.observePlugins?.(() => this.changed())
+    adapter.observeExecution?.(() => this.changed())
+    adapter.observeScreen?.(() => this.changed())
     this.operations = readOperations(this.operationsFile)
     if (existsSync(this.markerFile)) this.state = 'reconciling'
   }
@@ -241,8 +267,11 @@ export class RuntimeHost {
   }
   getState(): Record<string, unknown> {
     const device = this.startupFailure ? this.recoveryDevice : this.adapter.device()
+    // 契约 2.25（候选 0.4）：只在有画面会话时出现；故障只读模式下不查询适配器
+    const screen = this.startupFailure ? null : this.adapter.screenSummary?.() ?? null
     return { instance_id: this.instanceId, revision: this.revision, supervisor: this.supervisor,
       state: this.state, connection: this.connection, ...(device ? { device } : {}),
+      ...(screen ? { screen } : {}),
       ...(['reconciling', 'blocked'].includes(this.state) ? { blocked_reason: this.startupFailure?.message ?? (this.state === 'reconciling' && this.confirmingRecovery
         ? '正在确认上次的执行是否已退出；确认后将自动恢复，原配对和任务结果保留，不会重复执行。'
         : '旧执行尚未确认停止，请停止 Runtime 后重试；原配对和任务结果保留，不会重复执行。') } : {}) }
@@ -307,8 +336,14 @@ export class RuntimeHost {
       if (this.closed || this.closing) throw new ManagementError(4, 'Runtime管理连接已关闭')
       let result: unknown
       switch (request.method) {
-        case 'describe': result = { api_major: 1, host_version: this.version, features: ['events', ...(!this.startupFailure && this.adapter.mutatePlugin ? ['first_party_plugins'] : [])], instance_id: this.instanceId, revision: this.revision }; break
+        case 'describe': result = { api_major: 1, host_version: this.version, features: ['events', ...(!this.startupFailure && this.adapter.mutatePlugin ? ['first_party_plugins'] : []),
+          ...(!this.startupFailure && this.adapter.executionSummary ? ['execution_summary_v1'] : [])], instance_id: this.instanceId, revision: this.revision }; break
         case 'getState': result = this.getState(); break
+        case 'execution.summary': {
+          if (this.startupFailure) throw this.startupFailure
+          if (!this.adapter.executionSummary) throw new ManagementError(1, '当前Runtime不提供执行详情')
+          result = { instance_id: this.instanceId, revision: this.revision, ...this.adapter.executionSummary() }; break
+        }
         case 'plugins.list': {
           if (this.startupFailure) throw this.startupFailure
           const plugins = this.adapter.plugins?.() ?? []
@@ -358,8 +393,7 @@ export class RuntimeHost {
     if (request.method === 'plugins.import') {
       if (!this.adapter.preparePluginImport) throw new ManagementError(3, '本机文件选择通道尚未就绪')
       preparedImport = await this.adapter.preparePluginImport(request.params, { instance_id: this.instanceId })
-      if (!preparedImport || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(preparedImport.snapshot_id)
-        || !/^[0-9a-f]{64}$/.test(preparedImport.sha256) || Object.keys(preparedImport).sort().join(',') !== 'sha256,snapshot_id') throw new ManagementError(11, 'Host离线包快照记录无效')
+      if (!validPreparedPluginImport(preparedImport)) throw new ManagementError(11, 'Host离线包快照记录无效')
     }
     if (this.closed || this.closing) throw new ManagementError(4, 'Runtime管理连接已关闭')
     const operation: ManagementOperation = { operation_id: randomUUID(), operation: request.method.replace(/^plugins\./, ''), status: 'running', code: 0, error: '' }
@@ -427,6 +461,11 @@ export class RuntimeHost {
       return
     }
     switch (request.method) {
+      case 'screen.stop':
+        // 契约 2.25：本机停止/拒绝查看。与执行状态无关，可重复调用；未就绪时按不支持拒绝
+        if (!this.adapter.screenStop) throw new ManagementError(3, '画面查看管理尚未就绪')
+        this.adapter.screenStop(request.params.session_id!)
+        break
       case 'start':
         if (this.state === 'running') return
         if (this.state !== 'stopped') throw new ManagementError(11, 'Runtime尚未安全停止')

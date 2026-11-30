@@ -27,3 +27,18 @@ test('selection expiry, malformed snapshots, bounded timeout and disconnect fail
     assert.equal(ipc.sent.length, 1)
   }
 })
+
+test('the private H3 response accepts scoped online identity and refuses invalid version or mode', async () => {
+  for (const release of [
+    { plugin_id: 'ai.aidwork.weixin', version: '1.2.3', require_installed: true },
+    { plugin_id: 'ai.aidwork.weixin', version: '1.02.3', require_installed: true },
+    { plugin_id: 'ai.aidwork.weixin', version: '1.2.3', require_installed: 'yes' },
+  ]) {
+    const ipc = channel()
+    const pending = createRuntimePlatformIpc(ipc).takeSelectedPackage({ selection_ref: 'opaque', request_key: 'approved', instance_id: 'instance' })
+    ipc.reply({ kind: 'runtime_platform_response', id: ipc.sent[0]!.id, code: 0, error: '',
+      result: { staged_path: 'C:/trusted/stage.zip', size: 7, sha256: 'a'.repeat(64), online_release: release } })
+    if (release.version === '1.2.3' && release.require_installed === true) assert.deepEqual((await pending).online_release, release)
+    else await assert.rejects(pending, /快照无效/)
+  }
+})

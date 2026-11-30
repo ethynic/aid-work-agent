@@ -18,6 +18,8 @@ import { main } from '../src/cli.js'
 import { appendJournalEntry } from '../src/journal.js'
 import { ResultOutbox, resultOutboxDir } from '../src/resultOutbox.js'
 import { openRuntimeHost } from '../src/runtimeHost.js'
+import { dpapiProtect } from '../src/dpapi.js'
+import type { RecentExecution } from '@aid/local-tool-host-core'
 import { ManagementError } from '@aid/local-tool-host-core'
 
 function deferred<T>() {
@@ -147,6 +149,30 @@ test('independent: PollLoop drain preserves progress and successful result while
     assert.ok(stack.cloud.heartbeatCount(stack.token) > heartbeatsAtStop, 'Heartbeats must stay alive while an action drains')
     assert.equal(stack.cloud.getInvocation(next)?.state, 'queued', 'Stop closes new claim admission')
   } finally { await stack.stop() }
+})
+
+test('managed Runtime only restores its own device’s bounded execution summary after reopening', { skip: process.platform !== 'win32' }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'host-execution-detail-'))
+  const stored: RecentExecution = { invocation_id: 'previous-1', tool_name: 'boss_list_jobs', started_at: 1_000,
+    finished_at: 2_000, parallel: false, status: 'succeeded' }
+  try {
+    const metadata = join(home, 'execution-summary-v1.json')
+    const config = join(home, 'config.json')
+    writeFileSync(metadata, JSON.stringify({ version: 1, device_id: 'original', recent: { ...stored, arguments: ['private'], desktop_phase: 'reporting' } }))
+    writeFileSync(join(home, 'credentials.bin'), await dpapiProtect('f'.repeat(64)))
+    writeFileSync(config, JSON.stringify({ server: 'http://127.0.0.1:1', device_id: 'original' }))
+    const review = async (expected: RecentExecution | null) => {
+      const host = await openRuntimeHost({ home, supervisor: 'runtime_app', cleanGeneration: true })
+      try {
+        const reply = await host.request({ request_id: randomUUID(), method: 'execution.summary', params: {} })
+        assert.equal(reply.code, 0)
+        assert.deepEqual(reply.result, { instance_id: host.instanceId, revision: 0, active: [], recent: expected })
+      } finally { await host.dispose() }
+    }
+    await review(stored)
+    writeFileSync(config, JSON.stringify({ server: 'http://127.0.0.1:1', device_id: 'another' }))
+    await review(null)
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
 test('independent: real managed child uses inherited IPC, excludes missing providers and releases lease only after parent disconnect', { skip: process.platform !== 'win32' }, async () => {

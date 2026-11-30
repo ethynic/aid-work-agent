@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import yaml
-from pydantic import SecretStr, BaseModel, Field, validator
 from dotenv import load_dotenv
+from loguru import logger
+from pydantic import SecretStr, BaseModel, Field, model_validator, validator
 
 load_dotenv()
 
@@ -21,6 +22,9 @@ load_dotenv()
 _LLM_PROVIDERS = ("qwen", "zhipu", "deepseek")
 # 公开别名：模块外（如 API 层校验）统一 import 此名，不引用私有成员
 LLM_PROVIDERS = _LLM_PROVIDERS
+
+# 实时画面只下发 STUN 服务器地址；stun_urls 里只保留这两种协议（协议名不区分大小写）
+STUN_SCHEMES = ("stun", "stuns")
 
 
 class LLMProviderConfig(BaseModel):
@@ -783,6 +787,63 @@ class AgentRunnerConfig(BaseModel):
         return value
 
 
+class ScreenStreamConfig(BaseModel):
+    """Runtime 桌面实时画面（runtime-screen-stream-design.md 5.6）。
+
+    画面走 WebRTC 点对点直连，服务器只转交建连信令，所以这里只配 STUN、不配 TURN，
+    也不签发任何中转凭据。enabled=False 时六个接口返回 503，心跳不再带画面字段。
+    """
+    enabled: bool = True
+    # 为空时只有局域网直连可用，跨网络会以「当前网络无法直连」结束
+    stun_urls: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_means_default(cls, value):
+        """这一节里留空的值一律按缺省处理，不让只影响画面功能的配置错误拖垮服务启动。
+
+        YAML 里留空读出来是 None：整个 screen_stream: 节留空时 value 是 None，按空字典处理；
+        节里某个键留空（enabled:、stun_urls:）时是值为 None 的键，把它去掉，这个字段就用各自的缺省值
+        （enabled 缺省为真，stun_urls 缺省为空列表）。留空不记告警。
+        注意：模型里目前没有以 None 为有效值的字段，所以可以一律去掉；以后新增字段如果允许 None，
+        要在这里排除。
+        """
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if item is not None}
+        return value
+
+    @validator("stun_urls", pre=True)
+    @classmethod
+    def _stun_servers_only(cls, value):
+        """只保留协议是 stun 或 stuns 的地址（协议名不区分大小写），顺序不变。
+
+        共同契约 2.25：服务端只下发 STUN 地址。混进来的 TURN 地址（可能带凭据）、不带协议头的、
+        不是字符串的条目一律丢弃并告警；告警里只写丢弃了几条，不写地址。
+        这里不抛异常：只影响画面功能的配置错误，不该让整个服务起不来。
+        """
+        if not isinstance(value, list):
+            return value
+        kept = []
+        for url in value:
+            scheme, colon, _ = url.partition(":") if isinstance(url, str) else ("", "", "")
+            if colon and scheme.lower() in STUN_SCHEMES:
+                kept.append(url)
+        dropped = len(value) - len(kept)
+        if dropped:
+            logger.warning(f"后端日志：实时画面配置 screen_stream.stun_urls 里有 {dropped} 条不是 STUN 地址，已丢弃")
+        return kept
+
+
+class RuntimeReleasesConfig(BaseModel):
+    """Approved release files and the independent channel verification keys."""
+
+    root: str = ""
+    acceptance_public_key: str = ""
+    production_public_key: str = ""
+
+
 class NotificationPreviousKey(BaseModel):
     private_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     accept_until: datetime | None = None
@@ -867,6 +928,8 @@ class Settings(BaseModel):
     boss_visual: BossVisualConfig = Field(default_factory=BossVisualConfig)
     desktop_agent: DesktopAgentConfig = Field(default_factory=DesktopAgentConfig)
     agent_runner: AgentRunnerConfig = Field(default_factory=AgentRunnerConfig)
+    screen_stream: ScreenStreamConfig = Field(default_factory=ScreenStreamConfig)
+    runtime_releases: RuntimeReleasesConfig = Field(default_factory=RuntimeReleasesConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
@@ -1072,6 +1135,13 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
             push_cfg[field] = os.environ[name]
     if os.getenv('WEB_PUSH_VAPID_PREVIOUS_KEYS') is not None:
         push_cfg['previous_keys'] = json.loads(os.environ['WEB_PUSH_VAPID_PREVIOUS_KEYS'])
+
+    releases_cfg = yaml_config.get("runtime_releases") or {}
+    yaml_config["runtime_releases"] = releases_cfg
+    for field in ("root", "acceptance_public_key", "production_public_key"):
+        value = os.getenv("RUNTIME_RELEASES_" + field.upper())
+        if value is not None:
+            releases_cfg[field] = value
 
     runner_cfg = yaml_config.setdefault("agent_runner", {})
     if os.getenv("AGENT_RUNNER_WEB_ENABLED") is not None:

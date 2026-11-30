@@ -71,6 +71,12 @@ export function createManagementConsumer() {
         watermark = list.revision
       } else if (response.method === 'operations.get') {
         assert.equal(response.result.operation_id, request.params.operation_id)
+      } else if (response.method === 'execution.summary') {
+        assert.ok(instanceId, 'describe must precede execution summary')
+        if (response.result.instance_id !== instanceId || response.result.revision < watermark) {
+          pending.delete(response.request_id)
+          return { ignored: true }
+        }
       } else if (response.method !== 'plugins.list') {
         const operation = response.method === 'plugins.import' ? 'import' : response.method.replace('plugins.', '')
         assert.equal(response.result.operation, operation)

@@ -7,6 +7,7 @@ param(
     [Alias('Profile')][ValidateSet('acceptance', 'production')][string]$ReleaseProfile = 'acceptance',
     [string]$Signer,
     [string]$TrustRoots,
+    [string]$ReleasePublicKeyFile,
     [string]$ReleaseId,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$RuntimeVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BossVersion,
@@ -47,6 +48,8 @@ if ([string]::IsNullOrWhiteSpace($TrustRoots)) {
     }
 }
 $TrustRoots = [IO.Path]::GetFullPath($TrustRoots)
+if ($ReleasePublicKeyFile -and !$includeRuntime) { throw '-ReleasePublicKeyFile 仅适用于包含 Runtime 安装器的批次' }
+if ($ReleasePublicKeyFile) { $ReleasePublicKeyFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleasePublicKeyFile) }
 if ($includePlugin) { $Signer = [IO.Path]::GetFullPath($Signer) }
 function Read-Version {
     param([string]$Directory)
@@ -80,6 +83,7 @@ if ($Plan) {
         sourceRef = $SourceRef; isolated = $true; outputDirectory = $OutputDirectory
         signing = if ($includePlugin) { 'external-stable' } else { 'not_selected' }
         releaseId = if ($releaseIds.Count -eq 1) { @($releaseIds.Values)[0] } else { $ReleaseId }; releaseIds = $releaseIds; trustRoots = $TrustRoots
+        onlineReleaseTrust = [bool]$ReleasePublicKeyFile
         steps = @('isolate-source', 'shared-build', 'fixed-node') + $(if ($includeBoss) { @('boss-build') } else { @() }) + $(if ($includeWecom) { @('wecom-build') } else { @() }) + $(if ($includePlugin) { @('sign-plugin', 'verify-plugin') } else { @() }) + $(if ($includeRuntime) { @('runtime-build', 'package-installer', 'verify-runtime') } else { @() }) + $(if ($includeWecom -or ($includeBoss -and ($includeRuntime -or $TargetRuntimeResources))) { @('verify-target-runtime') } else { @() }) + @('delivery-zip')
     } | ConvertTo-Json -Depth 5
     return
@@ -128,7 +132,7 @@ if (!$WorkspacePrepared) {
         if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'LocaldbPythonDirectory', 'OutputDirectory')) { continue }
         if ($key -eq 'Unsigned') { if ($Unsigned) { $forward += '-Unsigned' }; continue }
         $value = $PSBoundParameters[$key]
-        if ($key -in @('TrustRoots', 'TargetRuntimeResources')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
+        if ($key -in @('TrustRoots', 'TargetRuntimeResources', 'ReleasePublicKeyFile')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
         $forward += @("-$key", [string]$value)
     }
     if ($includePlugin) { $forward += @('-Signer', $Signer) }
@@ -358,10 +362,12 @@ if ($includeRuntime) {
     Invoke-NpmAt 'clients/agent-tool-runtime' @('pack', '--pack-destination', $hostDir)
     $hostPackage = Join-Path $hostDir "agent-tool-runtime-$hostVersion.tgz"
     $hostSha = (Get-FileHash -LiteralPath $hostPackage -Algorithm SHA256).Hash.ToLowerInvariant()
-    Invoke-Checked $nodeExe @(
+    $prepareArguments = @(
         'clients/agent-desktop/scripts/prepare-runtime.mjs', '--profile', $ReleaseProfile,
         '--host-package', $hostPackage, '--host-sha256', $hostSha, '--trust-roots', $TrustRoots
     )
+    if ($ReleasePublicKeyFile) { $prepareArguments += @('--release-public-key', $ReleasePublicKeyFile) }
+    Invoke-Checked $nodeExe $prepareArguments
     if ($Unsigned -and $ReleaseProfile -eq 'production') {
         Invoke-NpmAt 'clients/agent-desktop' @('run', 'build')
         Invoke-Checked $nodeExe @('clients/agent-desktop/scripts/package-runtime-win.mjs', 'production', '--unsigned')

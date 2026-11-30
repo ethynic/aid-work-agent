@@ -29,6 +29,7 @@ interface Window {
     }>
     readonly credentials: import('@shared/platform/contracts').CredentialStore
     readonly runtimeHost?: import('../features/runtime/contracts').RuntimeManagementPort
+    readonly runtimeReleases?: import('../features/runtime/releaseContracts').RuntimeReleasePort
     readonly logs?: import('../features/runtime/logContracts').RuntimeLogsPort
     readonly system: Readonly<{
       openExternal(url: string): Promise<void>

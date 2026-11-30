@@ -37,7 +37,12 @@ const asar = path.join(resources, 'app.asar')
 const entries = listPackage(asar).map(file => file.replaceAll('\\', '/'))
 if (!entries.includes('/dist/electron/runtimeStartup.js')) throw new Error('Runtime login startup adapter missing from packaged app')
 if (!entries.includes('/dist/electron/runtimeUpdate.js') || !existsSync(path.join(path.dirname(product.hostEntry), 'native/RuntimeProcessSupervisor.exe'))) throw new Error('Runtime upgrade recovery assets missing')
-for (const required of ['/dist/electron/main.js', '/dist/electron/preload.cjs', '/dist/electron/productConfiguration.js', '/dist/electron/runtimeSupervisor.js', '/dist/electron/runtimeSelection.js', '/dist/renderer/index.html']) {
+for (const file of ['runtimeReleases', 'runtimeReleaseFiles', 'runtimeReleaseIndex', 'runtimeReleaseIntegration']) {
+  if (!entries.includes(`/dist/electron/${file}.js`)) throw new Error(`Runtime online release adapter missing: ${file}`)
+}
+if (!entries.includes('/node_modules/jsonc-parser/lib/umd/main.js')) throw new Error('Runtime strict release JSON parser missing')
+if (configFiles.some(file => file.path === 'config/runtime-release-public-key.json') && !product.releasePublicKey) throw new Error('Packaged release public key does not match the build profile')
+for (const required of ['/dist/electron/main.js', '/dist/electron/preload.cjs', '/dist/electron/screen-preload.cjs', '/dist/electron/productConfiguration.js', '/dist/electron/runtimeSupervisor.js', '/dist/electron/runtimeSelection.js', '/dist/renderer/index.html']) {
   if (!entries.includes(required)) throw new Error(`Runtime app.asar missing ${required}`)
 }
 for (const file of entries) {
