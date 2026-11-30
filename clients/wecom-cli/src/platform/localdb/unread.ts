@@ -324,7 +324,7 @@ export async function readLocaldbUnread(
       },
     }
     const latest = getState()
-    if (!admission.cacheOnly && latest?.scan_failure) putState({ ...latest, scan_failure: undefined })
+    if (latest?.scan_failure) putState({ ...latest, scan_failure: undefined })
     log({ type: 'db_success', stage: 'unread' })
   } catch (err) {
     failure = err
