@@ -27,7 +27,11 @@ function Send-WeComClick { param($Hwnd,$ScreenX,$ScreenY) [void]$script:actions.
 function Clear-WeComFocusedInput { param($Hwnd) [void]$script:actions.Add('clear');return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
 function Send-WeComAttachChordKey { param($Hwnd,$Vk) [void]$script:actions.Add('paste');return $true }
-function Send-WeComEnter { param($Hwnd) [void]$script:actions.Add('enter') }
+function Confirm-WeComComposerText { param($Hwnd,$Main,$Expected,$Clock) [void]$script:actions.Add('verify-composer') }
+function Send-WeComPostedKey { param($Hwnd,$Vk) [void]$script:actions.Add('close-selection') }
+function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
+function Write-WeComTextSendTrace { param($Clock,$Phase) }
+function Send-WeComEnter { param($Hwnd,[switch]$PassThru) [void]$script:actions.Add('enter'); if ($PassThru) { return @{down=$true;up=$true} } }
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
 function Write-DriverLog { param($Message) }
@@ -46,7 +50,7 @@ try {
     $r=Run-Scenario $true 'Peer'
     Assert-True ($r.failure -eq '') 'cached send should complete'
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
-    Assert-True (($r.actions -join ',') -eq 'search:Peer,copy-title,click-input,clear,clipboard:hello,paste,enter') 'title must be confirmed before draft clear and paste/Enter'
+    Assert-True (($r.actions -join ',') -eq 'search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
     Assert-True ($r.actions[0] -eq 'calibrate:Self') 'calibration must use verified self display name'

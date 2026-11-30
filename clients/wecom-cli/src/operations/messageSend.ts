@@ -217,7 +217,7 @@ export function createWecomMessageSendOperation(
           if (args.text.length > MAX_TEXT_LENGTH) {
             return `text 长度不能超过 ${MAX_TEXT_LENGTH} 字（请调用方分段发送）`
           }
-          // 单行与多行均清草稿并经剪贴板粘贴；发送前不回读输入文本。
+          // 发送驱动统一用剪贴板粘贴单行和多行文本，并在 Enter 前核对输入框正文。
           return null
         },
         async (opCtx, tracker) => {

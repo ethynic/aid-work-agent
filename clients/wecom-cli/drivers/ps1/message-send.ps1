@@ -18,6 +18,53 @@ function Write-DriverLog([string]$Msg) {
     Add-Content -LiteralPath $script:DriverLogPath -Encoding UTF8 -Value ('[' + [DateTime]::UtcNow.ToString('o') + '] ' + $Msg)
 }
 
+function Write-WeComTextSendTrace($Clock, [string]$Phase) {
+    # 诊断只记固定阶段与耗时，且写日志失败不得改变发送作用判定。
+    try { Write-DriverLog ('text_send phase=' + $Phase + ' elapsed_ms=' + $Clock.ElapsedMilliseconds) } catch {}
+}
+
+function Confirm-WeComComposerText([int64]$Hwnd, $Main, [string]$Expected, $Clock) {
+    $phase = 'composer_window_changed'
+    try {
+        if (-not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo ([IntPtr]$Hwnd)))) { throw 'window changed' }
+        $phase = 'composer_select_not_posted'
+        if (-not (Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x41)) { throw 'Ctrl+A not posted' }
+        # 粘贴完成后再取基线。最初写入剪贴板的正文不能充当回读证据。
+        $phase = 'composer_clipboard_state_failed'
+        $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
+        $phase = 'composer_copy_not_posted'
+        if (-not (Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43)) { throw 'Ctrl+C not posted' }
+        $phase = 'composer_copy_unconfirmed'
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $seq = [WeComWin32]::GetClipboardSequenceNumber()
+            if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+            $phase = 'composer_clipboard_changed'
+            $owner = [WeComWin32]::GetClipboardOwner()
+            $ownerPid = [uint32]0
+            if ($owner -eq [IntPtr]::Zero -or
+                [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid -or
+                $seq -ne [WeComWin32]::GetClipboardSequenceNumber()) { throw 'clipboard changed' }
+            $phase = 'composer_clipboard_read_failed'
+            Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin'
+            $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
+            $phase = 'composer_clipboard_changed'
+            if ($seq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
+                $owner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard changed' }
+            # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
+            $phase = 'composer_text_mismatch'
+            if (-not [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
+                $actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)) { throw 'composer mismatch' }
+            Write-WeComTextSendTrace $Clock 'composer_text_confirmed'
+            return
+        }
+        throw 'fresh copy missing'
+    } catch {
+        Write-WeComTextSendTrace $Clock $phase
+        Throw-DriverError 'UI_CHANGED' ('无法确认企业微信输入框已收到完整正文（' + $phase + '），未按 Enter')
+    }
+}
+
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $mainHwnd = Resolve-WeComMainWindow
@@ -48,17 +95,35 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     [void](Send-WeComClick -Hwnd $mainHwnd -ScreenX $screenX -ScreenY $screenY)
     Start-Sleep -Milliseconds 300
     if (-not (Clear-WeComFocusedInput -Hwnd $mainHwnd)) {
+        Write-WeComTextSendTrace $sw 'composer_clear_not_posted'
         Throw-DriverError 'UI_CHANGED' '输入区清理键未成功投递，未输入或发送消息'
     }
     # 文本一律走剪贴板粘贴；不立即恢复，以免企微异步 paste handler 读到旧内容。
     try { Set-Clipboard -Value $Text }
-    catch { Throw-DriverError 'CONFIG_MISSING' '发送文本剪贴板写入失败，未按 Enter' }
+    catch {
+        Write-WeComTextSendTrace $sw 'paste_clipboard_write_failed'
+        Throw-DriverError 'CONFIG_MISSING' '发送文本剪贴板写入失败，未按 Enter'
+    }
     if (-not (Send-WeComAttachChordKey -Hwnd $mainHwnd -Vk 0x56)) {
+        Write-WeComTextSendTrace $sw 'paste_not_posted'
         Throw-DriverError 'UI_CHANGED' 'Ctrl+V 未成功投递，未按 Enter'
     }
     Start-Sleep -Milliseconds 500
-    # Enter 后只允许 TS 用本地库对账；任何失败都不自动重发。
-    Send-WeComEnter -Hwnd $mainHwnd
+    Write-WeComTextSendTrace $sw 'paste_posted'
+    Confirm-WeComComposerText -Hwnd $mainHwnd -Main $main -Expected $Text -Clock $sw
+    # 复制会保留选区，方向键收起选区但不改正文。
+    [void](Send-WeComPostedKey -Hwnd $mainHwnd -Vk 0x27)
+    if (-not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
+        Write-WeComTextSendTrace $sw 'enter_window_changed'
+        Throw-DriverError 'UI_CHANGED' '正文核对后窗口已变化，未按 Enter'
+    }
+    # 只要 Enter 按下已入队，后续仅允许 TS 用本地库对账。
+    $entered = Send-WeComEnter -Hwnd $mainHwnd -PassThru
+    if (-not $entered.down) {
+        Write-WeComTextSendTrace $sw 'enter_down_not_posted'
+        Throw-DriverError 'UI_CHANGED' 'Enter 未成功投递，未发送消息'
+    }
+    Write-WeComTextSendTrace $sw $(if ($entered.up) { 'enter_posted' } else { 'enter_up_not_posted' })
     $sw.Stop()
     return @{
         navigate_required = $false
