@@ -276,16 +276,14 @@ Agent 生成回复文本
             "name": "售前咨询",
             "subagent_type": "sales-consultant",
             "welcome_message": "您好，我是AI智能客服，请问有什么可以帮您？",
-            "servicer_userid_list": ["zhangsan", "lisi"],
-            "allow_agent_transfer": true
+            "servicer_userid_list": ["zhangsan", "lisi"]
         },
         {
             "open_kfid": "wkyyyyyy",
             "name": "售后服务",
             "subagent_type": "after-sales",
             "welcome_message": "您好，我是售后AI助手，请描述您的问题。",
-            "servicer_userid_list": ["wangwu"],
-            "allow_agent_transfer": true
+            "servicer_userid_list": ["wangwu"]
         }
     ]
 }
@@ -302,8 +300,8 @@ Agent 生成回复文本
 | `kf_account` | 客服账号列表，支持一个配置对应多个客服账号 |
 | `kf_account[].open_kfid` | 客服账号 ID（创建客服账号时生成） |
 | `kf_account[].subagent_type` | 该客服账号绑定的子智能体类型 |
-| `kf_account[].servicer_userid_list` | 可转接的人工客服企微 userid 列表 |
-| `kf_account[].allow_agent_transfer` | 是否允许 Agent 主动转人工（默认 true） |
+| `kf_account[].servicer_userid_list` | 可转接的人工客服企微 userid 列表；留空 = 该账号不支持转人工 |
+| `kf_account[].allow_agent_transfer` | 【已废弃 2026-11-30】独立转人工开关已删除，是否可转人工由 `servicer_userid_list` 是否配置决定（留空=该账号不支持转人工）；存量键为惰性死数据，不再读取 |
 | `kf_account[].human_transfer_keywords` | 【已废弃】触发人工转接的关键词，不再使用 |
 
 ### 4.3 会话标识规则

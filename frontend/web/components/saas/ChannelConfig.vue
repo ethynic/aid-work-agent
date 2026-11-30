@@ -729,14 +729,7 @@
           <div>
             <label class="text-sm text-muted mb-1 block">人工接待人员（企微 userid）</label>
             <BaseInput v-model="kfForm.servicer_userid_list" placeholder="zhangsan, lisi" />
-            <p class="mt-0.5 text-xs text-muted">多个用逗号分隔；在企业微信「通讯录 → 组织架构」选中成员后，右侧信息面板中的「账号」即为 userid</p>
-          </div>
-          <div>
-            <label class="text-sm text-muted mb-1 block">转人工开关</label>
-            <div class="flex items-center h-10">
-              <input type="checkbox" v-model="kfForm.allow_agent_transfer" class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-              <span class="ml-2 text-sm text-default">允许 Agent 主动转人工</span>
-            </div>
+            <p class="mt-0.5 text-xs text-muted">多个用逗号分隔；在企业微信「通讯录 → 组织架构」选中成员后，右侧信息面板中的「账号」即为 userid；留空表示该账号不支持转人工</p>
           </div>
           <div>
             <label class="text-sm text-muted mb-1 block">到期日期</label>
@@ -967,7 +960,6 @@ const kfForm = ref({
   subagent_type: '',
   welcome_message: '',
   servicer_userid_list: '',
-  allow_agent_transfer: true,
   expire_at: '',
   credit_limit: '',
   qr_title: '',
@@ -1032,7 +1024,6 @@ function kfViewToStorage(acc: any) {
     name: acc.name || '',
     open_kfid: acc.open_kfid,
     subagent_type: acc.subagent_type || '',
-    allow_agent_transfer: acc.allow_agent_transfer !== false,
     tenant_user_id: acc.tenant_user_id || '',
     scene: acc.scene || '',
     contact_url: acc.contact_url || '',
@@ -1062,7 +1053,6 @@ function resetKfForm() {
     subagent_type: '',
     welcome_message: '',
     servicer_userid_list: '',
-    allow_agent_transfer: true,
     expire_at: '',
     credit_limit: '',
     qr_title: '',
@@ -1094,7 +1084,6 @@ function openKfAccountEdit(ch: any, acc: any) {
     subagent_type: acc.subagent_type || '',
     welcome_message: acc.welcome_message || '',
     servicer_userid_list: Array.isArray(acc.servicer_userid_list) ? acc.servicer_userid_list.join(', ') : (acc.servicer_userid_list || ''),
-    allow_agent_transfer: acc.allow_agent_transfer !== false,
     expire_at: acc.expire_at || '',
     credit_limit: acc.credit_limit !== undefined && acc.credit_limit !== null ? String(acc.credit_limit) : '',
     qr_title: acc.qr_title || '',
@@ -1193,7 +1182,6 @@ async function handleKfSubmit() {
     subagent_type: kfForm.value.subagent_type || undefined,
     // 始终传字符串：空串表示清空欢迎语，undefined 会被 JSON 丢弃导致后端视为"未传"不修改
     welcome_message: kfForm.value.welcome_message ?? '',
-    allow_agent_transfer: kfForm.value.allow_agent_transfer,
     expire_at: kfForm.value.expire_at || null,
     credit_limit: kfForm.value.credit_limit === '' ? 0 : Number(kfForm.value.credit_limit) || 0,
     qr_title: kfForm.value.qr_title || undefined,
