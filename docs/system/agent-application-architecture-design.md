@@ -366,7 +366,7 @@ Agent 执行结束和平台消息送达是两个事实。平台发送失败不�
 
 **文案只来自确定性策略，LLM 不参与**（2026-08-31/09-01 产品决策：删除 LLM 候选路径与 system watchdog 兜底，无策略命中的 turn 无论多慢都不提示）。解析顺序固定（`resolve_feedback_policy`，在 valid_tool_calls 解析后、首个 tool_start 前）：
 
-1. `skill_execute`：Skill `metadata.user_feedback.start_message`；
+1. `skill_execute`：Skill 的 `metadata.user_feedback.long_running` 为 `true` 时命中，文案取 `start_message`。已配置的技能包括旅游报价（`travel-quote`）和 Word/PDF 样版复刻（`doc-layout-clone`）；
 2. `delegate_to_subagent`：代码级固定文案，视为长任务；
 3. 普通工具：可选 `get_user_feedback(tool_args)`（如 Excel 仅 `fill_template` AI 路径命中）。
 

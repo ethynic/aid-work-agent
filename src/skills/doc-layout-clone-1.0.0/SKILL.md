@@ -14,6 +14,9 @@ description: >
 metadata:
   version: "1.5.0"
   author: aid-work-agent
+  user_feedback:
+    long_running: true
+    start_message: "正在按模板生成 Word 文档，可能需要一些时间，请耐心等待。"
 dependencies:
   - python-docx
   - pdf2docx
