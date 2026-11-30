@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| Word 服务层抽取与独立评测 | [调研](research/word-service-extraction-research.md) | Word 工具、样版复刻与业务技能的复用边界、基线和迁移前验收。 |
 | Runtime 与插件制品托管和升级 | [调研](research/runtime-yunxiao-artifact-distribution.md) | 云效免费额度、本地打包、Nginx 分发与 Windows 安装路径。 |
 | 微信 UIA 控件树间歇不可读 | [真机实验](research/weixin-uia-intermittent-20261126.md) | 微信 4.2.1.10 的好友只查和关窗未复现控件树丢失。 |
 | 通用浏览器工具重构选型 | [调研](research/browser-tool-rebuild-research.md) | 开源执行器选型、本机可见 Chrome 与 MCP 接入验证。 |

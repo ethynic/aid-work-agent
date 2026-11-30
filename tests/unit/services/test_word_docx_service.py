@@ -1,0 +1,318 @@
+"""Evaluate the service against a synthetic DOCX and independently read OOXML."""
+
+from base64 import b64decode
+from hashlib import sha256
+from io import BytesIO
+from zipfile import ZipFile
+
+from docx import Document
+from docx.enum.section import WD_SECTION_START
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches
+from lxml import etree
+import pytest
+
+from src.services.word import fill_layout, inspect_layout
+
+
+PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO"
+    "+/W84AAAAASUVORK5CYII="
+)
+NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+
+
+def _template(tmp_path):
+    path = tmp_path / "template.docx"
+    doc = Document()
+    body = doc.add_paragraph("项目：")
+    body.add_run("样例").bold = True
+    body.add_run("项目").italic = True
+    body.add_run("（固定）").add_picture(BytesIO(PNG), width=Inches(.15))
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("w:anchor"), "section")
+    run = OxmlElement("w:r")
+    link_text = OxmlElement("w:t")
+    link_text.text = "内部链接"
+    run.append(link_text)
+    link.append(run)
+    body._p.append(link)
+    doc.add_paragraph("备份：样例项目")
+    doc.add_paragraph("编号 A-42；数量 9")
+    doc.add_paragraph()
+    doc.sections[0].header.paragraphs[0].text = "客户：样例甲"
+    footer = doc.sections[0].footer.paragraphs[0]
+    footer.text = "页码："
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    footer._p.append(field)
+    table = doc.add_table(rows=4, cols=3)
+    table.style = "Table Grid"
+    table.columns[0].width = Inches(.75)
+    table.cell(0, 0).text = "名称"
+    table.cell(0, 1).text = "合并列"
+    table.cell(0, 2).text = "数量"
+    table.cell(1, 0).merge(table.cell(1, 1)).text = "样例条目"
+    table.cell(1, 2).text = "9"
+    table.cell(1, 0).paragraphs[0].runs[0].italic = True
+    table.cell(2, 0).text = "另一条样例"
+    table.cell(3, 0).text = "合计"
+    table.cell(3, 2).text = "9"
+    doc.add_section(WD_SECTION_START.NEW_PAGE)
+    doc.sections[-1].left_margin = Inches(1.2)
+    doc.add_paragraph("第二节静态内容")
+    doc.save(path)
+    return path
+
+
+def _plan(template, names):
+    return {
+        "template_sha256": sha256(template.read_bytes()).hexdigest(),
+        "fields": [
+            {"key": "project", "required": True, "value": "正式 Project",
+             "locators": [{"kind": "literal", "text": "样例项目", "where": "body", "paragraph_index": 0}]},
+            {"key": "number", "value": "B-7",
+             "locators": [{"kind": "regex", "pattern": r"A-\d+", "where": "body"}]},
+            {"key": "customer", "value": "新客户",
+             "locators": [{"kind": "after_label", "label": "客户：", "where": "headerfooter",
+                           "section": 0, "index": 0}]},
+            {"key": "zero", "value": 0,
+             "locators": [{"kind": "literal", "where": "body", "paragraph_index": 2, "text": "9"}]},
+            {"key": "false", "value": False,
+             "locators": [{"kind": "paragraph", "index": 3}]},
+        ],
+        "tables": [{
+            "table_index": 0, "sample_rows": [1, 2], "footer_rows": [3],
+            "rows": [[{"col": 0, "sample": "样例条目", "value": name},
+                      {"col": 2, "sample": "9", "value": index}]
+                     for index, name in enumerate(names, start=1)],
+            "total_cells": [{"footer_index": 0, "col": 2, "sample": "9", "value": len(names)}],
+        }],
+        "sample_values": ["样例条目", "另一条样例", "样例甲"],
+    }
+
+
+def _xml(path, member="word/document.xml"):
+    with ZipFile(path) as bundle:
+        return etree.fromstring(bundle.read(member))
+
+
+def _markup(root, xpath):
+    return [etree.tostring(node, method="c14n", exclusive=True) for node in root.xpath(xpath, namespaces=NS)]
+
+
+class TestContent:
+    def test_inspect_exposes_actual_anchors_and_merged_grid(self, tmp_path):
+        template = _template(tmp_path)
+        source_bytes = template.read_bytes()
+        result = inspect_layout(template)
+        anchors = {anchor["coord"] for anchor in result["anchors"]}
+        assert {"P000", "T0 R01 C00", "H0-0", "F0-0"} <= anchors
+        assert "项目：样例项目" in result["text"]
+        assert result["tables_schema"][0]["cols"] == 3
+        assert result["structure"]["tables"][0]["rows"][1]["cells"][1]["merged"] is True
+        assert result["template_sha256"] == sha256(source_bytes).hexdigest()
+        assert template.read_bytes() == source_bytes
+
+    @pytest.mark.parametrize("names", [[], ["一号"], ["一号", "二号", "三号"]])
+    def test_content_fills_only_target_areas_and_expands_rows(self, tmp_path, names):
+        template = _template(tmp_path)
+        old = template.read_bytes()
+        out = tmp_path / "result.docx"
+        result = fill_layout(template, out, _plan(template, names))
+        assert result["ok"] is True, result
+        doc = Document(out)
+        assert doc.paragraphs[0].text == "项目：正式 Project（固定）内部链接"
+        assert doc.paragraphs[1].text == "备份：样例项目"
+        assert doc.paragraphs[2].text == "编号 B-7；数量 0"
+        assert doc.paragraphs[3].text == "False"
+        assert doc.sections[0].header.paragraphs[0].text == "客户：新客户"
+        rows = doc.tables[0].rows
+        assert [row.cells[0].text for row in rows] == ["名称", *names, "合计"]
+        assert rows[-1].cells[2].text == str(len(names))
+        assert template.read_bytes() == old
+
+    @pytest.mark.parametrize("error,plan_key", [
+        ("template_mismatch", "template_sha256"),
+        ("missing_required", "fields"),
+        ("unmatched_locators", "cell_updates"),
+        ("sample_residue", "sample_values"),
+    ])
+    def test_invalid_result_does_not_publish_output(self, tmp_path, error, plan_key):
+        template = _template(tmp_path)
+        out = tmp_path / "result.docx"
+        out.write_bytes(b"previous result")
+        values = {
+            "template_sha256": "bad",
+            "fields": [{"key": "missing", "required": True, "locators": []}],
+            "cell_updates": [{"table": 0, "row": 3, "col": 2, "sample": "changed source", "value": 1}],
+            "sample_values": ["样例甲"],
+        }
+        report = fill_layout(template, out, {plan_key: values[plan_key]})
+        assert report["ok"] is False
+        assert report["output"] is None
+        assert any(item["code"] == error for item in report["errors"])
+        assert out.read_bytes() == b"previous result"
+
+    def test_sample_coordinates_required_and_static_cell_targets_exact_text(self, tmp_path):
+        template = _template(tmp_path)
+        out = tmp_path / "result.docx"
+        report = fill_layout(template, out, {"fields": [{
+            "key": "a", "value": "变更", "locators": [
+                {"kind": "cell", "table": 0, "row": 3, "col": 0, "sample": "合计"},
+            ],
+        }]})
+        assert report["ok"] is True
+        assert Document(out).tables[0].cell(3, 0).text == "变更"
+
+    def test_replacements_only_match_original_text_even_in_linked_headers(self, tmp_path):
+        template = _template(tmp_path)
+        out = tmp_path / "result.docx"
+        loc = {"where": "headerfooter", "part": "header"}
+        report = fill_layout(template, out, {"fields": [
+            {"key": "customer", "value": "客户", "locators": [{**loc, "text": "样例甲"}]},
+            {"key": "label", "value": "单位", "locators": [{**loc, "text": "客户"}]},
+        ]})
+        assert report["ok"], report
+        saved = Document(out)
+        assert len(saved.sections) == 2
+        assert saved.sections[1].header.is_linked_to_previous
+        assert saved.sections[0].header.paragraphs[0].text == "单位：客户"
+
+    @pytest.mark.parametrize("separator", ["\t", "\n"])
+    def test_after_label_fills_value_after_a_word_separator(self, tmp_path, separator):
+        template, out = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        paragraph = doc.add_paragraph("Project:")
+        paragraph.add_run(separator + "OLD CLIENT").bold = True
+        doc.save(template)
+        report = fill_layout(template, out, {"fields": [
+            {"key": "project", "required": True, "value": "NEW CLIENT",
+             "locators": [{"kind": "after_label", "label": "Project:", "where": "body"}]},
+        ]})
+        assert report["ok"], report
+        paragraph = Document(out).paragraphs[0]
+        assert paragraph.text == "Project:" + separator + "NEW CLIENT"
+        assert paragraph.runs[1].bold
+
+    def test_after_label_replaces_text_before_stop_and_preserves_word_controls(self, tmp_path):
+        template, out = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        paragraph = doc.add_paragraph("Project:")
+        paragraph.add_run("\tOLD CLIENT\nOld continuation; Notes: unchanged")
+        doc.save(template)
+        report = fill_layout(template, out, {"fields": [
+            {"key": "project", "required": True, "value": "NEW CLIENT", "locators": [
+                {"kind": "after_label", "label": "Project:", "stop": "; Notes:", "where": "body"},
+            ]},
+        ]})
+        assert report["ok"], report
+        assert Document(out).paragraphs[0].text == "Project:\tNEW CLIENT\n; Notes: unchanged"
+        for xpath in ("//w:tab", "//w:br"):
+            assert _markup(_xml(template), xpath) == _markup(_xml(out), xpath)
+
+    @pytest.mark.parametrize("protected", ["field", "link", "drawing"])
+    def test_after_label_without_editable_slot_does_not_cross_protected_markup(self, tmp_path, protected):
+        template, out = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        paragraph = doc.add_paragraph("Project:")
+        if protected == "field":
+            field = OxmlElement("w:fldSimple")
+            field.set(qn("w:instr"), "DATE")
+            paragraph._p.append(field)
+        elif protected == "link":
+            link = OxmlElement("w:hyperlink")
+            link.set(qn("w:anchor"), "section")
+            paragraph._p.append(link)
+        else:
+            paragraph.add_run().add_picture(BytesIO(PNG), width=Inches(.15))
+        paragraph.add_run("OLD CLIENT")
+        doc.save(template)
+        report = fill_layout(template, out, {"fields": [
+            {"key": "project", "required": True, "value": "NEW CLIENT",
+             "locators": [{"kind": "after_label", "label": "Project:", "where": "body"}]},
+        ]})
+        assert not report["ok"]
+        assert report["unmatched_locators"][0]["field"] == "project"
+        assert not out.exists()
+
+
+class TestLayout:
+    @pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
+    def test_inserted_line_break_and_tab_are_renderable_and_keep_run_style(self, tmp_path, line_break):
+        template = _template(tmp_path)
+        out = tmp_path / "result.docx"
+        report = fill_layout(template, out, {"fields": [
+            {"key": "project", "value": f"FIRSTLINE{line_break}SECONDLINE\tTAG",
+             "locators": [{"text": "样例项目", "where": "body", "paragraph_index": 0}]},
+        ]})
+        assert report["ok"] and report["layout"]["identical"], report
+        paragraph = Document(out).paragraphs[0]
+        assert paragraph.text == "项目：FIRSTLINE\nSECONDLINE\tTAG（固定）内部链接"
+        before, after = _xml(template), _xml(out)
+        first_run = "/w:document/w:body/w:p[1]/w:r[w:rPr/w:b]"
+        assert len(_markup(after, first_run + "/w:br")) == 1
+        assert len(_markup(after, first_run + "/w:tab")) == 1
+        for xpath in ("//w:rPr", "//w:drawing", "//w:hyperlink"):
+            assert _markup(before, xpath) == _markup(after, xpath)
+
+    def test_independent_xml_checks_preserve_width_runs_sections_fields_and_image(self, tmp_path):
+        template = _template(tmp_path)
+        out = tmp_path / "result.docx"
+        assert fill_layout(template, out, _plan(template, ["甲项", "乙项"]))["ok"]
+        before, after = _xml(template), _xml(out)
+        for xpath in (
+            "//w:sectPr",
+            "//w:tblGrid",
+            "//w:tblPr",
+            "/w:document/w:body/w:p[1]/w:r/w:rPr",
+            "//w:hyperlink",
+            "//w:drawing",
+        ):
+            assert _markup(before, xpath), xpath
+            assert _markup(before, xpath) == _markup(after, xpath), xpath
+        assert _markup(_xml(template, "word/footer1.xml"), "//w:fldSimple") == _markup(
+            _xml(out, "word/footer1.xml"), "//w:fldSimple"
+        )
+        assert _markup(before, "//w:tr[2]/w:tc[1]/w:tcPr") == _markup(
+            after, "//w:tr[2]/w:tc[1]/w:tcPr"
+        ) == _markup(after, "//w:tr[3]/w:tc[1]/w:tcPr")
+        with ZipFile(template) as source, ZipFile(out) as result:
+            assert source.read("word/media/image1.png") == result.read("word/media/image1.png")
+
+    def test_independent_xml_checks_detect_actual_style_and_width_drift(self, tmp_path):
+        template = _template(tmp_path)
+        changed = tmp_path / "changed.docx"
+        doc = Document(template)
+        doc.paragraphs[0].runs[1].bold = False
+        doc.tables[0].columns[0].width = Inches(1.5)
+        doc.save(changed)
+        assert _markup(_xml(template), "//w:rPr/w:b") != _markup(_xml(changed), "//w:rPr/w:b")
+        assert _markup(_xml(template), "//w:tblGrid") != _markup(_xml(changed), "//w:tblGrid")
+
+    def test_vertically_merged_sample_rows_fail_without_writing(self, tmp_path):
+        template = _template(tmp_path)
+        doc = Document(template)
+        doc.tables[0].cell(1, 2).merge(doc.tables[0].cell(2, 2))
+        doc.save(template)
+        out = tmp_path / "result.docx"
+        report = fill_layout(template, out, _plan(template, ["甲项"]))
+        assert not report["ok"]
+        assert any(item["code"] == "unsupported_vertical_merge" for item in report["errors"])
+        assert not out.exists()
+
+    def test_absent_headers_and_footers_stay_absent_after_inspection_and_fill(self, tmp_path):
+        template, out = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("项目：示例")
+        doc.save(template)
+        inspected = inspect_layout(template)
+        assert inspected["structure"]["headers"] == inspected["structure"]["footers"] == []
+        report = fill_layout(template, out, {"fields": [
+            {"key": "project", "value": "实际", "locators": [{"text": "示例"}]},
+        ]})
+        assert report["ok"], report
+        with ZipFile(template) as source, ZipFile(out) as result:
+            assert set(source.namelist()) == set(result.namelist())
+            assert not any(name.startswith(("word/header", "word/footer")) for name in result.namelist())

@@ -507,3 +507,38 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。保持现有设计�
 以下能力**永远不会实现**（2026-08-16 产品决策）：条件块（`{{#if}}`）、图片/富文本占位符值、脚注/尾注、vMerge 跨行循环、段落级循环。
 
 理由：模板引擎的职责边界是**确定性简单替换**（占位符 + 明细行循环，到此为止）；更复杂的文档结构不应靠增加模板语法复杂度实现，而应由 Agent 调度现有工具链自行生成——`scan_placeholders`/`read`/`analyze` 理解模板 → `md_to_word`（配合 #62 格式参考）按模板格式生成新内容 → `modify`/`format` 精修。人不需要也不应该搭建「带逻辑的模板」。
+
+## 12. DOCX 样版复刻服务
+
+首批实现结构与锚点提取、定位回填、动态表格和结果校验。此节描述原样版复刻。样式参考和显式占位符适用第 10、11 节。 [调研与基线](../../research/word-service-extraction-research.md) · [开发计划](../../plans/plan-word-docx-service.md)
+
+### 12.1 层级与接口
+
+| 层 | 契约 |
+| --- | --- |
+| `src/services/word/` | 同步 Python 文档能力。接收已授权的本地 DOCX 和确定性数据。以 `python-docx` 和 OOXML 操作实现。 |
+| `word_process` | 增加显式样版检查和回填。调用前解析附件权限，确定输出位置，按项目异步规范调度，按原流程用 `cp` 交付。 |
+| `doc-layout-clone` | 保留脚本、问答、取数、格式与计算、分析缓存流程。兼容适配层将旧计划和答案转换成已求值的文档操作。 |
+
+`inspect_layout(template_path)` 返回模板 SHA-256、结构记录、文本转储、可用于生成计划的 anchors 和 tables_schema。沿用 `P/T/H/F` 坐标，支持正文段落、顶层表格和默认页眉页脚。
+
+`fill_layout(template_path, output_path, plan)` 从源文件副本出发。计划为 JSON 可表达的结构，支持用检查返回的 `template_sha256` 绑定样版。
+
+- `fields` 含 `key`、`required`、`value` 和 `locators`。支持 `literal`、`regex`、`after_label`、`cell`、`paragraph` 和既有作用域、段落或表格坐标限制。定位项可覆盖 `value` 以保留调用方已计算的显示值。
+- `tables` 指定表索引、样板行、需保留的表尾行、逐行单元格写入列表和表尾写入。用源样板行克隆样式，明细可以为零行。支持横向合并，动态区域存在跨行合并时返回明确诊断。
+- `cell_updates` 指定固定表格单元格写入。显式给出的原文字串无法匹配时报告失败。`sample_values` 是调用方确认必须排除的样例文本，检测到残留则报告失败。旧技能报告的启发式样例提示继续由兼容层处理。
+- 返回 `ok`、命中或缺失诊断、动态表行数与版式检查结果。写入临时文件并复读校验，只有通过后才替换输出并返回可交付路径。源样版不可覆盖。候选实现可以离线导入和执行。
+
+替换仅影响目标文本。保留未命中的字体和段落属性、单元格布局、图片、链接和域。跨 Run 的新值继承起始位置的格式，同时保留 Run 属性和邻近内容。公式求值、来源规则和会话文件登记由调用方负责。
+
+检查结果的 `structure` 含 `paragraphs`、`tables`、`headers` 和 `footers`。坐标按原件从 0 开始，`compact_dump` 提供逐条文本，`text` 为合并的转储，`anchors` 提供坐标与原文。
+
+动态表的 `tables[]` 使用 `table_index`、`sample_rows`、`footer_rows`、`rows` 和 `total_cells`。每个 `rows[]` 是一行的写入列表，条目含 `col`、`value` 与可选的 `sample`。克隆首条声明的样板行，在原样板区域插入结果。表尾写入按 `footer_index` 指向保留行，或用 `row` 指向输出行。固定 `cell_updates[]` 使用输出的 `table`、`row`、`col`。
+
+文字定位在同一文本片段内跨 Run。`after_label` 可越过既有制表符和软换行，在同一段落内填写标签后的首个值片段。声明的 `stop` 命中时限定整段替换范围，原控制节点保留。域、绘图、分页、分栏和不同链接隔开编辑范围。标签后只有这些边界而无编辑槽位时报告未命中。回填内容的 CRLF、CR、LF 和制表符写为 Word 控制节点，并在复读成品时检查这些节点。相同物理页眉因节链接出现多个坐标时，单个定位只命中一次。字段定位使用源坐标，明细行的数据由动态表写入。报告使用 `fields_total`、`fields_filled`、`missing_required`、`unmatched_locators`、`tables`、`layout`、`sample_residue` 和带稳定代码的 `errors`。
+
+### 12.2 独立评测与入口切换
+
+1. 用包含中英文、重复样例、混合格式、页眉页脚、图片或域、多节与合并表格的固定合成样本直接导入服务。内容检查覆盖目标值、未授权区域、缺失、零值和零行。版式使用独立 OOXML 读取核对节属性、Run 属性、表格列宽、合并、行样式及页眉页脚等，能识别加粗和列宽变化。复杂样本在相同渲染器和字体环境检查。
+2. 通过评测与审查后，为 `word_process` 增加显式 `layout_action`，值为 `inspect` 或 `fill`。经可信附件解析取得样版，`fill` 携带 `layout_plan`。缺资料时由 Agent 继续采集。回填在执行前发出既有机制的等待提示。
+3. DOCX 技能脚本调用同一服务，回归参数、stdin、报告及旧 `service_tables`、公式、依赖和缓存行为。PDF 链路单独评测选页、可编辑性和版式，评测结果独立于 DOCX 接入。

@@ -1,0 +1,45 @@
+# Word DOCX 样版复刻服务开发计划
+
+## 开发进度
+
+| 阶段 | 内容 | 状态 | 完成记录 |
+| --- | --- | --- | --- |
+| Phase 1 | 独立 DOCX 服务与内容、版式评测 | ✅ 完成（2026-11-30） | 内容 16、版式 7、旧 DOCX 18 通过，独立渲染与源码审查通过 |
+| Phase 2 | 接入 word_process 和 doc-layout-clone | 📋 待开发 | 依赖 Phase 1 评测通过 |
+| PDF 评测 | 现有 PDF 样版路径独立评测 | ✅ 完成（2026-11-30） | 文本可部分使用，版式复刻未通过 |
+
+## 范围和验证环境
+
+首批实现 DOCX 样版复刻的结构检查、定位、动态清单和结果校验。按 [Word 工具设计第 12 节](../tools/word/word_tool_design.md#12-docx-样版复刻服务) 执行，其他 Word 功能按现有契约回归。
+
+开发与验证在 `codex/word-docx-service` 独立工作区进行。使用 WSL2 Ubuntu-22.04 Docker Linux 引擎，`docker-compose.dev-tools.yml` 将所选工作区挂载到 `/app`，测试隔离网络和业务数据库。 [开发环境手册](../guides/development/local-dev-environments.md)
+
+## Phase 1 独立服务和评测
+
+1. 在 `src/services/word/` 提供结构检查与确定性回填。计划错误、关键字段缺失或输出验收失败时给出诊断。
+2. 内容正确性与版式保真分别评测。覆盖正文、表格、页眉页脚、重复定位、跨 Run、0/False、0/1/多行、样例残留、样版绑定、失败无输出与源文件不变。对独立 OOXML 断言加入改动加粗和列宽的对照，固定渲染器核对复杂样本。
+3. 验证 import 边界和既有 DOCX 技能基线。开发自测、独立验证和源码审查通过后标记完成，再进入 Phase 2。
+
+独立验证使用 `tests/unit/services/test_word_docx_service.py::TestContent`、`::TestLayout` 和 `tests/unit/test_doc_layout_clone.py -k 'not pdf_template_conversion'`，均以容器 `-p no:cacheprovider -q` 执行。编译及离线导入通过。独立合成样本覆盖 0、1、2 行、标签后制表符、跨槽停止位置和多行内容。LibreOffice 对照保留页数、固定锚点和图片位置。修改加粗、列宽与页面位置的负向对照可检出差异。复测验证多行和标签旧值残留两个发现已修复。评测范围为 OOXML 和 LibreOffice 渲染。
+
+## Phase 2 工具与技能适配
+
+1. 为 `word_process` 增加显式 DOCX 样版操作和等待文案，兼容既有入参、返回和 `cp` 交付，验证实际工具入口和文件授权。
+2. 技能脚本基于部署时项目路径导入服务。回归脚本参数、缓存、stdin、报告与旧计划。
+3. 回归典型旧 Word 入口和原 DOCX 技能。完成后更新设计和索引。
+
+## PDF 独立评测
+
+使用合成样本评估现有 `pdf2docx` 主转换与 PyMuPDF 文本降级。验证文本型和图像型 PDF、指定页、重复提交不同页范围、输出 JSON、生成物可编辑性及版式。记录依赖版本、覆盖率和实际变化。DOCX 按自身准入条件接入。
+
+评测基线 `d3dc687fd`，使用 WSL2 Docker 中临时依赖卷运行，`pdf2docx 0.5.8`、`PyMuPDF 1.28.2`、`python-docx 1.2.0`、`opencv-python-headless 5.1.0.95`。分别使用两页文本和表格 PDF、同页栅格化的扫描件及强制转换器失败的文本降级样本。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 文本 PDF 全新输出，指定第 2 页 | 文本覆盖率 1.0。输出只含第 2 页，Word 中 2×2 表格可编辑。LibreOffice 重渲染保留 6 条矢量路径及 18 pt 标题，标题基线下移约 5.4 pt。 |
+| 重复转换，同一输出路径由第 1 页切到第 2 页 | 转换器命中缓存，文档仍为第 1 页。覆盖率 0.667，报告无警告。 |
+| 扫描件 | 文档保留一张图，正文可编辑文字为零，覆盖率无值。有提示建议提供 Word 原件或先 OCR。 |
+| 强制文本流降级，指定第 2 页 | 文本覆盖率 1.0，输出为第 2 页。可编辑文字保留，表格结构丢失。报告明确说明降级。 |
+| 现有 `prep.py` CLI 转换用例 | `tests/unit/test_doc_layout_clone.py -k test_pdf_template_conversion` 显式补依赖后失败。命令返回成功，标准输出含 `fitz` 警告，整段 JSON 解析失败。 |
+
+结论为 PDF 版式复刻尚不具备接入条件。重新评测至少覆盖缓存按选页和转换参数隔离、机器可读输出和扫描件可编辑性。
