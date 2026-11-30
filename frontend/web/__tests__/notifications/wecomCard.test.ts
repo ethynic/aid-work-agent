@@ -55,6 +55,7 @@ describe('wecom task notify card', () => {
     bindConfirm.mockResolvedValue({ success: true, userid: 'zhangsan', name: '张三', target_registered: true })
     const wrapper = makeCard()
     await flushPromises()
+    expect(wrapper.findAll('button').some(button => button.text() === '绑定企微')).toBe(false)
     expect(suggest).not.toHaveBeenCalled()
     expect(bindConfirm).not.toHaveBeenCalled()
     expect(bindUrl).not.toHaveBeenCalled()
@@ -96,12 +97,13 @@ describe('wecom task notify card', () => {
 
   it('opens the wecom authorize page in a new window on PC instead of rendering a QR code', async () => {
     status.mockResolvedValue(availableUnbound)
+    suggest.mockResolvedValue({ matched: false })
     bindUrl.mockResolvedValue({ success: true, state: 's', oauth_url: 'https://open.weixin.qq.com/connect/oauth2/authorize',
       qr_url: 'https://open.work.weixin.qq.com/wwopen/sso/qrConnect' })
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const wrapper = makeCard()
     await flushPromises()
-    await wrapper.findAll('button').find(b => b.text() === '绑定企微')!.trigger('click')
+    await wrapper.get('[role="switch"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('在企微中扫码确认后本页将自动完成绑定')
     expect(wrapper.text()).not.toContain('企微绑定二维码')
@@ -130,16 +132,17 @@ describe('wecom task notify card', () => {
   it('stores bind context per state so concurrent tabs do not overwrite each other', async () => {
     // 复审 2：两个标签页各拿不同 state，上下文按 state 分键互不覆盖
     status.mockResolvedValue(availableUnbound)
+    suggest.mockResolvedValue({ matched: false })
     const bindInfo = (state: string) => ({ success: true, state, oauth_url: 'https://oauth', qr_url: 'https://qr' })
     bindUrl.mockResolvedValueOnce(bindInfo('s1'))
     bindUrl.mockResolvedValueOnce(bindInfo('s2'))
     const first = makeCard()
     await flushPromises()
-    await first.findAll('button').find(b => b.text() === '绑定企微')!.trigger('click')
+    await first.get('[role="switch"]').trigger('click')
     await flushPromises()
     const second = makeCard()
     await flushPromises()
-    await second.findAll('button').find(b => b.text() === '绑定企微')!.trigger('click')
+    await second.get('[role="switch"]').trigger('click')
     await flushPromises()
     expect(JSON.parse(localStorage.getItem('wecom-bind-context:s1')!).token_key).toBe('saas_token')
     expect(JSON.parse(localStorage.getItem('wecom-bind-context:s2')!).token_key).toBe('saas_token')
@@ -149,6 +152,7 @@ describe('wecom task notify card', () => {
   it('stores the initiating tenant from the tenant-scoped route', async () => {
     // 复审 3：租户设置页发起时存租户段，回调页据此带 X-Tenant-Id
     status.mockResolvedValue(availableUnbound)
+    suggest.mockResolvedValue({ matched: false })
     bindUrl.mockResolvedValue({ success: true, state: 's', oauth_url: 'https://oauth', qr_url: 'https://qr' })
     const router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/t/:tenant_id/notifications', component: { template: '<div />' }, children: [{ path: '', component: { template: '<div />' } }] },
@@ -157,7 +161,7 @@ describe('wecom task notify card', () => {
     await router.push('/t/tenant-9/notifications'); await router.isReady()
     const wrapper = mount(WecomTaskNotifyCard, { global: { plugins: [router], stubs: { teleport: true } } })
     await flushPromises()
-    await wrapper.findAll('button').find(b => b.text() === '绑定企微')!.trigger('click')
+    await wrapper.get('[role="switch"]').trigger('click')
     await flushPromises()
     const context = JSON.parse(localStorage.getItem('wecom-bind-context:s')!)
     expect(context.tenant).toBe('tenant-9')
@@ -201,7 +205,9 @@ describe('wecom task notify card', () => {
     await flushPromises()
     expect(unbind).toHaveBeenCalled()
     expect(wrapper.text()).toContain('已解绑企微账号')
-    expect(wrapper.text()).toContain('绑定企微')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('解绑')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('绑定企微')
+    expect(wrapper.get('[role="switch"]').attributes('disabled')).toBeUndefined()
     expect(suggest).not.toHaveBeenCalled()
     expect(bindConfirm).not.toHaveBeenCalled()
     expect(bindUrl).not.toHaveBeenCalled()
