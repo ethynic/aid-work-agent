@@ -1,15 +1,17 @@
-# Runtime、BOSS 与 WeCom 统一打包手册
+# Runtime 与插件统一打包手册
 
-从仓库根目录使用 [release-batch.ps1](../../../clients/agent-desktop/scripts/release-batch.ps1)。三件一起出包用 `-Component All`，只更新一个组件用 `Runtime`、`Boss` 或 `Wecom`。先带 `-Plan` 核对组件、源码引用和交付位置，确认后去掉 `-Plan` 执行。
+从仓库根目录使用 [release-batch.ps1](../../../clients/agent-desktop/scripts/release-batch.ps1)。验收批次用 `-Component All` 构建 Runtime 和全部四个插件。先带 `-Plan` 核对组件、源码及交付位置，确认后去掉 `-Plan` 执行。
 
 ## 1. 选组件与交付格式
 
 | `-Component` | 本批交付 |
 |---|---|
-| `All` | 1 个 Runtime 安装器、BOSS 和 WeCom 各 1 个可导入插件 |
+| `All` | 验收批次包含 Runtime、BOSS、企业微信、微信和浏览器。正式本地出包包含 Runtime、BOSS 和企业微信。 |
 | `Runtime` | 仅 Runtime Windows x64 安装器 `.exe` |
 | `Boss` | 仅 `boss-<版本>.aidplugin.zip` |
 | `Wecom` | 仅 `wecom-<版本>.aidplugin.zip` |
+| `Weixin` | 仅 `weixin-<版本>.aidplugin.zip` |
+| `Browser` | 仅 `browser-<版本>.aidplugin.zip` |
 | `Both`（旧默认） | Runtime＋BOSS |
 | `RuntimeWecom` | Runtime＋WeCom |
 
@@ -34,7 +36,7 @@ python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output (Join-Pa
 - 既有 Runtime 1.x、BOSS CLI 与 WeCom CLI 的交付使用原 `主版本.次版本` 约定（如 `1.0`、`1.1`）。npm、安装器和离线插件清单继续使用三段式版本（如 `1.0.0`、`1.1.0`）。
 - 每批默认从当前检出的 Git 提交（`HEAD`）打包，脚本将解析后的 SHA 写入 `build-info.json` 的 `baseCommit`。先确认当前分支包含本次所选组件的改动。需要覆盖默认来源时，可用 `-SourceRef` 指定分支、标签或历史提交。
 - 脚本在 `%TEMP%\aid-release-…\workspace` 归档已提交源码，仅叠加入口列明的打包相关文件。未提交的业务源码不会进入包。仓库工作区中的版本和锁文件由各自开发任务维护。
-- `-RuntimeVersion`、`-BossVersion`、`-WecomVersion` 可分别设置，省略时取源码提交中的版本。显式版本只写隔离副本，不会把旧源码变成新版本的实现。新内容应使用新版本与发行 ID，已经交付的版本及摘要保留用于追溯。
+- `-RuntimeVersion`、`-BossVersion`、`-WecomVersion`、`-WeixinVersion`、`-BrowserVersion` 可分别设置，省略时取源码提交中的版本。显式版本只写隔离副本，不会把旧源码变成新版本的实现。新内容应使用新版本与发行 ID，已经交付的版本及摘要保留用于追溯。
 - `-Plan` 只查看计划，不运行 Git 或 npm，不读签名配置，不生成文件。未显式指定的版本和相应发行 ID 在计划里留空，实际出包时从隔离源码解析。
 
 ## 4. 稳定签名者与公开信任
@@ -78,7 +80,7 @@ Write-Output "可用签名配置：$signer"
 ```powershell
 $release = 'clients/agent-desktop/scripts/release-batch.ps1'
 
-# 三件一起出，先核对计划
+# 验收全组件先核对计划
 powershell.exe -NoProfile -File $release -Component All -Plan
 powershell.exe -NoProfile -File $release -Component All
 
@@ -86,6 +88,8 @@ powershell.exe -NoProfile -File $release -Component All
 powershell.exe -NoProfile -File $release -Component Runtime
 powershell.exe -NoProfile -File $release -Component Boss
 powershell.exe -NoProfile -File $release -Component Wecom
+powershell.exe -NoProfile -File $release -Component Weixin
+powershell.exe -NoProfile -File $release -Component Browser
 
 # 单插件核对指定 Runtime 的实际 resources 或 resources/runtime 目录
 powershell.exe -NoProfile -File $release -Component Boss -TargetRuntimeResources 'C:\target-runtime\resources'
@@ -94,34 +98,20 @@ powershell.exe -NoProfile -File $release -Component Wecom -TargetRuntimeResource
 
 可用 `git show HEAD:clients/wecom-cli/package.json` 核对当前提交的源码版本，BOSS 和 Runtime 分别查看 `clients/boss-resume-assistant/package.json` 与 `clients/agent-desktop/package.json`。
 
-默认交付到当前 Windows 用户的「下载」→ `AID-Work-Releases`，可用 `explorer.exe shell:Downloads` 打开下载目录，或用 `-OutputDirectory` 覆盖位置。成功时脚本输出批次目录和 ZIP 的完整路径。构建临时文件在 Temp，签名配置及便携 Python 仍在构建目录。
+默认交付到「下载 → AID-Work-Releases」。单件批次放在 `runtime`、`boss`、`wecom`、`weixin` 或 `browser` 目录，组合批次放在 `combined`。每批内各组件也有独立目录，ZIP 和 `SHA256SUMS.txt` 沿用相同的相对路径。可用 `-OutputDirectory` 覆盖交付根。脚本会输出本批目录和 ZIP 的完整路径。
 
 ## 6. 其他包形态
 
 - **BOSS 独立 npm CLI**供 `npm install -g` 和外部 MCP Host 使用。先在 Windows x64 构建机执行 `npm --prefix clients/shared ci --ignore-scripts` 和 `npm --prefix clients/boss-resume-assistant ci --ignore-scripts`，再从仓库根用 Git Bash 执行 `bash clients/boss-resume-assistant/scripts/pack-release.sh`。该入口输出 `clients/boss-resume-assistant/boss-resume-assistant-<版本>.tgz`。它会随包带上共享 Win32 模块及 koffi 原生依赖。直接运行 `npm pack` 会留下客户机无法解析的仓库相对依赖。独立包交付前在空目录安装，验证 `createKoffiApi()` 可实例化，不能只跑 `version --json`。客户机需 Node ≥ 22 且可访问 npm registry。
 - **WeCom**走表中的签名离线插件入口。当前未维护独立 npm 交付流程。
-- **浏览器**使用 `clients/runtime-plugin-packaging/package.mjs --provider browser`，传入 `--node`、`--output`、`--signer` 和不可复用的 `--release-id`。配套验收 Runtime 需包含 `aidwork-acceptance-browser-v1` 公开根。构建机的签名配置位于 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-browser-v1\signer.json`。导入前用目标 Runtime 的固定 Node 和公开根执行 `verify-offline.py`。 [浏览器插件设计](../../tools/browser/browser_tool_rebuild_design.md)
+- **浏览器**使用 `-Component Browser` 或纳入验收 `All`。签名配置默认取 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-browser-v1\signer.json`，可用 `-BrowserSigner` 覆盖。配套验收 Runtime 需包含 `aidwork-acceptance-browser-v1` 公开根。 [浏览器插件设计](../../tools/browser/browser_tool_rebuild_design.md)
 - **隔离试验**可在独立输出目录显式运行 `package.mjs --test --test-key-id aid-isolated-<唯一值>`，传入所需 Provider 和固定 Node 等参数。随机测试根随该次实验产物单独保存，仅供隔离测试环境。容器格式与低层参数见[插件打包说明](../../../clients/runtime-plugin-packaging/README.md)。
 
 ### 微信 CLI 验收包
 
 微信 CLI 使用独立验收发布者 `aidwork-acceptance-weixin-v1`。验收登记表中的公开根仅授权 `ai.aidwork.weixin`，标记为 `test_only`。签名配置和私钥留在构建机。验收 Runtime 与服务端各自从验收配置加载该公开根。
 
-从包含目标版本的源码构建微信 CLI。签名使用构建机的配置文件路径，验包使用目标 Runtime 自带的公开根。微信 CLI 的版本由包目录的 npm 版本及锁文件维护。
-
-```powershell
-$signer = Join-Path $env:LOCALAPPDATA 'AidWorkBuild/signers/acceptance-weixin-v1/signer.json'
-$version = (Get-Content -Raw clients/weixin-cli/package.json | ConvertFrom-Json).version
-$releaseId = "weixin-$version-acceptance-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-$npmCli = Join-Path (Split-Path -Parent (Get-Command npm.cmd).Source) 'node_modules/npm/bin/npm-cli.js'
-npm.cmd --prefix clients/weixin-cli ci --ignore-scripts
-npm.cmd --prefix clients/weixin-cli run build:main
-npm.cmd --prefix clients/runtime-plugin-packaging ci --ignore-scripts
-& $fixedNode clients/runtime-plugin-packaging/package.mjs --provider weixin --node $fixedNode --npm-cli $npmCli --output $outputDirectory --signer $signer --release-id $releaseId
-python.exe clients/runtime-plugin-packaging/verify-offline.py --directory $outputDirectory --node $fixedNode --trust-roots $runtimeTrustRoots
-```
-
-用目标 Runtime 的固定 Node 路径设置 `$fixedNode`，用目标 Runtime 的 `resources/runtime/trust-roots.json` 路径设置 `$runtimeTrustRoots`，并为 `$outputDirectory` 指定本批新目录。产物为 `weixin-<版本>.aidplugin.zip`。已经安装的验收版如果未包含微信验收根，先使用包含该根的配套 Runtime，再通过离线包入口导入。设备上报的清单仍由服务端验签。连接中心验收记录见[开发计划](../../plans/plan-weixin-agent.md#phase-3-配套验收)。
+独立打微信验收包使用 `-Component Weixin`。签名配置默认取 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-weixin-v1\signer.json`，可用 `-WeixinSigner` 覆盖。传 `-TargetRuntimeResources` 可对目标 Runtime 验包。已安装的验收版如果缺少微信验收根，先升级到配套 Runtime，再导入本批 `weixin-<版本>.aidplugin.zip`。 [连接中心配套验收](../../plans/plan-weixin-agent.md#phase-3-配套验收)
 
 ## 7. 验包与证据
 

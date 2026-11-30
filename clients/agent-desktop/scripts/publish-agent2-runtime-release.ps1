@@ -52,8 +52,15 @@ if (-not (Test-Path -LiteralPath $SigningKey -PathType Leaf)) { throw '找不到
 $publisher = Join-Path $PSScriptRoot 'publish-runtime-release.py'
 $serverHelper = Join-Path $repo 'deploy/agent2_publish_runtime_release.sh'
 $trust = '/app/configs/runtime-plugin-trust/acceptance-roots.json'
-foreach ($delivery in $deliveries) {
-    if (Get-ChildItem -LiteralPath $delivery -File -Filter '*.aidplugin.zip') {
+$artifactDirectories = foreach ($delivery in $deliveries) {
+    $delivery
+    foreach ($component in 'runtime', 'boss', 'wecom', 'weixin', 'browser') {
+        $child = Join-Path $delivery $component
+        if (Test-Path -LiteralPath $child -PathType Container) { $child }
+    }
+}
+foreach ($directory in $artifactDirectories) {
+    if (Get-ChildItem -LiteralPath $directory -File -Filter '*.aidplugin.zip') {
         $nodeDeps = Join-Path $repo 'clients/runtime-plugin-packaging/node_modules'
         if (-not (Test-Path -LiteralPath (Join-Path $nodeDeps 'canonicalize/package.json')) -or
             -not (Test-Path -LiteralPath (Join-Path $nodeDeps 'yazl/package.json'))) {

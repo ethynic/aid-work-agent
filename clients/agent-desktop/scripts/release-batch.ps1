@@ -1,17 +1,21 @@
 ﻿# 按 docs/guides/deployment/runtime-boss-release-guide.md 所述独立组件打包入口（配套入口，文档为语义权威）。
 # stage 9 内置文件占用自愈：workspace 内编辑器/索引器对刚复制文件的短暂监视锁
 # （2026-10-21 实跑两次复现，RM API 实证占用者为 VS Code 文件 watcher）会导致
-# Compress-Archive PermissionDenied——失败时用 Restart Manager 诊断占用者并退避重试。
+# ZIP 写入时的 PermissionDenied——失败时用 Restart Manager 诊断占用者并退避重试。
 param(
-    [ValidateSet('All', 'Both', 'Runtime', 'Boss', 'Wecom', 'RuntimeWecom')][string]$Component = 'Both',
+    [ValidateSet('All', 'Both', 'Runtime', 'Boss', 'Wecom', 'Weixin', 'Browser', 'RuntimeWecom')][string]$Component = 'Both',
     [Alias('Profile')][ValidateSet('acceptance', 'production')][string]$ReleaseProfile = 'acceptance',
     [string]$Signer,
+    [string]$WeixinSigner,
+    [string]$BrowserSigner,
     [string]$TrustRoots,
     [string]$ReleasePublicKeyFile,
     [string]$ReleaseId,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$RuntimeVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BossVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WecomVersion,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WeixinVersion,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BrowserVersion,
     [string]$LocaldbPythonDirectory,
     [string]$TargetRuntimeResources,
     [string]$SourceRef = 'HEAD',
@@ -27,9 +31,26 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $includeRuntime = $Component -in @('All', 'Both', 'Runtime', 'RuntimeWecom')
-$includeBoss = $Component -in @('All', 'Both', 'Boss')
-$includeWecom = $Component -in @('All', 'Wecom', 'RuntimeWecom')
-$includePlugin = $includeBoss -or $includeWecom
+$providers = @(switch ($Component) {
+    'All' {
+        'boss'; 'wecom'
+        if ($ReleaseProfile -eq 'acceptance') { 'weixin'; 'browser' }
+    }
+    { $_ -in 'Both', 'Boss' } { 'boss' }
+    { $_ -in 'RuntimeWecom', 'Wecom' } { 'wecom' }
+    'Weixin' { 'weixin' }
+    'Browser' { 'browser' }
+})
+$includeBoss = 'boss' -in $providers
+$includeWecom = 'wecom' -in $providers
+$includePlugin = $providers.Count -gt 0
+$category = if ($includeRuntime -and $includePlugin) { 'combined' } else { $Component.ToLowerInvariant() }
+$pluginDefinitions = @{
+    boss = @{ directory = 'clients/boss-resume-assistant'; display = 'BOSS'; build = 'build:main'; version = $BossVersion; signer = 'Signer'; signerPath = $Signer; acceptanceSigner = 'acceptance-cli-v1' }
+    wecom = @{ directory = 'clients/wecom-cli'; display = 'WeCom'; build = 'build'; version = $WecomVersion; signer = 'Signer'; signerPath = $Signer; acceptanceSigner = 'acceptance-cli-v1' }
+    weixin = @{ directory = 'clients/weixin-cli'; display = 'Weixin'; build = 'build:main'; version = $WeixinVersion; signer = 'WeixinSigner'; signerPath = $WeixinSigner; acceptanceSigner = 'acceptance-weixin-v1' }
+    browser = @{ directory = 'clients/browser-provider'; display = 'Browser'; build = 'build'; version = $BrowserVersion; signer = 'BrowserSigner'; signerPath = $BrowserSigner; acceptanceSigner = 'acceptance-browser-v1' }
+}
 $localBuildRoot = Join-Path $env:LOCALAPPDATA 'AidWorkBuild'
 if ($PublishTo -and $ReleaseProfile -ne 'acceptance') { throw '-PublishTo agent2 只支持 acceptance 发行配置' }
 if ($PublishTo -and $WorkspacePrepared) { throw '-PublishTo 仅适用于外层打包入口' }
@@ -44,9 +65,16 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path ([Environment]::ExpandEnvironmentVariables($downloads)) 'AID-Work-Releases'
 }
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
-if ($includePlugin -and [string]::IsNullOrWhiteSpace($Signer)) {
-    if ($ReleaseProfile -eq 'production') { throw '生产插件发布需要 -Signer 指定正式签名配置' }
-    $Signer = Join-Path $localBuildRoot 'signers/acceptance-cli-v1/signer.json'
+$releaseRoot = Join-Path $OutputDirectory $category
+$pluginSigners = @{}
+foreach ($provider in $providers) {
+    $definition = $pluginDefinitions[$provider]
+    $signerFile = $definition.signerPath
+    if ([string]::IsNullOrWhiteSpace($signerFile)) {
+        if ($ReleaseProfile -eq 'production') { throw "生产插件 $provider 需要 -$($definition.signer) 指定正式签名配置" }
+        $signerFile = Join-Path $localBuildRoot "signers/$($definition.acceptanceSigner)/signer.json"
+    }
+    $pluginSigners[$definition.signer] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($signerFile)
 }
 if ([string]::IsNullOrWhiteSpace($TrustRoots)) {
     if ($ReleaseProfile -eq 'production') { throw '生产构建需要 -TrustRoots 指定正式公开信任根' }
@@ -60,7 +88,6 @@ if ([string]::IsNullOrWhiteSpace($TrustRoots)) {
 $TrustRoots = [IO.Path]::GetFullPath($TrustRoots)
 if ($ReleasePublicKeyFile -and !$includeRuntime) { throw '-ReleasePublicKeyFile 仅适用于包含 Runtime 安装器的批次' }
 if ($ReleasePublicKeyFile) { $ReleasePublicKeyFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleasePublicKeyFile) }
-if ($includePlugin) { $Signer = [IO.Path]::GetFullPath($Signer) }
 function Read-Version {
     param([string]$Directory)
     (Get-Content -LiteralPath (Join-Path $repo "$Directory/package.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
@@ -71,32 +98,37 @@ function Expand-SourceArchive {
     & python.exe -X utf8 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])' $Archive $Workspace
     if ($LASTEXITCODE -ne 0) { throw '源码归档展开失败' }
 }
-$uiVersion = if ($includeRuntime -and $RuntimeVersion) { $RuntimeVersion } else { Read-Version 'clients/agent-desktop' }
-$selectedBossVersion = if ($includeBoss -and $BossVersion) { $BossVersion } else { Read-Version 'clients/boss-resume-assistant' }
-$selectedWecomVersion = if ($includeWecom -and $WecomVersion) { $WecomVersion } else { Read-Version 'clients/wecom-cli' }
+$uiVersion = if ($includeRuntime -and $RuntimeVersion) { $RuntimeVersion } elseif ($includeRuntime -and $WorkspacePrepared -and !$Plan) { Read-Version 'clients/agent-desktop' } else { $null }
 $pluginVersions = [ordered]@{}
-if ($includeBoss) { $pluginVersions['boss'] = $selectedBossVersion }
-if ($includeWecom) { $pluginVersions['wecom'] = $selectedWecomVersion }
 $releaseIds = [ordered]@{}
-foreach ($provider in $pluginVersions.Keys) {
-    $releaseIds[$provider] = if (![string]::IsNullOrWhiteSpace($ReleaseId)) { $ReleaseId } else { "$provider-$($pluginVersions[$provider])" }
+foreach ($provider in $providers) {
+    $definition = $pluginDefinitions[$provider]
+    $version = $definition.version
+    if ($WorkspacePrepared -and !$Plan) {
+        if (!(Test-Path -LiteralPath (Join-Path $repo "$($definition.directory)/package.json") -PathType Leaf)) {
+            throw "所选 SourceRef ($SourceCommit) 缺少 $provider 源码：$($definition.directory)"
+        }
+        if (!$version) { $version = Read-Version $definition.directory }
+    }
+    $pluginVersions[$provider] = if ($version) { $version } else { $null }
+    $releaseIds[$provider] = if (![string]::IsNullOrWhiteSpace($ReleaseId)) { $ReleaseId } elseif ($version) { "$provider-$version" } else { $null }
 }
 if ($Plan) {
-    if ($includeBoss -and !$BossVersion -and !$ReleaseId) { $releaseIds['boss'] = $null }
-    if ($includeWecom -and !$WecomVersion -and !$ReleaseId) { $releaseIds['wecom'] = $null }
     [ordered]@{
         component = $Component; profile = $ReleaseProfile; runtime = $includeRuntime; boss = $includeBoss
-        versions = [ordered]@{ runtime = if ($includeRuntime -and !$RuntimeVersion) { $null } else { $uiVersion }; boss = if ($includeBoss -and !$BossVersion) { $null } else { $selectedBossVersion } }
-        wecom = $includeWecom; wecomVersion = if ($includeWecom -and $WecomVersion) { $selectedWecomVersion } else { $null }
+        versions = [ordered]@{ runtime = $uiVersion; boss = $pluginVersions['boss'] }
+        wecom = $includeWecom; wecomVersion = $pluginVersions['wecom']
+        weixin = 'weixin' -in $providers; weixinVersion = $pluginVersions['weixin']
+        browser = 'browser' -in $providers; browserVersion = $pluginVersions['browser']
         runtimeSigning = if (!$includeRuntime) { 'not_selected' } elseif ($Unsigned -or $ReleaseProfile -eq 'acceptance') { 'unsigned' } else { 'signed' }
         versionDefaults = 'Unspecified selected versions come from SourceRef and are resolved during isolation; Plan does not execute git.'
-        sourceRef = $SourceRef; isolated = $true; outputDirectory = $OutputDirectory
+        sourceRef = $SourceRef; isolated = $true; outputDirectory = $OutputDirectory; batchOutputDirectory = $releaseRoot
         signing = if ($includePlugin) { 'external-stable' } else { 'not_selected' }
         releaseId = if ($releaseIds.Count -eq 1) { @($releaseIds.Values)[0] } else { $ReleaseId }; releaseIds = $releaseIds; trustRoots = $TrustRoots
         onlineReleaseTrust = [bool]$ReleasePublicKeyFile
         releasePublicKeyFile = if ($ReleasePublicKeyFile) { $ReleasePublicKeyFile } else { $null }
         publishTo = if ($PublishTo) { 'agent2' } else { $null }
-        steps = @('isolate-source', 'shared-build', 'fixed-node') + $(if ($includeBoss) { @('boss-build') } else { @() }) + $(if ($includeWecom) { @('wecom-build') } else { @() }) + $(if ($includePlugin) { @('sign-plugin', 'verify-plugin') } else { @() }) + $(if ($includeRuntime) { @('runtime-build', 'package-installer', 'verify-runtime') } else { @() }) + $(if ($includeWecom -or ($includeBoss -and ($includeRuntime -or $TargetRuntimeResources))) { @('verify-target-runtime') } else { @() }) + @('delivery-zip') + $(if ($PublishTo) { @('publish-agent2') } else { @() })
+        steps = @('isolate-source', 'shared-build', 'fixed-node') + @($providers | ForEach-Object { "$_-build" }) + $(if ($includePlugin) { @('sign-plugin', 'verify-plugin') } else { @() }) + $(if ($includeRuntime) { @('runtime-build', 'package-installer', 'verify-runtime') } else { @() }) + $(if ($includePlugin -and ($includeWecom -or $includeRuntime -or $TargetRuntimeResources)) { @('verify-target-runtime') } else { @() }) + @('delivery-zip') + $(if ($PublishTo) { @('publish-agent2') } else { @() })
     } | ConvertTo-Json -Depth 5
     return
 }
@@ -104,8 +136,11 @@ if ($Plan) {
 if ($PublishTo -and $includeRuntime -and !(Test-Path -LiteralPath $ReleasePublicKeyFile -PathType Leaf)) {
     throw "缺少 agent2 Runtime 发行公钥文件：$ReleasePublicKeyFile。请准备默认公钥文件，或使用 -ReleasePublicKeyFile 指定。"
 }
-if ($includePlugin -and !(Test-Path -LiteralPath $Signer -PathType Leaf)) {
-    throw "Signer 配置不存在：$Signer。请由构建机管理员配置已登记的签名者，或使用 -Signer 指定已有配置。"
+foreach ($option in $pluginSigners.Keys) {
+    $signerFile = $pluginSigners[$option]
+    if (!(Test-Path -LiteralPath $signerFile -PathType Leaf)) {
+        throw "$option 配置不存在：$signerFile。请由构建机管理员配置已登记的签名者，或使用 -$option 指定已有配置。"
+    }
 }
 if (!$WorkspacePrepared) {
     if ($includeWecom) {
@@ -144,13 +179,13 @@ if (!$WorkspacePrepared) {
     }
     $forward = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $workspace 'clients/agent-desktop/scripts/release-batch.ps1'), '-WorkspacePrepared', '-SourceCommit', $commit, '-OutputDirectory', $OutputDirectory)
     foreach ($key in $PSBoundParameters.Keys) {
-        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
+        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'WeixinSigner', 'BrowserSigner', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
         if ($key -eq 'Unsigned') { if ($Unsigned) { $forward += '-Unsigned' }; continue }
         $value = $PSBoundParameters[$key]
         if ($key -in @('TrustRoots', 'TargetRuntimeResources')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
         $forward += @("-$key", [string]$value)
     }
-    if ($includePlugin) { $forward += @('-Signer', $Signer) }
+    foreach ($option in $pluginSigners.Keys) { $forward += @("-$option", $pluginSigners[$option]) }
     if ($includeWecom) { $forward += @('-LocaldbPythonDirectory', $LocaldbPythonDirectory) }
     if ($ReleasePublicKeyFile) { $forward += @('-ReleasePublicKeyFile', $ReleasePublicKeyFile) }
     if ($PublishTo) {
@@ -166,7 +201,7 @@ if (!$WorkspacePrepared) {
             throw '交付回执无效，未发起发布'
         }
         $batch = Get-Item -LiteralPath $receipt.directory
-        if (!$batch.PSIsContainer -or $batch.Parent.FullName -ne (Get-Item -LiteralPath $OutputDirectory).FullName -or
+        if (!$batch.PSIsContainer -or $batch.Parent.FullName -ne (Get-Item -LiteralPath $releaseRoot).FullName -or
             !(Test-Path -LiteralPath "$($batch.FullName).zip" -PathType Leaf) -or
             !(Test-Path -LiteralPath "$($batch.FullName).zip.sha256" -PathType Leaf)) {
             throw '交付回执未指向本次输出中的完整批次，未发起发布'
@@ -328,11 +363,11 @@ Write-Host '[stage 2] 独立组件版本与新批次'
 if ($includeRuntime -and $RuntimeVersion -and (Read-Version 'clients/agent-desktop') -ne $RuntimeVersion) {
     Invoke-NpmAt 'clients/agent-desktop' @('version', $RuntimeVersion, '--no-git-tag-version', '--ignore-scripts')
 }
-if ($includeBoss -and $BossVersion -and (Read-Version 'clients/boss-resume-assistant') -ne $BossVersion) {
-    Invoke-NpmAt 'clients/boss-resume-assistant' @('version', $BossVersion, '--no-git-tag-version', '--ignore-scripts')
-}
-if ($includeWecom -and $WecomVersion -and (Read-Version 'clients/wecom-cli') -ne $WecomVersion) {
-    Invoke-NpmAt 'clients/wecom-cli' @('version', $WecomVersion, '--no-git-tag-version', '--ignore-scripts')
+foreach ($provider in $providers) {
+    $definition = $pluginDefinitions[$provider]
+    if ($definition.version -and (Read-Version $definition.directory) -ne $definition.version) {
+        Invoke-NpmAt $definition.directory @('version', $definition.version, '--no-git-tag-version', '--ignore-scripts')
+    }
 }
 $hostVersion = Read-Version 'clients/agent-tool-runtime'
 $coreVersion = Read-Version 'clients/shared/local-tool-host-core'
@@ -340,11 +375,9 @@ $nativeVersion = Read-Version 'clients/shared/win32-native-input'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $parts = @('AID-Work')
 if ($includeRuntime) { $parts += "Runtime-$uiVersion" }
-if ($includeBoss) { $parts += "BOSS-$selectedBossVersion" }
-if ($includeWecom) { $parts += "WeCom-$selectedWecomVersion" }
+foreach ($provider in $providers) { $parts += "$($pluginDefinitions[$provider].display)-$($pluginVersions[$provider])" }
 $batchName = ($parts + $stamp) -join '-'
 $buildRoot = Join-Path $repo "clients/agent-desktop/build/$batchName"
-$releaseRoot = [IO.Path]::GetFullPath($OutputDirectory)
 $deliveryRoot = Join-Path $releaseRoot $batchName
 $zipPath = Join-Path $releaseRoot "$batchName.zip"
 $pluginDir = Join-Path $buildRoot 'plugins'
@@ -362,15 +395,12 @@ Write-Host '[stage 3] 所选组件依赖与构建'
 Invoke-NpmAt 'clients/shared' @('ci', '--ignore-scripts')
 Invoke-NpmAt 'clients/shared/win32-native-input' @('run', 'build')
 Invoke-NpmAt 'clients/shared/local-tool-host-core' @('run', 'build')
-if ($includeBoss) {
-    Invoke-NpmAt 'clients/boss-resume-assistant' @('ci', '--ignore-scripts')
-    Invoke-NpmAt 'clients/boss-resume-assistant' @('run', 'build:main')
+foreach ($provider in $providers) {
+    $definition = $pluginDefinitions[$provider]
+    Invoke-NpmAt $definition.directory @('ci', '--ignore-scripts')
+    Invoke-NpmAt $definition.directory @('run', $definition.build)
 }
 if ($includePlugin) { Invoke-NpmAt 'clients/runtime-plugin-packaging' @('ci', '--ignore-scripts') }
-if ($includeWecom) {
-    Invoke-NpmAt 'clients/wecom-cli' @('ci', '--ignore-scripts')
-    Invoke-NpmAt 'clients/wecom-cli' @('run', 'build')
-}
 if ($includeRuntime) {
     Invoke-NpmAt 'clients/agent-tool-runtime' @('ci', '--ignore-scripts')
     Invoke-NpmAt 'frontend' @('ci')
@@ -380,21 +410,21 @@ Invoke-Checked $nodeExe @('clients/agent-desktop/scripts/prepare-runtime.mjs', '
 $nodeSpec = Get-Content -LiteralPath (Join-Path $repo 'clients/agent-desktop/scripts/runtime-node-resources.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $fixedNode = Join-Path $repo "clients/agent-desktop/build/runtime-cache/node-v$($nodeSpec.version)-win-x64/node.exe"
 Invoke-Checked $fixedNode @('--version')
-$deliveryFilesToCopy = @()
+$deliveryFilesToCopy = [ordered]@{}
 $pluginPaths = @{}
 
 foreach ($provider in $pluginVersions.Keys) {
     Write-Host "[stage 4] 使用稳定发布者签署 $provider 插件"
     $packageArgs = @(
         'clients/runtime-plugin-packaging/package.mjs', '--provider', $provider,
-        '--signer', $Signer, '--release-id', $releaseIds[$provider], '--node', $fixedNode,
+        '--signer', $pluginSigners[$pluginDefinitions[$provider].signer], '--release-id', $releaseIds[$provider], '--node', $fixedNode,
         '--npm-cli', $npmCli, '--output', $pluginDir
     )
     if ($provider -eq 'wecom') { $packageArgs += @('--localdb-python', $LocaldbPythonDirectory) }
     Invoke-Checked $nodeExe $packageArgs
     $pluginPath = Join-Path $pluginDir "$provider-$($pluginVersions[$provider]).aidplugin.zip"
     $pluginPaths[$provider] = $pluginPath
-    $deliveryFilesToCopy += @($pluginPath, "$pluginPath.manifest.json")
+    $deliveryFilesToCopy[$provider] = @($pluginPath, "$pluginPath.manifest.json")
 }
 
 $hostSha = $null
@@ -421,7 +451,7 @@ if ($includeRuntime) {
     $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $installerPath = Join-Path $runtimeOutput $runtimeManifest.fileName
     if ($runtimeManifest.version -ne $uiVersion -or $runtimeManifest.hostPackageSha256 -ne $hostSha) { throw '安装器版本或 Host 输入与本批不符' }
-    $deliveryFilesToCopy += @($installerPath, $runtimeManifestPath)
+    $deliveryFilesToCopy['runtime'] = @($installerPath, $runtimeManifestPath)
 }
 
 if ($includePlugin) {
@@ -438,7 +468,6 @@ if ($includePlugin) {
         Invoke-Checked $fixedNode @('--input-type=module', '-e',
             "const m = await import(process.argv[1]); m.createKoffiApi(); console.log('NATIVE_INPUT_LOAD_OK');", $nativeModuleUri)
     }
-    $deliveryFilesToCopy += $pluginReportPath
 }
 
 $targetVerification = @{}
@@ -452,7 +481,7 @@ if ($includePlugin) {
         if ($TargetRuntimeResources) {
             $targetReport = Join-Path $buildRoot "$provider-runtime-verification.json"
             Invoke-Checked $fixedNode @('clients/agent-desktop/scripts/verify-plugin-runtime.mjs', '--provider', $provider, '--resources', $TargetRuntimeResources, '--package', $pluginPaths[$provider], '--output', $targetReport)
-            $deliveryFilesToCopy += $targetReport
+            $deliveryFilesToCopy[$provider] += $targetReport
             $targetVerification[$provider] = 'passed'
         } else {
             $targetVerification[$provider] = 'not_run_no_target'
@@ -469,13 +498,18 @@ if ($includeRuntime) { Invoke-NpmAt 'clients/agent-desktop' @('run', 'runtime:te
 
 Write-Host '[stage 8] 交付文件与公开说明'
 New-Item -ItemType Directory -Path $deliveryRoot | Out-Null
-foreach ($file in $deliveryFilesToCopy) { Copy-Item -LiteralPath $file -Destination $deliveryRoot }
+foreach ($componentName in $deliveryFilesToCopy.Keys) {
+    $destination = Join-Path $deliveryRoot $componentName
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    Copy-Item -LiteralPath $deliveryFilesToCopy[$componentName] -Destination $destination
+}
+if ($includePlugin) { Copy-Item -LiteralPath $pluginReportPath -Destination $deliveryRoot }
 Copy-Item -LiteralPath $TrustRoots -Destination (Join-Path $deliveryRoot "$ReleaseProfile-roots.json")
 $sourceState = @('isolated git archive; packaging-only working tree overlay; explicit selected component versions')
 $buildInfo = [ordered]@{
     schemaVersion = 1; batch = $batchName; profile = $ReleaseProfile; component = $Component
     builtAt = (Get-Date).ToString('o'); baseCommit = $sourceBaseCommit; workingTree = $sourceState
-    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $selectedBossVersion; wecom = $selectedWecomVersion; node = $nodeSpec.version }
+    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $pluginVersions['boss']; wecom = $pluginVersions['wecom']; weixin = $pluginVersions['weixin']; browser = $pluginVersions['browser']; node = $nodeSpec.version }
     hostPackageSha256 = $hostSha; buildInputSha256 = if ($runtimeManifest) { $runtimeManifest.buildInputSha256 } else { $null }
     verification = [ordered]@{
         runtimePackage = if ($includeRuntime) { 'passed' } else { 'not_selected' }
@@ -484,17 +518,19 @@ $buildInfo = [ordered]@{
         nativeInputLoad = if ($includeBoss) { 'passed' } else { 'not_selected' }
         bossTargetRuntime = if ($includeBoss) { $targetVerification['boss'] } else { 'not_selected' }
         wecomTargetRuntime = if ($includeWecom) { $targetVerification['wecom'] } else { 'not_selected' }
+        weixinTargetRuntime = if ('weixin' -in $providers) { $targetVerification['weixin'] } else { 'not_selected' }
+        browserTargetRuntime = if ('browser' -in $providers) { $targetVerification['browser'] } else { 'not_selected' }
         nsisInstallation = 'not_run'; oldInventoryUpgrade = 'not_run'; runtimeUiSmoke = 'not_run'; bossBusiness = 'not_run'; visualRecovery = 'not_run'
     }
 }
 Write-Utf8 (Join-Path $deliveryRoot 'build-info.json') (($buildInfo | ConvertTo-Json -Depth 12) + "`n")
 $instructions = @()
 if ($includeRuntime) {
-    $instructions += '1. 正常退出自己正在使用的 Runtime 后，运行本包 EXE；兼容配置与配对沿用，安装器不自动更新 BOSS 插件。'
+    $instructions += '1. 正常退出自己正在使用的 Runtime 后，运行 runtime/ 下的 EXE；兼容配置与配对沿用，安装器不会自动替换插件。'
 }
 foreach ($provider in $pluginVersions.Keys) {
     $packageName = [IO.Path]::GetFileName($pluginPaths[$provider])
-    $instructions += "通过 Runtime 离线包入口导入 $packageName，保留插件 ZIP 原样。"
+    $instructions += "通过 Runtime 离线包入口导入 $provider/$packageName，保留插件 ZIP 原样。"
     $instructions += if ($targetVerification[$provider] -eq 'passed') { '已通过目标 Runtime 的离线包验证，实际导入和业务调用待安装联调。' } else { '本插件未核验特定客户机，使用 -TargetRuntimeResources 核对目标 Runtime。' }
 }
 $readme = @"
@@ -512,41 +548,56 @@ $ReleaseProfile-roots.json 是公开验签资料，不含私钥。新发布者�
 Write-Utf8 (Join-Path $deliveryRoot '先读我.md') ($readme + "`n")
 
 Write-Host '[stage 9] SHA-256 与最终 ZIP'
-$sumLines = @(Get-ChildItem -LiteralPath $deliveryRoot -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
-    '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-})
-Write-Utf8 (Join-Path $deliveryRoot 'SHA256SUMS.txt') (($sumLines -join "`n") + "`n")
-$deliveryFiles = @(Get-ChildItem -LiteralPath $deliveryRoot -File)
+$deliveryFiles = [ordered]@{}
+foreach ($file in (Get-ChildItem -LiteralPath $deliveryRoot -File -Recurse | Sort-Object FullName)) {
+    $relative = $file.FullName.Substring($deliveryRoot.Length + 1).Replace('\', '/')
+    $deliveryFiles[$relative] = $file
+}
+$sumLines = foreach ($relative in $deliveryFiles.Keys) {
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $deliveryFiles[$relative].FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $relative
+}
+$checksumPath = Join-Path $deliveryRoot 'SHA256SUMS.txt'
+Write-Utf8 $checksumPath (($sumLines -join "`n") + "`n")
+$deliveryFiles['SHA256SUMS.txt'] = Get-Item -LiteralPath $checksumPath
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 占用自愈：监视锁为秒级（编辑器 watcher 读完即释放），失败时先诊断占用者再退避重试；
 # 中途失败的 ZIP 是残件，重试前必须删除
 $compressError = $null
 for ($attempt = 1; $attempt -le 4; $attempt++) {
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     try {
-        Compress-Archive -LiteralPath @($deliveryFiles.FullName) -DestinationPath $zipPath -CompressionLevel Optimal -ErrorAction Stop
+        $archiveZip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create, [Text.Encoding]::UTF8)
+        try {
+            foreach ($relative in $deliveryFiles.Keys) {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archiveZip, $deliveryFiles[$relative].FullName, $relative, [IO.Compression.CompressionLevel]::Optimal
+                ) | Out-Null
+            }
+        } finally { $archiveZip.Dispose() }
         $compressError = $null
         break
     } catch {
         $compressError = $_
         Write-Host "[stage 9] 压缩第 $attempt 次失败（$($_.Exception.Message)），占用者诊断："
-        foreach ($file in $deliveryFiles) { Show-Lockers $file.FullName }
+        foreach ($file in $deliveryFiles.Values) { Show-Lockers $file.FullName }
         Start-Sleep -Seconds (3 * $attempt)
     }
 }
 if ($compressError) { throw $compressError }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
     if ($zip.Entries.Count -ne $deliveryFiles.Count) { throw 'ZIP 文件数量不符' }
-    foreach ($file in $deliveryFiles) {
-        $entry = $zip.GetEntry($file.Name)
-        if (!$entry -or $entry.Length -ne $file.Length) { throw "ZIP 文件缺失或长度不符：$($file.Name)" }
+    foreach ($relative in $deliveryFiles.Keys) {
+        $file = $deliveryFiles[$relative]
+        $entry = $zip.GetEntry($relative)
+        if (!$entry -or $entry.Length -ne $file.Length) { throw "ZIP 文件缺失或长度不符：$relative" }
         $stream = $entry.Open()
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
         finally { $sha.Dispose(); $stream.Dispose() }
         $expected = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $expected) { throw "ZIP 内容摘要不符：$($file.Name)" }
+        if ($actual -ne $expected) { throw "ZIP 内容摘要不符：$relative" }
     }
 } finally { $zip.Dispose() }
 $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -10,15 +10,15 @@
 
 ## 2. 在 Windows 打包并发布
 
-在仓库根目录打开 PowerShell。以下示例同时打包 Runtime `2.0.2` 和企业微信 `1.3.2`。
+在仓库根目录打开 PowerShell。以下示例打包 Runtime 和四个插件。执行时按本次发布调整版本号。
 
 ```powershell
-.\clients\agent-desktop\scripts\release-batch.ps1 -Component RuntimeWecom -RuntimeVersion 2.0.2 -WecomVersion 1.3.2 -PublishTo agent2
+.\clients\agent-desktop\scripts\release-batch.ps1 -Component All -RuntimeVersion 2.0.2 -BossVersion 1.0.3 -WecomVersion 1.3.2 -WeixinVersion 0.1.9 -BrowserVersion 0.1.1 -PublishTo agent2
 ```
 
-可先加 `-Plan` 预览。省略 `-PublishTo` 时只生成本地交付物。单独出包时改用 `Runtime`、`Wecom` 或 `Boss`，只传对应版本参数。SSH 使用单独的身份文件时，加 `-PublishIdentityFile 'C:\路径\SSH 身份文件'`。
+可先加 `-Plan` 预览。省略 `-PublishTo` 时只生成本地交付物。单独出包时改用 `Runtime`、`Boss`、`Wecom`、`Weixin` 或 `Browser`，只传对应版本参数。SSH 使用单独的身份文件时，加 `-PublishIdentityFile 'C:\路径\SSH 身份文件'`。
 
-组件、交付 ZIP 和摘要全部校验成功后，脚本自动发布本次批次。看到 `activated` 时，核对输出中的索引序号和版本。交付物仍保存在「下载 → AID-Work-Releases」，`build-info.json` 的 `baseCommit` 记录实际源码提交。
+组件、交付 ZIP 和摘要全部校验成功后，脚本自动发布本次批次。看到 `activated` 时，核对输出中的索引序号和版本。组合批次保存在「下载 → AID-Work-Releases → combined」，批次内按组件分目录。单件批次归入对应组件目录。`build-info.json` 的 `baseCommit` 记录实际源码提交。
 
 ## 3. 验收发布
 

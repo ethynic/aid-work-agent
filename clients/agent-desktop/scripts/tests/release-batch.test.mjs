@@ -110,23 +110,36 @@ test('WeCom delivery is independent of BOSS and can include its required Runtime
   assert.match(defaults.versionDefaults, /SourceRef/)
 })
 
-test('All plans one installer and two independently versioned import packages in Downloads', () => {
-  const all = runPlan('-Component', 'All', '-RuntimeVersion', '1.2.3', '-BossVersion', '2.3.4', '-WecomVersion', '3.4.5')
-  assert.equal(all.runtime && all.boss && all.wecom, true)
-  assert.deepEqual(all.releaseIds, { boss: 'boss-2.3.4', wecom: 'wecom-3.4.5' })
+test('All plans an installer and four independently versioned plugins under combined', () => {
+  const all = runPlan('-Component', 'All', '-RuntimeVersion', '1.2.3', '-BossVersion', '2.3.4', '-WecomVersion', '3.4.5',
+    '-WeixinVersion', '4.5.6', '-BrowserVersion', '5.6.7')
+  assert.equal(all.runtime && all.boss && all.wecom && all.weixin && all.browser, true)
+  assert.deepEqual(all.releaseIds, { boss: 'boss-2.3.4', wecom: 'wecom-3.4.5', weixin: 'weixin-4.5.6', browser: 'browser-5.6.7' })
   assert.equal(all.steps.filter(step => step === 'package-installer').length, 1)
   assert.ok(all.steps.includes('verify-target-runtime'))
   assert.match(all.outputDirectory, /[\\/]AID-Work-Releases$/)
+  assert.equal(all.batchOutputDirectory, resolve(all.outputDirectory, 'combined'))
   assert.ok(!all.outputDirectory.startsWith(process.env.LOCALAPPDATA + '\\AidWorkBuild'))
   const deferred = runPlan('-Component', 'All', '-SourceRef', 'another-commit')
   assert.equal(deferred.versions.boss, null, 'The checkout version must not masquerade as the selected SourceRef version')
-  assert.deepEqual(deferred.releaseIds, { boss: null, wecom: null })
+  assert.deepEqual(deferred.releaseIds, { boss: null, wecom: null, weixin: null, browser: null })
+  const production = runPlan('-Component', 'All', '-Profile', 'production', '-Signer', 'C:/fixture/production-signer.json',
+    '-TrustRoots', 'C:/fixture/production-roots.json')
+  assert.equal(production.runtime && production.boss && production.wecom, true)
+  assert.equal(production.weixin || production.browser, false, 'The existing production All command still plans its three registered components')
 
   const output = resolve(tmpdir(), 'aid release output')
   const before = existsSync(output)
   const boss = runPlan('-Component', 'Boss', '-OutputDirectory', output, '-TargetRuntimeResources', resolve(tmpdir(), 'target'))
   assert.equal(boss.outputDirectory, output, 'Explicit delivery directories must survive planning with spaces')
+  assert.equal(boss.batchOutputDirectory, resolve(output, 'boss'))
   assert.ok(boss.steps.includes('verify-target-runtime'), 'Single BOSS can check the customer Runtime without building another')
+  for (const component of ['Weixin', 'Browser']) {
+    const plan = runPlan('-Component', component, '-OutputDirectory', output)
+    assert.equal(plan.batchOutputDirectory, resolve(output, component.toLowerCase()))
+    assert.equal(plan.runtime || plan.boss || plan.wecom, false)
+    assert.deepEqual(Object.keys(plan.releaseIds), [component.toLowerCase()])
+  }
   assert.equal(existsSync(output), before, 'Plan never creates the delivery directory')
 })
 
@@ -232,6 +245,12 @@ test('the Windows batch entry publishes only the verified current delivery throu
     const git = args => execFileSync('git', ['-C', fixtureRepo, ...args], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' })
     git(['init']); git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'older source'])
     const oldCommit = git(['rev-parse', 'HEAD']).trim()
+    for (const directory of ['weixin-cli', 'browser-provider']) {
+      put(resolve(fixtureRepo, 'clients', directory, 'package.json'), '{"version":"1.2.3"}')
+    }
+    git(['add', 'clients/weixin-cli', 'clients/browser-provider'])
+    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'new provider sources'])
+    const withNewProviders = git(['rev-parse', 'HEAD']).trim()
 
     const source = readFileSync(script, 'utf8')
     const overlay = source.match(/foreach \(\$relative in @\(([^)\r\n]+)\)\)/)?.[1]
@@ -249,13 +268,19 @@ test('the Windows batch entry publishes only the verified current delivery throu
     const testInputs = [
       writeUtf8,
       "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')",
-      "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psd1')",
       "if ($env:AID_RELEASE_FIXTURE_CASE -eq 'artifact-failed') { throw 'fixture package verification failed' }",
       '$sourceBaseCommit = $SourceCommit',
-      "$deliveryRoot = Join-Path $OutputDirectory 'current batch'",
+      "$deliveryRoot = Join-Path $releaseRoot 'current batch'",
       '$zipPath = "$deliveryRoot.zip"',
       'New-Item -ItemType Directory -Path $deliveryRoot | Out-Null',
-      "Write-Utf8 (Join-Path $deliveryRoot 'fixture-artifact.txt') 'current artifact bytes'",
+      '$parts = @($providers)',
+      "if ($includeRuntime) { $parts += 'runtime' }",
+      'foreach ($part in $parts) {',
+      '    $target = Join-Path $deliveryRoot $part',
+      '    New-Item -ItemType Directory -Path $target | Out-Null',
+      '    Write-Utf8 (Join-Path $target "fixture-artifact.txt") "current artifact bytes for $part"',
+      "    if ($part -ne 'runtime') { Write-Utf8 (Join-Path $target 'signer-path.txt') $pluginSigners[$pluginDefinitions[$part].signer] }",
+      '}',
       "Write-Utf8 (Join-Path $deliveryRoot 'configured-public-key.txt') $ReleasePublicKeyFile",
       '',
     ].join('\r\n')
@@ -271,12 +296,17 @@ test('the Windows batch entry publishes only the verified current delivery throu
     ].join('\r\n'))
     const key = resolve(home, 'AidWorkBuild/release-channels/agent2-acceptance/runtime-release-public-key.json')
     put(key, '{}')
-    put(resolve(home, 'AidWorkBuild/signers/acceptance-cli-v1/signer.json'), '{}')
+    const fixtureSigners = {}
+    for (const signer of ['cli', 'weixin', 'browser']) {
+      fixtureSigners[signer] = resolve(home, 'AidWorkBuild/signers', 'acceptance-' + signer + '-v1', 'signer.json')
+      put(fixtureSigners[signer], '{}')
+    }
     const identityFile = resolve(home, 'optional SSH identity')
-    const run = (scenario, { component = 'Runtime', args = [] } = {}) => {
+    const run = (scenario, { component = 'Runtime', ref = oldCommit, args = [] } = {}) => {
       const output = resolve(home, scenario, 'output')
-      const current = resolve(output, 'current batch')
-      const foreign = resolve(output, 'newer unrelated batch')
+      const category = component === 'Both' ? 'combined' : component.toLowerCase()
+      const current = resolve(output, category, 'current batch')
+      const foreign = resolve(output, category, 'newer unrelated batch')
       put(resolve(foreign, 'foreign.txt'), 'do not publish this unrelated delivery')
       put(foreign + '.zip', 'unrelated ZIP')
       put(foreign + '.zip.sha256', 'unrelated checksum')
@@ -284,7 +314,7 @@ test('the Windows batch entry publishes only the verified current delivery throu
       utimesSync(foreign, future, future)
       const recordPath = resolve(home, scenario, 'publish.json')
       const child = spawnSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-File', releaseScript, '-Component', component, '-SourceRef', oldCommit,
+        '-NoProfile', '-NonInteractive', '-File', releaseScript, '-Component', component, '-SourceRef', ref,
         '-OutputDirectory', output, ...args,
       ], {
         encoding: 'utf8', windowsHide: true, timeout: 45_000,
@@ -295,8 +325,16 @@ test('the Windows batch entry publishes only the verified current delivery throu
       const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) : null
       return { ...child, record, current }
     }
-    const verifyLocalDelivery = ({ current }) => {
-      assert.ok(existsSync(resolve(current, 'fixture-artifact.txt')))
+    const verifyLocalDelivery = ({ current }, parts = ['runtime']) => {
+      const checksums = readFileSync(resolve(current, 'SHA256SUMS.txt'), 'utf8')
+      const zipEntries = JSON.parse(execFileSync('python.exe', ['-c',
+        'import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))', current + '.zip'], { encoding: 'utf8' }))
+      for (const part of parts) {
+        const name = part + '/fixture-artifact.txt'
+        const digest = createHash('sha256').update(readFileSync(resolve(current, name))).digest('hex')
+        assert.ok(checksums.includes(digest + '  ' + name))
+        assert.ok(zipEntries.includes(name), 'The outer ZIP must preserve component-relative paths')
+      }
       const expected = createHash('sha256').update(readFileSync(current + '.zip')).digest('hex')
       assert.equal(readFileSync(current + '.zip.sha256', 'utf8').split(' ')[0], expected)
     }
@@ -317,7 +355,25 @@ test('the Windows batch entry publishes only the verified current delivery throu
     assert.equal(plugin.status, 0, plugin.stderr)
     assert.deepEqual(plugin.record.artifacts, [plugin.current])
     assert.equal(readFileSync(resolve(plugin.current, 'configured-public-key.txt'), 'utf8'), '')
-    verifyLocalDelivery(plugin)
+    verifyLocalDelivery(plugin, ['boss'])
+    assert.equal(readFileSync(resolve(plugin.current, 'boss/signer-path.txt'), 'utf8'), fixtureSigners.cli)
+
+    const combined = run('combined', { component: 'Both' })
+    assert.equal(combined.status, 0, combined.stderr)
+    assert.equal(combined.record, null)
+    verifyLocalDelivery(combined, ['runtime', 'boss'])
+
+    for (const component of ['Weixin', 'Browser']) {
+      const provider = component.toLowerCase()
+      const unavailable = run('missing-' + provider, { component })
+      assert.notEqual(unavailable.status, 0)
+      assert.match(unavailable.stderr, new RegExp("SourceRef.*" + provider))
+      const plugin = run(provider, { component, ref: withNewProviders })
+      assert.equal(plugin.status, 0, plugin.stderr)
+      assert.equal(plugin.record, null)
+      verifyLocalDelivery(plugin, [provider])
+      assert.equal(readFileSync(resolve(plugin.current, provider, 'signer-path.txt'), 'utf8'), fixtureSigners[provider])
+    }
 
     for (const scenario of ['artifact-failed', 'zip-failed']) {
       const failed = run(scenario, { args: ['-PublishTo', 'agent2'] })

@@ -34,8 +34,17 @@ class PublicationError(ValueError):
     """Safe message for the local publisher operator."""
 
 
+def _artifact_directories(directories: list[Path]):
+    for directory in directories:
+        yield directory  # Older batches store their artifacts at the root.
+        for component in ("runtime", "boss", "wecom", "weixin", "browser"):
+            child = directory / component
+            if not child.is_symlink() and child.is_dir():
+                yield child
+
+
 def _artifact_source(directories: list[Path], filename: str) -> Path:
-    sources = {directory / filename for directory in directories if (directory / filename).exists()}
+    sources = {directory / filename for directory in _artifact_directories(directories) if (directory / filename).exists()}
     if len(sources) != 1:
         raise PublicationError(f"批准制品必须有且仅有一个来源：{filename}")
     source = sources.pop()
@@ -249,16 +258,14 @@ def _entry_key(entry: ReleaseEntry) -> tuple[str, str, str]:
     return entry.kind, entry.id, entry.version
 
 
-def _batch_entries(directory: Path):
+def _artifact_entries(directory: Path):
     manifest_file = directory / "runtime-release-manifest.json"
-    found = False
     if manifest_file.exists():
         manifest = _read_document(manifest_file, 8 * 1024 * 1024)
         filename = manifest["fileName"]
         entry = ReleaseEntry(kind="runtime", id="runtime", version=manifest["version"],
                              filename=filename, bytes=manifest["size"], artifact_id=manifest["sha256"],
                              sha256=manifest["sha256"], platform="win-x64", install_mode="manual")
-        found = True
         yield entry, directory / filename
     for source in sorted(directory.glob("*.aidplugin.zip")):
         size = plain_file(source).st_size
@@ -274,8 +281,15 @@ def _batch_entries(directory: Path):
         entry = ReleaseEntry(kind="plugin", id=document["provider_id"], version=document["provider_version"],
                              filename=source.name, bytes=size, artifact_id=digest, sha256=digest,
                              platform="win-x64", install_mode="plugin")
-        found = True
         yield entry, source
+
+
+def _batch_entries(directory: Path):
+    found = False
+    for source in _artifact_directories([directory]):
+        for entry in _artifact_entries(source):
+            found = True
+            yield entry
     if not found:
         raise PublicationError(f"交付目录缺少 Runtime 清单或插件 ZIP：{directory.name}")
 

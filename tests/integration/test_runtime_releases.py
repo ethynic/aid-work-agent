@@ -248,7 +248,7 @@ def agent2_publication(tmp_path):
 
     def installer(label, suffix=b""):
         directory = tmp_path / label
-        directory.mkdir()
+        directory.mkdir(parents=True)
         content = bytearray(68)
         content[:2] = b"MZ"
         struct.pack_into("<I", content, 60, 64)
@@ -265,11 +265,16 @@ def agent2_publication(tmp_path):
     return key, root, plugin, prepare, promote, installer
 
 
-def test_agent2_publish_keeps_signed_entries_and_device_scope_without_old_local_packages(agent2_publication):
+@pytest.mark.parametrize("layout", ["flat", "component-directories"])
+def test_agent2_publish_keeps_signed_entries_and_device_scope_without_old_local_packages(agent2_publication, layout):
     key, root, plugin, prepare, promote, installer = agent2_publication
     current = index_path(root, "acceptance", "tenant-a")
     original = current.read_bytes()
-    batch, entry = installer("batch")
+    grouped = layout == "component-directories"
+    delivery, entry = installer("batch/runtime" if grouped else "batch")
+    batch = delivery.parent if grouped else delivery
+    if grouped:
+        installer("batch/previous/runtime", b"not the approved batch")
     upload = prepare("upload", "--artifacts", batch)
     assert current.read_bytes() == original
     assert list((upload / "artifacts").iterdir()) == [upload / "artifacts" / entry["sha256"]]
@@ -282,7 +287,7 @@ def test_agent2_publish_keeps_signed_entries_and_device_scope_without_old_local_
     assert index.device_ids == ["device-a"]
     assert index.entries[0].model_dump(exclude_none=True) == plugin
     assert 6.99 * 86400 * 1000 < index.expires_at - time.time_ns() // 1_000_000 <= 7 * 86400 * 1000
-    assert (root / "artifacts" / entry["sha256"]).read_bytes() == (batch / entry["filename"]).read_bytes()
+    assert (root / "artifacts" / entry["sha256"]).read_bytes() == (delivery / entry["filename"]).read_bytes()
 
 
 def test_agent2_renew_refuses_missing_content_wrong_trust_and_stale_publication(agent2_publication):
