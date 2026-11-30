@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootEl" class="h-screen chat-root flex flex-col bg-canvas touch-manipulation" :class="{ 'embed-mode': isEmbed }">
+  <div ref="rootEl" class="h-screen chat-root relative flex flex-col bg-canvas touch-manipulation" :class="{ 'embed-mode': isEmbed }">
     <!-- 页头（iframe embed 模式隐藏，设计 §4.5） -->
     <header v-if="!isEmbed" class="flex items-center gap-3 px-4 py-3 bg-surface border-b border-default">
       <img v-if="logoUrl" :src="logoUrl" alt="Logo" class="w-9 h-9 rounded-full object-cover shrink-0 border border-default" />
@@ -162,10 +162,21 @@
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </label>
+            <!-- 全屏编辑入口（微信 ⤢ 同位置）：有文字时出现，长文本可进入全屏层编辑 -->
+            <button
+              v-if="inputText.trim()"
+              class="shrink-0 text-muted hover:text-primary-600 p-2"
+              title="全屏输入"
+              @click="expandInput"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
+                <path d="M14 3h7v7M21 3l-8 8M10 21H3v-7M3 21l8-8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
             <textarea
               ref="inputEl"
               v-model="inputText"
-              class="flex-1 resize-none border border-default rounded-xl px-3 py-2 text-sm text-default focus:outline-none focus:ring-1 focus:ring-primary-400 bg-canvas"
+              class="flex-1 resize-none overflow-y-auto border border-default rounded-xl px-3 py-2 text-sm text-default focus:outline-none focus:ring-1 focus:ring-primary-400 bg-canvas"
               :rows="1"
               :disabled="submitting"
               placeholder="输入消息…"
@@ -176,6 +187,33 @@
             <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 全屏编辑模式（微信同款）：覆盖整页，与普通输入框共用 inputText；
+         键盘适配依赖根容器 visualViewport 高度钉定（触屏设备），编辑区始终位于键盘上方；
+         Enter 在全屏层改为换行（微信语义），发送走按钮 -->
+    <div v-if="isExpanded" class="absolute inset-0 z-40 bg-canvas flex flex-col">
+      <div class="flex items-center gap-2 px-4 py-3 bg-surface border-b border-default">
+        <button class="text-muted hover:text-default p-1" title="收起" @click="collapseInput">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
+            <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <span class="text-sm text-muted">全屏输入</span>
+      </div>
+      <textarea
+        ref="expandedEl"
+        v-model="inputText"
+        class="flex-1 w-full resize-none px-4 py-4 bg-transparent text-default focus:outline-none placeholder-gray-400"
+        :disabled="submitting"
+        placeholder="输入消息…"
+        @paste="onPaste"
+      ></textarea>
+      <div class="border-t border-default bg-surface px-4 py-3 flex justify-end gap-2">
+        <BaseButton intent="secondary" @click="collapseInput">收起</BaseButton>
+        <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submitFromExpanded">发送</BaseButton>
+        <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
       </div>
     </div>
 
@@ -192,7 +230,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, nextTick } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   buildIdentityQuery, getBootstrap, postChat, uploadFile, cancelRunner,
@@ -323,7 +361,53 @@ function onPageTap() {
 /** 回焦输入框：流式期间 textarea 被 disabled 导致焦点丢失，每轮结束后自动归还 */
 async function focusInput() {
   await nextTick()
-  inputEl.value?.focus()
+  if (isExpanded.value) expandedEl.value?.focus()
+  else inputEl.value?.focus()
+}
+
+// ============== 输入框自动增高 + 全屏编辑（2026-11-30 反馈，微信同款） ==============
+// 自动增高：输入时按 scrollHeight 撑高，1 行起、上限约 9 行（超出内部滚动）；
+// 清空（发送/切换会话）后由 inputText watcher 收回 1 行。
+// 全屏编辑：⤢ 按钮进入覆盖整页的编辑层，Enter 改为换行（发送靠按钮），与微信语义一致。
+
+/** 输入框最大高度（px）：移动端 16px 字号 20px 行高 × 9 行 + 上下内边距/边框 */
+const INPUT_MAX_HEIGHT = 200
+/** 全屏编辑模式开关（全屏层与普通输入框共用 inputText） */
+const isExpanded = ref(false)
+const expandedEl = ref<HTMLTextAreaElement | null>(null)
+
+function autoResizeTextarea() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  const cs = window.getComputedStyle(el)
+  const borderVertical = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)
+  el.style.height = Math.min(el.scrollHeight + borderVertical, INPUT_MAX_HEIGHT) + 'px'
+}
+
+watch(inputText, () => { void nextTick(autoResizeTextarea) })
+
+async function expandInput() {
+  isExpanded.value = true
+  await nextTick()
+  const el = expandedEl.value
+  if (!el) return
+  el.focus()
+  // 光标移到末尾，续写体验
+  el.selectionStart = el.selectionEnd = el.value.length
+}
+
+async function collapseInput() {
+  isExpanded.value = false
+  await nextTick()
+  autoResizeTextarea()
+  if (!submitting.value) inputEl.value?.focus()
+}
+
+/** 全屏层发送：先收起再走统一 submit（清空 inputText 会联动收回普通输入框高度） */
+function submitFromExpanded() {
+  isExpanded.value = false
+  void submit()
 }
 
 // ============== 移动端软键盘适配（2026-11-30 反馈） ==============
