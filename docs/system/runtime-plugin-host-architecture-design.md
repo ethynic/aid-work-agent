@@ -446,6 +446,8 @@ ZIP至少包含可读摘要、manifest和选定时段的结构化证据；manife
 3. Runtime 通过已配对企业服务的同源 HTTPS 读取发布索引并请求不可变制品。服务端为索引及每次制品请求核对设备身份和授权范围，从已批准索引取得制品路径，经 `X-Accel-Redirect` 交由 Nginx 的 `internal` 位置分发。首版用整包，按同一制品 ID 和摘要通过 Range 重试续传。部署沿既有下载接口配置约定覆盖三个站点模板，对该下载路由核对实际限速和回源容量。日志省略凭据和内部文件路径。尚未配对、服务使用历史 HTTP 或无发布接口时，旧执行和离线 ZIP 正常工作，在线入口说明可用性。
 4. 独立 Runtime 由 Main 管理检查、下载和校验，复用已有 Windows 覆盖安装器。当前没有 Authenticode 签名能力，2.0.0 的 Runtime 条目使用 `install_mode=manual`。历史 1.x 通过既有人工交付安装 2.0.0。Windows 代码签名与发布清单的 Ed25519 验签分别处理，插件沿用已有 Ed25519 发布者签名。未来取得可信 Windows 代码签名并通过同用户静默覆盖验收后，再新增 Runtime 自动安装模式。
 
+agent2 已启用分发时，代码发布脚本把 Runtime 制品 Compose 配置与 API 重建一起应用。既有宿主制品仓库仍由制品发布器维护，并只读挂载进 API。已配置分发但目录或 Compose 文件缺失时，在重建 API 前作出明确诊断。代码发布收尾检查新 API 容器是否获取同一宿主目录的只读挂载。环境没有配置分发时，沿既有部署流程。 [agent2 在线发布教程](../guides/deployment/agent2-runtime-release-walkthrough.md)
+
 ### 17.3 自动更新与失败恢复
 
 | 分支 | 行为 |
