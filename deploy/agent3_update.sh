@@ -250,7 +250,8 @@ if [ "$TARGET_BRANCH" != "master" ]; then
 fi
 # checkout -f -B：切换或重建本地分支并强制对齐 origin/<分支>；
 # -f 丢弃本地改动与挡路的未跟踪文件，与原 reset --hard origin/master 的部署语义一致
-git checkout -f -B --quiet "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
+# 注意 --quiet 必须放在 -B 之前：-B 会把紧随的 --quiet 当作分支名（2026-11-30 事故）
+git checkout -f --quiet -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
 echo "更新后版本: $(git log -1 --format='%cd %s' --date='format:%Y-%m-%d %H:%M:%S')"
 NEW_HEAD=$(git rev-parse HEAD)
 # 自更新重入：脚本文件随本次检出变化 -> exec 新版（重入后再比较必然相同，
