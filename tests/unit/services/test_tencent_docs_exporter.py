@@ -172,3 +172,25 @@ class TestFetchWithFallback:
             with pytest.raises(ExportQuotaExceededError):
                 await fetch_document_with_fallback(
                     client, "300000000$AAA", str(tmp_path), daily_limit=0)
+
+
+@pytest.mark.unit
+class TestHasExportScope:
+    def test_empty_scope_fail_open(self):
+        # 空 scope = 授权未知（手工绑定等），放行不拦截
+        assert exporter_mod.has_export_scope("") is True
+
+    def test_scope_contains_export(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly,scope.drive.exportable"
+        ) is True
+
+    def test_scope_missing_export(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly,scope.drive.readonly"
+        ) is False
+
+    def test_scope_with_spaces(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly , scope.drive.exportable"
+        ) is True

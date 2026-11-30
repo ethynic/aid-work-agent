@@ -26,6 +26,16 @@ from .models import ExportResult, parse_v2_file_id
 EXPORT_DAILY_LIMIT = 9
 EXPORT_OPERATION_TTL_SECONDS = 20 * 60  # operationID 有效期
 EXPORT_URL_TTL_SECONDS = 1800  # 下载 URL 有效期
+# async-export 接口必需的 OAuth scope（快照 03-file-management §2.2）；
+# authorize 固定 scope=all 但实际授权以开放平台应用审批为准（快照 01-overview §2.4）
+EXPORT_REQUIRED_SCOPE = "scope.drive.exportable"
+
+
+def has_export_scope(scope: str) -> bool:
+    """授权串（逗号分隔）是否含导出权限；空串 = 授权未知（手工绑定等），放行不拦截。"""
+    if not scope:
+        return True
+    return EXPORT_REQUIRED_SCOPE in {s.strip() for s in scope.split(",")}
 
 
 class ExportQuotaExceededError(Exception):
@@ -132,11 +142,13 @@ async def fetch_document_with_fallback(
 
 __all__ = [
     "EXPORT_DAILY_LIMIT",
+    "EXPORT_REQUIRED_SCOPE",
     "ExportQuotaExceededError",
     "export_document",
     "export_count_key",
     "get_export_quota_used",
     "check_and_consume_export_quota",
     "fetch_document_with_fallback",
+    "has_export_scope",
     "parse_v2_file_id",
 ]

@@ -29,7 +29,13 @@ from src.db.tdoc_import import (
 )
 from src.knowledge.service import knowledge_service
 
-from .client import TencentDocsClient, TencentDocsError, TencentDocsRateLimitError, TencentDocsUnmarshalError
+from .client import (
+    TencentDocsClient,
+    TencentDocsError,
+    TencentDocsRateLimitError,
+    TencentDocsScopeError,
+    TencentDocsUnmarshalError,
+)
 from .converter import document_tree_to_markdown
 from .credentials import CredentialsNotBoundError, get_credentials_with_refresh
 from .exporter import (
@@ -38,6 +44,7 @@ from .exporter import (
     check_and_consume_export_quota,
     fetch_document_with_fallback,
     get_export_quota_used,
+    has_export_scope,
 )
 from .models import TencentDocsCredentials
 
@@ -151,8 +158,20 @@ async def create_batch(
                         await client.get_doc_content(file_id)
                     item["path_hint"] = "tree"
                 except TencentDocsUnmarshalError:
-                    item["path_hint"] = "export"
-                    needs_export_count += 1
+                    # 需走导出兜底的文档：先校验授权串是否含导出权限，
+                    # 缺失时预检即失败并给出可操作的指引（避免执行阶段撞 10017）
+                    if not has_export_scope(credentials.scope):
+                        item.update(
+                            status="failed",
+                            error_message=(
+                                "预检失败：当前授权缺少导出权限（scope.drive.exportable），"
+                                "请在腾讯文档开放平台为应用申请该权限并重新授权后重试"
+                            ),
+                        )
+                        preflight_fail_count += 1
+                    else:
+                        item["path_hint"] = "export"
+                        needs_export_count += 1
                 except TencentDocsError as e:
                     item.update(status="failed", error_message=f"预检失败：{e.message}")
                     preflight_fail_count += 1
@@ -292,6 +311,14 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
     except ExportQuotaExceededError as e:
         TdocImportItemDB.mark_failed(item_id, "今日导出配额已用尽（每账号每天 9 次），请明日重试")
         logger.warning(f"腾讯文档导入导出配额不足 item_id={item_id}: {e}")
+    except TencentDocsScopeError as e:
+        # 预检 tree 路径成功但执行期降级导出（400010）时仍可能撞 scope 缺失（10017）
+        TdocImportItemDB.mark_failed(
+            item_id,
+            "导入失败：应用缺少接口所需权限（scope），"
+            "请在腾讯文档开放平台为应用补齐权限并重新授权后重试",
+        )
+        logger.warning(f"腾讯文档导入 scope 权限不足 item_id={item_id} title={title}: {e}")
     except Exception as e:
         logger.opt(exception=True).error(f"腾讯文档导入失败 item_id={item_id} title={title}: {e}")
         TdocImportItemDB.mark_failed(item_id, f"导入失败：{e}")

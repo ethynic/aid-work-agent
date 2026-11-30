@@ -154,6 +154,7 @@ async def get_credentials_with_refresh(tenant_id: str, user_id: str) -> TencentD
                 client_id=row["client_id"],
                 access_token=result.access_token,
                 open_id=result.open_id or row["open_id"],
+                scope=result.scope or row.get("scope") or "",
             )
 
     return _credentials_from_row(row)
@@ -169,6 +170,7 @@ def _credentials_from_row(row: Dict[str, Any]) -> TencentDocsCredentials:
         client_id=row["client_id"],
         access_token=access_token,
         open_id=row["open_id"],
+        scope=row.get("scope") or "",
     )
 
 

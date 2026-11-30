@@ -9,6 +9,7 @@ import src.services.tencent_docs.import_service as svc_mod
 from src.services.tencent_docs.client import (
     TencentDocsError,
     TencentDocsRateLimitError,
+    TencentDocsScopeError,
     TencentDocsUnmarshalError,
 )
 from src.services.tencent_docs.import_service import (
@@ -179,7 +180,36 @@ class TestCreateBatch:
         result = await create_batch("t1", "u1", [
             {"file_id": "F1", "title": "含表文档", "doc_type": "doc", "last_modify_time": 1},
         ])
-        assert result["success"] is True  # 1 篇 <= 剩余 9
+        assert result["success"] is True  # 1 篇 <= 剩余 9（CREDS 无 scope = 未知，fail-open 放行）
+
+    @pytest.mark.asyncio
+    async def test_missing_export_scope_fails_preflight(self, env, monkeypatch):
+        # 授权串缺 scope.drive.exportable：需导出兜底的文档预检即失败并给出指引
+        scoped = TencentDocsCredentials(
+            client_id="cid", access_token="tok", open_id="oid",
+            scope="scope.doc.readonly,scope.drive.readonly",
+        )
+        monkeypatch.setattr(svc_mod, "get_credentials_with_refresh", AsyncMock(return_value=scoped))
+        _patch_client(monkeypatch, {"F1": "unmarshal"})
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "含表文档", "doc_type": "doc", "last_modify_time": 1},
+        ])
+        assert result["success"] is False  # 唯一 item 预检失败 -> 整批拒绝
+        assert "scope.drive.exportable" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_export_scope_present_queues_export_path(self, env, monkeypatch):
+        scoped = TencentDocsCredentials(
+            client_id="cid", access_token="tok", open_id="oid",
+            scope="scope.doc.readonly,scope.drive.exportable",
+        )
+        monkeypatch.setattr(svc_mod, "get_credentials_with_refresh", AsyncMock(return_value=scoped))
+        _patch_client(monkeypatch, {"F1": "unmarshal"})
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "含表文档", "doc_type": "doc", "last_modify_time": 1},
+        ])
+        assert result["success"] is True
+        assert result["queued"] == 1
 
     @pytest.mark.asyncio
     async def test_quota_gate_rejects_whole_batch(self, env, monkeypatch):
@@ -308,6 +338,19 @@ class TestExecuteItem:
         assert call[0] == "failed"
         assert call[3] is None  # 无退避（非频控类失败不自动重试）
         assert "配额" in call[2]
+
+    @pytest.mark.asyncio
+    async def test_scope_error_marks_failed_with_guidance(self, env, monkeypatch):
+        # 预检 tree 成功但执行期降级导出撞 scope 缺失（10017）：给可操作指引，不自动重试
+        async def fetch_scope(client, file_id, dest_dir, **kw):
+            raise TencentDocsScopeError(10017, "Request Scope Invalid")
+
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", fetch_scope)
+        await execute_item(_make_item(), CREDS)
+        call = env["items"].calls[0]
+        assert call[0] == "failed"
+        assert call[3] is None
+        assert "重新授权" in call[2]
 
     @pytest.mark.asyncio
     async def test_batch_progress_refreshed_in_finally(self, env, monkeypatch):
