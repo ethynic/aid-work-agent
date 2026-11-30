@@ -326,6 +326,35 @@ async function focusInput() {
   inputEl.value?.focus()
 }
 
+// ============== 移动端软键盘适配（2026-11-30 反馈） ==============
+// 现象：智能体流式回答时点输入框，软键盘弹出遮挡回复内容。
+// 根因：iOS WKWebView/微信与 Android Chrome（默认 resizes-visual）键盘弹出
+// 均不收缩布局视口，100dvh 根容器保持全屏高，输入区与消息流底部被键盘盖住。
+// 修复：触屏设备上把根容器高度钉到 visualViewport.height，键盘弹出即收缩，
+// 输入区自然位于键盘上方；收缩前若在消息底部，收缩后回底，流式回复保持可见。
+// Android Chrome 108+ 另配合 viewport meta 的 interactive-widget=resizes-content
+// （frontend/index.html），键盘弹出直接收缩布局视口，与本逻辑叠加结果一致。
+const KEYBOARD_SHRINK_THRESHOLD = 10
+
+function onVisualViewportChange() {
+  const vv = window.visualViewport
+  const root = rootEl.value
+  if (!vv || !root) return
+  // 仅触屏设备处理（桌面窗口缩放触发的 vv 变化不干预）
+  if (!window.matchMedia('(pointer: coarse)').matches) return
+  // 双指缩放态（scale > 1）时 vv.height 变小不代表键盘弹出，不调整
+  if (vv.scale > 1.01) return
+  // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
+  if (window.scrollY > 0) window.scrollTo(0, 0)
+  const prevHeight = root.getBoundingClientRect().height
+  const wasNearBottom = isNearBottom()
+  root.style.height = `${vv.height}px`
+  // 键盘弹出导致容器收缩时，消息区可视底部上移，回底保证流式回复不被键盘遮挡
+  if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD && wasNearBottom) {
+    void scrollToBottomAfterRender()
+  }
+}
+
 // ============== 过程状态克制呈现（2026-11-25，小屏单行状态位） ==============
 // 数据来源：Runner 快照 snapshot.progress（durable_control 只保留最新一条 progress
 // 事件文本）。呈现原则：单行替代式更新、正文出现即让位、失败不外显（保持中性）。
@@ -369,6 +398,8 @@ onBeforeUnmount(() => {
   rootEl.value?.removeEventListener('pointerdown', onPageTap)
   document.removeEventListener('visibilitychange', onVisibilityOrFocus)
   window.removeEventListener('focus', onVisibilityOrFocus)
+  window.visualViewport?.removeEventListener('resize', onVisualViewportChange)
+  window.visualViewport?.removeEventListener('scroll', onVisualViewportChange)
 })
 
 const canSubmit = computed(() => (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0))
@@ -396,6 +427,8 @@ onMounted(async () => {
   rootEl.value?.addEventListener('pointerdown', onPageTap)
   document.addEventListener('visibilitychange', onVisibilityOrFocus)
   window.addEventListener('focus', onVisibilityOrFocus)
+  window.visualViewport?.addEventListener('resize', onVisualViewportChange)
+  window.visualViewport?.addEventListener('scroll', onVisualViewportChange)
   identity.value = buildIdentityQuery(configId.value, route.query as Record<string, unknown>)
   try {
     const data = await getBootstrap(tenantId.value, configId.value, identity.value)
