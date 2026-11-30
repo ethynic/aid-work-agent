@@ -229,3 +229,28 @@ export function colorToBadgeIntent(color: string): 'primary' | 'success' | 'warn
     default: return 'neutral'
   }
 }
+
+/**
+ * API 错误响应 error_code 枚举（与后端 src/saas/models/enums.py ErrorCode 同步维护；
+ * 本地化文案映射见 i18n/errorCodes.ts，展示优先按 code 取文案、无映射用后端 error 原文）
+ */
+export const API_ERROR_CODES = [
+  // 认证/权限
+  'auth_expired',
+  'unauthorized',
+  'forbidden',
+  // 租户/计费
+  'tenant_suspended',
+  'insufficient_credit',
+  // 通用
+  'not_found',
+  'invalid_params',
+  'rate_limited',
+  'internal_error',
+  // 文件
+  'file_too_large',
+  'upload_failed',
+  'download_failed',
+] as const
+
+export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

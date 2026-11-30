@@ -14,6 +14,7 @@ from loguru import logger
 
 from src.core.agent import master_agent
 from src.core.cache_utils import CacheKeys, get_cached, set_cached
+from src.core.i18n import get_locale
 from src.llm.gateway import llm_gateway
 from src.reports.summarizer import get_lite_model
 from src.saas.context import get_current_tenant_id
@@ -219,8 +220,11 @@ async def get_subagent_greeting(request: Request, agent_id: str):
             if override is not None:
                 return {"success": True, "data": override, "source": "override"}
 
-        # 缓存命中直接返回（租户上下文下键带租户维度：直用实例行 agent_id=基础名全局共享，防跨租户污染）
-        cache_parts = (tenant_id, agent_id) if tenant_id else (agent_id,)
+        # 缓存命中直接返回（租户上下文下键带租户维度：直用实例行 agent_id=基础名全局共享，防跨租户污染；
+        # 键带语言维度 subagent_greeting:{tenant}:{agent}:{locale}——greeting 是主动生成内容，
+        # 同一租户内中英文用户共享单键会互相串语言，见设计 §6）
+        locale = get_locale()
+        cache_parts = (tenant_id, agent_id, locale) if tenant_id else (agent_id, locale)
         cached = get_cached(CacheKeys.SUBAGENT_GREETING, *cache_parts)
         if cached is not None:
             return {"success": True, "data": cached, "source": "cache"}
@@ -264,10 +268,11 @@ async def get_subagent_greeting(request: Request, agent_id: str):
             f"【可用技能】{info['skills_str']}\n"
             f"【业务页面】{info['pages_str']}\n"
             "【要求】\n"
-            "1. summary：一段 40-80 字的中文能力摘要，向用户说明该员工能做什么，直接可展示、口语化、不啰嗦。\n"
-            "2. prompts：恰好 2 个按钮。每个含 label（按钮文案，≤6 字）和 message（点击后发送给该员工的完整指令，"
+            f"1. 全部输出使用{ {'zh-CN': '简体中文', 'en': 'English'}.get(locale, '简体中文')}撰写。\n"
+            "2. summary：一段 40-80 字的能力摘要，向用户说明该员工能做什么，直接可展示、口语化、不啰嗦。\n"
+            "3. prompts：恰好 2 个按钮。每个含 label（按钮文案，中文 ≤6 字 / English ≤20 chars）和 message（点击后发送给该员工的完整指令，"
             "必须限定在该员工能力范围内，可执行）。\n"
-            "3. 只输出 JSON，不要输出任何解释文字，格式：{\"summary\": \"...\", \"prompts\": [{\"label\": \"...\", \"message\": \"...\"}]}"
+            "4. 只输出 JSON，不要输出任何解释文字，格式：{\"summary\": \"...\", \"prompts\": [{\"label\": \"...\", \"message\": \"...\"}]}"
         )
 
         usage = {}

@@ -1,0 +1,33 @@
+{
+  "common.confirm": "确认",
+  "common.cancel": "取消",
+  "common.close": "关闭",
+  "common.save": "保存",
+  "common.delete": "删除",
+  "common.edit": "编辑",
+  "common.detail": "详情",
+  "common.refresh": "刷新",
+  "common.search": "搜索",
+  "common.loading": "加载中...",
+  "common.empty": "暂无数据",
+  "common.success": "操作成功",
+  "common.failed": "操作失败，请稍后重试",
+  "common.not_logged_in": "未登录",
+  "common.table.page_info": "显示 {from}-{to} 条，共 {total} 条",
+
+  "errors.unauthorized": "未登录或登录已过期",
+  "errors.auth_expired": "登录已过期，请重新登录",
+  "errors.forbidden": "无权执行此操作",
+  "errors.insufficient_credit": "积分余额不足，请充值后重试",
+  "errors.tenant_suspended": "租户已停用，请联系管理员",
+  "errors.rate_limited": "操作过于频繁，请稍后重试",
+  "errors.not_found": "资源不存在",
+  "errors.invalid_params": "请求参数不正确",
+  "errors.file_too_large": "文件大小超出限制",
+  "errors.upload_failed": "文件上传失败，请稍后重试",
+  "errors.download_failed": "文件下载失败，请稍后重试",
+  "errors.internal_error": "服务器内部错误，请稍后重试",
+
+  "language.name": "简体中文",
+  "language.follow_tenant": "跟随租户默认"
+}

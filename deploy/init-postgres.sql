@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
     tenant_id TEXT,
     role TEXT DEFAULT 'user',
     status TEXT DEFAULT 'active',
+    locale TEXT,                             -- 用户显式语言偏好（BCP 47：zh-CN/en；NULL=未显式设置，跟随租户默认）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     source TEXT
@@ -756,6 +757,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     credit_balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     logo_file_id TEXT,  -- 租户 Logo 文件 ID（对应 uploaded_file:{file_id}）
     tenant_type TEXT NOT NULL DEFAULT 'test',  -- 租户类型：real=真实租户（真实金额充值）/ test=测试/演示租户（虚拟充值），仅影响平台统计页汇总口径，不影响审计数据
+    default_locale TEXT,                     -- 租户默认 UI 语言（BCP 47：zh-CN/en；NULL=zh-CN）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -5667,6 +5669,7 @@ CREATE TABLE IF NOT EXISTS tenant_agent_instances (
     -- 租户 LLM 覆盖：与 subagent_definitions.llm_provider 同构（pack/extract_llm_config），
     -- 是否生效由 tenants.settings.allow_llm_provider_edit 开关把关
     llm_provider JSONB,
+    default_locale TEXT,                     -- 该数字员工实例的默认服务语言（BCP 47；NULL=跟随租户默认，作用于对话服务语言链，不进 UI 壳层链）
     status TEXT DEFAULT 'active',
     created_by TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

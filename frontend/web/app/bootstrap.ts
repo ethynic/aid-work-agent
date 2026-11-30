@@ -5,6 +5,7 @@ import Toast from 'vue-toastification'
 import 'vue-toastification/dist/index.css'
 
 import App from '@/App.vue'
+import i18n, { initLocale } from '@/i18n'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useTheme } from '@/composables/useTheme'
 import '@/style.css'
@@ -72,8 +73,12 @@ export function bootstrapApplication(options: BootstrapOptions): void {
   const { initTheme } = useTheme()
   initTheme()
 
+  // 语言首屏解析：localStorage 显式选择 > navigator.language 归一化 > zh-CN；
+  // 租户默认与用户服务端偏好由 useTenantAuth.init 在 /me 返回后接管（变化时 reload）
+  initLocale()
+
   const router = createApplicationRouter(options)
-  createApp(App).use(router).use(Toast, {
+  createApp(App).use(router).use(i18n).use(Toast, {
     position: 'top-center',
     timeout: 5000,
     maxToasts: 3,

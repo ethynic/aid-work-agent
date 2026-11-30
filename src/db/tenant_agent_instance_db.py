@@ -17,12 +17,13 @@ from src.db.database import get_db_connection
 
 _COLUMNS = (
     "id, tenant_id, agent_id, base_agent_id, base_source, display_name, description, "
-    "extra_prompt, greeting_summary, greeting_prompts, llm_provider, status, created_by, "
-    "created_at, updated_at"
+    "extra_prompt, greeting_summary, greeting_prompts, llm_provider, default_locale, "
+    "status, created_by, created_at, updated_at"
 )
 
 # 允许租户覆盖的字段（update_overrides 白名单，表无工具列即天然不可覆盖）。
-# llm_provider 为 JSONB（pack_llm_config 形态），租户是否可写由 API 层按租户开关把关
+# llm_provider 为 JSONB（pack_llm_config 形态），租户是否可写由 API 层按租户开关把关；
+# default_locale 为该实例的默认服务语言（BCP 47：zh-CN/en），NULL 跟随租户默认
 OVERRIDABLE_FIELDS = (
     "display_name",
     "description",
@@ -30,6 +31,7 @@ OVERRIDABLE_FIELDS = (
     "greeting_summary",
     "greeting_prompts",
     "llm_provider",
+    "default_locale",
 )
 
 

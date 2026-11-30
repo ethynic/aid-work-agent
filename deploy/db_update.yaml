@@ -5044,3 +5044,10 @@
         ON local_tool_screen_sessions (device_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_active
         ON local_tool_screen_sessions (device_id) WHERE state <> 'ended';
+
+- datetime: "2026-11-30 15:00:00"
+  remark: "多语言支持 P0：users 新增 locale（用户显式语言偏好）、tenants 新增 default_locale（租户默认 UI 语言）、tenant_agent_instances 新增 default_locale（数字员工默认服务语言）；均为可空 TEXT，NULL 按设计文档语言解析链回落（docs/system/design-i18n-multilanguage-support.md §3.3）"
+  statements: |
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS default_locale TEXT;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS default_locale TEXT;

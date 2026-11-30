@@ -478,6 +478,13 @@ from src.saas.middleware import TenantContextMiddleware
 app.add_middleware(TenantContextMiddleware)
 logger.info("SaaS tenant context middleware enabled")
 
+# 请求语言中间件：X-Language > Accept-Language > zh-CN，写入 ContextVar 供 t() 使用
+# （设计见 docs/system/design-i18n-multilanguage-support.md §5.3；语言解析不依赖租户，
+# 顺序无强约束，只需在任何 t() 调用前完成解析）
+from src.saas.middleware import LanguageMiddleware
+app.add_middleware(LanguageMiddleware)
+logger.info("Language middleware enabled")
+
 # Runtime 桌面实时画面的占用闸。后 add_middleware 的排在外面，所以它在最外层、租户中间件之前：
 # 画面请求被拒（503 SCREEN_STREAM_BUSY）时不做鉴权、不碰数据库，也不让租户中间件白查一次库；
 # 放行的请求连同租户中间件的查库都走画面专用连接池。全局 CORS 中间件在它里面，拒绝响应不经过那一层，

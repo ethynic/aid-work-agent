@@ -102,6 +102,7 @@
 | 通知规则 | `components/saas/NotificationRules.vue` | 5 种预置事件含义 + 外发 Webhook 配置入口（操作指引 8.8） |
 
 新增帮助文字时遵循：短说明直接用 `text-xs text-muted` 惯例；长内容（表格、多段说明）用 `components/ui/HelpExpand.vue`，不要新建同类组件。
+**i18n（2026-11-30 起）**：帮助文字属用户可见文案，新增/改版时必须中英两个 locale 同步修改（`frontend/web/i18n/locales/{zh-CN,en}/`），并遵守 [.claude/rules/i18n.md](./i18n.md)——所有前端文案走 `$t()`，禁止硬编码中文。
 
 ## 命令
 

@@ -698,6 +698,7 @@ async def get_current_user_info(request: Request):
             "phone": user["phone"],
             "avatar_url": user.get("avatar_url"),
             "is_admin": is_admin,
+            "locale": user.get("locale"),
         }
     raise HTTPException(status_code=401, detail="未登录")
 
@@ -706,6 +707,7 @@ class UpdateProfileRequest(BaseModel):
     """更新用户资料请求"""
     username: Optional[str] = Field(None, description="显示名称")
     avatar_url: Optional[str] = Field(None, description="头像 URL")
+    locale: Optional[str] = Field(None, description="用户显式语言偏好（zh-CN/en；NULL=清除偏好，跟随租户默认）")
 
 
 @router.patch("/profile")
@@ -720,6 +722,17 @@ async def update_profile(
 
     user_id = current_user["user_id"]
     updates = body.dict(exclude_unset=True)
+
+    # locale 校验：仅接受支持的语言代码；显式传 null 清除偏好（跟随租户默认）
+    if "locale" in updates:
+        from src.core.i18n import normalize_locale
+        requested = updates["locale"]
+        if requested is not None:
+            normalized = normalize_locale(requested)
+            if not normalized:
+                return {"success": False, "error_code": "invalid_params",
+                        "error": "不支持的语言，仅支持 zh-CN / en"}
+            updates["locale"] = normalized
 
     if not updates:
         return {"success": False, "error": "没有需要更新的字段"}
