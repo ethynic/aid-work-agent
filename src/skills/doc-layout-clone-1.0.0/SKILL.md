@@ -144,7 +144,6 @@ python3 <技能目录>/scripts/prep.py --work "$WORK" --templates <样版实际�
 - `catalog`：样版清单（文件名 / 格式 / 标题 / 段落或页数 / 摘要）
 - `selected`：`file` / `path` / `format` / **`hash`**（第 4 步 `--cache-key` 要用它）
 - `working_template`：实际用于回填的 docx 路径（PDF 时为转换产物）
-- `template_sha256`：原 DOCX 指纹。编写新分析时原样写入 `analysis.json`，使回填计划绑定该样版。
 - `conversion`：PDF 转换报告（`converter` / `pdf_pages` / **`coverage` 文本覆盖率** / `warnings`）
 - `layout_fidelity`：`exact-docx`（原 Word 直用，板式为 1:1）或 `converted-from-pdf`（PDF 转换，接近但不保证像素级）
 - `compact_dump`：紧凑坐标全文（`P003|原文` / `T0 R01 C02|原文`）
@@ -164,7 +163,7 @@ python3 <技能目录>/scripts/prep.py --work "$WORK" --templates <样版实际�
 
 ### PDF 样版的特别说明
 
-- `prep.py` 用 `pdf2docx` 尽量还原板式。转换后沿用 PDF 样版流程，回填时传 `--cache-key <selected.hash>` 标记来源。
+- `prep.py` 用 `pdf2docx` 尽量还原板式；转换为可编辑 Word 后，后续流程与 Word 样版完全相同。
 - **先看 `conversion.coverage`（文本覆盖率）**：>=0.7 可正常按坐标回填；<0.7 说明部分内容在文本框/图片/扫描页中，**必须向用户说明并建议提供 Word 原件或先 OCR**（OCR 可配合 `paddleocr_doc_parsing` 工具），不要假装能改。
 - 扫描件（可提取文字 <80 字符）转换后基本不可编辑，同上处理。
 - 只需其中几页时传 `--pages 1-3,5`（大 PDF 必传，转换耗时与页数成正比）。
@@ -186,7 +185,6 @@ python3 <技能目录>/scripts/prep.py --work "$WORK" --templates <样版实际�
 把结论写成 `$WORK/analysis.json`，格式见 `references/analysis_schema.md`。硬性要求：
 
 - `locators[].text` 必须**逐字来自 dump / anchors**，不得臆造；优先用 `cell` / `paragraph` 坐标。
-- `cell` 指定 `sample` 时须从样版复制准确原文。需要整格改写时省略 `sample`。
 - 用 `literal` 时确认原文可唯一定位，必要时用 `where` / `contains` / `table,row,col` / `scope` 限定。
 - 标好 `required`；能算出的写 `formula` / `default`。
 - **发现「后一问的形态取决于前一答」时，用 `phase` + `depends_on` 声明依赖**，不要预先把两个分支都问一遍（详见 `references/analysis_schema.md` 1.2.1）。常见形态：选"分期"才有期数、选某类主体才有该类专属材料、清单为空时才需要先定条目模板。

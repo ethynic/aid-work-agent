@@ -232,6 +232,35 @@ if [ "${AID_DEPLOY_RERUN:-0}" != "1" ] && [ -n "$SCRIPT_SELF_HASH" ] \
     echo "[1.2] 发布脚本已随本次更新变化，exec 重启以执行新版脚本（仅重入一次）..."
     AID_DEPLOY_RERUN=1 exec bash "$SCRIPT_PATH" "$@"
 fi
+
+# 制品来自宿主目录，公钥通过 API 的 env_file 注入。只检查是否配置，不执行 .env 或输出公钥。
+RUNTIME_RELEASES_DIR=/var/lib/aid-runtime-releases
+RUNTIME_RELEASES_OVERLAY=""
+if [ -d "$RUNTIME_RELEASES_DIR" ] || { [ -r .env ] && awk '
+    match($0, /^[[:space:]]*(export[[:space:]]+)?RUNTIME_RELEASES_(ACCEPTANCE|PRODUCTION)_PUBLIC_KEY[[:space:]]*[:=]/) {
+        name = substr($0, 1, RLENGTH)
+        value = substr($0, RLENGTH + 1)
+        sub(/^.*RUNTIME_RELEASES_/, "", name)
+        sub(/[[:space:]]*[:=]$/, "", name)
+        sub(/[[:space:]]+#.*$/, "", value)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        configured[name] = value != "" && value !~ /^(""|\047\047)(#.*)?$/
+    }
+    END {
+        exit !(configured["ACCEPTANCE_PUBLIC_KEY"] || configured["PRODUCTION_PUBLIC_KEY"])
+    }
+' .env; }; then
+    RUNTIME_RELEASES_OVERLAY=docker-compose.runtime-releases.yml
+    if [ ! -d "$RUNTIME_RELEASES_DIR" ]; then
+        echo "错误：已配置 Runtime 制品发布，但缺少宿主目录 $RUNTIME_RELEASES_DIR，未重建后端。" >&2
+        exit 1
+    fi
+    if [ ! -f "$RUNTIME_RELEASES_OVERLAY" ]; then
+        echo "错误：已配置 Runtime 制品发布，但目标版本缺少 $RUNTIME_RELEASES_OVERLAY，未重建后端。" >&2
+        exit 1
+    fi
+fi
+
 find . -type d -name "__pycache__" -exec chmod -R 777 {} + 2>/dev/null || true
 
 # 1.1 清除 Python 字节码缓存（避免旧代码运行）
@@ -329,6 +358,10 @@ if [ -f docker-compose.agent-runner.yml ]; then
     done
 else
     echo "    未发现 AgentRunner overlay，仅主 compose"
+fi
+if [ -n "$RUNTIME_RELEASES_OVERLAY" ]; then
+    COMPOSE_FILES+=(-f "$RUNTIME_RELEASES_OVERLAY")
+    echo "    叠加 Runtime 制品只读挂载"
 fi
 # --wait 只等主 API/background（2026-11-26 对齐生产 agent_update.sh 语义）：
 # runner 服务（runner-api/runner-worker/runner-monitor/heavy-tools）的
@@ -466,6 +499,15 @@ else
 fi
 rm -rf "$PIP_TMPDIR"
 step_done "pip收尾"
+
+if [ -n "$RUNTIME_RELEASES_OVERLAY" ]; then
+    if ! RUNTIME_RELEASES_MOUNT=$(docker inspect --format \
+        '{{range .Mounts}}{{if eq .Destination "/app/runtime-releases"}}{{.Type}} {{.Source}} {{.RW}}{{end}}{{end}}' \
+        aid-agent-api2 2>/dev/null) || [ "$RUNTIME_RELEASES_MOUNT" != "bind $RUNTIME_RELEASES_DIR false" ]; then
+        echo "错误：aid-agent-api2 未验证到 $RUNTIME_RELEASES_DIR 到 /app/runtime-releases 的只读挂载，本次发布未通过校验。" >&2
+        exit 1
+    fi
+fi
 
 echo ""
 echo "更新完成！"

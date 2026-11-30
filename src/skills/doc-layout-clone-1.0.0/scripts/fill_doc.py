@@ -671,191 +671,7 @@ def normalize_appearance(path):
 # --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
-def _apply_docx_layout(template_path, out_path, doc, analysis, answers, values, items_all,
-                       tables_cfg, report, normalize):
-    from _word_service import load_word_service
-
-    word_service = load_word_service()
-    plan = {"fields": [], "tables": [], "cell_updates": []}
-    if "template_sha256" in analysis:
-        plan["template_sha256"] = analysis["template_sha256"]
-    for field in analysis.get("fields", []):
-        key = field["key"]
-        value = values.get(key)
-        if not has_value(value):
-            if field.get("required"):
-                active, blockers = dep_eval(field.get("depends_on"), values)
-                if active or field.get("skip_when_blocked", True) is False:
-                    plan["fields"].append({"key": key, "required": True})
-                else:
-                    report.setdefault("deferred", []).append({"field": key, "blocked_by": blockers})
-            continue
-
-        locators = []
-        for locator in field.get("locators", []):
-            replacement = render(value, locator.get("value_template", "{value}"))
-            target = {**locator, "value": replacement}
-            if isinstance(target.get("scope"), str) and target["scope"].strip().isdecimal():
-                target["scope"] = int(target["scope"])
-            if not target.get("sample"):
-                target.pop("sample", None)
-            locators.append(target)
-        if locators:
-            plan["fields"].append({"key": key, "value": str(value), "locators": locators})
-        else:
-            report["fields_filled"] += 1
-
-    for config in tables_cfg:
-        table = config["table_index"]
-        records = list(answers.get(config.get("rows_source", "items")) or [])
-        if config.get("items_filter"):
-            records = [item for item in records if eval_filter(config["items_filter"], item)]
-        footer = config.get("footer_rows", [])
-        sample = config.get("sample_rows")
-        if sample is None:
-            sample = [row for row in range(config.get("header_rows", 1), len(doc.tables[table].rows))
-                      if row not in footer]
-        planned_rows = []
-        for index, item in enumerate(records, start=1):
-            row = []
-            for column in config.get("columns", []):
-                value = item.get(column.get("key"), column.get("default", ""))
-                edit = {"col": column["col"],
-                        "value": render(value, column.get("value_template", "{value}"), item, index)}
-                if column.get("sample"):
-                    edit["sample"] = column["sample"]
-                row.append(edit)
-            planned_rows.append(row)
-        table_plan = {"table_index": table, "sample_rows": sample, "footer_rows": footer,
-                      "rows": planned_rows, "total_cells": []}
-        for total in config.get("total_cells", []):
-            try:
-                edit = _formula_cell(total, values, records)
-                report["total_cells"].append({"table": table, "col": edit["col"], "value": edit["value"]})
-                table_plan["total_cells"].append(edit)
-            except Exception as error:
-                report["warnings"].append(f"表{table} 合计单元格计算失败: {error}")
-        plan["tables"].append(table_plan)
-
-    for cell in analysis.get("cell_updates", []):
-        try:
-            edit = _formula_cell(cell, values, items_all)
-            report["cell_updates"].append({key: edit[key] for key in ("table", "row", "col", "value")})
-            plan["cell_updates"].append(edit)
-        except Exception as error:
-            report["warnings"].append(
-                "单元格更新 T%s R%s C%s 失败: %s"
-                % (cell.get("table"), cell.get("row"), cell.get("col"), error)
-            )
-
-    _coalesce_whole_cell_updates(doc, plan, report)
-    checked = word_service.fill_layout(template_path, out_path, plan)
-    filters = {config["table_index"]: config.get("items_filter") for config in tables_cfg}
-    report["ok"] = checked["ok"]
-    report["output"] = out_path if checked["ok"] else None
-    report["fields_total"] = len(analysis.get("fields", []))
-    report["fields_filled"] += checked["fields_filled"]
-    report["missing_required"] = checked["missing_required"]
-    report["unmatched_locators"] = checked["unmatched_locators"]
-    report["tables"] = [{**table, "filter": filters[table["table"]]} for table in checked["tables"]]
-    report["sentinels_resolved"] = 0
-    report["layout"] = {**(checked["layout"] or {"identical": None, "differences": []}),
-                        "dynamic_tables": sorted(filters)}
-    if not checked["ok"]:
-        report["errors"] = checked["errors"]
-        return None
-    if normalize:
-        report["appearance_normalized"] = normalize_appearance(out_path)
-    return Document(out_path)
-
-
-def _coalesce_whole_cell_updates(doc, plan, report):
-    """Translate the old write order when a later whole-cell write replaces an earlier one."""
-    from src.services.word.layout_text import text_groups
-
-    projected = {}
-    for info in plan["tables"]:
-        table, samples = info["table_index"], set(info["sample_rows"])
-        if not samples or not 0 <= table < len(doc.tables):
-            continue
-        before, after = [], []
-        first_sample = min(samples)
-        for source_row in range(len(doc.tables[table].rows)):
-            if source_row not in samples:
-                (before if source_row < first_sample else after).append(source_row)
-        output_rows = before + [None] * len(info["rows"]) + after
-        projected[table] = {source_row: index for index, source_row in enumerate(output_rows)
-                            if source_row is not None}
-
-    def output_row(table, original_row):
-        return projected[table].get(original_row) if table in projected else original_row
-
-    overwritten = set()
-
-    def keep(edit, table, row):
-        if "sample" in edit or row is None:
-            return True
-        address = (table, row, edit["col"])
-        if address in overwritten:
-            return False
-        overwritten.add(address)
-        return True
-
-    kept = [edit for edit in reversed(plan["cell_updates"]) if keep(edit, edit["table"], edit["row"])]
-    plan["cell_updates"] = list(reversed(kept))
-    for info in reversed(plan["tables"]):
-        table = info["table_index"]
-        kept = []
-        for edit in reversed(info["total_cells"]):
-            row = edit.get("row")
-            if "footer_index" in edit:
-                index = edit["footer_index"]
-                if 0 <= index < len(info["footer_rows"]):
-                    row = output_row(table, info["footer_rows"][index])
-            if keep(edit, table, row):
-                kept.append(edit)
-        info["total_cells"] = list(reversed(kept))
-
-    for field in reversed(plan["fields"]):
-        locators = field.get("locators")
-        if not locators:
-            continue
-        retained = []
-        for locator in reversed(locators):
-            if locator.get("kind") != "cell" or not {"table", "row", "col"} <= locator.keys():
-                retained.append(locator)
-                continue
-            table, source_row, col = locator["table"], locator["row"], locator["col"]
-            row = output_row(table, source_row)
-            sample = locator.get("sample")
-            if isinstance(sample, str) and (table, row, col) in overwritten:
-                try:
-                    cell = doc.tables[table].rows[source_row].cells[col]
-                except IndexError:
-                    pass
-                else:
-                    # Preserve the old overwrite order only if the first write
-                    # would have matched the same editable text as Word Service.
-                    if any(sample in group.text for paragraph in cell.paragraphs for group in text_groups(paragraph)):
-                        continue
-            if keep(locator, table, row):
-                retained.append(locator)
-        field["locators"] = list(reversed(retained))
-        if not retained:
-            report["fields_filled"] += 1
-    plan["fields"] = [field for field in plan["fields"] if field.get("locators") or field.get("required")]
-
-
-def _formula_cell(cell, values, items):
-    value = eval_expr(cell["formula"], make_env(values, items))
-    edit = {key: cell[key] for key in ("table", "row", "col", "footer_index") if key in cell}
-    edit["value"] = render(value, cell.get("value_template", "{value}"))
-    if cell.get("sample"):
-        edit["sample"] = cell["sample"]
-    return edit
-
-
-def fill(template_path, analysis_path, answers_path, out_path, normalize=False, *, legacy_pdf=False):
+def fill(template_path, analysis_path, answers_path, out_path, normalize=False):
     with open(analysis_path, encoding="utf-8") as f:
         analysis = json.load(f)
     with open(answers_path, encoding="utf-8") as f:
@@ -926,29 +742,8 @@ def fill(template_path, analysis_path, answers_path, out_path, normalize=False, 
             report["warnings"].append("派生字段 %s 失败: %s" % (key, e))
 
     doc = Document(template_path)
-    sample_text_before = _doc_text(doc)  # 样版原文快照，用于样例残留扫描
-    if legacy_pdf:
-        out = _apply_pdf_layout(doc, out_path, analysis, answers, values, items_all, tables_cfg, report, normalize)
-    else:
-        out = _apply_docx_layout(template_path, out_path, doc, analysis, answers, values, items_all,
-                                 tables_cfg, report, normalize)
-    blob = _doc_text(out) if out is not None else ""
-    sentinel_left = legacy_pdf and "\ue000" in blob
-    placeholder_left = "{{" in blob
-    if sentinel_left:
-        report["warnings"].append("输出中残留内部标记，回填未完成")
-    if placeholder_left:
-        report["warnings"].append("输出中仍存在 {{...}} 文本，请检查")
-    if report["layout"]["differences"]:
-        report["warnings"].append("板式指纹变化: " + "; ".join(report["layout"]["differences"]))
-
-    return _finish_report(
-        report, out, sample_text_before, analysis, answers, values, sentinel_left, placeholder_left
-    )
-
-
-def _apply_pdf_layout(doc, out_path, analysis, answers, values, items_all, tables_cfg, report, normalize):
     before_sig = layout_signature(doc)
+    sample_text_before = _doc_text(doc)  # 样版原文快照，用于样例残留扫描
     snaps = snapshot_tables(doc, tables_cfg)
     sentinels = {}
     sink = make_sink(sentinels)
@@ -1001,14 +796,28 @@ def _apply_pdf_layout(doc, out_path, analysis, answers, values, items_all, table
     after_sig = layout_signature(out)
     report["layout"] = compare_layout(before_sig, after_sig,
                                       {st["table_index"] for st in tables_cfg})
-    return out
+    blob = "\n".join(p.text for p in out.paragraphs)
+    for t in out.tables:
+        for r in t.rows:
+            for c in r.cells:
+                blob += "\n" + c.text
+    for s in out.sections:
+        for p in list(s.header.paragraphs) + list(s.footer.paragraphs):
+            blob += "\n" + p.text
 
+    sentinel_left = "\ue000" in blob
+    placeholder_left = "{{" in blob
+    if sentinel_left:
+        report["warnings"].append("输出中残留内部标记，回填未完成")
+    if placeholder_left:
+        report["warnings"].append("输出中仍存在 {{...}} 文本，请检查")
+    if report["layout"]["differences"]:
+        report["warnings"].append("板式指纹变化: " + "; ".join(report["layout"]["differences"]))
 
-def _finish_report(report, out, sample_text_before, analysis, answers, values, sentinel_left, placeholder_left):
     # 样版样例残留扫描（最高铁律兜底）：分析阶段漏纳入 locators 的样例数值，
     # 原本会安静留在成品里且验收仍 ok=true。这里给出中性提示清单供复核。
     # 固定政策条款中的数值属合法保留，故只提示、不阻断、不改 ok。
-    residue = scan_sample_residue(sample_text_before, out, analysis, answers, values) if out is not None else []
+    residue = scan_sample_residue(sample_text_before, out, analysis, answers, values)
     report["sample_residue"] = residue
     if residue:
         sample_hints = ", ".join("%s(%d)" % (r["fragment"], r["count"])
@@ -1061,18 +870,18 @@ def _finish_report(report, out, sample_text_before, analysis, answers, values, s
             "sentinel_left": sentinel_left,
             "placeholder_left": placeholder_left,
             "sample_residue": len(residue),
-            "layout_drift": report["layout"]["identical"] is False,
+            "layout_drift": not report["layout"]["identical"],
             "source_declaration": source_audit["source_declaration"],
             "ungrounded_fields": len(ungrounded),
             "source_gaps": len(declared_gaps),
             "unfilled_gaps": len(source_audit["unfilled_gaps"]),
             "warnings": len(report["warnings"]),
         },
-        "preview_lines": [p.text.strip() for p in out.paragraphs if p.text.strip()][:12] if out is not None else [],
+        "preview_lines": [p.text.strip() for p in out.paragraphs if p.text.strip()][:12],
     }
     report["verification"] = verify
     if (report["missing_required"] or report["unmatched_locators"] or
-            sentinel_left or report["layout"]["identical"] is False):
+            sentinel_left or not report["layout"]["identical"]):
         report["ok"] = False
     report["summary"] = ("ok=%s | 字段 %d/%d | 清单 %d 项 | 未命中定位 %d | "
                          "板式一致 %s | 依赖暂缓 %d | 警告 %d" %
@@ -1110,12 +919,8 @@ def main():
         with open(answers_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
-    converted_template = (
-        os.path.basename(os.path.dirname(os.path.abspath(args.template))) == "_converted"
-        and os.path.isfile(args.template + ".hash")
-    )
-    rep = fill(args.template, args.analysis, answers_path, args.output, args.normalize_appearance,
-               legacy_pdf=(args.cache_key or "").startswith("pdf-") or converted_template)
+    rep = fill(args.template, args.analysis, answers_path, args.output,
+               args.normalize_appearance)
 
     if rep["ok"]:
         try:
