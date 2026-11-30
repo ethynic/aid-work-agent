@@ -411,12 +411,13 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
   } finally { f.close() }
 })
 
-test('文本发送先核对目标标题才清草稿，Enter 后不再走 OCR 终态', () => {
+test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
   const clear = src.indexOf('Clear-WeComFocusedInput -Hwnd $mainHwnd')
-  const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd', clear)
-  assert.ok(titleCheck > -1 && clear > titleCheck && enter > clear)
+  const confirm = src.indexOf('Confirm-WeComComposerText -Hwnd $mainHwnd', clear)
+  const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
+  assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
   assert.equal(src.includes('Invoke-WeComChatOcr'), false)
   assert.equal(src.includes('Invoke-WeComJev'), false)
 })
@@ -663,7 +664,7 @@ test('checkpoint处取消或进度回调失败：驱动零调用，原凭据失�
 })
 
 test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同文不使旧凭据确认', windows, async () => {
-  for (const stage of [{ navigate_required: true }, new CodedOperationError('UI_CHANGED', 'synthetic draft exists')]) {
+  for (const stage of [{ navigate_required: true }, new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter')]) {
     const f = await fixture()
     try {
       const mock: DriverMock = { calls: [], stages: [stage] }
@@ -673,6 +674,9 @@ test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同
         progress: event => { if (event.stage === 'checkpoint') id = event.message.match(/send-[0-9TZ-]+/)![0] },
       })
       assert.equal(r.success, false)
+      assert.equal(r.effect, 'none')
+      assert.equal(mock.calls.length, 1)
+      assert.deepEqual(r.data.localdb_verification, [])
       assert.ok(id)
       assert.equal(existsSync(join(f.artifactRoot, id, 'send-receipt.dpapi')), false)
       f.appendTwo()

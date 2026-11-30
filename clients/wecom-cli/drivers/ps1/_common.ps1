@@ -319,18 +319,27 @@ function Send-WeComText {
     }
 }
 
-function Send-WeComEnter {
-    # PostMessage Enter（VK_RETURN 0x0D，scan 0x1C）。企微内检索触发只能走这条路：
-    # 注入键盘（SendInput/keybd_event）被企微 5.0.9 丢弃（真机实测）。
-    param([Parameter(Mandatory)][int64]$Hwnd)
+function Send-WeComPostedKey {
+    param([int64]$Hwnd, [int]$Vk, [switch]$SkipUpIfDownRejected)
     Initialize-WeComWin32
     $target = [IntPtr]$Hwnd
-    $scan = [WeComWin32]::MapVirtualKeyW(0x0D, 0)
+    $scan = [WeComWin32]::MapVirtualKeyW($Vk, 0)
     $lpDown = [IntPtr](1 -bor ($scan -shl 16))
     $lpUp = [IntPtr](1 -bor ($scan -shl 16) -bor 0xC0000000L)
-    [void][WeComWin32]::PostMessageW($target, 0x0100, [IntPtr]0x0D, $lpDown)
-    Start-Sleep -Milliseconds 30
-    [void][WeComWin32]::PostMessageW($target, 0x0101, [IntPtr]0x0D, $lpUp)
+    $down = [WeComWin32]::PostMessageW($target, 0x0100, [IntPtr]$Vk, $lpDown)
+    $up = $false
+    if ($down -or -not $SkipUpIfDownRejected) {
+        Start-Sleep -Milliseconds 30
+        $up = [WeComWin32]::PostMessageW($target, 0x0101, [IntPtr]$Vk, $lpUp)
+    }
+    return @{ down = $down; up = $up }
+}
+
+function Send-WeComEnter {
+    # 企微检索使用 PostMessage：SendInput/keybd_event 被企微 5.0.9 丢弃（真机实测）。
+    param([Parameter(Mandatory)][int64]$Hwnd, [switch]$PassThru)
+    $result = Send-WeComPostedKey -Hwnd $Hwnd -Vk 0x0D -SkipUpIfDownRejected:$PassThru
+    if ($PassThru) { return $result }
 }
 
 function Send-WeComEscape {
