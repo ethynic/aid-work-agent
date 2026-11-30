@@ -37,7 +37,6 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261130-word-markdown | Word Markdown 原生渲染器 | 🔧 部分完成 | 独立评测后接入 Word 工具和 API，再移除 Pandoc。 | [设计](tools/word/word_tool_design.md#13-markdown-转-word-原生渲染) | [计划](plans/plan-word-markdown-renderer.md) |
 | 20261125-1600 | Runner 中断执行可观测性（中断/取代 trace 投影 + 失败轮落库 + web_c 刷新接管） | ✅ 已完成开发（已合并 master，待部署） | 聊易 trace 调查两轮：中断误标「用户取消」投影 interrupted（11-25）；新消息取代在途执行投影 superseded + cancel reason 链路 + web_c 刷新后接管在途 runner（11-26）。详情见设计文档 §2/§6。 | [设计](system/runner-interrupt-observability-design.md) | — |
 | 20261127-1715 | web_c 多端排队同步与会话文件清单按需检出 | 🔧 部分完成（三智能体通过，待合并验收） | web_c 同会话改为排队+跨端同步，补齐取消观测一致性；会话历史文件（含 AI 产出）改清单注入+按需检出。 | — | [计划](plans/plan-webc-queue-and-session-file-checkout.md) |
 | 20261127-0900 | 多端并发提问边缘场景修补（被取消端取代提示 + 历史附件跨执行重物化） | 🔧 部分完成（代码+单测完成，待部署） | superseded 终态白名单透出 cancel_reason，被取代端聊天页显示「已被其他设备新消息取代」；历史附件按 file_id 重物化到新工作区，跨端引用 PDF 不再「找不到」。详见设计文档 §6.6。 | [设计](system/runner-interrupt-observability-design.md) | — |

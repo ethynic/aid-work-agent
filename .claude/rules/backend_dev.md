@@ -57,7 +57,7 @@ return {
 
 ## 假异步（Fake Async）规范
 
-**核心规则**：`async def` 里调用同步阻塞函数（`subprocess.run`、`requests.post`、`time.sleep`、Pandoc/LibreOffice 等子进程调用、CPU 密集计算）**必须** `asyncio.to_thread()` 包裹，否则阻塞 UvicornWorker 事件循环，该 worker 上所有并发请求无法调度。
+**核心规则**：`async def` 里调用同步阻塞函数（`subprocess.run`、`requests.post`、`time.sleep`、LibreOffice 等子进程调用、CPU 密集计算）**必须** `asyncio.to_thread()` 包裹，否则阻塞 UvicornWorker 事件循环，该 worker 上所有并发请求无法调度。
 
 **修复点在 async 入口层**：底层同步模块保持 `def`（在同步函数里写 `await` 是语法错误），在调用它们的 `async def` 入口里包裹：
 

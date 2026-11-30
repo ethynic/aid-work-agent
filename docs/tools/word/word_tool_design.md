@@ -486,11 +486,11 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。
 
 ## 10. 格式参考生成（客户 docx 模板）
 
-场景：用户上传 Word 模板 docx，要求按该模板的整体格式（样式/页边距/页眉页脚/表格样式）生成新文档。底层走 Pandoc `--reference-doc`（`md_to_word._convert_sync` 的 `template` 参数传 .docx 路径），链路要点：
+用户上传作为格式参考的 DOCX 后，Word Service 使用其中的样式、首节页边距、页眉页脚和表格格式生成新文档。
 
 1. **路由层**（`word_router.py`）：file_paths 中有 .docx 且 context 要求按该文件的格式/样式/模板生成 → `md_to_word` + `params.template_file`（file_paths 中该 docx 的原样路径/file_id）。仅要求读取/修改该 docx 本身时不走此分支。
-2. **执行层**（`word_process_tool._handle_md_to_word`）：`template_file` 走 `_resolve_file` 解析（file_id→Redis 元数据、多目录兜底），失败 fail loud 返回「格式参考模板解析失败」，不静默回退默认模板；优先于命名模板 `template`（命名模板的静默回退语义保留）。md 来源守卫：`file_paths[0]` 为 .docx/.doc 时是格式参考，不作为 Markdown 源读取。
-3. **CJK 字体保真**（`md_to_word.py`）：`_extract_reference_default_cjk_font` 提取参考模板 Normal 样式的 eastAsia 作为 run 级兜底默认（未定义回退 SimSun）；`_ensure_cjk_fonts` 样式感知——仅当 run 无 run 级 eastAsia 且段落样式链（至多 3 层）也未定义时才写默认值，模板样式中定义的中文字体（微软雅黑/仿宋等）不被覆盖。
+2. **执行层**（`word_process_tool._handle_md_to_word`）用 `resolve_word_input` 在当前租户范围内解析显式 `template_file`，失败时返回「格式参考模板解析失败」。显式参考优先于命名模板 `template`，旧命名模板继续使用内置参考。文档附件用于格式参考，Markdown 正文由对话内容或 Markdown 附件提供。
+3. **Word Service** 使用已授权参考文件渲染新正文，并保留参考文件中的东亚字体与样式链。 [原生渲染设计](#13-markdown-转-word-原生渲染)
 
 ---
 
@@ -574,6 +574,6 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。
 ### 13.2 独立验收与入口切换
 
 1. 直接调用服务，分开评测内容正确性、参考模板样式和性能。内容使用合成的中英文报告、嵌套编号、表格、图片及代码，回读 DOCX 和独立检查 XML。样式用参考模板金样本核对文字、字体、节页面设置、页眉页脚、表格底色与边框，再用 LibreOffice 渲染验证版面。模板正文及其媒体未进入输出，模板文件保持原样。
-2. 性能和现用 Pandoc 路径在同一容器比较转换加保存。预热后记录短文档、8 表和图片的报告、300 行表格的中位数和 p90。以相同功能样本比较，三档中位数均不回退后切入口。
+2. 切换前在同一容器对比原生渲染与原 Pandoc 路径的转换和保存性能。预热后记录短文档、8 表和图片的报告、300 行表格的中位数和 p90。以相同功能样本比较，三档中位数均不回退后切入口。
 3. `word_process` 和 `POST /api/word/md-to-docx` 继续支持原字段、参考模板和文件交付。适配层只为实际渲染的图片节点查找附件或下载图片，保留代码围栏、行内代码与其他 Markdown 原文。`file_id` 按当前租户存储解析。远程图片走公网地址校验，每次跳转重新校验，下载缓存按租户隔离。REST 由已有共用文件登记服务返回下载引用。同步文档工作在异步入口线程执行。
-4. 两个入口和图片回归通过后，清除 Pandoc 可执行文件调用、Docker 安装与探测和过时手册入口。验证 Pandoc 不可用时仍能生成和下载文件。保留独立 Word → Markdown、PDF 与 DOCX 定位回填能力。
+4. 镜像使用 `requirements.txt` 中的 Python 依赖运行原生转换，两个入口的生成与下载在无 Pandoc 环境中独立验证。Word → Markdown、PDF 与 DOCX 定位回填各有独立入口和验证用例。

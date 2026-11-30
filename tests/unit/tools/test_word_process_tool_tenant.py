@@ -5,7 +5,7 @@
 - ContextVar 兜底（get_current_tenant_id）
 - 无注入无 ContextVar → tenant_id=None
 
-所有用例 mock convert_async 与 save_as，避免真正调用 Pandoc。
+所有用例 mock convert_async 与 save_as，专门验证工具上下文中的租户传递。
 """
 from unittest.mock import AsyncMock, MagicMock, patch
 

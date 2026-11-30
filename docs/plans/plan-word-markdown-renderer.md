@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Phase 1 | Word Service 实现及内容、参考模板和性能独立评测 | ✅ 完成（2026-11-30） | 内容与参考版式、性能独立验证及源码审查通过 |
 | Phase 2 | 接入 word_process 与 REST API | ✅ 完成（2026-11-30） | 296 项回归、4 项隔离数据库图片测试与源码审查通过 |
-| Phase 3 | 移除 Pandoc 和相关部署依赖 | 📋 待开发 | 依赖两个入口回归 |
+| Phase 3 | 移除 Pandoc 和相关部署依赖 | ✅ 完成（2026-11-30） | 新镜像构建与无 Pandoc 双入口回归通过 |
 
 ## 基线与环境
 
@@ -38,3 +38,7 @@
 ## Phase 3 清理 Pandoc
 
 删除旧转换和探测项，调整 Dockerfile、安装检查及开发文档。历史报告保留可辨识的原测量条件。用 Pandoc 不可用的隔离环境验证两个真实入口和相邻 PDF 能力探测，检查构建或启动边界与安装结果。
+
+独测在一次性 WSL2 Linux 容器卸载 `pandoc`、`pandoc-data`，确认证明命令不可用后以应用用户执行。Word 相关 188 项通过，真实入口保存的 DOCX 与 HTTP 下载字节一致。PDF 相关 145 项通过，旧测试镜像缺 `pdf2docx` 跳过一个 PDF 样版用例。PyMuPDF 实际完成 PDF 转 PNG。隔离 PostgreSQL 旅行图片 4 项通过，Python 编译通过。
+
+用最终 Dockerfile 和开发手册的阿里云 apt 镜像构建本地验证镜像 `aid-agent-api:word-no-pandoc-phase3-20261130`。构建完成后分别检查两个 apt 包和可执行文件均不存在，`markdown-it-py` 4.3.0、`python-docx` 1.2.0、`pdf2docx` 0.5.13 导入成功。新镜像实际生成并回读 Word 工具和 REST 的文档。新镜像的 Word 服务、交付及 PDF 定向回归 34 项通过，包含补跑此前跳过的 PDF 样版用例。PDF 用例结果限其固定样本。未进行 Word/WPS 图形界面或部署验证。

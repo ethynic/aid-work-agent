@@ -20,7 +20,6 @@ COMMANDS = {
     "pdfinfo": "poppler_pdfinfo",
     "soffice": "libreoffice",
     "libreoffice": "libreoffice_alt",
-    "pandoc": "pandoc",
 }
 
 

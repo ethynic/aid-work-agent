@@ -1,4 +1,6 @@
-# Pandoc 安装与部署指南
+# Pandoc 安装与部署指南（历史归档）
+
+> 仅供查阅旧版记录。当前 Markdown 转 Word 由 Word Service 生成，运行依赖请参阅[开发环境手册](../local-dev-environments.md#首次初始化)。
 
 > `word_process` 工具的 `md_to_word` 操作（Markdown → Word）依赖 [Pandoc](https://pandoc.org/) 命令行工具。本文档说明各环境的安装与排查方式。
 

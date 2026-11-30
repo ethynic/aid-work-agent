@@ -5,7 +5,6 @@ Word 文档处理工具单元测试
 """
 
 import pytest
-import re
 from unittest.mock import AsyncMock, MagicMock, patch
 from pathlib import Path
 
@@ -637,7 +636,7 @@ class TestMdToWord:
         assert Path(result["file_path"]).exists()
 
     def test_convert_with_ignored_template_name(self):
-        """传入旧模板名称时静默忽略，使用 Pandoc 默认样式"""
+        """旧命名模板继续使用内置参考样式。"""
         from src.tools.word.md_to_word import convert, save_as
 
         doc = convert("# Test", template="nonexistent")
@@ -645,88 +644,23 @@ class TestMdToWord:
         assert Path(result["file_path"]).exists()
         assert result["file_size"] > 0
 
+    def test_convert_file_preserves_content_and_metadata(self, tmp_path):
+        from docx import Document
 
-# =============================================================================
-# _find_pandoc 测试
-# =============================================================================
+        from src.tools.word.md_to_word import convert_file, save_as
 
-class TestFindPandoc:
-    """Pandoc 可执行文件定位测试"""
+        source = tmp_path / "input.md"
+        source.write_text("# 摘要\n\n```text\n代码示例", encoding="utf-8")
+        doc = convert_file(str(source), title="测试报告", author="项目组")
+        result = save_as(doc, file_name="report.docx", output_dir=str(tmp_path))
 
-    def test_find_pandoc_in_path(self):
-        """PATH 中存在 pandoc 时返回该路径"""
-        from src.tools.word.md_to_word import _find_pandoc
-
-        with patch("shutil.which", return_value="/usr/bin/pandoc"):
-            assert _find_pandoc() == "/usr/bin/pandoc"
-
-    def test_find_pandoc_not_installed_raises_with_guide(self):
-        """Pandoc 未安装时抛 FileNotFoundError，并附带安装指引（Fail loud）。
-
-        WHY：避免 subprocess 抛出难以理解的 [WinError 2]，
-        让 Agent/用户直接看到缺失依赖与解决路径，而不是陷入无意义重试。
-        """
-        from src.tools.word.md_to_word import _find_pandoc
-
-        with patch("shutil.which", return_value=None), \
-             patch("pathlib.Path.exists", return_value=False):
-            with pytest.raises(FileNotFoundError) as exc_info:
-                _find_pandoc()
-
-        msg = str(exc_info.value)
-        assert "Pandoc" in msg
-        assert "pandoc-install-guide" in msg
-
-
-class TestNormalizeMarkdown:
-    """Markdown 规范化测试"""
-
-    def test_normalize_literal_newlines(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "Line1\\nLine2\\nLine3"
-        result = normalize_markdown(text)
-        assert result == "Line1\nLine2\nLine3"
-
-    def test_normalize_literal_newlines_preserve_code_block(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "text\\n```python\\nprint('a\\nb')\\n```\\nmore"
-        result = normalize_markdown(text)
-        # 代码块内的 \\n 不替换
-        assert "print('a\\nb')" in result
-
-    def test_normalize_unclosed_code_block(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "```\ncode without closing"
-        result = normalize_markdown(text)
-        assert result.endswith("```")
-
-    def test_normalize_missing_table_separator(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "| A | B |\n| 1 | 2 |"
-        result = normalize_markdown(text)
-        lines = result.split('\n')
-        # 第二行应该是分隔行
-        assert re.match(r'^\|[\s\-:|]+$', lines[1])
-
-    def test_normalize_block_spacing(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "paragraph\n# Heading\nparagraph"
-        result = normalize_markdown(text)
-        # 标题前后应该有空行
-        assert "\n\n# Heading\n\n" in result
-
-    def test_normalize_hr_to_newpage(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "above\n---\nbelow"
-        result = normalize_markdown(text)
-        assert "\\newpage" in result
-        assert "---" not in result.split('\n')
+        output = Path(result["file_path"])
+        assert output == tmp_path / "report.docx"
+        reopened = Document(output)
+        assert [p.text for p in reopened.paragraphs] == ["摘要", "代码示例"]
+        assert reopened.paragraphs[0].style.name == "Heading 1"
+        assert reopened.core_properties.title == "测试报告"
+        assert reopened.core_properties.author == "项目组"
 
 
 # =============================================================================

@@ -1,9 +1,7 @@
 """Word 客户模板格式参考生成单元测试
 
 覆盖「场景二：用户上传 Word 模板 docx，按模板整体格式生成新文档」链路：
-- _extract_reference_default_cjk_font: 提取 Normal 样式 eastAsia / 异常路径回退 None
-- _ensure_cjk_fonts 样式感知：样式链定义 eastAsia 时不覆盖 run，未定义时写默认值
-- _convert_sync 集成：客户模板 Normal eastAsia=KaiTi 时输出正文中文字体为 KaiTi（真实 Pandoc）
+- 格式参考生成：客户模板的东亚字体传入实际 Word 正文，内置参考样式仍提供默认字体
 - _handle_md_to_word 的 template_file：解析成功传 convert / 失败 fail loud / 不传行为不变
 - md 来源守卫：file_paths 只有 .docx 时不把二进制当 md 读
 - 路由 prompt 与工具描述更新
@@ -16,7 +14,6 @@ import pytest
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.enum.style import WD_STYLE_TYPE
 
 pytestmark = [pytest.mark.tools]
 
@@ -87,131 +84,18 @@ def _find_paragraph(doc, text):
 
 
 # =============================================================================
-# _extract_reference_default_cjk_font 测试
+# 格式参考生成
 # =============================================================================
 
-class TestExtractReferenceDefaultCjkFont:
-    """从 reference doc Normal 样式提取默认中文字体"""
-
-    def test_returns_normal_style_east_asia(self, tmp_path):
-        """Normal 样式 eastAsia=KaiTi 的 docx → 返回 KaiTi"""
-        from src.tools.word.md_to_word import _extract_reference_default_cjk_font
-
-        ref = _make_reference_docx(tmp_path / "ref_kaiti.docx", east_asia="KaiTi")
-        assert _extract_reference_default_cjk_font(str(ref)) == "KaiTi"
-
-    def test_missing_file_returns_none(self, tmp_path):
-        """路径不存在 → 返回 None（不抛异常）"""
-        from src.tools.word.md_to_word import _extract_reference_default_cjk_font
-
-        assert _extract_reference_default_cjk_font(str(tmp_path / "nope.docx")) is None
-
-    def test_plain_docx_returns_none(self, tmp_path):
-        """未设置 eastAsia 的普通 docx → 返回 None"""
-        from src.tools.word.md_to_word import _extract_reference_default_cjk_font
-
-        ref = _make_reference_docx(tmp_path / "ref_plain.docx")
-        assert _extract_reference_default_cjk_font(str(ref)) is None
-
-    def test_none_reference_returns_none(self):
-        """reference 为 None（无参考文档）→ 返回 None"""
-        from src.tools.word.md_to_word import _extract_reference_default_cjk_font
-
-        assert _extract_reference_default_cjk_font(None) is None
-
-
-# =============================================================================
-# _ensure_cjk_fonts 样式感知测试
-# =============================================================================
-
-class TestEnsureCjkFontsStyleAware:
-    """_ensure_cjk_fonts 仅在样式链未定义 eastAsia 时写 run 级默认值"""
-
-    def test_style_with_east_asia_not_overridden(self):
-        """段落用带 eastAsia 的自定义样式 → run 不被写 SimSun"""
-        from src.tools.word.md_to_word import _ensure_cjk_fonts
-
-        doc = Document()
-        custom = doc.styles.add_style("CustomCJK", WD_STYLE_TYPE.PARAGRAPH)
-        _set_style_east_asia(custom, "KaiTi")
-        doc.add_paragraph("测试正文", style=custom)
-
-        _ensure_cjk_fonts(doc)
-
-        assert _run_east_asia(doc.paragraphs[0].runs[0]) is None
-
-    def test_base_style_east_asia_not_overridden(self):
-        """样式自身未定义但 base style 定义了 eastAsia → run 不被写默认值"""
-        from src.tools.word.md_to_word import _ensure_cjk_fonts
-
-        doc = Document()
-        parent = doc.styles.add_style("ParentCJK", WD_STYLE_TYPE.PARAGRAPH)
-        _set_style_east_asia(parent, "FangSong")
-        child = doc.styles.add_style("ChildCJK", WD_STYLE_TYPE.PARAGRAPH)
-        child.base_style = parent
-        doc.add_paragraph("继承字体", style=child)
-
-        _ensure_cjk_fonts(doc)
-
-        assert _run_east_asia(doc.paragraphs[0].runs[0]) is None
-
-    def test_no_style_definition_gets_default(self):
-        """无样式定义 eastAsia → run 被写默认 SimSun（向后兼容）"""
-        from src.tools.word.md_to_word import _ensure_cjk_fonts
-
-        doc = Document()
-        doc.add_paragraph("普通正文")
-
-        _ensure_cjk_fonts(doc)
-
-        assert _run_east_asia(doc.paragraphs[0].runs[0]) == "SimSun"
-
-    def test_custom_default_font_param(self):
-        """传入自定义默认字体参数 → run 写该字体而非 SimSun"""
-        from src.tools.word.md_to_word import _ensure_cjk_fonts
-
-        doc = Document()
-        doc.add_paragraph("普通正文")
-
-        _ensure_cjk_fonts(doc, cjk_font="KaiTi")
-
-        assert _run_east_asia(doc.paragraphs[0].runs[0]) == "KaiTi"
-
-    def test_table_cell_paragraphs_style_aware(self):
-        """表格 cell 段落同样做样式感知处理"""
-        from src.tools.word.md_to_word import _ensure_cjk_fonts
-
-        doc = Document()
-        table = doc.add_table(rows=1, cols=2)
-        cell_plain = table.rows[0].cells[0]
-        cell_plain.paragraphs[0].add_run("普通单元格")
-
-        custom = doc.styles.add_style("CellCJK", WD_STYLE_TYPE.PARAGRAPH)
-        _set_style_east_asia(custom, "KaiTi")
-        cell_styled = table.rows[0].cells[1]
-        para = cell_styled.paragraphs[0]
-        para.style = custom
-        para.add_run("样式单元格")
-
-        _ensure_cjk_fonts(doc)
-
-        assert _run_east_asia(cell_plain.paragraphs[0].runs[0]) == "SimSun"
-        assert _run_east_asia(cell_styled.paragraphs[0].runs[0]) is None
-
-
-# =============================================================================
-# _convert_sync 集成测试（真实 Pandoc）
-# =============================================================================
-
-class TestConvertSyncWithReferenceTemplate:
-    """客户模板 Normal eastAsia 传导到输出文档（真实 Pandoc 转换）"""
+class TestConvertWithReferenceTemplate:
+    """客户模板 Normal eastAsia 传导到生成文档。"""
 
     def test_body_run_uses_reference_cjk_font(self, tmp_path):
         """reference.docx Normal eastAsia=KaiTi → 输出正文生效字体为 KaiTi 而非 SimSun"""
-        from src.tools.word.md_to_word import _convert_sync
+        from src.tools.word.md_to_word import convert
 
         ref = _make_reference_docx(tmp_path / "reference.docx", east_asia="KaiTi")
-        doc = _convert_sync("# 标题\n\n正文段落", template=str(ref))
+        doc = convert("# 标题\n\n正文段落", template=str(ref))
 
         body = _find_paragraph(doc, "正文段落")
         assert body is not None
@@ -221,9 +105,9 @@ class TestConvertSyncWithReferenceTemplate:
 
     def test_default_template_still_writes_sim_sun(self):
         """无客户模板（内置默认）→ run 级仍写 SimSun（既有行为不变）"""
-        from src.tools.word.md_to_word import _convert_sync
+        from src.tools.word.md_to_word import convert
 
-        doc = _convert_sync("# 标题\n\n正文段落", template="default")
+        doc = convert("# 标题\n\n正文段落", template="default")
 
         body = _find_paragraph(doc, "正文段落")
         assert body is not None
