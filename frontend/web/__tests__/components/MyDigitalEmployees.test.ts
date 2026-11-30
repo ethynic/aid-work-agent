@@ -234,8 +234,11 @@ describe('MyDigitalEmployees', () => {
 
     await flushPromises()
 
-    // 失败后应进入空状态（agents 为 []，loading=false）
-    expect(wrapper.text()).toContain('暂无可用的数字员工')
+    // 失败后不抛异常：agents 为 []、loading=false，但展示错误文案而非静默空列表
+    // （组件设计：接口拒绝/异常时 loadError 有值，空状态标题切换为错误信息）
+    expect(wrapper.text()).toContain('网络错误')
+    expect(wrapper.text()).toContain('请刷新重试或重新登录')
+    expect(wrapper.text()).not.toContain('暂无可用的数字员工')
     expect(wrapper.findAll('.group').length).toBe(0)
   })
 
