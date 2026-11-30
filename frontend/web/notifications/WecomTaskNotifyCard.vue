@@ -10,8 +10,7 @@
         <div class="text-xs text-gray-500 mt-0.5">{{ wecomRowDesc }}</div>
       </div>
       <template v-if="!loading && status?.app_available">
-        <button v-if="!bound" class="text-sm text-primary-600 hover:underline cursor-pointer flex-none" :disabled="busy" @click="startBind">绑定企微</button>
-        <button v-else class="text-sm text-primary-600 hover:underline cursor-pointer flex-none" :disabled="busy" @click="unbind">解绑</button>
+        <button v-if="bound" class="text-sm text-primary-600 hover:underline cursor-pointer flex-none" :disabled="busy" @click="unbind">解绑</button>
         <BaseSwitch :model-value="notifyOn" :disabled="busy || (bound && !targetActive)" aria-label="企微通知开关" @update:model-value="toggleWecom" />
       </template>
     </div>
@@ -128,22 +127,14 @@ function rememberBindContext(state: string) {
   }))
 }
 
-async function openBindDialog(enableOnSuccess: boolean) {
+async function openBindDialog() {
   if (bindOpen.value) closeBind()
   const info = await notificationsAPI.wecomBindUrl()
-  enableAfterBind.value = enableOnSuccess
+  enableAfterBind.value = true
   bindInfo.value = info
   rememberBindContext(info.state)
   bindOpen.value = true
   startPolling()
-}
-
-async function startBind() {
-  if (busy.value) return
-  busy.value = true; error.value = ''; bindError.value = ''; notice.value = ''
-  try { await openBindDialog(false) }
-  catch (e) { error.value = describe(e, '获取绑定链接失败，请稍后重试。') }
-  finally { busy.value = false }
 }
 
 function openOauth() {
@@ -223,7 +214,7 @@ async function enable() {
     if (!bound.value) {
       const suggested = await notificationsAPI.wecomBindSuggest().catch(() => null)
       if (!suggested?.matched || !suggested.userid) {
-        await openBindDialog(true)
+        await openBindDialog()
         return
       }
       const result = await notificationsAPI.wecomBindConfirm(suggested.userid)
