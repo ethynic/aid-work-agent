@@ -26,7 +26,7 @@
 2. 在「插件中心」刷新，核对新插件或新版本。首次安装由使用者确认；已有插件开启自动升级后，确认安装成功并保留原启用状态。
 3. 如发布了 Runtime，在「设置」核对更新提示。验收通道可下载并校验安装器，安装由使用者确认。
 
-服务端代码部署或制品挂载恢复，沿用常规 agent2 部署流程。 [agent2 部署脚本](../../../deploy/agent2_update.sh) · [挂载验证记录](../../plans/plan-runtime-console-updates.md#phase-5c-agent2-发布重建保留制品挂载)
+制品目录已只读挂载时，发布只更新宿主制品和签名索引，API 无需重启。服务端代码部署或制品挂载恢复，沿用常规 agent2 部署流程。 [agent2 部署脚本](../../../deploy/agent2_update.sh) · [全组件验收记录](../../plans/plan-runtime-console-updates.md#phase-5f-windows-交付目录整理与全组件发布)
 
 ## 4. 补发和维护
 
