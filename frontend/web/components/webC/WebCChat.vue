@@ -332,6 +332,7 @@ function enableDiagnostics() {
       m.setupWebCDiagnostics({
         getTextarea: () => inputEl.value,
         getScrollContainer: () => scrollContainer.value,
+        getRoot: () => rootEl.value,
       }))
     .catch((e) => {
       // 加载失败必须用户可见（真机上没有 console 可看）
@@ -424,17 +425,22 @@ function onVisualViewportChange() {
   const vv = window.visualViewport
   const root = rootEl.value
   if (!vv || !root) return
+  const coarse = window.matchMedia('(pointer: coarse)').matches
   // 仅触屏设备处理（桌面窗口缩放触发的 vv 变化不干预）
-  if (!window.matchMedia('(pointer: coarse)').matches) return
+  if (!coarse) return
+  const prevHeight = root.getBoundingClientRect().height
+  // 真机排查（华为键盘遮挡 2026-11-30）：每次视口变化输出关键值，vConsole 启用后可见。
+  // 判读：聚焦输入框后 vv.height 不收缩 -> 键盘覆盖模式（vv 未参与），交互 meta 未生效
+  console.log(`[webC键盘适配] vv.h=${Math.round(vv.height)} vv.dy=${Math.round(vv.offsetTop)} scale=${vv.scale.toFixed(3)} innerH=${window.innerHeight} rootH=${Math.round(prevHeight)} scrollY=${Math.round(window.scrollY)}`)
   // 双指缩放态（scale > 1）时 vv.height 变小不代表键盘弹出，不调整
   if (vv.scale > 1.01) return
   // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
   if (window.scrollY > 0) window.scrollTo(0, 0)
-  const prevHeight = root.getBoundingClientRect().height
   const wasNearBottom = isNearBottom()
   root.style.height = `${vv.height}px`
   // 键盘弹出导致容器收缩时，消息区可视底部上移，回底保证流式回复不被键盘遮挡
   if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD && wasNearBottom) {
+    console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，nearBottom=${wasNearBottom}，回底`)
     void scrollToBottomAfterRender()
   }
 }

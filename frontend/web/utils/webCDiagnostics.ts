@@ -24,6 +24,7 @@ interface Snapshot {
   docSW: number
   vvScale: number | null
   vvWidth: number | null
+  vvHeight: number | null
   vvOffsetLeft: number | null
   vvOffsetTop: number | null
 }
@@ -40,6 +41,7 @@ function now(): string {
 interface DiagRefs {
   getTextarea: () => HTMLTextAreaElement | null
   getScrollContainer: () => HTMLElement | null
+  getRoot: () => HTMLElement | null
 }
 
 /** 采集当前布局快照 + 溢出元素明细，拼成可读文本 */
@@ -50,10 +52,14 @@ function collectReport(tag: string, refs: DiagRefs): string {
   lines.push(`== webC 布局诊断 [${tag}] @ ${now()} ==`)
   lines.push(`UA: ${navigator.userAgent}`)
   lines.push(`dpr: ${window.devicePixelRatio}`)
+  lines.push(`pointer: coarse: ${window.matchMedia('(pointer: coarse)').matches}`)
+  lines.push(`meta viewport: ${document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '缺失'}`)
   lines.push(`window.innerWidth/Height: ${window.innerWidth}/${window.innerHeight}`)
   lines.push(`docEl.clientWidth/Height: ${doc.clientWidth}/${doc.clientHeight}`)
   lines.push(`docEl.scrollWidth: ${doc.scrollWidth}  body.scrollWidth: ${document.body.scrollWidth}`)
   lines.push(`scrollX/Y: ${Math.round(window.scrollX)}/${Math.round(window.scrollY)}`)
+  const root = refs.getRoot()
+  if (root) lines.push(`根容器高度: ${Math.round(root.getBoundingClientRect().height)}px  行内height: ${root.style.height || '(未设置)'}`)
   if (vv) {
     lines.push(`visualViewport: width=${Math.round(vv.width)} height=${Math.round(vv.height)} scale=${vv.scale.toFixed(4)} offsetLeft=${Math.round(vv.offsetLeft)} offsetTop=${Math.round(vv.offsetTop)}`)
     if (vv.scale > 1.01 || Math.round(vv.width) < window.innerWidth) {
@@ -101,6 +107,7 @@ function logSnapshot(tag: string, refs: DiagRefs): void {
     docSW: document.documentElement.scrollWidth,
     vvScale: vv ? Math.round(vv.scale * 10000) / 10000 : null,
     vvWidth: vv ? Math.round(vv.width) : null,
+    vvHeight: vv ? Math.round(vv.height) : null,
     vvOffsetLeft: vv ? Math.round(vv.offsetLeft) : null,
     vvOffsetTop: vv ? Math.round(vv.offsetTop) : null,
   }
@@ -133,7 +140,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 /** 诊断历史拼成复制文本：快照流水 + 当前完整明细 */
 function buildCopyText(refs: DiagRefs): string {
   const rows = history.map(s =>
-    `${s.ts} [${s.tag}] inner=${s.innerW} client=${s.clientW} docSW=${s.docSW} vv.scale=${s.vvScale} vv.w=${s.vvWidth} vv.dx=${s.vvOffsetLeft}`)
+    `${s.ts} [${s.tag}] inner=${s.innerW}x${s.innerH} client=${s.clientW} docSW=${s.docSW} vv.scale=${s.vvScale} vv.w=${s.vvWidth} vv.h=${s.vvHeight} vv.dy=${s.vvOffsetTop}`)
   return `webC 真机诊断报告\n${rows.join('\n')}\n\n${collectReport('复制时快照', refs)}`
 }
 
