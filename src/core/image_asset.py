@@ -28,7 +28,7 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from src.core.storage import ensure_tenant_storage_dir, get_tenant_storage_abs_path
+from src.core.storage import ensure_tenant_storage_dir, get_tenant_storage_abs_path, normalize_tenant_id
 
 
 # ============================================================
@@ -465,6 +465,8 @@ class ImageRegistry:
         user_id: Optional[str] = None,
         display_name: Optional[str] = None,
         timeout: int = 15,
+        *,
+        public_only: bool = False,
     ) -> ImageRef:
         """从外部 URL 下载图片并注册为 web_fetch 图片资产。
 
@@ -478,6 +480,7 @@ class ImageRegistry:
             user_id: 创建用户 ID
             display_name: 业务显示名；缺省从 URL basename 推断
             timeout: 单次请求超时秒数
+            public_only: 每跳只连接已校验的公网地址，且缓存按租户隔离
 
         Returns:
             ImageRef（source=web_fetch, usage=embedded）
@@ -492,14 +495,18 @@ class ImageRegistry:
 
         # 1. URL 去重缓存：命中直接复用
         url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        cache_key = self._redis.make_key("image_fetch_url", url_hash)
+        if public_only:
+            cache_key = self._redis.make_key("image_fetch_public_url", f"{normalize_tenant_id(tenant_id)}:{url_hash}")
+        else:
+            cache_key = self._redis.make_key("image_fetch_url", url_hash)
+        url_label = url_hash[:12] if public_only else url
         cached_file_id = self._redis.get(cache_key)
         if cached_file_id:
             # 命中缓存：尝试从 Redis 反组装 ImageRef
             cached_ref = await self.get_ref_by_file_id(str(cached_file_id))
             if cached_ref is not None:
                 logger.info(
-                    f"[ImageRegistry] fetch_to_local cache hit url={url} "
+                    f"[ImageRegistry] fetch_to_local cache hit url={url_label} "
                     f"file_id={cached_file_id}"
                 )
                 return cached_ref
@@ -512,16 +519,28 @@ class ImageRegistry:
             display_name = url_basename or f"fetched_{url_hash[:12]}.jpg"
 
         # 3. 下载到临时文件，校验大小
-        # 用 url_hash 作为临时文件名前缀，避免并发碰撞
         tmp_dir = ensure_tenant_storage_dir(tenant_id, "temp")
-        tmp_path = os.path.join(tmp_dir, f"fetch_{url_hash[:12]}_{display_name}")
+        temp_id = uuid.uuid4().hex[:12] if public_only else url_hash[:12]
+        tmp_path = os.path.join(tmp_dir, f"fetch_{temp_id}_{display_name}")
 
         try:
-            await self._download_with_size_check(url, tmp_path, timeout)
+            if public_only:
+                from src.services.web_search.fetch import stream_public_url
+
+                headers = {"Accept": "image/*", "Accept-Encoding": "identity"}
+                async with asyncio.timeout(timeout):
+                    async with stream_public_url(url, headers=headers, timeout=timeout) as (response, _):
+                        if response.headers.get("content-encoding", "identity").lower() not in ("identity", ""):
+                            raise ValueError("远程图片使用不支持的内容编码")
+                        await self._save_image_response(response, tmp_path)
+            else:
+                await self._download_with_size_check(url, tmp_path, timeout)
         except Exception as e:
+            if public_only:
+                Path(tmp_path).unlink(missing_ok=True)
             logger.warning(
-                f"[ImageRegistry] fetch_to_local 下载失败 url={url}: "
-                f"{_sanitize_error_info(str(e))}"
+                f"[ImageRegistry] fetch_to_local 下载失败 url={url_label}: "
+                f"{type(e).__name__ if public_only else _sanitize_error_info(str(e))}"
             )
             raise
 
@@ -550,7 +569,7 @@ class ImageRegistry:
         self._redis.set(cache_key, ref.file_id, ex=self.FETCH_CACHE_TTL)
 
         logger.info(
-            f"[ImageRegistry] fetch_to_local ok url={url} file_id={ref.file_id} "
+            f"[ImageRegistry] fetch_to_local ok url={url_label} file_id={ref.file_id} "
             f"size={ref.size_bytes}"
         )
         return ref
@@ -702,40 +721,43 @@ class ImageRegistry:
         # httpx stream 模式：边读边写，累计字节
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             async with client.stream("GET", url) as response:
-                response.raise_for_status()
+                await self._save_image_response(response, dest_path)
 
-                # 优先用 Content-Length 预检
-                # 注意：int() 失败和「超过上限」都是 ValueError，必须分开捕获，
-                # 否则「超过上限」会被「非数字」分支吞掉，预检完全失效。
-                content_length = response.headers.get("content-length")
-                if content_length:
+    async def _save_image_response(self, response: httpx.Response, dest_path: str) -> None:
+        response.raise_for_status()
+
+        # 优先用 Content-Length 预检
+        # 注意：int() 失败和「超过上限」都是 ValueError，必须分开捕获，
+        # 否则「超过上限」会被「非数字」分支吞掉，预检完全失效。
+        content_length = response.headers.get("content-length")
+        if content_length:
+            try:
+                cl_int = int(content_length)
+            except (TypeError, ValueError):
+                # content-length 非数字，忽略预检，走累计校验
+                cl_int = None
+            if cl_int is not None and cl_int > self.MAX_FETCH_SIZE:
+                raise ValueError(
+                    f"图片大小 {cl_int} 超过上限 "
+                    f"{self.MAX_FETCH_SIZE} 字节"
+                )
+
+        # 流式写入并累计字节
+        written = 0
+        with open(dest_path, "wb") as f:
+            async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+                written += len(chunk)
+                if written > self.MAX_FETCH_SIZE:
+                    f.close()
                     try:
-                        cl_int = int(content_length)
-                    except (TypeError, ValueError):
-                        # content-length 非数字，忽略预检，走累计校验
-                        cl_int = None
-                    if cl_int is not None and cl_int > self.MAX_FETCH_SIZE:
-                        raise ValueError(
-                            f"图片大小 {cl_int} 超过上限 "
-                            f"{self.MAX_FETCH_SIZE} 字节"
-                        )
-
-                # 流式写入并累计字节
-                written = 0
-                with open(dest_path, "wb") as f:
-                    async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
-                        written += len(chunk)
-                        if written > self.MAX_FETCH_SIZE:
-                            f.close()
-                            try:
-                                os.remove(dest_path)
-                            except OSError:
-                                pass
-                            raise ValueError(
-                                f"图片累计大小 {written} 超过上限 "
-                                f"{self.MAX_FETCH_SIZE} 字节"
-                            )
-                        f.write(chunk)
+                        os.remove(dest_path)
+                    except OSError:
+                        pass
+                    raise ValueError(
+                        f"图片累计大小 {written} 超过上限 "
+                        f"{self.MAX_FETCH_SIZE} 字节"
+                    )
+                f.write(chunk)
 
 
 # ============================================================

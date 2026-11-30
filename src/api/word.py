@@ -4,10 +4,12 @@ Word 文档处理 API
 提供 Markdown→Word、Word→Markdown 等文档转换的 HTTP 接口
 """
 
+import asyncio
 import re
 from typing import Optional
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from loguru import logger
 
@@ -22,7 +24,7 @@ class MdToDocxRequest(BaseModel):
     """Markdown 转 Word 请求"""
     markdown_content: str = Field(..., description="Markdown 文本内容")
     filename: Optional[str] = Field(None, description="输出文件名，如 会议纪要.docx")
-    template: Optional[str] = Field(None, description="可选 .docx 模板文件路径，传给 Pandoc --reference-doc")
+    template: Optional[str] = Field(None, description="可选的 .docx 格式参考文件路径或 file_id")
     title: Optional[str] = Field(None, description="文档标题")
 
 
@@ -87,40 +89,68 @@ def sanitize_error_info(error_msg: str) -> str:
 
 # ============== API 端点 ==============
 
+def _publish_markdown_docx(document, filename, tenant_id, user_id):
+    from src.core.storage import get_conversation_dir
+    from src.services.files.download_registry import register_download_metadata
+    from src.tools.context import ToolExecutionContext, tool_execution_scope
+
+    leaf = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    stem = leaf[:-5] if leaf.lower().endswith(".docx") else leaf
+    stem = re.sub(r'[:*?"<>|\x00-\x1f\x7f]+', "", stem).strip(" .")[:80]
+    display_name = f"{stem or 'document'}.docx"
+    file_id = f"file_{uuid4().hex[:12]}"
+    path = get_conversation_dir(tenant_id) / f"{file_id}.docx"
+    output = path.open("xb")
+    try:
+        with output:
+            document.save(output)
+        with tool_execution_scope(ToolExecutionContext(tenant_id=tenant_id, user_id=user_id)):
+            metadata = register_download_metadata(
+                path, file_id=file_id, display_name=display_name,
+                mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                identity={"tenant_id": tenant_id, "user_id": user_id}, verify=True,
+            )
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return {
+        "success": True,
+        "file_path": str(path),
+        "file_size": metadata["size"],
+        "file_id": file_id,
+        "download_url": f"/api/files/{file_id}/download",
+    }
+
+
 @router.post("/md-to-docx")
 async def md_to_docx(
     request: MdToDocxRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: Optional[dict] = Depends(get_current_user),
 ):
     """Markdown 转 Word 文件下载"""
-    try:
-        from src.tools.word.md_to_word import convert, save_as
-        from src.tools.word.word_process_tool import WordProcessTool
+    if not current_user or not current_user.get("user_id"):
+        raise HTTPException(status_code=401, detail="请先登录")
+    from src.tools.word.md_to_word import convert_async
 
-        doc = convert(
+    tenant_id, user_id = current_user.get("tenant_id"), current_user["user_id"]
+    try:
+        doc = await convert_async(
             request.markdown_content,
             template=request.template,
             title=request.title or "",
+            tenant_id=tenant_id,
+            user_id=user_id,
         )
-        filename = request.filename or "document.docx"
-        result = save_as(doc, file_name=filename)
-
-        # 文件已在 uploads 目录，直接注册（不 copy）
-        tool = WordProcessTool()
-        download_info = await tool._register_download(result["file_path"], filename)
-
-        response = {
-            "success": True,
-            "file_path": result["file_path"],
-            "file_size": result["file_size"],
-        }
-        if download_info:
-            response["file_id"] = download_info["file_id"]
-            response["download_url"] = download_info["download_url"]
-        return response
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail="无权访问指定的参考文档") from error
     except Exception as e:
         logger.opt(exception=True).error(f"Markdown转Word失败: {e}")
         return {"success": False, "error": "转换失败，请稍后重试", "debug": sanitize_error_info(str(e))}
+    try:
+        return await asyncio.to_thread(_publish_markdown_docx, doc, request.filename, tenant_id, user_id)
+    except Exception as e:
+        logger.opt(exception=True).error(f"Word文件交付失败: {e}")
+        return {"success": False, "error": "文件交付失败，请稍后重试", "debug": sanitize_error_info(str(e))}
 
 
 @router.post("/docx-to-md")

@@ -1,9 +1,4 @@
-"""
-Markdown 转 Word 文档（基于 Pandoc 引擎）
-
-将 Markdown 文本通过 Pandoc 转换为 python-docx Document。
-内置 LLM 输出规范化处理，自动修复常见 Markdown 格式问题。
-"""
+"""Markdown-to-Word adaptation for tenant files, image assets and Word Service."""
 
 import asyncio
 import re
@@ -11,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import unquote, urlsplit
 
 from docx import Document
 from docx.oxml import OxmlElement
@@ -49,74 +45,132 @@ def _find_pandoc() -> str:
 
 # ============== 公共 API ==============
 
-# 默认 Pandoc 参考文档路径
+# 默认样式参考文档路径
 _DEFAULT_REFERENCE_DOC = Path(__file__).parent / "assets" / "reference" / "default.docx"
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_word_input(reference: str, tenant_id: Optional[str]) -> Path:
+    """Resolve a Word conversion input within the scoped storage or local file sandbox."""
+    from src.core.storage import configured_storage_root, normalize_tenant_id, resolve_scoped_uploaded_file
+    from src.core.tenant_path_guard import find_foreign_tenant_owner
+    from src.services.files.session_file_checkout import resolve_tenant_file_record
+    from src.tools.image._path_guard import guard_local_image_path
+
+    path = Path(reference)
+    configured_root = configured_storage_root()
+    project_storage = (_PROJECT_ROOT / "storage").resolve()
+    if path.name == reference and reference.startswith("file_"):
+        record = resolve_tenant_file_record(reference, tenant_id)
+        if not record and project_storage != configured_root:
+            record = resolve_tenant_file_record(reference, tenant_id, storage_root=project_storage)
+        if not record:
+            raise PermissionError("无法访问指定文件")
+        return Path(record["path"])
+
+    if not path.is_absolute():
+        path = _PROJECT_ROOT / path
+    resolved = path.resolve()
+    storage_roots = {configured_root, project_storage}
+    for root in storage_roots:
+        if any(candidate.is_relative_to(root / kind) for candidate in (path, resolved)
+               for kind in ("tenants", "uploads")):
+            record = resolve_scoped_uploaded_file(
+                path.name, tenant_id, storage_root=root, metadata={"path": str(path)}
+            )
+            if not record or Path(record["path"]) != resolved:
+                raise PermissionError("无法访问指定文件")
+            return resolved
+
+    owner = normalize_tenant_id(tenant_id or "_anonymous")
+    if find_foreign_tenant_owner(path, owner) or find_foreign_tenant_owner(resolved, owner):
+        raise PermissionError("无法访问指定文件")
+    try:
+        source = guard_local_image_path(path, owner)
+    except ValueError as error:
+        raise PermissionError("无法访问指定文件") from error
+    if not source.is_file():
+        raise FileNotFoundError("找不到指定文件")
+    return source
+
+
+def _reference_doc(template: Optional[str], tenant_id: Optional[str]) -> Optional[Path]:
+    if template and (template.lower().endswith(".docx") or template.startswith("file_")):
+        try:
+            source = resolve_word_input(template, tenant_id)
+        except FileNotFoundError:
+            if template.lower() != "default.docx":
+                raise
+        else:
+            if source.suffix.lower() != ".docx":
+                raise ValueError("格式参考模板仅支持 DOCX 文件")
+            return source
+    return _DEFAULT_REFERENCE_DOC if _DEFAULT_REFERENCE_DOC.exists() else None
+
+
+def _image_inputs(md_text: str, tenant_id: Optional[str]) -> tuple[Dict[str, Path], list[str]]:
+    from src.services.word.markdown import markdown_image_sources
+
+    if "![" not in md_text and "<img" not in md_text.lower():
+        return {}, []
+    images = {}
+    remote_sources = []
+    for source in markdown_image_sources(md_text):
+        if source.startswith(("http://", "https://")):
+            remote_sources.append(source)
+            continue
+        path = unquote(source)
+        try:
+            if path.startswith("file_id:file_"):
+                path = path.removeprefix("file_id:")
+            elif not Path(path).is_absolute() and urlsplit(path).scheme:
+                continue
+            images[source] = resolve_word_input(path, tenant_id)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return images, remote_sources
+
+
+async def _resolve_remote_image(source: str, tenant_id: str, user_id: Optional[str]) -> Optional[Path]:
+    from src.core.image_asset import get_image_registry
+
+    try:
+        registry = get_image_registry()
+        ref = await registry.fetch_to_local(source, tenant_id=tenant_id, user_id=user_id, public_only=True)
+        path = await registry.resolve_local_path(ref)
+        return await asyncio.to_thread(resolve_word_input, str(path), tenant_id)
+    except Exception as error:
+        logger.warning("[md_to_word] 无法取得远程图片 ({})", type(error).__name__)
+        return None
 
 
 def _convert_sync(md_text: str, template: Optional[str] = None,
-                  title: str = "", author: str = "") -> Document:
-    """将 Markdown 文本转换为 python-docx Document（纯同步核心逻辑）。
+                  title: str = "", author: str = "", tenant_id: Optional[str] = None,
+                  image_paths: Optional[Dict[str, Path]] = None) -> Document:
+    from src.services.word import render_markdown
 
-    主体逻辑与改造前的 convert() 完全一致，零改动以保证向后兼容。
-
-    Args:
-        md_text: Markdown 文本内容
-        template: 可选 .docx 模板文件路径（传给 Pandoc --reference-doc），
-                  传入非路径字符串时使用内置默认参考文档
-        title: 文档标题
-        author: 文档作者
-    """
-    normalized = normalize_markdown(md_text)
-
-    # 确定 reference-doc：优先用指定的，否则用内置默认
-    reference_doc = None
-    if template and template.endswith(".docx") and Path(template).exists():
-        reference_doc = template
-    elif _DEFAULT_REFERENCE_DOC.exists():
-        reference_doc = str(_DEFAULT_REFERENCE_DOC)
-
-    doc = _pandoc_convert(normalized, reference_doc=reference_doc,
-                          title=title, author=author)
-    # 从 reference doc 提取 Normal 样式默认中文字体，未定义时回退 SimSun
-    default_cjk_font = _extract_reference_default_cjk_font(reference_doc) or "SimSun"
-    _ensure_cjk_fonts(doc, cjk_font=default_cjk_font)
-    # 从 reference doc 模板复制表格内联格式（边框、底色、字体）
-    if reference_doc:
-        _apply_template_table_style(doc, reference_doc)
-    return doc
+    if image_paths is None:
+        image_paths, _ = _image_inputs(md_text, tenant_id)
+    return render_markdown(
+        md_text, reference_doc=_reference_doc(template, tenant_id), title=title, author=author,
+        image_paths=image_paths,
+    )
 
 
 async def convert_async(md_text: str, template: Optional[str] = None,
                         title: str = "", author: str = "",
                         tenant_id: Optional[str] = None,
                         user_id: Optional[str] = None) -> Document:
-    """异步版本：tenant_id 提供时先 inline 图片，再走 _convert_sync。
-
-    tenant_id 缺省时跳过 image_inliner，行为与同步 _convert_sync 一致。
-    inline_images 单张图失败时不抛异常（inliner 内部已 catch），整篇文档继续生成；
-    只有 inliner 入口本身抛异常时 fallback 到原始 md_text 并记 warning。
-
-    Args:
-        md_text: Markdown 文本内容
-        template: 可选 .docx 模板文件路径
-        title: 文档标题
-        author: 文档作者
-        tenant_id: 租户 ID，提供时启用 image_inliner（下载远程图、解析 file_id:）
-        user_id: 用户 ID，远程图片下载时附带
-    """
-    if tenant_id:
-        from src.tools._image_inliner import inline_images
-        try:
-            md_text, _refs = await inline_images(
-                md_text, tenant_id=tenant_id, user_id=user_id
-            )
-        except Exception as e:
-            logger.warning(
-                f"[md_to_word] inline_images 失败，回退使用原始 markdown: {e}"
-            )
-    # Pandoc 转换是同步阻塞调用（subprocess），必须 to_thread 避免阻塞事件循环
+    """Resolve rendered image references under the caller's identity and render the original text."""
+    image_paths, remote_sources = await asyncio.to_thread(_image_inputs, md_text, tenant_id)
+    if tenant_id and remote_sources:
+        remote_paths = await asyncio.gather(*(
+            _resolve_remote_image(source, tenant_id, user_id) for source in remote_sources
+        ))
+        image_paths.update((source, path) for source, path in zip(remote_sources, remote_paths) if path)
     return await asyncio.to_thread(
-        _convert_sync, md_text, template=template, title=title, author=author
+        _convert_sync, md_text, template=template, title=title, author=author, tenant_id=tenant_id,
+        image_paths=image_paths,
     )
 
 
@@ -126,7 +180,7 @@ def convert(md_text: str, template: Optional[str] = None,
             user_id: Optional[str] = None) -> Document:
     """将 Markdown 文本转换为 python-docx Document（同步包装）。
 
-    tenant_id 提供时走异步路径（先 inline 图片再 Pandoc），否则走原同步路径。
+    tenant_id 提供时走异步路径，解析图片引用后进行原生渲染，否则直接渲染本地输入。
     向后兼容：不传 tenant_id 时行为与改造前完全一致。
 
     在运行中的 event loop 内调用时，会用线程池跑独立 loop，避免 nested event loop；
@@ -137,13 +191,17 @@ def convert(md_text: str, template: Optional[str] = None,
         template: 可选 .docx 模板文件路径
         title: 文档标题
         author: 文档作者
-        tenant_id: 租户 ID，提供时启用 image_inliner
+        tenant_id: 租户 ID，提供时可下载公开远程图
         user_id: 用户 ID
     """
     if tenant_id:
-        import asyncio
         try:
             asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(
+                convert_async(md_text, template, title, author, tenant_id, user_id)
+            )
+        else:
             # 在运行中的 event loop 内，无法 asyncio.run —— 用线程池跑独立 loop
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor() as pool:
@@ -151,11 +209,6 @@ def convert(md_text: str, template: Optional[str] = None,
                     asyncio.run,
                     convert_async(md_text, template, title, author, tenant_id, user_id),
                 ).result()
-        except RuntimeError:
-            # 没有 running loop，直接 asyncio.run
-            return asyncio.run(
-                convert_async(md_text, template, title, author, tenant_id, user_id)
-            )
     return _convert_sync(md_text, template=template, title=title, author=author)
 
 

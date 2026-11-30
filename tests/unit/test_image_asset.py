@@ -333,6 +333,42 @@ async def test_fetch_to_local_caches_by_url_hash(registry, tmp_path):
     assert ref2.file_id == ref1.file_id
 
 
+@pytest.mark.asyncio
+async def test_public_fetch_reuses_only_the_same_tenants_validated_image(registry, tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import httpx
+
+    from src.services.web_search import fetch
+
+    monkeypatch.chdir(tmp_path)
+    source = _make_1x1_png(tmp_path / "fixture.png")
+    url = "https://images.example/photo.png"
+    requests = []
+
+    async def legacy_download(url, destination, timeout):
+        Path(destination).write_bytes(source.read_bytes())
+
+    @asynccontextmanager
+    async def public_stream(url, *, headers, timeout):
+        requests.append(url)
+        request = httpx.Request("GET", url, headers=headers)
+        yield httpx.Response(200, content=source.read_bytes(), request=request), url
+
+    monkeypatch.setattr(registry, "_download_with_size_check", legacy_download)
+    monkeypatch.setattr(fetch, "stream_public_url", public_stream)
+    legacy = await registry.fetch_to_local(url, tenant_id="b")
+    first = await registry.fetch_to_local(url, tenant_id="a", public_only=True)
+    cached = await registry.fetch_to_local(url, tenant_id="a", public_only=True)
+    second = await registry.fetch_to_local(url, tenant_id="b", public_only=True)
+
+    assert cached.file_id == first.file_id
+    assert len({legacy.file_id, first.file_id, second.file_id}) == 3
+    assert requests == [url, url]
+    assert (await registry.resolve_local_path(first)).is_relative_to(tmp_path / "storage/tenants/a")
+    assert (await registry.resolve_local_path(second)).is_relative_to(tmp_path / "storage/tenants/b")
+
+
 # ============================================================
 # 7. test_fetch_to_local_rejects_oversize
 # ============================================================

@@ -391,12 +391,15 @@ class TestHandlerUsesResolveFile:
 class TestHandleMdToWordResolveFile:
     """_handle_md_to_word 的 file_paths[0] 解析行为（特殊：失败不阻塞流程）"""
 
-    def test_md_to_word_reads_resolved_md_file(self, tmp_path):
+    def test_md_to_word_reads_resolved_md_file(self, tmp_path, monkeypatch):
         """file_paths[0] 是 .md 文件的 file_id -> 通过 Redis 解析后读取内容"""
         from src.tools.word.word_process_tool import WordProcessTool, PipelineContext
 
         # 造一个 .md 文件
-        real_md = tmp_path / "file_md_ok.md"
+        monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+        monkeypatch.setattr("src.services.files.asset_store.get_file_asset", lambda _: None)
+        real_md = tmp_path / "tenants" / "acme" / "conversation" / "source.md"
+        real_md.parent.mkdir(parents=True)
         real_md.write_text("# 标题\n\n正文", encoding="utf-8")
 
         fake_redis_data = {
@@ -404,6 +407,7 @@ class TestHandleMdToWordResolveFile:
         }
 
         tool = WordProcessTool()
+        tool.set_tenant_id("acme")
         ctx = PipelineContext(file_paths=["file_md_ok"])
 
         import asyncio

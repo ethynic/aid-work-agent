@@ -719,7 +719,18 @@ class WordProcessTool(BaseTool):
         }
 
     async def _handle_md_to_word(self, ctx: PipelineContext, params: Dict) -> Dict:
-        from src.tools.word.md_to_word import convert_async, save_as
+        from src.tools.context import current_tool_execution_context
+        from src.tools.word.md_to_word import convert_async, resolve_word_input, save_as
+
+        tool_context = current_tool_execution_context()
+        if tool_context is not None:
+            tenant_id, user_id = tool_context.tenant_id, tool_context.user_id
+        else:
+            from src.saas.context import get_current_tenant_id, get_current_user_id
+
+            # 无可信工具上下文的旧调用仍支持 setter 和 SaaS 请求上下文。
+            tenant_id = self._tenant_id or get_current_tenant_id()
+            user_id = self._user_id or get_current_user_id()
 
         md_text = ctx.content or ctx.context
         if not md_text and ctx.file_paths:
@@ -727,10 +738,10 @@ class WordProcessTool(BaseTool):
             # 解析失败时不阻塞流程（md_text 可能在其他途径被填充），由后续 if not md_text 兜底
             # .docx/.doc 附件是格式参考（template_file）而非 Markdown 源，跳过不按文本读取
             try:
-                md_path = self._resolve_file(ctx.file_paths[0])
-                if not md_path.lower().endswith((".doc", ".docx")):
-                    md_text = Path(md_path).read_text(encoding="utf-8")
-            except (FileNotFoundError, OSError):
+                md_path = await asyncio.to_thread(resolve_word_input, ctx.file_paths[0], tenant_id)
+                if md_path.suffix.lower() not in {".doc", ".docx"}:
+                    md_text = await asyncio.to_thread(md_path.read_text, encoding="utf-8")
+            except (OSError, ValueError, RuntimeError):
                 md_text = None
 
         if not md_text:
@@ -739,19 +750,19 @@ class WordProcessTool(BaseTool):
         md_text = self._extract_markdown_body(md_text)
         template = params.get("template")
         # template_file：用户上传的 docx 格式参考文件（file_id 或路径），优先于命名模板 template。
-        # 走 _resolve_file 解析（支持 Redis 元数据 + 多目录兜底），失败时 fail loud 不静默回退默认模板
+        # 按可信租户解析引用，显式模板无效时不回退默认模板。
         template_file = params.get("template_file")
         if template_file:
             try:
-                resolved_template = self._resolve_file(str(template_file))
-            except (FileNotFoundError, OSError) as e:
-                return {"success": False, "error": f"格式参考模板解析失败: {e}"}
-            if not resolved_template.lower().endswith(".docx"):
+                resolved_template = await asyncio.to_thread(resolve_word_input, str(template_file), tenant_id)
+            except (OSError, ValueError, RuntimeError):
+                return {"success": False, "error": "格式参考模板解析失败：请检查文件是否可访问"}
+            if resolved_template.suffix.lower() != ".docx":
                 return {
                     "success": False,
-                    "error": f"格式参考模板解析失败: 仅支持 .docx 格式参考模板，实际为 {Path(resolved_template).name}",
+                    "error": f"格式参考模板解析失败: 仅支持 .docx 格式参考模板，实际为 {resolved_template.name}",
                 }
-            template = resolved_template
+            template = str(resolved_template)
         title = params.get("title") or self._extract_title(md_text)
         author = params.get("author", "")
         output_name = (
@@ -759,27 +770,6 @@ class WordProcessTool(BaseTool):
             or self._safe_output_name(params.get("output_name"))
             or (f"{self._safe_file_stem(title)}.docx" if title else None)
         )
-
-        from src.tools.context import current_tool_execution_context
-        tool_context = current_tool_execution_context()
-        if tool_context is not None:
-            tenant_id, user_id = tool_context.tenant_id, tool_context.user_id
-        else:
-            # 无可信工具上下文的旧调用仍支持 setter 和 SaaS 请求上下文。
-            tenant_id = self._tenant_id
-            if not tenant_id:
-                try:
-                    from src.saas.context import get_current_tenant_id
-                    tenant_id = get_current_tenant_id()
-                except Exception:
-                    tenant_id = None
-            user_id = self._user_id
-            if not user_id:
-                try:
-                    from src.saas.context import get_current_user_id
-                    user_id = get_current_user_id()
-                except Exception:
-                    user_id = None
 
         # 直接 await convert_async，避免 nested event loop
         doc = await convert_async(
@@ -790,7 +780,7 @@ class WordProcessTool(BaseTool):
             tenant_id=tenant_id,
             user_id=user_id,
         )
-        result = save_as(doc, file_name=output_name)
+        result = await asyncio.to_thread(save_as, doc, file_name=output_name)
         result["success"] = True
         result["message"] = "已生成Word文档"
 

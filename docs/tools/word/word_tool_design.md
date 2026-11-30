@@ -438,7 +438,7 @@ context = "用户要求将行程安排生成Word文档。
 
 ## 7. HTTP API 接口
 
-API 层绕过 Agent 和内部 LLM，直接调用子模块。保持现有设计不变。
+API 层绕过 Agent 和内部 LLM，直接调用子模块。
 
 | 端点 | 功能 |
 |------|------|
@@ -451,6 +451,8 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。保持现有设计�
 | `POST /api/word/fill-template` | 填充模板变量 |
 | `POST /api/word/diff` | 对比文档差异 |
 | `GET /api/word/templates` | 列出模板 |
+
+`POST /api/word/md-to-docx` 需要登录。它接受 `markdown_content` 和可选的 `filename`、`template`、`title`，模板可以是当前租户可读的 DOCX 路径或 `file_id`。没有登录时返回 401，模板越权时返回 403。生成文件以唯一文件名存入当前租户附件目录，清理后的 `filename` 用于下载显示名。文件登记成功后返回 `success`、`file_path`、`file_size`、`file_id` 和 `download_url`。转换或文件登记失败时返回 `success: false`。
 
 ---
 
@@ -573,5 +575,5 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。保持现有设计�
 
 1. 直接调用服务，分开评测内容正确性、参考模板样式和性能。内容使用合成的中英文报告、嵌套编号、表格、图片及代码，回读 DOCX 和独立检查 XML。样式用参考模板金样本核对文字、字体、节页面设置、页眉页脚、表格底色与边框，再用 LibreOffice 渲染验证版面。模板正文及其媒体未进入输出，模板文件保持原样。
 2. 性能和现用 Pandoc 路径在同一容器比较转换加保存。预热后记录短文档、8 表和图片的报告、300 行表格的中位数和 p90。以相同功能样本比较，三档中位数均不回退后切入口。
-3. `word_process` 和 `POST /api/word/md-to-docx` 继续支持原字段、参考模板和文件交付。适配层沿用租户图片解析和文件授权。REST 由已有共用文件登记服务返回下载引用。同步文档工作在异步入口线程执行。
+3. `word_process` 和 `POST /api/word/md-to-docx` 继续支持原字段、参考模板和文件交付。适配层只为实际渲染的图片节点查找附件或下载图片，保留代码围栏、行内代码与其他 Markdown 原文。`file_id` 按当前租户存储解析。远程图片走公网地址校验，每次跳转重新校验，下载缓存按租户隔离。REST 由已有共用文件登记服务返回下载引用。同步文档工作在异步入口线程执行。
 4. 两个入口和图片回归通过后，清除 Pandoc 可执行文件调用、Docker 安装与探测和过时手册入口。验证 Pandoc 不可用时仍能生成和下载文件。保留独立 Word → Markdown、PDF 与 DOCX 定位回填能力。

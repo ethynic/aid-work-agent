@@ -133,6 +133,30 @@ class _MediaTag(HTMLParser):
         self.foreign |= bool(data.strip())
 
 
+def markdown_image_sources(markdown: str) -> set[str]:
+    """Return rendered image destinations for the caller to authorize."""
+    sources = set()
+    tokens = _markdown_tokens(markdown)
+    while tokens:
+        token = tokens.pop()
+        if token.type == "image":
+            sources.add(token.attrGet("src"))
+        elif token.type in {"html_inline", "html_block"}:
+            tag = _media_tag(token.content)
+            if tag and tag[0] == "img" and tag[1].get("src"):
+                sources.add(tag[1]["src"])
+        tokens.extend(token.children or ())
+    return sources
+
+
+def _media_tag(source):
+    fragment = _MediaTag()
+    fragment.feed(source)
+    if len(fragment.tags) == 1 and not fragment.foreign:
+        return fragment.tags[0]
+    return None
+
+
 class _WordMarkdown:
     def __init__(self, document, sample_table, image_paths):
         self.document = document
@@ -373,10 +397,9 @@ class _WordMarkdown:
         return True
 
     def _html(self, paragraph, source, width, options):
-        fragment = _MediaTag()
-        fragment.feed(source)
-        if len(fragment.tags) == 1 and not fragment.foreign:
-            tag, attrs = fragment.tags[0]
+        media = _media_tag(source)
+        if media:
+            tag, attrs = media
             if tag == "br":
                 self._run(paragraph, "\n", **options)
                 return
