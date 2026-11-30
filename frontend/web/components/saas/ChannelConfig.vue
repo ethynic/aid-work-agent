@@ -21,12 +21,12 @@
 
     <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
 
-    <!-- 渠道列表：单容器分行布局，斑马线交替底色，紧凑行高 -->
-    <div v-else-if="channels.length > 0" class="bg-surface rounded-lg border border-default overflow-hidden">
+    <!-- 渠道列表：卡片样式 + 奇偶行斑马线交替底色 -->
+    <div v-else-if="channels.length > 0" class="space-y-4">
       <div
         v-for="(ch, index) in channels"
         :key="ch.config_id"
-        class="px-4 py-2.5"
+        class="rounded-lg border border-default p-5"
         :class="index % 2 === 1 ? 'bg-canvas' : 'bg-surface'"
       >
         <div class="flex items-center justify-between">
@@ -42,17 +42,16 @@
             </BaseBadge>
           </div>
           <div class="flex items-center gap-2">
+            <!-- 微信客服：客服账号名称并入首行右侧（多个用「、」拼接）；
+                 回调地址一律不在列表页展示，统一在编辑详情中提供 -->
+            <span v-if="ch.channel_type === 'wecom_kf'" class="text-sm text-muted mr-2 whitespace-nowrap">
+              客服账号：<span class="text-default">{{ kfAccountNamesJoined(ch.config_id) || '未添加' }}</span>
+            </span>
             <BaseButton v-if="ch.channel_type !== 'wecom_app_notify'" intent="ghost" size="sm" :disabled="verifying" @click="handleVerify(ch.config_id)">验证连接</BaseButton>
             <BaseButton intent="ghost" size="sm" @click="editChannel(ch)">编辑</BaseButton>
             <BaseButton intent="ghost" size="sm" @click="openAbusePolicy(ch)">防滥用</BaseButton>
             <BaseButton intent="danger-ghost" size="sm" :disabled="deletingChannel" @click="handleDelete(ch.config_id)">删除</BaseButton>
           </div>
-        </div>
-        <!-- 微信客服：列表页展示客服账号名称（多个用「、」拼接）；
-             回调地址一律不在列表页展示，统一在编辑详情中提供 -->
-        <div v-if="ch.channel_type === 'wecom_kf'" class="mt-1.5 text-sm">
-          <span class="text-muted">客服账号：</span>
-          <span class="text-default">{{ kfAccountNamesJoined(ch.config_id) || '未添加' }}</span>
         </div>
         <!-- 公众号内容：清单源绑定 + 回调三态展示（WP13 主通道） -->
         <div v-if="ch.channel_type === 'wechat_mp'" class="mt-2 grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
