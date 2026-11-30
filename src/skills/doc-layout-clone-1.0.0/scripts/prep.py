@@ -153,7 +153,7 @@ def main():
 
     out["working_template"] = working.replace("\\", "/")
     dump_path = os.path.join(work, "template_dump.txt")
-    text, rec = dump(working, with_hints=True)
+    text, rec = dump(working, with_hints=True, legacy_pdf=ext == ".pdf")
     with open(dump_path, "w", encoding="utf-8") as f:
         f.write(text)
     out["dump_path"] = dump_path
@@ -162,6 +162,8 @@ def main():
     out["anchors"] = build_anchors(rec)
     out["tables_schema"] = tables_schema(rec)
     out["layout_signature"] = rec["layout_signature"]
+    if "template_sha256" in rec:
+        out["template_sha256"] = rec["template_sha256"]
 
     cached = os.path.join(cache_dir, "%s.analysis.json" % thash)
     if os.path.exists(cached):

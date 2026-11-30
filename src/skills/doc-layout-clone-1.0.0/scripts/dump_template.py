@@ -70,7 +70,7 @@ def layout_signature(doc):
             "styles": styles, "tables": tables, "header_footer": hf}
 
 
-def dump(path, with_hints=True):
+def _legacy_dump(path, with_hints):
     doc = Document(path)
     lines = ["# 样版结构（运行时分析素材）", "文件: %s" % path, ""]
     rec = {"file": path, "paragraphs": [], "tables": [], "headers": [],
@@ -130,6 +130,43 @@ def dump(path, with_hints=True):
                     tags.add(tag)
             if tags:
                 lines.append("%-14s [%s] %s" % (coord, ",".join(sorted(tags)), txt[:160]))
+    return "\n".join(lines) + "\n", rec
+
+
+def dump(path, with_hints=True, *, legacy_pdf=False):
+    if legacy_pdf:
+        return _legacy_dump(path, with_hints)
+
+    from _word_service import load_word_service
+
+    checked = load_word_service().inspect_layout(path)
+    rec = {
+        **checked["structure"], "file": path, "hints": [],
+        "layout_signature": layout_signature(Document(path)),
+        "template_sha256": checked["template_sha256"],
+    }
+    lines = ["# 样版结构（运行时分析素材）", f"文件: {path}", "", "=== 正文段落 (P) ==="]
+    lines.extend(f"[P{p['index']:03d}] {p['text']}" for p in rec["paragraphs"])
+    lines.extend(("", "=== 表格 (T) ==="))
+    for table, schema in zip(rec["tables"], checked["tables_schema"]):
+        index = table["index"]
+        lines.append(f"--- T{index}: {schema['rows']} 行 x {schema['cols']} 列 ---")
+        for row in table["rows"]:
+            for cell in row["cells"]:
+                mark = " (合并)" if cell["merged"] else ""
+                lines.append(f"[T{index} R{row['row']:02d} C{cell['col']:02d}]{mark} {cell['text']}")
+    lines.extend(("", "=== 页眉/页脚 (H/F) ==="))
+    for prefix, key in (("H", "headers"), ("F", "footers")):
+        lines.extend(f"[{prefix}{p['section']}-{p['index']}] {p['text']}" for p in rec[key])
+    if with_hints:
+        lines.extend(("", "=== 疑似需改写位置 (HINTS，仅辅助，最终以分析判断为准) ==="))
+        for anchor in checked["anchors"]:
+            if anchor["coord"].startswith(("H", "F")):
+                continue
+            text = anchor["text"]
+            tags = sorted({tag for pattern, tag in HINT_PATTERNS if re.search(pattern, text)})
+            if tags:
+                lines.append(f"{anchor['coord']:<14} [{','.join(tags)}] {text[:160]}")
     return "\n".join(lines) + "\n", rec
 
 

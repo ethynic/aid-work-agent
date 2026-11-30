@@ -5,7 +5,7 @@
 | 阶段 | 内容 | 状态 | 完成记录 |
 | --- | --- | --- | --- |
 | Phase 1 | 独立 DOCX 服务与内容、版式评测 | ✅ 完成（2026-11-30） | 内容 16、版式 7、旧 DOCX 18 通过，独立渲染与源码审查通过 |
-| Phase 2 | 接入 word_process 和 doc-layout-clone | 📋 待开发 | 依赖 Phase 1 评测通过 |
+| Phase 2 | 接入 word_process 和 doc-layout-clone | ✅ 完成（2026-11-30） | 接入 50、既有回归 251 通过，双入口实物与源码审查通过 |
 | PDF 评测 | 现有 PDF 样版路径独立评测 | ✅ 完成（2026-11-30） | 文本可部分使用，版式复刻未通过 |
 
 ## 范围和验证环境
@@ -27,6 +27,8 @@
 1. 为 `word_process` 增加显式 DOCX 样版操作和等待文案，兼容既有入参、返回和 `cp` 交付，验证实际工具入口和文件授权。
 2. 技能脚本基于部署时项目路径导入服务。回归脚本参数、缓存、stdin、报告与旧计划。
 3. 回归典型旧 Word 入口和原 DOCX 技能。完成后更新设计和索引。
+
+独立回归在 WSL2 容器运行 `tests/unit/tools/test_word_process_layout.py tests/unit/test_doc_layout_clone.py tests/unit/services/test_word_docx_service.py -k 'not pdf_template_conversion' -p no:cacheprovider -q`，50 项通过、1 项 PDF 单列。六份现有 Word 工具测试与 `test_skill_executor_path.py`、`test_tenant_storage_paths.py` 合计 251 项通过，使用手册中的本地占位模型配置。服务、工具和技能脚本均通过编译。独立 DOCX 样本验证两入口的正文 OOXML 一致，技能子进程临时目录、旧计划、stdin 和缓存可用，局部命中后公式覆盖保留原顺序，实际失配给出诊断且无成品。真实 Agent 执行引擎与测试模型验证等待先于执行且每轮一次。文件授权拒绝跨租户引用。`cp` 实际复制并通过模拟登记回读。评测覆盖容器与 LibreOffice，渠道、真实模型、Word/WPS 界面和线上发布另计。
 
 ## PDF 独立评测
 

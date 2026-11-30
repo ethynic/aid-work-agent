@@ -11,6 +11,7 @@
 ```json
 {
   "template": "<样版文件名>.docx",
+  "template_sha256": "<prep 返回的原 DOCX 指纹>",
   "analysis_note": "本次分析结论的自然语言说明，便于复核",
   "fields": [ ... ],
   "derived_fields": { "total_upper": "cny_upper:total" },
@@ -22,6 +23,7 @@
 | 键 | 必填 | 说明 |
 |----|------|------|
 | `template` | 否 | 样版文件名，仅作记录；实际路径由命令行传入 |
+| `template_sha256` | 否 | 新 DOCX 分析应原样记录 `prep.py` 返回的指纹。旧缓存可省略。 |
 | `analysis_note` | 否 | 分析结论摘要，便于人工复核 |
 | `fields` | 是 | 需要改写/回填的字段清单 |
 | `derived_fields` | 否 | 不向用户提问、由公式算出的字段（按声明顺序计算） |
@@ -114,7 +116,7 @@
 - `contains`: 只作用于含该子串的段落。
 - `scope`: `all`（默认）/ `first` / 整数 N（前 N 处）。
 - `value_template`: 写入格式，默认 `{value}`。
-- `sample`: 仅 `cell` 用；优先做局部文本替换以保留更多原有格式。
+- `sample`: 仅 `cell` 用；限定原文做局部替换。DOCX 失配时报告未命中，省略时按坐标整格更新。
 - `check_absent`: `true` 时复核该原文已彻底消失（写进报告 warnings）。
 
 `value_template` 可用变量：

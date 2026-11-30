@@ -6,9 +6,12 @@ Agent 优先传 instruction（用户目的）+ content（待处理正文）+ fil
 执行 pipeline 后返回结果。
 """
 
+import asyncio
+import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+from uuid import uuid4
 
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -63,6 +66,12 @@ class WordProcessInput(BaseModel):
         None,
         description="附件文件路径列表（用户上传的 .docx/.md 文件等）"
     )
+    layout_action: Optional[Literal["inspect", "fill"]] = Field(
+        None, description="原样版 DOCX 复刻操作。inspect 检查样版，fill 按定位计划回填。"
+    )
+    layout_plan: Optional[Dict[str, Any]] = Field(
+        None, description="原样版回填计划。含 template_sha256、fields、tables、cell_updates 或 sample_values。"
+    )
 
 
 class PipelineContext:
@@ -98,6 +107,16 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
 - output_name 不传时从 Markdown 标题推断文件名
 - 模板填充支持多占位符语法（{{变量}}、{变量}、【变量】、[变量]、%变量%）；variables 值可为字符串（普通替换）或数组（表格行循环填充，数组元素为对象、键为字段名）
 - 填充模板前可先用扫描查看模板里有哪些占位符（scan_placeholders，只读操作）
+- 用现有 DOCX 的结构生成新件（如无占位符的历史合同）走两步：
+  1. word_process(layout_action="inspect", file_paths=[样版引用])，读取锚点、表结构与 template_sha256。
+     若返回 layout_content_file，使用 read 分页回读完整锚点和表结构。
+  2. word_process(layout_action="fill", file_paths=[同一样版引用], layout_plan={
+       "template_sha256": 检查返回值, "fields":[{"key":"project","required":true,"value":实际项目名,
+         "locators":[{"kind":"literal","where":"body","paragraph_index":2,"text":样版锚点中的准确原文}]}]})
+     也可使用 cell（table/row/col）、paragraph（index）、after_label（label/stop）定位。
+     动态表用 tables:[{table_index,sample_rows,footer_rows,rows:[[{col,value,sample}]],
+     total_cells:[{footer_index,col,value,sample}]}]。行列坐标从 0 开始，sample 用于局部替换。
+     值取自当前任务资料或用户确认，资料不足时继续询问。fill 成功后用 cp 交付 file_path。
 
 📦 生成文件后必须用 cp 注册下载（重要）：
 当本工具产生新的 .docx 文件时（生成/修改/格式化/填充模板，返回结果中含 file_path），
@@ -105,7 +124,7 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
     cp(source_file_path="<本工具返回的 file_path>", display_name="<面向用户的业务文件名>")
 cp 会把文件复制到下载目录、在前端对话中展示下载卡片。
 display_name 必须使用用户能理解的业务文件名，不要使用工具临时文件名。
-仅读取/分析/转Markdown/对比/扫描占位符（read/analyze/word_to_md/diff/scan_placeholders）不产生新文件，无需调用 cp。"""
+仅读取/分析/转Markdown/对比/扫描占位符（read/analyze/word_to_md/diff/scan_placeholders）和 layout_action=inspect 无需调用 cp。"""
 
 
 class WordProcessTool(BaseTool):
@@ -149,7 +168,19 @@ class WordProcessTool(BaseTool):
             raise FileNotFoundError(f"文件不存在: {file_path}")
         return resolved
 
+    def get_user_feedback(self, tool_args: dict):
+        if tool_args.get("layout_action") == "fill":
+            from src.core.verbose_feedback import LongRunningFeedback
+
+            return LongRunningFeedback(start_message="正在按模板生成 Word 文档，可能需要一些时间，请耐心等待。")
+        return None
+
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        if kwargs.get("layout_action") is not None or kwargs.get("layout_plan") is not None:
+            return await asyncio.to_thread(
+                self._execute_docx_layout, kwargs.get("layout_action"), kwargs.get("file_paths"),
+                kwargs.get("layout_plan"), kwargs.get("output_name"),
+            )
         context = kwargs.get("context")
         instruction = kwargs.get("instruction")
         content = kwargs.get("content")
@@ -222,6 +253,92 @@ class WordProcessTool(BaseTool):
             self._update_context(ctx, op, step_result)
 
         return self._merge_results(ctx)
+
+    def _execute_docx_layout(self, action, file_paths, plan, output_name):
+        from src.core.storage import get_current_conversation_dir
+        from src.services.word import fill_layout, inspect_layout
+
+        if action not in {"inspect", "fill"}:
+            return {"success": False, "error": "请指定 DOCX 样版操作 inspect 或 fill。"}
+        if not isinstance(file_paths, list) or len(file_paths) != 1:
+            return {"success": False, "error": "请在 file_paths 中提供一份 DOCX 样版。"}
+        if action == "fill" and (
+            not isinstance(plan, dict) or not any(plan.get(key) for key in ("fields", "tables", "cell_updates"))
+        ):
+            return {"success": False, "error": "请提供包含实际写入项的 layout_plan。"}
+
+        try:
+            source = self._resolve_layout_source(file_paths[0])
+        except (OSError, ValueError):
+            return {"success": False, "error": "样版不可访问，请使用当前会话中已授权的文件。"}
+        if source.suffix.lower() != ".docx":
+            return {"success": False, "error": "样版复刻操作仅接受 DOCX 文件。"}
+
+        try:
+            if action == "inspect":
+                inspected = inspect_layout(source)
+                contents = {key: inspected[key] for key in ("anchors", "tables_schema")}
+                response = {
+                    "success": True, "operation": "layout_inspect",
+                    "template_sha256": inspected["template_sha256"],
+                }
+                serialized = json.dumps(contents, ensure_ascii=False, indent=2)
+                if len(serialized) <= PREVIEW_LIMIT:
+                    return {**response, **contents}
+                full = spill_large_content(serialized, prefix="word_layout_", suffix=".json")
+                return {
+                    **response, "preview": full["preview"], "truncated": full["truncated"],
+                    "layout_content_file": full["file_path"], "full_size": full["full_size"],
+                }
+
+            name = self._safe_output_name(output_name) or self._safe_output_name(f"{source.stem}_filled")
+            destination = get_current_conversation_dir() / f"{uuid4().hex}.docx"
+            report = fill_layout(source, destination, plan)
+            if not report["ok"]:
+                return {
+                    "success": False, "operation": "layout_fill",
+                    "error": "样版回填未通过校验，请核对字段和定位计划。",
+                    "error_codes": list(dict.fromkeys(error["code"] for error in report["errors"])),
+                    "missing_required": [self._layout_field_name(key) for key in report["missing_required"][:20]],
+                    "unmatched_locators": [
+                        {"field": self._layout_field_name(item["field"]), "index": item["index"]}
+                        for item in report["unmatched_locators"][:20]
+                    ],
+                }
+            return {
+                "success": True, "operation": "layout_fill", "file_path": report["output"],
+                "file_name": name, "file_size": destination.stat().st_size,
+                "fields_filled": report["fields_filled"], "tables": report["tables"],
+            }
+        except Exception:
+            logger.exception("DOCX 样版操作失败")
+            return {"success": False, "error": "处理 DOCX 样版失败，请检查文档后重试。"}
+
+    @staticmethod
+    def _resolve_layout_source(file_path):
+        from src.core.storage import configured_storage_root, resolve_scoped_uploaded_file
+        from src.tools.context import current_tool_execution_context
+        from src.tools.file.read_tool import ReadTool
+
+        source = ReadTool()._resolve_path(file_path)
+        # The read guard covers tenants/<owner>. Legacy uploads/<owner> paths
+        # also need the scoped upload resolver when supplied as raw paths.
+        roots = {configured_storage_root(), Path(__file__).resolve().parents[3] / "storage"}
+        for root in roots:
+            if not source.is_relative_to(root / "uploads"):
+                continue
+            context = current_tool_execution_context()
+            resolved = resolve_scoped_uploaded_file(
+                source.name, context.tenant_id if context else None,
+                storage_root=root, metadata={"path": str(source)},
+            )
+            if not resolved or resolved["path"] != str(source):
+                raise PermissionError("样版不属于当前租户")
+        return source
+
+    @staticmethod
+    def _layout_field_name(key):
+        return key if isinstance(key, str) and re.fullmatch(r"[\w.-]{1,64}", key) else None
 
     def _normalize_input(
         self,

@@ -194,6 +194,8 @@ class TestDocLayoutCloneFill(unittest.TestCase):
             self.assertEqual(rep["tables"][0]["rows_after"], 4)  # 表头+2条+合计
             # 清单从 3 条样例减为 2 条，金额按新条目合计 42,000.5
             self.assertEqual(rep["total_cells"][0]["value"], "42,000.50")
+            saved = docx.Document(work / "output.docx")
+            self.assertEqual(saved.tables[0].rows[-1].cells[2].text, "42,000.50")
             # 板式指纹一致、stdin 落盘 answers.json
             self.assertTrue((work / "answers.json").is_file())
             # ok=true 自动按源样版 hash 入缓存
@@ -620,6 +622,121 @@ class TestDocLayoutCloneIntakeV15(unittest.TestCase):
             res = json.loads(r.stdout)
             self.assertIn("company_name", res["unfilled"])
             self.assertEqual(res["gap_count"], 2)  # company_name + remark
+
+
+def test_docx_scripts_use_service_from_an_isolated_work_directory(tmp_path):
+    doc = docx.Document()
+    doc.add_paragraph("Project:").add_run("\tOLD CLIENT")
+    source = tmp_path / "source.docx"
+    doc.save(source)
+    # 真实执行器的 cwd 是技能临时目录，代码根由 PROJECT_ROOT 注入。
+    prep = _run([SCRIPTS / "prep.py", "--work", tmp_path / "work", "--templates", source], cwd=tmp_path)
+    assert prep.returncode == 0, prep.stderr
+    prepared = json.loads(prep.stdout)
+    assert len(prepared["template_sha256"]) == 64
+    assert prepared["compact_dump"] == ["P000|Project:\tOLD CLIENT"]
+    analysis = tmp_path / "analysis.json"
+    analysis.write_text(json.dumps({
+        "template_sha256": prepared["template_sha256"],
+        "fields": [{"key": "project", "required": True,
+                    "locators": [{"kind": "after_label", "label": "Project:"}]}],
+    }), encoding="utf-8")
+    output, report = tmp_path / "filled.docx", tmp_path / "report.json"
+    result = _run(
+        [SCRIPTS / "fill_doc.py", source, analysis, "-", output, "--report", report,
+         "--cache-dir", tmp_path / "cache", "--cache-key", prepared["selected"]["hash"]],
+        stdin=json.dumps({"project": "NEW CLIENT"}), cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(report.read_text(encoding="utf-8"))["layout"]["identical"]
+    assert docx.Document(output).paragraphs[0].text == "Project:\tNEW CLIENT"
+
+    # 同一 CLI 上的真实定位失败保持 JSON 诊断，成品缺席，且不切旧写入器。
+    analysis.write_text(json.dumps({
+        "fields": [{"key": "project", "locators": [{"kind": "literal", "text": "UNKNOWN OLD VALUE"}]}],
+    }), encoding="utf-8")
+    bad_output = tmp_path / "invalid.docx"
+    failed = _run([SCRIPTS / "fill_doc.py", source, analysis, "-", bad_output,
+                   "--cache-dir", tmp_path / "cache"], stdin=json.dumps({"project": "NEW"}), cwd=tmp_path)
+    assert failed.returncode == 2
+    assert json.loads(failed.stdout)["errors"][0]["code"] == "unmatched_locators"
+    assert not bad_output.exists()
+
+
+def test_pdf_origin_marker_keeps_the_legacy_docx_fill_adapter(tmp_path):
+    converted = tmp_path / "_converted"
+    converted.mkdir()
+    source = converted / "sample.docx"
+    doc = docx.Document()
+    doc.add_paragraph("Project:").add_run("\tOLD CLIENT")
+    doc.save(source)
+    source.with_suffix(".docx.hash").write_text("pdf-source-hash", encoding="utf-8")
+    analysis, output = tmp_path / "analysis.json", tmp_path / "filled.docx"
+    analysis.write_text(json.dumps({
+        "fields": [{"key": "project", "locators": [{"kind": "after_label", "label": "Project:"}]}],
+    }), encoding="utf-8")
+    result = _run([SCRIPTS / "fill_doc.py", source, analysis, "-", output, "--cache-dir", tmp_path / "cache"],
+                  stdin=json.dumps({"project": "NEW CLIENT"}), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["sentinels_resolved"] == 1
+    assert docx.Document(output).paragraphs[0].text == "Project:NEW CLIENT"
+
+
+def test_docx_legacy_table_alias_keeps_row_formulas_and_footer_without_explicit_sample_rows(tmp_path):
+    source, analysis, output = (tmp_path / name for name in ("sample.docx", "analysis.json", "filled.docx"))
+    _make_template(source)
+    analysis.write_text(json.dumps({
+        "service_tables": [{
+            "table_index": 0, "footer_rows": [4], "columns": [
+                {"col": 0, "key": "name"},
+                {"col": 1, "key": "amount", "formula": "qty * price"},
+            ], "total_cells": [{"footer_index": 0, "col": 2, "formula": "sum:amount"}],
+        }],
+    }), encoding="utf-8")
+    result = _run([SCRIPTS / "fill_doc.py", source, analysis, "-", output, "--cache-dir", tmp_path / "cache"],
+                  stdin=json.dumps({"items": [{"name": "Product", "qty": 2, "price": 10}]}), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    table = docx.Document(output).tables[0]
+    assert [row.cells[0].text for row in table.rows] == ["项目名称", "Product", "合计"]
+    assert table.rows[1].cells[1].text == "20"
+    assert table.rows[2].cells[2].text == "20"
+    assert json.loads(result.stdout)["item_computed"][0]["value"] == 20
+
+
+@pytest.mark.parametrize("sample,expected_ok", [("100", True), ("999", False)])
+def test_docx_footer_formula_overrides_an_earlier_cell_after_validating_its_sample(tmp_path, sample, expected_ok):
+    source, analysis, output = (tmp_path / name for name in ("source.docx", "analysis.json", "filled.docx"))
+    doc = docx.Document()
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 0).text = "Items"
+    table.cell(1, 0).text = "Sample"
+    table.cell(1, 1).text = "100"
+    table.cell(2, 0).text = "Total"
+    table.cell(2, 1).text = "USD 100"
+    doc.save(source)
+    analysis.write_text(json.dumps({
+        "fields": [{"key": "initial_total", "required": True, "locators": [
+            {"kind": "cell", "table": 0, "row": 2, "col": 1, "sample": sample},
+        ]}],
+        "list_tables": [{
+            "table_index": 0, "sample_rows": [1], "footer_rows": [2],
+            "columns": [{"col": 0, "key": "name"}, {"col": 1, "key": "amount"}],
+            "total_cells": [{"footer_index": 0, "col": 1, "formula": "sum:amount"}],
+        }],
+    }), encoding="utf-8")
+    result = _run([SCRIPTS / "fill_doc.py", source, analysis, "-", output, "--cache-dir", tmp_path / "cache"],
+                  stdin=json.dumps({"initial_total": 110, "items": [{"name": "Product", "amount": 145}]}),
+                  cwd=tmp_path)
+    report = json.loads(result.stdout)
+    assert report["ok"] is expected_ok, report
+    assert result.returncode == (0 if expected_ok else 2)
+    if expected_ok:
+        assert report["fields_filled"] == 1 and not report["unmatched_locators"]
+        assert docx.Document(output).tables[0].cell(2, 1).text == "145"
+    else:
+        assert not output.exists()
+        assert report["unmatched_locators"][0]["field"] == "initial_total"
+        assert report["unmatched_locators"][0]["locator"]["sample"] == sample
 
 
 class TestDocLayoutClonePdf(unittest.TestCase):
