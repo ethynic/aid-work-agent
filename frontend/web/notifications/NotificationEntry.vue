@@ -12,7 +12,7 @@
 </template>
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { credentialGet } from '@/platform/credentialStore'
@@ -25,6 +25,11 @@ const SCHEDULED_TASK_EVENTS = new Set(['task.completed', 'task.failed', 'task.ne
 
 const route = useRoute(), router = useRouter()
 const loading = ref(true), error = ref(''), retryable = ref(false)
+
+function replaceDestination(destination: RouteLocationRaw): void {
+  // Auth bootstrap reads the document URL to choose the tenant or portal credential.
+  globalThis.location.replace(router.resolve(destination).href)
+}
 
 async function resolve(): Promise<void> {
   loading.value = true
@@ -43,12 +48,12 @@ async function resolve(): Promise<void> {
     const resource = result.resource
     if (!resource?.session_id && !resource?.task_id && !resource?.batch_id) { error.value = '测试通知已成功到达，本通知没有关联会话。'; loading.value = false; return }
     if (resource.tenant_id == null && !tenant) {
-      await router.replace({ path: '/portal/notification-session', query: { ref: String(route.query.ref) } })
+      replaceDestination({ path: '/portal/notification-session', query: { ref: String(route.query.ref) } })
       return
     }
     if (!resource.tenant_id || !/^[a-zA-Z0-9_-]{1,128}$/.test(resource.tenant_id) || (tenant && resource.tenant_id !== tenant)) throw new Error('通知所属租户与当前账号不匹配。')
     if (resource.batch_id) {
-      await router.replace({
+      replaceDestination({
         path: `/t/${encodeURIComponent(resource.tenant_id)}/weixin-agent`,
         query: { tab: 'history', batch: resource.batch_id },
       })
@@ -68,7 +73,7 @@ async function resolve(): Promise<void> {
         if ((result.event_type === 'task.completed' || result.event_type === 'task.failed')
           && resource.runner_id) query.runner_id = resource.runner_id
         if (result.event_type === 'task.manual_rejected') query.notice_ref = String(route.query.ref)
-        await router.replace({
+        replaceDestination({
           path: `/t/${encodeURIComponent(resource.tenant_id)}/tasks/${encodeURIComponent(taskId)}`,
           ...(Object.keys(query).length ? { query } : {}),
         })
@@ -85,7 +90,7 @@ async function resolve(): Promise<void> {
       }
     }
     // No title or task input is transported by the navigation contract.
-    await router.replace({ path: `/t/${encodeURIComponent(resource.tenant_id)}/chat${resource.subagent_id && resource.subagent_id !== 'main' ? `/${encodeURIComponent(resource.subagent_id)}` : ''}`, query: { _load_session: resource.session_id, ...(resource.instance_id ? { instance_id: resource.instance_id } : {}), ...(resource.runner_id ? { runner_id: resource.runner_id } : {}) } })
+    replaceDestination({ path: `/t/${encodeURIComponent(resource.tenant_id)}/chat${resource.subagent_id && resource.subagent_id !== 'main' ? `/${encodeURIComponent(resource.subagent_id)}` : ''}`, query: { _load_session: resource.session_id, ...(resource.instance_id ? { instance_id: resource.instance_id } : {}), ...(resource.runner_id ? { runner_id: resource.runner_id } : {}) } })
   } catch (e) {
     if (e instanceof NotificationApiError && e.status === 401) { await login(); return }
     // 瞬时失败（网络异常/5xx）可重试；403/404 等确定性错误仅如实展示
