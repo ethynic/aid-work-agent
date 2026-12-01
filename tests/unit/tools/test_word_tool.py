@@ -405,6 +405,47 @@ class TestWordModifier:
         assert result["operations_applied"] == 1
         assert "Python" in doc.paragraphs[0].text
 
+    @pytest.mark.asyncio
+    async def test_modify_replace_text_preserves_inline_logo(self, tmp_path):
+        """真实修改入口交付的 DOCX 保留和替换文本共用 run 的 Logo。"""
+        from io import BytesIO
+        from unittest.mock import AsyncMock
+
+        from docx import Document
+        from PIL import Image
+
+        from src.tools.word.word_process_tool import WordProcessTool
+
+        logo = BytesIO()
+        Image.new("RGB", (1, 1), "white").save(logo, format="PNG")
+        logo.seek(0)
+        doc = Document()
+        para = doc.add_paragraph()
+        run = para.add_run("Dr")
+        run.bold = True
+        run.add_picture(logo)
+        para.add_run("aft Draft")
+        path = tmp_path / "logo.docx"
+        doc.save(path)
+
+        tool = WordProcessTool()
+        tool._resolve_task = AsyncMock(return_value={
+            "task": "modify",
+            "params": {"operations": [
+                {"type": "replace_text", "target": "Draft", "replacement": "A\tB\r\nC"},
+            ]},
+        })
+        result = await tool.execute(file_paths=[str(path)], context="替换文档中的 Draft")
+
+        assert result["success"] is True
+        assert result["operations_applied"] == 1
+        modified = Document(result["file_path"])
+        first_run, second_run = modified.paragraphs[0].runs
+        assert (first_run.text, first_run.bold, second_run.text) == ("A\tB\n\nC", True, " A\tB\n\nC")
+        drawing, = modified.inline_shapes
+        relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+        assert modified.part.related_parts[relationship].blob == logo.getvalue()
+
     def test_insert_paragraph(self):
         from src.tools.word.word_modifier import batch_modify
         from docx import Document
@@ -728,6 +769,18 @@ class TestWordLibCore:
 
         count = replace_text_cross_run(doc.paragraphs[0].runs, "NotFound", "X")
         assert count == 0
+
+    def test_replace_text_cross_run_matches_controls_and_ignores_empty_target(self):
+        from docx import Document
+
+        from src.tools.word.word_lib import replace_text_cross_run
+
+        para = Document().add_paragraph("A\tB\nA\tB")
+        assert replace_text_cross_run(para.runs, "", "X") == 0
+        assert para.text == "A\tB\nA\tB"
+        assert replace_text_cross_run(para.runs, "\t", ":") == 2
+        assert replace_text_cross_run(para.runs, "B\nA", "\r\n") == 1
+        assert para.text == "A:\n\n:B"
 
     def test_file_handler_save_temp(self):
         from src.tools.word.word_lib import WordFileHandler

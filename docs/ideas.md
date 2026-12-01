@@ -26,7 +26,8 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261130-word-docx-service | Word DOCX 样版复刻服务 | 🔧 部分完成 | 未填占位符和疑似样例值校验已通过 Word 实物验收，待替代验收。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
+| 20261201-2326 | Runner 技能子进程文档归属 | 📋 待开发 | 纯文件命令需继承可信调用身份，并保持免连数据库。 | [问题与约束](plans/plan-runner-skill-child-document-identity.md#问题与约束) | [计划](plans/plan-runner-skill-child-document-identity.md) |
+| 20261130-word-docx-service | Word DOCX 样版复刻服务 | 🔧 部分完成 | 基础设施评审及旧入口修复完成，候选技能待业务样版和渠道验收。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
 | 20261118-1130 | 教程文档中心 | 🔧 部分完成（待页面冒烟验收） | 开发阶段已完成，Portal 登录后的页面冒烟待验。 | [设计](design/guides-center/guides-center-design.md) | — |

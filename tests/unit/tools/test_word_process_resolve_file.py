@@ -5,7 +5,7 @@ word_process_tool file_id 解析修复的单测
 - WordFileHandler.resolve_path: Redis 元数据命中 / 目录扫描兜底 / 找不到
 - WordProcessTool._resolve_file: file_id 解析为磁盘路径 / 找不到抛 FileNotFoundError
 - _handle_read / _handle_word_to_md / _handle_modify 等 handler: file_id 输入正确解析
-- _handle_md_to_word: file_paths[0] 解析失败不阻塞流程（md_text 兜底）
+- _handle_md_to_word: 读取授权正文附件，显式正文优先
 - _handle_diff: 两个 file_path 都解析
 """
 
@@ -15,6 +15,15 @@ from unittest.mock import patch
 import pytest
 
 pytestmark = [pytest.mark.tools]
+
+
+@pytest.fixture
+def scoped_uploads(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setattr("src.services.files.asset_store.get_file_asset", lambda _: None)
+    uploads = tmp_path / "tenants" / "_anonymous" / "conversation"
+    uploads.mkdir(parents=True)
+    return uploads
 
 
 class TestResolvePathViaRedis:
@@ -144,11 +153,11 @@ class TestResolvePathTraversalGuard:
 class TestWordProcessResolveFile:
     """WordProcessTool._resolve_file 行为"""
 
-    def test_resolve_file_id_success(self, tmp_path):
+    def test_resolve_file_id_success(self, scoped_uploads):
         """file_id 通过 Redis 解析成功"""
         from src.tools.word.word_process_tool import WordProcessTool
 
-        real_file = tmp_path / "file_ok.docx"
+        real_file = scoped_uploads / "report.docx"
         real_file.write_text("x")
 
         fake_redis_data = {
@@ -182,11 +191,11 @@ class TestWordProcessResolveFile:
 class TestHandlerUsesResolveFile:
     """handler 入口正确调用 _resolve_file"""
 
-    def test_handle_read_file_id_resolved(self, tmp_path):
+    def test_handle_read_file_id_resolved(self, scoped_uploads):
         """read handler 接收 file_id 输入时正确解析"""
         from src.tools.word.word_process_tool import WordProcessTool, PipelineContext
 
-        real_file = tmp_path / "file_read.docx"
+        real_file = scoped_uploads / "report.docx"
         real_file.write_text("x")
 
         fake_redis_data = {
@@ -234,11 +243,11 @@ class TestHandlerUsesResolveFile:
         assert result["success"] is False
         assert "文件不存在" in result["error"]
 
-    def test_handle_word_to_md_file_id_resolved(self, tmp_path):
+    def test_handle_word_to_md_file_id_resolved(self, scoped_uploads):
         """word_to_md handler 接收 file_id 输入时正确解析"""
         from src.tools.word.word_process_tool import WordProcessTool, PipelineContext
 
-        real_file = tmp_path / "file_md.docx"
+        real_file = scoped_uploads / "report.docx"
         real_file.write_text("x")
 
         fake_redis_data = {
@@ -289,11 +298,11 @@ class TestHandlerUsesResolveFile:
         assert result["success"] is False
         assert "文件不存在" in result["error"]
 
-    def test_handle_analyze_file_id_resolved(self, tmp_path):
+    def test_handle_analyze_file_id_resolved(self, scoped_uploads):
         """analyze handler 接收 file_id 输入时正确解析"""
         from src.tools.word.word_process_tool import WordProcessTool, PipelineContext
 
-        real_file = tmp_path / "file_an.docx"
+        real_file = scoped_uploads / "report.docx"
         real_file.write_text("x")
 
         fake_redis_data = {
@@ -492,12 +501,12 @@ class TestHandleMdToWordResolveFile:
 class TestHandleDiffResolveFile:
     """_handle_diff 同时解析两个 file_path"""
 
-    def test_diff_both_file_ids_resolved(self, tmp_path):
+    def test_diff_both_file_ids_resolved(self, scoped_uploads):
         """两个 file_id 都通过 Redis 解析"""
         from src.tools.word.word_process_tool import WordProcessTool, PipelineContext
 
-        real_old = tmp_path / "file_old.docx"
-        real_new = tmp_path / "file_new.docx"
+        real_old = scoped_uploads / "old.docx"
+        real_new = scoped_uploads / "new.docx"
         real_old.write_text("old")
         real_new.write_text("new")
 
@@ -568,3 +577,198 @@ class TestHandleDiffResolveFile:
         result = asyncio.run(run())
         assert result["success"] is False
         assert "diff" in result["error"]
+
+
+def _save_docx(path, text):
+    from docx import Document
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = Document()
+    document.add_paragraph(text)
+    document.save(path)
+
+
+@pytest.mark.asyncio
+async def test_word_inputs_share_attachment_scope_for_read_and_layout(tmp_path, monkeypatch):
+    from src.tools.context import ToolExecutionContext, tool_execution_scope
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setattr("src.services.files.asset_store.get_file_asset", lambda _: None)
+    monkeypatch.setattr("src.core.redis_client.redis_client.hgetall", lambda _: {})
+    workspace_file = tmp_path / "tenants" / "acme" / "temp" / "skill_ws_current" / "work.docx"
+    own_upload = tmp_path / "uploads" / "tenant_acme" / "legacy.docx"
+    foreign_upload = tmp_path / "uploads" / "other" / "file_other_legacy.docx"
+    foreign = tmp_path / "tenants" / "other" / "conversation" / "file_other.docx"
+    for path in (workspace_file, own_upload, foreign_upload, foreign):
+        _save_docx(path, "scoped Word content")
+
+    tool = WordProcessTool()
+    tool.set_tenant_id("other")
+    with patch.object(tool, "_resolve_task", return_value={"task": "read"}):
+        with tool_execution_scope(ToolExecutionContext(tenant_id="tenant_acme")):
+            for reference in (str(workspace_file), str(own_upload), "legacy.docx"):
+                read = await tool.execute(instruction="读取附件", file_paths=[reference])
+                inspect = await tool.execute(layout_action="inspect", file_paths=[reference])
+                assert read["success"] and inspect["success"], (read, inspect)
+                assert "scoped Word content" in str(read["content"])
+            for reference in (str(foreign), "file_other", str(foreign_upload), "file_other_legacy"):
+                read = await tool.execute(instruction="读取附件", file_paths=[reference])
+                inspect = await tool.execute(layout_action="inspect", file_paths=[reference])
+                assert not read["success"] and not inspect["success"]
+                assert str(tmp_path) not in read["error"]
+        own_by_setter = await tool.execute(instruction="读取附件", file_paths=["file_other"])
+        assert own_by_setter["success"], own_by_setter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file_id", [False, True])
+async def test_markdown_body_is_loaded_from_authorized_attachment(tmp_path, monkeypatch, use_file_id):
+    from docx import Document
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setattr("src.services.files.asset_store.get_file_asset", lambda _: None)
+    monkeypatch.setattr("src.core.redis_client.redis_client.hgetall", lambda _: {})
+    source = tmp_path / "tenants" / "acme" / "conversation" / "file_report.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("以下是正文说明\n\n# 附件标题\n\n这是上传的报告正文。", encoding="utf-8-sig")
+    tool = WordProcessTool()
+    tool.set_tenant_id("tenant_acme")
+    request = {"instruction": "把附件转换为 Word", "content_type": "markdown"}
+
+    with patch.object(tool, "_get_router") as router:
+        result = await tool.execute(**request, file_paths=[source.stem if use_file_id else str(source)])
+        rejected = await tool.execute(**request, file_paths=[str(source.with_name("missing.md"))])
+        missing_body = await tool.execute(**request)
+        router.assert_not_called()
+    assert result["success"], result
+    assert result["file_name"] == "附件标题.docx"
+    output = Path(result["file_path"])
+    assert output.is_relative_to(source.parent)
+    assert [paragraph.text for paragraph in Document(output).paragraphs] == [
+        "以下是正文说明", "附件标题", "这是上传的报告正文。",
+    ]
+    assert not rejected["success"] and "正文附件" in rejected["error"]
+    assert not missing_body["success"]
+    assert list(source.parent.rglob("*.docx")) == [output]
+
+
+@pytest.mark.asyncio
+async def test_explicit_markdown_content_preserves_first_line_code_indentation(tmp_path, monkeypatch):
+    from docx import Document
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    result = await WordProcessTool().execute(
+        instruction="生成 Word", content_type="markdown", content="    print('output')\n\n# Section",
+    )
+
+    assert result["success"], result
+    code, heading = Document(result["file_path"]).paragraphs
+    assert (code.text, code.style.name) == ("print('output')", "Source Code")
+    assert heading.text == "Section"
+
+
+@pytest.mark.asyncio
+async def test_markdown_embeds_only_authorized_local_images(tmp_path, monkeypatch):
+    from PIL import Image
+    from docx import Document
+    from src.tools.context import ToolExecutionContext, tool_execution_scope
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    workspace = tmp_path / "tenants" / "acme" / "temp" / "skill_ws_current"
+    uploads = tmp_path / "uploads" / "other"
+    workspace.mkdir(parents=True)
+    uploads.mkdir(parents=True)
+    own, foreign = workspace / "own.png", uploads / "foreign.png"
+    Image.new("RGB", (12, 12), "red").save(own)
+    Image.new("RGB", (16, 16), "blue").save(foreign)
+
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme")):
+        result = await WordProcessTool().execute(
+            instruction="生成 Word", content_type="markdown",
+            content=f"# Images\n\n![workspace]({own.as_posix()})\n\n![foreign]({foreign.as_posix()})",
+        )
+
+    assert result["success"], result
+    docx = Document(result["file_path"])
+    assert len(docx.inline_shapes) == 1
+    assert docx.inline_shapes[0]._inline.docPr.get("descr") == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_modify_then_format_keeps_original_and_cp_uses_display_basename(tmp_path, monkeypatch):
+    import asyncio
+
+    from docx import Document
+    from src.services.files import download_registry
+    from src.tools.context import ToolExecutionContext, tool_execution_scope
+    from src.tools.file.cp_tool import CpTool
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    register = {}
+    monkeypatch.setattr(download_registry, "register_download_metadata",
+                        lambda path, **metadata: register.update(path=path, **metadata))
+    source = tmp_path / "tenants" / "acme" / "conversation" / "成品.docx"
+    _save_docx(source, "input")
+    original = source.read_bytes()
+    tool = WordProcessTool()
+
+    def params(text):
+        return {"task": "modify,format", "params": {
+            "operations": [{"type": "replace_text", "target": "input", "replacement": text}],
+            "format_operations": [{"type": "set_font", "bold": True}],
+        }}
+
+    async def route(_context, _file_paths, *, instruction, **_kwargs):
+        return params(instruction)
+
+    monkeypatch.setattr(tool, "_resolve_task", route)
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        results = await asyncio.gather(
+            tool.execute(instruction="first", file_paths=[str(source)], output_name=r"..\bad\成品.DOCX"),
+            tool.execute(instruction="second", file_paths=[str(source)], output_name="成品.docx"),
+        )
+        assert all(result["success"] and result["steps"] == 2 for result in results), results
+        paths = [Path(result["file_path"]) for result in results]
+        assert len(set(paths + [source])) == 3
+        delivered = await CpTool().execute(source_file_path=str(paths[0]))
+
+    assert source.read_bytes() == original
+    for result, text in zip(results, ("first", "second"), strict=True):
+        path = Path(result["file_path"])
+        assert path.name == result["file_name"] == "成品.docx"
+        assert path.is_relative_to(source.parent)
+        paragraph = Document(path).paragraphs[0]
+        assert paragraph.text == text and paragraph.runs[0].bold
+    assert delivered["file_name"] == register["display_name"] == "成品.docx"
+    assert Document(register["path"]).paragraphs[0].text == "first"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("task", "operations", "failed_op"), [
+    ("modify", [{"type": "add_page_break"}, {"type": "modify_table_cell", "table_index": 2}], "modify_table_cell"),
+    ("format", [{"type": "set_font", "bold": True}, {"type": "set_table_style", "table_index": 2}], "set_table_style"),
+])
+async def test_failed_batch_keeps_operation_diagnostics_without_publishing(
+    tmp_path, monkeypatch, task, operations, failed_op,
+):
+    from src.tools.word.word_process_tool import WordProcessTool
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    source = tmp_path / "tenants" / "acme" / "conversation" / "source.docx"
+    _save_docx(source, "original")
+    original = source.read_bytes()
+    tool = WordProcessTool()
+    tool.set_tenant_id("acme")
+    with patch.object(tool, "_resolve_task", return_value={"task": task, "params": {"operations": operations}}):
+        result = await tool.execute(instruction="处理附件", file_paths=[str(source)])
+
+    assert not result["success"] and result["failed_at"] == task
+    assert result["operations_applied"] == 1
+    assert result["results"][1] == {"op": failed_op, "success": False, "error": "无效表格索引: 2"}
+    assert "file_path" not in result
+    assert list(source.parent.rglob("*.docx")) == [source] and source.read_bytes() == original

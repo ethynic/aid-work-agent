@@ -38,6 +38,9 @@ class TaskType:
            FILL_TEMPLATE, SCAN_PLACEHOLDERS, LIST_TEMPLATES, DIFF}
 
 
+_MARKDOWN_SOURCE_SUFFIXES = {".md", ".markdown", ".txt"}
+
+
 class WordProcessInput(BaseModel):
     instruction: Optional[str] = Field(
         None,
@@ -131,7 +134,7 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
 必须紧接着调用 cp 工具完成交付，用户才能在前端看到并下载：
     cp(source_file_path="<本工具返回的 file_path>", display_name="<面向用户的业务文件名>")
 cp 会把文件复制到下载目录、在前端对话中展示下载卡片。
-display_name 必须使用用户能理解的业务文件名，不要使用工具临时文件名。
+display_name 使用工具返回的 file_name 或用户指定的业务文件名。
 仅读取/分析/转Markdown/对比/扫描占位符（read/analyze/word_to_md/diff/scan_placeholders）和 layout_action=inspect 无需调用 cp。"""
 
 
@@ -150,7 +153,7 @@ class WordProcessTool(BaseTool):
         self._user_id: Optional[str] = None
 
     def set_tenant_id(self, tenant_id: str):
-        """由 Agent 注入 tenant_id，用于 md_to_word 的 image_inliner。"""
+        """兼容没有工具执行上下文的旧调用。"""
         self._tenant_id = tenant_id
 
     def set_user_id(self, user_id: str):
@@ -163,18 +166,106 @@ class WordProcessTool(BaseTool):
             self._router = WordRouter()
         return self._router
 
-    def _resolve_file(self, file_path: str) -> str:
-        """解析 file_id 或相对路径为磁盘绝对路径
+    def _file_context(self):
+        from src.tools.context import ToolExecutionContext, current_tool_execution_context
 
-        Agent 传的 file_paths 可能是 file_id（如 file_e300d0d5befc）或相对路径，
-        不能直接当磁盘路径用。通过 WordFileHandler.resolve_path 走 Redis 元数据
-        + 新旧目录兜底扫描，找不到抛 FileNotFoundError。
-        """
+        context = current_tool_execution_context()
+        if context is not None:
+            return context
+        from src.saas.context import get_current_tenant_id, get_current_user_id
+
+        return ToolExecutionContext(
+            tenant_id=self._tenant_id or get_current_tenant_id(),
+            user_id=self._user_id or get_current_user_id(),
+        )
+
+    def _resolve_file(self, file_path: str) -> str:
+        """复用样版和 read 的读取范围，上传附件始终在当前租户内查找。"""
+        from src.tools.context import tool_execution_scope
+
+        try:
+            with tool_execution_scope(self._file_context()):
+                return str(self._resolve_source(file_path))
+        except FileNotFoundError as error:
+            raise FileNotFoundError("文件不存在，请检查附件路径或 file_id。") from error
+        except (OSError, ValueError, RuntimeError) as error:
+            raise PermissionError("文件不可访问，请使用已授权的附件或工作区文件。") from error
+
+    @staticmethod
+    def _resolve_source(reference: str) -> Path:
+        from src.core.storage import configured_storage_root, resolve_scoped_uploaded_file
+        from src.core.tenant_path_guard import find_foreign_tenant_owner
+        from src.services.files.session_file_checkout import resolve_tenant_file_record
+        from src.services.web_search.evidence import guard_research_read
+        from src.tools.context import current_tool_execution_context
+        from src.tools.file.read_tool import ReadTool
+
+        context = current_tool_execution_context()
+        owner = context.tenant_id or "_anonymous"
+        project_root = Path(__file__).resolve().parents[3]
+        project_storage = project_root / "storage"
+        storage = project_storage.resolve()
+        roots = tuple(dict.fromkeys((configured_storage_root(), storage)))
+        source = Path(reference)
+        bare_name = source.name == reference
+        if bare_name and reference.startswith("file_"):
+            for root in roots:
+                record = resolve_tenant_file_record(reference, context.tenant_id, storage_root=root)
+                if record:
+                    source = Path(record["path"])
+                    guard_research_read(source)
+                    return source
+            raise FileNotFoundError
+
+        if not source.is_absolute() and ".." in source.parts:
+            raise PermissionError
+        source = project_root / source
+        if source.is_relative_to(project_storage):
+            source = storage / source.relative_to(project_storage)
+        resolved = source.resolve()
+        reader = ReadTool()
+        if guard_research_read(source):
+            return reader._resolve_path(str(source))
+
+        foreign = False
+        for path in (source, resolved):
+            if find_foreign_tenant_owner(path, owner):
+                if not reader._is_authorized_shared_knowledge(path, context):
+                    raise PermissionError
+                foreign = True
+
+        for root in roots:
+            if any(path.is_relative_to(root / "uploads") for path in (source, resolved)) or (
+                not foreign and any(path.is_relative_to(root / "tenants") for path in (source, resolved))
+            ):
+                record = resolve_scoped_uploaded_file(
+                    source.name, context.tenant_id, storage_root=root, metadata={"path": str(source)},
+                )
+                if record and Path(record["path"]) == resolved:
+                    return resolved
+                if not resolved.is_file():
+                    raise FileNotFoundError
+                raise PermissionError
+
+        try:
+            return reader._resolve_path(str(source))
+        except FileNotFoundError:
+            if bare_name:
+                for root in roots:
+                    record = resolve_scoped_uploaded_file(reference, context.tenant_id, storage_root=root)
+                    if record:
+                        source = Path(record["path"])
+                        guard_research_read(source)
+                        return source
+            raise
+
+    def _save_document(self, doc, file_name):
+        from src.tools.context import tool_execution_scope
+        from src.tools.word.md_to_word import save_as
         from src.tools.word.word_lib import WordFileHandler
-        resolved = WordFileHandler.resolve_path(file_path)
-        if not Path(resolved).exists():
-            raise FileNotFoundError(f"文件不存在: {file_path}")
-        return resolved
+
+        with tool_execution_scope(self._file_context()):
+            return save_as(doc, file_name=WordFileHandler.safe_output_name(file_name) if file_name else None)
 
     def get_user_feedback(self, tool_args: dict):
         if tool_args.get("layout_action") == "fill":
@@ -244,7 +335,7 @@ class WordProcessTool(BaseTool):
         # 初始化 pipeline 上下文
         ctx = PipelineContext(
             file_paths=file_paths,
-            context=normalized["route_context"],
+            context=normalized["legacy_context"],
             instruction=normalized["instruction"],
             content=normalized["content"],
             content_type=normalized["content_type"],
@@ -315,8 +406,9 @@ class WordProcessTool(BaseTool):
         )
 
     def _execute_docx_layout(self, action, file_paths, template_file, plan, output_name):
-        from src.core.storage import get_current_conversation_dir
+        from src.core.storage import get_conversation_dir
         from src.services.word import fill_layout, inspect_layout
+        from src.tools.word.word_lib import WordFileHandler
 
         if action not in {"inspect", "fill"}:
             return {"success": False, "error": "请指定 DOCX 样版操作 inspect 或 fill。"}
@@ -330,8 +422,8 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "请提供包含实际写入项的 layout_plan。"}
 
         try:
-            source = self._resolve_layout_source(template_file.strip())
-        except (OSError, ValueError, RuntimeError):
+            source = Path(self._resolve_file(template_file.strip()))
+        except (FileNotFoundError, PermissionError):
             return {"success": False, "error": "样版不可访问，请使用当前会话中已授权的文件。"}
         if source.suffix.lower() != ".docx":
             return {"success": False, "error": "样版复刻操作仅接受 DOCX 文件。"}
@@ -353,8 +445,8 @@ class WordProcessTool(BaseTool):
                     "layout_content_file": full["file_path"], "full_size": full["full_size"],
                 }
 
-            name = self._safe_output_name(output_name) or self._safe_output_name(f"{source.stem}_filled")
-            destination = get_current_conversation_dir() / f"{uuid4().hex}.docx"
+            name = WordFileHandler.safe_output_name(output_name or f"{source.stem}_filled")
+            destination = get_conversation_dir(self._file_context().tenant_id) / f"{uuid4().hex}.docx"
             report = fill_layout(source, destination, plan)
             layout = report["layout"]
             summary = {
@@ -387,28 +479,6 @@ class WordProcessTool(BaseTool):
         except Exception:
             logger.exception("DOCX 样版操作失败")
             return {"success": False, "error": "处理 DOCX 样版失败，请检查文档后重试。"}
-
-    @staticmethod
-    def _resolve_layout_source(file_path):
-        from src.core.storage import configured_storage_root, resolve_scoped_uploaded_file
-        from src.tools.context import current_tool_execution_context
-        from src.tools.file.read_tool import ReadTool
-
-        source = ReadTool()._resolve_path(file_path)
-        # The read guard covers tenants/<owner>. Legacy uploads/<owner> paths
-        # also need the scoped upload resolver when supplied as raw paths.
-        roots = {configured_storage_root(), Path(__file__).resolve().parents[3] / "storage"}
-        for root in roots:
-            if not source.is_relative_to(root / "uploads"):
-                continue
-            context = current_tool_execution_context()
-            resolved = resolve_scoped_uploaded_file(
-                source.name, context.tenant_id if context else None,
-                storage_root=root, metadata={"path": str(source)},
-            )
-            if not resolved or resolved["path"] != str(source):
-                raise PermissionError("样版不属于当前租户")
-        return source
 
     @staticmethod
     def _layout_field_name(key):
@@ -484,7 +554,7 @@ class WordProcessTool(BaseTool):
     ) -> Dict[str, Optional[str]]:
         """统一新旧入参，确保路由看目的，执行拿正文。"""
         normalized_instruction = (instruction or "").strip() or None
-        normalized_content = (content or "").strip() or None
+        normalized_content = content if content and content.strip() else None
         normalized_context = (context or "").strip() or None
         normalized_content_type = (content_type or "auto").strip().lower()
         normalized_output_name = (output_name or "").strip() or None
@@ -514,6 +584,7 @@ class WordProcessTool(BaseTool):
             "content_type": normalized_content_type,
             "output_name": normalized_output_name,
             "route_context": route_context,
+            "legacy_context": normalized_context,
         }
 
     def _get_handler(self, op: str):
@@ -547,9 +618,23 @@ class WordProcessTool(BaseTool):
         if not context and not file_paths:
             return {"task": "", "error": "缺少 context 和 file_paths"}
 
+        deterministic_paths = file_paths
+        if (
+            file_paths and len(file_paths) == 1 and file_paths[0].startswith("file_")
+            and not Path(file_paths[0]).suffix and content_type in {"markdown", "md"}
+            and self._is_word_generation_instruction(instruction or self._legacy_intent(context))
+        ):
+            try:
+                source = Path(await asyncio.to_thread(self._resolve_file, file_paths[0]))
+            except (FileNotFoundError, PermissionError):
+                pass
+            else:
+                if source.suffix.lower() in _MARKDOWN_SOURCE_SUFFIXES:
+                    deterministic_paths = [str(source)]
+
         deterministic = self._resolve_task_deterministic(
             context,
-            file_paths,
+            deterministic_paths,
             instruction=instruction,
             content_type=content_type,
         )
@@ -597,7 +682,6 @@ class WordProcessTool(BaseTool):
         params: Dict[str, Any] = {"template": "default"}
         if title:
             params["title"] = title
-            params["output_name"] = f"{self._safe_file_stem(title)}.docx"
 
         return {
             "task": "md_to_word",
@@ -674,20 +758,6 @@ class WordProcessTool(BaseTool):
             if match:
                 return match.group(1).strip()
         return ""
-
-    @staticmethod
-    def _safe_file_stem(title: str) -> str:
-        stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', "", title).strip(" .")
-        return stem[:80] or "word_document"
-
-    @classmethod
-    def _safe_output_name(cls, output_name: Optional[str]) -> Optional[str]:
-        if not output_name:
-            return None
-        name = output_name.replace("\\", "/").split("/")[-1].strip()
-        if name.lower().endswith(".docx"):
-            name = name[:-5]
-        return f"{cls._safe_file_stem(name)}.docx"
 
     def _update_context(self, ctx: PipelineContext, op: str, result: Dict) -> None:
         """根据操作结果更新 pipeline 上下文"""
@@ -784,6 +854,8 @@ class WordProcessTool(BaseTool):
             elif op in ("md_to_word", "modify", "format", "fill_template"):
                 merged["file_path"] = r.get("file_path", "")
                 merged["file_size"] = r.get("file_size", 0)
+                if r.get("file_name"):
+                    merged["file_name"] = r["file_name"]
                 if r.get("file_id"):
                     merged["file_id"] = r["file_id"]
                 if r.get("download_url"):
@@ -818,11 +890,11 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "read 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
-        return read_content(file_path)
+        return await asyncio.to_thread(read_content, file_path)
 
     async def _handle_analyze(self, ctx: PipelineContext, params: Dict) -> Dict:
         from src.tools.word.word_reader import analyze_structure
@@ -831,11 +903,11 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "analyze 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
-        result = analyze_structure(file_path, detailed=params.get("detailed", False))
+        result = await asyncio.to_thread(analyze_structure, file_path, detailed=params.get("detailed", False))
         if result.get("success"):
             return {"success": True, "structure": result}
         return result
@@ -847,11 +919,11 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "word_to_md 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
-        md_text = convert(file_path)
+        md_text = await asyncio.to_thread(convert, file_path)
         return {
             "success": True,
             "markdown": md_text,
@@ -859,43 +931,36 @@ class WordProcessTool(BaseTool):
         }
 
     async def _handle_md_to_word(self, ctx: PipelineContext, params: Dict) -> Dict:
-        from src.tools.context import current_tool_execution_context
-        from src.tools.word.md_to_word import convert_async, resolve_word_input, save_as
+        from src.tools.word.md_to_word import convert_async
+        from src.tools.word.word_lib import WordFileHandler
 
-        tool_context = current_tool_execution_context()
-        if tool_context is not None:
-            tenant_id, user_id = tool_context.tenant_id, tool_context.user_id
-        else:
-            from src.saas.context import get_current_tenant_id, get_current_user_id
-
-            # 无可信工具上下文的旧调用仍支持 setter 和 SaaS 请求上下文。
-            tenant_id = self._tenant_id or get_current_tenant_id()
-            user_id = self._user_id or get_current_user_id()
-
-        md_text = ctx.content or ctx.context
+        tool_context = self._file_context()
+        md_text = ctx.content
         if not md_text and ctx.file_paths:
-            # file_paths[0] 可能是 file_id 或相对路径，走 _resolve_file 解析
-            # 解析失败时不阻塞流程（md_text 可能在其他途径被填充），由后续 if not md_text 兜底
-            # .docx/.doc 附件是格式参考（template_file）而非 Markdown 源，跳过不按文本读取
             try:
-                md_path = await asyncio.to_thread(resolve_word_input, ctx.file_paths[0], tenant_id)
-                if md_path.suffix.lower() not in {".doc", ".docx"}:
-                    md_text = await asyncio.to_thread(md_path.read_text, encoding="utf-8")
-            except (OSError, ValueError, RuntimeError):
-                md_text = None
+                md_path = Path(await asyncio.to_thread(self._resolve_file, ctx.file_paths[0]))
+                if md_path.suffix.lower() not in _MARKDOWN_SOURCE_SUFFIXES:
+                    return {
+                        "success": False,
+                        "error": "md_to_word 的正文附件仅支持 Markdown 或文本文件，请通过 content 或 context 提供正文。",
+                    }
+                md_text = await asyncio.to_thread(md_path.read_text, encoding="utf-8-sig")
+            except (OSError, UnicodeError):
+                return {"success": False, "error": "md_to_word 无法读取正文附件，请检查文件权限和 UTF-8 编码。"}
+        elif not md_text:
+            md_text = self._extract_markdown_body(ctx.context)
 
-        if not md_text:
+        if not md_text or not md_text.strip():
             return {"success": False, "error": "md_to_word 需要提供 context（Markdown文本）或 file_paths（.md文件路径）"}
 
-        md_text = self._extract_markdown_body(md_text)
         template = params.get("template")
         # template_file：用户上传的 docx 格式参考文件（file_id 或路径），优先于命名模板 template。
         # 按可信租户解析引用，显式模板无效时不回退内建样式。
         template_file = params.get("template_file")
         if template_file:
             try:
-                resolved_template = await asyncio.to_thread(resolve_word_input, str(template_file), tenant_id)
-            except (OSError, ValueError, RuntimeError):
+                resolved_template = Path(await asyncio.to_thread(self._resolve_file, str(template_file)))
+            except (FileNotFoundError, PermissionError):
                 return {"success": False, "error": "格式参考模板解析失败：请检查文件是否可访问"}
             if resolved_template.suffix.lower() != ".docx":
                 return {
@@ -906,9 +971,9 @@ class WordProcessTool(BaseTool):
         title = params.get("title") or self._extract_title(md_text)
         author = params.get("author", "")
         output_name = (
-            self._safe_output_name(ctx.output_name)
-            or self._safe_output_name(params.get("output_name"))
-            or (f"{self._safe_file_stem(title)}.docx" if title else None)
+            ctx.output_name
+            or params.get("output_name")
+            or (WordFileHandler.safe_file_stem(title) if title else None)
         )
 
         # 直接 await convert_async，避免 nested event loop
@@ -917,10 +982,11 @@ class WordProcessTool(BaseTool):
             template=template,
             title=title,
             author=author,
-            tenant_id=tenant_id,
-            user_id=user_id,
+            tenant_id=tool_context.tenant_id,
+            user_id=tool_context.user_id,
+            local_resolver=lambda reference: Path(self._resolve_file(reference)),
         )
-        result = await asyncio.to_thread(save_as, doc, file_name=output_name)
+        result = await asyncio.to_thread(self._save_document, doc, output_name)
         result["success"] = True
         result["message"] = "已生成Word文档"
 
@@ -934,22 +1000,22 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "modify 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
         operations = params.get("operations", [])
-        if not operations:
+        if not isinstance(operations, list) or not operations:
             return {"success": False, "error": "modify 操作需要 params.operations 参数"}
 
-        doc, info = WordFileHandler.copy_and_open(file_path)
+        doc, _ = await asyncio.to_thread(WordFileHandler.copy_and_open, file_path)
 
-        result = batch_modify(doc, operations)
+        result = await asyncio.to_thread(batch_modify, doc, operations)
         if not result["success"]:
             return result
 
-        output_name = params.get("output_name") or (Path(file_path).stem + "_modified.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
+        output_name = ctx.output_name or params.get("output_name") or f"{Path(file_path).stem}_modified.docx"
+        save_result = await asyncio.to_thread(self._save_document, doc, output_name)
         save_result["success"] = True
         save_result["operations_applied"] = result["operations_applied"]
         save_result["message"] = f"已完成{result['operations_applied']}项修改操作"
@@ -964,22 +1030,22 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "format 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
         operations = params.get("format_operations") or params.get("operations", [])
-        if not operations:
+        if not isinstance(operations, list) or not operations:
             return {"success": False, "error": "format 操作需要 params.format_operations 参数"}
 
-        doc, info = WordFileHandler.copy_and_open(file_path)
+        doc, _ = await asyncio.to_thread(WordFileHandler.copy_and_open, file_path)
 
-        result = batch_format(doc, operations)
+        result = await asyncio.to_thread(batch_format, doc, operations)
         if not result["success"]:
             return result
 
-        output_name = params.get("output_name") or (Path(file_path).stem + "_formatted.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
+        output_name = ctx.output_name or params.get("output_name") or f"{Path(file_path).stem}_formatted.docx"
+        save_result = await asyncio.to_thread(self._save_document, doc, output_name)
         save_result["success"] = True
         save_result["operations_applied"] = result["operations_applied"]
         save_result["message"] = f"已完成{result['operations_applied']}项格式化操作"
@@ -994,21 +1060,21 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "fill_template 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
         variables = params.get("variables", {})
         if not isinstance(variables, dict) or not variables:
             return {"success": False, "error": "fill_template 操作需要 params.variables 参数"}
 
-        doc, info = WordFileHandler.copy_and_open(file_path)
+        doc, _ = await asyncio.to_thread(WordFileHandler.copy_and_open, file_path)
 
-        fill_result = fill_template(doc, variables)
+        fill_result = await asyncio.to_thread(fill_template, doc, variables)
         total = fill_result.get("total", 0)
 
-        output_name = params.get("output_name") or (Path(file_path).stem + "_filled.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
+        output_name = ctx.output_name or params.get("output_name") or f"{Path(file_path).stem}_filled.docx"
+        save_result = await asyncio.to_thread(self._save_document, doc, output_name)
         save_result["success"] = True
         save_result["variables_replaced"] = total
         save_result["total"] = total
@@ -1030,12 +1096,12 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "scan_placeholders 操作需要 file_paths 参数"}
 
         try:
-            file_path = self._resolve_file(ctx.file_paths[0])
-        except FileNotFoundError as e:
+            file_path = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
-        doc, info = WordFileHandler.copy_and_open(file_path)
-        placeholders = scan_placeholders(doc)
+        doc, _ = await asyncio.to_thread(WordFileHandler.copy_and_open, file_path)
+        placeholders = await asyncio.to_thread(scan_placeholders, doc)
 
         return {
             "success": True,
@@ -1046,7 +1112,7 @@ class WordProcessTool(BaseTool):
     async def _handle_list_templates(self, ctx: PipelineContext, params: Dict) -> Dict:
         from src.tools.word.template_manager import list_templates
 
-        templates = list_templates()
+        templates = await asyncio.to_thread(list_templates)
         return {"success": True, "templates": templates}
 
     async def _handle_diff(self, ctx: PipelineContext, params: Dict) -> Dict:
@@ -1056,10 +1122,10 @@ class WordProcessTool(BaseTool):
             return {"success": False, "error": "diff 操作需要 file_paths 参数（两个文件路径：[旧版本, 新版本]）"}
 
         try:
-            file_path_old = self._resolve_file(ctx.file_paths[0])
-            file_path_new = self._resolve_file(ctx.file_paths[1])
-        except FileNotFoundError as e:
+            file_path_old = await asyncio.to_thread(self._resolve_file, ctx.file_paths[0])
+            file_path_new = await asyncio.to_thread(self._resolve_file, ctx.file_paths[1])
+        except (FileNotFoundError, PermissionError) as e:
             return {"success": False, "error": str(e)}
 
         output_format = params.get("output_format", "text")
-        return diff(file_path_old, file_path_new, output_format=output_format)
+        return await asyncio.to_thread(diff, file_path_old, file_path_new, output_format=output_format)

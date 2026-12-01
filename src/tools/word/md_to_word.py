@@ -1,8 +1,9 @@
 """Markdown-to-Word adaptation for tenant files, image assets and Word Service."""
 
 import asyncio
+from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import unquote, urlsplit
 
 from docx import Document
@@ -14,13 +15,17 @@ from loguru import logger
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
-def resolve_word_input(reference: str, tenant_id: Optional[str]) -> Path:
+def resolve_word_input(
+    reference: str, tenant_id: Optional[str], *, tenant_storage_only: bool = False,
+) -> Path:
     """Resolve a Word conversion input within the scoped storage or local file sandbox."""
     from src.core.storage import configured_storage_root, normalize_tenant_id, resolve_scoped_uploaded_file
     from src.core.tenant_path_guard import find_foreign_tenant_owner
     from src.services.files.session_file_checkout import resolve_tenant_file_record
     from src.tools.image._path_guard import guard_local_image_path
 
+    if "\x00" in reference:
+        raise PermissionError("无法访问指定文件")
     path = Path(reference)
     configured_root = configured_storage_root()
     project_storage = (_PROJECT_ROOT / "storage").resolve()
@@ -34,18 +39,23 @@ def resolve_word_input(reference: str, tenant_id: Optional[str]) -> Path:
 
     if not path.is_absolute():
         path = _PROJECT_ROOT / path
-    resolved = path.resolve()
-    storage_roots = {configured_root, project_storage}
-    for root in storage_roots:
-        if any(candidate.is_relative_to(root / kind) for candidate in (path, resolved)
-               for kind in ("tenants", "uploads")):
+    candidates = (path,) if tenant_storage_only else (path, path.resolve())
+    for root in {configured_root, project_storage}:
+        if any(
+            candidate.is_relative_to(root / kind)
+            for candidate in candidates
+            for kind in ("tenants", "uploads")
+        ):
             record = resolve_scoped_uploaded_file(
                 path.name, tenant_id, storage_root=root, metadata={"path": str(path)}
             )
-            if not record or Path(record["path"]) != resolved:
+            if not record or Path(record["path"]) != path.resolve():
                 raise PermissionError("无法访问指定文件")
-            return resolved
+            return Path(record["path"])
 
+    if tenant_storage_only:
+        raise PermissionError("无法访问指定文件")
+    resolved = candidates[-1]
     owner = normalize_tenant_id(tenant_id or "_anonymous")
     if find_foreign_tenant_owner(path, owner) or find_foreign_tenant_owner(resolved, owner):
         raise PermissionError("无法访问指定文件")
@@ -58,21 +68,20 @@ def resolve_word_input(reference: str, tenant_id: Optional[str]) -> Path:
     return source
 
 
-def _reference_doc(template: Optional[str], tenant_id: Optional[str]) -> Optional[Path]:
-    if template and (template.lower().endswith(".docx") or template.startswith("file_")):
-        try:
-            source = resolve_word_input(template, tenant_id)
-        except FileNotFoundError:
-            if template.lower() != "default.docx":
-                raise
-        else:
-            if source.suffix.lower() != ".docx":
-                raise ValueError("格式参考模板仅支持 DOCX 文件")
-            return source
+def _reference_doc(template: Optional[str], local_resolver: Callable[[str], Path]) -> Optional[Path]:
+    if not template or template.lower() == "default.docx":
+        return None
+    if template.lower().endswith(".docx") or template.startswith("file_"):
+        source = local_resolver(template)
+        if source.suffix.lower() != ".docx":
+            raise ValueError("格式参考模板仅支持 DOCX 文件")
+        return source
     return None
 
 
-def _image_inputs(md_text: str, tenant_id: Optional[str]) -> tuple[Dict[str, Path], list[str]]:
+def _image_inputs(
+    md_text: str, local_resolver: Callable[[str], Path],
+) -> tuple[Dict[str, Path], list[str]]:
     from src.services.word.markdown import markdown_image_sources
 
     if "![" not in md_text and "<img" not in md_text.lower():
@@ -89,7 +98,7 @@ def _image_inputs(md_text: str, tenant_id: Optional[str]) -> tuple[Dict[str, Pat
                 path = path.removeprefix("file_id:")
             elif not Path(path).is_absolute() and urlsplit(path).scheme:
                 continue
-            images[source] = resolve_word_input(path, tenant_id)
+            images[source] = local_resolver(path)
         except (OSError, ValueError, RuntimeError):
             continue
     return images, remote_sources
@@ -102,39 +111,39 @@ async def _resolve_remote_image(source: str, tenant_id: str, user_id: Optional[s
         registry = get_image_registry()
         ref = await registry.fetch_to_local(source, tenant_id=tenant_id, user_id=user_id, public_only=True)
         path = await registry.resolve_local_path(ref)
-        return await asyncio.to_thread(resolve_word_input, str(path), tenant_id)
+        return await asyncio.to_thread(resolve_word_input, str(path), tenant_id, tenant_storage_only=True)
     except Exception as error:
         logger.warning("[md_to_word] 无法取得远程图片 ({})", type(error).__name__)
         return None
 
 
-def _convert_sync(md_text: str, template: Optional[str] = None,
-                  title: str = "", author: str = "", tenant_id: Optional[str] = None,
-                  image_paths: Optional[Dict[str, Path]] = None) -> Document:
-    from src.services.word import render_markdown
-
-    if image_paths is None:
-        image_paths, _ = _image_inputs(md_text, tenant_id)
-    return render_markdown(
-        md_text, reference_doc=_reference_doc(template, tenant_id), title=title, author=author,
-        image_paths=image_paths,
-    )
+def _conversion_inputs(
+    md_text: str, template: Optional[str], local_resolver: Callable[[str], Path],
+) -> tuple[Optional[Path], Dict[str, Path], list[str]]:
+    reference_doc = _reference_doc(template, local_resolver)
+    image_paths, remote_sources = _image_inputs(md_text, local_resolver)
+    return reference_doc, image_paths, remote_sources
 
 
 async def convert_async(md_text: str, template: Optional[str] = None,
                         title: str = "", author: str = "",
                         tenant_id: Optional[str] = None,
-                        user_id: Optional[str] = None) -> Document:
-    """Resolve rendered image references under the caller's identity and render the original text."""
-    image_paths, remote_sources = await asyncio.to_thread(_image_inputs, md_text, tenant_id)
+                        user_id: Optional[str] = None, *,
+                        local_resolver: Optional[Callable[[str], Path]] = None) -> Document:
+    """Render Markdown using the caller's resolver for local templates and images."""
+    from src.services.word import render_markdown
+
+    resolve_local = local_resolver or partial(resolve_word_input, tenant_id=tenant_id)
+    reference_doc, image_paths, remote_sources = await asyncio.to_thread(
+        _conversion_inputs, md_text, template, resolve_local,
+    )
     if tenant_id and remote_sources:
         remote_paths = await asyncio.gather(*(
             _resolve_remote_image(source, tenant_id, user_id) for source in remote_sources
         ))
         image_paths.update((source, path) for source, path in zip(remote_sources, remote_paths) if path)
     return await asyncio.to_thread(
-        _convert_sync, md_text, template=template, title=title, author=author, tenant_id=tenant_id,
-        image_paths=image_paths,
+        render_markdown, md_text, reference_doc=reference_doc, title=title, author=author, image_paths=image_paths,
     )
 
 
@@ -173,7 +182,14 @@ def convert(md_text: str, template: Optional[str] = None,
                     asyncio.run,
                     convert_async(md_text, template, title, author, tenant_id, user_id),
                 ).result()
-    return _convert_sync(md_text, template=template, title=title, author=author)
+    from src.services.word import render_markdown
+
+    reference_doc, image_paths, _ = _conversion_inputs(
+        md_text, template, partial(resolve_word_input, tenant_id=None),
+    )
+    return render_markdown(
+        md_text, reference_doc=reference_doc, title=title, author=author, image_paths=image_paths,
+    )
 
 
 def convert_file(md_path: str, template: Optional[str] = None,

@@ -6,10 +6,12 @@ Word 文档处理 API
 
 import asyncio
 import re
+from functools import partial
+from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from loguru import logger
 
@@ -30,39 +32,39 @@ class MdToDocxRequest(BaseModel):
 
 class DocxToMdRequest(BaseModel):
     """Word 转 Markdown 请求"""
-    file_path: str = Field(..., description="Word 文件路径")
+    file_path: str = Field(..., description="当前租户的 Word 文件路径或 file_id")
 
 
 class WordReadRequest(BaseModel):
     """Word 文档读取请求"""
-    file_path: str = Field(..., description="Word 文件路径")
+    file_path: str = Field(..., description="当前租户的 Word 文件路径或 file_id")
 
 
 class WordModifyRequest(BaseModel):
     """Word 文档修改请求"""
-    file_path: str = Field(..., description="Word 文件路径")
+    file_path: str = Field(..., description="当前租户的 Word 文件路径或 file_id")
     operations: list = Field(..., description="修改操作列表")
     output_name: Optional[str] = Field(None, description="输出文件名")
 
 
 class WordFormatRequest(BaseModel):
     """Word 文档格式化请求"""
-    file_path: str = Field(..., description="Word 文件路径")
+    file_path: str = Field(..., description="当前租户的 Word 文件路径或 file_id")
     format_operations: list = Field(..., description="格式化操作列表")
     output_name: Optional[str] = Field(None, description="输出文件名")
 
 
 class WordFillTemplateRequest(BaseModel):
     """Word 模板填充请求"""
-    file_path: str = Field(..., description="模板文件路径")
+    file_path: str = Field(..., description="当前租户的模板文件路径或 file_id")
     variables: dict = Field(..., description="变量名→值的映射")
     output_name: Optional[str] = Field(None, description="输出文件名")
 
 
 class WordDiffRequest(BaseModel):
     """Word 文档对比请求"""
-    file_path_old: str = Field(..., description="旧版本文档路径")
-    file_path_new: str = Field(..., description="新版本文档路径")
+    file_path_old: str = Field(..., description="当前租户的旧版本文档路径或 file_id")
+    file_path_new: str = Field(..., description="当前租户的新版本文档路径或 file_id")
     output_format: Optional[str] = Field("text", description="差异报告格式：text 或 markdown")
 
 
@@ -87,17 +89,35 @@ def sanitize_error_info(error_msg: str) -> str:
     return sanitized
 
 
-# ============== API 端点 ==============
+def _require_word_identity(
+    request: Request,
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> tuple[Optional[str], str]:
+    if not current_user or not current_user.get("user_id"):
+        raise HTTPException(status_code=401, detail="请先登录")
+    user_id = current_user["user_id"]
+    if getattr(request.state, "user_id", None) == user_id:
+        # The tenant middleware has already validated any administrator tenant selection.
+        return request.state.tenant_id, user_id
+    return current_user.get("tenant_id"), user_id
 
-def _publish_markdown_docx(document, filename, tenant_id, user_id):
+
+def _resolve_rest_input(reference: str, tenant_id: Optional[str]) -> Path:
+    from src.tools.word.md_to_word import resolve_word_input
+
+    try:
+        return resolve_word_input(reference, tenant_id, tenant_storage_only=True)
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail="无权访问指定文档") from error
+
+
+def _publish_docx(document, filename, tenant_id, user_id):
     from src.core.storage import get_conversation_dir
     from src.services.files.download_registry import register_download_metadata
     from src.tools.context import ToolExecutionContext, tool_execution_scope
+    from src.tools.word.word_lib import WordFileHandler
 
-    leaf = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
-    stem = leaf[:-5] if leaf.lower().endswith(".docx") else leaf
-    stem = re.sub(r'[:*?"<>|\x00-\x1f\x7f]+', "", stem).strip(" .")[:80]
-    display_name = f"{stem or 'document'}.docx"
+    display_name = WordFileHandler.safe_output_name(filename or "document.docx")
     file_id = f"file_{uuid4().hex[:12]}"
     path = get_conversation_dir(tenant_id) / f"{file_id}.docx"
     output = path.open("xb")
@@ -122,17 +142,17 @@ def _publish_markdown_docx(document, filename, tenant_id, user_id):
     }
 
 
+# ============== API 端点 ==============
+
 @router.post("/md-to-docx")
 async def md_to_docx(
     request: MdToDocxRequest,
-    current_user: Optional[dict] = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """Markdown 转 Word 文件下载"""
-    if not current_user or not current_user.get("user_id"):
-        raise HTTPException(status_code=401, detail="请先登录")
-    from src.tools.word.md_to_word import convert_async
+    from src.tools.word.md_to_word import convert_async, resolve_word_input
 
-    tenant_id, user_id = current_user.get("tenant_id"), current_user["user_id"]
+    tenant_id, user_id = identity
     try:
         doc = await convert_async(
             request.markdown_content,
@@ -140,6 +160,7 @@ async def md_to_docx(
             title=request.title or "",
             tenant_id=tenant_id,
             user_id=user_id,
+            local_resolver=partial(resolve_word_input, tenant_id=tenant_id, tenant_storage_only=True),
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail="无权访问指定的参考文档") from error
@@ -147,22 +168,23 @@ async def md_to_docx(
         logger.opt(exception=True).error(f"Markdown转Word失败: {e}")
         return {"success": False, "error": "转换失败，请稍后重试", "debug": sanitize_error_info(str(e))}
     try:
-        return await asyncio.to_thread(_publish_markdown_docx, doc, request.filename, tenant_id, user_id)
+        return await asyncio.to_thread(_publish_docx, doc, request.filename, tenant_id, user_id)
     except Exception as e:
         logger.opt(exception=True).error(f"Word文件交付失败: {e}")
         return {"success": False, "error": "文件交付失败，请稍后重试", "debug": sanitize_error_info(str(e))}
 
 
 @router.post("/docx-to-md")
-async def docx_to_md(
+def docx_to_md(
     request: DocxToMdRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """Word 转 Markdown"""
+    file_path = _resolve_rest_input(request.file_path, identity[0])
     try:
         from src.tools.word.word_to_md import convert
 
-        md_text = convert(request.file_path)
+        md_text = convert(str(file_path))
         return {"success": True, "markdown": md_text}
     except Exception as e:
         logger.opt(exception=True).error(f"Word转Markdown失败: {e}")
@@ -170,66 +192,56 @@ async def docx_to_md(
 
 
 @router.post("/read")
-async def read_word(
+def read_word(
     request: WordReadRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """读取 Word 文档内容"""
+    file_path = _resolve_rest_input(request.file_path, identity[0])
     try:
         from src.tools.word.word_reader import read_content
 
-        return read_content(request.file_path)
+        return read_content(str(file_path))
     except Exception as e:
         logger.opt(exception=True).error(f"读取Word文档失败: {e}")
         return {"success": False, "error": "读取失败，请稍后重试", "debug": sanitize_error_info(str(e))}
 
 
 @router.post("/analyze")
-async def analyze_word(
+def analyze_word(
     request: WordReadRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """分析 Word 文档结构"""
+    file_path = _resolve_rest_input(request.file_path, identity[0])
     try:
         from src.tools.word.word_reader import analyze_structure
 
-        return analyze_structure(request.file_path)
+        return analyze_structure(str(file_path))
     except Exception as e:
         logger.opt(exception=True).error(f"分析Word文档失败: {e}")
         return {"success": False, "error": "分析失败，请稍后重试", "debug": sanitize_error_info(str(e))}
 
 
 @router.post("/modify")
-async def modify_word(
+def modify_word(
     request: WordModifyRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """修改 Word 文档内容"""
+    tenant_id, user_id = identity
+    file_path = _resolve_rest_input(request.file_path, tenant_id)
     try:
         from src.tools.word.word_lib import WordFileHandler
         from src.tools.word.word_modifier import batch_modify
-        from src.tools.word.word_process_tool import WordProcessTool
-        from pathlib import Path
 
-        doc, info = WordFileHandler.copy_and_open(request.file_path)
+        doc, _ = WordFileHandler.copy_and_open(str(file_path))
         result = batch_modify(doc, request.operations)
-
-        output_name = request.output_name or (Path(request.file_path).stem + "_modified.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
-
-        # 文件已在 uploads 目录，直接注册（不 copy）
-        tool = WordProcessTool()
-        download_info = await tool._register_download(save_result["file_path"], output_name)
-
-        response = {
-            "success": True,
-            "file_path": save_result["file_path"],
-            "file_size": save_result["file_size"],
-            "operations_applied": result["operations_applied"],
-        }
-        if download_info:
-            response["file_id"] = download_info["file_id"]
-            response["download_url"] = download_info["download_url"]
+        if not result["success"]:
+            return {**result, "debug": sanitize_error_info(result["error"])}
+        output_name = request.output_name or f"{file_path.stem}_modified.docx"
+        response = _publish_docx(doc, output_name, tenant_id, user_id)
+        response["operations_applied"] = result["operations_applied"]
         return response
     except Exception as e:
         logger.opt(exception=True).error(f"修改Word文档失败: {e}")
@@ -237,36 +249,24 @@ async def modify_word(
 
 
 @router.post("/format")
-async def format_word(
+def format_word(
     request: WordFormatRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """格式化 Word 文档"""
+    tenant_id, user_id = identity
+    file_path = _resolve_rest_input(request.file_path, tenant_id)
     try:
         from src.tools.word.word_lib import WordFileHandler
         from src.tools.word.word_formatter import batch_format
-        from src.tools.word.word_process_tool import WordProcessTool
-        from pathlib import Path
 
-        doc, info = WordFileHandler.copy_and_open(request.file_path)
+        doc, _ = WordFileHandler.copy_and_open(str(file_path))
         result = batch_format(doc, request.format_operations)
-
-        output_name = request.output_name or (Path(request.file_path).stem + "_formatted.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
-
-        # 文件已在 uploads 目录，直接注册（不 copy）
-        tool = WordProcessTool()
-        download_info = await tool._register_download(save_result["file_path"], output_name)
-
-        response = {
-            "success": True,
-            "file_path": save_result["file_path"],
-            "file_size": save_result["file_size"],
-            "operations_applied": result["operations_applied"],
-        }
-        if download_info:
-            response["file_id"] = download_info["file_id"]
-            response["download_url"] = download_info["download_url"]
+        if not result["success"]:
+            return {**result, "debug": sanitize_error_info(result["error"])}
+        output_name = request.output_name or f"{file_path.stem}_formatted.docx"
+        response = _publish_docx(doc, output_name, tenant_id, user_id)
+        response["operations_applied"] = result["operations_applied"]
         return response
     except Exception as e:
         logger.opt(exception=True).error(f"格式化Word文档失败: {e}")
@@ -274,55 +274,44 @@ async def format_word(
 
 
 @router.post("/fill-template")
-async def fill_template(
+def fill_template(
     request: WordFillTemplateRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """填充 Word 模板变量"""
+    tenant_id, user_id = identity
+    file_path = _resolve_rest_input(request.file_path, tenant_id)
     try:
         from src.tools.word.word_lib import WordFileHandler
         from src.tools.word.template_manager import fill_template as do_fill
-        from src.tools.word.word_process_tool import WordProcessTool
-        from pathlib import Path
 
-        doc, info = WordFileHandler.copy_and_open(request.file_path)
+        doc, _ = WordFileHandler.copy_and_open(str(file_path))
         fill_result = do_fill(doc, request.variables)
-
-        output_name = request.output_name or (Path(request.file_path).stem + "_filled.docx")
-        save_result = WordFileHandler.save_temp(doc, file_name=output_name)
-
-        # 文件已在 uploads 目录，直接注册（不 copy）
-        tool = WordProcessTool()
-        download_info = await tool._register_download(save_result["file_path"], output_name)
-
-        response = {
-            "success": True,
-            "file_path": save_result["file_path"],
-            "file_size": save_result["file_size"],
-            "variables_replaced": fill_result.get("total", 0),
-            "per_variable": fill_result.get("per_variable", {}),
-            "unmatched_variables": fill_result.get("unmatched_variables", []),
-            "remaining_placeholders": fill_result.get("remaining_placeholders", []),
+        output_name = request.output_name or f"{file_path.stem}_filled.docx"
+        return {
+            **_publish_docx(doc, output_name, tenant_id, user_id),
+            "variables_replaced": fill_result["total"],
+            "per_variable": fill_result["per_variable"],
+            "unmatched_variables": fill_result["unmatched_variables"],
+            "remaining_placeholders": fill_result["remaining_placeholders"],
         }
-        if download_info:
-            response["file_id"] = download_info["file_id"]
-            response["download_url"] = download_info["download_url"]
-        return response
     except Exception as e:
         logger.opt(exception=True).error(f"填充模板失败: {e}")
         return {"success": False, "error": "填充失败，请稍后重试", "debug": sanitize_error_info(str(e))}
 
 
 @router.post("/diff")
-async def diff_word(
+def diff_word(
     request: WordDiffRequest,
-    current_user: dict = Depends(get_current_user),
+    identity: tuple[Optional[str], str] = Depends(_require_word_identity),
 ):
     """对比两个 Word 文档差异"""
+    file_path_old = _resolve_rest_input(request.file_path_old, identity[0])
+    file_path_new = _resolve_rest_input(request.file_path_new, identity[0])
     try:
         from src.tools.word.word_differ import diff
 
-        return diff(request.file_path_old, request.file_path_new, output_format=request.output_format)
+        return diff(str(file_path_old), str(file_path_new), output_format=request.output_format)
     except Exception as e:
         logger.opt(exception=True).error(f"文档对比失败: {e}")
         return {"success": False, "error": "对比失败，请稍后重试", "debug": sanitize_error_info(str(e))}
@@ -336,7 +325,7 @@ async def list_templates(
     try:
         from src.tools.word.template_manager import list_templates
 
-        templates = list_templates()
+        templates = await asyncio.to_thread(list_templates)
         return {"success": True, "templates": templates}
     except Exception as e:
         logger.opt(exception=True).error(f"获取模板列表失败: {e}")

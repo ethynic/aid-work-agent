@@ -360,10 +360,10 @@ class WordRouter:
 | read | file_paths | 文本内容、表格数据、文档元信息 |
 | analyze | file_paths | 段落结构、表格详情、页面设置 |
 | word_to_md | file_paths | Markdown 文本 |
-| md_to_word | context(Markdown) + params(template, title, output_name) | download_url |
-| modify | file_paths + params.operations | download_url |
-| format | file_paths + params.format_operations | download_url |
-| fill_template | file_paths + params.variables（值可为字符串或数组） | download_url + 替换反馈 |
+| md_to_word | Markdown 正文或正文附件、可选标题与输出名 | file_path、file_name |
+| modify | file_paths + params.operations | file_path、file_name |
+| format | file_paths + params.format_operations | file_path、file_name |
+| fill_template | file_paths + params.variables（值可为字符串或数组） | file_path、file_name、替换反馈 |
 | scan_placeholders | file_paths | 占位符列表（name/syntax/count）+ 变量名列表 |
 | list_templates | 无 | 模板列表 |
 | diff | file_paths(2个) + params.output_format | 差异报告 |
@@ -380,11 +380,11 @@ read,fill_template,format → 读取→填充变量→调整格式
 
 ### 5.3 下载注册
 
-所有产生文件的操作自动注册到 `uploaded_files`，返回 `file_id` + `download_url`（`/api/files/{file_id}/download`）。
+Agent 从工具取得成品路径和展示名后调用 `cp`，由 `cp` 登记下载并展示下载卡片。HTTP 写接口在响应前直接登记下载。
 
 ### 5.4 文件存储
 
-文件存储在 `storage/uploads/{tenant_id}/{user_id}/` 目录下，与用户上传文件共用同一存储体系。
+新成品写入配置存储根下的 `tenants/{tenant}/conversation/`。工具可以为同名成品分配独立子目录，HTTP 使用唯一文件 ID 作为物理文件名。历史上传目录继续用于解析已有附件。
 
 ---
 
@@ -396,7 +396,7 @@ read,fill_template,format → 读取→填充变量→调整格式
 
 | 场景 | context 中必须包含 | 原因 |
 |------|-------------------|------|
-| 生成 Word | 完整的 Markdown 文本（不是摘要） | md_to_word 需要完整的 Markdown 内容作为输入 |
+| 生成 Word | 在 `content` 提供完整 Markdown 正文，或在 `file_paths` 提供 Markdown 正文附件 | `instruction` 描述转换要求，正文独立传递；兼容在旧 `context` 内传入正文 |
 | 修改文件 | 具体的修改指令（替换什么、替换为什么） | 内部 LLM 需要构造 operations 列表 |
 | 填充模板 | 变量名和值的映射 | fill_template 需要 variables 字典 |
 | 读取文件 | 无特殊要求 | 只需 file_paths |
@@ -437,6 +437,10 @@ context = "用户要求将行程安排生成Word文档。
 ---
 
 ## 7. HTTP API 接口
+
+所有处理文件的 Word HTTP 接口使用已登录请求的身份解析输入，多个输入逐一解析。生成 DOCX 的接口使用同一套租户目录、唯一物理文件、展示名称和下载登记逻辑，登记成功后返回下载信息。同步的 DOCX 读取、编辑与保存在线程中执行。
+
+工具交付由 `cp` 负责。会话产物使用独立物理文件，展示名可以重复。批量修改或格式化有失败项时返回操作结果，调用方据此修正请求。显式 Markdown 正文优先；仅提供转换指令与 Markdown 附件时，读取附件正文。旧模板填充按源文本匹配并统计次数，新值中的标记作为用户数据保留。
 
 API 层绕过 Agent 和内部 LLM，直接调用子模块。
 
@@ -507,7 +511,7 @@ API 层绕过 Agent 和内部 LLM，直接调用子模块。
 
 以下能力**永远不会实现**（2026-08-16 产品决策）：条件块（`{{#if}}`）、图片/富文本占位符值、脚注/尾注、vMerge 跨行循环、段落级循环。
 
-理由：模板引擎的职责边界是**确定性简单替换**（占位符 + 明细行循环，到此为止）；更复杂的文档结构不应靠增加模板语法复杂度实现，而应由 Agent 调度现有工具链自行生成——`scan_placeholders`/`read`/`analyze` 理解模板 → `md_to_word`（配合 #62 格式参考）按模板格式生成新内容 → `modify`/`format` 精修。人不需要也不应该搭建「带逻辑的模板」。
+旧占位符引擎处理标量和明细行循环。用户指定 Word 样版并要求保留版式时，Agent 使用第 12 节的 `inspect → fill → cp` 流程；使用内置样式生成新文档时，Agent 提供 Markdown 正文。
 
 ## 12. DOCX 样版复刻服务
 

@@ -19,17 +19,18 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from src.services.word.layout_text import TextGroup
 from src.services.word.placeholders import (
     LOOSE_SYNTAXES as LOOSE_SYNTAXES,
     PLACEHOLDER_SYNTAXES as PLACEHOLDER_SYNTAXES,
     ROW_LOOP_END_RE,
     ROW_LOOP_START_RE,
     iter_placeholder_matches as _iter_placeholder_matches,
+    iter_placeholder_spans,
 )
 from src.tools.word.word_lib import (
     iter_all_paragraphs,
     paragraph_text_runs,
-    replace_text_cross_run,
 )
 
 
@@ -88,7 +89,7 @@ def fill_template(doc: Document, variables: Dict[str, Any]) -> Dict[str, Any]:
     替换文档中所有匹配的变量占位符，并返回替换反馈。
 
     支持格式：{{x}} / {x} / 【x】 / [x] / %x%（{{ x }} 带内侧空格同样识别，
-    按原文实际出现形式逐串替换，不误伤正文普通方括号/百分号文本）。
+    按原文实际命中的位置替换，不误伤正文普通方括号/百分号文本）。
     搜索范围：正文（含嵌套表格/文本框/内容控件/超链接）+ 页眉页脚。
     列表变量配合 {{#列表名}}...{{/列表名}} 行循环标记做表格行展开。
 
@@ -100,15 +101,10 @@ def fill_template(doc: Document, variables: Dict[str, Any]) -> Dict[str, Any]:
             "remaining_placeholders": [替换后仍留在文档中的占位符名（去重）]
         }
     """
-    per_variable: Dict[str, int] = {}
-
-    # 先做表格行循环展开（列表变量），再做全文档普通替换
-    consumed_lists, loop_counts = _expand_row_loops(doc, variables)
-    for name, cnt in loop_counts.items():
-        per_variable[name] = per_variable.get(name, 0) + cnt
-
+    consumed_lists, per_variable, filled_paragraphs = _expand_row_loops(doc, variables)
     for para in iter_all_paragraphs(doc):
-        _replace_placeholders_in_paragraph(para, variables, per_variable)
+        if para._element not in filled_paragraphs:
+            _replace_placeholders_in_paragraph(para, variables, per_variable)
 
     matched_names = set(per_variable.keys()) | set(consumed_lists)
     return {
@@ -120,39 +116,24 @@ def fill_template(doc: Document, variables: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _replace_placeholders_in_paragraph(para: Paragraph, variables: Dict[str, Any],
-                                       per_variable: Dict[str, int]) -> None:
+                                       per_variable: Dict[str, int], *,
+                                       remove_loop_markers: bool = False) -> None:
     """替换单个段落中命中的占位符（跨 run 匹配，含超链接内 run）"""
-    runs = paragraph_text_runs(para)
-    if not runs:
-        return
-    text = "".join(r.text for r in runs)
-
-    # 实际匹配串 -> 变量名（同串多处出现由 replace_text_cross_run 一次全替换）
-    matched: Dict[str, str] = {}
-    for match_text, name, _syntax in _iter_placeholder_matches(text):
-        if name in variables and _is_scalar(variables[name]) and match_text not in matched:
-            matched[match_text] = name
-
-    for match_text, name in matched.items():
-        count = replace_text_cross_run(runs, match_text, str(variables[name]))
-        if count:
-            per_variable[name] = per_variable.get(name, 0) + count
-
-
-def _replace_placeholders_in_element(el, scope: Dict[str, Any],
-                                     per_variable: Dict[str, int]) -> None:
-    """替换指定 XML 元素（如复制的表格行）内所有段落的占位符，并清除行循环标记"""
-    for p_el in el.iter(qn('w:p')):
-        para = Paragraph(p_el, None)
-        runs = paragraph_text_runs(para)
-        if not runs:
-            continue
-        # 清除行内 {{#x}} / {{/x}} 循环标记文本（含跨 run），必须清除干净
-        text = "".join(r.text for r in runs)
-        for regex in (ROW_LOOP_START_RE, ROW_LOOP_END_RE):
-            for marker_text in {m.group(0) for m in regex.finditer(text)}:
-                replace_text_cross_run(runs, marker_text, "")
-        _replace_placeholders_in_paragraph(para, scope, per_variable)
+    group = TextGroup.from_runs(paragraph_text_runs(para))
+    text = group.text
+    for start, end, name, _syntax in iter_placeholder_spans(text):
+        if remove_loop_markers and (
+            ROW_LOOP_START_RE.fullmatch(text, start, end)
+            or ROW_LOOP_END_RE.fullmatch(text, start, end)
+        ):
+            group.schedule(start, end, "")
+        elif name in variables and _is_scalar(variables[name]):
+            value = str(variables[name])
+            if value != text[start:end]:
+                group.schedule(start, end, value)
+            per_variable[name] = per_variable.get(name, 0) + 1
+    for _ in group.apply():
+        pass
 
 
 # =============================================================================
@@ -160,7 +141,7 @@ def _replace_placeholders_in_element(el, scope: Dict[str, Any],
 # =============================================================================
 
 def _expand_row_loops(doc: Document, variables: Dict[str, Any]
-                      ) -> Tuple[List[str], Dict[str, int]]:
+                      ) -> Tuple[List[str], Dict[str, int], set]:
     """
     表格行循环展开：{{#列表名}} 开始、{{/列表名}} 结束，行区间 = 两个标记所在的行。
 
@@ -178,11 +159,12 @@ def _expand_row_loops(doc: Document, variables: Dict[str, Any]
     - 循环标记不查找页眉页脚中的表格（页眉表格通常不承载明细行循环）
 
     Returns:
-        (成功处理的列表变量名, 行内字段替换计数 {字段名: 次数})
+        (成功处理的列表变量名, 行内字段替换计数 {字段名: 次数}, 已填充的克隆段落)
     """
     consumed: List[str] = []
     counts: Dict[str, int] = {}
     processed_names: set = set()
+    filled_paragraphs: set = set()
 
     # 遍历所有表格（含嵌套表格）；先物化列表，避免展开时增删行影响 lxml 迭代器
     for tbl_el in list(doc.element.body.iter(qn('w:tbl'))):
@@ -203,10 +185,10 @@ def _expand_row_loops(doc: Document, variables: Dict[str, Any]
             if not isinstance(entries, list):
                 # 未提供列表数据：不展开，保留原行（占位符进入 remaining 反馈）
                 continue
-            _expand_single_loop(table, start_idx, end_idx, name, entries, variables, counts)
+            _expand_single_loop(table, start_idx, end_idx, entries, variables, counts, filled_paragraphs)
             consumed.append(name)
 
-    return consumed, counts
+    return consumed, counts, filled_paragraphs
 
 
 def _pair_row_loop_markers(table: Table) -> List[Tuple[int, int, str]]:
@@ -242,24 +224,28 @@ def _pair_row_loop_markers(table: Table) -> List[Tuple[int, int, str]]:
     return loops
 
 
-def _expand_single_loop(table: Table, start_idx: int, end_idx: int, name: str,
+def _expand_single_loop(table: Table, start_idx: int, end_idx: int,
                         entries: List[Dict[str, Any]], variables: Dict[str, Any],
-                        counts: Dict[str, int]) -> None:
+                        counts: Dict[str, int], filled_paragraphs: set) -> None:
     """展开单个行循环：复制区间行并按条目替换，最后删除原模板行"""
     tr_elems = [row._tr for row in table.rows[start_idx:end_idx + 1]]
 
     if entries:
         anchor = tr_elems[-1]
         for entry in entries:
-            # 条目字段优先，全局 variables 兜底（非列表变量也可在行内使用）
+            # 条目中的标量字段优先，其余字段使用全局标量值兜底。
             scope = dict(variables)
             if isinstance(entry, dict):
-                scope.update(entry)
+                scope.update((key, value) for key, value in entry.items() if _is_scalar(value))
             for tr_el in tr_elems:
                 new_el = copy.deepcopy(tr_el)
                 anchor.addnext(new_el)
                 anchor = new_el
-                _replace_placeholders_in_element(new_el, scope, counts)
+                for p_el in new_el.iter(qn('w:p')):
+                    _replace_placeholders_in_paragraph(
+                        Paragraph(p_el, None), scope, counts, remove_loop_markers=True,
+                    )
+                    filled_paragraphs.add(p_el)
 
     # 删除原模板行
     for tr_el in tr_elems:

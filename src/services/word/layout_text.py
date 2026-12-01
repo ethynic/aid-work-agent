@@ -18,7 +18,8 @@ _HARD_BOUNDARIES = set(map(qn, (
     "w:footnoteReference", "w:endnoteReference", "w:sym",
 )))
 _PROTECTED_WRAPPERS = set(map(qn, ("w:fldSimple", "w:sdt", "w:ins", "w:del", "w:smartTag", "w:customXml")))
-_REPLACEMENT_CONTROLS = re.compile(r"(\r\n|[\r\n\t])")
+_RUN_TEXT_NODES = "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab"
+_REPLACEMENT_CONTROLS = re.compile(r"([\n\t])")
 
 
 class OverlappingEdits(ValueError):
@@ -37,7 +38,21 @@ def _set_text(node, value):
         node.attrib.pop(SPACE_ATTR, None)
 
 
+def _display_text(node):
+    return (node.text or "") if node.tag == TEXT_TAG else str(node)
+
+
 def _write_value(node, prefix, value, suffix):
+    if node.tag != TEXT_TAG:
+        parent = node.getparent()
+        if not (prefix or value or suffix):
+            parent.remove(node)
+            return
+        replacement = OxmlElement("w:t")
+        parent.replace(node, replacement)
+        node = replacement
+        yield node
+
     parts = _REPLACEMENT_CONTROLS.split(value)
     if len(parts) == 1:
         _set_text(node, prefix + value + suffix)
@@ -58,15 +73,29 @@ def _write_value(node, prefix, value, suffix):
 
 
 class TextGroup:
-    def __init__(self, nodes):
+    def __init__(self, nodes, *, merge_crlf=True):
         self.nodes = nodes
-        self.text = "".join(node.text or "" for node in nodes)
+        texts = [_display_text(node) for node in nodes]
+        self.text = "".join(texts)
         self.offsets = [0]
-        for node in nodes:
-            self.offsets.append(self.offsets[-1] + len(node.text or ""))
+        for text in texts:
+            self.offsets.append(self.offsets[-1] + len(text))
         self.edits = []
+        self._merge_crlf = merge_crlf
         # A tab/soft line break separates editable groups. None means a protected boundary.
         self.separator = ""
+
+    @classmethod
+    def from_runs(cls, runs):
+        """Match the python-docx Run.text projection and its line-break behavior."""
+        nodes = [
+            node for run in runs for node in run._element.xpath(_RUN_TEXT_NODES)
+            if _display_text(node)
+        ]
+        return cls(nodes, merge_crlf=False)
+
+    def _replacement_text(self, value):
+        return normalize_line_breaks(value) if self._merge_crlf else value.replace("\r", "\n")
 
     def schedule(self, start, end, value):
         for old_start, old_end, _ in self.edits:
@@ -78,19 +107,20 @@ class TextGroup:
         parts = []
         previous = 0
         for start, end, value in sorted(self.edits):
-            parts.extend((self.text[previous:start], normalize_line_breaks(value)))
+            parts.extend((self.text[previous:start], self._replacement_text(value)))
             previous = end
         return "".join(parts) + self.text[previous:]
 
     def apply(self):
         for start, end, value in sorted(self.edits, reverse=True):
+            value = self._replacement_text(value)
             first = min(bisect_right(self.offsets, start) - 1, len(self.nodes) - 1)
             for index in range(first, len(self.nodes)):
                 node_start = self.offsets[index]
                 if index != first and node_start >= end:
                     break
                 node = self.nodes[index]
-                current = node.text or ""
+                current = _display_text(node)
                 prefix = current[:max(0, start - node_start)]
                 suffix = current[max(0, end - node_start):]
                 yield from _write_value(node, prefix, value if index == first else "", suffix)

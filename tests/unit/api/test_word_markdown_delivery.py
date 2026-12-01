@@ -18,6 +18,8 @@ from src.core.storage import resolve_delivery_file_info
 from src.services.files import asset_store, download_registry
 from src.tools.context import ToolExecutionContext, tool_execution_scope
 from src.tools.file.cp_tool import CpTool
+from src.tools.image import _path_guard
+from src.tools.word import md_to_word, word_differ, word_lib, word_reader, word_to_md
 from src.tools.word.word_process_tool import WordProcessTool
 
 
@@ -76,6 +78,225 @@ def rest_client(monkeypatch):
         yield client
 
 
+@pytest.mark.parametrize(("endpoint", "request_data", "processor_module", "processor_name"), [
+    ("read", {"file_path": "file_fixture"}, word_reader, "read_content"),
+    ("analyze", {"file_path": "file_fixture"}, word_reader, "analyze_structure"),
+    ("docx-to-md", {"file_path": "file_fixture"}, word_to_md, "convert"),
+    ("diff", {"file_path_old": "file_fixture", "file_path_new": "file_second"}, word_differ, "diff"),
+    ("modify", {"file_path": "file_fixture", "operations": []}, word_lib.WordFileHandler, "copy_and_open"),
+    ("format", {"file_path": "file_fixture", "format_operations": []}, word_lib.WordFileHandler, "copy_and_open"),
+    ("fill-template", {"file_path": "file_fixture", "variables": {}}, word_lib.WordFileHandler, "copy_and_open"),
+])
+def test_rest_authorizes_each_document_before_processing(
+    rest_client, monkeypatch, endpoint, request_data, processor_module, processor_name,
+):
+    def resolve(reference, tenant_id, *, tenant_storage_only):
+        assert tenant_id == "acme"
+        assert tenant_storage_only
+        if reference == "file_second" or endpoint != "diff":
+            raise PermissionError("fixture has no access")
+        return Path("fixture.docx")
+
+    lookup = MagicMock(side_effect=resolve)
+    process = MagicMock()
+    monkeypatch.setattr(md_to_word, "resolve_word_input", lookup)
+    monkeypatch.setattr(processor_module, processor_name, process)
+    route = f"/api/word/{endpoint}"
+    assert rest_client.post(route, json=request_data).status_code == 401
+    lookup.assert_not_called()
+    assert rest_client.post(route, json=request_data, headers=HEADERS).status_code == 403
+    assert [call.args[0] for call in lookup.call_args_list] == [
+        value for key, value in request_data.items() if key.startswith("file_path")
+    ]
+    process.assert_not_called()
+
+
+def test_rest_uses_platform_admin_tenant_selected_by_middleware(word_storage, registered, monkeypatch):
+    from src.saas.db.tenant_db import TenantDB
+    from src.saas.middleware import TenantContextMiddleware
+
+    monkeypatch.setattr(auth, "verify_token", lambda _: "admin-fixture")
+    monkeypatch.setattr(auth, "get_cached", lambda *_: {"user_id": "admin-fixture", "tenant_id": None})
+    monkeypatch.setattr(TenantContextMiddleware, "_authenticate_user", lambda *_: (
+        "admin-fixture", "platform_admin", None,
+    ))
+    monkeypatch.setattr(TenantDB, "get_by_id", lambda value: {"tenant_id": value})
+    app = FastAPI()
+    app.add_middleware(TenantContextMiddleware)
+    app.include_router(word.router)
+    source = word_storage / "tenants" / "acme" / "conversation" / "file_admin_reference.docx"
+    _reference(source, "Acme stationery")
+
+    headers = {**HEADERS, "X-Tenant-Id": "tenant_acme"}
+    with TestClient(app) as client:
+        response = client.post(ENDPOINT, json={
+            "markdown_content": "# Document", "template": source.stem,
+        }, headers=headers)
+        assert response.status_code == 200 and response.json()["success"]
+        output = client.post("/api/word/read", json={"file_path": response.json()["file_id"]}, headers=headers)
+        assert output.status_code == 200 and output.json()["content"] == "Document"
+    assert registered[0]["identity"] == {"tenant_id": "tenant_acme", "user_id": "admin-fixture"}
+    assert Path(registered[0]["path"]).parent == source.parent
+
+
+def test_rest_reads_scoped_path_and_file_id_including_legacy_upload(rest_client, word_storage):
+    current = word_storage / "tenants" / "acme" / "conversation" / "file_current.docx"
+    legacy = word_storage / "uploads" / "tenant_acme" / "file_legacy.docx"
+    for path, text in ((current, "Current content"), (legacy, "Older content")):
+        path.parent.mkdir(parents=True)
+        doc = Document()
+        doc.add_heading(text, level=1)
+        doc.save(path)
+
+    def post(endpoint, **request_data):
+        response = rest_client.post(f"/api/word/{endpoint}", json=request_data, headers=HEADERS)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["success"], result
+        return result
+
+    assert post("read", file_path=current.stem)["paragraphs"] == ["Current content"]
+    structure = post("analyze", file_path=str(legacy))
+    assert structure["sections"][0]["paragraphs"][0]["text"] == "Older content"
+    assert "Current content" in post("docx-to-md", file_path=current.stem)["markdown"]
+    comparison = post("diff", file_path_old=legacy.stem, file_path_new=str(current), output_format="markdown")
+    assert comparison["change_count"] == 1
+    assert comparison["changes"][0]["old_text"] == "Older content"
+    assert comparison["changes"][0]["new_text"] == "Current content"
+
+
+@pytest.fixture
+def editable_word(word_storage):
+    source = word_storage / "tenants" / "acme" / "conversation" / "file_editable.docx"
+    source.parent.mkdir(parents=True)
+    doc = Document()
+    doc.add_paragraph("Draft text")
+    doc.add_paragraph("{{customer}} {{customer}} {{pending}}")
+    doc.save(source)
+    return source
+
+
+EDIT_OPERATIONS = [
+    ("modify", {"operations": [{"type": "replace_text", "target": "Draft", "replacement": "Published"}]}),
+    ("format", {"format_operations": [{"type": "set_font", "bold": True}]}),
+    ("fill-template", {"variables": {"customer": "North", "extra": "Unmatched"}}),
+]
+
+
+@pytest.mark.parametrize(("endpoint", "request_data"), EDIT_OPERATIONS)
+def test_rest_edits_independent_copy_and_registers_download(
+    rest_client, editable_word, memory_redis, monkeypatch, endpoint, request_data,
+):
+    monkeypatch.setattr(asset_store, "upsert_file_asset", lambda *args, **kwargs: None)
+    original = editable_word.read_bytes()
+    request = {**request_data, "file_path": editable_word.stem, "output_name": "Export?.DOCX"}
+    route = f"/api/word/{endpoint}"
+    responses = [rest_client.post(route, json=request, headers=HEADERS) for _ in range(2)]
+    assert all(response.status_code == 200 for response in responses)
+    first, second = [response.json() for response in responses]
+    assert first["success"] and second["success"], (first, second)
+    assert first["file_path"] != second["file_path"]
+    assert first["file_id"] != second["file_id"]
+    assert first["download_url"] == f"/api/files/{first['file_id']}/download"
+    record = memory_redis.hgetall(memory_redis.make_key("uploaded_file", first["file_id"]))
+    assert record["tenant_id"] == "acme" and record["user_id"] == "user-a"
+    assert record["name"] == "Export.docx"
+    output = Path(record["path"])
+    assert output.parent == editable_word.parent
+    assert output.name == f"{first['file_id']}.docx"
+    assert output.stat().st_size == first["file_size"]
+    assert editable_word.read_bytes() == original
+    doc = Document(output)
+    if endpoint == "modify":
+        assert first["operations_applied"] == 1
+        assert doc.paragraphs[0].text == "Published text"
+    elif endpoint == "format":
+        assert first["operations_applied"] == 1
+        assert doc.paragraphs[0].runs[0].bold is True
+    else:
+        assert first["variables_replaced"] == 2
+        assert first["per_variable"] == {"customer": 2}
+        assert first["unmatched_variables"] == ["extra"]
+        assert first["remaining_placeholders"] == ["pending"]
+        assert doc.paragraphs[1].text == "North North {{pending}}"
+
+    reread = rest_client.post("/api/word/read", json={"file_path": first["file_id"]}, headers=HEADERS)
+    assert reread.json()["paragraphs"] == [paragraph.text for paragraph in doc.paragraphs]
+
+
+@pytest.mark.parametrize(("endpoint", "request_data"), EDIT_OPERATIONS)
+def test_rest_removes_edited_copy_if_registration_fails(
+    rest_client, editable_word, memory_redis, monkeypatch, endpoint, request_data,
+):
+    original = editable_word.read_bytes()
+    registration_keys = []
+
+    def reject_expiration(key, _ttl):
+        registration_keys.append(key)
+        return False
+
+    monkeypatch.setattr(asset_store, "upsert_file_asset", lambda *args, **kwargs: None)
+    monkeypatch.setattr(memory_redis, "expire", reject_expiration)
+    response = rest_client.post(
+        f"/api/word/{endpoint}", json={**request_data, "file_path": str(editable_word)}, headers=HEADERS,
+    )
+    assert response.status_code == 200
+    assert response.json()["success"] is False
+    assert "download_url" not in response.json()
+    assert len(registration_keys) == 1 and memory_redis.hgetall(registration_keys[0]) == {}
+    assert list(editable_word.parent.iterdir()) == [editable_word]
+    assert editable_word.read_bytes() == original
+
+
+@pytest.mark.parametrize(("endpoint", "field", "operation"), [
+    ("modify", "operations", EDIT_OPERATIONS[0][1]["operations"][0]),
+    ("format", "format_operations", EDIT_OPERATIONS[1][1]["format_operations"][0]),
+])
+def test_rest_reports_partial_operation_failure_without_publishing(
+    rest_client, editable_word, registered, endpoint, field, operation,
+):
+    original = editable_word.read_bytes()
+    result = rest_client.post(
+        f"/api/word/{endpoint}",
+        json={field: [operation, {"type": "unrecognized_operation"}], "file_path": editable_word.stem},
+        headers=HEADERS,
+    ).json()
+    assert result["success"] is False
+    assert result["operations_applied"] == 1
+    assert result["results"][1]["success"] is False
+    assert "unrecognized_operation" in result["results"][1]["error"]
+    assert "download_url" not in result
+    assert not registered
+    assert editable_word.read_bytes() == original
+    assert list(editable_word.parent.iterdir()) == [editable_word]
+
+
+def test_rest_markdown_skips_paths_that_require_the_internal_tool_sandbox(
+    rest_client, word_storage, registered, monkeypatch,
+):
+    sandbox_guard = MagicMock(side_effect=PermissionError("fixture is not a tenant attachment"))
+    monkeypatch.setattr(_path_guard, "guard_local_image_path", sandbox_guard)
+    registry = MagicMock(fetch_to_local=AsyncMock())
+    monkeypatch.setattr(image_asset, "get_image_registry", lambda: registry)
+    fixture_workspace = word_storage / "tool_workspace"
+    denied = rest_client.post(ENDPOINT, json={
+        "markdown_content": "![Remote illustration](https://public-image.example/photo.png)",
+        "template": (fixture_workspace / "draft.docx").as_posix(),
+    }, headers=HEADERS)
+    assert denied.status_code == 403
+    registry.fetch_to_local.assert_not_awaited()
+    assert not registered
+    produced = rest_client.post(ENDPOINT, json={
+        "markdown_content": f"![Unavailable]({(fixture_workspace / 'picture.png').as_posix()})",
+        "template": "default.docx",
+    }, headers=HEADERS)
+    assert produced.status_code == 200 and produced.json()["success"]
+    sandbox_guard.assert_not_called()
+    doc = Document(registered[0]["path"])
+    assert [paragraph.text for paragraph in doc.paragraphs] == ["Unavailable"]
+    assert not doc.inline_shapes
+
+
 def test_rest_publishes_native_docx_with_owned_reference_and_unique_physical_name(
     rest_client, word_storage, registered
 ):
@@ -112,6 +333,21 @@ def test_rest_publishes_native_docx_with_owned_reference_and_unique_physical_nam
     assert "Old template body" not in [p.text for p in restored.paragraphs]
     assert restored.tables[0].cell(1, 0).text == "值"
     assert len(restored.inline_shapes) == 1
+
+
+@pytest.mark.parametrize(("requested_name", "display_name"), [
+    (None, "document.docx"),
+    ("CON.DOCX", "_CON.docx"),
+])
+def test_rest_registers_a_portable_word_display_name(
+    rest_client, word_storage, registered, requested_name, display_name,
+):
+    body = {"markdown_content": "# Result"}
+    if requested_name is not None:
+        body["filename"] = requested_name
+    response = rest_client.post(ENDPOINT, json=body, headers=HEADERS)
+    assert response.status_code == 200 and response.json()["success"]
+    assert registered[0]["display_name"] == display_name
 
 
 def test_rest_requires_authentication_and_rejects_cross_tenant_references(

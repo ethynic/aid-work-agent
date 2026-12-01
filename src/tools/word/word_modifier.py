@@ -21,19 +21,22 @@ from src.tools.word.word_lib import (
 
 def batch_modify(doc: Document, operations: list) -> Dict[str, Any]:
     """批量执行多个修改操作"""
-    results = []
-    for op in operations:
-        result = execute_modify_op(doc, op)
-        results.append(result)
-    return {
-        "success": True,
-        "operations_applied": len(results),
+    results = [execute_modify_op(doc, op) for op in operations]
+    applied = sum(result["success"] for result in results)
+    response = {
+        "success": applied == len(results),
+        "operations_applied": applied,
         "results": results,
     }
+    if not response["success"]:
+        response["error"] = "部分或全部修改操作失败，请检查逐项结果。"
+    return response
 
 
 def execute_modify_op(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     """执行单个修改操作"""
+    if not isinstance(op, dict):
+        return {"op": "", "success": False, "error": "修改操作必须为对象"}
     op_type = op.get("type", "") or op.get("op", "")
 
     try:
