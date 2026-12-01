@@ -190,6 +190,25 @@ class TestExecute:
         payload["params"]["file_paths"] = [str(tmp_path / "outside.xlsx")]
         assert _post_execute(rest_client, payload).status_code == 400
 
+    def test_excel_read_duration_retains_original_http_seconds(self, rest_client, monkeypatch, tmp_path):
+        from datetime import timedelta
+        from openpyxl import Workbook
+
+        monkeypatch.setenv("HEAVY_TOOLS_STORAGE_ROOT", str(tmp_path))
+        path = tmp_path / "duration.xlsx"
+        workbook = Workbook()
+        workbook.active["A1"] = "时长"
+        workbook.active["A2"] = timedelta(days=1, seconds=6)
+        workbook.active["A2"].number_format = "[h]:mm:ss"
+        workbook.save(path)
+        workbook.close()
+
+        response = _post_execute(rest_client, {"tool": "excel_process", "handler": "read",
+                                 "params": {"file_paths": [str(path)], "route_params": {"range": "A1:A2"}}})
+
+        assert response.status_code == 200
+        assert response.json()["result"]["rows"] == [[86406.0]]
+
     def test_dispatch_thread_sees_tool_context(self, rest_client, monkeypatch):
         # run_in_executor 不传播 ContextVar；server 必须用 copy_context().run
         # 恢复，否则远程段拿不到租户身份、产物兜底落 _anonymous

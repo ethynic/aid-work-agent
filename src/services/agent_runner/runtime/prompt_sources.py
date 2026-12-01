@@ -258,7 +258,7 @@ class PromptSources:
                     "\n\n### 已发布 Excel 模板用途\n"
                     "匹配到已发布用途时，优先调用 excel_process(template_key=用途键, data={fields:{},tables:{}})。"
                     "字段按下列已发布契约从用户资料取值，缺项先补问并在回复后继续使用同一用途键。"
-                    "已登记的下载附件由系统随回复交付。\n"
+                    "使用 template_key 成功时附件已登记，随回复直接交付。只有临时模板产物路径才交给 cp。\n"
                     + uses
                 )
 

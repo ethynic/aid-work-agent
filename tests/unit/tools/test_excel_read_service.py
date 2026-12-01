@@ -91,6 +91,31 @@ def test_legacy_single_cell_projects_the_same_header_as_single_cell_rectangle(wo
     assert single["formulas"] == {"B3": "=7-7"}
 
 
+def test_agent_read_wire_accepts_workbook_dates_in_both_projections(tmp_path):
+    import json
+    from datetime import date, time, timedelta
+    from src.services.excel.legacy import read_tool_data
+
+    path = tmp_path / "审批.xlsx"
+    workbook = Workbook()
+    workbook.active.append(["日期", "时间", "时长"])
+    workbook.active.append([date(2026, 12, 14), time(9, 30), timedelta(days=1, seconds=6)])
+    workbook.active["C2"].number_format = "[h]:mm:ss"
+    workbook.save(path)
+    workbook.close()
+
+    preview = json.loads(json.dumps(read_tool_data(str(path), {})))
+    expected = ["2026-12-14T00:00:00", "09:30:00", 86406.0]
+    assert preview["sheet_data"]["rows"][1] == expected
+    selected = json.loads(json.dumps(read_tool_data(str(path), {"range": "A1:C2"})))
+    assert selected["headers"] == ["日期", "时间", "时长"]
+    assert selected["rows"] == [expected]
+
+    from src.services.excel import read_range
+    precise = read_range(path, sheet_name="Sheet", cell_range="A2:C2")
+    assert precise["cells"][2]["value"] == timedelta(days=1, seconds=6)
+
+
 @pytest.mark.asyncio
 async def test_file_read_formats_the_shared_document_preview(workbook_path):
     from src.services.excel import read_document

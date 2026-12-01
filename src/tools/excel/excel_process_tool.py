@@ -75,7 +75,8 @@ class ExcelProcessInput(BaseModel):
     )
     file_paths: Optional[List[str]] = Field(
         None,
-        description="用户上传的附件文件路径列表（.xlsx/.csv/.json 文件等）。显式映射模式只接受一个授权附件"
+        description="用户上传的附件文件路径列表（.xlsx/.csv/.json 等）。显式检查或映射只接受一个授权附件。"
+                    "传本轮附件工作区的 Full path，或用 template_file_id 传会话授权的文件 ID"
     )
     template_file_id: Optional[str] = Field(
         None, description="临时 .xlsx 模板的授权 file_id，与 file_paths 二选一"
@@ -90,10 +91,14 @@ class ExcelProcessInput(BaseModel):
         None, description="临时模板显式映射，含 template_sha256、fields 和/或 tables。"
                           "fields 例 {customer:{sheet:'报价',cell:'B3',type:'text',required:true}}。"
                           "tables 需声明 sheet、area、resize、columns 和未绑定列的 column_actions。"
+                          "columns 是数据字段到 Excel 列字母的字典，如 {'item':'A','count':'B','price':'C'}；"
+                          "column_actions 如 {'D':'keep_formula'}。数据列表放在 data.tables 的同一个明细键下。"
                           "resize=whole_rows 时传连续 sample_rows，允许零行时指定 empty_rows"
     )
     field_contract: Optional[Dict[str, Any]] = Field(
-        None, description="临时模板的字段类型、必填及明细行数约束。已发布模板从服务端读取"
+        None, description="临时模板可选的字段类型、必填及明细行数约束，fields={字段键:{type,required}}，"
+                          "tables={明细键:{columns:{列键:{type,required}},min_rows,max_rows}}。"
+                          "简单映射可省略。已发布模板从服务端读取"
     )
     data: Optional[Dict[str, Any]] = Field(
         None,
@@ -158,7 +163,7 @@ TOOL_DESCRIPTION = """Excel电子表格处理工具。处理Excel(.xlsx/.csv)文
 
 调用要点（参数说明见各字段）：
 - 如果当前对话中已有表格数据（由其他工具生成或用户提供），必须将其完整放入 content 中；还没有数据时应先通过其他方式准备好再调用
-- 基于模板/样例附件生成 Excel 时，尚不清楚模板结构可先以 instruction="读取该模板内容" 调用本工具查看模板，再带 data 重新调用
+- 基于 .xlsx 原件保留版式、工作表和公式时，先用 inspect_template=true 取指纹和原坐标，再明确传 mapping + data。已有旧版 data.rows 的样例填充继续使用相同参数。
 - file_paths 支持直接传 file_id（如 file_xxx，推荐，工具自动解析为真实路径）或文件相对路径，禁止自行拼接 storage/uploads 等目录路径
 工具会自动判断并执行合适的操作。
 
@@ -171,8 +176,9 @@ display_name 必须使用用户能理解的业务文件名，不要使用工具�
 已发布用途若已返回 download_url，直接提供该私有下载，无需再次调用 cp。
 仅读取/转Markdown（read/to_md）或检查模板不产生新文件，无需调用 cp。
 
-显式映射填充：陌生模板可先用 inspect_template=true 检查，依据原始 Sheet 和坐标构造 mapping。
-临时模板传一个授权附件及 mapping + data。已发布模板用途传 template_key + data。
+显式映射填充：陌生 .xlsx 模板可先用 inspect_template=true 检查，依据原始 Sheet 和坐标构造 mapping。
+临时模板的检查和填写使用本轮工作区附件的 Full path 或会话授权的 template_file_id。已发布模板用途传 template_key + data。
+临时成品的 file_path 用 cp 注册下载。使用 template_key 成功时附件已登记，由系统随回复交付。download_url 是受保护的下载地址。
 data.fields 放固定字段，data.tables 按明细键传列表；缺项按 missing_fields 一次补齐，再用同一映射调用。"""
 
 
