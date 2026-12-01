@@ -4,7 +4,13 @@
  * 配置 jsdom 环境、Mock Service Worker、全局 polyfills
  */
 import { beforeAll, afterAll, afterEach } from 'vitest'
+import { config } from '@vue/test-utils'
+import i18n from '@/i18n'
 import { server } from './mocks/server'
+
+// P0.5/P1 i18n 抽取后组件模板依赖全局 $t；测试环境统一安装真实 i18n 插件（默认 zh-CN），
+// mount 类测试断言中文原文仍然成立，无需逐文件 mock
+config.global.plugins = [...(config.global.plugins || []), i18n]
 
 // Mock localStorage
 const localStorageMock = (() => {
