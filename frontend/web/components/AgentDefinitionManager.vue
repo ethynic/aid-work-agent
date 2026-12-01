@@ -17,7 +17,7 @@
     <main class="flex-1 flex overflow-hidden">
       <div class="flex-1 flex flex-col min-w-0">
         <AppHeader
-          title="自定义数字员工"
+          :title="$t('saasMisc.agentDef.title')"
           :is-online="true"
           :is-logged-in="effectiveIsLoggedIn"
           :user="displayUser"
@@ -34,20 +34,20 @@
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
                   </svg>
-                  新建智能体
+                  {{ $t('saasMisc.agentDef.newAgent') }}
                 </button>
                 <button @click="triggerImportFile" :disabled="importing"
                   class="px-3 py-2 text-sm text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50">
-                  {{ importing ? '导入中...' : '导入' }}
+                  {{ importing ? $t('saasMisc.agentDef.importing') : $t('saasMisc.agentDef.import') }}
                 </button>
                 <input ref="importFileInput" type="file" accept=".json,application/json" class="hidden"
                   @change="onImportFileChange" />
               </div>
-              <input v-model="searchQuery" type="text" placeholder="搜索..."
+              <input v-model="searchQuery" type="text" :placeholder="$t('saasMisc.agentDef.searchPlaceholder')"
                 class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
             </div>
             <div v-if="filteredList.length === 0" class="p-4 text-sm text-gray-400 text-center">
-              暂无智能体定义
+              {{ $t('saasMisc.agentDef.listEmpty') }}
             </div>
             <div v-for="item in filteredList" :key="item.agent_id"
               @click="selectAgent(item)"
@@ -59,7 +59,7 @@
                 <span class="text-sm font-medium text-gray-800 truncate">{{ item.name }}</span>
                 <span :class="['px-1.5 py-0.5 text-xs rounded',
                   item.status === 'active' ? 'bg-success-100 text-success-700' : 'bg-gray-100 text-gray-500']">
-                  {{ item.status === 'active' ? '启用' : '禁用' }}
+                  {{ item.status === 'active' ? $t('saasMisc.agentDef.statusActive') : $t('saasMisc.agentDef.statusDisabled') }}
                 </span>
               </div>
               <div class="text-xs text-gray-400 mt-0.5 truncate">{{ item.agent_id }}</div>
@@ -76,7 +76,7 @@
                 <svg class="w-12 h-12 mx-auto mb-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                 </svg>
-                <p class="text-sm">选择左侧智能体查看详情，或新建一个</p>
+                <p class="text-sm">{{ $t('saasMisc.agentDef.emptyDetail') }}</p>
               </div>
             </div>
 
@@ -84,47 +84,47 @@
               <!-- Definition Area (left half) -->
               <div class="w-[45%] flex flex-col border-r border-gray-200 overflow-y-auto p-4">
                 <div class="flex items-center justify-between mb-4">
-                  <h3 class="text-sm font-semibold text-gray-700">定义配置</h3>
+                  <h3 class="text-sm font-semibold text-gray-700">{{ $t('saasMisc.agentDef.defConfig') }}</h3>
                   <div class="flex gap-2">
                     <button @click="saveDefinition"
                       class="px-3 py-1.5 text-xs bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
                       :disabled="saving || !canSaveDefinition">
-                      {{ saving ? '保存中...' : (pendingCreate ? '保存为自定义数字员工' : '保存定义') }}
+                      {{ saving ? $t('common.state.saving') : (pendingCreate ? $t('saasMisc.agentDef.saveAsNew') : $t('saasMisc.agentDef.saveDef')) }}
                     </button>
                     <button v-if="!pendingCreate" @click="handleExport" :disabled="exporting"
                       class="px-3 py-1.5 text-xs text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50">
-                      {{ exporting ? '导出中...' : '导出配置' }}
+                      {{ exporting ? $t('saasMisc.agentDef.exporting') : $t('saasMisc.agentDef.exportConfig') }}
                     </button>
                     <button v-if="!pendingCreate" @click="confirmDelete"
                       class="px-3 py-1.5 text-xs text-danger-600 border border-danger-200 rounded-lg hover:bg-danger-50 disabled:opacity-50"
                       :disabled="deletingAgent">
-                      {{ deletingAgent ? '删除中...' : '删除' }}
+                      {{ deletingAgent ? $t('common.state.deleting') : $t('common.button.delete') }}
                     </button>
                   </div>
                 </div>
 
                 <!-- 从内置数字员工复制创建的提示条 -->
                 <div v-if="pendingCreate" class="mb-3 flex items-center justify-between bg-primary-50 border border-primary-200 rounded-lg px-3 py-2">
-                  <span class="text-xs text-primary-700">正在从内置数字员工「{{ pendingCreate.source_name }}」创建自定义副本，确认参数后保存</span>
+                  <span class="text-xs text-primary-700">{{ $t('saasMisc.agentDef.copyingSource', { name: pendingCreate.source_name }) }}</span>
                   <button @click="cancelPendingCreate"
-                    class="text-xs text-gray-500 hover:text-gray-700 whitespace-nowrap ml-2">取消</button>
+                    class="text-xs text-gray-500 hover:text-gray-700 whitespace-nowrap ml-2">{{ $t('common.button.cancel') }}</button>
                 </div>
 
                 <div class="space-y-3">
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">Agent ID <span class="text-danger-500">*</span></label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.agentId') }} <span class="text-danger-500">*</span></label>
                     <input v-model="form.agent_id" type="text" :disabled="!pendingCreate"
                       :class="pendingCreate
                         ? 'w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400'
                         : 'w-full px-3 py-1.5 text-sm bg-gray-100 border border-gray-200 rounded-lg'" />
                   </div>
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">名称 <span class="text-danger-500">*</span></label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.name') }} <span class="text-danger-500">*</span></label>
                     <input v-model="form.name" type="text"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
                   </div>
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">描述</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.description') }}</label>
                     <textarea v-model="form.description" rows="2"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400"></textarea>
                   </div>
@@ -132,8 +132,8 @@
                   <!-- Skills Picker -->
                   <div>
                     <div class="flex items-center justify-between mb-1">
-                      <label class="text-xs text-gray-500">技能配置</label>
-                      <FullscreenPicker title="技能配置" :selected-count="form.skills?.allowed?.length || 0">
+                      <label class="text-xs text-gray-500">{{ $t('saasMisc.agentDef.field.skills') }}</label>
+                      <FullscreenPicker :title="$t('saasMisc.agentDef.field.skills')" :selected-count="form.skills?.allowed?.length || 0">
                         <template #content>
                           <div class="space-y-1.5">
                             <label v-for="skill in availableSkills" :key="skill.id"
@@ -144,7 +144,7 @@
                               <span class="font-medium text-gray-700">{{ skill.name }}</span>
                               <span class="text-gray-400 truncate flex-1" :title="skill.description">{{ skill.description }}</span>
                             </label>
-                            <div v-if="availableSkills.length === 0" class="text-sm text-gray-400 py-2">加载中...</div>
+                            <div v-if="availableSkills.length === 0" class="text-sm text-gray-400 py-2">{{ $t('common.state.loading') }}</div>
                           </div>
                         </template>
                       </FullscreenPicker>
@@ -157,26 +157,26 @@
                         <span class="font-medium text-gray-700">{{ skill.name }}</span>
                         <span class="text-gray-400 truncate flex-1" :title="skill.description">{{ skill.description }}</span>
                       </label>
-                      <div v-if="availableSkills.length === 0" class="text-xs text-gray-400 py-1">加载中...</div>
+                      <div v-if="availableSkills.length === 0" class="text-xs text-gray-400 py-1">{{ $t('common.state.loading') }}</div>
                     </div>
                   </div>
 
                   <!-- Tools Picker -->
                   <div>
                     <div class="flex items-center justify-between mb-1">
-                      <label class="text-xs text-gray-500">工具配置</label>
-                      <FullscreenPicker title="工具配置" :selected-count="additionalTools.length">
+                      <label class="text-xs text-gray-500">{{ $t('saasMisc.agentDef.field.tools') }}</label>
+                      <FullscreenPicker :title="$t('saasMisc.agentDef.field.tools')" :selected-count="additionalTools.length">
                         <template #content>
                           <div class="space-y-1.5">
                             <label class="flex items-center gap-2 text-sm text-gray-600">
                               <input type="checkbox" v-model="toolsInherit"
                                 class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-                              继承默认工具
+                              {{ $t('saasMisc.agentDef.inheritTools') }}
                             </label>
                             <label class="flex items-center gap-2 text-sm text-gray-600">
                               <input type="checkbox" v-model="allowLocalRuntimeTools"
                                 class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-                              允许本机 Runtime 插件工具
+                              {{ $t('saasMisc.agentDef.allowRuntimeTools') }}
                             </label>
                             <div v-if="!toolsInherit" class="space-y-1.5">
                               <label v-for="tool in availableTools" :key="tool.id"
@@ -188,11 +188,11 @@
                                   :disabled="!!toolSources(tool.id)" @change="toggleTool(tool.id)" />
                                 <span class="font-medium text-gray-700">{{ tool.name }}</span>
                                 <BaseBadge v-if="toolSources(tool.id)" intent="info" size="sm"
-                                  :title="`由技能 ${toolSources(tool.id)!.join('、')} 依赖，不可手动取消`">技能依赖</BaseBadge>
+                                  :title="$t('saasMisc.agentDef.skillDepTip', { skills: toolSources(tool.id)!.join('、') })">{{ $t('saasMisc.agentDef.skillDep') }}</BaseBadge>
                                 <span class="text-[11px] text-gray-400 font-mono" :title="tool.id">{{ tool.id }}</span>
                                 <span class="text-gray-400 truncate flex-1" :title="tool.description">{{ tool.description }}</span>
                               </label>
-                              <div v-if="availableTools.length === 0" class="text-sm text-gray-400 py-2">加载中...</div>
+                              <div v-if="availableTools.length === 0" class="text-sm text-gray-400 py-2">{{ $t('common.state.loading') }}</div>
                             </div>
                           </div>
                         </template>
@@ -201,11 +201,11 @@
                     <div class="bg-gray-50 rounded-lg p-2">
                       <label class="flex items-center gap-2 text-xs text-gray-600 mb-2">
                         <input type="checkbox" v-model="toolsInherit" />
-                        继承默认工具
+                        {{ $t('saasMisc.agentDef.inheritTools') }}
                       </label>
                       <label class="flex items-center gap-2 text-xs text-gray-600 mb-2">
                         <input type="checkbox" v-model="allowLocalRuntimeTools" />
-                        允许本机 Runtime 插件工具
+                        {{ $t('saasMisc.agentDef.allowRuntimeTools') }}
                       </label>
                       <div v-if="!toolsInherit" class="max-h-40 overflow-y-auto space-y-1">
                         <label v-for="tool in availableTools" :key="tool.id"
@@ -215,21 +215,21 @@
                             :disabled="!!toolSources(tool.id)" @change="toggleTool(tool.id)" />
                           <span class="font-medium text-gray-700">{{ tool.name }}</span>
                           <BaseBadge v-if="toolSources(tool.id)" intent="info" size="sm"
-                            :title="`由技能 ${toolSources(tool.id)!.join('、')} 依赖，不可手动取消`">技能依赖</BaseBadge>
+                            :title="$t('saasMisc.agentDef.skillDepTip', { skills: toolSources(tool.id)!.join('、') })">{{ $t('saasMisc.agentDef.skillDep') }}</BaseBadge>
                           <span class="text-[11px] text-gray-400 font-mono" :title="tool.id">{{ tool.id }}</span>
                           <span class="text-gray-400 truncate flex-1" :title="tool.description">{{ tool.description }}</span>
                         </label>
-                        <div v-if="availableTools.length === 0" class="text-xs text-gray-400 py-1">加载中...</div>
+                        <div v-if="availableTools.length === 0" class="text-xs text-gray-400 py-1">{{ $t('common.state.loading') }}</div>
                       </div>
                     </div>
                   </div>
 
                   <!-- Reply Style Selector -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">回复风格</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.replyStyle') }}</label>
                     <select v-model="form.reply_style"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
-                      <option :value="null">默认</option>
+                      <option :value="null">{{ $t('saasMisc.agentDef.defaultOption') }}</option>
                       <option v-for="style in replyStyles" :key="style.id" :value="style.id">
                         {{ style.name }}<template v-if="style.description"> — {{ style.description }}</template>
                       </option>
@@ -238,58 +238,58 @@
 
                   <!-- LLM 配置覆盖 -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">LLM 提供者</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.llmProvider') }}</label>
                     <select v-model="form.llm_provider"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
-                      <option :value="null">留空（用全局默认）</option>
+                      <option :value="null">{{ $t('saasMisc.agentDef.providerInheritGlobal') }}</option>
                       <option value="deepseek">deepseek</option>
                       <option value="qwen">qwen</option>
                       <option value="zhipu">zhipu</option>
                     </select>
-                    <p class="text-[11px] text-gray-400 mt-1">指定后该智能体使用此 provider；留空则沿用 .env 中的 LLM_PROVIDER。</p>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.providerHint') }}</p>
                   </div>
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">思考模式</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.thinking') }}</label>
                     <select v-model="form.enable_thinking"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
-                      <option :value="null">默认（跟随 provider）</option>
-                      <option :value="true">开启思考</option>
-                      <option :value="false">关闭思考</option>
+                      <option :value="null">{{ $t('saasMisc.agentDef.thinkingDefault') }}</option>
+                      <option :value="true">{{ $t('saasMisc.agentDef.thinkingOn') }}</option>
+                      <option :value="false">{{ $t('saasMisc.agentDef.thinkingOff') }}</option>
                     </select>
-                    <p class="text-[11px] text-gray-400 mt-1">deepseek 默认开启思考；思考 token 计入输出费用且会回传历史膨胀上下文，模板填充型任务（如标书生成）建议关闭。</p>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.thinkingHint') }}</p>
                   </div>
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">各 Provider Model 覆盖</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.modelOverrides') }}</label>
                     <div class="bg-gray-50 rounded-lg p-2 space-y-1.5">
                       <div class="grid grid-cols-[80px_1fr] items-center gap-2">
                         <span class="text-xs text-gray-600">deepseek</span>
-                        <input v-model="form.llm_model_codes.deepseek" type="text" placeholder="留空用全局默认"
+                        <input v-model="form.llm_model_codes.deepseek" type="text" :placeholder="$t('saasMisc.customize.modelPlaceholder')"
                           :class="modelCodeErrors.deepseek ? 'border-danger-500 focus:border-danger-500' : ''"
                           @input="sanitizeModelCode('deepseek', $event)"
                           class="w-full px-2 py-1 text-xs bg-white border border-gray-200 rounded focus:outline-none focus:border-primary-400" />
                       </div>
                       <div class="grid grid-cols-[80px_1fr] items-center gap-2">
                         <span class="text-xs text-gray-600">qwen</span>
-                        <input v-model="form.llm_model_codes.qwen" type="text" placeholder="留空用全局默认"
+                        <input v-model="form.llm_model_codes.qwen" type="text" :placeholder="$t('saasMisc.customize.modelPlaceholder')"
                           :class="modelCodeErrors.qwen ? 'border-danger-500 focus:border-danger-500' : ''"
                           @input="sanitizeModelCode('qwen', $event)"
                           class="w-full px-2 py-1 text-xs bg-white border border-gray-200 rounded focus:outline-none focus:border-primary-400" />
                       </div>
                       <div class="grid grid-cols-[80px_1fr] items-center gap-2">
                         <span class="text-xs text-gray-600">zhipu</span>
-                        <input v-model="form.llm_model_codes.zhipu" type="text" placeholder="留空用全局默认"
+                        <input v-model="form.llm_model_codes.zhipu" type="text" :placeholder="$t('saasMisc.customize.modelPlaceholder')"
                           :class="modelCodeErrors.zhipu ? 'border-danger-500 focus:border-danger-500' : ''"
                           @input="sanitizeModelCode('zhipu', $event)"
                           class="w-full px-2 py-1 text-xs bg-white border border-gray-200 rounded focus:outline-none focus:border-primary-400" />
                       </div>
                       <p v-if="modelCodeErrorText" class="text-[11px] text-danger-500">{{ modelCodeErrorText }}</p>
                     </div>
-                    <p class="text-[11px] text-gray-400 mt-1">仅允许 ASCII 可见字符（字母、数字、常用符号），禁止中文全角、Unicode 特殊符号等。</p>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.asciiOnly') }}</p>
                   </div>
 
                   <!-- Recap 轮后任务编辑器 -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">Recap 轮后任务</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.recap') }}</label>
                     <div class="bg-gray-50 rounded-lg p-2 space-y-1.5">
                       <div v-for="(task, i) in recapTasks" :key="i"
                         class="flex items-center gap-1.5 bg-white rounded-lg p-1.5 border border-gray-100">
@@ -300,28 +300,28 @@
                           </option>
                         </select>
                         <BaseBadge v-if="recapSources(task.name)" intent="info" size="sm"
-                          :title="`由技能 ${recapSources(task.name)!.join('、')} 带入，随技能勾选联动`">技能带入</BaseBadge>
+                          :title="$t('saasMisc.agentDef.recapBroughtTip', { skills: recapSources(task.name)!.join('、') })">{{ $t('saasMisc.agentDef.recapBrought') }}</BaseBadge>
                         <select v-model="task.when" :disabled="!!recapSources(task.name)"
                           class="px-1.5 py-1 text-xs border border-gray-200 rounded focus:outline-none focus:border-primary-400 disabled:bg-gray-100 disabled:text-gray-400">
                           <option v-for="w in recapWhenOptions" :key="w" :value="w">{{ w }}</option>
                         </select>
                         <label class="flex items-center gap-1 text-xs text-gray-600 whitespace-nowrap cursor-pointer">
-                          <input type="checkbox" v-model="task.enabled" />启用
+                          <input type="checkbox" v-model="task.enabled" />{{ $t('saasMisc.agentDef.statusActive') }}
                         </label>
                         <button v-if="!recapSources(task.name)" @click="recapTasks.splice(i, 1)"
                           class="text-danger-400 hover:text-danger-600 text-sm px-1">&times;</button>
                       </div>
                       <button @click="addRecapTask"
                         class="w-full px-2 py-1 text-xs text-primary-600 bg-primary-50 hover:bg-primary-100 rounded-lg">
-                        + 添加任务
+                        {{ $t('saasMisc.agentDef.addTask') }}
                       </button>
                     </div>
-                    <p class="text-[11px] text-gray-400 mt-1">每轮问答回复送达后异步执行，失败不影响对话主流程。recap 任务优先通过勾选技能自动带入；手动添加仅用于无技能来源的任务（如 lead_refresh）。</p>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.recapHint') }}</p>
                   </div>
 
                   <!-- Business Pages Editor -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">业务页面</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.businessPages') }}</label>
                     <div class="bg-gray-50 rounded-lg p-2 space-y-1.5">
                       <div v-for="(page, i) in businessPages" :key="i"
                         class="flex items-center gap-1 bg-white rounded-lg p-1.5 border border-gray-100">
@@ -333,14 +333,14 @@
                       </div>
                       <button @click="showPageSelector = true"
                         class="w-full px-2 py-1 text-xs text-primary-600 bg-primary-50 hover:bg-primary-100 rounded-lg">
-                        从库中选择
+                        {{ $t('saasMisc.agentDef.pickFromLibrary') }}
                       </button>
                     </div>
                   </div>
 
                   <!-- Chat Toolbar Buttons -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">聊天工具栏额外按钮</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.toolbarButtons') }}</label>
                     <div class="bg-gray-50 rounded-lg p-2 space-y-1.5">
                       <label v-for="btn in toolbarButtonOptions" :key="btn.id"
                         class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
@@ -350,24 +350,24 @@
                         <span class="text-gray-700">{{ btn.label }}</span>
                         <span class="text-gray-400 font-mono">{{ btn.id }}</span>
                       </label>
-                      <div v-if="toolbarButtonOptions.length === 0" class="text-xs text-gray-400 py-1">暂无可选按钮</div>
+                      <div v-if="toolbarButtonOptions.length === 0" class="text-xs text-gray-400 py-1">{{ $t('saasMisc.agentDef.noToolbarButtons') }}</div>
                     </div>
                   </div>
 
                   <!-- Upload Accept -->
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">上传文件类型限定</label>
-                    <input v-model="uploadAccept" type="text" placeholder="如 image/* 或 .pdf,.docx"
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.uploadAccept') }}</label>
+                    <input v-model="uploadAccept" type="text" :placeholder="$t('saasMisc.agentDef.uploadAcceptPlaceholder')"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
-                    <p class="text-[11px] text-gray-400 mt-1">对齐 HTML input accept 语法，留空用全局默认（.pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif,.ppt,.pptx）。</p>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.uploadAcceptHint') }}</p>
                   </div>
 
                   <div>
-                    <label class="text-xs text-gray-500 mb-1 block">状态</label>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.status') }}</label>
                     <select v-model="form.status"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
-                      <option value="active">启用</option>
-                      <option value="disabled">禁用</option>
+                      <option value="active">{{ $t('saasMisc.agentDef.statusActive') }}</option>
+                      <option value="disabled">{{ $t('saasMisc.agentDef.statusDisabled') }}</option>
                     </select>
                   </div>
                 </div>
@@ -381,23 +381,23 @@
                     <div class="flex gap-2">
                       <button @click="showVersionHistoryDialog = true"
                         class="px-3 py-1.5 text-xs border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">
-                        历史记录
+                        {{ $t('saasMisc.agentDef.history') }}
                       </button>
                       <button @click="openRollbackDialog"
                         class="px-3 py-1.5 text-xs border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50 disabled:opacity-50"
                         :disabled="!previousVersion || promptSaving">
-                        回退上一版
+                        {{ $t('saasMisc.customize.rollback') }}
                       </button>
                       <button @click="commitPromptVersion"
                         class="px-3 py-1.5 text-xs bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
                         :disabled="promptSaving">
-                        {{ promptSaving ? '保存中...' : '保存' }}
+                        {{ promptSaving ? $t('common.state.saving') : $t('common.button.save') }}
                       </button>
                     </div>
                   </div>
                   <div v-if="selectedAgent?.latest_version" class="text-xs text-gray-400">
-                    当前版本: V{{ selectedAgent.latest_version }}
-                    <span class="text-info-600 ml-1">（模板含 {{ sectionKeys.length }} 个变量）</span>
+                    {{ $t('saasMisc.agentDef.currentVersion', { version: selectedAgent.latest_version }) }}
+                    <span class="text-info-600 ml-1">{{ $t('saasMisc.agentDef.templateVars', { n: sectionKeys.length }) }}</span>
                   </div>
                 </div>
 
@@ -405,25 +405,25 @@
                   <!-- Template + Sections Editor (full width) -->
                   <div class="flex flex-col min-w-0">
                   <!-- Template textarea -->
-                  <div class="text-xs text-gray-400 mb-1">模板（用 <span v-pre>{{变量名}}</span> 作为分段占位符）</div>
+                  <div class="text-xs text-gray-400 mb-1">{{ $t('saasMisc.agentDef.templateHint', { ph: phToken }) }}</div>
                   <MyTextarea
                     v-model="promptContent"
                     :rows="6"
                     monospace
                     show-char-count
                     :min-height="'200px'"
-                    placeholder="输入 System Prompt 模板，用 {{变量名}} 作为分段占位符..."
+                    :placeholder="$t('saasMisc.agentDef.templatePlaceholder', { ph: phToken })"
                     @input="onPromptInput"
                   />
 
                     <!-- Section Variables Editor (dynamic, from template parsing) -->
                     <div v-if="sectionKeys.length > 0" class="mt-3 space-y-2">
                       <div class="flex items-center justify-between">
-                        <div class="text-xs font-medium text-gray-500">分段变量值</div>
+                        <div class="text-xs font-medium text-gray-500">{{ $t('saasMisc.agentDef.sectionVars') }}</div>
                         <button @click="saveAllSections"
                           class="px-2 py-1 text-[10px] bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
                           :disabled="promptSaving">
-                          {{ promptSaving ? '保存中...' : '全部保存' }}
+                          {{ promptSaving ? $t('common.state.saving') : $t('saasMisc.agentDef.saveAll') }}
                         </button>
                       </div>
                       <div v-for="key in sectionKeys" :key="key" class="border border-gray-100 rounded-lg p-2">
@@ -435,24 +435,24 @@
                           show-char-count
                           enable-preview
                           :busy="optimizingKey === key"
-                          :busy-text="`AI 优化 ${key} 中...`"
+                          :busy-text="$t('saasMisc.agentDef.optimizingWithKey', { key })"
                           :min-height="'72px'"
                           :label="key"
-                          :placeholder="`输入 ${key} 的内容...`"
+                          :placeholder="$t('saasMisc.agentDef.sectionPlaceholder', { key })"
                           @optimize="optimizeSection(key)"
                         >
                           <template #extra>
                             <button @click="optimizeSection(key)"
                               class="px-2 py-0.5 text-[10px] text-info-600 bg-info-50 hover:bg-info-100 rounded disabled:opacity-50"
                               :disabled="optimizingKey === key || !sections[key]?.trim()">
-                              {{ optimizingKey === key ? '优化中...' : 'AI 优化' }}
+                              {{ optimizingKey === key ? $t('saasMisc.agentDef.optimizing') : $t('saasMisc.agentDef.aiOptimize') }}
                             </button>
                           </template>
                         </MyTextarea>
                       </div>
                     </div>
                     <div v-else class="mt-3 text-xs text-gray-400 py-2">
-                      <span v-pre>模板中未检测到 {{变量名}} 占位符。添加如 {{role_description}} 的占位符后，下方会出现对应的编辑区。</span>
+                      <span>{{ $t('saasMisc.agentDef.noPlaceholder', { ph: phToken, ex: exToken }) }}</span>
                     </div>
                   </div>
                 </div>
@@ -466,40 +466,40 @@
     <!-- Create Dialog -->
     <div v-if="createDialogVisible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
       <div class="bg-white rounded-xl shadow-xl w-full max-w-lg p-6">
-        <h3 class="text-base font-semibold mb-4">新建智能体</h3>
+        <h3 class="text-base font-semibold mb-4">{{ $t('saasMisc.agentDef.newAgent') }}</h3>
         <div class="space-y-3">
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">Agent ID <span class="text-danger-500">*</span></label>
-            <input v-model="createForm.agent_id" type="text" placeholder="如 after-sales-v2"
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.agentId') }} <span class="text-danger-500">*</span></label>
+            <input v-model="createForm.agent_id" type="text" :placeholder="$t('saasMisc.agentDef.createDialog.idPlaceholder')"
               class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
           </div>
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">名称 <span class="text-danger-500">*</span></label>
-            <input v-model="createForm.name" type="text" placeholder="如 售后服务助手"
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.name') }} <span class="text-danger-500">*</span></label>
+            <input v-model="createForm.name" type="text" :placeholder="$t('saasMisc.agentDef.createDialog.namePlaceholder')"
               class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
           </div>
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">描述</label>
-            <input v-model="createForm.description" type="text" placeholder="一句话描述智能体用途"
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.description') }}</label>
+            <input v-model="createForm.description" type="text" :placeholder="$t('saasMisc.agentDef.createDialog.descPlaceholder')"
               class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
           </div>
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">System Prompt 模板 <span class="text-danger-500">*</span></label>
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.createDialog.promptLabel') }} <span class="text-danger-500">*</span></label>
             <MyTextarea
               v-model="createForm.system_prompt"
               :rows="6"
               monospace
               :min-height="'120px'"
-              placeholder="输入初始 System Prompt 模板，用 {{变量名}} 作为分段占位符..."
+              :placeholder="$t('saasMisc.agentDef.createDialog.promptPlaceholder', { ph: phToken })"
             />
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-4">
           <button @click="createDialogVisible = false"
-            class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">取消</button>
+            class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">{{ $t('common.button.cancel') }}</button>
           <button @click="doCreate" :disabled="creating"
             class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50">
-            {{ creating ? '创建中...' : '创建' }}
+            {{ creating ? $t('saasMisc.agentDef.createDialog.creating') : $t('saasMisc.agentDef.createDialog.create') }}
           </button>
         </div>
       </div>
@@ -509,11 +509,11 @@
     <div v-if="showVersionHistoryDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
       <div class="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[80vh] flex flex-col p-6">
         <div class="flex items-center justify-between mb-4 flex-shrink-0">
-          <h3 class="text-base font-semibold">历史记录</h3>
+          <h3 class="text-base font-semibold">{{ $t('saasMisc.agentDef.history') }}</h3>
           <button @click="showVersionHistoryDialog = false" class="p-1 text-gray-400 hover:text-gray-600">&times;</button>
         </div>
-        <div v-if="versionsLoading" class="text-sm text-gray-400 py-4 text-center">加载中...</div>
-        <div v-else-if="versions.length === 0" class="text-sm text-gray-400 py-4 text-center">暂无版本</div>
+        <div v-if="versionsLoading" class="text-sm text-gray-400 py-4 text-center">{{ $t('common.state.loading') }}</div>
+        <div v-else-if="versions.length === 0" class="text-sm text-gray-400 py-4 text-center">{{ $t('saasMisc.agentDef.versionDialog.empty') }}</div>
         <div v-else class="flex-1 overflow-y-auto space-y-1.5">
           <div v-for="v in versions" :key="v.version"
             :class="['p-3 rounded-lg border',
@@ -524,7 +524,7 @@
                 V{{ v.version }}
               </span>
               <span v-if="v.version === currentVersionNum"
-                class="px-1.5 py-0.5 text-xs bg-primary-100 text-primary-700 rounded">当前版本</span>
+                class="px-1.5 py-0.5 text-xs bg-primary-100 text-primary-700 rounded">{{ $t('saasMisc.agentDef.versionDialog.current') }}</span>
             </div>
             <div class="text-xs text-gray-400 mt-1">
               {{ formatTime(v.created_at) }}
@@ -538,7 +538,7 @@
         <div v-if="versions.length >= 2" class="mt-3 pt-3 border-t border-gray-100">
           <button @click="showVersionHistoryDialog = false; showDiffDialog = true"
             class="w-full px-3 py-2 text-sm text-info-600 bg-info-50 hover:bg-info-100 rounded-lg">
-            版本对比
+            {{ $t('saasMisc.agentDef.versionDialog.diff') }}
           </button>
         </div>
       </div>
@@ -548,19 +548,19 @@
     <div v-if="showRollbackDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
       <div class="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[80vh] flex flex-col p-6">
         <div class="flex items-center justify-between mb-4 flex-shrink-0">
-          <h3 class="text-base font-semibold">回退上一版</h3>
+          <h3 class="text-base font-semibold">{{ $t('saasMisc.customize.rollbackTitle') }}</h3>
           <button @click="showRollbackDialog = false" class="p-1 text-gray-400 hover:text-gray-600">&times;</button>
         </div>
         <p class="text-sm text-gray-600 mb-2 flex-shrink-0">
-          将回退到上一版 V{{ previousVersion?.version }}（{{ formatTime(previousVersion?.created_at || '') }}），回退后立即生效：
+          {{ $t('saasMisc.agentDef.rollbackPreview', { version: previousVersion?.version, time: formatTime(previousVersion?.created_at || '') }) }}
         </p>
         <pre class="flex-1 min-h-0 bg-gray-50 rounded-lg p-3 text-xs text-gray-700 overflow-auto whitespace-pre-wrap font-mono">{{ previousVersion?.content }}</pre>
         <div class="flex justify-end gap-2 mt-4 flex-shrink-0">
           <button @click="showRollbackDialog = false"
-            class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">取消</button>
+            class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">{{ $t('common.button.cancel') }}</button>
           <button @click="confirmRollback" :disabled="rollbackLoading"
             class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50">
-            {{ rollbackLoading ? '回退中...' : '确认回退' }}
+            {{ rollbackLoading ? $t('saasMisc.customize.rollingBack') : $t('saasMisc.customize.confirmRollback') }}
           </button>
         </div>
       </div>
@@ -570,25 +570,25 @@
     <div v-if="showDiffDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
       <div class="bg-white rounded-xl shadow-xl w-full max-w-4xl max-h-[80vh] flex flex-col p-6">
         <div class="flex items-center justify-between mb-4 flex-shrink-0">
-          <h3 class="text-base font-semibold">版本对比</h3>
+          <h3 class="text-base font-semibold">{{ $t('saasMisc.agentDef.versionDialog.diff') }}</h3>
           <button @click="showDiffDialog = false" class="p-1 text-gray-400 hover:text-gray-600">&times;</button>
         </div>
         <div class="flex gap-3 mb-4 flex-shrink-0">
           <div class="flex items-center gap-2">
-            <label class="text-sm text-gray-500">从</label>
+            <label class="text-sm text-gray-500">{{ $t('saasMisc.agentDef.diffFrom') }}</label>
             <select v-model="diffFrom" class="px-2 py-1 text-sm border border-gray-300 rounded-lg">
               <option v-for="v in versions" :key="v.version" :value="v.version">V{{ v.version }}</option>
             </select>
           </div>
           <div class="flex items-center gap-2">
-            <label class="text-sm text-gray-500">到</label>
+            <label class="text-sm text-gray-500">{{ $t('saasMisc.agentDef.diffTo') }}</label>
             <select v-model="diffTo" class="px-2 py-1 text-sm border border-gray-300 rounded-lg">
               <option v-for="v in versions" :key="v.version" :value="v.version">V{{ v.version }}</option>
             </select>
           </div>
           <button @click="loadDiff" :disabled="diffLoading"
             class="px-3 py-1 text-sm text-white bg-primary-600 hover:bg-primary-700 rounded-lg disabled:opacity-50">
-            {{ diffLoading ? '对比中...' : '对比' }}
+            {{ diffLoading ? $t('saasMisc.agentDef.comparing') : $t('saasMisc.agentDef.compare') }}
           </button>
         </div>
         <div v-if="diffData" class="flex-1 flex gap-4 overflow-hidden min-h-0">
@@ -613,44 +613,44 @@
     />
 
     <!-- 导入冲突弹框 -->
-    <BaseModal v-model="conflictDialog" title="导入冲突" size="md">
+    <BaseModal v-model="conflictDialog" :title="$t('saasMisc.agentDef.conflict.title')" size="md">
       <div class="space-y-3">
         <p class="text-sm text-default">
-          智能体「{{ conflictInfo?.name }}」（<span class="font-mono text-xs">{{ conflictInfo?.agent_id }}</span>）已存在。
+          {{ $t('saasMisc.agentDef.conflict.existsBefore', { name: conflictInfo?.name }) }}<span class="font-mono text-xs">{{ conflictInfo?.agent_id }}</span>{{ $t('saasMisc.agentDef.conflict.existsAfter') }}
         </p>
         <p v-if="conflictInfo?.type === 'builtin'" class="text-xs text-warning-600 bg-warning-50 rounded px-3 py-2">
-          目标为内置数字员工，不可覆盖，只能另存为新的 Agent ID。
+          {{ $t('saasMisc.agentDef.conflict.builtin') }}
         </p>
         <div class="space-y-2">
           <label v-if="conflictInfo?.type !== 'builtin'" class="flex items-center gap-2 text-sm">
             <input type="radio" value="overwrite" v-model="conflictMode" class="w-4 h-4 text-primary-600" />
-            覆盖更新（用配置文件内容替换现有定义，Prompt 会新增版本）
+            {{ $t('saasMisc.agentDef.conflict.overwrite') }}
           </label>
           <label class="flex items-center gap-2 text-sm">
             <input type="radio" value="rename" v-model="conflictMode" class="w-4 h-4 text-primary-600" />
-            另存为新的数字员工
+            {{ $t('saasMisc.agentDef.conflict.rename') }}
           </label>
         </div>
         <div v-if="conflictMode === 'rename'" class="space-y-2 pl-6">
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">新 Agent ID <span class="text-danger-500">*</span></label>
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.conflict.newAgentId') }} <span class="text-danger-500">*</span></label>
             <input v-model="renameId" type="text"
               class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
           </div>
           <div>
-            <label class="text-xs text-gray-500 mb-1 block">新名称</label>
+            <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.conflict.newName') }}</label>
             <input v-model="renameName" type="text"
               class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
           </div>
         </div>
-        <p class="text-xs text-gray-400">导入前请确认目标环境的技能/工具/知识库栏目可用，缺失项会在导入结果中提示。</p>
+        <p class="text-xs text-gray-400">{{ $t('saasMisc.agentDef.conflict.hint') }}</p>
       </div>
       <template #footer>
         <button @click="conflictDialog = false"
-          class="px-4 py-2 text-sm text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
+          class="px-4 py-2 text-sm text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50">{{ $t('common.button.cancel') }}</button>
         <button @click="confirmConflictImport" :disabled="importing"
           class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50">
-          {{ importing ? '导入中...' : '确认导入' }}
+          {{ importing ? $t('saasMisc.agentDef.importing') : $t('saasMisc.agentDef.conflict.confirm') }}
         </button>
       </template>
     </BaseModal>
@@ -660,6 +660,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import AppHeader from './AppHeader.vue'
 import PageMetaSelector from './PageMetaSelector.vue'
 import MyTextarea from './ui/MyTextarea.vue'
@@ -683,10 +684,14 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 
 // ============== Auth (portal mode) ==============
 const { admin: portalAdmin, isLoggedIn: tenantIsLoggedIn } = useTenantAuth()
+const { t } = useI18n()
+// 模板占位符 token：文本插值里内嵌 '{{...}}' 会被 mustache 提前闭合，须经 script 常量传入
+const phToken = '{{变量名}}'
+const exToken = '{{role_description}}'
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
 // AppHeader 展示用户（登录态缺失时回退到"管理员"占位）
 const displayUser = computed(() =>
-  portalAdmin.value ? { username: portalAdmin.value.username } : { username: '管理员' }
+  portalAdmin.value ? { username: portalAdmin.value.username } : { username: t('saasMisc.agentDef.adminFallback') }
 )
 
 // ============== State ==============
@@ -784,7 +789,7 @@ function sanitizeModelCode(provider: string, e: Event) {
   const cleaned = raw.replace(ASCII_VISIBLE_RE, '')
   if (cleaned !== raw) {
     const removed = [...new Set(raw.replace(/[\x21-\x7E]/g, ''))]
-    modelCodeErrors.value[provider] = `已移除非法字符 ${removed.join(' ')}`
+    modelCodeErrors.value[provider] = t('saasMisc.agentDef.illegalChars', { chars: removed.join(' ') })
   } else {
     delete modelCodeErrors.value[provider]
   }
@@ -800,7 +805,7 @@ function validateModelCodes(): boolean {
   const rawCodes = form.value.llm_model_codes || {}
   for (const [k, v] of Object.entries(rawCodes)) {
     if (typeof v === 'string' && v && ASCII_VISIBLE_TEST_RE.test(v)) {
-      showToast(`${k} 的 Model 含非 ASCII 字符，请检查`, 'error')
+      showToast(t('saasMisc.agentDef.toast.modelNonAscii', { provider: k }), 'error')
       return false
     }
   }
@@ -827,7 +832,7 @@ function applyBuiltinPrefill(payload: Record<string, any>) {
   // reply_style 容错：内置风格的 style_id 可能不在 DB 风格列表中，兜底补一个选项避免下拉框显示空白
   const styleId = payload.reply_style
   if (styleId && !replyStyles.value.some(s => s.id === styleId)) {
-    replyStyles.value.push({ id: styleId, name: styleId, description: '内置风格' })
+    replyStyles.value.push({ id: styleId, name: styleId, description: t('saasMisc.agentDef.builtinStyle') })
   }
 }
 
@@ -1157,7 +1162,7 @@ function removeSkillRecapRequirements(skillId: string) {
     }
   }
   if (removed.length > 0) {
-    showToast(`由 ${skill.name} 技能带入的 recap 条目 ${removed.join('、')} 已自动删除`)
+    showToast(t('saasMisc.agentDef.toast.recapAutoRemoved', { skill: skill.name, items: removed.join('、') }))
   }
 }
 
@@ -1176,23 +1181,23 @@ async function doCreate() {
   if (creating.value) return
   const f = createForm.value
   if (!f.agent_id || !f.name || !f.system_prompt) {
-    showToast('请填写必填字段', 'error')
+    showToast(t('saasMisc.agentDef.toast.fillRequired'), 'error')
     return
   }
   creating.value = true
   try {
     const res = await createDefinition(f)
     if (res.success) {
-      showToast('创建成功')
+      showToast(t('saasMisc.agentDef.toast.createSuccess'))
       createDialogVisible.value = false
       await loadList()
       const created = agents.value.find(a => a.agent_id === f.agent_id)
       if (created) await selectAgent(created)
     } else {
-      showToast('创建失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.createFailed'), 'error')
     }
   } catch (e: any) {
-    showToast(e.message || '创建失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.createFailed'), 'error')
   } finally { creating.value = false }
 }
 
@@ -1239,7 +1244,7 @@ async function saveDefinition() {
     if (pendingCreate.value) {
       const agentId = (form.value.agent_id || '').trim()
       if (!agentId || !form.value.name || !promptContent.value.trim()) {
-        showToast('请填写 Agent ID、名称和 System Prompt', 'error')
+        showToast(t('saasMisc.agentDef.toast.fillPromptRequired'), 'error')
         return
       }
       const { status: _ignoredStatus, ...createData } = data
@@ -1251,17 +1256,17 @@ async function saveDefinition() {
         ...createData,
       })
       if (res.success) {
-        showToast('自定义数字员工已创建')
+        showToast(t('saasMisc.agentDef.toast.copyCreated'))
         const autoDone = (res as any).auto_completed as string[] | undefined
         if (autoDone && autoDone.length > 0) {
-          showToast(`已按技能依赖自动补全: ${autoDone.join('、')}`, 'info')
+          showToast(t('saasMisc.agentDef.toast.autoCompleted', { items: autoDone.join('、') }), 'info')
         }
         pendingCreate.value = null
         await loadList()
         const created = agents.value.find(a => a.agent_id === agentId)
         if (created) await selectAgent(created)
       } else {
-        showToast(res.error || '创建失败', 'error')
+        showToast(res.error || t('saasMisc.agentDef.toast.createFailed'), 'error')
       }
       return
     }
@@ -1271,17 +1276,17 @@ async function saveDefinition() {
     const res = await updateDefinition(selectedAgentId.value, data)
     if (res.success) {
       if (form.value === editingForm) editingForm.tools = tools
-      showToast('定义已保存')
+      showToast(t('saasMisc.agentDef.toast.defSaved'))
       const autoDone = (res as any).auto_completed as string[] | undefined
       if (autoDone && autoDone.length > 0) {
-        showToast(`已按技能依赖自动补全: ${autoDone.join('、')}`, 'info')
+        showToast(t('saasMisc.agentDef.toast.autoCompleted', { items: autoDone.join('、') }), 'info')
       }
       await loadList()
     } else {
-      showToast('保存失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.saveFailed'), 'error')
     }
   } catch (e: any) {
-    showToast(e.message || (pendingCreate.value ? '创建失败' : '保存失败'), 'error')
+    showToast(e.message || (pendingCreate.value ? t('saasMisc.agentDef.toast.createFailed') : t('saasMisc.agentDef.toast.saveFailed')), 'error')
   } finally { saving.value = false }
 }
 
@@ -1291,7 +1296,7 @@ const deletingAgent = ref(false)
 function confirmDelete() {
   if (deletingAgent.value) return
   if (!selectedAgentId.value) return
-  if (!confirm(`确定删除智能体 "${form.value.name}"？此操作不可恢复。`)) return
+  if (!confirm(t('saasMisc.agentDef.toast.deleteConfirm', { name: form.value.name }))) return
   doDelete()
 }
 
@@ -1301,15 +1306,15 @@ async function doDelete() {
   try {
     const res = await deleteDefinition(selectedAgentId.value)
     if (res.success) {
-      showToast('已删除')
+      showToast(t('saasMisc.agentDef.toast.deleted'))
       selectedAgent.value = null
       selectedAgentId.value = null
       await loadList()
     } else {
-      showToast('删除失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.deleteFailed'), 'error')
     }
   } catch (e: any) {
-    showToast(e.message || '删除失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.deleteFailed'), 'error')
   } finally {
     deletingAgent.value = false
   }
@@ -1325,8 +1330,8 @@ async function commitPromptVersion() {
   if (promptSaving.value) return
   // 确认与变更说明都放在第一个写请求之前：任一弹窗取消时不产生任何保存
   //（分段若先落库，取消也会影响运行时提示词装配）
-  if (!confirm('保存后提示词将立即生效，是否保存？')) return
-  const msg = prompt('变更说明（可选）：')
+  if (!confirm(t('saasMisc.customize.confirmSave'))) return
+  const msg = prompt(t('saasMisc.agentDef.toast.commitMessagePrompt'))
   if (msg === null) return
   // 用户已确认保存，此时再保存分段变量，避免未保存的内容被覆盖
   if (hasUnsavedSections.value) {
@@ -1340,14 +1345,14 @@ async function commitPromptVersion() {
       commit_message: msg || undefined,
     })
     if (res.success) {
-      showToast('新提示词已生效')
+      showToast(t('saasMisc.agentDef.toast.promptEffective'))
       await loadList()
       await selectAgent(agents.value.find(a => a.agent_id === selectedAgentId.value)!)
     } else {
-      showToast('保存失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.saveFailed'), 'error')
     }
   } catch (e: any) {
-    showToast(e.message || '保存失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.saveFailed'), 'error')
   } finally { promptSaving.value = false }
 }
 
@@ -1363,15 +1368,15 @@ async function confirmRollback() {
   try {
     const res = await rollbackSystemPrompt(selectedAgentId.value)
     if (res.success) {
-      showToast('已回退上一版')
+      showToast(t('saasMisc.agentDef.toast.rollbackDone'))
       showRollbackDialog.value = false
       await loadList()
       await selectAgent(agents.value.find(a => a.agent_id === selectedAgentId.value)!)
     } else {
-      showToast('回退失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.rollbackFailed'), 'error')
     }
   } catch (e: any) {
-    showToast(e.message || '回退失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.rollbackFailed'), 'error')
   } finally { rollbackLoading.value = false }
 }
 
@@ -1386,9 +1391,9 @@ async function saveAllSections() {
       // 保存后更新初始快照，避免下次误判为未保存
       sectionsInitial.value[key] = content
     }
-    showToast('所有分段已保存')
+    showToast(t('saasMisc.agentDef.toast.sectionsSaved'))
   } catch (e: any) {
-    showToast(e.message || '保存失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.saveFailed'), 'error')
   } finally { promptSaving.value = false }
 }
 
@@ -1408,10 +1413,10 @@ async function flushUnsavedSections(): Promise<boolean> {
       await saveSection(selectedAgentId.value, key, content)
       sectionsInitial.value[key] = content
     }
-    showToast(`已自动保存 ${dirtyKeys.length} 个分段`)
+    showToast(t('saasMisc.agentDef.toast.sectionsAutoSaved', { n: dirtyKeys.length }))
     return true
   } catch (e: any) {
-    showToast(e.message || '分段保存失败，已取消发布', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.sectionsSaveFailed'), 'error')
     return false
   } finally {
     promptSaving.value = false
@@ -1422,7 +1427,7 @@ async function optimizeSection(key: string) {
   if (!selectedAgentId.value || optimizingKey.value) return
   const content = sections.value[key]?.trim()
   if (!content) {
-    showToast('分段内容为空，无法优化', 'error')
+    showToast(t('saasMisc.agentDef.toast.sectionEmpty'), 'error')
     return
   }
   optimizingKey.value = key
@@ -1434,10 +1439,10 @@ async function optimizeSection(key: string) {
     })
     if (res.success) {
       sections.value[key] = res.data.content
-      showToast('AI 优化完成，请检查后保存', 'info')
+      showToast(t('saasMisc.agentDef.toast.aiOptimizeDone'), 'info')
     }
   } catch (e: any) {
-    showToast(e.message || 'AI 优化失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.aiOptimizeFailed'), 'error')
   } finally { optimizingKey.value = null }
 }
 
@@ -1470,7 +1475,7 @@ async function handleExport() {
   try {
     const res = await exportDefinition(selectedAgentId.value)
     if (!res.success || !res.data) {
-      showToast('导出失败', 'error')
+      showToast(t('saasMisc.agentDef.toast.exportFailed'), 'error')
       return
     }
     const envelope: AgentExportEnvelope = res.data
@@ -1481,9 +1486,9 @@ async function handleExport() {
     a.download = `agent_${selectedAgentId.value}_config.json`
     a.click()
     URL.revokeObjectURL(url)
-    showToast('配置已导出（环境变量等敏感信息需在目标环境补充）', 'info')
+    showToast(t('saasMisc.agentDef.toast.exportDone'), 'info')
   } catch (e: any) {
-    showToast(e.message || '导出失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.exportFailed'), 'error')
   } finally { exporting.value = false }
 }
 
@@ -1500,16 +1505,16 @@ async function onImportFileChange(e: Event) {
   try {
     envelope = JSON.parse(await file.text())
   } catch {
-    showToast('配置文件不是有效的 JSON', 'error')
+    showToast(t('saasMisc.agentDef.toast.invalidJson'), 'error')
     return
   }
   if (envelope.format !== 'agent_definition_export' || !envelope.definition) {
-    showToast('配置文件格式不正确', 'error')
+    showToast(t('saasMisc.agentDef.toast.invalidFormat'), 'error')
     return
   }
   if (envelope.env_var_placeholders?.length) {
     const names = envelope.env_var_placeholders.map(v => v.name).join('、')
-    showToast(`配置包含 ${envelope.env_var_placeholders.length} 个环境变量占位符（${names}），导入后请在租户设置中补充`, 'info')
+    showToast(t('saasMisc.agentDef.toast.envPlaceholders', { n: envelope.env_var_placeholders.length, names }), 'info')
   }
   pendingImportPayload = {
     format: envelope.format,
@@ -1533,21 +1538,21 @@ async function doImport(payload: ImportPayload) {
       return
     }
     if (!res.ok || !res.body.success) {
-      showToast(res.body.error || '导入失败', 'error')
+      showToast(res.body.error || t('saasMisc.agentDef.toast.importFailed'), 'error')
       return
     }
     for (const w of res.body.warnings || []) showToast(w, 'info')
     if (res.body.auto_completed?.length) {
-      showToast(`已按技能依赖自动补全: ${res.body.auto_completed.join('、')}`, 'info')
+      showToast(t('saasMisc.agentDef.toast.autoCompleted', { items: res.body.auto_completed.join('、') }), 'info')
     }
-    showToast(res.body.data?.mode === 'overwrite' ? '已覆盖更新配置' : '导入成功')
+    showToast(res.body.data?.mode === 'overwrite' ? t('saasMisc.agentDef.toast.overwritten') : t('saasMisc.agentDef.toast.importSuccess'))
     conflictDialog.value = false
     pendingImportPayload = null
     await loadList()
     const created = agents.value.find(a => a.agent_id === res.body.data?.agent_id)
     if (created) await selectAgent(created)
   } catch (e: any) {
-    showToast(e.message || '导入失败', 'error')
+    showToast(e.message || t('saasMisc.agentDef.toast.importFailed'), 'error')
   } finally { importing.value = false }
 }
 
@@ -1555,7 +1560,7 @@ async function confirmConflictImport() {
   if (!pendingImportPayload) return
   if (conflictMode.value === 'rename') {
     if (!renameId.value.trim()) {
-      showToast('请填写新 Agent ID', 'error')
+      showToast(t('saasMisc.agentDef.toast.fillNewAgentId'), 'error')
       return
     }
     await doImport({
@@ -1588,7 +1593,7 @@ onMounted(async () => {
         applyBuiltinPrefill(JSON.parse(raw))
       } catch (e) {
         console.error('解析内置数字员工预填数据失败', e)
-        showToast('预填数据解析失败，请手动创建', 'error')
+        showToast(t('saasMisc.agentDef.toast.prefillFailed'), 'error')
       }
     }
   }
