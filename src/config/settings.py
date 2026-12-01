@@ -1137,6 +1137,14 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
     if os.getenv('WEB_PUSH_VAPID_PREVIOUS_KEYS') is not None:
         push_cfg['previous_keys'] = json.loads(os.environ['WEB_PUSH_VAPID_PREVIOUS_KEYS'])
 
+    stun_urls = os.getenv("SCREEN_STREAM_STUN_URLS")
+    if stun_urls is not None:
+        screen_cfg = yaml_config.get("screen_stream")
+        if screen_cfg is None:
+            screen_cfg = yaml_config["screen_stream"] = {}
+        if isinstance(screen_cfg, dict):
+            screen_cfg["stun_urls"] = [url.strip() for url in stun_urls.split(",") if url.strip()]
+
     releases_cfg = yaml_config.get("runtime_releases") or {}
     yaml_config["runtime_releases"] = releases_cfg
     for field in ("root", "acceptance_public_key", "production_public_key"):
