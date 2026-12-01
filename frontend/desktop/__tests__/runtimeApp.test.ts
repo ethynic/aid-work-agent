@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RuntimeApp from '../RuntimeApp.vue'
-import type { RuntimeManagementPort, ScreenState } from '../features/runtime/contracts'
+import type { PluginSummary, RuntimeManagementPort, ScreenState } from '../features/runtime/contracts'
 import type { RuntimeLogsPort } from '../features/runtime/logContracts'
 import type { RuntimeReleasePort, RuntimeReleaseView } from '../features/runtime/releaseContracts'
 
@@ -14,7 +14,10 @@ afterEach(() => {
   else Reflect.deleteProperty(window, 'agentDesktop')
 })
 
-function host(paired: boolean) {
+function host(paired: boolean, plugins: PluginSummary[] = [{
+  installation_id: 'installed-one', plugin_id: 'test-plugin', release_id: 'test-release',
+  display_name: '已安装示例插件', version: '1.0.0', enabled: true, ready: true,
+}]) {
   const server = paired ? 'https://original.example' : null
   const port = {
     automaticConnection: true,
@@ -40,8 +43,7 @@ function host(paired: boolean) {
         ...(paired ? { device: { device_id: 'preserved-device', name: '原设备' } } : {}),
       } }
       if (request.method === 'plugins.list') return { ...base, result: {
-        ...instance, plugins: [{ installation_id: 'installed-one', plugin_id: 'test-plugin',
-          release_id: 'test-release', display_name: '已安装示例插件', version: '1.0.0', enabled: true, ready: true }],
+        ...instance, plugins,
       } }
       return { ...base, result: { operation_id: 'operation-one', operation: 'disable', status: 'succeeded', code: 0, error: '' } }
     }),
@@ -180,6 +182,65 @@ describe('Runtime application tabs', () => {
     expect(releasePort.openInstaller).not.toHaveBeenCalled()
     await settings.findAll('button').find(button => button.text() === '打开安装包')!.trigger('click')
     expect(releasePort.openInstaller).toHaveBeenCalledWith('2.1.0')
+  })
+
+  it('uses the same product names in the connection summary, plugin lists and action dialogs', async () => {
+    const products = [
+      ['ai.aidwork.boss-recruiting', 'BOSS 直聘', 'BOSS 招聘', 'B'],
+      ['ai.aidwork.wecom', '企业微信 CLI', '企业微信', '企'],
+      ['ai.aidwork.weixin', '微信客户端', '微信', '微'],
+      ['ai.aidwork.browser', '原生浏览器 MCP', '浏览器', '浏'],
+      ['custom.local', '自定义插件', '自定义插件', '自'],
+    ] as const
+    const port = host(true, products.map(([id, displayName]) => ({
+      installation_id: id, plugin_id: id, display_name: displayName, release_id: 'release',
+      enabled: true, ready: true, version: '1.2.0',
+    })))
+    const state: RuntimeReleaseView = {
+      channel: 'acceptance', currentVersion: '2.0.0', preferences: { runtime: false, plugins: false },
+      available: true, busy: false, catalog: [
+        ...products.map(([id], index) => ({
+          id, version: index === 0 ? '1.2.1' : '1.2.0', installedVersion: '1.2.0',
+          action: index === 0 ? 'upgrade' as const : 'installed' as const,
+        })),
+        { id: 'custom.online', version: '1.0.0', action: 'install' },
+      ],
+    }
+    const releasePort = {
+      getState: vi.fn(async () => state), onState: vi.fn(() => vi.fn()), check: vi.fn(async () => {}),
+      savePreferences: vi.fn(async () => {}), installPlugin: vi.fn(async () => {}),
+      downloadRuntime: vi.fn(async () => {}), openInstaller: vi.fn(async () => {}),
+    }
+    const { wrapper } = render(port, undefined, releasePort)
+    await flushPromises()
+    const summary = wrapper.get('[aria-labelledby="runtime-plugin-summary-title"]')
+    expect(summary.findAll('li strong').map(item => item.text())).toEqual(products.map(([, , name]) => name))
+    await navigate(wrapper, '插件')
+    const installed = wrapper.get('#runtime-installed-panel')
+    const expected = products.map(([, , name, icon]) => [name, icon])
+    const presentation = (panel: typeof installed) => panel.findAll('.console-plugin-row').map(row => [
+      row.get('h3').text(), row.get('.console-plugin-icon').text(),
+    ])
+    expect(presentation(installed)).toEqual(expected)
+    await installed.get('[aria-label="管理 BOSS 招聘"]').trigger('click')
+    expect(wrapper.get('#runtime-manage-plugin-title').text()).toBe('管理 BOSS 招聘')
+    await press(wrapper, '卸载')
+    expect(wrapper.get('dialog').text()).toContain('确认卸载 BOSS 招聘')
+    await press(wrapper, '取消')
+    await press(wrapper, '关闭')
+    await press(wrapper, '升级')
+    expect(wrapper.get('#runtime-upgrade-plugin-title').text()).toBe('升级 BOSS 招聘')
+    await press(wrapper, '取消')
+
+    await press(wrapper, '插件中心')
+    const center = wrapper.get('#runtime-center-panel')
+    expect(presentation(center)).toEqual([...expected, ['custom.online', 'c']])
+    await center.findAll('.console-plugin-row')[0]!.get('button').trigger('click')
+    expect(center.get('#runtime-catalog-confirm-title').text()).toBe('升级 BOSS 招聘')
+    await press(wrapper, '确认升级')
+    expect(releasePort.installPlugin).toHaveBeenCalledWith({ id: 'ai.aidwork.boss-recruiting', version: '1.2.1' })
+    await center.findAll('.console-plugin-row')[products.length]!.get('button').trigger('click')
+    expect(center.get('#runtime-catalog-confirm-title').text()).toBe('安装 custom.online')
   })
 
   it('opens first pairing on demand, uses the saved address and clears the code on cancellation', async () => {

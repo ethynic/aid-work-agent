@@ -24,12 +24,33 @@ interface Snapshot {
   docSW: number
   vvScale: number | null
   vvWidth: number | null
+  vvHeight: number | null
   vvOffsetLeft: number | null
   vvOffsetTop: number | null
+  /** 消息列表滚动位置：scrollTop/clientHeight/scrollHeight，核验是否在底部 */
+  scTop: number | null
+  scCH: number | null
+  scSH: number | null
 }
 
 const MAX_HISTORY = 60
-const history: Snapshot[] = []
+const HISTORY_STORAGE_KEY = 'webc_diag_history'
+const history: Snapshot[] = loadHistory()
+
+/** 历史持久化到 sessionStorage：复制报告前若页面刷新（复现问题常伴随刷新），
+ * 内存历史会丢，导致报告缺少聚焦/resize 关键事件（2026-11-30 华为首次点击排查） */
+function loadHistory(): Snapshot[] {
+  try {
+    const raw = sessionStorage.getItem(HISTORY_STORAGE_KEY)
+    return raw ? (JSON.parse(raw) as Snapshot[]) : []
+  } catch {
+    return []
+  }
+}
+
+function persistHistory(): void {
+  try { sessionStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history)) } catch { /* 隐私模式等场景忽略 */ }
+}
 
 function now(): string {
   const d = new Date()
@@ -40,6 +61,7 @@ function now(): string {
 interface DiagRefs {
   getTextarea: () => HTMLTextAreaElement | null
   getScrollContainer: () => HTMLElement | null
+  getRoot: () => HTMLElement | null
 }
 
 /** 采集当前布局快照 + 溢出元素明细，拼成可读文本 */
@@ -50,10 +72,14 @@ function collectReport(tag: string, refs: DiagRefs): string {
   lines.push(`== webC 布局诊断 [${tag}] @ ${now()} ==`)
   lines.push(`UA: ${navigator.userAgent}`)
   lines.push(`dpr: ${window.devicePixelRatio}`)
+  lines.push(`pointer: coarse: ${window.matchMedia('(pointer: coarse)').matches}`)
+  lines.push(`meta viewport: ${document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '缺失'}`)
   lines.push(`window.innerWidth/Height: ${window.innerWidth}/${window.innerHeight}`)
   lines.push(`docEl.clientWidth/Height: ${doc.clientWidth}/${doc.clientHeight}`)
   lines.push(`docEl.scrollWidth: ${doc.scrollWidth}  body.scrollWidth: ${document.body.scrollWidth}`)
   lines.push(`scrollX/Y: ${Math.round(window.scrollX)}/${Math.round(window.scrollY)}`)
+  const root = refs.getRoot()
+  if (root) lines.push(`根容器高度: ${Math.round(root.getBoundingClientRect().height)}px  行内height: ${root.style.height || '(未设置)'}`)
   if (vv) {
     lines.push(`visualViewport: width=${Math.round(vv.width)} height=${Math.round(vv.height)} scale=${vv.scale.toFixed(4)} offsetLeft=${Math.round(vv.offsetLeft)} offsetTop=${Math.round(vv.offsetTop)}`)
     if (vv.scale > 1.01 || Math.round(vv.width) < window.innerWidth) {
@@ -92,6 +118,7 @@ function collectReport(tag: string, refs: DiagRefs): string {
 /** 快照入历史并打到 console（vConsole 面板可见） */
 function logSnapshot(tag: string, refs: DiagRefs): void {
   const vv = window.visualViewport
+  const sc = refs.getScrollContainer()
   const snap: Snapshot = {
     ts: now(),
     tag,
@@ -101,11 +128,16 @@ function logSnapshot(tag: string, refs: DiagRefs): void {
     docSW: document.documentElement.scrollWidth,
     vvScale: vv ? Math.round(vv.scale * 10000) / 10000 : null,
     vvWidth: vv ? Math.round(vv.width) : null,
+    vvHeight: vv ? Math.round(vv.height) : null,
     vvOffsetLeft: vv ? Math.round(vv.offsetLeft) : null,
     vvOffsetTop: vv ? Math.round(vv.offsetTop) : null,
+    scTop: sc ? Math.round(sc.scrollTop) : null,
+    scCH: sc ? sc.clientHeight : null,
+    scSH: sc ? sc.scrollHeight : null,
   }
   history.push(snap)
   if (history.length > MAX_HISTORY) history.shift()
+  persistHistory()
   console.log(`[webC诊断] ${tag}\n${collectReport(tag, refs)}`)
 }
 
@@ -133,7 +165,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 /** 诊断历史拼成复制文本：快照流水 + 当前完整明细 */
 function buildCopyText(refs: DiagRefs): string {
   const rows = history.map(s =>
-    `${s.ts} [${s.tag}] inner=${s.innerW} client=${s.clientW} docSW=${s.docSW} vv.scale=${s.vvScale} vv.w=${s.vvWidth} vv.dx=${s.vvOffsetLeft}`)
+    `${s.ts} [${s.tag}] inner=${s.innerW}x${s.innerH} vv.scale=${s.vvScale} vv.h=${s.vvHeight} vv.dy=${s.vvOffsetTop} 消息区=${s.scTop}/${s.scCH}/${s.scSH}`)
   return `webC 真机诊断报告\n${rows.join('\n')}\n\n${collectReport('复制时快照', refs)}`
 }
 

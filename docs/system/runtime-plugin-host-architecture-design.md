@@ -441,10 +441,20 @@ ZIP至少包含可读摘要、manifest和选定时段的结构化证据；manife
 
 ### 17.2 发行索引和客户下载
 
-1. Codeup 源码标签关联发行说明。按[打包手册](../guides/deployment/runtime-boss-release-guide.md)在干净的本地 Windows 工作区，从已批准的源码 SHA 用 `release-batch.ps1` 产出 Runtime Windows x64 EXE、BOSS 和 WeCom 的 `.aidplugin.zip`，微信等独立插件沿手册各自入口构建。当前微信验收包的发布根标记为 `test_only`，正式目录仅展示经相应通道签名及授权的实际插件。Runtime EXE 超出 Codeup Release 单附件上限，三个独立安装制品由发布人员放入现有服务的专用发行目录，组合 ZIP 继续用于人工交付。2.0.0 无需开通 Flow 或 Packages。按产品、平台、通道与不可复用的版本归档，保留 `build-info.json`、摘要和验包记录。 [云效与实包核验](../research/runtime-yunxiao-artifact-distribution.md)
+已安装和插件中心共用 Provider 的产品显示名。两个列表的状态与版本列固定对齐，操作列为升级与管理保留宽度，窄窗时操作移到下一行。在线索引仍使用原 Provider ID。BOSS 验收包的默认版本与已交付版本基线同步。
+
+1. Codeup 源码标签关联发行说明。按[打包手册](../guides/deployment/runtime-boss-release-guide.md)在 Windows 从已批准的源码用 `release-batch.ps1` 独立构建 Runtime Windows x64 EXE，或 BOSS、企业微信、微信、浏览器中一个插件的 `.aidplugin.zip`。Runtime 传本次发行版本，插件默认读取源码版本。微信和浏览器沿用 `test_only` 验收发布根，正式目录只接受经相应通道签名及授权的插件。Runtime EXE 超出 Codeup Release 单附件上限，独立安装制品沿用业务服务的专用发行目录，每件交付各有 ZIP、摘要和验包记录。 [云效与实包核验](../research/runtime-yunxiao-artifact-distribution.md)
 2. 发布步骤唯一生成 `schema_version=1` 更新索引并对原始字节签名。索引包含通道、适用范围、单调序号、有效期和条目。条目记录产品/插件 ID、产品版本、不可变制品 ID、平台、长度、SHA-256、兼容范围与安装模式。发行只在可下载且回读摘要一致后原子提升索引。客户端使用内置发行公钥核验签名，并在应用之前检查通道、适用性、有效期、上次已接受序号及摘要、是否撤回和当前真实版本。撤回通过更新发布索引完成。插件仍经现有发布者签名验证和就绪检查。签名索引与 Windows 安装器签名分别核验。
 3. Runtime 通过已配对企业服务的同源 HTTPS 读取发布索引并请求不可变制品。服务端为索引及每次制品请求核对设备身份和授权范围，从已批准索引取得制品路径，经 `X-Accel-Redirect` 交由 Nginx 的 `internal` 位置分发。首版用整包，按同一制品 ID 和摘要通过 Range 重试续传。部署沿既有下载接口配置约定覆盖三个站点模板，对该下载路由核对实际限速和回源容量。日志省略凭据和内部文件路径。尚未配对、服务使用历史 HTTP 或无发布接口时，旧执行和离线 ZIP 正常工作，在线入口说明可用性。
 4. 独立 Runtime 由 Main 管理检查、下载和校验，复用已有 Windows 覆盖安装器。当前没有 Authenticode 签名能力，2.0.0 的 Runtime 条目使用 `install_mode=manual`。历史 1.x 通过既有人工交付安装 2.0.0。Windows 代码签名与发布清单的 Ed25519 验签分别处理，插件沿用已有 Ed25519 发布者签名。未来取得可信 Windows 代码签名并通过同用户静默覆盖验收后，再新增 Runtime 自动安装模式。
+
+agent2 已启用分发时，代码发布脚本把 Runtime 制品 Compose 配置与 API 重建一起应用。既有宿主制品仓库仍由制品发布器维护，并只读挂载进 API。已配置分发但目录或 Compose 文件缺失时，在重建 API 前作出明确诊断。代码发布收尾检查新 API 容器是否获取同一宿主目录的只读挂载。环境没有配置分发时，沿既有部署流程。 [agent2 在线发布教程](../guides/deployment/agent2-runtime-release-walkthrough.md)
+
+agent2 验收制品发布复用统一打包产物。Windows 发布入口读取上一份已签名索引，沿用设备范围和未指定的组件，按本次操作生成并签名完整新索引。服务器先检查当前索引是否仍与发布预览所依据的版本一致，再完成制品、版本登记和索引的切换。续期和撤回也走同一入口。设备分发契约仍沿用第 8.5 节。
+
+Windows 批次打包默认本地交付。显式选择 `-PublishTo agent2` 后，统一入口在批次及外层 ZIP 验证完成时把本次交付目录交给现有验收发布器。独立入口用于补发已有批次、续期和撤回。正式渠道接入以正式签名验收为前置条件。
+
+Windows 本地交付按 `<组件>/<版本>/` 归档，交付目录、ZIP 和摘要三者并列。发布回执指向本次已校验的批次。补发传具体批次目录，可以一次激活多个独立批次。线上索引继续按内容摘要和既有 Provider 身份寻址。 [发布教程](../guides/deployment/agent2-runtime-release-walkthrough.md)
 
 ### 17.3 自动更新与失败恢复
 

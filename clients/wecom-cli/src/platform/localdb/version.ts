@@ -24,10 +24,14 @@ import { readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ExecFileFn } from '../environment.js'
 
-/** 默认命令执行：只读命令，5s 超时，不弹窗（与 environment.ts 的 defaultExecFile 同语义；该 helper 未导出，为不动现有文件在此等义复制） */
-const defaultExecFile: ExecFileFn = (file, args) =>
+const PROCESS_PROBE_TIMEOUT_MS = 15_000
+export const VERSION_PROBE_TIMEOUT = 'VERSION_PROBE_TIMEOUT'
+export const VERSION_PROBE_TIMEOUT_MESSAGE = `企业微信运行版本探测超时（${PROCESS_PROBE_TIMEOUT_MS / 1000} 秒），请稍后重试，或运行 aid-wecom doctor --localdb 重新检查`
+
+/** 默认命令执行：只读、不弹窗，保持 Node 子进程错误类型供探测分流。 */
+const defaultExecFile: ExecFileFn = (file, args, timeout) =>
   new Promise((resolve, reject) => {
-    execFile(file, args, { timeout: 5000, windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
+    execFile(file, args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
       if (err) reject(err)
       else resolve({ stdout: String(stdout) })
     })
@@ -76,6 +80,8 @@ export interface DetectInstallDeps {
 
 export interface InstallInfo {
   installed: boolean
+  /** 运行版本探测已超时；安装路径等诊断字段不能替代运行证据。 */
+  process_probe_timed_out?: true
   /** 进程命中=运行进程 executable；进程不可得时为安装目录探测结果（仅诊断） */
   exe_path: string | null
   /**
@@ -239,7 +245,8 @@ export async function detectInstall(deps: DetectInstallDeps = {}): Promise<Insta
   const installRoot = deps.installRoot ?? DEFAULT_INSTALL_ROOT
   const appData = deps.appData ?? process.env.APPDATA
 
-  // ① 进程探测（版本权威来源；PowerShell 缺失/超时/输出异常一律视为无进程）
+  // ① 进程探测（版本权威来源；命令失败时仍可采集安装目录诊断）
+  let probeTimedOut = false
   let processInfo = {
     exe_path: null,
     version: null,
@@ -260,10 +267,14 @@ export async function detectInstall(deps: DetectInstallDeps = {}): Promise<Insta
         : Number.isInteger(deps.processPid) && deps.processPid > 0
           ? PROCESS_PROBE_SCRIPT.replace("Name=''WXWork.exe''", `Name=''WXWork.exe'' AND ProcessId=${deps.processPid}`)
           : "throw 'invalid process PID'",
-    ])
+    ], PROCESS_PROBE_TIMEOUT_MS)
     processInfo = parseProcessProbeOutput(stdout)
-  } catch {
-    // 回退安装目录探测
+  } catch (err) {
+    // execFile 因 timeout 杀死子进程：killed=true、code=null、signal=SIGTERM。
+    // 保留明确的系统超时错误，同时排除命令缺失、非零退出、输出超限和外部信号。
+    const failure = err as { code?: unknown; killed?: boolean; signal?: unknown } | null
+    probeTimedOut = failure?.code === 'ETIMEDOUT' ||
+      (failure?.killed === true && failure.code === null && failure.signal === 'SIGTERM')
   }
 
   let exePath: string | null = null
@@ -292,6 +303,7 @@ export async function detectInstall(deps: DetectInstallDeps = {}): Promise<Insta
 
   return {
     installed: exePath !== null,
+    ...(probeTimedOut ? { process_probe_timed_out: true } : {}),
     exe_path: exePath,
     version,
     version_source: versionSource,

@@ -27,10 +27,11 @@ import type { AttachmentInfo } from '@/types'
 import { EXCEL_MAX_PREVIEW_BYTES, OFFICE_DOC_MAX_PREVIEW_BYTES } from '@/utils/officePreview'
 
 // pptx-preview 首次动态 import 会牵引 echarts 大依赖，vite-node 下需要真实耗时，
-// 排空微任务不够 —— 文件级预热一次，后续组件内 import 走模块缓存
+// 排空微任务不够 —— 文件级预热一次，后续组件内 import 走模块缓存。
+// 超时 120s：WSL /mnt/d 磁盘 IO 下该 import 实测可超 30s 默认值（存量 flaky 修复 2026-11-30）
 beforeAll(async () => {
   await import('pptx-preview')
-}, 30_000)
+}, 120_000)
 
 const FIXTURE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../fixtures/office')
 const MULTISHEET_XLSX = readFileSync(resolve(FIXTURE_DIR, 'multisheet.xlsx'))

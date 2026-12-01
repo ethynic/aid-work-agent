@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootEl" class="h-screen chat-root flex flex-col bg-canvas touch-manipulation" :class="{ 'embed-mode': isEmbed }">
+  <div ref="rootEl" class="h-screen chat-root relative flex flex-col bg-canvas touch-manipulation" :class="{ 'embed-mode': isEmbed }">
     <!-- 页头（iframe embed 模式隐藏，设计 §4.5） -->
     <header v-if="!isEmbed" class="flex items-center gap-3 px-4 py-3 bg-surface border-b border-default">
       <img v-if="logoUrl" :src="logoUrl" alt="Logo" class="w-9 h-9 rounded-full object-cover shrink-0 border border-default" />
@@ -162,10 +162,21 @@
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </label>
+            <!-- 全屏编辑入口（微信 ⤢ 同位置）：有文字时出现，长文本可进入全屏层编辑 -->
+            <button
+              v-if="inputText.trim()"
+              class="shrink-0 text-muted hover:text-primary-600 p-2"
+              title="全屏输入"
+              @click="expandInput"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
+                <path d="M14 3h7v7M21 3l-8 8M10 21H3v-7M3 21l8-8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
             <textarea
               ref="inputEl"
               v-model="inputText"
-              class="flex-1 resize-none border border-default rounded-xl px-3 py-2 text-sm text-default focus:outline-none focus:ring-1 focus:ring-primary-400 bg-canvas"
+              class="flex-1 resize-none overflow-y-auto border border-default rounded-xl px-3 py-2 text-sm text-default focus:outline-none focus:ring-1 focus:ring-primary-400 bg-canvas"
               :rows="1"
               :disabled="submitting"
               placeholder="输入消息…"
@@ -176,6 +187,33 @@
             <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 全屏编辑模式（微信同款）：覆盖整页，与普通输入框共用 inputText；
+         键盘适配依赖根容器 visualViewport 高度钉定（触屏设备），编辑区始终位于键盘上方；
+         Enter 在全屏层改为换行（微信语义），发送走按钮 -->
+    <div v-if="isExpanded" class="absolute inset-0 z-40 bg-canvas flex flex-col">
+      <div class="flex items-center gap-2 px-4 py-3 bg-surface border-b border-default">
+        <button class="text-muted hover:text-default p-1" title="收起" @click="collapseInput">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
+            <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <span class="text-sm text-muted">全屏输入</span>
+      </div>
+      <textarea
+        ref="expandedEl"
+        v-model="inputText"
+        class="flex-1 w-full resize-none px-4 py-4 bg-transparent text-default focus:outline-none placeholder-gray-400"
+        :disabled="submitting"
+        placeholder="输入消息…"
+        @paste="onPaste"
+      ></textarea>
+      <div class="border-t border-default bg-surface px-4 py-3 flex justify-end gap-2">
+        <BaseButton intent="secondary" @click="collapseInput">收起</BaseButton>
+        <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submitFromExpanded">发送</BaseButton>
+        <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
       </div>
     </div>
 
@@ -192,7 +230,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, nextTick } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   buildIdentityQuery, getBootstrap, postChat, uploadFile, cancelRunner,
@@ -294,6 +332,7 @@ function enableDiagnostics() {
       m.setupWebCDiagnostics({
         getTextarea: () => inputEl.value,
         getScrollContainer: () => scrollContainer.value,
+        getRoot: () => rootEl.value,
       }))
     .catch((e) => {
       // 加载失败必须用户可见（真机上没有 console 可看）
@@ -323,7 +362,106 @@ function onPageTap() {
 /** 回焦输入框：流式期间 textarea 被 disabled 导致焦点丢失，每轮结束后自动归还 */
 async function focusInput() {
   await nextTick()
-  inputEl.value?.focus()
+  if (isExpanded.value) expandedEl.value?.focus()
+  else inputEl.value?.focus()
+}
+
+// ============== 输入框自动增高 + 全屏编辑（2026-11-30 反馈，微信同款） ==============
+// 自动增高：输入时按 scrollHeight 撑高，1 行起、上限约 9 行（超出内部滚动）；
+// 清空（发送/切换会话）后由 inputText watcher 收回 1 行。
+// 全屏编辑：⤢ 按钮进入覆盖整页的编辑层，Enter 改为换行（发送靠按钮），与微信语义一致。
+
+/** 输入框最大高度（px）：移动端 16px 字号 20px 行高 × 9 行 + 上下内边距/边框 */
+const INPUT_MAX_HEIGHT = 200
+/** 全屏编辑模式开关（全屏层与普通输入框共用 inputText） */
+const isExpanded = ref(false)
+const expandedEl = ref<HTMLTextAreaElement | null>(null)
+
+function autoResizeTextarea() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  const cs = window.getComputedStyle(el)
+  const borderVertical = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)
+  el.style.height = Math.min(el.scrollHeight + borderVertical, INPUT_MAX_HEIGHT) + 'px'
+}
+
+watch(inputText, () => { void nextTick(autoResizeTextarea) })
+
+async function expandInput() {
+  isExpanded.value = true
+  await nextTick()
+  const el = expandedEl.value
+  if (!el) return
+  el.focus()
+  // 光标移到末尾，续写体验
+  el.selectionStart = el.selectionEnd = el.value.length
+}
+
+async function collapseInput() {
+  isExpanded.value = false
+  await nextTick()
+  autoResizeTextarea()
+  if (!submitting.value) inputEl.value?.focus()
+}
+
+/** 全屏层发送：先收起再走统一 submit（清空 inputText 会联动收回普通输入框高度） */
+function submitFromExpanded() {
+  isExpanded.value = false
+  void submit()
+}
+
+// ============== 移动端软键盘适配（2026-11-30 反馈） ==============
+// 现象：智能体流式回答时点输入框，软键盘弹出遮挡回复内容。
+// 根因：iOS WKWebView/微信与 Android Chrome（默认 resizes-visual）键盘弹出
+// 均不收缩布局视口，100dvh 根容器保持全屏高，输入区与消息流底部被键盘盖住。
+// 修复：触屏设备上把根容器高度钉到 visualViewport.height，键盘弹出即收缩，
+// 输入区自然位于键盘上方；收缩前若在消息底部，收缩后回底，流式回复保持可见。
+// Android Chrome 108+ 另配合 viewport meta 的 interactive-widget=resizes-content
+// （frontend/index.html），键盘弹出直接收缩布局视口，与本逻辑叠加结果一致。
+const KEYBOARD_SHRINK_THRESHOLD = 10
+
+function onVisualViewportChange() {
+  const vv = window.visualViewport
+  const root = rootEl.value
+  if (!vv || !root) return
+  const coarse = window.matchMedia('(pointer: coarse)').matches
+  // 仅触屏设备处理（桌面窗口缩放触发的 vv 变化不干预）
+  if (!coarse) return
+  const prevHeight = root.getBoundingClientRect().height
+  // 真机排查（华为键盘遮挡 2026-11-30）：每次视口变化输出关键值，vConsole 启用后可见。
+  // 判读：聚焦输入框后 vv.height 不收缩 -> 键盘覆盖模式（vv 未参与），交互 meta 未生效
+  console.log(`[webC键盘适配] vv.h=${Math.round(vv.height)} vv.dy=${Math.round(vv.offsetTop)} scale=${vv.scale.toFixed(3)} innerH=${window.innerHeight} rootH=${Math.round(prevHeight)} scrollY=${Math.round(window.scrollY)}`)
+  // 双指缩放态（scale > 1）时 vv.height 变小不代表键盘弹出，不调整
+  if (vv.scale > 1.01) return
+  // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
+  if (window.scrollY > 0) window.scrollTo(0, 0)
+  root.style.height = `${vv.height}px`
+  // 键盘弹出导致容器收缩（2026-11-30 华为真机定版）：无条件回底。
+  // 此前仅 nearBottom 时回底，看历史时弹键盘后最新消息落到可视区外，
+  // 被感知为「键盘遮挡最下面的消息」。键盘弹出是明确的交互意图，
+  // 回底让最新消息与流式回复始终可见；关闭键盘不回跳（保留在底部）。
+  if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD) {
+    console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，回底`)
+    void scrollToBottomAfterRender()
+    scheduleKeyboardOpenRescroll()
+  }
+}
+
+/** 键盘弹出回底后的延迟补滚：XWEB 首次弹键盘时内核收缩布局相对 resize 事件
+ * 异步完成，nextTick 回底可能滚到旧布局的底部，内核随后再收缩且不再发事件，
+ * 最新消息留在可视区外（真机表现：首次点击遮挡、第二次正常）。
+ * 延迟补滚在布局稳定后再次回底；键盘已收起则不干预（用户可能已上翻）。 */
+function scheduleKeyboardOpenRescroll() {
+  for (const delay of [200, 500]) {
+    setTimeout(() => {
+      const vv = window.visualViewport
+      if (!vv) return
+      // 键盘已收起（vv 高度回到接近 innerHeight）时不再干预
+      if (vv.height > window.innerHeight - 20) return
+      scrollToBottom()
+    }, delay)
+  }
 }
 
 // ============== 过程状态克制呈现（2026-11-25，小屏单行状态位） ==============
@@ -369,6 +507,8 @@ onBeforeUnmount(() => {
   rootEl.value?.removeEventListener('pointerdown', onPageTap)
   document.removeEventListener('visibilitychange', onVisibilityOrFocus)
   window.removeEventListener('focus', onVisibilityOrFocus)
+  window.visualViewport?.removeEventListener('resize', onVisualViewportChange)
+  window.visualViewport?.removeEventListener('scroll', onVisualViewportChange)
 })
 
 const canSubmit = computed(() => (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0))
@@ -396,6 +536,8 @@ onMounted(async () => {
   rootEl.value?.addEventListener('pointerdown', onPageTap)
   document.addEventListener('visibilitychange', onVisibilityOrFocus)
   window.addEventListener('focus', onVisibilityOrFocus)
+  window.visualViewport?.addEventListener('resize', onVisualViewportChange)
+  window.visualViewport?.addEventListener('scroll', onVisualViewportChange)
   identity.value = buildIdentityQuery(configId.value, route.query as Record<string, unknown>)
   try {
     const data = await getBootstrap(tenantId.value, configId.value, identity.value)

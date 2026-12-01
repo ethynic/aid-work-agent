@@ -263,6 +263,25 @@ test('doctor 引导阶段失败（未登录）：success=false + steps + guidanc
   }
 })
 
+test('doctor 工具将版本探测超时带入摘要与结构化结果', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wc-cfg-doctor-timeout-'))
+  try {
+    const deps = makeDoctorDeps()
+    const detectInstall = deps.detectInstallFn!
+    deps.detectInstallFn = async opts => ({
+      ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true,
+    })
+    const result = await runDoctorTool({ env: ENV_INJECT, localAppData: home, localdbDeps: deps, probeAccountFn: async () => CURRENT })
+    assert.equal(result.success, true)
+    assert.match(result.message, /运行版本探测超时.*重试/)
+    const report = localdbOf(result)
+    assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(report.mode_decision.mode, 'unset')
+    assert.equal(report.localdb_ready, false)
+    assert.equal(report.state_saved, false)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 test('doctor 身份不可确认：self_user_id 缺省且工具不报错', async () => {
   const home = mkdtempSync(join(tmpdir(), 'wc-cfg-doctor-id-'))
   try {

@@ -38,6 +38,12 @@ TARGET_ACTIVE = 'active'
 TARGET_HALTED = 'halted'
 TARGET_REMOVED = 'removed'
 
+# 旧监控按原样落库的只读回执缺失码。发送结果未知保留在待核对批次。
+MONITOR_READ_RECOVERY_REASONS = ('EXECUTION_UNKNOWN', 'TIMEOUT')
+MONITOR_TARGET_CONDITION = (
+    "(s.status='active' OR (s.status='halted' AND s.halted_reason=ANY(%s)))"
+)
+
 # 批次状态（契约 §4 冻结清单）
 BATCH_PENDING = 'pending'
 BATCH_RUNNING = 'running'
@@ -488,6 +494,56 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
 
 # ==================== 启动（基线与 web_session 登记） ====================
 
+def monitor_target_needs_baseline(target):
+    return (target.get('status') == TARGET_HALTED
+            and target.get('halted_reason') in MONITOR_READ_RECOVERY_REASONS)
+
+
+def _start_targets(cursor, tenant_id, task_id, *, for_update=False):
+    return [target for target in _task_targets(
+        cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE, TARGET_HALTED), for_update=for_update)
+        if target['status'] == TARGET_ACTIVE or monitor_target_needs_baseline(target)]
+
+
+def _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline):
+    # A fresh baseline must never advance over an undecided reply or unknown send.
+    cursor.execute(
+        '''UPDATE bs_wecom_proxy_task_sessions s
+           SET status=%s, halted_reason=NULL, halted_at=NULL, wb1_cursor=%s,
+               source_generation=%s, latest_seen_msg_id=%s, processed_position=%s,
+               updated_at=CURRENT_TIMESTAMP, last_checked_at=CURRENT_TIMESTAMP
+           WHERE s.id=%s AND s.tenant_id=%s AND s.task_id=%s
+             AND s.status=%s AND s.halted_reason=ANY(%s)
+             AND NOT EXISTS (
+                 SELECT 1 FROM bs_wecom_proxy_batches b
+                  WHERE b.tenant_id=s.tenant_id AND b.session=s.session AND b.status=ANY(%s)
+             )''',
+        (TARGET_ACTIVE, baseline['cursor'], baseline['generation'], baseline['watermark'],
+         baseline['watermark'], target_id, tenant_id, task_id, TARGET_HALTED,
+         list(MONITOR_READ_RECOVERY_REASONS), [*BATCH_UNDECIDED, BATCH_RUNNING]))
+    return cursor.rowcount == 1
+
+
+def resume_running_monitor_target(item, baseline):
+    """Record a verified fresh watermark on the same running task and target."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        task = _task_for_update(cursor, item['tenant_id'], item['user_id'], item['task_id'])
+        if task['status'] != TASK_RUNNING or task['stop_requested']:
+            return False
+        if (str(task['device_id']) != str(item['device_id'])
+                or task['wecom_account_id'] != baseline['self_user_id']):
+            return False
+        _lock_start(cursor, item['tenant_id'], task['wecom_account_id'])
+        if _running_session_owners(cursor, item['tenant_id'], task['wecom_account_id'],
+                                   item['task_id'], [item['session']]):
+            return False
+        if not _restore_monitor_target(cursor, item['tenant_id'], item['task_id'], item['target_id'], baseline):
+            return False
+        conn.commit()
+    return True
+
+
 def start_prep(tenant_id, user_id, task_id):
     """启动前置核对（DB 侧）：状态、目标与同账号同会话归属冲突预检。
 
@@ -501,7 +557,7 @@ def start_prep(tenant_id, user_id, task_id):
             raise _err('PROXY_TASK_DELETED', '任务已删除，不可启动')
         if task['status'] == TASK_RUNNING:
             raise _err('PROXY_STATE_CONFLICT', '任务已在运行中')
-        targets = _task_targets(cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE,))
+        targets = _start_targets(cursor, tenant_id, task_id)
         if not targets:
             raise _err('PROXY_NO_TARGETS', '任务没有启用的会话目标，请先编辑添加', 409)
         conflicts = _running_session_owners(cursor, tenant_id, task['wecom_account_id'],
@@ -560,10 +616,10 @@ def request_target_recovery(tenant_id, user_id, task_id, target_id):
 
 
 def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, baselines):
-    """启动落位：核对账号一致与归属唯一，建缺失基线并登记 web_session_id。
+    """启动落位：核对账号一致与归属唯一，建缺失基线、恢复只读监控并登记 web_session_id。
 
     - baselines：{locator: {'cursor','generation','watermark'}}，仅覆盖
-      wb1_cursor 为空（尚未建基线）的目标；编辑加入时已记水位的基线不覆盖；
+      wb1_cursor 为空的目标或历史只读丢回执的停住目标；正常已建基线保持；
     - 账号一致性以受信读取返回的 self_user_id 核对（运行条件，不要求配置工具）；
     - 归属唯一性在同账号 advisory lock 事务内权威复核，冲突明确报错。
     """
@@ -582,8 +638,7 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
         publish_opening = not task['has_started'] and task['opening_message'] is not None
         if publish_opening:
             lock_device_group_in_tx(cursor, task)
-        targets = _task_targets(cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE,),
-                                for_update=True)
+        targets = _start_targets(cursor, tenant_id, task_id, for_update=True)
         if not targets:
             raise _err('PROXY_NO_TARGETS', '任务没有启用的会话目标，请先编辑添加')
         conflicts = _running_session_owners(cursor, tenant_id, task['wecom_account_id'],
@@ -607,7 +662,13 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
                     '''UPDATE bs_wecom_proxy_task_sessions SET halted_reason=NULL,
                            halted_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=%s''',
                     (target['id'],))
-            if target['wb1_cursor'] is None:
+            if monitor_target_needs_baseline(target):
+                baseline = baselines.get(locator)
+                if baseline is None:
+                    raise _err('PROXY_BASELINE_MISSING', '监控恢复需要重新读取当前会话水位')
+                if not _restore_monitor_target(cursor, tenant_id, task_id, target['id'], baseline):
+                    raise _err('PROXY_BATCH_OCCUPIED', '会话还有待核对的回答批次，暂不能恢复监控')
+            elif target['wb1_cursor'] is None:
                 baseline = baselines.get(locator)
                 if baseline is None:
                     raise _err('PROXY_BASELINE_MISSING',

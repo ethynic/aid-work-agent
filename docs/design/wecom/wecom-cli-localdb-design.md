@@ -15,7 +15,7 @@ P11证实单独新插件并不满足当前客户机测试前提：当前Runtime�
 
 2026-11-10 构建机输入约定：acceptance 的 BOSS/WeCom 共用已登记的 `aidwork-acceptance-cli-v1`，未传 `-Signer` 时使用 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式参数优先，production 仍要求显式签名配置及公开根。WeCom 沿用已准备的仓库资产，缺失时从同一构建目录下的 `assets\localdb-python-final` 取用，缺件直接给出准备命令。签名与目标 Runtime 验包沿既有流程，`-Plan` 可在输入缺失时查看，构建输入路径见[打包手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
-2026-11-10 交付入口收口：`release-batch.ps1 -Component All` 在一个 `SourceRef` 上构建一次 Runtime，并分别生成、验签 BOSS 与 WeCom 的 `.aidplugin.zip`，以同批 Runtime 的实际资源逐包核验。已有单件和双件模式保留，单插件可用 `-TargetRuntimeResources` 核对目标 Runtime。默认输出到 Windows「下载」的 `AID-Work-Releases`，用户可覆盖输出目录，签名配置、构建资产和隔离临时目录仍在原构建位置。安装器、离线插件、外层交付 ZIP 与 BOSS 独立 npm tgz 的用途在[统一手册](../../guides/deployment/runtime-boss-release-guide.md)区分。只改打包和验包入口，使用现有 Runtime 信任和包格式。
+企微独立使用 `release-batch.ps1 -Component Wecom` 生成并验签 `.aidplugin.zip`。用 `-TargetRuntimeResources` 核对目标 Runtime，未指定时构建机会尝试其标准安装目录。默认输出到 Windows「下载」的 `AID-Work-Releases/wecom/<版本>/`。构建参数、公开信任和交付步骤见[统一手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
 ## P10 图片与文件时间线及按需读取（2026-10-30，设计草案）
 
@@ -331,7 +331,7 @@ MCP工具清单和schema_digest同源更新；Runtime受信wecom面从既有6项
 3. 产出：新算法/扫描策略实现 + **独立来源固定测试向量** + 矩阵条目。
 4. 真机冒烟通过 → 条目置 `validated` 随代码提交发布。
 
-精确版本登记仍用于发布完整兼容性结论。维护者根据结构指纹和验证结果更新矩阵，算法未变时复用同一实现。2026-10-27 的 5.0.13.6005 复核记录见开发计划 P6。同系列新构建在现有账号缓存有效时可按 6.2 节继续使用本地库。
+精确版本登记仍用于维护明确的版本记录与显式不可用拦截。维护者根据结构指纹和验证结果更新矩阵，算法未变时复用同一实现。2026-10-27 的 5.0.13.6005 复核记录见开发计划 P6。未登记的同前两段版本号（如 `5.0.x.y`）按 6.2 节基线规则兼容放行，支持首次缓存初始化。
 
 ### 6.1 显式外部联系人约束（2026-10-27）
 
@@ -341,11 +341,12 @@ MCP工具清单和schema_digest同源更新；Runtime受信wecom面从既有6项
 
 任何一步失败在矩阵与 doctor 输出中显式呈现（broken + 失败点），**禁止静默硬扫**。
 
-### 6.2 同系列新构建复用本机缓存（2026-11-25）
+### 6.2 前两段版本号兼容与首次缓存初始化（2026-11-30 修订）
 
-- 精确版本条目优先，显式不可用或无效条目直接拒绝。未登记的四段 `5.0.x.build` 仅在前三段有明确已验证的兼容基线时，尝试复用当前账号已有的受保护缓存。CLI 继续核对运行进程、账号和目录，沿用库头结构、可信快照、完整性与查询检查。
-- 兼容路径的凭据来源限于匹配当前账号与库目录的现有缓存。缓存缺失、归属不匹配或验证失败时返回诊断并保留缓存，停止本地库操作。此路径没有重新取钥或写入版本矩阵的权限。
-- 会话目录、读取及发送前后的本地库验证使用同一规则，doctor 报告实际使用的是精确版本还是同系列缓存。Runtime、Device API、授权、回执和既有发送目标核验沿用原契约。此次恢复验证仅调用只读入口。
+- 精确版本条目优先：显式登记为 `broken` 或字段损坏的精确版本条目直接拒绝，不回退到同系列基线。
+- 前两段版本号兼容：未精确登记的严格 4 段版本（`major.minor.patch.build`，如 `5.0.14.6001`）在矩阵中存在同 `major.minor`（前两段）的 `validated` 条目，且该系列所有 `validated` 条目的关键兼容字段一致、算法为 `wxaes128cbc-nonlegacy` 时，按该基线兼容放行。前两段变化（如 `5.1.*`、`6.0.*`）或格式非法仍拒绝。
+- 首次缓存初始化与完整能力：兼容放行的版本与精确版本沿用同一套安全检查链——先核对运行进程、账号与目录，再通过数据库结构指纹预检（`page_size`/明文页头），随后支持首次使用时的 `keyscan` + DPAPI keystore 缓存初始化、缓存失效重扫，以及 `doctor --localdb` 持久化 `localdb-state.json`；落盘 `state.version` 在同一 `major.minor` 系列内自动升级时视为兼容，无需阻断发送核验等入口。
+- 会话目录、读取、发送前后核验及 `doctor --localdb` 共用同一版本准入逻辑；Runtime、Device API、授权与回执契约不变。
 
 ## 7. 测试与清理（评审 v2 新增）
 
@@ -560,3 +561,5 @@ MCP工具清单和schema_digest同源更新；Runtime受信wecom面从既有6项
 ## 14. 稳定会话发送的本地库准入（2026-11-06）
 
 `wecom_message_send(session,text)` 先经本地库把 `session` 解析为当前账号的会话 ID。此后 doctor 动态状态缺失、处于 UI 兼容态或版本记录滞后时，仍沿与强制会话读取相同的进程版本矩阵和库指纹准入，建立该 ID 的发送前基线；准入并不跳过实际版本、账号及快照检查。发送前本地库不可用则明确报未发送，不降级到驱动内 OCR 成功判定。按 Enter 后仅用原加密凭据与本地出站记录对账，未知保持 unknown，绝不自动重发。旧 `target_ref` / `target_name` 入口保留原兼容分派。
+
+Windows 实际运行版本探测的单次上限为 15 秒。超时由版本探测入口单独记录，诊断和业务准入提示超时及重试，安装目录仅供诊断。只有读到当前运行进程版本后才按既有矩阵判断兼容性。 [开发计划 P14](../../plans/plan-wecom-cli-localdb.md#p14-企业微信运行版本探测超时2026-11-30)

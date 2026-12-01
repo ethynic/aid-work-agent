@@ -385,6 +385,25 @@ test('步骤 1 未安装 → 终态报告：success=false、mode=unset、不写�
   assert.equal(h.events.filter((e) => e.type === 'mode_decided').length, 0)
 })
 
+test('安装探测或主窗版本复核超时：独立提示重试，不写兼容状态或扫描密钥', async () => {
+  for (const timedOutStep of [1, 4]) {
+    const h = makeHarness()
+    h.deps.detectInstallFn = async opts => (opts?.processPid ? timedOutStep === 4 : timedOutStep === 1)
+      ? { ...INSTALL, installed: false, version: null, version_source: null, pid: null, process_probe_timed_out: true }
+      : INSTALL
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.success, false)
+    assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(report.mode_decision.mode, 'unset')
+    assert.equal(report.state_saved, false)
+    assert.equal(step(report, timedOutStep)!.error_code, report.error_code)
+    assert.match(report.mode_decision.reason, /运行版本探测超时.*重试/)
+    assert.doesNotMatch((report.guidance ?? []).join('\n'), /未安装|兼容性失败/)
+    assert.equal(h.states.length, 0)
+    assert.equal(pyCallsOf(h, 'keyscan').length, 0)
+  }
+})
+
 test('步骤 2 未登录（need_login）→ 终态：mode=unset、不写状态、登录引导文案', async () => {
   const h = makeHarness({ loginState: 'need_login' })
   const r = await runLocaldbDoctor({}, h.deps)
@@ -505,6 +524,29 @@ test('扫描仅加入同版本候选；复用缓存密钥时不探测其他 PID'
   }
 })
 
+test('扫描跳过版本复核超时的候选 PID：已查到钥可继续，否则给出可重试超时', async () => {
+  for (const hit of [true, false]) {
+    const h = makeHarness({
+      pids: [4321, 4322, 4324],
+      ...(hit ? {} : { keyscanPayload: { ok: false, error: 'KEY_NOT_FOUND' } }),
+    })
+    h.deps.detectInstallFn = async opts => opts?.processPid === 4322
+      ? { ...INSTALL, pid: null, version: null, version_source: null, process_probe_timed_out: true }
+      : { ...INSTALL, pid: opts?.processPid ?? 4321 }
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(pyCallsOf(h, 'keyscan')[0]!.args[2], '4321,4324')
+    if (hit) {
+      assert.equal(report.mode_decision.mode, 'db')
+      assert.equal(report.error_code, undefined)
+    } else {
+      assert.equal(report.mode_decision.mode, 'unset')
+      assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+      assert.equal(step(report, 6)!.error_code, report.error_code)
+      assert.equal(h.states.length, 0)
+    }
+  }
+})
+
 test('步骤 4 版本不在矩阵（unknown）→ ui(compat)', async () => {
   const h = makeHarness({ install: { version: '9.9.9.9999' } })
   const r = await runLocaldbDoctor({}, h.deps)
@@ -517,26 +559,69 @@ test('步骤 4 版本不在矩阵（unknown）→ ui(compat)', async () => {
   assert.equal(h.snapshotCalls.length, 0)
 })
 
-test('doctor 同系列兼容仅检查已有缓存，成功或失败均保留既有状态', async () => {
-  for (const cache of ['valid', 'missing', 'unverified']) {
-    const h = makeHarness({
-      install: { version: '5.0.11.9999' },
-      storedKey: cache === 'missing' ? null : { keyHex: KEY_HEX, savedAt: 'fixture' },
-      ...(cache === 'unverified' ? { decryptPayload: { ok: false, error: 'KEY_VERIFY_FAILED' } } : {}),
-    })
+test('doctor 前两段版本（5.0）兼容放行：首次无缓存可初始化并落盘，缓存失效可重扫；跨前两段或显式 broken 仍拒绝', async () => {
+  // 1) 首次使用（无缓存）+ 跨第三段小版本号 5.0.14.8035 → 允许 keyscan 创建缓存并持久化 state
+  {
+    const h = makeHarness({ install: { version: '5.0.14.8035' }, storedKey: null })
     let savedKeys = 0
     h.deps.saveKeyFn = async () => { savedKeys++; return true }
     const report = await runLocaldbDoctor({}, h.deps)
-    assert.ok(step(report, 4)!.detail.includes('仅复用已有缓存'))
-    assert.equal(report.localdb_ready, cache === 'valid')
-    if (cache === 'missing') assert.match(report.mode_decision.reason, /没有可供同系列兼容使用/)
-    if (cache === 'unverified') assert.match(report.mode_decision.reason, /缓存校验未通过/)
-    assert.deepEqual(h.pyCalls.map(call => call.args[0]), cache === 'valid'
-      ? ['active-account', 'decrypt', 'query'] : cache === 'missing' ? ['active-account'] : ['active-account', 'decrypt'])
-    assert.equal(h.loadKeyCalls.length, 1)
-    assert.equal(h.clearKeyCalls + savedKeys, 0)
-    assert.deepEqual(h.states, [])
-    assert.equal(report.state_saved, false)
+    assert.ok(step(report, 4)!.detail.includes('5.0.x'))
+    assert.equal(report.localdb_ready, true)
+    assert.equal(report.mode_decision.mode, 'db')
+    assert.equal(report.mode_decision.version, '5.0.14.8035')
+    assert.deepEqual(h.pyCalls.map(call => call.args[0]), ['active-account', 'keyscan', 'decrypt', 'query'])
+    assert.equal(savedKeys, 1)
+    assert.equal(report.state_saved, true)
+    assert.equal(h.states.length, 1)
+    assert.equal(h.states[0]!.version, '5.0.14.8035')
+  }
+  // 2) 已有有效缓存 → 复用缓存不扫内存并持久化 state
+  {
+    const h = makeHarness({ install: { version: '5.0.14.8035' }, storedKey: { keyHex: KEY_HEX, savedAt: 'fixture' } })
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.localdb_ready, true)
+    assert.deepEqual(h.pyCalls.map(call => call.args[0]), ['active-account', 'decrypt', 'query'])
+    assert.equal(report.state_saved, true)
+  }
+  // 3) 缓存密钥失效（KEY_VERIFY_FAILED）→ 清除并重扫重试成功
+  {
+    let decryptCount = 0
+    const h = makeHarness({ install: { version: '5.0.14.8035' }, storedKey: { keyHex: KEY_HEX, savedAt: 'fixture' } })
+    const origRunPy = h.deps.runLocaldbPyFn!
+    h.deps.runLocaldbPyFn = async (args, o) => {
+      if (args[0] === 'decrypt' && ++decryptCount === 1) {
+        h.pyCalls.push({ args, opts: o })
+        return { ok: true, data: { ok: false, error: 'KEY_VERIFY_FAILED' }, raw_last_line: null }
+      }
+      return origRunPy(args, o)
+    }
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.localdb_ready, true)
+    assert.equal(h.clearKeyCalls, 1)
+    assert.deepEqual(h.pyCalls.map(call => call.args[0]), ['active-account', 'decrypt', 'keyscan', 'decrypt', 'query'])
+    assert.equal(report.state_saved, true)
+  }
+  // 4) 前两段变化（5.1.0.1000）→ 拒绝，不触达扫描
+  {
+    const h = makeHarness({ install: { version: '5.1.0.1000' } })
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.localdb_ready, false)
+    assert.equal(report.mode_decision.kind, 'compat')
+    assert.equal(h.loadKeyCalls.length, 0)
+    assert.equal(pyCallsOf(h, 'keyscan').length, 0)
+  }
+  // 5) 显式标记 broken 的同 5.0 系列版本 → 精确条目优先拒绝，不回退 5.0 基线
+  {
+    const h = makeHarness({
+      install: { version: '5.0.14.1000' },
+      matrix: { schema_version: 1, entries: { ...MATRIX.entries, '5.0.14.1000': { status: 'broken' } } },
+    })
+    const report = await runLocaldbDoctor({}, h.deps)
+    assert.equal(report.localdb_ready, false)
+    assert.equal(report.mode_decision.kind, 'compat')
+    assert.ok(step(report, 4)!.detail.includes('broken'))
+    assert.equal(pyCallsOf(h, 'keyscan').length, 0)
   }
 })
 
@@ -900,6 +985,23 @@ test('CLI doctor --localdb：深检结论 ui → 退出 0 + 醒目提示；引�
   )
   assert.equal(guidance.code, 1) // 引导阶段失败 → 1
   assert.ok(guidance.out.includes('登录'))
+})
+
+test('CLI doctor --localdb 的文本和 JSON 都保留版本探测超时', async () => {
+  for (const json of [false, true]) {
+    const h = makeHarness({ install: { process_probe_timed_out: true, version: null, version_source: null } })
+    const result = await captureConsole(() =>
+      doctorCommand({ json, env: CLI_ENV, localdb: true, localdbDeps: h.deps, localdbStateDir: null }),
+    )
+    assert.equal(result.code, 1)
+    if (json) {
+      const data = JSON.parse(result.out) as { localdb: LocaldbDoctorReport }
+      assert.equal(data.localdb.error_code, 'VERSION_PROBE_TIMEOUT')
+    } else {
+      assert.match(result.out, /运行版本探测超时.*重试/)
+      assert.doesNotMatch(result.out, /未安装|回退 UI 通道/)
+    }
+  }
 })
 
 test('CLI doctor（无 --localdb）：state 缺失时尾部建议运行 --localdb', async () => {
