@@ -1,7 +1,7 @@
 """重工具服务远程 handler 实现（设计 §3/§4.1）。
 
 切分原则（§3）：
-- excel_process：Router 留轻容器，handler 远程；fill_template 拆两段——
+- excel_process：Router 留轻容器，模板检查和其他确定性 handler 远程；fill_template 拆两段——
   结构分析段（LLM）留轻容器，openpyxl 渲染段（fill_template_render）远程；
 - paddleocr_doc_parsing：零 LLM，整体远程；
 - upload_data_file：解析远程（parse），DB 注册留轻容器；
@@ -66,6 +66,8 @@ def _excel_process(handler: Optional[str], params: Dict[str, Any],
                    cancel_event: Optional[threading.Event] = None) -> Dict[str, Any]:
     if handler == FILL_TEMPLATE_RENDER_HANDLER:
         return _excel_fill_render(params, cancel_event)
+    if handler == "inspect_template":
+        return _excel_inspect_template(params, cancel_event)
     if handler not in REMOTE_EXCEL_HANDLERS:
         return {"success": False, "error": f"excel_process 不支持远程 handler: {handler}"}
     if handler == "read":
@@ -127,12 +129,39 @@ def _excel_read(params: Dict[str, Any],
         return {"success": False, "error": f"操作 read 执行失败: {error}"}
 
 
+def _excel_inspect_template(params: Dict[str, Any],
+                            cancel_event: Optional[threading.Event] = None) -> Dict[str, Any]:
+    template_file = params.get("template_file")
+    if not isinstance(template_file, str) or not template_file:
+        return {"success": False, "error_code": "invalid_template_source", "error": "模板检查需要 template_file"}
+    cancelled = _cancelled(cancel_event)
+    if cancelled:
+        return cancelled
+
+    from src.services.excel import inspect_template
+
+    return inspect_template(template_file)
+
+
 def _excel_fill_render(params: Dict[str, Any],
                        cancel_event: Optional[threading.Event] = None) -> Dict[str, Any]:
-    """fill_template 渲染段：结构已由轻容器分析（LLM），此处纯 openpyxl。"""
+    """确定性渲染，共用旧 structure 协议和新 mapping 协议的资源隔离。"""
     template_file = params.get("template_file")
     data = params.get("data")
     structure = params.get("structure")
+    if "mapping" in params:
+        cancelled = _cancelled(cancel_event)
+        if cancelled:
+            return cancelled
+        if not template_file or not params.get("output_dir") or structure is not None:
+            return {"success": False, "error_code": "invalid_template_source",
+                    "error": "映射渲染需要模板和输出目录，且只能指定 mapping"}
+        from src.services.excel import fill_template
+
+        return fill_template(
+            template_file, params["mapping"], data, output_dir=params["output_dir"],
+            output_name=params.get("output_name"), field_contract=params.get("field_contract"),
+        )
     if not template_file or not data or not structure:
         return {"success": False,
                 "error": "fill_template_render 需要 template_file、data、structure"}
@@ -140,7 +169,7 @@ def _excel_fill_render(params: Dict[str, Any],
     if cancelled:
         return cancelled
     try:
-        from src.tools.excel.excel_template_ai import render_with_structure
+        from src.services.excel.sample_render import render_with_structure
 
         return render_with_structure(
             template_file, data, structure,

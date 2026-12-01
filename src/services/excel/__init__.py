@@ -1,8 +1,8 @@
-"""Excel 文件读取服务。"""
+"""Excel 工作簿服务。"""
 
 from .document import read_document
 
-__all__ = ["read_document", "read_range"]
+__all__ = ["read_document", "read_range", "inspect_template", "fill_template"]
 
 
 def __getattr__(name):
@@ -11,4 +11,8 @@ def __getattr__(name):
         from .range import read_range
 
         return read_range
+    if name in ("inspect_template", "fill_template"):
+        from . import template
+
+        return getattr(template, name)
     raise AttributeError(name)

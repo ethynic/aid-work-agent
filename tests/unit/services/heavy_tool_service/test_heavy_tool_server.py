@@ -90,6 +90,17 @@ class TestPathAllowlist:
             "context": {"skill_workdir": "/root/private"}})
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("path,message", [
+        ("relative/template.xlsx", "绝对路径"),
+        ("/root/template.xlsx", "允许范围"),
+    ])
+    def test_inspect_template_uses_existing_path_allowlist(self, rest_client, path, message):
+        response = _post_execute(rest_client, {
+            "tool": "excel_process", "handler": "inspect_template", "params": {"template_file": path},
+        })
+        assert response.status_code == 400
+        assert message in response.json()["error"]
+
 
 class TestExecute:
     def test_unknown_tool_rejected(self, rest_client):

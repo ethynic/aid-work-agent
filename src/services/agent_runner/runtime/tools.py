@@ -348,6 +348,11 @@ class ToolDispatcher:
                 if execution_call.name == "knowledge_base_search":
                     from src.tools.knowledge.search_context import context_inventory
                     context = context.derive(knowledge_search_inventory=context_inventory(state.messages))
+                elif execution_call.name == "excel_process" and (
+                    execution_call.arguments.get("inspect_template")
+                    or execution_call.arguments.get("mapping") is not None
+                ):
+                    context = context.derive(skill_workdir=state.resources.get("workspace"))
                 if tool and getattr(tool, "execution_target", None) == ExecutionTarget.LOCAL_REQUIRED:
                     result = None
                     async for kind, payload in self.local._run_local_required_tool(

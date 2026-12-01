@@ -75,11 +75,30 @@ class ExcelProcessInput(BaseModel):
     )
     file_paths: Optional[List[str]] = Field(
         None,
-        description="用户上传的附件文件路径列表（.xlsx/.csv/.json 文件等）"
+        description="用户上传的附件文件路径列表（.xlsx/.csv/.json 文件等）。显式映射模式只接受一个授权附件"
+    )
+    template_file_id: Optional[str] = Field(
+        None, description="临时 .xlsx 模板的授权 file_id，与 file_paths 二选一"
+    )
+    inspect_template: bool = Field(
+        False, description="读取临时模板的指纹、可用 Sheet、锚点、明细候选和公式，为 mapping 提供原始坐标"
+    )
+    template_key: Optional[str] = Field(
+        None, description="已发布模板用途，与附件和临时 mapping 互斥"
+    )
+    mapping: Optional[Dict[str, Any]] = Field(
+        None, description="临时模板显式映射，含 template_sha256、fields 和/或 tables。"
+                          "fields 例 {customer:{sheet:'报价',cell:'B3',type:'text',required:true}}。"
+                          "tables 需声明 sheet、area、resize、columns 和未绑定列的 column_actions。"
+                          "resize=whole_rows 时传连续 sample_rows，允许零行时指定 empty_rows"
+    )
+    field_contract: Optional[Dict[str, Any]] = Field(
+        None, description="临时模板的字段类型、必填及明细行数约束。已发布模板从服务端读取"
     )
     data: Optional[Dict[str, Any]] = Field(
         None,
-        description="按样例版式填充的结构化数据（AI 模板填充模式）。"
+        description="显式映射或 template_key 用 {fields:{...},tables:{明细键:[{...}]}}，"
+                    "纯表单可只传 fields，允许的空明细显式传 []。旧版按样例填充形状如下。"
                     "形如 {title:\"大标题\", meta:{...}, rows:[{...}], group_subtotals:{...}, totals:{...}}。"
                     "title（可选）为整表大标题，会替换样例的标题格（如 A1）；不传则保留样例原标题。"
                     "**所有值必须是标量（str/int/float/bool），一格一值，不得嵌套 dict/list**："
@@ -149,7 +168,11 @@ TOOL_DESCRIPTION = """Excel电子表格处理工具。处理Excel(.xlsx/.csv)文
     cp(source_file_path="<本工具返回的 file_path>", display_name="<面向用户的业务文件名>")
 cp 会把文件复制到下载目录、在前端对话中展示下载卡片。
 display_name 必须使用用户能理解的业务文件名，不要使用工具临时文件名。
-仅读取/转Markdown（read/to_md）不产生新文件，无需调用 cp。"""
+仅读取/转Markdown（read/to_md）或检查模板不产生新文件，无需调用 cp。
+
+显式映射填充：陌生模板可先用 inspect_template=true 检查，依据原始 Sheet 和坐标构造 mapping。
+临时模板传一个授权附件及 mapping + data。已发布模板用途传 template_key + data。
+data.fields 放固定字段，data.tables 按明细键传列表；缺项按 missing_fields 一次补齐，再用同一映射调用。"""
 
 
 class ExcelProcessTool(BaseTool):
@@ -259,6 +282,11 @@ class ExcelProcessTool(BaseTool):
         return self._router
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        if kwargs.get("inspect_template") or any(
+            kwargs.get(name) is not None for name in ("mapping", "template_file_id", "template_key", "field_contract")
+        ):
+            return await self._execute_template_contract(kwargs)
+
         context = kwargs.get("context")
         instruction = kwargs.get("instruction")
         content = kwargs.get("content")
@@ -345,19 +373,81 @@ class ExcelProcessTool(BaseTool):
 
         return self._merge_results(ctx)
 
+    async def _execute_template_contract(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        from src.tools.context import current_tool_execution_context
+        from src.tools.excel.template_source import resolve_template_attachment
+
+        inspecting = args.get("inspect_template", False)
+        file_id, file_paths = args.get("template_file_id"), args.get("file_paths") or []
+        template_key, mapping = args.get("template_key"), args.get("mapping")
+        contract = args.get("field_contract")
+        if inspecting and (mapping is not None or contract is not None or args.get("data") is not None):
+            return {"success": False, "error_code": "invalid_template_source", "error": "检查模板时只需指定模板"}
+        if template_key is not None and (file_id is not None or file_paths or mapping is not None or contract is not None):
+            return {"success": False, "error_code": "invalid_template_source",
+                    "error": "template_key 与附件、mapping 和 field_contract 互斥"}
+        context = current_tool_execution_context()
+        if template_key is not None:
+            active = await asyncio.to_thread(self._resolve_published_template, template_key, context)
+            if active is None:
+                return {"success": False, "error_code": "template_not_configured", "error": "该用途没有可用的已发布模板"}
+            template_path = active["path"]
+            mapping, contract = active["mapping"], active["field_contract"]
+        else:
+            if (file_id is not None and file_paths) or len(file_paths) > 1 or not (file_id or file_paths):
+                return {"success": False, "error_code": "invalid_template_source", "error": "请选择一个授权模板附件"}
+            if not inspecting and mapping is None:
+                return {"success": False, "error_code": "invalid_mapping", "error": "临时模板填充需要 mapping"}
+            template_path = await asyncio.to_thread(
+                resolve_template_attachment, file_id if file_id is not None else file_paths[0], context,
+                allow_workspace=file_id is None,
+            )
+            if template_path is None:
+                return {"success": False, "error_code": "template_not_accessible", "error": "模板不存在或当前会话无权访问"}
+
+        if inspecting:
+            from src.services.excel.template_dispatch import inspect_template_async
+
+            return await inspect_template_async(template_path, context=context)
+
+        params = {
+            "mapping": mapping, "data": args.get("data"),
+            "field_contract": contract, "output_name": self._safe_output_name(args.get("output_name")),
+            "output_dir": self._resolve_output_dir(),
+        }
+        if self._remote_dispatch_enabled():
+            from src.services.heavy_tool_service import client
+            from src.services.heavy_tool_service.client import HeavyToolBusy, HeavyToolUnavailable
+
+            try:
+                result = await client.execute(
+                    tool="excel_process", handler="fill_template_render",
+                    params={"template_file": template_path, **params}, timeout_seconds=600,
+                    context=context.derive(skill_workdir=None) if context else None,
+                )
+            except HeavyToolBusy as exc:
+                return {"success": False, "error": str(exc)}
+            except HeavyToolUnavailable:
+                return {"success": False, "error": "处理未完成，请稍后重试"}
+        else:
+            from src.services.excel import fill_template
+
+            result = await asyncio.to_thread(fill_template, template_path, **params)
+        if result.get("success"):
+            result.update(steps=1, final_file_path=result["file_path"])
+        return result
+
+    @staticmethod
+    def _resolve_published_template(template_key, context):
+        """预留已发布用途解析。配置模块接入前没有可用的发布版本。"""
+        return None
+
     def _remote_dispatch_enabled(self) -> bool:
         """远程派发开关（设计 §4.1/§9）：HEAVY_TOOLS_MODE=remote 且本工具在
         agent_runner.heavy_tools 白名单。开关三重角色之一：故障回退切 local 零代码。"""
-        from src.services.heavy_tool_service.config import is_remote_mode
+        from src.services.excel.template_dispatch import excel_remote_enabled
 
-        if not is_remote_mode():
-            return False
-        try:
-            from src.config.settings import settings
-
-            return "excel_process" in set(settings.agent_runner.heavy_tools or [])
-        except Exception:
-            return False
+        return excel_remote_enabled()
 
     async def _dispatch_remote(self, op: str, ctx: PipelineContext, params: Dict) -> Dict:
         """单 handler 远程执行（§4.1 协议）：文件已解析为共享卷绝对路径，
