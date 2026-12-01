@@ -193,6 +193,41 @@ locales/
 
 每期完成后在本文档状态节登记进度；条目在 `docs/ideas.md` 前端分区维护。
 
+### 7.1 P1 剩余批次拆解（分会话并行开发用，2026-12-01 定盘）
+
+**已完成的批次**（勿重复）：P0.5 对话页（chat/menu 语言包）、P1 首批知识库页（knowledge 语言包）、P0.5/P1 遗留测试债务清零（setup.ts 全局 i18n）。
+
+**总量盘点**：`components/` 下含硬编码中文的 .vue 共 **163 个**（约 2500 行），集中在 saas（管理菜单，量最大）、travel、wecomConversation、weixinMarketing、aiLeadGen/followup、scheduled、knowledge 附属等域。
+
+**语言包模块划分**（模块 = 冲突域，一个会话认领一个批次，文件互不重叠）：
+
+| 批次 | 语言包模块 | 组件清单（含中文行数） | 规模 |
+|---|---|---|---|
+| B1 知识库附属 | `knowledge.ts`（追加） | KnowledgeAuthMatrix.vue、knowledge/TencentDocsImport.vue（28） | 小 |
+| B2 saas 渠道配置 | `saasChannel.ts` | ChannelConfig.vue（142）、ExternalCustomerService.vue（50）、TenantUserManager.vue（37） | 大 |
+| B3 saas 租户与监控 | `saasMonitor.ts` | TenantMgmt.vue（60）、SystemHealthMonitor.vue（30）、SystemHealthRunnerAlerts.vue（31）、BehaviorLogs.vue（35）、TraceDetail.vue（25）、ClientUsageLogs.vue（30）、PlatformTokenUsage.vue（24）、LocalToolDevices.vue（25） | 大 |
+| B4 saas 其余 | `saasMisc.ts` | AbuseCenter.vue（25）、HongtaoShopSync.vue（27）、EmploymentPolicySync.vue（25）、TenantAgentCustomizeDialog.vue（28）、AgentDefinitionManager.vue（56） | 中 |
+| B5 travel 业务页 | `travel.ts` | FeeManager.vue（52）、GuideManager.vue（45）、MealManager.vue（43）、AttractionManager.vue（30）、VehicleManager.vue（27） | 中 |
+| B6 企微会话中心 | `wecom.ts` | wecomConversation/ 全部：WecomProxyTasks.vue（59）、WecomConversationDaily.vue（53）、WecomAgentHub.vue、WecomConversationCenter.vue、WecomScheduledSendForm.vue、WecomScheduledSends.vue | 中 |
+| B7 微信公众号 | `weixin.ts` | weixinMarketing/ 全部（AutomationEditor 32、TriggerEditor 27、AutomationList 25 等）+ weixinConversation/（WeixinGroupTracking 28、WeixinSchedules 24 等） | 中 |
+| B8 获客与跟进 | `leadGen.ts` | aiLeadGen/ 全部（LeadList 26、ContactList 25、CampaignList 25 等）+ followup/（LeadManager 37、SalesRepManager 34 等） | 中 |
+| B9 任务与调度 | `tasks.ts` | scheduled/ 全部（TaskPlanView 64 等）+ sessionTasks/（TaskDetail 25 等） | 中 |
+| B10 散页归并 | `misc.ts` | webC/WebCService.vue（39）、complaint/ComplaintList.vue（28）、social-media/VideoGeneration.vue（24）等（上表未覆盖的 <20 行组件按域归并进此批滚动处理） | 滚动 |
+
+优先级：B1（收尾知识库）→ B2/B3（管理菜单高频）→ B5~B9 → B10 归并。平台 portal 页面暂缓（§7 既定）。
+
+**每批标准作业流程（SOP）**：
+
+1. **认领**：修改本节批次表，在对应行标注进行中（含会话/日期），避免两会话同认领。
+2. **建包**：新建 `i18n/locales/{zh-CN,en}/<模块>.ts`（zh-CN 为事实源，key 结构按 `模块.区域.语义名`；zh/en 同构，插值统一 `{n}` 占位符）。
+3. **抽取**：模板用 `$t()`，script 用 `useI18n()` 取 `t`；模块级常量表（如列定义、META_LABELS 类映射）改 computed 或改存 i18n key 映射；可复用 `common.*`（button/state/table）不新建 key；空间敏感位置（菜单/按钮/表头）按术语表（`docs/system/i18n-terminology.md`）用短译法；console 日志与注释不抽取。
+4. **注册**：`i18n/index.ts` 两处（zh-CN import + en lazy load import/赋值）同步登记。
+5. **验证**：`npm run check:i18n`（两 locale 差集/占位符）→ `npm run build`（vue-tsc + vite）→ 相关组件测试（mount 已由 setup.ts 全局装 i18n，无需自己装；API headers 断言用 `objectContaining`）。抽查英文 locale 无溢出/截断。
+6. **登记**：本文档 §11 追加一行（批次/语言包/验证结论）；`docs/ideas.md` i18n 条目的状态列同步。
+7. **提交**：只点名本批文件，master 提交（沿用已确认口径）后立即 push，缩小并行冲突窗口。
+
+**并行冲突注意**：不同批次组件文件互不重叠；`i18n/index.ts` 是共享注册点——rebase 冲突时保留双方 import 行即可（机械合并）；同一语言包模块被同批多人追加时先拉最新再改。B1 若新增独立 key 建议直接追加进既有 `knowledge.ts`（仅 B1 使用，无共享冲突）。
+
 ## 8. 配套制度
 
 1. **术语表**（`docs/system/i18n-terminology.md`，随 P0 建立）：项目专有词统一译法并持续维护，如——数字员工（Digital Employee）、积分（Credit）、知识库（Knowledge Base）、回访（Recap）、留资（Lead Capture）。避免多人翻译漂移（如「积分」译 credit/point 二选一先定版）。**空间敏感位置（菜单、按钮、表头）的短译法随术语表一起定版**（如菜单层「数字员工」= "Agents"，见 §4.5）
