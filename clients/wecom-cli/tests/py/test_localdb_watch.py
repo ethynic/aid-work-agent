@@ -20,6 +20,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))  # clients/wecom-cli
@@ -241,7 +242,20 @@ class WatchIncrementTest(unittest.TestCase):
 
     def test_limit_truncates_per_conversation_and_has_more(self):
         """limit 截断：只返回 limit 条、has_more=true、水位只推进到已返回末端（不跳过余量）。"""
-        payload = self.fx.watch({CONV_S: 0, CONV_R1: 0}, extra=['--limit', '1'])
+        open_ro = drv._open_ro
+        statements = []
+
+        def traced_open(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with patch.object(drv, '_open_ro', traced_open):
+            payload = self.fx.watch({CONV_S: 0, CONV_R1: 0}, extra=['--limit', '1'])
+        self.assertFalse(any('COUNT(*)' in sql for sql in statements),
+                         'a catch-up page only needs one extra row to determine has_more')
+        scans = [sql for sql in statements if 'FROM message_table' in sql and 'ORDER BY message_id' in sql]
+        self.assertEqual(len(scans), 2, 'conversations share the forward and backward scans')
         per = {c['conversation_id']: c for c in payload['per_conversation']}
         self.assertEqual([m['message_id'] for m in per[CONV_S]['messages']], [1])
         self.assertTrue(per[CONV_S]['has_more'])
@@ -325,8 +339,11 @@ class WatchLastSenderTest(unittest.TestCase):
             msg_row(CONV_R1, SELF, 2, 1700000003, text_content('好的'), server_id='s3'),
             msg_row(CONV_R1, SELF, 38, 1700000004, b'\x08\x01', server_id='s4'),
         ])
-        per = {c['conversation_id']: c for c in self.fx.watch({CONV_S: 0, CONV_R1: 0})['per_conversation']}
-        self.assertEqual(per[CONV_S]['last_sender_state'], 'peer', '系统在最后 → 回退可参与判定消息')
+        marks = self.fx.anchored({CONV_S: 1, CONV_R1: 3})
+        per = {c['conversation_id']: c for c in self.fx.watch(marks)['per_conversation']}
+        self.assertEqual([row['message_id'] for row in per[CONV_S]['messages']], [2])
+        self.assertEqual([row['message_id'] for row in per[CONV_R1]['messages']], [4])
+        self.assertEqual(per[CONV_S]['last_sender_state'], 'peer', '系统在最后 → 回退到水位之前的可参与消息')
         self.assertEqual(per[CONV_R1]['last_sender_state'], 'self')
 
     def test_all_system_conversation_and_missing_account(self):

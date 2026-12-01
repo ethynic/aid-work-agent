@@ -24,7 +24,10 @@ test('fifty explicit empty ws1 targets keep every locator within the existing 16
         workDirFn: () => ({ dir: base, run_id: 'synthetic', cleanup: () => true }),
         captureFn: async () => ({ ok: true, dbSnapshot: base, walSnapshot: null, capture: {} as never }),
         runPyFn: async (params, options) => {
-          if (params[0] === 'decrypt') return { ok: true, data: { ok: true }, raw_last_line: null }
+          if (params[0] === 'decrypt') {
+            assert.equal(params[4], '--runtime', 'business reads must use lightweight decryption validation')
+            return { ok: true, data: { ok: true }, raw_last_line: null }
+          }
           if (params[0] === 'query') return { ok: true, data: { ok: true, self_user_id: fixture.current.account, self_name: '本人', schema_version: 1 }, raw_last_line: null }
           if (params[0] === 'directory') {
             const request = JSON.parse(options?.stdin ?? '{}') as { mode: string; limit?: number; conversation_ids?: string[] }
