@@ -254,8 +254,9 @@ class ChannelSessionManager:
     ) -> str:
         """生成会话ID（包含租户、智能体与渠道会话信息，确保跨租户跨智能体跨客服账号唯一）。
 
-        channel_chat_id 非空时纳入 session_id（如 wecom_kf 的 open_kfid），
-        使同一渠道用户可在不同客服账号/群下建立独立会话；为空时保持历史格式不变。
+        channel_chat_id 非空时纳入 session_id（如 wecom_kf 的 open_kfid、
+        wecom/dingtalk/feishu 应用号），使同一渠道用户可在不同客服账号/群/
+        应用下建立独立会话；为空时保持历史格式不变。
         """
         if channel_chat_id:
             return f"{tenant_id}_{channel_type}_{channel_chat_id}_{channel_user_id}_{subagent_id}"
@@ -271,7 +272,8 @@ class ChannelSessionManager:
     ) -> tuple:
         """构造渠道会话缓存 key 的参数列表。
 
-        channel_chat_id 非空时纳入 key（与 session_id 拆分保持一致），
+        channel_chat_id 非空时纳入 key（与 session_id 拆分保持一致，
+        含 wecom_kf 的 open_kfid 与 wecom/dingtalk/feishu 应用号），
         为空时保持历史 key 不变，避免旧缓存失效与其它渠道行为漂移。
         """
         parts = [tenant_id, channel_type, channel_user_id, subagent_id]

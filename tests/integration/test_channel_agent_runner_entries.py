@@ -113,6 +113,11 @@ def _patch_entry_environment(monkeypatch, channel, message, enqueue):
     from src.saas.api import channel_routes
 
     adapter = MagicMock()
+    # 应用号标识属性（2026-12-01 会话拆分）：置空串走「缺失→历史格式」退化路径，
+    # 会话/Runner 参数与既有断言（channel_chat_id=None）保持一致
+    adapter.agent_id = ""
+    adapter.app_key = ""
+    adapter.app_id = ""
     adapter.parse_message = AsyncMock(return_value=message)
     adapter.send_message = AsyncMock(return_value=True)
     adapter.get_user_info = AsyncMock(return_value={})
