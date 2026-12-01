@@ -113,10 +113,11 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
 - 填充模板前可先用扫描查看模板里有哪些占位符（scan_placeholders，只读操作）
 - 样版复刻走两步：
   1. word_process(layout_action="inspect", template_file=样版引用)，读取锚点、表结构与 template_sha256。
-     若返回 layout_content_file，使用 read 分页回读完整锚点和表结构。
+     回填时优先原样复用 placeholders 中的 locator。若返回 layout_content_file，使用 read 分页回读完整检查结果。
   2. word_process(layout_action="fill", template_file=同一样版引用, layout_plan={
        "template_sha256": 检查返回值, "fields":[{"key":"project","required":true,"value":实际项目名,
          "locators":[{"kind":"literal","where":"body","paragraph_index":2,"text":锚点中的准确原文,"expected_count":1}]}]})
+     若报告 sample_residue，按 sample_residue_locations 核对遗留位置；有 diagnostic_content_file 时可用 read 分页回读。
      整段或整格替换时可直接使用 anchors[].locator，其中包含 expected_text。
      也可使用 cell（table/row/col）、paragraph（index）、after_label（label/stop）定位。
      动态表用 tables:[{table_index,sample_rows,footer_rows,rows:[[{col,value,sample}]],
@@ -336,7 +337,7 @@ class WordProcessTool(BaseTool):
         try:
             if action == "inspect":
                 inspected = inspect_layout(source)
-                contents = {key: inspected[key] for key in ("anchors", "tables_schema")}
+                contents = {key: inspected[key] for key in ("anchors", "tables_schema", "placeholders")}
                 response = {
                     "success": True, "operation": "layout_inspect",
                     "template_sha256": inspected["template_sha256"],
@@ -373,6 +374,7 @@ class WordProcessTool(BaseTool):
                         for item in report["unmatched_locators"][:20]
                     ],
                     "diagnostics": [self._layout_diagnostic(item) for item in report["errors"][:20]],
+                    **self._layout_residue_diagnostics(report["sample_residue_locations"]),
                 }
             return {
                 "success": True, "operation": "layout_fill", "file_path": report["output"],
@@ -410,21 +412,49 @@ class WordProcessTool(BaseTool):
     def _layout_field_name(key):
         return key if isinstance(key, str) and re.fullmatch(r"[\w.-]{1,64}|T\d+ 合计", key) else None
 
+    @staticmethod
+    def _layout_location(location):
+        if isinstance(location, str) and re.fullmatch(r"P\d+|[HF]\d+-\d+|T\d+ R\d+ C\d+", location):
+            return location
+        if isinstance(location, dict) and re.fullmatch(r"/word/(?:document|(?:header|footer)\d+)\.xml",
+                                                      location.get("part", "")):
+            return {"part": location["part"], "paragraph_index": location["paragraph_index"]}
+        return None
+
     def _layout_diagnostic(self, item):
         result = {key: item[key] for key in ("code", "index", "table", "expected_count", "actual_count", "affected_count")
                   if key in item}
         if "field" in item:
             result["field"] = self._layout_field_name(item["field"])
         if "locations" in item:
-            locations = []
-            for location in item["locations"][:10]:
-                if isinstance(location, str) and re.fullmatch(r"P\d+|[HF]\d+-\d+|T\d+ R\d+ C\d+", location):
-                    locations.append(location)
-                elif isinstance(location, dict) and re.fullmatch(r"/word/(?:document|(?:header|footer)\d+)\.xml",
-                                                                  location.get("part", "")):
-                    locations.append({"part": location["part"], "paragraph_index": location["paragraph_index"]})
-            result["locations"] = locations
+            result["locations"] = [location for entry in item["locations"][:10]
+                                   if (location := self._layout_location(entry)) is not None]
         return result
+
+    def _layout_residue_diagnostics(self, entries):
+        if not entries:
+            return {}
+        locations = []
+        for entry in entries:
+            location = self._layout_location(entry.get("coord", entry))
+            if isinstance(location, str):
+                position = {"coord": location}
+            elif location is not None:
+                position = location
+            else:
+                position = {"part": "other", "paragraph_index": entry["paragraph_index"]}
+            locations.append({"sample_index": entry["sample_index"], **position, "count": entry["count"]})
+
+        count = sum(item["count"] for item in locations)
+        serialized = json.dumps({"sample_residue_locations": locations}, ensure_ascii=False, indent=2)
+        if len(serialized) <= PREVIEW_LIMIT:
+            return {"sample_residue_count": count, "sample_residue_locations": locations}
+        full = spill_large_content(serialized, prefix="word_layout_diagnostics_", suffix=".json")
+        return {
+            "sample_residue_count": count, "sample_residue_locations": locations[:10],
+            "diagnostic_content_file": full["file_path"], "diagnostics_truncated": full["truncated"],
+            "diagnostic_full_size": full["full_size"],
+        }
 
     def _normalize_input(
         self,

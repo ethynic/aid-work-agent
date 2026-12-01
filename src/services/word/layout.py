@@ -5,6 +5,10 @@ from hashlib import file_digest
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
+
+from .layout_text import text_groups
+from .placeholders import iter_placeholder_matches, iter_row_loop_markers
 
 
 def open_template(template_path):
@@ -67,6 +71,55 @@ def layout_regions(document):
     yield from header_footer_regions(document)
 
 
+def _region_markers(region, seen):
+    variables = {}
+    loop_markers = []
+    for paragraph in region.paragraphs:
+        if paragraph._p in seen:
+            continue
+        seen.add(paragraph._p)
+        for group in text_groups(paragraph):
+            markers = list(iter_row_loop_markers(group.text))
+            loop_texts = {text for text, _, _ in markers}
+            for text, name, kind in markers:
+                loop_markers.append({"kind": kind, "name": name, "text": text, "coord": region.coord})
+            for text, name, syntax in iter_placeholder_matches(group.text):
+                if text not in loop_texts:
+                    key = (text, name, syntax)
+                    variables[key] = variables.get(key, 0) + 1
+    placeholders = [
+        {
+            "name": name, "syntax": syntax, "text": text, "coord": region.coord, "count": count,
+            "locator": {
+                **region.locator, "kind": "literal", "text": text, "expected_count": count,
+                "placeholder": {"name": name, "syntax": syntax},
+            },
+        }
+        for (text, name, syntax), count in variables.items()
+    ]
+    return placeholders, loop_markers
+
+
+def _is_repeated_header(row):
+    properties = row._tr.trPr
+    header = properties.find(qn("w:tblHeader")) if properties is not None else None
+    return header is not None and header.get(qn("w:val"), "true") in {"1", "true", "on"}
+
+
+def _merged_cell_spans(aliases):
+    spans = []
+    for positions in aliases.values():
+        if len(positions) <= 1:
+            continue
+        row, col = positions[0]
+        spans.append({
+            "row": row, "col": col,
+            "row_span": max(r for r, _ in positions) - row + 1,
+            "col_span": max(c for _, c in positions) - col + 1,
+        })
+    return spans
+
+
 def inspect_layout(template_path):
     """Return source coordinates, short table previews and the source digest."""
     document, digest = open_template(template_path)
@@ -75,6 +128,8 @@ def inspect_layout(template_path):
     }
     anchors = []
     compact_dump = []
+    placeholders = []
+    scanned_paragraphs = set()
 
     def add_anchor(region, text, *, merged=False):
         if text.strip():
@@ -84,6 +139,10 @@ def inspect_layout(template_path):
                 "coord": region.coord, "text": text, "repr": repr(text),
                 "locator": {**region.locator, "expected_text": text},
             })
+            matches, markers = _region_markers(region, scanned_paragraphs)
+            placeholders.extend(matches)
+            return markers
+        return []
 
     for region in body_regions(document):
         text = region.text
@@ -94,16 +153,20 @@ def inspect_layout(template_path):
     tables_schema = []
     for table_index, table in enumerate(document.tables):
         rows = []
+        header_rows, loop_markers, aliases = [], [], {}
         for row_index, row in enumerate(table.rows):
+            if _is_repeated_header(row):
+                header_rows.append(row_index)
             seen = set()
             cells = []
             for column, cell in enumerate(row.cells):
+                aliases.setdefault(cell._tc, []).append((row_index, column))
                 merged = cell._tc in seen
                 seen.add(cell._tc)
                 region = cell_region(table_index, row_index, column, cell)
                 text = region.text
                 cells.append({"col": column, "text": text, "merged": merged})
-                add_anchor(region, text, merged=merged)
+                loop_markers.extend(add_anchor(region, text, merged=merged))
             rows.append({"row": row_index, "cells": cells})
         structure["tables"].append({"index": table_index, "rows": rows})
         tables_schema.append({
@@ -111,6 +174,9 @@ def inspect_layout(template_path):
             "rows": len(rows),
             "cols": len(table.columns),
             "preview_rows": [[cell["text"] for cell in row["cells"]] for row in rows[:4]],
+            "header_rows": header_rows,
+            "merged_cells": _merged_cell_spans(aliases),
+            "row_loop_markers": loop_markers,
         })
 
     for region in header_footer_regions(document):
@@ -129,4 +195,5 @@ def inspect_layout(template_path):
         "compact_dump": compact_dump,
         "anchors": anchors,
         "tables_schema": tables_schema,
+        "placeholders": placeholders,
     }

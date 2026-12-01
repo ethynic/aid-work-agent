@@ -175,18 +175,76 @@ async def test_layout_inspect_spills_complete_anchors_to_readable_file(tmp_path,
     spill_dir.mkdir()
     monkeypatch.setattr(_spill, "_get_spill_dir", lambda: spill_dir)
     source = tmp_path / "large.docx"
-    _save_document(source, [f"section {i:03d} " + ("x" * 80) for i in range(75)])
+    paragraphs = [f"section {i:03d} " + ("x" * 80) for i in range(75)]
+    paragraphs[-1] += " {{owner}}"
+    _save_document(source, paragraphs)
     inspected = await WordProcessTool().execute(layout_action="inspect", file_paths=[str(source)])
     assert inspected["success"] and inspected["truncated"]
     assert "file_path" not in inspected
     serialized = Path(inspected["layout_content_file"]).read_text(encoding="utf-8")
-    last = json.loads(serialized)["anchors"][-1]
+    full = json.loads(serialized)
+    last = full["anchors"][-1]
     assert last["coord"] == "P074" and last["locator"]["index"] == 74
+    assert [(item["coord"], item["name"]) for item in full["placeholders"]] == [("P074", "owner")]
     offset = next(i for i, line in enumerate(serialized.splitlines(), start=1) if '"coord": "P074"' in line)
     read_back = await ReadTool().execute(file_path=inspected["layout_content_file"], offset=offset, limit=16)
     assert "error" not in read_back, read_back
     assert "section 074" in read_back["content"]
     assert '"expected_text"' in read_back["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("residue_paragraphs", [1, 90])
+async def test_layout_residue_diagnostics_are_readable_without_echoing_sample(tmp_path, monkeypatch, residue_paragraphs):
+    from src.tools import _spill
+
+    spill_dir = tmp_path / "spill"
+    spill_dir.mkdir()
+    monkeypatch.setattr(_spill, "_get_spill_dir", lambda: spill_dir)
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    sample = "Private example client"
+    source = tmp_path / "source.docx"
+    _save_document(source, ["Project {{owner}}"] + [sample] * residue_paragraphs)
+    original = source.read_bytes()
+    tool = WordProcessTool()
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        inspected = await tool.execute(layout_action="inspect", file_paths=[str(source)])
+        contents = inspected
+        if inspected.get("truncated"):
+            contents = json.loads(Path(inspected["layout_content_file"]).read_text(encoding="utf-8"))
+        locator = contents["placeholders"][0]["locator"]
+        plan = {"template_sha256": inspected["template_sha256"], "sample_values": [sample], "fields": [
+            {"key": "owner", "value": "New client", "locators": [locator]},
+        ]}
+        rejected = await tool.execute(layout_action="fill", file_paths=[str(source)], layout_plan=plan)
+        assert not rejected["success"] and rejected["error_codes"] == ["sample_residue"], rejected
+        assert rejected["sample_residue_count"] == residue_paragraphs
+        assert rejected["sample_residue_locations"][0] == {"sample_index": 0, "coord": "P001", "count": 1}
+        assert "file_path" not in rejected and sample not in json.dumps(rejected)
+        assert not list((tmp_path / "tenants" / "acme" / "conversation").glob("*.docx"))
+
+        if residue_paragraphs > 1:
+            assert rejected["diagnostics_truncated"] and len(rejected["sample_residue_locations"]) == 10
+            diagnostic_file = rejected["diagnostic_content_file"]
+            diagnostic_json = Path(diagnostic_file).read_text(encoding="utf-8")
+            assert sample not in diagnostic_json
+            locations = json.loads(diagnostic_json)["sample_residue_locations"]
+            assert len(locations) == residue_paragraphs and locations[-1]["coord"] == "P090"
+            offset = next(i for i, line in enumerate(diagnostic_json.splitlines(), 1) if '"coord": "P090"' in line)
+            page = await ReadTool().execute(file_path=diagnostic_file, offset=offset, limit=2)
+            assert '"coord": "P090"' in page["content"] and sample not in page["content"]
+        else:
+            assert "diagnostic_content_file" not in rejected
+
+        plan["fields"].append({"key": "sample", "value": "Current client", "locators": [
+            {"text": sample, "expected_count": residue_paragraphs},
+        ]})
+        filled = await tool.execute(layout_action="fill", file_paths=[str(source)], layout_plan=plan)
+    assert filled["success"], filled
+    rendered = Document(filled["file_path"])
+    assert rendered.paragraphs[0].text == "Project New client"
+    assert all(p.text == "Current client" for p in rendered.paragraphs[1:])
+    assert source.read_bytes() == original
 
 
 @pytest.mark.asyncio

@@ -239,6 +239,108 @@ class TestContent:
 
 
 class TestExactPlanning:
+    def test_inspected_variables_reuse_exact_editable_matches_and_report_table_metadata(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        body = doc.add_paragraph("{{cli")
+        body.add_run("ent}}").bold = True
+        body.add_run(" / {{client}} [owner] {{[owner]}} [1] 50%-60% {{BLO")
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), " DATE ")
+        field_run = OxmlElement("w:r")
+        field_text = OxmlElement("w:t")
+        field_text.text = "{{protected}}"
+        field_run.append(field_text)
+        field.append(field_run)
+        body._p.append(field)
+        body.add_run("CKED}}")
+
+        table = doc.add_table(rows=3, cols=3)
+        table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        disabled_header = OxmlElement("w:tblHeader")
+        disabled_header.set(qn("w:val"), "0")
+        table.rows[1]._tr.get_or_add_trPr().append(disabled_header)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "{{client}}"
+        table.cell(0, 2).merge(table.cell(1, 2)).text = "{{client}}"
+        table.cell(1, 0).text = "{{#items}}"
+        table.cell(1, 1).text = "{{amount}}"
+        table.cell(2, 0).text = "{{/items}}"
+        doc.sections[0].header.paragraphs[0].text = "{{client}}"
+        doc.add_section(WD_SECTION_START.NEW_PAGE)
+        doc.save(source)
+        original = source.read_bytes()
+
+        inspection = inspect_layout(source)
+        variables = inspection["placeholders"]
+        assert {(item["coord"], item["name"]): item["count"] for item in variables} == {
+            ("P000", "client"): 2, ("P000", "owner"): 1, ("P000", "[owner]"): 1,
+            ("T0 R00 C00", "client"): 1, ("T0 R00 C02", "client"): 1, ("T0 R01 C01", "amount"): 1,
+            ("H0-0", "client"): 1,
+        }
+        schema = inspection["tables_schema"][0]
+        assert (schema["rows"], schema["cols"], schema["header_rows"]) == (3, 3, [0])
+        assert schema["merged_cells"] == [
+            {"row": 0, "col": 0, "row_span": 1, "col_span": 2},
+            {"row": 0, "col": 2, "row_span": 2, "col_span": 1},
+        ]
+        assert schema["row_loop_markers"] == [
+            {"kind": "start", "name": "items", "text": "{{#items}}", "coord": "T0 R01 C00"},
+            {"kind": "end", "name": "items", "text": "{{/items}}", "coord": "T0 R02 C00"},
+        ]
+        values = {"client": "Acme", "owner": "Plain", "[owner]": "Double", "amount": 0}
+        report = fill_layout(source, output, {"template_sha256": inspection["template_sha256"], "fields": [
+            {"key": name, "value": value, "locators": [item["locator"] for item in variables if item["name"] == name]}
+            for name, value in values.items()
+        ]})
+        assert report["ok"] and report["content_verified"], report
+        result = Document(output)
+        assert result.paragraphs[0].text == "Acme / Acme Plain Double [1] 50%-60% {{BLOCKED}}"
+        assert result.sections[1].header.paragraphs[0].text == "Acme"
+        assert result.tables[0].cell(0, 1).text == "Acme"
+        assert result.tables[0].cell(1, 2).text == "Acme"
+        assert result.tables[0].cell(1, 0).text == "{{#items}}"
+        assert result.tables[0].cell(1, 1).text == "0"
+        assert _markup(_xml(source), "//w:fldSimple") == _markup(_xml(output), "//w:fldSimple")
+        assert source.read_bytes() == original
+
+    def test_saved_sample_diagnostics_locate_physical_regions_without_publishing(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("SAMPLE SAMPLE")
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "SAMPLE"
+        section = doc.sections[0]
+        section.header.paragraphs[0].text = "SAMPLE"
+        section.footer.paragraphs[0].text = "SAMPLE"
+        section.different_first_page_header_footer = True
+        section.first_page_header.paragraphs[0].text = "FIRST PAGE"
+        doc.save(source)
+        original = source.read_bytes()
+        output.write_bytes(b"earlier result")
+
+        plan = {"sample_values": ["SAMPLE", "FIRST PAGE"]}
+        rejected = fill_layout(source, output, plan)
+        assert not rejected["ok"] and rejected["output"] is None, rejected
+        assert rejected["sample_residue"] == ["SAMPLE", "FIRST PAGE"]
+        entries = rejected["sample_residue_locations"]
+        assert {item["coord"]: item["count"] for item in entries if "coord" in item} == {
+            "P000": 2, "T0 R00 C00": 1, "H0-0": 1, "F0-0": 1,
+        }
+        assert [item for item in entries if "part" in item] == [
+            {"sample_index": 1, "part": "/word/header2.xml", "paragraph_index": 0, "count": 1},
+        ]
+        assert [item["sample_index"] for item in entries] == [0, 0, 0, 0, 1]
+        assert output.read_bytes() == b"earlier result"
+
+        plan["sample_values"] = ["SAMPLE"]
+        plan["fields"] = [{"key": "body", "value": "Replaced", "locators": [
+            {"text": "SAMPLE", "expected_count": 5},
+        ]}]
+        corrected = fill_layout(source, output, plan)
+        assert corrected["ok"] and corrected["sample_residue_locations"] == [], corrected
+        assert Document(output).paragraphs[0].text == "Replaced Replaced"
+        assert source.read_bytes() == original
+
     def test_inspection_coordinates_reuse_cross_run_token_empty_cell_and_header(self, tmp_path):
         source, output = tmp_path / "source.docx", tmp_path / "result.docx"
         doc = Document()

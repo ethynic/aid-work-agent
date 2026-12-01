@@ -19,6 +19,7 @@ from .layout import cell_region, layout_regions, open_template
 from .layout_text import (
     SPACE_ATTR, TEXT_TAG, OverlappingEdits, normalize_line_breaks, paragraph_content, text_groups,
 )
+from .placeholders import iter_placeholder_spans
 
 _PARAGRAPH = qn("w:p")
 
@@ -212,6 +213,17 @@ class _DocumentEdits:
         pattern = re.escape(locator["text"]) if kind == "literal" else locator["pattern"]
         if kind == "literal" and not pattern:
             raise ValueError("原文字串不能为空")
+        placeholder = locator.get("placeholder") if kind == "literal" else None
+        if placeholder is not None:
+            if not isinstance(placeholder, dict) or not all(key in placeholder for key in ("name", "syntax")):
+                raise ValueError("占位符定位需要变量名和语法")
+            for group in groups:
+                for start, end, name, syntax in iter_placeholder_spans(group.text):
+                    if (group.text[start:end], name, syntax) == (
+                        locator["text"], placeholder["name"], placeholder["syntax"],
+                    ):
+                        yield _Match(coord, ((group, start, end, value),))
+            return
         for group in groups:
             for match in re.finditer(pattern, group.text):
                 replacement = value.replace("{m0}", match.group(0)) if kind == "regex" else value
@@ -420,11 +432,36 @@ def _expand_tables(edits, plan, report):
         })
 
 
-def _sample_residue(contents, samples):
+def _sample_residue(doc, contents, samples):
     if not isinstance(samples, list) or any(not isinstance(s, str) or not s for s in samples):
         raise ValueError("样例值必须为非空文本列表")
-    texts = [text for part in contents.values() for text in part]
-    return [sample for sample in samples if any(sample in text for text in texts)]
+    found, hits = [], []
+    for sample_index, sample in enumerate(samples):
+        start = len(hits)
+        for part, paragraphs in contents.items():
+            for index, text in enumerate(paragraphs):
+                count = text.count(sample)
+                if count:
+                    hits.append((sample_index, part, index, count))
+        if len(hits) > start:
+            found.append(sample)
+    if not hits:
+        return found, []
+
+    coordinates = {}
+    for region in layout_regions(doc):
+        for paragraph in region.paragraphs:
+            coordinates.setdefault(paragraph._p, region.coord)
+    parts = {
+        str(part.partname): list(part.element.iter(_PARAGRAPH))
+        for part in doc.part.package.parts if _is_story_part(part, doc)
+    }
+    locations = []
+    for sample_index, part, index, count in hits:
+        coord = coordinates.get(parts[part][index])
+        position = {"coord": coord} if coord else {"part": part, "paragraph_index": index}
+        locations.append({"sample_index": sample_index, **position, "count": count})
+    return found, locations
 
 
 def _record_layout(report, expected, actual):
@@ -479,7 +516,9 @@ def _verify_and_publish(doc, edits, output, plan, report):
         _record_layout(report, expected, _layout_parts(saved))
         actual_content = _content_parts(saved)
         _record_content(report, expected_content, actual_content, saved)
-        report["sample_residue"] = _sample_residue(actual_content, plan.get("sample_values", []))
+        report["sample_residue"], report["sample_residue_locations"] = _sample_residue(
+            saved, actual_content, plan.get("sample_values", []),
+        )
         if report["sample_residue"]:
             report["errors"].append({"code": "sample_residue", "values": report["sample_residue"]})
         if not report["errors"]:
@@ -494,7 +533,8 @@ def fill_layout(template_path, output_path, plan):
     report = {
         "ok": False, "output": None, "fields_total": 0, "fields_filled": 0,
         "missing_required": [], "unmatched_locators": [], "tables": [],
-        "errors": [], "layout": None, "sample_residue": [], "matches": [], "content_verified": False,
+        "errors": [], "layout": None, "sample_residue": [], "sample_residue_locations": [],
+        "matches": [], "content_verified": False,
     }
     try:
         source, output = Path(template_path).resolve(), Path(output_path).resolve()
