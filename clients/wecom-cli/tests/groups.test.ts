@@ -140,7 +140,8 @@ test('查询取消后等待驱动退出并清理，清理失败显式附带信�
 
 test('真实MCP stdio生产消费：发现新工具，参数校验失败不访问企微', async () => {
   const transport = new StdioClientTransport({ command: process.execPath,
-    args: [join(root, 'dist', 'src', 'cli', 'index.js'), 'mcp', '--stdio'], stderr: 'pipe' })
+    args: [join(root, 'dist', 'src', 'cli', 'index.js'), 'mcp', '--stdio'], stderr: 'pipe',
+    env: { AID_WECOM_MUTEX_SCOPE: `test-group-contract-${process.pid}` } })
   const client = new Client({ name: 'group-contract-test', version: '1' })
   try {
     await client.connect(transport)

@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   OWNER_FILE_NAME,
+  createLocaldbWorkDir,
   localdbArtifactsDir,
   parseStagingPid,
   sweepArtifacts,
@@ -253,6 +254,27 @@ test('defaultCreateWorkDir 发布后的最终名目录对清扫可见可扫：ow
     assert.deepEqual(aliveSweep.swept, [])
     assert.deepEqual(aliveSweep.skipped, [work2.dir], '存活 owner → 跳过（并行清扫不误删活动目录）')
     assert.ok(work2.cleanup())
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('同一进程同一毫秒启动两次读取，各自发布和删除自己的快照目录', (t) => {
+  const base = makeBase()
+  t.mock.method(Date, 'now', () => 1_700_000_000_000)
+  try {
+    const first = createLocaldbWorkDir('read-session', base)
+    const second = createLocaldbWorkDir('read-session', base)
+    assert.ok(first && second, '同一时刻的两次真实目录发布都应成功')
+    assert.notEqual(first.run_id, second.run_id)
+    for (const work of [first, second]) {
+      assert.ok(existsSync(join(work.dir, OWNER_FILE_NAME)))
+      writeFileSync(join(work.dir, 'payload.bin'), work.run_id)
+    }
+    assert.ok(first.cleanup())
+    assert.equal(readFileSync(join(second.dir, 'payload.bin'), 'utf8'), second.run_id)
+    assert.ok(second.cleanup())
+    assert.deepEqual(readdirSync(base), [])
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

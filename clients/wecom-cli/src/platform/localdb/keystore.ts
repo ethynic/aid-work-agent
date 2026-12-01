@@ -17,9 +17,13 @@
  * - deps 注入 dpapi runner（测试全 mock，零 PowerShell 依赖）；真机 DPAPI 冒烟不在默认
  *   测试链，见 scripts/smoke-dpapi.mjs（手动运行）。
  */
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { CancelledError, CodedOperationError } from '../../operations/types.js'
 import { protectText, unprotectText, type DpapiRunnerFn } from '../../security/dpapi.js'
+import { NamedMutex } from '../namedMutex.js'
 import { localDbStateDir } from './matrix.js'
 
 /** 密钥存储文件名（位于 localDbStateDir 目录下；扩展名 .bin 仅表用途，内容为 JSON） */
@@ -41,6 +45,8 @@ export interface SaveKeyArgs {
   binding: KeyBinding
   /** 存储目录；缺省 → localDbStateDir()（环境变量定位），显式 null → 模拟 LOCALAPPDATA 缺失 */
   dir?: string | null
+  /** 已取消的操作不得在 DPAPI 完成后发布密钥。 */
+  signal?: AbortSignal
 }
 
 export interface LoadKeyArgs {
@@ -89,6 +95,60 @@ function resolveDir(dir?: string | null): string | null {
   return dir === undefined ? localDbStateDir() : dir
 }
 
+interface RefreshCachedKeyArgs<T> {
+  dir?: string | null
+  signal?: AbortSignal
+  rejected?: StoredKey
+  load: () => Promise<StoredKey | null>
+  reuse: (stored: StoredKey) => T
+  clear: () => void
+  scan: () => Promise<T>
+}
+
+/** 同一个 keystore 只允许一个冷启动/修复，等待者进入后重新读取绑定。 */
+export async function refreshCachedKey<T>(args: RefreshCachedKeyArgs<T>): Promise<T> {
+  const { signal, rejected } = args
+  const checkCancelled = () => { if (signal?.aborted) throw new CancelledError() }
+  const refresh = async () => {
+    checkCancelled()
+    const latest = await args.load()
+    checkCancelled()
+    if (latest && (!rejected || latest.keyHex !== rejected.keyHex)) return args.reuse(latest)
+    if (latest && latest.savedAt === rejected?.savedAt) args.clear()
+    return args.scan()
+  }
+  const dir = resolveDir(args.dir)
+  if (!dir || process.platform !== 'win32') return refresh()
+
+  // 密钥文件只有一个，按目录互斥，不能按账号分锁。缓存锁独立于桌面锁。
+  const scope = createHash('sha256').update(resolve(dir).toLowerCase()).digest('hex')
+  const mutex = new NamedMutex(`localdb-key-${scope}`)
+  const deadline = performance.now() + 600_000 // 沿用一次内存扫描的默认限时。
+  let acquired = false
+  try {
+    for (;;) {
+      checkCancelled()
+      try {
+        acquired = await mutex.acquire()
+      } catch {
+        checkCancelled()
+        throw new CodedOperationError('LOCALDB_UNAVAILABLE', '本地库密钥缓存协调失败')
+      }
+      if (acquired) return await refresh()
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) throw new CodedOperationError('LOCALDB_UNAVAILABLE', '等待本地库密钥缓存超时')
+      try {
+        await delay(Math.min(100, remaining), undefined, { signal })
+      } catch {
+        checkCancelled()
+        throw new CodedOperationError('LOCALDB_UNAVAILABLE', '本地库密钥缓存等待失败')
+      }
+    }
+  } finally {
+    if (acquired) await mutex.release()
+  }
+}
+
 /**
  * 保存主密钥：dpapi.protectText(密钥 hex) → JSON 落盘（同目录临时文件 + rename 覆盖，
  * 对齐 matrix.ts writeLocalState 原子路径）。
@@ -97,7 +157,7 @@ function resolveDir(dir?: string | null): string | null {
  */
 export async function saveKey(args: SaveKeyArgs, deps: KeystoreDeps = {}): Promise<boolean> {
   const d = resolveDir(args.dir)
-  if (!d) return false
+  if (!d || args.signal?.aborted) return false
   if (!KEY_HEX_RE.test(args.keyHex)) return false
   if (!isValidBinding(args.binding)) return false
   let blob: string
@@ -106,7 +166,7 @@ export async function saveKey(args: SaveKeyArgs, deps: KeystoreDeps = {}): Promi
   } catch {
     return false // dpapi 失败（含 exit≠0 reject）：不外泄 runner 错误细节，落 false
   }
-  if (!blob) return false
+  if (!blob || args.signal?.aborted) return false
   const record = {
     binding: { user_id: args.binding.user_id, data_dir: args.binding.data_dir, algorithm: args.binding.algorithm },
     key_blob: blob,

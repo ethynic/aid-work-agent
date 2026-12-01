@@ -6,11 +6,13 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { createWecomProbeOperation } from '../src/operations/probe.js'
 import { runExclusive } from '../src/mcp/server.js'
 import { NamedMutex } from '../src/platform/namedMutex.js'
 import { hangUntilAbort, runWecomOperation } from '../src/operations/context.js'
 import { probeEnvironment } from '../src/platform/environment.js'
+import { okResult } from '../src/operations/types.js'
 import type { OpContext, OperationResult, ProgressEvent } from '../src/operations/types.js'
 
 /** 悬挂 operation：走真实 runWecomOperation 骨架（取消映射为 CANCELLED 结构化结果） */
@@ -104,4 +106,100 @@ test('runExclusive：取消释放跨进程互斥，后续调用可再占用', as
     return { success: true, code: 'OK', message: 'ok', effect: 'none', data: {}, retryable: false, run_id: 'x' } as OperationResult
   })
   assert.equal(r.success, true, '取消后互斥应已释放，后续调用可正常执行')
+})
+
+test('runExclusive：进程内等锁已取消或耗尽预算时不执行，也不释放前一操作的锁', async (t) => {
+  const running: { current: string | null } = { current: null }
+  const mutex = new NamedMutex(`test-wecom-window-wait-${process.pid}`)
+  const owner = new AbortController()
+  let enter!: () => void
+  const entered = new Promise<void>(resolve => { enter = resolve })
+  const first = runExclusive(running, mutex, 'first', () => {
+    enter()
+    return hangOperation(owner.signal)
+  })
+  const execute = t.mock.fn(async () => okResult('test', 'ok', 'applied'))
+  try {
+    assert.equal(await Promise.race([entered.then(() => true), first.then(() => false)]), true)
+    const ac = new AbortController()
+    const waiting = runExclusive(running, mutex, 'waiting', execute, { waitMs: 2_000, signal: ac.signal })
+    ac.abort()
+    const cancelled = await waiting
+    assert.equal(cancelled.code, 'CANCELLED')
+    assert.equal(cancelled.effect, 'none')
+    const startedAt = performance.now()
+    const expired = await runExclusive(running, mutex, 'expired', execute, { waitMs: 100 })
+    assert.equal(expired.code, 'BUSY')
+    assert.equal(expired.effect, 'none')
+    assert.ok(performance.now() - startedAt >= 100, '持续占用时应等待预算用完')
+    assert.equal(execute.mock.callCount(), 0)
+    assert.equal(running.current, 'first')
+    assert.equal(mutex.held, true)
+  } finally {
+    owner.abort()
+    await first
+  }
+})
+
+test('runExclusive：acquire 完成前取消，取得的管道仍会释放且不执行操作', async (t) => {
+  const running: { current: string | null } = { current: null }
+  const mutex = new NamedMutex(`test-wecom-window-cancel-acquire-${process.pid}`)
+  const ac = new AbortController()
+  let markAcquired!: () => void
+  const acquired = new Promise<void>(resolve => { markAcquired = resolve })
+  let resumeAcquire!: () => void
+  const resume = new Promise<void>(resolve => { resumeAcquire = resolve })
+  const originalAcquire = mutex.acquire.bind(mutex)
+  const acquire = t.mock.method(mutex, 'acquire', async () => {
+    const result = await originalAcquire()
+    markAcquired()
+    await resume
+    return result
+  })
+  const execute = t.mock.fn(async () => okResult('test', 'ok', 'applied'))
+  const waiting = runExclusive(running, mutex, 'waiting', execute, { waitMs: 2_000, signal: ac.signal })
+  await acquired
+  assert.equal(mutex.held, true)
+  ac.abort()
+  resumeAcquire()
+  const result = await waiting
+  assert.equal(result.code, 'CANCELLED')
+  assert.equal(result.effect, 'none')
+  assert.equal(execute.mock.callCount(), 0)
+  assert.equal(mutex.held, false)
+  assert.equal(running.current, null)
+  const preCancelled = await runExclusive(running, mutex, 'cancelled', execute, { waitMs: 2_000, signal: ac.signal })
+  assert.equal(preCancelled.code, 'CANCELLED')
+  assert.equal(preCancelled.effect, 'none')
+  assert.equal(acquire.mock.callCount(), 1)
+  assert.equal((await runExclusive(running, mutex, 'next', execute)).code, 'OK')
+})
+
+test('runExclusive：到期后才取得管道会释放，release 抛错也清理进程内占位', async (t) => {
+  const running: { current: string | null } = { current: null }
+  const mutex = new NamedMutex(`test-wecom-window-expired-acquire-${process.pid}`)
+  const originalAcquire = mutex.acquire.bind(mutex)
+  const acquire = t.mock.method(mutex, 'acquire', async () => {
+    const result = await originalAcquire()
+    await sleep(100)
+    return result
+  })
+  const execute = t.mock.fn(async () => okResult('test', 'ok', 'applied'))
+  const expired = await runExclusive(running, mutex, 'expired', execute, { waitMs: 50 })
+  assert.equal(expired.code, 'BUSY')
+  assert.equal(expired.effect, 'none')
+  assert.equal(acquire.mock.callCount(), 1)
+  assert.equal(execute.mock.callCount(), 0)
+  assert.equal(mutex.held, false)
+
+  acquire.mock.restore()
+  const originalRelease = mutex.release.bind(mutex)
+  const release = t.mock.method(mutex, 'release', async () => {
+    await originalRelease()
+    throw new Error('synthetic release failure')
+  })
+  await assert.rejects(runExclusive(running, mutex, 'release failure', execute), /synthetic release failure/)
+  assert.equal(running.current, null)
+  release.mock.restore()
+  assert.equal((await runExclusive(running, mutex, 'next', execute)).code, 'OK')
 })

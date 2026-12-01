@@ -80,6 +80,23 @@ test('save/load roundtrip（mock runner）：文件落盘、binding 齐备、blo
   }
 })
 
+test('DPAPI 加密期间取消密钥保存，不覆盖已经发布的缓存', async () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, KEY_FILE_NAME)
+    assert.ok(await saveKey({ keyHex: KEY_HEX, binding: BINDING, dir }, { runFn: makeMockRunner([]) }))
+    const before = readFileSync(file)
+    const controller = new AbortController()
+    const saved = await saveKey({ keyHex: KEY_HEX, binding: OTHER_BINDING, dir, signal: controller.signal }, {
+      runFn: async () => { controller.abort(); return 'synthetic-dpapi' },
+    })
+    assert.equal(saved, false)
+    assert.deepEqual(readFileSync(file), before)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('binding 三元组任一变化 → null 且文件被清（旧账号残留不留盘）', async () => {
   const dir = tempDir()
   const calls: RunnerCall[] = []

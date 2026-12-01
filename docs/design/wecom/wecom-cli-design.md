@@ -121,8 +121,7 @@ CLI 动词 / MCP stdio ──> operations（10 个，统一 OperationResult，�
 ```
 
 - 驱动错误码白名单映射；默认超时 300s（read-session 600s）；业务失败 ok=false 且退出码 0。
-- 并发控制：进程内单飞 + 跨进程命名管道互斥 `\\.\pipe\AidWorkAgent.AidWecom.<scope>`，
-  占用返回 `BUSY` 结构化结果。
+- 并发控制（W38）：MCP 直接执行清单中已标记并行的两条本地库读取。各次读取使用自己的快照工作目录并分别复核账号。共享密钥缓存修复按缓存作用域单独协调，遇到缓存更新先重读绑定。其余 MCP 工具沿进程内单飞及跨进程命名管道互斥 `\\.\pipe\AidWorkAgent.AidWecom.<scope>`。窗口操作允许短时等待，并在取得锁后检查取消状态。
 - `target_ref`：HMAC 签名短期句柄（5 分钟 TTL），绑定目标指纹；写动作不接受模糊裸名。
 - manifest schema digest 按上位规范 sha256 序列化（`src/mcp/manifest.ts`）。
 

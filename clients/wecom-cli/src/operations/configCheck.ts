@@ -51,7 +51,7 @@ export function createWecomConfigDoctorOperation(deps: WecomConfigDoctorDeps = {
           localdbDeps: deps.localdbDeps,
         })
         opCtx.progress({ stage: 'check', message: '执行本地库深检' })
-        const localdb = await runLocaldbDoctor({}, deps.localdbDeps)
+        const localdb = await runLocaldbDoctor({ signal: opCtx.signal }, deps.localdbDeps)
         const data: Record<string, unknown> = {
           schema_version: 1,
           success: report.success,

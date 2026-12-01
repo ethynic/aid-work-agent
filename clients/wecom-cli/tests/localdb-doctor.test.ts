@@ -369,6 +369,29 @@ test('缓存密钥页 1 核验失败 → clearKey + keyscan + saveKey + 重试�
   assert.ok(step(r, 7)!.detail.includes('重扫重试通过'))
 })
 
+test('doctor 等待更新期间已有同绑定的新缓存时，复用新密钥且不清除或再扫描', async () => {
+  const old = { keyHex: 'ff'.repeat(16), savedAt: 'old' }
+  const h = makeHarness({ storedKey: old })
+  const baseLoad = h.deps.loadKeyFn!
+  h.deps.loadKeyFn = async binding => {
+    const current = await baseLoad(binding)
+    return h.loadKeyCalls.length === 1 ? current : { keyHex: KEY_HEX, savedAt: 'new' }
+  }
+  const baseFn = h.deps.runLocaldbPyFn!
+  h.deps.runLocaldbPyFn = async (args, opts) => {
+    const result = await baseFn(args, opts)
+    return args[0] === 'decrypt' && opts?.stdin === old.keyHex
+      ? pyResult({ ok: false, error: 'KEY_VERIFY_FAILED', stage: 'page-1' })
+      : result
+  }
+  const report = await runLocaldbDoctor({}, h.deps)
+  assert.equal(report.mode_decision.mode, 'db')
+  assert.equal(h.clearKeyCalls, 0)
+  assert.equal(pyCallsOf(h, 'keyscan').length, 0)
+  assert.deepEqual(pyCallsOf(h, 'decrypt').map(call => call.opts?.stdin), [old.keyHex, KEY_HEX])
+  assert.ok(step(report, 7)!.detail.includes('复用更新后的缓存密钥'))
+})
+
 // ---------- 引导阶段（不产出模式） ----------
 
 test('步骤 1 未安装 → 终态报告：success=false、mode=unset、不写状态、不产 mode_decided 日志', async () => {
