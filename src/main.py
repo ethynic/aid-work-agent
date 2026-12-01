@@ -498,6 +498,11 @@ app.add_middleware(
 
 # ==================== 全局兜底异常处理 ====================
 
+# 带 error_code 的 API 错误处理器（设计 §5.2：登录/积分/知识库/渠道配置高频路径）
+from src.api.api_errors import ApiError, install_api_error_handler
+install_api_error_handler(app)
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """未捕获异常统一记入 loguru 错误日志（含堆栈），并返回带 debug 字段的 500。
@@ -514,6 +519,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={
             "success": False,
+            "error_code": "internal_error",
             "error": "服务器内部错误，请稍后重试",
             "debug": sanitize_error_info(str(exc)),
         },

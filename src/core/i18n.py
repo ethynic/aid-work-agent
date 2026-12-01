@@ -59,6 +59,17 @@ def set_locale(locale: Optional[str]) -> None:
     _current_locale.set(normalize_locale(locale))
 
 
+def set_locale_scoped(locale: Optional[str]):
+    """写入语言并返回 reset token（长处理链用：入口 set、finally reset 恢复原值，
+    避免覆盖外层上下文——如 HTTP 链路 LanguageMiddleware 已写入的请求语言）"""
+    return _current_locale.set(normalize_locale(locale))
+
+
+def reset_locale(token) -> None:
+    """恢复 set_locale_scoped 返回的 token（finally 中调用）"""
+    _current_locale.reset(token)
+
+
 def clear_locale() -> None:
     """清空当前请求语言（测试隔离 / 请求结束兜底）"""
     _current_locale.set(None)

@@ -113,7 +113,8 @@ def legacy_submit_intent(message, session_id, *, files=None, subagent=None,
 def bridge_error_payload(error):
     """Mirror the Web gateway error mapping the legacy page already renders."""
     if error.code == 'CREDIT_BLOCKED':
-        return 403, {'success': False, 'code': 'NO_CREDIT', 'error_code': 'NO_CREDIT',
+        # error_code 改用 ErrorCode 枚举值（设计 §5.2）；code=NO_CREDIT 保留不动（前端按 code 判断）
+        return 403, {'success': False, 'code': 'NO_CREDIT', 'error_code': 'insufficient_credit',
                      'error': '积分余额已耗尽，数字员工无法工作',
                      'details': '积分余额已耗尽，数字员工无法工作'}
     return error.status, {'success': False, 'code': error.code, 'error_code': error.code,

@@ -52,6 +52,8 @@ export async function adminPasswordLogin(request: AdminPasswordLoginRequest): Pr
   user?: { user_id: string; phone: string; username: string; role: string }
   tenant?: { tenant_id: string; company_name: string; plan: string; status: string; expire_at?: string }
   message?: string
+  /** 机器可读错误码（设计 §5.2，见 src/saas/models/enums.py ErrorCode） */
+  error_code?: string
   expire_warning?: string
 }> {
   const res = await fetch(`${API_BASE}/auth/password_login`, {

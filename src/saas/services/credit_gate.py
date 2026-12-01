@@ -40,6 +40,8 @@ def check_tenant_credit_blocked(tenant_id: Optional[str]) -> Optional[JSONRespon
                 "error": "积分余额已耗尽",
                 "details": "积分余额已耗尽，无法继续对话，请联系管理员充值",
                 "code": "NO_CREDIT",
+                # 机器可读错误码（设计 §5.2）；code=NO_CREDIT 保留，前端 api/agent.ts 按其判断
+                "error_code": "insufficient_credit",
             }, status_code=403)
     except Exception as e:
         logger.error(f"租户积分余额检查失败 tenant_id={tenant_id}: {e}")

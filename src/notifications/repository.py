@@ -1369,6 +1369,7 @@ class NotificationRepository:
                 self._append_delivery(cursor, message, target, route)
 
     def expand(self):
+        from src.services.locale_resolver import resolve_user_locale
         with self.connection_factory() as conn:
             cursor = conn.cursor()
             cursor.execute('''SELECT *,clock_timestamp() AS database_now FROM notification_messages
@@ -1377,6 +1378,14 @@ class NotificationRepository:
             messages = cursor.fetchall()
             for row in messages:
                 message = dict(row)
+                # 渲染语言注入（i18n 设计 §5.1 L5）：作用域 A 语言链
+                # users.locale > tenants.default_locale > zh-CN（resolve_user_locale
+                # 内置 fail-open）；事件级消息 recipient 为空按租户默认解析。
+                # _locale 为运行时字段（同 _task_result_share_key 的下划线前缀
+                # 约定），仅进 adapter 渲染，落库 UPDATE 只写 expansion_state/
+                # route_snapshot，不会持久化。
+                message['_locale'] = resolve_user_locale(
+                    message.get('recipient_user_id'), message.get('tenant_id'))
                 if message['policy_key'] == PLATFORM_RUNNER_POLICY_KEY:
                     state, route = self._expand_platform_runner_alert(cursor, message)
                     cursor.execute('''UPDATE notification_messages SET expansion_state=%s,

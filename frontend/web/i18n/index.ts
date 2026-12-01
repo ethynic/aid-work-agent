@@ -24,6 +24,7 @@ import zhCNSaasMisc from './locales/zh-CN/saasMisc'
 import zhCNTravel from './locales/zh-CN/travel'
 import zhCNTasks from './locales/zh-CN/tasks'
 import zhCNWecom from './locales/zh-CN/wecom'
+import zhCNWebcChat from './locales/zh-CN/webcChat'
 
 export type SupportedLocale = 'zh-CN' | 'en'
 
@@ -134,7 +135,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
 }
 
 // saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
-const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, ...zhCNSaasMonitor }
+const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -158,7 +159,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [chat, common, errors, knowledge, leadGen, menu, misc, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom] = await Promise.all([
+  const [chat, common, errors, knowledge, leadGen, menu, misc, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom, webcChat] = await Promise.all([
     import('./locales/en/chat'),
     import('./locales/en/common'),
     import('./locales/en/errors'),
@@ -172,6 +173,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
     import('./locales/en/tasks'),
     import('./locales/en/travel'),
     import('./locales/en/wecom'),
+    import('./locales/en/webcChat'),
   ])
   enMessages.chat = chat.default
   enMessages.common = common.default
@@ -185,6 +187,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   enMessages.tasks = tasks.default
   enMessages.travel = travel.default
   enMessages.wecom = wecom.default
+  enMessages.webcChat = webcChat.default
   Object.assign(enMessages, saasMonitor.default)
   // 经 setLocaleMessage 注册：直接改 createI18n 传入的原始对象不保证触发
   // vue-i18n 内部 messages 更新（生产构建非响应式），必须走 composer API

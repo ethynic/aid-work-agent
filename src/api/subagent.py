@@ -223,7 +223,16 @@ async def get_subagent_greeting(request: Request, agent_id: str):
         # 缓存命中直接返回（租户上下文下键带租户维度：直用实例行 agent_id=基础名全局共享，防跨租户污染；
         # 键带语言维度 subagent_greeting:{tenant}:{agent}:{locale}——greeting 是主动生成内容，
         # 同一租户内中英文用户共享单键会互相串语言，见设计 §6）
-        locale = get_locale()
+        # greeting 无用户输入可跟随，语言按作用域 B 链解析（users.locale > agent 默认 > 租户默认）；
+        # 无租户上下文（开发/调试）回落 HTTP 链 locale
+        if tenant_id:
+            from src.services.locale_resolver import resolve_agent_locale
+
+            locale = resolve_agent_locale(
+                getattr(request.state, "user_id", None), tenant_id, agent_id
+            )
+        else:
+            locale = get_locale()
         cache_parts = (tenant_id, agent_id, locale) if tenant_id else (agent_id, locale)
         cached = get_cached(CacheKeys.SUBAGENT_GREETING, *cache_parts)
         if cached is not None:

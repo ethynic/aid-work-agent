@@ -123,7 +123,9 @@
 <script setup lang="ts">
 import { notificationReturnUrl } from '@/notifications/returnUrl'
 import { ref, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
+import { localizeApiError } from '@/i18n/errorCodes'
 import { getCaptcha } from '@/api/auth'
 import { unifiedLogin } from '@/api/auth'
 import { useTenantAuth } from '@/composables/useTenantAuth'
@@ -133,6 +135,7 @@ import { useSubagentList } from '@/composables/useSubagentList'
 
 const { setLogin } = useTenantAuth()
 const toast = useToast()
+const { t } = useI18n()
 
 // 表单数据
 const tenantCode = ref('')
@@ -270,7 +273,8 @@ async function handleLogin() {
       refreshCaptcha()
       captchaCode.value = ''
     } else {
-      errorMessage.value = res.message || '登录失败'
+      // 优先按 error_code 本地化（设计 §5.2），无映射回退后端原文
+      errorMessage.value = localizeApiError(res.error_code, res.message, t) || '登录失败'
       refreshCaptcha()
       captchaCode.value = ''
     }

@@ -273,6 +273,8 @@ class AdminLoginResponse(BaseModel):
     message: Optional[str] = None
     debug: Optional[str] = None
     expire_warning: Optional[str] = None
+    # 机器可读错误码（设计 §5.2，取值见 src/saas/models/enums.py ErrorCode）
+    error_code: Optional[str] = None
 
 
 # ============== 认证依赖 ==============
@@ -361,7 +363,7 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
         await record_behavior(http_request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg=msg, login_method="password",
                               detail={"identifier": request.identifier})
-        return AdminLoginResponse(success=False, message=msg)
+        return AdminLoginResponse(success=False, message=msg, error_code="rate_limited")
 
     # 1. 验证图形验证码
     from src.db.models import verify_captcha
@@ -369,7 +371,8 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
         await record_behavior(http_request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="图形验证码错误或已过期", login_method="password",
                               detail={"identifier": request.identifier})
-        return AdminLoginResponse(success=False, message="图形验证码错误或已过期，过期时间5分钟")
+        return AdminLoginResponse(success=False, message="图形验证码错误或已过期，过期时间5分钟",
+                                  error_code="invalid_params")
 
     # 2. 根据 identifier 判断是手机号还是用户名
     identifier = request.identifier.strip()
@@ -437,7 +440,8 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
         return AdminLoginResponse(
             success=False,
             message="用户不存在",
-            debug=debug_info
+            debug=debug_info,
+            error_code="unauthorized"
         )
 
     # 4. 平台管理员登录
@@ -470,14 +474,16 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
                 return AdminLoginResponse(
                     success=False,
                     message="密码未设置，请使用“忘记密码”重置",
-                    debug=f"user role={role}, not platform_admin, password_hash is empty"
+                    debug=f"user role={role}, not platform_admin, password_hash is empty",
+                    error_code="unauthorized"
                 )
             # 平台管理员密码未设置，仍提示重置
             await _log_login_failed("密码未设置，请使用 忘记密码 重置")
             return AdminLoginResponse(
                 success=False,
                 message="密码未设置，请使用 忘记密码 重置",
-                debug="password_hash in DB is empty"
+                debug="password_hash in DB is empty",
+                error_code="unauthorized"
             )
 
         from src.db.models import verify_password
@@ -495,7 +501,8 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
             return AdminLoginResponse(
                 success=False,
                 message="手机号或密码有误",
-                debug=debug_info
+                debug=debug_info,
+                error_code="unauthorized"
             )
 
     # 5. 检查是否是管理员
@@ -506,7 +513,8 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
         # 平台管理后台专用：只允许平台管理员登录
         if role != "platform_admin":
             await _log_login_failed("请使用平台管理员账号登录")
-            return AdminLoginResponse(success=False, message="请使用平台管理员账号登录")
+            return AdminLoginResponse(success=False, message="请使用平台管理员账号登录",
+                                      error_code="forbidden")
     else:
         # 普通登录场景（租户前台等）
         # 租户前台（tenant_id 存在）：允许 user 角色登录（普通员工）
@@ -518,11 +526,12 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
             # 平台后台：必须是 platform_admin 或 tenant_admin
             if role not in ("platform_admin", "tenant_admin"):
                 await _log_login_failed("该账号不是管理员")
-                return AdminLoginResponse(success=False, message="该账号不是管理员")
+                return AdminLoginResponse(success=False, message="该账号不是管理员",
+                                          error_code="forbidden")
 
     if user.get("status", "active") != "active":
         await _log_login_failed("账号已停用")
-        return AdminLoginResponse(success=False, message="账号已停用")
+        return AdminLoginResponse(success=False, message="账号已停用", error_code="forbidden")
 
     # 6. tenant_id 验证（非必填，但传入时需要验证）
     if request.tenant_id:
@@ -531,14 +540,16 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
             target_tenant = TenantDB.get_by_id(request.tenant_id)
             if not target_tenant:
                 await _log_login_failed("目标租户不存在")
-                return AdminLoginResponse(success=False, message="目标租户不存在")
+                return AdminLoginResponse(success=False, message="目标租户不存在",
+                                          error_code="not_found")
             # 平台管理员可以访问任意租户
             target_tenant_id = request.tenant_id
         elif role in ("tenant_admin", "user"):
             # 租户管理员/普通用户：只能访问自己的租户
             if request.tenant_id != user.get("tenant_id"):
                 await _log_login_failed("无权访问其他租户")
-                return AdminLoginResponse(success=False, message="无权访问其他租户")
+                return AdminLoginResponse(success=False, message="无权访问其他租户",
+                                          error_code="forbidden")
             target_tenant_id = user.get("tenant_id")
         else:
             target_tenant_id = user.get("tenant_id")
@@ -560,14 +571,16 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
                     f"该租户已过期（到期日期：{expire_check['expire_date']}），请联系平台管理员续费")
                 return AdminLoginResponse(
                     success=False,
-                    message=f"该租户已过期（到期日期：{expire_check['expire_date']}），请联系平台管理员续费"
+                    message=f"该租户已过期（到期日期：{expire_check['expire_date']}），请联系平台管理员续费",
+                    error_code="tenant_suspended"
                 )
             # 检查租户状态（非平台管理员）
             if tenant.get("status") != "active" and role != "platform_admin":
                 await _log_login_failed("该租户已停用")
                 return AdminLoginResponse(
                     success=False,
-                    message="该租户已停用"
+                    message="该租户已停用",
+                    error_code="tenant_suspended"
                 )
             if expire_check["show_warning"]:
                 expire_warning = f"您的租户将于 {expire_check['expire_date']} 到期（剩余 {expire_check['days_remaining']} 天），请及时续费。"
@@ -650,7 +663,8 @@ async def admin_sso_login(provider: str, http_request: Request, request: SSOLogi
 
     if not phone:
         await _log_sso_failed("SSO 登录失败：无法获取手机号")
-        return AdminLoginResponse(success=False, message=f"SSO 登录失败：无法获取手机号")
+        return AdminLoginResponse(success=False, message=f"SSO 登录失败：无法获取手机号",
+                                  error_code="unauthorized")
 
     # 2. 匹配用户
     user = UserDB.get_by_phone(phone)
@@ -659,7 +673,8 @@ async def admin_sso_login(provider: str, http_request: Request, request: SSOLogi
         user = _ensure_config_admin(phone, "platform_admin")
         if not user:
             await _log_sso_failed("该 IM 用户未注册为管理员")
-            return AdminLoginResponse(success=False, message="该 IM 用户未注册为管理员")
+            return AdminLoginResponse(success=False, message="该 IM 用户未注册为管理员",
+                                      error_code="forbidden")
 
     # 4. 检查是否是管理员
     role = user.get("role", "user")
@@ -669,12 +684,14 @@ async def admin_sso_login(provider: str, http_request: Request, request: SSOLogi
         # 平台管理后台专用：只允许平台管理员登录
         if role != "platform_admin":
             await _log_sso_failed("请使用平台管理员账号登录")
-            return AdminLoginResponse(success=False, message="请使用平台管理员账号登录")
+            return AdminLoginResponse(success=False, message="请使用平台管理员账号登录",
+                                      error_code="forbidden")
     else:
         # 普通管理员登录场景
         if role not in ("platform_admin", "tenant_admin"):
             await _log_sso_failed("该 IM 用户不是管理员")
-            return AdminLoginResponse(success=False, message="该 IM 用户不是管理员")
+            return AdminLoginResponse(success=False, message="该 IM 用户不是管理员",
+                                      error_code="forbidden")
 
     tenant = None
     if user.get("tenant_id"):
@@ -687,7 +704,8 @@ async def admin_sso_login(provider: str, http_request: Request, request: SSOLogi
                 await _log_sso_failed(access_check["reason"] or "无权访问该租户")
                 return AdminLoginResponse(
                     success=False,
-                    message=access_check["reason"] or "无权访问该租户"
+                    message=access_check["reason"] or "无权访问该租户",
+                    error_code="tenant_suspended"
                 )
 
     # 5. 生成 token

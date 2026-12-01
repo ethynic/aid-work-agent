@@ -9,9 +9,10 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from loguru import logger
 
+from src.core.i18n import t
 from src.channels.wecom_kf.message import markdown_to_plain_text
 from src.channels.wecom_kf.reply_format import (
-    FAILED_REPLY_TEXT, FILE_NOTICE, REPLY_FILE_NAME, build_prefix_preview, inspect_reply_markdown,
+    FILE_NOTICE, REPLY_FILE_NAME, build_prefix_preview, inspect_reply_markdown,
     map_reply_image_sources, normalize_reply_markdown, reply_plain_text, strip_file_notice,
 )
 from src.core.storage import get_conversation_dir
@@ -46,7 +47,7 @@ def _save_reply_file(markdown: str, *, tenant_id: str, user_id: str,
 
 def _degraded_text(markdown: str, *, max_bytes: int) -> str:
     """MD 无法交付时的降级文字：前缀投影去掉文件提示；投影为空时用固定失败话术。"""
-    return strip_file_notice(build_prefix_preview(markdown, max_bytes=max_bytes)) or FAILED_REPLY_TEXT
+    return strip_file_notice(build_prefix_preview(markdown, max_bytes=max_bytes)) or t("channels.reply_file_failed")
 
 
 def _find_reply_file(files, markdown, *, tenant_id, session_id, owner_id):

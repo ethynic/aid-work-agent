@@ -124,24 +124,29 @@ export interface IdentityQuery {
   sig?: string
   name?: string
   uid?: string
+  /** 显式语言参数（设计 §3.2 作用域 B）：URL 带 ?lang= 时随所有 API 请求透传 */
+  lang?: string
 }
 
 /**
  * 从 URL query 提取身份凭证：签名三元组齐备走 ext；仅有 u（无/不全签名）按
  * 「仅 userid 链接」透传，可用性由后端渠道 identity_mode 门控（uid 模式接受，
  * 其余模式 403，由前端提示）；无 u 回退匿名 uid（同样受后端门控）。
+ * ?lang= 显式语言参数一并透传（访客无登录态，语言链见设计 §3.2 作用域 B）。
  */
 export function buildIdentityQuery(configId: string, routeQuery: Record<string, unknown>): IdentityQuery {
+  const lang = typeof routeQuery.lang === 'string' ? routeQuery.lang : ''
   const u = typeof routeQuery.u === 'string' ? routeQuery.u : ''
   if (u) {
     return {
       u,
       ts: typeof routeQuery.ts === 'string' ? routeQuery.ts : '',
       sig: typeof routeQuery.sig === 'string' ? routeQuery.sig : '',
-      name: typeof routeQuery.name === 'string' ? routeQuery.name : ''
+      name: typeof routeQuery.name === 'string' ? routeQuery.name : '',
+      lang: lang || undefined
     }
   }
-  return { uid: resolveAnonUid(configId) }
+  return { uid: resolveAnonUid(configId), lang: lang || undefined }
 }
 
 function identityQueryString(identity: IdentityQuery): string {
@@ -163,6 +168,8 @@ export function identityPath(tenantId: string, configId: string, identity: Ident
 export interface BootstrapResponse {
   success: boolean
   greeting: string
+  /** 服务端解析的 UI 语言（?lang= > agent 默认 > 租户默认 > zh-CN，设计 §3.2 作用域 B） */
+  locale?: string
   /** 附件上传开关（渠道 config，默认 false：隐藏附件按钮，纯文字聊天） */
   allow_attachment?: boolean
   /** 历史会话入口开关（渠道 config，默认 false：不显示右上角「历史会话」按钮） */
