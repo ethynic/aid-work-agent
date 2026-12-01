@@ -5,9 +5,11 @@
 详见 docs/research/ppt-generation-quality-research.md。
 """
 
+import re
 from copy import deepcopy
 from math import isfinite
 from typing import Any
+from unicodedata import category
 
 from src.services.ppt.layout_registry import Frame, LAYOUT_IDS, get_layout
 from src.services.ppt.spec import (
@@ -23,6 +25,8 @@ from src.services.ppt.spec import (
 from src.services.ppt.themes import PptTheme, get_ppt_theme
 
 DECK_W, DECK_H = 13.333, 7.5
+_NUMBER_TOKEN = re.compile(r"[+−-]?\d+(?:[.,]\d+)*(?:[%％])?")
+_NUMERIC_TAIL = re.compile(r"[\d+−.,，、()（）%％\s-]+")
 
 
 class SlideDeckSpecBuilder:
@@ -114,15 +118,28 @@ class SlideDeckSpecBuilder:
         self, data: dict[str, Any], layout_id: str, source_index: int, warnings: list[str],
     ) -> list[dict[str, Any]]:
         density = get_layout(layout_id).density
-        if layout_id in {"bullets", "timeline", "image"}:
+        if layout_id == "timeline":
+            points = [
+                text for item in self._as_list(data.get("points"))
+                if isinstance(item, (str, int, float)) and (text := self._paragraph_text(item))
+            ]
+            if all(len(point) <= density.max_item_chars for point in points):
+                chunks = [points[i:i + density.max_items] for i in range(0, len(points), density.max_items)]
+                return self._list_pages(data, "points", chunks, density.max_items, source_index, warnings)
+            warnings.append(f"slide[{source_index}] 时间轴事件较长，按原序改为要点页")
+            data["layout"] = "bullets"
+            data["points"] = points
+            return self._split_bullets(data, source_index, warnings)
+        if layout_id == "bullets":
+            return self._split_bullets(data, source_index, warnings)
+        if layout_id == "image":
             pages = self._split_list_field(
                 data, "points", density.max_items, density.max_item_chars,
                 source_index, warnings,
             )
-            if layout_id == "image":
-                for page in pages[1:]:
-                    page["layout"] = "bullets"
-                    page.pop("image_path", None)
+            for page in pages[1:]:
+                page["layout"] = "bullets"
+                page.pop("image_path", None)
             return pages
         if layout_id == "toc":
             return self._split_list_field(
@@ -154,15 +171,46 @@ class SlideDeckSpecBuilder:
         return value if isinstance(value, list) else []
 
     @staticmethod
-    def _paragraph_parts(value: Any, limit: int) -> list[str]:
+    def _paragraph_text(value: Any) -> str:
         text = str(value).strip()
-        if not text or text in {"暂无数据", "待补充", "请输入内容", "请输入标题", "待定"}:
-            return []
+        if text in {"暂无数据", "待补充", "请输入内容", "请输入标题", "待定"}:
+            return ""
+        return text if any(not char.isspace() and not category(char).startswith("P") for char in text) else ""
+
+    @classmethod
+    def _paragraph_parts(cls, value: Any, limit: int) -> list[str]:
+        text = cls._paragraph_text(value)
         parts = []
         while len(text) > limit:
             window = text[:limit]
             boundary = max(window.rfind(mark) for mark in "。；！？，、\n") + 1
             cut = boundary if boundary >= limit // 2 else limit
+            for number in _NUMBER_TOKEN.finditer(text):
+                if number.start() >= cut:
+                    break
+                if cut < number.end():
+                    cut = number.end()
+                    break
+            # Opening marks go with the following text. Closing marks may hang
+            # past the character budget so they never form a separate point.
+            while cut > 1 and category(text[cut - 1]) in {"Ps", "Pi"}:
+                cut -= 1
+            while cut < len(text):
+                following = cut
+                while following < len(text) and text[following].isspace():
+                    following += 1
+                if following == len(text):
+                    break
+                mark = text[following]
+                if category(mark) not in {"Pe", "Pf"} and mark not in "，。、；：？！,.!?;:%％…":
+                    break
+                cut = following + 1
+            tail = text[cut:].strip()
+            if len(tail) == 1 or (
+                len(tail) <= limit // 2 and _NUMERIC_TAIL.fullmatch(tail)
+                and any(char.isdigit() for char in tail)
+            ):
+                cut = len(text)
             parts.append(text[:cut].strip())
             text = text[cut:].strip()
         if text:
@@ -212,6 +260,34 @@ class SlideDeckSpecBuilder:
             warnings.append(f"slide[{source_index}].{layout_id} split into {len(pages)} slides")
         return pages
 
+    def _split_bullets(self, data, source_index, warnings):
+        density = get_layout("bullets").density
+        # The full-width text row can wrap two lines at the normal body size.
+        char_limit = 2 * density.max_item_chars
+        chunks = []
+        current = []
+        for item in self._as_list(data.get("points")):
+            if not isinstance(item, (str, int, float)):
+                continue
+            parts = self._paragraph_parts(item, char_limit)
+            if not parts:
+                continue
+            if len(parts) > 1:
+                if current:
+                    chunks.append(current)
+                    current = []
+                # Dedicated consecutive pages keep one long point's detail
+                # together in sequence, before the next logical point starts.
+                chunks.extend([part] for part in parts)
+            else:
+                current.append(parts[0])
+                if len(current) == density.max_items:
+                    chunks.append(current)
+                    current = []
+        if current:
+            chunks.append(current)
+        return self._list_pages(data, "points", chunks, density.max_items, source_index, warnings)
+
     def _split_list_field(
         self, data: dict[str, Any], field: str, capacity: int, char_limit: int,
         source_index: int, warnings: list[str], item_fields: tuple[str, ...] = (),
@@ -229,15 +305,19 @@ class SlideDeckSpecBuilder:
                 part for item in raw_items if isinstance(item, (str, int, float))
                 for part in self._paragraph_parts(item, char_limit)
             ]
-        if not items:
+        chunks = [items[i:i + capacity] for i in range(0, len(items), capacity)]
+        return self._list_pages(data, field, chunks, capacity, source_index, warnings)
+
+    def _list_pages(self, data, field, chunks, capacity, source_index, warnings):
+        if not chunks:
             data[field] = []
             return [data]
 
         pages = []
-        for offset in range(0, len(items), capacity):
+        for index, chunk in enumerate(chunks):
             page = deepcopy(data)
-            page[field] = items[offset:offset + capacity]
-            if offset:
+            page[field] = chunk
+            if index:
                 page["title"] = self._continued_title(
                     data.get("title"), get_layout(str(data["layout"])).density.max_title_chars
                 )

@@ -13,10 +13,22 @@ Skill Registry - Skill注册表
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Set, Tuple
 from loguru import logger
 
 from src.core.skill_loader import SkillLoader, Skill
+
+
+def requires_explicit_skill_enable(skill: Optional[Skill]) -> bool:
+    metadata = getattr(skill, "metadata", None)
+    return isinstance(metadata, dict) and metadata.get("opt_in") is True
+
+
+def filter_allowed_skills(skills: Dict[str, Skill], allowed: Optional[Collection[str]]) -> Dict[str, Skill]:
+    """Filter runtime visibility while retaining the full selection catalog."""
+    if allowed is not None:
+        return {name: skill for name, skill in skills.items() if name in allowed}
+    return {name: skill for name, skill in skills.items() if not requires_explicit_skill_enable(skill)}
 
 
 class SkillRegistry:
@@ -80,7 +92,7 @@ class SkillRegistry:
 
         Args:
             skills_dir: Skill 目录路径
-            allowed: 允许加载的 skill 名称列表，None 或空列表表示不限制
+            allowed: 允许加载的 skill 名称列表，None 或空列表加载可默认启用的技能
 
         Returns:
             加载的Skill数量
@@ -98,17 +110,8 @@ class SkillRegistry:
         all_skills = self._loader.skills
         self._all_skills = dict(all_skills)
 
-        # 只加载允许的 skills
-        if self._allowed is not None:
-            self._skills = {
-                name: skill
-                for name, skill in all_skills.items()
-                if name in self._allowed
-            }
-            logger.info(f"SkillRegistry loaded {len(self._skills)} skills (filtered by allowed list: {self._allowed})")
-        else:
-            self._skills = all_skills
-            logger.info(f"SkillRegistry loaded {len(self._skills)} skills from {skills_dir}")
+        self._skills = filter_allowed_skills(all_skills, self._allowed)
+        logger.info(f"SkillRegistry loaded {len(self._skills)} skills from {skills_dir}")
 
         # 填充 _loaders 映射
         self._loaders = {name: self._loader for name in self._skills}
@@ -129,7 +132,7 @@ class SkillRegistry:
 
         Args:
             dirs: Skill 目录列表（优先级从低到高）
-            allowed: 允许加载的 skill 名称列表，None 或空列表表示不限制
+            allowed: 允许加载的 skill 名称列表，None 或空列表加载可默认启用的技能
 
         Returns:
             加载的 Skill 总数
@@ -154,15 +157,7 @@ class SkillRegistry:
         # 保留未过滤的全集（供管理后台技能选择器展示全部可选 skill）
         self._all_skills = dict(combined_skills)
 
-        # 过滤
-        if self._allowed is not None:
-            self._skills = {
-                name: skill
-                for name, skill in combined_skills.items()
-                if name in self._allowed
-            }
-        else:
-            self._skills = combined_skills
+        self._skills = filter_allowed_skills(combined_skills, self._allowed)
 
         # 保存 loader 映射和最后一个有效 loader（向后兼容）
         self._loaders = combined_loaders
@@ -195,7 +190,7 @@ class SkillRegistry:
             builtin_loader: 内置目录 loader（run_init 默认 True，现状行为）
             plugin_loaders: 插件 loader 低 → 高有序列表（include + run_init=False）
             plugin_hashes: skill name -> (computedHash, skillMdHash)，仅含通过审批门的插件
-            allowed: 允许加载的 skill 名称列表，None 或空列表表示不限制
+            allowed: 允许加载的 skill 名称列表，None 或空列表加载可默认启用的技能
 
         Returns:
             加载的 Skill 数量
@@ -221,14 +216,7 @@ class SkillRegistry:
 
         self._all_skills = dict(combined)
 
-        if self._allowed is not None:
-            self._skills = {
-                name: skill
-                for name, skill in combined.items()
-                if name in self._allowed
-            }
-        else:
-            self._skills = dict(combined)
+        self._skills = filter_allowed_skills(combined, self._allowed)
 
         self._loaders = {name: combined_loaders[name] for name in self._skills}
         self._base_loaders = dict(self._loaders)
@@ -258,6 +246,8 @@ class SkillRegistry:
         Returns:
             是否注册成功
         """
+        if requires_explicit_skill_enable(skill) and skill.name not in (self._allowed or ()):
+            return False
         if skill.name in self._skills:
             logger.warning(f"Skill already registered: {skill.name}")
             return False
@@ -438,6 +428,9 @@ class SkillRegistry:
         Returns:
             Skill内容字符串
         """
+        if self._requires_explicit_enable(name) and not self.is_allowed(name):
+            return None
+
         # 优先使用 _loaders 精确定位（多目录场景）
         loader = self._loaders.get(name)
         if loader:
@@ -565,13 +558,18 @@ class SkillRegistry:
 
         # Fallback 到单一 loader
         if self._loader:
-            return self._loader.match_by_file(filename)
+            result = self._loader.match_by_file(filename)
+            if result and (not self._requires_explicit_enable(result) or self.is_allowed(result)):
+                return result
         return None
+
+    def _requires_explicit_enable(self, name: str) -> bool:
+        return requires_explicit_skill_enable(self._skills.get(name) or self._all_skills.get(name))
 
     def is_allowed(self, skill_name: str) -> bool:
         """检查 skill 是否在允许列表中"""
         if self._allowed is None:
-            return True  # 无限制时都允许
+            return not self._requires_explicit_enable(skill_name)
         return skill_name in self._allowed
 
     def get_allowed_list(self) -> Optional[List[str]]:

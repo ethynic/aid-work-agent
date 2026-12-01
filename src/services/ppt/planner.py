@@ -37,6 +37,12 @@ SYSTEM_PROMPT = f"""你是一个专业的PPT内容规划师。根据用户输入
 12. 所选布局的必备槽位必须填真实内容：comparison 必须有 left/right（各含 title+items）、
     chart 必须有 labels+series、table 必须有 rows——缺槽位会被渲染层拒绝
 
+数据和业务依据：
+- 原始观测、时间范围、单位和明确来源优先。上游大纲的概括或次数与原值冲突时，用原值纠正各页标题、要点和总结。
+- 每个环比、同比或前后变化都要能指明本期和真实的比较基期。仅有 N 个相邻观测且缺期初之前的数据时，只有 N−1 个相邻变化。首个观测只作为基线；表中把它的变化留空或标为“无基期”。逐项核对方向、增量和次数，再写结论。
+- 趋势页标题和摘要优先说清起点、终点与方向。若写相邻变化次数，按具有真实基期的行数计算，再逐页核对标题、导语和总结与数据表一致。区间增减用写明的起止期计算；若跨出区间取基期，同时标明该基期。
+- 逐条保留业务材料中的行动、责任人、汇报对象、时间与期限、触发条件和证据。拆成多页时仍保留这些字段，并使读者知道它们属于哪个事项。
+
 布局与数据槽位：
 - cover: 封面页（title, subtitle, presenter, date）
 - toc: 目录页（sections 列表，每项有 number 和 title）
@@ -72,7 +78,7 @@ AUTO_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
 - 根据目的和受众确定每页结论及依据。仅有题目时写方法、行动和决策要点，不编企业业绩、案例、客户或具体数值。
 - 有真实时序用原生 line chart，有数值分类对比用 bar chart，需查精确值用 table。单位放 chart/table 页的 unit，输入给出的出处原文放 source；没有给出处时省略 source。
 - 缺数字时选 bullets、comparison 或 timeline，不填零值、示例值、占位词。为同一份稿固定主题。
-- 长大纲保留每条业务要求、限定条件、数值、图片图注。必要时拆成多页，可以分段引用原文，避免用泛化总结替代原文证据。
+- 长大纲逐条保留业务要求、责任人与汇报对象、期限、证据及图注。必要时拆成多页，可以按事项引用原文。核对每条必需信息至少在一页完整表达。
 - 图片页保留图注，并用用户材料说明图片支撑什么结论。尾页给出已提供的行动、责任或决策。"""
 
 
@@ -228,6 +234,8 @@ class PPTPlanner:
                 )
                 layout = "bullets"
             removed = coordinate_keys.intersection(slide)
+            if layout == "comparison" and isinstance(slide.get("left"), dict):
+                removed.discard("left")
             for key in removed:
                 slide.pop(key, None)
             if removed:

@@ -11,6 +11,7 @@ from typing import Dict, Optional, Set, Tuple
 from loguru import logger
 
 from src.core.skill_loader import SkillLoader, Skill
+from src.core.skill_registry import filter_allowed_skills
 from src.saas.services.skill_resolver import SkillResolver
 
 
@@ -41,7 +42,7 @@ class TenantSkillCache:
         Args:
             tenant_id: 租户 ID
             base_skills_dir: 基础 skills 目录（src/skills/）
-            allowed: 允许的 skill 名称集合，None 表示不限制
+            allowed: 允许的 skill 名称集合，None 表示只使用可默认启用的技能
 
         Returns:
             按 allowed 过滤后的 {skill_name: Skill} 字典
@@ -125,10 +126,8 @@ class TenantSkillCache:
         skills_dict: Dict[str, Skill],
         allowed: Optional[Set[str]],
     ) -> Dict[str, Skill]:
-        """按 allowed 白名单过滤 skill dict；None 表示不限制"""
-        if allowed is None:
-            return skills_dict
-        return {k: v for k, v in skills_dict.items() if k in allowed}
+        """按当前 Agent 的运行时白名单过滤共享目录的全部技能。"""
+        return filter_allowed_skills(skills_dict, allowed)
 
 
 # 全局单例

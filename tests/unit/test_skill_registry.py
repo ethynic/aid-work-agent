@@ -257,3 +257,32 @@ class TestGetExecutionDecl(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_trial_skill_remains_in_catalog_but_requires_an_explicit_runtime_selection():
+    from src.core.skill_loader import SkillLoader
+    from src.services.agent_runner.runtime.resource_cache import allowed_skill_names
+    from src.subagents.loader import SubagentLoader
+
+    root = Path(__file__).resolve().parents[2]
+    trial, old = "ppt-deck-workflow", "pptx-vi-gen"
+    builtin = SkillLoader(root / "src/skills", include={trial, old}, run_init=False)
+    registry = SkillRegistry()
+    for profile_id in ("video-agent", "social-media-operations"):
+        config = SubagentLoader().parse_subagent_md(root / "subagents" / profile_id / "SUBAGENT.md")
+        assert config.get_allowed_skills() == []
+        registry.load_from_sources(builtin, [], {}, allowed=allowed_skill_names(False, config))
+        assert registry.list_skills() == [old]
+        assert not registry.is_allowed(trial)
+        assert registry.get_content(trial) is None
+        assert trial not in registry.get_descriptions()
+        assert set(registry.list_all_loaded_skills()) == {trial, old}
+
+    registry.load_from_sources(builtin, [], {}, allowed=allowed_skill_names(True, None))
+    assert registry.get(trial) is None
+    assert registry.get_all_skill(trial) is not None
+
+    registry.load_from_sources(builtin, [], {}, allowed=[trial])
+    assert registry.list_skills() == [trial]
+    assert registry.is_allowed(trial)
+    assert registry.get_content(trial)

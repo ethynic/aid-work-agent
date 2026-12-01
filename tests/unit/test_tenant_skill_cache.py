@@ -406,3 +406,26 @@ class TestRevokeHalfStateExecutionGate:
         assert "外部 Skill 插件" in result.stderr
         assert "请勿重试" in result.stderr
         execute_mock.assert_not_called()  # 未到达子进程创建（插件脚本不执行）
+
+
+@pytest.mark.asyncio
+async def test_trial_opt_in_survives_the_actual_tenant_merge_and_use_skill(tmp_path, monkeypatch):
+    from src.core.skill_loader import SkillLoader
+    from src.services.agent_runner.runtime.skill_session import SkillSession
+
+    root = Path(__file__).resolve().parents[2]
+    trial, old = "ppt-deck-workflow", "pptx-vi-gen"
+    builtin = SkillLoader(root / "src/skills", include={trial, old}, run_init=False)
+    monkeypatch.setattr(gate, "build_base_registry_sources",
+                        lambda path: gate.BaseSources(builtin, [], {}, []))
+    monkeypatch.setattr("src.saas.services.tenant_skill_cache.tenant_skill_cache", TenantSkillCache())
+    monkeypatch.setattr("src.saas.services.tenant_skill_cache.SkillResolver.get_tenant_skills_dir",
+                        lambda _tenant: tmp_path / "tenant-skills")
+    for allowed, active in (([trial], True), (None, False), ([old], False)):
+        registry = SkillRegistry()
+        registry.load_from_sources(builtin, [], {}, allowed=allowed)
+        SkillSession("tenant_trial_fixture", registry, memory=None)._ensure_tenant_skills_loaded()
+        assert (trial in registry.list_skills()) is active
+        assert (await UseSkillTool(registry).execute(skill=trial))["success"] is active
+        if allowed is None:
+            assert (await UseSkillTool(registry).execute(skill=old))["success"]

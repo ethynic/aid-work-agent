@@ -391,3 +391,104 @@ def test_continued_titles_stay_bounded_and_chart_fallback_is_traced():
     assert any("value count does not match labels" in warning for warning in spec.warnings)
     assert any("图表缺少有效数据" in warning for warning in spec.warnings)
     assert not any(node.type == "chart" for node in spec.slides[-1].nodes)
+
+
+def test_timeline_replay_keeps_the_actual_closing_mark_with_its_milestone():
+    milestone = "事后：大客户例外升级、差异追踪表接续（约束七至八）"
+    plan = {"title": "回款核对", "slides": [
+        {"layout": "timeline", "title": "八条约束形成事前事中事后闭环", "points": [
+            "事前：财务按流水核对、标注合同号与科目（约束一）",
+            "事中：待核实表共确认、销售同步差异、业务发起复核（约束二至四）",
+            "事中：周报统一口径、跨系统用合同号关联（约束五至六）",
+            milestone,
+        ]},
+    ]}
+    builder = SlideDeckSpecBuilder()
+    prepared = builder.prepare_plan(plan)
+    assert [item for slide in prepared["slides"] for item in slide["points"]] == plan["slides"][0]["points"]
+    assert all(slide["layout"] == "bullets" for slide in prepared["slides"])
+    spec = builder.from_planner(plan)
+    texts = [node.text for slide in spec.slides for node in slide.nodes if isinstance(node, TextNode)]
+    assert "）" not in texts and f"• {milestone}" in texts
+
+
+@pytest.mark.parametrize("text, limit", [
+    ("甲乙丙（丁戊己）", 4),
+    ("甲乙丙丁？！戊己庚辛", 4),
+    ("甲乙丙丁 ）戊己庚辛", 4),
+])
+def test_paragraph_split_keeps_punctuation_with_surrounding_text(text, limit):
+    parts = SlideDeckSpecBuilder._paragraph_parts(text, limit)
+    assert "".join(parts) == text
+    assert all(not part.startswith(("）", "？", "！")) and not part.endswith("（") for part in parts)
+
+
+def test_timeline_paginates_complete_short_events_in_the_original_order(tmp_path):
+    from pptx import Presentation
+    from src.services.ppt.generator import PPTGenerator
+
+    events = [f"第{index}阶段：财务核对明细并归档原始凭证和处理结论" for index in range(1, 8)]
+    plan = {"title": "按时间执行", "slides": [{"layout": "timeline", "points": events}]}
+    builder = SlideDeckSpecBuilder()
+    prepared = builder.prepare_plan(plan)
+    assert [page["layout"] for page in prepared["slides"]] == ["timeline", "timeline"]
+    assert [item for page in prepared["slides"] for item in page["points"]] == events
+    spec = builder.from_planner(plan)
+    assert sum(node.type == "shape" and node.shape == "ellipse"
+               for slide in spec.slides for node in slide.nodes) == len(events)
+    deck = Presentation(PPTGenerator().generate(prepared, output_dir=tmp_path))
+    fallback_text = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
+    assert all(event in fallback_text for event in events)
+
+
+def test_a_long_timeline_event_continues_as_detail_without_extra_milestones():
+    before = "复核落单"
+    detail = "汇总涉及的合同和付款流水后，" + "请逐项追踪记录" * 20 + "。"
+    after = "确认关闭"
+    spec = SlideDeckSpecBuilder().from_planner({"title": "回款", "slides": [
+        {"layout": "timeline", "title": "处理时间轴", "points": [before, detail, after]},
+    ]})
+    assert all(slide.layout == "bullets" for slide in spec.slides)
+    groups = [[node.text.removeprefix("• ") for node in page.nodes
+               if isinstance(node, TextNode) and node.text.startswith("• ")] for page in spec.slides]
+    assert groups[0] == [before] and groups[-1] == [after]
+    assert all(len(group) == 1 for group in groups[1:-1])
+    assert "".join(group[0] for group in groups[1:-1]) == detail
+
+
+def test_business_replay_keeps_evidence_and_changes_in_their_original_bullets():
+    points = [
+        "月度环比增量：+3、+3、+13、+7、+13万元（2月至6月）",
+        "对异常差异逐笔追查：出现异常差异时按笔追踪到具体渠道与到账凭证",
+    ]
+    spec = SlideDeckSpecBuilder().from_planner({"title": "回款", "slides": [
+        {"layout": "bullets", "title": "回款要点", "points": points},
+    ]})
+    assert [node.text for node in spec.slides[0].nodes
+            if isinstance(node, TextNode) and node.text.startswith("• ")] == [f"• {point}" for point in points]
+
+
+def test_business_replay_keeps_comparison_evidence_and_its_numeric_tail():
+    change = "环比：5个相邻变化均为正（+3、+3、+13、+7、+13）"
+    source = {
+        "title": "回款",
+        "slides": [
+            {"layout": "comparison", "title": "本期指标", "x": 4,
+             "left": {"title": "已覆盖的数据与结论", "items": ["合计：969万元；6月较1月+39万元", change]},
+             "right": {"title": "指标边界", "items": ["无预算数据"]}},
+            {"layout": "comparison", "title": "无合法左栏", "left": 5},
+        ],
+    }
+    plan = PPTPlanner._sanitize_plan(source)
+    assert "x" not in plan["slides"][0] and "left" not in plan["slides"][1]
+    spec = SlideDeckSpecBuilder().from_planner(plan)
+    points = [node.text for node in spec.slides[0].nodes
+              if isinstance(node, TextNode) and node.text.startswith("• ")]
+    assert points == ["• 合计：969万元；6月较1月+39万元", f"• {change}", "• 无预算数据"]
+
+
+def test_paragraph_continuation_keeps_a_signed_number_intact():
+    text = "核对期末金额为+1,234.56%，并保留单位和来源。"
+    parts = SlideDeckSpecBuilder._paragraph_parts(text, 12)
+    assert "".join(parts) == text
+    assert any("+1,234.56%" in part for part in parts)

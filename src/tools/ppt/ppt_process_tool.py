@@ -54,6 +54,7 @@ TOOL_DESCRIPTION = """PPT生成工具。根据用户需求生成可编辑的 Pow
 
 调用方式：
 - 优先将操作要求放在 instruction，将主题、Markdown 大纲、HTML 或规格正文放在 content
+- 经营材料传原始数值、期间、单位和出处。转写结论前逐项核对真实基期和变化次数；上期缺失的首个观测只作基线，有 N 个相邻观测时只有 N−1 个相邻变化。区间增减写明起止期，页标题和总结与数据表使用同一基期。长文保留责任人、汇报对象、期限及证据。
 - 不要把完整指令和正文混入 context；context 仅兼容旧调用
 - HTML 转换必须传 content_type="html"，export_mode 可选：
   · high_fidelity：高保真整页截图版

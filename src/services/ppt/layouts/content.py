@@ -9,7 +9,7 @@ from pptx.util import Inches, Pt
 from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
 from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect,
-    add_shape_rounded_rect, add_page_number, parse_color, truncate_text,
+    add_shape_rounded_rect, add_page_number, parse_color,
 )
 
 
@@ -101,7 +101,7 @@ def _render_bullets(slide, data: dict, theme: PPTTheme):
         # 要点文本
         add_textbox(
             slide, point,
-            x=1.5, y=y, w=10.5, h=0.55,
+            x=1.5, y=y, w=10.5, h=0.64,
             font_size=16, color=theme.secondary,
         )
 
@@ -254,7 +254,7 @@ def _render_timeline(slide, data: dict, theme: PPTTheme):
         # 文本（奇偶交替上下放置）
         text_y = line_y - 1.2 if i % 2 == 0 else line_y + 0.6
         add_textbox(
-            slide, truncate_text(point, 20),
+            slide, point,
             x=cx - 1.2, y=text_y, w=2.4, h=0.9,
             font_size=13, color=theme.secondary,
             align="center",

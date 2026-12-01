@@ -235,6 +235,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261201-1835 | PPT 共享服务与无模板生成 | ✅ 已完成开发，API 与工具共用服务，新旧技能已并行盲评。 | [设计](tools/ppt/ppt_tool_design.md#ppt-service) | [计划](plans/plan-ppt-service.md) |
 | 20261118-1530 | Excel 模板填充耗时优化（结构缓存 + 残留提示 + 读取快路径） | ✅ 已完成开发，验收通过：结构分析缓存（模板 hash+data 键签名 1h）+未映射数值行提示+读取意图快路径；不做关思考（用户裁决）；三轮审查 17 条发现全修复，路由判定收敛白名单残差法。 | — | [计划](plans/plan-excel-template-fill-latency-optimization.md) |
 | 20261111-1130 | lead-search-proxy 双出口扩展（46 新增出口 + web_search.py 多代理轮换） | ✅ 已完成开发，验收通过：sci-dialog-46 双隧道+151→243 隧道补建（双落点验证通过）；web_search.py 多代理 round-robin 轮换+失败出口 10 分钟熔断回直连（daa80168）；agent2 e2e 验证轮换生效。 | — | — |
 | 20261110-1130 | 跨轮 workspace 旧路径改写（防 image_render 等工具首调失败） | ✅ 已完成开发，验收通过：context_assembler 加载历史后改写（ws_file_idx 反查转 file_id/失效标记）+图片附件注册 ImageRegistry+image_render 自纠提示；25 单测通过。 | — | — |
