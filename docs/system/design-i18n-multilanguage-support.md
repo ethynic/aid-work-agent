@@ -195,7 +195,7 @@ locales/
 
 ### 7.1 P1 剩余批次拆解（分会话并行开发用，2026-12-01 定盘）
 
-**已完成的批次**（勿重复）：P0.5 对话页（chat/menu 语言包）、P1 首批知识库页（knowledge 语言包）、P0.5/P1 遗留测试债务清零（setup.ts 全局 i18n）。
+**已完成的批次**（勿重复）：P0.5 对话页（chat/menu 语言包）、P1 首批知识库页（knowledge 语言包）、P0.5/P1 遗留测试债务清零（setup.ts 全局 i18n）、B1 知识库附属（knowledge.ts 追加 auth/tdoc 两节）。
 
 **总量盘点**：`components/` 下含硬编码中文的 .vue 共 **163 个**（约 2500 行），集中在 saas（管理菜单，量最大）、travel、wecomConversation、weixinMarketing、aiLeadGen/followup、scheduled、knowledge 附属等域。
 
@@ -203,10 +203,10 @@ locales/
 
 | 批次 | 语言包模块 | 组件清单（含中文行数） | 规模 |
 |---|---|---|---|
-| B1 知识库附属 | `knowledge.ts`（追加） | KnowledgeAuthMatrix.vue、knowledge/TencentDocsImport.vue（28） | 小 |
-| B2 saas 渠道配置 | `saasChannel.ts` | ChannelConfig.vue（142）、ExternalCustomerService.vue（50）、TenantUserManager.vue（37） | 大 |
-| B3 saas 租户与监控 | `saasMonitor.ts` | TenantMgmt.vue（60）、SystemHealthMonitor.vue（30）、SystemHealthRunnerAlerts.vue（31）、BehaviorLogs.vue（35）、TraceDetail.vue（25）、ClientUsageLogs.vue（30）、PlatformTokenUsage.vue（24）、LocalToolDevices.vue（25） | 大 |
-| B4 saas 其余 | `saasMisc.ts` | AbuseCenter.vue（25）、HongtaoShopSync.vue（27）、EmploymentPolicySync.vue（25）、TenantAgentCustomizeDialog.vue（28）、AgentDefinitionManager.vue（56） | 中 |
+| B1 知识库附属 | `knowledge.ts`（追加） | KnowledgeAuthMatrix.vue、knowledge/TencentDocsImport.vue（28） | 小（✅ 已完成：2026-12-01） |
+| B2 saas 渠道配置 | `saasChannel.ts` | ChannelConfig.vue（142）、ExternalCustomerService.vue（50）、TenantUserManager.vue（37） | 大（进行中，2026-12-01） |
+| B3 saas 租户与监控 | `saasMonitor.ts` | TenantMgmt.vue（60）、SystemHealthMonitor.vue（30）、SystemHealthRunnerAlerts.vue（31）、BehaviorLogs.vue（35）、TraceDetail.vue（25）、ClientUsageLogs.vue（30）、PlatformTokenUsage.vue（24）、LocalToolDevices.vue（25） | 大（进行中：gaofang 会话 2026-12-01） |
+| B4 saas 其余 | `saasMisc.ts` | AbuseCenter.vue（25）、HongtaoShopSync.vue（27）、EmploymentPolicySync.vue（25）、TenantAgentCustomizeDialog.vue（28）、AgentDefinitionManager.vue（56） | 中（进行中：gaofang 会话 2026-12-01） |
 | B5 travel 业务页 | `travel.ts` | FeeManager.vue（52）、GuideManager.vue（45）、MealManager.vue（43）、AttractionManager.vue（30）、VehicleManager.vue（27） | 中 |
 | B6 企微会话中心 | `wecom.ts` | wecomConversation/ 全部：WecomProxyTasks.vue（59）、WecomConversationDaily.vue（53）、WecomAgentHub.vue、WecomConversationCenter.vue、WecomScheduledSendForm.vue、WecomScheduledSends.vue | 中 |
 | B7 微信公众号 | `weixin.ts` | weixinMarketing/ 全部（AutomationEditor 32、TriggerEditor 27、AutomationList 25 等）+ weixinConversation/（WeixinGroupTracking 28、WeixinSchedules 24 等） | 中 |
@@ -263,3 +263,4 @@ locales/
 - 2026-12-01：P0.5 对话页试点抽取完成（chat/menu 语言包 + 15 组件接入 $t()，e99ab829；空态配置/主题名第二轮 74417094），英文 locale 视觉走查通过（用户确认，符合预期）。/profile 语言保存真机验证仍待办。P1 前端滚动抽取启动，第一批：知识库页
 - 2026-12-01：P1 第一批知识库页抽取完成——新增 knowledge 语言包（zh-CN/en 同构，约 180 键），KnowledgeBase.vue + knowledge/CategoryTreeItem.vue 全量接入 $t()（表格列、上传/删除/移动/分类弹框、文档详情、分块详情、toast/confirm 全覆盖）；META_LABELS 改为 i18n key 映射（knowledge.meta.*）。注册进 i18n/index.ts lazy load。验证：check:i18n 9 用例通过、vue-tsc + vite build 通过。待办：英文 locale 视觉走查；附属弹框（KnowledgeAuthMatrix / TencentDocsImport）留待下一批
 - 2026-12-01：i18n 抽取遗留的组件测试债务清零——P0.5/P1 抽取后 mount 类测试因缺 i18n 插件渲染抛错（约 19 文件/150 用例失败），改为 vitest setup.ts 经 `config.global.plugins` 全局安装真实 i18n 实例（默认 zh-CN），断言中文原文无需逐文件改动；另修 P0 基建遗留 2 处 headers 断言（补 X-Language，改 objectContaining）与 quickPrompts labelKey 断言。全量前端测试 130 文件/1170 用例通过（9eb06f19）
+- 2026-12-01：B1 知识库附属抽取完成——knowledge.ts 追加 `auth`（访问授权弹框）与 `tdoc`（腾讯文档导入页，含 docType/batchStatus/itemStatus 状态映射与列定义 i18n 化）两节（zh/en 同构）；KnowledgeAuthMatrix.vue、knowledge/TencentDocsImport.vue 全量接入 $t()/useI18n()，formatTime 改按当前 locale 本地化展示。knowledge.ts 仅 B1 追加，i18n/index.ts 无需改动。验证：check:i18n 9 用例通过；vite build 通过（vue-tsc 因并行批次 B2 半成品文件报 TS6133，与本批无关，本批文件类型检查干净）。无既有组件测试，无新增。
