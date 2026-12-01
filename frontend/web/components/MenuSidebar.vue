@@ -41,7 +41,7 @@
         <button
           @click="$emit('collapse')"
           class="ml-auto p-1.5 flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors flex-shrink-0"
-          title="收起侧边栏"
+          :title="$t('menu.collapse')"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
@@ -68,7 +68,7 @@
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <span class="text-sm font-medium">新会话</span>
+        <span class="text-sm font-medium">{{ $t('menu.newSession') }}</span>
       </button>
 
       <!-- 我的数字员工入口：与「新会话」相邻，相似功能放一起；显示条件复用 showNewSession -->
@@ -86,7 +86,7 @@
           <!-- 四宫格图标，呼应页面内的卡片网格布局 -->
           <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
         </svg>
-        <span>我的数字员工</span>
+        <span>{{ $t('menu.myAgents') }}</span>
       </button>
 
       <!-- 租户模式菜单 -->
@@ -108,7 +108,7 @@
               <path d="M6 9V4h12v5a6 6 0 01-12 0z" />
               <path d="M4 4h2M18 4h2M9 4v5a3 3 0 006 0V4M12 15v6M9 21h6" />
             </svg>
-            <span>经验中心</span>
+            <span>{{ $t('menu.primary.experience') }}</span>
           </div>
           <!-- Chevron 默认指向右，active 时 rotate-90 转为向下，提示「展开方向是右侧」 -->
           <svg
@@ -139,7 +139,7 @@
               <!-- 书本：象征知识库 -->
               <path d="M4 19.5A2.5 2.5 0 016.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
             </svg>
-            <span>知识中心</span>
+            <span>{{ $t('menu.primary.knowledge') }}</span>
           </div>
           <!-- Chevron 默认指向右，active 时 rotate-90 转为向下，提示「展开方向是右侧」 -->
           <svg
@@ -170,7 +170,7 @@
               <!-- 插头/连接：象征连接外部系统 -->
               <path d="M9 7V3M15 7V3M9 21v-4M15 21v-4M5 12H3M21 12h-2M7 9h10a2 2 0 012 2v2a2 2 0 01-2 2H7a2 2 0 01-2-2v-2a2 2 0 012-2z" />
             </svg>
-            <span>连接中心</span>
+            <span>{{ $t('menu.primary.connection') }}</span>
           </div>
           <!-- Chevron 默认指向右，active 时 rotate-90 转为向下，提示「展开方向是右侧」 -->
           <svg
@@ -196,7 +196,7 @@
               <path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
               <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
-            <span>管理菜单</span>
+            <span>{{ $t('menu.primary.admin') }}</span>
           </div>
           <svg
             :class="['w-4 h-4 transition-transform', activeFlyout === 'admin' ? 'rotate-90' : '']"
@@ -223,7 +223,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
-          <span>数字员工</span>
+          <span>{{ $t('menu.agents') }}</span>
         </button>
       </template>
     </div>
@@ -267,7 +267,7 @@
       v-if="showHistory"
       class="mx-2 flex shrink-0 border-b border-gray-200"
       role="tablist"
-      aria-label="侧栏列表"
+      :aria-label="$t('menu.sidebarAria')"
       @keydown="handleSidebarTabKey"
     >
       <button
@@ -300,14 +300,14 @@
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <p class="mt-2 text-sm">加载中...</p>
+        <p class="mt-2 text-sm">{{ $t('menu.loading') }}</p>
       </div>
 
       <div v-else-if="filteredSessions.length === 0" class="p-4 text-center text-gray-500">
         <svg class="w-10 h-10 mx-auto mb-2 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
         </svg>
-        <p class="text-xs">暂无会话记录</p>
+        <p class="text-xs">{{ $t('menu.sessions.empty') }}</p>
       </div>
 
       <div v-else class="space-y-0.5">
@@ -329,7 +329,7 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
             </svg>
             <p class="flex-1 min-w-0 text-sm text-gray-700 truncate">
-              {{ session.title || '新会话' }}
+              {{ session.title === '新会话' || !session.title ? $t('menu.newSession') : session.title }}
             </p>
             <!-- 流式状态指示：进行中显示旋转 loading，后台完成未查看显示小点 -->
             <svg
@@ -343,7 +343,7 @@
             <span
               v-else-if="hasSessionUnreadCompletion(session.session_id)"
               class="w-2 h-2 rounded-full bg-success-500 flex-shrink-0"
-              title="已完成"
+              :title="$t('menu.sessions.done')"
             ></span>
           </div>
 
@@ -351,7 +351,7 @@
           <button
             @click.stop="openSessionContextMenu($event, session)"
             class="absolute right-1 top-1/2 -translate-y-1/2 md:hidden p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors"
-            title="更多操作"
+            :title="$t('menu.sessions.moreActions')"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01" />
@@ -368,7 +368,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
           </svg>
-          <span>展开更多（{{ filteredSessions.length - sessionDisplayLimit }}）</span>
+          <span>{{ $t('menu.sessions.expandMore', { count: filteredSessions.length - sessionDisplayLimit }) }}</span>
         </button>
         <button
           v-else-if="isSessionListExpanded && filteredSessions.length > sessionDisplayLimit"
@@ -378,7 +378,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7" />
           </svg>
-          <span>收起</span>
+          <span>{{ $t('menu.sessions.collapseList') }}</span>
         </button>
 
         <!-- 全部历史会话链接 -->
@@ -390,7 +390,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
           </svg>
-          <span>全部历史会话</span>
+          <span>{{ $t('menu.sessions.allSessions') }}</span>
         </button>
       </div>
 
@@ -405,11 +405,11 @@
       class="flex-1 min-h-0 overflow-y-auto px-2 pt-1 pb-2"
     >
         <div v-if="scheduledTasksError" class="p-4 text-center text-xs text-gray-600" role="status">
-          定时任务加载失败
-          <button type="button" class="ml-1 text-primary-700 underline" @click="loadScheduledTasks">重试</button>
+          {{ $t('menu.scheduled.loadFailed') }}
+          <button type="button" class="ml-1 text-primary-700 underline" @click="loadScheduledTasks">{{ $t('menu.scheduled.retry') }}</button>
         </div>
         <p v-else-if="scheduledTasks.length === 0" class="p-4 text-center text-xs text-gray-500" role="status">
-          {{ scheduledTasksLoading ? '加载中…' : '暂无定时任务' }}
+          {{ scheduledTasksLoading ? $t('menu.scheduled.loading') : $t('menu.scheduled.empty') }}
         </p>
         <div v-else class="space-y-0.5">
             <!-- button：Tab/Enter 键盘可达（评审 P2-10，替代 div+click） -->
@@ -491,7 +491,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
           </svg>
-          <span class="flex-1">颜色主题</span>
+          <span class="flex-1">{{ $t('menu.userMenu.theme') }}</span>
           <svg
             class="w-4 h-4 transition-transform"
             :class="{ 'rotate-90': showThemeSubmenu }"
@@ -545,7 +545,7 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
-          <span>设置</span>
+          <span>{{ $t('menu.userMenu.settings') }}</span>
         </button>
 
         <button
@@ -554,7 +554,7 @@
           class="w-full flex items-center gap-3 px-3 py-2 text-left text-sm text-default hover:bg-surface-hover"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-          <span>通知设置</span>
+          <span>{{ $t('menu.userMenu.notifications') }}</span>
         </button>
 
         <!-- 修改密码 -->
@@ -566,7 +566,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
           </svg>
-          <span>修改密码</span>
+          <span>{{ $t('menu.userMenu.changePassword') }}</span>
         </button>
 
         <!-- 退出登录 -->
@@ -578,7 +578,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
           </svg>
-          <span>退出登录</span>
+          <span>{{ $t('common.button.logout') }}</span>
         </button>
       </div>
 
@@ -597,27 +597,27 @@
       @click.self="showRenameModal = false"
     >
       <div class="bg-white rounded-lg p-4 w-64 border border-gray-200 shadow-xl">
-        <h3 class="text-sm font-medium text-gray-800 mb-3">重命名会话</h3>
+        <h3 class="text-sm font-medium text-gray-800 mb-3">{{ $t('menu.sessions.renameTitle') }}</h3>
         <input
           v-model="renameInput"
           @keyup.enter="confirmRename"
           type="text"
           class="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg text-gray-800 text-sm focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
-          placeholder="输入会话标题"
+          :placeholder="$t('menu.sessions.renamePlaceholder')"
         />
         <div class="flex justify-end gap-2 mt-3">
           <button
             @click="showRenameModal = false"
             class="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors"
           >
-            取消
+            {{ $t('common.button.cancel') }}
           </button>
           <button
             @click="confirmRename"
             :disabled="renamingSession"
             class="px-3 py-1.5 text-sm bg-primary-600 hover:bg-primary-500 text-white rounded-lg transition-colors disabled:opacity-50"
           >
-            确定
+            {{ $t('common.button.confirm') }}
           </button>
         </div>
       </div>
@@ -652,7 +652,7 @@
             <path d="M14 2v6h6M9 13h6M9 17h4" />
             <path d="M19 17l1.5 1.5L23 16" />
           </svg>
-          <span>工作日报</span>
+          <span>{{ $t('menu.experience.dailyReport') }}</span>
         </button>
 
         <button
@@ -670,7 +670,7 @@
             <path d="M14 2v6h6" />
             <path d="M9 14l2 2 4-4" />
           </svg>
-          <span>工作成果</span>
+          <span>{{ $t('menu.experience.workOutcomes') }}</span>
         </button>
 
         <!-- 微信接待客户：所有租户用户可见（普通用户仅见自己负责的客服账号数据） -->
@@ -687,7 +687,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />
           </svg>
-          <span>微信接待客户</span>
+          <span>{{ $t('menu.experience.wecomCustomers') }}</span>
         </button>
 
         <!-- 办公软件会话：仅租户管理员可见，且租户配置了企微/钉钉/飞书任一渠道才显示 -->
@@ -704,7 +704,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0H5m4-4h.01M12 17h.01M16 17h.01M8 13h.01M12 13h.01M16 13h.01M8 9h.01M12 9h.01M16 9h.01" />
           </svg>
-          <span>办公软件会话</span>
+          <span>{{ $t('menu.experience.officeSessions') }}</span>
         </button>
 
         <!-- 网页端会话：仅租户管理员可见（web 渠道恒存在，无需渠道配置门控） -->
@@ -721,7 +721,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 21h8m-4-4v4M3 5a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V5z" />
           </svg>
-          <span>网页端会话</span>
+          <span>{{ $t('menu.experience.webSessions') }}</span>
         </button>
 
         <!-- 官网接待客户：仅租户管理员可见（web_c 渠道租户侧只读查看页，设计 §5.2） -->
@@ -738,7 +738,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z" />
           </svg>
-          <span>官网接待客户</span>
+          <span>{{ $t('menu.experience.webcCustomers') }}</span>
         </button>
       </template>
 
@@ -794,7 +794,7 @@
             <!-- 书本：象征知识库 -->
             <path d="M4 19.5A2.5 2.5 0 016.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
           </svg>
-          <span>知识库</span>
+          <span>{{ $t('menu.knowledge.kb') }}</span>
         </button>
       </template>
 
@@ -837,7 +837,7 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
         </svg>
-        <span>重命名</span>
+        <span>{{ $t('menu.context.rename') }}</span>
       </button>
       <button
         @click="handleContextDelete"
@@ -846,7 +846,7 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
         </svg>
-        <span>删除</span>
+        <span>{{ $t('menu.context.delete') }}</span>
       </button>
     </div>
   </div>
@@ -873,6 +873,7 @@ import {
   listScheduledTasks, describeSchedule, scheduledTaskSessionMark, scheduledTasksVersion,
   SCHEDULED_STATUS_LABELS, type ScheduledTask,
 } from '@/api/scheduledTask'
+import { useI18n } from 'vue-i18n'
 import SettingsDialog from './SettingsDialog.vue'
 import MenuIcon from './ui/MenuIcon.vue'
 import BusinessPageIcon from './ui/BusinessPageIcon.vue'
@@ -905,6 +906,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const route = useRoute()
 const isDesktopNotificationsUnavailable = import.meta.env.VITE_DESKTOP_TARGET === 'true'
+const { t } = useI18n()
 const { admin: tenantAdmin, tenant, logout: tenantLogout, isLoggedIn: tenantIsLoggedIn, privateCloud, hiddenMenus } = useTenantAuth()
 
 // 部署形态：租户前台菜单隐藏开关（后端 .env TENANT_HIDDEN_MENUS 经 /saas/auth/me 下发）
@@ -921,7 +923,7 @@ const currentUsername = computed(() => {
   if (isTenantMode.value && tenantAdmin.value) {
     return tenantAdmin.value.username
   }
-  return '用户'
+  return t('menu.defaultUser')
 })
 
 function handleSelectTheme(theme: ThemeName) {
@@ -1049,7 +1051,7 @@ const sidebarTitle = computed(() => {
     return tenant.value.company_name
   }
   // 非租户模式：显示默认名称
-  return '工作助理'
+  return t('menu.defaultTitle')
 })
 
 // 租户 Logo URL：有 logo_file_id 时拼接下载地址，否则返回 null（回退到电脑图标）
@@ -1064,21 +1066,21 @@ const adminSubMenuItems = computed(() => {
   const base = `/t/${tenantId.value}`
   return [
     // 用户管理：人形 + 多人
-    { path: `${base}/users`, label: '用户管理', icon: 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75' },
+    { path: `${base}/users`, label: t('menu.admin.users'), icon: 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75' },
     // 企业设置：齿轮（简化版）
-    { path: `${base}/settings`, label: '企业设置', icon: 'M12 8a4 4 0 100 8 4 4 0 000-8zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3h0a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5h0a1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8v0a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
+    { path: `${base}/settings`, label: t('menu.admin.settings'), icon: 'M12 8a4 4 0 100 8 4 4 0 000-8zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3h0a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5h0a1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8v0a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z' },
     // 用量：柱状图（私有云不展示积分概念，标签改 Token 用量）
-    { key: 'token_usage', path: `${base}/token-usage`, label: privateCloud.value ? 'Token 用量' : '积分用量', icon: 'M3 21h18M6 17V9M11 17V5M16 17v-4M21 17v-7' },
+    { key: 'token_usage', path: `${base}/token-usage`, label: privateCloud.value ? t('menu.admin.tokenUsage') : t('menu.admin.creditUsage'), icon: 'M3 21h18M6 17V9M11 17V5M16 17v-4M21 17v-7' },
     // 充值记录：钱包/硬币（私有云客户自购 key 充值，无此页）
-    ...(privateCloud.value ? [] : [{ path: `${base}/recharge-records`, label: '充值记录', icon: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0zM12 7v10M9 10h4.5a1.5 1.5 0 010 3H9' }]),
+    ...(privateCloud.value ? [] : [{ path: `${base}/recharge-records`, label: t('menu.admin.recharge'), icon: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0zM12 7v10M9 10h4.5a1.5 1.5 0 010 3H9' }]),
     // 回复风格：对话气泡
-    { key: 'reply_styles', path: `${base}/reply-styles`, label: '回复风格', icon: 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z' },
+    { key: 'reply_styles', path: `${base}/reply-styles`, label: t('menu.admin.replyStyles'), icon: 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z' },
     // 行为日志：清单/审计剪贴板
-    { key: 'behavior_logs', path: `${base}/behavior-logs`, label: '行为日志', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
+    { key: 'behavior_logs', path: `${base}/behavior-logs`, label: t('menu.admin.behaviorLogs'), icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
     // 防滥用中心：盾牌+对勾
-    { path: `${base}/abuse-center`, label: '防滥用中心', icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4' },
+    { path: `${base}/abuse-center`, label: t('menu.admin.abuseCenter'), icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4' },
     // 通知规则：铃铛
-    { path: `${base}/notification-rules`, label: '通知规则', icon: 'M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0' },
+    { path: `${base}/notification-rules`, label: t('menu.admin.notificationRules'), icon: 'M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0' },
   ].filter(item => !('key' in item && item.key && isMenuHidden(item.key)))
 })
 
@@ -1117,31 +1119,31 @@ const connectionSubMenuItems = computed(() => {
   const base = `/t/${tenantId.value}`
   const all = [
     // API配置：插头（原有连接中心页面）
-    { key: 'api_config', path: `${base}/connections`, label: 'API配置', icon: 'M9 7V3M15 7V3M9 21v-4M15 21v-4M5 12H3M21 12h-2M7 9h10a2 2 0 012 2v2a2 2 0 01-2 2H7a2 2 0 01-2-2v-2a2 2 0 012-2z', adminOnly: true },
+    { key: 'api_config', path: `${base}/connections`, label: t('menu.connection.apiConfig'), icon: 'M9 7V3M15 7V3M9 21v-4M15 21v-4M5 12H3M21 12h-2M7 9h10a2 2 0 012 2v2a2 2 0 01-2 2H7a2 2 0 01-2-2v-2a2 2 0 012-2z', adminOnly: true },
     // 渠道配置：信号波
-    { path: `${base}/channels`, label: '渠道配置', icon: 'M5 12.55a11 11 0 0114 0M1.42 9a16 16 0 0121.16 0M8.53 16.11a6 6 0 016.95 0M12 20h.01', adminOnly: true },
+    { path: `${base}/channels`, label: t('menu.connection.channels'), icon: 'M5 12.55a11 11 0 0114 0M1.42 9a16 16 0 0121.16 0M8.53 16.11a6 6 0 016.95 0M12 20h.01', adminOnly: true },
     // 公众号内容：文档/文章页
-    { key: 'wechat_mp', path: `${base}/wechat-mp`, label: '公众号内容', icon: 'M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM8 9h8M8 13h8M8 17h5', adminOnly: true },
+    { key: 'wechat_mp', path: `${base}/wechat-mp`, label: t('menu.connection.wechatMp'), icon: 'M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM8 9h8M8 13h8M8 17h5', adminOnly: true },
     // 连接电脑：电脑
-    { key: 'local_tools', path: `${base}/local-tools`, label: '连接电脑', icon: 'M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z', adminOnly: false },
+    { key: 'local_tools', path: `${base}/local-tools`, label: t('menu.connection.localTools'), icon: 'M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z', adminOnly: false },
     // 企业微信Agent：三入口合并（会话记录/每日总结/代理任务，页内 Tab 切换）
-    { key: 'wecom_agent', path: `${base}/wecom-agent`, label: '企业微信Agent', icon: 'M12 3a8 8 0 018 8v6H4v-6a8 8 0 018-8zM9 21h6M9 11h6', adminOnly: false },
-    { key: 'weixin_agent', path: `${base}/weixin-agent`, label: '微信 Agent', icon: 'M8 10h.01M12 10h.01M16 10h.01M20 11.5c0 4.1-3.6 7.5-8 7.5a8.9 8.9 0 01-3-.5L4 20l1.4-4.2A7 7 0 014 11.5C4 7.4 7.6 4 12 4s8 3.4 8 7.5z', adminOnly: false },
+    { key: 'wecom_agent', path: `${base}/wecom-agent`, label: t('menu.connection.wecomAgent'), icon: 'M12 3a8 8 0 018 8v6H4v-6a8 8 0 018-8zM9 21h6M9 11h6', adminOnly: false },
+    { key: 'weixin_agent', path: `${base}/weixin-agent`, label: t('menu.connection.weixinAgent'), icon: 'M8 10h.01M12 10h.01M16 10h.01M20 11.5c0 4.1-3.6 7.5-8 7.5a8.9 8.9 0 01-3-.5L4 20l1.4-4.2A7 7 0 014 11.5C4 7.4 7.6 4 12 4s8 3.4 8 7.5z', adminOnly: false },
     // 外部系统：链接（管理员与普通员工均可见）
-    { key: 'external_systems', path: `${base}/connections/external-systems`, label: '外部系统', icon: 'M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71', adminOnly: false },
+    { key: 'external_systems', path: `${base}/connections/external-systems`, label: t('menu.connection.externalSystems'), icon: 'M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71', adminOnly: false },
     // 连接邮箱：信封（管理员与普通员工均可见，排在「外部系统」之后）
-    { key: 'connect_email', path: `${base}/connections/email`, label: '连接邮箱', icon: 'M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z', adminOnly: false },
+    { key: 'connect_email', path: `${base}/connections/email`, label: t('menu.connection.connectEmail'), icon: 'M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z', adminOnly: false },
   ]
   // 数据源授权门控：「商城产品同步」仅对已开通租户显示（portal 授权记录，见 GET /api/saas/connection-sources）
   if (grantedModules.value.has('hongtao_shop')) {
-    all.push({ path: `${base}/hongtao-shop`, label: '商城产品同步', icon: 'M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4H6zM3 6h18M16 10a4 4 0 01-8 0', adminOnly: true })
+    all.push({ path: `${base}/hongtao-shop`, label: t('menu.connection.hongtaoShop'), icon: 'M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4H6zM3 6h18M16 10a4 4 0 01-8 0', adminOnly: true })
   }
   // 数据源授权门控：就业/创业数据源（同上，portal 授权记录驱动）
   if (grantedModules.value.has('lyjy_employment')) {
-    all.push({ path: `${base}/lyjy-employment`, label: '就业数据同步', icon: 'M21 21l-4.35-4.35M11 18a7 7 0 110-14 7 7 0 010 14zM16 8h5M16 12h5M3 8h1M3 12h1', adminOnly: true })
+    all.push({ path: `${base}/lyjy-employment`, label: t('menu.connection.lyjyEmployment'), icon: 'M21 21l-4.35-4.35M11 18a7 7 0 110-14 7 7 0 010 14zM16 8h5M16 12h5M3 8h1M3 12h1', adminOnly: true })
   }
   if (grantedModules.value.has('sccy_policy')) {
-    all.push({ path: `${base}/sccy-policy`, label: '创业政策同步', icon: 'M9 12h6m-6 4h6M9 8h6M5 21h14a1 1 0 001-1V4a1 1 0 00-1-1H5a1 1 0 00-1 1v16a1 1 0 001 1z', adminOnly: true })
+    all.push({ path: `${base}/sccy-policy`, label: t('menu.connection.sccyPolicy'), icon: 'M9 12h6m-6 4h6M9 8h6M5 21h14a1 1 0 001-1V4a1 1 0 00-1-1H5a1 1 0 00-1 1v16a1 1 0 001 1z', adminOnly: true })
   }
   return all.filter(item => (!item.adminOnly || isTenantAdmin.value)
     && !('key' in item && item.key && isMenuHidden(item.key)))
@@ -1218,23 +1220,24 @@ const filteredSessions = computed(() => {
   return sessions.value.filter(session => !scheduledTaskSessionMark(session))
 })
 
-const sidebarTabs = [
-  { key: 'recent', label: '最近' },
-  { key: 'scheduled', label: '定时任务' },
-] as const
+const sidebarTabs = computed(() => [
+  { key: 'recent' as const, label: t('menu.tabs.recent') },
+  { key: 'scheduled' as const, label: t('menu.tabs.scheduled') },
+])
 const sidebarTabId = useId()
-const sidebarTab = ref<(typeof sidebarTabs)[number]['key']>('recent')
+const sidebarTab = ref<(typeof sidebarTabs.value)[number]['key']>('recent')
 const isScheduledTaskRoute = computed(() => route.name === 'tenant-scheduled-task-view')
 
 function handleSidebarTabKey(event: KeyboardEvent) {
-  let index = sidebarTabs.findIndex(tab => tab.key === sidebarTab.value)
+  const tabs = sidebarTabs.value
+  let index = tabs.findIndex(tab => tab.key === sidebarTab.value)
   if (event.key === 'Home') index = 0
-  else if (event.key === 'End') index = sidebarTabs.length - 1
-  else if (event.key === 'ArrowLeft') index = (index + sidebarTabs.length - 1) % sidebarTabs.length
-  else if (event.key === 'ArrowRight') index = (index + 1) % sidebarTabs.length
+  else if (event.key === 'End') index = tabs.length - 1
+  else if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length
+  else if (event.key === 'ArrowRight') index = (index + 1) % tabs.length
   else return
   event.preventDefault()
-  sidebarTab.value = sidebarTabs[index].key
+  sidebarTab.value = tabs[index].key
   const tabList = event.currentTarget as HTMLElement
   tabList.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus()
 }
@@ -1293,7 +1296,9 @@ function openTaskPlan(taskId: string) {
 }
 
 function taskPlanStatusLabel(plan: ScheduledTask): string {
-  return SCHEDULED_STATUS_LABELS[plan.status] || plan.status
+  // 展示侧翻译：状态映射到 menu.scheduled.status* key；DB 原值兜底
+  const keys: Record<string, string> = { active: 'menu.scheduled.statusActive', paused: 'menu.scheduled.statusPaused', completed: 'menu.scheduled.statusCompleted', expired: 'menu.scheduled.statusExpired' }
+  return keys[plan.status] ? t(keys[plan.status]) : (SCHEDULED_STATUS_LABELS[plan.status] || plan.status)
 }
 
 /** 任务计划行摘要：状态 + 下次执行（已暂停/终态不给下次时间） */
@@ -1303,9 +1308,9 @@ function taskPlanSummary(plan: ScheduledTask): string {
     const date = new Date(plan.next_due_at)
     const time = Number.isNaN(date.getTime()) ? plan.next_due_at
       : `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-    return `${status} · 下次 ${time}`
+    return t('menu.scheduled.summaryNext', { status, time })
   }
-  return `${status} · ${describeSchedule(plan)}`
+  return t('menu.scheduled.summary', { status, schedule: describeSchedule(plan) })
 }
 
 // 登录后加载任务计划；进入/离开任务视图时刷新（状态与下次执行时间会变化）；
@@ -1601,7 +1606,7 @@ async function handleSelectSession(sessionId: string) {
 const deletingSession = ref(false)
 async function handleDeleteSession(sessionId: string) {
   if (deletingSession.value) return
-  if (confirm('确定要删除这个会话吗？')) {
+  if (confirm(t('chat.session.confirmDelete'))) {
     deletingSession.value = true
     try {
       // 先断开并清理该会话的流式状态（若正在后台生成）

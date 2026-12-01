@@ -5,7 +5,7 @@
     type="button"
     @click="openDialog"
     class="w-8 h-8 rounded-full border border-gray-300 text-gray-500 hover:text-primary-600 hover:border-primary-400 transition-colors flex items-center justify-center"
-    title="视频生成参数"
+    :title="$t('chat.params.title')"
   >
     <!-- 视频图标（电影胶片样式） -->
     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -1,15 +1,13 @@
 <template>
-  <BaseModal v-model="modelValue" title="在微信中下载文件" size="sm" mode="view">
+  <BaseModal v-model="modelValue" :title="$t('chat.wechatGuide.title')" size="sm" mode="view">
     <!-- 有下载直链时引导复制链接（uid/匿名聊天页的文件链接自带身份参数，
          系统浏览器粘贴打开可直接下载，无需会话上下文）；无直链时保留旧引导 -->
     <p class="text-sm text-default leading-relaxed">
-      {{ downloadUrl
-        ? '微信内置浏览器不支持直接下载文件。请点击「复制下载链接」，切换到系统浏览器后粘贴打开，即可直接下载。'
-        : '微信内置浏览器不支持直接下载文件。请点击右上角「···」菜单，选择「在浏览器打开」后，在新页面中重新下载。' }}
+      {{ downloadUrl ? $t('chat.wechatGuide.copyHint') : $t('chat.wechatGuide.menuHint') }}
     </p>
     <template #footer>
-      <BaseButton v-if="downloadUrl" intent="secondary" @click="copyLink">{{ copied ? '已复制' : '复制下载链接' }}</BaseButton>
-      <BaseButton @click="modelValue = false">知道了</BaseButton>
+      <BaseButton v-if="downloadUrl" intent="secondary" @click="copyLink">{{ copied ? $t('chat.wechatGuide.copied') : $t('chat.wechatGuide.copy') }}</BaseButton>
+      <BaseButton @click="modelValue = false">{{ $t('chat.wechatGuide.ok') }}</BaseButton>
     </template>
   </BaseModal>
 </template>

@@ -31,7 +31,7 @@
           >
           </AppHeader>
 
-          <p v-if="existingSessionLoading" role="status" class="px-4 py-3 text-muted">正在加载原会话…</p>
+          <p v-if="existingSessionLoading" role="status" class="px-4 py-3 text-muted">{{ $t('chat.session.loadingExisting') }}</p>
           <p v-if="existingSessionError" role="alert" class="px-4 py-3 text-danger-600">{{ existingSessionError }}</p>
 
           <!-- Messages Area -->
@@ -54,17 +54,17 @@
             <DurableTaskStatus v-if="durableTask" :row="durableTask" :busy="durableTaskBusy"
               :resume-pending="resumePending === durableTask.runner_id" @control="controlDurableTask" />
             <div v-if="localRecovery" role="status" class="mb-3 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-gray-700">
-              <p v-if="localRecovery.local_recovery_kind === 'dispatch_unconfirmed'">原任务的派发状态待核对。可以核对并继续，或结束旧等待后在本会话继续交流；已有成果会保留。</p>
-              <p v-else-if="!localRecovery.local_verification?.resource_stopped">原本机操作需要核对。请保持原执行电脑的 Runtime 连接，以便回传结果。只读核验仅观察页面，不能据此确认旧执行停止或原操作成功，不会重复原操作；结束等待后可以继续对话。</p>
-              <p v-if="localRecovery.local_recovery_kind !== 'dispatch_unconfirmed' && !localRecovery.local_verification?.resource_stopped" class="mt-1">停止本 Runtime 启动的旧工具进程，可能同时关闭由 Runtime 启动的浏览器；有其他任务正在执行时不会停止，也不会重发原任务。</p>
+              <p v-if="localRecovery.local_recovery_kind === 'dispatch_unconfirmed'">{{ $t('chat.recovery.dispatchUnconfirmed') }}</p>
+              <p v-else-if="!localRecovery.local_verification?.resource_stopped">{{ $t('chat.recovery.needVerify') }}</p>
+              <p v-if="localRecovery.local_recovery_kind !== 'dispatch_unconfirmed' && !localRecovery.local_verification?.resource_stopped" class="mt-1">{{ $t('chat.recovery.stopWarning') }}</p>
               <p v-if="localVerificationMessage" class="mt-1">{{ localVerificationMessage }}</p>
-              <p v-if="localRecovery.cancel_requested && localRecovery.local_recovery" class="mt-1">原任务已请求取消，仍有本机结果待核对。可以结束等待后继续对话。</p>
+              <p v-if="localRecovery.cancel_requested && localRecovery.local_recovery" class="mt-1">{{ $t('chat.recovery.cancelRequested') }}</p>
               <div class="mt-2 flex flex-wrap gap-2">
-                <BaseButton v-if="localRecoveryActions.includes('stop_and_continue')" size="sm" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('stop_and_continue')">停止上一步并继续</BaseButton>
-                <BaseButton v-if="!localRecovery.local_verification?.resource_stopped && localRecoveryActions.includes('verify')" size="sm" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('verify')">只读核验页面</BaseButton>
-                <BaseButton v-if="!localRecovery.local_verification?.resource_stopped && localRecoveryActions.includes('stop')" size="sm" intent="secondary" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('stop')">停止旧执行并解锁设备</BaseButton>
-                <BaseButton v-if="localRecovery.local_recovery && localRecoveryActions.includes('resume')" size="sm" :disabled="localRecoveryBusy || localRecovery.cancel_requested" @click="resolveLocalRecovery('resume')">核对并继续</BaseButton>
-                <BaseButton v-if="localRecovery.local_recovery && localRecoveryActions.includes('end')" size="sm" intent="secondary" :disabled="localRecoveryBusy" @click="resolveLocalRecovery('end')">结束等待，继续对话</BaseButton>
+                <BaseButton v-if="localRecoveryActions.includes('stop_and_continue')" size="sm" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('stop_and_continue')">{{ $t('chat.recovery.stopAndContinue') }}</BaseButton>
+                <BaseButton v-if="!localRecovery.local_verification?.resource_stopped && localRecoveryActions.includes('verify')" size="sm" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('verify')">{{ $t('chat.recovery.verifyPage') }}</BaseButton>
+                <BaseButton v-if="!localRecovery.local_verification?.resource_stopped && localRecoveryActions.includes('stop')" size="sm" intent="secondary" :disabled="localRecoveryBusy || ['queued','claimed','running'].includes(localRecovery.local_verification?.state || '')" @click="resolveLocalRecovery('stop')">{{ $t('chat.recovery.stopOld') }}</BaseButton>
+                <BaseButton v-if="localRecovery.local_recovery && localRecoveryActions.includes('resume')" size="sm" :disabled="localRecoveryBusy || localRecovery.cancel_requested" @click="resolveLocalRecovery('resume')">{{ $t('chat.recovery.verifyAndContinue') }}</BaseButton>
+                <BaseButton v-if="localRecovery.local_recovery && localRecoveryActions.includes('end')" size="sm" intent="secondary" :disabled="localRecoveryBusy" @click="resolveLocalRecovery('end')">{{ $t('chat.recovery.endWait') }}</BaseButton>
               </div>
             </div>
             <ChatInput
@@ -130,11 +130,13 @@ import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { useSubagentList } from '@/composables/useSubagentList'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from 'vue-toastification'
+import { useI18n } from 'vue-i18n'
 import type { AgentItem } from '@/api/saasPermissions'
 import type { UploadedFile } from '@/api/agent'
 const router = useRouter()
 const toast = useToast()
 const { isMobile } = useMobile()
+const { t } = useI18n()
 
 // 从 PortalLayout 注入侧边栏状态（租户前台模式），非租户路由下使用默认值
 const sidebarCollapsed = inject<{ value: boolean }>('sidebarCollapsed', { value: typeof window !== 'undefined' && window.innerWidth < 768 })
@@ -255,7 +257,7 @@ async function loadExistingSession(): Promise<boolean> {
   existingSessionLoading.value = true
   existingSessionError.value = ''
   try {
-    if (typeof requested !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(requested)) throw new Error('原会话链接无效。')
+    if (typeof requested !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(requested)) throw new Error(t('chat.session.errInvalidLink'))
     const session = await getSession(requested)
     if (!isCurrent()) return true
     // 旧聊天链接打开任务专属会话 → 路由任务视图，不出现聊天形态（设计 §6）。
@@ -263,9 +265,9 @@ async function loadExistingSession(): Promise<boolean> {
     // 一次请求、权威判定，不再调任务列表按 session_id 匹配。
     if (session?.scheduled_task) { redirectTaskView(session.scheduled_task); return true }
     if (!session || session.session_id !== requested || (session.tenant_id && session.tenant_id !== tenantId.value) ||
-      (route.query.instance_id && session.instance_id !== route.query.instance_id)) throw new Error('原会话与当前租户或数字员工不匹配。')
+      (route.query.instance_id && session.instance_id !== route.query.instance_id)) throw new Error(t('chat.session.errTenantMismatch'))
     const sessionAgent = session.subagent_id || session.context_data?.subagent || 'main'
-    if (sessionAgent !== (subagentName.value || 'main')) throw new Error('原会话与当前数字员工不匹配。')
+    if (sessionAgent !== (subagentName.value || 'main')) throw new Error(t('chat.session.errAgentMismatch'))
     const index = sessions.value.findIndex(item => item.session_id === requested)
     if (index === -1) sessions.value.unshift(session)
     else sessions.value[index] = session
@@ -273,7 +275,7 @@ async function loadExistingSession(): Promise<boolean> {
     selectSession(requested)
     await switchSession(requested)
   } catch (e) {
-    if (isCurrent()) existingSessionError.value = e instanceof Error ? e.message : '原会话加载失败。'
+    if (isCurrent()) existingSessionError.value = e instanceof Error ? e.message : t('chat.session.errLoadFailed')
   } finally {
     if (isCurrent()) existingSessionLoading.value = false
   }
@@ -478,14 +480,15 @@ const skipNextSwitch = ref(false)
 // 计算页面标题（标题中不显示数字员工名称，避免与右侧选择器重复）
 const pageTitle = computed(() => {
   if (!currentSessionId.value) {
-    return '新会话'
+    return t('chat.session.defaultTitle')
   }
   const session = sessions.value.find(s => s.session_id === currentSessionId.value)
   // 只有当会话有自定义标题（非默认的"新会话"）时才显示"历史会话："前缀
+  // （'新会话' 是 DB 默认标题数据值，比较不翻译；显示侧经 defaultTitle 映射）
   if (session?.title && session.title !== '新会话') {
-    return `会话：${session.title}`
+    return t('chat.session.withTitle', { title: session.title })
   }
-  return '新会话'
+  return t('chat.session.defaultTitle')
 })
 
 
@@ -684,7 +687,7 @@ async function handleUpload(file: File) {
   // 前端大小拦截，避免大文件全量上传后被后端拒绝（2026-11-13 通用上传上限 50MB -> 20MB）
   const MAX_UPLOAD_SIZE = 20 * 1024 * 1024
   if (file.size > MAX_UPLOAD_SIZE) {
-    toast.error(`文件过大，最大支持 20MB`)
+    toast.error(t('chat.upload.fileTooLarge'))
     return
   }
   try {
@@ -692,7 +695,7 @@ async function handleUpload(file: File) {
   } catch (error: any) {
     if (error?.name === 'AbortError') return
     console.error('前端日志：文件上传失败', error)
-    const errorMsg = error?.message || error?.toString?.() || '文件上传失败'
+    const errorMsg = error?.message || error?.toString?.() || t('chat.upload.uploadFailed')
     console.error('前端日志：错误消息', errorMsg)
     toast.error(errorMsg)
   }

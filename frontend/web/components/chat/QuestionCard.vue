@@ -9,7 +9,7 @@
     <div class="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-2.5">
       <div class="flex items-center gap-2 text-xs font-medium text-gray-500">
         <span class="h-2 w-2 rounded-full bg-primary-400"></span>
-        提问回答
+        {{ $t('chat.question.answeredTitle') }}
       </div>
       <div class="flex items-center gap-2 text-xs text-gray-400">
         <span data-test="answered-status" class="rounded-full bg-white px-2 py-0.5 font-medium text-gray-500">
@@ -40,8 +40,8 @@
             </span>
           </li>
         </ul>
-        <p v-if="answeredText(question)" class="mt-1 text-sm text-gray-600">自定义：{{ answeredText(question) }}</p>
-        <p v-else-if="!answeredKeys(question).length" class="mt-1 text-xs text-gray-400">（未回答）</p>
+        <p v-if="answeredText(question)" class="mt-1 text-sm text-gray-600">{{ $t('chat.question.customPrefix', { text: answeredText(question) }) }}</p>
+        <p v-else-if="!answeredKeys(question).length" class="mt-1 text-xs text-gray-400">{{ $t('chat.question.unanswered') }}</p>
       </div>
     </div>
   </article>
@@ -55,7 +55,7 @@
     <header class="flex items-start justify-between gap-3 border-b border-primary-200/70 px-4 py-3">
       <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary-700">
         <span aria-hidden="true" class="h-2 w-2 shrink-0 rounded-full bg-primary-500"></span>
-        <h3 class="break-words">{{ card.form.title?.trim() || '需要你的回答' }}</h3>
+        <h3 class="break-words">{{ card.form.title?.trim() || $t('chat.question.needAnswerTitle') }}</h3>
       </div>
       <div v-if="statusLabel || allowSkip" class="ml-auto flex max-w-[60%] shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
         <span
@@ -70,7 +70,7 @@
           :disabled="!editable"
           class="shrink-0 rounded px-1 text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
           @click="skip"
-        >忽略这些问题</button>
+        >{{ $t('chat.question.skip') }}</button>
       </div>
     </header>
 
@@ -99,10 +99,10 @@
             {{ currentQuestion.prompt }}
             <span v-if="currentQuestion.required" class="text-danger-500">*</span>
             <span v-if="currentQuestion.type === 'single' && questionCount > 1 && isLastQuestion" class="text-xs font-normal text-gray-500">
-              （选定即提交）
+              {{ $t('chat.question.submitOnSelect') }}
             </span>
             <span v-if="multiMaxSelect" data-test="multi-max-hint" class="text-xs font-normal text-gray-400">
-              （最多选 {{ multiMaxSelect }} 个，已选 {{ selectedCount }} 个）
+              {{ $t('chat.question.maxSelected', { max: multiMaxSelect, count: selectedCount }) }}
             </span>
           </p>
         </div>
@@ -169,7 +169,7 @@
           type="text"
           :value="drafts[currentQuestion.id] || ''"
           :disabled="!editable"
-          :placeholder="currentQuestion.custom_placeholder || '输入自定义内容…'"
+          :placeholder="currentQuestion.custom_placeholder || $t('chat.question.customPlaceholder')"
           data-test="custom-input"
           class="mt-2 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 placeholder:text-gray-400 focus:border-primary-300 focus:outline-none disabled:bg-gray-50 disabled:text-gray-400"
           @input="setDraft(currentQuestion, ($event.target as HTMLInputElement).value)"
@@ -179,7 +179,7 @@
           rows="3"
           :value="drafts[currentQuestion.id] || ''"
           :disabled="!editable"
-          :placeholder="currentQuestion.placeholder || '输入你的回答…'"
+          :placeholder="currentQuestion.placeholder || $t('chat.question.textPlaceholder')"
           data-test="text-input"
           class="mt-2 w-full resize-y rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 placeholder:text-gray-400 focus:border-primary-300 focus:outline-none disabled:bg-gray-50 disabled:text-gray-400"
           @input="setDraft(currentQuestion, ($event.target as HTMLTextAreaElement).value)"
@@ -194,7 +194,7 @@
         <button
           type="button"
           data-test="prev-page"
-          aria-label="上一题"
+          :aria-label="$t('chat.question.prevPage')"
           :disabled="page <= 0 || !editable"
           class="rounded-full border border-gray-200 bg-white px-2.5 py-0.5 hover:border-primary-300 disabled:opacity-40"
           @click="page--"
@@ -207,7 +207,7 @@
           class="rounded-full border px-2.5 py-0.5 disabled:opacity-40"
           :class="isLastQuestion ? 'border-transparent bg-primary-600 text-white hover:bg-primary-500' : 'border-gray-200 bg-white hover:border-primary-300'"
           @click="advanceQuestion"
-        >{{ busy ? '提交中…' : isLastQuestion ? '提交' : '下一题 ›' }}</button>
+        >{{ busy ? $t('chat.question.submitting') : isLastQuestion ? $t('chat.question.submit') : $t('chat.question.next') }}</button>
       </div>
 
       <div v-if="questionCount <= 1" class="mt-3 flex items-center justify-end gap-2">
@@ -217,7 +217,7 @@
           :disabled="!editable"
           class="rounded-lg bg-primary-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-500 disabled:opacity-50"
           @click="submit"
-        >{{ busy ? '提交中…' : '提交' }}</button>
+        >{{ busy ? $t('chat.question.submitting') : $t('chat.question.submit') }}</button>
       </div>
     </div>
   </article>
@@ -229,6 +229,7 @@ import type { AnsweredFormBinding, AskFormQuestion, QuestionCardBinding, RunnerA
 import type { AskSubmissionState } from '@/composables/useAgent'
 import { useAgent } from '@/composables/useAgent'
 import { buildAskAnswers, requiredUnmet } from '@/utils/askForm'
+import { useI18n } from 'vue-i18n'
 
 interface Props {
   /** 可作答卡片绑定（runnerMessages 投影自快照 waiting.form，评审 P1：绑定原 wait） */
@@ -240,6 +241,7 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), { authHeaders: () => ({}) })
 
 const { submitAskAnswers, askSubmissionFor, askSubmissionForControl, askControlView } = useAgent()
+const { t } = useI18n()
 
 // ---- 历史只读回显（本端无上下文时以快照重建，§5.7：不依赖本地内存）----
 const answeredSubmission = computed(() =>
@@ -250,13 +252,13 @@ const answeredStatusLabel = computed(() => {
   if (!props.answered) return ''
   // 本端提交上下文优先（§7.1）；刷新后无上下文时用已查询到的 control 状态
   // （consumed=已应用 / rejected=被拒），不把「任务已结束」推定成已应用（评审 P2）。
-  if (answeredSubmission.value?.status === 'error') return '已提交（未应用）'
-  if (answeredSubmission.value?.applied) return '已应用'
+  if (answeredSubmission.value?.status === 'error') return t('chat.question.submittedNotApplied')
+  if (answeredSubmission.value?.applied) return t('chat.question.applied')
   const status = answeredControl.value?.status
-  if (status === 'consumed') return '已应用'
-  if (status === 'rejected') return '已提交（未应用）'
-  if (status) return '已提交'
-  return props.answered.terminal ? '已提交（任务已结束）' : '已提交'
+  if (status === 'consumed') return t('chat.question.applied')
+  if (status === 'rejected') return t('chat.question.submittedNotApplied')
+  if (status) return t('chat.question.submitted')
+  return props.answered.terminal ? t('chat.question.submittedTaskEnded') : t('chat.question.submitted')
 })
 const answeredTime = computed(() => {
   const value = props.answered?.acceptedAt
@@ -298,9 +300,9 @@ const editable = computed(() => ['input', 'validation', 'stale'].includes(phase.
 const busy = computed(() => phase.value === 'submitting')
 
 const statusLabel = computed(() => ({
-  input: '', submitting: '提交中…', accepted: '已提交，等待应用', validation: '待修正',
-  stale: '状态已更新', 'resume-pending': '已有提交待应用',
-  closed: props.card?.terminal ? '任务已结束' : '任务已关闭',
+  input: '', submitting: t('chat.question.submitting'), accepted: t('chat.question.statusSubmittedWaiting'), validation: t('chat.question.statusNeedsFix'),
+  stale: t('chat.question.statusUpdated'), 'resume-pending': t('chat.question.statusResumePending'),
+  closed: props.card?.terminal ? t('chat.question.statusTaskEnded') : t('chat.question.statusTaskClosed'),
 }[phase.value]))
 const statusTone = computed(() => {
   if (phase.value === 'accepted') return 'bg-primary-100 text-primary-700'
@@ -311,20 +313,20 @@ const statusTone = computed(() => {
 const banner = computed(() => {
   const state = submission.value
   if (phase.value === 'closed') {
-    return props.card?.terminal ? '任务已结束，问题已关闭，以下内容仅作回显。' : '任务已关闭，无法继续作答。'
+    return props.card?.terminal ? t('chat.question.bannerClosedTerminal') : t('chat.question.bannerClosed')
   }
-  if (phase.value === 'resume-pending') return '已有提交正在等待应用，请稍候；如需修改请等待本轮处理完成后再试。'
+  if (phase.value === 'resume-pending') return t('chat.question.bannerResumePending')
   if (phase.value === 'stale') {
     return state?.conflictCleared
-      ? '另一端提交未生效，该问题已恢复有效，可重新作答。'
-      : `该问题状态已更新（${state?.errorCode || '已过期'}），已刷新最新状态；若问题仍有效可直接重试。`
+      ? t('chat.question.bannerRestoredValid')
+      : t('chat.question.bannerStateUpdated', { code: state?.errorCode || t('chat.question.bannerExpired') })
   }
   if (!state || state.status !== 'error') return ''
   // 表单级错误（question_id='form'，如 FORM_SKIP_NOT_ALLOWED）作卡片级提示
   const formLevel = (state.errors || []).find(item => item.question_id.toLowerCase() === 'form')
   if (formLevel) return formLevel.message || formLevel.code
-  if (state.errors?.length) return '部分答案未通过校验，请按题目提示修正后重新提交。'
-  return '提交未被应用，可修正后重新提交。'
+  if (state.errors?.length) return t('chat.question.bannerPartialErrors')
+  return t('chat.question.bannerNotApplied')
 })
 
 // ---- 本地草稿（不持久化：快照恢复的是已发布表单与已提交答案，§7.1）----
@@ -411,7 +413,7 @@ const allowSkip = computed(() => props.card?.form.allow_skip === true)
 function validateQuestion(question: AskFormQuestion) {
   const reason = requiredUnmet(question, selections[question.id] || [], drafts[question.id] || '')
   if (reason) {
-    precheck[question.id] = question.type === 'text' ? '请填写回答' : reason
+    precheck[question.id] = question.type === 'text' ? t('chat.question.requiredText') : reason
     return false
   }
   delete precheck[question.id]

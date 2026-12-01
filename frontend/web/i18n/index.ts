@@ -11,8 +11,10 @@
  */
 import { createI18n } from 'vue-i18n'
 
+import zhCNChat from './locales/zh-CN/chat'
 import zhCNCommon from './locales/zh-CN/common'
 import zhCNErrors from './locales/zh-CN/errors'
+import zhCNMenu from './locales/zh-CN/menu'
 
 export type SupportedLocale = 'zh-CN' | 'en'
 
@@ -122,7 +124,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
   return opts.navigatorLocale ?? getNavigatorLocale() ?? DEFAULT_LOCALE
 }
 
-const zhCNMessages = { common: zhCNCommon, errors: zhCNErrors }
+const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, menu: zhCNMenu }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -146,12 +148,16 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [common, errors] = await Promise.all([
+  const [chat, common, errors, menu] = await Promise.all([
+    import('./locales/en/chat'),
     import('./locales/en/common'),
     import('./locales/en/errors'),
+    import('./locales/en/menu'),
   ])
+  enMessages.chat = chat.default
   enMessages.common = common.default
   enMessages.errors = errors.default
+  enMessages.menu = menu.default
   // 经 setLocaleMessage 注册：直接改 createI18n 传入的原始对象不保证触发
   // vue-i18n 内部 messages 更新（生产构建非响应式），必须走 composer API
   i18n.global.setLocaleMessage(locale, enMessages)

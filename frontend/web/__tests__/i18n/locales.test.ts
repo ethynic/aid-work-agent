@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
+import enChat from '@/i18n/locales/en/chat'
 import enCommon from '@/i18n/locales/en/common'
 import enErrors from '@/i18n/locales/en/errors'
+import enMenu from '@/i18n/locales/en/menu'
+import zhCNChat from '@/i18n/locales/zh-CN/chat'
 import zhCNCommon from '@/i18n/locales/zh-CN/common'
 import zhCNErrors from '@/i18n/locales/zh-CN/errors'
+import zhCNMenu from '@/i18n/locales/zh-CN/menu'
 import { checkLocaleParity } from '@/i18n/check'
 import { ERROR_CODES } from '@/i18n/errorCodes'
 
@@ -22,6 +26,20 @@ describe('locale key parity', () => {
 
   it('errors: en 与 zh-CN key 完全对齐', () => {
     const r = checkLocaleParity(zhCNErrors, enErrors)
+    expect(r.missingInEn).toEqual([])
+    expect(r.orphanInEn).toEqual([])
+    expect(r.placeholderMismatch).toEqual([])
+  })
+
+  it('chat: en 与 zh-CN key 完全对齐', () => {
+    const r = checkLocaleParity(zhCNChat, enChat)
+    expect(r.missingInEn).toEqual([])
+    expect(r.orphanInEn).toEqual([])
+    expect(r.placeholderMismatch).toEqual([])
+  })
+
+  it('menu: en 与 zh-CN key 完全对齐', () => {
+    const r = checkLocaleParity(zhCNMenu, enMenu)
     expect(r.missingInEn).toEqual([])
     expect(r.orphanInEn).toEqual([])
     expect(r.placeholderMismatch).toEqual([])

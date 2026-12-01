@@ -1,10 +1,10 @@
 <template>
   <div class="h-full overflow-y-auto p-2 md:p-4 bg-gray-50" ref="containerRef">
     <div class="max-w-4xl mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
-      <div v-if="history" class="flex flex-wrap items-center gap-2 text-sm text-muted" aria-label="任务历史记录">
-        <p role="status" class="min-w-0 flex-1">{{ history.loading ? '正在加载历史记录…' : history.older ? '正在查看较早记录' : '显示最近记录，较早内容已保存。' }}</p>
-        <BaseButton v-if="history.hasMore" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'older')">更早记录</BaseButton>
-        <BaseButton v-if="history.older || history.error" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'latest')">返回最新</BaseButton>
+      <div v-if="history" class="flex flex-wrap items-center gap-2 text-sm text-muted" :aria-label="$t('chat.list.historyLoading')">
+        <p role="status" class="min-w-0 flex-1">{{ history.loading ? $t('chat.list.historyLoading') : history.older ? $t('chat.list.viewingOlder') : $t('chat.list.showingRecent') }}</p>
+        <BaseButton v-if="history.hasMore" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'older')">{{ $t('chat.list.older') }}</BaseButton>
+        <BaseButton v-if="history.older || history.error" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'latest')">{{ $t('chat.list.latest') }}</BaseButton>
         <p v-if="history.error" role="alert" class="w-full text-danger-600">{{ history.error }}</p>
       </div>
 
@@ -15,7 +15,7 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
           </svg>
         </div>
-        <h3 class="text-lg font-semibold text-gray-800 mb-2">{{ subagentName ? `开始与${subagentName}对话` : '开始新对话' }}</h3>
+        <h3 class="text-lg font-semibold text-gray-800 mb-2">{{ subagentName ? $t('chat.list.startWithAgent', { name: subagentName }) : $t('chat.list.startNew') }}</h3>
         <p class="text-gray-500 max-w-md mb-6 text-sm md:text-base leading-relaxed">
           {{ greeting?.summary }}
         </p>
