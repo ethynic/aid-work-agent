@@ -321,6 +321,14 @@ let tapFirstAt = 0
 let tapHintTimer: ReturnType<typeof setTimeout> | null = null
 let diagnosticsOn = false
 
+/** 真机诊断 refs：补滚循环记录「键盘补滚」快照时复用同一份 */
+const diagRefs = {
+  getTextarea: () => inputEl.value,
+  getScrollContainer: () => scrollContainer.value,
+  getRoot: () => rootEl.value,
+}
+let diagModule: typeof import('@/utils/webCDiagnostics') | null = null
+
 function enableDiagnostics() {
   if (diagnosticsOn) return
   diagnosticsOn = true
@@ -328,12 +336,10 @@ function enableDiagnostics() {
   if (tapHintTimer) { clearTimeout(tapHintTimer); tapHintTimer = null }
   try { sessionStorage.setItem(DIAG_STORAGE_KEY, '1') } catch { /* 隐私模式等场景忽略 */ }
   void import('@/utils/webCDiagnostics')
-    .then(m =>
-      m.setupWebCDiagnostics({
-        getTextarea: () => inputEl.value,
-        getScrollContainer: () => scrollContainer.value,
-        getRoot: () => rootEl.value,
-      }))
+    .then(m => {
+      diagModule = m
+      return m.setupWebCDiagnostics(diagRefs)
+    })
     .catch((e) => {
       // 加载失败必须用户可见（真机上没有 console 可看）
       tapHint.value = '诊断加载失败'
@@ -421,6 +427,56 @@ function submitFromExpanded() {
 // （frontend/index.html），键盘弹出直接收缩布局视口，与本逻辑叠加结果一致。
 const KEYBOARD_SHRINK_THRESHOLD = 10
 
+/** 键盘收起态的 vv 高度基线：键盘开启判定不与 innerHeight 比较——华为 XWEB
+ * （Chrome 150）遵守 interactive-widget=resizes-content，弹键盘时 innerHeight
+ * 与 vv.height 一起收缩，两者恒相等，按 innerHeight 判「键盘已收起」会把
+ * 补滚全部拦掉（2026-12-01 真机复现）。改与最近一次「键盘收起态」的 vv.height
+ * 比较，基线在挂载、聚焦、键盘收起时刷新。 */
+let keyboardClosedVVH = 0
+let keyboardWasOpen = false
+function isKeyboardOpen(): boolean {
+  const vv = window.visualViewport
+  if (!vv || !keyboardClosedVVH) return false
+  return vv.height < keyboardClosedVVH - KEYBOARD_SHRINK_THRESHOLD
+}
+
+/** 键盘开启期间的回底稳定循环：不依赖 resize 事件。真机诊断显示首次弹键盘
+ * 可能不派发 vv resize（或派发早于布局收缩完成），事件驱动的回底全部落空；
+ * 且首次弹键盘 IME 冷启动，布局收缩完成可晚于 500ms（第二次 IME 已热所以正常）。
+ * 改为聚焦驱动：textarea focusin 后按固定节拍在最长 1.8s 内反复「钉根容器
+ * 高度 + 回底」，键盘收起即停止干预（用户可能已上翻看历史）。 */
+let keyboardRescrollTimers: ReturnType<typeof setTimeout>[] = []
+function clearKeyboardRescrollTimers() {
+  for (const t of keyboardRescrollTimers) clearTimeout(t)
+  keyboardRescrollTimers = []
+}
+function startKeyboardOpenRescroll() {
+  clearKeyboardRescrollTimers()
+  for (const delay of [0, 150, 350, 700, 1200, 1800]) {
+    keyboardRescrollTimers.push(setTimeout(() => {
+      const vv = window.visualViewport
+      const root = rootEl.value
+      if (!vv || !root) return
+      if (!window.matchMedia('(pointer: coarse)').matches) return
+      if (vv.scale > 1.01) return
+      // 键盘已收起：不钉高度不回底
+      if (!isKeyboardOpen()) return
+      root.style.height = `${vv.height}px`
+      scrollToBottom()
+      diagModule?.noteKeyboardRescroll(diagRefs)
+    }, delay))
+  }
+}
+
+/** 输入框聚焦：刷新收起态基线（此刻键盘尚未弹出，vv 即收起态高度）并启动
+ * 补滚循环——覆盖内核不派发 vv resize 的首次弹键盘场景 */
+function onComposerFocusIn(e: FocusEvent) {
+  const target = e.target as HTMLElement | null
+  if (!target || (target !== inputEl.value && target !== expandedEl.value)) return
+  keyboardClosedVVH = window.visualViewport?.height ?? window.innerHeight
+  startKeyboardOpenRescroll()
+}
+
 function onVisualViewportChange() {
   const vv = window.visualViewport
   const root = rootEl.value
@@ -428,40 +484,25 @@ function onVisualViewportChange() {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   // 仅触屏设备处理（桌面窗口缩放触发的 vv 变化不干预）
   if (!coarse) return
-  const prevHeight = root.getBoundingClientRect().height
-  // 真机排查（华为键盘遮挡 2026-11-30）：每次视口变化输出关键值，vConsole 启用后可见。
-  // 判读：聚焦输入框后 vv.height 不收缩 -> 键盘覆盖模式（vv 未参与），交互 meta 未生效
-  console.log(`[webC键盘适配] vv.h=${Math.round(vv.height)} vv.dy=${Math.round(vv.offsetTop)} scale=${vv.scale.toFixed(3)} innerH=${window.innerHeight} rootH=${Math.round(prevHeight)} scrollY=${Math.round(window.scrollY)}`)
   // 双指缩放态（scale > 1）时 vv.height 变小不代表键盘弹出，不调整
   if (vv.scale > 1.01) return
   // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
   if (window.scrollY > 0) window.scrollTo(0, 0)
   root.style.height = `${vv.height}px`
-  // 键盘弹出导致容器收缩（2026-11-30 华为真机定版）：无条件回底。
-  // 此前仅 nearBottom 时回底，看历史时弹键盘后最新消息落到可视区外，
-  // 被感知为「键盘遮挡最下面的消息」。键盘弹出是明确的交互意图，
-  // 回底让最新消息与流式回复始终可见；关闭键盘不回跳（保留在底部）。
-  if (vv.height < prevHeight - KEYBOARD_SHRINK_THRESHOLD) {
-    console.log(`[webC键盘适配] 容器收缩 ${Math.round(prevHeight)}->${Math.round(vv.height)}px，回底`)
+  const open = isKeyboardOpen()
+  if (open && !keyboardWasOpen) {
+    // 键盘弹出导致容器收缩（2026-11-30 华为真机定版）：无条件回底。
+    // 此前仅 nearBottom 时回底，看历史时弹键盘后最新消息落到可视区外，
+    // 被感知为「键盘遮挡最下面的消息」。键盘弹出是明确的交互意图，
+    // 回底让最新消息与流式回复始终可见。
     void scrollToBottomAfterRender()
-    scheduleKeyboardOpenRescroll()
+    startKeyboardOpenRescroll()
   }
-}
-
-/** 键盘弹出回底后的延迟补滚：XWEB 首次弹键盘时内核收缩布局相对 resize 事件
- * 异步完成，nextTick 回底可能滚到旧布局的底部，内核随后再收缩且不再发事件，
- * 最新消息留在可视区外（真机表现：首次点击遮挡、第二次正常）。
- * 延迟补滚在布局稳定后再次回底；键盘已收起则不干预（用户可能已上翻）。 */
-function scheduleKeyboardOpenRescroll() {
-  for (const delay of [200, 500]) {
-    setTimeout(() => {
-      const vv = window.visualViewport
-      if (!vv) return
-      // 键盘已收起（vv 高度回到接近 innerHeight）时不再干预
-      if (vv.height > window.innerHeight - 20) return
-      scrollToBottom()
-    }, delay)
+  if (!open && keyboardWasOpen) {
+    // 键盘收起：恢复收起态基线，不回跳（保留用户当前位置）
+    keyboardClosedVVH = vv.height
   }
+  keyboardWasOpen = open
 }
 
 // ============== 过程状态克制呈现（2026-11-25，小屏单行状态位） ==============
@@ -506,7 +547,9 @@ onBeforeUnmount(() => {
   streamingActive.value = false
   rootEl.value?.removeEventListener('pointerdown', onPageTap)
   document.removeEventListener('visibilitychange', onVisibilityOrFocus)
+  document.removeEventListener('focusin', onComposerFocusIn)
   window.removeEventListener('focus', onVisibilityOrFocus)
+  clearKeyboardRescrollTimers()
   window.visualViewport?.removeEventListener('resize', onVisualViewportChange)
   window.visualViewport?.removeEventListener('scroll', onVisualViewportChange)
 })
@@ -535,7 +578,9 @@ onMounted(async () => {
   // 判定吞掉合成 click（10 下物理点击只有部分到达），pointerdown 按下即触发不受影响
   rootEl.value?.addEventListener('pointerdown', onPageTap)
   document.addEventListener('visibilitychange', onVisibilityOrFocus)
+  document.addEventListener('focusin', onComposerFocusIn)
   window.addEventListener('focus', onVisibilityOrFocus)
+  keyboardClosedVVH = window.visualViewport?.height ?? window.innerHeight
   window.visualViewport?.addEventListener('resize', onVisualViewportChange)
   window.visualViewport?.addEventListener('scroll', onVisualViewportChange)
   identity.value = buildIdentityQuery(configId.value, route.query as Record<string, unknown>)

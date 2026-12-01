@@ -136,11 +136,13 @@ POST，Body 为 `application/json`
 | Response['total'] | int | 总记录数（用于分页） |
 | Response['total_sum'] | object | 汇总数据（无汇总时为空对象） |
 
+> **上表均为响应字段，禁止作为请求参数**：`data` / `data2` / `fields` / `total` / `total_sum` 只出现在响应里，不是请求参数。请求参数仅限各接口「请求参数」小节声明的项（如 `module` / `filters` / `page` / `limit` / `order`）。需要汇总/统计信息时直接读响应中的 `total_sum`，不要试图在请求里传它。
+
 > `fields` 元素包含 `attr_name`、`display_name`、`options`；`options` 内部仅含 `label`、`value`，无选项时不返回 `options` 键。各接口示例仅列部分字段，实际以接口返回为准。
 
 **仅支持文档列出的参数（重要）**
 
-本系统查询接口**不支持** `fields`、`select` 等字段筛选参数，也**不支持任何本文档「请求参数」小节未列出的参数**。传入未支持的参数不会报错，但**不会生效**（响应恒为全字段、全量按文档分页规则返回），且响应会通过 `IgnoredParams` 字段提示被忽略的参数名。切勿自行发明参数来"缩短响应"或"只取部分字段"；若响应过大找不到目标字段，应改用 `filters` 的精确过滤（`exact: true`）收窄结果，或通过工具落盘文件回读完整内容。
+本系统查询接口**不支持** `fields`、`select` 等字段筛选参数，也**不支持任何本文档「请求参数」小节未列出的参数**。传入未声明的参数会被服务端**拒绝**——返回 `Code: -1` 业务错误（如「接口 xx 不支持参数: yy」），该次调用直接失败并浪费一轮工具调用。切勿自行发明参数来"缩短响应"或"只取部分字段"；若响应过大找不到目标字段，应改用 `filters` 的精确过滤（`exact: true`）收窄结果，或通过工具落盘文件回读完整内容。
 
 ### 数据模型关系
 
@@ -533,6 +535,8 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 |------|-------|--------|------|
 | tables[0] | `t_kehuxinxi` | `insert` | 客户主表，单条数据 |
 
+> **tables 元素结构强制**：`tables` 数组每个元素**必须同时包含** `table`（主表表名）与 `method`（`insert`/`update`）两个键，缺任何一个 ERP 后端直接 500（`KeyError: 'table'`），不会静默补默认值；仅 `data` 不能构成合法元素。本要求适用于所有 `module_data_update` 调用（创建、修改、跟进记录写入）。
+
 ### 主表 t_kehuxinxi 字段要求
 
 | 字段 | 类型 | 说明 |
@@ -631,6 +635,14 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 | did | int | 否 | 客户记录 id（修改时建议填） |
 | tables | array | 否 | 仅包含需要修改的字段 |
 | temp | bool | 否 | 是否临时保存，固定为 `false` |
+
+**tables 数组结构**
+
+| 元素 | table | method | 说明 |
+|------|-------|--------|------|
+| tables[0] | `t_kehuxinxi` | `update` | 客户主表，单条数据 |
+
+> **tables 元素结构强制**：每个元素**必须同时包含** `table: "t_kehuxinxi"` 与 `method: "update"` 两个键（照抄请求示例即可），缺任何一个 ERP 后端直接 500（`KeyError: 'table'`）；仅 `data` 不能构成合法元素。
 
 > **身份过滤**：委托登录下，后端在 update 的 where 条件自动追加身份过滤，AI 智能体无法修改他人客户。若 `did` 不属于当前委托人，接口表面返回成功但实际影响 0 行（数据未变），不会报错。
 
@@ -939,6 +951,8 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 | 元素 | table | method | 说明 |
 |------|-------|--------|------|
 | tables[0] | `t_lianxijilu` | `insert` | 跟进记录主表，单条数据 |
+
+> **tables 元素结构强制**：每个元素**必须同时包含** `table: "t_lianxijilu"` 与 `method: "insert"` 两个键，缺任何一个 ERP 后端直接 500（`KeyError: 'table'`）；仅 `data` 不能构成合法元素。
 
 ### 主表 t_lianxijilu 字段要求
 

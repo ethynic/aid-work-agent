@@ -136,6 +136,8 @@ function attachRuntimeSupervisor(home: string): void {
   const supervisor = new RuntimeSupervisor({
     nodeExecutable: product.nodeExecutable!, hostEntry: product.hostEntry!, home,
     supervisor: product.kind === 'runtime' ? 'runtime_app' : 'desktop',
+    runtimeProductVersion: product.kind === 'runtime' && app.isPackaged && process.platform === 'win32'
+      ? app.getVersion() : undefined,
     // 契约 2.25：Runtime 产品形态带隐藏采集窗口；spawn 参数据此声明 --screen-capture=1
     screenCapture: product.kind === 'runtime',
     beforeManagementRequest: assertRuntimeManagementAvailable,
@@ -449,10 +451,10 @@ function logLifecycle(event: string, detail?: string): void {
   console.error(`AGENT_DESKTOP:${event}${suffix}`)
 }
 
-async function registerRendererProtocol(): Promise<void> {
-  await protocol.handle(DESKTOP_SCHEME, async (request) => {
+function registerRendererProtocol(rendererProtocol: Electron.Protocol, captureOnly = false): void {
+  rendererProtocol.handle(DESKTOP_SCHEME, async (request) => {
     const target = mapSchemeRequest(request.url)
-    if (target.kind === 'reject') {
+    if (target.kind === 'reject' || (captureOnly && target.kind === 'history-fallback')) {
       return new Response('Not Found', { status: 404 })
     }
     const filePath = resolveInsideRoot(rendererRoot, target.relativePath)
@@ -813,6 +815,10 @@ if (!hasSingleInstanceLock) {
     }
     apiBaseUrl = configuration.apiBaseUrl
     contentSecurityPolicy = createContentSecurityPolicy(apiBaseUrl)
+    registerRendererProtocol(protocol)
+    // Electron stores handlers per session. Register the in-memory capture
+    // session before the Host can open a hidden window.
+    if (product.kind === 'runtime') registerRendererProtocol(session.fromPartition(SCREEN_CAPTURE_PARTITION).protocol, true)
     logLifecycle('api-configuration-loaded', configuration.source)
     nativeTheme.themeSource = 'system'
     const menuTemplate = applicationMenuTemplate(process.platform, product.kind)
@@ -872,7 +878,6 @@ if (!hasSingleInstanceLock) {
     }
     initializeRuntimeReleases()
     registerDesktopIpc()
-    await registerRendererProtocol()
     await createWindow()
     runtimeReleases?.start()
     if (product.kind === 'runtime' && !smokeMode) {

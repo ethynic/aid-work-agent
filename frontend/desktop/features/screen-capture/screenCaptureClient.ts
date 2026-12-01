@@ -9,12 +9,19 @@ const PEER_PORT_POLL_MS = 100
 const PEER_PORT_POLLS = 15
 /** 传画面后每 5 秒一次编码器与线路统计（设计 4.5） */
 const STATS_INTERVAL_MS = 5_000
-/** 降低画质改采集轨道的约束（设计 4.5，实测有效）；1280×720 缩小 1.5 倍是 854×480 */
-const DEGRADED_CONSTRAINTS: MediaTrackConstraints = { frameRate: { max: 5 }, width: { max: 854 }, height: { max: 480 } }
-/** 画面目标：1280×720、15 帧（设计 1） */
-const CAPTURE_CONSTRAINTS: MediaTrackConstraints = { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15, ideal: 15 } }
-/** 发送码率上限与画质策略（设计 6.1）：保持分辨率，CPU 跟不上时先降帧 */
-const MAX_BITRATE = 2_500_000
+/** 所有线路沿原有档位起播，只有确认内网直连才提档。 */
+const STANDARD_QUALITY = {
+  constraints: { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15, ideal: 15 } },
+  bitrate: 2_500_000,
+} as const
+const LAN_QUALITY = {
+  constraints: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30, ideal: 30 } },
+  bitrate: 6_000_000,
+} as const
+const DEGRADED_QUALITY = {
+  constraints: { width: { max: 854 }, height: { max: 480 }, frameRate: { max: 5 } },
+  bitrate: STANDARD_QUALITY.bitrate,
+} as const
 
 type AddressKind = 'mdns' | 'loopback' | 'private' | 'shared' | 'public' | 'other'
 
@@ -95,6 +102,34 @@ export function pathFromStats(report: RTCStatsReport): 'lan' | 'p2p' | null {
   return path
 }
 
+function isLanAddress(type: unknown, address: string | null): boolean {
+  const kind = classifyAddressKind(address)
+  return type === 'host' ? kind === 'private' || kind === 'mdns' : type === 'prflx' && kind === 'private'
+}
+
+function isLanCandidate(candidate: Record<string, unknown> | null): boolean {
+  return !!candidate && !candidate['relayProtocol'] && isLanAddress(candidate['candidateType'], statAddress(candidate))
+}
+
+/** 只有传输实际选中的候选对能决定画质，旧的提名候选可能仍保留在统计里。 */
+function hasSelectedLanPair(report: RTCStatsReport): boolean {
+  const selectedPairs = new Set<string>()
+  report.forEach((raw: unknown) => {
+    const transport = asRecord(raw)
+    if (transport?.['type'] === 'transport' && typeof transport['selectedCandidatePairId'] === 'string') {
+      selectedPairs.add(transport['selectedCandidatePairId'])
+    }
+  })
+  // 采集页只建立一条视频通道，无法确认其选路时继续使用标准档。
+  if (selectedPairs.size !== 1) return false
+  const pair = asRecord(report.get([...selectedPairs][0]!))
+  if (!pair || pair['type'] !== 'candidate-pair' || pair['state'] !== 'succeeded') return false
+  const localId = pair['localCandidateId']
+  const remoteId = pair['remoteCandidateId']
+  return typeof localId === 'string' && typeof remoteId === 'string'
+    && isLanCandidate(asRecord(report.get(localId))) && isLanCandidate(asRecord(report.get(remoteId)))
+}
+
 /** 编码器是否因 CPU 受限（设计 4.5 的信号之一）；没有发送统计时为 null */
 export function encoderCpuLimited(report: RTCStatsReport): boolean | null {
   let limited: boolean | null = null
@@ -109,15 +144,22 @@ export function encoderCpuLimited(report: RTCStatsReport): boolean | null {
 export class ScreenCaptureClient {
   private pc: RTCPeerConnection | null = null
   private transceiver: RTCRtpTransceiver | null = null
+  private iceTransport: RTCIceTransport | null = null
   private track: MediaStreamTrack | null = null
   private finished = false
   private connectedEmitted = false
+  private streamingEmitted = false
   private remoteDescriptionSet = false
   /** 远端描述就绪前到达的网页候选：answer 与候选是并发的 HTTP 请求，候选可能先到 */
   private readonly earlyCandidates: RTCIceCandidateInit[] = []
   private captureStarted = false
   private cpuLimitedReported = false
-  private savedConstraints: MediaTrackConstraints = {}
+  private lanQualityAvailable = false
+  private degraded = false
+  private appliedConstraints: MediaTrackConstraints = STANDARD_QUALITY.constraints
+  private appliedBitrate: number = STANDARD_QUALITY.bitrate
+  private qualityUpdatePending = false
+  private statsRequest: symbol | null = null
   private peerPortsTimer: ReturnType<typeof setInterval> | null = null
   private statsTimer: ReturnType<typeof setInterval> | null = null
   private unsubscribe: (() => void) | null = null
@@ -188,8 +230,28 @@ export class ScreenCaptureClient {
     }
     if (state === 'failed' || state === 'closed') {
       this.closeAll(this.captureStarted ? 'runtime_stopped' : 'connect_failed')
+      return
+    }
+    if (state === 'connected' && this.captureStarted) {
+      void this.refreshStats(mine)
+    } else if (this.captureStarted) {
+      this.invalidateLanQuality()
     }
     // disconnected 先等重连或转 failed，不结束（POC 同款处理）
+  }
+
+  private readonly onSelectedCandidatePairChange = (): void => {
+    const mine = this.pc
+    if (this.finished || !mine) return
+    this.invalidateLanQuality()
+    void this.refreshStats(mine)
+  }
+
+  private invalidateLanQuality(): void {
+    // 旧线路先撤档，迟到的统计不能再改变这条会话的画质。
+    this.statsRequest = null
+    this.lanQualityAvailable = false
+    void this.updateQuality()
   }
 
   private startPeerPortsPoll(mine: RTCPeerConnection): void {
@@ -223,22 +285,42 @@ export class ScreenCaptureClient {
   }
 
   private startStatsLoop(mine: RTCPeerConnection): void {
-    if (this.statsTimer) return
-    this.statsTimer = setInterval(() => {
-      if (this.finished || this.pc !== mine) {
-        this.stopStatsLoop()
-        return
-      }
-      void mine.getStats().then((report) => {
-        if (this.finished || this.pc !== mine) return
+    if (this.statsTimer || this.finished || this.pc !== mine) return
+    this.statsTimer = setInterval(() => { void this.refreshStats(mine) }, STATS_INTERVAL_MS)
+  }
+
+  private async refreshStats(mine: RTCPeerConnection): Promise<void> {
+    if (this.statsRequest) return
+    const request = Symbol()
+    this.statsRequest = request
+    try {
+      const report = await mine.getStats().catch(() => null)
+      if (this.finished || this.pc !== mine || this.statsRequest !== request) return
+      if (!this.streamingEmitted) {
+        this.streamingEmitted = true
+        const path = report ? pathFromStats(report) : null
+        this.emit(path ? { kind: 'streaming', path } : { kind: 'streaming' })
+      } else if (report) {
         const limited = encoderCpuLimited(report)
-        // 只在状态变化时上报：信令按整个会话计数（设计 5.4），每 5 秒无变化也上报会浪费上限
+        // 只在状态变化时上报，避免浪费会话信令配额。
         if (limited !== null && limited !== this.cpuLimitedReported) {
           this.cpuLimitedReported = limited
           this.emit({ kind: 'cpu-limited', limited })
         }
-      }).catch(() => {})
-    }, STATS_INTERVAL_MS)
+      }
+      this.lanQualityAvailable = report !== null && mine.connectionState === 'connected'
+        && hasSelectedLanPair(report) && this.currentPairAllowsLan()
+      void this.updateQuality()
+    } finally {
+      if (this.statsRequest === request) this.statsRequest = null
+    }
+  }
+
+  private currentPairAllowsLan(): boolean {
+    // getStats 可以短期缓存旧线路，当前选路可读时也必须确认这条线路属于内网。
+    const pair = this.iceTransport?.getSelectedCandidatePair?.()
+    return pair === undefined || (pair !== null
+      && isLanAddress(pair.local.type, pair.local.address) && isLanAddress(pair.remote.type, pair.remote.address))
   }
 
   private stopStatsLoop(): void {
@@ -298,10 +380,9 @@ export class ScreenCaptureClient {
         return
       }
       case 'degrade':
-        void this.applyTrackConstraints(DEGRADED_CONSTRAINTS)
-        return
       case 'restore':
-        void this.applyTrackConstraints(this.savedConstraints)
+        this.degraded = message['kind'] === 'degrade'
+        void this.updateQuality()
         return
       default:
         return
@@ -313,7 +394,7 @@ export class ScreenCaptureClient {
     if (!mine || this.finished || this.captureStarted) return
     let stream: MediaStream
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({ audio: false, video: CAPTURE_CONSTRAINTS })
+      stream = await navigator.mediaDevices.getDisplayMedia({ audio: false, video: STANDARD_QUALITY.constraints })
     } catch {
       this.closeAll('connect_failed')
       return
@@ -332,6 +413,7 @@ export class ScreenCaptureClient {
       this.closeAll('connect_failed')
       return
     }
+    this.track = track
     track.addEventListener('ended', () => {
       if (!this.finished) this.closeAll('runtime_stopped')
     })
@@ -346,40 +428,61 @@ export class ScreenCaptureClient {
       this.closeAll('connect_failed')
       return
     }
+    if (this.finished || this.pc !== mine) return
+    await this.setBitrate(sender, STANDARD_QUALITY.bitrate)
+    if (this.finished || this.pc !== mine) return
+    this.captureStarted = true
+    this.iceTransport = sender.transport?.iceTransport ?? null
+    this.iceTransport?.addEventListener('selectedcandidatepairchange', this.onSelectedCandidatePairChange)
+    // 先开始轮询，首条有效统计报告线路。选路变化时可重新读取，不必等待旧请求。
+    this.startStatsLoop(mine)
+    void this.refreshStats(mine)
+  }
+
+  private async setBitrate(sender: RTCRtpSender, bitrate: number): Promise<void> {
     try {
       const parameters = sender.getParameters()
       parameters.degradationPreference = 'maintain-resolution'
       if (!parameters.encodings || parameters.encodings.length === 0) parameters.encodings = [{}]
-      parameters.encodings[0]!.maxBitrate = MAX_BITRATE
+      parameters.encodings[0]!.maxBitrate = bitrate
       await sender.setParameters(parameters)
+      this.appliedBitrate = bitrate
     } catch {
-      // 码率上限设置失败时按编码器默认继续
-    }
-    this.track = track
-    this.captureStarted = true
-    this.savedConstraints = typeof track.getConstraints === 'function' ? track.getConstraints() : {}
-    // 画面接上后报告实际线路（取不到时省略，Host 发不带 path 的 streaming 状态）
-    const path = await this.currentPath(mine)
-    if (this.pc === mine && !this.finished) this.emit({ kind: 'streaming', ...path })
-    this.startStatsLoop(mine)
-  }
-
-  private async currentPath(mine: RTCPeerConnection): Promise<{ path: 'lan' | 'p2p' } | Record<string, never>> {
-    try {
-      const path = pathFromStats(await mine.getStats())
-      return path ? { path } : {}
-    } catch {
-      return {}
+      // 编码器拒绝调整时保留现有上限，观看继续。
     }
   }
 
-  private async applyTrackConstraints(constraints: MediaTrackConstraints): Promise<void> {
+  private desiredQuality() {
+    if (this.degraded) return DEGRADED_QUALITY
+    return this.lanQualityAvailable ? LAN_QUALITY : STANDARD_QUALITY
+  }
+
+  private async updateQuality(): Promise<void> {
     const track = this.track
-    if (!track || this.finished) return
+    const sender = this.transceiver?.sender
+    if (!this.captureStarted || this.finished || !track || !sender || this.qualityUpdatePending) return
+    const quality = this.desiredQuality()
+    if (this.appliedConstraints === quality.constraints && this.appliedBitrate === quality.bitrate) return
+    this.qualityUpdatePending = true
     try {
-      await track.applyConstraints(constraints)
-    } catch {
-      // 降低/恢复失败时保持当前画质，观看继续
+      if (quality.bitrate < this.appliedBitrate) await this.setBitrate(sender, quality.bitrate)
+      if (this.finished || quality !== this.desiredQuality()) return
+      if (this.appliedConstraints !== quality.constraints) {
+        try {
+          await track.applyConstraints(quality.constraints)
+          this.appliedConstraints = quality.constraints
+        } catch {
+          // 轨道保留已生效的约束，后续采样可重试。
+          return
+        }
+      }
+      if (!this.finished && quality === this.desiredQuality() && quality.bitrate > this.appliedBitrate) {
+        await this.setBitrate(sender, quality.bitrate)
+      }
+    } finally {
+      this.qualityUpdatePending = false
+      // 上次调整未完成时可能已收到任务或线路变化，收敛到最新状态。
+      if (quality !== this.desiredQuality()) void this.updateQuality()
     }
   }
 
@@ -389,6 +492,8 @@ export class ScreenCaptureClient {
     this.finished = true
     this.stopPeerPortsPoll()
     this.stopStatsLoop()
+    this.iceTransport?.removeEventListener('selectedcandidatepairchange', this.onSelectedCandidatePairChange)
+    this.iceTransport = null
     if (this.track) {
       try {
         this.track.stop()

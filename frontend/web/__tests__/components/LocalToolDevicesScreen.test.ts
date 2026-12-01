@@ -17,7 +17,7 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ params: { tenant_id: 'tenant' 
 vi.mock('@/composables/useTenantAuth', () => ({ useTenantAuth: () => ({ admin: ref({ user_id: 'user' }), isLoggedIn: ref(true), logout: vi.fn() }) }))
 
 const DEVICES = [
-  { device_id: 'ok-1', name: '在线支持', platform: 'windows', runtime_version: '1.2.0', selected: true, status: 'active', online: true, screen_stream: true, last_seen_at: null, created_at: null },
+  { device_id: 'ok-1', name: '在线支持', platform: 'windows', runtime_version: '1.2.0', runtime_product_version: '2.0.8', selected: true, status: 'active', online: true, screen_stream: true, last_seen_at: null, created_at: null },
   { device_id: 'noscreen-1', name: '在线不支持', platform: 'windows', runtime_version: '1.1.0', selected: false, status: 'active', online: true, screen_stream: false, last_seen_at: null, created_at: null },
   { device_id: 'offline-1', name: '离线', platform: 'windows', runtime_version: '1.2.0', selected: false, status: 'active', online: false, screen_stream: true, last_seen_at: null, created_at: null },
   { device_id: 'revoked-1', name: '已撤销', platform: 'windows', runtime_version: '1.2.0', selected: false, status: 'revoked', online: false, screen_stream: true, last_seen_at: null, created_at: null },
@@ -49,6 +49,15 @@ function screenButton(deviceName: string) {
 
 beforeEach(() => { vi.clearAllMocks() })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
+
+it('版本列显示 Runtime 安装包版本，缺少上报时不回退到内部 Core 版本', async () => {
+  const view = await render()
+  const versionColumn = view.findAll('thead th').findIndex(cell => cell.text() === '版本')
+  expect(versionColumn).toBeGreaterThanOrEqual(0)
+  const rows = view.findAll('tbody tr')
+  expect(rows[0]!.findAll('td')[versionColumn]?.text()).toBe('2.0.8')
+  expect(rows[1]!.findAll('td')[versionColumn]?.text()).toBe('—')
+})
 
 describe('实时画面入口', () => {
   it('设备行操作列出现「实时画面」，页面容器放宽到 max-w-6xl', async () => {

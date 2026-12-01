@@ -1395,6 +1395,32 @@ class TestScreenStreamConfigBlanks:
         loaded = self._load(tmp_path, "app:\n  name: unit\n")
         assert (loaded.screen_stream.enabled, loaded.screen_stream.stun_urls) == (True, [])
 
+    @pytest.mark.parametrize(("env_urls", "expected"), [
+        pytest.param(None, ["stun:yaml.example.net:3478"], id="unset-keeps-yaml"),
+        pytest.param("", [], id="empty-clears-yaml"),
+        pytest.param("  stun:one.example.net:3478, ,stuns:two.example.net  ,",
+                     ["stun:one.example.net:3478", "stuns:two.example.net"], id="overrides-yaml"),
+    ])
+    def test_deployment_stun_urls_override_only_the_yaml_list(self, tmp_path, monkeypatch, env_urls, expected):
+        if env_urls is None:
+            monkeypatch.delenv("SCREEN_STREAM_STUN_URLS", raising=False)
+        else:
+            monkeypatch.setenv("SCREEN_STREAM_STUN_URLS", env_urls)
+        loaded = self._load(tmp_path, "screen_stream:\n  enabled: false\n  stun_urls: [stun:yaml.example.net:3478]\n")
+        assert (loaded.screen_stream.enabled, loaded.screen_stream.stun_urls) == (False, expected)
+
+    def test_deployment_stun_urls_use_existing_filter_with_blank_yaml_section(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SCREEN_STREAM_STUN_URLS", "turn:demo:secret@relay.example.com:3478,stun:stun.example.net")
+        records, handler = TestStunUrlsConfig._capture_warnings()
+        try:
+            loaded = self._load(tmp_path, "screen_stream:\n")
+        finally:
+            logger.remove(handler)
+        assert (loaded.screen_stream.enabled, loaded.screen_stream.stun_urls) == (True, ["stun:stun.example.net"])
+        warnings = [record["message"] for record in records if "stun_urls" in record["message"]]
+        assert len(warnings) == 1 and "1 条" in warnings[0]
+        assert "relay.example.com" not in warnings[0] and "secret" not in warnings[0]
+
     @pytest.mark.parametrize("kwargs", [
         {}, {"enabled": None}, {"stun_urls": None}, {"enabled": None, "stun_urls": None},
     ], ids=["no-arguments", "enabled-None", "stun_urls-None", "both-None"])

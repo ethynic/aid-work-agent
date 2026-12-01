@@ -217,6 +217,32 @@ def test_pii_scan_shapes():
     assert renderer.scan_pii("1234567812345678") == []
 
 
+def test_pii_id15_license_context_exempt():
+    """15 位证照/注册编号语境放行（P3-2：企业简介许可证号误报）；身份证语境永不豁免。"""
+    # 生产实测句式：许可证号紧邻前缀 -> 放行
+    line = ("2011年，聊城市家缘房地产有限公司成立（聊住备字第2016-40号 "
+            "许可证号：371502600615057）。选择家缘，交易安全。")
+    assert renderer.scan_pii(line) == []
+    # 工商注册号 / 统一社会信用代码 / 备案号等证照语境 -> 放行
+    assert renderer.scan_pii("工商注册号：370902600112003") == []
+    assert renderer.scan_pii("统一社会信用代码登记号 370902600112003") == []
+    assert renderer.scan_pii("备案号 370902600112003") == []
+    # 无证照语境裸命中 -> 仍按身份证拦截（fail-closed）
+    assert renderer.scan_pii("号码 370902600112003") == ["idcard"]
+    # 「身份证」语境永不豁免（即使句中出现其他证照词）
+    assert renderer.scan_pii("身份证备案 370902600112003") == ["idcard"]
+    assert renderer.scan_pii("身份证号：370902600112003") == ["idcard"]
+    # 端到端：含许可证号的企业简介不再触发 PiiRejectedError
+    doc = render_job(_job(contents=("<p>房地产经纪企业（聊住备字第2016-40号 "
+                                    "许可证号：371502600615057）</p>")),
+                     None, None, DICT_CACHE)
+    assert "371502600615057" in doc.content_md
+    with pytest.raises(PiiRejectedError):
+        render_article("qs_notice",
+                       {"id": 2, "title": "t", "content": "补贴名单 张某 身份证 370902600112003"},
+                       "", "", id_column="id")
+
+
 # ------------------------------- 文章模板 -------------------------------
 
 

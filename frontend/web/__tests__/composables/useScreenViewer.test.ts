@@ -12,6 +12,7 @@
  * - 锁屏 / 降画质 / 线路与观看统计
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import {
   ScreenStreamApiError,
   createScreenSession,
@@ -183,7 +184,7 @@ describe('连接三步与 prepared 门禁', () => {
     // 收到 prepared → 发 start（门禁）
     mockPoll.mockResolvedValue(pendingSignals([{ seq: 1, type: 'prepared', payload: {} }]))
     await drive(600)
-    expect(mockSend).toHaveBeenCalledWith('dev-1', 'sess-1', 'start', {})
+    expect(mockSend).toHaveBeenCalledWith('dev-1', 'sess-1', 'start', { network_probe_version: 1 })
     expect(v.state.step).toBe(2)
   })
 
@@ -243,6 +244,42 @@ describe('连接三步与 prepared 门禁', () => {
       sdp_mid: '0',
       sdp_mline_index: 0,
     })
+  })
+})
+
+describe('目标 Runtime 的同机会话证明', () => {
+  it.each(['matched', 'foreign', 'denied', 'legacy'] as const)('探测结果 %s 只在验证本场证明后上报', async (outcome) => {
+    const wanted = 'a'.repeat(64)
+    const supplied = outcome === 'foreign' ? 'b'.repeat(64) : wanted
+    const token = 'c'.repeat(32)
+    const expected = createHash('sha256').update(wanted).digest('hex')
+    const fetched = vi.fn<() => Promise<Response>>()
+    if (outcome === 'denied') fetched.mockRejectedValue(new TypeError('Failed to fetch'))
+    else fetched.mockResolvedValue(new Response(supplied, { status: 200, headers: { 'Content-Length': '64' } }))
+    vi.stubGlobal('fetch', fetched)
+    vi.stubGlobal('crypto', {
+      subtle: { digest: (_algorithm: string, data: Uint8Array) => Promise.resolve(createHash('sha256').update(data).digest()) },
+    })
+    mockPoll.mockResolvedValueOnce(pendingSignals([{ seq: 1, type: 'prepared' }]))
+      .mockResolvedValueOnce(pendingSignals([{
+        seq: 2, type: 'offer', payload: {
+          sdp: 'offer-sdp',
+          ...(outcome === 'legacy' ? {} : { network_probe_version: 1 }),
+          loopback_probe: { port: 54321, token, proof_sha256: expected },
+        },
+      }])).mockResolvedValue(PENDING)
+    const v = createViewer()
+    v.start(DEVICE)
+    await drive(600)
+    if (outcome === 'legacy') expect(fetched).not.toHaveBeenCalled()
+    else expect(fetched).toHaveBeenCalledExactlyOnceWith(
+      `http://127.0.0.1:54321/aid-runtime-screen-probe/${token}`,
+      expect.objectContaining({ credentials: 'omit', redirect: 'error', signal: expect.any(AbortSignal) }),
+    )
+    expect(mockSend).toHaveBeenCalledWith('dev-1', 'sess-1', 'answer', {
+      sdp: 'answer-sdp', ...(outcome === 'matched' ? { loopback_proof: wanted } : {}),
+    })
+    expect(v.state.phase).toBe('connecting')
   })
 })
 
@@ -311,7 +348,7 @@ describe('503 与网络错误：稍后重试，不结束会话', () => {
     expect(mockSend).toHaveBeenCalledTimes(1)
     await drive(500)
     expect(mockSend).toHaveBeenCalledTimes(2)
-    expect(mockSend).toHaveBeenLastCalledWith('dev-1', 'sess-1', 'start', {})
+    expect(mockSend).toHaveBeenLastCalledWith('dev-1', 'sess-1', 'start', { network_probe_version: 1 })
     expect(v.state.phase).toBe('connecting')
   })
 })
@@ -663,7 +700,7 @@ describe('start 重试用尽的收尾', () => {
     expect(mockSend).toHaveBeenCalledTimes(1)
     await drive(SIGNAL_RETRY_DELAY_MS * 2)
     expect(mockSend).toHaveBeenCalledTimes(3)
-    expect(mockSend).toHaveBeenLastCalledWith('dev-1', 'sess-1', 'start', {})
+    expect(mockSend).toHaveBeenLastCalledWith('dev-1', 'sess-1', 'start', { network_probe_version: 1 })
     expect(mockEnd).not.toHaveBeenCalled()
     expect(v.state.phase).toBe('connecting')
   })

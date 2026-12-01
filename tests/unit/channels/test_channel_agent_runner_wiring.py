@@ -38,6 +38,9 @@ FAILURE_NOTICE = "抱歉，处理您的消息时遇到了问题，请稍后重�
 
 _CHANNEL_USER_IDS = {"feishu": "ou_user_1", "dingtalk": "staff_1", "wecom": "wecom_user_1"}
 
+# 应用号标识（2026-12-01 会话拆分）：进入会话维度与 Runner 绑定校验
+_APP_CHAT_IDS = {"feishu": "feishu-app-id", "dingtalk": "ding-app-key", "wecom": "1000002"}
+
 
 def _make_message(channel, *, conversation_type="1"):
     """parse_message 返回的 UnifiedMessage 子集（与入口测试同构）。"""
@@ -124,6 +127,11 @@ def entry_env(bridge, monkeypatch):
 
     adapter = MagicMock()
     adapter.verbose_feedback = None
+    # 应用号标识属性：真实 config 注入的构造参数（wecom=agent_id、
+    # dingtalk=app_key、feishu=app_id），会话拆分与 Runner 绑定按渠道取用
+    adapter.agent_id = _APP_CHAT_IDS["wecom"]
+    adapter.app_key = _APP_CHAT_IDS["dingtalk"]
+    adapter.app_id = _APP_CHAT_IDS["feishu"]
     adapter.parse_message = AsyncMock()
     adapter.send_message = AsyncMock(return_value=True)
     adapter.send_text = AsyncMock(return_value=True)
@@ -137,10 +145,11 @@ def entry_env(bridge, monkeypatch):
         "src.saas.services.auto_register.ensure_user_registered",
         AsyncMock(return_value="u-1"),
     )
+    session_factory = MagicMock(return_value={"session_id": "session"})
     monkeypatch.setattr(
         channel_routes.channel_session_manager,
         "get_or_create_session",
-        MagicMock(return_value={"session_id": "session"}),
+        session_factory,
     )
 
     # SessionRecordManager 保持真实类：仅捕获实例以断言 skip_save / mark_error。
@@ -186,7 +195,7 @@ def entry_env(bridge, monkeypatch):
         bridge.store.sessions["session"].update(
             channel_type=channel,
             channel_user_id=_CHANNEL_USER_IDS[channel],
-            channel_chat_id=None,
+            channel_chat_id=_APP_CHAT_IDS[channel],
             subagent_id="",
         )
         adapter.parse_message = AsyncMock(
@@ -203,6 +212,7 @@ def entry_env(bridge, monkeypatch):
 
     return SimpleNamespace(
         adapter=adapter,
+        session_factory=session_factory,
         queue=queue,
         recap=recap,
         batch_write=batch_write,
@@ -239,16 +249,28 @@ async def test_real_entry_completes_through_actual_service(
         assert response.reply_to == _CHANNEL_USER_IDS[channel]
     entry_env.adapter.send_text.assert_not_called()
 
+    # 会话创建按应用号拆分（2026-12-01）：channel_chat_id=渠道应用标识
+    entry_env.session_factory.assert_called_once()
+    assert (
+        entry_env.session_factory.call_args.kwargs["channel_chat_id"]
+        == _APP_CHAT_IDS[channel]
+    )
+
     # ChannelRunnerAgent 构造参数经真实提交到达 bridge 仓库
     submitted = bridge.repository.submitted
     assert len(submitted) == 1
     request = submitted[0]
     assert request.source == channel and request.text == "你好"
     assert request.channel_user_id == _CHANNEL_USER_IDS[channel]
-    assert request.channel_chat_id is None and request.profile_id == "main"
+    # Runner 绑定与会话行 channel_chat_id 一致（授权精确比对，不一致拒收）
+    assert request.channel_chat_id == _APP_CHAT_IDS[channel]
+    assert request.profile_id == "main"
     assert request.request_data["channel_config_id"] == "config"
-    # None 保持 None：持久化 intent 不允许退化为空串（授权比对要求）
-    assert bridge.repository.rows["runner-1"]["input"]["channel_chat_id"] is None
+    # 应用号透传到持久化 intent（授权比对要求 None/值严格一致）
+    assert (
+        bridge.repository.rows["runner-1"]["input"]["channel_chat_id"]
+        == _APP_CHAT_IDS[channel]
+    )
 
     # batch 持久化：user + assistant + 脱敏工具消息 + 最终 assistant
     entry_env.batch_write.assert_called_once()

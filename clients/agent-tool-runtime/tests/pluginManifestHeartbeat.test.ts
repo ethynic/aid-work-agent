@@ -71,7 +71,7 @@ for (const mode of ['old server', 'requested snapshot', 'withdrawn plugin'] as c
       parallelTools: { b: ['tool_b'] },
       onInvocationEnd: (_invocation, status) => { drainedSerial = true; windowResult = status; finishIfReady() },
       heartbeatIntervalMs: 15,
-      capabilities: () => ({ declared_tools: { ...(pluginAValid ? { a: ['tool_a'] } : {}), b: ['tool_b'] } }),
+      capabilities: () => ({ runtime_product_version: '2.0.8', declared_tools: { ...(pluginAValid ? { a: ['tool_a'] } : {}), b: ['tool_b'] } }),
       pluginManifests: () => ({ ...(pluginAValid ? { a } : {}), b }),
     })
     const processing = loop.run()
@@ -83,6 +83,7 @@ for (const mode of ['old server', 'requested snapshot', 'withdrawn plugin'] as c
         const showA = mode !== 'withdrawn plugin' || index === 0
         assert.deepEqual(request.capabilities.plugin_manifest_digests, { ...(showA ? { a: a.envelope.manifest_digest } : {}), b: b.envelope.manifest_digest })
         assert.deepEqual(request.capabilities.declared_tools, { ...(showA ? { a: ['tool_a'] } : {}), b: ['tool_b'] })
+        assert.equal(request.capabilities.runtime_product_version, '2.0.8', 'Manifest synchronization preserves product metadata in every snapshot')
       }
       assert.equal(heartbeats[0]!.plugin_manifests, undefined)
       assert.deepEqual(heartbeats[1]!.plugin_manifests, supportsSync ? { b } : undefined)

@@ -159,11 +159,18 @@ def trigger_recap(
     assistant_reply: str,
     round_message_id: Any,
     record_service: Any = None,
+    trace_id: Optional[str] = None,
 ) -> None:
     """轮后 recap 触发入口（同步函数，内部 create_task 异步执行，不阻塞回复链路）
 
     由 ChannelSessionManager.process_and_persist 在 send_ok=True 时调用（设计文档 §4.3）。
     任何异常都不允许上抛——recap 是沉淀任务，失败不能影响对话。
+
+    trace_id：调用方显式提供的当轮 trace id（Runner 路径 AgentResponse.trace_id =
+    'tr_'+runner_id）。Runner 执行在独立 worker，渠道进程的 record_service 无
+    trace_collector，若既无显式 trace_id 也无 collector，recap LLM/工具 span 将
+    静默跳过（2026-12-01 修复的观测缺口）。兼容 Agent 路径缺省走 record_service
+    提取。
     """
     try:
         subagent_config = getattr(agent, "subagent_config", None)
@@ -185,10 +192,12 @@ def trigger_recap(
             subagent_name = _subagent_name_from_session(session_id)
 
         # 从 record_service 提取归属用户与当轮 trace_id（background 进程执行时
-        # 拿不到 record_service，必须在触发时捕获；trace_id 供 recap 追加 span）
+        # 拿不到 record_service，必须在触发时捕获；trace_id 供 recap 追加 span）。
+        # 显式传入的 trace_id（Runner 路径）优先于 collector 提取（兼容 Agent 路径）
         record_user_id = getattr(record_service, "user_id", None) if record_service else None
         trace_collector = getattr(record_service, "trace_collector", None) if record_service else None
-        trace_id = getattr(trace_collector, "trace_id", None) if trace_collector else None
+        collector_trace_id = getattr(trace_collector, "trace_id", None) if trace_collector else None
+        trace_id = trace_id or collector_trace_id
 
         payload = RecapPayload(
             tenant_id=tenant_id,

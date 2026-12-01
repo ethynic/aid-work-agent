@@ -13,7 +13,11 @@ function Invoke-RestMethod { param($Uri,$Method,$Headers,$ContentType,$Body,$Tim
     $script:lastRequest=[Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json
     return @{content=$script:modelContent}
 }
-function Write-DriverLog { param($Message) }
+$script:logs = New-Object Collections.ArrayList
+function Write-DriverLog { param($Message)
+    if ($script:failLog) { throw 'private-diagnostic-error' }
+    [void]$script:logs.Add($Message)
+}
 function Open-WeComNamedChat { param($Hwnd,$Name) $script:searched=$Name }
 function Resolve-WeComMainWindow { return 101 }
 function Get-WeComWindowSnapshot { param($Hwnd,$Path) Copy-Item -LiteralPath $script:shot -Destination $Path;return @(0,0,1000,800) }
@@ -71,26 +75,40 @@ try {
     Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'DPI change invalidates both points'
     [WeComWin32]::Dpi=96
     Remove-Item -LiteralPath $point.cache_path -Force
-    $script:modelContent='{"divider_x":400,"title_x":440,"title_y":38,"input_x":300,"input_y":710}'
+    $script:logs.Clear()
+    $script:modelContent='{"divider_x":400,"title_x":440,"title_y":38,"input_x":300,"input_y":710,"private":"private-model-text"}'
     $failure='';try{Get-WeComTitlePoint -Hwnd 101 -ImagePath $script:shot | Out-Null}catch{$failure=$_.Exception.Message}
     Assert-True ($failure -like 'WECOMDRIVE|CONTENT_UNAVAILABLE|*') 'input point outside chat area must fail without caching'
     Assert-True (-not (Test-Path -LiteralPath $point.cache_path)) 'bad point must not poison cache'
+    Assert-True (($script:logs -join ';') -match 'phase=candidate title_x=440 title_y=38 input_x=300 input_y=710.*phase=candidate_rejected' -and
+        ($script:logs -join ';') -notmatch 'private-model-text|phase=saved') 'rejecting geometry still records the numeric candidate without raw model output'
     $env:AIDWORK_RUNTIME_DEVICE_TOKEN=''
     $failure='';try{Get-WeComTitlePoint -Hwnd 101 -ImagePath $script:shot | Out-Null}catch{$failure=$_.Exception.Message}
     Assert-True ($failure -like 'WECOMDRIVE|CONFIG_MISSING|*') 'legacy client binding alone cannot impersonate a paired device'
     $env:AIDWORK_RUNTIME_DEVICE_TOKEN='synthetic-device'
     # 自会话标题全等是模型坐标写入缓存的最后条件。
-    function Get-WeComTitlePoint { param($Hwnd,$ImagePath)
-        return @{x=440;y=38;input_x=620;input_y=710;w=1000;h=800;dpi=96;cache_path=(Get-WeComPointCachePath);source='glm'}
-    }
+    $script:modelContent='{"divider_x":400,"title_x":450,"title_y":40,"input_x":650,"input_y":720}'
     $script:copied='Wrong'
     $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir | Out-Null}catch{$failure=$_.Exception.Message}
     Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*') 'wrong self title must reject calibration'
     Assert-True (-not (Test-Path -LiteralPath $point.cache_path)) 'wrong self title must not cache'
+    Save-WeComTitlePoint $point
     $script:copied='Self'
+    $script:logs.Clear()
     $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
-    Assert-True ($script:searched -eq 'Self' -and $ok.input_y -eq 710) 'self search and exact title verify both points'
-    Assert-True (Test-Path -LiteralPath $point.cache_path) 'verified self title caches both points'
+    Assert-True ($script:searched -eq 'Self' -and $ok.input_y -eq 720) 'self search and exact title verify both points'
+    $logs = $script:logs -join ';'
+    Assert-True ($logs -match 'phase=cache_before title_x=440 title_y=38 input_x=620 input_y=710.*phase=candidate title_x=450 title_y=40 input_x=650 input_y=720.*phase=saved title_x=450 title_y=40 input_x=650 input_y=720' -and
+        $logs -notmatch '\bSelf\b|\bWrong\b|synthetic-device') 'calibration trace must join saved old points, model candidate and verified new points without the self title or credential'
+    $recalibrated = Get-WeComCachedPoints -Hwnd 101
+    Assert-True ($recalibrated.x -eq 450 -and $recalibrated.input_x -eq 650) 'verified self title caches both points'
+    $script:failLog = $true
+    $script:copied = 'Wrong'
+    $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir | Out-Null}catch{$failure=$_.Exception.Message}
+    Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $failure -notmatch 'private-diagnostic-error') 'log failure must preserve the calibration rejection'
+    $script:copied = 'Self'
+    $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
+    Assert-True ($ok.input_y -eq 720) 'log failure must not block verified calibration'
 } finally {
     $env:LOCALAPPDATA=$oldLocal;$env:AID_WECOM_SERVER_URL=$oldUrl;$env:AID_WECOM_SERVER_TOKEN=$oldToken
     $env:AIDWORK_RUNTIME_SERVER=$oldRuntimeUrl;$env:AIDWORK_RUNTIME_DEVICE_TOKEN=$oldRuntimeToken

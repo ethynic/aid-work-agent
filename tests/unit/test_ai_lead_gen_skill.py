@@ -120,6 +120,8 @@ def test_norm_company_dedup_key():
 
 def test_init_tables_creates_eight_tables(monkeypatch):
     conn = FakeConn()
+    # 就绪性检查返回非零缺项，回落完整 DDL（零缺项走快路径见 fast_path 用例）
+    conn.cur.fetchone_queue = [(1,), (1,)]
     monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
     lead_db.init_tables()
     tables = {sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" (")[0]
@@ -138,6 +140,40 @@ def test_init_tables_creates_eight_tables(monkeypatch):
     assert any("bs_ai_lead_gen_emails" in s and "hook_id" in s for s in alters)
     # DDL 必须显式提交（get_db_connection 退出时无条件 rollback）
     assert conn.commits == 1
+
+
+def test_init_tables_fast_path_skips_ddl(monkeypatch):
+    """P3-4 deadlock 修复：表/索引/加列全部就绪时走只读快路径，不执行任何 DDL。
+
+    IF NOT EXISTS 在对象已存在时仍对表加锁（ALTER/CREATE INDEX 取表锁），
+    多容器并发启动的大事务锁序交叉撞 deadlock；就绪时必须零 DDL 返回。
+    """
+    conn = FakeConn()
+    conn.cur.fetchone_queue = [(0,), (0,)]  # 缺表 0 + 缺列 0
+    monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+    lead_db.init_tables()
+    ddl = [sql for sql, _ in conn.cur.executed
+           if sql.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE", "ALTER TABLE"))]
+    assert ddl == []
+    assert conn.commits == 0  # 快路径无写操作，不提交
+    # 就绪性检查是纯 catalog 只读查询（不含表锁语义的 DDL 关键字）
+    checks = [sql for sql, _ in conn.cur.executed
+              if "to_regclass" in sql or "information_schema.columns" in sql]
+    assert len(checks) == 2
+
+
+def test_init_tables_missing_item_triggers_full_ddl(monkeypatch):
+    """任一表/索引/加列缺失（新环境首建或存量升级）必须回落完整幂等 DDL。"""
+    for missing in ([(1,), (0,)], [(0,), (1,)]):  # 缺关系 / 缺列 两种缺口
+        conn = FakeConn()
+        conn.cur.fetchone_queue = list(missing)
+        monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+        lead_db.init_tables()
+        tables = {sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" (")[0]
+                  for sql, _ in conn.cur.executed
+                  if sql.startswith("CREATE TABLE IF NOT EXISTS bs_ai_lead_gen")}
+        assert len(tables) == 8
+        assert conn.commits == 1
 
 
 def test_add_lead_dedup_and_tenant_scope(monkeypatch, tmp_path):

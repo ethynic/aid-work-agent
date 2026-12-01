@@ -225,6 +225,13 @@ export function useTenantAuth() {
     admin.value = adminInfo
     tenant.value = tenantInfo
 
+    // 登录后立即拉取部署形态信息（hidden_menus/private_cloud），防止首屏菜单全量展示、
+    // 私有云积分概念误显——此前仅刷新后 init() 才会填充这两个字段。
+    // 登录页路由不含 /t/{tenant_id}，需按 tenant_id 显式解析 token key（同 setLogin 写入口径）
+    fetchDeploymentInfo(tenantInfo.tenant_id).catch((e) => {
+      console.warn('[useTenantAuth] 登录后部署形态信息拉取失败（刷新后由 init 兜底）:', e)
+    })
+
     // 登录成功后触发余额检查（仅提醒不阻断）
     // 平台管理员无租户属性，由 useCreditCheck 内部跳过（reason=platform_admin_skipped）
     // 异步触发，不阻塞登录主流程
@@ -232,6 +239,34 @@ export function useTenantAuth() {
     checkCreditBeforeAction('login').catch((e) => {
       console.warn('[useTenantAuth] 登录后余额检查失败:', e)
     })
+  }
+
+  /**
+   * 拉取 /saas/auth/me 并更新部署形态字段（private_cloud/hidden_menus）。
+   *
+   * @param tenantId 登录场景传目标 tenant_id（登录页路由无 /t/ 前缀，getTokenKey()
+   *                 解析不到带后缀的 key，须走 resolveLoginKey 显式构造）；
+   *                 其余场景省略，按当前路由解析
+   */
+  async function fetchDeploymentInfo(tenantId?: string) {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '/api'
+    const tokenKey = tenantId ? resolveLoginKey('saas_token', tenantId) : getTokenKey()
+    const t = saasToken.value || credentialGet(tokenKey)
+    const headers: Record<string, string> = {}
+    if (t) {
+      headers['Authorization'] = `Bearer ${t}`
+    }
+    const effectiveTenant = tenantId || getCurrentTenantId()
+    if (effectiveTenant) {
+      headers['X-Tenant-Id'] = effectiveTenant
+    }
+    const response = await fetch(`${apiBase}/saas/auth/me`, { headers })
+    if (!response.ok) return
+    const info = await response.json()
+    if (info?.user) {
+      privateCloud.value = !!info.private_cloud
+      hiddenMenus.value = new Set(Array.isArray(info.hidden_menus) ? info.hidden_menus : [])
+    }
   }
 
   /**

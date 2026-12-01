@@ -20,6 +20,7 @@ import {
 import { candidateHost, classifyCandidate, normalizeAddress, type CandidateKind } from './candidate.js'
 import { judgeByAddresses, judgeByPeerPorts, type ScreenVerdict, type VerdictEvidence, type VerdictRule } from './machineVerdict.js'
 import { ResourcePolicy } from './resourcePolicy.js'
+import { openScreenLoopbackProbe, type ScreenLoopbackProbe } from './loopbackProbe.js'
 import type { HostLookupResult } from './hostNetwork.js'
 import type { ScreenSessionRead, ScreenSignal, SignalPostResult } from './signaling.js'
 import type { FromPageMessage, ToPageMessage } from './messages.js'
@@ -57,6 +58,8 @@ export interface ScreenSessionPorts {
   taskRunning(): boolean
   /** 会话响应里没带 STUN 列表时使用的缺省值（只含 stun:/stuns:） */
   stunUrls: string[]
+  /** 画面观看网页的可信 Origin 由当前配对服务器导出 */
+  loopbackOrigin?: string
   log(event: string, fields: Record<string, string | number | boolean | null>): void
 }
 
@@ -79,8 +82,22 @@ type LogFields = Record<string, string | number | boolean | null>
 
 /** 两端公网出口不同时不发给服务器的候选类别：不让本机所在的网络里的地址离开这个网络（设计 4.1） */
 const HIDDEN_WHEN_EGRESS_DIFFERS: ReadonlySet<CandidateKind> = new Set(['private', 'shared', 'mdns'])
+/** 给 LAN 候选独立跑一轮 ICE，再纳入公网地址 */
+const LAN_FIRST_MS = 2_000
 /** 等证据到齐时每隔多久看一次 */
 const EVIDENCE_POLL_MS = 100
+
+type CandidateSignal = { candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }
+
+/** 协商期 SDP 只带媒体参数，由追加的 candidate 信令按路径开始探测。 */
+function trickleOnly(sdp: string): string {
+  return sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)(?:\r?\n|$)/gm, '')
+}
+
+function isLanCandidate(candidate: string): boolean {
+  const { type, kind } = classifyCandidate(candidate)
+  return type === 'host' && HIDDEN_WHEN_EGRESS_DIFFERS.has(kind)
+}
 
 interface RemoteEvidence {
   type: string
@@ -110,11 +127,17 @@ interface Session {
   peerPorts: PeerPort[] | null
   peerPortsWaiter: ((ports: PeerPort[] | null) => void) | null
   /** 暂存的内网类候选：配了 STUN 时等能比较两端公网出口再决定发不发；null 表示不在暂存 */
-  heldCandidates: Array<{ candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }> | null
+  heldCandidates: CandidateSignal[] | null
+  networkProbe: boolean
+  loopbackOpening?: Promise<void>
+  loopback?: ScreenLoopbackProbe
+  acceptingAnswer: boolean
+  publicFallback: boolean
+  readonly pendingPublic: Array<() => void>
   /** 本会话是否已把采集页的 offer 发给网页（契约保证 offer 先于 candidate 下发） */
   offerSent: boolean
   /** offer 发出之前到达的本机候选：页面在 setLocalDescription 前注册 onicecandidate，候选可能先到 */
-  readonly preOfferCandidates: Array<{ candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }>
+  readonly preOfferCandidates: CandidateSignal[]
   // 任务优先
   readonly policy: ResourcePolicy
   encoderCpuLimited: boolean
@@ -160,15 +183,14 @@ export class ScreenSessionController {
       const s = this.active
       if (this.disposed || !s || s.id !== sessionId || !isRecord(message)) return
       switch (message.kind) {
-        case 'offer':
-          if (typeof message.sdp === 'string') {
-            this.send(s, 'offer', { sdp: message.sdp })
-            s.offerSent = true
-            // offer 之前排队的候选按原顺序补交：STUN 暂存与出口过滤照常生效
-            const queued = s.preOfferCandidates.splice(0)
-            for (const entry of queued) this.onLocalCandidate(s, { kind: 'candidate', ...entry })
-          }
+        case 'offer': {
+          const { sdp } = message
+          if (typeof sdp === 'string') this.run(s, 'offer', () => {
+            if (s.loopbackOpening) return s.loopbackOpening.then(() => this.sendOffer(s, sdp))
+            this.sendOffer(s, sdp)
+          })
           return
+        }
         case 'candidate':
           this.onLocalCandidate(s, message)
           return
@@ -248,6 +270,7 @@ export class ScreenSessionController {
       id, createdAt: Date.now(), phase: 'prepared', seq: 0, stunUrls: [...this.ports.stunUrls], timers: new Set(),
       polling: false, pollInFlight: false,
       remotes: [], mapped: [], mappedReported: false, pendingResolves: 0, resolveSeq: 0, peerPorts: null, peerPortsWaiter: null, heldCandidates: null,
+      networkProbe: false, acceptingAnswer: true, publicFallback: false, pendingPublic: [],
       offerSent: false, preOfferCandidates: [],
       policy: new ResourcePolicy(), encoderCpuLimited: false, degraded: false,
       interactive: true, lockCheckInFlight: false, startedAt: null, lastRenewAt: 0,
@@ -268,6 +291,7 @@ export class ScreenSessionController {
     if (this.active !== s) return
     this.active = null
     this.closeShell(s)
+    s.loopback?.close()
     for (const timer of s.timers) clearTimeout(timer)
     s.timers.clear()
     s.polling = false
@@ -320,17 +344,35 @@ export class ScreenSessionController {
     const payload = isRecord(signal.payload) ? signal.payload : null
     switch (signal.type) {
       case 'start':
-        if (s.phase === 'prepared' && payload) this.beginConnect(s)
+        if (s.phase === 'prepared' && payload) this.beginConnect(s, payload.network_probe_version === 1)
         return
       case 'answer': {
         const sdp = payload?.sdp
-        if (typeof sdp === 'string') this.toPage(s, { kind: 'answer', sdp })
+        if (typeof sdp !== 'string') return
+        if (!s.networkProbe) return this.toPage(s, { kind: 'answer', sdp })
+        if (!s.offerSent || !s.acceptingAnswer || s.phase !== 'connecting') return
+        s.acceptingAnswer = false
+        if (s.loopback?.acceptProof(payload?.loopback_proof)) {
+          this.finish(s, 'same_machine')
+          return
+        }
+        s.loopback?.close()
+        this.toPage(s, { kind: 'answer', sdp: trickleOnly(sdp) })
+        this.later(s, LAN_FIRST_MS, () => {
+          const queued = s.pendingPublic.splice(0)
+          if (s.phase !== 'connecting') return
+          s.publicFallback = true
+          for (const send of queued) send()
+        })
         return
       }
       case 'candidate': {
         const candidate = payload?.candidate
         if (typeof candidate === 'string') {
-          this.toPage(s, { kind: 'candidate', candidate, sdp_mid: textOrNull(payload?.sdp_mid), sdp_mline_index: numberOrNull(payload?.sdp_mline_index) })
+          const entry: CandidateSignal = { candidate, sdp_mid: textOrNull(payload?.sdp_mid), sdp_mline_index: numberOrNull(payload?.sdp_mline_index) }
+          const deliver = () => this.toPage(s, { kind: 'candidate', ...entry })
+          if (s.networkProbe) this.routeCandidate(s, entry, deliver)
+          else deliver()
         }
         return
       }
@@ -342,8 +384,15 @@ export class ScreenSessionController {
     }
   }
 
-  private beginConnect(s: Session): void {
+  private beginConnect(s: Session, networkProbe: boolean): void {
     s.phase = 'connecting'
+    s.networkProbe = networkProbe
+    if (networkProbe && this.ports.loopbackOrigin) {
+      s.loopbackOpening = openScreenLoopbackProbe(this.ports.loopbackOrigin).then(probe => {
+        if (this.active === s) s.loopback = probe
+        else probe?.close()
+      }, error => this.report(s, 'loopback.open', error))
+    }
     this.log('screen_phase', { session: s.id, state: s.phase })
     try {
       this.ports.shell.open({ sessionId: s.id, stunUrls: s.stunUrls })
@@ -360,6 +409,23 @@ export class ScreenSessionController {
 
   // ---- 采集页的消息 ----
 
+  private sendOffer(s: Session, sdp: string): void {
+    if (this.active !== s || (s.networkProbe && s.offerSent)) return
+    this.send(s, 'offer', s.networkProbe ? {
+      sdp: trickleOnly(sdp), network_probe_version: 1,
+      ...(s.loopback ? { loopback_probe: s.loopback.descriptor } : {}),
+    } : { sdp })
+    s.offerSent = true
+    // offer 之前排队的候选按原顺序交给本次会话的选路策略。
+    const queued = s.preOfferCandidates.splice(0)
+    for (const entry of queued) this.onLocalCandidate(s, { kind: 'candidate', ...entry })
+  }
+
+  private routeCandidate(s: Session, entry: CandidateSignal, deliver: () => void): void {
+    if (isLanCandidate(entry.candidate) || s.publicFallback) deliver()
+    else if (s.phase === 'connecting') s.pendingPublic.push(deliver)
+  }
+
   private onLocalCandidate(s: Session, message: Extract<FromPageMessage, { kind: 'candidate' }>): void {
     if (typeof message.candidate !== 'string' || message.candidate === '') return
     const entry = { candidate: message.candidate, sdp_mid: message.sdp_mid ?? null, sdp_mline_index: message.sdp_mline_index ?? null }
@@ -367,6 +433,10 @@ export class ScreenSessionController {
     // 发出后从这里补交，STUN 暂存与出口过滤照常生效
     if (!s.offerSent) {
       s.preOfferCandidates.push(entry)
+      return
+    }
+    if (s.networkProbe) {
+      this.routeCandidate(s, entry, () => this.send(s, 'candidate', entry))
       return
     }
     const kind = classifyCandidate(message.candidate).kind
@@ -403,7 +473,7 @@ export class ScreenSessionController {
     }
   }
 
-  private sendCandidate(s: Session, entry: { candidate: string; sdp_mid: string | null; sdp_mline_index: number | null }): void {
+  private sendCandidate(s: Session, entry: CandidateSignal): void {
     // 出口已经确定不同时（暂存清空之后才来的内网候选），内网类地址不下发
     if (HIDDEN_WHEN_EGRESS_DIFFERS.has(classifyCandidate(entry.candidate).kind) && this.egressDiffers(s)) {
       this.log('screen_candidate_filtered', { session: s.id, kind: classifyCandidate(entry.candidate).kind })

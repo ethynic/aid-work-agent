@@ -2,7 +2,7 @@
   <div class="h-screen flex flex-col bg-gray-50">
     <!-- Header Bar -->
     <AppHeader
-      title="本地工具"
+      title="连接电脑"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -96,7 +96,7 @@
                 <span v-else class="text-muted">-</span>
               </template>
               <template #last_seen_at="{ row }">{{ formatTime(row.last_seen_at) }}</template>
-              <template #runtime_version="{ row }">{{ row.runtime_version || '-' }}</template>
+              <template #runtime_product_version="{ row }">{{ row.runtime_product_version || '—' }}</template>
               <template #actions="{ row }">
                 <div class="flex gap-2 justify-center">
                   <BaseButton
@@ -210,7 +210,7 @@ const columns: TableColumn[] = [
   { key: 'online', label: '在线状态', width: '90px' },
   { key: 'selected', label: '当前设备', width: '90px' },
   { key: 'last_seen_at', label: '最近在线时间', width: '170px', tooltip: (row) => formatTime(row.last_seen_at) },
-  { key: 'runtime_version', label: '版本', width: '100px' },
+  { key: 'runtime_product_version', label: '版本', width: '100px' },
   { key: 'actions', label: '操作', width: '320px', thAlign: 'center', tooltip: () => undefined },
 ]
 

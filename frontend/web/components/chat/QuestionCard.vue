@@ -52,21 +52,30 @@
     data-test="question-card"
     class="mt-3 overflow-hidden rounded-2xl border border-primary-200 bg-primary-50/40 shadow-sm"
   >
-    <div class="flex items-start justify-between gap-3 border-b border-primary-200/70 px-4 py-3">
-      <div class="flex items-center gap-2 text-xs font-medium text-primary-700">
-        <span class="h-2 w-2 rounded-full bg-primary-500"></span>
-        需要你的回答
+    <header class="flex items-start justify-between gap-3 border-b border-primary-200/70 px-4 py-3">
+      <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary-700">
+        <span aria-hidden="true" class="h-2 w-2 shrink-0 rounded-full bg-primary-500"></span>
+        <h3 class="break-words">{{ card.form.title?.trim() || '需要你的回答' }}</h3>
       </div>
-      <span
-        v-if="statusLabel"
-        data-test="card-status"
-        :class="['rounded-full px-2 py-0.5 text-xs font-medium', statusTone]"
-      >{{ statusLabel }}</span>
-    </div>
+      <div v-if="statusLabel || allowSkip" class="ml-auto flex max-w-[60%] shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+        <span
+          v-if="statusLabel"
+          data-test="card-status"
+          :class="['rounded-full px-2 py-0.5 text-xs font-medium', statusTone]"
+        >{{ statusLabel }}</span>
+        <button
+          v-if="allowSkip"
+          type="button"
+          data-test="skip-btn"
+          :disabled="!editable"
+          class="shrink-0 rounded px-1 text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
+          @click="skip"
+        >忽略这些问题</button>
+      </div>
+    </header>
 
     <div class="px-4 py-3">
-      <h3 v-if="card.form.title" class="text-sm font-semibold text-slate-800">{{ card.form.title }}</h3>
-      <p v-if="card.form.intro" class="mt-1 text-sm leading-relaxed text-gray-600">{{ card.form.intro }}</p>
+      <p v-if="card.form.intro" class="text-sm leading-relaxed text-gray-600">{{ card.form.intro }}</p>
 
       <!-- 表单级/状态级提示：422 question_id='form'、409 过期与冲突、终态标注（§5.7） -->
       <div
@@ -78,7 +87,8 @@
 
       <div
         v-if="currentQuestion"
-        :class="['mt-3 rounded-xl border bg-white p-3', currentError ? 'border-danger-300' : 'border-gray-200']"
+        ref="questionPanel"
+        :class="['rounded-xl border bg-white p-3', (card.form.intro || banner) && 'mt-3', currentError ? 'border-danger-300' : 'border-gray-200']"
       >
         <div class="flex items-start gap-2">
           <span
@@ -88,6 +98,9 @@
           <p class="text-sm font-medium text-gray-700">
             {{ currentQuestion.prompt }}
             <span v-if="currentQuestion.required" class="text-danger-500">*</span>
+            <span v-if="currentQuestion.type === 'single' && questionCount > 1 && isLastQuestion" class="text-xs font-normal text-gray-500">
+              （选定即提交）
+            </span>
             <span v-if="multiMaxSelect" data-test="multi-max-hint" class="text-xs font-normal text-gray-400">
               （最多选 {{ multiMaxSelect }} 个，已选 {{ selectedCount }} 个）
             </span>
@@ -122,7 +135,8 @@
               :disabled="!editable"
               :data-test="'option-' + option.key"
               class="peer sr-only"
-              @click.prevent="toggleOption(currentQuestion, option.key)"
+              @click.prevent="toggleOption(currentQuestion, option.key, $event.detail > 0)"
+              @keydown.enter.space="confirmSingleOption(currentQuestion, option.key, $event)"
             />
             <span
               aria-hidden="true"
@@ -172,38 +186,31 @@
         ></textarea>
 
         <!-- required 前端预检（仅即时反馈，服务端权威）与 422 逐题错误高亮 -->
-        <p v-if="currentError" data-test="question-error" class="mt-2 text-xs text-danger-600">{{ currentError }}</p>
+        <p v-if="currentError" data-test="question-error" role="alert" class="mt-2 text-xs text-danger-600">{{ currentError }}</p>
       </div>
 
-      <!-- 多题分页（一 ask 一 wait，多题打包；分页仅为展示形态，§5.1） -->
+      <!-- 多题在同一位置推进，末题用同一按钮提交整组。 -->
       <div v-if="questionCount > 1" class="mt-3 flex items-center justify-center gap-3 text-xs text-gray-500">
         <button
           type="button"
           data-test="prev-page"
+          aria-label="上一题"
           :disabled="page <= 0 || !editable"
           class="rounded-full border border-gray-200 bg-white px-2.5 py-0.5 hover:border-primary-300 disabled:opacity-40"
           @click="page--"
         >‹</button>
-        <span data-test="page-indicator" class="font-medium">{{ page + 1 }} / {{ questionCount }}</span>
+        <span data-test="page-indicator" class="font-medium" aria-live="polite">{{ page + 1 }} / {{ questionCount }}</span>
         <button
           type="button"
-          data-test="next-page"
-          :disabled="page >= questionCount - 1 || !editable"
-          class="rounded-full border border-gray-200 bg-white px-2.5 py-0.5 hover:border-primary-300 disabled:opacity-40"
-          @click="page++"
-        >›</button>
+          :data-test="isLastQuestion ? 'submit-btn' : 'next-page'"
+          :disabled="!editable"
+          class="rounded-full border px-2.5 py-0.5 disabled:opacity-40"
+          :class="isLastQuestion ? 'border-transparent bg-primary-600 text-white hover:bg-primary-500' : 'border-gray-200 bg-white hover:border-primary-300'"
+          @click="advanceQuestion"
+        >{{ busy ? '提交中…' : isLastQuestion ? '提交' : '下一题 ›' }}</button>
       </div>
 
-      <div class="mt-3 flex items-center justify-end gap-2">
-        <!-- allow_skip=false 无忽略按钮（设计 §5.4/§7.1） -->
-        <button
-          v-if="allowSkip"
-          type="button"
-          data-test="skip-btn"
-          :disabled="!editable"
-          class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50"
-          @click="skip"
-        >忽略</button>
+      <div v-if="questionCount <= 1" class="mt-3 flex items-center justify-end gap-2">
         <button
           type="button"
           data-test="submit-btn"
@@ -217,7 +224,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { AnsweredFormBinding, AskFormQuestion, QuestionCardBinding, RunnerAnswerItem } from '@/types'
 import type { AskSubmissionState } from '@/composables/useAgent'
 import { useAgent } from '@/composables/useAgent'
@@ -325,8 +332,10 @@ const selections = reactive<Record<string, string[]>>({})
 const drafts = reactive<Record<string, string>>({})
 const precheck = reactive<Record<string, string>>({})
 const page = ref(0)
+const questionPanel = ref<HTMLElement>()
 const questionCount = computed(() => props.card?.form.questions.length || 0)
 const currentQuestion = computed(() => props.card?.form.questions[page.value])
+const isLastQuestion = computed(() => page.value === questionCount.value - 1)
 
 // 仅绑定身份（form_id/wait_id）变化时重置草稿；同 wait 的快照刷新（对象标识变化）
 // 不重置，避免观察轮询抹掉正在输入的内容。
@@ -355,7 +364,7 @@ const selectedCount = computed(() => {
   return question ? (selections[question.id] || []).length : 0
 })
 
-function toggleOption(question: AskFormQuestion, key: string) {
+function toggleOption(question: AskFormQuestion, key: string, confirmed = false) {
   if (!editable.value) return
   delete precheck[question.id]
   const current = selections[question.id] || []
@@ -371,6 +380,16 @@ function toggleOption(question: AskFormQuestion, key: string) {
   }
   // single：最多一项（再次点击取消）
   selections[question.id] = current.includes(key) ? [] : [key]
+  if (confirmed && selections[question.id].length && questionCount.value > 1) advanceQuestion()
+}
+
+function confirmSingleOption(question: AskFormQuestion, key: string, event: KeyboardEvent) {
+  if (question.type !== 'single' || questionCount.value <= 1) return
+  event.preventDefault()
+  if (event.repeat) return
+  // 方向键可先选中选项，Enter 确认当前选择。Space 仍支持取消勾选。
+  if (event.key === 'Enter' && isSelected(question, key)) advanceQuestion()
+  else toggleOption(question, key, true)
 }
 
 function setDraft(question: AskFormQuestion, value: string) {
@@ -389,20 +408,43 @@ const currentError = computed(() => (currentQuestion.value ? questionError(curre
 
 const allowSkip = computed(() => props.card?.form.allow_skip === true)
 
+function validateQuestion(question: AskFormQuestion) {
+  const reason = requiredUnmet(question, selections[question.id] || [], drafts[question.id] || '')
+  if (reason) {
+    precheck[question.id] = question.type === 'text' ? '请填写回答' : reason
+    return false
+  }
+  delete precheck[question.id]
+  return true
+}
+
+function focusCurrentQuestion() {
+  void nextTick(() => questionPanel.value?.querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true }))
+}
+
+function advanceQuestion() {
+  const question = currentQuestion.value
+  if (!editable.value || !question) return
+  if (isLastQuestion.value) {
+    void submit()
+    return
+  }
+  if (validateQuestion(question)) page.value++
+  focusCurrentQuestion()
+}
+
 async function submit() {
   if (!props.card || busy.value || !editable.value) return
   // required 前端预检：即时反馈并定位到首个未满足题；服务端仍权威（设计 §7.1）
   let firstUnmet = -1
   props.card.form.questions.forEach((question, index) => {
-    const reason = requiredUnmet(question, selections[question.id] || [], drafts[question.id] || '')
-    if (reason) {
-      precheck[question.id] = reason
-      if (firstUnmet < 0) firstUnmet = index
-    } else {
-      delete precheck[question.id]
-    }
+    if (!validateQuestion(question) && firstUnmet < 0) firstUnmet = index
   })
-  if (firstUnmet >= 0) { page.value = firstUnmet; return }
+  if (firstUnmet >= 0) {
+    page.value = firstUnmet
+    focusCurrentQuestion()
+    return
+  }
   // 结构化提交（answer 留空，canonical 服务端生成）；每次新提交由 useAgent 换新键，
   // 网络结果不明时其内部沿用原键重试（§5.7 换键规则）。
   await submitAskAnswers({
