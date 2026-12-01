@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, reactive, shallowReactive } from 'vue'
+import { computed, nextTick, reactive, shallowReactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import QuestionCard from '@/components/chat/QuestionCard.vue'
 import type { AskForm } from '@/types'
@@ -47,6 +47,11 @@ function mountCard(overrides: Record<string, unknown> = {}) {
   return mount(QuestionCard, { props: { card: { ...binding }, authHeaders: {}, ...overrides } })
 }
 
+async function clickChoice(input: Element) {
+  input.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+  await nextTick()
+}
+
 beforeEach(() => {
   holder.map = reactive(new Map())
   // 与生产一致：controlViews 为 shallowReactive（回执 set() 触发 computed 重算）
@@ -58,35 +63,42 @@ describe('QuestionCard rendering (设计 §7.1)', () => {
   it('renders title/intro, tag chip, option label+description, and strict input types per question', async () => {
     const wrapper = mountCard()
     expect(wrapper.find('[data-test="question-card"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('归档范围')
+    expect(wrapper.get('header h3').text()).toBe('归档范围')
     expect(wrapper.text()).toContain('除成本治理外，以下开发已完成')
     expect(wrapper.text()).toContain('queue_order 序列自愈')
     expect(wrapper.text()).toContain('代码+测试+CR 完成')
     const checkboxes = wrapper.findAll('input[type="checkbox"]')
     expect(checkboxes.map(item => item.attributes('data-test'))).toEqual(['option-q1o1', 'option-q1o2', 'option-q1o3'])
     // 分页后第二题是 single → radio
+    await wrapper.find('[data-test="option-q1o1"]').trigger('click')
     await wrapper.find('[data-test="next-page"]').trigger('click')
     expect(wrapper.findAll('input[type="radio"]').map(item => item.attributes('data-test'))).toEqual(['option-q2o1', 'option-q2o2'])
   })
 
   it('hides the skip button when allow_skip=false and shows it otherwise', () => {
-    expect(mountCard().find('[data-test="skip-btn"]').exists()).toBe(true)
+    expect(mountCard().get('header [data-test="skip-btn"]').text()).toBe('忽略这些问题')
     const noSkip = mountCard({ card: { ...binding, form: { ...form, allow_skip: false } } })
     expect(noSkip.find('[data-test="skip-btn"]').exists()).toBe(false)
   })
 
-  it('pages multi-question forms with ‹ 1/N › and disables out-of-range paging', async () => {
+  it('uses the same forward action for navigation and final submission', async () => {
     const wrapper = mountCard()
     expect(wrapper.find('[data-test="page-indicator"]').text()).toBe('1 / 2')
     expect((wrapper.find('[data-test="prev-page"]').element as HTMLButtonElement).disabled).toBe(true)
+    const forward = wrapper.get('[data-test="next-page"]')
+    expect(forward.text()).toContain('下一题')
+    expect(wrapper.find('[data-test="submit-btn"]').exists()).toBe(false)
+    await wrapper.get('[data-test="option-q1o1"]').trigger('click')
     await wrapper.find('[data-test="next-page"]').trigger('click')
     expect(wrapper.find('[data-test="page-indicator"]').text()).toBe('2 / 2')
-    expect((wrapper.find('[data-test="next-page"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.find('[data-test="next-page"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="submit-btn"]').element).toBe(forward.element)
+    expect(holder.submit).not.toHaveBeenCalled()
   })
 })
 
 describe('QuestionCard interactions', () => {
-  it('single selection replaces, multi caps at max_select, and custom input coexists with selections', async () => {
+  it('multi caps at max_select and sends both the selected options and custom input', async () => {
     const wrapper = mountCard()
     // 完全受控勾选（click.prevent）：视觉勾选由组件状态驱动
     await wrapper.find('[data-test="option-q1o1"]').trigger('click')
@@ -108,6 +120,8 @@ describe('QuestionCard interactions', () => {
     // 自定义输入不清空已选（并存不互斥）
     await wrapper.find('[data-test="custom-input"]').setValue('file_assets 建议观察一周')
     expect(checked()).toEqual(['option-q1o1', 'option-q1o2'])
+    expect(wrapper.get('[data-test="page-indicator"]').text()).toBe('1 / 2')
+    await wrapper.get('[data-test="next-page"]').trigger('click')
     await wrapper.find('[data-test="submit-btn"]').trigger('click')
     await flushPromises()
     expect(holder.submit).toHaveBeenCalledWith(expect.objectContaining({
@@ -119,25 +133,23 @@ describe('QuestionCard interactions', () => {
   })
 
   it('single question submits exactly one selected key and skip sends skip=true without answers', async () => {
-    const wrapper = mountCard()
-    // 先满足 q1（required）预检，再翻页验证 single radio 的替换语义
-    await wrapper.find('[data-test="option-q1o1"]').trigger('click')
-    await wrapper.find('[data-test="next-page"]').trigger('click')
-    await wrapper.find('[data-test="option-q2o1"]').trigger('click')
-    await wrapper.find('[data-test="option-q2o2"]').trigger('click')
-    await wrapper.vm.$nextTick()
+    const wrapper = mountCard({ card: { ...binding, form: { ...form, questions: [form.questions[1]] } } })
+    await clickChoice(wrapper.get('[data-test="option-q2o1"]').element)
+    await clickChoice(wrapper.get('[data-test="option-q2o2"]').element)
+    expect(holder.submit).not.toHaveBeenCalled()
     const radios = () => wrapper.findAll('input[type="radio"]:checked').map(item => item.attributes('data-test'))
     expect(radios()).toEqual(['option-q2o2'])
     await wrapper.find('[data-test="submit-btn"]').trigger('click')
     await flushPromises()
     expect(holder.submit).toHaveBeenCalledWith(expect.objectContaining({
       answers: [
-        { question_id: 'q1', selected_keys: ['q1o1'], text: null },
         { question_id: 'q2', selected_keys: ['q2o2'], text: null },
       ],
     }))
     holder.submit.mockClear()
-    await wrapper.find('[data-test="skip-btn"]').trigger('click')
+    const skippable = mountCard()
+    await skippable.get('[data-test="custom-input"]').setValue('草稿')
+    await skippable.get('[data-test="skip-btn"]').trigger('click')
     await flushPromises()
     expect(holder.submit).toHaveBeenCalledTimes(1)
     const payload = holder.submit.mock.calls[0][0] as Record<string, unknown>
@@ -146,19 +158,44 @@ describe('QuestionCard interactions', () => {
     expect(payload.waitId).toBe('wait-1')
   })
 
-  it('required pre-check blocks submit with an inline hint and jumps to the offending page, then clears once satisfied', async () => {
+  it('blocks Next on an unanswered required question and advances after an answer', async () => {
     const wrapper = mountCard()
     await wrapper.find('[data-test="next-page"]').trigger('click')
-    await wrapper.find('[data-test="option-q2o1"]').setValue(true)
-    await wrapper.find('[data-test="submit-btn"]').trigger('click')
-    await wrapper.vm.$nextTick()
-    // 预检失败：定位回首题并即时提示，不发起提交
     expect(wrapper.find('[data-test="page-indicator"]').text()).toBe('1 / 2')
     expect(wrapper.find('[data-test="question-error"]').text()).toBe('至少选一项或填自定义内容')
     expect(holder.submit).not.toHaveBeenCalled()
     await wrapper.find('[data-test="option-q1o1"]').trigger('click')
-    await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="question-error"]').exists()).toBe(false)
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    expect(wrapper.get('[data-test="page-indicator"]').text()).toBe('2 / 2')
+  })
+
+  it('advances on a deliberate single choice and submits the final single choice with previous answers', async () => {
+    const first = { ...form.questions[1], id: 'q3', required: true,
+      options: [{ key: 'q3o1', label: '上周自然周' }, { key: 'q3o2', label: '过去七天' }] }
+    const text = { id: 'q4', type: 'text' as const, prompt: '汇报对象是谁？', required: true }
+    const wrapper = mountCard({ card: { ...binding, form: { ...form, questions: [first, text, form.questions[1]] } } })
+    await clickChoice(wrapper.get('[data-test="option-q3o1"]').element)
+    expect(wrapper.get('[data-test="page-indicator"]').text()).toBe('2 / 3')
+    await wrapper.get('[data-test="text-input"]').setValue('  ')
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    expect(wrapper.get('[data-test="question-error"]').text()).toBe('请填写回答')
+    expect(wrapper.get('[data-test="page-indicator"]').text()).toBe('2 / 3')
+    await wrapper.get('[data-test="text-input"]').setValue('部门经理')
+    await wrapper.get('[data-test="prev-page"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-test="option-q3o1"]').element.checked).toBe(true)
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-test="text-input"]').element.value).toBe('部门经理')
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    expect(holder.submit).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="option-q2o2"]').trigger('keydown', { key: 'Enter' })
+    expect(holder.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      answers: [
+        { question_id: 'q3', selected_keys: ['q3o1'], text: null },
+        { question_id: 'q4', selected_keys: [], text: '部门经理' },
+        { question_id: 'q2', selected_keys: ['q2o2'], text: null },
+      ],
+    }))
   })
 })
 
@@ -168,13 +205,13 @@ describe('QuestionCard state machine (设计 §5.7)', () => {
     const wrapper = mountCard()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="card-status"]').text()).toBe('提交中…')
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(true)
     expect((wrapper.find('[data-test="skip-btn"]').element as HTMLButtonElement).disabled).toBe(true)
     // 受理：按钮保持禁用，状态徽标切换（快照仍带该 wait 时的过渡态）
     holder.map.set('runner-A:wait-1', { status: 'accepted', controlId: 'control-1' })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="card-status"]').text()).toBe('已提交，等待应用')
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(true)
     expect((wrapper.find('[data-test="option-q1o1"]').element as HTMLInputElement).disabled).toBe(true)
   })
 
@@ -188,7 +225,7 @@ describe('QuestionCard state machine (设计 §5.7)', () => {
     expect(wrapper.find('[data-test="question-error"]').text()).toBe('该题为必答')
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('该表单不允许整体跳过')
     // 校验失败后仍可修正重提（无专门键管理）
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(false)
   })
 
   it('stale 409 shows a refresh notice without resubmitting automatically, closed codes lock the card', async () => {
@@ -197,11 +234,11 @@ describe('QuestionCard state machine (设计 §5.7)', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('状态已更新')
     expect(holder.submit).not.toHaveBeenCalled()
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(false)
 
     holder.map.set('runner-A:wait-1', { status: 'error', errorCode: 'CONTROL_EXECUTION_CLOSED' })
     await wrapper.vm.$nextTick()
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(true)
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('任务已关闭')
   })
 
@@ -209,7 +246,7 @@ describe('QuestionCard state machine (设计 §5.7)', () => {
     const wrapper = mountCard({ card: { ...binding, terminal: true } })
     expect(wrapper.find('[data-test="card-status"]').text()).toBe('任务已结束')
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('仅作回显')
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(true)
     expect(wrapper.find('[data-test="custom-input"]').attributes('disabled')).toBeDefined()
   })
 
@@ -218,12 +255,12 @@ describe('QuestionCard state machine (设计 §5.7)', () => {
     holder.map.set('runner-A:wait-1', { status: 'error', errorCode: 'RUNNER_RESUME_PENDING' })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('已有提交正在等待应用')
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(true)
     // 快照事实解除冲突（评审 P2）：wait 仍有效且无在途受理 control → 恢复可编辑
     holder.map.set('runner-A:wait-1', { status: 'error', errorCode: 'RUNNER_RESUME_PENDING', conflictCleared: true })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-test="error-banner"]').text()).toContain('另一端提交未生效')
-    expect((wrapper.find('[data-test="submit-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(wrapper.get<HTMLButtonElement>('[data-test="next-page"]').element.disabled).toBe(false)
     expect((wrapper.find('[data-test="option-q1o1"]').element as HTMLInputElement).disabled).toBe(false)
   })
 })
