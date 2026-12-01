@@ -7,7 +7,8 @@ for (const suite of [
   { file: 'input-locator-regression.ps1', marker: /PS_INPUT_LOCATOR_OK/ },
   { file: 'send-search-gate-regression.ps1', marker: /PS_SEND_SEARCH_GATE_OK/ },
   { file: 'title-copy-diagnostics-regression.ps1', marker: /PS_TITLE_COPY_DIAGNOSTICS_OK cases=11/ },
-  { file: 'chat-select-clipboard-regression.ps1', marker: /PS_CHAT_SELECT_CLIPBOARD_OK cases=3/ },
+  { file: 'chat-select-clipboard-regression.ps1', marker: /PS_CHAT_SELECT_CLIPBOARD_OK cases=5/ },
+  { file: 'send-title-wechat-regression.ps1', marker: /passed: 20 behavior cases, 4 drivers/ },
   { file: 'send-composer-regression.ps1', marker: /PS_SEND_COMPOSER_OK cases=29/ },
   { file: 'title-point-regression.ps1', marker: /PS_TITLE_POINT_AND_CLICK_OK/ },
 ]) test(`real PowerShell ${suite.file} enforces title and input safeguards`, {

@@ -45,4 +45,12 @@ Assert-True ($result.title -ceq $TargetName -and $global:calibrations -eq 1 -and
 $global:copiedTitle = '别人'; $global:titleCopies = 0
 $failure = ''; try { & $body | Out-Null } catch { $failure = $_.Exception.Message }
 Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $global:titleCopies -eq 1) 'wrong copied title must still reject select'
-Write-Output 'PS_CHAT_SELECT_CLIPBOARD_OK cases=3'
+
+$TargetName = '孙晨@微信'; $AllowPlainWechatTitle = $true; $global:copiedTitle = '孙晨'
+$result = & $body
+Assert-True ($result.title -ceq '孙晨' -and $global:opened -ceq '孙晨') 'known WeChat contact resolves and copies the plain title'
+
+$Section = 'group'; $global:copiedTitle = $TargetName
+$result = & $body
+Assert-True ($result.title -ceq $TargetName -and $global:opened -ceq $TargetName) 'a literal group marker stays in the search and the copied title'
+Write-Output 'PS_CHAT_SELECT_CLIPBOARD_OK cases=5'

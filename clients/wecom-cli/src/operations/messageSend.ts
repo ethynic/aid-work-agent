@@ -22,7 +22,7 @@ import {
   validateTargetSelector,
   type ResolvedByNameTarget,
 } from './navigate.js'
-import { withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt, type SendCheck } from '../platform/localdb/sendVerification.js'
+import { canUsePlainWechatTitle, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt, type SendCheck } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { mapExecutorError } from './errorMapping.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
@@ -236,7 +236,7 @@ export function createWecomMessageSendOperation(
           let resolved: ResolvedByNameTarget | null = null
           if (args.target_name !== undefined) {
             // Explicit external targets can be resolved from trusted DB evidence without opening search.
-            // The driver must still confirm the exact WeChat title before typing and Enter.
+            // The driver only accepts a copied plain name with an unfiltered identity check.
             const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
             let conversationId = ''
             await withSendSnapshot(current, opCtx, local, 'send-baseline', async query => {
@@ -270,6 +270,7 @@ export function createWecomMessageSendOperation(
            * 任一失败都在 UI 写入前拒发。
            */
           let selfName = ''
+          let allowPlainWechatTitle = false
           const planLocaldb = async (): Promise<SendBaseline> => {
               const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
               checkCancelled(opCtx.signal)
@@ -293,6 +294,9 @@ export function createWecomMessageSendOperation(
                 }
                 if (bound && (bound.account !== current.account || bound.conversationId !== conversationId ||
                     bound.generation !== hash([sourceId, meta.schema_version]))) throw groupCursorError()
+                if (hasExternalWechatHint(target.name, target.type, target.subtitle)) {
+                  allowPlainWechatTitle = await canUsePlainWechatTitle(query, target.name, current.account, conversationId)
+                }
                 const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
                   .find((c) => c.conversation_id === conversationId)
                 baseline = row ? row.last_message_id : 0
@@ -348,6 +352,7 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
+                      ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
                     ],
                     signal: opCtx.signal,
                   })

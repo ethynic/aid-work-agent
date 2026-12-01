@@ -7,6 +7,7 @@ import { CancelledError, CodedOperationError, type OpContext, type WecomOperatio
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
 import { artifactDir } from '../platform/environment.js'
 import { verifyTargetRef, type VerifyTargetRefFn } from '../platform/targetRef.js'
+import { wechatTitleBase } from '../platform/localdb/contactScope.js'
 import { readSessionDirectory, type DirectoryArgs } from './sessionDirectory.js'
 import type { OperationOutcome } from './context.js'
 
@@ -15,9 +16,9 @@ export interface WecomChatSelectArgs { target_ref: string }
 
 export function selectedTitleMatches(title: unknown, name: string, type: string): boolean {
   if (typeof title !== 'string') return false
-  if (title === name) return true
-  return type === 'contact' && !name.endsWith('@微信') &&
-    (title === `${name}@微信` || title === `${name} @微信`)
+  if (type !== 'contact') return title === name
+  const base = wechatTitleBase(name)
+  return base !== '' && (title === base || title === `${base}@微信` || title === `${base} @微信`)
 }
 
 export function createWecomChatSelectOperation(deps: {
@@ -39,7 +40,8 @@ export function createWecomChatSelectOperation(deps: {
         if (!target.account) throw new CodedOperationError('TARGET_REF_STALE', '旧目标句柄缺少账号绑定，请重新搜索')
         if (!['contact', 'group'].includes(target.type))
           throw new CodedOperationError('INVALID_ARGUMENT', '目标类型必须是联系人或群聊')
-        const catalog = await readCatalog({ mode: 'search', query: target.name,
+        const query = target.type === 'contact' ? wechatTitleBase(target.name) : target.name
+        const catalog = await readCatalog({ mode: 'search', query,
           type: 'any', limit: 20 }, opCtx)
         const result = catalog.data ?? {}
         const candidates = Array.isArray(result.candidates) ? result.candidates as { name: string; section: string }[] : []
@@ -64,7 +66,8 @@ export function createWecomChatSelectOperation(deps: {
         try {
           data = await runDriver({ script: DRIVER_PATH,
             args: ['-TargetName', target.name, '-Section', target.type,
-              '-SelfName', result.self_name, '-ArtifactDir', dir],
+              '-SelfName', result.self_name, '-ArtifactDir', dir,
+              ...(query === target.name ? [] : ['-AllowPlainWechatTitle'])],
             timeoutMs: 120_000, signal: opCtx.signal })
         } catch (error) {
           if (error instanceof CodedOperationError && error.code === 'RESULT_TIMEOUT')

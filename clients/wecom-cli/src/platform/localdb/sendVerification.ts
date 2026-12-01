@@ -5,6 +5,8 @@ import { readLocalState, writeLocalState } from './matrix.js'
 import { runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
+import { wechatTitleBase } from './contactScope.js'
+import { resolveFocusConversation } from './unread.js'
 import type { LocaldbReadDeps } from './readSession.js'
 
 export interface SendBaseline {
@@ -33,6 +35,18 @@ export interface MediaSendReceipt extends SendBaseline {
 export type SendReceipt = TextSendReceipt | MediaSendReceipt
 
 type Query = (params: string[]) => Promise<Record<string, unknown>>
+
+/** A bare title needs an unfiltered, unique conversation match with positive WeChat platform evidence. */
+export async function canUsePlainWechatTitle(query: Query, name: string, account: string, conversationId: string): Promise<boolean> {
+  try {
+    return await resolveFocusConversation(query, wechatTitleBase(name), account, undefined, undefined, 'wechat-title') === conversationId
+  } catch (error) {
+    // An incomplete or ambiguous lookup leaves the original marked-title route available.
+    if (error instanceof CodedOperationError &&
+        ['TARGET_AMBIGUOUS', 'TARGET_NOT_FOUND', 'LOCALDB_UNAVAILABLE', 'VERSION_UNSUPPORTED'].includes(error.code)) return false
+    throw error
+  }
+}
 
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,

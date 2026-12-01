@@ -31,9 +31,24 @@ class ActiveAccountTests(unittest.TestCase):
             source = base / 'hold.cs'
             helper = base / 'WXWork.exe'
             source.write_text('''using System; using System.IO; using System.Collections.Generic;
-class Hold { static void Main() {
+using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+class Hold {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+    uint creation, uint flags, IntPtr template);
+  static void Main() {
   var handles = new List<FileStream>();
+  SafeFileHandle volume = null;
   try { string line; while ((line = Console.ReadLine()) != null) {
+    if (line == "EXIT") return;
+    if (line == "OPEN_VOLUME") {
+      volume = CreateFile(@"\\\\.\\" + Environment.GetEnvironmentVariable("SystemDrive"),
+        0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+      Console.WriteLine(volume.IsInvalid ? "ERROR " + Marshal.GetLastWin32Error() : "READY"); continue;
+    }
+    if (line == "CLOSE_VOLUME") {
+      volume.Dispose(); volume = null; Console.WriteLine("READY"); continue;
+    }
     if (line == "FIRST_HANDLE") {
       Console.WriteLine(handles[0].SafeFileHandle.DangerousGetHandle().ToInt64()); continue;
     }
@@ -44,7 +59,7 @@ class Hold { static void Main() {
     if (line.Length > 0) foreach (var p in line.Split('|'))
       handles.Add(File.Open(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
     Console.WriteLine("READY");
-  } } finally { foreach (var h in handles) h.Dispose(); }
+  } } finally { foreach (var h in handles) h.Dispose(); if (volume != null) volume.Dispose(); }
 } }''', encoding='utf-8')
             quote = lambda p: "'" + str(p).replace("'", "''") + "'"
             subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
@@ -66,18 +81,21 @@ class Hold { static void Main() {
                 def set_opened(opened):
                     self.assertEqual(command('|'.join(opened)), 'READY')
 
-                def wrap_kernel(name, wrap):
+                def wrap_library(library, name, wrap, **options):
                     load = c.WinDLL
-                    kernel = load('kernel32', use_last_error=True)
-                    native = getattr(kernel, name)
+                    dll = load(library, **options)
+                    native = getattr(dll, name)
 
                     def intercepted(*args):
                         native.argtypes = intercepted.argtypes
                         return wrap(native, *args)
 
-                    setattr(kernel, name, intercepted)
-                    return patch.object(c, 'WinDLL', side_effect=lambda library, *args, **kwargs:
-                                        kernel if library == 'kernel32' else load(library, *args, **kwargs))
+                    setattr(dll, name, intercepted)
+                    return patch.object(c, 'WinDLL', side_effect=lambda name, *args, **kwargs:
+                                        dll if name == library else load(name, *args, **kwargs))
+
+                def wrap_kernel(name, wrap):
+                    return wrap_library('kernel32', name, wrap, use_last_error=True)
 
                 try:
                     for opened, expected in [([paths[0]], paths[0]), (paths[:2], 'ACCOUNT_AMBIGUOUS'),
@@ -89,6 +107,37 @@ class Hold { static void Main() {
                             self.assertEqual(os.path.normcase(payload['message_db']), os.path.normcase(expected))
                         else:
                             self.assertEqual(payload['error'], expected)
+                    with self.subTest('a live raw volume is not another message database'):
+                        set_opened([paths[0]])
+                        self.assertEqual(command('OPEN_VOLUME'), 'READY')
+                        try:
+                            self.assertEqual(drv.cmd_active_account(child.pid),
+                                             {'ok': True, 'pid': child.pid, 'message_db': paths[0]})
+                        finally:
+                            self.assertEqual(command('CLOSE_VOLUME'), 'READY')
+
+                    for hidden_database in [False, True]:
+                        with self.subTest('only a confirmed non-database NT path may be ignored', hidden_database=hidden_database):
+                            unrelated = base / 'nt-only-cache.tmp'
+                            unrelated.touch()
+                            nt_only = paths[1] if hidden_database else str(unrelated)
+                            set_opened([paths[0], nt_only])
+                            fallback = []
+
+                            def no_dos_name(native, handle, path, size, flags):
+                                count = native(handle, path, size, flags)
+                                if count and (path.value.endswith(nt_only[2:])):
+                                    fallback.append(flags)
+                                    if flags == 0:
+                                        c.set_last_error(3)
+                                        return 0
+                                return count
+
+                            with wrap_kernel('GetFinalPathNameByHandleW', no_dos_name):
+                                payload = drv.cmd_active_account(child.pid)
+                            self.assertEqual(fallback, [0, 2])
+                            self.assertEqual(payload, {'ok': False, 'error': 'HANDLE_QUERY_FAILED'} if hidden_database
+                                             else {'ok': True, 'pid': child.pid, 'message_db': paths[0]})
                     with self.subTest('an unrelated disk handle really closes after enumeration'):
                         unrelated = base / 'cache.tmp'
                         unrelated.touch()
@@ -129,7 +178,7 @@ class Hold { static void Main() {
                         self.assertEqual(len(attempts), 3)
                         self.assertEqual(payload, {'ok': True, 'pid': child.pid, 'message_db': paths[2]})
 
-                    for error, expected_calls in [(6, 2), (5, 1)]:
+                    for error, expected_calls in [(6, 4), (5, 1)]:
                         with self.subTest('persistent file type errors fail after only the allowed attempts', error=error):
                             set_opened([paths[0]])
                             attempts = []
@@ -149,6 +198,20 @@ class Hold { static void Main() {
                                            'active-account', str(os.getpid())], capture_output=True, text=True, timeout=10)
                     payload = json.loads(proc.stdout.split('LOCALDB_JSON:')[-1])
                     self.assertEqual(payload['error'], 'PROCESS_MISMATCH')
+                    with self.subTest('target process exits just before its snapshot'):
+                        snapshots = []
+
+                        def exit_when_sampling(native, *args):
+                            snapshots.append(args[0])
+                            if len(snapshots) == 2:
+                                self.assertEqual(command('EXIT'), '')
+                                child.wait(timeout=10)
+                            return native(*args)
+
+                        with wrap_library('ntdll', 'NtQueryInformationProcess', exit_when_sampling):
+                            self.assertEqual(drv.cmd_active_account(child.pid),
+                                             {'ok': False, 'error': 'PROCESS_EXITED'})
+                        self.assertEqual(len(snapshots), 2)
                 finally:
                     child.stdin.close()
                     child.wait(timeout=10)

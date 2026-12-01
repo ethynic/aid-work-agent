@@ -58,9 +58,9 @@ interface Fixture {
   close(): void
 }
 
-async function fixture(): Promise<Fixture> {
+async function fixture(setup = 'unread-setup'): Promise<Fixture> {
   const base = mkdtempSync(join(tmpdir(), 'wecom-p2-sendverify-'))
-  execFileSync(python, [helper, base, 'unread-setup'], { windowsHide: true })
+  execFileSync(python, [helper, base, setup], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
   const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
@@ -111,6 +111,37 @@ function silentCtx(signal = new AbortController().signal): OpContext {
 
 const driverArgs = (call: PowerShellScriptOptions): string[] => call.args ?? []
 
+for (const [setup, plainAllowed] of [
+  ['external-unique-setup', true], ['external-internal-setup', false], ['external-group-setup', false],
+  ['external-unknown-platform-setup', false],
+] as const) {
+  test('标记微信的发送仅在全库无同名且已证实微信平台时许可纯标题：' + setup, windows, async () => {
+    const f = await fixture(setup)
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => f.appendTwo() }
+      const crypto = { protect: async (s: string) => Buffer.from(s).toString('base64'),
+        unprotect: async (s: string) => Buffer.from(s, 'base64').toString('utf8') }
+      const accountContext = { keyDir: f.stateDir, account: SELF }
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, accountContext),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, receiptCrypto: crypto,
+        localdbVerifyPoll: { attempts: 1, delayMs: 0 },
+      })
+      const r = await op.execute({ target_name: 'Peer@微信', text: 'synthetic-14' }, silentCtx())
+      assert.equal(r.code, 'OK', JSON.stringify(r))
+      assert.equal(mock.calls.length, 1)
+      const args = driverArgs(mock.calls[0]!)
+      assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
+      assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
+      assert.ok(receipt)
+      assert.equal('allowPlainWechatTitle' in receipt, false, '驱动许可不写入持久化恢复凭据')
+    } finally { f.close() }
+  })
+}
+
 test('db 核验命中：发送 → 本地记录匹配 → applied + verification=local-record + 匹配 message_id', windows, async () => {
   const f = await fixture()
   try {
@@ -150,6 +181,11 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
   try {
     const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
     mock.onSend = () => f.appendTwo()
+    let resolves = 0
+    f.deps.runPyFn = async (args, opts) => {
+      if (args[args.indexOf('--task') + 1] === 'resolve') resolves++
+      return runLocaldbPy(args, opts)
+    }
     const op = createWecomMessageSendOperation({
       runDriverFn: makeRunDriver(mock),
       createRefFn: (name, type, subtitle) => `ref:${name}:${type}:${subtitle}`,
@@ -165,6 +201,8 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     const args = driverArgs(mock.calls[0]!)
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
+    assert.ok(!args.includes('-AllowPlainWechatTitle'))
+    assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
 
