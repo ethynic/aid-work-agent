@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$DriverDir)
+﻿param([Parameter(Mandatory)][string]$DriverDir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir '_send-points.ps1')
 Add-Type @'
@@ -61,7 +61,7 @@ function Get-WeComPointCachePath { return $CachePath }
 function Get-WeComPlainClipboard { throw 'old clipboard must not be read' }
 function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY)
     if ($Hwnd -ne 101) { throw 'focus reset and title selection must use the original window' }
-    if ($ScreenX -eq 620 -and $ScreenY -eq 710) {
+    if ($ScreenX -eq 620 -and $ScreenY -eq $script:InputY) {
         [void]$script:ClickOrder.Add('input')
     } elseif ($ScreenX -eq 440 -and $ScreenY -eq 38) {
         if ($script:ResetObservations -lt 3 -or $script:KeepEdit) { throw 'title must not be clicked while the old editor is visible' }
@@ -105,7 +105,7 @@ function Write-DriverLog { param($Message)
 }
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
-    [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath) {
+    [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
@@ -114,11 +114,12 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:RemoteTakeover = $RemoteTakeover; $script:NoCopy = $NoCopy
     $script:Logs = New-Object Collections.ArrayList; $script:TitleClicks = 0; $script:Chords = 0
     $script:ClickOrder = New-Object Collections.ArrayList
+    $script:InputY = $InputY
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
     $script:ResetObservations = 0; $script:OpenObservations = 0
     $title = $null; $failure = ''
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
-        else { @{ x = 440; y = 38; input_x = 620; input_y = 710; source = 'glm' } }
+        else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
     try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
@@ -144,7 +145,7 @@ Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 1 -a
     $r.reads -eq 0) 'another clipboard owner must not be mistaken for WeCom'
 $cache = [IO.Path]::GetTempFileName()
 try {
-    Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":2,"title_x":440,"title_y":38,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+    Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
     $r = Run-Case $false $true -CachePath $cache
     Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
         $r.chords -eq 1 -and $r.reads -eq 0 -and ($r.logs -join ';') -match
@@ -169,4 +170,8 @@ Assert-True ($r.title -ceq 'Peer' -and $r.failure -eq '' -and $r.chords -eq 1 -a
     'owner_hwnd=unavailable.*focus_sample=unavailable' -and ($r.logs -join ';') -notmatch 'private-diagnostic-error') 'diagnostic native read failures must preserve title copy and omit raw exception text'
 $r = Run-Case $false $true -LogFails
 Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.reads -eq 0 -and $r.chords -eq 1) 'log failure must preserve the original copy timeout and actions'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=8'
+$r = Run-Case $false $false 'group' -InputY 560
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
+$r = Run-Case $false $false 'group' -InputY 400
+Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=10'

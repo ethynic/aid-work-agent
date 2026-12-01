@@ -59,12 +59,12 @@ try {
     } finally {$img.Dispose()} } finally {$memory.Dispose()}
     Save-WeComTitlePoint $point
     $cached=Get-WeComCachedPoints -Hwnd 101
-    Assert-True ($cached.source -eq 'cache' -and $cached.x -eq 440 -and $cached.input_x -eq 620) 'same geometry reuses both cached points'
+    Assert-True ($cached.source -eq 'cache' -and $cached.x -eq 440 -and $cached.input_x -eq 620 -and $cached.divider_x -eq 400) 'same geometry reuses both cached points and the actual divider'
     Assert-True ($script:modelCalls -eq 1) 'cache read must not invoke GLM'
     $script:width=1360
     $grown=Get-WeComCachedPoints -Hwnd 101
     Assert-True ($grown.source -eq 'cache' -and $grown.x -eq 440 -and $grown.y -eq 38 -and
-        $grown.input_x -eq 620 -and $grown.input_y -eq 710 -and $script:modelCalls -eq 1) 'external contact sidebar width growth keeps both original points without GLM'
+        $grown.input_x -eq 620 -and $grown.input_y -eq 710 -and $grown.divider_x -eq 400 -and $script:modelCalls -eq 1) 'external contact sidebar width growth keeps the original points and divider without GLM'
     $script:width=900
     Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'width shrink invalidates both points'
     $script:width=1000
@@ -74,6 +74,11 @@ try {
     [WeComWin32]::Dpi=120
     Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'DPI change invalidates both points'
     [WeComWin32]::Dpi=96
+    $cache=Get-Content -LiteralPath $point.cache_path -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ($cache.schema -eq 3 -and $cache.divider_x -eq 400) 'save the measured divider in schema 3'
+    $cache.divider_x=450
+    $cache | ConvertTo-Json -Compress | Set-Content -LiteralPath $point.cache_path -Encoding UTF8
+    Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'cached divider claiming the title is in the list pane must miss'
     Remove-Item -LiteralPath $point.cache_path -Force
     $script:logs.Clear()
     $script:modelContent='{"divider_x":400,"title_x":440,"title_y":38,"input_x":300,"input_y":710,"private":"private-model-text"}'
@@ -82,6 +87,9 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $point.cache_path)) 'bad point must not poison cache'
     Assert-True (($script:logs -join ';') -match 'phase=candidate title_x=440 title_y=38 input_x=300 input_y=710.*phase=candidate_rejected' -and
         ($script:logs -join ';') -notmatch 'private-model-text|phase=saved') 'rejecting geometry still records the numeric candidate without raw model output'
+    $script:modelContent='{"divider_x":955,"title_x":1050,"title_y":38,"input_x":980,"input_y":710}'
+    $failure='';try{Get-WeComTitlePoint -Hwnd 101 -ImagePath $script:shot | Out-Null}catch{$failure=$_.Exception.Message}
+    Assert-True ($failure -like 'WECOMDRIVE|CONTENT_UNAVAILABLE|*') 'title coordinates must stay inside the actual window even with a valid divider offset'
     $env:AIDWORK_RUNTIME_DEVICE_TOKEN=''
     $failure='';try{Get-WeComTitlePoint -Hwnd 101 -ImagePath $script:shot | Out-Null}catch{$failure=$_.Exception.Message}
     Assert-True ($failure -like 'WECOMDRIVE|CONFIG_MISSING|*') 'legacy client binding alone cannot impersonate a paired device'
@@ -92,7 +100,12 @@ try {
     $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir | Out-Null}catch{$failure=$_.Exception.Message}
     Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*') 'wrong self title must reject calibration'
     Assert-True (-not (Test-Path -LiteralPath $point.cache_path)) 'wrong self title must not cache'
-    Save-WeComTitlePoint $point
+    $legacy='{"schema":2,"w":1000,"h":800,"dpi":96,"title_x":440,"title_y":38,"input_x":620,"input_y":710}'
+    Set-Content -LiteralPath $point.cache_path -Encoding UTF8 -Value $legacy
+    Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'legacy cache without a divider must be recalibrated, never guessed'
+    $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir | Out-Null}catch{$failure=$_.Exception.Message}
+    Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*' -and
+        (Get-Content -LiteralPath $point.cache_path -Encoding UTF8) -ceq $legacy) 'failed title proof must not overwrite legacy cache'
     $script:copied='Self'
     $script:logs.Clear()
     $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
@@ -101,7 +114,7 @@ try {
     Assert-True ($logs -match 'phase=cache_before title_x=440 title_y=38 input_x=620 input_y=710.*phase=candidate title_x=450 title_y=40 input_x=650 input_y=720.*phase=saved title_x=450 title_y=40 input_x=650 input_y=720' -and
         $logs -notmatch '\bSelf\b|\bWrong\b|synthetic-device') 'calibration trace must join saved old points, model candidate and verified new points without the self title or credential'
     $recalibrated = Get-WeComCachedPoints -Hwnd 101
-    Assert-True ($recalibrated.x -eq 450 -and $recalibrated.input_x -eq 650) 'verified self title caches both points'
+    Assert-True ($recalibrated.x -eq 450 -and $recalibrated.input_x -eq 650 -and $recalibrated.divider_x -eq 400) 'verified self title replaces legacy cache with both points and the measured divider'
     $script:failLog = $true
     $script:copied = 'Wrong'
     $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir | Out-Null}catch{$failure=$_.Exception.Message}
@@ -109,6 +122,22 @@ try {
     $script:copied = 'Self'
     $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
     Assert-True ($ok.input_y -eq 720) 'log failure must not block verified calibration'
+    $layouts = @(
+        @{width=1920;height=1080;dpi=96;divider=320;inputY=1000},
+        @{width=2560;height=1440;dpi=144;divider=480;inputY=1280},
+        @{width=3840;height=2160;dpi=192;divider=660;inputY=1800},
+        @{width=1000;height=800;dpi=96;divider=400;inputY=560}
+    )
+    foreach ($layout in $layouts) {
+        $script:width=$layout.width; $script:height=$layout.height
+        [WeComWin32]::Dpi=$layout.dpi
+        $bmp=[Drawing.Bitmap]::new($layout.width,$layout.height)
+        try { $bmp.Save($script:shot,[Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }
+        $script:modelContent=@{divider_x=$layout.divider;title_x=$layout.divider+40;title_y=38;
+            input_x=$layout.divider+200;input_y=$layout.inputY} | ConvertTo-Json -Compress
+        $result=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
+        Assert-True ($result.input_y -eq $layout.inputY) ("legitimate wide window or raised composer must calibrate: " + ($layout | ConvertTo-Json -Compress))
+    }
 } finally {
     $env:LOCALAPPDATA=$oldLocal;$env:AID_WECOM_SERVER_URL=$oldUrl;$env:AID_WECOM_SERVER_TOKEN=$oldToken
     $env:AIDWORK_RUNTIME_SERVER=$oldRuntimeUrl;$env:AIDWORK_RUNTIME_DEVICE_TOKEN=$oldRuntimeToken
