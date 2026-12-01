@@ -146,7 +146,9 @@ def test_editability_ratio_uses_union_of_overlapping_raster_layers():
 
 
 @pytest.mark.asyncio
-async def test_both_mode_creates_reopenable_distinct_pptx_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("entrypoint", ["tool", "service"])
+async def test_both_mode_creates_reopenable_distinct_pptx_files(tmp_path, monkeypatch, entrypoint):
+    from src.services.ppt import PptContext, PptRequest, PptService
     from src.tools.ppt.ppt_process_tool import PptProcessTool
 
     if not get_capabilities()["node_renderer"]["available"]:
@@ -156,22 +158,33 @@ async def test_both_mode_creates_reopenable_distinct_pptx_files(tmp_path, monkey
     monkeypatch.setenv("PPT_HTML_VIEWPORT_HEIGHT", "450")
     monkeypatch.setattr(PptProcessTool, "_get_output_dir", lambda self: tmp_path)
 
-    result = await PptProcessTool().execute(
-        content=_simple_html(),
-        content_type="html",
-        output_name="Phase5稳定输出",
-        export_mode="both",
-    )
-
-    assert result["success"] is True
-    assert result["export_mode"] == "both"
-    primary = Path(result["file_path"])
-    alternate = Path(result["alternate_file_path"])
+    payload = {
+        "content": _simple_html(),
+        "content_type": "html",
+        "output_name": "Phase5稳定输出",
+        "export_mode": "both",
+    }
+    if entrypoint == "tool":
+        result = await PptProcessTool().execute(**payload)
+        assert result["success"] is True
+        assert result["export_mode"] == "both"
+        primary = Path(result["file_path"])
+        alternate = Path(result["alternate_file_path"])
+        qa_summary = result["qa_summary"]
+    else:
+        result = await PptService().process(
+            PptRequest(**payload), PptContext(output_dir=tmp_path, image_root=tmp_path)
+        )
+        assert result.success, result.error
+        assert result.export_mode == "both"
+        assert [artifact.role for artifact in result.artifacts] == ["editable", "high_fidelity"]
+        primary, alternate = [Path(artifact.path) for artifact in result.artifacts]
+        qa_summary = result.qa_summary
     assert primary.name == "Phase5稳定输出_editable.pptx"
     assert alternate.name == "Phase5稳定输出_high_fidelity.pptx"
     assert primary != alternate
     assert len(Presentation(primary).slides) == 1
     assert len(Presentation(alternate).slides) == 1
-    assert result["qa_summary"]["editable_ratio"] == 1.0
-    assert result["qa_summary"]["native_text_count"] >= 2
+    assert qa_summary["editable_ratio"] == 1.0
+    assert qa_summary["native_text_count"] >= 2
     assert not list(tmp_path.glob(".*_html_assets-*"))

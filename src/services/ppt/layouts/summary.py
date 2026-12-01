@@ -4,8 +4,8 @@
 支持 takeaways（要点总结）和 thankyou（感谢页）两种子布局。
 """
 
-from src.tools.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
-from src.tools.ppt.utils import (
+from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
+from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect,
     add_shape_rounded_rect,
 )

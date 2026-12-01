@@ -4,8 +4,8 @@
 支持 bullets / stat / comparison / timeline / image 五种子布局。
 """
 
-from src.tools.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
-from src.tools.ppt.utils import (
+from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
+from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect,
     add_shape_rounded_rect, add_page_number, truncate_text,
 )

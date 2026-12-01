@@ -10,7 +10,7 @@ from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches
 
-from src.tools.ppt.quality_validator import PPTQualityValidator
+from src.services.ppt.quality_validator import PPTQualityValidator
 
 pytestmark = pytest.mark.tools
 
@@ -60,7 +60,7 @@ def test_real_pptx_writes_layout_and_qa_report_with_stable_fields(
     tmp_path, monkeypatch
 ):
     path = _presentation(tmp_path / "valid.pptx", image=True)
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
 
     report = PPTQualityValidator().validate(
         path, expected_slide_count=1, layout=_layout()
@@ -126,7 +126,7 @@ def test_significant_peer_text_overlap_is_reported(tmp_path, monkeypatch):
         Inches(1), Inches(0.5), Inches(5), Inches(1)
     ).text = "重叠内容"
     prs.save(path)
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
 
     report = PPTQualityValidator().validate(path, strict=True)
 
@@ -145,7 +145,7 @@ def test_raster_ratio_uses_union_area_for_overlapping_layers(tmp_path, monkeypat
             "readable": True,
         }
     )
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
 
     report = PPTQualityValidator().validate(path, layout=layout)
 
@@ -159,7 +159,7 @@ def test_zero_slide_deck_and_preview_page_mismatch_are_errors(
 ):
     zero_slide = tmp_path / "zero.pptx"
     Presentation().save(zero_slide)
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
     zero_report = PPTQualityValidator().validate(zero_slide)
     assert any("不包含幻灯片" in item for item in zero_report["errors"])
 
@@ -202,7 +202,7 @@ def test_corrupt_embedded_image_and_unreadable_raster_are_errors(tmp_path):
 def test_libreoffice_conversion_failure_degrades_to_warning(tmp_path, monkeypatch):
     path = _presentation(tmp_path / "preview.pptx")
     monkeypatch.setattr(
-        "src.tools.ppt.quality_validator.shutil.which",
+        "src.services.ppt.quality_validator.shutil.which",
         lambda name: "soffice" if name == "soffice" else None,
     )
 
@@ -210,7 +210,7 @@ def test_libreoffice_conversion_failure_degrades_to_warning(tmp_path, monkeypatc
         returncode = 1
 
     monkeypatch.setattr(
-        "src.tools.ppt.quality_validator.subprocess.run",
+        "src.services.ppt.quality_validator.subprocess.run",
         lambda *args, **kwargs: Completed(),
     )
     report = PPTQualityValidator().validate(path)
@@ -225,7 +225,7 @@ def test_libreoffice_timeout_is_sanitized_and_cleans_temp_dir(
 ):
     path = _presentation(tmp_path / "private-preview.pptx")
     monkeypatch.setattr(
-        "src.tools.ppt.quality_validator.shutil.which",
+        "src.services.ppt.quality_validator.shutil.which",
         lambda name: "soffice" if name == "soffice" else None,
     )
     preview_directories: list[Path] = []
@@ -239,7 +239,7 @@ def test_libreoffice_timeout_is_sanitized_and_cleans_temp_dir(
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
     monkeypatch.setattr(
-        "src.tools.ppt.quality_validator.subprocess.run", time_out
+        "src.services.ppt.quality_validator.subprocess.run", time_out
     )
 
     report = PPTQualityValidator().validate(path)
@@ -251,16 +251,16 @@ def test_libreoffice_timeout_is_sanitized_and_cleans_temp_dir(
     assert all(not directory.exists() for directory in preview_directories)
 
 
-def test_tool_strict_blocks_and_non_strict_preserves_delivery(tmp_path, monkeypatch):
-    from src.tools.ppt.ppt_process_tool import PptProcessTool
+def test_service_strict_blocks_and_non_strict_preserves_delivery(tmp_path, monkeypatch):
+    from src.services.ppt import PptService
 
     path = tmp_path / "broken.pptx"
     path.write_bytes(b"broken")
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
-    tool = PptProcessTool()
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
+    service = PptService()
 
     monkeypatch.setenv("PPT_QA_STRICT", "false")
-    non_strict = tool._apply_quality_validation(
+    non_strict = service._apply_quality_validation(
         {"success": True, "file_path": str(path), "slide_count": 1}
     )
     assert non_strict["success"] is True
@@ -268,7 +268,7 @@ def test_tool_strict_blocks_and_non_strict_preserves_delivery(tmp_path, monkeypa
     assert non_strict["qa_summary"]["deliverable"] is True
 
     monkeypatch.setenv("PPT_QA_STRICT", "true")
-    strict = tool._apply_quality_validation(
+    strict = service._apply_quality_validation(
         {"success": True, "file_path": str(path), "slide_count": 1}
     )
     assert strict["success"] is False
@@ -280,15 +280,15 @@ def test_tool_strict_blocks_and_non_strict_preserves_delivery(tmp_path, monkeypa
     assert not path.with_suffix(".qa-report.json").exists()
 
 
-def test_tool_validates_both_output_files_independently(tmp_path, monkeypatch):
-    from src.tools.ppt.ppt_process_tool import PptProcessTool
+def test_service_validates_both_output_files_independently(tmp_path, monkeypatch):
+    from src.services.ppt import PptService
 
     primary = _presentation(tmp_path / "editable.pptx")
     alternate = _presentation(tmp_path / "high-fidelity.pptx")
     monkeypatch.setenv("PPT_QA_STRICT", "true")
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
 
-    result = PptProcessTool()._apply_quality_validation(
+    result = PptService()._apply_quality_validation(
         {
             "success": True,
             "file_path": str(primary),
@@ -309,15 +309,15 @@ def test_tool_validates_both_output_files_independently(tmp_path, monkeypatch):
 
 
 def test_strict_alternate_failure_removes_both_outputs(tmp_path, monkeypatch):
-    from src.tools.ppt.ppt_process_tool import PptProcessTool
+    from src.services.ppt import PptService
 
     primary = _presentation(tmp_path / "editable.pptx")
     alternate = tmp_path / "high-fidelity.pptx"
     alternate.write_bytes(b"broken")
     monkeypatch.setenv("PPT_QA_STRICT", "true")
-    monkeypatch.setattr("src.tools.ppt.quality_validator.shutil.which", lambda _: None)
+    monkeypatch.setattr("src.services.ppt.quality_validator.shutil.which", lambda _: None)
 
-    result = PptProcessTool()._apply_quality_validation(
+    result = PptService()._apply_quality_validation(
         {
             "success": True,
             "file_path": str(primary),

@@ -166,7 +166,9 @@ async def test_tool_both_returns_distinct_files(tmp_path, monkeypatch):
     monkeypatch.setenv("PPT_HTML_VIEWPORT_WIDTH", "800")
     monkeypatch.setenv("PPT_HTML_VIEWPORT_HEIGHT", "450")
     monkeypatch.setattr(PptProcessTool, "_get_output_dir", lambda self: tmp_path)
-    monkeypatch.setattr(PptProcessTool, "_check_node_renderer_ready", lambda self: True)
+    from src.services.ppt import PptService
+
+    monkeypatch.setattr(PptService, "_check_node_renderer_ready", lambda self: True)
 
     def fake_render(self, spec, output_path):
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

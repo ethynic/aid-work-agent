@@ -9,8 +9,8 @@ import os
 
 from loguru import logger
 
-from src.tools.ppt.theme import CANVAS_WIDTH, PPTTheme
-from src.tools.ppt.utils import add_page_number, add_textbox, set_slide_bg
+from src.services.ppt.theme import CANVAS_WIDTH, PPTTheme
+from src.services.ppt.utils import add_page_number, add_textbox, set_slide_bg
 
 # 图片可用区域（英寸）：标题下方、说明上方，左右居中
 _IMAGE_BOX_W = 9.6

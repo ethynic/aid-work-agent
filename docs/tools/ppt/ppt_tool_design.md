@@ -210,3 +210,91 @@ test_ppt_html_editable_export(6) / test_ppt_renderer(5)。
 - 不接入第三方商业 PPT API；不做 Google Slides 导入/导出。
 - 图片资产不做 VL 图片理解、不做裁剪/美化；不改 planner 布局体系与模式路由逻辑。
 - 不替换 `guizang-ppt-skill` 的 HTML 主流程（HTML PPT 生成与 ppt_process 是两条并行能力）。
+
+<a id="ppt-service"></a>
+
+## 11. PPT 共享服务设计（2026-12-01）
+
+第 1–10 节记录原工具设计。本节以仓库源码为基线，定义下一版的共用能力与迁移边界。[开发计划](../../plans/plan-ppt-service.md)
+
+### 11.1 当前能力分布
+
+| 实际入口 | 当前调用链和能力 | 对设计的影响 |
+|---|---|---|
+| `ppt_process` | `execute → normalize → _detect_mode → _handle_* → QA`。主题和大纲走 planner，可接分析图；spec 直接渲染；模板走自动匹配；HTML 支持 editable、high_fidelity、both。 | 保留默认路由、回退、QA 和 `cp` 下载约定。 |
+| `pptx-vi-gen`（目录 1.0.0，元数据 2.2.0） | `skill_execute → generate.py → generate_from_vi` 从模板或默认 VI 生成 14 种原生版式；`template_fill.py` 分析模板、填占位符或复制整页；`edit.py → edit_deck` 修改生成件。 | 版式引擎、字体、素材、校验与编辑器均是可复用的服务能力。 |
+| API、读取和其他技能 | 现有 Word 有 FastAPI 路由，部分端点直接调用工具私有方法。当前没有同类 PPT 路由。另有文件读取器、知识库解析器、以 PPT 为输入的项目进度技能及支持发送 PPT 的消息技能。 | 本次聚焦制作、转换与修改。独立读取、索引、发送及 HTML 演示创作流程沿已有入口。 |
+
+源码入口：[PPT 工具](../../../src/tools/ppt/ppt_process_tool.py) · [VI 技能](../../../src/skills/pptx-vi-gen-1.0.0/SKILL.md) · [版式与编辑协议](../../../src/skills/pptx-vi-gen-1.0.0/references/usage.md) · [Word API](../../../src/api/word.py)。
+
+### 11.2 调用关系与部署
+
+```mermaid
+flowchart LR
+    Old["原 pptx-vi-gen（对照）"] --> CLI["原技能脚本"]
+    Skill["新流程 Skill"] --> Tool["ppt_process"]
+    Agent["普通 Agent"] --> Tool
+    Tool --> Service["src/services/ppt"]
+    API["鉴权 PPT API"] --> Service
+    Service --> General["通用规划、模板与 HTML 导出"]
+    Service --> Brand["VI 原生版式、填充与编辑"]
+    General --> QA["质检与产物"]
+    Brand --> QA
+```
+
+首版采用进程内 Python 服务，API 与 Runner 共用同一包。调用方传入本次任务的工作目录、已授权素材和按需规划的模型依赖。Tool 负责旧参数适配、工具上下文和结果文案；API 负责请求身份、文件引用与下载；Service 持有操作契约、渲染选择与质检。Node 继续作为子进程。先迁出已有函数及资源，保留有调用者的旧导入路径作转发；Service 无须实例化 BaseTool、读取技能安装目录或经 HTTP 回调自己。
+
+Phase 1 中，[PptService](../../../src/services/ppt/service.py) 已接管通用规划、资源处理、渲染与 QA。模型网关、用量回调和目录由入口传入。Node 包及构建产物继续使用 [renderer-node](../../../src/tools/ppt/renderer-node/) 下的既有目录和构建命令，Python 的依赖探测与 Node 启动共用同一路径。应用镜像提供 Node 和 Chromium，渲染器依赖及 dist 由工作区提供。
+
+### 11.3 操作与输入
+
+Phase 1 入口为 `PptService.process(request, context)`。Tool 增加可选 `operation`，省略时沿第 2–3 节处理；显式操作按各自 schema 验证，优先于按扩展名猜测。HTTP 建议以 `POST /api/ppt/process` 接受同一操作语义。按操作选定输入模型，避免要求编辑或分析请求提供旧的 `content`。
+
+| operation | 输入 | 服务动作和输出 |
+|---|---|---|
+| `generate`（旧调用默认） | 原有 instruction/content/content_type/file_paths/images/export_mode 等 | 无模板主题、大纲进入 §11.4 的制作流程；模板自动套版、spec 与 HTML 继续按原语义执行。HTML both 返回两份有角色标记的产物。 |
+| `generate_vi` | `slides`（沿用 role 和对应槽位）、可选 `template`、brand/accent、preview、embed_fonts | 提取或选用默认 VI，按 role 排版，生成原生 PPTX；按需返回分页预览、字体处理与 VI 摘要。结构化页直接渲染。 |
+| `analyze_template` | `template` | 返回模板的版式、来源页与可填对象标识，供下一步引用。 |
+| `fill_template` | `template`、现有 template_fill 的 `deck_spec`、keep_template_slides | 按模板分析结果填指定占位符，或复制指定页并替换内容。 |
+| `edit` | `source`、沿用 edit_spec 的 `ops` 和可选 palette | 对已生成的 VI 文稿依次应用改字、设文本、加页、换页、删页、移页、换色。页码从 1 开始，返回新文件及逐项结果。 |
+
+三种结构化输入分开校验：通用 SlideDeckSpec 描述节点和坐标，VI slides 描述内容角色，模板 deck_spec 引用模板自身对象。它们各有既有渲染器，保留原表示可避免丢失母版关系或把文字栅格化。已有 VI 成品可直接作为编辑源，兼容性不依赖新加的标识。
+
+### 11.4 无模板制作与按模板制作
+
+**无模板是普通 Agent 的默认制作场景。** 现有通用 planner 已有主题目录、布局和槽位约束，VI 引擎也能在模板为空时调用 default_vi，从空白 16:9 画布生成原生可编辑页。这证明无客户模板可以生成 PPTX。成品能否比旧 Tool 更好看，要用相同材料比较。既有调研记录过空图表、默认占位文案和遮挡，可作为回归样本。[历史产物分析](../../research/ppt-generation-quality-research.md)
+
+| 环节 | Service 如何从零制作 |
+|---|---|
+| 写页稿 | 沿用 planner，根据受众、目的和给定材料写出每页要回答的问题、结论和依据。仅有主题时生成方法、步骤或决策要点；企业业绩、客户案例及具体指标须有来源。短简报直接入题，长稿按叙事需要加目录或章节。 |
+| 选择视觉表达 | 两个选项用左右对照；有时间序列和数值用原生趋势图；读者需查精确值时用表格；里程碑用时间轴。缺数据时改用有依据的定性内容。没有图片时，用文字层级、对照和可编辑形状构图；有图时依据清单和图注匹配。 |
+| 排整套稿 | 主题/大纲沿用通用 Node 引擎的主题、Frame 和原生图表。一份稿固定字体、底色、强调色及图表色板；同类指标始终同色，每页突出一个结论。封面、证据页、行动页按内容形成节奏。长表续页，长段按观点拆页，保留标题、单位和证据。显式 VI 页稿直接走 VI 引擎。 |
+| 检查成品 | 渲染前检查必填槽位、占位文案和容量，可确定修正的页先换版或拆页。渲染后复用 PPTQualityValidator 查空页、越界、遮挡并报告页码。质量对比从最终 PPTX 用 LibreOffice 导出逐页图，先看整套缩略图，再看原尺寸文字和图表；测试过程单独保存图片，现行预览检查会清理临时目录。 |
+
+例如，同样输入“渠道毛利复盘”，仅有题目时制作“如何定位毛利变化”的分析方法稿；提供各渠道收入、成本与期间数据后，才能生成含真实差异和行动建议的经营汇报。两种输入都可直接调用 ppt_process，无需启用 Skill。
+
+**客户模板作为可选输入。**
+
+以“用公司模板做季度汇报”为例，Skill 从业务材料提炼受众、逐页结论和证据，将经营指标写入 stats，把阶段进展写入 timeline。需要品牌风格时，一次调用 `generate_vi` 即完成提取品牌色和 Logo、匹配字体、选择对应原生版式、排版、质检和可选预览。要求保留客户原页时，先 `analyze_template`，再引用选定对象 `fill_template`。已有文件只改一处文字时直接 `edit`。普通 Agent 也可调用同一套操作。
+
+例如，Skill 已提炼出一页结论后，可直接发出以下 Tool 请求（模板可选）。
+
+```json
+{"operation":"generate_vi","output_name":"季度回款","slides":[{"role":"stats","title":"一季度回款达成预算","lead":"财务已核对到账金额","stats":[{"num":"102%","label":"回款达成率","desc":"实际到账 510 万元，预算 500 万元"}]}],"preview":true}
+```
+
+工具内置上述可重复的排版流程，实现在 Service。字号层级、对齐、图片适配、字体替换和既有溢出处理沿用对应引擎；业务叙事、素材选择、是否按用户反馈改页留在 Skill。通用主题/大纲才触发相应规划，显式 VI 页稿无需再让模型重写。VI 的现有 PNG 是根据内容另绘的近似预览，返回结果标明预览来源；实际 PPTX 的文字可编辑性和版面质量另用成品验证。
+
+### 11.5 文件、结果与失败语义
+
+- HTTP 的模板、源文档和图片均以文件 ID 引用。入口使用已登录主体核对现有文件访问权，将文件物化至请求目录；VI 页、编辑新增页、底层 spec 等嵌套图片同样解析。内联 HTML 保留资源访问限制。服务按调用方给定的图片根目录验证图片，附件路径由调用方负责解析和授权。Phase 1 的 Tool 沿用先以 cp 准备 workspace 附件的调用约定及原有 file_paths 读取行为。HTTP 入口实现时按文件权属显式解析 file ID。
+- API 每次写入独立目录，输出名只影响下载名。现有 Tool 沿用会话产物目录。编辑显式指定新输出，保护原件。现有编辑器可能部分成功，保留 applied 和逐项警告，响应明确标记 partial；未匹配文本须报告零命中。失败不能被表述为全部完成。
+- 服务返回产物角色、内部路径、页数、渲染器、QA 与 warnings，分析操作仅返回结构。Tool 投影为原有 file_path、alternate_file_path 等字段，由 Agent 用 cp 登记。API 将通过 QA 的产物存放到现有下载存储并逐项登记所有者，响应使用 file_id、download_url 和角色，隐藏宿主路径。登记失败返回明确错误并清理本次未交付文件。现有严格 QA 拒交条件继续用于对应模式；VI 按原生版式验证，预期的品牌装饰叠放不能直接判作失败。
+- HTTP 入参错误返回 422，无权访问的文件沿用现有文件接口的不可见响应，依赖不可用返回 503，错误仅含可交付的原因。能力依赖按操作加载，HTML 开关只约束 HTML 转换，公开响应过滤路径和原始异常。
+- Tool 从工具执行上下文绑定网关；PPT 规划器通过入口注入的回调分别记录首次与重试的用量。API 优先开放确定性操作；需要模型的请求待身份、模型和用量归属打通后启用。CPU/阻塞渲染移出 API 事件循环，沿用渲染超时。首版复用当前执行环境，按计划用代表性输入测量是否达到重工具接入条件。
+
+### 11.6 新旧 Skill 并行验证
+
+现有 pptx-vi-gen 继续以原名、原脚本和资源运行，作为独立对照。另建流程型 Skill（建议名 ppt-deck-workflow），声明 `requires_tools: [ppt_process, cp]`，内容仅含操作流程、选版依据和参数示例。服务在自身目录复用必要实现并携带资源许可，对照期冻结原技能实现。为测试数字员工分别启用指定技能，防止同一提示误选另一个入口。
+
+Tool 和 API 可直接接入 Service，接入进度独立于技能对比。对比同时观察旧 Tool 与新 Tool 的无模板质量，以及新旧 Skill 的端到端表现。后续是否替换旧技能由用户依据成品另行决定。[对比方法与验收](../../plans/plan-ppt-service.md)

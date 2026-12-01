@@ -94,7 +94,7 @@ def test_validate_images_rejects_bad_extension_missing_file_and_blank_caption(tm
 
 
 def test_validate_images_enforces_count_and_size_limits(tmp_path, monkeypatch):
-    from src.tools.ppt import image_assets
+    from src.services.ppt import image_assets
 
     path = _make_image(tmp_path)
     many = [

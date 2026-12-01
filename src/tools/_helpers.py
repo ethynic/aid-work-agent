@@ -7,7 +7,7 @@
 - 工具执行上下文 ContextVar：session_id / channel / subagent_id / chat_record_id
 
 设计依据：docs/guides/development/tool-development-spec.md 统一规范。
-脱敏白名单模式参照 src/tools/ppt/ppt_process_tool.py::_format_user_error。
+脱敏白名单模式参照 src/services/ppt/service.py::_format_user_error。
 
 本模块只依赖标准库 + src.saas.context（轻量级，仅含 ContextVar，不拉起 db/config/agent 链），
 便于在工具 execute() 内部就近调用而不引入循环导入或启动开销。
@@ -183,7 +183,7 @@ def sanitize_error(
     绝不返回 ``str(e)`` 原文 / traceback / kwargs，避免把异常细节、明文凭证或
     调试信息灌入对话上下文（设计文档 #2 问题 C）。
 
-    白名单机制（参照 ``ppt_process._format_user_error``）：
+    白名单机制（参照 ``PptService._format_user_error``）：
 
     - 按「异常类型」匹配。``safe_messages`` 形如 ``{异常类型: 值}``，值支持三种：
       1. ``str`` —— 类型命中即返回该固定安全消息；

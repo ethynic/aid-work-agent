@@ -89,21 +89,23 @@ def test_pydantic_contract_rejects_blank_payload_and_invalid_enums():
 
 def test_detects_all_phase_one_modes():
     normalizer = PptInputNormalizer()
-    tool = PptProcessTool()
+    from src.services.ppt import PptService
 
-    assert tool._detect_mode(
+    service = PptService()
+
+    assert service._detect_mode(
         normalizer.normalize(content="季度复盘")
     ) == "topic_to_pptx"
-    assert tool._detect_mode(
+    assert service._detect_mode(
         normalizer.normalize(content="# 季度复盘\n## 结果")
     ) == "outline_to_pptx"
-    assert tool._detect_mode(
+    assert service._detect_mode(
         normalizer.normalize(content="<h1>季度复盘</h1>")
     ) == "html_to_pptx"
-    assert tool._detect_mode(
+    assert service._detect_mode(
         normalizer.normalize(content='{"title":"季度复盘","slides":[]}')
     ) == "spec_to_pptx"
-    assert tool._detect_mode(
+    assert service._detect_mode(
         normalizer.normalize(content="季度复盘", file_paths=["template.pptx"])
     ) == "template"
 
@@ -126,17 +128,19 @@ def test_user_errors_are_specific_and_do_not_leak_internal_paths():
     from src.tools.ppt.renderer import PptRendererError
     from src.tools.ppt.template_analyzer import TemplateAnalysisError
 
-    tool = PptProcessTool()
-    html_error = tool._format_user_error(
+    from src.services.ppt import PptService
+
+    service = PptService()
+    html_error = service._format_user_error(
         HtmlExportError(r"api_key=secret C:\tenant\private.html")
     )
-    renderer_error = tool._format_user_error(
+    renderer_error = service._format_user_error(
         PptRendererError(r"token=secret C:\tenant\private.pptx")
     )
-    template_error = tool._format_user_error(
+    template_error = service._format_user_error(
         TemplateAnalysisError("模板缺少可用版式，无法安全生成")
     )
-    unsafe_template_error = tool._format_user_error(
+    unsafe_template_error = service._format_user_error(
         TemplateAnalysisError(r"token=secret C:\tenant\private.pptx")
     )
 

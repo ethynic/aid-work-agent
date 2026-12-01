@@ -4,8 +4,8 @@
 支持 vertical（竖向列表）和 grid（网格卡片）两种子布局。
 """
 
-from src.tools.ppt.theme import PPTTheme, CANVAS_WIDTH
-from src.tools.ppt.utils import (
+from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH
+from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect,
     add_shape_rounded_rect, add_page_number,
 )
