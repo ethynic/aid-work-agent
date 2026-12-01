@@ -378,7 +378,7 @@
             :class="testResult.success ? 'text-success-600' : 'text-danger-600'"
             class="text-sm"
           >
-            {{ testResult.success ? '连接成功: ' + testResult.version_info : '连接失败: ' + testResult.error }}
+            {{ testResult.success ? '连接成功: ' + (testResult.version || '') : '连接失败: ' + testResult.error }}
           </span>
         </div>
       </div>
@@ -761,7 +761,6 @@ const showSchemaReview = ref(false)
 const reviewSchemas = ref<SchemaInfo[]>([])
 const currentReviewIndex = ref(0)
 const editingSchemaDoc = ref<SchemaDocument | null>(null)
-const importConnectorId = ref<string | null>(null)
 // 本批新表的可用智能体草稿（null=共享）。仅是本次导入表单的临时值：
 // 弹框点保存才更新，取消丢弃；新批次或切换租户重置，不记忆上次名单
 const importBatchScope = ref<string[] | null>(null)
@@ -797,14 +796,13 @@ const dataTypes = [
   { label: '布尔', value: 'boolean' },
 ]
 
-function openSchemaReview(schemasData: SchemaInfo[], connectorId?: string) {
+function openSchemaReview(schemasData: SchemaInfo[]) {
   reviewSchemas.value = schemasData.map(s => ({
     ...s,
     columns: s.columns.map(c => ({ ...c })),
   }))
   currentReviewIndex.value = 0
   editingSchemaDoc.value = null
-  importConnectorId.value = connectorId || null
   // 新批次重置为本批草稿：默认共享，不沿用上一次导入的专用名单
   importBatchScope.value = null
   importBatchLocked.value = false
@@ -829,7 +827,6 @@ async function confirmSchema() {
         // 已绑定批次名单随每张新表确认入库提交；从未保存过更改则按共享创建（不传字段）
         saveResult = await saveSchema({
           ...schema,
-          connector_id: importConnectorId.value || undefined,
           ...(batchIds && batchIds.length > 0 ? { allowed_agent_ids: batchIds } : {}),
         })
       }
@@ -1370,7 +1367,7 @@ async function testConnector(row: any) {
   try {
     const result = await testSavedConnector(row.id)
     if (result.success) {
-      alert('连接成功: ' + (result.version_info || ''))
+      alert('连接成功: ' + (result.version || ''))
     } else {
       alert('连接失败: ' + (result.error || '未知错误'))
     }
@@ -1386,7 +1383,8 @@ async function handleDeleteConnector(row: any) {
   if (!confirm(`确定删除连接器「${row.name}」？`)) return
   try {
     await deleteConnector(row.id)
-    await loadConnectors()
+    await Promise.all([loadConnectors(), loadSchemas()])
+    selectedSchemaIds.value = selectedSchemaIds.value.filter(id => schemas.value.some(schema => schema.id === id))
   } catch (e: any) {
     alert(e.message || '删除失败')
   }
@@ -1396,7 +1394,7 @@ async function handleDeleteConnector(row: any) {
 const showConnectorModal = ref(false)
 const editingConnector = ref<Connector | null>(null)
 const testingForm = ref(false)
-const testResult = ref<{ success: boolean; version_info?: string; error?: string } | null>(null)
+const testResult = ref<{ success: boolean; version?: string; error?: string } | null>(null)
 
 const connectorForm = ref({
   name: '',
@@ -1524,7 +1522,7 @@ async function doImport() {
     const result = await importTables(importingConnectorId.value, selectedTables.value)
     showImportModal.value = false
     if (result.schemas && result.schemas.length > 0) {
-      openSchemaReview(result.schemas, importingConnectorId.value)
+      openSchemaReview(result.schemas)
     } else {
       alert('导入完成')
       await loadSchemas()

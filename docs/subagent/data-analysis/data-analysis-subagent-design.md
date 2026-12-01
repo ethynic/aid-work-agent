@@ -3,7 +3,7 @@
 > 关联设计：[知识库能力增强方案](../../system/knowledge-base/knowledge-base-enhancement-design.md) §3.6
 > 关联规范：[系统架构](../../../.claude/rules/architecture.md)、[数据库开发规范](../../../.claude/rules/database_dev.md)
 > 创建日期：2026-05-29
-> 最近更新：2026-10-20
+> 最近更新：2026-12-01
 > 状态：✅ 已实现（模块一/二/五/六均已上线；§八子智能体定义实际改由主智能体注册 `analyze_data` 工具实现，未单独创建 subagent 目录）
 > 扩展状态：§十八「租户内数据表按智能体配置」为待开发设计，不能将前述已实现状态用于该扩展；[开发计划](../../plans/plan-data-analysis-agent-scope.md)。
 
@@ -2539,10 +2539,12 @@ Turn 2: 用户："按区域统计销售额，画个柱状图"
 
 ### 9.2 数据库连接分析流程
 
+**2026-12-01 关系库交测。** PostgreSQL 16.15 和 MySQL 8.4.13 均已验证。管理员选择默认 schema 内的表，服务端将物理表名和连接器 UUID 写入结构化 `source`。审核可修改展示名，枚举、采样与分析仍指向原表；读取时按文档来源租户查连接器。旧记录可凭原始物理名或与连接器一致的来源说明恢复。分析最多加载 10,000 行，实际截断时在本轮结论及后续复用产物中说明范围。新增数据库类型应从 SQLAlchemy 连接与读取层扩展。本地已走通管理员页面与真库分析，目标机器的真实模型对话待验收。[审计证据](../../audit/data-analysis-relational-readiness.md) · [开发与验收计划](../../plans/plan-data-analysis-relational-readiness.md)
+
 ```
 管理后台: 用户注册 MySQL 连接器 → 选择表 → 导入
   → [DatabaseConnector] 连接数据库
-  → [获取 DDL + 前 30 行]
+  → [读取列结构与样本，当前默认最多 20 行]
   → [SchemaExtractor] LLM 推理 Schema
   → [TableMetadataManager] 存入知识库（source_type='data-analysis-metadata'）
 

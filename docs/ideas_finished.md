@@ -159,6 +159,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261201-2256 | 数据分析关系数据库接入 | ✅ 已完成开发，PostgreSQL 与 MySQL 真库交测通过。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) / [审计](audit/data-analysis-relational-readiness.md) | [计划](plans/plan-data-analysis-relational-readiness.md) |
 | 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |
 | 20261119-1501 | b2b-lead-research 上游 v1.1.0 合并（国内社媒渠道 + 澄清范围 + 脱敏） | ✅ 已完成开发，验收通过：新增国内社媒 7 渠道+brief 渠道范围澄清+脱敏上游信息；不引入 pack_tools/outreach-pack 文件契约；78 单测绿+前端构建过。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
 | 20261117-1213 | travel-consultant 对接 qbweb3.1 推送 | ✅ 已完成开发，验收通过：挂 pre-sales-api 技能与 http_api 等工具，开启 external_push/lead_refresh 轮后推送。 | — | — |

@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from src.db.database import get_db_connection
 from src.core.text_sanitizer import sanitize_text, sanitize_value
@@ -32,7 +34,14 @@ from src.services.data_analysis.access_scope import (
     valid_data_table_condition,
     validate_agent_ids_against_catalog,
 )
-from src.services.data_analysis.crypto import decrypt_password, encrypt_password
+from src.services.data_analysis.crypto import encrypt_password
+from src.services.data_analysis.database_source import (
+    DATABASE_CONNECTOR_ID_SQL,
+    database_source_info,
+    get_connector_config,
+    read_database_source,
+    resolve_database_table_name,
+)
 from src.services.data_analysis.db_connector import DatabaseConnector
 from src.services.data_analysis.excel_validator import (
     VERDICT_ERROR,
@@ -44,7 +53,24 @@ from src.services.data_analysis.schema_extractor import SchemaExtractor
 from src.services.data_analysis.schema_saver import generate_schema_text, save_schema_to_knowledge
 from src.services.data_analysis.sheet_parser import SheetParser
 
-router = APIRouter(prefix="/api/data-analysis", tags=["数据分析"])
+class _DataAnalysisRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def valid_request(request):
+            try:
+                return await handler(request)
+            except RequestValidationError as error:
+                if not request.url.path.startswith("/api/data-analysis/connectors"):
+                    raise
+                # 默认校验响应会把失败请求的原始输入（可能含连接密码）回显。
+                fields = [".".join(map(str, item["loc"])) for item in error.errors()]
+                return _error_response("请求参数有误，请检查填写内容", debug=", ".join(fields), status_code=422)
+
+        return valid_request
+
+
+router = APIRouter(prefix="/api/data-analysis", tags=["数据分析"], route_class=_DataAnalysisRoute)
 
 # 全局实例
 sheet_parser = SheetParser()
@@ -148,14 +174,21 @@ def _validate_scope_ids_against_catalog(
 # ============== Pydantic Models ==============
 
 
-class ConnectorCreate(BaseModel):
-    name: str = Field(..., description="连接器名称")
+class ConnectorConnection(BaseModel):
     db_type: str = Field(..., description="数据库类型: mysql / postgresql")
     host: str = Field(..., description="主机地址")
     port: int = Field(..., description="端口")
     database_name: str = Field(..., description="数据库名")
     username: str = Field(..., description="用户名")
     password: str = Field(..., description="密码")
+
+
+class ConnectorCreate(ConnectorConnection):
+    name: str = Field(..., description="连接器名称")
+
+
+class ConnectorImport(BaseModel):
+    table_names: List[str] = Field(default_factory=list, validation_alias=AliasChoices("table_names", "tables"))
 
 
 class ConnectorUpdate(BaseModel):
@@ -211,16 +244,11 @@ class RelationBatch(BaseModel):
 async def create_connector(req: ConnectorCreate, request: Request):
     """创建数据连接器（先测试连接，再保存）"""
     tenant_id = get_current_tenant_id()
+    if not tenant_id:
+        return _error_response("请登录并选择目标租户", status_code=403)
 
     # 构建连接配置并测试
-    config = {
-        "db_type": req.db_type,
-        "host": req.host,
-        "port": req.port,
-        "database_name": req.database_name,
-        "username": req.username,
-        "password": req.password,
-    }
+    config = req.model_dump(exclude={"name"})
 
     try:
         test_result = await asyncio.to_thread(db_connector.test_connection, config)
@@ -231,7 +259,7 @@ async def create_connector(req: ConnectorCreate, request: Request):
                 status_code=400,
             )
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
     # 加密密码后保存
     encrypted_pwd = encrypt_password(req.password)
@@ -266,8 +294,8 @@ async def create_connector(req: ConnectorCreate, request: Request):
         return {"success": True, "connector": {**result, "name": req.name, "db_type": req.db_type}}
 
     except Exception as e:
-        logger.opt(exception=True).error(f"创建连接器失败: {e}")
-        return _error_response("创建连接器失败", debug=str(e))
+        logger.error("创建连接器失败: {}", type(e).__name__)
+        return _error_response("创建连接器失败", debug=type(e).__name__)
 
 
 @router.get("/connectors")
@@ -354,45 +382,37 @@ async def update_connector(connector_id: str, req: ConnectorUpdate, request: Req
 
 
 @router.delete("/connectors/{connector_id}")
-async def delete_connector(connector_id: str, request: Request):
+async def delete_connector(connector_id: uuid.UUID, request: Request):
     """删除连接器及其关联的 schema"""
     tenant_id = get_current_tenant_id()
 
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            # 先查找关联的 schema 文档
+            # 与注册串行，防止删除关联文档后仍有新表引用这个连接器。
             cursor.execute(
                 """
-                SELECT id FROM documents
-                WHERE tenant_id = %s
-                  AND source_type = 'data-analysis-metadata'
-                  AND metadata::text LIKE %s
+                SELECT id FROM data_connectors WHERE id = %s AND tenant_id = %s FOR UPDATE
                 """,
-                (tenant_id, f'%"connector_id": {connector_id}%'),
+                (str(connector_id), tenant_id),
+            )
+            if not cursor.fetchone():
+                return _error_response("连接器不存在或无权限", status_code=404)
+
+            valid_sql, valid_params = valid_data_table_condition(tenant_id)
+            cursor.execute(
+                f"SELECT id FROM documents WHERE {valid_sql} AND ({DATABASE_CONNECTOR_ID_SQL}) = %s",
+                (*valid_params, str(connector_id)),
             )
             doc_ids = [row["id"] for row in cursor.fetchall()]
 
-            # 删除关联文档的向量和 chunks
             if doc_ids:
-                vector_db = get_vector_db(dimension=1024, conn=conn)
-                await vector_db.delete_by_doc(doc_ids[0] if len(doc_ids) == 1 else doc_ids[0])
-                for doc_id in doc_ids:
-                    await vector_db.delete_by_doc(doc_id)
-                placeholders = ",".join(["%s"] * len(doc_ids))
-                cursor.execute(
-                    f"DELETE FROM chunks WHERE doc_id IN ({placeholders})",
-                    doc_ids,
-                )
-                cursor.execute(
-                    f"DELETE FROM documents WHERE id IN ({placeholders})",
-                    doc_ids,
-                )
+                await _delete_table_documents(conn, doc_ids)
 
             # 删除连接器
             cursor.execute(
                 "DELETE FROM data_connectors WHERE id = %s AND tenant_id = %s",
-                (connector_id, tenant_id),
+                (str(connector_id), tenant_id),
             )
             conn.commit()
 
@@ -404,131 +424,66 @@ async def delete_connector(connector_id: str, request: Request):
 
 
 @router.post("/connectors/test")
-async def test_connection(req: ConnectorCreate, request: Request):
+async def test_connection(req: ConnectorConnection, request: Request):
     """测试连接（不保存）"""
-    config = {
-        "db_type": req.db_type,
-        "host": req.host,
-        "port": req.port,
-        "database_name": req.database_name,
-        "username": req.username,
-        "password": req.password,
-    }
-
+    if not get_current_tenant_id():
+        return _error_response("请登录并选择目标租户", status_code=403)
     try:
-        result = await asyncio.to_thread(db_connector.test_connection, config)
+        result = await asyncio.to_thread(db_connector.test_connection, req.model_dump())
         return {"success": result["success"], "version": result.get("version"), "error": result.get("error")}
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
 
 @router.post("/connectors/{connector_id}/test")
-async def test_saved_connector(connector_id: str, request: Request):
+async def test_saved_connector(connector_id: uuid.UUID, request: Request):
     """测试已保存的连接器"""
     tenant_id = get_current_tenant_id()
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        config = await asyncio.to_thread(get_connector_config, str(connector_id), tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
         result = await asyncio.to_thread(db_connector.test_connection, config)
         return {"success": result["success"], "version": result.get("version"), "error": result.get("error")}
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
 
 @router.get("/connectors/{connector_id}/tables")
-async def get_connector_tables(connector_id: str, request: Request):
+async def get_connector_tables(connector_id: uuid.UUID, request: Request):
     """获取连接器的远程表列表"""
     tenant_id = get_current_tenant_id()
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        config = await asyncio.to_thread(get_connector_config, str(connector_id), tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
 
         tables = await asyncio.to_thread(db_connector.list_tables, config)
         return {"success": True, "tables": tables}
     except Exception as e:
-        logger.opt(exception=True).error(f"获取远程表列表失败: {e}")
-        return _error_response("获取远程表列表失败", debug=str(e))
+        logger.error("获取远程表列表失败: {}", type(e).__name__)
+        return _error_response("获取远程表列表失败，请检查连接和数据库权限", debug=type(e).__name__)
 
 
 @router.post("/connectors/{connector_id}/import")
-async def import_connector_tables(connector_id: int, request: Request):
-    """
-    从连接器导入表结构：获取 DDL + 采样数据 -> LLM 推断 schema -> 返回供用户确认。
-
-    请求体: {"table_names": ["table1", "table2"]}
-    """
+async def import_connector_tables(connector_id: uuid.UUID, req: ConnectorImport, request: Request):
+    """从当前连接器采样所选物理表，返回供用户审核的 schema。"""
     tenant_id = get_current_tenant_id()
-    body = await request.json()
-    table_names = body.get("table_names", [])
+    table_names = list(dict.fromkeys(req.table_names))
 
     if not table_names:
         return _error_response("请选择要导入的表", status_code=400)
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        connector_key = str(connector_id)
+        config = await asyncio.to_thread(get_connector_config, connector_key, tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
+        available = set(await asyncio.to_thread(db_connector.list_table_names, config))
+        if any(name not in available for name in table_names):
+            return _error_response("选中的表已不可用，请刷新连接器表列表后重新选择", status_code=400)
 
         schemas = []
         for table_name in table_names:
@@ -555,15 +510,16 @@ async def import_connector_tables(connector_id: int, request: Request):
                 table_name_hint=table_name,
             )
             schema["source_type"] = "database"
-            schema["connector_id"] = connector_id
-            schema["source_info"] = f"{config['db_type']}://{config['host']}:{config['port']}/{config['database_name']}/{table_name}"
+            schema["connector_id"] = connector_key
+            schema["source"] = {"type": "database", "connector_id": connector_key, "db_table_name": table_name}
+            schema["source_info"] = database_source_info(config, table_name)
             schemas.append(schema)
 
         return {"success": True, "schemas": schemas}
 
     except Exception as e:
-        logger.opt(exception=True).error(f"导入表结构失败: {e}")
-        return _error_response("导入表结构失败", debug=str(e))
+        logger.error("导入表结构失败: {}", type(e).__name__)
+        return _error_response("导入表结构失败，请检查连接和所选表的读取权限", debug=type(e).__name__)
 
 
 def _map_db_type(db_type_str: str) -> str:
@@ -876,14 +832,35 @@ async def save_schema(req: SchemaSave, request: Request):
         if scope_err is not None:
             return scope_err
 
+    source = req.source
+    connector_id = req.connector_id
+    source_info = req.source_info
+    database_source = read_database_source(req.model_dump())
+    if database_source:
+        try:
+            connector_id = str(uuid.UUID(database_source["connector_id"] or ""))
+        except ValueError:
+            return _error_response("数据库来源需要有效的连接器 ID", status_code=400)
+        try:
+            config = await asyncio.to_thread(get_connector_config, connector_id, tenant_id)
+            if not config:
+                return _error_response("连接器不存在或无权限", status_code=404)
+            table_name = resolve_database_table_name(database_source, config)
+            if not table_name or table_name not in await asyncio.to_thread(db_connector.list_table_names, config):
+                return _error_response("无法确认物理表，请在数据库连接器中重新选择原表导入", status_code=400)
+            source = {"type": "database", "connector_id": connector_id, "db_table_name": table_name}
+            source_info = database_source_info(config, table_name)
+        except Exception as e:
+            return _error_response("无法核对数据库来源，请检查连接后重试", debug=type(e).__name__)
+
     result = await save_schema_to_knowledge(
         tenant_id=tenant_id,
         table_name=req.table_name,
         description=req.description,
         columns=req.columns,
-        source_info=req.source_info or "",
-        connector_id=req.connector_id,
-        source=req.source,
+        source_info=source_info or "",
+        connector_id=connector_id,
+        source=source,
         allowed_agent_ids=scope_ids or None,
     )
 
@@ -900,21 +877,17 @@ def _resolve_schema_source_status(meta: dict, valid_connector_ids: set) -> str:
     """
     source = meta.get("source")
 
-    # 1. 结构化 source（API 上传 / 连接器导入）
+    database_source = read_database_source(meta)
+    if database_source:
+        return "available" if database_source["connector_id"] in valid_connector_ids else "missing"
+
+    # 1. 结构化文件来源（API 上传）
     if isinstance(source, dict):
         file_path = source.get("file_path")
         if file_path:
             return "available" if os.path.exists(file_path) else "missing"
-        connector_id = source.get("connector_id")
-        if connector_id is not None:
-            return "available" if str(connector_id) in valid_connector_ids else "missing"
 
-    # 2. 兜底：metadata 顶层的 connector_id
-    connector_id = meta.get("connector_id")
-    if connector_id is not None:
-        return "available" if str(connector_id) in valid_connector_ids else "missing"
-
-    # 3. 兜底：source_info 文件路径（兼容 "file:" 前缀），数据库连接串跳过
+    # 2. 兜底：source_info 文件路径（兼容 "file:" 前缀），数据库连接串跳过
     source_info = meta.get("source_info")
     if isinstance(source_info, str) and source_info:
         if not source_info.startswith(("postgresql", "mysql", "gauss", "opengauss")):
@@ -1090,7 +1063,13 @@ async def update_schema(doc_id: int, req: SchemaSave, request: Request):
 
             # 仅合并明确提交的字段；源定位及并发名单来自锁内最新记录。
             metadata = dict(latest_meta)
-            for field in ("connector_id", "source_info", "table_name", "columns", "source"):
+            source_fields = ("connector_id", "source_info", "source")
+            if read_database_source(latest_meta):
+                # 编辑只改展示信息，数据库绑定由连接器的选表入口管理。
+                source_fields = ()
+            elif read_database_source(req.model_dump()):
+                return _error_response("请从数据库连接器导入数据库表", status_code=400)
+            for field in ("table_name", "columns", *source_fields):
                 if field in submitted_fields:
                     metadata[field] = getattr(req, field)
             if scope_submitted:
@@ -1167,20 +1146,22 @@ async def delete_schema(doc_id: int, request: Request):
             if not cursor.fetchone():
                 return _error_response("Schema 不存在或无权限", status_code=404)
 
-            # 删除向量
-            vector_db = get_vector_db(dimension=1024, conn=conn)
-            await vector_db.delete_by_doc(doc_id)
-
-            # 删除 chunks
-            cursor.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
-            # 删除文档
-            cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            await _delete_table_documents(conn, [doc_id])
             conn.commit()
 
         return {"success": True, "message": "Schema 已删除"}
     except Exception as e:
         logger.opt(exception=True).error(f"删除 schema 失败: {e}")
         return _error_response("删除 schema 失败", debug=str(e))
+
+
+async def _delete_table_documents(conn, doc_ids: List[int]) -> None:
+    vector_db = get_vector_db(dimension=1024, conn=conn)
+    for doc_id in doc_ids:
+        await vector_db.delete_by_doc(doc_id)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM chunks WHERE doc_id = ANY(%s)", (doc_ids,))
+    cursor.execute("DELETE FROM documents WHERE id = ANY(%s)", (doc_ids,))
 
 
 @router.put("/schemas/{doc_id}/agent-scope")

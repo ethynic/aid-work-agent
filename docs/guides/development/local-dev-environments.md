@@ -136,6 +136,40 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。在 Windows 侧创建的 worktree，其 `.git` 文件指向 Windows 路径，WSL 内的 git 无法识别（报 `not a git repository`）。这类工作区在 WSL 里只跑 Docker 和测试，git 操作回到 Windows 终端执行。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。
 
+### 数据分析工具的 PostgreSQL / MySQL 联测
+
+在目标工作区使用第 3 节的专用 PG。PostgreSQL 用例自动建样例。MySQL 8.4 用例额外读取一个隔离的只读库。在 WSL 或 Linux 终端运行以下命令，MySQL 与专用 PG 共用无外网的网络命名空间，数据存于临时内存卷。
+
+```bash
+docker compose -f docker-compose.test-db.yml up -d --wait postgres
+pg_container=$(docker compose -f docker-compose.test-db.yml ps -q postgres)
+docker run --rm -d --name aid-relational-mysql-validation \
+  --network "container:$pg_container" --tmpfs /var/lib/mysql:rw,size=768m \
+  -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4 \
+  --bind-address=127.0.0.1 --mysqlx=0 --skip-name-resolve --innodb-buffer-pool-size=64M
+until docker exec aid-relational-mysql-validation mysqladmin --protocol=tcp -h 127.0.0.1 ping --silent; do sleep 1; done
+docker exec -i aid-relational-mysql-validation mysql <<'SQL'
+CREATE DATABASE aid_relational_test CHARACTER SET utf8mb4;
+CREATE USER 'aid_rel_reader'@'127.0.0.1';
+GRANT SELECT ON aid_relational_test.* TO 'aid_rel_reader'@'127.0.0.1';
+USE aid_relational_test;
+CREATE TABLE `Regional Orders` (region VARCHAR(32), booked DATE, amount DECIMAL(12,2));
+INSERT INTO `Regional Orders` VALUES
+ ('north','2026-11-01',12.50),('north','2026-11-02',7.50),('south','2026-11-01',3.25);
+CREATE TABLE regional_orders LIKE `Regional Orders`;
+INSERT INTO regional_orders SELECT region, booked, IF(region='south',13.25,amount) FROM `Regional Orders`;
+CREATE TABLE limit_exact (n INT);
+CREATE TABLE limit_over (n INT);
+SET SESSION cte_max_recursion_depth = 12000;
+INSERT INTO limit_over WITH RECURSIVE seq AS
+ (SELECT 1 AS n UNION ALL SELECT n+1 FROM seq WHERE n < 10001) SELECT n FROM seq;
+INSERT INTO limit_exact SELECT n FROM limit_over WHERE n <= 10000;
+SQL
+docker compose -f docker-compose.test-db.yml run --rm -T -e AID_TEST_RELATIONAL_MYSQL=1 \
+  sql tests/integration/test_data_analysis_relational.py -p no:cacheprovider -q
+docker stop aid-relational-mysql-validation
+```
+
 ### 只跑自测
 
 在目标工作区根运行[自测命令](#3-在容器内自测)，Compose 将该工作区挂载到 `/app`。应用镜像、专用测试 PG 和默认前端依赖卷可继续复用。多个工作区同时用不同的前端锁文件时，给各自的 `docker-compose.dev-tools.yml` 命令加不同的 `-p` 项目名。
