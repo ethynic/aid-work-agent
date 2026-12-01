@@ -176,7 +176,8 @@ if [ -f "$RUNNER_OVERLAY" ]; then
 else
     echo "  警告：未找到 $RUNNER_OVERLAY，将仅按 docker-compose.main.yml 重建（runner 会被 --remove-orphans 删除！）"
 fi
-sudo docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate --remove-orphans --wait \
+# --progress plain：禁用 tty 动态进度（\r/ANSI 清行），避免与其它输出混写后回显列错位
+sudo docker compose --progress plain "${COMPOSE_ARGS[@]}" up -d --force-recreate --remove-orphans --wait \
     aid-agent-api aid-agent-background
 
 # runner 服务重建使新代码生效；服务名 runner-api / runner-worker
@@ -185,7 +186,7 @@ if [ -f "$RUNNER_OVERLAY" ]; then
         | grep -E '^runner' || true)
     if [ -n "$RUNNER_SERVICES" ]; then
         # shellcheck disable=SC2086
-        sudo docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate $RUNNER_SERVICES
+        sudo docker compose --progress plain "${COMPOSE_ARGS[@]}" up -d --force-recreate $RUNNER_SERVICES
         echo "    runner 服务已重建: $(echo $RUNNER_SERVICES | tr '\n' ' ')"
     else
         echo "  警告：overlay 中未找到 runner-* 服务定义，未重建 runner"
@@ -263,10 +264,12 @@ PIP_TMPDIR=$(mktemp -d)
 PIP_RUNNING=0
 for c in $PIP_CONTAINERS; do
     echo "    -> $c"
+    # 并发安装的输出重定向到各自日志文件：4 个 docker exec 共享 tty 直写会与
+    # 主循环回显交错，pip [notice] 等行混写导致回显列错位（仅显示问题，安装不受影响）
     ( sudo docker exec -u root "$c" \
           pip install --no-cache-dir -r /app/requirements.txt \
           -i https://mirrors.cloud.tencent.com/pypi/simple \
-          --quiet || echo "$c" >> "$PIP_TMPDIR/failed" ) &
+          --quiet > "$PIP_TMPDIR/$c.log" 2>&1 || echo "$c" >> "$PIP_TMPDIR/failed" ) &
     PIP_RUNNING=$((PIP_RUNNING + 1))
     # 限制并发 4 个：多副本同时跑 pip 的内存峰值偏高
     if [ "$PIP_RUNNING" -ge 4 ]; then
@@ -277,6 +280,10 @@ done
 wait || true
 if [ -s "$PIP_TMPDIR/failed" ]; then
     echo "  警告：以下容器依赖安装失败，对应功能可能不可用：$(tr '\n' ' ' < "$PIP_TMPDIR/failed")"
+    for c in $(cat "$PIP_TMPDIR/failed"); do
+        echo "  ---- $c pip 日志末尾 ----"
+        tail -n 5 "$PIP_TMPDIR/$c.log" 2>/dev/null || true
+    done
 else
     echo "    全部容器依赖安装完成"
 fi
