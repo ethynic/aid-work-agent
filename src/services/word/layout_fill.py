@@ -1,7 +1,9 @@
 """Apply a deterministic DOCX layout plan and publish the verified result."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 from hashlib import sha256
+from itertools import zip_longest
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -9,13 +11,20 @@ from zipfile import BadZipFile
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
-from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.table import _Row
 from lxml import etree
 
-from .layout import default_header_footer, open_template
-from .layout_text import SPACE_ATTR, TEXT_TAG, TextGroup, text_groups
+from .layout import cell_region, layout_regions, open_template
+from .layout_text import (
+    SPACE_ATTR, TEXT_TAG, OverlappingEdits, normalize_line_breaks, paragraph_content, text_groups,
+)
+
+_PARAGRAPH = qn("w:p")
+
+
+def _is_story_part(part, doc):
+    return part is doc.part or part.content_type.endswith((".header+xml", ".footer+xml"))
 
 
 def _records(data, key):
@@ -41,7 +50,7 @@ def _layout_parts(doc, inserted=()):
     """Fingerprint the package structure while ignoring only mutable display text."""
     parts = {}
     for part in doc.part.package.parts:
-        if part is doc.part or part.content_type.endswith((".header+xml", ".footer+xml")):
+        if _is_story_part(part, doc):
             root = deepcopy(part.element)
             if inserted:
                 copies = [
@@ -63,44 +72,24 @@ def _layout_parts(doc, inserted=()):
     return parts
 
 
-def _contexts(doc):
-    for index, paragraph in enumerate(doc.paragraphs):
-        yield paragraph, {"where": "body", "paragraph_index": index}
-    for table_index, table in enumerate(doc.tables):
-        for row_index, row in enumerate(table.rows):
-            for col_index, cell in enumerate(row.cells):
-                for paragraph in cell.paragraphs:
-                    yield paragraph, {"where": "cell", "table": table_index, "row": row_index, "col": col_index}
-    for index, (header, footer) in enumerate(default_header_footer(doc)):
-        for kind, paragraphs in (("header", header), ("footer", footer)):
-            for paragraph_index, paragraph in enumerate(paragraphs):
-                yield paragraph, {
-                    "where": "headerfooter", "section": index, "part": kind, "index": paragraph_index,
-                }
+def _content_parts(doc, replacements=None, appended=None):
+    replacements, appended = replacements or {}, appended or {}
+    return {
+        str(part.partname): [
+            paragraph_content(paragraph, replacements, appended) for paragraph in part.element.iter(_PARAGRAPH)
+        ]
+        for part in doc.part.package.parts if _is_story_part(part, doc)
+    }
 
 
-def _in_scope(paragraph, coordinate, locator):
+def _in_scope(coordinate, locator):
     keys = ("where", "paragraph_index", "table", "row", "col", "section", "part", "index")
-    if any(locator.get(key) is not None and locator[key] != coordinate.get(key) for key in keys):
-        return False
-    contains = locator.get("contains")
-    return not contains or contains in paragraph.text
+    return all(locator.get(key) is None or locator[key] == coordinate.get(key) for key in keys)
 
 
-def _after_label(groups, locator, value):
-    label = locator["label"]
-    if not label:
-        raise ValueError("定位标签不能为空")
-    for index, group in enumerate(groups):
-        position = group.text.find(label)
-        if position >= 0:
-            break
-    else:
-        return 0
-
+def _after_label_ranges(groups, index, start, stops):
     # Search the suffix across soft separators without making their nodes writable.
     spans, parts, offset = [], [], 0
-    start = position + len(label)
     for group in groups[index:]:
         text = group.text[start:]
         spans.append((group, start, offset))
@@ -113,9 +102,6 @@ def _after_label(groups, locator, value):
         start = 0
     suffix = "".join(parts)
 
-    stops = locator.get("stop", [])
-    if isinstance(stops, str):
-        stops = [stops]
     positions = [suffix.find(stop) for stop in stops if stop]
     stop = min((position for position in positions if position >= 0), default=None)
     eligible = []
@@ -136,107 +122,220 @@ def _after_label(groups, locator, value):
         if stop is None and group.separator != "":
             # An empty slot before a protected object or a trailing control
             # does not identify the text after that object as the field's value.
-            return 0
+            return []
         replacements.append((group, start, end))
-    for index, (group, start, end) in enumerate(replacements):
-        group.schedule(start, end, value if index == 0 else "")
-    return 1
+    return replacements
+
+
+@dataclass(frozen=True)
+class _Match:
+    coord: str
+    ranges: tuple = ()
+    append_to: object = None
+    appended_text: str = ""
+
+
+class _UnexpectedSourceText(ValueError):
+    def __init__(self, region):
+        self.coord = region.coord
+        self.actual = region.text
 
 
 class _DocumentEdits:
     def __init__(self, doc):
         self.doc = doc
         self.paragraphs = {}
+        self.appended = {}
+        self.source_regions = {}
+        self.source_cells = {}
+        for region in layout_regions(doc):
+            address = region.locator
+            self.source_regions.setdefault(address["where"], []).append(region)
+            if address["where"] == "cell":
+                self.source_cells[address["table"], address["row"], address["col"]] = region
 
     def groups(self, paragraph):
         if paragraph._p not in self.paragraphs:
             self.paragraphs[paragraph._p] = text_groups(paragraph)
         return self.paragraphs[paragraph._p]
 
-    def replace_whole(self, paragraphs, value):
-        groups = [group for paragraph in paragraphs for group in self.groups(paragraph)]
-        if not groups:
-            if not value:
-                return
-            paragraph = paragraphs[0]
-            node = OxmlElement("w:t")
-            paragraph.add_run()._r.append(node)
-            groups = [TextGroup([node])]
-            self.paragraphs[paragraph._p] = groups
-        for index, group in enumerate(groups):
-            group.schedule(0, len(group.text), value if index == 0 else "")
+    @staticmethod
+    def check_source(region, locator):
+        if "expected_text" in locator and locator["expected_text"] != region.text:
+            raise _UnexpectedSourceText(region)
 
-    def cell(self, cell, locator, value):
-        paragraphs = cell.paragraphs
+    def whole(self, region, value):
+        groups = [group for paragraph in region.paragraphs for group in self.groups(paragraph)]
+        if groups:
+            return _Match(region.coord, tuple(
+                (group, 0, len(group.text), value if index == 0 else "")
+                for index, group in enumerate(groups)
+            ))
+        return _Match(region.coord, append_to=region.paragraphs[0], appended_text=value)
+
+    def cell(self, region, locator, value):
+        self.check_source(region, locator)
         if "sample" not in locator:
-            self.replace_whole(paragraphs, value)
-            return 1
-        sample = locator["sample"]
-        for paragraph in paragraphs:
-            count = self.match(paragraph, {"kind": "literal", "text": sample}, value, None)
-            if count:
-                return count
-        return 0
+            return [self.whole(region, value)]
+        search = {"kind": "literal", "text": locator["sample"]}
+        matches = []
+        for paragraph in region.paragraphs:
+            matches.extend(self.match(paragraph, region.coord, search, value))
+            if matches and "expected_count" not in locator:
+                break
+        return matches
 
-    def match(self, paragraph, locator, value, limit):
+    def match(self, paragraph, coord, locator, value):
         kind = locator.get("kind", "literal")
         groups = self.groups(paragraph)
         if kind == "after_label":
-            return _after_label(groups, locator, value)
+            label = locator["label"]
+            if not label:
+                raise ValueError("定位标签不能为空")
+            stops = locator.get("stop", [])
+            if isinstance(stops, str):
+                stops = [stops]
+            check_all = "expected_count" in locator
+            if check_all:
+                stops = [*stops, label]
+            for index, group in enumerate(groups):
+                for label_match in re.finditer(re.escape(label), group.text):
+                    spans = _after_label_ranges(groups, index, label_match.end(), stops)
+                    if spans:
+                        yield _Match(coord, tuple(
+                            (target, start, end, value if offset == 0 else "")
+                            for offset, (target, start, end) in enumerate(spans)
+                        ))
+                    if not check_all:
+                        return
+            return
         pattern = re.escape(locator["text"]) if kind == "literal" else locator["pattern"]
         if kind == "literal" and not pattern:
             raise ValueError("原文字串不能为空")
-        hits = 0
         for group in groups:
             for match in re.finditer(pattern, group.text):
                 replacement = value.replace("{m0}", match.group(0)) if kind == "regex" else value
-                group.schedule(*match.span(), replacement)
-                hits += 1
-                if limit is not None and hits >= limit:
-                    return hits
-        return hits
+                yield _Match(coord, ((group, *match.span(), replacement),))
 
-    def locate(self, locator, value, contexts):
+    def locate(self, locator, value):
         kind = locator.get("kind", "literal")
         if kind == "cell":
-            return self.cell(_cell(self.doc, locator), locator, value)
+            key = tuple(_index(locator[part]) for part in ("table", "row", "col"))
+            region = self.source_cells.get(key)
+            if region is not None:
+                yield from self.cell(region, locator, value)
+            return
         if kind == "paragraph":
-            self.replace_whole([self.doc.paragraphs[_index(locator["index"])]], value)
-            return 1
+            where = locator.get("where", "body")
+            if where not in {"body", "headerfooter"}:
+                raise ValueError("paragraph 仅支持正文、页眉和页脚")
+            _index(locator["index"])
+            if where == "headerfooter":
+                _index(locator["section"])
+                if locator["part"] not in {"header", "footer"}:
+                    raise ValueError("页眉页脚定位需要明确的 part")
+            for region in self.source_regions.get(where, []):
+                if _in_scope(region.locator, locator):
+                    self.check_source(region, locator)
+                    yield self.whole(region, value)
+            return
         if kind not in {"literal", "regex", "after_label"}:
             raise ValueError(f"不支持的定位类型 {kind}")
-        scope = locator.get("scope", "all")
-        limit = None if scope in (None, "all") else 1 if scope == "first" else _index(scope)
-        if limit == 0:
-            return 0
-        hits, seen = 0, set()
-        for paragraph, coordinate in contexts:
-            if paragraph._p in seen or not _in_scope(paragraph, coordinate, locator):
-                continue
-            seen.add(paragraph._p)
-            hits += self.match(paragraph, locator, value, None if limit is None else limit - hits)
-            if limit is not None and hits >= limit:
-                break
-        return hits
+        where = locator.get("where")
+        scopes = [self.source_regions.get(where, [])] if where else self.source_regions.values()
+        seen, contains = set(), locator.get("contains")
+        for regions in scopes:
+            for region in regions:
+                if not _in_scope(region.locator, locator):
+                    continue
+                for paragraph in region.paragraphs:
+                    if paragraph._p in seen or (contains and contains not in paragraph.text):
+                        continue
+                    seen.add(paragraph._p)
+                    yield from self.match(paragraph, region.coord, locator, value)
+
+    def schedule(self, match):
+        if match.append_to is not None:
+            paragraph = match.append_to
+            if paragraph._p in self.appended:
+                raise OverlappingEdits("重叠的文本定位")
+            self.appended[paragraph._p] = (paragraph, match.appended_text)
+        for group, start, end, value in match.ranges:
+            group.schedule(start, end, value)
+
+    def expected_content(self):
+        replacements = {}
+        for groups in self.paragraphs.values():
+            for group in groups:
+                if group.edits:
+                    replacements.update(dict.fromkeys(group.nodes, ""))
+                    replacements[group.nodes[0]] = group.expected_text()
+        appended = {element: normalize_line_breaks(value) for element, (_, value) in self.appended.items()}
+        return _content_parts(self.doc, replacements, appended)
 
     def apply(self):
+        for paragraph, value in self.appended.values():
+            if value:
+                yield paragraph.add_run(normalize_line_breaks(value))._r
         for groups in self.paragraphs.values():
             for group in groups:
                 yield from group.apply()
 
 
-def _cell(doc, coordinates):
-    table = doc.tables[_index(coordinates["table"])]
-    row = table.rows[_index(coordinates["row"])]
-    return row.cells[_index(coordinates["col"])]
+def _output_cell(doc, coordinates):
+    table, row, col = (_index(coordinates[key]) for key in ("table", "row", "col"))
+    return cell_region(table, row, col, doc.tables[table].rows[row].cells[col])
 
 
 def _unmatched(report, field, index, locator):
     report["unmatched_locators"].append({"field": field, "index": index, "locator": locator})
 
 
+def _schedule_locator(edits, report, field, index, locator, find_matches):
+    details = {"field": field, "index": index}
+    try:
+        candidates = list(find_matches())
+    except IndexError:
+        candidates = []
+    except _UnexpectedSourceText as error:
+        report["errors"].append({
+            "code": "unexpected_source_text", **details, "locations": [error.coord],
+            "expected_text": locator["expected_text"], "actual_text": error.actual,
+        })
+        return False
+
+    guarded_count = "expected_count" in locator
+    if guarded_count:
+        expected = _index(locator["expected_count"])
+        if len(candidates) != expected:
+            report["errors"].append({
+                "code": "unexpected_match_count", **details,
+                "expected_count": expected, "actual_count": len(candidates),
+                "locations": [candidate.coord for candidate in candidates],
+            })
+            return False
+
+    scope = locator.get("scope", "all")
+    if not guarded_count and locator.get("kind") in {"cell", "paragraph"}:
+        scope = "all"
+    limit = None if scope in (None, "all") else 1 if scope == "first" else _index(scope)
+    chosen = candidates[:limit]
+    if not chosen and not (guarded_count and expected == 0):
+        _unmatched(report, field, index, locator)
+        return False
+    for match in chosen:
+        try:
+            edits.schedule(match)
+        except OverlappingEdits:
+            report["errors"].append({"code": "overlapping_edits", **details, "locations": [match.coord]})
+            return False
+    report["matches"].append({
+        **details, "actual_count": len(candidates), "locations": [candidate.coord for candidate in chosen],
+    })
+    return True
+
+
 def _fields(edits, plan, report):
-    contexts = list(_contexts(edits.doc))
     for field in _records(plan, "fields"):
         key = field["key"]
         value = field.get("value")
@@ -250,27 +349,24 @@ def _fields(edits, plan, report):
             continue
         complete = True
         for index, locator in enumerate(locators):
-            try:
-                hits = edits.locate(locator, _value(locator.get("value", value)), contexts)
-            except IndexError:
-                hits = 0
-            if not hits:
-                _unmatched(report, key, index, locator)
+            replacement = _value(locator.get("value", value))
+            if not _schedule_locator(
+                edits, report, key, index, locator, lambda: edits.locate(locator, replacement)
+            ):
                 complete = False
         if complete:
             report["fields_filled"] += 1
 
 
-def _set_cells(edits, row, updates, report, location):
+def _set_cells(edits, table, row_index, row, updates, report, location):
     for index, update in enumerate(updates):
         if not isinstance(update, dict):
             raise ValueError("表格写入项必须为对象")
-        try:
-            count = edits.cell(row.cells[_index(update["col"])], update, _value(update["value"]))
-        except IndexError:
-            count = 0
-        if not count:
-            _unmatched(report, location, index, update)
+        col, value = _index(update["col"]), _value(update["value"])
+        _schedule_locator(
+            edits, report, location, index, update,
+            lambda: edits.cell(cell_region(table, row_index, col, row.cells[col]), update, value),
+        )
 
 
 def _expand_tables(edits, plan, report):
@@ -295,36 +391,39 @@ def _expand_tables(edits, plan, report):
             report["errors"].append({"code": "unsupported_vertical_merge", "table": index})
             continue
         if any(
-            group.edits
+            paragraph in edits.appended or any(group.edits for group in edits.paragraphs.get(paragraph, []))
             for row in sample
-            for paragraph in row.iter(qn("w:p"))
-            for group in edits.paragraphs.get(paragraph, [])
+            for paragraph in row.iter(_PARAGRAPH)
         ):
             report["errors"].append({"code": "target_removed_by_table_expansion", "table": index})
             continue
         prototype = sample[0]
-        insertion = table_rows[min(sample_indexes)]._tr
-        for edits_per_row in rows:
+        insertion_index = min(sample_indexes)
+        insertion = table_rows[insertion_index]._tr
+        for row_index, edits_per_row in enumerate(rows, start=insertion_index):
             clone = deepcopy(prototype)
             insertion.addprevious(clone)
-            _set_cells(edits, _Row(clone, table), edits_per_row, report, f"T{index}")
+            _set_cells(edits, index, row_index, _Row(clone, table), edits_per_row, report, f"T{index}")
         for row in sample:
             table._tbl.remove(row)
+        final_rows = list(table.rows)
+        final_indexes = {row._tr: position for position, row in enumerate(final_rows)}
         for total in _records(config, "total_cells"):
             if "footer_index" in total:
-                row = _Row(footer[_index(total["footer_index"])], table)
+                row_index = final_indexes[footer[_index(total["footer_index"])]]
             else:
-                row = table.rows[_index(total["row"])]
-            _set_cells(edits, row, [total], report, f"T{index} 合计")
+                row_index = _index(total["row"])
+            _set_cells(edits, index, row_index, final_rows[row_index], [total], report, f"T{index} 合计")
         report["tables"].append({
-            "table": index, "rows_before": len(table_rows), "rows_after": len(table.rows), "items": len(rows),
+            "table": index, "rows_before": len(table_rows),
+            "rows_after": len(table_rows) - len(sample_indexes) + len(rows), "items": len(rows),
         })
 
 
-def _sample_residue(doc, samples):
+def _sample_residue(contents, samples):
     if not isinstance(samples, list) or any(not isinstance(s, str) or not s for s in samples):
         raise ValueError("样例值必须为非空文本列表")
-    texts = [paragraph.text for paragraph, _ in _contexts(doc)]
+    texts = [text for part in contents.values() for text in part]
     return [sample for sample in samples if any(sample in text for text in texts)]
 
 
@@ -336,7 +435,33 @@ def _record_layout(report, expected, actual):
     return not changed
 
 
+def _record_content(report, expected, actual, doc):
+    differences = []
+    for part in sorted(expected.keys() | actual.keys()):
+        before, after = expected.get(part, []), actual.get(part, [])
+        for index, (old, new) in enumerate(zip_longest(before, after)):
+            if old != new:
+                differences.append({"part": part, "paragraph_index": index})
+    if differences:
+        report["errors"].append({
+            "code": "content_mismatch", "locations": differences[:20], "affected_count": len(differences),
+        })
+
+    verified = not differences
+    for table in report["tables"]:
+        index = table["table"]
+        actual_rows = len(doc.tables[index].rows) if index < len(doc.tables) else 0
+        if actual_rows != table["rows_after"]:
+            report["errors"].append({
+                "code": "table_row_count_mismatch", "table": index,
+                "expected_count": table["rows_after"], "actual_count": actual_rows,
+            })
+            verified = False
+    report["content_verified"] = verified
+
+
 def _verify_and_publish(doc, edits, output, plan, report):
+    expected_content = edits.expected_content()
     expected = _layout_parts(doc)
     inserted = set(edits.apply())
     if inserted:
@@ -352,7 +477,9 @@ def _verify_and_publish(doc, edits, output, plan, report):
         doc.save(temporary)
         saved = Document(temporary)
         _record_layout(report, expected, _layout_parts(saved))
-        report["sample_residue"] = _sample_residue(saved, plan.get("sample_values", []))
+        actual_content = _content_parts(saved)
+        _record_content(report, expected_content, actual_content, saved)
+        report["sample_residue"] = _sample_residue(actual_content, plan.get("sample_values", []))
         if report["sample_residue"]:
             report["errors"].append({"code": "sample_residue", "values": report["sample_residue"]})
         if not report["errors"]:
@@ -367,7 +494,7 @@ def fill_layout(template_path, output_path, plan):
     report = {
         "ok": False, "output": None, "fields_total": 0, "fields_filled": 0,
         "missing_required": [], "unmatched_locators": [], "tables": [],
-        "errors": [], "layout": None, "sample_residue": [],
+        "errors": [], "layout": None, "sample_residue": [], "matches": [], "content_verified": False,
     }
     try:
         source, output = Path(template_path).resolve(), Path(output_path).resolve()
@@ -385,12 +512,11 @@ def fill_layout(template_path, output_path, plan):
         _fields(edits, plan, report)
         _expand_tables(edits, plan, report)
         for index, update in enumerate(_records(plan, "cell_updates")):
-            try:
-                count = edits.cell(_cell(doc, update), update, _value(update["value"]))
-            except IndexError:
-                count = 0
-            if not count:
-                _unmatched(report, "cell_updates", index, update)
+            replacement = _value(update["value"])
+            _schedule_locator(
+                edits, report, "cell_updates", index, update,
+                lambda: edits.cell(_output_cell(doc, update), update, replacement),
+            )
         for key in ("missing_required", "unmatched_locators"):
             if report[key]:
                 report["errors"].append({"code": key})

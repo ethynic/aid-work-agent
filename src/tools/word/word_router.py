@@ -27,11 +27,12 @@ ROUTING_PROMPT_PREFIX = """你是 Word 文档处理工具的内部路由器。�
 8. list_templates - 列出可用的文档模板
 9. diff - 对比两个Word文档的差异
 10. scan_placeholders - 扫描Word模板中的占位符变量
+11. layout_inspect - 检查用户指定用于保留原版式的 DOCX 样版
 
 ## 判断规则
 
-- context 中包含 Markdown 格式内容（# 标题、| 表格、- 列表等）且要求生成/导出 Word → md_to_word
-- file_paths 中有 .docx 且 context 要求**按该文件的格式/样式/模板生成**新 Word → md_to_word，且 params 带 "template_file": "<file_paths 中那个 docx 的原样路径/file_id>"（注意区分：仅要求读取/修改该 docx 本身时不是这种情况）
+- 用户明确使用 Word 文件作为模板，要求按附件原格式生成，或要求保持原版式并换内容 → 单独返回 layout_inspect。只读取、只参考、明确不用作模板的请求按实际目的分派。附件可能是无扩展名的 file_id。模板选择由工具的 template_file 参数决定，内部路由只判断操作，不选择附件。
+- 用户要求生成/导出新 Word → md_to_word，使用内建样式。
 - context 要求读取/查看/了解 Word 文件内容 → read（如果有文件）
 - context 要求分析 Word 文件结构 → analyze
 - context 要求修改/编辑/替换 Word 文件 → modify
@@ -56,15 +57,11 @@ ROUTING_PROMPT_PREFIX = """你是 Word 文档处理工具的内部路由器。�
   "reason": "用户要求将行程安排生成Word，context中包含完整的Markdown表格内容"
 }
 
-如果是 md_to_word 且用户上传了 docx 模板、要求按该模板的格式/样式生成（template_file 用法）：
+如果用户指定 DOCX 模板用于复刻：
 {
-  "task": "md_to_word",
-  "params": {
-    "template_file": "/storage/tenants/t1/conversation/file_abc123.docx",
-    "title": "从内容中提取的标题",
-    "output_name": "从内容推断的文件名.docx"
-  },
-  "reason": "用户上传了docx模板并要求按模板格式生成Word，context中包含完整Markdown内容，附件docx作为格式参考"
+  "task": "layout_inspect",
+  "params": {},
+  "reason": "用户要求以附件作为模板，保持原版式"
 }
 
 如果是 modify 操作，params 中应包含 operations 列表：
@@ -209,7 +206,7 @@ class WordRouter:
             # 校验 task 是否为有效操作
             valid_tasks = {"read", "analyze", "word_to_md", "md_to_word",
                            "modify", "format", "fill_template", "scan_placeholders",
-                           "list_templates", "diff"}
+                           "list_templates", "diff", "layout_inspect"}
 
             # 支持逗号分隔的多操作
             tasks = [t.strip() for t in task.split(",") if t.strip()]
@@ -217,6 +214,8 @@ class WordRouter:
             if invalid:
                 logger.warning(f"[WordRouter] LLM 返回无效操作: {invalid}")
                 return {"task": "", "params": {}, "error": f"无效操作: {invalid}"}
+            if "layout_inspect" in tasks and len(tasks) != 1:
+                return {"task": "", "params": {}, "error": "样版检查需单独执行"}
 
             return {
                 "task": task,

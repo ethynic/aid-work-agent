@@ -2,9 +2,11 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from docx import Document
-from docx.shared import Inches
+from docx.shared import Inches, Pt
 import pytest
 
 from src.tools.context import ToolExecutionContext, tool_execution_scope
@@ -12,6 +14,9 @@ from src.tools.file.cp_tool import CpTool
 from src.tools.file.read_tool import ReadTool
 from src.tools.word.word_process_tool import WordProcessTool
 from tests.unit.test_doc_layout_clone import SCRIPTS, _run
+
+
+CLONE_REQUEST = "请用我上传的 Word 文档作为模板，保持原版式，只换内容。"
 
 
 def _save_document(path, paragraphs):
@@ -105,8 +110,13 @@ async def test_layout_inspect_fill_and_cp_match_independent_skill_on_same_sample
     amounts = [item["quantity"] * item["unit_price"] for item in answers["items"]]
     tool = WordProcessTool()
     with tool_execution_scope(ToolExecutionContext(tenant_id="tenant_acme", user_id="user")):
-        checked = await tool.execute(layout_action="inspect", file_paths=["file_sample"])
+        checked = await tool.execute(instruction=CLONE_REQUEST, file_paths=["file_sample"])
         assert checked["success"], checked
+        assert checked["operation"] == "layout_inspect"
+        assert len(checked["template_sha256"]) == 64
+        bold_body = checked["anchors"][0]["locator"]
+        assert bold_body == {"kind": "paragraph", "where": "body", "paragraph_index": 0, "index": 0,
+                             "expected_text": "Project:\tOLD CLIENT / fixed"}
         anchors = {anchor["coord"]: anchor["text"] for anchor in checked["anchors"]}
         assert anchors["P000"] == "Project:\tOLD CLIENT / fixed"
         assert anchors["H0-0"] == "Prepared for OLD HEADER"
@@ -124,7 +134,7 @@ async def test_layout_inspect_fill_and_cp_match_independent_skill_on_same_sample
                 "total_cells": [{"footer_index": 0, "col": 2, "value": sum(amounts)}],
             }],
         }
-        first = await tool.execute(layout_action="fill", file_paths=["file_sample"],
+        first = await tool.execute(layout_action="fill", template_file="file_sample", instruction=CLONE_REQUEST,
                                    layout_plan=plan, output_name="../交付.docx")
         second = await tool.execute(layout_action="fill", file_paths=["file_sample"],
                                     layout_plan=plan, output_name="交付.docx")
@@ -132,6 +142,10 @@ async def test_layout_inspect_fill_and_cp_match_independent_skill_on_same_sample
         assert first["file_path"] != second["file_path"]
         assert Path(first["file_path"]).parent == template.parent
         assert first["file_name"] == "交付.docx"
+        assert first["content_verified"] is True
+        assert first["layout"] == {"identical": True, "difference_count": 0}
+        assert {"field": "project", "index": 0, "actual_count": 1, "locations": ["P000"]} in first["matches"]
+        assert first["tables"] == [{"table": 0, "rows_before": 3, "rows_after": 4, "items": 2}]
         delivered = await CpTool().execute(source_file_path=first["file_path"], display_name=first["file_name"])
     assert "error" not in delivered, delivered
     assert delivered["download_url"].endswith("/download")
@@ -165,11 +179,14 @@ async def test_layout_inspect_spills_complete_anchors_to_readable_file(tmp_path,
     inspected = await WordProcessTool().execute(layout_action="inspect", file_paths=[str(source)])
     assert inspected["success"] and inspected["truncated"]
     assert "file_path" not in inspected
-    read_back = await ReadTool().execute(file_path=inspected["layout_content_file"], offset=366, limit=16)
+    serialized = Path(inspected["layout_content_file"]).read_text(encoding="utf-8")
+    last = json.loads(serialized)["anchors"][-1]
+    assert last["coord"] == "P074" and last["locator"]["index"] == 74
+    offset = next(i for i, line in enumerate(serialized.splitlines(), start=1) if '"coord": "P074"' in line)
+    read_back = await ReadTool().execute(file_path=inspected["layout_content_file"], offset=offset, limit=16)
     assert "error" not in read_back, read_back
-    contents = json.loads(Path(inspected["layout_content_file"]).read_text(encoding="utf-8"))
-    assert contents["anchors"][-1]["coord"] == "P074"
     assert "section 074" in read_back["content"]
+    assert '"expected_text"' in read_back["content"]
 
 
 @pytest.mark.asyncio
@@ -191,6 +208,8 @@ async def test_layout_rejects_unowned_attachments_and_non_docx_and_sanitizes_rep
         for filename in (str(foreign), "file_foreign", str(foreign_legacy)):
             rejected = await tool.execute(layout_action="inspect", file_paths=[filename])
             assert rejected == {"success": False, "error": "样版不可访问，请使用当前会话中已授权的文件。"}
+            selected = await tool.execute(template_file=filename, file_paths=[str(source)])
+            assert selected == rejected
         assert (await tool.execute(layout_action="inspect", file_paths=[str(pdf)]))["success"] is False
         assert (await tool.execute(layout_action="inspect", file_paths=[str(source), str(source)]))["success"] is False
         assert (await tool.execute(layout_action="fill", file_paths=[str(source)]))["success"] is False
@@ -203,6 +222,141 @@ async def test_layout_rejects_unowned_attachments_and_non_docx_and_sanitizes_rep
     assert "internal raw selector" not in json.dumps(result)
     assert "file_path" not in result
     assert not list((tmp_path / "tenants" / "acme" / "conversation").glob("*.docx"))
+
+
+@pytest.mark.asyncio
+async def test_template_role_must_be_explicit_when_multiple_files_are_provided(tmp_path):
+    template, data = tmp_path / "sample.docx", tmp_path / "data.docx"
+    _save_document(template, ["{{Project}}"])
+    _save_document(data, ["Supporting material"])
+    tool = WordProcessTool()
+    attachments = [str(data), str(template)]
+
+    single = await tool.execute(context=CLONE_REQUEST, file_paths=[str(template)])
+    needs_selection = await tool.execute(instruction=CLONE_REQUEST, file_paths=attachments,
+                                         content=f"数据来源\n\n请指定 {template} 为模板")
+    selected = await tool.execute(template_file=str(template), file_paths=attachments)
+
+    assert single["operation"] == selected["operation"] == "layout_inspect"
+    assert single["template_sha256"] == selected["template_sha256"]
+    assert selected["anchors"][0]["text"] == "{{Project}}"
+    assert needs_selection["success"] is False and "template_file" in needs_selection["error"]
+    assert "file_path" not in needs_selection
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instruction", [
+    "请用上传的 Word 模板生成一份新的 Word，保留原有格式。",
+    "请按附件的 Word 格式生成新的 Word，保留原有排版。",
+    "照着附件这份 Word 生成一份新 Word，排版和结构保持一致。",
+])
+async def test_explicit_attachment_layout_requests_inspect_extensionless_file_id(instruction, tmp_path, monkeypatch):
+    from src.services.files import asset_store
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setattr(asset_store, "get_file_asset", lambda _: None)
+    source = tmp_path / "tenants" / "acme" / "conversation" / "file_source.docx"
+    _save_sample(source)
+    tool = WordProcessTool()
+    tool._get_router = Mock(side_effect=AssertionError("explicit template request should not require a model"))
+
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        result = await tool.execute(instruction=instruction, file_paths=["file_source"],
+                                    content_type="markdown", content="# New report\n\nNew value")
+
+    assert result.get("operation") == "layout_inspect", result
+    assert result["anchors"][0]["locator"]["expected_text"] == "Project:\tOLD CLIENT / fixed"
+    assert "file_path" not in result
+    tool._get_router.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_layout_preflight_exposes_safe_counts_coordinates_and_rejects_wrong_template(tmp_path):
+    template, other = tmp_path / "sample.docx", tmp_path / "other.docx"
+    _save_document(template, ["PRIVATE SOURCE TEXT", "PRIVATE SOURCE TEXT"])
+    _save_document(other, ["different sample"])
+    tool = WordProcessTool()
+    inspected = await tool.execute(template_file=str(template))
+    plan = {"template_sha256": inspected["template_sha256"], "fields": [{
+        "key": "project", "required": True, "value": "NEW VALUE", "locators": [
+            {"kind": "literal", "text": "PRIVATE SOURCE TEXT", "expected_count": 1},
+            {**inspected["anchors"][0]["locator"], "expected_text": "PRIVATE EXPECTED TEXT"},
+        ],
+    }]}
+    rejected = await tool.execute(layout_action="fill", template_file=str(template), layout_plan=plan)
+    wrong = await tool.execute(layout_action="fill", template_file=str(other), layout_plan=plan)
+
+    assert not rejected["success"] and "file_path" not in rejected
+    assert rejected["content_verified"] is False and rejected["layout"] is None
+    assert rejected["diagnostics"] == [
+        {"code": "unexpected_match_count", "field": "project", "index": 0,
+         "expected_count": 1, "actual_count": 2, "locations": ["P000", "P001"]},
+        {"code": "unexpected_source_text", "field": "project", "index": 1, "locations": ["P000"]},
+    ]
+    assert "PRIVATE" not in json.dumps(rejected)
+    assert not wrong["success"] and "file_path" not in wrong
+    assert wrong["error_codes"] == ["template_mismatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_request", [
+    "请仅读取上传的 Word 文档，看看怎样将这份 Word 文档作为模板。",
+    "我只是想读取附件，了解如何把这份 Word 文档作为模板。",
+])
+async def test_read_only_and_negated_clone_requests_preserve_existing_operations(read_request, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    sample = tmp_path / "original.docx"
+    _save_document(sample, ["Original source contents"])
+    tool = WordProcessTool()
+    tool._router = SimpleNamespace(route=AsyncMock(return_value={"task": "read", "params": {}}))
+
+    read = await tool.execute(instruction=read_request, file_paths=[str(sample)])
+    assert read["success"] and "Original source contents" in read["content"]
+    assert "file_path" not in read
+    tool._router.route.assert_awaited_once_with(read_request, [str(sample)])
+
+    request = "不要把上传的 Word 文档作为模板，请用内建样式生成新的 Word。"
+    generated = await tool.execute(instruction=request, file_paths=[str(sample)], content_type="markdown",
+                                   content=f"# New title\n\n{CLONE_REQUEST}")
+    assert generated["success"] and "file_path" in generated
+    assert [p.text for p in Document(generated["file_path"]).paragraphs] == ["New title", CLONE_REQUEST]
+    tool._router.route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file_id", [False, True])
+async def test_router_attachment_fallback_cannot_infer_a_style_reference_from_body(use_file_id, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    reference = tmp_path / "tenants" / "acme" / "conversation" / "file_style.docx"
+    reference.parent.mkdir(parents=True)
+    attachment = "file_style" if use_file_id else str(reference)
+    sample = Document()
+    sample.styles["Heading 1"].font.size = Pt(43)
+    sample.save(reference)
+    tool = WordProcessTool()
+    route = AsyncMock(return_value={"task": "md_to_word", "params": {
+        "template_file": str(reference), "template": str(reference),
+    }})
+    tool._router = SimpleNamespace(route=route)
+
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        result = await tool.execute(instruction="根据资料生成 Word。", file_paths=[attachment],
+                                    content=f"# Report\n\n{CLONE_REQUEST}", content_type="markdown")
+    route.assert_awaited_once_with("根据资料生成 Word。", [attachment])
+    assert result["success"] and "file_path" in result
+    assert Document(result["file_path"]).styles["Heading 1"].font.size == Pt(20)
+
+    route.return_value = {"task": "layout_inspect", "params": {"template_file": str(reference)}}
+    ambiguous = await tool.execute(instruction="照原来的做一份。", file_paths=[attachment, "file_other"])
+    assert not ambiguous["success"] and "template_file" in ambiguous["error"]
+
+    route.reset_mock()
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        builtin = await tool.execute(instruction="请使用内建样式生成新的 Word。", file_paths=[attachment],
+                                     content="# Explicit draft\n\nContent", content_type="markdown")
+    route.assert_not_awaited()
+    assert builtin["success"] and "file_path" in builtin
+    assert Document(builtin["file_path"]).styles["Heading 1"].font.size == Pt(20)
 
 
 def test_waiting_policy_only_matches_layout_fill():

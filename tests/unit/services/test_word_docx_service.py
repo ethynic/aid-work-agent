@@ -121,7 +121,7 @@ class TestContent:
         old = template.read_bytes()
         out = tmp_path / "result.docx"
         result = fill_layout(template, out, _plan(template, names))
-        assert result["ok"] is True, result
+        assert result["ok"] and result["content_verified"], result
         doc = Document(out)
         assert doc.paragraphs[0].text == "项目：正式 Project（固定）内部链接"
         assert doc.paragraphs[1].text == "备份：样例项目"
@@ -236,6 +236,134 @@ class TestContent:
         assert not report["ok"]
         assert report["unmatched_locators"][0]["field"] == "project"
         assert not out.exists()
+
+
+class TestExactPlanning:
+    def test_inspection_coordinates_reuse_cross_run_token_empty_cell_and_header(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        para = doc.add_paragraph("Client: ")
+        para.add_run("{{CLI").bold = True
+        para.add_run("ENT}}").italic = True
+        para.add_run(" / fixed")
+        doc.sections[0].header.paragraphs[0].text = "Header sample"
+        doc.add_table(rows=1, cols=1)
+        doc.save(source)
+        source_bytes = source.read_bytes()
+        inspected = inspect_layout(source)
+        anchors = {anchor["coord"]: anchor for anchor in inspected["anchors"]}
+        assert anchors["P000"]["text"] == "Client: {{CLIENT}} / fixed"
+        assert anchors["T0 R00 C00"]["locator"]["expected_text"] == ""
+        assert anchors["H0-0"]["locator"]["part"] == "header"
+        token = {**anchors["P000"]["locator"], "kind": "literal", "text": "{{CLIENT}}", "expected_count": 1}
+        result = fill_layout(source, output, {
+            "template_sha256": inspected["template_sha256"],
+            "fields": [
+                {"key": "client", "value": "ACME", "locators": [token]},
+                {"key": "price", "value": 0, "locators": [anchors["T0 R00 C00"]["locator"]]},
+                {"key": "header", "value": "New header", "locators": [anchors["H0-0"]["locator"]]},
+            ],
+            "sample_values": ["{{CLIENT}}", "Header sample"],
+        })
+        assert result["ok"] and result["content_verified"], result
+        assert [item["locations"] for item in result["matches"]] == [["P000"], ["T0 R00 C00"], ["H0-0"]]
+        saved = Document(output)
+        assert saved.paragraphs[0].text == "Client: ACME / fixed"
+        assert next(run for run in saved.paragraphs[0].runs if run.text == "ACME").bold
+        assert saved.tables[0].cell(0, 0).text == "0"
+        assert saved.sections[0].header.paragraphs[0].text == "New header"
+        assert source.read_bytes() == source_bytes
+
+    @pytest.mark.parametrize("kind", ["literal", "after_label"])
+    def test_expected_count_cannot_be_hidden_by_scope_first(self, tmp_path, kind):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("Name: Sample | Name: Sample")
+        doc.add_paragraph("Name: Sample")
+        doc.save(source)
+        output.write_bytes(b"earlier result")
+        locator = {"kind": kind, "where": "body", "scope": "first", "expected_count": 1}
+        locator.update({"text": "Sample"} if kind == "literal" else {"label": "Name:", "stop": " | "})
+        field = {"key": "client", "value": "NEW", "locators": [locator]}
+        rejected = fill_layout(source, output, {"fields": [field]})
+        assert rejected["errors"] == [{
+            "code": "unexpected_match_count", "field": "client", "index": 0, "expected_count": 1,
+            "actual_count": 3, "locations": ["P000", "P000", "P001"],
+        }]
+        assert rejected["output"] is None and output.read_bytes() == b"earlier result"
+        locator["paragraph_index"] = 1
+        result = fill_layout(source, output, {"fields": [field]})
+        assert result["ok"] and result["content_verified"] and result["matches"][0]["locations"] == ["P001"]
+        assert Document(output).paragraphs[0].text == "Name: Sample | Name: Sample"
+        assert Document(output).paragraphs[1].text.endswith("NEW")
+
+    @pytest.mark.parametrize("coord", ["P000", "T0 R01 C00"])
+    def test_stale_whole_text_is_reported_without_overwriting(self, tmp_path, coord):
+        source, output = _template(tmp_path), tmp_path / "result.docx"
+        anchor = next(item for item in inspect_layout(source)["anchors"] if item["coord"] == coord)
+        locator = {**anchor["locator"], "expected_text": "outdated text"}
+        output.write_bytes(b"earlier result")
+        result = fill_layout(source, output, {"fields": [{"key": "a", "value": "new", "locators": [locator]}]})
+        assert not result["ok"] and not result["content_verified"] and result["output"] is None
+        assert result["errors"] == [{
+            "code": "unexpected_source_text", "field": "a", "index": 0, "locations": [coord],
+            "expected_text": "outdated text", "actual_text": anchor["text"],
+        }]
+        assert output.read_bytes() == b"earlier result"
+
+    def test_overlap_diagnostic_names_the_field_and_original_position(self, tmp_path):
+        source, output = _template(tmp_path), tmp_path / "result.docx"
+        original = source.read_bytes()
+        body = {"where": "body", "paragraph_index": 0, "expected_count": 1}
+        result = fill_layout(source, output, {"fields": [
+            {"key": "first", "value": "new", "locators": [{**body, "text": "样例项目"}]},
+            {"key": "second", "value": "other", "locators": [{**body, "text": "项目（固定）"}]},
+        ]})
+        assert result["errors"] == [{
+            "code": "overlapping_edits", "field": "second", "index": 0, "locations": ["P000"],
+        }]
+        assert not output.exists() and source.read_bytes() == original
+
+    def test_literal_does_not_join_text_across_unedited_revision(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        paragraph = doc.add_paragraph("{{CLI")
+        tracked = OxmlElement("w:ins")
+        tracked.set(qn("w:id"), "6")
+        tracked.set(qn("w:author"), "Reviewer")
+        revision_run = OxmlElement("w:r")
+        revision_text = OxmlElement("w:t")
+        revision_text.text = "protected revision"
+        revision_run.append(revision_text)
+        tracked.append(revision_run)
+        paragraph._p.append(tracked)
+        paragraph.add_run("ENT}}")
+        doc.save(source)
+        result = fill_layout(source, output, {"fields": [
+            {"key": "target", "value": "new", "locators": [
+                {"where": "body", "paragraph_index": 0, "text": "{{CLIENT}}", "expected_count": 1},
+            ]},
+        ]})
+        assert result["errors"][0]["code"] == "unexpected_match_count"
+        assert result["errors"][0]["actual_count"] == 0 and not output.exists()
+
+    def test_readback_rejects_written_layout_when_target_text_is_unchanged(self, tmp_path, monkeypatch):
+        from src.services.word.layout_text import TextGroup
+
+        source, output = _template(tmp_path), tmp_path / "result.docx"
+        output.write_bytes(b"earlier result")
+        monkeypatch.setattr(TextGroup, "apply", lambda group: iter(()))
+        result = fill_layout(source, output, {"fields": [
+            {"key": "target", "value": "new", "locators": [
+                {"where": "body", "paragraph_index": 0, "text": "样例项目", "expected_count": 1},
+            ]},
+        ]})
+        assert result["layout"]["identical"] and not result["content_verified"]
+        assert result["errors"] == [{
+            "code": "content_mismatch", "affected_count": 1,
+            "locations": [{"part": "/word/document.xml", "paragraph_index": 0}],
+        }]
+        assert result["output"] is None and output.read_bytes() == b"earlier result"
 
 
 class TestLayout:

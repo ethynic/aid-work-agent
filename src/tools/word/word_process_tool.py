@@ -32,6 +32,7 @@ class TaskType:
     SCAN_PLACEHOLDERS = "scan_placeholders"
     LIST_TEMPLATES = "list_templates"
     DIFF = "diff"
+    LAYOUT_INSPECT = "layout_inspect"
 
     ALL = {READ, ANALYZE, WORD_TO_MD, MD_TO_WORD, MODIFY, FORMAT,
            FILL_TEMPLATE, SCAN_PLACEHOLDERS, LIST_TEMPLATES, DIFF}
@@ -64,10 +65,13 @@ class WordProcessInput(BaseModel):
     )
     file_paths: Optional[List[str]] = Field(
         None,
-        description="附件文件路径列表（用户上传的 .docx/.md 文件等）"
+        description="附件路径或 file_id 列表。"
+    )
+    template_file: Optional[str] = Field(
+        None, description="指定一份用于原版式复刻的 DOCX 模板路径或 file_id。"
     )
     layout_action: Optional[Literal["inspect", "fill"]] = Field(
-        None, description="原样版 DOCX 复刻操作。inspect 检查样版，fill 按定位计划回填。"
+        None, description="显式样版复刻操作，优先于自然语言分派。inspect 检查样版，fill 按定位计划回填。"
     )
     layout_plan: Optional[Dict[str, Any]] = Field(
         None, description="原样版回填计划。含 template_sha256、fields、tables、cell_updates 或 sample_values。"
@@ -103,16 +107,17 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
 不要自己生成文件内容，一律交给本工具。工具会自动判断并执行合适的操作。
 
 调用要点（参数说明见各字段）：
-- 生成Word时无需指定模板路径：若用户上传了docx模板并要求按该模板的格式/样式生成，工具会自动将该附件作为格式参考；未提供模板时使用 Word Service 的内建样式
+- 生成新 Word 使用内建样式。用户指定 Word 文件作为模板或要求保持原版式并替换内容时，走样版复刻，包括占位符模板和有样例的文档。有多个附件时用 template_file 指定模板，其余附件用于补充资料。
 - output_name 不传时从 Markdown 标题推断文件名
 - 模板填充支持多占位符语法（{{变量}}、{变量}、【变量】、[变量]、%变量%）；variables 值可为字符串（普通替换）或数组（表格行循环填充，数组元素为对象、键为字段名）
 - 填充模板前可先用扫描查看模板里有哪些占位符（scan_placeholders，只读操作）
-- 用现有 DOCX 的结构生成新件（如无占位符的历史合同）走两步：
-  1. word_process(layout_action="inspect", file_paths=[样版引用])，读取锚点、表结构与 template_sha256。
+- 样版复刻走两步：
+  1. word_process(layout_action="inspect", template_file=样版引用)，读取锚点、表结构与 template_sha256。
      若返回 layout_content_file，使用 read 分页回读完整锚点和表结构。
-  2. word_process(layout_action="fill", file_paths=[同一样版引用], layout_plan={
+  2. word_process(layout_action="fill", template_file=同一样版引用, layout_plan={
        "template_sha256": 检查返回值, "fields":[{"key":"project","required":true,"value":实际项目名,
-         "locators":[{"kind":"literal","where":"body","paragraph_index":2,"text":样版锚点中的准确原文}]}]})
+         "locators":[{"kind":"literal","where":"body","paragraph_index":2,"text":锚点中的准确原文,"expected_count":1}]}]})
+     整段或整格替换时可直接使用 anchors[].locator，其中包含 expected_text。
      也可使用 cell（table/row/col）、paragraph（index）、after_label（label/stop）定位。
      动态表用 tables:[{table_index,sample_rows,footer_rows,rows:[[{col,value,sample}]],
      total_cells:[{footer_index,col,value,sample}]}]。行列坐标从 0 开始，sample 用于局部替换。
@@ -176,17 +181,22 @@ class WordProcessTool(BaseTool):
         return None
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
-        if kwargs.get("layout_action") is not None or kwargs.get("layout_plan") is not None:
-            return await asyncio.to_thread(
-                self._execute_docx_layout, kwargs.get("layout_action"), kwargs.get("file_paths"),
-                kwargs.get("layout_plan"), kwargs.get("output_name"),
-            )
         context = kwargs.get("context")
         instruction = kwargs.get("instruction")
         content = kwargs.get("content")
         content_type = kwargs.get("content_type")
         output_name = kwargs.get("output_name")
         file_paths = kwargs.get("file_paths")
+        template_file = kwargs.get("template_file")
+        layout_action = kwargs.get("layout_action")
+        layout_plan = kwargs.get("layout_plan")
+        intent = (instruction or "").strip() or self._legacy_intent(context)
+        if layout_action is not None or layout_plan is not None or template_file is not None or self._wants_layout_clone(intent):
+            if layout_action is None and layout_plan is None:
+                layout_action = "inspect"
+            return await asyncio.to_thread(
+                self._execute_docx_layout, layout_action, file_paths, template_file, layout_plan, output_name,
+            )
 
         normalized = self._normalize_input(
             context=context,
@@ -202,9 +212,10 @@ class WordProcessTool(BaseTool):
             file_paths,
             instruction=normalized["instruction"],
             content_type=normalized["content_type"],
+            attachment_intent=intent,
         )
         task_str = route_result.get("task", "")
-        params = route_result.get("params", {})
+        params = route_result.get("params") or {}
 
         if not task_str:
             error = route_result.get("error", "无法确定操作类型")
@@ -214,6 +225,13 @@ class WordProcessTool(BaseTool):
         operations = [op.strip() for op in task_str.split(",") if op.strip()]
         if not operations:
             return {"success": False, "error": "任务解析异常"}
+
+        if operations == [TaskType.LAYOUT_INSPECT]:
+            return await asyncio.to_thread(self._execute_docx_layout, "inspect", file_paths, None, None, output_name)
+
+        if TaskType.MD_TO_WORD in operations:
+            # Formatting references are available to explicit internal callers only.
+            params = {key: value for key, value in params.items() if key not in {"template", "template_file"}}
 
         # 校验操作类型
         for op in operations:
@@ -254,22 +272,63 @@ class WordProcessTool(BaseTool):
 
         return self._merge_results(ctx)
 
-    def _execute_docx_layout(self, action, file_paths, plan, output_name):
+    @staticmethod
+    def _legacy_intent(context):
+        if not context:
+            return ""
+        return re.split(r"(?m)^\s*(?:#{1,6}\s|\||```)", context, maxsplit=1)[0].strip()
+
+    @staticmethod
+    def _without_negated_intent(intent):
+        return re.sub(
+            r"(?:不要|无需|不必|不需要|不用|不(?=以|把|将|按|作为|当作|当做|保留|保持|复刻|克隆))"
+            r"[^\n，,。；;！？!?]*", "", intent,
+        )
+
+    @classmethod
+    def _wants_layout_clone(cls, intent):
+        read_only = r"(?:只|仅)(?:是)?(?:想|需(?:要)?|要)?(?:参考|读取|查看)"
+        intent = re.sub(rf"(^|[\n。；;！？!?])\s*(?:请|我)?\s*{read_only}[^\n。；;！？!?]*", r"\1", intent)
+        intent = cls._without_negated_intent(intent)
+        intent = re.sub(rf"{read_only}[^\n，,。；;！？!?]*", "", intent)
+        source = r"(?:Word|\.docx?\b|上传|附件|(?:这|该|原)(?:份|个)?(?:文档|文件|样[版板]))"
+        designation = (rf"(?:用|将|把|以|拿)[^\n。；！？]{{0,22}}?{source}[^\n。；！？]{{0,26}}?"
+                       r"(?:作为|当作|当做|用作|为)(?:原)?(?:模板|样[版板本])")
+        attached_word_source = r"(?:用|按|照着|基于)[^\n，,。；！？]{0,12}(?:上传|附件)[^\n，,。；！？]{0,16}(?:Word|\.docx?\b)"
+        preserve_layout = (r"(?:保持|保留|沿用)原(?:有|来)?(?:格式|版式|排版|布局|结构)"
+                           r"|(?:格式|版式|排版|布局|结构)[^\n，,。；！？]{0,12}(?:保持一致|保持不变)")
+        return bool(
+            re.search(designation, intent, re.IGNORECASE)
+            or re.search(r"(?:用|按|照着|基于)[^\n。；！？]{0,20}?(?:上传|附件|这份|这套|该|原有?)"
+                         r"[^\n。；！？]{0,15}?(?:模板|样[版板])[^\n。；！？]{0,14}?(?:生成|做|制作|填|替换|回填)", intent)
+            or re.search(rf"{attached_word_source}\s*(?:的\s*)?(?:格式|版式|排版)\s*(?:来)?(?:生成|制作|创建)",
+                         intent, re.IGNORECASE)
+            or re.search(rf"{attached_word_source}[^\n，,。；！？]{{0,12}}(?:生成|制作|创建)"
+                         rf"[^\n。；！？]{{0,32}}(?:{preserve_layout})", intent, re.IGNORECASE)
+            or re.search(r"(?:复刻|克隆)[^\n。；！？]{0,12}(?:Word|\.docx?\b|版式|布局|排版|模板|样[版板])"
+                         r"|(?:保持|保留|沿用)原(?:有|来)?(?:版式|排版|布局)[^\n。；！？]{0,18}(?:换|替换|回填|填充)"
+                         r"|(?:只|仅)(?:换|替换|更新|填充)[^\n。；！？]{0,15}(?:保持|保留|沿用)原(?:有|来)?(?:版式|排版|布局)",
+                         intent, re.IGNORECASE)
+        )
+
+    def _execute_docx_layout(self, action, file_paths, template_file, plan, output_name):
         from src.core.storage import get_current_conversation_dir
         from src.services.word import fill_layout, inspect_layout
 
         if action not in {"inspect", "fill"}:
             return {"success": False, "error": "请指定 DOCX 样版操作 inspect 或 fill。"}
-        if not isinstance(file_paths, list) or len(file_paths) != 1:
-            return {"success": False, "error": "请在 file_paths 中提供一份 DOCX 样版。"}
+        if template_file is None and isinstance(file_paths, list) and len(file_paths) == 1:
+            template_file = file_paths[0]
+        if not isinstance(template_file, str) or not template_file.strip():
+            return {"success": False, "error": "请用 template_file 指定一份 DOCX 模板（附件路径或 file_id）。"}
         if action == "fill" and (
             not isinstance(plan, dict) or not any(plan.get(key) for key in ("fields", "tables", "cell_updates"))
         ):
             return {"success": False, "error": "请提供包含实际写入项的 layout_plan。"}
 
         try:
-            source = self._resolve_layout_source(file_paths[0])
-        except (OSError, ValueError):
+            source = self._resolve_layout_source(template_file.strip())
+        except (OSError, ValueError, RuntimeError):
             return {"success": False, "error": "样版不可访问，请使用当前会话中已授权的文件。"}
         if source.suffix.lower() != ".docx":
             return {"success": False, "error": "样版复刻操作仅接受 DOCX 文件。"}
@@ -294,21 +353,32 @@ class WordProcessTool(BaseTool):
             name = self._safe_output_name(output_name) or self._safe_output_name(f"{source.stem}_filled")
             destination = get_current_conversation_dir() / f"{uuid4().hex}.docx"
             report = fill_layout(source, destination, plan)
+            layout = report["layout"]
+            summary = {
+                "fields_filled": report["fields_filled"],
+                "tables": report["tables"][:20],
+                "content_verified": report["content_verified"],
+                "layout": {"identical": layout["identical"], "difference_count": len(layout["differences"])}
+                if layout is not None else None,
+            }
             if not report["ok"]:
                 return {
                     "success": False, "operation": "layout_fill",
                     "error": "样版回填未通过校验，请核对字段和定位计划。",
+                    **summary,
                     "error_codes": list(dict.fromkeys(error["code"] for error in report["errors"])),
                     "missing_required": [self._layout_field_name(key) for key in report["missing_required"][:20]],
                     "unmatched_locators": [
                         {"field": self._layout_field_name(item["field"]), "index": item["index"]}
                         for item in report["unmatched_locators"][:20]
                     ],
+                    "diagnostics": [self._layout_diagnostic(item) for item in report["errors"][:20]],
                 }
             return {
                 "success": True, "operation": "layout_fill", "file_path": report["output"],
                 "file_name": name, "file_size": destination.stat().st_size,
-                "fields_filled": report["fields_filled"], "tables": report["tables"],
+                **summary,
+                "matches": [self._layout_diagnostic(item) for item in report["matches"][:20]],
             }
         except Exception:
             logger.exception("DOCX 样版操作失败")
@@ -338,7 +408,23 @@ class WordProcessTool(BaseTool):
 
     @staticmethod
     def _layout_field_name(key):
-        return key if isinstance(key, str) and re.fullmatch(r"[\w.-]{1,64}", key) else None
+        return key if isinstance(key, str) and re.fullmatch(r"[\w.-]{1,64}|T\d+ 合计", key) else None
+
+    def _layout_diagnostic(self, item):
+        result = {key: item[key] for key in ("code", "index", "table", "expected_count", "actual_count", "affected_count")
+                  if key in item}
+        if "field" in item:
+            result["field"] = self._layout_field_name(item["field"])
+        if "locations" in item:
+            locations = []
+            for location in item["locations"][:10]:
+                if isinstance(location, str) and re.fullmatch(r"P\d+|[HF]\d+-\d+|T\d+ R\d+ C\d+", location):
+                    locations.append(location)
+                elif isinstance(location, dict) and re.fullmatch(r"/word/(?:document|(?:header|footer)\d+)\.xml",
+                                                                  location.get("part", "")):
+                    locations.append({"part": location["part"], "paragraph_index": location["paragraph_index"]})
+            result["locations"] = locations
+        return result
 
     def _normalize_input(
         self,
@@ -404,6 +490,7 @@ class WordProcessTool(BaseTool):
         file_paths: Optional[List[str]],
         instruction: Optional[str] = None,
         content_type: Optional[str] = None,
+        attachment_intent: Optional[str] = None,
     ) -> Dict:
         """通过内部 LLM 路由决定操作类型和参数。
 
@@ -424,7 +511,9 @@ class WordProcessTool(BaseTool):
 
         try:
             router = self._get_router()
-            return await router.route(context, file_paths)
+            # Attachment operations are inferred from purpose, not from the supplied body.
+            routing_text = attachment_intent if file_paths and attachment_intent is not None else context
+            return await router.route(routing_text, file_paths)
         except Exception as e:
             logger.opt(exception=True).error(f"[WordProcess] LLM 路由异常: {e}")
             return {"task": "", "error": f"路由服务异常: {e}"}
@@ -441,14 +530,18 @@ class WordProcessTool(BaseTool):
             return None
 
         paths = file_paths or []
+        intent = instruction or self._legacy_intent(context)
+        explicit_generation = self._is_word_generation_instruction(intent)
+        builtin_style = bool(re.search(r"(?:内建|内置|默认)(?:的)?(?:样式|模板)", self._without_negated_intent(intent)))
         has_word_file = any(str(p).lower().endswith((".doc", ".docx")) for p in paths)
-        if has_word_file:
+        has_file_id = any(str(p).startswith("file_") and not Path(p).suffix for p in paths)
+        if (has_word_file or has_file_id) and not (explicit_generation and builtin_style):
             return None
 
         markdown_body = self._extract_markdown_body(context)
         explicit_markdown_to_word = (
             (content_type or "").lower() in ("markdown", "md")
-            and self._is_word_generation_instruction(instruction or context)
+            and explicit_generation
         )
         if not explicit_markdown_to_word and not self._looks_like_markdown_document(markdown_body):
             return None

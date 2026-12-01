@@ -13,8 +13,20 @@ _RUN = qn("w:r")
 _HYPERLINK = qn("w:hyperlink")
 _FIELD_CHAR = qn("w:fldChar")
 _BREAK, _CARRIAGE_RETURN, _TAB = map(qn, ("w:br", "w:cr", "w:tab"))
-_HARD_BOUNDARIES = set(map(qn, ("w:drawing", "w:pict", "w:object", "w:instrText")))
+_HARD_BOUNDARIES = set(map(qn, (
+    "w:drawing", "w:pict", "w:object", "w:instrText", "w:noBreakHyphen",
+    "w:footnoteReference", "w:endnoteReference", "w:sym",
+)))
+_PROTECTED_WRAPPERS = set(map(qn, ("w:fldSimple", "w:sdt", "w:ins", "w:del", "w:smartTag", "w:customXml")))
 _REPLACEMENT_CONTROLS = re.compile(r"(\r\n|[\r\n\t])")
+
+
+class OverlappingEdits(ValueError):
+    pass
+
+
+def normalize_line_breaks(value):
+    return value.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _set_text(node, value):
@@ -59,8 +71,16 @@ class TextGroup:
     def schedule(self, start, end, value):
         for old_start, old_end, _ in self.edits:
             if start == old_start or (start < old_end and old_start < end):
-                raise ValueError("重叠的文本定位")
+                raise OverlappingEdits("重叠的文本定位")
         self.edits.append((start, end, value))
+
+    def expected_text(self):
+        parts = []
+        previous = 0
+        for start, end, value in sorted(self.edits):
+            parts.extend((self.text[previous:start], normalize_line_breaks(value)))
+            previous = end
+        return "".join(parts) + self.text[previous:]
 
     def apply(self):
         for start, end, value in sorted(self.edits, reverse=True):
@@ -74,6 +94,23 @@ class TextGroup:
                 prefix = current[:max(0, start - node_start)]
                 suffix = current[max(0, end - node_start):]
                 yield from _write_value(node, prefix, value if index == first else "", suffix)
+
+
+def paragraph_content(paragraph, replacements, appended):
+    """Project text and inline controls directly from an OOXML paragraph."""
+    def collect(node):
+        if node.tag == TEXT_TAG:
+            return replacements.get(node, node.text or "")
+        if node.tag in (_TAB, _CARRIAGE_RETURN, _BREAK) and node.getparent().tag == _RUN:
+            if node.tag == _TAB:
+                return "\t"
+            if node.tag == _CARRIAGE_RETURN or node.get(qn("w:type"), "textWrapping") == "textWrapping":
+                return "\n"
+        if node is not paragraph and node.tag == qn("w:p"):
+            return ""
+        return "".join(collect(child) for child in node)
+
+    return collect(paragraph) + appended.get(paragraph, "")
 
 
 def text_groups(paragraph):
@@ -120,7 +157,7 @@ def text_groups(paragraph):
             for run in element.iterchildren(_RUN):
                 visit(run)
             separate()
-        elif element.tag == qn("w:fldSimple"):
+        elif element.tag in _PROTECTED_WRAPPERS:
             separate()
     flush()
     return groups

@@ -239,23 +239,24 @@ class TestMdSourceGuard:
 class TestRoutingPromptAndDescription:
     """路由 prompt 新规则与工具描述更新"""
 
-    def test_routing_prompt_contains_template_file_rule(self):
-        """ROUTING_PROMPT_PREFIX 含 template_file 规则与格式参考关键词"""
+    def test_template_intent_is_routed_to_layout_inspection(self):
         from src.tools.word.word_router import ROUTING_PROMPT_PREFIX
 
         assert "template_file" in ROUTING_PROMPT_PREFIX
-        assert "格式" in ROUTING_PROMPT_PREFIX
-        assert "docx" in ROUTING_PROMPT_PREFIX
+        assert '"task": "layout_inspect"' in ROUTING_PROMPT_PREFIX
+        assert '"template_file":' not in ROUTING_PROMPT_PREFIX
 
-    def test_routing_prompt_contains_template_file_example(self):
-        """示例区有 template_file 用法示例 JSON"""
-        from src.tools.word.word_router import ROUTING_PROMPT_PREFIX
+    def test_router_accepts_inspection_as_a_standalone_operation(self):
+        from src.tools.word.word_router import WordRouter
 
-        assert '"template_file"' in ROUTING_PROMPT_PREFIX
+        router = WordRouter()
+        assert router._parse_response('{"task": "layout_inspect"}')["task"] == "layout_inspect"
+        assert router._parse_response('{"task": "layout_inspect,md_to_word"}')["task"] == ""
 
-    def test_tool_description_no_forbid_statement(self):
-        """工具描述不再包含「不要向用户索要模板路径」"""
-        from src.tools.word.word_process_tool import TOOL_DESCRIPTION
+    def test_tool_schema_exposes_template_role_and_builtin_generation(self):
+        from src.tools.word.word_process_tool import WordProcessTool
 
-        assert "不要向用户索要模板路径" not in TOOL_DESCRIPTION
-        assert "格式参考" in TOOL_DESCRIPTION
+        tool = WordProcessTool().to_tool_definition()
+        assert "template_file" in tool["input_schema"]["properties"]
+        assert "内建样式" in tool["description"]
+        assert 'layout_action="inspect", template_file=' in tool["description"]
