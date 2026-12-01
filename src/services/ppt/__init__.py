@@ -3,4 +3,9 @@
 from .models import PptArtifact, PptContext, PptRequest, PptResult
 from .service import PptService
 
-__all__ = ["PptArtifact", "PptContext", "PptRequest", "PptResult", "PptService"]
+from .vi_models import AnalyzeTemplateRequest, EditPptRequest, FillTemplateRequest, GenerateViRequest
+
+__all__ = [
+    "AnalyzeTemplateRequest", "EditPptRequest", "FillTemplateRequest", "GenerateViRequest",
+    "PptArtifact", "PptContext", "PptRequest", "PptResult", "PptService",
+]

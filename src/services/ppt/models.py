@@ -104,12 +104,13 @@ class PptContext:
     output_dir: Path
     image_root: Path
     planner: Callable[[], "PPTPlanner"] | None = None
+    asset_roots: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
 class PptArtifact:
     path: str
-    role: Literal["primary", "editable", "high_fidelity"]
+    role: Literal["primary", "editable", "high_fidelity", "preview"]
 
 
 @dataclass(frozen=True)
@@ -126,3 +127,5 @@ class PptResult:
     export_mode: str | None = None
     screenshots: list[dict[str, Any]] | None = None
     image_slide_count: int | None = None
+    details: dict[str, Any] | None = None
+    partial: bool = False

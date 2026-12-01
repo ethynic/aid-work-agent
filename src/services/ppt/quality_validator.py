@@ -14,7 +14,7 @@ from typing import Any
 
 from PIL import Image
 from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE, MSO_SHAPE_TYPE
 from pptx.exc import PackageNotFoundError
 
 
@@ -33,6 +33,7 @@ class PPTQualityValidator:
         editable_ratio: float | None = None,
         warnings: list[str] | None = None,
         strict: bool = False,
+        vi_layout: bool = False,
     ) -> dict[str, Any]:
         path = Path(pptx_path)
         report_warnings = list(dict.fromkeys(warnings or []))
@@ -51,7 +52,7 @@ class PPTQualityValidator:
                 errors.append("PPTX 文件损坏或无法打开")
             else:
                 summary["openable"] = True
-                structural_layout, structure = self._inspect_presentation(prs)
+                structural_layout, structure = self._inspect_presentation(prs, vi_layout=vi_layout)
                 summary.update(structure)
                 if structure["slide_count"] == 0:
                     errors.append("PPTX 不包含幻灯片")
@@ -116,7 +117,9 @@ class PPTQualityValidator:
         self._write_artifacts(path, effective_layout, report)
         return report
 
-    def _inspect_presentation(self, prs: Presentation) -> tuple[dict, dict]:
+    def _inspect_presentation(
+        self, prs: Presentation, *, vi_layout: bool = False
+    ) -> tuple[dict, dict]:
         slides: list[dict] = []
         object_count = 0
         empty_count = 0
@@ -144,8 +147,17 @@ class PPTQualityValidator:
                     or bounds["x"] + bounds["w"] > width
                     or bounds["y"] + bounds["h"] > height
                 )
-                out_of_bounds_count += int(out_of_bounds)
                 shape_type = self._shape_type(shape)
+                if vi_layout and shape_type == "text" and self._is_vi_quote_mark(shape):
+                    shape_type = "shape"
+                # The VI backgrounds reuse intentionally off-canvas glows.
+                # Their blank drawing objects do not take up content space.
+                if (vi_layout and out_of_bounds and shape_type == "shape"
+                        and shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE
+                        and shape.auto_shape_type == MSO_AUTO_SHAPE_TYPE.OVAL
+                        and shape._element.xpath("./p:spPr/a:solidFill/a:srgbClr/a:alpha")):
+                    out_of_bounds = False
+                out_of_bounds_count += int(out_of_bounds)
                 readable = True
                 if shape.shape_type in {
                     MSO_SHAPE_TYPE.PICTURE,
@@ -197,6 +209,15 @@ class PPTQualityValidator:
         }
 
     @staticmethod
+    def _is_vi_quote_mark(shape) -> bool:
+        # The VI quote layout uses a translucent, oversized opening quote
+        # as a backdrop. Existing skill output uses the same decoration.
+        return (
+            shape.text.strip() == "“"
+            and bool(shape._element.xpath(".//a:srgbClr/a:alpha"))
+        )
+
+    @staticmethod
     def _shape_type(shape) -> str:
         if shape.shape_type in {
             MSO_SHAPE_TYPE.PICTURE,
@@ -207,7 +228,7 @@ class PPTQualityValidator:
             return "table"
         if getattr(shape, "has_chart", False):
             return "chart"
-        if getattr(shape, "has_text_frame", False):
+        if getattr(shape, "has_text_frame", False) and shape.text.strip():
             return "text"
         return "shape"
 

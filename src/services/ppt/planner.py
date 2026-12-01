@@ -56,6 +56,25 @@ SYSTEM_PROMPT = f"""你是一个专业的PPT内容规划师。根据用户输入
 {{"title":"PPT标题","theme":"theme_id","slides":[...]}}"""
 
 
+AUTO_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+    "4. 目录页必须列出所有 section",
+    "4. 短简报无需目录，较长汇报才列出章节",
+).replace(
+    "5. 每 3-5 个内容页之间插入一个 section 分隔页",
+    "5. 只在叙事需要时插入 section；短稿封面后可直接进入结论",
+).replace(
+    "7. 标题不超过 20 字；单条文本不超过 30 字",
+    "7. 页标题用不超过 20 字的可验证判断；要点过长时按句意分页，并保留事实、单位和来源",
+) + """
+
+无模板制作与材料约束：
+- 根据目的和受众确定每页结论及依据。仅有题目时写方法、行动和决策要点，不编企业业绩、案例、客户或具体数值。
+- 有真实时序用原生 line chart，有数值分类对比用 bar chart，需查精确值用 table。单位放 chart/table 页的 unit，输入给出的出处原文放 source；没有给出处时省略 source。
+- 缺数字时选 bullets、comparison 或 timeline，不填零值、示例值、占位词。为同一份稿固定主题。
+- 长大纲保留每条业务要求、限定条件、数值、图片图注。必要时拆成多页，可以分段引用原文，避免用泛化总结替代原文证据。
+- 图片页保留图注，并用用户材料说明图片支撑什么结论。尾页给出已提供的行动、责任或决策。"""
+
+
 class PPTPlanner:
     """调用入口提供的模型，并用同一入口的回调记录用量。"""
 
@@ -65,9 +84,12 @@ class PPTPlanner:
 
     async def plan_from_topic(self, topic: str, slide_count: Optional[int] = None,
                               theme_id: Optional[str] = None,
-                              images: Optional[List["ImageAsset"]] = None) -> Dict[str, Any]:
+                              images: Optional[List["ImageAsset"]] = None,
+                              *, instruction: str | None = None) -> Dict[str, Any]:
         """从主题生成大纲。"""
         prompt = f"请为以下主题生成一份PPT大纲：{topic}"
+        if instruction:
+            prompt += f"\n制作目的与受众：{instruction}"
         if slide_count:
             prompt += f"\n期望页数：约{slide_count}页"
         if theme_id:
@@ -76,27 +98,30 @@ class PPTPlanner:
             from src.services.ppt.image_assets import format_image_resources
             prompt += f"\n\n{format_image_resources(images)}"
 
-        return await self._call_llm(prompt)
+        return await self._call_llm(prompt, AUTO_SYSTEM_PROMPT)
 
     async def plan_from_content(self, content: str,
                                 theme_id: Optional[str] = None,
-                                images: Optional[List["ImageAsset"]] = None) -> Dict[str, Any]:
+                                images: Optional[List["ImageAsset"]] = None,
+                                *, instruction: str | None = None, auto: bool = False) -> Dict[str, Any]:
         """从 Markdown 内容生成大纲。"""
         prompt = f"请将以下内容转换为PPT大纲：\n\n{content}"
+        if instruction:
+            prompt += f"\n\n制作目的与受众：{instruction}"
         if theme_id:
             prompt += f"\n指定主题 id：{theme_id}"
         if images:
             from src.services.ppt.image_assets import format_image_resources
             prompt += f"\n\n{format_image_resources(images)}"
 
-        return await self._call_llm(prompt)
+        return await self._call_llm(prompt, AUTO_SYSTEM_PROMPT if auto else SYSTEM_PROMPT)
 
-    async def _call_llm(self, prompt: str) -> Dict[str, Any]:
+    async def _call_llm(self, prompt: str, system_prompt: str) -> Dict[str, Any]:
         """调用 LLM 并解析 JSON 结果。"""
         gateway = self._get_gateway()
 
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ]
 

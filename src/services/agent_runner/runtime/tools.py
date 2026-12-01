@@ -370,6 +370,9 @@ class ToolDispatcher:
                     if result is None:
                         raise RuntimeError("LOCAL_TOOL_MISSING_RESULT")
                 else:
+                    if execution_call.name == "ppt_process":
+                        # The Runner materializes uploads and file checkouts into this execution's workspace.
+                        context = context.derive(skill_workdir=state.resources.get("workspace"))
                     result = await self.executor.execute(execution_call.name, execution_call.arguments, context=context)
                 if isinstance(result, DispatchResult):
                     terminal = result

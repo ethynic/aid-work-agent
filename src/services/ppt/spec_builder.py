@@ -6,6 +6,7 @@
 """
 
 from copy import deepcopy
+from math import isfinite
 from typing import Any
 
 from src.services.ppt.layout_registry import Frame, LAYOUT_IDS, get_layout
@@ -38,26 +39,29 @@ class SlideDeckSpecBuilder:
         theme_id = plan.get("theme") or plan.get("theme_id")
         if theme_id is not None:
             self.theme = get_ppt_theme(str(theme_id))
+        prepared = self.prepare_plan(plan)
+        slides = [
+            self._build_slide(index, page["layout"], page)
+            for index, page in enumerate(prepared["slides"], start=1)
+        ]
+        return SlideDeckSpec(title=prepared["title"], warnings=prepared["warnings"], slides=slides)
+
+    def prepare_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Share capacity and data repair with the Python fallback."""
         title = self._text(plan.get("title"), "演示文稿")
         raw_slides = plan.get("slides")
         if not isinstance(raw_slides, list) or not raw_slides:
             raise ValueError("planner output must contain slides")
 
         warnings = [str(item) for item in plan.get("warnings", []) if str(item).strip()]
-        normalized: list[tuple[str, dict[str, Any]]] = []
+        normalized: list[dict[str, Any]] = []
         for source_index, raw in enumerate(raw_slides, start=1):
             data = deepcopy(raw) if isinstance(raw, dict) else {}
             layout = self._resolve_layout(data, source_index, warnings)
             self._truncate_scalar_fields(data, layout, source_index, warnings)
-            normalized.extend(
-                (layout, page) for page in self._split_slide(data, layout, source_index, warnings)
-            )
+            normalized.extend(self._split_slide(data, layout, source_index, warnings))
 
-        slides = [
-            self._build_slide(index, layout, data)
-            for index, (layout, data) in enumerate(normalized, start=1)
-        ]
-        return SlideDeckSpec(title=title, warnings=warnings, slides=slides)
+        return {**plan, "title": title, "warnings": warnings, "slides": normalized}
 
     def _resolve_layout(
         self, data: dict[str, Any], source_index: int, warnings: list[str],
@@ -111,16 +115,28 @@ class SlideDeckSpecBuilder:
     ) -> list[dict[str, Any]]:
         density = get_layout(layout_id).density
         if layout_id in {"bullets", "timeline", "image"}:
-            return self._split_list_field(
+            pages = self._split_list_field(
                 data, "points", density.max_items, density.max_item_chars,
                 source_index, warnings,
             )
+            if layout_id == "image":
+                for page in pages[1:]:
+                    page["layout"] = "bullets"
+                    page.pop("image_path", None)
+            return pages
         if layout_id == "toc":
             return self._split_list_field(
                 data, "sections", density.max_items, density.max_item_chars,
                 source_index, warnings, item_fields=("title",),
             )
         if layout_id == "stat":
+            data["stats"] = [
+                item for item in self._as_list(data.get("stats"))
+                if isinstance(item, dict) and self._text(item.get("value"), "")
+                and self._text(item.get("label"), "")
+            ]
+            if not data["stats"]:
+                return self._qualitative_page(data, source_index, warnings, "指标")
             return self._split_list_field(
                 data, "stats", density.max_items, density.max_item_chars,
                 source_index, warnings, item_fields=("value", "label", "trend"),
@@ -130,21 +146,71 @@ class SlideDeckSpecBuilder:
         if layout_id == "chart":
             return self._split_chart(data, density.max_items, density.max_item_chars, source_index, warnings)
         if layout_id in {"comparison", "summary"}:
-            fields = ("takeaways", "next_steps") if layout_id == "summary" else ()
-            if fields:
-                for field in fields:
-                    self._limit_nested_list(data, field, density.max_items, density.max_item_chars, source_index, warnings)
-            else:
-                for field in ("left", "right"):
-                    side = data.get(field)
-                    if isinstance(side, dict):
-                        self._truncate_field(
-                            side, "title", density.max_item_chars, source_index, warnings,
-                            path=f"{field}.title",
-                        )
-                        self._limit_nested_list(side, "items", density.max_items, density.max_item_chars, source_index, warnings, prefix=field)
-            return [data]
+            return self._split_paired(data, layout_id, source_index, warnings)
         return [data]
+
+    @staticmethod
+    def _as_list(value: Any) -> list:
+        return value if isinstance(value, list) else []
+
+    @staticmethod
+    def _paragraph_parts(value: Any, limit: int) -> list[str]:
+        text = str(value).strip()
+        if not text or text in {"暂无数据", "待补充", "请输入内容", "请输入标题", "待定"}:
+            return []
+        parts = []
+        while len(text) > limit:
+            window = text[:limit]
+            boundary = max(window.rfind(mark) for mark in "。；！？，、\n") + 1
+            cut = boundary if boundary >= limit // 2 else limit
+            parts.append(text[:cut].strip())
+            text = text[cut:].strip()
+        if text:
+            parts.append(text)
+        return parts
+
+    def _qualitative_page(self, data, source_index, warnings, visual):
+        warnings.append(f"slide[{source_index}] {visual}缺少有效数据，改为要点页")
+        data["layout"] = "bullets"
+        if not data.get("points"):
+            data["points"] = [data[field] for field in ("lead", "caption", "intro") if data.get(field)]
+        return self._split_slide(data, "bullets", source_index, warnings)
+
+    def _split_paired(self, data, layout_id, source_index, warnings):
+        density = get_layout(layout_id).density
+        groups = {}
+        for field in ("takeaways", "next_steps") if layout_id == "summary" else ("left", "right"):
+            if layout_id == "summary":
+                content = data
+                name = field
+            else:
+                content = data.get(field)
+                content = content if isinstance(content, dict) else {}
+                name = "items"
+            groups[field] = [
+                part for item in self._as_list(content.get(name))
+                for part in self._paragraph_parts(item, density.max_item_chars)
+            ]
+
+        pages = []
+        capacity = density.max_items
+        total = max(1, *(len(items) for items in groups.values()))
+        for offset in range(0, total, capacity):
+            page = deepcopy(data)
+            for field, items in groups.items():
+                chunk = items[offset:offset + capacity]
+                if layout_id == "summary":
+                    page[field] = chunk
+                else:
+                    side = page.get(field)
+                    side = side if isinstance(side, dict) else {}
+                    page[field] = {**side, "items": chunk}
+            if offset:
+                page["title"] = self._continued_title(data.get("title"), density.max_title_chars)
+            pages.append(page)
+        if len(pages) > 1:
+            warnings.append(f"slide[{source_index}].{layout_id} split into {len(pages)} slides")
+        return pages
 
     def _split_list_field(
         self, data: dict[str, Any], field: str, capacity: int, char_limit: int,
@@ -153,10 +219,20 @@ class SlideDeckSpecBuilder:
         raw_items = data.get(field)
         if not isinstance(raw_items, list) or not raw_items:
             return [data]
-        items = [
-            self._normalize_item(item, item_fields, char_limit, source_index, field, warnings)
-            for item in raw_items
-        ]
+        if item_fields:
+            items = [
+                self._normalize_item(item, item_fields, char_limit, source_index, field, warnings)
+                for item in raw_items
+            ]
+        else:
+            items = [
+                part for item in raw_items if isinstance(item, (str, int, float))
+                for part in self._paragraph_parts(item, char_limit)
+            ]
+        if not items:
+            data[field] = []
+            return [data]
+
         pages = []
         for offset in range(0, len(items), capacity):
             page = deepcopy(data)
@@ -194,24 +270,6 @@ class SlideDeckSpecBuilder:
             return self._truncate(text, limit)
         return text
 
-    def _limit_nested_list(
-        self, container: dict[str, Any], field: str, capacity: int, char_limit: int,
-        source_index: int, warnings: list[str], prefix: str = "",
-    ) -> None:
-        items = container.get(field)
-        if not isinstance(items, list):
-            return
-        normalized = [
-            self._normalize_item(item, (), char_limit, source_index, f"{prefix}.{field}".strip("."), warnings)
-            for item in items[:capacity]
-        ]
-        container[field] = normalized
-        if len(items) > capacity:
-            warnings.append(
-                f"slide[{source_index}].{prefix + '.' if prefix else ''}{field} "
-                f"truncated to {capacity} items"
-            )
-
     def _split_table(
         self, data: dict[str, Any], capacity: int, char_limit: int,
         source_index: int, warnings: list[str],
@@ -220,10 +278,11 @@ class SlideDeckSpecBuilder:
         if not isinstance(rows, list) or not rows:
             table = data.get("table")
             rows = table.get("rows") if isinstance(table, dict) else None
-        if not isinstance(rows, list) or not rows:
-            data["rows"] = [["暂无数据"]]
-            return [data]
-        source_rows = [row for row in rows if isinstance(row, list)]
+        if not isinstance(rows, list) or len(rows) < 2:
+            return self._qualitative_page(data, source_index, warnings, "表格")
+        source_rows = [row for row in rows if isinstance(row, list) and row]
+        if len(source_rows) < 2:
+            return self._qualitative_page(data, source_index, warnings, "表格")
         invalid_row_count = len(rows) - len(source_rows)
         if invalid_row_count:
             warnings.append(
@@ -266,17 +325,17 @@ class SlideDeckSpecBuilder:
     ) -> list[dict[str, Any]]:
         chart = data.get("chart")
         if not isinstance(chart, dict):
-            return [data]
-        raw_labels = chart.get("labels") or []
+            return self._qualitative_page(data, source_index, warnings, "图表")
+        raw_labels = self._as_list(chart.get("labels"))
         labels = [self._truncate(str(item), char_limit) for item in raw_labels]
-        if not labels:
-            return [data]
+        if not labels or any(not label.strip() for label in labels):
+            return self._qualitative_page(data, source_index, warnings, "图表")
         if any(len(str(item)) > char_limit for item in raw_labels):
             warnings.append(
                 f"slide[{source_index}].chart.labels truncated to {char_limit} characters"
             )
         valid_series = []
-        for series_index, series in enumerate(chart.get("series") or [], start=1):
+        for series_index, series in enumerate(self._as_list(chart.get("series")), start=1):
             if not isinstance(series, dict):
                 warnings.append(
                     f"slide[{source_index}].chart.series[{series_index}] ignored: invalid object"
@@ -289,6 +348,10 @@ class SlideDeckSpecBuilder:
                     "value count does not match labels"
                 )
                 continue
+            if any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                   or not isfinite(value) for value in values):
+                warnings.append(f"slide[{source_index}].chart.series[{series_index}] ignored: invalid value")
+                continue
             valid_series.append({
                 "name": self._truncate(
                     str(series.get("name") or f"系列 {series_index}"), char_limit
@@ -296,8 +359,7 @@ class SlideDeckSpecBuilder:
                 "values": values,
             })
         if not valid_series:
-            valid_series = [{"name": "数据", "values": [0 for _ in labels]}]
-            warnings.append(f"slide[{source_index}].chart used zero-value fallback series")
+            return self._qualitative_page(data, source_index, warnings, "图表")
         pages = []
         for offset in range(0, len(labels), capacity):
             page = deepcopy(data)
@@ -407,10 +469,16 @@ class SlideDeckSpecBuilder:
 
     def _bullets(self, data: dict[str, Any]) -> list:
         layout = get_layout("bullets")
-        return self._title(data, layout, "内容") + self._card(
-            layout.slots["body"], "核心要点", self._list(data.get("points")), self.theme.card_tint,
-            layout.font_sizes["panel_title"], layout.font_sizes["body"],
-        )
+        nodes = self._title(data, layout, "内容")
+        if points := self._list(data.get("points")):
+            nodes.extend(self._card(
+                layout.slots["body"], "", points, self.theme.card_tint,
+                layout.font_sizes["panel_title"], layout.font_sizes["body"],
+            ))
+        if caption := data.get("caption"):
+            nodes.append(TextNode(x=0.85, y=7.03, w=11.6, h=0.31, text=caption,
+                                  font_size=11, color=self.theme.muted))
+        return nodes
 
     def _stats(self, data: dict[str, Any]) -> list:
         theme = self.theme
@@ -433,9 +501,12 @@ class SlideDeckSpecBuilder:
         slots = (("left", theme.card_tint), ("right", theme.card_tint_accent))
         for slot, tint in slots:
             side = data.get(slot) if isinstance(data.get(slot), dict) else {}
+            values = self._list(side.get("items"))
+            if not values:
+                continue
             nodes.extend(self._card(
                 layout.slots[slot], self._text(side.get("title"), ""),
-                self._list(side.get("items")), tint,
+                values, tint,
                 layout.font_sizes["panel_title"], layout.font_sizes["body"],
             ))
         return nodes
@@ -463,19 +534,17 @@ class SlideDeckSpecBuilder:
     def _chart(self, data: dict[str, Any]) -> list:
         layout = get_layout("chart")
         chart = data.get("chart") if isinstance(data.get("chart"), dict) else {}
-        labels = [str(item) for item in chart.get("labels") or ["项目 A", "项目 B"]]
+        labels = [str(item) for item in chart["labels"]]
         series = []
         for i, item in enumerate(chart.get("series") or []):
             if isinstance(item, dict):
                 values = item.get("values", item.get("data", []))
                 if len(values) == len(labels):
                     series.append(ChartSeries(name=str(item.get("name") or f"系列 {i + 1}"), values=values))
-        if not series:
-            series = [ChartSeries(name="数据", values=[0 for _ in labels])]
         return self._title(data, layout, "图表") + [
             ChartNode(**self._pos(layout.slots["chart"]), chart_type=self._chart_type(chart.get("type")),
                       labels=labels, series=series, chart_colors=self.theme.chart_palette())
-        ]
+        ] + self._evidence_line(data)
 
     def _table(self, data: dict[str, Any]) -> list:
         theme = self.theme
@@ -497,7 +566,18 @@ class SlideDeckSpecBuilder:
                       font_size=layout.font_sizes["body"],
                       color=theme.ink, header_fill=theme.primary, header_color="FFFFFF",
                       border_color=theme.line, zebra_color=theme.card_tint)
+        ] + self._evidence_line(data)
+
+    def _evidence_line(self, data: dict[str, Any]) -> list:
+        fields = [
+            value if value.startswith((f"{label}：", f"{label}:")) else f"{label}：{value}"
+            for key, label in (("unit", "单位"), ("source", "来源"))
+            if (value := self._text(data.get(key), ""))
         ]
+        if not fields:
+            return []
+        return [TextNode(x=0.85, y=7.03, w=11.6, h=0.31, text="    ".join(fields),
+                         font_size=11, color=self.theme.muted)]
 
     def _image(self, data: dict[str, Any]) -> list:
         """图片页：等比适配（contain）嵌入左框，右侧浅色卡片承载图注。"""
@@ -505,7 +585,7 @@ class SlideDeckSpecBuilder:
         layout = get_layout("image")
         nodes = self._title(data, layout, "图表解读")
         points = self._list(data.get("points"))
-        caption = self._text(data.get("caption"), "") if not points else ""
+        caption = self._text(data.get("caption"), "")
         frame = layout.slots["image"]
         if data.get("image_path"):
             # 白卡承托图表（上游 PNG 自带米色底，与主题浅底直排会显脏；白底卡片统一观感）
@@ -516,10 +596,11 @@ class SlideDeckSpecBuilder:
                                    path=str(data["image_path"])))
         cap_frame = layout.slots["caption"]
         card = Frame(cap_frame.x - 0.25, cap_frame.y - 0.25, cap_frame.w + 0.5, cap_frame.h + 0.5)
-        if points or caption:
-            # 与 _card 同款行分布 + 垂直居中，图注不再堆在顶部
-            nodes.extend(self._card(card, "图表解读", points or ([caption] if caption else []),
-                                    theme.card_tint, 16, layout.font_sizes["body"]))
+        if points:
+            nodes.extend(self._card(card, "", points, theme.card_tint, 16, layout.font_sizes["body"]))
+        if caption:
+            nodes.append(TextNode(x=0.85, y=7.03, w=11.6, h=0.31, text=caption,
+                                  font_size=11, color=theme.muted))
         return nodes
 
     def _summary(self, data: dict[str, Any]) -> list:

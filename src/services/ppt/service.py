@@ -19,6 +19,7 @@ from src.services.ppt.image_assets import (
 from src.services.ppt.input_normalizer import NormalizedPptInput, PptInputNormalizer
 from src.services.ppt.models import PptArtifact, PptContext, PptRequest, PptResult
 from src.services.ppt.ppt_config import get_ppt_config
+from src.services.ppt.vi_models import PptViRequest
 
 if TYPE_CHECKING:
     from src.services.ppt.planner import PPTPlanner
@@ -30,8 +31,13 @@ class PptService:
     def __init__(self):
         self._normalizer = PptInputNormalizer()
 
-    async def process(self, request: PptRequest, context: PptContext) -> PptResult:
-        """处理已经过入口校验的请求，file_paths 由调用方解析和授权。"""
+    async def process(self, request: PptRequest | PptViRequest, context: PptContext) -> PptResult:
+        """处理入口已校验的请求，传统 file_paths 由调用方解析和授权。"""
+        if not isinstance(request, PptRequest):
+            from src.services.ppt.vi_operations import process_vi_operation
+
+            return await asyncio.to_thread(process_vi_operation, request, context)
+
         normalized = self._normalizer.normalize(**request.model_dump(exclude={"images"}))
         if not normalized.content and not normalized.file_paths:
             return PptResult(False, error="请提供主题或内容（content），或提供模板文件（file_paths）")
@@ -249,9 +255,13 @@ class PptService:
             else mode
         )
         if merged_mode == "outline_to_pptx":
-            plan = await planner.plan_from_content(content, images=images)
+            plan = await planner.plan_from_content(
+                content, images=images, instruction=normalized.instruction, auto=True
+            )
         else:
-            plan = await planner.plan_from_topic(content or "演示文稿", images=images)
+            plan = await planner.plan_from_topic(
+                content or "演示文稿", images=images, instruction=normalized.instruction
+            )
 
         if "error" in plan:
             return {"success": False, "error": plan["error"], "mode": merged_mode}
@@ -372,16 +382,16 @@ class PptService:
 
     async def _generate_ppt(self, plan: dict, output_dir: Path) -> dict[str, Any]:
         """根据大纲生成 PPT 文件。"""
+        from src.services.ppt.spec_builder import SlideDeckSpecBuilder
         from src.services.ppt.theme import get_theme
 
         config = get_ppt_config()
+        builder = SlideDeckSpecBuilder()
         if config.renderer == "pptxgenjs":
-            from src.services.ppt.spec_builder import SlideDeckSpecBuilder
-
             try:
                 if not await asyncio.to_thread(self._check_node_renderer_ready):
                     raise RuntimeError("node renderer unavailable")
-                spec = SlideDeckSpecBuilder().from_planner(plan)
+                spec = await asyncio.to_thread(builder.from_planner, plan)
                 return await asyncio.to_thread(self._render_node_spec, spec, output_dir)
             except Exception as e:
                 logger.error(f"[PptService] PptxGenJS 渲染失败: {type(e).__name__}")
@@ -394,16 +404,20 @@ class PptService:
                 )
 
         theme = get_theme(plan.get("theme_id"), plan.get("style", "soft"))
-        output_path = await asyncio.to_thread(self._render_python, plan, theme, output_dir)
+        prepared = builder.prepare_plan(plan)
+        output_path = await asyncio.to_thread(self._render_python, prepared, theme, output_dir)
 
         result = {
             "success": True,
             "file_path": output_path,
-            "slide_count": len(plan.get("slides", [])),
+            "slide_count": len(prepared["slides"]),
             "renderer": "python_pptx",
         }
+        warnings = prepared["warnings"]
         if config.renderer == "pptxgenjs":
-            result["warnings"] = [warning]
+            warnings = [warning, *warnings]
+        if warnings:
+            result["warnings"] = warnings
 
         return result
 
@@ -435,6 +449,7 @@ class PptService:
                 "node_count": qa.get("node_count", 0),
             },
             "_layout_qa": qa,
+            "warnings": spec.warnings,
         }
 
     def _apply_quality_validation(self, result: dict[str, Any]) -> dict[str, Any]:

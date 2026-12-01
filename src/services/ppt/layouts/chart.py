@@ -4,6 +4,7 @@
 使用 python-pptx 原生图表 API 创建柱状图、折线图、饼图。
 """
 
+from src.services.ppt.layouts.content import _render_evidence
 from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH
 from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect, add_page_number,
@@ -49,6 +50,7 @@ def render_chart(slide, data: dict, theme: PPTTheme, index: int, total: int):
             font_size=12, color=theme.accent,
         )
 
+    _render_evidence(slide, data, theme)
     add_page_number(slide, index, total, color=theme.secondary)
 
 

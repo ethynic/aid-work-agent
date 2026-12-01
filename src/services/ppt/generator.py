@@ -39,7 +39,10 @@ class PPTGenerator:
             raise ValueError("PPT 大纲中没有任何页面")
 
         for i, slide_data in enumerate(slides):
-            slide_type = slide_data.get("type", "content")
+            layout = slide_data.get("layout")
+            slide_type = slide_data.get("type") or (
+                layout if layout in {"cover", "toc", "section", "summary"} else "content"
+            )
             self._create_slide(slide_type, slide_data, i + 1, total)
 
         output_path = self._save(plan.get("title", "presentation"), output_dir)

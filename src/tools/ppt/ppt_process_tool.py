@@ -4,16 +4,44 @@ import asyncio
 from pathlib import Path
 from typing import Any, Dict
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from src.services.ppt import PptContext, PptRequest, PptResult, PptService
 from src.services.ppt.models import ImageAssetInput as ImageAssetInput
+from src.services.ppt.vi_models import PptOperation, VI_REQUEST_MODELS
 from src.tools.base import BaseTool
 from src.tools.ppt._legacy_context import get_ppt_output_dir
+from src.tools.ppt.template_analysis_view import template_analysis_view
 
 
 class PptProcessInput(PptRequest):
-    pass
+    operation: PptOperation | None = Field(
+        None, description="generate（默认），generate_vi，analyze_template，fill_template，edit"
+    )
+    slides: list[dict[str, Any]] | None = Field(
+        None, description="generate_vi 的原生版式页，每页含 role 和该版式所需槽位"
+    )
+    template: str | None = Field(None, description="VI/分析/填充用 .pptx 模板路径")
+    analysis_cursor: str | None = Field(
+        None,
+        pattern=r"^(catalog:[0-9]{1,9}|(slides|layouts):[0-9]{1,9}(:[0-9]{1,9}){0,2})$",
+        description="仅 analyze_template 使用。大模板先返回目录，传 next_cursor 或 slides:0 / layouts:0 按零基索引读取。",
+    )
+    brand: str | None = Field(None, description="可选品牌色，六位十六进制 HEX")
+    accent: str | None = Field(None, description="可选强调色，六位十六进制 HEX")
+    preview: bool | None = Field(None, description="是否生成逐页 VI PNG 预览")
+    embed_fonts: bool | None = Field(None, description="是否嵌入商用免费字体")
+    deck_spec: dict[str, Any] | None = Field(None, description="fill_template 的模板页/占位符指令")
+    keep_template_slides: bool | None = Field(None, description="填充时是否保留原模板页")
+    source: str | None = Field(None, description="edit 使用的 .pptx 原稿")
+    ops: list[dict[str, Any]] | None = Field(None, description="edit 顺序应用的操作列表，页码从 1 开始")
+    palette: dict[str, str] | None = Field(None, description="edit 可指定 gold/top/bottom 颜色")
+
+    @model_validator(mode="after")
+    def require_content_or_file(self):
+        if self.operation in (None, "generate"):
+            return super().require_content_or_file()
+        return self
 
 
 TOOL_DESCRIPTION = """PPT生成工具。根据用户需求生成可编辑的 PowerPoint 演示文稿(.pptx)。
@@ -40,7 +68,12 @@ TOOL_DESCRIPTION = """PPT生成工具。根据用户需求生成可编辑的 Pow
   path（本租户存储内的图片文件路径，如 artifacts 的 download_path）、title（图片标题）、
   caption（图片说明：该图展示什么数据、支撑什么结论，三项必填）；图片将以 image 页
   编排进 PPT，仅主题/大纲模式支持
-工具会自动判断模式并生成PPT。
+- 显式操作可用：generate_vi（slides，可选 template/brand/accent/preview/embed_fonts），
+  analyze_template（template），fill_template（template/deck_spec/keep_template_slides），
+  edit（source/ops，可选 palette）。模板和原稿先用 cp 或 checkout_session_file 备好再传路径。
+  分析返回可填对象信息；大模板按 analysis_cursor 读取来源页或版式。结构化制作和编辑直接渲染。
+  preview_file_paths 可逐页交付。
+工具会自动判断默认生成模式。
 
 📦 生成文件后必须用 cp 注册下载（重要）：
 本工具生成 .pptx 文件后（返回结果中含 file_path），必须紧接着调用 cp 工具完成交付，
@@ -75,6 +108,7 @@ class PptProcessTool(BaseTool):
         return get_ppt_output_dir()
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        from src.tools.context import current_tool_execution_context
         from src.tools.ppt.image_assets import resolve_tenant_root
 
         try:
@@ -82,17 +116,31 @@ class PptProcessTool(BaseTool):
         except ValidationError as error:
             return {"success": False, "error": self._format_validation_error(error)}
 
+        if request_model := VI_REQUEST_MODELS.get(payload.operation):
+            try:
+                request = request_model.model_validate(payload.model_dump(exclude_none=True))
+            except ValidationError as error:
+                field = ".".join(map(str, error.errors()[0]["loc"]))
+                return {"success": False, "error": f"{payload.operation} 参数无效：{field}"}
+        else:
+            request = PptRequest.model_validate(payload.model_dump(include=set(PptRequest.model_fields)))
+
         try:
             output_dir = await asyncio.to_thread(self._get_output_dir)
         except (OSError, ValueError):
             return {"success": False, "error": "PPT生成失败，请检查输入内容或稍后重试"}
 
+        tool_context = current_tool_execution_context()
+        workspace = Path(tool_context.skill_workdir) if tool_context and tool_context.skill_workdir else None
         context = PptContext(
             output_dir=output_dir,
             image_root=Path(resolve_tenant_root()),
             planner=self._get_planner,
+            asset_roots=(workspace,) if workspace is not None else (),
         )
-        result = await self._service.process(payload, context)
+        result = await self._service.process(request, context)
+        if result.success and result.mode == "analyze_template":
+            return template_analysis_view(result.details["analysis"], payload.analysis_cursor)
         return self._tool_result(result)
 
     @staticmethod
@@ -101,7 +149,11 @@ class PptProcessTool(BaseTool):
         for field in ("error", "qa_summary", "alternate_qa_summary", "warnings"):
             if (value := getattr(result, field)) is not None:
                 response[field] = value
-        if not result.success:
+        if result.details:
+            response.update(result.details)
+        if result.partial:
+            response["partial"] = True
+        if not result.success or not result.artifacts:
             return response
 
         response["file_path"] = result.artifacts[0].path
@@ -114,10 +166,14 @@ class PptProcessTool(BaseTool):
             response["screenshots"] = result.screenshots
             if len(result.artifacts) > 1:
                 response["alternate_file_path"] = result.artifacts[1].path
+        elif result.mode == "edit":
+            message = "已部分应用 PPT 编辑操作" if result.partial else "已应用 PPT 编辑操作"
         else:
             message = f"已生成PPT，共 {result.slide_count} 页"
             if result.image_slide_count is not None:
                 message += f"，编排图片 {result.image_slide_count} 页"
+        if previews := [item.path for item in result.artifacts if item.role == "preview"]:
+            response["preview_file_paths"] = previews
         if result.mode != "template":
             response["renderer"] = result.renderer
         response["message"] = message
@@ -131,6 +187,10 @@ class PptProcessTool(BaseTool):
             for item in error.errors()
             if item.get("loc")
         }
+        if "analysis_cursor" in invalid_fields:
+            return "analysis_cursor 无效，请使用分析结果返回的 next_cursor，或 slides:0、layouts:0"
+        if "operation" in invalid_fields:
+            return "operation 不受支持，请使用 generate、generate_vi、analyze_template、fill_template 或 edit"
         if "content_type" in invalid_fields:
             return "content_type 不受支持，请使用 auto、text、markdown、html 或 slide_deck_spec"
         if "export_mode" in invalid_fields:

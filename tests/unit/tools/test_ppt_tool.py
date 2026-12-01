@@ -17,12 +17,12 @@ class FakePlanner:
         self.content_calls = []
         self.images_seen = []
 
-    async def plan_from_topic(self, topic, slide_count=None, theme_id=None, images=None):
+    async def plan_from_topic(self, topic, slide_count=None, theme_id=None, images=None, **kwargs):
         self.topic_calls.append(topic)
         self.images_seen.append(images)
         return self.plan
 
-    async def plan_from_content(self, content, theme_id=None, images=None):
+    async def plan_from_content(self, content, theme_id=None, images=None, **kwargs):
         self.content_calls.append(content)
         self.images_seen.append(images)
         return self.plan

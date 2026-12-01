@@ -4,10 +4,12 @@
 支持 bullets / stat / comparison / timeline / image 五种子布局。
 """
 
+from pptx.util import Inches, Pt
+
 from src.services.ppt.theme import PPTTheme, CANVAS_WIDTH, CANVAS_HEIGHT
 from src.services.ppt.utils import (
     set_slide_bg, add_textbox, add_shape_rect,
-    add_shape_rounded_rect, add_page_number, truncate_text,
+    add_shape_rounded_rect, add_page_number, parse_color, truncate_text,
 )
 
 
@@ -33,10 +35,44 @@ def render_content(slide, data: dict, theme: PPTTheme, index: int, total: int):
         "stat": _render_stat,
         "comparison": _render_comparison,
         "timeline": _render_timeline,
+        "table": _render_table,
     }.get(layout, _render_bullets)
 
     renderer(slide, data, theme)
+    _render_evidence(slide, data, theme)
     add_page_number(slide, index, total, color=theme.secondary)
+
+
+def _render_evidence(slide, data: dict, theme: PPTTheme):
+    fields = [
+        str(data[key]) if str(data[key]).startswith(f"{label}：") else f"{label}：{data[key]}"
+        for key, label in (("unit", "单位"), ("source", "来源"))
+        if data.get(key)
+    ]
+    if fields:
+        add_textbox(slide, "    ".join(fields), x=0.8, y=6.7, w=11.6, h=0.32,
+                    font_size=10, color=theme.secondary)
+
+
+def _render_table(slide, data: dict, theme: PPTTheme):
+    rows = data.get("rows")
+    if not rows:
+        return
+    cols = len(rows[0])
+    row_height = min(0.59, 4.72 / len(rows))
+    table = slide.shapes.add_table(
+        len(rows), cols, Inches(0.85), Inches(1.55), Inches(11.6), Inches(row_height * len(rows)),
+    ).table
+    for row_index, values in enumerate(rows):
+        for col_index, value in enumerate(values):
+            cell = table.cell(row_index, col_index)
+            cell.text = str(value)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = parse_color(theme.primary if row_index == 0 else theme.bg)
+            paragraph = cell.text_frame.paragraphs[0]
+            paragraph.font.size = Pt(12)
+            paragraph.font.bold = row_index == 0
+            paragraph.font.color.rgb = parse_color("FFFFFF" if row_index == 0 else theme.secondary)
 
 
 # ── bullets：要点列表 ──

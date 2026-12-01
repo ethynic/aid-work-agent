@@ -246,17 +246,21 @@ flowchart LR
 
 Phase 1 中，[PptService](../../../src/services/ppt/service.py) 已接管通用规划、资源处理、渲染与 QA。模型网关、用量回调和目录由入口传入。Node 包及构建产物继续使用 [renderer-node](../../../src/tools/ppt/renderer-node/) 下的既有目录和构建命令，Python 的依赖探测与 Node 启动共用同一路径。应用镜像提供 Node 和 Chromium，渲染器依赖及 dist 由工作区提供。
 
+Phase 2 的 VI 实现在 [vi_engine](../../../src/services/ppt/vi_engine/) 中，沿用已有 14 种原生版式和字体度量。服务及旧技能共用源码发行包内已有的思源黑体、Noto Sans 和 OFL 许可证，加载与技能注册无关。服务的字体嵌入将字体封装为 EOT，并写入呈现文档的 OPC package 关系。对旧生成稿编辑时，新副本会转换历史透明度并保留嵌入字体。[Microsoft 的字体部件说明](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/ea097c57-5794-4624-b08e-017b47051b1d) · [EOT 文件格式](https://www.w3.org/submissions/EOT/)
+
 ### 11.3 操作与输入
 
-Phase 1 入口为 `PptService.process(request, context)`。Tool 增加可选 `operation`，省略时沿第 2–3 节处理；显式操作按各自 schema 验证，优先于按扩展名猜测。HTTP 建议以 `POST /api/ppt/process` 接受同一操作语义。按操作选定输入模型，避免要求编辑或分析请求提供旧的 `content`。
+服务入口为 `PptService.process(request, context)`。Tool 支持可选 `operation`，省略时沿第 2–3 节处理；显式操作按各自 schema 验证，优先于按扩展名猜测。HTTP 建议以 `POST /api/ppt/process` 接受同一操作语义。按操作选定输入模型，避免要求编辑或分析请求提供旧的 `content`。
 
 | operation | 输入 | 服务动作和输出 |
 |---|---|---|
 | `generate`（旧调用默认） | 原有 instruction/content/content_type/file_paths/images/export_mode 等 | 无模板主题、大纲进入 §11.4 的制作流程；模板自动套版、spec 与 HTML 继续按原语义执行。HTML both 返回两份有角色标记的产物。 |
 | `generate_vi` | `slides`（沿用 role 和对应槽位）、可选 `template`、brand/accent、preview、embed_fonts | 提取或选用默认 VI，按 role 排版，生成原生 PPTX；按需返回分页预览、字体处理与 VI 摘要。结构化页直接渲染。 |
-| `analyze_template` | `template` | 返回模板的版式、来源页与可填对象标识，供下一步引用。 |
+| `analyze_template` | `template`，Tool 可加 `analysis_cursor` | 返回版式、来源页和可填对象。Tool 大模板按目录、页或版式索引读取，Service 返回完整分析。 |
 | `fill_template` | `template`、现有 template_fill 的 `deck_spec`、keep_template_slides | 按模板分析结果填指定占位符，或复制指定页并替换内容。 |
 | `edit` | `source`、沿用 edit_spec 的 `ops` 和可选 palette | 对已生成的 VI 文稿依次应用改字、设文本、加页、换页、删页、移页、换色。页码从 1 开始，返回新文件及逐项结果。 |
+
+Tool 的模板分析单次响应最多 16,000 字符。常规模板一调用返回完整 JSON，超过上限返回目录。可传 `analysis_cursor="slides:7"` 或 `"layouts:1"` 读取零基索引对应的完整条目，超限条目沿响应的 `next_cursor` 逐段读取。Tool 复用 Runner 已有的完整内容标记，避免通用截断拆坏此 JSON。
 
 三种结构化输入分开校验：通用 SlideDeckSpec 描述节点和坐标，VI slides 描述内容角色，模板 deck_spec 引用模板自身对象。它们各有既有渲染器，保留原表示可避免丢失母版关系或把文字栅格化。已有 VI 成品可直接作为编辑源，兼容性不依赖新加的标识。
 
@@ -287,8 +291,8 @@ Phase 1 入口为 `PptService.process(request, context)`。Tool 增加可选 `op
 
 ### 11.5 文件、结果与失败语义
 
-- HTTP 的模板、源文档和图片均以文件 ID 引用。入口使用已登录主体核对现有文件访问权，将文件物化至请求目录；VI 页、编辑新增页、底层 spec 等嵌套图片同样解析。内联 HTML 保留资源访问限制。服务按调用方给定的图片根目录验证图片，附件路径由调用方负责解析和授权。Phase 1 的 Tool 沿用先以 cp 准备 workspace 附件的调用约定及原有 file_paths 读取行为。HTTP 入口实现时按文件权属显式解析 file ID。
-- API 每次写入独立目录，输出名只影响下载名。现有 Tool 沿用会话产物目录。编辑显式指定新输出，保护原件。现有编辑器可能部分成功，保留 applied 和逐项警告，响应明确标记 partial；未匹配文本须报告零命中。失败不能被表述为全部完成。
+- HTTP 的模板、源文档和图片均以文件 ID 引用。入口使用已登录主体核对现有文件访问权，将文件物化至请求目录；VI 页、编辑新增页、底层 spec 等嵌套图片同样解析。内联 HTML 保留资源访问限制。默认生成沿用图片根目录和旧 file_paths 读取行为。显式 VI、填充和编辑按调用方的授权工作区与输出目录解析模板、原稿及嵌套图片。Runner 将当前执行已登记的附件工作区注入 ppt_process，同一执行的上传附件和会话检出文件可直接传入。Tool 仍可通过 cp 准备输入，HTTP 入口按文件权属解析 file ID。
+- API 每次写入独立目录，输出名只影响下载名。Tool 的传统生成沿用会话产物目录。显式 VI、填充和编辑使用会话目录下独立的请求子目录，编辑始终生成新副本。现有编辑器可能部分成功，保留 applied 和逐项警告，响应明确标记 partial；未匹配文本须报告零命中。失败不能被表述为全部完成。
 - 服务返回产物角色、内部路径、页数、渲染器、QA 与 warnings，分析操作仅返回结构。Tool 投影为原有 file_path、alternate_file_path 等字段，由 Agent 用 cp 登记。API 将通过 QA 的产物存放到现有下载存储并逐项登记所有者，响应使用 file_id、download_url 和角色，隐藏宿主路径。登记失败返回明确错误并清理本次未交付文件。现有严格 QA 拒交条件继续用于对应模式；VI 按原生版式验证，预期的品牌装饰叠放不能直接判作失败。
 - HTTP 入参错误返回 422，无权访问的文件沿用现有文件接口的不可见响应，依赖不可用返回 503，错误仅含可交付的原因。能力依赖按操作加载，HTML 开关只约束 HTML 转换，公开响应过滤路径和原始异常。
 - Tool 从工具执行上下文绑定网关；PPT 规划器通过入口注入的回调分别记录首次与重试的用量。API 优先开放确定性操作；需要模型的请求待身份、模型和用量归属打通后启用。CPU/阻塞渲染移出 API 事件循环，沿用渲染超时。首版复用当前执行环境，按计划用代表性输入测量是否达到重工具接入条件。

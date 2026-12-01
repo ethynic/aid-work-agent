@@ -260,7 +260,7 @@ def test_builder_is_stable_and_splits_over_capacity_with_auditable_warnings():
     assert all(node.text.count("\n") < get_layout("bullets").density.max_items for node in body_nodes)
 
 
-def test_builder_splits_table_and_chart_and_truncates_dense_comparison():
+def test_builder_splits_table_chart_and_comparison_without_dropping_items():
     plan = {
         "title": "密度",
         "slides": [
@@ -276,7 +276,10 @@ def test_builder_splits_table_and_chart_and_truncates_dense_comparison():
 
     assert [slide.layout for slide in spec.slides].count("table") == 3
     assert [slide.layout for slide in spec.slides].count("chart") == 2
-    assert any("left.items truncated to 4 items" in item for item in spec.warnings)
+    comparisons = [slide for slide in spec.slides if slide.layout == "comparison"]
+    assert len(comparisons) == 2
+    assert [node.text for node in comparisons[1].nodes if node.type == "text"].count("• E") == 2
+    assert any("comparison split into 2 slides" in item for item in spec.warnings)
 
 
 def test_planner_sanitizer_emits_only_layout_ids_and_removes_coordinates():
@@ -386,4 +389,5 @@ def test_continued_titles_stay_bounded_and_chart_fallback_is_traced():
         title = next(node.text for node in slide.nodes if node.type == "text")
         assert len(title) <= get_layout(slide.layout).density.max_title_chars
     assert any("value count does not match labels" in warning for warning in spec.warnings)
-    assert any("zero-value fallback series" in warning for warning in spec.warnings)
+    assert any("图表缺少有效数据" in warning for warning in spec.warnings)
+    assert not any(node.type == "chart" for node in spec.slides[-1].nodes)
