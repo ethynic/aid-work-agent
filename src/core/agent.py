@@ -19,10 +19,14 @@ from src.config.settings import settings
 _last_images = ContextVar("legacy_agent_response_images", default=())
 
 class AgentResponse(str):
-    def __new__(cls, text, images=(), files=()):
+    def __new__(cls, text, images=(), files=(), trace_id=None):
         result = super().__new__(cls, text)
         result.images = tuple(dict(image) for image in images)
         result.files = tuple(dict(file) for file in files)
+        # Runner 路径带回的当轮 trace_id（tr_<runner_id>，worker.py 侧确定性约定），
+        # 供渠道侧 trigger_recap 把 recap LLM/工具 span 追加进当轮 trace；
+        # 兼容 Agent 路径为 None（trigger_recap 回退 record_service.trace_collector 提取）
+        result.trace_id = trace_id
         return result
 
 class Agent:

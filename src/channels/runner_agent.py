@@ -301,7 +301,11 @@ class ChannelRunnerAgent:
                              if isinstance(item, dict) and item.get('file_id')]
                     return AgentResponse(result.get('output') or '',
                                          result.get('images') or snapshot.get('images') or [],
-                                         files)
+                                         files,
+                                         # 当轮 attempt trace 的确定性 id（worker 侧
+                                         # trace_id = 'tr_'+runner_id，渠道会话无 attempt
+                                         # 后缀），供 trigger_recap 追加 recap span
+                                         trace_id='tr_' + runner_id)
                 if row['status']=='waiting':
                     wait = _clarification_wait(snapshot.get('waiting')) or {}
                     if reply_wait_id and wait.get('wait_id') != reply_wait_id:

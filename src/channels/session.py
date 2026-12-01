@@ -1761,6 +1761,10 @@ class ChannelSessionManager:
                         assistant_reply=response_text,
                         round_message_id=user_msg_id,
                         record_service=record_service,
+                        # Runner 路径 AgentResponse（result.response_text）带回当轮
+                        # trace id（tr_<runner_id>）；兼容 Agent 路径为 None，
+                        # trigger_recap 回退 collector 提取
+                        trace_id=getattr(result.response_text, "trace_id", None),
                     )
                 except Exception as e:
                     logger.warning(f"后端日志：recap 触发失败（不影响对话）session={session_id}: {e}")
