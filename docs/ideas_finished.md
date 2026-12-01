@@ -202,6 +202,7 @@
 | 20261201-1545 | 企微本地消息 Unicode 文本兼容 | ✅ 已完成开发，Unicode 回查和旧游标续读通过。 | [设计](design/wecom/wecom-cli-localdb-design.md#p16-本地消息-unicode-文本兼容2026-12-01) | [计划](plans/plan-wecom-cli-localdb.md#p16-本地消息-unicode-文本兼容2026-12-01) |
 | 20261117-1415 | 微信 CLI 移除本地 OCR | ✅ 已完成开发，原生名称定位复用发送搜索，签名包和便携包已清除 OCR 和内置 Python。 | [设计](design/weixin/weixin-cli-design.md#13-移除本地-ocr) | — |
 | 20261117-0932 | 微信 CLI 添加好友 | ✅ 已完成开发，真实好友申请与扣费待验。 | [设计](design/weixin/weixin-cli-design.md#12-本机添加好友) | — |
+| 20261201-1630 | 企微账号句柄快照有限重扫 | ✅ 已完成开发，真实句柄竞态与账号隔离回归通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p18-账号句柄快照有限重扫2026-12-01) |
 | 20261107-0949 | 企微搜索门禁真机回炉 | ✅ 已完成开发；CLI 真机通过，Agent 工具调度待验。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w28-搜索门禁真机回炉2026-11-07) |
 | 20261201-1601 | 企微本地库运行时轻量验收 | ✅ 已完成开发，WAL 回放、索引漏项和大库回查验证通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p17-本地库运行时轻量验收2026-12-01) |
 | 20261107-1004 | 企微发送前复制诊断 | ✅ 已完成开发 | 记录标题、正文、双点和剪贴板变化，真机捕获正文回读失败。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w29-标题复制剪贴板诊断2026-11-07) |

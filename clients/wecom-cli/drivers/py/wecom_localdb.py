@@ -3044,6 +3044,7 @@ def _account_from_message_paths(pid, paths):
 def cmd_active_account(pid):
     """只查询操作主窗口所属 WXWork 的磁盘句柄路径，不读库内容/进程内存，不提权。
     持有进程句柄直到枚举结束；任一文件路径无法确认或进程已退出均不返回部分证据。
+    句柄在枚举后失效时重取一次完整快照。
     ProcessHandleInformation (51) 避免扫描系统全部进程的句柄。
     """
     if sys.platform != 'win32':
@@ -3094,34 +3095,51 @@ def cmd_active_account(pid):
         with open(__file__, 'rb') as own_file:
             own_handle = msvcrt.get_osfhandle(own_file.fileno())
             file_type = next(e.type for e in snapshot(k.GetCurrentProcess()) if e.handle == own_handle)
-        paths = []
-        for entry in snapshot(proc):
-            if entry.type != file_type:
-                continue
-            handle = w.HANDLE()
-            if not k.DuplicateHandle(proc, entry.handle, k.GetCurrentProcess(), c.byref(handle), 0, False, 2):
-                return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-            try:
-                c.set_last_error(0)
-                file_kind = k.GetFileType(handle)
-                if file_kind == 0 and c.get_last_error() != 0:
-                    return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                if file_kind != 1:  # FILE_TYPE_DISK；跳过管道，避免路径查询阻塞
+        def collect_paths(entries):
+            paths = []
+            for entry in entries:
+                if entry.type != file_type:
                     continue
-                path = c.create_unicode_buffer(32768)
-                n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)
-                if not n or n >= len(path):
+                handle = w.HANDLE()
+                c.set_last_error(0)
+                if not k.DuplicateHandle(proc, entry.handle, k.GetCurrentProcess(), c.byref(handle), 0, False, 2):
+                    raise c.WinError(c.get_last_error())
+                try:
+                    c.set_last_error(0)
+                    file_kind = k.GetFileType(handle)
+                    file_error = c.get_last_error() if file_kind == 0 else 0
+                    if file_error:
+                        raise c.WinError(file_error)
+                    if file_kind != 1:  # FILE_TYPE_DISK；跳过管道，避免路径查询阻塞
+                        continue
+                    path = c.create_unicode_buffer(32768)
+                    c.set_last_error(0)
+                    n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)
+                    if not n:
+                        raise c.WinError(c.get_last_error())
+                    if n >= len(path):
+                        raise OSError('HANDLE_QUERY_FAILED')
+                    value = path.value
+                    if value.startswith('\\\\?\\UNC\\'):
+                        value = '\\\\' + value[8:]
+                    elif value.startswith('\\\\?\\'):
+                        value = value[4:]
+                    if re.search(r'\\\d+\\Data\\message\.db$', value, re.IGNORECASE) and not os.path.isfile(value):
+                        raise OSError('HANDLE_QUERY_FAILED')
+                    paths.append(value)
+                finally:
+                    k.CloseHandle(handle)
+            return paths
+
+        for attempt in range(2):
+            entries = snapshot(proc)
+            try:
+                paths = collect_paths(entries)
+                break
+            except OSError as error:
+                # ERROR_INVALID_HANDLE：快照里的句柄已失效，丢弃本轮全部路径，重扫同一进程。
+                if attempt or getattr(error, 'winerror', None) != 6:
                     return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                value = path.value
-                if value.startswith('\\\\?\\UNC\\'):
-                    value = '\\\\' + value[8:]
-                elif value.startswith('\\\\?\\'):
-                    value = value[4:]
-                if re.search(r'\\\d+\\Data\\message\.db$', value, re.IGNORECASE) and not os.path.isfile(value):
-                    return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                paths.append(value)
-            finally:
-                k.CloseHandle(handle)
         exit_code = w.DWORD()
         if not k.GetExitCodeProcess(proc, c.byref(exit_code)) or exit_code.value != 259:
             return {'ok': False, 'error': 'PROCESS_EXITED'}
