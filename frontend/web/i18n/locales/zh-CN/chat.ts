@@ -226,6 +226,70 @@ export default {
     contentLoadFailed: '文件内容加载失败，请尝试下载查看',
     docLoadFailed: '文档预览加载失败，请尝试下载查看',
   },
+  greeting: {
+    // 静态空态配置（utils/sessionGreetings.ts）：summaryKey/labelKey 引用此节；
+    // message 为填入输入框的预设消息（发给智能体的数据，不翻译）
+    default: {
+      summary: '输入您的问题或任务，AI助手将为您处理。可以上传文件进行智能分析。',
+      weeklyReport: '帮我写一份周报',
+      analyzeFile: '分析上传的文件',
+    },
+    recruiting: {
+      summary: '在您本机已登录的 BOSS 直聘上执行招聘操作，支持筛选简历、打招呼、接收简历、标记不合适等。',
+      filterResume: '帮我筛选简历',
+      organizeTasks: '帮我整理招聘任务',
+    },
+    video: {
+      summary: '会话式视频创作，支持脚本精修与敏捷生成双模式，并可沉淀到企业素材库、视频库与提示词库。',
+      writeScript: '帮我写视频脚本',
+      generateShort: '生成一段短视频',
+    },
+    travel: {
+      summary: '提供行程建议、费用咨询与报价服务，覆盖国内与出境旅游咨询。',
+      planItinerary: '规划三日游行程',
+      queryQuote: '查询路线报价',
+    },
+    afterSales: {
+      summary: '处理订单查询、退换货、商品使用问题等售后服务，支持工单管理。',
+      queryLogistics: '查询订单物流',
+      returnExchange: '处理退换货',
+    },
+    competitor: {
+      summary: '基于深度搜索研究竞品，生成可预览的 HTML 竞品分析报告。',
+      researchCompetitor: '调研一个竞品',
+      analysisReport: '生成竞品分析报告',
+    },
+    complaint: {
+      summary: '专业受理客户投诉，智能分类、快速响应安抚、推荐解决方案并升级预警。',
+      handleComplaint: '处理一条投诉',
+      analyzeRisk: '分析高风险投诉',
+    },
+    contract: {
+      summary: '自动完成合同 PDF 解析、基础校验（合同类型、审批单、骑缝章、双方盖章）、EAS 数据比对与审批全流程。',
+      reviewContract: '审核一份归档合同',
+      verifySeal: '校验合同盖章',
+    },
+    followup: {
+      summary: '智能线索分配与跟进管理，支持线索导入、智能分配、自动提醒、跟进分析与转化漏斗。',
+      importLeads: '导入并分配线索',
+      analyzeConversion: '分析跟进转化',
+    },
+    order: {
+      summary: '全流程订单管理，支持订单创建、审批、发货、退货退款等完整生命周期，可对接外部 ERP/OMS 系统。',
+      createOrder: '创建一个新订单',
+      queryLogistics: '查询订单物流',
+    },
+    presales: {
+      summary: '面向 C 端客户的售前咨询：产品讲解、需求挖掘、价格/优惠咨询、促成留资。',
+      productConsult: '解答产品咨询',
+      captureLead: '挖掘需求并留资',
+    },
+    socialMedia: {
+      summary: '面向微信公众号/视频号的社媒运营，支持内容日历、发布计划、内容母版管理、审核交接与运营复盘。',
+      contentPlan: '排下周内容计划',
+      weeklyReview: '复盘本周运营',
+    },
+  },
   wechatGuide: {
     title: '在微信中下载文件',
     copyHint: '微信内置浏览器不支持直接下载文件。请点击「复制下载链接」，切换到系统浏览器后粘贴打开，即可直接下载。',

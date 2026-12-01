@@ -520,7 +520,7 @@
               class="w-4 h-4 rounded-full border border-gray-200 flex-shrink-0"
               :style="{ backgroundColor: getThemePreviewColor(theme.name) }"
             />
-            <span class="flex-1">{{ theme.label }}</span>
+            <span class="flex-1">{{ $t('menu.theme.' + theme.name) }}</span>
             <svg
               v-if="currentTheme === theme.name"
               class="w-4 h-4 text-primary-600 flex-shrink-0"

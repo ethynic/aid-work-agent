@@ -224,6 +224,69 @@ export default {
     contentLoadFailed: 'Failed to load file content. Try downloading instead.',
     docLoadFailed: 'Failed to load document preview. Try downloading instead.',
   },
+  greeting: {
+    // Static empty-state config (utils/sessionGreetings.ts); messages stay Chinese (input seed sent to the agent)
+    default: {
+      summary: 'Type your question or task and the AI assistant will handle it. Upload files for smart analysis.',
+      weeklyReport: 'Write me a weekly report',
+      analyzeFile: 'Analyze an uploaded file',
+    },
+    recruiting: {
+      summary: 'Run recruiting actions on the BOSS Zhipin account logged in on your computer: screen resumes, greet candidates, receive resumes, mark as unfit, and more.',
+      filterResume: 'Screen resumes',
+      organizeTasks: 'Organize my recruiting tasks',
+    },
+    video: {
+      summary: 'Conversational video creation with refine and agile modes; outputs can be saved to the enterprise asset, video, and prompt libraries.',
+      writeScript: 'Write a video script',
+      generateShort: 'Generate a short video',
+    },
+    travel: {
+      summary: 'Itinerary suggestions, cost consultation, and quotes for domestic and outbound travel.',
+      planItinerary: 'Plan a 3-day trip',
+      queryQuote: 'Query route quote',
+    },
+    afterSales: {
+      summary: 'After-sales service covering order tracking, returns and exchanges, and product usage questions, with ticket management.',
+      queryLogistics: 'Track order logistics',
+      returnExchange: 'Handle a return',
+    },
+    competitor: {
+      summary: 'Research competitors with deep search and generate a previewable HTML analysis report.',
+      researchCompetitor: 'Research a competitor',
+      analysisReport: 'Generate analysis report',
+    },
+    complaint: {
+      summary: 'Professional complaint intake: smart categorization, rapid response and reassurance, solution suggestions, and escalation alerts.',
+      handleComplaint: 'Handle a complaint',
+      analyzeRisk: 'Analyze high-risk complaints',
+    },
+    contract: {
+      summary: 'Automates contract PDF parsing, basic checks (type, approval form, seals), EAS data comparison, and the full approval flow.',
+      reviewContract: 'Review an archived contract',
+      verifySeal: 'Verify contract seals',
+    },
+    followup: {
+      summary: 'Smart lead assignment and follow-up management: lead import, smart assignment, auto reminders, and funnel analysis.',
+      importLeads: 'Import & assign leads',
+      analyzeConversion: 'Analyze follow-up conversion',
+    },
+    order: {
+      summary: 'Full-lifecycle order management: creation, approval, shipping, returns and refunds, with external ERP/OMS integration.',
+      createOrder: 'Create a new order',
+      queryLogistics: 'Track order logistics',
+    },
+    presales: {
+      summary: 'Pre-sales consultation for C-end customers: product walkthroughs, need discovery, pricing questions, and lead capture.',
+      productConsult: 'Answer product questions',
+      captureLead: 'Discover needs & capture leads',
+    },
+    socialMedia: {
+      summary: 'Social media operations for WeChat MP / Channels: content calendar, publishing plan, content masters, review handoff, and retrospectives.',
+      contentPlan: 'Plan next week\'s content',
+      weeklyReview: 'Review this week\'s operations',
+    },
+  },
   wechatGuide: {
     title: 'Download file in WeChat',
     copyHint: 'WeChat\'s built-in browser cannot download files directly. Tap "Copy download link", then paste it in a system browser to download.',

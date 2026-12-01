@@ -11,7 +11,7 @@
           class="px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm text-gray-600 hover:border-primary-300 hover:text-primary-600 transition-all disabled:opacity-50"
           @click="fillQuickPrompt(p.message)"
         >
-          {{ p.label }}
+          {{ p.labelKey ? $t(p.labelKey) : p.label }}
         </button>
       </div>
       <!-- 附件预览区（紧凑样式：小内边距/小图标/28px 移除触区，一行可排更多附件） -->
