@@ -404,7 +404,9 @@ const instanceGreeting = computed<SubagentGreeting | null>(() => {
   const prompts = Array.isArray(cur.greeting_prompts) ? cur.greeting_prompts : []
   if (!summary && prompts.length === 0) return null
   return {
-    summary: summary || DEFAULT_GREETING.summary,
+    // DB 实例覆盖为租户配置的原文（不翻译）；summary 缺省回落默认摘要的 i18n key
+    summary: summary || undefined,
+    summaryKey: summary ? undefined : DEFAULT_GREETING.summaryKey,
     prompts: prompts.length > 0 ? prompts : DEFAULT_GREETING.prompts,
   }
 })
@@ -419,10 +421,10 @@ const emptyStateGreeting = computed<SubagentGreeting>(() => {
   const config = greetingForSubagent(currentSubagentType.value)
   if (config) return config
   if (llmGreeting.value) return llmGreeting.value
-  return {
-    summary: currentSubagent.value?.description || DEFAULT_GREETING.summary,
-    prompts: DEFAULT_GREETING.prompts,
-  }
+  // 兜底：智能体 description 为 DB 数据原文；无 description 时用默认摘要 i18n key
+  const desc = currentSubagent.value?.description
+  if (desc) return { summary: desc, prompts: DEFAULT_GREETING.prompts }
+  return { summaryKey: DEFAULT_GREETING.summaryKey, prompts: DEFAULT_GREETING.prompts }
 })
 
 // 监听智能体类型：无实例覆盖且静态配置未命中时向后端请求空态摘要（用递增序号防止旧请求覆盖新智能体）

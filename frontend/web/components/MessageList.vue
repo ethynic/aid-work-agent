@@ -17,16 +17,16 @@
         </div>
         <h3 class="text-lg font-semibold text-gray-800 mb-2">{{ subagentName ? $t('chat.list.startWithAgent', { name: subagentName }) : $t('chat.list.startNew') }}</h3>
         <p class="text-gray-500 max-w-md mb-6 text-sm md:text-base leading-relaxed">
-          {{ greeting?.summary }}
+          {{ displayGreeting?.summary }}
         </p>
-        <div v-if="greeting?.prompts.length" class="flex flex-wrap justify-center gap-3">
+        <div v-if="displayGreeting?.prompts.length" class="flex flex-wrap justify-center gap-3">
           <button
-            v-for="p in greeting.prompts"
-            :key="p.label"
+            v-for="p in displayGreeting.prompts"
+            :key="p.labelKey || p.label || p.message"
             @click="$emit('quick-prompt', p.message)"
             class="px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm text-gray-600 hover:border-primary-300 hover:text-primary-600 hover:shadow-message transition-all"
           >
-            {{ p.label }}
+            {{ p.labelKey ? $t(p.labelKey) : p.label }}
           </button>
         </div>
       </div>
@@ -55,11 +55,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import type { ChatMessage, InputHintState } from '@/types'
 import { DEFAULT_GREETING, type SubagentGreeting } from '@/utils/sessionGreetings'
 import MessageItem from './MessageItem.vue'
 import BaseButton from './ui/BaseButton.vue'
+import { useI18n } from 'vue-i18n'
 
 interface Props {
   messages: ChatMessage[]
@@ -83,6 +84,18 @@ defineEmits<{
   (e: 'history', action: 'older' | 'latest'): void
 }>()
 const containerRef = ref<HTMLElement | null>(null)
+const { t } = useI18n()
+
+// 空态展示翻译：summaryKey/labelKey 静态配置经 t() 渲染；
+// DB 实例覆盖与后端 LLM 生成的 summary/label（已按请求语言本地化）走原文
+const displayGreeting = computed(() => {
+  const g = props.greeting
+  if (!g) return null
+  return {
+    summary: g.summaryKey ? t(g.summaryKey) : (g.summary ?? ''),
+    prompts: g.prompts.map(p => ({ ...p, label: p.labelKey ? t(p.labelKey) : (p.label ?? '') })),
+  }
+})
 
 // 自动滚动到底部
 watch(() => props.messages.length, async () => {
