@@ -535,6 +535,8 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 |------|-------|--------|------|
 | tables[0] | `t_kehuxinxi` | `insert` | 客户主表，单条数据 |
 
+> **tables 元素结构强制**：`tables` 数组每个元素**必须同时包含** `table`（主表表名）与 `method`（`insert`/`update`）两个键，缺任何一个 ERP 后端直接 500（`KeyError: 'table'`），不会静默补默认值；仅 `data` 不能构成合法元素。本要求适用于所有 `module_data_update` 调用（创建、修改、跟进记录写入）。
+
 ### 主表 t_kehuxinxi 字段要求
 
 | 字段 | 类型 | 说明 |
@@ -633,6 +635,14 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 | did | int | 否 | 客户记录 id（修改时建议填） |
 | tables | array | 否 | 仅包含需要修改的字段 |
 | temp | bool | 否 | 是否临时保存，固定为 `false` |
+
+**tables 数组结构**
+
+| 元素 | table | method | 说明 |
+|------|-------|--------|------|
+| tables[0] | `t_kehuxinxi` | `update` | 客户主表，单条数据 |
+
+> **tables 元素结构强制**：每个元素**必须同时包含** `table: "t_kehuxinxi"` 与 `method: "update"` 两个键（照抄请求示例即可），缺任何一个 ERP 后端直接 500（`KeyError: 'table'`）；仅 `data` 不能构成合法元素。
 
 > **身份过滤**：委托登录下，后端在 update 的 where 条件自动追加身份过滤，AI 智能体无法修改他人客户。若 `did` 不属于当前委托人，接口表面返回成功但实际影响 0 行（数据未变），不会报错。
 
@@ -941,6 +951,8 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_data_update
 | 元素 | table | method | 说明 |
 |------|-------|--------|------|
 | tables[0] | `t_lianxijilu` | `insert` | 跟进记录主表，单条数据 |
+
+> **tables 元素结构强制**：每个元素**必须同时包含** `table: "t_lianxijilu"` 与 `method: "insert"` 两个键，缺任何一个 ERP 后端直接 500（`KeyError: 'table'`）；仅 `data` 不能构成合法元素。
 
 ### 主表 t_lianxijilu 字段要求
 
