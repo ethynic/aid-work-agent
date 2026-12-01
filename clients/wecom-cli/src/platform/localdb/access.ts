@@ -29,6 +29,13 @@ export const LOCALDB_FALLBACK_CODES: ReadonlySet<string> = new Set([
   'VERSION_UNSUPPORTED', 'KEY_SCAN_FAILED', 'SNAPSHOT_UNSTABLE', 'LOCALDB_UNAVAILABLE',
 ])
 
+/** 仅标记捕获期间的文件变化。其他 SNAPSHOT_UNSTABLE 保持原终止语义。 */
+export class TransientSnapshotCaptureError extends CodedOperationError {
+  constructor(readonly sourceId: string) {
+    super('SNAPSHOT_UNSTABLE', '本地库快照在有限重试后仍不稳定')
+  }
+}
+
 /** 共享段依赖（LocaldbReadDeps 的超集公共部分；readSession/unread 的 deps 对象直接传入） */
 export interface LocaldbAccessDeps {
   detectInstallFn?: (deps?: DetectInstallDeps) => Promise<InstallInfo>
@@ -247,7 +254,12 @@ export async function prepareDecryptedDbs(
           if (snapshot.ok) break
           if (attempt < 2) await backoff(deps.snapshotRetryMs ?? 300, ctx.signal)
         }
-        if (!snapshot?.ok) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '本地库快照在有限重试后仍不稳定')
+        if (!snapshot?.ok) {
+          if (snapshot?.concurrentChange && getFileId(sourceDb) === sourceId) {
+            throw new TransientSnapshotCaptureError(sourceId)
+          }
+          throw new CodedOperationError('SNAPSHOT_UNSTABLE', '本地库快照在有限重试后仍不稳定')
+        }
         if (logical === 'message' && getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
         if (key === null) key = await scan()
         const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir]
