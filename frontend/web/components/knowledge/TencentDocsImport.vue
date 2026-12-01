@@ -3,14 +3,14 @@
     <main class="flex-1 flex overflow-hidden">
       <div class="flex-1 flex flex-col min-w-0">
         <AppHeader
-          title="腾讯文档导入"
+          :title="$t('knowledge.tdoc.title')"
           :is-logged-in="effectiveIsLoggedIn"
           :user="effectiveUser"
           @toggle-sidebar="handleToggleSidebar"
           @logout="handleLogout"
         >
           <template #menu-items="{ closeMenu }">
-            <button class="block w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goKnowledge(); closeMenu()">返回知识库</button>
+            <button class="block w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goKnowledge(); closeMenu()">{{ $t('knowledge.tdoc.backToKnowledge') }}</button>
           </template>
         </AppHeader>
 
@@ -19,43 +19,43 @@
           <div class="bg-white rounded-xl border border-default p-5 mb-4 flex items-center justify-between">
             <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <span class="text-sm font-medium text-default">腾讯文档账号</span>
+                <span class="text-sm font-medium text-default">{{ $t('knowledge.tdoc.account') }}</span>
                 <BaseBadge v-if="authStatus?.bound" :intent="authStatus.status === 'active' ? 'success' : 'warning'">
-                  {{ authStatus.status === 'active' ? '已绑定' : '已失效' }}
+                  {{ authStatus.status === 'active' ? $t('knowledge.tdoc.boundActive') : $t('knowledge.tdoc.boundExpired') }}
                 </BaseBadge>
-                <BaseBadge v-else intent="neutral">未绑定</BaseBadge>
-                <BaseBadge v-if="authStatus?.bound && authStatus?.auth_type === 'oauth'" intent="info">OAuth 授权</BaseBadge>
+                <BaseBadge v-else intent="neutral">{{ $t('knowledge.tdoc.unbound') }}</BaseBadge>
+                <BaseBadge v-if="authStatus?.bound && authStatus?.auth_type === 'oauth'" intent="info">{{ $t('knowledge.tdoc.oauthBadge') }}</BaseBadge>
               </div>
               <p v-if="authStatus?.bound" class="text-xs text-muted mt-1 truncate">
                 <template v-if="authStatus?.nick">{{ authStatus.nick }}　</template>
-                Client ID：{{ authStatus.client_id_masked }}　Open ID：{{ authStatus.open_id_masked }}
+                {{ $t('knowledge.tdoc.credentialsLine', { clientId: authStatus.client_id_masked, openId: authStatus.open_id_masked }) }}
               </p>
-              <p v-else class="text-xs text-muted mt-1">授权腾讯文档账号后，可批量导入「在线文档」到知识库</p>
+              <p v-else class="text-xs text-muted mt-1">{{ $t('knowledge.tdoc.authHint') }}</p>
             </div>
             <div class="flex gap-2 flex-shrink-0">
               <BaseButton v-if="authStatus?.oauth_enabled" :disabled="isStartingOAuth" size="sm" @click="handleStartOAuth">
-                {{ isStartingOAuth ? '跳转中...' : '授权绑定' }}
+                {{ isStartingOAuth ? $t('knowledge.tdoc.redirecting') : $t('knowledge.tdoc.authorize') }}
               </BaseButton>
-              <BaseButton v-if="authStatus?.bound" size="sm" intent="secondary" @click="openBindModal">更新凭据</BaseButton>
-              <BaseButton v-if="authStatus?.bound" size="sm" intent="danger-ghost" :disabled="unbinding" @click="handleUnbind">解绑</BaseButton>
-              <BaseButton v-else size="sm" intent="secondary" @click="openBindModal">手工绑定</BaseButton>
+              <BaseButton v-if="authStatus?.bound" size="sm" intent="secondary" @click="openBindModal">{{ $t('knowledge.tdoc.updateCredentials') }}</BaseButton>
+              <BaseButton v-if="authStatus?.bound" size="sm" intent="danger-ghost" :disabled="unbinding" @click="handleUnbind">{{ $t('knowledge.tdoc.unbind') }}</BaseButton>
+              <BaseButton v-else size="sm" intent="secondary" @click="openBindModal">{{ $t('knowledge.tdoc.manualBind') }}</BaseButton>
             </div>
           </div>
 
           <!-- 操作行 -->
           <div class="page-toolbar mb-3">
             <div class="page-toolbar-left">
-              <BaseButton :disabled="!authStatus?.bound" @click="openFileModal">从腾讯文档导入</BaseButton>
+              <BaseButton :disabled="!authStatus?.bound" @click="openFileModal">{{ $t('knowledge.tdoc.importFromTdoc') }}</BaseButton>
             </div>
           </div>
 
           <!-- 批次列表 -->
           <div class="bg-white rounded-xl border border-default p-4">
             <div v-if="isLoadingBatches" class="flex items-center justify-center py-12">
-              <span class="text-sm text-muted">加载中...</span>
+              <span class="text-sm text-muted">{{ $t('common.state.loading') }}</span>
             </div>
             <div v-else-if="batches.length === 0" class="empty-state py-12">
-              <p class="text-sm text-muted">暂无导入任务，点击「从腾讯文档导入」创建</p>
+              <p class="text-sm text-muted">{{ $t('knowledge.tdoc.noBatches') }}</p>
             </div>
             <template v-else>
               <div class="table-scroll-wrapper">
@@ -65,7 +65,7 @@
                   </template>
                   <template #progress="{ row }">
                     <span class="text-sm text-default">
-                      成功 {{ row.success_count }} / 失败 {{ row.fail_count }} / 跳过 {{ row.skip_count }} / 共 {{ row.total_count }}
+                      {{ $t('knowledge.tdoc.progressLine', { success: row.success_count, fail: row.fail_count, skip: row.skip_count, total: row.total_count }) }}
                     </span>
                   </template>
                   <template #created_at="{ row }">
@@ -73,13 +73,13 @@
                   </template>
                   <template #actions="{ row }">
                     <div class="flex justify-center gap-1">
-                      <BaseButton size="sm" intent="ghost" class="text-xs whitespace-nowrap" @click="openBatchDetail(row as TdocImportBatch)">详情</BaseButton>
+                      <BaseButton size="sm" intent="ghost" class="text-xs whitespace-nowrap" @click="openBatchDetail(row as TdocImportBatch)">{{ $t('common.button.detail') }}</BaseButton>
                       <BaseButton
                         v-if="row.fail_count > 0 && row.status !== 'running'"
                         size="sm" intent="ghost" class="text-xs whitespace-nowrap"
                         :disabled="retryingBatch"
                         @click="handleRetry(row as TdocImportBatch)"
-                      >重试</BaseButton>
+                      >{{ $t('knowledge.tdoc.retry') }}</BaseButton>
                     </div>
                   </template>
                 </BaseTable>
@@ -99,34 +99,34 @@
     </main>
 
     <!-- 绑定凭据弹框 -->
-    <BaseModal v-model="showBindModal" title="绑定腾讯文档账号" size="md">
+    <BaseModal v-model="showBindModal" :title="$t('knowledge.tdoc.bindModalTitle')" size="md">
       <div class="modal-form">
         <div class="form-field">
           <label class="form-label">Client ID <span class="form-required">*</span></label>
-          <BaseInput v-model="bindForm.client_id" placeholder="腾讯开放平台 Client ID" :state="bindErrors.client_id ? 'error' : 'default'" />
+          <BaseInput v-model="bindForm.client_id" :placeholder="$t('knowledge.tdoc.clientIdPlaceholder')" :state="bindErrors.client_id ? 'error' : 'default'" />
         </div>
         <div class="form-field">
           <label class="form-label">Access Token <span class="form-required">*</span></label>
-          <BaseInput v-model="bindForm.access_token" type="password" placeholder="个人访问令牌" :state="bindErrors.access_token ? 'error' : 'default'" />
+          <BaseInput v-model="bindForm.access_token" type="password" :placeholder="$t('knowledge.tdoc.tokenPlaceholder')" :state="bindErrors.access_token ? 'error' : 'default'" />
         </div>
         <div class="form-field">
           <label class="form-label">Open ID <span class="form-required">*</span></label>
-          <BaseInput v-model="bindForm.open_id" placeholder="授权用户 Open ID" :state="bindErrors.open_id ? 'error' : 'default'" />
+          <BaseInput v-model="bindForm.open_id" :placeholder="$t('knowledge.tdoc.openIdPlaceholder')" :state="bindErrors.open_id ? 'error' : 'default'" />
         </div>
-        <p class="text-xs text-muted">凭据加密存储，不会明文展示或下发</p>
+        <p class="text-xs text-muted">{{ $t('knowledge.tdoc.credentialsEncrypted') }}</p>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showBindModal = false">取消</BaseButton>
-        <BaseButton :disabled="isSavingAuth" @click="handleSaveAuth">{{ isSavingAuth ? '保存中...' : '保存' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showBindModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="isSavingAuth" @click="handleSaveAuth">{{ isSavingAuth ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 文件选择弹框 -->
-    <BaseModal v-model="showFileModal" title="从腾讯文档导入" size="lg" :close-on-overlay="false">
+    <BaseModal v-model="showFileModal" :title="$t('knowledge.tdoc.importFromTdoc')" size="lg" :close-on-overlay="false">
       <div class="flex flex-col gap-3 min-h-[400px]">
         <!-- 面包屑 -->
         <div class="flex items-center gap-1 text-sm flex-wrap">
-          <button class="text-primary-600 hover:underline" @click="navigateFolder(null)">根目录</button>
+          <button class="text-primary-600 hover:underline" @click="navigateFolder(null)">{{ $t('knowledge.tdoc.rootFolder') }}</button>
           <template v-for="(crumb, i) in folderCrumbs" :key="crumb.file_id">
             <span class="text-muted">/</span>
             <button
@@ -137,11 +137,11 @@
         </div>
 
         <div v-if="isLoadingFiles" class="flex items-center justify-center py-16">
-          <span class="text-sm text-muted">加载中...</span>
+          <span class="text-sm text-muted">{{ $t('common.state.loading') }}</span>
         </div>
         <p v-else-if="fileError" class="text-sm text-danger-500 py-8 text-center">{{ fileError }}</p>
         <div v-else-if="files.length === 0" class="empty-state py-16">
-          <p class="text-sm text-muted">当前目录没有文件</p>
+          <p class="text-sm text-muted">{{ $t('knowledge.tdoc.noFiles') }}</p>
         </div>
         <div v-else class="border border-default rounded-lg overflow-y-auto max-h-[45vh]">
           <div
@@ -159,42 +159,42 @@
             <span
               v-if="f.type === 'folder'"
               class="flex-1 min-w-0 truncate text-sm text-primary-600 cursor-pointer hover:underline"
-              :title="`进入目录：${f.title || '(未命名)'}`"
+              :title="$t('knowledge.tdoc.enterFolderTitle', { name: f.title || $t('knowledge.tdoc.unnamed') })"
               @click="enterFolder(f)"
-            >{{ f.title || '(未命名)' }}</span>
-            <span v-else class="flex-1 min-w-0 truncate text-sm text-default" :title="f.title">{{ f.title || '(未命名)' }}</span>
-            <BaseBadge v-if="f.type === 'folder'" intent="neutral">目录</BaseBadge>
-            <BaseBadge v-else-if="f.type !== 'doc'" intent="neutral">暂不支持</BaseBadge>
-            <BaseBadge v-else-if="f.unchanged" intent="info">无变化，将跳过</BaseBadge>
-            <BaseBadge v-else-if="f.imported" intent="warning">已导入，将覆盖更新</BaseBadge>
+            >{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
+            <span v-else class="flex-1 min-w-0 truncate text-sm text-default" :title="f.title">{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
+            <BaseBadge v-if="f.type === 'folder'" intent="neutral">{{ $t('knowledge.tdoc.folder') }}</BaseBadge>
+            <BaseBadge v-else-if="f.type !== 'doc'" intent="neutral">{{ $t('knowledge.tdoc.notSupported') }}</BaseBadge>
+            <BaseBadge v-else-if="f.unchanged" intent="info">{{ $t('knowledge.tdoc.unchangedSkip') }}</BaseBadge>
+            <BaseBadge v-else-if="f.imported" intent="warning">{{ $t('knowledge.tdoc.importedOverwrite') }}</BaseBadge>
             <span class="text-xs text-muted w-16 text-right flex-shrink-0">{{ docTypeLabel(f.type) }}</span>
           </div>
         </div>
 
         <div class="flex items-center justify-between text-xs text-muted">
-          <span>已选 {{ selectableSelectedCount }} 篇（跳过 {{ skippedSelectedCount }} 篇）</span>
-          <button v-if="filesNext !== null" class="text-primary-600 hover:underline" :disabled="isLoadingFiles" @click="loadMoreFiles">加载更多</button>
+          <span>{{ $t('knowledge.tdoc.selectedCount', { n: selectableSelectedCount, m: skippedSelectedCount }) }}</span>
+          <button v-if="filesNext !== null" class="text-primary-600 hover:underline" :disabled="isLoadingFiles" @click="loadMoreFiles">{{ $t('knowledge.tdoc.loadMore') }}</button>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showFileModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" @click="showFileModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="selectableSelectedCount === 0 || isCreating" @click="handleCreateImport">
-          {{ isCreating ? '创建中...' : `创建导入任务（${selectableSelectedCount}）` }}
+          {{ isCreating ? $t('knowledge.tdoc.creating') : $t('knowledge.tdoc.createTask', { n: selectableSelectedCount }) }}
         </BaseButton>
       </template>
     </BaseModal>
 
     <!-- 批次详情弹框 -->
-    <BaseModal v-model="showDetailModal" :title="`导入任务详情 - ${detailBatch?.batch_id || ''}`" size="lg">
+    <BaseModal v-model="showDetailModal" :title="$t('knowledge.tdoc.detailTitle', { id: detailBatch?.batch_id || '' })" size="lg">
       <template v-if="detailBatch">
         <div class="flex items-center gap-3 mb-4">
           <BaseBadge :intent="batchStatusIntent(detailBatch.status)">{{ batchStatusLabel(detailBatch.status) }}</BaseBadge>
           <span class="text-sm text-muted">
-            成功 {{ detailBatch.success_count }} / 失败 {{ detailBatch.fail_count }} / 跳过 {{ detailBatch.skip_count }} / 共 {{ detailBatch.total_count }}
+            {{ $t('knowledge.tdoc.progressLine', { success: detailBatch.success_count, fail: detailBatch.fail_count, skip: detailBatch.skip_count, total: detailBatch.total_count }) }}
           </span>
         </div>
         <p v-if="detailBatch.error_message" class="text-sm text-danger-500 mb-4">{{ detailBatch.error_message }}</p>
-        <div v-if="isLoadingDetail" class="text-center py-8 text-sm text-muted">加载中...</div>
+        <div v-if="isLoadingDetail" class="text-center py-8 text-sm text-muted">{{ $t('common.state.loading') }}</div>
         <div v-else class="table-scroll-wrapper">
           <BaseTable :columns="itemColumns" :data="detailItems" row-key="id" table-fixed>
             <template #status="{ row }">
@@ -207,7 +207,7 @@
         </div>
       </template>
       <template #footer>
-        <BaseButton intent="secondary" @click="showDetailModal = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="showDetailModal = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -216,6 +216,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
@@ -241,6 +242,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t, locale } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar', () => {})
 
@@ -295,9 +297,9 @@ async function handleStartOAuth() {
       window.location.href = result.authorize_url
       return
     }
-    toast.error(result.detail || '发起授权失败')
+    toast.error(result.detail || t('knowledge.tdoc.toast.oauthStartFailed'))
   } catch (e: any) {
-    toast.error(e.message || '发起授权失败')
+    toast.error(e.message || t('knowledge.tdoc.toast.oauthStartFailed'))
   } finally {
     isStartingOAuth.value = false
   }
@@ -309,9 +311,9 @@ function consumeOAuthCallbackParam() {
   if (!result) return
   const reason = (route.query.reason as string | undefined) || ''
   if (result === 'success') {
-    toast.success('腾讯文档账号授权成功')
+    toast.success(t('knowledge.tdoc.toast.oauthSuccess'))
   } else {
-    toast.error(`腾讯文档授权失败${reason ? `：${reason}` : ''}`)
+    toast.error(reason ? t('knowledge.tdoc.toast.oauthFailedWithReason', { reason }) : t('knowledge.tdoc.toast.oauthFailed'))
   }
   router.replace({ query: { ...route.query, tdoc_auth: undefined, reason: undefined } })
 }
@@ -331,7 +333,7 @@ async function handleSaveAuth() {
     open_id: !form.open_id.trim()
   }
   if (bindErrors.value.client_id || bindErrors.value.access_token || bindErrors.value.open_id) {
-    alert('请填写完整凭据信息')
+    alert(t('knowledge.tdoc.toast.credentialsIncomplete'))
     return
   }
   isSavingAuth.value = true
@@ -344,12 +346,12 @@ async function handleSaveAuth() {
     if (result.success) {
       authStatus.value = result
       showBindModal.value = false
-      toast.success('凭据已保存')
+      toast.success(t('knowledge.tdoc.toast.credentialsSaved'))
     } else {
-      toast.error(result.error || '凭据保存失败')
+      toast.error(result.error || t('knowledge.tdoc.toast.credentialsSaveFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '凭据保存失败')
+    toast.error(e.message || t('knowledge.tdoc.toast.credentialsSaveFailed'))
   } finally {
     isSavingAuth.value = false
   }
@@ -358,18 +360,18 @@ async function handleSaveAuth() {
 const unbinding = ref(false)
 async function handleUnbind() {
   if (unbinding.value) return
-  if (!confirm('确定解绑腾讯文档账号？解绑后需重新绑定才能导入。')) return
+  if (!confirm(t('knowledge.tdoc.toast.unbindConfirm'))) return
   unbinding.value = true
   try {
     const result = await deleteTdocAuth()
     if (result.success) {
       await loadAuthStatus()
-      toast.success('已解绑')
+      toast.success(t('knowledge.tdoc.toast.unbound'))
     } else {
-      toast.error('解绑失败')
+      toast.error(t('knowledge.tdoc.toast.unbindFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '解绑失败')
+    toast.error(e.message || t('knowledge.tdoc.toast.unbindFailed'))
   } finally {
     unbinding.value = false
   }
@@ -386,15 +388,17 @@ const folderCrumbs = ref<TdocFileItem[]>([])
 const selectedFileIds = ref<Set<string>>(new Set())
 const isCreating = ref(false)
 
-const DOC_TYPES: Record<string, string> = {
-  doc: '在线文档',
-  sheet: '表格',
-  slide: '幻灯片',
-  file: '文件'
+// 文档类型 i18n key 映射（knowledge.tdoc.docType.*）
+const DOC_TYPE_KEYS: Record<string, string> = {
+  doc: 'doc',
+  sheet: 'sheet',
+  slide: 'slide',
+  file: 'file'
 }
 
-function docTypeLabel(t: string): string {
-  return DOC_TYPES[t] || t || '-'
+function docTypeLabel(v: string): string {
+  const key = DOC_TYPE_KEYS[v]
+  return key ? t(`knowledge.tdoc.docType.${key}`) : (v || '-')
 }
 
 function openFileModal() {
@@ -418,10 +422,10 @@ async function loadFiles(folderId: string, start = 0, append = false) {
       filesNext.value = result.next
       currentFolderId.value = folderId
     } else {
-      fileError.value = result.error || result.detail || '目录加载失败'
+      fileError.value = result.error || result.detail || t('knowledge.tdoc.toast.dirLoadFailed')
     }
   } catch (e: any) {
-    fileError.value = e.message || '目录加载失败'
+    fileError.value = e.message || t('knowledge.tdoc.toast.dirLoadFailed')
   } finally {
     isLoadingFiles.value = false
   }
@@ -484,15 +488,17 @@ async function handleCreateImport() {
       last_modify_time: f.last_modify_time
     })))
     if (result.success) {
-      toast.success(`导入任务已创建：${result.queued || 0} 篇待导入${result.skipped ? `，${result.skipped} 篇无变化跳过` : ''}`)
+      toast.success(result.skipped
+        ? t('knowledge.tdoc.toast.importCreatedSkipped', { n: result.queued || 0, skipped: result.skipped })
+        : t('knowledge.tdoc.toast.importCreated', { n: result.queued || 0 }))
       showFileModal.value = false
       currentPage.value = 1
       await loadBatches()
     } else {
-      toast.error(result.error || result.detail || '创建导入任务失败')
+      toast.error(result.error || result.detail || t('knowledge.tdoc.toast.createImportFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '创建导入任务失败')
+    toast.error(e.message || t('knowledge.tdoc.toast.createImportFailed'))
   } finally {
     isCreating.value = false
   }
@@ -505,24 +511,27 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 
-const batchColumns = [
-  { key: 'batch_id', label: '批次号', width: '200px' },
-  { key: 'status', label: '状态', width: '110px' },
-  { key: 'progress', label: '进度', width: '280px' },
-  { key: 'created_at', label: '创建时间', width: '170px' },
-  { key: 'actions', label: '操作', width: '120px', thAlign: 'center' as const }
-]
+const batchColumns = computed(() => [
+  { key: 'batch_id', label: t('knowledge.tdoc.batchColumn.batchId'), width: '200px' },
+  { key: 'status', label: t('knowledge.tdoc.batchColumn.status'), width: '110px' },
+  { key: 'progress', label: t('knowledge.tdoc.batchColumn.progress'), width: '280px' },
+  { key: 'created_at', label: t('knowledge.tdoc.batchColumn.createdAt'), width: '170px' },
+  { key: 'actions', label: t('common.table.actions'), width: '120px', thAlign: 'center' as const }
+])
 
 function formatTime(s: string | null | undefined): string {
   if (!s) return '-'
-  return new Date(s).toLocaleString('zh-CN', { hour12: false })
+  // 时间本地化展示按当前 UI 语言（§9：Intl 走前端 locale，不动后端）
+  return new Date(s).toLocaleString(locale.value, { hour12: false })
+}
+
+// 批次状态 i18n key 映射（knowledge.tdoc.batchStatus.*）
+const BATCH_STATUS_KEYS: Record<string, string> = {
+  queued: 'queued', running: 'running', succeeded: 'succeeded', partial: 'partial', failed: 'failed'
 }
 
 function batchStatusLabel(s: string): string {
-  const map: Record<string, string> = {
-    queued: '排队中', running: '执行中', succeeded: '已完成', partial: '部分失败', failed: '失败'
-  }
-  return map[s] || s
+  return BATCH_STATUS_KEYS[s] ? t(`knowledge.tdoc.batchStatus.${s}`) : s
 }
 
 function batchStatusIntent(s: string): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
@@ -532,11 +541,13 @@ function batchStatusIntent(s: string): 'success' | 'warning' | 'danger' | 'info'
   return map[s] || 'neutral'
 }
 
+// 条目状态 i18n key 映射（knowledge.tdoc.itemStatus.*）
+const ITEM_STATUS_KEYS: Record<string, string> = {
+  pending: 'pending', running: 'running', succeeded: 'succeeded', failed: 'failed', skipped: 'skipped'
+}
+
 function itemStatusLabel(s: string): string {
-  const map: Record<string, string> = {
-    pending: '待执行', running: '执行中', succeeded: '成功', failed: '失败', skipped: '跳过'
-  }
-  return map[s] || s
+  return ITEM_STATUS_KEYS[s] ? t(`knowledge.tdoc.itemStatus.${s}`) : s
 }
 
 function itemStatusIntent(s: string): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
@@ -567,12 +578,12 @@ const detailBatch = ref<TdocImportBatch | null>(null)
 const detailItems = ref<TdocImportItem[]>([])
 const isLoadingDetail = ref(false)
 
-const itemColumns = [
-  { key: 'title', label: '文档', width: '240px' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'retry_count', label: '重试次数', width: '80px' },
-  { key: 'error_message', label: '错误信息' }
-]
+const itemColumns = computed(() => [
+  { key: 'title', label: t('knowledge.tdoc.itemColumn.title'), width: '240px' },
+  { key: 'status', label: t('knowledge.tdoc.itemColumn.status'), width: '90px' },
+  { key: 'retry_count', label: t('knowledge.tdoc.itemColumn.retryCount'), width: '80px' },
+  { key: 'error_message', label: t('knowledge.tdoc.itemColumn.errorMessage') }
+])
 
 async function openBatchDetail(row: TdocImportBatch) {
   detailBatch.value = row
@@ -603,13 +614,13 @@ async function handleRetry(row: TdocImportBatch) {
   try {
     const result = await retryTdocImport(row.batch_id)
     if (result.success) {
-      toast.success(`已重置 ${result.reset_count || 0} 篇失败文档，等待调度器执行`)
+      toast.success(t('knowledge.tdoc.toast.retryReset', { n: result.reset_count || 0 }))
       await loadBatches()
     } else {
-      toast.error(result.error || '重试失败')
+      toast.error(result.error || t('knowledge.tdoc.toast.retryFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '重试失败')
+    toast.error(e.message || t('knowledge.tdoc.toast.retryFailed'))
   } finally {
     retryingBatch.value = false
   }
