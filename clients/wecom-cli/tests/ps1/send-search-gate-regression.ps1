@@ -6,63 +6,142 @@ using System;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint GetWindowThreadProcessId(IntPtr hwnd, ref uint pid) { pid=7; return 11; }
-    public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+    public static bool OldMenuVisible;
+    public static bool IsWindowVisible(IntPtr hwnd) { return hwnd.ToInt64() == 301 && OldMenuVisible; }
 }
 public static class WeComSearchFocusWin32 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
         public uint cbSize, flags;
         public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
         public RECT rcCaret;
     }
     public static IntPtr Focus, Caret;
-    public static int X=212, Y=27;
+    public static int X, Y, Height, ScreenX, ScreenY, ForeignOwner;
     public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
         info.hwndActive=(IntPtr)101; info.hwndFocus=Focus; info.hwndCaret=Caret;
         info.rcCaret.Left=X; info.rcCaret.Right=X+1;
-        info.rcCaret.Top=Y; info.rcCaret.Bottom=Y+19;
+        info.rcCaret.Top=Y; info.rcCaret.Bottom=Y+Height;
         return true;
+    }
+    public static IntPtr GetAncestor(IntPtr hwnd, uint flags) {
+        return hwnd == IntPtr.Zero || hwnd.ToInt64() == ForeignOwner ? IntPtr.Zero : (IntPtr)101;
+    }
+    public static bool ClientToScreen(IntPtr hwnd, ref POINT point) {
+        point.X += ScreenX; point.Y += ScreenY; return true;
     }
 }
 '@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
-function Get-WeComWindowInfo { param($Hwnd) return @{Pid=$(if ($Hwnd.ToInt64() -eq 202 -and $script:foreign) {8} else {7});Visible=$true} }
-function Focus-WeComSearchBox { param($MainHwnd) [void]$script:actions.Add('focus'); return 'shortcut' }
-function Clear-WeComFocusedInput { param($Hwnd) [void]$script:actions.Add('clear');return $true }
-function Get-WeComTopLevelWindows { if ($script:prior) {return @{Class='SearchResultWindow2';Visible=$true;Pid=7}} }
+function Get-WeComWindowInfo($Hwnd) {
+    return @{ Hwnd=$Hwnd.ToInt64(); Pid=$(if ($Hwnd.ToInt64() -eq 202 -and $script:foreignResult) {8} else {7}); Visible=$true;
+        X=[WeComSearchFocusWin32]::ScreenX; Y=[WeComSearchFocusWin32]::ScreenY; W=2234; H=1536 }
+}
+function Focus-WeComSearchBox($MainHwnd) {
+    [void]$script:actions.Add('focus')
+    $script:focusCount++
+    return 'shortcut'
+}
+function Clear-WeComFocusedInput($Hwnd) {
+    [void]$script:actions.Add('clear')
+    $script:cleared=$true
+    if ($script:lossAfterClear) { [WeComSearchFocusWin32]::Y=700 }
+    return $true
+}
+function Get-Panel([int]$Hwnd,[string]$Class) {
+    return @{ Hwnd=$Hwnd; Class=$Class; Visible=$true; Pid=7; W=$script:panelWidth; H=160;
+        X=([WeComSearchFocusWin32]::ScreenX + $script:menuX);
+        Y=([WeComSearchFocusWin32]::ScreenY + $script:menuY) }
+}
+function Get-WeComTopLevelWindows {
+    if ([WeComWin32]::OldMenuVisible) { Get-Panel 301 'DuiMenuWnd' }
+    if (($script:staleResult -and $script:cleared) -or ($script:existingQuery -and -not $script:cleared)) {
+        Get-Panel 202 'SearchResultWindow2'
+    }
+    if ($script:focusCount -gt 0 -and -not [WeComWin32]::OldMenuVisible -and $script:menuAvailable -and
+            $script:focusCount -gt $script:menuDismissedAtFocus -and
+            (-not $script:existingQuery -or $script:cleared) -and
+            (-not ($script:cleared -and $script:reopenAfterClear) -or $script:focusCount -gt 1)) {
+        Get-Panel 302 'DuiMenuWnd'
+        if ($script:duplicateMenu) { Get-Panel 303 'DuiMenuWnd' }
+    }
+}
+function Send-WeComPostedKey($Hwnd,$Vk,[switch]$SkipUpIfDownRejected) {
+    Assert-True ($Hwnd -eq 301 -and $Vk -eq 0x1B) 'Esc must target only the adjacent existing menu HWND'
+    [void]$script:actions.Add('esc')
+    if ($script:menuDismisses) {
+        [WeComWin32]::OldMenuVisible=$false
+        $script:menuDismissedAtFocus=$script:focusCount
+    }
+    return @{ down=$true;up=$false }
+}
 function Send-WeComText { param($Hwnd,$Text) [void]$script:actions.Add('query');Assert-True ($Text -eq '陆伟') 'must type the requested query' }
 function Test-WeComSearchClipboardEcho { throw 'retired clipboard echo must not run' }
 function Wait-WeComWindow { param($ClassName,$TimeoutMs) [void]$script:actions.Add('wait');if ($script:overlay) {return 202};return 0 }
 function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
 function Send-WeComEnter { param($Hwnd) [void]$script:actions.Add('enter') }
 function Start-Sleep { param($Milliseconds) }
-function Invoke-Scenario([string]$Name) {
+function Invoke-Scenario {
     $script:actions=New-Object System.Collections.ArrayList
+    $script:focusCount=0
+    $script:menuDismissedAtFocus=0
+    $script:cleared=$false
     $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' } catch { $failure=$_.Exception.Message }
-    return @{name=$Name;failure=$failure;actions=@($script:actions)}
+    return @{failure=$failure;actions=($script:actions -join ',')}
 }
-[WeComSearchFocusWin32]::Focus=[IntPtr]101
-[WeComSearchFocusWin32]::Caret=[IntPtr]101
-$script:overlay=$true;$script:prior=$false;$script:foreign=$false
-$r=Invoke-Scenario 'valid search'
-Assert-True (-not $r.failure -and ($r.actions -join ',') -eq 'focus,clear,query,wait,enter') 'caret-confirmed query and fresh result panel may Enter without clipboard echo'
+function Assert-Actions($Result,[string]$Expected,[string]$Why,[switch]$Rejected) {
+    $statusMatches = if ($Rejected) { $Result.failure -like 'WECOMDRIVE|UI_CHANGED|*' } else { -not $Result.failure }
+    Assert-True ($statusMatches -and $Result.actions -eq $Expected) "$Why (actions=$($Result.actions), failure=$($Result.failure))"
+}
 
-[WeComSearchFocusWin32]::X=600;[WeComSearchFocusWin32]::Y=700
-$r=Invoke-Scenario 'caret in message editor'
-Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and ($r.actions -join ',') -eq 'focus') 'chat editor caret must prevent draft clearing and Enter'
-[WeComSearchFocusWin32]::X=212;[WeComSearchFocusWin32]::Y=27
-[WeComSearchFocusWin32]::Caret=[IntPtr]0
-$r=Invoke-Scenario 'no caret'
-Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and ($r.actions -join ',') -eq 'focus') 'missing search caret must prevent draft clearing and Enter'
-[WeComSearchFocusWin32]::Caret=[IntPtr]101
+[WeComSearchFocusWin32]::Focus=[IntPtr]101; [WeComSearchFocusWin32]::Caret=[IntPtr]101
+[WeComSearchFocusWin32]::ScreenX=431; [WeComSearchFocusWin32]::ScreenY=233
+[WeComSearchFocusWin32]::X=424; [WeComSearchFocusWin32]::Y=54; [WeComSearchFocusWin32]::Height=38
+$script:menuX=350; $script:menuY=104; $script:panelWidth=434
+$script:overlay=$true; $script:menuAvailable=$true
+$normal='focus,clear,query,wait,enter'
+Assert-Actions (Invoke-Scenario) $normal 'original 200% layout follows the live menu, current caret and fresh result'
+
+[WeComSearchFocusWin32]::ScreenX=-1001; [WeComSearchFocusWin32]::ScreenY=64
+[WeComSearchFocusWin32]::X=115; [WeComSearchFocusWin32]::Y=27; [WeComSearchFocusWin32]::Height=19
+$script:menuX=79; $script:menuY=53; $script:panelWidth=217
+Assert-Actions (Invoke-Scenario) $normal 'shifted narrow-navigation layout works outside the old hard-coded range'
+
+[WeComSearchFocusWin32]::Y=700
+Assert-Actions (Invoke-Scenario) 'focus' 'same HWND chat editor caret does not authorize clearing its draft' -Rejected
+[WeComSearchFocusWin32]::Y=27; [WeComSearchFocusWin32]::Caret=[IntPtr]0
+Assert-Actions (Invoke-Scenario) 'focus' 'missing caret does not authorize clearing' -Rejected
+[WeComSearchFocusWin32]::Caret=[IntPtr]101; [WeComSearchFocusWin32]::Focus=[IntPtr]909
+Assert-Actions (Invoke-Scenario) 'focus' 'caret and key target HWND must agree before clearing' -Rejected
+[WeComSearchFocusWin32]::Focus=[IntPtr]101; [WeComSearchFocusWin32]::ForeignOwner=302
+Assert-Actions (Invoke-Scenario) 'focus' 'same-PID popup owned by another window cannot authorize clearing' -Rejected
+[WeComSearchFocusWin32]::ForeignOwner=0; $script:duplicateMenu=$true
+Assert-Actions (Invoke-Scenario) 'focus' 'multiple adjacent menus do not identify the search box' -Rejected
+$script:duplicateMenu=$false
+
+[WeComWin32]::OldMenuVisible=$true; $script:menuDismisses=$false
+Assert-Actions (Invoke-Scenario) 'focus,esc' 'an unchanged pre-existing menu cannot count as Ctrl+F evidence' -Rejected
+$script:menuDismisses=$true
+Assert-Actions (Invoke-Scenario) 'focus,esc,focus,clear,query,wait,enter' 'already open empty search is re-established before clearing'
+
+$script:existingQuery=$true
+Assert-Actions (Invoke-Scenario) $normal 'existing nonempty query is cleared via its search-result anchor, without Escape'
+$script:reopenAfterClear=$true
+Assert-Actions (Invoke-Scenario) 'focus,clear,focus,query,wait,enter' 'empty hints delayed until refocus can be recovered'
+$script:existingQuery=$false; $script:reopenAfterClear=$false
+
+$script:lossAfterClear=$true
+Assert-Actions (Invoke-Scenario) 'focus,clear,focus' 'loss of the caret anchor after clearing prevents typing' -Rejected
+$script:lossAfterClear=$false; [WeComSearchFocusWin32]::Y=27
+
 $script:overlay=$false
-$r=Invoke-Scenario 'no new result panel'
-Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions[-1] -eq 'wait' -and -not ($r.actions -contains 'enter')) 'missing search result panel must not Enter'
-$script:overlay=$true;$script:prior=$true
-$r=Invoke-Scenario 'old result panel remained'
-Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and ($r.actions -join ',') -eq 'focus,clear') 'stale result panel must not reuse an old selection'
-$script:prior=$false;$script:foreign=$true
-$r=Invoke-Scenario 'result panel belongs to another process'
-Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and -not ($r.actions -contains 'enter')) 'foreign result panel must not Enter'
+Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'missing new result panel must not Enter' -Rejected
+$script:overlay=$true; $script:staleResult=$true
+Assert-Actions (Invoke-Scenario) 'focus,clear' 'stale result panel must not reuse an old selection' -Rejected
+$script:staleResult=$false; $script:foreignResult=$true
+Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'foreign result panel must not Enter' -Rejected
+$script:foreignResult=$false; [WeComSearchFocusWin32]::ForeignOwner=202
+Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'a result panel owned by a different window must not Enter' -Rejected
 Write-Output 'PS_SEND_SEARCH_GATE_OK'

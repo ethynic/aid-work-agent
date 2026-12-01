@@ -66,9 +66,10 @@ aid-wecom version [--json]                  # 版本 + provider manifest（含 s
 
 ## probe 命令（E5：登录态增强，RPA get_login_state 完整替代）
 
-- **登录态三态**：`online` = 主窗口（≥600x400 可见 WeWorkWindow）在；
-  `need_login` = 检测到登录二维码小窗（宽<500 且高<700 的可见 WeWorkWindow，复用
-  Find-WeComLoginWindow）；`offline` = WXWork 进程不在或无任何 WeWorkWindow（托盘隐藏/已退出）。
+- **登录态三态**：`online` 表示识别到企业微信主窗口，含正常尺寸可识别的最小化及通知区隐藏窗口。
+  `need_login` 表示检测到登录窗口。`offline` 表示 WXWork 进程未运行或未发现可识别的主窗口和登录窗口。
+- `probe`、默认 `doctor` 和本地库读取保持只读。标定、选择和发送需要操作窗口时，可恢复已识别的
+  企业微信主窗口并置前。通知区恢复核对原窗口与图标归属。
 - **need_login 时额外返回**：`login_window`（登录窗 rect {x,y,w,h}）、`qr_image_base64`
   （登录窗**整窗** PNG base64，供扫码上线）、`qr_status_hint=unknown`（兼容既有字段）。
   截图策略：PrintWindow(hwnd,2) 优先 → 9 点采样**全黑或全白**回退 Graphics.CopyFromScreen 按窗口
