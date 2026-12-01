@@ -2,14 +2,46 @@ param([Parameter(Mandatory)][string]$DriverDir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir '_send-points.ps1')
 Add-Type @'
+using System;
+using System.Runtime.InteropServices;
 public static class WeComWin32 {
  public static uint Sequence = 10; public static long Owner = 404; public static string Text = "old-rich-data";
+ public static bool FailOwnerSample;
  public static uint GetClipboardSequenceNumber() { return Sequence; }
- public static System.IntPtr GetClipboardOwner() { return (System.IntPtr)Owner; }
+ public static IntPtr GetClipboardOwner() {
+  if (FailOwnerSample) { FailOwnerSample = false; throw new InvalidOperationException("private-diagnostic-error"); }
+  return (IntPtr)Owner;
+ }
  public static uint GetWindowThreadProcessId(System.IntPtr hwnd, out uint pid) {
   pid = hwnd.ToInt64() == 202 ? 7u : 49232u; return 1;
  }
  public static bool IsWindow(System.IntPtr hwnd) { return true; }
+ public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+}
+public static class WeComSearchFocusWin32 {
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+ [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
+ [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+  public uint cbSize, flags;
+  public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+  public RECT rcCaret;
+ }
+ public static bool FailFocus;
+ public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
+  if (thread != 1 || info.cbSize != Marshal.SizeOf(typeof(GUITHREADINFO))) throw new ArgumentException();
+  info.hwndActive=(IntPtr)101; info.hwndFocus=(IntPtr)303; info.hwndCaret=(IntPtr)303;
+  info.rcCaret.Left=15; info.rcCaret.Top=3; info.rcCaret.Right=16; info.rcCaret.Bottom=24;
+  return true;
+ }
+ public static IntPtr GetForegroundWindow() {
+  if (FailFocus) throw new InvalidOperationException("private-diagnostic-error");
+  return (IntPtr)404;
+ }
+ public static IntPtr GetAncestor(IntPtr hwnd, uint flags) {
+  if (hwnd.ToInt64() != 303 || flags != 2) throw new ArgumentException();
+  return (IntPtr)101;
+ }
+ public static bool GetCursorPos(out POINT point) { point=new POINT { X=22, Y=35 }; return true; }
 }
 public static class TitleClipboard {
  public static int Reads = 0;
@@ -25,6 +57,7 @@ $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefin
 $definition = $fn.Extent.Text.Replace('function Get-WeComCopiedTitle', 'function global:Get-WeComCopiedTitle').Replace('[Windows.Forms.Clipboard]', '[TitleClipboard]')
 . ([scriptblock]::Create($definition))
 function Get-WeComWindowInfo { param($Hwnd) return @{ X = 0; Y = 0; W = 1000; H = 800; Pid = 7 } }
+function Get-WeComPointCachePath { return $CachePath }
 function Get-WeComPlainClipboard { throw 'old clipboard must not be read' }
 function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY)
     if ($Hwnd -ne 101) { throw 'focus reset and title selection must use the original window' }
@@ -66,18 +99,27 @@ function Send-WeComAttachChordKey { param($Hwnd, $Vk)
 }
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
-function Write-DriverLog { param($Message) [void]$script:Logs.Add($Message) }
+function Write-DriverLog { param($Message)
+    if ($script:LogsFail) { throw 'private-diagnostic-error' }
+    [void]$script:Logs.Add($Message)
+}
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
-function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false, [bool]$NoEditor = $false) {
+function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
+    [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
+    [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
+    [WeComSearchFocusWin32]::FailFocus = $DiagnosticFails.IsPresent
+    $script:LogsFail = $LogFails.IsPresent
     $script:RemoteTakeover = $RemoteTakeover; $script:NoCopy = $NoCopy
     $script:Logs = New-Object Collections.ArrayList; $script:TitleClicks = 0; $script:Chords = 0
     $script:ClickOrder = New-Object Collections.ArrayList
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
     $script:ResetObservations = 0; $script:OpenObservations = 0
     $title = $null; $failure = ''
-    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point @{ x = 440; y = 38; input_x = 620; input_y = 710; source = 'glm' } }
+    $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
+        else { @{ x = 440; y = 38; input_x = 620; input_y = 710; source = 'glm' } }
+    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -94,19 +136,37 @@ Assert-True (@([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object {
     $_.GetName().Name -eq 'System.Windows.Forms' }).Count -gt 0) 'fresh path must load Windows Forms before reading copied text'
 Assert-True (($r.logs -join ';') -match 'title_ui_begin.*copy_read_end' -and
     ($r.logs -join ';') -notmatch 'old-rich-data|Peer|original_read|nonce|restore') 'trace must describe only this copy and contain no title or old clipboard text'
+Assert-True (($r.logs -join ';') -match 'copy_chord_begin[^;]*seq_before=10 seq=10 first_change_observed_ms=none' -and
+    ($r.logs -join ';') -match 'copy_chord_end[^;]*seq_before=10 seq=11 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7' -and
+    ($r.logs -join ';') -match 'copy_chord_begin[^;]*main_hwnd=101 target_hwnd=101[^;]*foreground_hwnd=404[^;]*focus_hwnd=303 focus_root_hwnd=101 caret_hwnd=303 caret_root_hwnd=101 caret_client_rect=15,3,16,24 cursor_screen=22,35') 'trace must join copy observations with target-thread focus and separate foreground identity'
 $r = Run-Case $true $false
 Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 1 -and
     $r.reads -eq 0) 'another clipboard owner must not be mistaken for WeCom'
-$r = Run-Case $false $true
-Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
-    $r.chords -eq 1 -and $r.reads -eq 0) 'a copy chord without a new sequence must not prove the title'
+$cache = New-TemporaryFile
+try {
+    Set-Content -LiteralPath $cache.FullName -Encoding UTF8 -Value '{"schema":2,"title_x":440,"title_y":38,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+    $r = Run-Case $false $true -CachePath $cache.FullName
+    Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
+        $r.chords -eq 1 -and $r.reads -eq 0 -and ($r.logs -join ';') -match
+        'copy_chord_failed[^;]*seq_before=10 seq=10 first_change_observed_ms=none') 'timeout must show the unchanged sequence without accepting the title'
+    Assert-True (-not (Test-Path -LiteralPath $cache.FullName) -and ($r.logs -join ';') -match
+        'points_used[^;]*scope=target[^;]*source=cache window_xywh=0,0,1000,800 title_x=440 title_y=38 input_x=620 input_y=710.*copy_chord_failed') 'the failed call must retain its window and actual old points after clearing the cache'
+} finally {
+    if (Test-Path -LiteralPath $cache.FullName) { Remove-Item -LiteralPath $cache.FullName -Force }
+}
 $r = Run-Case $false $false 'group'
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43' -and
-    $r.titleClicks -eq 1 -and $r.chords -eq 2) 'wait for both delayed editor transitions and explicitly select all before copying'
+    $r.titleClicks -eq 1 -and $r.chords -eq 2 -and ($r.logs -join ';') -match
+    'copy_chord_begin[^;]*main_hwnd=101 target_hwnd=303') 'wait for both delayed editor transitions and log the actual edit control targeted by copy'
 $r = Run-Case $false $false 'group' $true
 Assert-True ($r.failure -like '*title_edit_not_reset*' -and $r.order -ceq 'input' -and
     $r.chords -eq 0) 'persistent edit mode must fail without selecting or typing into a stale editor'
 $r = Run-Case $false $false 'group' $false $true
 Assert-True ($r.failure -like '*title_edit_not_focused*' -and $r.order -ceq 'input,group-title' -and
     $r.chords -eq 0) 'missing new editor must fail after one click and before any selection or copy'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=6'
+$r = Run-Case $false $false -DiagnosticFails
+Assert-True ($r.title -ceq 'Peer' -and $r.failure -eq '' -and $r.chords -eq 1 -and ($r.logs -join ';') -match
+    'owner_hwnd=unavailable.*focus_sample=unavailable' -and ($r.logs -join ';') -notmatch 'private-diagnostic-error') 'diagnostic native read failures must preserve title copy and omit raw exception text'
+$r = Run-Case $false $true -LogFails
+Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.reads -eq 0 -and $r.chords -eq 1) 'log failure must preserve the original copy timeout and actions'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=8'

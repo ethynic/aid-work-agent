@@ -1,6 +1,7 @@
 ﻿param([Parameter(Mandatory)][string]$DriverDir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir '_common.ps1')
+. (Join-Path $DriverDir '_send-points.ps1')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
@@ -80,7 +81,14 @@ function Send-WeComAttachChordKey { param($Hwnd, $Vk)
     return $true
 }
 function Start-Sleep { param($Milliseconds) if ($Milliseconds -eq 75) { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds } }
-function Write-DriverLog { param($Msg) [void]$script:Logs.Add($Msg) }
+function Get-WeComCopyFocusTrace($Copy) {
+    if ([WeComWin32]::Mode -eq 'diagnostic-focus-failed') { throw 'scrub-me-private-text' }
+    return 'focus_hwnd=101 caret_hwnd=101'
+}
+function Write-DriverLog { param($Msg)
+    if ([WeComWin32]::Mode -eq 'diagnostic-log-failed') { throw 'scrub-me-private-text' }
+    [void]$script:Logs.Add($Msg)
+}
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 
 $TargetName = 'Synthetic group'
@@ -103,7 +111,9 @@ $expectedActions = 'navigate,title,input-click,clear,set-clipboard,ctrl-56,ctrl-
 $normal = Run-Case 'exact'
 Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads -eq 1 -and
     $normal.actions -eq $expectedActions -and $normal.keys -eq '39:256,39:257,13:256,13:257' -and
-    $normal.logs -match 'composer_text_confirmed.*enter_posted') 'only the exact fresh Unicode composer permits one Enter, after closing the selection'
+    $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
+    $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
+    $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
 
 $failures = @(
     @('stale-clipboard', 'composer_copy_unconfirmed', 0),
@@ -124,6 +134,9 @@ foreach ($case in $failures) {
     $actions = if ($case[0] -eq 'paste-not-posted') { 'navigate,title,input-click,clear,set-clipboard,ctrl-56' } else { $expectedActions }
     Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1]) -and
         $null -eq $r.result -and $r.keys -notmatch '13:' -and $r.reads -eq $case[2] -and $r.actions -eq $actions) ('no Enter or retry when pre-Enter evidence fails: ' + $case[0])
+    if ($case[0] -eq 'stale-clipboard') {
+        Assert-True ($r.logs -match 'composer_copy_unconfirmed[^;]*seq_before=11 seq=11 first_change_observed_ms=none') 'timeout must record the unchanged clipboard sequence'
+    }
 }
 $down = Run-Case 'enter-down-rejected'
 Assert-True ($down.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $null -eq $down.result -and
@@ -131,4 +144,12 @@ Assert-True ($down.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $null -eq $down.
 $up = Run-Case 'enter-up-rejected'
 Assert-True ($up.result.sent -and $up.failure -eq '' -and $up.keys -eq '39:256,39:257,13:256,13:257' -and
     $up.logs -match 'enter_up_not_posted') 'an accepted Enter keydown still reaches DB reconciliation when keyup fails'
-Write-Output 'PS_SEND_COMPOSER_OK cases=15'
+foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
+    $r = Run-Case $mode
+    Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -eq $expectedActions -and
+        $r.reads -eq 1 -and $r.keys -eq '39:256,39:257,13:256,13:257') 'failed diagnostic reads/writes must not affect composer proof or send'
+    if ($mode -eq 'diagnostic-focus-failed') {
+        Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
+    }
+}
+Write-Output 'PS_SEND_COMPOSER_OK cases=17'

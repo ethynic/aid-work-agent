@@ -18,13 +18,17 @@ function Write-DriverLog([string]$Msg) {
     Add-Content -LiteralPath $script:DriverLogPath -Encoding UTF8 -Value ('[' + [DateTime]::UtcNow.ToString('o') + '] ' + $Msg)
 }
 
-function Write-WeComTextSendTrace($Clock, [string]$Phase) {
-    # 诊断只记固定阶段与耗时，且写日志失败不得改变发送作用判定。
+function Write-WeComTextSendTrace($Clock, [string]$Phase, $Copy, $Sequence, [switch]$WithFocus) {
+    if ($null -ne $Copy) {
+        Write-WeComCopyTrace $Clock 'text_send' $Phase $Copy $Sequence -WithFocus:$WithFocus
+        return
+    }
     try { Write-DriverLog ('text_send phase=' + $Phase + ' elapsed_ms=' + $Clock.ElapsedMilliseconds) } catch {}
 }
 
 function Confirm-WeComComposerText([int64]$Hwnd, $Main, [string]$Expected, $Clock) {
     $phase = 'composer_window_changed'
+    $copyTrace = @{ scope = 'target'; main_hwnd = $Hwnd; target_hwnd = [IntPtr]$Hwnd; main_pid = $Main.Pid }
     try {
         if (-not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo ([IntPtr]$Hwnd)))) { throw 'window changed' }
         $phase = 'composer_select_not_posted'
@@ -32,13 +36,19 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, [string]$Expected, $Cloc
         # 粘贴完成后再取基线。最初写入剪贴板的正文不能充当回读证据。
         $phase = 'composer_clipboard_state_failed'
         $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
+        $copyTrace.baseline_seq = $beforeCopy
         $phase = 'composer_copy_not_posted'
+        Write-WeComTextSendTrace $Clock 'composer_copy_begin' $copyTrace $beforeCopy -WithFocus
         if (-not (Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43)) { throw 'Ctrl+C not posted' }
         $phase = 'composer_copy_unconfirmed'
         $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
+        Write-WeComTextSendTrace $Clock 'composer_copy_end' $copyTrace -WithFocus
         while ([DateTime]::UtcNow -lt $deadline) {
             $seq = [WeComWin32]::GetClipboardSequenceNumber()
             if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+            if ($null -eq $copyTrace.first_change_observed_ms) {
+                Write-WeComTextSendTrace $Clock 'composer_copy_observed' $copyTrace $seq
+            }
             $phase = 'composer_clipboard_changed'
             $owner = [WeComWin32]::GetClipboardOwner()
             $ownerPid = [uint32]0
@@ -46,7 +56,7 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, [string]$Expected, $Cloc
                 [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid -or
                 $seq -ne [WeComWin32]::GetClipboardSequenceNumber()) { throw 'clipboard changed' }
             $phase = 'composer_clipboard_read_failed'
-            Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin'
+            Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin' $copyTrace $seq
             $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
             $phase = 'composer_clipboard_changed'
             if ($seq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
@@ -55,12 +65,12 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, [string]$Expected, $Cloc
             $phase = 'composer_text_mismatch'
             if (-not [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
                 $actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)) { throw 'composer mismatch' }
-            Write-WeComTextSendTrace $Clock 'composer_text_confirmed'
+            Write-WeComTextSendTrace $Clock 'composer_text_confirmed' $copyTrace $seq
             return
         }
         throw 'fresh copy missing'
     } catch {
-        Write-WeComTextSendTrace $Clock $phase
+        Write-WeComTextSendTrace $Clock $phase $copyTrace -WithFocus
         Throw-DriverError 'UI_CHANGED' ('无法确认企业微信输入框已收到完整正文（' + $phase + '），未按 Enter')
     }
 }
