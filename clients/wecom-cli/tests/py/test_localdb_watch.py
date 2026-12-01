@@ -14,12 +14,14 @@
 #     （1017/38/31）不顶掉判定（回退 last_participating）；全系统类 → null；未传 --account → null
 #   limit 截断：每会话独立 limit；has_more=true；next_watermarks 只推进到已返回消息
 #   --exclude-types 追加语义；协议错误（BAD_ARGS / DB_UNREADABLE / SCHEMA_UNSUPPORTED）
+import hashlib
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))  # clients/wecom-cli
@@ -190,6 +192,25 @@ class WatchIncrementTest(unittest.TestCase):
         self.assertEqual(per[CONV_S]['next_anchor'], self.fx.anchor_of(CONV_S, 3))
         self.assertNotIn('watermark_reset', per[CONV_S])
 
+    def test_watch_page_preserves_legacy_anchor_when_unicode_text_becomes_readable(self):
+        text = '复制\u00a0文本'
+        self.fx.append_rows([
+            msg_row(CONV_R1, PEER, 2, 1700000007, text_content(text)),
+            msg_row(CONV_R1, PEER, 2, 1700000008, text_content('下一条')),
+        ])
+        # The earlier driver used null for text containing NBSP when calculating this anchor.
+        legacy_fields = [7, PEER, CONV_R1, 1700000007, None]
+        old_anchor = hashlib.sha256(json.dumps(legacy_fields, separators=(',', ':')).encode('utf-8')).hexdigest()
+        first = self.fx.watch(self.fx.anchored({CONV_R1: 5}), extra=['--limit', '1'])
+        page = first['per_conversation'][0]
+        self.assertEqual([row['text'] for row in page['messages']], [text])
+        self.assertTrue(page['has_more'])
+        self.assertEqual(page['next_anchor'], old_anchor)
+        resumed = self.fx.watch({CONV_R1: {'last_message_id': 7, 'anchor': old_anchor}})
+        page = resumed['per_conversation'][0]
+        self.assertNotIn('watermark_reset', page)
+        self.assertEqual([row['message_id'] for row in page['messages']], [8])
+
     def test_no_new_message_not_in_next_watermarks(self):
         """水位已到末端：该会话无输出、水位不推进（不出现在 next_watermarks）。"""
         payload = self.fx.watch(self.fx.anchored({CONV_S: 3, CONV_R1: 5}))
@@ -241,7 +262,20 @@ class WatchIncrementTest(unittest.TestCase):
 
     def test_limit_truncates_per_conversation_and_has_more(self):
         """limit 截断：只返回 limit 条、has_more=true、水位只推进到已返回末端（不跳过余量）。"""
-        payload = self.fx.watch({CONV_S: 0, CONV_R1: 0}, extra=['--limit', '1'])
+        open_ro = drv._open_ro
+        statements = []
+
+        def traced_open(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with patch.object(drv, '_open_ro', traced_open):
+            payload = self.fx.watch({CONV_S: 0, CONV_R1: 0}, extra=['--limit', '1'])
+        self.assertFalse(any('COUNT(*)' in sql for sql in statements),
+                         'a catch-up page only needs one extra row to determine has_more')
+        scans = [sql for sql in statements if 'FROM message_table' in sql and 'ORDER BY message_id' in sql]
+        self.assertEqual(len(scans), 2, 'conversations share the forward and backward scans')
         per = {c['conversation_id']: c for c in payload['per_conversation']}
         self.assertEqual([m['message_id'] for m in per[CONV_S]['messages']], [1])
         self.assertTrue(per[CONV_S]['has_more'])
@@ -325,8 +359,11 @@ class WatchLastSenderTest(unittest.TestCase):
             msg_row(CONV_R1, SELF, 2, 1700000003, text_content('好的'), server_id='s3'),
             msg_row(CONV_R1, SELF, 38, 1700000004, b'\x08\x01', server_id='s4'),
         ])
-        per = {c['conversation_id']: c for c in self.fx.watch({CONV_S: 0, CONV_R1: 0})['per_conversation']}
-        self.assertEqual(per[CONV_S]['last_sender_state'], 'peer', '系统在最后 → 回退可参与判定消息')
+        marks = self.fx.anchored({CONV_S: 1, CONV_R1: 3})
+        per = {c['conversation_id']: c for c in self.fx.watch(marks)['per_conversation']}
+        self.assertEqual([row['message_id'] for row in per[CONV_S]['messages']], [2])
+        self.assertEqual([row['message_id'] for row in per[CONV_R1]['messages']], [4])
+        self.assertEqual(per[CONV_S]['last_sender_state'], 'peer', '系统在最后 → 回退到水位之前的可参与消息')
         self.assertEqual(per[CONV_R1]['last_sender_state'], 'self')
 
     def test_all_system_conversation_and_missing_account(self):

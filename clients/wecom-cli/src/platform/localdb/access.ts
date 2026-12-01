@@ -262,7 +262,7 @@ export async function prepareDecryptedDbs(
         }
         if (logical === 'message' && getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
         if (key === null) key = await scan()
-        const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir]
+        const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir, '--runtime']
         let decrypted = await call(decryptParams, key)
         if (logical === 'message' && decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
           (deps.clearKeyFn ?? (() => clearKey(deps.keyDir)))()
@@ -271,7 +271,7 @@ export async function prepareDecryptedDbs(
         }
         if (decrypted.ok !== true) {
           if (decrypted.error === 'SNAPSHOT_UNSTABLE') throw new CodedOperationError('SNAPSHOT_UNSTABLE', '快照内容不可信')
-          throw unavailable('本地库解密或完整性检查未通过')
+          throw unavailable('本地库解密或快照读取检查未通过')
         }
       } catch (err) {
         checkCancelled(ctx.signal)
