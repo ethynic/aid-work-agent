@@ -88,6 +88,20 @@ describe('structured ask projections (WP4 runnerMessages)', () => {
     expect(question?.questionCard).toEqual({
       runnerId: 'runner-A', waitId: 'wait-1', targetExecutionId: 'exec-1', form, terminal: false,
     })
+    expect(question?.content).toBe('需要澄清')
+  })
+
+  it.each([
+    { title: '归档范围', summary: '归档范围' },
+    { title: undefined, summary: '哪些任务归档？' },
+    { title: '归'.repeat(51), summary: '归'.repeat(50) },
+  ])('shows the generated summary once while the card is active, retaining it afterward (%s)', ({ title, summary }) => {
+    const clarificationQuestions = [{ ...questions[0], text: summary }]
+    const waiting = { ...waitingForm, question: summary, form: { ...form, title } }
+    const live = runnerView({ status: 'waiting', snapshot: { waiting, clarificationQuestions } })
+    const closed = runnerView({ status: 'cancelled', snapshot: { clarificationQuestions } })
+    expect(runnerMessages(live).find(item => item.questionCard)?.content).toBe('')
+    expect(runnerMessages(closed).find(item => item.messageId === 'wait-1:assistant')?.content).toBe(summary)
   })
 
   it('unwraps nested child clarification waits before binding the card', () => {

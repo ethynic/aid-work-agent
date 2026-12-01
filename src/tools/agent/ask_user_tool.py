@@ -55,7 +55,7 @@ class AskQuestionItem(BaseModel):
 class AskUserInput(BaseModel):
     """结构化提问参数：只含内容字段；form_id/question_id/option key 均由服务端生成"""
     title: Optional[str] = Field(None, description="表单标题（建议 ≤20 字）")
-    intro: Optional[str] = Field(None, description="表单说明（建议 ≤200 字）")
+    intro: Optional[str] = Field(None, description="补充说明（仅在有题目之外的必要信息时填写，建议 ≤200 字）")
     questions: List[AskQuestionItem] = Field(
         ..., min_length=1, max_length=5, description="问题列表（1~5 题，打包进同一个提问）")
     allow_skip: bool = Field(True, description="是否允许用户整体跳过（忽略按钮）")

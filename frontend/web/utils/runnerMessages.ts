@@ -109,8 +109,10 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
       ? { runnerId: row.runner_id, waitId: liveForm.wait_id!, targetExecutionId: liveForm.target_execution_id,
           form: liveForm.form!, terminal: false }
       : undefined
+    // Runner 的提问摘要取标题或首题的前缀。等候卡片已显示原文，卡片移除后保留历史摘要。
+    const formSummary = card && (card.form.title || card.form.questions[0]?.prompt)
     additions.push({ ...common, role:'assistant',messageId:question.message_id,
-      content:question.text,timestamp:time(question.created_at,accepted),
+      content:formSummary?.startsWith(question.text) ? '' : question.text,timestamp:time(question.created_at,accepted),
       ...(card ? { questionCard: card } : {}) })
     for (const input of inputs.filter(item => item.wait_id===question.wait_id)) {
       additions.push(inputMessage(input))
