@@ -46,11 +46,10 @@ test('checkDbFingerprint：魔数 + 明文页头均匹配 → match=true（Buffe
   assert.equal(result.observed.plaintext_header, PLAINTEXT_HEADER_4096)
 })
 
-test('checkDbFingerprint：魔数不匹配 → false + detail 含期望/实际（页头相同也不放行）', () => {
+test('checkDbFingerprint：不同账号的库头密文不同，明文结构匹配时允许继续校验', () => {
   const result = checkDbFingerprint(makeHeader({ magic: 'deadbeefdeadbeef' }), EXPECTED)
-  assert.equal(result.match, false)
-  assert.match(result.detail, /魔数不匹配/)
-  assert.match(result.detail, /b3df88da44b8102f/)
+  assert.equal(result.match, true)
+  assert.match(result.detail, /明文页头匹配/)
   assert.equal(result.observed.magic, 'deadbeefdeadbeef')
 })
 
