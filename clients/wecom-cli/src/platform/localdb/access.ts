@@ -18,7 +18,7 @@ import { detectInstall, VERSION_PROBE_TIMEOUT, VERSION_PROBE_TIMEOUT_MESSAGE, ty
 import { detectRunning, type RunningInfo } from './running.js'
 import { isSameVersionSeries, loadMatrix, lookupCompatibleVersionBaseline, lookupVersion, type LocalDbState, type VersionMatrix } from './matrix.js'
 import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResult } from './fingerprint.js'
-import { loadKey, saveKey, clearKey, type KeyBinding, type StoredKey } from './keystore.js'
+import { loadKey, saveKey, clearKey, refreshCachedKey, type KeyBinding, type StoredKey } from './keystore.js'
 import { captureSnapshot, type CaptureSnapshotResult } from './snapshot.js'
 import { createLocaldbWorkDir, sweepArtifacts, type LocaldbWorkDir } from './cleanup.js'
 import { runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
@@ -164,11 +164,12 @@ export async function prepareDecryptedDbs(
   const runPy = deps.runPyFn ?? runLocaldbPy
   const sourceDb = paths.message!
   const binding: KeyBinding = { user_id: current.account, data_dir: current.dataDir.dir!, algorithm: params.algorithm }
+  const readKey = () => (deps.loadKeyFn ?? (b => loadKey({ binding: b, dir: deps.keyDir, preserveOnMismatch: true })))(binding)
   let sourceId: string
   let existing: StoredKey | null
   try {
     sourceId = getFileId(sourceDb)
-    existing = await (deps.loadKeyFn ?? (b => loadKey({ binding: b, dir: deps.keyDir })))(binding)
+    existing = await readKey()
   } catch {
     checkCancelled(ctx.signal)
     throw unavailable('源库或密钥存储暂时不可用')
@@ -176,6 +177,9 @@ export async function prepareDecryptedDbs(
   checkCancelled(ctx.signal)
   let key = existing?.keyHex ?? null
   let work: LocaldbWorkDir | null = null
+  const checkSource = () => {
+    if (getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
+  }
 
   const call = async (params: string[], input?: string): Promise<Record<string, unknown>> => {
     checkCancelled(ctx.signal)
@@ -204,6 +208,7 @@ export async function prepareDecryptedDbs(
     }
     const result = await runPy(['keyscan', '--pids', pids.join(','), '--db', sourceDb], { signal: ctx.signal, timeoutMs: 600_000 })
     checkCancelled(ctx.signal)
+    checkSource()
     const value = result.data
     const hit = result.ok && value?.ok === true && typeof value.key_hex === 'string' && /^[0-9a-f]{32}$/i.test(value.key_hex)
     log({ type: 'keyscan_result', reason: hit ? 'hit' : candidateTimedOut ? VERSION_PROBE_TIMEOUT : 'scan_failed' })
@@ -218,12 +223,28 @@ export async function prepareDecryptedDbs(
     }
     if (!hit) throw new CodedOperationError('KEY_SCAN_FAILED', `本地库密钥扫描失败${cacheSaved ? '' : '，重试节流状态未保存'}`, 'none', { scan_cache_saved: cacheSaved })
     const found = value!.key_hex as string
-    if (!await (deps.saveKeyFn ?? ((k, b) => saveKey({ keyHex: k, binding: b, dir: deps.keyDir })))(found, binding)) {
+    const saved = await (deps.saveKeyFn ?? ((k, b) => saveKey({ keyHex: k, binding: b, dir: deps.keyDir, signal: ctx.signal })))(found, binding)
+    checkCancelled(ctx.signal)
+    if (!saved) {
       // 当前调用已有经过页1验证的密钥，可继续；不谎称后续进程可复用。
       log({ type: 'db_success', stage: 'keystore', reason: 'key_save_failed' })
     }
     return found
   }
+  const recoverKey = (rejected?: StoredKey) => refreshCachedKey({
+    dir: deps.keyDir,
+    signal: ctx.signal,
+    rejected,
+    load: async () => {
+      const stored = await readKey()
+      checkCancelled(ctx.signal)
+      checkSource()
+      return stored
+    },
+    reuse: stored => { existing = stored; return stored.keyHex },
+    clear: deps.clearKeyFn ?? (() => clearKey(deps.keyDir)),
+    scan,
+  })
   try {
     const swept = sweepArtifacts(deps.workBaseDir)
     if (swept.failed.length > 0) log({ type: 'db_fallback', stage: 'cleanup', reason: 'sweep_failed', detail: `failed=${swept.failed.length}` })
@@ -248,13 +269,12 @@ export async function prepareDecryptedDbs(
           if (attempt < 2) await backoff(deps.snapshotRetryMs ?? 300, ctx.signal)
         }
         if (!snapshot?.ok) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '本地库快照在有限重试后仍不稳定')
-        if (logical === 'message' && getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
-        if (key === null) key = await scan()
+        if (logical === 'message') checkSource()
+        if (key === null) key = await recoverKey()
         const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir]
         let decrypted = await call(decryptParams, key)
         if (logical === 'message' && decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
-          (deps.clearKeyFn ?? (() => clearKey(deps.keyDir)))()
-          key = await scan()
+          key = await recoverKey(existing)
           decrypted = await call(decryptParams, key)
         }
         if (decrypted.ok !== true) {

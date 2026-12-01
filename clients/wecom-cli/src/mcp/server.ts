@@ -3,7 +3,7 @@
  *
  * - stdout 只承载 MCP 协议：本进程在 mcp 模式下禁止任何 console.log，日志只写 stderr
  *   且脱敏（不输出参数值/正文，只记 tool/run_id/code/effect/时长）。
- * - 单飞 + 跨进程互斥：进程级只允许一个 tool call 在执行；命名管道
+ * - 清单中的并行本地库读取直接执行，其余工具单飞并取跨进程互斥，命名管道
  *   \\.\pipe\AidWorkAgent.AidWecom.<scope> 防止两个 aid-wecom 进程并行控制企业微信。
  *   占用中（任一）立即返回 BUSY 结构化结果（不是 MCP 协议错误）。
  * - 取消释放锁：Host 取消（AbortSignal）或 operation 结束时，finally 释放命名管道。
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { TOOL_DEFS } from './toolDefs.js'
-import { providerVersion } from './manifest.js'
+import { isParallelTool, providerVersion } from './manifest.js'
 import { getOperationEntry } from '../operations/registry.js'
 import { failResult, type OperationResult } from '../operations/types.js'
 import { NamedMutex, resolveMutexScope } from '../platform/namedMutex.js'
@@ -106,15 +106,12 @@ export async function runExclusive<T extends OperationResult>(
   }
 }
 
-export async function startMcpServer(): Promise<void> {
+export function createMcpServer(mutex: NamedMutex): McpServer {
   const server = new McpServer(
     { name: 'aid-wecom', version: providerVersion() },
     { instructions: INSTRUCTIONS },
   )
-  /** 进程级单飞锁：写动作与读动作都单飞 */
   const running: { current: string | null } = { current: null }
-  /** 跨进程互斥（每个 tool call 占用/释放一次，进程死亡由 OS 自动回收） */
-  const mutex = new NamedMutex(resolveMutexScope())
 
   for (const def of TOOL_DEFS) {
     // 启动期一致性校验：toolDef 未注册 operation 时此处直接 throw，进程启动失败（fail-loud）
@@ -130,7 +127,7 @@ export async function startMcpServer(): Promise<void> {
       async (args, extra) => {
         const startedAt = Date.now()
         const progressToken = extra._meta?.progressToken
-        const result = await runExclusive(running, mutex, def.name, () =>
+        const execute = () =>
           operation.execute(args ?? {}, {
             signal: extra.signal,
             progress: (p) => {
@@ -148,8 +145,8 @@ export async function startMcpServer(): Promise<void> {
                 })
                 .catch(() => {})
             },
-          }),
-        )
+          })
+        const result = await (isParallelTool(def.name) ? execute() : runExclusive(running, mutex, def.name, execute))
         logLine(
           `tool=${def.name} run_id=${result.run_id} success=${result.success} code=${result.code} ` +
             `effect=${result.effect} elapsed_ms=${Date.now() - startedAt}`,
@@ -161,7 +158,12 @@ export async function startMcpServer(): Promise<void> {
       },
     )
   }
+  return server
+}
 
+export async function startMcpServer(): Promise<void> {
+  const mutex = new NamedMutex(resolveMutexScope())
+  const server = createMcpServer(mutex)
   const transport = new StdioServerTransport()
   // Host 关闭 stdin（transport close）时退出进程，不留孤儿
   transport.onclose = () => {

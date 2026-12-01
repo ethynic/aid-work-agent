@@ -41,6 +41,10 @@ export interface ProviderManifest {
 /** 并行工具白名单（契约 2.20 本批）：仅企微两个纯本地库读工具；其余全部串行（缺省不带 parallel） */
 const PARALLEL_TOOLS = new Set(['wecom_read_session', 'wecom_read_sessions'])
 
+export function isParallelTool(name: string): boolean {
+  return PARALLEL_TOOLS.has(name)
+}
+
 /** 调度声明白名单（契约 2.20 修订：声明即调度授权，内部命令不声明）——现 12 个受信
  * 工具（与 runtime TRUSTED_MANIFESTS/服务端目录同一集合）。chat_search/chat_select/
  * watch_poll/group_list/group_read 为内部命令：仅被开放命令进程内调用、不经云端派发，
@@ -67,7 +71,7 @@ export function buildToolDeclaration(): ProviderManifest['tool_declaration'] {
     version: 1,
     tools: TOOL_DEFS
       .filter((def) => DECLARED_TOOLS.has(def.name))
-      .map((def) => (PARALLEL_TOOLS.has(def.name) ? { name: def.name, parallel: true as const } : { name: def.name })),
+      .map((def) => (isParallelTool(def.name) ? { name: def.name, parallel: true as const } : { name: def.name })),
   }
 }
 
