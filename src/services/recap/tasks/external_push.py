@@ -47,6 +47,12 @@ _DEFAULT_USER_TOKEN_HEADER = "Client-Authorize-Token"
 _DEFAULT_EXTERNAL_USERID_FIELD = "unionid"
 # 智能体身份 token（AGENT_TOKEN）的鉴权 Header 默认名，api-meta 可覆盖
 _DEFAULT_AGENT_TOKEN_HEADER = "Api-Authorize-Token"
+# 累计摘要全文长度上限（含历史条目）：摘要按天累积且早期跟进概要无压缩上限，
+# 线性增长会撑爆 http_api 工具的 5000 字符响应预览（2026-11-30 聊易事故：摘要
+# 11 天累积 3573 字，记录 id 被挤出预览，模型看不到 id 构造错误过滤器原地打转 8 轮）。
+# 回写超限时要求模型滚动压缩：最旧详细条目并入早期跟进概要（概要自身限 600 字）
+_SUMMARY_TOTAL_MAX_CHARS = 1200
+_SUMMARY_EARLY_MAX_CHARS = 600
 # 累计摘要字段名缺省值（10605 惯例）；租户文档 api-meta 可用 summary_fields 覆盖（逗号分隔）
 _DEFAULT_SUMMARY_FIELDS = "genjinhuizongzhaiyao"
 
@@ -911,6 +917,10 @@ def _build_system_prompt(doc: str, meta: Dict[str, str]) -> str:
         "禁止合并成一段或用分号分隔；须保留客户当前摘要中的历史日期条目（保持原样，不扩写），"
         "仅改写当天条目（当前摘要无当天条目时才允许新增一条）；"
         "租户文档要求把超过 7 天的旧条目合并为「早期跟进」时，按文档执行。"
+        f"累计摘要全文（含历史条目与早期跟进概要）总长不得超过 {_SUMMARY_TOTAL_MAX_CHARS} 字："
+        "回写后若仍超限，必须同步滚动压缩——把最旧的详细条目并入「早期跟进」概要"
+        f"（概要压缩后不超过 {_SUMMARY_EARLY_MAX_CHARS} 字，只保留客户画像与长期有效的关键结论），"
+        "保住最近 7 天逐日条目与最新待办，禁止为压长度丢弃最新待办。"
         "当天条目内区分多轮时以上方系统注入的真实时刻为准，"
         "禁止虚构「上午/下午/傍晚/晚间/深夜」等与真实时间不符的时段标签。"
         "回写前必须自查：同一日期在整个摘要中只能出现一条；"
@@ -1031,6 +1041,10 @@ async def _run_push_loop(
     consecutive_failures = 0
     last_content = ""
     aborted_reason = ""
+    # 最后一次 LLM 响应的诊断信息：轮次耗尽 / 空响应 / 熔断三种终态在最终报错里
+    # 必须可区分（2026-11-30 聊易 agent.0635easy.com 报错「最后模型输出」为空，
+    # 无法判断是模型空响应还是轮次耗尽）
+    last_round_diag: Dict[str, Any] = {}
     # 累计摘要字段：查询结果命中后显式注入「当前值 + 回写规则」提醒（每轮循环至多一次），
     # 消除对 lite 模型自觉从查重响应中找到并正确合并摘要的依赖（同日多条摘要事故）
     summary_fields = [f.strip() for f in (meta.get("summary_fields") or "").split(",") if f.strip()]
@@ -1089,9 +1103,33 @@ async def _run_push_loop(
             billed_model, round_start, messages=messages,
         )
 
+        last_round_diag = {
+            "round": round_no,
+            "used_lite": used_lite,
+            "finish_reason": response.get("finish_reason") if isinstance(response, dict) else None,
+            "tool_calls": len(response.get("tool_calls") or []) if isinstance(response, dict) else 0,
+            "completion_tokens": (response.get("usage") or {}).get("completion_tokens")
+            if isinstance(response, dict) else None,
+        }
+
         tool_calls = response.get("tool_calls") or []
         if not tool_calls:
             last_content = response.get("content") or ""
+            if not last_content.strip():
+                # 空响应（无内容且无工具调用）：计为一次失败并注入提醒重试，
+                # 避免 lite 链路偶发空响应直接终止推送（或烧满轮次上限，每轮独立计费）
+                consecutive_failures += 1
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    aborted_reason = f"连续 {_MAX_CONSECUTIVE_FAILURES} 次工具失败/模型空响应，熔断终止"
+                    break
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "【系统提醒】上一轮没有返回任何内容或工具调用。请继续执行推送任务："
+                        "需要查询或写入时调用工具，全部完成后必须调用 report_push_result 报告结果。"
+                    ),
+                })
+                continue
             break
 
         messages.append({
@@ -1178,12 +1216,24 @@ async def _run_push_loop(
                     f"注意：当前摘要已包含今天（{now.year}-{now.month}-{now.day}）条目（如「{first}」等），"
                     "本轮对话要点必须原地合并进该条，严禁再新增同日期条目。\n"
                 )
+            # 摘要超长压缩指令：累积摘要无上限增长会撑爆工具响应预览（记录 id 被
+            # 挤出模型可见范围，2026-11-30 聊易事故），超限时明确要求本次回写压缩
+            max_value_len = max((len(v) for v in round_summary_values.values()), default=0)
+            length_warning = ""
+            if max_value_len > _SUMMARY_TOTAL_MAX_CHARS:
+                length_warning = (
+                    f"注意：当前摘要全文已达 {max_value_len} 字，超过 {_SUMMARY_TOTAL_MAX_CHARS} 字上限。"
+                    "本次回写必须在合并当天条目的同时滚动压缩：把最旧的详细条目并入早期跟进概要"
+                    f"（概要不超过 {_SUMMARY_EARLY_MAX_CHARS} 字，只留客户画像与长期结论），"
+                    f"确保回写后全文不超过 {_SUMMARY_TOTAL_MAX_CHARS} 字，且不得丢弃最新待办。\n"
+                )
             messages.append({
                 "role": "user",
                 "content": (
                     "【系统提醒】已从查询结果中提取客户当前累计摘要，更新该类字段时必须基于以下当前值整体回写：\n"
                     f"{values_text}\n"
                     + today_warning +
+                    length_warning +
                     "回写规则：按天分条，同一日期在整个摘要中只能出现一条；"
                     "已有当天条目必须原地改写合并（当天多轮要点并入该条），严禁追加同日期第二条；"
                     "历史日期条目保持原样。"
@@ -1198,11 +1248,25 @@ async def _run_push_loop(
             aborted_reason = f"连续 {_MAX_CONSECUTIVE_FAILURES} 次工具调用失败，熔断终止"
             break
 
+    else:
+        # for 循环未 break 自然走完 = 轮次耗尽（此前 aborted_reason 只覆盖连续失败熔断，
+        # 轮次耗尽与空响应终态在报错里不可区分）
+        aborted_reason = f"已达轮次上限 {max_rounds} 轮仍未收到 report_push_result"
+
     # 终态判定：未收到成功报告即失败
     if not report_holder:
         detail = f"（{aborted_reason}）" if aborted_reason else ""
+        diag = ""
+        if last_round_diag:
+            diag = (
+                f"；最后轮次 {last_round_diag.get('round')}/{max_rounds}"
+                f"（{'lite' if last_round_diag.get('used_lite') else '主模型'}链路）"
+                f"，finish_reason={last_round_diag.get('finish_reason')}"
+                f"，tool_calls={last_round_diag.get('tool_calls')}"
+                f"，completion_tokens={last_round_diag.get('completion_tokens')}"
+            )
         raise RuntimeError(
-            f"推送循环未收到完成报告{detail}，最后模型输出: {_truncate(last_content)}"
+            f"推送循环未收到完成报告{detail}{diag}，最后模型输出: {_truncate(last_content)}"
         )
     report = report_holder[-1]
     if not report.get("success"):
