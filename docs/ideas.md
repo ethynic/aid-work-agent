@@ -85,7 +85,7 @@
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
 | 20260714-1912 | Agent 跨平台桌面客户端 | 🔧 部分完成（H3待人工验收） | 共用 Runner 与 Runtime，UI竞态修复后的首期验收包已重建验证。 | [桌面设计 v3](system/desktop-agent-client-design.md) / [Runner 架构](system/agent-application-architecture-design.md) / [共同契约](system/runner-desktop-runtime-integration-contract.md) | [开发计划](plans/plan-desktop-agent-client.md) |
-| 20261130-1000 | 多语言支持（中文/英文首期） | 🔧 P1 进行中：B1 知识库附属完成，待部署走查 | v1.1：分层设计 + 双作用域语言链；P0 基建（vue-i18n+切换入口+后端 i18n.py+三表 locale+error_code）、切英文无效修复 595f28b4、P0.5 对话页全组件抽取（chat/menu 语言包，英文视觉走查已通过）；P1 首批知识库页已抽取（knowledge 语言包，待部署走查），P2/P3 待推进 | [设计](system/design-i18n-multilanguage-support.md) | — |
+| 20261130-1000 | 多语言支持（中文/英文首期） | 🔧 P1 进行中：B1/B5 完成，B2~B4 并行推进 | v1.1：分层设计 + 双作用域语言链；P0 基建（vue-i18n+切换入口+后端 i18n.py+三表 locale+error_code）、切英文无效修复 595f28b4、P0.5 对话页全组件抽取（chat/menu 语言包，英文视觉走查已通过）；P1 首批知识库页已抽取（knowledge 语言包，待部署走查），P2/P3 待推进 | [设计](system/design-i18n-multilanguage-support.md) | — |
 | 20261112-1000 | Runner 中断后前端自动停止与播放按钮恢复 | 🔧 部分完成 | 发版中断（interrupted+verification）后停止按钮自动消失并变为播放按钮，点击或直接发送文本均以 resume control 接续原任务；任务卡扩展到非持续任务的暂停/中断行。 | — | [计划](plans/plan-runner-interrupt-frontend-auto-resume.md) |
 
 ---
