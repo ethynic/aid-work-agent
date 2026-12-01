@@ -81,13 +81,25 @@ function Get-WeComTitleEditWindow { param($Hwnd, $ScreenX, $ScreenY)
     return [IntPtr]::Zero
 }
 function Send-WeComTitleDoubleClick { param($Hwnd, $ScreenX, $ScreenY)
-    [void]$script:ClickOrder.Add('contact-title')
+    if ($Hwnd -ne 101 -or $ScreenX -ne 440 -or $ScreenY -ne 38) { throw 'double-click must use the original window and title point' }
+    if ($script:IsGroup) {
+        if (-not $script:NoEditor -or $script:OpenObservations -eq 0) { throw 'group double-click is only for a title without an editor' }
+        [void]$script:ClickOrder.Add('group-title-double-click')
+    } else {
+        [void]$script:ClickOrder.Add('contact-title')
+    }
     $script:TitleClicks++
 }
 function Send-WeComAttachChordKey { param($Hwnd, $Vk)
     $script:Chords++
     if ($script:IsGroup) {
-        if ($Hwnd -ne 303 -or $script:OpenObservations -lt 3) { throw 'chords must target only the newly visible editor' }
+        if ($script:NoEditor) {
+            if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or $script:ClickOrder[-1] -ne 'group-title-double-click') {
+                throw 'read-only group must only copy from the main window after double-click'
+            }
+        } elseif ($Hwnd -ne 303 -or $script:OpenObservations -lt 3) {
+            throw 'chords must target only the newly visible editor'
+        }
         [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk))
     }
     if ($Vk -eq 0x43 -and -not $script:NoCopy) {
@@ -162,9 +174,24 @@ Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'inp
 $r = Run-Case $false $false 'group' $true
 Assert-True ($r.failure -like '*title_edit_not_reset*' -and $r.order -ceq 'input' -and
     $r.chords -eq 0) 'persistent edit mode must fail without selecting or typing into a stale editor'
-$r = Run-Case $false $false 'group' $false $true
-Assert-True ($r.failure -like '*title_edit_not_focused*' -and $r.order -ceq 'input,group-title' -and
-    $r.chords -eq 0) 'missing new editor must fail after one click and before any selection or copy'
+$cache = [IO.Path]::GetTempFileName()
+try {
+    Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+    $cacheBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache))
+    $r = Run-Case $false $false -Section 'group' -NoEditor $true -CachePath $cache
+    $cacheExists = Test-Path -LiteralPath $cache
+    Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.reads -gt 0 -and
+        $r.order -ceq 'input,group-title,group-title-double-click,chord-43' -and $r.chords -eq 1 -and $cacheExists -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache)) -ceq $cacheBefore -and
+        ($r.logs -join ';') -match 'copy_chord_begin[^;]*main_hwnd=101 target_hwnd=101') (
+        "read-only group must copy from the main window after a double-click and keep calibration (failure=$($r.failure), cache_exists=$cacheExists)")
+    $r = Run-Case $false $true -Section 'group' -NoEditor $true -CachePath $cache
+    Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.title -eq $null -and $r.reads -eq 0 -and
+        $r.order -ceq 'input,group-title,group-title-double-click,chord-43' -and $r.chords -eq 1 -and
+        -not (Test-Path -LiteralPath $cache)) 'a read-only group without a fresh clipboard result must still fail and invalidate the cache'
+} finally {
+    if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
+}
 $r = Run-Case $false $false -DiagnosticFails
 Assert-True ($r.title -ceq 'Peer' -and $r.failure -eq '' -and $r.chords -eq 1 -and ($r.logs -join ';') -match
     'owner_hwnd=unavailable.*focus_sample=unavailable' -and ($r.logs -join ';') -notmatch 'private-diagnostic-error') 'diagnostic native read failures must preserve title copy and omit raw exception text'
@@ -174,4 +201,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=10'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=11'

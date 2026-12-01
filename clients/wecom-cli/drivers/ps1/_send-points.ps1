@@ -116,14 +116,13 @@ function Save-WeComTitlePoint($Point) {
 }
 
 function Clear-WeComCachedTitlePointOnCopyFailure($Point, [string]$Failure) {
-    if ($Point.source -ne 'cache' -or
-            $Failure -notin @('title_edit_not_focused', 'title_copy_unconfirmed')) { return }
+    if ($Point.source -ne 'cache' -or $Failure -ne 'title_copy_unconfirmed') { return }
     if (Test-Path -LiteralPath $Point.cache_path) {
         Remove-Item -LiteralPath $Point.cache_path -Force -ErrorAction Stop
     }
 }
 function Send-WeComTitleDoubleClick([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) {
-    # 两次 WM_LBUTTONDOWN 只是两个单击；企微单聊标题需真正的 WM_LBUTTONDBLCLK。
+    # 两次 WM_LBUTTONDOWN 只是两个单击，标题选择需真正的 WM_LBUTTONDBLCLK。
     $point = New-Object WeComWin32+POINT
     $point.X = $ScreenX; $point.Y = $ScreenY
     [void][WeComWin32]::ScreenToClient([IntPtr]$Hwnd, [ref]$point)
@@ -135,7 +134,7 @@ function Send-WeComTitleDoubleClick([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) 
     $ok = [WeComWin32]::PostMessageW([IntPtr]$Hwnd, 0x0203, [IntPtr]1, $lp) -and $ok
     Start-Sleep -Milliseconds 60
     $ok = [WeComWin32]::PostMessageW([IntPtr]$Hwnd, 0x0202, [IntPtr]::Zero, $lp) -and $ok
-    if (-not $ok) { Throw-DriverError 'UI_CHANGED' '单聊标题双击消息未成功投递，未输入或发送消息' }
+    if (-not $ok) { Throw-DriverError 'UI_CHANGED' '标题双击消息未成功投递，未输入或发送消息' }
 }
 
 function Get-WeComTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) {
@@ -163,14 +162,15 @@ function Get-WeComTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) {
 }
 
 function Wait-WeComTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY, [switch]$Closed) {
+    $timeoutMs = if ($Closed) { 1000 } else { 400 }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         $edit = Get-WeComTitleEditWindow -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY
         if (($edit -eq [IntPtr]::Zero) -eq $Closed.IsPresent) { return $edit }
         Start-Sleep -Milliseconds 40
-    } while ($clock.ElapsedMilliseconds -lt 1000)
+    } while ($clock.ElapsedMilliseconds -lt $timeoutMs)
     if ($Closed) { throw 'title_edit_not_reset' }
-    throw 'title_edit_not_focused'
+    return [IntPtr]::Zero
 }
 
 function Get-WeComGroupTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) {
@@ -279,12 +279,15 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         [void](Send-WeComClick -Hwnd $Hwnd -ScreenX ([int]($main.X + $Point.input_x)) -ScreenY ([int]($main.Y + $Point.input_y)))
         Start-Sleep -Milliseconds 120
         Write-WeComTitleCopyTrace $clock 'title_ui_begin' $copyTrace
+        $copyHwnd = [IntPtr]::Zero
         if ($Section -eq 'group') {
             $copyHwnd = Get-WeComGroupTitleEditWindow -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY
-            if (-not (Send-WeComAttachChordKey -Hwnd $copyHwnd.ToInt64() -Vk 0x41)) { throw 'title_select_failed' }
-        } else {
+        }
+        if ($copyHwnd -eq [IntPtr]::Zero) {
             Send-WeComTitleDoubleClick -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY
             $copyHwnd = [IntPtr]$Hwnd
+        } elseif (-not (Send-WeComAttachChordKey -Hwnd $copyHwnd.ToInt64() -Vk 0x41)) {
+            throw 'title_select_failed'
         }
         $copyTrace.target_hwnd = $copyHwnd
         Write-WeComTitleCopyTrace $clock 'title_ui_end' $copyTrace
