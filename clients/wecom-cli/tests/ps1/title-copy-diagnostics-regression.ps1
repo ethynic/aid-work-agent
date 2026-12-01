@@ -142,17 +142,17 @@ Assert-True (($r.logs -join ';') -match 'copy_chord_begin[^;]*seq_before=10 seq=
 $r = Run-Case $true $false
 Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 1 -and
     $r.reads -eq 0) 'another clipboard owner must not be mistaken for WeCom'
-$cache = New-TemporaryFile
+$cache = [IO.Path]::GetTempFileName()
 try {
-    Set-Content -LiteralPath $cache.FullName -Encoding UTF8 -Value '{"schema":2,"title_x":440,"title_y":38,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
-    $r = Run-Case $false $true -CachePath $cache.FullName
+    Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":2,"title_x":440,"title_y":38,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+    $r = Run-Case $false $true -CachePath $cache
     Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
         $r.chords -eq 1 -and $r.reads -eq 0 -and ($r.logs -join ';') -match
         'copy_chord_failed[^;]*seq_before=10 seq=10 first_change_observed_ms=none') 'timeout must show the unchanged sequence without accepting the title'
-    Assert-True (-not (Test-Path -LiteralPath $cache.FullName) -and ($r.logs -join ';') -match
+    Assert-True (-not (Test-Path -LiteralPath $cache) -and ($r.logs -join ';') -match
         'points_used[^;]*scope=target[^;]*source=cache window_xywh=0,0,1000,800 title_x=440 title_y=38 input_x=620 input_y=710.*copy_chord_failed') 'the failed call must retain its window and actual old points after clearing the cache'
 } finally {
-    if (Test-Path -LiteralPath $cache.FullName) { Remove-Item -LiteralPath $cache.FullName -Force }
+    if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
 }
 $r = Run-Case $false $false 'group'
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43' -and

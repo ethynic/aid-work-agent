@@ -439,7 +439,7 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
 test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const clear = src.indexOf('Clear-WeComFocusedInput -Hwnd $mainHwnd')
+  const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
   const confirm = src.indexOf('Confirm-WeComComposerText -Hwnd $mainHwnd', clear)
   const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
   assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)

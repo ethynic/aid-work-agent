@@ -370,6 +370,152 @@ public static class WeComSearchFocusWin32 {
     }
 }
 
+function Initialize-WeComForegroundInput {
+    if ('WeComForegroundInput' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WeComForegroundInput {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
+
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public INPUTVALUE value; }
+    [StructLayout(LayoutKind.Explicit)] private struct INPUTVALUE {
+        [FieldOffset(0)] public KEYBDINPUT key;
+        [FieldOffset(0)] public MOUSEINPUT mouse;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT {
+        public ushort vk, scan;
+        public uint flags, time;
+        public IntPtr extraInfo;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT {
+        public int x, y;
+        public uint data, flags, time;
+        public IntPtr extraInfo;
+    }
+
+    private static INPUT Key(ushort vk, bool up) {
+        return new INPUT { type = 1, value = new INPUTVALUE { key = new KEYBDINPUT { vk = vk, flags = up ? 2u : 0u } } };
+    }
+    public static bool KeyPress(IntPtr target, ushort vk, bool control) {
+        const ushort LeftControl = 0xA2;
+        INPUT keyUp = Key(vk, true);
+        INPUT ctrlUp = Key(LeftControl, true);
+        var inputs = control ? new[] { Key(LeftControl, false), Key(vk, false), keyUp, ctrlUp } : new[] { Key(vk, false), keyUp };
+        int size = Marshal.SizeOf(typeof(INPUT));
+        if (GetForegroundWindow() != target) return false;
+        uint sent = SendInput((uint)inputs.Length, inputs, size);
+        if (sent == inputs.Length) return true;
+        // 部分入队时只释放已经按下的键，不重投快捷键。
+        if (sent > 0) {
+            var releases = control ? (sent == 2 ? new[] { keyUp, ctrlUp } : new[] { ctrlUp }) : new[] { keyUp };
+            SendInput((uint)releases.Length, releases, size);
+        }
+        return false;
+    }
+    public static bool LeftClick(IntPtr target, int expectedX, int expectedY) {
+        var down = new INPUT { value = new INPUTVALUE { mouse = new MOUSEINPUT { flags = 0x0002 } } };
+        var up = new INPUT { value = new INPUTVALUE { mouse = new MOUSEINPUT { flags = 0x0004 } } };
+        var inputs = new[] { down, up };
+        int size = Marshal.SizeOf(typeof(INPUT));
+        POINT cursor;
+        if (!GetCursorPos(out cursor) || cursor.X != expectedX || cursor.Y != expectedY ||
+            GetAncestor(WindowFromPoint(cursor), 2) != target || GetForegroundWindow() != target) return false;
+        uint sent = SendInput(2, inputs, size);
+        if (sent == 1) SendInput(1, new[] { up }, size);
+        return sent == 2;
+    }
+}
+'@
+}
+
+function Set-WeComTextSendForeground([int64]$Hwnd) {
+    Initialize-WeComSearchFocusWin32
+    Initialize-WeComForegroundInput
+    $target = [IntPtr]$Hwnd
+    if ([WeComForegroundInput]::IsIconic($target)) { [void][WeComWin32]::ShowWindowAsync($target, 9) }
+    $foreground = [WeComSearchFocusWin32]::GetForegroundWindow()
+    if ($foreground -ne $target) {
+        Initialize-WeComAttachInput
+        $current = [WeComAttach32]::GetCurrentThreadId()
+        $owner = [uint32]0
+        $foregroundThread = [WeComWin32]::GetWindowThreadProcessId($foreground, [ref]$owner)
+        $attached = $foregroundThread -ne 0 -and $foregroundThread -ne $current -and
+            [WeComAttach32]::AttachThreadInput($current, $foregroundThread, $true)
+        try {
+            [void][WeComForegroundInput]::BringWindowToTop($target)
+            [void][WeComForegroundInput]::SetForegroundWindow($target)
+        } finally {
+            if ($attached) { [void][WeComAttach32]::AttachThreadInput($current, $foregroundThread, $false) }
+        }
+    }
+    if ([WeComSearchFocusWin32]::GetForegroundWindow() -ne $target) {
+        Throw-DriverError 'UI_CHANGED' '未能将企业微信窗口置前，未输入或发送消息'
+    }
+}
+
+function Enter-WeComTextComposer($Main, $Point) {
+    $hwnd = [IntPtr]$Main.Hwnd
+    if (-not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo $hwnd)) -or
+            [WeComSearchFocusWin32]::GetForegroundWindow() -ne $hwnd) { return $false }
+    $screen = New-Object WeComWin32+POINT
+    $screen.X = $Main.X + $Point.input_x
+    $screen.Y = $Main.Y + $Point.input_y
+    $hit = [WeComWin32]::WindowFromPoint($screen)
+    if ([WeComSearchFocusWin32]::GetAncestor($hit, 2) -ne $hwnd -or
+            -not [WeComForegroundInput]::SetCursorPos($screen.X, $screen.Y)) { return $false }
+    return [WeComForegroundInput]::LeftClick($hwnd, $screen.X, $screen.Y)
+}
+
+function Test-WeComTextComposerFocus($Main, $Point, $Editor, [switch]$AllowSelection) {
+    $hwnd = [IntPtr]$Main.Hwnd
+    if ([WeComSearchFocusWin32]::GetForegroundWindow() -ne $hwnd -or
+            -not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo $hwnd))) { return $false }
+    $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
+    $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
+    if (-not [WeComSearchFocusWin32]::GetGUIThreadInfo(0, [ref]$info) -or $info.hwndActive -ne $hwnd -or
+            $info.hwndFocus -eq [IntPtr]::Zero -or $info.hwndCaret -eq [IntPtr]::Zero -or
+            [WeComSearchFocusWin32]::GetAncestor($info.hwndFocus, 2) -ne $hwnd -or
+            [WeComSearchFocusWin32]::GetAncestor($info.hwndCaret, 2) -ne $hwnd -or
+            $info.rcCaret.Bottom -le $info.rcCaret.Top) { return $false }
+    if ($Editor.focus -and ($info.hwndFocus -ne $Editor.focus -or $info.hwndCaret -ne $Editor.caret)) {
+        return $false
+    }
+    # Qt 全选可把同一个编辑光标移到屏幕外。仅本次已确认窗口和焦点的选区可以继续操作。
+    if ($AllowSelection -and $Editor.focus -and $info.rcCaret.Top -eq -32000) {
+        return ([WeComSearchFocusWin32]::GetForegroundWindow() -eq $hwnd)
+    }
+    $caret = New-Object WeComForegroundInput+POINT
+    $caret.X = $info.rcCaret.Left; $caret.Y = $info.rcCaret.Top
+    if (-not [WeComForegroundInput]::ClientToScreen($info.hwndCaret, [ref]$caret)) { return $false }
+    # Qt 光标位于会话侧底部编辑区，通常比标定点击点更靠左、更靠上。
+    $dpi = [WeComWin32]::GetDpiForWindow($hwnd)
+    $left = $Main.X + $Point.x - [int](48 * $dpi / 96)
+    if ($dpi -le 0 -or $caret.X -lt $left -or $caret.X -ge ($Main.X + $Main.W) -or
+            $caret.Y -lt ($Main.Y + $Main.H / 2) -or $caret.Y -ge ($Main.Y + $Main.H) -or
+            [WeComSearchFocusWin32]::GetForegroundWindow() -ne $hwnd) { return $false }
+    $Editor.focus = $info.hwndFocus
+    $Editor.caret = $info.hwndCaret
+    return $true
+}
+
+function Send-WeComTextComposerKey($Main, $Point, $Editor, [int]$Vk, [switch]$Control, [switch]$AllowSelection) {
+    if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection:$AllowSelection)) {
+        Throw-DriverError 'UI_CHANGED' '无法确认企业微信前台输入区仍有焦点，未按 Enter'
+    }
+    return [WeComForegroundInput]::KeyPress([IntPtr]$Main.Hwnd, [uint16]$Vk, $Control.IsPresent)
+}
+
 function Assert-WeComSearchCaret([int64]$Hwnd) {
     # 2026-11-06 真机只按 Ctrl+F：主线程 focus/caret 均为主 HWND，caret=(212,27)；
     # 同刻截图搜索框 x≈176..353、y≈23..54。无该证据时不能 Ctrl+A/Delete。
