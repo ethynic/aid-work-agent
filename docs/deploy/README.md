@@ -16,7 +16,6 @@
 | [济南诺度私有云部署.md](./济南诺度私有云部署.md) | 济南诺度混部私有云实例记录 |
 | [济南诺度私有云验收报告.md](./济南诺度私有云验收报告.md) | 济南诺度交付验收记录 |
 | [liaoyi/聊易私有云部署.md](./liaoyi/聊易私有云部署.md) | 聊易私有云（agent.0635easy.com）部署记录 |
-| [liaoyi/创蓝253短信通道开发任务.md](./liaoyi/创蓝253短信通道开发任务.md) | 聊易 253 短信通道交接与验收 |
 | [liaoyi/错误日志排查_20261117.md](./liaoyi/错误日志排查_20261117.md) | 聊易上线首日错误日志排查 |
 | [image-gen/README.md](./image-gen/README.md) | image-gen 生图推理容器（独立部署） |
 | [redis/README.md](./redis/README.md) | Redis 配置说明 |

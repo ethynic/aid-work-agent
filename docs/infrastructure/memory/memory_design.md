@@ -33,7 +33,7 @@ src/memory/
 - `src/core/agent.py:117` — Agent 直接实例化 `ShortTermMemory()`
 - `src/core/dialog_manager.py:43` — DialogManager 创建独立的 `ShortTermMemory` 实例
 - `src/subagents/factory.py:109-110` — 工厂将同一 memory 实例注入主/子智能体
-- ~~`src/tools/skill/skill_complete_tool.py` — 技能完成后执行上下文压缩~~（**已废弃**：2026-07-14 skill_complete 工具已彻底删除，详见 [skill-complete-removal-design.md](../../system/skill-complete-removal-design.md)）
+- ~~`src/tools/skill/skill_complete_tool.py` — 技能完成后执行上下文压缩~~（**已废弃**，见[会话压缩的兼容说明](context_compression_design.md#54-与既有-skill-压缩的兼容)）
 - `src/config/settings.py:157-165` — 配置模型定义
 
 ### 1.4 当前配置
@@ -353,21 +353,7 @@ mid_term:
 
 ##### 任务 2.2.2: 技能完成后的上下文保留
 
-> **已废弃（2026-07-14）**：`SkillCompleteTool` 及其上下文压缩机制已彻底删除。详见 [skill-complete-removal-design.md](../../system/skill-complete-removal-design.md)。技能完成后由 LLM 直接给出最终回复，无显式压缩。
-
-**现状**: 技能完成后，`SkillCompleteTool` 会将中间消息压缩为一条摘要。这是已有的压缩机制。
-
-**方案**:
-- 保持现有技能上下文压缩机制不变
-- 技能摘要消息在会话中期记忆压缩时，作为普通消息被纳入摘要
-- 技能摘要中的关键结果信息自然保留在摘要中
-
-**涉及文件**:
-- 无需修改，现有机制与新压缩机制自然兼容
-
-**验收标准**:
-- [ ] 技能摘要消息正常参与中期记忆压缩
-- [ ] 技能执行结果不丢失
+技能段压缩已退役，旧调用的处理见[会话压缩的兼容说明](context_compression_design.md#54-与既有-skill-压缩的兼容)。
 
 ---
 
