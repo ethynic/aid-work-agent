@@ -70,6 +70,25 @@ if ($includePlugin) {
     if ([string]::IsNullOrWhiteSpace($signerFile)) {
         if ($ReleaseProfile -eq 'production') { throw "生产插件 $category 需要 -$($pluginDefinition.signer) 指定正式签名配置" }
         $signerFile = Join-Path $localBuildRoot "signers/$($pluginDefinition.acceptanceSigner)/signer.json"
+        if (!$Plan -and ($includeBoss -or $includeWecom)) {
+            $signerRepo = $repo
+            if (Test-Path -LiteralPath (Join-Path $repo '.git') -PathType Leaf) {
+                $consoleEncoding = [Console]::OutputEncoding
+                try {
+                    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+                    $mainWorktree = @(& git -C $repo worktree list --porcelain)[0]
+                    if ($LASTEXITCODE -eq 0 -and $mainWorktree -like 'worktree *') {
+                        $signerRepo = $mainWorktree.Substring('worktree '.Length)
+                    }
+                } finally {
+                    [Console]::OutputEncoding = $consoleEncoding
+                }
+            }
+            $projectSigner = Join-Path $signerRepo "configs/runtime-plugin-signers/$($pluginDefinition.acceptanceSigner)/signer.json"
+            if ((Test-Path -LiteralPath $projectSigner -PathType Leaf) -or !(Test-Path -LiteralPath $signerFile -PathType Leaf)) {
+                $signerFile = $projectSigner
+            }
+        }
     }
     $signerFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($signerFile)
 }

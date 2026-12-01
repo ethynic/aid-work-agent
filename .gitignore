@@ -153,6 +153,10 @@ tmp-boss-diag*/
 
 # SSH 私钥（每台开发机自放，含服务器凭据，绝不入库）
 deploy/ssh_key
+
+# Runtime 插件构建机的签名配置及私钥
+/configs/runtime-plugin-signers/
+
 .claude/scheduled_tasks.lock
 .claude/scheduled_tasks.json
 tmp/

@@ -58,7 +58,10 @@ test('packaging an older source uses the registry from that archive', () => {
 test('acceptance plugins share a fixed build-machine signer while production requires its own', () => {
   const local = mkdtempSync(resolve(tmpdir(), 'aid-release-localappdata-'))
   try {
-    const run = (...args) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, ...args], {
+    const fixture = resolve(local, 'checkout', 'clients/agent-desktop/scripts/release-batch.ps1')
+    mkdirSync(dirname(fixture), { recursive: true })
+    writeFileSync(fixture, readFileSync(script))
+    const run = (...args) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fixture, ...args], {
       encoding: 'utf8', windowsHide: true, env: { ...process.env, LOCALAPPDATA: local },
     })
     const plan = run('-Component', 'Boss', '-Plan')
@@ -66,7 +69,7 @@ test('acceptance plugins share a fixed build-machine signer while production req
     assert.equal(JSON.parse(plan.stdout).signing, 'external-stable', 'Planning must work before the signer is provisioned')
     const missing = run('-Component', 'Boss')
     assert.notEqual(missing.status, 0)
-    assert.match(missing.stderr, /acceptance-cli-v1[\\/]signer\.json/)
+    assert.match(missing.stderr.replace(/\s+/g, ''), /configs[\\/]runtime-plugin-signers[\\/]acceptance-cli-v1[\\/]signer\.json/, 'Report the documented project location when the signer has not been provisioned')
 
     const signer = resolve(local, 'AidWorkBuild/signers/acceptance-cli-v1/signer.json')
     mkdirSync(dirname(signer), { recursive: true })
@@ -81,6 +84,39 @@ test('acceptance plugins share a fixed build-machine signer while production req
     assert.notEqual(production.status, 0)
     assert.match(production.stderr, /-Signer/, 'A configured acceptance signer cannot silently sign a production release')
   } finally { rmSync(local, { recursive: true, force: true }) }
+})
+
+test('a linked checkout uses the primary checkout signer and preserves an explicit override', () => {
+  const home = mkdtempSync(resolve(tmpdir(), 'aid-release-project-signer-'))
+  try {
+    const main = resolve(home, '主工作区 primary checkout'), linked = resolve(home, 'release worktree')
+    const entry = 'clients/agent-desktop/scripts/release-batch.ps1'
+    const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { windowsHide: true, stdio: 'pipe' })
+    const source = readFileSync(script, 'utf8')
+    const startIsolation = source.indexOf('if (!$WorkspacePrepared) {')
+    assert.ok(startIsolation > 0)
+    // Capture the selected absolute path at the boundary before isolated build creation.
+    const fixture = source.slice(0, startIsolation) + '[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n[Console]::WriteLine($signerFile)\r\n'
+    const put = (file, body) => {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, body)
+    }
+    put(resolve(main, entry), fixture)
+    git(main, 'init')
+    git(main, 'add', entry)
+    git(main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'test release entry')
+    git(main, 'worktree', 'add', '--detach', linked)
+    const projectSigner = resolve(main, 'configs/runtime-plugin-signers/acceptance-cli-v1/signer.json')
+    const oldSigner = resolve(home, 'AidWorkBuild/signers/acceptance-cli-v1/signer.json')
+    put(projectSigner, '{}')
+    put(oldSigner, '{}')
+    const selected = (checkout, component, ...args) => execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-File', resolve(checkout, entry), '-Component', component, ...args,
+    ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LOCALAPPDATA: home } }).trim()
+    assert.equal(selected(main, 'Boss'), projectSigner, 'The normal checkout prefers the fixed project directory over the legacy signer')
+    assert.equal(selected(linked, 'Wecom'), projectSigner, 'The release worktree does not need a private-key copy of its own')
+    assert.equal(selected(linked, 'Wecom', '-Signer', oldSigner), oldSigner, 'A build can still explicitly select a signer')
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
 test('production runtime verifies the selected profile even when it does not build a plugin', () => {
@@ -114,7 +150,7 @@ test('the public batch refuses combined modes and requires an explicit stable Ru
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, ...args, '-Plan'], { encoding: 'utf8', windowsHide: true })
     assert.ifError(result.error)
     assert.notEqual(result.status, 0, result.stdout)
-    return result.stderr
+    return result.stderr.replace(/\r?\n/g, '')
   }
   assert.match(reject(), /-Component/)
   for (const combined of ['All', 'Both', 'RuntimeWecom']) assert.match(reject('-Component', combined), /Component/)

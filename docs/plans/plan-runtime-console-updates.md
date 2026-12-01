@@ -24,6 +24,7 @@
 | Phase 5I | 独立打包入口与当前指南收敛 | ✅ 完成（2026-11-30） | 五类入口独测通过，Runtime 与企微实包验证及隔离上架通过 |
 | Phase 5J | 旧版结果已确认时正确显示执行摘要 | ✅ 完成（2026-11-30） | Windows 独测 Core 47 项、Host 66 项通过 |
 | Phase 5K | 设备列表显示 Runtime 产品版本 | ✅ 完成（2026-12-01） | 独立回归与评审通过，2.0.8 验包通过，待 agent2 联调 |
+| Phase 5L | 固定 BOSS 与企微验收签名配置路径 | 🔧 进行中 | Windows 打包入口回归 12 项通过，待独立回归与实包验证 |
 
 ## 范围与实施顺序
 
@@ -182,6 +183,11 @@
 - 核对新版实际启动与已配对心跳、普通 Desktop 和命令行不冒充 Runtime 安装包、旧设备显示 `—`、仅更新服务端的旧客户端能继续心跳和执行。沿用现有 `runtime_version` 和能力快照，不做数据库迁移。安装包补丁位递增并登记打包日志。
 - 独立验证通过。Windows Host 28 项、桌面 Supervisor 25 项、Web 46 项、桌面界面 38 项、后端 414 项、隔离 PostgreSQL 8 项及签名清单与插件 15 项通过。Web 和桌面界面构建通过。真实受管进程的首条心跳带产品版本，旧客户端沿用现有能力快照，同一设备回退旧版后清除已过时的产品版本。评审确认旧服务端可忽略新增元数据，未启动旧服务端联调。
 - 从 `a1a857d84` 独立构建 Windows x64 验收包。32 项打包测试通过，安装包内嵌应用的版本、受管 Host 的上报代码及交付摘要均已核对。构建记录见 [Runtime 打包日志](../guides/deployment/release-logs/runtime.md#208)。实际安装和 agent2 联调待验。
+
+## Phase 5L 固定 BOSS 与企微验收签名配置路径
+
+- 沿用已登记的验收签名者。默认配置位于 Git 主工作区的 `configs/runtime-plugin-signers/acceptance-cli-v1/signer.json`，关联 worktree 共用。保留显式参数优先和旧构建机目录回退。私钥及配置由 Git 忽略，正式签名与已有 Runtime 公开信任沿用原流程。 [设计](../design/wecom/wecom-cli-localdb-design.md) · [打包手册](../guides/deployment/runtime-boss-release-guide.md#4-稳定签名者与公开信任)
+- 验收覆盖主工作区和关联 worktree、显式路径、旧路径回退、未配置诊断、打包预览和真实目标 Runtime 验包。
 
 ## 原型验收路径
 

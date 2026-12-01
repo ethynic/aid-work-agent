@@ -47,15 +47,17 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 
 ## 4. 稳定签名者与公开信任
 
-验收插件沿用已登记的稳定签名者。以下配置路径相对于本机 `%LOCALAPPDATA%\AidWorkBuild\signers\`。
+验收插件沿用已登记的稳定签名者。表中的项目路径以 Git 主工作区为准，从关联 worktree 打包也会查找主工作区。
 
 | 组件 | 默认配置 | 替换路径参数 |
 | --- | --- | --- |
-| BOSS、企微 | `acceptance-cli-v1\signer.json` | `-Signer` |
-| 微信 | `acceptance-weixin-v1\signer.json` | `-WeixinSigner` |
-| 浏览器 | `acceptance-browser-v1\signer.json` | `-BrowserSigner` |
+| BOSS、企微 | `configs/runtime-plugin-signers/acceptance-cli-v1/signer.json` | `-Signer` |
+| 微信 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-weixin-v1\signer.json` | `-WeixinSigner` |
+| 浏览器 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-browser-v1\signer.json` | `-BrowserSigner` |
 
-构建会话看不到默认位置时，在命令末尾显式传入已登记的签名配置路径。若路径仍不可访问，请切回已配置的构建会话或由管理员恢复该签名者。签名配置和私钥留在构建机，交付包保存公开根及报告。插件的默认发行 ID 根据组件与版本生成。 [验收根登记表](../../../configs/runtime-plugin-trust/acceptance-roots.json) · [公开根登记工具](../../../clients/runtime-plugin-packaging/register-publisher-trust.mjs)
+将 BOSS、企微原有的 `acceptance-cli-v1` 签名配置及对应私钥一起放入项目约定目录，保留配置中私钥文件的相对路径。整个 `configs/runtime-plugin-signers/` 已由 Git 忽略，只留在构建机并继续使用构建账号的文件权限保护。项目路径缺少配置时，脚本兼容原 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式指定的签名配置优先。
+
+交付包保存公开根及报告。插件的默认发行 ID 根据组件与版本生成。 [验收根登记表](../../../configs/runtime-plugin-trust/acceptance-roots.json) · [公开根登记工具](../../../clients/runtime-plugin-packaging/register-publisher-trust.mjs)
 
 验收 Runtime 默认不做 Windows 代码签名。正式本地打包使用 `-Profile production` 和 `-TrustRoots` 指定正式公开根，正式插件同时指定表中的签名参数。正式 Runtime 配置 Windows 代码签名，明确发行未签名版时可传 `-Unsigned`。
 

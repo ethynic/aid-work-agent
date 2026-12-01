@@ -18,7 +18,7 @@ P11证实单独新插件并不满足当前客户机测试前提：当前Runtime�
 
 不新增信任协议、根更新服务、恢复框架或发布调度；沿原稳定签名者/历史完整根/production与acceptance区分。构建层实际配套验证不是给旧客户端新增运行门禁。实现与独测/CodeReview/实包证据见[计划P12](../../plans/plan-wecom-cli-localdb.md#p12-统一打包脚本与可安装配套交付2026-11-02)。
 
-2026-11-10 构建机输入约定：acceptance 的 BOSS/WeCom 共用已登记的 `aidwork-acceptance-cli-v1`，未传 `-Signer` 时使用 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式参数优先，production 仍要求显式签名配置及公开根。WeCom 沿用已准备的仓库资产，缺失时从同一构建目录下的 `assets\localdb-python-final` 取用，缺件直接给出准备命令。签名与目标 Runtime 验包沿既有流程，`-Plan` 可在输入缺失时查看，构建输入路径见[打包手册](../../guides/deployment/runtime-boss-release-guide.md)。
+2026-12-01 构建机输入约定。验收的 BOSS、企微共用已登记的 `aidwork-acceptance-cli-v1`。在 Git 主工作区的 `configs/runtime-plugin-signers/acceptance-cli-v1/` 放置本机签名配置和私钥。打包优先读取显式 `-Signer`，其后检查主工作区的 `signer.json`，缺失时沿用原 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。签名文件所在目录由 Git 忽略，现有公开信任、发行身份和生产显式签名要求照常使用。企微缺少仓库便携 Python 资产时使用 `%LOCALAPPDATA%\AidWorkBuild\assets\localdb-python-final`，缺件时脚本给出准备命令。`-Plan` 可在缺件时查看。配置与验包入口见[打包手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
 企微独立使用 `release-batch.ps1 -Component Wecom` 生成并验签 `.aidplugin.zip`。用 `-TargetRuntimeResources` 核对目标 Runtime，未指定时构建机会尝试其标准安装目录。默认输出到 Windows「下载」的 `AID-Work-Releases/wecom/<版本>/`。构建参数、公开信任和交付步骤见[统一手册](../../guides/deployment/runtime-boss-release-guide.md)。
 
