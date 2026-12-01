@@ -129,7 +129,7 @@ class WatchFixture:
             conn.close()
         if row is None:
             raise AssertionError('anchor_of：行不存在 conv=%s message_id=%s' % (conv, message_id))
-        return drv._message_anchor(drv._message_row(row))
+        return drv._message_anchor(row)
 
     def anchored(self, marks):
         """水位条目补锚点（第九轮评审 P1：非零水位须带 _message_anchor 摘要才能通过校验；

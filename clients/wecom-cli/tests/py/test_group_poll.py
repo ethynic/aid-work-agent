@@ -1,4 +1,6 @@
 """Poll pages must preserve exact mentions/text and detect cursor anchor loss, never silently skip."""
+import hashlib
+import json
 import os
 import sqlite3
 import tempfile
@@ -43,6 +45,47 @@ class GroupPollTest(unittest.TestCase):
         self.assertEqual([row['message_id'] for row in next_page['messages']], [3])
         self.assertEqual(next_page['next_cursor_id'], 3)
         self.assertFalse(next_page['has_more'])
+
+    def test_unicode_display_does_not_invalidate_existing_poll_anchors(self):
+        first = self.poll()
+        nickname = '同事👩\u200d💻'
+        displayed_name = '成员\u00a0甲'
+        body = '复制\u00a0正文'
+        # In the old heuristic, these initial bytes look like a protobuf field
+        # of length 33 after the full UTF-8 string fails the printable filter.
+        legacy_fallback = 'X' * 33
+        fallback_body = '"!' + legacy_fallback + '\u00a0'
+        with closing(sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db'))) as conn:
+            conn.execute('UPDATE user_table SET name=? WHERE id=?', (nickname, f.PEER))
+            conn.commit()
+        with closing(sqlite3.connect(self.path)) as conn:
+            f.insert_messages(conn, [
+                f.msg_row('R:a', f.PEER, 2, 1700000003, text(body)),
+                f.msg_row('R:a', f.PEER, 2, 1700000004, text(fallback_body)),
+                f.msg_row('R:a', f.PEER, 2, 1700000005, mention(f.SELF, displayed_name)),
+            ])
+
+        def old_anchor(message_id, time, old_text):
+            fields = [message_id, f.PEER, 'R:a', time, old_text]
+            return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+        absent_anchor = old_anchor(3, 1700000003, None)
+        fallback_anchor = old_anchor(4, 1700000004, legacy_fallback)
+        for previous_id, anchor, expected_id, expected_body, expected_anchor in [
+                (1, first['next_anchor'], 3, body, absent_anchor),
+                (3, absent_anchor, 4, fallback_body, fallback_anchor),
+                (4, fallback_anchor, 5, '@' + displayed_name, None)]:
+            with self.subTest(previous_id=previous_id):
+                page = self.fx.query(['--task', 'group-poll', '--conv', 'R:a', '--limit', '1',
+                                      '--after-id', str(previous_id), '--anchor', anchor])
+                self.assertTrue(page['ok'], page)
+                self.assertEqual([row['message_id'] for row in page['messages']], [expected_id])
+                row = page['messages'][0]
+                self.assertEqual(row['text'], expected_body)
+                self.assertEqual(row['sender_name'], nickname)
+                self.assertTrue(row['trusted'])
+                if expected_anchor:
+                    self.assertEqual(page['next_anchor'], expected_anchor)
 
     def test_deleted_or_reused_anchor_fails_instead_of_replaying_or_rebasing(self):
         first = self.poll()
