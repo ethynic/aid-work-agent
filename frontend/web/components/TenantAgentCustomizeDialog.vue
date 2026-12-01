@@ -171,7 +171,7 @@
           <div
             v-for="t in templates"
             :key="t.file_id"
-            class="flex items-center gap-3 p-2.5 rounded-lg border border-default bg-canvas"
+            class="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-default bg-canvas sm:gap-3"
           >
             <svg class="w-5 h-5 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6">
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -190,6 +190,9 @@
                 {{ t.original_name || '-' }} · {{ formatSize(t.size_bytes) }} · {{ t.file_id }}
               </p>
             </div>
+            <BaseButton v-if="/\.xlsx$/i.test(t.original_name || t.name)" intent="secondary" size="sm" class="flex-shrink-0" @click="mappingFile = t">
+              {{ $t('saasMisc.excelTemplates.configure') }}
+            </BaseButton>
             <BaseButton
               intent="danger-ghost"
               size="sm"
@@ -286,6 +289,9 @@
     </template>
   </BaseModal>
 
+  <ExcelTemplateDialog v-if="mappingFile" :agent-id="props.agentId" :files="templates" :initial-file="mappingFile"
+    @close="mappingFile = null" @download-source="handleDownloadTemplate" />
+
   <!-- 回退上一版确认：展示上一版全文预览（上一版为空 = 回退后使用默认配置） -->
   <BaseModal v-model="showRollbackConfirm" :title="$t('saasMisc.customize.rollbackTitle')" size="lg" :show-fullscreen="false">
     <div class="space-y-3">
@@ -328,6 +334,7 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import MyTextarea from '@/components/ui/MyTextarea.vue'
 import HelpExpand from '@/components/ui/HelpExpand.vue'
+import ExcelTemplateDialog from '@/components/ExcelTemplateDialog.vue'
 import {
   getTenantAgentInstanceOrDefault,
   updateTenantAgentInstance,
@@ -475,6 +482,7 @@ const promptGuide = computed(() => ([
 
 // ============== 模板文件状态 ==============
 const templates = ref<TemplateFile[]>([])
+const mappingFile = ref<TemplateFile | null>(null)
 const templatesLoading = ref(false)
 const templateUploading = ref(false)
 const showAddTemplate = ref(false)

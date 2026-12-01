@@ -8,7 +8,10 @@
  * key 规范：saasMisc.<区域>.<语义名>；插值统一 {name} 占位符。
  */
 
+import excelTemplates from './excelTemplates'
+
 export default {
+  excelTemplates,
   abuse: {
     title: '防滥用中心',
     defaultPolicy: '租户默认策略',

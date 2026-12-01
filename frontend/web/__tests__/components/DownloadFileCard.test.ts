@@ -56,6 +56,24 @@ describe('DownloadFileCard.isPreviewable —— Office 三格式放行', () => {
     expect(isPreviewVariant(wrapper)).toBe(true)
   })
 
+  it('私有 Excel 成品从登记的下载路径换票，避免走通用附件预览', async () => {
+    const fileId = 'xlt_' + '1'.repeat(32)
+    const path = '/api/saas/tenant/excel-template-artifacts/' + fileId + '/download'
+    const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(new Response(JSON.stringify({ ticket: 'private-test-ticket' })))
+    const navigate = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      const wrapper = mount(DownloadFileCard, { props: { file: makeFile({ file_id: fileId, download_url: path }) } })
+      expect(isPreviewVariant(wrapper)).toBe(false)
+      await wrapper.find('button').trigger('click')
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce())
+      expect(fetch).toHaveBeenCalledWith(path + '_ticket', expect.objectContaining({ method: 'POST' }))
+      expect(previewAttachment.value).toBeNull()
+    } finally {
+      fetch.mockRestore()
+      navigate.mockRestore()
+    }
+  })
+
   it('小体积 pptx 放行', () => {
     const wrapper = mount(DownloadFileCard, { props: { file: makeFile({ file_name: '演示.pptx', mime_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', file_size: 5 * MB }) } })
     expect(isPreviewVariant(wrapper)).toBe(true)

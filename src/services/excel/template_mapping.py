@@ -167,6 +167,10 @@ class TablePlan:
         return self.output_slots - self.sample_count
 
 
+def table_output_slots(sample_count, whole_rows, row_count, empty_rows):
+    return max(row_count, int(empty_rows == "keep_blank")) if whole_rows else sample_count
+
+
 def _check_keys(model_keys, provided, path, code):
     extra = set(provided) - set(model_keys)
     if extra:
@@ -240,7 +244,7 @@ def compile_plan(mapping: TemplateMapping, data: TemplateData, contract: FieldCo
                                 sheet=binding.sheet, area=bounds.coord, actual_rows=count, capacity=sample_count)
         if whole_rows and count == 0 and binding.empty_rows is None:
             raise TemplateError("invalid_mapping", "伸缩区无明细时请指定 remove 或 keep_blank", f"{path}.empty_rows")
-        output_slots = max(count, int(binding.empty_rows == "keep_blank")) if whole_rows else sample_count
+        output_slots = table_output_slots(sample_count, whole_rows, count, binding.empty_rows)
         values = []
         default_column = ValueSpec()
         for index, record in enumerate(records):

@@ -83,6 +83,11 @@ def _owner_anchor(root: Path, category: str, owner: str, *scenes: str) -> Path:
     return path
 
 
+def get_excel_private_dir(tenant_id: str, *scenes: str) -> Path:
+    """Shared mount for tenant-scoped Excel staging and owner-checked workbooks."""
+    return _owner_anchor(configured_storage_root(), 'tenants', normalize_tenant_id(tenant_id), 'excel_private', *scenes)
+
+
 def normalize_tenant_id(tenant_id: str) -> str:
     """规范化租户 ID 用于存储路径：剥离 `tenant_` 前缀。
 

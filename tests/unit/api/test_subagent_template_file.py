@@ -10,7 +10,7 @@ subagent_template_file API 单元测试。
 
 import io
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from fastapi import HTTPException
 from starlette.datastructures import UploadFile
 
@@ -47,10 +47,10 @@ class TestUploadTemplate:
     async def test_upload_success(self, tmp_path):
         upload = _make_upload("quote.xlsx", b"abc")
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
-             patch.object(api_module, "redis_client") as mock_redis, \
-             patch.object(api_module.SubagentTemplateFileDB, "get", return_value=[]) as mock_get, \
-             patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
+             patch("src.core.redis_client.redis_client") as mock_redis, \
+             patch("src.services.files.asset_store.upsert_file_asset"), \
+             patch.object(api_module.excel_template_db, "append_template_file", side_effect=lambda tenant, agent, item: [item]) as append:
             mock_redis.make_key.return_value = "uploaded_file:file_x"
             res = await api_module.upload_template(
                 "agent_x", name="报价单", file=upload, request_admin={"user_id": "u1"}
@@ -67,25 +67,23 @@ class TestUploadTemplate:
         # Redis 永久元数据：hset 被调用，expire 不被调用
         assert mock_redis.hset.called
         mock_redis.expire.assert_not_called()
-        # DB set 收到含新模板的列表
-        set_arg = mock_set.call_args.args[2]
-        assert len(set_arg) == 1 and set_arg[0]["name"] == "报价单"
+        # DB 原子追加收到同一条文件元数据
+        append.assert_called_once_with("t1", "agent_x", item)
 
     @pytest.mark.asyncio
     async def test_upload_appends_to_existing(self, tmp_path):
         upload = _make_upload("note.md", b"x")
         existing = [{"name": "旧", "file_id": "file_old"}]
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
-             patch.object(api_module, "redis_client"), \
-             patch.object(api_module.SubagentTemplateFileDB, "get", return_value=existing), \
-             patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
+             patch.object(api_module, "persist_template_meta"), \
+             patch.object(api_module.excel_template_db, "append_template_file",
+                          side_effect=lambda tenant, agent, item: [*existing, item]):
             res = await api_module.upload_template(
                 "agent_x", name="新", file=upload, request_admin={}
             )
         assert len(res["data"]) == 2
-        set_arg = mock_set.call_args.args[2]
-        assert len(set_arg) == 2
+        assert res["data"][0] == existing[0] and res["data"][1]["name"] == "新"
 
     @pytest.mark.asyncio
     async def test_rejects_disallowed_extension(self):
@@ -137,31 +135,32 @@ class TestDeleteTemplate:
             {"name": "A", "file_id": "file_1"},
             {"name": "B", "file_id": "file_2"},
         ]
+        old_path = tmp_path / "file_1.xlsx"
+        old_path.write_bytes(b"fixture")
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
              patch.object(api_module, "redis_client") as mock_redis, \
-             patch.object(api_module.SubagentTemplateFileDB, "get", return_value=existing), \
-             patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
+             patch("src.services.files.asset_store.delete_file_asset"), \
+             patch.object(api_module.excel_template_db, "detach_template_file", return_value=(existing[1:], True)) as detach:
             mock_redis.make_key.return_value = "k"
             res = await api_module.delete_template("agent_x", "file_1", request_admin={})
         assert res["success"] is True
         assert len(res["data"]) == 1
         assert res["data"][0]["file_id"] == "file_2"
         mock_redis.delete.assert_called_once_with("k")
-        set_arg = mock_set.call_args.args[2]
-        assert all(f["file_id"] != "file_1" for f in set_arg)
+        detach.assert_called_once_with("t1", "agent_x", "file_1")
+        assert not old_path.exists()
 
     @pytest.mark.asyncio
     async def test_delete_nonexistent_is_idempotent(self):
         existing = [{"name": "A", "file_id": "file_1"}]
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "redis_client"), \
-             patch.object(api_module.SubagentTemplateFileDB, "get", return_value=existing), \
-             patch.object(api_module.SubagentTemplateFileDB, "set") as mock_set:
+             patch.object(api_module, "_delete_template_storage") as delete, \
+             patch.object(api_module.excel_template_db, "detach_template_file", return_value=(existing, False)):
             res = await api_module.delete_template("agent_x", "file_99", request_admin={})
         assert res["success"] is True
         assert res["data"] == existing
-        mock_set.assert_not_called()  # 不存在 → 不写库
+        delete.assert_not_called()  # 不存在 → 保留未关联的物理文件
 
     @pytest.mark.asyncio
     async def test_delete_no_tenant_raises(self):
@@ -172,16 +171,15 @@ class TestDeleteTemplate:
 
 
 class TestTemplatesDir:
-    """_templates_dir 路径规范：storage/tenants/{tenant_id}/templates/"""
+    """模板存储路径规范 storage/tenants/{tenant_id}/templates/。"""
 
     def test_uses_tenant_storage(self):
         """模板文件落盘目录改为 storage/tenants/{tenant_id}/templates/（新规范）"""
-        from pathlib import Path
         with patch(
             "src.core.storage.ensure_tenant_storage_dir",
             return_value="/abs/storage/tenants/t1/templates",
         ) as mock_ensure:
-            d = api_module._templates_dir("t1")
+            d = api_module.templates_dir("t1")
         mock_ensure.assert_called_once_with("t1", "templates")
         # 实现会经 abspath/Path 规范化（Windows 下带盘符、反斜杠），比对规范化后的尾部即可
         assert str(d).replace("\\", "/").endswith("/abs/storage/tenants/t1/templates")

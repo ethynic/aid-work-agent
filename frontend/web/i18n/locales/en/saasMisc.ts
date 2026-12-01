@@ -6,7 +6,10 @@
  * Knowledge Base / Recap / Extra Prompt / Quick Prompt / Abuse Prevention.
  */
 
+import excelTemplates from './excelTemplates'
+
 export default {
+  excelTemplates,
   abuse: {
     title: 'Abuse Prevention',
     defaultPolicy: 'Tenant Default Policy',

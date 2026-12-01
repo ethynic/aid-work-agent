@@ -168,6 +168,7 @@ TOOL_DESCRIPTION = """Excel电子表格处理工具。处理Excel(.xlsx/.csv)文
     cp(source_file_path="<本工具返回的 file_path>", display_name="<面向用户的业务文件名>")
 cp 会把文件复制到下载目录、在前端对话中展示下载卡片。
 display_name 必须使用用户能理解的业务文件名，不要使用工具临时文件名。
+已发布用途若已返回 download_url，直接提供该私有下载，无需再次调用 cp。
 仅读取/转Markdown（read/to_md）或检查模板不产生新文件，无需调用 cp。
 
 显式映射填充：陌生模板可先用 inspect_template=true 检查，依据原始 Sheet 和坐标构造 mapping。
@@ -388,11 +389,9 @@ class ExcelProcessTool(BaseTool):
                     "error": "template_key 与附件、mapping 和 field_contract 互斥"}
         context = current_tool_execution_context()
         if template_key is not None:
-            active = await asyncio.to_thread(self._resolve_published_template, template_key, context)
-            if active is None:
-                return {"success": False, "error_code": "template_not_configured", "error": "该用途没有可用的已发布模板"}
-            template_path = active["path"]
-            mapping, contract = active["mapping"], active["field_contract"]
+            if inspecting:
+                return {"success": False, "error_code": "invalid_template_source", "error": "检查模板时请指定授权附件"}
+            return await self._generate_published_template(template_key, args, context)
         else:
             if (file_id is not None and file_paths) or len(file_paths) > 1 or not (file_id or file_paths):
                 return {"success": False, "error_code": "invalid_template_source", "error": "请选择一个授权模板附件"}
@@ -437,10 +436,25 @@ class ExcelProcessTool(BaseTool):
             result.update(steps=1, final_file_path=result["file_path"])
         return result
 
-    @staticmethod
-    def _resolve_published_template(template_key, context):
-        """预留已发布用途解析。配置模块接入前没有可用的发布版本。"""
-        return None
+    async def _generate_published_template(self, template_key, args, context):
+        from src.db.excel_template_db import ExcelBindingError
+        from src.services.excel.employee_templates import generate
+        from src.services.excel.template_mapping import TemplateError
+
+        agent_id = (context.subagent_id or context.instance_id) if context else None
+        if not agent_id or not context.tenant_id or not context.user_id:
+            return {"success": False, "error_code": "template_not_configured", "error": "该用途没有可用的已发布模板"}
+        try:
+            delivered = await generate(
+                context.tenant_id, agent_id, context.user_id, template_key, args.get("data"),
+                output_name=self._safe_output_name(args.get("output_name")), context=context,
+            )
+        except (ExcelBindingError, TemplateError) as exc:
+            return exc.as_result()
+        return {"success": True, "steps": 1, "file_id": delivered["id"], "file_name": delivered["file_name"],
+                "file_size": delivered["size_bytes"], "download_url": delivered["download_url"],
+                "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "template_key": template_key, "template_version": delivered["version"], **delivered["report"]}
 
     def _remote_dispatch_enabled(self) -> bool:
         """远程派发开关（设计 §4.1/§9）：HEAVY_TOOLS_MODE=remote 且本工具在

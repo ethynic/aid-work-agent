@@ -230,12 +230,14 @@ class PromptSources:
             if extra_content:
                 subagent_constraint = subagent_constraint + "\n\n## 租户定制需求\n\n" + extra_content
 
+            bindings = self._load_published_excel_uses()
             # 加载租户模板文件，在提示词末尾注入模板 file_id（工具自动解析，勿拼路径）
             templates = self._load_template_files()
             if templates:
                 tpl_lines = [
                     "\n\n### 可用模板文件",
                     "",
+                    ("先匹配下方已发布 Excel 用途，再查询此处的原始模板文件。" if bindings else ""),
                     "以下为租户配置的模板文件。生成报价单、行程方案、调研表等业务文档时，"
                     "**必须优先匹配下方模板**：先读取模板的完整结构与版式，再按模板填充内容，"
                     "**禁止自行设计版式或从空白文件生成**。也不要为文档生成调用 use_skill 加载"
@@ -248,6 +250,17 @@ class PromptSources:
                 for t in templates:
                     tpl_lines.append(f"- {t.get('name', '')}：{t.get('file_id', '')}")
                 subagent_constraint += "\n".join(tpl_lines)
+            if bindings:
+                import json
+
+                uses = "\n".join(json.dumps(item, ensure_ascii=False) for item in bindings)
+                subagent_constraint += (
+                    "\n\n### 已发布 Excel 模板用途\n"
+                    "匹配到已发布用途时，优先调用 excel_process(template_key=用途键, data={fields:{},tables:{}})。"
+                    "字段按下列已发布契约从用户资料取值，缺项先补问并在回复后继续使用同一用途键。"
+                    "已登记的下载附件由系统随回复交付。\n"
+                    + uses
+                )
 
             base_prompt = self._build_base_system_prompt(
                 include_delegation=False,
@@ -420,6 +433,30 @@ class PromptSources:
             return files or []
         except Exception as e:
             logger.warning(f"Failed to load template files from DB: {e}")
+            return []
+
+    def _load_published_excel_uses(self) -> list:
+        tenant_id = self._init_tenant_id
+        if not self.subagent_config or not tenant_id or not self.subagent_config.dir_name:
+            return []
+        try:
+            from src.db.excel_template_db import list_published_uses
+
+            bindings = list_published_uses(tenant_id, self.subagent_config.dir_name)
+            for binding in bindings:
+                mapping = binding.pop("mapping")
+                contract = binding["field_contract"]
+                contract["fields"] = {
+                    key: spec for key, spec in contract["fields"].items() if key in mapping["fields"]
+                }
+                for key, table in contract["tables"].items():
+                    table["columns"] = {
+                        column: spec for column, spec in table["columns"].items()
+                        if column in mapping["tables"][key]["columns"]
+                    }
+            return bindings
+        except Exception:
+            logger.opt(exception=True).warning("读取已发布 Excel 用途失败")
             return []
 
     def _load_knowledge_sources(self) -> list:

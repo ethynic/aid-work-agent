@@ -6,16 +6,18 @@
 运行时由 agent._load_template_files() 注入 system prompt 末尾。
 """
 
+import asyncio
+import re
 import shutil
 import uuid
 from pathlib import Path
-from typing import List
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from loguru import logger
 
 from src.config import settings
 from src.core.redis_client import redis_client
+from src.db import excel_template_db
 from src.db.subagent_template_file_db import SubagentTemplateFileDB
 from src.saas.api.tenant_auth import require_admin
 from src.saas.context import get_current_tenant_id
@@ -47,7 +49,7 @@ async def list_templates(
     """获取某子智能体的模板文件列表"""
     try:
         tenant_id = get_current_tenant_id()
-        files = SubagentTemplateFileDB.get(tenant_id, subagent_name)
+        files = await asyncio.to_thread(SubagentTemplateFileDB.get, tenant_id, subagent_name)
         return {"success": True, "data": files}
     except Exception as e:
         logger.error(f"获取模板文件列表失败: {e}")
@@ -93,36 +95,36 @@ async def upload_template(
     file_id = f"file_{uuid.uuid4().hex[:12]}"
     tpl_dir = templates_dir(tenant_id)
     file_path = tpl_dir / f"{file_id}{suffix}"
-
-    try:
-        with open(file_path, "wb") as buf:
-            shutil.copyfileobj(file.file, buf)
-    except Exception as e:
-        logger.error(f"模板文件落盘失败: {e}")
-        raise HTTPException(status_code=500, detail="文件保存失败")
-
-    size = file_path.stat().st_size
-    mime_type = _ALLOWED_EXTS[suffix]
-
-    # 永久 Redis 元数据（供 /api/files/{file_id}/download 与文档工具读取）
-    persist_template_meta(file_id, file.filename or display_name, file_path, size, mime_type, tenant_id=tenant_id)
-
-    # DB 追加（读取现有列表 -> 追加 -> 全量覆盖）
-    files: List[dict] = SubagentTemplateFileDB.get(tenant_id, subagent_name)
-    files.append({
-        "name": display_name,
-        "file_id": file_id,
-        "original_name": file.filename or display_name,
-        "mime_type": mime_type,
-        "size_bytes": size,
-    })
-    SubagentTemplateFileDB.set(tenant_id, subagent_name, files)
+    files = await asyncio.to_thread(
+        _store_template, tenant_id, subagent_name, display_name, file, file_id, file_path, suffix,
+    )
 
     logger.info(
         f"模板上传: tenant={tenant_id}, subagent={subagent_name}, "
         f"file_id={file_id}, name={display_name}"
     )
     return {"success": True, "data": files}
+
+
+def _store_template(tenant_id, agent_id, name, upload, file_id, path, suffix):
+    opened = False
+    try:
+        with path.open("xb") as output:
+            opened = True
+            shutil.copyfileobj(upload.file, output)
+        size = path.stat().st_size
+        mime_type = _ALLOWED_EXTS[suffix]
+        original_name = upload.filename or name
+        persist_template_meta(file_id, original_name, path, size, mime_type, tenant_id=tenant_id)
+        return excel_template_db.append_template_file(tenant_id, agent_id, {
+            "name": name, "file_id": file_id, "original_name": original_name,
+            "mime_type": mime_type, "size_bytes": size,
+        })
+    except Exception as exc:
+        logger.opt(exception=True).error("模板文件保存失败")
+        if opened:
+            _delete_template_storage(tenant_id, file_id)
+        raise HTTPException(status_code=500, detail="文件保存失败") from exc
 
 
 @router.delete("/{subagent_name}/{file_id}")
@@ -136,14 +138,23 @@ async def delete_template(
     if not tenant_id:
         raise HTTPException(status_code=400, detail="无法确定租户ID")
 
-    files: List[dict] = SubagentTemplateFileDB.get(tenant_id, subagent_name)
-    target = next((f for f in files if f.get("file_id") == file_id), None)
-    if not target:
+    if not re.fullmatch(r"file_[A-Za-z0-9_-]{1,100}", file_id):
+        raise HTTPException(400, detail="文件标识无效")
+    try:
+        files, detached = await asyncio.to_thread(excel_template_db.detach_template_file, tenant_id, subagent_name, file_id)
+    except excel_template_db.ExcelBindingError as exc:
+        raise HTTPException(exc.status, detail=str(exc)) from exc
+    if not detached:
         return {"success": True, "data": files, "message": "模板不存在或已删除"}
 
-    # 删磁盘文件（按 file_id 前缀 glob，避免依赖 ext 反推）
+    await asyncio.to_thread(_delete_template_storage, tenant_id, file_id)
+    return {"success": True, "data": files}
+
+
+def _delete_template_storage(tenant_id, file_id):
+    # 关联已在事务内移除，此后不能再创建引用此文件的草稿。
     try:
-        for p in templates_dir(tenant_id).glob(f"{file_id}*"):
+        for p in templates_dir(tenant_id).glob(f"{file_id}.*"):
             p.unlink(missing_ok=True)
     except Exception as e:
         logger.warning(f"删除模板磁盘文件失败 file_id={file_id}: {e}")
@@ -151,14 +162,8 @@ async def delete_template(
     # 删 Redis 元数据
     try:
         redis_client.delete(redis_client.make_key("uploaded_file", file_id))
+        from src.services.files.asset_store import delete_file_asset
+
+        delete_file_asset(file_id)
     except Exception as e:
         logger.warning(f"删除模板 Redis 元数据失败 file_id={file_id}: {e}")
-
-    # DB 移除并全量覆盖
-    files = [f for f in files if f.get("file_id") != file_id]
-    SubagentTemplateFileDB.set(tenant_id, subagent_name, files)
-
-    logger.info(
-        f"模板删除: tenant={tenant_id}, subagent={subagent_name}, file_id={file_id}"
-    )
-    return {"success": True, "data": files}

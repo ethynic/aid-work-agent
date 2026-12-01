@@ -502,6 +502,15 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册已删除租户夜间清理任务失败: {e}")
 
+        from src.services.excel.employee_templates import clean_expired_for_all_tenants
+        self._scheduler.add_job(
+            clean_expired_for_all_tenants,
+            CronTrigger(hour=4, minute=45, timezone="Asia/Shanghai"),
+            id="job_system_excel_artifact_cleanup",
+            max_instances=1,
+            coalesce=True,
+        )
+
         # ===== weixin_marketing 调度闭环（R42 门控：enabled=false 零注册；R44 四类 tick）=====
         # tick 函数与 APScheduler 解耦（src/weixin_marketing/dispatch.py，可直接注入
         # now/batch/config 调用）；interval 从 weixin_marketing 配置节读取（热改 yaml

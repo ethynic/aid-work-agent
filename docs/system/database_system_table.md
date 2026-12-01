@@ -957,6 +957,11 @@ message、target、preference 的 scope CHECK 保证 NULL tenant 对应 `global`
 保存 `tenant_id/user_id/session_id/message_id` 来源归属、`reply_data JSONB` 展示副本、可空的 `password_hash` 和带数据库默认值的 `created_at TIMESTAMPTZ`。
 展示副本只含所选回复的正文、图片、附件及下载卡片信息，不包含完整会话、工具参数或登录凭证；文件仍使用现有存储，服务端保存引用，公开文件标识使用分享内别名。
 创建按 fresh 登录主体核对源会话归属，匿名阅读在可选密码验证后返回整条回复；图片预览与下载使用绑定分享路径的现有短期资源签名，并限制到该条回复内的文件。
+
+### 数字员工 Excel 模板与私有成品
+
+- `excel_template_bindings` 按 `(tenant_id, agent_id, template_key)` 保存用途、修订和版本序列。草稿、生效版与上一版分别存储文件 ID、工作簿指纹、字段契约和原始坐标映射。发布事务记录管理员、确认时间及各场景验收摘要。
+- `excel_template_artifacts` 保存成品所属租户、所有者、用途及实际使用的版本或草稿修订，并关联受保护的相对路径。试填数据回读与桌面重算记录随试填件过期清理。正式生成保留业务输入的指纹。下载按租户及所有者校验。
 不使用外键、触发器或新增访客会话表。DDL 同步在 `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`，服务与数据访问分别为 `src/services/message_sharing/`、`src/db/message_share_db.py`。
 
 ### `task_result_shares` — 定时任务终态结果免登录映射

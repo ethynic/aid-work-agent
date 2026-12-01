@@ -5572,3 +5572,42 @@ CREATE TABLE IF NOT EXISTS task_result_shares (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (task_id, runner_id)
 );
+
+-- 数字员工 Excel 模板及私有成品。
+CREATE TABLE IF NOT EXISTS excel_template_bindings (
+    tenant_id TEXT,
+    agent_id TEXT,
+    template_key TEXT,
+    title TEXT,
+    revision BIGINT DEFAULT 0,
+    version_seq BIGINT DEFAULT 0,
+    draft JSONB,
+    active JSONB,
+    previous JSONB,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, agent_id, template_key)
+);
+
+CREATE TABLE IF NOT EXISTS excel_template_artifacts (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT,
+    agent_id TEXT,
+    user_id TEXT,
+    template_key TEXT,
+    kind TEXT,
+    revision BIGINT,
+    version BIGINT,
+    name TEXT,
+    relative_path TEXT,
+    size_bytes BIGINT,
+    input_sha256 TEXT,
+    report JSONB,
+    confirmed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_excel_template_artifacts_scope
+    ON excel_template_artifacts (tenant_id, agent_id, template_key, revision, kind);
+CREATE INDEX IF NOT EXISTS idx_excel_template_artifacts_expiry
+    ON excel_template_artifacts (tenant_id, expires_at);

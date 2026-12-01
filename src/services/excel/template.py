@@ -2,7 +2,7 @@
 
 import re
 from hashlib import file_digest
-from itertools import groupby
+from itertools import groupby, islice
 from pathlib import Path
 from shutil import rmtree
 from tempfile import mkdtemp
@@ -14,10 +14,11 @@ from openpyxl.utils.cell import range_boundaries
 from openpyxl.worksheet.cell_range import CellRange
 
 from .template_layout import render, verify_product
+from .template_formula import RowLayout
 from .template_mapping import (
-    FieldContract, TemplateData, TemplateError, TemplateMapping, compile_plan, parse_request,
+    FieldContract, TemplateData, TemplateError, TemplateMapping, compile_plan, excel_range, parse_request,
 )
-from .xlsx_package import UnsupportedWorkbook, XlsxPackage, address, tag
+from .xlsx_package import WORKBOOK_PART, UnsupportedWorkbook, XlsxPackage, address, tag
 
 PREVIEW_ROWS = 80
 PREVIEW_COLUMNS = 40
@@ -56,6 +57,9 @@ def inspect_template(template_file):
                 ):
                     if any(part.startswith(prefix) for part in package.parts):
                         features.append(feature)
+                names = package.root(WORKBOOK_PART).find(tag("definedNames"))
+                if names is not None and any(item.get("name") in {"_xlnm.Print_Area", "_xlnm.Print_Titles"} for item in names):
+                    features.append("print_layout")
         return {"success": True, "template_sha256": fingerprint, "sheets": sheets, "features": features,
                 "renderer_version": RENDERER_VERSION}
     except TemplateError as exc:
@@ -95,9 +99,13 @@ def _inspect_sheet(package, ws, name):
                     labels.append({"label": str(cell.value)[:120], "label_cell": cell.coordinate,
                                    "anchor": address(target_row, target_column)})
     formulas = []
+    formula_count = 0
     for (row, col), cell in original.cells.items():
         formula = cell.find(tag("f"))
-        if formula is not None and row <= PREVIEW_ROWS and col <= PREVIEW_COLUMNS:
+        if formula is None:
+            continue
+        formula_count += 1
+        if row <= PREVIEW_ROWS and col <= PREVIEW_COLUMNS:
             cached = cell.find(tag("v"))
             available = cached is not None and (cached.text is not None or cell.get("t") == "str")
             formulas.append({"address": cell.get("r"), "formula": "=" + formula.text if formula.text else None,
@@ -120,6 +128,7 @@ def _inspect_sheet(package, ws, name):
         "field_anchors": labels,
         "detail_candidates": detail,
         "formulas": formulas,
+        "formula_count": formula_count,
     }
 
 
@@ -139,7 +148,8 @@ def _detail_candidates(rows):
     return result
 
 
-def fill_template(template_file, mapping, data, *, output_dir, output_name=None, field_contract=None):
+def fill_template(template_file, mapping, data, *, output_dir, output_name=None, field_contract=None,
+                  verify_preview=False, formula_checks=None):
     """填写已授权的本地模板。仅在成品读回通过后返回独立的产物路径。"""
     staged_dir = None
     try:
@@ -156,14 +166,23 @@ def fill_template(template_file, mapping, data, *, output_dir, output_name=None,
             with ZipFile(file) as original:
                 package = XlsxPackage(original)
                 expected = render(package, fields, tables)
+                checks = _verify_formula_locations(formula_checks or [], tables, expected[1])
                 directory = Path(output_dir)
                 directory.mkdir(parents=True, exist_ok=True)
                 staged_dir = Path(mkdtemp(prefix="excel_", dir=directory))
                 staged_file = staged_dir / ".stage.xlsx"
                 package.save(staged_file)
 
+        review_fields, targets = [], {}
+        if verify_preview:
+            for field in fields:
+                layout = RowLayout([table for table in tables if table.sheet == field.sheet])
+                position = address(layout.row(field.row), field.column)
+                targets.setdefault(field.sheet, set()).add(position)
+                review_fields.append({"key": field.key, "sheet": field.sheet, "cell": position,
+                                      "input": request_data.fields.get(field.key)})
         with ZipFile(staged_file) as artifact:
-            verify_product(XlsxPackage(artifact), *expected)
+            readback = verify_product(XlsxPackage(artifact), *expected, preview=verify_preview, field_locations=targets)
         output = staged_dir / _output_name(output_name, source)
         file_size = staged_file.stat().st_size
         staged_file.replace(output)
@@ -178,6 +197,16 @@ def fill_template(template_file, mapping, data, *, output_dir, output_name=None,
             "renderer_version": RENDERER_VERSION,
             "warnings": [],
         }
+        if verify_preview:
+            for field in review_fields:
+                field.update(readback[field["sheet"]][field["cell"]])
+            preview_items = (
+                {"sheet": name, "cell": position, "formula": f"={formula[0]}" if formula[0] else None,
+                 "cache_status": "pending_recalculation", "reference_check": "matched"}
+                for name, cells in expected[1].items() for position, formula in islice(cells.items(), 12)
+            )
+            result.update(readback=readback, formula_checks=checks, fields=review_fields, formulas=list(islice(preview_items, 100)),
+                          table_output_slots={table.key: table.output_slots for table in tables})
         staged_dir = None
         return result
     except TemplateError as exc:
@@ -198,3 +227,20 @@ def _output_name(requested, source):
         name = name[:-5]
     stem = name.encode("utf-8")[:230].decode("utf-8", errors="ignore").strip(" .")
     return f"{stem or 'excel'}.xlsx"
+
+
+def _verify_formula_locations(checks, tables, formulas):
+    results = []
+    for index, check in enumerate(checks):
+        sheet, cell = check["sheet"], check["cell"]
+        issue = f"formula_checks.{index}.cell"
+        selected = excel_range(cell, issue)
+        layout = RowLayout([table for table in tables if table.sheet == sheet])
+        row = layout.row(selected.min_row)
+        final = address(row, selected.min_col) if row is not None and selected.min_row == selected.max_row and selected.min_col == selected.max_col else None
+        formula = formulas.get(sheet, {}).get(final)
+        if formula is None:
+            raise TemplateError("invalid_formula_check", "验收目标在成品中没有对应公式", issue, sheet=sheet, cell=cell)
+        results.append({**check, "actual_cell": final, "formula": f"={formula[0]}" if formula[0] else None,
+                        "cache_status": "pending_recalculation", "reference_check": "matched"})
+    return results

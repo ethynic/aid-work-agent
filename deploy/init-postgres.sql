@@ -6172,3 +6172,41 @@ CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_device_created
     ON local_tool_screen_sessions (device_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_active
     ON local_tool_screen_sessions (device_id) WHERE state <> 'ended';
+-- 数字员工 Excel 模板的用途配置和私有试填/生成记录
+CREATE TABLE IF NOT EXISTS excel_template_bindings (
+    tenant_id TEXT,
+    agent_id TEXT,
+    template_key TEXT,
+    title TEXT,
+    revision BIGINT DEFAULT 0,
+    version_seq BIGINT DEFAULT 0,
+    draft JSONB,
+    active JSONB,
+    previous JSONB,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, agent_id, template_key)
+);
+
+CREATE TABLE IF NOT EXISTS excel_template_artifacts (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT,
+    agent_id TEXT,
+    user_id TEXT,
+    template_key TEXT,
+    kind TEXT,
+    revision BIGINT,
+    version BIGINT,
+    name TEXT,
+    relative_path TEXT,
+    size_bytes BIGINT,
+    input_sha256 TEXT,
+    report JSONB,
+    confirmed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_excel_template_artifacts_scope
+    ON excel_template_artifacts (tenant_id, agent_id, template_key, revision, kind);
+CREATE INDEX IF NOT EXISTS idx_excel_template_artifacts_expiry
+    ON excel_template_artifacts (tenant_id, expires_at);

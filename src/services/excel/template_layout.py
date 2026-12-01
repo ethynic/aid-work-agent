@@ -6,7 +6,7 @@ from datetime import date, datetime
 from lxml import etree
 from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
 from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
-from openpyxl.utils.datetime import to_excel
+from openpyxl.utils.datetime import from_excel, to_excel
 from openpyxl.worksheet.cell_range import CellRange
 
 from .template_formula import RowLayout, expand_shared_formulas, shift_formula, shift_reference, translate_formula
@@ -342,15 +342,23 @@ def _formula_signature(formula):
     return formula.text or "", dict(formula.attrib)
 
 
-def verify_product(package, expected_cells, formulas, merges):
+def verify_product(package, expected_cells, formulas, merges, *, preview=False, field_locations=None):
     """重新打开成品校验落盘的值、类型、样式、公式及合并范围。"""
+    verified = {}
+    field_locations = field_locations or {}
+    date_styles = _date_style_ids(package) if preview else set()
     for name, expected in expected_cells.items():
         worksheet = package.worksheet(name)
+        if preview:
+            verified[name] = {}
         for position, signature in expected.items():
             row, column = coordinate_to_tuple(position)
-            if _signature(worksheet.cell(row, column)) != signature:
+            actual = _signature(worksheet.cell(row, column))
+            if actual != signature:
                 raise TemplateError("verification_failed", "回读的单元格值、类型或样式与预期不一致",
                                     sheet=name, cell=position)
+            if preview and (len(verified[name]) < 160 or position in field_locations.get(name, ())):
+                verified[name][position] = _read_value(actual, package.epoch, date_styles)
         actual = {
             cell.get("r"): _formula_signature(formula)
             for cell in worksheet.cells.values()
@@ -363,3 +371,18 @@ def verify_product(package, expected_cells, formulas, merges):
                                 sheet=name, cell=difference[0])
         if {node.get("ref") for node in worksheet.root.iter(tag("mergeCell"))} != merges[name]:
             raise TemplateError("verification_failed", "回读的合并范围与预期不一致", sheet=name)
+    return verified
+
+
+def _read_value(signature, epoch, date_styles):
+    if not signature or signature[1] is None:
+        return {"value": None, "type": "blank"}
+    kind, value, style = signature
+    if kind == "b":
+        return {"value": value == "1", "type": "boolean"}
+    if kind == "n":
+        numeric = float(value)
+        if int(style) in date_styles:
+            return {"value": from_excel(numeric, epoch).isoformat(), "type": "date"}
+        return {"value": numeric, "type": "number"}
+    return {"value": value, "type": "text" if kind == "inlineStr" else kind}

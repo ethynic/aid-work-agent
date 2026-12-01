@@ -73,7 +73,7 @@ import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { useReplyResources } from '@/utils/replyResources'
 import { resolveApiUrl, saveDownloadUrl } from '@/platform/urlResolver'
 import { getAuthHeader } from '@/api/auth'
-import { downloadViaBlob, resolveDownloadStrategy, triggerNativeDownload } from '@/utils/download'
+import { downloadViaBlob, downloadViaTicket, getDownloadTicketUrl, resolveDownloadStrategy, triggerNativeDownload } from '@/utils/download'
 import { detectOfficePreviewKind, officePreviewMaxBytes } from '@/utils/officePreview'
 import { detectFileIconKind, type FileIconKind } from '@/utils/file'
 import FileTypeIcon from './FileTypeIcon.vue'
@@ -89,6 +89,8 @@ const { resolver } = useReplyResources()
 const downloading = ref(false)
 const showWechatGuide = ref(false)
 const wechatGuideUrl = ref('')
+const privateExcelPath = computed(() => /^\/api\/saas\/tenant\/excel-template-artifacts\/xlt_[0-9a-f]{32}\/download$/.test(props.file.download_url)
+  ? props.file.download_url.slice(4) : '')
 
 /** 相对路径转绝对 URL（微信引导弹框复制的链接要在系统浏览器独立打开，必须是完整地址） */
 function toAbsoluteUrl(url: string): string {
@@ -101,32 +103,31 @@ function toAbsoluteUrl(url: string): string {
 
 async function handleDownload() {
   if (downloading.value) return
-  const url = resolver ? resolver(props.file.file_id, true) : resolveApiUrl(props.file.download_url)
+  const privatePath = privateExcelPath.value
+  const url = (privatePath ? '' : resolver?.(props.file.file_id, true)) || resolveApiUrl(props.file.download_url)
   // 策略见 utils/download.ts：微信引导 / 移动端小文件 blob / 其余原生
   const strategy = resolveDownloadStrategy(props.file.file_size)
-  if (strategy === 'wechat_guide') {
-    // 复制直链方案（2026-11-24 iOS 微信真机反馈）：uid 模式聊天页「在浏览器打开」
-    // 是新会话（sessionStorage 持有，设计 §3.5），引导用户在浏览器打开页面重新下载
-    // 走不通；文件直链自带身份参数，粘贴打开即可直接下载。
-    wechatGuideUrl.value = toAbsoluteUrl(url)
-    showWechatGuide.value = true
-    return
-  }
   downloading.value = true
   try {
+    if (strategy === 'wechat_guide') {
+      wechatGuideUrl.value = toAbsoluteUrl(privatePath ? await getDownloadTicketUrl(privatePath) : url)
+      showWechatGuide.value = true
+      return
+    }
     if (strategy === 'native' && window.agentDesktop) {
       await saveDownloadUrl(url, props.file.file_name, getAuthHeader())
       return
     }
     if (strategy === 'native') {
-      triggerNativeDownload(url, props.file.file_name)
+      if (privatePath) await downloadViaTicket(privatePath, props.file.file_name)
+      else triggerNativeDownload(url, props.file.file_name)
       return
     }
-    await downloadViaBlob(url, props.file.file_name)
+    await downloadViaBlob(url, props.file.file_name, privatePath ? getAuthHeader() : undefined)
   } catch (e) {
     console.error('文件下载失败:', e)
     // blob 失败回退原生导航；Desktop 不允许绕过受控保存能力。
-    if (!window.agentDesktop) window.open(url, '_blank')
+    if (!window.agentDesktop && !privatePath) window.open(url, '_blank')
   } finally {
     downloading.value = false
   }
@@ -141,7 +142,7 @@ const mime = computed(() => props.file.mime_type || '')
 
 // 判断是否可预览（HTML、PDF、图片、Markdown、Office 三格式）
 const isPreviewable = computed(() => {
-  if (props.downloadOnly) return false
+  if (props.downloadOnly || privateExcelPath.value) return false
   if (['html', 'htm'].includes(ext.value) || mime.value === 'text/html') return true
   if (ext.value === 'pdf' || mime.value === 'application/pdf') return true
   if (mime.value.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif'].includes(ext.value)) return true

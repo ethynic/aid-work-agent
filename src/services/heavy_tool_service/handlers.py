@@ -161,6 +161,7 @@ def _excel_fill_render(params: Dict[str, Any],
         return fill_template(
             template_file, params["mapping"], data, output_dir=params["output_dir"],
             output_name=params.get("output_name"), field_contract=params.get("field_contract"),
+            verify_preview=params.get("verify_preview", False), formula_checks=params.get("formula_checks"),
         )
     if not template_file or not data or not structure:
         return {"success": False,

@@ -44,6 +44,7 @@ _TICKET_DOWNLOAD_PATHS = re.compile(
     r"^/api/("
     r"knowledge/documents/[0-9]+/download"
     r"|saas/tenant/config-file/[^/]+"
+    r"|saas/tenant/excel-template-artifacts/xlt_[0-9a-f]{32}/download"
     r"|v1/travel-quote/(vehicles|meals|guides|fees|seasons|kb/attractions|kb/hotels)/export"
     r"|v1/travel-quote/import/template"
     r")$"

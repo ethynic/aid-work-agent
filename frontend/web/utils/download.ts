@@ -88,20 +88,24 @@ export function triggerNativeDownload(url: string, filename?: string): void {
  * 下载票据流程：POST `{downloadPath}_ticket`（带认证 header）换取票据，
  * 然后原生下载 `{downloadPath}?ticket=xxx`。
  *
- * @param downloadPath 含 /api 前缀的完整下载路径，
- *   如 `/api/knowledge/documents/3587/download`（对应签发端点为
+ * @param downloadPath 省略 API_ROOT 的下载路径，
+ *   如 `/knowledge/documents/3587/download`（对应签发端点为
  *   `POST /api/knowledge/documents/3587/download_ticket`）
  */
 export async function downloadViaTicket(downloadPath: string, filename?: string): Promise<void> {
+  triggerNativeDownload(await getDownloadTicketUrl(downloadPath), filename)
+}
+
+export async function getDownloadTicketUrl(downloadPath: string): Promise<string> {
   const resp = await fetch(`${API_ROOT}${downloadPath}_ticket`, {
     method: 'POST',
     headers: { ...getAuthHeader() }
   })
   if (!resp.ok) {
     const body = await resp.json().catch(() => null)
-    throw new Error(body?.detail || `下载失败: ${resp.status}`)
+    throw new Error(body?.detail?.error || body?.detail || `下载失败: ${resp.status}`)
   }
   const { ticket } = await resp.json()
   if (!ticket) throw new Error('获取下载票据失败')
-  triggerNativeDownload(`${API_ROOT}${downloadPath}?ticket=${encodeURIComponent(ticket)}`, filename)
+  return `${API_ROOT}${downloadPath}?ticket=${encodeURIComponent(ticket)}`
 }
