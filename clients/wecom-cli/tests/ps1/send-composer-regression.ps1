@@ -24,6 +24,13 @@ public static class WeComWin32 {
         return (IntPtr)(Mode == "pointer-foreign" ? 404 : 101);
     }
     public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+    public static IntPtr GetForegroundWindow() { return WeComSearchFocusWin32.GetForegroundWindow(); }
+    public static bool BringWindowToTop(IntPtr hwnd) { return true; }
+    public static bool SetForegroundWindow(IntPtr hwnd) {
+        WeComWin32.Actions.Add("activate");
+        if (WeComWin32.Mode != "foreground-rejected") WeComSearchFocusWin32.Front = hwnd.ToInt64();
+        return true;
+    }
     public static uint GetClipboardSequenceNumber() { return Sequence; }
     public static IntPtr GetClipboardOwner() { return (IntPtr)Owner; }
     public static uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid) {
@@ -71,13 +78,6 @@ public static class WeComSearchFocusWin32 {
 }
 public static class WeComForegroundInput {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-    public static bool IsIconic(IntPtr hwnd) { return false; }
-    public static bool BringWindowToTop(IntPtr hwnd) { return true; }
-    public static bool SetForegroundWindow(IntPtr hwnd) {
-        WeComWin32.Actions.Add("activate");
-        if (WeComWin32.Mode != "foreground-rejected") WeComSearchFocusWin32.Front = hwnd.ToInt64();
-        return true;
-    }
     public static bool SetCursorPos(int x, int y) { WeComSearchFocusWin32.X = x; WeComSearchFocusWin32.Y = y; return true; }
     public static bool ClientToScreen(IntPtr hwnd, ref POINT point) { return true; }
     public static bool LeftClick(IntPtr target, int expectedX, int expectedY) {

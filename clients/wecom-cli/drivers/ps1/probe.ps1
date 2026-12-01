@@ -1,7 +1,7 @@
 ﻿# drivers/ps1/probe.ps1 — wecom_probe 窗口级探测驱动（严格只读；E5 登录态增强）
 # 前置：TS 侧已确认 win32 交互会话 + WXWork.exe 进程在运行，本脚本只做窗口枚举解析：
 #   主窗口（可见 WeWorkWindow / 标题「企业微信」/ >=600x400，取面积最大者）hwnd/rect、
-#   登录态（online=主窗口在；need_login=检测到登录二维码小窗；offline=两者皆无）、
+#   登录态（online=已核对主窗口，含最小化或通知区隐藏；need_login=登录二维码小窗；offline=两者皆无）、
 #   当前内容页（内容子窗口类名「WXworkWindow - 企业微信-<页名>」编码）。
 # E5 登录态增强（RPA get_login_state 完整替代，参照 wecom-personal-rpa wecom-ops.ps1 思路）：
 #   need_login 时附 login_window rect + 登录窗整窗 PNG base64（qr_image_base64，供扫码上线）
@@ -71,14 +71,12 @@ function Get-WeComLoginWindowBmp {
 
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.Probe' -Body {
     $all = @(Get-WeComTopLevelWindows)
-    $candidates = @($all | Where-Object {
-        $_.Class -eq 'WeWorkWindow' -and $_.Visible -and $_.Title -eq '企业微信' -and $_.W -ge 600 -and $_.H -ge 400
-    })
+    $candidates = @(Get-WeComMainWindows $all)
 
     if ($candidates.Count -eq 0) {
         # 主窗口不可见：区分「登录二维码小窗」（need_login，附二维码供扫码上线）与
-        # 「进程在但无窗口/托盘隐藏」（offline 兜底）
-        $login = Find-WeComLoginWindow
+        # 可核对的最小化或托盘主窗（online），以及无窗口（offline）
+        $login = Find-WeComLoginWindow $all
         if ($null -ne $login) {
             # 登录窗整窗截图 → TEMP PNG → base64（用完即删）。
             # 截图 best-effort：失败只缺 qr 字段，二维码细状态始终 unknown，不影响
@@ -111,25 +109,22 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.Probe' -Body {
                 qr_status_hint = 'unknown'
             }
         }
-        # A recognised hidden main window belongs to the logged-in tray session.
-        $hidden = @($all | Where-Object {
-            $_.Class -eq 'WeWorkWindow' -and $_.Title -eq '企业微信' -and $_.W -ge 600 -and $_.H -ge 400
-        } | Sort-Object { $_.W * $_.H } -Descending)
-        if ($hidden.Count -gt 0) {
-            if ($hidden.Count -gt 1 -and ($hidden[0].W * $hidden[0].H) -eq ($hidden[1].W * $hidden[1].H)) {
-                Throw-DriverError 'WINDOW_AMBIGUOUS' '多个隐藏企业微信主窗口，无法确认当前窗口'
+        $idle = @(Get-WeComMainWindows $all -NeedsRestore)
+        if ($idle.Count -gt 0) {
+            if (Test-WeComMainWindowAmbiguous $idle) {
+                Throw-DriverError 'WINDOW_AMBIGUOUS' '多个缩起的企业微信主窗口，无法确认当前窗口'
             }
-            return @{ login_state = 'online'; window_hidden = $true; current_page = $null
-                main_window = @{ hwnd = [int64]$hidden[0].Hwnd; x = [int]$hidden[0].X; y = [int]$hidden[0].Y; w = [int]$hidden[0].W; h = [int]$hidden[0].H } }
+            $main = $idle[0]
+            return @{ login_state = 'online'; window_hidden = -not $main.Visible; current_page = $null
+                main_window = @{ hwnd = [int64]$main.Hwnd; x = [int]$main.X; y = [int]$main.Y; w = [int]$main.W; h = [int]$main.H } }
         }
         return @{ login_state = 'offline'; main_window = $null; current_page = $null }
     }
 
-    $sorted = @($candidates | Sort-Object { $_.W * $_.H } -Descending)
-    if ($sorted.Count -gt 1 -and ($sorted[0].W * $sorted[0].H) -eq ($sorted[1].W * $sorted[1].H)) {
-        Throw-DriverError 'WINDOW_AMBIGUOUS' ('找到 ' + $sorted.Count + ' 个面积相同的企业微信主窗口候选，无法唯一确定')
+    if (Test-WeComMainWindowAmbiguous $candidates) {
+        Throw-DriverError 'WINDOW_AMBIGUOUS' '找到多个面积相同的企业微信主窗口候选，无法唯一确定'
     }
-    $main = $sorted[0]
+    $main = $candidates[0]
 
     # 当前内容页：可见内容子窗口类名编码页名（无可见内容页 → null，不算失败）
     $currentPage = $null

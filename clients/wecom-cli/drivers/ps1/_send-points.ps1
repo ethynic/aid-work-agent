@@ -377,9 +377,6 @@ function Initialize-WeComForegroundInput {
 using System;
 using System.Runtime.InteropServices;
 public static class WeComForegroundInput {
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -441,26 +438,7 @@ public static class WeComForegroundInput {
 }
 
 function Set-WeComTextSendForeground([int64]$Hwnd) {
-    Initialize-WeComSearchFocusWin32
-    Initialize-WeComForegroundInput
-    $target = [IntPtr]$Hwnd
-    if ([WeComForegroundInput]::IsIconic($target)) { [void][WeComWin32]::ShowWindowAsync($target, 9) }
-    $foreground = [WeComSearchFocusWin32]::GetForegroundWindow()
-    if ($foreground -ne $target) {
-        Initialize-WeComAttachInput
-        $current = [WeComAttach32]::GetCurrentThreadId()
-        $owner = [uint32]0
-        $foregroundThread = [WeComWin32]::GetWindowThreadProcessId($foreground, [ref]$owner)
-        $attached = $foregroundThread -ne 0 -and $foregroundThread -ne $current -and
-            [WeComAttach32]::AttachThreadInput($current, $foregroundThread, $true)
-        try {
-            [void][WeComForegroundInput]::BringWindowToTop($target)
-            [void][WeComForegroundInput]::SetForegroundWindow($target)
-        } finally {
-            if ($attached) { [void][WeComAttach32]::AttachThreadInput($current, $foregroundThread, $false) }
-        }
-    }
-    if ([WeComSearchFocusWin32]::GetForegroundWindow() -ne $target) {
+    if (-not (Set-WeComWindowForeground $Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '未能将企业微信窗口置前，未输入或发送消息'
     }
 }
