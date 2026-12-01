@@ -95,6 +95,14 @@ def iter_placeholder_matches(text: str) -> Iterator[Tuple[str, str, str]]:
         yield text[start:end], name, syntax
 
 
+def iter_scalar_placeholder_spans(text: str) -> Iterator[Tuple[int, int, str, str]]:
+    """Recognize the editable variables while leaving table loop markers to inspection."""
+    for start, end, name, syntax in iter_placeholder_spans(text):
+        marker = text[start:end]
+        if name and not (ROW_LOOP_START_RE.fullmatch(marker) or ROW_LOOP_END_RE.fullmatch(marker)):
+            yield start, end, name, syntax
+
+
 def iter_row_loop_markers(text: str) -> Iterator[Tuple[str, str, str]]:
     """Yield marker text, name and direction in text order."""
     markers = sorted(

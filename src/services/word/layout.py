@@ -8,7 +8,7 @@ from docx import Document
 from docx.oxml.ns import qn
 
 from .layout_text import text_groups
-from .placeholders import iter_placeholder_matches, iter_row_loop_markers
+from .placeholders import iter_row_loop_markers, iter_scalar_placeholder_spans
 
 
 def open_template(template_path):
@@ -71,22 +71,24 @@ def layout_regions(document):
     yield from header_footer_regions(document)
 
 
-def _region_markers(region, seen):
-    variables = {}
-    loop_markers = []
-    for paragraph in region.paragraphs:
+def unique_paragraphs(region, seen):
+    for index, paragraph in enumerate(region.paragraphs):
         if paragraph._p in seen:
             continue
         seen.add(paragraph._p)
+        yield index, paragraph
+
+
+def _region_markers(region, seen):
+    variables = {}
+    loop_markers = []
+    for _, paragraph in unique_paragraphs(region, seen):
         for group in text_groups(paragraph):
-            markers = list(iter_row_loop_markers(group.text))
-            loop_texts = {text for text, _, _ in markers}
-            for text, name, kind in markers:
+            for text, name, kind in iter_row_loop_markers(group.text):
                 loop_markers.append({"kind": kind, "name": name, "text": text, "coord": region.coord})
-            for text, name, syntax in iter_placeholder_matches(group.text):
-                if text not in loop_texts:
-                    key = (text, name, syntax)
-                    variables[key] = variables.get(key, 0) + 1
+            for start, end, name, syntax in iter_scalar_placeholder_spans(group.text):
+                key = (group.text[start:end], name, syntax)
+                variables[key] = variables.get(key, 0) + 1
     placeholders = [
         {
             "name": name, "syntax": syntax, "text": text, "coord": region.coord, "count": count,

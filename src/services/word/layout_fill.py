@@ -16,6 +16,7 @@ from docx.table import _Row
 from lxml import etree
 
 from .layout import cell_region, layout_regions, open_template
+from .layout_review import compare_review, review_snapshot
 from .layout_text import (
     SPACE_ATTR, TEXT_TAG, OverlappingEdits, normalize_line_breaks, paragraph_content, text_groups,
 )
@@ -147,6 +148,7 @@ class _DocumentEdits:
         self.doc = doc
         self.paragraphs = {}
         self.appended = {}
+        self.match_ranges = []
         self.source_regions = {}
         self.source_cells = {}
         for region in layout_regions(doc):
@@ -274,6 +276,8 @@ class _DocumentEdits:
             self.appended[paragraph._p] = (paragraph, match.appended_text)
         for group, start, end, value in match.ranges:
             group.schedule(start, end, value)
+        if match.ranges:
+            self.match_ranges.append(match.ranges)
 
     def expected_content(self):
         replacements = {}
@@ -498,6 +502,11 @@ def _record_content(report, expected, actual, doc):
 
 
 def _verify_and_publish(doc, edits, output, plan, report):
+    preserve = plan.get("preserve_placeholders", [])
+    if not isinstance(preserve, list) or any(not isinstance(name, str) or not name for name in preserve):
+        raise ValueError("保留的占位符必须为非空变量名列表")
+    samples = plan.get("sample_values", [])
+    source_review = review_snapshot(doc, edits)
     expected_content = edits.expected_content()
     expected = _layout_parts(doc)
     inserted = set(edits.apply())
@@ -516,11 +525,10 @@ def _verify_and_publish(doc, edits, output, plan, report):
         _record_layout(report, expected, _layout_parts(saved))
         actual_content = _content_parts(saved)
         _record_content(report, expected_content, actual_content, saved)
-        report["sample_residue"], report["sample_residue_locations"] = _sample_residue(
-            saved, actual_content, plan.get("sample_values", []),
-        )
+        report["sample_residue"], report["sample_residue_locations"] = _sample_residue(saved, actual_content, samples)
         if report["sample_residue"]:
             report["errors"].append({"code": "sample_residue", "values": report["sample_residue"]})
+        compare_review(source_review, review_snapshot(saved), set(preserve), samples, report)
         if not report["errors"]:
             temporary.replace(output)
             report.update(ok=True, output=str(output))
@@ -534,6 +542,7 @@ def fill_layout(template_path, output_path, plan):
         "ok": False, "output": None, "fields_total": 0, "fields_filled": 0,
         "missing_required": [], "unmatched_locators": [], "tables": [],
         "errors": [], "layout": None, "sample_residue": [], "sample_residue_locations": [],
+        "unfilled_placeholders": [], "possible_unfilled_placeholders": [], "suspected_sample_locations": [],
         "matches": [], "content_verified": False,
     }
     try:

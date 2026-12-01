@@ -74,7 +74,8 @@ class WordProcessInput(BaseModel):
         None, description="显式样版复刻操作，优先于自然语言分派。inspect 检查样版，fill 按定位计划回填。"
     )
     layout_plan: Optional[Dict[str, Any]] = Field(
-        None, description="原样版回填计划。含 template_sha256、fields、tables、cell_updates 或 sample_values。"
+        None, description="原样版回填计划。含 template_sha256、fields、tables、cell_updates、sample_values。"
+        "仅在用户明确同意时用 preserve_placeholders 列出要保留的准确变量名。"
     )
 
 
@@ -117,7 +118,8 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
   2. word_process(layout_action="fill", template_file=同一样版引用, layout_plan={
        "template_sha256": 检查返回值, "fields":[{"key":"project","required":true,"value":实际项目名,
          "locators":[{"kind":"literal","where":"body","paragraph_index":2,"text":锚点中的准确原文,"expected_count":1}]}]})
-     若报告 sample_residue，按 sample_residue_locations 核对遗留位置；有 diagnostic_content_file 时可用 read 分页回读。
+     回填后核对 unfilled_placeholders、possible_unfilled_placeholders、sample_residue_locations 和
+     suspected_sample_locations。有 diagnostic_content_file 时用 read 分页回读。需要更正时修订计划并重填，再交付。
      整段或整格替换时可直接使用 anchors[].locator，其中包含 expected_text。
      也可使用 cell（table/row/col）、paragraph（index）、after_label（label/stop）定位。
      动态表用 tables:[{table_index,sample_rows,footer_rows,rows:[[{col,value,sample}]],
@@ -361,6 +363,7 @@ class WordProcessTool(BaseTool):
                 "content_verified": report["content_verified"],
                 "layout": {"identical": layout["identical"], "difference_count": len(layout["differences"])}
                 if layout is not None else None,
+                **self._layout_review_diagnostics(report),
             }
             if not report["ok"]:
                 return {
@@ -374,7 +377,6 @@ class WordProcessTool(BaseTool):
                         for item in report["unmatched_locators"][:20]
                     ],
                     "diagnostics": [self._layout_diagnostic(item) for item in report["errors"][:20]],
-                    **self._layout_residue_diagnostics(report["sample_residue_locations"]),
                 }
             return {
                 "success": True, "operation": "layout_fill", "file_path": report["output"],
@@ -431,9 +433,7 @@ class WordProcessTool(BaseTool):
                                    if (location := self._layout_location(entry)) is not None]
         return result
 
-    def _layout_residue_diagnostics(self, entries):
-        if not entries:
-            return {}
+    def _layout_residue_locations(self, entries):
         locations = []
         for entry in entries:
             location = self._layout_location(entry.get("coord", entry))
@@ -444,14 +444,31 @@ class WordProcessTool(BaseTool):
             else:
                 position = {"part": "other", "paragraph_index": entry["paragraph_index"]}
             locations.append({"sample_index": entry["sample_index"], **position, "count": entry["count"]})
+        return locations
 
-        count = sum(item["count"] for item in locations)
-        serialized = json.dumps({"sample_residue_locations": locations}, ensure_ascii=False, indent=2)
+    def _layout_review_diagnostics(self, report):
+        fields = {
+            "sample_residue_locations": "sample_residue_count",
+            "unfilled_placeholders": "unfilled_placeholder_count",
+            "possible_unfilled_placeholders": "possible_unfilled_placeholder_count",
+            "suspected_sample_locations": "suspected_sample_count",
+        }
+        locations = {
+            key: self._layout_residue_locations(report[key]) if key == "sample_residue_locations" else report[key]
+            for key in fields if report[key]
+        }
+        if not locations:
+            return {}
+        totals = {fields[key]: sum(item["count"] for item in entries) for key, entries in locations.items()}
+        serialized = json.dumps(locations, ensure_ascii=False, indent=2)
         if len(serialized) <= PREVIEW_LIMIT:
-            return {"sample_residue_count": count, "sample_residue_locations": locations}
+            return {**totals, **locations}
         full = spill_large_content(serialized, prefix="word_layout_diagnostics_", suffix=".json")
+        preview = {key: entries[:10] for key, entries in locations.items()}
+        if len(json.dumps(preview, ensure_ascii=False)) > PREVIEW_LIMIT:
+            preview = {}
         return {
-            "sample_residue_count": count, "sample_residue_locations": locations[:10],
+            **totals, **preview,
             "diagnostic_content_file": full["file_path"], "diagnostics_truncated": full["truncated"],
             "diagnostic_full_size": full["full_size"],
         }

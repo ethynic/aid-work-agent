@@ -194,6 +194,106 @@ async def test_layout_inspect_spills_complete_anchors_to_readable_file(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing_order", [True, False])
+@pytest.mark.parametrize("sample_count", [1, 120])
+async def test_layout_fill_reports_omitted_placeholders_and_business_samples(
+    tmp_path, monkeypatch, missing_order, sample_count,
+):
+    from src.tools import _spill
+
+    spill_dir = tmp_path / "spill"
+    spill_dir.mkdir()
+    monkeypatch.setattr(_spill, "_get_spill_dir", lambda: spill_dir)
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    sample = "100,000 %"
+    source = tmp_path / "source.docx"
+    _save_document(source, ["Company: {{company}}", "Order: {{order}}"]
+                   + [f"Contract total: {sample}"] * sample_count + ["[policy]"])
+    original = source.read_bytes()
+    tool = WordProcessTool()
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        inspected = await tool.execute(layout_action="inspect", file_paths=[str(source)])
+        contents = inspected
+        if inspected.get("truncated"):
+            contents = json.loads(Path(inspected["layout_content_file"]).read_text(encoding="utf-8"))
+        values = {"company": "Acme"} if missing_order else {"company": "Acme", "order": "ORD-27"}
+        result = await tool.execute(layout_action="fill", file_paths=[str(source)], layout_plan={
+            "template_sha256": inspected["template_sha256"],
+            "fields": [
+                {"key": item["name"], "value": values[item["name"]], "locators": [item["locator"]]}
+                for item in contents["placeholders"] if item["name"] in values
+            ],
+        })
+    if missing_order:
+        assert not result["success"] and result["error_codes"] == ["unfilled_placeholders"], result
+        assert result["unfilled_placeholders"] == [
+            {"name": "order", "syntax": "double_brace", "coord": "P001", "count": 1},
+        ]
+        assert "file_path" not in result
+        assert not list((tmp_path / "tenants" / "acme" / "conversation").glob("*.docx"))
+    else:
+        assert result["success"] and Document(result["file_path"]).paragraphs[1].text == "Order: ORD-27"
+    assert result["possible_unfilled_placeholders"] == [
+        {"name": "policy", "syntax": "square_bracket", "coord": f"P{sample_count + 2:03d}", "count": 1},
+    ]
+    assert result["suspected_sample_locations"][0] == {"coord": "P002", "count": 1}
+    assert result["suspected_sample_count"] == sample_count and sample not in json.dumps(result)
+    if sample_count > 1:
+        diagnostic_content_file = result["diagnostic_content_file"]
+        serialized = Path(diagnostic_content_file).read_text(encoding="utf-8")
+        assert sample not in serialized
+        full = json.loads(serialized)
+        assert len(full["suspected_sample_locations"]) == sample_count
+        assert full["suspected_sample_locations"][-1] == {"coord": "P121", "count": 1}
+        index = next(i for i, line in enumerate(serialized.splitlines(), start=1) if '"coord": "P121"' in line)
+        page = await ReadTool().execute(file_path=diagnostic_content_file, offset=index, limit=2)
+        assert '"coord": "P121"' in page["content"] and sample not in page["content"]
+    else:
+        assert "diagnostic_content_file" not in result
+    assert source.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", [
+    "prefix", "suffix", "whole_normalize", "inner_normalize", "partial_normalize", "retained_with_new_copy",
+])
+async def test_layout_fill_detects_marker_preserved_by_partial_or_normalizing_write(tmp_path, monkeypatch, edit):
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    source = tmp_path / "source.docx"
+    doc = Document()
+    spaced = edit in {"whole_normalize", "inner_normalize", "partial_normalize"}
+    para = doc.add_paragraph("Order: {{ or" if spaced else "Order: {{or")
+    para.add_run("der }}" if spaced else "der}}").bold = True
+    doc.save(source)
+    original = source.read_bytes()
+    tool = WordProcessTool()
+    with tool_execution_scope(ToolExecutionContext(tenant_id="acme", user_id="user")):
+        inspected = await tool.execute(layout_action="inspect", file_paths=[str(source)])
+        if edit in {"whole_normalize", "retained_with_new_copy"}:
+            locator = inspected["anchors"][0]["locator"]
+            value = "Order: {{order}}" if spaced else "Notes: {{order}} / Order: {{order}}"
+        else:
+            text, value = {
+                "prefix": ("Order: {{", "Reference: {{"),
+                "suffix": ("order}}", "order}} (see annex)"),
+                "inner_normalize": (" order ", "order"),
+                "partial_normalize": ("Order: {{ or", "Reference: {{or"),
+            }[edit]
+            locator = {"kind": "literal", "where": "body", "paragraph_index": 0, "text": text, "expected_count": 1}
+        result = await tool.execute(layout_action="fill", file_paths=[str(source)], layout_plan={
+            "template_sha256": inspected["template_sha256"],
+            "fields": [{"key": "order", "value": value, "locators": [locator]}],
+        })
+    assert not result["success"] and result["error_codes"] == ["unfilled_placeholders"], result
+    assert result["unfilled_placeholders"] == [
+        {"name": "order", "syntax": "double_brace", "coord": "P000", "count": 1},
+    ]
+    assert "file_path" not in result
+    assert not list((tmp_path / "tenants" / "acme" / "conversation").glob("*.docx"))
+    assert source.read_bytes() == original
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("residue_paragraphs", [1, 90])
 async def test_layout_residue_diagnostics_are_readable_without_echoing_sample(tmp_path, monkeypatch, residue_paragraphs):
     from src.tools import _spill

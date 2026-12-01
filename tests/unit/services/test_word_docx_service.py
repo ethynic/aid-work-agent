@@ -468,6 +468,127 @@ class TestExactPlanning:
         assert result["output"] is None and output.read_bytes() == b"earlier result"
 
 
+class TestFillReview:
+    @pytest.mark.parametrize("whole", [False, True])
+    def test_rewriting_with_the_same_markers_requires_explicit_preservation(self, tmp_path, whole):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        document = Document()
+        para = document.add_paragraph("Order:\t{{ord")
+        para.add_run("er}} / {{order}}")
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "{{order}}"
+        document.sections[0].header.paragraphs[0].text = "{{order}}"
+        document.add_section(WD_SECTION_START.NEW_PAGE)
+        document.add_paragraph("[policy] / [1] / 2026年12月")
+        document.save(source)
+        original = source.read_bytes()
+        output.write_bytes(b"earlier result")
+
+        loc = {"kind": "paragraph", "index": 0} if whole else {
+            "kind": "literal", "where": "body", "text": "{{order}}", "expected_count": 2,
+        }
+        value = "Order pending:\t{{order}} / {{order}}" if whole else "{{order}}"
+        plan = {"fields": [{"key": "order", "value": value, "locators": [loc]}], "preserve_placeholders": ["Order"]}
+        rejected = fill_layout(source, output, plan)
+        assert not rejected["ok"] and rejected["output"] is None, rejected
+        assert rejected["errors"] == [{"code": "unfilled_placeholders", "affected_count": 4}]
+        assert rejected["unfilled_placeholders"] == [
+            {"name": "order", "syntax": "double_brace", "coord": "P000", "count": 2},
+            {"name": "order", "syntax": "double_brace", "coord": "T0 R00 C00", "count": 1},
+            {"name": "order", "syntax": "double_brace", "coord": "H0-0", "count": 1},
+        ]
+        assert rejected["possible_unfilled_placeholders"] == [
+            {"name": "policy", "syntax": "square_bracket", "coord": "P002", "count": 1},
+        ]
+        assert rejected["suspected_sample_locations"] == []
+        assert output.read_bytes() == b"earlier result"
+
+        plan["preserve_placeholders"] = ["order"]
+        accepted = fill_layout(source, output, plan)
+        assert accepted["ok"] and accepted["unfilled_placeholders"] == [], accepted
+        assert accepted["possible_unfilled_placeholders"] == rejected["possible_unfilled_placeholders"]
+        assert source.read_bytes() == original
+
+    def test_new_same_named_marker_in_other_position_is_user_content(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        document = Document()
+        document.add_paragraph("Source memo | Order: {{order}} | fixed {{   }}")
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), " DOCPROPERTY Protected ")
+        field_run = OxmlElement("w:r")
+        field_text = OxmlElement("w:t")
+        field_text.text = "{{protected}} costs 839万元"
+        field_run.append(field_text)
+        field.append(field_run)
+        document.paragraphs[0]._p.append(field)
+        document.save(source)
+
+        assert [item["name"] for item in inspect_layout(source)["placeholders"]] == ["order"]
+        accepted = fill_layout(source, output, {"fields": [
+            {"key": "memo", "value": "Notes:\n{{order}}\tfrom input", "locators": [{"text": "Source memo"}]},
+            {"key": "order", "value": "ORD-27", "locators": [{"text": "{{order}}"}]},
+        ]})
+        assert accepted["ok"] and accepted["unfilled_placeholders"] == [], accepted
+        assert accepted["suspected_sample_locations"] == []
+        assert Document(output).paragraphs[0].text == "Notes:\n{{order}}\tfrom input | Order: ORD-27 | fixed {{   }}"
+        assert _markup(_xml(output), "//w:fldSimple") == _markup(_xml(source), "//w:fldSimple")
+
+    @pytest.mark.parametrize("row_count", [0, 2])
+    def test_dynamic_table_review_uses_assembled_rows_and_ignores_loop_markers(self, tmp_path, row_count):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        document = Document()
+        table = document.add_table(rows=3, cols=2)
+        table.cell(0, 0).text = "Item"
+        table.cell(0, 1).text = "Amount"
+        table.cell(1, 0).text = "{{#items}}{{item}}{{/items}}"
+        table.cell(1, 1).text = "{{amount}}"
+        table.cell(2, 0).text = "Total"
+        table.cell(2, 1).text = "{{total}}"
+        document.save(source)
+
+        result = fill_layout(source, output, {"tables": [{
+            "table_index": 0, "sample_rows": [1], "footer_rows": [2],
+            "rows": [[{"col": 0, "sample": "{{item}}", "value": f"item {i}"}] for i in range(row_count)],
+            "total_cells": [{"footer_index": 0, "col": 1, "value": 0}],
+        }]})
+        assert result["unfilled_placeholders"] == [
+            {"name": "amount", "syntax": "double_brace", "coord": f"T0 R{i:02d} C01", "count": 1}
+            for i in range(1, row_count + 1)
+        ]
+        if row_count:
+            assert not result["ok"] and not output.exists(), result
+        else:
+            assert result["ok"] and Document(output).tables[0].cell(1, 1).text == "0", result
+
+    def test_business_value_review_counts_only_retained_paragraph_values(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        document = Document()
+        document.add_paragraph("Old sum 31,200元 / fixed 5 人 / 固定，5 人 / fee $1,200. / fee 200 USD")
+        duration = document.add_paragraph("Estimated duration 60")
+        duration.add_run("\t工作日")
+        document.add_paragraph("Estimated duration 75 天")
+        document.add_paragraph("New projection TBD")
+        document.add_paragraph("Section 1.2, report year 2026年12月1日")
+        document.save(source)
+
+        plan = {"fields": [
+            {"key": "sum", "value": "45,600元", "locators": [{"text": "31,200元"}]},
+            {"key": "duration", "value": "80 天", "locators": [{"text": "75 天"}]},
+            {"key": "projection", "value": "75 天", "locators": [{"text": "TBD"}]},
+        ]}
+        report = fill_layout(source, output, plan)
+        assert report["ok"] and report["suspected_sample_locations"] == [
+            {"coord": "P000", "count": 4}, {"coord": "P001", "count": 1},
+        ], report
+        before = output.read_bytes()
+        plan["sample_values"] = ["60\t工作日"]
+        rejected = fill_layout(source, output, plan)
+        assert rejected["errors"] == [{"code": "sample_residue", "values": ["60\t工作日"]}]
+        assert rejected["sample_residue_locations"] == [{"sample_index": 0, "coord": "P001", "count": 1}]
+        assert rejected["suspected_sample_locations"] == [{"coord": "P000", "count": 4}]
+        assert output.read_bytes() == before
+
+
 class TestLayout:
     @pytest.mark.parametrize("line_break", ["\n", "\r", "\r\n"])
     def test_inserted_line_break_and_tab_are_renderable_and_keep_run_style(self, tmp_path, line_break):
