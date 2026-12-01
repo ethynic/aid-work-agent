@@ -58,10 +58,20 @@ function now(): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
 }
 
-interface DiagRefs {
+export interface DiagRefs {
   getTextarea: () => HTMLTextAreaElement | null
   getScrollContainer: () => HTMLElement | null
   getRoot: () => HTMLElement | null
+}
+
+/** 键盘开启补滚节拍快照：仅在消息区未到底（补滚真实生效）时记录一条流水，
+ * 用于核验「首次弹键盘布局异步收缩、回底时 scrollHeight 仍是旧值」假设——
+ * 报告里若出现多条 键盘补滚 行且 消息区 gap 逐行收窄，即坐实异步收缩时序 */
+export function noteKeyboardRescroll(refs: DiagRefs): void {
+  const sc = refs.getScrollContainer()
+  if (!sc) return
+  const gap = sc.scrollHeight - sc.scrollTop - sc.clientHeight
+  if (gap > 2) logSnapshot('键盘补滚', refs)
 }
 
 /** 采集当前布局快照 + 溢出元素明细，拼成可读文本 */
@@ -208,9 +218,17 @@ export async function setupWebCDiagnostics(refs: DiagRefs): Promise<void> {
     if (timer) return
     timer = setTimeout(() => { timer = null; logSnapshot(tag, refs) }, 300)
   }
-  const ta = refs.getTextarea()
-  ta?.addEventListener('focus', () => logSnapshot('输入框聚焦', refs))
-  ta?.addEventListener('blur', () => logSnapshot('输入框失焦', refs))
+  // 聚焦/失焦快照：不能在 setup 时抓一次 textarea 元素引用——vConsole 动态 import
+  // 完成时输入区可能尚未渲染，引用为 null 导致监听挂不上，真机报告会缺
+  // 「输入框聚焦」关键行（2026-12-01 华为报告实证：复现时段零流水）。
+  // 改 document 级 focusin/focusout，事件发生时再判元素；匹配任意 textarea
+  // 顺带覆盖全屏编辑层的输入框
+  document.addEventListener('focusin', (e) => {
+    if ((e.target as HTMLElement | null)?.tagName === 'TEXTAREA') logSnapshot('输入框聚焦', refs)
+  })
+  document.addEventListener('focusout', (e) => {
+    if ((e.target as HTMLElement | null)?.tagName === 'TEXTAREA') logSnapshot('输入框失焦', refs)
+  })
   window.visualViewport?.addEventListener('resize', () => throttled('视口resize'))
   window.visualViewport?.addEventListener('scroll', () => throttled('视口scroll'))
   window.addEventListener('orientationchange', () => logSnapshot('转向', refs))
