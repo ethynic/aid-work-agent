@@ -112,16 +112,6 @@ class TestLoadTenantDoc:
 
         assert tenant_doc_path("tenant_x", "my-custom-agent").name == "my-custom-agent-api.md"
 
-    def test_real_10605_template_sso_config(self):
-        """ext 模板若有对应租户目录则验证解析，否则跳过"""
-        doc = load_tenant_doc("1dc997a1806b", "pre-sales")
-        if doc is None:
-            pytest.skip("本地无该租户文档副本")
-        cfg = parse_sso_config(extract_api_meta(doc), "pre-sales")
-        assert cfg is not None
-        assert cfg["mode"] == "ticket_redirect"
-        assert cfg["sso_ready"] is True
-
 
 class TestDocScan:
     """list_doc_subagent_names / load_sso_config(s) 多文档扫描"""

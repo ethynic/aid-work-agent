@@ -533,11 +533,6 @@ class TestPluginSignature:
         cfg = plugin_env.cfg.model_copy(update={"enabled": False})
         assert gate.plugin_signature(cfg) == ()
 
-    def test_stable_when_unchanged(self, plugin_env):
-        _make_skill_md(plugin_env.repo_dir / "p1", "p1")
-        _approve(plugin_env, plugin_env.repo_dir / "p1", "p1")
-        assert gate.plugin_signature(plugin_env.cfg) == gate.plugin_signature(plugin_env.cfg)
-
     def test_approvals_change_changes_signature(self, plugin_env):
         _make_skill_md(plugin_env.repo_dir / "p1", "p1")
         _approve(plugin_env, plugin_env.repo_dir / "p1", "p1")

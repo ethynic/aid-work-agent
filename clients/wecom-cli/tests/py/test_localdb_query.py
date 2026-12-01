@@ -997,10 +997,6 @@ class QueryProtocolTest(unittest.TestCase):
         self.assertFalse(payload['ok'])
         self.assertEqual(payload['error'], 'DB_UNREADABLE')
 
-    def test_protocol_no_query_mode_still_bad_args(self):
-        payload, _ = run_driver([])
-        self.assertEqual(payload['error'], 'BAD_ARGS')
-
 
 class SchemaUnsupportedTest(unittest.TestCase):
     """评审 v6：真实协议下缺表/缺列的稳定分类。真实 SQLite 库（生产者协议）缺

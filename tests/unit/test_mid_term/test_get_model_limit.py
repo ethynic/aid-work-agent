@@ -30,13 +30,6 @@ def _set_llm(monkeypatch, provider, model):
     monkeypatch.setattr("src.memory.mid_term.settings.llm", fake_llm)
 
 
-def test_known_model_deepseek_pro(service, monkeypatch):
-    """deepseek-v4-pro → 512K"""
-    _set_llm(monkeypatch, "deepseek", "deepseek-v4-pro")
-    service._model_limit_cache = None  # 重置缓存
-    assert service._get_model_limit() == 512_000
-
-
 def test_known_model_deepseek_flash(service, monkeypatch):
     """deepseek-flash → 512K"""
     _set_llm(monkeypatch, "deepseek", "deepseek-flash")

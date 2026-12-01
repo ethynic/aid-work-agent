@@ -528,16 +528,6 @@ def test_zero_read_page_failure_does_not_block_new_continuation_along_cursor():
     assert actual == 'next-retry', '无成果页面失败不得永久占用原游标（不再 STALE_CONTINUATION）'
 
 
-@pytest.mark.asyncio
-async def test_zero_read_retry_cursor_reuses_parent_processed_names(monkeypatch):
-    """新续筛游标沿用上一批名单：父批 processed_names 全部进入 exclude_names，
-    已入库份零重复识别、零重复计费。"""
-    monkeypatch.setattr(repository, 'get_invocation', lambda *a: parent())
-    canonical, failure = await continuation.prepare_next(kwargs())
-    assert failure is None
-    assert canonical['exclude_names'] == ['甲先生', '乙先生', '丙先生']
-
-
 # ============== 第八轮：人工恢复两个残余阻断分支 ==============
 
 

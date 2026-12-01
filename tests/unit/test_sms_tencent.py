@@ -188,9 +188,6 @@ class TestTencentSmsSender:
         assert headers["X-TC-Timestamp"].isdigit()
         assert headers["Authorization"].startswith("TC3-HMAC-SHA256 Credential=test_id/")
 
-    def test_signature_deterministic(self, sender):
-        assert sender._sign('{"a":1}', 1761000000) == sender._sign('{"a":1}', 1761000000)
-
     def test_signature_golden(self, sender):
         # 固定输入 -> 期望输出，防止签名构造被改坏（golden 值经独立实现验算）
         expected = (

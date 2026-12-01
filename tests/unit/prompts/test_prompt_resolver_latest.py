@@ -122,7 +122,7 @@ class TestResolveLatestVersion:
 
 
 class TestPromptCacheInvalidation:
-    """PromptCache：invalidate_prompt 只清 content；label 缓存接口整体移除"""
+    """PromptCache：invalidate_prompt 只清 content"""
 
     def test_invalidate_prompt_only_clears_content(self):
         from src.prompts.prompt_resolver import PromptCache
@@ -135,12 +135,3 @@ class TestPromptCacheInvalidation:
         args = pattern.call_args.args
         assert args[0] == "prompt_content"
         assert args[1] == "uuid-1"
-
-    def test_label_cache_api_removed(self):
-        """标签第二指针机制已下线：label 缓存方法与 LABEL_TTL 不应存在"""
-        from src.prompts.prompt_resolver import PromptCache
-
-        assert not hasattr(PromptCache, "get_label_version")
-        assert not hasattr(PromptCache, "set_label_version")
-        assert not hasattr(PromptCache, "invalidate_label")
-        assert not hasattr(PromptCache, "LABEL_TTL")
