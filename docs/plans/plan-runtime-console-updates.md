@@ -24,7 +24,7 @@
 | Phase 5I | 独立打包入口与当前指南收敛 | ✅ 完成（2026-11-30） | 五类入口独测通过，Runtime 与企微实包验证及隔离上架通过 |
 | Phase 5J | 旧版结果已确认时正确显示执行摘要 | ✅ 完成（2026-11-30） | Windows 独测 Core 47 项、Host 66 项通过 |
 | Phase 5K | 设备列表显示 Runtime 产品版本 | ✅ 完成（2026-12-01） | 独立回归与评审通过，2.0.8 验包通过，待 agent2 联调 |
-| Phase 5L | 固定 BOSS 与企微验收签名配置路径 | 🔧 进行中 | Windows 打包入口回归 12 项通过，待独立回归与实包验证 |
+| Phase 5L | 固定 BOSS 与企微验收签名配置路径 | ✅ 完成（2026-12-01） | 独立回归 12 项通过，企微 1.3.9 通过 Runtime 2.0.9 与 2.0.10 验包和隔离导入 |
 
 ## 范围与实施顺序
 
@@ -188,6 +188,7 @@
 
 - 沿用已登记的验收签名者。默认配置位于 Git 主工作区的 `configs/runtime-plugin-signers/acceptance-cli-v1/signer.json`，关联 worktree 共用。保留显式参数优先和旧构建机目录回退。私钥及配置由 Git 忽略，正式签名与已有 Runtime 公开信任沿用原流程。 [设计](../design/wecom/wecom-cli-localdb-design.md) · [打包手册](../guides/deployment/runtime-boss-release-guide.md#4-稳定签名者与公开信任)
 - 验收覆盖主工作区和关联 worktree、显式路径、旧路径回退、未配置诊断、打包预览和真实目标 Runtime 验包。
+- 从 `0077ad117` 构建 Windows 验收版 Runtime 2.0.10 和企微 1.3.9。企微从关联 worktree 默认读取原发布者签名，已在 2.0.9 的临时配置中从 1.3.8 升级，并在 2.0.10 的临时配置中全新导入。两包及交付 ZIP 摘要通过核对，实际安装器运行、两台设备的监控创建和在线上架待验。 [Runtime 打包日志](../guides/deployment/release-logs/runtime.md#2010) · [企微打包日志](../guides/deployment/release-logs/wecom.md#139)
 
 ## 原型验收路径
 
