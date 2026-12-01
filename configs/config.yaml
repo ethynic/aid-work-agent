@@ -626,6 +626,7 @@ tencent_docs:
 
 # Runtime 桌面实时画面：画面走 WebRTC 点对点直连，服务器只转交建连信令，这里只配 STUN、不配任何中转
 # stun_urls 留空或写 [] 都表示只有局域网直连可用；enabled 设为 false 时六个接口返回 503
+# 各环境可在 .env 用 SCREEN_STREAM_STUN_URLS 覆盖列表，逗号分隔，空值清空列表。
 screen_stream:
   enabled: true
   stun_urls: []
