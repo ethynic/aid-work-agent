@@ -46,9 +46,14 @@ class WebSubmission(BaseModel):
 def error_response(error):
     status, code = error.status, error.code
     if code == 'CREDIT_BLOCKED':
+        # error_code 用 ErrorCode 枚举值（设计 §5.2）；code=NO_CREDIT 保留（前端 api/agent.ts 按其判断）
         return JSONResponse(status_code=403, content={'success':False, 'code':'NO_CREDIT',
+            'error_code':'insufficient_credit',
             'error':'积分余额已耗尽，数字员工无法工作', 'debug':code})
     content = {'success':False, 'code':code, 'error':code, 'debug':code}
+    if code == 'INVALID_REQUEST':
+        # 受理前表单校验等参数类错误映射到枚举（设计 §5.2）；其余内部大写码不对应枚举，不映射
+        content['error_code'] = 'invalid_params'
     if getattr(error, 'errors', None):
         # 受理前表单校验的逐题明细（§5.7）原样透传前端，不降级为通用错误字符串。
         content['errors'] = error.errors
@@ -67,7 +72,7 @@ class RunnerWebRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError:
-                return JSONResponse(status_code=422, content={'success':False, 'error':'INVALID_REQUEST', 'debug':'INVALID_REQUEST'})
+                return JSONResponse(status_code=422, content={'success':False, 'error_code':'invalid_params', 'error':'INVALID_REQUEST', 'debug':'INVALID_REQUEST'})
             except RunnerError as error:
                 return error_response(error)
         return safe_handler

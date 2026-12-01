@@ -19,11 +19,15 @@ export interface LoginResponse {
     avatar_url?: string
   }
   message?: string
+  /** 机器可读错误码（设计 §5.2，见 src/saas/models/enums.py ErrorCode） */
+  error_code?: string
 }
 
 export interface SendCodeResponse {
   success: boolean
   message?: string
+  /** 机器可读错误码（invalid_params / internal_error） */
+  error_code?: string
   expires_in?: number
 }
 
@@ -250,9 +254,13 @@ export interface UnifiedLoginResponse {
   tenant_id?: string
   redirect_url?: string
   message?: string
+  /** 机器可读错误码（取首个错误的 code，设计 §5.2） */
+  error_code?: string
   errors?: Array<{
     field: string
     message: string
+    /** 字段级机器可读错误码（可选） */
+    error_code?: string
   }>
 }
 

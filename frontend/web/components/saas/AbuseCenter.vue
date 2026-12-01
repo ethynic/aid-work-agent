@@ -1,7 +1,7 @@
 <template>
   <div class="page-container bg-canvas" v-bind="$attrs">
     <AppHeader
-      title="防滥用中心"
+      :title="$t('saasMisc.abuse.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -13,16 +13,16 @@
       <BaseCard>
         <template #header>
           <div class="flex items-center justify-between">
-            <h3 class="text-lg font-semibold text-default">租户默认策略</h3>
+            <h3 class="text-lg font-semibold text-default">{{ $t('saasMisc.abuse.defaultPolicy') }}</h3>
             <button
               type="button"
               class="text-xs text-primary-600 hover:text-primary-700 hover:underline whitespace-nowrap"
               @click="goNotificationChannels"
-            >通知渠道 &gt;</button>
+            >{{ $t('saasMisc.abuse.notificationChannels') }} &gt;</button>
           </div>
         </template>
         <p class="text-xs text-muted mb-3">
-          策略分三层：租户默认（本页）、渠道级（「连接中心 → 渠道配置」中该渠道的「防滥用」，作用于该渠道下每个用户各自的使用量）、用户级（「用户管理」中该用户的「防滥用设置」）；设置越具体越优先生效（user 级 > channel 级 > 本默认 > 平台默认）。用量超限时按「通知规则」发送通知，由管理员决定是否停用该用户。
+          {{ $t('saasMisc.abuse.policyIntro') }}
         </p>
         <AbusePolicyEditor scope-type="tenant" @saved="onPolicySaved" />
       </BaseCard>
@@ -44,13 +44,13 @@
       <div v-show="activeTab === 'usage'" class="space-y-4">
         <div class="flex items-center gap-2">
           <BaseSelect v-model="usageWindow" size="sm" class="w-40" @change="loadUsageSummary">
-            <option value="hour">近 1 小时</option>
-            <option value="day">近 1 天</option>
+            <option value="hour">{{ $t('saasMisc.abuse.window.hour') }}</option>
+            <option value="day">{{ $t('saasMisc.abuse.window.day') }}</option>
           </BaseSelect>
-          <span class="text-xs text-muted">按窗口内会话积分消耗排序（Top 20）</span>
+          <span class="text-xs text-muted">{{ $t('saasMisc.abuse.usageSortHint') }}</span>
         </div>
 
-        <div v-if="usageLoading" class="text-center py-12 text-muted">加载中...</div>
+        <div v-if="usageLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
         <template v-else-if="usageItems.length > 0">
           <div class="table-scroll-wrapper">
             <BaseTable :columns="usageColumns" :data="usageItems" row-key="user_id">
@@ -64,59 +64,59 @@
               <template #total_credits="{ row }">{{ formatCredits(row.total_credits) }}</template>
               <template #user_status="{ row }">
                 <BaseBadge :intent="row.user_status === 'suspended' ? 'danger' : 'success'">
-                  {{ row.user_status === 'suspended' ? '已停用' : '正常' }}
+                  {{ row.user_status === 'suspended' ? $t('saasMisc.abuse.status.suspended') : $t('saasMisc.abuse.status.active') }}
                 </BaseBadge>
               </template>
               <template #actions="{ row }">
                 <div class="flex gap-2">
-                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openDetail(row)">查看明细</BaseButton>
+                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openDetail(row)">{{ $t('saasMisc.abuse.userAction.viewDetail') }}</BaseButton>
                   <BaseButton
                     v-if="row.user_status !== 'suspended'"
                     intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="togglingStatus"
                     @click="handleToggleStatus(row, 'suspended')"
-                  >停用</BaseButton>
+                  >{{ $t('saasMisc.abuse.userAction.suspend') }}</BaseButton>
                   <BaseButton
                     v-else intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="togglingStatus"
                     @click="handleToggleStatus(row, 'active')"
-                  >启用</BaseButton>
+                  >{{ $t('saasMisc.abuse.userAction.enable') }}</BaseButton>
                 </div>
               </template>
             </BaseTable>
           </div>
 
         </template>
-        <div v-else class="text-center py-12 text-muted">窗口内暂无会话积分消耗</div>
+        <div v-else class="text-center py-12 text-muted">{{ $t('saasMisc.abuse.usageEmpty') }}</div>
       </div>
 
       <!-- 禁用记录 -->
       <div v-show="activeTab === 'suspended'" class="space-y-4">
         <div class="flex items-center gap-2">
           <BaseSelect v-model="suspendedSource" size="sm" class="w-40" @change="loadSuspendedUsers">
-            <option value="all">全部来源</option>
-            <option value="channel">仅渠道用户</option>
-            <option value="internal">仅内部用户</option>
+            <option value="all">{{ $t('saasMisc.abuse.sourceFilter.all') }}</option>
+            <option value="channel">{{ $t('saasMisc.abuse.sourceFilter.channel') }}</option>
+            <option value="internal">{{ $t('saasMisc.abuse.sourceFilter.internal') }}</option>
           </BaseSelect>
-          <span class="text-xs text-muted">当前处于停用状态的用户</span>
+          <span class="text-xs text-muted">{{ $t('saasMisc.abuse.suspendedHint') }}</span>
         </div>
 
-        <div v-if="suspendedLoading" class="text-center py-12 text-muted">加载中...</div>
+        <div v-if="suspendedLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
         <template v-else-if="suspendedUsers.length > 0">
           <div class="table-scroll-wrapper">
             <BaseTable :columns="suspendedColumns" :data="pagedSuspended" row-key="user_id">
               <template #index="{ index }">{{ (suspendedPage - 1) * pageSize + index + 1 }}</template>
               <template #username="{ row }">{{ row.nickname || row.username || '-' }}</template>
               <template #phone="{ row }">{{ row.phone || '-' }}</template>
-              <template #role="{ row }">{{ row.role === 'tenant_admin' ? '租户管理员' : '普通用户' }}</template>
+              <template #role="{ row }">{{ row.role === 'tenant_admin' ? $t('saasMisc.abuse.role.tenantAdmin') : $t('saasMisc.abuse.role.user') }}</template>
               <template #source="{ row }">
                 <span v-if="row.source" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-info-100 text-info-700">
                   {{ getUserSourceInfo(row.source).label }}
                 </span>
-                <span v-else class="text-xs text-muted">内部</span>
+                <span v-else class="text-xs text-muted">{{ $t('saasMisc.abuse.sourceInternal') }}</span>
               </template>
               <template #actions="{ row }">
                 <div class="flex gap-2">
-                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="goUsageDetail(row)">查看消耗</BaseButton>
-                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="togglingStatus" @click="handleToggleStatus(row, 'active')">启用</BaseButton>
+                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="goUsageDetail(row)">{{ $t('saasMisc.abuse.userAction.viewUsage') }}</BaseButton>
+                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="togglingStatus" @click="handleToggleStatus(row, 'active')">{{ $t('saasMisc.abuse.userAction.enable') }}</BaseButton>
                 </div>
               </template>
             </BaseTable>
@@ -128,12 +128,12 @@
             @change="loadSuspendedUsers"
           />
         </template>
-        <div v-else class="text-center py-12 text-muted">暂无停用用户</div>
+        <div v-else class="text-center py-12 text-muted">{{ $t('saasMisc.abuse.suspendedEmpty') }}</div>
       </div>
 
       <!-- 触发记录 -->
       <div v-show="activeTab === 'events'" class="space-y-4">
-        <div v-if="eventsLoading" class="text-center py-12 text-muted">加载中...</div>
+        <div v-if="eventsLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
         <template v-else-if="events.length > 0">
           <div class="table-scroll-wrapper">
             <BaseTable :columns="eventColumns" :data="events" row-key="id" table-fixed>
@@ -158,17 +158,17 @@
             @change="loadEvents"
           />
         </template>
-        <div v-else class="text-center py-12 text-muted">暂无触发记录（观察模式下达到阈值即产生记录）</div>
+        <div v-else class="text-center py-12 text-muted">{{ $t('saasMisc.abuse.eventsEmpty') }}</div>
       </div>
 
       <!-- 单用户明细弹框（放在 Tab 容器外，禁用记录 Tab 打开时保持当前页签不切换） -->
       <BaseModal
         v-model="showDetailModal"
-        :title="detailUser ? `${detailUser.nickname || detailUser.username || detailUser.user_id} 的请求明细` : '请求明细'"
+        :title="detailUser ? t('saasMisc.abuse.detailTitle', { name: detailUser.nickname || detailUser.username || detailUser.user_id }) : t('saasMisc.abuse.detailTitleFallback')"
         size="lgx"
       >
-        <div class="text-xs text-muted mb-2">窗口合计 {{ formatCredits(detailTotalCredits) }} 积分</div>
-        <div v-if="detailLoading" class="text-center py-6 text-muted text-sm">加载中...</div>
+        <div class="text-xs text-muted mb-2">{{ $t('saasMisc.abuse.detailTotal', { credits: formatCredits(detailTotalCredits) }) }}</div>
+        <div v-if="detailLoading" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <template v-else-if="detailItems.length > 0">
           <div class="table-scroll-wrapper">
             <BaseTable :columns="detailColumns" :data="detailItems" row-key="id" table-fixed>
@@ -180,9 +180,9 @@
             </BaseTable>
           </div>
         </template>
-        <div v-else class="text-center py-6 text-muted text-sm">窗口内暂无会话消耗记录</div>
+        <div v-else class="text-center py-6 text-muted text-sm">{{ $t('saasMisc.abuse.detailEmpty') }}</div>
         <template #footer>
-          <BaseButton intent="secondary" @click="showDetailModal = false">关闭</BaseButton>
+          <BaseButton intent="secondary" @click="showDetailModal = false">{{ $t('common.button.close') }}</BaseButton>
         </template>
       </BaseModal>
     </div>
@@ -191,6 +191,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 defineOptions({ inheritAttrs: false })
 
@@ -206,6 +207,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 import AbusePolicyEditor from '@/components/saas/AbusePolicyEditor.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
+import { getDisplayLocale } from '@/i18n'
 import { getUserSourceInfo } from '@/api/enums'
 import {
   listAbuseEvents,
@@ -222,6 +224,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 const tenantId = computed(() => route.params.tenant_id as string)
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
@@ -258,11 +261,11 @@ async function handleLogout() {
 // ============== Tab 管理 ==============
 
 type TabKey = 'usage' | 'suspended' | 'events'
-const tabs = [
-  { key: 'usage' as TabKey, label: '用量监控' },
-  { key: 'suspended' as TabKey, label: '禁用记录' },
-  { key: 'events' as TabKey, label: '触发记录' },
-]
+const tabs = computed(() => [
+  { key: 'usage' as TabKey, label: t('saasMisc.abuse.tab.usage') },
+  { key: 'suspended' as TabKey, label: t('saasMisc.abuse.tab.suspended') },
+  { key: 'events' as TabKey, label: t('saasMisc.abuse.tab.events') },
+])
 const activeTab = ref<TabKey>('usage')
 const loadedTabs = ref<Set<TabKey>>(new Set(['usage']))
 
@@ -277,7 +280,7 @@ function switchTab(key: TabKey) {
 }
 
 function onPolicySaved() {
-  toast.success('租户默认策略已保存')
+  toast.success(t('saasMisc.abuse.toast.policySaved'))
 }
 
 function goNotificationChannels() {
@@ -296,22 +299,22 @@ const detailLoading = ref(false)
 const detailItems = ref<AbuseUsageDetail[]>([])
 const detailTotalCredits = ref(0)
 
-const usageColumns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'username', label: '用户' },
-  { key: 'total_credits', label: '积分消耗', width: '110px' },
-  { key: 'request_count', label: '请求数', width: '90px' },
-  { key: 'last_request_at', label: '最近请求', width: '170px' },
-  { key: 'user_status', label: '状态', width: '90px' },
-  { key: 'actions', label: '操作', width: '160px', thAlign: 'center' as const },
-]
+const usageColumns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'username', label: t('saasMisc.abuse.column.user') },
+  { key: 'total_credits', label: t('saasMisc.abuse.column.credits'), width: '110px' },
+  { key: 'request_count', label: t('saasMisc.abuse.column.requests'), width: '90px' },
+  { key: 'last_request_at', label: t('saasMisc.abuse.column.lastRequest'), width: '170px' },
+  { key: 'user_status', label: t('saasMisc.abuse.column.state'), width: '90px' },
+  { key: 'actions', label: t('common.table.actions'), width: '160px', thAlign: 'center' as const },
+])
 
-const detailColumns = [
-  { key: 'created_at', label: '时间', width: '170px' },
-  { key: 'user_message', label: '用户消息' },
-  { key: 'credit_cost', label: '积分', width: '90px' },
-  { key: 'source_type', label: '来源', width: '140px' },
-]
+const detailColumns = computed(() => [
+  { key: 'created_at', label: t('saasMisc.abuse.column.time'), width: '170px' },
+  { key: 'user_message', label: t('saasMisc.abuse.column.message') },
+  { key: 'credit_cost', label: t('saasMisc.abuse.column.credit'), width: '90px' },
+  { key: 'source_type', label: t('saasMisc.abuse.column.source'), width: '140px' },
+])
 
 async function loadUsageSummary() {
   usageLoading.value = true
@@ -321,7 +324,7 @@ async function loadUsageSummary() {
     const res = await getAbuseUsageSummary(usageWindow.value)
     usageItems.value = res.items || []
   } catch (e: any) {
-    toast.error(e.message || '获取用量汇总失败')
+    toast.error(e.message || t('saasMisc.abuse.error.usageSummary'))
   } finally {
     usageLoading.value = false
   }
@@ -337,7 +340,7 @@ async function openDetail(row: any) {
     detailItems.value = res.items || []
     detailTotalCredits.value = res.total_credits || 0
   } catch (e: any) {
-    toast.error(e.message || '获取用量明细失败')
+    toast.error(e.message || t('saasMisc.abuse.error.usageDetail'))
   } finally {
     detailLoading.value = false
   }
@@ -347,18 +350,18 @@ const togglingStatus = ref(false)
 async function handleToggleStatus(row: any, status: 'active' | 'suspended') {
   if (togglingStatus.value) return
   const tip = status === 'suspended'
-    ? '确定停用该用户吗？停用后其 Web 与渠道侧均无法继续使用。'
-    : '确定启用该用户吗？'
+    ? t('saasMisc.abuse.confirmSuspend')
+    : t('saasMisc.abuse.confirmEnable')
   if (!confirm(tip)) return
   togglingStatus.value = true
   try {
     await updateUserStatus(row.user_id, status)
-    toast.success(status === 'suspended' ? '用户已停用' : '用户已启用')
+    toast.success(status === 'suspended' ? t('saasMisc.abuse.suspendedDone') : t('saasMisc.abuse.enabledDone'))
     await loadUsageSummary()
     loadedTabs.value.delete('suspended')
     suspendedPage.value = 1
   } catch (e: any) {
-    toast.error(e.message || '更新用户状态失败')
+    toast.error(e.message || t('saasMisc.abuse.error.updateStatus'))
   } finally {
     togglingStatus.value = false
   }
@@ -372,15 +375,15 @@ const suspendedUsers = ref<AbuseSuspendedUser[]>([])
 const suspendedTotal = ref(0)
 const suspendedPage = ref(1)
 
-const suspendedColumns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'username', label: '用户' },
-  { key: 'phone', label: '手机号', width: '130px' },
-  { key: 'role', label: '角色', width: '110px' },
-  { key: 'source', label: '来源', width: '120px' },
-  { key: 'created_at', label: '创建时间', width: '170px' },
-  { key: 'actions', label: '操作', width: '160px', thAlign: 'center' as const },
-]
+const suspendedColumns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'username', label: t('saasMisc.abuse.column.user') },
+  { key: 'phone', label: t('saasMisc.abuse.column.phone'), width: '130px' },
+  { key: 'role', label: t('saasMisc.abuse.column.role'), width: '110px' },
+  { key: 'source', label: t('saasMisc.abuse.column.source'), width: '120px' },
+  { key: 'created_at', label: t('saasMisc.abuse.column.createdAt'), width: '170px' },
+  { key: 'actions', label: t('common.table.actions'), width: '160px', thAlign: 'center' as const },
+])
 
 const pagedSuspended = computed(() => suspendedUsers.value)
 
@@ -396,7 +399,7 @@ async function loadSuspendedUsers() {
     suspendedUsers.value = res.users || []
     suspendedTotal.value = res.total || 0
   } catch (e: any) {
-    toast.error(e.message || '获取禁用记录失败')
+    toast.error(e.message || t('saasMisc.abuse.error.suspendedList'))
   } finally {
     suspendedLoading.value = false
   }
@@ -424,15 +427,15 @@ const events = ref<AbuseEvent[]>([])
 const eventsTotal = ref(0)
 const eventsPage = ref(1)
 
-const eventColumns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'created_at', label: '时间', width: '170px' },
-  { key: 'rule_id', label: '规则', width: '130px' },
-  { key: 'action', label: '动作', width: '110px' },
-  { key: 'scope_type', label: '作用域', width: '130px' },
-  { key: 'user_id', label: '用户', width: '150px' },
-  { key: 'detail', label: '详情' },
-]
+const eventColumns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'created_at', label: t('saasMisc.abuse.column.time'), width: '170px' },
+  { key: 'rule_id', label: t('saasMisc.abuse.column.rule'), width: '130px' },
+  { key: 'action', label: t('saasMisc.abuse.column.action'), width: '110px' },
+  { key: 'scope_type', label: t('saasMisc.abuse.column.scope'), width: '130px' },
+  { key: 'user_id', label: t('saasMisc.abuse.column.user'), width: '150px' },
+  { key: 'detail', label: t('saasMisc.abuse.column.detail') },
+])
 
 const ruleNames = ref<Record<string, string>>({})
 
@@ -448,19 +451,23 @@ async function loadRuleNames() {
   }
 }
 
-const actionMap: Record<string, string> = {
-  warned: '预警',
-  hard_blocked: '硬限拦截',
-  soft_notified: '软提醒',
-}
+const actionLabelMap = computed<Record<string, string>>(() => ({
+  warned: t('saasMisc.abuse.action.warned'),
+  hard_blocked: t('saasMisc.abuse.action.hardBlocked'),
+  soft_notified: t('saasMisc.abuse.action.softNotified'),
+}))
 function actionLabel(action: string): string {
-  return actionMap[action] || action
+  return actionLabelMap.value[action] || action
 }
 
 function scopeLabel(scopeType: string, row: any): string {
-  if (scopeType === 'tenant') return '租户默认'
-  if (scopeType === 'user') return '用户'
-  if (scopeType === 'channel') return `渠道${row.channel_type ? `（${row.channel_type}）` : ''}`
+  if (scopeType === 'tenant') return t('saasMisc.abuse.scope.tenant')
+  if (scopeType === 'user') return t('saasMisc.abuse.scope.user')
+  if (scopeType === 'channel') {
+    return row.channel_type
+      ? t('saasMisc.abuse.scope.channelWithType', { type: row.channel_type })
+      : t('saasMisc.abuse.scope.channelBare')
+  }
   return scopeType
 }
 
@@ -468,11 +475,13 @@ function formatEventDetail(detail: Record<string, any> | null): string {
   if (!detail) return '-'
   const parts: string[] = []
   if (detail.level) parts.push(String(detail.level))
-  if (detail.period) parts.push(`窗口=${detail.period === 'day' ? '近1天' : '近1小时'}`)
-  if (detail.actual_credits != null) parts.push(`消耗=${detail.actual_credits}`)
-  if (detail.warn_threshold != null) parts.push(`预警阈值=${detail.warn_threshold}`)
-  if (detail.hard_threshold != null) parts.push(`硬限阈值=${detail.hard_threshold}`)
-  return parts.join('，') || JSON.stringify(detail)
+  if (detail.period) {
+    parts.push(`${t('saasMisc.abuse.detailField.window')}=${detail.period === 'day' ? t('saasMisc.abuse.detailField.periodDay') : t('saasMisc.abuse.detailField.periodHour')}`)
+  }
+  if (detail.actual_credits != null) parts.push(`${t('saasMisc.abuse.detailField.cost')}=${detail.actual_credits}`)
+  if (detail.warn_threshold != null) parts.push(`${t('saasMisc.abuse.detailField.warn')}=${detail.warn_threshold}`)
+  if (detail.hard_threshold != null) parts.push(`${t('saasMisc.abuse.detailField.hard')}=${detail.hard_threshold}`)
+  return parts.join(', ') || JSON.stringify(detail)
 }
 
 async function loadEvents() {
@@ -482,7 +491,7 @@ async function loadEvents() {
     events.value = res.items || []
     eventsTotal.value = res.total || 0
   } catch (e: any) {
-    toast.error(e.message || '获取触发记录失败')
+    toast.error(e.message || t('saasMisc.abuse.error.events'))
   } finally {
     eventsLoading.value = false
   }
@@ -497,7 +506,7 @@ function formatCredits(v: number): string {
 
 function formatTime(t: string): string {
   if (!t) return '-'
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
+  return new Date(t).toLocaleString(getDisplayLocale(), { hour12: false })
 }
 
 onMounted(async () => {

@@ -32,24 +32,30 @@ self.addEventListener('push', event => {
       !['completed', 'failed', 'test', 'waiting_input', 'manual_rejected', 'paused', 'needs_action'].includes(payload.event_kind) || !Number.isFinite(payload.expiry) || payload.expiry <= Date.now() / 1000) return
     const binding = await bindingStore(false)
     if (!binding || binding.installation_ref !== payload.installation_ref || binding.binding_version !== payload.binding_version) return
-    const sessionTitle = String(payload.session_title || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 80) || '未命名会话'
+    const clean = value => String(value || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()
+    const sessionTitle = clean(payload.session_title).slice(0, 80) || '未命名会话'
     const shareUrl = ['completed', 'failed'].includes(payload.event_kind)
       && typeof payload.share_url === 'string' && SHARE_PATH.test(payload.share_url) ? payload.share_url : null
     const batchOutcome = ({ succeeded: '已完成', partial: '部分完成', failed: '执行失败' })[payload.weixin_batch_status]
-    const title = typeof batchOutcome === 'string' ? `${sessionTitle} · ${batchOutcome}`
+    // 旧拼装逻辑：仅作为老 payload（无 title/body 字段）的回落
+    const legacyTitle = typeof batchOutcome === 'string' ? `${sessionTitle} · ${batchOutcome}`
       : payload.event_kind === 'test' ? '浏览器通知测试'
       : payload.event_kind === 'waiting_input' ? `${sessionTitle}等待你的回答`
       : payload.event_kind === 'manual_rejected' ? `${sessionTitle}手动执行未成功`
       : payload.event_kind === 'paused' ? `${sessionTitle}已自动暂停`
       : payload.event_kind === 'needs_action' ? `${sessionTitle}需要处理`
       : `${sessionTitle}相关任务${payload.event_kind === 'completed' ? '已完成' : '执行失败'}`
+    const legacyBody = payload.event_kind === 'test' ? '本浏览器已可以接收任务提醒。'
+      : payload.event_kind === 'waiting_input' ? '点击查看待回答的问题'
+      : payload.event_kind === 'manual_rejected' ? '点击查看失败原因，可在任务视图重试'
+      : payload.event_kind === 'paused' ? '点击查看暂停原因，处理后可恢复'
+      : payload.event_kind === 'needs_action' ? '点击查看需要处理的事项，处理后自动继续'
+      : '点击查看结果或详情'
+    // 服务端已按接收人语言本地化 title/body（i18n）；老 payload 缺字段回落旧拼装
+    const title = clean(payload.title).slice(0, 120) || legacyTitle
+    const body = clean(payload.body).slice(0, 300) || legacyBody
     await self.registration.showNotification(title, {
-      body: payload.event_kind === 'test' ? '本浏览器已可以接收任务提醒。'
-        : payload.event_kind === 'waiting_input' ? '点击查看待回答的问题'
-        : payload.event_kind === 'manual_rejected' ? '点击查看失败原因，可在任务视图重试'
-        : payload.event_kind === 'paused' ? '点击查看暂停原因，处理后可恢复'
-        : payload.event_kind === 'needs_action' ? '点击查看需要处理的事项，处理后自动继续'
-        : '点击查看结果或详情',
+      body,
       icon: '/favicon.ico', tag: payload.notification_ref, renotify: false,
       data: { ref: payload.notification_ref, tenant: binding.tenant_id,
         ...(shareUrl ? { share_url: shareUrl } : {}) },

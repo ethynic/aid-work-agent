@@ -98,6 +98,7 @@ class TenantAgentInstanceDB:
         extra_prompt: Optional[str] = None,
         greeting_summary: Optional[str] = None,
         greeting_prompts: Optional[List[Dict[str, str]]] = None,
+        default_locale: Optional[str] = None,
         created_by: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """创建实例行。直用实例行按 (tenant_id, agent_id) 复合唯一；副本实例行按部分唯一索引全局唯一，撞名抛异常由调用方转 400"""
@@ -107,13 +108,14 @@ class TenantAgentInstanceDB:
                 cursor.execute(
                     f"""INSERT INTO tenant_agent_instances
                        (tenant_id, agent_id, base_agent_id, base_source, display_name,
-                        description, extra_prompt, greeting_summary, greeting_prompts, created_by)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        description, extra_prompt, greeting_summary, greeting_prompts, default_locale, created_by)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        RETURNING {_COLUMNS}""",
                     (
                         tenant_id, agent_id, base_agent_id, base_source, display_name,
                         description, extra_prompt, greeting_summary,
                         psycopg2.extras.Json(greeting_prompts) if greeting_prompts is not None else None,
+                        default_locale,
                         created_by,
                     ),
                 )

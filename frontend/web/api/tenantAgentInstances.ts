@@ -24,6 +24,8 @@ export interface TenantAgentInstance {
   greeting_prompts: GreetingPrompt[] | null
   llm_provider: string | null
   llm_model_codes: Record<string, string> | null
+  /** 默认语言（zh-CN/en），null = 跟随租户默认 */
+  default_locale: string | null
   is_copy: boolean
   status: string
   created_at?: string
@@ -39,6 +41,8 @@ export interface UpdateInstancePayload {
   // LLM 字段为「提交即整体更新」契约：携带即整体更新（null=清除恢复继承）；不携带=不改
   llm_provider?: string | null
   llm_model_codes?: Record<string, string> | null
+  // 默认语言：携带即更新（空串/null=清除覆盖跟随租户默认）
+  default_locale?: string | null
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<any> {

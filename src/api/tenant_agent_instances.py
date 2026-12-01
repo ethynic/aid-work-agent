@@ -45,6 +45,8 @@ class UpdateInstanceRequest(BaseModel):
     greeting_prompts: Optional[List[Dict[str, str]]] = None
     llm_provider: Optional[str] = None
     llm_model_codes: Optional[Dict[str, str]] = None
+    # 默认语言（BCP 47：zh-CN/en）；出现在请求体中即视为更新，空值 = 清除覆盖（跟随租户默认）
+    default_locale: Optional[str] = None
 
 
 def _sanitize_greeting_prompts(prompts: Optional[Any]) -> Optional[Any]:
@@ -110,6 +112,7 @@ def _row_to_item(row: Dict[str, Any]) -> Dict[str, Any]:
         "greeting_prompts": row.get("greeting_prompts"),
         "llm_provider": llm_provider,
         "llm_model_codes": llm_model_codes,
+        "default_locale": row.get("default_locale"),
         "is_copy": is_copy,
         "status": row.get("status"),
         "created_at": row.get("created_at"),
@@ -184,6 +187,16 @@ async def update_instance(agent_id: str, body: UpdateInstanceRequest, admin: dic
             raise HTTPException(status_code=403, detail="未开通 LLM 提供者定制权限")
         if llm_overrides is not None:
             overrides["llm_provider"] = llm_overrides["llm_provider"]
+
+        if "default_locale" in body.model_fields_set:
+            from src.core.i18n import normalize_locale
+
+            cleaned_locale = normalize_locale(body.default_locale)
+            if body.default_locale and cleaned_locale is None:
+                raise HTTPException(
+                    status_code=400, detail="不支持的语言，仅支持 zh-CN / en"
+                )
+            overrides["default_locale"] = cleaned_locale
 
         row = svc.update_overrides(admin["tenant_id"], agent_id, overrides)
 

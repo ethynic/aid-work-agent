@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <AppHeader
-      title="租户管理"
+      :title="$t('tenantMgmt.title')"
       :is-logged-in="isLoggedIn"
       :user="admin"
       @toggle-sidebar="handleToggleSidebar"
@@ -14,14 +14,14 @@
           <BaseInput
             v-model="searchInput"
             size="sm"
-            placeholder="搜索租户ID、企业名称、租户代码、手机号"
+            :placeholder="$t('tenantMgmt.searchPlaceholder')"
             class="w-80"
             @keyup.enter="clientHandleSearch(searchInput)"
           />
-          <BaseButton size="sm" @click="clientHandleSearch(searchInput)">搜索</BaseButton>
+          <BaseButton size="sm" @click="clientHandleSearch(searchInput)">{{ $t('common.button.search') }}</BaseButton>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton @click="openAddDialog">新增租户</BaseButton>
+          <BaseButton @click="openAddDialog">{{ $t('tenantMgmt.addTenant') }}</BaseButton>
         </div>
       </div>
 
@@ -30,8 +30,8 @@
         v-if="renewalFilter"
         class="mb-2 flex items-center justify-between px-3 py-2 bg-warning-50 border border-warning-200 rounded-lg"
       >
-        <span class="text-sm text-warning-700">仅显示待续费租户（积分余额不足 7 天用量）</span>
-        <BaseButton intent="ghost" size="sm" @click="clearRenewalFilter">查看全部租户</BaseButton>
+        <span class="text-sm text-warning-700">{{ $t('tenantMgmt.renewalFilterTip') }}</span>
+        <BaseButton intent="ghost" size="sm" @click="clearRenewalFilter">{{ $t('tenantMgmt.viewAllTenants') }}</BaseButton>
       </div>
 
       <!-- 表格 -->
@@ -68,29 +68,29 @@
             <span v-if="row.expire_at" :class="getExpireStatusClass(row.expire_at)" class="text-sm">
               {{ formatExpireDate(row.expire_at) }}
             </span>
-            <span v-else class="text-sm text-muted">永久有效</span>
+            <span v-else class="text-sm text-muted">{{ $t('tenantMgmt.permanentValid') }}</span>
           </template>
           <template #agent_count="{ row }">
             <span v-if="row.agent_count > 0"
               class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-success-100 text-success-700">
-              {{ row.agent_count }} 个已授权
+              {{ $t('tenantMgmt.authorizedCount', { n: row.agent_count }) }}
             </span>
             <span v-else
               class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-danger-100 text-danger-700">
-              未授权
+              {{ $t('tenantMgmt.unauthorized') }}
             </span>
           </template>
           <template #credit_balance="{ row }">
             <span
               :class="Number(row.credit_balance || 0) > 0 ? 'text-default' : 'text-muted'"
               class="text-sm tabular-nums"
-              :title="formatCredit(row.credit_balance) + ' 积分'"
+              :title="$t('tenantMgmt.creditUnit', { n: formatCredit(row.credit_balance) })"
             >
               {{ formatCredit(row.credit_balance) }}
             </span>
           </template>
           <template #daily_avg_cost="{ row }">
-            <span class="text-sm tabular-nums" :title="formatCredit(row.daily_avg_cost) + ' 积分/天'">
+            <span class="text-sm tabular-nums" :title="$t('tenantMgmt.creditPerDayUnit', { n: formatCredit(row.daily_avg_cost) })">
               {{ formatCredit(row.daily_avg_cost) }}
             </span>
           </template>
@@ -103,11 +103,11 @@
             <div class="flex items-center justify-center gap-2">
               <a :href="getTenantUrl(row.tenant_id)" target="_blank" :title="getTenantUrl(row.tenant_id)"
                 class="text-primary-600 hover:text-primary-700 hover:underline text-sm whitespace-nowrap">
-                链接
+                {{ $t('tenantMgmt.link') }}
               </a>
               <button @click="copyTenantUrl(row.tenant_id)"
                 class="p-1 text-muted hover:text-primary-600 hover:bg-primary-50 rounded transition-colors"
-                title="复制网址">
+                :title="$t('tenantMgmt.copyUrl')">
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                 </svg>
@@ -116,16 +116,16 @@
           </template>
           <template #actions="{ row }">
             <div class="flex justify-center gap-1">
-              <BaseButton intent="ghost" size="sm" @click="openEditDialog(row)">编辑</BaseButton>
+              <BaseButton intent="ghost" size="sm" @click="openEditDialog(row)">{{ $t('common.button.edit') }}</BaseButton>
               <BaseButton
                 :intent="row.status === TenantStatus.DEACTIVATED ? 'danger' : 'danger-ghost'"
                 size="sm"
                 :disabled="deletingTenant"
                 @click="handleDelete(row)"
-              >{{ row.status === TenantStatus.DEACTIVATED ? '彻底删除' : '删除' }}</BaseButton>
+              >{{ row.status === TenantStatus.DEACTIVATED ? $t('tenantMgmt.purgeDelete') : $t('common.button.delete') }}</BaseButton>
             </div>
           </template>
-          <template #empty>暂无租户数据</template>
+          <template #empty>{{ $t('tenantMgmt.empty') }}</template>
         </BaseTable>
       </div>
 
@@ -142,7 +142,7 @@
     <!-- 新增/编辑弹窗 -->
     <BaseModal
       v-model="showFormDialog"
-      :title="isEdit ? '编辑租户' : '新增租户'"
+      :title="isEdit ? $t('tenantMgmt.editTenant') : $t('tenantMgmt.addTenant')"
       size="xl"
       :mode="isEdit ? 'edit' : 'create'"
       :is-dirty="isFormDirty"
@@ -160,7 +160,7 @@
                 : 'text-muted border-transparent hover:text-default hover:border-hover'
             ]"
           >
-            基本信息
+            {{ $t('tenantMgmt.tabBasic') }}
           </button>
           <button
             @click="activeTab = 'agents'"
@@ -171,7 +171,7 @@
                 : 'text-muted border-transparent hover:text-default hover:border-hover'
             ]"
           >
-            数字员工授权
+            {{ $t('tenantMgmt.tabAgents') }}
             <span v-if="selectedAgentIds.length > 0" class="ml-1 text-xs">({{ selectedAgentIds.length }})</span>
           </button>
           <button
@@ -184,7 +184,7 @@
                 : 'text-muted border-transparent hover:text-default hover:border-hover'
             ]"
           >
-            激活码
+            {{ $t('tenantMgmt.tabActivation') }}
           </button>
           <button
             v-if="isEdit"
@@ -196,7 +196,7 @@
                 : 'text-muted border-transparent hover:text-default hover:border-hover'
             ]"
           >
-            数据源
+            {{ $t('tenantMgmt.tabSources') }}
           </button>
         </div>
       </div>
@@ -208,96 +208,96 @@
           <LogoUpload v-model="formData.logo_file_id" :tenant-id="currentTenant?.tenant_id" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">企业名称 <span class="text-danger-500">*</span></label>
-          <input v-model="formData.company_name" type="text" placeholder="请输入企业名称" maxlength="100"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.companyName') }} <span class="text-danger-500">*</span></label>
+          <input v-model="formData.company_name" type="text" :placeholder="$t('tenantMgmt.phCompanyName')" maxlength="100"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">租户代码 <span class="text-danger-500">*</span></label>
-          <input v-model="formData.tenant_code" type="text" placeholder="4-8位字母数字" maxlength="8"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.tenantCode') }} <span class="text-danger-500">*</span></label>
+          <input v-model="formData.tenant_code" type="text" :placeholder="$t('tenantMgmt.phTenantCode')" maxlength="8"
             @input="validateTenantCodeFormat"
             @blur="checkTenantCodeUnique"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
           <div class="text-xs text-danger-500 mt-1" v-if="tenantCodeError">{{ tenantCodeError }}</div>
-          <p class="text-xs text-muted mt-1">4-8位字母数字组合，不区分大小写，创建后不可修改</p>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.tenantCodeHint') }}</p>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">联系人</label>
-          <input v-model="formData.contact_name" type="text" placeholder="请输入联系人姓名" maxlength="50"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.contactName') }}</label>
+          <input v-model="formData.contact_name" type="text" :placeholder="$t('tenantMgmt.phContactName')" maxlength="50"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">联系电话</label>
-          <input v-model="formData.contact_phone" type="tel" placeholder="请输入联系电话" maxlength="20"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.contactPhone') }}</label>
+          <input v-model="formData.contact_phone" type="tel" :placeholder="$t('tenantMgmt.phContactPhone')" maxlength="20"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">初始管理员姓名</label>
-          <input v-model="formData.initial_admin_name" type="text" placeholder="请输入管理员姓名" maxlength="50"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.adminName') }}</label>
+          <input v-model="formData.initial_admin_name" type="text" :placeholder="$t('tenantMgmt.phAdminName')" maxlength="50"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">初始管理员手机号</label>
-          <input v-model="formData.initial_admin_phone" type="tel" placeholder="请输入11位手机号" maxlength="11"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.adminPhone') }}</label>
+          <input v-model="formData.initial_admin_phone" type="tel" :placeholder="$t('tenantMgmt.phAdminPhone')" maxlength="11"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">套餐</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.plan') }}</label>
           <select v-model="formData.plan"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400">
-            <option value="basic">基础版 (basic)</option>
-            <option value="standard">标准版 (standard)</option>
-            <option value="premium">高级版 (premium)</option>
+            <option value="basic">{{ $t('tenantMgmt.planBasic') }}</option>
+            <option value="standard">{{ $t('tenantMgmt.planStandard') }}</option>
+            <option value="premium">{{ $t('tenantMgmt.planPremium') }}</option>
           </select>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">租户类型</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.tenantType') }}</label>
           <select v-model="formData.tenant_type"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400">
-            <option value="test">测试租户（虚拟充值）</option>
-            <option value="real">真实租户（真实金额充值）</option>
+            <option value="test">{{ $t('tenantMgmt.typeTest') }}</option>
+            <option value="real">{{ $t('tenantMgmt.typeReal') }}</option>
           </select>
-          <p class="text-xs text-muted mt-1">真实租户的消耗与充值计入平台统计汇总；仅影响统计口径，不影响审计数据</p>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.tenantTypeHint') }}</p>
         </div>
         <div v-if="isEdit">
-          <label class="text-sm text-muted mb-1 block">状态</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.status') }}</label>
           <select v-model="formData.status"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400">
-            <option value="active">正常</option>
-            <option value="suspended">停用</option>
-            <option value="deactivated">已删除</option>
+            <option value="active">{{ $t('tenantMgmt.statusActive') }}</option>
+            <option value="suspended">{{ $t('tenantMgmt.statusSuspended') }}</option>
+            <option value="deactivated">{{ $t('tenantMgmt.statusDeactivated') }}</option>
           </select>
         </div>
         <div v-if="isEdit">
-          <label class="text-sm text-muted mb-1 block">到期日期</label>
-          <input v-model="formData.expire_at" type="date" placeholder="不设置则永久有效"
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.expireAt') }}</label>
+          <input v-model="formData.expire_at" type="date" :placeholder="$t('tenantMgmt.phExpire')"
             class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
-          <p class="text-xs text-muted mt-1">到期当天 23:59:59 前仍可登录，清空则永久有效</p>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.expireHint') }}</p>
         </div>
         <div v-if="isEdit">
-          <label class="text-sm text-muted mb-1 block">积分余额</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.creditBalance') }}</label>
           <input :value="formatCredit(currentTenant?.credit_balance)" type="text" disabled
             class="w-full px-3 py-2 bg-canvas border border-default rounded-lg text-muted cursor-not-allowed tabular-nums" />
-          <p class="text-xs text-muted mt-1">只读字段，通过充值/计费扣减自动维护</p>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.creditHint') }}</p>
         </div>
 
         <!-- 知识库接入（租户级共享授权） -->
         <div v-if="isEdit" class="col-span-2 pt-4 border-t border-default">
           <div class="flex items-center justify-between mb-2">
             <div>
-              <div class="text-sm font-medium text-default">知识库接入</div>
-              <div class="text-xs text-muted mt-0.5">接入其他租户共享的知识库（租户级授权），具体共享的分类在数字员工「知识库关联」中勾选</div>
+              <div class="text-sm font-medium text-default">{{ $t('tenantMgmt.kbAccess') }}</div>
+              <div class="text-xs text-muted mt-0.5">{{ $t('tenantMgmt.kbAccessDesc') }}</div>
             </div>
-            <BaseButton size="sm" intent="ghost" @click="openShareDialog">管理</BaseButton>
+            <BaseButton size="sm" intent="ghost" @click="openShareDialog">{{ $t('tenantMgmt.manage') }}</BaseButton>
           </div>
           <div v-if="sharedTenants.length > 0" class="flex flex-wrap gap-2">
             <span v-for="st in sharedTenants" :key="st.from_tenant_id"
               class="inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-primary-50 text-primary-700 border border-primary-200">
               {{ st.from_company_name }}
-              <span class="text-muted">（来源租户）</span>
+              <span class="text-muted">{{ $t('tenantMgmt.sourceTenant') }}</span>
             </span>
           </div>
-          <div v-else class="text-xs text-muted">尚未接入其他租户的知识库</div>
+          <div v-else class="text-xs text-muted">{{ $t('tenantMgmt.kbNotConnected') }}</div>
         </div>
 
         <!-- LLM 提供者定制权限（仅编辑模式） -->
@@ -305,15 +305,15 @@
           <label class="flex items-center gap-3 cursor-pointer">
             <input v-model="allowLlmEdit" type="checkbox"
               class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-            <span class="text-sm font-medium text-default">允许修改LLM提供者</span>
+            <span class="text-sm font-medium text-default">{{ $t('tenantMgmt.allowLlmEdit') }}</span>
           </label>
-          <p class="text-xs text-muted mt-1">开启后，租户可在「我的数字员工 - 定制」中指定数字员工的 LLM 提供者与各 Provider 模型覆盖；关闭后立即失效并回退父定义/全局默认（已配置的数据保留，重新开启恢复生效）。</p>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.allowLlmEditDesc') }}</p>
         </div>
       </div>
 
       <!-- 数字员工授权标签页（双栏布局，斑马线按行交替） -->
       <div v-show="activeTab === 'agents'" class="table-scroll-wrapper" style="max-height: calc(90vh - 220px);">
-        <div v-if="loadingAgents" class="text-center py-6 text-muted text-sm">加载中...</div>
+        <div v-if="loadingAgents" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else-if="availableAgents.length > 0" class="min-w-[1280px]">
           <div
             v-for="(pair, rowIdx) in agentRows"
@@ -333,7 +333,7 @@
               <span class="text-xs text-muted font-normal whitespace-nowrap">{{ agent.agent_id }}</span>
               <span class="text-xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
                 :class="agent.type === 'builtin' ? 'bg-info-100 text-info-700' : 'bg-success-100 text-success-700'">
-                {{ agent.type === 'builtin' ? '内置' : '定制' }}
+                {{ agent.type === 'builtin' ? $t('tenantMgmt.agentTypeBuiltin') : $t('tenantMgmt.agentTypeCustom') }}
               </span>
               <div class="flex-1"></div>
               <div class="flex items-center gap-1 shrink-0 whitespace-nowrap">
@@ -341,20 +341,20 @@
                   :disabled="!isAgentAuthorized(agent.agent_id)"
                   @click="openEnvVarDialog(agent)"
                   class="text-xs px-2 py-1 rounded border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 hover:border-primary-400 transition-colors disabled:border-default disabled:bg-surface disabled:text-muted disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-surface disabled:hover:border-default disabled:hover:text-muted"
-                  title="环境变量设置"
-                >环境变量</button>
+                  :title="$t('tenantMgmt.envVarTitle')"
+                >{{ $t('tenantMgmt.envVarBtn') }}</button>
                 <button
                   :disabled="!isAgentAuthorized(agent.agent_id)"
                   @click="openKnowledgeDialog(agent)"
                   class="text-xs px-2 py-1 rounded border border-success-200 bg-success-50 text-success-700 hover:bg-success-100 hover:border-success-400 transition-colors disabled:border-default disabled:bg-surface disabled:text-muted disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-surface disabled:hover:border-default disabled:hover:text-muted"
-                  title="知识库关联"
-                >知识库</button>
+                  :title="$t('tenantMgmt.knowledgeTitle')"
+                >{{ $t('tenantMgmt.knowledgeBtn') }}</button>
                 <button
                   :disabled="!isAgentAuthorized(agent.agent_id)"
                   @click="openConfigFileDialog(agent)"
                   class="text-xs px-2 py-1 rounded border border-info-200 bg-info-50 text-info-700 hover:bg-info-100 hover:border-info-400 transition-colors disabled:border-default disabled:bg-surface disabled:text-muted disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-surface disabled:hover:border-default disabled:hover:text-muted"
-                  title="API 配置文件"
-                >API 配置</button>
+                  :title="$t('tenantMgmt.apiConfigTitle')"
+                >{{ $t('tenantMgmt.apiConfigBtn') }}</button>
                 <a
                   v-if="isEdit"
                   :href="isAgentAuthorized(agent.agent_id) ? getAgentChatUrl(currentTenant?.tenant_id, agent.agent_id) : undefined"
@@ -362,14 +362,14 @@
                   :tabindex="isAgentAuthorized(agent.agent_id) ? 0 : -1"
                   :aria-disabled="!isAgentAuthorized(agent.agent_id)"
                   class="text-xs px-2 py-1 rounded border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 hover:border-primary-400 transition-colors aria-disabled:border-default aria-disabled:bg-surface aria-disabled:text-muted aria-disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-surface aria-disabled:hover:border-default aria-disabled:hover:text-muted"
-                  :title="isAgentAuthorized(agent.agent_id) ? getAgentChatUrl(currentTenant?.tenant_id, agent.agent_id) : '未授权数字员工不可访问入口链接'"
+                  :title="isAgentAuthorized(agent.agent_id) ? getAgentChatUrl(currentTenant?.tenant_id, agent.agent_id) : $t('tenantMgmt.entryLinkDenied')"
                   @click="!isAgentAuthorized(agent.agent_id) && $event.preventDefault()"
-                >入口链接</a>
+                >{{ $t('tenantMgmt.entryLink') }}</a>
               </div>
             </div>
           </div>
         </div>
-        <div v-else class="text-center py-6 text-muted text-sm">暂无可用数字员工</div>
+        <div v-else class="text-center py-6 text-muted text-sm">{{ $t('tenantMgmt.noAvailableAgents') }}</div>
       </div>
 
       <!-- 激活码标签页 -->
@@ -385,9 +385,9 @@
       <div v-if="formError" class="mt-4 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ formError }}</div>
 
       <template #footer>
-        <BaseButton intent="secondary" @click="showFormDialog = false">取消</BaseButton>
+        <BaseButton intent="secondary" @click="showFormDialog = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="submitting" @click="handleSubmit">
-          {{ submitting ? '处理中...' : '确认' }}
+          {{ submitting ? $t('tenantMgmt.processing') : $t('common.button.confirm') }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -397,30 +397,30 @@
       <div class="absolute inset-0 bg-black/50" @click="showEnvVarDialog = false"></div>
       <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-5xl mx-4 p-6">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-bold text-default">环境变量设置</h3>
+          <h3 class="text-lg font-bold text-default">{{ $t('tenantMgmt.envVarTitle') }}</h3>
           <span class="text-xs text-muted">{{ envVarAgentName }} · {{ currentTenant?.company_name }}</span>
         </div>
 
         <div class="text-xs text-muted mb-3">
-          这些变量将在 {{ envVarAgentName }} 运行时注入为环境变量，供 http_api 工具中的 ${VAR_NAME} 引用。
+          {{ $t('tenantMgmt.envVarDesc', { name: envVarAgentName }) }}
         </div>
 
-        <div v-if="loadingEnvVars" class="text-center py-6 text-muted text-sm">加载中...</div>
+        <div v-if="loadingEnvVars" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else class="space-y-2 max-h-[60vh] overflow-y-auto">
           <div v-for="(item, idx) in envVarList" :key="idx" class="flex items-start gap-2">
             <input
               v-model="item.name"
-              placeholder="变量名"
+              :placeholder="$t('tenantMgmt.phVarName')"
               class="flex-1 px-2 py-1.5 text-sm border border-default rounded focus:outline-none focus:border-primary-400 font-mono"
             />
             <input
               v-model="item.value"
-              placeholder="变量值"
+              :placeholder="$t('tenantMgmt.phVarValue')"
               class="flex-[2] px-2 py-1.5 text-sm border border-default rounded focus:outline-none focus:border-primary-400"
             />
             <input
               v-model="item.description"
-              placeholder="说明"
+              :placeholder="$t('tenantMgmt.phVarDesc')"
               class="flex-1 px-2 py-1.5 text-sm border border-default rounded focus:outline-none focus:border-primary-400"
             />
             <button @click="envVarList.splice(idx, 1)" class="text-muted hover:text-danger-500 transition-colors px-1">
@@ -430,15 +430,15 @@
           <button
             @click="envVarList.push({ name: '', value: '', description: '' })"
             class="w-full py-1.5 text-sm text-primary-600 hover:text-primary-700 border border-dashed border-default rounded hover:border-primary-400 transition-colors"
-          >+ 添加变量</button>
+          >{{ $t('tenantMgmt.addVar') }}</button>
         </div>
 
         <div v-if="envVarError" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ envVarError }}</div>
 
         <div class="flex gap-3 mt-6">
-          <BaseButton intent="secondary" class="flex-1" @click="showEnvVarDialog = false">取消</BaseButton>
+          <BaseButton intent="secondary" class="flex-1" @click="showEnvVarDialog = false">{{ $t('common.button.cancel') }}</BaseButton>
           <BaseButton :disabled="savingEnvVars" class="flex-1" @click="handleSaveEnvVars">
-            {{ savingEnvVars ? '保存中...' : '保存' }}
+            {{ savingEnvVars ? $t('common.state.saving') : $t('common.button.save') }}
           </BaseButton>
         </div>
       </div>
@@ -449,18 +449,18 @@
       <div class="absolute inset-0 bg-black/50" @click="closeShareDialog"></div>
       <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-lg mx-4 p-6">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-bold text-default">知识库接入</h3>
+          <h3 class="text-lg font-bold text-default">{{ $t('tenantMgmt.kbAccess') }}</h3>
           <span class="text-xs text-muted">{{ currentTenant?.company_name }}</span>
         </div>
 
         <div class="text-xs text-muted mb-3">
-          接入其他租户的知识库（租户级授权）。具体共享哪些分类，在数字员工「知识库关联」弹框中勾选。
+          {{ $t('tenantMgmt.shareDesc') }}
         </div>
 
-        <div v-if="loadingShares" class="text-center py-6 text-muted text-sm">加载中...</div>
+        <div v-if="loadingShares" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else>
-          <div class="text-sm font-medium text-default mb-2">选择要接入的租户（可多选）</div>
-          <div v-if="otherTenants.length === 0" class="text-xs text-muted mb-3">暂无可接入的其他租户</div>
+          <div class="text-sm font-medium text-default mb-2">{{ $t('tenantMgmt.selectShareTenants') }}</div>
+          <div v-if="otherTenants.length === 0" class="text-xs text-muted mb-3">{{ $t('tenantMgmt.noOtherTenants') }}</div>
           <div v-else class="space-y-1 mb-3 max-h-[45vh] overflow-y-auto">
             <label v-for="t in otherTenants" :key="t.tenant_id"
               class="flex items-center gap-2 p-2 rounded-lg hover:bg-canvas cursor-pointer">
@@ -479,9 +479,9 @@
         <div v-if="shareError" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ shareError }}</div>
 
         <div class="flex gap-3 mt-6">
-          <BaseButton intent="secondary" class="flex-1" @click="closeShareDialog">取消</BaseButton>
+          <BaseButton intent="secondary" class="flex-1" @click="closeShareDialog">{{ $t('common.button.cancel') }}</BaseButton>
           <BaseButton :disabled="savingShares" class="flex-1" @click="handleSaveShares">
-            {{ savingShares ? '保存中...' : '保存' }}
+            {{ savingShares ? $t('common.state.saving') : $t('common.button.save') }}
           </BaseButton>
         </div>
       </div>
@@ -492,24 +492,22 @@
       <div class="absolute inset-0 bg-black/50" @click="showKnowledgeDialog = false"></div>
       <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-3xl mx-4 p-6">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-bold text-default">知识库关联</h3>
+          <h3 class="text-lg font-bold text-default">{{ $t('tenantMgmt.knowledgeTitle') }}</h3>
           <span class="text-xs text-muted">{{ knowledgeAgentName }} · {{ currentTenant?.company_name }}</span>
         </div>
 
         <div class="text-xs text-muted mb-3">
-          选择 {{ knowledgeAgentName }} 可以检索的知识库，关联后运行时会自动注入检索指引。
-          本租户栏目三态：半选 = 未配置（默认可读取全部栏目）；勾选 = 允许；取消勾选 = 不允许。
-          勾选后仅可读取勾选栏目（跨租户共享的栏目不受此限制）。
+          {{ $t('tenantMgmt.knowledgeDesc', { name: knowledgeAgentName }) }}
         </div>
 
-        <div v-if="loadingKnowledge" class="text-center py-6 text-muted text-sm">加载中...</div>
+        <div v-if="loadingKnowledge" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else-if="knowledgeCategories.length === 0" class="text-center py-6 text-muted text-sm">
-          该租户暂无知识库分类，请先在知识库管理中创建分类并上传文档。
+          {{ $t('tenantMgmt.noKnowledgeCats') }}
         </div>
         <div v-else class="space-y-4 max-h-[60vh] overflow-y-auto">
           <!-- 本租户分类 -->
           <div v-if="knowledgeGroups.self.length">
-            <div class="text-xs font-medium text-muted mb-2">本租户</div>
+            <div class="text-xs font-medium text-muted mb-2">{{ $t('tenantMgmt.selfTenant') }}</div>
             <div class="space-y-1">
               <label v-for="cat in knowledgeGroups.self" :key="selectionKey(cat)"
                 class="flex items-start gap-2.5 p-2 rounded-lg hover:bg-canvas cursor-pointer transition-colors">
@@ -520,14 +518,14 @@
                   @change="handleOwnCellClick(selectionKey(cat), $event)" />
                 <div class="flex-1 min-w-0">
                   <div class="text-sm font-medium text-default">{{ cat.display_name || cat.source_type }}</div>
-                  <div class="text-xs text-muted">{{ cat.source_type }} · {{ cat.document_count }} 篇文档</div>
+                  <div class="text-xs text-muted">{{ cat.source_type }} · {{ $t('tenantMgmt.docCount', { n: cat.document_count }) }}</div>
                 </div>
               </label>
             </div>
           </div>
           <!-- 其他租户共享分类 -->
           <div v-for="grp in knowledgeGroups.sharedGroups" :key="grp.key">
-            <div class="text-xs font-medium text-muted mb-2">{{ grp.title }}（共享）</div>
+            <div class="text-xs font-medium text-muted mb-2">{{ grp.title }}{{ $t('tenantMgmt.sharedSuffix') }}</div>
             <div class="space-y-1">
               <label v-for="cat in grp.items" :key="selectionKey(cat)"
                 class="flex items-start gap-2.5 p-2 rounded-lg hover:bg-canvas cursor-pointer transition-colors">
@@ -537,7 +535,7 @@
                   class="mt-0.5 w-4 h-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500" />
                 <div class="flex-1 min-w-0">
                   <div class="text-sm font-medium text-default">{{ cat.display_name || cat.source_type }}</div>
-                  <div class="text-xs text-muted">{{ cat.source_type }} · {{ cat.document_count }} 篇文档</div>
+                  <div class="text-xs text-muted">{{ cat.source_type }} · {{ $t('tenantMgmt.docCount', { n: cat.document_count }) }}</div>
                 </div>
               </label>
             </div>
@@ -547,9 +545,9 @@
         <div v-if="knowledgeError" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ knowledgeError }}</div>
 
         <div class="flex gap-3 mt-6">
-          <BaseButton intent="secondary" class="flex-1" @click="showKnowledgeDialog = false">取消</BaseButton>
+          <BaseButton intent="secondary" class="flex-1" @click="showKnowledgeDialog = false">{{ $t('common.button.cancel') }}</BaseButton>
           <BaseButton :disabled="savingKnowledge" class="flex-1" @click="handleSaveKnowledge">
-            {{ savingKnowledge ? '保存中...' : '保存' }}
+            {{ savingKnowledge ? $t('common.state.saving') : $t('common.button.save') }}
           </BaseButton>
         </div>
       </div>
@@ -560,46 +558,46 @@
       <div class="absolute inset-0 bg-black/50" @click="showConfigFileDialog = false"></div>
       <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-lg mx-4 p-6">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-bold text-default">API 配置文件</h3>
+          <h3 class="text-lg font-bold text-default">{{ $t('tenantMgmt.apiConfigTitle') }}</h3>
           <span class="text-xs text-muted">{{ configFileAgentName }} · {{ currentTenant?.company_name }}</span>
         </div>
 
         <div class="text-xs text-muted mb-3">
-          上传外部系统 API 配置文件（Markdown 格式）。该文件将供 {{ configFileAgentName }} 运行时读取，了解如何调用外部系统接口。
+          {{ $t('tenantMgmt.apiConfigDesc', { name: configFileAgentName }) }}
         </div>
 
         <!-- 已配置状态 -->
         <div v-if="configFileStatus?.configured" class="mb-4 p-3 bg-success-50 border border-success-200 rounded-lg">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-sm text-success-700 font-medium">已配置</div>
+              <div class="text-sm text-success-700 font-medium">{{ $t('tenantMgmt.configured') }}</div>
               <div class="text-xs text-muted mt-0.5">
                 {{ configFileStatus.filename }} · {{ ((configFileStatus.size ?? 0) / 1024).toFixed(1) }} KB
               </div>
             </div>
             <div class="flex gap-2">
-              <button @click="handleDownloadConfigFile" class="text-xs px-3 py-1.5 bg-white border border-default rounded hover:border-primary-400 transition-colors">下载</button>
-              <button @click="handleDeleteConfigFile" :disabled="deletingConfigFile" class="disabled:opacity-50 text-xs px-3 py-1.5 bg-white border border-danger-300 text-danger-600 rounded hover:bg-danger-50 transition-colors">删除</button>
+              <button @click="handleDownloadConfigFile" class="text-xs px-3 py-1.5 bg-white border border-default rounded hover:border-primary-400 transition-colors">{{ $t('common.button.download') }}</button>
+              <button @click="handleDeleteConfigFile" :disabled="deletingConfigFile" class="disabled:opacity-50 text-xs px-3 py-1.5 bg-white border border-danger-300 text-danger-600 rounded hover:bg-danger-50 transition-colors">{{ $t('common.button.delete') }}</button>
             </div>
           </div>
         </div>
         <div v-else class="mb-4 p-3 bg-canvas border border-default rounded-lg">
-          <div class="text-sm text-muted">未配置，请上传 API 配置文件</div>
+          <div class="text-sm text-muted">{{ $t('tenantMgmt.notConfigured') }}</div>
         </div>
 
         <!-- 上传区域 -->
         <div class="border-2 border-dashed border-default rounded-lg p-4 text-center hover:border-primary-400 transition-colors cursor-pointer relative"
           @click="triggerConfigFileInput" @dragover.prevent @drop.prevent="handleConfigFileDrop">
           <input ref="configFileInputRef" type="file" accept=".md" class="hidden" @change="handleConfigFileSelect" />
-          <div class="text-sm text-muted">点击或拖拽上传 .md 文件</div>
-          <div class="text-xs text-muted mt-1">{{ configFileAgentName ? `${configFileAgentName}.md` : '配置文件' }}</div>
+          <div class="text-sm text-muted">{{ $t('tenantMgmt.uploadMdHint') }}</div>
+          <div class="text-xs text-muted mt-1">{{ configFileAgentName ? `${configFileAgentName}.md` : $t('tenantMgmt.configFileFallback') }}</div>
         </div>
 
-        <div v-if="configFileUploading" class="mt-2 text-xs text-muted">上传中...</div>
+        <div v-if="configFileUploading" class="mt-2 text-xs text-muted">{{ $t('tenantMgmt.uploading') }}</div>
         <div v-if="configFileError" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ configFileError }}</div>
 
         <div class="flex gap-3 mt-6">
-          <BaseButton intent="secondary" class="flex-1" @click="showConfigFileDialog = false">关闭</BaseButton>
+          <BaseButton intent="secondary" class="flex-1" @click="showConfigFileDialog = false">{{ $t('common.button.close') }}</BaseButton>
         </div>
       </div>
     </div>
@@ -612,6 +610,7 @@
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
+import { useI18n } from 'vue-i18n'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { usePageContext } from '@/composables/usePageContext'
 import AppHeader from '@/components/AppHeader.vue'
@@ -629,6 +628,7 @@ import { TenantStatus, TenantStatusMap, TenantType, TenantTypeMap } from '@/api/
 import { formatCredit } from '@/utils/formatCredit'
 
 const toast = useToast()
+const { t } = useI18n()
 const { isLoggedIn, admin } = useTenantAuth()
 const route = useRoute()
 const router = useRouter()
@@ -638,23 +638,23 @@ function handleToggleSidebar() {
   if (toggleSidebarFn) toggleSidebarFn()
 }
 
-// 表格列定义
-const columns: TableColumn[] = [
-  { key: 'seq', label: '序号', width: '60px', thAlign: 'center' },
-  { key: 'tenant_id', label: '租户ID', width: '170px' },
-  { key: 'tenant_code', label: '租户代码', width: '140px' },
-  { key: 'company_name', label: '企业名称', width: '180px' },
-  { key: 'tenant_type', label: '类型', width: '90px' },
-  { key: 'initial_admin_phone', label: '初始管理员手机号', width: '150px' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'expire_at', label: '到期日期', width: '120px' },
-  { key: 'agent_count', label: '数字员工授权', width: '130px' },
-  { key: 'credit_balance', label: '积分余额', width: '120px' },
-  { key: 'daily_avg_cost', label: '日均使用积分', width: '110px' },
-  { key: 'estimated_days_left', label: '预估可用天数', width: '130px' },
-  { key: 'tenant_url', label: '租户入口', width: '100px', thAlign: 'center' },
-  { key: 'actions', label: '操作', width: '140px', thAlign: 'center' },
-]
+// 表格列定义（computed：label 随 locale 变化）
+const columns = computed<TableColumn[]>(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px', thAlign: 'center' },
+  { key: 'tenant_id', label: t('tenantMgmt.colTenantId'), width: '170px' },
+  { key: 'tenant_code', label: t('tenantMgmt.colTenantCode'), width: '140px' },
+  { key: 'company_name', label: t('tenantMgmt.colCompanyName'), width: '180px' },
+  { key: 'tenant_type', label: t('tenantMgmt.colType'), width: '90px' },
+  { key: 'initial_admin_phone', label: t('tenantMgmt.colAdminPhone'), width: '150px' },
+  { key: 'status', label: t('tenantMgmt.colStatus'), width: '90px' },
+  { key: 'expire_at', label: t('tenantMgmt.colExpireAt'), width: '120px' },
+  { key: 'agent_count', label: t('tenantMgmt.colAgentAuth'), width: '130px' },
+  { key: 'credit_balance', label: t('tenantMgmt.colCreditBalance'), width: '120px' },
+  { key: 'daily_avg_cost', label: t('tenantMgmt.colDailyAvgCost'), width: '110px' },
+  { key: 'estimated_days_left', label: t('tenantMgmt.colDaysLeft'), width: '130px' },
+  { key: 'tenant_url', label: t('tenantMgmt.colTenantUrl'), width: '100px', thAlign: 'center' },
+  { key: 'actions', label: t('common.table.actions'), width: '140px', thAlign: 'center' },
+])
 
 const showFormDialog = ref(false)
 const isEdit = ref(false)
@@ -753,7 +753,7 @@ function handleOwnCellClick(key: string, ev?: Event) {
   if (!knowledgeOwnConfigured.value) {
     const cat = knowledgeCategories.value.find(c => selectionKey(c) === key)
     const catName = cat?.display_name || cat?.source_type || key
-    if (!confirm(`「${knowledgeAgentName.value}」当前允许访问全部本租户栏目。勾选后将转为仅允许显式勾选的栏目（首次仅勾选「${catName}」），可继续调整其他栏目。确定？`)) {
+    if (!confirm(t('tenantMgmt.ownCellConfirm', { name: knowledgeAgentName.value, cat: catName }))) {
       // confirm 取消时无状态变化、无重渲染，需手动还原浏览器已翻转的 checkbox 视觉状态
       const el = ev?.target as HTMLInputElement | undefined
       if (el) {
@@ -875,7 +875,7 @@ async function clientRefresh() {
 }
 
 function formatExpireDate(dateStr: string | undefined) {
-  if (!dateStr) return '永久有效'
+  if (!dateStr) return t('tenantMgmt.permanentValid')
   const date = new Date(dateStr)
   return date.toLocaleDateString('zh-CN')
 }
@@ -894,7 +894,7 @@ function getExpireStatusClass(dateStr: string | undefined): string {
 
 // 预估可用天数格式化：后端 -1 表示暂无数据（无日均消耗）；>365 天无意义封顶显示 365+
 function formatEstimatedDays(days: number | null | undefined): string {
-  if (days === null || days === undefined || days < 0) return '暂无数据'
+  if (days === null || days === undefined || days < 0) return t('tenantMgmt.noData')
   if (days > 365) return '365+'
   return `${days}`
 }
@@ -1029,7 +1029,7 @@ async function handleSaveEnvVars() {
   const vars = envVarList.value.filter(v => v.name.trim())
   const names = vars.map(v => v.name.trim())
   if (new Set(names).size !== names.length) {
-    envVarError.value = '变量名不能重复'
+    envVarError.value = t('tenantMgmt.envVarDupName')
     return
   }
   savingEnvVars.value = true
@@ -1041,13 +1041,13 @@ async function handleSaveEnvVars() {
       vars.map(v => ({ name: v.name.trim(), value: v.value, description: v.description || undefined })),
     )
     if (res.success) {
-      toast.success('环境变量保存成功')
+      toast.success(t('tenantMgmt.envVarSaved'))
       showEnvVarDialog.value = false
     } else {
-      envVarError.value = res.message || '保存失败'
+      envVarError.value = res.message || t('tenantMgmt.saveFailed')
     }
   } catch (e: any) {
-    envVarError.value = e.message || '保存失败'
+    envVarError.value = e.message || t('tenantMgmt.saveFailed')
   } finally {
     savingEnvVars.value = false
   }
@@ -1096,13 +1096,13 @@ async function handleSaveShares() {
         const t = otherTenants.value.find(t => t.tenant_id === id)
         return { from_tenant_id: id, from_company_name: t?.company_name || id }
       })
-      toast.success('知识库接入保存成功')
+      toast.success(t('tenantMgmt.shareSaved'))
       closeShareDialog()
     } else {
-      shareError.value = res.error || '保存失败'
+      shareError.value = res.error || t('tenantMgmt.saveFailed')
     }
   } catch (e: any) {
-    shareError.value = e.message || '保存失败'
+    shareError.value = e.message || t('tenantMgmt.saveFailed')
   } finally {
     savingShares.value = false
   }
@@ -1186,13 +1186,13 @@ async function handleSaveKnowledge() {
       sources,
     )
     if (res.success) {
-      toast.success('知识库关联保存成功')
+      toast.success(t('tenantMgmt.knowledgeSaved'))
       showKnowledgeDialog.value = false
     } else {
-      knowledgeError.value = res.error || '保存失败'
+      knowledgeError.value = res.error || t('tenantMgmt.saveFailed')
     }
   } catch (e: any) {
-    knowledgeError.value = e.message || '保存失败'
+    knowledgeError.value = e.message || t('tenantMgmt.saveFailed')
   } finally {
     savingKnowledge.value = false
   }
@@ -1232,7 +1232,7 @@ function handleConfigFileDrop(event: DragEvent) {
 async function doUploadConfigFile(file: File) {
   if (!currentTenant.value) return
   if (!file.name.endsWith('.md')) {
-    configFileError.value = '仅支持 .md 文件'
+    configFileError.value = t('tenantMgmt.onlyMd')
     return
   }
   configFileUploading.value = true
@@ -1240,12 +1240,12 @@ async function doUploadConfigFile(file: File) {
   try {
     const res = await uploadConfigFile(currentTenant.value.tenant_id, configFileAgentId.value, file)
     if (res.success) {
-      toast.success('配置文件上传成功')
+      toast.success(t('tenantMgmt.configFileUploaded'))
       const status = await getConfigFileStatus(currentTenant.value.tenant_id, configFileAgentId.value)
       configFileStatus.value = status as any
     }
   } catch (e: any) {
-    configFileError.value = e.message || '上传失败'
+    configFileError.value = e.message || t('tenantMgmt.uploadFailed')
   } finally {
     configFileUploading.value = false
   }
@@ -1256,23 +1256,23 @@ async function handleDownloadConfigFile() {
   try {
     await downloadConfigFile(currentTenant.value.tenant_id, configFileAgentId.value)
   } catch (e: any) {
-    toast.error(e.message || '下载失败')
+    toast.error(e.message || t('tenantMgmt.downloadFailed'))
   }
 }
 
 async function handleDeleteConfigFile() {
   if (deletingConfigFile.value) return
   if (!currentTenant.value) return
-  if (!confirm('确定删除配置文件？')) return
+  if (!confirm(t('tenantMgmt.deleteConfigConfirm'))) return
   deletingConfigFile.value = true
   try {
     const res = await deleteConfigFile(currentTenant.value.tenant_id, configFileAgentId.value)
     if (res.success) {
-      toast.success('配置文件已删除')
+      toast.success(t('tenantMgmt.configFileDeleted'))
       configFileStatus.value = null
     }
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('tenantMgmt.deleteFailed'))
   } finally {
     deletingConfigFile.value = false
   }
@@ -1285,7 +1285,7 @@ function validateTenantCodeFormat() {
     return true
   }
   if (!/^[A-Za-z0-9]{4,8}$/.test(code)) {
-    tenantCodeError.value = '租户代码必须是4-8位字母数字组合'
+    tenantCodeError.value = t('tenantMgmt.tenantCodeFormatError')
     return false
   }
   tenantCodeError.value = ''
@@ -1304,15 +1304,15 @@ async function checkTenantCodeUnique() {
 async function handleSubmit() {
   if (submitting.value) return
   if (!formData.value.company_name?.trim()) {
-    formError.value = '请填写企业名称'
+    formError.value = t('tenantMgmt.companyNameRequired')
     return
   }
   if (!isEdit.value && !formData.value.tenant_code?.trim()) {
-    formError.value = '请填写租户代码'
+    formError.value = t('tenantMgmt.tenantCodeRequired')
     return
   }
   if (!isEdit.value && !validateTenantCodeFormat()) {
-    formError.value = '租户代码格式无效'
+    formError.value = t('tenantMgmt.tenantCodeInvalid')
     return
   }
   submitting.value = true
@@ -1329,7 +1329,7 @@ async function handleSubmit() {
       }
     }
     if (!result.success) {
-      formError.value = result.message || result.error || '操作失败'
+      formError.value = result.message || result.error || t('tenantMgmt.operationFailed')
       submitting.value = false
       return
     }
@@ -1343,7 +1343,7 @@ async function handleSubmit() {
         await setTenantLlmProviderEdit(currentTenant.value.tenant_id, allowLlmEdit.value)
         allowLlmEditInitial = allowLlmEdit.value
       } catch (llmErr: any) {
-        formError.value = llmErr?.message || 'LLM 提供者开关保存失败'
+        formError.value = llmErr?.message || t('tenantMgmt.llmEditSaveFailed')
         submitting.value = false
         return
       }
@@ -1354,7 +1354,7 @@ async function handleSubmit() {
     showFormDialog.value = false
     await clientRefresh()
   } catch (e: any) {
-    formError.value = e.message || '操作失败'
+    formError.value = e.message || t('tenantMgmt.operationFailed')
   } finally {
     submitting.value = false
   }
@@ -1364,25 +1364,25 @@ async function handleDelete(tenant: any) {
   if (deletingTenant.value) return
   const isPurge = tenant.status === TenantStatus.DEACTIVATED
   const tip = isPurge
-    ? `该租户已处于"已删除"状态。\n\n确定要彻底删除 "${tenant.company_name}" 吗？将物理删除其账号、订阅、授权等核心数据及附件目录，此操作不可恢复；其余历史数据将由夜间清理任务删除。`
-    : `确定要删除租户 "${tenant.company_name}" 吗？删除后将无法恢复。`
+    ? t('tenantMgmt.purgeConfirm', { name: tenant.company_name })
+    : t('tenantMgmt.deleteConfirm', { name: tenant.company_name })
   if (!confirm(tip)) return
   deletingTenant.value = true
   try {
     await deleteTenant(tenant.tenant_id)
     await clientRefresh()
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('tenantMgmt.deleteFailed'))
   } finally {
     deletingTenant.value = false
   }
 }
 
 function getStatusLabel(status: number | string | undefined): string {
-  if (status === undefined || status === null) return '未知'
+  if (status === undefined || status === null) return t('tenantMgmt.unknown')
   const strStatus = String(status)
   const info = TenantStatusMap[strStatus as TenantStatus]
-  return info?.label ?? '未知'
+  return info?.label ?? t('tenantMgmt.unknown')
 }
 
 function getStatusClass(status: number | string | undefined): string {
@@ -1396,7 +1396,7 @@ function getStatusClass(status: number | string | undefined): string {
 
 function getTenantTypeLabel(tenantType: string | undefined | null): string {
   const info = (TenantTypeMap as Record<string, { label: string }>)[String(tenantType ?? TenantType.TEST)]
-  return info?.label ?? '测试租户'
+  return info?.label ?? t('tenantMgmt.testTenant')
 }
 
 function getTenantTypeClass(tenantType: string | undefined | null): string {
@@ -1419,7 +1419,7 @@ async function copyTenantUrl(tenantId: string) {
   const url = getTenantUrl(tenantId)
   try {
     await navigator.clipboard.writeText(url)
-    toast.success('网址已复制到剪贴板')
+    toast.success(t('tenantMgmt.copySuccess'))
   } catch (e) {
     const textarea = document.createElement('textarea')
     textarea.value = url
@@ -1427,7 +1427,7 @@ async function copyTenantUrl(tenantId: string) {
     textarea.select()
     document.execCommand('copy')
     document.body.removeChild(textarea)
-    toast.success('网址已复制到剪贴板')
+    toast.success(t('tenantMgmt.copySuccess'))
   }
 }
 

@@ -129,7 +129,7 @@ def create_copy(
     inherited: Dict[str, Any] = {}
     if source_row and source_row.get("status") == "active":
         actual_base = source_row["base_agent_id"]
-        for field in ("description", "extra_prompt", "greeting_summary", "greeting_prompts"):
+        for field in ("description", "extra_prompt", "greeting_summary", "greeting_prompts", "default_locale"):
             if source_row.get(field) is not None:
                 inherited[field] = source_row[field]
     else:
@@ -165,6 +165,7 @@ def create_copy(
         extra_prompt=inherited.get("extra_prompt"),
         greeting_summary=inherited.get("greeting_summary"),
         greeting_prompts=inherited.get("greeting_prompts"),
+        default_locale=inherited.get("default_locale"),
         created_by=created_by,
     )
 
@@ -228,8 +229,9 @@ def update_overrides(tenant_id: str, agent_id: str, overrides: Dict[str, Any]) -
     ok = TenantAgentInstanceDB.update_overrides(tenant_id, agent_id, filtered)
     if not ok:
         raise TenantAgentInstanceError("更新失败")
-    # 名称/简介参与空态摘要的 LLM 生成输入；不失效缓存会继续展示旧摘要（TTL 7 天）
-    if {"display_name", "description"} & set(filtered):
+    # 名称/简介参与空态摘要的 LLM 生成输入；default_locale 参与生成语言（作用域 B 链）。
+    # 不失效缓存会继续展示旧摘要/旧语言（TTL 7 天）
+    if {"display_name", "description", "default_locale"} & set(filtered):
         try:
             from src.core.cache_utils import CacheKeys, delete_cached
 

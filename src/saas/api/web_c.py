@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from src.core.i18n import t
 from src.api.rate_limit import SlidingWindowRateLimiter
 from src.channels.runner_agent import ChannelRunnerAgent
 from src.channels.session import channel_session_manager
@@ -60,12 +61,38 @@ def _guard(func):
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
+        # web_c 语言作用域（设计 §3.2 作用域 B）：?lang= 显式参数 > 接待 agent 默认 >
+        # 租户默认 > zh-CN；访客无登录态，不读 users.locale/localStorage。
+        # 处理链内 t() 固定文案按该语言渲染，结束恢复原值。
+        from src.core.i18n import normalize_locale, reset_locale, set_locale_scoped
+        from src.services.locale_resolver import resolve_agent_default_locale
+
+        token = None
+        try:
+            request = kwargs.get("request") or next(
+                (a for a in args if isinstance(a, Request)), None)
+            tenant_id = kwargs.get("tenant_id") or (args[0] if args else None)
+            config_id = kwargs.get("config_id") or (args[1] if len(args) > 1 else None)
+            agent_id = None
+            try:
+                cfg, _conf = _load_web_c_config(tenant_id, config_id)
+                agent_id = cfg.get("subagent_type")
+            except Exception:
+                pass  # 配置非法时各端点自行 403；语言解析取租户默认兜底
+            explicit = normalize_locale(request.query_params.get("lang")) if request else None
+            locale = explicit or resolve_agent_default_locale(tenant_id, agent_id)
+            token = set_locale_scoped(locale)
+        except Exception:
+            token = None
         try:
             return await func(*args, **kwargs)
         except RunnerError as error:
             status = error.status if 400 <= error.status < 600 else 502
             return JSONResponse(status_code=status, content={
                 "success": False, "error": error.code, "debug": error.code})
+        finally:
+            if token is not None:
+                reset_locale(token)
 
     return wrapper
 
@@ -187,10 +214,10 @@ def _load_web_c_config(tenant_id: str, config_id: str):
         or cfg.get("tenant_id") != tenant_id
         or cfg.get("channel_type") != "web_c"
     ):
-        raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+        raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
     conf = cfg.get("config") or {}
     if not conf.get("enabled"):
-        raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+        raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
     return cfg, conf
 
 
@@ -204,7 +231,7 @@ def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCI
     userid = _param(request, "u").strip()
     if userid:
         if mode_cfg == "anon":
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         # name 参与签名但可缺省（缺省时签名串用空串）；URL decode 由框架完成
         name = _param(request, "name")
         # uid 模式（仅 userid 链接免签名，设计 §3.5）：userid 不验签，只做归属
@@ -212,15 +239,15 @@ def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCI
         # 服务端置空。签名参数（ts/sig）在本模式被忽略，不做「验签通过升级 ext」混合语义。
         if mode_cfg == "uid":
             if not _EXT_USERID_RE.match(userid):
-                raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+                raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
             return WebCIdentity(tenant_id, config_id, "uid", f"uid_{userid}", name,
                                 cfg.get("subagent_type"), conf.get("greeting") or "")
         ts = _param(request, "ts")
         sig = _param(request, "sig")
         if not _EXT_USERID_RE.match(userid):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         if not _verify_ext_signature(str(conf.get("channel_secret") or ""), userid, ts, name, sig):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         return WebCIdentity(tenant_id, config_id, "ext", f"ext_{userid}", name,
                             cfg.get("subagent_type"), conf.get("greeting") or "")
 
@@ -228,13 +255,13 @@ def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCI
     if uid:
         # ext（仅签名）与 uid（仅 userid 链接）均为单一身份路径，匿名不放行
         if mode_cfg in ("ext", "uid"):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         if not _ANON_UID_RE.match(uid):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         return WebCIdentity(tenant_id, config_id, "anon", uid, "", cfg.get("subagent_type"),
                             conf.get("greeting") or "")
 
-    raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+    raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
 
 
 # uid 模式会话 id 随机后缀（_s + 至少 8 位 hex）：确定性派生的会话 id 可由 userid
@@ -283,12 +310,12 @@ def _assert_session_owned(identity: WebCIdentity, session_id: str) -> dict:
     任何按 userid 确定性派生的会话 id 在该模式下一律拒绝。
     """
     if not session_id or not session_id.startswith(identity.session_prefix):
-        raise HTTPException(status_code=403, detail="会话不存在")
+        raise HTTPException(status_code=403, detail=t("webc.session_not_found"))
     if identity.mode == "uid" and not _UID_SESSION_SUFFIX_RE.search(session_id):
-        raise HTTPException(status_code=403, detail="会话不存在")
+        raise HTTPException(status_code=403, detail=t("webc.session_not_found"))
     session = channel_session_manager.get_session_by_id(session_id)
     if not session or session.get("tenant_id") != identity.tenant_id:
-        raise HTTPException(status_code=404, detail="会话不存在")
+        raise HTTPException(status_code=404, detail=t("webc.session_not_found"))
     return session
 
 
@@ -299,7 +326,7 @@ def _runner_client() -> RunnerServiceClient:
     return RunnerServiceClient(settings.agent_runner)
 
 
-_RUNNER_NOT_FOUND = HTTPException(status_code=404, detail="执行不存在")
+_RUNNER_NOT_FOUND = HTTPException(status_code=404, detail=t("webc.execution_not_found"))
 
 
 async def _get_owned_runner(identity: WebCIdentity, runner_id: str,
@@ -491,7 +518,7 @@ async def bootstrap(tenant_id: str, config_id: str, request: Request):
     limiters = _get_limiters(config_id, conf)
     if not limiters["bootstrap"].is_allowed(f"{config_id}:{identity.channel_user_id}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "请求过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.rate_limited"), "code": "RATE_LIMITED"})
     from src.saas.services.agent_name_resolver import resolve_agent_names
 
     # uid 模式（设计 §3.5）：userid 不验签，只登记归属不派生默认会话；
@@ -517,9 +544,13 @@ async def bootstrap(tenant_id: str, config_id: str, request: Request):
             "agent_id": identity.subagent_type,
             "name": names.get(identity.subagent_type, identity.subagent_type),
         }
+    # 解析后的语言回显（设计 §3.2 作用域 B）：前端无 ?lang= 时按此同步 UI 语言
+    from src.core.i18n import get_locale as _get_locale
+
     return {
         "success": True,
-        "greeting": identity.greeting or "您好，我是本公司的智能助手，有什么可以帮您？",
+        "locale": _get_locale(),
+        "greeting": identity.greeting or t("webc.default_greeting"),
         # 附件上传开关（渠道 config，默认 False：隐藏附件按钮 + 服务端拒绝上传）
         "allow_attachment": bool(conf.get("allow_attachment", False)),
         # 历史会话入口开关（渠道 config，默认 False：不显示右上角「历史会话」按钮；
@@ -575,10 +606,10 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
     uid_key = f"{config_id}:{identity.channel_user_id}"
     if not limiters["chat_uid"].is_allowed(uid_key):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "发送过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.chat_rate_limited"), "code": "RATE_LIMITED"})
     if not limiters["chat_ip"].is_allowed(f"{config_id}:{_client_ip(request)}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "当前网络请求过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.ip_rate_limited"), "code": "RATE_LIMITED"})
 
     credit = check_tenant_credit_blocked(tenant_id)
     if credit is not None:
@@ -588,9 +619,9 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
     refs = _validate_attachment_refs(body.attachments)
     # 附件开关（渠道 config，默认关）：未开启时拒绝带附件的消息（前端按钮已隐藏，此处兜底）
     if refs and not conf.get("allow_attachment", False):
-        raise HTTPException(status_code=403, detail="该渠道未开放附件发送")
+        raise HTTPException(status_code=403, detail=t("webc.attachments_disabled"))
     if not text and not refs:
-        raise HTTPException(status_code=422, detail="消息内容不能为空")
+        raise HTTPException(status_code=422, detail=t("webc.empty_message"))
 
     user_id = await _ensure_web_c_user(identity)
     # 会话解析：显式 session_id 续聊（归属校验）> new_session 惰性建新会话 > 默认会话
@@ -610,7 +641,7 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
     await asyncio.to_thread(_align_session_profile, identity, session)
 
     # 纯附件消息与 agent 输入同文案，保证历史渲染与执行输入一致。
-    user_content = text or "（见附件）"
+    user_content = text or t("webc.attachment_note")
     att_meta = [
         {"type": r.get("type") or "file", "file_id": r["file_id"], "name": r.get("name"),
          "mime_type": r.get("mime_type"), "size": r.get("size")}
@@ -843,10 +874,10 @@ def _validate_attachment_refs(attachments: List[dict]) -> List[dict]:
     refs = []
     for item in attachments or []:
         if not isinstance(item, dict):
-            raise HTTPException(status_code=422, detail="附件格式无效")
+            raise HTTPException(status_code=422, detail=t("webc.attachment_invalid"))
         file_id = str(item.get("file_id") or "")
         if not re.match(r"^file_[0-9a-f]{12}$", file_id):
-            raise HTTPException(status_code=422, detail="附件 file_id 无效")
+            raise HTTPException(status_code=422, detail=t("webc.attachment_invalid_file_id"))
         name = str(item.get("name") or file_id)[:512]
         refs.append({
             "file_id": file_id,
@@ -861,7 +892,7 @@ def _validate_attachment_refs(attachments: List[dict]) -> List[dict]:
 def _sanitize_filename(name: str) -> str:
     """文件名清洗：去路径分隔符与控制字符，保留可读名（落盘名另用 file_id）。"""
     cleaned = re.sub(r"[\\/\x00-\x1f<>:\"|?*]", "_", str(name or "")).strip("._ ")
-    return (cleaned or "附件")[:200]
+    return (cleaned or t("webc.default_attachment_name"))[:200]
 
 
 _MIME_BY_EXT = {
@@ -885,9 +916,9 @@ def _save_upload_sync(tenant_id: str, user_id: Optional[str], channel_user_id: s
 
     ext = os.path.splitext(filename)[1].lower()
     if ext not in _UPLOAD_ALLOWED_EXTS:
-        raise HTTPException(status_code=422, detail="不支持的文件类型")
+        raise HTTPException(status_code=422, detail=t("webc.unsupported_file_type"))
     if len(content) > _UPLOAD_MAX_BYTES:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     file_id = f"file_{uuid.uuid4().hex[:12]}"
     # 落盘 basename == file_id（Runner 侧 resolve_scoped_uploaded_file 磁盘兜底
@@ -930,16 +961,16 @@ async def upload_file(tenant_id: str, config_id: str, request: Request,
     _, conf = _load_web_c_config(tenant_id, config_id)
     # 附件开关（渠道 config，默认关）：未开启时拒绝上传（前端按钮已隐藏，此处兜底）
     if not conf.get("allow_attachment", False):
-        raise HTTPException(status_code=403, detail="该渠道未开放附件上传")
+        raise HTTPException(status_code=403, detail=t("webc.upload_disabled"))
     limiters = _get_limiters(config_id, conf)
     if not limiters["upload"].is_allowed(f"{config_id}:{identity.channel_user_id}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "上传过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.upload_rate_limited"), "code": "RATE_LIMITED"})
 
     # Content-Length 早拒：避免 20MB 超限文件先全量读入内存再判（边界 +1MB 容忍分片开销）
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > _UPLOAD_MAX_BYTES + 1024 * 1024:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     filename = _sanitize_filename(file.filename or "")
     if not os.path.splitext(filename)[1]:
@@ -947,7 +978,7 @@ async def upload_file(tenant_id: str, config_id: str, request: Request,
 
     content = await file.read()
     if len(content) > _UPLOAD_MAX_BYTES:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     user_id, _ = await _ensure_user_and_session(identity)
     ref = await asyncio.to_thread(

@@ -57,6 +57,10 @@ function mountItem(extraProps: Record<string, any> = {}) {
       selectedSubCategory: null,
       ...extraProps,
     },
+    // 组件模板已接入 $t()（P1 i18n 抽取）；断言均不涉及文案 key，mock 返回 key 本身即可
+    global: {
+      mocks: { $t: (key: string) => key },
+    },
   })
 }
 

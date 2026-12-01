@@ -5,9 +5,9 @@
       <div class="flex items-center justify-between mb-6">
         <div>
           <h1 class="text-xl font-bold tracking-tight" style="font-family: 'Noto Sans SC', 'DM Sans', sans-serif;">
-            投诉统计
+            {{ t('misc.complaint.statsTitle') }}
           </h1>
-          <p class="text-sm text-muted mt-0.5">投诉数据分析与趋势</p>
+          <p class="text-sm text-muted mt-0.5">{{ t('misc.complaint.statsSubtitle') }}</p>
         </div>
         <div class="flex items-center gap-2">
           <select
@@ -15,10 +15,10 @@
             @change="loadStats"
             class="text-sm rounded-lg border border-default bg-canvas text-default px-3 py-1.5 outline-none focus:ring-1 focus:ring-primary-500"
           >
-            <option value="7d">近7天</option>
-            <option value="30d">近30天</option>
-            <option value="90d">近90天</option>
-            <option value="180d">近半年</option>
+            <option value="7d">{{ t('misc.complaint.period.last7d') }}</option>
+            <option value="30d">{{ t('misc.complaint.period.last30d') }}</option>
+            <option value="90d">{{ t('misc.complaint.period.last90d') }}</option>
+            <option value="180d">{{ t('misc.complaint.period.last180d') }}</option>
           </select>
         </div>
       </div>
@@ -26,20 +26,20 @@
       <!-- Overview Stats -->
       <div class="grid grid-cols-4 gap-4 mb-6">
         <div class="rounded-xl border border-default bg-canvas p-4">
-          <p class="text-xs font-medium text-muted uppercase tracking-wider">投诉总量</p>
+          <p class="text-xs font-medium text-muted uppercase tracking-wider">{{ t('misc.complaint.overview.total') }}</p>
           <p class="text-2xl font-bold mt-1 tabular-nums">{{ stats?.total || 0 }}</p>
         </div>
         <div class="rounded-xl border border-default bg-canvas p-4">
-          <p class="text-xs font-medium text-muted uppercase tracking-wider">待处理</p>
+          <p class="text-xs font-medium text-muted uppercase tracking-wider">{{ t('misc.complaint.overview.pending') }}</p>
           <p class="text-2xl font-bold mt-1 tabular-nums text-amber-600">{{ (stats?.status_distribution?.open || 0) + (stats?.status_distribution?.in_progress || 0) }}</p>
         </div>
         <div class="rounded-xl border border-default bg-canvas p-4">
-          <p class="text-xs font-medium text-muted uppercase tracking-wider">已升级</p>
+          <p class="text-xs font-medium text-muted uppercase tracking-wider">{{ t('misc.complaint.overview.escalated') }}</p>
           <p class="text-2xl font-bold mt-1 tabular-nums text-danger-600">{{ stats?.status_distribution?.escalated || 0 }}</p>
         </div>
         <div class="rounded-xl border border-default bg-canvas p-4">
-          <p class="text-xs font-medium text-muted uppercase tracking-wider">平均处理时长</p>
-          <p class="text-2xl font-bold mt-1 tabular-nums">{{ stats?.avg_resolution_hours || 0 }}<span class="text-sm font-normal text-muted ml-1">小时</span></p>
+          <p class="text-xs font-medium text-muted uppercase tracking-wider">{{ t('misc.complaint.overview.avgResolution') }}</p>
+          <p class="text-2xl font-bold mt-1 tabular-nums">{{ stats?.avg_resolution_hours || 0 }}<span class="text-sm font-normal text-muted ml-1">{{ t('misc.complaint.overview.hours') }}</span></p>
         </div>
       </div>
     </div>
@@ -48,8 +48,8 @@
     <div class="px-6 pb-6 grid grid-cols-2 gap-6">
       <!-- Status Distribution -->
       <div class="rounded-xl border border-default bg-canvas p-5">
-        <h3 class="text-sm font-semibold mb-4">状态分布</h3>
-        <div v-if="!stats" class="text-center py-8 text-muted">加载中...</div>
+        <h3 class="text-sm font-semibold mb-4">{{ t('misc.complaint.chart.statusDistribution') }}</h3>
+        <div v-if="!stats" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
         <div v-else class="space-y-3">
           <div v-for="item in statusBars" :key="item.key" class="flex items-center gap-3">
             <span class="text-xs text-muted w-16 text-right">{{ item.label }}</span>
@@ -68,8 +68,8 @@
 
       <!-- Category Distribution -->
       <div class="rounded-xl border border-default bg-canvas p-5">
-        <h3 class="text-sm font-semibold mb-4">分类分布</h3>
-        <div v-if="!stats" class="text-center py-8 text-muted">加载中...</div>
+        <h3 class="text-sm font-semibold mb-4">{{ t('misc.complaint.chart.categoryDistribution') }}</h3>
+        <div v-if="!stats" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
         <div v-else class="space-y-3">
           <div v-for="item in categoryBars" :key="item.name" class="flex items-center gap-3">
             <span class="text-xs text-muted w-16 text-right truncate" :title="item.name">{{ item.name }}</span>
@@ -87,8 +87,8 @@
 
       <!-- Urgency Distribution -->
       <div class="rounded-xl border border-default bg-canvas p-5">
-        <h3 class="text-sm font-semibold mb-4">紧急程度分布</h3>
-        <div v-if="!stats" class="text-center py-8 text-muted">加载中...</div>
+        <h3 class="text-sm font-semibold mb-4">{{ t('misc.complaint.chart.urgencyDistribution') }}</h3>
+        <div v-if="!stats" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
         <div v-else class="space-y-3">
           <div v-for="item in urgencyBars" :key="item.key" class="flex items-center gap-3">
             <span class="text-xs text-muted w-16 text-right">{{ item.label }}</span>
@@ -107,8 +107,8 @@
 
       <!-- Daily Trend -->
       <div class="rounded-xl border border-default bg-canvas p-5">
-        <h3 class="text-sm font-semibold mb-4">每日投诉趋势</h3>
-        <div v-if="!stats?.daily_trend?.length" class="text-center py-8 text-muted">暂无趋势数据</div>
+        <h3 class="text-sm font-semibold mb-4">{{ t('misc.complaint.chart.dailyTrend') }}</h3>
+        <div v-if="!stats?.daily_trend?.length" class="text-center py-8 text-muted">{{ t('misc.complaint.chart.noTrend') }}</div>
         <div v-else class="flex items-end gap-1 h-40">
           <div
             v-for="(day, i) in stats.daily_trend"
@@ -118,7 +118,7 @@
             <div
               class="w-full rounded-t bg-primary-600 transition-all duration-300 hover:brightness-110 min-h-[2px]"
               :style="{ height: trendBarHeight(day.count) + '%' }"
-              :title="`${day.date}: ${day.count} 条`"
+              :title="t('misc.complaint.chart.trendTitle', { date: day.date, count: day.count })"
             />
           </div>
         </div>
@@ -133,24 +133,23 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { complaintAPI, type ComplaintStats } from '@/api/complaint'
+
+const { t } = useI18n()
 
 const period = ref('30d')
 const stats = ref<ComplaintStats | null>(null)
 
-const statusLabels: Record<string, string> = {
-  open: '待处理', in_progress: '处理中', resolved: '已解决', closed: '已关闭', escalated: '已升级',
-}
-const urgencyLabels: Record<string, string> = {
-  normal: '一般', high: '紧急', urgent: '非常紧急', critical: '危急',
-}
+const statusKeys = ['open', 'in_progress', 'resolved', 'closed', 'escalated']
+const urgencyKeys = ['normal', 'high', 'urgent', 'critical']
 
 const total = computed(() => stats.value?.total || 0)
 
 const statusBars = computed(() => {
   const dist = stats.value?.status_distribution || {}
-  const t = total.value || 1
-  const order = ['open', 'in_progress', 'resolved', 'closed', 'escalated']
+  const totalValue = total.value || 1
+  const order = statusKeys
   const barClasses: Record<string, string> = {
     open: 'bg-info-500', in_progress: 'bg-amber-500', resolved: 'bg-emerald-500', closed: 'bg-gray-400', escalated: 'bg-danger-500',
   }
@@ -158,9 +157,9 @@ const statusBars = computed(() => {
     .filter(k => dist[k])
     .map(k => ({
       key: k,
-      label: statusLabels[k] || k,
+      label: t(`misc.complaint.status.${k}`),
       count: dist[k],
-      percentage: Math.round((dist[k] / t) * 100),
+      percentage: Math.round((dist[k] / totalValue) * 100),
       barClass: barClasses[k] || 'bg-gray-400',
     }))
 })
@@ -176,8 +175,8 @@ const categoryBars = computed(() => {
 
 const urgencyBars = computed(() => {
   const dist = stats.value?.urgency_distribution || {}
-  const t = total.value || 1
-  const order = ['normal', 'high', 'urgent', 'critical']
+  const totalValue = total.value || 1
+  const order = urgencyKeys
   const barClasses: Record<string, string> = {
     normal: 'bg-gray-400', high: 'bg-amber-500', urgent: 'bg-orange-500', critical: 'bg-red-600',
   }
@@ -185,9 +184,9 @@ const urgencyBars = computed(() => {
     .filter(k => dist[k])
     .map(k => ({
       key: k,
-      label: urgencyLabels[k] || k,
+      label: t(`misc.complaint.urgency.${k}`),
       count: dist[k],
-      percentage: Math.round((dist[k] / t) * 100),
+      percentage: Math.round((dist[k] / totalValue) * 100),
       barClass: barClasses[k] || 'bg-gray-400',
     }))
 })

@@ -1,7 +1,7 @@
 <template>
   <div class="h-full flex flex-col bg-canvas">
     <AppHeader
-      title="客户端运行日志"
+      :title="$t('clientLogs.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -14,47 +14,47 @@
       <div class="page-toolbar flex-wrap">
         <div class="flex items-center gap-2 flex-wrap">
           <div class="flex flex-col">
-            <label class="form-label">租户ID</label>
-            <BaseInput v-model="filters.tenant_id" placeholder="租户ID" size="sm" class="w-48" @keyup.enter="onSearch" />
+            <label class="form-label">{{ $t('clientLogs.filterTenantId') }}</label>
+            <BaseInput v-model="filters.tenant_id" :placeholder="$t('clientLogs.filterTenantId')" size="sm" class="w-48" @keyup.enter="onSearch" />
           </div>
           <div class="flex flex-col">
-            <label class="form-label">状态</label>
+            <label class="form-label">{{ $t('clientLogs.filterStatus') }}</label>
             <BaseSelect v-model="filters.status" size="sm" class="w-32">
-              <option value="">全部</option>
-              <option value="error">错误</option>
-              <option value="warning">告警</option>
-              <option value="failed">失败</option>
-              <option value="not_found">未找到</option>
-              <option value="inconclusive">不确定</option>
-              <option value="success">成功</option>
+              <option value="">{{ $t('clientLogs.all') }}</option>
+              <option value="error">{{ $t('clientLogs.stError') }}</option>
+              <option value="warning">{{ $t('clientLogs.stWarning') }}</option>
+              <option value="failed">{{ $t('clientLogs.stFailed') }}</option>
+              <option value="not_found">{{ $t('clientLogs.stNotFound') }}</option>
+              <option value="inconclusive">{{ $t('clientLogs.stInconclusive') }}</option>
+              <option value="success">{{ $t('clientLogs.stSuccess') }}</option>
             </BaseSelect>
           </div>
           <div class="flex flex-col">
-            <label class="form-label">阶段</label>
-            <BaseInput v-model="filters.stage" placeholder="如 run_complete" size="sm" class="w-44" @keyup.enter="onSearch" />
+            <label class="form-label">{{ $t('clientLogs.filterStage') }}</label>
+            <BaseInput v-model="filters.stage" :placeholder="$t('clientLogs.phStage')" size="sm" class="w-44" @keyup.enter="onSearch" />
           </div>
           <div class="flex flex-col">
-            <label class="form-label">开始日期</label>
+            <label class="form-label">{{ $t('clientLogs.filterDateFrom') }}</label>
             <BaseInput v-model="filters.date_from" type="date" size="sm" class="w-40" />
           </div>
           <div class="flex flex-col">
-            <label class="form-label">结束日期</label>
+            <label class="form-label">{{ $t('clientLogs.filterDateTo') }}</label>
             <BaseInput v-model="filters.date_to" type="date" size="sm" class="w-40" />
           </div>
           <div class="flex items-end gap-2">
-            <BaseButton size="sm" @click="onSearch">搜索</BaseButton>
-            <BaseButton size="sm" intent="secondary" @click="onReset">重置</BaseButton>
-            <BaseButton size="sm" intent="danger-ghost" @click="onRecentErrors">🔍 近24h错误</BaseButton>
+            <BaseButton size="sm" @click="onSearch">{{ $t('common.button.search') }}</BaseButton>
+            <BaseButton size="sm" intent="secondary" @click="onReset">{{ $t('clientLogs.reset') }}</BaseButton>
+            <BaseButton size="sm" intent="danger-ghost" @click="onRecentErrors">{{ $t('clientLogs.recentErrors') }}</BaseButton>
           </div>
         </div>
-        <BaseButton size="sm" intent="secondary" @click="loadData(currentPage)">刷新</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="loadData(currentPage)">{{ $t('common.button.refresh') }}</BaseButton>
       </div>
 
       <div v-if="recentErrorsMode" class="text-xs text-warning-700 bg-warning-50 border border-warning-200 rounded px-3 py-2 mb-2">
-        正在显示近 24 小时的错误/告警（跨租户）。<button class="underline" @click="exitRecentErrors">返回完整列表</button>
+        {{ $t('clientLogs.recentErrorsBanner') }}<button class="underline" @click="exitRecentErrors">{{ $t('clientLogs.backToList') }}</button>
       </div>
 
-      <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
       <template v-else>
         <div class="table-scroll-wrapper flex-1 min-h-0">
@@ -87,9 +87,9 @@
               </span>
             </template>
             <template #actions="{ row }">
-              <BaseButton size="sm" intent="ghost" @click="openDetail(row)">详情</BaseButton>
+              <BaseButton size="sm" intent="ghost" @click="openDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
             </template>
-            <template #empty>暂无日志记录</template>
+            <template #empty>{{ $t('clientLogs.noLogs') }}</template>
           </BaseTable>
         </div>
 
@@ -105,26 +105,26 @@
     </div>
 
     <!-- 详情弹窗 -->
-    <BaseModal v-model="detailModal" title="日志详情" size="lg">
+    <BaseModal v-model="detailModal" :title="$t('clientLogs.detailTitle')" size="lg">
       <div v-if="detailItem" class="space-y-3 text-sm">
         <div class="grid grid-cols-2 gap-3">
-          <div><span class="text-muted">时间：</span>{{ formatDateTime(detailItem.created_at) }}</div>
-          <div><span class="text-muted">状态：</span><BaseBadge :intent="statusIntent(detailItem.status)">{{ statusLabel(detailItem.status) }}</BaseBadge></div>
-          <div><span class="text-muted">租户：</span>{{ detailItem.tenant_name || detailItem.tenant_id }}</div>
-          <div><span class="text-muted">协会：</span>{{ detailItem.association_name || '-' }}</div>
-          <div><span class="text-muted">阶段：</span>{{ detailItem.stage || '-' }}</div>
-          <div><span class="text-muted">积分：</span>{{ Number(detailItem.credit_cost || 0) > 0 ? Number(detailItem.credit_cost).toFixed(2) : '-' }}</div>
-          <div><span class="text-muted">错误码：</span>{{ detailItem.error_code || '-' }}</div>
-          <div><span class="text-muted">session：</span>{{ detailItem.session_id || '-' }}</div>
-          <div><span class="text-muted">模型：</span>{{ detailItem.model || '-' }}</div>
-          <div><span class="text-muted">binding：</span>{{ detailItem.binding_id }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.time') }}</span>{{ formatDateTime(detailItem.created_at) }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.status') }}</span><BaseBadge :intent="statusIntent(detailItem.status)">{{ statusLabel(detailItem.status) }}</BaseBadge></div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.tenant') }}</span>{{ detailItem.tenant_name || detailItem.tenant_id }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.association') }}</span>{{ detailItem.association_name || '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.stage') }}</span>{{ detailItem.stage || '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.credit') }}</span>{{ Number(detailItem.credit_cost || 0) > 0 ? Number(detailItem.credit_cost).toFixed(2) : '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.errorCode') }}</span>{{ detailItem.error_code || '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.session') }}</span>{{ detailItem.session_id || '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.model') }}</span>{{ detailItem.model || '-' }}</div>
+          <div><span class="text-muted">{{ $t('clientLogs.detail.binding') }}</span>{{ detailItem.binding_id }}</div>
         </div>
         <div>
-          <div class="text-muted mb-1">消息</div>
+          <div class="text-muted mb-1">{{ $t('clientLogs.detail.message') }}</div>
           <div class="bg-gray-50 border border-default rounded p-2 break-all">{{ extractMessage(detailItem) }}</div>
         </div>
         <div v-if="detailCommand(detailItem) !== '-'">
-          <div class="text-muted mb-1">命令参数</div>
+          <div class="text-muted mb-1">{{ $t('clientLogs.detail.commandArgs') }}</div>
           <div class="bg-gray-50 border border-default rounded p-2 break-all text-xs">
             <div class="text-default">{{ detailCommand(detailItem) }}</div>
             <pre v-if="detailArguments(detailItem)" class="whitespace-pre-wrap mt-1 text-muted">{{ detailArguments(detailItem) }}</pre>
@@ -136,7 +136,7 @@
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="detailModal = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="detailModal = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -146,6 +146,7 @@
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -159,6 +160,7 @@ import { listClientUsageLogs, getRecentClientErrors, type ClientUsageLogItem } f
 
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
@@ -198,18 +200,18 @@ const recentErrorsMode = ref(false)
 const detailModal = ref(false)
 const detailItem = ref<ClientUsageLogItem | null>(null)
 
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'created_at', label: '时间', width: '150px' },
-  { key: 'tenant_name', label: '租户', width: '130px' },
-  { key: 'association_name', label: '协会', width: '150px' },
-  { key: 'stage', label: '阶段', width: '130px' },
-  { key: 'command', label: '命令', width: '170px' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'message', label: '消息', width: '' },
-  { key: 'credit_cost', label: '积分', width: '90px' },
-  { key: 'actions', label: '操作', width: '90px' },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'created_at', label: t('clientLogs.colTime'), width: '150px' },
+  { key: 'tenant_name', label: t('clientLogs.colTenant'), width: '130px' },
+  { key: 'association_name', label: t('clientLogs.colAssociation'), width: '150px' },
+  { key: 'stage', label: t('clientLogs.colStage'), width: '130px' },
+  { key: 'command', label: t('clientLogs.colCommand'), width: '170px' },
+  { key: 'status', label: t('clientLogs.colStatus'), width: '90px' },
+  { key: 'message', label: t('clientLogs.colMessage'), width: '' },
+  { key: 'credit_cost', label: t('clientLogs.colCredit'), width: '90px' },
+  { key: 'actions', label: t('common.table.actions'), width: '90px' },
+])
 
 function seqNumber(index: number): number {
   return (currentPage.value - 1) * pageSize.value + index + 1
@@ -243,11 +245,11 @@ async function onRecentErrors() {
       items.value = (res.items || []) as ClientUsageLogItem[]
       total.value = items.value.length
     } else {
-      toast.error(res.message || '加载近期错误失败')
+      toast.error(res.message || t('clientLogs.loadRecentFailed'))
       items.value = []
     }
   } catch (e: any) {
-    toast.error(e.message || '加载近期错误失败')
+    toast.error(e.message || t('clientLogs.loadRecentFailed'))
     items.value = []
   } finally {
     loading.value = false
@@ -276,12 +278,12 @@ async function loadData(page: number = 1) {
       items.value = (res.items || []) as ClientUsageLogItem[]
       total.value = res.total || 0
     } else {
-      toast.error(res.message || '加载日志失败')
+      toast.error(res.message || t('clientLogs.loadFailed'))
       items.value = []
       total.value = 0
     }
   } catch (e: any) {
-    toast.error(e.message || '加载日志失败')
+    toast.error(e.message || t('clientLogs.loadFailed'))
     items.value = []
     total.value = 0
   } finally {
@@ -345,8 +347,8 @@ function formatDateTime(datetime: string): string {
 
 function statusLabel(s?: string | null): string {
   const map: Record<string, string> = {
-    error: '错误', warning: '告警', failed: '失败',
-    not_found: '未找到', inconclusive: '不确定', aborted: '中止', success: '成功',
+    error: t('clientLogs.stError'), warning: t('clientLogs.stWarning'), failed: t('clientLogs.stFailed'),
+    not_found: t('clientLogs.stNotFound'), inconclusive: t('clientLogs.stInconclusive'), aborted: t('clientLogs.stAborted'), success: t('clientLogs.stSuccess'),
   }
   if (!s) return '-'
   return map[s] || s

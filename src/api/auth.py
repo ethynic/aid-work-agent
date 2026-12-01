@@ -81,6 +81,8 @@ class LoginResponse(BaseModel):
     token: Optional[str] = None
     user: Optional[dict] = None
     message: Optional[str] = None
+    # 机器可读错误码（设计 §5.2，取值见 src/saas/models/enums.py ErrorCode）
+    error_code: Optional[str] = None
 
 
 class UnifiedLoginResponse(BaseModel):
@@ -91,6 +93,8 @@ class UnifiedLoginResponse(BaseModel):
     tenant_id: Optional[str] = None
     redirect_url: Optional[str] = None
     errors: Optional[List[Dict[str, str]]] = None  # [{"field": "...", "message": "..."}]
+    # 机器可读错误码（取首个错误的 error_code，整体失败场景供前端本地化）
+    error_code: Optional[str] = None
 
 
 class UserInfo(BaseModel):
@@ -224,11 +228,11 @@ async def send_code(request: SendCodeRequest):
     """发送短信验证码"""
     # 简单验证手机号格式
     if len(request.phone) != 11 or not request.phone.isdigit():
-        return {"success": False, "message": "手机号格式不正确"}
-    
+        return {"success": False, "message": "手机号格式不正确", "error_code": "invalid_params"}
+
     if send_sms_code(request.phone):
         return {"success": True, "message": "验证码已发送", "expires_in": 300}
-    return {"success": False, "message": "发送失败，请稍后重试"}
+    return {"success": False, "message": "发送失败，请稍后重试", "error_code": "internal_error"}
 
 
 @router.post("/login")
@@ -253,14 +257,15 @@ async def login(request: Request, body: LoginRequest):
     if not allowed:
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False, error_msg=msg,
                               login_method="password", detail={"identifier": body.identifier})
-        return LoginResponse(success=False, message=msg)
+        return LoginResponse(success=False, message=msg, error_code="rate_limited")
 
     # 校验图形验证码
     if not verify_captcha(body.captcha_id, body.captcha_code):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="图形验证码错误或已过期",
                               login_method="password", detail={"identifier": body.identifier})
-        return LoginResponse(success=False, message="图形验证码错误或已过期，过期时间5分钟")
+        return LoginResponse(success=False, message="图形验证码错误或已过期，过期时间5分钟",
+                             error_code="invalid_params")
 
     # 根据 identifier 判断是手机号还是用户名
     identifier = body.identifier.strip()
@@ -313,7 +318,7 @@ async def login(request: Request, body: LoginRequest):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="用户不存在",
                               login_method="password", detail={"identifier": identifier})
-        return LoginResponse(success=False, message="用户不存在")
+        return LoginResponse(success=False, message="用户不存在", error_code="unauthorized")
 
     # 校验密码
     password_hash = user.get("password_hash")
@@ -364,13 +369,14 @@ async def login(request: Request, body: LoginRequest):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="密码未设置，请使用忘记密码功能重置",
                               login_method="password", detail={"identifier": identifier})
-        return LoginResponse(success=False, message="密码未设置，请使用忘记密码功能重置")
+        return LoginResponse(success=False, message="密码未设置，请使用忘记密码功能重置",
+                             error_code="unauthorized")
 
     if not verify_password(body.password, password_hash):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="手机号或密码有误",
                               login_method="password", detail={"identifier": identifier})
-        return LoginResponse(success=False, message="手机号或密码有误")
+        return LoginResponse(success=False, message="手机号或密码有误", error_code="unauthorized")
 
     # 登录成功
     token = generate_token(user["user_id"])
@@ -411,13 +417,15 @@ async def unified_login(request: Request, body: UnifiedLoginRequest):
 
     # 1. 验证图形验证码
     if not verify_captcha(body.captcha_id, body.captcha_code):
-        errors.append({"field": "captcha_code", "message": "图形验证码错误或已过期，过期时间5分钟"})
+        errors.append({"field": "captcha_code", "message": "图形验证码错误或已过期，过期时间5分钟",
+                       "error_code": "invalid_params"})
 
     # 2. 验证租户代码格式
     tenant_code = body.tenant_code.strip().upper()
     import re
     if not re.match(r'^[A-Z0-9]{4,8}$', tenant_code):
-        errors.append({"field": "tenant_code", "message": "租户代码格式无效（需4-8位字母数字）"})
+        errors.append({"field": "tenant_code", "message": "租户代码格式无效（需4-8位字母数字）",
+                       "error_code": "invalid_params"})
 
     # 如果格式错误，直接返回，不继续验证
     if errors:
@@ -511,21 +519,24 @@ async def unified_login(request: Request, body: UnifiedLoginRequest):
         logger.error(f"查询租户失败: {e}")
 
     if not tenant:
-        errors.append({"field": "tenant_code", "message": "租户代码不存在"})
+        errors.append({"field": "tenant_code", "message": "租户代码不存在", "error_code": "not_found"})
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="租户代码不存在", login_method="password",
                               detail={"identifier": identifier, "tenant_code": tenant_code})
-        return UnifiedLoginResponse(success=False, errors=errors)
+        return UnifiedLoginResponse(success=False, errors=errors, error_code="not_found")
 
     # 5. 检查租户状态
     status = tenant.get("status")
     if status != TenantStatus.ACTIVE.value:
         if status == TenantStatus.SUSPENDED.value:
-            errors.append({"field": "tenant_code", "message": "租户已被暂停，请联系管理员"})
+            errors.append({"field": "tenant_code", "message": "租户已被暂停，请联系管理员",
+                           "error_code": "tenant_suspended"})
         elif status == TenantStatus.EXPIRED.value:
-            errors.append({"field": "tenant_code", "message": "租户已过期，请联系管理员续期"})
+            errors.append({"field": "tenant_code", "message": "租户已过期，请联系管理员续期",
+                           "error_code": "tenant_suspended"})
         else:
-            errors.append({"field": "tenant_code", "message": f"租户状态异常：{status}"})
+            errors.append({"field": "tenant_code", "message": f"租户状态异常：{status}",
+                           "error_code": "tenant_suspended"})
 
     # 6. 检查租户是否已过期（expire_at字段）
     expire_at = tenant.get("expire_at")
@@ -555,19 +566,22 @@ async def unified_login(request: Request, body: UnifiedLoginRequest):
             user = dict(row)
 
     if not user:
-        errors.append({"field": "identifier", "message": "用户不存在"})
+        errors.append({"field": "identifier", "message": "用户不存在", "error_code": "unauthorized"})
     else:
         # 检查用户是否属于该租户
         user_tenant_id = user.get("tenant_id")
         if user_tenant_id != tenant["tenant_id"]:
-            errors.append({"field": "identifier", "message": "该用户不属于此租户"})
+            errors.append({"field": "identifier", "message": "该用户不属于此租户",
+                           "error_code": "forbidden"})
 
         # 检查密码
         password_hash = user.get("password_hash")
         if not password_hash:
-            errors.append({"field": "password", "message": "密码未设置，请使用忘记密码功能重置"})
+            errors.append({"field": "password", "message": "密码未设置，请使用忘记密码功能重置",
+                           "error_code": "unauthorized"})
         elif not verify_password(body.password, password_hash):
-            errors.append({"field": "password", "message": "手机号或密码有误"})
+            errors.append({"field": "password", "message": "手机号或密码有误",
+                           "error_code": "unauthorized"})
 
     # 如果有错误，返回所有错误
     if errors:
@@ -575,7 +589,9 @@ async def unified_login(request: Request, body: UnifiedLoginRequest):
                               error_msg="; ".join(e["message"] for e in errors),
                               login_method="password",
                               detail={"identifier": identifier, "tenant_code": tenant_code})
-        return UnifiedLoginResponse(success=False, errors=errors)
+        # 响应级 error_code 取首个错误的机器可读码（前端按分支语义本地化）
+        return UnifiedLoginResponse(success=False, errors=errors,
+                                    error_code=errors[0].get("error_code"))
 
     # 8. 登录成功
     token = generate_token(user["user_id"])
@@ -603,12 +619,12 @@ async def phone_login(request: Request, body: PhoneLoginRequest):
     if not allowed:
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False, error_msg=msg,
                               login_method="password", detail={"identifier": body.phone})
-        return LoginResponse(success=False, message=msg)
+        return LoginResponse(success=False, message=msg, error_code="rate_limited")
     allowed, msg = check_login_rate_limit(client_ip)
     if not allowed:
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False, error_msg=msg,
                               login_method="password", detail={"identifier": body.phone})
-        return LoginResponse(success=False, message=msg)
+        return LoginResponse(success=False, message=msg, error_code="rate_limited")
 
     user = UserDB.get_by_phone(body.phone, bypass_cache=True)
 
@@ -616,7 +632,7 @@ async def phone_login(request: Request, body: PhoneLoginRequest):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="用户不存在",
                               login_method="password", detail={"identifier": body.phone})
-        return LoginResponse(success=False, message="用户不存在")
+        return LoginResponse(success=False, message="用户不存在", error_code="unauthorized")
 
     # 用户已存在
     password_hash = user.get("password_hash")
@@ -625,7 +641,8 @@ async def phone_login(request: Request, body: PhoneLoginRequest):
         await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                               error_msg="密码未设置，请使用忘记密码功能重置",
                               login_method="password", detail={"identifier": body.phone})
-        return LoginResponse(success=False, message="密码未设置，请使用忘记密码功能重置")
+        return LoginResponse(success=False, message="密码未设置，请使用忘记密码功能重置",
+                             error_code="unauthorized")
 
     if verify_password(body.password, password_hash):
         token = generate_token(user["user_id"])
@@ -640,7 +657,7 @@ async def phone_login(request: Request, body: PhoneLoginRequest):
     await record_behavior(request, BehaviorAction.LOGIN_FAILED, success=False,
                           error_msg="手机号或密码有误",
                           login_method="password", detail={"identifier": body.phone})
-    return LoginResponse(success=False, message="手机号或密码有误")
+    return LoginResponse(success=False, message="手机号或密码有误", error_code="unauthorized")
 
 
 @router.post("/phone/code-login")
@@ -677,7 +694,8 @@ async def phone_code_login(http_request: Request, request: PhoneCodeLoginRequest
     await record_behavior(http_request, BehaviorAction.LOGIN_FAILED, success=False,
                           error_msg="验证码错误或已过期",
                           login_method="sms", detail={"identifier": request.phone})
-    return LoginResponse(success=False, message="验证码错误或已过期，过期时间5分钟")
+    return LoginResponse(success=False, message="验证码错误或已过期，过期时间5分钟",
+                         error_code="invalid_params")
 
 
 @router.get("/me")

@@ -2,16 +2,16 @@
   <div class="page-container p-5">
     <div class="page-toolbar">
       <div class="page-toolbar-left">
-        <BaseInput v-model="searchKeyword" placeholder="筛选区域" size="sm" class="w-80" @keyup.enter="handleSearch(searchKeyword)" />
-        <BaseButton size="sm" @click="handleSearch(searchKeyword)">搜索</BaseButton>
+        <BaseInput v-model="searchKeyword" :placeholder="$t('travel.common.filterRegion')" size="sm" class="w-80" @keyup.enter="handleSearch(searchKeyword)" />
+        <BaseButton size="sm" @click="handleSearch(searchKeyword)">{{ $t('common.button.search') }}</BaseButton>
       </div>
       <div class="page-toolbar-right">
-        <BaseButton :disabled="batchDeleting || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">批量删除 ({{ selectedArr.length }})</BaseButton>
-        <BaseButton @click="openCreate">新增车辆</BaseButton>
+        <BaseButton :disabled="batchDeleting || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">{{ $t('travel.action.batchDelete', { count: selectedArr.length }) }}</BaseButton>
+        <BaseButton @click="openCreate">{{ $t('travel.vehicle.addVehicle') }}</BaseButton>
         <BaseButton intent="secondary" :disabled="importing" @click="triggerFileInput(fileInput)">
-          {{ importing ? '导入中...' : '导入 Excel' }}
+          {{ importing ? $t('travel.action.importing') : $t('travel.action.importExcel') }}
         </BaseButton>
-        <BaseButton intent="secondary" @click="handleExport">导出 Excel</BaseButton>
+        <BaseButton intent="secondary" @click="handleExport">{{ $t('travel.action.exportExcel') }}</BaseButton>
         <input ref="fileInput" type="file" accept=".xlsx,.xls" style="display:none" @change="(e: any) => e.target.files[0] && handleImport(e.target.files[0])" />
       </div>
     </div>
@@ -37,19 +37,19 @@
       <template #index="{ index }">{{ seqNumber(index) }}</template>
       <template #vehicle_type="{ row }">{{ row.vehicle_type }}</template>
       <template #vehicle_type_label="{ row }">{{ row.vehicle_type_label || '-' }}</template>
-      <template #region_name="{ row }">{{ row.region_name || '通用' }}</template>
-      <template #seats_max="{ row }">{{ row.seats_max }}座</template>
-      <template #pricing_mode="{ row }">{{ row.pricing_mode === 'per_km' ? '按公里' : '按天' }}</template>
+      <template #region_name="{ row }">{{ row.region_name || $t('travel.common.regionGeneric') }}</template>
+      <template #seats_max="{ row }">{{ $t('travel.vehicle.seatsSuffix', { seats: row.seats_max }) }}</template>
+      <template #pricing_mode="{ row }">{{ $t(row.pricing_mode === 'per_km' ? 'travel.vehicle.pricing.per_km' : 'travel.vehicle.pricing.daily') }}</template>
       <template #per_km_rate="{ row }">{{ row.per_km_rate || '-' }}</template>
       <template #driver_meal_allowance="{ row }">{{ row.driver_meal_allowance || '-' }}</template>
       <template #driver_accommodation="{ row }">{{ row.driver_accommodation || '-' }}</template>
       <template #actions="{ row }">
         <div class="flex gap-2">
-          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">编辑</BaseButton>
-          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">删除</BaseButton>
+          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">{{ $t('common.button.edit') }}</BaseButton>
+          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
         </div>
       </template>
-      <template v-if="loading" #empty>加载中...</template>
+      <template v-if="loading" #empty>{{ $t('common.state.loading') }}</template>
     </BaseTable>
     </div>
 
@@ -63,78 +63,78 @@
 
     <BaseModal
       v-model="showModal"
-      :title="editingItem ? '编辑车辆' : '新增车辆'"
+      :title="editingItem ? $t('travel.vehicle.editVehicle') : $t('travel.vehicle.addVehicle')"
       size="lg"
       :mode="editingItem ? 'edit' : 'create'"
       :is-dirty="isFormDirty"
     >
       <div class="grid grid-cols-2 gap-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">车型编码 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.vehicleTypeCode') }} <span class="text-danger-500">*</span></label>
           <BaseSelect v-model="form.vehicle_type">
-            <option value="business">商务车</option>
-            <option value="coaster">考斯特</option>
-            <option value="minibus">中巴</option>
-            <option value="bus">大巴</option>
-            <option value="large_bus">大型大巴</option>
+            <option value="business">{{ $t('travel.vehicle.type.business') }}</option>
+            <option value="coaster">{{ $t('travel.vehicle.type.coaster') }}</option>
+            <option value="minibus">{{ $t('travel.vehicle.type.minibus') }}</option>
+            <option value="bus">{{ $t('travel.vehicle.type.bus') }}</option>
+            <option value="large_bus">{{ $t('travel.vehicle.type.large_bus') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">车型显示名 <span class="text-danger-500">*</span></label>
-          <BaseInput v-model="form.vehicle_type_label" placeholder="如：别克GL8商务车" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.vehicleDisplayName') }} <span class="text-danger-500">*</span></label>
+          <BaseInput v-model="form.vehicle_type_label" :placeholder="$t('travel.vehicle.placeholder.displayName')" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">座位数 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.seats') }} <span class="text-danger-500">*</span></label>
           <input v-model.number="form.seats_max" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">区域</label>
-          <BaseInput v-model="form.region_name" placeholder="留空为全国通用" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.common.region') }}</label>
+          <BaseInput v-model="form.region_name" :placeholder="$t('travel.vehicle.placeholder.region')" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">计价方式</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.pricingMode') }}</label>
           <BaseSelect v-model="form.pricing_mode">
-            <option value="per_km">按公里</option>
-            <option value="daily">按天</option>
+            <option value="per_km">{{ $t('travel.vehicle.pricing.per_km') }}</option>
+            <option value="daily">{{ $t('travel.vehicle.pricing.daily') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">每公里费用（元/km）</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.perKmRate') }}</label>
           <input v-model.number="form.per_km_rate" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">司机餐补（元/天）</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.driverMeal') }}</label>
           <input v-model.number="form.driver_meal_allowance" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">司机住宿费（元/晚）</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.vehicle.field.driverAccommodation') }}</label>
           <input v-model.number="form.driver_accommodation" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">备注</label>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.common.remark') }}</label>
         <BaseInput v-model="form.remark" />
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showModal = false">取消</BaseButton>
-        <BaseButton :disabled="savingItem" @click="handleSave">保存</BaseButton>
+        <BaseButton intent="secondary" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="savingItem" @click="handleSave">{{ $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 导入结果弹窗 -->
-    <BaseModal v-model="showImportResult" title="导入结果" size="md" mode="view">
-      <p>新增 <strong>{{ importResult?.imported || 0 }}</strong> 条，更新 <strong>{{ importResult?.updated || 0 }}</strong> 条，跳过 <strong>{{ importResult?.skipped || 0 }}</strong> 条</p>
+    <BaseModal v-model="showImportResult" :title="$t('travel.import.uuidResultTitle')" size="md" mode="view">
+      <p>{{ $t('travel.import.uuidSummary', { imported: importResult?.imported || 0, updated: importResult?.updated || 0, skipped: importResult?.skipped || 0 }) }}</p>
       <div v-if="importResult?.errors?.length" class="text-danger-600 text-xs mt-2">
         <div v-for="err in importResult.errors" :key="err">{{ err }}</div>
       </div>
       <template #footer>
-        <BaseButton @click="showImportResult = false">确定</BaseButton>
+        <BaseButton @click="showImportResult = false">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -142,6 +142,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { vehicles, exportVehicles, importVehicles } from '@/api/travelQuote'
 import { useUuidImport } from '@/composables/useImport'
 import { usePageContext } from '@/composables/usePageContext'
@@ -152,19 +153,21 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
-const columns = [
+const { t } = useI18n()
+
+const columns = computed(() => [
   { key: 'checkbox', label: '', width: '40px' },
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'vehicle_type', label: '车型' },
-  { key: 'vehicle_type_label', label: '显示名' },
-  { key: 'region_name', label: '区域' },
-  { key: 'seats_max', label: '座位数' },
-  { key: 'pricing_mode', label: '计价方式' },
-  { key: 'per_km_rate', label: '每公里费用' },
-  { key: 'driver_meal_allowance', label: '司机餐补' },
-  { key: 'driver_accommodation', label: '司机住宿' },
-  { key: 'actions', label: '操作', width: '140px' },
-]
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'vehicle_type', label: t('travel.vehicle.columns.vehicleType') },
+  { key: 'vehicle_type_label', label: t('travel.common.displayName') },
+  { key: 'region_name', label: t('travel.common.region') },
+  { key: 'seats_max', label: t('travel.vehicle.columns.seats') },
+  { key: 'pricing_mode', label: t('travel.vehicle.columns.pricingMode') },
+  { key: 'per_km_rate', label: t('travel.vehicle.columns.perKmRate') },
+  { key: 'driver_meal_allowance', label: t('travel.vehicle.columns.driverMeal') },
+  { key: 'driver_accommodation', label: t('travel.vehicle.columns.driverAccommodation') },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
+])
 
 const allItems = ref<any[]>([])
 const loading = ref(false)
@@ -251,7 +254,7 @@ async function handleSave() {
     await loadData()
   } catch (e) {
     console.error('保存失败', e)
-    alert('保存失败，请检查数据')
+    alert(t('travel.confirm.saveFailedCheckData'))
   } finally {
     savingItem.value = false
   }
@@ -259,14 +262,14 @@ async function handleSave() {
 
 async function handleDelete(item: any) {
   if (deletingItem.value) return
-  if (!confirm(`确定删除车辆「${item.vehicle_type_label || item.vehicle_type}」？`)) return
+  if (!confirm(t('travel.vehicle.confirmDelete', { name: item.vehicle_type_label || item.vehicle_type }))) return
   deletingItem.value = true
   try {
     await vehicles.delete(item.id)
     await loadData()
   } catch (e) {
     console.error('删除失败', e)
-    alert('删除失败')
+    alert(t('travel.confirm.deleteFailed'))
   } finally {
     deletingItem.value = false
   }
@@ -275,7 +278,7 @@ async function handleDelete(item: any) {
 async function handleBatchDelete() {
   if (batchDeleting.value) return
   if (selectedArr.value.length === 0) return
-  if (!confirm(`确定删除选中的 ${selectedArr.value.length} 个车辆？`)) return
+  if (!confirm(t('travel.confirm.batchDelete', { count: selectedArr.value.length, name: t('travel.vehicle.entity') }))) return
   batchDeleting.value = true
   try {
     for (const id of selectedArr.value) {
@@ -283,10 +286,10 @@ async function handleBatchDelete() {
     }
     clearSelection()
     await loadData()
-    alert('批量删除成功')
+    alert(t('travel.confirm.batchDeleteSuccess'))
   } catch (e) {
     console.error('批量删除失败', e)
-    alert('批量删除失败')
+    alert(t('travel.confirm.batchDeleteFailed'))
   } finally {
     batchDeleting.value = false
   }
@@ -297,7 +300,7 @@ async function handleExport() {
     await exportVehicles()
   } catch (e) {
     console.error('导出失败', e)
-    alert('导出失败')
+    alert(t('travel.confirm.exportFailed'))
   }
 }
 

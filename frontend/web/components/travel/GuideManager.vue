@@ -3,26 +3,26 @@
     <div class="page-content flex-1 flex flex-col min-h-0">
     <div class="page-toolbar">
       <div class="page-toolbar-left">
-        <BaseInput v-model="searchKeyword" placeholder="筛选区域" size="sm" class="w-80" @keyup.enter="handleSearch(searchKeyword)" />
-        <BaseButton size="sm" @click="handleSearch(searchKeyword)">搜索</BaseButton>
+        <BaseInput v-model="searchKeyword" :placeholder="$t('travel.common.filterRegion')" size="sm" class="w-80" @keyup.enter="handleSearch(searchKeyword)" />
+        <BaseButton size="sm" @click="handleSearch(searchKeyword)">{{ $t('common.button.search') }}</BaseButton>
         <BaseSelect v-model="filterType" size="sm" class="ml-2" @change="handleSearch(searchKeyword)">
-          <option value="">全部类型</option>
-          <option value="local">地接导游</option>
-          <option value="national">全陪导游</option>
-          <option value="research">研学导师</option>
-          <option value="driver_guide">司兼导</option>
+          <option value="">{{ $t('travel.guide.filterAllTypes') }}</option>
+          <option value="local">{{ $t('travel.guide.type.local') }}</option>
+          <option value="national">{{ $t('travel.guide.type.national') }}</option>
+          <option value="research">{{ $t('travel.guide.type.research') }}</option>
+          <option value="driver_guide">{{ $t('travel.guide.type.driver_guide') }}</option>
         </BaseSelect>
       </div>
       <div class="page-toolbar-right">
-        <BaseButton :disabled="batchDeleting || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">批量删除 ({{ selectedArr.length }})</BaseButton>
-        <BaseButton @click="openCreate">新增导游</BaseButton>
-        <BaseButton intent="secondary" @click="handleDownloadTemplate">下载模板</BaseButton>
+        <BaseButton :disabled="batchDeleting || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">{{ $t('travel.action.batchDelete', { count: selectedArr.length }) }}</BaseButton>
+        <BaseButton @click="openCreate">{{ $t('travel.guide.addGuide') }}</BaseButton>
+        <BaseButton intent="secondary" @click="handleDownloadTemplate">{{ $t('travel.action.downloadTemplate') }}</BaseButton>
         <BaseButton intent="secondary" :disabled="importing" @click="triggerFileInput(fileInput)">
-          {{ importing ? '导入中...' : '导入 Excel' }}
+          {{ importing ? $t('travel.action.importing') : $t('travel.action.importExcel') }}
         </BaseButton>
-        <BaseButton intent="secondary" @click="handleExport">导出 Excel</BaseButton>
+        <BaseButton intent="secondary" @click="handleExport">{{ $t('travel.action.exportExcel') }}</BaseButton>
         <BaseButton intent="secondary" :disabled="uuidImporting" @click="triggerUuidFileInput(uuidFileInput)">
-          {{ uuidImporting ? 'UUID导入中...' : 'UUID导入' }}
+          {{ uuidImporting ? $t('travel.action.uuidImporting') : $t('travel.action.uuidImport') }}
         </BaseButton>
         <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="(e: any) => e.target.files[0] && handleImport(e.target.files[0])" />
         <input ref="uuidFileInput" type="file" accept=".xlsx" style="display:none" @change="(e: any) => e.target.files[0] && handleUuidImport(e.target.files[0])" />
@@ -48,21 +48,21 @@
         />
       </template>
       <template #index="{ index }">{{ seqNumber(index) }}</template>
-      <template #region_name="{ row }">{{ row.region_name || '通用' }}</template>
+      <template #region_name="{ row }">{{ row.region_name || $t('travel.common.regionGeneric') }}</template>
       <template #guide_type="{ row }">{{ row.guide_type_label || row.guide_type }}</template>
       <template #guide_level="{ row }">{{ row.guide_level_label || row.guide_level }}</template>
-      <template #billing_method="{ row }">{{ row.billing_method === 'daily' ? '按天' : '按团' }}</template>
+      <template #billing_method="{ row }">{{ $t(row.billing_method === 'daily' ? 'travel.common.billingDaily' : 'travel.common.billingPerTrip') }}</template>
       <template #daily_rate="{ row }">{{ row.daily_rate || '-' }}</template>
       <template #trip_rate="{ row }">{{ row.trip_rate || '-' }}</template>
       <template #language_premium="{ row }">{{ row.language_premium || '-' }}</template>
       <template #peak_season_multiplier="{ row }">{{ row.peak_season_multiplier || '-' }}</template>
       <template #actions="{ row }">
         <div class="flex gap-2">
-          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">编辑</BaseButton>
-          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">删除</BaseButton>
+          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">{{ $t('common.button.edit') }}</BaseButton>
+          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
         </div>
       </template>
-      <template v-if="loading" #empty>加载中...</template>
+      <template v-if="loading" #empty>{{ $t('common.state.loading') }}</template>
     </BaseTable>
     </div>
 
@@ -74,111 +74,111 @@
       @change="loadData"
     />
 
-    <BaseModal v-model="showModal" :title="editingItem ? '编辑导游' : '新增导游'" size="lg" :mode="editingItem ? 'edit' : 'create'" :is-dirty="isFormDirty">
+    <BaseModal v-model="showModal" :title="editingItem ? $t('travel.guide.editGuide') : $t('travel.guide.addGuide')" size="lg" :mode="editingItem ? 'edit' : 'create'" :is-dirty="isFormDirty">
       <div class="grid grid-cols-2 gap-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">导游类型 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.guideType') }} <span class="text-danger-500">*</span></label>
           <BaseSelect v-model="form.guide_type">
-            <option value="local">地接导游</option>
-            <option value="national">全陪导游</option>
-            <option value="research">研学导师</option>
-            <option value="driver_guide">司兼导</option>
+            <option value="local">{{ $t('travel.guide.type.local') }}</option>
+            <option value="national">{{ $t('travel.guide.type.national') }}</option>
+            <option value="research">{{ $t('travel.guide.type.research') }}</option>
+            <option value="driver_guide">{{ $t('travel.guide.type.driver_guide') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">类型显示名 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.typeDisplayName') }} <span class="text-danger-500">*</span></label>
           <BaseInput v-model="form.guide_type_label" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">级别</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.guideLevel') }}</label>
           <BaseSelect v-model="form.guide_level">
-            <option value="junior">初级</option>
-            <option value="standard">标准</option>
-            <option value="senior">高级</option>
-            <option value="premium">十佳</option>
+            <option value="junior">{{ $t('travel.guide.level.junior') }}</option>
+            <option value="standard">{{ $t('travel.guide.level.standard') }}</option>
+            <option value="senior">{{ $t('travel.guide.level.senior') }}</option>
+            <option value="premium">{{ $t('travel.guide.level.premium') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">级别显示名</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.levelDisplayName') }}</label>
           <BaseInput v-model="form.guide_level_label" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">计费方式</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.billingMethod') }}</label>
           <BaseSelect v-model="form.billing_method">
-            <option value="daily">按天</option>
-            <option value="per_trip">按团</option>
+            <option value="daily">{{ $t('travel.common.billingDaily') }}</option>
+            <option value="per_trip">{{ $t('travel.common.billingPerTrip') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">区域</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.common.region') }}</label>
           <BaseInput v-model="form.region_name" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">日薪</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.dailyRate') }}</label>
           <input v-model.number="form.daily_rate" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">整团费</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.tripRate') }}</label>
           <input v-model.number="form.trip_rate" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">外语加价(元/天)</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.languagePremium') }}</label>
           <input v-model.number="form.language_premium" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">旺季上浮倍率</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.guide.field.peakMultiplier') }}</label>
           <input v-model.number="form.peak_season_multiplier" type="number" class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" />
         </div>
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">季节类型</label>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.common.seasonType') }}</label>
         <BaseSelect v-model="form.season_type">
-          <option value="default">默认</option>
-          <option value="peak">旺季</option>
-          <option value="shoulder">平季</option>
-          <option value="off">淡季</option>
+          <option value="default">{{ $t('travel.common.seasonOptions.default') }}</option>
+          <option value="peak">{{ $t('travel.common.seasonOptions.peak') }}</option>
+          <option value="shoulder">{{ $t('travel.common.seasonOptions.shoulder') }}</option>
+          <option value="off">{{ $t('travel.common.seasonOptions.off') }}</option>
         </BaseSelect>
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">备注</label>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.common.remark') }}</label>
         <BaseInput v-model="form.remark" />
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showModal = false">取消</BaseButton>
-        <BaseButton :disabled="savingItem" @click="handleSave">保存</BaseButton>
+        <BaseButton intent="secondary" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="savingItem" @click="handleSave">{{ $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 导入结果弹窗 -->
-    <BaseModal v-model="showImportResult" title="导入结果" size="md" mode="view">
-      <p>成功导入 <strong>{{ importResult?.total_imported || 0 }}</strong> 条，跳过 <strong>{{ importResult?.total_skipped || 0 }}</strong> 条</p>
+    <BaseModal v-model="showImportResult" :title="$t('travel.import.resultTitle')" size="md" mode="view">
+      <p>{{ $t('travel.import.summary', { imported: importResult?.total_imported || 0, skipped: importResult?.total_skipped || 0 }) }}</p>
       <div v-for="r in importResult?.results" :key="r.sheet" class="mb-2 text-[13px]">
-        {{ r.sheet }}：导入 {{ r.imported }} 条，跳过 {{ r.skipped }} 条
+        {{ $t('travel.import.sheetLine', { sheet: r.sheet, imported: r.imported, skipped: r.skipped }) }}
         <div v-if="r.errors.length" class="text-danger-600 text-xs mt-0.5">
           <div v-for="err in r.errors" :key="err">{{ err }}</div>
         </div>
       </div>
       <template #footer>
-        <BaseButton @click="showImportResult = false">确定</BaseButton>
+        <BaseButton @click="showImportResult = false">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- UUID 导入结果弹窗 -->
-    <BaseModal v-model="showUuidImportResult" title="UUID导入结果" size="md" mode="view">
-      <p>新增 <strong>{{ uuidImportResult?.imported || 0 }}</strong> 条，更新 <strong>{{ uuidImportResult?.updated || 0 }}</strong> 条，跳过 <strong>{{ uuidImportResult?.skipped || 0 }}</strong> 条</p>
+    <BaseModal v-model="showUuidImportResult" :title="$t('travel.import.uuidResultTitle')" size="md" mode="view">
+      <p>{{ $t('travel.import.uuidSummary', { imported: uuidImportResult?.imported || 0, updated: uuidImportResult?.updated || 0, skipped: uuidImportResult?.skipped || 0 }) }}</p>
       <div v-if="uuidImportResult?.errors?.length" class="text-danger-600 text-xs mt-2">
         <div v-for="err in uuidImportResult.errors" :key="err">{{ err }}</div>
       </div>
       <template #footer>
-        <BaseButton @click="showUuidImportResult = false">确定</BaseButton>
+        <BaseButton @click="showUuidImportResult = false">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
     </div>
@@ -187,6 +187,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { guides, exportGuides, importGuides } from '@/api/travelQuote'
 import { useImport } from '@/composables/useImport'
 import { useUuidImport } from '@/composables/useImport'
@@ -199,20 +200,22 @@ import BaseTable from '@/components/ui/BaseTable.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 
-const columns = [
+const { t } = useI18n()
+
+const columns = computed(() => [
   { key: 'checkbox', label: '', width: '40px' },
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'region_name', label: '区域' },
-  { key: 'guide_type', label: '导游类型' },
-  { key: 'guide_level', label: '级别' },
-  { key: 'billing_method', label: '计费方式' },
-  { key: 'daily_rate', label: '日薪' },
-  { key: 'trip_rate', label: '整团费' },
-  { key: 'language_premium', label: '外语加价' },
-  { key: 'peak_season_multiplier', label: '旺季倍率' },
-  { key: 'season_type', label: '季节' },
-  { key: 'actions', label: '操作', width: '140px' },
-]
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'region_name', label: t('travel.common.region') },
+  { key: 'guide_type', label: t('travel.guide.columns.guideType') },
+  { key: 'guide_level', label: t('travel.guide.columns.guideLevel') },
+  { key: 'billing_method', label: t('travel.common.billingMethod') },
+  { key: 'daily_rate', label: t('travel.guide.columns.dailyRate') },
+  { key: 'trip_rate', label: t('travel.guide.columns.tripRate') },
+  { key: 'language_premium', label: t('travel.guide.columns.languagePremium') },
+  { key: 'peak_season_multiplier', label: t('travel.guide.columns.peakMultiplier') },
+  { key: 'season_type', label: t('travel.common.season') },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
+])
 
 const allItems = ref<any[]>([])
 const loading = ref(false)
@@ -286,23 +289,23 @@ async function handleSave() {
     if (editingItem.value) await guides.update(editingItem.value.id, form.value)
     else await guides.create(form.value)
     showModal.value = false; await loadData()
-  } catch (e) { console.error('保存失败', e); alert('保存失败') }
+  } catch (e) { console.error('保存失败', e); alert(t('travel.confirm.saveFailed')) }
   finally { savingItem.value = false }
 }
 
 async function handleDelete(item: any) {
   if (deletingItem.value) return
-  if (!confirm('确定删除该导游费用？')) return
+  if (!confirm(t('travel.guide.confirmDelete'))) return
   deletingItem.value = true
   try { await guides.delete(item.id); await loadData() }
-  catch (e) { console.error('删除失败', e); alert('删除失败') }
+  catch (e) { console.error('删除失败', e); alert(t('travel.confirm.deleteFailed')) }
   finally { deletingItem.value = false }
 }
 
 async function handleBatchDelete() {
   if (batchDeleting.value) return
   if (selectedArr.value.length === 0) return
-  if (!confirm(`确定删除选中的 ${selectedArr.value.length} 个导游费用？`)) return
+  if (!confirm(t('travel.confirm.batchDelete', { count: selectedArr.value.length, name: t('travel.guide.entity') }))) return
   batchDeleting.value = true
   try {
     for (const id of selectedArr.value) {
@@ -310,8 +313,8 @@ async function handleBatchDelete() {
     }
     clearSelection()
     await loadData()
-    alert('批量删除成功')
-  } catch (e) { console.error('批量删除失败', e); alert('批量删除失败') }
+    alert(t('travel.confirm.batchDeleteSuccess'))
+  } catch (e) { console.error('批量删除失败', e); alert(t('travel.confirm.batchDeleteFailed')) }
   finally { batchDeleting.value = false }
 }
 
@@ -320,7 +323,7 @@ async function handleExport() {
     await exportGuides()
   } catch (e) {
     console.error('导出失败', e)
-    alert('导出失败')
+    alert(t('travel.confirm.exportFailed'))
   }
 }
 

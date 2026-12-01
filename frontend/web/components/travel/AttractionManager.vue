@@ -3,31 +3,31 @@
     <div class="page-content flex-1 flex flex-col min-h-0">
     <div class="flex justify-between items-center gap-4 mb-3 flex-wrap">
       <div class="flex gap-2.5 items-center">
-        <BaseInput v-model="searchQuery" placeholder="输入关键词搜索景点，如：黄果树 5A景区" class="max-w-[500px]" size="sm" @keyup.enter="doSearch" />
-        <BaseButton size="sm" :disabled="searching" @click="doSearch">{{ searching ? '搜索中...' : '搜索' }}</BaseButton>
-        <BaseButton size="sm" v-if="searched" intent="secondary" @click="clearSearch">显示全部</BaseButton>
+        <BaseInput v-model="searchQuery" :placeholder="$t('travel.attraction.searchPlaceholder')" class="max-w-[500px]" size="sm" @keyup.enter="doSearch" />
+        <BaseButton size="sm" :disabled="searching" @click="doSearch">{{ searching ? $t('travel.action.searching') : $t('common.button.search') }}</BaseButton>
+        <BaseButton size="sm" v-if="searched" intent="secondary" @click="clearSearch">{{ $t('travel.action.showAll') }}</BaseButton>
         <BaseButton size="sm" :disabled="batchDeleting || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">
-          批量删除 ({{ selectedArr.length }})
+          {{ $t('travel.action.batchDelete', { count: selectedArr.length }) }}
         </BaseButton>
       </div>
       <div class="flex gap-2 items-center">
         <input ref="fileInput" type="file" accept=".xlsx,.zip" style="display:none"
                @change="(e: any) => e.target.files[0] && handleImport(e.target.files[0])" />
-        <BaseButton intent="secondary" size="sm" @click="handleDownloadTemplate">下载模板</BaseButton>
+        <BaseButton intent="secondary" size="sm" @click="handleDownloadTemplate">{{ $t('travel.action.downloadTemplate') }}</BaseButton>
         <BaseButton size="sm" :disabled="importing" @click="triggerFileInput(fileInput)">
-          {{ importing ? '导入中...' : '导入 Excel/Zip' }}
+          {{ importing ? $t('travel.action.importing') : $t('travel.action.importExcelZip') }}
         </BaseButton>
-        <BaseButton intent="secondary" size="sm" @click="handleExport">导出 Excel</BaseButton>
+        <BaseButton intent="secondary" size="sm" @click="handleExport">{{ $t('travel.action.exportExcel') }}</BaseButton>
       </div>
     </div>
 
     <!-- 统计信息 -->
     <div class="text-[13px] text-muted mb-4">
       <template v-if="!searched">
-        共 {{ total }} 个景点，当前第 {{ currentPage }}/{{ totalPages }} 页
+        {{ $t('travel.attraction.statsAll', { total, page: currentPage, pages: totalPages }) }}
       </template>
       <template v-else>
-        搜索结果：{{ currentList.length }} 个
+        {{ $t('travel.attraction.statsSearch', { count: currentList.length }) }}
       </template>
     </div>
 
@@ -51,7 +51,7 @@
             @error="onCoverError($event, row)"
           />
         </div>
-        <div v-else class="w-[60px] h-[40px] flex items-center justify-center rounded border border-default text-muted text-[10px]">无图</div>
+        <div v-else class="w-[60px] h-[40px] flex items-center justify-center rounded border border-default text-muted text-[10px]">{{ $t('travel.attraction.noImage') }}</div>
       </template>
       <template #title="{ row }"><span class="font-medium">{{ row.title }}</span></template>
       <template #region="{ row }">{{ row.metadata?.region || '-' }}</template>
@@ -64,11 +64,11 @@
       </template>
       <template #actions="{ row }">
         <div class="flex gap-2">
-          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">编辑</BaseButton>
-          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">删除</BaseButton>
+          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEdit(row)">{{ $t('common.button.edit') }}</BaseButton>
+          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="deletingItem" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
         </div>
       </template>
-      <template v-if="loading" #empty>加载中...</template>
+      <template v-if="loading" #empty>{{ $t('common.state.loading') }}</template>
     </BaseTable>
     </div>
 
@@ -83,86 +83,86 @@
     />
 
     <!-- 编辑弹窗 -->
-    <BaseModal v-model="showModal" title="编辑景点" size="xl" mode="edit" :is-dirty="isFormDirty">
+    <BaseModal v-model="showModal" :title="$t('travel.attraction.editTitle')" size="xl" mode="edit" :is-dirty="isFormDirty">
       <div>
-        <label class="text-sm text-muted mb-1 block">景点名称</label>
-        <BaseInput v-model="form.title" placeholder="景点名称" />
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.title') }}</label>
+        <BaseInput v-model="form.title" :placeholder="$t('travel.attraction.placeholder.title')" />
       </div>
       <div class="grid grid-cols-2 gap-4 mt-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">区域</label>
-          <BaseInput v-model="form.region" placeholder="如：贵阳、安顺" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.region') }}</label>
+          <BaseInput v-model="form.region" :placeholder="$t('travel.attraction.placeholder.region')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">类型</label>
-          <BaseInput v-model="form.category_cn" placeholder="如：自然景观、人文景观" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.category') }}</label>
+          <BaseInput v-model="form.category_cn" :placeholder="$t('travel.attraction.placeholder.category')" />
         </div>
       </div>
       <!-- 图片管理：封面 + 图集（即时生效，不走保存按钮） -->
       <div class="mt-5 p-3 border border-default rounded bg-canvas">
         <div class="flex items-center justify-between mb-2">
-          <label class="text-sm text-muted m-0">景点图片</label>
-          <span class="text-[11px] text-muted">上传即时生效，不需点保存</span>
+          <label class="text-sm text-muted m-0">{{ $t('travel.attraction.images.section') }}</label>
+          <span class="text-[11px] text-muted">{{ $t('travel.attraction.images.hint') }}</span>
         </div>
         <!-- 封面 -->
         <div class="flex items-center gap-3 mb-3">
-          <span class="text-xs text-muted w-12 flex-shrink-0">封面</span>
+          <span class="text-xs text-muted w-12 flex-shrink-0">{{ $t('travel.attraction.images.cover') }}</span>
           <div v-if="editingCover" class="relative w-[80px] h-[60px] flex-shrink-0">
-            <img :src="`/api/files/${editingCover}/download`" alt="封面" class="w-full h-full object-cover rounded border border-default" />
-            <button class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-danger-600 text-white text-xs leading-none hover:bg-danger-700" @click="removeCover" title="删除封面">×</button>
+            <img :src="`/api/files/${editingCover}/download`" :alt="$t('travel.attraction.images.cover')" class="w-full h-full object-cover rounded border border-default" />
+            <button class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-danger-600 text-white text-xs leading-none hover:bg-danger-700" @click="removeCover" :title="$t('travel.attraction.images.removeCoverTitle')">×</button>
           </div>
-          <div v-else class="w-[80px] h-[60px] flex-shrink-0 border border-dashed border-default rounded flex items-center justify-center text-[10px] text-muted">无封面</div>
+          <div v-else class="w-[80px] h-[60px] flex-shrink-0 border border-dashed border-default rounded flex items-center justify-center text-[10px] text-muted">{{ $t('travel.attraction.images.noCover') }}</div>
           <input ref="coverInput" type="file" accept=".jpg,.jpeg,.png,.webp" class="hidden" @change="(e: any) => e.target.files[0] && uploadCover(e.target.files[0])" />
-          <BaseButton size="sm" intent="secondary" :disabled="imageBusy === 'cover'" @click="coverInput?.click()">{{ imageBusy === 'cover' ? '上传中...' : (editingCover ? '替换封面' : '上传封面') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" :disabled="imageBusy === 'cover'" @click="coverInput?.click()">{{ imageBusy === 'cover' ? $t('travel.attraction.images.uploading') : (editingCover ? $t('travel.attraction.images.replaceCover') : $t('travel.attraction.images.uploadCover')) }}</BaseButton>
         </div>
         <!-- 图集 -->
         <div class="flex items-start gap-3">
-          <span class="text-xs text-muted w-12 flex-shrink-0 pt-1">图集</span>
+          <span class="text-xs text-muted w-12 flex-shrink-0 pt-1">{{ $t('travel.attraction.images.gallery') }}</span>
           <div class="flex-1 flex flex-wrap gap-2 items-center">
             <div v-for="fid in editingGallery" :key="fid" class="relative w-[60px] h-[60px]">
               <img :src="`/api/files/${fid}/download`" :alt="fid" class="w-full h-full object-cover rounded border border-default" />
-              <button class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-danger-600 text-white text-xs leading-none hover:bg-danger-700" @click="removeGallery(fid)" title="删除">×</button>
+              <button class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-danger-600 text-white text-xs leading-none hover:bg-danger-700" @click="removeGallery(fid)" :title="$t('travel.attraction.images.removeGalleryTitle')">×</button>
             </div>
-            <div v-if="!editingGallery.length" class="text-[11px] text-muted py-3">无图集</div>
+            <div v-if="!editingGallery.length" class="text-[11px] text-muted py-3">{{ $t('travel.attraction.images.noGallery') }}</div>
             <input ref="galleryInput" type="file" accept=".jpg,.jpeg,.png,.webp" class="hidden" multiple @change="(e: any) => handleGalleryFiles(e.target.files)" />
-            <BaseButton size="sm" intent="secondary" :disabled="imageBusy === 'gallery'" @click="galleryInput?.click()">{{ imageBusy === 'gallery' ? '上传中...' : '追加图集' }}</BaseButton>
+            <BaseButton size="sm" intent="secondary" :disabled="imageBusy === 'gallery'" @click="galleryInput?.click()">{{ imageBusy === 'gallery' ? $t('travel.attraction.images.uploading') : $t('travel.attraction.images.addGallery') }}</BaseButton>
           </div>
         </div>
         <div v-if="imageError" class="text-danger-600 text-xs mt-2">{{ imageError }}</div>
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">景点信息</label>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.info') }}</label>
         <MyTextarea
           v-model="form.info"
           :rows="6"
           :min-height="'160px'"
           enable-preview
           :textarea-class="'text-[13px] box-border font-inherit'"
-          placeholder="景点详细信息"
+          :placeholder="$t('travel.attraction.placeholder.info')"
         />
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">门票价格</label>
-        <textarea v-model="form.ticket_table" rows="6" placeholder="门票价格信息" class="w-full p-2 border border-default rounded text-[13px] box-border font-inherit"></textarea>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.ticket') }}</label>
+        <textarea v-model="form.ticket_table" rows="6" :placeholder="$t('travel.attraction.placeholder.ticket')" class="w-full p-2 border border-default rounded text-[13px] box-border font-inherit"></textarea>
       </div>
       <div class="mt-4">
-        <label class="text-sm text-muted mb-1 block">项目/服务价格</label>
-        <textarea v-model="form.project_table" rows="6" placeholder="项目或服务价格信息" class="w-full p-2 border border-default rounded text-[13px] box-border font-inherit"></textarea>
+        <label class="text-sm text-muted mb-1 block">{{ $t('travel.attraction.field.project') }}</label>
+        <textarea v-model="form.project_table" rows="6" :placeholder="$t('travel.attraction.placeholder.project')" class="w-full p-2 border border-default rounded text-[13px] box-border font-inherit"></textarea>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showModal = false">取消</BaseButton>
-        <BaseButton :disabled="savingItem" @click="handleSave">保存</BaseButton>
+        <BaseButton intent="secondary" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="savingItem" @click="handleSave">{{ $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 景点详情弹窗 -->
-    <BaseModal v-model="detailVisible" :title="detailData.title || '景点详情'" size="xl" mode="view">
+    <BaseModal v-model="detailVisible" :title="detailData.title || $t('travel.attraction.detail.title')" size="xl" mode="view">
       <div v-if="detailData.info" class="mb-4">
-        <h4 class="m-0 mb-2 text-sm text-muted">景点信息</h4>
+        <h4 class="m-0 mb-2 text-sm text-muted">{{ $t('travel.attraction.detail.infoTitle') }}</h4>
         <pre class="bg-surface p-3 rounded whitespace-pre-wrap break-words text-[13px] leading-relaxed m-0 font-inherit">{{ detailData.info }}</pre>
       </div>
       <div v-if="galleryImageIds.length" class="mb-4">
-        <h4 class="m-0 mb-2 text-sm text-muted">图片（封面 + 图集）</h4>
+        <h4 class="m-0 mb-2 text-sm text-muted">{{ $t('travel.attraction.detail.imagesTitle') }}</h4>
         <div class="grid grid-cols-3 gap-2">
           <div v-for="fid in galleryImageIds" :key="fid" class="aspect-square overflow-hidden rounded border border-default">
             <img
@@ -176,30 +176,30 @@
         </div>
       </div>
       <div v-if="detailData.ticket_table" class="mb-4">
-        <h4 class="m-0 mb-2 text-sm text-muted">门票价格</h4>
+        <h4 class="m-0 mb-2 text-sm text-muted">{{ $t('travel.attraction.detail.ticketTitle') }}</h4>
         <pre class="bg-surface p-3 rounded whitespace-pre-wrap break-words text-[13px] leading-relaxed m-0 font-inherit">{{ detailData.ticket_table }}</pre>
       </div>
       <div v-if="detailData.project_table" class="mb-4">
-        <h4 class="m-0 mb-2 text-sm text-muted">项目/服务价格</h4>
+        <h4 class="m-0 mb-2 text-sm text-muted">{{ $t('travel.attraction.detail.projectTitle') }}</h4>
         <pre class="bg-surface p-3 rounded whitespace-pre-wrap break-words text-[13px] leading-relaxed m-0 font-inherit">{{ detailData.project_table }}</pre>
       </div>
       <div v-if="!detailData.info && !detailData.ticket_table && !detailData.project_table" class="p-5 text-center text-muted">
-        暂无详细信息
+        {{ $t('travel.attraction.detail.empty') }}
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="detailVisible = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="detailVisible = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 景点知识库导入结果弹窗 -->
-    <BaseModal v-model="showImportResult" title="导入景点知识库结果" size="md" mode="view">
-      <p>共解析 <strong>{{ importResult?.total_attractions || 0 }}</strong> 个景点，新增 <strong>{{ importResult?.imported || 0 }}</strong> 条，跳过 <strong>{{ importResult?.skipped || 0 }}</strong> 条</p>
+    <BaseModal v-model="showImportResult" :title="$t('travel.import.attractionTitle')" size="md" mode="view">
+      <p>{{ $t('travel.import.attractionSummary', { total: importResult?.total_attractions || 0, imported: importResult?.imported || 0, skipped: importResult?.skipped || 0 }) }}</p>
       <div v-if="importResult?.errors?.length" class="mt-3">
-        <div class="text-[13px] text-danger-600 mb-1">错误信息：</div>
+        <div class="text-[13px] text-danger-600 mb-1">{{ $t('travel.import.errorLabel') }}</div>
         <div v-for="err in importResult.errors.slice(0, 10)" :key="err" class="text-danger-600 text-xs">{{ err }}</div>
       </div>
       <template #footer>
-        <BaseButton @click="showImportResult = false">确定</BaseButton>
+        <BaseButton @click="showImportResult = false">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
 
@@ -214,6 +214,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   searchAttractionsKB, listAttractionsKB, getAttractionKB,
   deleteAttractionKB, batchDeleteAttractionsKB, updateAttractionKB,
@@ -235,17 +236,19 @@ const { selectedArr, isAllSelected, toggleAll, clearSelection } = useTableSelect
 
 const pageSize = ref(20)
 
-const columns = [
+const { t } = useI18n()
+
+const columns = computed(() => [
   { key: 'checkbox', label: '', width: '40px' },
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'cover', label: '封面', width: '80px' },
-  { key: 'title', label: '景点名称' },
-  { key: 'region', label: '区域', tooltip: (row: any) => row.metadata?.region || '-' },
-  { key: 'category_cn', label: '类型', tooltip: (row: any) => row.metadata?.category_cn || '-' },
-  { key: 'source_file', label: '来源文件' },
-  { key: 'info', label: '摘要' },
-  { key: 'actions', label: '操作', width: '140px' },
-]
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'cover', label: t('travel.attraction.columns.cover'), width: '80px' },
+  { key: 'title', label: t('travel.attraction.columns.title') },
+  { key: 'region', label: t('travel.attraction.columns.region'), tooltip: (row: any) => row.metadata?.region || '-' },
+  { key: 'category_cn', label: t('travel.attraction.columns.category'), tooltip: (row: any) => row.metadata?.category_cn || '-' },
+  { key: 'source_file', label: t('travel.attraction.columns.sourceFile') },
+  { key: 'info', label: t('travel.attraction.columns.summary') },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
+])
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const { importing, showImportResult, importResult, handleImport, triggerFileInput } = useAttractionKBImport(loadAll)
@@ -324,7 +327,7 @@ function onCoverError(ev: Event, row: any) {
   const parent = target.parentElement
   if (parent) {
     parent.classList.add('flex', 'items-center', 'justify-center')
-    parent.innerHTML = '<span class="text-muted text-[10px]">失败</span>'
+    parent.innerHTML = `<span class="text-muted text-[10px]">${t('travel.attraction.coverFailed')}</span>`
   }
   console.warn('[AttractionManager] 封面图加载失败', row?.doc_id)
 }
@@ -427,7 +430,7 @@ async function uploadCover(file: File) {
       editingItem.value.metadata.images.cover = res.cover
     }
   } catch (e: any) {
-    imageError.value = e?.message || '封面上传失败'
+    imageError.value = e?.message || t('travel.attraction.imageError.uploadCover')
   } finally {
     imageBusy.value = null
     if (coverInput.value) coverInput.value.value = ''
@@ -436,7 +439,7 @@ async function uploadCover(file: File) {
 
 async function removeCover() {
   if (!editingItem.value) return
-  if (!confirm('确定删除封面图？')) return
+  if (!confirm(t('travel.attraction.confirmRemoveCover'))) return
   imageBusy.value = 'cover'
   imageError.value = ''
   try {
@@ -446,7 +449,7 @@ async function removeCover() {
       editingItem.value.metadata.images.cover = null
     }
   } catch (e: any) {
-    imageError.value = e?.message || '封面删除失败'
+    imageError.value = e?.message || t('travel.attraction.imageError.removeCover')
   } finally {
     imageBusy.value = null
   }
@@ -469,7 +472,7 @@ async function handleGalleryFiles(files: FileList) {
       }
     }
   } catch (e: any) {
-    imageError.value = e?.message || '图集上传失败'
+    imageError.value = e?.message || t('travel.attraction.imageError.uploadGallery')
   } finally {
     imageBusy.value = null
     if (galleryInput.value) galleryInput.value.value = ''
@@ -478,7 +481,7 @@ async function handleGalleryFiles(files: FileList) {
 
 async function removeGallery(fid: string) {
   if (!editingItem.value) return
-  if (!confirm('确定从图集删除这张图？')) return
+  if (!confirm(t('travel.attraction.confirmRemoveGallery'))) return
   imageError.value = ''
   try {
     const res = await patchAttractionImage(editingItem.value.doc_id, 'remove_gallery_file_id', { file_id: fid })
@@ -487,7 +490,7 @@ async function removeGallery(fid: string) {
       editingItem.value.metadata.images.gallery = [...res.gallery]
     }
   } catch (e: any) {
-    imageError.value = e?.message || '图集删除失败'
+    imageError.value = e?.message || t('travel.attraction.imageError.removeGallery')
   }
 }
 
@@ -514,7 +517,7 @@ async function handleSave() {
     }
   } catch (e) {
     console.error('保存失败', e)
-    alert('保存失败，请检查数据')
+    alert(t('travel.confirm.saveFailedCheckData'))
   } finally {
     savingItem.value = false
   }
@@ -522,7 +525,7 @@ async function handleSave() {
 
 async function handleDelete(item: any) {
   if (deletingItem.value) return
-  if (!confirm(`确定删除景点「${item.title}」？`)) return
+  if (!confirm(t('travel.attraction.confirmDelete', { name: item.title }))) return
   deletingItem.value = true
   try {
     await deleteAttractionKB(item.doc_id)
@@ -534,7 +537,7 @@ async function handleDelete(item: any) {
     }
   } catch (e) {
     console.error('删除失败', e)
-    alert('删除失败')
+    alert(t('travel.confirm.deleteFailed'))
   } finally {
     deletingItem.value = false
   }
@@ -543,7 +546,7 @@ async function handleDelete(item: any) {
 async function handleBatchDelete() {
   if (batchDeleting.value) return
   const count = selectedArr.value.length
-  if (!confirm(`确定删除选中的 ${count} 个景点？`)) return
+  if (!confirm(t('travel.confirm.batchDelete', { count, name: t('travel.attraction.entity') }))) return
   batchDeleting.value = true
   try {
     await batchDeleteAttractionsKB([...selectedArr.value])
@@ -555,7 +558,7 @@ async function handleBatchDelete() {
     }
   } catch (e) {
     console.error('批量删除失败', e)
-    alert('批量删除失败')
+    alert(t('travel.confirm.batchDeleteFailed'))
   } finally {
     batchDeleting.value = false
   }
@@ -566,7 +569,7 @@ async function handleExport() {
     await exportAttractions()
   } catch (e) {
     console.error('导出失败', e)
-    alert('导出失败')
+    alert(t('travel.confirm.exportFailed'))
   }
 }
 

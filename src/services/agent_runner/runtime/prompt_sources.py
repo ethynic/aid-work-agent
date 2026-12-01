@@ -174,6 +174,9 @@ class PromptSources:
         """
         if self.mode == AgentMode.MASTER:
             base_prompt = self._build_base_system_prompt(include_delegation=True, user=user)
+            # 语言跟随规则（设计 §6 L3）：拼在渠道级额外提示词之前；
+            # master 无租户 extra_prompt 概念，直接追加
+            base_prompt = base_prompt + self._build_language_rule()
         else:
             subagent_constraint = ""
             if self.subagent_config:
@@ -218,6 +221,10 @@ class PromptSources:
                         lines.append("调用时必须传入正确的 source_type 参数。")
                     subagent_constraint += "\n".join(lines)
 
+            # 语言跟随规则（设计 §6 L3）：拼在「租户定制需求」之前，
+            # 使租户扩展提示词可显式覆盖回复语言（如外贸智能体强制英文）
+            subagent_constraint += self._build_language_rule()
+
             # 加载租户定制 extra.md
             extra_content = self._load_extra_md()
             if extra_content:
@@ -252,6 +259,31 @@ class PromptSources:
         if extra_system_prompt:
             base_prompt = base_prompt + "\n" + extra_system_prompt
         return base_prompt
+
+    def _build_language_rule(self) -> str:
+        """语言跟随规则（设计文档 §6 L3，2026-12-01 上线）。
+
+        兜底语言按 agent 默认链解析（tenant_agent_instances.default_locale >
+        tenants.default_locale > zh-CN，不含用户偏好——用户输入语言始终优先，
+        用户偏好只决定 UI 壳层）。DB 解析失败 fail-open 用默认中文。
+        """
+        from src.services.locale_resolver import locale_display_name, resolve_agent_default_locale
+
+        agent_id = getattr(self.subagent_config, "agent_id", None) if self.subagent_config else None
+        try:
+            fallback_locale = resolve_agent_default_locale(
+                self._get_effective_tenant_id(), agent_id
+            )
+        except Exception as e:
+            logger.opt(exception=True).warning(f"语言规则兜底语言解析失败（用默认中文）: {e}")
+            fallback_locale = "zh-CN"
+        fallback_name = locale_display_name(fallback_locale)
+        return (
+            "\n\n## 语言要求\n\n"
+            "始终使用用户消息的主要语言回复；用户中英混用时，跟随最后一条用户消息的主要语言；"
+            "专有名词、代码、工具名保持原文。用户输入语言不明确（空输入、主动推送等无用户"
+            f"输入场景）时，使用{fallback_name}回复。"
+        )
 
     def _source_section(self) -> str:
         """注入对话来源标识：模型据此分支提问形式（ask_user 适用范围按来源区分）。"""

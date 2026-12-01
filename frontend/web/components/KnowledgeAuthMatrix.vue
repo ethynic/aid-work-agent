@@ -1,17 +1,17 @@
 <template>
   <BaseModal
     :model-value="modelValue"
-    title="访问授权"
+    :title="$t('knowledge.auth.title')"
     size="xl"
     mode="edit"
     :is-dirty="isDirty"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="mb-3 text-xs text-muted">
-      按一级分类授权，一级分类下的子分类继承所属一级分类的授权。半选 = 该数字员工未配置授权（默认可访问全部栏目）；勾选 = 允许访问该栏目；取消勾选 = 不允许。修改后点击「保存」生效。
+      {{ $t('knowledge.auth.helpText') }}
     </div>
 
-    <div v-if="isLoading" class="flex items-center justify-center py-12 text-sm text-muted">加载中...</div>
+    <div v-if="isLoading" class="flex items-center justify-center py-12 text-sm text-muted">{{ $t('common.state.loading') }}</div>
     <div v-else-if="loadError" class="flex items-center justify-center py-12 text-sm text-danger-600">{{ loadError }}</div>
     <div v-else class="table-scroll-wrapper">
       <BaseTable :columns="columns" :data="matrixRows" row-key="source_type" table-fixed>
@@ -32,25 +32,26 @@
         <template v-for="a in agents" :key="a.agentId" #[agentHeaderSlot(a)]>
           <div class="flex flex-col items-center gap-1">
             <span class="text-xs font-medium text-default normal-case tracking-normal">{{ a.name }}</span>
-            <BaseBadge v-if="isAgentDirty(a)" intent="warning">未保存</BaseBadge>
-            <BaseBadge v-else-if="a.configured" intent="info">已配置</BaseBadge>
-            <BaseBadge v-else intent="neutral">默认全部</BaseBadge>
+            <BaseBadge v-if="isAgentDirty(a)" intent="warning">{{ $t('knowledge.auth.unsaved') }}</BaseBadge>
+            <BaseBadge v-else-if="a.configured" intent="info">{{ $t('knowledge.auth.configured') }}</BaseBadge>
+            <BaseBadge v-else intent="neutral">{{ $t('knowledge.auth.defaultAll') }}</BaseBadge>
           </div>
         </template>
-        <template #empty>暂无数字员工或一级栏目</template>
+        <template #empty>{{ $t('knowledge.auth.empty') }}</template>
       </BaseTable>
     </div>
 
     <template #footer>
       <span v-if="saveError" class="mr-auto text-xs text-danger-600">{{ saveError }}</span>
-      <BaseButton intent="secondary" @click="handleCloseClick">关闭</BaseButton>
-      <BaseButton :disabled="!isDirty || saving" @click="handleSave">{{ saving ? '保存中...' : '保存' }}</BaseButton>
+      <BaseButton intent="secondary" @click="handleCloseClick">{{ $t('common.button.close') }}</BaseButton>
+      <BaseButton :disabled="!isDirty || saving" @click="handleSave">{{ saving ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
     </template>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
@@ -88,6 +89,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const toast = useToast()
+const { t } = useI18n()
 const agents = ref<AgentState[]>([])
 const isLoading = ref(false)
 const loadError = ref('')
@@ -99,7 +101,7 @@ const matrixRows = computed(() =>
 )
 
 const columns = computed(() => [
-  { key: 'name', label: '栏目', width: '180px' },
+  { key: 'name', label: t('knowledge.auth.columnCategory'), width: '180px' },
   ...agents.value.map(a => ({ key: a.agentId, label: a.name, width: '120px' })),
 ])
 
@@ -143,7 +145,7 @@ async function loadMatrix() {
       }
     }))
   } catch (e: any) {
-    loadError.value = `${e?.message || '加载失败'}（仅租户管理员可操作）`
+    loadError.value = `${e?.message || t('knowledge.auth.loadFailed')}${t('knowledge.auth.tenantAdminOnly')}`
   } finally {
     isLoading.value = false
   }
@@ -158,7 +160,7 @@ function handleCellClick(st: AgentState, sourceType: string, ev?: Event) {
   saveError.value = ''
   if (!st.configured) {
     const catName = matrixRows.value.find(r => r.source_type === sourceType)?.display_name || sourceType
-    if (!confirm(`「${st.name}」当前允许访问全部栏目。勾选后将转为仅允许显式勾选的栏目（首次仅勾选「${catName}」），可继续调整其他格子。确定？`)) {
+    if (!confirm(t('knowledge.auth.firstConfigureConfirm', { name: st.name, category: catName }))) {
       // confirm 取消时无状态变化、无重渲染，需手动还原浏览器已翻转的 checkbox 视觉状态
       const el = ev?.target as HTMLInputElement | undefined
       if (el) {
@@ -192,20 +194,20 @@ async function handleSave() {
           }))
         : []
       const res = await setSubagentKnowledgeSources(props.tenantId, st.agentId, [...ownItems, ...st.sharedItems])
-      if (!res.success) throw new Error(res.error || `保存「${st.name}」授权失败`)
+      if (!res.success) throw new Error(res.error || t('knowledge.auth.saveAuthFailed', { name: st.name }))
       st.initialConfigured = st.configured
       st.initialChecked = [...st.checked]
     }
-    toast.success('访问授权保存成功')
+    toast.success(t('knowledge.auth.saveSuccess'))
   } catch (e: any) {
-    saveError.value = e?.message || '保存失败'
+    saveError.value = e?.message || t('knowledge.auth.saveFailed')
   } finally {
     saving.value = false
   }
 }
 
 function handleCloseClick() {
-  if (isDirty.value && !confirm('有未保存的修改，确定关闭？')) return
+  if (isDirty.value && !confirm(t('knowledge.auth.unsavedCloseConfirm'))) return
   emit('update:modelValue', false)
 }
 

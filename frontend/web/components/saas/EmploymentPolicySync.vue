@@ -11,32 +11,32 @@
     <div class="page-content p-6 space-y-6 overflow-y-auto">
       <!-- 数据源未开通空态（开通入口：portal 企业管理「数据源」页签） -->
       <div v-if="sourceNotFound" class="bg-warning-50 border border-warning-200 rounded-lg p-4 text-sm text-warning-800">
-        <p class="font-medium mb-1">本租户尚未开通「{{ title }}」数据源</p>
-        <p class="text-warning-700">请联系平台管理员在管理后台「企业管理 → 数据源」中开通后再使用本页面。</p>
+        <p class="font-medium mb-1">{{ $t('saasMisc.sync.sourceNotFoundTitle', { title }) }}</p>
+        <p class="text-warning-700">{{ $t('saasMisc.sync.sourceNotFoundBody') }}</p>
       </div>
 
       <template v-else>
         <!-- ==================== 源设置 ==================== -->
         <div class="bg-surface rounded-lg border border-default p-5">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-base font-medium text-default">同步设置</h2>
+            <h2 class="text-base font-medium text-default">{{ $t('saasMisc.sync.settingsTitle') }}</h2>
             <div class="flex items-center gap-2">
-              <BaseButton intent="ghost" size="sm" :disabled="sourceLoading" @click="loadSource">刷新</BaseButton>
+              <BaseButton intent="ghost" size="sm" :disabled="sourceLoading" @click="loadSource">{{ $t('common.button.refresh') }}</BaseButton>
               <BaseButton
                 size="sm"
                 :disabled="sourceLoading || triggerLoading"
                 @click="handleTrigger"
               >
-                {{ triggerLoading ? '提交中...' : '立即同步' }}
+                {{ triggerLoading ? $t('saasMisc.sync.submitting') : $t('saasMisc.sync.syncNow') }}
               </BaseButton>
             </div>
           </div>
 
-          <div v-if="sourceLoading" class="text-center py-6 text-muted text-sm">加载中...</div>
+          <div v-if="sourceLoading" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
           <template v-else-if="source">
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label class="block text-xs font-medium text-muted mb-1">同步方式</label>
+                <label class="block text-xs font-medium text-muted mb-1">{{ $t('saasMisc.sync.syncMode') }}</label>
                 <BaseSelect
                   :model-value="source.enabled ? 'auto' : 'manual'"
                   size="sm"
@@ -44,12 +44,12 @@
                   class="max-w-44"
                   @update:model-value="onSyncModeChange"
                 >
-                  <option value="auto">自动同步（按频率定时）</option>
-                  <option value="manual">仅手动同步</option>
+                  <option value="auto">{{ $t('saasMisc.sync.autoMode') }}</option>
+                  <option value="manual">{{ $t('saasMisc.sync.manualMode') }}</option>
                 </BaseSelect>
               </div>
               <div>
-                <label class="block text-xs font-medium text-muted mb-1">同步频率</label>
+                <label class="block text-xs font-medium text-muted mb-1">{{ $t('saasMisc.sync.interval') }}</label>
                 <BaseSelect
                   :model-value="intervalChoice"
                   size="sm"
@@ -58,23 +58,23 @@
                   @update:model-value="onIntervalChange"
                 >
                   <option v-if="!INTERVAL_OPTIONS.some((o) => o.value === intervalChoice)" :value="intervalChoice">
-                    每 {{ intervalChoice }} 小时
+                    {{ $t('saasMisc.sync.everyNHours', { n: intervalChoice }) }}
                   </option>
                   <option v-for="opt in INTERVAL_OPTIONS" :key="opt.value" :value="opt.value">
                     {{ opt.label }}
                   </option>
                 </BaseSelect>
-                <p v-if="!source.enabled" class="text-xs text-muted mt-1">仅手动模式下不按频率运行</p>
+                <p v-if="!source.enabled" class="text-xs text-muted mt-1">{{ $t('saasMisc.sync.manualNoSchedule') }}</p>
               </div>
               <div>
-                <label class="block text-xs font-medium text-muted mb-1">最近同步</label>
-                <p class="text-sm text-default">{{ formatTime(source.last_sync_at) || '尚未同步' }}</p>
+                <label class="block text-xs font-medium text-muted mb-1">{{ $t('saasMisc.sync.lastSync') }}</label>
+                <p class="text-sm text-default">{{ formatTime(source.last_sync_at) || $t('saasMisc.sync.neverSynced') }}</p>
               </div>
             </div>
 
             <!-- 入库范围（六分类开关；sccy 单表全量无范围开关） -->
             <div v-if="hasScope" class="mt-4">
-              <label class="block text-xs font-medium text-muted mb-2">入库范围（取消勾选的分类将在下一轮同步从知识库下架）</label>
+              <label class="block text-xs font-medium text-muted mb-2">{{ $t('saasMisc.employment.scopeLabel') }}</label>
               <div class="flex items-center gap-4 flex-wrap">
                 <label
                   v-for="opt in SYNC_TABLE_OPTIONS"
@@ -95,18 +95,18 @@
                   :disabled="savingSource || !scopeDirty"
                   @click="handleSaveScope"
                 >
-                  {{ savingSource ? '保存中...' : scopeDirty ? '保存范围' : '已保存' }}
+                  {{ savingSource ? $t('common.state.saving') : scopeDirty ? $t('saasMisc.employment.saveScope') : $t('saasMisc.sync.savedLabel') }}
                 </BaseButton>
               </div>
-              <p class="text-xs text-muted mt-1">全部勾选等价于全量同步；至少保留一个分类。</p>
+              <p class="text-xs text-muted mt-1">{{ $t('saasMisc.employment.scopeHint') }}</p>
             </div>
-            <div v-else class="mt-4 text-xs text-muted">入库范围：全部政策文章（单表全量比对）</div>
+            <div v-else class="mt-4 text-xs text-muted">{{ $t('saasMisc.employment.scopeAll') }}</div>
 
             <div
               v-if="source.last_error"
               class="mt-3 rounded-lg bg-danger-50 border border-danger-200 p-3 text-xs text-danger-800"
             >
-              最近错误：{{ source.last_error }}
+              {{ $t('saasMisc.sync.lastError', { error: source.last_error }) }}
             </div>
             <p v-if="sourceSavedTip" class="mt-2 text-xs text-success-700">{{ sourceSavedTip }}</p>
             <p v-if="sourceError" class="mt-2 text-xs text-danger-600">{{ sourceError }}</p>
@@ -116,10 +116,10 @@
         <!-- ==================== 运行账本 ==================== -->
         <div class="bg-surface rounded-lg border border-default p-5">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-base font-medium text-default">运行记录</h2>
-            <BaseButton intent="ghost" size="sm" @click="loadRuns">刷新</BaseButton>
+            <h2 class="text-base font-medium text-default">{{ $t('saasMisc.sync.runsTitle') }}</h2>
+            <BaseButton intent="ghost" size="sm" @click="loadRuns">{{ $t('common.button.refresh') }}</BaseButton>
           </div>
-          <div v-if="runsLoading" class="text-center py-8 text-muted text-sm">加载中...</div>
+          <div v-if="runsLoading" class="text-center py-8 text-muted text-sm">{{ $t('common.state.loading') }}</div>
           <template v-else>
             <BaseTable :columns="runColumns" :data="runs" row-key="id" :on-row-click="toggleRunDetail">
               <template #status="{ row }">
@@ -128,35 +128,34 @@
               <template #trigger_type="{ row }">{{ triggerLabel(row.trigger_type) }}</template>
               <template #counts="{ row }">
                 <span class="text-xs text-muted">
-                  新增 {{ row.new_count ?? 0 }} · 更新 {{ row.updated_count ?? 0 }} · 跳过 {{ row.skipped_count ?? 0 }}
-                  · 下架 {{ row.deleted_count ?? 0 }} · 恢复 {{ row.restored_count ?? 0 }} · 失败 {{ row.failed_count ?? 0 }}
+                  {{ $t('saasMisc.sync.countsLine', { added: row.new_count ?? 0, updated: row.updated_count ?? 0, skipped: row.skipped_count ?? 0, removed: row.deleted_count ?? 0, restored: row.restored_count ?? 0, failed: row.failed_count ?? 0 }) }}
                 </span>
               </template>
               <template #usage="{ row }">
                 <span class="text-xs text-muted">
-                  嵌入 {{ row.embedding_tokens ?? 0 }} tokens · {{ row.credits_charged ?? 0 }} 积分
+                  {{ $t('saasMisc.sync.embedLine', { tokens: row.embedding_tokens ?? 0, credits: row.credits_charged ?? 0 }) }}
                 </span>
               </template>
               <template #created_at="{ row }">{{ formatTime(row.created_at) }}</template>
               <template #expand="{ row }">
-                <span class="text-primary-600 text-xs">{{ expandedRunId === row.id ? '收起明细 ▲' : '展开明细 ▼' }}</span>
+                <span class="text-primary-600 text-xs">{{ expandedRunId === row.id ? $t('saasMisc.sync.collapse') : $t('saasMisc.sync.expand') }}</span>
               </template>
             </BaseTable>
-            <p v-if="runs.length === 0" class="text-center text-sm text-muted py-6">暂无运行记录</p>
+            <p v-if="runs.length === 0" class="text-center text-sm text-muted py-6">{{ $t('saasMisc.sync.runsEmpty') }}</p>
 
             <div v-if="expandedRunId" class="mt-3 rounded-lg border border-default bg-canvas p-3">
-              <div v-if="itemsLoading" class="text-center py-4 text-muted text-sm">加载明细中...</div>
+              <div v-if="itemsLoading" class="text-center py-4 text-muted text-sm">{{ $t('saasMisc.sync.loadingItems') }}</div>
               <template v-else>
-                <p v-if="runItems.length === 0" class="text-center text-xs text-muted py-4">无明细</p>
+                <p v-if="runItems.length === 0" class="text-center text-xs text-muted py-4">{{ $t('saasMisc.sync.itemsEmpty') }}</p>
                 <div v-else class="max-h-72 overflow-y-auto">
                   <table class="w-full text-xs">
                     <thead>
                       <tr class="text-left text-muted border-b border-default">
-                        <th class="py-1.5 pr-3">条目</th>
-                        <th class="py-1.5 pr-3">动作</th>
-                        <th class="py-1.5 pr-3">状态</th>
-                        <th class="py-1.5 pr-3">嵌入 tokens</th>
-                        <th class="py-1.5">错误</th>
+                        <th class="py-1.5 pr-3">{{ $t('saasMisc.sync.th.item') }}</th>
+                        <th class="py-1.5 pr-3">{{ $t('saasMisc.sync.th.action') }}</th>
+                        <th class="py-1.5 pr-3">{{ $t('saasMisc.sync.th.status') }}</th>
+                        <th class="py-1.5 pr-3">{{ $t('saasMisc.sync.th.tokens') }}</th>
+                        <th class="py-1.5">{{ $t('saasMisc.sync.th.error') }}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -183,6 +182,7 @@
 
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -201,6 +201,7 @@ import {
   type SyncSource,
 } from '@/api/employmentSync'
 import { useTenantAuth } from '@/composables/useTenantAuth'
+import { getDisplayLocale } from '@/i18n'
 
 const props = defineProps<{
   /** 后端模块路径（lyjy-employment / sccy-policy） */
@@ -211,6 +212,7 @@ const props = defineProps<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
@@ -233,14 +235,14 @@ async function handleLogout() {
 
 // ==================== 源设置 ====================
 
-const INTERVAL_OPTIONS = [
-  { value: '1', label: '每小时' },
-  { value: '6', label: '每 6 小时' },
-  { value: '12', label: '每 12 小时' },
-  { value: '24', label: '每天' },
-  { value: '48', label: '每 2 天' },
-  { value: '168', label: '每周' },
-]
+const INTERVAL_OPTIONS = computed(() => [
+  { value: '1', label: t('saasMisc.sync.intervalOptions.hourly') },
+  { value: '6', label: t('saasMisc.sync.intervalOptions.h6') },
+  { value: '12', label: t('saasMisc.sync.intervalOptions.h12') },
+  { value: '24', label: t('saasMisc.sync.intervalOptions.daily') },
+  { value: '48', label: t('saasMisc.sync.intervalOptions.d2') },
+  { value: '168', label: t('saasMisc.sync.intervalOptions.weekly') },
+])
 
 const sourceLoading = ref(false)
 const sourceNotFound = ref(false)
@@ -317,7 +319,7 @@ async function onSyncModeChange(mode: string | number) {
   if (wantAuto === source.value.enabled) return
   await saveSourcePatch(
     { enabled: wantAuto },
-    wantAuto ? '已切换为自动同步' : '已切换为仅手动同步',
+    wantAuto ? t('saasMisc.sync.switchedAuto') : t('saasMisc.sync.switchedManual'),
   )
 }
 
@@ -328,7 +330,7 @@ async function onIntervalChange(value: string) {
   const hours = parseInt(value, 10)
   if (!hours || hours === source.value.sync_interval_hours) return
   intervalChoice.value = value
-  await saveSourcePatch({ sync_interval_hours: hours }, `同步频率已改为每 ${hours} 小时`)
+  await saveSourcePatch({ sync_interval_hours: hours }, t('saasMisc.sync.intervalChanged', { n: hours }))
   if (sourceError.value) intervalChoice.value = previous
 }
 
@@ -345,15 +347,15 @@ function toggleScope(tableId: string) {
 async function handleSaveScope() {
   if (savingSource.value) return
   if (!draftScope.value.size) {
-    toast.error('至少保留一个分类（如需整体停用请联系平台管理员）')
+    toast.error(t('saasMisc.employment.minOneCategory'))
     return
   }
   if (draftScope.value.size === ALL_SCOPE_IDS.length) {
-    await saveSourcePatch({ selection_mode: 'all' }, '已恢复全量同步')
+    await saveSourcePatch({ selection_mode: 'all' }, t('saasMisc.employment.restoredAll'))
   } else {
     await saveSourcePatch(
       { selected_ids: [...draftScope.value] },
-      `入库范围已保存（${draftScope.value.size} 个分类），下一轮同步生效`,
+      t('saasMisc.employment.scopeSaved', { count: draftScope.value.size }),
     )
   }
 }
@@ -364,9 +366,9 @@ async function handleTrigger() {
   try {
     const resp = await triggerSource(props.modulePath)
     if (resp.run.deduped) {
-      toast.info('已有同步任务在队列中，无需重复触发')
+      toast.info(t('saasMisc.sync.queueDuplicated'))
     } else {
-      toast.success('已加入同步队列，可在运行记录中查看进度')
+      toast.success(t('saasMisc.sync.queued'))
     }
     loadRuns()
   } catch (e) {
@@ -384,15 +386,15 @@ const expandedRunId = ref<number | null>(null)
 const itemsLoading = ref(false)
 const runItems = ref<SyncRunItem[]>([])
 
-const runColumns: TableColumn[] = [
+const runColumns = computed<TableColumn[]>(() => [
   { key: 'id', label: 'ID' },
-  { key: 'status', label: '状态' },
-  { key: 'trigger_type', label: '触发' },
-  { key: 'counts', label: '条目计数' },
-  { key: 'usage', label: '用量 / 计费' },
-  { key: 'created_at', label: '时间' },
+  { key: 'status', label: t('saasMisc.sync.col.status') },
+  { key: 'trigger_type', label: t('saasMisc.sync.col.trigger') },
+  { key: 'counts', label: t('saasMisc.employment.countsLabel') },
+  { key: 'usage', label: t('saasMisc.sync.col.usage') },
+  { key: 'created_at', label: t('saasMisc.sync.col.time') },
   { key: 'expand', label: '' },
-]
+])
 
 async function loadRuns() {
   runsLoading.value = true
@@ -428,13 +430,13 @@ function toggleRunDetail(row: Record<string, any>) {
 
 function runStatusLabel(status: string): string {
   const map: Record<string, string> = {
-    queued: '排队中',
-    running: '进行中',
-    success: '成功',
-    partial_failed: '部分失败',
-    failed: '失败',
-    skipped_no_credit: '余额不足',
-    interrupted: '已中断',
+    queued: t('saasMisc.sync.runStatus.queued'),
+    running: t('saasMisc.sync.runStatus.running'),
+    success: t('saasMisc.sync.runStatus.success'),
+    partial_failed: t('saasMisc.sync.runStatus.partialFailed'),
+    failed: t('saasMisc.sync.runStatus.failed'),
+    skipped_no_credit: t('saasMisc.sync.runStatus.noCredit'),
+    interrupted: t('saasMisc.sync.runStatus.interrupted'),
   }
   return map[status] || status
 }
@@ -455,21 +457,21 @@ function itemStatusIntent(status: string | null): 'success' | 'danger' | 'warnin
 
 function triggerLabel(trigger: string): string {
   const map: Record<string, string> = {
-    manual: '手动',
-    scheduled: '定时',
-    reconcile: '每日对账',
-    retry: '重试',
+    manual: t('saasMisc.sync.trigger.manual'),
+    scheduled: t('saasMisc.sync.trigger.scheduled'),
+    reconcile: t('saasMisc.sync.trigger.reconcile'),
+    retry: t('saasMisc.sync.trigger.retry'),
   }
   return map[trigger] || trigger
 }
 
 function actionLabel(action: string | null): string {
   const map: Record<string, string> = {
-    new: '新增',
-    update: '更新',
-    skip: '跳过',
-    delete: '下架',
-    restore: '恢复',
+    new: t('saasMisc.sync.action.new'),
+    update: t('saasMisc.sync.action.update'),
+    skip: t('saasMisc.sync.action.skip'),
+    delete: t('saasMisc.sync.action.delete'),
+    restore: t('saasMisc.sync.action.restore'),
   }
   return action ? map[action] || action : '-'
 }
@@ -478,7 +480,7 @@ function formatTime(value: string | null): string {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(getDisplayLocale(), { hour12: false })
 }
 
 // ==================== 初始化 ====================

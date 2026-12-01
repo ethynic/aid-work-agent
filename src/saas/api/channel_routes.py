@@ -42,10 +42,6 @@ from src.core.temp_logger import tlog as _tlog
 from src.core.redis_client import redis_client
 from src.core.cache_utils import CacheKeys
 from src.db.models import CustomerReferralDB
-from src.channels.wecom_kf.prompts import (
-    MSG_EXPIRED,
-    MSG_CREDIT_EXHAUSTED,
-)
 from src.saas.api.wecom_kf_account import resolve_scene
 
 
@@ -956,7 +952,7 @@ async def _process_tenant_wecom_background(
         try:
             if adapter and message.user_id:
                 await adapter.send_text(
-                    "抱歉，处理您的消息时遇到了问题，请稍后重试。",
+                    _channel_error_text(tenant_id),
                     message.user_id,
                 )
         except Exception:
@@ -1423,7 +1419,7 @@ async def _process_tenant_dingtalk_background(
                 fallback_user_id = event_data.get("senderId", "")
                 if fallback_user_id:
                     await adapter.send_text(
-                        "抱歉，处理您的消息时遇到了问题，请稍后重试。",
+                        _channel_error_text(tenant_id),
                         fallback_user_id,
                         "1",
                     )
@@ -1673,7 +1669,7 @@ async def _process_tenant_feishu_background(
                 )
                 if fallback_user_id:
                     await adapter.send_text(
-                        "抱歉，处理您的消息时遇到了问题，请稍后重试。",
+                        _channel_error_text(tenant_id),
                         fallback_user_id,
                     )
         except Exception:
@@ -2058,6 +2054,35 @@ async def _auto_fill_open_kfid(tenant_id: str, open_kfid: str) -> tuple:
         return False, None
 
 
+def _kf_fixed_text(key: str, tenant_id: str, session_id: str) -> str:
+    """渠道固定文案按作用域 B 语言渲染（key 在 locales 的 channels.* 命名空间）"""
+    from src.core.i18n import t
+
+    return t(f"channels.{key}", locale=_kf_message_locale(tenant_id, session_id))
+
+
+def _kf_message_locale(tenant_id: str, session_id: str):
+    """渠道固定文案语言（设计 §3.2 作用域 B 链）。渠道回调无系统 user_id 上下文，
+    实际生效级为 agent 默认(tenant_agent_instances.default_locale) > 租户默认；
+    解析失败返回 None（t() 回落 HTTP 链/默认 zh-CN）。"""
+    try:
+        from src.services.locale_resolver import resolve_agent_locale
+
+        agent_id = session_id.rsplit("_", 1)[-1] if session_id else None
+        return resolve_agent_locale(None, tenant_id, agent_id)
+    except Exception:
+        return None
+
+
+def _channel_error_text(tenant_id: str) -> str:
+    """外层兜底错误文案（process_and_persist 语言作用域之外的 catch 路径）：
+    按租户默认语言渲染，解析失败由 t() fail-open 回落中文原文"""
+    from src.core.i18n import t
+    from src.services.locale_resolver import resolve_tenant_locale
+
+    return t("channels.process_error", locale=resolve_tenant_locale(tenant_id))
+
+
 async def _reply_kf_blocked_message(
     adapter,
     tenant_id: str,
@@ -2138,7 +2163,7 @@ async def _is_kf_account_blocked(
                 )
                 await _reply_kf_blocked_message(
                     adapter, tenant_id, open_kfid, unified_msg,
-                    session_id, user_content, MSG_EXPIRED, "expired",
+                    session_id, user_content, _kf_fixed_text("kf_expired", tenant_id, session_id), "expired",
                 )
                 return True
         except ValueError:
@@ -2158,7 +2183,7 @@ async def _is_kf_account_blocked(
                 )
                 await _reply_kf_blocked_message(
                     adapter, tenant_id, open_kfid, unified_msg,
-                    session_id, user_content, MSG_CREDIT_EXHAUSTED, "credit_exhausted",
+                    session_id, user_content, _kf_fixed_text("kf_credit_exhausted", tenant_id, session_id), "credit_exhausted",
                 )
                 return True
         except Exception as e:
@@ -3022,7 +3047,6 @@ async def _process_tenant_wecom_kf_messages(
                         f"[wecom_kf] 智能体期跳过非文字/语音消息: msgid={msg_id}, "
                         f"msgtype={msg.get('msgtype', '')}"
                     )
-                    from src.channels.wecom_kf.message import KF_FILTER_HINT_MESSAGE
                     try:
                         if unified_msg.user_id:
                             dedup = _get_tenant_dedup(tenant_id)
@@ -3034,7 +3058,7 @@ async def _process_tenant_wecom_kf_messages(
                             ):
                                 adapter.current_open_kfid = open_kfid
                                 await adapter.send_text(
-                                    KF_FILTER_HINT_MESSAGE, unified_msg.user_id
+                                    _kf_fixed_text("kf_filter_hint", tenant_id, session_id), unified_msg.user_id
                                 )
                     except Exception as e:
                         logger.warning(
@@ -3072,7 +3096,6 @@ async def _process_tenant_wecom_kf_messages(
                         f"[wecom_kf] 媒体识别已关闭（租户配置），跳过消息: msgid={msg_id}, "
                         f"msgtype={msgtype}"
                     )
-                    from src.channels.wecom_kf.message import KF_MEDIA_DISABLED_HINT_MESSAGE
                     try:
                         if unified_msg.user_id:
                             dedup = _get_tenant_dedup(tenant_id)
@@ -3083,7 +3106,7 @@ async def _process_tenant_wecom_kf_messages(
                             ):
                                 adapter.current_open_kfid = open_kfid
                                 await adapter.send_text(
-                                    KF_MEDIA_DISABLED_HINT_MESSAGE, unified_msg.user_id
+                                    _kf_fixed_text("kf_media_disabled", tenant_id, session_id), unified_msg.user_id
                                 )
                     except Exception as e:
                         logger.warning(

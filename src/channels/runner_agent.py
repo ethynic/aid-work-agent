@@ -8,6 +8,13 @@ from urllib.parse import quote
 
 from src.channels import ask_delivery, ask_render
 from src.core.agent import AgentResponse
+
+def _ch_text(key: str) -> str:
+    """渠道固定文案：语言作用域由 process_and_persist 入口按作用域 B 链写入（设计 §3.2）"""
+    from src.core.i18n import t
+
+    return t(f"channels.{key}")
+
 from src.services.agent_runner.contracts import RunnerError
 from src.services.agent_runner.web_client import RunnerServiceClient
 
@@ -395,24 +402,24 @@ class ChannelRunnerAgent:
                 control = None
             state = (control or {}).get('status')
             if state in ('accepted', 'claimed'):
-                return AgentResponse('已收到你的回答，正在等待应用生效，暂不重发。')
+                return AgentResponse(_ch_text('answer_wait_effective'))
             if state == 'consumed':
                 ask_delivery.clear_facts(session_id, wait_id)
-                return AgentResponse('该提问已完成作答并生效，无需重发。')
+                return AgentResponse(_ch_text('answer_already_effective'))
             # rejected / 状态不可读且 wait 仍有效：清除在途标记，允许重发。
             ask_delivery.clear_submission(session_id, wait_id)
         single_text = ask_delivery.single_message(facts)
         if single_text is not None:
             # 单条粒度（kf）：整条重发，无逐段 facts
             if facts.get('sent'):
-                return AgentResponse('提问内容此前均已发送；如仍需查看，请直接回复文字说明具体问题。')
+                return AgentResponse(_ch_text('answer_resend_sent'))
             missing = [{'index': 0, 'text': single_text}]
         else:
             if not facts or not isinstance(facts.get('segments'), list) or not facts['segments']:
-                return AgentResponse('当前提问没有可重发的未发送内容。')
+                return AgentResponse(_ch_text('answer_resend_none'))
             missing = ask_delivery.missing_segments(facts)
             if not missing:
-                return AgentResponse('提问内容此前均已发送；如仍需查看，请直接回复文字说明具体问题。')
+                return AgentResponse(_ch_text('answer_resend_sent'))
         return ChannelAskResponse('\n\n'.join(item['text'] for item in missing), ask_segments={
             'session_id': session_id, 'wait_id': wait_id, 'resend': True,
             'single': single_text is not None,

@@ -10,7 +10,7 @@
         <button
           v-if="hasChildren"
           class="flex-shrink-0 mr-1 text-muted hover:text-default rounded p-0.5"
-          :title="expanded ? '折叠' : '展开'"
+          :title="expanded ? $t('knowledge.tree.collapse') : $t('knowledge.tree.expand')"
           @click.stop="expanded = !expanded"
         >
           <svg class="w-3.5 h-3.5 transition-transform duration-150" :class="{ 'rotate-90': expanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
