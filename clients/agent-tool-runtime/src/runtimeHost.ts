@@ -104,7 +104,11 @@ export function screenSummaryKey(summary: ScreenSummary | null): string {
 /** 契约 2.25：画面端口装配——把传输层、壳通道与本机证据端口接到 core 的画面会话控制器。
  *  LegacyExecution.beginScreen 与测试共用同一装配；controller 内的异常全部自行消化。
  *  desktopInteractive 缺省用现有的锁屏检测；测试注入固定结果或错误 */
-export function assembleScreenPorts(transport: ScreenTransport, shell: RuntimeScreenIpc, deps: { taskRunning: () => boolean; desktopInteractive?: () => Promise<DesktopCheckResult> }): ScreenSessionController {
+export function assembleScreenPorts(transport: ScreenTransport, shell: RuntimeScreenIpc, deps: {
+  taskRunning: () => boolean
+  desktopInteractive?: () => Promise<DesktopCheckResult>
+  pairedServer?: string
+}): ScreenSessionController {
   // 同机判定的端口表查询（netstat 约 30ms）按端口逐个问：UDP/TCP 各缓存约 250ms 的结果
   const portTables = new Map<PortProtocol, { at: number; ok: boolean; ports: Set<number> }>()
   const controller = new ScreenSessionController({
@@ -128,6 +132,7 @@ export function assembleScreenPorts(transport: ScreenTransport, shell: RuntimeSc
     cpuBusyPercent: createCpuBusyReader(),
     taskRunning: deps.taskRunning,
     stunUrls: [],
+    loopbackOrigin: deps.pairedServer,
     // 一行一条 [screen] 日志；字段只有 core 给的白名单（会话编号、状态、计数、毫秒）
     log: (event, fields) => logInfo(`[screen] ${event} ${JSON.stringify(fields)}`),
   })
@@ -374,7 +379,7 @@ export class LegacyExecution implements HostAdapter {
     const { manifests: storeManifests, parallelTools } = store
     const entries = Object.fromEntries(Object.entries(this.resolveEntries(config)).filter(([key, entry]) => Boolean(storeManifests[key]) || existsSync(entry)))
     const api = new ApiClient(server, token)
-    if (this.screenShell) this.beginScreen(api)
+    if (this.screenShell) this.beginScreen(api, server)
     const wecomLegacyEnv: Record<string, string> = {}
     for (const key of ['AID_WECOM_SERVER_URL', 'AID_WECOM_SERVER_TOKEN']) {
       if (process.env[key] !== undefined) wecomLegacyEnv[key] = process.env[key]!
@@ -530,9 +535,11 @@ export class LegacyExecution implements HostAdapter {
   }
   /** 契约 2.25：画面会话装配（设计 4.4、6.1）。画面是心跳成败之外的一段独立异步流程：
    *  模块内异常全部自行消化，不改变在线离线状态与退避，也不挡回执补传 */
-  private beginScreen(api: ApiClient): void {
+  private beginScreen(api: ApiClient, pairedServer: string): void {
     const shell = this.screenShell!
-    const controller = assembleScreenPorts(screenTransport(api), shell, { taskRunning: () => this.loop?.hasRunningInvocation === true })
+    const controller = assembleScreenPorts(screenTransport(api), shell, {
+      pairedServer, taskRunning: () => this.loop?.hasRunningInvocation === true,
+    })
     const wiring: NonNullable<LegacyExecution['screen']> = { controller, changeTimer: undefined as unknown as ReturnType<typeof setInterval>, lastSummaryKey: '' }
     // 可见状态变化（连接/观看/锁屏/续期告急/降画质）触发管理界面刷新；renewing 状态的秒数
     // 逐秒刷新（横幅秒数跳动），其余秒级读数不触发
