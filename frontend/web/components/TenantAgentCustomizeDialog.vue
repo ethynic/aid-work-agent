@@ -8,6 +8,15 @@
           <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.displayName') }}</label>
           <BaseInput v-model="form.display_name" size="sm" class="w-1/4 min-w-56" :placeholder="$t('saasMisc.customize.displayNamePlaceholder')" :disabled="saving" />
         </div>
+        <div class="mt-4">
+          <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.defaultLanguage') }}</label>
+          <BaseSelect v-model="form.default_locale" size="sm" class="w-1/4 min-w-56" :disabled="saving">
+            <option value="">{{ $t('saasMisc.customize.defaultLanguageInherit') }}</option>
+            <option value="zh-CN">中文</option>
+            <option value="en">English</option>
+          </BaseSelect>
+          <p class="text-[11px] text-muted mt-1">{{ $t('saasMisc.customize.defaultLanguageHint') }}</p>
+        </div>
       </section>
 
       <!-- LLM 配置覆盖（仅平台开通「允许修改LLM提供者」的租户可见） -->
@@ -397,6 +406,7 @@ const form = ref({
   greeting_summary: '',
   llm_provider: '',
   llm_model_codes: { deepseek: '', qwen: '', zhipu: '' } as Record<string, string>,
+  default_locale: '',
 })
 
 // ============== LLM 配置覆盖 ==============
@@ -499,6 +509,7 @@ async function loadInstance() {
       qwen: inst?.llm_model_codes?.qwen || '',
       zhipu: inst?.llm_model_codes?.zhipu || '',
     },
+    default_locale: inst?.default_locale || '',
   }
   const gp = inst?.greeting_prompts
   greetingPrompts.value = [0, 1].map(i => ({
@@ -636,6 +647,7 @@ async function handleSave() {
       extra_prompt: form.value.extra_prompt,
       greeting_summary: form.value.greeting_summary.trim(),
       greeting_prompts: prompts,
+      default_locale: form.value.default_locale || null,
       ...llmFields,
     })
     emit('changed')
@@ -752,6 +764,7 @@ function resetForm() {
     greeting_summary: '',
     llm_provider: '',
     llm_model_codes: { deepseek: '', qwen: '', zhipu: '' },
+    default_locale: '',
   }
   greetingPrompts.value = [
     { label: '', message: '' },

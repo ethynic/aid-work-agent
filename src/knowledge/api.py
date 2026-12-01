@@ -9,12 +9,13 @@ import uuid
 from pathlib import Path
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
 from pydantic import BaseModel
 from loguru import logger
 
 from src.api import auth
+from src.api.api_errors import ApiError
 from src.knowledge.service import knowledge_service
 from src.saas.context import get_current_tenant_id
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType
@@ -240,9 +241,10 @@ async def upload_document(
     # 验证文件格式
     ext = Path(file.filename or "unknown").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail=f"不支持的文件格式: {ext}，支持的格式：{', '.join(ALLOWED_EXTENSIONS)}"
+            error=f"不支持的文件格式: {ext}，支持的格式：{', '.join(ALLOWED_EXTENSIONS)}",
+            error_code="invalid_params",
         )
 
     # 验证文件大小
@@ -251,7 +253,8 @@ async def upload_document(
         max_size_mb = max_size / 1024 / 1024
         return JSONResponse(
             status_code=200,
-            content={"success": False, "error": f"文件过大，最大支持 {max_size_mb:.0f}MB"}
+            content={"success": False, "error_code": "file_too_large",
+                     "error": f"文件过大，最大支持 {max_size_mb:.0f}MB"}
         )
 
     # 获取用户 ID
@@ -292,6 +295,7 @@ async def upload_document(
                 status_code=500,
                 content={
                     "success": False,
+                    "error_code": "upload_failed",
                     "error": result.get("error", "处理失败"),
                     "debug": result.get("error", "")
                 }
@@ -314,6 +318,7 @@ async def upload_document(
             status_code=500,
             content={
                 "success": False,
+                "error_code": "upload_failed",
                 "error": "文档上传失败",
                 "debug": str(e)
             }
@@ -360,7 +365,8 @@ async def upload_documents_batch(
         if ext not in ALLOWED_EXTENSIONS:
             errors.append({
                 "filename": filename,
-                "error": f"不支持的文件格式: {ext}"
+                "error": f"不支持的文件格式: {ext}",
+                "error_code": "invalid_params"
             })
             continue
 
@@ -368,7 +374,8 @@ async def upload_documents_batch(
         if file.size and file.size > max_size:
             errors.append({
                 "filename": filename,
-                "error": f"文件过大，最大支持 {max_size_mb:.0f}MB"
+                "error": f"文件过大，最大支持 {max_size_mb:.0f}MB",
+                "error_code": "file_too_large"
             })
             continue
 
@@ -398,7 +405,8 @@ async def upload_documents_batch(
                     file_path.unlink()
                 errors.append({
                     "filename": filename,
-                    "error": result.get("error", "处理失败")
+                    "error": result.get("error", "处理失败"),
+                    "error_code": "upload_failed"
                 })
             else:
                 results.append(UploadResponse(
@@ -416,7 +424,8 @@ async def upload_documents_batch(
                 file_path.unlink()
             errors.append({
                 "filename": filename,
-                "error": str(e)
+                "error": str(e),
+                "error_code": "upload_failed"
             })
 
     return BatchUploadResponse(
@@ -511,6 +520,7 @@ async def search_documents(
             status_code=500,
             content={
                 "success": False,
+                "error_code": "internal_error",
                 "result": result,
                 "count": 0
             }
@@ -535,10 +545,14 @@ async def move_documents(request: MoveDocumentsRequest, http_request: Request = 
         sub_category=request.sub_category
     )
     if not result.get("success"):
+        status = result.get("status", 400)
+        # 按 HTTP 状态映射机器可读错误码（设计 §5.2）
+        status_code_map = {400: "invalid_params", 403: "forbidden", 404: "not_found"}
         return JSONResponse(
-            status_code=result.get("status", 400),
+            status_code=status,
             content={
                 "success": False,
+                "error_code": status_code_map.get(status, "internal_error"),
                 "error": result.get("error", "移动失败"),
                 "debug": result.get("debug", result.get("error", ""))
             }
@@ -566,10 +580,14 @@ async def delete_document(doc_id: int, http_request: Request = None):
     )
 
     if not result.get("success"):
+        status = result.get("status", 404)
+        # 按 HTTP 状态映射机器可读错误码（设计 §5.2）
+        status_code_map = {400: "invalid_params", 403: "forbidden", 404: "not_found"}
         return JSONResponse(
-            status_code=result.get("status", 404),
+            status_code=status,
             content={
                 "success": False,
+                "error_code": status_code_map.get(status, "internal_error"),
                 "error": result.get("error", "删除失败"),
                 "debug": result.get("error", "")
             }
@@ -596,7 +614,8 @@ async def set_document_disabled(doc_id: int, request: SetDocumentDisabledRequest
     if row is None:
         return JSONResponse(
             status_code=404,
-            content={"success": False, "error": "文档不存在", "debug": "文档不存在"}
+            content={"success": False, "error_code": "not_found",
+                     "error": "文档不存在", "debug": "文档不存在"}
         )
     return JSONResponse(content={
         "success": True,
@@ -621,7 +640,7 @@ async def get_document_chunks(doc_id: int, http_request: Request = None):
     )
 
     if not chunks:
-        raise HTTPException(status_code=404, detail="文档不存在或没有分块")
+        raise ApiError(status_code=404, error="文档不存在或没有分块", error_code="not_found")
 
     return JSONResponse(content={
         "success": True,
@@ -649,7 +668,7 @@ async def get_document_detail(doc_id: int, http_request: Request = None):
     )
 
     if not detail:
-        raise HTTPException(status_code=404, detail="文档不存在")
+        raise ApiError(status_code=404, error="文档不存在", error_code="not_found")
 
     return JSONResponse(content={"success": True, "document": detail})
 
@@ -731,15 +750,15 @@ async def create_download_ticket(doc_id: int, http_request: Request = None):
         row = cursor.fetchone()
 
     if not row:
-        raise HTTPException(status_code=404, detail="文档不存在")
+        raise ApiError(status_code=404, error="文档不存在", error_code="not_found")
 
     # 软删除可见性：deleted 文档仅 platform_admin 可审计（与 chunks/详情口径一致）
     if row.get("status") != "active" and not _is_platform_admin(http_request):
-        raise HTTPException(status_code=404, detail="文档不存在")
+        raise ApiError(status_code=404, error="文档不存在", error_code="not_found")
 
     if not _can_download_document(row, get_current_tenant_id()) \
             and not _is_global_admin_view(http_request):
-        raise HTTPException(status_code=403, detail="无权访问该文档")
+        raise ApiError(status_code=403, error="无权访问该文档", error_code="forbidden")
 
     # 外部来源文档不提供原始文件下载：不签发下载票据，返回 200 + 原文 URL
     # 供前端跳转（属预期行为，非错误）。file_path 现存放原文链接（WP12 定版：
@@ -829,17 +848,17 @@ async def download_document(doc_id: int, http_request: Request = None):
 
     # row 是 dict: {"file_path", "title", "tenant_id", "source_type", "origin", "status", "metadata"}
     if not row:
-        raise HTTPException(status_code=404, detail="文档不存在或文件已丢失")
+        raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
 
     # 软删除可见性：deleted 文档仅 platform_admin 可审计（与 chunks/详情口径一致）
     if row.get("status") != "active" and not _is_platform_admin(http_request):
-        raise HTTPException(status_code=404, detail="文档不存在或文件已丢失")
+        raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
 
     # 权限检查必须先于来源/文件分支（与 create_download_ticket 顺序一致）：
     # 否则跨租户遍历 doc_id 探测他人外部文档会拿到 302 重定向，泄漏存在性
     if not _can_download_document(row, get_current_tenant_id()) \
             and not _is_global_admin_view(http_request):
-        raise HTTPException(status_code=403, detail="无权访问该文档")
+        raise ApiError(status_code=403, error="无权访问该文档", error_code="forbidden")
 
     if (row.get("origin") or "manual_upload") != "manual_upload":
         # 外部来源文档无本地文件（file_path 存原文链接，非本地文件路径）：
@@ -848,7 +867,7 @@ async def download_document(doc_id: int, http_request: Request = None):
         original_url = _doc_original_url(row)
         if original_url:
             return RedirectResponse(original_url, status_code=302)
-        raise HTTPException(status_code=404, detail="文档不存在或文件已丢失")
+        raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
     file_path = row.get("file_path")
     # schema 文档兜底：无 documents.file_path 时从 metadata 还原源文件路径与原始文件名
     download_name_base = None
@@ -858,13 +877,13 @@ async def download_document(doc_id: int, http_request: Request = None):
             file_path = resolved["file_path"]
             download_name_base = resolved["filename"]
     if not file_path:
-        raise HTTPException(status_code=404, detail="文档不存在或文件已丢失")
+        raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
 
     title = download_name_base or row.get("title") or f"document_{doc_id}"
 
     if not os.path.exists(file_path):
         logger.warning(f"后端日志：下载文档失败，文件不存在: {file_path}")
-        raise HTTPException(status_code=404, detail=f"文件不存在，可能已被删除 (路径: {file_path})")
+        raise ApiError(status_code=404, error=f"文件不存在，可能已被删除 (路径: {file_path})", error_code="not_found")
 
     logger.info(f"后端日志：下载文档成功，文件路径: {file_path}")
     # 从实际文件路径提取扩展名，拼到下载文件名上

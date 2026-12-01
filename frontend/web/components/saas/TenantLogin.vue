@@ -121,8 +121,10 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { notificationReturnUrl } from '@/notifications/returnUrl'
 import { useToast } from 'vue-toastification'
+import { localizeApiError } from '@/i18n/errorCodes'
 import { getCaptcha } from '@/api/auth'
 import { adminPasswordLogin, getTenantPublicInfo } from '@/api/saasTenant'
 import { useTenantAuth } from '@/composables/useTenantAuth'
@@ -134,6 +136,7 @@ const router = useRouter()
 const route = useRoute()
 const { setLogin } = useTenantAuth()
 const toast = useToast()
+const { t } = useI18n()
 
 // 从路由参数获取 tenant_id
 const tenantId = computed(() => route.params.tenant_id as string)
@@ -242,7 +245,8 @@ async function handleLogin() {
         router.push(`/t/${tenantId.value}`)
       }
     } else {
-      errorMessage.value = res.message || '登录失败'
+      // 优先按 error_code 本地化（设计 §5.2），无映射回退后端原文
+      errorMessage.value = localizeApiError(res.error_code, res.message, t) || '登录失败'
       // 登录失败后刷新验证码
       refreshCaptcha()
       captchaCode.value = ''

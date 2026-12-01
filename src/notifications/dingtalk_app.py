@@ -121,20 +121,22 @@ def _clip(text, limit):
     return raw[:limit].decode('utf-8', errors='ignore')
 
 
-def _duration_label(seconds):
+def _duration_label(seconds, locale=None):
     """秒 → 人类可读时长（5分32秒 / 1小时 / 1小时1分1秒）；非正整数（缺省/
-    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。与 feishu_app 同口径。"""
+    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。与 feishu_app 同口径。
+    时长单位经 i18n 目录渲染（i18n 设计 §5.1 L5）。"""
+    from src.core.i18n import t
     if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds <= 0:
         return ''
     hours, rest = divmod(seconds, 3600)
     minutes, secs = divmod(rest, 60)
     parts = []
     if hours:
-        parts.append(f'{hours}小时')
+        parts.append(f'{hours}{t("notifications.duration.hour_unit", locale=locale)}')
     if minutes:
-        parts.append(f'{minutes}分')
+        parts.append(f'{minutes}{t("notifications.duration.minute_unit", locale=locale)}')
     if secs or not parts:
-        parts.append(f'{secs}秒')
+        parts.append(f'{secs}{t("notifications.duration.second_unit", locale=locale)}')
     return ''.join(parts)
 
 
@@ -186,32 +188,45 @@ class DingTalkAppAdapter:
         return hashlib.sha256(dto.dingtalk_userid.encode()).hexdigest()
 
     def render(self, message, target):
+        from src.core.i18n import t
+        # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
+        # i18n 设计 §5.1 L5）
+        locale = message.get('_locale')
         parameters = message.get('parameters') if isinstance(message.get('parameters'), dict) else {}
-        title, description = self._card_text(message.get('event_type'), parameters)
+        title, description = self._card_text(message.get('event_type'), parameters, locale)
         return {'schema_version': 1, 'notification_ref': message['notification_ref'],
                 'title': _clip(title, _CARD_TITLE_BYTES),
                 'description': _clip(description, _CARD_DESCRIPTION_BYTES),
-                'url': self._notification_url(message)}
+                'url': self._notification_url(message),
+                # 按钮文案渲染期本地化；send 阶段无 locale，缺省回落原文
+                'btntxt': t('notifications.app.view_result_button', locale=locale)}
 
     @staticmethod
-    def _card_text(event_type, parameters):
+    def _card_text(event_type, parameters, locale=None):
         """渲染任务终态或待答提醒，仅包含会话标题与简要状态。"""
+        from src.core.i18n import t
         from .events import weixin_batch_text
 
-        if batch := weixin_batch_text(parameters):
+        if batch := weixin_batch_text(parameters, locale):
             return batch
-        session = parameters.get('session_title') or '任务'
+        session = (parameters.get('session_title')
+                   or t('notifications.app.default_session', locale=locale))
         if event_type == 'task.waiting_input':
-            return f'{session}有提问待回答', '智能体正在等待你的回复，请返回会话回答。'
-        duration = _duration_label(parameters.get('duration_seconds'))
+            return (t('notifications.app.waiting.title', locale=locale, session=session),
+                    t('notifications.app.waiting.body', locale=locale))
+        duration = _duration_label(parameters.get('duration_seconds'), locale=locale)
         if event_type == 'task.completed':
-            description = (f'任务已执行 {duration}，点击查看结果。' if duration
-                           else '任务已执行完成，点击查看结果。')
-            return f'{session}相关任务已完成', description
+            description = (t('notifications.app.completed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.completed.body_no_duration', locale=locale))
+            return (t('notifications.app.completed.title', locale=locale, session=session),
+                    description)
         if event_type == 'task.failed':
-            description = (f'任务已执行 {duration} 后失败，点击查看结果。' if duration
-                           else '任务执行失败，点击查看结果。')
-            return f'{session}相关任务执行失败', description
+            description = (t('notifications.app.failed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.failed.body_no_duration', locale=locale))
+            return (t('notifications.app.failed.title', locale=locale, session=session),
+                    description)
         raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
 
     @staticmethod
@@ -240,7 +255,7 @@ class DingTalkAppAdapter:
                         'action_card': {'title': payload['title'],
                                         'markdown': payload['description'],
                                         'btn_orientation': 1,
-                                        'btn_list': [{'title': '查看结果',
+                                        'btn_list': [{'title': payload.get('btntxt') or '查看结果',
                                                       'action_url': payload['url']}]}}}
 
     def _call(self, address, method, path, body=None):

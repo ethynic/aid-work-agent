@@ -9,22 +9,22 @@
         </svg>
       </div>
       <div class="min-w-0 flex-1">
-        <div class="text-sm font-semibold text-default truncate">{{ headerTitle }}</div>
-        <div class="text-xs text-muted">{{ subtitle }}</div>
+        <div class="text-sm font-semibold text-default truncate">{{ headerTitle || $t('webcChat.serviceTitle') }}</div>
+        <div class="text-xs text-muted">{{ subtitle || $t('webcChat.assistantSubtitle') }}</div>
       </div>
       <button
         v-if="isUidMode"
         class="text-xs text-muted hover:text-default border border-default rounded-md px-2 py-1"
         @click="startNewSession"
       >
-        新会话
+        {{ $t('webcChat.newChat') }}
       </button>
       <button
         v-else-if="showHistoryEnabled && identityMode === 'anon'"
         class="text-xs text-muted hover:text-default border border-default rounded-md px-2 py-1"
         @click="toggleHistory"
       >
-        历史会话
+        {{ $t('webcChat.history') }}
       </button>
     </header>
 
@@ -32,11 +32,11 @@
       <!-- 历史会话侧栏（仅 anon 模式本浏览器历史；uid 模式服务端强制无历史，ext 按userid跨设备续聊无本地历史侧栏） -->
       <aside v-if="showHistoryEnabled && showHistory && identityMode === 'anon'" class="w-64 border-r border-default bg-surface flex flex-col max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-10">
         <div class="px-3 py-2 border-b border-default flex items-center justify-between gap-2">
-          <span class="text-xs text-muted">本浏览器历史会话</span>
+          <span class="text-xs text-muted">{{ $t('webcChat.localHistory') }}</span>
           <button
             class="text-xs text-primary-600 hover:text-primary-700 border border-primary-200 rounded-md px-2 py-1 shrink-0"
             @click="startNewSession"
-          >+ 新会话</button>
+          >+ {{ $t('webcChat.newChat') }}</button>
         </div>
         <div class="flex-1 overflow-y-auto">
           <button
@@ -49,7 +49,7 @@
             <div class="text-xs text-default truncate">{{ sessionTitle(s) }}</div>
             <div class="text-[11px] text-muted mt-0.5">{{ formatTime(s.updated_at || s.last_message_at) }}</div>
           </button>
-          <div v-if="!sessions.length" class="px-3 py-6 text-xs text-muted text-center">暂无历史会话</div>
+          <div v-if="!sessions.length" class="px-3 py-6 text-xs text-muted text-center">{{ $t('webcChat.noHistory') }}</div>
         </div>
       </aside>
 
@@ -62,7 +62,7 @@
               {{ greeting }}
             </div>
           </div>
-          <div v-if="isLoading" class="text-center text-xs text-muted py-8">加载中...</div>
+          <div v-if="isLoading" class="text-center text-xs text-muted py-8">{{ $t('common.state.loading') }}</div>
 
           <template v-for="(msg, index) in messages" :key="msg.message_id || index">
             <!-- 用户消息 -->
@@ -73,7 +73,7 @@
                     v-for="(att, i) in msg.attachments"
                     :key="i"
                     class="bg-surface border border-default rounded-lg px-2 py-1 text-xs text-default max-w-[200px] truncate"
-                  >{{ String((att as Record<string, unknown>).name || '附件') }}</span>
+                  >{{ String((att as Record<string, unknown>).name || $t('webcChat.attachmentFallback')) }}</span>
                 </div>
                 <div v-if="msg.content" class="bg-primary-500 text-white rounded-2xl rounded-br-sm px-4 py-2 text-sm whitespace-pre-wrap break-words">{{ msg.content }}</div>
                 <div v-if="msg.created_at" class="text-xs text-muted mt-1 mr-2 text-right tabular-nums">{{ formatMsgTime(msg.created_at) }}</div>
@@ -121,9 +121,9 @@
               ></div>
               <div v-else-if="waitingText" class="bg-surface border border-default rounded-2xl rounded-bl-sm px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap">
                 {{ waitingText }}
-                <div class="mt-2 text-xs text-muted">请直接回复文字继续</div>
+                <div class="mt-2 text-xs text-muted">{{ $t('webcChat.continueWithText') }}</div>
               </div>
-              <div v-else-if="streamFailed" class="text-xs text-muted">本轮对话未完成，请重试</div>
+              <div v-else-if="streamFailed" class="text-xs text-muted">{{ $t('webcChat.roundFailed') }}</div>
               <!-- 过程状态位：正文未出现前的单行状态，替代式更新不留痕迹。
                    无工具进度时兜底显示「正在思考…」（PM 要求 2026-11-26：结果出来前
                    恒有一句工作状态 + 转圈，避免用户分不清在工作还是出错） -->
@@ -139,7 +139,7 @@
                   <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-20" />
                   <path d="M12 2a10 10 0 0 1 9.54 7" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
                 </svg>
-                <span class="text-xs text-muted">正在输入…</span>
+                <span class="text-xs text-muted">{{ $t('webcChat.typing') }}</span>
               </div>
             </div>
           </div>
@@ -156,7 +156,7 @@
         <!-- 输入区 -->
         <div class="border-t border-default bg-surface px-4 py-3">
           <div class="max-w-3xl mx-auto flex items-end gap-2">
-            <label v-if="allowAttachment" class="shrink-0 cursor-pointer text-muted hover:text-primary-600 p-2" title="发送文件">
+            <label v-if="allowAttachment" class="shrink-0 cursor-pointer text-muted hover:text-primary-600 p-2" :title="$t('webcChat.sendFileTitle')">
               <input type="file" class="hidden" multiple @change="onFileChosen" />
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round"/>
@@ -166,7 +166,7 @@
             <button
               v-if="inputText.trim()"
               class="shrink-0 text-muted hover:text-primary-600 p-2"
-              title="全屏输入"
+              :title="$t('webcChat.fullscreenTitle')"
               @click="expandInput"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
@@ -179,12 +179,12 @@
               class="flex-1 resize-none overflow-y-auto border border-default rounded-xl px-3 py-2 text-sm text-default focus:outline-none focus:ring-1 focus:ring-primary-400 bg-canvas"
               :rows="1"
               :disabled="submitting"
-              placeholder="输入消息…"
+              :placeholder="$t('webcChat.inputPlaceholder')"
               @paste="onPaste"
               @keydown.enter.exact.prevent="submit"
             ></textarea>
-            <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submit">发送</BaseButton>
-            <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
+            <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submit">{{ $t('webcChat.send') }}</BaseButton>
+            <BaseButton v-else intent="secondary" @click="cancel">{{ $t('webcChat.stop') }}</BaseButton>
           </div>
         </div>
       </div>
@@ -195,25 +195,25 @@
          Enter 在全屏层改为换行（微信语义），发送走按钮 -->
     <div v-if="isExpanded" class="absolute inset-0 z-40 bg-canvas flex flex-col">
       <div class="flex items-center gap-2 px-4 py-3 bg-surface border-b border-default">
-        <button class="text-muted hover:text-default p-1" title="收起" @click="collapseInput">
+        <button class="text-muted hover:text-default p-1" :title="$t('webcChat.collapse')" @click="collapseInput">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="w-5 h-5">
             <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <span class="text-sm text-muted">全屏输入</span>
+        <span class="text-sm text-muted">{{ $t('webcChat.fullscreenTitle') }}</span>
       </div>
       <textarea
         ref="expandedEl"
         v-model="inputText"
         class="flex-1 w-full resize-none px-4 py-4 bg-transparent text-default focus:outline-none placeholder-gray-400"
         :disabled="submitting"
-        placeholder="输入消息…"
+        :placeholder="$t('webcChat.inputPlaceholder')"
         @paste="onPaste"
       ></textarea>
       <div class="border-t border-default bg-surface px-4 py-3 flex justify-end gap-2">
-        <BaseButton intent="secondary" @click="collapseInput">收起</BaseButton>
-        <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submitFromExpanded">发送</BaseButton>
-        <BaseButton v-else intent="secondary" @click="cancel">停止</BaseButton>
+        <BaseButton intent="secondary" @click="collapseInput">{{ $t('webcChat.collapse') }}</BaseButton>
+        <BaseButton v-if="!submitting && !streamingActive" :disabled="!canSubmit" @click="submitFromExpanded">{{ $t('webcChat.send') }}</BaseButton>
+        <BaseButton v-else intent="secondary" @click="cancel">{{ $t('webcChat.stop') }}</BaseButton>
       </div>
     </div>
 
@@ -232,6 +232,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { applyLocale, normalizeLocale } from '@/i18n'
 import {
   buildIdentityQuery, getBootstrap, postChat, uploadFile, cancelRunner,
   getRunner, getActiveRunner, getSessionMessages, listSessions, webCFileUrl, runnerEventsUrl,
@@ -260,6 +262,7 @@ interface ChatMessage {
 }
 
 const route = useRoute()
+const { t } = useI18n()
 const tenantId = computed(() => String(route.params.tenant_id || ''))
 const configId = computed(() => String(route.params.config_id || ''))
 const isEmbed = computed(() => route.query.embed === '1')
@@ -268,9 +271,9 @@ const identity = ref<IdentityQuery>({ uid: '' })
 const identityMode = ref('')
 const identityName = ref('')
 const greeting = ref('')
-const headerTitle = ref('官网客服')
+const headerTitle = ref('')
 // 副标题（渠道 config，空串兜底「智能助手」）与自定义 Logo（data URL，空串=系统默认图标）
-const subtitle = ref('智能助手')
+const subtitle = ref('')
 const logoUrl = ref('')
 const subagentName = ref('')
 const allowAttachment = ref(false)
@@ -342,7 +345,7 @@ function enableDiagnostics() {
     })
     .catch((e) => {
       // 加载失败必须用户可见（真机上没有 console 可看）
-      tapHint.value = '诊断加载失败'
+      tapHint.value = t('webcChat.diagFailed')
       setTimeout(() => { tapHint.value = '' }, 3000)
       console.warn('[webC诊断] 启用失败', e)
     })
@@ -359,7 +362,7 @@ function onPageTap() {
     return
   }
   if (tapCount >= 4) {
-    tapHint.value = `再点 ${DIAG_TAPS - tapCount} 次启用诊断`
+    tapHint.value = t('webcChat.diagMoreTaps', { n: DIAG_TAPS - tapCount })
     if (tapHintTimer) clearTimeout(tapHintTimer)
     tapHintTimer = setTimeout(() => { tapHint.value = '' }, 1500)
   }
@@ -584,6 +587,10 @@ onMounted(async () => {
   window.visualViewport?.addEventListener('resize', onVisualViewportChange)
   window.visualViewport?.addEventListener('scroll', onVisualViewportChange)
   identity.value = buildIdentityQuery(configId.value, route.query as Record<string, unknown>)
+  // web_c 语言链（设计 §3.2 作用域 B）：?lang= 显式参数最优先（不读 localStorage）；
+  // bootstrap 回显服务端解析结果（?lang > agent 默认 > 租户默认），无 ?lang 时按其同步
+  const explicitLang = normalizeLocale(typeof route.query.lang === 'string' ? route.query.lang : '')
+  if (explicitLang) await applyLocale(explicitLang)
   try {
     const data = await getBootstrap(tenantId.value, configId.value, identity.value)
     greeting.value = data.greeting
@@ -592,13 +599,17 @@ onMounted(async () => {
     subagentName.value = data.subagent?.name || ''
     allowAttachment.value = data.allow_attachment === true
     showHistoryEnabled.value = data.show_history === true
-    headerTitle.value = subagentName.value ? `${subagentName.value}` : '官网客服'
+    headerTitle.value = subagentName.value || t('webcChat.serviceTitle')
     // 渠道配置的副标题与 Logo：空值兜底系统默认
-    subtitle.value = (data.subtitle || '').trim() || '智能助手'
+    subtitle.value = (data.subtitle || '').trim() || t('webcChat.assistantSubtitle')
     logoUrl.value = data.logo || ''
     // 渠道配置的页面标题：覆盖 document.title（小程序 web-view 等容器导航栏读取它）
     if (data.title) document.title = data.title
     sessions.value = data.sessions || []
+    if (!explicitLang) {
+      const serverLocale = normalizeLocale(data.locale)
+      if (serverLocale) await applyLocale(serverLocale)
+    }
     if (isUidMode.value) {
       await restoreStoredSession()
     } else if (sessions.value.length) {
@@ -608,9 +619,9 @@ onMounted(async () => {
     }
   } catch (e) {
     isLoading.value = false
-    errorMessage.value = e instanceof Error ? e.message : '渠道不可用'
+    errorMessage.value = e instanceof Error ? e.message : t('webcChat.channelUnavailable')
     // ext-only 渠道用匿名打开会被 403：给出可理解的提示
-    if (!identity.value.u && !identity.value.uid) errorMessage.value = '请从官网聊天入口进入'
+    if (!identity.value.u && !identity.value.uid) errorMessage.value = t('webcChat.enterFromSite')
   }
 })
 
@@ -643,7 +654,7 @@ async function restoreStoredSession() {
 
 function sessionTitle(s: SessionSummary): string {
   const prefix = subagentName.value ? `[${subagentName.value}] ` : ''
-  return `${prefix}会话 ${formatTime(s.updated_at || s.created_at || '')}`
+  return `${prefix}${t('webcChat.sessionLabel', { time: formatTime(s.updated_at || s.created_at || '') })}`
 }
 
 function formatTime(value?: string): string {
@@ -832,14 +843,14 @@ async function onFileChosen(event: Event) {
   input.value = ''
   for (const file of files) {
     if (pendingAttachments.value.length >= 10) {
-      errorMessage.value = '单次最多 10 个附件'
+      errorMessage.value = t('webcChat.attachLimit')
       break
     }
     try {
       const ref = await uploadFile(tenantId.value, configId.value, identity.value, file)
       pendingAttachments.value.push(ref)
     } catch (e) {
-      errorMessage.value = e instanceof Error ? e.message : '上传失败'
+      errorMessage.value = e instanceof Error ? e.message : t('webcChat.uploadFailed')
     }
   }
 }
@@ -928,7 +939,7 @@ async function submit() {
     streamingActive.value = false
     isTerminal.value = true
     streamFailed.value = !waitingText.value
-    errorMessage.value = e instanceof Error ? e.message : '发送失败'
+    errorMessage.value = e instanceof Error ? e.message : t('webcChat.sendFailed')
     void focusInput()
   }
 }
@@ -1149,7 +1160,7 @@ async function observeRunner(runnerId: string) {
       supersededNoticePending.value = false
       messages.value.push({
         role: 'assistant',
-        content: '您在其他设备发送了新消息，此处的问题已被新消息取代，未生成回答',
+        content: t('webcChat.replacedNotice'),
         created_at: nowIso(),
         kind: 'superseded',
         attachments: [],

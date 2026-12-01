@@ -9,6 +9,7 @@ import { historyMessages, mergeRunnerMessages, visibleFailedMessages } from '@/u
 import { clientCanonicalText } from '@/utils/askForm'
 import { generateUuid } from '@/utils/uuid'
 import { useToast } from 'vue-toastification'
+import i18n from '@/i18n'
 import { useTenantAuth } from './useTenantAuth'
 import { useCreditCheck } from './useCreditCheck'
 import { useVideoGenParams } from './useVideoGenParams'
@@ -460,7 +461,8 @@ export function useAgent() {
     ])
     return safeMessages.has(issue.message) ? issue.message
       : issue instanceof RunnerRequestError && issue.code === 'NO_CREDIT'
-        ? '积分不足，请充值后重试。'
+        ? // 积分耗尽走 errors 语言包（设计 §5.2）；i18n.global 在组合式函数外安全可用
+          i18n.global.t('errors.insufficient_credit')
         : '任务暂时无法继续，请稍后重试。'
   }
 

@@ -1018,6 +1018,67 @@ class ChannelSessionManager:
         verbose_feedback_config: Optional[VerboseFeedbackConfig] = None,
         prepare_response: Optional[Callable[[str, List[Dict[str, Any]]], Awaitable[Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
+        """渠道消息统一入口：先解析作用域 B 语言（users.locale > agent 默认 > 租户默认 >
+        zh-CN，设计 §3.2）写入请求作用域，处理链内的 t() 固定文案按该语言渲染；
+        结束后恢复原值，不污染外层上下文。"""
+        from src.core.i18n import reset_locale, set_locale_scoped
+        from src.services.locale_resolver import resolve_agent_locale
+
+        # session_id 末段即 subagent（副本实例 ID 纯小写连字符无下划线，
+        # 与 src/services/recap/runner.py 同口径）
+        agent_id = session_id.rsplit("_", 1)[-1] if session_id else None
+        locale = resolve_agent_locale(
+            getattr(agent_user, "user_id", None), tenant_id, agent_id
+        )
+        token = set_locale_scoped(locale)
+        try:
+            return await self._process_and_persist_impl(
+                session_id=session_id,
+                tenant_id=tenant_id,
+                user_content=user_content,
+                agent=agent,
+                send_response=send_response,
+                user_metadata=user_metadata,
+                user_attachments=user_attachments,
+                user_attachments_meta=user_attachments_meta,
+                message_type=message_type,
+                agent_user=agent_user,
+                agent_user_input=agent_user_input,
+                agent_attachments=agent_attachments,
+                record_service=record_service,
+                tool_messages_collected=tool_messages_collected,
+                assistant_metadata=assistant_metadata,
+                agent_extra_system_prompt=agent_extra_system_prompt,
+                send_verbose=send_verbose,
+                verbose_feedback_config=verbose_feedback_config,
+                prepare_response=prepare_response,
+            )
+        finally:
+            reset_locale(token)
+
+    async def _process_and_persist_impl(
+        self,
+        *,
+        session_id: str,
+        tenant_id: str,
+        user_content: str,
+        agent: "Any",
+        send_response: Callable[[str, List[Dict[str, Any]]], Awaitable[bool]],
+        user_metadata: Optional[Dict[str, Any]] = None,
+        user_attachments: Optional[List[Dict[str, Any]]] = None,
+        user_attachments_meta: Optional[List[Dict[str, Any]]] = None,
+        message_type: str = "text",
+        agent_user: Optional[Any] = None,
+        agent_user_input: Optional[str] = None,
+        agent_attachments: Optional[List[Dict[str, Any]]] = None,
+        record_service: Optional[Any] = None,
+        tool_messages_collected: Optional[List[Dict[str, Any]]] = None,
+        assistant_metadata: Optional[Dict[str, Any]] = None,
+        agent_extra_system_prompt: Optional[str] = None,
+        send_verbose: Optional[Callable[[Dict[str, Any], str], Awaitable[Any]]] = None,
+        verbose_feedback_config: Optional[VerboseFeedbackConfig] = None,
+        prepare_response: Optional[Callable[[str, List[Dict[str, Any]]], Awaitable[Dict[str, Any]]]] = None,
+    ) -> Dict[str, Any]:
         """
         统一渠道消息处理路径。覆盖 P0-1（事务化批量写入）+ P0-2（user 写入推迟）+ 异常兜底。
 
@@ -1410,9 +1471,12 @@ class ChannelSessionManager:
                     f"后端日志：error 路径用户消息补落库异常 session={session_id}: {persist_err}",
                 )
             # 发送非空失败提示（与渠道入口外层兜底文案一致）；adapter 自身故障时
-            # 不能再抛，避免掩盖原始错误
+            # 不能再抛，避免掩盖原始错误。文案按请求作用域语言渲染（process_and_persist
+            # 入口已按作用域 B 链 set）
             try:
-                await send_response("抱歉，处理您的消息时遇到了问题，请稍后重试。", [])
+                from src.core.i18n import t
+
+                await send_response(t("channels.process_error"), [])
             except Exception as send_err:
                 logger.opt(exception=True).error(
                     f"后端日志：error 路径失败提示发送异常 session={session_id}: {send_err}",
