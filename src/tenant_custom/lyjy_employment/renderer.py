@@ -7,8 +7,9 @@ refreshtime（每轮必变）不进正文也不进 metadata，消除 hash 抖动
 sha256(pipeline_version + 正文全文)。
 
 **PII 出站扫描**（决议 8 修订版）：渲染后正文做手机号/身份证正则扫描；
-职位模板「联系方式：」行内豁免（岗位联系电话经用户拍板可给用户）；命中即
-拒绝渲染（PiiRejectedError），调用方记 item 错误。
+职位模板「联系方式：」行内豁免（岗位联系电话经用户拍板可给用户）；15 位
+命中若紧邻前文为证照/注册编号语境（许可证号等公开编号）放行，见 scan_pii；
+命中即拒绝渲染（PiiRejectedError），调用方记 item 错误。
 
 分类路由：源表 → 目标分类 display_name 常量表（六分类，决议 6/9/10）。
 """
@@ -52,6 +53,15 @@ SUBSITE_REGION_NAMES: Dict[str, str] = {}
 _PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
 _IDCARD18_RE = re.compile(r"\b\d{17}[\dXx]\b")
 _IDCARD15_RE = re.compile(r"\b\d{15}\b")
+
+# 15 位号码证照语境豁免（P3-2 取证 2026-12-01：企业简介「聊住备字第2016-40号
+# 许可证号：371502600615057」是按规定公示的证照编号，非身份证；老工商注册号同
+# 为 15 位，裸命中会把合法岗位/企业简介永久拦死）。紧邻前文为证照/注册编号语境
+# 时放行；「身份证」语境永不豁免；无语境仍按身份证拦截（fail-closed）
+_IDCARD_EXPLICIT_RE = re.compile(r"身份证")
+_ID15_EXEMPT_CONTEXT_RE = re.compile(
+    r"(许可证|注册号|登记号|备案|执照|信用代码|资质证)[号]?\s*[：:]?\s*$"
+)
 
 # 职位模板联系方式行前缀（扫描器按行放行）
 CONTACT_LINE_PREFIX = "- 联系方式："
@@ -133,11 +143,26 @@ def _truncate(text: str, max_chars: int) -> str:
 # ------------------------------- PII 扫描 -------------------------------
 
 def scan_pii(text: str) -> List[str]:
-    """返回命中 PII 类型列表（空 = 通过）。只回类型不回内容，避免日志泄露。"""
+    """返回命中 PII 类型列表（空 = 通过）。只回类型不回内容，避免日志泄露。
+
+    idcard：18 位直接判中；15 位命中时若紧邻前文是证照/注册编号语境（许可证号、
+    工商注册号、备案号、统一社会信用代码等公开编号）则放行，「身份证」语境永不
+    豁免，其余无语境仍按身份证拦截。
+    """
     kinds: List[str] = []
     if _PHONE_RE.search(text):
         kinds.append("phone")
-    if _IDCARD18_RE.search(text) or _IDCARD15_RE.search(text):
+    idcard = bool(_IDCARD18_RE.search(text))
+    if not idcard:
+        for m in _IDCARD15_RE.finditer(text):
+            head = text[max(0, m.start() - 24):m.start()]
+            if _IDCARD_EXPLICIT_RE.search(head):
+                idcard = True  # 身份证语境，不豁免
+                break
+            if not _ID15_EXEMPT_CONTEXT_RE.search(text[max(0, m.start() - 14):m.start()]):
+                idcard = True  # 无证照语境，按身份证拦截
+                break
+    if idcard:
         kinds.append("idcard")
     return kinds
 

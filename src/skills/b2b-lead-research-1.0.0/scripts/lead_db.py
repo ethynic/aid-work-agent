@@ -117,7 +117,45 @@ def init_tables():
 
     外键完整性由应用层保证（database_dev.md 禁止数据库外键）。
     """
+    # 全量 DDL 覆盖的表/索引/加列清单（快路径就绪性检查用，与下方语句一一对应）
+    _REQUIRED_RELATIONS = (
+        "bs_ai_lead_gen_campaigns", "idx_bs_ailg_campaigns_tenant",
+        "bs_ai_lead_gen_leads", "idx_bs_ailg_leads_campaign",
+        "bs_ai_lead_gen_contacts", "idx_bs_ailg_contacts_campaign",
+        "bs_ai_lead_gen_emails", "idx_bs_ailg_emails_campaign",
+        "bs_ai_lead_gen_replies", "idx_bs_ailg_replies_campaign",
+        "ux_bs_ailg_replies_tenant_message",
+        "bs_ai_lead_gen_opens", "idx_bs_ailg_opens_track", "idx_bs_ailg_opens_tenant",
+        "bs_ai_lead_gen_contact_channels",
+        "idx_bs_ailg_channels_campaign", "idx_bs_ailg_channels_contact",
+        "bs_ai_lead_gen_messages",
+        "idx_bs_ailg_messages_campaign", "idx_bs_ailg_messages_contact",
+    )
+    _REQUIRED_COLUMNS = {
+        "bs_ai_lead_gen_emails": ("opens_at", "open_count", "hook_id"),
+        "bs_ai_lead_gen_leads": ("summary", "profile_md"),
+    }
+
     with get_conn() as conn, conn.cursor(cursor_factory=NamedTupleCursor) as cur:
+        # 快路径（P3-4 deadlock 修复，2026-12-01）：全部表/索引/加列已就绪时直接返回，
+        # 不执行任何 DDL。IF NOT EXISTS 在对象已存在时仍会对表加锁做 catalog 检查
+        # （ALTER/CREATE INDEX 取表锁），多容器并发启动的大事务锁序交叉必撞
+        # deadlock；纯 catalog 只读查询只取 AccessShareLock，多会话无冲突。
+        # 有缺项（新环境首建 / 存量升级加列）才走下方完整 DDL，频率极低。
+        cur.execute(
+            "SELECT count(*) FROM unnest(%s::text[]) AS t(name) "
+            "WHERE to_regclass('public.' || name) IS NULL",
+            (list(_REQUIRED_RELATIONS),))
+        missing_relations = cur.fetchone()[0]
+        col_pairs = [(t, c) for t, cols in _REQUIRED_COLUMNS.items() for c in cols]
+        cur.execute(
+            "SELECT count(*) FROM unnest(%s::text[], %s::text[]) AS t(tn, cn) "
+            "WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = tn AND column_name = cn)",
+            ([p[0] for p in col_pairs], [p[1] for p in col_pairs]))
+        missing_columns = cur.fetchone()[0]
+        if missing_relations == 0 and missing_columns == 0:
+            return
         cur.execute("""
             CREATE TABLE IF NOT EXISTS bs_ai_lead_gen_campaigns (
                 id SERIAL PRIMARY KEY,
