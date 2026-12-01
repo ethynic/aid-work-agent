@@ -1,18 +1,18 @@
 <template>
   <div :class="embedded ? 'h-full' : 'h-screen'" class="flex flex-col bg-canvas">
-    <AppHeader :title="detailId ? '' : '企业微信监控配置'" :is-logged-in="effectiveIsLoggedIn" :user="effectiveUser"
+    <AppHeader :title="detailId ? '' : $t('wecom.proxy.title')" :is-logged-in="effectiveIsLoggedIn" :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar" @logout="tenantLogout">
       <template #menu-items="{ closeMenu }">
-        <button class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goCenter(); closeMenu()">会话记录</button>
-        <button class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="reload(); closeMenu()">刷新</button>
+        <button class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goCenter(); closeMenu()">{{ $t('wecom.common.conversations') }}</button>
+        <button class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="reload(); closeMenu()">{{ $t('wecom.common.refresh') }}</button>
       </template>
     </AppHeader>
 
     <main class="flex-1 overflow-y-auto p-4 md:p-6">
       <div class="max-w-6xl mx-auto space-y-4">
         <div v-if="!detailId">
-          <p class="text-xs text-muted mb-1">工作台 / 监控配置 / 企业微信</p>
-          <h1 class="text-xl font-semibold text-default m-0">企业微信监控配置</h1>
+          <p class="text-xs text-muted mb-1">{{ $t('wecom.proxy.breadcrumb') }}</p>
+          <h1 class="text-xl font-semibold text-default m-0">{{ $t('wecom.proxy.title') }}</h1>
         </div>
 
         <!-- ==================== 列表视图 ==================== -->
@@ -20,10 +20,10 @@
           <div class="px-4 py-3 border-b border-default flex items-center gap-3 flex-wrap">
             <label class="text-xs text-muted flex items-center gap-2 cursor-pointer">
               <input type="checkbox" :checked="includeDeleted" data-testid="include-deleted" @change="toggleIncludeDeleted" />
-              显示已删除任务（只读）
+              {{ $t('wecom.proxy.showDeleted') }}
             </label>
             <div class="flex-1" />
-            <BaseButton intent="primary" data-testid="create-proxy" @click="openCreate">＋ 新建代理任务</BaseButton>
+            <BaseButton intent="primary" data-testid="create-proxy" @click="openCreate">＋ {{ $t('wecom.proxy.create') }}</BaseButton>
           </div>
 
           <p v-if="listError" role="alert" class="mx-4 mt-3 text-sm text-danger-700">{{ listError }}</p>
@@ -36,7 +36,7 @@
               </template>
               <template #title="{ row }">
                 <span class="block truncate text-sm font-medium text-default">{{ row.title }}</span>
-                <span v-if="row.stop_requested && row.status === 'running'" class="block text-xs text-warning-700">停止中：等待当前批次结束</span>
+                <span v-if="row.stop_requested && row.status === 'running'" class="block text-xs text-warning-700">{{ $t('wecom.proxy.stoppingHint') }}</span>
               </template>
               <template #agent_name="{ row }">
                 <span class="block truncate">{{ agentName(row.agent_id) }}</span>
@@ -48,28 +48,28 @@
               <template #credit_cost="{ row }">{{ formatCredit(row.credit_cost) }}</template>
               <template #actions="{ row }">
                 <div class="flex items-center justify-center gap-1 whitespace-nowrap">
-                  <BaseButton size="sm" intent="ghost" :data-testid="`detail-${row.id}`" @click="openDetail(row.id)">详情</BaseButton>
+                  <BaseButton size="sm" intent="ghost" :data-testid="`detail-${row.id}`" @click="openDetail(row.id)">{{ $t('wecom.proxy.detail') }}</BaseButton>
                   <BaseButton v-if="row.status === 'stopped'" size="sm" intent="ghost"
                     :disabled="actionPending(row.id)" @click="startTask(row as WecomProxyTask)">
-                    {{ actionPending(row.id) && startingId === row.id ? '启动中…' : '启动' }}</BaseButton>
-                  <BaseButton v-if="row.status === 'running'" size="sm" intent="ghost" :disabled="actionPending(row.id)" @click="askStop(row as WecomProxyTask)">停止</BaseButton>
+                    {{ actionPending(row.id) && startingId === row.id ? $t('wecom.proxy.starting') : $t('wecom.proxy.start') }}</BaseButton>
+                  <BaseButton v-if="row.status === 'running'" size="sm" intent="ghost" :disabled="actionPending(row.id)" @click="askStop(row as WecomProxyTask)">{{ $t('wecom.proxy.stop') }}</BaseButton>
                   <BaseButton v-if="row.status !== 'deleted'" size="sm" intent="ghost" :disabled="row.status === 'running' || actionPending(row.id)"
-                    :title="row.status === 'running' ? '运行中不可编辑，请先停止' : ''"
-                    @click="openEdit(row as WecomProxyTask)">编辑</BaseButton>
+                    :title="row.status === 'running' ? $t('wecom.proxy.runningNoEdit') : ''"
+                    @click="openEdit(row as WecomProxyTask)">{{ $t('common.button.edit') }}</BaseButton>
                   <BaseButton v-if="row.status === 'stopped'" size="sm" intent="danger-ghost"
-                    :disabled="actionPending(row.id)" @click="askDelete(row as WecomProxyTask)">删除</BaseButton>
+                    :disabled="actionPending(row.id)" @click="askDelete(row as WecomProxyTask)">{{ $t('common.button.delete') }}</BaseButton>
                 </div>
               </template>
               <template #empty>
-                <span v-if="loading">正在加载任务…</span>
-                <span v-else-if="listError">加载失败</span>
-                <span v-else>暂无代理任务。点击右上角“新建代理任务”创建；已删除任务可勾选上方开关只读查看。</span>
+                <span v-if="loading">{{ $t('wecom.proxy.loadingTasks') }}</span>
+                <span v-else-if="listError">{{ $t('wecom.proxy.loadFailed') }}</span>
+                <span v-else>{{ $t('wecom.proxy.emptyTasks') }}</span>
               </template>
             </BaseTable>
           </div>
           <div v-if="hasMoreTasks" class="px-4 py-3 border-t border-default text-center">
             <BaseButton intent="secondary" size="sm" :disabled="loading" data-testid="load-more-tasks" @click="loadMoreTasks">
-              {{ loading ? '加载中…' : '加载更多任务' }}
+              {{ loading ? $t('common.state.loading') : $t('wecom.proxy.loadMoreTasks') }}
             </BaseButton>
           </div>
         </div>
@@ -77,7 +77,7 @@
         <!-- ==================== 详情视图 ==================== -->
         <div v-else class="bg-surface border border-default rounded-xl overflow-hidden">
           <div class="px-4 py-3 border-b border-default flex items-center gap-2 [&_button]:px-2 sm:[&_button]:px-3">
-            <BaseButton class="shrink-0" intent="ghost" aria-label="返回列表" title="返回列表" data-testid="back-list" @click="closeDetail">
+            <BaseButton class="shrink-0" intent="ghost" :aria-label="$t('wecom.proxy.backList')" :title="$t('wecom.proxy.backList')" data-testid="back-list" @click="closeDetail">
               <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7M5 12h14" /></svg>
             </BaseButton>
             <div v-if="detailTask" class="flex-1 min-w-0">
@@ -85,31 +85,31 @@
                 <h1 class="text-base font-semibold text-default m-0 truncate" :title="detailTask.title" data-testid="detail-title">{{ detailTask.title }}</h1>
                 <BaseBadge class="shrink-0 whitespace-nowrap" :intent="statusBadge(detailTask).intent">{{ statusBadge(detailTask).label }}</BaseBadge>
               </div>
-              <p v-if="detailTask.stop_requested && detailTask.status === 'running'" class="text-xs text-warning-700 m-0">停止中：等待当前批次结束</p>
+              <p v-if="detailTask.stop_requested && detailTask.status === 'running'" class="text-xs text-warning-700 m-0">{{ $t('wecom.proxy.stoppingHint') }}</p>
             </div>
             <div v-else class="flex-1" />
             <div class="flex shrink-0 items-center gap-1 ml-auto">
-              <BaseButton intent="ghost" aria-label="刷新" title="刷新" :disabled="detailLoading" @click="loadDetail">
+              <BaseButton intent="ghost" :aria-label="$t('wecom.common.refresh')" :title="$t('wecom.common.refresh')" :disabled="detailLoading" @click="loadDetail">
                 <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5m-4.2-3a8 8 0 0 1 13.1-3L20 8M4 16l2.1 2A8 8 0 0 0 19.2 15" /></svg>
               </BaseButton>
               <template v-if="detailTask">
                 <span v-if="detailTask.status === 'stopped'" class="inline-flex"
-                  :title="!activeTargets.length ? '没有可启动的会话，请先恢复停住的目标或编辑添加' : '启动'">
-                  <BaseButton intent="ghost" aria-label="启动" :disabled="actionPending(detailTask.id) || !activeTargets.length" @click="startTask(detailTask)">
+                  :title="!activeTargets.length ? $t('wecom.proxy.noStartableTargets') : $t('wecom.proxy.start')">
+                  <BaseButton intent="ghost" :aria-label="$t('wecom.proxy.start')" :disabled="actionPending(detailTask.id) || !activeTargets.length" @click="startTask(detailTask)">
                     <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m8 5 12 7-12 7Z" /></svg>
                   </BaseButton>
                 </span>
-                <BaseButton v-if="detailTask.status === 'running'" intent="ghost" aria-label="停止" title="停止"
+                <BaseButton v-if="detailTask.status === 'running'" intent="ghost" :aria-label="$t('wecom.proxy.stop')" :title="$t('wecom.proxy.stop')"
                   :disabled="actionPending(detailTask.id)" @click="askStop(detailTask)">
                   <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
                 </BaseButton>
                 <span v-if="detailTask.status !== 'deleted'" class="inline-flex"
-                  :title="detailTask.status === 'running' ? '运行中不可编辑，请先停止' : '编辑'">
-                  <BaseButton intent="ghost" aria-label="编辑" :disabled="detailTask.status === 'running' || actionPending(detailTask.id)" @click="openEdit(detailTask)">
+                  :title="detailTask.status === 'running' ? $t('wecom.proxy.runningNoEdit') : $t('common.button.edit')">
+                  <BaseButton intent="ghost" :aria-label="$t('common.button.edit')" :disabled="detailTask.status === 'running' || actionPending(detailTask.id)" @click="openEdit(detailTask)">
                     <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" /></svg>
                   </BaseButton>
                 </span>
-                <BaseButton v-if="detailTask.status === 'stopped'" intent="danger-ghost" aria-label="删除" title="删除"
+                <BaseButton v-if="detailTask.status === 'stopped'" intent="danger-ghost" :aria-label="$t('common.button.delete')" :title="$t('common.button.delete')"
                   :disabled="actionPending(detailTask.id)" @click="askDelete(detailTask)">
                   <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5" /></svg>
                 </BaseButton>
@@ -118,30 +118,30 @@
           </div>
 
           <p v-if="detailError" role="alert" class="mx-4 mt-3 text-sm text-danger-700">{{ detailError }}</p>
-          <p v-if="detailLoading && !detailTask" class="mx-4 mt-3 text-sm text-muted">正在加载任务详情…</p>
+          <p v-if="detailLoading && !detailTask" class="mx-4 mt-3 text-sm text-muted">{{ $t('wecom.proxy.loadingDetail') }}</p>
           <p v-if="actionError" role="alert" class="mx-4 mt-3 text-sm text-danger-700">{{ actionError }}</p>
 
           <template v-if="detailTask">
-            <section class="px-4 py-4 border-b border-default" aria-label="任务信息">
-              <h3 class="text-sm font-semibold text-default m-0 mb-3">任务信息</h3>
+            <section class="px-4 py-4 border-b border-default" :aria-label="$t('wecom.proxy.taskInfo')">
+              <h3 class="text-sm font-semibold text-default m-0 mb-3">{{ $t('wecom.proxy.taskInfo') }}</h3>
               <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm m-0">
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">任务编号</dt><dd class="m-0 text-default break-all">#{{ detailTask.id }}</dd></div>
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">智能体</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ agentName(detailTask.agent_id) }}</dd></div>
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">设备</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.device_name || '未取得名称' }}</dd></div>
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">企微账号</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.wecom_account_name || '未取得名称' }}</dd></div>
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">创建时间</dt><dd class="m-0 text-default">{{ formatTime(detailTask.created_at) }}</dd></div>
-                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">更新时间</dt><dd class="m-0 text-default">{{ formatTime(detailTask.updated_at) }}</dd></div>
-                <div v-if="detailTask.deleted_at" class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">删除时间</dt><dd class="m-0 text-default">{{ formatTime(detailTask.deleted_at) }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.id') }}</dt><dd class="m-0 text-default break-all">#{{ detailTask.id }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.agent') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ agentName(detailTask.agent_id) }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.device') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.device_name || $t('wecom.proxy.noName') }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.account') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.wecom_account_name || $t('wecom.proxy.noName') }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.createdAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.created_at) }}</dd></div>
+                <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.updatedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.updated_at) }}</dd></div>
+                <div v-if="detailTask.deleted_at" class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.deletedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.deleted_at) }}</dd></div>
               </dl>
               <div class="mt-3">
-                <p class="text-xs text-muted m-0 mb-1">任务指令（编辑后的新指令只用于新批次，运行中批次沿其冻结指令）</p>
+                <p class="text-xs text-muted m-0 mb-1">{{ $t('wecom.proxy.instructionNote') }}</p>
                 <p class="text-sm text-default m-0 whitespace-pre-wrap break-words rounded-lg border border-default bg-gray-50 px-3 py-2">{{ detailTask.instruction }}</p>
               </div>
-              <p class="text-xs text-muted m-0 mt-3">Runtime、企微账号、智能体在创建后固定；更换任一项须另建任务。空闲读取（零回答的监控轮次）与回答积分按任务累计展示。</p>
+              <p class="text-xs text-muted m-0 mt-3">{{ $t('wecom.proxy.fixedNote') }}</p>
             </section>
 
-            <section class="px-4 py-4 border-b border-default" aria-label="会话目标">
-              <h3 class="text-sm font-semibold text-default m-0 mb-3">会话目标（{{ activeTargets.length }} 个监控中）</h3>
+            <section class="px-4 py-4 border-b border-default" :aria-label="$t('wecom.proxy.targetsLabel')">
+              <h3 class="text-sm font-semibold text-default m-0 mb-3">{{ $t('wecom.proxy.targetsTitle', { count: activeTargets.length }) }}</h3>
               <div class="table-scroll-wrapper">
                 <BaseTable :columns="targetColumns" :data="detailTask.targets || []" row-key="id" table-fixed
                   class="[&_th]:px-2 [&_td]:px-2">
@@ -151,87 +151,87 @@
                   <template #status="{ row }">
                     <BaseBadge :intent="targetBadge(row.status).intent">{{ targetBadge(row.status).label }}</BaseBadge>
                     <div v-if="row.opening_send_status" class="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
-                      首次发送：{{ openingStatusLabel(row.opening_send_status) }}
+                      {{ $t('wecom.proxy.openingSend', { label: openingStatusLabel(row.opening_send_status) }) }}
                       <span v-if="row.opening_send_error"> · {{ row.opening_send_error }}</span>
-                      <span v-if="row.opening_send_error && row.opening_send_invocation_id" class="block">调用编号：{{ row.opening_send_invocation_id }}</span>
+                      <span v-if="row.opening_send_error && row.opening_send_invocation_id" class="block">{{ $t('wecom.proxy.invocationId', { id: row.opening_send_invocation_id }) }}</span>
                     </div>
-                    <span v-if="row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.status === 'active' ? '待启动重试：' : '' }}{{ row.halted_reason }}</span>
+                    <span v-if="row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.status === 'active' ? $t('wecom.proxy.pendingRetry') : '' }}{{ row.halted_reason }}</span>
                     <BaseButton v-if="detailTask.status === 'stopped' && row.status === 'halted' && row.halted_reason === 'zero_send_retry_exhausted'"
                       size="sm" intent="secondary" class="mt-2 !px-2" :disabled="actionPending(detailTask.id)"
-                      :data-testid="`recover-target-${row.id}`" @click="askRecover(detailTask, row as WecomProxyTarget)">恢复并重试</BaseButton>
+                      :data-testid="`recover-target-${row.id}`" @click="askRecover(detailTask, row as WecomProxyTarget)">{{ $t('wecom.proxy.recoverRetry') }}</BaseButton>
                   </template>
                   <template #idle_read_count="{ row }">{{ row.idle_read_count ?? 0 }}</template>
-                  <template #empty>暂无会话目标。停止后可编辑添加。</template>
+                  <template #empty>{{ $t('wecom.proxy.emptyTargets') }}</template>
                 </BaseTable>
               </div>
             </section>
 
-            <section class="px-4 py-4" aria-label="批次记录">
-              <h3 class="text-sm font-semibold text-default m-0 mb-3">批次记录（最近 {{ detailTask.batches?.length || 0 }} 条，新批次在上）</h3>
+            <section class="px-4 py-4" :aria-label="$t('wecom.proxy.batchesLabel')">
+              <h3 class="text-sm font-semibold text-default m-0 mb-3">{{ $t('wecom.proxy.batchesTitle', { count: detailTask.batches?.length || 0 }) }}</h3>
               <p v-if="!detailTask.batches?.length" class="text-sm text-muted py-3">
-                暂无批次。启动后监控发现新消息才创建回答批次；空闲读取不创建批次。
+                {{ $t('wecom.proxy.emptyBatches') }}
               </p>
               <article v-for="batch in detailTask.batches" :key="batch.id" class="rounded-xl border border-default mb-3 overflow-hidden" :data-testid="`batch-${batch.id}`">
                 <header class="px-4 py-3 bg-gray-50 border-b border-default flex items-start justify-between gap-x-3 gap-y-2 flex-wrap">
                   <div class="min-w-0">
-                    <h4 class="text-sm text-default font-medium m-0 [overflow-wrap:anywhere]">{{ targetName(batch) }} <span class="text-xs text-muted font-normal">· 批次 #{{ batch.id }}</span></h4>
+                    <h4 class="text-sm text-default font-medium m-0 [overflow-wrap:anywhere]">{{ targetName(batch) }} <span class="text-xs text-muted font-normal">{{ $t('wecom.proxy.batchNo', { id: batch.id }) }}</span></h4>
                     <p class="text-xs text-muted m-0 mt-1">
-                      <template v-if="batch.finished_at">完成于 {{ formatTime(batch.finished_at) }}</template>
-                      <template v-else>创建于 {{ formatTime(batch.created_at) }}</template>
-                      · 回答积分 {{ formatCredit(batch.credit_cost) }}
+                      <template v-if="batch.finished_at">{{ $t('wecom.proxy.finishedAt', { time: formatTime(batch.finished_at) }) }}</template>
+                      <template v-else>{{ $t('wecom.proxy.createdAt', { time: formatTime(batch.created_at) }) }}</template>
+                      {{ $t('wecom.proxy.creditLine', { credit: formatCredit(batch.credit_cost) }) }}
                     </p>
                   </div>
                   <div class="flex items-center gap-2 flex-wrap">
-                    <BaseBadge v-if="batch.retry_count > 0" intent="warning">已重试 {{ batch.retry_count }} 次</BaseBadge>
+                    <BaseBadge v-if="batch.retry_count > 0" intent="warning">{{ $t('wecom.proxy.retried', { count: batch.retry_count }) }}</BaseBadge>
                     <BaseBadge :intent="batchBadge(batch.status).intent">{{ batchBadge(batch.status).label }}</BaseBadge>
                   </div>
                 </header>
                 <div class="px-4 py-3">
                   <div v-if="batch.cli_error" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700 mb-3 break-all">
-                    <p class="m-0">CLI 错误：{{ batch.cli_error }}</p>
+                    <p class="m-0">{{ $t('wecom.proxy.cliError', { error: batch.cli_error }) }}</p>
                   </div>
                   <template v-if="batch.end_json">
                     <p v-if="batchNeedsReply(batch.end_json) === false && !batch.end_json.replies?.length" class="text-sm text-default m-0">
-                      本批判定无需回复。
+                      {{ $t('wecom.proxy.noReplyNeeded') }}
                     </p>
                     <div v-for="(reply, index) in batchReplies(batch.end_json)" :key="index"
                       class="mb-3 rounded-lg border border-default overflow-hidden" data-testid="batch-reply">
                       <div class="bg-gray-50 px-3 py-2 border-b border-default">
-                        <p class="text-xs text-muted m-0 mb-1">原消息</p>
+                        <p class="text-xs text-muted m-0 mb-1">{{ $t('wecom.proxy.originalMessage') }}</p>
                         <ul v-if="reply.inbound_msg_ids?.length" class="space-y-2 m-0 p-0 list-none">
                           <li v-for="source in replySources(batch, reply)" :key="source.msg_id" class="text-sm text-default">
-                            <p class="text-xs text-muted m-0 [overflow-wrap:anywhere]">{{ source.sender_name || '发言人未知' }} · 消息 #{{ source.msg_id }}</p>
-                            <p class="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ source.text || '原消息内容未保存' }}</p>
+                            <p class="text-xs text-muted m-0 [overflow-wrap:anywhere]">{{ source.sender_name || $t('wecom.proxy.senderUnknown') }} {{ $t('wecom.proxy.msgNo', { id: source.msg_id }) }}</p>
+                            <p class="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ source.text || $t('wecom.proxy.sourceTextMissing') }}</p>
                           </li>
                         </ul>
-                        <p v-else class="text-sm text-muted m-0">未记录对应原消息。</p>
+                        <p v-else class="text-sm text-muted m-0">{{ $t('wecom.proxy.noSourceMessage') }}</p>
                       </div>
                       <div class="px-3 py-2">
                         <div class="flex items-center justify-between gap-2 mb-1">
-                          <p class="text-xs text-muted m-0">回复文本</p>
+                          <p class="text-xs text-muted m-0">{{ $t('wecom.proxy.replyText') }}</p>
                           <BaseButton v-if="typeof reply.text === 'string' && reply.text" size="sm" intent="ghost"
-                            @click="copyBatchValue(reply.text, '完整文本')">复制完整文本</BaseButton>
+                            @click="copyBatchValue(reply.text, $t('wecom.proxy.copyFullTextLabel'))">{{ $t('wecom.proxy.copyFullText') }}</BaseButton>
                         </div>
                         <p class="text-sm text-default m-0 line-clamp-6 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ reply.text || '—' }}</p>
                       </div>
                     </div>
                     <div v-if="batchUnanswered(batch.end_json).length" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700">
-                      <p class="m-0 mb-1 font-medium">未回复消息（{{ batchUnanswered(batch.end_json).length }}）</p>
+                      <p class="m-0 mb-1 font-medium">{{ $t('wecom.proxy.unansweredTitle', { count: batchUnanswered(batch.end_json).length }) }}</p>
                       <p v-for="(item, index) in batchUnanswered(batch.end_json)" :key="index" class="m-0 break-all">
-                        消息 #{{ item.msg_id ?? '—' }}：{{ unansweredReason(item) }}<template v-if="item.cli_error?.code"> · 错误码 {{ item.cli_error.code }}</template><template v-if="item.cli_error?.invocation_id"> · 调用 {{ item.cli_error.invocation_id }}</template>
+                        {{ $t('wecom.proxy.unansweredLine', { id: item.msg_id ?? '—', reason: unansweredReason(item) }) }}<template v-if="item.cli_error?.code"> · {{ $t('wecom.proxy.errorCode', { code: item.cli_error.code }) }}</template><template v-if="item.cli_error?.invocation_id"> · {{ $t('wecom.proxy.invocation', { id: item.cli_error.invocation_id }) }}</template>
                       </p>
                     </div>
                   </template>
-                  <p v-else-if="!batch.cli_error" class="text-xs text-muted m-0">批次尚未产生结束记录。</p>
+                  <p v-else-if="!batch.cli_error" class="text-xs text-muted m-0">{{ $t('wecom.proxy.noEndRecord') }}</p>
                   <div v-if="batch.runner_id || batch.end_json" class="flex gap-1 flex-wrap mt-2">
-                    <BaseButton v-if="batch.runner_id" intent="ghost" @click="copyBatchValue(batch.runner_id, 'Runner ID')">复制 Runner ID</BaseButton>
-                    <BaseButton v-if="batch.end_json" intent="ghost" @click="copyBatchValue(JSON.stringify(batch.end_json, null, 2), '结束 JSON')">复制完整结束 JSON</BaseButton>
+                    <BaseButton v-if="batch.runner_id" intent="ghost" @click="copyBatchValue(batch.runner_id, 'Runner ID')">{{ $t('wecom.proxy.copyRunnerId') }}</BaseButton>
+                    <BaseButton v-if="batch.end_json" intent="ghost" @click="copyBatchValue(JSON.stringify(batch.end_json, null, 2), 'End JSON')">{{ $t('wecom.proxy.copyEndJson') }}</BaseButton>
                   </div>
                 </div>
               </article>
               <div v-if="batchesHasMore" class="text-center pt-1">
                 <BaseButton intent="secondary" size="sm" :disabled="detailLoading" data-testid="load-more-batches" @click="loadMoreBatches">
-                  {{ detailLoading ? '加载中…' : '加载更多批次' }}
+                  {{ detailLoading ? $t('common.state.loading') : $t('wecom.proxy.loadMoreBatches') }}
                 </BaseButton>
               </div>
             </section>
@@ -241,104 +241,104 @@
     </main>
 
     <!-- ==================== 创建 / 编辑弹框 ==================== -->
-    <BaseModal v-model="formOpen" :title="editingTask ? '编辑代理任务（已停止）' : '新建代理任务'" size="lg" accessible :show-fullscreen="false">
+    <BaseModal v-model="formOpen" :title="editingTask ? $t('wecom.proxy.form.editTitle') : $t('wecom.proxy.form.createTitle')" size="lg" accessible :show-fullscreen="false">
       <div class="space-y-4">
         <p v-if="!editingTask" class="text-xs text-muted m-0">
-          创建时将对当前选定设备执行真实检查（doctor＋标定），全部通过才保存任务。Runtime、企微账号、智能体在创建后固定，更换任一项须另建任务。
+          {{ $t('wecom.proxy.form.createHint') }}
         </p>
         <p v-else class="text-xs text-muted m-0">
-          新增会话将读取当前最新消息水位作基线（该水位后续启动不覆盖）；移除会话的未决等待批次将结束且不再发送；保留会话沿用原位置。
+          {{ $t('wecom.proxy.form.editHint') }}
         </p>
         <div>
-          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-title">任务标题</label>
-          <BaseInput id="proxy-task-title" v-model="formTitle" maxlength="100" placeholder="不超过 100 字" aria-label="任务标题" />
+          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-title">{{ $t('wecom.proxy.form.titleLabel') }}</label>
+          <BaseInput id="proxy-task-title" v-model="formTitle" maxlength="100" :placeholder="$t('wecom.proxy.form.titlePlaceholder')" :aria-label="$t('wecom.proxy.form.titleLabel')" />
         </div>
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="text-xs font-medium text-muted">监控会话（可多选，1–50 个）</label>
-            <BaseButton intent="secondary" size="sm" @click="openPicker">从本地目录选择会话</BaseButton>
+            <label class="text-xs font-medium text-muted">{{ $t('wecom.proxy.form.sessionsLabel') }}</label>
+            <BaseButton intent="secondary" size="sm" @click="openPicker">{{ $t('wecom.proxy.form.pickFromDirectory') }}</BaseButton>
           </div>
           <div v-if="formSessions.size" class="flex flex-wrap gap-2">
             <span v-for="session in [...formSessions]" :key="session" class="inline-flex items-center gap-1 rounded-lg border border-default px-2 py-1 text-xs text-default">
               {{ directoryName(session) || shortSession(session) }}
             </span>
           </div>
-          <p v-else class="text-xs text-muted m-0">尚未选择会话。</p>
+          <p v-else class="text-xs text-muted m-0">{{ $t('wecom.proxy.form.noSessions') }}</p>
         </div>
         <div>
-          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-agent">智能体（创建后固定）</label>
-          <BaseSelect id="proxy-task-agent" v-model="formAgent" :disabled="!!editingTask" aria-label="选择智能体">
-            <option value="">请选择智能体</option>
+          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-agent">{{ $t('wecom.proxy.form.agentLabel') }}</label>
+          <BaseSelect id="proxy-task-agent" v-model="formAgent" :disabled="!!editingTask" :aria-label="$t('wecom.proxy.form.agentSelectLabel')">
+            <option value="">{{ $t('wecom.proxy.form.chooseAgent') }}</option>
             <option v-for="item in agents" :key="item.agent_id" :value="item.agent_id">{{ agentLabel(item) }}</option>
           </BaseSelect>
-          <p v-if="editingTask" class="text-xs text-muted m-0 mt-1">智能体创建后固定，编辑不可更换。</p>
+          <p v-if="editingTask" class="text-xs text-muted m-0 mt-1">{{ $t('wecom.proxy.form.agentFixedNote') }}</p>
           <p v-if="agentsError" role="alert" class="text-xs text-danger-700 m-0 mt-1">{{ agentsError }}</p>
         </div>
         <div>
-          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-instruction">任务指令（不超过 5000 字；只并入本任务的回答）</label>
+          <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-instruction">{{ $t('wecom.proxy.form.instructionLabel') }}</label>
           <textarea id="proxy-task-instruction" v-model="formInstruction" rows="4" maxlength="5000"
             class="w-full text-sm rounded-lg border border-default bg-surface text-default px-3 py-2 outline-none focus:ring-1 focus:ring-primary-600"
-            aria-label="任务指令" />
+            :aria-label="$t('wecom.proxy.form.instructionShort')" />
         </div>
         <div v-if="!editingTask?.has_started">
           <label class="flex items-center gap-2 text-sm text-default">
             <input v-model="formOpeningEnabled" type="checkbox" />
-            首次执行时立即发送以下消息
+            {{ $t('wecom.proxy.form.openingEnable') }}
           </label>
           <div v-if="formOpeningEnabled" class="mt-2">
-            <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-opening-message">首次发送正文（不超过 2000 字）</label>
+            <label class="block text-xs font-medium text-muted mb-1" for="proxy-task-opening-message">{{ $t('wecom.proxy.form.openingLabel') }}</label>
             <textarea id="proxy-task-opening-message" v-model="formOpeningMessage" rows="3" maxlength="2000"
               class="w-full text-sm rounded-lg border border-default bg-surface text-default px-3 py-2 outline-none focus:ring-1 focus:ring-primary-600" />
-            <p class="text-xs text-muted m-0 mt-1">第一次成功启动时，向所选的每个会话原样发送一次。</p>
+            <p class="text-xs text-muted m-0 mt-1">{{ $t('wecom.proxy.form.openingNote') }}</p>
           </div>
         </div>
         <p v-if="formError" role="alert" class="text-sm text-danger-700 m-0" data-testid="form-error">{{ formError }}</p>
       </div>
       <template #footer>
         <div class="flex items-center justify-between gap-2 w-full">
-          <span class="text-xs text-muted">{{ submitting ? (editingTask ? '正在保存；新增会话需读取水位…' : '正在创建并执行设备与账号真实检查（doctor＋标定）…') : '' }}</span>
+          <span class="text-xs text-muted">{{ submitting ? (editingTask ? $t('wecom.proxy.form.savingEdit') : $t('wecom.proxy.form.savingCreate')) : '' }}</span>
           <div class="flex gap-2">
-            <BaseButton intent="secondary" :disabled="submitting" @click="formOpen = false">取消</BaseButton>
-            <BaseButton :disabled="submitting" data-testid="submit-form" @click="submitForm">{{ submitting ? '提交中…' : editingTask ? '保存修改' : '创建任务' }}</BaseButton>
+            <BaseButton intent="secondary" :disabled="submitting" @click="formOpen = false">{{ $t('common.button.cancel') }}</BaseButton>
+            <BaseButton :disabled="submitting" data-testid="submit-form" @click="submitForm">{{ submitting ? $t('wecom.proxy.form.submitting') : editingTask ? $t('wecom.proxy.form.saveEdit') : $t('wecom.proxy.form.create') }}</BaseButton>
           </div>
         </div>
       </template>
     </BaseModal>
 
     <!-- ==================== 会话目录弹框（复用每日总结目录来源） ==================== -->
-    <BaseModal v-model="pickerOpen" title="选择监控会话" size="lg" accessible :show-fullscreen="false">
+    <BaseModal v-model="pickerOpen" :title="$t('wecom.proxy.picker.title')" size="lg" accessible :show-fullscreen="false">
       <div class="space-y-3">
-        <p class="text-xs text-muted m-0">{{ directoryIdentity || '正在连接当前选定设备与企微账号…' }}。仅已登记会话可加入代理任务；未登记会话请先在每日总结页添加。</p>
-        <div class="flex gap-2"><BaseInput v-model="directoryQuery" placeholder="搜索会话名称" maxlength="100" aria-label="搜索会话名称" @keyup.enter="searchDirectory" />
-          <BaseButton intent="secondary" @click="searchDirectory">搜索</BaseButton></div>
+        <p class="text-xs text-muted m-0">{{ (directoryIdentity || $t('wecom.common.connectingDevice')) + $t('wecom.proxy.picker.registeredNote') }}</p>
+        <div class="flex gap-2"><BaseInput v-model="directoryQuery" :placeholder="$t('wecom.common.searchSessionName')" maxlength="100" :aria-label="$t('wecom.common.searchSessionName')" @keyup.enter="searchDirectory" />
+          <BaseButton intent="secondary" @click="searchDirectory">{{ $t('wecom.common.search') }}</BaseButton></div>
         <p v-if="directoryError" role="alert" class="text-sm text-danger-700">{{ directoryError }}</p>
-        <p v-if="loadingDirectory" class="text-sm text-muted">正在读取本地目录…</p>
+        <p v-if="loadingDirectory" class="text-sm text-muted">{{ $t('wecom.common.readingDirectory') }}</p>
         <div class="max-h-72 overflow-y-auto rounded-lg border border-default divide-y divide-default">
           <div v-for="item in directoryItems" :key="item.session" class="px-3 py-2 text-sm flex items-start gap-2">
             <input type="checkbox" class="mt-1" :checked="formSessions.has(item.session)" :disabled="!item.added"
-              :aria-label="`选择${item.name || shortSession(item.session)}`" @change="toggleDirectory(item.session)" />
-            <div class="flex-1 min-w-0"><div class="flex items-center gap-2"><span class="truncate text-default">{{ item.name || '未命名会话' }}</span>
-              <span class="text-xs text-muted">{{ item.added ? '已登记' : '未登记' }} · {{ kindLabel(item.kind) }}</span></div>
+              :aria-label="$t('wecom.common.selectSession', { name: item.name || shortSession(item.session) })" @change="toggleDirectory(item.session)" />
+            <div class="flex-1 min-w-0"><div class="flex items-center gap-2"><span class="truncate text-default">{{ item.name || $t('wecom.common.unnamedSession') }}</span>
+              <span class="text-xs text-muted">{{ item.added ? $t('wecom.common.registered') : $t('wecom.common.unregistered') }} · {{ kindLabel(item.kind) }}</span></div>
               <span class="text-xs text-muted">{{ shortSession(item.session) }}<template v-if="item.kind !== 'group'"> · {{ item.peer_platform }}</template></span>
             </div>
           </div>
-          <p v-if="!loadingDirectory && !directoryItems.length" class="text-sm text-muted px-3 py-5 m-0">当前目录没有匹配会话。</p>
+          <p v-if="!loadingDirectory && !directoryItems.length" class="text-sm text-muted px-3 py-5 m-0">{{ $t('wecom.common.noMatchingSessions') }}</p>
         </div>
-        <BaseButton v-if="directoryCursor" intent="secondary" :disabled="loadingDirectory" @click="loadDirectory(true)">加载更多</BaseButton>
+        <BaseButton v-if="directoryCursor" intent="secondary" :disabled="loadingDirectory" @click="loadDirectory(true)">{{ $t('wecom.common.loadMore') }}</BaseButton>
       </div>
       <template #footer>
-        <div class="flex items-center justify-between gap-2 w-full"><span class="text-xs text-muted">已选择 {{ formSessions.size }} 个会话</span>
-          <BaseButton intent="secondary" @click="pickerOpen = false">完成选择</BaseButton></div>
+        <div class="flex items-center justify-between gap-2 w-full"><span class="text-xs text-muted">{{ $t('wecom.common.selectedCount', { count: formSessions.size }) }}</span>
+          <BaseButton intent="secondary" @click="pickerOpen = false">{{ $t('wecom.form.picker.done') }}</BaseButton></div>
       </template>
     </BaseModal>
 
     <!-- ==================== 操作确认（停止 / 删除） ==================== -->
-    <BaseModal :model-value="!!confirmState" :title="confirmState?.title || '确认操作'" size="sm" accessible :show-fullscreen="false"
+    <BaseModal :model-value="!!confirmState" :title="confirmState?.title || $t('wecom.proxy.confirm.defaultTitle')" size="sm" accessible :show-fullscreen="false"
       @update:model-value="v => { if (!v) confirmState = null }">
       <p class="text-sm text-default m-0" data-testid="confirm-message">{{ confirmState?.message }}</p>
       <template #footer>
-        <BaseButton intent="secondary" @click="confirmState = null">取消</BaseButton>
-        <BaseButton :intent="confirmState?.intent || 'primary'" :disabled="actionPending(confirmState?.taskId || 0)" @click="runConfirmed">确认</BaseButton>
+        <BaseButton intent="secondary" @click="confirmState = null">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :intent="confirmState?.intent || 'primary'" :disabled="actionPending(confirmState?.taskId || 0)" @click="runConfirmed">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -349,6 +349,7 @@
 defineProps<{ embedded?: boolean }>()
 
 import { computed, inject, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
@@ -378,6 +379,8 @@ const effectiveUser = computed(() => admin.value ? { user_id: admin.value.user_i
 function handleToggleSidebar() { toggleSidebarFn?.() }
 function goCenter() { router.push({ name: 'tenant-wecom-conversations' }) }
 
+const { t, locale } = useI18n()
+
 // ==================== 智能体选项（租户有权限的智能体） ====================
 
 const agents = ref<SubagentListItem[]>([])
@@ -387,7 +390,7 @@ async function loadAgents() {
   try {
     const res = await listSubagents()
     agents.value = Array.isArray(res.data) ? res.data : []
-  } catch (error) { agentsError.value = `智能体列表读取失败：${errorText(error)}` }
+  } catch (error) { agentsError.value = t('wecom.proxy.form.agentReadFailed', { error: errorText(error) }) }
 }
 function agentLabel(item: SubagentListItem): string {
   return item.display_name || item.instance_name || item.name || item.agent_id
@@ -418,14 +421,14 @@ function markAction(id: number, on: boolean) {
   actionIds.value = next
 }
 
-const taskColumns: TableColumn[] = [
-  { key: 'status', label: '状态', width: '92px' },
-  { key: 'title', label: '标题' },
-  { key: 'agent_name', label: '智能体', width: '172px', tooltip: row => agentName(row.agent_id) },
-  { key: 'last_checked_at', label: '最近检查', width: '176px' },
-  { key: 'credit_cost', label: '回答积分', width: '88px', tdAlign: 'center' },
-  { key: 'actions', label: '操作', width: '220px', tdAlign: 'center' },
-]
+const taskColumns = computed<TableColumn[]>(() => [
+  { key: 'status', label: t('wecom.proxy.cols.status'), width: '92px' },
+  { key: 'title', label: t('wecom.proxy.cols.title') },
+  { key: 'agent_name', label: t('wecom.proxy.cols.agent'), width: '172px', tooltip: row => agentName(row.agent_id) },
+  { key: 'last_checked_at', label: t('wecom.proxy.cols.lastChecked'), width: '176px' },
+  { key: 'credit_cost', label: t('wecom.proxy.cols.credit'), width: '88px', tdAlign: 'center' },
+  { key: 'actions', label: t('common.table.actions'), width: '220px', tdAlign: 'center' },
+])
 
 async function loadList() {
   const seq = ++listSeq
@@ -473,9 +476,9 @@ function reload() {
 }
 
 function statusBadge(task: WecomProxyTask): { label: string; intent: 'success' | 'warning' | 'neutral' } {
-  if (task.status === 'running') return { label: '运行中', intent: 'success' }
-  if (task.status === 'deleted') return { label: '已删除', intent: 'neutral' }
-  return { label: '已停止', intent: 'neutral' }
+  if (task.status === 'running') return { label: t('wecom.proxy.status.running'), intent: 'success' }
+  if (task.status === 'deleted') return { label: t('wecom.proxy.status.deleted'), intent: 'neutral' }
+  return { label: t('wecom.proxy.status.stopped'), intent: 'neutral' }
 }
 
 // ==================== 操作（启动 / 停止 / 删除） ====================
@@ -502,8 +505,8 @@ const confirmState = ref<{
 
 function askStop(task: WecomProxyTask) {
   confirmState.value = {
-    title: '确认停止任务',
-    message: `停止「${task.title}」后不再周期监控；当前正在执行的批次将结束或进入等待，之后任务变为已停止并可编辑。再次启动会从各会话保存的位置补读停顿期间的新消息。`,
+    title: t('wecom.proxy.confirm.stopTitle'),
+    message: t('wecom.proxy.confirm.stopMessage', { name: task.title }),
     intent: 'primary',
     taskId: task.id,
     action: async () => {
@@ -518,8 +521,11 @@ function askRecover(task: WecomProxyTask, target: WecomProxyTarget) {
     && batch.status === 'failed' && batch.cli_error === 'zero_send_retry_exhausted')
   const end = failed?.batch_end_msg_id ?? target.latest_seen_msg_id
   confirmState.value = {
-    title: '确认恢复并重试',
-    message: `将重试「${targetName(target)}」未回复的消息${end == null ? '' : `（截至消息 ${end}）`}。若你已经人工回复，继续可能造成重复回答。`,
+    title: t('wecom.proxy.confirm.recoverTitle'),
+    message: t('wecom.proxy.confirm.recoverMessage', {
+      name: targetName(target),
+      suffix: end == null ? '' : t('wecom.proxy.confirm.recoverUntil', { id: end }),
+    }),
     intent: 'primary',
     taskId: task.id,
     action: async () => {
@@ -528,7 +534,7 @@ function askRecover(task: WecomProxyTask, target: WecomProxyTarget) {
         await startProxyTask(task.id)
       } catch (error) {
         await reloadAfterAction(task.id)
-        throw new Error(`已标记恢复，任务仍停止；解决错误后点击“启动”。启动失败：${proxyErrorText(error)}`)
+        throw new Error(t('wecom.proxy.confirm.recoverStartFailed', { error: proxyErrorText(error) }))
       }
       await reloadAfterAction(task.id)
     },
@@ -537,8 +543,8 @@ function askRecover(task: WecomProxyTask, target: WecomProxyTarget) {
 
 function askDelete(task: WecomProxyTask) {
   confirmState.value = {
-    title: '确认删除任务',
-    message: `删除「${task.title}」后任务退出监控，其未决等待批次结束、不再发送。历史配置与批次结果仍可在本页只读查看（勾选“显示已删除任务”）；企微原聊天不受影响。`,
+    title: t('wecom.proxy.confirm.deleteTitle'),
+    message: t('wecom.proxy.confirm.deleteMessage', { name: task.title }),
     intent: 'danger',
     taskId: task.id,
     action: async () => {
@@ -660,29 +666,32 @@ watch(canPollDetail, (enabled, _, onCleanup) => {
 
 const activeTargets = computed(() => (detailTask.value?.targets || []).filter(item => item.status === 'active'))
 
-const targetColumns = [
-  { key: 'conversation_name', label: '会话' },
-  { key: 'status', label: '状态', width: '106px' },
-  { key: 'idle_read_count', label: '空闲检查次数', width: '100px', tdAlign: 'center' as const },
-]
+const targetColumns = computed(() => [
+  { key: 'conversation_name', label: t('wecom.proxy.targetCols.conversation') },
+  { key: 'status', label: t('wecom.proxy.targetCols.status'), width: '106px' },
+  { key: 'idle_read_count', label: t('wecom.proxy.targetCols.idleReads'), width: '100px', tdAlign: 'center' as const },
+])
 
 function targetBadge(status: string): { label: string; intent: 'success' | 'warning' | 'neutral' } {
-  if (status === 'active') return { label: '监控中', intent: 'success' }
-  if (status === 'halted') return { label: '已停住', intent: 'warning' }
-  return { label: '已移除', intent: 'neutral' }
+  const keys: Record<string, string> = { active: 'wecom.proxy.targetStatus.active', halted: 'wecom.proxy.targetStatus.halted' }
+  const key = keys[status]
+  if (status === 'active') return { label: t(key), intent: 'success' }
+  if (status === 'halted') return { label: t(key), intent: 'warning' }
+  return { label: t('wecom.proxy.targetStatus.removed'), intent: 'neutral' }
 }
 function batchBadge(status: string): { label: string; intent: 'success' | 'warning' | 'primary' | 'neutral' } {
-  const labels: Record<string, { label: string; intent: 'success' | 'warning' | 'primary' | 'neutral' }> = {
-    pending: { label: '排队中', intent: 'neutral' },
-    running: { label: '回答中', intent: 'primary' },
-    waiting: { label: '等待恢复', intent: 'warning' },
-    reconcile_hold: { label: '待对账', intent: 'warning' },
-    succeeded: { label: '已完成', intent: 'success' },
-    failed: { label: '失败', intent: 'warning' },
-    ended_by_removal: { label: '因移除目标结束', intent: 'neutral' },
-    ended_by_delete: { label: '因删除任务结束', intent: 'neutral' },
+  const keys: Record<string, { key: string; intent: 'success' | 'warning' | 'primary' | 'neutral' }> = {
+    pending: { key: 'wecom.proxy.targetBadge.pending', intent: 'neutral' },
+    running: { key: 'wecom.proxy.targetBadge.running', intent: 'primary' },
+    waiting: { key: 'wecom.proxy.targetBadge.waiting', intent: 'warning' },
+    reconcile_hold: { key: 'wecom.proxy.targetBadge.reconcile_hold', intent: 'warning' },
+    succeeded: { key: 'wecom.proxy.targetBadge.succeeded', intent: 'success' },
+    failed: { key: 'wecom.proxy.targetBadge.failed', intent: 'warning' },
+    ended_by_removal: { key: 'wecom.proxy.targetBadge.ended_by_removal', intent: 'neutral' },
+    ended_by_delete: { key: 'wecom.proxy.targetBadge.ended_by_delete', intent: 'neutral' },
   }
-  return labels[status] || { label: status, intent: 'neutral' }
+  const item = keys[status]
+  return item ? { label: t(item.key), intent: item.intent } : { label: status, intent: 'neutral' }
 }
 function batchNeedsReply(endJson: ProxyBatchEndJson): boolean | undefined {
   return typeof endJson.needs_reply === 'boolean' ? endJson.needs_reply : undefined
@@ -709,18 +718,16 @@ function replySources(batch: WecomProxyBatch, reply: ProxyBatchReply) {
 async function copyBatchValue(value: string, label: string) {
   try {
     await navigator.clipboard.writeText(value)
-    toast.success(`已复制 ${label}`)
+    toast.success(t('wecom.proxy.copied', { label }))
   } catch {
-    toast.error(`复制 ${label} 失败`)
+    toast.error(t('wecom.proxy.copyFailed', { label }))
   }
-}
-const UNANSWERED_REASON_LABELS: Record<string, string> = {
-  send_failed: '发送失败',
-  send_unknown: '发送结果未知',
 }
 function unansweredReason(item: ProxyBatchUnanswered): string {
   const reason = typeof item.reason === 'string' ? item.reason : ''
-  return UNANSWERED_REASON_LABELS[reason] || reason || '未成功回复'
+  const key = reason === 'send_failed' ? 'wecom.proxy.unansweredReasons.send_failed'
+    : reason === 'send_unknown' ? 'wecom.proxy.unansweredReasons.send_unknown' : ''
+  return (key ? t(key) : reason) || t('wecom.proxy.unansweredReasons.fallback')
 }
 
 // ==================== 创建 / 编辑表单 ====================
@@ -758,7 +765,7 @@ async function openEdit(task: WecomProxyTask) {
     try {
       source = (await getProxyTask(task.id)).task
     } catch (error) {
-      actionError.value = `读取任务详情失败：${proxyErrorText(error)}`
+      actionError.value = t('wecom.proxy.form.readDetailFailed', { error: proxyErrorText(error) })
       return
     }
   }
@@ -777,15 +784,15 @@ async function openEdit(task: WecomProxyTask) {
 }
 
 function validateForm(): string {
-  if (!formTitle.value.trim()) return '请填写任务标题'
-  if (formTitle.value.trim().length > 100) return '任务标题不超过 100 字'
-  if (!formSessions.value.size) return '请至少选择 1 个监控会话（最多 50 个）'
-  if (formSessions.value.size > 50) return '监控会话最多 50 个'
-  if (!editingTask.value && !formAgent.value) return '请选择智能体'
-  if (!formInstruction.value.trim()) return '请填写任务指令'
-  if (formInstruction.value.trim().length > 5000) return '任务指令不超过 5000 字'
+  if (!formTitle.value.trim()) return t('wecom.proxy.validation.titleRequired')
+  if (formTitle.value.trim().length > 100) return t('wecom.proxy.validation.titleTooLong')
+  if (!formSessions.value.size) return t('wecom.proxy.validation.sessionsRequired')
+  if (formSessions.value.size > 50) return t('wecom.proxy.validation.sessionsTooMany')
+  if (!editingTask.value && !formAgent.value) return t('wecom.proxy.validation.agentRequired')
+  if (!formInstruction.value.trim()) return t('wecom.proxy.validation.instructionRequired')
+  if (formInstruction.value.trim().length > 5000) return t('wecom.proxy.validation.instructionTooLong')
   if (formOpeningEnabled.value && (!formOpeningMessage.value.trim() || formOpeningMessage.value.length > 2000)) {
-    return '请填写不超过 2000 字的首次发送正文'
+    return t('wecom.proxy.validation.openingRequired')
   }
   return ''
 }
@@ -833,8 +840,7 @@ async function submitForm() {
 }
 
 function openingStatusLabel(status: NonNullable<WecomProxyTarget['opening_send_status']>) {
-  return { pending: '待发送', sending: '处理中', succeeded: '已发送', failed: '发送失败',
-    unknown: '结果未确认', unconfirmed: '结果未确认', cancelled: '已取消' }[status]
+  return t(`wecom.proxy.openingStatus.${status}`)
 }
 
 // ==================== 会话目录（复用每日总结目录来源） ====================
@@ -855,7 +861,7 @@ function directoryName(session: string): string {
   return directoryNames.value[session] || ''
 }
 function targetName(item: Pick<WecomProxyTarget, 'session' | 'conversation_name'>): string {
-  return item.conversation_name || directoryName(item.session) || '未命名会话'
+  return item.conversation_name || directoryName(item.session) || t('wecom.common.unnamedSession')
 }
 function openPicker() {
   pickerOpen.value = true
@@ -887,10 +893,10 @@ async function loadDirectory(more: boolean) {
     if (more && directorySource.value !== source) {
       directoryItems.value = []
       directoryCursor.value = null
-      throw new Error('设备或企微账号已变化，请重新搜索')
+      throw new Error(t('wecom.common.deviceAccountChanged'))
     }
     directorySource.value = source
-    directoryIdentity.value = `当前设备 ${shortSession(page.device_id)} · 账号 ${page.self_user_id}`
+    directoryIdentity.value = t('wecom.common.currentDeviceAccount', { device: shortSession(page.device_id), account: page.self_user_id })
     const names = { ...directoryNames.value }
     for (const item of page.conversations) if (item.name) names[item.session] = item.name
     directoryNames.value = names
@@ -908,8 +914,8 @@ function toggleDirectory(session: string) {
 // ==================== 通用工具 ====================
 
 function shortSession(session: string): string { return session.length > 16 ? `${session.slice(0, 8)}…${session.slice(-6)}` : session }
-function kindLabel(kind: string) { return kind === 'group' ? '群聊' : kind === 'single' ? '单聊' : kind }
-function formatTime(value?: string | null): string { return value ? new Date(value).toLocaleString('zh-CN') : '—' }
+function kindLabel(kind: string) { return kind === 'group' ? t('wecom.common.group') : kind === 'single' ? t('wecom.common.single') : kind }
+function formatTime(value?: string | null): string { return value ? new Date(value).toLocaleString(locale.value) : '—' }
 /** 回答积分（批次/列表投影数值，两位小数；缺省展示 —）。 */
 function formatCredit(value?: number | null): string {
   return value == null ? '—' : Number(value).toFixed(2)
