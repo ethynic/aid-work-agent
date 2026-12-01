@@ -380,42 +380,10 @@ class ChannelSessionManager:
 
             row = cursor.fetchone()
 
-            if row:
-                # 已有会话：更新最后消息时间，并同步 user_id/username（user_id 可能因
-                # 跨租户复用修复等原因发生变化，需以本次调用方传入的为准）
-                new_user_id = user_info.get("user_id") if user_info else None
-                new_username = user_info.get("name") if user_info else None
-                current_user_id = row.get("user_id")
-                current_username = row.get("username")
-
-                update_fields = ["last_message_at = %s", "updated_at = %s"]
-                update_params: list = [now, now]
-                if new_user_id and new_user_id != current_user_id:
-                    update_fields.append("user_id = %s")
-                    update_params.append(new_user_id)
-                if new_username and new_username != current_username:
-                    update_fields.append("username = %s")
-                    update_params.append(new_username)
-                update_params.append(session_id)
-
-                cursor.execute(
-                    f"UPDATE channel_sessions SET {', '.join(update_fields)} WHERE session_id = %s",
-                    update_params,
-                )
-                conn.commit()
-
-                result = dict(row)
-                if new_user_id and new_user_id != current_user_id:
-                    result["user_id"] = new_user_id
-                if new_username and new_username != current_username:
-                    result["username"] = new_username
-                result["context_data"] = self._parse_json_field(result.get("context_data"), {})
-                result["metadata"] = self._parse_json_field(result.get("metadata"))
-                set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
-                return result
-
-            else:
-                # 创建新会话
+            if not row:
+                # 创建新会话。并发窗口防护：派生 session_id 确定且唯一，并发请求
+                # （如访客页面同时触发 bootstrap + 首条消息）可能同时走到这里，
+                # ON CONFLICT DO NOTHING 后回查已有行，避免唯一约束异常冒泡
                 title = f"{channel_type}会话"
                 if user_info and user_info.get("name"):
                     title = f"{user_info['name']}的{channel_type}会话"
@@ -425,6 +393,7 @@ class ChannelSessionManager:
                     (session_id, tenant_id, channel_type, channel_user_id, subagent_id,
                      channel_chat_id, user_id, username, title, context_data, metadata)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (session_id) DO NOTHING
                     RETURNING created_at, updated_at, last_message_at
                 """, (
                     session_id,
@@ -440,26 +409,72 @@ class ChannelSessionManager:
                     json.dumps(metadata, ensure_ascii=False) if metadata else None,
                 ))
                 ts_row = cursor.fetchone()
-                conn.commit()
 
-                result = {
-                    "session_id": session_id,
-                    "tenant_id": tenant_id,
-                    "channel_type": channel_type,
-                    "channel_user_id": channel_user_id,
-                    "subagent_id": subagent_id,
-                    "channel_chat_id": channel_chat_id,
-                    "user_id": user_info.get("user_id") if user_info else None,
-                    "username": user_info.get("name") if user_info else None,
-                    "title": title,
-                    "context_data": {},
-                    "metadata": metadata,
-                    "created_at": ts_row["created_at"],
-                    "updated_at": ts_row["updated_at"],
-                    "last_message_at": ts_row["last_message_at"],
-                }
-                set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
-                return result
+                if ts_row is not None:
+                    conn.commit()
+                    result = {
+                        "session_id": session_id,
+                        "tenant_id": tenant_id,
+                        "channel_type": channel_type,
+                        "channel_user_id": channel_user_id,
+                        "subagent_id": subagent_id,
+                        "channel_chat_id": channel_chat_id,
+                        "user_id": user_info.get("user_id") if user_info else None,
+                        "username": user_info.get("name") if user_info else None,
+                        "title": title,
+                        "context_data": {},
+                        "metadata": metadata,
+                        "created_at": ts_row["created_at"],
+                        "updated_at": ts_row["updated_at"],
+                        "last_message_at": ts_row["last_message_at"],
+                    }
+                    set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
+                    return result
+
+                # 并发请求已创建同 session_id 会话：ON CONFLICT 判定冲突时对方事务
+                # 必已提交（等锁后判定），回查一定可见；回查后落入下方共有更新分支
+                cursor.execute(
+                    "SELECT * FROM channel_sessions WHERE session_id = %s", (session_id,)
+                )
+                row = cursor.fetchone()
+                conn.commit()
+                if not row:
+                    # 防御兜底：极端场景回查仍无行，显式报错而非静默返回 None
+                    raise RuntimeError(f"[channel_session] 并发创建后回查失败: {session_id}")
+
+            # 已有会话（lookup 命中 或 并发冲突回查命中）：更新最后消息时间，并同步
+            # user_id/username（user_id 可能因跨租户复用修复等原因发生变化，需以
+            # 本次调用方传入的为准）
+            new_user_id = user_info.get("user_id") if user_info else None
+            new_username = user_info.get("name") if user_info else None
+            current_user_id = row.get("user_id")
+            current_username = row.get("username")
+
+            update_fields = ["last_message_at = %s", "updated_at = %s"]
+            update_params: list = [now, now]
+            if new_user_id and new_user_id != current_user_id:
+                update_fields.append("user_id = %s")
+                update_params.append(new_user_id)
+            if new_username and new_username != current_username:
+                update_fields.append("username = %s")
+                update_params.append(new_username)
+            update_params.append(session_id)
+
+            cursor.execute(
+                f"UPDATE channel_sessions SET {', '.join(update_fields)} WHERE session_id = %s",
+                update_params,
+            )
+            conn.commit()
+
+            result = dict(row)
+            if new_user_id and new_user_id != current_user_id:
+                result["user_id"] = new_user_id
+            if new_username and new_username != current_username:
+                result["username"] = new_username
+            result["context_data"] = self._parse_json_field(result.get("context_data"), {})
+            result["metadata"] = self._parse_json_field(result.get("metadata"))
+            set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
+            return result
 
     def create_session(
         self,
