@@ -80,10 +80,10 @@ function harness(patch = () => {}) {
 }
 
 // 走到「正在建立连接」：pending → prepared → 网页 start → 通知壳建窗
-async function toConnecting(t, f, c) {
+async function toConnecting(t, f, c, start = {}) {
   c.onHeartbeatScreen(pending())
   await drain()
-  f.reads.push({ state: 'prepared', signals: [{ seq: 1, type: 'start', payload: {} }] })
+  f.reads.push({ state: 'prepared', signals: [{ seq: 1, type: 'start', payload: start }] })
   await advance(t, 700)
 }
 // 走到「已连上，等待判定」：证据指向同网段的另一台电脑（规则 2）
@@ -501,6 +501,87 @@ test('没有配置 STUN 时不暂存：内网候选直接下发', async t => {
   assert.deepEqual(f.posted.at(-1), { id: SID, type: 'candidate', payload: { candidate: own('192.168.1.5'), sdp_mid: '0', sdp_mline_index: 0 } })
   assert.equal(f.logs.some(log => log.event === 'screen_candidate_filtered'), false)
 })
+
+test('双方协商探测时，跨公网出口的内网 ICE 双向优先，公网在应答后才回退', async t => {
+  restartTimers(t)
+  const f = harness()
+  const c = new ScreenSessionController(f.ports)
+  await toConnecting(t, f, c, { network_probe_version: 1 })
+  const lan = own('192.168.179.103')
+  const pub = own('1.2.3.4', 'srflx', 2)
+  const offer = `v=0\r\na=${pub}\r\na=end-of-candidates\r\n`
+  c.onShellMessage(SID, { kind: 'offer', sdp: offer })
+  c.onShellMessage(SID, { kind: 'mapped', address: '1.2.3.4' })
+  c.onShellMessage(SID, { kind: 'remote-candidate', candidate: WEB_MAPPED_OTHER })
+  c.onShellMessage(SID, { kind: 'candidate', candidate: pub })
+  c.onShellMessage(SID, { kind: 'candidate', candidate: lan })
+  await advance(t, 2_500)
+  assert.deepEqual(f.posted.find(signal => signal.type === 'offer')?.payload, { sdp: 'v=0\r\n', network_probe_version: 1 })
+  assert.deepEqual(f.posted.filter(signal => signal.type === 'candidate').map(signal => signal.payload.candidate), [lan])
+  f.reads.push({ state: 'connecting', signals: [
+    { seq: 2, type: 'candidate', payload: { candidate: WEB_MAPPED_OTHER } },
+    { seq: 3, type: 'answer', payload: { sdp: `v=0\r\na=${WEB_MAPPED_OTHER}\r\na=end-of-candidates`, loopback_proof: 'a'.repeat(64) } },
+    { seq: 4, type: 'candidate', payload: { candidate: WEB_HOST } },
+  ] })
+  await advance(t, 1_000)
+  assert.deepEqual(f.sent.map(message => message.candidate ?? message.sdp), ['v=0\r\n', WEB_HOST])
+  await advance(t, 2_100)
+  assert.deepEqual(f.sent.map(message => message.candidate ?? message.sdp), ['v=0\r\n', WEB_HOST, WEB_MAPPED_OTHER])
+  assert.deepEqual(f.posted.filter(signal => signal.type === 'candidate').map(signal => signal.payload.candidate), [lan, pub])
+  assert.equal(f.logs.some(log => log.event === 'screen_candidate_filtered'), false)
+  c.dispose()
+})
+
+test('协商探测已通过内网建立连接时，取消本场公网回退', async t => {
+  restartTimers(t)
+  const f = harness()
+  const c = new ScreenSessionController(f.ports)
+  await toConnecting(t, f, c, { network_probe_version: 1 })
+  c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
+  c.onShellMessage(SID, { kind: 'candidate', candidate: own('1.2.3.4', 'srflx') })
+  f.reads.push({ state: 'connecting', signals: [{ seq: 2, type: 'answer', payload: { sdp: 'v=0' } }] })
+  await advance(t, 700)
+  c.onShellMessage(SID, { kind: 'remote-candidate', candidate: WEB_HOST })
+  c.onShellMessage(SID, { kind: 'connected' })
+  await drain()
+  await advance(t, 2_100)
+  assert.equal(f.posted.some(signal => signal.type === 'candidate'), false)
+  assert.deepEqual(f.sent.at(-1), { kind: 'verdict', verdict: 'other', rule: 2 })
+  c.dispose()
+})
+
+for (const match of [true, false]) {
+  test(match ? '真正的回环响应在采集页收到 SDP 前结束同机观看' : '替换掉回环响应的应答按正常的非同机流程继续', async t => {
+    restartTimers(t)
+    const origin = 'https://paired-screen.example.test'
+    const f = harness(({ ports }) => { ports.loopbackOrigin = origin })
+    const c = new ScreenSessionController(f.ports)
+    t.after(() => c.dispose())
+    await toConnecting(t, f, c, { network_probe_version: 1 })
+    c.onShellMessage(SID, { kind: 'offer', sdp: 'v=0' })
+    await drain()
+    const descriptor = f.posted.find(signal => signal.type === 'offer')?.payload.loopback_probe
+    assert.ok(descriptor)
+    const url = `http://127.0.0.1:${descriptor.port}/aid-runtime-screen-probe/${descriptor.token}`
+    const response = await fetch(url, { headers: { Origin: origin }, signal: AbortSignal.timeout(2_000) })
+    assert.equal(response.status, 200)
+    const actual = await response.text()
+    const proof = match ? actual : 'f'.repeat(64)
+    f.reads.push({ state: 'connecting', signals: [{ seq: 2, type: 'answer', payload: { sdp: 'v=0', loopback_proof: proof } }] })
+    await advance(t, 700)
+    if (match) {
+      assert.deepEqual(f.posted.at(-1).payload, { reason: 'same_machine' })
+      assert.deepEqual(f.events.slice(-2), ['close', 'post:end'])
+      assert.equal(f.sent.length, 0)
+    } else {
+      assert.deepEqual(f.sent, [{ kind: 'answer', sdp: 'v=0' }])
+      c.onShellMessage(SID, { kind: 'connected' })
+      await advance(t, 2_100)
+      assert.equal(f.sent.some(msg => msg.kind === 'verdict' && msg.verdict === 'other'), false, '退回正常流程后依然需要非同机证据')
+    }
+    await assert.rejects(fetch(url, { headers: { Origin: origin }, signal: AbortSignal.timeout(2_000) }))
+  })
+}
 
 test('offer 之前的候选先排队：契约保证 prepared、offer 先于 candidate 下发', async t => {
   restartTimers(t)
