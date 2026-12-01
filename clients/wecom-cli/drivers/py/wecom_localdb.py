@@ -130,6 +130,7 @@ import sqlite3
 import struct
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 SALT = bytes([0x73, 0x41, 0x6C, 0x54])  # "sAlT"（页密钥派生 MD5 输入盐）
@@ -710,8 +711,14 @@ def _read_varint(b, i):
 
 
 def _is_printable_text(s):
-    """可打印判定（对齐实验 parse_messages：可见字符 + 换行/回车/制表放行；空串不算文本）。"""
+    """二进制回退和旧游标锚点使用原可打印规则。"""
     return bool(s) and all(ch.isprintable() or ch in '\n\r\t' for ch in s)
+
+
+def _is_known_text(s):
+    """已识别字段允许原样携带 Unicode 空格及常用的零宽格式符。"""
+    return bool(s) and all(ch.isprintable() or ch in '\n\r\t\u200b\u200c\u200d'
+                           or unicodedata.category(ch) == 'Zs' for ch in s)
 
 
 def _pb_fields(b):
@@ -754,7 +761,7 @@ def _pb_fields(b):
     return out
 
 
-def _strict_extract(data, content_type):
+def _strict_extract(data, content_type, *, text_check=_is_known_text):
     """严格解析已知包装（结构与长度精确覆盖校验，越界/不匹配 → None）：
     type=2：0a<len1>( 08<varint> 12<len2>( 0a<len3> <utf8> ) )，各级字段须恰好覆盖本级
     （P0 实测形态，EVIDENCE.md：0a<len> 08 00 12 <len> 0a <len> <UTF-8文本>）；
@@ -771,7 +778,7 @@ def _strict_extract(data, content_type):
     try:
         if content_type == 0:
             text = payload.decode('utf-8')
-            return text if _is_printable_text(text) else None
+            return text if text_check(text) else None
         # type=2：payload = 08<varint> 12<len2>( 0a<len3> <utf8> )
         if not payload or payload[0] != 0x08:
             return None
@@ -797,7 +804,7 @@ def _strict_extract(data, content_type):
         if ln3 <= 0 or k + ln3 != len(wrap):
             return None
         text = wrap[k:k + ln3].decode('utf-8')
-        return text if _is_printable_text(text) else None
+        return text if text_check(text) else None
     except UnicodeDecodeError:
         return None
 
@@ -826,7 +833,7 @@ def _recursive_text(data):
     return max(texts, key=lambda t: (t[0], t[1]))[2]
 
 
-def extract_content(content, content_type):
+def extract_content(content, content_type, *, legacy_text=False):
     """C9a：content blob → {text, trusted}（任务 1.9a；query 的 messages 行就地使用）。
 
     - type 0/2：先严格解析已知包装（_strict_extract，长度精确覆盖校验）→ {text, trusted:True}；
@@ -867,7 +874,7 @@ def extract_content(content, content_type):
         return {'text': '群机器人提示', 'trusted': False}
     if ct not in _TEXT_CONTENT_TYPES:
         return {'text': None, 'trusted': False}
-    strict = _strict_extract(data, ct)
+    strict = _strict_extract(data, ct, text_check=_is_printable_text if legacy_text else _is_known_text)
     if strict is not None:
         return {'text': strict, 'trusted': True}
     fallback = _recursive_text(data)
@@ -876,12 +883,12 @@ def extract_content(content, content_type):
     return {'text': None, 'trusted': False}
 
 
-def _readable_utf8(data):
+def _readable_utf8(data, *, text_check=_is_known_text):
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
         return None
-    return text if _is_printable_text(text) else None
+    return text if text_check(text) else None
 
 
 def _card_content(data):
@@ -919,7 +926,7 @@ def _card_content(data):
                 text = section.get('text')
                 if (section.get('type') != 'basic' or not isinstance(text, dict)
                         or text.get('type') != 'markdown' or not isinstance(text.get('content'), str)
-                        or not _is_printable_text(text['content'])):
+                         or not _is_known_text(text['content'])):
                     complete = False
                     continue
                 texts.append(text['content'])
@@ -1017,7 +1024,7 @@ def _attachment_cache_path(content, content_type, account_dir, send_time):
     resources = []
     for number in ((3, 26) if content_type == 101 else (3,)):
         resources.extend(t for n, w, v in fields if (n, w) == (number, 2)
-                         for t in [_readable_utf8(v)] if t)
+                         for t in [_readable_utf8(v, text_check=_is_printable_text)] if t)
     folder = 'Image' if content_type == 101 else 'File'
     month = time.strftime('%Y-%m', time.localtime(send_time)) if type(send_time) is int and send_time >= 0 else ''
 
@@ -1062,7 +1069,8 @@ def _attachment_cache_path(content, content_type, account_dir, send_time):
     if content_type == 102:
         descriptor = _attachment_descriptor(content, content_type)
         name, size = descriptor.get('name'), descriptor.get('size_bytes')
-        digests = {t.lower() for n, w, v in fields if w == 2 for t in [_readable_utf8(v)]
+        digests = {t.lower() for n, w, v in fields if w == 2
+                   for t in [_readable_utf8(v, text_check=_is_printable_text)]
                    if t and re.fullmatch(r'[0-9a-fA-F]{32}', t)}
         if (name and not any(ch in name for ch in '/\\:') and type(size) is int
                 and size <= 16 * 1024 * 1024 and digests):
@@ -1203,10 +1211,13 @@ def _message_row(row):
 
 def _message_anchor(row):
     # 服务端确认可能补齐 server_id/sequence；包装字段不是稳定消息身份。
-    fields = [row.get(k) for k in ('message_id', 'sender_id', 'conversation_id', 'send_time', 'text')]
-    # 旧 v2/wb1 游标的非文本正文始终为 None；新增阅读解码不改变既有锚点。
-    if row.get('content_type') not in _TEXT_CONTENT_TYPES:
-        fields[-1] = None
+    message_id, _, _, sender_id, conversation_id, content_type, send_time, _, content = row
+    # 始终用旧提取规则和原始记录重算，保留旧游标的空值及递归回退正文。
+    text = None
+    if content_type in _TEXT_CONTENT_TYPES:
+        text = extract_content(content, content_type, legacy_text=True)['text']
+    fields = [message_id, str(sender_id) if sender_id is not None else None,
+              str(conversation_id) if conversation_id is not None else None, send_time, text]
     return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
@@ -1220,7 +1231,7 @@ def _query_messages(conn, conv, after_id, limit, since, anchor=None, *, until=No
     if after_id is not None and after_id > 0 and anchor is not None:
         previous = conn.execute('SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?'
                                 % ', '.join(QUERY_MESSAGE_COLUMNS), (after_id, conv)).fetchone()
-        if previous is None or anchor != _message_anchor(_message_row(previous)):
+        if previous is None or anchor != _message_anchor(previous):
             return {'ok': False, 'error': 'CURSOR_STALE'}
     if since is not None:
         sql += ' AND send_time >= ?'
@@ -1233,12 +1244,12 @@ def _query_messages(conn, conv, after_id, limit, since, anchor=None, *, until=No
     rows = conn.execute(sql, params).fetchall()
     if after_id is None:
         rows.reverse()
-    legacy_messages = [_message_row(row) for row in rows]
-    messages = [_send_message_row(row) for row in rows] if send_projection else legacy_messages
+    project = _send_message_row if send_projection else _message_row
+    messages = [project(row) for row in rows]
     next_cursor_id = messages[-1]['message_id'] if messages else (after_id or 0)
     return {'ok': True, 'task': 'send-messages' if send_projection else 'messages', 'conversation_id': conv,
             'count': len(messages), 'next_cursor_id': next_cursor_id, 'messages': messages,
-            'next_anchor': _message_anchor(legacy_messages[-1]) if messages else (anchor or '')}
+            'next_anchor': _message_anchor(rows[-1]) if rows else (anchor or '')}
 
 
 def _query_conversations(conn):
@@ -1256,10 +1267,11 @@ def _query_conversations(conn):
         'ORDER BY m.message_id DESC' % cols).fetchall()
     conversations = []
     for r in rows:
-        row = _message_row(r[:len(QUERY_MESSAGE_COLUMNS)])
-        conversations.append({'conversation_id': row['conversation_id'], 'count': r[-1],
-                              'last_send_time': row['send_time'],
-                              'last_message_id': row['message_id'],
+        row = r[:-1]
+        message_id, _, _, _, conversation_id, _, send_time, _, _ = row
+        conversations.append({'conversation_id': str(conversation_id) if conversation_id is not None else None,
+                              'count': r[-1], 'last_send_time': send_time,
+                              'last_message_id': message_id,
                               'last_anchor': _message_anchor(row)})
     return {'ok': True, 'task': 'conversations', 'conversations': conversations}
 
@@ -1360,7 +1372,7 @@ def _history_segment(data):
             text = texts[0].decode('utf-8')
         except UnicodeDecodeError:
             return [_HISTORY_GAP], False, False
-        if text and not _is_printable_text(text):
+        if text and not _is_known_text(text):
             return [_HISTORY_GAP], False, False
         complete = complete and len(payload) == 1
         return [text] + ([] if complete else [_HISTORY_GAP]), complete, True
@@ -1373,7 +1385,7 @@ def _history_segment(data):
         if names:
             try:
                 decoded = names[0].decode('utf-8')
-                if decoded and not _is_printable_text(decoded):
+                if decoded and not _is_known_text(decoded):
                     complete = False
                 elif decoded.strip():
                     name = decoded
@@ -1389,7 +1401,7 @@ def _history_segment(data):
 
 
 def _history_content(content, content_type, fallback):
-    """history 专用有序片段；旧 messages/watch 的正文与锚点继续使用原解析。"""
+    """history 专用有序片段；messages/watch 继续使用单段提取。"""
     if content_type not in (0, 2):
         return [fallback['text']] if fallback['text'] is not None else [], fallback['trusted']
     if isinstance(content, str):
@@ -1423,7 +1435,7 @@ def _history_content(content, content_type, fallback):
 
 
 def _send_message_row(row):
-    """发送确认只信完整纯文本片段；不改变旧消息正文或游标锚点。"""
+    """发送确认只信完整纯文本片段。"""
     message = _message_row(row)
     parts, complete = _history_content(row[-1], message['content_type'], message)
     message['trusted'] = (message['content_type'] in _TEXT_CONTENT_TYPES and complete
@@ -1455,7 +1467,7 @@ def _history_user_names(workdir, user_ids):
                 found.setdefault(uid, []).append(name)
             for uid, values in found.items():
                 if (len(values) == 1 and isinstance(values[0], str) and values[0].strip()
-                        and _is_printable_text(values[0])):
+                         and _is_known_text(values[0])):
                     names[uid] = values[0]
         return names
     except sqlite3.Error:
@@ -1561,7 +1573,7 @@ def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None
     if after_id is not None and after_id > 0:
         previous = conn.execute('SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?'
                                 % ', '.join(QUERY_MESSAGE_COLUMNS), (after_id, conv)).fetchone()
-        if previous is None or anchor != _message_anchor(_message_row(previous)):
+        if previous is None or anchor != _message_anchor(previous):
             return {'ok': False, 'error': 'CURSOR_STALE'}
     rows = conn.execute('SELECT %s FROM message_table WHERE conversation_id=? AND message_id>? '
                         'ORDER BY message_id %s LIMIT ?' % (', '.join(QUERY_MESSAGE_COLUMNS),
@@ -1589,10 +1601,10 @@ def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None
     more = after_id is not None and (len(rows) > limit or len(kept) < len(selected))
     selected = [selected[index] for index in kept]
     messages = [messages[index] for index in kept]
-    last = _message_row(selected[-1]) if selected else None
+    last = selected[-1] if selected else None
     return {'ok': True, 'task': 'group-poll', 'conversation_id': conv, 'messages': messages,
             'count': len(messages), 'has_more': more,
-            'next_cursor_id': last['message_id'] if last else (after_id or 0),
+            'next_cursor_id': last[0] if last else (after_id or 0),
             'next_anchor': _message_anchor(last) if last else (anchor or ''),
             'invalid_time_count': 0, 'naming_incomplete': incomplete}
 
@@ -2295,17 +2307,16 @@ def cmd_sessions(workdir, account, request):
         after_id = state['after_id']
         if not first and after_id:
             anchor_row = conn.execute('SELECT %s FROM message_table WHERE message_id=?' % cols, (after_id,)).fetchone()
-            if anchor_row is None or _message_anchor(_message_row(anchor_row)) != state['anchor']:
+            if anchor_row is None or _message_anchor(anchor_row) != state['anchor']:
                 return {'ok': False, 'error': 'CURSOR_STALE'}
         global_latest = conn.execute('SELECT %s FROM message_table ORDER BY message_id DESC LIMIT 1' % cols).fetchone()
         def before_point(message_id):
             previous = conn.execute('SELECT %s FROM message_table WHERE message_id<? ORDER BY message_id DESC LIMIT 1' % cols,
                                     (message_id,)).fetchone()
-            return ({'after_id': previous[0], 'anchor': _message_anchor(_message_row(previous))} if previous
+            return ({'after_id': previous[0], 'anchor': _message_anchor(previous)} if previous
                     else {'after_id': 0, 'anchor': ''})
-        floor = _message_row(global_latest) if global_latest else None
-        floor_point = {'after_id': floor['message_id'] if floor else 0,
-                       'anchor': _message_anchor(floor) if floor else ''}
+        floor_point = {'after_id': global_latest[0] if global_latest else 0,
+                       'anchor': _message_anchor(global_latest) if global_latest else ''}
         if first:
             state.update(floor_point)
             state['start_fence'] = floor_point['after_id']
@@ -2367,7 +2378,7 @@ def cmd_sessions(workdir, account, request):
             if point['after_id']:
                 row = conn.execute('SELECT %s FROM message_table WHERE message_id=?' % cols,
                                    (point['after_id'],)).fetchone()
-                if row is None or _message_anchor(_message_row(row)) != point.get('anchor'):
+                if row is None or _message_anchor(row) != point.get('anchor'):
                     return {'ok': False, 'error': 'CURSOR_STALE'}
         selected_list = sorted(selected)
         placeholders = ','.join('?' for _ in selected_list)
@@ -2480,7 +2491,7 @@ def cmd_sessions(workdir, account, request):
                     if baseline:
                         blocked_context.add(cid)
                     if cid not in retry_ids and not baseline:
-                        state['after_id'], state['anchor'] = message['message_id'], _message_anchor(_message_row(row))
+                        state['after_id'], state['anchor'] = message['message_id'], _message_anchor(row)
                     continue
                 output['has_more'] = True
                 stopped_context = cid
@@ -2489,9 +2500,9 @@ def cmd_sessions(workdir, account, request):
                 break
             consumed += 1
             if baseline:
-                context_points[cid] = {'after_id': message['message_id'], 'anchor': _message_anchor(_message_row(row))}
+                context_points[cid] = {'after_id': message['message_id'], 'anchor': _message_anchor(row)}
             if not baseline:
-                point = {'after_id': message['message_id'], 'anchor': _message_anchor(_message_row(row))}
+                point = {'after_id': message['message_id'], 'anchor': _message_anchor(row)}
                 if cid in state['retry']:
                     state['retry'][cid] = point
                 elif message['message_id'] > state['after_id']:
@@ -2856,7 +2867,7 @@ def _query_watch(conn, watermarks, limit, account, exclude_extra):
             previous = conn.execute(
                 'SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?' % cols,
                 (after_id, conv)).fetchone()
-            if previous is None or _message_anchor(_message_row(previous)) != stored_anchor:
+            if previous is None or _message_anchor(previous) != stored_anchor:
                 after_id = 0  # 水位失效：按 0 全量重报（宁重报不漏报），标注由调用方透传消费侧
                 watermark_reset = True
         rows = conn.execute(
@@ -2886,7 +2897,7 @@ def _query_watch(conn, watermarks, limit, account, exclude_extra):
             'last_sender_state': state,
             'has_more': total_new > len(messages),
             **({'watermark_reset': True} if watermark_reset else {}),
-            'next_anchor': _message_anchor(messages[-1]) if messages else '',
+            'next_anchor': _message_anchor(rows[-1]),
         })
         next_watermarks[conv] = messages[-1]['message_id']
     return {'ok': True, 'task': 'watch', 'per_conversation': per_conversation,

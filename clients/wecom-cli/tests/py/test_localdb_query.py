@@ -225,7 +225,7 @@ class WorkdirFixture:
 
 
 def db_row_by_id(fx, message_id):
-    """message.db.dec.db 中指定 message_id 的行（_message_row 投影，供锚点同源断言）。"""
+    """message.db.dec.db 中指定 message_id 的原始行，供锚点同源断言。"""
     conn = sqlite3.connect(os.path.join(fx.dir, 'message.db.dec.db'))
     try:
         r = conn.execute('SELECT %s FROM message_table WHERE message_id=?'
@@ -233,7 +233,7 @@ def db_row_by_id(fx, message_id):
     finally:
         conn.close()
     assert r is not None, 'db_row_by_id：行不存在 message_id=%s' % message_id
-    return drv._message_row(r)
+    return r
 
 
 def sample_message_rows():
