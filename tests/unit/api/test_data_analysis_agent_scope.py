@@ -729,8 +729,9 @@ class TestReviewRegressions:
         import pandas as pd
         from src.tools.data_analysis.data_analyzer import DataAnalyzer
         from src.tools.data_analysis.analysis_agent import fetch_table_metadata_from_db
-        metadata = {"table_name": "sales", "columns": [{"name": "value"}], "connector_id": "connector-1"}
-        result, cursor, _ = await self._run(SchemaSave(table_name="sales", description="updated", columns=[{"name": "value"}]), metadata)
+        metadata = {"table_name": "sales", "columns": [{"name": "value"}], "connector_id": "connector-1",
+                    "source_info": "mysql://localhost:3306/test/sales"}
+        result, cursor, _ = await self._run(SchemaSave(table_name="New display name", description="updated", columns=[{"name": "value"}]), metadata)
         assert result["success"]
         updated = self._update_metadata_param(cursor)
         assert updated["connector_id"] == "connector-1"
@@ -740,15 +741,16 @@ class TestReviewRegressions:
             load_metadata = fetch_table_metadata_from_db("5", TENANT, None, "main")
         connector = {"tenant_id": TENANT, "db_type": "mysql", "host": "localhost", "port": 3306, "database_name": "test", "username": "test", "password_encrypted": "test"}
         cm, _ = _conn_cm(FakeCursor([connector]))
-        engine = MagicMock()
-        with patch("src.db.database.get_db_connection", return_value=cm), patch("src.tools.data_analysis.data_analyzer.decrypt_password", return_value="test"), patch("sqlalchemy.create_engine", return_value=engine), patch("pandas.read_sql", return_value=pd.DataFrame({"value": [42]})) as read_sql:
+        with patch("src.db.database.get_db_connection", return_value=cm), \
+             patch("src.services.data_analysis.database_source.decrypt_password", return_value="test"), \
+             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table",
+                   return_value=(pd.DataFrame({"value": [42]}), False)) as load_table:
             analyzer = DataAnalyzer(tenant_id=TENANT)
             await analyzer.load_table(load_metadata)
-        assert "SELECT * FROM sales" in read_sql.call_args.args[0]
+        assert load_table.call_args.args[1] == "sales"
         # §5.1 去内存驻留后 _tables 存状态文件路径，经 _read_state 读回断言
         loaded = analyzer._read_state(analyzer._tables["5"])
         assert loaded["value"].tolist() == [42]
-        engine.dispose.assert_called_once()
 
     @pytest.mark.parametrize("endpoint", ["scope", "schema"])
     async def test_existing_unavailable_id_can_be_retained_but_new_invalid_id_cannot(self, endpoint):

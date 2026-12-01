@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from src.services.data_analysis.crypto import decrypt_password
+from src.services.data_analysis.database_source import get_connector_config, resolve_database_table_name
 from src.services.data_analysis.db_connector import DatabaseConnector
 
 
@@ -166,11 +166,12 @@ class DataAnalyzer:
         source = metadata.get("source", {})
         source_type = source.get("type", "")
         df = None
+        truncated = False
 
         if source_type == "excel":
             df = self._load_excel(source)
         elif source_type == "database":
-            df = await self._load_database(source)
+            df, truncated = await self._load_database(source)
         else:
             # 尝试文件路径直接加载
             file_path = source.get("file_path", "")
@@ -200,10 +201,12 @@ class DataAnalyzer:
         row_count, column_count = len(df), len(df.columns)
         self._tables[table_id] = self._write_state(df, f"table_{_safe_state_stem(table_id)}")
         self._table_rows[table_id] = row_count
+        metadata = dict(metadata)
         if column_quality:
-            metadata = dict(metadata) if isinstance(metadata, dict) else metadata
-            if isinstance(metadata, dict):
-                metadata["column_quality"] = column_quality
+            metadata["column_quality"] = column_quality
+        if truncated:
+            metadata["data_scope"] = {"table_id": table_id, "table_name": metadata.get("table_name") or table_id,
+                                      "loaded_rows": row_count, "truncated": True}
         self._table_meta[table_id] = metadata
         logger.info(f"[DataAnalyzer] 加载表 {table_id}: {row_count} 行, {column_count} 列")
         return table_id
@@ -285,7 +288,7 @@ class DataAnalyzer:
             logger.opt(exception=True).error(f"[DataAnalyzer] 加载文件失败 {file_path}: {e}")
             return None
 
-    async def _load_database(self, source: dict) -> Optional[pd.DataFrame]:
+    async def _load_database(self, source: dict) -> tuple[Optional[pd.DataFrame], bool]:
         """从数据库加载数据。
 
         连接器归属校验：source.owner_tenant_id（服务端回查时写入的文档来源租户
@@ -293,64 +296,21 @@ class DataAnalyzer:
         而非调用租户；不一致或记录缺失显式报错，不得折叠成「源数据不存在」。
         """
         connector_id = source.get("connector_id")
-        db_table_name = source.get("db_table_name")
         owner_tenant_id = source.get("owner_tenant_id")
 
-        if not connector_id or not db_table_name:
-            logger.error("[DataAnalyzer] 数据库加载缺少 connector_id 或 db_table_name")
-            return None
+        if not connector_id:
+            return None, False
+        if not owner_tenant_id:
+            raise ValueError("数据表缺少来源租户，已拒绝读取")
 
         def _load():
-            from src.db.database import get_db_connection
-
-            with get_db_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT db_type, host, port, database_name, username, password_encrypted, "
-                    "tenant_id FROM data_connectors WHERE id = %s",
-                    (connector_id,),
-                )
-                record = cursor.fetchone()
-                if not record:
-                    raise ValueError(f"连接器不存在: {connector_id}")
-
-                r = dict(record)
-                if owner_tenant_id:
-                    connector_tenant = r.get("tenant_id")
-                    if not connector_tenant or str(connector_tenant) != str(owner_tenant_id):
-                        # 授权读取的前提是「表来源租户 ↔ 连接器租户」一致；
-                        # 校验失败必须显式暴露，不当成无数据静默处理
-                        raise ValueError(
-                            f"数据表来源租户与连接器 {connector_id} 归属租户不一致，已拒绝读取"
-                        )
-                config = {
-                    "db_type": r["db_type"],
-                    "host": r["host"],
-                    "port": r["port"],
-                    "database_name": r["database_name"],
-                    "username": r["username"],
-                    "password": decrypt_password(r["password_encrypted"]),
-                }
-
-                connector = DatabaseConnector()
-                engine = None
-                try:
-                    from sqlalchemy import create_engine, text
-                    from urllib.parse import quote_plus
-
-                    url = connector._build_url(config)
-                    engine = create_engine(
-                        url,
-                        connect_args={"connect_timeout": 10},
-                    )
-                    df = pd.read_sql(
-                        f"SELECT * FROM {db_table_name} LIMIT 10000",
-                        engine,
-                    )
-                    return df
-                finally:
-                    if engine:
-                        engine.dispose()
+            config = get_connector_config(connector_id, owner_tenant_id)
+            if not config:
+                raise ValueError("连接器不存在或数据表来源租户与连接器归属租户不一致，已拒绝读取")
+            table_name = resolve_database_table_name(source, config)
+            if not table_name:
+                raise ValueError("旧数据表缺少可确认的物理表名，请从数据库连接器重新选择原表导入")
+            return DatabaseConnector().load_table(config, table_name)
 
         try:
             import asyncio
@@ -359,8 +319,8 @@ class DataAnalyzer:
             # 业务/授权校验错误显式上抛：调用方需要看到具体原因
             raise
         except Exception as e:
-            logger.opt(exception=True).error(f"[DataAnalyzer] 数据库加载失败: {e}")
-            return None
+            logger.error("[DataAnalyzer] 数据库加载失败: {}", type(e).__name__)
+            return None, False
 
     # ==================== 变量管理 ====================
 

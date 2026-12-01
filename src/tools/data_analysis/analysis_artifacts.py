@@ -107,6 +107,7 @@ def record_artifact(
     columns: Optional[List[str]] = None,
     upstreams: Optional[List[str]] = None,
     source_table_ids: Optional[Optional[List[str]]] = None,
+    data_scopes: Optional[List[Dict]] = None,
 ) -> bool:
     """写入/更新一条产物记录（同 var 覆盖）。失败仅告警，返回 False。
 
@@ -154,6 +155,8 @@ def record_artifact(
                 [str(t) for t in normalized_sources] if normalized_sources else None
             ),
         }
+        if data_scopes:
+            entry["data_scopes"] = data_scopes
         # 同 var 覆盖更新，保持原位置；新条目追加到末尾（时间序）
         entries = [e for e in entries if e.get("var") != var]
         entries.append(entry)

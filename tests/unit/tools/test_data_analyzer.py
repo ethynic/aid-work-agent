@@ -9,7 +9,7 @@ import os
 import numpy as np
 import pandas as pd
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from src.tools.data_analysis.data_analyzer import (
     AGG_FUNC_WHITELIST,
@@ -152,18 +152,13 @@ class TestLoadTable:
     @pytest.mark.asyncio
     async def test_load_database_connector_tenant_mismatch_raises(self):
         """连接器租户 ≠ 表来源租户（owner_tenant_id）→ 显式拒绝，不折叠成源数据不存在"""
-        connector_row = {
-            "db_type": "postgresql", "host": "h", "port": 5432,
-            "database_name": "db", "username": "u", "password_encrypted": "x",
-            "tenant_id": "t_other_connector",
-        }
-
         class _Cur:
             def execute(self, sql, params=None):
-                pass
+                assert "WHERE id = %s AND tenant_id = %s" in sql
+                assert params == ("c1", "t_src")
 
             def fetchone(self):
-                return connector_row
+                return None
 
         class _Conn:
             def cursor(self, *a, **k):
@@ -199,7 +194,8 @@ class TestLoadTable:
 
         class _Cur:
             def execute(self, sql, params=None):
-                pass
+                assert "WHERE id = %s AND tenant_id = %s" in sql
+                assert params == ("c1", "t_src")
 
             def fetchone(self):
                 return connector_row
@@ -215,13 +211,10 @@ class TestLoadTable:
                 return False
 
         analyzer = DataAnalyzer(session_id="s")
-        fake_engine = MagicMock()
-        fake_engine.dispose = MagicMock()
         df = pd.DataFrame({"a": [1, 2]})
         with patch("src.db.database.get_db_connection", return_value=_Conn()), \
-             patch("src.tools.data_analysis.data_analyzer.decrypt_password", return_value="pw"), \
-             patch("sqlalchemy.create_engine", return_value=fake_engine), \
-             patch("pandas.read_sql", return_value=df):
+             patch("src.services.data_analysis.database_source.decrypt_password", return_value="pw"), \
+             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table", return_value=(df, False)):
             table_id = await analyzer.load_table({
                 "table_id": "db1",
                 "source": {

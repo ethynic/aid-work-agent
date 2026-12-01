@@ -16,6 +16,7 @@ enableAutoUnmount(afterEach)
 const ds = vi.hoisted(() => ({
   listSchemas: vi.fn(),
   listConnectors: vi.fn(),
+  deleteConnector: vi.fn(),
   listRemoteTables: vi.fn(),
   importTables: vi.fn(),
   updateAgentScope: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock('@/api/dataSource', () => ({
   listConnectors: ds.listConnectors,
   createConnector: vi.fn(),
   updateConnector: vi.fn(),
-  deleteConnector: vi.fn(),
+  deleteConnector: ds.deleteConnector,
   testConnection: vi.fn(),
   testSavedConnector: vi.fn(),
   listRemoteTables: ds.listRemoteTables,
@@ -567,7 +568,7 @@ describe('批量设置可用智能体', () => {
 
 // ===== 导入批次 =====
 
-describe('导入批次可用智能体', () => {
+describe('连接器与导入批次可用智能体', () => {
   const connectorRow = {
     id: 'c1',
     name: '测试库',
@@ -581,6 +582,27 @@ describe('导入批次可用智能体', () => {
     last_sync_at: null,
     created_at: '',
   }
+
+  it('删除连接器后移除已删除的表与选择，保留其他表及其选择', async () => {
+    ds.listConnectors.mockResolvedValueOnce([connectorRow]).mockResolvedValueOnce([])
+    ds.deleteConnector.mockImplementationOnce(async () => {
+      ds.listSchemas.mockResolvedValueOnce({ schemas: [schemaRow(2)], total: 1 })
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = await mountPage()
+    await wrapper.find('input[aria-label="选择 表1"]').setValue(true)
+    await wrapper.find('input[aria-label="选择 表2"]').setValue(true)
+
+    await clickButton(wrapper, '数据连接器')
+    await clickButton(wrapper, '删除')
+    expect(ds.deleteConnector).toHaveBeenCalledWith(connectorRow.id)
+    expect(wrapper.text()).toContain('暂无连接器')
+
+    await clickButton(wrapper, '已注册数据表')
+    expect(wrapper.find('input[aria-label="选择 表1"]').exists()).toBe(false)
+    expect((wrapper.find('input[aria-label="选择 表2"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).toContain('已选 1 张表')
+  })
 
   async function openReviewViaConnectorImport(schemas: any[]) {
     // 连接器数据必须在挂载前就绪：连接器列表在 onMounted 加载一次

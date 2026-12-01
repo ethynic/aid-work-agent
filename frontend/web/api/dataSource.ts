@@ -146,7 +146,7 @@ export async function testConnection(data: {
   database_name: string
   username: string
   password: string
-}): Promise<{ success: boolean; version_info?: string; error?: string }> {
+}): Promise<{ success: boolean; version?: string; error?: string }> {
   const response = await fetch(`${API_BASE}/connectors/test`, {
     method: 'POST',
     headers: {
@@ -162,7 +162,7 @@ export async function testConnection(data: {
   return response.json()
 }
 
-export async function testSavedConnector(id: string): Promise<{ success: boolean; version_info?: string; error?: string }> {
+export async function testSavedConnector(id: string): Promise<{ success: boolean; version?: string; error?: string }> {
   const response = await fetch(`${API_BASE}/connectors/${id}/test`, {
     method: 'POST',
     headers: { ...getAuthHeader() }
@@ -198,7 +198,7 @@ export async function importTables(
       'Content-Type': 'application/json',
       ...getAuthHeader()
     },
-    body: JSON.stringify({ tables })
+    body: JSON.stringify({ table_names: tables })
   })
   if (!response.ok) {
     const err = await response.json().catch(() => ({}))
@@ -471,7 +471,7 @@ export async function updateAgentScope(
 }
 
 export async function saveSchema(
-  schema: SchemaInfo & { connector_id?: string; allowed_agent_ids?: string[] | null }
+  schema: SchemaInfo & { allowed_agent_ids?: string[] | null }
 ): Promise<{
   success: boolean
   doc_id?: number
