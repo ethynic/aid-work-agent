@@ -114,7 +114,7 @@
 
       <section v-if="!view.state?.screen" class="console-card console-card-content console-screen" aria-labelledby="runtime-screen-title">
         <div class="console-screen-info"><div class="console-cluster"><h2 id="runtime-screen-title">桌面实时画面</h2><span class="console-pill">{{ view.state ? '未在查看' : '状态待确认' }}</span></div>
-          <p class="runtime-muted">{{ view.connected && view.state ? '当前没有远程查看会话。' : '正在确认本机查看状态。' }}在企业网页的「本地工具 → 设备」选择这台电脑的「实时画面」。</p>
+          <p class="runtime-muted">{{ view.connected && view.state ? '当前没有远程查看会话。' : '正在确认本机查看状态。' }}在企业网页的「连接中心 → 连接电脑」找到这台电脑，点击「实时画面」。</p>
         </div>
       </section>
 

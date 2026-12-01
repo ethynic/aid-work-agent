@@ -632,7 +632,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     windowOpenSpy.mockRestore()
   })
 
-  it('连接中心：普通租户用户可进入企微Agent合并入口和本地工具，管理项隐藏', async () => {
+  it('连接中心：普通租户用户可进入企微Agent合并入口和连接电脑，管理项隐藏', async () => {
     // 普通用户（非管理员）
     routeState.path = '/t/test-tenant/chat'
     tenantIsLoggedIn.value = true
@@ -652,7 +652,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     const flyout = findFlyout()
     expect(flyout).not.toBeNull()
     const flyoutText = flyout!.textContent || ''
-    expect(flyoutText).toContain('本地工具')
+    expect(flyoutText).toContain('连接电脑')
     expect(flyoutText).toContain('企业微信Agent')
     expect(flyoutText).toContain('微信 Agent')
     // 管理项对普通用户隐藏
@@ -703,7 +703,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     const flyoutText = flyout!.textContent || ''
     expect(flyoutText).toContain('API配置')
     expect(flyoutText).toContain('渠道配置')
-    expect(flyoutText).toContain('本地工具')
+    expect(flyoutText).toContain('连接电脑')
     expect(flyoutText).toContain('企业微信Agent')
     expect(flyoutText).toContain('微信 Agent')
   })
@@ -726,7 +726,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     expect(flyoutText).toContain('渠道配置')
     expect(flyoutText).not.toContain('API配置')
     expect(flyoutText).not.toContain('公众号内容')
-    expect(flyoutText).not.toContain('本地工具')
+    expect(flyoutText).not.toContain('连接电脑')
     expect(flyoutText).not.toContain('企业微信Agent')
     expect(flyoutText).not.toContain('微信 Agent')
     expect(flyoutText).not.toContain('外部系统')
@@ -795,25 +795,25 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     expect(flyout!.textContent || '').toContain('商城产品同步')
   })
 
-  it('连接中心：本地工具已从用户下拉菜单移除，子菜单点击可跳转', async () => {
+  it('连接中心：连接电脑只在连接中心显示，点击可跳转', async () => {
     const wrapper = mountTenantSidebar()
     await flushPromises()
 
-    // 用户下拉菜单不再含「本地工具」
+    // 用户下拉菜单不含「连接电脑」
     const userMenuBtn = findButtonByText(wrapper, 'admin')
     expect(userMenuBtn).toBeTruthy()
     await userMenuBtn!.trigger('click')
     await flushPromises()
     const userMenuBtns = Array.from(document.querySelectorAll('button'))
       .map(b => b.textContent?.trim() || '')
-    expect(userMenuBtns).not.toContain('本地工具')
+    expect(userMenuBtns).not.toContain('连接电脑')
 
-    // 连接中心 flyout 内点击「本地工具」跳转
+    // 连接中心 flyout 内点击「连接电脑」跳转
     const trigger = findButtonByText(wrapper, '连接中心')
     await trigger.trigger('mouseenter')
     await flushPromises()
     const localToolsBtn = Array.from(document.querySelectorAll('button'))
-      .find(b => b.textContent?.includes('本地工具')) as HTMLButtonElement | undefined
+      .find(b => b.textContent?.trim() === '连接电脑') as HTMLButtonElement | undefined
     expect(localToolsBtn).toBeTruthy()
     localToolsBtn!.click()
     await nextTick()

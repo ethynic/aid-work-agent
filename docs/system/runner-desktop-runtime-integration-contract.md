@@ -36,6 +36,10 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 
 2026-12-01 Phase 4B 共同检查点。画面信令增补可选探测版本 `network_probe_version: 1`。新版观看页的 `start` 声明该版本，新版 Host 在该会话的 `offer` 回显并可附 `loopback_probe: {port, token, proof_sha256}`。浏览器只请求固定的 `127.0.0.1` 地址，并在既有 `answer` 附上它实际核验得到的可选 `loopback_proof`。Host 是探测凭据、生命周期和同机结论的唯一写入者。只接受当前已授权会话内目标 Host 的匹配证明，命中即用现有 `same_machine` 结束；缺失、浏览器拒绝或超时沿既有非同机证据和采集条件。双方支持探测版本时，已认证且被允许查看目标设备的浏览器可以收到该会话的内网 ICE 候选并验证实际连通，公网出口差异不抑制内网候选。双方任一不支持时沿旧行为。服务端继续按既有授权转发 opaque payload，会话终止后清空信令。H1、Device 心跳、屏幕画面与插件任务的共同约定沿 2.25。开发角色唯一修改 Host、Core、观看页及相应测试，主控审查契约，独立回归后双机验收。[设计](runtime-screen-stream-design.md#phase-4b-内网优先与同机探测) · [计划](../plans/plan-runtime-screen-stream.md#phase-4b-内网优先与同机探测)
 
+### Runtime 产品版本展示共同检查点
+
+2026-12-01。Device API v1 增加可选展示字段。Windows 安装版 Runtime Main 从当前包的 `app.getVersion()` 读取产品版本，通过现有受管 Host 的启动参数传入。受管 Host 是心跳 `capabilities.runtime_product_version` 的唯一生产者，例 `2.0.8`。原 `runtime_version` 继续由 Core 上报。服务端沿当前认证设备的能力快照保存该字段，在 `GET /api/local-tools/devices` 仅投影合法的 `runtime_product_version`，不回传原始快照。网页「连接电脑」使用该值。在未上报产品版本的设备行显示 `—`。新旧服务端和新旧 Runtime 可以分开升级，字段不参与配对、能力准入、任务路由或插件兼容。数据沿现有快照存储，无需迁移。开发角色唯一修改 Main、Host、设备列表 API 与 Web 消费端，独立测试验证真实上报和旧端组合。[设计](runtime-plugin-host-architecture-design.md#设备列表的-runtime-产品版本) · [计划](../plans/plan-runtime-console-updates.md#phase-5k-设备列表显示-runtime-产品版本)
+
 ### 企业微信定时消息发送共同检查点
 
 2026-11-16 · 契约 2.21，服务端内部加性，P1 编码基线。已确认业务规则、记录字段、锁序和状态所有权见 [定时发送 P1 编码契约](../design/wecom/wecom-scheduled-send-design.md#p1-编码契约)。

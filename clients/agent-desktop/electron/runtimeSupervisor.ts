@@ -65,6 +65,7 @@ export function parseRuntimeScreenPageFrame(value: unknown): Record<string, unkn
 interface Pending { method: string; shutdownInstance?: string; connectionInstance?: string; resolve(reply: Reply): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
 export interface RuntimeSupervisorOptions {
   nodeExecutable: string; hostEntry: string; home: string; supervisor: 'desktop' | 'runtime_app'
+  runtimeProductVersion?: string
   takeSelectedPackage(request: RuntimePlatformRequest['params']): Promise<SelectedPackageSnapshot>
   onEvent(event: unknown): void; onDisconnect(): void
   beforeManagementRequest?(method: string): void
@@ -105,7 +106,9 @@ export class RuntimeSupervisor {
     if (this.options.supervisor === 'runtime_app') env.AIDWORK_RUNTIME_CLEAN_GENERATION = '1'
     const child = (this.options.spawnChild ?? spawn)(this.options.nodeExecutable,
       [this.options.hostEntry, `--supervisor=${this.options.supervisor}`, ...(this.options.screenCapture ? ['--screen-capture=1'] : []),
-        ...(this.options.supervisor === 'runtime_app' && this.options.onDesktopOccupancy ? ['--desktop-occupancy=1'] : [])],
+        ...(this.options.supervisor === 'runtime_app' && this.options.onDesktopOccupancy ? ['--desktop-occupancy=1'] : []),
+        ...(this.options.supervisor === 'runtime_app' && this.options.runtimeProductVersion
+          ? [`--runtime-product-version=${this.options.runtimeProductVersion}`] : [])],
       { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     this.child = child
     let occupancySequence = 0
