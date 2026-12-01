@@ -70,7 +70,7 @@ public static class WeComSearchFocusWin32 {
         info.hwndActive = (IntPtr)Front;
         info.hwndFocus = (IntPtr)(WeComWin32.Mode == "foreign-caret" ? 404 : Front);
         info.hwndCaret = info.hwndFocus;
-        info.rcCaret.Left = 432;
+        info.rcCaret.Left = WeComWin32.Mode == "offset-title" ? 420 : WeComWin32.Mode == "left-pane-caret" ? 399 : 432;
         info.rcCaret.Top = WeComWin32.Mode == "search-caret" ? 27 : WeComWin32.Selected ? -32000 : 561;
         info.rcCaret.Bottom = info.rcCaret.Top + 1;
         return true;
@@ -141,7 +141,10 @@ $body = ($run.CommandElements | Where-Object { $_ -is [Management.Automation.Lan
 function Initialize-WeComWin32 {}
 function Initialize-WeComAttachInput {}
 function Resolve-WeComMainWindow { return 101 }
-function Get-WeComCachedPoints { return @{ x = 438; y = 38; input_x = 762; input_y = 634; source = 'cache' } }
+function Get-WeComCachedPoints {
+    $titleX = if ([WeComWin32]::Mode -eq 'offset-title') { 475 } else { 438 }
+    return @{ x = $titleX; y = 38; divider_x = 400; input_x = 762; input_y = 634; source = 'cache' }
+}
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
 function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point) [void]$script:Actions.Add('title'); return $TargetName }
@@ -187,6 +190,11 @@ Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads 
     $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
     $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
     $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
+
+$offset = Run-Case 'offset-title'
+Assert-True ($offset.result.sent -and $offset.actions -eq $expectedActions -and $offset.keys -eq '39:256,39:257,13:256,13:257') 'a legitimate caret right of the divider must not depend on the title point'
+$leftPane = Run-Case 'left-pane-caret'
+Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.actions -eq 'activate,navigate,title,input-click' -and -not $leftPane.keys -and $leftPane.reads -eq 0) 'a same-window caret in the left pane must be rejected before draft clearing, paste, or Enter'
 
 $failures = @(
     @('stale-clipboard', 'composer_copy_unconfirmed', 0),
@@ -244,4 +252,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=27'
+Write-Output 'PS_SEND_COMPOSER_OK cases=29'

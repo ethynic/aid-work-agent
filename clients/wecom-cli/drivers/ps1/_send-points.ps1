@@ -14,6 +14,24 @@ function Write-WeComCalibrationTrace([string]$Phase, $Point) {
     } catch {}
 }
 
+function Test-WeComInputPoint($Main, $Point) {
+    return ($Point.divider_x -is [int] -or $Point.divider_x -is [long]) -and
+        ($Point.input_x -is [int] -or $Point.input_x -is [long]) -and
+        ($Point.input_y -is [int] -or $Point.input_y -is [long]) -and
+        $Point.divider_x -gt 0 -and $Point.input_x -gt $Point.divider_x -and
+        $Point.input_x -lt $Main.W -and $Point.input_y -gt ($Main.H / 2) -and $Point.input_y -lt $Main.H
+}
+
+function Test-WeComCalibrationGeometry($Main, $Point, [int]$Dpi) {
+    if ($Dpi -le 0 -or -not (Test-WeComInputPoint $Main $Point)) { return $false }
+    # 左侧导航和会话列表的宽度跟随 DPI 和布局，不能以总窗口宽度的占比判断。
+    $scale = $Dpi / 96.0
+    return $Point.divider_x -ge (96 * $scale) -and $Point.divider_x -le (1000 * $scale) -and
+        $Point.title_x -ge ($Point.divider_x + [int](8 * $scale)) -and
+        $Point.title_x -le ($Point.divider_x + [int](100 * $scale)) -and $Point.title_x -lt $Main.W -and
+        $Point.title_y -ge [int](12 * $scale) -and $Point.title_y -le [int](56 * $scale) -and $Point.title_y -lt $Main.H
+}
+
 function Get-WeComCachedPoints([int64]$Hwnd) {
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
     $dpi = [int][WeComWin32]::GetDpiForWindow([IntPtr]$Hwnd)
@@ -22,15 +40,11 @@ function Get-WeComCachedPoints([int64]$Hwnd) {
     try { $point = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json }
     catch { return $null }
     # 外部联系人会自动展开右侧客户栏，只增加主窗宽度；左侧标题和输入区坐标不动。
-    if ($point.schema -ne 2 -or $point.w -gt $main.W -or $point.h -ne $main.H -or
-            $point.dpi -ne $dpi -or $point.title_x -isnot [int] -or
-            $point.title_y -isnot [int] -or $point.input_x -isnot [int] -or
-            $point.input_y -isnot [int] -or $point.title_x -lt 0 -or
-            $point.title_x -ge $main.W -or $point.title_y -lt 0 -or
-            $point.title_y -ge $main.H -or $point.input_x -lt 0 -or
-            $point.input_x -ge $main.W -or $point.input_y -lt 0 -or
-            $point.input_y -ge $main.H) { return $null }
-    return @{ x = [int]$point.title_x; y = [int]$point.title_y;
+    # schema 2 没有分隔线，按缓存失效处理，由常规标定重新核对并保存。
+    if ($point.schema -ne 3 -or $point.w -gt $main.W -or $point.h -ne $main.H -or
+            $point.dpi -ne $dpi -or $point.title_x -isnot [int] -or $point.title_y -isnot [int] -or
+            -not (Test-WeComCalibrationGeometry $main $point $dpi)) { return $null }
+    return @{ x = [int]$point.title_x; y = [int]$point.title_y; divider_x = [int]$point.divider_x;
         input_x = [int]$point.input_x; input_y = [int]$point.input_y;
         cache_path = $path; source = 'cache' }
 }
@@ -82,18 +96,11 @@ function Get-WeComTitlePoint([int64]$Hwnd, [string]$ImagePath) {
             Throw-DriverError 'CONTENT_UNAVAILABLE' ('GLM 双点坐标缺少整数 ' + $field + '，未发送消息')
         }
     }
-    if ($point.error -or $point.divider_x -lt [int]($main.W * 0.20) -or
-            $point.divider_x -gt [int]($main.W * 0.70) -or
-            $point.title_x -lt ($point.divider_x + [int](8 * $dpi / 96)) -or
-            $point.title_x -gt ($point.divider_x + [int](100 * $dpi / 96)) -or
-            $point.title_y -lt [int](12 * $dpi / 96) -or
-            $point.title_y -gt [int](56 * $dpi / 96) -or
-            $point.input_x -le $point.divider_x -or $point.input_x -ge $main.W -or
-            $point.input_y -le [int]($main.H * 0.80) -or $point.input_y -ge $main.H) {
+    if ($point.error -or -not (Test-WeComCalibrationGeometry $main $point $dpi)) {
         Write-WeComCalibrationTrace 'candidate_rejected'
         Throw-DriverError 'CONTENT_UNAVAILABLE' 'GLM 双点不在标题或输入区域，未发送消息'
     }
-    return @{ x = [int]$point.title_x; y = [int]$point.title_y;
+    return @{ x = [int]$point.title_x; y = [int]$point.title_y; divider_x = [int]$point.divider_x;
         input_x = [int]$point.input_x; input_y = [int]$point.input_y;
         w = $main.W; h = $main.H; dpi = $dpi;
         cache_path = (Get-WeComPointCachePath); source = 'glm' }
@@ -102,8 +109,8 @@ function Get-WeComTitlePoint([int64]$Hwnd, [string]$ImagePath) {
 function Save-WeComTitlePoint($Point) {
     $dir = Split-Path -Parent $Point.cache_path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    @{ schema = 2; w = $Point.w; h = $Point.h; dpi = $Point.dpi;
-        title_x = $Point.x; title_y = $Point.y;
+    @{ schema = 3; w = $Point.w; h = $Point.h; dpi = $Point.dpi;
+        title_x = $Point.x; title_y = $Point.y; divider_x = $Point.divider_x;
         input_x = $Point.input_x; input_y = $Point.input_y } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath $Point.cache_path -Encoding UTF8
 }
@@ -258,9 +265,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         $copyTrace.baseline_seq = $copyStartSeq
         if (-not [WeComWin32]::IsWindow([IntPtr]$Hwnd)) { throw 'window_changed' }
         if ($Section -notin @('group', 'contact', 'other')) { throw 'section_missing' }
-        if ($Point.input_x -isnot [int] -or $Point.input_y -isnot [int] -or
-                $Point.input_x -lt 0 -or $Point.input_x -ge $main.W -or
-                $Point.input_y -le [int]($main.H * 0.80) -or $Point.input_y -ge $main.H) { throw 'input_point_invalid' }
+        if (-not (Test-WeComInputPoint $main $Point)) { throw 'input_point_invalid' }
         # 失败路径可能清缓存，先保留本次使用的双点供下次标定对照。
         try {
             $source = if ($Point.source -cin @('cache', 'glm')) { $Point.source } else { 'unknown' }
@@ -477,10 +482,9 @@ function Test-WeComTextComposerFocus($Main, $Point, $Editor, [switch]$AllowSelec
     $caret = New-Object WeComForegroundInput+POINT
     $caret.X = $info.rcCaret.Left; $caret.Y = $info.rcCaret.Top
     if (-not [WeComForegroundInput]::ClientToScreen($info.hwndCaret, [ref]$caret)) { return $false }
-    # Qt 光标位于会话侧底部编辑区，通常比标定点击点更靠左、更靠上。
-    $dpi = [WeComWin32]::GetDpiForWindow($hwnd)
-    $left = $Main.X + $Point.x - [int](48 * $dpi / 96)
-    if ($dpi -le 0 -or $caret.X -lt $left -or $caret.X -ge ($Main.X + $Main.W) -or
+    # 会话分隔线是输入区左侧边界，标题的点击点并不能限制 Qt 编辑光标的位置。
+    $left = $Main.X + $Point.divider_x
+    if ($caret.X -le $left -or $caret.X -ge ($Main.X + $Main.W) -or
             $caret.Y -lt ($Main.Y + $Main.H / 2) -or $caret.Y -ge ($Main.Y + $Main.H) -or
             [WeComSearchFocusWin32]::GetForegroundWindow() -ne $hwnd) { return $false }
     $Editor.focus = $info.hwndFocus
@@ -636,7 +640,7 @@ function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir) {
     Save-WeComTitlePoint $point
     Write-WeComCalibrationTrace 'saved' @{
         title_x = $point.x; title_y = $point.y; input_x = $point.input_x; input_y = $point.input_y;
-        w = $point.w; h = $point.h; dpi = $point.dpi
+        divider_x = $point.divider_x; w = $point.w; h = $point.h; dpi = $point.dpi
     }
     return $point
 }
