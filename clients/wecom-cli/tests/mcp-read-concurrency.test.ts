@@ -8,7 +8,7 @@ import { getOperationEntry } from '../src/operations/registry.js'
 import { okResult } from '../src/operations/types.js'
 import { NamedMutex } from '../src/platform/namedMutex.js'
 
-test('MCP 的两个并行声明读可重叠，发送仍独占窗口', { timeout: 10_000 }, async t => {
+test('MCP 并行读与发送重叠，后续发送等窗口释放，配置检查立即 BUSY', { timeout: 10_000 }, async t => {
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
   let writeEntered!: () => void
@@ -17,6 +17,7 @@ test('MCP 的两个并行声明读可重叠，发送仍独占窗口', { timeout:
   const reading = new Promise<void>(resolve => { bothEntered = resolve })
   let activeReads = 0
   let activeWrites = 0
+  let writes = 0
   for (const name of ['wecom_read_session', 'wecom_read_sessions']) {
     t.mock.method(getOperationEntry(name).operation, 'execute', async () => {
       assert.equal(activeWrites, 1)
@@ -26,11 +27,20 @@ test('MCP 的两个并行声明读可重叠，发送仍独占窗口', { timeout:
     })
   }
   t.mock.method(getOperationEntry('wecom_message_send').operation, 'execute', async () => {
-    activeWrites++
-    writeEntered()
-    await hold
-    return okResult(randomUUID(), 'synthetic send', 'applied')
+    assert.equal(activeWrites++, 0, '同一窗口的操作不得重叠')
+    try {
+      if (++writes === 1) {
+        writeEntered()
+        await hold
+      }
+      return okResult(randomUUID(), 'synthetic send', 'applied')
+    } finally {
+      activeWrites--
+    }
   })
+  const doctor = t.mock.method(getOperationEntry('wecom_config_doctor').operation, 'execute', async () =>
+    okResult(randomUUID(), 'synthetic doctor', 'none'),
+  )
   const server = createMcpServer(new NamedMutex(`test-mcp-read-${randomUUID()}`))
   const client = new Client({ name: 'test-mcp', version: '1' })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -45,13 +55,65 @@ test('MCP 的两个并行声明读可重叠，发送仍独占窗口', { timeout:
       client.callTool({ name: 'wecom_read_sessions', arguments: { sessions: ['fixture'] } }),
     ])
     assert.equal(await Promise.race([reading.then(() => true), reads.then(() => false)]), true)
-    const otherSend = await send()
-    assert.equal((otherSend.structuredContent as { code?: string })?.code, 'BUSY')
+    const otherSend = send()
+    const started = performance.now()
+    const doctorResult = await client.callTool({ name: 'wecom_config_doctor', arguments: {} })
+    assert.equal((doctorResult.structuredContent as { code?: string })?.code, 'BUSY')
+    assert.equal((doctorResult.structuredContent as { effect?: string })?.effect, 'none')
+    assert.ok(performance.now() - started < 1_000, '配置检查保持零等待')
+    assert.equal(doctor.mock.callCount(), 0)
     assert.equal(activeWrites, 1)
+    assert.equal(writes, 1)
     release()
-    for (const result of [...await reads, await firstSend]) assert.equal((result.structuredContent as { code?: string })?.code, 'OK')
+    for (const result of [...await reads, await firstSend, await otherSend]) {
+      assert.equal((result.structuredContent as { code?: string })?.code, 'OK')
+    }
+    assert.equal(writes, 2)
   } finally {
     release()
+    await client.close()
+    await server.close()
+  }
+})
+
+test('MCP 客户端取消抢锁中的发送，发送处理器不执行且下一请求可取锁', { timeout: 10_000 }, async t => {
+  const mutex = new NamedMutex(`test-mcp-cancel-${randomUUID()}`)
+  let markAcquired!: () => void
+  const acquired = new Promise<void>(resolve => { markAcquired = resolve })
+  let resumeAcquire!: () => void
+  const resume = new Promise<void>(resolve => { resumeAcquire = resolve })
+  const originalAcquire = mutex.acquire.bind(mutex)
+  t.mock.method(mutex, 'acquire', async () => {
+    const result = await originalAcquire()
+    markAcquired()
+    await resume
+    return result
+  })
+  const server = createMcpServer(mutex)
+  const client = new Client({ name: 'test-mcp', version: '1' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const execute = t.mock.method(getOperationEntry('wecom_message_send').operation, 'execute', async () =>
+    okResult(randomUUID(), 'synthetic send', 'applied'),
+  )
+  const ac = new AbortController()
+  try {
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    const send = (text: string, signal?: AbortSignal) =>
+      client.callTool({ name: 'wecom_message_send', arguments: { session: 'fixture', text } }, undefined, { signal })
+    const cancelled = send('cancelled', ac.signal)
+    await acquired
+    assert.equal(mutex.held, true)
+    ac.abort(new Error('host cancelled'))
+    await assert.rejects(cancelled, /host cancelled/)
+    resumeAcquire()
+    const next = await send('next')
+    assert.equal((next.structuredContent as { code?: string })?.code, 'OK')
+    assert.equal(execute.mock.callCount(), 1)
+    assert.equal(mutex.held, false)
+  } finally {
+    ac.abort()
+    resumeAcquire()
     await client.close()
     await server.close()
   }

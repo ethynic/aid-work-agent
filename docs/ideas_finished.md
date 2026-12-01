@@ -193,6 +193,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261119-1534 | Runtime 浏览器 MCP 第一方插件 | ✅ 已完成开发，隔离 Runtime 签名导入和浏览器操作通过。 | [设计](tools/browser/browser_tool_rebuild_design.md) | — |
+| 20261201-1632 | 企微 MCP 读取并发与窗口短等待 | ✅ 已完成开发，并行读取、窗口互斥与取消验证通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w38-mcp-本地读并发与窗口短等待2026-12-01) |
 | 20261118-1000 | 微信 CLI 单会话最新消息 | ✅ 已完成开发，UIA 增量写入本机加密时间线，Agent 可触发同步。 | [设计](design/weixin/weixin-cli-design.md#14-单会话最新消息与本机副本) | — |
 | 20261118-1051 | 微信 CLI 环境诊断与窗口恢复 | ✅ 已完成开发，后台、最小化和托盘窗口恢复通过真机验证。 | [设计](design/weixin/weixin-cli-design.md#15-环境诊断与窗口恢复) | — |
 | 20261201-1449 | 企微最小化和通知区恢复 | ✅ 已完成开发，独测通过，待真实企微通知区验收。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w35-恢复最小化与通知区隐藏的企业微信2026-12-01) |

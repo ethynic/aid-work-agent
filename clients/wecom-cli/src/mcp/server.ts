@@ -5,12 +5,13 @@
  *   且脱敏（不输出参数值/正文，只记 tool/run_id/code/effect/时长）。
  * - 清单中的并行本地库读取直接执行，其余工具单飞并取跨进程互斥，命名管道
  *   \\.\pipe\AidWorkAgent.AidWecom.<scope> 防止两个 aid-wecom 进程并行控制企业微信。
- *   占用中（任一）立即返回 BUSY 结构化结果（不是 MCP 协议错误）。
+ *   窗口操作可取消地短等，其余串行操作占用中立即返回 BUSY 结构化结果。
  * - 取消释放锁：Host 取消（AbortSignal）或 operation 结束时，finally 释放命名管道。
- * - 写动作零重试：本层与 operation 层都没有任何自动重试逻辑。
+ * - 只有锁获取可重试，写动作最多执行一次。
  * - Host 关闭 stdin 时进程退出（不留孤儿）。
  */
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { TOOL_DEFS } from './toolDefs.js'
@@ -19,6 +20,9 @@ import { getOperationEntry } from '../operations/registry.js'
 import { failResult, type OperationResult } from '../operations/types.js'
 import { NamedMutex, resolveMutexScope } from '../platform/namedMutex.js'
 import { redactSensitive } from '../security/redaction.js'
+
+const WINDOW_LOCK_WAIT_MS = 2_500
+const LOCK_RETRY_MS = 50
 
 /**
  * server instructions（前 512 字符内含关键前提、副作用和写动作上限——标准 §5.4；
@@ -59,51 +63,63 @@ function logLine(msg: string): void {
 }
 
 /**
- * 单飞 + 跨进程互斥执行器（导出以便单测）：
- * 进程内已有操作在跑 → BUSY；命名管道被其它进程占用 → BUSY；否则占用执行，finally 释放。
+ * 单飞 + 跨进程互斥执行器（导出以便单测）。等待上限仅用于获取锁，操作开始后交给 operation 处理取消。
  */
 export async function runExclusive<T extends OperationResult>(
   running: { current: string | null },
   mutex: NamedMutex,
   toolName: string,
   fn: () => Promise<T>,
+  { waitMs = 0, signal }: { waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<T | OperationResult> {
-  if (running.current !== null) {
-    return failResult(
-      randomUUID(),
-      'BUSY',
-      `另一个操作「${running.current}」正在执行中（共享前台/窗口，单飞），请等其完成后重试`,
-      'none',
-    )
-  }
-  running.current = toolName
-  let acquired = false
-  try {
+  const deadline = waitMs > 0 ? performance.now() + waitMs : null
+  const cancelled = () => failResult(randomUUID(), 'CANCELLED', '操作已取消', 'none')
+  const otherProcess = '另一个 aid-wecom 进程正在操作企业微信（跨进程互斥），请等其完成后重试'
+  let busyMessage = otherProcess
+
+  for (;;) {
+    if (signal?.aborted) return cancelled()
+    if (deadline !== null && performance.now() >= deadline) break
+    if (running.current !== null) {
+      busyMessage = `另一个操作「${running.current}」正在执行中（共享前台/窗口，单飞），请等其完成后重试`
+    } else {
+      // 在首个 await 前占位，同一个 NamedMutex 的 acquire 是幂等的。
+      running.current = toolName
+      busyMessage = otherProcess
+      let acquired = false
+      try {
+        try {
+          acquired = await mutex.acquire()
+        } catch (err) {
+          if (signal?.aborted) return cancelled()
+          return failResult(
+            randomUUID(),
+            'INTERNAL_ERROR',
+            `跨进程互斥占用失败：${err instanceof Error ? err.message : String(err)}`,
+            'none',
+          )
+        }
+        if (signal?.aborted) return cancelled()
+        if (acquired && (deadline === null || performance.now() < deadline)) return await fn()
+      } finally {
+        try {
+          if (acquired) await mutex.release()
+        } finally {
+          running.current = null
+        }
+      }
+    }
+    if (signal?.aborted) return cancelled()
+    const remaining = deadline === null ? 0 : deadline - performance.now()
+    if (remaining <= 0) break
     try {
-      acquired = await mutex.acquire()
+      await sleep(Math.min(LOCK_RETRY_MS, remaining), undefined, { signal })
     } catch (err) {
-      // 互斥占用本身失败（非 EADDRINUSE 的系统错误）：返回结构化 INTERNAL_ERROR，
-      // 不让原始异常穿透 handler 变成 Host 侧的非结构化 isError
-      return failResult(
-        randomUUID(),
-        'INTERNAL_ERROR',
-        `跨进程互斥占用失败：${err instanceof Error ? err.message : String(err)}`,
-        'none',
-      )
+      if (signal?.aborted) return cancelled()
+      throw err
     }
-    if (!acquired) {
-      return failResult(
-        randomUUID(),
-        'BUSY',
-        '另一个 aid-wecom 进程正在操作企业微信（跨进程互斥），请等其完成后重试',
-        'none',
-      )
-    }
-    return await fn()
-  } finally {
-    if (acquired) await mutex.release()
-    running.current = null
   }
+  return failResult(randomUUID(), 'BUSY', busyMessage, 'none')
 }
 
 export function createMcpServer(mutex: NamedMutex): McpServer {
@@ -115,7 +131,7 @@ export function createMcpServer(mutex: NamedMutex): McpServer {
 
   for (const def of TOOL_DEFS) {
     // 启动期一致性校验：toolDef 未注册 operation 时此处直接 throw，进程启动失败（fail-loud）
-    const { operation } = getOperationEntry(def.name)
+    const { operation, cli } = getOperationEntry(def.name)
     server.registerTool(
       def.name,
       {
@@ -146,7 +162,10 @@ export function createMcpServer(mutex: NamedMutex): McpServer {
                 .catch(() => {})
             },
           })
-        const result = await (isParallelTool(def.name) ? execute() : runExclusive(running, mutex, def.name, execute))
+        const lockOptions = cli.write ? { waitMs: WINDOW_LOCK_WAIT_MS, signal: extra.signal } : undefined
+        const result = await (isParallelTool(def.name)
+          ? execute()
+          : runExclusive(running, mutex, def.name, execute, lockOptions))
         logLine(
           `tool=${def.name} run_id=${result.run_id} success=${result.success} code=${result.code} ` +
             `effect=${result.effect} elapsed_ms=${Date.now() - startedAt}`,
