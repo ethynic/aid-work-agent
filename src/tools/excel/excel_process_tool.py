@@ -695,7 +695,7 @@ class ExcelProcessTool(BaseTool):
     # ── 各操作处理器 ──
 
     async def _handle_read(self, ctx: PipelineContext, params: Dict) -> Dict:
-        from src.tools.excel.excel_reader import read_sheet, read_excel_document
+        from src.services.excel.legacy import read_tool_data
 
         if not ctx.file_paths:
             return {"success": False, "error": "read 操作需要 file_paths 参数"}
@@ -707,21 +707,7 @@ class ExcelProcessTool(BaseTool):
 
         # openpyxl 读取是重 CPU 同步操作，必须 to_thread，否则 used range 膨胀的
         # 文件（百万空行）会冻结 worker 事件循环（2026-11-05 TPG80509 事故根因）
-        if params.get("range") or params.get("include_formulas"):
-            return await asyncio.to_thread(
-                read_sheet,
-                file_path,
-                sheet_name=params.get("sheet_name"),
-                cell_range=params.get("range"),
-                include_formulas=params.get("include_formulas", False),
-            )
-
-        # 默认 → 使用 read_excel_document（完整文档信息 + 文本内容）
-        return await asyncio.to_thread(
-            read_excel_document,
-            file_path,
-            sheet_name=params.get("sheet_name"),
-        )
+        return await asyncio.to_thread(read_tool_data, file_path, params)
 
     async def _handle_to_md(self, ctx: PipelineContext, params: Dict) -> Dict:
         from src.tools.excel.excel_to_md import excel_to_markdown

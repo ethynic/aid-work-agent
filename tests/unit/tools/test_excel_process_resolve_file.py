@@ -232,7 +232,7 @@ class TestHandlerUsesResolveFile:
                 "src.core.redis_client.redis_client.make_key",
                 side_effect=lambda prefix, fid: f"{prefix}:{fid}",
             ), patch(
-                "src.tools.excel.excel_reader.read_excel_document"
+                "src.services.excel.legacy.read_tool_data"
             ) as mock_read:
                 mock_read.return_value = {"success": True, "headers": [], "rows": []}
                 await tool._handle_read(ctx, {})

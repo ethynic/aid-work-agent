@@ -4,7 +4,6 @@ Excel 数据读取
 读取 Excel 文件的指定 Sheet 和范围，返回结构化数据。
 """
 
-import csv
 import io
 import re
 from datetime import date, datetime, time
@@ -15,146 +14,8 @@ import openpyxl
 from loguru import logger
 from openpyxl.utils.datetime import from_excel
 
-from src.tools.excel.excel_lib import ExcelFileHandler, parse_range
-from src.tools.file.excel_reader import MAX_NORMAL_ROWS, STREAM_EMPTY_TAIL, STREAM_MAX_SCAN_ROWS
-
-
-def _bounded_dimensions(ws) -> tuple:
-    """read_only 流式探测真实数据边界（used range 膨胀防御，2026-11-05 TPG80509）。
-
-    整列/整行格式化会使声明维度膨胀到百万行列；已有数据后连续 STREAM_EMPTY_TAIL
-    行全空即判定边界，未见过数据时最多扫 STREAM_MAX_SCAN_ROWS 行。
-    返回 (true_max_row, true_max_col)。
-    """
-    true_max_row = 0
-    true_max_col = 0
-    empty_streak = 0
-    for row_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
-        col_idx = 0
-        has_data = False
-        for v in row:
-            col_idx += 1
-            if v is not None and v != "":
-                has_data = True
-                if col_idx > true_max_col:
-                    true_max_col = col_idx
-        if has_data:
-            true_max_row = row_idx
-            empty_streak = 0
-        elif true_max_row:
-            empty_streak += 1
-            if empty_streak >= STREAM_EMPTY_TAIL:
-                break
-        if row_idx >= STREAM_MAX_SCAN_ROWS:
-            break
-    return max(true_max_row, 1), max(true_max_col, 1)
-
-
-def read_sheet(file_path: str, sheet_name: Optional[str] = None,
-               cell_range: Optional[str] = None,
-               include_formulas: bool = False) -> Dict[str, Any]:
-    """
-    读取 Excel 文件数据。
-
-    Returns:
-        {
-            "success": True,
-            "file_name": "report.xlsx",
-            "sheets": ["Sheet1", "Sheet2"],
-            "active_sheet": "Sheet1",
-            "headers": ["Name", "Amount", "Date"],
-            "rows": [["张三", 1000, "2026-01-01"], ...],
-            "row_count": 100,
-            "column_count": 5,
-            "merged_cells": ["A1:C1", ...],
-            "formulas": {"B5": "=SUM(B2:B4)"}  # only if include_formulas=True
-        }
-    """
-    src = Path(file_path)
-    if not src.exists():
-        return {"success": False, "error": f"文件不存在: {file_path}"}
-
-    file_type = ExcelFileHandler.detect_file_type(file_path)
-
-    if file_type == "csv":
-        return _read_csv(file_path)
-    elif file_type == "xls":
-        return {"success": False, "error": "不支持 .xls 格式，请转换为 .xlsx 后重试"}
-    elif file_type != "xlsx":
-        return {"success": False, "error": f"不支持的文件格式: {file_type}"}
-
-    try:
-        data_only = not include_formulas
-        wb = openpyxl.load_workbook(str(src), data_only=data_only, read_only=True)
-
-        sheets = wb.sheetnames
-        if sheet_name and sheet_name in sheets:
-            ws = wb[sheet_name]
-        else:
-            ws = wb.active
-            sheet_name = ws.title
-
-        # 确定读取范围
-        if cell_range:
-            (min_col, min_row), (max_col, max_row) = parse_range(cell_range)
-        else:
-            min_col, min_row = 1, 1
-            max_row = ws.max_row or 1
-            max_col = ws.max_column or 1
-            # 膨胀防御：声明维度超阈值时流式探测真实边界，避免逐行遍历百万空行
-            if max_row > MAX_NORMAL_ROWS or max_col > MAX_NORMAL_ROWS:
-                true_rows, true_cols = _bounded_dimensions(ws)
-                max_row, max_col = min(max_row, true_rows), min(max_col, true_cols)
-
-        # 读取数据
-        headers = []
-        rows = []
-        formulas = {} if include_formulas else None
-
-        for row_idx, row in enumerate(ws.iter_rows(
-            min_row=min_row, max_row=max_row,
-            min_col=min_col, max_col=max_col,
-        ), start=1):
-            values = []
-            for cell in row:
-                val = cell.value
-                if val is None:
-                    val = ""
-                values.append(val)
-
-                if include_formulas and cell.value and isinstance(cell.value, str) and cell.value.startswith("="):
-                    formulas[f"{cell.column_letter}{cell.row}"] = cell.value
-
-            if row_idx == 1:
-                headers = [str(v) if v else "" for v in values]
-            else:
-                # 跳过全空行
-                if any(v != "" and v is not None for v in values):
-                    rows.append(values)
-
-        # 获取合并单元格信息
-        merged = []
-        if hasattr(ws, "merged_cells") and ws.merged_cells:
-            for mc in ws.merged_cells.ranges:
-                merged.append(str(mc))
-
-        wb.close()
-
-        return {
-            "success": True,
-            "file_name": src.name,
-            "sheets": sheets,
-            "active_sheet": sheet_name,
-            "headers": headers,
-            "rows": rows,
-            "row_count": len(rows),
-            "column_count": len(headers),
-            "merged_cells": merged,
-            **({"formulas": formulas} if include_formulas else {}),
-        }
-    except Exception as e:
-        logger.opt(exception=True).error(f"[ExcelReader] 读取失败: {e}")
-        return {"success": False, "error": f"读取 Excel 失败: {e}"}
+from src.services.excel.range import read_sheet
+from src.tools.excel.excel_lib import ExcelFileHandler
 
 
 def read_all_sheets(file_path: str) -> Dict[str, Any]:
@@ -226,59 +87,11 @@ def read_all_sheets(file_path: str) -> Dict[str, Any]:
         return {"success": False, "error": f"读取 Excel 失败: {e}"}
 
 
-def _read_csv(file_path: str) -> Dict[str, Any]:
-    """读取 CSV 文件"""
-    try:
-        # 编码检测 fallback
-        csv_rows = None
-        for encoding in ("utf-8-sig", "utf-8", "gbk", "gb2312", "latin-1"):
-            try:
-                with open(file_path, "r", encoding=encoding) as f:
-                    sample = f.read(4096)
-                    f.seek(0)
-                    try:
-                        dialect = csv.Sniffer().sniff(sample)
-                    except csv.Error:
-                        dialect = csv.excel
-                    csv_rows = list(csv.reader(f, dialect))
-                    break
-            except UnicodeDecodeError:
-                continue
-        else:
-            return {"success": False, "error": "无法识别 CSV 编码格式"}
-
-        headers = []
-        rows = []
-        for idx, row in enumerate(csv_rows or []):
-            if idx == 0:
-                headers = row
-            else:
-                if any(cell.strip() for cell in row):
-                    rows.append(row)
-
-        return {
-            "success": True,
-            "file_name": Path(file_path).name,
-            "sheets": ["CSV"],
-            "active_sheet": "CSV",
-            "headers": headers,
-            "rows": rows,
-            "row_count": len(rows),
-            "column_count": len(headers),
-            "merged_cells": [],
-        }
-    except Exception as e:
-        logger.opt(exception=True).error(f"[ExcelReader] CSV 读取失败: {e}")
-        return {"success": False, "error": f"读取 CSV 失败: {e}"}
-
-
 def read_excel_document(file_path: str, sheet_name: Optional[str] = None) -> Dict[str, Any]:
     """
     读取 Excel 文档的完整内容（结构化数据 + 全 Sheet 文本 + 文档元信息）。
 
-    实现已归一到 src/tools/file/excel_reader.py 的 ExcelReader（2026-11-05：
-    与 read 工具双实现并存导致同类 used range 膨胀 bug 修一处漏一处，见该文件
-    的膨胀防御注释），本函数仅保留薄委托。
+    实现由共享 Excel 服务提供，这里保留历史入口。
 
     注意：sheet_name 无效时返回错误（与 read 工具一致），不再静默回退到第一个 Sheet。
     """

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+import src.services.excel.range as range_reader
 from src.tools.excel import excel_reader as er
 
 
@@ -49,7 +50,7 @@ def test_bounded_dimensions_stops_at_true_boundary():
     rows.extend([None] * 4 for _ in range(300))
     rows.append(["尾部数据", None, None, None])  # 早停后不应到达
 
-    true_rows, true_cols = er._bounded_dimensions(_StreamFakeSheet(rows))
+    true_rows, true_cols = range_reader._bounded_dimensions(_StreamFakeSheet(rows))
 
     assert (true_rows, true_cols) == (2, 4)
 
@@ -57,9 +58,9 @@ def test_bounded_dimensions_stops_at_true_boundary():
 def test_bounded_dimensions_respects_scan_cap(monkeypatch):
     """数据一直存在时最多扫 STREAM_MAX_SCAN_ROWS 行。"""
     rows = [[f"r{i}"] for i in range(1, 60)]
-    monkeypatch.setattr(er, "STREAM_MAX_SCAN_ROWS", 10)
+    monkeypatch.setattr(range_reader, "STREAM_MAX_SCAN_ROWS", 10)
 
-    true_rows, true_cols = er._bounded_dimensions(_StreamFakeSheet(rows))
+    true_rows, true_cols = range_reader._bounded_dimensions(_StreamFakeSheet(rows))
 
     assert (true_rows, true_cols) == (10, 1)
 
@@ -76,7 +77,7 @@ def test_read_sheet_bounded_on_inflated_dimensions(tmp_path, monkeypatch):
     wb.save(path)
     wb.close()
 
-    monkeypatch.setattr(er, "MAX_NORMAL_ROWS", 1)
+    monkeypatch.setattr(range_reader, "MAX_NORMAL_ROWS", 1)
 
     result = er.read_sheet(str(path))
 

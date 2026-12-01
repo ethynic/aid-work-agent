@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.services.excel import document
 from src.tools.file.excel_reader import ExcelReader
 
 
@@ -52,7 +53,7 @@ def test_workbook_is_closed_on_every_loaded_exit(outcome):
     workbook = MagicMock()
     workbook.sheetnames = ["项目"]
     with patch.object(Path, "exists", return_value=True), \
-         patch.object(reader, "_is_inflated_workbook", return_value=False), \
+         patch.object(reader, "_declared_dimensions", return_value={}), \
          patch.object(reader.openpyxl, "load_workbook", return_value=workbook), \
          patch.object(reader, "_extract_sheet_data", return_value={}) as extract, \
          patch.object(reader, "_extract_document_info", return_value={}), \
@@ -109,53 +110,53 @@ def _make_xlsx(path, rows):
 
 def test_stream_real_rows_boundary_and_empty_tail():
     """已有数据后连续 200 空行即停止，不继续扫描尾部空行。"""
-    from src.tools.file.excel_reader import _stream_real_rows
 
     rows = [["名称", "数量"], ["桥模", 3]]
     rows.extend([None, None] for _ in range(300))
     rows.append(["尾部数据", 1])  # 早停后不应到达
 
-    headers, data_rows, true_max_row, truncated = _stream_real_rows(_StreamFakeSheet(rows))
+    preview = document._scan_stream_rows(_StreamFakeSheet(rows))
 
-    assert headers == ["名称", "数量"]
-    assert data_rows == [["桥模", 3]]
-    assert true_max_row == 2
-    assert truncated is False
+    assert preview.headers == ["名称", "数量"]
+    assert preview.data_rows == [["桥模", 3]]
+    assert preview.last_data_row == 2
+    assert preview.legacy_truncated is False
+    assert preview.stop_reason == "empty_tail"
+    assert preview.scanned_max_row == 202
 
 
 def test_stream_real_rows_scan_cap(monkeypatch):
     """数据一直存在时最多扫 STREAM_MAX_SCAN_ROWS 行并标记截断。"""
-    from src.tools.file import excel_reader as fer
-    from src.tools.file.excel_reader import _stream_real_rows
 
     rows = [[f"r{i}"] for i in range(1, 60)]
-    monkeypatch.setattr(fer, "STREAM_MAX_SCAN_ROWS", 10)
+    monkeypatch.setattr(document, "STREAM_MAX_SCAN_ROWS", 10)
 
-    headers, data_rows, true_max_row, truncated = _stream_real_rows(_StreamFakeSheet(rows))
+    preview = document._scan_stream_rows(_StreamFakeSheet(rows))
 
-    assert true_max_row == 10
-    assert truncated is True
+    assert preview.last_data_row == 10
+    assert preview.legacy_truncated is True
+    assert preview.stop_reason == "scan_rows"
+    assert preview.scanned_max_row == 10
 
 
 def test_stream_real_rows_data_row_limit():
     """数据行达到 STREAM_MAX_DATA_ROWS 即截断，防止单 Sheet 撑爆上下文。"""
-    from src.tools.file import excel_reader as fer
-    from src.tools.file.excel_reader import _stream_real_rows
 
-    rows = [["表头"]] + [[f"v{i}"] for i in range(fer.STREAM_MAX_DATA_ROWS + 10)]
-    headers, data_rows, true_max_row, truncated = _stream_real_rows(_StreamFakeSheet(rows))
+    rows = [["表头"]] + [[f"v{i}"] for i in range(document.STREAM_MAX_DATA_ROWS + 10)]
+    preview = document._scan_stream_rows(_StreamFakeSheet(rows))
 
-    assert len(data_rows) == fer.STREAM_MAX_DATA_ROWS
-    assert truncated is True
+    assert len(preview.data_rows) == document.STREAM_MAX_DATA_ROWS
+    assert preview.legacy_truncated is True
+    assert preview.stop_reason == "data_rows"
+    assert preview.scanned_max_row == 1 + document.STREAM_MAX_DATA_ROWS
 
 
 def test_read_excel_document_stream_path_on_inflated(tmp_path, monkeypatch):
     """used range 膨胀文件走流式路径，返回结构与普通路径一致且数据完整。"""
-    from src.tools.file import excel_reader as fer
 
     path = tmp_path / "inflated.xlsx"
     _make_xlsx(path, [["名称", "数量"], ["桥模", 3], ["灯塔", 5]])
-    monkeypatch.setattr(fer, "MAX_NORMAL_ROWS", 2)
+    monkeypatch.setattr(document, "MAX_NORMAL_ROWS", 2)
 
     result = ExcelReader().read_excel_document(str(path))
 
@@ -169,12 +170,11 @@ def test_read_excel_document_stream_path_on_inflated(tmp_path, monkeypatch):
 
 def test_read_excel_document_stream_truncation(tmp_path, monkeypatch):
     """数据超过流式上限时标记截断，message 提示用 range 精确读取。"""
-    from src.tools.file import excel_reader as fer
 
     path = tmp_path / "truncated.xlsx"
     _make_xlsx(path, [["表头"]] + [[f"v{i}"] for i in range(10)])
-    monkeypatch.setattr(fer, "MAX_NORMAL_ROWS", 2)
-    monkeypatch.setattr(fer, "STREAM_MAX_DATA_ROWS", 3)
+    monkeypatch.setattr(document, "MAX_NORMAL_ROWS", 2)
+    monkeypatch.setattr(document, "STREAM_MAX_DATA_ROWS", 3)
 
     result = ExcelReader().read_excel_document(str(path))
 

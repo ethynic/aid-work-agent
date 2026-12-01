@@ -68,6 +68,8 @@ def _excel_process(handler: Optional[str], params: Dict[str, Any],
         return _excel_fill_render(params, cancel_event)
     if handler not in REMOTE_EXCEL_HANDLERS:
         return {"success": False, "error": f"excel_process 不支持远程 handler: {handler}"}
+    if handler == "read":
+        return _excel_read(params, cancel_event)
 
     from src.tools.excel.excel_process_tool import ExcelProcessTool, PipelineContext
 
@@ -105,6 +107,24 @@ def _excel_process(handler: Optional[str], params: Dict[str, Any],
     except Exception as error:  # noqa: BLE001 - 与轻容器 pipeline error 口径一致
         logger.opt(exception=True).error(f"[HeavyTool] excel handler {handler} 执行失败: {error}")
         return {"success": False, "error": f"操作 {handler} 执行失败: {error}"}
+
+
+def _excel_read(params: Dict[str, Any],
+                cancel_event: Optional[threading.Event] = None) -> Dict[str, Any]:
+    """在已校验的共享卷路径上直接读取，不需要构造工具或解析附件 ID。"""
+    from src.services.excel.legacy import read_tool_data
+
+    file_paths = params.get("file_paths")
+    if not file_paths:
+        return {"success": False, "error": "read 操作需要 file_paths 参数"}
+    cancelled = _cancelled(cancel_event)
+    if cancelled:
+        return cancelled
+    try:
+        return read_tool_data(file_paths[0], params.get("route_params") or {})
+    except Exception as error:
+        logger.opt(exception=True).error(f"[HeavyTool] excel handler read 执行失败: {error}")
+        return {"success": False, "error": f"操作 read 执行失败: {error}"}
 
 
 def _excel_fill_render(params: Dict[str, Any],

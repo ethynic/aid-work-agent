@@ -57,6 +57,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261119-1019 | Excel 共享读取与模板填充服务 | 🔧 部分完成 | 工具与后台共用服务，验收旧填充持平并对照轻量技能、原技能与直接用工具。 | [架构](tools/excel/excel_tool_design.md#共享服务边界) · [模板设计](tools/excel/excel-template-ai-design.md#模板填充服务化设计) | [开发计划](plans/plan-excel-template-service.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | 🔧 部分完成（P8 联测中） | 新消息触发回答；只读回执缺失后沿原配置恢复。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261103-1508 | 企微附件原件与持续任务后续优化 | 📋 待开发（用户暂缓） | 附件原件、预览及Runner恢复交互另行实施，不阻塞日志日报。 | [设计边界](design/wecom/wecom-conversation-operations-design.md#8-后置范围与验收原则) | [后续计划](plans/plan-wecom-conversation-followups.md) |

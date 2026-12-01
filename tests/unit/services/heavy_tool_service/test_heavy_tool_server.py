@@ -126,6 +126,59 @@ class TestExecute:
         assert body["success"] is True
         assert body["result"] == {"success": True, "value": 1}
 
+    @pytest.mark.parametrize(
+        "route_params, expected",
+        [
+            ({}, {"current_sheet": "首表"}),
+            ({"sheet_name": "活跃表"}, {"current_sheet": "活跃表"}),
+            ({"range": "A2:A3"}, {"headers": ["区域标题"], "rows": [[7]]}),
+            ({"range": "B3", "include_formulas": True}, {"formulas": {"B3": "=1+1"}}),
+        ],
+    )
+    def test_excel_read_uses_same_projection_without_constructing_worker_tool(
+        self, rest_client, monkeypatch, tmp_path, route_params, expected,
+    ):
+        from openpyxl import Workbook
+
+        from src.tools.excel import excel_process_tool
+
+        monkeypatch.setenv("HEAVY_TOOLS_STORAGE_ROOT", str(tmp_path / "shared"))
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        path = shared / "fixture.xlsx"
+        workbook = Workbook()
+        workbook.active.title = "首表"
+        workbook.active["A1"] = "文档预览"
+        target = workbook.create_sheet("活跃表")
+        target["A2"] = "区域标题"
+        target["A3"] = 7
+        target["B3"] = "=1+1"
+        workbook.active = target
+        workbook.save(path)
+        workbook.close()
+
+        tool = excel_process_tool.ExcelProcessTool()
+        pipeline = excel_process_tool.PipelineContext(file_paths=[str(path)])
+        local = asyncio.run(tool._handle_read(pipeline, route_params))
+
+        def fail_on_reconstruction():
+            pytest.fail("重工具已经拿到文件绝对路径，不应再构造 ExcelProcessTool")
+
+        monkeypatch.setattr(excel_process_tool, "ExcelProcessTool", fail_on_reconstruction)
+        payload = {
+            "tool": "excel_process",
+            "handler": "read",
+            "params": {"file_paths": [str(path)], "route_params": route_params},
+        }
+        remote = _post_execute(rest_client, payload)
+
+        assert remote.status_code == 200
+        assert remote.json() == {"success": True, "result": local}
+        assert {key: local[key] for key in expected} == expected
+
+        payload["params"]["file_paths"] = [str(tmp_path / "outside.xlsx")]
+        assert _post_execute(rest_client, payload).status_code == 400
+
     def test_dispatch_thread_sees_tool_context(self, rest_client, monkeypatch):
         # run_in_executor 不传播 ContextVar；server 必须用 copy_context().run
         # 恢复，否则远程段拿不到租户身份、产物兜底落 _anonymous
