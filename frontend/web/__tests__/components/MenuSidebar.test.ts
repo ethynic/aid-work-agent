@@ -711,7 +711,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
   it('部署开关：hiddenMenus 下发后对应连接中心与管理菜单项隐藏', async () => {
     hiddenMenus.value = new Set([
       'api_config', 'wechat_mp', 'local_tools', 'wecom_agent', 'weixin_agent', 'external_systems',
-      'token_usage', 'reply_styles', 'behavior_logs',
+      'connect_email', 'token_usage', 'reply_styles', 'behavior_logs',
     ])
     const wrapper = mountTenantSidebar()
     await flushPromises()
@@ -730,6 +730,7 @@ describe('MenuSidebar - flyout 二级菜单', () => {
     expect(flyoutText).not.toContain('企业微信Agent')
     expect(flyoutText).not.toContain('微信 Agent')
     expect(flyoutText).not.toContain('外部系统')
+    expect(flyoutText).not.toContain('连接邮箱')
 
     // 管理菜单：隐藏项不出现
     const adminTrigger = findButtonByText(wrapper, '管理菜单')

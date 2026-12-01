@@ -534,8 +534,9 @@ class DeploymentConfig(BaseModel):
     - tenant_hidden_menus: 租户前台侧边栏隐藏菜单键列表（.env TENANT_HIDDEN_MENUS，
       逗号分隔）。私有云按客户需要裁剪菜单，仅控制显示，页面直链由后端 404 兜底。
       合法键：api_config(API配置) / wechat_mp(公众号内容) / local_tools(本地工具) /
-      wecom_agent(企业微信Agent) / external_systems(外部系统) / token_usage(Token用量) /
-      reply_styles(回复风格) / behavior_logs(行为日志)；未识别的键忽略
+      wecom_agent(企业微信Agent) / weixin_agent(微信Agent) / external_systems(外部系统) /
+      connect_email(连接邮箱) / token_usage(Token用量) / reply_styles(回复风格) /
+      behavior_logs(行为日志)；未识别的键忽略
     """
     private_cloud: bool = False
     tenant_hidden_menus: List[str] = Field(default_factory=list)
