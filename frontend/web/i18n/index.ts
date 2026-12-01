@@ -129,7 +129,8 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
   return opts.navigatorLocale ?? getNavigatorLocale() ?? DEFAULT_LOCALE
 }
 
-const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, menu: zhCNMenu, saasChannel: zhCNSaasChannel, saasMonitor: zhCNSaasMonitor, saasMisc: zhCNSaasMisc, travel: zhCNTravel }
+// saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
+const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, menu: zhCNMenu, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, travel: zhCNTravel, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -170,9 +171,9 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   enMessages.knowledge = knowledge.default
   enMessages.menu = menu.default
   enMessages.saasChannel = saasChannel.default
-  enMessages.saasMonitor = saasMonitor.default
   enMessages.saasMisc = saasMisc.default
   enMessages.travel = travel.default
+  Object.assign(enMessages, saasMonitor.default)
   // 经 setLocaleMessage 注册：直接改 createI18n 传入的原始对象不保证触发
   // vue-i18n 内部 messages 更新（生产构建非响应式），必须走 composer API
   i18n.global.setLocaleMessage(locale, enMessages)
