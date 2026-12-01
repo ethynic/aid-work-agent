@@ -484,10 +484,6 @@ function onVisualViewportChange() {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   // 仅触屏设备处理（桌面窗口缩放触发的 vv 变化不干预）
   if (!coarse) return
-  const prevHeight = root.getBoundingClientRect().height
-  // 真机排查（华为键盘遮挡 2026-11-30）：每次视口变化输出关键值，vConsole 启用后可见。
-  // 判读：聚焦输入框后 vv.height 不收缩 -> 键盘覆盖模式（vv 未参与），交互 meta 未生效
-  console.log(`[webC键盘适配] vv.h=${Math.round(vv.height)} vv.dy=${Math.round(vv.offsetTop)} scale=${vv.scale.toFixed(3)} innerH=${window.innerHeight} rootH=${Math.round(prevHeight)} scrollY=${Math.round(window.scrollY)}`)
   // 双指缩放态（scale > 1）时 vv.height 变小不代表键盘弹出，不调整
   if (vv.scale > 1.01) return
   // iOS 弹键盘瞬间会滚动整页以露出聚焦框；页面只有一屏，滚回顶部防 header 出屏
@@ -499,7 +495,6 @@ function onVisualViewportChange() {
     // 此前仅 nearBottom 时回底，看历史时弹键盘后最新消息落到可视区外，
     // 被感知为「键盘遮挡最下面的消息」。键盘弹出是明确的交互意图，
     // 回底让最新消息与流式回复始终可见。
-    console.log(`[webC键盘适配] 键盘开启 收起态基线${Math.round(keyboardClosedVVH)}->${Math.round(vv.height)}px，回底`)
     void scrollToBottomAfterRender()
     startKeyboardOpenRescroll()
   }
