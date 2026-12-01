@@ -787,6 +787,10 @@ async def _process_tenant_wecom_background(
             logger.warning(f"[Tenant WeCom] 自动注册失败: {e}")
 
         # 构建用户信息并创建/获取会话（带租户隔离）
+        # 应用号纳入会话维度（2026-12-01）：同一租户同一用户在不同企微应用
+        # （不同渠道 config）下的会话相互隔离，不共享上下文；
+        # agent_id 缺失时退化为历史格式（不拆分会话）。
+        _wecom_app_chat_id = str(adapter.agent_id or "")
         user_info = {"user_id": user_id, "name": getattr(message, 'username', None) or getattr(message, 'user_name', None)}
         session = channel_session_manager.get_or_create_session(
             channel_type="wecom",
@@ -794,6 +798,7 @@ async def _process_tenant_wecom_background(
             tenant_id=tenant_id,
             user_info=user_info,
             subagent_id=subagent_type or "",
+            channel_chat_id=_wecom_app_chat_id or None,
         )
         session_id = session["session_id"]
 
@@ -861,7 +866,8 @@ async def _process_tenant_wecom_background(
         # 只替换对话执行，渠道业务和原会话队列保持原实现。
         from src.channels.runner_agent import ChannelRunnerAgent
         agent = ChannelRunnerAgent(source='wecom', session_id=session_id,
-            channel_user_id=message.user_id, channel_chat_id=None,
+            channel_user_id=message.user_id,
+            channel_chat_id=_wecom_app_chat_id or None,
             profile_id=subagent_type or 'main', config_id=config_id, tenant_id=tenant_id)
 
         # 开始记录 token 消耗
@@ -1237,6 +1243,9 @@ async def _process_tenant_dingtalk_background(
         conversation_id = message.content.get("conversation_id", "")
 
         # 构建用户信息并创建/获取会话
+        # 应用标识纳入会话维度（2026-12-01）：同租户同用户在不同钉钉应用
+        # （不同渠道 config）下的会话相互隔离；app_key 缺失时退化为历史格式。
+        _dingtalk_app_chat_id = str(adapter.app_key or "")
         user_info = {"user_id": user_id, "name": getattr(message, "user_name", None) or ""}
         session = channel_session_manager.get_or_create_session(
             channel_type="dingtalk",
@@ -1244,6 +1253,7 @@ async def _process_tenant_dingtalk_background(
             tenant_id=tenant_id,
             user_info=user_info,
             subagent_id=subagent_type or "",
+            channel_chat_id=_dingtalk_app_chat_id or None,
         )
         session_id = session["session_id"]
 
@@ -1318,7 +1328,8 @@ async def _process_tenant_dingtalk_background(
         # 只替换对话执行，渠道业务和原会话队列保持原实现。
         from src.channels.runner_agent import ChannelRunnerAgent
         agent = ChannelRunnerAgent(source='dingtalk', session_id=session_id,
-            channel_user_id=message.user_id, channel_chat_id=None,
+            channel_user_id=message.user_id,
+            channel_chat_id=_dingtalk_app_chat_id or None,
             profile_id=subagent_type or 'main', config_id=config_id, tenant_id=tenant_id)
 
         # 开始记录 token 消耗
@@ -1482,6 +1493,9 @@ async def _process_tenant_feishu_background(
             logger.warning(f"[Tenant Feishu] 自动注册失败: {e}")
 
         # 构建用户信息并创建/获取会话（带租户隔离）
+        # 应用标识纳入会话维度（2026-12-01）：同租户同用户在不同飞书应用
+        # （不同渠道 config）下的会话相互隔离；app_id 缺失时退化为历史格式。
+        _feishu_app_chat_id = str(adapter.app_id or "")
         user_info = {"user_id": user_id, "name": getattr(message, "user_name", None) or ""}
         session = channel_session_manager.get_or_create_session(
             channel_type="feishu",
@@ -1489,6 +1503,7 @@ async def _process_tenant_feishu_background(
             tenant_id=tenant_id,
             user_info=user_info,
             subagent_id=subagent_type or "",
+            channel_chat_id=_feishu_app_chat_id or None,
         )
         session_id = session["session_id"]
 
@@ -1562,7 +1577,8 @@ async def _process_tenant_feishu_background(
         # 只替换对话执行，渠道业务和原会话队列保持原实现。
         from src.channels.runner_agent import ChannelRunnerAgent
         agent = ChannelRunnerAgent(source='feishu', session_id=session_id,
-            channel_user_id=message.user_id, channel_chat_id=None,
+            channel_user_id=message.user_id,
+            channel_chat_id=_feishu_app_chat_id or None,
             profile_id=subagent_type or 'main', config_id=config_id, tenant_id=tenant_id)
 
         # 开始记录 token 消耗

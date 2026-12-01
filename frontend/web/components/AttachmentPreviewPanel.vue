@@ -19,7 +19,7 @@
       <FileTypeIcon :kind="headerIconKind" class="w-4 h-4 flex-shrink-0" />
       <!-- 文件名 -->
       <span class="text-sm font-medium text-gray-700 truncate flex-1" :title="attachment?.name">
-        {{ attachment?.name || '文件预览' }}
+        {{ attachment?.name || $t('chat.preview.title') }}
       </span>
       <!-- 文件大小 -->
       <span v-if="attachment?.size" class="text-xs text-gray-400 flex-shrink-0">
@@ -31,7 +31,7 @@
         :href="getFileDownloadUrl(attachment.file_id)"
         @click="onDownloadClick"
         class="p-1.5 rounded-lg text-gray-400 hover:text-primary-500 hover:bg-primary-50 transition-colors flex-shrink-0"
-        title="下载文件"
+        :title="$t('chat.preview.download')"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -41,7 +41,7 @@
       <button
         @click="emit('close')"
         class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-200 transition-colors flex-shrink-0"
-        title="关闭"
+        :title="$t('common.button.close')"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -58,7 +58,7 @@
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>
-          <span class="text-sm">加载中...</span>
+          <span class="text-sm">{{ $t('chat.preview.loading') }}</span>
         </div>
       </div>
 
@@ -77,7 +77,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
           </svg>
-          下载文件
+          {{ $t('chat.preview.download') }}
         </a>
       </div>
 
@@ -139,7 +139,7 @@
           <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4.5c-.77-.833-2.694-.833-3.464 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
           </svg>
-          <span>仅显示前 {{ EXCEL_MAX_RENDER_ROWS }} 行，完整内容请下载</span>
+          <span>{{ $t('chat.preview.excelTruncated', { rows: EXCEL_MAX_RENDER_ROWS }) }}</span>
         </div>
         <!-- Sheet 标签栏（单 Sheet 不渲染） -->
         <div v-if="excelSheetNames.length > 1" class="flex border-b border-gray-200 px-4 bg-gray-50 overflow-x-auto flex-shrink-0">
@@ -170,7 +170,7 @@
             @click="prevSlide"
             :disabled="pptxCurrentSlide <= 0"
             class="p-1.5 rounded hover:bg-gray-200 disabled:opacity-30 disabled:cursor-not-allowed text-gray-500"
-            title="上一页"
+            :title="$t('chat.preview.prevPage')"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -181,7 +181,7 @@
             @click="nextSlide"
             :disabled="pptxCurrentSlide >= pptxTotalSlides - 1"
             class="p-1.5 rounded hover:bg-gray-200 disabled:opacity-30 disabled:cursor-not-allowed text-gray-500"
-            title="下一页"
+            :title="$t('chat.preview.nextPage')"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
@@ -201,7 +201,7 @@
         </svg>
         <div>
           <!-- 超限 Office 文件与真不支持的文件共用此 UI，文案区分（设计 §5.2） -->
-          <p class="text-sm font-medium text-gray-600">{{ officeSizeBlocked ? '文件较大，建议下载查看' : '此文件类型无法预览' }}</p>
+          <p class="text-sm font-medium text-gray-600">{{ officeSizeBlocked ? $t('chat.preview.officeTooLarge') : $t('chat.preview.officeUnsupported') }}</p>
           <p class="text-xs text-gray-400 mt-1">{{ attachment?.name }}</p>
         </div>
         <a
@@ -213,7 +213,7 @@
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
           </svg>
-          下载文件
+          {{ $t('chat.preview.download') }}
         </a>
       </div>
     </div>
@@ -223,6 +223,7 @@
 
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { AttachmentInfo } from '@/types'
 import type { WorkBook } from 'xlsx-js-style'
 import { useReplyResources } from '@/utils/replyResources'
@@ -251,6 +252,7 @@ interface Props {
 
 const props = defineProps<Props>()
 const { fileUrl, shared, resolver } = useReplyResources()
+const { t } = useI18n()
 const getFileUrl = (fileId: string) => fileUrl(fileId)
 const getFileDownloadUrl = (fileId: string) => fileUrl(fileId, true)
 const emit = defineEmits<{
@@ -448,11 +450,11 @@ async function loadTextContent() {
   try {
     const url = getFileUrl(props.attachment.file_id)
     const response = await fetch(url)
-    if (!response.ok) throw new Error('文件加载失败')
+    if (!response.ok) throw new Error(t('chat.preview.loadFailed'))
     textContent.value = await response.text()
     textLanguage.value = detectLanguage(props.attachment.name)
   } catch (e) {
-    error.value = '文件内容加载失败，请尝试下载查看'
+    error.value = t('chat.preview.contentLoadFailed')
   } finally {
     loading.value = false
   }
@@ -530,7 +532,7 @@ async function loadDocx() {
     // fetch 与 docx-preview 懒加载并行预热；renderDocxContent 内会再次动态 import（模块已缓存）
     const [docxBlob] = await Promise.all([
       fetch(getFileUrl(props.attachment.file_id)).then(r => {
-        if (!r.ok) throw new Error('文件加载失败')
+        if (!r.ok) throw new Error(t('chat.preview.loadFailed'))
         return r.blob()
       }),
       import('docx-preview'),
@@ -545,7 +547,7 @@ async function loadDocx() {
   } catch (e) {
     // 过期任务的失败不归属当前附件，不写错误状态
     if (epoch === attachmentEpoch) {
-      error.value = '文档预览加载失败，请尝试下载查看'
+      error.value = t('chat.preview.docLoadFailed')
     }
   } finally {
     // 过期任务不得熄灭新任务的 loading 遮罩
@@ -582,7 +584,7 @@ async function loadExcel() {
     const [mod, blob] = await Promise.all([
       import('xlsx-js-style'),
       fetch(getFileUrl(props.attachment.file_id)).then(r => {
-        if (!r.ok) throw new Error('文件加载失败')
+        if (!r.ok) throw new Error(t('chat.preview.loadFailed'))
         return r.blob()
       }),
     ])
@@ -667,7 +669,7 @@ async function loadPptx() {
     const [{ init }, blob] = await Promise.all([
       import('pptx-preview'),
       fetch(getFileUrl(props.attachment.file_id)).then(r => {
-        if (!r.ok) throw new Error('文件加载失败')
+        if (!r.ok) throw new Error(t('chat.preview.loadFailed'))
         return r.blob()
       }),
     ])

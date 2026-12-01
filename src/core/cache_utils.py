@@ -65,7 +65,7 @@ class CacheKeys:
     WEB_C_RATE_LIMIT_IP = "rate_limit:web_c_ip"        # rate_limit:web_c_ip:{ip}（每 IP 每小时）
     WEB_C_RATE_LIMIT_UPLOAD = "rate_limit:web_c_upload"  # rate_limit:web_c_upload:{channel_user_id}（每身份每分钟）
     WEB_C_RATE_LIMIT_BOOTSTRAP = "rate_limit:web_c_bootstrap"  # rate_limit:web_c_bootstrap:{channel_user_id}（每身份每分钟）
-    SUBAGENT_GREETING = "subagent_greeting"  # subagent_greeting:{agent_id}；租户上下文为 subagent_greeting:{tenant_id}:{agent_id}（数字员工空态摘要+快捷按钮，LLM 生成后缓存）
+    SUBAGENT_GREETING = "subagent_greeting"  # subagent_greeting:{agent_id}:{locale}；租户上下文为 subagent_greeting:{tenant_id}:{agent_id}:{locale}（数字员工空态摘要+快捷按钮，LLM 生成后缓存；键带语言维度防同租户中英文用户串语言）
     WECOM_KF = "wecom_kf"                  # wecom_kf:{corp_id}:{key}（企微客服，key 必须带企业维度）
     WECOM_KF_PULL_LOCK = "wecom_kf_pull_lock"          # wecom_kf_pull_lock:{tenant_id}:{open_kfid}（拉取任务互斥锁，防并发 sync_msg 撞微信 45009 限频）
     WECOM_KF_PULL_PENDING = "wecom_kf_pull_pending"    # wecom_kf_pull_pending:{tenant_id}:{open_kfid}（任务运行中新回调到达标记，任务完成后补偿拉取）

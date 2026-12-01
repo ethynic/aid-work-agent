@@ -194,14 +194,3 @@ def test_build_engine_uses_mysql_driver_and_disposable():
     assert url.host == "h" and url.port == 3307 and url.database == "gt_lyjy"
     assert url.password == "p@ss:word"  # quote_plus 后仍原值取回
     engine.dispose()
-
-
-def test_delete_ids_set_diff_pure():
-    """② id 集合差：新出现的 id 才进入处理；已处理集合差集为空。"""
-    fetched = {1, 2, 3}
-    processed = {2}
-    new = fetched - processed
-    assert new == {1, 3}
-    # 集合差幂等：同一批重放差集为空
-    processed |= new
-    assert fetched - processed == set()

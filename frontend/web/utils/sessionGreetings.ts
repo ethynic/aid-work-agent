@@ -5,102 +5,108 @@
  * （如主智能体 main 或新增智能体）由 ChatContainer 用其 description 兜底。
  * 快捷按钮点击等价于用户手动发送 message，与 ChatInput 顶部常驻 chips（quickPrompts.ts）
  * 走同一条发送链路，但语义独立：前者是空态引导，后者是常驻操作。
+ *
+ * 多语言（P0.5）：静态配置用 summaryKey/labelKey 指向 i18n（chat.ts greeting 节），
+ * 展示侧（MessageList）翻译；DB 实例覆盖与后端 LLM 生成的 greeting 已按请求语言本地化，
+ * 走 summary/label 原文渲染。message 为填入输入框的预设数据，保持中文不翻译。
  */
 import type { QuickPrompt } from './quickPrompts'
 
 export interface SubagentGreeting {
-  /** 能力摘要文字（展示在空态中） */
-  summary: string
+  /** 能力摘要文字（DB 实例覆盖 / 后端 LLM 生成等已本地化数据用） */
+  summary?: string
+  /** 摘要 i18n key（静态配置用；展示侧优先于 summary） */
+  summaryKey?: string
   /** 快捷操作按钮（点击即发送） */
   prompts: QuickPrompt[]
 }
 
 const BY_SUBAGENT: Record<string, SubagentGreeting> = {
   'recruiting-operator': {
-    summary: '在您本机已登录的 BOSS 直聘上执行招聘操作，支持筛选简历、打招呼、接收简历、标记不合适等。',
+    summaryKey: 'chat.greeting.recruiting.summary',
     prompts: [
-      { label: '帮我筛选简历', message: '帮我筛选简历' },
-      { label: '帮我整理招聘任务', message: '帮我整理今天的招聘任务' },
+      { labelKey: 'chat.greeting.recruiting.filterResume', message: '帮我筛选简历' },
+      { labelKey: 'chat.greeting.recruiting.organizeTasks', message: '帮我整理今天的招聘任务' },
     ],
   },
   'video-agent': {
-    summary: '会话式视频创作，支持脚本精修与敏捷生成双模式，并可沉淀到企业素材库、视频库与提示词库。',
+    summaryKey: 'chat.greeting.video.summary',
     prompts: [
-      { label: '帮我写视频脚本', message: '帮我写一条产品宣传视频脚本' },
-      { label: '生成一段短视频', message: '我想生成一段短视频' },
+      { labelKey: 'chat.greeting.video.writeScript', message: '帮我写一条产品宣传视频脚本' },
+      { labelKey: 'chat.greeting.video.generateShort', message: '我想生成一段短视频' },
     ],
   },
   'travel-consultant': {
-    summary: '提供行程建议、费用咨询与报价服务，覆盖国内与出境旅游咨询。',
+    summaryKey: 'chat.greeting.travel.summary',
     prompts: [
-      { label: '规划三日游行程', message: '帮我规划一次三日游行程' },
-      { label: '查询路线报价', message: '帮我查询某条路线的报价' },
+      { labelKey: 'chat.greeting.travel.planItinerary', message: '帮我规划一次三日游行程' },
+      { labelKey: 'chat.greeting.travel.queryQuote', message: '帮我查询某条路线的报价' },
     ],
   },
   'after-sales': {
-    summary: '处理订单查询、退换货、商品使用问题等售后服务，支持工单管理。',
+    summaryKey: 'chat.greeting.afterSales.summary',
     prompts: [
-      { label: '查询订单物流', message: '帮我查一下订单物流' },
-      { label: '处理退换货', message: '客户想退货怎么处理' },
+      { labelKey: 'chat.greeting.afterSales.queryLogistics', message: '帮我查一下订单物流' },
+      { labelKey: 'chat.greeting.afterSales.returnExchange', message: '客户想退货怎么处理' },
     ],
   },
   'competitor-research': {
-    summary: '基于深度搜索研究竞品，生成可预览的 HTML 竞品分析报告。',
+    summaryKey: 'chat.greeting.competitor.summary',
     prompts: [
-      { label: '调研一个竞品', message: '帮我调研一个竞品' },
-      { label: '生成竞品分析报告', message: '生成一份竞品分析报告' },
+      { labelKey: 'chat.greeting.competitor.researchCompetitor', message: '帮我调研一个竞品' },
+      { labelKey: 'chat.greeting.competitor.analysisReport', message: '生成一份竞品分析报告' },
     ],
   },
   'complaint-handling': {
-    summary: '专业受理客户投诉，智能分类、快速响应安抚、推荐解决方案并升级预警。',
+    summaryKey: 'chat.greeting.complaint.summary',
     prompts: [
-      { label: '处理一条投诉', message: '帮我处理一条客户投诉' },
-      { label: '分析高风险投诉', message: '分析最近的高风险投诉' },
+      { labelKey: 'chat.greeting.complaint.handleComplaint', message: '帮我处理一条客户投诉' },
+      { labelKey: 'chat.greeting.complaint.analyzeRisk', message: '分析最近的高风险投诉' },
     ],
   },
   'contract-archive-review': {
-    summary: '自动完成合同 PDF 解析、基础校验（合同类型、审批单、骑缝章、双方盖章）、EAS 数据比对与审批全流程。',
+    summaryKey: 'chat.greeting.contract.summary',
     prompts: [
-      { label: '审核一份归档合同', message: '帮我审核一份归档合同' },
-      { label: '校验合同盖章', message: '校验合同的骑缝章与双方盖章' },
+      { labelKey: 'chat.greeting.contract.reviewContract', message: '帮我审核一份归档合同' },
+      { labelKey: 'chat.greeting.contract.verifySeal', message: '校验合同的骑缝章与双方盖章' },
     ],
   },
   'customer-followup': {
-    summary: '智能线索分配与跟进管理，支持线索导入、智能分配、自动提醒、跟进分析与转化漏斗。',
+    summaryKey: 'chat.greeting.followup.summary',
     prompts: [
-      { label: '导入并分配线索', message: '帮我导入一批线索并分配' },
-      { label: '分析跟进转化', message: '分析一下最近的跟进转化情况' },
+      { labelKey: 'chat.greeting.followup.importLeads', message: '帮我导入一批线索并分配' },
+      { labelKey: 'chat.greeting.followup.analyzeConversion', message: '分析一下最近的跟进转化情况' },
     ],
   },
   'order-processing': {
-    summary: '全流程订单管理，支持订单创建、审批、发货、退货退款等完整生命周期，可对接外部 ERP/OMS 系统。',
+    summaryKey: 'chat.greeting.order.summary',
     prompts: [
-      { label: '创建一个新订单', message: '帮我创建一个新订单' },
-      { label: '查询订单物流', message: '查询某个订单的物流状态' },
+      { labelKey: 'chat.greeting.order.createOrder', message: '帮我创建一个新订单' },
+      { labelKey: 'chat.greeting.order.queryLogistics', message: '查询某个订单的物流状态' },
     ],
   },
   'pre-sales': {
-    summary: '面向 C 端客户的售前咨询：产品讲解、需求挖掘、价格/优惠咨询、促成留资。',
+    summaryKey: 'chat.greeting.presales.summary',
     prompts: [
-      { label: '解答产品咨询', message: '帮我解答客户的产品咨询' },
-      { label: '挖掘需求并留资', message: '帮我挖掘客户需求并促成留资' },
+      { labelKey: 'chat.greeting.presales.productConsult', message: '帮我解答客户的产品咨询' },
+      { labelKey: 'chat.greeting.presales.captureLead', message: '帮我挖掘客户需求并促成留资' },
     ],
   },
   'social-media-operations': {
-    summary: '面向微信公众号/视频号的社媒运营，支持内容日历、发布计划、内容母版管理、审核交接与运营复盘。',
+    summaryKey: 'chat.greeting.socialMedia.summary',
     prompts: [
-      { label: '排下周内容计划', message: '帮我排一条下周的内容计划' },
-      { label: '复盘本周运营', message: '帮我复盘本周的运营数据' },
+      { labelKey: 'chat.greeting.socialMedia.contentPlan', message: '帮我排一条下周的内容计划' },
+      { labelKey: 'chat.greeting.socialMedia.weeklyReview', message: '帮我复盘本周的运营数据' },
     ],
   },
 }
 
 /** 通用兜底（主智能体 main / 未配置的智能体） */
 export const DEFAULT_GREETING: SubagentGreeting = {
-  summary: '输入您的问题或任务，AI助手将为您处理。可以上传文件进行智能分析。',
+  summaryKey: 'chat.greeting.default.summary',
   prompts: [
-    { label: '帮我写一份周报', message: '帮我写一份周报' },
-    { label: '分析上传的文件', message: '分析上传的文件' },
+    { labelKey: 'chat.greeting.default.weeklyReport', message: '帮我写一份周报' },
+    { labelKey: 'chat.greeting.default.analyzeFile', message: '分析上传的文件' },
   ],
 }
 

@@ -313,6 +313,7 @@ def get_current_admin(request: Request) -> Optional[dict]:
         "phone": user.get("phone"),
         "username": user.get("username"),
         "role": role,
+        "locale": user.get("locale"),
     }
 
 
@@ -461,8 +462,6 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
 
     if not qb_token_pass:   # 校验密码
         password_hash = user.get("password_hash")
-        # 临时调试：打印 password_hash 详情
-        logger.debug(f"临时调试：password_hash 值={repr(password_hash)}, 类型={type(password_hash)}, len={len(password_hash) if password_hash else 0}, bool={bool(password_hash)}")
         if not password_hash:
             # 没有密码，如果是平台管理员，也可以登录
             role = user.get("role", "user")
@@ -481,15 +480,15 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
                 debug="password_hash in DB is empty"
             )
 
-        from src.db.models import hash_password, verify_password
-        input_password_hash = hash_password(request.password)
+        from src.db.models import verify_password
         password_verified = verify_password(request.password, password_hash)
 
         if not password_verified:
+            # 日志卫生：不落哈希值（bcrypt 哈希不可逆但不应出现在日志/响应中），
+            # debug 只保留验证结果与用户标识
             debug_info = (
-                f"password_hash_in_db={password_hash}, "
-                f"input_password_hash={input_password_hash}, "
-                f"verify_result={password_verified}"
+                f"password verify failed, verify_result={password_verified}, "
+                f"user_id={user.get('user_id')}, tenant_id={user.get('tenant_id')}"
             )
             logger.warning(f"用户密码验证失败: {debug_info}")
             await _log_login_failed("手机号或密码有误")
@@ -849,6 +848,8 @@ async def get_admin_info(request: Request, tenant_id: Optional[str] = None):
             "phone": admin["phone"],
             "username": admin.get("username"),
             "role": admin["role"],
+            # 用户显式语言偏好（NULL=未设置，前端按 租户默认 > navigator.language 解析）
+            "locale": admin.get("locale"),
         },
         "tenant": {
             "tenant_id": tenant["tenant_id"],
@@ -857,6 +858,8 @@ async def get_admin_info(request: Request, tenant_id: Optional[str] = None):
             "status": tenant["status"],
             "expire_at": tenant.get("expire_at"),
             "logo_file_id": tenant.get("logo_file_id"),
+            # 租户默认 UI 语言（作用域 A 语言链第二级，NULL=zh-CN）
+            "default_locale": tenant.get("default_locale"),
             # 租户偏好：会话图片“AI生成”角标开关（缺省显示，兼容存量登录态）
             "show_ai_badge": bool((tenant.get("settings") or {}).get("show_ai_badge", True)) if isinstance(tenant.get("settings"), dict) else True,
         } if tenant else None,

@@ -224,3 +224,4 @@ locales/
 
 - 2026-11-30：设计 v1.0 完成，待评审
 - 2026-11-30：v1.1 合入评审意见——§3.2 重构为双作用域语言链（新增租户默认语言、子智能体默认语言，明确 agent 级语言不进 UI 壳层链）；新增 §4.5 布局与文案长度规范；greeting 缓存键语言维度从未来约束提前为首期必改项；修正 §6 病句与 §5.2 ASCII 箭头
+- 2026-11-30：P0 基建实现完成（分支 feat/i18n-p0）——vue-i18n@9 接入（lazy load en + 三态切换入口 LanguageSwitcher 挂 AppHeader）、`getAuthHeader()` 统一携带 X-Language、`src/core/i18n.py` + `LanguageMiddleware`（X-Language > Accept-Language > zh-CN）、`locales/{zh-CN,en}.json` 后端消息目录、三表 locale 增量（users/tenants/tenant_agent_instances，db_update + init-postgres 同步，default_locale 入 OVERRIDABLE_FIELDS）、greeting 缓存键加语言维度（含生成提示词按 locale 指定语言）、error_code 枚举登记（后端 ErrorCode + 前端 API_ERROR_CODES + errors.* 文案）、key 差集校验（`npm run check:i18n`）；规范落地 `.claude/rules/i18n.md`、术语表 `docs/system/i18n-terminology.md`。待办：P0.5 对话页试点抽取 + 英文视觉走查、/profile 语言保存的真机验证

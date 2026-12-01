@@ -12,14 +12,14 @@
         class="w-full h-full object-contain"
       />
       <div v-else class="absolute inset-0 flex items-center justify-center text-gray-400 text-sm">
-        视频加载中...
+        {{ $t('chat.video.loading') }}
       </div>
       <!-- 已消耗积分（右上角） -->
       <div
         v-if="card.credit_cost !== undefined && card.credit_cost !== null"
         class="absolute top-2 right-2 px-2 py-0.5 rounded bg-black/60 text-white text-xs"
       >
-        已消耗 {{ card.credit_cost }} 积分
+        {{ $t('chat.video.creditsUsed', { credits: card.credit_cost }) }}
       </div>
     </div>
 
@@ -32,44 +32,44 @@
 
       <!-- 第一行操作按钮 -->
       <div class="flex items-center gap-2">
-        <BaseButton size="sm" intent="ghost" @click="handlePreview">预览</BaseButton>
-        <BaseButton size="sm" intent="ghost" @click="handleDownload">下载</BaseButton>
-        <BaseButton size="sm" intent="ghost" @click="showPrompt = !showPrompt">查看提示词</BaseButton>
+        <BaseButton size="sm" intent="ghost" @click="handlePreview">{{ $t('chat.video.preview') }}</BaseButton>
+        <BaseButton size="sm" intent="ghost" @click="handleDownload">{{ $t('chat.video.download') }}</BaseButton>
+        <BaseButton size="sm" intent="ghost" @click="showPrompt = !showPrompt">{{ $t('chat.video.viewPrompt') }}</BaseButton>
       </div>
 
       <!-- 第二行操作按钮 -->
       <div class="flex items-center justify-between">
         <!-- 留用 + 收入提示词库勾选 -->
         <div class="flex items-center gap-2">
-          <BaseButton size="sm" @click="handleKeep">留用</BaseButton>
+          <BaseButton size="sm" @click="handleKeep">{{ $t('chat.video.keep') }}</BaseButton>
           <label class="flex items-center gap-1 text-xs text-muted cursor-pointer">
             <input
               type="checkbox"
               v-model="savePromptToLibrary"
               class="w-3.5 h-3.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
             />
-            收入提示词库
+            {{ $t('chat.video.saveToLibrary') }}
           </label>
         </div>
         <!-- 不喜欢 -->
-        <BaseButton size="sm" intent="danger-ghost" @click="handleDislike">不喜欢</BaseButton>
+        <BaseButton size="sm" intent="danger-ghost" @click="handleDislike">{{ $t('chat.video.dislike') }}</BaseButton>
       </div>
 
       <!-- 提示词预览（展开式） -->
       <div v-if="showPrompt" class="mt-2 p-2 rounded-lg bg-gray-50 border border-default text-xs space-y-1">
         <div>
-          <span class="text-muted">业务层：</span>
+          <span class="text-muted">{{ $t('chat.video.businessLayer') }}</span>
           <span class="text-default">{{ card.business_prompt || '-' }}</span>
         </div>
         <div>
-          <span class="text-muted">工艺层：</span>
+          <span class="text-muted">{{ $t('chat.video.craftLayer') }}</span>
           <span class="text-default whitespace-pre-wrap">{{ card.craft_prompt || '-' }}</span>
         </div>
       </div>
 
       <!-- 不喜欢原因快选（展开式） -->
       <div v-if="showDislikeReason" class="mt-2 p-2 rounded-lg bg-danger-50 border border-danger-200 space-y-2">
-        <div class="text-xs text-danger-700">请选择不喜欢的原因（可选）：</div>
+        <div class="text-xs text-danger-700">{{ $t('chat.video.dislikeReasonTitle') }}</div>
         <div class="flex flex-wrap gap-1">
           <button
             v-for="reason in dislikeReasons"
@@ -89,12 +89,12 @@
         <input
           v-model="customReason"
           type="text"
-          placeholder="其他原因（选填）"
+          :placeholder="$t('chat.video.customReason')"
           class="w-full px-2 py-1 text-xs rounded border border-default focus:border-primary-500 outline-none"
         />
         <div class="flex justify-end gap-1">
-          <BaseButton size="sm" intent="ghost" @click="cancelDislike">取消</BaseButton>
-          <BaseButton size="sm" intent="danger" @click="confirmDislike">确认</BaseButton>
+          <BaseButton size="sm" intent="ghost" @click="cancelDislike">{{ $t('common.button.cancel') }}</BaseButton>
+          <BaseButton size="sm" intent="danger" @click="confirmDislike">{{ $t('common.button.confirm') }}</BaseButton>
         </div>
       </div>
     </div>
@@ -104,6 +104,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useI18n } from 'vue-i18n'
 
 export interface VideoCardData {
   /** 卡片 id（前端生成） */
@@ -132,6 +133,8 @@ interface Props {
 
 const props = defineProps<Props>()
 
+const { t } = useI18n()
+
 const emit = defineEmits<{
   (e: 'keep', payload: { card: VideoCardData; save_prompt_to_library: boolean }): void
   (e: 'dislike', payload: { card: VideoCardData; reason: string }): void
@@ -144,17 +147,17 @@ const savePromptToLibrary = ref(true)
 const selectedReasons = ref<string[]>([])
 const customReason = ref('')
 
-const dislikeReasons = [
-  '主体不符',
-  '运镜生硬',
-  '光影不协调',
-  '色调偏冷',
-  '画面模糊',
-  '时长不符',
-]
+const dislikeReasons = computed(() => [
+  t('chat.video.reasonSubject'),
+  t('chat.video.reasonCamera'),
+  t('chat.video.reasonLight'),
+  t('chat.video.reasonTone'),
+  t('chat.video.reasonBlur'),
+  t('chat.video.reasonDuration'),
+])
 
 const videoUrl = computed(() => props.card.video_url || '')
-const displayName = computed(() => props.card.video_display_name || '生成的视频.mp4')
+const displayName = computed(() => props.card.video_display_name || t('chat.video.defaultName'))
 
 function toggleReason(reason: string) {
   const idx = selectedReasons.value.indexOf(reason)

@@ -24,7 +24,7 @@
  * finally 清理——成功失败都删；清理失败记 db_fallback(stage=cleanup) 日志。深检开始时
  * （步骤 1 之前）先对同一 localdb 产物子树做一次启动遗留清扫（owner 存活校验，不误删并行
  * 调用的活动产物；清扫失败同样只记 db_fallback(stage=cleanup,reason=sweep_failed)，不阻断）。
- * run_id 子目录语义已就位，取消路径（AbortSignal）接线留组合任务（driver.ts kill 语义）。
+ * MCP 调用的取消信号用于终止密钥缓存等待和正在执行的密钥扫描。
  *
  * 退出码语义（CLI doctor --localdb 注释同）：doctor 是诊断命令——深检结论 ui 也算
  * "成功完成检查"（success=true，退出 0 但醒目提示）；success=false 仅表示引导阶段失败
@@ -34,6 +34,7 @@
  */
 import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { CancelledError } from '../../operations/types.js'
 import { detectInstall, VERSION_PROBE_TIMEOUT, VERSION_PROBE_TIMEOUT_MESSAGE, type InstallInfo, type DetectInstallDeps } from './version.js'
 import { detectRunning, type RunningInfo } from './running.js'
 import { locateDataDir, type DataDirInfo, type LocateDataDirDeps } from './datadir.js'
@@ -50,7 +51,7 @@ import {
 } from './matrix.js'
 import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResult } from './fingerprint.js'
 import { captureSnapshot, type CaptureSnapshotResult } from './snapshot.js'
-import { clearKey, loadKey, saveKey, type KeyBinding, type StoredKey } from './keystore.js'
+import { clearKey, loadKey, refreshCachedKey, saveKey, type KeyBinding, type StoredKey } from './keystore.js'
 import { probeLoginState, type LoginProbeResult } from './login.js'
 import { logLocaldbEvent, type LocaldbLogEvent } from './log.js'
 import { sweepArtifacts, createLocaldbWorkDir, type LocaldbWorkDir } from './cleanup.js'
@@ -114,6 +115,8 @@ export function defaultCreateWorkDir(workBaseDir?: string | null): DoctorWorkDir
 }
 
 export interface LocaldbDoctorOptions {
+  /** MCP 调用方的取消信号。CLI 默认无信号，保持诊断报告语义。 */
+  signal?: AbortSignal
   /** keyscan 子进程超时（分钟级内存扫描，缺省 10 分钟；慢机/大内存可放宽） */
   keyscanTimeoutMs?: number
   /** keyscan --max-region-bytes 透传（缺省用 py 侧 DEFAULT_MAX_REGION_BYTES） */
@@ -181,7 +184,7 @@ export const SNAPSHOT_MAX_ATTEMPTS = 3
 /** 快照重试退避（毫秒；§2 秒级短退避量级，不进长负缓存） */
 export const SNAPSHOT_RETRY_BACKOFF_MS = 300
 
-/** 秒级短退避 sleep（快照重试间；不响应取消——深检无取消语义，runLocaldbPy 内部有 kill 兜底） */
+/** 快照重试间的短退避。 */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -200,12 +203,15 @@ function pickEntryFields(entry: MatrixEntry): { db_magic: string; page_size: num
 
 /**
  * doctor 深检入口：两阶段八步，报告含双就绪块 + 全步骤 + 模式结论 + 引导文案。
- * 全程不抛出（组件层 best-effort；步骤函数意外异常按该步 transient 失败归并）。
+ * 非取消异常按对应步骤的 transient 失败归并。
  */
 export async function runLocaldbDoctor(
   opts: LocaldbDoctorOptions = {},
   deps: LocaldbDoctorDeps = {},
 ): Promise<LocaldbDoctorReport> {
+  const { signal } = opts
+  const stopIfCancelled = () => { if (signal?.aborted) throw new CancelledError() }
+  stopIfCancelled()
   const now = deps.now ?? (() => new Date())
   const log = deps.logLocaldbEventFn ?? ((event: LocaldbLogEvent) => logLocaldbEvent(event, { dir: deps.logDir }))
   const writeState = deps.writeLocalStateFn ?? ((state: LocalDbState) => writeLocalState(state, deps.stateDir))
@@ -241,17 +247,20 @@ export async function runLocaldbDoctor(
 
   /** 单步执行 + 计时 + 记录（意外异常归并为该步 transient 失败，不中断整个 doctor） */
   const runStep = async (step: number, name: string, fn: () => Promise<StepOutcome>): Promise<StepOutcome> => {
+    stopIfCancelled()
     const t0 = now().getTime()
     let outcome: StepOutcome
     try {
       outcome = await fn()
     } catch (err) {
+      if (signal && err instanceof CancelledError) throw err
       outcome = {
         ok: false,
         kind: 'transient',
         detail: `步骤执行异常：${err instanceof Error ? err.message : String(err)}`,
       }
     }
+    stopIfCancelled()
     steps.push({
       step,
       name,
@@ -282,6 +291,7 @@ export async function runLocaldbDoctor(
 
   /** 深检终态：写 localdb-state.json + mode_decided 日志（必产出 db/ui，§5） */
   const concludeDeep = (failure: StepOutcome | undefined): LocaldbDoctorReport => {
+    stopIfCancelled()
     if (failure?.error_code === VERSION_PROBE_TIMEOUT) return concludeVersionProbeTimeout()
     const allOk = failure === undefined
     const failedStep = allOk ? undefined : steps.find((s) => !s.ok)
@@ -505,19 +515,27 @@ export async function runLocaldbDoctor(
     algorithm: entryFields.algorithm,
   }
   let keyHex: string | null = null
-  let keySource: 'keystore' | 'keyscan' | null = null
+  let storedKey: StoredKey | null = null
+  const readKey = () => (deps.loadKeyFn ?? (b => loadKey({ binding: b, dir: deps.stateDir, preserveOnMismatch: true })))(binding)
+  const useStored = (stored: StoredKey): StepOutcome => {
+    storedKey = stored
+    keyHex = stored.keyHex
+    return { ok: true, detail: 'keystore 缓存密钥命中（绑定账号/目录/算法一致；页 1 核验在解密步骤进行）' }
+  }
   let step6Index = -1
   let decDir = '' // 步骤 7 内记录解密产物目录，步骤 8 查询冒烟使用（步骤 7 失败不会到达步骤 8）
 
   /** 只在真正需要扫描时验证多 PID 候选的实际版本；主窗口进程优先。 */
   const attemptKeyScan = async (): Promise<StepOutcome> => {
     const run = await (deps.detectRunningFn ?? (() => detectRunning()))()
+    stopIfCancelled()
     const pids = [assertedInstall.pid!]
     let skipped = 0
     let candidateTimedOut = false
     for (const pid of new Set(run.pids)) {
       if (pid === assertedInstall.pid) continue
       const info = await (deps.detectInstallFn ?? detectInstall)({ processPid: pid })
+      stopIfCancelled()
       if (info.process_probe_timed_out) {
         candidateTimedOut = true
         skipped++
@@ -526,7 +544,8 @@ export async function runLocaldbDoctor(
     }
     const args = ['keyscan', '--pids', pids.join(','), '--db', dbPath]
     if (opts.keyscanMaxRegionBytes !== undefined) args.push('--max-region-bytes', String(opts.keyscanMaxRegionBytes))
-    const scan = await runPy(args, { timeoutMs: opts.keyscanTimeoutMs ?? 600_000 })
+    const scan = await runPy(args, { timeoutMs: opts.keyscanTimeoutMs ?? 600_000, ...(signal ? { signal } : {}) })
+    stopIfCancelled()
     const data = scan.ok ? scan.data : null
     const scanError = scan.ok ? String(data?.['error'] ?? 'UNKNOWN') : (scan.error ?? 'BRIDGE_ERROR')
     const hit =
@@ -544,11 +563,13 @@ export async function runLocaldbDoctor(
     }
     const hitKey = String(data['key_hex']) // 已过 32-hex 正则校验
     keyHex = hitKey
-    keySource = 'keyscan'
-    const saved = await (deps.saveKeyFn ?? ((k: string, b: KeyBinding) => saveKey({ keyHex: k, binding: b })))(
+    storedKey = null
+    stopIfCancelled()
+    const saved = await (deps.saveKeyFn ?? ((k: string, b: KeyBinding) => saveKey({ keyHex: k, binding: b, dir: deps.stateDir, signal })))(
       hitKey,
       binding,
     )
+    stopIfCancelled()
     if (!saved) {
       return { ok: false, kind: 'transient', detail: '内存扫描命中但 keystore 保存失败（DPAPI）' }
     }
@@ -560,19 +581,16 @@ export async function runLocaldbDoctor(
         `，耗时 ${typeof data['elapsed_ms'] === 'number' ? data['elapsed_ms'] : '?'}ms），密钥已存 keystore`,
     }
   }
+  const recoverKey = (rejected?: StoredKey, clear = deps.clearKeyFn ?? (() => clearKey(deps.stateDir))) =>
+    refreshCachedKey({ dir: deps.stateDir, signal, rejected, load: readKey, reuse: useStored, clear, scan: attemptKeyScan })
 
   // 步骤 6：密钥（先复用 keystore 缓存；无效/缺失才 keyscan——全链路唯一进程内存接触步骤）。
   // 评审 v6：身份未确认（步骤 3 identity-unconfirmed）时本步骤不执行——不向未确认目录注入
   // 密钥材料（keystore 命中或 keyscan 产出的密钥都可能解出历史账号数据）。
   {
     const outcome = await runStep(6, '密钥获取（keystore 复用 / 内存扫描）', async () => {
-      const stored = await (deps.loadKeyFn ?? ((b: KeyBinding) => loadKey({ binding: b })))(binding)
-      if (stored !== null) {
-        keyHex = stored.keyHex
-        keySource = 'keystore'
-        return { ok: true, detail: 'keystore 缓存密钥命中（绑定账号/目录/算法一致；页 1 核验在解密步骤进行）' }
-      }
-      return await attemptKeyScan()
+      const stored = await readKey()
+      return stored ? useStored(stored) : await recoverKey()
     })
     step6Index = steps.length - 1
     if (!outcome.ok) return concludeDeep(outcome)
@@ -615,23 +633,30 @@ export async function runLocaldbDoctor(
       let result = describeDecrypt(dec)
       // 缓存密钥页 1 先知核验明确失败 → 密钥失效：clearKey → keyscan → saveKey → 重试一次
       //（§3.4：仅页 1 核验明确失败才删密钥；快照失败不删、不归因密钥）
-      if (isDecryptError(dec, 'KEY_VERIFY_FAILED') && keySource === 'keystore') {
-        ;(deps.clearKeyFn ?? (() => clearKey(deps.stateDir)))()
-        const rescan = await attemptKeyScan()
+      if (isDecryptError(dec, 'KEY_VERIFY_FAILED') && storedKey) {
+        let cleared = false
+        const rescan = await recoverKey(storedKey, () => {
+          cleared = (deps.clearKeyFn ?? (() => clearKey(deps.stateDir)))()
+          return cleared
+        })
+        const detail = cleared ? '缓存密钥页 1 核验失败已清除' : '缓存密钥页 1 核验失败'
         if (!rescan.ok) {
           steps[step6Index] = {
             ...steps[step6Index]!,
             ok: false,
             kind: 'transient',
             ...(rescan.error_code !== undefined ? { error_code: rescan.error_code } : {}),
-            detail: `缓存密钥页 1 核验失败已清除，重扫未命中：${rescan.detail}`,
+            detail: `${detail}，重扫未命中：${rescan.detail}`,
           }
           return { ...rescan, kind: 'transient' as const, detail: `解密失败（缓存密钥失效且重扫未果）：${rescan.detail}` }
         }
-        steps[step6Index] = { ...steps[step6Index]!, ok: true, detail: `缓存密钥页 1 核验失败已清除；${rescan.detail}` }
+        steps[step6Index] = { ...steps[step6Index]!, ok: true, detail: `${detail}：${rescan.detail}` }
         dec = await runPy(decryptArgs(), { stdin: keyHex ?? '', timeoutMs: opts.pyTimeoutMs })
         result = describeDecrypt(dec)
-        if (result.ok) result = { ...result, detail: `${result.detail}（缓存密钥失效后重扫重试通过）` }
+        if (result.ok) {
+          const repair = storedKey ? '复用更新后的缓存密钥重试通过' : '缓存密钥失效后重扫重试通过'
+          result = { ...result, detail: `${result.detail}（${repair}）` }
+        }
       }
       return result
     })

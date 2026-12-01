@@ -13,6 +13,7 @@
 # 每个失败场景同时断言「不返回半解密结果」（无输出文件 / SNAPSHOT_UNSTABLE）。
 import json
 import os
+from pathlib import Path
 import sqlite3
 import struct
 import subprocess
@@ -27,6 +28,7 @@ sys.path.insert(0, os.path.join(_ROOT, 'drivers', 'py'))
 
 import walgen  # noqa: E402
 import wecom_localdb as drv  # noqa: E402
+from test_localdb_query import MESSAGE_DDL, insert_messages, msg_row, text_content  # noqa: E402
 
 DRIVER = os.path.join(_ROOT, 'drivers', 'py', 'wecom_localdb.py')
 MKEY = bytes(range(16))  # 测试专用合成密钥（非真实密钥）
@@ -381,6 +383,116 @@ class DecryptTest(FixtureMixin, unittest.TestCase):
                                 stdin_text=MKEY.hex())
         self.assertFalse(payload['ok'])
         self.assertEqual(payload['error'], 'DB_UNREADABLE')
+
+    def test_runtime_replays_only_committed_frames_and_returns_self_contained_db(self):
+        paths = self.write_scenario('runtime-wal', walgen.with_uncommitted_tail(self.t2, self.t3, MKEY))
+        payload, _ = run_driver(['decrypt', *paths, self.out_dir('runtime-wal'), '--runtime'],
+                                stdin_text=MKEY.hex())
+        self.assertTrue(payload['ok'], payload)
+        self.assertEqual(payload['wal_frames'], len(self.t2))
+        self.assertNotIn('integrity', payload, 'runtime did not perform the doctor integrity check')
+        self.assertFalse(Path(payload['out_db'] + '-wal').exists())
+        self.assertEqual(self.query_rows(payload['out_db']), BASE_ROWS + T2_ROWS)
+
+    def test_runtime_rejects_committed_wal_that_sqlite_would_ignore(self):
+        name = 'runtime-wal-ignored'
+        # The snapshot checksum chain alone accepts this frame, but SQLite stops
+        # reading the WAL at page number zero and falls back to the older main file.
+        frames = [dict(self.t2[0], pgno=0), *self.t2[1:]]
+        wal = walgen.build_wal(frames, mkey=MKEY)
+        self.assertEqual(drv.verify_wal_frames(wal)['commit_frames'], 1)
+        db_path, wal_path = self.write_scenario(name, wal)
+        legacy, _ = run_driver(['decrypt', db_path, wal_path, self.out_dir(name + '-legacy')],
+                               stdin_text=MKEY.hex())
+        self.expect_rows(legacy, BASE_ROWS)
+        payload, _ = run_driver(['decrypt', db_path, wal_path, self.out_dir(name), '--runtime'],
+                                stdin_text=MKEY.hex())
+        self.assertFalse(payload['ok'], payload)
+        self.assertEqual(payload['error'], 'DB_UNREADABLE')
+        self.assertNotIn('out_db', payload, 'a skipped committed WAL cannot yield a readable snapshot')
+
+    def test_runtime_ignores_missing_secondary_index_entries_for_monitor_and_send_verification(self):
+        name = 'runtime-missing-index-entry'
+        source_dir = Path(self.scenario_dir(name))
+        path = source_dir / 'plain.db'
+        conv = 'R:runtime-index'
+        content = text_content('outbound evidence')
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(MESSAGE_DDL)
+            insert_messages(conn, [msg_row(conv, '1', 2, 1700000001, content),
+                                   msg_row(conv, '1', 2, 1700000002, content)])
+            index = 'CREATE INDEX by_conversation ON message_table(conversation_id, message_id)'
+            conn.execute(index + ' WHERE message_id = 1')
+            # Edit only the test schema. The unchanged index b-tree now lacks one
+            # committed row while remaining structurally valid and selectable.
+            conn.execute('PRAGMA writable_schema=ON')
+            conn.execute("UPDATE sqlite_schema SET sql=? WHERE name='by_conversation'", (index,))
+            conn.commit()
+        finally:
+            conn.close()
+        conn = sqlite3.connect(path)
+        try:
+            rows = conn.execute('SELECT %s FROM message_table WHERE conversation_id = ? AND message_id > ?'
+                                ' ORDER BY message_id ASC LIMIT 10' % ', '.join(drv.QUERY_MESSAGE_COLUMNS),
+                                (conv, 1)).fetchall()
+            self.assertEqual(rows, [], 'ordinary indexed send query would miss a committed row')
+        finally:
+            conn.close()
+        db_path = source_dir / 'message.db'
+        db_path.write_bytes(walgen.build_encrypted_db(path.read_bytes(), MKEY))
+
+        doctor, _ = run_driver(['decrypt', str(db_path), '-', self.out_dir(name + '-doctor')],
+                               stdin_text=MKEY.hex())
+        self.assertEqual(doctor['error'], 'INTEGRITY_FAILED')
+        self.assertIn('missing from index by_conversation', doctor['integrity'])
+        outdir = self.out_dir(name)
+        runtime, _ = run_driver(['decrypt', str(db_path), '-', outdir, '--runtime'], stdin_text=MKEY.hex())
+        self.assertTrue(runtime['ok'], runtime)
+        baseline, _ = run_driver(['query', '--workdir', outdir, '--task', 'send-messages', '--conv', conv,
+                                  '--after-id', '0', '--limit', '1'])
+        self.assertTrue(baseline['ok'], baseline)
+        self.assertEqual(baseline['next_cursor_id'], 1)
+        anchor = baseline['next_anchor']
+        for task in ('group-poll', 'send-messages'):
+            with self.subTest(task=task):
+                result, _ = run_driver(['query', '--workdir', outdir, '--task', task, '--conv', conv,
+                                        '--after-id', '1', '--anchor', anchor, '--limit', '10'])
+                self.assertTrue(result['ok'], result)
+                self.assertEqual([row['message_id'] for row in result['messages']], [2])
+                self.assertEqual(result['messages'][0]['text'], 'outbound evidence')
+        marks = source_dir / 'watermarks.json'
+        marks.write_text(json.dumps({conv: {'last_message_id': 1, 'anchor': anchor}}), encoding='utf-8')
+        result, _ = run_driver(['watch', '--workdir', outdir, '--watermarks', str(marks)])
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([row['message_id'] for row in result['per_conversation'][0]['messages']], [2])
+        self.assertFalse(result['per_conversation'][0].get('watermark_reset'))
+
+    def test_runtime_does_not_treat_corrupt_message_table_as_empty(self):
+        name = 'runtime-corrupt-message-table'
+        source_dir = Path(self.scenario_dir(name))
+        path = source_dir / 'plain.db'
+        conv = 'R:runtime-corruption'
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(MESSAGE_DDL)
+            insert_messages(conn, [msg_row(conv, '1', 2, 1700000001, text_content('committed message'))])
+            root_page, = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='message_table'").fetchone()
+        finally:
+            conn.close()
+        plain = bytearray(path.read_bytes())
+        plain[(root_page - 1) * drv.PAGE] = 0  # Invalid b-tree page type, intact database header and schema.
+        db_path = source_dir / 'message.db'
+        db_path.write_bytes(walgen.build_encrypted_db(plain, MKEY))
+        outdir = self.out_dir(name)
+        runtime, _ = run_driver(['decrypt', str(db_path), '-', outdir, '--runtime'], stdin_text=MKEY.hex())
+        self.assertTrue(runtime['ok'], runtime)
+        for task in ('group-poll', 'send-messages'):
+            with self.subTest(task=task):
+                result, _ = run_driver(['query', '--workdir', outdir, '--task', task, '--conv', conv,
+                                        '--limit', '10'])
+                self.assertEqual(result['error'], 'SQL_ERROR', result)
+                self.assertNotIn('messages', result)
 
 
 if __name__ == '__main__':

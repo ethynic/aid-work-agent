@@ -66,9 +66,10 @@ aid-wecom version [--json]                  # 版本 + provider manifest（含 s
 
 ## probe 命令（E5：登录态增强，RPA get_login_state 完整替代）
 
-- **登录态三态**：`online` = 主窗口（≥600x400 可见 WeWorkWindow）在；
-  `need_login` = 检测到登录二维码小窗（宽<500 且高<700 的可见 WeWorkWindow，复用
-  Find-WeComLoginWindow）；`offline` = WXWork 进程不在或无任何 WeWorkWindow（托盘隐藏/已退出）。
+- **登录态三态**：`online` 表示识别到企业微信主窗口，含正常尺寸可识别的最小化及通知区隐藏窗口。
+  `need_login` 表示检测到登录窗口。`offline` 表示 WXWork 进程未运行或未发现可识别的主窗口和登录窗口。
+- `probe`、默认 `doctor` 和本地库读取保持只读。标定、选择和发送需要操作窗口时，可恢复已识别的
+  企业微信主窗口并置前。通知区恢复核对原窗口与图标归属。
 - **need_login 时额外返回**：`login_window`（登录窗 rect {x,y,w,h}）、`qr_image_base64`
   （登录窗**整窗** PNG base64，供扫码上线）、`qr_status_hint=unknown`（兼容既有字段）。
   截图策略：PrintWindow(hwnd,2) 优先 → 9 点采样**全黑或全白**回退 Graphics.CopyFromScreen 按窗口
@@ -146,7 +147,7 @@ node dist/src/cli/index.js read-group --target-name "新劳务云系统项目沟
 `select` 不发送消息，但进入会话会清除未读角标并切换视图。标题不符时报 `UI_CHANGED`；超时结果不明时报 `EXECUTION_UNKNOWN`，不自动重试。新路径不调用 OCR。
 ## send 与 calibrate 命令（文本发送双点标定）
 
-文本发送仅支持已验证版本的本地库。发送前解析当前账号、本人显示名和唯一目标，并记录消息基线；本地库不可用时拒发。独立 calibrate 命令可手动重标定，send 在双点缓存缺失、窗口变窄或高度/DPI 变化时自动执行同一标定：搜索本人名、Enter 打开默认自会话，GLM 一次定位标题首字与输入区中心，复制自会话标题与本人名全等后缓存窗口相对坐标。外部联系人右侧客户栏自动展开导致的宽度增加复用原双点，不调用 GLM 或 OCR。
+文本发送仅支持已验证版本的本地库。发送前解析当前账号、本人显示名和唯一目标，并记录消息基线；本地库不可用时拒发。独立 calibrate 命令可手动重标定，send 在双点缓存缺失、窗口变窄或高度/DPI 变化时自动执行同一标定：搜索本人名、Enter 打开默认自会话，GLM 一次定位标题首字与输入区中心，复制自会话标题与本人名全等后缓存窗口相对坐标和会话分隔线。升级后首次遇到缺少分隔线的旧缓存时会重新标定。外部联系人右侧客户栏自动展开导致的宽度增加复用原双点，不调用 GLM 或 OCR。
 
 send 搜索目标名时先用主线程焦点与搜索框区域内的 caret 确认 Ctrl+F 已聚焦搜索框，才清理并输入搜索词；同进程新结果面板出现后 Enter 打开默认会话。复制标题与目标全等（微信联系人须为明确的 `名字@微信`）后点击缓存输入点、Ctrl+A/Delete 清草稿、把发送文本复制到剪贴板并 Ctrl+V 粘贴。Enter 前仅接受企业微信本次新复制的 Unicode 正文，只统一换行后比较全文。核对失败时退出。系统剪贴板会保留本次写入或复制的内容。标题不匹配时本次拒发并清除旧坐标缓存，下一次重新标定。发送后仅用本地库唯一出站记录核验；未知结果保留回执供 send-status 只读对账，不自动重发。文本发送链路不调用 chat-search/chat-select 的 OCR/Jev，也不使用旧 OCR 终态回退。独立 search/select 与媒体发送也已改为本地目录、双点缓存和标题复制。
 

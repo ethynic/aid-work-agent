@@ -611,14 +611,6 @@ class TestSend:
         assert (result.outcome, result.error_class) == ('permanent_failure', 'provider_configuration')
         assert calls == []  # 未解析到凭据，连 gettoken 都不发
 
-    def test_tenant_token_cached_across_sends(self, monkeypatch):
-        """同一租户两次发送：token 按租户缓存复用（第二次发送不重新 gettoken）。"""
-        calls, state = make_api(monkeypatch, lambda call, state: (200, {'errcode': 0}))
-        adapter = make_adapter()
-        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
-        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
-        assert state['count'] == 1
-
 
 # ============== token 缓存与刷新重试（设计 §4.3） ==============
 

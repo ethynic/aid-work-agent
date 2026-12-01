@@ -1,7 +1,6 @@
 # 工具发现、装配与执行上下文
 
-> 2026-08-19。#65 二期实现。总体设计见
-> [plan-agent-registration-decoupling.md](../plans/plan-agent-registration-decoupling.md)。
+> 工具注册与 Agent 解耦已完成。
 
 ## 目标架构
 
@@ -61,7 +60,7 @@ delegate 使用双层安全边界：
 所有生产执行入口通过 `ExecutionContextFactory` 构造 `ToolExecutionContext`，并作为
 `ToolExecutor.execute(..., context=...)` 的 keyword-only 参数传入。Executor 使用
 ContextVar token scope，异常和嵌套执行后精确恢复外层上下文；`execute_batch()` 原样
-向每项传播同一个 context。
+向每项传播同一个 context。跨普通线程、手动线程池或子进程调用时，由可信调用方显式传递所需上下文，并在目标边界重新建立作用域。
 
 email、browser、knowledge、cp、write、scheduled 不保存 tenant/user/session 请求态，
 也没有身份 setter/fallback。Remote Gateway 从已验证 binding 构造 context；

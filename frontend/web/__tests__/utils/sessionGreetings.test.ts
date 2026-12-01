@@ -1,15 +1,21 @@
 import { describe, it, expect } from 'vitest'
 import { greetingForSubagent, DEFAULT_GREETING } from '../../utils/sessionGreetings'
 
+/** P0.5 多语言改造后：静态配置用 summaryKey/labelKey（展示侧 t()），message 保持原文 */
+function greetingTextLength(g: { summary?: string; summaryKey?: string }): number {
+  return (g.summaryKey ?? g.summary ?? '').trim().length
+}
+
 describe('greetingForSubagent', () => {
   it('已配置的智能体返回专属摘要与 2 个快捷按钮', () => {
     const g = greetingForSubagent('recruiting-operator')
     expect(g).not.toBeNull()
-    expect(g!.summary.length).toBeGreaterThan(0)
+    expect(greetingTextLength(g!)).toBeGreaterThan(0)
+    expect(g!.summaryKey).toBeTruthy()
     expect(g!.prompts.length).toBe(2)
   })
 
-  it('每个已配置智能体都有非空摘要且恰有 2 个快捷按钮', () => {
+  it('每个已配置智能体都有非空摘要 key 且恰有 2 个快捷按钮', () => {
     const types = [
       'recruiting-operator', 'video-agent', 'travel-consultant',
       'after-sales', 'competitor-research', 'complaint-handling', 'contract-archive-review',
@@ -18,10 +24,11 @@ describe('greetingForSubagent', () => {
     for (const type of types) {
       const g = greetingForSubagent(type)
       expect(g, `subagent ${type} 应有空态配置`).not.toBeNull()
-      expect(g!.summary.trim().length).toBeGreaterThan(0)
+      expect(greetingTextLength(g!)).toBeGreaterThan(0)
       expect(g!.prompts.length).toBe(2)
       for (const p of g!.prompts) {
-        expect(p.label.trim().length).toBeGreaterThan(0)
+        // 静态配置走 labelKey；message（填入输入框的预设数据）保持非空
+        expect((p.labelKey ?? p.label ?? '').trim().length).toBeGreaterThan(0)
         expect(p.message.trim().length).toBeGreaterThan(0)
       }
     }
@@ -37,7 +44,8 @@ describe('greetingForSubagent', () => {
   })
 
   it('DEFAULT_GREETING 提供通用摘要与通用快捷按钮（主智能体兜底）', () => {
-    expect(DEFAULT_GREETING.summary.length).toBeGreaterThan(0)
+    expect(greetingTextLength(DEFAULT_GREETING)).toBeGreaterThan(0)
+    expect(DEFAULT_GREETING.summaryKey).toBeTruthy()
     expect(DEFAULT_GREETING.prompts.length).toBeGreaterThanOrEqual(1)
   })
 })

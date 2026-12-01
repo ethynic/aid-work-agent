@@ -19,6 +19,7 @@ import { appendJournalEntry } from '../src/journal.js'
 import { ResultOutbox, resultOutboxDir } from '../src/resultOutbox.js'
 import { openRuntimeHost } from '../src/runtimeHost.js'
 import { dpapiProtect } from '../src/dpapi.js'
+import { RUNTIME_VERSION } from '../src/config.js'
 import type { RecentExecution } from '@aid/local-tool-host-core'
 import { ManagementError } from '@aid/local-tool-host-core'
 
@@ -182,7 +183,8 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
     providers: { weixin: { entry: join(home, 'absent-provider.js') } } }))
   const sourceDir = join(dirname(fileURLToPath(import.meta.url)), '../src')
   const env = { ...process.env, AIDWORK_RUNTIME_HOME: home }
-  const child: ChildProcess = fork(join(sourceDir, 'managed-entry.js'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  const child: ChildProcess = fork(join(sourceDir, 'managed-entry.js'), ['--supervisor=runtime_app', '--runtime-product-version=2.0.8'],
+    { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
   const messages: Array<Record<string, any>> = []
   let diagnostics = ''
   child.on('message', message => messages.push(message as Record<string, any>))
@@ -221,6 +223,11 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
     await finishOperation(await request('start', { request_key: 'independent-start' }))
     const queued = cloud.enqueueInvocation('weixin_probe', {}, { provider: 'weixin' })
     await cloud.waitFor(() => cloud.heartbeatCount(cloud.lastPairToken!) > 0, 10_000, 'empty-host heartbeat')
+    const heartbeat = cloud.lastHeartbeatBody(cloud.lastPairToken!)!
+    assert.equal(heartbeat.runtime_version, RUNTIME_VERSION)
+    const capabilities = heartbeat.capabilities as Record<string, unknown>
+    assert.equal(capabilities.runtime_product_version, '2.0.8', 'Installed product version is distinct from Core protocol version')
+    assert.ok((capabilities.capabilities as string[]).includes('local_v2'))
     await delay(150)
     assert.equal(cloud.getInvocation(queued)?.state, 'queued', 'Missing provider must never claim a queued desktop task')
     const cli = spawn(process.execPath, [join(sourceDir, 'cli.js'), 'unpair'], { env, stdio: ['ignore', 'pipe', 'pipe'] })

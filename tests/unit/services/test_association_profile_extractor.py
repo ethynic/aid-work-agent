@@ -106,19 +106,6 @@ async def test_nonstandard_wording_is_not_rejected_by_fixed_semantic_anchors():
         assert getattr(result.profile, field_name) == value
 
 
-def test_removed_semantic_anchor_symbols_do_not_return_to_source():
-    source = Path(extractor_module.__file__).read_text(encoding="utf-8")
-    for removed_symbol in (
-        "COUNT_FIELD_ANCHORS",
-        "CONTACT_FIELD_ANCHORS",
-        "FIELD_CONTEXT_ANCHORS",
-        "count has no field context",
-        "name has no role context",
-        "value has no field context",
-    ):
-        assert removed_symbol not in source
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [

@@ -2338,6 +2338,34 @@ class TestLegacyDeviceCompatibility:
         item = next(d for d in devices if d["device_id"] == offline_id)
         assert (item["online"], item["screen_stream"]) == (False, True)
 
+    def test_device_list_projects_the_current_product_version_without_changing_core_version(self, client, users):
+        user = users[0]
+        device_id, token = _pair_device(client, user, "安装包版本对照")
+
+        def list_item():
+            response = client.get("/api/local-tools/devices", headers=_auth(user["token"]))
+            assert response.status_code == 200
+            return next(item for item in response.json()["devices"] if item["device_id"] == device_id)
+
+        def report(capabilities):
+            response = client.post("/api/local-tools/runtime/heartbeat", headers=_auth(token), json={
+                "runtime_version": "0.2.25", "capabilities": capabilities,
+            })
+            assert response.status_code == 200
+            assert response.json()["success"] is True
+            return list_item()
+
+        assert "runtime_product_version" not in list_item()
+        current = {"provider_id": PROVIDER_ID, "capabilities": ["local_v2", SCREEN_CAPABILITY]}
+        item = report({**current, "runtime_product_version": "2.0.8"})
+        assert (item["runtime_version"], item["runtime_product_version"], item["screen_stream"]) == ("0.2.25", "2.0.8", True)
+        assert "capabilities" not in item and "provider_id" not in item
+
+        # The same device can roll back to an older packaged Runtime that still sends a full capability snapshot.
+        assert "runtime_product_version" not in report(current)
+        for malformed in (None, 2, "2.0", "02.0.8", "2.0.8\n", "2.0.8-beta", "9007199254740992.0.0"):
+            assert "runtime_product_version" not in report({**current, "runtime_product_version": malformed})
+
     def test_device_token_cannot_call_viewer_routes(self, client, users):
         user = users[0]
         device_id, token = _online_device(client, user, "令牌隔离机")

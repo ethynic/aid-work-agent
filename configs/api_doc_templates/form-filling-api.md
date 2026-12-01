@@ -231,6 +231,8 @@ POST https://erp${APP_ID}.aidingyi.cn/api/v1/erp.module/module_listing_view
 | Response['total'] | int | 总记录数，用于分页 |
 | Response['total_sum'] | object | 汇总数据（无汇总时为空对象） |
 
+> **上表均为响应字段，禁止作为请求参数**：`data` / `data2` / `fields` / `total` / `total_sum` 只出现在响应里，不是请求参数。请求参数仅限各接口「入参」表声明的项；传入未声明的参数会被服务端拒绝（`Code: -1`）。
+
 示例（按手机号查客户，用于创建前查重）：
 
 ```json

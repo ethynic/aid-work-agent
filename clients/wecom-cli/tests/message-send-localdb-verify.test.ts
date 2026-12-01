@@ -12,7 +12,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +23,8 @@ import type { LocaldbReadDeps } from '../src/platform/localdb/readSession.js'
 import { locateDataDir } from '../src/platform/localdb/datadir.js'
 import type { CurrentAccount } from '../src/platform/localdb/identity.js'
 import { writeLocalState } from '../src/platform/localdb/matrix.js'
-import { captureSnapshot } from '../src/platform/localdb/snapshot.js'
+import { captureSnapshot, WAL_HEADER_BYTES } from '../src/platform/localdb/snapshot.js'
+import { fileIdentity } from '../src/platform/localdb/access.js'
 import { createTargetRef, verifyTargetRef } from '../src/platform/targetRef.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { loadSendReceipt } from '../src/platform/sendReceipt.js'
@@ -220,37 +221,77 @@ test('本地库正文不匹配：即使截图核验可能成功也保持 unknown
   } finally { f.close() }
 })
 
-test('本地库快照失败：保持 unknown 供原凭据只读对账', windows, async () => {
-  const f = await fixture()
-  try {
-    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
-    mock.onSend = () => f.appendTwo()
-    let captureCalls = 0
-    const op = createWecomMessageSendOperation({
-      runDriverFn: makeRunDriver(mock),
-      verifyRefFn: () => ({ name: 'Peer', type: 'other', subtitle: '' }),
-      createRefFn: (name, type, subtitle) => `ref:${name}:${type}:${subtitle}`,
-      artifactDirFn: () => f.artifactRoot,
-      localdb: {
-        ...f.deps,
-        // 基线管线成功（每管线按 message/user/session 捕获 3 次：第 1-3 次放行），
-        // 发送后核验管线的快照全部失败（第 4 次起）→ SNAPSHOT_UNSTABLE
-        captureFn: async (db, wal, dir) => {
-          captureCalls++
-          if (captureCalls <= 3) return captureSnapshot(db, wal, dir)
-          return { ok: false, reason: 'copy-failed', detail: 'synthetic-after-send' }
-        },
-      },
-      localdbVerifyPoll: { attempts: 1, delayMs: 1 },
-    })
-    const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic-14' }, silentCtx())
-    assert.equal(r.success, false)
-    assert.equal(r.code, 'EXECUTION_UNKNOWN')
-    assert.equal(r.effect, 'unknown')
-    assert.equal(typeof r.data.receipt_id, 'string')
-    assert.equal(mock.calls.length, 1)
-  } finally { f.close() }
-})
+const unreadableSnapshots: Record<string, typeof captureSnapshot> = {
+  '复制失败': async () => ({ ok: false, reason: 'copy-failed', detail: 'synthetic-after-send' }),
+  'WAL 在位但不可读': (db, _wal, dir) => captureSnapshot(db, `${db}-wal`, dir, {
+    statSize: path => path === db ? statSync(db).size : WAL_HEADER_BYTES,
+    readRange: () => null,
+  }),
+  '主库复读 stat 失败': (db, _wal, dir) => {
+    let dbStats = 0
+    return captureSnapshot(db, null, dir, { statSize: () => ++dbStats === 1 ? statSync(db).size : null })
+  },
+}
+
+for (const [name, captureFailure] of Object.entries(unreadableSnapshots)) {
+  test('本地库快照失败且无法证明并发变化：保持 unknown 供原凭据只读对账，' + name, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      mock.onSend = () => f.appendTwo()
+      let capturesAfterEnter = 0
+      const localdb: LocaldbReadDeps = { ...f.deps, captureFn: async (db, wal, dir) => {
+        if (mock.calls.length > 0 && ++capturesAfterEnter <= 3) return captureFailure(db, wal, dir)
+        return captureSnapshot(db, wal, dir)
+      } }
+      const op = recoverySend(f, mock, { localdb, localdbVerifyPoll: { attempts: 2, delayMs: 1 } })
+      const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic-14' }, silentCtx())
+      assert.equal(r.success, false)
+      assert.equal(r.code, 'EXECUTION_UNKNOWN')
+      assert.equal(r.effect, 'unknown')
+      assert.equal(typeof r.data.receipt_id, 'string')
+      assert.equal(mock.calls.length, 1)
+      assert.equal(capturesAfterEnter, 3, '读取失败只耗尽本轮的捕获尝试')
+    } finally { f.close() }
+  })
+}
+
+for (const scenario of [
+  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 6 },
+  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 6, error: /未找到唯一匹配/ },
+  { name: '竞争持续', writesRecord: true, raceCaptures: Infinity, expectedCaptures: 6, error: /SNAPSHOT_UNSTABLE/ },
+  { name: '换源库', writesRecord: true, raceCaptures: 3, expectedCaptures: 3, error: /LOCALDB_UNAVAILABLE/, replaceSource: true },
+]) {
+  test('首轮快照发生 WAL 竞争，文本回查且不重发：' + scenario.name, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      if (scenario.writesRecord) mock.onSend = () => f.appendTwo()
+      let capturesAfterEnter = 0
+      const localdb: LocaldbReadDeps = { ...f.deps, captureFn: async (db, wal, dir) => {
+        if (mock.calls.length > 0 && ++capturesAfterEnter <= scenario.raceCaptures) {
+          return { ok: false, reason: 'wal-header-changed', detail: 'synthetic checkpoint', concurrentChange: true }
+        }
+        return captureSnapshot(db, wal, dir)
+      } }
+      if (scenario.replaceSource) {
+        localdb.fileIdentityFn = path => fileIdentity(path) + (mock.calls.length > 0 ? ':replacement' : '')
+      }
+      const operation = recoverySend(f, mock, { localdb, localdbVerifyPoll: { attempts: 2, delayMs: 0 } })
+      const result = await operation.execute({ target_ref: 'ref', text: 'synthetic-14' }, silentCtx())
+      assert.equal(mock.calls.length, 1)
+      assert.equal(capturesAfterEnter, scenario.expectedCaptures)
+      if (!scenario.error) {
+        assert.equal(result.code, 'OK')
+        assert.equal((result.data.verification_detail as { message_id: number }).message_id, 14)
+      } else {
+        assert.equal(result.code, 'EXECUTION_UNKNOWN')
+        assert.equal(result.effect, 'unknown')
+        assert.match(result.message, scenario.error)
+      }
+    } finally { f.close() }
+  })
+}
 
 test('数据库未命中 → EXECUTION_UNKNOWN，不重入发送或补验驱动', windows, async () => {
   const f = await fixture()
@@ -439,7 +480,7 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
 test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const clear = src.indexOf('Clear-WeComFocusedInput -Hwnd $mainHwnd')
+  const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
   const confirm = src.indexOf('Confirm-WeComComposerText -Hwnd $mainHwnd', clear)
   const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
   assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
@@ -561,6 +602,39 @@ test('凭据丢失、损坏和路径穿越都不当作未发送', windows, async
     rmSync(join(f.artifactRoot, id, 'send-receipt.dpapi'))
     assert.equal((await status.execute({ receipt_id: id }, silentCtx())).data.send_status, 'unknown')
     assert.equal((await status.execute({ receipt_id: '../outside' }, silentCtx())).code, 'INVALID_ARGUMENT')
+  } finally { f.close() }
+})
+
+test('文本换行等价才能确认，发后回查和旧格式凭据只读对账均保留其他正文限制', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+    const sentText = '第一行\r\n第二行\r第三行'
+    let rowText = '第一行\n第二行\n第三行'
+    let rowTrusted = true
+    const localdb: LocaldbReadDeps = { ...f.deps, runPyFn: async (params, opts) => {
+      if (params[params.indexOf('--task') + 1] !== 'send-messages') return runLocaldbPy(params, opts)
+      const conv = params[params.indexOf('--conv') + 1]
+      const after = Number(params[params.indexOf('--after-id') + 1])
+      return { ok: true, raw_last_line: '', data: { ok: true, conversation_id: conv, messages: [{
+        message_id: after + 1, conversation_id: conv, sender_id: SELF, content_type: 2,
+        text: rowText, trusted: rowTrusted, send_time: 1700000014,
+      }] } }
+    } }
+    const result = await recoverySend(f, mock, { localdb }).execute({ target_ref: 'ref', text: sentText }, silentCtx())
+    assert.equal(result.code, 'OK', 'equivalent stored line endings must confirm the original send')
+    const receiptId = result.data.receipt_id as string
+    const receipt = await loadSendReceipt(f.artifactRoot, receiptId)
+    assert.equal(receipt.version, 1)
+    assert.ok('text' in receipt && receipt.text === sentText, 'keep the original receipt body and schema')
+    const status = createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb })
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'confirmed')
+    rowText = '第一行\n第二行\n第三行 '
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'unknown')
+    rowText = '第一行\n第二行\n第三行'
+    rowTrusted = false
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'unknown')
+    assert.equal(mock.calls.length, 1)
   } finally { f.close() }
 })
 

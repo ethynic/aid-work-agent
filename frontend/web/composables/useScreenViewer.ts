@@ -31,6 +31,7 @@ import {
   type ScreenSignal,
   type ViewerSignalType,
 } from '@/api/screenStream'
+import { readScreenLoopbackProof } from './screenLoopbackProbe'
 import {
   inboundVideoDelta,
   inboundVideoStats,
@@ -497,6 +498,9 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     const sdp = payload?.sdp
     if (!mine || typeof sdp !== 'string' || remoteReady) return
     try {
+      const loopback = payload.network_probe_version === 1
+        ? readScreenLoopbackProof(payload.loopback_probe)
+        : undefined
       remoteReady = false
       await mine.setRemoteDescription({ type: 'offer', sdp })
       if (isStale(gen)) return
@@ -509,7 +513,12 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
       await mine.setLocalDescription(answer)
       if (isStale(gen)) return
       const description = mine.currentLocalDescription ?? mine.localDescription
-      void sendSignalWithRetry('answer', { sdp: description?.sdp ?? answer.sdp }, SIGNAL_MAX_ATTEMPTS, gen)
+      const proof = await loopback
+      if (isStale(gen)) return
+      void sendSignalWithRetry('answer', {
+        sdp: description?.sdp ?? answer.sdp,
+        ...(proof ? { loopback_proof: proof } : {}),
+      }, SIGNAL_MAX_ATTEMPTS, gen)
     } catch {
       // 协商失败：不重复结束，交由会话超时收敛（connecting 30 秒），轮询随后可见
     }
@@ -655,7 +664,7 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
         if (!startSent) {
           startSent = true
           state.step = 2
-          void sendSignalWithRetry('start', {}, SIGNAL_MAX_ATTEMPTS, gen)
+          void sendSignalWithRetry('start', { network_probe_version: 1 }, SIGNAL_MAX_ATTEMPTS, gen)
         }
         return
       case 'offer':

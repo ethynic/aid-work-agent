@@ -6,7 +6,7 @@
         v-if="showBack"
         @click="$emit('back')"
         class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-        title="返回"
+        :title="$t('menu.back')"
       >
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
@@ -17,7 +17,7 @@
       <button
         @click="$emit('toggle-sidebar')"
         class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-        title="切换侧边栏"
+        :title="$t('menu.toggleSidebar')"
       >
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" />
@@ -101,8 +101,9 @@
     </div>
 
     <!-- Right Side - Actions -->
-    <div v-if="isLoggedIn" class="flex items-center gap-3 flex-shrink-0">
-      <NotificationBell />
+    <div class="flex items-center gap-3 flex-shrink-0">
+      <LanguageSwitcher />
+      <NotificationBell v-if="isLoggedIn" />
     </div>
   </header>
 </template>
@@ -111,6 +112,8 @@
 import { ref, computed } from 'vue'
 import type { AgentItem } from '@/api/saasPermissions'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
+import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
+import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(defineProps<{
   title?: string
@@ -134,6 +137,7 @@ const emit = defineEmits<{
 }>()
 
 const showSubagentDropdown = ref(false)
+const { t } = useI18n()
 
 
 
@@ -162,7 +166,7 @@ const currentSubagentName = computed(() => {
     // 检查主智能体是否在可用列表中
     const mainAgent = filteredAvailableSubagents.value.find((s: AgentItem) => s.agent_id === 'main')
     if (mainAgent) {
-      return 'CEO智能体'
+      return t('menu.mainAgent')
     }
     // 主智能体不可用，返回第一个可用智能体的名称或空字符串
     if (filteredAvailableSubagents.value.length > 0) {

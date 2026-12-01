@@ -63,6 +63,23 @@ class SendMessagesTest(unittest.TestCase):
         self.assertEqual([row['text'] for row in sent['messages']], [expected, expected])
         self.assertTrue(all(row['trusted'] for row in sent['messages']))
 
+    def test_valid_unicode_text_and_file_name_remain_exact_send_evidence(self):
+        first = '复制\u00a0文本\u200b，👩\u200d'
+        second = '💻、连写\u200c、空格\u202f。'
+        expected = first + second
+        filename = '截屏\u202f01.png'
+        self.add_rows([self.row(field(1, expected.encode('utf-8')), content_type=0),
+                       self.row(text_parts(expected)),
+                       self.row(text_parts(first, second)),
+                       self.row(file_content(filename, 'synthetic-resource', b'bytes'), content_type=102)])
+        messages = self.query('--after-id', '0', task='messages')['messages']
+        sent = self.query('--after-id', '0')['messages']
+        self.assertEqual([row['text'] for row in messages[:2]], [expected, expected])
+        self.assertEqual(messages[3]['attachment']['name'], filename)
+        self.assertEqual([row['text'] for row in sent[:3]], [expected] * 3)
+        self.assertTrue(all(row['trusted'] for row in sent[:3]))
+        self.assertEqual(sent[3]['attachment']['name'], filename)
+
     def test_mentions_unknown_and_damaged_fragments_never_certify_a_send(self):
         mention = field(1, b'\x08\x05' + field(2, b'\x08\x64'))
         unknown_kind = field(1, b'\x08\x09' + field(2, field(1, b'text')))
@@ -74,13 +91,17 @@ class SendMessagesTest(unittest.TestCase):
             'unknown_payload': unknown_payload,
             'truncated': text_parts('before', 'after')[:-1],
             'invalid_utf8': field(1, b'\x08\x00' + field(2, field(1, b'\xff'))),
+            'unknown_unicode': field(3, 'A\u00a0B'.encode('utf-8')),
+            'control_with_unicode': text_parts('A\u00a0\x7fB'),
         }
         self.add_rows([self.row(blob) for blob in cases.values()])
         sent = self.query('--after-id', '0')
         self.assertEqual(sent['count'], len(cases))
-        for name, row in zip(cases, sent['messages']):
+        results = dict(zip(cases, sent['messages']))
+        for name, row in results.items():
             with self.subTest(name=name):
                 self.assertFalse(row['trusted'], 'displayable fallback cannot prove a complete outgoing body')
+        self.assertIsNone(results['unknown_unicode']['text'], 'unknown fields must keep the strict fallback filter')
 
     def test_nontext_content_cannot_become_trusted_through_text_shaped_bytes(self):
         self.add_rows([self.row(text_parts('looks like text'), content_type=1017)])

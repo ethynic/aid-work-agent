@@ -26,6 +26,7 @@
 | [.claude/rules/docs_style.md](.claude/rules/docs_style.md) | **文档写作规范**：箭头统一用 `->`（U+2192）、破折号统一用 `--`；编辑文档前先探测实际字符，避免视觉相同字符导致 Edit 失败 |
 | [.claude/rules/knowledge_retrieval.md](.claude/rules/knowledge_retrieval.md) | **知识库检索规范**：所有搜索/读取知识库的工具、技能、独立 API 必须支持跨租户共享搜索（`load_shared_ranges` 三种模式 A/B/C），新增检索入口必读 |
 | [.claude/rules/git_parallel_sessions.md](.claude/rules/git_parallel_sessions.md) | **并行会话 Git 协作纪律**：多会话共享工作区时 stash/rebase 前先盘点他方改动（遇脏区先问用户）、勤提交缩小脏区窗口、误丢先查 stash list/reflog |
+| [.claude/rules/i18n.md](.claude/rules/i18n.md) | **多语言支持规范**：所有用户交互界面必须支持多国语言——前端文案走 `$t()` 禁止硬编码中文、后端 API 错误响应带 `error_code`、帮助文字中英同步；新增 UI 文案/接口/模板必读 |
 
 **回答简洁**：每个响应不超过 5000 个 token
 **代码输出**：只输出修改的部分，不要输出完整文件

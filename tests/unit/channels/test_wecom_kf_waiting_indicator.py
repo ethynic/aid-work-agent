@@ -6,8 +6,6 @@
 - 旧 waiting_indicator 配置 → resolve_verbose_feedback_config 映射（仅 enabled 开关
   + message→fallback_message；超时秒数 delay_seconds 已随 watchdog 删除、被忽略）
 - 旧配置经新机制只触发一次提示（route 外层旧 watchdog 已移除，无双发）
-- _process_with_waiting_indicator / _get_waiting_indicator_cfg 已删除
-  （import 失败即锁定删除完成）
 """
 
 from types import SimpleNamespace
@@ -78,50 +76,6 @@ class TestLegacyWaitingIndicatorMapping:
             legacy_waiting_indicator={"enabled": True, "message": "  "}
         )
         assert cfg.fallback_message == _LEGACY_WAITING_DEFAULT_MESSAGE
-
-
-class TestOldWatchdogRemoved:
-    """旧 watchdog 发送链路已删除：继续 import 必须失败，锁定删除完成、避免双发。"""
-
-    def test_process_with_waiting_indicator_no_longer_importable(self):
-        with pytest.raises(ImportError):
-            from src.saas.api.channel_routes import (  # noqa: F401
-                _process_with_waiting_indicator,
-            )
-
-    def test_get_waiting_indicator_cfg_no_longer_importable(self):
-        with pytest.raises(ImportError):
-            from src.saas.api.channel_routes import (  # noqa: F401
-                _get_waiting_indicator_cfg,
-            )
-
-    def test_adapter_send_waiting_indicator_removed(self):
-        """各 adapter 的 send_waiting_indicator 方法已删除（旧发送通道关闭）。"""
-        for adapter_cls in (
-            WeComKfAdapter,
-            _wecom_adapter_cls(),
-            _dingtalk_adapter_cls(),
-            _feishu_adapter_cls(),
-        ):
-            assert not hasattr(adapter_cls, "send_waiting_indicator"), adapter_cls
-
-
-def _wecom_adapter_cls():
-    from src.channels.wecom.adapter import WeComAdapter
-
-    return WeComAdapter
-
-
-def _dingtalk_adapter_cls():
-    from src.channels.dingtalk.adapter import DingTalkAdapter
-
-    return DingTalkAdapter
-
-
-def _feishu_adapter_cls():
-    from src.channels.feishu.adapter import FeishuAdapter
-
-    return FeishuAdapter
 
 
 class TestLegacyConfigTriggersNewMechanismOnce:

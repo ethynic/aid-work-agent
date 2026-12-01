@@ -531,3 +531,31 @@ class LeadIntentLevel(str, Enum):
             self.LOW: "低",
         }
         return mapping.get(self, "未知")
+
+
+class ErrorCode(str, Enum):
+    """API 错误响应 error_code 枚举（机器可读，前端按 code 本地化）
+
+    设计见 docs/system/design-i18n-multilanguage-support.md §5.2：
+    - API 错误响应统一增加 error_code 字段，现有 error（中文原文）保留作 fallback 与日志
+    - 前端 frontend/web/i18n/errorCodes.ts 按 code 取本地化文案，无映射时展示后端 error 原文
+    - 枚举值在前端 api/enums.ts 同步维护一份（同枚举值规范，前后端协调同步）
+    - 首期只对租户前台高频路径补 error_code（登录/认证、积分不足、知识库操作、
+      文件上传下载、渠道配置保存）；portal 管理页暂缓
+    """
+    # 认证/权限
+    AUTH_EXPIRED = "auth_expired"
+    UNAUTHORIZED = "unauthorized"
+    FORBIDDEN = "forbidden"
+    # 租户/计费
+    TENANT_SUSPENDED = "tenant_suspended"
+    INSUFFICIENT_CREDIT = "insufficient_credit"
+    # 通用
+    NOT_FOUND = "not_found"
+    INVALID_PARAMS = "invalid_params"
+    RATE_LIMITED = "rate_limited"
+    INTERNAL_ERROR = "internal_error"
+    # 文件
+    FILE_TOO_LARGE = "file_too_large"
+    UPLOAD_FAILED = "upload_failed"
+    DOWNLOAD_FAILED = "download_failed"

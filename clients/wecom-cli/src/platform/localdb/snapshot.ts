@@ -65,16 +65,18 @@ export interface CaptureSnapshotOk {
 }
 
 export type CaptureSnapshotReason =
-  | 'no-wal' // 调用方传了 WAL 路径但捕获窗口内 WAL 消失（checkpoint+delete 语义）
+  | 'no-wal' // 调用方传了 WAL 路径，但捕获窗口内 WAL 消失或无法读取
   | 'wal-header-changed' // H0≠H1：窗口内发生 WAL reset
   | 'wal-shrunk' // S1 < 已复制 WAL 字节数（或复制期间缩短）
-  | 'db-changed' // 主库大小 != D0（含增长——增长重试归调用方，本组件单次语义报变化）
+  | 'db-changed' // 主库大小 != D0，或无法确认复读大小
   | 'copy-failed' // 读/写 IO 失败
 
 export interface CaptureSnapshotFailure {
   ok: false
   reason: CaptureSnapshotReason
   detail: string
+  /** 有实际头部、文件大小或短读证据表明捕获期间发生并发变化。 */
+  concurrentChange?: true
 }
 
 export type CaptureSnapshotResult = CaptureSnapshotOk | CaptureSnapshotFailure
@@ -144,7 +146,9 @@ export async function captureSnapshot(
     writeFile: deps.writeFile ?? defaultWriteFile,
     joinPath: deps.joinPath ?? join,
   }
-  const fail = (reason: CaptureSnapshotReason, detail: string): CaptureSnapshotFailure => ({ ok: false, reason, detail })
+  const fail = (reason: CaptureSnapshotReason, detail: string, concurrentChange = false): CaptureSnapshotFailure => ({
+    ok: false, reason, detail, ...(concurrentChange ? { concurrentChange: true } : {}),
+  })
   const dbSnapshotPath = fs.joinPath(workDir, basename(srcDb))
   const walSnapshotPath = fs.joinPath(workDir, `${basename(srcDb)}-wal`)
 
@@ -156,10 +160,10 @@ export async function captureSnapshot(
   if (srcWal === null) {
     const dbData = fs.readRange(srcDb, 0, d0)
     if (dbData === null) return fail('copy-failed', `主库读取失败：${srcDb}`)
-    if (dbData.length < d0) return fail('db-changed', `主库复制期间缩小（基线 ${d0} 字节，实得 ${dbData.length}）`)
+    if (dbData.length < d0) return fail('db-changed', `主库复制期间缩小（基线 ${d0} 字节，实得 ${dbData.length}）`, true)
     if (!fs.writeFile(dbSnapshotPath, dbData)) return fail('copy-failed', `主库快照写入失败：${dbSnapshotPath}`)
     const d1 = fs.statSize(srcDb)
-    if (d1 !== d0) return fail('db-changed', `主库大小变化：基线 D0=${d0}，当前 D1=${String(d1)}`)
+    if (d1 !== d0) return fail('db-changed', `主库大小变化：基线 D0=${d0}，当前 D1=${String(d1)}`, d1 !== null)
     return {
       ok: true,
       dbSnapshot: dbSnapshotPath,
@@ -174,7 +178,7 @@ export async function captureSnapshot(
   const h0 = fs.readRange(srcWal, 0, WAL_HEADER_BYTES)
   if (h0 === null) return fail('no-wal', `WAL 头预读失败：${srcWal}`)
   if (h0.length < Math.min(WAL_HEADER_BYTES, s0)) {
-    return fail('wal-shrunk', `WAL 预读阶段已缩小（stat=${s0} 字节，实读 ${h0.length}）`)
+    return fail('wal-shrunk', `WAL 预读阶段已缩小（stat=${s0} 字节，实读 ${h0.length}）`, true)
   }
   // 立即快照 H0 基线：后续源变化不得污染已取得的 H0（也防注入替身返回别名视图）
   const h0Hex = h0.toString('hex')
@@ -182,7 +186,7 @@ export async function captureSnapshot(
   // ④ 复制主库（恰 D0 字节）
   const dbData = fs.readRange(srcDb, 0, d0)
   if (dbData === null) return fail('copy-failed', `主库读取失败：${srcDb}`)
-  if (dbData.length < d0) return fail('db-changed', `主库复制期间缩小（基线 ${d0} 字节，实得 ${dbData.length}）`)
+  if (dbData.length < d0) return fail('db-changed', `主库复制期间缩小（基线 ${d0} 字节，实得 ${dbData.length}）`, true)
   if (!fs.writeFile(dbSnapshotPath, dbData)) return fail('copy-failed', `主库快照写入失败：${dbSnapshotPath}`)
 
   // ⑤ 复制 WAL（按复制时刻实际大小）
@@ -190,7 +194,7 @@ export async function captureSnapshot(
   if (s0Copy === null) return fail('no-wal', `复制主库后源 WAL 已消失（窗口内 checkpoint+delete）：${srcWal}`)
   const walData = fs.readRange(srcWal, 0, s0Copy)
   if (walData === null) return fail('copy-failed', `WAL 读取失败：${srcWal}`)
-  if (walData.length < s0Copy) return fail('wal-shrunk', `WAL 复制期间缩小（期望 ${s0Copy} 字节，实得 ${walData.length}）`)
+  if (walData.length < s0Copy) return fail('wal-shrunk', `WAL 复制期间缩小（期望 ${s0Copy} 字节，实得 ${walData.length}）`, true)
   if (!fs.writeFile(walSnapshotPath, walData)) return fail('copy-failed', `WAL 快照写入失败：${walSnapshotPath}`)
 
   // ⑥ 复读核验 H1/S1/D1（设计步骤 3）
@@ -199,7 +203,7 @@ export async function captureSnapshot(
   const h1 = fs.readRange(srcWal, 0, WAL_HEADER_BYTES)
   if (h1 === null) return fail('no-wal', `WAL 头复读失败：${srcWal}`)
   if (s1 < walData.length) {
-    return fail('wal-shrunk', `WAL 缩小：已复制 ${walData.length} 字节，当前仅 ${s1} 字节`)
+    return fail('wal-shrunk', `WAL 缩小：已复制 ${walData.length} 字节，当前仅 ${s1} 字节`, true)
   }
   // 头比较只看 H0 覆盖的公共前缀（WAL 追加增长合法；H0 本身可能因源 WAL 短于 32B 而不完整）。
   // reset 判定只依据头比较（评审 v3 #24），不依据尾帧 salt——尾帧 salt 语义在 py 有效前缀判定里。
@@ -208,10 +212,11 @@ export async function captureSnapshot(
     return fail(
       'wal-header-changed',
       `WAL 头变化（捕获窗口内发生 reset）：H0=${h0Hex} H1=${h1.toString('hex')}`,
+      true,
     )
   }
   const d1 = fs.statSize(srcDb)
-  if (d1 !== d0) return fail('db-changed', `主库大小变化：基线 D0=${d0}，当前 D1=${String(d1)}（增长归调用方有限重试）`)
+  if (d1 !== d0) return fail('db-changed', `主库大小变化：基线 D0=${d0}，当前 D1=${String(d1)}（增长归调用方有限重试）`, d1 !== null)
 
   return {
     ok: true,

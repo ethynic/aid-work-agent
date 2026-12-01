@@ -5,6 +5,7 @@
 import { getTenantScopedKey } from './tenantStorage'
 import { prepareLogout } from '@/platform/logoutHooks'
 import { credentialGet, credentialRemove } from '@/platform/credentialStore'
+import { getDisplayLocale } from '@/i18n'
 
 const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/auth`
 
@@ -183,6 +184,9 @@ export function getAuthHeader(): Record<string, string> {
   if (tenantId) {
     headers['X-Tenant-Id'] = tenantId
   }
+  // 统一携带解析后的显示语言（后端 LanguageMiddleware 以 X-Language 为事实源；
+  // 与 X-Tenant-Id 同款约定：改 getAuthHeader 一处全站生效）
+  headers['X-Language'] = getDisplayLocale()
   return headers
 }
 

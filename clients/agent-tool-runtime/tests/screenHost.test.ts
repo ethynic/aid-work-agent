@@ -175,7 +175,7 @@ test('受管 Host 上报画面能力；CLI 形态不上报', async () => {
     assert.equal(await main(['pair', '--code', 'SCREEN-CAP-ON', '--server', cloud.baseUrl]), 0)
     cloud.screenSupport = true
     const { shell } = fakeShellIpc()
-    const host = await openRuntimeHost({ supervisor: 'desktop', screen: shell })
+    const host = await openRuntimeHost({ supervisor: 'desktop', screen: shell, runtimeProductVersion: '2.0.8' })
     try {
       await request(host, 'start', { request_key: 'screen-cap-start' })
       await cloud.waitFor(() => {
@@ -185,6 +185,7 @@ test('受管 Host 上报画面能力；CLI 形态不上报', async () => {
       const body = cloud.lastHeartbeatBody(cloud.lastPairToken!)!
       const capabilityBody = body['capabilities'] as Record<string, unknown>
       assert.deepEqual(capabilityBody['screen_stream'], { version: 1 }, '能力体带 screen_stream 版本标记')
+      assert.equal(Object.hasOwn(capabilityBody, 'runtime_product_version'), false, 'Desktop 不上报 Runtime 安装包版本')
       await request(host, 'stop', { request_key: 'screen-cap-stop' })
     } finally { await host.dispose() }
     // 形态二：CLI，无画面通道 → 不上报画面能力
@@ -193,7 +194,7 @@ test('受管 Host 上报画面能力；CLI 形态不上报', async () => {
     process.env.AIDWORK_RUNTIME_HOME = home
     cloud.issueCode('SCREEN-CAP-OFF')
     assert.equal(await main(['pair', '--code', 'SCREEN-CAP-OFF', '--server', cloud.baseUrl]), 0)
-    const cliHost = await openRuntimeHost({ supervisor: 'cli' })
+    const cliHost = await openRuntimeHost({ supervisor: 'cli', runtimeProductVersion: '2.0.8' })
     try {
       await request(cliHost, 'start', { request_key: 'screen-cap-cli-start' })
       await cloud.waitFor(() => cloud.heartbeatCount(cloud.lastPairToken!) > 0, 15_000, 'CLI 心跳')
@@ -201,6 +202,7 @@ test('受管 Host 上报画面能力；CLI 形态不上报', async () => {
       const capabilityBody = body['capabilities'] as Record<string, unknown>
       assert.equal((capabilityBody['capabilities'] as string[] | undefined)?.includes('screen_stream_v1') ?? false, false, 'CLI 不上报画面能力')
       assert.equal(Object.hasOwn(capabilityBody, 'screen_stream'), false)
+      assert.equal(Object.hasOwn(capabilityBody, 'runtime_product_version'), false, 'CLI 不上报 Runtime 安装包版本')
       await request(cliHost, 'stop', { request_key: 'screen-cap-cli-stop' })
     } finally { await cliHost.dispose() }
   } finally {

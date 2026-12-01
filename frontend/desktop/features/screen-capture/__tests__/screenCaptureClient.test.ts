@@ -22,8 +22,20 @@ const WEB_LINE = 'candidate:3 1 udp 2130706431 10.200.100.9 50000 typ host gener
 
 // ---- 假对象 ----
 
+class FakeIceTransport extends EventTarget {
+  constructor(private remoteAddress: string) { super() }
+  getSelectedCandidatePair() {
+    return { local: { type: 'host', address: '192.168.1.20' }, remote: { type: 'host', address: this.remoteAddress } }
+  }
+  selectRemote(address: string): void {
+    this.remoteAddress = address
+    this.dispatchEvent(new Event('selectedcandidatepairchange'))
+  }
+}
+
 class FakeSender {
   track: unknown = null
+  transport: { iceTransport: FakeIceTransport } | null = null
   replaceTrackCalls: unknown[] = []
   parameters: Record<string, unknown> = { encodings: [{}] }
   replaceTrack = vi.fn(async (track: unknown) => { this.track = track; this.replaceTrackCalls.push(track) })
@@ -118,6 +130,21 @@ function captureConstraintEntry(): Array<[string, Record<string, unknown>]> {
     ['l1', { type: 'local-candidate', address: '10.0.0.2' }],
     ['r1', { type: 'remote-candidate', address: '10.0.0.9', port: 50003 }],
   ]
+}
+
+const STANDARD_CONSTRAINTS = { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15, ideal: 15 } }
+const LAN_CONSTRAINTS = { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30, ideal: 30 } }
+const BUSY_CONSTRAINTS = { width: { max: 854 }, height: { max: 480 }, frameRate: { max: 5 } }
+
+function selectedPathStats(remoteAddress: string | null, remoteType = 'host', localAddress = '192.168.1.20'): RTCStatsReport {
+  return statsOf([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'selected' }],
+    ['selected', { type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'local', remoteCandidateId: 'remote' }],
+    ['local', { type: 'local-candidate', candidateType: 'host', address: localAddress }],
+    ['remote', { type: 'remote-candidate', candidateType: remoteType, address: remoteAddress, port: 50004 }],
+    // Chromium can keep the already nominated pair in stats after selecting another line.
+    ...captureConstraintEntry(),
+  ])
 }
 
 beforeEach(() => {
@@ -314,7 +341,10 @@ describe('采集与统计', () => {
     getDisplay: ReturnType<typeof vi.fn>
   }
 
-  async function captureStarted(): Promise<Fixture> {
+  async function captureStarted(
+    report: RTCStatsReport | Promise<RTCStatsReport> = statsOf(captureConstraintEntry()),
+    iceTransport?: FakeIceTransport,
+  ): Promise<Fixture> {
     const fixture = fakeBridge()
     const pc = await startClient(fixture.bridge)
     const track = new FakeTrack()
@@ -322,10 +352,13 @@ describe('采集与统计', () => {
       getVideoTracks: () => [track],
       getTracks: () => [track],
     }))
-    pc.getStats.mockResolvedValue(statsOf(captureConstraintEntry()))
+    pc.connectionState = 'connected'
+    pc.getStats.mockImplementation(async () => report)
+    const sender = pc.transceivers[0]!.sender
+    if (iceTransport) sender.transport = { iceTransport }
     fixture.emit({ kind: 'verdict', verdict: 'other', rule: 1 })
     await flush()
-    return { ...fixture, pc, track, sender: pc.transceivers[0]!.sender, getDisplay: displayMediaMock() }
+    return { ...fixture, pc, track, sender, getDisplay: displayMediaMock() }
   }
 
   it('verdict other 才采集：720p/15 帧约束、画面接到已协商通道、码率上限与画质策略、streaming 带线路', async () => {
@@ -338,6 +371,168 @@ describe('采集与统计', () => {
     expect(parameters.degradationPreference).toBe('maintain-resolution')
     expect(parameters.encodings[0]!.maxBitrate).toBe(2500000)
     expect(sent.find((message) => message['kind'] === 'streaming')).toEqual({ kind: 'streaming', path: 'lan' })
+  })
+
+  it('只对实际选中的内网线路提高约束和码率，选到公网恢复原参数', async () => {
+    const { pc, getDisplay, track, sender } = await captureStarted(selectedPathStats('192.168.1.21'))
+    expect(getDisplay).toHaveBeenCalledWith({ audio: false, video: STANDARD_CONSTRAINTS })
+    expect(track.constraints).toEqual(LAN_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ degradationPreference: 'maintain-resolution', encodings: [{ maxBitrate: 6000000 }] })
+
+    pc.getStats.mockResolvedValue(selectedPathStats('203.0.113.7', 'prflx'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+    expect(sender.replaceTrack).toHaveBeenCalledTimes(1)
+  })
+
+  it('已连接的 ICE 选路切到公网时立即回退，缓存的内网统计不会再次提档', async () => {
+    const ice = new FakeIceTransport('192.168.1.21')
+    const { pc, track, sender, emit } = await captureStarted(selectedPathStats('192.168.1.21'), ice)
+    expect(track.constraints).toEqual(LAN_CONSTRAINTS)
+    ice.selectRemote('203.0.113.7')
+    await flush()
+    expect(pc.connectionState).toBe('connected')
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+    expect(pc.getStats).toHaveBeenCalledTimes(2)
+
+    emit({ kind: 'degrade' })
+    await flush()
+    emit({ kind: 'restore' })
+    await flush()
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+  })
+
+  it('ICE 重选在旧统计悬挂时读取新线路，迟到的内网快照不会覆盖新结果', async () => {
+    const ice = new FakeIceTransport('192.168.1.21')
+    const lan = selectedPathStats('192.168.1.21')
+    const staleLan = statsOf([...lan, ['stale-cpu', { type: 'outbound-rtp', kind: 'video', qualityLimitationReason: 'cpu' }]])
+    const { pc, track, sender, sent } = await captureStarted(lan, ice)
+    let finishOldStats = () => {}
+    pc.getStats.mockImplementationOnce(() => new Promise<RTCStatsReport>((resolve) => {
+      finishOldStats = () => resolve(staleLan)
+    }))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(pc.getStats).toHaveBeenCalledTimes(2)
+    pc.getStats.mockResolvedValue(selectedPathStats('203.0.113.7', 'prflx'))
+
+    ice.selectRemote('203.0.113.7')
+    await flush()
+    expect(pc.getStats).toHaveBeenCalledTimes(3)
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+    finishOldStats()
+    await flush()
+    expect(track.applyConstraints).toHaveBeenCalledTimes(2)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+    expect(sent.filter((message) => message['kind'] === 'cpu-limited')).toHaveLength(0)
+
+    track.ended?.()
+    ice.selectRemote('192.168.1.21')
+    expect(pc.getStats).toHaveBeenCalledTimes(3)
+  })
+
+  it('第一份统计还未回来时选路变化，仍发送一次 streaming 并继续轮询', async () => {
+    let finishOldStats = () => {}
+    const firstReport = new Promise<RTCStatsReport>((resolve) => {
+      finishOldStats = () => resolve(selectedPathStats('192.168.1.21'))
+    })
+    const ice = new FakeIceTransport('192.168.1.21')
+    const { pc, sent, track } = await captureStarted(firstReport, ice)
+    expect(sent.filter((message) => message['kind'] === 'streaming')).toHaveLength(0)
+    pc.getStats.mockResolvedValue(selectedPathStats('203.0.113.7'))
+    ice.selectRemote('203.0.113.7')
+    await flush()
+    expect(sent.filter((message) => message['kind'] === 'streaming')).toHaveLength(1)
+    finishOldStats()
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(pc.getStats).toHaveBeenCalledTimes(3)
+    expect(sent.filter((message) => message['kind'] === 'streaming')).toHaveLength(1)
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+  })
+
+  it.each([
+    ['公网地址', '203.0.113.7', 'host', '192.168.1.20'],
+    ['匿名对端', null, 'prflx', '192.168.1.20'],
+    ['STUN 映射', '192.168.1.21', 'srflx', '192.168.1.20'],
+    ['中转', '192.168.1.21', 'relay', '192.168.1.20'],
+    ['共享地址段', '100.64.1.21', 'host', '192.168.1.20'],
+    ['回环', '127.0.0.1', 'host', '192.168.1.20'],
+    ['本端公网地址', '192.168.1.21', 'host', '203.0.113.7'],
+    ['非 host 的 mDNS', 'desktop.local', 'prflx', '192.168.1.20'],
+  ])('选中%s候选时即便有历史内网对也保持公网参数', async (_kind, remote, type, local) => {
+    const { track, sender } = await captureStarted(selectedPathStats(remote, type, local))
+    expect(track.applyConstraints).not.toHaveBeenCalled()
+    expect(sender.setParameters).toHaveBeenCalledTimes(1)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+  })
+
+  it.each([
+    ['host mDNS', '7a7a7a7a.local', 'host'],
+    ['跨网段 prflx', '10.2.50.8', 'prflx'],
+  ])('实际连接确认%s为内网，统计失败时回归基线', async (_kind, remote, type) => {
+    const { pc, track, sender } = await captureStarted(selectedPathStats(remote, type))
+    expect(track.constraints).toEqual(LAN_CONSTRAINTS)
+    pc.getStats.mockRejectedValueOnce(new Error('candidate unavailable'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+  })
+
+  it('任务降画质期间内网重选也保持低档，按恢复时的线路选择画质', async () => {
+    const { pc, emit, track, sender } = await captureStarted(selectedPathStats('192.168.1.21'))
+    emit({ kind: 'degrade' })
+    await flush()
+    expect(track.constraints).toEqual(BUSY_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 2500000 }] })
+    pc.getStats.mockResolvedValue(selectedPathStats('203.0.113.7', 'srflx'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.constraints).toEqual(BUSY_CONSTRAINTS)
+    emit({ kind: 'restore' })
+    await flush()
+    expect(track.constraints).toEqual(STANDARD_CONSTRAINTS)
+
+    emit({ kind: 'degrade' })
+    pc.getStats.mockResolvedValue(selectedPathStats('192.168.1.21'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.constraints).toEqual(BUSY_CONSTRAINTS)
+    emit({ kind: 'restore' })
+    await flush()
+    expect(track.constraints).toEqual(LAN_CONSTRAINTS)
+    expect(sender.parameters).toMatchObject({ encodings: [{ maxBitrate: 6000000 }] })
+  })
+
+  it('异步提高采集约束期间收到降级，未完成的提高不得覆盖任务降级', async () => {
+    const { pc, emit, track, sender } = await captureStarted()
+    let finishUpgrade = () => {}
+    track.applyConstraints.mockImplementationOnce((next) => new Promise<void>((resolve) => {
+      finishUpgrade = () => { track.constraints = next; resolve() }
+    }))
+    pc.getStats.mockResolvedValue(selectedPathStats('192.168.1.21'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.applyConstraints).toHaveBeenCalledWith(LAN_CONSTRAINTS)
+    emit({ kind: 'degrade' })
+    finishUpgrade()
+    await flush()
+    expect(track.constraints).toEqual(BUSY_CONSTRAINTS)
+    expect(sender.setParameters).toHaveBeenCalledTimes(1)
+  })
+
+  it('画面关闭后不继续调整码率或读取统计', async () => {
+    const { pc, track, sender } = await captureStarted()
+    let finishUpgrade = () => {}
+    track.applyConstraints.mockImplementationOnce(() => new Promise<void>((resolve) => { finishUpgrade = resolve }))
+    pc.getStats.mockResolvedValue(selectedPathStats('192.168.1.21'))
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL)
+    expect(track.applyConstraints).toHaveBeenCalledWith(LAN_CONSTRAINTS)
+    track.ended?.()
+    finishUpgrade()
+    await flush()
+    const reads = pc.getStats.mock.calls.length
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL * 2)
+    expect(track.stopped).toBe(true)
+    expect(sender.setParameters).toHaveBeenCalledTimes(1)
+    expect(pc.getStats).toHaveBeenCalledTimes(reads)
   })
 
   it('连接建立先报 connected 并等成功候选对收 peer-ports（一次），超时静默', async () => {

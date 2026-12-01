@@ -12,6 +12,7 @@ import { adminLogout as apiLogout } from '@/api/saasTenant'
 import { getTenantScopedKey, type SaasBaseKey } from '@/api/tenantStorage'
 import { credentialGet, credentialRemove, credentialSet } from '@/platform/credentialStore'
 import { prepareIdentityChange } from '@/platform/identityHooks'
+import { applyLocale, getDisplayLocale, getExplicitLocale, resolveLocale, setServerAppliedLocale } from '@/i18n'
 import { useCreditCheck } from './useCreditCheck'
 import { useSubagentList } from './useSubagentList'
 
@@ -20,6 +21,7 @@ export interface TenantAdmin {
   phone: string
   username: string
   role: string
+  locale?: string | null  // 用户显式语言偏好（NULL=未设置）
 }
 
 export interface TenantInfo {
@@ -30,6 +32,7 @@ export interface TenantInfo {
   expire_at?: string
   logo_file_id?: string | null  // 租户 Logo 文件 ID（无 Logo 时为 null）
   show_ai_badge?: boolean       // 会话图片“AI生成”角标开关（undefined 视为 true，兼容存量登录态）
+  default_locale?: string | null // 租户默认 UI 语言（NULL=zh-CN）
 }
 
 const admin = ref<TenantAdmin | null>(null)
@@ -72,6 +75,26 @@ function resolveLoginKey(base: SaasBaseKey, tenantId: string | undefined): strin
     return `${base}_${safeId}`
   }
   return base.replace('saas_', 'portal_')
+}
+
+/**
+ * /me 返回后接管语言解析（设计 §3.2 作用域 A）：
+ * localStorage 显式选择 > users.locale > tenants.default_locale > navigator > zh-CN。
+ * 解析结果与当前显示语言不同时整页刷新（首期简单可靠，避免响应式刷新遗漏）。
+ *
+ * 服务端偏好驱动的切换必须先落「已生效标记」（sessionStorage）：服务端偏好首屏拿不到，
+ * 若只靠 reload，下次加载首屏又按 navigator 解析回旧语言，会陷入无限 reload 循环。
+ */
+async function syncLanguageFromMe(info: { user?: { locale?: string | null }; tenant?: { default_locale?: string | null } } | null): Promise<void> {
+  const target = resolveLocale({
+    explicit: getExplicitLocale(),
+    userLocale: info?.user?.locale ?? null,
+    tenantDefault: info?.tenant?.default_locale ?? null,
+  })
+  if (target === getDisplayLocale()) return
+  setServerAppliedLocale(target)
+  await applyLocale(target)
+  window.location.reload()
 }
 
 export function useTenantAuth() {
@@ -119,6 +142,8 @@ export function useTenantAuth() {
             tenant.value = info.tenant ? { ...info.tenant, status: info.tenant.status } : null
             privateCloud.value = !!info.private_cloud
             hiddenMenus.value = new Set(Array.isArray(info.hidden_menus) ? info.hidden_menus : [])
+            // 语言链接管：租户默认/用户服务端偏好就绪后解析，变化则整页刷新
+            await syncLanguageFromMe(info)
 
             // 检查租户状态和到期日期（仅对租户管理员和普通用户）
             if (tenant.value && admin.value!.role !== 'platform_admin') {
@@ -204,6 +229,13 @@ export function useTenantAuth() {
     admin.value = adminInfo
     tenant.value = tenantInfo
 
+    // 登录后立即拉取部署形态信息（hidden_menus/private_cloud），防止首屏菜单全量展示、
+    // 私有云积分概念误显——此前仅刷新后 init() 才会填充这两个字段。
+    // 登录页路由不含 /t/{tenant_id}，需按 tenant_id 显式解析 token key（同 setLogin 写入口径）
+    fetchDeploymentInfo(tenantInfo.tenant_id).catch((e) => {
+      console.warn('[useTenantAuth] 登录后部署形态信息拉取失败（刷新后由 init 兜底）:', e)
+    })
+
     // 登录成功后触发余额检查（仅提醒不阻断）
     // 平台管理员无租户属性，由 useCreditCheck 内部跳过（reason=platform_admin_skipped）
     // 异步触发，不阻塞登录主流程
@@ -211,6 +243,34 @@ export function useTenantAuth() {
     checkCreditBeforeAction('login').catch((e) => {
       console.warn('[useTenantAuth] 登录后余额检查失败:', e)
     })
+  }
+
+  /**
+   * 拉取 /saas/auth/me 并更新部署形态字段（private_cloud/hidden_menus）。
+   *
+   * @param tenantId 登录场景传目标 tenant_id（登录页路由无 /t/ 前缀，getTokenKey()
+   *                 解析不到带后缀的 key，须走 resolveLoginKey 显式构造）；
+   *                 其余场景省略，按当前路由解析
+   */
+  async function fetchDeploymentInfo(tenantId?: string) {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '/api'
+    const tokenKey = tenantId ? resolveLoginKey('saas_token', tenantId) : getTokenKey()
+    const t = saasToken.value || credentialGet(tokenKey)
+    const headers: Record<string, string> = {}
+    if (t) {
+      headers['Authorization'] = `Bearer ${t}`
+    }
+    const effectiveTenant = tenantId || getCurrentTenantId()
+    if (effectiveTenant) {
+      headers['X-Tenant-Id'] = effectiveTenant
+    }
+    const response = await fetch(`${apiBase}/saas/auth/me`, { headers })
+    if (!response.ok) return
+    const info = await response.json()
+    if (info?.user) {
+      privateCloud.value = !!info.private_cloud
+      hiddenMenus.value = new Set(Array.isArray(info.hidden_menus) ? info.hidden_menus : [])
+    }
   }
 
   /**

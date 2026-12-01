@@ -1,6 +1,6 @@
 /** Send-only projection and bounded read-only reconciliation; never invokes a UI driver. */
 import { CodedOperationError, type OpContext } from '../../operations/types.js'
-import { admitLocaldbVersion, hash, prepareDecryptedDbs, unavailable } from './access.js'
+import { admitLocaldbVersion, hash, prepareDecryptedDbs, TransientSnapshotCaptureError, unavailable } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
 import { runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
@@ -94,11 +94,15 @@ export const SEND_VERIFY_MAX_PAGES = 20
 /** observed 片段窗口行上限（超出部分截断；结果预算在组装侧收敛）。 */
 export const OBSERVED_WINDOW_ROW_CAP = 120
 
+function normalizeSendText(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, local: LocaldbReadDeps): Promise<SendCheck> {
   const current = await (local.probeAccountFn ?? probeCurrentAccount)(ctx)
   checkCancelled(ctx.signal)
   if (current.account !== receipt.account) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '发送凭据与当前账号不匹配')
-  return withSendSnapshot(current, ctx, local, 'send-verify', async (query, sourceId) => {
+  return withSendSnapshot<SendCheck>(current, ctx, local, 'send-verify', async (query, sourceId) => {
     const meta = await query(['--task', 'context', '--account', current.account])
     if (meta.self_user_id !== receipt.account) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
     if (sourceId !== receipt.sourceId || meta.schema_version !== receipt.schema) throw unavailable('源库代际已变化，不能确认原发送结果')
@@ -106,6 +110,7 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     let after = receipt.baseline
     let anchor = receipt.anchor
     const matches: number[] = []
+    const expectedText = 'text' in receipt ? normalizeSendText(receipt.text) : null
     const diagnostic = { pages: 0, rows: 0, untrusted: 0 }
     const observed: Record<string, unknown>[] = []
     let observedTruncated = false
@@ -127,7 +132,8 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
         if (row.sender_id === receipt.account && typeof row.send_time === 'number' &&
             row.send_time >= receipt.since && row.send_time <= receipt.until) {
           if ('text' in receipt) {
-            if ((row.content_type === 0 || row.content_type === 2) && row.trusted === true && row.text === receipt.text) matches.push(after)
+            if ((row.content_type === 0 || row.content_type === 2) && row.trusted === true &&
+                typeof row.text === 'string' && normalizeSendText(row.text) === expectedText) matches.push(after)
           } else if (receipt.kind === 'image') {
             if (row.content_type === 101 && (row.attachment as Record<string, unknown> | undefined)?.kind === 'image') matches.push(after)
           } else if (row.content_type === 102 &&
@@ -147,5 +153,10 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     }
     return { status: 'unknown', reason: 'scan_limit', ...diagnostic, source_generation: sourceGeneration,
       observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-  }, true)
+  }, true).catch(err => {
+    if (err instanceof TransientSnapshotCaptureError && err.sourceId !== receipt.sourceId) {
+      throw unavailable('源库代际已变化，不能确认原发送结果')
+    }
+    throw err
+  })
 }

@@ -33,7 +33,7 @@
 | 已有机制 | 位置 | 局限 |
 |---------|------|------|
 | ShortTermMemory 滑动窗口 | `src/memory/short_term.py:31` (`max_messages=100`) | 仅按消息条数，不按 token；满了直接丢老消息，**信息有损丢失** |
-| ~~Skill 完成后压缩技能段~~ | ~~`src/core/agent.py` (`_compress_skill_context`)~~ | ~~只压缩单个技能执行段~~ **（已废弃，2026-07-14 删除；详见 [skill-complete-removal-design.md](../../system/skill-complete-removal-design.md)）** |
+| ~~Skill 完成后压缩技能段~~ | ~~`src/core/agent.py` (`_compress_skill_context`)~~ | ~~只压缩单个技能执行段~~ **（已废弃，见 §5.4）** |
 | 长期记忆（跨会话） | `src/memory/memory_summarizer.py` | 每日定时跑，**不解决会话内**的上下文膨胀 |
 | DialogManager 中期记忆占位 | `src/memory/manager.py:132` (`save_conversation_summary`) | 接口存在但**零调用点**，纯占位代码 |
 
@@ -667,14 +667,7 @@ def _build_messages(self, session_id: str) -> list[dict]:
 
 ### 5.4 与既有 Skill 压缩的兼容
 
-> **已废弃（2026-07-14）**：`_compress_skill_context` 已随 `skill_complete` 工具一起删除。本节保留作为历史记录，下方描述不再适用。
-
-既有 `_compress_skill_context`（`agent.py:1253`）处理的是**单个技能执行段**的压缩（执行完一个技能后，把技能内的工具消息压成一条摘要），与本方案是**互补关系**：
-
-- 既有机制：**横向**压缩（单个技能内）
-- 本方案：**纵向**压缩（跨多轮的会话级）
-
-**兼容性**：技能压缩后产生的摘要消息，参与本方案的摘要时，会被视为普通 assistant 消息，自然纳入 COMPRESS 区处理，不会重复压缩或丢失。
+技能段压缩已随 `skill_complete` 工具退役。AgentRunner 收到旧 `skill_complete` 调用时返回废弃回执。
 
 ---
 

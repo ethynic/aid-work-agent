@@ -1039,25 +1039,45 @@ class ScheduledTaskManager:
         if not LOGS_DATABASE_URL or _logs_connection_pool is None:
             return False
 
-        conn = None
-        try:
-            conn = _logs_connection_pool.getconn()
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute("SET statement_timeout = 0")
-            for table in ("obs_spans", "obs_traces", "obs_scores"):
-                cur.execute(f"VACUUM (ANALYZE) {table}")
-            logger.info("后端日志：追踪库 VACUUM ANALYZE 完成")
-            return True
-        except Exception as e:
-            logger.opt(exception=True).error(f"后端日志：追踪库 VACUUM 任务异常: {e}")
-            return False
-        finally:
-            if conn:
-                try:
-                    _logs_connection_pool.putconn(conn, close=True)
-                except Exception:
-                    pass
+        # 本任务每周才执行一次，池内空闲连接可能早已被服务端重启/网络层掐断；
+        # psycopg2 连接池不校验空闲连接活性，直接 getconn 取到死连接会在首条
+        # 语句报 "server closed the connection unexpectedly"。这里按
+        # get_logs_connection 同款模式：失效时关闭旧连接、重取新连接重试。
+        import psycopg2
+
+        max_retries = 2
+        last_error: Exception = None
+        for attempt in range(max_retries):
+            conn = None
+            try:
+                conn = _logs_connection_pool.getconn()
+                conn.autocommit = True
+                cur = conn.cursor()
+                cur.execute("SET statement_timeout = 0")
+                for table in ("obs_spans", "obs_traces", "obs_scores"):
+                    cur.execute(f"VACUUM (ANALYZE) {table}")
+                logger.info("后端日志：追踪库 VACUUM ANALYZE 完成")
+                return True
+            except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+                # 连接级失效（服务端断开/网络掐断）：关闭后重试新连接
+                last_error = e
+                logger.warning(
+                    f"后端日志：追踪库 VACUUM 连接失效（尝试 {attempt + 1}/{max_retries}）: {e}"
+                )
+            except Exception as e:
+                logger.opt(exception=True).error(f"后端日志：追踪库 VACUUM 任务异常: {e}")
+                return False
+            finally:
+                if conn:
+                    try:
+                        # close=True：坏连接不归还池；成功路径关闭也是即用即建（每周一次，代价可忽略）
+                        _logs_connection_pool.putconn(conn, close=True)
+                    except Exception:
+                        pass
+        logger.opt(exception=last_error is not None).error(
+            f"后端日志：追踪库 VACUUM 重试 {max_retries} 次仍失败: {last_error}"
+        )
+        return False
 
     # ===== log/temp 临时主题日志清理回调（每周六全量清空）=====
     def _run_temp_log_cleanup(self):

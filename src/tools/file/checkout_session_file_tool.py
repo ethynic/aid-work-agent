@@ -32,6 +32,9 @@ class CheckoutSessionFileTool(BaseTool):
     )
     display_name = "检出会话文件"
     category = "file"
+    # 控制工具：由 control_set 显式装配，catalog 自动发现会与控制层定义重名，
+    # 导致 DeepSeek 报 400 "Tool names must be unique"（见 control_set.py）
+    catalog = False
     InputModel = CheckoutSessionFileInput
 
     def get_display_name(self, tool_args: Optional[Dict[str, Any]] = None) -> str:

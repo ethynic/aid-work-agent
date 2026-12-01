@@ -1,18 +1,36 @@
 ﻿param([Parameter(Mandatory)][string]$DriverDir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir '_common.ps1')
+. (Join-Path $DriverDir '_send-points.ps1')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint Sequence;
     public static long Owner;
     public static int Reads;
     public static string Text;
+    public static string Composer;
     public static string Mode;
     public static bool GeometryChanged;
+    public static bool Selected;
     public static List<string> Keys = new List<string>();
+    public static List<string> Actions = new List<string>();
+    public struct POINT { public int X, Y; }
+    public static IntPtr WindowFromPoint(POINT point) {
+        if (point.X != 762 || point.Y != 634) throw new InvalidOperationException("unexpected click point");
+        return (IntPtr)(Mode == "pointer-foreign" ? 404 : 101);
+    }
+    public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+    public static IntPtr GetForegroundWindow() { return WeComSearchFocusWin32.GetForegroundWindow(); }
+    public static bool BringWindowToTop(IntPtr hwnd) { return true; }
+    public static bool SetForegroundWindow(IntPtr hwnd) {
+        WeComWin32.Actions.Add("activate");
+        if (WeComWin32.Mode != "foreground-rejected") WeComSearchFocusWin32.Front = hwnd.ToInt64();
+        return true;
+    }
     public static uint GetClipboardSequenceNumber() { return Sequence; }
     public static IntPtr GetClipboardOwner() { return (IntPtr)Owner; }
     public static uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid) {
@@ -22,8 +40,79 @@ public static class WeComWin32 {
     public static bool PostMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam) {
         if (hwnd.ToInt64() != 101) throw new InvalidOperationException("unexpected target");
         Keys.Add(wParam.ToInt64() + ":" + message);
+        if (wParam.ToInt64() == 39 && message == 0x100) {
+            if (Mode != "selected-after-right") Selected = false;
+            if (Mode == "lost-after-right") WeComSearchFocusWin32.Front = 404;
+        }
         return wParam.ToInt64() != 13 || (Mode != "enter-down-rejected" || message != 0x100) &&
             (Mode != "enter-up-rejected" || message != 0x101);
+    }
+}
+public static class WeComAttach32 {
+    public static uint GetCurrentThreadId() { return 9; }
+    public static bool AttachThreadInput(uint source, uint target, bool attach) { return true; }
+}
+public static class WeComSearchFocusWin32 {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+        public uint cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    public static long Front;
+    public static int X, Y;
+    public static IntPtr GetForegroundWindow() { return (IntPtr)Front; }
+    public static IntPtr GetAncestor(IntPtr hwnd, uint flags) { return hwnd; }
+    public static bool GetCursorPos(out POINT point) { point = new POINT { X = X, Y = Y }; return true; }
+    public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
+        if (thread != 0 || info.cbSize != Marshal.SizeOf(typeof(GUITHREADINFO))) throw new InvalidOperationException("unexpected foreground focus query");
+        info.hwndActive = (IntPtr)Front;
+        info.hwndFocus = (IntPtr)(WeComWin32.Mode == "foreign-caret" ? 404 : Front);
+        info.hwndCaret = info.hwndFocus;
+        info.rcCaret.Left = WeComWin32.Mode == "offset-title" ? 420 : WeComWin32.Mode == "left-pane-caret" ? 399 : 432;
+        info.rcCaret.Top = WeComWin32.Mode == "search-caret" ? 27 : WeComWin32.Selected ? -32000 : 561;
+        info.rcCaret.Bottom = info.rcCaret.Top + 1;
+        return true;
+    }
+}
+public static class WeComForegroundInput {
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    public static bool SetCursorPos(int x, int y) { WeComSearchFocusWin32.X = x; WeComSearchFocusWin32.Y = y; return true; }
+    public static bool ClientToScreen(IntPtr hwnd, ref POINT point) { return true; }
+    public static bool LeftClick(IntPtr target, int expectedX, int expectedY) {
+        if (target.ToInt64() != WeComSearchFocusWin32.Front) throw new InvalidOperationException("click outside foreground window");
+        if (WeComSearchFocusWin32.X != expectedX || WeComSearchFocusWin32.Y != expectedY) throw new InvalidOperationException("click outside actual composer point");
+        WeComWin32.Actions.Add("input-click");
+        return true;
+    }
+    public static bool KeyPress(IntPtr target, ushort vk, bool control) {
+        if (target.ToInt64() != WeComSearchFocusWin32.Front || control != (vk != 0x2E)) throw new InvalidOperationException("unexpected global input");
+        WeComWin32.Actions.Add(control ? "ctrl-" + vk.ToString("X") : "delete");
+        if (vk == 0x41) WeComWin32.Selected = true;
+        if (vk == 0x2E) { WeComWin32.Composer = ""; WeComWin32.Selected = false; }
+        if (vk == 0x56) {
+            if (WeComWin32.Mode == "paste-not-posted") return false;
+            WeComWin32.Composer = WeComWin32.Text;
+            if (WeComWin32.Mode == "lost-before-copy") WeComSearchFocusWin32.Front = 404;
+        }
+        if (vk == 0x43) {
+            if (!WeComWin32.Selected) throw new InvalidOperationException("copy without selection");
+            if (WeComWin32.Mode == "stale-clipboard") return true;
+            if (WeComWin32.Mode == "copy-not-posted") return false;
+            WeComWin32.Sequence++;
+            WeComWin32.Owner = WeComWin32.Mode == "foreign-clipboard" ? 404 : 202;
+            string text = WeComWin32.Composer.Replace("\r\n", "\n").Replace("\r", "\n");
+            switch (WeComWin32.Mode) {
+                case "empty-copy": text = ""; break;
+                case "wrong-composer": text = "another-private-draft"; break;
+                case "trimmed-composer": text = text.Trim(); break;
+                case "different-case": text = text.Replace("Exact", "exact"); break;
+                case "trailing-copy-difference": text += "\n "; break;
+            }
+            WeComWin32.Text = text;
+        }
+        return true;
     }
 }
 public static class ComposerClipboard {
@@ -33,6 +122,7 @@ public static class ComposerClipboard {
         if (WeComWin32.Mode == "during-read-change") { WeComWin32.Owner = 404; WeComWin32.Sequence++; }
         if (WeComWin32.Mode == "owner-only-change") WeComWin32.Owner = 404;
         if (WeComWin32.Mode == "window-moved") WeComWin32.GeometryChanged = true;
+        if (WeComWin32.Mode == "lost-after-copy") WeComSearchFocusWin32.Front = 404;
         return WeComWin32.Text;
     }
 }
@@ -49,38 +139,30 @@ $run = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] 
 $body = ($run.CommandElements | Where-Object { $_ -is [Management.Automation.Language.ScriptBlockExpressionAst] }).ScriptBlock.GetScriptBlock()
 
 function Initialize-WeComWin32 {}
+function Initialize-WeComAttachInput {}
 function Resolve-WeComMainWindow { return 101 }
-function Get-WeComCachedPoints { return @{ x = 438; y = 38; input_x = 762; input_y = 634; source = 'cache' } }
+function Get-WeComCachedPoints {
+    $titleX = if ([WeComWin32]::Mode -eq 'offset-title') { 475 } else { 438 }
+    return @{ x = $titleX; y = 38; divider_x = 400; input_x = 762; input_y = 634; source = 'cache' }
+}
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
 function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point) [void]$script:Actions.Add('title'); return $TargetName }
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
-function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY) [void]$script:Actions.Add('input-click') }
-function Clear-WeComFocusedInput { param($Hwnd) [void]$script:Actions.Add('clear'); return $true }
 function Set-Clipboard { param($Value)
     [void]$script:Actions.Add('set-clipboard')
     [WeComWin32]::Text = $Value; [WeComWin32]::Owner = 404; [WeComWin32]::Sequence++
-}
-function Send-WeComAttachChordKey { param($Hwnd, $Vk)
-    [void]$script:Actions.Add(('ctrl-{0:X}' -f [int]$Vk))
-    if ($Vk -eq 0x56 -and [WeComWin32]::Mode -eq 'paste-not-posted') { return $false }
-    if ($Vk -eq 0x43) {
-        if ([WeComWin32]::Mode -eq 'stale-clipboard') { return $true }
-        if ([WeComWin32]::Mode -eq 'copy-not-posted') { return $false }
-        [WeComWin32]::Sequence++
-        [WeComWin32]::Owner = if ([WeComWin32]::Mode -eq 'foreign-clipboard') { 404 } else { 202 }
-        [WeComWin32]::Text = switch ([WeComWin32]::Mode) {
-            'empty-copy' { '' }
-            'wrong-composer' { 'another-private-draft' }
-            'trimmed-composer' { $script:Text.Trim() }
-            'different-case' { $script:Text.Replace('Exact', 'exact') }
-            default { $script:Text.Replace("`r`n", "`n").Replace("`r", "`n") }
-        }
-    }
-    return $true
+    if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
 }
 function Start-Sleep { param($Milliseconds) if ($Milliseconds -eq 75) { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds } }
-function Write-DriverLog { param($Msg) [void]$script:Logs.Add($Msg) }
+function Get-WeComCopyFocusTrace($Copy) {
+    if ([WeComWin32]::Mode -eq 'diagnostic-focus-failed') { throw 'scrub-me-private-text' }
+    return 'focus_hwnd=101 caret_hwnd=101'
+}
+function Write-DriverLog { param($Msg)
+    if ([WeComWin32]::Mode -eq 'diagnostic-log-failed') { throw 'scrub-me-private-text' }
+    [void]$script:Logs.Add($Msg)
+}
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 
 $TargetName = 'Synthetic group'
@@ -89,21 +171,30 @@ $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `
 function Run-Case([string]$Mode) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
-    $script:Actions = New-Object Collections.ArrayList
+    [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
+    [WeComSearchFocusWin32]::Front = 404
+    $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:Logs = New-Object Collections.ArrayList
     $result = $null; $failure = ''
     try { $result = & $body } catch { $failure = $_.Exception.Message }
     $output = ($script:Logs -join ';') + ';' + $failure
-    Assert-True ($output -notmatch 'Exact|another-private-draft|scrub-me-private-text') ('diagnostics exposed input or clipboard data in ' + $Mode)
+    Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text') ('diagnostics exposed input or clipboard data in ' + $Mode)
     return @{ result = $result; failure = $failure; keys = ([WeComWin32]::Keys -join ',');
         actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; logs = ($script:Logs -join ';') }
 }
 
-$expectedActions = 'navigate,title,input-click,clear,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
+$expectedActions = 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
 $normal = Run-Case 'exact'
 Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads -eq 1 -and
     $normal.actions -eq $expectedActions -and $normal.keys -eq '39:256,39:257,13:256,13:257' -and
-    $normal.logs -match 'composer_text_confirmed.*enter_posted') 'only the exact fresh Unicode composer permits one Enter, after closing the selection'
+    $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
+    $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
+    $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
+
+$offset = Run-Case 'offset-title'
+Assert-True ($offset.result.sent -and $offset.actions -eq $expectedActions -and $offset.keys -eq '39:256,39:257,13:256,13:257') 'a legitimate caret right of the divider must not depend on the title point'
+$leftPane = Run-Case 'left-pane-caret'
+Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.actions -eq 'activate,navigate,title,input-click' -and -not $leftPane.keys -and $leftPane.reads -eq 0) 'a same-window caret in the left pane must be rejected before draft clearing, paste, or Enter'
 
 $failures = @(
     @('stale-clipboard', 'composer_copy_unconfirmed', 0),
@@ -115,20 +206,50 @@ $failures = @(
     @('empty-copy', 'composer_text_mismatch', 1),
     @('trimmed-composer', 'composer_text_mismatch', 1),
     @('different-case', 'composer_text_mismatch', 1),
-    @('window-moved', 'enter_window_changed', 1),
+    @('trailing-copy-difference', 'composer_text_mismatch', 1),
+    @('window-moved', 'enter_window_changed_before_right', 1),
+    @('lost-after-copy', 'enter_window_changed_before_right', 1),
+    @('lost-after-right', 'enter_window_changed_after_right', 1),
     @('copy-not-posted', 'composer_copy_not_posted', 0),
     @('paste-not-posted', 'paste_not_posted', 0)
 )
 foreach ($case in $failures) {
     $r = Run-Case $case[0]
-    $actions = if ($case[0] -eq 'paste-not-posted') { 'navigate,title,input-click,clear,set-clipboard,ctrl-56' } else { $expectedActions }
+    $actions = if ($case[0] -eq 'paste-not-posted') { 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56' } else { $expectedActions }
     Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1]) -and
         $null -eq $r.result -and $r.keys -notmatch '13:' -and $r.reads -eq $case[2] -and $r.actions -eq $actions) ('no Enter or retry when pre-Enter evidence fails: ' + $case[0])
+    if ($case[0] -eq 'stale-clipboard') {
+        Assert-True ($r.logs -match 'composer_copy_unconfirmed[^;]*seq_before=11 seq=11 first_change_observed_ms=none') 'timeout must record the unchanged clipboard sequence'
+    }
 }
+$foregroundFailures = @(
+    @('foreground-rejected', 'activate', '*置前*'),
+    @('pointer-foreign', 'activate,navigate,title', '*无法点击*'),
+    @('foreign-caret', 'activate,navigate,title,input-click', '*焦点*'),
+    @('search-caret', 'activate,navigate,title,input-click', '*焦点*'),
+    @('lost-before-paste', 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard', '*焦点*'),
+    @('lost-before-copy', 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56', '*焦点*')
+)
+foreach ($case in $foregroundFailures) {
+    $r = Run-Case $case[0]
+    Assert-True ($r.failure -like ('WECOMDRIVE|UI_CHANGED|' + $case[2]) -and $null -eq $r.result -and
+        $r.actions -eq $case[1] -and -not $r.keys -and $r.reads -eq 0) ('failed foreground proof must stop before further input: ' + $case[0])
+}
+$selected = Run-Case 'selected-after-right'
+Assert-True ($selected.result.sent -and $selected.actions -eq $expectedActions -and
+    $selected.keys -eq '39:256,39:257,13:256,13:257' -and $selected.reads -eq 1) 'verified same editor with Qt hidden caret keeps targeted Enter after exact clipboard proof'
 $down = Run-Case 'enter-down-rejected'
 Assert-True ($down.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $null -eq $down.result -and
     $down.keys -eq '39:256,39:257,13:256' -and $down.logs -match 'enter_down_not_posted') 'a rejected Enter keydown never emits keyup or claims an attempt'
 $up = Run-Case 'enter-up-rejected'
 Assert-True ($up.result.sent -and $up.failure -eq '' -and $up.keys -eq '39:256,39:257,13:256,13:257' -and
     $up.logs -match 'enter_up_not_posted') 'an accepted Enter keydown still reaches DB reconciliation when keyup fails'
-Write-Output 'PS_SEND_COMPOSER_OK cases=15'
+foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
+    $r = Run-Case $mode
+    Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -eq $expectedActions -and
+        $r.reads -eq 1 -and $r.keys -eq '39:256,39:257,13:256,13:257') 'failed diagnostic reads/writes must not affect composer proof or send'
+    if ($mode -eq 'diagnostic-focus-failed') {
+        Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
+    }
+}
+Write-Output 'PS_SEND_COMPOSER_OK cases=29'

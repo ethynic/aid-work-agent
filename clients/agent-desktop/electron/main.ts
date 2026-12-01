@@ -136,6 +136,8 @@ function attachRuntimeSupervisor(home: string): void {
   const supervisor = new RuntimeSupervisor({
     nodeExecutable: product.nodeExecutable!, hostEntry: product.hostEntry!, home,
     supervisor: product.kind === 'runtime' ? 'runtime_app' : 'desktop',
+    runtimeProductVersion: product.kind === 'runtime' && app.isPackaged && process.platform === 'win32'
+      ? app.getVersion() : undefined,
     // 契约 2.25：Runtime 产品形态带隐藏采集窗口；spawn 参数据此声明 --screen-capture=1
     screenCapture: product.kind === 'runtime',
     beforeManagementRequest: assertRuntimeManagementAvailable,

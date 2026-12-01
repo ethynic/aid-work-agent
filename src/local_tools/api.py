@@ -41,7 +41,7 @@ from src.local_tools.models import (
 )
 from src.local_tools.plugin_manifests import PLUGIN_PHASE, client_capabilities
 from src.local_tools.pricing import RESUME_RECOGNITION_TOOL_NAME, resume_recognition_price
-from src.local_tools.runtime_releases import ReleaseUnavailable, artifact_headers, load_release_scope
+from src.local_tools.runtime_releases import ReleaseUnavailable, artifact_headers, is_release_version, load_release_scope
 from src.services import recruiting_match_service, resume_vl_service
 from src.services.boss_visual_service import BossVisualRequestBody, RuntimeVisualCaller, diagnose_visual
 from src.saas.db.tenant_db import TenantDB
@@ -374,23 +374,25 @@ async def list_devices(request: Request):
         for d in devices:
             last_seen = d.get("last_seen_at")
             online = bool(last_seen and (now - last_seen).total_seconds() <= ONLINE_THRESHOLD_SECONDS)
-            items.append(
-                {
-                    "device_id": str(d["id"]),
-                    "name": d.get("name"),
-                    "platform": d.get("platform"),
-                    "runtime_version": d.get("runtime_version"),
-                    # 设计 §0：不向 Web 暴露原始 capability payload（设备 token/CLI 路径同理不下发）
-                    "selected": bool(d.get("selected")),
-                    "status": d.get("status"),
-                    "online": online,
-                    "last_seen_at": _iso(last_seen),
-                    "created_at": _iso(d.get("created_at")),
-                    # 契约 2.25：只下发「是否支持实时画面」的结论，同样不暴露原始能力内容
-                    "screen_stream": screen_stream_enabled and screen_stream.supports_screen_stream(
-                        d.get("capabilities_json")),
-                }
-            )
+            capabilities = d.get("capabilities_json")
+            product_version = capabilities.get("runtime_product_version") if isinstance(capabilities, dict) else None
+            item = {
+                "device_id": str(d["id"]),
+                "name": d.get("name"),
+                "platform": d.get("platform"),
+                "runtime_version": d.get("runtime_version"),
+                # 设计 §0：不向 Web 暴露原始 capability payload（设备 token/CLI 路径同理不下发）
+                "selected": bool(d.get("selected")),
+                "status": d.get("status"),
+                "online": online,
+                "last_seen_at": _iso(last_seen),
+                "created_at": _iso(d.get("created_at")),
+                # 契约 2.25：只下发「是否支持实时画面」的结论，同样不暴露原始能力内容
+                "screen_stream": screen_stream_enabled and screen_stream.supports_screen_stream(capabilities),
+            }
+            if is_release_version(product_version):
+                item["runtime_product_version"] = product_version
+            items.append(item)
         return {"success": True, "devices": items}
     except Exception as e:
         logger.opt(exception=True).error(f"后端日志：查询设备列表失败: {e}")

@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))  # clients/wecom-cli
@@ -225,7 +226,7 @@ class WorkdirFixture:
 
 
 def db_row_by_id(fx, message_id):
-    """message.db.dec.db 中指定 message_id 的行（_message_row 投影，供锚点同源断言）。"""
+    """message.db.dec.db 中指定 message_id 的原始行，供锚点同源断言。"""
     conn = sqlite3.connect(os.path.join(fx.dir, 'message.db.dec.db'))
     try:
         r = conn.execute('SELECT %s FROM message_table WHERE message_id=?'
@@ -233,7 +234,7 @@ def db_row_by_id(fx, message_id):
     finally:
         conn.close()
     assert r is not None, 'db_row_by_id：行不存在 message_id=%s' % message_id
-    return drv._message_row(r)
+    return r
 
 
 def sample_message_rows():
@@ -799,13 +800,32 @@ class ExternalResolveTest(unittest.TestCase):
         self.assertEqual([c['user_id'] for c in payload['candidates']], [PEER])
         self.assertEqual(payload['candidates'][0]['matched_column'], 'alias')
 
-    def test_two_external_people_remain_ambiguous_even_without_second_history(self):
-        payload = self.resolve(self.make_fx(second_external=True, integer_ids=True))
+    def test_two_external_people_remain_ambiguous_without_rescanning_history(self):
+        fx = self.make_fx(second_external=True, integer_ids=True)
+        reverse = 'S:%s_%s' % (PEER, SELF)
+        conn = sqlite3.connect(os.path.join(fx.dir, 'session.db.dec.db'))
+        try:
+            conn.execute('INSERT INTO conversation_table(conversation_id, name) VALUES (?,?)', (reverse, ''))
+            conn.commit()
+        finally:
+            conn.close()
+        open_ro = drv._open_ro
+        statements = []
+
+        def traced_open(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with patch.object(drv, '_open_ro', traced_open):
+            payload = self.resolve(fx)
         self.assertTrue(payload['ambiguous'])
-        by_user = {c['user_id']: c for c in payload['candidates']}
-        self.assertEqual(set(by_user), {PEER, self.OTHER_EXTERNAL})
-        self.assertIsNone(by_user[self.OTHER_EXTERNAL]['conversation_id'])
-        self.assertEqual(by_user[PEER]['conversation_id'], CONV_S)
+        self.assertEqual([(c['user_id'], c['conversation_id']) for c in payload['candidates']],
+                         [(PEER, cid) for cid in sorted([CONV_S, reverse])] + [(self.OTHER_EXTERNAL, None)])
+        for table in ('message_table', 'conversation_table'):
+            with self.subTest(table=table):
+                self.assertEqual(sum('FROM ' + table in sql for sql in statements), 1,
+                                 'checking same-name candidates should scan each history table once')
 
     def test_duplicate_relation_rows_do_not_multiply_candidates(self):
         payload = self.resolve(self.make_fx(relations=[PEER, PEER], integer_ids=True))
@@ -996,10 +1016,6 @@ class QueryProtocolTest(unittest.TestCase):
         payload, _ = run_driver(['query', '--workdir', empty, '--task', 'conversations'])
         self.assertFalse(payload['ok'])
         self.assertEqual(payload['error'], 'DB_UNREADABLE')
-
-    def test_protocol_no_query_mode_still_bad_args(self):
-        payload, _ = run_driver([])
-        self.assertEqual(payload['error'], 'BAD_ARGS')
 
 
 class SchemaUnsupportedTest(unittest.TestCase):

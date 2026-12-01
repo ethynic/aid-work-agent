@@ -124,8 +124,19 @@ class ToolCatalog:
         ))
         if not self.supports_sleep:
             tools = [tool for tool in tools if tool.get('name')!='agent_sleep']
-        
-        return tools
+
+        # 同名工具定义只保留一份（Registry 与控制层重名时，DeepSeek 等提供商
+        # 会以 400 "Tool names must be unique" 拒绝整个请求）
+        seen = set()
+        deduped = []
+        for tool in tools:
+            name = tool.get('name')
+            if name in seen:
+                logger.warning('工具定义重名已去重: {}', name)
+                continue
+            seen.add(name)
+            deduped.append(tool)
+        return deduped
 
     def _get_tool_display_name(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
         """

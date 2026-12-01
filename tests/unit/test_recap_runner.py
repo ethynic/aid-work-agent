@@ -199,6 +199,50 @@ class TestTriggerRecapEnqueue:
         assert body["round_message_id"] == "msg_3"
         assert body["enqueued_at"] > 0
 
+    def test_explicit_trace_id_wins_over_collector(self):
+        """显式 trace_id（Runner 路径 tr_<runner_id>）优先于 record_service.collector 提取"""
+        record_service = MagicMock()
+        record_service.user_id = "user_1"
+        collector = MagicMock()
+        collector.trace_id = "tr_from_collector"
+        record_service.trace_collector = collector
+
+        with patch("src.services.recap.runner.redis_client") as mock_redis:
+            mock_redis.rpush.return_value = True
+            trigger_recap(
+                agent=self._make_agent(),
+                session_id="tenant_abc_wecom_kf_kf1_user1_pre-sales",
+                tenant_id="tenant_abc",
+                user_content="hi",
+                assistant_reply="hello",
+                round_message_id="msg_4",
+                record_service=record_service,
+                trace_id="tr_runner_explicit",
+            )
+            body = mock_redis.rpush.call_args[0][1]
+        assert body["trace_id"] == "tr_runner_explicit"
+
+    def test_explicit_trace_id_without_collector(self):
+        """Runner 路径渠道进程无 trace_collector：仅靠显式 trace_id 入队，不再静默跳过"""
+        record_service = MagicMock()
+        record_service.user_id = "user_1"
+        record_service.trace_collector = None
+
+        with patch("src.services.recap.runner.redis_client") as mock_redis:
+            mock_redis.rpush.return_value = True
+            trigger_recap(
+                agent=self._make_agent(),
+                session_id="tenant_abc_wecom_kf_kf1_user1_pre-sales",
+                tenant_id="tenant_abc",
+                user_content="hi",
+                assistant_reply="hello",
+                round_message_id="msg_5",
+                record_service=record_service,
+                trace_id="tr_runner_abc123",
+            )
+            body = mock_redis.rpush.call_args[0][1]
+        assert body["trace_id"] == "tr_runner_abc123"
+
 
 # ============== 消费侧消息处理 ==============
 
