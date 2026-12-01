@@ -104,7 +104,7 @@ describe('Runtime application tabs', () => {
     expect(notice.findAll('button').map(button => button.text())).toEqual(['知道了'])
     await notice.get('button').trigger('click')
     await navigate(wrapper, '连接')
-    expect(wrapper.get('[aria-labelledby="runtime-screen-title"]').text()).toContain('当前没有远程查看会话。')
+    expect(wrapper.get('[aria-labelledby="runtime-screen-title"]').text()).toContain('当前没有远程查看会话。在企业网页的「连接中心 → 连接电脑」找到这台电脑，点击「实时画面」。')
     expect(port.observe).toHaveBeenCalledOnce()
   })
 

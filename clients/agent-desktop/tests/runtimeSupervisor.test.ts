@@ -377,7 +377,7 @@ test('renderer management requests cannot supply backend credential or environme
 
 // ---- 契约 2.25：runtime_screen 私有帧与 screen.stop ----
 
-function screenSupervisor(child: ChildProcess & { sent: Record<string, unknown>[] }, options: { frames?: unknown[]; screenCapture?: boolean; args?: string[] } = {}) {
+function screenSupervisor(child: ChildProcess & { sent: Record<string, unknown>[] }, options: { frames?: unknown[]; screenCapture?: boolean; args?: string[]; supervisor?: 'desktop' | 'runtime_app'; runtimeProductVersion?: string } = {}) {
   // describe（握手与读取请求）自动应答；其余 H1 请求由测试用 respond() 手动应答
   child.send = ((message: Record<string, unknown>, callback?: (error: Error | null) => void) => {
     child.sent.push(message); callback?.(null)
@@ -385,7 +385,8 @@ function screenSupervisor(child: ChildProcess & { sent: Record<string, unknown>[
     return true
   }) as ChildProcess['send']
   return new RuntimeSupervisor({
-    nodeExecutable: process.execPath, hostEntry: 'controlled', home: os.tmpdir(), supervisor: 'desktop',
+    nodeExecutable: process.execPath, hostEntry: 'controlled', home: os.tmpdir(), supervisor: options.supervisor ?? 'desktop',
+    runtimeProductVersion: options.runtimeProductVersion,
     spawnChild: (_node, args) => { if (options.args) options.args.push(...args); return child },
     takeSelectedPackage: async () => { throw new Error('no selection') },
     onEvent: () => {}, onDisconnect: () => {},
@@ -393,6 +394,22 @@ function screenSupervisor(child: ChildProcess & { sent: Record<string, unknown>[
     ...(options.screenCapture ? { screenCapture: true } : {}),
   })
 }
+
+test('only Runtime App passes its package product version on managed child argv', async () => {
+  for (const [kind, version, expected] of [
+    ['runtime_app', '2.0.8', ['--runtime-product-version=2.0.8']],
+    ['runtime_app', undefined, []],
+    ['desktop', '2.0.8', []],
+  ] as const) {
+    const { child } = controlledHost()
+    const args: string[] = []
+    const supervisor = screenSupervisor(child, { args, supervisor: kind, runtimeProductVersion: version })
+    try {
+      await supervisor.request({ request_id: 'describe', method: 'describe', params: {} })
+      assert.deepEqual(args, ['controlled', `--supervisor=${kind}`, ...expected])
+    } finally { if (child.connected) child.disconnect() }
+  }
+})
 
 test('runtime_screen host frames are validated and delivered to the screen handler', async () => {
   const { child } = controlledHost()

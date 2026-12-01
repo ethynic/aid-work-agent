@@ -98,11 +98,20 @@ export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc, s
   })
 }
 
+function readRuntimeProductVersion(args: string[]): string | undefined {
+  const prefix = '--runtime-product-version='
+  const version = args.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
+  if (version && version === version.trim() && /^(?:0|[1-9][0-9]{0,15})(?:\.(?:0|[1-9][0-9]{0,15})){2}$/.test(version)
+    && version.split('.').every(part => Number.isSafeInteger(Number(part)))) return version
+}
+
 async function main(): Promise<void> {
   if (!process.send) throw new Error('受管Runtime需要直属父进程私有IPC')
   // H3 launches this entry with its fixed Node executable and trusted home environment.
   // Runtime never accepts executable/home paths through renderer management messages.
   const supervisor = process.argv.includes('--supervisor=desktop') ? 'desktop' : 'runtime_app'
+  const runtimeProductVersion = supervisor === 'runtime_app' && process.argv.includes('--supervisor=runtime_app')
+    ? readRuntimeProductVersion(process.argv) : undefined
   const messages = new Set<(message: unknown) => void>()
   const disconnects = new Set<() => void>()
   const channel: ManagementIpc = {
@@ -146,7 +155,7 @@ async function main(): Promise<void> {
   })
   process.once('disconnect', () => { connected = false; for (const listener of disconnects) listener() })
   try {
-    host = await openRuntimeHost({ nodeExecutable: process.execPath, supervisor, platform,
+    host = await openRuntimeHost({ nodeExecutable: process.execPath, supervisor, platform, runtimeProductVersion,
       cleanGeneration: supervisor === 'runtime_app' && process.env.AIDWORK_RUNTIME_CLEAN_GENERATION === '1',
       ...(screen ? { screen } : {}), ...(onDesktopOccupancy ? { onDesktopOccupancy } : {}) })
     attachManagementIpc(host, channel, screen)

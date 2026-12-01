@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import stat
 import time
 from os import stat_result
@@ -20,9 +21,18 @@ MAX_SAFE_INTEGER = 2**53 - 1
 DOWNLOAD_PREFIX = "/_aid_runtime_releases/"
 CHANNELS = ("acceptance", "production")
 
-Version = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,15})(\.(0|[1-9][0-9]{0,15})){2}$")]
+VERSION_PATTERN = r"^(0|[1-9][0-9]{0,15})(\.(0|[1-9][0-9]{0,15})){2}$"
+Version = Annotated[str, StringConstraints(pattern=VERSION_PATTERN)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 DeviceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")]
+
+
+def is_release_version(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(VERSION_PATTERN, value) is not None
+        and all(int(part) <= MAX_SAFE_INTEGER for part in value.split("."))
+    )
 
 
 class ReleaseUnavailable(ValueError):

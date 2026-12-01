@@ -25,6 +25,7 @@ export interface LocalToolDevice {
   name: string | null
   platform: string | null
   runtime_version: string | null
+  runtime_product_version?: string
   capabilities?: Record<string, any> | null
   selected: boolean
   status: string | null

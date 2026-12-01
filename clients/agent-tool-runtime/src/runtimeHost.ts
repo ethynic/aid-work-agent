@@ -181,7 +181,7 @@ export class LegacyExecution implements HostAdapter {
   private supervision: ProcessSupervision
   /** 契约 2.25：画面会话装配。start 时创建；注入即代表本形态支持采集窗口（上报画面能力） */
   private screen: { controller: ScreenSessionController; changeTimer: ReturnType<typeof setInterval>; lastSummaryKey: string } | null = null
-  constructor(private nodeExecutable: string, private home: string = runtimeHomeDir(), private pluginOptions?: { trust: PublisherTrust[]; platform?: RuntimePlatform }, private cleanGeneration = false, private readonly screenShell?: RuntimeScreenIpc, private readonly onDesktopOccupancy?: (occupied: boolean) => void) {
+  constructor(private nodeExecutable: string, private home: string = runtimeHomeDir(), private pluginOptions?: { trust: PublisherTrust[]; platform?: RuntimePlatform }, private cleanGeneration = false, private readonly screenShell?: RuntimeScreenIpc, private readonly onDesktopOccupancy?: (occupied: boolean) => void, private readonly runtimeProductVersion?: string) {
     this.supervision = new ProcessSupervision(home, nodeExecutable)
     if (cleanGeneration) this.executionSummary = () => {
       this.setExecutionDevice(this.device()?.device_id)
@@ -445,6 +445,7 @@ export class LegacyExecution implements HostAdapter {
         value.capabilities = [...(value.capabilities as string[]), SCREEN_STREAM_CAPABILITY]
         value.screen_stream = { version: SCREEN_STREAM_VERSION }
       }
+      if (this.runtimeProductVersion) value.runtime_product_version = this.runtimeProductVersion
       return value
     }
     let firstHeartbeat = true
@@ -586,7 +587,7 @@ export class LegacyExecution implements HostAdapter {
 }
 
 let compositionOpen = false
-export async function openRuntimeHost(options: { home?: string; nodeExecutable?: string; supervisor?: 'cli' | 'desktop' | 'runtime_app'; platform?: RuntimePlatform; trust?: PublisherTrust[]; cleanGeneration?: boolean; screen?: RuntimeScreenIpc; onDesktopOccupancy?: (occupied: boolean) => void } = {}) {
+export async function openRuntimeHost(options: { home?: string; nodeExecutable?: string; supervisor?: 'cli' | 'desktop' | 'runtime_app'; platform?: RuntimePlatform; trust?: PublisherTrust[]; cleanGeneration?: boolean; screen?: RuntimeScreenIpc; onDesktopOccupancy?: (occupied: boolean) => void; runtimeProductVersion?: string } = {}) {
   // Legacy helpers have process-wide home state; a Node child owns one composition.
   if (compositionOpen) throw new ManagementError(4, '本进程已有Runtime Host')
   compositionOpen = true
@@ -599,7 +600,8 @@ export async function openRuntimeHost(options: { home?: string; nodeExecutable?:
     const trust = options.trust ?? loadPackagedTrust(dirname(fileURLToPath(import.meta.url)))
     const host = await RuntimeHost.open({ home, version: RUNTIME_VERSION, supervisor: options.supervisor ?? 'cli', readOnlyOnFailure: options.supervisor === 'runtime_app',
       adapter: new LegacyExecution(options.nodeExecutable ?? process.execPath, home, trust ? { platform: options.platform, trust } : undefined,
-        options.supervisor === 'runtime_app' && options.cleanGeneration === true, options.screen, options.onDesktopOccupancy) })
+        options.supervisor === 'runtime_app' && options.cleanGeneration === true, options.screen, options.onDesktopOccupancy,
+        options.supervisor === 'runtime_app' ? options.runtimeProductVersion : undefined) })
     logInfo(`[runtime-startup] phase=host_open elapsed_ms=${Math.round(performance.now() - started)}`)
     return host
   } catch (error) {
