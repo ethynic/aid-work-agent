@@ -107,6 +107,7 @@ test('captureSnapshot：复制期间 WAL reset（写后头 salt 变化）→ ok:
   if (result.ok) return
   assert.equal(result.reason, 'wal-header-changed')
   assert.match(result.detail, /WAL 头变化/)
+  assert.equal(result.concurrentChange, true)
 })
 
 test('captureSnapshot：复制后 WAL 缩小（S1 < 已复制字节）→ ok:false wal-shrunk', async () => {
@@ -123,6 +124,7 @@ test('captureSnapshot：复制后 WAL 缩小（S1 < 已复制字节）→ ok:fal
   if (result.ok) return
   assert.equal(result.reason, 'wal-shrunk')
   assert.match(result.detail, /缩小/)
+  assert.equal(result.concurrentChange, true)
 })
 
 test('captureSnapshot：复制后主库增长（D1≠D0）→ ok:false db-changed（增长重试归调用方，单次语义报变化）', async () => {
@@ -139,6 +141,7 @@ test('captureSnapshot：复制后主库增长（D1≠D0）→ ok:false db-change
   if (result.ok) return
   assert.equal(result.reason, 'db-changed')
   assert.match(result.detail, /主库大小变化/)
+  assert.equal(result.concurrentChange, true)
 })
 
 test('captureSnapshot：主库复制期间被截短（readRange 截短）→ ok:false db-changed（缩小方向）', async () => {
@@ -156,6 +159,7 @@ test('captureSnapshot：主库复制期间被截短（readRange 截短）→ ok:
   if (result.ok) return
   assert.equal(result.reason, 'db-changed')
   assert.match(result.detail, /缩小/)
+  assert.equal(result.concurrentChange, true)
 })
 
 test('captureSnapshot：调用方传了 WAL 路径但文件不存在 → ok:false no-wal（窗口内 checkpoint+delete 语义）', async () => {
@@ -166,6 +170,38 @@ test('captureSnapshot：调用方传了 WAL 路径但文件不存在 → ok:fals
   if (result.ok) return
   assert.equal(result.reason, 'no-wal')
   assert.match(result.detail, /不存在/)
+  assert.equal(result.concurrentChange, undefined)
+})
+
+test('captureSnapshot：WAL 在位但头部读失败，或主库复读 stat 失败，不能证明并发变化', async () => {
+  const { files, deps } = fakeFs()
+  files.set(SRC_DB, Buffer.alloc(4096))
+  files.set(SRC_WAL, buildWalBytes(1))
+
+  const blockedWal = await captureSnapshot(SRC_DB, SRC_WAL, WORK_DIR, {
+    ...deps,
+    readRange: (p, off, len) => p === SRC_WAL ? null : deps.readRange!(p, off, len),
+  })
+  assert.equal(blockedWal.ok, false)
+  if (!blockedWal.ok) {
+    assert.equal(blockedWal.reason, 'no-wal')
+    assert.match(blockedWal.detail, /WAL 头预读失败/)
+    assert.equal(blockedWal.concurrentChange, undefined)
+  }
+
+  for (const wal of [null, SRC_WAL]) {
+    let dbStats = 0
+    const unreadableDb = await captureSnapshot(SRC_DB, wal, WORK_DIR, {
+      ...deps,
+      statSize: p => p === SRC_DB && ++dbStats === 2 ? null : deps.statSize!(p),
+    })
+    assert.equal(unreadableDb.ok, false)
+    if (!unreadableDb.ok) {
+      assert.equal(unreadableDb.reason, 'db-changed')
+      assert.match(unreadableDb.detail, /D1=null/)
+      assert.equal(unreadableDb.concurrentChange, undefined)
+    }
+  }
 })
 
 test('captureSnapshot：主库 stat 失败 / 快照写失败 → ok:false copy-failed（含 reason 区分）', async () => {

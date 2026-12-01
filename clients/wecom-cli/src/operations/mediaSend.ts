@@ -14,7 +14,7 @@ import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../p
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
 import { resolveFocusConversation } from '../platform/localdb/unread.js'
 import { parseConversationRows } from '../platform/localdb/watch.js'
-import { hash } from '../platform/localdb/access.js'
+import { hash, TransientSnapshotCaptureError } from '../platform/localdb/access.js'
 import type { LocaldbReadDeps } from '../platform/localdb/readSession.js'
 import type { DirectoryArgs } from './sessionDirectory.js'
 import { mapExecutorError } from './errorMapping.js'
@@ -159,8 +159,12 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
           try {
             if (attempt) await delay(deps.localdbVerifyPoll?.delayMs ?? 1000, opCtx.signal)
             check = await verifySendReceipt(receipt, opCtx, local)
+            failure = ''
             if (check.status === 'confirmed') break
-          } catch (err) { failure = mapExecutorError(err).code; break }
+          } catch (err) {
+            failure = mapExecutorError(err).code
+            if (!(err instanceof TransientSnapshotCaptureError)) break
+          }
         }
         const baseData = {
           receipt_id: receiptId, target: target.name, title: data.title, navigated: true,

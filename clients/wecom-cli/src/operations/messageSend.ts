@@ -34,7 +34,7 @@ import { decodeGroupCursor, groupCursorError } from '../platform/localdb/groupCu
 import { queryLocaldbGroups } from '../platform/localdb/groups.js'
 import { readBusinessSessions, sessionLocator } from '../platform/localdb/sessions.js'
 import { normalizeMessages, type RawMessageRow } from '../platform/localdb/messages.js'
-import { hash } from '../platform/localdb/access.js'
+import { hash, TransientSnapshotCaptureError } from '../platform/localdb/access.js'
 
 /** dist/src/operations → 包根 drivers/ps1 */
 const DRIVER_PATH = fileURLToPath(new URL('../../../drivers/ps1/message-send.ps1', import.meta.url))
@@ -393,6 +393,7 @@ export function createWecomMessageSendOperation(
                 if (attempt > 1) await sleepAbortable(poll.delayMs, opCtx.signal)
                 try {
                   const check = await verifySendReceipt(receipt!, opCtx, local)
+                  dbVerifyFailed = null
                   const { observed, observed_truncated: observedTruncated, ...lean } = check
                   diagnostics.push(lean)
                   localHit = check.message_id ?? null
@@ -404,7 +405,7 @@ export function createWecomMessageSendOperation(
                   if (err instanceof CancelledError || (err instanceof CodedOperationError && err.code === 'CANCELLED')) throw err
                   checkCancelled(opCtx.signal)
                   dbVerifyFailed = err instanceof CodedOperationError ? err.code : 'LOCALDB_UNAVAILABLE'
-                  break
+                  if (!(err instanceof TransientSnapshotCaptureError)) break
                 }
               }
 
