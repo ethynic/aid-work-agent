@@ -7,6 +7,15 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261201-1400 | 聊易错误日志排查（11-24~12-01） | ✅ 已完成：窗口 49 条 log_error 全归因，6 项随 3336c9c5 部署闭环，遗留 3 项已修待部署确认。 | [排查文档](deploy/liaoyi/错误日志排查_20261201.md) | — |
+| 20261130-1030 | 聊易私有云验收报告 | ✅ 已完成（2026-11-30 复测核验通过）：平台访问/健康/容器/短信/渠道/副本/数据同步/备份十项端到端验收报告。 | [验收报告](deploy/聊易私有云验收报告.md) | — |
+| 20261124-1410 | 聊易错误日志排查（11-18~11-24） | ✅ 已完成：15 项清单，主要项随 12-01 部署闭环，P3 延续项并入下轮。 | [排查文档](deploy/liaoyi/错误日志排查_20261124.md) | — |
+| 20261119-1500 | 租户前台菜单隐藏部署开关（TENANT_HIDDEN_MENUS） | ✅ 已完成：fd17ad37 落地 + 补键 a599929e + 登录首屏修复 b505d2d8，.env 单变量控制菜单显隐。 | — | — |
+| 20261117-2040 | 聊易上线首日错误日志排查 | ✅ 已完成（真机复测通过）：log_error 4084 行三类全闭环，遗留 provider Key 校验防复发。 | [排查文档](deploy/liaoyi/错误日志排查_20261117.md) | — |
+| 20261116-1230 | 聊易私有云部署（agent.0635easy.com） | ✅ 已完成部署（2026-11-30 验收报告已出）：阿里云裸机全栈部署，遗留项见验收报告。 | [部署文档](deploy/liaoyi/聊易私有云部署.md) | — |
+| 20261028-1255 | 外发邮箱配置指南（域名 DNS 侧） | ✅ 已完成（2026-10-28）：沉淀 tulin.cn 体检实战的 SPF/DKIM/DMARC/MX 配置指南。 | [指南](guides/deployment/outbound-email-dns-setup-guide.md) | — |
+| 20261021-2200 | 私有云生产环境部署指南 | ✅ 已完成（2026-10-21）：面向客户私有云全新部署的通用 playbook。 | [部署指南](guides/deployment/生产环境部署指南.md) | — |
+| 20261012-1230 | file_assets 历史文件名补录 | ✅ 已完成：agent2 已补录（磁盘 1241 + 消息 769，共 1457 行），生产执行步骤见发布备忘。 | — | —（执行步骤见 [生产发布备忘](deploy/生产发布备忘.md)） |
 | 20261124-2145 | 前端防重复提交与 Vitest 基线整改 | ✅ 已完成开发，13 例存量测试失败已修复（6cf868e1b）。 | [前端规范](../.claude/rules/frontend_dev.md) | — |
 | 20261116-1240 | 创蓝253 短信通道（聊易） | ✅ 已完成开发，11 月 17 日部署并通过真机发送验收。 | [部署记录](deploy/liaoyi/聊易私有云部署.md#9-遗留事项) | — |
 | 20261127-1116 | Runtime 上线后后台检查插件 | ✅ 已完成开发，签名包联调通过。 | [设计](system/runtime-plugin-host-architecture-design.md#首次在线后的后台插件检查) | [计划](plans/plan-runtime-plugin-host.md#181-首次在线后的后台插件检查) |
@@ -76,6 +85,19 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |------|------|------|---------|---------|
+| 20261027-2100 | 引擎 Loop 内同步压缩（长任务上下文膨胀根治） | ⛔ 已停止（改动太大）：属共享引擎核心高风险改动，暂不推进；trace 曾实证 50 迭代 prompt 25.7k→181k 无压缩，现状维持 ContextAssembler 入口压缩+自适应预算。 | — | — |
+| 20261109-1441 | 知识库文档禁用/启用 | ✅ 已完成开发，验收通过：documents 加 disabled 列，检索全入口过滤（收口点+模式B/C+数据分析），页面状态列+禁用/启用按钮；11 单测绿+201 回归绿。 | — | — |
+| 20261104-1639 | 知识库多轮检索新鲜度与结果去重 | ✅ 已完成开发，验收通过：工具说明对照无差异，Web 与正式微信 KF 复验通过。 | [设计](system/knowledge-base/knowledge-search-freshness-design.md) | [计划](plans/plan-knowledge-search-freshness.md) |
+| 20261022-1606 | 本地工具失败与原会话恢复闭环 | ✅ 已完成开发，验收通过：0.3.27 单调用归位接续与跨轮续读真机通过（累计 27 份），遗留 Phase 5/6 与业务验收随本验收闭环。 | [设计增量](system/agent-application-architecture-design.md#本地工具阻断与原会话恢复2026-10-22增量待实现)、[最小修复方案](design/recruiting/boss-overlay-heal-design.md#w4-原始日志核验后的最小修复方案2026-10-23) | [修复计划](plans/plan-runner-local-tool-recovery-lockup-fix.md) |
+| 20261127-1715 | web_c 多端排队同步与会话文件清单按需检出 | ✅ 已完成开发，验收通过：web_c 同会话改为排队+跨端同步，补齐取消观测一致性；会话历史文件改清单注入+按需检出。 | — | [计划](plans/plan-webc-queue-and-session-file-checkout.md) |
+| 20261127-0900 | 多端并发提问边缘场景修补（被取消端取代提示 + 历史附件跨执行重物化） | ✅ 已完成开发，验收通过：superseded 终态透出 cancel_reason，历史附件按 file_id 重物化，详见设计 §6.6。 | [设计](system/runner-interrupt-observability-design.md) | — |
+| 20261125-1600 | Runner 中断执行可观测性（中断/取代 trace 投影 + 失败轮落库 + web_c 刷新接管） | ✅ 已完成开发，验收通过：中断误标「用户取消」改投影 interrupted；新消息取代在途执行投影 superseded + web_c 刷新接管，详见设计 §2/§6。 | [设计](system/runner-interrupt-observability-design.md) | — |
+| 20261124-1600 | 租户环境变量按智能体隔离（external_push 串推修复） | ✅ 已完成开发，验收通过：去除「租户任意智能体兜底」，env 仅按智能体精确读取，未配置即放弃推送。 | — | — |
+| 20261124-1359 | 连接中心 · 连接邮箱（个人与企业邮箱品牌快速连接） | ✅ 已完成开发，验收通过：个人邮箱配置搬入连接中心，QQ/163/腾讯/网易企业邮箱快速连接，旧「企业设置→租户邮箱」入口已删除。 | [设计](system/design-connect-mailbox-design.md) / [交互设计稿](prototypes/connect-mailbox/index.html) | [计划](plans/plan-connect-mailbox.md) |
+| 20261117-1600 | 就业咨询智能体数据源同步（聊易就业+水城创业网） | ✅ 已完成开发，验收通过（P3 为管理员配置与验收无代码）：宏陶模式两 module 纯知识库路线，六分类映射、双层 run、PII 零同步、portal 开通。 | [调研](research/employment-agent-db-sync-research.md) | [计划](plans/plan-employment-kb-sync.md) |
+| 20261110-1524 | 管理后台系统健康监控页面 | ✅ 已完成开发，验收通过：/portal/system-health 四组指标+AI 研判，Runner 告警已并入（设计 §11）。 | [设计](system/system-health-monitor-design.md) | — |
+| 20261111-1100 | Runner 容量与轻重负载分离 | ⛔ 已停止（被 20261113-1000 重工具服务化取代）：已交付部分（轻重分离/槽内并发/看门狗验收、to_md 守门 P0 整改）已发布 agent2 生效；入队判型信号重构随池路由退役，后续演进并入 20261113-1000。 | [设计](system/runner-capacity-and-load-separation-design.md) | [开发计划](plans/plan-runner-capacity-load-separation.md) |
+| 20261105-1902 | Runner 执行槽隔离与运行告警 | ⛔ 已停止（被 20261111-1100 轻重负载分离及其后续 20261113-1000 重工具服务化取代）：已交付部分（隔离性与告警达成）经 agent3 初验生效；排查发现的 3 个 P0（取消挂死/心跳锁误判/假异步）由后续轮次覆盖处置（假异步 2f15048e、中断误标已修复验收）。 | [设计](system/agent-application-architecture-design.md#10-runner-执行槽隔离与运行告警2026-11-05) | [计划](plans/plan-runner-execution-slot-isolation-and-alerts.md) |
 | 20261127-1304 | 微信好友流程使用系统鼠标输入 | ✅ 已完成开发，保留坐标缓存和逐条关窗，真机只查通过。 | [设计](design/weixin/weixin-cli-design.md#12-本机添加好友) | [计划](plans/plan-weixin-agent-friend-requests.md#phase-6-好友流程使用-windows-系统鼠标输入) |
 | 20261127-wecom-desktop-readiness | 企业微信插件交互桌面判定 | ✅ 已完成开发，企微 1.3.0 真机自动检查已就绪。 | [设计](design/wecom/wecom-cli-design.md#windows-交互桌面检查2026-11-27) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w33-企微交互桌面误判修复2026-11-27) |
 | 20261126-1039 | 微信 Agent 批量提交好友申请 | ✅ 已完成开发，真机批次暴露的配对与回执问题已修，待新版验收。 | [设计](system/connection-center-design.md#批量提交好友申请) | [计划](plans/plan-weixin-agent-friend-requests.md) |
@@ -137,7 +159,28 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |
+| 20261119-1501 | b2b-lead-research 上游 v1.1.0 合并（国内社媒渠道 + 澄清范围 + 脱敏） | ✅ 已完成开发，验收通过：新增国内社媒 7 渠道+brief 渠道范围澄清+脱敏上游信息；不引入 pack_tools/outreach-pack 文件契约；78 单测绿+前端构建过。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
+| 20261117-1213 | travel-consultant 对接 qbweb3.1 推送 | ✅ 已完成开发，验收通过：挂 pre-sales-api 技能与 http_api 等工具，开启 external_push/lead_refresh 轮后推送。 | — | — |
+| 20261116-2200 | Excel 模板复刻（excel-layout-clone 技能移植） | ✅ 已完成开发，验收通过：移植 v1.0.0 并合并上游 v1.1.0（aab1edce）；样式/宏/透视按字节保留+板式指纹验收+hash 缓存复用；补丁 3 处；8 单测绿，负载 light 不接入 heavy_tools。 | — | — |
+| 20261116-1600 | 样版板式复刻（doc-layout-clone 技能移植） | ✅ 已完成开发，验收通过：移植并合并上游至 1.5.0（最高铁律「模板≠内容来源」+ask_user 选项问答+来源审计+残留扫描），我方补丁全保留；18 单测绿。 | — | — |
+| 20261112-1620 | AI投标助手扩容（bid-opportunity-evaluator 技能移植 + 子智能体改造） | ✅ 已完成开发，验收通过：四步法投标可行性评估（规则化 0 模型调用，light）+ai-bid-assistant 两阶段分流；7 单测绿+容器冒烟。 | — | — |
+| 20261112-1230 | b2b-lead-gen 上游拆分同步（挖掘/发送双技能） | ✅ 已完成开发，验收通过：拆分 b2b-lead-research+b2b-email-sender 双技能共享 DB 八表，删旧 ai-lead-gen；前端综述弹框+渠道列；136 单测绿。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
+| 20261111-0945 | 项目进度管家（project-progress-tracker 技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植 v1.2.0（多源归集→三态研判→离线看板→增量闭环）+薄壳子智能体（1608eda6）；9 单测绿。 | — | — |
+| 20261110-2030 | 采购比价助手（quote-price-comparison 技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：合并上游至 v1.2.2（金额守恒换算+run_pipeline+Word 摘要+Noto Sans SC 字体统一）；零补丁，13 单测绿。 | — | — |
+| 20261110-1440 | AI标书助手（bid-doc-generator 技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植+薄壳，兰香园测试包对齐上游，v1.0.2 增轮次预算纪律；10 单测绿。 | [测试基准与实测记录](../tests/fixtures/bid_doc_lxy/README.md) | — |
+| 20261110-1200 | AI获客联系人手机号放开（扩展提示词开关 + 掩码显码审计） | ✅ 已完成开发，验收通过：租户扩展提示词可放开手机号，服务端掩码+点击显码落 user_behavior_logs 审计；12 单测绿。 | — | — |
+| 20261110-1100 | 供应商资质审查（技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植 supplier-qualification-review v1.1.0（四阶段：视觉抽取→真实性审查→外部核查→两份 Word 交付）+薄壳；REG_DEPT 错标修正；8 单测绿。 | — | — |
+| 20261110-1003 | BOSS 简历读取链路提速（一期：等待参数与校验精简） | ✅ 已完成开发，验收通过：等待参数 jitter+轮询收紧+首段后快照校验精简（0.3.30 试用包）；快照算法升级与评分并行化留二期。 | [设计](system/boss-resume-read-speedup-design.md) | [计划](plans/plan-boss-resume-read-speedup.md) |
+| 20261109-1603 | 租户数字员工 LLM 提供者定制（移植管理后台配置+租户级开关） | ✅ 已完成开发，验收通过：定制弹框支持指定 LLM 提供者与 Model 覆盖+平台后台「允许修改LLM提供者」租户开关（fail-closed）。 | — | — |
+| 20261108-1110 | AI获客邮件打开追踪（D 项：/api/track 端点） | ✅ 已完成开发，验收通过：像素打点+/api/track/opens 游标回拉+定时合并回写 opens_at/open_count；6 新单测，84 回归绿。 | [方案](plans/plan-ai-lead-gen-open-tracking.md) | — |
+| 20261108-1100 | AI获客上游 b2b-lead-gen v3.3.11 同步合并 | ✅ 已完成开发，验收通过：合并 11 版升级至技能 v1.1.0（SMTP 自愈/限流整批停发/邮箱反混淆/去预热分档）；98 单测绿。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
+| 20261107-0930 | AI合同助手（contract-generator 技能移植） | ✅ 已完成开发，验收通过：移植四步合同生成工作流+ai-contract-assistant 子智能体，模板四渠道、取价走 knowledge_base_search；6 单测绿。 | [设计](subagent/ai-contract-assistant/ai-contract-assistant-design.md) | — |
+| 20261020-1003 | 数据分析数据表按智能体配置 | ✅ 已完成开发，验收通过：六项复审修复通过，真实 PostgreSQL 验证完成。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) | [计划](plans/plan-data-analysis-agent-scope.md) |
+| 20261013-2102 | 自动填表智能体 | ✅ 已完成开发，验收通过：form-filling-api 技能+auto-form-filler 子智能体（手机号三档验证+委托登录+回显确认）+短信计费（AID_* fail-closed）；customer-followup 智能体已下线。 | [设计](subagent/auto-form-filler/auto-form-filling-agent-design.md) | — |
+| 20261112-1500 | 子智能体思考模式排查与批量关闭（enable_thinking） | ⛔ 已停止（关闭思考后 LLM 能力退化严重）：同日 trace 实测证伪省积分结论（轮次方差大于开关收益）且分册规划退化丢文件（12->5），4 个已关闭项当天全部回退为 provider 默认（思考开启），配置机制保留、候选清单冻结。 | [排查清单](audit/enable-thinking-review-20261112.md) | — |
 | 20261110-0916 | 提示词直达生效与一键回退 | ✅ 已完成开发；独测/CR/独立评审修复通过，合并 master，待部署宏陶场景真机验收。 | [设计](system/prompt-direct-delivery-rollback-design.md) | [计划](plans/plan-prompt-direct-delivery-rollback.md) |
+| 20260729-1434 | AI 批量视频内容生产系统 | ⛔ 已停止（我方系统生产视频成本太高，没有竞争力）：抽卡式短视频批量生成方案多轮迭代（v0.4 回归本质）后放弃；调研/PRD/MVP 设计等文档留档。 | [调研](research/ai-video-production-research.md) / [PRD](system/content-production/ai-video-production-prd.md) / [MVP设计](system/content-production/mvp-design.md) | — |
 | 20261014-boss-resume-recovery | BOSS 续筛评分与故障恢复 | ✅ 已完成开发；存量未知受管资源闭环通过独立验证，不要求Windows重启，未部署。 | [设计](system/agent-application-architecture-design.md#56-本地调用对账与同会话结束等待2026-10-20增量) / [复盘](incidents/recruiting-runtime-filter-timeout-and-resume-blocked-20261020.md) | — |
 | 20261030-1213 | AI获客交互改造：问卷瘦身 + 去邮件预览直接发送 | ✅ 已完成并部署：问卷只必问地域+行业、去预览直接发送、统一大白话汇报口径（ce5a0ec3c），57 单测绿。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
 | 20261028-2200 | AI获客业务数据页面（5 个只读列表页） | ✅ 已完成并部署：五表 5 个只读列表页，8 端点强制租户过滤、正文仅预览，集成测试 28 passed。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
@@ -192,6 +235,13 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261118-1530 | Excel 模板填充耗时优化（结构缓存 + 残留提示 + 读取快路径） | ✅ 已完成开发，验收通过：结构分析缓存（模板 hash+data 键签名 1h）+未映射数值行提示+读取意图快路径；不做关思考（用户裁决）；三轮审查 17 条发现全修复，路由判定收敛白名单残差法。 | — | [计划](plans/plan-excel-template-fill-latency-optimization.md) |
+| 20261111-1130 | lead-search-proxy 双出口扩展（46 新增出口 + web_search.py 多代理轮换） | ✅ 已完成开发，验收通过：sci-dialog-46 双隧道+151→243 隧道补建（双落点验证通过）；web_search.py 多代理 round-robin 轮换+失败出口 10 分钟熔断回直连（daa80168）；agent2 e2e 验证轮换生效。 | — | — |
+| 20261110-1130 | 跨轮 workspace 旧路径改写（防 image_render 等工具首调失败） | ✅ 已完成开发，验收通过：context_assembler 加载历史后改写（ws_file_idx 反查转 file_id/失效标记）+图片附件注册 ImageRegistry+image_render 自纠提示；25 单测通过。 | — | — |
+| 20261107-1120 | web-search-pro 技能合并上游 v3 效率与风控更新 | ✅ 已完成开发，验收通过：合并 efficiency 节流/冷却/LLM 缓存等（version 1.1.0）；百度代理+cookie 预热补丁重移植；11-19 上游示例脱敏同步。 | — | — |
+| 20261106-1310 | 产品效果图助手（interior-render）：image_gen 服务 + 出图/读图工具 + 技能移植 + wecom_kf 图片链路 | ✅ 已完成开发，验收通过：image_gen 服务（DashScope qwen-image-3.0-pro）+image_render/image_read 按张计费+wecom_kf 入站图片放行；合并上游至 1.4.0（VL 只定位取色、风格适配、毛坯房分支）。 | — | [计划](plans/plan-image-gen-interior-render.md) |
+| 20261105-1550 | Runner Worker 看门狗与队列堆积飞书告警 | ✅ 已完成：看门狗已随 Runner 容量与轻重负载分离方案实现并发布 agent2，队列堆积/阻塞防线落地；本独立设计稿的方案选项不再单独实施。 | [设计](system/runner-worker-watchdog-design.md) | — |
+| 20261105-1540 | Excel 工具假异步与 used range 膨胀防御修复（TPG80509） | ✅ 已完成开发，已部署生产并核对（11-11 四容器含修复代码）：excel_process 8 个 handler 全量 to_thread+ExcelReader 归一+used range read_only 流式探测；270 相关测试通过。 | — | — |
 | 20261119-1534 | Runtime 浏览器 MCP 第一方插件 | ✅ 已完成开发，隔离 Runtime 签名导入和浏览器操作通过。 | [设计](tools/browser/browser_tool_rebuild_design.md) | — |
 | 20261201-1632 | 企微 MCP 读取并发与窗口短等待 | ✅ 已完成开发，并行读取、窗口互斥与取消验证通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w38-mcp-本地读并发与窗口短等待2026-12-01) |
 | 20261118-1000 | 微信 CLI 单会话最新消息 | ✅ 已完成开发，UIA 增量写入本机加密时间线，Agent 可触发同步。 | [设计](design/weixin/weixin-cli-design.md#14-单会话最新消息与本机副本) | — |
@@ -256,7 +306,14 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261123-1341 | 微信客服渠道回复流程精简 | ✅ 已完成开发，验收通过：含表格或超长回复只发 md；旅行社行程直发 Word、报价直发 Excel，减少重复内容与消息条数。 | [设计](channel/wecom_kf/wecom_kf_concise_reply_flow.md) | [计划](plans/plan-wecom-kf-concise-reply-flow.md) |
+| 20261119-1700 | 渠道媒体识别开关（ASR/图片，四渠道租户可配） | ✅ 已完成开发，验收通过：渠道配置 asr_enabled（默认开）/image_recognition_enabled（默认关）两开关，关闭后不下载不识别；工厂注入 adapter.media_switches；12 单测绿+前端构建过；视频识别无链路不做（用户裁决）。 | — | — |
+| 20261116-1130 | 官网客服渠道（web_c，C 端 Web 聊天，立项条目） | ✅ 已完成开发，验收通过：功能已随 20261116-1430 条目交付上线（租户官网按钮/iframe 嵌入、签名/匿名双身份、附件与留资）。 | [设计](system/web-c-channel-design.md) | — |
+| 20261109-2159 | 多渠道图片收发支持（飞书/钉钉/企微应用，对齐 wecom_kf） | ✅ 已完成开发，验收通过：复刻 wecom_kf 图片链路到三渠道（入站 attachment 入 Runner；出站 ImageRef/files 解析+企微 images 直发 >2MB 降级 textcard）；各渠道租户配置真机验证完成。 | — | — |
+| 20261029-1200 | 飞书/钉钉/企业微信渠道语音输入（阿里云 ASR） | ✅ 已完成开发，验收通过：复刻 wecom_kf 语音链路到三渠道（下载→规范化→ASR 转文字入对话），计费对齐 KF。 | — | — |
+| 20261029-1140 | 留资口径调整（qr 不算留资 + 联系方式类型扩展） | ✅ 已完成开发，验收通过：qr 发码拆独立工具 send_advisor_qr；contact_method 扩展手机号/固话/邮箱，other_contact JSONB 逐条加密存储。 | [设计（§十六修订）](subagent/pre-sales/lead-capture-design.md) | — |
 | 20261130-1312 | 企微任务通知会话回跳修复 | ✅ 已完成开发，登录后直达原会话，任务继续后待答通知仍可打开。 | [设计](system/wecom-app-task-notification-design.md#44-点击回跳决策-4) | [计划](plans/plan-wecom-app-task-notification.md#十一轮通知登录后直达原会话2026-11-30设计-44) |
+| 20261116-1430 | 官网客服渠道（web_c） | ✅ 已完成开发，验收通过：C 端免登录聊天渠道，签名/匿名双身份、SSE 流式、附件与代理下载、留资/防滥用/计费接入；uid 模式会话 chat_id 改 NULL+metadata 标记（聊易生产撞线）；单测/SQL 集成回归通过。 | [设计](system/web-c-channel-design.md) | — |
 | 20261113-1126 | 企业微信/飞书/钉钉个人任务通知 | ✅ 已完成开发，企微按开关绑定，澄清和失败提醒按智能体择一发送。 | [设计](system/wecom-app-task-notification-design.md) | [计划](plans/plan-wecom-app-task-notification.md) |
 | 20261110-1313 | 企业微信首次启动发送与定时消息发送 | ✅ 已完成开发（定时群发已验证，待完整验收） | [首次启动](design/wecom/wecom-conversation-operations-design.md#921-监控配置首次启动发送p0) / [定时发送](design/wecom/wecom-scheduled-send-design.md) | [计划](plans/plan-wecom-scheduled-send.md) |
 | 20261106-2052 | wecom-cli 登录探测移除 OCR | ✅ 已完成开发；登录态按窗口枚举判断，扫码截图保留，待真机复验。 | [设计](design/wecom/wecom-cli-design.md) | — |
@@ -309,6 +366,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261105-1416 | UI 内嵌帮助文字（P0+P1 批次） | ✅ 已完成开发：新建 HelpExpand 组件，《智能体后台操作指引》P0（定制页/授权矩阵/客服账号/防滥用）+P1（复制副本/栏目移动/回复风格/通知规则）批次全部内嵌页面；同步规范与覆盖位置台账见 frontend_dev.md「UI 内嵌帮助文字同步规范」。 | [前端规范](../.claude/rules/frontend_dev.md) | — |
 | 20261201-0957 | AskUser 多题交互优化 | ✅ 已完成开发，Web 卡片支持必答拦截、单选自动推进及末题提交。 | [设计](system/design-ask-user-interactive-question.md#web-multi-question-ui) | [计划](plans/plan-ask-user-multi-question-ui.md) |
 | 20261109-1628 | 企业微信代理任务详情自动刷新 | ✅ 已完成开发。运行中定时更新会话统计和批次记录。 | [设计](design/wecom/wecom-conversation-operations-design.md#92-页面与任务配置) | [计划](plans/plan-wecom-proxy-event-driven.md#p15-运行中代理任务详情自动刷新) |
 | 20261109-1607 | 企业微信代理批次长回复预览 | ✅ 已完成开发。精简发送提示，长回复支持预览与全文复制。 | [设计](design/wecom/wecom-conversation-operations-design.md#92-页面与任务配置) | [计划](plans/plan-wecom-proxy-event-driven.md#p14-批次长回复预览与全文复制) |
