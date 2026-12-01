@@ -950,7 +950,7 @@ QUERY_USAGE = ('用法：wecom_localdb.py query --workdir <dir> '
                '[--conv <会话id>] [--after-id N] [--limit N] [--since <秒>] [--until <秒>] '
                '[--exclude-types <t[,t…]>] [--name <名称>] '
                '[--with-names（仅 last-per-conv，须与 --account 同传）] '
-               '[--external-only（仅 resolve，须与 --account 同传）]')
+               '[--external-only 或 --with-peer-platform（仅 resolve，须与 --account 同传）]')
 
 # workdir 内解密库定位名：优先任务契约名 <logical>.db.dec.db，兼容 decrypt 自然产物名
 # <logical>.dec.db（_out_base 产物）。两命名都是显式约定，运行时确认存在才用。
@@ -1998,7 +1998,8 @@ def _query_context(workdir, conn, account):
         user.close()
 
 
-def _query_resolve(workdir, name, account=None, external_only=False, *, known_conversations=None):
+def _query_resolve(workdir, name, account=None, external_only=False, *, known_conversations=None,
+                   with_peer_platform=False):
     """resolve 任务：群名经 session 库、人名经 user 库。对应 .dec.db 缺失 → 该来源标
     unavailable（不报错）；零候选 → ambiguous=false 空列表；多候选 → ambiguous=true 全返回。
     message 解密库在位仍为 workdir 契约（缺失已在 cmd_query 报 DB_UNREADABLE）。
@@ -2062,6 +2063,11 @@ def _query_resolve(workdir, name, account=None, external_only=False, *, known_co
             else:
                 resolved.append({**item, 'conversation_id': None})  # 同名但无历史者仍须参与身份消歧。
         candidates = resolved
+    if with_peer_platform:
+        platforms = _sender_platforms(workdir, {item['user_id'] for item in candidates if item['source'] == 'user_table'}, account)
+        for item in candidates:
+            if item['source'] == 'user_table':
+                item['peer_platform'] = platforms.get(item['user_id'], 'unknown')
     return {'ok': True, 'task': 'resolve', 'name': name, 'candidates': candidates,
             'ambiguous': len(candidates) > 1, 'sources': sources}
 
@@ -2081,6 +2087,7 @@ def _parse_query_args(args):
     exclude_types = []
     with_names = False
     external_only = False
+    with_peer_platform = False
     date = None
     tz_name = None
     include_context = False
@@ -2102,6 +2109,9 @@ def _parse_query_args(args):
             i += 1
         elif arg == '--external-only':
             external_only = True
+            i += 1
+        elif arg == '--with-peer-platform':
+            with_peer_platform = True
             i += 1
         elif arg in ('--date', '--tz') and i + 1 < len(args):
             if arg == '--date':
@@ -2217,6 +2227,8 @@ def _parse_query_args(args):
         return None
     if external_only and (task != 'resolve' or not account):
         return None
+    if with_peer_platform and (task != 'resolve' or not account or external_only):
+        return None
     if task == 'context' and not account:
         return None
     if task == 'last-per-conv' and with_names and not account:
@@ -2252,7 +2264,7 @@ def _parse_query_args(args):
     return (task, workdir, conv, after_id, limit, since, exclude_types, name, account,
             anchor, with_names, until, external_only, date, tz_name, include_context,
             start, end, context_start, context_msg_id, max_msg_id, after_send_time,
-            after_msg_id)
+            after_msg_id, with_peer_platform)
 
 
 def cmd_sessions(workdir, account, request):
@@ -2578,7 +2590,7 @@ def cmd_query(args):
     (task, workdir, conv, after_id, limit, since, exclude_extra, name, account,
      anchor, with_names, until, external_only, date, tz_name, include_context,
      start, end, context_start, context_msg_id, max_msg_id, after_send_time,
-     after_msg_id) = parsed
+     after_msg_id, with_peer_platform) = parsed
     logical_db = 'session' if task == 'groups' else 'message'
     query_db = _resolve_dec_db(workdir, logical_db)
     if query_db is None:
@@ -2621,7 +2633,7 @@ def cmd_query(args):
             return _query_conversations(conn)
         if task == 'last-per-conv':
             return _query_last_per_conv(conn, exclude_extra, workdir, account, with_names)
-        return _query_resolve(workdir, name, account, external_only)  # task == 'resolve'
+        return _query_resolve(workdir, name, account, external_only, with_peer_platform=with_peer_platform)
     except sqlite3.OperationalError as e:
         # 缺表/缺列（sqlite3.OperationalError "no such table/column"）= 真实 schema 不支持：
         # 返回稳定错误码 SCHEMA_UNSUPPORTED（评审 v6），detail 保留原始消息（sqlite 消息
@@ -3029,10 +3041,13 @@ def cmd_watch(args):
         conn.close()
 
 
+_ACCOUNT_MESSAGE_PATH_END = re.compile(r'\\\d+\\Data\\message\.db$', re.IGNORECASE)
+
+
 def _account_from_message_paths(pid, paths):
     """只接受目标进程当前打开的唯一消息主库；历史目录和其他库不构成身份证据。"""
     import ntpath
-    candidates = [p for p in paths if re.search(r'\\\d+\\Data\\message\.db$', p, re.IGNORECASE)]
+    candidates = [p for p in paths if _ACCOUNT_MESSAGE_PATH_END.search(p)]
     if any(not re.match(r'^[A-Za-z]:\\', p) for p in candidates):
         return {'ok': False, 'error': 'ACCOUNT_UNAVAILABLE'}
     matches = {ntpath.normcase(ntpath.normpath(p)): p for p in candidates}
@@ -3043,8 +3058,8 @@ def _account_from_message_paths(pid, paths):
 
 def cmd_active_account(pid):
     """只查询操作主窗口所属 WXWork 的磁盘句柄路径，不读库内容/进程内存，不提权。
-    持有进程句柄直到枚举结束；任一文件路径无法确认或进程已退出均不返回部分证据。
-    句柄在枚举后失效时重取一次完整快照。
+    持有进程句柄直到枚举结束；仅跳过已确认不相关的路径。
+    句柄失效时丢弃本轮路径，有限重取完整快照。
     ProcessHandleInformation (51) 避免扫描系统全部进程的句柄。
     """
     if sys.platform != 'win32':
@@ -3057,6 +3072,8 @@ def cmd_active_account(pid):
     class Entry(c.Structure):
         _fields_ = [('handle', w.HANDLE), ('handles', c.c_size_t), ('pointers', c.c_size_t),
                     ('access', w.ULONG), ('type', w.ULONG), ('attrs', w.ULONG), ('reserved', w.ULONG)]
+    class UnicodeString(c.Structure):
+        _fields_ = [('length', w.USHORT), ('maximum_length', w.USHORT), ('buffer', c.c_void_p)]
     k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
     k.OpenProcess.restype = w.HANDLE
     k.CloseHandle.argtypes = [w.HANDLE]
@@ -3064,13 +3081,21 @@ def cmd_active_account(pid):
     k.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
     k.GetFileType.argtypes = [w.HANDLE]
     k.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+    k.GetFinalPathNameByHandleW.restype = w.DWORD
     k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
     k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
     nt.NtQueryInformationProcess.argtypes = [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
+    nt.NtQueryObject.argtypes = [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
     proc = k.OpenProcess(0x440, False, pid)  # QUERY_INFORMATION | DUP_HANDLE
     if not proc:
         return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
     try:
+        def process_error():
+            exit_code = w.DWORD()
+            if not k.GetExitCodeProcess(proc, c.byref(exit_code)):
+                return 'HANDLE_QUERY_FAILED'
+            return None if exit_code.value == 259 else 'PROCESS_EXITED'  # STILL_ACTIVE
+
         image = c.create_unicode_buffer(32768)
         length = w.DWORD(len(image))
         if not k.QueryFullProcessImageNameW(proc, 0, image, c.byref(length)) or os.path.basename(image.value).lower() != 'wxwork.exe':
@@ -3092,9 +3117,53 @@ def cmd_active_account(pid):
                 size = max(size * 2, needed.value)
             raise OSError('HANDLE_QUERY_FAILED')
         # 对象类型索引由本机运行态取得，不硬编码；非文件对象有些不能 DuplicateHandle。
-        with open(__file__, 'rb') as own_file:
-            own_handle = msvcrt.get_osfhandle(own_file.fileno())
-            file_type = next(e.type for e in snapshot(k.GetCurrentProcess()) if e.handle == own_handle)
+        try:
+            with open(__file__, 'rb') as own_file:
+                own_handle = msvcrt.get_osfhandle(own_file.fileno())
+                file_type = next((e.type for e in snapshot(k.GetCurrentProcess()) if e.handle == own_handle), None)
+        except OSError:
+            file_type = None
+        if file_type is None:
+            return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
+
+        def is_raw_volume(handle):
+            buf = c.create_string_buffer(4096)
+            if nt.NtQueryObject(handle, 1, buf, len(buf), None) != 0:  # ObjectNameInformation
+                return False
+            name = UnicodeString.from_buffer(buf)
+            unit = c.sizeof(w.WCHAR)
+            start = c.addressof(buf)
+            # 对象名只识别纯设备卷，不能替代文件的规范路径。
+            if (not name.length or name.length % unit or not name.buffer or name.buffer < start
+                    or name.buffer + name.length > start + len(buf)):
+                return False
+            return re.fullmatch(r'\\Device\\HarddiskVolume[0-9]+\\?',
+                                c.wstring_at(name.buffer, name.length // unit), re.IGNORECASE) is not None
+
+        unavailable_path_errors = (1, 3, 5, 50)  # INVALID_FUNCTION, PATH_NOT_FOUND, ACCESS_DENIED, NOT_SUPPORTED
+        def final_path(handle):
+            path = c.create_unicode_buffer(32768)
+            c.set_last_error(0)
+            n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)  # VOLUME_NAME_DOS
+            if not n:
+                dos_error = c.get_last_error()
+                if dos_error not in unavailable_path_errors:
+                    raise c.WinError(dos_error)
+                c.set_last_error(0)
+                n = k.GetFinalPathNameByHandleW(handle, path, len(path), 2)  # VOLUME_NAME_NT
+                if not n:
+                    nt_error = c.get_last_error()
+                    if nt_error in unavailable_path_errors and is_raw_volume(handle):
+                        return None
+                    raise c.WinError(nt_error)
+                if (n < len(path) and re.match(r'^\\Device\\[^\\]+(?:\\|$)', path.value, re.IGNORECASE)
+                        and not _ACCOUNT_MESSAGE_PATH_END.search(path.value.rstrip('\\'))):
+                    return None
+                raise OSError('HANDLE_QUERY_FAILED')
+            if n >= len(path):
+                raise OSError('HANDLE_QUERY_FAILED')
+            return path.value
+
         def collect_paths(entries):
             paths = []
             for entry in entries:
@@ -3112,37 +3181,35 @@ def cmd_active_account(pid):
                         raise c.WinError(file_error)
                     if file_kind != 1:  # FILE_TYPE_DISK；跳过管道，避免路径查询阻塞
                         continue
-                    path = c.create_unicode_buffer(32768)
-                    c.set_last_error(0)
-                    n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)
-                    if not n:
-                        raise c.WinError(c.get_last_error())
-                    if n >= len(path):
-                        raise OSError('HANDLE_QUERY_FAILED')
-                    value = path.value
+                    value = final_path(handle)
+                    if value is None:
+                        continue
                     if value.startswith('\\\\?\\UNC\\'):
                         value = '\\\\' + value[8:]
                     elif value.startswith('\\\\?\\'):
                         value = value[4:]
-                    if re.search(r'\\\d+\\Data\\message\.db$', value, re.IGNORECASE) and not os.path.isfile(value):
+                    if _ACCOUNT_MESSAGE_PATH_END.search(value) and not os.path.isfile(value):
                         raise OSError('HANDLE_QUERY_FAILED')
                     paths.append(value)
                 finally:
                     k.CloseHandle(handle)
             return paths
 
-        for attempt in range(2):
-            entries = snapshot(proc)
+        for attempt in range(4):
             try:
-                paths = collect_paths(entries)
+                paths = collect_paths(snapshot(proc))
                 break
             except OSError as error:
+                failure = process_error()
+                if failure:
+                    return {'ok': False, 'error': failure}
                 # ERROR_INVALID_HANDLE：快照里的句柄已失效，丢弃本轮全部路径，重扫同一进程。
-                if attempt or getattr(error, 'winerror', None) != 6:
+                if attempt == 3 or getattr(error, 'winerror', None) != 6:
                     return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-        exit_code = w.DWORD()
-        if not k.GetExitCodeProcess(proc, c.byref(exit_code)) or exit_code.value != 259:
-            return {'ok': False, 'error': 'PROCESS_EXITED'}
+                time.sleep(0.02)
+        failure = process_error()
+        if failure:
+            return {'ok': False, 'error': failure}
         return _account_from_message_paths(pid, paths)
     finally:
         k.CloseHandle(proc)

@@ -5,6 +5,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $DriverDir 'm
 if ($errors.Count) { throw ($errors | Out-String) }
 $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-DriverMain'},$true)[0]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
+. (Join-Path $DriverDir '_send-points.ps1')
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Resolve-WeComMainWindow { return 101 }
 function Get-WeComWindowInfo { param($Hwnd) return @{X=100;Y=200;W=1000;H=800} }
@@ -20,9 +21,6 @@ function Invoke-WeComCalibration { param($SelfName,$ArtifactDir)
 function Open-WeComNamedChat { param($Hwnd,$Name) [void]$script:actions.Add('search:'+$Name) }
 function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
     [void]$script:actions.Add('copy-title');return $script:title }
-function Test-WeComSendTitleMatch { param($Title,$Expected,[switch]$RequireWechat,[switch]$Group)
-    return $Title -eq $Expected
-}
 function Set-WeComTextSendForeground { param($Hwnd) [void]$script:actions.Add('activate') }
 function Enter-WeComTextComposer { param($Main,$Point) [void]$script:actions.Add('click-input'); return $true }
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
@@ -40,10 +38,11 @@ function Send-WeComEnter { param($Hwnd,[switch]$PassThru) [void]$script:actions.
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
 function Write-DriverLog { param($Message) }
-function Run-Scenario([bool]$Cached,[string]$Title,[string]$Text='hello') {
+function Run-Scenario([bool]$Cached,[string]$Title,[string]$Text='hello',[string]$Name='Peer',[bool]$AllowPlain=$false) {
     $script:actions=New-Object Collections.ArrayList
     $script:cache=$Cached;$script:title=$Title
-    $TargetName='Peer';$Subtitle='';$Section='contact';$SelfName='Self';$ArtifactDir=$env:TEMP
+    $TargetName=$Name;$Subtitle='';$Section='contact';$SelfName='Self';$ArtifactDir=$env:TEMP
+    $AllowPlainWechatTitle=$AllowPlain
     $SkipVerify=$true
     $result=$null;$failure=''
     try { $result=& $body } catch { $failure=$_.Exception.Message }
@@ -60,6 +59,15 @@ try {
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
     Assert-True ($r.actions[0] -eq 'activate' -and $r.actions[1] -eq 'calibrate:Self') 'calibration must use verified self display name after activation'
     Assert-True (@($r.actions | Where-Object {$_ -eq 'paste'}).Count -eq 1) 'multiline also pastes once'
+    $r=Run-Scenario $true 'Peer' 'hello' 'Peer@微信' $true
+    Assert-True ($r.failure -eq '' -and $r.actions -contains 'enter') 'a proven unique WeChat target may send when double-click copied only the name'
+    Assert-True (Test-Path -LiteralPath $script:cachePath) 'a valid plain title must preserve calibration'
+    $r=Run-Scenario $true 'Peer' 'hello' 'Peer@微信'
+    Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_AMBIGUOUS|*') 'an unproven plain title must reject before input'
+    Assert-True ($r.actions -notcontains 'click-input' -and $r.actions -notcontains 'enter') 'same-name plain title must not affect another conversation'
+    Assert-True (Test-Path -LiteralPath $script:cachePath) 'ambiguity does not invalidate the proven coordinates'
+    $r=Run-Scenario $true 'Peer @微信' 'hello' 'Peer@微信'
+    Assert-True ($r.failure -eq '' -and $r.actions -contains 'enter') 'an explicitly marked title remains valid without a plain-name grant'
     $r=Run-Scenario $true 'Wrong'
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*') 'wrong title must reject before input'
     Assert-True (@($r.actions | Where-Object {$_ -eq 'clear' -or $_ -eq 'enter'}).Count -eq 0) 'wrong title must not clear or send'

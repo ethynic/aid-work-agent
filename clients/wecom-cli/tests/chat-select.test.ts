@@ -96,3 +96,36 @@ test('联系人标题只接受全名或两个明确微信后缀，拒绝同前�
     artifactDirFn: () => root, runDriverFn: async () => ({ title: '陆伟@微信' }) })
   assert.equal((await op.execute({ target_ref: contactRef }, ctx)).code, 'OK')
 })
+
+test('明确微信后缀的选择只接受同一唯一目录目标和可识别的复制形式', async () => {
+  for (const title of ['陆伟', '陆伟@微信', '陆伟 @微信']) {
+    const op = createWecomChatSelectOperation({ verifyRefFn, artifactDirFn: () => root,
+      readCatalogFn: async args => {
+        assert.equal(args.query, '陆伟', '目录复核必须使用与窗口一致的搜索词')
+        return { message: '', data: { self_user_id: 'account', self_name: '本人', match_count: 1,
+          candidates: [{ name: '陆伟@微信', section: '联系人' }] } }
+      },
+      runDriverFn: async opts => {
+        assert.ok(opts.args?.includes('-AllowPlainWechatTitle'))
+        return { title }
+      } })
+    const target_ref = createTargetRef('陆伟@微信', 'contact', '', { keyDir, account: 'account' })
+    assert.equal((await op.execute({ target_ref }, ctx)).code, 'OK')
+  }
+  const op = createWecomChatSelectOperation({ verifyRefFn, readCatalogFn: catalog('陆伟'),
+    runDriverFn: async () => { assert.fail('不允许把另一纯名目录候选当作引用的微信联系人') } })
+  const target_ref = createTargetRef('陆伟@微信', 'contact', '', { keyDir, account: 'account' })
+  assert.equal((await op.execute({ target_ref }, ctx)).code, 'TARGET_REF_STALE')
+})
+
+test('群名的字面微信后缀仍参与目录搜索及全等核对', async () => {
+  const op = createWecomChatSelectOperation({ verifyRefFn, artifactDirFn: () => root,
+    readCatalogFn: async args => {
+      assert.equal(args.query, '售前客服群@微信')
+      return catalog('售前客服群@微信')()
+    }, runDriverFn: async opts => {
+      assert.equal(opts.args?.includes('-AllowPlainWechatTitle'), false)
+      return { title: '售前客服群' }
+    } })
+  assert.equal((await op.execute({ target_ref: ref('account', '售前客服群@微信') }, ctx)).code, 'UI_CHANGED')
+})

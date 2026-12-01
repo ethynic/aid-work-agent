@@ -198,6 +198,8 @@
 | 20261118-1051 | 微信 CLI 环境诊断与窗口恢复 | ✅ 已完成开发，后台、最小化和托盘窗口恢复通过真机验证。 | [设计](design/weixin/weixin-cli-design.md#15-环境诊断与窗口恢复) | — |
 | 20261201-1449 | 企微最小化和通知区恢复 | ✅ 已完成开发，独测通过，待真实企微通知区验收。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w35-恢复最小化与通知区隐藏的企业微信2026-12-01) |
 | 20261201-1621 | 企微只读群标题复制 | ✅ 已完成开发，双击复制及标定缓存保留通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w37-只读群标题双击回退2026-12-01) |
+| 20261201-wecom-title-feedback | 企微微信单聊标题回读 | ✅ 已完成开发，唯一个人微信会话可使用复制出的纯姓名。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w39-微信单聊标题回读2026-12-01) |
+| 20261201-wecom-handle-feedback | 企微原始卷句柄兼容 | ✅ 已完成开发，已证实无关的磁盘句柄不会干扰唯一账号确认。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p18b-无-dos-路径的磁盘句柄与失效快照2026-12-01) |
 | 20261201-1510 | 企微标定几何适配 | ✅ 已完成开发，宽窗口和拉高输入区回归通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w36-标定几何适配宽窗口与拉高的输入区2026-12-01) |
 | 20261201-1528 | 企微发送后只读回查容错 | ✅ 已完成开发，瞬态续查与换行比对回归通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-scheduled-send.md#p54发送后只读回查容错) |
 | 20261201-1545 | 企微本地消息 Unicode 文本兼容 | ✅ 已完成开发，Unicode 回查和旧游标续读通过。 | [设计](design/wecom/wecom-cli-localdb-design.md#p16-本地消息-unicode-文本兼容2026-12-01) | [计划](plans/plan-wecom-cli-localdb.md#p16-本地消息-unicode-文本兼容2026-12-01) |

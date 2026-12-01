@@ -339,7 +339,7 @@ function Test-WeComTitleMatch {
     param([string]$Title, [string]$Expected, [switch]$RequireWechat, [switch]$Group)
     if ($Group) { return [string]::Equals($Title, $Expected, [StringComparison]::Ordinal) }
     if ($RequireWechat) {
-        $name = $Expected -replace '@微信$', ''
+        $name = $Expected -replace ' ?@微信$', ''
         return [string]::Equals($Title, ($name + '@微信'), [StringComparison]::Ordinal) -or
             [string]::Equals($Title, ($name + ' @微信'), [StringComparison]::Ordinal)
     }
@@ -347,13 +347,16 @@ function Test-WeComTitleMatch {
 }
 
 function Test-WeComSendTitleMatch {
-    param([string]$Title, [string]$Expected, [string]$Section)
-    # 与 chat-select 一致：先严格全等；只有联系人可再接受两种完整微信后缀。
-    $matched = Test-WeComTitleMatch -Title $Title -Expected $Expected -Group:($Section -eq 'group')
-    if (-not $matched -and $Section -eq 'contact') {
-        $matched = Test-WeComTitleMatch -Title $Title -Expected $Expected -RequireWechat
+    param([string]$Title, [string]$Expected, [string]$Section, [string]$Subtitle = '', [switch]$AllowPlainWechatTitle)
+    if ($Section -ne 'contact') { return Test-WeComTitleMatch -Title $Title -Expected $Expected }
+    $name = $Expected -replace ' ?@微信$', ''
+    if (-not $name) { return $false }
+    $explicitWechat = $name -cne $Expected -or $Subtitle.Trim() -ceq '微信联系人'
+    if ((!$explicitWechat -or $AllowPlainWechatTitle) -and
+            [string]::Equals($Title, $name, [StringComparison]::Ordinal)) {
+        return $true
     }
-    return $matched
+    return Test-WeComTitleMatch -Title $Title -Expected $Expected -RequireWechat
 }
 
 function Initialize-WeComSearchFocusWin32 {
