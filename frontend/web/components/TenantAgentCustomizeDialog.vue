@@ -1,26 +1,26 @@
 <template>
-  <BaseModal v-model="visible" :title="`定制 - ${displayName}`" size="xl">
+  <BaseModal v-model="visible" :title="$t('saasMisc.customize.title', { name: displayName })" size="xl">
     <div class="space-y-5">
       <!-- 基础信息 -->
       <section>
-        <h4 class="text-sm font-semibold text-default mb-2">基础信息</h4>
+        <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.basic') }}</h4>
         <div>
-          <label class="text-xs text-muted mb-1 block">显示名（留空继承父定义）</label>
-          <BaseInput v-model="form.display_name" size="sm" class="w-1/4 min-w-56" placeholder="留空则使用默认名称" :disabled="saving" />
+          <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.displayName') }}</label>
+          <BaseInput v-model="form.display_name" size="sm" class="w-1/4 min-w-56" :placeholder="$t('saasMisc.customize.displayNamePlaceholder')" :disabled="saving" />
         </div>
       </section>
 
       <!-- LLM 配置覆盖（仅平台开通「允许修改LLM提供者」的租户可见） -->
       <section v-if="llmEditAllowed">
-        <h4 class="text-sm font-semibold text-default mb-2">LLM 配置覆盖</h4>
+        <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.llmSection') }}</h4>
         <p class="text-xs text-muted mb-2 leading-relaxed">
-          指定该数字员工使用的 LLM 提供者与各提供者模型；留空继承父定义/全局默认配置。
+          {{ $t('saasMisc.customize.llmIntro') }}
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-2">
           <div>
-            <label class="text-xs text-muted mb-1 block">LLM 提供者</label>
+            <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.llmProvider') }}</label>
             <BaseSelect v-model="form.llm_provider" size="sm" class="w-1/4 min-w-56" :disabled="saving">
-              <option value="">留空（继承父定义）</option>
+              <option value="">{{ $t('saasMisc.customize.providerInherit') }}</option>
               <option value="deepseek">deepseek</option>
               <option value="qwen">qwen</option>
               <option value="zhipu">zhipu</option>
@@ -28,14 +28,14 @@
           </div>
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">各 Provider Model 覆盖</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasMisc.customize.modelOverrides') }}</label>
           <div class="bg-canvas rounded-lg p-2 space-y-1.5">
             <div v-for="p in LLM_PROVIDERS" :key="p" class="grid grid-cols-[80px_280px] items-center gap-2">
               <span class="text-xs text-muted">{{ p }}</span>
               <input
                 v-model="form.llm_model_codes[p]"
                 type="text"
-                placeholder="留空用全局默认"
+                :placeholder="$t('saasMisc.customize.modelPlaceholder')"
                 :disabled="saving"
                 :class="modelCodeErrors[p] ? 'border-danger-500 focus:border-danger-500' : ''"
                 @input="sanitizeModelCode(p, $event)"
@@ -43,7 +43,7 @@
               />
             </div>
             <p v-if="modelCodeErrorText" class="text-[11px] text-danger-500">{{ modelCodeErrorText }}</p>
-            <p class="text-[11px] text-muted">模型名留空使用全局默认；填写后该 provider 的调用改用此模型。</p>
+            <p class="text-[11px] text-muted">{{ $t('saasMisc.customize.modelHint') }}</p>
           </div>
         </div>
       </section>
@@ -51,7 +51,7 @@
       <!-- 扩展提示词 -->
       <section>
         <div class="flex items-center justify-between gap-3 mb-2">
-          <h4 class="text-sm font-semibold text-default">扩展提示词</h4>
+          <h4 class="text-sm font-semibold text-default">{{ $t('saasMisc.customize.extraPrompt') }}</h4>
           <BaseButton
             v-if="hasPreviousExtra"
             intent="secondary"
@@ -60,20 +60,20 @@
             :disabled="saving || rollbackLoading"
             @click="handleRollback"
           >
-            {{ rollbackLoading ? '回退中...' : '回退上一版' }}
+            {{ rollbackLoading ? $t('saasMisc.customize.rollingBack') : $t('saasMisc.customize.rollback') }}
           </BaseButton>
         </div>
         <!-- 帮助文案与《智能体后台操作指引》4.2 同步：定制能力变化时须同步更新 -->
         <p class="text-xs text-muted mb-2 leading-relaxed">
-          相当于给智能体写一份「工作说明书」：写清它要做哪些事情、怎么做；追加到该数字员工系统提示词末尾，留空使用默认配置。
+          {{ $t('saasMisc.customize.extraIntro') }}
         </p>
         <HelpExpand class="mb-2">
-          <p class="mb-2">内容没有固定限制，可从以下维度描述：</p>
+          <p class="mb-2">{{ $t('saasMisc.customize.guideIntro') }}</p>
           <table class="w-full text-xs border-collapse">
             <thead>
               <tr class="border-b border-default text-left">
-                <th class="py-1.5 pr-3 font-medium text-default whitespace-nowrap align-top">常见维度</th>
-                <th class="py-1.5 font-medium text-default align-top">可写内容</th>
+                <th class="py-1.5 pr-3 font-medium text-default whitespace-nowrap align-top">{{ $t('saasMisc.customize.guideDim') }}</th>
+                <th class="py-1.5 font-medium text-default align-top">{{ $t('saasMisc.customize.guideExample') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -93,7 +93,7 @@
           show-char-count
           enable-preview
           :disabled="saving"
-          placeholder="例如：&#10;- 回复中必须使用「贵司」而非「你」&#10;- 所有报价保留两位小数"
+          :placeholder="$t('saasMisc.customize.extraPlaceholder')"
         />
       </section>
 
@@ -101,10 +101,9 @@
       <section>
         <div class="flex items-start justify-between gap-3 mb-2">
           <div class="min-w-0">
-            <h4 class="text-sm font-semibold text-default">模板文件</h4>
+            <h4 class="text-sm font-semibold text-default">{{ $t('saasMisc.customize.templates') }}</h4>
             <p class="text-xs text-muted mt-1 leading-relaxed">
-              上传后系统会在提示词末尾自动追加「相关模板位置信息」，数字员工可按 file_id 调用文档工具套用模板；点击模板名称可下载。
-              Excel 模板可自动填充内容（如报价单中的金额），Word、PDF 模板原样发送；什么场景用哪个模板，在扩展提示词中说明即可。
+              {{ $t('saasMisc.customize.templatesIntro') }}
             </p>
           </div>
           <BaseButton
@@ -114,18 +113,18 @@
             :disabled="templateUploading"
             @click="showAddTemplate = !showAddTemplate"
           >
-            {{ showAddTemplate ? '取消' : '+ 添加模板' }}
+            {{ showAddTemplate ? $t('common.button.cancel') : $t('saasMisc.customize.addTemplate') }}
           </BaseButton>
         </div>
 
         <!-- 添加模板表单 -->
         <div v-if="showAddTemplate" class="mb-3 p-3 bg-canvas rounded-lg border border-default space-y-3">
           <div>
-            <label class="text-sm text-muted mb-1 block">模板名称 <span class="text-danger-500">*</span></label>
-            <BaseInput v-model="newTemplateName" placeholder="如：标准报价单" :disabled="templateUploading" />
+            <label class="text-sm text-muted mb-1 block">{{ $t('saasMisc.customize.templateName') }} <span class="text-danger-500">*</span></label>
+            <BaseInput v-model="newTemplateName" :placeholder="$t('saasMisc.customize.templateNamePlaceholder')" :disabled="templateUploading" />
           </div>
           <div>
-            <label class="text-sm text-muted mb-1 block">模板文件 <span class="text-danger-500">*</span></label>
+            <label class="text-sm text-muted mb-1 block">{{ $t('saasMisc.customize.templateFile') }} <span class="text-danger-500">*</span></label>
             <div class="flex gap-2">
               <button
                 type="button"
@@ -136,16 +135,16 @@
                 <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4" />
                 </svg>
-                <span class="truncate">{{ selectedFile ? selectedFile.name : '选择模板文件' }}</span>
+                <span class="truncate">{{ selectedFile ? selectedFile.name : $t('saasMisc.customize.chooseFile') }}</span>
               </button>
               <BaseButton
                 :disabled="templateUploading || !newTemplateName.trim() || !selectedFile"
                 @click="handleUploadTemplate"
               >
-                {{ templateUploading ? '上传中...' : '上传' }}
+                {{ templateUploading ? $t('saasMisc.customize.uploading') : $t('common.button.upload') }}
               </BaseButton>
             </div>
-            <p class="text-xs text-muted mt-1">名称与文件均为必填；支持 .docx / .xlsx / .pptx / .pdf / .md / .txt / .csv</p>
+            <p class="text-xs text-muted mt-1">{{ $t('saasMisc.customize.uploadRules') }}</p>
             <input
               ref="templateFileInput"
               type="file"
@@ -157,8 +156,8 @@
         </div>
 
         <!-- 模板列表 -->
-        <div v-if="templatesLoading" class="py-3 text-center text-xs text-muted">加载中...</div>
-        <div v-else-if="templates.length === 0" class="py-3 text-center text-xs text-muted">暂无模板文件，点击右上角「+ 添加模板」上传</div>
+        <div v-if="templatesLoading" class="py-3 text-center text-xs text-muted">{{ $t('common.state.loading') }}</div>
+        <div v-else-if="templates.length === 0" class="py-3 text-center text-xs text-muted">{{ $t('saasMisc.customize.templatesEmpty') }}</div>
         <div v-else class="space-y-2">
           <div
             v-for="t in templates"
@@ -172,11 +171,11 @@
               <button
                 type="button"
                 class="block max-w-full text-sm text-primary-600 hover:text-primary-700 hover:underline truncate text-left disabled:opacity-50 disabled:no-underline"
-                :title="`下载 ${t.original_name || t.name}`"
+                :title="$t('saasMisc.customize.downloadTip', { name: t.original_name || t.name })"
                 :disabled="!!downloadingId"
                 @click="handleDownloadTemplate(t)"
               >
-                {{ downloadingId === t.file_id ? '下载中...' : t.name }}
+                {{ downloadingId === t.file_id ? $t('saasMisc.customize.downloading') : t.name }}
               </button>
               <p class="text-xs text-muted truncate">
                 {{ t.original_name || '-' }} · {{ formatSize(t.size_bytes) }} · {{ t.file_id }}
@@ -189,7 +188,7 @@
               :disabled="templateDeleting"
               @click="handleDeleteTemplate(t.file_id)"
             >
-              删除
+              {{ $t('common.button.delete') }}
             </BaseButton>
           </div>
         </div>
@@ -197,23 +196,23 @@
 
       <!-- 知识库栏目 -->
       <section>
-        <h4 class="text-sm font-semibold text-default mb-2">知识库栏目</h4>
+        <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.kbSection') }}</h4>
         <p class="text-xs text-muted mb-2 leading-relaxed">
-          该数字员工可检索的知识库栏目与共享来源，统一在知识库页面维护。
+          {{ $t('saasMisc.customize.kbIntro') }}
         </p>
         <BaseButton intent="secondary" size="sm" @click="openKnowledgePage">
-          跳转知识库
+          {{ $t('saasMisc.customize.gotoKb') }}
         </BaseButton>
       </section>
 
       <!-- 空态简介与快捷按钮 -->
       <section>
-        <h4 class="text-sm font-semibold text-default mb-2">新会话简介与快捷按钮</h4>
+        <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.greetingSection') }}</h4>
         <p class="text-xs text-muted mb-2 leading-relaxed">
-          覆盖该数字员工新会话页展示的能力摘要与快捷操作按钮；留空由 AI 自动生成。
+          {{ $t('saasMisc.customize.greetingIntro') }}
         </p>
         <div class="mb-3">
-          <label class="text-sm text-muted mb-1 block">能力摘要（留空 AI 生成）</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasMisc.customize.summaryLabel') }}</label>
           <textarea
             v-model="form.greeting_summary"
             rows="2"
@@ -224,25 +223,25 @@
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div v-for="(p, i) in greetingPrompts" :key="i" class="space-y-2">
-            <label class="text-sm text-muted mb-0 block">快捷按钮 {{ i + 1 }}（留空不显示）</label>
-            <BaseInput v-model="p.label" placeholder="按钮文案，≤6 字" maxlength="20" :disabled="saving" />
-            <BaseInput v-model="p.message" placeholder="点击后发送的完整指令" maxlength="200" :disabled="saving" />
+            <label class="text-sm text-muted mb-0 block">{{ $t('saasMisc.customize.quickPromptLabel', { n: i + 1 }) }}</label>
+            <BaseInput v-model="p.label" :placeholder="$t('saasMisc.customize.quickPromptLabelPh')" maxlength="20" :disabled="saving" />
+            <BaseInput v-model="p.message" :placeholder="$t('saasMisc.customize.quickPromptMsgPh')" maxlength="200" :disabled="saving" />
           </div>
         </div>
       </section>
 
       <!-- 复制为副本：按钮在页面底部 footer，此处仅放说明（帮助文案与《智能体后台操作指引》4.3 同步） -->
       <section>
-        <h4 class="text-sm font-semibold text-default mb-2">复制为副本</h4>
+        <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.copySection') }}</h4>
         <p class="text-xs text-muted mb-2 leading-relaxed">
-          在页面底部填写副本显示名并点击「复制为副本」，可在不改变智能体能力的前提下，创建出配置独立的新智能体（名称、简介、知识库和话术可单独设置）。
+          {{ $t('saasMisc.customize.copyIntro') }}
         </p>
-        <HelpExpand label="什么场景适合复制？">
+        <HelpExpand :label="$t('saasMisc.customize.copyScenesLabel')">
           <ul class="list-disc pl-4 space-y-1">
-            <li><span class="text-default font-medium">一套能力、多条业务线</span>：如已购买旅游咨询智能体，可复制出「北京旅游咨询」「贵州旅游咨询」，各自挂接不同的知识库</li>
-            <li><span class="text-default font-medium">同一业务、不同客群</span>：如散客咨询、研学团咨询各有不同话术，可各复制一个分别配置</li>
-            <li><span class="text-default font-medium">绑定不同渠道</span>：复制出的新智能体可单独绑定到不同的渠道客服账号</li>
-            <li><span class="text-default font-medium">放心试新配置</span>：想调整知识库或话术时，复制一份再改，不影响原智能体</li>
+            <li><span class="text-default font-medium">{{ $t('saasMisc.customize.scenes.s1Lead') }}</span>{{ $t('saasMisc.customize.scenes.s1Body') }}</li>
+            <li><span class="text-default font-medium">{{ $t('saasMisc.customize.scenes.s2Lead') }}</span>{{ $t('saasMisc.customize.scenes.s2Body') }}</li>
+            <li><span class="text-default font-medium">{{ $t('saasMisc.customize.scenes.s3Lead') }}</span>{{ $t('saasMisc.customize.scenes.s3Body') }}</li>
+            <li><span class="text-default font-medium">{{ $t('saasMisc.customize.scenes.s4Lead') }}</span>{{ $t('saasMisc.customize.scenes.s4Body') }}</li>
           </ul>
         </HelpExpand>
       </section>
@@ -257,9 +256,9 @@
       <div class="w-full flex items-center gap-2">
         <!-- 副本实例操作：复制来源可为基础员工或本租户实例（克隆其覆盖项） -->
         <BaseButton intent="secondary" size="sm" :disabled="copying" @click="handleCopy">
-          {{ copying ? '复制中...' : '复制为副本' }}
+          {{ copying ? $t('saasMisc.customize.copying') : $t('saasMisc.customize.copyAsCopy') }}
         </BaseButton>
-        <BaseInput v-model="copyName" placeholder="副本显示名" size="sm" class="w-40" :disabled="copying" />
+        <BaseInput v-model="copyName" :placeholder="$t('saasMisc.customize.copyNamePlaceholder')" size="sm" class="w-40" :disabled="copying" />
         <BaseButton
           v-if="isCopy"
           intent="danger-ghost"
@@ -267,35 +266,35 @@
           :disabled="deleting"
           @click="handleDelete"
         >
-          {{ deleting ? '删除中...' : '删除副本' }}
+          {{ deleting ? $t('common.state.deleting') : $t('saasMisc.customize.deleteCopy') }}
         </BaseButton>
         <div class="flex-1" />
-        <BaseButton intent="secondary" @click="handleClose">取消</BaseButton>
+        <BaseButton intent="secondary" @click="handleClose">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="saving" @click="handleSave">
-          {{ saving ? '保存中...' : '保存' }}
+          {{ saving ? $t('common.state.saving') : $t('common.button.save') }}
         </BaseButton>
       </div>
     </template>
   </BaseModal>
 
   <!-- 回退上一版确认：展示上一版全文预览（上一版为空 = 回退后使用默认配置） -->
-  <BaseModal v-model="showRollbackConfirm" title="回退上一版" size="lg" :show-fullscreen="false">
+  <BaseModal v-model="showRollbackConfirm" :title="$t('saasMisc.customize.rollbackTitle')" size="lg" :show-fullscreen="false">
     <div class="space-y-3">
       <template v-if="previousExtra?.content">
         <p class="text-sm text-muted">
-          将回退到上一版 V{{ previousExtra?.version }}，回退后立即生效，内容预览如下：
+          {{ $t('saasMisc.customize.rollbackPreview', { version: previousExtra?.version }) }}
         </p>
         <pre class="max-h-[50vh] overflow-auto bg-canvas rounded-lg p-3 text-xs text-default whitespace-pre-wrap font-mono">{{ previousExtra?.content }}</pre>
       </template>
       <p v-else class="text-sm text-muted">
-        上一版（V{{ previousExtra?.version }}）为空：回退后该数字员工将使用默认配置（清除扩展提示词），立即生效。
+        {{ $t('saasMisc.customize.rollbackEmptyPrev', { version: previousExtra?.version }) }}
       </p>
     </div>
     <template #footer>
       <div class="w-full flex items-center justify-end gap-2">
-        <BaseButton intent="secondary" :disabled="rollbackLoading" @click="showRollbackConfirm = false">取消</BaseButton>
+        <BaseButton intent="secondary" :disabled="rollbackLoading" @click="showRollbackConfirm = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="rollbackLoading" @click="confirmRollback">
-          {{ rollbackLoading ? '回退中...' : '确认回退' }}
+          {{ rollbackLoading ? $t('saasMisc.customize.rollingBack') : $t('saasMisc.customize.confirmRollback') }}
         </BaseButton>
       </div>
     </template>
@@ -313,6 +312,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -356,6 +356,8 @@ const emit = defineEmits<{
   /** 保存/复制/删除成功后通知父页面刷新列表 */
   changed: []
 }>()
+
+const { t } = useI18n()
 
 const visible = computed({
   get: () => props.modelValue,
@@ -420,7 +422,7 @@ function sanitizeModelCode(provider: string, e: Event) {
   const cleaned = raw.replace(ASCII_VISIBLE_RE, '')
   if (cleaned !== raw) {
     const removed = [...new Set(raw.replace(/[\x21-\x7E]/g, ''))]
-    modelCodeErrors.value[provider] = `已移除非法字符 ${removed.join(' ')}`
+    modelCodeErrors.value[provider] = t('saasMisc.customize.illegalChars', { chars: removed.join(' ') })
   } else {
     delete modelCodeErrors.value[provider]
   }
@@ -447,16 +449,19 @@ const greetingPrompts = ref<GreetingPrompt[]>([
 const copyName = ref('')
 
 // 扩展提示词填写指引维度（与《智能体后台操作指引》4.2 同步）
-const promptGuide = [
-  { dim: '工作流程', example: '先收集哪些信息，再做什么，最后产出什么（如先收集出行人数、天数、出发时间，再出行程方案）' },
-  { dim: '信息收集', example: '对话中需要向客户收集哪些信息，用什么方式引导' },
-  { dim: '服务范围', example: '只服务哪些业务，超出范围如何回应' },
-  { dim: '回复风格', example: '语气、篇幅、是否分点、是否使用口语' },
-  { dim: '模板使用规则', example: '什么场景用哪个模板；Excel 模板可自动填充（如报价单金额），Word/PDF 模板原样发送' },
-  { dim: '输出格式', example: '数据分析等结果的展示方式、字段要求、文件格式' },
-  { dim: '承诺边界', example: '哪些事情不能承诺、不能保证' },
-  { dim: '禁止事项', example: '明确不允许智能体做什么、不回答什么' },
-]
+const promptGuide = computed(() => ([
+  'workflow',
+  'infoCollection',
+  'serviceScope',
+  'replyStyle',
+  'templateRules',
+  'outputFormat',
+  'promiseBoundary',
+  'forbidden',
+] as const).map((k) => ({
+  dim: t(`saasMisc.customize.guide.${k}.dim`),
+  example: t(`saasMisc.customize.guide.${k}.example`),
+})))
 
 // ============== 模板文件状态 ==============
 const templates = ref<TemplateFile[]>([])
@@ -532,7 +537,7 @@ function handleFileSelect(e: Event) {
   const dotIdx = file.name.lastIndexOf('.')
   const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : ''
   if (!ALLOWED_TEMPLATE_EXTS.includes(ext)) {
-    errorMsg.value = `不支持的文件格式（仅支持 ${ALLOWED_TEMPLATE_EXTS.join(' / ')}）`
+    errorMsg.value = t('saasMisc.customize.unsupportedFormat', { exts: ALLOWED_TEMPLATE_EXTS.join(' / ') })
     return
   }
   selectedFile.value = file
@@ -551,10 +556,10 @@ async function handleUploadTemplate() {
       selectedFile.value = null
       showAddTemplate.value = false
     } else {
-      errorMsg.value = res.error || '上传失败'
+      errorMsg.value = res.error || t('saasMisc.customize.uploadFailed')
     }
   } catch (e: any) {
-    errorMsg.value = e.message || '上传失败'
+    errorMsg.value = e.message || t('saasMisc.customize.uploadFailed')
   } finally {
     templateUploading.value = false
   }
@@ -565,7 +570,7 @@ const templateDeleting = ref(false)
 
 async function handleDeleteTemplate(fileId: string) {
   if (templateDeleting.value) return
-  if (!confirm('确定删除该模板？')) return
+  if (!confirm(t('saasMisc.customize.confirmDeleteTemplate'))) return
   templateDeleting.value = true
   errorMsg.value = ''
   try {
@@ -573,29 +578,29 @@ async function handleDeleteTemplate(fileId: string) {
     if (res.success) {
       templates.value = res.data || []
     } else {
-      errorMsg.value = res.error || '删除失败'
+      errorMsg.value = res.error || t('saasMisc.customize.deleteFailed')
     }
   } catch (e: any) {
-    errorMsg.value = e.message || '删除失败'
+    errorMsg.value = e.message || t('saasMisc.customize.deleteFailed')
   } finally {
     templateDeleting.value = false
   }
 }
 
-// 点击模板名称下载：桌面端走受控保存，Web 端直链原生下载
-async function handleDownloadTemplate(t: TemplateFile) {
+// 点击模板名称下载：桌面端走受控保存，Web 端直链原生下载（参数名避开 i18n 的 t）
+async function handleDownloadTemplate(tpl: TemplateFile) {
   if (downloadingId.value) return
-  downloadingId.value = t.file_id
+  downloadingId.value = tpl.file_id
   try {
-    const url = resolveApiUrl(getTemplateDownloadUrl(t.file_id))
-    const fileName = t.original_name || t.name
+    const url = resolveApiUrl(getTemplateDownloadUrl(tpl.file_id))
+    const fileName = tpl.original_name || tpl.name
     if (window.agentDesktop) {
       await saveDownloadUrl(url, fileName, getAuthHeader())
       return
     }
     triggerNativeDownload(url, fileName)
   } catch (e: any) {
-    errorMsg.value = e.message || '模板下载失败'
+    errorMsg.value = e.message || t('saasMisc.customize.downloadFailed')
   } finally {
     downloadingId.value = ''
   }
@@ -603,7 +608,7 @@ async function handleDownloadTemplate(t: TemplateFile) {
 
 async function handleSave() {
   if (saving.value) return
-  if (!confirm('保存后提示词将立即生效，是否保存？')) return
+  if (!confirm(t('saasMisc.customize.confirmSave'))) return
   saving.value = true
   errorMsg.value = ''
   try {
@@ -634,10 +639,10 @@ async function handleSave() {
       ...llmFields,
     })
     emit('changed')
-    showNotice('新提示词已生效')
+    showNotice(t('saasMisc.customize.effective'))
     visible.value = false
   } catch (e: any) {
-    errorMsg.value = e.message || '保存失败'
+    errorMsg.value = e.message || t('saasMisc.customize.saveFailed')
   } finally {
     saving.value = false
   }
@@ -672,10 +677,10 @@ async function handleRollback() {
       showRollbackConfirm.value = true
     } else {
       hasPreviousExtra.value = false
-      errorMsg.value = '无可回退版本'
+      errorMsg.value = t('saasMisc.customize.noRollbackVersion')
     }
   } catch (e: any) {
-    errorMsg.value = e.message || '读取上一版失败'
+    errorMsg.value = e.message || t('saasMisc.customize.readPrevFailed')
   } finally {
     rollbackLoading.value = false
   }
@@ -690,10 +695,10 @@ async function confirmRollback() {
     showRollbackConfirm.value = false
     await loadInstance()
     await loadPreviousExtra()
-    showNotice(res.content ? '已回退' : '已回退，将使用默认配置')
+    showNotice(res.content ? t('saasMisc.customize.rolledBack') : t('saasMisc.customize.rolledBackDefault'))
     emit('changed')
   } catch (e: any) {
-    errorMsg.value = e.message || '回退失败'
+    errorMsg.value = e.message || t('saasMisc.customize.rollbackFailed')
   } finally {
     rollbackLoading.value = false
   }
@@ -703,7 +708,7 @@ async function handleCopy() {
   if (copying.value) return
   const name = copyName.value.trim()
   if (!name) {
-    errorMsg.value = '请填写副本显示名'
+    errorMsg.value = t('saasMisc.customize.copyNameRequired')
     return
   }
   copying.value = true
@@ -713,7 +718,7 @@ async function handleCopy() {
     emit('changed')
     visible.value = false
   } catch (e: any) {
-    errorMsg.value = e.message || '复制失败'
+    errorMsg.value = e.message || t('saasMisc.customize.copyFailed')
   } finally {
     copying.value = false
   }
@@ -721,7 +726,7 @@ async function handleCopy() {
 
 async function handleDelete() {
   if (deleting.value) return
-  if (!confirm('确定删除该副本？删除后新会话无法继续使用。')) return
+  if (!confirm(t('saasMisc.customize.confirmDeleteCopy'))) return
   deleting.value = true
   errorMsg.value = ''
   try {
@@ -729,7 +734,7 @@ async function handleDelete() {
     emit('changed')
     visible.value = false
   } catch (e: any) {
-    errorMsg.value = e.message || '删除失败'
+    errorMsg.value = e.message || t('saasMisc.customize.deleteFailed')
   } finally {
     deleting.value = false
   }

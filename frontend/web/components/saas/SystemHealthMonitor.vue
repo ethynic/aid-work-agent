@@ -2,16 +2,16 @@
   <div class="h-full flex flex-col bg-canvas">
     <!-- 标题栏 -->
     <div class="flex items-center justify-between px-6 py-4 bg-white border-b border-default shrink-0">
-      <h1 class="text-xl font-bold text-default">系统健康</h1>
+      <h1 class="text-xl font-bold text-default">{{ $t('health.title') }}</h1>
       <div class="flex items-center gap-3">
         <span v-if="lastUpdated" class="text-xs text-muted">
-          采集 {{ formatTs(overview?.snapshot?.collected_at) }} · 更新 {{ lastUpdated }}
+          {{ $t('health.collectedAt', { t: formatTs(overview?.snapshot?.collected_at), u: lastUpdated }) }}
         </span>
-        <BaseButton v-if="hasAnomaly" size="sm" intent="primary" @click="copyAnomalyInfo">复制异常信息</BaseButton>
+        <BaseButton v-if="hasAnomaly" size="sm" intent="primary" @click="copyAnomalyInfo">{{ $t('health.copyAnomaly') }}</BaseButton>
         <BaseButton size="sm" intent="secondary" @click="togglePolling">
-          {{ polling ? '暂停刷新' : '恢复刷新' }}
+          {{ polling ? $t('health.pauseRefresh') : $t('health.resumeRefresh') }}
         </BaseButton>
-        <BaseButton size="sm" intent="secondary" @click="loadAll">刷新</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="loadAll">{{ $t('common.button.refresh') }}</BaseButton>
       </div>
     </div>
 
@@ -25,7 +25,7 @@
       <!-- 告警扫描停滞横幅（runner-monitor 心跳缺失/超 3 分钟，告警链路风险） -->
       <div v-if="runner?.monitor_stalled"
         class="rounded-lg px-4 py-3 text-sm border bg-warning-50 border-warning-200 text-warning-800">
-        Runner 告警扫描已停滞{{ runner?.monitor_last_scan_at ? `（最近成功扫描 ${formatDateTimeWithSeconds(runner.monitor_last_scan_at)}）` : '' }}——超 30 分钟运行任务的告警可能不完整。
+        {{ $t('health.monitorStalledBanner', { suffix: runner?.monitor_last_scan_at ? $t('health.monitorStalledSuffix', { t: formatDateTimeWithSeconds(runner.monitor_last_scan_at) }) : '' }) }}
       </div>
 
       <!-- AI 研判横幅 -->
@@ -33,7 +33,7 @@
         :class="['rounded-lg px-4 py-4 border', assessmentBanner.cls]">
         <div class="flex items-start gap-3">
           <span :class="['shrink-0 text-xs font-medium px-2 py-0.5 rounded', assessmentBanner.tagCls]">
-            {{ overview?.assessment?.source === 'llm' ? 'AI 研判' : '规则判定' }}
+            {{ overview?.assessment?.source === 'llm' ? $t('health.aiAssessment') : $t('health.ruleJudgement') }}
           </span>
           <BaseBadge :class="['shrink-0', levelBadgeCls(overallLevel)]" :intent="levelIntent(overallLevel)">
             {{ levelLabel(overallLevel) }}
@@ -41,7 +41,7 @@
           <div class="min-w-0 flex-1">
             <div class="text-sm font-medium text-default">{{ overview?.assessment?.summary }}</div>
             <div v-if="overview?.assessment?.suggestion" class="text-xs text-muted mt-1">
-              建议：{{ overview?.assessment?.suggestion }}
+              {{ $t('health.suggestion', { text: overview?.assessment?.suggestion }) }}
             </div>
           </div>
         </div>
@@ -52,68 +52,68 @@
         <!-- Runner 负载卡 -->
         <div class="bg-white rounded-lg border border-default p-4">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-default">Runner 负载</h2>
+            <h2 class="text-sm font-semibold text-default">{{ $t('health.cardRunner') }}</h2>
             <BaseBadge :class="levelBadgeCls(runnerGroupLevel)" :intent="levelIntent(runnerGroupLevel)">
               {{ levelLabel(runnerGroupLevel) }}
             </BaseBadge>
           </div>
           <div class="space-y-2 text-sm">
             <div class="flex justify-between">
-              <span class="text-muted">执行体</span>
+              <span class="text-muted">{{ $t('health.rowWorkers') }}</span>
               <span class="text-default font-medium" :title="workerSlotTitle">
                 {{ workerOccupied ?? '-' }} / {{ workerCapacity ?? '-' }}
                 <span v-if="workerCapacity != null" class="text-muted text-xs">({{ slotConcurrency }} * {{ runner?.worker_replicas ?? '-' }})</span>
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">重工具服务</span>
+              <span class="text-muted">{{ $t('health.rowHeavyTools') }}</span>
               <span class="text-default font-medium" :title="heavyToolsTitle">
                 {{ heavyToolsLabel }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">排队</span>
+              <span class="text-muted">{{ $t('health.rowQueued') }}</span>
               <span :class="levelCls(valueLevel('runner.queued', runner?.queued))" class="font-medium">
                 {{ runner?.queued ?? '-' }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">最老任务运行</span>
+              <span class="text-muted">{{ $t('health.rowOldestRunning') }}</span>
               <span :class="levelCls(valueLevel('runner.oldest_running_seconds', runner?.oldest_running_seconds))" class="font-medium">
                 {{ fmtDuration(runner?.oldest_running_seconds) }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">最老排队等待</span>
+              <span class="text-muted">{{ $t('health.rowOldestQueued') }}</span>
               <span :class="levelCls(valueLevel('runner.oldest_queued_seconds', runner?.oldest_queued_seconds))" class="font-medium">
                 {{ fmtDuration(runner?.oldest_queued_seconds) }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">今日等待 P50 / P95</span>
+              <span class="text-muted">{{ $t('health.rowWaitP50P95') }}</span>
               <span :class="levelCls(valueLevel('runner.wait_p95_seconds', runner?.wait_p95_seconds))" class="font-medium">
                 {{ fmtDuration(runner?.wait_p50_seconds) }} / {{ fmtDuration(runner?.wait_p95_seconds) }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">今日重试占比 (attempt&gt;1)</span>
+              <span class="text-muted">{{ $t('health.rowRetryShare') }}</span>
               <span :title="retryShareTitle" class="text-default">
                 {{ fmtPercent(runner?.retried_share_today) }}{{ retryShareSuffix }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">告警扫描</span>
+              <span class="text-muted">{{ $t('health.rowAlertScan') }}</span>
               <span :class="monitorStallLevel === 'normal' ? 'text-default font-medium' : 'text-warning-600 font-medium'"
-                title="agent-runner-monitor 每 60s 扫描超 30 分钟运行任务并落告警；超 3 分钟未成功扫描视为停滞，告警可能不完整">
-                {{ runner?.monitor_stalled ? '已停滞' : '正常' }}
+                :title="$t('health.alertScanTitle')">
+                {{ runner?.monitor_stalled ? $t('health.monitorStalledShort') : $t('health.normal') }}
                 <span v-if="runner?.monitor_last_scan_at" class="text-muted text-xs font-normal">
                   {{ formatTs(runner.monitor_last_scan_at) }}
                 </span>
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">活跃告警</span>
-              <button type="button" class="flex items-center gap-1" title="查看告警列表" @click="scrollToAlerts">
+              <span class="text-muted">{{ $t('health.rowActiveAlerts') }}</span>
+              <button type="button" class="flex items-center gap-1" :title="$t('health.viewAlertsTitle')" @click="scrollToAlerts">
                 <span :class="levelCls(valueLevel('runner.active_alerts', runner?.active_alerts))" class="font-medium">
                   {{ runner?.active_alerts ?? '-' }}
                 </span>
@@ -127,54 +127,54 @@
         <!-- 系统资源卡 -->
         <div class="bg-white rounded-lg border border-default p-4">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-default">系统资源</h2>
+            <h2 class="text-sm font-semibold text-default">{{ $t('health.cardSystem') }}</h2>
             <BaseBadge :class="levelBadgeCls(systemGroupLevel)" :intent="levelIntent(systemGroupLevel)">
               {{ levelLabel(systemGroupLevel) }}
             </BaseBadge>
           </div>
-          <div v-if="!system?.available" class="text-sm text-muted">psutil 不可用</div>
+          <div v-if="!system?.available" class="text-sm text-muted">{{ $t('health.psutilUnavailable') }}</div>
           <div v-else class="space-y-2 text-sm">
             <div class="flex justify-between">
-              <span class="text-muted">CPU</span>
+              <span class="text-muted">{{ $t('health.rowCpu') }}</span>
               <span :class="levelCls(valueLevel('system.cpu_percent', system?.cpu_percent))" class="font-medium">
                 {{ system?.cpu_percent ?? '-' }}%
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">系统负载（1 分钟）</span>
+              <span class="text-muted">{{ $t('health.rowLoad1') }}</span>
               <span :class="levelCls(loadLevel)" class="font-medium"
-                title="平均排队使用 CPU 的任务数；等于核数即满载，超出核数说明有积压">
+                :title="$t('health.loadTitle')">
                 {{ system?.load_1 ?? '-' }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">内存</span>
+              <span class="text-muted">{{ $t('health.rowMemory') }}</span>
               <span :class="levelCls(valueLevel('system.mem_used_percent', system?.mem_used_percent))" class="font-medium">
                 {{ system?.mem_used_gb ?? '-' }} / {{ system?.mem_total_gb ?? '-' }} GB
                 ({{ system?.mem_used_percent ?? '-' }}%)
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">磁盘 IO 读 / 写</span>
+              <span class="text-muted">{{ $t('health.rowDiskIo') }}</span>
               <span class="text-default">
                 {{ system?.disk_read_mb_per_s ?? '-' }} / {{ system?.disk_write_mb_per_s ?? '-' }} MB/s
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">网络 IO 收 / 发</span>
+              <span class="text-muted">{{ $t('health.rowNetIo') }}</span>
               <span :class="levelCls(netLoadLevel)"
-                :title="system?.net_bandwidth_mbps ? `公网带宽 ${system.net_bandwidth_mbps} Mbps，观察 ≥80% / 警告 ≥95%` : undefined">
+                :title="system?.net_bandwidth_mbps ? $t('health.netTitle', { n: system.net_bandwidth_mbps }) : undefined">
                 {{ system?.net_recv_mb_per_s ?? '-' }} / {{ system?.net_sent_mb_per_s ?? '-' }} MB/s
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">storage 分区</span>
+              <span class="text-muted">{{ $t('health.rowStoragePartition') }}</span>
               <span :class="levelCls(valueLevel('system.disk_used_percent_storage', system?.disk_used_percent_storage))" class="font-medium">
                 {{ system?.disk_used_percent_storage ?? '-' }}%
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">log 分区</span>
+              <span class="text-muted">{{ $t('health.rowLogPartition') }}</span>
               <span :class="levelCls(valueLevel('system.disk_used_percent_log', system?.disk_used_percent_log))" class="font-medium">
                 {{ system?.disk_used_percent_log ?? '-' }}%
               </span>
@@ -185,35 +185,35 @@
         <!-- 业务活跃卡 -->
         <div class="bg-white rounded-lg border border-default p-4">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-default">业务活跃</h2>
+            <h2 class="text-sm font-semibold text-default">{{ $t('health.cardBusiness') }}</h2>
             <BaseBadge :class="levelBadgeCls(businessGroupLevel)" :intent="levelIntent(businessGroupLevel)">
               {{ levelLabel(businessGroupLevel) }}
             </BaseBadge>
           </div>
           <div class="space-y-2 text-sm">
             <div class="flex justify-between">
-              <span class="text-muted">在线会话（5 分钟）</span>
+              <span class="text-muted">{{ $t('health.rowOnlineSessions') }}</span>
               <span class="text-default font-medium">{{ business?.online_sessions_5m ?? '-' }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">今日请求量</span>
+              <span class="text-muted">{{ $t('health.rowRequestsToday') }}</span>
               <span class="text-default font-medium">{{ business?.requests_today ?? '-' }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">今日对话失败率</span>
+              <span class="text-muted">{{ $t('health.rowErrorRateToday') }}</span>
               <span :class="levelCls(valueLevel('business.error_rate_today', business?.error_rate_today))" class="font-medium">
                 {{ fmtPercent(business?.error_rate_today) }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">任务耗时 P50 / P95</span>
+              <span class="text-muted">{{ $t('health.rowDurationP') }}</span>
               <span class="text-default">
                 {{ fmtMs(business?.duration_p50_ms) }} / {{ fmtMs(business?.duration_p95_ms) }}
-                <span v-if="(business?.duration_samples ?? 0) < 20" class="text-xs text-muted">（样本 {{ business?.duration_samples ?? 0 }}，不足以研判）</span>
+                <span v-if="(business?.duration_samples ?? 0) < 20" class="text-xs text-muted">{{ $t('health.sampleInsufficient', { n: business?.duration_samples ?? 0 }) }}</span>
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">错误日志（1 小时）</span>
+              <span class="text-muted">{{ $t('health.rowErrorsLastHour') }}</span>
               <span :class="levelCls(valueLevel('business.errors_last_hour', business?.errors_last_hour))" class="font-medium">
                 {{ business?.errors_last_hour ?? '-' }}
               </span>
@@ -224,33 +224,33 @@
         <!-- 中间件与告警卡 -->
         <div class="bg-white rounded-lg border border-default p-4">
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-default">中间件</h2>
+            <h2 class="text-sm font-semibold text-default">{{ $t('health.cardMiddleware') }}</h2>
             <BaseBadge :class="levelBadgeCls(middlewareGroupLevel)" :intent="levelIntent(middlewareGroupLevel)">
               {{ levelLabel(middlewareGroupLevel) }}
             </BaseBadge>
           </div>
           <div class="space-y-2 text-sm">
             <div class="flex justify-between">
-              <span class="text-muted">DB 连接数</span>
+              <span class="text-muted">{{ $t('health.rowDbConnections') }}</span>
               <span :class="levelCls(dbConnLevel)" class="font-medium">
                 {{ middleware?.db_connections ?? '-' }}
                 <template v-if="middleware?.db_max_connections"> / {{ middleware?.db_max_connections }}</template>
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">DB 查询延迟 (SELECT 1)</span>
+              <span class="text-muted">{{ $t('health.rowDbLatency') }}</span>
               <span :class="levelCls(valueLevel('middleware.db_select1_ms', middleware?.db_select1_ms))" class="font-medium">
                 {{ middleware?.db_select1_ms ?? '-' }} ms
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">Redis</span>
+              <span class="text-muted">{{ $t('health.rowRedis') }}</span>
               <span :class="middleware?.redis_available ? 'text-default font-medium' : 'text-danger-600 font-medium'">
-                {{ middleware?.redis_available ? '正常' : '不可用/降级' }}
+                {{ middleware?.redis_available ? $t('health.redisOk') : $t('health.redisDown') }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">模型 Key 并发</span>
+              <span class="text-muted">{{ $t('health.rowKeyPool') }}</span>
               <span :class="levelCls(keyPoolLevel)" class="font-medium">
                 {{ middleware?.key_pool_active ?? '-' }}
                 <template v-if="middleware?.key_pool_max"> / {{ middleware?.key_pool_max }}</template>
@@ -263,10 +263,10 @@
       <!-- 运行中任务 -->
       <div>
         <h2 class="text-sm font-semibold text-default mb-2">
-          运行中任务（{{ runningTasks.length }}）
+          {{ $t('health.runningTasksTitle', { n: runningTasks.length }) }}
         </h2>
         <div v-if="runningTasks.length === 0" class="text-sm text-muted py-4 text-center bg-white rounded-lg border border-default">
-          暂无运行中任务
+          {{ $t('health.noRunningTasks') }}
         </div>
         <!-- PC：表格 -->
         <BaseTable v-else-if="!isMobile" :columns="runningColumns" :data="runningTasks" row-key="runner_id" table-fixed>
@@ -287,15 +287,15 @@
               </BaseBadge>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">租户</span>
+              <span class="text-muted">{{ $t('health.colTenant') }}</span>
               <span class="text-default">{{ task.tenant_name || task.tenant_id || '-' }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">数字员工</span>
+              <span class="text-muted">{{ $t('health.colAgent') }}</span>
               <span class="text-default">{{ task.profile_id }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">已运行</span>
+              <span class="text-muted">{{ $t('health.colRunning') }}</span>
               <span :class="task.elapsed_seconds >= 1800 ? 'text-danger-600 font-medium' : 'text-default'">
                 {{ fmtDuration(task.elapsed_seconds) }}
               </span>
@@ -311,10 +311,10 @@
       <!-- 排队任务 -->
       <div>
         <h2 class="text-sm font-semibold text-default mb-2">
-          排队任务（{{ queuedTasks.length }}）
+          {{ $t('health.queuedTasksTitle', { n: queuedTasks.length }) }}
         </h2>
         <div v-if="queuedTasks.length === 0" class="text-sm text-muted py-4 text-center bg-white rounded-lg border border-default">
-          暂无排队任务
+          {{ $t('health.noQueuedTasks') }}
         </div>
         <BaseTable v-else-if="!isMobile" :columns="queuedColumns" :data="queuedTasks" row-key="runner_id" table-fixed>
           <template #elapsed_seconds="{ row }">
@@ -329,15 +329,15 @@
             <div class="flex items-center justify-between">
               <span class="font-mono text-xs text-muted break-all">{{ task.runner_id }}</span>
               <BaseBadge :intent="task.elapsed_seconds >= 600 ? 'danger' : task.elapsed_seconds >= 120 ? 'warning' : 'neutral'">
-                已等 {{ fmtDuration(task.elapsed_seconds) }}
+                {{ $t('health.waited', { d: fmtDuration(task.elapsed_seconds) }) }}
               </BaseBadge>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">租户</span>
+              <span class="text-muted">{{ $t('health.colTenant') }}</span>
               <span class="text-default">{{ task.tenant_name || task.tenant_id || '-' }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted">数字员工</span>
+              <span class="text-muted">{{ $t('health.colAgent') }}</span>
               <span class="text-default">{{ task.profile_id }}</span>
             </div>
             <div class="flex justify-between">
@@ -369,6 +369,7 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useToast } from 'vue-toastification'
+import { useI18n } from 'vue-i18n'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
@@ -386,6 +387,7 @@ import {
 
 const { isMobile } = useMobile()
 const toast = useToast()
+const { t } = useI18n()
 
 const overview = ref<MonitorOverview | null>(null)
 const runningTasks = ref<RunnerTaskItem[]>([])
@@ -402,10 +404,10 @@ const system = computed(() => overview.value?.snapshot?.system)
 const retryShareSuffix = computed(() => {
   const r = runner.value
   if (!r) return ''
-  if (r.retried_share_today == null) return `（样本不足，重试 ${r.runner_retried_today ?? 0}/${r.runner_started_today ?? 0}）`
-  return `（${r.runner_retried_today ?? 0}/${r.runner_started_today ?? 0}）`
+  if (r.retried_share_today == null) return t('health.retryInsufficient', { r: r.runner_retried_today ?? 0, s: r.runner_started_today ?? 0 })
+  return t('health.retryCount', { r: r.runner_retried_today ?? 0, s: r.runner_started_today ?? 0 })
 })
-const retryShareTitle = computed(() => 'attempt>1 的任务数 / 今日已启动任务数；启动数不足 10 时不计算占比')
+const retryShareTitle = computed(() => t('health.retryShareTitle'))
 
 // 池路由退役（2026-11-13 重工具服务化 §9）：单一 runner-worker 服务全量领取，
 // 执行体容量 = 副本数 × 每副本并发（AGENT_RUNNER_SLOT_CONCURRENCY，未配置=4，
@@ -423,22 +425,22 @@ const heavyToolsLabel = computed(() => {
   const h = heavyTools.value
   if (!h) return '-'
   if (h.mode !== 'remote') {
-    return `本地模式（${h.replicas ?? '-'}×${h.concurrency ?? '-'}）`
+    return t('health.heavyLocalMode', { r: h.replicas ?? '-', c: h.concurrency ?? '-' })
   }
-  const status = h.available == null ? '未知' : (h.available ? '正常' : '不可用')
-  const running = h.running_jobs != null ? `，执行中 ${h.running_jobs}` : ''
-  const busy = h.busy ? '，繁忙' : ''
+  const status = h.available == null ? t('health.heavyUnknown') : (h.available ? t('health.normal') : t('health.heavyUnavailable'))
+  const running = h.running_jobs != null ? t('health.heavyRunning', { n: h.running_jobs }) : ''
+  const busy = h.busy ? t('health.heavyBusy') : ''
   return `${status}${running}${busy}`
 })
 const workerSlotTitle = computed(() => {
   const replicas = runner.value?.worker_replicas ?? '-'
   const c = slotConcurrency.value
-  return `占用/容量为运行+收尾合并计数；容量 = 每副本并发 ${c} × worker 副本 ${replicas}（AGENT_RUNNER_SLOT_CONCURRENCY × AGENT_RUNNER_WORKER_SLOTS，部署配置口径）；全部 worker 等价全量领取，重工具经代理远程派发`
+  return t('health.workerSlotTitle', { c, r: replicas })
 })
 const heavyToolsTitle = computed(() => {
   const h = heavyTools.value
-  if (!h) return '重工具服务未采集'
-  return `mode=${h.mode}，副本 ${h.replicas ?? '-'} × 并发 ${h.concurrency ?? '-'}（HEAVY_TOOLS_REPLICAS × HEAVY_TOOLS_CONCURRENCY，部署配置口径）；remote 模式探测 /internal/heavy-tools/health，local 模式重负载在轻容器本地执行`
+  if (!h) return t('health.heavyToolsNotCollected')
+  return t('health.heavyToolsTitle', { mode: h.mode, r: h.replicas ?? '-', c: h.concurrency ?? '-' })
 })
 const business = computed(() => overview.value?.snapshot?.business)
 const middleware = computed(() => overview.value?.snapshot?.middleware)
@@ -569,10 +571,10 @@ const businessGroupLevel = computed<HealthLevel>(() =>
 const collectorBanner = computed(() => {
   const status = overview.value?.status
   if (status === 'storage_unavailable') {
-    return { text: '监控存储不可用（Redis）——快照无法读取，恢复后自动回到正常', cls: 'bg-warning-50 border-warning-200 text-warning-800' }
+    return { text: t('health.storageUnavailable'), cls: 'bg-warning-50 border-warning-200 text-warning-800' }
   }
   if (status === 'collector_down') {
-    return { text: '采集中断——心跳超过 60s 未更新（未部署后台采集容器的环境恒为此状态）', cls: 'bg-warning-50 border-warning-200 text-warning-800' }
+    return { text: t('health.collectorDown'), cls: 'bg-warning-50 border-warning-200 text-warning-800' }
   }
   return null
 })
@@ -621,34 +623,35 @@ function levelCls(level: HealthLevel) {
 }
 
 function levelLabel(level: HealthLevel) {
-  if (level === 'error') return '错误'
-  if (level === 'critical') return '警告'
-  if (level === 'watch') return '观察'
-  return '正常'
+  if (level === 'error') return t('health.levelError')
+  if (level === 'critical') return t('health.levelCritical')
+  if (level === 'watch') return t('health.levelWatch')
+  return t('health.levelNormal')
 }
 
 function groupLabel(group: string) {
   const map: Record<string, string> = {
-    runner: 'Runner', system: '系统资源', middleware: '中间件', business: '业务面',
+    runner: 'Runner', system: t('health.groupSystem'), middleware: t('health.groupMiddleware'), business: t('health.groupBusiness'),
   }
   return map[group] || group
 }
 
 // ==================== 复制异常信息 ====================
 // 阈值项的取值来源、显示名与单位格式化（键与 THRESHOLDS 同源镜像）
+// label 为 i18n key，取值时经 t() 翻译
 const METRIC_META: Record<string, { label: string; get: () => number | null | undefined; fmt: (v: number) => string }> = {
-  'runner.queued': { label: 'Runner 排队任务', get: () => runner.value?.queued, fmt: (v) => `${v} 个` },
-  'runner.oldest_running_seconds': { label: '最老任务运行', get: () => runner.value?.oldest_running_seconds, fmt: fmtDuration },
-  'runner.oldest_queued_seconds': { label: '最老排队等待', get: () => runner.value?.oldest_queued_seconds, fmt: fmtDuration },
-  'runner.wait_p95_seconds': { label: '今日等待 P95', get: () => runner.value?.wait_p95_seconds, fmt: fmtDuration },
-  'runner.active_alerts': { label: 'Runner 活跃告警', get: () => runner.value?.active_alerts, fmt: (v) => `${v} 条` },
-  'system.cpu_percent': { label: 'CPU 使用率', get: () => system.value?.cpu_percent, fmt: (v) => `${v}%` },
-  'system.mem_used_percent': { label: '内存使用率', get: () => system.value?.mem_used_percent, fmt: (v) => `${v}%` },
-  'system.disk_used_percent_storage': { label: 'storage 分区使用率', get: () => system.value?.disk_used_percent_storage, fmt: (v) => `${v}%` },
-  'system.disk_used_percent_log': { label: 'log 分区使用率', get: () => system.value?.disk_used_percent_log, fmt: (v) => `${v}%` },
-  'middleware.db_select1_ms': { label: 'DB 查询延迟 (SELECT 1)', get: () => middleware.value?.db_select1_ms, fmt: (v) => `${v}ms` },
-  'business.error_rate_today': { label: '今日对话失败率', get: () => business.value?.error_rate_today, fmt: fmtPercent },
-  'business.errors_last_hour': { label: '错误日志（1 小时）', get: () => business.value?.errors_last_hour, fmt: (v) => `${v} 条` },
+  'runner.queued': { label: 'health.metricQueued', get: () => runner.value?.queued, fmt: (v) => t('health.unitCount', { n: v }) },
+  'runner.oldest_running_seconds': { label: 'health.metricOldestRunning', get: () => runner.value?.oldest_running_seconds, fmt: fmtDuration },
+  'runner.oldest_queued_seconds': { label: 'health.metricOldestQueued', get: () => runner.value?.oldest_queued_seconds, fmt: fmtDuration },
+  'runner.wait_p95_seconds': { label: 'health.metricWaitP95', get: () => runner.value?.wait_p95_seconds, fmt: fmtDuration },
+  'runner.active_alerts': { label: 'health.metricActiveAlerts', get: () => runner.value?.active_alerts, fmt: (v) => t('health.unitItems', { n: v }) },
+  'system.cpu_percent': { label: 'health.metricCpu', get: () => system.value?.cpu_percent, fmt: (v) => `${v}%` },
+  'system.mem_used_percent': { label: 'health.metricMem', get: () => system.value?.mem_used_percent, fmt: (v) => `${v}%` },
+  'system.disk_used_percent_storage': { label: 'health.metricStorageUsage', get: () => system.value?.disk_used_percent_storage, fmt: (v) => `${v}%` },
+  'system.disk_used_percent_log': { label: 'health.metricLogUsage', get: () => system.value?.disk_used_percent_log, fmt: (v) => `${v}%` },
+  'middleware.db_select1_ms': { label: 'health.metricDbLatency', get: () => middleware.value?.db_select1_ms, fmt: (v) => `${v}ms` },
+  'business.error_rate_today': { label: 'health.metricErrorRate', get: () => business.value?.error_rate_today, fmt: fmtPercent },
+  'business.errors_last_hour': { label: 'health.metricErrorsHour', get: () => business.value?.errors_last_hour, fmt: (v) => t('health.unitItems', { n: v }) },
 }
 
 const hasAnomaly = computed(() => {
@@ -667,64 +670,64 @@ const hasAnomaly = computed(() => {
 
 function collectAnomalyLines(): string[] {
   const lines: string[] = []
-  if (runner.value?.runner_stalled) lines.push('- [错误] Runner 调度停摆（runner_stalled=true）')
+  if (runner.value?.runner_stalled) lines.push(t('health.anomalyRunnerStalled'))
   if (runner.value?.monitor_stalled) {
-    lines.push(`- [观察] Runner 告警扫描停滞（runner-monitor 超 3 分钟未成功扫描`
-      + `${runner.value.monitor_last_scan_at ? `，最近扫描 ${runner.value.monitor_last_scan_at}` : ''}）`)
+    lines.push(t('health.anomalyMonitorStalled', {
+      suffix: runner.value.monitor_last_scan_at ? t('health.monitorScanSuffix', { t: runner.value.monitor_last_scan_at }) : '',
+    }))
   }
-  if (middleware.value?.redis_available === false) lines.push('- [错误] Redis 不可用/降级（redis_available=false）')
+  if (middleware.value?.redis_available === false) lines.push(t('health.anomalyRedisDown'))
   for (const [key, meta] of Object.entries(METRIC_META)) {
     const value = meta.get()
     const level = valueLevel(key, value)
     if (level === 'normal' || value == null) continue
     const [watch, critical] = THRESHOLDS[key]
-    lines.push(`- [${levelLabel(level)}] ${meta.label}: ${meta.fmt(value)}（观察 ≥${meta.fmt(watch)} / 警告 ≥${meta.fmt(critical)}）`)
+    lines.push(t('health.anomalyMetric', { level: levelLabel(level), label: t(meta.label), value: meta.fmt(value), watch: meta.fmt(watch), critical: meta.fmt(critical) }))
   }
   if (loadLevel.value !== 'normal') {
     const load = system.value?.load_1
     const cpuCount = system.value?.cpu_count
     if (load != null && cpuCount) {
-      lines.push(`- [${levelLabel(loadLevel.value)}] 系统负载 (1m): ${load}（CPU 核数 ${cpuCount}，观察 ≥${cpuCount} / 警告 ≥${cpuCount * 2}）`)
+      lines.push(t('health.anomalyLoad', { level: levelLabel(loadLevel.value), load, cores: cpuCount, watch: cpuCount, critical: cpuCount * 2 }))
     }
   }
   if (dbConnLevel.value !== 'normal') {
     const conns = middleware.value?.db_connections
     const max = middleware.value?.db_max_connections
     if (conns != null && max) {
-      lines.push(`- [${levelLabel(dbConnLevel.value)}] DB 连接数: ${conns}/${max}（观察 ≥80% / 警告 ≥95%）`)
+      lines.push(t('health.anomalyDbConn', { level: levelLabel(dbConnLevel.value), conns, max }))
     }
   }
   if (keyPoolLevel.value !== 'normal') {
     const active = middleware.value?.key_pool_active
     const max = middleware.value?.key_pool_max
     if (active != null && max) {
-      lines.push(`- [${levelLabel(keyPoolLevel.value)}] 模型 Key 并发: ${active}/${max}（观察 ≥80% / 警告 ≥100%）`)
+      lines.push(t('health.anomalyKeyPool', { level: levelLabel(keyPoolLevel.value), active, max }))
     }
   }
   if (netLoadLevel.value !== 'normal') {
     const s = system.value
     if (s?.net_bandwidth_mbps) {
-      lines.push(`- [${levelLabel(netLoadLevel.value)}] 网络 IO 收/发: ${s.net_recv_mb_per_s}/${s.net_sent_mb_per_s} MB/s`
-        + `（公网带宽 ${s.net_bandwidth_mbps} Mbps，观察 ≥80% / 警告 ≥95%）`)
+      lines.push(t('health.anomalyNet', { level: levelLabel(netLoadLevel.value), recv: s.net_recv_mb_per_s, sent: s.net_sent_mb_per_s, bw: s.net_bandwidth_mbps }))
     }
   }
   return lines
 }
 
 function buildAnomalyText(): string {
-  const parts: string[] = [`${resolveEnvLabel()}系统健康异常：`]
+  const parts: string[] = [t('health.anomalyHeader', { env: resolveEnvLabel() })]
   const collectedAt = overview.value?.snapshot?.collected_at || overview.value?.heartbeat?.collected_at
   parts.push(collectedAt
-    ? `时间: 采集 ${formatDateTimeWithSeconds(collectedAt)}（页面更新 ${lastUpdated.value || '-'}）`
-    : `时间: 采集时间未知（页面更新 ${lastUpdated.value || '-'}）`)
+    ? t('health.anomalyTimeKnown', { t: formatDateTimeWithSeconds(collectedAt), u: lastUpdated.value || '-' })
+    : t('health.anomalyTimeUnknown', { u: lastUpdated.value || '-' }))
   const lines = collectAnomalyLines()
-  if (lines.length) parts.push(`异常指标:\n${lines.join('\n')}`)
+  if (lines.length) parts.push(`${t('health.anomalyMetrics')}\n${lines.join('\n')}`)
   const a = overview.value?.assessment
   if (a) {
-    parts.push(`${a.source === 'llm' ? 'AI 研判' : '规则判定'}: ${a.summary}`)
-    if (a.suggestion) parts.push(`建议: ${a.suggestion}`)
+    parts.push(`${a.source === 'llm' ? t('health.aiAssessment') : t('health.ruleJudgement')}: ${a.summary}`)
+    if (a.suggestion) parts.push(`${t('health.suggestion', { text: a.suggestion })}`)
     const items = (a.items || []).map((i) => `${groupLabel(i.group)}·${levelLabel(i.status)}`).join(' / ')
-    if (items) parts.push(`分组状态: ${items}`)
+    if (items) parts.push(`${t('health.anomalyGroupStatus', { items })}`)
   }
   if (collectorBanner.value) parts.push(collectorBanner.value.text)
   return parts.join('\n')
@@ -732,9 +735,9 @@ function buildAnomalyText(): string {
 
 function copyAnomalyInfo() {
   navigator.clipboard.writeText(buildAnomalyText()).then(() => {
-    toast.success('已复制到剪贴板')
+    toast.success(t('health.copied'))
   }).catch(() => {
-    toast.error('复制失败')
+    toast.error(t('health.copyFailed'))
   })
 }
 
@@ -744,22 +747,22 @@ function scrollToAlerts() {
 
 // ==================== 表格列定义 ====================
 
-const runningColumns: TableColumn[] = [
+const runningColumns = computed<TableColumn[]>(() => [
   { key: 'runner_id', label: 'Runner ID', width: '260px' },
-  { key: 'tenant_name', label: '租户', tooltip: (row) => row.tenant_name || row.tenant_id || '-' },
-  { key: 'profile_id', label: '数字员工' },
-  { key: 'status', label: '状态', width: '110px' },
+  { key: 'tenant_name', label: t('health.colTenant'), tooltip: (row) => row.tenant_name || row.tenant_id || '-' },
+  { key: 'profile_id', label: t('health.colAgent') },
+  { key: 'status', label: t('health.colStatus'), width: '110px' },
   { key: 'attempt', label: 'attempt', width: '80px' },
-  { key: 'elapsed_seconds', label: '已运行' },
-]
+  { key: 'elapsed_seconds', label: t('health.colRunning') },
+])
 
-const queuedColumns: TableColumn[] = [
+const queuedColumns = computed<TableColumn[]>(() => [
   { key: 'runner_id', label: 'Runner ID', width: '260px' },
-  { key: 'tenant_name', label: '租户', tooltip: (row) => row.tenant_name || row.tenant_id || '-' },
-  { key: 'profile_id', label: '数字员工' },
+  { key: 'tenant_name', label: t('health.colTenant'), tooltip: (row) => row.tenant_name || row.tenant_id || '-' },
+  { key: 'profile_id', label: t('health.colAgent') },
   { key: 'attempt', label: 'attempt', width: '80px' },
-  { key: 'elapsed_seconds', label: '已等待' },
-]
+  { key: 'elapsed_seconds', label: t('health.colWaited') },
+])
 
 // ==================== 格式化 ====================
 
@@ -768,9 +771,9 @@ function fmtDuration(seconds: number | null | undefined): string {
   if (seconds < 60) return `${Math.round(seconds)}s`
   const m = Math.floor(seconds / 60)
   const s = Math.round(seconds % 60)
-  if (m < 60) return s ? `${m}分${s}秒` : `${m}分`
+  if (m < 60) return s ? t('health.durMinSec', { m, s }) : t('health.durMin', { m })
   const h = Math.floor(m / 60)
-  return `${h}时${m % 60}分`
+  return t('health.durHour', { h, m: m % 60 })
 }
 
 function fmtPercent(value: number | null | undefined): string {
