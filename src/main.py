@@ -1639,6 +1639,9 @@ app.include_router(subagent.router)
 from src.api import word as word_api
 app.include_router(word_api.router)
 
+from src.api.ppt import router as ppt_router
+app.include_router(ppt_router)
+
 # 子智能体环境变量管理 API
 from src.api import subagent_env_var
 app.include_router(subagent_env_var.router)

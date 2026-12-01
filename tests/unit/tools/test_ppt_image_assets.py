@@ -201,7 +201,7 @@ def test_reconcile_appends_at_end_without_summary(tmp_path):
     assert [s["layout"] for s in result["slides"]] == ["cover", "image"]
 
 
-def test_reconcile_heals_mangled_path_and_drops_unknown(tmp_path):
+def test_reconcile_heals_authorized_path_and_keeps_unmatched_conclusion(tmp_path):
     from src.tools.ppt.image_assets import reconcile_image_slides
 
     path = _make_image(tmp_path, "月度销售额趋势_20260923_120000.png")
@@ -210,9 +210,8 @@ def test_reconcile_heals_mangled_path_and_drops_unknown(tmp_path):
         "title": "d",
         "slides": [
             # LLM 转抄时丢了目录只剩文件名：basename 唯一命中，回写为校验后路径
-            {"layout": "image", "title": "趋势", "image_path": os.path.basename(path)},
-            # 编造的路径：丢弃
-            {"layout": "image", "title": "幻觉图", "image_path": "C:/not/exists.png"},
+            {"layout": "image", "title": "趋势", "image_path": os.path.basename(path), "caption": "模型推断"},
+            {"layout": "image", "title": "待核对", "image_path": "unlisted.png", "points": ["保留业务结论"]},
             {"layout": "summary", "title": "总结"},
         ],
     }
@@ -220,16 +219,19 @@ def test_reconcile_heals_mangled_path_and_drops_unknown(tmp_path):
     image_slides = [s for s in result["slides"] if s.get("layout") == "image"]
     assert len(image_slides) == 1
     assert image_slides[0]["image_path"] == os.path.realpath(path)
+    assert image_slides[0]["caption"] == asset.caption
+    assert result["slides"][1] == {"layout": "bullets", "title": "待核对", "points": ["保留业务结论"]}
     assert any("未匹配" in w for w in warnings)
+    assert all("unlisted.png" not in warning for warning in warnings)
     assert "warnings" in result
 
 
-def test_reconcile_noop_without_images(tmp_path):
+def test_reconcile_leaves_text_slides_unchanged_without_images():
     from src.tools.ppt.image_assets import reconcile_image_slides
 
     plan = {"title": "d", "slides": [{"layout": "cover", "title": "d"}]}
     result, warnings = reconcile_image_slides(plan, [])
-    assert result is plan and not warnings
+    assert result == plan and not warnings
 
 
 def test_reconcile_dedupes_duplicate_references_to_same_asset(tmp_path):

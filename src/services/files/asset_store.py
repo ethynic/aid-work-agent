@@ -2,7 +2,7 @@
 
 Redis `uploaded_file:{file_id}` 元数据只有 24h TTL，过期后磁盘自愈重建会丢失
 原始文件名（下载 Content-Disposition 退化为 file_xxx.ext）。本模块把元数据
-持久化到 DB，Redis 降级为缓存；所有函数内部容错，DB 故障不阻断上传/下载主流程。
+持久化到 DB，Redis 降级为缓存；既有公开索引读取容错，按所有者读写的接口要求 DB 成功。
 
 name 保护约定（与 download_registry.STORAGE_FILE_NAME_RE 口径一致）：
 存量 name 是存储名形态（file_{12位hex}[.ext]）或为空时允许覆盖；
@@ -13,6 +13,8 @@ import json
 from typing import Any, Dict, Optional
 
 from loguru import logger
+
+PPT_ARTIFACT_SOURCE = "ppt_api"
 
 # 与 download_registry.STORAGE_FILE_NAME_RE 保持一致（SQL 端独立内嵌）
 _SQL_STORAGE_NAME_RE = r'^file_[0-9a-f]{12}(\.[^.]+)?$'
@@ -122,8 +124,8 @@ def get_file_asset(file_id: str) -> Optional[Dict[str, Any]]:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT file_id, name, path, size, mime_type, type "
-                "FROM file_assets WHERE file_id = %s",
-                (file_id,),
+                "FROM file_assets WHERE file_id = %s AND source IS DISTINCT FROM %s",
+                (file_id, PPT_ARTIFACT_SOURCE),
             )
             row = cur.fetchone()
         if not row:
@@ -140,6 +142,35 @@ def get_file_asset(file_id: str) -> Optional[Dict[str, Any]]:
         return info
 
     return _safe_db(_run, context=f"get {file_id}")
+
+
+def get_owned_file_asset(file_id: str, tenant_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """读取持久化的所有者记录。租户内无所有者的历史记录也不能从此入口读取。"""
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as db:
+        db.execute(
+            """SELECT file_id, name, path, size, mime_type, type, source
+               FROM file_assets WHERE file_id = %s AND tenant_id = %s AND user_id = %s""",
+            (file_id, tenant_id, user_id),
+        )
+        row = db.fetchone()
+        return dict(row) if row else None
+
+
+def insert_owned_file_assets(assets: list[dict[str, Any]], *, tenant_id: str, user_id: str, source: str) -> None:
+    """将一次交付中的新产物同时登记，不写公开 Redis 索引。"""
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as db:
+        db.executemany(
+            """INSERT INTO file_assets
+               (file_id, tenant_id, user_id, name, path, size, mime_type, type, source)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            [(a["file_id"], tenant_id, user_id, a["name"], a["path"], a["size"],
+              a["mime_type"], a["type"], source) for a in assets],
+        )
+        db.commit()
 
 
 def delete_file_asset(file_id: str) -> None:

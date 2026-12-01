@@ -795,3 +795,58 @@ async def test_tool_executor_preserves_caller_storage_gateway_and_usage(tmp_path
     record_usage.assert_called_once_with(
         {"prompt_tokens": 9, "completion_tokens": 2}, source="ppt_planner", model="employee-model"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_template", [False, True], ids=["auto", "template"])
+async def test_model_image_paths_are_removed_before_any_rendering(tmp_path, monkeypatch, with_template):
+    from src.services.ppt.models import PptContext, PptRequest
+    from src.services.ppt.service import PptService
+
+    # The model only saw a name in user text. Never pass that name to a file reader.
+    unlisted = "unlisted-department-material.png"
+    plan = {
+        "title": "经营复盘",
+        "image_path": unlisted,
+        "slides": [
+            {"layout": "image", "title": "回款提速", "points": ["华南区已核对"],
+             "caption": "季度收款按期完成", "image_path": unlisted},
+            {"layout": "bullets", "title": "下一步", "points": ["跟踪异常"], "image_path": unlisted},
+        ],
+    }
+    service = PptService()
+    contexts = []
+
+    def capture(plan_at_boundary):
+        contexts.append(plan_at_boundary)
+        return {"success": False, "error": "rendering is isolated in this test"}
+
+    file_paths = None
+    if with_template:
+        template = tmp_path / "authorized-template.pptx"
+        Presentation().save(template)
+        file_paths = [str(template)]
+
+        def capture_template(template_path, plan, *args):
+            return capture(plan)
+
+        monkeypatch.setattr(service, "_render_template", capture_template)
+    else:
+        async def capture_auto(plan, output_dir):
+            return capture(plan)
+
+        monkeypatch.setattr(service, "_generate_ppt", capture_auto)
+
+    await service.process(
+        PptRequest(content=f"参考清单曾提到 {unlisted}", file_paths=file_paths),
+        PptContext(tmp_path, tmp_path, planner=lambda: FakePlanner(plan)),
+    )
+
+    assert len(contexts) == 1
+    assert "image_path" not in contexts[0]
+    slides = contexts[0]["slides"]
+    assert all("image_path" not in slide for slide in slides)
+    assert slides[0]["layout"] == "bullets"
+    assert slides[0]["title"] == "回款提速"
+    assert slides[0]["points"] == ["华南区已核对", "季度收款按期完成"]
+    assert slides[1]["points"] == ["跟踪异常"]

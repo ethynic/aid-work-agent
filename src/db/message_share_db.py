@@ -3,6 +3,7 @@
 import json
 
 from src.db.database import get_db_connection
+from src.services.files.asset_store import PPT_ARTIFACT_SOURCE
 
 
 class MessageShareDB:
@@ -22,7 +23,8 @@ class MessageShareDB:
                 )) AS allowed
                 FROM file_assets f LEFT JOIN documents d
                     ON d.id::text=f.extra->>'linked_doc_id' AND d.tenant_id=f.tenant_id
-                WHERE f.file_id=%s''', (tenant_id, tenant_id, tenant_id, file_id))
+                WHERE f.file_id=%s AND f.source IS DISTINCT FROM %s''',
+                (tenant_id, tenant_id, tenant_id, file_id, PPT_ARTIFACT_SOURCE))
             row = cursor.fetchone()
             return dict(row) if row else None
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import tempfile
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE, BOM_UTF8
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -17,13 +18,16 @@ from src.services.ppt.image_assets import (
     validate_images,
 )
 from src.services.ppt.input_normalizer import NormalizedPptInput, PptInputNormalizer
-from src.services.ppt.models import PptArtifact, PptContext, PptRequest, PptResult
+from src.services.ppt.models import (
+    PptArtifact, PptContext, PptPlanningUnavailable, PptRequest, PptResult,
+)
 from src.services.ppt.ppt_config import get_ppt_config
 from src.services.ppt.vi_models import PptViRequest
 
 if TYPE_CHECKING:
     from src.services.ppt.planner import PPTPlanner
     from src.services.ppt.spec import SlideDeckSpec
+    from src.services.ppt.template_analyzer import TemplateAnalyzer
     from src.services.ppt.theme import PPTTheme
 
 
@@ -40,12 +44,14 @@ class PptService:
 
         normalized = self._normalizer.normalize(**request.model_dump(exclude={"images"}))
         if not normalized.content and not normalized.file_paths:
-            return PptResult(False, error="请提供主题或内容（content），或提供模板文件（file_paths）")
+            return PptResult(False, error="请提供主题或内容（content），或提供模板文件（file_paths）",
+                             error_code="invalid_input")
 
         mode = self._detect_mode(normalized)
         if request.images and mode not in {"topic_to_pptx", "outline_to_pptx"}:
             return PptResult(
-                False, mode, error="images 仅支持主题/大纲生成模式；模板、HTML 与 spec 模式不支持传入图片资产"
+                False, mode, error="images 仅支持主题/大纲生成模式；模板、HTML 与 spec 模式不支持传入图片资产",
+                error_code="invalid_input",
             )
         try:
             validated_images = []
@@ -56,7 +62,8 @@ class PptService:
                     context.image_root,
                 )
                 if errors:
-                    return PptResult(False, mode, error="图片资产校验失败：" + "；".join(errors))
+                    return PptResult(False, mode, error="图片资产校验失败：" + "；".join(errors),
+                                     error_code="invalid_input")
 
             if mode == "html_to_pptx":
                 result = await self._handle_html(normalized, context)
@@ -64,21 +71,32 @@ class PptService:
                 result = await self._handle_spec(normalized, context)
             else:
                 if context.planner is None:
-                    return PptResult(False, mode, error="当前入口未配置 PPT 内容规划")
+                    return PptResult(False, mode, error="当前入口未配置 PPT 内容规划",
+                                     error_code="unavailable")
                 planner = context.planner()
                 if mode == "template":
                     result = await self._handle_template(normalized, planner, context.output_dir)
                 else:
                     result = await self._handle_auto(
-                        normalized, mode, validated_images, planner, context.output_dir
+                        normalized, mode, validated_images, planner, context
                     )
             mode = result.get("mode", mode)
             if result["success"]:
                 result = await asyncio.to_thread(self._apply_quality_validation, result)
             return self._finalize_result(mode, result)
+        except PptPlanningUnavailable:
+            return PptResult(False, mode, error="PPT 规划暂不可用", error_code="unavailable")
         except Exception as error:
+            from src.services.ppt.html_exporter import HtmlExportDependencyError, HtmlExportSecurityError
+            from src.services.ppt.renderer import PptRendererError
+
             logger.error(f"[PptService] 执行失败: {type(error).__name__}")
-            return PptResult(False, mode, error=self._format_user_error(error))
+            code = None
+            if isinstance(error, (HtmlExportDependencyError, PptRendererError)):
+                code = "unavailable"
+            elif isinstance(error, HtmlExportSecurityError):
+                code = "invalid_input"
+            return PptResult(False, mode, error=self._format_user_error(error), error_code=code)
 
     @staticmethod
     def _finalize_result(mode: str, result: dict[str, Any]) -> PptResult:
@@ -97,6 +115,7 @@ class PptService:
             success=result["success"],
             mode=mode,
             error=result.get("error"),
+            error_code=result.get("error_code"),
             artifacts=artifacts,
             slide_count=result.get("slide_count"),
             renderer=result.get("renderer"),
@@ -107,6 +126,10 @@ class PptService:
             screenshots=result.get("screenshots"),
             image_slide_count=result.get("image_slide_count"),
         )
+
+    def needs_planner(self, request: PptRequest) -> bool:
+        normalized = self._normalizer.normalize(**request.model_dump(exclude={"images"}))
+        return self._detect_mode(normalized) not in {"html_to_pptx", "spec_to_pptx"}
 
     def _detect_mode(self, normalized: NormalizedPptInput) -> str:
         """检测生成模式。"""
@@ -135,10 +158,12 @@ class PptService:
             return {
                 "success": False,
                 "error": "HTML 转 PPTX 功能未启用（PPT_ENABLE_HTML_EXPORT=false）",
+                "error_code": "unavailable",
             }
         export_mode = normalized.export_mode or "high_fidelity"
         if not await asyncio.to_thread(self._check_node_renderer_ready):
-            return {"success": False, "error": "HTML 转 PPTX 所需的 Node 渲染器不可用"}
+            return {"success": False, "error": "HTML 转 PPTX 所需的 Node 渲染器不可用",
+                    "error_code": "unavailable"}
 
         source: str | Path | None = normalized.content
         source_is_file = False
@@ -148,7 +173,8 @@ class PptService:
                 source_is_file = True
                 break
         if source is None:
-            return {"success": False, "error": "请提供 HTML 内容或 .html/.htm 文件"}
+            return {"success": False, "error": "请提供 HTML 内容或 .html/.htm 文件",
+                    "error_code": "invalid_input"}
 
         title = (
             self._normalizer.output_title(normalized.output_name)
@@ -234,20 +260,27 @@ class PptService:
         mode: str,
         images: list[ImageAsset],
         planner: "PPTPlanner",
-        output_dir: Path,
+        context: PptContext,
     ) -> dict[str, Any]:
         """一键生成模式。"""
         content = normalized.content
 
-        if normalized.file_paths:
-            # 有文件但不是 pptx（可能是 md/txt），读取内容
-            for fp in normalized.file_paths:
-                if Path(fp).suffix.lower() in (".md", ".txt"):
-                    try:
-                        file_content = await asyncio.to_thread(Path(fp).read_text, encoding="utf-8")
-                        content = f"{content}\n\n{file_content}" if content else file_content
-                    except Exception:
-                        pass
+        for file_path in normalized.file_paths:
+            path = Path(file_path)
+            if path.suffix.lower() not in {".md", ".txt"}:
+                continue
+            if context.strict_text_attachments:
+                try:
+                    file_content = await asyncio.to_thread(self._read_text_attachment, path)
+                except ValueError:
+                    return {"success": False, "error": "文本附件为空或无法无损解码",
+                            "error_code": "invalid_text_attachment"}
+            else:
+                try:
+                    file_content = await asyncio.to_thread(path.read_text, encoding="utf-8")
+                except Exception:
+                    continue
+            content = f"{content}\n\n{file_content}" if content else file_content
 
         merged_mode = (
             "outline_to_pptx"
@@ -264,11 +297,10 @@ class PptService:
             )
 
         if "error" in plan:
-            return {"success": False, "error": plan["error"], "mode": merged_mode}
+            return {"success": False, "error": plan["error"], "mode": merged_mode,
+                    "error_code": "unavailable"}
 
-        image_warnings: list[str] = []
-        if images:
-            plan, image_warnings = reconcile_image_slides(plan, images)
+        plan, _ = reconcile_image_slides(plan, images)
 
         plan["title"] = (
             self._normalizer.output_title(normalized.output_name)
@@ -279,7 +311,7 @@ class PptService:
         plan.setdefault("style", "soft")
 
         # 生成 PPT
-        result = await self._generate_ppt(plan, output_dir)
+        result = await self._generate_ppt(plan, context.output_dir)
         result["mode"] = merged_mode
         if result.get("success") and images:
             result["image_slide_count"] = sum(
@@ -288,55 +320,75 @@ class PptService:
                 if isinstance(slide, dict)
                 and str(slide.get("layout") or slide.get("type") or "").lower() == "image"
             )
-        if image_warnings and result.get("success"):
-            result["warnings"] = [*result.get("warnings", []), *image_warnings]
         return result
+
+    @staticmethod
+    def _read_text_attachment(path: Path) -> str:
+        raw = path.read_bytes()
+        if raw.startswith((BOM_UTF32_LE, BOM_UTF32_BE)):
+            content = raw.decode("utf-32")
+        elif raw.startswith((BOM_UTF16_LE, BOM_UTF16_BE)):
+            content = raw.decode("utf-16")
+        elif raw.startswith(BOM_UTF8):
+            content = raw.decode("utf-8-sig")
+        else:
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                # GB18030 includes GBK and GB2312. Strict decoding preserves the source text.
+                content = raw.decode("gb18030")
+        if not content.strip() or any(ord(char) < 32 and char not in "\t\n\r" for char in content):
+            raise ValueError("Invalid text attachment")
+        return content
 
     async def _handle_template(
         self, normalized: NormalizedPptInput, planner: "PPTPlanner", output_dir: Path
     ) -> dict[str, Any]:
-        """模板生成模式。"""
-        if not normalized.file_paths:
-            return {"success": False, "error": "模板模式需要提供 .pptx 模板文件"}
+        """Validate and audit a template before paying for its content plan."""
+        from src.services.ppt.template_analyzer import TemplateAnalysisError, TemplateAnalyzer
 
-        template_path = None
-        for fp in normalized.file_paths:
-            if Path(fp).suffix.lower() == ".pptx":
-                template_path = fp
-                break
-
+        template_path = next(
+            (path for path in normalized.file_paths if Path(path).suffix.lower() == ".pptx"), None
+        )
         if not template_path:
-            return {"success": False, "error": "未找到 .pptx 模板文件"}
+            return {"success": False, "error": "未找到 .pptx 模板文件", "error_code": "invalid_template"}
 
-        # LLM 规划内容大纲
-        plan = await planner.plan_from_content(normalized.content or "演示文稿")
-        if "error" in plan:
-            return {"success": False, "error": plan["error"]}
-        plan["title"] = (
-            self._normalizer.output_title(normalized.output_name)
-            or normalized.extracted_title
-            or plan.get("title")
-            or "演示文稿"
-        )
-
-        return await asyncio.to_thread(
-            self._render_template, template_path, plan, output_dir
-        )
-
-    @staticmethod
-    def _render_template(template_path: str, plan: dict, output_dir: Path) -> dict[str, Any]:
-        from src.services.ppt.template_analyzer import TemplateAnalyzer
-
-        # 分析模板 + 匹配内容 + 生成
         analyzer = TemplateAnalyzer()
         with tempfile.TemporaryDirectory(prefix="ppt-template-audit-") as artifact_dir:
-            analysis = analyzer.analyze(template_path, artifact_dir=artifact_dir)
-            matches = analyzer.match_content_to_layouts(
-                plan, analysis, artifact_dir=artifact_dir
+            try:
+                analysis = await asyncio.to_thread(analyzer.analyze, template_path, artifact_dir=artifact_dir)
+                if not analysis["layouts"]:
+                    raise TemplateAnalysisError("模板缺少可用版式，无法安全生成")
+            except TemplateAnalysisError as error:
+                return {"success": False, "error": self._format_user_error(error),
+                        "error_code": "invalid_template"}
+
+            plan = await planner.plan_from_content(normalized.content or "演示文稿")
+            if "error" in plan:
+                return {"success": False, "error": plan["error"], "error_code": "unavailable"}
+            plan, image_warnings = reconcile_image_slides(plan, [])
+            plan["title"] = (
+                self._normalizer.output_title(normalized.output_name)
+                or normalized.extracted_title
+                or plan.get("title")
+                or "演示文稿"
             )
-            output_path = analyzer.generate_from_template(
-                template_path, matches, plan, artifact_dir=artifact_dir, output_dir=output_dir
+            result = await asyncio.to_thread(
+                self._render_template, template_path, plan, output_dir, analyzer, analysis, artifact_dir
             )
+            if image_warnings and result.get("success"):
+                result["warnings"] = [*result.get("warnings", []), *image_warnings]
+            return result
+
+    @staticmethod
+    def _render_template(
+        template_path: str, plan: dict, output_dir: Path, analyzer: "TemplateAnalyzer",
+        analysis: dict, artifact_dir: str,
+    ) -> dict[str, Any]:
+        matches = analyzer.match_content_to_layouts(plan, analysis, artifact_dir=artifact_dir)
+        output_path = analyzer.generate_from_template(
+            template_path, matches, plan, artifact_dir=artifact_dir, output_dir=output_dir
+        )
         result = {
             "success": True,
             "file_path": output_path,
@@ -366,7 +418,8 @@ class PptService:
             raw_spec = json.loads(normalized.content or "")
             spec = SlideDeckSpec.model_validate(raw_spec)
         except (json.JSONDecodeError, ValidationError):
-            return {"success": False, "error": "SlideDeckSpec 格式或内容无效"}
+            return {"success": False, "error": "SlideDeckSpec 格式或内容无效",
+                    "error_code": "invalid_input"}
 
         output_title = self._normalizer.output_title(normalized.output_name)
         if output_title:
@@ -377,6 +430,7 @@ class PptService:
             return {
                 "success": False,
                 "error": "spec 图片路径校验失败：" + "；".join(spec_errors),
+                "error_code": "invalid_input",
             }
         return await asyncio.to_thread(self._render_node_spec, spec, context.output_dir)
 
@@ -396,7 +450,8 @@ class PptService:
             except Exception as e:
                 logger.error(f"[PptService] PptxGenJS 渲染失败: {type(e).__name__}")
                 if not config.renderer_fallback:
-                    return {"success": False, "error": "PPT渲染服务暂不可用，请稍后重试"}
+                    return {"success": False, "error": "PPT渲染服务暂不可用，请稍后重试",
+                            "error_code": "unavailable"}
                 warning = (
                     "PptxGenJS 渲染器依赖不可用，已回退到 python-pptx 路径"
                     if not await asyncio.to_thread(self._check_node_renderer_ready)
@@ -521,6 +576,7 @@ class PptService:
             return {
                 "success": False,
                 "error": "PPT 质量检查未通过，已阻止交付",
+                "error_code": "qa_failed",
                 "qa_summary": result["qa_summary"],
                 **(
                     {"alternate_qa_summary": result["alternate_qa_summary"]}

@@ -6,11 +6,12 @@ PPT LLM 内容规划器
 
 import json
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 
 from loguru import logger
 
 from src.services.ppt.layout_registry import LAYOUT_IDS
+from src.services.ppt.models import PptPlanningUnavailable
 from src.services.ppt.themes import format_theme_catalog
 
 if TYPE_CHECKING:
@@ -78,9 +79,13 @@ AUTO_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
 class PPTPlanner:
     """调用入口提供的模型，并用同一入口的回调记录用量。"""
 
-    def __init__(self, get_gateway: Callable[[], Any], record_usage: Callable[..., None]):
+    def __init__(
+        self, get_gateway: Callable[[], Any], record_usage: Callable[..., None], *,
+        before_planning: Callable[[], Awaitable[None]] | None = None,
+    ):
         self._get_gateway = get_gateway
         self._record_usage = record_usage
+        self._before_planning = before_planning
 
     async def plan_from_topic(self, topic: str, slide_count: Optional[int] = None,
                               theme_id: Optional[str] = None,
@@ -118,6 +123,8 @@ class PPTPlanner:
 
     async def _call_llm(self, prompt: str, system_prompt: str) -> Dict[str, Any]:
         """调用 LLM 并解析 JSON 结果。"""
+        if self._before_planning is not None:
+            await self._before_planning()
         gateway = self._get_gateway()
 
         messages = [
@@ -143,6 +150,8 @@ class PPTPlanner:
             content = response.get("content", "")
             return self._parse_json(content)
 
+        except PptPlanningUnavailable:
+            raise
         except Exception as first_err:
             # 失败重试：关思考 + 仍不设 max_tokens 硬上限（推理已完成，
             # 重试只为直接产出结论；原样重试会复现思考烧穿）
@@ -163,6 +172,8 @@ class PPTPlanner:
 
                 content = response.get("content", "")
                 return self._parse_json(content)
+            except PptPlanningUnavailable:
+                raise
             except Exception as e:
                 logger.error(f"[PPTPlanner] LLM 调用失败（含关思考重试）: {type(e).__name__}")
                 return {"error": "LLM 规划失败，请稍后重试"}

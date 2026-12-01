@@ -6,7 +6,9 @@ import copy
 import json
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
+from lxml.etree import XMLSyntaxError
 from pptx import Presentation
 from pptx.exc import PackageNotFoundError
 from pptx.oxml.ns import qn
@@ -36,9 +38,15 @@ class TemplateAnalyzer:
         source = self._validate_template_path(template_path)
         try:
             prs = Presentation(str(source))
-        except (OSError, ValueError, KeyError, PackageNotFoundError) as exc:
+            audit = self._audit_presentation(prs)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                BadZipFile, XMLSyntaxError, PackageNotFoundError) as exc:
             raise TemplateAnalysisError("PPTX 模板无效或无法读取") from exc
+        if artifact_dir is not None:
+            self._write_json(artifact_dir, self.AUDIT_NAME, audit)
+        return audit
 
+    def _audit_presentation(self, prs) -> dict:
         master_indexes = {
             str(master.part.partname): index
             for index, master in enumerate(prs.slide_masters)
@@ -47,7 +55,7 @@ class TemplateAnalyzer:
             str(layout.part.partname): index
             for index, layout in enumerate(prs.slide_layouts)
         }
-        audit = {
+        return {
             "version": "1.0",
             "slide_size": {
                 "width_emu": prs.slide_width,
@@ -86,9 +94,6 @@ class TemplateAnalyzer:
                 for index, slide in enumerate(prs.slides)
             ],
         }
-        if artifact_dir is not None:
-            self._write_json(artifact_dir, self.AUDIT_NAME, audit)
-        return audit
 
     def _extract_theme_colors(self, prs: Presentation) -> dict[str, str]:
         colors: dict[str, str] = {}

@@ -4,7 +4,7 @@ PPT 图片资产：images 入参的校验与大纲回收
 设计：docs/tools/ppt/ppt-image-assets-design.md
 
 - validate_images：租户根域 + 扩展名/存在/大小校验，产出绝对路径形态
-- reconcile_image_slides：planner 大纲 image 页确定性回收（路径自愈/未命中丢弃/漏图补页）
+- reconcile_image_slides：planner 大纲 image 页确定性回收（授权路径回写/未命中改文字页/漏图补页）
 - normalize_spec_image_paths：spec 模式 image/raster 节点同样校验与绝对化
 
 安全约束：path 来自 LLM 可控入参，必须经 normcase(realpath) 包含检查限定在
@@ -110,13 +110,11 @@ def reconcile_image_slides(
     """planner 大纲 image 页回收。
 
     LLM 转抄路径不可信，返回后统一处理：
-    1. image 页 image_path 与清单匹配（normcase 全路径相等 → basename 相等且唯一），
-       命中回写为校验后绝对路径（自愈转抄误差）；未命中的 image 页丢弃并记 warning。
+    1. 仅使用清单中校验通过的路径和图注，支持全路径或唯一文件名。未获授权的
+       图片页改为保留结论、要点及图注的文字页。空清单同样执行。
     2. 未被引用的图片在最后一个 summary 页前强制补 image 页，保证「传了必进」。
     """
     warnings: List[str] = []
-    if not images:
-        return plan, warnings
 
     by_norm_path = {os.path.normcase(asset.path): asset for asset in images}
     basename_counts: Dict[str, int] = {}
@@ -131,29 +129,38 @@ def reconcile_image_slides(
 
     used_norm_paths = set()
     kept_slides: List[Any] = []
-    for slide in plan.get("slides") or []:
-        if not _is_image_slide(slide):
+    for index, slide in enumerate(plan.get("slides") or [], start=1):
+        if not isinstance(slide, dict):
             kept_slides.append(slide)
             continue
-        raw_path = str(slide.get("image_path", "") or "").strip()
-        asset = None
-        if raw_path:
-            asset = by_norm_path.get(os.path.normcase(raw_path))
-            if asset is None:
-                asset = by_basename.get(os.path.basename(raw_path))
-        if asset is None:
-            warnings.append(
-                f"image 页 image_path 未匹配到传入图片，已丢弃: {os.path.basename(raw_path) or '(空)'}"
-            )
+        merged = dict(slide)
+        raw_path = str(merged.pop("image_path", "") or "").strip()
+        if not _is_image_slide(slide):
+            kept_slides.append(merged)
             continue
+
+        asset = by_norm_path.get(os.path.normcase(raw_path)) or by_basename.get(os.path.basename(raw_path))
+        if asset is None:
+            merged["layout"] = "bullets"
+            if str(merged.get("type", "")).lower() == "image":
+                merged.pop("type")
+            points = merged.get("points")
+            if not isinstance(points, list):
+                points = [points] if isinstance(points, str) and points.strip() else []
+            caption = merged.pop("caption", None)
+            if isinstance(caption, str) and caption.strip() and caption not in points:
+                points = [*points, caption]
+            merged["points"] = points
+            kept_slides.append(merged)
+            warnings.append(f"第 {index} 页图片未匹配到授权清单，已改为要点页")
+            continue
+
         asset_norm = os.path.normcase(asset.path)
         if asset_norm in used_norm_paths:
-            warnings.append(
-                f"image 页重复引用同一图片，已去重: {os.path.basename(raw_path)}"
-            )
+            warnings.append(f"第 {index} 页重复引用同一图片，已去重")
             continue
-        merged = dict(slide)
         merged["image_path"] = asset.path
+        merged["caption"] = asset.caption
         used_norm_paths.add(asset_norm)
         kept_slides.append(merged)
 
@@ -183,6 +190,7 @@ def reconcile_image_slides(
         )
 
     result = dict(plan)
+    result.pop("image_path", None)
     result["slides"] = kept_slides
     if warnings:
         result["warnings"] = [

@@ -105,12 +105,17 @@ class PptContext:
     image_root: Path
     planner: Callable[[], "PPTPlanner"] | None = None
     asset_roots: tuple[Path, ...] = ()
+    strict_text_attachments: bool = False
 
 
 @dataclass(frozen=True)
 class PptArtifact:
     path: str
     role: Literal["primary", "editable", "high_fidelity", "preview"]
+
+
+class PptPlanningUnavailable(RuntimeError):
+    """Model planning could not complete with attributable usage."""
 
 
 @dataclass(frozen=True)
@@ -129,3 +134,6 @@ class PptResult:
     image_slide_count: int | None = None
     details: dict[str, Any] | None = None
     partial: bool = False
+    error_code: Literal[
+        "invalid_input", "invalid_template", "invalid_text_attachment", "unavailable", "qa_failed"
+    ] | None = None

@@ -1,13 +1,15 @@
 """Deterministic VI, template and edit operations for Tool and API callers."""
 
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 from loguru import logger
 from PIL import Image
 from pptx import Presentation
+from pptx.exc import PackageNotFoundError
 
 from src.services.ppt.image_assets import ALLOWED_IMAGE_EXTENSIONS, MAX_IMAGE_SIZE_BYTES
 from src.services.ppt.input_normalizer import PptInputNormalizer
@@ -235,7 +237,7 @@ def process_vi_operation(request: PptViRequest, context: PptContext) -> PptResul
             slide_count, details, warnings, previews = _edit(request, context, output)
             if not details["applied"]:
                 return PptResult(False, mode, error="没有应用任何 PPT 编辑操作",
-                                 details=details, warnings=warnings)
+                                 details=details, warnings=warnings, error_code="invalid_input")
 
         qa = PPTQualityValidator().validate(
             output, expected_slide_count=slide_count, warnings=warnings,
@@ -245,7 +247,7 @@ def process_vi_operation(request: PptViRequest, context: PptContext) -> PptResul
         delivery_warnings = [*qa["warnings"], *(f"QA: {err}" for err in qa["errors"])]
         if not summary["openable"] or not summary["deliverable"]:
             return PptResult(False, mode, error="PPT 质量检查未通过，已阻止交付",
-                             details=details, qa_summary=summary, warnings=delivery_warnings)
+                             details=details, qa_summary=summary, warnings=delivery_warnings, error_code="qa_failed")
         keep_directory = True
         return PptResult(
             True, mode, artifacts=(PptArtifact(str(output), "primary"), *previews),
@@ -254,8 +256,10 @@ def process_vi_operation(request: PptViRequest, context: PptContext) -> PptResul
             and any(item["status"] != "applied" for item in details["operations"]),
             qa_summary=summary, warnings=delivery_warnings or None,
         )
+    except (PackageNotFoundError, BadZipFile):
+        return PptResult(False, mode, error="PPTX 文件无效或无法读取", error_code="invalid_input")
     except PptViInputError as error:
-        return PptResult(False, mode, error=str(error))
+        return PptResult(False, mode, error=str(error), error_code="invalid_input")
     except Exception as error:
         logger.error(f"[PptService] {mode} 失败: {type(error).__name__}")
         return PptResult(False, mode, error="PPT 操作失败，请检查文件或输入内容")

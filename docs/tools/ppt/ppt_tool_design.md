@@ -159,10 +159,10 @@ node_count 与 spec 一致；产物旁发布 `.layout.json` / `.qa-report.json` 
 3. **planner 注入** `format_image_resources`（`planner.py:82-97`）：user prompt 末尾
    追加"可用图片资源"编号清单（《标题》——caption + 路径）；system prompt 硬性规则
    第 11 条：image 页的 image_path 必须原样取自清单路径，不得编造或修改。
-4. **确定性回收** `reconcile_image_slides`（`:131-215`）：LLM 转抄不可全信，plan 返回后
-   统一 reconcile——image 页路径匹配（normcase 全路径相等 → 退化 basename 相等且唯一）
-   命中回写校验后绝对路径（自愈转抄误差）；未命中 image 页丢弃记 warning；重复引用去重；
-   未被引用的图片在最后一个 summary 页前（无则末尾）强制补 image 页（"传了必进"）。
+4. **确定性回收** `reconcile_image_slides`：模型生成的页稿在渲染前统一按授权图片清单回收，
+   空清单也执行。仅匹配完整路径或同名且唯一的授权素材，回写已校验的绝对路径和调用方图注。
+   未匹配的图片页改为保留标题、要点和图注的文字页，其他版式清除图片路径字段。
+   重复引用去重，遗漏图片补在最后一页总结前（无总结则放到末尾）。
 5. **渲染**：
    - 主路径 `spec_builder._image`（`:502-521`）：PIL 读实际像素等比 contain 居中，
      白色 roundRect 承托 + 图注卡片。
@@ -250,7 +250,7 @@ Phase 2 的 VI 实现在 [vi_engine](../../../src/services/ppt/vi_engine/) 中�
 
 ### 11.3 操作与输入
 
-服务入口为 `PptService.process(request, context)`。Tool 支持可选 `operation`，省略时沿第 2–3 节处理；显式操作按各自 schema 验证，优先于按扩展名猜测。HTTP 建议以 `POST /api/ppt/process` 接受同一操作语义。按操作选定输入模型，避免要求编辑或分析请求提供旧的 `content`。
+服务入口为 `PptService.process(request, context)`。Tool 支持可选 `operation`，省略时沿第 2–3 节处理；显式操作按各自 schema 验证，优先于按扩展名猜测。HTTP 以 `POST /api/ppt/process` 接受同一操作语义，省略 `operation` 时默认 `generate`。按操作选定输入模型，避免要求编辑或分析请求提供旧的 `content`。
 
 | operation | 输入 | 服务动作和输出 |
 |---|---|---|
@@ -293,9 +293,14 @@ Tool 的模板分析单次响应最多 16,000 字符。常规模板一调用返�
 
 - HTTP 的模板、源文档和图片均以文件 ID 引用。入口使用已登录主体核对现有文件访问权，将文件物化至请求目录；VI 页、编辑新增页、底层 spec 等嵌套图片同样解析。内联 HTML 保留资源访问限制。默认生成沿用图片根目录和旧 file_paths 读取行为。显式 VI、填充和编辑按调用方的授权工作区与输出目录解析模板、原稿及嵌套图片。Runner 将当前执行已登记的附件工作区注入 ppt_process，同一执行的上传附件和会话检出文件可直接传入。Tool 仍可通过 cp 准备输入，HTTP 入口按文件权属解析 file ID。
 - API 每次写入独立目录，输出名只影响下载名。Tool 的传统生成沿用会话产物目录。显式 VI、填充和编辑使用会话目录下独立的请求子目录，编辑始终生成新副本。现有编辑器可能部分成功，保留 applied 和逐项警告，响应明确标记 partial；未匹配文本须报告零命中。失败不能被表述为全部完成。
-- 服务返回产物角色、内部路径、页数、渲染器、QA 与 warnings，分析操作仅返回结构。Tool 投影为原有 file_path、alternate_file_path 等字段，由 Agent 用 cp 登记。API 将通过 QA 的产物存放到现有下载存储并逐项登记所有者，响应使用 file_id、download_url 和角色，隐藏宿主路径。登记失败返回明确错误并清理本次未交付文件。现有严格 QA 拒交条件继续用于对应模式；VI 按原生版式验证，预期的品牌装饰叠放不能直接判作失败。
-- HTTP 入参错误返回 422，无权访问的文件沿用现有文件接口的不可见响应，依赖不可用返回 503，错误仅含可交付的原因。能力依赖按操作加载，HTML 开关只约束 HTML 转换，公开响应过滤路径和原始异常。
-- Tool 从工具执行上下文绑定网关；PPT 规划器通过入口注入的回调分别记录首次与重试的用量。API 优先开放确定性操作；需要模型的请求待身份、模型和用量归属打通后启用。CPU/阻塞渲染移出 API 事件循环，沿用渲染超时。首版复用当前执行环境，按计划用代表性输入测量是否达到重工具接入条件。
+- 服务返回产物角色、内部路径、页数、渲染器、QA 与 warnings，分析操作仅返回结构。Tool 投影为原有 file_path、alternate_file_path 等字段，由 Agent 用 cp 登记。API 仅将通过 QA 的产物登记到 `file_assets`，同一请求的 PPTX 和预览共用一个登记事务。响应提供 `artifacts[]` 的 `file_id`、`download_url`、`role`、文件名、大小和 MIME 类型。登记失败返回 503，并清理本次临时和未交付文件。现有严格 QA 拒交条件继续用于对应模式；VI 按原生版式验证，预期的品牌装饰叠放不能直接判作失败。
+- HTTP 入参错误或 QA 拒交返回 422，未登录返回 401，无权访问的文件返回 404，依赖不可用返回 503。错误含可公开的错误码和提示。能力依赖按操作加载，HTML 开关只约束 HTML 转换，公开响应过滤路径和原始异常。
+- Tool 从工具执行上下文绑定网关；PPT 规划器通过入口注入的回调分别记录首次与重试的用量。API 的结构化、分析、编辑和 HTML 操作直接执行。主题、大纲和自动套版复用默认模型网关及租户余额准入，从实际供应商调用边界记录模型、供应商与用量，并按发起人的用户和租户写入现有会话账务。用量缺失或登记失败时停止交付。模型调用前使用原模板分析校验自动套版模板，只运行一次分析。主题/大纲文本附件严格支持 UTF-8、GB18030（包含 GBK 与 GB2312）以及带 BOM 的 UTF-16/32。HTTP 对空白或无法无损解码的文本以及无效模板返回 422。CPU/阻塞渲染移出 API 事件循环，沿用渲染超时。首版复用当前执行环境，按计划用代表性输入测量是否达到重工具接入条件。
+
+
+HTTP 请求携带登录 Bearer，项目允许的平台管理员仍须指定有效租户。模板、源稿和素材引用使用对应请求字段（`template`、`source`、`file_paths[]`、`images[].path`、VI 页 `image`/`images[].src`、编辑新增或替换页的同名字段、SlideDeckSpec 图片或栅格节点的 `path`），值均为实际所有者可读的 `file_id`。相同租户内也要求相同用户所有者。通用 SlideDeckSpec 的 `content` 可传 JSON 字符串或对象，素材在节点内引用。需要随后的编辑可直接用已交付主稿的 `file_id`。
+
+下载通过 `GET /api/ppt/artifacts/{file_id}/download`，携带同一所有者的 Bearer。浏览器原生下载可先用 Bearer 请求 `POST /api/ppt/artifacts/{file_id}/download_ticket`，然后向下载链接传 `ticket`。票据按既有机制绑定文件路径、租户、用户和角色，有效期五分钟，下载时再次检查登记所有者。成品保存在租户私有导出子目录，不进入通用文件下载和分享索引。
 
 ### 11.6 新旧 Skill 并行验证
 
