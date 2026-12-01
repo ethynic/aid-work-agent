@@ -7,6 +7,8 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261124-2145 | 前端防重复提交与 Vitest 基线整改 | ✅ 已完成开发，13 例存量测试失败已修复（6cf868e1b）。 | [前端规范](../.claude/rules/frontend_dev.md) | — |
+| 20261116-1240 | 创蓝253 短信通道（聊易） | ✅ 已完成开发，11 月 17 日部署并通过真机发送验收。 | [部署记录](deploy/liaoyi/聊易私有云部署.md#9-遗留事项) | — |
 | 20261127-1116 | Runtime 上线后后台检查插件 | ✅ 已完成开发，签名包联调通过。 | [设计](system/runtime-plugin-host-architecture-design.md#首次在线后的后台插件检查) | [计划](plans/plan-runtime-plugin-host.md#181-首次在线后的后台插件检查) |
 | 20261127-runtime-lazy-startup | Runtime 先连接与插件首用验证 | ✅ 已完成开发，1.6.1 已通过 agent2 上线和微信首用实测。 | [设计](system/runtime-plugin-host-architecture-design.md#启动连接与首次使用检查) | [计划](plans/plan-runtime-plugin-host.md#18-启动连接与首次使用检查2026-11-27) |
 | 20261127-runtime-startup | 已配对 Runtime 启动性能 | ✅ 已完成开发，1.5.0 实装确认重复检查已减少。 | [设计](system/runtime-plugin-host-architecture-design.md#134-能力列表与错误恢复) | [计划](plans/plan-runtime-plugin-host.md#17-已配对-runtime-启动性能2026-11-27) |
@@ -23,7 +25,7 @@
 | 20261023-1226 | wecom CLI 三工具与持续恢复 | ✅ 已完成开发；打包兼容复核完成，旧包验签/MCP、长路径及CR通过。 | [设计](design/wecom/wecom-cli-design.md#12-持续监控端到端收敛2026-10-27) | [开发计划](plans/plan-wecom-cli-group-chat-experiment.md) |
 | 20261013-1434 | 结构化提问交互（ask_user 提问卡片） | ✅ 已完成开发；选项焦点白屏已修，独立48项/CR、构建及原卡片实测通过。 | [设计](system/design-ask-user-interactive-question.md) | — |
 | 20261030-1710 | 追踪库保留清理调度化（obs_* 表保留 30 天） | ✅ 已完成并部署 243：每日 01:30 分批删 30 天前 obs_* 数据 + 周日 VACUUM（82ea04b2），生产实测连续 3 天正常执行，存量已收敛。 | [设计 §8](infrastructure/observability-design.md) | — |
-| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-05](audit/weekly-2026-11-05.md)、[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)） | — |
+| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)） | — |
 | 20261029-1800 | agent3 在线开发环境拆库启用 | ✅ 已完成：agent3 独立库 aid_work_agent3/logs3（自 agent2 复制）+ runner 容器名参数化 + background3 + test2dev.sh 整库单向同步（d928fc4b），部署验证通过。 | [部署现状 §5.2](deploy/服务器部署现状.md) | — |
 | 20261026-1744 | 测试入口隔离与 Runtime 断言 | ✅ 已完成开发，支持一键复用本地专用 PostgreSQL 运行 SQL 测试。 | [设计](design/devtools/test-database-isolation-design.md) | — |
 | 20261026-1130 | 调度器幽灵锁自愈修复（发版强杀后后台调度器永久罢工） | ✅ 已完成并发布 243：三调度器与 manager 抢锁失败改循环重试自愈（f3410aa1），47 用例+1649 回归通过，CR 无 P0/P1。 | [事故复盘](incidents/scheduler-ghost-lock-stall-20261021.md) | — |
@@ -36,9 +38,10 @@
 | 20261012-1120 | Runtime UI 与 BOSS 老用户试用组合包 | ✅ 已完成开发：r15长路径修复实装及插件导入通过，待客户筛选验收。 | [共同契约](system/runner-desktop-runtime-integration-contract.md)、[安装复盘](incidents/runtime-installer-missing-fixture-env-incident.md)、[迁移复盘](incidents/runtime-registration-migration-watermark-incident.md) | [恢复计划](plans/plan-runtime-upgrade-recovery.md) |
 | 20261015-1023 | LLM HTTP 故障转移修复 | ✅ 已完成开发：保留 HTTP 状态码，修复 503 未切备用模型、错误正文读取中断及流式回复拼接。 | [设计](infrastructure/llm-failover-design.md#27-错误分类) | — |
 | 20261013-1155 | agent_runners queue_order 序列自愈 | ✅ 已完成开发（待部署验收）：submit 入口捕获 queue_order 唯一约束冲突后 setval 对齐序列并重试一次，根治 SQL 直插污染 BIGSERIAL 序列导致的连续 500（2026-10-13 agent1 事故）；隔离库回归 145 passed、CR 无 P0/P1，commit 62a082b2。 | [复盘](incidents/analysis-agent1-runner-submit-500-uniqueviolation-incident.md) | [开发计划](plans/plan-runner-queue-order-sequence-selfheal.md) |
-| 20261010-1448 | 测试有效性审计与清理 | ✅ 已完成开发：清理失效、自证及重复测试，保留关键行为契约并完成三轮独立验证。 | — | [计划](plans/plan-test-suite-cleanup-20261010.md) |
+| 20261012-2130 | 失效文档清理 | ✅ 已完成，清退失效文档并修正索引和引用。 | — | — |
+| 20261010-1448 | 测试有效性审计与清理 | ✅ 已完成开发：清理失效、自证及重复测试，保留关键行为契约并完成三轮独立验证。 | — | — |
 | 20260828-1421 | zhipu 默认模型切 GLM-5.3-Flash + 价目表多模态标识 | ✅ 已完成开发：zhipu 缺省切 GLM-5.3-Flash，token_cost_prices 增 is_multimodal 并标记存量多模态模型（预留图片路由）；commit 7f7e3235，缓存价修正 c1cd3915。 | [设计（已并入 weixin-cli 设计 §5）](design/weixin/weixin-cli-design.md) | — |
-| 20261008-1633 | 过时架构文档与入口引用清理 | ✅ 已完成开发：删除失效执行/协作方案，修正架构规则并清理旧入口链接。 | — | [清理记录](plans/plan-obsolete-architecture-doc-cleanup.md) |
+| 20261008-1633 | 过时架构文档与入口引用清理 | ✅ 已完成开发：删除失效执行/协作方案，修正架构规则并清理旧入口链接。 | — | — |
 | 20260917-1201 | 生产 243 仿真环境（staging） | ✅ 已完成：SIMULATION_MODE 门控、同步脚本与 sim compose 上线 243，整库真镜像同步与办公 IP 白名单经实战联调验收，后续随 Runner 化持续运维。 | [设计](system/simulation-env-design.md) | — |
 | 20260916-1534 | 阿里云 ASR AccessKey 更换指南 | ✅ 已完成：AK 到期重新申请流程（RAM 用户创建、Secret 一次性保存、AliyunNLSFullAccess 授权）。 | [运维文档](guides/deployment/aliyun-asr-accesskey-renewal.md) | — |
 | 20260912-2313 | 端侧会话任务执行器（P5 后续） | ✅ 已完成开发：Runtime 常驻任务执行器 + Provider 观察器 + 云端决策服务（weixin.conversation.v1）；C0–C5 及发送性能/搜索清理/Demo 手册全过（微信 37/37、Runtime 31/31），NL 建任务向导 4 阶段完成（2026-09-28，回归 402 passed）；待部署真机验收，灰度仍禁止（见回滚手册）。 | [设计](design/desktop-automation/edge-session-task-design.md) / [Demo 手册](guides/deployment/weixin-auto-chat-demo-agent2.md) / [回滚手册](guides/deployment/edge-session-rollout.md) | — |
@@ -61,12 +64,12 @@
 | 20260829-0831 | ✅ Agent 运行时安全加固 | 已落地定时调度租户隔离、请求上下文并发隔离与恢复、敏感错误脱敏、知识库对象级租户保护、观测成本闭环、核心结构守卫及工具副作用审计。 | [设计](system/agent-runtime-safety-hardening-design.md) / [工具审计](system/enterprise-agent-platform/tool-effect-inventory.md) | — |
 | 20260831-1515 | ✅ Agent 运行时安全债收尾 | 2026-08-31 复核确认 `X-Tenant-Id` 验权（`d517e859`/`ec177152`）… | [核对与修复设计](system/agent-runtime-security-debt-closure-design.md) | — |
 | 20260813-1328 | skill_ws 临时工作目录清理机制 | ✅ 已完成开发。修复技能执行工作目录 `skill_ws_*` 创建后永不清理的临时文件泄漏（每月堆积，2026-08-13 迁移核对时发现）。 | — | — |
-| 20260721-1521 | 后台定时/轮询任务外置 | ✅ 已完成开发（待线上验证）。 | [独立后台运行时设计](infrastructure/background-runner-design.md) | [计划](plans/plan-background-runner.md) |
+| 20260721-1521 | 后台定时/轮询任务外置 | ✅ 已完成开发（待线上验证）。 | [独立后台运行时设计](infrastructure/background-runner-design.md) | — |
 | 20260908-0945 | 容器化开发与自测环境 | ✅ 已完成开发，支持切换工作区并复用本地容器依赖。 | [说明](guides/development/local-dev-environments.md) | — |
 | 20260602-1416 | 可观测性与质量保障 | 🔧 部分完成 | 分布式追踪 + LLM 质量评估 + 实时监控 + 结构化告警。 | [设计](infrastructure/observability-design.md) / [延伸设计](infrastructure/observability-channel-sessions-design.md) | 计划（已清理） |
 | 20260901-1430 | 数据库增量升级脚本 YAML 化 | 🔧 部分完成 | 将 deploy/db_update.sql 全量哈希重跑机制改为 deploy/db_update.yaml + datetime 增量执行（last_datetime），免手动清理、… | [设计](system/database-db-update-incremental-design.md) | — |
 | 20260905-1907 | 租户附件存储规范整改（第二阶段） | 🔧 部分完成 | 主上传链路整改后仍有 7 处违规写入；存量迁移已完成（测试 09-05 / 生产 09-07），遗留归档保留 30 天。 | — | [迁移方案](plans/plan-storage-legacy-migration.md) |
-| 20261013-1330 | ✅ 日志统一改造（标准库 logging 收口到 loguru） | ✅ 已完成开发 | Phase 1：src/config/logging.py 新增 InterceptHandler，root logger 统一转发标准库 logging（含第三方库），WARNING+ 堆栈进错误文件与 log_error 表；httpx/openai/urllib3/httpcore/apscheduler 高频库预置 WARNING 降噪。Phase 2：src/ 存量 14 文件全部迁移 loguru（9 个有调用含 18 处 %s 改 f-string、2 处 exc_info 改 opt(exception=True)，5 个仅删 import），import logging 清零。单测 6 项 + 容器内启动/拦截实测通过，session_tasks 回归失败经 HEAD 基线对照确认为存量 flaky。待部署后观察主日志量变化。 | — | [改造计划](plans/plan-logging-unification-20261013.md) |
+| 20261013-1330 | 日志统一改造 | ✅ 已完成开发，标准库日志统一转发至 Loguru。 | [日志规范](../.claude/rules/backend_dev.md#日志规范) | — |
 
 
 ## 系统功能
@@ -100,15 +103,15 @@
 | 20260918-2045 | Redis 夜间巡检任务（生产专用） | ✅ 已完成开发：background_runner 调度器每日 00:30 巡检 Redis——内存水位（600MB 警告/800MB 严重）、碎片率（仅 used>100MB 判）、AOF 写入/重写状态、键淘汰、连接数、无 TTL 键抽样（上限 1000，超 200 疑似泄漏），「[Redis巡检]」前缀进主日志（1 条 INFO 汇总 + 越界 WARNING/ERROR）；REDIS_INSPECTION_ENABLED 门控默认关。2026-10-10 agent2 容器内对腾讯云托管 Redis 实跑验证通过（INFO 汇总 + 告警格式正确，顺带发现测试 Redis evicted=4599 真实告警）；生产 .env 已开启待重启生效（属部署事项，不影响任务关闭）。 | — | — |
 | 20260930-1520 | 上下文压缩可观测性与计费改造 | ✅ 已完成开发：span usage/cost 透传 + 自适应摘要预算 + 50:1 经济性闸门（commit f947812f，2026-09-30）；2026-10-10 agent2 容器内全链路真机验证（check_threshold→compress_now→事件→TraceCollector）：压缩 LLM 真实用量透传 pt=24072/ct=175/cached=256，obs_spans.cost=3.66（tr_425af2359ea247a7，修复前恒 0），chat_records 独立计费 rec_713be10fa46f（background_llm，租户归属正确）。生产 agent1 部署 ≥f947812f 后生产 span 自然有值。 | — | — |
 | 20260831-1508 | Agent 用户可见中间消息（verbose） | ✅ 已完成开发（2026-10-09 收口）：长任务确定性等待提示（每轮一条、策略文案、渠道限流预留 final 额度）；2026-09-01 全局默认启用并随正式环境发布运行，旧 waiting_indicator 机制已移除；设计已并入 AgentRunner 架构 §6.4。 | [架构 §6.4](system/agent-application-architecture-design.md#64-用户可见中间消息verbose) | — |
-| 20261009-2100 | verbose 收口与 agent 过时文档二轮清理 | ✅ 已完成：verbose 条目收口移档；删除 9 份已实现/被超越的 agent 相关设计（verbose 设计与 runbook、master-subagent、chat-interrupt、scheduled-task、prompt 目录、提示词优化计划），有用部分并入 AgentRunner 架构 §3.2/§6.4；修正 plan-background-runner 失真状态。 | — | [清理记录](plans/plan-obsolete-architecture-doc-cleanup.md) |
+| 20261009-2100 | verbose 收口与 agent 过时文档二轮清理 | ✅ 已完成：verbose 条目收口移档；删除 9 份已实现/被超越的 agent 相关设计（verbose 设计与 runbook、master-subagent、chat-interrupt、scheduled-task、prompt 目录、提示词优化计划），有用部分并入 AgentRunner 架构 §3.2/§6.4。 | — | — |
 | 20260921-1100 | 宏陶商城产品知识库同步（hongtao_shop 专用模块） | ✅ 已完成开发：宏陶专用模块拉取产品/帖子 + VL 描述 + 结构化正文入知识库（raw_payload 存原始记录），2026-10-09 验收通过。 | [设计](system/hongtao-shop/hongtao-shop-kb-design.md) | — |
 | 20261001-1849 | Agent/AgentRunner 重构及独立服务 | ✅ 已完成开发：内核与独立服务、Web 接入已完成；后续渠道接入另行跟踪。 | [设计](system/agent-application-architecture-design.md) | [计划](plans/plan-agent-runner-service.md) |
 | 20260918-2010 | 用户取消请求的 trace 标记与历史可见性 | ✅ 已完成开发（待部署）。触发：线上 tr_30005ad7dd284b3e 排查发现用户取消后 trace 落库 completed 且 output 为空、取消轮次消息不落库（历史页整轮消失）。改动：①agent 两条取消路径（cancel_check 命中 yield cancelled 事件 / CancelledError 穿透包装层）均标记 trace status=cancelled + termination_reason=user_cancelled；②Web SSE 取消轮次落库 user+assistant 消息并打 metadata.cancelled=true（不落 tool 序列防悬空 tool_calls）；③前端停止按钮加 confirm；④历史消息渲染"用户已取消本轮回复"徽章；⑤追踪页（TraceBrowser/TraceDetail/SessionTraces）状态文案改"用户取消"+warning 色。开发+单测（5 用例）+独立验证完成，待部署。 | — | — |
 | 20260901-1358 | 客户端计费统一接入（boss cli / 协会采集 / 未来客户端三模式） | ✅ 已完成开发。 | [设计](design/billing/client-billing-integration-design.md) | — |
 | 20260922-0920 | 知识库文档元数据查看 | ✅ 已完成开发（开发+独立测试+审查，待部署）。文档操作列新增「详情」弹窗查看 documents.metadata：溯源/易变字段键值展示、raw_payload 折叠 JSON；新增 GET /documents/{id} 详情接口（按需拉取，租户隔离与 chunks 同口径）。 | [设计](system/knowledge-base/doc-metadata-view-design.md) | — |
-| 20260918-2031 | 生产主日志 WARNING 审计（09-16~09-18） | ✅ 全部完成。3 天 119 条 WARNING 聚合 8 类全部收口：#1 deepseek-flash 部署时差噪音、#3 丢弃预览加长 500 字符（含完整 ASR 文本）、#4 sanitizer 降级 INFO + source 来源标签（8 入口）、#6 Redis DNS 降级三层防御（compose 健康依赖 + 启动重试 + 恢复清残留）、#7 ASR 400 根因为免费试用过期（渠道侧 WARNING 降级 INFO）、#2/#5/#8 人工核对/观察；另 agent_update.sh 发版不再连带重启 redis、Redis 夜间巡检任务（每日 00:30）上线。 | — | [审计报告](audit/log-warning-audit-20260918.md) |
+| 20260918-2031 | 生产主日志 WARNING 审计（09-16~09-18） | ✅ 全部完成。3 天 119 条 WARNING 聚合 8 类全部收口：#1 deepseek-flash 部署时差噪音、#3 丢弃预览加长 500 字符（含完整 ASR 文本）、#4 sanitizer 降级 INFO + source 来源标签（8 入口）、#6 Redis DNS 降级三层防御（compose 健康依赖 + 启动重试 + 恢复清残留）、#7 ASR 400 根因为免费试用过期（渠道侧 WARNING 降级 INFO）、#2/#5/#8 人工核对/观察；另 agent_update.sh 发版不再连带重启 redis、Redis 夜间巡检任务（每日 00:30）上线。 | — | — |
 | 20260922-1855 | 生产与测试环境 WARNING 审计（09-20~09-22） | ✅ 整体完成。生产 232 条 / 测试 79 条聚合收口：P2 Reply style not found 根因查明——生产 reply_styles 表被直连 SQL 两次清空（来源未归因），已从 09-15 备份恢复 4 个系统风格 + reply_styles_audit 审计触发器观察点上线（应用侧数量下降告警待部署）；其余类别经用户评估不重要 ⏸ 暂不处理（复发再查）；0918 一揽子开发项仍未部署，部署后剩余噪音将消失。 | — | [审计报告](audit/log-warning-audit-20260922.md) |
-| 20260918-2106 | 测试环境主日志 WARNING 审计（09-16~09-18） | ✅ 全部完成。测试机 254 三天 4840 条 WARNING 聚合 15 类全部收口：#1 显示名重复告警删除（属正常设计，根除 95.6% 刷屏，63248ed6）、#9 deepseek-flash 未配单价复核为配置时差零复发、#12 max iterations 升级 ERROR；余类不重要不处理或属正常业务日志。 | — | [审计报告](audit/log-warning-audit-20260918-testenv.md) |
+| 20260918-2106 | 测试环境主日志 WARNING 审计（09-16~09-18） | ✅ 全部完成。测试机 254 三天 4840 条 WARNING 聚合 15 类全部收口：#1 显示名重复告警删除（属正常设计，根除 95.6% 刷屏，63248ed6）、#9 deepseek-flash 未配单价复核为配置时差零复发、#12 max iterations 升级 ERROR；余类不重要不处理或属正常业务日志。 | — | — |
 | 20260918-2200 | 租户类型（真实/测试）与平台统计口径改造 | ✅ 全部完成（开发+独立测试+CodeReview，待部署）。tenants 加 tenant_type（real/test，存量默认 test）+ 前后端 TenantType 枚举；/portal/token-usage 汇总只算真实租户（明细保留全部+类型徽章）；/portal/recharge 头部新增总充值金额汇总（真实租户、排除赠送）+「赠送金额」勾选（is_gift，积分照常入余额但不计入汇总，租户前台显示赠送徽章）；租户管理列表/表单支持类型字段。口径实时判断不影响审计数据；PLATFORM_USAGE 缓存 key 升 v2；租户类型变更主动失效月度缓存。上线后需管理员把生产真实租户标为 real（运营动作）。 | — | — |
 | 20260916-2300 | 租户 API 接口文档通用模板（${APP_ID} 环境变量渲染） | ✅ 已完成并上生产：新租户开通免上传接口文档——通用模板 `configs/api_doc_templates/{skill}.md`（按技能基础名命名，具备对应技能的智能体适用），${APP_ID} 占位符加载期按租户环境变量（subagent 精确 → 租户级兜底）渲染，凭证类占位符由 http_api 运行时替换防泄漏；租户上传文档优先级最高；推送/对话 skill/SSO 三入口接入。设计点已并入总体架构文档核心组件节。 | [架构文档](../.claude/rules/architecture.md) | — |
 | 20260810-2104 | 第一方 CLI / MCP Provider 架构规范 | ✅ 已完成：规范文档确定并被三个落地实例验证（BOSS CLI 首个参考实现、weixin-cli、wecom-cli），Runtime 插件宿主复用其 Provider 契约。 | [规范](system/first-party-cli-mcp-provider-standard.md) | — |
@@ -214,14 +217,14 @@
 | 20260811-1013 | weixin-cli 第一方微信操作 CLI / MCP Provider | ✅ 已完成开发：8 个 MCP 工具（probe/chat_search/name_resolve/message_send(+v2 Runtime 签名许可)/history_read/unread_list/session_observer）+ 服务端代理计费（moonshot/kimi-k3 白名单 + DPAPI 激活）+ C5 便携打包与插件 Host 交付；205 用例。原路线图文章/公众号域未产品化（转向会话观察族）。遗留：kimi-k3 价目部署、泄漏 key 轮换。 | [设计](design/weixin/weixin-cli-design.md) | — |
 | 20260806-1318 | 协会信息收集客户端（交付产品） | ✅ 已交付客户（2026-08-10）：Electron GUI（NSIS 安装包）+ 内嵌 PyInstaller CLI + 服务端代理计费/激活码（/api/client/v1/*），四步流水线（文心联网采集→官网 Playwright 采集→微信搜一搜搜姓名→手机号取证）产出 Excel；约 290 用例。交付后修复激活页地址与停止按钮；部署手册保留，前身内部工具（enrichment-cli/ui）过时文档已删。 | [设计](tools/association-client-design.md) / [部署手册](guides/clients/association-client-deployment.md) | — |
 | 20260917-1422 | BOSS 简历识别去 OCR 化（GLM-5.3-Flash 多模态） | ✅ 已完成开发：客户端只交图，云端 VL 一次评估姓名/总结/评分/key_info（11s/份），姓名门防点错人、文本不可信防计费造假，识别费 1 积分/份成功即扣；commit 5d14e64d。 | [设计](design/desktop-automation/boss-resume-vl-recognition-design.md) | — |
-| 20260819-1724 | 邮件工具整体审查与整改 | ✅ 已完成开发：email_process 三合一（send/read/download_attachments 确定性分发）+ email_lib 拆分 + 异步包裹/超时/错误脱敏等规范修复；2026-10-09 验收通过。 | [审查](tools/email/email-tool-audit.md) | — |
+| 20260819-1724 | 邮件工具整体审查与整改 | ✅ 已完成开发，邮件工具已合并为 `email_process`，2026-10-09 验收通过。 | [工具实现](../src/tools/email/email_tool.py) | — |
 | 20260630-1555 | PDF 工具质量验证增强 | ✅ 已完成开发：inspect/render_pages/validate 操作、结构化检查、生成后自动校验、页码语义统一、依赖探测、Playwright HTML 转 PDF、图片 inline 双入口；2026-10-09 验收通过。 | [设计](tools/pdf/pdf_tool_design.md) | — |
 | 20260819-1127 | 多源脏 Excel → 标准模板 LLM 抽取填充 | ✅ 已完成开发：excel-to-template skill 管线（render_llm_view 语义渲染+脱敏往返、LLM 抽取+确定性校验回喂修复、子进程 LLM 计量、文件/邮件双入口）；2026-10-09 验收通过。 | [调研+决议](tools/excel/excel-etl-gap-analysis.md) | — |
 | 20260720-2104 | Excel 智能模板填充工具（样例 + 数据 → 按版式生成） | ✅ 已完成开发：无状态 fill_template（AI 数据感知结构分析+行数不匹配处理+样式位级保留），2026-09-23 补缺 data 首拍引导兜底；2026-10-09 验收通过。 | [设计](tools/excel/excel-template-ai-design.md) | — |
-| 20260819-1724 | 工具注册与 Agent 解耦 | ✅ 已完成开发。 | [设计](tools/tool-auto-discovery-design.md) / [总体设计](plans/plan-agent-registration-decoupling.md) | [开发计划](plans/plan-agent-registration-decoupling.md) |
-| 20260821-0835 | 普通工具特殊分支删除与统一执行链 | ✅ 已完成开发。 | [设计与开发计划](plans/plan-tool-outcome-presentation-decoupling.md) | [计划](plans/plan-tool-outcome-presentation-decoupling.md) |
+| 20260819-1724 | 工具注册与 Agent 解耦 | ✅ 已完成开发。 | [设计](tools/tool-auto-discovery-design.md) | — |
+| 20260821-0835 | 普通工具统一执行链 | ✅ 已完成开发，普通工具统一投递结果事件。 | [Runner 事件与结果](system/agent-application-architecture-design.md) | — |
 | 20260630-1713 | 文件生成类工具入参语义拆分与路由健壮性 | ✅ 已完成开发。Word/PDF/Excel/PPT 通用 `context` 同时承载"用户目的 + 待处理正文 + 隐含参数"导致内部 LLM 路由不稳定、转换正文被工具指令污染。 | [设计](tools/tool-input-contract-redesign.md) | — |
-| 20260714-1911 | skill_complete 工具彻底删除 | ✅ 已完成开发。 | [设计](system/skill-complete-removal-design.md) | — |
+| 20260714-1911 | skill_complete 工具退役 | ✅ 已完成开发，技能段压缩已移除。 | [兼容说明](infrastructure/memory/context_compression_design.md#54-与既有-skill-压缩的兼容) | — |
 | 20260612-0940 | 文件工具四件套（read/write/edit/cp）v2 | ✅ 已完成开发。拆分旧 text_file_writer/file_reader/file_list 为四个原子工具，支持 SKILL.md `<SKILL_ROOT>` 占位符。 | 设计 v2（已清理） | — |
 | 20260602-1649 | 知识库检索租户隔离 | 知识库检索工具添加 tenant_id 过滤，修复跨租户数据泄露 + 分块 overlap 修复。2026-06-02 | — | — |
 | 20260512-1711 | PPT 生成工具（基础版） | ✅ 已完成开发；初始架构决策已并入现行整合版设计文档（2026-10-09 文档整合）。 | [设计（整合版）](tools/ppt/ppt_tool_design.md) | — |
@@ -254,7 +257,7 @@
 | 20261107-0037 | 企微图片与文件发送去 OCR | ✅ 已完成开发；独测和 CR 通过，媒体真机与真实库样本待验。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w26-图片与文件发送去-ocr2026-11-07) |
 | 20261105-2300 | wecom-personal-rpa 全量删除（废弃功能清退） | ✅ 已完成开发（cleanup SQL 与 nginx 同步待择机执行） | 已被 runtime+wecom-cli 取代的企微个人号 RPA 整链路删除。 | — | [删除计划](plans/plan-wecom-personal-rpa-removal.md) |
 | 20261105-1011 | 企微群聊目录平台标签 | ✅ 已完成开发；群聊不显示会话级平台，仅微信发言人显示标记，待真机视觉验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#621-后续任务群聊平台标签与逐消息发言人) | — |
-| 20261008-1603 | 飞书、钉钉对话服务接入 AgentRunner | ✅ 已完成开发（待部署真机验收）：保留原渠道业务，仅接入独立 Runner 并传递可信渠道来源；两轮审核修复完成。 | [接入边界](system/agent-application-architecture-design.md#81-后续接入的固定边界) | [飞书](channel/feishu/implementation_plan.md#agentrunner-接入后续独立事项) / [钉钉](channel/dingtalk/implementation_plan.md#agentrunner-接入后续独立事项) / [审核](reviews/feishu-dingtalk-agentrunner-review-2026-10-09.md) |
+| 20261008-1603 | 飞书、钉钉对话服务接入 AgentRunner | ✅ 已完成开发，第三轮复审通过，待部署真机验收。 | [接入边界](system/agent-application-architecture-design.md#81-后续接入的固定边界) | [飞书](channel/feishu/implementation_plan.md#agentrunner-接入后续独立事项) / [钉钉](channel/dingtalk/implementation_plan.md#agentrunner-接入后续独立事项) |
 | 20261010-wecom-runner | 企业微信应用渠道接入 AgentRunner | ✅ 已完成开发，保留原渠道流程；待部署及真机验收。 | [接入设计](plans/plan-wecom-agent-runner-integration.md#2-接入设计) / [共同契约](system/runner-desktop-runtime-integration-contract.md) | [开发计划](plans/plan-wecom-agent-runner-integration.md) |
 | 20261012-1200 | wecom_kf 并发限频修复（sync_msg 45009 重试 + 拉取去重） | ✅ 已完成并部署：45009 指数退避重试 + 同 open_kfid 拉取任务去重合并（ad71afb97），修复演示限频事故。 | [事故复盘](incidents/wecom-kf-sync-msg-45009-incident.md) | — |
 | 20261009-1452 | 微信客服完整 Markdown 交付 | ✅ 已完成开发：文件路径答复一律原文前缀呈现（2026-10-26 短表格前缀修订 §14.10），原生完整 MD；MD 渲染已真机部分验收。 | [设计](channel/wecom_kf/wecom_kf_design.md#十四2026-10-09-长答复交付调整) | — |

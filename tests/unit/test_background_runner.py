@@ -1,4 +1,4 @@
-"""独立后台运行时单元测试（plan-background-runner.md §5）
+"""独立后台运行时单元测试（docs/infrastructure/background-runner-design.md §6）
 
 覆盖：
 - _register_system_jobs 注册 memory_cleanup / dedup_cleanup / wecom_kf_timeout（按间隔/条件）

@@ -4,7 +4,7 @@
 
 ### AgentRunner 接入（后续独立事项）
 
-> 状态：🔧 进行中（开发与两轮审核修复完成，待部署真机验收）。Agent/AgentRunner 架构重构已完成，本项仅让原钉钉渠道使用独立 Runner 提供对话服务。
+> 状态：🔧 进行中（开发与第三轮复审完成，待部署真机验收）。Agent/AgentRunner 架构重构已完成，本项仅让原钉钉渠道使用独立 Runner 提供对话服务。
 >
 > 下文为原钉钉渠道建设时的实施基线；其中“需要完全重写”描述当时的旧适配器，不是本次 Runner 接入要求。
 
@@ -16,9 +16,10 @@
 | Phase 4 | 独立测试与 CodeReview（首轮） | ✅ 完成（2026-10-09） | 当时证据：bridge 45+4 用例、回调路由 26 回归、CR P0 finalizer 双写已修；后被第一轮审核认定测试不足，由 Phase 4a/4b 扩充（本行保留为历史记录） |
 | Phase 4a | 审核修复 R1–R3 + 入口/参数化测试 | ✅ 完成（2026-10-09） | error 显式分流发非空失败提示（群聊保持原 reply_target）；worker 用户重建（nickname 优先 + 渠道字段）；skip_save 防零用量空账单；新增入口 28 用例 + bridge 参数化至 59；独立测试与 CR 通过 |
 | Phase 4b | 真实接线与 worker 执行测试固化（R4.2）+ 计划同步（R4.1） | ✅ 完成（2026-10-09） | 每渠道 completed/failed/foreign_actor/history_unavailable 4×2 组合经真实入口+真实薄桥+HTTP/ASGI+真实授权/脱敏（含钉钉单聊/群聊 reply 目标）；真实 `RunnerWorker.execute` 断言 Runtime 用户与 verbose 配置；CR 无 P0/P1；验证记录见下 |
+| Phase 4c | 第三轮独立复审 | ✅ 完成（2026-10-09） | R1～R4 已关闭，无新增 P0/P1/P2。标准命令 84 项通过、54 项受 PostgreSQL fixture 跳过，隔离执行补验 54 项通过。 |
 | Phase 5 | 部署与真机验收 | 📋 待开发 | 用户授权部署后单独核对原钉钉行为，不以 Web/KF 验收代替；未验证范围见「验证记录」 |
 
-只做必要的调用、身份和结果适配；不新增渠道专用锁闸门、inbox/投递管线、消费者或容器。详细边界见[AgentRunner 架构 §8.1](../../system/agent-application-architecture-design.md#81-后续接入的固定边界)，KF 参考实现见 [AgentRunner 架构设计](../../system/agent-application-architecture-design.md)文首的微信客服接入范围与完成记录，两轮审核记录见[审核报告](../../reviews/feishu-dingtalk-agentrunner-review-2026-10-09.md)。
+只做必要的调用、身份和结果适配；不新增渠道专用锁闸门、inbox/投递管线、消费者或容器。详细边界见[AgentRunner 架构 §8.1](../../system/agent-application-architecture-design.md#81-后续接入的固定边界)，KF 参考实现见 [AgentRunner 架构设计](../../system/agent-application-architecture-design.md)文首的微信客服接入范围与完成记录。
 
 #### 接入前基线核对（2026-10-09，描述接入前代码状态，非现状）
 
@@ -53,7 +54,7 @@
 
 #### 验证记录（2026-10-09，本机 Windows/Git Bash，venv Python 3.12.6；`scripts/dev_test.sh` 宿主机降级模式——容器 aid-agent-api 未运行）
 
-标准命令与实际结果（最终代码状态）：
+开发验证命令与记录（最终代码状态）：
 
 ```bash
 bash ./scripts/dev_test.sh tests/unit/channels/test_channel_agent_runner_wiring.py \
@@ -69,7 +70,7 @@ bash ./scripts/dev_test.sh tests/unit/channels tests/unit/services/agent_runner 
 
 - 接线测试真/假边界：真实后台入口函数体、ChannelRunnerAgent、RunnerServiceClient（httpx→ASGI）、API 全路由、RunnerManager/RunnerAuthorizer、channel-result 脱敏、`process_and_persist` error 分流、`RunnerWorker.execute`/`_agent_user`/`channel_verbose_config`/`iter_with_verbose_feedback` 均为真实代码；桩仅落在平台 adapter、内存 DB 行、session_queue 契约镜像（不覆盖 merge/pending 路径）、环境配置，以及 worker 执行侧的 MemoryRunners/MemoryExecutions（受理即终态 + 最小方法集）、记录型 Runtime/factory、finalizer 与 trace IO（`_persist_trace`）假件——与两个测试文件内的边界注释一致。钉钉群聊（conversation_type="2"）reply 到 openConversationId 且 content 带 conversation_type 已在接线用例断言。
 - 预存失败 2 个（未处理，与本任务无关）：`test_artifact_refs` symlink（Windows WinError 1314）、`test_wecom_kf_servicer_visibility` 下载链接绝对 URL（并行任务 settings 改动）。
-- **未验证范围**：真实钉钉平台投递、Runner 进程 lifespan、真实 PostgreSQL 结算（agent_runner_usage_receipts）、跨进程 Redis 合并/取消竞争、`tests/integration/agent_runner_service/` 隔离库套件（本机无 aid_test 库）；真机验收待用户授权部署后单独执行（来源授权、单聊/群聊对话结果、追问、新消息取代旧任务、历史含工具消息、失败提示、费用不双记）。
+- **未验证范围**：真实钉钉平台投递、Runner 进程 lifespan、真实 LLM/Runtime 引擎、真实 PostgreSQL 结算（agent_runner_usage_receipts）、跨进程 Redis 合并/取消竞争、`tests/integration/agent_runner_service/` 隔离库套件（本机无 aid_test 库）；真机验收待用户授权部署后单独执行（来源授权、单聊/群聊对话结果、追问、新消息取代旧任务、历史含工具消息、失败提示、费用不双记）。
 
 ## 原渠道建设方案（历史基线）
 

@@ -4,7 +4,7 @@
 
 系统使用教程/手册/指南类文档（部署运维、渠道接入、客户端安装、开发环境工具，约 30 篇）此前散布在 `deploy/`、`docs/ops/`、`docs/channel/*/`、`docs/tools/`、`docs/infrastructure/`、`docs/system/`、`clients/release/` 等 8+ 个目录，无统一入口。本设计将教程类文档**物理迁移**到 `docs/guides/` 四个分类子目录集中管理，并在 Portal 平台管理后台新增「使用教程」页面：自动解析文档目录（左侧文档目录树 + 右侧文档内标题 TOC），复用现有 markdown 渲染栈漂亮渲染。
 
-非目标（v1 不做）：全文搜索、文档内图片服务（现有教程均无相对图片引用）、历史版本、租户侧入口。
+非目标（v1 不做）：全文搜索、历史版本、租户侧入口。
 
 ## 2. 文档集中管理
 
@@ -33,7 +33,6 @@ docs/guides/
 - 留守文档 → 迁移文档的相对链接（`docs/deploy/服务器部署现状.md` 19 处等）
 - 迁移文档 → 留守文件的相对链接（按旧目录解析后改写为新相对路径）
 - 运行时依赖：`tests/unit/weixin_marketing/test_manual_sql_safety.py` 按 Path 读取 rollout 手册，同步改路径
-- 历史记录文档（`docs/plans/plan-docs-cleanup-20261012.md`）保留旧路径叙述不改
 
 ## 3. 后端 API（src/api/guides.py）
 
@@ -41,6 +40,7 @@ docs/guides/
 |------|------|
 | `GET /api/guides/catalog` | 扫描 `docs/guides/**.md`，按 manifest.yaml 分组；标题取首个 `# `；返回 path（相对 guides 根）/updated_at/size |
 | `GET /api/guides/doc?path=` | 返回单篇 title/content/updated_at |
+| `GET /api/guides/image?path=` | 平台管理员读取教程目录内通过路径与扩展名校验的图片 |
 
 - 鉴权：`get_current_user` → 401；`is_platform_admin` → 403（复用 `src/api/admin_reports.py` 模式）
 - 路径校验：resolve 后必须仍在 guides 根内、后缀 `.md`、拒绝反斜杠，否则 404
@@ -70,6 +70,6 @@ docs/guides/
 
 ## 6. 已知边界与后续候选
 
-- 文档内相对图片不可显示（当前教程无此需求；需要时后端加受控静态端点）
+- 文档内相对图片通过鉴权接口加载，前端在页面内以临时 Blob URL 显示。
 - 全文搜索、移动端目录常驻、目录排序自定义 → v2 候选
 - 本轮验证在宿主机完成（当前仓库无可挂载的运行容器）；portal 登录后的真实页面冒烟留待有容器/联调环境时补充
