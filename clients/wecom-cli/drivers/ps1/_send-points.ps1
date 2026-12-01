@@ -364,6 +364,7 @@ public static class WeComSearchFocusWin32 {
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
 }
 '@
@@ -516,37 +517,107 @@ function Send-WeComTextComposerKey($Main, $Point, $Editor, [int]$Vk, [switch]$Co
     return [WeComForegroundInput]::KeyPress([IntPtr]$Main.Hwnd, [uint16]$Vk, $Control.IsPresent)
 }
 
-function Assert-WeComSearchCaret([int64]$Hwnd) {
-    # 2026-11-06 真机只按 Ctrl+F：主线程 focus/caret 均为主 HWND，caret=(212,27)；
-    # 同刻截图搜索框 x≈176..353、y≈23..54。无该证据时不能 Ctrl+A/Delete。
+function Get-WeComSearchCaret($Main, [ref]$Diagnostics) {
     Initialize-WeComSearchFocusWin32
+    $hwnd = [IntPtr]$Main.Hwnd
     $ownerPid = [uint32]0
-    $thread = [WeComWin32]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$ownerPid)
+    $thread = [WeComWin32]::GetWindowThreadProcessId($hwnd, [ref]$ownerPid)
     $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
     $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
-    $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
-    $dpi = [int][WeComWin32]::GetDpiForWindow([IntPtr]$Hwnd)
-    $scale = $dpi / 96.0
-    if ($thread -eq 0 -or $ownerPid -ne $main.Pid -or $dpi -le 0 -or
-            -not [WeComSearchFocusWin32]::GetGUIThreadInfo($thread, [ref]$info) -or
-            $info.hwndActive -ne [IntPtr]$Hwnd -or $info.hwndFocus -ne [IntPtr]$Hwnd -or
-            $info.hwndCaret -ne [IntPtr]$Hwnd -or
-            $info.rcCaret.Left -lt [int](166 * $scale) -or
-            $info.rcCaret.Right -gt [int](365 * $scale) -or
-            $info.rcCaret.Top -lt [int](16 * $scale) -or
-            $info.rcCaret.Bottom -gt [int](60 * $scale)) {
-        Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
+    $available = $thread -ne 0 -and $ownerPid -eq $Main.Pid -and
+        [WeComSearchFocusWin32]::GetGUIThreadInfo($thread, [ref]$info)
+    $Diagnostics.Value = "main_hwnd=$hwnd thread=$thread active_hwnd=$($info.hwndActive) focus_hwnd=$($info.hwndFocus) caret_hwnd=$($info.hwndCaret)" +
+        " caret_client=$($info.rcCaret.Left),$($info.rcCaret.Top),$($info.rcCaret.Right),$($info.rcCaret.Bottom)"
+    # 后续按键直接投递主 HWND，只接受真实焦点和 caret 都位于这一个 HWND 的情况。
+    if (-not $available -or $info.hwndActive -ne $hwnd -or
+            $info.hwndFocus -ne $hwnd -or $info.hwndCaret -ne $hwnd -or
+            $info.rcCaret.Bottom -le $info.rcCaret.Top -or
+            -not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo $hwnd))) { return $null }
+    $start = New-Object WeComSearchFocusWin32+POINT
+    $end = New-Object WeComSearchFocusWin32+POINT
+    $start.X = $info.rcCaret.Left; $start.Y = $info.rcCaret.Top
+    $end.X = $info.rcCaret.Right; $end.Y = $info.rcCaret.Bottom
+    if (-not [WeComSearchFocusWin32]::ClientToScreen($info.hwndCaret, [ref]$start) -or
+            -not [WeComSearchFocusWin32]::ClientToScreen($info.hwndCaret, [ref]$end) -or
+            $end.Y -le $start.Y -or $end.X -lt $start.X -or
+            $start.X -lt $Main.X -or $end.X -ge ($Main.X + $Main.W) -or
+            $start.Y -lt $Main.Y -or $end.Y -ge ($Main.Y + $Main.H)) { return $null }
+    return @{ Left = $start.X; Top = $start.Y; Right = $end.X; Bottom = $end.Y }
+}
+
+function Get-WeComSearchPanels($Main) {
+    Initialize-WeComSearchFocusWin32
+    Get-WeComTopLevelWindows | Where-Object {
+        $_.Visible -and $_.Pid -eq $Main.Pid -and $_.W -gt 0 -and $_.H -gt 0 -and
+        $_.Class -in @('DuiMenuWnd', 'SearchResultWindow2') -and
+        [WeComSearchFocusWin32]::GetAncestor([IntPtr]$_.Hwnd, 3) -eq [IntPtr]$Main.Hwnd
     }
+}
+
+function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
+    # Qt 的 UIA 不暴露搜索编辑器。搜索弹层实时锚在输入框下方，
+    # 用同主窗的面板边界和当前 caret 高度判断相邻，不使用主窗固定坐标。
+    for ($sample = 0; $sample -lt 5; $sample++) {
+        if ($sample -gt 0) { Start-Sleep -Milliseconds 100 }
+        $panels = @(Get-WeComSearchPanels $Main)
+        $diagnostics = ''
+        $caret = Get-WeComSearchCaret $Main ([ref]$diagnostics)
+        $matches = @()
+        if ($caret) {
+            $matches = @($panels | Where-Object {
+                (-not $Empty -or $_.Class -eq 'DuiMenuWnd') -and
+                $_.X -le $caret.Left -and ($_.X + $_.W) -ge $caret.Right -and
+                $_.Y -ge $caret.Bottom -and ($_.Y - $caret.Bottom) -le ($caret.Bottom - $caret.Top)
+            })
+            if ($matches.Count -eq 1) { break }
+        }
+    }
+    try {
+        $bounds = if ($caret) { "$($caret.Left),$($caret.Top),$($caret.Right),$($caret.Bottom)" } else { 'unavailable' }
+        $panelsTrace = ($panels | ForEach-Object { "$($_.Class)@$($_.Hwnd):$($_.X),$($_.Y),$($_.W),$($_.H)" }) -join ';'
+        Write-DriverLog "search_focus phase=$Phase $diagnostics caret_screen=$bounds matches=$($matches.Count) panels=[$panelsTrace]"
+    } catch {}
+    if ($matches.Count -eq 1) { return $matches[0] }
+    return $null
 }
 
 function Open-WeComNamedChat([int64]$Hwnd, [string]$Name) {
     $before = Get-WeComWindowInfo ([IntPtr]$Hwnd)
+    $oldMenus = @(Get-WeComSearchPanels $before | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
     [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
-    Assert-WeComSearchCaret -Hwnd $Hwnd
+    $panel = Wait-WeComSearchPanel $before 'before_clear'
+    if ($panel -and $panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd) {
+        # DuiMenuWnd 是通用菜单类。已经打开的候选不能当作 Ctrl+F 的结果。
+        # 只向本窗口与 caret 相邻的候选弹层投递 Esc，再重新观察 Ctrl+F 打开的面板。
+        $key = Send-WeComPostedKey -Hwnd $panel.Hwnd -Vk 0x1B -SkipUpIfDownRejected
+        if ($key.down) {
+            for ($sample = 0; $sample -lt 5 -and [WeComWin32]::IsWindowVisible([IntPtr]$panel.Hwnd); $sample++) {
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        if (-not $key.down -or [WeComWin32]::IsWindowVisible([IntPtr]$panel.Hwnd)) {
+            try { Write-DriverLog "search_focus phase=menu_not_dismissed menu_hwnd=$($panel.Hwnd)" } catch {}
+            Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
+        }
+        $oldMenus = @(Get-WeComSearchPanels $before | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
+        [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
+        $panel = Wait-WeComSearchPanel $before 'before_clear_reopen'
+    }
+    if (-not $panel -or ($panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd)) {
+        Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
+    }
     if (-not (Clear-WeComFocusedInput -Hwnd $Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '搜索框清理键未成功投递，未输入搜索词'
     }
-    Assert-WeComSearchCaret -Hwnd $Hwnd
+    $emptyPanel = Wait-WeComSearchPanel $before 'before_query' -Empty
+    if (-not $emptyPanel) {
+        # 有的窗口清空查询后会合上结果面板但不自动打开搜索提示。
+        [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
+        $emptyPanel = Wait-WeComSearchPanel $before 'before_query_reopen' -Empty
+    }
+    if (-not $emptyPanel -or $oldMenus -contains $emptyPanel.Hwnd) {
+        Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
+    }
     $prior = @(Get-WeComTopLevelWindows | Where-Object {
         $_.Class -eq 'SearchResultWindow2' -and $_.Visible -and $_.Pid -eq $before.Pid
     })
@@ -557,6 +628,7 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name) {
     if ($overlayHwnd -eq 0) { Throw-DriverError 'UI_CHANGED' '本次搜索结果面板未出现，未按 Enter' }
     $overlay = Get-WeComWindowInfo ([IntPtr]$overlayHwnd)
     if ($overlay.Pid -ne $before.Pid -or -not $overlay.Visible -or
+            [WeComSearchFocusWin32]::GetAncestor([IntPtr]$overlayHwnd, 3) -ne [IntPtr]$Hwnd -or
             -not (Test-WeComSearchWindowUnchanged $before (Get-WeComWindowInfo ([IntPtr]$Hwnd)))) {
         Throw-DriverError 'UI_CHANGED' '搜索结果面板或主窗口身份变化，未按 Enter'
     }
