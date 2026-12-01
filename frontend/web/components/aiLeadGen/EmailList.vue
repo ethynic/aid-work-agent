@@ -3,17 +3,17 @@
     <!-- Filters -->
     <div class="flex items-center gap-3 p-3 rounded-xl bg-surface border border-default mb-4">
       <BaseSelect v-model="filters.campaign_id" size="sm" class="w-44" @update:model-value="handleSearch()">
-        <option value="">全部活动</option>
+        <option value="">{{ $t('leadGen.shared.filter.allCampaigns') }}</option>
         <option v-for="opt in campaignOptions" :key="opt.id" :value="opt.id">{{ opt.campaign_name }}</option>
       </BaseSelect>
       <BaseSelect v-model="filters.status" size="sm" class="w-32" @update:model-value="handleSearch()">
-        <option value="">全部状态</option>
-        <option v-for="(label, key) in emailStatusMap" :key="key" :value="key">{{ label }}</option>
+        <option value="">{{ $t('leadGen.shared.filter.allStatus') }}</option>
+        <option v-for="key in Object.keys(emailStatusMap)" :key="key" :value="key">{{ enumLabel('emailStatus', key) }}</option>
       </BaseSelect>
-      <BaseInput v-model="keyword" placeholder="搜索主题、Message-ID..." size="sm" class="w-56" @keyup.enter="handleSearch(keyword)" />
+      <BaseInput v-model="keyword" :placeholder="$t('leadGen.emailList.filter.keywordPlaceholder')" size="sm" class="w-56" @keyup.enter="handleSearch(keyword)" />
       <div class="flex-1" />
-      <BaseButton size="sm" @click="handleSearch(keyword)">查询</BaseButton>
-      <BaseButton size="sm" intent="secondary" @click="resetFilters">重置</BaseButton>
+      <BaseButton size="sm" @click="handleSearch(keyword)">{{ $t('leadGen.shared.filter.query') }}</BaseButton>
+      <BaseButton size="sm" intent="secondary" @click="resetFilters">{{ $t('leadGen.shared.filter.reset') }}</BaseButton>
     </div>
 
     <!-- Table -->
@@ -39,14 +39,14 @@
         </template>
         <template #status="{ row }">
           <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium" :class="emailStatusBadge(row.status).class">
-            {{ emailStatusBadge(row.status).label }}
+            {{ enumLabel('emailStatus', row.status) }}
           </span>
         </template>
         <template #open="{ row }">
           <div v-if="(row.open_count || 0) > 0" class="min-w-0">
             <div class="text-xs">
               <span class="inline-flex items-center px-2 py-0.5 rounded-md font-medium bg-success-100 text-success-700">
-                打开 {{ row.open_count }} 次
+                {{ $t('leadGen.emailList.open.count', { count: row.open_count }) }}
               </span>
             </div>
             <div class="text-xs text-muted truncate" :title="row.opens_at">{{ row.opens_at ? formatDate(row.opens_at) : '' }}</div>
@@ -59,23 +59,23 @@
         </template>
         <template #actions="{ row }">
           <div class="flex items-center justify-end gap-1">
-            <BaseButton intent="ghost" size="sm" @click="openBody(row)">正文</BaseButton>
+            <BaseButton intent="ghost" size="sm" @click="openBody(row)">{{ $t('leadGen.emailList.action.body') }}</BaseButton>
           </div>
         </template>
         <template #empty>
           <div v-if="loading" class="flex items-center justify-center gap-2">
             <svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
-            加载中...
+            {{ $t('common.state.loading') }}
           </div>
-          <span v-else>暂无邮件记录</span>
+          <span v-else>{{ $t('leadGen.emailList.empty.noEmails') }}</span>
         </template>
       </BaseTable>
     </div>
 
     <!-- 底部加载提示（仅手机端） -->
     <div v-if="isMobile" class="py-3 text-center text-xs text-gray-400">
-      <span v-if="isLoadingMore">加载中...</span>
-      <span v-else-if="!hasMore && items.length > 0">没有更多了</span>
+      <span v-if="isLoadingMore">{{ $t('common.state.loading') }}</span>
+      <span v-else-if="!hasMore && items.length > 0">{{ $t('common.state.noMore') }}</span>
     </div>
 
     <!-- Pagination -->
@@ -92,8 +92,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -105,18 +106,26 @@ import { useLeadGenList } from './useLeadGenList'
 import { formatShortDateTime as formatDate } from '@/utils/date'
 
 const route = useRoute()
+const { t, te } = useI18n()
 
-const columns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'recipient', label: '收件人', width: '180px' },
+// 枚举 label：优先走 i18n，未知值回退原值（与 api 层 badgeOf 的 map[value] || value 口径一致）
+function enumLabel(prefix: string, value?: string | null): string {
+  if (!value) return '-'
+  const key = `leadGen.shared.enums.${prefix}.${value}`
+  return te(key) ? t(key) : value
+}
+
+const columns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'recipient', label: t('leadGen.emailList.column.recipient'), width: '180px' },
   { key: 'ab_group', label: 'A/B', width: '60px' },
-  { key: 'subject', label: '主题' },
-  { key: 'status', label: '状态', width: '100px' },
-  { key: 'open', label: '打开', width: '120px' },
-  { key: 'sent_at', label: '发送时间', width: '150px' },
-  { key: 'error', label: '错误', width: '140px' },
-  { key: 'actions', label: '操作', width: '90px' },
-]
+  { key: 'subject', label: t('leadGen.shared.column.subject') },
+  { key: 'status', label: t('leadGen.shared.column.status'), width: '100px' },
+  { key: 'open', label: t('leadGen.emailList.column.open'), width: '120px' },
+  { key: 'sent_at', label: t('leadGen.emailList.column.sentAt'), width: '150px' },
+  { key: 'error', label: t('leadGen.emailList.column.error'), width: '140px' },
+  { key: 'actions', label: t('common.table.actions'), width: '90px' },
+])
 
 const filters = ref<{ campaign_id: string; status: string }>({ campaign_id: '', status: '' })
 const keyword = ref('')

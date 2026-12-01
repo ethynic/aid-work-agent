@@ -2,7 +2,7 @@
   <div class="h-screen flex flex-col bg-canvas">
     <!-- 企业微信Agent 工作区切换条（连接中心三入口合并后的唯一顶部导航） -->
     <div class="flex-shrink-0 min-h-10 py-1 bg-surface border-b border-default flex flex-wrap items-center px-3 sm:px-4 gap-1">
-      <span class="text-sm font-medium text-default mr-3">企业微信Agent</span>
+      <span class="text-sm font-medium text-default mr-3">{{ $t('wecom.hub.title') }}</span>
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -26,6 +26,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import WecomConversationCenter from './WecomConversationCenter.vue'
 import WecomConversationDaily from './WecomConversationDaily.vue'
@@ -34,12 +35,14 @@ import WecomScheduledSends from './WecomScheduledSends.vue'
 
 type AgentTab = 'conversations' | 'daily' | 'proxy' | 'scheduled'
 
-const tabs: { key: AgentTab; label: string }[] = [
-  { key: 'conversations', label: '会话记录' },
-  { key: 'daily', label: '每日总结' },
-  { key: 'proxy', label: '监控配置' },
-  { key: 'scheduled', label: '定时消息发送' },
-]
+const { t } = useI18n()
+
+const tabs = computed<{ key: AgentTab; label: string }[]>(() => [
+  { key: 'conversations', label: t('wecom.hub.tabs.conversations') },
+  { key: 'daily', label: t('wecom.hub.tabs.daily') },
+  { key: 'proxy', label: t('wecom.hub.tabs.proxy') },
+  { key: 'scheduled', label: t('wecom.hub.tabs.scheduled') },
+])
 
 const components: Record<AgentTab, typeof WecomConversationCenter> = {
   conversations: WecomConversationCenter,

@@ -1,7 +1,7 @@
 <template>
   <div :class="embedded ? 'h-full' : 'h-screen'" class="flex flex-col bg-canvas">
     <AppHeader
-      title="企微会话"
+      :title="$t('wecom.center.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -9,13 +9,13 @@
     >
       <template #menu-items="{ closeMenu }">
         <button v-if="!embedded" class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goDaily(); closeMenu()">
-          日报工作台
+          {{ $t('wecom.center.dailyWorkspace') }}
         </button>
         <button v-if="!embedded" class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="goProxy(); closeMenu()">
-          代理任务
+          {{ $t('wecom.center.proxyTasks') }}
         </button>
         <button class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover" @click="refreshAll(); closeMenu()">
-          刷新
+          {{ $t('wecom.common.refresh') }}
         </button>
       </template>
     </AppHeader>
@@ -25,12 +25,12 @@
       <aside class="max-h-[35%] min-h-0 md:max-h-none md:w-72 lg:w-96 md:shrink-0 border-b md:border-b-0 md:border-r border-default bg-surface flex flex-col">
         <div class="p-3 border-b border-default">
           <p class="text-xs text-muted leading-relaxed">
-            需要日报或智能体已回复的会话自动记录全部参与者消息；无人工开启/关闭流程。
+            {{ $t('wecom.center.autoRecordHint') }}
           </p>
         </div>
         <div class="flex-1 overflow-y-auto" data-testid="conversation-list">
           <p v-if="!conversations.length && !loadingConversations" class="p-4 text-sm text-muted">
-            暂无记录会话。智能体成功回复或在日报计划纳入会话后自动出现。
+            {{ $t('wecom.center.emptyConversations') }}
           </p>
           <button
             v-for="item in conversations"
@@ -46,10 +46,10 @@
             >{{ avatarText(item) }}</span>
             <span class="flex-1 min-w-0">
               <span class="flex items-center gap-1.5">
-                <span class="text-sm font-medium text-default truncate">{{ item.name || '未命名会话' }}</span>
+                <span class="text-sm font-medium text-default truncate">{{ item.name || $t('wecom.common.unnamedSession') }}</span>
               </span>
               <span class="block text-xs text-muted mt-0.5 truncate">
-                {{ item.kind === 'group' ? '群聊' : '单聊' }} · {{ syncLabel(item) }}
+                {{ item.kind === 'group' ? $t('wecom.common.group') : $t('wecom.common.single') }} · {{ syncLabel(item) }}
               </span>
             </span>
           </button>
@@ -67,14 +67,14 @@
           >{{ avatarText(selected) }}</span>
           <div class="flex-1 min-w-0">
             <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5">
-              <h2 class="min-w-0 truncate text-base font-medium text-default m-0">{{ selected ? selected.name || '未命名会话' : '请选择会话' }}</h2>
-              <BaseBadge v-if="selected" intent="neutral">{{ selected.kind === 'group' ? '群聊' : '单聊' }} · {{ selected.timezone }}</BaseBadge>
+              <h2 class="min-w-0 truncate text-base font-medium text-default m-0">{{ selected ? selected.name || $t('wecom.common.unnamedSession') : $t('wecom.center.pickConversation') }}</h2>
+              <BaseBadge v-if="selected" intent="neutral">{{ selected.kind === 'group' ? $t('wecom.common.group') : $t('wecom.common.single') }} · {{ selected.timezone }}</BaseBadge>
             </div>
             <p v-if="selected" class="text-xs text-muted truncate">
-              账号 {{ shortAccount(selected) }}<template v-if="selected.device_id"> · 设备 {{ shortDevice(selected) }}</template>
+              {{ $t('wecom.center.accountLabel') }} {{ shortAccount(selected) }}<template v-if="selected.device_id"> · {{ $t('wecom.center.deviceLabel') }} {{ shortDevice(selected) }}</template>
             </p>
           </div>
-          <BaseButton class="shrink-0" size="sm" intent="secondary" :disabled="!selected" @click="reloadMessages()">刷新当前</BaseButton>
+          <BaseButton class="shrink-0" size="sm" intent="secondary" :disabled="!selected" @click="reloadMessages()">{{ $t('wecom.center.refreshCurrent') }}</BaseButton>
         </div>
 
         <div
@@ -84,17 +84,17 @@
           @scroll="onScroll"
         >
           <p v-if="reachedBrowseLimit" class="text-xs text-muted text-center">
-            已达前端浏览上限（最近 {{ BROWSE_LIMIT }} 条）；更早记录仍在保存中，可通过日报按日查看。
+            {{ $t('wecom.center.browseLimit', { limit: BROWSE_LIMIT }) }}
           </p>
           <p v-if="locateHint" class="text-xs text-warning-700 text-center">{{ locateHint }}</p>
-          <p v-if="!selected" class="text-sm text-muted text-center mt-10">左侧选择会话查看聊天记录</p>
-          <p v-else-if="loadingMessages && !messages.length" class="text-sm text-muted text-center mt-10">加载中…</p>
-          <p v-else-if="!messages.length" class="text-sm text-muted text-center mt-10">暂无已保存消息；后续成功读取会自动保存</p>
+          <p v-if="!selected" class="text-sm text-muted text-center mt-10">{{ $t('wecom.center.pickHint') }}</p>
+          <p v-else-if="loadingMessages && !messages.length" class="text-sm text-muted text-center mt-10">{{ $t('wecom.center.loading') }}</p>
+          <p v-else-if="!messages.length" class="text-sm text-muted text-center mt-10">{{ $t('wecom.center.emptyMessages') }}</p>
           <template v-for="message in messages" :key="message.id">
             <!-- 系统/时间线事件独立呈现 -->
             <div v-if="message.sender_side === 'timeline'" class="flex justify-center">
               <span class="px-3 py-1 rounded-full bg-surface border border-default text-xs text-muted max-w-[80%] text-center">
-                {{ message.text || '[系统事件]' }} · {{ timeText(message) }}
+                {{ message.text || $t('wecom.center.systemEvent') }} · {{ timeText(message) }}
               </span>
             </div>
             <!-- 普通气泡 -->
@@ -110,9 +110,9 @@
               >
                 <div class="max-w-full break-words text-xs text-muted mb-1" :class="message.sender_side === 'self' ? 'text-right' : ''">
                   <span class="font-medium">{{ displaySender(message) }}</span>
-                  <span v-if="message.sender_platform === 'wechat'" class="ml-1">（微信用户）</span>
-                  <BaseBadge v-if="message.sender_side === 'self' && message.send_origin === 'agent'" intent="info" class="ml-1">Agent代发</BaseBadge>
-                  <BaseBadge v-else-if="message.sender_side === 'self'" intent="warning" class="ml-1">本人，来源未确认</BaseBadge>
+                  <span v-if="message.sender_platform === 'wechat'" class="ml-1">{{ $t('wecom.center.wechatUserSuffix') }}</span>
+                  <BaseBadge v-if="message.sender_side === 'self' && message.send_origin === 'agent'" intent="info" class="ml-1">{{ $t('wecom.center.agentSent') }}</BaseBadge>
+                  <BaseBadge v-else-if="message.sender_side === 'self'" intent="warning" class="ml-1">{{ $t('wecom.center.selfUnconfirmed') }}</BaseBadge>
                 </div>
                 <div
                   class="max-w-full px-4 py-2 rounded-2xl text-sm [overflow-wrap:anywhere] cursor-pointer"
@@ -131,7 +131,7 @@
                     <span>{{ attachmentLabel(message) }}</span>
                   </div>
                   <span v-else-if="message.text" class="whitespace-pre-wrap">{{ message.text }}</span>
-                  <span v-else class="opacity-70">[未解析内容]</span>
+                  <span v-else class="opacity-70">{{ $t('wecom.center.unparsed') }}</span>
                 </div>
                 <span class="mt-1 px-1 text-xs text-muted">{{ timeText(message) }}</span>
               </div>
@@ -141,33 +141,33 @@
 
         <div class="px-4 py-2 border-t border-default bg-surface flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted">
           <span v-if="selected">
-            最近保存 {{ selected.last_archived_at ? new Date(selected.last_archived_at).toLocaleString() : '—' }}
-            <template v-if="logError(selected)">；最近错误：{{ logError(selected) }}</template>
+            {{ $t('wecom.center.lastSaved', { time: selected.last_archived_at ? new Date(selected.last_archived_at).toLocaleString() : '—' }) }}
+            <template v-if="logError(selected)">{{ $t('wecom.center.lastError', { error: logError(selected) }) }}</template>
           </span>
-          <span>{{ loadedCount }}/{{ BROWSE_LIMIT }} 条（每批 {{ PAGE_SIZE }}）</span>
+          <span>{{ $t('wecom.center.loadedStats', { loaded: loadedCount, limit: BROWSE_LIMIT, pageSize: PAGE_SIZE }) }}</span>
         </div>
       </section>
     </main>
 
     <!-- 消息详情 -->
-    <BaseModal v-model="detailOpen" title="消息详情" size="md">
+    <BaseModal v-model="detailOpen" :title="$t('wecom.center.detailTitle')" size="md">
       <div v-if="detail" class="space-y-2 text-sm text-default">
         <p v-if="detail.text" class="whitespace-pre-wrap border border-default rounded-lg p-2 bg-surface">{{ detail.text }}</p>
         <dl class="grid grid-cols-[110px_1fr] gap-y-1.5 text-xs">
-          <dt class="text-muted">发言人</dt><dd>{{ detail.sender_name || '（名称未同步）' }} {{ detail.sender_id ? `· ${detail.sender_id}` : '' }}</dd>
-          <dt class="text-muted">名称来源</dt><dd>{{ detail.name_source || '—' }}</dd>
-          <dt class="text-muted">方向</dt><dd>{{ sideLabel(detail.sender_side) }}</dd>
-          <template v-if="detail.sender_platform === 'wechat'"><dt class="text-muted">用户类型</dt><dd>微信用户</dd></template>
-          <dt class="text-muted">操作来源</dt><dd>{{ originLabel(detail) }}</dd>
-          <dt class="text-muted">原消息ID</dt><dd class="break-all">{{ detail.source_message_id }}（{{ detail.source_generation }}）</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.sender') }}</dt><dd>{{ detail.sender_name || $t('wecom.center.detail.nameMissing') }} {{ detail.sender_id ? `· ${detail.sender_id}` : '' }}</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.nameSource') }}</dt><dd>{{ detail.name_source || '—' }}</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.direction') }}</dt><dd>{{ sideLabel(detail.sender_side) }}</dd>
+          <template v-if="detail.sender_platform === 'wechat'"><dt class="text-muted">{{ $t('wecom.center.detail.userType') }}</dt><dd>{{ $t('wecom.center.wechatUser') }}</dd></template>
+          <dt class="text-muted">{{ $t('wecom.center.detail.origin') }}</dt><dd>{{ originLabel(detail) }}</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.sourceMsgId') }}</dt><dd class="break-all">{{ detail.source_message_id }}（{{ detail.source_generation }}）</dd>
           <dt class="text-muted">server_id</dt><dd class="break-all">{{ detail.server_id || '—' }}</dd>
-          <dt class="text-muted">发送时间</dt><dd>{{ detail.sent_at ? new Date(detail.sent_at).toLocaleString() : `未取得（原文：${detail.source_time_text || '—'}）` }}</dd>
-          <dt class="text-muted">解析可信</dt><dd>{{ detail.parse_trusted ? '可信正文' : '不可信/兜底解析' }}</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.sendTime') }}</dt><dd>{{ detail.sent_at ? new Date(detail.sent_at).toLocaleString() : $t('wecom.center.detail.timeMissing', { text: detail.source_time_text || '—' }) }}</dd>
+          <dt class="text-muted">{{ $t('wecom.center.detail.parseTrusted') }}</dt><dd>{{ detail.parse_trusted ? $t('wecom.center.detail.trustedBody') : $t('wecom.center.detail.fallbackParse') }}</dd>
         </dl>
         <div v-if="detail.attachment_ref" class="border border-default rounded-lg p-2 text-xs">
-          <p class="font-medium mb-1">附件元数据（暂不支持原件读取/预览）</p>
+          <p class="font-medium mb-1">{{ $t('wecom.center.attachment.metaTitle') }}</p>
           <p>{{ attachmentLabel(detail) }}</p>
-          <p class="text-muted mt-1">类型 {{ detail.attachment_ref.meta?.mime_type || '—' }} · 大小 {{ sizeText(detail) }} · 状态 {{ detail.attachment_ref.meta?.status || '—' }}</p>
+          <p class="text-muted mt-1">{{ $t('wecom.center.attachment.type') }} {{ detail.attachment_ref.meta?.mime_type || '—' }} · {{ $t('wecom.center.attachment.size') }} {{ sizeText(detail) }} · {{ $t('wecom.center.attachment.status') }} {{ detail.attachment_ref.meta?.status || '—' }}</p>
         </div>
       </div>
     </BaseModal>
@@ -179,6 +179,7 @@
 defineProps<{ embedded?: boolean }>()
 
 import { computed, inject, nextTick, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -194,6 +195,8 @@ import {
 /** 前端浏览上限只限制页面（设计 §6.1）：每批 100 条、最多最近 1000 条。 */
 const PAGE_SIZE = 100
 const BROWSE_LIMIT = 1000
+
+const { t } = useI18n()
 
 const route = useRoute()
 const router = useRouter()
@@ -248,23 +251,23 @@ function avatarChar(message: WecomMessage) {
   return (message.sender_name || message.sender_platform || '?').slice(0, 1)
 }
 function displaySender(message: WecomMessage) {
-  if (message.sender_side === 'self') return '本人'
-  return message.sender_name || (message.sender_platform === 'wechat' ? '微信用户' : '发言人')
+  if (message.sender_side === 'self') return t('wecom.center.self')
+  return message.sender_name || (message.sender_platform === 'wechat' ? t('wecom.center.wechatUser') : t('wecom.center.senderFallback'))
 }
 function timeText(message: WecomMessage) {
   if (message.sent_at) return new Date(message.sent_at).toLocaleString()
-  return message.source_time_text || '时间未知'
+  return message.source_time_text || t('wecom.center.timeUnknown')
 }
 function sideLabel(side: string) {
-  return side === 'self' ? '本人' : side === 'peer' ? '对方' : '系统/时间线'
+  return side === 'self' ? t('wecom.center.self') : side === 'peer' ? t('wecom.center.peer') : t('wecom.center.systemSide')
 }
 function originLabel(message: WecomMessage) {
   if (message.sender_side !== 'self') return '—'
-  return message.send_origin === 'agent' ? 'Agent代发（发送回执确认）' : '本人，来源未确认'
+  return message.send_origin === 'agent' ? t('wecom.center.detail.agentOrigin') : t('wecom.center.selfUnconfirmed')
 }
 function syncLabel(item: WecomConversation) {
-  if (!item.last_archived_at) return '尚未保存'
-  return `保存于 ${new Date(item.last_archived_at).toLocaleString()}`
+  if (!item.last_archived_at) return t('wecom.center.notSavedYet')
+  return t('wecom.center.savedAt', { time: new Date(item.last_archived_at).toLocaleString() })
 }
 function logError(item: WecomConversation): string {
   const coverage = (item.coverage || {}) as { last_log_error?: string }
@@ -278,9 +281,9 @@ function shortDevice(item: WecomConversation) {
 }
 function attachmentLabel(message: WecomMessage) {
   const meta = message.attachment_ref?.meta
-  if (message.kind === 'image') return meta?.name ? `图片：${meta.name}` : '图片消息（仅元数据）'
-  if (message.kind === 'file') return meta?.name ? `文件：${meta.name}` : '文件消息（仅元数据）'
-  return '[附件]'
+  if (message.kind === 'image') return meta?.name ? t('wecom.center.attachment.image', { name: meta.name }) : t('wecom.center.attachment.imageOnly')
+  if (message.kind === 'file') return meta?.name ? t('wecom.center.attachment.file', { name: meta.name }) : t('wecom.center.attachment.fileOnly')
+  return t('wecom.center.attachment.fallback')
 }
 function sizeText(message: WecomMessage) {
   const size = message.attachment_ref?.meta?.size_bytes
@@ -349,7 +352,7 @@ async function locateHighlight(conversationId: number, seq: number) {
   if (messages.value.some(message => message.source_message_id === target)) {
     scrollToMessage(target)
   } else {
-    locateHint.value = `消息 ${target} 超出最近 ${BROWSE_LIMIT} 条浏览范围；更早记录请通过日报按日查看。`
+    locateHint.value = t('wecom.center.locate.outOfRange', { id: target, limit: BROWSE_LIMIT })
   }
 }
 
@@ -363,9 +366,9 @@ function scrollToMessage(sourceMessageId: number) {
   const node = el?.querySelector(`[data-source-msg-id="${sourceMessageId}"]`)
   if (node) {
     node.scrollIntoView({ block: 'center' })
-    locateHint.value = `已定位消息 ${sourceMessageId}（高亮显示）。`
+    locateHint.value = t('wecom.center.locate.found', { id: sourceMessageId })
   } else {
-    locateHint.value = `消息 ${sourceMessageId} 不在当前已加载范围内。`
+    locateHint.value = t('wecom.center.locate.outOfLoaded', { id: sourceMessageId })
   }
 }
 
