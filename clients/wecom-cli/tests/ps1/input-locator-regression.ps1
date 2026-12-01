@@ -23,11 +23,16 @@ function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
 function Test-WeComSendTitleMatch { param($Title,$Expected,[switch]$RequireWechat,[switch]$Group)
     return $Title -eq $Expected
 }
-function Send-WeComClick { param($Hwnd,$ScreenX,$ScreenY) [void]$script:actions.Add('click-input');return 101 }
-function Clear-WeComFocusedInput { param($Hwnd) [void]$script:actions.Add('clear');return $true }
+function Set-WeComTextSendForeground { param($Hwnd) [void]$script:actions.Add('activate') }
+function Enter-WeComTextComposer { param($Main,$Point) [void]$script:actions.Add('click-input'); return $true }
+function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
-function Send-WeComAttachChordKey { param($Hwnd,$Vk) [void]$script:actions.Add('paste');return $true }
-function Confirm-WeComComposerText { param($Hwnd,$Main,$Expected,$Clock) [void]$script:actions.Add('verify-composer') }
+function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Control,[switch]$AllowSelection)
+    if ($Vk -eq 0x2E) { [void]$script:actions.Add('clear') }
+    if ($Vk -eq 0x56) { [void]$script:actions.Add('paste') }
+    return $true
+}
+function Confirm-WeComComposerText { param($Hwnd,$Main,$Point,$Editor,$Expected,$Clock) [void]$script:actions.Add('verify-composer') }
 function Send-WeComPostedKey { param($Hwnd,$Vk) [void]$script:actions.Add('close-selection') }
 function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
 function Write-WeComTextSendTrace { param($Clock,$Phase) }
@@ -50,10 +55,10 @@ try {
     $r=Run-Scenario $true 'Peer'
     Assert-True ($r.failure -eq '') 'cached send should complete'
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
-    Assert-True (($r.actions -join ',') -eq 'search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'title must be confirmed before input, and the composer before Enter'
+    Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
-    Assert-True ($r.actions[0] -eq 'calibrate:Self') 'calibration must use verified self display name'
+    Assert-True ($r.actions[0] -eq 'activate' -and $r.actions[1] -eq 'calibrate:Self') 'calibration must use verified self display name after activation'
     Assert-True (@($r.actions | Where-Object {$_ -eq 'paste'}).Count -eq 1) 'multiline also pastes once'
     $r=Run-Scenario $true 'Wrong'
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*') 'wrong title must reject before input'
