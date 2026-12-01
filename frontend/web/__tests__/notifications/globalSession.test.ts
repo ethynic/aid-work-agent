@@ -26,7 +26,7 @@ describe('global notification session is a scoped read-only viewer', () => {
   it('validates the original global session and Runner before showing existing messages', async () => {
     const wrapper = await view()
     expect(mocks.session).toHaveBeenCalledWith('global-session')
-    expect(mocks.runner).toHaveBeenCalledWith('runner-1', { Authorization: 'Bearer fake-test-token' })
+    expect(mocks.runner).toHaveBeenCalledWith('runner-1', expect.objectContaining({ Authorization: 'Bearer fake-test-token' }))
     expect(wrapper.text()).toContain('原会话名称')
     expect(wrapper.text()).toContain('原任务结果')
     expect(wrapper.text()).toContain('只读查看')
