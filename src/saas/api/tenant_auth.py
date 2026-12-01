@@ -313,6 +313,7 @@ def get_current_admin(request: Request) -> Optional[dict]:
         "phone": user.get("phone"),
         "username": user.get("username"),
         "role": role,
+        "locale": user.get("locale"),
     }
 
 
@@ -847,6 +848,8 @@ async def get_admin_info(request: Request, tenant_id: Optional[str] = None):
             "phone": admin["phone"],
             "username": admin.get("username"),
             "role": admin["role"],
+            # 用户显式语言偏好（NULL=未设置，前端按 租户默认 > navigator.language 解析）
+            "locale": admin.get("locale"),
         },
         "tenant": {
             "tenant_id": tenant["tenant_id"],
@@ -855,6 +858,8 @@ async def get_admin_info(request: Request, tenant_id: Optional[str] = None):
             "status": tenant["status"],
             "expire_at": tenant.get("expire_at"),
             "logo_file_id": tenant.get("logo_file_id"),
+            # 租户默认 UI 语言（作用域 A 语言链第二级，NULL=zh-CN）
+            "default_locale": tenant.get("default_locale"),
             # 租户偏好：会话图片“AI生成”角标开关（缺省显示，兼容存量登录态）
             "show_ai_badge": bool((tenant.get("settings") or {}).get("show_ai_badge", True)) if isinstance(tenant.get("settings"), dict) else True,
         } if tenant else None,

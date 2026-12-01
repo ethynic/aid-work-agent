@@ -1,0 +1,33 @@
+{
+  "common.confirm": "Confirm",
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "common.save": "Save",
+  "common.delete": "Delete",
+  "common.edit": "Edit",
+  "common.detail": "Details",
+  "common.refresh": "Refresh",
+  "common.search": "Search",
+  "common.loading": "Loading...",
+  "common.empty": "No data",
+  "common.success": "Success",
+  "common.failed": "Operation failed, please try again later",
+  "common.not_logged_in": "Not logged in",
+  "common.table.page_info": "Showing {from}-{to} of {total} items",
+
+  "errors.unauthorized": "Not logged in or session expired",
+  "errors.auth_expired": "Session expired, please sign in again",
+  "errors.forbidden": "You do not have permission to perform this action",
+  "errors.insufficient_credit": "Insufficient credit balance, please top up and try again",
+  "errors.tenant_suspended": "Your tenant has been suspended, please contact the administrator",
+  "errors.rate_limited": "Too many requests, please try again later",
+  "errors.not_found": "Resource not found",
+  "errors.invalid_params": "Invalid request parameters",
+  "errors.file_too_large": "File exceeds the size limit",
+  "errors.upload_failed": "File upload failed, please try again later",
+  "errors.download_failed": "File download failed, please try again later",
+  "errors.internal_error": "Internal server error, please try again later",
+
+  "language.name": "English",
+  "language.follow_tenant": "Follow tenant default"
+}

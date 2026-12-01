@@ -383,3 +383,32 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
 
         # 其他角色无租户：数据异常或伪造 token，明确拒绝
         raise TenantHeaderRequired(user_id=user_id)
+
+
+class LanguageMiddleware(BaseHTTPMiddleware):
+    """请求语言中间件（设计见 docs/system/design-i18n-multilanguage-support.md §5.3）
+
+    解析优先级：X-Language header（前端解析出的显示语言，信任为事实源，不逐请求
+    回查 DB）> Accept-Language > 默认 zh-CN。解析结果写入 ContextVar
+    （src/core/i18n.current_locale），下游 t() 通过 get_locale() 读取。
+
+    不依赖租户上下文；users.locale 的 DB 值服务于无 HTTP 链路（渠道/Runner/推送），
+    由调用方按完整语言链解析，不走本中间件。
+    """
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        from src.core.i18n import normalize_locale, set_locale
+
+        header_locale = normalize_locale(request.headers.get("X-Language"))
+        if not header_locale:
+            # 未携带 X-Language（未认证/第三方直调）回落 Accept-Language
+            # 取第一段（如 "en-US,en;q=0.9" -> en-US），质量参数归 normalize 处理
+            accept = request.headers.get("Accept-Language")
+            if accept:
+                first = accept.split(",")[0].split(";")[0].strip()
+                header_locale = normalize_locale(first)
+        set_locale(header_locale)
+        try:
+            return await call_next(request)
+        finally:
+            set_locale(None)

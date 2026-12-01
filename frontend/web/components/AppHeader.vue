@@ -101,8 +101,9 @@
     </div>
 
     <!-- Right Side - Actions -->
-    <div v-if="isLoggedIn" class="flex items-center gap-3 flex-shrink-0">
-      <NotificationBell />
+    <div class="flex items-center gap-3 flex-shrink-0">
+      <LanguageSwitcher />
+      <NotificationBell v-if="isLoggedIn" />
     </div>
   </header>
 </template>
@@ -111,6 +112,7 @@
 import { ref, computed } from 'vue'
 import type { AgentItem } from '@/api/saasPermissions'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
+import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
 
 const props = withDefaults(defineProps<{
   title?: string
