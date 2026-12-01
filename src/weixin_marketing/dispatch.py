@@ -168,7 +168,12 @@ def run_dispatch_tick(
                 f"kind={entry['kind']} aggregate={entry['aggregate_ref']}: {e}"
             )
     _drive_running_runs(now, batch, cfg, stats)
-    logger.info(
+    # 空转 tick（全部计数为 0）降为 DEBUG：调度周期 5s，INFO 级每日约 1.7 万条噪音
+    has_action = any(
+        stats.get(k) for k in ("requeued", "claimed", "dispatched", "renewed", "skipped_tenants")
+    )
+    log = logger.info if has_action else logger.debug
+    log(
         f"后端日志：weixin_marketing 执行驱动 now={now.isoformat()} "
         f"requeued={stats['requeued']} claimed={stats['claimed']} "
         f"dispatched={stats['dispatched']} renewed={stats['renewed']} "
