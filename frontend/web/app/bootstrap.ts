@@ -69,13 +69,18 @@ export function createApplicationRouter(options: BootstrapOptions) {
   return router
 }
 
-export function bootstrapApplication(options: BootstrapOptions): void {
+export async function bootstrapApplication(options: BootstrapOptions): Promise<void> {
   const { initTheme } = useTheme()
   initTheme()
 
-  // 语言首屏解析：localStorage 显式选择 > navigator.language 归一化 > zh-CN；
-  // 租户默认与用户服务端偏好由 useTenantAuth.init 在 /me 返回后接管（变化时 reload）
-  initLocale()
+  // 语言首屏解析：localStorage 显式选择 > 服务端偏好已生效标记 > navigator.language > zh-CN，
+  // 并加载对应语言包；租户默认与用户服务端偏好由 useTenantAuth.init 在 /me 返回后接管（变化时 reload）。
+  // 语言包动态 import 失败不阻塞应用启动（退化为 fallback 中文渲染）
+  try {
+    await initLocale()
+  } catch (e) {
+    console.warn('前端日志：语言包加载失败，按默认语言启动', e)
+  }
 
   const router = createApplicationRouter(options)
   createApp(App).use(router).use(i18n).use(Toast, {

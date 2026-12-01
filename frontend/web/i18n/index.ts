@@ -22,6 +22,12 @@ export const DEFAULT_LOCALE: SupportedLocale = 'zh-CN'
 // localStorage key：只存「显式选择」的中英代码；清空 = 跟随租户默认
 export const LOCALE_STORAGE_KEY = 'user_locale'
 
+// sessionStorage key：记录「由服务端偏好触发刷新后已生效的语言」（见 syncLanguageFromMe）。
+// 服务端偏好（users.locale / tenants.default_locale）在 /me 之后才能拿到，若只靠 reload 生效，
+// 下一次加载首屏又按 navigator 解析回旧语言，会陷入「加载 -> /me 检测差异 -> reload」死循环。
+// 该标记让下次首屏直接按已生效语言渲染，/me 解析一致后不再 reload；会话结束自然失效
+export const SERVER_LOCALE_SESSION_KEY = 'server_locale_applied'
+
 /** 归一化语言标识到支持的主代码；不支持的值返回 null（如 ja） */
 export function normalizeLocale(value: string | null | undefined): SupportedLocale | null {
   if (!value) return null
@@ -55,6 +61,28 @@ export function setExplicitLocale(locale: SupportedLocale | null): void {
   }
 }
 
+/** 读取服务端偏好已生效标记（未标记返回 null） */
+export function getServerAppliedLocale(): SupportedLocale | null {
+  try {
+    return normalizeLocale(sessionStorage.getItem(SERVER_LOCALE_SESSION_KEY))
+  } catch {
+    return null
+  }
+}
+
+/** 写入/清除服务端偏好已生效标记（传 null = 清除） */
+export function setServerAppliedLocale(locale: SupportedLocale | null): void {
+  try {
+    if (locale === null) {
+      sessionStorage.removeItem(SERVER_LOCALE_SESSION_KEY)
+    } else {
+      sessionStorage.setItem(SERVER_LOCALE_SESSION_KEY, locale)
+    }
+  } catch {
+    // 无 sessionStorage 时忽略：退化为每次 /me 后最多一次 reload 的旧行为
+  }
+}
+
 /** 浏览器语言归一化（无 navigator 环境（SSR/测试）返回 null） */
 export function getNavigatorLocale(): SupportedLocale | null {
   try {
@@ -67,6 +95,8 @@ export function getNavigatorLocale(): SupportedLocale | null {
 export interface ResolveLocaleOptions {
   /** localStorage 显式选择 */
   explicit?: SupportedLocale | null
+  /** 服务端偏好已生效标记（sessionStorage，仅首屏解析传入；/me 后的权威解析不传） */
+  serverApplied?: SupportedLocale | null
   /** users.locale（服务端用户显式偏好） */
   userLocale?: string | null
   /** tenants.default_locale（租户默认） */
@@ -76,11 +106,15 @@ export interface ResolveLocaleOptions {
 }
 
 /**
- * 完整解析链：显式偏好 > 用户服务端偏好 > 租户默认 > navigator > zh-CN
+ * 完整解析链：显式偏好 > 服务端偏好已生效标记 > 用户服务端偏好 > 租户默认 > navigator > zh-CN
+ *
+ * serverApplied 是上一轮 /me 权威解析（userLocale > tenantDefault）的落盘结果，
+ * 位置介于 explicit 与 userLocale 之间：显式选择仍最高，服务端来源次之。
  */
 export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale {
   const explicit = opts.explicit !== undefined ? opts.explicit : getExplicitLocale()
   if (explicit) return explicit
+  if (opts.serverApplied) return opts.serverApplied
   const userLocale = normalizeLocale(opts.userLocale ?? null)
   if (userLocale) return userLocale
   const tenantDefault = normalizeLocale(opts.tenantDefault ?? null)
@@ -118,6 +152,9 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   ])
   enMessages.common = common.default
   enMessages.errors = errors.default
+  // 经 setLocaleMessage 注册：直接改 createI18n 传入的原始对象不保证触发
+  // vue-i18n 内部 messages 更新（生产构建非响应式），必须走 composer API
+  i18n.global.setLocaleMessage(locale, enMessages)
 }
 
 /** 应用语言（加载资源 + 设置 locale）；locale 与当前一致时不做事 */
@@ -133,12 +170,18 @@ export function getDisplayLocale(): SupportedLocale {
 }
 
 /**
- * 初始化语言：同步按 localStorage/navigator 先解析（首屏无闪烁），
- * /me 返回租户默认与用户服务端偏好后再调一次；解析结果变化由调用方 reload
+ * 初始化语言：按 localStorage / 服务端已生效标记 / navigator 解析并【加载对应语言包】
+ * （locale 不能只设值不装资源，否则非默认语言全部 key 走 fallback 回落中文——
+ * 这正是「切英文无效」的根因）；/me 返回租户默认与用户服务端偏好后再调一次，
+ * 解析结果变化由调用方 reload
  */
-export function initLocale(opts?: ResolveLocaleOptions): SupportedLocale {
-  const target = resolveLocale(opts)
-  i18n.global.locale.value = target
+export async function initLocale(opts?: ResolveLocaleOptions): Promise<SupportedLocale> {
+  const target = resolveLocale({
+    ...opts,
+    explicit: opts?.explicit !== undefined ? opts.explicit : getExplicitLocale(),
+    serverApplied: opts?.serverApplied !== undefined ? opts.serverApplied : getServerAppliedLocale(),
+  })
+  await applyLocale(target)
   return target
 }
 

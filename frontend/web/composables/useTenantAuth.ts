@@ -12,7 +12,7 @@ import { adminLogout as apiLogout } from '@/api/saasTenant'
 import { getTenantScopedKey, type SaasBaseKey } from '@/api/tenantStorage'
 import { credentialGet, credentialRemove, credentialSet } from '@/platform/credentialStore'
 import { prepareIdentityChange } from '@/platform/identityHooks'
-import { applyLocale, getDisplayLocale, getExplicitLocale, resolveLocale } from '@/i18n'
+import { applyLocale, getDisplayLocale, getExplicitLocale, resolveLocale, setServerAppliedLocale } from '@/i18n'
 import { useCreditCheck } from './useCreditCheck'
 import { useSubagentList } from './useSubagentList'
 
@@ -81,6 +81,9 @@ function resolveLoginKey(base: SaasBaseKey, tenantId: string | undefined): strin
  * /me 返回后接管语言解析（设计 §3.2 作用域 A）：
  * localStorage 显式选择 > users.locale > tenants.default_locale > navigator > zh-CN。
  * 解析结果与当前显示语言不同时整页刷新（首期简单可靠，避免响应式刷新遗漏）。
+ *
+ * 服务端偏好驱动的切换必须先落「已生效标记」（sessionStorage）：服务端偏好首屏拿不到，
+ * 若只靠 reload，下次加载首屏又按 navigator 解析回旧语言，会陷入无限 reload 循环。
  */
 async function syncLanguageFromMe(info: { user?: { locale?: string | null }; tenant?: { default_locale?: string | null } } | null): Promise<void> {
   const target = resolveLocale({
@@ -89,6 +92,7 @@ async function syncLanguageFromMe(info: { user?: { locale?: string | null }; ten
     tenantDefault: info?.tenant?.default_locale ?? null,
   })
   if (target === getDisplayLocale()) return
+  setServerAppliedLocale(target)
   await applyLocale(target)
   window.location.reload()
 }
