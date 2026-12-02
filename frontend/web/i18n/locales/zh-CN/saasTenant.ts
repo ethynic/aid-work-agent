@@ -474,4 +474,182 @@ export default {
       activateVersion: '确定激活 v{version}？当前版本将被替换。',
     },
   },
+
+  // ==================== B11-2：登录/重置密码（公开页） ====================
+
+  auth: {
+    phoneLabel: '手机号',
+    phonePlaceholder: '请输入手机号',
+    captchaLabel: '图形验证码',
+    captchaPlaceholder: '请输入图形验证码',
+    captchaAlt: '验证码',
+    clickRefresh: '点击刷新',
+    loading: '加载中',
+  },
+
+  tenantLogin: {
+    identifierLabel: '手机号或用户名',
+    identifierPlaceholder: '请输入手机号或用户名',
+    passwordLabel: '密码',
+    firstLoginHint: '首次登录，没有密码，请点击"忘记密码"',
+    passwordPlaceholder: '请输入密码',
+    showPassword: '显示密码',
+    hidePassword: '隐藏密码',
+    loginBtn: '登录',
+    loggingIn: '登录中...',
+    forgotPassword: '忘记密码？',
+    portalTitle: 'AID 管理后台',
+    defaultTitle: '用户登录',
+    status: { suspended: '停用', deactivated: '已删除' },
+    tenantDisabledMsg: '该租户已{status}，请联系平台管理员',
+    tenantExpiredMsg: '该租户已过期（到期日期：{date}），请联系平台管理员续费',
+    tenantExpiringMsg: '您的租户即将过期（到期日期：{date}），请联系平台管理员续费',
+    msg: {
+      identifierRequired: '请输入手机号或用户名',
+      passwordRequired: '请输入密码',
+      captchaRequired: '请输入图形验证码',
+      loginFailed: '登录失败',
+      missingTenantId: 'URL 缺少租户ID',
+    },
+  },
+
+  resetPassword: {
+    titleLoggedIn: '修改密码',
+    titleReset: '重置密码',
+    subtitleLoggedIn: '验证身份后重置登录密码',
+    subtitleReset: '通过手机号重置登录密码',
+    smsCodeLabel: '短信验证码',
+    smsCodePlaceholder: '请输入短信验证码',
+    sendSmsCode: '发送短信验证码',
+    sending: '发送中...',
+    backToLogin: '返回登录',
+    resend: '重新发送',
+    newPasswordLabel: '新密码',
+    newPasswordPlaceholder: '请输入新密码',
+    confirmPasswordLabel: '确认密码',
+    confirmPasswordPlaceholder: '请再次输入新密码',
+    processing: '处理中...',
+    confirmReset: '确认重置',
+    prevStep: '上一步',
+    successTitle: '密码重置成功',
+    successRedirect: '密码重置成功，3秒后自动跳转到登录页',
+    passwordRuleMsg: '长度8-50位，必须有字母+数字',
+    msg: {
+      phoneInvalid: '请输入正确的手机号',
+      captchaRequired: '请输入图形验证码',
+      sendFailed: '发送失败',
+      smsCodeRequired: '请输入短信验证码',
+      newPasswordRequired: '请输入新密码',
+      passwordMismatch: '两次输入的密码不一致',
+      passwordRuleViolated: '密码不符合规则：{msg}',
+      resetFailed: '重置失败',
+    },
+  },
+
+  // ==================== B11-2：企业设置 ====================
+
+  settings: {
+    title: '企业设置',
+    companyName: '企业名称',
+    contactName: '联系人',
+    contactPhone: '联系电话',
+    saveSettings: '保存设置',
+    msg: { saveSuccess: '保存成功', saveFailed: '保存失败' },
+    scheduler: {
+      title: '计划任务',
+      desc: '本租户成员创建与恢复定时任务时生效的全局约束。',
+      loading: '加载计划任务设置…',
+      minIntervalLabel: '最短执行间隔（全局，只读）',
+      minIntervalValue: '{hours} 小时（整数）',
+      minIntervalHint: '间隔任务只接受不低于该值的整数小时；由平台配置管理，租户不可修改。',
+      maxTasksLabel: '每人活跃任务上限',
+      saving: '保存中…',
+      resetDefault: '恢复默认',
+      effectiveNow: '当前生效：{count} 个/人',
+      usingGlobal: '（未设置覆盖，使用全局默认）',
+      tenantOverride: '（本租户覆盖值）',
+      effectiveHint: '暂停/完成/过期任务不占名额；调低上限不影响已有任务，超额时仅限制新建与恢复。',
+      loadFailed: '计划任务设置加载失败，请刷新重试。',
+      msg: {
+        maxTasksInvalid: '每人活跃任务上限必须为正整数',
+        resetDone: '已恢复默认（使用全局默认上限）',
+        saved: '已保存',
+      },
+    },
+    prefs: {
+      title: '显示偏好',
+      desc: '会话界面的内容标识显示开关，对本租户所有用户生效。',
+      aiBadgeLabel: '会话图片显示“AI 生成”角标',
+      aiBadgeHint:
+        '按国家《人工智能生成合成内容标识办法》，AI 生成内容应有显式标识；关闭后由本企业自行承担合规责任。生成图片文件本身不含水印。',
+      saving: '保存中…',
+      msg: { saved: '已保存' },
+    },
+  },
+
+  // ==================== B11-2：网页端会话 ====================
+
+  webSessions: {
+    title: '网页端会话',
+    searchPlaceholder: '搜索用户名',
+    avatarAlt: '头像',
+    unknownUser: '未知用户',
+    sessionSummary: '{count} 个会话 · 最近 {time}',
+    allAgents: '全部智能体',
+    selectUserHint: '请选择左侧用户',
+    noSessions: '暂无会话',
+    newSession: '新会话',
+    mainAgent: '主智能体',
+    selectSessionHint: '请选择会话查看聊天记录',
+    noMessages: '暂无聊天记录',
+    nonTextMessage: '[非文本消息]',
+    error: {
+      loadAgents: '获取智能体列表失败',
+      loadUsers: '获取用户列表失败',
+      loadSessions: '获取会话列表失败',
+      loadMessages: '获取聊天记录失败',
+    },
+  },
+
+  // ==================== B11-2：实时画面观看弹框 ====================
+
+  screenViewer: {
+    title: '实时画面',
+    viewOnly: '仅查看',
+    pathLan: '局域网直连',
+    pathP2p: '点对点直连',
+    localNetworkPrompt:
+      '即将连接对方电脑的内网地址：浏览器可能弹出「本地网络访问」权限提示，请选择允许。',
+    degradedBanner: '对方电脑正在执行任务，已降低画质',
+    lockedTitle: '目标电脑已锁屏',
+    lockedHint: '解锁后自动恢复',
+    statsResolution: '{width}×{height} · {fps} 帧',
+    statsFps: '{fps} 帧',
+    footerPrivacy: '画面经 WebRTC 点对点加密直连，不经过服务器，仅查看、不能控制对方电脑。',
+    stopWatching: '结束查看',
+    retryWatch: '重新查看',
+  },
+
+  // ==================== B11-2：充值记录 ====================
+
+  recharge: {
+    title: '充值记录',
+    giftAmount: '赠送金额',
+    empty: '暂无充值记录',
+    col: { amount: '充值金额', credits: '转化积分', createdAt: '创建时间' },
+    error: { loadFailed: '加载充值记录失败' },
+  },
+
+  // ==================== B11-2：防滥用策略编辑器（租户/渠道共用） ====================
+
+  abusePolicyEditor: {
+    enableRulesLabel: '启用规则',
+    noRules: '暂无可选规则',
+    hardRule: '硬规则',
+    softRule: '软规则',
+    savePolicy: '保存策略',
+    platformDefaultHint: '当前未自定义，生效的是平台默认策略',
+    enum: { periodHour: '每小时', periodDay: '每天' },
+    error: { loadFailed: '加载防滥用策略失败', saveFailed: '保存失败' },
+  },
 }

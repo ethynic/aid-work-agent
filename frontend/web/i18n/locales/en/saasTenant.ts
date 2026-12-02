@@ -472,4 +472,182 @@ export default {
       activateVersion: 'Activate v{version}? The current version will be replaced.',
     },
   },
+
+  // ==================== B11-2: login / reset password (public pages) ====================
+
+  auth: {
+    phoneLabel: 'Phone Number',
+    phonePlaceholder: 'Enter phone number',
+    captchaLabel: 'CAPTCHA',
+    captchaPlaceholder: 'Enter CAPTCHA',
+    captchaAlt: 'CAPTCHA',
+    clickRefresh: 'Click to refresh',
+    loading: 'Loading',
+  },
+
+  tenantLogin: {
+    identifierLabel: 'Phone or Username',
+    identifierPlaceholder: 'Enter phone number or username',
+    passwordLabel: 'Password',
+    firstLoginHint: 'First time logging in without a password? Click "Forgot Password"',
+    passwordPlaceholder: 'Enter password',
+    showPassword: 'Show password',
+    hidePassword: 'Hide password',
+    loginBtn: 'Sign In',
+    loggingIn: 'Signing in...',
+    forgotPassword: 'Forgot password?',
+    portalTitle: 'AID Admin Portal',
+    defaultTitle: 'Sign In',
+    status: { suspended: 'Suspended', deactivated: 'Deleted' },
+    tenantDisabledMsg: 'This tenant has been {status}. Please contact the platform administrator',
+    tenantExpiredMsg: 'This tenant has expired (expiry date: {date}). Please contact the platform administrator to renew',
+    tenantExpiringMsg: 'Your tenant is about to expire (expiry date: {date}). Please contact the platform administrator to renew',
+    msg: {
+      identifierRequired: 'Please enter phone number or username',
+      passwordRequired: 'Please enter the password',
+      captchaRequired: 'Please enter the CAPTCHA',
+      loginFailed: 'Sign in failed',
+      missingTenantId: 'URL is missing the tenant ID',
+    },
+  },
+
+  resetPassword: {
+    titleLoggedIn: 'Change Password',
+    titleReset: 'Reset Password',
+    subtitleLoggedIn: 'Verify your identity to reset the login password',
+    subtitleReset: 'Reset the login password via phone number',
+    smsCodeLabel: 'SMS Code',
+    smsCodePlaceholder: 'Enter SMS code',
+    sendSmsCode: 'Send SMS Code',
+    sending: 'Sending...',
+    backToLogin: 'Back to Sign In',
+    resend: 'Resend',
+    newPasswordLabel: 'New Password',
+    newPasswordPlaceholder: 'Enter new password',
+    confirmPasswordLabel: 'Confirm Password',
+    confirmPasswordPlaceholder: 'Re-enter the new password',
+    processing: 'Processing...',
+    confirmReset: 'Confirm Reset',
+    prevStep: 'Previous',
+    successTitle: 'Password reset successfully',
+    successRedirect: 'Password reset successfully; redirecting to the sign-in page in 3 seconds',
+    passwordRuleMsg: '8-50 characters, must contain letters and digits',
+    msg: {
+      phoneInvalid: 'Please enter a valid phone number',
+      captchaRequired: 'Please enter the CAPTCHA',
+      sendFailed: 'Send failed',
+      smsCodeRequired: 'Please enter the SMS code',
+      newPasswordRequired: 'Please enter the new password',
+      passwordMismatch: 'The two passwords do not match',
+      passwordRuleViolated: 'Password does not meet the rule: {msg}',
+      resetFailed: 'Reset failed',
+    },
+  },
+
+  // ==================== B11-2: tenant settings ====================
+
+  settings: {
+    title: 'Company Settings',
+    companyName: 'Company Name',
+    contactName: 'Contact Name',
+    contactPhone: 'Contact Phone',
+    saveSettings: 'Save Settings',
+    msg: { saveSuccess: 'Saved successfully', saveFailed: 'Save failed' },
+    scheduler: {
+      title: 'Scheduled Tasks',
+      desc: 'Global constraints applied when members of this tenant create or resume scheduled tasks.',
+      loading: 'Loading scheduled task settings…',
+      minIntervalLabel: 'Minimum execution interval (global, read-only)',
+      minIntervalValue: '{hours} hours (integer)',
+      minIntervalHint: 'Interval-based tasks only accept integer hours no lower than this value; managed via platform configuration and not modifiable by tenants.',
+      maxTasksLabel: 'Active tasks per user',
+      saving: 'Saving…',
+      resetDefault: 'Restore default',
+      effectiveNow: 'Currently effective: {count} per user',
+      usingGlobal: '(no override set, using the global default)',
+      tenantOverride: '(tenant-level override)',
+      effectiveHint: 'Paused/completed/expired tasks do not count toward the limit; lowering the limit does not affect existing tasks — exceeding it only restricts creating and resuming tasks.',
+      loadFailed: 'Failed to load scheduled task settings. Please refresh and retry.',
+      msg: {
+        maxTasksInvalid: 'Active tasks per user must be a positive integer',
+        resetDone: 'Default restored (using the global default limit)',
+        saved: 'Saved',
+      },
+    },
+    prefs: {
+      title: 'Display Preferences',
+      desc: 'Toggles for content badges in the chat interface, applied to all users of this tenant.',
+      aiBadgeLabel: 'Show "AI Generated" badge on chat images',
+      aiBadgeHint:
+        'Under the national "Measures for Labeling AI-Generated Synthetic Content", AI-generated content should be explicitly labeled; if disabled, the company bears the compliance responsibility itself. Generated image files themselves contain no watermark.',
+      saving: 'Saving…',
+      msg: { saved: 'Saved' },
+    },
+  },
+
+  // ==================== B11-2: web sessions ====================
+
+  webSessions: {
+    title: 'Web Sessions',
+    searchPlaceholder: 'Search username',
+    avatarAlt: 'Avatar',
+    unknownUser: 'Unknown user',
+    sessionSummary: '{count} sessions · last active {time}',
+    allAgents: 'All Agents',
+    selectUserHint: 'Select a user on the left',
+    noSessions: 'No sessions',
+    newSession: 'New session',
+    mainAgent: 'Main Agent',
+    selectSessionHint: 'Select a session to view chat history',
+    noMessages: 'No chat history',
+    nonTextMessage: '[Non-text message]',
+    error: {
+      loadAgents: 'Failed to get agent list',
+      loadUsers: 'Failed to get user list',
+      loadSessions: 'Failed to get session list',
+      loadMessages: 'Failed to get chat history',
+    },
+  },
+
+  // ==================== B11-2: screen viewer modal ====================
+
+  screenViewer: {
+    title: 'Live View',
+    viewOnly: 'View Only',
+    pathLan: 'LAN Direct',
+    pathP2p: 'P2P Direct',
+    localNetworkPrompt:
+      'About to connect to the other computer\'s internal network address: the browser may prompt for "Local Network Access" permission. Please choose Allow.',
+    degradedBanner: 'The remote computer is running a task; quality has been reduced',
+    lockedTitle: 'Remote computer is locked',
+    lockedHint: 'Will resume automatically after unlock',
+    statsResolution: '{width}×{height} · {fps} fps',
+    statsFps: '{fps} fps',
+    footerPrivacy: 'The stream is encrypted end-to-end via a WebRTC peer-to-peer connection and never passes through the server. View only — you cannot control the remote computer.',
+    stopWatching: 'Stop Viewing',
+    retryWatch: 'Retry',
+  },
+
+  // ==================== B11-2: top-up records ====================
+
+  recharge: {
+    title: 'Top-up Records',
+    giftAmount: 'Gift Amount',
+    empty: 'No top-up records',
+    col: { amount: 'Top-up Amount', credits: 'Converted Credits', createdAt: 'Created At' },
+    error: { loadFailed: 'Failed to load top-up records' },
+  },
+
+  // ==================== B11-2: abuse policy editor (tenant/channel shared) ====================
+
+  abusePolicyEditor: {
+    enableRulesLabel: 'Enable Rules',
+    noRules: 'No rules available',
+    hardRule: 'Hard rule',
+    softRule: 'Soft rule',
+    savePolicy: 'Save Policy',
+    platformDefaultHint: 'Not customized; the platform default policy is in effect',
+    enum: { periodHour: 'Hourly', periodDay: 'Daily' },
+    error: { loadFailed: 'Failed to load abuse prevention policy', saveFailed: 'Save failed' },
+  },
 }

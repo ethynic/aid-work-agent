@@ -2,7 +2,7 @@
   <div class="h-screen flex flex-col bg-gray-50">
     <!-- Header Bar -->
     <AppHeader
-      title="企业设置"
+      :title="$t('saasTenant.settings.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -12,9 +12,9 @@
 
     <!-- Main Content -->
     <div class="flex-1 overflow-y-auto p-6">
-      <h1 class="text-2xl font-bold text-default mb-6">企业设置</h1>
+      <h1 class="text-2xl font-bold text-default mb-6">{{ $t('saasTenant.settings.title') }}</h1>
 
-      <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
       <div v-else class="max-w-lg space-y-6">
         <div class="bg-white rounded-xl shadow-sm border border-default p-6">
@@ -24,17 +24,17 @@
               <LogoUpload v-model="form.logo_file_id" :tenant-id="tenantId" />
             </div>
             <div>
-              <label class="block text-sm text-default mb-1">企业名称</label>
+              <label class="block text-sm text-default mb-1">{{ $t('saasTenant.settings.companyName') }}</label>
               <input v-model="form.company_name" type="text"
                 class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
             </div>
             <div>
-              <label class="block text-sm text-default mb-1">联系人</label>
+              <label class="block text-sm text-default mb-1">{{ $t('saasTenant.settings.contactName') }}</label>
               <input v-model="form.contact_name" type="text"
                 class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
             </div>
             <div>
-              <label class="block text-sm text-default mb-1">联系电话</label>
+              <label class="block text-sm text-default mb-1">{{ $t('saasTenant.settings.contactPhone') }}</label>
               <input v-model="form.contact_phone" type="tel"
                 class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
             </div>
@@ -58,7 +58,7 @@
             :disabled="saving"
             class="mt-6 w-full py-2.5 bg-primary-500 hover:bg-primary-600 disabled:bg-surface-hover text-white rounded-lg font-medium transition-colors"
           >
-            {{ saving ? '保存中...' : '保存设置' }}
+            {{ saving ? $t('common.state.saving') : $t('saasTenant.settings.saveSettings') }}
           </button>
         </div>
 
@@ -66,40 +66,40 @@
         <div id="tenant-scheduler" class="scroll-mt-4">
           <div class="bg-white rounded-xl shadow-sm border border-default p-6 space-y-4">
             <div>
-              <h2 class="text-base font-semibold text-default">计划任务</h2>
-              <p class="mt-1 text-sm text-muted">本租户成员创建与恢复定时任务时生效的全局约束。</p>
+              <h2 class="text-base font-semibold text-default">{{ $t('saasTenant.settings.scheduler.title') }}</h2>
+              <p class="mt-1 text-sm text-muted">{{ $t('saasTenant.settings.scheduler.desc') }}</p>
             </div>
-            <div v-if="schedulerLoading" class="text-sm text-muted">加载计划任务设置…</div>
+            <div v-if="schedulerLoading" class="text-sm text-muted">{{ $t('saasTenant.settings.scheduler.loading') }}</div>
             <template v-else-if="scheduler">
               <div>
-                <label class="block text-sm text-default mb-1">最短执行间隔（全局，只读）</label>
-                <input type="text" :value="`${scheduler.min_interval_hours} 小时（整数）`" disabled
+                <label class="block text-sm text-default mb-1">{{ $t('saasTenant.settings.scheduler.minIntervalLabel') }}</label>
+                <input type="text" :value="$t('saasTenant.settings.scheduler.minIntervalValue', { hours: scheduler.min_interval_hours })" disabled
                   class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-muted" />
-                <p class="mt-1 text-xs text-muted">间隔任务只接受不低于该值的整数小时；由平台配置管理，租户不可修改。</p>
+                <p class="mt-1 text-xs text-muted">{{ $t('saasTenant.settings.scheduler.minIntervalHint') }}</p>
               </div>
               <div>
-                <label for="tenant-scheduler-max-tasks" class="block text-sm text-default mb-1">每人活跃任务上限</label>
+                <label for="tenant-scheduler-max-tasks" class="block text-sm text-default mb-1">{{ $t('saasTenant.settings.scheduler.maxTasksLabel') }}</label>
                 <div class="flex items-center gap-2">
                   <input id="tenant-scheduler-max-tasks" v-model="schedulerMaxTasks" type="number" min="1" step="1"
                     class="w-32 px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400"
                     :disabled="schedulerSaving" />
                   <button @click="handleSaveScheduler" :disabled="schedulerSaving"
                     class="px-4 py-2 bg-primary-500 hover:bg-primary-600 disabled:bg-surface-hover text-white rounded-lg text-sm font-medium transition-colors">
-                    {{ schedulerSaving ? '保存中…' : '保存' }}
+                    {{ schedulerSaving ? $t('saasTenant.settings.scheduler.saving') : $t('common.button.save') }}
                   </button>
                   <button v-if="scheduler.max_tasks_per_user !== null" @click="handleResetScheduler" :disabled="schedulerSaving"
                     class="px-4 py-2 border border-hover hover:bg-surface-hover text-default rounded-lg text-sm transition-colors">
-                    恢复默认
+                    {{ $t('saasTenant.settings.scheduler.resetDefault') }}
                   </button>
                 </div>
                 <p class="mt-1 text-xs text-muted">
-                  当前生效：{{ scheduler.effective_max_tasks_per_user }} 个/人
-                  {{ scheduler.max_tasks_per_user === null ? '（未设置覆盖，使用全局默认）' : '（本租户覆盖值）' }}。
-                  暂停/完成/过期任务不占名额；调低上限不影响已有任务，超额时仅限制新建与恢复。
+                  {{ $t('saasTenant.settings.scheduler.effectiveNow', { count: scheduler.effective_max_tasks_per_user }) }}
+                  {{ scheduler.max_tasks_per_user === null ? $t('saasTenant.settings.scheduler.usingGlobal') : $t('saasTenant.settings.scheduler.tenantOverride') }}
+                  {{ $t('saasTenant.settings.scheduler.effectiveHint') }}
                 </p>
               </div>
             </template>
-            <div v-else class="text-sm text-danger-600">计划任务设置加载失败，请刷新重试。</div>
+            <div v-else class="text-sm text-danger-600">{{ $t('saasTenant.settings.scheduler.loadFailed') }}</div>
             <div v-if="schedulerMessage" class="p-3 rounded-lg text-sm"
               :class="schedulerMessageType === 'success' ? 'bg-success-50 border border-success-200 text-success-600' : 'bg-danger-50 border border-danger-200 text-danger-600'">
               {{ schedulerMessage }}
@@ -110,22 +110,22 @@
         <!-- 显示偏好（会话图片“AI生成”角标开关） -->
         <div class="bg-white rounded-xl shadow-sm border border-default p-6 space-y-4">
           <div>
-            <h2 class="text-base font-semibold text-default">显示偏好</h2>
-            <p class="mt-1 text-sm text-muted">会话界面的内容标识显示开关，对本租户所有用户生效。</p>
+            <h2 class="text-base font-semibold text-default">{{ $t('saasTenant.settings.prefs.title') }}</h2>
+            <p class="mt-1 text-sm text-muted">{{ $t('saasTenant.settings.prefs.desc') }}</p>
           </div>
           <div>
             <label class="flex items-center gap-3 cursor-pointer">
               <input v-model="showAiBadge" type="checkbox" :disabled="prefSaving"
                 class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-              <span class="text-sm text-default">会话图片显示“AI 生成”角标</span>
+              <span class="text-sm text-default">{{ $t('saasTenant.settings.prefs.aiBadgeLabel') }}</span>
             </label>
             <p class="mt-1 text-xs text-muted">
-              按国家《人工智能生成合成内容标识办法》，AI 生成内容应有显式标识；关闭后由本企业自行承担合规责任。生成图片文件本身不含水印。
+              {{ $t('saasTenant.settings.prefs.aiBadgeHint') }}
             </p>
           </div>
           <button @click="handleSavePreferences" :disabled="prefSaving"
             class="px-4 py-2 bg-primary-500 hover:bg-primary-600 disabled:bg-surface-hover text-white rounded-lg text-sm font-medium transition-colors">
-            {{ prefSaving ? '保存中…' : '保存' }}
+            {{ prefSaving ? $t('saasTenant.settings.prefs.saving') : $t('common.button.save') }}
           </button>
           <div v-if="prefMessage" class="p-3 rounded-lg text-sm"
             :class="prefMessageType === 'success' ? 'bg-success-50 border border-success-200 text-success-600' : 'bg-danger-50 border border-danger-200 text-danger-600'">
@@ -141,6 +141,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import LogoUpload from '@/components/ui/LogoUpload.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -149,6 +150,7 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const tenantId = computed(() => route.params.tenant_id as string)
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
@@ -234,10 +236,10 @@ async function handleSave() {
   try {
     // default_locale 空值传 null 清除（后端恢复 zh-CN 默认）
     await updateTenantInfo({ ...form.value, default_locale: form.value.default_locale || null })
-    message.value = '保存成功'
+    message.value = t('saasTenant.settings.msg.saveSuccess')
     messageType.value = 'success'
   } catch (e: any) {
-    message.value = e.message || '保存失败'
+    message.value = e.message || t('saasTenant.settings.msg.saveFailed')
     messageType.value = 'error'
   } finally {
     saving.value = false
@@ -279,7 +281,7 @@ async function handleSaveScheduler() {
   if (schedulerSaving.value) return
   const value = Number(schedulerMaxTasks.value.trim())
   if (!Number.isInteger(value) || value < 1) {
-    schedulerMessage.value = '每人活跃任务上限必须为正整数'
+    schedulerMessage.value = t('saasTenant.settings.scheduler.msg.maxTasksInvalid')
     schedulerMessageType.value = 'error'
     return
   }
@@ -299,10 +301,10 @@ async function saveSchedulerOverride(value: number | null) {
     const fresh = await getTenantScheduler()
     scheduler.value = fresh
     schedulerMaxTasks.value = String(fresh.max_tasks_per_user ?? fresh.effective_max_tasks_per_user)
-    schedulerMessage.value = value === null ? '已恢复默认（使用全局默认上限）' : '已保存'
+    schedulerMessage.value = value === null ? t('saasTenant.settings.scheduler.msg.resetDone') : t('saasTenant.settings.scheduler.msg.saved')
     schedulerMessageType.value = 'success'
   } catch (e: any) {
-    schedulerMessage.value = e?.message || '保存失败'
+    schedulerMessage.value = e?.message || t('saasTenant.settings.msg.saveFailed')
     schedulerMessageType.value = 'error'
   } finally {
     schedulerSaving.value = false
@@ -329,10 +331,10 @@ async function handleSavePreferences() {
     if (tenantInfo.value) {
       tenantInfo.value.show_ai_badge = res.show_ai_badge
     }
-    prefMessage.value = '已保存'
+    prefMessage.value = t('saasTenant.settings.prefs.msg.saved')
     prefMessageType.value = 'success'
   } catch (e: any) {
-    prefMessage.value = e?.message || '保存失败'
+    prefMessage.value = e?.message || t('saasTenant.settings.msg.saveFailed')
     prefMessageType.value = 'error'
   } finally {
     prefSaving.value = false

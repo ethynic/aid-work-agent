@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="网页端会话"
+      :title="$t('saasTenant.webSessions.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -16,22 +16,22 @@
           <div class="flex gap-2">
             <BaseInput
               v-model="searchKeyword"
-              placeholder="搜索用户名"
+              :placeholder="$t('saasTenant.webSessions.searchPlaceholder')"
               size="sm"
               class="w-full"
               @keyup.enter="handleSearch"
             />
-            <BaseButton size="sm" @click="handleSearch">搜索</BaseButton>
+            <BaseButton size="sm" @click="handleSearch">{{ $t('common.button.search') }}</BaseButton>
           </div>
         </div>
 
         <!-- 用户列表 -->
         <div class="flex-1 overflow-y-auto">
           <div v-if="loadingUsers" class="flex items-center justify-center h-32">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="userList.length === 0" class="flex items-center justify-center h-32">
-            <span class="text-muted">暂无数据</span>
+            <span class="text-muted">{{ $t('common.state.empty') }}</span>
           </div>
           <div v-else>
             <div
@@ -45,12 +45,12 @@
                 <img
                   :src="user.avatar_url || defaultAvatar"
                   class="w-12 h-12 rounded-full object-cover bg-gray-100 ring-2 ring-gray-200"
-                  alt="头像"
+                  :alt="$t('saasTenant.webSessions.avatarAlt')"
                 />
                 <div class="flex-1 min-w-0">
-                  <div class="font-medium text-default truncate">{{ user.nickname || user.username || '未知用户' }}</div>
+                  <div class="font-medium text-default truncate">{{ user.nickname || user.username || $t('saasTenant.webSessions.unknownUser') }}</div>
                   <div class="text-xs text-muted mt-1">
-                    {{ user.session_count }} 个会话 · 最近 {{ formatTime(user.last_active_at) }}
+                    {{ $t('saasTenant.webSessions.sessionSummary', { count: user.session_count, time: formatTime(user.last_active_at) }) }}
                   </div>
                 </div>
               </div>
@@ -80,7 +80,7 @@
             :disabled="!selectedUserId"
             @change="handleAgentChange"
           >
-            <option value="">全部智能体</option>
+            <option value="">{{ $t('saasTenant.webSessions.allAgents') }}</option>
             <option v-for="agent in agentOptions" :key="agent.agent_id" :value="agent.agent_id">
               {{ agent.agent_name }}
             </option>
@@ -90,13 +90,13 @@
         <!-- 会话列表 -->
         <div class="flex-1 overflow-y-auto">
           <div v-if="loadingSessions" class="flex items-center justify-center h-32">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="!selectedUserId" class="flex items-center justify-center h-32">
-            <span class="text-muted">请选择左侧用户</span>
+            <span class="text-muted">{{ $t('saasTenant.webSessions.selectUserHint') }}</span>
           </div>
           <div v-else-if="sessionList.length === 0" class="flex items-center justify-center h-32">
-            <span class="text-muted">暂无会话</span>
+            <span class="text-muted">{{ $t('saasTenant.webSessions.noSessions') }}</span>
           </div>
           <div v-else>
             <div
@@ -108,8 +108,8 @@
             >
               <div class="flex items-start justify-between gap-2">
                 <div class="flex-1 min-w-0">
-                  <div class="text-sm text-default truncate">{{ session.title || '新会话' }}</div>
-                  <div class="text-xs text-primary-600 truncate mt-0.5">{{ session.subagent_name || '主智能体' }}</div>
+                  <div class="text-sm text-default truncate">{{ session.title || $t('saasTenant.webSessions.newSession') }}</div>
+                  <div class="text-xs text-primary-600 truncate mt-0.5">{{ session.subagent_name || $t('saasTenant.webSessions.mainAgent') }}</div>
                 </div>
                 <div class="text-xs text-muted whitespace-nowrap">{{ formatTime(session.updated_at) }}</div>
               </div>
@@ -136,12 +136,12 @@
             <img
               :src="selectedUser?.avatar_url || defaultAvatar"
               class="w-10 h-10 rounded-full object-cover bg-gray-100"
-              alt="头像"
+              :alt="$t('saasTenant.webSessions.avatarAlt')"
             />
             <div class="min-w-0">
-              <div class="font-medium text-default truncate">{{ selectedSession.title || '新会话' }}</div>
+              <div class="font-medium text-default truncate">{{ selectedSession.title || $t('saasTenant.webSessions.newSession') }}</div>
               <div class="text-xs text-muted">
-                {{ selectedUser?.nickname || selectedUser?.username || '未知用户' }} · {{ selectedSession.subagent_name || '主智能体' }}
+                {{ selectedUser?.nickname || selectedUser?.username || $t('saasTenant.webSessions.unknownUser') }} · {{ selectedSession.subagent_name || $t('saasTenant.webSessions.mainAgent') }}
               </div>
             </div>
           </div>
@@ -154,18 +154,18 @@
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">请选择会话查看聊天记录</p>
+              <p class="text-muted">{{ $t('saasTenant.webSessions.selectSessionHint') }}</p>
             </div>
           </div>
           <div v-else-if="loadingMessages" class="flex items-center justify-center h-full">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="visibleMessages.length === 0" class="flex items-center justify-center h-full">
             <div class="text-center">
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">暂无聊天记录</p>
+              <p class="text-muted">{{ $t('saasTenant.webSessions.noMessages') }}</p>
             </div>
           </div>
           <div v-else class="space-y-4">
@@ -183,7 +183,7 @@
                 <!-- 用户消息：文本 -->
                 <template v-if="msg.role === 'user'">
                   <div v-if="msg.content" class="whitespace-pre-wrap">{{ msg.content }}</div>
-                  <div v-else class="text-xs opacity-80 italic">[非文本消息]</div>
+                  <div v-else class="text-xs opacity-80 italic">{{ $t('saasTenant.webSessions.nonTextMessage') }}</div>
                 </template>
                 <!-- AI 消息：文本 -->
                 <template v-if="msg.role === 'assistant' && msg.content">
@@ -222,6 +222,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { getDisplayLocale } from '@/i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -234,6 +236,7 @@ import type { DownloadableFile } from '@/types'
 import { useToast } from 'vue-toastification'
 
 const toast = useToast()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, init, isInitialized, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 const messageContainerRef = ref<HTMLElement | null>(null)
@@ -314,7 +317,7 @@ async function loadAgentOptions(userId: string) {
     agentOptions.value = res.success ? res.agents || [] : []
   } catch (e: any) {
     agentOptions.value = []
-    toast.error(e.message || '获取智能体列表失败')
+    toast.error(e.message || t('saasTenant.webSessions.error.loadAgents'))
   }
 }
 
@@ -342,11 +345,11 @@ async function loadUsers() {
         await selectUser(userList.value[0])
       }
     } else {
-      toast.error(res.message || '获取用户列表失败')
+      toast.error(res.message || t('saasTenant.webSessions.error.loadUsers'))
     }
   } catch (e: any) {
     if (seq === loadUsersSeq.value) {
-      toast.error(e.message || '获取用户列表失败')
+      toast.error(e.message || t('saasTenant.webSessions.error.loadUsers'))
     }
   } finally {
     if (seq === loadUsersSeq.value) {
@@ -403,11 +406,11 @@ async function loadUserSessions() {
         messageTotal.value = 0
       }
     } else {
-      toast.error(res.message || '获取会话列表失败')
+      toast.error(res.message || t('saasTenant.webSessions.error.loadSessions'))
     }
   } catch (e: any) {
     if (seq === loadSessionsSeq.value) {
-      toast.error(e.message || '获取会话列表失败')
+      toast.error(e.message || t('saasTenant.webSessions.error.loadSessions'))
     }
   } finally {
     if (seq === loadSessionsSeq.value) {
@@ -464,11 +467,11 @@ async function loadSessionMessages() {
         }
       })
     } else {
-      toast.error(res.message || '获取聊天记录失败')
+      toast.error(res.message || t('saasTenant.webSessions.error.loadMessages'))
     }
   } catch (e: any) {
     if (seq === loadMessagesSeq.value) {
-      toast.error(e.message || '获取聊天记录失败')
+      toast.error(e.message || t('saasTenant.webSessions.error.loadMessages'))
     }
   } finally {
     if (seq === loadMessagesSeq.value) {
@@ -484,7 +487,7 @@ function isUserSide(msg: any): boolean {
 function formatTime(timeStr: string | null): string {
   if (!timeStr) return ''
   const date = new Date(timeStr)
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(getDisplayLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
