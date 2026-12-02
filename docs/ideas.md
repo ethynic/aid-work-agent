@@ -59,7 +59,7 @@
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
-| 20261108-1200 | 企业微信代理任务按新消息激活智能体 | 🔧 部分完成（P17 完成，待联测） | 新来信独立读取，发送结果自动恢复。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261108-1200 | 企业微信代理任务按新消息激活智能体 | 🔧 部分完成（待客户机联测） | 补充同会话逐轮读取、失败重读与真实往来上下文。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261103-1508 | 企微附件原件与持续任务后续优化 | 📋 待开发（用户暂缓） | 附件原件、预览及Runner恢复交互另行实施，不阻塞日志日报。 | [设计边界](design/wecom/wecom-conversation-operations-design.md#8-后置范围与验收原则) | [后续计划](plans/plan-wecom-conversation-followups.md) |
 | 20261105-1100 | 企微群聊长文本粘贴与监控等待修复 | 🔧 部分完成 | agent2 的 GLM 标定与标题复制已真机验证，完整发送待验收。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w23-文本发送标题复制与-glm-标定2026-11-06) |
 | 20261201-1415 | 企微搜索框焦点适配 | 🔧 部分完成 | 移除固定坐标依赖，验证两台电脑都能创建监控。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w34-搜索框焦点适配不同窗口布局2026-12-01) |

@@ -8,12 +8,9 @@ src/scheduler/manager.py，间隔 10s，max_instances=1 整轮未完成不重叠
 （max_instances=1），错过的触发合并为至多一次补跑（coalesce，宽限 300s），
 不承诺每会话严格 10s（设计 §9.3）。
 
-位置三事实（契约 §4，不可混用）：wb1_cursor＝下次监控读起点，每次成功排空后
-随候选持久化同一事务推进；processed_position＝已确认处理位置，由批次核定推进，
-监控只读不写；latest_seen_msg_id＝最近一次实际读取观测的库内最新位置。
-批次表即持久队列（Q4），同会话仅一个未决批次由部分唯一索引强制（见 tables.py）。
-已采集尚未入批的消息保存在监控目标。入批后由批次快照持有；一场回答执行期间
-仍可采集下一批，缓冲满后从原游标保留后续消息。
+wb1_cursor 是下一轮可用的原始源游标；入站分页读至末页或读段上限后冻结候选与时间线。
+批次结案成功时核定同时提交源游标和单独的入站处理上界；失败保留源游标重新读取。
+latest_seen_msg_id 记录最近读到的位置。同会话只有一个未决批，旧发送的观察只用于核对。
 """
 from __future__ import annotations
 
@@ -29,7 +26,6 @@ from .proxy_api import MONITOR_PAGE_SIZE, READ_MAX_PAGES
 
 # 监控读只核对读取能力（发送核对属 P6 派发路径，契约 §3 启动条件已含三者）
 _MONITOR_REQUIRED_TOOLS = ('wecom_read_sessions',)
-_MAX_PENDING_MESSAGES = READ_MAX_PAGES * MONITOR_PAGE_SIZE
 
 # 瞬态失败：本轮跳过等待重试，不判会话失败不 halt（外部 BUSY 等待重试，
 # Runtime 离线恢复后自动从原位置继续；设备生命周期问题不转嫁为会话 halted）。
@@ -44,9 +40,7 @@ _TRANSIENT_READ_CODES = frozenset({
     *proxy_tasks.MONITOR_READ_RECOVERY_REASONS,
 })
 
-# Legacy serial monitors still wait for their own pending/running/waiting work.
-# A reconcile hold needs the next trusted read, including on a serial device.
-_SERIAL_READ_BLOCKING_STATUSES = (
+_ANSWER_READ_BLOCKING_STATUSES = (
     proxy_tasks.BATCH_PENDING, proxy_tasks.BATCH_RUNNING, proxy_tasks.BATCH_WAITING,
     proxy_tasks.BATCH_FAILED,
 )
@@ -158,12 +152,11 @@ def _load_work_items(group_key=None):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         query = f'''SELECT t.id AS task_id, t.tenant_id, t.user_id, t.device_id,
-                      t.wecom_account_id, t.agent_id, t.instruction, t.stop_requested,
+                      t.wecom_account_id, t.agent_id, t.instruction, t.stop_requested, t.revision AS task_revision,
                       s.id AS target_id, s.session, s.web_session_id, s.source_generation,
                       s.status, s.halted_reason,
                       s.wb1_cursor, s.processed_position, s.last_checked_at,
-                      s.monitor_invocation_id, s.monitor_scan,
-                      jsonb_array_length(s.pending_inbound) AS pending_count
+                      s.monitor_invocation_id, s.monitor_scan
                FROM bs_wecom_proxy_tasks t
                JOIN bs_wecom_proxy_task_sessions s
                  ON s.tenant_id=t.tenant_id AND s.task_id=t.id
@@ -327,8 +320,6 @@ async def _run_group_locked(items, device):
 
 
 async def _run_targets(items, device, *, parallel):
-    occupied = set() if parallel else await asyncio.to_thread(
-        _occupied_sessions, items[0]['tenant_id'], [item['session'] for item in items])
     # Prefer an active owner over a recovering historical target for the same
     # session without affecting cross-session rotation.
     active_sessions = {item['session'] for item in items
@@ -341,11 +332,9 @@ async def _run_targets(items, device, *, parallel):
         if locator in active_sessions and item['status'] != proxy_tasks.TARGET_ACTIVE:
             continue
         handled.add(locator)
-        if locator in occupied:
-            continue
         try:
             if proxy_tasks.monitor_target_needs_baseline(item):
-                if await asyncio.to_thread(_baseline_has_active_batch, item):
+                if await asyncio.to_thread(_read_purpose, item) != 'inbound':
                     continue
                 await _resume_target_baseline(item, device, parallel=parallel)
             elif item['wb1_cursor']:
@@ -400,50 +389,67 @@ async def _resume_target_baseline(item, device, *, parallel):
         logger.info(f'后端日志：企微原监控已从当前水位恢复 task={item["task_id"]} target={item["target_id"]}')
 
 
-def _occupied_sessions(tenant_id, sessions):
-    """未决批占用会话；失败批仅在原目标仍活动且未被新批取代时占用。"""
+def _read_purpose(item):
     from src.db.database import get_db_connection
 
     with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            '''SELECT DISTINCT b.session FROM bs_wecom_proxy_batches b
-               JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
-               WHERE b.tenant_id=%s AND b.session=ANY(%s) AND b.status=ANY(%s)
-                  AND t.status=%s AND NOT t.stop_requested
-                  AND (b.status<>%s OR (COALESCE(b.cli_error,'')<>ALL(%s) AND EXISTS (
-                      SELECT 1 FROM bs_wecom_proxy_task_sessions owner
-                       WHERE owner.tenant_id=b.tenant_id AND owner.task_id=b.task_id
-                         AND owner.session=b.session AND owner.status=%s)
-                    AND NOT EXISTS (
-                      SELECT 1 FROM bs_wecom_proxy_batches newer
-                       WHERE newer.tenant_id=b.tenant_id AND newer.task_id=b.task_id
-                         AND newer.session=b.session AND newer.id>b.id)))''',
-            (tenant_id, list(sessions), list(_SERIAL_READ_BLOCKING_STATUSES),
-             proxy_tasks.TASK_RUNNING, proxy_tasks.BATCH_FAILED,
-             list(proxy_tasks.NON_BLOCKING_SEND_ERRORS), proxy_tasks.TARGET_ACTIVE))
-        return {row['session'] for row in cursor.fetchall()}
+        return _read_purpose_in_tx(conn.cursor(), item)
+
+
+def _read_purpose_in_tx(db, item):
+    """Choose ordinary input, separate outbound observation, or an occupied round."""
+    db.execute(
+        """SELECT b.task_id,b.status,t.status AS task_status,t.stop_requested,s.status AS target_status
+             FROM bs_wecom_proxy_batches b
+             JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
+             JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=b.tenant_id AND s.task_id=b.task_id AND s.session=b.session
+            WHERE b.tenant_id=%s AND t.wecom_account_id=%s AND b.session=%s
+              AND (b.status IN ('pending','running','waiting','reconcile_hold')
+                OR (b.task_id=%s AND b.status='failed' AND COALESCE(b.cli_error,'')<>ALL(%s)
+                    AND NOT EXISTS (SELECT 1 FROM bs_wecom_proxy_batches newer
+                         WHERE newer.tenant_id=b.tenant_id AND newer.task_id=b.task_id
+                           AND newer.session=b.session AND newer.id>b.id)))""",
+        (item['tenant_id'], item['wecom_account_id'], item['session'], item['task_id'],
+         list(proxy_tasks.NON_BLOCKING_SEND_ERRORS)))
+    observation = item['halted_reason'] in proxy_tasks.MONITOR_SEND_RECOVERY_REASONS
+    for batch in db.fetchall():
+        if batch['status'] == proxy_tasks.BATCH_RUNNING or (
+                batch['status'] in _ANSWER_READ_BLOCKING_STATUSES
+                and batch['task_status'] == proxy_tasks.TASK_RUNNING
+                and not batch['stop_requested'] and batch['target_status'] == proxy_tasks.TARGET_ACTIVE):
+            return None
+        observation = True
+    db.execute(
+        """SELECT s.task_id,s.opening_send_status FROM bs_wecom_proxy_task_sessions s
+             JOIN bs_wecom_proxy_tasks t ON t.tenant_id=s.tenant_id AND t.id=s.task_id
+            WHERE s.tenant_id=%s AND t.wecom_account_id=%s AND s.session=%s
+              AND s.opening_send_status IN ('pending','sending','unknown','unconfirmed')""",
+        (item['tenant_id'], item['wecom_account_id'], item['session']))
+    openings = db.fetchall()
+    observation |= any(row['opening_send_status'] in ('unknown', 'unconfirmed') for row in openings)
+    if any(row['opening_send_status'] == 'sending' or (
+            row['opening_send_status'] == 'pending' and row['task_id'] == item['task_id'] and not observation)
+            for row in openings):
+        return None
+    return 'observation' if observation else 'inbound'
 
 
 async def _process_target(item, device, *, parallel=False):
-    """消费已准备的入站，独立派发或收取本目标的下一页。"""
+    """Accept at most one bounded segment from a read begun after the previous answer."""
     tenant_id, locator = item['tenant_id'], item['session']
-    purpose = 'inbound'
-    if item['pending_count']:
-        outcome = await asyncio.to_thread(_persist_read_result, item)
-        if outcome == 'skipped':
-            return
-        if (outcome != 'batch' and not item['monitor_invocation_id']
-                and item['pending_count'] >= _MAX_PENDING_MESSAGES):
-            if not await asyncio.to_thread(_monitor_has_reconciliation_need, item):
-                return
-            purpose = 'observation'
+    purpose = await asyncio.to_thread(_read_purpose, item)
+    scan = item['monitor_scan'] or {}
+    if (item['monitor_invocation_id'] or scan) and scan.get('purpose') != purpose:
+        # Old P17 inbound reads had no stored purpose. Their input could precede
+        # the preceding answer, so discard that slot and start a fresh read.
+        await asyncio.to_thread(_record_monitor_scan, item, None)
+        return
+    if purpose is None:
+        return
+    page_count = scan.get('pages', 0)
+    page_limit = 1 if 'retry_inbound' in scan else READ_MAX_PAGES - page_count
     if parallel or item['monitor_invocation_id']:
-        if item['monitor_invocation_id'] and (item['monitor_scan'] or {}).get('purpose') == 'observation':
-            purpose = 'observation'
-        remaining = _MAX_PENDING_MESSAGES - item['pending_count'] if purpose == 'inbound' else MONITOR_PAGE_SIZE
-        limit = min(MONITOR_PAGE_SIZE, remaining) if remaining > 0 else MONITOR_PAGE_SIZE
-        data, call_error = await _proxy_api()._parallel_monitor_read(item, limit=limit, purpose=purpose)
+        data, call_error = await _proxy_api()._parallel_monitor_read(item, limit=MONITOR_PAGE_SIZE, purpose=purpose)
         if data is None and call_error is None:
             return  # This target's operation is still pending or awaits a free slot.
         error = (_error_parts(call_error) if call_error is not None
@@ -453,7 +459,8 @@ async def _process_target(item, device, *, parallel=False):
         pages = [data] if error is None else None
     else:
         pages, error = await _drain_read(tenant_id, item['user_id'], device, locator,
-                                        item['wb1_cursor'], account=item['wecom_account_id'])
+                                        scan.get('cursor') or item['wb1_cursor'],
+                                        account=item['wecom_account_id'], page_limit=page_limit)
     if error is not None:
         code, message = error
         if code in _TRANSIENT_READ_CODES:
@@ -468,20 +475,22 @@ async def _process_target(item, device, *, parallel=False):
                      f'session={locator[:60]} code={code} message={message}')
         await asyncio.to_thread(_finish_read_failure, item, code)
         return
-    ready = await proxy_settlement.reconcile_target(item, device, pages)
-    if purpose == 'observation' and (parallel or item['monitor_invocation_id']):
-        # Pages may include new inbound messages for which capacity is still
-        # unavailable. The independent scanner can prove an outbound fact while
-        # the ordinary read later replays from the last durably accepted cursor.
+    if purpose == 'observation':
+        ready = await proxy_settlement.reconcile_target(item, device, pages)
         scan = ({'purpose': purpose, 'cursor': pages[-1]['cursor']}
                 if pages[-1].get('has_more') is True and not ready else None)
         await asyncio.to_thread(_record_monitor_scan, item, scan)
         return
-    candidates, max_seen = _collect_candidates(pages, locator, item['processed_position'])
+    messages = [*scan.get('messages', []), *(message for page in pages for message in _page_messages(page, locator))]
     cursor, generation = _final_read_position(pages)
+    has_more = pages[-1].get('has_more') is True
+    if has_more and len(pages) < page_limit:
+        await asyncio.to_thread(_record_monitor_scan, item, {
+            'purpose': purpose, 'cursor': cursor, 'pages': page_count + len(pages), 'messages': messages})
+        return
     try:
         outcome = await asyncio.to_thread(
-            _persist_read_result, item, cursor, generation, max_seen, candidates, ready)
+            _persist_read_result, item, cursor, generation, messages, has_more=has_more)
     except proxy_tasks.ConversationServiceError as exc:
         if exc.code == 'PROXY_BATCH_OCCUPIED':
             # 并发下同会话未决批已由他方创建（部分唯一索引判出）：回滚已由
@@ -495,16 +504,16 @@ async def _process_target(item, device, *, parallel=False):
                     f'session={locator[:60]}')
 
 
-async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account):
-    """单目标受信读按 has_more 有界排空（沿 _baseline_read 的页数上限）。
+async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account, page_limit):
+    """单目标受信读至末页或本次的页数上限，保留源续页游标。
 
     返回 (页列表, None)；失败返回 (None, (code, message))——单目标 failed 数组
     透传 CLI 失败码，invocation 级错误透传其失败码。
     """
     proxy_api = _proxy_api()
     pages = []
-    for _ in range(READ_MAX_PAGES):
-        arguments = {'sessions': [locator], 'limit': 50}
+    for _ in range(page_limit):
+        arguments = {'sessions': [locator], 'limit': MONITOR_PAGE_SIZE}
         if cursor:
             arguments['cursor'] = cursor
         data, call_error = await proxy_api._read_sessions_call(tenant_id, user_id,
@@ -519,9 +528,8 @@ async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account):
         pages.append(data)
         cursor = data['cursor']
         if data.get('has_more') is not True:
-            return pages, None
-    return None, ('PROXY_BACKLOG_TOO_LARGE',
-                  '会话积压超过单次读取上限（20 页×50 条），请先消化积压后重试')
+            break
+    return pages, None
 
 
 def _read_page_error(data, account):
@@ -550,33 +558,8 @@ def _page_messages(data, locator):
     return []
 
 
-def _collect_candidates(pages, locator, processed_position):
-    """读取页 → (候选消息列表, 本轮最大 msg_id)。
-
-    候选＝side=peer、非系统、msg_id > processed_position（设计 §9.3：本机自己
-    发送与系统消息不激活；群聊不按关键词预判，多个成员一并入批）。同页内按
-    msg_id 去重保持原顺序，输入快照取原消息 dict（原文＋身份字段原样）。
-    """
-    candidates_by_id = {}
-    max_seen = None
-    for data in pages:
-        for message in _page_messages(data, locator):
-            msg_id = message.get('msg_id')
-            if not isinstance(msg_id, int) or isinstance(msg_id, bool):
-                continue
-            if max_seen is None or msg_id > max_seen:
-                max_seen = msg_id
-            if message.get('side') != 'peer' or message.get('system') is True:
-                continue
-            if processed_position is not None and msg_id <= processed_position:
-                continue
-            candidates_by_id.setdefault(msg_id, message)
-    candidates = [candidates_by_id[key] for key in sorted(candidates_by_id)]
-    return candidates, max_seen
-
-
 def _final_read_position(pages):
-    """排空后的读取位置＝末页游标与源库代次（下次监控读起点，契约 §4 三事实①）。"""
+    """本段读取位置是当前页返回的原始续页游标和源库代次。"""
     last = pages[-1] if pages else {}
     return last.get('cursor'), last.get('source_generation')
 
@@ -587,8 +570,8 @@ def _lock_read_position(db, item):
 
     db.execute(
         """SELECT status, stop_requested FROM bs_wecom_proxy_tasks
-           WHERE id=%s AND tenant_id=%s AND user_id=%s FOR UPDATE""",
-        (item['task_id'], item['tenant_id'], item['user_id']))
+           WHERE id=%s AND tenant_id=%s AND user_id=%s AND revision=%s FOR UPDATE""",
+        (item['task_id'], item['tenant_id'], item['user_id'], item['task_revision']))
     task = db.fetchone()
     if not task or task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']:
         return None
@@ -609,68 +592,18 @@ def _lock_read_position(db, item):
     return db.fetchone()
 
 
-def _batch_occupancy(db, item):
-    """Return relevant occupied slots and the highest frozen input for this task."""
+def _last_failed_answer(db, item):
+    """Return the latest answer only if it failed."""
     db.execute(
-        """SELECT b.task_id,b.batch_end_msg_id FROM bs_wecom_proxy_batches b
-            WHERE b.tenant_id=%s AND b.session=%s
-              AND (b.status IN ('pending','running','waiting','reconcile_hold')
-                   OR (b.task_id=%s AND b.status='failed'
-                       AND COALESCE(b.cli_error,'')<>ALL(%s)
-                       AND NOT EXISTS (
-                           SELECT 1 FROM bs_wecom_proxy_batches newer
-                            WHERE newer.tenant_id=b.tenant_id AND newer.task_id=b.task_id
-                              AND newer.session=b.session AND newer.id>b.id)))""",
-        (item['tenant_id'], item['session'], item['task_id'], list(proxy_tasks.NON_BLOCKING_SEND_ERRORS)))
-    rows = db.fetchall()
-    frozen = max((row['batch_end_msg_id'] for row in rows
-                  if row['task_id'] == item['task_id'] and row['batch_end_msg_id'] is not None),
-                 default=None)
-    return bool(rows), frozen
+        """SELECT status,batch_end_msg_id,input_snapshot,cli_error,retry_count FROM bs_wecom_proxy_batches
+            WHERE tenant_id=%s AND task_id=%s AND session=%s ORDER BY id DESC LIMIT 1""",
+        (item['tenant_id'], item['task_id'], item['session']))
+    row = db.fetchone()
+    return row if row and row['status'] == proxy_tasks.BATCH_FAILED else None
 
 
-def _baseline_has_active_batch(item):
-    from src.db.database import get_db_connection
-
-    with get_db_connection() as conn:
-        occupied, _ = _batch_occupancy(conn.cursor(), item)
-        return occupied
-
-
-def _monitor_has_reconciliation_need(item):
-    """At capacity, only a page that can settle an earlier send is useful."""
-    from src.db.database import get_db_connection
-
-    scope = (item['tenant_id'], item['wecom_account_id'], item['session'])
-    with get_db_connection() as conn:
-        db = conn.cursor()
-        db.execute(
-            """SELECT 1 FROM bs_wecom_proxy_batches b
-                 JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
-                WHERE b.tenant_id=%s AND t.wecom_account_id=%s AND b.session=%s
-                  AND (b.status='reconcile_hold' OR (b.status IN ('pending','waiting') AND t.status<>'running'))
-               UNION ALL
-               SELECT 1 FROM bs_wecom_proxy_task_sessions s
-                 JOIN bs_wecom_proxy_tasks t ON t.tenant_id=s.tenant_id AND t.id=s.task_id
-                WHERE s.tenant_id=%s AND t.wecom_account_id=%s AND s.session=%s
-                  AND s.opening_send_status IN ('sending','unknown','unconfirmed') LIMIT 1""",
-            (*scope, *scope))
-        return db.fetchone() is not None
-
-
-def _opening_in_flight(db, item):
-    db.execute(
-        """SELECT 1 FROM bs_wecom_proxy_task_sessions s
-            JOIN bs_wecom_proxy_tasks t ON t.tenant_id=s.tenant_id AND t.id=s.task_id
-           WHERE s.tenant_id=%s AND t.wecom_account_id=%s AND s.session=%s
-             AND (s.opening_send_status IN ('sending','unknown','unconfirmed')
-                  OR (s.task_id=%s AND s.opening_send_status='pending')) LIMIT 1""",
-        (item['tenant_id'], item['wecom_account_id'], item['session'], item['task_id']))
-    return db.fetchone() is not None
-
-
-def _persist_read_result(item, cursor=None, generation=None, max_seen=None, candidates=(), ready=True):
-    """Atomically accept the read and freeze at most one batch for the same target."""
+def _persist_read_result(item, cursor, generation, messages, *, has_more):
+    """Accept a bounded round or continue looking for new input after failure."""
     from psycopg2.extras import Json
     from src.db.database import get_db_connection
 
@@ -678,63 +611,83 @@ def _persist_read_result(item, cursor=None, generation=None, max_seen=None, cand
     with get_db_connection() as conn:
         db = conn.cursor()
         target = _lock_read_position(db, item)
-        if not target:
+        if not target or _read_purpose_in_tx(db, item) != 'inbound':
             return 'skipped'
-        occupied, frozen = _batch_occupancy(db, item)
-        floor = max((position for position in (target['processed_position'], frozen)
-                     if position is not None), default=None)
+        floor = target['processed_position']
         pending = target['pending_inbound']
-        if cursor and pending and generation != target['source_generation']:
+        failed = _last_failed_answer(db, item)
+        if failed and floor is not None and failed['batch_end_msg_id'] <= floor:
+            failed = None
+        failed_snapshot = (failed['input_snapshot'] or {}) if failed else {}
+        # Old P17 advanced its read cursor before adjudication. Only its
+        # unprocessed frozen input and durable buffer precede today's read.
+        legacy_inbound = (failed_snapshot.get('messages') or []) if (
+            failed_snapshot.get('source_generation') == generation and not failed_snapshot.get('read_range')) else []
+        if pending and generation != target['source_generation']:
             proxy_tasks.mark_target_halted_in_tx(db, tenant_id, task_id, item['session'], 'CURSOR_STALE')
             _clear_read_slot(db, item)
             conn.commit()
             return 'skipped'
 
-        merged = {}
-        for message in (*pending, *candidates):
-            msg_id = message['msg_id']
-            if floor is None or msg_id > floor:
-                merged.setdefault(msg_id, message)
-        work = [merged[key] for key in sorted(merged)]
-        new_batch = []
-        if work and ready and not occupied and target['status'] == proxy_tasks.TARGET_ACTIVE:
-            if not _opening_in_flight(db, item):
-                new_batch, work = work[:_MAX_PENDING_MESSAGES], work[_MAX_PENDING_MESSAGES:]
-        if len(work) > _MAX_PENDING_MESSAGES:
-            # Saturated while the original send is still live. The page can help
-            # reconcile that send, but it cannot move the cursor past unstored input.
-            _clear_read_slot(db, item)
-            conn.commit()
-            return 'backpressure'
-        if new_batch:
+        legacy_pending = {entry['msg_id']: entry for entry in (*legacy_inbound, *pending)
+                          if floor is None or entry['msg_id'] > floor}
+        staged = (item['monitor_scan'] or {}).get('retry_inbound', [])
+        timeline = {entry['msg_id']: entry for entry in (*legacy_pending.values(), *staged, *messages)
+                    if type(entry.get('msg_id')) is int}
+        work = [message for msg_id, message in sorted(timeline.items())
+                if (floor is None or msg_id > floor) and message.get('side') == 'peer'
+                and message.get('system') is not True]
+        failed_ids = {message['msg_id'] for message in failed_snapshot.get('messages') or []}
+        same_input = failed and all(
+            (message['msg_id'] in failed_ids if failed_ids else message['msg_id'] <= failed['batch_end_msg_id'])
+            for message in work)
+        retry_count, next_scan = 0, None
+        if same_input and has_more:
+            # Keep the refreshed original input while checking later pages.
+            # Only nearby context accumulates during this lookahead.
+            inbound_ids = {message['msg_id'] for message in work}
+            context = [timeline[msg_id] for msg_id in sorted(timeline) if msg_id not in inbound_ids]
+            next_scan = {'purpose': 'inbound', 'cursor': cursor, 'retry_inbound': work,
+                         'messages': context[-MONITOR_PAGE_SIZE:]}
+            work = []
+        elif same_input:
+            if failed['retry_count'] or failed['cli_error'] not in proxy_tasks.FRESH_REPLY_RETRY_ERRORS:
+                work = []
+            else:
+                retry_count = 1
+        if work:
+            # Read pages carry caller messages and nearby real chat on both
+            # sides of the inbound upper bound, including the previous reply.
+            for message in proxy_settlement.previous_confirmed_outbound_in_tx(db, item, generation):
+                timeline.setdefault(message['msg_id'], message)
             proxy_tasks.create_batch_in_tx(
                 db, tenant_id, item['user_id'], task_id=task_id, session=item['session'],
-                batch_end_msg_id=new_batch[-1]['msg_id'],
+                batch_end_msg_id=work[-1]['msg_id'],
                 input_snapshot={
                     'schema_version': proxy_tasks.PROXY_SCHEMA_VERSION,
                     'session': item['session'],
-                    'source_generation': generation or target['source_generation'],
-                    'messages': new_batch,
+                    'source_generation': generation,
+                    'messages': work,
+                    'timeline': list(timeline.values()),
+                    'read_range': {'start_cursor': item['wb1_cursor'], 'end_cursor': cursor},
+                    'unconfirmed_send': bool(failed and failed['cli_error'] == 'SEND_EFFECT_UNCERTAIN'),
                 },
                 agent_id=item['agent_id'],
                 instruction_snapshot=item['instruction'],
-                web_session_id=item['web_session_id'])
-        if cursor:
-            db.execute(
-                """UPDATE bs_wecom_proxy_task_sessions SET pending_inbound=%s,
-                           monitor_invocation_id=NULL, monitor_scan=NULL, wb1_cursor=%s, source_generation=%s,
-                           updated_at=CURRENT_TIMESTAMP, last_checked_at=CURRENT_TIMESTAMP,
-                           latest_seen_msg_id=GREATEST(latest_seen_msg_id,%s),
-                           idle_read_count=idle_read_count+%s
-                   WHERE tenant_id=%s AND id=%s""",
-                (Json(work), cursor, generation, max_seen, int(not work and not new_batch),
-                 tenant_id, item['target_id']))
-        elif work != pending:
-            db.execute("""UPDATE bs_wecom_proxy_task_sessions SET pending_inbound=%s
-                           WHERE tenant_id=%s AND id=%s""",
-                       (Json(work), tenant_id, item['target_id']))
+                web_session_id=item['web_session_id'],
+                retry_count=retry_count)
+        db.execute(
+            """UPDATE bs_wecom_proxy_task_sessions SET pending_inbound=%s,
+                       monitor_invocation_id=NULL, monitor_scan=%s, wb1_cursor=%s, source_generation=%s,
+                       updated_at=CURRENT_TIMESTAMP, last_checked_at=CURRENT_TIMESTAMP,
+                       latest_seen_msg_id=GREATEST(latest_seen_msg_id,%s),
+                       idle_read_count=idle_read_count+%s
+                 WHERE tenant_id=%s AND id=%s""",
+            (Json(list(legacy_pending.values())), Json(next_scan) if next_scan else None,
+             item['wb1_cursor'] if work or failed else cursor, generation, max(timeline, default=None),
+             int(not work and not failed), tenant_id, item['target_id']))
         conn.commit()
-    return 'batch' if new_batch else 'cursor'
+    return 'batch' if work else 'cursor'
 
 
 def _clear_read_slot(db, item):
@@ -751,9 +704,12 @@ def _record_monitor_scan(item, scan):
     with get_db_connection() as conn:
         db = conn.cursor()
         if _lock_read_position(db, item):
-            db.execute("""UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL, monitor_scan=%s
-                            WHERE tenant_id=%s AND id=%s""",
-                       (Json(scan) if scan else None, item['tenant_id'], item['target_id']))
+            if scan is None:
+                proxy_tasks.reset_monitor_read_in_tx(db, item['tenant_id'], item['task_id'], item['session'])
+            else:
+                db.execute("""UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL, monitor_scan=%s
+                                WHERE tenant_id=%s AND id=%s""",
+                           (Json(scan), item['tenant_id'], item['target_id']))
             conn.commit()
 
 

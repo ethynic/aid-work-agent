@@ -1,5 +1,11 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-02 自动聊天逐轮消费契约
+
+服务端持久化内部批次输入扩展 `input_snapshot.read_range={start_cursor,end_cursor}` 和 `input_snapshot.timeline`。两个游标为本轮可信读取的原始工具游标，分段达到页数上限时以当前页游标作为 `end_cursor`。`timeline` 保存同轮读取的原始消息和可核实的本人出站，`messages` 仍只保存待处理入站。缺少扩展字段的历史快照沿原入口恢复。派发器首次保存提交意图时一同冻结 `input_snapshot.reply_policy`，历史已持久化提交沿用原请求，实现幂等恢复。监控唯一写入批次读取范围和时间线，核定服务在成功事务内推进 `wb1_cursor` 和 `processed_position`。进行中的分页用 `monitor_scan` 存续页游标和已有页面消息。失败重读达到分段上限后可用 `monitor_scan.retry_inbound` 保存本次重新读到的原入站，继续查询后续页，主游标保持未提交。等待结案的发送读走 `purpose=observation`，供原调用独立核对。核定服务可在 `send_results[].outbound` 保存已确认的原出站消息供下一轮作为上下文。原 Device API、CLI 与 Runtime 协议保持当前版本。
+
+普通回复续批、失效回执和智能体决定以[逐轮消费设计](wecom-conversation-operations-design.md#2026-12-02-自动聊天按会话逐轮消费)为准。以下是旧 P17 核定历史。
+
 ## 2026-12-02 自动聊天发送核定补充
 
 P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动聊天批次核定服务唯一写入。每项 `{invocation_id, receipt_id?, status:'sent'|'not_sent', evidence, text?}` 来自同批的受信发送调用。Runner 的原 `end_json` 保存回复与决定，无需回复可列消息 ID 和简短业务原因。页面按调用 ID、原回执 ID 或唯一文本对应显示已发送或未发送。历史旧数据缺少逐条核定时保留原决策记录。

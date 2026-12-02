@@ -48,12 +48,14 @@ def _page_outbound(pages, session, account, generation, start, end, texts):
                     continue
                 body = _newlines(msg['text'])
                 if body in texts:
-                    found[msg['msg_id']] = body
+                    found[msg['msg_id']] = msg
     return found, unreadable
 
 
 def _archive_outbound(cursor, send, session, account, generation, start, end, text, texts):
-    cursor.execute('''SELECT m.source_message_id,m.text,m.send_invocation_id
+    cursor.execute('''SELECT m.source_message_id AS msg_id,m.text,m.send_invocation_id,m.sender_name,
+                             m.sender_side AS side,m.sender_id,m.sender_platform,
+                             EXTRACT(EPOCH FROM m.sent_at)::bigint AS send_time
                         FROM bs_wecom_messages m JOIN bs_wecom_conversations c
                           ON c.id=m.conversation_id AND c.tenant_id=m.tenant_id AND c.user_id=m.user_id
                        WHERE c.tenant_id=%s AND c.user_id=%s
@@ -85,12 +87,12 @@ def _status_receipt(cursor, send):
         if observed['state'] != 'succeeded':
             continue
         payload = _data(observed)
-        if payload.get('send_status') == 'confirmed':
-            return 'confirmed'
         detail = payload.get('reconciliation') or {}
+        if payload.get('send_status') == 'confirmed':
+            return 'confirmed', detail
         if isinstance(detail, dict) and detail.get('reason') in ('ambiguous', 'scan_limit'):
             reasons.add(detail['reason'])
-    return 'ambiguous' if 'ambiguous' in reasons else 'scan_limit' if reasons else None
+    return ('ambiguous' if 'ambiguous' in reasons else 'scan_limit' if reasons else None), None
 
 
 def monitor_read_start(cursor, item):
@@ -127,61 +129,82 @@ def safe_to_retry(send, evidence):
         and current['state'] in {'failed', 'cancelled', 'expired'})
 
 
+def confirmed_message(send, session, account, generation, detail):
+    """Project an outbound whose original receipt established its source message ID."""
+    if not isinstance(detail, dict) or detail.get('source_generation') != generation:
+        return None
+    msg_id = detail.get('message_id')
+    if type(msg_id) is not int:
+        return None
+    fragment = _data(send).get('observed_chat')
+    if isinstance(fragment, dict) and fragment.get('session') == session and fragment.get('source_generation') == generation:
+        for message in fragment.get('messages') or ():
+            if (isinstance(message, dict) and message.get('msg_id') == msg_id
+                    and message.get('side') == 'self' and message.get('sender_id') == account):
+                return message
+    text = (send.get('arguments_json') or {}).get('text')
+    if isinstance(text, str):
+        return {'msg_id': msg_id, 'text': text, 'side': 'self', 'sender_id': account, 'sender_platform': 'wecom'}
+    return None
+
+
 def observed_result(cursor, send, *, session, account, generation, pages=(), read_start=None):
-    """Return (status, evidence) where None means the original call is still live."""
+    """Return status, evidence, and any identified original outbound message."""
     if send['state'] not in repository.TERMINAL_STATES:
-        return None, None
+        return None, None, None
     current = repository.observed_invocation(send)
     if current['state'] == 'succeeded' and _data(current).get('verification') == 'local-record' \
             and _data(current).get('session') == session:
-        return 'sent', 'local_record'
+        return 'sent', 'local_record', confirmed_message(
+            current, session, account, generation, _data(current).get('verification_detail'))
     if current['state'] in {'failed', 'cancelled', 'expired'} and current.get('effect') == 'none':
-        return 'not_sent', current.get('error_code') or 'SEND_NOT_EXECUTED'
+        return 'not_sent', current.get('error_code') or 'SEND_NOT_EXECUTED', None
 
     arguments = send.get('arguments_json') or {}
     if send['tool_name'] != 'wecom_message_send' or arguments.get('session') != session:
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'
-    status_receipt = _status_receipt(cursor, send)
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
+    status_receipt, detail = _status_receipt(cursor, send)
     if status_receipt == 'confirmed':
-        return 'sent', 'original_receipt'
+        return 'sent', 'original_receipt', confirmed_message(current, session, account, generation, detail)
     requested = arguments.get('text')
     if not generation or not isinstance(requested, str):
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
     text = _newlines(requested)
     texts = _text_variants(text)
     started, finished = send.get('started_epoch'), send.get('finished_epoch')
     start = floor(started) if started is not None else None
     end = floor(finished) if finished is not None else None
     archived = _archive_outbound(cursor, send, session, account, generation, start, end, text, texts)
-    if any(row['send_invocation_id'] == send['id'] for row in archived):
-        return 'sent', 'bound_outbound'
+    for row in archived:
+        if row['send_invocation_id'] == send['id']:
+            return 'sent', 'bound_outbound', dict(row)
     if start is None or end is None:
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
     payload = _data(current)
     diagnostics = {check.get('reason') for check in (payload.get('localdb_verification') or [])
                    if isinstance(check, dict) and check.get('reason') in ('ambiguous', 'scan_limit')}
     if status_receipt == 'ambiguous' or 'ambiguous' in diagnostics:
-        return 'not_sent', 'SEND_OUTBOUND_AMBIGUOUS'
+        return 'not_sent', 'SEND_OUTBOUND_AMBIGUOUS', None
     previous = _previous_monitor_pages(cursor, send, session, start)
     if len(previous) > MAX_OBSERVATION_PAGES:
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'  # Bound the observation even if more pages keep arriving.
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
     if pages and (pages[-1].get('has_more') is True or read_start is not None and read_start < finished):
-        return None, None  # Later pages can still supply, or disambiguate, the outbound.
-    matches = {row['source_message_id']: _newlines(row['text']) for row in archived}
+        return None, None, None  # Later pages can still supply, or disambiguate, the outbound.
+    matches = {row['msg_id']: dict(row) for row in archived}
     fragment = payload.get('observed_chat')
     original = ({**fragment, 'self_user_id': account},) if isinstance(fragment, dict) else ()
     observed, unreadable = _page_outbound((*original, *previous, *pages), session, account, generation, start, end, texts)
     matches.update(observed)
     if unreadable:
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'  # An incomplete history cannot justify a repeat.
-    exact = [msg_id for msg_id, body in matches.items() if body == text]
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None  # An incomplete history cannot justify a repeat.
+    exact = [msg_id for msg_id, message in matches.items() if _newlines(message['text']) == text]
     candidates = exact or list(matches)
     if len(candidates) == 1:
-        return 'sent', 'matching_outbound'
+        return 'sent', 'matching_outbound', matches[candidates[0]]
     if candidates:
-        return 'not_sent', 'SEND_OUTBOUND_AMBIGUOUS'
+        return 'not_sent', 'SEND_OUTBOUND_AMBIGUOUS', None
     if (not pages or pages[-1].get('has_more') is not False or pages[-1].get('source_generation') != generation
             or pages[-1].get('history_truncated') is True or current.get('effect') in {'applied', 'partial'}
             or 'scan_limit' in diagnostics or status_receipt == 'scan_limit'):
-        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE'
-    return 'not_sent', 'SEND_NOT_OBSERVED'
+        return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
+    return 'not_sent', 'SEND_NOT_OBSERVED', None

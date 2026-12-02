@@ -44,7 +44,10 @@ MONITOR_SEND_RECOVERY_REASONS = ('zero_send_retry_exhausted', 'runner_failed_aft
                                  'runner_cancelled_after_retry', 'runner_interrupted_after_retry',
                                  'interrupted_resume_exhausted:runner_interrupted_after_retry')
 MONITOR_RECOVERY_REASONS = (*MONITOR_READ_RECOVERY_REASONS, *MONITOR_SEND_RECOVERY_REASONS)
-NON_BLOCKING_SEND_ERRORS = ('SEND_NOT_OBSERVED', 'SUPERSEDED_BY_MONITOR', *MONITOR_SEND_RECOVERY_REASONS)
+FRESH_REPLY_RETRY_ERRORS = ('zero_send_retry', 'runner_failed', 'runner_cancelled', 'runner_interrupted',
+                            'interrupted_resume_exhausted:runner_interrupted', 'SEND_NOT_OBSERVED')
+NON_BLOCKING_SEND_ERRORS = (*FRESH_REPLY_RETRY_ERRORS, *MONITOR_SEND_RECOVERY_REASONS,
+                            'SEND_EFFECT_UNCERTAIN', 'SUPERSEDED_BY_MONITOR')
 MONITOR_TARGET_CONDITION = (
     "(s.status='active' OR (s.status='halted' AND s.halted_reason=ANY(%s)))"
 )
@@ -75,8 +78,8 @@ BATCH_TERMINAL = (BATCH_SUCCEEDED, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_E
 # 不得再恢复发送）
 BATCH_END_STATUSES = (BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE)
 
-# 批次状态迁移白名单：reconcile_hold 由监控读结案，不回到发送队列；
-# failed→pending 承载零发送重试一次（retry_count 由调用方核对）；
+# 批次状态迁移白名单：reconcile_hold 由独立只读观察结案；
+# 失败后重新读取，使用新批次保存后续执行。
 # running→pending 仅承载 P6 派发提交失败的回退（批次未真正开始执行，回队列重排）
 BATCH_TRANSITIONS = {
     BATCH_PENDING: {BATCH_RUNNING, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
@@ -86,7 +89,7 @@ BATCH_TRANSITIONS = {
                     BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
     BATCH_RECONCILE_HOLD: {BATCH_SUCCEEDED, BATCH_FAILED,
                            BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
-    BATCH_FAILED: {BATCH_PENDING, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+    BATCH_FAILED: set(),
     BATCH_SUCCEEDED: set(),
     BATCH_ENDED_BY_REMOVAL: set(),
     BATCH_ENDED_BY_DELETE: set(),
@@ -554,7 +557,8 @@ def resume_running_monitor_target(item, baseline):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         task = _task_for_update(cursor, item['tenant_id'], item['user_id'], item['task_id'])
-        if task['status'] != TASK_RUNNING or task['stop_requested']:
+        if (task['status'] != TASK_RUNNING or task['stop_requested']
+                or task['revision'] != item['task_revision']):
             return False
         if (str(task['device_id']) != str(item['device_id'])
                 or task['wecom_account_id'] != baseline['self_user_id']):
@@ -789,6 +793,11 @@ def request_stop(tenant_id, user_id, task_id):
                   AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued' ''',
             (tenant_id, user_id, task_id))
         cursor.execute(
+            '''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL,monitor_scan=NULL
+                WHERE tenant_id=%s AND user_id=%s AND task_id=%s
+                  AND (monitor_invocation_id IS NOT NULL OR monitor_scan IS NOT NULL)''',
+            (tenant_id, user_id, task_id))
+        cursor.execute(
             '''UPDATE bs_wecom_proxy_tasks SET stop_requested=TRUE, updated_at=CURRENT_TIMESTAMP
                WHERE id=%s RETURNING *''', (task_id,))
         task = _row(cursor.fetchone())
@@ -941,7 +950,7 @@ def soft_delete_task(tenant_id, user_id, task_id):
 # ==================== 批次建行与状态迁移（P5/P6 复用） ====================
 
 def create_batch_in_tx(cursor, tenant_id, user_id, *, task_id, session, batch_end_msg_id,
-                       input_snapshot, agent_id, instruction_snapshot, web_session_id):
+                       input_snapshot, agent_id, instruction_snapshot, web_session_id, retry_count=0):
     """建 pending 批次（冻结上界＋输入快照＋当时指令；P5 监控循环接入）。
 
     同会话仅一个未决批次由部分唯一索引 uq_bs_wecom_proxy_batches_session_undecided
@@ -953,11 +962,11 @@ def create_batch_in_tx(cursor, tenant_id, user_id, *, task_id, session, batch_en
         cursor.execute(
             '''INSERT INTO bs_wecom_proxy_batches
                    (tenant_id, user_id, task_id, session, batch_end_msg_id, input_snapshot,
-                    agent_id, instruction_snapshot, web_session_id, status)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending') RETURNING *''',
+                    agent_id, instruction_snapshot, web_session_id, retry_count, status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending') RETURNING *''',
             (tenant_id, user_id, task_id, session, batch_end_msg_id,
              Json(input_snapshot) if input_snapshot is not None else None,
-             agent_id, instruction_snapshot, web_session_id))
+             agent_id, instruction_snapshot, web_session_id, retry_count))
     except pg_errors.UniqueViolation:
         raise _err('PROXY_BATCH_OCCUPIED',
                    f'该会话已有未决批次，不重复建批：{(session or "")[:60]}') from None
@@ -971,9 +980,7 @@ def requeue_waiting_batches_in_tx(cursor, tenant_id, *, task_ids=None):
     回队列；updated_at 刷新为重排时间，派发侧（P6）按 updated_at 取队首即得
     "重排到队尾、其他会话先执行"语义。stop_requested、目标 removed 或任务
     deleted 的等待批不恢复（批次保留，留待下次启动后排队）。reconcile_hold
-    不可自动恢复（状态白名单拒绝）；终态 failed 不在此恢复——failed→pending
-    仅承载零发送重试一次，由 P6 核定路径执行，监控/恢复路径不对终态失败批
-    再建同 Runner。返回重排批次数。
+    和终态失败批有独立的处理路径。返回重排批次数。
     """
     sql = '''SELECT b.id FROM bs_wecom_proxy_batches b
              JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
@@ -1001,11 +1008,10 @@ def requeue_waiting_batches_in_tx(cursor, tenant_id, *, task_ids=None):
 
 
 def transition_batch_in_tx(cursor, tenant_id, batch_id, to_status, *, runner_id=None,
-                           cli_error=None, end_json=None, send_results=None, retry=False):
+                           cli_error=None, end_json=None, send_results=None):
     """按契约状态机推进批次；未结案发送只允许核定终态。
 
     - →running 记 started_at（首派 COALESCE 保留首次）；终态记 finished_at；
-    - retry=True 仅承载 failed→pending 的零发送重试一次（retry_count+1）；
     - runner_id/cli_error/end_json 提供时随迁移写入。
     """
     cursor.execute(
@@ -1040,8 +1046,6 @@ def transition_batch_in_tx(cursor, tenant_id, batch_id, to_status, *, runner_id=
         fields.append('started_at=COALESCE(started_at, CURRENT_TIMESTAMP)')
     if to_status in BATCH_TERMINAL:
         fields.append('finished_at=CURRENT_TIMESTAMP')
-    if retry:
-        fields.append('retry_count=retry_count+1')
     cursor.execute(
         f'''UPDATE bs_wecom_proxy_batches SET {', '.join(fields)} WHERE id=%s RETURNING *''',
         (*params, batch_id))
@@ -1080,20 +1084,6 @@ def revert_batch_in_tx(cursor, tenant_id, batch_id, error):
                                   cli_error=error)
 
 
-def retry_zero_send_batch_in_tx(cursor, tenant_id, batch_id):
-    """零发送重试一次（契约 §5 规则 3/5）：failed→pending＋retry_count+1＋清 runner_id。
-
-    重试使用同批冻结上界、指令快照与输入快照，派发器按新 runner_id 走新执行；
-    runner_id 置空同时使旧 runner 的企微工具派发门（WECOM_PROXY_BATCH_MISSING）
-    自然失效。调用方须先核对 retry_count==0（重试仅一次）。
-    """
-    batch = transition_batch_in_tx(cursor, tenant_id, batch_id, BATCH_PENDING, retry=True)
-    cursor.execute(
-        '''UPDATE bs_wecom_proxy_batches SET runner_id=NULL, updated_at=CURRENT_TIMESTAMP
-           WHERE id=%s AND tenant_id=%s''', (batch_id, tenant_id))
-    return batch
-
-
 def get_batch(tenant_id, batch_id):
     """按 id 取批次行（核定与派发路径用）。"""
     from src.db.database import get_db_connection
@@ -1113,3 +1103,34 @@ def update_processed_position_in_tx(cursor, tenant_id, task_id, session, positio
            WHERE tenant_id=%s AND task_id=%s AND session=%s AND status='active' ''',
         (position, tenant_id, task_id, session))
     return cursor.rowcount > 0
+
+
+def reset_monitor_read_in_tx(cursor, tenant_id, task_id, session):
+    """Invalidate an older read without consuming its result or the legacy buffer."""
+    cursor.execute(
+        """UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
+             FROM bs_wecom_proxy_task_sessions s
+            WHERE s.tenant_id=%s AND s.task_id=%s AND s.session=%s
+              AND i.id=s.monitor_invocation_id AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
+              AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued'""",
+        (tenant_id, task_id, session))
+    cursor.execute(
+        """UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL,monitor_scan=NULL
+            WHERE tenant_id=%s AND task_id=%s AND session=%s
+              AND (monitor_invocation_id IS NOT NULL OR monitor_scan IS NOT NULL)""",
+        (tenant_id, task_id, session))
+
+
+def finish_answer_read_in_tx(cursor, batch):
+    """Commit the exact cursor returned by the source and the separate inbound upper bound."""
+    tenant_id, task_id, session = batch['tenant_id'], batch['task_id'], batch['session']
+    snapshot = batch.get('input_snapshot') or {}
+    read_range = snapshot.get('read_range')
+    update_processed_position_in_tx(cursor, tenant_id, task_id, session, batch['batch_end_msg_id'])
+    if read_range:
+        cursor.execute(
+            """UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor=%s
+                WHERE tenant_id=%s AND task_id=%s AND session=%s AND status='active'
+                  AND source_generation=%s AND wb1_cursor=%s""",
+            (read_range['end_cursor'], tenant_id, task_id, session,
+             snapshot['source_generation'], read_range['start_cursor']))

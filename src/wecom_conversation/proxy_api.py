@@ -198,6 +198,7 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
     from src.db.database import get_db_connection
     from src.local_tools import repository
     from src.local_tools.proxy_tool import WecomReadSessionsTool
+    from .proxy_monitor import _read_purpose_in_tx
 
     tenant_id, device_id = item['tenant_id'], str(item['device_id'])
     with get_db_connection() as conn:
@@ -207,15 +208,19 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
                                               AND s.user_id=t.user_id
             WHERE t.tenant_id=%s AND t.user_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
               AND t.id=%s AND t.status='running' AND NOT t.stop_requested
+              AND t.revision=%s
               AND s.id=%s AND s.session=%s AND s.status=%s
               AND s.wb1_cursor IS NOT DISTINCT FROM %s AND s.last_checked_at IS NOT DISTINCT FROM %s
               AND s.monitor_scan IS NOT DISTINCT FROM %s
             FOR UPDATE OF t,s''', (tenant_id, item['user_id'], device_id, item['wecom_account_id'],
-                                  item['task_id'], item['target_id'], item['session'], item['status'],
+                                  item['task_id'], item['task_revision'], item['target_id'], item['session'], item['status'],
                                   item['wb1_cursor'], item['last_checked_at'],
                                   Json(item['monitor_scan']) if item['monitor_scan'] else None))
         target = cursor.fetchone()
         if not target or target['monitor_invocation_id']:
+            return
+        required_purpose = 'inbound' if purpose == 'baseline' else purpose
+        if _read_purpose_in_tx(cursor, item) != required_purpose:
             return
         repository.lock_operation_admission(cursor, tenant_id)
         if not repository.lock_active_device(cursor, tenant_id, device_id) or not (
@@ -252,15 +257,11 @@ async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
     if not invocation_id:
         arguments = {'sessions': [item['session']], 'limit': limit}
         scan = item['monitor_scan'] or {}
-        if purpose == 'inbound':
-            scan = None
+        if scan.get('purpose') != purpose:
+            scan = {'purpose': purpose}
+        cursor = scan.get('cursor')
+        if cursor is None and purpose != 'baseline':
             cursor = item['wb1_cursor']
-        else:
-            if scan.get('purpose') != purpose:
-                scan = {'purpose': purpose}
-            cursor = scan.get('cursor')
-            if cursor is None and purpose == 'observation':
-                cursor = item['wb1_cursor']
         if cursor:
             arguments['cursor'] = cursor
         try:

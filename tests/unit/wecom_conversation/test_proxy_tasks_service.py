@@ -553,12 +553,13 @@ def test_batch_transition_state_machine(tenant_id):
         row = proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'failed',
                                                  cli_error='SEND_FAILED')
         assert row['status'] == 'failed' and row['finished_at'] is not None
-        # 零发送重试一次：failed→pending 且 retry_count+1
-        row = proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'pending',
-                                                 runner_id='runner-2', retry=True)
-        assert row['retry_count'] == 1 and row['runner_id'] == 'runner-2'
+        # 原失败批次保留其 Runner，后续重新读取会创建新批。
+        assert row['retry_count'] == 0 and row['runner_id'] == 'runner-1'
+        with pytest.raises(ConversationServiceError) as exc:
+            proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'pending')
+        assert _code(exc.value) == 'PROXY_BATCH_STATE_INVALID'
         conn.commit()
-    # 非法迁移：pending 不允许直达 succeeded；终态不允许再迁移；reconcile_hold 不可自动恢复
+    # 终态不允许再迁移，发送待核对不直接回到派发队列。
     with get_db_connection() as conn:
         cursor = conn.cursor()
         with pytest.raises(ConversationServiceError) as exc:
@@ -581,12 +582,16 @@ def test_batch_transition_state_machine(tenant_id):
         conn.rollback()
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running')
-        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'succeeded')
+        fresh = proxy_tasks.create_batch_in_tx(
+            cursor, tenant_id, USER, task_id=task['id'], session=_locator(1),
+            batch_end_msg_id=101, input_snapshot={'messages': [{'msg_id': 101}]},
+            agent_id='agent-a', instruction_snapshot='I', web_session_id='wecom_proxy_1')
+        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, fresh['id'], 'running')
+        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, fresh['id'], 'succeeded')
         with pytest.raises(ConversationServiceError):
-            proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'pending')
+            proxy_tasks.transition_batch_in_tx(cursor, tenant_id, fresh['id'], 'pending')
         # 幂等：同状态重复迁移不报错
-        row = proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'succeeded')
+        row = proxy_tasks.transition_batch_in_tx(cursor, tenant_id, fresh['id'], 'succeeded')
         assert row['status'] == 'succeeded'
         conn.rollback()
 

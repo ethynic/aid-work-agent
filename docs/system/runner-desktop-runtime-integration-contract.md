@@ -40,6 +40,10 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 
 2026-12-01。Device API v1 增加可选展示字段。Windows 安装版 Runtime Main 从当前包的 `app.getVersion()` 读取产品版本，通过现有受管 Host 的启动参数传入。受管 Host 是心跳 `capabilities.runtime_product_version` 的唯一生产者，例 `2.0.8`。原 `runtime_version` 继续由 Core 上报。服务端沿当前认证设备的能力快照保存该字段，在 `GET /api/local-tools/devices` 仅投影合法的 `runtime_product_version`，不回传原始快照。网页「连接电脑」使用该值。在未上报产品版本的设备行显示 `—`。新旧服务端和新旧 Runtime 可以分开升级，字段不参与配对、能力准入、任务路由或插件兼容。数据沿现有快照存储，无需迁移。开发角色唯一修改 Main、Host、设备列表 API 与 Web 消费端，独立测试验证真实上报和旧端组合。[设计](runtime-plugin-host-architecture-design.md#设备列表的-runtime-产品版本) · [计划](../plans/plan-runtime-console-updates.md#phase-5k-设备列表显示-runtime-产品版本)
 
+### 企业微信自动聊天逐轮消费共同检查点
+
+2026-12-02。服务端监控负责入站分页和批次输入，核定服务负责成功后推进已处理位置及原始源游标。支持原并行读能力的设备同轮可检查不同会话，同一会话等上一轮结案。已派发的旧回执可以提供原发送证据，入站由随后发起的有效读取交给 Runner。原 Device API、Runtime 能力协商和 CLI 工具协议沿用。原游标、Runner 提交兼容与核定事实见[任务契约](../design/wecom/wecom-proxy-task-contract.md#2026-12-02-自动聊天逐轮消费契约)。
+
 ### 企业微信定时消息发送共同检查点
 
 2026-11-16 · 契约 2.21，服务端内部加性，P1 编码基线。已确认业务规则、记录字段、锁序和状态所有权见 [定时发送 P1 编码契约](../design/wecom/wecom-scheduled-send-design.md#p1-编码契约)。

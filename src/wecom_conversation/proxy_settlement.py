@@ -25,29 +25,6 @@ _SEND_TOOL_NAMES = ('wecom_message_send', 'wecom_send_image', 'wecom_send_file')
 MAX_RESUME_ATTEMPT = 5
 
 
-def batch_has_explicit_mention(input_snapshot, self_user_id):
-    """服务端核定本批是否存在明确 @当前账号（契约 §5，非 Runner 自报）。
-
-    mentions 元素形状（CLI 冻结）：{kind:'user'|'all', user_id, name,
-    name_source}；kind='all'（@所有人）视为明确 @我。mentions_complete 不参与
-    核定——不凭缺 @ 判定无人提及，也不凭不完整提及判定有 @（交智能体结合
-    原文判断，不因此卡批）。
-    """
-    if not isinstance(input_snapshot, dict) or not isinstance(self_user_id, str) or not self_user_id:
-        return False
-    for message in input_snapshot.get('messages') or []:
-        if not isinstance(message, dict):
-            continue
-        for mention in message.get('mentions') or []:
-            if not isinstance(mention, dict):
-                continue
-            if mention.get('kind') == 'all':
-                return True
-            if mention.get('kind') == 'user' and mention.get('user_id') == self_user_id:
-                return True
-    return False
-
-
 def classify_send_facts(rows):
     """发送调用回执 → (confirmed, unprovable) 明细。
 
@@ -99,8 +76,8 @@ def parse_end_json(end_raw, batch):
     return value
 
 
-def evaluate_end(runner_status, end_raw, send_rows, *, explicit_mention, retry_count, batch):
-    """五条按序核定的纯函数（契约 §5）；返回裁决 dict（不触库）。
+def evaluate_end(runner_status, end_raw, send_rows, *, retry_count, batch):
+    """按实际发送和结构化模型决定核定，供监控安排下一次读取。
 
     返回 {'action': 'advance'|'retry'|'fail'|'reconcile_hold', 'reason': str,
     'end_json': dict|None}。end_json 原样保存（解析失败为 None）。
@@ -112,28 +89,24 @@ def evaluate_end(runner_status, end_raw, send_rows, *, explicit_mention, retry_c
     # 已确认发送且其余调用都已确定，推进到本批冻结上界。
     if confirmed and not unprovable:
         return {'action': 'advance', 'reason': 'confirmed_send', 'end_json': end_json}
-    # 规则 1：正常无需回复（needs_reply=false＋replies 空＋零发送＋核定无 @我；
-    # 规则 5：明确 @我＋全批无需回复＋零发送不构成正常结束，不进本条）
+    # 提及信息由 Runner 结合往来判断，服务端核对其结束记录和真实发送事实。
     if (runner_status == 'completed' and end_json is not None
             and needs_reply is False and not end_json['replies']
-            and not send_rows and not explicit_mention):
+            and not send_rows):
         return {'action': 'advance', 'reason': 'no_reply_needed', 'end_json': end_json}
-    # 未确定效果的调用交给下一次监控读，在此不重发或推进本批。
+    # 未确定效果的调用交给独立观察，在此不重发或推进本批。
     if unprovable:
         detail = unprovable[0]
         return {'action': 'reconcile_hold',
                 'reason': 'send_effect_unproven:' + str(detail.get('error_code')
                                                         or detail.get('state') or 'UNKNOWN'),
                 'end_json': end_json}
-    # 至此零确认发送、无不可证明调用：要么无发送调用，要么全部明确证明未发送
+    # 到此没有已发生的发送，下一次从已提交的读取位置重读。
     if runner_status != 'completed':
-        # Runner 终态失败/取消或中断恢复耗尽（§9.3：终态失败释放队列，不恢复
-        # 同一终态 Runner；零发送符合重试规则时才创建一次新执行）
         if retry_count == 0:
             return {'action': 'retry', 'reason': f'runner_{runner_status}', 'end_json': end_json}
         return {'action': 'fail', 'reason': f'runner_{runner_status}_after_retry',
                 'end_json': end_json}
-    # 无发送调用或全部调用证明未执行发送，重试一次后结束本批。
     if retry_count == 0:
         return {'action': 'retry', 'reason': 'zero_send_retry', 'end_json': end_json}
     return {'action': 'fail', 'reason': 'zero_send_retry_exhausted', 'end_json': end_json}
@@ -168,15 +141,38 @@ def _send_invocation_rows(tenant_id, runner_id):
         return [observed_invocation(dict(row)) for row in cursor.fetchall()]
 
 
-def _task_self_user_id(tenant_id, task_id):
-    from src.db.database import get_db_connection
-
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute('SELECT self_user_id FROM bs_wecom_proxy_tasks WHERE id=%s AND tenant_id=%s',
-                       (task_id, tenant_id))
-        row = cursor.fetchone()
-        return row['self_user_id'] if row else None
+def previous_confirmed_outbound_in_tx(db, item, generation):
+    """Retain the last confirmed chat entries if the fresh read does not show them yet."""
+    db.execute(
+        """SELECT b.runner_id,b.send_results FROM bs_wecom_proxy_batches b
+             JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
+            WHERE b.tenant_id=%s AND b.user_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
+              AND b.session=%s AND b.status='succeeded' AND b.input_snapshot->>'source_generation'=%s
+            ORDER BY b.id DESC LIMIT 1""",
+        (item['tenant_id'], item['user_id'], item['device_id'], item['wecom_account_id'],
+         item['session'], generation))
+    previous = db.fetchone()
+    if not previous:
+        return []
+    messages = {result['outbound']['msg_id']: result['outbound'] for result in previous['send_results']
+                if 'outbound' in result}
+    db.execute(
+        """SELECT state,result_json,arguments_json FROM local_tool_invocations
+            WHERE tenant_id=%s AND user_id=%s AND device_id=%s AND business_kind='agent_runner'
+              AND tool_name='wecom_message_send' AND arguments_json->>'session'=%s
+              AND business_ref->>'runner_id'=%s""",
+        (item['tenant_id'], item['user_id'], item['device_id'], item['session'], previous['runner_id']))
+    for row in db.fetchall():
+        send = observed_invocation(dict(row))
+        data = proxy_send_recovery._data(send)
+        if (send['state'] != 'succeeded' or data.get('verification') != 'local-record'
+                or data.get('session') != item['session']):
+            continue
+        message = proxy_send_recovery.confirmed_message(
+            send, item['session'], item['wecom_account_id'], generation, data.get('verification_detail'))
+        if message is not None:
+            messages.setdefault(message['msg_id'], message)
+    return messages.values()
 
 
 def _lock_running_batch(cursor, batch):
@@ -230,28 +226,16 @@ def _terminal_send_results(send_rows):
 
 
 def _apply_verdict(cursor, batch, verdict, send_rows, *, cli_error_prefix='', credit_cost=None):
-    """裁决落库（调用方事务内）：批次终态＋end_json＋积分累计＋推进/halt/重试。
-
-    credit_cost（P7 评审补充）：本次被核定 Runner 执行的结算积分，跨重试累加
-    （同一批次行经 failed→pending 后新 Runner 再核定继续累加，页面展示本批
-    实际消耗合计）；None（中断未结算等）不写。
-    """
+    """同一事务保存终态、结算积分与成功读取位置。"""
     tenant_id = batch['tenant_id']
     end_json = verdict['end_json']
     cli_error = (cli_error_prefix + verdict['reason']) if cli_error_prefix else verdict['reason']
+    proxy_tasks.reset_monitor_read_in_tx(cursor, tenant_id, batch['task_id'], batch['session'])
     if verdict['action'] == 'advance':
         proxy_tasks.transition_batch_in_tx(
             cursor, tenant_id, batch['id'], proxy_tasks.BATCH_SUCCEEDED, end_json=end_json,
             send_results=_terminal_send_results(send_rows))
-        proxy_tasks.update_processed_position_in_tx(
-            cursor, tenant_id, batch['task_id'], batch['session'], batch['batch_end_msg_id'])
-    elif verdict['action'] == 'retry':
-        proxy_tasks.transition_batch_in_tx(
-            cursor, tenant_id, batch['id'], proxy_tasks.BATCH_FAILED,
-            end_json=end_json, cli_error=cli_error)
-        # 重试一次：failed→pending（新 runner_id、同批冻结上界/快照），容忍与
-        # 监控建批等并发（failed 行仍占用会话，无并发建批冲突面）
-        proxy_tasks.retry_zero_send_batch_in_tx(cursor, tenant_id, batch['id'])
+        proxy_tasks.finish_answer_read_in_tx(cursor, batch)
     elif verdict['action'] == 'reconcile_hold':
         proxy_tasks.transition_batch_in_tx(
             cursor, tenant_id, batch['id'], proxy_tasks.BATCH_RECONCILE_HOLD,
@@ -260,8 +244,6 @@ def _apply_verdict(cursor, batch, verdict, send_rows, *, cli_error_prefix='', cr
         proxy_tasks.transition_batch_in_tx(
             cursor, tenant_id, batch['id'], proxy_tasks.BATCH_FAILED,
             end_json=end_json, cli_error=cli_error, send_results=_terminal_send_results(send_rows))
-        proxy_tasks.update_processed_position_in_tx(
-            cursor, tenant_id, batch['task_id'], batch['session'], batch['batch_end_msg_id'])
     if credit_cost is not None:
         cursor.execute(
             '''UPDATE bs_wecom_proxy_batches SET credit_cost=credit_cost+%s,
@@ -282,11 +264,9 @@ def adjudicate_batch(batch, *, cli_error_prefix=''):
     result = runner.get('result') or {}
     end_raw = result.get('output') if isinstance(result, dict) else None
     send_rows = _send_invocation_rows(tenant_id, runner_id)
-    self_user_id = _task_self_user_id(tenant_id, batch['task_id'])
-    explicit_mention = batch_has_explicit_mention(batch.get('input_snapshot'), self_user_id)
     verdict = evaluate_end(
         runner_status, end_raw, send_rows,
-        explicit_mention=explicit_mention, retry_count=int(batch.get('retry_count') or 0),
+        retry_count=int(batch.get('retry_count') or 0),
         batch=batch)
     from src.db.database import get_db_connection
 
@@ -299,7 +279,7 @@ def adjudicate_batch(batch, *, cli_error_prefix=''):
                        credit_cost=credit_cost)
         conn.commit()
     logger.info(f'后端日志：企微代理批次核定 batch={batch["id"]} action={verdict["action"]} '
-                f'reason={verdict["reason"]} runner={runner_id} mention={explicit_mention} '
+                f'reason={verdict["reason"]} runner={runner_id} '
                 f'credit={credit_cost}')
     return verdict
 
@@ -337,11 +317,9 @@ def resume_exhausted(batch):
     if runner is None:
         return None
     send_rows = _send_invocation_rows(batch['tenant_id'], batch['runner_id'])
-    self_user_id = _task_self_user_id(batch['tenant_id'], batch['task_id'])
-    explicit_mention = batch_has_explicit_mention(batch.get('input_snapshot'), self_user_id)
     verdict = evaluate_end(
         'interrupted', None, send_rows,
-        explicit_mention=explicit_mention, retry_count=int(batch.get('retry_count') or 0),
+        retry_count=int(batch.get('retry_count') or 0),
         batch=batch)
     if verdict['action'] == 'advance':
         # 仅来自确认发送事实（中断 Runner 不产出 end JSON，按空 end_json 推进）
@@ -382,7 +360,7 @@ def _outcomes_for_batch(cursor, batch, item, pages):
             cursor.execute("""UPDATE local_tool_invocations SET state='cancelled',effect='none',finished_at=NOW()
                                WHERE id=%s AND tenant_id=%s""", (send['id'], send['tenant_id']))
             send.update(state='cancelled', effect='none')
-        status, evidence = proxy_send_recovery.observed_result(
+        status, evidence, outbound = proxy_send_recovery.observed_result(
             cursor, send, session=batch['session'], account=item['wecom_account_id'],
             generation=(batch.get('input_snapshot') or {}).get('source_generation'),
             pages=pages if batch['user_id'] == item['user_id'] and str(batch['device_id']) == str(item['device_id']) else (),
@@ -390,21 +368,29 @@ def _outcomes_for_batch(cursor, batch, item, pages):
         if status is None:
             return None, False
         all_retryable &= status == 'not_sent' and proxy_send_recovery.safe_to_retry(send, evidence)
-        outcomes.append(_send_result(send, status, evidence))
+        result = _send_result(send, status, evidence)
+        if outbound is not None:
+            result['outbound'] = {key: outbound[key] for key in (
+                'msg_id', 'send_time', 'side', 'sender_id', 'sender_name', 'sender_platform', 'text')
+                                  if key in outbound}
+        outcomes.append(result)
     return outcomes, all_retryable
 
 
-def _retire_read_batch(cursor, batch, outcomes, *, transferred, retry):
+def _retire_read_batch(cursor, batch, outcomes, *, transferred, retryable):
     tenant_id = batch['tenant_id']
     sent = any(result['status'] == 'sent' for result in outcomes)
-    reason = None if sent else 'SUPERSEDED_BY_MONITOR' if transferred else 'SEND_NOT_OBSERVED'
+    if sent:
+        reason = None
+    elif transferred:
+        reason = 'SUPERSEDED_BY_MONITOR'
+    else:
+        reason = 'SEND_NOT_OBSERVED' if retryable else 'SEND_EFFECT_UNCERTAIN'
     proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'],
         proxy_tasks.BATCH_SUCCEEDED if sent else proxy_tasks.BATCH_FAILED, send_results=outcomes, cli_error=reason)
-    if retry:
-        proxy_tasks.retry_zero_send_batch_in_tx(cursor, tenant_id, batch['id'])
-        return
-    proxy_tasks.update_processed_position_in_tx(
-        cursor, tenant_id, batch['task_id'], batch['session'], batch['batch_end_msg_id'])
+    proxy_tasks.reset_monitor_read_in_tx(cursor, tenant_id, batch['task_id'], batch['session'])
+    if sent:
+        proxy_tasks.finish_answer_read_in_tx(cursor, batch)
 
 
 def _reconcile_target_read(item, pages):
@@ -415,7 +401,8 @@ def _reconcile_target_read(item, pages):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         task = proxy_tasks._task_for_update(cursor, tenant_id, item['user_id'], item['task_id'])
-        if task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']:
+        if (task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']
+                or task['revision'] != item.get('task_revision', task['revision'])):
             return False
         cursor.execute('''SELECT status,halted_reason,source_generation FROM bs_wecom_proxy_task_sessions
                            WHERE tenant_id=%s AND task_id=%s AND id=%s AND session=%s''',
@@ -461,14 +448,9 @@ def _reconcile_target_read(item, pages):
             if outcomes is None:
                 ready = False
                 continue
-            retry = (not foreign and target['status'] == proxy_tasks.TARGET_ACTIVE
-                     and not batch['retry_count'] and all_retryable)
-            _retire_read_batch(cursor, batch, outcomes, transferred=foreign, retry=retry)
-            if retry:
-                ready = False
+            _retire_read_batch(cursor, batch, outcomes, transferred=foreign, retryable=all_retryable)
             previous_generation = (batch.get('input_snapshot') or {}).get('source_generation')
-            if (foreign and (batch['status'] == proxy_tasks.BATCH_RECONCILE_HOLD
-                            or any(result['status'] == 'sent' for result in outcomes))
+            if (foreign and any(result['status'] == 'sent' for result in outcomes)
                     and batch['user_id'] == item['user_id'] and previous_generation is not None
                     and previous_generation == target['source_generation'] == pages[-1].get('source_generation')):
                 proxy_tasks.update_processed_position_in_tx(
@@ -476,19 +458,13 @@ def _reconcile_target_read(item, pages):
             if batch['runner_id'] and (foreign or batch['status'] == proxy_tasks.BATCH_RECONCILE_HOLD):
                 cancel.append(batch)
         if ready:
-            # Old releases stopped here after the single safe retry. They already
-            # consumed the failed batch's input. Keep the existing read cursor.
+            # The old read cursor and original failed snapshot remain available.
             cursor.execute('''UPDATE bs_wecom_proxy_task_sessions s SET status='active',halted_at=NULL,
-                                 halted_reason=NULL,updated_at=CURRENT_TIMESTAMP,
-                                 processed_position=GREATEST(processed_position,(
-                                     SELECT max(b.batch_end_msg_id) FROM bs_wecom_proxy_batches b
-                                      WHERE b.tenant_id=s.tenant_id AND b.task_id=s.task_id
-                                        AND b.session=s.session AND b.status='failed'
-                                        AND b.cli_error=ANY(%s)))
+                                 halted_reason=NULL,updated_at=CURRENT_TIMESTAMP
                                WHERE s.id=%s AND s.tenant_id=%s AND s.task_id=%s AND s.status='halted'
                                  AND s.halted_reason=ANY(%s)''',
-                           (list(proxy_tasks.MONITOR_SEND_RECOVERY_REASONS), item['target_id'], tenant_id,
-                            task['id'], list(proxy_tasks.MONITOR_SEND_RECOVERY_REASONS)))
+                           (item['target_id'], tenant_id, task['id'],
+                            list(proxy_tasks.MONITOR_SEND_RECOVERY_REASONS)))
         conn.commit()
     for batch in cancel:
         runner = _runner_row(batch['runner_id'])

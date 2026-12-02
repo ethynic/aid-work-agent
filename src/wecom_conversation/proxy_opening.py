@@ -289,7 +289,7 @@ def reconcile_target_read(item, pages):
             row = cursor.fetchone()
             if row:
                 original = dict(row)
-                status, evidence = proxy_send_recovery.observed_result(
+                status, evidence, _ = proxy_send_recovery.observed_result(
                     cursor, original, session=session, account=account, generation=target['source_generation'],
                     pages=pages if target['user_id'] == item['user_id'] and str(target['device_id']) == str(item['device_id']) else (),
                     read_start=read_start)
