@@ -92,3 +92,8 @@
 - （B10 豁免）`GlobalNotificationSession.vue` `load()` 内 6 处 `throw new Error('中文')` 被 catch **丢弃**（统一替换为本地化 `notifications.session.viewFailed`），不冒泡 UI，按 C 类保留原文；`NotificationBell.vue` 3 处 console（未读数获取/加载/标记已读失败）为开发者日志 C 类豁免；三渠道卡片与回调页 ERROR_TEXT 映射表已改 `ERROR_KEYS`（code -> locale key）+ `t()` 取词
 - （B10 复用）`common.button.{close,refresh,retry}`、`common.state.loading` 复用既有 key；业务数据不翻译：通知正文/标题（NotificationBell item.title/body）、会话标题、任务名、后端已本地化模板内容原样展示
 - （B10 测试）7 个组件/流程测试文件断言的中文文案在 zh-CN locale 下原文不变（setup.ts 全局安装真实 i18n），100 个相关用例全绿（59 + 41），零测试改动
+- （B11-1 完成，2026-12-02，6785ec6e）saas 租户前台 5 个大件组件接入 `$t()`，新建 locale 模块 `saasTenant`（index.ts 三处登记，zh/en 同构约 280 key，check:i18n + typecheck + NotificationRules.recipientMode 2 用例全绿，测试断言 zh-CN 原文不变零改动）。**B11-2 待续**（其余 11 个 A 类组件）
+- （B11-1 甄别，2026-12-02）帮助文字处理口径：NotificationRules 的 HelpExpand（操作指引 8.8）与正文引导、ReplyStyleManager 的 8.5 帮助段均只抽词不改语义，两条「帮助文字与操作指引同步」注释保留并注明 i18n 抽词口径；webhook 帮助弹框内嵌 `<b>` 的步骤文案拆为 pre/bold/mid/post 多 key 在模板拼装（无 v-html，避免 locale 消息携带 HTML）
+- （B11-1 甄别，2026-12-02）错误码映射收口：NotificationRules `showError` 的 17 个稳定业务码（NOTIFICATION_*）改 `code -> locale key` 表，fallback 统一走 `error.withDetail`（`{msg}（{detail}）`）插值；后端 envelope 的 code 是机器可读值，前端按语言渲染文案（与 B10 ERROR_KEYS 同模式），无 error_code 四处登记缺口
+- （B11-1 业务数据豁免）映射表全部改 `code -> locale key` 函数、未知值原样返回：公众号来源/运行状态/触发方式/条目状态/动作、文章 status/processing_status 原始枚举值（active/pending 等）展示原样保留；导入结果 `res.message`、后端 `json.error` 动态文案原样展示；`'[语音消息]'` 为与后端存储哨兵值的比较字面量（非展示文案）保留
+- （B11-1 遗留）OfficeSessions 的 `formatDate`/`formatTime` 已改按 `getDisplayLocale()` 渲染（B7/B9 同口径）；租户 LLM token 数量的千分位 `toLocaleString('en-US')`（TenantTokenUsage.fmtNum）为数值格式化非语言文案，保留不动
