@@ -214,7 +214,8 @@ cd "/var/www/agent2"
 # 发布前版本：自更新 exec 重入时 HEAD 已是检出后的新版本，用首次运行传入的
 # AID_DEPLOY_ORIG_HEAD 保留真实发布前版本（日志用）
 OLD_HEAD=${AID_DEPLOY_ORIG_HEAD:-$(git rev-parse HEAD)}
-echo "更新前版本: $(git log -1 --format='%cd %s' --date='format:%Y-%m-%d %H:%M:%S')"
+# 重入时 HEAD 已是新版本，「更新前版本」按 OLD_HEAD 显示（自更新传递的真实发布前版本）
+echo "更新前版本: $(git log -1 --format='%cd %s' --date='format:%Y-%m-%d %H:%M:%S' "$OLD_HEAD")"
 # 不自动 stash/clean/reset，避免覆盖人工修改；忽略文件由 checkout 的保护检查处理。
 if ! WORKTREE_STATUS=$(git status --porcelain --untracked-files=all); then
     echo "错误：无法检查发布目录状态，发布已中止。" >&2
