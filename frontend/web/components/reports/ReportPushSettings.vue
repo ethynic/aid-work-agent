@@ -1,24 +1,24 @@
 <template>
   <BaseModal
     v-model="show"
-    title="报告推送配置"
+    :title="$t('reports.pushSettings.title')"
     size="lg"
   >
     <div class="space-y-6">
       <!-- 顶部提示 -->
       <div class="px-4 py-2 rounded-lg bg-warning-50 border border-warning-200 text-warning-700 text-xs">
-        生成日报、周报、月报会消耗少量积分。
+        {{ $t('reports.pushSettings.hint') }}
       </div>
 
-      <div v-if="loading" class="text-center py-8 text-muted">加载中...</div>
+      <div v-if="loading" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
 
       <div v-else-if="prefs">
         <!-- 个人报告配置 -->
         <div class="space-y-3">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-sm font-medium text-default">个人报告推送</div>
-              <div class="text-xs text-muted">关闭后将不再接收个人日报/周报/月报推送</div>
+              <div class="text-sm font-medium text-default">{{ $t('reports.pushSettings.personal.title') }}</div>
+              <div class="text-xs text-muted">{{ $t('reports.pushSettings.personal.disableHint') }}</div>
             </div>
             <label class="inline-flex items-center cursor-pointer">
               <input type="checkbox" v-model="prefs.personal_report_enabled" class="sr-only peer" />
@@ -28,46 +28,46 @@
 
           <div class="pl-4 border-l-2 border-default space-y-3">
             <div>
-              <label class="block text-sm text-muted mb-1">订阅类型（可复选）</label>
+              <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.subscribeTypes') }}</label>
               <div class="flex gap-2">
                 <label
-                  v-for="t in REPORT_TYPES"
-                  :key="t.value"
+                  v-for="rt in REPORT_TYPES"
+                  :key="rt"
                   class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border cursor-pointer"
-                  :class="prefs.personal_report_types.includes(t.value)
+                  :class="prefs.personal_report_types.includes(rt)
                     ? 'border-primary-400 bg-primary-50 text-primary-700'
                     : 'border-default text-default'"
                 >
                   <input
                     type="checkbox"
-                    :value="t.value"
+                    :value="rt"
                     v-model="prefs.personal_report_types"
                   />
-                  <span class="text-sm">{{ t.label }}</span>
+                  <span class="text-sm">{{ $t(`reports.type.${rt}`) }}</span>
                 </label>
               </div>
             </div>
 
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-sm text-muted mb-1">推送渠道</label>
+                <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.pushChannels') }}</label>
                 <div class="flex gap-2">
                   <label
                     v-for="ch in PUSH_CHANNELS"
-                    :key="ch.value"
+                    :key="ch"
                     class="inline-flex items-center gap-1 text-sm"
                   >
                     <input
                       type="checkbox"
-                      :value="ch.value"
+                      :value="ch"
                       v-model="prefs.personal_push_channels"
                     />
-                    {{ ch.label }}
+                    {{ $t(`reports.pushSettings.channelLabel.${ch}`) }}
                   </label>
                 </div>
               </div>
               <div>
-                <label class="block text-sm text-muted mb-1">推送时间</label>
+                <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.pushTime') }}</label>
                 <input
                   v-model="prefs.personal_push_time"
                   type="time"
@@ -82,8 +82,8 @@
         <div v-if="isAdmin" class="pt-4 border-t border-default space-y-3">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-sm font-medium text-default">团队报告推送</div>
-              <div class="text-xs text-muted">仅管理员可配置；关闭后将不再接收团队日报/周报/月报推送</div>
+              <div class="text-sm font-medium text-default">{{ $t('reports.pushSettings.team.title') }}</div>
+              <div class="text-xs text-muted">{{ $t('reports.pushSettings.team.disableHint') }}</div>
             </div>
             <label class="inline-flex items-center cursor-pointer">
               <input type="checkbox" v-model="prefs.team_report_enabled" class="sr-only peer" />
@@ -93,46 +93,46 @@
 
           <div class="pl-4 border-l-2 border-default space-y-3">
             <div>
-              <label class="block text-sm text-muted mb-1">订阅类型（可复选）</label>
+              <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.subscribeTypes') }}</label>
               <div class="flex gap-2">
                 <label
-                  v-for="t in REPORT_TYPES"
-                  :key="t.value"
+                  v-for="rt in REPORT_TYPES"
+                  :key="rt"
                   class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border cursor-pointer"
-                  :class="prefs.team_report_types.includes(t.value)
+                  :class="prefs.team_report_types.includes(rt)
                     ? 'border-primary-400 bg-primary-50 text-primary-700'
                     : 'border-default text-default'"
                 >
                   <input
                     type="checkbox"
-                    :value="t.value"
+                    :value="rt"
                     v-model="prefs.team_report_types"
                   />
-                  <span class="text-sm">{{ t.label }}</span>
+                  <span class="text-sm">{{ $t(`reports.type.${rt}`) }}</span>
                 </label>
               </div>
             </div>
 
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-sm text-muted mb-1">推送渠道</label>
+                <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.pushChannels') }}</label>
                 <div class="flex gap-2">
                   <label
                     v-for="ch in PUSH_CHANNELS"
-                    :key="ch.value"
+                    :key="ch"
                     class="inline-flex items-center gap-1 text-sm"
                   >
                     <input
                       type="checkbox"
-                      :value="ch.value"
+                      :value="ch"
                       v-model="prefs.team_push_channels"
                     />
-                    {{ ch.label }}
+                    {{ $t(`reports.pushSettings.channelLabel.${ch}`) }}
                   </label>
                 </div>
               </div>
               <div>
-                <label class="block text-sm text-muted mb-1">推送时间</label>
+                <label class="block text-sm text-muted mb-1">{{ $t('reports.pushSettings.form.pushTime') }}</label>
                 <input
                   v-model="prefs.team_push_time"
                   type="time"
@@ -150,14 +150,15 @@
     </div>
 
     <template #footer>
-      <BaseButton intent="secondary" @click="show = false">取消</BaseButton>
-      <BaseButton @click="handleSave" :disabled="saving">{{ saving ? '保存中...' : '保存' }}</BaseButton>
+      <BaseButton intent="secondary" @click="show = false">{{ $t('common.button.cancel') }}</BaseButton>
+      <BaseButton @click="handleSave" :disabled="saving">{{ saving ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
     </template>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import {
@@ -171,22 +172,15 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 const emit = defineEmits<{ close: [] }>()
 
 const { admin: tenantAdmin } = useTenantAuth()
+const { t } = useI18n()
 const isAdmin = computed(() => {
   const role = tenantAdmin.value?.role
   return role === 'tenant_admin' || role === 'platform_admin'
 })
 
-const REPORT_TYPES: Array<{ value: ReportType; label: string }> = [
-  { value: 'daily', label: '日报' },
-  { value: 'weekly', label: '周报' },
-  { value: 'monthly', label: '月报' },
-]
+const REPORT_TYPES: ReportType[] = ['daily', 'weekly', 'monthly']
 
-const PUSH_CHANNELS: Array<{ value: string; label: string }> = [
-  { value: 'in_app', label: '站内' },
-  { value: 'wecom', label: '企业微信' },
-  { value: 'email', label: '邮件' },
-]
+const PUSH_CHANNELS: string[] = ['in_app', 'wecom', 'email']
 
 const show = ref(true)
 const loading = ref(false)
@@ -205,7 +199,7 @@ async function loadPreferences() {
     const res = await getPreferences()
     prefs.value = res.data
   } catch (e) {
-    errorMessage.value = e instanceof Error ? e.message : '加载推送配置失败'
+    errorMessage.value = e instanceof Error ? e.message : t('reports.pushSettings.error.loadFailed')
   } finally {
     loading.value = false
   }
@@ -229,7 +223,7 @@ async function handleSave() {
     })
     show.value = false
   } catch (e) {
-    errorMessage.value = e instanceof Error ? e.message : '保存推送配置失败'
+    errorMessage.value = e instanceof Error ? e.message : t('reports.pushSettings.error.saveFailed')
   } finally {
     saving.value = false
   }
