@@ -14,6 +14,7 @@ const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/wecom-proxy-tas
 
 import { getTenantScopedKey } from './tenantStorage'
 import { credentialGet } from '@/platform/credentialStore'
+import i18n from '@/i18n'
 
 function getAuthHeaders(): Record<string, string> {
   const path = window.location.pathname
@@ -57,7 +58,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const value = await response.json().catch(() => ({}))
   if (!response.ok || value.success === false) {
     throw new WecomProxyApiError(
-      value.error || `请求失败（${response.status}）`,
+      value.error || i18n.global.t('wecom.proxy.errors.requestFailed', { status: response.status }),
       value.code || '',
       response.status,
       Array.isArray(value.field_errors) ? value.field_errors : [],
@@ -197,43 +198,45 @@ export interface ProxyBatchUnanswered {
   [key: string]: unknown
 }
 
-// --- 错误码 → 可读文案（沿后端错误码清单；服务端 message 缺省时兜底） ---
+// --- 错误码 → locale key（沿后端错误码清单；服务端 message 缺省时按码取词） ---
+// 文案在渲染/取词时经 i18n.global.t 翻译，key 清单见 i18n/locales/*/wecom.ts 的 proxy.errors 分区
 
-export const PROXY_ERROR_LABELS: Record<string, string> = {
-  PROXY_CLIENT_UPGRADE: '客户端需升级：当前设备缺少配置检查能力，请安装最新版 Runtime 和 CLI',
-  PROXY_CAPABILITY_MISSING: '任务固定的设备缺少所需能力，请安装最新版 Runtime 和 CLI',
-  DEVICE_UNAVAILABLE: '当前设备不可用，请确认设备在线及授权',
-  DEVICE_OFFLINE: '任务固定的设备当前离线，请保持本机 Runtime 在线后再试',
-  PROXY_DEVICE_MISMATCH: '读取来源设备与任务固定设备不一致，未启动',
-  AGENT_NOT_ALLOWED: '所选智能体不存在或当前用户无权使用',
-  PROXY_NOT_READY: '本机配置检查未通过，请按提示处理设备环境后重试',
-  CONFIG_CHECK_FAILED: '本机配置检查执行失败，请稍后重试',
-  PROXY_SESSION_OWNED: '同一企微账号的会话已由运行中的任务监控，请先停止该任务或调整会话',
-  PROXY_ACCOUNT_MISMATCH: '设备当前企微账号与任务固定账号不一致，未执行',
-  PROXY_STATE_CONFLICT: '任务当前状态不允许该操作',
-  PROXY_TASK_DELETED: '任务已删除',
-  PROXY_ALREADY_DELETED: '任务已删除',
-  PROXY_NOT_FOUND: '代理任务不存在或无权访问',
-  PROXY_SESSION_INVALID: '所选会话无效，请重新从本地目录选择已登记会话',
-  PROXY_NO_TARGETS: '任务没有启用的会话目标，请先编辑添加',
-  PROXY_BASELINE_MISSING: '会话基线读取结果缺失，未启动',
-  PROXY_BATCH_OCCUPIED: '该会话已有未决批次，不重复建批',
-  PROXY_RECOVERY_UNAVAILABLE: '该会话当前无法恢复重试，请查看批次记录',
-  PROXY_BATCH_STATE_INVALID: '批次状态不允许该迁移',
-  PROXY_BACKLOG_TOO_LARGE: '会话积压超过单次读取上限（20 页×50 条），请先消化积压后重试',
-  PROXY_CURSOR_MISSING: '本地读取结果缺少游标，无法记录基线',
-  PROXY_READ_INVALID: '本地读取结果不完整，请升级企业微信插件',
-  PROXY_READ_FAILED: '本地会话读取失败，请稍后重试',
-  VALIDATION_FAILED: '输入校验失败，请检查填写内容',
-  UNAUTHORIZED: '登录状态已失效，请重新登录',
+export const PROXY_ERROR_KEYS: Record<string, string> = {
+  PROXY_CLIENT_UPGRADE: 'wecom.proxy.errors.clientUpgrade',
+  PROXY_CAPABILITY_MISSING: 'wecom.proxy.errors.capabilityMissing',
+  DEVICE_UNAVAILABLE: 'wecom.proxy.errors.deviceUnavailable',
+  DEVICE_OFFLINE: 'wecom.proxy.errors.deviceOffline',
+  PROXY_DEVICE_MISMATCH: 'wecom.proxy.errors.deviceMismatch',
+  AGENT_NOT_ALLOWED: 'wecom.proxy.errors.agentNotAllowed',
+  PROXY_NOT_READY: 'wecom.proxy.errors.notReady',
+  CONFIG_CHECK_FAILED: 'wecom.proxy.errors.configCheckFailed',
+  PROXY_SESSION_OWNED: 'wecom.proxy.errors.sessionOwned',
+  PROXY_ACCOUNT_MISMATCH: 'wecom.proxy.errors.accountMismatch',
+  PROXY_STATE_CONFLICT: 'wecom.proxy.errors.stateConflict',
+  PROXY_TASK_DELETED: 'wecom.proxy.errors.taskDeleted',
+  PROXY_ALREADY_DELETED: 'wecom.proxy.errors.taskDeleted',
+  PROXY_NOT_FOUND: 'wecom.proxy.errors.notFound',
+  PROXY_SESSION_INVALID: 'wecom.proxy.errors.sessionInvalid',
+  PROXY_NO_TARGETS: 'wecom.proxy.errors.noTargets',
+  PROXY_BASELINE_MISSING: 'wecom.proxy.errors.baselineMissing',
+  PROXY_BATCH_OCCUPIED: 'wecom.proxy.errors.batchOccupied',
+  PROXY_RECOVERY_UNAVAILABLE: 'wecom.proxy.errors.recoveryUnavailable',
+  PROXY_BATCH_STATE_INVALID: 'wecom.proxy.errors.batchStateInvalid',
+  PROXY_BACKLOG_TOO_LARGE: 'wecom.proxy.errors.backlogTooLarge',
+  PROXY_CURSOR_MISSING: 'wecom.proxy.errors.cursorMissing',
+  PROXY_READ_INVALID: 'wecom.proxy.errors.readInvalid',
+  PROXY_READ_FAILED: 'wecom.proxy.errors.readFailed',
+  VALIDATION_FAILED: 'wecom.proxy.errors.validationFailed',
+  UNAUTHORIZED: 'wecom.proxy.errors.unauthorized',
 }
 
-/** 页面统一错误文案：服务端 message 优先（更具体），缺省时按码映射。 */
+/** 页面统一错误文案：服务端 message 优先（更具体），缺省时按码取词。 */
 export function proxyErrorText(error: unknown): string {
+  const t = i18n.global.t
   if (error instanceof WecomProxyApiError) {
     if (error.message) return error.message
-    if (error.code && PROXY_ERROR_LABELS[error.code]) return PROXY_ERROR_LABELS[error.code]
-    return `操作失败（${error.code || error.status || '未知错误'}）`
+    if (error.code && PROXY_ERROR_KEYS[error.code]) return t(PROXY_ERROR_KEYS[error.code])
+    return t('wecom.proxy.errors.operationFailed', { detail: error.code || error.status || t('wecom.proxy.errors.unknownError') })
   }
   return error instanceof Error ? error.message : String(error)
 }

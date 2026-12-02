@@ -22,14 +22,14 @@
         <BaseSelect v-model="filterAction" size="sm" class="w-32" @update:model-value="handleSearch('')">
           <option value="">{{ $t('behaviorLogs.allActions') }}</option>
           <option v-for="(info, value) in BehaviorActionMap" :key="value" :value="value">
-            {{ info.label }}
+            {{ $t(info.labelKey) }}
           </option>
         </BaseSelect>
         <!-- 资源类型 -->
         <BaseSelect v-model="filterResourceType" size="sm" class="w-32" @update:model-value="handleSearch('')">
           <option value="">{{ $t('behaviorLogs.allResources') }}</option>
           <option v-for="(info, value) in BehaviorResourceTypeMap" :key="value" :value="value">
-            {{ info.label }}
+            {{ $t(info.labelKey) }}
           </option>
         </BaseSelect>
         <!-- 结果 -->
@@ -386,18 +386,19 @@ const detailText = computed(() => {
 
 // ------- Label helpers -------
 function actionInfo(action: string): { label: string; color: string } {
-  return (BehaviorActionMap as Record<string, { label: string; color: string }>)[action]
-    ?? { label: action, color: 'gray' }
+  const info = (BehaviorActionMap as Record<string, { labelKey: string; color: string }>)[action]
+  return info ? { label: t(info.labelKey), color: info.color } : { label: action, color: 'gray' }
 }
 
 function resourceTypeInfo(type: string | null): string {
   if (!type) return '-'
-  return (BehaviorResourceTypeMap as Record<string, { label: string }>)[type]?.label ?? type
+  const info = (BehaviorResourceTypeMap as Record<string, { labelKey: string }>)[type]
+  return info ? t(info.labelKey) : type
 }
 
 function entryInfo(entry: string): { label: string; color: string } {
-  return (BehaviorEntryMap as Record<string, { label: string; color: string }>)[entry]
-    ?? { label: entry, color: 'gray' }
+  const info = (BehaviorEntryMap as Record<string, { labelKey: string; color: string }>)[entry]
+  return info ? { label: t(info.labelKey), color: info.color } : { label: entry, color: 'gray' }
 }
 
 function roleLabel(role: string | null): string {

@@ -148,7 +148,7 @@ describe('连接邮箱页面', () => {
     await wrapper.get('#mailbox-account').setValue('a@163.com')
     await mainButton(wrapper).trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('这里只能连接 QQ邮箱，其他邮箱请选择对应的品牌或「自定义邮箱」')
+    expect(wrapper.text()).toContain('这里只能连接QQ邮箱，其他邮箱请选择对应的品牌或「自定义邮箱」')
     expect(mocks.save).not.toHaveBeenCalled()
   })
 

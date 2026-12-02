@@ -5,7 +5,7 @@
         v-for="page in pageCount"
         :key="page"
         :ref="element => setCanvasRef(element, page)"
-        :aria-label="`${fileName} 第 ${page} 页`"
+        :aria-label="$t('common.ui.pdfPageLabel', { name: fileName, page })"
         class="block h-auto w-full bg-white shadow-md ring-1 ring-slate-300"
       ></canvas>
     </div>

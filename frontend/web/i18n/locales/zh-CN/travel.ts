@@ -54,6 +54,8 @@ export default {
     attractionTitle: '导入景点知识库结果',
     attractionSummary: '共解析 {total} 个景点，新增 {imported} 条，跳过 {skipped} 条',
     errorLabel: '错误信息：',
+    failed: '导入失败',
+    downloadTemplateFailed: '下载模板失败',
   },
   fee: {
     tabFees: '其他费用',
@@ -273,6 +275,41 @@ export default {
       removeCover: '封面删除失败',
       uploadGallery: '图集上传失败',
       removeGallery: '图集删除失败',
+    },
+  },
+  hotel: {
+    searchPlaceholder: '输入关键词搜索酒店，如：贵阳 4钻酒店',
+    statsAll: '共 {total} 家酒店，当前第 {page}/{pages} 页',
+    statsSearch: '搜索结果：{count} 家',
+    editTitle: '编辑酒店',
+    detailTitle: '酒店详情',
+    confirmDelete: '确定删除酒店「{name}」？',
+    entity: '酒店',
+    columns: {
+      title: '酒店名称',
+      diamondLevel: '等级',
+    },
+    field: {
+      title: '酒店名称',
+      diamondLevel: '钻石等级',
+      info: '酒店信息',
+      priceTable: '价格明细',
+    },
+    placeholder: {
+      title: '酒店名称',
+      region: '如：贵阳市区、荔波',
+      diamondLevel: '如：4钻、5钻',
+      info: '酒店详细信息',
+      priceTable: '房型价格信息',
+    },
+    detail: {
+      infoTitle: '酒店信息',
+      priceTitle: '价格明细',
+      empty: '暂无详细信息',
+    },
+    import: {
+      resultTitle: '导入酒店知识库结果',
+      summary: '共解析 {total} 家酒店，新增 {imported} 条，跳过 {skipped} 条',
     },
   },
   vehicle: {

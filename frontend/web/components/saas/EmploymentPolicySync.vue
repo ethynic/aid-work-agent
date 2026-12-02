@@ -1,7 +1,7 @@
 <template>
   <div class="page-container bg-canvas">
     <AppHeader
-      :title="title"
+      :title="displayTitle"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -11,7 +11,7 @@
     <div class="page-content p-6 space-y-6 overflow-y-auto">
       <!-- 数据源未开通空态（开通入口：portal 企业管理「数据源」页签） -->
       <div v-if="sourceNotFound" class="bg-warning-50 border border-warning-200 rounded-lg p-4 text-sm text-warning-800">
-        <p class="font-medium mb-1">{{ $t('saasMisc.sync.sourceNotFoundTitle', { title }) }}</p>
+        <p class="font-medium mb-1">{{ $t('saasMisc.sync.sourceNotFoundTitle', { title: displayTitle }) }}</p>
         <p class="text-warning-700">{{ $t('saasMisc.sync.sourceNotFoundBody') }}</p>
       </div>
 
@@ -206,13 +206,18 @@ import { getDisplayLocale } from '@/i18n'
 const props = defineProps<{
   /** 后端模块路径（lyjy-employment / sccy-policy） */
   modulePath: string
-  title: string
+  /** 页面标题（旧路由配置直传展示文本；B12-2 起路由层传 titleKey，渲染时随 locale 取词） */
+  title?: string
+  /** 页面标题 locale key（router/agentRoutes.ts 传入） */
+  titleKey?: string
   /** 是否展示入库范围开关（lyjy 六分类 true；sccy 单表全量 false） */
   hasScope?: boolean
 }>()
 
 const toast = useToast()
 const { t } = useI18n()
+
+const displayTitle = computed(() => (props.titleKey ? t(props.titleKey) : props.title || ''))
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)

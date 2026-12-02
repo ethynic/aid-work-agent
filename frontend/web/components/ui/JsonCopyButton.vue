@@ -2,7 +2,7 @@
   <button
     type="button"
     class="json-copy-btn ml-1.5 p-0.5 text-muted hover:text-primary-600 transition-colors"
-    :title="copied ? '已复制' : '复制该节点 JSON'"
+    :title="copied ? $t('common.ui.copied') : $t('common.ui.copyNodeJson')"
     @click.stop="copyNode"
   >
     <svg v-if="!copied" class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

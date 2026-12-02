@@ -6,40 +6,37 @@
         <div class="page-toolbar-left flex-wrap">
           <BaseInput
             v-model="keywordInput"
-            placeholder="搜索任务名称"
+            :placeholder="$t('weixinMarketing.list.searchPlaceholder')"
             size="sm"
             class="w-64"
             :disabled="loading"
             @keyup.enter="applyFilters"
           />
           <BaseSelect v-model="statusFilter" size="sm" class="w-32" @update:model-value="applyFilters">
-            <option value="">全部状态</option>
-            <option v-for="(label, value) in AUTOMATION_STATUS_LABELS" :key="value" :value="value">{{ label }}</option>
+            <option value="">{{ $t('weixinMarketing.list.allStatuses') }}</option>
+            <option v-for="value in AUTOMATION_STATUS_KEYS" :key="value" :value="value">{{ automationStatusLabel(value) }}</option>
           </BaseSelect>
           <BaseSelect v-model="triggerFilter" size="sm" class="w-36" @update:model-value="applyFilters">
-            <option value="">全部触发类型</option>
-            <option value="once">一次性</option>
-            <option value="interval">间隔循环</option>
-            <option value="calendar">日历（cron）</option>
-            <option value="event">事件</option>
+            <option value="">{{ $t('weixinMarketing.list.allTriggerTypes') }}</option>
+            <option v-for="value in TRIGGER_TYPE_KEYS" :key="value" :value="value">{{ triggerTypeLabel(value) }}</option>
           </BaseSelect>
-          <BaseButton size="sm" intent="secondary" :disabled="loading" @click="applyFilters">搜索</BaseButton>
-          <span v-if="pollDegraded" class="text-xs text-warning-600" title="自动刷新遇到网络错误，正在按 15 秒间隔重试">
-            自动刷新暂不可用
+          <BaseButton size="sm" intent="secondary" :disabled="loading" @click="applyFilters">{{ $t('common.button.search') }}</BaseButton>
+          <span v-if="pollDegraded" class="text-xs text-warning-600" :title="$t('weixinMarketing.list.pollDegradedTitle')">
+            {{ $t('weixinMarketing.list.pollDegraded') }}
           </span>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton size="sm" intent="secondary" @click="showBindingsModal = true">群绑定</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="openRunsModal">运行记录</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="goEventSources">事件源</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="router.push({ name: 'tenant-weixin-session-tasks' })">会话任务</BaseButton>
-          <BaseButton size="sm" @click="openCreate">新增自动化</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="showBindingsModal = true">{{ $t('weixinMarketing.list.navBinding') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="openRunsModal">{{ $t('weixinMarketing.list.navRuns') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="goEventSources">{{ $t('weixinMarketing.list.navEventSources') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="router.push({ name: 'tenant-weixin-session-tasks' })">{{ $t('weixinMarketing.list.navSessionTasks') }}</BaseButton>
+          <BaseButton size="sm" @click="openCreate">{{ $t('weixinMarketing.editor.titleCreate') }}</BaseButton>
         </div>
       </div>
 
       <div v-if="error && !items.length" class="page-content p-4">
         <p class="text-sm text-danger-600 mb-2">{{ error }}</p>
-        <BaseButton size="sm" intent="secondary" @click="load()">重试</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="load()">{{ $t('weixinMarketing.common.retry') }}</BaseButton>
       </div>
 
       <div v-else class="table-scroll-wrapper flex-1">
@@ -50,47 +47,47 @@
           </template>
           <template #status="{ row }">
             <BaseBadge :intent="AUTOMATION_STATUS_BADGE[row.status as AutomationStatus]">
-              {{ AUTOMATION_STATUS_LABELS[row.status as AutomationStatus] }}
+              {{ automationStatusLabel(row.status as AutomationStatus) }}
             </BaseBadge>
           </template>
           <template #updated_at="{ row }">{{ formatDateTime(row.updated_at) }}</template>
           <template #actions="{ row }">
             <div class="flex items-center justify-center gap-1 whitespace-nowrap">
-              <BaseButton size="sm" intent="ghost" @click="openEdit(row as AutomationRow)">编辑</BaseButton>
+              <BaseButton size="sm" intent="ghost" @click="openEdit(row as AutomationRow)">{{ $t('common.button.edit') }}</BaseButton>
               <BaseButton
                 v-if="row.status === 'active'"
                 size="sm"
                 intent="ghost"
                 :disabled="actionPending(row.id)"
                 @click="handlePause(row as AutomationRow)"
-              >{{ actionPending(row.id) ? '...' : '暂停' }}</BaseButton>
+              >{{ actionPending(row.id) ? '...' : $t('weixinMarketing.list.actionPause') }}</BaseButton>
               <BaseButton
                 v-else-if="row.status === 'paused'"
                 size="sm"
                 intent="ghost"
                 :disabled="actionPending(row.id)"
                 @click="handleResume(row as AutomationRow)"
-              >{{ actionPending(row.id) ? '...' : '恢复' }}</BaseButton>
+              >{{ actionPending(row.id) ? '...' : $t('weixinMarketing.list.actionResume') }}</BaseButton>
               <BaseButton
                 v-if="row.status !== 'archived'"
                 size="sm"
                 intent="ghost"
                 :disabled="actionPending(row.id)"
-                title="手动触发一次执行（202，异步）"
+                :title="$t('weixinMarketing.list.runBtnTitle')"
                 @click="handleManualRun(row as AutomationRow)"
-              >运行</BaseButton>
+              >{{ $t('weixinMarketing.list.actionRun') }}</BaseButton>
               <BaseButton
                 v-if="row.status !== 'archived'"
                 size="sm"
                 intent="danger-ghost"
                 :disabled="actionPending(row.id)"
                 @click="handleArchive(row as AutomationRow)"
-              >归档</BaseButton>
+              >{{ $t('weixinMarketing.list.actionArchive') }}</BaseButton>
             </div>
           </template>
-          <template v-if="loading && !items.length" #empty>加载中...</template>
+          <template v-if="loading && !items.length" #empty>{{ $t('common.state.loading') }}</template>
           <template v-else-if="!items.length" #empty>
-            {{ error ? '加载失败' : '暂无自动化任务，点击右上角「新增自动化」创建第一个任务' }}
+            {{ error ? $t('weixinMarketing.common.loadFailed') : $t('weixinMarketing.list.empty') }}
           </template>
         </BaseTable>
       </div>
@@ -118,47 +115,47 @@
     <!-- 危险/真实副作用操作确认（V-P2-2） -->
     <BaseModal
       :model-value="!!confirmState"
-      :title="confirmState?.title || '确认操作'"
+      :title="confirmState?.title || $t('weixinMarketing.list.confirmDefaultTitle')"
       size="sm"
       @update:model-value="v => { if (!v) confirmState = null }"
     >
       <p class="text-sm text-default">{{ confirmState?.message }}</p>
       <template #footer>
-        <BaseButton intent="secondary" @click="confirmState = null">取消</BaseButton>
-        <BaseButton :intent="confirmState?.intent || 'primary'" @click="runConfirmedAction">确认</BaseButton>
+        <BaseButton intent="secondary" @click="confirmState = null">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :intent="confirmState?.intent || 'primary'" @click="runConfirmedAction">{{ $t('weixinMarketing.common.confirm') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 运行记录 -->
-    <BaseModal v-model="showRunsModal" title="运行记录" size="lg">
+    <BaseModal v-model="showRunsModal" :title="$t('weixinMarketing.list.navRuns')" size="lg">
       <div class="space-y-3">
         <div class="flex items-center gap-2 flex-wrap">
           <BaseSelect v-model="runsStateFilter" size="sm" class="w-36" @update:model-value="loadRuns">
-            <option value="">全部状态</option>
-            <option v-for="(label, value) in RUN_STATE_LABELS" :key="value" :value="value">{{ label }}</option>
+            <option value="">{{ $t('weixinMarketing.list.allStatuses') }}</option>
+            <option v-for="value in RUN_STATE_KEYS" :key="value" :value="value">{{ runStateLabel(value) }}</option>
           </BaseSelect>
-          <BaseButton size="sm" intent="ghost" :disabled="loadingRuns" @click="loadRuns">刷新</BaseButton>
+          <BaseButton size="sm" intent="ghost" :disabled="loadingRuns" @click="loadRuns">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
         <div v-if="runsError" class="text-sm text-danger-600">{{ runsError }}</div>
-        <div v-else-if="loadingRuns && !runs.length" class="text-sm text-muted py-3">加载中...</div>
+        <div v-else-if="loadingRuns && !runs.length" class="text-sm text-muted py-3">{{ $t('common.state.loading') }}</div>
         <div v-else-if="!runs.length" class="empty-state">
           <div class="empty-state-icon">◌</div>
-          <p class="text-sm text-muted">暂无运行记录</p>
+          <p class="text-sm text-muted">{{ $t('weixinMarketing.list.runsEmpty') }}</p>
         </div>
         <div v-else class="table-scroll-wrapper" style="max-height: 50vh">
           <BaseTable :columns="runColumns" :data="runs" row-key="id">
             <template #state="{ row }">
-              <BaseBadge :intent="RUN_STATE_BADGE[row.state as RunState]">{{ RUN_STATE_LABELS[row.state as RunState] }}</BaseBadge>
+              <BaseBadge :intent="RUN_STATE_BADGE[row.state as RunState]">{{ runStateLabel(row.state as RunState) }}</BaseBadge>
             </template>
             <template #task_ref="{ row }">{{ shortId(row.task_ref) }}</template>
             <template #created_at="{ row }">{{ formatDateTime(row.created_at) }}</template>
             <template #finished_at="{ row }">{{ formatDateTime(row.finished_at) }}</template>
             <template #actions="{ row }">
               <div class="text-center">
-                <BaseButton size="sm" intent="ghost" @click="goRunDetail(row as RunListItem)">详情</BaseButton>
+                <BaseButton size="sm" intent="ghost" @click="goRunDetail(row as RunListItem)">{{ $t('common.button.detail') }}</BaseButton>
               </div>
             </template>
-            <template #empty>暂无运行记录</template>
+            <template #empty>{{ $t('weixinMarketing.list.runsEmpty') }}</template>
           </BaseTable>
         </div>
         <BasePagination
@@ -182,8 +179,9 @@
  * - 操作：编辑（409 冲突在编辑器内处理）/ 暂停/恢复/归档（版本 CAS）/
  *   手动运行（202，成功后可直接跳转运行详情）。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -210,10 +208,14 @@ import {
 } from '@/api/weixinMarketing'
 import {
   AUTOMATION_STATUS_BADGE,
-  AUTOMATION_STATUS_LABELS,
+  AUTOMATION_STATUS_KEYS,
   RUN_STATE_BADGE,
-  RUN_STATE_LABELS,
+  RUN_STATE_KEYS,
+  TRIGGER_TYPE_KEYS,
+  automationStatusLabel,
   formatDateTime,
+  runStateLabel,
+  triggerTypeLabel,
 } from './weixinDisplay'
 
 const LIST_POLL_MS = 5000
@@ -221,6 +223,7 @@ const LIST_POLL_MS = 5000
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 
 // ============== 列表 ==============
 
@@ -270,7 +273,7 @@ async function load(silent = false) {
     pollDegraded.value = false
   } catch (e) {
     if (!silent || !items.value.length) {
-      error.value = e instanceof WeixinApiError ? e.message : '加载自动化列表失败'
+      error.value = e instanceof WeixinApiError ? e.message : t('weixinMarketing.list.error.loadListFailed')
     }
     // 静默轮询失败且已有数据：保留现状并降级提示
     if (silent && items.value.length) pollDegraded.value = true
@@ -344,10 +347,10 @@ function handlePause(row: AutomationRow) {
   void withRowAction(row.id, async () => {
     try {
       await pauseAutomation(row.id, row.version)
-      toast.success('已暂停（未开始的工作将被撤销）')
+      toast.success(t('weixinMarketing.list.toast.paused'))
       await load(true)
     } catch (e) {
-      handleActionError(e, '暂停失败')
+      handleActionError(e, t('weixinMarketing.list.error.pauseFailed'))
     }
   })
 }
@@ -356,26 +359,26 @@ function handleResume(row: AutomationRow) {
   void withRowAction(row.id, async () => {
     try {
       await resumeAutomation(row.id, row.version)
-      toast.success('已恢复运行')
+      toast.success(t('weixinMarketing.list.toast.resumed'))
       await load(true)
     } catch (e) {
-      handleActionError(e, '恢复失败')
+      handleActionError(e, t('weixinMarketing.list.error.resumeFailed'))
     }
   })
 }
 
 function handleArchive(row: AutomationRow) {
   askConfirm(
-    '确认归档',
-    `归档后任务不可再编辑或运行，确认归档「${row.name}」？`,
+    t('weixinMarketing.list.confirm.archiveTitle'),
+    t('weixinMarketing.list.confirm.archive', { name: row.name }),
     'danger',
     () => withRowAction(row.id, async () => {
       try {
         await archiveAutomation(row.id, row.version)
-        toast.success('已归档')
+        toast.success(t('weixinMarketing.list.toast.archived'))
         await load(true)
       } catch (e) {
-        handleActionError(e, '归档失败')
+        handleActionError(e, t('weixinMarketing.list.error.archiveFailed'))
       }
     }),
   )
@@ -383,20 +386,20 @@ function handleArchive(row: AutomationRow) {
 
 function handleManualRun(row: AutomationRow) {
   askConfirm(
-    '确认手动运行',
-    `手动触发一次「${row.name}」？将按已发布内容真实发送。`,
+    t('weixinMarketing.list.confirm.manualRunTitle'),
+    t('weixinMarketing.list.confirm.manualRun', { name: row.name }),
     'primary',
     () => withRowAction(row.id, async () => {
       try {
         const res = await runAutomation(row.id)
-        toast.success(res.created ? '已触发执行' : '相同幂等键的触发已存在（未重复执行）')
+        toast.success(res.created ? t('weixinMarketing.list.toast.triggered') : t('weixinMarketing.list.toast.deduped'))
         if (res.run_id) {
           goRunId(res.run_id)
         } else {
           await load(true)
         }
       } catch (e) {
-        handleActionError(e, '触发失败')
+        handleActionError(e, t('weixinMarketing.list.error.runFailed'))
       }
     }),
   )
@@ -423,7 +426,7 @@ async function runConfirmedAction() {
 
 function handleActionError(e: unknown, fallback: string) {
   if (isVersionConflict(e)) {
-    toast.warning('版本冲突：配置已被并发修改，列表已刷新，请重试')
+    toast.warning(t('weixinMarketing.list.toast.versionConflict'))
     void load(true)
   } else {
     toast.error(e instanceof WeixinApiError ? e.message : fallback)
@@ -481,7 +484,7 @@ async function loadRuns() {
     runs.value = res.items
     runsTotal.value = res.total
   } catch (e) {
-    runsError.value = e instanceof WeixinApiError ? e.message : '加载运行记录失败'
+    runsError.value = e instanceof WeixinApiError ? e.message : t('weixinMarketing.list.error.loadRunsFailed')
   } finally {
     loadingRuns.value = false
   }
@@ -504,22 +507,22 @@ function shortId(value: string): string {
 
 // ============== 列定义 / 生命周期 ==============
 
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'name', label: '任务名称' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'version', label: '版本', width: '70px' },
-  { key: 'updated_at', label: '最近更新', width: '150px' },
-  { key: 'actions', label: '操作', width: '200px', tdAlign: 'center' as const },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'name', label: t('weixinMarketing.list.colName') },
+  { key: 'status', label: t('weixinMarketing.common.state'), width: '90px' },
+  { key: 'version', label: t('weixinMarketing.list.colVersion'), width: '70px' },
+  { key: 'updated_at', label: t('weixinMarketing.list.colUpdatedAt'), width: '150px' },
+  { key: 'actions', label: t('common.table.actions'), width: '200px', tdAlign: 'center' as const },
+])
 
-const runColumns = [
-  { key: 'state', label: '状态', width: '100px' },
-  { key: 'task_ref', label: '自动化', width: '110px' },
-  { key: 'created_at', label: '创建时间', width: '150px' },
-  { key: 'finished_at', label: '完成时间', width: '150px' },
-  { key: 'actions', label: '操作', width: '70px', tdAlign: 'center' as const },
-]
+const runColumns = computed(() => [
+  { key: 'state', label: t('weixinMarketing.common.state'), width: '100px' },
+  { key: 'task_ref', label: t('weixinMarketing.list.colAutomation'), width: '110px' },
+  { key: 'created_at', label: t('weixinMarketing.common.createdAt'), width: '150px' },
+  { key: 'finished_at', label: t('weixinMarketing.common.finishedAt'), width: '150px' },
+  { key: 'actions', label: t('common.table.actions'), width: '70px', tdAlign: 'center' as const },
+])
 
 onMounted(() => {
   void load()

@@ -1382,7 +1382,7 @@ function getStatusLabel(status: number | string | undefined): string {
   if (status === undefined || status === null) return t('tenantMgmt.unknown')
   const strStatus = String(status)
   const info = TenantStatusMap[strStatus as TenantStatus]
-  return info?.label ?? t('tenantMgmt.unknown')
+  return info ? t(info.labelKey) : t('tenantMgmt.unknown')
 }
 
 function getStatusClass(status: number | string | undefined): string {
@@ -1395,8 +1395,8 @@ function getStatusClass(status: number | string | undefined): string {
 }
 
 function getTenantTypeLabel(tenantType: string | undefined | null): string {
-  const info = (TenantTypeMap as Record<string, { label: string }>)[String(tenantType ?? TenantType.TEST)]
-  return info?.label ?? t('tenantMgmt.testTenant')
+  const info = (TenantTypeMap as Record<string, { labelKey: string }>)[String(tenantType ?? TenantType.TEST)]
+  return info ? t(info.labelKey) : t('tenantMgmt.testTenant')
 }
 
 function getTenantTypeClass(tenantType: string | undefined | null): string {

@@ -51,6 +51,8 @@ export default {
     attractionTitle: 'Attraction KB Import Results',
     attractionSummary: 'Parsed {total} attractions, created {imported}, skipped {skipped}',
     errorLabel: 'Errors:',
+    failed: 'Import failed',
+    downloadTemplateFailed: 'Failed to download template',
   },
   fee: {
     tabFees: 'Other Fees',
@@ -270,6 +272,41 @@ export default {
       removeCover: 'Cover delete failed',
       uploadGallery: 'Gallery upload failed',
       removeGallery: 'Gallery delete failed',
+    },
+  },
+  hotel: {
+    searchPlaceholder: 'Search hotels by keyword, e.g. Guiyang 4-diamond',
+    statsAll: '{total} hotels, page {page}/{pages}',
+    statsSearch: 'Search results: {count}',
+    editTitle: 'Edit Hotel',
+    detailTitle: 'Hotel Details',
+    confirmDelete: 'Delete hotel "{name}"?',
+    entity: 'hotels',
+    columns: {
+      title: 'Hotel Name',
+      diamondLevel: 'Level',
+    },
+    field: {
+      title: 'Hotel Name',
+      diamondLevel: 'Diamond Level',
+      info: 'Hotel Info',
+      priceTable: 'Price Details',
+    },
+    placeholder: {
+      title: 'Hotel name',
+      region: 'e.g. Downtown Guiyang, Libo',
+      diamondLevel: 'e.g. 4-diamond, 5-diamond',
+      info: 'Detailed hotel info',
+      priceTable: 'Room price info',
+    },
+    detail: {
+      infoTitle: 'Hotel Info',
+      priceTitle: 'Price Details',
+      empty: 'No details available',
+    },
+    import: {
+      resultTitle: 'Hotel KB Import Results',
+      summary: 'Parsed {total} hotels, created {imported}, skipped {skipped}',
     },
   },
   vehicle: {

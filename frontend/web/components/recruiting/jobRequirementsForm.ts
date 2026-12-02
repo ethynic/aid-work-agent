@@ -1,4 +1,5 @@
 import type { JobRequirements, JobRequirementOptions, JobVipFilters } from '@/api/recruitingOperator'
+import i18n from '@/i18n'
 
 export const DEFAULT_REQUIREMENT_OPTIONS: JobRequirementOptions = {
   experience: ['在校/应届', '26年毕业', '27年毕业', '27年后毕业', '1年以内', '1-3年', '3-5年', '5-10年', '10年以上'],
@@ -68,17 +69,20 @@ export function requirementsToForm(reqs: JobRequirements = {}): RequirementsForm
 }
 
 function readRange(minText: string, maxText: string, age = false): { min?: number; max?: number } | undefined {
+  const t = i18n.global.t
   const minValue = String(minText).trim(), maxValue = String(maxText).trim()
   if (!minValue && !maxValue) return undefined
   const range: { min?: number; max?: number } = {}
   for (const [bound, value] of [['min', minValue], ['max', maxValue]] as const) {
     if (!value) continue
     const number = Number(value)
-    if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(number) || number <= 0) throw new Error(`${age ? '年龄' : '薪资'}必须填写正数`)
-    if (age && (!Number.isInteger(number) || number < 16 || number > 45)) throw new Error('年龄必须为 16–45 岁整数，上限可留空表示不限')
+    if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(number) || number <= 0)
+      throw new Error(t('recruiting.job.error.mustBePositive', { field: t(age ? 'recruiting.job.fieldName.age' : 'recruiting.job.fieldName.salary') }))
+    if (age && (!Number.isInteger(number) || number < 16 || number > 45)) throw new Error(t('recruiting.job.error.ageRange'))
     range[bound] = number
   }
-  if (range.min != null && range.max != null && range.min > range.max) throw new Error(`${age ? '年龄' : '薪资'}下限不能大于上限`)
+  if (range.min != null && range.max != null && range.min > range.max)
+    throw new Error(t('recruiting.job.error.minGreaterThanMax', { field: t(age ? 'recruiting.job.fieldName.age' : 'recruiting.job.fieldName.salary') }))
   return range
 }
 
@@ -101,7 +105,7 @@ export function buildRequirements(form: RequirementsFormState): JobRequirements 
   }
   for (const key of ['schools', 'boss_keywords'] as const) if (form[key].length) vip[key] = [...form[key]]
   if (form.first_degree_only) {
-    if (!form.schools.length) throw new Error('只看第一学历必须先选择院校条件')
+    if (!form.schools.length) throw new Error(i18n.global.t('recruiting.job.error.firstDegreeRequiresSchools'))
     vip.first_degree_only = true
   }
   if (Object.keys(vip).length) reqs.vip_filters = vip
@@ -111,23 +115,35 @@ export function buildRequirements(form: RequirementsFormState): JobRequirements 
   return reqs
 }
 
-export function requirementGroups(reqs: JobRequirements = {}): { title: string; entries: [string, string][] }[] {
+/** 要求分组（key 供组件判断分组类型，title 走 i18n；未配置的维度不出现） */
+export function requirementGroups(reqs: JobRequirements = {}): { key: 'ordinary' | 'vip' | 'scoring'; title: string; entries: [string, string][] }[] {
+  const t = i18n.global.t
   const ordinary: [string, string][] = [], vipEntries: [string, string][] = [], scoring: [string, string][] = []
   const experience = reqs.experiences?.join('、') || reqs.experience
-  if (experience) ordinary.push(['经验', experience])
-  if (reqs.educations?.length) ordinary.push(['学历', reqs.educations.join('、')])
-  if (reqs.job_statuses?.length) ordinary.push(['求职状态', reqs.job_statuses.join('、')])
+  if (experience) ordinary.push([t('recruiting.job.reqLabel.experience'), experience])
+  if (reqs.educations?.length) ordinary.push([t('recruiting.job.reqLabel.education'), reqs.educations.join('、')])
+  if (reqs.job_statuses?.length) ordinary.push([t('recruiting.job.reqLabel.jobStatus'), reqs.job_statuses.join('、')])
   const range = reqs.salary_range
-  if (range) ordinary.push(['薪资', range.min != null && range.max != null ? `${range.min}–${range.max}K` : range.min != null ? `${range.min}K以上` : `${range.max}K以下`])
-  else if (reqs.salary) ordinary.push(['薪资', reqs.salary])
+  if (range) ordinary.push([t('recruiting.job.reqLabel.salary'), range.min != null && range.max != null ? t('recruiting.job.reqValue.salaryRange', { min: range.min, max: range.max }) : range.min != null ? t('recruiting.job.reqValue.salaryAbove', { min: range.min }) : t('recruiting.job.reqValue.salaryBelow', { max: range.max })])
+  else if (reqs.salary) ordinary.push([t('recruiting.job.reqLabel.salary'), reqs.salary])
   const vip = reqs.vip_filters || {}
-  if (vip.age) vipEntries.push(['年龄', `${vip.age.min ?? 16}–${vip.age.max ?? '不限'}岁`])
-  const labels = { activity: '活跃度', gender: '性别', not_viewed: '近期没有看过', not_exchanged: '同事交换简历', job_hopping: '跳槽频率' }
-  for (const key of Object.keys(labels) as (keyof typeof labels)[]) if (vip[key]) vipEntries.push([labels[key], vip[key]!])
-  if (vip.schools?.length) vipEntries.push(['院校', vip.schools.join('、')])
-  if (vip.first_degree_only) vipEntries.push(['第一学历', '只看第一学历（全日制本科）'])
-  if (vip.boss_keywords?.length) vipEntries.push(['牛人关键词', vip.boss_keywords.join('、')])
-  if (reqs.keywords?.length) scoring.push(['加分关键词', reqs.keywords.join('、')])
-  if (reqs.notes) scoring.push(['要求备注', reqs.notes])
-  return [{ title: '普通筛选', entries: ordinary }, { title: 'VIP 专享筛选', entries: vipEntries }, { title: '评分补充', entries: scoring }].filter(group => group.entries.length)
+  if (vip.age) vipEntries.push([t('recruiting.job.reqLabel.age'), t('recruiting.job.reqValue.ageRange', { min: vip.age.min ?? 16, max: vip.age.max ?? t('recruiting.common.unlimited') })])
+  const labels: Record<string, string> = {
+    activity: 'recruiting.job.reqLabel.activity',
+    gender: 'recruiting.job.reqLabel.gender',
+    not_viewed: 'recruiting.job.reqLabel.notViewed',
+    not_exchanged: 'recruiting.job.reqLabel.notExchanged',
+    job_hopping: 'recruiting.job.reqLabel.jobHopping',
+  }
+  for (const key of Object.keys(labels)) if (vip[key as keyof JobVipFilters]) vipEntries.push([t(labels[key]), String(vip[key as keyof JobVipFilters])])
+  if (vip.schools?.length) vipEntries.push([t('recruiting.job.reqLabel.schools'), vip.schools.join('、')])
+  if (vip.first_degree_only) vipEntries.push([t('recruiting.job.reqLabel.firstDegree'), t('recruiting.job.reqLabel.firstDegreeValue')])
+  if (vip.boss_keywords?.length) vipEntries.push([t('recruiting.job.reqLabel.bossKeywords'), vip.boss_keywords.join('、')])
+  if (reqs.keywords?.length) scoring.push([t('recruiting.job.reqLabel.keywords'), reqs.keywords.join('、')])
+  if (reqs.notes) scoring.push([t('recruiting.job.reqLabel.notes'), reqs.notes])
+  return [
+    { key: 'ordinary' as const, title: t('recruiting.job.section.ordinary'), entries: ordinary },
+    { key: 'vip' as const, title: t('recruiting.job.section.vip'), entries: vipEntries },
+    { key: 'scoring' as const, title: t('recruiting.job.section.scoring'), entries: scoring },
+  ].filter(group => group.entries.length)
 }

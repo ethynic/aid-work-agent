@@ -67,6 +67,8 @@ export default {
   },
 
   sync: {
+    lyjyEmploymentTitle: '就业数据同步',
+    sccyPolicyTitle: '创业政策同步',
     sourceNotFoundTitle: '本租户尚未开通「{title}」数据源',
     sourceNotFoundBody: '请联系平台管理员在管理后台「企业管理 → 数据源」中开通后再使用本页面。',
     settingsTitle: '同步设置',
@@ -312,6 +314,7 @@ export default {
     aiOptimize: 'AI 优化',
     sectionPlaceholder: '输入 {key} 的内容...',
     noPlaceholder: '模板中未检测到 {ph} 占位符。添加如 {ex} 的占位符后，下方会出现对应的编辑区。',
+    phTokenName: '变量名',
     createDialog: {
       idPlaceholder: '如 after-sales-v2',
       namePlaceholder: '如 售后服务助手',

@@ -30,4 +30,5 @@ export default {
     'You sent a new message on another device. This question was superseded and no answer was generated.',
   diagFailed: 'Failed to load diagnostics',
   diagMoreTaps: 'Tap {n} more times to enable diagnostics',
+  queuedWait: 'This chat is still processing the previous message; yours is queued and will be handled in order…',
 }

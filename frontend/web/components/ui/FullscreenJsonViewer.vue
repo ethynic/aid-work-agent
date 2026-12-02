@@ -9,9 +9,9 @@
       <!-- 顶部工具栏 -->
       <div class="flex items-center justify-between px-4 py-2 border-b border-gray-200 flex-shrink-0">
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <h3 class="text-sm font-semibold text-gray-800 truncate">{{ title }}</h3>
+          <h3 class="text-sm font-semibold text-gray-800 truncate">{{ title || $t('common.ui.jsonDetailTitle') }}</h3>
           <span class="text-[11px] text-gray-400 tabular-nums flex-shrink-0">
-            {{ formatBytes(byteSize) }} · {{ lineCount }} 行
+            {{ formatBytes(byteSize) }} · {{ $t('common.ui.linesCount', { count: lineCount }) }}
           </span>
         </div>
 
@@ -19,25 +19,25 @@
           <!-- 复制按钮 -->
           <button type="button"
             class="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50"
-            :title="copySuccess ? '已复制' : '复制 JSON'"
+            :title="copySuccess ? $t('common.ui.copied') : $t('common.ui.copyJson')"
             @click="onCopy">
-            {{ copySuccess ? '已复制' : '复制' }}
+            {{ copySuccess ? $t('common.ui.copied') : $t('common.ui.copy') }}
           </button>
           <!-- 展开/折叠所有 -->
           <div class="inline-flex rounded-md border border-gray-200 text-xs overflow-hidden">
             <button type="button"
               :class="['px-2 py-1 transition-colors', expandDepth >= 99 ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-              title="全部展开"
-              @click="expandAll">展开</button>
+              :title="$t('common.ui.expandAll')"
+              @click="expandAll">{{ $t('common.ui.expand') }}</button>
             <button type="button"
               :class="['px-2 py-1 transition-colors', expandDepth === 0 ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-              title="全部折叠"
-              @click="collapseAll">折叠</button>
+              :title="$t('common.ui.collapseAll')"
+              @click="collapseAll">{{ $t('common.ui.collapse') }}</button>
           </div>
           <!-- 关闭按钮 -->
           <button type="button"
             class="text-gray-400 hover:text-gray-600 p-1"
-            title="关闭 (Esc)"
+            :title="$t('common.ui.closeEsc')"
             @click="onClose">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -56,16 +56,16 @@
           :default-expand="expandDepth"
         />
         <pre v-else-if="rawText" class="font-mono text-sm whitespace-pre-wrap break-words text-default">{{ rawText }}</pre>
-        <div v-else class="text-sm text-muted text-center py-12">(空)</div>
+        <div v-else class="text-sm text-muted text-center py-12">{{ $t('common.ui.emptyContent') }}</div>
       </div>
 
       <!-- 底部状态栏 -->
       <div class="flex items-center justify-between px-4 py-1 border-t border-gray-200 text-[11px] text-gray-400 flex-shrink-0">
         <div class="flex items-center gap-3">
-          <span>Esc 关闭</span>
+          <span>{{ $t('common.ui.escClose') }}</span>
         </div>
         <div class="flex items-center gap-3">
-          <span>深 {{ expandDepth >= 99 ? '全部' : expandDepth }} 级</span>
+          <span>{{ $t('common.ui.depth', { depth: expandDepth >= 99 ? $t('common.ui.depthAll') : expandDepth }) }}</span>
         </div>
       </div>
     </div>
@@ -94,7 +94,8 @@ const props = withDefaults(
     data: any
   }>(),
   {
-    title: 'JSON 详情',
+    // 未传时回退 common.ui.jsonDetailTitle（模板渲染，随 locale 取词）
+    title: '',
   },
 )
 

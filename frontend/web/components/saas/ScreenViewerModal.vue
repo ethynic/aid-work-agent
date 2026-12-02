@@ -10,12 +10,12 @@
       <!-- 观看中：顶部绿点、「实时画面」、设备名、线路徽标、「仅查看」（设计 10） -->
       <span v-if="viewer.state.phase === 'watching'" class="flex items-center gap-2 flex-wrap">
         <span class="w-2.5 h-2.5 rounded-full bg-success-500" aria-hidden="true"></span>
-        <span>实时画面</span>
+        <span>{{ $t('saasTenant.screenViewer.title') }}</span>
         <span class="text-sm font-normal text-muted">{{ viewer.state.deviceName }}</span>
         <BaseBadge v-if="viewer.state.path" intent="info" size="sm">{{ pathLabel }}</BaseBadge>
-        <BaseBadge intent="neutral" size="sm">仅查看</BaseBadge>
+        <BaseBadge intent="neutral" size="sm">{{ $t('saasTenant.screenViewer.viewOnly') }}</BaseBadge>
       </span>
-      <span v-else>实时画面</span>
+      <span v-else>{{ $t('saasTenant.screenViewer.title') }}</span>
     </template>
 
     <!-- 中部：三步进度 / 画面 / 结束态 -->
@@ -23,14 +23,14 @@
       <!-- 连接中：三步进度，当前步骤转圈与一句说明，可取消（设计 10） -->
       <div v-if="viewer.state.phase === 'connecting'" class="flex-1 flex flex-col items-center justify-center gap-6 py-10">
         <ol class="w-full max-w-md space-y-4">
-          <li v-for="(step, index) in SCREEN_VIEWER_STEPS" :key="step.label" class="flex items-start gap-3">
+          <li v-for="(step, index) in SCREEN_VIEWER_STEPS" :key="step.labelKey" class="flex items-start gap-3">
             <!-- 已完成 -->
             <template v-if="viewer.state.step > index + 1">
               <span class="mt-0.5 w-5 h-5 flex items-center justify-center rounded-full bg-success-100 text-success-700 flex-shrink-0">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
               </span>
               <div class="min-w-0">
-                <p class="text-sm text-default">{{ step.label }}</p>
+                <p class="text-sm text-default">{{ $t(step.labelKey) }}</p>
               </div>
             </template>
             <!-- 当前：转圈 + 说明 -->
@@ -40,22 +40,22 @@
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
               </svg>
               <div class="min-w-0">
-                <p class="text-sm font-medium text-default">{{ step.label }}</p>
-                <p class="text-xs text-muted mt-0.5">{{ step.hint }}</p>
+                <p class="text-sm font-medium text-default">{{ $t(step.labelKey) }}</p>
+                <p class="text-xs text-muted mt-0.5">{{ $t(step.hintKey) }}</p>
               </div>
             </template>
             <!-- 未开始 -->
             <template v-else>
               <span class="mt-0.5 w-5 h-5 flex items-center justify-center rounded-full border border-default text-muted text-xs flex-shrink-0">{{ index + 1 }}</span>
               <div class="min-w-0">
-                <p class="text-sm text-muted">{{ step.label }}</p>
+                <p class="text-sm text-muted">{{ $t(step.labelKey) }}</p>
               </div>
             </template>
           </li>
         </ol>
         <!-- 建连前「本地网络访问」权限处于提示状态：先说明用途，不让弹窗凭空出现（设计 6.3） -->
         <p v-if="viewer.state.localNetworkPrompt" class="text-xs text-muted max-w-md text-center">
-          即将连接对方电脑的内网地址：浏览器可能弹出「本地网络访问」权限提示，请选择允许。
+          {{ $t('saasTenant.screenViewer.localNetworkPrompt') }}
         </p>
       </div>
 
@@ -70,12 +70,12 @@
         </div>
         <!-- 任务运行中资源不足、已降低画质：画面左上角提示，restored 或结束时移除（设计 4.5） -->
         <div v-if="viewer.state.degraded && !viewer.state.locked" class="absolute top-2 left-2 rounded bg-warning-600 px-2.5 py-1 text-xs text-white">
-          对方电脑正在执行任务，已降低画质
+          {{ $t('saasTenant.screenViewer.degradedBanner') }}
         </div>
         <!-- 目标电脑锁屏：画面暂停，覆盖提示，解锁后自动恢复 -->
         <div v-if="viewer.state.locked" class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70">
-          <p class="text-base font-medium text-white">目标电脑已锁屏</p>
-          <p class="text-sm text-white/80">解锁后自动恢复</p>
+          <p class="text-base font-medium text-white">{{ $t('saasTenant.screenViewer.lockedTitle') }}</p>
+          <p class="text-sm text-white/80">{{ $t('saasTenant.screenViewer.lockedHint') }}</p>
         </div>
       </div>
 
@@ -89,17 +89,17 @@
 
     <template #footer>
       <div class="flex items-center justify-between w-full">
-        <p class="text-xs text-muted">画面经 WebRTC 点对点加密直连，不经过服务器，仅查看、不能控制对方电脑。</p>
+        <p class="text-xs text-muted">{{ $t('saasTenant.screenViewer.footerPrivacy') }}</p>
         <div class="flex items-center gap-2 flex-shrink-0">
           <template v-if="viewer.state.phase === 'connecting'">
-            <BaseButton intent="secondary" size="md" :disabled="stopping" @click="handleStop">取消</BaseButton>
+            <BaseButton intent="secondary" size="md" :disabled="stopping" @click="handleStop">{{ $t('common.button.cancel') }}</BaseButton>
           </template>
           <template v-else-if="viewer.state.phase === 'watching'">
-            <BaseButton intent="danger" size="md" :disabled="stopping" @click="handleStop">结束查看</BaseButton>
+            <BaseButton intent="danger" size="md" :disabled="stopping" @click="handleStop">{{ $t('saasTenant.screenViewer.stopWatching') }}</BaseButton>
           </template>
           <template v-else>
-            <BaseButton v-if="viewer.state.end?.retryable" intent="primary" size="md" @click="handleRetry">重新查看</BaseButton>
-            <BaseButton intent="secondary" size="md" @click="handleClose">关闭</BaseButton>
+            <BaseButton v-if="viewer.state.end?.retryable" intent="primary" size="md" @click="handleRetry">{{ $t('saasTenant.screenViewer.retryWatch') }}</BaseButton>
+            <BaseButton intent="secondary" size="md" @click="handleClose">{{ $t('common.button.close') }}</BaseButton>
           </template>
         </div>
       </div>
@@ -115,6 +115,7 @@
  * 打开时开始会话，关闭（X / Esc / 取消 / 结束查看）时立即补发 end 再关，不弹确认。
  */
 import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
@@ -135,13 +136,14 @@ const emit = defineEmits<{
 }>()
 
 const viewer = useScreenViewer()
+const { t } = useI18n()
 
-const pathLabel = computed(() => viewer.state.path === 'lan' ? '局域网直连' : viewer.state.path === 'p2p' ? '点对点直连' : '')
+const pathLabel = computed(() => viewer.state.path === 'lan' ? t('saasTenant.screenViewer.pathLan') : viewer.state.path === 'p2p' ? t('saasTenant.screenViewer.pathP2p') : '')
 const durationText = computed(() => formatDuration(viewer.state.stats.durationMs))
 const resolutionText = computed(() => {
   const { width, height, fps } = viewer.state.stats
-  if (width && height) return `${width}×${height} · ${formatFps(fps)} 帧`
-  if (fps !== null) return `${formatFps(fps)} 帧`
+  if (width && height) return t('saasTenant.screenViewer.statsResolution', { width, height, fps: formatFps(fps) })
+  if (fps !== null) return t('saasTenant.screenViewer.statsFps', { fps: formatFps(fps) })
   return '-'
 })
 const bitrateText = computed(() => formatBitrate(viewer.state.stats.bitrateBps))

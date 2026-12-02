@@ -10,7 +10,7 @@
         <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M12 18h.01" />
         <circle cx="12" cy="12" r="9" />
       </svg>
-      <span>{{ label }}</span>
+      <span>{{ label || $t('common.helpGuide') }}</span>
       <svg class="w-3 h-3 flex-shrink-0 transition-transform" :class="isOpen ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
         <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
       </svg>
@@ -40,7 +40,8 @@ const props = withDefaults(defineProps<{
   /** 外部控制的展开状态；不传时为非受控模式 */
   open?: boolean
 }>(), {
-  label: '填写指引',
+  // 未传时回退 common.helpGuide（模板渲染，随 locale 取词）
+  label: '',
   // 显式默认 undefined：避免 Vue 把未传的布尔属性转成 false 而误入受控模式
   open: undefined,
 })

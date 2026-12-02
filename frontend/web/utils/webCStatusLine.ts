@@ -8,10 +8,12 @@
  * 3. 发送后受理返回前
  */
 
-/** 兜底工作文案：本轮执行中但暂无工具进度时显示 */
-export const WEB_C_WORKING_FALLBACK_TEXT = '正在思考…'
+/** 兜底工作文案：本轮执行中但暂无工具进度时显示（模块级常量存 locale key，渲染时取词） */
+export const WEB_C_WORKING_FALLBACK_KEY = 'webcChat.thinking'
 /** 排队中提示文案：同会话存在在途执行时显示 */
-export const WEB_C_QUEUED_TEXT = '当前会话正在处理上一条消息，您的消息已排队等待…'
+export const WEB_C_QUEUED_KEY = 'webcChat.queuedWait'
+
+import i18n from '@/i18n'
 
 export interface WebCStatusLineState {
   streamingActive: boolean
@@ -27,6 +29,6 @@ export interface WebCStatusLineState {
 export function resolveWebCStatusLine(state: WebCStatusLineState): string {
   if (!state.streamingActive || state.isTerminal) return ''
   if (state.streamingText || state.waitingText || state.streamFailed) return ''
-  if (state.runnerStatus === 'queued') return WEB_C_QUEUED_TEXT
-  return state.progressText || WEB_C_WORKING_FALLBACK_TEXT
+  if (state.runnerStatus === 'queued') return i18n.global.t(WEB_C_QUEUED_KEY)
+  return state.progressText || i18n.global.t(WEB_C_WORKING_FALLBACK_KEY)
 }

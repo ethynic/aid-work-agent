@@ -1,4 +1,5 @@
 import { ref, computed, type Ref } from 'vue'
+import i18n from '@/i18n'
 
 /**
  * 弹框关闭时的脏检测守卫
@@ -34,7 +35,8 @@ export function useModalCloseGuard<T extends Record<string, any>>(
   const showConfirm = ref(false)
   const pendingClose = ref<(() => void) | null>(null)
 
-  const confirmMessage = '当前页面有未保存的修改，是否保存？'
+  // 关闭确认文案（computed：随当前 locale 取词，消费方在模板读取 .value）
+  const confirmMessage = computed(() => i18n.global.t('common.confirm.closeGuard'))
 
   // 是否脏（有未保存的修改）
   const isDirty = computed(() => {
@@ -93,7 +95,7 @@ export function useModalCloseGuard<T extends Record<string, any>>(
       }
     } catch (e) {
       console.error('保存失败', e)
-      alert('保存失败，请重试')
+      alert(i18n.global.t('common.confirm.saveFailedRetry'))
     }
   }
 

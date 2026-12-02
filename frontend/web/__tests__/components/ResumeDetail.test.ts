@@ -24,8 +24,6 @@ const listInvitationsMock = vi.fn()
 const listResumeNotifyLogsMock = vi.fn()
 
 vi.mock('@/api/recruitingOperator', () => ({
-  // recruitingDisplay（共享展示工具）运行时会用到
-  MATCH_STATUS_LABELS: { matched: '匹配', unmatched: '接近', rejected: '不匹配' },
   getResume: (...args: unknown[]) => getResumeMock(...args),
   // CRUD 桩（冒烟测试不触发）
   updateResume: vi.fn(),
@@ -40,10 +38,6 @@ vi.mock('@/api/recruitingOperator', () => ({
   deleteInvitation: vi.fn(),
   // 企微通知留痕（2026-09-01，邀约信息 tab 底部留痕区）
   listResumeNotifyLogs: (...args: unknown[]) => listResumeNotifyLogsMock(...args),
-  // 中文标签常量（新 tab 子组件模板直接引用）
-  COMM_DIRECTIONS: { out: '发出', in: '收到' },
-  COMM_CHANNELS: { boss: 'BOSS 直聘', wecom: '企业微信', phone: '电话', other: '其他' },
-  INVITATION_STATUSES: { pending: '待确认', confirmed: '已确认', done: '已到面', noshow: '未到面', cancelled: '已取消' },
 }))
 
 import ResumeDetail from '@/components/recruiting/ResumeDetail.vue'

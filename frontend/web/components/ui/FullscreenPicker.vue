@@ -3,7 +3,7 @@
   <button
     type="button"
     class="text-gray-400 hover:text-primary-600 p-0.5 rounded transition-colors"
-    title="全屏选择"
+    :title="$t('common.ui.fullscreenSelect')"
     @click="open"
   >
     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -26,8 +26,8 @@
         <div class="flex items-center gap-2 flex-shrink-0">
           <button type="button"
             class="px-3 py-1 text-xs bg-primary-600 text-white rounded hover:bg-primary-700"
-            @click="close">完成</button>
-          <button type="button" class="text-gray-400 hover:text-gray-600 p-1" title="关闭 (Esc)" @click="close">
+            @click="close">{{ $t('common.ui.done') }}</button>
+          <button type="button" class="text-gray-400 hover:text-gray-600 p-1" :title="$t('common.ui.closeEsc')" @click="close">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
             </svg>
@@ -44,8 +44,8 @@
 
       <!-- 底部状态栏 -->
       <div class="flex items-center justify-between px-4 py-1 border-t border-gray-200 text-[11px] text-gray-400 flex-shrink-0">
-        <span>已选 {{ selectedCount }} 项</span>
-        <span>Esc 关闭</span>
+        <span>{{ $t('common.ui.selectedCount', { count: selectedCount }) }}</span>
+        <span>{{ $t('common.ui.escClose') }}</span>
       </div>
     </div>
   </Teleport>

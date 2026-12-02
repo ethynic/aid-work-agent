@@ -1,7 +1,7 @@
 <template>
   <div class="page-container bg-canvas">
     <AppHeader
-      title="回复风格"
+      :title="$t('saasTenant.replyStyle.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -14,21 +14,21 @@
         <div class="page-toolbar-left">
           <BaseInput
             v-model="searchQuery"
-            placeholder="搜索风格名称..."
+            :placeholder="$t('saasTenant.replyStyle.searchPlaceholder')"
             size="sm"
             class="w-80"
             @keyup.enter="handleClientSearch"
           />
-          <BaseButton size="sm" @click="handleClientSearch">搜索</BaseButton>
+          <BaseButton size="sm" @click="handleClientSearch">{{ $t('common.button.search') }}</BaseButton>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton @click="openCreate">新增风格</BaseButton>
+          <BaseButton @click="openCreate">{{ $t('saasTenant.replyStyle.addStyle') }}</BaseButton>
         </div>
       </div>
 
-      <!-- 帮助文案与《智能体后台操作指引》8.5 同步：回复风格能力变化时须同步更新 -->
+      <!-- 帮助文案与《智能体后台操作指引》8.5 同步：回复风格能力变化时须同步更新（i18n 抽词，中英 locale 同步改） -->
       <p class="text-xs text-muted mb-3">
-        系统预置「拟人风格」：像真人同事一样对话，隐藏 AI 工作过程。如需定制回复风格，可在「我的数字员工 → 定制」的扩展提示词中描述。新增的自定义风格暂无法关联到数字员工使用，该能力后续完善。
+        {{ $t('saasTenant.replyStyle.helpText') }}
       </p>
 
       <!-- 风格列表 -->
@@ -40,7 +40,7 @@
         <template #name="{ row }">
           <div>
             <span class="text-default font-medium cursor-pointer hover:text-primary-600" @click="row.is_system ? openView(row) : openEdit(row)">{{ row.name }}</span>
-            <BaseBadge v-if="row.is_system" intent="info" class="ml-2">系统</BaseBadge>
+            <BaseBadge v-if="row.is_system" intent="info" class="ml-2">{{ $t('saasTenant.replyStyle.systemBadge') }}</BaseBadge>
           </div>
         </template>
         <template #description="{ row }">
@@ -48,16 +48,16 @@
         </template>
         <template #version="{ row }">
           <span class="text-muted text-sm">v{{ row.version }}　</span>
-          <button type="button" class="ml-1 text-xs text-primary-600 hover:text-primary-700 cursor-pointer" @click.stop="openVersions(row)">历史版本▼</button>
+          <button type="button" class="ml-1 text-xs text-primary-600 hover:text-primary-700 cursor-pointer" @click.stop="openVersions(row)">{{ $t('saasTenant.replyStyle.versionHistory') }}</button>
         </template>
         <template #actions="{ row }">
           <div class="flex items-center justify-center gap-1 whitespace-nowrap">
-            <BaseButton intent="ghost" size="sm" class="text-xs" @click="openEdit(row)">编辑</BaseButton>
-            <BaseButton v-if="!row.is_system" intent="danger-ghost" size="sm" class="text-xs" @click.stop="handleDelete(row)">删除</BaseButton>
+            <BaseButton intent="ghost" size="sm" class="text-xs" @click="openEdit(row)">{{ $t('common.button.edit') }}</BaseButton>
+            <BaseButton v-if="!row.is_system" intent="danger-ghost" size="sm" class="text-xs" @click.stop="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
           </div>
         </template>
         <template #empty>
-          <div class="text-center py-8 text-muted">暂无回复风格</div>
+          <div class="text-center py-8 text-muted">{{ $t('saasTenant.replyStyle.empty') }}</div>
         </template>
       </BaseTable>
       </div>
@@ -73,34 +73,34 @@
     </div>
 
     <!-- 新增/编辑弹窗 -->
-    <BaseModal v-model="showEditor" :title="editorMode === 'create' ? '新增回复风格' : editorMode === 'edit' ? '编辑回复风格' : '查看回复风格'" size="lg" :mode="editorMode">
+    <BaseModal v-model="showEditor" :title="editorTitle" size="lg" :mode="editorMode">
       <div class="space-y-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">风格标识 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.replyStyle.editor.styleId') }} <span class="text-danger-500">*</span></label>
           <BaseInput
             v-model="editorForm.style_id"
             :disabled="editorMode !== 'create'"
-            placeholder="如 professional（创建后不可修改）"
+            :placeholder="$t('saasTenant.replyStyle.editor.styleIdPlaceholder')"
           />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">风格名称 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.replyStyle.editor.styleName') }} <span class="text-danger-500">*</span></label>
           <BaseInput
             v-model="editorForm.name"
             :disabled="editorMode === 'view'"
-            placeholder="如 专业助手"
+            :placeholder="$t('saasTenant.replyStyle.editor.styleNamePlaceholder')"
           />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">风格描述</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.replyStyle.editor.styleDesc') }}</label>
           <BaseInput
             v-model="editorForm.description"
             :disabled="editorMode === 'view'"
-            placeholder="简短描述风格特点"
+            :placeholder="$t('saasTenant.replyStyle.editor.styleDescPlaceholder')"
           />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">风格内容 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.replyStyle.editor.styleContent') }} <span class="text-danger-500">*</span></label>
           <MyTextarea
             v-model="editorForm.content"
             :rows="14"
@@ -109,21 +109,21 @@
             enable-preview
             :min-height="'400px'"
             :disabled="editorMode === 'view'"
-            placeholder="## 回复风格指南\n\n..."
+            :placeholder="$t('saasTenant.replyStyle.editor.styleContentPlaceholder')"
           />
         </div>
       </div>
       <template v-if="editorMode !== 'view'" #footer>
-        <BaseButton intent="secondary" @click="showEditor = false">取消</BaseButton>
-        <BaseButton @click="handleSave" :disabled="saving">{{ saving ? '保存中...' : '保存' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showEditor = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton @click="handleSave" :disabled="saving">{{ saving ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
       </template>
       <template v-else #footer>
-        <BaseButton intent="secondary" @click="showEditor = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="showEditor = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 版本历史弹窗 -->
-    <BaseModal v-model="showVersions" :title="`版本历史：${versionsStyleName}`" size="lg" mode="view">
+    <BaseModal v-model="showVersions" :title="$t('saasTenant.replyStyle.versions.title', { name: versionsStyleName })" size="lg" mode="view">
       <div class="space-y-2">
         <div
           v-for="v in versions"
@@ -132,22 +132,22 @@
         >
           <div class="flex items-center gap-3">
             <span class="font-mono text-sm text-default">{{ formatTimeSec(v.created_at) }}</span>
-            <BaseBadge v-if="v.is_active" intent="success">当前</BaseBadge>
+            <BaseBadge v-if="v.is_active" intent="success">{{ $t('saasTenant.replyStyle.versions.current') }}</BaseBadge>
           </div>
           <div class="flex items-center gap-2">
-            <BaseButton intent="ghost" size="sm" @click="openViewVersion(v)">查看</BaseButton>
+            <BaseButton intent="ghost" size="sm" @click="openViewVersion(v)">{{ $t('saasTenant.replyStyle.versions.view') }}</BaseButton>
             <BaseButton
               v-if="!v.is_active && !versionsIsSystem"
               intent="ghost"
               size="sm"
               @click="handleActivate(v.version)"
-            >激活</BaseButton>
+            >{{ $t('saasTenant.replyStyle.versions.activate') }}</BaseButton>
           </div>
         </div>
-        <div v-if="versions.length === 0" class="text-center py-4 text-muted">暂无版本记录</div>
+        <div v-if="versions.length === 0" class="text-center py-4 text-muted">{{ $t('saasTenant.replyStyle.versions.empty') }}</div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showVersions = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="showVersions = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -155,6 +155,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import { usePageContext } from '@/composables/usePageContext'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -172,6 +173,7 @@ import {
 } from '@/api/replyStyle'
 
 const toast = useToast()
+const { t } = useI18n()
 
 // 侧边栏控制
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
@@ -211,17 +213,23 @@ function handleClientSearch() {
   currentPage.value = 1
 }
 
-const columns: { key: string; label: string; width?: string; thAlign?: 'left' | 'center' | 'right' }[] = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'name', label: '名称' },
-  { key: 'description', label: '描述' },
-  { key: 'version', label: '版本', width: '160px' },
-  { key: 'actions', label: '操作', width: '140px', thAlign: 'center' },
-]
+const columns = computed<{ key: string; label: string; width?: string; thAlign?: 'left' | 'center' | 'right' }[]>(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'name', label: t('saasTenant.replyStyle.column.name') },
+  { key: 'description', label: t('saasTenant.replyStyle.column.description') },
+  { key: 'version', label: t('saasTenant.replyStyle.column.version'), width: '160px' },
+  { key: 'actions', label: t('common.table.actions'), width: '140px', thAlign: 'center' },
+])
 
 // 编辑器
 const showEditor = ref(false)
 const editorMode = ref<'create' | 'edit' | 'view'>('create')
+const editorTitle = computed(() =>
+  editorMode.value === 'create'
+    ? t('saasTenant.replyStyle.editor.titleCreate')
+    : editorMode.value === 'edit'
+      ? t('saasTenant.replyStyle.editor.titleEdit')
+      : t('saasTenant.replyStyle.editor.titleView'))
 const editorForm = ref({ style_id: '', name: '', description: '', content: '' })
 const saving = ref(false)
 const editingStyleId = ref('')
@@ -238,7 +246,7 @@ async function loadStyles() {
     const res = await listStyles()
     styles.value = res.styles || []
   } catch (e: any) {
-    toast.error(e.message || '加载风格列表失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.loadFailed'))
   }
 }
 
@@ -263,7 +271,7 @@ async function openEdit(row: any) {
     editingStyleId.value = s.style_id
     showEditor.value = true
   } catch (e: any) {
-    toast.error(e.message || '获取风格详情失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.detailFailed'))
   }
 }
 
@@ -281,7 +289,7 @@ async function openView(row: any) {
     editingStyleId.value = s.style_id
     showEditor.value = true
   } catch (e: any) {
-    toast.error(e.message || '获取风格详情失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.detailFailed'))
   }
 }
 
@@ -301,7 +309,7 @@ async function handleSave() {
   if (saving.value) return
   const form = editorForm.value
   if (!form.style_id || !form.name || !form.content) {
-    toast.error('请填写必填项')
+    toast.error(t('saasTenant.replyStyle.toast.requiredMissing'))
     return
   }
   saving.value = true
@@ -313,32 +321,32 @@ async function handleSave() {
         description: form.description || undefined,
         content: form.content,
       })
-      toast.success('创建成功')
+      toast.success(t('saasTenant.replyStyle.toast.created'))
     } else {
       await updateStyle(editingStyleId.value, {
         name: form.name,
         description: form.description || undefined,
         content: form.content,
       })
-      toast.success('更新成功')
+      toast.success(t('saasTenant.replyStyle.toast.updated'))
     }
     showEditor.value = false
     await loadStyles()
   } catch (e: any) {
-    toast.error(e.message || '保存失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.saveFailed'))
   } finally {
     saving.value = false
   }
 }
 
 async function handleDelete(row: any) {
-  if (!confirm(`确定删除风格"${row.name}"？所有版本将被删除。`)) return
+  if (!confirm(t('saasTenant.replyStyle.confirm.deleteStyle', { name: row.name }))) return
   try {
     await deleteStyle(row.style_id)
-    toast.success('删除成功')
+    toast.success(t('saasTenant.replyStyle.toast.deleted'))
     await loadStyles()
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.deleteFailed'))
   }
 }
 
@@ -351,24 +359,24 @@ async function openVersions(row: any) {
     versions.value = res.versions || []
     showVersions.value = true
   } catch (e: any) {
-    toast.error(e.message || '获取版本历史失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.versionsFailed'))
   }
 }
 
 const activating = ref(false)
 async function handleActivate(version: number) {
   if (activating.value) return
-  if (!confirm(`确定激活 v${version}？当前版本将被替换。`)) return
+  if (!confirm(t('saasTenant.replyStyle.confirm.activateVersion', { version }))) return
   activating.value = true
   try {
     await activateVersion(versionsStyleId.value, version)
-    toast.success('已激活')
+    toast.success(t('saasTenant.replyStyle.toast.activated'))
     // 刷新版本列表
     const res = await listVersions(versionsStyleId.value)
     versions.value = res.versions || []
     await loadStyles()
   } catch (e: any) {
-    toast.error(e.message || '激活失败')
+    toast.error(e.message || t('saasTenant.replyStyle.toast.activateFailed'))
   } finally {
     activating.value = false
   }

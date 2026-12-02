@@ -23,7 +23,7 @@
           :disabled="uploading"
           @click="triggerFileInput"
         >
-          {{ uploading ? '上传中...' : (modelValue ? '更换' : '上传') }}
+          {{ uploading ? $t('common.ui.uploading') : (modelValue ? $t('common.ui.replace') : $t('common.button.upload')) }}
         </BaseButton>
         <BaseButton
           v-if="modelValue"
@@ -32,10 +32,10 @@
           :disabled="uploading"
           @click="handleDelete"
         >
-          删除
+          {{ $t('common.button.delete') }}
         </BaseButton>
       </div>
-      <p class="text-xs text-muted">建议尺寸 200x200，支持 JPG/PNG/WebP/SVG，≤1MB</p>
+      <p class="text-xs text-muted">{{ $t('common.logo.hint') }}</p>
     </div>
 
     <!-- 隐藏的文件输入 -->
@@ -51,6 +51,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { uploadTenantLogo } from '@/api/saasTenant'
 
@@ -64,6 +65,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [fileId: string | null]
 }>()
+
+const { t } = useI18n()
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const downloadUrl = ref<string | null>(null)
@@ -101,13 +104,13 @@ async function handleFileChange(e: Event) {
   // 校验扩展名
   const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
   if (!ALLOWED_EXTS.includes(ext)) {
-    alert(`不支持的图片格式（仅支持 ${ALLOWED_EXTS.join('/')}）`)
+    alert(t('common.logo.unsupportedFormat', { exts: ALLOWED_EXTS.join('/') }))
     return
   }
 
   // 校验大小
   if (file.size > MAX_SIZE) {
-    alert(`文件过大（上限 ${MAX_SIZE / 1024 / 1024}MB）`)
+    alert(t('common.logo.fileTooLarge', { max: MAX_SIZE / 1024 / 1024 }))
     return
   }
 
@@ -117,10 +120,10 @@ async function handleFileChange(e: Event) {
     if (res.success && res.file_id) {
       emit('update:modelValue', res.file_id)
     } else {
-      alert(res.error || '上传失败')
+      alert(res.error || t('common.ui.uploadFailed'))
     }
   } catch (err: any) {
-    alert(err.message || '上传失败')
+    alert(err.message || t('common.ui.uploadFailed'))
   } finally {
     uploading.value = false
   }

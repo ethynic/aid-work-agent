@@ -65,6 +65,8 @@ export default {
   },
 
   sync: {
+    lyjyEmploymentTitle: 'Employment Data Sync',
+    sccyPolicyTitle: 'Startup Policy Sync',
     sourceNotFoundTitle: 'The "{title}" data source is not enabled for this tenant',
     sourceNotFoundBody: 'Please ask the platform administrator to enable it in the admin portal under "Enterprise -> Data Sources" before using this page.',
     settingsTitle: 'Sync Settings',
@@ -310,6 +312,7 @@ export default {
     aiOptimize: 'AI Optimize',
     sectionPlaceholder: 'Enter content for {key}...',
     noPlaceholder: 'No {ph} placeholders detected in the template. Add placeholders like {ex} and the editing area will appear below.',
+    phTokenName: 'varname',
     createDialog: {
       idPlaceholder: 'e.g. after-sales-v2',
       namePlaceholder: 'e.g. After-sales Assistant',
