@@ -64,4 +64,5 @@
 
 ## 7. 已知缺口与遗留
 
-- （执行中记录）
+- （B1 甄别，2026-12-02）`src/api/work_reports.py` / `work_outcomes.py` 的 `HTTPException(detail=中文)` 无 `error_code`，且前端 `alert(e.message)` / errorMessage 会把中文 detail 原样展示（PersonalDailyReport / WorkOutcomes / ReportPushSettings 三个入口）。后续批次按 i18n.md §2.4 补 error_code 四处登记，或用户裁决豁免
+- （B1 遗留）工作日报/成果页渠道分布徽章 label 依赖 `api/enums.ts` 中文映射（`getChatRecordSourceTypeInfo`），随 B13 枚举批次处理；en locale 下报告页布局目测走查留待验收阶段（§6）
