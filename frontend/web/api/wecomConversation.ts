@@ -35,7 +35,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   })
   const value = await response.json().catch(() => ({}))
   if (!response.ok || value.success === false) {
-    throw new Error(value.error || value.detail || `请求失败（${response.status}）`)
+    throw Object.assign(new Error(value.error || value.detail || `请求失败（${response.status}）`), {
+      code: value.code || value.error_code,
+    })
   }
   return (value.data ?? {}) as T
 }

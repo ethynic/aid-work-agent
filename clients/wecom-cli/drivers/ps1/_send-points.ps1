@@ -249,6 +249,127 @@ function Write-WeComTitleCopyTrace($Clock, [string]$Phase, $Copy, $Sequence, [sw
     Write-WeComCopyTrace $Clock 'title_copy' $Phase $Copy $Sequence -WithFocus:$WithFocus
 }
 
+function Get-WeComTitleWindowCrop([IntPtr]$Hwnd, $Main, [Drawing.Rectangle]$Region) {
+    if (-not ('WeComTitleCapture' -as [type])) {
+        Add-Type -ReferencedAssemblies 'System.dll', 'System.Core.dll', 'System.Drawing.dll' -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+public static class WeComTitleCapture {
+    [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+
+    public static Bitmap Crop(IntPtr hwnd, int width, int height, Rectangle region) {
+        // PrintWindow can wait for the target. A late render must not delay or persist evidence.
+        Task<Bitmap> capture = Task.Run(() => {
+            using (var window = new Bitmap(width, height, PixelFormat.Format24bppRgb)) {
+                using (var graphics = Graphics.FromImage(window)) {
+                    IntPtr dc = graphics.GetHdc();
+                    try {
+                        if (!PrintWindow(hwnd, dc, 2)) return null;
+                    } finally { graphics.ReleaseHdc(dc); }
+                }
+                // A fully black render provides no evidence and must not be mistaken for a captured title.
+                foreach (int row in new[] { region.Top + region.Height / 4, region.Top + region.Height / 2, region.Top + region.Height * 3 / 4 }) {
+                    for (int x = region.Left; x < region.Right; x++) {
+                        if ((window.GetPixel(x, row).ToArgb() & 0x00ffffff) != 0)
+                            return window.Clone(region, PixelFormat.Format24bppRgb);
+                    }
+                }
+                return null;
+            }
+        });
+        if (capture.Wait(750)) return capture.Result;
+        capture.ContinueWith(completed => {
+            if (completed.Status == TaskStatus.RanToCompletion && completed.Result != null)
+                completed.Result.Dispose();
+        });
+        return null;
+    }
+}
+'@
+    }
+    return [WeComTitleCapture]::Crop($Hwnd, $Main.W, $Main.H, $Region)
+}
+
+function Test-WeComTitleScreenshotWindow([IntPtr]$Hwnd, $Main, [int]$Dpi) {
+    if (-not [WeComWin32]::IsWindow($Hwnd) -or [WeComWin32]::GetDpiForWindow($Hwnd) -ne $Dpi) { return $false }
+    $current = Get-WeComWindowInfo $Hwnd
+    return ($current.Pid -eq $Main.Pid -and $current.X -eq $Main.X -and $current.Y -eq $Main.Y -and
+        $current.W -eq $Main.W -and $current.H -eq $Main.H)
+}
+
+function Save-WeComTitleCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$ScreenX, [int]$ScreenY, [string]$Scope) {
+    if (-not $script:DriverLogPath) { return }
+    try {
+        if ($Dpi -le 0 -or -not (Test-WeComTitleScreenshotWindow $Hwnd $Main $Dpi)) { throw 'geometry_changed' }
+        Add-Type -AssemblyName System.Drawing
+        $scale = $Dpi / 96.0
+        $left = [int]$Point.divider_x
+        $height = [Math]::Min($Main.H, [int][Math]::Ceiling(64 * $scale))
+        $region = [Drawing.Rectangle]::new($left, 0, $Main.W - $left, $height)
+        $windowX = $ScreenX - $Main.X
+        $windowY = $ScreenY - $Main.Y
+        if (-not $region.Contains($windowX, $windowY)) { throw 'point_outside_title' }
+        # Render only the original HWND. A desktop fallback could include another app or a pop-up.
+        $crop = Get-WeComTitleWindowCrop $Hwnd $Main $region
+        if ($null -eq $crop) { throw 'render_failed' }
+        try {
+            if (-not (Test-WeComTitleScreenshotWindow $Hwnd $Main $Dpi)) { throw 'geometry_changed' }
+            $leftMargin = [int][Math]::Ceiling(18 * $scale)
+            $topMargin = [int][Math]::Ceiling(36 * $scale)
+            $markX = $windowX - $left + $leftMargin
+            $markY = $windowY + $topMargin
+            $file = 'title-copy-failure-' + $Scope + '-' + [Guid]::NewGuid().ToString('N') + '.png'
+            $path = Join-Path (Split-Path -Parent $script:DriverLogPath) $file
+            $image = [Drawing.Bitmap]::new($region.Width + $leftMargin, $region.Height + $topMargin)
+            try {
+                $graphics = [Drawing.Graphics]::FromImage($image)
+                try {
+                    $pen = [Drawing.Pen]::new([Drawing.Color]::Firebrick, [single][Math]::Ceiling(2 * $scale))
+                    try {
+                        $graphics.Clear([Drawing.Color]::White)
+                        $graphics.DrawImageUnscaled($crop, $leftMargin, $topMargin)
+                        $graphics.DrawString("Click in window ($windowX, $windowY)", [Drawing.SystemFonts]::MessageBoxFont,
+                            [Drawing.Brushes]::Firebrick, [single]4, [single]3)
+                        # The gutter guides and open center leave the clicked title pixels visible.
+                        $graphics.DrawLine($pen, $markX, $topMargin - [int][Math]::Ceiling(12 * $scale), $markX, $topMargin - 2)
+                        $graphics.DrawLine($pen, 2, $markY, $leftMargin - 2, $markY)
+                        $radius = [int][Math]::Ceiling(16 * $scale)
+                        $arm = [int][Math]::Ceiling(5 * $scale)
+                        foreach ($directionX in @(-1, 1)) {
+                            foreach ($directionY in @(-1, 1)) {
+                                $cornerX = $markX + $directionX * $radius
+                                $cornerY = $markY + $directionY * $radius
+                                $endX = $cornerX + $directionX * $arm
+                                $endY = $cornerY + $directionY * $arm
+                                if ($endX -lt $leftMargin -or $endX -ge $image.Width -or
+                                        $endY -lt $topMargin -or $endY -ge $image.Height) { continue }
+                                $graphics.DrawLine($pen, $cornerX, $cornerY, $endX, $cornerY)
+                                $graphics.DrawLine($pen, $cornerX, $cornerY, $cornerX, $endY)
+                            }
+                        }
+                    } finally { $pen.Dispose() }
+                } finally { $graphics.Dispose() }
+                $image.Save($path, [Drawing.Imaging.ImageFormat]::Png)
+            } finally { $image.Dispose() }
+        } finally { $crop.Dispose() }
+        Write-DriverLog ('title_copy phase=screenshot_saved scope=' + $Scope + ' file=' + $file + ' dpi=' + $Dpi +
+            ' crop_window_xywh=' + ($region.X, $region.Y, $region.Width, $region.Height -join ',') +
+            ' click_screen_xy=' + ($ScreenX, $ScreenY -join ',') +
+            ' click_window_xy=' + ($windowX, $windowY -join ',') + ' click_image_xy=' + ($markX, $markY -join ','))
+    } catch {
+        try {
+            $reason = $_.Exception.Message
+            if ($reason -notin @('geometry_changed', 'point_outside_title', 'render_failed')) { $reason = 'capture_error' }
+            Write-DriverLog ('title_copy phase=screenshot_unavailable scope=' + $Scope + ' reason=' + $reason)
+        } catch {}
+    }
+}
+
 function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
@@ -268,6 +389,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         if (-not (Test-WeComInputPoint $main $Point)) { throw 'input_point_invalid' }
         # 失败路径可能清缓存，先保留本次使用的双点供下次标定对照。
         try {
+            $copyTrace.dpi = [int][WeComWin32]::GetDpiForWindow([IntPtr]$Hwnd)
             $source = if ($Point.source -cin @('cache', 'glm')) { $Point.source } else { 'unknown' }
             Write-DriverLog ('title_copy phase=points_used elapsed_ms=' + $clock.ElapsedMilliseconds +
                 ' scope=' + $copyTrace.scope + ' main_hwnd=' + $Hwnd + ' source=' + $source +
@@ -325,6 +447,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
     } catch {
         $failure = $_.Exception.Message
         Write-WeComTitleCopyTrace $clock ($phase + '_failed') $copyTrace -WithFocus
+        if ($phase -in @('copy_chord', 'copy_read')) {
+            Save-WeComTitleCopyFailure ([IntPtr]$Hwnd) $main $Point $copyTrace.dpi $screenX $screenY $copyTrace.scope
+        }
     }
     if ($failure) {
         try { Clear-WeComCachedTitlePointOnCopyFailure -Point $Point -Failure $failure }

@@ -33,14 +33,14 @@ export default {
     tabs: {
       conversations: '会话记录',
       daily: '每日总结',
-      proxy: '监控配置',
+      proxy: '自动聊天配置',
       scheduled: '定时消息发送',
     },
   },
   center: {
     title: '企微会话',
     dailyWorkspace: '日报工作台',
-    proxyTasks: '代理任务',
+    proxyTasks: '自动聊天配置',
     autoRecordHint: '需要日报或智能体已回复的会话自动记录全部参与者消息；无人工开启/关闭流程。',
     emptyConversations: '暂无记录会话。智能体成功回复或在日报计划纳入会话后自动出现。',
     pickConversation: '请选择会话',
@@ -276,8 +276,8 @@ export default {
     noRunnerId: '提交成功但未取得执行 ID，请刷新执行记录核对',
   },
   proxy: {
-    title: '企业微信监控配置',
-    breadcrumb: '工作台 / 监控配置 / 企业微信',
+    title: '企业微信自动聊天配置',
+    breadcrumb: '工作台 / 自动聊天配置 / 企业微信',
     showDeleted: '显示已删除任务（只读）',
     create: '新建代理任务',
     stoppingHint: '停止中：等待当前批次结束',

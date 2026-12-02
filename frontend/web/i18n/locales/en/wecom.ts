@@ -29,14 +29,14 @@ export default {
     tabs: {
       conversations: 'Conversations',
       daily: 'Daily Summary',
-      proxy: 'Monitoring',
+      proxy: 'Auto Chat Settings',
       scheduled: 'Scheduled Sending',
     },
   },
   center: {
     title: 'WeCom Conversations',
     dailyWorkspace: 'Daily Summary',
-    proxyTasks: 'Monitoring Tasks',
+    proxyTasks: 'Auto Chat Settings',
     autoRecordHint: 'Conversations covered by the daily summary or replied to by an agent automatically record all participant messages; no manual toggle.',
     emptyConversations: 'No recorded conversations yet. They appear automatically after an agent replies or a daily-summary plan includes them.',
     pickConversation: 'Select a conversation',
@@ -272,8 +272,8 @@ export default {
     noRunnerId: 'Submitted but no run ID returned; refresh the run records to verify',
   },
   proxy: {
-    title: 'WeCom Monitoring Tasks',
-    breadcrumb: 'Workspace / Monitoring / WeCom',
+    title: 'WeCom Auto Chat Settings',
+    breadcrumb: 'Workspace / Auto Chat Settings / WeCom',
     showDeleted: 'Show deleted tasks (read-only)',
     create: 'New Monitoring Task',
     stoppingHint: 'Stopping: waiting for the current batch to finish',

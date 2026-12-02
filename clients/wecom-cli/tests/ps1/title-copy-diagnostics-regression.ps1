@@ -6,6 +6,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
  public static uint Sequence = 10; public static long Owner = 404; public static string Text = "old-rich-data";
+ public static uint Dpi = 96;
  public static bool FailOwnerSample;
  public static uint GetClipboardSequenceNumber() { return Sequence; }
  public static IntPtr GetClipboardOwner() {
@@ -16,7 +17,7 @@ public static class WeComWin32 {
   pid = hwnd.ToInt64() == 202 ? 7u : 49232u; return 1;
  }
  public static bool IsWindow(System.IntPtr hwnd) { return true; }
- public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+ public static uint GetDpiForWindow(IntPtr hwnd) { return Dpi; }
 }
 public static class WeComSearchFocusWin32 {
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -56,7 +57,20 @@ $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefin
     $n.Name -eq 'Get-WeComCopiedTitle' }, $true)
 $definition = $fn.Extent.Text.Replace('function Get-WeComCopiedTitle', 'function global:Get-WeComCopiedTitle').Replace('[Windows.Forms.Clipboard]', '[TitleClipboard]')
 . ([scriptblock]::Create($definition))
-function Get-WeComWindowInfo { param($Hwnd) return @{ X = 0; Y = 0; W = 1000; H = 800; Pid = 7 } }
+$script:WindowX = 0; $script:WindowY = 0; $script:MoveDuringCapture = $false
+function Get-WeComWindowInfo { param($Hwnd) return @{ X = $script:WindowX; Y = $script:WindowY; W = 1000; H = 800; Pid = 7 } }
+function Get-WeComTitleWindowCrop { param($Hwnd, $Main, $Region)
+    if ($script:CaptureFails) { throw 'private-capture-error' }
+    Assert-True ($Hwnd -eq 101 -and $Region.X -eq 400 -and $Region.Y -eq 0 -and
+        $Region.Width -eq 600 -and $Region.Height -eq (64 * [WeComWin32]::Dpi / 96)) (
+        'capture must select only the DPI-adjusted title strip of the original main window')
+    if ($CachePath) { Assert-True (Test-Path -LiteralPath $CachePath) 'capture must precede invalidating the clicked point' }
+    $bitmap = [Drawing.Bitmap]::new($Region.Width, $Region.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.Clear([Drawing.Color]::LightBlue) } finally { $graphics.Dispose() }
+    if ($script:MoveDuringCapture) { $script:WindowX++ }
+    return $bitmap
+}
 function Get-WeComPointCachePath { return $CachePath }
 function Get-WeComPlainClipboard { throw 'old clipboard must not be read' }
 function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY)
@@ -117,12 +131,15 @@ function Write-DriverLog { param($Message)
 }
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
-    [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710) {
+    [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
+    [string]$ArtifactDir, [switch]$CaptureFails) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
     [WeComSearchFocusWin32]::FailFocus = $DiagnosticFails.IsPresent
     $script:LogsFail = $LogFails.IsPresent
+    $script:CaptureFails = $CaptureFails.IsPresent
+    $script:DriverLogPath = if ($ArtifactDir) { Join-Path $ArtifactDir 'driver-log.txt' }
     $script:RemoteTakeover = $RemoteTakeover; $script:NoCopy = $NoCopy
     $script:Logs = New-Object Collections.ArrayList; $script:TitleClicks = 0; $script:Chords = 0
     $script:ClickOrder = New-Object Collections.ArrayList
@@ -156,16 +173,68 @@ $r = Run-Case $true $false
 Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 1 -and
     $r.reads -eq 0) 'another clipboard owner must not be mistaken for WeCom'
 $cache = [IO.Path]::GetTempFileName()
+$artifacts = Join-Path ([IO.Path]::GetTempPath()) ('wecom-title-copy-test-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($artifacts)
 try {
     Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
-    $r = Run-Case $false $true -CachePath $cache
+    $r = Run-Case $false $true -CachePath $cache -ArtifactDir $artifacts
     Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
         $r.chords -eq 1 -and $r.reads -eq 0 -and ($r.logs -join ';') -match
         'copy_chord_failed[^;]*seq_before=10 seq=10 first_change_observed_ms=none') 'timeout must show the unchanged sequence without accepting the title'
     Assert-True (-not (Test-Path -LiteralPath $cache) -and ($r.logs -join ';') -match
         'points_used[^;]*scope=target[^;]*source=cache window_xywh=0,0,1000,800 title_x=440 title_y=38 input_x=620 input_y=710.*copy_chord_failed') 'the failed call must retain its window and actual old points after clearing the cache'
+    $images = @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png')
+    Assert-True ($images.Count -eq 1) 'a failed Ctrl+C must leave one title crop in the current attempt directory'
+    Assert-True (($r.logs -join ';') -match ('screenshot_saved[^;]*file=' + [Regex]::Escape($images[0].Name) +
+        '[^;]*crop_window_xywh=400,0,600,64[^;]*click_window_xy=440,38[^;]*click_image_xy=58,74')) (
+        'the trace must identify the saved file and accurately map the click into it')
+    $image = [Drawing.Bitmap]::new($images[0].FullName)
+    try {
+        Assert-True ($image.Width -eq 618 -and $image.Height -eq 100 -and
+            $image.GetPixel(58, 74).ToArgb() -eq [Drawing.Color]::LightBlue.ToArgb() -and
+            $image.GetPixel(58, 62).ToArgb() -eq [Drawing.Color]::LightBlue.ToArgb() -and
+            $image.GetPixel(58, 30).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            $image.GetPixel(10, 74).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            $image.GetPixel(40, 58).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            $image.GetPixel(76, 58).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            $image.GetPixel(40, 90).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            $image.GetPixel(76, 90).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb()) (
+            'the guides and four corners must identify the click while leaving the clicked pixel and surrounding title untouched')
+    } finally { $image.Dispose() }
+
+    $r = Run-Case $false $true -ArtifactDir $artifacts -CaptureFails
+    Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.chords -eq 1 -and
+        ($r.logs -join ';') -match 'screenshot_unavailable' -and ($r.logs -join ';') -notmatch 'private-capture-error' -and
+        @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png').Count -eq 1) 'capture failure must not replace the original title-copy failure or create another image'
+    $r = Run-Case $false $false -ArtifactDir $artifacts
+    Assert-True ($r.title -eq 'Peer' -and @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png').Count -eq 1) (
+        'ordinary successful copies must not create diagnostic images')
+
+    [WeComWin32]::Dpi = 192
+    $script:WindowX = -800; $script:WindowY = -125
+    $main = Get-WeComWindowInfo 101
+    Save-WeComTitleCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
+    $highDpiFile = Get-ChildItem -LiteralPath $artifacts -Filter 'title-copy-failure-calibration-*.png'
+    $image = [Drawing.Bitmap]::new($highDpiFile.FullName)
+    try {
+        Assert-True ($image.Width -eq 636 -and $image.Height -eq 200 -and
+            $image.GetPixel(106, 149).ToArgb() -eq [Drawing.Color]::LightBlue.ToArgb() -and
+            $image.GetPixel(72, 117).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb() -and
+            ($script:Logs -join ';') -match 'dpi=192 crop_window_xywh=400,0,600,128 click_screen_xy=-330,-48 click_window_xy=470,77 click_image_xy=106,149') (
+            'DPI scaling and negative monitor coordinates must map to the correct pixel and marker')
+    } finally { $image.Dispose() }
+
+    $script:MoveDuringCapture = $true
+    Save-WeComTitleCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
+    Assert-True (@(Get-ChildItem -LiteralPath $artifacts -Filter 'title-copy-failure-calibration-*.png').Count -eq 1 -and
+        ($script:Logs -join ';') -match 'screenshot_unavailable scope=calibration reason=geometry_changed') (
+        'moving the main window during capture must not produce a misleading click marker')
 } finally {
+    [WeComWin32]::Dpi = 96
+    $script:WindowX = 0; $script:WindowY = 0; $script:MoveDuringCapture = $false
     if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
+    foreach ($imageFile in Get-ChildItem -LiteralPath $artifacts -Filter '*.png') { Remove-Item -LiteralPath $imageFile.FullName }
+    [IO.Directory]::Delete($artifacts)
 }
 $r = Run-Case $false $false 'group'
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43' -and
@@ -201,4 +270,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=11'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=15'
