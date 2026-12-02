@@ -22,7 +22,12 @@ function Open-WeComNamedChat { param($Hwnd,$Name) [void]$script:actions.Add('sea
 function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
     [void]$script:actions.Add('copy-title');return $script:title }
 function Set-WeComTextSendForeground { param($Hwnd) [void]$script:actions.Add('activate') }
-function Enter-WeComTextComposer { param($Main,$Point) [void]$script:actions.Add('click-input'); return $true }
+function Enter-WeComTextComposer { param($Main,$Point)
+    # A new driver process must load the real input type before the first click.
+    [void][WeComForegroundInput]
+    [void]$script:actions.Add('click-input')
+    return $true
+}
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
 function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Control,[switch]$AllowSelection)
@@ -52,7 +57,7 @@ $script:cachePath=Join-Path $env:TEMP ('wecom-send-test-'+[guid]::NewGuid().ToSt
 try {
     Set-Content -LiteralPath $script:cachePath -Value '{}' -Encoding UTF8
     $r=Run-Scenario $true 'Peer'
-    Assert-True ($r.failure -eq '') 'cached send should complete'
+    Assert-True ($r.failure -eq '') "cached send should complete: $($r.failure)"
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
     Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')

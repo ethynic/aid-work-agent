@@ -106,6 +106,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         }
         Throw-DriverError 'TARGET_NOT_FOUND' ('搜索默认会话标题「' + $title + '」与目标不一致，未输入或发送消息')
     }
+    Initialize-WeComForegroundInput
     if (-not (Enter-WeComTextComposer $main $currentPoint)) {
         Write-WeComTextSendTrace $sw 'composer_click_rejected'
         Throw-DriverError 'UI_CHANGED' '无法点击企业微信前台输入区，未输入或发送消息'
