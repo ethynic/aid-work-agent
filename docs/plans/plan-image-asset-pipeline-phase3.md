@@ -2,7 +2,7 @@
 
 > **反向关联**：[主计划](plan-image-asset-pipeline.md)（Phase 0+1+2 已完成）· [设计文档](../system/image-asset-pipeline-design.md) · [ideas.md 第 37 条](../ideas.md)
 > **创建日期**：2026-07-14（从主计划剥离）
-> **状态**：📋 待开发（按需启动）
+> **状态**：🔧 部分完成——wecom 渠道发图（§1.1）、wecom_kf 图片（§1.2）、HTML img tag（§1.8）、PDF inliner（§1.3 一半）与 OCR 工具（§1.5 部分）已由其他途径落地；其余方向（PPT inliner、文档解析器内嵌图、`[[IMAGE:file_id]]`、`kb://` scheme）未做，仍按需启动。
 > **实施流程**：所有非平凡任务严格遵循 [.claude/rules/dev_workflow.md](../../.claude/rules/dev_workflow.md) 的「三智能体开发流程」（开发 → 测试 → CodeReview）。
 
 ---
@@ -24,7 +24,7 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 | Markdown `file_id:` scheme 解析 | `src/tools/_image_inliner.py` | ✅ PPT/PDF inliner / HTML img / `kb://` scheme 复用模式 |
 | Agent 主循环推送 ImageRef | `src/core/agent.py` `_extract_image_refs_from_tool_result` | ✅ LLM 占位符方向复用 |
 | UnifiedResponse.images 字段 | `src/models/message.py` `get_images/set_images/add_image` | ✅ wecom 渠道直接消费 |
-| Web 端 ImageGallery + placement | `frontend/src/components/ui/ImageGallery.vue` | ✅ |
+| Web 端 ImageGallery + placement | `frontend/web/components/ui/ImageGallery.vue` | ✅ |
 | 渠道占位符渲染 | `src/channels/_image_text_renderer.py` | ✅ wecom 渠道复用 |
 
 ---
@@ -32,6 +32,8 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 ## 1. 候选方向（按预估优先级排序）
 
 ### 1.1 wecom 渠道图片消息（预估优先级：高）
+
+> ✅ **已实现**（`src/channels/wecom/adapter.py`：image 消息 + `WeComMedia` 上传 + `message.get_images()` 兜底），未按本节改造范围执行。
 
 **触发条件**：wecom 渠道客户需要图片回复（目前 wecom 渠道只发文本卡片）。
 
@@ -65,6 +67,8 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 | A. 渲染前合并 | 在调 `contains_table_or_image` / `render_markdown` 前，先把 `message.get_images()` 中的 ImageRef 追加到 md 末尾（`![{name}](file_id:{file_id})`） | 单点改造，复用现有长图路径 | 改变了 md 原文（虽然只是追加） |
 | B. 失败兜底 | 长图渲染/发送后，单独循环发送 `message.get_images()` 中未被 md 引用的图（按 file_id 差集） | 不污染 md | 多发图片消息，可能撞 wecom_kf 5 次回复限制 |
 
+> ✅ **已实现**，且实际采用**方案 B**（正文发送后遍历 `message.get_images()` 逐个上传发图，见 `src/channels/wecom_kf/adapter.py` 约 :301-332），非本文档建议的方案 A。
+
 **建议**：方案 A（更符合 wecom_kf 整段长图的设计哲学）。
 
 **估时**：0.5 天
@@ -82,9 +86,7 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 
 **估时**：2-3 天（PPT 和 PDF 可分开做）
 
-**关键决策**：
-- PPT 已有 `add_picture(path)` 模式，只需把 spec 中的 path 字段经过 inliner 处理
-- PDF 用 weasyprint，需要 inliner 支持 `<img src>` HTML syntax
+> **现状（2026-12）**：PDF inliner ✅ 已完成——`src/tools/pdf/pdf_process_tool.py` 已接入 `_image_inliner.inline_images`（md_to_pdf/html_to_pdf 路径），2026-07-15 完成，主计划 plan-image-asset-pipeline.md 有记录；PPT inliner 仍未做。注意区分：2026-09-23 完成的「PPT 图片资产接入」（ideas_finished #273，ppt_process 结构化 images 入参）是另一件事，不等同于本节的 spec 内 `file_id:` 经 inliner 解析。
 
 ---
 
@@ -111,6 +113,8 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 
 **改造范围**：
 - 实现 `src/tools/ocr/image_parser.py`（目前是空壳）
+
+> **现状（2026-12）**：`src/tools/ocr/ocr_tool.py`（PaddleOCR 文档解析）已存在，但 image_parser 的 OCR+VLM 图片内容检索链路仍未建立，本方向核心目标未落地。
 - OCR（PaddleOCR / 已有依赖）提取文字
 - VLM（多模态 LLM）生成图片描述
 - 把文字 + 描述组装成可检索 chunk，调 `attraction_retriever` 类似流程入库
@@ -154,6 +158,8 @@ Phase 3 是图片资产管线的**开放能力扩展层**，不阻塞主链路�
 ---
 
 ### 1.8 HTML img tag 支持
+
+> ✅ **已实现**（`src/tools/_image_inliner.py` 已支持 `<img src="file_id:...">` 与 `<img src="https://...">` 解析）。
 
 **触发条件**：pdf_process / weasyprint 嵌图（HTML 渲染路径）。
 

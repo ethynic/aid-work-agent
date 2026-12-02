@@ -3,6 +3,8 @@
 > 更新时间：2026-08-05
 > 当前基线：`7f387b9 重构微信搜一搜RPA为UIA定位`
 
+> **状态声明（2026-12-02）**：主线工作已于 2026-08-06 起迁至 `clients/association-client-cli/`（独立客户端 CLI 工程，沿用同套搜一搜脚本）；`clients/wechat-souyisou-rpa/` 目录 2026-08-24 后冻结。后续演进见 `docs/tools/association-profile-enrichment-design.md` 与 git 历史。本文其余内容保留为冻结前的会话交接记录。
+
 ## 当前结论
 
 微信搜一搜正式 `collect` 已完成从像素定位到 Windows UI Automation（UIA）的切换。
@@ -34,7 +36,9 @@
 这证明“UIA 双语义候选 + 物理 ClickablePoint + HWND 会话状态机”能够完成单条详情闭环，但尚未证明
 连续查询和 20 条批次稳定性。
 
-## 尚未实施：协会基础信息解析优化
+## 协会基础信息解析优化（已被取代并实施）
+
+> **状态更新（2026-12-02）**：本节所述延期事项已由 `docs/tools/association-profile-enrichment-design.md`（2026-08-24）取代并**已实施**——现行 `association_profile_extractor.py` 的 `_validate_profile` 只做字段格式校验（计数/邮箱/手机号格式），原"是否真实""是否可信"等主观内容门禁已移除。下文保留为历史延期说明，仅作背景参考。
 
 这项工作此前为了先完成微信 RPA 重构而明确延期，当前代码**尚未按用户要求优化**。官网页面采集、
 网络回退和 14 字段模型解析已经存在，但解析器仍包含严格的逐字 `evidence_quote`、同域 `source_url`、

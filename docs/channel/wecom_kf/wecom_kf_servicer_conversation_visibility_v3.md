@@ -1,7 +1,7 @@
 # 微信客服：员工-客户对话可见性方案（v3）
 
 > 日期：2026-08-29
-> 状态：**待实施设计**（v2 已作废，作废原因见 §10）
+> 状态：**已实施**（2026-08-29 开发完成，见 docs/ideas_finished.md 条目 20260829；v2 已作废，作废原因见 §10）
 > 关联：[95013 旧消息过滤方案](wecom_kf_95013_old_message_filter.md)（已落地 f07cb2ad）
 > 目标：解决「智能体看不到企业微信员工与微信客户之间人工接待期对话」的问题
 
@@ -14,12 +14,12 @@
 | 消息来源 | sync_msg origin | 当前处理 | 是否入库 |
 |---------|----------------|---------|---------|
 | 客户消息 | 3 | 走完整 agent 链路，但 state=3 / remote=4 时在 `channel_routes.py` 各分支 `continue` 跳过 | ❌ 否 |
-| 员工消息 | 5 | `channel_routes.py:1956` `origin != 3` 直接 `continue`（仅 `_tlog` 埋点） | ❌ 否 |
+| 员工消息 | 5 | `channel_routes.py` 的 origin 检查处 `origin != 3` 直接 `continue`（仅 `_tlog` 埋点） | ❌ 否 |
 | 系统事件 | 4 | 过滤 | ❌ 否（无需） |
 
 **结论**：人工接待期间客户问了什么、员工回复了什么，智能体完全不可见。会话转回智能体后，上下文重建链路（`ChannelSessionManager.is_channel_session` + `_load_channel_history` 读 `channel_messages`）读不到人工期对话，无法衔接。
 
-**与 95013 修复的关系**（已落地）：95013 方案已引入「30 分钟旧消息过滤」（`channel_routes.py:1960-1976`，`OLD_MESSAGE_MAX_AGE=1800`）和「恢复点 (0,4) 拆分」（remote=4 不调 trans、走 `update_session` + `continue`）。本方案的「已结束会话积压客户消息落库」就是在这些 remote=4 分支的 `continue` 前补落库，无需再依赖其它前置改动。
+**与 95013 修复的关系**（已落地）：95013 方案已引入「30 分钟旧消息过滤」（`OLD_MESSAGE_MAX_AGE=1800`，现已提取为公共函数 `_is_stale_kf_message`）和「恢复点 (0,4) 拆分」（remote=4 不调 trans、走 `update_session` + `continue`）。本方案的「已结束会话积压客户消息落库」就是在这些 remote=4 分支的 `continue` 前补落库，无需再依赖其它前置改动。
 
 ---
 
@@ -53,7 +53,7 @@
 ### 2.4 去重
 
 - 员工消息按 `servicer:{msgid}` 去重，复用 `_get_tenant_dedup`（TTL 3600），与客户消息 `msgid` 命名空间隔离。
-- 客户消息复用第一段循环既有的 `msgid` 去重（`channel_routes.py:2007-2011`），持久化函数内无需重复去重。
+- 客户消息复用第一段循环既有的 `msgid` 去重，持久化函数内无需重复去重。
 - 员工消息不参与客户撤回流程（`user_recall_msg` 事件只关联 origin=3 消息）。
 - DB 层 `channel_messages.message_id` 是 `msg_{uuid}` 唯一键，真正的业务去重在 Redis 层，二者不冲突。
 
@@ -65,7 +65,7 @@
 
 ## 3. 员工消息与客户消息统一的旧消息过滤（v2 遗漏，本版新增）
 
-**问题**：现有 30 分钟旧消息过滤（`channel_routes.py:1960-1976`）位于 `origin != 3` 检查（`:1956`）**之后**，只保护客户消息。员工消息（origin=5）在 `:1956` 就 `continue` 了，而员工消息收集逻辑必须放在 `:1956` 之前，导致**员工消息完全不经过 30 分钟过滤**。
+**问题**：现有 30 分钟旧消息过滤位于 `origin != 3` 检查**之后**，只保护客户消息。员工消息（origin=5）在 origin 检查处就 `continue` 了，而员工消息收集逻辑必须放在该检查之前，导致**员工消息完全不经过 30 分钟过滤**。
 
 **后果**：cursor 丢失全量重放时（95013 同款场景），3 天前的旧员工消息也会被全量拉回，`servicer:{msgid}` 去重 TTL 仅 1 小时拦不住 → 旧员工消息重复入库污染上下文。
 
@@ -83,10 +83,10 @@ def _is_stale_kf_message(msg: dict) -> bool:
         return False
 ```
 
-现有客户消息过滤（`:1960-1976`）改为调用该函数（行为不变）；员工消息收集点同步应用：
+现有客户消息过滤改为调用该函数（行为不变）；员工消息收集点同步应用：
 
 ```python
-# 位于 channel_routes.py:1955 origin 检查处
+# 位于 origin 检查处（origin != 3 分支）
 if msg.get("origin") != 3:
     # 员工消息（origin=5）：收集入库，但同样过滤 30 分钟旧消息
     if msg.get("origin") == 5 and not _is_stale_kf_message(msg):
@@ -150,8 +150,8 @@ v2 用表格逐行号穷举 continue 路径，行号随代码演进快速失效�
 | 查询状态抛异常 | 恢复点 1/2/发送前校验的 except 分支 | -- | P2 可不补（异常路径，频率低） |
 
 **不落库（合理，维持现状）**：
-- 隐藏命令（`channel_routes.py:2388`）：内部管理命令，内容敏感，不落库。
-- 转人工关键词命中（`:2460`）与客服账号到期拦截（`:2467`）：均在 `process_and_persist` 之前 `continue`，属边界场景，P2 可选落库，本版不强制。
+- 隐藏命令：内部管理命令，内容敏感，不落库。
+- 转人工关键词命中与客服账号到期拦截：均在 `process_and_persist` 之前 `continue`，属边界场景，P2 可选落库，本版不强制。
 
 **实现建议**：落库调用统一封装为 `_persist_kf_context_customer_message`，在每个 `continue` 分支前调用一次即可；语音占位符过滤在该函数内统一处理（见下）。
 
@@ -169,7 +169,7 @@ if not text or text.startswith("[语音消息"):
 
 ## 6. 前端展示（可选增强，Phase 2）
 
-外部接待客户页（`ExternalCustomerService.vue`）读取 `channel_messages` 时，若 `metadata.source` 为 `servicer` / `customer_human` / `customer_ended`，显示「人工客服」徽标等样式区分。当前不阻塞后端能力，可后置。
+外部接待客户页（`ExternalCustomerService.vue`）读取 `channel_messages` 时，若 `metadata.source` 为 `servicer` / `customer_human` / `customer_ended`，显示「人工客服」徽标等样式区分。**该前端「人工客服」徽标未实现（可选 Phase 2）**，当前不阻塞后端能力。
 
 ---
 
@@ -201,17 +201,19 @@ if not text or text.startswith("[语音消息"):
 
 ---
 
-## 9. 实施清单（本方案尚未落地）
+## 9. 已实施记录
 
-| 项 | 内容 | 依赖 |
+本方案已全部落地（2026-08-29 开发完成）。落点为 `src/saas/api/channel_routes.py`（文件已从 `src/api/` 迁至 `src/saas/api/`，正文引用的历史行号全部漂移失效，已统一改为规则化描述）：
+
+| 项 | 内容 | 状态 |
 |----|------|------|
-| 1 | 提取 `_is_stale_kf_message`，客户消息过滤改用之（§3） | 无 |
-| 2 | 员工消息收集 + 30 分钟过滤（§3） | 项 1 |
-| 3 | `_persist_kf_servicer_message`（员工消息入库） | 无 |
-| 4 | `_persist_kf_context_customer_message`（客户消息入库，参数化 source + 语音过滤） | 无 |
-| 5 | 第二段循环穿插 flush（§4.2） | 项 2/3 |
-| 6 | 各 continue 路径落库（§5） | 项 4 |
-| 7 | 单测（§7） | 项 1-6 |
+| 1 | 提取 `_is_stale_kf_message`，客户消息过滤改用之（§3） | ✅ 已落地 |
+| 2 | 员工消息收集（`servicer_msgs_to_persist`）+ 30 分钟过滤（§3） | ✅ 已落地 |
+| 3 | `_persist_kf_servicer_message`（员工消息入库） | ✅ 已落地 |
+| 4 | `_persist_kf_context_customer_message`（客户消息入库，按 `customer_human` / `customer_ended` 分支落库 + 语音占位符过滤） | ✅ 已落地 |
+| 5 | 第二段循环逐条穿插 flush（§4.2） | ✅ 已落地 |
+| 6 | 各 continue 路径落库（§5） | ✅ 已落地 |
+| 7 | 单测（§7） | ✅ 已落地 |
 
 ---
 

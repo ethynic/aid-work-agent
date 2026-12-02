@@ -3,6 +3,8 @@
 > 调研日期：2026-05-28
 > 范围：Reranking、权限控制、质量评估、Text-to-SQL、健康监控、多轮对话 RAG、文档自动同步
 
+> **现状（2026-12-02）**：P0/P1（Rerank、pre-retrieval 权限过滤、查询改写、RAGAS 质量评估）已随知识库增强 Phase 1-2 落地；P2/P3（Text-to-SQL、健康监控、文档自动同步、Query Expansion）仍未落地，落地时以本文为技术选型依据。
+
 ---
 
 ## 1. Reranking 方案

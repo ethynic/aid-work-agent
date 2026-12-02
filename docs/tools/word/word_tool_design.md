@@ -1,6 +1,6 @@
 # Word 文档处理工具设计文档
 
-> 版本: v2.0 | 创建日期: 2026-05-07 | 最后更新: 2026-05-07 | 状态: Phase 2 开发中
+> 版本: v2.0 | 创建日期: 2026-05-07 | 最后更新: 2026-05-07 | 状态: 已完成（v2 全量交付）
 
 ---
 
@@ -152,17 +152,46 @@ Word文档处理工具。所有与Word文档(.docx)相关的操作都通过本�
 
 ```python
 class WordProcessInput(BaseModel):
+    instruction: Optional[str] = Field(
+        None,
+        description="用户目的描述，如生成Word、读取、修改、格式化、对比文档。"
+                    "生成Word时建议只放目的，不要混入正文。"
+    )
+    content: Optional[str] = Field(
+        None,
+        description="待处理正文内容。生成Word时优先使用此字段传完整 Markdown 文本，"
+                    "不要把'生成一份Word'等工具指令写入正文。"
+    )
+    content_type: Optional[str] = Field(
+        None,
+        description="content 的格式类型，可选：markdown、text、auto。默认自动识别。"
+    )
+    output_name: Optional[str] = Field(
+        None,
+        description="输出文件名，可选。生成Word时可传入业务文件名。"
+    )
     context: Optional[str] = Field(
         None,
-        description="用户的原始需求描述和相关内容。"
+        description="兼容旧调用：用户的原始需求描述和相关内容。"
                     "如果要把对话中的内容转为Word，这里必须包含完整的 Markdown 文本；"
-                    "如果涉及附件操作，附件路径通过 file_paths 传入"
+                    "新调用建议改用 instruction + content。"
     )
     file_paths: Optional[List[str]] = Field(
         None,
         description="附件文件路径列表（用户上传的 .docx/.md 文件等）"
     )
 ```
+
+**字段职责**：
+
+| 字段 | 用途 |
+|------|------|
+| `instruction` | 用户目的描述（生成/读取/修改/格式化/对比），建议不混入正文 |
+| `content` | 待处理正文内容（完整 Markdown），生成 Word 场景优先使用 |
+| `content_type` | content 格式：`markdown` / `text` / `auto`，默认自动识别 |
+| `output_name` | 输出文件名（业务文件名），不传时从 Markdown 标题推断 |
+| `context` | **兼容旧调用**：用户原始需求描述和相关内容；新调用建议改用 `instruction + content`。仅传 context 时由 `_normalize_input` 做兼容拆分（识别其中 Markdown 正文作为 content、前缀作为 instruction） |
+| `file_paths` | 附件文件路径列表（用户上传的 .docx/.md 文件等） |
 
 Agent **不传** `task` 和 `params`，操作类型和参数完全由内部 LLM 决定。
 

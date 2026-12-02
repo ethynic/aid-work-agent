@@ -1,5 +1,7 @@
 # 租户间知识库共享设计
 
+> 本设计已落地，为共享检索的权威文档。后续演进（自有栏目三态授权、resolve_category_scope 收口）见 [subagent-kb-category-authorization-design.md](subagent-kb-category-authorization-design.md)。
+
 ## 一、背景与目标
 
 企业智能体平台的多租户 SaaS 模式中，各租户（企业）自行维护自己的知识库（按 `knowledge_categories` 分类、文档存 `documents` 表）。实际业务中存在**知识复用**需求：某租户（A）整理好的高质量知识库，其他租户（B）也希望能在自己的数字员工问答中检索到，而不必重复上传整理。
@@ -65,7 +67,7 @@ KnowledgeBaseTool.execute  (src/tools/knowledge/knowledge_base_tool.py)
 ### 3.3 知识库工具与 Prompt 注入
 
 - `KnowledgeBaseTool`（`knowledge_base_search`）：入参 `query/top_k/source_type`，`source_type` 由 LLM 从 prompt 注入的清单中选择。
-- `_load_knowledge_sources()`（`src/core/agent.py`）：读 `SubagentKnowledgeSourceDB.get(tenant_id, subagent_name)`，注入 `## 可用知识库` 清单，提示 LLM 传入正确的 `source_type`。
+- `_load_knowledge_sources()`（已迁至 `src/services/agent_runner/runtime/prompt_sources.py`，原位于 `src/core/agent.py`）：读 `SubagentKnowledgeSourceDB.get(tenant_id, subagent_name)`，注入 `## 可用知识库` 清单，提示 LLM 传入正确的 `source_type`。
 
 ### 3.4 管理后台
 
@@ -139,7 +141,7 @@ CREATE TABLE IF NOT EXISTS tenant_knowledge_shares (
 | 文件 | 变更 |
 |------|------|
 | `deploy/init-postgres.sql` | 新增 `tenant_knowledge_shares` 建表语句 |
-| `deploy/db_update.sql` | 追加 `CREATE TABLE IF NOT EXISTS tenant_knowledge_shares ...`（注释注明日期与说明） |
+| `deploy/db_update.yaml` | 追加一个带 `datetime` 的增量块：`CREATE TABLE IF NOT EXISTS tenant_knowledge_shares ...`（remark 注明日期与说明，SQL 幂等） |
 
 ## 六、检索链路改造
 
@@ -203,7 +205,7 @@ WHERE d.tenant_id = %s                                  -- 本租户全部
 
 ### 6.4 system prompt 注入改造
 
-`_load_knowledge_sources()`（`src/core/agent.py`）解析 sources 时区分来源：
+`_load_knowledge_sources()`（`src/services/agent_runner/runtime/prompt_sources.py`）解析 sources 时区分来源：
 - 本租户项：`- product（商品库）`
 - 共享项：`- industry（A公司 · 行业库）`（`owner_tenant_id` 查 `tenants` 表转公司名，查不到用租户 ID 兜底）
 
@@ -288,7 +290,7 @@ WHERE d.tenant_id = %s                                  -- 本租户全部
 
 | 文件 | 改动类型 |
 |------|---------|
-| `deploy/init-postgres.sql` / `deploy/db_update.sql` | 新增 `tenant_knowledge_shares` 表 |
+| `deploy/init-postgres.sql` / `deploy/db_update.yaml` | 新增 `tenant_knowledge_shares` 表（init 全量建表 + db_update.yaml datetime 增量块） |
 | `src/db/tenant_knowledge_share_db.py`（新增） | 共享授权 DB 层：get/set（全量覆盖）/delete/list + 校验 |
 | `src/saas/api/knowledge_share.py`（新增） | 共享授权 API（§7.1）。注：知识库关联 API 现位于 `src/api/subagent_knowledge_source.py`（路由 `/api/saas/tenant/subagent-knowledge`） |
 | `src/db/subagent_knowledge_source_db.py` | sources 项透传 `owner_tenant_id`（轻微调整，无 DDL） |
@@ -296,7 +298,7 @@ WHERE d.tenant_id = %s                                  -- 本租户全部
 | `src/knowledge/retriever/hybrid_retriever.py` | 检索范围支持 `shared_ranges` |
 | `src/knowledge/vector_db/vector_db.py` | 向量检索 SQL 范围化 |
 | `src/tools/knowledge/knowledge_base_tool.py` | 单条 SQL 取启用清单与有效授权交集、生成 `shared_ranges`，标题回查范围化 |
-| `src/core/agent.py` | `_load_knowledge_sources` 共享项注入（`ToolExecutionContext.subagent_id` 已存在，无需改 `src/tools/context.py`） |
+| `src/services/agent_runner/runtime/prompt_sources.py` | `_load_knowledge_sources` 共享项注入（原位于 `src/core/agent.py`，已迁移；`ToolExecutionContext.subagent_id` 已存在，无需改 `src/tools/context.py`） |
 | `src/knowledge/api.py` | `/documents/{doc_id}/download` 增加租户/共享范围校验（存量漏洞修复，共享后必须） |
 | `frontend/web/api/saasPermissions.ts` | 新增共享授权 API + 知识库关联 API 支持 owner |
 | `frontend/web/components/saas/TenantMgmt.vue` | basic 接入弹框 + 知识库关联弹框扩展 |

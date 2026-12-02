@@ -141,7 +141,7 @@
 | 20260710-2043 | 图片资产全链路承载能力（Phase 0+1+2） | **系统级横切能力**：定义图片资产（Image Asset）从来源/注册/寻址/嵌入/渲染的统一规范。 | [设计](system/image-asset-pipeline-design.md) · [主计划](plans/plan-image-asset-pipeline.md) · [Phase 3 计划](plans/plan-image-asset-pipeline-phase3.md) | — |
 | 20260522-2147 | 记忆系统 | 短期记忆（滑动窗口）+ 长期记忆（摘要压缩），会话上下文管理 | [设计](infrastructure/memory/memory_design.md) | — |
 | 20260526-1904 | 回复风格系统 | 可配置回复风格，不同场景的语气和格式控制 | [设计 v2](system/design-reply-style-management.md) | — |
-| 20260526-1709 | 对话体验优化 | SSE 流式输出优化、消息渲染改进、交互体验提升 | [设计](system/design-chat-experience-optimization.md) | — |
+| 20260526-1709 | 对话体验优化 | SSE 流式输出优化、消息渲染改进、交互体验提升 | —（文档已删除） | — |
 | 20260709-1230 | Skill 版本化触发重载 | 会话中已加载过的 skill，当 SKILL.md frontmatter `version` 提升后，强制 LLM 重新 `use_skill` 获取最新指南。 | — | — |
 | 20260706-1205 | Redis 缓存管理页 | 平台管理后台新增「Redis 缓存」页面，供平台管理员枚举、查看、搜索、删除 Redis 键值。 | [设计](system/design-redis-cache-admin.md) | — |
 | 20260710-1632 | 短信验证码 skill | ✅ 已完成开发。新增 `src/skills/sms-verification-1.0.0/` 供智能体调用，复用 `src/sms/` 通道和 `send_sms_code`/`verify_sms_code` 底层逻辑。 | — | — |
@@ -182,6 +182,7 @@
 | 20261112-1500 | 子智能体思考模式排查与批量关闭（enable_thinking） | ⛔ 已停止（关闭思考后 LLM 能力退化严重）：同日 trace 实测证伪省积分结论（轮次方差大于开关收益）且分册规划退化丢文件（12->5），4 个已关闭项当天全部回退为 provider 默认（思考开启），配置机制保留、候选清单冻结。 | [排查清单](audit/enable-thinking-review-20261112.md) | — |
 | 20261110-0916 | 提示词直达生效与一键回退 | ✅ 已完成开发；独测/CR/独立评审修复通过，合并 master，待部署宏陶场景真机验收。 | [设计](system/prompt-direct-delivery-rollback-design.md) | [计划](plans/plan-prompt-direct-delivery-rollback.md) |
 | 20260729-1434 | AI 批量视频内容生产系统 | ⛔ 已停止（我方系统生产视频成本太高，没有竞争力）：抽卡式短视频批量生成方案多轮迭代（v0.4 回归本质）后放弃；调研/PRD/MVP 设计等文档留档。 | [调研](research/ai-video-production-research.md) / [PRD](system/content-production/ai-video-production-prd.md) / [MVP设计](system/content-production/mvp-design.md) | — |
+| 20260807-2214 | 视频创作智能体 Phase 1 | 会话化视频创作、素材库/视频库/提示词库、计费，已全量落地 | [计划](plans/plan-video-agent-phase1.md) | — |
 | 20261014-boss-resume-recovery | BOSS 续筛评分与故障恢复 | ✅ 已完成开发；存量未知受管资源闭环通过独立验证，不要求Windows重启，未部署。 | [设计](system/agent-application-architecture-design.md#56-本地调用对账与同会话结束等待2026-10-20增量) / [复盘](incidents/recruiting-runtime-filter-timeout-and-resume-blocked-20261020.md) | — |
 | 20261030-1213 | AI获客交互改造：问卷瘦身 + 去邮件预览直接发送 | ✅ 已完成并部署：问卷只必问地域+行业、去预览直接发送、统一大白话汇报口径（ce5a0ec3c），57 单测绿。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
 | 20261028-2200 | AI获客业务数据页面（5 个只读列表页） | ✅ 已完成并部署：五表 5 个只读列表页，8 端点强制租户过滤、正文仅预览，集成测试 28 passed。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
