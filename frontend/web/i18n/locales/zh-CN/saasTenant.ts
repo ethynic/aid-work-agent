@@ -628,6 +628,66 @@ export default {
     footerPrivacy: '画面经 WebRTC 点对点加密直连，不经过服务器，仅查看、不能控制对方电脑。',
     stopWatching: '结束查看',
     retryWatch: '重新查看',
+    // B12-2：连接三步与结束态文案表（composables/useScreenViewer.ts 改 code -> key，此处渲染）
+    unnamedDevice: '未命名设备',
+    step1Label: '唤醒 Runtime',
+    step1Hint: '对方电脑靠心跳唤醒，通常几秒内应答',
+    step2Label: '建立直连',
+    step2Hint: '正在建立点对点直连，这一步还没有画面',
+    step3Label: '确认观看设备',
+    step3Hint: '已连上对方电脑，正在确认观看设备',
+    failedBusyDescription: '当前画面服务持续繁忙，连接未能建立，请稍后重新查看。',
+    ends: {
+      same_machine: {
+        title: '同一台电脑无法使用此功能',
+        description: '请在另一台电脑或手机上打开本页面后重试。',
+      },
+      machine_check_unknown: {
+        title: '无法确认是否为同一台电脑',
+        description: '出于安全考虑没有开始采集画面，可以换一台设备或换个浏览器再试。',
+      },
+      connect_failed: {
+        title: '当前网络无法直连',
+        description: '实时画面只在两台电脑之间点对点直连，不经过服务器；当前网络打不通。',
+        hint: '若浏览器弹出「本地网络访问」提示，请选择允许；未放行时同一网络内通常也无法直连。',
+      },
+      device_offline: {
+        title: 'Runtime 电脑不在线',
+        description: '对方电脑需要开机、未锁屏并保持 Runtime 在线。',
+      },
+      session_active: {
+        title: '已有窗口正在查看这台电脑',
+        description: '一台电脑同一时间只允许一路画面，请先关闭其他正在查看的窗口。',
+      },
+      runtime_stopped: {
+        title: '对方已停止画面共享',
+        description: '对方电脑上的用户停止了画面共享，可以重新查看。',
+      },
+      runtime_rejected: {
+        title: '对方拒绝了本次查看',
+        description: '对方电脑上的用户拒绝了本次查看请求，可以重新查看。',
+      },
+      runtime_offline: {
+        title: 'Runtime 连接已断开',
+        description: '对方电脑的 Runtime 中途掉线，画面中断，可以重新查看。',
+      },
+      renewal_timeout: {
+        title: '画面已自动停止',
+        description: '对方电脑连续 30 秒没有收到服务器确认，按规则自动停止了画面共享；停的只是画面，不会去动这台电脑上的任务。',
+      },
+      resource_busy: {
+        title: '画面已停止',
+        description: '对方电脑正在执行任务，资源不足，降低画质后仍然不够，已优先保证任务；任务本身不受影响，结束后可以重新查看。',
+      },
+      unsupported: {
+        title: '当前 Runtime 版本不支持实时画面',
+        description: '请升级对方电脑的 Runtime 后再试。',
+      },
+      failed: {
+        title: '画面连接已结束',
+        description: '实时画面因未知原因结束，可以重新查看。',
+      },
+    },
   },
 
   // ==================== B11-2：充值记录 ====================

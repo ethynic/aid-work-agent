@@ -54,6 +54,8 @@ export default {
     attractionTitle: '导入景点知识库结果',
     attractionSummary: '共解析 {total} 个景点，新增 {imported} 条，跳过 {skipped} 条',
     errorLabel: '错误信息：',
+    failed: '导入失败',
+    downloadTemplateFailed: '下载模板失败',
   },
   fee: {
     tabFees: '其他费用',

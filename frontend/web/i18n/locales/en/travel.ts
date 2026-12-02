@@ -51,6 +51,8 @@ export default {
     attractionTitle: 'Attraction KB Import Results',
     attractionSummary: 'Parsed {total} attractions, created {imported}, skipped {skipped}',
     errorLabel: 'Errors:',
+    failed: 'Import failed',
+    downloadTemplateFailed: 'Failed to download template',
   },
   fee: {
     tabFees: 'Other Fees',

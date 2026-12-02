@@ -65,6 +65,8 @@ export default {
   },
 
   sync: {
+    lyjyEmploymentTitle: 'Employment Data Sync',
+    sccyPolicyTitle: 'Startup Policy Sync',
     sourceNotFoundTitle: 'The "{title}" data source is not enabled for this tenant',
     sourceNotFoundBody: 'Please ask the platform administrator to enable it in the admin portal under "Enterprise -> Data Sources" before using this page.',
     settingsTitle: 'Sync Settings',

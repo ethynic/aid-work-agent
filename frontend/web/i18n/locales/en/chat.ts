@@ -236,6 +236,19 @@ export default {
     imageLoadFailed: 'Failed to load image; the file may have expired',
     pdfLoadFailed: 'Failed to load PDF preview. Please download the file to view it.',
   },
+  // B12-2: runner message projection fallback strings (utils/runnerMessages.ts rendered into chat)
+  runner: {
+    toolStart: '🔧 Calling tool [{name}]',
+    toolDone: '✅ [{name}] finished',
+    toolFailed: '{name} did not finish',
+    waitingVerification: 'The task is paused: its last result needs verification. Check the page and actual outcome before deciding how to continue; the system will not repeat actions automatically.',
+    interrupted: 'The task was interrupted and is not finished. The execution log is preserved; progress below only shows steps already taken, not the final result. You may try to continue, or contact the administrator if it cannot be recovered.',
+    completed: '✅ Task completed',
+    stopped: 'Stopped',
+    notFinished: 'Task not finished',
+    notFinishedFinal: 'Task not finished.',
+    failedRetry: 'Task execution failed ({code}). Please retry.',
+  },
   greeting: {
     // Static empty-state config (utils/sessionGreetings.ts); messages stay Chinese (input seed sent to the agent)
     default: {

@@ -233,7 +233,7 @@
   >
     <div class="bg-surface rounded-lg shadow-xl w-full max-w-sm p-5">
       <div class="text-base font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.dirty.title') }}</div>
-      <div class="text-sm text-muted mb-5">{{ guard.confirmMessage }}</div>
+      <div class="text-sm text-muted mb-5">{{ guard.confirmMessage.value }}</div>
       <div class="flex justify-end gap-2">
         <BaseButton intent="secondary" size="sm" @click="guard.confirmCancel()">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton intent="danger-ghost" size="sm" @click="handleConfirmDiscard">{{ $t('weixinMarketing.editor.dirty.discardClose') }}</BaseButton>

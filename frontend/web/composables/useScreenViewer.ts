@@ -20,6 +20,7 @@
  */
 
 import { reactive, shallowRef } from 'vue'
+import i18n from '@/i18n'
 import {
   createScreenSession,
   pollScreenSession,
@@ -64,11 +65,14 @@ export const STATS_REFRESH_HINT_MS = STATS_INTERVAL_MS
 /** 浏览器「本地网络访问」权限的候选名称（Chrome 157、Edge 156 认 local-network-access 及其拆分名） */
 const LOCAL_NETWORK_PERMISSION_NAMES = ['local-network-access', 'local-network']
 
-/** 连接三步的标签与一句说明（设计 10：建立直连时说明这一步还没有画面） */
+/**
+ * 连接三步的标签与一句说明（设计 10：建立直连时说明这一步还没有画面）。
+ * 模块级常量存 locale key（不能在模块顶层调 t()，locale 未就绪）；消费方（ScreenViewerModal）渲染时 $t()。
+ */
 export const SCREEN_VIEWER_STEPS = [
-  { label: '唤醒 Runtime', hint: '对方电脑靠心跳唤醒，通常几秒内应答' },
-  { label: '建立直连', hint: '正在建立点对点直连，这一步还没有画面' },
-  { label: '确认观看设备', hint: '已连上对方电脑，正在确认观看设备' },
+  { labelKey: 'saasTenant.screenViewer.step1Label', hintKey: 'saasTenant.screenViewer.step1Hint' },
+  { labelKey: 'saasTenant.screenViewer.step2Label', hintKey: 'saasTenant.screenViewer.step2Hint' },
+  { labelKey: 'saasTenant.screenViewer.step3Label', hintKey: 'saasTenant.screenViewer.step3Hint' },
 ] as const
 
 /** 结束态的展示键（设计 10 网页端文案表；session_active / unsupported 来自创建会话的错误码） */
@@ -87,6 +91,7 @@ export type ScreenViewerEndKey =
   | 'unsupported'
   | 'failed'
 
+/** 结束态渲染结果（key 经 i18n 取词后的展示文本） */
 export interface ScreenViewerEnd {
   key: ScreenViewerEndKey
   title: string
@@ -96,82 +101,94 @@ export interface ScreenViewerEnd {
   retryable: boolean
 }
 
-/** 结束态文案表（设计 10，逐条对应） */
-export const SCREEN_VIEWER_ENDS: Record<Exclude<ScreenViewerEndKey, 'viewer_closed'>, ScreenViewerEnd> = {
+/** 结束态文案表条目（模块级常量存 locale key；渲染时经 buildEnd 取词） */
+interface ScreenViewerEndEntry {
+  key: ScreenViewerEndKey
+  titleKey: string
+  descriptionKey: string
+  hintKey?: string
+  retryable: boolean
+}
+
+/** 结束态文案表（设计 10，逐条对应；存 locale key，渲染时经 buildEnd 取词） */
+const SCREEN_VIEWER_END_KEYS: Record<Exclude<ScreenViewerEndKey, 'viewer_closed'>, ScreenViewerEndEntry> = {
   same_machine: {
     key: 'same_machine',
-    title: '同一台电脑无法使用此功能',
-    description: '请在另一台电脑或手机上打开本页面后重试。',
+    titleKey: 'saasTenant.screenViewer.ends.same_machine.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.same_machine.description',
     retryable: true,
   },
   machine_check_unknown: {
     key: 'machine_check_unknown',
-    title: '无法确认是否为同一台电脑',
-    description: '出于安全考虑没有开始采集画面，可以换一台设备或换个浏览器再试。',
+    titleKey: 'saasTenant.screenViewer.ends.machine_check_unknown.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.machine_check_unknown.description',
     retryable: true,
   },
   connect_failed: {
     key: 'connect_failed',
-    title: '当前网络无法直连',
-    description: '实时画面只在两台电脑之间点对点直连，不经过服务器；当前网络打不通。',
-    hint: '若浏览器弹出「本地网络访问」提示，请选择允许；未放行时同一网络内通常也无法直连。',
+    titleKey: 'saasTenant.screenViewer.ends.connect_failed.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.connect_failed.description',
+    hintKey: 'saasTenant.screenViewer.ends.connect_failed.hint',
     retryable: true,
   },
   device_offline: {
     key: 'device_offline',
-    title: 'Runtime 电脑不在线',
-    description: '对方电脑需要开机、未锁屏并保持 Runtime 在线。',
+    titleKey: 'saasTenant.screenViewer.ends.device_offline.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.device_offline.description',
     retryable: true,
   },
   session_active: {
     key: 'session_active',
-    title: '已有窗口正在查看这台电脑',
-    description: '一台电脑同一时间只允许一路画面，请先关闭其他正在查看的窗口。',
+    titleKey: 'saasTenant.screenViewer.ends.session_active.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.session_active.description',
     retryable: true,
   },
   runtime_stopped: {
     key: 'runtime_stopped',
-    title: '对方已停止画面共享',
-    description: '对方电脑上的用户停止了画面共享，可以重新查看。',
+    titleKey: 'saasTenant.screenViewer.ends.runtime_stopped.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.runtime_stopped.description',
     retryable: true,
   },
   runtime_rejected: {
     key: 'runtime_rejected',
-    title: '对方拒绝了本次查看',
-    description: '对方电脑上的用户拒绝了本次查看请求，可以重新查看。',
+    titleKey: 'saasTenant.screenViewer.ends.runtime_rejected.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.runtime_rejected.description',
     retryable: true,
   },
   runtime_offline: {
     key: 'runtime_offline',
-    title: 'Runtime 连接已断开',
-    description: '对方电脑的 Runtime 中途掉线，画面中断，可以重新查看。',
+    titleKey: 'saasTenant.screenViewer.ends.runtime_offline.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.runtime_offline.description',
     retryable: true,
   },
   renewal_timeout: {
     key: 'renewal_timeout',
-    title: '画面已自动停止',
-    description: '对方电脑连续 30 秒没有收到服务器确认，按规则自动停止了画面共享；停的只是画面，不会去动这台电脑上的任务。',
+    titleKey: 'saasTenant.screenViewer.ends.renewal_timeout.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.renewal_timeout.description',
     retryable: true,
   },
   resource_busy: {
     key: 'resource_busy',
-    title: '画面已停止',
-    description: '对方电脑正在执行任务，资源不足，降低画质后仍然不够，已优先保证任务；任务本身不受影响，结束后可以重新查看。',
+    titleKey: 'saasTenant.screenViewer.ends.resource_busy.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.resource_busy.description',
     retryable: true,
   },
   unsupported: {
     key: 'unsupported',
-    title: '当前 Runtime 版本不支持实时画面',
-    description: '请升级对方电脑的 Runtime 后再试。',
+    titleKey: 'saasTenant.screenViewer.ends.unsupported.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.unsupported.description',
     retryable: false,
   },
   failed: {
     key: 'failed',
-    title: '画面连接已结束',
-    description: '实时画面因未知原因结束，可以重新查看。',
+    titleKey: 'saasTenant.screenViewer.ends.failed.title',
+    descriptionKey: 'saasTenant.screenViewer.ends.failed.description',
     retryable: true,
   },
 }
+
+/** 导出只读视图供测试/消费方核对 key 表 */
+export const SCREEN_VIEWER_ENDS: Readonly<Record<Exclude<ScreenViewerEndKey, 'viewer_closed'>, ScreenViewerEndEntry>> = SCREEN_VIEWER_END_KEYS
 
 /** Runtime / 服务端的结束原因 → 展示键；unknown 与空值落到 failed */
 function endKeyFromReason(reason: string | null | undefined): ScreenViewerEndKey {
@@ -360,8 +377,16 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
 
   function buildEnd(key: ScreenViewerEndKey, descriptionOverride?: string): ScreenViewerEnd | null {
     if (key === 'viewer_closed') return null
-    const base = SCREEN_VIEWER_ENDS[key]
-    return descriptionOverride ? { ...base, description: descriptionOverride } : base
+    const base = SCREEN_VIEWER_END_KEYS[key]
+    const t = i18n.global.t
+    const resolved: ScreenViewerEnd = {
+      key,
+      title: t(base.titleKey),
+      description: t(base.descriptionKey),
+      ...(base.hintKey ? { hint: t(base.hintKey) } : {}),
+      retryable: base.retryable,
+    }
+    return descriptionOverride ? { ...resolved, description: descriptionOverride } : resolved
   }
 
   /** 收尾并展示结束态；reason 为空或 viewer_closed 时不展示（用户主动结束由弹框直接关闭） */
@@ -448,7 +473,7 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     // 会话会一直占着设备——必须自己收尾：结束会话并进入可重试的结束态
     if (isStale(gen) || type !== 'start') return
     const target = session
-    finishWithKey('failed', '当前画面服务持续繁忙，连接未能建立，请稍后重新查看。')
+    finishWithKey('failed', i18n.global.t('saasTenant.screenViewer.failedBusyDescription'))
     if (target) endSessionDetached(target.deviceId, target.sessionId)
   }
 
@@ -745,7 +770,7 @@ export function useScreenViewer(deps: ScreenViewerDeps = {}) {
     resetView()
     finished = false
     generation++
-    state.deviceName = target.name || '未命名设备'
+    state.deviceName = target.name || i18n.global.t('saasTenant.screenViewer.unnamedDevice')
     void run(target, generation)
   }
 

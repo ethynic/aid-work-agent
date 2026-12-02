@@ -626,6 +626,66 @@ export default {
     footerPrivacy: 'The stream is encrypted end-to-end via a WebRTC peer-to-peer connection and never passes through the server. View only — you cannot control the remote computer.',
     stopWatching: 'Stop Viewing',
     retryWatch: 'Retry',
+    // B12-2: connect steps and end-state copy table (composables/useScreenViewer.ts stores keys; rendered here)
+    unnamedDevice: 'Unnamed device',
+    step1Label: 'Wake Runtime',
+    step1Hint: 'The remote computer wakes via heartbeat and usually responds within seconds',
+    step2Label: 'Establish direct link',
+    step2Hint: 'Establishing a peer-to-peer direct connection; no picture at this step yet',
+    step3Label: 'Confirm viewing device',
+    step3Hint: 'Connected to the remote computer; confirming the device to view',
+    failedBusyDescription: 'The live view service stayed busy and the connection could not be established. Please try again later.',
+    ends: {
+      same_machine: {
+        title: 'This feature cannot be used on the same computer',
+        description: 'Open this page on another computer or phone and try again.',
+      },
+      machine_check_unknown: {
+        title: 'Could not confirm it is the same computer',
+        description: 'For safety, screen capture was not started. Try another device or browser.',
+      },
+      connect_failed: {
+        title: 'Direct connection unavailable on this network',
+        description: 'Live view connects computers directly peer-to-peer without a server; the current network cannot get through.',
+        hint: 'If the browser shows a "Local Network Access" prompt, choose Allow; without it, direct connections usually fail even on the same network.',
+      },
+      device_offline: {
+        title: 'Runtime computer is offline',
+        description: 'The remote computer must be powered on, unlocked, and running Runtime.',
+      },
+      session_active: {
+        title: 'Another window is already viewing this computer',
+        description: 'Only one live view is allowed per computer at a time. Close other viewing windows first.',
+      },
+      runtime_stopped: {
+        title: 'Screen sharing was stopped remotely',
+        description: 'The user on the remote computer stopped screen sharing; you can view again.',
+      },
+      runtime_rejected: {
+        title: 'The viewing request was rejected',
+        description: 'The user on the remote computer rejected this viewing request; you can try again.',
+      },
+      runtime_offline: {
+        title: 'Runtime connection lost',
+        description: 'Runtime on the remote computer dropped mid-stream and the picture was cut off; you can view again.',
+      },
+      renewal_timeout: {
+        title: 'Live view stopped automatically',
+        description: 'The remote computer received no server confirmation for 30 seconds, so sharing stopped by rule; only the picture stopped — tasks on that computer are untouched.',
+      },
+      resource_busy: {
+        title: 'Live view stopped',
+        description: 'The remote computer is running a task with too few resources; even reduced quality was not enough, so the task took priority. Tasks are unaffected; you can view again after it finishes.',
+      },
+      unsupported: {
+        title: 'This Runtime version does not support live view',
+        description: 'Upgrade Runtime on the remote computer and try again.',
+      },
+      failed: {
+        title: 'Live view connection ended',
+        description: 'The live view ended for an unknown reason; you can view again.',
+      },
+    },
   },
 
   // ==================== B11-2: top-up records ====================

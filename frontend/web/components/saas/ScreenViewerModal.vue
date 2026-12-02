@@ -23,14 +23,14 @@
       <!-- 连接中：三步进度，当前步骤转圈与一句说明，可取消（设计 10） -->
       <div v-if="viewer.state.phase === 'connecting'" class="flex-1 flex flex-col items-center justify-center gap-6 py-10">
         <ol class="w-full max-w-md space-y-4">
-          <li v-for="(step, index) in SCREEN_VIEWER_STEPS" :key="step.label" class="flex items-start gap-3">
+          <li v-for="(step, index) in SCREEN_VIEWER_STEPS" :key="step.labelKey" class="flex items-start gap-3">
             <!-- 已完成 -->
             <template v-if="viewer.state.step > index + 1">
               <span class="mt-0.5 w-5 h-5 flex items-center justify-center rounded-full bg-success-100 text-success-700 flex-shrink-0">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
               </span>
               <div class="min-w-0">
-                <p class="text-sm text-default">{{ step.label }}</p>
+                <p class="text-sm text-default">{{ $t(step.labelKey) }}</p>
               </div>
             </template>
             <!-- 当前：转圈 + 说明 -->
@@ -40,15 +40,15 @@
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
               </svg>
               <div class="min-w-0">
-                <p class="text-sm font-medium text-default">{{ step.label }}</p>
-                <p class="text-xs text-muted mt-0.5">{{ step.hint }}</p>
+                <p class="text-sm font-medium text-default">{{ $t(step.labelKey) }}</p>
+                <p class="text-xs text-muted mt-0.5">{{ $t(step.hintKey) }}</p>
               </div>
             </template>
             <!-- 未开始 -->
             <template v-else>
               <span class="mt-0.5 w-5 h-5 flex items-center justify-center rounded-full border border-default text-muted text-xs flex-shrink-0">{{ index + 1 }}</span>
               <div class="min-w-0">
-                <p class="text-sm text-muted">{{ step.label }}</p>
+                <p class="text-sm text-muted">{{ $t(step.labelKey) }}</p>
               </div>
             </template>
           </li>

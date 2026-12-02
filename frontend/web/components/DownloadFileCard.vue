@@ -68,6 +68,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { DownloadableFile, AttachmentInfo } from '@/types'
 import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { useReplyResources } from '@/utils/replyResources'
@@ -82,6 +83,8 @@ import WechatDownloadGuide from './WechatDownloadGuide.vue'
 // downloadOnly：预览面板仅挂在聊天布局（ChatContainer）；任务视图等未挂载
 // 预览面板的页面必须传此属性，否则可预览类型点击会静默无响应
 const props = defineProps<{ file: DownloadableFile; downloadOnly?: boolean }>()
+
+const { t } = useI18n()
 
 const { openPreview } = useAttachmentPreview()
 const { resolver } = useReplyResources()
@@ -170,15 +173,15 @@ const iconKind = computed<FileIconKind>(() => detectFileIconKind(mime.value, pro
 
 const fileTypeLabel = computed(() => {
   const name = props.file.file_name.toLowerCase()
-  if (['html', 'htm'].includes(ext.value)) return 'HTML 文档'
-  if (name.endsWith('.pdf')) return 'PDF 文档'
-  if (name.endsWith('.doc') || name.endsWith('.docx')) return 'Word 文档'
-  if (name.endsWith('.xls') || name.endsWith('.xlsx')) return 'Excel 表格'
-  if (name.endsWith('.ppt') || name.endsWith('.pptx')) return 'PPT 演示'
-  if (name.endsWith('.zip')) return 'ZIP 压缩包'
-  if (name.endsWith('.txt')) return '文本文件'
-  if (name.endsWith('.csv')) return 'CSV 文件'
-  if (mime.value.startsWith('image/')) return '图片'
+  if (['html', 'htm'].includes(ext.value)) return t('common.fileType.html')
+  if (name.endsWith('.pdf')) return t('common.fileType.pdf')
+  if (name.endsWith('.doc') || name.endsWith('.docx')) return t('common.fileType.word')
+  if (name.endsWith('.xls') || name.endsWith('.xlsx')) return t('common.fileType.excel')
+  if (name.endsWith('.ppt') || name.endsWith('.pptx')) return t('common.fileType.ppt')
+  if (name.endsWith('.zip')) return t('common.fileType.zip')
+  if (name.endsWith('.txt')) return t('common.fileType.txt')
+  if (name.endsWith('.csv')) return t('common.fileType.csv')
+  if (mime.value.startsWith('image/')) return t('common.fileType.image')
   return ''
 })
 
