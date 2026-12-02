@@ -1,7 +1,7 @@
 <template>
   <div class="h-full bg-gray-50 flex flex-col">
     <!-- Header -->
-    <AppHeader v-if="isSessionTaskPage" :title="route.name === 'tenant-weixin-session-tasks' ? '会话任务' : '会话任务详情'" @toggle-sidebar="toggleSidebar"><template #menu-items="{ closeMenu }"><button @click="goBack(); closeMenu()">返回对话</button></template></AppHeader>
+    <AppHeader v-if="isSessionTaskPage" :title="route.name === 'tenant-weixin-session-tasks' ? $t('misc.businessLayout.sessionTasks') : $t('misc.businessLayout.sessionTaskDetail')" @toggle-sidebar="toggleSidebar"><template #menu-items="{ closeMenu }"><button @click="goBack(); closeMenu()">{{ $t('misc.businessLayout.backToChat') }}</button></template></AppHeader>
     <header v-else class="bg-white border-b border-gray-200 shadow-sm flex-shrink-0">
       <div class="w-full px-4 sm:px-6 lg:px-8">
         <div class="flex justify-between items-center py-4">
@@ -11,7 +11,7 @@
               v-if="isTenantMode"
               @click="toggleSidebar"
               class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-              title="切换侧边栏"
+              :title="$t('menu.toggleSidebar')"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" />
@@ -31,7 +31,7 @@
               @click="goBack"
               class="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-md transition-colors"
             >
-              返回对话
+              {{ $t('misc.businessLayout.backToChat') }}
             </button>
           </div>
         </div>
@@ -48,12 +48,14 @@
 <script setup lang="ts">
 import { computed, inject, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { type SubagentListItem } from '@/api/subagent'
 import { useSubagentList } from '@/composables/useSubagentList'
 import AppHeader from '@/components/AppHeader.vue'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const isSessionTaskPage = computed(() => String(route.name || '').startsWith('tenant-weixin-session-task'))
 
 // 从 PortalLayout 注入侧边栏切换方法（仅租户模式下可用）
@@ -92,7 +94,7 @@ const currentSubagentName = computed(() => {
 // 页面标题
 const pageTitle = computed(() => {
   const matched = route.matched[route.matched.length - 1]
-  return matched?.name?.toString() || '业务数据'
+  return matched?.name?.toString() || t('misc.businessLayout.fallbackTitle')
 })
 
 // 返回对话页面

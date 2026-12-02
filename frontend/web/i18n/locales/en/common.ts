@@ -22,6 +22,7 @@ export default {
     download: 'Download',
     upload: 'Upload',
     logout: 'Sign Out',
+    retry: 'Retry',
   },
   state: {
     loading: 'Loading...',

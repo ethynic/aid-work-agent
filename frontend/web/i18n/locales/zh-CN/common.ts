@@ -22,6 +22,7 @@ export default {
     download: '下载',
     upload: '上传',
     logout: '退出登录',
+    retry: '重试',
   },
   state: {
     loading: '加载中...',
