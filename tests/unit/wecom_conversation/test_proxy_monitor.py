@@ -264,8 +264,8 @@ async def test_session_level_occupation_skips_only_that_session(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_waiting_and_reconcile_hold_occupy_sessions(tenant_id):
-    """waiting/reconcile_hold/pending 同样占用：本轮不读（推进属 P6/人工）。"""
+async def test_serial_monitor_reads_reconcile_hold_behind_pending_and_waiting(tenant_id):
+    """旧设备排队时仍可读取需核销的会话，并消费其后新的入站。"""
     _register(tenant_id, _locator(1))
     _register(tenant_id, _locator(2))
     _register(tenant_id, _locator(3))
@@ -280,28 +280,27 @@ async def test_waiting_and_reconcile_hold_occupy_sessions(tenant_id):
                 proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running')
                 proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], status)
             conn.commit()
-    read = await _tick([(_page(locator, [_peer(101)]), None) for locator in statuses.values()])
-    read.assert_not_awaited()
-    assert len(_batch_rows(tenant_id, task['id'])) == 3
+    locator = statuses['reconcile_hold']
+    read = await _tick([(_page(locator, [_peer(101)]), None)])
+    read.assert_awaited_once()
+    assert read.await_args.args[3]['sessions'] == [locator]
+    assert [(row['status'], row['batch_end_msg_id']) for row in _batch_rows(tenant_id, task['id'])] == [
+        ('pending', 100), ('pending', 100), ('failed', 100), ('pending', 101)]
 
 
 @pytest.mark.asyncio
-async def test_cross_task_occupation_skips_read(tenant_id):
-    """旧任务遗留未决批仍占同会话，避免违反数据库单未决批约束。"""
+async def test_new_task_retires_stopped_owners_pending_batch(tenant_id):
+    """停止后的旧待处理批不可复活占用新监控任务的会话。"""
     locator = _locator(1)
     _register(tenant_id, locator)
     other = _create_started(tenant_id, [locator])
     _make_batch(tenant_id, other['id'], locator, web_session_id='wecom_proxy_a')
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        # 模拟任务 A 已停止但遗留 pending 批（跨任务占用场景）
-        cursor.execute("UPDATE bs_wecom_proxy_tasks SET status='stopped' WHERE id=%s",
-                       (other['id'],))
-        conn.commit()
+    assert proxy_tasks.request_stop(tenant_id, USER, other['id'])['stop_settled']
     task_b = _create_started(tenant_id, [locator])  # A 非 running：B 可启动
     read = await _tick([(_page(locator, [_peer(101)], cursor='wb1.x'), None)])
-    read.assert_not_awaited()
-    assert _batch_rows(tenant_id, task_b['id']) == []
+    read.assert_awaited_once()
+    assert [entry['status'] for entry in _batch_rows(tenant_id, other['id'])] == ['failed']
+    assert [entry['batch_end_msg_id'] for entry in _batch_rows(tenant_id, task_b['id'])] == [101]
 
 
 @pytest.mark.asyncio
@@ -789,6 +788,6 @@ async def test_idle_read_count_increments_on_empty_reads_only(tenant_id):
     assert target['idle_read_count'] == 2  # 建批轮不累加
     assert len(_batch_rows(tenant_id, task['id'])) == 1
     # 目标停住（halt）等路径不经过计数分支，保持原值
-    await asyncio.to_thread(proxy_monitor._halt_target, tenant_id, task['id'],
-                            locator, 'PROXY_CURSOR_MISSING')
+    current = proxy_monitor._load_work_items((tenant_id, DEVICE, ACCOUNT))[0]
+    await asyncio.to_thread(proxy_monitor._finish_read_failure, current, 'PROXY_CURSOR_MISSING')
     assert _target(tenant_id, task['id'], locator)['idle_read_count'] == 2

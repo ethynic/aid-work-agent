@@ -10,6 +10,7 @@
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -23,6 +24,7 @@ from src.db.database import get_db_connection
 from src.wecom_conversation import proxy_settlement, proxy_tasks
 from src.wecom_conversation.proxy_settlement import (
     batch_has_explicit_mention, classify_send_facts, evaluate_end, parse_end_json)
+from .test_scheduled_delivery import scheduled  # noqa: F401 shared real pool and Runtime fixtures
 
 DEVICE = '11111111-1111-1111-1111-111111111111'
 ACCOUNT = 'acc1'
@@ -119,13 +121,13 @@ def _insert_runner(tenant_id, session, *, status='completed', attempt=1, output=
 
 
 def _insert_send(tenant_id, runner_id, *, state='succeeded', effect='none',
-                 tool='wecom_message_send'):
+                 tool='wecom_message_send', session=None, started=None, text=None):
     invocation_id = str(uuid.uuid4())
     result = None
     if state == 'succeeded':
         result = json.dumps({'success': True, 'code': 'OK', 'effect': effect,
                              'data': {'verification': 'local-record', 'receipt_id': 'r1',
-                                      'session': 'ws1.x',
+                                      'session': session or 'ws1.x',
                                       'verification_detail': {'method': 'local-record',
                                                               'message_id': 110,
                                                               'source_generation': 'gen-2'}}})
@@ -139,8 +141,233 @@ def _insert_send(tenant_id, runner_id, *, state='succeeded', effect='none',
                        'agent_runner',%s::jsonb)''',
             (invocation_id, tenant_id, USER, DEVICE, tool, state, effect, result,
              json.dumps({'runner_id': runner_id})))
+        if session is not None:
+            cursor.execute('''UPDATE local_tool_invocations SET arguments_json=%s::jsonb,
+                                started_at=%s,finished_at=%s WHERE id=%s''',
+                           (json.dumps({'session': session, 'text': text}), started,
+                            started + timedelta(seconds=8), invocation_id))
         conn.commit()
     return invocation_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('observation,expected', [('exact', 'succeeded'), ('one_newline', 'succeeded'),
+                                                  ('archived', 'succeeded'), ('original_fragment', 'succeeded'),
+                                                  ('ambiguous', 'failed'),
+                                                  ('outside_window', 'failed'), ('no_outbound', 'failed'),
+                                                  ('still_running', 'reconcile_hold'),
+                                                  ('pre_completion_read', 'reconcile_hold')])
+async def test_next_read_settles_legacy_send_without_restarting_stopped_owner(tenant_id, observation, expected):
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    old = _create_started(tenant_id, [locator])
+    old_target = _target_row(tenant_id, old['id'], locator)
+    runner_id = _insert_runner(tenant_id, old_target['web_session_id'])
+    batch = _make_batch(tenant_id, old['id'], locator, end=101, runner_id=runner_id, status='running')
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+    invocation_id = _insert_send(tenant_id, runner_id, state='unknown', effect='unknown',
+                                 session=locator, started=started, text='请核对这个版本\n')
+    proxy_settlement.adjudicate_batch(batch)
+    assert proxy_tasks.request_stop(tenant_id, USER, old['id'])['status'] == 'stopped'
+    new = _create_started(tenant_id, [locator])
+    target = _target_row(tenant_id, new['id'], locator)
+    item = {**target, 'target_id': target['id'], 'device_id': DEVICE, 'wecom_account_id': ACCOUNT}
+    outgoing = {'msg_id': 102, 'side': 'self', 'sender_id': ACCOUNT, 'parse_trusted': True,
+                'kind': 'text', 'text': '请核对这个版本\n', 'send_time': int(started.timestamp()) + 2}
+    messages = []
+    if observation == 'exact':
+        messages = [outgoing]
+    elif observation == 'one_newline':
+        messages = [{**outgoing, 'text': outgoing['text'][:-1]}]
+    elif observation == 'ambiguous':
+        messages = [outgoing, {**outgoing, 'msg_id': 103}]
+    elif observation == 'outside_window':
+        messages = [{**outgoing, 'send_time': outgoing['send_time'] - 60}]
+    elif observation == 'still_running':
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE local_tool_invocations SET state='running' WHERE id=%s", (invocation_id,))
+            conn.commit()
+    elif observation == 'pre_completion_read':
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('UPDATE local_tool_invocations SET finished_at=%s WHERE id=%s',
+                           (started + timedelta(seconds=8, milliseconds=250), invocation_id))
+            cursor.execute('''INSERT INTO local_tool_invocations
+                                (tenant_id,user_id,device_id,tool_name,arguments_json,state,business_kind,started_at)
+                               VALUES (%s,%s,%s,'wecom_read_sessions','{}'::jsonb,'succeeded',
+                                       'wecom_proxy_monitor_read',%s) RETURNING id''',
+                           (tenant_id, USER, DEVICE, started + timedelta(seconds=8, milliseconds=100)))
+            item['monitor_invocation_id'] = cursor.fetchone()['id']
+            conn.commit()
+    elif observation == 'archived':
+        from src.wecom_conversation.archive import store_read_result
+
+        stats = store_read_result(get_db_connection, tenant_id, USER,
+            {'self_user_id': ACCOUNT, 'source_generation': 'gen-2',
+             'sessions': [{'session': locator, 'messages': [outgoing]}]}, {'sessions': [locator]},
+            device_id=DEVICE, invocation_id=str(uuid.uuid4()))
+        assert stats['messages'] == 1
+    elif observation == 'original_fragment':
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('UPDATE local_tool_invocations SET result_json=%s::jsonb WHERE id=%s',
+                           (json.dumps({'data': {'observed_chat': {'session': locator,
+                               'source_generation': 'gen-2', 'messages': [outgoing]}}}), invocation_id))
+            conn.commit()
+    pages = [{'self_user_id': ACCOUNT, 'source_generation': 'gen-2', 'has_more': False,
+              'sessions': [{'session': locator, 'messages': messages}]}]
+    may_dispatch = await proxy_settlement.reconcile_target(item, {'id': DEVICE}, pages)
+    assert may_dispatch is (expected != 'reconcile_hold')
+    settled = proxy_tasks.get_batch(tenant_id, batch['id'])
+    assert settled['status'] == expected and settled['runner_id'] == runner_id
+    assert proxy_tasks.get_task(tenant_id, USER, old['id'])['status'] == 'stopped'
+    if expected != 'reconcile_hold':
+        assert settled['send_results'][0]['status'] == ('sent' if expected == 'succeeded' else 'not_sent')
+        # The next turn can reserve the same session; the old send was never replayed.
+        assert _make_batch(tenant_id, new['id'], locator, end=103)['status'] == 'pending'
+    elif observation == 'pre_completion_read':
+        # A parallel read that started before the send finished cannot settle
+        # a missing outbound message. The next fresh read remains usable.
+        item['monitor_invocation_id'] = None
+        pages[0]['sessions'][0]['messages'] = [outgoing]
+        assert await proxy_settlement.reconcile_target(item, {'id': DEVICE}, pages)
+        assert proxy_tasks.get_batch(tenant_id, batch['id'])['status'] == 'succeeded'
+
+
+@pytest.mark.parametrize('outbound_on', ['single_page', 'first_page', 'last_page'])
+@pytest.mark.asyncio
+async def test_monitor_does_not_replay_stopped_owners_inbound(scheduled, outbound_on):
+    from .test_scheduled_delivery import _start_parallel_monitor, _claim_parallel_monitor, _result, _execute, _baseline
+    from src.wecom_conversation import proxy_monitor
+
+    group, auth = scheduled
+    tenant_id, device_id, account = group
+    locator = _locator(27)
+    old = _start_parallel_monitor(scheduled, [locator])
+    original_target = _target_row(tenant_id, old['id'], locator)
+    runner = _insert_runner(tenant_id, original_target['web_session_id'])
+    original = _make_batch(tenant_id, old['id'], locator, end=101, messages=[_peer(101)], runner_id=runner,
+                           status='running')
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+    call = _insert_send(tenant_id, runner, state='unknown', effect='unknown', session=locator,
+                        started=started, text='原消息已回复')
+    _execute('UPDATE local_tool_invocations SET device_id=%s WHERE id=%s', (device_id, call))
+    generation = _baseline()['generation']
+    _execute("UPDATE bs_wecom_proxy_batches SET input_snapshot=jsonb_set(input_snapshot,'{source_generation}',to_jsonb(%s::text)) WHERE id=%s",
+             (generation, original['id']))
+    proxy_settlement.adjudicate_batch(proxy_tasks.get_batch(tenant_id, original['id']))
+    assert proxy_tasks.request_stop(tenant_id, USER, old['id'])['status'] == 'stopped'
+    current = _start_parallel_monitor(scheduled, [locator])
+    outbound = {'msg_id': 102, 'side': 'self', 'sender_id': account, 'parse_trusted': True,
+                'kind': 'text', 'text': '原消息已回复', 'send_time': int(started.timestamp()) + 1}
+
+    async def observe(messages, has_more):
+        await proxy_monitor.run_tick(group)
+        read = await _claim_parallel_monitor(auth)
+        await _result(auth, read, success=True, effect='none', data={
+            'cursor': 'wb1.more' if has_more else 'wb1.complete', 'source_generation': generation,
+            'self_user_id': account, 'has_more': has_more,
+            'sessions': [{'session': locator, 'messages': messages}],
+        })
+        await proxy_monitor.run_tick(group)
+
+    if outbound_on == 'single_page':
+        await observe([_peer(101), outbound, _peer(103), _peer(103)], False)
+    else:
+        first = [_peer(101), outbound] if outbound_on == 'first_page' else [_peer(101)]
+        await observe(first, True)
+        assert proxy_tasks.get_batch(tenant_id, original['id'])['status'] == 'reconcile_hold'
+        second = [outbound, _peer(103)] if outbound_on == 'last_page' else [_peer(103)]
+        await observe(second, False)
+    settled = proxy_tasks.get_batch(tenant_id, original['id'])
+    assert settled['status'] == 'succeeded' and settled['send_results'][0]['status'] == 'sent'
+    assert proxy_tasks.get_task(tenant_id, USER, old['id'])['status'] == 'stopped'
+    created = _execute('SELECT input_snapshot FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND task_id=%s',
+                       (tenant_id, current['id']))
+    assert [[message['msg_id'] for message in row['input_snapshot']['messages']] for row in created] == [[103]]
+
+
+@pytest.mark.parametrize('ambiguous_receipt', [False, True])
+@pytest.mark.asyncio
+async def test_current_reply_retries_exact_frozen_batch_once_then_dispatches_new_inbound(scheduled, monkeypatch,
+                                                                                      ambiguous_receipt):
+    from .test_scheduled_delivery import _start_parallel_monitor, _claim_parallel_monitor, _result, _execute, _baseline
+    from src.wecom_conversation import proxy_dispatcher, proxy_monitor
+
+    group, auth = scheduled
+    tenant_id, device_id, account = group
+    locator = _locator(28)
+    task = _start_parallel_monitor(scheduled, [locator])
+    target = _target_row(tenant_id, task['id'], locator)
+    generation = _baseline()['generation']
+    runner = _insert_runner(tenant_id, target['web_session_id'])
+    original = _make_batch(tenant_id, task['id'], locator, end=101, messages=[_peer(101)], runner_id=runner,
+                           status='running')
+    _execute("UPDATE bs_wecom_proxy_batches SET input_snapshot=jsonb_set(input_snapshot,'{source_generation}',to_jsonb(%s::text)) WHERE id=%s",
+             (generation, original['id']))
+
+    async def observe(cursor, *messages):
+        await proxy_monitor.run_tick(group)
+        read = await _claim_parallel_monitor(auth)
+        await _result(auth, read, success=True, effect='none', data={
+            'cursor': cursor, 'source_generation': generation, 'self_user_id': account, 'has_more': False,
+            'sessions': [{'session': locator, 'messages': list(messages)}],
+        })
+        await proxy_monitor.run_tick(group)
+
+    def finish_with_lost_receipt(runner_id):
+        started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+        call = _insert_send(tenant_id, runner_id, state='unknown', effect='unknown', session=locator,
+                            started=started, text='待核定原回复')
+        _execute('UPDATE local_tool_invocations SET device_id=%s WHERE id=%s', (device_id, call))
+        return call
+
+    invocation = finish_with_lost_receipt(runner)
+    if ambiguous_receipt:
+        _execute('UPDATE local_tool_invocations SET result_json=%s::jsonb WHERE id=%s',
+                 (json.dumps({'data': {'localdb_verification': [{'reason': 'ambiguous'}]}}), invocation))
+    await proxy_dispatcher.run_tick(group)
+    assert proxy_tasks.get_batch(tenant_id, original['id'])['status'] == 'reconcile_hold'
+    await observe('wb1.fresh', _peer(102))
+    repeated = proxy_tasks.get_batch(tenant_id, original['id'])
+    if ambiguous_receipt:
+        assert repeated['status'] == 'failed' and repeated['retry_count'] == 0
+        assert repeated['send_results'][0]['evidence'] == 'SEND_OUTBOUND_AMBIGUOUS'
+        newer = _execute('SELECT input_snapshot FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND id<>%s',
+                         (tenant_id, original['id']))
+        assert [message['msg_id'] for message in newer[0]['input_snapshot']['messages']] == [102]
+        return
+    assert repeated['status'] == 'pending' and repeated['retry_count'] == 1 and repeated['runner_id'] is None
+    assert [message['msg_id'] for message in repeated['input_snapshot']['messages']] == [101]
+    assert _target_row(tenant_id, task['id'], locator)['processed_position'] == 100
+
+    async def allow(_batch):
+        return True
+
+    async def text(_batch, _device):
+        return 'frozen-input'
+
+    async def runner_submit(batch, _text):
+        assert batch['id'] == original['id'] and batch['retry_count'] == 1
+        return {'runner': {'runner_id': _insert_runner(tenant_id, target['web_session_id'])}}
+
+    monkeypatch.setattr(proxy_dispatcher, '_agent_allowed', allow)
+    monkeypatch.setattr(proxy_dispatcher, '_resolve_submit_text', text)
+    monkeypatch.setattr(proxy_dispatcher, '_submit_runner', runner_submit)
+    await proxy_dispatcher.run_tick(group)
+    retried_runner = proxy_tasks.get_batch(tenant_id, original['id'])['runner_id']
+    assert retried_runner and retried_runner != runner
+    finish_with_lost_receipt(retried_runner)
+    await proxy_dispatcher.run_tick(group)
+    await observe('wb1.after-failure', _peer(103))
+    terminal = proxy_tasks.get_batch(tenant_id, original['id'])
+    assert terminal['status'] == 'failed' and terminal['retry_count'] == 1
+    assert terminal['send_results'][0]['status'] == 'not_sent'
+    newer = _execute('SELECT status,input_snapshot FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND id<>%s',
+                     (tenant_id, original['id']))
+    assert len(newer) == 1 and newer[0]['status'] == 'pending'
+    assert [message['msg_id'] for message in newer[0]['input_snapshot']['messages']] == [102, 103]
 
 
 def _batch_row(tenant_id, batch_id):
@@ -234,24 +461,24 @@ def test_rule1_blocked_by_server_adjudicated_mention():
     assert verdict['action'] == 'retry' and verdict['reason'] == 'zero_send_retry'
 
 
-def test_rule2_confirmed_send_advances_despite_unknown_others():
-    """②≥1 条确认发送即推进；其余失败/unknown 仅展示（JSON 无效也不阻塞）。"""
+def test_rule2_confirmed_send_waits_for_automatic_settlement_of_other_send():
+    """同批还有不明发送时先核对全部原调用，无需再次回答本批。"""
     verdict = _eval('completed', [{'state': 'succeeded', 'effect': 'none'},
                                   {'state': 'unknown', 'effect': None},
                                   {'state': 'failed', 'effect': 'none'}], end_raw='不是JSON')
-    assert verdict['action'] == 'advance' and verdict['reason'] == 'confirmed_send'
+    assert verdict['action'] == 'reconcile_hold'
     assert verdict['end_json'] is None  # 非 JSON 不猜成功，原样不保存结构
 
 
-def test_rule3_zero_send_retry_once_then_halt():
-    """③零发送且全部证明未发送 → 重试一次；再失败 halted。"""
+def test_rule3_zero_send_retry_once_then_fail():
+    """零发送且全部证明未发送 → 重试一次；再失败结束本批。"""
     end_raw = json.dumps(_end_json(_BATCH, needs_reply=True), ensure_ascii=False)
     first = _eval('completed', [{'state': 'failed', 'effect': 'none'}], retry=0,
                   end_raw=end_raw)
     assert first['action'] == 'retry' and first['reason'] == 'zero_send_retry'
     second = _eval('completed', [{'state': 'failed', 'effect': 'none'}], retry=1,
                    end_raw=end_raw)
-    assert second['action'] == 'halt' and second['reason'] == 'zero_send_retry_exhausted'
+    assert second['action'] == 'fail' and second['reason'] == 'zero_send_retry_exhausted'
     # 无任何发送调用同样走重试
     assert _eval('completed', [], end_raw=end_raw)['action'] == 'retry'
 
@@ -260,7 +487,7 @@ def test_rule3_applies_to_failed_runner_with_zero_send():
     """Runner 终态失败＋零发送 → 同③重试一次（不恢复终态 Runner，换新执行）。"""
     assert _eval('failed', [], retry=0)['action'] == 'retry'
     assert _eval('failed', [{'state': 'failed', 'effect': 'none'}], retry=0)['action'] == 'retry'
-    assert _eval('failed', [], retry=1)['action'] == 'halt'
+    assert _eval('failed', [], retry=1)['action'] == 'fail'
 
 
 def test_rule4_unproven_send_reconcile_hold():
@@ -336,14 +563,13 @@ def test_adjudicate_position_100_next_batch_from_101(tenant_id):
     assert target['processed_position'] == 100
 
 
-def test_adjudicate_zero_send_retry_then_halt(tenant_id):
-    """needs_reply=true 零发送：重试一次（failed→pending，retry_count+1，清
-    runner_id）；再失败 → 会话 halted，批次 failed。"""
+def test_adjudicate_zero_send_retry_then_next_turn(tenant_id):
+    """零发送用完一次安全重试后，下一条来信仍可独立建批。"""
     locator = _locator(3)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
-    batch = _make_batch(tenant_id, task['id'], locator, end=100,
-                        messages=[_peer(99)], runner_id=None)
+    batch = _make_batch(tenant_id, task['id'], locator, end=101,
+                        messages=[_peer(101)], runner_id=None)
     runner_id = _insert_runner(tenant_id, batch['web_session_id'],
                                output=json.dumps(_end_json(batch, needs_reply=True),
                                                  ensure_ascii=False))
@@ -357,7 +583,7 @@ def test_adjudicate_zero_send_retry_then_halt(tenant_id):
     row = _batch_row(tenant_id, batch['id'])
     assert row['status'] == 'pending' and row['retry_count'] == 1 and row['runner_id'] is None
     assert row['cli_error'] == 'zero_send_retry'
-    # 第二次（重试 Runner）仍零发送 → halted
+    # 第二次仍零发送，结束本批并推进处理位置。
     batch2 = _batch_row(tenant_id, batch['id'])
     runner2 = _insert_runner(tenant_id, batch2['web_session_id'],
                              output=json.dumps(_end_json(batch2, needs_reply=True),
@@ -368,11 +594,13 @@ def test_adjudicate_zero_send_retry_then_halt(tenant_id):
                                            runner_id=runner2)
         conn.commit()
     second = _adjudicate(tenant_id, proxy_tasks.get_batch(tenant_id, batch['id']))
-    assert second['action'] == 'halt'
+    assert second['action'] == 'fail'
     row = _batch_row(tenant_id, batch['id'])
     assert row['status'] == 'failed' and row['retry_count'] == 1
     target = _target_row(tenant_id, task['id'], locator)
-    assert target['status'] == 'halted' and 'zero_send' in target['halted_reason']
+    assert target['status'] == 'active' and target['halted_reason'] is None
+    assert target['processed_position'] == 101
+    assert _make_batch(tenant_id, task['id'], locator, end=102)['status'] == 'pending'
 
 
 def test_adjudicate_unknown_send_reconcile_hold(tenant_id):
@@ -402,8 +630,9 @@ def test_adjudicate_unknown_send_reconcile_hold(tenant_id):
     assert target['processed_position'] == 100  # 不推进
 
 
-def test_adjudicate_confirmed_send_despite_unknown(tenant_id):
-    """部分回复 unknown 但有一条 local-record 确认 → 仍推进（unanswered 仅展示）。"""
+@pytest.mark.asyncio
+async def test_adjudicate_mixed_results_are_resolved_per_original_call(tenant_id):
+    """同一批混合成功和缺回执时保留各自结果，并在下轮放行。"""
     locator = _locator(5)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
@@ -418,7 +647,8 @@ def test_adjudicate_confirmed_send_despite_unknown(tenant_id):
                                              unanswered=[{'msg_id': 100, 'reason': 'send_failed',
                                                           'cli_error': {'code': 'UI_CHANGED'}}]),
                                    ensure_ascii=False))
-    _insert_send(tenant_id, runner_id, state='succeeded')
+    sent = _insert_send(tenant_id, runner_id, state='succeeded', session=locator,
+                        started=datetime.now(timezone.utc), text='在的')
     _insert_send(tenant_id, runner_id, state='unknown', effect='unknown')
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -426,9 +656,15 @@ def test_adjudicate_confirmed_send_despite_unknown(tenant_id):
                                            runner_id=runner_id)
         conn.commit()
     verdict = _adjudicate(tenant_id, proxy_tasks.get_batch(tenant_id, batch['id']))
-    assert verdict['action'] == 'advance' and verdict['reason'] == 'confirmed_send'
+    assert verdict['action'] == 'reconcile_hold'
+    target = _target_row(tenant_id, task['id'], locator)
+    item = {**target, 'target_id': target['id'], 'device_id': DEVICE, 'wecom_account_id': ACCOUNT}
+    assert await proxy_settlement.reconcile_target(item, {'id': DEVICE}, [
+        {'self_user_id': ACCOUNT, 'source_generation': 'gen-2', 'sessions': []}])
     row = _batch_row(tenant_id, batch['id'])
     assert row['status'] == 'succeeded' and row['end_json']['unanswered'][0]['msg_id'] == 100
+    assert {result['status'] for result in row['send_results']} == {'sent', 'not_sent'}
+    assert any(result['invocation_id'] == sent and result['status'] == 'sent' for result in row['send_results'])
 
 
 def test_adjudicate_mention_rejects_no_reply(tenant_id):
@@ -575,7 +811,7 @@ def test_adjudicate_retry_accumulates_credit_across_attempts(tenant_id):
         proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running',
                                            runner_id=runner2)
         conn.commit()
-    assert _adjudicate(tenant_id, proxy_tasks.get_batch(tenant_id, batch['id']))['action'] == 'halt'
+    assert _adjudicate(tenant_id, proxy_tasks.get_batch(tenant_id, batch['id']))['action'] == 'fail'
     assert _batch_row(tenant_id, batch['id'])['credit_cost'] == pytest.approx(0.55)
 
 

@@ -1,6 +1,7 @@
 """Exercise scheduled sends through the shared dispatcher and Runtime endpoints."""
 
 import asyncio
+import json
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -418,6 +419,244 @@ async def test_previously_admitted_monitor_read_is_not_interrupted_by_due_send(s
     assert (await _claim_device(auth))['arguments']['session'] == targets[0]
 
 
+def _start_parallel_monitor(scheduled, locators):
+    group, auth = scheduled
+    tenant_id, device_id, account = group
+    caps = {'providers': ['wecom'], 'capabilities': ['tool_declarations_v1'],
+            'declared_tools': {'wecom': ['wecom_read_sessions', delivery.SEND_TOOL]},
+            'parallel_tools': {'wecom': ['wecom_read_sessions']}}
+    auth['capabilities_json'] = caps
+    _execute("UPDATE local_tool_devices SET capabilities_json=%s::jsonb WHERE id=%s",
+             (json.dumps(caps), device_id))
+    for locator in locators:
+        _register(tenant_id, locator, device=device_id)
+    task = proxy_tasks.create_task(tenant_id, USER, device_id=device_id, account=account, self_user_id=account,
+        title='监控', agent_id='agent-a', instruction='reply', sessions=locators)
+    proxy_tasks.complete_start(tenant_id, USER, task['id'], device_id=device_id, self_user_id=account,
+                              baselines={locator: _baseline() for locator in locators})
+    return task
+
+
+async def _claim_parallel_monitor(auth):
+    response = await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)
+    assert response['tool_name'] == 'wecom_read_sessions'
+    await _started(auth, response)
+    return response
+
+
+async def _parallel_read_result(auth, invocation, cursor, *messages, has_more=False):
+    locator, = invocation['arguments']['sessions']
+    await _result(auth, invocation, success=True, effect='none', data=dict(
+        self_user_id=ACCOUNT, source_generation=_baseline()['generation'], cursor=cursor, has_more=has_more,
+        sessions=[dict(session=locator, messages=[dict(msg_id=n, side='peer', text=f'message {n}')
+                                                   for n in messages])]))
+
+
+@pytest.mark.asyncio
+async def test_declared_parallel_monitor_keeps_reading_and_buffering_during_send(scheduled):
+    group, auth = scheduled
+    tenant_id = group[0]
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+
+    def batches():
+        return _execute('SELECT id,status,batch_end_msg_id,input_snapshot FROM bs_wecom_proxy_batches '
+                        'WHERE tenant_id=%s AND task_id=%s ORDER BY id', (tenant_id, task['id']))
+
+    def progress():
+        return _execute('SELECT wb1_cursor,processed_position FROM bs_wecom_proxy_task_sessions '
+                        'WHERE tenant_id=%s AND task_id=%s', (tenant_id, task['id']))[0]
+
+    _, scheduled_targets = _plan(group)
+    lock = proxy_monitor.group_lock(group)
+    assert lock.acquire(blocking=False)
+    try:
+        await asyncio.wait_for(proxy_monitor.run_tick(group), 2)
+    finally:
+        lock.release()
+    first = await _claim_parallel_monitor(auth)
+    await asyncio.wait_for(proxy_monitor.run_tick(group), 2)
+    assert not (await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)).get('invocation_id')
+    await proxy_dispatcher.run_tick(group)
+    send = await _claim_device(auth)
+    assert send['arguments']['session'] == scheduled_targets[0]
+    await _started(auth, send)
+    await _parallel_read_result(auth, first, 'wb1.first', 101)
+    await proxy_monitor.run_tick(group)
+    assert [batch['batch_end_msg_id'] for batch in batches()] == [101]
+
+    await proxy_monitor.run_tick(group)
+    second = await _claim_parallel_monitor(auth)
+    assert second['arguments']['cursor'] == 'wb1.first'
+    await _parallel_read_result(auth, second, 'wb1.second', 101, 102, 102, 103)
+    await proxy_monitor.run_tick(group)
+    assert progress() == {'wb1_cursor': 'wb1.second', 'processed_position': _baseline()['watermark']}
+    rows = batches()
+    assert [batch['batch_end_msg_id'] for batch in rows] == [101]
+
+    _execute("UPDATE bs_wecom_proxy_batches SET status='succeeded' WHERE id=%s", (rows[0]['id'],))
+    _execute("UPDATE bs_wecom_proxy_task_sessions SET processed_position=101 WHERE tenant_id=%s AND task_id=%s",
+             (tenant_id, task['id']))
+    await proxy_monitor.run_tick(group)
+    assert [[message['msg_id'] for message in batch['input_snapshot']['messages']] for batch in batches()] == [
+        [101], [102, 103]]
+
+
+@pytest.mark.asyncio
+async def test_slow_parallel_monitor_leaves_other_sessions_a_bounded_turn(scheduled):
+    group, auth = scheduled
+    locators = [_locator(n) for n in range(3, 3 + proxy_api.MONITOR_MAX_IN_FLIGHT + 1)]
+    _start_parallel_monitor(scheduled, locators)
+
+    await asyncio.gather(proxy_monitor.run_tick(group), proxy_monitor.run_tick(group))
+    reads = [await _claim_parallel_monitor(auth) for _ in range(proxy_api.MONITOR_MAX_IN_FLIGHT)]
+    assert not (await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)).get('invocation_id')
+    active = {call['arguments']['sessions'][0] for call in reads}
+    assert len(active) == proxy_api.MONITOR_MAX_IN_FLIGHT
+    waiting, = set(locators) - active
+    slow, *finished = reads
+    for read in finished:
+        await _parallel_read_result(auth, read, 'wb1.finished')
+    await proxy_monitor.run_tick(group)
+    read = await _claim_parallel_monitor(auth)
+    assert read['arguments']['sessions'] == [waiting]
+    assert repository.get_invocation(slow['invocation_id'], group[0])['state'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_stopping_retired_monitor_releases_queued_read_slots_to_new_owner(scheduled):
+    group, auth = scheduled
+    locators = [_locator(n) for n in range(3, 3 + proxy_api.MONITOR_MAX_IN_FLIGHT)]
+    old_task = _start_parallel_monitor(scheduled, locators)
+    await proxy_monitor.run_tick(group)
+    before = _execute("SELECT id FROM local_tool_invocations WHERE tenant_id=%s "
+                      "AND business_kind='wecom_proxy_monitor_read' AND state='queued'", (group[0],))
+    assert len(before) == proxy_api.MONITOR_MAX_IN_FLIGHT
+    assert proxy_tasks.request_stop(group[0], USER, old_task['id'])['stop_settled']
+
+    _start_parallel_monitor(scheduled, locators)
+    await proxy_monitor.run_tick(group)
+    seen = [await _claim_parallel_monitor(auth) for _ in locators]
+    assert {invocation['arguments']['sessions'][0] for invocation in seen} == set(locators)
+    assert {str(row['id']) for row in before}.isdisjoint(invocation['invocation_id'] for invocation in seen)
+
+
+@pytest.mark.asyncio
+async def test_parallel_legacy_baseline_recovery_does_not_pause_another_conversation(scheduled):
+    group, auth = scheduled
+    tenant_id = group[0]
+    historical, active = _locator(3), _locator(4)
+    task = _start_parallel_monitor(scheduled, [historical, active])
+    _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason='TIMEOUT' "
+             'WHERE tenant_id=%s AND task_id=%s AND session=%s', (tenant_id, task['id'], historical))
+
+    await asyncio.wait_for(proxy_monitor.run_tick(group), 2)
+    first = await _claim_parallel_monitor(auth)
+    second = await _claim_parallel_monitor(auth)
+    calls = {call['arguments']['sessions'][0]: call for call in (first, second)}
+    assert 'cursor' not in calls[historical]['arguments']
+    assert calls[active]['arguments']['cursor'] == _baseline()['cursor']
+    await _parallel_read_result(auth, calls[active], 'wb1.active', 130)
+    await proxy_monitor.run_tick(group)
+    assert repository.get_invocation(calls[historical]['invocation_id'], tenant_id)['state'] == 'running'
+
+    await _parallel_read_result(auth, calls[historical], 'wb1.baseline-first', 120, has_more=True)
+    await proxy_monitor.run_tick(group)
+    await proxy_monitor.run_tick(group)
+    more = await _claim_parallel_monitor(auth)
+    if more['arguments']['sessions'] == [active]:
+        more = await _claim_parallel_monitor(auth)
+    assert more['arguments']['sessions'] == [historical]
+    assert more['arguments']['cursor'] == 'wb1.baseline-first'
+    await _parallel_read_result(auth, more, 'wb1.baseline', 110)
+    await proxy_monitor.run_tick(group)
+    restored, = _execute('SELECT status,wb1_cursor,processed_position FROM bs_wecom_proxy_task_sessions '
+                         'WHERE tenant_id=%s AND task_id=%s AND session=%s', (tenant_id, task['id'], historical))
+    assert restored == {'status': 'active', 'wb1_cursor': 'wb1.baseline', 'processed_position': 120}
+    assert _execute('SELECT session,batch_end_msg_id FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND task_id=%s',
+                    (tenant_id, task['id'])) == [{'session': active, 'batch_end_msg_id': 130}]
+
+
+@pytest.mark.asyncio
+async def test_full_inbound_buffer_preserves_unstored_page_until_processing_progresses(scheduled, monkeypatch):
+    group, auth = scheduled
+    tenant_id = group[0]
+    task = _start_parallel_monitor(scheduled, [_locator(3)])
+    monkeypatch.setattr(proxy_monitor, '_MAX_PENDING_MESSAGES', 2)
+
+    async def read_round(cursor, *messages):
+        await proxy_monitor.run_tick(group)
+        invocation = await _claim_parallel_monitor(auth)
+        await _parallel_read_result(auth, invocation, cursor, *messages, has_more=True)
+        await proxy_monitor.run_tick(group)
+        return invocation
+
+    def contents():
+        target, = _execute('SELECT wb1_cursor,pending_inbound FROM bs_wecom_proxy_task_sessions '
+                           'WHERE tenant_id=%s AND task_id=%s', (tenant_id, task['id']))
+        return target['wb1_cursor'], [msg['msg_id'] for msg in target['pending_inbound']]
+
+    await read_round('wb1.first', 101)
+    second = await read_round('wb1.second', 102, 103)
+    assert second['arguments']['limit'] == 2
+    assert contents() == ('wb1.second', [102, 103])
+    await proxy_monitor.run_tick(group)
+    assert not (await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)).get('invocation_id')
+    assert contents() == ('wb1.second', [102, 103])
+
+    _execute("UPDATE bs_wecom_proxy_batches SET status='succeeded' WHERE tenant_id=%s AND task_id=%s",
+             (tenant_id, task['id']))
+    _execute('UPDATE bs_wecom_proxy_task_sessions SET processed_position=101 WHERE tenant_id=%s AND task_id=%s',
+             (tenant_id, task['id']))
+    reread = await read_round('wb1.third', 104)
+    assert reread['arguments']['cursor'] == 'wb1.second'
+    assert contents() == ('wb1.third', [104])
+    rows = _execute('SELECT batch_end_msg_id FROM bs_wecom_proxy_batches '
+                    'WHERE tenant_id=%s AND task_id=%s ORDER BY id', (tenant_id, task['id']))
+    assert [row['batch_end_msg_id'] for row in rows] == [101, 103]
+
+
+@pytest.mark.asyncio
+async def test_full_inbound_buffer_can_observe_multiple_pages_without_consuming_them(scheduled, monkeypatch):
+    group, auth = scheduled
+    tenant_id = group[0]
+    task = _start_parallel_monitor(scheduled, [_locator(3)])
+    monkeypatch.setattr(proxy_monitor, '_MAX_PENDING_MESSAGES', 1)
+
+    async def complete_read(cursor, *messages, has_more=False):
+        await proxy_monitor.run_tick(group)
+        invocation = await _claim_parallel_monitor(auth)
+        await _parallel_read_result(auth, invocation, cursor, *messages, has_more=has_more)
+        await proxy_monitor.run_tick(group)
+        return invocation
+
+    await complete_read('wb1.first', 101)
+    await complete_read('wb1.second', 102)
+    touched, = _execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND task_id=%s',
+                        (tenant_id, task['id']))
+    with get_db_connection() as conn:
+        db = conn.cursor()
+        proxy_tasks.transition_batch_in_tx(db, tenant_id, touched['id'], 'running')
+        proxy_tasks.transition_batch_in_tx(db, tenant_id, touched['id'], 'reconcile_hold')
+        conn.commit()
+    reconcile = AsyncMock(return_value=False)
+    monkeypatch.setattr(proxy_monitor.proxy_settlement, 'reconcile_target', reconcile)
+
+    first = await complete_read('wb1.observe-first', 103, has_more=True)
+    second = await complete_read('wb1.observe-second', 104)
+    assert first['arguments']['cursor'] == 'wb1.second'
+    assert second['arguments']['cursor'] == 'wb1.observe-first'
+    assert reconcile.await_count == 2
+    for call in (first, second):
+        saved = repository.get_invocation(call['invocation_id'], tenant_id)
+        assert saved['business_ref']['monitor_purpose'] == 'observation'
+    target, = _execute('SELECT wb1_cursor,pending_inbound,monitor_scan FROM bs_wecom_proxy_task_sessions '
+                       'WHERE tenant_id=%s AND task_id=%s', (tenant_id, task['id']))
+    assert target['wb1_cursor'] == 'wb1.second'
+    assert [message['msg_id'] for message in target['pending_inbound']] == [102]
+    assert target['monitor_scan'] is None
+
+
 @pytest.mark.asyncio
 async def test_opening_in_progress_can_release_before_due_send_and_unstarted_opening_yields(scheduled):
     group, auth = scheduled
@@ -441,4 +680,4 @@ async def test_opening_in_progress_can_release_before_due_send_and_unstarted_ope
     due = await _claim_device(auth)
     assert due['arguments']['session'] == targets[0]
     opening_states = [s['opening_send_status'] for s in proxy_tasks.get_task(tenant_id, USER, task['id'])['targets']]
-    assert opening_states == ['failed', 'pending']
+    assert opening_states == ['unknown', 'pending']  # Retry waits for a trusted read without reserving the sender.

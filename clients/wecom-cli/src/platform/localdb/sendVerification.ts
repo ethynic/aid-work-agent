@@ -125,6 +125,9 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     let anchor = receipt.anchor
     const matches: number[] = []
     const expectedText = 'text' in receipt ? normalizeSendText(receipt.text) : null
+    // The stored outbound record can omit one trailing newline from the original send.
+    const textWithoutFinalNewline = expectedText?.endsWith('\n') ? expectedText.slice(0, -1) : null
+    const newlineMatches: number[] = []
     const diagnostic = { pages: 0, rows: 0, untrusted: 0 }
     const observed: Record<string, unknown>[] = []
     let observedTruncated = false
@@ -147,7 +150,11 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
             row.send_time >= receipt.since && row.send_time <= receipt.until) {
           if ('text' in receipt) {
             if ((row.content_type === 0 || row.content_type === 2) && row.trusted === true &&
-                typeof row.text === 'string' && normalizeSendText(row.text) === expectedText) matches.push(after)
+                typeof row.text === 'string') {
+              const text = normalizeSendText(row.text)
+              if (text === expectedText) matches.push(after)
+              else if (text === textWithoutFinalNewline) newlineMatches.push(after)
+            }
           } else if (receipt.kind === 'image') {
             if (row.content_type === 101 && (row.attachment as Record<string, unknown> | undefined)?.kind === 'image') matches.push(after)
           } else if (row.content_type === 102 &&
@@ -156,10 +163,11 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
         }
       }
       if (res.messages.length < SEND_VERIFY_PAGE_SIZE) {
-        return matches.length === 1
-          ? { status: 'confirmed', reason: 'matched', ...diagnostic, message_id: matches[0]!, source_generation: sourceGeneration,
+        const candidates = matches.length ? matches : newlineMatches
+        return candidates.length === 1
+          ? { status: 'confirmed', reason: 'matched', ...diagnostic, message_id: candidates[0]!, source_generation: sourceGeneration,
               observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-          : { status: 'unknown', reason: matches.length > 1 ? 'ambiguous' : 'not_observed', ...diagnostic, source_generation: sourceGeneration,
+          : { status: 'unknown', reason: candidates.length > 1 ? 'ambiguous' : 'not_observed', ...diagnostic, source_generation: sourceGeneration,
               observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
       }
       if (res.next_cursor_id !== after || typeof res.next_anchor !== 'string' || !/^[a-f0-9]{64}$/.test(res.next_anchor)) throw unavailable('发送核验分页锚点无效')

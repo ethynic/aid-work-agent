@@ -212,7 +212,10 @@ async def _settle_running_batch(batch, runner_states):
         await asyncio.to_thread(_release_to_waiting, batch, state)
         return
     if status == 'interrupted':
-        await _drive_interrupted_resume(batch, state)
+        if batch.get('stop_requested'):
+            await asyncio.to_thread(proxy_settlement.resume_exhausted, batch)
+        else:
+            await _drive_interrupted_resume(batch, state)
         return
     # queued/running/finalizing：执行中，占用保持
 
@@ -578,20 +581,21 @@ def reply_discipline_augmentation(batch):
         '不能被"闲聊不回复"规则吞掉；消息的 mentions 标记可能不完整'
         '（mentions_complete=false），需结合原文判断是否 @ 本人；\n'
         '3. 群内多个成员的问题可分别回复或合并回复，无实质内容则不发送；'
-        '发送用 wecom_message_send 并原样传入目标会话标识；\n'
+        '发送用 wecom_message_send 并原样传入目标会话标识。若调用结果未知，保留原调用 ID，'
+        '结束本轮交给监控自动核对，不得补发；\n'
         '4. 最终输出必须是且仅是一个合法 JSON（UTF-8，不带其它文字或代码围栏），'
         '结构：{"schema_version":1,"batch_id":"' + str(batch['id']) + '","task_id":"'
         + str(batch['task_id']) + '","session":"' + batch['session'] + '","batch_end_msg_id":'
         + str(batch['batch_end_msg_id']) + ',"needs_reply":true/false,"replies":'
-        '[{"inbound_msg_ids":[消息ID],"text":"回复文本","receipt_id":"发送回执ID",'
+        '[{"inbound_msg_ids":[消息ID],"text":"回复文本","invocation_id":"原调用ID","receipt_id":"发送回执ID",'
         '"verification":"local-record","verification_detail":{"method":"local-record",'
         '"message_id":本机库消息ID,"source_generation":"读取回执中的代际"}}],'
         '"unanswered":[{"msg_id":消息ID,"reason":"原因","cli_error":{"code":"错误码",'
         '"invocation_id":"调用ID"}}]}；\n'
         '5. replies 只列真实发送成功的项，receipt_id/verification/verification_detail '
         '必须引用发送工具回执中的实际字段，不得编造；未成功或未回复的消息列入 '
-        'unanswered 并写真实错误码；全批无需回复时 replies 与 unanswered 为空数组、'
-        'needs_reply=false。'
+        'unanswered。发送失败时写真实错误码；无需回复时按消息 ID 写简短业务原因'
+        '（如重复问题、礼貌收尾），省略 cli_error。全批无需回复时 replies 为空数组、needs_reply=false。'
     )
 
 

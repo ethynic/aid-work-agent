@@ -96,13 +96,13 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('零发送停住目标显式确认后先恢复再启动；离线失败保留可再次启动的说明', async () => {
+it('历史发送故障从普通启动入口恢复，无需手动核对或补发', async () => {
   routeState.route!.query = { task: '7' }
   const halted = { id: 13, tenant_id: 't1', user_id: 'u1', task_id: 7,
     session: 'ws1.acc.R%3Aone', web_session_id: 'wecom_proxy_x',
     source_generation: 'g1', wb1_cursor: 'wb1.x', baseline_origin: 'initial',
     processed_position: 266, latest_seen_msg_id: 269, idle_read_count: 0,
-    status: 'halted', halted_reason: 'zero_send_retry_exhausted', halted_at: '',
+    status: 'halted', startable: true, halted_reason: 'zero_send_retry_exhausted', halted_at: '',
     created_at: '', updated_at: '' }
   const failed = { id: 15, task_id: 7, session: halted.session, batch_end_msg_id: 269,
     agent_id: 'agent-a', web_session_id: 'wecom_proxy_x', runner_id: 'runner-x',
@@ -112,19 +112,12 @@ it('零发送停住目标显式确认后先恢复再启动；离线失败保留�
     .mockResolvedValue({ task: { ...stoppedTask, targets: [{ ...halted, status: 'active' }], batches: [failed] } })
   proxyApi.startProxyTask.mockRejectedValueOnce(new WecomProxyApiError('设备离线', 'DEVICE_OFFLINE', 409))
   await mountPage()
-  expect(wrapper!.find('[data-testid="recover-target-13"]').exists()).toBe(true)
-  await wrapper!.find('[data-testid="recover-target-13"]').trigger('click')
+  expect(wrapper!.find('[data-testid="recover-target-13"]').exists()).toBe(false)
+  await wrapper!.find('button[aria-label="启动"]').trigger('click')
   await flushPromises()
-  expect(document.body.querySelector('[data-testid="confirm-message"]')!.textContent).toContain('消息 269')
-  expect(document.body.querySelector('[data-testid="confirm-message"]')!.textContent).toContain('人工回复')
-  ;[...document.body.querySelectorAll('button')].find(button => button.textContent === '确认')!.click()
-  await flushPromises()
-  expect(proxyApi.recoverProxyTarget).toHaveBeenCalledWith(7, 13)
+  expect(proxyApi.recoverProxyTarget).not.toHaveBeenCalled()
   expect(proxyApi.startProxyTask).toHaveBeenCalledWith(7)
-  expect(proxyApi.recoverProxyTarget.mock.invocationCallOrder[0]).toBeLessThan(
-    proxyApi.startProxyTask.mock.invocationCallOrder[0]!)
-  expect(wrapper!.text()).toContain('已标记恢复，任务仍停止')
-  expect(wrapper!.text()).toContain('解决错误后点击“启动”')
+  expect(wrapper!.text()).toContain('设备离线')
 })
 
 it('其他停住原因不提供恢复操作', async () => {
@@ -138,6 +131,57 @@ it('其他停住原因不提供恢复操作', async () => {
   }], batches: [] } })
   await mountPage()
   expect(wrapper!.find('[data-testid="recover-target-13"]').exists()).toBe(false)
+})
+
+it('详情显示服务端核定的发送结果，并保留无需回复的业务原因', async () => {
+  routeState.route!.query = { task: '8' }
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...runningTask, targets: [], batches: [{
+    id: 14, task_id: 8, session: 'ws1.acc.R%3Aone', status: 'succeeded', retry_count: 0,
+    send_results: [{ invocation_id: 'i1', status: 'sent', text: '已核对邮件' },
+      { invocation_id: 'i2', status: 'not_sent', text: '第二条候选回复' }],
+    end_json: { replies: [], unanswered: [{ msg_id: 42, reason: '重复问题' },
+      { msg_id: 43, reason: 'send_unknown', cli_error: { invocation_id: 'i1' } }],
+      send_results: [{ invocation_id: 'untrusted', status: 'sent', text: '模型自报正文' }] },
+  }] } })
+  await mountPage()
+  const text = wrapper!.text()
+  for (const part of ['已发送', '已核对邮件', '未发送', '第二条候选回复', '消息 #42：重复问题']) {
+    expect(text).toContain(part)
+  }
+  for (const part of ['模型自报正文', '#43', '结果未知', '待对账']) expect(text).not.toContain(part)
+})
+
+it('旧成功批保留多条历史正文，逐条缺少核定记录时不标已发送', async () => {
+  routeState.route!.query = { task: '7' }
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [{
+    id: 16, task_id: 7, session: 'ws1.acc.R%3Aone', status: 'succeeded', retry_count: 0,
+    send_results: [], end_json: { replies: [{ text: '历史正文甲' }, { text: '历史正文乙' }] },
+  }] } })
+  await mountPage()
+  expect(wrapper!.text()).toContain('历史正文甲')
+  expect(wrapper!.text()).toContain('历史正文乙')
+  expect(wrapper!.text()).not.toContain('已发送')
+})
+
+it.each([
+  { explicit: false, secondSend: false, paired: 0, sent: 1 },
+  { explicit: true, secondSend: false, paired: 1, sent: 1 },
+  { explicit: true, secondSend: true, paired: 1, sent: 2 },
+])('相同正文按原回执一对一展示（$explicit/$secondSend）', async ({ explicit, secondSend, paired, sent }) => {
+  routeState.route!.query = { task: '7' }
+  const send_results = [{ invocation_id: 'send-1', receipt_id: 'r1', status: 'sent', text: '好的' }]
+  if (secondSend) send_results.push({ invocation_id: 'send-2', receipt_id: 'r2', status: 'sent', text: '好的' })
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [{
+    id: 17, task_id: 7, session: 'ws1.acc.R%3Aone', status: 'succeeded', retry_count: 0,
+    send_results, end_json: { replies: [
+      { text: '好的', inbound_msg_ids: [41], ...(explicit ? { receipt_id: 'r1' } : {}) },
+      { text: '好的', inbound_msg_ids: [42], ...(explicit ? { receipt_id: 'unrelated' } : {}) },
+    ] },
+  }] } })
+  await mountPage()
+  expect(wrapper!.findAll('[data-testid="batch-reply"]')).toHaveLength(paired)
+  expect(wrapper!.text().match(/已发送/g)).toHaveLength(sent)
+  expect(wrapper!.text()).not.toContain('消息 #42')
 })
 
 describe('企微代理任务页', () => {
@@ -335,7 +379,7 @@ describe('企微代理任务页', () => {
     expect(writeText.mock.calls).toEqual([[longReply], ['runner-one'], [JSON.stringify(endJson, null, 2)]])
     expect(okBatch.text()).toContain('回答积分 0.42')
     expect(okBatch.text()).toContain('未回复消息（1）')
-    expect(okBatch.text()).toContain('消息 #98：发送失败')
+    expect(okBatch.text()).toContain('消息 #98：未发送')
     expect(okBatch.text()).toContain('SEND_TIMEOUT')
     expect(okBatch.text()).not.toContain('对方已收到')
 

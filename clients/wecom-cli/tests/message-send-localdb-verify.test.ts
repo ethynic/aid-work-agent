@@ -519,7 +519,7 @@ test('文本发送先核对目标标题才清草稿，回读正文后才能 Ente
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
   const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
-  const confirm = src.indexOf('Confirm-WeComComposerText -Hwnd $mainHwnd', clear)
+  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', clear)
   const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
   assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
   assert.equal(src.includes('Invoke-WeComChatOcr'), false)
@@ -702,6 +702,49 @@ test('同文歧义、时间窗外相同文本和扫描上限都保持unknown', w
         mode === 'limit' ? 'scan_limit' : mode === 'ambiguous' ? 'ambiguous' : 'not_observed')
       assert.equal(pages, mode === 'limit' ? 20 : 1)
     }
+  } finally { f.close() }
+})
+
+test('回执优先采用唯一精确命中，其次仅接受请求多一个末尾换行的唯一可信出站', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+    const exact = '第一行\n第二行\n'
+    const missingNewline = '第一行\n第二行'
+    type Row = { text: string; sender_id?: string; offset?: number; trusted?: boolean; content_type?: number }
+    let rows: Row[] = [{ text: missingNewline }]
+    const localdb: LocaldbReadDeps = { ...f.deps, runPyFn: async (params, opts) => {
+      if (params[params.indexOf('--task') + 1] !== 'send-messages') return runLocaldbPy(params, opts)
+      const conversation_id = params[params.indexOf('--conv') + 1]
+      const after = Number(params[params.indexOf('--after-id') + 1])
+      const messages = rows.map(({ offset = 0, ...row }, i) => ({
+        message_id: 13 + i, conversation_id, sender_id: SELF, content_type: 2,
+        trusted: true, send_time: 1700000014 + offset, ...row,
+      })).filter(row => row.message_id > after).slice(0, 50)
+      return { ok: true, raw_last_line: '', data: { ok: true, conversation_id, messages,
+        next_cursor_id: messages.at(-1)?.message_id, next_anchor: 'a'.repeat(64) } }
+    } }
+    const result = await recoverySend(f, mock, { localdb }).execute({ target_ref: 'ref', text: exact }, silentCtx())
+    assert.equal(result.code, 'OK', 'a dropped trailing newline confirms the original send without repeating it')
+    const receiptId = result.data.receipt_id as string
+    const status = createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb })
+    const cases: Array<{ rows: Row[]; expected: string; messageId?: number }> = [
+      { rows: [{ text: missingNewline }, ...Array<Row>(49).fill({ text: 'other' }), { text: exact }],
+        expected: 'confirmed', messageId: 63 },
+      { rows: [{ text: missingNewline }, { text: missingNewline }], expected: 'unknown' },
+      { rows: [{ text: exact }, { text: exact }, { text: missingNewline }], expected: 'unknown' },
+      { rows: [{ text: exact + '\n' }, { text: missingNewline + ' ' }, { text: '第一行 第二行' }], expected: 'unknown' },
+      { rows: [{ text: missingNewline, sender_id: 'peer' }, { text: missingNewline, trusted: false },
+        { text: missingNewline, offset: 600 }, { text: missingNewline, content_type: 13 }], expected: 'unknown' },
+      { rows: [{ text: missingNewline }, { text: missingNewline, sender_id: 'peer' }], expected: 'confirmed', messageId: 13 },
+    ]
+    for (const item of cases) {
+      rows = item.rows
+      const check = await status.execute({ receipt_id: receiptId }, silentCtx())
+      assert.equal(check.data.send_status, item.expected, JSON.stringify(rows))
+      assert.equal((check.data.reconciliation as { message_id?: number }).message_id, item.messageId)
+    }
+    assert.equal(mock.calls.length, 1)
   } finally { f.close() }
 })
 

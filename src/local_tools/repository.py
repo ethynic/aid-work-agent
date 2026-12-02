@@ -167,7 +167,7 @@ def lock_operation_admission(cursor, tenant_id):
 
 
 def assert_device_stop_available(cursor, tenant_id, device_id, *, exclude=None, stop_only=False,
-                                 exclude_ids=None):
+                                 exclude_ids=None, concurrent_wecom_reads=False):
     """Short admission fence; queued recovery blocks new business, actual live work blocks stop."""
     excluded = sorted(exclude_ids) if exclude_ids else None
     cursor.execute("""SELECT i.id FROM local_tool_invocations i
@@ -179,13 +179,31 @@ def assert_device_stop_available(cursor, tenant_id, device_id, *, exclude=None, 
             AND original.machine_fingerprint_hash<>'' AND target.machine_fingerprint_hash=original.machine_fingerprint_hash)
           AND ((i.business_kind='agent_runner_recovery' AND i.business_ref->>'version'='3'
                 AND i.state IN ('queued','claimed','running') AND i.deadline_at>NOW())
-            OR (NOT %s AND i.state IN ('claimed','running','cancel_requested')))
-        LIMIT 1""", (device_id, tenant_id, exclude, exclude, excluded, excluded, stop_only))
+            OR (NOT %s AND i.state IN ('claimed','running','cancel_requested')
+                AND (NOT %s OR (i.device_id=target.id AND i.provider_key='wecom'
+                  AND i.tool_name='wecom_read_sessions' AND i.business_kind='wecom_proxy_monitor_read'
+                  AND i.business_ref->>'parallel'='true') IS NOT TRUE)))
+        LIMIT 1""", (device_id, tenant_id, exclude, exclude, excluded, excluded, stop_only,
+                     concurrent_wecom_reads))
     if cursor.fetchone():
         raise DeviceOperationUnresolved('LOCAL_RECOVERY_BUSY')
 
 
-def assert_device_operations_settled(cursor, tenant_id, device_id, *, observation=None, send_status=None):
+def wecom_monitor_parallel_capable(capabilities):
+    tool = 'wecom_read_sessions'
+    return (tool in (declared_tools_for_device(capabilities) or {}).get('wecom', ())
+            and tool in parallel_tools_for_device(capabilities).get('wecom', ()))
+
+
+def device_supports_wecom_parallel_monitor(cursor, tenant_id, device_id):
+    cursor.execute('''SELECT capabilities_json FROM local_tool_devices
+                      WHERE tenant_id=%s AND id=%s AND status='active' ''', (tenant_id, device_id))
+    device = cursor.fetchone()
+    return device is not None and wecom_monitor_parallel_capable(device['capabilities_json'])
+
+
+def assert_device_operations_settled(cursor, tenant_id, device_id, *, observation=None, send_status=None,
+                                     invocation=None):
     if observation is not None:
         if observation.get('version') == 3:
             # The stop scope's own originals (cooperatively cancel_requested) are
@@ -197,6 +215,14 @@ def assert_device_operations_settled(cursor, tenant_id, device_id, *, observatio
         # claims the original unknown operation stopped.
         return
     assert_device_stop_available(cursor, tenant_id, device_id, stop_only=True)
+    if (invocation and invocation.get('provider_key') == 'wecom'
+            and invocation.get('tool_name') == 'wecom_read_sessions'
+            and invocation.get('business_kind') == 'wecom_proxy_monitor_read'
+            and (invocation.get('business_ref') or {}).get('parallel') is True
+            and device_supports_wecom_parallel_monitor(cursor, tenant_id, device_id)):
+        # This registered monitor read has no desktop side effect. An unresolved
+        # write stays fenced for every action that can touch the desktop.
+        return
     # Only explicit end-waiting holds participate; legacy unknown history does
     # not unexpectedly quarantine a device. The caller holds the device lock.
     cursor.execute("""SELECT i.id,i.state,i.effect,i.result_json,i.error_code,i.claimed_at,
@@ -942,7 +968,9 @@ def create_invocation_in_tx(
         send_status = _send_status_scope(cursor, dict(tenant_id=tenant_id, user_id=user_id, session_id=session_id,
             device_id=device_id, tool_name=tool_name, arguments_json=arguments, provider_key=provider_key,
             business_kind=business_kind, business_ref=business_ref))
-    assert_device_operations_settled(cursor, tenant_id, device_id, observation=observation, send_status=send_status)
+    assert_device_operations_settled(cursor, tenant_id, device_id, observation=observation, send_status=send_status,
+        invocation=dict(provider_key=provider_key, tool_name=tool_name, business_kind=business_kind,
+                        business_ref=business_ref) if business_kind == 'wecom_proxy_monitor_read' else None)
     if tool_name == 'boss_resume_next':
         # Lock the parent in the same transaction as insertion. Competing calls
         # cannot fork the cursor, without changing the Runner's own dedupe key.
@@ -1280,7 +1308,7 @@ def claim_next(
             supersede_completed_stop(row['id'], tenant_id)
             return None
         assert_device_operations_settled(cursor, tenant_id, device_id,
-            observation=observation, send_status=send_status)
+            observation=observation, send_status=send_status, invocation=row)
         cursor.execute(
             """
             UPDATE local_tool_invocations
@@ -1357,7 +1385,8 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
                 conn.commit()
                 supersede_completed_stop(owner['id'], tenant_id)
                 return None
-        assert_device_operations_settled(cursor, tenant_id, str(owner['device_id']), observation=observation, send_status=send_status)
+        assert_device_operations_settled(cursor, tenant_id, str(owner['device_id']), observation=observation,
+                                         send_status=send_status, invocation=owner)
         cursor.execute(
             """
             UPDATE local_tool_invocations

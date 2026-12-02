@@ -460,9 +460,8 @@ def test_manual_recovery_accepts_first_message_after_empty_baseline(tenant_id):
 def test_manual_recovery_reuses_frozen_input_only_after_successful_start(tenant_id):
     task, target, old, snapshot = _zero_send_halted_task(tenant_id)
     before = proxy_tasks.get_task(tenant_id, USER, task['id'])['targets'][0]
-    with pytest.raises(ConversationServiceError) as exc:
-        proxy_tasks.start_prep(tenant_id, USER, task['id'])
-    assert exc.value.code == 'PROXY_NO_TARGETS'  # 普通启动不偷偷解除停住
+    _, startable, _ = proxy_tasks.start_prep(tenant_id, USER, task['id'])
+    assert startable[0]['id'] == target['id']  # 存量停住目标也可从正常启动入口自动恢复
 
     proxy_tasks.request_target_recovery(tenant_id, USER, task['id'], target['id'])
     marked = proxy_tasks.get_task(tenant_id, USER, task['id'])['targets'][0]

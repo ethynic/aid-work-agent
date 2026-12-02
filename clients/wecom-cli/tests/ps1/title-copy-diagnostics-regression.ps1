@@ -18,6 +18,7 @@ public static class WeComWin32 {
  }
  public static bool IsWindow(System.IntPtr hwnd) { return true; }
  public static uint GetDpiForWindow(IntPtr hwnd) { return Dpi; }
+ public static IntPtr GetForegroundWindow() { return (IntPtr)101; }
 }
 public static class WeComSearchFocusWin32 {
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -59,7 +60,7 @@ $definition = $fn.Extent.Text.Replace('function Get-WeComCopiedTitle', 'function
 . ([scriptblock]::Create($definition))
 $script:WindowX = 0; $script:WindowY = 0; $script:MoveDuringCapture = $false
 function Get-WeComWindowInfo { param($Hwnd) return @{ X = $script:WindowX; Y = $script:WindowY; W = 1000; H = 800; Pid = 7 } }
-function Get-WeComTitleWindowCrop { param($Hwnd, $Main, $Region)
+function Get-WeComWindowCrop { param($Hwnd, $Main, $Region)
     if ($script:CaptureFails) { throw 'private-capture-error' }
     Assert-True ($Hwnd -eq 101 -and $Region.X -eq 400 -and $Region.Y -eq 0 -and
         $Region.Width -eq 600 -and $Region.Height -eq (64 * [WeComWin32]::Dpi / 96)) (
@@ -117,6 +118,7 @@ function Send-WeComAttachChordKey { param($Hwnd, $Vk)
         [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk))
     }
     if ($Vk -eq 0x43 -and -not $script:NoCopy) {
+        if ($script:RetryCopy -and $script:TitleClicks -eq 1) { return $true }
         [WeComWin32]::Text = 'Peer'
         [WeComWin32]::Owner = if ($script:RemoteTakeover) { 404 } else { 202 }
         [WeComWin32]::Sequence++
@@ -132,7 +134,7 @@ function Write-DriverLog { param($Message)
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
     [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
-    [string]$ArtifactDir, [switch]$CaptureFails) {
+    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
@@ -141,6 +143,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:CaptureFails = $CaptureFails.IsPresent
     $script:DriverLogPath = if ($ArtifactDir) { Join-Path $ArtifactDir 'driver-log.txt' }
     $script:RemoteTakeover = $RemoteTakeover; $script:NoCopy = $NoCopy
+    $script:RetryCopy = $RetryCopy.IsPresent
     $script:Logs = New-Object Collections.ArrayList; $script:TitleClicks = 0; $script:Chords = 0
     $script:ClickOrder = New-Object Collections.ArrayList
     $script:InputY = $InputY
@@ -149,7 +152,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $title = $null; $failure = ''
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
         else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
-    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point }
+    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:$RetryCopy }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -172,6 +175,14 @@ Assert-True (($r.logs -join ';') -match 'copy_chord_begin[^;]*seq_before=10 seq=
 $r = Run-Case $true $false
 Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 1 -and
     $r.reads -eq 0) 'another clipboard owner must not be mistaken for WeCom'
+$r = Run-Case $false $false -RetryCopy
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and
+    $r.order -ceq 'input,contact-title,input,contact-title' -and
+    ($r.logs -join ';') -match 'copy_chord_unconfirmed[^;]*copy_attempt=1.*copy_read_end[^;]*copy_attempt=2') (
+    'one missed title copy must reselect the title without navigating and only accept a fresh copy')
+$r = Run-Case $true $false -RetryCopy
+Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 2 -and $r.reads -eq 0) (
+    'a foreign owner on the second attempt must stop without reading private clipboard data')
 $cache = [IO.Path]::GetTempFileName()
 $artifacts = Join-Path ([IO.Path]::GetTempPath()) ('wecom-title-copy-test-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($artifacts)
@@ -210,10 +221,16 @@ try {
     Assert-True ($r.title -eq 'Peer' -and @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png').Count -eq 1) (
         'ordinary successful copies must not create diagnostic images')
 
+    $r = Run-Case $false $true -ArtifactDir $artifacts -RetryCopy
+    Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.chords -eq 2 -and $r.reads -eq 0 -and
+        ($r.logs -join ';') -match 'points_used.*copy_chord_failed[^;]*copy_attempt=2' -and
+        @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png').Count -eq 2) (
+        'text-send exhaustion retains observed click and copy phases and saves exactly one title-only screenshot')
+
     [WeComWin32]::Dpi = 192
     $script:WindowX = -800; $script:WindowY = -125
     $main = Get-WeComWindowInfo 101
-    Save-WeComTitleCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
+    Save-WeComCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
     $highDpiFile = Get-ChildItem -LiteralPath $artifacts -Filter 'title-copy-failure-calibration-*.png'
     $image = [Drawing.Bitmap]::new($highDpiFile.FullName)
     try {
@@ -225,7 +242,7 @@ try {
     } finally { $image.Dispose() }
 
     $script:MoveDuringCapture = $true
-    Save-WeComTitleCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
+    Save-WeComCopyFailure 101 $main @{ divider_x = 400 } 192 -330 -48 'calibration'
     Assert-True (@(Get-ChildItem -LiteralPath $artifacts -Filter 'title-copy-failure-calibration-*.png').Count -eq 1 -and
         ($script:Logs -join ';') -match 'screenshot_unavailable scope=calibration reason=geometry_changed') (
         'moving the main window during capture must not produce a misleading click marker')
@@ -270,4 +287,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=15'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=18'

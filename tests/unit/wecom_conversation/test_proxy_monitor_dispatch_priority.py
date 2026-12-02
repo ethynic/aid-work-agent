@@ -5,13 +5,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.wecom_conversation import proxy_dispatcher, proxy_monitor
+from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor
 
 
 def _group(device_id, *sessions):
-    return [{'tenant_id': 'tenant', 'device_id': device_id,
+    return [{'tenant_id': 'tenant', 'user_id': 'user', 'device_id': device_id,
              'wecom_account_id': 'account', 'session': session}
             for session in sessions]
+
+
+@pytest.fixture(autouse=True)
+def serial_device(monkeypatch):
+    async def task_device(*_args):
+        return {}, None
+
+    monkeypatch.setattr(proxy_api, '_task_device', task_device)
 
 
 @pytest.mark.asyncio
@@ -27,7 +35,7 @@ async def test_lock_collision_yields_only_its_own_device(monkeypatch):
     async def agent_allowed(_batch):
         return True
 
-    async def read_group(items):
+    async def read_group(items, _device):
         read_devices.append(items[0]['device_id'])
 
     monkeypatch.setattr(proxy_dispatcher, '_proxy_api',
@@ -63,7 +71,7 @@ async def test_other_session_reads_until_dispatcher_actually_collides(monkeypatc
     key = ('tenant', 'device-c', 'account')
     reads = []
 
-    async def read_group(items):
+    async def read_group(items, _device):
         reads.append([item['session'] for item in items])
 
     monkeypatch.setattr(proxy_monitor, '_group_has_pending', lambda *_: True)

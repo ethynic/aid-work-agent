@@ -1437,7 +1437,7 @@ class ScheduledTaskManager:
     def _load_wecom_proxy_groups(self):
         """登记有活动或可恢复目标，以及等待停止或结算的设备组。"""
         from src.db.database import get_db_connection
-        from src.wecom_conversation import proxy_tasks
+        from src.wecom_conversation import proxy_opening, proxy_tasks
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
@@ -1461,9 +1461,10 @@ class ScheduledTaskManager:
                          AND t.user_id=s.user_id
                        LEFT JOIN local_tool_invocations i ON i.id=s.opening_send_invocation_id
                          AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
+                       LEFT JOIN local_tool_invocations r ON r.id=s.opening_send_reconcile_id
+                         AND r.tenant_id=s.tenant_id AND r.user_id=s.user_id
                       WHERE s.opening_send_status IN ('pending','sending')
-                         OR (s.opening_send_status='unknown' AND
-                             (i.result_json IS NOT NULL OR s.opening_send_reconcile_id IS NOT NULL))
+                         OR {proxy_opening.OPENING_RECONCILIATION_WORK}
                      UNION
                      SELECT s.tenant_id, s.device_id, s.account
                        FROM bs_wecom_scheduled_sends s
@@ -1478,7 +1479,7 @@ class ScheduledTaskManager:
                               OR i.result_json ? '_late_result' OR r.result_json ? '_late_result'
                               OR r.state IN ('queued','claimed','running','cancel_requested','succeeded')))
                    ) groups ORDER BY tenant_id, device_id, wecom_account_id''',
-                (list(proxy_tasks.MONITOR_READ_RECOVERY_REASONS),))
+                (list(proxy_tasks.MONITOR_RECOVERY_REASONS),))
             return [(row['tenant_id'], str(row['device_id']), row['wecom_account_id'])
                     for row in cursor.fetchall()]
 

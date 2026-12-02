@@ -5965,6 +5965,9 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_task_sessions (
     baseline_origin TEXT,
     processed_position BIGINT,
     latest_seen_msg_id BIGINT,
+    pending_inbound JSONB NOT NULL DEFAULT '[]'::jsonb,
+    monitor_invocation_id UUID,
+    monitor_scan JSONB,
     -- P7 评审补充（加性）：无候选仅推游标的监控轮次数（空闲读取，零回答 Runner）
     idle_read_count INTEGER NOT NULL DEFAULT 0,
     -- P7 评审补充（加性）：最近一次实际监控读取时刻（仅真实读取写入，新建/核定不写）
@@ -5973,6 +5976,7 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_task_sessions (
     halted_reason TEXT,
     halted_at TIMESTAMPTZ,
     opening_send_status TEXT,
+    opening_send_retry_count INTEGER NOT NULL DEFAULT 0,
     opening_send_invocation_id UUID,
     opening_send_reconcile_id UUID,
     opening_send_error TEXT,
@@ -6004,6 +6008,7 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_batches (
     runner_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     submit_text TEXT,
+    send_results JSONB NOT NULL DEFAULT '[]'::jsonb,
     end_json JSONB,
     cli_error TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
