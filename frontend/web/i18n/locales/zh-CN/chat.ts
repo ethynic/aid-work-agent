@@ -187,6 +187,14 @@ export default {
     count: '生成条数',
     countUnit: '{n} 条',
     countFixedRefine: '精修模式固定生成 1 条',
+    fallbackModelQwenVlPlus: 'Qwen-VL-Plus（视觉模型，默认）',
+    fallbackModelQwenVlMax: 'Qwen-VL-Max（视觉模型，更强）',
+    fallbackModelQwen3VlFlash: 'Qwen3-VL-Flash（视觉模型，最快）',
+    fallbackModelQwen37Plus: 'Qwen3.7-Plus（文本模型，不支持看图）',
+  },
+  toolbar: {
+    // 工具栏按钮注册表（chat/toolbar-buttons/registry.ts）按钮显示名
+    videoGen: '视频生成',
   },
   share: {
     title: '分享回复',
@@ -225,6 +233,10 @@ export default {
     loadFailed: '文件加载失败',
     contentLoadFailed: '文件内容加载失败，请尝试下载查看',
     docLoadFailed: '文档预览加载失败，请尝试下载查看',
+    excelLoadFailed: '表格预览加载失败，请尝试下载查看',
+    pptLoadFailed: '演示文稿预览加载失败，请尝试下载查看',
+    imageLoadFailed: '图片加载失败，文件可能已过期',
+    pdfLoadFailed: 'PDF预览加载失败，请下载文件查看',
   },
   greeting: {
     // 静态空态配置（utils/sessionGreetings.ts）：summaryKey/labelKey 引用此节；

@@ -310,6 +310,7 @@ export default {
     aiOptimize: 'AI Optimize',
     sectionPlaceholder: 'Enter content for {key}...',
     noPlaceholder: 'No {ph} placeholders detected in the template. Add placeholders like {ex} and the editing area will appear below.',
+    phTokenName: 'varname',
     createDialog: {
       idPlaceholder: 'e.g. after-sales-v2',
       namePlaceholder: 'e.g. After-sales Assistant',

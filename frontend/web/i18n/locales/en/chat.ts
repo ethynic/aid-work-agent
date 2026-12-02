@@ -185,6 +185,14 @@ export default {
     count: 'Videos to generate',
     countUnit: '{n}',
     countFixedRefine: 'Refine mode always generates 1',
+    fallbackModelQwenVlPlus: 'Qwen-VL-Plus (vision model, default)',
+    fallbackModelQwenVlMax: 'Qwen-VL-Max (vision model, stronger)',
+    fallbackModelQwen3VlFlash: 'Qwen3-VL-Flash (vision model, fastest)',
+    fallbackModelQwen37Plus: 'Qwen3.7-Plus (text model, cannot view images)',
+  },
+  toolbar: {
+    // Button display names for the chat toolbar registry (chat/toolbar-buttons/registry.ts)
+    videoGen: 'Video Generation',
   },
   share: {
     title: 'Share reply',
@@ -223,6 +231,10 @@ export default {
     loadFailed: 'Failed to load file',
     contentLoadFailed: 'Failed to load file content. Try downloading instead.',
     docLoadFailed: 'Failed to load document preview. Try downloading instead.',
+    excelLoadFailed: 'Failed to load spreadsheet preview. Try downloading instead.',
+    pptLoadFailed: 'Failed to load presentation preview. Try downloading instead.',
+    imageLoadFailed: 'Failed to load image; the file may have expired',
+    pdfLoadFailed: 'Failed to load PDF preview. Please download the file to view it.',
   },
   greeting: {
     // Static empty-state config (utils/sessionGreetings.ts); messages stay Chinese (input seed sent to the agent)

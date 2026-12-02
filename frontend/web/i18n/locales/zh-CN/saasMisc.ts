@@ -312,6 +312,7 @@ export default {
     aiOptimize: 'AI 优化',
     sectionPlaceholder: '输入 {key} 的内容...',
     noPlaceholder: '模板中未检测到 {ph} 占位符。添加如 {ex} 的占位符后，下方会出现对应的编辑区。',
+    phTokenName: '变量名',
     createDialog: {
       idPlaceholder: '如 after-sales-v2',
       namePlaceholder: '如 售后服务助手',

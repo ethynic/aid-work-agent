@@ -347,7 +347,7 @@
                         <input type="checkbox"
                           class="w-4 h-4 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
                           :checked="chatToolbar.includes(btn.id)" @change="toggleToolbarButton(btn.id)" />
-                        <span class="text-gray-700">{{ btn.label }}</span>
+                        <span class="text-gray-700">{{ $t(btn.labelKey) }}</span>
                         <span class="text-gray-400 font-mono">{{ btn.id }}</span>
                       </label>
                       <div v-if="toolbarButtonOptions.length === 0" class="text-xs text-gray-400 py-1">{{ $t('saasMisc.agentDef.noToolbarButtons') }}</div>
@@ -685,8 +685,10 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 // ============== Auth (portal mode) ==============
 const { admin: portalAdmin, isLoggedIn: tenantIsLoggedIn } = useTenantAuth()
 const { t } = useI18n()
-// 模板占位符 token：文本插值里内嵌 '{{...}}' 会被 mustache 提前闭合，须经 script 常量传入
-const phToken = '{{变量名}}'
+// 模板占位符 token：文本插值里内嵌 '{{...}}' 会被 mustache 提前闭合，须经 script 常量传入；
+// token 示例名走 i18n（computed 随语言切换更新），花括号在代码侧拼接，
+// 避免整串 {{...}} 进 locale 消息被 vue-i18n 当插值编译
+const phToken = computed(() => `{{${t('saasMisc.agentDef.phTokenName')}}}`)
 const exToken = '{{role_description}}'
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
 // AppHeader 展示用户（登录态缺失时回退到"管理员"占位）

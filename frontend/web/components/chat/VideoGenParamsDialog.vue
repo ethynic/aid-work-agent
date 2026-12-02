@@ -132,6 +132,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -144,6 +145,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const { t } = useI18n()
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'commit'): void
@@ -156,11 +158,13 @@ const FALLBACK_RESOLUTIONS: OptionItem[] = [
   { value: '1080P', label: '1080P' },
 ]
 // 提示词模型兜底（与后端 /api/video-gen/options 默认列表一致）
+// label 存 i18n key（code -> locale key 模式），computed 渲染时取词；
+// 后端返回的 options.label 为动态数据原样展示，不走此映射
 const FALLBACK_PROMPT_MODELS: OptionItem[] = [
-  { value: 'qwen-vl-plus', label: 'Qwen-VL-Plus（视觉模型，默认）' },
-  { value: 'qwen-vl-max', label: 'Qwen-VL-Max（视觉模型，更强）' },
-  { value: 'qwen3-vl-flash', label: 'Qwen3-VL-Flash（视觉模型，最快）' },
-  { value: 'qwen3.7-plus', label: 'Qwen3.7-Plus（文本模型，不支持看图）' },
+  { value: 'qwen-vl-plus', label: 'chat.params.fallbackModelQwenVlPlus' },
+  { value: 'qwen-vl-max', label: 'chat.params.fallbackModelQwenVlMax' },
+  { value: 'qwen3-vl-flash', label: 'chat.params.fallbackModelQwen3VlFlash' },
+  { value: 'qwen3.7-plus', label: 'chat.params.fallbackModelQwen37Plus' },
 ]
 
 const options = ref<ProviderOptions | null>(null)
@@ -168,7 +172,7 @@ const resolutionOptions = computed<OptionItem[]>(
   () => options.value?.resolutions ?? FALLBACK_RESOLUTIONS,
 )
 const promptModelOptions = computed<OptionItem[]>(
-  () => options.value?.prompt_models ?? FALLBACK_PROMPT_MODELS,
+  () => options.value?.prompt_models ?? FALLBACK_PROMPT_MODELS.map(m => ({ ...m, label: t(m.label) })),
 )
 
 async function loadOptions() {
