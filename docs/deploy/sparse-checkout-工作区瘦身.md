@@ -29,6 +29,18 @@
 > sudo chown 1000:999 /var/www/agent3/plans
 > ```
 
+> ⚠️ **例外：`docs/guides/` 必须保留在检出列表中**（2026-12-02 agent2「使用教程」页面 500 事故）：
+>
+> Portal「使用教程」页面（`src/api/guides.py`）实时读取 `docs/guides/`（manifest.yaml + .md 文档 + 内嵌图片），整个 `docs/` 被排除后 catalog 接口 500。该子目录仅约 1.8MB（47 文件），在排除规则**之后**追加一条 include 规则重新纳入（sparse-checkout 后匹配的规则生效）：
+>
+> ```bash
+> cd /var/www/agent   # agent2 / agent3 同理
+> printf '/docs/guides/\n' >> .git/info/sparse-checkout
+> git read-tree -mu HEAD
+> ```
+>
+> 代码侧已加兜底（2026-12-02）：`GUIDES_ROOT` 不存在时 catalog 返回空目录（warning 日志），不再 500。
+
 ## 配置方式（新 clone 的服务器需重新执行）
 
 ```bash

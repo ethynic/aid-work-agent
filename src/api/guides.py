@@ -90,6 +90,10 @@ def _load_categories() -> list[dict]:
         categories = []
     if categories:
         return categories
+    if not GUIDES_ROOT.is_dir():
+        # 服务器 sparse-checkout 排除 docs/ 时该目录不存在，返回空目录而非 500
+        logger.warning(f"guides 目录不存在（sparse-checkout 排除 docs/?）: {GUIDES_ROOT}")
+        return []
     return [
         {"dir": p.name, "name": p.name}
         for p in sorted(GUIDES_ROOT.iterdir())
