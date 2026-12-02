@@ -24,7 +24,7 @@
 
 | 批次 | 域 | 文件（非注释中文行数） | 新 locale 模块 | 状态 |
 |------|----|------------------------|----------------|------|
-| B1 | 工作日报/成果 | reports/PersonalDailyReport.vue(52)、WorkOutcomes.vue(69)、ReportPushSettings.vue(23)；api/workReports.ts(9)、workOutcomes.ts(5) 仅甄别 UI 可见文案 | reports | ⬜ 未开始 |
+| B1 | 工作日报/成果 | reports/PersonalDailyReport.vue(52)、WorkOutcomes.vue(69)、ReportPushSettings.vue(23)；api/workReports.ts(9)、workOutcomes.ts(5) 仅甄别 UI 可见文案 | reports | ✅ 已完成（6d30e073） |
 | B2 | 招聘/作智能体 | recruiting/JobDetail.vue(65)、JobFormModal.vue(55)、ResumeDetail.vue(51)、ResumeInviteTab.vue(44)、ResumeLibrary.vue(44)、JobLibrary.vue(21)、ResumeCommTab.vue(21)、jobRequirementsForm.ts(31)、recruitingDisplay.ts(7)；api/recruitingOperator.ts 甄别 | recruiting | ⬜ 未开始 |
 | B3 | 微信营销 | weixinMarketing/AutomationEditor.vue(80)、AutomationList.vue(60)、RunDetail.vue(60)、GroupBindingPicker.vue(51)、EventSourceSettings.vue(50)、AssetLibrary.vue(37)、TriggerEditor.vue(34)、ContentBlockEditor.vue(18)、MessagePreview.vue(4)、weixinDisplay.ts(44)；api/weixinMarketing.ts 甄别 | weixinMarketing | ⬜ 未开始 |
 | B4 | 微信会话 | weixinConversation/WeixinGroupTracking.vue(77)、WeixinFriendRequests.vue(49)、WeixinSchedules.vue(34)、WeixinDailySummary.vue(30)；api/weixinConversation.ts、weixinAgent.ts 甄别 | weixinConversation | ⬜ 未开始 |
