@@ -1,14 +1,14 @@
 <template>
   <div class="h-full flex flex-col bg-gray-50">
     <AppHeader
-      title="通知规则"
+      :title="$t('saasTenant.notificationRules.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
       @logout="handleLogout"
     >
       <template #menu-items="{ closeMenu }">
-        <button @click="goToChat(); closeMenu()">返回对话</button>
+        <button @click="goToChat(); closeMenu()">{{ $t('saasTenant.notificationRules.backToChat') }}</button>
       </template>
     </AppHeader>
 
@@ -18,20 +18,20 @@
         <div class="bg-white rounded-xl shadow-sm border border-default p-6">
           <div class="flex items-start justify-between mb-4 gap-4">
             <div>
-              <h2 class="text-base font-semibold text-default">通知规则</h2>
-              <!-- 帮助文案与《智能体后台操作指引》8.8 同步：预置事件变化时须同步更新 -->
+              <h2 class="text-base font-semibold text-default">{{ $t('saasTenant.notificationRules.heading') }}</h2>
+              <!-- 帮助文案与《智能体后台操作指引》8.8 同步：预置事件变化时须同步更新（i18n 抽词，中英 locale 同步改） -->
               <p class="text-xs text-muted mt-1 leading-relaxed">
-                规则决定各事件的站内信接收人与外发投递；同一事件命中多条规则时各自独立通知。预置规则（系统）可停用与调整，不可删除。
+                {{ $t('saasTenant.notificationRules.helpIntro') }}
               </p>
-              <HelpExpand label="各事件通知什么？" class="mt-1.5">
+              <HelpExpand :label="$t('saasTenant.notificationRules.helpQuestion')" class="mt-1.5">
                 <ul class="list-disc pl-4 space-y-1">
-                  <li><span class="text-default font-medium">积分提醒</span>：客户积分快用完时提醒</li>
-                  <li><span class="text-default font-medium">到期提醒</span>：租户到期时提醒</li>
-                  <li><span class="text-default font-medium">滥用告警</span>：用量超限时告警（策略在「防滥用中心」设置）</li>
-                  <li><span class="text-default font-medium">客户留资</span>：客户在微信客服接待会话中留下联系方式（手机号、座机、邮箱）后通知</li>
-                  <li><span class="text-default font-medium">定时任务通知</span>：定时任务每次执行后的通知</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.creditLowLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.creditLowDesc') }}</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.tenantExpiryLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.tenantExpiryDesc') }}</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.abuseLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.abuseDesc') }}</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.leadLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.leadDesc') }}</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.scheduledLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.scheduledDesc') }}</li>
                 </ul>
-                <p class="mt-2">外发通知（飞书 / 钉钉 / 企微群机器人）需先在群中添加群机器人，再把 Webhook 地址配置到规则的外发目标，操作步骤见编辑规则时的「如何获取 webhook？」。</p>
+                <p class="mt-2">{{ $t('saasTenant.notificationRules.help.outbound') }}</p>
               </HelpExpand>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
@@ -39,12 +39,12 @@
                 v-if="queryFiltered"
                 @click="clearQueryFilter"
                 class="text-xs text-primary-600 hover:text-primary-700 underline"
-              >清除筛选</button>
-              <BaseButton size="md" @click="openCreate">新增规则</BaseButton>
+              >{{ $t('saasTenant.notificationRules.clearFilter') }}</button>
+              <BaseButton size="md" @click="openCreate">{{ $t('saasTenant.notificationRules.createRule') }}</BaseButton>
             </div>
           </div>
 
-          <div v-if="loading" class="text-center py-8 text-muted text-sm">加载中...</div>
+          <div v-if="loading" class="text-center py-8 text-muted text-sm">{{ $t('common.state.loading') }}</div>
 
           <template v-else>
             <BaseTable :columns="columns" :data="pagedRules" row-key="rule_id">
@@ -53,23 +53,23 @@
               <template #conditions="{ row }">{{ conditionLabel(row as NotificationRule) }}</template>
               <template #recipient_mode="{ row }">{{ recipientLabel(row.recipient_mode) }}</template>
               <template #active_targets="{ row }">
-                <span v-if="row.active_targets > 0">{{ row.active_targets }} 个外发目标</span>
-                <span v-else class="text-muted">仅站内信</span>
+                <span v-if="row.active_targets > 0">{{ $t('saasTenant.notificationRules.activeTargets', { count: row.active_targets }) }}</span>
+                <span v-else class="text-muted">{{ $t('saasTenant.notificationRules.inSiteOnly') }}</span>
               </template>
               <template #enabled="{ row }">
                 <BaseBadge :intent="row.enabled ? 'success' : 'neutral'">
-                  {{ row.enabled ? '启用中' : '已停用' }}
+                  {{ row.enabled ? $t('saasTenant.notificationRules.stateEnabled') : $t('saasTenant.notificationRules.stateDisabled') }}
                 </BaseBadge>
               </template>
               <template #actions="{ row }">
                 <div class="flex gap-1 justify-center">
-                  <BaseButton size="sm" intent="ghost" class="whitespace-nowrap text-xs" @click="openEdit(row as NotificationRule)">编辑</BaseButton>
+                  <BaseButton size="sm" intent="ghost" class="whitespace-nowrap text-xs" @click="openEdit(row as NotificationRule)">{{ $t('common.button.edit') }}</BaseButton>
                   <BaseButton
                     v-if="!row.is_system"
                     size="sm" intent="danger-ghost" class="whitespace-nowrap text-xs"
                     :disabled="deletingRule"
                     @click="handleDelete(row as NotificationRule)"
-                  >删除</BaseButton>
+                  >{{ $t('common.button.delete') }}</BaseButton>
                 </div>
               </template>
             </BaseTable>
@@ -90,27 +90,27 @@
       <div class="space-y-4">
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="block text-sm text-default mb-1">规则名称 <span class="text-danger-500">*</span></label>
+            <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.modal.ruleName') }} <span class="text-danger-500">*</span></label>
             <BaseInput
               v-model="form.name"
               :state="form.name && form.name.trim().length <= 64 ? 'default' : 'error'"
               :disabled="editing?.is_system"
-              placeholder="如：留资通知-华东组"
+              :placeholder="$t('saasTenant.notificationRules.modal.namePlaceholder')"
             />
-            <p v-if="editing?.is_system" class="text-xs text-muted mt-1">预置规则名称不可修改</p>
+            <p v-if="editing?.is_system" class="text-xs text-muted mt-1">{{ $t('saasTenant.notificationRules.modal.systemNameFixed') }}</p>
           </div>
           <div>
-            <label class="block text-sm text-default mb-1">事件类型 <span class="text-danger-500">*</span></label>
+            <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.modal.eventType') }} <span class="text-danger-500">*</span></label>
             <BaseSelect v-model="form.event_type" :disabled="!!editing">
               <option v-for="opt in EVENT_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </BaseSelect>
-            <p v-if="editing" class="text-xs text-muted mt-1">事件类型创建后不可修改</p>
+            <p v-if="editing" class="text-xs text-muted mt-1">{{ $t('saasTenant.notificationRules.modal.eventLocked') }}</p>
           </div>
         </div>
 
         <!-- 匹配条件（仅留资事件支持渠道/客服账号两层） -->
         <div v-if="form.event_type === 'lead.captured'">
-          <label class="block text-sm text-default mb-1">匹配范围</label>
+          <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.modal.matchScope') }}</label>
           <div class="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -122,8 +122,8 @@
                   : 'border-gray-200 text-gray-600 hover:border-gray-300'
               ]"
             >
-              渠道层（不限账号）
-              <span class="block text-xs font-normal mt-0.5">任一客服账号/官网渠道的留资都命中</span>
+              {{ $t('saasTenant.notificationRules.modal.scopeChannel') }}
+              <span class="block text-xs font-normal mt-0.5">{{ $t('saasTenant.notificationRules.modal.scopeChannelDesc') }}</span>
             </button>
             <button
               type="button"
@@ -135,26 +135,26 @@
                   : 'border-gray-200 text-gray-600 hover:border-gray-300'
               ]"
             >
-              客服账号层
-              <span class="block text-xs font-normal mt-0.5">仅所选客服账号/官网渠道的留资命中</span>
+              {{ $t('saasTenant.notificationRules.modal.scopeKf') }}
+              <span class="block text-xs font-normal mt-0.5">{{ $t('saasTenant.notificationRules.modal.scopeKfDesc') }}</span>
             </button>
           </div>
           <div v-if="form.scope === 'kf_config'" class="mt-3">
             <label class="block text-sm text-default mb-1">
-              客服账号 / 官网渠道<span class="text-danger-500">*</span>
+              {{ $t('saasTenant.notificationRules.modal.kfAccountLabel') }}<span class="text-danger-500">*</span>
             </label>
             <div v-if="kfConfigOptions.length === 0" class="text-xs text-muted py-2">
-              暂无微信客服账号或官网渠道，请先到「渠道接入」添加
+              {{ $t('saasTenant.notificationRules.modal.noKfConfig') }}
             </div>
             <BaseSelect v-else v-model="form.kf_config_id">
-              <option value="">请选择客服账号/官网渠道</option>
+              <option value="">{{ $t('saasTenant.notificationRules.modal.selectKf') }}</option>
               <option v-for="opt in kfSelectOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </BaseSelect>
           </div>
         </div>
         <!-- 定时任务通知：4 类任务事件复选（缺省全选），仅被任务选用后生效 -->
         <div v-else-if="form.event_type === 'scheduled.task'">
-          <label class="block text-sm text-default mb-1">通知事件</label>
+          <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.modal.taskEventsLabel') }}</label>
           <div class="flex flex-wrap gap-3">
             <label
               v-for="opt in TASK_EVENT_OPTIONS"
@@ -171,53 +171,53 @@
             </label>
           </div>
           <p class="text-xs text-muted mt-2">
-            该规则不会自动对全租户任务生效——需在定时任务编辑的「通知规则」中被任务选用后才生效。
+            {{ $t('saasTenant.notificationRules.modal.taskEventsHint') }}
           </p>
         </div>
         <div v-else-if="form.event_type" class="text-xs text-muted">
-          {{ eventLabel(form.event_type) }} 为租户级事件，无需匹配条件
+          {{ $t('saasTenant.notificationRules.modal.tenantLevelHint', { event: eventLabel(form.event_type) }) }}
         </div>
 
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="block text-sm text-default mb-1">站内信接收人</label>
+            <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.column.recipient') }}</label>
             <!-- scheduled.task 站内信恒发任务属主（占位只读，规则只决定外发渠道） -->
             <BaseSelect v-if="form.event_type !== 'scheduled.task'" v-model="form.recipient_mode">
               <option v-for="opt in RECIPIENT_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </BaseSelect>
             <div v-else class="px-3 py-2 rounded-lg border border-default bg-gray-50 text-sm text-default">
-              任务属主
-              <span class="block text-xs text-muted mt-0.5">站内信固定发送给任务属主，不可更改</span>
+              {{ $t('saasTenant.notificationRules.modal.taskOwnerFixed') }}
+              <span class="block text-xs text-muted mt-0.5">{{ $t('saasTenant.notificationRules.modal.taskOwnerHint') }}</span>
             </div>
           </div>
         </div>
 
         <div>
-          <label class="block text-sm text-default mb-1">启用状态</label>
+          <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.modal.enabledLabel') }}</label>
           <label class="flex items-center gap-2 text-sm text-default cursor-pointer">
             <input
               type="checkbox"
               v-model="form.enabled"
               class="w-3.5 h-3.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
             />
-            启用该规则（停用后不匹配、不通知）
+            {{ $t('saasTenant.notificationRules.modal.enableRule') }}
           </label>
         </div>
 
         <!-- 外发目标（新增模式入本地队列，保存规则后逐个登记） -->
         <div class="border-t border-default pt-4">
           <div class="flex items-center justify-between mb-2">
-            <label class="block text-sm text-default">外发目标</label>
-            <BaseButton v-if="!addingTarget" size="sm" intent="secondary" @click="startAddingTarget">添加目标</BaseButton>
+            <label class="block text-sm text-default">{{ $t('saasTenant.notificationRules.targets.title') }}</label>
+            <BaseButton v-if="!addingTarget" size="sm" intent="secondary" @click="startAddingTarget">{{ $t('saasTenant.notificationRules.targets.addTarget') }}</BaseButton>
           </div>
           <p class="text-xs text-muted mb-3">
-            仅该规则命中的事件投递到这些目标（群机器人 / 邮箱）；不配置则仅发站内信。同一地址可挂到多条规则（同一事件命中多条规则时会各通知一次）。
+            {{ $t('saasTenant.notificationRules.targets.hint') }}
           </p>
 
           <!-- 编辑模式：已保存目标 -->
           <template v-if="editing">
             <div v-if="ruleTargets.length === 0 && !addingTarget" class="text-xs text-muted py-2">
-              暂无外发目标，仅发站内信
+              {{ $t('saasTenant.notificationRules.targets.empty') }}
             </div>
             <div v-for="t in ruleTargets" :key="t.target_id"
               class="flex items-center justify-between py-2 border-b border-default last:border-b-0 gap-2">
@@ -227,16 +227,16 @@
               </div>
               <div class="flex gap-2 flex-shrink-0">
                 <BaseButton size="sm" intent="ghost" :disabled="testingId === t.target_id" @click="handleTargetTest(t)">
-                  {{ testingId === t.target_id ? '发送中...' : '测试' }}
+                  {{ testingId === t.target_id ? $t('saasTenant.notificationRules.targets.testing') : $t('saasTenant.notificationRules.targets.test') }}
                 </BaseButton>
-                <BaseButton size="sm" intent="danger-ghost" :disabled="revokingTarget" @click="handleTargetRevoke(t)">停用</BaseButton>
+                <BaseButton size="sm" intent="danger-ghost" :disabled="revokingTarget" @click="handleTargetRevoke(t)">{{ $t('saasTenant.notificationRules.targets.revoke') }}</BaseButton>
               </div>
             </div>
           </template>
           <!-- 新增模式：待登记队列 -->
           <template v-else>
             <div v-if="pendingTargets.length === 0 && !addingTarget" class="text-xs text-muted py-2">
-              暂无外发目标，仅发站内信
+              {{ $t('saasTenant.notificationRules.targets.empty') }}
             </div>
             <div v-for="(t, i) in pendingTargets" :key="i"
               class="flex items-center justify-between py-2 border-b border-default last:border-b-0 gap-2">
@@ -244,22 +244,22 @@
                 <span class="font-medium">{{ providerLabel(t.provider) }}</span>
                 <span class="text-xs text-muted ml-2 break-all">{{ t.configValue }}</span>
               </div>
-              <BaseButton size="sm" intent="danger-ghost" class="flex-shrink-0" @click="removePendingTarget(i)">移除</BaseButton>
+              <BaseButton size="sm" intent="danger-ghost" class="flex-shrink-0" @click="removePendingTarget(i)">{{ $t('saasTenant.notificationRules.targets.remove') }}</BaseButton>
             </div>
-            <p v-if="pendingTargets.length > 0" class="text-xs text-muted mt-1">目标将在规则保存后逐个登记</p>
+            <p v-if="pendingTargets.length > 0" class="text-xs text-muted mt-1">{{ $t('saasTenant.notificationRules.targets.registerAfterSave') }}</p>
           </template>
 
           <div v-if="addingTarget" class="mt-3 space-y-3 bg-gray-50 rounded-lg p-3">
             <div class="grid grid-cols-2 gap-2">
               <div>
-                <label class="block text-sm text-default mb-1">目标类型</label>
+                <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.targets.providerLabel') }}</label>
                 <BaseSelect v-model="newTarget.provider">
                   <option v-for="opt in PROVIDER_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
                 </BaseSelect>
               </div>
               <div>
                 <label class="block text-sm text-default mb-1">
-                  {{ newTarget.provider === 'smtp' ? '收件邮箱地址' : '机器人 Webhook 地址' }}
+                  {{ newTarget.provider === 'smtp' ? $t('saasTenant.notificationRules.targets.emailAddr') : $t('saasTenant.notificationRules.targets.webhookAddr') }}
                 </label>
                 <BaseInput v-model="newTarget.configValue"
                   :placeholder="newTarget.provider === 'smtp' ? 'name@example.com' : 'https://...'" />
@@ -269,13 +269,13 @@
               type="button"
               @click="helpOpen = true"
               class="text-xs text-primary-600 hover:text-primary-700 underline"
-            >如何获取 webhook？</button>
+            >{{ $t('saasTenant.notificationRules.targets.howToWebhook') }}</button>
             <p v-if="targetMessage" class="text-xs"
               :class="targetMessageType === 'success' ? 'text-success-600' : 'text-danger-600'">{{ targetMessage }}</p>
             <div class="flex justify-end gap-2">
-              <BaseButton size="sm" intent="secondary" @click="cancelAddingTarget">取消</BaseButton>
+              <BaseButton size="sm" intent="secondary" @click="cancelAddingTarget">{{ $t('common.button.cancel') }}</BaseButton>
               <BaseButton size="sm" :disabled="savingTarget" @click="handleTargetSave">
-                {{ savingTarget ? '保存中...' : editing ? '保存目标' : '添加' }}
+                {{ savingTarget ? $t('common.state.saving') : editing ? $t('saasTenant.notificationRules.targets.saveTarget') : $t('saasTenant.notificationRules.targets.add') }}
               </BaseButton>
             </div>
           </div>
@@ -288,44 +288,44 @@
       </div>
 
       <template #footer>
-        <BaseButton intent="secondary" @click="showModal = false">取消</BaseButton>
-        <BaseButton :disabled="saving" @click="handleSave">{{ saving ? '保存中...' : '保存' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="saving" @click="handleSave">{{ saving ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 帮助弹框 -->
-    <BaseModal v-model="helpOpen" title="如何获取机器人 Webhook" size="md">
+    <BaseModal v-model="helpOpen" :title="$t('saasTenant.notificationRules.helpModal.title')" size="md">
       <div class="space-y-3 text-sm text-default leading-relaxed">
         <template v-if="newTarget.provider === 'feishu_bot'">
-          <p>1. 在飞书中打开目标群聊 → 群设置 → <b>群机器人</b> → 添加机器人 → <b>自定义机器人</b></p>
-          <p>2. 复制生成的 <b>Webhook 地址</b> 粘贴到上方输入框</p>
-          <p>3. 安全设置选择「自定义关键词」，关键词填 <b>通知</b>（通知内容自动包含该词）</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Bold2') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Post') }}</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Post') }}</p>
         </template>
         <template v-else-if="newTarget.provider === 'dingtalk_bot'">
-          <p>1. 在钉钉中打开目标群聊 → 群设置 → <b>机器人</b> → 添加机器人 → <b>自定义（通过 Webhook 接入）</b></p>
-          <p>2. 安全设置勾选「自定义关键词」，关键词填 <b>通知</b>，完成创建后复制 <b>Webhook 地址</b></p>
-          <p>3. 粘贴到上方输入框（暂不支持加签方式，请使用自定义关键词）</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Bold2') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Bold2') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step3') }}</p>
         </template>
         <template v-else-if="newTarget.provider === 'wecom_bot'">
-          <p>企业微信中不叫「群机器人」，而是<b>「消息推送」</b>，且仅支持内部群（外部群不支持）。分两步配置：</p>
-          <p class="mt-2"><b>第一步：开启成员创建权限</b>（超级管理员操作，一次即可）</p>
-          <p>1. 用公司企业微信<b>超级管理员</b>账号登录 Web 端管理后台 → 左侧【应用管理】</p>
-          <p>2. 进入「消息推送」应用 → 将自己的账号（以及其他需要的员工）添加到<b>可创建成员白名单</b>；企业微信侧退出重进后生效</p>
-          <p class="mt-2"><b>第二步：在群聊中创建推送</b></p>
-          <p>1. 打开目标<b>内部群聊</b> → 右上角群聊设置「...」→ <b>消息推送</b> → 点击添加 → 选择<b>新建</b></p>
-          <p>2. 为推送起一个名字（如「积分提醒」），创建成功后系统会生成 <b>Webhook 地址</b></p>
-          <p>3. 复制 <b>Webhook 地址</b> 粘贴到上方输入框</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.introPre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.introBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.introPost') }}</p>
+          <p class="mt-2"><b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step1TitleBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step1TitlePost') }}</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Post') }}</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Post') }}</p>
+          <p class="mt-2"><b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step2TitleBold') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Mid1') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold2') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Mid2') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold3') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s22Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s22Bold') }}</b></p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Post') }}</p>
         </template>
         <template v-else-if="newTarget.provider === 'smtp'">
-          <p>填写接收通知的<b>邮箱地址</b>即可，无需任何配置（发件由平台统一邮箱发出）。</p>
-          <p class="text-xs text-muted">提示：请留意邮箱的垃圾邮件 / 订阅邮件分组。</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.smtp.introPre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.smtp.introBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.smtp.introPost') }}</p>
+          <p class="text-xs text-muted">{{ $t('saasTenant.notificationRules.helpModal.smtp.hint') }}</p>
         </template>
         <template v-else>
-          <p>请先选择目标类型，将显示对应的配置指引。</p>
+          <p>{{ $t('saasTenant.notificationRules.helpModal.selectFirst') }}</p>
         </template>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="helpOpen = false">我知道了</BaseButton>
+        <BaseButton intent="secondary" @click="helpOpen = false">{{ $t('saasTenant.notificationRules.helpModal.ok') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -334,6 +334,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { inject } from 'vue'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -353,46 +354,48 @@ import { listChannels, listKfAccounts } from '@/api/saasTenant'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useToast } from 'vue-toastification'
 
-const EVENT_OPTIONS = [
-  { value: 'lead.captured', label: '客户留资' },
-  { value: 'scheduled.task', label: '定时任务通知' },
-  { value: 'billing.credit_low', label: '积分提醒' },
-  { value: 'billing.tenant_expiry', label: '到期提醒' },
-  { value: 'abuse.rule_triggered', label: '滥用告警' },
-]
+const { t } = useI18n()
+
+const EVENT_OPTIONS = computed(() => [
+  { value: 'lead.captured', label: t('saasTenant.notificationRules.event.lead') },
+  { value: 'scheduled.task', label: t('saasTenant.notificationRules.event.scheduled') },
+  { value: 'billing.credit_low', label: t('saasTenant.notificationRules.event.creditLow') },
+  { value: 'billing.tenant_expiry', label: t('saasTenant.notificationRules.event.tenantExpiry') },
+  { value: 'abuse.rule_triggered', label: t('saasTenant.notificationRules.event.abuse') },
+])
 
 /** scheduled.task 聚合规则的 conditions.events 值域（缺省=全部勾选） */
-const TASK_EVENT_OPTIONS = [
-  { value: 'task.completed', label: '任务完成' },
-  { value: 'task.failed', label: '任务失败' },
-  { value: 'task.paused', label: '任务已暂停' },
-  { value: 'task.needs_action', label: '需要处理' },
-]
-const ALL_TASK_EVENT_VALUES = TASK_EVENT_OPTIONS.map((opt) => opt.value)
+const TASK_EVENT_OPTIONS = computed(() => [
+  { value: 'task.completed', label: t('saasTenant.notificationRules.taskEvent.completed') },
+  { value: 'task.failed', label: t('saasTenant.notificationRules.taskEvent.failed') },
+  { value: 'task.paused', label: t('saasTenant.notificationRules.taskEvent.paused') },
+  { value: 'task.needs_action', label: t('saasTenant.notificationRules.taskEvent.needsAction') },
+])
+const ALL_TASK_EVENT_VALUES = ['task.completed', 'task.failed', 'task.paused', 'task.needs_action']
 
-const RECIPIENT_OPTIONS = [
-  { value: 'kf_assignee', label: '线索归属员工' },
-  { value: 'tenant_admins', label: '租户管理员' },
-  { value: 'task_owner', label: '任务属主' },
-]
+const RECIPIENT_OPTIONS = computed(() => [
+  { value: 'kf_assignee', label: t('saasTenant.notificationRules.recipient.kfAssignee') },
+  { value: 'tenant_admins', label: t('saasTenant.notificationRules.recipient.tenantAdmins') },
+  { value: 'task_owner', label: t('saasTenant.notificationRules.recipient.taskOwner') },
+])
 
-const PROVIDER_OPTIONS = [
-  { value: 'feishu_bot', label: '飞书群机器人' },
-  { value: 'dingtalk_bot', label: '钉钉群机器人' },
-  { value: 'wecom_bot', label: '企微群机器人' },
-  { value: 'smtp', label: '邮件' },
-]
+const PROVIDER_OPTIONS = computed(() => [
+  { value: 'feishu_bot', label: t('saasTenant.notificationRules.provider.feishuBot') },
+  { value: 'dingtalk_bot', label: t('saasTenant.notificationRules.provider.dingtalkBot') },
+  { value: 'wecom_bot', label: t('saasTenant.notificationRules.provider.wecomBot') },
+  { value: 'smtp', label: t('saasTenant.notificationRules.provider.smtp') },
+])
 
-const columns: TableColumn[] = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'name', label: '规则名称' },
-  { key: 'event_type', label: '事件', width: '110px' },
-  { key: 'conditions', label: '匹配范围' },
-  { key: 'recipient_mode', label: '站内信接收人', width: '120px' },
-  { key: 'active_targets', label: '外发', width: '120px' },
-  { key: 'enabled', label: '状态', width: '90px' },
-  { key: 'actions', label: '操作', width: '120px', thAlign: 'center' },
-]
+const columns = computed<TableColumn[]>(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'name', label: t('saasTenant.notificationRules.column.name') },
+  { key: 'event_type', label: t('saasTenant.notificationRules.column.event'), width: '110px' },
+  { key: 'conditions', label: t('saasTenant.notificationRules.column.scope') },
+  { key: 'recipient_mode', label: t('saasTenant.notificationRules.column.recipient'), width: '120px' },
+  { key: 'active_targets', label: t('saasTenant.notificationRules.column.outbound'), width: '120px' },
+  { key: 'enabled', label: t('saasTenant.notificationRules.column.status'), width: '90px' },
+  { key: 'actions', label: t('common.table.actions'), width: '120px', thAlign: 'center' },
+])
 
 const route = useRoute()
 const router = useRouter()
@@ -448,7 +451,12 @@ const kfSelectOptions = computed(() => {
   const current = form.kf_config_id
   if (current && !opts.some((o) => o.value === current)) {
     const ch = channelNameMap.value[current]
-    opts.unshift({ value: current, label: ch ? `渠道：${ch}` : `${current}（已失效）` })
+    opts.unshift({
+      value: current,
+      label: ch
+        ? t('saasTenant.notificationRules.condition.staleChannel', { name: ch })
+        : t('saasTenant.notificationRules.condition.stale', { id: current }),
+    })
   }
   return opts
 })
@@ -525,10 +533,12 @@ const ruleTargets = computed(() => {
 })
 
 const modalTitle = computed(() =>
-  editing.value ? `编辑规则 - ${editing.value.name}` : '新增规则')
+  editing.value
+    ? t('saasTenant.notificationRules.modal.editTitle', { name: editing.value.name })
+    : t('saasTenant.notificationRules.createRule'))
 
 function eventLabel(eventType: string): string {
-  return EVENT_OPTIONS.find((e) => e.value === eventType)?.label || eventType
+  return EVENT_OPTIONS.value.find((e) => e.value === eventType)?.label || eventType
 }
 
 function toggleTaskEvent(value: string) {
@@ -538,56 +548,64 @@ function toggleTaskEvent(value: string) {
 }
 
 function recipientLabel(mode: string): string {
-  return RECIPIENT_OPTIONS.find((r) => r.value === mode)?.label || mode
+  return RECIPIENT_OPTIONS.value.find((r) => r.value === mode)?.label || mode
 }
 
 function providerLabel(provider: string): string {
-  return PROVIDER_OPTIONS.find((p) => p.value === provider)?.label || provider
+  return PROVIDER_OPTIONS.value.find((p) => p.value === provider)?.label || provider
 }
 
 function conditionLabel(rule: NotificationRule): string {
   const c = rule.conditions || {}
   if (rule.event_type === 'scheduled.task') {
     const events = c.events || []
-    if (!events.length) return '全部任务事件'
-    return events.map((e) => TASK_EVENT_OPTIONS.find((o) => o.value === e)?.label || e).join('、')
+    if (!events.length) return t('saasTenant.notificationRules.condition.allTaskEvents')
+    return events.map((e) => TASK_EVENT_OPTIONS.value.find((o) => o.value === e)?.label || e).join('、')
   }
-  if (rule.event_type !== 'lead.captured') return '全部（租户级）'
+  if (rule.event_type !== 'lead.captured') return t('saasTenant.notificationRules.condition.allTenantLevel')
   if (c.scope === 'kf_config' && (c.kf_config_ids || []).length > 0) {
     const names = c.kf_config_ids!.map((id) => {
       const acc = kfConfigOptions.value.find((o) => o.value === id)
       if (acc) return acc.label
       // 存量渠道层条件（config_id）：显示渠道名
       const ch = channelNameMap.value[id]
-      return ch ? `微信客服渠道：${ch}` : id
+      return ch ? t('saasTenant.notificationRules.condition.kfChannel', { name: ch }) : id
     })
-    return `客服账号：${names.join('、')}`
+    return t('saasTenant.notificationRules.condition.kfNames', { names: names.join('、') })
   }
-  return '全部客服账号'
+  return t('saasTenant.notificationRules.condition.allKf')
 }
 
-function showError(e: any, fallback = '操作失败') {
+// 错误码 -> locale key（业务码稳定，文案按语言渲染）
+const ERROR_KEYS: Record<string, string> = {
+  NOTIFICATION_RULE_EXISTS: 'saasTenant.notificationRules.error.ruleExists',
+  NOTIFICATION_RULE_SYSTEM: 'saasTenant.notificationRules.error.ruleSystem',
+  NOTIFICATION_RULE_EVENT_UNSUPPORTED: 'saasTenant.notificationRules.error.eventUnsupported',
+  NOTIFICATION_RULE_CONDITIONS_INVALID: 'saasTenant.notificationRules.error.conditionsInvalid',
+  NOTIFICATION_KF_CONFIG_INVALID: 'saasTenant.notificationRules.error.kfConfigInvalid',
+  NOTIFICATION_RULE_NAME_INVALID: 'saasTenant.notificationRules.error.nameInvalid',
+  NOTIFICATION_RULE_NOT_FOUND: 'saasTenant.notificationRules.error.ruleNotFound',
+  NOTIFICATION_RULE_NOTHING_TO_UPDATE: 'saasTenant.notificationRules.error.nothingToUpdate',
+  NOTIFICATION_RULE_RECIPIENT_INVALID: 'saasTenant.notificationRules.error.recipientInvalid',
+  NOTIFICATION_TARGET_OWNED: 'saasTenant.notificationRules.error.targetOwned',
+  NOTIFICATION_PROVIDER_UNAVAILABLE: 'saasTenant.notificationRules.error.providerUnavailable',
+  NOTIFICATION_BINDING_CHANGED: 'saasTenant.notificationRules.error.bindingChanged',
+  NOTIFICATION_TEST_RATE_LIMITED: 'saasTenant.notificationRules.error.testRateLimited',
+  NOTIFICATION_ENDPOINT_FORBIDDEN: 'saasTenant.notificationRules.error.endpointForbidden',
+  NOTIFICATION_INVALID_EMAIL: 'saasTenant.notificationRules.error.invalidEmail',
+  NOTIFICATION_TENANT_DISABLED: 'saasTenant.notificationRules.error.tenantDisabled',
+  NOTIFICATION_DISABLED: 'saasTenant.notificationRules.error.disabled',
+}
+
+function showError(e: any, fallbackKey = 'saasTenant.notificationRules.error.opFailed') {
   const code = e?.code || e?.message
-  const map: Record<string, string> = {
-    NOTIFICATION_RULE_EXISTS: '已存在同名同事件的规则',
-    NOTIFICATION_RULE_SYSTEM: '预置规则不支持该操作',
-    NOTIFICATION_RULE_EVENT_UNSUPPORTED: '该事件不支持配置规则',
-    NOTIFICATION_RULE_CONDITIONS_INVALID: '匹配条件不合法',
-    NOTIFICATION_KF_CONFIG_INVALID: '所选客服账号不存在或不属于当前租户',
-    NOTIFICATION_RULE_NAME_INVALID: '规则名称不合法（1-64 字）',
-    NOTIFICATION_RULE_NOT_FOUND: '规则不存在或已被删除',
-    NOTIFICATION_RULE_NOTHING_TO_UPDATE: '没有需要保存的修改',
-    NOTIFICATION_RULE_RECIPIENT_INVALID: '接收人模式不合法',
-    NOTIFICATION_TARGET_OWNED: '该地址已被其他规则使用，请换地址或先停用原规则上的目标',
-    NOTIFICATION_PROVIDER_UNAVAILABLE: '渠道暂不可用，请稍后重试',
-    NOTIFICATION_BINDING_CHANGED: '配置已被其他操作修改，请刷新后重试',
-    NOTIFICATION_TEST_RATE_LIMITED: '发送过于频繁，请 1 分钟后再试',
-    NOTIFICATION_ENDPOINT_FORBIDDEN: '地址不合法：需为 https 的官方渠道域名',
-    NOTIFICATION_INVALID_EMAIL: '邮箱格式不正确',
-    NOTIFICATION_TENANT_DISABLED: '当前租户通知功能未开放',
-    NOTIFICATION_DISABLED: '通知功能未开启',
-  }
-  const text = map[code] || `${fallback}（${code || e?.message || '未知错误'}）`
+  const knownKey = ERROR_KEYS[code]
+  const text = knownKey
+    ? t(knownKey)
+    : t('saasTenant.notificationRules.error.withDetail', {
+        msg: t(fallbackKey),
+        detail: code || e?.message || t('saasTenant.notificationRules.error.unknown'),
+      })
   if (addingTarget.value) {
     targetMessage.value = text
     targetMessageType.value = 'error'
@@ -624,13 +642,16 @@ async function loadKfConfigs() {
     // 无账号维度，渠道配置行即语义终点，2026-11-20 起支持）
     kfConfigOptions.value = (accountsRes?.accounts || []).map((acc: any) => ({
       value: acc.open_kfid,
-      label: `${acc.name || acc.open_kfid}（${channelNameMap.value[acc.config_id] || acc.config_id}）`,
+      label: t('saasTenant.notificationRules.kfOption.withChannel', {
+        name: acc.name || acc.open_kfid,
+        channel: channelNameMap.value[acc.config_id] || acc.config_id,
+      }),
     }))
     for (const c of channels) {
       if (c.channel_type === 'web_c') {
         kfConfigOptions.value.push({
           value: c.config_id,
-          label: `${c.name || c.config_id}（官网渠道）`,
+          label: t('saasTenant.notificationRules.kfOption.webc', { name: c.name || c.config_id }),
         })
       }
     }
@@ -659,7 +680,7 @@ function openCreate() {
   targetMessage.value = ''
   // 深链预填：?event_type=lead.captured&scope=channel 或 &kf_config=<config_id>
   const et = route.query.event_type as string | undefined
-  if (et && EVENT_OPTIONS.some((e) => e.value === et)) form.event_type = et
+  if (et && EVENT_OPTIONS.value.some((e) => e.value === et)) form.event_type = et
   const kf = route.query.kf_config as string | undefined
   if (kf) {
     form.event_type = form.event_type || 'lead.captured'
@@ -713,17 +734,17 @@ async function handleSave() {
   if (saving.value) return
   message.value = ''
   if (!form.name.trim()) {
-    message.value = '请填写规则名称'
+    message.value = t('saasTenant.notificationRules.msg.nameRequired')
     messageType.value = 'error'
     return
   }
   if (form.event_type === 'lead.captured' && form.scope === 'kf_config' && !form.kf_config_id) {
-    message.value = '请选择客服账号'
+    message.value = t('saasTenant.notificationRules.msg.kfRequired')
     messageType.value = 'error'
     return
   }
   if (form.event_type === 'scheduled.task' && form.taskEvents.length === 0) {
-    message.value = '请至少选择一个通知事件'
+    message.value = t('saasTenant.notificationRules.msg.taskEventRequired')
     messageType.value = 'error'
     return
   }
@@ -745,7 +766,7 @@ async function handleSave() {
           cancelAddingTarget()
         } catch (e) {
           await loadData()
-          showError(e, '规则已保存，但外发目标登记失败')
+          showError(e, 'saasTenant.notificationRules.error.registerTargetFailed')
           return
         }
       }
@@ -763,14 +784,14 @@ async function handleSave() {
       })
       // 逐个登记外发目标；失败保留弹框切到编辑态，可继续补登记
       for (let i = 0; i < pendingTargets.value.length; i++) {
-        const t = pendingTargets.value[i]
+        const pt = pendingTargets.value[i]
         try {
-          await registerTargetForRule(created.rule.rule_id, t.provider, t.configValue)
+          await registerTargetForRule(created.rule.rule_id, pt.provider, pt.configValue)
         } catch (e) {
           editing.value = created.rule
           pendingTargets.value = pendingTargets.value.slice(i)
           await loadData()
-          showError(e, '规则已保存，但外发目标登记失败')
+          showError(e, 'saasTenant.notificationRules.error.registerTargetFailed')
           return
         }
       }
@@ -779,7 +800,7 @@ async function handleSave() {
     showModal.value = false
     await loadData()
   } catch (e) {
-    showError(e, '保存失败')
+    showError(e, 'saasTenant.notificationRules.error.saveFailed')
   } finally {
     saving.value = false
   }
@@ -787,13 +808,13 @@ async function handleSave() {
 
 async function handleDelete(rule: NotificationRule) {
   if (deletingRule.value) return
-  if (!confirm(`确定删除规则「${rule.name}」？其规则级外发目标将一并停用。`)) return
+  if (!confirm(t('saasTenant.notificationRules.confirm.deleteRule', { name: rule.name }))) return
   deletingRule.value = true
   try {
     await notificationsAPI.deleteRule(rule.rule_id)
     await loadData()
   } catch (e) {
-    showError(e, '删除失败')
+    showError(e, 'saasTenant.notificationRules.error.deleteFailed')
   } finally {
     deletingRule.value = false
   }
@@ -842,8 +863,8 @@ async function handleTargetSave() {
   if (!p) return
   if (!editing.value) {
     if (pendingTargets.value.some(
-        (t) => t.provider === newTarget.provider && t.configValue === newTarget.configValue.trim())) {
-      targetMessage.value = '该目标已在待添加列表中'
+        (pt) => pt.provider === newTarget.provider && pt.configValue === newTarget.configValue.trim())) {
+      targetMessage.value = t('saasTenant.notificationRules.msg.duplicateTarget')
       targetMessageType.value = 'error'
       return
     }
@@ -858,44 +879,44 @@ async function handleTargetSave() {
     cancelAddingTarget()
     const targetsRes = await notificationsAPI.listTenantTargets()
     allTargets.value = targetsRes.targets
-    targetMessage.value = '目标已添加'
+    targetMessage.value = t('saasTenant.notificationRules.msg.targetAdded')
     targetMessageType.value = 'success'
   } catch (e) {
-    showError(e, '保存目标失败')
+    showError(e, 'saasTenant.notificationRules.error.saveTargetFailed')
   } finally {
     savingTarget.value = false
   }
 }
 
-async function handleTargetRevoke(t: TenantTarget) {
+async function handleTargetRevoke(target: TenantTarget) {
   if (revokingTarget.value) return
-  if (!confirm('确定停用该外发目标？')) return
+  if (!confirm(t('saasTenant.notificationRules.confirm.revokeTarget'))) return
   revokingTarget.value = true
   try {
-    await notificationsAPI.revokeTenantTarget(t.target_id, t.binding_version)
+    await notificationsAPI.revokeTenantTarget(target.target_id, target.binding_version)
     const targetsRes = await notificationsAPI.listTenantTargets()
     allTargets.value = targetsRes.targets
   } catch (e) {
-    showError(e, '停用失败')
+    showError(e, 'saasTenant.notificationRules.error.revokeFailed')
   } finally {
     revokingTarget.value = false
   }
 }
 
-async function handleTargetTest(t: TenantTarget) {
+async function handleTargetTest(target: TenantTarget) {
   if (testingId.value) return
-  testingId.value = t.target_id
+  testingId.value = target.target_id
   targetMessage.value = ''
   try {
     await notificationsAPI.tenantTest({
-      target_id: t.target_id,
-      binding_version: t.binding_version,
+      target_id: target.target_id,
+      binding_version: target.binding_version,
     })
-    targetMessage.value = '测试通知已发送，请到对应渠道查收'
+    targetMessage.value = t('saasTenant.notificationRules.msg.testSent')
     targetMessageType.value = 'success'
-    toast.success('测试消息已发送，请查收')
+    toast.success(t('saasTenant.notificationRules.msg.toastTestSent'))
   } catch (e) {
-    showError(e, '测试发送失败')
+    showError(e, 'saasTenant.notificationRules.error.testSendFailed')
   } finally {
     testingId.value = ''
   }

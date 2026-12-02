@@ -11,20 +11,30 @@
  */
 import { createI18n } from 'vue-i18n'
 
+import zhCNAfterSales from './locales/zh-CN/afterSales'
 import zhCNChat from './locales/zh-CN/chat'
 import zhCNCommon from './locales/zh-CN/common'
+import zhCNConnections from './locales/zh-CN/connections'
 import zhCNErrors from './locales/zh-CN/errors'
 import zhCNKnowledge from './locales/zh-CN/knowledge'
 import zhCNLeadGen from './locales/zh-CN/leadGen'
 import zhCNMenu from './locales/zh-CN/menu'
 import zhCNMisc from './locales/zh-CN/misc'
+import zhCNNotifications from './locales/zh-CN/notifications'
+import zhCNRecruiting from './locales/zh-CN/recruiting'
+import zhCNReports from './locales/zh-CN/reports'
 import zhCNSaasChannel from './locales/zh-CN/saasChannel'
 import zhCNSaasMonitor from './locales/zh-CN/saasMonitor'
+import zhCNSocialMedia from './locales/zh-CN/socialMedia'
 import zhCNSaasMisc from './locales/zh-CN/saasMisc'
+import zhCNSaasTenant from './locales/zh-CN/saasTenant'
 import zhCNTravel from './locales/zh-CN/travel'
 import zhCNTasks from './locales/zh-CN/tasks'
 import zhCNWecom from './locales/zh-CN/wecom'
 import zhCNWebcChat from './locales/zh-CN/webcChat'
+import zhCNWeixinMarketing from './locales/zh-CN/weixinMarketing'
+import zhCNWeixinConversation from './locales/zh-CN/weixinConversation'
+import zhCNVideoAgent from './locales/zh-CN/videoAgent'
 
 export type SupportedLocale = 'zh-CN' | 'en'
 
@@ -135,7 +145,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
 }
 
 // saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
-const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, ...zhCNSaasMonitor }
+const zhCNMessages = { afterSales: zhCNAfterSales, chat: zhCNChat, common: zhCNCommon, connections: zhCNConnections, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, notifications: zhCNNotifications, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, saasTenant: zhCNSaasTenant, socialMedia: zhCNSocialMedia, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, weixinMarketing: zhCNWeixinMarketing, weixinConversation: zhCNWeixinConversation, videoAgent: zhCNVideoAgent, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -159,35 +169,55 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [chat, common, errors, knowledge, leadGen, menu, misc, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom, webcChat] = await Promise.all([
+  const [afterSales, chat, common, connections, errors, knowledge, leadGen, menu, misc, notifications, recruiting, reports, saasChannel, saasMonitor, saasMisc, saasTenant, socialMedia, tasks, travel, wecom, webcChat, weixinMarketing, weixinConversation, videoAgent] = await Promise.all([
+    import('./locales/en/afterSales'),
     import('./locales/en/chat'),
     import('./locales/en/common'),
+    import('./locales/en/connections'),
     import('./locales/en/errors'),
     import('./locales/en/knowledge'),
     import('./locales/en/leadGen'),
     import('./locales/en/menu'),
     import('./locales/en/misc'),
+    import('./locales/en/notifications'),
+    import('./locales/en/recruiting'),
+    import('./locales/en/reports'),
     import('./locales/en/saasChannel'),
     import('./locales/en/saasMonitor'),
     import('./locales/en/saasMisc'),
+    import('./locales/en/saasTenant'),
+    import('./locales/en/socialMedia'),
     import('./locales/en/tasks'),
     import('./locales/en/travel'),
     import('./locales/en/wecom'),
     import('./locales/en/webcChat'),
+    import('./locales/en/weixinMarketing'),
+    import('./locales/en/weixinConversation'),
+    import('./locales/en/videoAgent'),
   ])
+  enMessages.afterSales = afterSales.default
   enMessages.chat = chat.default
   enMessages.common = common.default
+  enMessages.connections = connections.default
   enMessages.errors = errors.default
   enMessages.knowledge = knowledge.default
   enMessages.leadGen = leadGen.default
   enMessages.menu = menu.default
   enMessages.misc = misc.default
+  enMessages.notifications = notifications.default
+  enMessages.recruiting = recruiting.default
+  enMessages.reports = reports.default
   enMessages.saasChannel = saasChannel.default
   enMessages.saasMisc = saasMisc.default
+  enMessages.saasTenant = saasTenant.default
+  enMessages.socialMedia = socialMedia.default
   enMessages.tasks = tasks.default
   enMessages.travel = travel.default
   enMessages.wecom = wecom.default
   enMessages.webcChat = webcChat.default
+  enMessages.weixinMarketing = weixinMarketing.default
+  enMessages.weixinConversation = weixinConversation.default
+  enMessages.videoAgent = videoAgent.default
   Object.assign(enMessages, saasMonitor.default)
   // 经 setLocaleMessage 注册：直接改 createI18n 传入的原始对象不保证触发
   // vue-i18n 内部 messages 更新（生产构建非响应式），必须走 composer API

@@ -19,8 +19,8 @@ export interface ToolbarButtonMeta {
   id: string
   /** 按钮组件 */
   component: Component
-  /** 鼠标悬浮提示 */
-  label: string
+  /** 按钮显示名 i18n key（渲染处 $t 取词，注册表存 key 不存译文） */
+  labelKey: string
   /** 排序权重（小在前） */
   order: number
 }
@@ -30,7 +30,7 @@ const REGISTRY: ToolbarButtonMeta[] = [
   {
     id: 'video_gen',
     component: VideoGenButton,
-    label: '视频生成',
+    labelKey: 'chat.toolbar.videoGen',
     order: 100,
   },
 ]
@@ -62,9 +62,9 @@ export function resolveToolbarButtons(buttonIds: string[] | undefined | null): T
   return metas.sort((a, b) => a.order - b.order)
 }
 
-/** 返回全部已注册按钮的 id/label（按 order 升序），供管理页配置 chat_toolbar 时作为选项来源 */
-export function listToolbarButtonMeta(): Array<{ id: string; label: string }> {
+/** 返回全部已注册按钮的 id/labelKey（按 order 升序），供管理页配置 chat_toolbar 时作为选项来源 */
+export function listToolbarButtonMeta(): Array<{ id: string; labelKey: string }> {
   return [...REGISTRY]
     .sort((a, b) => a.order - b.order)
-    .map(({ id, label }) => ({ id, label }))
+    .map(({ id, labelKey }) => ({ id, labelKey }))
 }

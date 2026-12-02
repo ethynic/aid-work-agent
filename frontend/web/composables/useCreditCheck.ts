@@ -13,6 +13,7 @@
  */
 
 import { useToast } from 'vue-toastification'
+import i18n from '@/i18n'
 import { getTenantBalance, type BalanceInfo } from '@/api/billing'
 import { useTenantAuth } from './useTenantAuth'
 
@@ -102,7 +103,8 @@ export function useCreditCheck() {
 
     // 余额耗尽：sendMessage / newSession 阻断，login 仅提醒
     if (creditBalance <= 0) {
-      const blockMsg = '积分余额已耗尽，无法继续对话，请联系管理员充值'
+      // 组合式函数外的 toast 场景经 i18n.global 取词（B10 notifications/api.ts 先例）
+      const blockMsg = i18n.global.t('saasTenant.credit.blocked')
       if (action === 'sendMessage' || action === 'newSession') {
         toast.error(blockMsg)
         return { allowed: false, balance, reason: 'no_credit_blocked' }
@@ -116,8 +118,10 @@ export function useCreditCheck() {
     if (balance.renewal_pending) {
       if (!hasWarnedToday(tenantId, userId)) {
         const estimatedDays = balance.estimated_days_left ?? -1
-        const daysText = estimatedDays < 0 ? '暂无数据' : `${estimatedDays} 天`
-        toast.success(`积分余额预计可用 ${daysText}，即将耗尽，请及时续费`)
+        const daysText = estimatedDays < 0
+          ? i18n.global.t('saasTenant.credit.noData')
+          : i18n.global.t('saasTenant.credit.days', { n: estimatedDays })
+        toast.success(i18n.global.t('saasTenant.credit.renewalPending', { days: daysText }))
         markWarnedToday(tenantId, userId)
       }
       return { allowed: true, balance, reason: 'renewal_pending_warned' }

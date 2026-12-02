@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import i18n from '@/i18n'
 import { importExcel, importVehicleExcel, importHotelExcelKB, importAttractionExcelKB, downloadTemplate } from '@/api/travelQuote'
 import type { ImportResult, VehicleImportResult, HotelKBImportResult, AttractionKBImportResult, UuidImportResult } from '@/api/travelQuote'
 
@@ -17,7 +18,7 @@ export function useUuidImport(importFn: (file: File) => Promise<{ success: boole
         onSuccess()
       }
     } catch (e: any) {
-      alert(e.message || '导入失败')
+      alert(e.message || i18n.global.t('travel.import.failed'))
     } finally {
       importing.value = false
     }
@@ -51,7 +52,7 @@ export function useImport(onSuccess: () => void) {
         onSuccess()
       }
     } catch (e: any) {
-      alert(e.message || '导入失败')
+      alert(e.message || i18n.global.t('travel.import.failed'))
     } finally {
       importing.value = false
     }
@@ -61,7 +62,7 @@ export function useImport(onSuccess: () => void) {
     try {
       await downloadTemplate()
     } catch (e) {
-      alert('下载模板失败')
+      alert(i18n.global.t('travel.import.downloadTemplateFailed'))
     }
   }
 
@@ -94,7 +95,7 @@ export function useHotelKBImport(onSuccess: () => void) {
         onSuccess()
       }
     } catch (e: any) {
-      alert(e.message || '导入失败')
+      alert(e.message || i18n.global.t('travel.import.failed'))
     } finally {
       importing.value = false
     }
@@ -104,7 +105,7 @@ export function useHotelKBImport(onSuccess: () => void) {
     try {
       await downloadTemplate()
     } catch (e) {
-      alert('下载模板失败')
+      alert(i18n.global.t('travel.import.downloadTemplateFailed'))
     }
   }
 
@@ -137,7 +138,7 @@ export function useAttractionKBImport(onSuccess: () => void) {
         onSuccess()
       }
     } catch (e: any) {
-      alert(e.message || '导入失败')
+      alert(e.message || i18n.global.t('travel.import.failed'))
     } finally {
       importing.value = false
     }
@@ -147,7 +148,7 @@ export function useAttractionKBImport(onSuccess: () => void) {
     try {
       await downloadTemplate()
     } catch (e) {
-      alert('下载模板失败')
+      alert(i18n.global.t('travel.import.downloadTemplateFailed'))
     }
   }
 
@@ -180,7 +181,7 @@ export function useVehicleImport(onSuccess: () => void) {
         onSuccess()
       }
     } catch (e: any) {
-      alert(e.message || '导入失败')
+      alert(e.message || i18n.global.t('travel.import.failed'))
     } finally {
       importing.value = false
     }

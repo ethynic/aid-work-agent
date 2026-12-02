@@ -22,8 +22,9 @@ export const agentRoutes: RouteRecordRaw[] = [
       { path: 'channels', name: 'tenant-channels', component: () => import('@/components/saas/ChannelConfig.vue') },
       { path: 'wechat-mp', name: 'tenant-wechat-mp', component: () => import('@/components/saas/WechatMpContent.vue') },
       { path: 'hongtao-shop', name: 'tenant-hongtao-shop', component: () => import('@/components/saas/HongtaoShopSync.vue') },
-      { path: 'lyjy-employment', name: 'tenant-lyjy-employment', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'lyjy-employment', title: '就业数据同步', hasScope: true } },
-      { path: 'sccy-policy', name: 'tenant-sccy-policy', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'sccy-policy', title: '创业政策同步', hasScope: false } },
+      // 页面标题经 titleKey 由组件随 locale 取词（B12-2：路由配置层不存展示中文）
+      { path: 'lyjy-employment', name: 'tenant-lyjy-employment', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'lyjy-employment', titleKey: 'saasMisc.sync.lyjyEmploymentTitle', hasScope: true } },
+      { path: 'sccy-policy', name: 'tenant-sccy-policy', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'sccy-policy', titleKey: 'saasMisc.sync.sccyPolicyTitle', hasScope: false } },
       { path: 'settings', name: 'tenant-settings', component: () => import('@/components/saas/TenantSettings.vue') },
       { path: 'notification-rules', name: 'tenant-notification-rules', component: () => import('@/components/saas/NotificationRules.vue') },
       { path: 'local-tools', name: 'tenant-local-tools', component: () => import('@/components/saas/LocalToolDevices.vue') },

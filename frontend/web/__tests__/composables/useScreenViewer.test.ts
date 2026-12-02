@@ -13,6 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
+import i18n from '@/i18n'
 import {
   ScreenStreamApiError,
   createScreenSession,
@@ -484,7 +485,7 @@ describe('结束路径', () => {
     const v = createViewer()
     v.start(DEVICE)
     await drive(0)
-    expect(v.state.end?.title).toBe(SCREEN_VIEWER_ENDS.runtime_stopped.title)
+    expect(v.state.end?.title).toBe(i18n.global.t(SCREEN_VIEWER_ENDS.runtime_stopped.titleKey))
     mockPoll.mockResolvedValue(PENDING)
     v.restart()
     await drive(0)
@@ -831,6 +832,8 @@ describe('「本地网络访问」权限提示', () => {
 })
 
 describe('结束态文案表', () => {
+  // B12-2：文案表改存 locale key（saasTenant.screenViewer.ends.*），渲染时经 buildEnd / $t 取词；
+  // zh-CN locale 下渲染结果与原中文一致，运行时结束态断言（state.end.title 等）无需改动
   it('十三个状态逐条有标题与说明（设计 10）', () => {
     const keys = [
       'same_machine', 'machine_check_unknown', 'connect_failed', 'device_offline', 'session_active',
@@ -838,13 +841,13 @@ describe('结束态文案表', () => {
     ] as const
     for (const key of keys) {
       const entry = SCREEN_VIEWER_ENDS[key]
-      expect(entry.title.length).toBeGreaterThan(0)
-      expect(entry.description.length).toBeGreaterThan(0)
+      expect(i18n.global.t(entry.titleKey).length).toBeGreaterThan(0)
+      expect(i18n.global.t(entry.descriptionKey).length).toBeGreaterThan(0)
     }
-    expect(SCREEN_VIEWER_ENDS.machine_check_unknown.title).toBe('无法确认是否为同一台电脑')
-    expect(SCREEN_VIEWER_ENDS.same_machine.title).toBe('同一台电脑无法使用此功能')
-    expect(SCREEN_VIEWER_ENDS.connect_failed.hint).toContain('本地网络访问')
-    expect(SCREEN_VIEWER_ENDS.resource_busy.description).toContain('降低画质')
+    expect(i18n.global.t(SCREEN_VIEWER_ENDS.machine_check_unknown.titleKey)).toBe('无法确认是否为同一台电脑')
+    expect(i18n.global.t(SCREEN_VIEWER_ENDS.same_machine.titleKey)).toBe('同一台电脑无法使用此功能')
+    expect(i18n.global.t(SCREEN_VIEWER_ENDS.connect_failed.hintKey!)).toContain('本地网络访问')
+    expect(i18n.global.t(SCREEN_VIEWER_ENDS.resource_busy.descriptionKey)).toContain('降低画质')
     expect(SCREEN_VIEWER_ENDS.unsupported.retryable).toBe(false)
   })
 })

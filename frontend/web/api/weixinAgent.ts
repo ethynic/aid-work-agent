@@ -3,10 +3,9 @@ import { getAuthHeader } from './auth'
 const BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/local-tools/weixin-agent`
 
 export type Preset = 'today' | '24h' | '3d' | '7d'
-export const presets: ReadonlyArray<{ id: Preset; label: string }> = [
-  { id: 'today', label: '今天' }, { id: '24h', label: '最近 24 小时' },
-  { id: '3d', label: '最近 3 天' }, { id: '7d', label: '最近 7 天' },
-]
+// 展示标签口径（B13 清理）：preset 中文 label 已由组件层 weixinConversation.preset.* locale key 取代，
+// api 层仅保留 id 清单
+export const presets: readonly Preset[] = ['today', '24h', '3d', '7d']
 export interface Group { id: string; name: string; deleted_at: string | null }
 export interface GroupResult {
   group_id: string

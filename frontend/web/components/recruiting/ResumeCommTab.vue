@@ -3,10 +3,10 @@
   <div class="space-y-3">
     <!-- 工具行：补录入口 -->
     <div class="flex justify-end">
-      <BaseButton size="sm" @click="openCreateModal">补录沟通</BaseButton>
+      <BaseButton size="sm" @click="openCreateModal">{{ $t('recruiting.comm.add') }}</BaseButton>
     </div>
 
-    <div v-if="loading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">加载中...</div>
+    <div v-if="loading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">{{ $t('common.state.loading') }}</div>
 
     <template v-else>
       <!-- 时间线列表（created_at DESC，最新在上） -->
@@ -18,11 +18,11 @@
         <div class="flex items-start justify-between gap-2 mb-1.5">
           <div class="flex items-center gap-2 flex-wrap">
             <BaseBadge :intent="log.direction === 'out' ? 'info' : 'success'">
-              {{ COMM_DIRECTIONS[log.direction] || log.direction }}
+              {{ commDirectionLabel(log.direction) }}
             </BaseBadge>
-            <BaseBadge intent="neutral">{{ COMM_CHANNELS[log.channel] || log.channel }}</BaseBadge>
+            <BaseBadge intent="neutral">{{ commChannelLabel(log.channel) }}</BaseBadge>
             <span class="text-xs text-muted">{{ formatDate(log.created_at) }}</span>
-            <span v-if="log.user_id" class="text-xs text-muted">操作人：{{ log.user_id }}</span>
+            <span v-if="log.user_id" class="text-xs text-muted">{{ $t('recruiting.comm.operator', { user: log.user_id }) }}</span>
           </div>
           <BaseButton
             intent="danger-ghost"
@@ -30,46 +30,46 @@
             :disabled="deletingLog"
             class="whitespace-nowrap text-xs flex-shrink-0"
             @click="handleDelete(log)"
-          >删除</BaseButton>
+          >{{ $t('common.button.delete') }}</BaseButton>
         </div>
         <p class="text-sm text-default leading-relaxed whitespace-pre-wrap break-all">{{ log.content }}</p>
       </div>
       <div v-if="!logs.length" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">
-        暂无沟通记录，点击右上角「补录沟通」添加
+        {{ $t('recruiting.comm.empty') }}
       </div>
     </template>
 
     <!-- ============== 补录沟通弹框 ============== -->
-    <BaseModal v-model="showModal" title="补录沟通">
+    <BaseModal v-model="showModal" :title="$t('recruiting.comm.add')">
       <div class="space-y-4">
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="form-label">沟通方向 <span class="form-required">*</span></label>
+            <label class="form-label">{{ $t('recruiting.comm.field.direction') }} <span class="form-required">*</span></label>
             <BaseSelect v-model="form.direction">
-              <option v-for="(label, value) in COMM_DIRECTIONS" :key="value" :value="value">{{ label }}</option>
+              <option v-for="value in COMM_DIRECTION_KEYS" :key="value" :value="value">{{ commDirectionLabel(value) }}</option>
             </BaseSelect>
           </div>
           <div>
-            <label class="form-label">沟通渠道</label>
+            <label class="form-label">{{ $t('recruiting.comm.field.channel') }}</label>
             <BaseSelect v-model="form.channel">
-              <option v-for="(label, value) in COMM_CHANNELS" :key="value" :value="value">{{ label }}</option>
+              <option v-for="value in COMM_CHANNEL_KEYS" :key="value" :value="value">{{ commChannelLabel(value) }}</option>
             </BaseSelect>
           </div>
         </div>
         <div>
-          <label class="form-label">沟通内容 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('recruiting.comm.field.content') }} <span class="form-required">*</span></label>
           <textarea
             v-model="form.content"
             rows="6"
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-            placeholder="沟通全文（聊了什么、候选人反馈等）"
+            :placeholder="$t('recruiting.comm.placeholder.content')"
           />
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" :disabled="submitting" @click="showModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" :disabled="submitting" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="!canSubmit || submitting" @click="handleSubmit">
-          {{ submitting ? '提交中...' : '保存' }}
+          {{ submitting ? $t('recruiting.common.submitting') : $t('common.button.save') }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -84,6 +84,7 @@
  * - 方向徽标：out 发出=info 蓝 / in 收到=success 绿；渠道徽标统一 neutral
  */
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -93,8 +94,6 @@ import {
   listCommLogs,
   createCommLog,
   deleteCommLog,
-  COMM_DIRECTIONS,
-  COMM_CHANNELS,
   type CommLog,
 } from '@/api/recruitingOperator'
 import { formatDate } from './recruitingDisplay'
@@ -104,6 +103,21 @@ const props = defineProps<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
+
+// 沟通方向/渠道键（顺序即下拉顺序）；文案走 i18n（recruiting.comm.direction.* / channel.*）
+const COMM_DIRECTION_KEYS: readonly string[] = ['out', 'in']
+const COMM_CHANNEL_KEYS: readonly string[] = ['boss', 'wecom', 'phone', 'other']
+
+/** 方向/渠道标签（未知值原样返回） */
+function commDirectionLabel(direction?: string | null): string {
+  const key = String(direction || '')
+  return (COMM_DIRECTION_KEYS as readonly string[]).includes(key) ? t(`recruiting.comm.direction.${key}`) : key
+}
+function commChannelLabel(channel?: string | null): string {
+  const key = String(channel || '')
+  return (COMM_CHANNEL_KEYS as readonly string[]).includes(key) ? t(`recruiting.comm.channel.${key}`) : key
+}
 
 // ============== 列表加载 ==============
 
@@ -117,10 +131,10 @@ async function loadLogs() {
     if (res.success && res.data) {
       logs.value = res.data.items
     } else {
-      toast.error(res.error || '加载沟通记录失败')
+      toast.error(res.error || t('recruiting.comm.error.loadFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '加载沟通记录异常')
+    toast.error(e.message || t('recruiting.comm.error.loadError'))
   } finally {
     loading.value = false
   }
@@ -155,14 +169,14 @@ async function handleSubmit() {
       content: form.value.content.trim(),
     })
     if (res.success) {
-      toast.success('沟通记录已保存')
+      toast.success(t('recruiting.comm.toast.saved'))
       showModal.value = false
       await loadLogs()
     } else {
-      toast.error(res.error || '保存失败')
+      toast.error(res.error || t('recruiting.common.saveFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '保存异常')
+    toast.error(e.message || t('recruiting.common.saveError'))
   } finally {
     submitting.value = false
   }
@@ -172,18 +186,18 @@ async function handleSubmit() {
 
 async function handleDelete(log: CommLog) {
   if (deletingLog.value) return
-  if (!confirm('确定删除这条沟通记录？')) return
+  if (!confirm(t('recruiting.comm.confirm.delete'))) return
   deletingLog.value = true
   try {
     const res = await deleteCommLog(log.id)
     if (res.success) {
-      toast.success('沟通记录已删除')
+      toast.success(t('recruiting.comm.toast.deleted'))
       await loadLogs()
     } else {
-      toast.error(res.error || '删除失败')
+      toast.error(res.error || t('recruiting.common.deleteFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '删除异常')
+    toast.error(e.message || t('recruiting.common.deleteError'))
   } finally {
     deletingLog.value = false
   }

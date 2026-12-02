@@ -1,7 +1,7 @@
 <template>
   <div class="h-full flex flex-col bg-canvas">
     <AppHeader
-      title="充值记录"
+      :title="$t('saasTenant.recharge.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -12,10 +12,10 @@
     <div class="flex-1 min-h-0 flex flex-col p-6">
       <!-- 顶部工具栏 -->
       <div class="page-toolbar justify-end">
-        <BaseButton size="sm" @click="loadData(currentPage)">刷新</BaseButton>
+        <BaseButton size="sm" @click="loadData(currentPage)">{{ $t('common.button.refresh') }}</BaseButton>
       </div>
 
-      <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
       <template v-else>
         <!-- 表格 -->
@@ -24,7 +24,7 @@
             <template #seq="{ index }">{{ seqNumber(index) }}</template>
             <template #amount_yuan="{ row }">
               <span class="text-default font-medium">¥ {{ formatAmount(row.amount_yuan) }}</span>
-              <span v-if="row.is_gift" class="ml-1 px-2 py-0.5 rounded-full text-xs font-medium bg-warning-100 text-warning-700">赠送金额</span>
+              <span v-if="row.is_gift" class="ml-1 px-2 py-0.5 rounded-full text-xs font-medium bg-warning-100 text-warning-700">{{ $t('saasTenant.recharge.giftAmount') }}</span>
             </template>
             <template #credits="{ row }">
               <span class="text-primary-600 font-medium">{{ row.credits }}</span>
@@ -32,7 +32,7 @@
             <template #created_at="{ row }">
               <span class="text-sm text-muted">{{ formatDateTime(row.created_at) }}</span>
             </template>
-            <template #empty>暂无充值记录</template>
+            <template #empty>{{ $t('saasTenant.recharge.empty') }}</template>
           </BaseTable>
         </div>
 
@@ -52,7 +52,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
+import { getDisplayLocale } from '@/i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
@@ -62,6 +64,7 @@ import { listTenantRecharges, type RechargeItem } from '@/api/billing'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const toast = useToast()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
@@ -98,12 +101,12 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const loading = ref(true)
 
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'amount_yuan', label: '充值金额', width: '120px' },
-  { key: 'credits', label: '转化积分', width: '120px' },
-  { key: 'created_at', label: '创建时间', width: '160px' },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'amount_yuan', label: t('saasTenant.recharge.col.amount'), width: '120px' },
+  { key: 'credits', label: t('saasTenant.recharge.col.credits'), width: '120px' },
+  { key: 'created_at', label: t('saasTenant.recharge.col.createdAt'), width: '160px' },
+])
 
 function seqNumber(index: number): number {
   return (currentPage.value - 1) * pageSize.value + index + 1
@@ -126,12 +129,12 @@ async function loadData(page: number = 1) {
       items.value = (res.items || []) as RechargeItem[]
       total.value = res.total || 0
     } else {
-      toast.error(res.message || '加载充值记录失败')
+      toast.error(res.message || t('saasTenant.recharge.error.loadFailed'))
       items.value = []
       total.value = 0
     }
   } catch (e: any) {
-    toast.error(e.message || '加载充值记录失败')
+    toast.error(e.message || t('saasTenant.recharge.error.loadFailed'))
     items.value = []
     total.value = 0
   } finally {
@@ -148,7 +151,7 @@ function formatAmount(v: number | string): string {
 function formatDateTime(datetime: string): string {
   if (!datetime) return ''
   const date = new Date(datetime)
-  return date.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  return date.toLocaleString(getDisplayLocale(), { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 onMounted(() => loadData(1))

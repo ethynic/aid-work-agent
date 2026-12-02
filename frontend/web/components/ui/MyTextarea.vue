@@ -9,7 +9,7 @@
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
-          <span>{{ busyText }}</span>
+          <span>{{ busyText || $t('common.ui.processing') }}</span>
         </span>
         <span v-if="label" :class="busy ? 'text-gray-400' : 'text-gray-500'">
           <slot name="label">{{ label }}</slot>
@@ -88,13 +88,13 @@
       <div v-if="enablePreview" class="inline-flex rounded-md border border-gray-200 text-[10px] overflow-hidden">
         <button type="button"
           :class="['px-2 py-0.5 transition-colors', effectiveMode === 'off' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-          @click="setMode('off')">编辑</button>
+          @click="setMode('off')">{{ $t('common.ui.modeEdit') }}</button>
         <button type="button"
           :class="['px-2 py-0.5 transition-colors', effectiveMode === 'split' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-          @click="setMode('split')" title="左编辑右预览">双栏</button>
+          @click="setMode('split')" :title="$t('common.ui.modeSplitTitle')">{{ $t('common.ui.modeSplit') }}</button>
         <button type="button"
           :class="['px-2 py-0.5 transition-colors', effectiveMode === 'preview' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-          @click="setMode('preview')">预览</button>
+          @click="setMode('preview')">{{ $t('common.ui.modePreview') }}</button>
       </div>
       <span v-if="showCharCount" class="text-[10px] text-gray-400 tabular-nums">
         {{ charCount }}{{ maxLength ? ` / ${maxLength}` : '' }}
@@ -103,7 +103,7 @@
         v-if="showFullscreen"
         type="button"
         class="text-gray-400 hover:text-primary-600 p-0.5 rounded transition-colors"
-        :title="isFullscreen ? '退出全屏' : '最大化编辑'"
+        :title="isFullscreen ? $t('common.ui.exitFullscreen') : $t('common.ui.maximizeEdit')"
         @click="openFullscreen"
       >
         <svg v-if="!isFullscreen" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -143,6 +143,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import MarkdownPreview from './MarkdownPreview.vue'
 import FullscreenTextEditor from './FullscreenTextEditor.vue'
 
@@ -212,7 +213,8 @@ const props = withDefaults(
     readonly: false,
     minHeight: '72px',
     busy: false,
-    busyText: '处理中...',
+    // 未传时回退 common.ui.processing（模板渲染，随 locale 取词）
+    busyText: '',
   },
 )
 
@@ -224,6 +226,8 @@ const emit = defineEmits<{
   (e: 'optimize'): void
   (e: 'update:previewMode', mode: PreviewMode): void
 }>()
+
+const { t } = useI18n()
 
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const internalMode = ref<PreviewMode>(props.previewMode)
@@ -293,7 +297,7 @@ defineExpose({
 })
 
 function openFullscreen() {
-  fullscreenTitle.value = props.label || '编辑'
+  fullscreenTitle.value = props.label || t('common.ui.modeEdit')
   isFullscreen.value = true
   fullscreenOpen.value = true
   document.body.style.overflow = 'hidden'

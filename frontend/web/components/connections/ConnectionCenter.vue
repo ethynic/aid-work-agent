@@ -2,7 +2,7 @@
   <div class="h-screen flex flex-col bg-gray-50">
     <!-- 顶部标题栏 -->
     <AppHeader
-      title="连接中心"
+      :title="$t('connections.center.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -41,8 +41,8 @@
               <path d="M9 7V3M15 7V3M9 21v-4M15 21v-4M5 12H3M21 12h-2M7 9h10a2 2 0 012 2v2a2 2 0 01-2 2H7a2 2 0 01-2-2v-2a2 2 0 012-2z" />
             </svg>
           </div>
-          <p class="text-sm text-default font-medium">即将上线</p>
-          <p class="text-xs text-muted mt-1">内置连接器（Tavily、SMTP、飞书、企查查等 12-15 个）将在 Phase 2 上线</p>
+          <p class="text-sm text-default font-medium">{{ $t('connections.center.comingSoon') }}</p>
+          <p class="text-xs text-muted mt-1">{{ $t('connections.center.builtinSoon') }}</p>
         </div>
       </div>
 
@@ -54,8 +54,8 @@
               <path d="M12 4v16m8-8H4" />
             </svg>
           </div>
-          <p class="text-sm text-default font-medium">即将上线</p>
-          <p class="text-xs text-muted mt-1">自定义连接器（MCP / OpenAPI 双轨）将在 Phase 4 上线</p>
+          <p class="text-sm text-default font-medium">{{ $t('connections.center.comingSoon') }}</p>
+          <p class="text-xs text-muted mt-1">{{ $t('connections.center.customSoon') }}</p>
         </div>
       </div>
     </div>
@@ -65,6 +65,7 @@
 <script setup lang="ts">
 import { ref, computed, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import ApiConfigTab from './ApiConfigTab.vue'
 import EnvVarsTab from './EnvVarsTab.vue'
@@ -72,6 +73,7 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const tenantId = computed(() => route.params.tenant_id as string)
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
@@ -98,12 +100,12 @@ async function handleLogout() {
 
 type TabKey = 'api-config' | 'env-vars' | 'builtin-connectors' | 'custom-connectors'
 
-const tabs: Array<{ key: TabKey; label: string }> = [
-  { key: 'api-config', label: 'API 配置' },
-  { key: 'env-vars', label: '环境变量' },
-  { key: 'builtin-connectors', label: '内置连接器' },
-  { key: 'custom-connectors', label: '自定义连接器' },
-]
+const tabs = computed<Array<{ key: TabKey; label: string }>>(() => [
+  { key: 'api-config', label: t('connections.center.tabApiConfig') as string },
+  { key: 'env-vars', label: t('connections.center.tabEnvVars') as string },
+  { key: 'builtin-connectors', label: t('connections.center.tabBuiltin') as string },
+  { key: 'custom-connectors', label: t('connections.center.tabCustom') as string },
+])
 
 const activeTab = ref<TabKey>('api-config')
 </script>

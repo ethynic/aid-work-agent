@@ -2,8 +2,11 @@
  * 微信营销工作台共享展示工具（状态标签 / 徽标语义 / 时间与触发摘要）
  *
  * 枚举值来源见 api/weixinMarketing.ts 契约快照说明；本文件只做展示映射。
+ * 标签文案经 i18n（weixinMarketing.status.* / triggerType / summary / block.*），
+ * 未知枚举值原样返回（业务数据不翻译）。
  */
 import type { BaseBadgeIntent } from './badgeIntents'
+import i18n from '@/i18n'
 import type {
   AutomationStatus,
   ContentBlockSpec,
@@ -14,13 +17,17 @@ import type {
 } from '@/api/weixinMarketing'
 import { BLOCK_TEXT_FORBIDDEN_CHARS } from '@/api/weixinMarketing'
 
+const t = i18n.global.t
+
 // ==================== 状态标签 ====================
 
-export const AUTOMATION_STATUS_LABELS: Record<AutomationStatus, string> = {
-  draft: '草稿',
-  active: '运行中',
-  paused: '已暂停',
-  archived: '已归档',
+export const AUTOMATION_STATUS_KEYS: readonly AutomationStatus[] = ['draft', 'active', 'paused', 'archived']
+
+/** 自动化状态标签（未知值原样返回） */
+export function automationStatusLabel(status: AutomationStatus | string): string {
+  return (AUTOMATION_STATUS_KEYS as readonly string[]).includes(String(status))
+    ? t(`weixinMarketing.status.automation.${status}`)
+    : String(status)
 }
 
 export const AUTOMATION_STATUS_BADGE: Record<AutomationStatus, BaseBadgeIntent> = {
@@ -30,16 +37,15 @@ export const AUTOMATION_STATUS_BADGE: Record<AutomationStatus, BaseBadgeIntent> 
   archived: 'neutral',
 }
 
-export const RUN_STATE_LABELS: Record<RunState, string> = {
-  pending: '待开始',
-  running: '执行中',
-  waiting_device: '等待设备',
-  succeeded: '已成功',
-  failed: '已失败',
-  cancelled: '已取消',
-  partial: '部分完成',
-  unknown: '结果未知',
-  expired: '已过期',
+export const RUN_STATE_KEYS: readonly RunState[] = [
+  'pending', 'running', 'waiting_device', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown', 'expired',
+]
+
+/** run 状态标签（未知值原样返回） */
+export function runStateLabel(state: RunState | string): string {
+  return (RUN_STATE_KEYS as readonly string[]).includes(String(state))
+    ? t(`weixinMarketing.status.run.${state}`)
+    : String(state)
 }
 
 export const RUN_STATE_BADGE: Record<RunState, BaseBadgeIntent> = {
@@ -54,14 +60,15 @@ export const RUN_STATE_BADGE: Record<RunState, BaseBadgeIntent> = {
   expired: 'neutral',
 }
 
-export const DELIVERY_STATE_LABELS: Record<DeliveryState, string> = {
-  pending: '待发送',
-  dispatched: '已派发',
-  succeeded: '已送达',
-  failed: '失败',
-  unknown: '结果未知',
-  expired: '已过期',
-  skipped: '已跳过',
+export const DELIVERY_STATE_KEYS: readonly DeliveryState[] = [
+  'pending', 'dispatched', 'succeeded', 'failed', 'unknown', 'expired', 'skipped',
+]
+
+/** delivery 状态标签（未知值原样返回） */
+export function deliveryStateLabel(state: DeliveryState | string): string {
+  return (DELIVERY_STATE_KEYS as readonly string[]).includes(String(state))
+    ? t(`weixinMarketing.status.delivery.${state}`)
+    : String(state)
 }
 
 export const DELIVERY_STATE_BADGE: Record<DeliveryState, BaseBadgeIntent> = {
@@ -74,11 +81,13 @@ export const DELIVERY_STATE_BADGE: Record<DeliveryState, BaseBadgeIntent> = {
   skipped: 'neutral',
 }
 
-export const GROUP_BINDING_STATE_LABELS: Record<GroupBindingState, string> = {
-  pending: '待核验',
-  complete: '已核验',
-  rejected: '已否决',
-  disabled: '已停用',
+export const GROUP_BINDING_STATE_KEYS: readonly GroupBindingState[] = ['pending', 'complete', 'rejected', 'disabled']
+
+/** 群绑定状态标签（未知值原样返回） */
+export function groupBindingStateLabel(state: GroupBindingState | string): string {
+  return (GROUP_BINDING_STATE_KEYS as readonly string[]).includes(String(state))
+    ? t(`weixinMarketing.status.binding.${state}`)
+    : String(state)
 }
 
 export const GROUP_BINDING_STATE_BADGE: Record<GroupBindingState, BaseBadgeIntent> = {
@@ -88,45 +97,57 @@ export const GROUP_BINDING_STATE_BADGE: Record<GroupBindingState, BaseBadgeInten
   disabled: 'neutral',
 }
 
-export const TRIGGER_TYPE_LABELS: Record<TriggerConfig['type'], string> = {
-  once: '一次性',
-  interval: '间隔循环',
-  calendar: '日历（cron）',
-  event: '事件',
+export const TRIGGER_TYPE_KEYS = ['once', 'interval', 'calendar', 'event'] as const
+
+/** 触发类型标签（未知值原样返回） */
+export function triggerTypeLabel(type: TriggerConfig['type'] | string): string {
+  return (TRIGGER_TYPE_KEYS as readonly string[]).includes(String(type))
+    ? t(`weixinMarketing.triggerType.${type}`)
+    : String(type)
 }
 
 // ==================== 摘要 ====================
 
 /** 触发配置一行摘要（列表/差异展示用） */
 export function triggerSummary(trigger: TriggerConfig | null | undefined): string {
-  if (!trigger) return '未配置'
+  if (!trigger) return t('weixinMarketing.summary.notConfigured')
   switch (trigger.type) {
     case 'once':
-      return `一次性 · ${formatDateTime(trigger.run_at)}`
-    case 'interval':
-      return `间隔 · 每 ${formatDurationSeconds(trigger.interval_seconds)}${
-        trigger.max_count ? ` · 最多 ${trigger.max_count} 次` : ''
-      }`
-    case 'calendar':
-      return `日历 · ${trigger.cron_expr || '字段式'}`
+      return t('weixinMarketing.summary.once', { time: formatDateTime(trigger.run_at) })
+    case 'interval': {
+      const duration = formatDurationSeconds(trigger.interval_seconds)
+      return trigger.max_count
+        ? t('weixinMarketing.summary.intervalMax', { duration, count: trigger.max_count })
+        : t('weixinMarketing.summary.interval', { duration })
+    }
+    case 'calendar': {
+      const cron = trigger.cron_expr || t('weixinMarketing.summary.calendarFieldStyle')
+      return t('weixinMarketing.summary.calendar', { cron })
+    }
     case 'event':
-      return `事件 · ${trigger.source_ref}${trigger.event_type !== '*' ? ` / ${trigger.event_type}` : ''}`
+      return trigger.event_type !== '*'
+        ? t('weixinMarketing.summary.eventWithType', { ref: trigger.source_ref, type: trigger.event_type })
+        : t('weixinMarketing.summary.event', { ref: trigger.source_ref })
   }
 }
 
 /** 内容块摘要（截断，供表格/试发确认展示） */
 export function blockSummary(block: ContentBlockSpec, maxLen = 40): string {
   const raw =
-    block.type === 'text' ? block.text_content : block.type === 'link' ? block.url : `图片 ${block.asset_id}`
+    block.type === 'text'
+      ? block.text_content
+      : block.type === 'link'
+        ? block.url
+        : t('weixinMarketing.summary.imageRef', { id: block.asset_id })
   const line = raw.length > maxLen ? `${raw.slice(0, maxLen)}…` : raw
-  return `[${block.type === 'text' ? '文字' : block.type === 'link' ? '网址' : '图片'}] ${line}`
+  return `[${t(`weixinMarketing.block.type.${block.type}`)}] ${line}`
 }
 
 export function formatDurationSeconds(seconds: number): string {
-  if (seconds % 86400 === 0 && seconds >= 86400) return `${seconds / 86400} 天`
-  if (seconds % 3600 === 0 && seconds >= 3600) return `${seconds / 3600} 小时`
-  if (seconds % 60 === 0 && seconds >= 60) return `${seconds / 60} 分钟`
-  return `${seconds} 秒`
+  if (seconds % 86400 === 0 && seconds >= 86400) return t('weixinMarketing.summary.durationDay', { count: seconds / 86400 })
+  if (seconds % 3600 === 0 && seconds >= 3600) return t('weixinMarketing.summary.durationHour', { count: seconds / 3600 })
+  if (seconds % 60 === 0 && seconds >= 60) return t('weixinMarketing.summary.durationMinute', { count: seconds / 60 })
+  return t('weixinMarketing.summary.durationSecond', { count: seconds })
 }
 
 // ==================== 时间 ====================
@@ -162,13 +183,13 @@ export function localInputToIso(value: string): string {
 /** 单块校验：返回错误文案；空串 = 通过（与后端 Text/Link/Image 规则同口径） */
 export function validateBlock(block: ContentBlockSpec): string {
   if (block.type === 'text') {
-    if (!block.text_content.trim()) return '正文不能为空'
-    if (BLOCK_TEXT_FORBIDDEN_CHARS.some(ch => block.text_content.includes(ch))) return '正文不允许换行/NUL 字符'
+    if (!block.text_content.trim()) return t('weixinMarketing.block.error.textEmpty')
+    if (BLOCK_TEXT_FORBIDDEN_CHARS.some(ch => block.text_content.includes(ch))) return t('weixinMarketing.block.error.textForbiddenChars')
   } else if (block.type === 'link') {
-    if (!block.url.trim()) return '网址不能为空'
-    if (!/^https?:\/\//.test(block.url.trim())) return '网址必须以 http:// 或 https:// 开头'
+    if (!block.url.trim()) return t('weixinMarketing.block.error.urlEmpty')
+    if (!/^https?:\/\//.test(block.url.trim())) return t('weixinMarketing.block.error.urlFormat')
   } else if (block.type === 'image') {
-    if (!block.asset_id) return '未选择图片素材'
+    if (!block.asset_id) return t('weixinMarketing.block.error.noAsset')
   }
   return ''
 }

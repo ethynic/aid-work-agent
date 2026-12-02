@@ -327,14 +327,22 @@ const CUSTOM_FAILURE: MailboxFailure = {
   text: '测试邮件发送失败。请检查邮箱地址、密码 / 授权码和服务器设置是否正确。',
 }
 
-/** 全部尝试失败后选一条提示：任意一次是 auth → 该品牌的「填写内容有误」提示；否则有 connect/timeout/network → 网络提示；其余 → 通用失败提示（自定义邮箱单独一条） */
-export function pickMailboxFailure(brandKey: MailboxBrandKey, errorCodes: Array<string | null | undefined>): MailboxFailure {
-  if (errorCodes.includes('auth')) {
-    const authFailure = getMailboxBrand(brandKey)?.authFailure
-    if (authFailure) return authFailure
-  }
+/** 失败提示类别（展示层按类别映射 locale key；本模块中文对象保留作兜底与测试基准） */
+export type MailboxFailureKind = 'auth' | 'network' | 'generic' | 'custom'
+
+/** 全部尝试失败后选失败类别：任意一次是 auth 且该品牌有提示 → auth；否则有 connect/timeout/network → 网络提示；其余 → 通用（自定义邮箱单独一条） */
+export function pickMailboxFailureKind(brandKey: MailboxBrandKey, errorCodes: Array<string | null | undefined>): MailboxFailureKind {
+  if (errorCodes.includes('auth') && getMailboxBrand(brandKey)?.authFailure) return 'auth'
   if (errorCodes.some(code => code === 'connect' || code === 'timeout' || code === 'network')) {
-    return NETWORK_FAILURE
+    return 'network'
   }
-  return brandKey === 'custom' ? CUSTOM_FAILURE : GENERIC_FAILURE
+  return brandKey === 'custom' ? 'custom' : 'generic'
+}
+
+/** 全部尝试失败后选一条提示（类别 → 中文提示对象，i18n 展示层改用 pickMailboxFailureKind + locale key） */
+export function pickMailboxFailure(brandKey: MailboxBrandKey, errorCodes: Array<string | null | undefined>): MailboxFailure {
+  const kind = pickMailboxFailureKind(brandKey, errorCodes)
+  if (kind === 'auth') return getMailboxBrand(brandKey)!.authFailure!
+  if (kind === 'network') return NETWORK_FAILURE
+  return kind === 'custom' ? CUSTOM_FAILURE : GENERIC_FAILURE
 }

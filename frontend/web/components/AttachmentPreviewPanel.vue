@@ -606,7 +606,7 @@ async function loadExcel() {
     // 过期任务的失败不归属当前附件，不写错误状态
     if (epoch === attachmentEpoch) {
       // .xls 旧格式等解析失败统一走下载引导（设计 §2.4）
-      error.value = '表格预览加载失败，请尝试下载查看'
+      error.value = t('chat.preview.excelLoadFailed')
     }
   } finally {
     // 过期任务不得熄灭新任务的 loading 遮罩
@@ -719,7 +719,7 @@ async function loadPptx() {
   } catch (e) {
     // 过期任务的失败不归属当前附件，不写错误状态
     if (epoch === attachmentEpoch) {
-      error.value = '演示文稿预览加载失败，请尝试下载查看'
+      error.value = t('chat.preview.pptLoadFailed')
     }
   } finally {
     // 过期任务不得熄灭新任务的 loading 遮罩
@@ -784,12 +784,12 @@ function destroyPptx() {
 // 图片加载错误
 function handleImageError() {
   loading.value = false
-  error.value = '图片加载失败，文件可能已过期'
+  error.value = t('chat.preview.imageLoadFailed')
 }
 
 function handlePdfPreviewError() {
   loading.value = false
-  error.value = 'PDF预览加载失败，请下载文件查看'
+  error.value = t('chat.preview.pdfLoadFailed')
 }
 
 // 生成类 HTML 可能包含面向打印的 100vh/overflow:hidden 样式。

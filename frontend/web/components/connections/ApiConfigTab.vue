@@ -3,8 +3,8 @@
     <!-- 左侧：数字员工列表 -->
     <aside class="w-64 flex-shrink-0 border-r border-default bg-surface overflow-y-auto">
       <div class="p-3 border-b border-default">
-        <div class="text-sm font-medium text-default">数字员工</div>
-        <div class="text-xs text-muted mt-0.5">仅显示支持 API 配置的数字员工</div>
+        <div class="text-sm font-medium text-default">{{ $t('connections.api.agentsTitle') }}</div>
+        <div class="text-xs text-muted mt-0.5">{{ $t('connections.api.agentsSubtitle') }}</div>
       </div>
       <ul v-if="!loadingAgents && supportedAgents.length > 0" class="py-1">
         <li
@@ -21,29 +21,29 @@
           {{ agent.name }}
         </li>
       </ul>
-      <div v-else-if="loadingAgents" class="p-4 text-center text-xs text-muted">加载中...</div>
-      <div v-else class="p-4 text-center text-xs text-muted">暂无支持配置的数字员工</div>
+      <div v-else-if="loadingAgents" class="p-4 text-center text-xs text-muted">{{ $t('common.state.loading') }}</div>
+      <div v-else class="p-4 text-center text-xs text-muted">{{ $t('connections.api.emptyAgents') }}</div>
     </aside>
 
     <!-- 右侧：配置文件管理 -->
     <section class="flex-1 overflow-y-auto p-6">
       <div v-if="!selectedAgentId" class="h-full flex items-center justify-center text-muted text-sm">
-        请从左侧选择数字员工
+        {{ $t('connections.api.selectPrompt') }}
       </div>
       <div v-else class="max-w-2xl">
         <div class="flex items-center justify-between mb-2">
-          <h3 class="text-lg font-semibold text-default">API 配置文件</h3>
+          <h3 class="text-lg font-semibold text-default">{{ $t('connections.api.apiConfigTitle') }}</h3>
           <span class="text-xs text-muted">{{ selectedAgentName }}</span>
         </div>
         <p class="text-xs text-muted mb-4">
-          上传外部系统 API 配置文件（Markdown 格式）。该文件将供 {{ selectedAgentName }} 运行时读取，了解如何调用外部系统接口。
+          {{ $t('connections.api.uploadDesc', { name: selectedAgentName }) }}
         </p>
 
         <!-- 已配置状态 -->
         <div v-if="configFileStatus?.configured" class="mb-4 p-3 bg-success-50 border border-success-200 rounded-lg">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-sm text-success-700 font-medium">已配置</div>
+              <div class="text-sm text-success-700 font-medium">{{ $t('connections.api.configured') }}</div>
               <div class="text-xs text-muted mt-0.5">
                 {{ configFileStatus.filename }} · {{ ((configFileStatus.size ?? 0) / 1024).toFixed(1) }} KB
               </div>
@@ -52,17 +52,17 @@
               <button
                 @click="handleDownload"
                 class="text-xs px-3 py-1.5 bg-white border border-default rounded hover:border-primary-400 transition-colors"
-              >下载</button>
+              >{{ $t('common.button.download') }}</button>
               <button
                 @click="handleDelete"
                 :disabled="deletingConfig"
                 class="text-xs px-3 py-1.5 bg-white border border-danger-300 text-danger-600 rounded hover:bg-danger-50 transition-colors disabled:opacity-50"
-              >删除</button>
+              >{{ $t('common.button.delete') }}</button>
             </div>
           </div>
         </div>
         <div v-else class="mb-4 p-3 bg-canvas border border-default rounded-lg">
-          <div class="text-sm text-muted">未配置，请上传 API 配置文件</div>
+          <div class="text-sm text-muted">{{ $t('connections.api.notConfigured') }}</div>
         </div>
 
         <!-- 上传区域 -->
@@ -73,11 +73,11 @@
           @drop.prevent="handleFileDrop"
         >
           <input ref="fileInputRef" type="file" accept=".md" class="hidden" @change="handleFileSelect" />
-          <div class="text-sm text-muted">点击或拖拽上传 .md 文件</div>
-          <div class="text-xs text-muted mt-1">{{ selectedAgentName ? `${selectedAgentName}.md` : '配置文件' }}</div>
+          <div class="text-sm text-muted">{{ $t('connections.api.dropHint') }}</div>
+          <div class="text-xs text-muted mt-1">{{ selectedAgentName ? `${selectedAgentName}.md` : $t('connections.api.configFileFallback') }}</div>
         </div>
 
-        <div v-if="uploading" class="mt-2 text-xs text-muted">上传中...</div>
+        <div v-if="uploading" class="mt-2 text-xs text-muted">{{ $t('connections.api.uploading') }}</div>
         <div v-if="error" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ error }}</div>
       </div>
     </section>
@@ -87,6 +87,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import {
   getMyAllowedAgents,
@@ -100,6 +101,7 @@ import {
 
 const route = useRoute()
 const toast = useToast()
+const { t } = useI18n()
 
 const tenantId = computed(() => route.params.tenant_id as string)
 
@@ -162,7 +164,7 @@ function handleFileDrop(event: DragEvent) {
 
 async function doUpload(file: File) {
   if (!file.name.endsWith('.md')) {
-    error.value = '仅支持 .md 文件'
+    error.value = t('connections.api.onlyMd') as string
     return
   }
   uploading.value = true
@@ -170,11 +172,11 @@ async function doUpload(file: File) {
   try {
     const res = await uploadConfigFile(tenantId.value, selectedAgentId.value, file)
     if (res.success) {
-      toast.success('配置文件上传成功')
+      toast.success(t('connections.api.uploadSuccess') as string)
       configFileStatus.value = await getConfigFileStatus(tenantId.value, selectedAgentId.value)
     }
   } catch (e: any) {
-    error.value = e.message || '上传失败'
+    error.value = e.message || t('connections.api.uploadFailed') as string
   } finally {
     uploading.value = false
   }
@@ -184,23 +186,23 @@ async function handleDownload() {
   try {
     await downloadConfigFile(tenantId.value, selectedAgentId.value)
   } catch (e: any) {
-    toast.error(e.message || '下载失败')
+    toast.error(e.message || t('connections.api.downloadFailed') as string)
   }
 }
 
 const deletingConfig = ref(false)
 async function handleDelete() {
   if (deletingConfig.value) return
-  if (!confirm('确定删除配置文件？')) return
+  if (!confirm(t('connections.api.deleteConfirm') as string)) return
   deletingConfig.value = true
   try {
     const res = await deleteConfigFile(tenantId.value, selectedAgentId.value)
     if (res.success) {
-      toast.success('配置文件已删除')
+      toast.success(t('connections.api.deleteSuccess') as string)
       configFileStatus.value = null
     }
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('connections.api.deleteFailed') as string)
   } finally {
     deletingConfig.value = false
   }

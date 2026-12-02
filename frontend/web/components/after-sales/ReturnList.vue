@@ -2,26 +2,26 @@
   <div class="page-container">
     <div class="page-toolbar">
       <div class="page-toolbar-left">
-        <h2 class="m-0 text-lg">退换货记录</h2>
-        <p class="text-sm text-muted mt-0.5 hidden sm:block">退换货申请与处理记录</p>
+        <h2 class="m-0 text-lg">{{ $t('afterSales.page.returnTitle') }}</h2>
+        <p class="text-sm text-muted mt-0.5 hidden sm:block">{{ $t('afterSales.page.returnDesc') }}</p>
       </div>
     </div>
 
     <!-- Filters -->
     <div class="flex items-center gap-3 p-3 rounded-xl bg-surface border border-default mb-4">
       <BaseSelect v-model="filters.status" size="sm" class="w-28">
-        <option value="">全部状态</option>
-        <option v-for="(label, key) in returnStatusLabels" :key="key" :value="key">{{ label }}</option>
+        <option value="">{{ $t('afterSales.filter.allStatus') }}</option>
+        <option v-for="key in returnStatusKeys" :key="key" :value="key">{{ returnStatusLabel(key) }}</option>
       </BaseSelect>
       <BaseSelect v-model="filters.return_type" size="sm" class="w-28">
-        <option value="">全部类型</option>
-        <option value="return">退货</option>
-        <option value="exchange">换货</option>
+        <option value="">{{ $t('afterSales.filter.allType') }}</option>
+        <option value="return">{{ $t('afterSales.type.return') }}</option>
+        <option value="exchange">{{ $t('afterSales.type.exchange') }}</option>
       </BaseSelect>
-      <BaseInput v-model="filters.keyword" placeholder="搜索订单号、原因..." size="sm" class="w-56" @keyup.enter="handleSearch(filters.keyword)" />
+      <BaseInput v-model="filters.keyword" :placeholder="$t('afterSales.filter.returnSearchPlaceholder')" size="sm" class="w-56" @keyup.enter="handleSearch(filters.keyword)" />
       <div class="flex-1" />
-      <BaseButton size="sm" @click="handleSearch(filters.keyword)">查询</BaseButton>
-      <BaseButton size="sm" intent="secondary" @click="resetFilters">重置</BaseButton>
+      <BaseButton size="sm" @click="handleSearch(filters.keyword)">{{ $t('afterSales.filter.query') }}</BaseButton>
+      <BaseButton size="sm" intent="secondary" @click="resetFilters">{{ $t('afterSales.filter.reset') }}</BaseButton>
     </div>
 
     <!-- Table -->
@@ -36,7 +36,7 @@
         </template>
         <template #type="{ row }">
           <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium" :class="typeBadgeClass(row.type)">
-            {{ row.type === 'return' ? '退货' : '换货' }}
+            {{ row.type === 'return' ? $t('afterSales.type.return') : $t('afterSales.type.exchange') }}
           </span>
         </template>
         <template #reason="{ row }">
@@ -44,7 +44,7 @@
         </template>
         <template #status="{ row }">
           <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium" :class="statusBadgeClass(row.status)">
-            {{ returnStatusLabels[row.status as keyof typeof returnStatusLabels] || row.status }}
+            {{ returnStatusLabel(row.status) }}
           </span>
         </template>
         <template #refund_amount="{ row }">
@@ -55,9 +55,9 @@
         <template #empty>
           <div v-if="loading" class="flex items-center justify-center gap-2">
             <svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
-            加载中...
+            {{ $t('common.state.loading') }}
           </div>
-          <span v-else>暂无退换货记录</span>
+          <span v-else>{{ $t('afterSales.empty.returns') }}</span>
         </template>
       </BaseTable>
     </div>
@@ -72,7 +72,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { afterSalesAPI, type ReturnRecord } from '@/api/afterSales'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -82,21 +83,26 @@ import BasePagination from '@/components/ui/BasePagination.vue'
 import { usePageContext } from '@/composables/usePageContext'
 import { formatShortDateTime as formatDate } from '@/utils/date'
 
-const returnStatusLabels: Record<string, string> = {
-  pending: '待处理', approved: '已批准', processing: '处理中',
-  completed: '已完成', rejected: '已拒绝',
+const { t } = useI18n()
+
+// 退换状态为后端存储值，经 i18n key 映射展示；未知值原样返回（业务数据不翻译）
+const returnStatusKeys = ['pending', 'approved', 'processing', 'completed', 'rejected']
+
+function returnStatusLabel(value?: string): string {
+  const key = String(value || '')
+  return returnStatusKeys.includes(key) ? t(`afterSales.returnStatus.${key}`) : key
 }
 
-const columns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'return_id', label: '记录ID' },
-  { key: 'order_id', label: '订单号' },
-  { key: 'type', label: '类型' },
-  { key: 'reason', label: '原因' },
-  { key: 'status', label: '状态' },
-  { key: 'refund_amount', label: '退款金额' },
-  { key: 'created_at', label: '创建时间' },
-]
+const columns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'return_id', label: t('afterSales.col.recordId') },
+  { key: 'order_id', label: t('afterSales.col.orderId') },
+  { key: 'type', label: t('afterSales.col.type') },
+  { key: 'reason', label: t('afterSales.col.reason') },
+  { key: 'status', label: t('afterSales.col.status') },
+  { key: 'refund_amount', label: t('afterSales.col.refundAmount') },
+  { key: 'created_at', label: t('afterSales.col.createdAt') },
+])
 
 const records = ref<ReturnRecord[]>([])
 const total = ref(0)

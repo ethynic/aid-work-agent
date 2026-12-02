@@ -8,23 +8,24 @@
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
       </div>
       <div class="flex-1 min-w-0">
-        <div class="text-sm font-semibold text-default">飞书通知 <BaseBadge v-if="!loading && status?.app_available" :intent="notifyOn ? 'success' : 'neutral'">{{ notifyOn ? '已开启' : bound ? '已绑定' : '未绑定' }}</BaseBadge></div>
+        <div class="text-sm font-semibold text-default">{{ $t('notifications.feishu.title') }} <BaseBadge v-if="!loading && status?.app_available" :intent="notifyOn ? 'success' : 'neutral'">{{ notifyOn ? $t('notifications.state.on') : bound ? $t('notifications.state.bound') : $t('notifications.state.unbound') }}</BaseBadge></div>
         <div class="text-xs text-gray-500 mt-0.5">{{ feishuRowDesc }}</div>
       </div>
       <template v-if="!loading && status?.app_available">
-        <button v-if="bound" class="text-sm text-primary-600 hover:underline cursor-pointer flex-none" :disabled="busy" @click="unbind">解绑</button>
-        <BaseSwitch :model-value="notifyOn" :disabled="busy || !bound || !targetActive" aria-label="飞书通知开关" @update:model-value="toggleFeishu" />
+        <button v-if="bound" class="text-sm text-primary-600 hover:underline cursor-pointer flex-none" :disabled="busy" @click="unbind">{{ $t('notifications.state.unbind') }}</button>
+        <BaseSwitch :model-value="notifyOn" :disabled="busy || !bound || !targetActive" :aria-label="$t('notifications.feishu.switchLabel')" @update:model-value="toggleFeishu" />
       </template>
     </div>
-    <p v-if="!loading && status && !status.app_available" class="text-xs text-gray-500 -mt-1 pb-1">当前租户未配置飞书通知渠道，需要租户管理员在「连接中心 → 渠道配置」将飞书应用的通知用途设为两用或仅通知。</p>
-    <p v-else-if="!loading && suggestMissed" class="text-xs text-gray-500 -mt-1 pb-1">当前账号手机号未在飞书通讯录匹配到成员，请确认账号手机号与应用可见范围后刷新重试。</p>
-    <p v-else-if="!loading && bound && !targetActive" class="text-xs text-warning-700 -mt-1 pb-1">通知目标未就绪（可能账号已变动或已被撤销），请解绑后重新识别绑定。</p>
+    <p v-if="!loading && status && !status.app_available" class="text-xs text-gray-500 -mt-1 pb-1">{{ $t('notifications.feishu.notConfigured') }}</p>
+    <p v-else-if="!loading && suggestMissed" class="text-xs text-gray-500 -mt-1 pb-1">{{ $t('notifications.feishu.suggestMissed') }}</p>
+    <p v-else-if="!loading && bound && !targetActive" class="text-xs text-warning-700 -mt-1 pb-1">{{ $t('notifications.feishu.targetNotReady') }}</p>
     <p v-if="error" role="alert" class="text-sm text-danger-600 pb-1">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm text-success-700 pb-1">{{ notice }}</p>
   </div>
 </template>
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { notificationsAPI, type FeishuBindStatus, type FeishuBindSuggest } from '@/api/notifications'
@@ -35,26 +36,27 @@ import { notificationsAPI, type FeishuBindStatus, type FeishuBindSuggest } from 
 // 服务端绑定落库时登记。
 
 // 绑定落库成功但通知 target 登记失败（对齐企微评审回炉 P2-4）：显式警示
-const REGISTER_FAILED_TEXT = '绑定成功，但通知目标登记失败，请稍后在通知设置页重试解绑后重新绑定。'
+// （文案走 notifications.state.registerFailed，经 t() 取当前语言）
 
-// 绑定/偏好操作错误码 → 用户提示（其余错误展示通用文案，不暴露原始错误码）
-const ERROR_TEXT: Record<string, string> = {
-  NOTIFICATION_FEISHU_APP_UNAVAILABLE: '当前租户未配置飞书通知渠道，需要租户管理员在「连接中心 → 渠道配置」将飞书应用的通知用途设为两用或仅通知。',
-  NOTIFICATION_PROVIDER_UNAVAILABLE: '当前租户未配置飞书通知渠道，需要租户管理员在「连接中心 → 渠道配置」将飞书应用的通知用途设为两用或仅通知。',
-  NOTIFICATION_FEISHU_BIND_TAKEN: '该飞书账号已被其他账号绑定。',
-  NOTIFICATION_FEISHU_BIND_MISMATCH: '飞书账号与当前登录用户不匹配。',
-  NOTIFICATION_BIND_PHONE_REQUIRED: '当前账号未登记手机号，无法识别飞书账号，请先在个人信息中登记手机号。',
+// 绑定/偏好操作错误码 → 用户提示 key（其余错误展示通用文案，不暴露原始错误码）
+const ERROR_KEYS: Record<string, string> = {
+  NOTIFICATION_FEISHU_APP_UNAVAILABLE: 'notifications.feishu.notConfigured',
+  NOTIFICATION_PROVIDER_UNAVAILABLE: 'notifications.feishu.notConfigured',
+  NOTIFICATION_FEISHU_BIND_TAKEN: 'notifications.feishu.taken',
+  NOTIFICATION_FEISHU_BIND_MISMATCH: 'notifications.feishu.mismatch',
+  NOTIFICATION_BIND_PHONE_REQUIRED: 'notifications.feishu.phoneRequired',
 }
 
 function describe(error: unknown, fallback: string): string {
   const code = (error as { code?: string } | null)?.code
-  if (code && ERROR_TEXT[code]) return ERROR_TEXT[code]
+  if (code && ERROR_KEYS[code]) return t(ERROR_KEYS[code])
   const message = error instanceof Error ? error.message : ''
   // request() 失败时 message 即错误码（如 NOTIFICATION_*），不直接暴露给用户
   return message && !message.startsWith('NOTIFICATION_') && !message.startsWith('HTTP_') ? message : fallback
 }
 
 const loading = ref(true), busy = ref(false), error = ref(''), notice = ref('')
+const { t } = useI18n()
 const status = ref<FeishuBindStatus | null>(null)
 const suggest = ref<FeishuBindSuggest | null>(null)
 const suggestDone = ref(false)
@@ -67,9 +69,9 @@ const preferenceEnabled = ref(false)
 const suggestMissed = computed(() => !bound.value && suggest.value?.matched === false)
 // 行说明（对齐企微行口径）：绑定状态融入说明文字；未配置租户时由行下方提示条说明
 const feishuRowDesc = computed(() => {
-  if (!status.value?.app_available) return '任务完成、执行失败或需要回答时，通过飞书应用消息提醒'
-  if (bound.value) return `任务完成、执行失败或需要回答时，通过飞书应用消息提醒${status.value?.name ? ' · 已绑定 ' + status.value.name : ''}`
-  return suggest.value?.matched ? '识别到飞书账号，正在自动绑定…' : '识别飞书账号后，任务完成、执行失败或需要回答时，通过飞书应用消息提醒'
+  if (!status.value?.app_available) return t('notifications.feishu.desc')
+  if (bound.value) return `${t('notifications.feishu.desc')}${status.value?.name ? ' · ' + t('notifications.state.boundWith', { name: status.value.name }) : ''}`
+  return suggest.value?.matched ? t('notifications.feishu.recognizing') : t('notifications.feishu.descRecognizing')
 })
 const emit = defineEmits<{ availability: [available: boolean] }>()
 
@@ -90,10 +92,10 @@ async function refresh() {
           try {
             const result = await notificationsAPI.feishuBindConfirm(suggest.value.open_id)
             await refresh()
-            if (result.target_registered === false) error.value = REGISTER_FAILED_TEXT
-            else notice.value = '已通过手机号自动绑定飞书账号。'
+            if (result.target_registered === false) error.value = t('notifications.state.registerFailed')
+            else notice.value = t('notifications.feishu.autoBoundNotice')
             return
-          } catch (e) { error.value = describe(e, '自动绑定失败，请刷新重试。') }
+          } catch (e) { error.value = describe(e, t('notifications.errors.autoBindFailed')) }
         }
       } catch (e) {
         // suggest 失败：已映射错误码（如未登记手机号）给出提示；503（租户未
@@ -101,11 +103,11 @@ async function refresh() {
         // （用户反馈 2026-11-16）
         suggest.value = null
         if ((e as { status?: number } | null)?.status !== 503) {
-          error.value = describe(e, '自动绑定失败，请刷新重试。')
+          error.value = describe(e, t('notifications.errors.autoBindFailed'))
         }
       }
     }
-  } catch (e) { error.value = describe(e, '读取飞书通知状态失败。') }
+  } catch (e) { error.value = describe(e, t('notifications.feishu.readFailed')) }
   finally { loading.value = false }
 }
 
@@ -120,8 +122,8 @@ async function enable() {
   try {
     await notificationsAPI.feishuSetPreference(true)
     preferenceEnabled.value = true
-    notice.value = '飞书任务通知已开启。'
-  } catch (e) { error.value = describe(e, '开启失败，请重试。') }
+    notice.value = t('notifications.feishu.enabledNotice')
+  } catch (e) { error.value = describe(e, t('notifications.errors.enableFailed')) }
   finally { busy.value = false }
 }
 
@@ -130,8 +132,8 @@ async function disable() {
   try {
     await notificationsAPI.feishuSetPreference(false)
     preferenceEnabled.value = false
-    notice.value = '飞书任务通知已关闭。'
-  } catch (e) { error.value = describe(e, '关闭失败，请重试。') }
+    notice.value = t('notifications.feishu.disabledNotice')
+  } catch (e) { error.value = describe(e, t('notifications.errors.disableFailed')) }
   finally { busy.value = false }
 }
 
@@ -142,9 +144,9 @@ async function unbind() {
     // 解绑后不再自动重识别（重识别命中会立刻自动重绑，用户无法保持解绑态）；
     // 页面刷新重新挂载后可重新识别绑定
     suggestDone.value = true
-    notice.value = '已解绑飞书账号。'
+    notice.value = t('notifications.feishu.unboundNotice')
     await refresh()
-  } catch (e) { error.value = describe(e, '解绑失败，请重试。') }
+  } catch (e) { error.value = describe(e, t('notifications.errors.unbindFailed')) }
   finally { busy.value = false }
 }
 

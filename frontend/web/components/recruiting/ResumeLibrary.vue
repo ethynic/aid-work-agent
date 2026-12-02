@@ -6,36 +6,36 @@
         <div class="page-toolbar-left flex-wrap">
           <BaseInput
             v-model="filters.keyword"
-            placeholder="搜索候选人姓名"
+            :placeholder="$t('recruiting.resume.list.searchPlaceholder')"
             size="sm"
             class="w-44"
             @keyup.enter="handleSearchClick()"
           />
           <!-- 职位选择器：label=职位名 value=职位 id，筛选走 job_id 硬关联 -->
           <BaseSelect v-model="filters.job_id" size="sm" class="w-44" @change="handleSearchClick()">
-            <option value="">全部职位</option>
+            <option value="">{{ $t('recruiting.resume.list.allJobs') }}</option>
             <option v-for="job in jobOptions" :key="job.id" :value="job.id">{{ job.job_name }}</option>
           </BaseSelect>
           <BaseSelect v-model="filters.status" size="sm" class="w-32" @change="handleSearchClick()">
-            <option value="">全部状态</option>
-            <option v-for="(label, value) in STATUS_LABELS" :key="value" :value="value">{{ label }}</option>
+            <option value="">{{ $t('recruiting.resume.list.allStatuses') }}</option>
+            <option v-for="value in STATUS_KEYS" :key="value" :value="value">{{ statusLabel(value) }}</option>
           </BaseSelect>
           <input
             v-model="filters.fetched_at_from"
             type="date"
             class="rounded-lg border border-default bg-white px-2 py-1.5 text-sm text-default"
           />
-          <span class="text-muted text-sm">至</span>
+          <span class="text-muted text-sm">{{ $t('recruiting.resume.list.dateTo') }}</span>
           <input
             v-model="filters.fetched_at_to"
             type="date"
             class="rounded-lg border border-default bg-white px-2 py-1.5 text-sm text-default"
           />
-          <BaseButton size="sm" @click="handleSearchClick()">搜索</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="handleReset">重置</BaseButton>
+          <BaseButton size="sm" @click="handleSearchClick()">{{ $t('common.button.search') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="handleReset">{{ $t('recruiting.common.reset') }}</BaseButton>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton size="sm" @click="openCreate">手动录入</BaseButton>
+          <BaseButton size="sm" @click="openCreate">{{ $t('recruiting.resume.list.manualEntry') }}</BaseButton>
         </div>
       </div>
 
@@ -50,20 +50,20 @@
           <template #info="{ row }">{{ infoSummary(row.candidate_info) }}</template>
           <template #fetched_at="{ row }">{{ formatDate(row.fetched_at) }}</template>
           <template #status="{ row }">
-            <BaseBadge :intent="statusIntent(row.status)">{{ STATUS_LABELS[row.status] || row.status }}</BaseBadge>
+            <BaseBadge :intent="statusIntent(row.status)">{{ statusLabel(row.status) }}</BaseBadge>
           </template>
-          <template #images="{ row }">{{ (row.images || []).length }} 张</template>
+          <template #images="{ row }">{{ $t('recruiting.resume.list.imageCount', { count: (row.images || []).length }) }}</template>
           <template #source="{ row }">
             <BaseBadge :intent="row.source === 'boss' ? 'info' : 'neutral'">{{ sourceLabel(row.source) }}</BaseBadge>
           </template>
           <template #actions="{ row }">
             <div class="flex gap-2">
-              <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="goDetail(row.id)">详情</BaseButton>
-              <BaseButton intent="danger-ghost" size="sm" :disabled="deletingResume" class="whitespace-nowrap text-xs" @click="handleDelete(row as ResumeListItem)">删除</BaseButton>
+              <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="goDetail(row.id)">{{ $t('common.button.detail') }}</BaseButton>
+              <BaseButton intent="danger-ghost" size="sm" :disabled="deletingResume" class="whitespace-nowrap text-xs" @click="handleDelete(row as ResumeListItem)">{{ $t('common.button.delete') }}</BaseButton>
             </div>
           </template>
-          <template v-if="loading" #empty>加载中...</template>
-          <template v-else #empty>暂无简历</template>
+          <template v-if="loading" #empty>{{ $t('common.state.loading') }}</template>
+          <template v-else #empty>{{ $t('recruiting.resume.list.empty') }}</template>
         </BaseTable>
       </div>
 
@@ -77,10 +77,10 @@
     </div>
 
     <!-- ============== 手动录入弹框 ============== -->
-    <BaseModal v-model="showCreateModal" title="手动录入简历" size="lg">
+    <BaseModal v-model="showCreateModal" :title="$t('recruiting.resume.create.title')" size="lg">
       <div class="space-y-4">
         <div>
-          <label class="form-label">简历图片（可多选）</label>
+          <label class="form-label">{{ $t('recruiting.resume.create.imagesLabel') }}</label>
           <input
             ref="createInputRef"
             type="file"
@@ -90,27 +90,27 @@
             @change="handleFilePick"
           />
           <p v-if="createForm.files.length" class="text-xs text-muted mt-1">
-            已选 {{ createForm.files.length }} 张：{{ createForm.files.map(f => f.name).join('、') }}
+            {{ $t('recruiting.resume.create.selectedFiles', { count: createForm.files.length, names: createForm.files.map(f => f.name).join('、') }) }}
           </p>
-          <p class="text-xs text-muted mt-1">逐张上传到文件服务，简历详情页可查看原图</p>
+          <p class="text-xs text-muted mt-1">{{ $t('recruiting.resume.create.uploadHint') }}</p>
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="form-label">候选人姓名 <span class="form-required">*</span></label>
+            <label class="form-label">{{ $t('recruiting.resume.create.candidateName') }} <span class="form-required">*</span></label>
             <BaseInput v-model="createForm.candidate_name" />
           </div>
           <!-- 关联职位：职位选择器（提交 job_id 硬关联，不再传自由文本） -->
           <div>
-            <label class="form-label">关联职位</label>
+            <label class="form-label">{{ $t('recruiting.resume.create.linkedJob') }}</label>
             <BaseSelect v-model="createForm.job_id">
-              <option value="">不关联</option>
+              <option value="">{{ $t('recruiting.resume.create.noLink') }}</option>
               <option v-for="job in jobOptions" :key="job.id" :value="job.id">{{ job.job_name }}</option>
             </BaseSelect>
           </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="form-label">获取日期</label>
+            <label class="form-label">{{ $t('recruiting.resume.col.fetchedAt') }}</label>
             <input
               v-model="createForm.fetched_at"
               type="date"
@@ -118,24 +118,24 @@
             />
           </div>
           <div>
-            <label class="form-label">备注</label>
-            <BaseInput v-model="createForm.remark" placeholder="选填" />
+            <label class="form-label">{{ $t('recruiting.common.remark') }}</label>
+            <BaseInput v-model="createForm.remark" :placeholder="$t('recruiting.common.optional')" />
           </div>
         </div>
         <div>
-          <label class="form-label">OCR 文本</label>
+          <label class="form-label">{{ $t('recruiting.resume.detail.ocr') }}</label>
           <textarea
             v-model="createForm.ocr_text"
             rows="5"
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-            placeholder="粘贴简历文本内容（选填）"
+            :placeholder="$t('recruiting.resume.create.placeholderOcr')"
           />
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" :disabled="submitting" @click="showCreateModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" :disabled="submitting" @click="showCreateModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="!canSubmitCreate || submitting" @click="handleSubmitCreate">
-          {{ submitting ? '提交中...' : '保存' }}
+          {{ submitting ? $t('recruiting.common.submitting') : $t('common.button.save') }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -145,6 +145,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -165,7 +166,8 @@ import {
 import { uploadFile } from '@/api/agent'
 import { getAuthHeader } from '@/api/auth'
 import {
-  STATUS_LABELS,
+  STATUS_KEYS,
+  statusLabel,
   statusIntent,
   sourceLabel,
   matchIntent,
@@ -175,6 +177,7 @@ import {
 } from './recruitingDisplay'
 
 const toast = useToast()
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
@@ -208,7 +211,7 @@ function readFiltersFromQuery() {
   filters.value = {
     keyword: str(q.keyword),
     job_id: str(q.job_id),
-    status: (Object.keys(STATUS_LABELS) as string[]).includes(status) ? (status as ResumeStatus) : '',
+    status: (STATUS_KEYS as readonly string[]).includes(status) ? (status as ResumeStatus) : '',
     fetched_at_from: str(q.fetched_at_from),
     fetched_at_to: str(q.fetched_at_to),
   }
@@ -240,7 +243,7 @@ const { currentPage, pageSize, seqNumber, loading, handleSearch, refresh } = use
     items.value = res.data.items
     total.value = res.data.total
   } else {
-    toast.error(res.error || '加载简历列表失败')
+    toast.error(res.error || t('recruiting.resume.error.loadListFailed'))
   }
 })
 
@@ -277,18 +280,18 @@ async function handleReset() {
   await handleSearchClick()
 }
 
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'candidate_name', label: '候选人', width: '120px' },
-  { key: 'match', label: '匹配度', width: '90px' },
-  { key: 'job_name', label: '关联职位' },
-  { key: 'info', label: '基本信息' },
-  { key: 'fetched_at', label: '获取日期', width: '110px' },
-  { key: 'status', label: '状态', width: '100px' },
-  { key: 'images', label: '图片', width: '80px' },
-  { key: 'source', label: '来源', width: '110px' },
-  { key: 'actions', label: '操作', width: '140px' },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'candidate_name', label: t('recruiting.resume.col.candidate'), width: '120px' },
+  { key: 'match', label: t('recruiting.resume.col.match'), width: '90px' },
+  { key: 'job_name', label: t('recruiting.resume.col.linkedJob') },
+  { key: 'info', label: t('recruiting.resume.col.basicInfo') },
+  { key: 'fetched_at', label: t('recruiting.resume.col.fetchedAt'), width: '110px' },
+  { key: 'status', label: t('recruiting.resume.col.status'), width: '100px' },
+  { key: 'images', label: t('recruiting.resume.col.images'), width: '80px' },
+  { key: 'source', label: t('recruiting.resume.col.source'), width: '110px' },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
+])
 
 // 详情路由化：跳简历详情页（path 拼接，兼容 demo 与租户前台路由）
 function goDetail(id: number) {
@@ -297,15 +300,15 @@ function goDetail(id: number) {
 
 async function handleDelete(row: ResumeListItem) {
   if (deletingResume.value) return
-  if (!confirm(`确定删除「${row.candidate_name || '未命名候选人'}」的简历？`)) return
+  if (!confirm(t('recruiting.resume.confirm.delete', { name: row.candidate_name || t('recruiting.resume.detail.unnamedCandidate') }))) return
   deletingResume.value = true
   try {
     const res = await deleteResume(row.id)
     if (res.success) {
-      toast.success('删除成功')
+      toast.success(t('recruiting.resume.toast.deleted'))
       refresh()
     } else {
-      toast.error(res.error || '删除失败')
+      toast.error(res.error || t('recruiting.common.deleteFailed'))
     }
   } finally {
     deletingResume.value = false
@@ -357,7 +360,7 @@ async function handleSubmitCreate() {
     for (const file of createForm.value.files) {
       const uploadRes = await uploadFile(file, getAuthHeader())
       if (!uploadRes.file_id) {
-        toast.error(`图片「${file.name}」上传失败`)
+        toast.error(t('recruiting.resume.create.uploadFailed', { name: file.name }))
         return
       }
       images.push({ file_id: uploadRes.file_id, name: file.name })
@@ -373,14 +376,14 @@ async function handleSubmitCreate() {
       source: 'manual',
     })
     if (res.success) {
-      toast.success('简历已保存')
+      toast.success(t('recruiting.resume.toast.saved'))
       showCreateModal.value = false
       handleSearchClick()
     } else {
-      toast.error(res.error || '保存失败')
+      toast.error(res.error || t('recruiting.common.saveFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '保存异常')
+    toast.error(e.message || t('recruiting.common.saveError'))
   } finally {
     submitting.value = false
   }

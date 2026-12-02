@@ -2,7 +2,7 @@
   <div class="h-screen flex flex-col bg-canvas">
     <!-- 顶部标题栏：复用 AppHeader 组件（页面布局规范要求） -->
     <AppHeader
-      title="我的数字员工"
+      :title="$t('menu.myAgents')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -17,7 +17,7 @@
           class="h-9 px-4 rounded-lg text-sm font-medium border border-default text-muted hover:border-primary-300 hover:text-primary-600 transition-colors"
           @click="handleGoConnections"
         >
-          API配置
+          {{ $t('misc.myAgents.apiConfig') }}
         </button>
       </div>
 
@@ -42,8 +42,8 @@
         >
           <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
         </svg>
-        <p class="text-base">{{ loadError || '暂无可用的数字员工' }}</p>
-        <p class="text-sm mt-1">{{ loadError ? '请刷新重试或重新登录' : '请联系管理员开通权限' }}</p>
+        <p class="text-base">{{ loadError || $t('misc.myAgents.empty') }}</p>
+        <p class="text-sm mt-1">{{ loadError ? $t('misc.myAgents.retryHint') : $t('misc.myAgents.contactAdmin') }}</p>
       </div>
 
       <!-- 卡片网格 -->
@@ -68,8 +68,8 @@
                 <span
                   v-if="agent.type === 'tenant_instance'"
                   class="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary-50 text-primary-600"
-                  title="本租户副本，能力实时继承父定义"
-                >副本</span>
+                  :title="$t('misc.myAgents.copyBadgeTip')"
+                >{{ $t('misc.myAgents.copyBadge') }}</span>
               </div>
               <div class="text-xs text-muted truncate">{{ agent.agent_id }}</div>
             </div>
@@ -86,24 +86,24 @@
               class="flex-1 h-9 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition-colors"
               @click.stop="handleUseAgent(agent)"
             >
-              立即使用
+              {{ $t('misc.myAgents.useNow') }}
             </button>
             <button
               v-if="isTenantAdmin"
               class="flex-1 h-9 rounded-lg border border-default text-sm font-medium text-muted hover:border-primary-300 hover:text-primary-600 transition-colors"
-              title="重命名、扩展提示词、模板文件、知识栏目、简介快捷按钮与复制副本"
+              :title="$t('misc.myAgents.customizeTip')"
               @click.stop="handleCustomize(agent)"
             >
-              定制
+              {{ $t('misc.myAgents.customize') }}
             </button>
             <button
               v-if="isTenantAdmin && agent.type === 'tenant_instance'"
               class="h-9 px-3 flex-shrink-0 rounded-lg border border-danger-200 text-sm font-medium text-danger-600 hover:bg-danger-50 transition-colors disabled:opacity-50"
-              title="删除该副本"
+              :title="$t('misc.myAgents.deleteCopyTip')"
               :disabled="deletingCopy"
               @click.stop="handleDeleteCopy(agent)"
             >
-              删除
+              {{ $t('common.button.delete') }}
             </button>
           </div>
         </div>
@@ -126,6 +126,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import AgentIcon from '@/components/ui/AgentIcon.vue'
 import TenantAgentCustomizeDialog from '@/components/TenantAgentCustomizeDialog.vue'
@@ -136,6 +137,7 @@ import { useSubagentList } from '@/composables/useSubagentList'
 
 const router = useRouter()
 const route = useRoute()
+const { t } = useI18n()
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 // 新会话页/菜单栏共用的模块级列表缓存，定制变更后必须强制刷新
@@ -180,7 +182,7 @@ async function handleLogout() {
 
 // 截断描述为 30 字 + "..."
 function truncateDescription(desc: string | undefined): string {
-  if (!desc) return '暂无简介'
+  if (!desc) return t('misc.myAgents.noDescription')
   return desc.length > 30 ? desc.slice(0, 30) + '...' : desc
 }
 
@@ -215,11 +217,11 @@ async function loadAgents() {
     agents.value = sortAgents(list.filter(a => a.agent_id !== 'main'))
     // 接口拒绝（如租户身份确认失败）时展示错误而非静默空列表
     if (!res.success) {
-      loadError.value = res.error || '数字员工列表加载失败'
+      loadError.value = res.error || t('misc.myAgents.loadFailed')
     }
   } catch (e: any) {
     console.error('加载数字员工列表失败:', e)
-    loadError.value = e?.message || '数字员工列表加载失败'
+    loadError.value = e?.message || t('misc.myAgents.loadFailed')
     agents.value = []
   } finally {
     loading.value = false
@@ -257,14 +259,14 @@ const deletingCopy = ref(false)
 
 async function handleDeleteCopy(agent: SubagentListItem) {
   if (deletingCopy.value) return
-  if (!confirm('确定删除该副本？删除后新会话无法继续使用。')) return
+  if (!confirm(t('misc.myAgents.deleteCopyConfirm'))) return
   deletingCopy.value = true
   try {
     await deleteTenantAgentInstance(agent.agent_id)
     await handleAgentChanged()
   } catch (e: any) {
     console.error('删除副本失败:', e)
-    alert(e?.message || '删除失败')
+    alert(e?.message || t('misc.myAgents.deleteFailed'))
   } finally {
     deletingCopy.value = false
   }

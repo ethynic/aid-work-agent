@@ -33,4 +33,5 @@ export default {
     '您在其他设备发送了新消息，此处的问题已被新消息取代，未生成回答',
   diagFailed: '诊断加载失败',
   diagMoreTaps: '再点 {n} 次启用诊断',
+  queuedWait: '当前会话正在处理上一条消息，您的消息已排队等待…',
 }
