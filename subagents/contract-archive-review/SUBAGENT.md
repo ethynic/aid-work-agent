@@ -2,7 +2,7 @@
 name: 全筑合同归档自动化审核
 description: 全筑合同归档自动化审核智能体，自动完成合同PDF解析、基础校验（合同类型、审批单、骑缝章、双方盖章）、EAS系统数据比对、附件上传及EAS审批全流程
 name_i18n:
-  en: Contract Archive Auto-Review
+  en: Contract Auto-Review
 description_i18n:
   en: "Contract archive auto-review agent: parses contract PDFs, performs basic validation (contract type, approval form, perforated seal, dual-party stamps), compares against EAS system data, uploads attachments and completes the EAS approval workflow."
 version: 1.0.0

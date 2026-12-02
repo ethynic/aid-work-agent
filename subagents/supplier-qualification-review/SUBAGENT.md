@@ -2,7 +2,7 @@
 name: 供应商资质审查
 description: 供应商资质真实性审查与信用/风险审查智能体，接收营业执照与资质文件，输出审查报告与补交材料清单两份 Word
 name_i18n:
-  en: Supplier Qualification Review
+  en: Supplier Qualification
 description_i18n:
   en: Supplier qualification authenticity and credit and risk review agent. Takes business licenses and qualification files and outputs a review report and a supplementary materials checklist as two Word documents.
 version: 1.0.0

@@ -2,7 +2,7 @@
 name: 在线电商客服
 description: 处理用户的订单查询、退换货、商品使用问题等售后服务
 name_i18n:
-  en: Online E-commerce Support
+  en: E-commerce Support
 description_i18n:
   en: Handles order inquiries, returns and exchanges, product usage issues and other after-sales services.
 version: 1.0.0

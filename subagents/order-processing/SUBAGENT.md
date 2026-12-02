@@ -2,7 +2,7 @@
 name: 订单处理智能体
 description: 全流程订单管理智能体，支持订单创建、审批、发货、退货退款等完整生命周期管理，并可对接外部 ERP/OMS 系统
 name_i18n:
-  en: Order Processing Agent
+  en: Order Processing
 description_i18n:
   en: "Full-lifecycle order management agent: order creation, approval, shipping, returns and refunds, with optional external ERP/OMS integration."
 version: 1.0.0

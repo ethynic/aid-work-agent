@@ -2,7 +2,7 @@
 name: AI投诉处理专员
 description: 专业受理客户投诉，智能分类，快速响应安抚，推荐解决方案，升级预警
 name_i18n:
-  en: AI Complaint Handling Specialist
+  en: AI Complaint Handling
 description_i18n:
   en: Professionally handles customer complaints with intelligent classification, rapid response and reassurance, solution recommendations and escalation alerts.
 version: 1.0.0

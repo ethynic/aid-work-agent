@@ -24,6 +24,7 @@
 | 技能 | Skill | — | — |
 | 工具 | Tool | — | — |
 | 子智能体 | Sub-agent | — | 与数字员工在 UI 层同义时优先「数字员工」 |
+| 数字员工名称（各智能体） | 见 SUBAGENT.md `name_i18n` | 侧边栏菜单 ≤24 英文字符（超出折行）；超长时去 Agent/Specialist 后缀或缩写 | DB 侧 subagent_definitions.name_i18n 由 db_update 同步（2026-12-02） |
 
 ## 通用界面词
 

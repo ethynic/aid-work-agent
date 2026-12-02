@@ -5059,3 +5059,26 @@
     ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS description_i18n JSONB;
     ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS display_name_i18n JSONB;
     ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+
+- datetime: "2026-12-02 16:00:00"
+  remark: "数字员工英文名压缩：侧边栏菜单英文译名超过 24 字符会折行，统一压到 22 字符内（去 Agent/Specialist 后缀 + 缩写），同步修正 subagent_definitions.name_i18n 的 en 值（覆盖管理后台可能存在的旧译名，以本批次为准）；对应 SUBAGENT.md name_i18n 已同步"
+  statements: |
+    UPDATE subagent_definitions
+    SET name_i18n = jsonb_set(COALESCE(name_i18n, '{}'::jsonb), '{en}', to_jsonb(v.en::text), true)
+    FROM (VALUES
+        ('after-sales', 'E-commerce Support'),
+    ('building-supply-chain', 'Spec & Quote Builder'),
+    ('competitor-research', 'Competitor Research'),
+    ('complaint-handling', 'AI Complaint Handling'),
+    ('contract-archive-review', 'Contract Auto-Review'),
+    ('order-processing', 'Order Processing'),
+    ('procurement-comparison', 'Price Comparison'),
+    ('interior-render', 'Product Rendering'),
+    ('project-progress-assistant', 'Project Progress'),
+    ('recruiting-operator', 'Recruiting Operator'),
+    ('social-media-operations', 'Social Media Ops'),
+    ('supplier-qualification-review', 'Supplier Qualification'),
+    ('video-agent', 'Video Creation'),
+    ('weixin-marketing', 'WeChat Marketing')
+    ) AS v(agent_id, en)
+    WHERE subagent_definitions.agent_id = v.agent_id;

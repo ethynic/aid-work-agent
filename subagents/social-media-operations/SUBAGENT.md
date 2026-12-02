@@ -2,7 +2,7 @@
 name: 社媒运营智能体
 description: 面向微信公众号/视频号的社媒运营智能体，支持内容日历、发布计划、内容母版管理、审核交接与运营复盘
 name_i18n:
-  en: Social Media Operations Agent
+  en: Social Media Ops
 description_i18n:
   en: "Social media operations agent for WeChat Official Account and Channels: content calendar, publishing plans, content master management, review handoff and operation retrospectives."
 version: 1.1.0

@@ -1,6 +1,8 @@
 ---
 name: 微信营销智能体
 description: 微信群营销自动化的对话式配置与运维：草稿准备、发布确认、运行与投递管理（固定内容群发）
+name_i18n:
+  en: WeChat Marketing
 version: 1.0.0
 author: system
 capabilities:

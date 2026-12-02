@@ -2,7 +2,7 @@
 name: 采购比价助手
 description: 供应商报价单横向比价智能体（偏贵标红/偏便宜标绿），支持知识库历史价与互联网参考价三方对比
 name_i18n:
-  en: Procurement Price Comparison Assistant
+  en: Price Comparison
 description_i18n:
   en: Horizontal comparison of supplier quotation files (overpriced marked red, cheaper marked green), with knowledge-base historical prices and internet reference prices.
 version: 1.0.0
