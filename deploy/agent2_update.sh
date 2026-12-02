@@ -127,16 +127,16 @@ step_done() {
 # 发布日志（2026-12-02）：每次发布结束（成功或失败）追加一行到服务器本地日志，
 # 便于追踪发布历史。记录在 /var/www/agent2/log/（与 frontend-build.log 同目录，
 # log/ 已 gitignore，不会触发发布目录「未提交修改」检查）；写日志失败不影响发布。
-# 成功行含分段耗时汇总；失败行 TIMING_LIST 即已完成步骤，可定位失败环节。
+# 版本区间 = 发布前..发布后；自更新 exec 重入时经 AID_DEPLOY_ORIG_HEAD 传递
+# 真实发布前版本（重入后 HEAD 已是检出后的新版本）。
 # 注意：自更新 exec 重入不触发 EXIT trap（进程被替换），新版脚本注册自己的 trap。
 DEPLOY_LOG=/var/www/agent2/log/deploy_history.log
 deploy_log_exit() {
     local STATUS="$1"
     local ELAPSED=$(( $(date +%s) - START_TS ))
-    printf '%s | %s | branch=%s | %s | %ds | %s\n' \
+    printf '%s | %s | branch=%s | %s | %ds\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$STATUS" "${DEPLOY_BRANCH:-?}" \
-        "${OLD_HEAD:0:8}${OLD_HEAD:+..}${NEW_HEAD:0:8}" "$ELAPSED" \
-        "${TIMING_LIST:-未完成任何步骤}" >>"$DEPLOY_LOG" 2>/dev/null || true
+        "${OLD_HEAD:0:8}${OLD_HEAD:+..}${NEW_HEAD:0:8}" "$ELAPSED" >>"$DEPLOY_LOG" 2>/dev/null || true
 }
 trap 'deploy_log_exit FAILED' EXIT
 
@@ -211,7 +211,9 @@ fi
 # 1. 拉取代码
 echo "[1] 拉取最新代码..."
 cd "/var/www/agent2"
-OLD_HEAD=$(git rev-parse HEAD)
+# 发布前版本：自更新 exec 重入时 HEAD 已是检出后的新版本，用首次运行传入的
+# AID_DEPLOY_ORIG_HEAD 保留真实发布前版本（日志用）
+OLD_HEAD=${AID_DEPLOY_ORIG_HEAD:-$(git rev-parse HEAD)}
 echo "更新前版本: $(git log -1 --format='%cd %s' --date='format:%Y-%m-%d %H:%M:%S')"
 # 不自动 stash/clean/reset，避免覆盖人工修改；忽略文件由 checkout 的保护检查处理。
 if ! WORKTREE_STATUS=$(git status --porcelain --untracked-files=all); then
@@ -246,7 +248,7 @@ NEW_SELF_HASH=$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1 || true)
 if [ "${AID_DEPLOY_RERUN:-0}" != "1" ] && [ -n "$SCRIPT_SELF_HASH" ] \
    && [ "$NEW_SELF_HASH" != "$SCRIPT_SELF_HASH" ]; then
     echo "[1.2] 发布脚本已随本次更新变化，exec 重启以执行新版脚本（仅重入一次）..."
-    AID_DEPLOY_RERUN=1 exec bash "$SCRIPT_PATH" "$@"
+    AID_DEPLOY_RERUN=1 AID_DEPLOY_ORIG_HEAD="$OLD_HEAD" exec bash "$SCRIPT_PATH" "$@"
 fi
 
 # 制品来自宿主目录，公钥通过 API 的 env_file 注入。只检查是否配置，不执行 .env 或输出公钥。
