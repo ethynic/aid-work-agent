@@ -26,7 +26,7 @@
 | 批次 | 域 | 文件（非注释中文行数） | 新 locale 模块 | 状态 |
 |------|----|------------------------|----------------|------|
 | B1 | 工作日报/成果 | reports/PersonalDailyReport.vue(52)、WorkOutcomes.vue(69)、ReportPushSettings.vue(23)；api/workReports.ts(9)、workOutcomes.ts(5) 仅甄别 UI 可见文案 | reports | ✅ 已完成（6d30e073） |
-| B2 | 招聘/作智能体 | recruiting/JobDetail.vue(65)、JobFormModal.vue(55)、ResumeDetail.vue(51)、ResumeInviteTab.vue(44)、ResumeLibrary.vue(44)、JobLibrary.vue(21)、ResumeCommTab.vue(21)、jobRequirementsForm.ts(31)、recruitingDisplay.ts(7)；api/recruitingOperator.ts 甄别 | recruiting | ⬜ 未开始 |
+| B2 | 招聘/作智能体 | recruiting/JobDetail.vue(65)、JobFormModal.vue(55)、ResumeDetail.vue(51)、ResumeInviteTab.vue(44)、ResumeLibrary.vue(44)、JobLibrary.vue(21)、ResumeCommTab.vue(21)、jobRequirementsForm.ts(31)、recruitingDisplay.ts(7)；api/recruitingOperator.ts 甄别 | recruiting | ✅ 已完成（425587a3） |
 | B3 | 微信营销 | weixinMarketing/AutomationEditor.vue(80)、AutomationList.vue(60)、RunDetail.vue(60)、GroupBindingPicker.vue(51)、EventSourceSettings.vue(50)、AssetLibrary.vue(37)、TriggerEditor.vue(34)、ContentBlockEditor.vue(18)、MessagePreview.vue(4)、weixinDisplay.ts(44)；api/weixinMarketing.ts 甄别 | weixinMarketing | ⬜ 未开始 |
 | B4 | 微信会话 | weixinConversation/WeixinGroupTracking.vue(77)、WeixinFriendRequests.vue(49)、WeixinSchedules.vue(34)、WeixinDailySummary.vue(30)；api/weixinConversation.ts、weixinAgent.ts 甄别 | weixinConversation | ⬜ 未开始 |
 | B5 | 连接/邮箱 | connections/ConnectMailboxDialog.vue(28)、ApiConfigTab.vue(23)、ConnectMailbox.vue(23)、EnvVarsTab.vue(21)、ConnectionCenter.vue(9)、ExternalSystems.vue(12)、mailboxBrands.ts(88)；api/connections.ts、connectMailbox.ts 甄别 | connections | ⬜ 未开始 |
@@ -67,3 +67,5 @@
 
 - （B1 甄别，2026-12-02）`src/api/work_reports.py` / `work_outcomes.py` 的 `HTTPException(detail=中文)` 无 `error_code`，且前端 `alert(e.message)` / errorMessage 会把中文 detail 原样展示（PersonalDailyReport / WorkOutcomes / ReportPushSettings 三个入口）。后续批次按 i18n.md §2.4 补 error_code 四处登记，或用户裁决豁免
 - （B1 遗留）工作日报/成果页渠道分布徽章 label 依赖 `api/enums.ts` 中文映射（`getChatRecordSourceTypeInfo`），随 B13 枚举批次处理；en locale 下报告页布局目测走查留待验收阶段（§6）
+- （B2 甄别，2026-12-02）`api/recruitingOperator.ts` 无 throw/console 中文；中文为注释 + 4 个展示标签映射（`MATCH_STATUS_LABELS` / `COMM_DIRECTIONS` / `COMM_CHANNELS` / `INVITATION_STATUSES`）——标签已由组件层 `recruiting.resume.match.*` / `recruiting.comm.*` / `recruiting.invite.status.*` locale key 取代，api 内映射不再被组件引用（仅测试 mock 残留），可在后续清理批次删除；不涉 error_code 缺口
+- （B2 业务数据豁免）BOSS 筛选档位值（`jobRequirementsForm.ts` 的 `DEFAULT_REQUIREMENT_OPTIONS`：经验/学历/薪资/活跃度/院校等）、话术分类存储值（`JOB_SCRIPT_CATEGORIES`：初次开场/了解摸底/追问细节/邀约推进）与「不限」哨兵值为后端存储/匹配语义，按「业务数据不翻译」原样保留；随 B13 评估是否做展示层映射
