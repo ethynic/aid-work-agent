@@ -1,0 +1,67 @@
+# i18n 遗漏页面全量清扫计划
+
+> **背景**：多语言支持主体（P0~P4，见 [design-i18n-multilanguage-support.md](../system/design-i18n-multilanguage-support.md)）已交付，但仍有大量页面/组件存在硬编码中文，未接 `$t()`。本文档是 2026-12-02 全量扫描的遗漏清单与分批处理计划。
+>
+> **规范依据**：[.claude/rules/i18n.md](../../.claude/rules/i18n.md)（key 规范、双 locale 同步、`check:i18n` 阻断）、术语表 [i18n-terminology.md](../system/i18n-terminology.md)。
+
+## 1. 扫描方法与统计
+
+- 扫描范围：`frontend/web/` 全部 `.vue` / `.ts`（排除 `node_modules`、`__tests__`、`vendor`、`i18n/` 资源文件本身）
+- 口径：**非注释中文行**（template 区含 `<!-- 中文 -->` 注释行单独计、script 区剔除 `//` / `/* */` 注释后计数）
+- 结果：**219 个文件含非注释中文**；其中完全未接 `$t()` 且 template 含中文的约 90 个（重灾户），另有约 30 个"半接"（已有 `$t` 调用但仍有残留）
+
+## 2. 分类口径
+
+| 类 | 定义 | 处理 |
+|----|------|------|
+| A | 租户前台/普通用户可见的固定文案 | 本计划分批处理 |
+| B | 平台管理后台（portal，/portal 路由） | 按规范豁免暂缓，仅登记（新代码仍须 `$t()`） |
+| C | 非用户可见：api 层 throw/console 错误信息（开发者向）、utils/composables 纯逻辑文案、路由配置、业务数据 | 不处理；其中**会冒泡到 UI 展示的错误文案**在对应页面批次时甄别（展示层优先按 `error_code` 本地化） |
+
+## 3. 批次划分（A 类，串行执行）
+
+> 每批由一个子智能体独立完成：抽词 → `zh-CN` 事实源 → `en` 补译 → 模板替换 → `npm run check:i18n` + `npm run typecheck` → 提交推送。**串行执行**，避免并行修改 `i18n/index.ts`、`common.ts` 等共享文件冲突。每批完成后在下方状态列打勾。
+
+| 批次 | 域 | 文件（非注释中文行数） | 新 locale 模块 | 状态 |
+|------|----|------------------------|----------------|------|
+| B1 | 工作日报/成果 | reports/PersonalDailyReport.vue(52)、WorkOutcomes.vue(69)、ReportPushSettings.vue(23)；api/workReports.ts(9)、workOutcomes.ts(5) 仅甄别 UI 可见文案 | reports | ⬜ 未开始 |
+| B2 | 招聘/作智能体 | recruiting/JobDetail.vue(65)、JobFormModal.vue(55)、ResumeDetail.vue(51)、ResumeInviteTab.vue(44)、ResumeLibrary.vue(44)、JobLibrary.vue(21)、ResumeCommTab.vue(21)、jobRequirementsForm.ts(31)、recruitingDisplay.ts(7)；api/recruitingOperator.ts 甄别 | recruiting | ⬜ 未开始 |
+| B3 | 微信营销 | weixinMarketing/AutomationEditor.vue(80)、AutomationList.vue(60)、RunDetail.vue(60)、GroupBindingPicker.vue(51)、EventSourceSettings.vue(50)、AssetLibrary.vue(37)、TriggerEditor.vue(34)、ContentBlockEditor.vue(18)、MessagePreview.vue(4)、weixinDisplay.ts(44)；api/weixinMarketing.ts 甄别 | weixinMarketing | ⬜ 未开始 |
+| B4 | 微信会话 | weixinConversation/WeixinGroupTracking.vue(77)、WeixinFriendRequests.vue(49)、WeixinSchedules.vue(34)、WeixinDailySummary.vue(30)；api/weixinConversation.ts、weixinAgent.ts 甄别 | weixinConversation | ⬜ 未开始 |
+| B5 | 连接/邮箱 | connections/ConnectMailboxDialog.vue(28)、ApiConfigTab.vue(23)、ConnectMailbox.vue(23)、EnvVarsTab.vue(21)、ConnectionCenter.vue(9)、ExternalSystems.vue(12)、mailboxBrands.ts(88)；api/connections.ts、connectMailbox.ts 甄别 | connections | ⬜ 未开始 |
+| B6 | 行程旅游 | travel/HotelManager.vue(54)；半接补漏：FeeManager.vue(9)、AttractionManager.vue(8)、GuideManager.vue(5)、MealManager.vue(5)、VehicleManager.vue(5)；api/travelQuote.ts 甄别 | travel（复用既有域，补 key） | ⬜ 未开始 |
+| B7 | 视频创作 | video-agent/AssetLibrary.vue(45)、PromptLibrary.vue(37)、VideoLibrary.vue(32) | videoAgent | ⬜ 未开始 |
+| B8 | 售后/投诉/社媒 | after-sales/TicketList.vue(46)、ReturnList.vue(23)；complaint/ComplaintList.vue(4)、ComplaintStats.vue(1)；social-media/AccountPublishWorkbench.vue(85)；api/afterSales.ts、complaint.ts 甄别 | afterSales / complaint / socialMedia | ⬜ 未开始 |
+| B9 | 顶层通用页 | AllSessions.vue(38)、DigitalEmployeeManager.vue(35)、MyDigitalEmployees.vue(18)、UniversalLogin.vue(23)、SettingsDialog.vue(12)、PageMetaSelector.vue(11)、share/TaskResultSharePage.vue(11)、SharedReplyPage.vue(9)、BaseBusinessLayout.vue(4) | misc（既有域补 key，通用页可拆 common） | ⬜ 未开始 |
+| B10 | 通知中心 | notifications/ 下 8 个卡片+入口（WecomTaskNotifyCard 33、DingTalkNotifyCard 27、FeishuTaskNotifyCard 27、GlobalNotificationSession 15、WecomBindCallback 19、NotificationSettings 13、NotificationEntry 9、api.ts 2）、client.ts(28)、components/notifications/NotificationBell.vue(8) | notifications | ⬜ 未开始 |
+| B11 | saas 租户前台页甄别 | 先按路由甄别 saas/ 下哪些组件用于 `/t/:tenant_id`（租户前台，A 类必处理）vs portal 专属（B 类登记豁免）；A 类命中组件逐个处理 | saasTenant（既有 saasMisc 等域补 key） | ⬜ 未开始 |
+| B12 | 半接组件补漏 | 已有 `$t` 但残留中文的组件：KnowledgeBase.vue(10)、AgentDefinitionManager.vue(9)、ChannelConfig.vue(18)、scheduled/TaskPlanView.vue(9)、webC/WebCChat.vue(13)、WebCService.vue(10)、aiLeadGen/ContactList(2)/LeadList(2)/useLeadGenList(2)、followup/SalesRepManager(6)/FollowupRecords(2)、chat/ChatContainer(7)/QuestionCard(6)/VideoGenParamsDialog(6)/ChatToolbar(3)/toolbar-buttons/registry(2)、MessageItem.vue(4)、AttachmentPreviewPanel.vue(12)、ChatInput.vue(1)、complaint、ui/ImageGallery(9)/DownloadFileCard(10)/LogoUpload(7)/FullscreenTextEditor(22)/FullscreenJsonViewer(13)/FullscreenPicker(5)/MyTextarea(6)/BaseModal(6)/BasePagination(2)/BaseTable(1)/HelpExpand(1)/JsonCopyButton(2)/MenuIcon(1)/AgentIcon(1)/PdfCanvasPreview(4)/FileTypeIcon(1) 等 | 复用各既有域 | ⬜ 未开始 |
+| B13 | 枚举显示映射 | api/enums.ts(58)、api/saasTenant.ts(50)、api/wecomProxy.ts(28)、api/dataSource.ts(27) 等映射表中文 label——**改组件层本地化，动核心枚举结构，放最后单独评估** | — | ⬜ 未开始 |
+
+## 4. C 类豁免登记（不处理）
+
+- `api/*.ts` 的 `throw new Error('中文')` / console 文案（约 40 个文件，各 1~28 行）——开发者向错误信息；用户可见错误展示由调用方按 `error_code` 本地化（P2 已收口）。**注意**：批次处理对应页面时，若发现某条 api 文案直接冒泡到 UI 且无 error_code，在该批次顺手补 error_code，不改 api 原文。
+- `utils/`（webCDiagnostics、sessionGreetings、runnerMessages、askForm、continuousIntent、envLabel、download、quickPrompts、webCStatusLine、webCProgress 等）——日志/内部逻辑文案。**例外甄别**：`sessionGreetings.ts`、`runnerMessages.ts`、`webCStatusLine.ts` 若拼接进用户可见消息需在 B12 核对。
+- `composables/` 纯逻辑（useAgent 76 行多为 console 过程日志——按既有裁决长期保留且非 UI 文案；useScreenViewer、useImport、useTheme、useCreditCheck、useModalCloseGuard、useSession、useDesktopUpdater、useSubagentList 等）。
+- `router/agentRoutes.ts`（页面标题配置——由 MenuSidebar/AppHeader 渲染处统一 `$t()`，B12 核对渲染层）。
+- `platform/desktopRuntime.ts`、`app/bootstrap.ts`、`notifications/api.ts` 少量日志文案。
+- **portal 管理后台专属**（B 类豁免，暂缓）：saas/ 下经 B11 甄别确认仅 portal 使用的组件清单见 B11 批次产出。
+
+## 5. 执行纪律
+
+1. **key 命名**：`<域>.<区域>.<语义名>`，禁止中文当 key；复用 `common.*` 已有 key（保存/取消/删除/查询/重置等）。
+2. **中英同步**：zh-CN 为事实源先加，en 立即补译；术语表短译法优先（菜单层「数字员工」= Agents 等）；跑 `npm run check:i18n` 必须绿。
+3. **不改语义**：只抽词不重构；插值统一 `{name}`；英文复数用 vue-i18n pluralization。
+4. **业务数据不翻译**：后端返回的动态内容原样展示；甄别「后端固定文案冒泡到 UI」时优先补 `error_code` 映射而非前端写死译文。
+5. **构建验证**：每批 `npm run check:i18n` + `npm run typecheck`；B9/B12 这类大范围批次追加 `npm run build`；涉及布局的空间敏感位置（菜单/按钮/表头）用 en locale 目测走查。
+6. **提交纪律**：分支 `feat/i18n-coverage-sweep`；`git add` 逐个点名；提交前 `git fetch` + 重核 HEAD；每批一次提交并推送。合并 master 须用户确认。
+7. **测试**：`__tests__/` 下既有组件测试若断言中文文案需同步改 `$t()` 期望（mock i18n 全局安装模式，参考 i18n P1 知识库批次先例）。
+
+## 6. 验收口径
+
+- 全部批次完成后：`npm run check:i18n` 绿、`npm run build` 绿、扫描脚本复跑 A 类文件非注释中文行数归零（C 类豁免除外）
+- en locale 下对高频页面（对话、工作日报/成果、知识库、AllSessions）做一轮目测走查（布局溢出/截断），缺口登记回本文档 §7
+
+## 7. 已知缺口与遗留
+
+- （执行中记录）
