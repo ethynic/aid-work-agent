@@ -124,6 +124,22 @@ step_done() {
     LAST_TS=$NOW
 }
 
+# 发布日志（2026-12-02）：每次发布结束（成功或失败）追加一行到服务器本地日志，
+# 便于追踪发布历史。记录在 /var/www/agent2/log/（与 frontend-build.log 同目录，
+# log/ 已 gitignore，不会触发发布目录「未提交修改」检查）；写日志失败不影响发布。
+# 成功行含分段耗时汇总；失败行 TIMING_LIST 即已完成步骤，可定位失败环节。
+# 注意：自更新 exec 重入不触发 EXIT trap（进程被替换），新版脚本注册自己的 trap。
+DEPLOY_LOG=/var/www/agent2/log/deploy_history.log
+deploy_log_exit() {
+    local STATUS="$1"
+    local ELAPSED=$(( $(date +%s) - START_TS ))
+    printf '%s | %s | branch=%s | %s | %ds | %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$STATUS" "${DEPLOY_BRANCH:-?}" \
+        "${OLD_HEAD:0:8}${OLD_HEAD:+..}${NEW_HEAD:0:8}" "$ELAPSED" \
+        "${TIMING_LIST:-未完成任何步骤}" >>"$DEPLOY_LOG" 2>/dev/null || true
+}
+trap 'deploy_log_exit FAILED' EXIT
+
 # compose 支持 --progress 时静默进度输出（TTY 进度帧重绘会灌出数千行发布日志）
 if docker compose up --help 2>&1 | grep -q -- '--progress'; then
     COMPOSE_QUIET=(--progress quiet)
@@ -515,6 +531,10 @@ echo "=========================================="
 ELAPSED=$(( $(date +%s) - START_TS ))
 echo "总耗时: $(( ELAPSED / 60 )) 分 $(( ELAPSED % 60 )) 秒"
 echo "分段耗时: $TIMING_LIST | 总计 ${ELAPSED}s"
+
+# 发布成功：撤销失败 trap，避免双写
+trap - EXIT
+deploy_log_exit SUCCESS
 
 }
 
