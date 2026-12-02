@@ -317,7 +317,7 @@ const deviceStatus = computed(() => loadingDevice.value ? t('weixinConversation.
 
 // 时间范围选项 label 走 locale 展示层映射（api presets 仅提供 id）
 const rangeOptions = computed<ReadonlyArray<{ id: Preset | 'custom'; label: string }>>(() => [
-  ...presets.map(preset => ({ id: preset.id, label: t(`weixinConversation.preset.${preset.id}`) })),
+  ...presets.map(id => ({ id, label: t(`weixinConversation.preset.${id}`) })),
   { id: 'custom', label: t('weixinConversation.generate.custom') },
 ])
 const preset = ref<Preset | 'custom'>('today')

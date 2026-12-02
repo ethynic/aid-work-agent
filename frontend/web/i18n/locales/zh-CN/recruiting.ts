@@ -94,6 +94,12 @@ export default {
         content: "发给候选人的完整话术；可用 {'{'}占位符{'}'}，复制后手动替换",
       },
       empty: '暂无话术，点击右上角「新增话术」添加',
+      category: {
+        initial: '初次开场',
+        explore: '了解摸底',
+        followup: '追问细节',
+        invite: '邀约推进',
+      },
     },
     form: {
       editTitle: '编辑职位',

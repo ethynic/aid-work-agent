@@ -47,7 +47,7 @@
           <label for="weixin-schedule-preset" class="space-y-1 text-sm text-default">
             <span>{{ $t('weixinConversation.generate.rangeLegend') }}</span>
             <BaseSelect id="weixin-schedule-preset" v-model="draft.preset">
-              <option v-for="item in presets" :key="item.id" :value="item.id">{{ $t(`weixinConversation.preset.${item.id}`) }}</option>
+              <option v-for="item in presets" :key="item" :value="item">{{ $t(`weixinConversation.preset.${item}`) }}</option>
             </BaseSelect>
           </label>
           <label for="weixin-schedule-frequency" class="space-y-1 text-sm text-default">
@@ -127,8 +127,8 @@ const weekdays = computed(() => [
 const timeValue = (hour: number, minute: number) => [hour, minute].map(part => String(part).padStart(2, '0')).join(':')
 // preset 中文 label 走 locale 展示层映射（api presets 仅提供 id）
 const presetLabel = (value: string) => {
-  const preset = presets.find(item => item.id === value)
-  return preset ? t(`weixinConversation.preset.${preset.id}`) : undefined
+  const preset = presets.find(item => item === value)
+  return preset ? t(`weixinConversation.preset.${preset}`) : undefined
 }
 const included = (item: Schedule) => props.groups.filter(group => item.group_ids.includes(group.id))
 const channelNames = computed<Record<string, string>>(() => ({

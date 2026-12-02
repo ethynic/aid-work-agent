@@ -89,7 +89,7 @@
             class="rounded-lg border border-default bg-white p-4"
           >
             <div class="flex items-center gap-2 mb-3">
-              <BaseBadge :intent="categoryIntent(group.category)">{{ group.category }}</BaseBadge>
+              <BaseBadge :intent="categoryIntent(group.category)">{{ scriptCategoryLabel(group.category) }}</BaseBadge>
               <span class="text-xs text-muted">{{ $t('recruiting.common.countItems', { count: group.scripts.length }) }}</span>
             </div>
             <div class="space-y-3">
@@ -161,7 +161,7 @@
         <div>
           <label class="form-label">{{ $t('recruiting.job.script.field.category') }} <span class="form-required">*</span></label>
           <BaseSelect v-model="scriptForm.category">
-            <option v-for="cat in JOB_SCRIPT_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
+            <option v-for="cat in JOB_SCRIPT_CATEGORIES" :key="cat" :value="cat">{{ scriptCategoryLabel(cat) }}</option>
           </BaseSelect>
         </div>
         <div>
@@ -242,6 +242,19 @@ function categoryIntent(category: string): 'info' | 'success' | 'warning' | 'neu
     邀约推进: 'success',
   }
   return map[category] || 'neutral'
+}
+
+// 分类展示映射（B13）：存储值为后端匹配语义常量（中文），展示走 locale key，未知值原样返回
+const SCRIPT_CATEGORY_KEYS: Record<string, string> = {
+  初次开场: 'recruiting.job.script.category.initial',
+  了解摸底: 'recruiting.job.script.category.explore',
+  追问细节: 'recruiting.job.script.category.followup',
+  邀约推进: 'recruiting.job.script.category.invite',
+}
+
+function scriptCategoryLabel(category: string): string {
+  const key = SCRIPT_CATEGORY_KEYS[category]
+  return key ? t(key) : category
 }
 
 // ============== 职位详情加载 ==============

@@ -193,7 +193,8 @@ function formatCost(cost: number, hasUnpricedTokens?: boolean): string {
 }
 
 function tenantTypeLabel(tenantType?: string): string {
-  return (TenantTypeMap as Record<string, { label: string }>)[tenantType ?? TenantType.TEST]?.label ?? t('tokenUsage.testTenant')
+  const info = (TenantTypeMap as Record<string, { labelKey: string }>)[tenantType ?? TenantType.TEST]
+  return info ? t(info.labelKey) : t('tokenUsage.testTenant')
 }
 
 function tenantTypeBadgeClass(tenantType?: string): string {

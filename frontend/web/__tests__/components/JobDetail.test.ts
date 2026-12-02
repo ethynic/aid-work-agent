@@ -21,8 +21,6 @@ const getJobMock = vi.fn()
 const listResumesMock = vi.fn()
 
 vi.mock('@/api/recruitingOperator', () => ({
-  // recruitingDisplay（共享展示工具）运行时会用到
-  MATCH_STATUS_LABELS: { matched: '匹配', unmatched: '接近', rejected: '不匹配' },
   JOB_SCRIPT_CATEGORIES: ['初次开场', '了解摸底', '追问细节', '邀约推进'],
   getJob: (...args: unknown[]) => getJobMock(...args),
   listResumes: (...args: unknown[]) => listResumesMock(...args),

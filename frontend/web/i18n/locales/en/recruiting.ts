@@ -91,6 +91,12 @@ export default {
         content: "Full script to send to candidates; use {'{'}placeholders{'}'} and replace them after copying",
       },
       empty: 'No scripts yet. Click "Add Script" at the top right to add one.',
+      category: {
+        initial: 'Opening',
+        explore: 'Discovery',
+        followup: 'Follow-up',
+        invite: 'Interview invite',
+      },
     },
     form: {
       editTitle: 'Edit Job',
