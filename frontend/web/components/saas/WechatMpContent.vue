@@ -1,7 +1,7 @@
 <template>
   <div class="page-container bg-canvas">
     <AppHeader
-      title="公众号内容"
+      :title="$t('saasTenant.wechatMp.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -12,13 +12,12 @@
     <div class="page-content p-6 space-y-6 overflow-y-auto">
       <!-- 未配置公众号回调时的空态引导（复用渠道配置页完成的配置能力，此处不重复实现表单） -->
       <div v-if="!hasWechatMpChannel" class="bg-info-50 border border-info-200 rounded-lg p-4 text-sm text-info-800">
-        <p class="font-medium mb-1">尚未配置公众号</p>
+        <p class="font-medium mb-1">{{ $t('saasTenant.wechatMp.emptyGuide.title') }}</p>
         <p class="text-info-700">
-          在「渠道配置」中添加公众号并完成服务器配置后，群发文章可自动入库；
-          手动粘贴导入不依赖回调配置，可随时使用。
+          {{ $t('saasTenant.wechatMp.emptyGuide.body') }}
         </p>
         <BaseButton size="sm" intent="secondary" class="mt-2" @click="goChannelConfig">
-          前往渠道配置
+          {{ $t('saasTenant.wechatMp.goChannelConfig') }}
         </BaseButton>
       </div>
 
@@ -32,16 +31,15 @@
       >
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <p class="font-medium">{{ listBanner.text }}</p>
-          <BaseButton size="sm" intent="secondary" @click="goChannelConfig">前往渠道配置重新扫码</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="goChannelConfig">{{ $t('saasTenant.wechatMp.rescan') }}</BaseButton>
         </div>
       </div>
 
       <!-- ==================== 粘贴导入 ==================== -->
       <div class="bg-surface rounded-lg border border-default p-5">
-        <h2 class="text-base font-medium text-default mb-1">粘贴文章链接导入</h2>
+        <h2 class="text-base font-medium text-default mb-1">{{ $t('saasTenant.wechatMp.import.heading') }}</h2>
         <p class="text-xs text-muted mb-3">
-          每行一个（或用空格/逗号分隔）mp.weixin.qq.com 文章链接，单次最多 50 条。
-          提交后加入队列，同租户按顺序串行处理，可在下方运行记录中查看进度。
+          {{ $t('saasTenant.wechatMp.import.hint') }}
         </p>
         <textarea
           v-model="importText"
@@ -51,13 +49,13 @@
         ></textarea>
         <div class="flex items-center justify-between mt-2">
           <span class="text-xs text-muted">
-            已识别 {{ parsedValidUrls.length }} 条有效链接<template v-if="parsedInvalidCount > 0">
-              ，{{ parsedInvalidCount }} 条无效将被拒收</template>
+            {{ $t('saasTenant.wechatMp.import.recognized', { valid: parsedValidUrls.length }) }}<template v-if="parsedInvalidCount > 0">
+              {{ $t('saasTenant.wechatMp.import.invalidPart', { count: parsedInvalidCount }) }}</template>
           </span>
           <div class="flex items-center gap-2">
-            <BaseButton intent="ghost" size="sm" @click="clearImport">清空</BaseButton>
+            <BaseButton intent="ghost" size="sm" @click="clearImport">{{ $t('saasTenant.wechatMp.import.clear') }}</BaseButton>
             <BaseButton :disabled="parsedValidUrls.length === 0 || importing" @click="handleImport">
-              {{ importing ? '提交中...' : '导入' }}
+              {{ importing ? $t('saasTenant.wechatMp.import.submitting') : $t('saasTenant.wechatMp.import.importBtn') }}
             </BaseButton>
           </div>
         </div>
@@ -82,10 +80,10 @@
       <!-- ==================== 运行记录 ==================== -->
       <div class="bg-surface rounded-lg border border-default p-5">
         <div class="flex items-center justify-between mb-3">
-          <h2 class="text-base font-medium text-default">运行记录</h2>
-          <BaseButton intent="ghost" size="sm" @click="loadRuns()">刷新</BaseButton>
+          <h2 class="text-base font-medium text-default">{{ $t('saasTenant.wechatMp.runs.heading') }}</h2>
+          <BaseButton intent="ghost" size="sm" @click="loadRuns()">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
-        <div v-if="runsLoading" class="text-center py-8 text-muted text-sm">加载中...</div>
+        <div v-if="runsLoading" class="text-center py-8 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <BaseTable
           v-else
           :columns="runColumns"
@@ -99,18 +97,23 @@
           <template #trigger_type="{ row }">{{ triggerLabel(row.trigger_type) }}</template>
           <template #counts="{ row }">
             <span class="text-xs text-muted">
-              共 {{ row.total_count ?? '-' }} · 新增 {{ row.new_count ?? 0 }} · 更新 {{ row.updated_count ?? 0 }}
-              · 跳过 {{ row.skipped_count ?? 0 }} · 失败 {{ row.failed_count ?? 0 }}
+              {{ $t('saasTenant.wechatMp.runs.counts', {
+                total: row.total_count ?? '-',
+                added: row.new_count ?? 0,
+                updated: row.updated_count ?? 0,
+                skipped: row.skipped_count ?? 0,
+                failed: row.failed_count ?? 0,
+              }) }}
             </span>
           </template>
           <template #created_at="{ row }">{{ formatTime(row.created_at) }}</template>
           <template #completed_at="{ row }">{{ formatTime(row.completed_at) }}</template>
           <template #expand="{ row }">
-            <span class="text-primary-600 text-xs">{{ expandedRunId === row.id ? '收起明细 ▲' : '展开明细 ▼' }}</span>
+            <span class="text-primary-600 text-xs">{{ expandedRunId === row.id ? $t('saasTenant.wechatMp.runs.collapse') : $t('saasTenant.wechatMp.runs.expand') }}</span>
           </template>
         </BaseTable>
         <p v-if="!runsLoading && runs.length === 0" class="text-center text-sm text-muted py-6">
-          暂无运行记录，粘贴文章链接或等待群发回调后可见
+          {{ $t('saasTenant.wechatMp.runs.empty') }}
         </p>
         <BasePagination
           v-if="!runsLoading && runsTotal > runsPageSize"
@@ -123,17 +126,17 @@
 
         <!-- 展开的 items 明细 -->
         <div v-if="expandedRunId" class="mt-3 rounded-lg border border-default bg-canvas p-3">
-          <div v-if="itemsLoading" class="text-center py-4 text-muted text-sm">加载明细中...</div>
+          <div v-if="itemsLoading" class="text-center py-4 text-muted text-sm">{{ $t('saasTenant.wechatMp.runs.detailLoading') }}</div>
           <template v-else>
-            <p v-if="runItems.length === 0" class="text-center text-xs text-muted py-4">无明细</p>
+            <p v-if="runItems.length === 0" class="text-center text-xs text-muted py-4">{{ $t('saasTenant.wechatMp.runs.noDetail') }}</p>
             <table v-else class="w-full text-xs">
               <thead>
                 <tr class="text-muted text-left">
-                  <th class="py-1.5 pr-3 font-normal">文章行</th>
-                  <th class="py-1.5 pr-3 font-normal">动作</th>
-                  <th class="py-1.5 pr-3 font-normal">状态</th>
-                  <th class="py-1.5 pr-3 font-normal">计费</th>
-                  <th class="py-1.5 font-normal">失败原因</th>
+                  <th class="py-1.5 pr-3 font-normal">{{ $t('saasTenant.wechatMp.runs.itemHeader.articleRow') }}</th>
+                  <th class="py-1.5 pr-3 font-normal">{{ $t('saasTenant.wechatMp.runs.itemHeader.action') }}</th>
+                  <th class="py-1.5 pr-3 font-normal">{{ $t('saasTenant.wechatMp.runs.itemHeader.status') }}</th>
+                  <th class="py-1.5 pr-3 font-normal">{{ $t('saasTenant.wechatMp.runs.itemHeader.billing') }}</th>
+                  <th class="py-1.5 font-normal">{{ $t('saasTenant.wechatMp.runs.itemHeader.failReason') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -156,18 +159,18 @@
       <div class="bg-surface rounded-lg border border-default p-5">
         <div class="page-toolbar flex-wrap mb-3">
           <div class="flex items-center gap-2 flex-wrap">
-            <h2 class="text-base font-medium text-default">文章列表</h2>
+            <h2 class="text-base font-medium text-default">{{ $t('saasTenant.wechatMp.articles.heading') }}</h2>
             <BaseSelect v-model="articleStatusFilter" size="sm" class="w-32" @change="onArticleFilterChange()">
-              <option value="">全部状态</option>
+              <option value="">{{ $t('saasTenant.wechatMp.articles.allStatus') }}</option>
               <option value="active">active</option>
               <option value="deleted">deleted</option>
               <option value="alias">alias</option>
               <option value="unconfirmed">unconfirmed</option>
             </BaseSelect>
             <BaseSelect v-model="articleProcessingFilter" size="sm" class="w-36" @change="onFilterChange()">
-              <option value="">全部处理状态</option>
+              <option value="">{{ $t('saasTenant.wechatMp.articles.allProcessing') }}</option>
               <option value="pending">pending</option>
-              <option value="pending_manual">待挑选（手动模式）</option>
+              <option value="pending_manual">{{ $t('saasTenant.wechatMp.articles.pendingManualLabel') }}</option>
               <option value="success">success</option>
               <option value="sync_failed">sync_failed</option>
               <option value="deferred">deferred</option>
@@ -178,12 +181,12 @@
               :disabled="enqueuing"
               @click="handleEnqueueSelected"
             >
-              {{ enqueuing ? '同步中...' : `同步到知识库（${selectedIds.length}）` }}
+              {{ enqueuing ? $t('saasTenant.wechatMp.articles.syncing') : $t('saasTenant.wechatMp.articles.syncToKb', { count: selectedIds.length }) }}
             </BaseButton>
           </div>
-          <BaseButton intent="ghost" size="sm" @click="loadArticles()">刷新</BaseButton>
+          <BaseButton intent="ghost" size="sm" @click="loadArticles()">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
-        <div v-if="articlesLoading" class="text-center py-8 text-muted text-sm">加载中...</div>
+        <div v-if="articlesLoading" class="text-center py-8 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <BaseTable
           v-else
           :columns="articleColumns"
@@ -222,24 +225,24 @@
                 intent="secondary"
                 size="sm"
                 @click.stop="handleEnqueueSingle(row as WechatMpArticle)"
-              >同步</BaseButton>
+              >{{ $t('saasTenant.wechatMp.articles.ops.sync') }}</BaseButton>
               <BaseButton
                 v-if="row.processing_status === 'failed' || row.processing_status === 'sync_failed'"
                 intent="ghost"
                 size="sm"
                 @click.stop="handleRetry(row as WechatMpArticle)"
-              >重试</BaseButton>
+              >{{ $t('common.button.retry') }}</BaseButton>
               <BaseButton
                 v-if="row.status === 'active'"
                 intent="ghost"
                 size="sm"
                 @click.stop="handleRecheck(row as WechatMpArticle)"
-              >复核</BaseButton>
+              >{{ $t('saasTenant.wechatMp.articles.ops.recheck') }}</BaseButton>
             </div>
           </template>
         </BaseTable>
         <p v-if="!articlesLoading && articles.length === 0" class="text-center text-sm text-muted py-6">
-          暂无文章，先在上方粘贴文章链接导入
+          {{ $t('saasTenant.wechatMp.articles.empty') }}
         </p>
         <BasePagination
           v-if="!articlesLoading && articlesTotal > articlesPageSize"
@@ -257,6 +260,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -286,6 +290,7 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 const tenantId = computed(() => route.params.tenant_id as string)
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
@@ -340,21 +345,21 @@ const listBanner = computed(() => {
     return {
       visible: true,
       danger: false,
-      text: '公众号清单授权即将过期，请重新扫码以保持自动同步（到期后新文章将停止入库）。'
+      text: t('saasTenant.wechatMp.banner.expiring')
     }
   }
   if (status === 'expired') {
     return {
       visible: true,
       danger: true,
-      text: '公众号清单授权已过期，自动同步已停止；请到渠道配置重新扫码恢复。'
+      text: t('saasTenant.wechatMp.banner.expired')
     }
   }
   if (status === 'account_error') {
     return {
       visible: true,
       danger: true,
-      text: '公众号账号状态异常（已注销或冻结），清单同步不可用；如有疑问请联系运营。'
+      text: t('saasTenant.wechatMp.banner.accountError')
     }
   }
   return { visible: false, danger: false, text: '' }
@@ -397,11 +402,11 @@ async function handleEnqueueSelected() {
   enqueuing.value = true
   try {
     const res = await enqueueManualArticles(selectedIds.value)
-    toast.success(res.message || '已加入队列')
+    toast.success(res.message || t('saasTenant.wechatMp.toast.queued'))
     selectedIds.value = []
     await Promise.all([loadRuns(), loadArticles()])
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '同步失败')
+    toast.error(e instanceof Error ? e.message : t('saasTenant.wechatMp.toast.syncFailed'))
   } finally {
     enqueuing.value = false
   }
@@ -411,25 +416,27 @@ async function handleEnqueueSingle(row: WechatMpArticle) {
   enqueuing.value = true
   try {
     const res = await enqueueManualArticles([row.id])
-    toast.success(res.message || '已加入队列')
+    toast.success(res.message || t('saasTenant.wechatMp.toast.queued'))
     await Promise.all([loadRuns(), loadArticles()])
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '同步失败')
+    toast.error(e instanceof Error ? e.message : t('saasTenant.wechatMp.toast.syncFailed'))
   } finally {
     enqueuing.value = false
   }
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  manual: '手动',
-  callback: '回调',
-  freepublish: '接口',
-  list: '清单',
-  '': '-'
+// 来源标签：code -> locale key，未知 code 原样返回（业务数据不翻译）
+const SOURCE_KEYS: Record<string, string> = {
+  manual: 'saasTenant.wechatMp.source.manual',
+  callback: 'saasTenant.wechatMp.source.callback',
+  freepublish: 'saasTenant.wechatMp.source.api',
+  list: 'saasTenant.wechatMp.source.list',
 }
 
 function sourceLabel(channel: string): string {
-  return SOURCE_LABELS[channel] || channel || '-'
+  const key = SOURCE_KEYS[channel]
+  if (key) return t(key)
+  return channel || '-'
 }
 
 // ==================== 公众号配置存在性（空态引导） ====================
@@ -515,10 +522,10 @@ async function handleImport() {
     const res = await importUrls(parsedValidUrls.value)
     importResult.value = res
     importText.value = ''
-    toast.success(`已受理 ${res.accepted} 条链接`)
+    toast.success(t('saasTenant.wechatMp.import.acceptedToast', { count: res.accepted }))
     await Promise.all([loadRuns(), loadArticles()])
   } catch (e) {
-    importError.value = e instanceof Error ? e.message : '导入失败，请稍后重试'
+    importError.value = e instanceof Error ? e.message : t('saasTenant.wechatMp.import.failed')
   } finally {
     importing.value = false
   }
@@ -536,15 +543,15 @@ const expandedRunId = ref<number | null>(null)
 const itemsLoading = ref(false)
 const runItems = ref<WechatMpRunItem[]>([])
 
-const runColumns: TableColumn[] = [
+const runColumns = computed<TableColumn[]>(() => [
   { key: 'id', label: 'Run ID', width: '90px' },
-  { key: 'trigger_type', label: '触发方式', width: '100px' },
-  { key: 'status', label: '状态', width: '110px' },
-  { key: 'counts', label: '计数' },
-  { key: 'created_at', label: '创建时间', width: '160px' },
-  { key: 'completed_at', label: '完成时间', width: '160px' },
+  { key: 'trigger_type', label: t('saasTenant.wechatMp.runs.column.trigger'), width: '100px' },
+  { key: 'status', label: t('saasTenant.wechatMp.runs.column.status'), width: '110px' },
+  { key: 'counts', label: t('saasTenant.wechatMp.runs.column.counts') },
+  { key: 'created_at', label: t('saasTenant.wechatMp.runs.column.createdAt'), width: '160px' },
+  { key: 'completed_at', label: t('saasTenant.wechatMp.runs.column.completedAt'), width: '160px' },
   { key: 'expand', label: '', width: '110px' }
-]
+])
 
 async function loadRuns(page = runsPage.value) {
   runsLoading.value = true
@@ -558,7 +565,7 @@ async function loadRuns(page = runsPage.value) {
       runItems.value = []
     }
   } catch (e) {
-    toast.warning(e instanceof Error ? e.message : '获取运行记录失败')
+    toast.warning(e instanceof Error ? e.message : t('saasTenant.wechatMp.runs.loadFailed'))
   } finally {
     runsLoading.value = false
   }
@@ -578,7 +585,7 @@ async function toggleRunDetail(row: Record<string, any>) {
     const res = await getRun(run.id)
     runItems.value = res.items || []
   } catch (e) {
-    toast.warning(e instanceof Error ? e.message : '获取运行明细失败')
+    toast.warning(e instanceof Error ? e.message : t('saasTenant.wechatMp.runs.detailLoadFailed'))
     expandedRunId.value = null
   } finally {
     itemsLoading.value = false
@@ -595,16 +602,16 @@ const articlesPageSize = 20
 const articleStatusFilter = ref('')
 const articleProcessingFilter = ref('')
 
-const articleColumns: TableColumn[] = [
+const articleColumns = computed<TableColumn[]>(() => [
   { key: 'select', label: '', width: '44px' },
-  { key: 'title', label: '标题' },
-  { key: 'source_channel', label: '来源', width: '90px' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'processing_status', label: '处理状态', width: '120px' },
-  { key: 'last_synced_at', label: '最近同步', width: '160px' },
-  { key: 'error_message', label: '失败原因' },
-  { key: 'ops', label: '操作', width: '170px' }
-]
+  { key: 'title', label: t('saasTenant.wechatMp.articles.column.title') },
+  { key: 'source_channel', label: t('saasTenant.wechatMp.articles.column.source'), width: '90px' },
+  { key: 'status', label: t('saasTenant.wechatMp.articles.column.status'), width: '90px' },
+  { key: 'processing_status', label: t('saasTenant.wechatMp.articles.column.processingStatus'), width: '120px' },
+  { key: 'last_synced_at', label: t('saasTenant.wechatMp.articles.column.lastSynced'), width: '160px' },
+  { key: 'error_message', label: t('saasTenant.wechatMp.articles.column.failReason') },
+  { key: 'ops', label: t('common.table.actions'), width: '170px' }
+])
 
 async function loadArticles(page = articlesPage.value) {
   articlesLoading.value = true
@@ -619,7 +626,7 @@ async function loadArticles(page = articlesPage.value) {
     articles.value = res.articles || []
     articlesTotal.value = res.total
   } catch (e) {
-    toast.warning(e instanceof Error ? e.message : '获取文章列表失败')
+    toast.warning(e instanceof Error ? e.message : t('saasTenant.wechatMp.articles.loadFailed'))
   } finally {
     articlesLoading.value = false
   }
@@ -633,20 +640,20 @@ function onArticlesPageChange(page: number) {
 async function handleRetry(row: WechatMpArticle) {
   try {
     const res: EnqueueResponse = await retryArticle(row.id)
-    toast.success(res.message || '已重新入队')
+    toast.success(res.message || t('saasTenant.wechatMp.toast.requeued'))
     await Promise.all([loadRuns(), loadArticles()])
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '重试失败')
+    toast.error(e instanceof Error ? e.message : t('saasTenant.wechatMp.toast.retryFailed'))
   }
 }
 
 async function handleRecheck(row: WechatMpArticle) {
   try {
     const res: EnqueueResponse = await recheckArticle(row.id)
-    toast.success(res.message || '复核任务已入队')
+    toast.success(res.message || t('saasTenant.wechatMp.toast.recheckQueued'))
     await loadRuns()
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '发起复核失败')
+    toast.error(e instanceof Error ? e.message : t('saasTenant.wechatMp.toast.recheckFailed'))
   }
 }
 
@@ -662,18 +669,20 @@ function formatTime(value: string | null): string {
   return value.replace('T', ' ').slice(0, 19)
 }
 
-const RUN_STATUS_LABELS: Record<string, string> = {
-  queued: '排队中',
-  running: '运行中',
-  success: '成功',
-  partial_failed: '部分失败',
-  failed: '失败',
-  skipped_no_credit: '余额不足跳过',
-  interrupted: '已中断'
+// 状态标签：code -> locale key，未知 code 原样返回（业务数据不翻译）
+const RUN_STATUS_KEYS: Record<string, string> = {
+  queued: 'saasTenant.wechatMp.runStatus.queued',
+  running: 'saasTenant.wechatMp.runStatus.running',
+  success: 'saasTenant.wechatMp.runStatus.success',
+  partial_failed: 'saasTenant.wechatMp.runStatus.partialFailed',
+  failed: 'saasTenant.wechatMp.runStatus.failed',
+  skipped_no_credit: 'saasTenant.wechatMp.runStatus.skippedNoCredit',
+  interrupted: 'saasTenant.wechatMp.runStatus.interrupted'
 }
 
 function runStatusLabel(status: string): string {
-  return RUN_STATUS_LABELS[status] || status
+  const key = RUN_STATUS_KEYS[status]
+  return key ? t(key) : status
 }
 
 function runStatusIntent(status: string): 'primary' | 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
@@ -689,32 +698,35 @@ function runStatusIntent(status: string): 'primary' | 'success' | 'warning' | 'd
   }
 }
 
-const TRIGGER_LABELS: Record<string, string> = {
-  manual: '手动导入',
-  callback: '群发回调',
-  retry: '重试',
-  recheck: '存活复核',
-  scheduled: '定时同步',
-  list_sync: '清单同步',
-  agent: '智能体'
+const TRIGGER_KEYS: Record<string, string> = {
+  manual: 'saasTenant.wechatMp.trigger.manual',
+  callback: 'saasTenant.wechatMp.trigger.callback',
+  retry: 'saasTenant.wechatMp.trigger.retry',
+  recheck: 'saasTenant.wechatMp.trigger.recheck',
+  scheduled: 'saasTenant.wechatMp.trigger.scheduled',
+  list_sync: 'saasTenant.wechatMp.trigger.listSync',
+  agent: 'saasTenant.wechatMp.trigger.agent'
 }
 
 function triggerLabel(trigger: string): string {
-  return TRIGGER_LABELS[trigger] || trigger
+  const key = TRIGGER_KEYS[trigger]
+  return key ? t(key) : trigger
 }
 
-const ITEM_STATUS_LABELS: Record<string, string> = {
-  pending: '待处理',
-  running: '处理中',
-  success: '成功',
-  failed: '失败',
-  skipped: '已跳过',
-  deferred: '待后续处理',
-  interrupted: '已中断'
+const ITEM_STATUS_KEYS: Record<string, string> = {
+  pending: 'saasTenant.wechatMp.itemStatus.pending',
+  running: 'saasTenant.wechatMp.itemStatus.running',
+  success: 'saasTenant.wechatMp.itemStatus.success',
+  failed: 'saasTenant.wechatMp.itemStatus.failed',
+  skipped: 'saasTenant.wechatMp.itemStatus.skipped',
+  deferred: 'saasTenant.wechatMp.itemStatus.deferred',
+  interrupted: 'saasTenant.wechatMp.itemStatus.interrupted'
 }
 
 function itemStatusLabel(status: string | null): string {
-  return ITEM_STATUS_LABELS[status || ''] || status || '-'
+  const key = ITEM_STATUS_KEYS[status || '']
+  if (key) return t(key)
+  return status || '-'
 }
 
 function itemStatusIntent(status: string | null): 'primary' | 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
@@ -730,16 +742,18 @@ function itemStatusIntent(status: string | null): 'primary' | 'success' | 'warni
   }
 }
 
-const ACTION_LABELS: Record<string, string> = {
-  new: '新增入库',
-  update: '更新',
-  delete: '删除',
-  restore: '恢复',
-  check: '存活复核'
+const ACTION_KEYS: Record<string, string> = {
+  new: 'saasTenant.wechatMp.action.new',
+  update: 'saasTenant.wechatMp.action.update',
+  delete: 'saasTenant.wechatMp.action.delete',
+  restore: 'saasTenant.wechatMp.action.restore',
+  check: 'saasTenant.wechatMp.action.check'
 }
 
 function actionLabel(action: string | null): string {
-  return ACTION_LABELS[action || ''] || action || '默认'
+  const key = ACTION_KEYS[action || '']
+  if (key) return t(key)
+  return action || t('saasTenant.wechatMp.action.default')
 }
 
 function articleStatusIntent(status: string): 'primary' | 'success' | 'warning' | 'danger' | 'info' | 'neutral' {

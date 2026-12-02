@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="办公软件会话"
+      :title="$t('saasTenant.officeSessions.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -34,7 +34,7 @@
         <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0H5m4-4h.01M12 17h.01M16 17h.01M8 13h.01M12 13h.01M16 13h.01" />
         </svg>
-        <p class="text-muted">租户尚未配置企业微信 / 钉钉 / 飞书渠道</p>
+        <p class="text-muted">{{ $t('saasTenant.officeSessions.emptyTabs') }}</p>
       </div>
     </div>
 
@@ -46,23 +46,23 @@
           <div class="flex gap-2">
             <BaseInput
               v-model="searchKeyword"
-              placeholder="搜索用户名或智能体名称"
+              :placeholder="$t('saasTenant.officeSessions.searchPlaceholder')"
               size="sm"
               clearable
               class="w-full"
               @keyup.enter="handleSearch"
             />
-            <BaseButton size="sm" @click="handleSearch">搜索</BaseButton>
+            <BaseButton size="sm" @click="handleSearch">{{ $t('common.button.search') }}</BaseButton>
           </div>
         </div>
 
         <!-- 用户列表 -->
         <div class="flex-1 overflow-y-auto">
           <div v-if="loadingUsers" class="flex items-center justify-center h-32">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="userList.length === 0" class="flex items-center justify-center h-32">
-            <span class="text-muted">暂无数据</span>
+            <span class="text-muted">{{ $t('common.state.empty') }}</span>
           </div>
           <div v-else>
             <div
@@ -76,12 +76,12 @@
                 <img
                   :src="user.avatar_url || defaultAvatar"
                   class="w-12 h-12 rounded-full object-cover bg-gray-100 ring-2 ring-gray-200"
-                  alt="头像"
+                  :alt="$t('saasTenant.officeSessions.avatarAlt')"
                 />
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
-                    <span class="font-medium text-default truncate">{{ user.nickname || user.username || '未知用户' }}</span>
-                    <span class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600 shrink-0 ml-auto">{{ user.subagent_name || '未知智能体' }}</span>
+                    <span class="font-medium text-default truncate">{{ user.nickname || user.username || $t('saasTenant.officeSessions.unknownUser') }}</span>
+                    <span class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600 shrink-0 ml-auto">{{ user.subagent_name || $t('saasTenant.officeSessions.unknownAgent') }}</span>
                   </div>
                   <div class="text-xs text-muted mt-1">
                     {{ formatSessionDateRange(user) }}
@@ -111,12 +111,12 @@
             <img
               :src="selectedUser.avatar_url || defaultAvatar"
               class="w-10 h-10 rounded-full object-cover bg-gray-100"
-              alt="头像"
+              :alt="$t('saasTenant.officeSessions.avatarAlt')"
             />
             <div>
-              <div class="font-medium text-default">{{ selectedUser.nickname || selectedUser.username || '未知用户' }}</div>
-              <div class="text-xs text-primary-600">{{ selectedUser.subagent_name || '未知智能体' }}</div>
-              <div class="text-xs text-muted">创建于 {{ formatDate(selectedUser.created_at) }}</div>
+              <div class="font-medium text-default">{{ selectedUser.nickname || selectedUser.username || $t('saasTenant.officeSessions.unknownUser') }}</div>
+              <div class="text-xs text-primary-600">{{ selectedUser.subagent_name || $t('saasTenant.officeSessions.unknownAgent') }}</div>
+              <div class="text-xs text-muted">{{ $t('saasTenant.officeSessions.createdAt', { time: formatDate(selectedUser.created_at) }) }}</div>
             </div>
           </div>
         </div>
@@ -128,18 +128,18 @@
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">请选择左侧用户查看聊天记录</p>
+              <p class="text-muted">{{ $t('saasTenant.officeSessions.selectHint') }}</p>
             </div>
           </div>
           <div v-else-if="loadingMessages" class="flex items-center justify-center h-full">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="messageList.length === 0" class="flex items-center justify-center h-full">
             <div class="text-center">
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">暂无聊天记录</p>
+              <p class="text-muted">{{ $t('saasTenant.officeSessions.noRecords') }}</p>
             </div>
           </div>
           <div v-else class="space-y-4">
@@ -157,7 +157,7 @@
               <!-- 撤回徽章：整条撤回 / 部分撤回 -->
               <div v-if="isRecalled(msg) || isPartiallyRecalled(msg)" class="mb-1 px-1">
                 <BaseBadge :intent="isRecalled(msg) ? 'danger' : 'warning'">
-                  {{ isRecalled(msg) ? '已撤回' : '部分已撤回' }}
+                  {{ isRecalled(msg) ? $t('saasTenant.officeSessions.recalled') : $t('saasTenant.officeSessions.partiallyRecalled') }}
                 </BaseBadge>
               </div>
               <div class="max-w-[70%] rounded-2xl px-4 py-2 text-sm"
@@ -194,10 +194,10 @@
                         : 'bg-gray-100 text-default hover:bg-gray-200'"
                       @click="onPlayVoice(att)"
                     >
-                      <span v-if="amrPlayer.isLoading(att.media_id)">加载中…</span>
+                      <span v-if="amrPlayer.isLoading(att.media_id)">{{ $t('saasTenant.officeSessions.voice.loading') }}</span>
                       <template v-else>
                         <span class="text-base leading-none">{{ amrPlayer.isPlaying(att.media_id) ? '⏸' : '▶' }}</span>
-                        <span>{{ amrPlayer.isPlaying(att.media_id) ? '正在播放' : '点击播放' }}</span>
+                        <span>{{ amrPlayer.isPlaying(att.media_id) ? $t('saasTenant.officeSessions.voice.playing') : $t('saasTenant.officeSessions.voice.tapToPlay') }}</span>
                         <span v-if="att.duration" class="text-xs opacity-80">{{ att.duration }}"</span>
                       </template>
                     </button>
@@ -205,7 +205,7 @@
                   <!-- 图片：预览 -->
                   <template v-for="att in getUserAttachments(msg)" :key="'img-' + att.media_id">
                     <div v-if="att.type === 'image'" class="space-y-1">
-                      <img :src="getAttachmentDownloadUrl(att)" class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer" @click="previewImage(getAttachmentDownloadUrl(att))" alt="用户图片" />
+                      <img :src="getAttachmentDownloadUrl(att)" class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer" @click="previewImage(getAttachmentDownloadUrl(att))" :alt="$t('saasTenant.officeSessions.imageAlt')" />
                       <div class="text-xs opacity-80">{{ att.file_name }} · {{ formatFileSize(att.file_size) }}</div>
                     </div>
                   </template>
@@ -225,7 +225,7 @@
                 </template>
                 <!-- 用户消息：无内容也无附件 -->
                 <template v-if="msg.role === 'user' && !msg.content && !hasUserAttachment(msg)">
-                  <div class="text-xs opacity-80 italic">[非文本消息]</div>
+                  <div class="text-xs opacity-80 italic">{{ $t('saasTenant.officeSessions.nonTextMessage') }}</div>
                 </template>
                 <!-- AI 消息：文本 -->
                 <template v-if="msg.role === 'assistant' && msg.content">
@@ -237,7 +237,7 @@
                     v-for="img in getAssistantImages(msg)"
                     :key="img.file_id"
                     :src="inlineFileUrl(img.file_id)"
-                    :alt="img.display_name || '图片'"
+                    :alt="img.display_name || $t('saasTenant.officeSessions.imageFallbackAlt')"
                     loading="lazy"
                     class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer border border-default"
                     @click="previewImage(inlineFileUrl(img.file_id))"
@@ -277,6 +277,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -291,18 +292,20 @@ import { useAmrPlayer } from '@/composables/useAmrPlayer'
 import { formatFileSize, inlineFileUrl } from '@/utils/file'
 import type { DownloadableFile } from '@/types'
 import { useToast } from 'vue-toastification'
+import { getDisplayLocale } from '@/i18n'
 
 const toast = useToast()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, init, isInitialized, logout: tenantLogout } = useTenantAuth()
 const amrPlayer = useAmrPlayer()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 const messageContainerRef = ref<HTMLElement | null>(null)
 
-// 办公软件渠道定义：key 与 channel_sessions.channel_type 一致
+// 办公软件渠道定义：key 与 channel_sessions.channel_type 一致；label 走 locale key 按当前语言渲染
 const OFFICE_CHANNELS = [
-  { key: 'wecom', label: '企业微信' },
-  { key: 'dingtalk', label: '钉钉' },
-  { key: 'feishu', label: '飞书' },
+  { key: 'wecom', labelKey: 'saasTenant.officeSessions.channel.wecom' },
+  { key: 'dingtalk', labelKey: 'saasTenant.officeSessions.channel.dingtalk' },
+  { key: 'feishu', labelKey: 'saasTenant.officeSessions.channel.feishu' },
 ] as const
 
 type OfficeChannelKey = (typeof OFFICE_CHANNELS)[number]['key']
@@ -398,11 +401,11 @@ async function loadUsers() {
         await selectUser(userList.value[0])
       }
     } else {
-      toast.error(res.message || '获取用户列表失败')
+      toast.error(res.message || t('saasTenant.officeSessions.error.loadUsers'))
     }
   } catch (e: any) {
     if (seq === loadUsersSeq.value) {
-      toast.error(e.message || '获取用户列表失败')
+      toast.error(e.message || t('saasTenant.officeSessions.error.loadUsers'))
     }
   } finally {
     if (seq === loadUsersSeq.value) {
@@ -443,10 +446,10 @@ async function loadUserSessions() {
         await loadSessionMessages()
       }
     } else {
-      toast.error(res.message || '获取会话列表失败')
+      toast.error(res.message || t('saasTenant.officeSessions.error.loadSessions'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取会话列表失败')
+    toast.error(e.message || t('saasTenant.officeSessions.error.loadSessions'))
   }
 }
 
@@ -462,7 +465,7 @@ const visibleMessages = computed(() =>
 // 系统提示条文案：转人工标记显示简洁提示，其余去掉内容开头的 [xxx] 标记前缀
 function systemHintText(msg: any): string {
   if (msg.metadata?.kind === 'transfer_to_human_marker') {
-    return '已转人工'
+    return t('saasTenant.officeSessions.transferredToHuman')
   }
   return String(msg.content || '').replace(/^\[[^\]]*\]\s*/, '')
 }
@@ -497,10 +500,10 @@ async function loadSessionMessages() {
         }
       })
     } else {
-      toast.error(res.message || '获取聊天记录失败')
+      toast.error(res.message || t('saasTenant.officeSessions.error.loadMessages'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取聊天记录失败')
+    toast.error(e.message || t('saasTenant.officeSessions.error.loadMessages'))
   } finally {
     loadingMessages.value = false
   }
@@ -509,12 +512,12 @@ async function loadSessionMessages() {
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return ''
   const date = new Date(dateStr)
-  const datePart = date.toLocaleDateString('zh-CN', {
+  const datePart = date.toLocaleDateString(getDisplayLocale(), {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   })
-  const timePart = date.toLocaleTimeString('zh-CN', {
+  const timePart = date.toLocaleTimeString(getDisplayLocale(), {
     hour: '2-digit',
     minute: '2-digit',
   })
@@ -543,7 +546,7 @@ function formatSessionDateRange(user: any): string {
 function formatTime(timeStr: string | null): string {
   if (!timeStr) return ''
   const date = new Date(timeStr)
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(getDisplayLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -594,7 +597,7 @@ async function onPlayVoice(att: any) {
   try {
     await amrPlayer.toggle(att.media_id, url)
   } catch (e: any) {
-    toast.error(`语音播放失败: ${e?.message || e}`)
+    toast.error(t('saasTenant.officeSessions.error.voicePlay', { msg: e?.message || e }))
   }
 }
 
@@ -638,9 +641,9 @@ onMounted(async () => {
   try {
     const res = await listChannels()
     const configured = new Set((res.channels || []).map((c: any) => c.channel_type))
-    tabs.value = OFFICE_CHANNELS.filter(ch => configured.has(ch.key)).map(ch => ({ ...ch }))
+    tabs.value = OFFICE_CHANNELS.filter(ch => configured.has(ch.key)).map(ch => ({ key: ch.key, label: t(ch.labelKey) }))
   } catch (e: any) {
-    toast.error(e.message || '获取渠道配置失败')
+    toast.error(e.message || t('saasTenant.officeSessions.error.loadChannels'))
   }
   if (tabs.value.length > 0) {
     // 置 activeChannel 由 watch 触发首次 loadUsers，避免重复请求
