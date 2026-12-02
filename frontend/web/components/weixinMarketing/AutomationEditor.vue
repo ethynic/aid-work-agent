@@ -2,31 +2,31 @@
   <!-- 自动化编辑器：baseVersion/draft/dirty 状态机 + 409 冲突保留输入 + 校验/发布/试发 -->
   <BaseModal
     :model-value="guard.showModal.value"
-    :title="isCreate ? '新增自动化' : `编辑自动化 - ${form.name || ''}`"
+    :title="isCreate ? $t('weixinMarketing.editor.titleCreate') : $t('weixinMarketing.editor.titleEdit', { name: form.name || '' })"
     size="xl"
     :close-on-overlay="false"
     @update:model-value="handleModalToggle"
   >
-    <div v-if="loading" class="py-10 text-center text-sm text-muted">加载配置中...</div>
+    <div v-if="loading" class="py-10 text-center text-sm text-muted">{{ $t('weixinMarketing.editor.loadingConfig') }}</div>
     <div v-else-if="loadError" class="py-6">
       <p class="text-sm text-danger-600 mb-3">{{ loadError }}</p>
-      <BaseButton size="sm" intent="secondary" @click="open">重试</BaseButton>
+      <BaseButton size="sm" intent="secondary" @click="open">{{ $t('weixinMarketing.common.retry') }}</BaseButton>
     </div>
     <div v-else class="space-y-5">
       <!-- 409 冲突面板：保留用户输入 + 服务器差异 -->
       <div v-if="conflict" class="rounded-lg border border-warning-300 bg-warning-50 p-3 space-y-2">
-        <div class="text-sm font-medium text-warning-800">检测到并发修改（版本冲突）</div>
+        <div class="text-sm font-medium text-warning-800">{{ $t('weixinMarketing.editor.conflict.title') }}</div>
         <div class="text-xs text-warning-800 space-y-1">
-          <p>你的编辑基于版本 {{ conflict.localVersion }}，服务器当前版本 {{ conflict.serverVersion }}。你的输入已保留。</p>
-          <div class="font-medium">服务器侧当前值：</div>
+          <p>{{ $t('weixinMarketing.editor.conflict.desc', { local: conflict.localVersion, server: conflict.serverVersion }) }}</p>
+          <div class="font-medium">{{ $t('weixinMarketing.editor.conflict.serverValues') }}</div>
           <ul class="list-disc list-inside">
             <li v-for="diff in conflict.diffs" :key="diff.field">{{ diff.field }}：{{ diff.server }}</li>
           </ul>
         </div>
         <div class="flex flex-wrap gap-2">
-          <BaseButton size="sm" @click="retrySaveOnServerVersion">在新版本上重试保存我的草稿</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="reloadFromServer">丢弃我的修改，改用服务器版本</BaseButton>
-          <BaseButton size="sm" intent="ghost" @click="conflict = null">继续本地编辑</BaseButton>
+          <BaseButton size="sm" @click="retrySaveOnServerVersion">{{ $t('weixinMarketing.editor.conflict.retryOnServer') }}</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="reloadFromServer">{{ $t('weixinMarketing.editor.conflict.discardMine') }}</BaseButton>
+          <BaseButton size="sm" intent="ghost" @click="conflict = null">{{ $t('weixinMarketing.editor.conflict.keepEditing') }}</BaseButton>
         </div>
       </div>
 
@@ -35,30 +35,30 @@
         v-if="showingActive"
         class="rounded-lg border border-default bg-canvas p-3 text-sm text-default"
       >
-        已按已发布版本回显，保存将创建新草稿；试发按已发布内容发送。
+        {{ $t('weixinMarketing.editor.showingActiveHint') }}
       </div>
 
       <!-- 基本信息 -->
       <section class="space-y-3">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label class="form-label">任务名称 <span class="form-required">*</span></label>
+            <label class="form-label">{{ $t('weixinMarketing.editor.nameLabel') }} <span class="form-required">*</span></label>
             <BaseInput
               v-model="form.name"
-              placeholder="如：每日早报群推送"
+              :placeholder="$t('weixinMarketing.editor.namePlaceholder')"
               :state="nameError ? 'error' : 'default'"
               :disabled="saving"
             />
             <p v-if="nameError" class="text-xs text-danger-600 mt-1">{{ nameError }}</p>
           </div>
           <div>
-            <label class="form-label">状态 / 版本</label>
+            <label class="form-label">{{ $t('weixinMarketing.editor.statusVersion') }}</label>
             <div class="flex items-center gap-2 h-10">
               <BaseBadge v-if="automationRow" :intent="AUTOMATION_STATUS_BADGE[automationRow.status]">
-                {{ AUTOMATION_STATUS_LABELS[automationRow.status] }}
+                {{ automationStatusLabel(automationRow.status) }}
               </BaseBadge>
               <span class="text-xs text-muted">baseVersion {{ baseVersion }}</span>
-              <span v-if="guard.isDirty.value" class="text-xs text-warning-600">有未保存修改</span>
+              <span v-if="guard.isDirty.value" class="text-xs text-warning-600">{{ $t('weixinMarketing.editor.dirtyHint') }}</span>
             </div>
           </div>
         </div>
@@ -66,45 +66,45 @@
 
       <!-- 触发配置 -->
       <section>
-        <h3 class="text-sm font-semibold text-default mb-2">触发配置</h3>
+        <h3 class="text-sm font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.sectionTrigger') }}</h3>
         <TriggerEditor :trigger="form.trigger" :disabled="saving" @update:trigger="t => (form.trigger = t)" />
       </section>
 
       <!-- 目标群绑定 -->
       <section>
         <div class="flex items-center justify-between mb-2">
-          <h3 class="text-sm font-semibold text-default">目标群绑定</h3>
+          <h3 class="text-sm font-semibold text-default">{{ $t('weixinMarketing.editor.sectionBinding') }}</h3>
           <BaseButton size="sm" intent="secondary" :disabled="saving" @click="showBindingPicker = true">
-            {{ form.groupBindingId ? '更换绑定' : '选择绑定' }}
+            {{ form.groupBindingId ? $t('weixinMarketing.editor.changeBinding') : $t('weixinMarketing.editor.chooseBinding') }}
           </BaseButton>
         </div>
         <div v-if="form.groupBindingId" class="rounded-lg border border-default bg-canvas p-3 text-sm">
           <div class="flex items-center gap-2">
             <BaseBadge :intent="GROUP_BINDING_STATE_BADGE[form.groupBindingState ?? 'pending']">
-              {{ GROUP_BINDING_STATE_LABELS[form.groupBindingState ?? 'pending'] }}
+              {{ groupBindingStateLabel(form.groupBindingState ?? 'pending') }}
             </BaseBadge>
-            <span class="font-medium text-default">{{ form.groupBindingLabel || '未命名绑定' }}</span>
+            <span class="font-medium text-default">{{ form.groupBindingLabel || $t('weixinMarketing.editor.unnamedBinding') }}</span>
           </div>
           <div class="text-xs text-muted mt-1 break-all">{{ form.groupBindingId }}</div>
           <p v-if="form.groupBindingState && form.groupBindingState !== 'complete'" class="text-xs text-warning-600 mt-1">
-            仅「已核验（complete）」绑定可通过发布校验，请先在绑定管理中完成核验
+            {{ $t('weixinMarketing.editor.bindingVerifiedHint') }}
           </p>
         </div>
         <div v-else class="empty-state">
           <div class="empty-state-icon">#</div>
-          <p class="text-sm text-muted">尚未选择目标群，点击右上角选择已核验的群绑定</p>
+          <p class="text-sm text-muted">{{ $t('weixinMarketing.editor.noBinding') }}</p>
         </div>
       </section>
 
       <!-- 内容块 -->
       <section>
-        <h3 class="text-sm font-semibold text-default mb-2">内容包（按顺序发送）</h3>
+        <h3 class="text-sm font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.sectionContent') }}</h3>
         <!-- 无草稿可回显（draft_blocks 为 null 且无会话缓存）：明示覆盖语义，不静默覆盖 -->
         <div v-if="blocksUnknown && !blocksReentered" class="rounded-lg border border-warning-300 bg-warning-50 p-3 space-y-2">
           <p class="text-sm text-warning-800">
-            当前任务无草稿内容块可回显（任务已发布或暂无草稿）。修改内容需重新录入全部内容块，保存后将作为新草稿。
+            {{ $t('weixinMarketing.editor.blocksUnknownHint') }}
           </p>
-          <BaseButton size="sm" intent="secondary" @click="blocksReentered = true">重新录入全部内容块</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="blocksReentered = true">{{ $t('weixinMarketing.editor.reenterBlocks') }}</BaseButton>
         </div>
         <template v-else>
           <ContentBlockEditor
@@ -114,28 +114,28 @@
             @update:blocks="b => (form.blocks = b)"
           />
           <p v-if="blocksUnknown && blocksReentered" class="text-xs text-warning-600 mt-1">
-            注意：本次保存将以上方内容整体覆盖草稿原有内容块。
+            {{ $t('weixinMarketing.editor.reenterWarning') }}
           </p>
         </template>
       </section>
 
       <!-- 预览 -->
       <section>
-        <h3 class="text-sm font-semibold text-default mb-2">内容预览</h3>
+        <h3 class="text-sm font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.sectionPreview') }}</h3>
         <MessagePreview :blocks="previewBlocks" />
       </section>
 
       <!-- 校验结果 -->
       <section v-if="validateResult">
-        <h3 class="text-sm font-semibold text-default mb-2">最近校验结果</h3>
+        <h3 class="text-sm font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.sectionValidateResult') }}</h3>
         <div class="rounded-lg border p-3 space-y-1 text-sm" :class="validateResult.ok ? 'border-success-300 bg-success-50' : 'border-danger-300 bg-danger-50'">
           <div :class="validateResult.ok ? 'text-success-700' : 'text-danger-700'">
-            {{ validateResult.ok ? '校验通过' : '校验未通过' }}
+            {{ validateResult.ok ? $t('weixinMarketing.editor.validatePass') : $t('weixinMarketing.editor.validateFail') }}
           </div>
           <div v-for="(e, i) in validateResult.errors" :key="`e${i}`" class="text-danger-700 text-xs">· [{{ e.field }}] {{ e.message }}</div>
           <div v-for="(w, i) in validateResult.warnings" :key="`w${i}`" class="text-warning-700 text-xs">· [{{ w.field }}] {{ w.message }}</div>
           <div v-if="validateResult.next_fires.length" class="text-xs text-muted">
-            未来触发：{{ validateResult.next_fires.slice(0, 3).map(formatDateTime).join('；') }}
+            {{ $t('weixinMarketing.editor.nextFires', { times: validateResult.next_fires.slice(0, 3).map(formatDateTime).join('；') }) }}
           </div>
         </div>
       </section>
@@ -144,28 +144,28 @@
     <!-- 试发 -->
     <template #footer>
       <div class="flex items-center gap-2 flex-wrap justify-end">
-        <BaseButton intent="secondary" :disabled="saving || testing" @click="handleModalToggle(false)">关闭</BaseButton>
+        <BaseButton intent="secondary" :disabled="saving || testing" @click="handleModalToggle(false)">{{ $t('common.button.close') }}</BaseButton>
         <BaseButton intent="secondary" :disabled="loading || validating || !automationId" @click="handleValidate">
-          {{ validating ? '校验中...' : '校验' }}
+          {{ validating ? $t('weixinMarketing.editor.validating') : $t('weixinMarketing.editor.validate') }}
         </BaseButton>
         <BaseButton
           v-if="automationRow?.status === 'active'"
           intent="secondary"
           :disabled="!canTestSend || testing"
-          title="只试发选中的一条内容到指定群，独立审计与配额"
+          :title="$t('weixinMarketing.editor.testSendBtnTitle')"
           @click="openTestSend"
-        >试发...</BaseButton>
+        >{{ $t('weixinMarketing.editor.testSendBtn') }}</BaseButton>
         <BaseButton
           intent="primary"
           :disabled="loading || !canSave || saving"
           @click="handleSave(false)"
-        >{{ saving ? '保存中...' : '保存草稿' }}</BaseButton>
+        >{{ saving ? $t('common.state.saving') : $t('weixinMarketing.editor.saveDraft') }}</BaseButton>
         <BaseButton
           intent="primary"
           :disabled="loading || !canPublish || publishing"
           :title="publishTitle"
           @click="handlePublish"
-        >{{ publishing ? '发布中...' : '发布' }}</BaseButton>
+        >{{ publishing ? $t('weixinMarketing.editor.publishing') : $t('weixinMarketing.editor.publish') }}</BaseButton>
       </div>
     </template>
   </BaseModal>
@@ -174,13 +174,13 @@
   <GroupBindingPicker v-model="showBindingPicker" mode="select" @selected="applyBinding" />
 
   <!-- 试发确认（V-P1-3：固定按已发布内容发送，本地草稿不一致时只显示位置占位） -->
-  <BaseModal v-model="showTestSend" title="确认试发（按已发布内容发送）" size="md">
+  <BaseModal v-model="showTestSend" :title="$t('weixinMarketing.editor.testSend.title')" size="md">
     <div class="space-y-3">
-      <p class="text-sm text-default">将向以下目标真实发送已发布内容中的 1 条（独立审计与配额）：</p>
+      <p class="text-sm text-default">{{ $t('weixinMarketing.editor.testSend.desc') }}</p>
       <div class="rounded-lg border border-default bg-canvas p-3 space-y-2 text-sm">
-        <div>目标群：<span class="font-medium">{{ form.groupBindingLabel || form.groupBindingId }}</span></div>
+        <div>{{ $t('weixinMarketing.editor.testSend.targetGroup') }}<span class="font-medium">{{ form.groupBindingLabel || form.groupBindingId }}</span></div>
         <div>
-          <label class="form-label">条目序号（从 1 开始，按已发布顺序）</label>
+          <label class="form-label">{{ $t('weixinMarketing.editor.testSend.entryNoLabel') }}</label>
           <BaseSelect v-if="blocksEditable && form.blocks.length" v-model="testSendEntryNo" :disabled="testing">
             <option v-for="(block, index) in form.blocks" :key="index" :value="String(index + 1)">
               {{ testSendOptionLabel(block, index) }}
@@ -197,31 +197,31 @@
         </div>
         <div v-if="publishedConsistent" data-testid="testsend-preview" class="break-all">{{ testSendPreviewText }}</div>
         <div v-else data-testid="testsend-preview" class="text-warning-700">
-          第 {{ testSendEntryNo || '?' }} 条 · 内容以已发布版本为准（不展示本地草稿正文）
+          {{ $t('weixinMarketing.editor.testSend.entryPlaceholder', { no: testSendEntryNo || '?' }) }}
         </div>
       </div>
       <p v-if="!publishedConsistent" class="text-xs text-warning-600">
-        本地草稿与已发布内容可能不一致：请先发布草稿，或核对已发布版本后再试发。
+        {{ $t('weixinMarketing.editor.testSend.inconsistentHint') }}
       </p>
-      <p class="text-xs text-muted">提交中按钮将禁用；服务端以幂等键保证同一动作只执行一次。</p>
+      <p class="text-xs text-muted">{{ $t('weixinMarketing.editor.testSend.submitHint') }}</p>
     </div>
     <template #footer>
-      <BaseButton intent="secondary" :disabled="testing" @click="showTestSend = false">取消</BaseButton>
+      <BaseButton intent="secondary" :disabled="testing" @click="showTestSend = false">{{ $t('common.button.cancel') }}</BaseButton>
       <BaseButton intent="danger" :disabled="testing || !testSendEntryValid" @click="handleTestSend">
-        {{ testing ? '提交中...' : '确认试发' }}
+        {{ testing ? $t('weixinMarketing.common.submitting') : $t('weixinMarketing.editor.testSend.confirm') }}
       </BaseButton>
     </template>
   </BaseModal>
 
   <!-- 发布确认（V-P2-2） -->
-  <BaseModal v-model="showPublishConfirm" title="确认发布" size="sm">
+  <BaseModal v-model="showPublishConfirm" :title="$t('weixinMarketing.editor.publishConfirm.title')" size="sm">
     <div class="space-y-2">
-      <p class="text-sm text-default">发布后草稿冻结不可变，任务将按触发配置执行。</p>
-      <p class="text-xs text-muted">发布即对外生效（真实发送）；如需最后核对，可先关闭本框使用「校验」。</p>
+      <p class="text-sm text-default">{{ $t('weixinMarketing.editor.publishConfirm.desc') }}</p>
+      <p class="text-xs text-muted">{{ $t('weixinMarketing.editor.publishConfirm.liveHint') }}</p>
     </div>
     <template #footer>
-      <BaseButton intent="secondary" :disabled="publishing" @click="showPublishConfirm = false">取消</BaseButton>
-      <BaseButton :disabled="publishing" @click="doPublish">{{ publishing ? '发布中...' : '确认发布' }}</BaseButton>
+      <BaseButton intent="secondary" :disabled="publishing" @click="showPublishConfirm = false">{{ $t('common.button.cancel') }}</BaseButton>
+      <BaseButton :disabled="publishing" @click="doPublish">{{ publishing ? $t('weixinMarketing.editor.publishing') : $t('weixinMarketing.editor.publishConfirm.confirm') }}</BaseButton>
     </template>
   </BaseModal>
 
@@ -232,12 +232,12 @@
     @click.self="guard.confirmCancel()"
   >
     <div class="bg-surface rounded-lg shadow-xl w-full max-w-sm p-5">
-      <div class="text-base font-semibold text-default mb-2">未保存的修改</div>
+      <div class="text-base font-semibold text-default mb-2">{{ $t('weixinMarketing.editor.dirty.title') }}</div>
       <div class="text-sm text-muted mb-5">{{ guard.confirmMessage }}</div>
       <div class="flex justify-end gap-2">
-        <BaseButton intent="secondary" size="sm" @click="guard.confirmCancel()">取消</BaseButton>
-        <BaseButton intent="danger-ghost" size="sm" @click="handleConfirmDiscard">不保存关闭</BaseButton>
-        <BaseButton size="sm" :disabled="saving" @click="guard.confirmSave()">保存并关闭</BaseButton>
+        <BaseButton intent="secondary" size="sm" @click="guard.confirmCancel()">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton intent="danger-ghost" size="sm" @click="handleConfirmDiscard">{{ $t('weixinMarketing.editor.dirty.discardClose') }}</BaseButton>
+        <BaseButton size="sm" :disabled="saving" @click="guard.confirmSave()">{{ $t('common.button.saveAndClose') }}</BaseButton>
       </div>
     </div>
   </div>
@@ -258,6 +258,7 @@
  *   快照，试发按钮满足条件即启用（试发固定取已发布 revision 内容）。
  */
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -291,12 +292,12 @@ import MessagePreview from './MessagePreview.vue'
 import GroupBindingPicker from './GroupBindingPicker.vue'
 import {
   AUTOMATION_STATUS_BADGE,
-  AUTOMATION_STATUS_LABELS,
   GROUP_BINDING_STATE_BADGE,
-  GROUP_BINDING_STATE_LABELS,
+  automationStatusLabel,
   blockSummary,
   blocksValid,
   formatDateTime,
+  groupBindingStateLabel,
   triggerSummary,
 } from './weixinDisplay'
 
@@ -318,6 +319,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
 
 // ============== 表单状态 ==============
 
@@ -430,7 +432,7 @@ async function open() {
     await resolveBindingInfo()
     guard.openModal() // 表单回填后重置脏检测快照
   } catch (e) {
-    loadError.value = e instanceof WeixinApiError ? e.message : '加载自动化配置失败'
+    loadError.value = e instanceof WeixinApiError ? e.message : t('weixinMarketing.editor.error.loadFailed')
   } finally {
     loading.value = false
   }
@@ -516,8 +518,8 @@ function normalizeDraftBlocks(rows: DraftBlockRow[]): ContentBlockSpec[] {
 
 const nameError = computed(() => {
   const name = form.value.name.trim()
-  if (!name) return '任务名称不能为空'
-  if (name.length > 128) return '任务名称最长 128 字符'
+  if (!name) return t('weixinMarketing.editor.error.nameEmpty')
+  if (name.length > 128) return t('weixinMarketing.editor.error.nameTooLong')
   return ''
 })
 
@@ -542,10 +544,10 @@ const canPublish = computed(() => {
 })
 
 const publishTitle = computed(() => {
-  if (automationRow.value?.status === 'paused') return '任务已暂停：请先恢复运行后再发布（后端同样拒绝暂停态发布）'
-  if (guard.isDirty.value) return '有未保存修改：请先保存草稿再发布'
-  if (automationRow.value && !automationRow.value.draft_revision_id) return '当前无待发布草稿（先编辑产生新草稿）'
-  return '发布当前草稿（发布后不可变，任务转为运行中）'
+  if (automationRow.value?.status === 'paused') return t('weixinMarketing.editor.publishTitle.paused')
+  if (guard.isDirty.value) return t('weixinMarketing.editor.publishTitle.dirty')
+  if (automationRow.value && !automationRow.value.draft_revision_id) return t('weixinMarketing.editor.publishTitle.noDraft')
+  return t('weixinMarketing.editor.publishTitle.default')
 })
 
 const previewBlocks = computed(() => (blocksEditable.value ? form.value.blocks : []))
@@ -576,10 +578,10 @@ const canTestSend = computed(() => {
 async function handleSave(fromGuard: boolean): Promise<void> {
   if (!canSave.value || saving.value) {
     if (fromGuard) {
-      throw new Error(nameError.value || '请先补全表单（触发/内容块/目标群）')
+      throw new Error(nameError.value || t('weixinMarketing.editor.error.incompleteForm'))
     }
     if (!canSave.value) {
-      toast.warning(nameError.value || '请先补全表单（触发/内容块/目标群）')
+      toast.warning(nameError.value || t('weixinMarketing.editor.error.incompleteForm'))
     }
     return
   }
@@ -601,7 +603,7 @@ async function handleSave(fromGuard: boolean): Promise<void> {
       blocksUnknown.value = false
       emit('created', createdId)
       guard.openModal() // 重置快照（保存后不再 dirty）
-      toast.success('草稿已创建')
+      toast.success(t('weixinMarketing.editor.toast.draftCreated'))
       emit('saved')
       return
     }
@@ -621,7 +623,7 @@ async function handleSave(fromGuard: boolean): Promise<void> {
     blocksUnknown.value = false
     guard.openModal() // 重置脏检测快照
     conflict.value = null
-    toast.success('草稿已保存')
+    toast.success(t('weixinMarketing.editor.toast.draftSaved'))
     emit('saved')
   } catch (e) {
     if (isVersionConflict(e)) {
@@ -631,7 +633,7 @@ async function handleSave(fromGuard: boolean): Promise<void> {
     } else if (fromGuard) {
       throw e
     } else {
-      toast.error(e instanceof WeixinApiError ? e.message : '保存失败')
+      toast.error(e instanceof WeixinApiError ? e.message : t('weixinMarketing.editor.error.saveFailed'))
     }
   } finally {
     saving.value = false
@@ -646,11 +648,11 @@ async function handleVersionConflict(err: WeixinApiError) {
     const server = await getAutomation(props.automationId)
     const serverDraft = server.revisions.find(r => r.status === 'draft')
     const diffs: { field: string; server: string }[] = [
-      { field: '版本', server: String(server.automation.version) },
-      { field: '状态', server: AUTOMATION_STATUS_LABELS[server.automation.status] },
-      { field: '名称', server: server.automation.name },
-      { field: '触发', server: triggerSummary(server.draft_trigger) },
-      { field: '目标群', server: String(serverDraft?.group_binding_id || '未设置') },
+      { field: t('weixinMarketing.editor.conflict.fieldVersion'), server: String(server.automation.version) },
+      { field: t('weixinMarketing.editor.conflict.fieldStatus'), server: automationStatusLabel(server.automation.status) },
+      { field: t('weixinMarketing.editor.conflict.fieldName'), server: server.automation.name },
+      { field: t('weixinMarketing.editor.conflict.fieldTrigger'), server: triggerSummary(server.draft_trigger) },
+      { field: t('weixinMarketing.editor.conflict.fieldGroup'), server: String(serverDraft?.group_binding_id || t('weixinMarketing.common.notSet')) },
     ]
     conflict.value = {
       localVersion: baseVersion.value,
@@ -660,12 +662,12 @@ async function handleVersionConflict(err: WeixinApiError) {
     // 只更新服务器行信息与 baseVersion 来源，不覆盖用户输入：
     // baseVersion 保持本地值，等用户三选一
     automationRow.value = server.automation
-    toast.warning('版本冲突：检测到其他人已保存修改，你的输入已保留，请在上方提示中处理')
+    toast.warning(t('weixinMarketing.editor.toast.conflictWarning'))
   } catch {
     conflict.value = {
       localVersion: baseVersion.value,
       serverVersion: baseVersion.value + 1,
-      diffs: [{ field: '错误', server: err.message }],
+      diffs: [{ field: t('weixinMarketing.editor.conflict.fieldError'), server: err.message }],
     }
   }
 }
@@ -688,13 +690,13 @@ async function reloadFromServer() {
 async function handleValidate() {
   if (!props.automationId || validating.value) return
   if (guard.isDirty.value) {
-    toast.info('有未保存修改，校验针对已保存的草稿进行；请先保存')
+    toast.info(t('weixinMarketing.editor.toast.validateDirtyHint'))
   }
   validating.value = true
   try {
     validateResult.value = await validateAutomation(props.automationId)
   } catch (e) {
-    toast.error(e instanceof WeixinApiError ? e.message : '校验失败')
+    toast.error(e instanceof WeixinApiError ? e.message : t('weixinMarketing.editor.error.validateFailed'))
   } finally {
     validating.value = false
   }
@@ -708,7 +710,7 @@ function handlePublish() {
   if (!canPublish.value || !props.automationId || publishing.value) return
   // V-P2-1 双保险：paused 在 canPublish 已禁用，此处再拦一次（防状态竞态）
   if (automationRow.value?.status === 'paused') {
-    toast.warning('任务已暂停，请先恢复运行后再发布')
+    toast.warning(t('weixinMarketing.editor.toast.pausedCannotPublish'))
     return
   }
   showPublishConfirm.value = true
@@ -723,7 +725,7 @@ async function doPublish() {
       revision_id: automationRow.value?.draft_revision_id || null,
       authorization_source: 'web',
     })
-    toast.success('已发布，任务开始按触发配置运行')
+    toast.success(t('weixinMarketing.editor.toast.published'))
     showPublishConfirm.value = false
     await open()
     emit('saved')
@@ -732,7 +734,7 @@ async function doPublish() {
       // 仅真版本 CAS 落冲突面板；paused 拒绝已被禁用/前置拦截（V-P2-1）
       await handleVersionConflict(e)
     } else {
-      toast.error(e instanceof WeixinApiError ? e.message : '发布失败')
+      toast.error(e instanceof WeixinApiError ? e.message : t('weixinMarketing.editor.error.publishFailed'))
     }
   } finally {
     publishing.value = false
@@ -761,13 +763,15 @@ function openTestSend() {
 
 /** 选项标签：本地与已发布完全一致才展示正文摘要，否则仅位置（V-P1-3） */
 function testSendOptionLabel(block: ContentBlockSpec, index: number): string {
-  return publishedConsistent.value ? `第 ${index + 1} 条 · ${blockSummary(block, 24)}` : `第 ${index + 1} 条`
+  return publishedConsistent.value
+    ? t('weixinMarketing.common.entryWithSummary', { no: index + 1, summary: blockSummary(block, 24) })
+    : t('weixinMarketing.common.entry', { no: index + 1 })
 }
 
 const testSendPreviewText = computed(() => {
   const index = Number(testSendEntryNo.value) - 1
   const block = form.value.blocks[index]
-  return block ? blockSummary(block) : '（无对应条目）'
+  return block ? blockSummary(block) : t('weixinMarketing.common.noSuchEntry')
 })
 
 async function handleTestSend() {
@@ -779,10 +783,10 @@ async function handleTestSend() {
       // 契约 block_position 与后端内容块编号一致（1 起，workbench 按 position 精确匹配）
       block_position: Number(testSendEntryNo.value),
     })
-    toast.success(`试发已提交（运行 ${String(res.run_id).slice(0, 8)}…），可在运行记录中查看结果`)
+    toast.success(t('weixinMarketing.editor.toast.testSubmitted', { runId: String(res.run_id).slice(0, 8) }))
     showTestSend.value = false
   } catch (e) {
-    toast.error(e instanceof WeixinApiError ? e.message : '试发失败')
+    toast.error(e instanceof WeixinApiError ? e.message : t('weixinMarketing.editor.error.testSendFailed'))
   } finally {
     testing.value = false
   }

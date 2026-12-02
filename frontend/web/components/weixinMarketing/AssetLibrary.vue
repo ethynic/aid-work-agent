@@ -2,22 +2,22 @@
   <!-- 图片素材库（P4-A）：上传（并发上限 3/进度/取消/失败重试）+ 网格预览 + 引用保护删除 + 选择插入 -->
   <BaseModal
     :model-value="modelValue"
-    :title="selectMode ? '选择图片素材' : '图片素材库'"
+    :title="selectMode ? $t('weixinMarketing.asset.titleSelect') : $t('weixinMarketing.asset.titleManage')"
     size="lg"
     @update:model-value="v => emit('update:modelValue', v)"
   >
     <div class="space-y-4">
       <!-- 未启用门禁 -->
       <div v-if="loaded && !imagesEnabled" class="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-800">
-        图片内容未启用（images_enabled=false）：素材上传与图片块暂不可用，请联系管理员开启后使用。
+        {{ $t('weixinMarketing.asset.disabledHint') }}
       </div>
 
       <!-- 上传区 -->
       <section class="rounded-lg border border-default p-3 space-y-3">
         <div class="flex items-center justify-between gap-2 flex-wrap">
-          <div class="text-sm font-semibold text-default">上传图片</div>
+          <div class="text-sm font-semibold text-default">{{ $t('weixinMarketing.asset.upload.title') }}</div>
           <div class="flex items-center gap-2">
-            <span class="text-xs text-muted">并发上限 {{ MAX_CONCURRENT_UPLOADS }}，PNG/JPEG/GIF/WebP/BMP</span>
+            <span class="text-xs text-muted">{{ $t('weixinMarketing.asset.upload.concurrentLimit', { count: MAX_CONCURRENT_UPLOADS }) }}</span>
             <input
               ref="fileInput"
               type="file"
@@ -27,7 +27,7 @@
               :disabled="!imagesEnabled"
               @change="onFilesChosen"
             />
-            <BaseButton size="sm" :disabled="!imagesEnabled" @click="fileInput?.click()">选择文件</BaseButton>
+            <BaseButton size="sm" :disabled="!imagesEnabled" @click="fileInput?.click()">{{ $t('weixinMarketing.asset.upload.chooseFiles') }}</BaseButton>
           </div>
         </div>
 
@@ -54,19 +54,19 @@
               size="sm"
               intent="ghost"
               @click="cancelUpload(entry)"
-            >取消</BaseButton>
+            >{{ $t('common.button.cancel') }}</BaseButton>
             <BaseButton
               v-if="entry.status === 'error'"
               size="sm"
               intent="ghost"
               @click="retryUpload(entry)"
-            >重试</BaseButton>
+            >{{ $t('weixinMarketing.common.retry') }}</BaseButton>
             <BaseButton
               v-if="entry.status === 'error' || entry.status === 'done'"
               size="sm"
               intent="ghost"
               @click="dismissUpload(entry)"
-            >移除</BaseButton>
+            >{{ $t('weixinMarketing.asset.upload.remove') }}</BaseButton>
           </div>
         </div>
         <p v-if="uploadError" class="text-xs text-danger-600" data-testid="upload-error">{{ uploadError }}</p>
@@ -75,17 +75,17 @@
       <!-- 素材网格 -->
       <section>
         <div class="flex items-center justify-between mb-2">
-          <div class="text-sm font-semibold text-default">已有素材（{{ total }}）</div>
-          <BaseButton size="sm" intent="ghost" :disabled="loading" @click="loadAssets">刷新</BaseButton>
+          <div class="text-sm font-semibold text-default">{{ $t('weixinMarketing.asset.grid.title', { count: total }) }}</div>
+          <BaseButton size="sm" intent="ghost" :disabled="loading" @click="loadAssets">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
-        <div v-if="loading && !items.length" class="text-sm text-muted py-3">加载中...</div>
+        <div v-if="loading && !items.length" class="text-sm text-muted py-3">{{ $t('common.state.loading') }}</div>
         <div v-else-if="loadError" class="text-sm text-danger-600 py-3">
           {{ loadError }}
-          <BaseButton size="sm" intent="secondary" @click="loadAssets">重试</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="loadAssets">{{ $t('weixinMarketing.common.retry') }}</BaseButton>
         </div>
         <div v-else-if="!items.length" class="empty-state">
           <div class="empty-state-icon">▦</div>
-          <p class="text-sm text-muted">暂无素材，请先上传图片</p>
+          <p class="text-sm text-muted">{{ $t('weixinMarketing.asset.grid.empty') }}</p>
         </div>
         <div v-else class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
           <div
@@ -98,16 +98,16 @@
               type="button"
               class="block w-full aspect-video bg-canvas relative"
               :disabled="!selectMode"
-              :title="selectMode ? '选用该图片（已引用素材可复用，引用保护只约束删除）' : ''"
+              :title="selectMode ? $t('weixinMarketing.asset.grid.chooseTitle') : ''"
               @click="chooseAsset(asset)"
             >
               <img
                 v-if="objectUrls[asset.id]"
                 :src="objectUrls[asset.id]"
                 class="w-full h-full object-contain"
-                :alt="`素材 ${asset.id.slice(0, 8)}`"
+                :alt="$t('weixinMarketing.asset.grid.assetAlt', { id: asset.id.slice(0, 8) })"
               />
-              <span v-else class="absolute inset-0 flex items-center justify-center text-xs text-muted">加载中...</span>
+              <span v-else class="absolute inset-0 flex items-center justify-center text-xs text-muted">{{ $t('common.state.loading') }}</span>
             </button>
             <div class="p-2 space-y-1">
               <div class="flex items-center gap-1 flex-wrap">
@@ -117,16 +117,16 @@
               </div>
               <div class="flex items-center justify-between">
                 <span v-if="asset.reference_count" class="text-xs text-warning-600" data-testid="asset-referenced">
-                  被 {{ asset.reference_count }} 个版本引用
+                  {{ $t('weixinMarketing.asset.grid.referencedBy', { count: asset.reference_count }) }}
                 </span>
-                <span v-else class="text-xs text-muted">未引用</span>
+                <span v-else class="text-xs text-muted">{{ $t('weixinMarketing.asset.grid.notReferenced') }}</span>
                 <BaseButton
                   size="sm"
                   intent="danger-ghost"
                   :disabled="deletingId === asset.id"
-                  :title="asset.reference_count ? '被引用的素材不可删除（先在任务中移除引用）' : '删除素材（不可恢复）'"
+                  :title="asset.reference_count ? $t('weixinMarketing.asset.grid.deleteTitleReferenced') : $t('weixinMarketing.asset.grid.deleteTitle')"
                   @click="pendingDelete = asset"
-                >{{ deletingId === asset.id ? '删除中...' : '删除' }}</BaseButton>
+                >{{ deletingId === asset.id ? $t('weixinMarketing.asset.grid.deleting') : $t('common.button.delete') }}</BaseButton>
               </div>
             </div>
           </div>
@@ -134,23 +134,23 @@
 
         <!-- 分页 -->
         <div v-if="total > pageSize" class="flex items-center justify-between mt-3">
-          <BaseButton size="sm" intent="secondary" :disabled="page <= 1 || loading" @click="page--; loadAssets()">上一页</BaseButton>
-          <span class="text-xs text-muted">第 {{ page }} 页 / 共 {{ pageCount }} 页</span>
-          <BaseButton size="sm" intent="secondary" :disabled="page >= pageCount || loading" @click="page++; loadAssets()">下一页</BaseButton>
+          <BaseButton size="sm" intent="secondary" :disabled="page <= 1 || loading" @click="page--; loadAssets()">{{ $t('weixinMarketing.asset.pager.prev') }}</BaseButton>
+          <span class="text-xs text-muted">{{ $t('weixinMarketing.asset.pager.info', { page, total: pageCount }) }}</span>
+          <BaseButton size="sm" intent="secondary" :disabled="page >= pageCount || loading" @click="page++; loadAssets()">{{ $t('weixinMarketing.asset.pager.next') }}</BaseButton>
         </div>
       </section>
     </div>
 
     <!-- 删除确认 -->
-    <BaseModal :model-value="!!pendingDelete" title="确认删除素材" size="sm" @update:model-value="v => !v && (pendingDelete = null)">
+    <BaseModal :model-value="!!pendingDelete" :title="$t('weixinMarketing.asset.delete.title')" size="sm" @update:model-value="v => !v && (pendingDelete = null)">
       <div class="space-y-2">
-        <p class="text-sm text-default">删除后不可恢复；被内容引用的素材会被服务端拒绝。</p>
+        <p class="text-sm text-default">{{ $t('weixinMarketing.asset.delete.desc') }}</p>
         <p v-if="deleteError" class="text-xs text-danger-600" data-testid="delete-error">{{ deleteError }}</p>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" :disabled="deleting" @click="pendingDelete = null">取消</BaseButton>
+        <BaseButton intent="secondary" :disabled="deleting" @click="pendingDelete = null">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton intent="danger" :disabled="deleting" @click="confirmDelete">
-          {{ deleting ? '删除中...' : '确认删除' }}
+          {{ deleting ? $t('weixinMarketing.asset.grid.deleting') : $t('weixinMarketing.asset.delete.confirm') }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -167,6 +167,7 @@
  * - 选择模式：点击未引用/已引用素材均可复用插入编辑器（引用保护只约束删除）。
  */
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -195,6 +196,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
 
 // 隐藏文件输入引用（模板 ref）
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -226,7 +228,7 @@ async function loadAssets() {
     loaded.value = true
     void loadThumbnails(list)
   } catch (e) {
-    loadError.value = e instanceof WeixinApiError ? e.message : '加载素材列表失败'
+    loadError.value = e instanceof WeixinApiError ? e.message : t('weixinMarketing.asset.error.loadFailed')
   } finally {
     loading.value = false
   }
@@ -290,7 +292,7 @@ function onFilesChosen(event: Event) {
     })
   }
   if (rejected.length) {
-    uploadError.value = `不支持的格式已忽略：${rejected.join('、')}（仅 PNG/JPEG/GIF/WebP/BMP）`
+    uploadError.value = t('weixinMarketing.asset.error.unsupportedFormat', { names: rejected.join('、') })
   } else {
     uploadError.value = ''
   }
@@ -319,7 +321,7 @@ function startUpload(entry: UploadEntry) {
     .then(() => {
       entry.status = 'done'
       entry.progress = 100
-      toast.success(`已上传：${entry.name}`)
+      toast.success(t('weixinMarketing.asset.toast.uploaded', { name: entry.name }))
       void loadAssets()
     })
     .catch(err => {
@@ -329,7 +331,7 @@ function startUpload(entry: UploadEntry) {
         return
       }
       entry.status = 'error'
-      entry.error = err instanceof WeixinApiError ? err.message : '上传失败'
+      entry.error = err instanceof WeixinApiError ? err.message : t('weixinMarketing.asset.error.uploadFailed')
     })
     .finally(() => pump())
 }
@@ -353,10 +355,10 @@ function dismissUpload(entry: UploadEntry) {
 }
 
 function statusLabel(status: UploadEntry['status']): string {
-  if (status === 'queued') return '排队中'
-  if (status === 'uploading') return '上传中'
-  if (status === 'done') return '完成'
-  return '失败'
+  if (status === 'queued') return t('weixinMarketing.asset.upload.statusQueued')
+  if (status === 'uploading') return t('weixinMarketing.asset.upload.statusUploading')
+  if (status === 'done') return t('weixinMarketing.asset.upload.statusDone')
+  return t('weixinMarketing.asset.upload.statusError')
 }
 
 function statusClass(status: UploadEntry['status']): string {
@@ -380,12 +382,12 @@ async function confirmDelete() {
   deleteError.value = ''
   try {
     await deleteAsset(asset.id)
-    toast.success('素材已删除')
+    toast.success(t('weixinMarketing.asset.toast.deleted'))
     pendingDelete.value = null
     void loadAssets()
   } catch (e) {
     // 409 ASSET_IN_USE：服务端文案直出（含引用计数与解引用引导）
-    deleteError.value = e instanceof WeixinApiError ? e.message : '删除失败'
+    deleteError.value = e instanceof WeixinApiError ? e.message : t('weixinMarketing.asset.error.deleteFailed')
   } finally {
     deleting.value = false
     deletingId.value = ''

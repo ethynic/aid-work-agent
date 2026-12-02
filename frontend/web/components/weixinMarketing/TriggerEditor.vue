@@ -3,23 +3,20 @@
   <div class="space-y-3">
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div>
-        <label class="form-label">触发类型</label>
+        <label class="form-label">{{ $t('weixinMarketing.trigger.type') }}</label>
         <BaseSelect :model-value="trigger.type" :disabled="disabled" @update:model-value="switchType">
-          <option value="once">一次性</option>
-          <option value="interval">间隔循环</option>
-          <option value="calendar">日历（cron）</option>
-          <option value="event">事件</option>
+          <option v-for="value in TRIGGER_TYPE_KEYS" :key="value" :value="value">{{ triggerTypeLabel(value) }}</option>
         </BaseSelect>
       </div>
       <div>
-        <label class="form-label">时区</label>
+        <label class="form-label">{{ $t('weixinMarketing.trigger.timezone') }}</label>
         <BaseSelect :model-value="trigger.timezone" :disabled="disabled" @update:model-value="v => patch({ timezone: String(v) })">
           <option value="Asia/Shanghai">Asia/Shanghai</option>
           <option value="UTC">UTC</option>
         </BaseSelect>
       </div>
       <div v-if="trigger.type !== 'event'">
-        <label class="form-label">宽限秒数</label>
+        <label class="form-label">{{ $t('weixinMarketing.trigger.graceSeconds') }}</label>
         <input
           :value="trigger.grace_seconds"
           type="number"
@@ -28,14 +25,14 @@
           class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
           @change="e => patch({ grace_seconds: clampInt((e.target as HTMLInputElement).value, 0) })"
         />
-        <p class="text-xs text-muted mt-1">错过时刻后的接纳窗口，默认 300</p>
+        <p class="text-xs text-muted mt-1">{{ $t('weixinMarketing.trigger.graceHint') }}</p>
       </div>
     </div>
 
     <!-- 一次性 -->
     <template v-if="trigger.type === 'once'">
       <div>
-        <label class="form-label">执行时刻 <span class="form-required">*</span></label>
+        <label class="form-label">{{ $t('weixinMarketing.trigger.runAt') }} <span class="form-required">*</span></label>
         <input
           :value="isoToLocalInput(trigger.run_at)"
           type="datetime-local"
@@ -51,7 +48,7 @@
     <template v-else-if="trigger.type === 'interval'">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label class="form-label">开始时刻 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.startAt') }} <span class="form-required">*</span></label>
           <input
             :value="isoToLocalInput(trigger.start_at)"
             type="datetime-local"
@@ -61,7 +58,7 @@
           />
         </div>
         <div>
-          <label class="form-label">间隔秒数 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.intervalSeconds') }} <span class="form-required">*</span></label>
           <input
             :value="trigger.interval_seconds"
             type="number"
@@ -70,23 +67,23 @@
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
             @change="e => patch({ interval_seconds: clampInt((e.target as HTMLInputElement).value, 1) })"
           />
-          <p class="text-xs text-muted mt-1">频率上限默认最小 300 秒（发布时后端校验）</p>
+          <p class="text-xs text-muted mt-1">{{ $t('weixinMarketing.trigger.intervalHint') }}</p>
         </div>
         <div>
-          <label class="form-label">错过策略</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.missPolicy') }}</label>
           <BaseSelect
             :model-value="trigger.miss_policy"
             :disabled="disabled"
             @update:model-value="v => patch({ miss_policy: String(v) as 'skip_overlap' | 'catch_up_latest' })"
           >
-            <option value="skip_overlap">跳过错过（skip_overlap）</option>
-            <option value="catch_up_latest">补跑最近一次（catch_up_latest）</option>
+            <option value="skip_overlap">{{ $t('weixinMarketing.trigger.missPolicySkipOverlap') }}</option>
+            <option value="catch_up_latest">{{ $t('weixinMarketing.trigger.missPolicyCatchUp') }}</option>
           </BaseSelect>
         </div>
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label class="form-label">结束时刻（可选）</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.endsAt') }}</label>
           <input
             :value="isoToLocalInput(trigger.ends_at ?? '')"
             type="datetime-local"
@@ -96,7 +93,7 @@
           />
         </div>
         <div>
-          <label class="form-label">最多执行次数（可选）</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.maxCount') }}</label>
           <input
             :value="trigger.max_count ?? ''"
             type="number"
@@ -112,19 +109,19 @@
     <!-- 日历 cron -->
     <template v-else-if="trigger.type === 'calendar'">
       <div>
-        <label class="form-label">cron 表达式（五段或字段式）</label>
+        <label class="form-label">{{ $t('weixinMarketing.trigger.cronExpr') }}</label>
         <input
           :value="trigger.cron_expr ?? ''"
           type="text"
-          placeholder="如 0 9 * * mon-fri（工作日 9 点）"
+          :placeholder="$t('weixinMarketing.trigger.cronPlaceholder')"
           :disabled="disabled"
           class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
           @change="e => patch({ cron_expr: (e.target as HTMLInputElement).value.trim() || null })"
         />
-        <p class="text-xs text-muted mt-1">day_of_week 用 mon..sun；也可在下方按字段填写，两者至少配一种</p>
+        <p class="text-xs text-muted mt-1">{{ $t('weixinMarketing.trigger.cronHint') }}</p>
       </div>
       <details class="rounded-lg border border-default p-3">
-        <summary class="text-sm text-muted cursor-pointer select-none">字段式高级配置（可选）</summary>
+        <summary class="text-sm text-muted cursor-pointer select-none">{{ $t('weixinMarketing.trigger.cronAdvanced') }}</summary>
         <div class="grid grid-cols-2 gap-3 mt-3 sm:grid-cols-3">
           <div v-for="field in CRON_FIELDS" :key="field">
             <label class="form-label">{{ field }}</label>
@@ -141,18 +138,18 @@
       </details>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label class="form-label">错过策略</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.missPolicy') }}</label>
           <BaseSelect
             :model-value="trigger.miss_policy"
             :disabled="disabled"
             @update:model-value="v => patch({ miss_policy: String(v) as 'skip_overlap' | 'catch_up_latest' })"
           >
-            <option value="skip_overlap">跳过错过（skip_overlap）</option>
-            <option value="catch_up_latest">补跑最近一次（catch_up_latest）</option>
+            <option value="skip_overlap">{{ $t('weixinMarketing.trigger.missPolicySkipOverlap') }}</option>
+            <option value="catch_up_latest">{{ $t('weixinMarketing.trigger.missPolicyCatchUp') }}</option>
           </BaseSelect>
         </div>
         <div>
-          <label class="form-label">结束时刻（可选）</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.endsAt') }}</label>
           <input
             :value="isoToLocalInput(trigger.ends_at ?? '')"
             type="datetime-local"
@@ -162,7 +159,7 @@
           />
         </div>
         <div>
-          <label class="form-label">最多执行次数（可选）</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.maxCount') }}</label>
           <input
             :value="trigger.max_count ?? ''"
             type="number"
@@ -179,29 +176,29 @@
     <template v-else>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label class="form-label">事件源 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.eventSource') }} <span class="form-required">*</span></label>
           <input
             :value="trigger.source_ref"
             type="text"
-            placeholder="事件源标识"
+            :placeholder="$t('weixinMarketing.trigger.eventSourcePlaceholder')"
             :disabled="disabled"
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
             @change="e => patch({ source_ref: (e.target as HTMLInputElement).value })"
           />
         </div>
         <div>
-          <label class="form-label">事件类型</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.eventType') }}</label>
           <input
             :value="trigger.event_type"
             type="text"
-            placeholder="* 订阅全部"
+            :placeholder="$t('weixinMarketing.trigger.eventTypePlaceholder')"
             :disabled="disabled"
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
             @change="e => patch({ event_type: (e.target as HTMLInputElement).value.trim() || '*' })"
           />
         </div>
         <div>
-          <label class="form-label">延迟秒数</label>
+          <label class="form-label">{{ $t('weixinMarketing.trigger.delaySeconds') }}</label>
           <input
             :value="trigger.delay_seconds"
             type="number"
@@ -212,7 +209,7 @@
           />
         </div>
       </div>
-      <p class="text-xs text-warning-600">事件触发源的接收与接线在 P4 交付，当前配置仅保存订阅。</p>
+      <p class="text-xs text-warning-600">{{ $t('weixinMarketing.trigger.eventHint') }}</p>
     </template>
   </div>
 </template>
@@ -223,6 +220,7 @@
  * 类型切换时给出该类型的默认配置（避免残留异类型字段被严格模型 extra=forbid 拒绝）。
  */
 import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import {
   type CalendarTriggerConfig,
@@ -230,12 +228,14 @@ import {
   type OnceTriggerConfig,
   type TriggerConfig,
 } from '@/api/weixinMarketing'
-import { isoToLocalInput, localInputToIso } from './weixinDisplay'
+import { TRIGGER_TYPE_KEYS, isoToLocalInput, localInputToIso, triggerTypeLabel } from './weixinDisplay'
 
 const props = defineProps<{
   trigger: TriggerConfig
   disabled?: boolean
 }>()
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   'update:trigger': [trigger: TriggerConfig]
@@ -260,13 +260,13 @@ function patchDatetime(field: 'run_at' | 'start_at' | 'ends_at', value: string, 
       patch({ [field]: null } as Partial<TriggerConfig>)
       datetimeError.value = ''
     } else {
-      datetimeError.value = '请填写时间'
+      datetimeError.value = t('weixinMarketing.trigger.errorTimeRequired')
     }
     return
   }
   const iso = localInputToIso(value)
   if (!iso) {
-    datetimeError.value = '时间格式不正确'
+    datetimeError.value = t('weixinMarketing.trigger.errorTimeInvalid')
     return
   }
   datetimeError.value = ''

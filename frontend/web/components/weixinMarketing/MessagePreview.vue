@@ -3,7 +3,7 @@
   <div class="rounded-lg border border-default bg-canvas p-3">
     <div class="flex items-start gap-2">
       <div class="w-8 h-8 rounded-full bg-primary-100 text-primary-700 flex items-center justify-center flex-shrink-0 text-xs font-medium">
-        机器人
+        {{ $t('weixinMarketing.preview.bot') }}
       </div>
       <div class="flex-1 min-w-0 space-y-1.5">
         <template v-if="blocks.length">
@@ -22,12 +22,12 @@
             >{{ block.url }}</a>
             <span v-else-if="block.type === 'link'" class="text-muted break-all">{{ block.url }}</span>
             <div v-else class="flex items-center gap-2 text-muted">
-              <span class="w-10 h-10 rounded border border-dashed border-default flex items-center justify-center text-xs">图</span>
-              <span class="text-xs break-all">图片素材 {{ block.asset_id }}（P4 后可预览）</span>
+              <span class="w-10 h-10 rounded border border-dashed border-default flex items-center justify-center text-xs">{{ $t('weixinMarketing.preview.imageGlyph') }}</span>
+              <span class="text-xs break-all">{{ $t('weixinMarketing.preview.imageAsset', { id: block.asset_id }) }}</span>
             </div>
           </div>
         </template>
-        <div v-else class="text-sm text-muted">暂无内容块</div>
+        <div v-else class="text-sm text-muted">{{ $t('weixinMarketing.preview.empty') }}</div>
       </div>
     </div>
   </div>
