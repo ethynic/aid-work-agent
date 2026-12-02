@@ -35,7 +35,7 @@
 | B8 | 售后/投诉/社媒 | after-sales/TicketList.vue(46)、ReturnList.vue(23)；complaint/ComplaintList.vue(4)、ComplaintStats.vue(1)；social-media/AccountPublishWorkbench.vue(85)；api/afterSales.ts、complaint.ts 甄别 | afterSales / socialMedia（complaint 复用既有 misc.complaint，零改动） | ✅ 已完成（ff21521c） |
 | B9 | 顶层通用页 | AllSessions.vue(38)、DigitalEmployeeManager.vue(35)、MyDigitalEmployees.vue(18)、UniversalLogin.vue(23)、SettingsDialog.vue(12)、PageMetaSelector.vue(11)、share/TaskResultSharePage.vue(11)、SharedReplyPage.vue(9)、BaseBusinessLayout.vue(4) | misc（既有域补 key，通用页可拆 common） | ✅ 已完成（4a1f4bcc） |
 | B10 | 通知中心 | notifications/ 下 8 个卡片+入口（WecomTaskNotifyCard 33、DingTalkNotifyCard 27、FeishuTaskNotifyCard 27、GlobalNotificationSession 15、WecomBindCallback 19、NotificationSettings 13、NotificationEntry 9、api.ts 2）、client.ts(28)、components/notifications/NotificationBell.vue(8) | notifications | ✅ 已完成（8a586a29） |
-| B11 | saas 租户前台页甄别 | 先按路由甄别 saas/ 下哪些组件用于 `/t/:tenant_id`（租户前台，A 类必处理）vs portal 专属（B 类登记豁免）；A 类命中组件逐个处理 | saasTenant（既有 saasMisc 等域补 key） | ⬜ 未开始 |
+| B11 | saas 租户前台页甄别 | 已甄别（2026-12-02）：A 类 16 组件（/t/ 路由或共享公开页），拆两轮处理——B11-1 大件 5 个（NotificationRules 142、WechatMpContent 97、OfficeSessions 45、TenantTokenUsage 47、ReplyStyleManager 47）；B11-2 其余 11 个（ResetPassword 36、TenantSettings 33、TenantLogin 28、WebSessions 28、ScreenViewerModal 15、TenantRechargeRecords 11、AbusePolicyEditor 9、ExternalCustomerService 3、TenantUserManager 3、BehaviorLogs 1 等）；portal 专属 21 组件豁免登记见 §4 | saasTenant | ⬜ 未开始 |
 | B12 | 半接组件补漏 | 已有 `$t` 但残留中文的组件：KnowledgeBase.vue(10)、AgentDefinitionManager.vue(9)、ChannelConfig.vue(18)、scheduled/TaskPlanView.vue(9)、webC/WebCChat.vue(13)、WebCService.vue(10)、aiLeadGen/ContactList(2)/LeadList(2)/useLeadGenList(2)、followup/SalesRepManager(6)/FollowupRecords(2)、chat/ChatContainer(7)/QuestionCard(6)/VideoGenParamsDialog(6)/ChatToolbar(3)/toolbar-buttons/registry(2)、MessageItem.vue(4)、AttachmentPreviewPanel.vue(12)、ChatInput.vue(1)、complaint、ui/ImageGallery(9)/DownloadFileCard(10)/LogoUpload(7)/FullscreenTextEditor(22)/FullscreenJsonViewer(13)/FullscreenPicker(5)/MyTextarea(6)/BaseModal(6)/BasePagination(2)/BaseTable(1)/HelpExpand(1)/JsonCopyButton(2)/MenuIcon(1)/AgentIcon(1)/PdfCanvasPreview(4)/FileTypeIcon(1) 等 | 复用各既有域 | ⬜ 未开始 |
 | B13 | 枚举显示映射 | api/enums.ts(58)、api/saasTenant.ts(50)、api/wecomProxy.ts(28)、api/dataSource.ts(27) 等映射表中文 label——**改组件层本地化，动核心枚举结构，放最后单独评估** | — | ⬜ 未开始 |
 
@@ -46,7 +46,7 @@
 - `composables/` 纯逻辑（useAgent 76 行多为 console 过程日志——按既有裁决长期保留且非 UI 文案；useScreenViewer、useImport、useTheme、useCreditCheck、useModalCloseGuard、useSession、useDesktopUpdater、useSubagentList 等）。
 - `router/agentRoutes.ts`（页面标题配置——由 MenuSidebar/AppHeader 渲染处统一 `$t()`，B12 核对渲染层）。
 - `platform/desktopRuntime.ts`、`app/bootstrap.ts`、`notifications/api.ts` 少量日志文案。
-- **portal 管理后台专属**（B 类豁免，暂缓）：saas/ 下经 B11 甄别确认仅 portal 使用的组件清单见 B11 批次产出。
+- **portal 管理后台专属**（B 类豁免，暂缓；2026-12-02 经路由甄别确认，共 21 个）：PortalLayout、SystemHealthMonitor、TenantMgmt、TenantRecharge、TenantActivationCodes、TenantDataSources、DbSyncSourceCard、PlatformTokenUsage、DailyCreditUsageModal、DailyCreditUsageDetailModal、WecomScheduledSendPrice、ClientUsageLogs、ErrorLogs、SystemReplyStyleManager、TraceBrowser、SessionTraces、TraceDetail、ContextCompressionManager、WechatMpPortal、RedisCacheManager、GuidesCenter。甄别依据：仅挂 `/portal` 路由（含经 TenantMgmt/PlatformTokenUsage 等父组件间接引用）；TenantLogin/ResetPassword 虽同时挂 portal 路由，但属公开登录页（租户用户也用），归 A 类
 
 ## 5. 执行纪律
 
