@@ -241,6 +241,12 @@ export default {
     deleteCopy: '删除副本',
   },
 
+  tenantSettings: {
+    defaultLanguage: '默认语言',
+    defaultLanguageZh: '中文（默认）',
+    defaultLanguageHint: '未显式选择语言的成员界面与本企业对话服务的兜底语言；已登录成员重新进入页面后生效。',
+  },
+
   agentDef: {
     title: '自定义数字员工',
     newAgent: '新建智能体',

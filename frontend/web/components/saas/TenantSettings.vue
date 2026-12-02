@@ -38,6 +38,14 @@
               <input v-model="form.contact_phone" type="tel"
                 class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400" />
             </div>
+            <div>
+              <label class="block text-sm text-default mb-1">{{ $t('saasMisc.tenantSettings.defaultLanguage') }}</label>
+              <BaseSelect v-model="form.default_locale" :disabled="saving">
+                <option value="">{{ $t('saasMisc.tenantSettings.defaultLanguageZh') }}</option>
+                <option value="en">English</option>
+              </BaseSelect>
+              <p class="mt-1 text-xs text-muted">{{ $t('saasMisc.tenantSettings.defaultLanguageHint') }}</p>
+            </div>
           </div>
 
           <div v-if="message" class="mt-4 p-3 rounded-lg text-sm"
@@ -135,6 +143,7 @@ import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
 import LogoUpload from '@/components/ui/LogoUpload.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import { getTenantInfo, updateTenantInfo, getTenantScheduler, updateTenantScheduler, updateTenantPreferences, type TenantSchedulerSettings } from '@/api/saasTenant'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 
@@ -194,7 +203,8 @@ const form = ref({
   company_name: '',
   contact_name: '',
   contact_phone: '',
-  logo_file_id: null as string | null
+  logo_file_id: null as string | null,
+  default_locale: ''
 })
 
 async function loadSettings() {
@@ -206,7 +216,8 @@ async function loadSettings() {
         company_name: res.tenant.company_name || '',
         contact_name: res.tenant.contact_name || '',
         contact_phone: res.tenant.contact_phone || '',
-        logo_file_id: res.tenant.logo_file_id || null
+        logo_file_id: res.tenant.logo_file_id || null,
+        default_locale: res.tenant.default_locale || ''
       }
     }
   } catch (e) {
@@ -221,7 +232,8 @@ async function handleSave() {
   saving.value = true
   message.value = ''
   try {
-    await updateTenantInfo(form.value)
+    // default_locale 空值传 null 清除（后端恢复 zh-CN 默认）
+    await updateTenantInfo({ ...form.value, default_locale: form.value.default_locale || null })
     message.value = '保存成功'
     messageType.value = 'success'
   } catch (e: any) {

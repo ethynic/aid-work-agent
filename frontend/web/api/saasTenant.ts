@@ -126,7 +126,7 @@ export async function getTenantInfo(): Promise<any> {
   return res.json()
 }
 
-export async function updateTenantInfo(data: { company_name?: string; contact_name?: string; contact_phone?: string; logo_file_id?: string | null }): Promise<any> {
+export async function updateTenantInfo(data: { company_name?: string; contact_name?: string; contact_phone?: string; logo_file_id?: string | null; default_locale?: string | null }): Promise<any> {
   const res = await fetch(`${API_BASE}/tenants/me`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...getSaasAuthHeader() },

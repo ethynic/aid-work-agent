@@ -239,6 +239,12 @@ export default {
     deleteCopy: 'Delete Duplicate',
   },
 
+  tenantSettings: {
+    defaultLanguage: 'Default Language',
+    defaultLanguageZh: 'Chinese (default)',
+    defaultLanguageHint: 'Fallback language for the interface of members without an explicit language preference and for conversations in this tenant; takes effect for logged-in members after they revisit the page.',
+  },
+
   agentDef: {
     title: 'Custom Digital Employees',
     newAgent: 'New Agent',

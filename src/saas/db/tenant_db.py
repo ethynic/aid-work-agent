@@ -137,12 +137,12 @@ class TenantDB:
             "company_name", "contact_name", "contact_phone",
             "initial_admin_name", "initial_admin_phone",
             "plan", "status", "tenant_type", "max_instances", "max_users", "settings",
-            "expire_at", "tenant_code", "logo_file_id",
+            "expire_at", "tenant_code", "logo_file_id", "default_locale",
         }
         updates = {}
         for k, v in kwargs.items():
-            if k == "logo_file_id":
-                # 允许 None 清空 Logo（其他字段 None 表示不更新）
+            if k in ("logo_file_id", "default_locale"):
+                # 允许 None 清空：Logo 清空图标；default_locale 清空恢复 zh-CN 默认（其他字段 None 表示不更新）
                 updates[k] = v
             elif k in allowed_fields and v is not None:
                 if k == "settings" and isinstance(v, dict):
