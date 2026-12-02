@@ -1,7 +1,7 @@
 <template>
   <BaseModal
     :model-value="modelValue"
-    :title="isEdit ? '编辑职位' : '新增职位'"
+    :title="isEdit ? $t('recruiting.job.form.editTitle') : $t('recruiting.job.form.addTitle')"
     size="xl"
     accessible
     :scrollable="true"
@@ -11,7 +11,7 @@
   >
     <template #header-extra>
       <BaseButton size="sm" :disabled="!canSubmit || submitting" @click="handleSubmit">
-        {{ submitting ? '提交中...' : '保存' }}
+        {{ submitting ? $t('recruiting.common.submitting') : $t('common.button.save') }}
       </BaseButton>
     </template>
     <div class="space-y-5 min-w-0">
@@ -21,63 +21,63 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div>
           <label for="job-name" class="form-label">
-            职位名称
+            {{ $t('recruiting.job.form.field.name') }}
             <span class="form-required">
               *
             </span>
           </label>
-          <BaseInput id="job-name" v-model="form.job_name" placeholder="如：Python 后端工程师" />
+          <BaseInput id="job-name" v-model="form.job_name" :placeholder="$t('recruiting.job.form.placeholder.name')" />
         </div>
         <div>
           <label for="job-threshold" class="form-label">
-            匹配及格线（0–100）
+            {{ $t('recruiting.job.form.field.threshold') }}
           </label>
           <BaseInput id="job-threshold" v-model="form.match_threshold" type="number" min="0" max="100" />
           <p class="text-xs text-muted mt-1">
-            简历评分 ≥ 此线记「匹配」，默认 70
+            {{ $t('recruiting.job.form.hint.threshold') }}
           </p>
         </div>
         <div>
           <label for="job-status" class="form-label">
-            职位状态
+            {{ $t('recruiting.job.form.field.status') }}
           </label>
           <BaseSelect id="job-status" v-model="form.status">
             <option value="active">
-              在招（可被选择/筛选）
+              {{ $t('recruiting.job.form.option.active') }}
             </option>
             <option value="paused">
-              暂停（仅存档）
+              {{ $t('recruiting.job.form.option.paused') }}
             </option>
           </BaseSelect>
         </div>
       </div>
       <div>
         <label for="job-notes" class="form-label">
-          职位备注
+          {{ $t('recruiting.job.detail.notes') }}
         </label>
         <textarea
           id="job-notes"
           v-model="form.notes"
           rows="2"
           class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-          placeholder="技术栈 / 团队说明等（选填）"
+          :placeholder="$t('recruiting.job.form.placeholder.notes')"
         />
       </div>
       <section aria-labelledby="job-ordinary-title" class="rounded-lg border border-default p-4 space-y-4">
         <h4 id="job-ordinary-title" class="text-sm font-medium text-default">
-          普通筛选
+          {{ $t('recruiting.job.section.ordinary') }}
         </h4>
         <p class="text-xs text-muted">
-          不勾选或范围留空表示不限；经验、学历、求职状态均可多选。
+          {{ $t('recruiting.job.form.hint.ordinary') }}
         </p>
         <fieldset v-for="field in multiFields" :key="field.key" class="min-w-0">
           <legend class="form-label">
-            {{ field.label }}（多选）
+            {{ $t(field.labelKey) }}{{ $t('recruiting.job.form.multiSuffix') }}
           </legend>
           <div class="flex flex-wrap gap-x-4 gap-y-2">
             <label class="flex items-center gap-1.5 text-sm text-default">
               <input type="checkbox" :checked="!form[field.key].length" @change="form[field.key] = []" />
-              不限
+              {{ $t('recruiting.common.unlimited') }}
             </label>
             <label v-for="option in multiOptions(field.key)" :key="option" class="flex items-center gap-1.5 text-sm text-default">
               <input
@@ -92,66 +92,66 @@
         </fieldset>
         <fieldset class="min-w-0 space-y-2">
           <legend class="form-label">
-            薪资待遇（手填范围，单位 K / 月）
+            {{ $t('recruiting.job.form.field.salaryRange') }}
           </legend>
           <div v-if="form.salary_mode === 'legacy'" class="space-y-2">
             <p class="text-xs text-warning-700">
-              旧薪资条件无法自动转换为范围，将原样保留；可清空或改为手填范围。
+              {{ $t('recruiting.job.form.hint.legacySalary') }}
             </p>
             <label for="job-legacy-salary" class="form-label">
-              兼容旧薪资条件
+              {{ $t('recruiting.job.form.field.legacySalary') }}
             </label>
             <BaseInput id="job-legacy-salary" v-model="form.salary_legacy" />
             <BaseButton size="sm" intent="secondary" @click="form.salary_mode = 'range'">
-              改为手填范围
+              {{ $t('recruiting.job.form.action.useRange') }}
             </BaseButton>
           </div>
           <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label for="job-salary-min" class="form-label">
-                薪资下限
+                {{ $t('recruiting.job.form.field.salaryMin') }}
               </label>
-              <BaseInput id="job-salary-min" v-model="form.salary_min" type="number" min="0" step="any" placeholder="不限" />
+              <BaseInput id="job-salary-min" v-model="form.salary_min" type="number" min="0" step="any" :placeholder="$t('recruiting.common.unlimited')" />
             </div>
             <div>
               <label for="job-salary-max" class="form-label">
-                薪资上限
+                {{ $t('recruiting.job.form.field.salaryMax') }}
               </label>
-              <BaseInput id="job-salary-max" v-model="form.salary_max" type="number" min="0" step="any" placeholder="不限" />
+              <BaseInput id="job-salary-max" v-model="form.salary_max" type="number" min="0" step="any" :placeholder="$t('recruiting.common.unlimited')" />
             </div>
           </div>
           <p class="text-xs text-muted">
-            可只填一端；实际 BOSS 页面仅提供档位时，执行会说明映射差异。
+            {{ $t('recruiting.job.form.hint.salaryRange') }}
           </p>
         </fieldset>
       </section>
       <section aria-labelledby="job-vip-title" class="rounded-lg border border-default p-4 space-y-4">
         <h4 id="job-vip-title" class="text-sm font-medium text-default">
-          VIP 专享筛选
+          {{ $t('recruiting.job.section.vip') }}
         </h4>
         <p class="text-xs text-warning-700">
-          可保存 VIP 筛选模板，执行取决于当前登录的 BOSS 账号会员权益。非会员会跳过高级条件；会员状态未知时会先询问。
+          {{ $t('recruiting.job.form.hint.vip') }}
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label for="job-age-min" class="form-label">
-              年龄下限（16–45 岁）
+              {{ $t('recruiting.job.form.field.ageMin') }}
             </label>
-            <BaseInput id="job-age-min" v-model="form.age_min" type="number" min="16" max="45" step="1" placeholder="不限" />
+            <BaseInput id="job-age-min" v-model="form.age_min" type="number" min="16" max="45" step="1" :placeholder="$t('recruiting.common.unlimited')" />
           </div>
           <div>
             <label for="job-age-max" class="form-label">
-              年龄上限（16–45 岁）
+              {{ $t('recruiting.job.form.field.ageMax') }}
             </label>
-            <BaseInput id="job-age-max" v-model="form.age_max" type="number" min="16" max="45" step="1" placeholder="不限" />
+            <BaseInput id="job-age-max" v-model="form.age_max" type="number" min="16" max="45" step="1" :placeholder="$t('recruiting.common.unlimited')" />
           </div>
           <div v-for="field in vipSingleFields" :key="field.key">
             <label :for="`job-vip-${field.key}`" class="form-label">
-              {{ field.label }}（单选）
+              {{ $t(field.labelKey) }}{{ $t('recruiting.job.form.singleSuffix') }}
             </label>
             <BaseSelect :id="`job-vip-${field.key}`" v-model="form[field.key]">
               <option value="">
-                不限
+                {{ $t('recruiting.common.unlimited') }}
               </option>
               <option v-for="option in requirementOptions.vip_filters?.[field.key]" :key="option" :value="option">
                 {{ option }}
@@ -161,12 +161,12 @@
         </div>
         <fieldset class="min-w-0">
           <legend class="form-label">
-            院校（多选）
+            {{ $t('recruiting.job.form.field.schools') }}{{ $t('recruiting.job.form.multiSuffix') }}
           </legend>
           <div class="flex flex-wrap gap-x-4 gap-y-2">
             <label class="flex items-center gap-1.5 text-sm text-default">
               <input type="checkbox" :checked="!form.schools.length" @change="form.schools = []" />
-              不限
+              {{ $t('recruiting.common.unlimited') }}
             </label>
             <label v-for="option in requirementOptions.vip_filters?.schools" :key="option" class="flex items-center gap-1.5 text-sm text-default">
               <input
@@ -185,15 +185,15 @@
               :disabled="!form.schools.length"
               class="mt-1 rounded border-default text-primary-600 focus:ring-primary-500/20"
             />
-            只看第一学历（第一学历为全日制本科）
+            {{ $t('recruiting.job.form.field.firstDegreeOnly') }}
           </label>
           <p v-if="!form.schools.length" class="mt-1 text-xs text-muted">
-            选择院校条件后可启用第一学历限制。
+            {{ $t('recruiting.job.form.hint.firstDegree') }}
           </p>
         </fieldset>
         <fieldset class="min-w-0">
           <legend class="form-label">
-            牛人关键词（BOSS 页面筛选，多选）
+            {{ $t('recruiting.job.form.field.bossKeywords') }}
           </legend>
           <div class="flex flex-wrap gap-x-4 gap-y-2">
             <label
@@ -214,24 +214,24 @@
       </section>
       <section aria-labelledby="job-scoring-title" class="rounded-lg border border-default p-4 space-y-3">
         <h4 id="job-scoring-title" class="text-sm font-medium text-default">
-          评分补充
+          {{ $t('recruiting.job.section.scoring') }}
         </h4>
         <div>
           <label for="job-keywords" class="form-label">
-            加分关键词（LLM 评分用，逗号分隔）
+            {{ $t('recruiting.job.form.field.keywords') }}
           </label>
-          <BaseInput id="job-keywords" v-model="form.keywords" placeholder="如：Linux, MySQL, Laravel" />
+          <BaseInput id="job-keywords" v-model="form.keywords" :placeholder="$t('recruiting.job.form.placeholder.keywords')" />
         </div>
         <div>
           <label for="job-requirements-notes" class="form-label">
-            要求备注（评分加分项说明）
+            {{ $t('recruiting.job.form.field.requirementsNotes') }}
           </label>
           <textarea
             id="job-requirements-notes"
             v-model="form.requirements_notes"
             rows="2"
             class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-            placeholder="如：接受 AI 工具深度使用者优先（选填）"
+            :placeholder="$t('recruiting.job.form.placeholder.requirementsNotes')"
           />
         </div>
       </section>
@@ -247,6 +247,7 @@
  * - 保存成功后 emit('saved', 保存后的职位详情)，由父组件决定刷新/跳转
  */
 import { ref, computed, watch, nextTick } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -276,6 +277,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
 
 // 匹配及格线默认值（与后端 DEFAULT_MATCH_THRESHOLD 一致）
 const DEFAULT_MATCH_THRESHOLD = 70
@@ -315,16 +317,16 @@ const validationError = ref('')
 const errorSummary = ref<HTMLElement>()
 const isDirty = computed(() => JSON.stringify(form.value) !== initialForm.value)
 const multiFields = [
-  { key: 'experiences' as const, label: '经验要求' },
-  { key: 'educations' as const, label: '学历要求' },
-  { key: 'job_statuses' as const, label: '求职状态' },
+  { key: 'experiences' as const, labelKey: 'recruiting.job.form.field.experiences' },
+  { key: 'educations' as const, labelKey: 'recruiting.job.form.field.educations' },
+  { key: 'job_statuses' as const, labelKey: 'recruiting.job.form.field.jobStatuses' },
 ]
 const vipSingleFields = [
-  { key: 'activity' as const, label: '活跃度' },
-  { key: 'gender' as const, label: '性别' },
-  { key: 'not_viewed' as const, label: '近期没有看过' },
-  { key: 'not_exchanged' as const, label: '是否与同事交换简历' },
-  { key: 'job_hopping' as const, label: '跳槽频率' },
+  { key: 'activity' as const, labelKey: 'recruiting.job.form.field.activity' },
+  { key: 'gender' as const, labelKey: 'recruiting.job.form.field.gender' },
+  { key: 'not_viewed' as const, labelKey: 'recruiting.job.form.field.notViewed' },
+  { key: 'not_exchanged' as const, labelKey: 'recruiting.job.form.field.notExchanged' },
+  { key: 'job_hopping' as const, labelKey: 'recruiting.job.form.field.jobHopping' },
 ]
 function multiOptions(key: 'experiences' | 'educations' | 'job_statuses'): string[] {
   const options = key === 'experiences' ? requirementOptions.value.experiences || requirementOptions.value.experience : requirementOptions.value[key] || []
@@ -368,7 +370,7 @@ async function handleSubmit() {
   try {
     requirements = buildRequirements(form.value)
   } catch (e: any) {
-    validationError.value = e.message || '请检查筛选范围'
+    validationError.value = e.message || t('recruiting.job.form.error.checkRange')
     await nextTick()
     errorSummary.value?.focus()
     return
@@ -403,7 +405,7 @@ async function handleSubmit() {
       handleResult(res, isEdit.value)
     }
   } catch (e: any) {
-    toast.error(e.message || '保存异常')
+    toast.error(e.message || t('recruiting.common.saveError'))
   } finally {
     submitting.value = false
   }
@@ -411,11 +413,11 @@ async function handleSubmit() {
 
 function handleResult(res: { success: boolean; data?: JobDetail; error?: string }, wasEdit: boolean) {
   if (res.success && res.data) {
-    toast.success(wasEdit ? '职位已更新' : '职位已创建')
+    toast.success(wasEdit ? t('recruiting.job.form.toast.updated') : t('recruiting.job.form.toast.created'))
     emit('update:modelValue', false)
     emit('saved', res.data)
   } else {
-    toast.error(res.error || '保存失败')
+    toast.error(res.error || t('recruiting.common.saveFailed'))
   }
 }
 

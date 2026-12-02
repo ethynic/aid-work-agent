@@ -18,6 +18,7 @@ import zhCNKnowledge from './locales/zh-CN/knowledge'
 import zhCNLeadGen from './locales/zh-CN/leadGen'
 import zhCNMenu from './locales/zh-CN/menu'
 import zhCNMisc from './locales/zh-CN/misc'
+import zhCNRecruiting from './locales/zh-CN/recruiting'
 import zhCNReports from './locales/zh-CN/reports'
 import zhCNSaasChannel from './locales/zh-CN/saasChannel'
 import zhCNSaasMonitor from './locales/zh-CN/saasMonitor'
@@ -136,7 +137,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
 }
 
 // saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
-const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, ...zhCNSaasMonitor }
+const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -160,7 +161,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [chat, common, errors, knowledge, leadGen, menu, misc, reports, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom, webcChat] = await Promise.all([
+  const [chat, common, errors, knowledge, leadGen, menu, misc, recruiting, reports, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom, webcChat] = await Promise.all([
     import('./locales/en/chat'),
     import('./locales/en/common'),
     import('./locales/en/errors'),
@@ -168,6 +169,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
     import('./locales/en/leadGen'),
     import('./locales/en/menu'),
     import('./locales/en/misc'),
+    import('./locales/en/recruiting'),
     import('./locales/en/reports'),
     import('./locales/en/saasChannel'),
     import('./locales/en/saasMonitor'),
@@ -184,6 +186,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   enMessages.leadGen = leadGen.default
   enMessages.menu = menu.default
   enMessages.misc = misc.default
+  enMessages.recruiting = recruiting.default
   enMessages.reports = reports.default
   enMessages.saasChannel = saasChannel.default
   enMessages.saasMisc = saasMisc.default
