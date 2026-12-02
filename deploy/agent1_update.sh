@@ -56,6 +56,21 @@ step_done() {
     LAST_TS=$NOW
 }
 
+# 发布日志（2026-12-02）：每次发布结束（成功或失败）追加一行到服务器本地日志，
+# 便于追踪发布历史。log/ 已 gitignore，不污染发布目录；写日志失败不影响发布。
+# 版本区间 = 发布前..发布后；自更新 exec 重入时经 AID_DEPLOY_ORIG_HEAD 传递
+# 真实发布前版本（重入后 HEAD 已是检出后的新版本）。
+# 注意：自更新 exec 重入不触发 EXIT trap（进程被替换），新版脚本注册自己的 trap。
+DEPLOY_LOG=/var/www/agent1/log/deploy_history.log
+deploy_log_exit() {
+    local STATUS="$1"
+    local ELAPSED=$(( $(date +%s) - START_TS ))
+    printf '%s | %s | %s | %s | %ds\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$STATUS" "${DEPLOY_REF_LABEL:-?}" \
+        "${OLD_HEAD:0:8}${OLD_HEAD:+..}${NEW_HEAD:0:8}" "$ELAPSED" >>"$DEPLOY_LOG" 2>/dev/null || true
+}
+trap 'deploy_log_exit FAILED' EXIT
+
 # compose 支持 --progress 时静默进度输出（TTY 进度帧重绘会灌出数千行发布日志）
 if docker compose up --help 2>&1 | grep -q -- '--progress'; then
     COMPOSE_QUIET=(--progress quiet)
@@ -129,7 +144,10 @@ fi
 #    不传则更新到 origin/master 最新。指定修复分支/提交用于上线前验证）
 echo "[1] 拉取代码..."
 cd "$SIM_DIR"
-echo "更新前版本: $(git log -1 --format='%cd %s' --date=format:'%Y-%m-%d %H:%M:%S')"
+# 发布前版本：自更新 exec 重入时 HEAD 已是检出后的新版本，用首次运行传入的
+# AID_DEPLOY_ORIG_HEAD 保留真实发布前版本（日志用）
+OLD_HEAD=${AID_DEPLOY_ORIG_HEAD:-$(git rev-parse HEAD)}
+echo "更新前版本: $(git log -1 --format='%cd %s' --date=format:'%Y-%m-%d %H:%M:%S' "$OLD_HEAD")"
 git fetch --all --quiet
 if [ -n "$1" ]; then
     if ! git cat-file -e "$1^{commit}" 2>/dev/null; then
@@ -141,6 +159,8 @@ else
     TARGET_REF="origin/master"
 fi
 git reset --hard "$TARGET_REF"
+NEW_HEAD=$(git rev-parse HEAD)
+DEPLOY_REF_LABEL="ref=$TARGET_REF"
 echo "更新后版本: $(git log -1 --format='%cd %s' --date=format:'%Y-%m-%d %H:%M:%S')"
 # 自更新重入：脚本文件随本次检出变化 -> exec 新版（重入后再比较必然相同，
 # 且 AID_DEPLOY_RERUN 守卫兜底，不会死循环）
@@ -148,7 +168,7 @@ NEW_SELF_HASH=$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1 || true)
 if [ "${AID_DEPLOY_RERUN:-0}" != "1" ] && [ -n "$SCRIPT_SELF_HASH" ] \
    && [ "$NEW_SELF_HASH" != "$SCRIPT_SELF_HASH" ]; then
     echo "[1.2] 发布脚本已随本次更新变化，exec 重启以执行新版脚本（仅重入一次）..."
-    AID_DEPLOY_RERUN=1 exec bash "$SCRIPT_PATH" "$@"
+    AID_DEPLOY_RERUN=1 AID_DEPLOY_ORIG_HEAD="$OLD_HEAD" exec bash "$SCRIPT_PATH" "$@"
 fi
 
 # 1.1 清除 Python 字节码缓存（避免旧代码运行；rsync 同步可能留下 root 属主残留，用 sudo）
@@ -334,6 +354,10 @@ echo "=========================================="
 ELAPSED=$(( $(date +%s) - START_TS ))
 echo "总耗时: $(( ELAPSED / 60 )) 分 $(( ELAPSED % 60 )) 秒"
 echo "分段耗时: $TIMING_LIST | 总计 ${ELAPSED}s"
+
+# 发布成功：撤销失败 trap，避免双写
+trap - EXIT
+deploy_log_exit SUCCESS
 }
 
 { main "$@"; exit $?; }
