@@ -11,6 +11,7 @@
  */
 import { createI18n } from 'vue-i18n'
 
+import zhCNAfterSales from './locales/zh-CN/afterSales'
 import zhCNChat from './locales/zh-CN/chat'
 import zhCNCommon from './locales/zh-CN/common'
 import zhCNConnections from './locales/zh-CN/connections'
@@ -23,6 +24,7 @@ import zhCNRecruiting from './locales/zh-CN/recruiting'
 import zhCNReports from './locales/zh-CN/reports'
 import zhCNSaasChannel from './locales/zh-CN/saasChannel'
 import zhCNSaasMonitor from './locales/zh-CN/saasMonitor'
+import zhCNSocialMedia from './locales/zh-CN/socialMedia'
 import zhCNSaasMisc from './locales/zh-CN/saasMisc'
 import zhCNTravel from './locales/zh-CN/travel'
 import zhCNTasks from './locales/zh-CN/tasks'
@@ -141,7 +143,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
 }
 
 // saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
-const zhCNMessages = { chat: zhCNChat, common: zhCNCommon, connections: zhCNConnections, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, weixinMarketing: zhCNWeixinMarketing, weixinConversation: zhCNWeixinConversation, videoAgent: zhCNVideoAgent, ...zhCNSaasMonitor }
+const zhCNMessages = { afterSales: zhCNAfterSales, chat: zhCNChat, common: zhCNCommon, connections: zhCNConnections, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, socialMedia: zhCNSocialMedia, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, weixinMarketing: zhCNWeixinMarketing, weixinConversation: zhCNWeixinConversation, videoAgent: zhCNVideoAgent, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -165,7 +167,8 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [chat, common, connections, errors, knowledge, leadGen, menu, misc, recruiting, reports, saasChannel, saasMonitor, saasMisc, tasks, travel, wecom, webcChat, weixinMarketing, weixinConversation, videoAgent] = await Promise.all([
+  const [afterSales, chat, common, connections, errors, knowledge, leadGen, menu, misc, recruiting, reports, saasChannel, saasMonitor, saasMisc, socialMedia, tasks, travel, wecom, webcChat, weixinMarketing, weixinConversation, videoAgent] = await Promise.all([
+    import('./locales/en/afterSales'),
     import('./locales/en/chat'),
     import('./locales/en/common'),
     import('./locales/en/connections'),
@@ -179,6 +182,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
     import('./locales/en/saasChannel'),
     import('./locales/en/saasMonitor'),
     import('./locales/en/saasMisc'),
+    import('./locales/en/socialMedia'),
     import('./locales/en/tasks'),
     import('./locales/en/travel'),
     import('./locales/en/wecom'),
@@ -187,6 +191,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
     import('./locales/en/weixinConversation'),
     import('./locales/en/videoAgent'),
   ])
+  enMessages.afterSales = afterSales.default
   enMessages.chat = chat.default
   enMessages.common = common.default
   enMessages.connections = connections.default
@@ -199,6 +204,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   enMessages.reports = reports.default
   enMessages.saasChannel = saasChannel.default
   enMessages.saasMisc = saasMisc.default
+  enMessages.socialMedia = socialMedia.default
   enMessages.tasks = tasks.default
   enMessages.travel = travel.default
   enMessages.wecom = wecom.default
