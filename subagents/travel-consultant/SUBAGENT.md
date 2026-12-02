@@ -1,6 +1,10 @@
 ---
 name: 旅游咨询顾问
 description: 通用旅游行业 AI 顾问，提供行程建议、费用咨询和报价服务。人设和风格由租户 extra.md 定制。
+name_i18n:
+  en: Travel Consultant
+description_i18n:
+  en: General travel industry AI consultant providing itinerary advice, cost consultation and quotation services. Persona and style are customized by the tenant extra.md.
 version: 3.1.0
 author: system
 capabilities:
@@ -48,26 +52,32 @@ recap:
 business_pages:
   - id: vehicles
     title: 车辆价格
+    title_i18n: {en: Vehicle Prices}
     icon: "M3 17h2l1-4h12l1 4h2v-3l-2-5a2 2 0 00-1.9-1.4H6.9A2 2 0 005 5L3 9v8zM7 17a1.5 1.5 0 100 3 1.5 1.5 0 000-3zM17 17a1.5 1.5 0 100 3 1.5 1.5 0 000-3z"
     route: /travel-consultant/vehicles
   - id: attractions
     title: 景点门票
+    title_i18n: {en: Attractions}
     icon: "M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6"
     route: /travel-consultant/attractions
   - id: hotels
     title: 酒店房型
+    title_i18n: {en: Hotel Rooms}
     icon: "M3 18v-6a2 2 0 012-2h14a2 2 0 012 2v6M3 18h18M3 18v3M21 18v3M7 10V6a1 1 0 011-1h2a1 1 0 011 1v4"
     route: /travel-consultant/hotels
   - id: meals
     title: 餐标价格
+    title_i18n: {en: Meal Prices}
     icon: "M5 3v18M5 3h10a4 4 0 014 4v0a4 4 0 01-4 4H5M19 3v18"
     route: /travel-consultant/meals
   - id: guides
     title: 导游费用
+    title_i18n: {en: Guide Fees}
     icon: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21v-1a6 6 0 016-6h4a6 6 0 016 6v1"
     route: /travel-consultant/guides
   - id: fees
     title: 其他费用
+    title_i18n: {en: Other Fees}
     icon: "M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"
     route: /travel-consultant/fees
 context:

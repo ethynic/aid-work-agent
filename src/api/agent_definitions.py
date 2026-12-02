@@ -30,6 +30,9 @@ class CreateDefinitionRequest(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=100, description="智能体唯一标识")
     name: str = Field(..., min_length=1, max_length=100, description="显示名称")
     description: Optional[str] = None
+    # 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}），展示层 fallback 见 agent_name_resolver
+    name_i18n: Optional[Dict[str, str]] = None
+    description_i18n: Optional[Dict[str, str]] = None
     system_prompt: str = Field(..., min_length=1, description="System Prompt 内容")
     version: str = "1.0.0"
     author: Optional[str] = None
@@ -54,6 +57,9 @@ class CreateDefinitionRequest(BaseModel):
 class UpdateDefinitionRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
+    # 名称/简介多语言映射（exclude_unset 语义：未传=不改，显式 null=清除）
+    name_i18n: Optional[Dict[str, str]] = None
+    description_i18n: Optional[Dict[str, str]] = None
     version: Optional[str] = None
     author: Optional[str] = None
     triggers: Optional[Dict[str, Any]] = None
@@ -208,6 +214,8 @@ async def create_definition(request: Request, body: CreateDefinitionRequest):
             name=body.name,
             system_prompt=body.system_prompt,
             description=body.description,
+            name_i18n=body.name_i18n,
+            description_i18n=body.description_i18n,
             version=body.version,
             author=body.author,
             triggers=body.triggers,

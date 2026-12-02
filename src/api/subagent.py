@@ -90,6 +90,11 @@ async def list_subagents(request: Request):
                 "agent_id": "main",
                 "name": "CEO智能体",
                 "description": "系统主智能体，具备通用能力和工具",
+                "name_i18n": {"zh-CN": "CEO智能体", "en": "CEO Agent"},
+                "description_i18n": {
+                    "zh-CN": "系统主智能体，具备通用能力和工具",
+                    "en": "System main agent with general-purpose capabilities and tools",
+                },
                 "type": "builtin",
                 "business_pages": []
             })
@@ -348,6 +353,11 @@ async def get_subagent_detail(request: Request, agent_id: str):
                 "agent_id": "main",
                 "name": "CEO智能体",
                 "description": "系统主智能体，具备通用能力和工具",
+                "name_i18n": {"zh-CN": "CEO智能体", "en": "CEO Agent"},
+                "description_i18n": {
+                    "zh-CN": "系统主智能体，具备通用能力和工具",
+                    "en": "System main agent with general-purpose capabilities and tools",
+                },
                 "version": "1.0.0",
                 "author": "system",
                 "triggers": {},
@@ -368,6 +378,8 @@ async def get_subagent_detail(request: Request, agent_id: str):
             "agent_id": config.dir_name or agent_id,
             "name": config.name,
             "description": config.description,
+            "name_i18n": getattr(config, "name_i18n", None),
+            "description_i18n": getattr(config, "description_i18n", None),
             "version": config.version,
             "author": config.author,
             "triggers": config.triggers,

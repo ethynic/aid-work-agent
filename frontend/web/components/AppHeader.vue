@@ -111,6 +111,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { AgentItem } from '@/api/saasPermissions'
+import { localizedText } from '@/utils/agentName'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
 import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
 import { useI18n } from 'vue-i18n'
@@ -182,10 +183,11 @@ const currentSubagentName = computed(() => {
 })
 
 // TODO: 临时修改 - 屏蔽实例并发控制
-// 优先显示智能体名称而不是实例名称（后端返回的智能体列表不包含instance_name等字段）
-// 未来需要恢复为优先显示实例名称
+// 显示名：多语言映射（后端已收口 fallback 链）按 locale 取值；
+// 原文兜底顺序与侧栏一致（display_name 租户覆盖优先，最后回 agent_id）
 function getAgentDisplayName(agent: AgentItem): string {
-  return agent.name || agent.display_name || agent.instance_name || agent.agent_id
+  const base = agent.display_name || agent.instance_name || agent.name || agent.agent_id
+  return localizedText(base, agent.name_i18n)
 }
 
 // 判断是否为当前选中

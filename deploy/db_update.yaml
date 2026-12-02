@@ -5051,3 +5051,11 @@
     ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT;
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS default_locale TEXT;
     ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS default_locale TEXT;
+
+- datetime: "2026-12-02 10:00:00"
+  remark: "多语言支持 P1：数字员工名称/简介多语言——subagent_definitions 新增 name_i18n/description_i18n（平台层译名，管理后台可编辑）、tenant_agent_instances 新增 display_name_i18n/description_i18n（租户覆盖译名）；JSONB 形如 {\"zh-CN\": \"...\", \"en\": \"...\"}，缺该 locale 时按 fallback 链回落原文"
+  statements: |
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS name_i18n JSONB;
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS display_name_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS description_i18n JSONB;

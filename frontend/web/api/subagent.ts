@@ -21,12 +21,20 @@ export interface BusinessPage {
   title: string
   icon: string
   route: string
+  /** 业务菜单名称多语言映射（{"en": "..."}），展示时按 locale 取值，缺回落 title */
+  title_i18n?: Record<string, string>
 }
+
+/** 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}），后端已收口 fallback 链 */
+export type I18nTextMap = Record<string, string>
 
 export interface SubagentListItem {
   agent_id: string
   name: string
   description: string
+  /** 名称/简介多语言映射（含租户覆盖合并与 fallback），展示用 localizedText() 取值 */
+  name_i18n?: I18nTextMap
+  description_i18n?: I18nTextMap
   type: 'builtin' | 'custom' | 'tenant_instance'
   business_pages?: BusinessPage[]
   // 实例相关字段（租户模式下返回实例时包含）
@@ -46,6 +54,8 @@ export interface SubagentDetail {
   agent_id: string
   name: string
   description: string
+  name_i18n?: I18nTextMap
+  description_i18n?: I18nTextMap
   version: string
   author: string
   triggers: Record<string, any>

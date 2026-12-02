@@ -456,6 +456,7 @@ import { notificationRequest } from '@/notifications/api'
 import { uploadFile } from '@/api/agent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useSubagentList } from '@/composables/useSubagentList'
+import { agentDisplayName } from '@/utils/agentName'
 import { renderMarkdown } from '@/utils/markdown'
 import { progressMessages } from '@/utils/runnerMessages'
 import type { ImageRef } from '@/types'
@@ -551,7 +552,8 @@ const profileLabel = computed(() => {
   if (!profile || profile === 'main') return t('tasks.taskPlan.mainAgent')
   const matched = availableSubagents.value.find(agent =>
     agent.agent_id === profile || agent.subagent_type === profile || agent.instance_id === profile)
-  return matched?.display_name || matched?.name || profile
+  if (!matched) return profile
+  return agentDisplayName(matched)
 })
 
 const notificationRuleLabel = computed(() => {

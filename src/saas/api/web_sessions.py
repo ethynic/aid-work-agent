@@ -16,7 +16,7 @@ from loguru import logger
 
 from src.saas.api.tenant_auth import require_admin
 from src.db.models import SessionDB, UserDB
-from src.saas.services.agent_name_resolver import resolve_agent_names
+from src.saas.services.agent_name_resolver import resolve_agent_names, resolve_agent_name_i18n_maps
 
 router = APIRouter(prefix="/api/saas/web-sessions", tags=["网页端会话"])
 
@@ -77,6 +77,7 @@ async def list_user_web_session_agents(request: Request, user_id: str):
         rows = UserDB.get_user_session_agent_counts(user_id=user_id, tenant_id=tenant_id)
         agent_ids = [r["subagent_id"] for r in rows if r["subagent_id"]]
         name_map = resolve_agent_names(tenant_id, agent_ids)
+        i18n_map = resolve_agent_name_i18n_maps(tenant_id, agent_ids)
 
         agents = []
         for r in rows:
@@ -85,12 +86,14 @@ async def list_user_web_session_agents(request: Request, user_id: str):
                 agents.append({
                     "agent_id": sid,
                     "agent_name": name_map.get(sid, sid),
+                    "agent_name_i18n": i18n_map.get(sid),
                     "session_count": r["session_count"],
                 })
             else:
                 agents.insert(0, {
                     "agent_id": "master",
                     "agent_name": "主智能体",
+                    "agent_name_i18n": {"zh-CN": "主智能体", "en": "Main Agent"},
                     "session_count": r["session_count"],
                 })
         return {"success": True, "agents": agents}
@@ -150,9 +153,11 @@ async def get_user_web_sessions(
         # 批量反查智能体名称（查不到时回退 agent_id，避免前端误显示为「主智能体」）
         agent_ids = [s["subagent_id"] for s in result["sessions"] if s.get("subagent_id")]
         name_map = resolve_agent_names(tenant_id, agent_ids)
+        i18n_map = resolve_agent_name_i18n_maps(tenant_id, agent_ids)
         for s in result["sessions"]:
             if s.get("subagent_id"):
                 s["subagent_name"] = name_map.get(s["subagent_id"], s["subagent_id"])
+                s["subagent_name_i18n"] = i18n_map.get(s["subagent_id"])
 
         return {"success": True, **result}
     except HTTPException:

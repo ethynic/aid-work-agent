@@ -251,7 +251,7 @@
         >
           <div class="flex items-center gap-3">
             <MenuIcon icon="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
-            <span>{{ group.subagent.display_name || group.subagent.name }}</span>
+            <span>{{ agentDisplayName(group.subagent) }}</span>
           </div>
           <svg
             :class="['w-4 h-4 transition-transform', activeFlyout === group.subagent.agent_id ? 'rotate-90' : '']"
@@ -811,8 +811,9 @@
           ]"
           @click="navigateToBusinessPage(page, activeFlyout!); closeFlyout()"
         >
-          <BusinessPageIcon :title="page.title" />
-          <span>{{ page.title }}</span>
+          <!-- 图标匹配用原始 route（迁移自 title 关键字，翻译不破坏匹配）；显示用译名 -->
+          <BusinessPageIcon :route="page.route" :title="page.title" />
+          <span>{{ businessPageTitle(page) }}</span>
         </div>
       </template>
     </div>
@@ -877,6 +878,7 @@ import { useI18n } from 'vue-i18n'
 import SettingsDialog from './SettingsDialog.vue'
 import MenuIcon from './ui/MenuIcon.vue'
 import BusinessPageIcon from './ui/BusinessPageIcon.vue'
+import { agentDisplayName, businessPageTitle } from '@/utils/agentName'
 
 import type { SubagentListItem, BusinessPage } from '@/api/subagent'
 

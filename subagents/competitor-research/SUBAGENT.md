@@ -1,6 +1,10 @@
 ---
 name: 竞品研究专家
 description: 基于深度搜索研究竞品，生成可预览的 HTML 竞品分析报告
+name_i18n:
+  en: Competitor Research Specialist
+description_i18n:
+  en: Researches competitors via deep search and generates previewable HTML competitive analysis reports.
 version: 1.0.0
 author: system
 capabilities:

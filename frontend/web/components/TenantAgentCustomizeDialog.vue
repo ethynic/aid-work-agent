@@ -4,9 +4,24 @@
       <!-- 基础信息 -->
       <section>
         <h4 class="text-sm font-semibold text-default mb-2">{{ $t('saasMisc.customize.basic') }}</h4>
-        <div>
-          <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.displayName') }}</label>
-          <BaseInput v-model="form.display_name" size="sm" class="w-1/4 min-w-56" :placeholder="$t('saasMisc.customize.displayNamePlaceholder')" :disabled="saving" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.displayName') }}</label>
+            <BaseInput v-model="form.display_name" size="sm" class="w-full" :placeholder="$t('saasMisc.customize.displayNamePlaceholder')" :disabled="saving" />
+          </div>
+          <div>
+            <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.displayNameEn') }}</label>
+            <BaseInput v-model="form.display_name_en" size="sm" class="w-full" :placeholder="$t('saasMisc.customize.displayNameEnPlaceholder')" :disabled="saving" />
+            <p class="text-[11px] text-muted mt-1">{{ $t('saasMisc.customize.nameI18nHint') }}</p>
+          </div>
+          <div>
+            <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.description') }}</label>
+            <BaseInput v-model="form.description" size="sm" class="w-full" :placeholder="$t('saasMisc.customize.descriptionPlaceholder')" :disabled="saving" />
+          </div>
+          <div>
+            <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.descriptionEn') }}</label>
+            <BaseInput v-model="form.description_en" size="sm" class="w-full" :placeholder="$t('saasMisc.customize.descriptionEnPlaceholder')" :disabled="saving" />
+          </div>
         </div>
         <div class="mt-4">
           <label class="text-xs text-muted mb-1 block">{{ $t('saasMisc.customize.defaultLanguage') }}</label>
@@ -402,6 +417,9 @@ onUnmounted(() => {
 
 const form = ref({
   display_name: '',
+  display_name_en: '',
+  description: '',
+  description_en: '',
   extra_prompt: '',
   greeting_summary: '',
   llm_provider: '',
@@ -501,6 +519,9 @@ async function loadInstance() {
   isCopy.value = inst ? inst.is_copy : !!props.isCopyInstance
   form.value = {
     display_name: inst?.display_name || '',
+    display_name_en: inst?.display_name_i18n?.en || '',
+    description: inst?.description || '',
+    description_en: inst?.description_i18n?.en || '',
     extra_prompt: inst?.extra_prompt || '',
     greeting_summary: inst?.greeting_summary || '',
     llm_provider: inst?.llm_provider || '',
@@ -644,6 +665,14 @@ async function handleSave() {
     await updateTenantAgentInstance(props.agentId, {
       // 空串=清除覆盖恢复继承；null=不改（后端契约）
       display_name: form.value.display_name.trim(),
+      // 名称/简介译名：有值写 {en}；空 = 清除覆盖回落平台译名（null=不改不可达，始终携带）
+      display_name_i18n: form.value.display_name_en.trim()
+        ? { en: form.value.display_name_en.trim() }
+        : null,
+      description: form.value.description.trim(),
+      description_i18n: form.value.description_en.trim()
+        ? { en: form.value.description_en.trim() }
+        : null,
       extra_prompt: form.value.extra_prompt,
       greeting_summary: form.value.greeting_summary.trim(),
       greeting_prompts: prompts,
@@ -760,6 +789,9 @@ function handleClose() {
 function resetForm() {
   form.value = {
     display_name: '',
+    display_name_en: '',
+    description: '',
+    description_en: '',
     extra_prompt: '',
     greeting_summary: '',
     llm_provider: '',

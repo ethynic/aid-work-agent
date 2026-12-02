@@ -1,6 +1,10 @@
 ---
 name: AI系统助手
 description: 通过接口代填第三方系统表单（客户信息、跟进记录等），面向内部员工，写前确认、写后回执
+name_i18n:
+  en: AI System Assistant
+description_i18n:
+  en: Fills third-party system forms via APIs on behalf of employees (customer info, follow-up records, etc.), with confirmation before writing and receipts after writing.
 version: 1.1.0
 author: system
 capabilities:

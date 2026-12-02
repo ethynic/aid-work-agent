@@ -40,6 +40,10 @@ class UpdateInstanceRequest(BaseModel):
     前端在租户开关开启时总是同时携带两字段。"""
     display_name: Optional[str] = Field(None, max_length=100)
     description: Optional[str] = Field(None, max_length=500)
+    # 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}）；出现在请求体中即视为更新，
+    # null/空 dict = 清除覆盖（回落平台译名，fallback 链见 agent_name_resolver）
+    display_name_i18n: Optional[Dict[str, str]] = None
+    description_i18n: Optional[Dict[str, str]] = None
     extra_prompt: Optional[str] = None
     greeting_summary: Optional[str] = Field(None, max_length=500)
     greeting_prompts: Optional[List[Dict[str, str]]] = None
@@ -107,6 +111,8 @@ def _row_to_item(row: Dict[str, Any]) -> Dict[str, Any]:
         "base_source": row.get("base_source"),
         "display_name": row.get("display_name"),
         "description": row.get("description"),
+        "display_name_i18n": row.get("display_name_i18n"),
+        "description_i18n": row.get("description_i18n"),
         "extra_prompt": row.get("extra_prompt"),
         "greeting_summary": row.get("greeting_summary"),
         "greeting_prompts": row.get("greeting_prompts"),
@@ -161,6 +167,10 @@ async def update_instance(agent_id: str, body: UpdateInstanceRequest, admin: dic
             overrides["display_name"] = body.display_name.strip() or None
         if body.description is not None:
             overrides["description"] = body.description.strip() or None
+        # 译名字段用 model_fields_set 判定「出现在请求体中」，支持空 dict 显式清除覆盖
+        for i18n_field in ("display_name_i18n", "description_i18n"):
+            if i18n_field in body.model_fields_set:
+                overrides[i18n_field] = getattr(body, i18n_field)
         extra_prompt_value: Optional[str] = None
         extra_prompt_stripped: str = ""
         if body.extra_prompt is not None:

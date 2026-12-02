@@ -1,6 +1,10 @@
 ---
 name: AI投诉处理专员
 description: 专业受理客户投诉，智能分类，快速响应安抚，推荐解决方案，升级预警
+name_i18n:
+  en: AI Complaint Handling Specialist
+description_i18n:
+  en: Professionally handles customer complaints with intelligent classification, rapid response and reassurance, solution recommendations and escalation alerts.
 version: 1.0.0
 author: system
 capabilities:
@@ -36,10 +40,12 @@ context:
 business_pages:
   - id: complaint-list
     title: 投诉记录
+    title_i18n: {en: Complaints}
     icon: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"
     route: /complaint/list
   - id: complaint-stats
     title: 投诉统计
+    title_i18n: {en: Complaint Stats}
     icon: "M3 21h18M6 17V9M11 17V5M16 17v-4M21 17v-7"
     route: /complaint/stats
 ---

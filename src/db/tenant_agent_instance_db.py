@@ -17,16 +17,21 @@ from src.db.database import get_db_connection
 
 _COLUMNS = (
     "id, tenant_id, agent_id, base_agent_id, base_source, display_name, description, "
+    "display_name_i18n, description_i18n, "
     "extra_prompt, greeting_summary, greeting_prompts, llm_provider, default_locale, "
     "status, created_by, created_at, updated_at"
 )
 
 # 允许租户覆盖的字段（update_overrides 白名单，表无工具列即天然不可覆盖）。
 # llm_provider 为 JSONB（pack_llm_config 形态），租户是否可写由 API 层按租户开关把关；
-# default_locale 为该实例的默认服务语言（BCP 47：zh-CN/en），NULL 跟随租户默认
+# default_locale 为该实例的默认服务语言（BCP 47：zh-CN/en），NULL 跟随租户默认；
+# *_i18n 为名称/简介的多语言映射（{"zh-CN": "...", "en": "..."}），展示层 fallback 见
+# src/saas/services/agent_name_resolver.py
 OVERRIDABLE_FIELDS = (
     "display_name",
     "description",
+    "display_name_i18n",
+    "description_i18n",
     "extra_prompt",
     "greeting_summary",
     "greeting_prompts",
@@ -34,26 +39,23 @@ OVERRIDABLE_FIELDS = (
     "default_locale",
 )
 
+# JSONB 字段（update_overrides 与 _row_to_dict 统一按此做 Json 包装/反序列化兜底）
+_JSONB_FIELDS = ("greeting_prompts", "llm_provider", "display_name_i18n", "description_i18n")
+
 
 def _row_to_dict(row) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     data = dict(row)
     # JSONB 由 psycopg2 自动反序列化，此处仅兜底字符串形态
-    gp = data.get("greeting_prompts")
-    if isinstance(gp, str):
-        import json
-        try:
-            data["greeting_prompts"] = json.loads(gp)
-        except (json.JSONDecodeError, TypeError):
-            data["greeting_prompts"] = None
-    lp = data.get("llm_provider")
-    if isinstance(lp, str):
-        import json
-        try:
-            data["llm_provider"] = json.loads(lp)
-        except (json.JSONDecodeError, TypeError):
-            data["llm_provider"] = None
+    import json
+    for f in _JSONB_FIELDS:
+        v = data.get(f)
+        if isinstance(v, str):
+            try:
+                data[f] = json.loads(v)
+            except (json.JSONDecodeError, TypeError):
+                data[f] = None
     return data
 
 
@@ -95,6 +97,8 @@ class TenantAgentInstanceDB:
         base_source: Optional[str] = None,
         display_name: Optional[str] = None,
         description: Optional[str] = None,
+        display_name_i18n: Optional[Dict[str, str]] = None,
+        description_i18n: Optional[Dict[str, str]] = None,
         extra_prompt: Optional[str] = None,
         greeting_summary: Optional[str] = None,
         greeting_prompts: Optional[List[Dict[str, str]]] = None,
@@ -108,12 +112,16 @@ class TenantAgentInstanceDB:
                 cursor.execute(
                     f"""INSERT INTO tenant_agent_instances
                        (tenant_id, agent_id, base_agent_id, base_source, display_name,
-                        description, extra_prompt, greeting_summary, greeting_prompts, default_locale, created_by)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        description, display_name_i18n, description_i18n,
+                        extra_prompt, greeting_summary, greeting_prompts, default_locale, created_by)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        RETURNING {_COLUMNS}""",
                     (
                         tenant_id, agent_id, base_agent_id, base_source, display_name,
-                        description, extra_prompt, greeting_summary,
+                        description,
+                        psycopg2.extras.Json(display_name_i18n) if display_name_i18n is not None else None,
+                        psycopg2.extras.Json(description_i18n) if description_i18n is not None else None,
+                        extra_prompt, greeting_summary,
                         psycopg2.extras.Json(greeting_prompts) if greeting_prompts is not None else None,
                         default_locale,
                         created_by,
@@ -137,9 +145,7 @@ class TenantAgentInstanceDB:
         for f in fields:
             sets.append(f"{f} = %s")
             value = overrides[f]
-            if f == "greeting_prompts":
-                value = psycopg2.extras.Json(value) if value is not None else None
-            elif f == "llm_provider":
+            if f in _JSONB_FIELDS:
                 value = psycopg2.extras.Json(value) if value is not None else None
             params.append(value)
         sets.append("updated_at = CURRENT_TIMESTAMP")

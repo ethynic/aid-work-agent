@@ -240,6 +240,7 @@ import {
 } from '@/api/workOutcomes'
 import { formatDateTimeWithSeconds as formatDate } from '@/utils/date'
 import { listSubagents } from '@/api/subagent'
+import { agentDisplayName } from '@/utils/agentName'
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const { t } = useI18n()
@@ -413,7 +414,7 @@ async function loadSubagentNames() {
     const res = await listSubagents()
     const map: Record<string, string> = {}
     for (const sa of res.data) {
-      map[sa.agent_id] = sa.display_name || sa.instance_name || sa.name
+      map[sa.agent_id] = agentDisplayName(sa)
     }
     subagentNameMap.value = map
   } catch (e: any) {

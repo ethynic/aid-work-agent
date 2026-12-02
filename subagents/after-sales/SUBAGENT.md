@@ -1,6 +1,10 @@
 ---
 name: 在线电商客服
 description: 处理用户的订单查询、退换货、商品使用问题等售后服务
+name_i18n:
+  en: Online E-commerce Support
+description_i18n:
+  en: Handles order inquiries, returns and exchanges, product usage issues and other after-sales services.
 version: 1.0.0
 author: system
 capabilities:
@@ -38,10 +42,12 @@ context:
 business_pages:
   - id: tickets
     title: 售后工单
+    title_i18n: {en: Tickets}
     icon: "M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16zM3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"
     route: /after-sales/tickets
   - id: returns
     title: 退换货记录
+    title_i18n: {en: Returns}
     icon: "M3 7v6h6M21 17a9 9 0 11-3-6.7L21 13M21 7v6h-6"
     route: /after-sales/returns
 ---

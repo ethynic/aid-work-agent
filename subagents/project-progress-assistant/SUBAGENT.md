@@ -1,6 +1,10 @@
 ---
 name: 项目进度管理
 description: 多项目进度归集与 AI 看板智能体，把散落在周报/月报/会议纪要/验收单/邮件/聊天记录/Excel 台账等任意格式汇报材料里的项目进度，统一抽取研判为「超时 / 正常 / 延误」三态，生成总体总结与离线单文件项目看板，支持增量录入回流更新
+name_i18n:
+  en: Project Progress Tracker
+description_i18n:
+  en: Multi-project progress aggregation and AI dashboard agent. Extracts progress scattered in weekly and monthly reports, meeting minutes, acceptance forms, emails, chat records and Excel ledgers into on-time, normal or delayed statuses, generating overall summaries and an offline single-file project dashboard with incremental updates.
 version: 1.0.0
 author: system
 capabilities:

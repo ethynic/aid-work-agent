@@ -31,6 +31,8 @@ class SubagentDefinitionDB:
         agent_id: str,
         name: str,
         description: Optional[str] = None,
+        name_i18n: Optional[Dict[str, str]] = None,
+        description_i18n: Optional[Dict[str, str]] = None,
         version: str = "1.0.0",
         author: Optional[str] = None,
         triggers: Optional[dict] = None,
@@ -57,7 +59,8 @@ class SubagentDefinitionDB:
             try:
                 cursor.execute("""
                     INSERT INTO subagent_definitions (
-                        id, agent_id, name, description, version, author,
+                        id, agent_id, name, description, name_i18n, description_i18n,
+                        version, author,
                         triggers, tools, skills, context,
                         delegatable_to, allow_delegation,
                         llm_provider, reply_style, business_pages, knowledge_sources,
@@ -65,6 +68,7 @@ class SubagentDefinitionDB:
                         created_by, updated_by
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s,
+                        %s, %s,
                         %s, %s, %s, %s,
                         %s, %s,
                         %s, %s, %s, %s,
@@ -72,7 +76,9 @@ class SubagentDefinitionDB:
                         %s, %s
                     )
                 """, (
-                    row_id, agent_id, name, description, version, author,
+                    row_id, agent_id, name, description,
+                    _json(name_i18n), _json(description_i18n),
+                    version, author,
                     _json(triggers or {}),
                     _json(tools or {}), _json(skills or {}),
                     _json(context or {}),
@@ -172,7 +178,8 @@ class SubagentDefinitionDB:
         has_llm_override = "llm_provider" in kwargs or "llm_model_codes" in kwargs
 
         allowed = {
-            "name", "description", "version", "author",
+            "name", "description", "name_i18n", "description_i18n",
+            "version", "author",
             "triggers", "tools", "skills", "context",
             "delegatable_to", "allow_delegation",
             "reply_style", "business_pages",
@@ -185,6 +192,7 @@ class SubagentDefinitionDB:
             "triggers", "tools", "skills", "context",
             "delegatable_to", "business_pages", "knowledge_sources",
             "chat_toolbar", "recap",
+            "name_i18n", "description_i18n",
         }
         updates = {}
         for k, v in kwargs.items():

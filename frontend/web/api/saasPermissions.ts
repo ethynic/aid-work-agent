@@ -44,6 +44,9 @@ export interface AgentItem {
   agent_id: string
   name: string
   description: string
+  /** 名称/简介多语言映射（后端已收口 fallback 链），展示用 localizedText() 取值 */
+  name_i18n?: Record<string, string>
+  description_i18n?: Record<string, string>
   type: 'builtin' | 'custom' | 'tenant_instance'
   business_pages?: any[]
   // 实例相关字段（租户模式下返回实例时包含）

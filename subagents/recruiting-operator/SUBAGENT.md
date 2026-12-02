@@ -1,6 +1,10 @@
 ---
 name: 招聘操作智能体
 description: 在用户本机已登录 BOSS 直聘的 Chrome 上执行招聘操作（筛选、打招呼、接收简历、标记不合适、约面试演示），并可经同一 Runtime 收发企业微信消息（文本/图片/文件/读会话）
+name_i18n:
+  en: Recruiting Operator Agent
+description_i18n:
+  en: Performs recruiting operations (screening, greetings, receiving resumes, marking unfit, scheduling interview demos) on the user's locally logged-in BOSS Zhipin Chrome, and exchanges WeCom messages (text, images, files, session reading) via the same Runtime.
 version: 1.0.0
 author: system
 capabilities:
@@ -87,10 +91,12 @@ skills:
 business_pages:
   - id: resumes
     title: 简历库
+    title_i18n: {en: Resumes}
     icon: "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
     route: /recruiting-operator/resumes
   - id: jobs
     title: 职位管理
+    title_i18n: {en: Jobs}
     icon: "M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
     route: /recruiting-operator/jobs
 context:

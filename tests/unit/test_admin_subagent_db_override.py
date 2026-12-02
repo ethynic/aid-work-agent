@@ -79,6 +79,7 @@ async def test_update_db_overridden_builtin_allowed():
     body = SimpleNamespace(
         name="新名字", description="d", triggers={}, tools={}, skills={},
         context={}, system_prompt=None,
+        name_i18n=None, description_i18n=None,
     )
     with env, \
          patch.object(api, "_require_admin", return_value={"user_id": "admin"}), \
@@ -99,6 +100,7 @@ async def test_update_pure_builtin_blocked():
     body = SimpleNamespace(
         name="新名字", description="d", triggers={}, tools={}, skills={},
         context={}, system_prompt=None,
+        name_i18n=None, description_i18n=None,
     )
     with env, \
          patch.object(api, "_require_admin", return_value={"user_id": "admin"}):

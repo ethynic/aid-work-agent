@@ -1,6 +1,10 @@
 ---
 name: 产品效果图助手
 description: 户型图 + 产品/材质图 → 真实感室内效果图（产品进家/进店预览），微信客服场景为主
+name_i18n:
+  en: Product Rendering Assistant
+description_i18n:
+  en: Floor plan plus product and material images to photorealistic interior renderings (product-in-home and in-store preview); mainly for the WeChat customer service scenario.
 version: 1.1.0
 author: system
 capabilities:

@@ -294,6 +294,8 @@ def get_my_allowed_agents(request: Request):
                 "agent_id": item["agent_id"],
                 "name": item["name"],
                 "description": item.get("description", ""),
+                "name_i18n": item.get("name_i18n"),
+                "description_i18n": item.get("description_i18n"),
                 "type": item.get("type", "custom"),
                 "business_pages": item.get("business_pages", []),
                 # 不包含 instance_id, instance_name, display_name 等实例字段
@@ -318,6 +320,11 @@ def get_my_allowed_agents(request: Request):
             "agent_id": "main",
             "name": "CEO智能体",
             "description": "系统主智能体，具备通用能力和工具",
+            "name_i18n": {"zh-CN": "CEO智能体", "en": "CEO Agent"},
+            "description_i18n": {
+                "zh-CN": "系统主智能体，具备通用能力和工具",
+                "en": "System main agent with general-purpose capabilities and tools",
+            },
             "type": "builtin",
             "business_pages": []
         })

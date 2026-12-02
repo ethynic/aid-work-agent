@@ -79,6 +79,11 @@ class SubagentRegistry:
                 "description": config.description,
                 "type": "custom" if getattr(config, "from_db", False) else "builtin",
             }
+            # 名称/简介多语言映射（平台层译名；租户覆盖合并见 tenant_agent_instance_service）
+            if getattr(config, "name_i18n", None):
+                item["name_i18n"] = config.name_i18n
+            if getattr(config, "description_i18n", None):
+                item["description_i18n"] = config.description_i18n
             if config.business_pages:
                 item["business_pages"] = config.business_pages
             # 透传 Phase 1.5 声明式 UI 字段（chat_toolbar/upload_accept）
@@ -449,6 +454,8 @@ class SubagentRegistry:
                 name=row["name"],
                 dir_name=agent_id,
                 description=row.get("description") or "",
+                name_i18n=row.get("name_i18n") or None,
+                description_i18n=row.get("description_i18n") or None,
                 version=row.get("version", "1.0.0"),
                 author=row.get("author") or "unknown",
                 triggers=row.get("triggers", {}),
