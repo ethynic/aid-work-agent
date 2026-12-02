@@ -1,11 +1,11 @@
 <template>
   <div class="min-h-screen bg-canvas flex items-center justify-center p-4">
-    <BaseCard title="任务通知" class="w-full max-w-lg">
-      <p v-if="loading" class="text-muted" role="status">正在核验通知和原会话权限…</p>
+    <BaseCard :title="$t('notifications.entry.title')" class="w-full max-w-lg">
+      <p v-if="loading" class="text-muted" role="status">{{ $t('notifications.entry.verifying') }}</p>
       <p v-else role="alert" class="text-danger-600">{{ error }}</p>
       <div v-if="!loading" class="mt-4 flex items-center gap-2">
-        <BaseButton v-if="retryable" intent="primary" @click="resolve">重试</BaseButton>
-        <BaseButton intent="secondary" @click="router.push('/')">返回登录</BaseButton>
+        <BaseButton v-if="retryable" intent="primary" @click="resolve">{{ $t('common.button.retry') }}</BaseButton>
+        <BaseButton intent="secondary" @click="router.push('/')">{{ $t('notifications.entry.backToLogin') }}</BaseButton>
       </div>
     </BaseCard>
   </div>
@@ -13,6 +13,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { credentialGet } from '@/platform/credentialStore'
@@ -24,6 +25,7 @@ import { notificationReturnUrl } from './returnUrl'
 const SCHEDULED_TASK_EVENTS = new Set(['task.completed', 'task.failed', 'task.needs_action', 'task.paused', 'task.manual_rejected'])
 
 const route = useRoute(), router = useRouter()
+const { t } = useI18n()
 const loading = ref(true), error = ref(''), retryable = ref(false)
 
 function replaceDestination(destination: RouteLocationRaw): void {
@@ -36,7 +38,7 @@ async function resolve(): Promise<void> {
   error.value = ''
   retryable.value = false
   const returnTo = notificationReturnUrl(route.fullPath)
-  if (!returnTo) { error.value = '通知链接无效。'; loading.value = false; return }
+  if (!returnTo) { error.value = t('notifications.entry.invalidLink'); loading.value = false; return }
   const tenant = typeof route.query.tenant === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(route.query.tenant) ? route.query.tenant : null
   const token = credentialGet(tenant ? `saas_token_${tenant}` : 'portal_token')
   const loginPath = tenant ? `/t/${encodeURIComponent(tenant)}/login` : '/'
@@ -46,12 +48,12 @@ async function resolve(): Promise<void> {
   try {
     const result = await notificationRequest<{ notification_ref: string; event_type: string; resource: { tenant_id?: string | null; session_id?: string; subagent_id?: string; instance_id?: string; runner_id?: string; batch_id?: string; task_id?: string; scheduled_task_id?: string | null } | null }>(`/messages/${encodeURIComponent(String(route.query.ref))}`, {}, authHeaders)
     const resource = result.resource
-    if (!resource?.session_id && !resource?.task_id && !resource?.batch_id) { error.value = '测试通知已成功到达，本通知没有关联会话。'; loading.value = false; return }
+    if (!resource?.session_id && !resource?.task_id && !resource?.batch_id) { error.value = t('notifications.entry.testArrived'); loading.value = false; return }
     if (resource.tenant_id == null && !tenant) {
       replaceDestination({ path: '/portal/notification-session', query: { ref: String(route.query.ref) } })
       return
     }
-    if (!resource.tenant_id || !/^[a-zA-Z0-9_-]{1,128}$/.test(resource.tenant_id) || (tenant && resource.tenant_id !== tenant)) throw new Error('通知所属租户与当前账号不匹配。')
+    if (!resource.tenant_id || !/^[a-zA-Z0-9_-]{1,128}$/.test(resource.tenant_id) || (tenant && resource.tenant_id !== tenant)) throw new Error(t('notifications.entry.tenantMismatch'))
     if (resource.batch_id) {
       replaceDestination({
         path: `/t/${encodeURIComponent(resource.tenant_id)}/weixin-agent`,
@@ -84,7 +86,7 @@ async function resolve(): Promise<void> {
       // task.needs_action 仅 scheduled 生产，资源解析必带 task_id——无标记说明
       // 任务行已删除（资源子查询为 NULL），如实报错不回退聊天形态。
       if (result.event_type === 'task.needs_action') {
-        error.value = '关联的任务暂时无法解析（可能已被删除或网络异常），无法打开任务视图。'
+        error.value = t('notifications.entry.taskUnresolvable')
         loading.value = false
         return
       }
@@ -95,7 +97,7 @@ async function resolve(): Promise<void> {
     if (e instanceof NotificationApiError && e.status === 401) { await login(); return }
     // 瞬时失败（网络异常/5xx）可重试；403/404 等确定性错误仅如实展示
     if (!(e instanceof NotificationApiError) || e.status >= 500) retryable.value = true
-    error.value = e instanceof Error ? e.message : '通知暂时无法打开。'; loading.value = false
+    error.value = e instanceof Error ? e.message : t('notifications.entry.openFailed'); loading.value = false
   }
 }
 
