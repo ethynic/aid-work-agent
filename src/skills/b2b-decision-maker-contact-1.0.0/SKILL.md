@@ -1,0 +1,259 @@
+---
+name: b2b-decision-maker-contact
+description: >
+  B2B 目标企业决策链负责人联系方式快挖技能（只挖不发、不分析企业）。两种输入
+  模式——已有企业名单则直接找负责人，或只给行业/地区/规模则先找企业再找负责人；
+  聚焦创始人/董事长/总经理/CEO 及客服/运营/技术/采购等关键决策人，采集其公开
+  邮箱与电话（E.164，电话区分手机/固话/400/总机），每条坐标带来源与证据，
+  输出 Contact Pack v1（contacts_ready.csv + contact_pack.json 文件数据包）。
+  明确不生成话术、不分析对方企业特点或痛点、不触碰发送、不写业务数据库。
+  适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
+  与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
+  需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
+version: 1.0.0
+requires_tools: [web_search, web_fetch]
+metadata:
+  openclaw:
+    emoji: "📇"
+    requires:
+      bins: ["python"]
+---
+
+# B2B 决策链负责人 · 邮箱电话联系方式快挖（b2b-decision-maker-contact）
+
+## 用途与边界
+
+把「企业名单 或 目标行业/地区」变成一份**可回溯、可校验**的负责人联系方式
+数据包，以最快路径交付。
+
+- **两种输入**：① 已有企业名单 → 直接找负责人联系方式；② 只给 ICP/行业/地区 → 先找企业再找负责人。
+- **负责人范围**：默认决策链关键人（创始人/董事长/总经理/CEO 优先，兼顾客服/运营/技术/采购负责人，每家 ≤2 人且职位不同）；用户可选「只找最高决策人」或「所有公开联系人」。
+- **采集渠道由问答/上下文决定**：邮箱、电话都可采，但**不强制每单都找全**——用户要加微信/发短信就聚焦手机号（mobile），只要邮件触达就聚焦邮箱，没明说才默认 email + call 全量。写入 `meta.channels` 与 `meta.phone_types`。电话必须区分手机/固话/400/总机（见铁律 10），不同后续动作可用号码不同。不做社媒/IM。
+- **明确不做**：不生成话术（无邮件正文/短信/电话脚本/主题行/钩子）、不分析对方企业特点（无业务综述/痛点/画像分析）、不发送任何消息、**不写 bs_ai_lead_gen_* 业务数据库**。
+- 产出终点 = `Contact Pack v1`（`contacts_ready.csv` + `contact_pack.json`），文件数据包落在租户存储，可直接打包交付给用户。
+- 触达交给下游：`b2b-email-sender`（DB 链路）等；本技能不碰 SMTP、不拨号、不写 emails 表。
+- 与 `b2b-lead-research` 的关系：复用其检索纪律、官网巡检、邮箱反混淆与联系人查找路径，裁掉综述与话术链路，专注「人 + 联系方式」的快挖交付。
+
+**决策口径**：用户是唯一决策人，答复即定稿。推荐值直接生效；不引入审批/签字/复核。法规按事实口径写成脚本规则，注明「以最新公告为准」。
+
+## 我方环境差异（与上游包差异必读）
+
+1. **campaign 目录解析**：`--campaign` 传**纯名称**（如 `de-bath-2026`，只允许字母/数字/下划线/连字符，≤64 字符），脚本自动解析到租户存储
+   `<storage_root>/tenants/{tenant}/lead-gen/contact-packs/{name}/`
+   （`AID_TENANT_ID` 由 skill_executor 注入，缺身份时 fail-fast）。**不要传相对路径**——skill_execute 的 CWD 是 /tmp 临时目录，相对路径会写错位置。批量命令里引用 campaign 子目录时，先跑一次 `contact_pack.py init` 拿到 stdout 里的实际路径，或用 `--campaign <名称>` 的同一解析规则拼绝对路径。
+2. **检索执行器注入**：批量检索经 `scripts/batch_delegate.py`，执行器由环境变量注入，**在本技能的命令里内联赋值**：
+   - `B2B_WEB_SEARCH` → `web-search-pro` 技能的 `web_search.py`（接口完全吻合：
+     `search <query> --json --limit --companies-only --engine --insecure`）；
+   - `B2B_WEB_SCRAPE` → 本技能 `scripts/aid_scrape_executor.py`（复用
+     web-search-pro 的抓取实现 + 邮箱反混淆 + 邮箱职能分类 + 电话分类，支持
+     `--json --out --company --country --insecure`）。
+   命令模板（先定位 web_search.py 再注入，容忍技能目录版本号变化）：
+
+   ```bash
+   WS=$(ls /app/src/skills/web-search-pro-*/scripts/web_search.py | sort | tail -1)
+   B2B_WEB_SEARCH="$WS" AID_WEB_SEARCH_PY="$WS" \
+   python scripts/batch_delegate.py search --input <campaign>/queries.txt \
+       --out-dir <campaign>/evidence/search --region CN --per-query 10 --companies-only
+   B2B_WEB_SCRAPE=$(ls /app/src/skills/b2b-decision-maker-contact-*/scripts/aid_scrape_executor.py | sort | tail -1) AID_WEB_SEARCH_PY="$WS" \
+   python scripts/batch_delegate.py scrape --input <campaign>/leads.csv \
+       --out-dir <campaign>/evidence/probe --workers 2
+   ```
+
+   本技能 skill_execute 中的 `scripts/` 前缀会被替换为本技能脚本绝对路径；
+   **不要**在本技能命令里直接写 web-search-pro 的相对路径。
+3. **数据落地形态**：Contact Pack 文件数据包（CSV/JSONL/JSON），**不入**
+   `bs_ai_lead_gen_*` 表。需要把坐标转入数据库链路（综述/话术/发送衔接）时，
+   由用户明确要求后经 `b2b-lead-research` 的 `lead_db.py add-lead/add-contact/add-channel`
+   以 JSON 导入（`contact_pack.py export --format json` 可产出导入源），本技能不自动写库。
+4. **对 `b2b-email-sender` 的关系**：其发送队列消费数据库 emails 表草稿，本技能
+   文件包不直接进发送队列；下游只消费 `status=ready` 坐标，**不得**自己重抓官网、
+   改 `contacts_ready.csv`、绕过 `suppression.csv`。
+
+## 铁律（违反会导致任务失败）
+
+1. **不发送任何消息**，不写 `send_log`，不调投递接口，不写 emails 表。
+2. **不编造负责人、邮箱、电话**。人名必须有职位 + 来源 URL + 摘录；联系方式必须有 `source` + `source_url` + `evidence`。推断邮箱只能 `guessed` + `low`，由 `build` 挡在 ready 外；手机号一律不许推断。
+3. **检索结果必须相关才入库**。无关页整批丢弃，宁可 `search_failed` 也不污染名单。
+4. **官网邮箱必做反混淆**：`aid_scrape_executor.py` 已内置 `email_deobfuscate.py`（覆盖 ROT13 / `data-enc-email` / Cloudflare / `[at]` / JSON-LD）；人工补抓的页面须跑 `python scripts/email_deobfuscate.py <url>`。未反混淆就判 `no_email` 属误判。
+5. **首轮官网只抓一次**：第 1 层巡检时，负责人姓名与官网当场可见的邮箱/电话在同一次报告里一起拿。后续第 4 层「带姓名回官网深挖」是针对具体人的补页（新闻/团队/公告等不同页面），与首轮目的不同，不算重复抓同一页。
+6. **只采集公开商业信息**，不访问需登录页，不采个人生活/敏感信息。
+7. **每家公司 ≤2 个联系人且职位不同**，`build` 强制 `company_cap`。
+8. **通用邮箱/总机不得伪装成负责人本人联系方式**。
+9. **合规是脚本规则不是审批**：免打扰、EU/EEA/UK/CA 电话同意记录、每公司联系人上限，全由 `contact_pack.py build` 判定写进 `status`；下游只消费 `ready`。
+10. **电话必须分类**：每条 call 坐标带 `phone_type` = `mobile`（手机，可加微信/发短信）/ `landline`（固话）/ `toll_free`（400/800）/ `switchboard`（总机）。显式标注优先，缺失时脚本按号码推断；下游按动作选号——加微信/发短信**只能 mobile**，建联电话可用 landline/400/总机。不把总机当负责人直线，400 不当个人号。
+11. **数据库零依赖**：本技能不建表、不连库；需要身份的只有 campaign 目录解析（`AID_TENANT_ID`）。
+12. **禁止猜测任何文件路径**。campaign 实际落盘路径以 `contact_pack.py init` 输出与目录列表为准，不凭记忆拼路径。
+
+## 输出契约：Contact Pack v1（先读）
+
+权威文档：`references/contact-pack-contract.md`。
+
+```
+<campaign>/
+├── brief.md / meta.json / sources.md
+├── leads.csv                 企业清单（无 summary 分析）
+├── contacts.csv              决策链联系人
+├── channel_evidence.jsonl    ★ 邮箱/电话坐标（带来源与证据）
+├── evidence/                 检索与巡检落盘（search/ probe/ intel/）
+├── suppression.csv           免打扰
+├── contacts_ready.csv        ★ 最终交付：一行一个「联系人 × 渠道」坐标
+└── contact_pack.json          ★ 包索引：版本 + 统计 + 校验结论
+```
+
+- `channel` 仅 `email` / `call`；电话必须 E.164，且 call 坐标带 `phone_type`（mobile/landline/toll_free/switchboard）。
+- `meta.channels` / `meta.phone_types` 决定采集与导出范围（见第 1 步），不强制两渠道都找。
+- `status`：`ready | needs_verification | suppressed | company_cap`，**只有 `ready` 可被下游消费**。
+- 无 `messages.jsonl` / `talk_tracks/` / `profiles/` / `channel_queue.jsonl` / `outreach_pack.json`。
+
+## 检索委托协议与效率纪律
+
+沿用 `references/retrieval-layer.md`。要点：
+
+- **一次停等覆盖整批**：`queries.txt` 每行一条纯文本 query；scrape 复用 `leads.csv`。结果只落盘，对话里只回一行 `[batch] ...` 摘要。
+- **批量护栏**：停等一次，最多催一次；重查合并成一批、最多 2 轮；失败站合并一个降级批次、只降级 1 次；仍失败标 `blocked` / `needs_manual` 如实上报。
+- 宿主 `WebSearch` / `WebFetch` 豁免仅限整个 campaign 累计查询 ≤3 条，或单页人工核对。
+- **同一 URL 只抓一次**：负责人、邮箱、电话共用一份 `evidence/probe/<company>.json`。
+- 200 家规模按 25 家切块落盘，静态资料只读一次，不逐块重读。
+
+```bash
+# 执行器注入方式见「我方环境差异」第 2 条，命令模板原样使用
+python scripts/batch_delegate.py search --input <campaign>/queries.txt \
+    --out-dir <campaign>/evidence/search --region CN --per-query 10 --companies-only
+python scripts/batch_delegate.py scrape --input <campaign>/leads.csv \
+    --out-dir <campaign>/evidence/probe --status qualified --workers 2
+```
+
+## 执行流程（7 步）
+
+### 第 1 步：brief 与信息类型（已提供就不问）
+
+用户已给出目标市场/行业/规模与负责人范围时，直接写 `brief.md` 开工。缺关键要素才澄清，固定顺序、最多 2 轮、每轮 ≤4 问，推荐值直接生效：
+
+1. 先问目标国家/地区（2 位码）——决定搜索源与渠道偏好。
+2. 再问负责人范围（决策链关键人 / 只最高决策人 / 所有公开联系人）与输入模式（已有名单 / 从零找）。
+3. **渠道按问答/上下文确定，不强制 email+call 都找**：用户提到「加微信/发短信/手机号/WhatsApp」→ 聚焦 `channels=["call"]` + `phone_types=["mobile"]`；提到「发邮件/邮箱」→ 只开 `email`；提到「打电话/建联」→ 开 `call`（手机/固话/400/总机按需）；**都没说才默认** `["email","call"]` + 全 phone_types。下游动作直接决定采集口径，这一步不要漏判。不生成话术、不分析企业特点属固定边界，无需确认。
+
+`brief.md` 至少含：目标市场、ICP（行业/规模/地域/排除）、负责人范围、**渠道与电话类型范围**、目标数量、business_key、segment。
+同时写 `meta.json`（`business` / `market` / `segment` / `default_lang` / `timezone` /
+`legal_basis` / `consent_status` / `channels` / `phone_types`）。
+
+```bash
+python scripts/contact_pack.py init --campaign <campaign> --market CN
+```
+
+### 第 2 步：搜索源与渠道偏好
+
+读 `references/search-engine-map.md`，列 3-5 个本地搜索引擎、4-8 个行业名录/协会/展会、地区渠道偏好，写 `sources.md`。渠道偏好与第 1 步 `meta.channels`/`meta.phone_types` 保持一致：只挖已启用渠道（如只要手机就不把固话/400 计入交付）。
+
+### 第 3 步：找目标企业清单（已有名单则跳过）
+
+按 `references/lead-search-playbook.md` 组织 query，全部写进一个 `queries.txt` 一次批量委托。一轮 30-50 家原始候选；结果逐份相关性质检，无关整批丢弃重查（最多 2 轮）。合格企业写入 `leads.csv`：
+
+```bash
+python scripts/contact_pack.py upsert-lead --campaign <campaign> --data leads_batch.json
+```
+
+### 第 4 步：交叉定位官网 + 筛选打分
+
+`<公司名> <国家> official site` 合并成一批 query；URL 与公司名一致性校验，排除黄页/社媒/中间商。找不到官网标 `rejected / no_official_site`。按 4 项（地域/规模/业务相关/联系方式可得性）打分写 `score`。
+
+### 第 5 步：分层寻人 + 姓名驱动找联系方式（核心）
+
+官网通常只公开核心人员姓名、不列其本人联系方式。因此本步是 **「官网定人 → 按姓名外查联系方式 → 逐级回退」** 的四层漏斗，每层命中即停、未命中才进下一层：
+
+```
+层1 官网定人：抽目标岗位负责人姓名（姓名+职位+来源URL+摘录，过中文人名闸门）
+      ↓ 有姓名但无本人联系方式
+层2 搜索引擎按人名找："<公司名>" "<姓名>" 邮箱 OR 电话 OR 手机 / contact / 名片
+      ↓ 未命中
+层3 企业信息站找：企查查 / 天眼查 / 爱企查 / 企信通 的「主要人员 / 联系人 / 企业邮箱」
+      ↓ 未命中
+层4 回官网深挖：新闻稿署名 / 团队页深层 / 招聘JD / PDF手册 / 展会名录 / 页面源码反混淆
+      ↓ 仍未命中 → 留空或挂通用邮箱总机（name=公开联系方式），不得伪装成本人
+```
+
+**四层执行细则：**
+
+- **层 1（官网）**：按 `references/decision-maker-playbook.md` 的 6 条路径与优先级抽姓名，每条必须有姓名 + 职位 + 来源 URL + 摘录；过中文人名形态闸门。官网当场可见的邮箱/电话一并记录。
+- **层 2（搜索引擎按人名）**：拿到姓名后，把 `<公司名> + <姓名> + 联系方式词` 合并成一批 query 检索；可命中官网新闻稿、行业媒体报道、展会名录、公开 PDF、公开职业页署名。**只认公开商业信息**，命中人名的电话/邮箱必须有原文摘录与 URL，能证明是该人的才挂到该联系人。
+- **层 3（企业信息站）**：企查查/天眼查/爱企查/企信通等公开详情页的「主要人员 / 联系人 / 企业邮箱 / 联系电话」，只取公开可见内容，不绕过登录墙。这类站点常给的是企业总机或通用邮箱 → 标注 `directory` + `medium`，如实写成「企业总机/公开联系窗口」，**不得当成该人本人直线**。
+- **层 4（回官网深挖）**：带姓名回官网找新闻稿署名、团队页深层路径、招聘 JD 联系人、产品手册 PDF、展会名录、`email_deobfuscate.py` 反混淆还原。这是「带着人去找」，与层 1 的广撒网不同。
+- **仍未命中**：写 1 条 `name=公开联系方式`、`role_level=unknown`，挂官网明示的通用邮箱/总机；或保留已找到的姓名但联系方式留空。**绝不编造，手机号一律不推断。**
+
+**邮箱/电话处理**：`aid_scrape_executor.py` 已内置反混淆 + 邮箱职能分类（`cmd_contacts` 映射口径：relevant+personal→medium（个人归属需核验）/ relevant+generic→high（官网明示）/ generic→medium）+ 电话 `phone_type` 初判（CN 规则 + 北美 800 段；海外判不出的留空，由证据显式标注）。电话统一 E.164 后再写 `channel_evidence`。标注写进坐标的 `phone_type` 字段，同时在 evidence 里注明判断依据（如「官网标 Mobil」「400-xxx 企业热线」「0510 区号固话」）。
+
+先写联系人主表，再逐条追加坐标：
+
+```bash
+python scripts/contact_pack.py upsert-contact --campaign <campaign> --data contacts_batch.json
+python scripts/contact_pack.py add-channel --campaign <campaign> --data channel_evidence.jsonl
+python scripts/contact_pack.py suppress --campaign <campaign> --scope address \
+    --value optout@example.com --reason "明确拒绝"
+```
+
+巡检执行器返回的邮箱条目用 `type / function / relevance`，不含 `company / source_url / confidence`；先跑 `batch_delegate.py contacts` 做映射，再按契约字段落盘，不要直接喂进包里。
+
+**效率纪律**：层 1 官网巡检仍是一次 `batch_delegate.py scrape` 覆盖全批；层 2-4 只对「有姓名但缺本人联系方式」的联系人发起定向补查，按人名合并成一批 query，不做逐家停等。
+
+### 第 6 步：质检
+
+逐项过 `references/decision-maker-playbook.md` §5 与 `references/multi-channel-email-phone.md` 的清单：每家 ≤2 人且职位不同、每个坐标有来源与证据、邮箱已反混淆、电话 E.164、**call 坐标已标 phone_type 且手机/400/总机分类正确**、通用邮箱/总机未伪装、无编造。证据不足写「证据不足」，不脑补。若下游要加微信/短信，确认导出的 mobile 坐标确实是手机号而非固话/400。
+
+### 第 7 步：打包、校验、导出
+
+```bash
+python scripts/contact_pack.py build --campaign <campaign>
+python scripts/contact_pack.py validate --campaign <campaign>
+python scripts/contact_pack.py status --campaign <campaign>
+python scripts/contact_pack.py export --campaign <campaign> --channel email \
+    --out <campaign>/queue/email.csv --format csv
+python scripts/contact_pack.py export --campaign <campaign> --channel call \
+    --out <campaign>/queue/call.csv --format csv
+# 只导手机号（加微信/发短信场景）：
+python scripts/contact_pack.py export --campaign <campaign> --channel call \
+    --phone-type mobile --out <campaign>/queue/mobile.csv --format csv
+```
+
+`build` 执行内置工程规则（免打扰、推断邮箱拦截、每公司 ≤2 人、EU/EEA/UK/CA 电话同意记录、E.164 校验、缺证据拦截），把不合规坐标标成非 `ready` 并写进 `contact_pack.json.validation`。
+
+**交付终点**：一句话摘要（企业数 / 联系人数 / 各渠道 ready 坐标数 / 校验结论）+ 数据包路径 + 下游命令。**不粘贴名单全文，不发送任何消息。**
+
+## 脚本清单（经 skill_execute 调用）
+
+| 脚本 | 用途 |
+|------|------|
+| `contact_pack.py` | Contact Pack v1 生产端：init / upsert / add-channel / suppress / build / validate / export / status；campaign 目录解析进租户存储 |
+| `batch_delegate.py` | 批量 search / scrape / contacts 字段映射（执行器经 `B2B_WEB_SEARCH` / `B2B_WEB_SCRAPE` 注入） |
+| `aid_scrape_executor.py` | 官网巡检执行器：bridge web-search-pro 抓取实现 + 邮箱反混淆/职能分类 + 电话分类 |
+| `email_deobfuscate.py` | 邮箱反混淆（ROT13 / Cloudflare / `[at]` / JSON-LD），纯标准库，`--selftest` 自检 |
+
+## 资源索引
+
+| 文件 | 用途 |
+|---|---|
+| `references/contact-pack-contract.md` | 数据契约（权威） |
+| `references/decision-maker-playbook.md` | 负责人定义、6 条查找路径、中文人名闸门、质检清单 |
+| `references/multi-channel-email-phone.md` | 邮箱/电话采集口径与置信度表 |
+| `references/contact-discovery.md` | 联系人通用路径（官网/名录/报道） |
+| `references/retrieval-layer.md` | 检索层总纲、降级链、批量护栏 |
+| `references/search-engine-map.md` | 各国搜索引擎、名录、渠道偏好 |
+| `references/lead-search-playbook.md` | 搜索词模板 |
+| `references/email-compliance.md` | 各地区冷邮件法规（合规标记依据） |
+| `assets/brief_template.md` | brief 模板 |
+| 外层检索能力 | `WebSearch` / `WebFetch` 或注入的执行器，不属于本技能 |
+
+## 与下游技能的接口
+
+下游只消费 `ready` 坐标，**不得**自己重抓官网、改 `contacts_ready.csv`、绕过 `suppression.csv`：
+
+```bash
+python scripts/contact_pack.py validate --campaign <campaign>
+python scripts/contact_pack.py export --campaign <campaign> --channel email \
+    --out <campaign>/queue/email.csv --format csv
+# 投递后按下游技能自己的回执表写结果
+```
+
+- 坐标转入数据库链路（b2b-lead-research / b2b-email-sender 的 DB 表）时，用
+  `export --format json` 产出导入源，经 `lead_db.py add-lead/add-contact/add-channel`
+  显式导入，本技能不自动写库。
+- 本技能输出不含话术：下游邮件/电话技能若需要正文/开场白，须由用户另行提供或调用话术类技能，本技能不生成也不补写。
