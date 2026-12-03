@@ -229,6 +229,7 @@ export interface TenantFormData {
   max_users?: number
   expire_at?: string
   logo_file_id?: string | null
+  default_locale?: string | null  // 租户默认 UI 语言（zh-CN/en），null=恢复中文默认；仅编辑模式支持
 }
 
 export async function createTenant(data: TenantFormData): Promise<{
