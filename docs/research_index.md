@@ -68,3 +68,4 @@
 | PPT 生成质量课题调研：从「能生成」到「能交付」 | [调研](research/ppt-generation-quality-research.md) | PPT 工具重构方向（2026-09-29）：三轮 trace 实证+业界调研（Codex/Anthropic skill/Presenton/Gamma 系）；结论=LLM 只选布局填槽、样式由主题库+规则排版保底、模板改一次性转译、QA 变门禁、python-pptx 回退废弃；分 P0-P3 落地路线。 |
 | 企业微信本地库解密读取（local-db 通道）技术调研 | [调研](research/wecom-local-db-decrypt-research.md) | wecom-cli 本地库主数据通道（读历史/待回复检测/发送校验三能力主通道，UI/OCR 转兜底）：本机 5.0.11.6029 全链路验证通过（wxSQLite3 aes128cbc + 只读内存提取密钥 + 副本解密）；8 步流水线按版本矩阵分派，失效显式化不静默降级（2026-10-14）；集成设计见 design/wecom/wecom-cli-localdb-design.md。 |
 | 无源码交付私有云——代码保护方案调研 | [调研](research/private-cloud-no-source-code-delivery.md) | 私有云交付不含源码（2026-10-22 调研完成，待实施）：核心逻辑 Cython 编译 + 其余 PyArmor + 技能/提示词加密；废弃 git pull 改离线镜像交付；Docker 无加密机制、载体更换不解决保密。 |
+| 七牛云 deepseek 通道账单核对 | [审计](audit/qiniu-llm-bill-reconciliation-20261203.md) | agent2/agent3 同 key 切七牛（2026-12-02 15:13）；账单 29.9M ≈ 入库 29.2M + 测试脚本残差 0.65M，口径一致无漏计；含增量比对基线（2026-12-03）。 |
