@@ -899,6 +899,8 @@ class TestHistoryEndpoint:
 
         stub = StubListClient()
         monkeypatch.setattr(ls, "_new_list_client", lambda token, cookie: stub)
+        # synced 批量标注查 bs_wechat_mp_articles（2026-10 增量）；本用例无 DB，stub 掉
+        monkeypatch.setattr(ls, "_find_synced_external_ids", lambda tenant_id, ids: set())
         self._patch_bound(
             monkeypatch,
             session={"token": FAKE_TOKEN, "cookie": FAKE_COOKIE, "fields": {}},

@@ -311,3 +311,28 @@ def user_email_config():
 def _no_behavior_log_insert(monkeypatch):
     """阻断行为审计装饰器在测试中真实写 user_behavior_logs"""
     monkeypatch.setattr("src.services.behavior_log._insert_sync", lambda row: None)
+
+
+# ============================================================
+# 主线程事件循环兜底（2026-12-03）
+#
+# pytest-asyncio 收尾会把主线程 current event loop 置空（asyncio.run 同样）；
+# 此后同进程内任何用 asyncio.get_event_loop().run_until_complete 的同步集成
+# 测试直接抛 "There is no current event loop"——单文件隔离通过、全量运行
+# 整批失败的典型形态。此处用 hook（在所有 fixture teardown 之后执行）保证
+# 每个用例结束后主线程仍有可用循环；tests/sync_runner.py 的 run_coro_sync
+# 是新代码应优先使用的显式替代。
+# ============================================================
+
+
+def pytest_runtest_teardown(item, nextitem):
+    import asyncio
+
+    try:
+        loop = asyncio.get_event_loop()
+        if loop is not None and not loop.is_closed():
+            return
+    except RuntimeError:
+        pass
+    asyncio.set_event_loop(asyncio.new_event_loop())
+

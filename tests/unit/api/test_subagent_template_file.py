@@ -46,9 +46,12 @@ class TestUploadTemplate:
     @pytest.mark.asyncio
     async def test_upload_success(self, tmp_path):
         upload = _make_upload("quote.xlsx", b"abc")
+        # Redis 永久元数据经 services.subagent_assets.persist_template_meta
+        # （2026-10 收口）写 uploaded_file:{file_id}，其内部从
+        # src.core.redis_client 延迟 import redis_client，故在源头 patch
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
-             patch.object(api_module, "redis_client") as mock_redis, \
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
+             patch("src.core.redis_client.redis_client") as mock_redis, \
              patch.object(api_module.SubagentTemplateFileDB, "get", return_value=[]) as mock_get, \
              patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
             mock_redis.make_key.return_value = "uploaded_file:file_x"
@@ -64,7 +67,7 @@ class TestUploadTemplate:
         assert item["original_name"] == "quote.xlsx"
         # 落盘文件存在
         assert len(list(tmp_path.glob("file_*"))) == 1
-        # Redis 永久元数据：hset 被调用，expire 不被调用
+        # 永久元数据：hset 被调用（无 TTL、不 expire）
         assert mock_redis.hset.called
         mock_redis.expire.assert_not_called()
         # DB set 收到含新模板的列表
@@ -76,7 +79,7 @@ class TestUploadTemplate:
         upload = _make_upload("note.md", b"x")
         existing = [{"name": "旧", "file_id": "file_old"}]
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
              patch.object(api_module, "redis_client"), \
              patch.object(api_module.SubagentTemplateFileDB, "get", return_value=existing), \
              patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
@@ -138,7 +141,7 @@ class TestDeleteTemplate:
             {"name": "B", "file_id": "file_2"},
         ]
         with patch.object(api_module, "get_current_tenant_id", return_value="t1"), \
-             patch.object(api_module, "_templates_dir", return_value=tmp_path), \
+             patch.object(api_module, "templates_dir", return_value=tmp_path), \
              patch.object(api_module, "redis_client") as mock_redis, \
              patch.object(api_module.SubagentTemplateFileDB, "get", return_value=existing), \
              patch.object(api_module.SubagentTemplateFileDB, "set", return_value=True) as mock_set:
@@ -172,16 +175,18 @@ class TestDeleteTemplate:
 
 
 class TestTemplatesDir:
-    """_templates_dir 路径规范：storage/tenants/{tenant_id}/templates/"""
+    """templates_dir 路径规范：storage/tenants/{tenant_id}/templates/
+    （2026-10 起实现移入 src/services/subagent_assets.py）"""
 
     def test_uses_tenant_storage(self):
         """模板文件落盘目录改为 storage/tenants/{tenant_id}/templates/（新规范）"""
         from pathlib import Path
+        from src.services import subagent_assets
         with patch(
             "src.core.storage.ensure_tenant_storage_dir",
             return_value="/abs/storage/tenants/t1/templates",
         ) as mock_ensure:
-            d = api_module._templates_dir("t1")
+            d = subagent_assets.templates_dir("t1")
         mock_ensure.assert_called_once_with("t1", "templates")
         # 实现会经 abspath/Path 规范化（Windows 下带盘符、反斜杠），比对规范化后的尾部即可
         assert str(d).replace("\\", "/").endswith("/abs/storage/tenants/t1/templates")

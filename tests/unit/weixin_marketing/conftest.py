@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from dotenv import load_dotenv
+from unittest.mock import patch
 
 # 必须在任何 src 导入之前加载 .env（DATABASE_URL）
 project_root = Path(__file__).parent.parent.parent.parent
@@ -39,6 +40,28 @@ WEIXIN_TABLES = (
     "weixin_marketing_event_payloads",
     "weixin_marketing_event_source_keys",
 )
+
+
+@pytest.fixture(autouse=True)
+def weixin_allowlist_open_to_tests():
+    """config.yaml 的 weixin_marketing.tenant_allowlist 已配置生产租户
+    （2026-09-09 CR-P1-2 白名单闸门）。随机测试租户不在清单，发布/派发/
+    手动运行一律 409 TENANT_NOT_ALLOWED。本 fixture 统一将测试环境清单置空
+    （空列表 = 不限制，tenant_allowed 语义）；个别白名单行为用例自行覆盖。"""
+    from src.config.settings import settings
+
+    node = getattr(settings, "weixin_marketing", None)
+    if node is None:
+        yield
+        return
+    if isinstance(node, dict):
+        patched = dict(node)
+        patched["tenant_allowlist"] = []
+        with patch.object(settings, "weixin_marketing", patched):
+            yield
+    else:
+        with patch.object(node, "tenant_allowlist", []):
+            yield
 
 
 def _cleanup_webhook_nonces(tenant_id: str) -> None:
@@ -171,6 +194,10 @@ def wx_config():
         event_triggers_enabled=True,
         images_enabled=False,
         evidence_real_mode=False,
+        # 仓库 yaml 现含生产 tenant_allowlist（2026-09-09 CR-P1-2 白名单闸门），
+        # 随机测试租户不在清单会被派发/授权拒绝；测试默认空清单（=不限制），
+        # 白名单行为用例经 replace(wx_config, tenant_allowlist=[...]) 自行覆盖
+        tenant_allowlist=[],
         max_blocks=20,
         min_interval_seconds=300,
         quotas=WeixinQuotaConfig(
@@ -182,14 +209,23 @@ def wx_config():
 
 @pytest.fixture()
 def adapter(wx_config):
-    """注册受信 weixin 适配器（每用例独立实例；测后注销避免污染其他套件）"""
+    """注册受信 weixin 适配器（每用例独立实例；测后注销避免污染其他套件）
+
+    注册后置位 registration._REGISTERED：run_dispatch_tick 每 tick 幂等调用
+    ensure_registered 自愈注册，若此前测试经 reset_registration 复位过标记而
+    注册表被 fixture teardown 清空，自愈会用生产配置（热读仓库 yaml 白名单）
+    覆盖本 fixture 实例，导致测试租户被授权闸门拒绝（2026-12-02）。
+    """
     from src.desktop_automation.adapters import TrustedAdapterRegistry
+    from src.weixin_marketing import registration
     from src.weixin_marketing.adapters import WeixinFixedContentAdapter
 
     instance = WeixinFixedContentAdapter(config=wx_config)
     TrustedAdapterRegistry.register(instance)
+    registration._REGISTERED = True
     yield instance
     TrustedAdapterRegistry.unregister(instance.scenario_key)
+    registration._REGISTERED = False
 
 
 @pytest.fixture()
@@ -201,11 +237,19 @@ def service():
 
 @pytest.fixture()
 def bindings(tenant_id):
-    """建一对 account/group 绑定（complete 状态），返回 (account_id, group_id)"""
+    """建一对 account/group 绑定（complete 状态），返回 (account_id, group_id)
+
+    绑定的 device_id 同步建 active 设备行：派发链 enqueue 需设备就绪锁
+    （lock_active_device，2026-11-16 起），无设备行时派发静默 0 条。
+    """
     from src.db.database import get_db_connection
+    from src.local_tools import repository as lt_repository
+    from src.local_tools.security import sha256_hex
 
     account_id = str(uuid.uuid4())
     group_id = str(uuid.uuid4())
+    device_id = str(lt_repository.create_device(
+        tenant_id, "owner-1", sha256_hex(f"dev-{uuid.uuid4().hex}"))["id"])
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -214,7 +258,7 @@ def bindings(tenant_id):
                 (id, tenant_id, user_id, device_id, account_anchor_ref, session_epoch, status)
             VALUES (%s, %s, 'owner-1', %s, 'anchor-1', 3, 'active')
             """,
-            (account_id, tenant_id, str(uuid.uuid4())),
+            (account_id, tenant_id, device_id),
         )
         cur.execute(
             """
@@ -223,7 +267,7 @@ def bindings(tenant_id):
                  identity_evidence_ref, identity_version, state, verified_at)
             VALUES (%s, %s, 'owner-1', %s, %s, '测试群', 'ev-1', '7', 'complete', NOW())
             """,
-            (group_id, tenant_id, str(uuid.uuid4()), account_id),
+            (group_id, tenant_id, device_id, account_id),
         )
         conn.commit()
     return account_id, group_id

@@ -19,6 +19,9 @@ export interface TenantAgentInstance {
   base_source: string | null
   display_name: string | null
   description: string | null
+  /** 名称/简介多语言覆盖映射（null = 未覆盖，回落平台译名） */
+  display_name_i18n: Record<string, string> | null
+  description_i18n: Record<string, string> | null
   extra_prompt: string | null
   greeting_summary: string | null
   greeting_prompts: GreetingPrompt[] | null
@@ -35,6 +38,9 @@ export interface TenantAgentInstance {
 export interface UpdateInstancePayload {
   display_name?: string | null
   description?: string | null
+  /** 名称/简介多语言覆盖：携带即更新（null/空对象=清除覆盖回落平台译名） */
+  display_name_i18n?: Record<string, string> | null
+  description_i18n?: Record<string, string> | null
   extra_prompt?: string | null
   greeting_summary?: string | null
   greeting_prompts?: GreetingPrompt[] | null

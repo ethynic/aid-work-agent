@@ -31,6 +31,9 @@ class CreateSubagentRequest(BaseModel):
     agent_id: str = Field(..., description="目录名，如 my-custom-agent")
     name: str = Field(..., description="显示名称")
     description: str = ""
+    # 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}）；None = 不改（同 name 语义）
+    name_i18n: Optional[Dict[str, str]] = None
+    description_i18n: Optional[Dict[str, str]] = None
     triggers: Dict[str, Any] = Field(default_factory=dict)
     tools: Dict[str, Any] = Field(default_factory=lambda: {"inherit": True})
     skills: Dict[str, Any] = Field(default_factory=dict)
@@ -296,6 +299,8 @@ async def create_subagent(request: Request, body: CreateSubagentRequest):
             tools=body.tools,
             skills=body.skills,
             context=body.context,
+            name_i18n=body.name_i18n,
+            description_i18n=body.description_i18n,
             created_by=admin.get("user_id") or admin.get("phone", "admin"),
         )
         if not result:
@@ -348,6 +353,8 @@ async def update_subagent(request: Request, agent_id: str, body: CreateSubagentR
             tools=body.tools,
             skills=body.skills,
             context=body.context,
+            name_i18n=body.name_i18n,
+            description_i18n=body.description_i18n,
             created_by=admin.get("user_id") or admin.get("phone", "admin"),
         )
 

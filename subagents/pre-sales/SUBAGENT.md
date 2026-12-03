@@ -1,6 +1,10 @@
 ---
 name: 售前咨询专员
 description: 面向 C 端客户的售前咨询：产品讲解、需求挖掘、价格/优惠咨询、促成留资
+name_i18n:
+  en: Pre-sales Consultant
+description_i18n:
+  en: "C-end pre-sales consultation: product explanation, need discovery, price and discount inquiries, and lead capture."
 version: 1.1.0
 author: system
 capabilities:

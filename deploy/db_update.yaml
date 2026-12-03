@@ -5052,6 +5052,37 @@
     ALTER TABLE tenants ADD COLUMN IF NOT EXISTS default_locale TEXT;
     ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS default_locale TEXT;
 
+- datetime: "2026-12-02 10:00:00"
+  remark: "多语言支持 P1：数字员工名称/简介多语言——subagent_definitions 新增 name_i18n/description_i18n（平台层译名，管理后台可编辑）、tenant_agent_instances 新增 display_name_i18n/description_i18n（租户覆盖译名）；JSONB 形如 {\"zh-CN\": \"...\", \"en\": \"...\"}，缺该 locale 时按 fallback 链回落原文"
+  statements: |
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS name_i18n JSONB;
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS display_name_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+
+- datetime: "2026-12-02 16:00:00"
+  remark: "数字员工英文名压缩：侧边栏菜单英文译名超过 24 字符会折行，统一压到 22 字符内（去 Agent/Specialist 后缀 + 缩写），同步修正 subagent_definitions.name_i18n 的 en 值（覆盖管理后台可能存在的旧译名，以本批次为准）；对应 SUBAGENT.md name_i18n 已同步"
+  statements: |
+    UPDATE subagent_definitions
+    SET name_i18n = jsonb_set(COALESCE(name_i18n, '{}'::jsonb), '{en}', to_jsonb(v.en::text), true)
+    FROM (VALUES
+        ('after-sales', 'E-commerce Support'),
+    ('building-supply-chain', 'Spec & Quote Builder'),
+    ('competitor-research', 'Competitor Research'),
+    ('complaint-handling', 'AI Complaint Handling'),
+    ('contract-archive-review', 'Contract Auto-Review'),
+    ('order-processing', 'Order Processing'),
+    ('procurement-comparison', 'Price Comparison'),
+    ('interior-render', 'Product Rendering'),
+    ('project-progress-assistant', 'Project Progress'),
+    ('recruiting-operator', 'Recruiting Operator'),
+    ('social-media-operations', 'Social Media Ops'),
+    ('supplier-qualification-review', 'Supplier Qualification'),
+    ('video-agent', 'Video Creation'),
+    ('weixin-marketing', 'WeChat Marketing')
+    ) AS v(agent_id, en)
+    WHERE subagent_definitions.agent_id = v.agent_id;
+
 - datetime: "2026-12-02 18:00:00"
   remark: "企微监控游标推进时保存待处理入站，并持久关联当前读取调用"
   statements: |

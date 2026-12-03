@@ -108,7 +108,11 @@ def _naive(hours_ago: float) -> datetime:
 
 
 def _local_naive(hours_ago: float) -> datetime:
-    """本地 naive 时间戳（对齐 service 的 last_checked_at = now() 会话时区写入口径）。"""
+    """本地 naive 时间戳（对齐 service 的 last_checked_at = now() 会话时区写入口径）。
+
+    测试临时库已统一 ALTER DATABASE SET timezone TO 'Asia/Shanghai'
+    （dev_test_isolated_db.py，2026-12-03），now() 与进程本地时钟同口径。
+    """
     return datetime.now() - timedelta(hours=hours_ago)
 
 

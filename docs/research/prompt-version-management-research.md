@@ -3,6 +3,8 @@
 > 调研日期：2026-05-28
 > 调研范围：Langfuse、Dify、Coze Loop (ByteDance)、Microsoft Promptflow、OpenAI 生态
 
+> **现状（2026-12-02）**：已全部落地——Prompt 版本化、回滚、租户定制 Prompt DB 化完成（ideas_finished #71/#383/#384）；Langfuse 数据模型对比保留作背景参考。
+
 ---
 
 ## 一、各平台 Prompt 管理架构详解

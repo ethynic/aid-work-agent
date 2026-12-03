@@ -15,6 +15,11 @@ import pytest
 
 from src.core.redis_client import RedisClient, _InMemoryFallback
 
+# 跨 Worker 共享语义依赖真实 Redis：内存降级各持独立 _fallback（模拟进程隔离），
+# 彼此永不互通。无 Redis 的环境（如 docker-compose.test-db 纯 SQL 路径）整文件跳过。
+if not RedisClient().is_available():
+    pytestmark = pytest.mark.skip(reason="需要真实 Redis（内存降级无法跨 Worker 共享）")
+
 
 def _create_isolated_client():
     """创建独立的 RedisClient 实例，模拟另一个 Worker 进程"""

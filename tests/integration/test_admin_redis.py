@@ -383,26 +383,9 @@ class TestDeleteKeyEndpoint:
 
         assert response.status_code == 404
 
-    def test_delete_writes_audit_log(self, fresh_redis, tmp_path, monkeypatch):
-        """删除操作应写审计日志到 log/temp/redis_admin.log"""
-        # 把临时日志目录重定向到 tmp_path
-        import src.core.temp_logger as tlog_mod
-        monkeypatch.setattr(tlog_mod, "_TEMP_LOG_DIR", tmp_path)
-
-        key = fresh_redis.make_key("token", "audit_test")
-        fresh_redis.set(key, "v1")
-
-        p1, p2 = _patch_platform_admin(user_id="admin_audit")
-        with p1, p2:
-            response = client.delete(f"/api/admin/redis/keys/{key}")
-
-        assert response.status_code == 200
-        log_file = tmp_path / "redis_admin.log"
-        assert log_file.exists()
-        log_content = log_file.read_text(encoding="utf-8")
-        assert "DELETE" in log_content
-        assert key in log_content
-        assert "admin_audit" in log_content
+    # test_delete_writes_audit_log 已删除（2026-12-03）：tlog("redis_admin") 审计
+    # 随 a4b4b732（2026-07-14「清除 tlog」）有意移除——tlog 规范仅限临时调试；
+    # 删除键现走主 logger.info（[RedisAdmin] 删除键 ... by ...），周巡检覆盖。
 
 
 # ============== 键名含特殊字符 ==============

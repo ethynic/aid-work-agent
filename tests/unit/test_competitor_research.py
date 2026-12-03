@@ -157,17 +157,21 @@ class TestSubagentLoading:
         assert context["max_output_tokens"] == 6000
 
     def test_subagent_load_all_from_dir(self):
-        """SubagentLoader.load_all() 能从 subagents 目录加载到竞品研究智能体"""
+        """SubagentLoader.load_all() 能从 subagents 目录加载到竞品研究智能体
+
+        get() 以 dir_name（目录名/agent_id）为 key（显示名仅用于展示，允许重名）
+        """
         subagents_dir = _project_root / "subagents"
         if not subagents_dir.exists():
             pytest.skip("subagents directory not found")
 
         loader = SubagentLoader(subagents_dir)
-        config = loader.get("竞品研究专家")
+        config = loader.get("competitor-research")
         assert config is not None, (
-            "SubagentLoader did not load '竞品研究专家' from subagents dir"
+            "SubagentLoader did not load 'competitor-research' from subagents dir"
         )
         assert config.dir_name == "competitor-research"
+        assert config.name == "竞品研究专家"
 
 
 # ===================================================================

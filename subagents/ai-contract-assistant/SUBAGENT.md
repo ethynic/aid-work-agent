@@ -1,6 +1,10 @@
 ---
 name: AI合同助手
 description: 按租户自有合同模板起草与生成合同文稿：匹配模板、运行时分析待填字段、单轮问答收集信息、定位回填并自检验收
+name_i18n:
+  en: AI Contract Assistant
+description_i18n:
+  en: "Drafts and generates contract documents from tenant-owned contract templates: matches templates, analyzes fields to fill at runtime, collects information via single-round Q&A, locates and fills fields with self-check acceptance."
 version: 1.0.0
 author: system
 capabilities:

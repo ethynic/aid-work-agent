@@ -669,6 +669,16 @@ class TestCleanup:
 # ==================== Runtime 下载校验链 ====================
 
 
+
+def _register_device(tenant_id: str, user_id: str = "owner-1"):
+    """直建 active 设备行（enqueue 需设备就绪锁，2026-11-16 起）"""
+    from src.local_tools import repository
+    from src.local_tools.security import sha256_hex
+    token = f"dev-{uuid.uuid4().hex}"
+    device = repository.create_device(tenant_id, user_id, sha256_hex(token))
+    return str(device["id"])
+
+
 class TestServeInvocationAsset:
     @staticmethod
     def _make_invocation(tenant_id, user_id, device_id, *, business_ref, tool="weixin_message_send_v2"):
@@ -722,7 +732,7 @@ class TestServeInvocationAsset:
 
     def test_serve_ok(self, service, tenant_id, bindings, monkeypatch, img_config, img_adapter):
         _, group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         png = make_png()
         meta = wxm_assets.upload_asset(
             tenant_id, "owner-1", "t.png", png, config=img_config,
@@ -748,7 +758,7 @@ class TestServeInvocationAsset:
 
     def test_serve_wrong_device_404(self, service, tenant_id, bindings, monkeypatch, img_config, img_adapter):
         _, group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         meta = upload_png(tenant_id, config=img_config)
         automation_id, revision_id = self._publish_image_automation(
             service, tenant_id, group_id, meta["id"], monkeypatch, img_config
@@ -770,7 +780,7 @@ class TestServeInvocationAsset:
     def test_serve_queued_and_terminal_rejected(self, service, tenant_id, bindings,
                                                 monkeypatch, img_config, img_adapter):
         _, group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         meta = upload_png(tenant_id, config=img_config)
         automation_id, revision_id = self._publish_image_automation(
             service, tenant_id, group_id, meta["id"], monkeypatch, img_config
@@ -799,7 +809,7 @@ class TestServeInvocationAsset:
     def test_serve_unbound_asset_404(self, service, tenant_id, bindings, monkeypatch, img_config, img_adapter):
         """revision 未引用的素材（含同租户他人素材）→ 统一 404（任务绑定资产集校验）"""
         _, group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         bound = upload_png(tenant_id, config=img_config, color=(1, 2, 3))
         unbound = upload_png(tenant_id, config=img_config, color=(4, 5, 6))
         automation_id, revision_id = self._publish_image_automation(
@@ -822,7 +832,7 @@ class TestServeInvocationAsset:
     def test_serve_scenario_mismatch(self, tenant_id, bindings, img_config):
         """business_ref 场景非微信固定内容 → 409（fail-closed）"""
         _, _group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         meta = upload_png(tenant_id, config=img_config)
         invocation = self._make_invocation(
             tenant_id, "owner-1", device_id,
@@ -841,7 +851,7 @@ class TestServeInvocationAsset:
     def test_serve_hash_mismatch_500(self, service, tenant_id, bindings, monkeypatch, img_config, img_adapter):
         """文件字节与登记 hash 漂移 → 500 拒绝下发 + 上下文供审计"""
         _, group_id = bindings
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         meta = upload_png(tenant_id, config=img_config)
         automation_id, revision_id = self._publish_image_automation(
             service, tenant_id, group_id, meta["id"], monkeypatch, img_config

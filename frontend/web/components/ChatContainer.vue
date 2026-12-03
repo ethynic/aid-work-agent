@@ -122,6 +122,7 @@ import { scheduledTaskSessionMark } from '@/api/scheduledTask'
 import { getAuthHeader } from '@/api/auth'
 import { sessionNavigationIntent } from '@/utils/chatSessionNavigation'
 import { quickPromptsForSubagent } from '@/utils/quickPrompts'
+import { agentBaseName } from '@/utils/agentName'
 import { greetingForSubagent, DEFAULT_GREETING, type SubagentGreeting } from '@/utils/sessionGreetings'
 import { getSubagentGreeting } from '@/api/subagent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
@@ -390,8 +391,10 @@ const currentSubagentType = computed<string | null>(() => {
 // 子智能体快捷按钮（utils/quickPrompts.ts；无配置不渲染）
 const currentQuickPrompts = computed(() => quickPromptsForSubagent(currentSubagentType.value))
 
-// 当前数字员工显示名称（空态标题用）
-const currentSubagentName = computed(() => currentSubagent.value?.name || null)
+// 当前数字员工显示名称（空态标题用；多语言映射按 locale 取值，缺回落原文）
+const currentSubagentName = computed(() =>
+  currentSubagent.value ? agentBaseName(currentSubagent.value) : null
+)
 
 // 后端 LLM 生成的空态摘要（仅静态配置未命中时异步拉取，Redis 缓存 7 天）
 const llmGreeting = ref<SubagentGreeting | null>(null)

@@ -249,9 +249,10 @@
           :aria-expanded="activeFlyout === group.subagent.agent_id"
           class="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm text-gray-600 hover:bg-gray-50"
         >
-          <div class="flex items-center gap-3">
+          <!-- min-w-0 truncate：超长名称单行省略，完整名称靠 title 悬停（flyout/重命名路径展示全名） -->
+          <div class="flex items-center gap-3 min-w-0">
             <MenuIcon icon="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
-            <span>{{ group.subagent.display_name || group.subagent.name }}</span>
+            <span class="min-w-0 truncate" :title="agentDisplayName(group.subagent)">{{ agentDisplayName(group.subagent) }}</span>
           </div>
           <svg
             :class="['w-4 h-4 transition-transform', activeFlyout === group.subagent.agent_id ? 'rotate-90' : '']"
@@ -811,8 +812,9 @@
           ]"
           @click="navigateToBusinessPage(page, activeFlyout!); closeFlyout()"
         >
-          <BusinessPageIcon :title="page.title" />
-          <span>{{ page.title }}</span>
+          <!-- 图标匹配用原始 route（迁移自 title 关键字，翻译不破坏匹配）；显示用译名 -->
+          <BusinessPageIcon :route="page.route" :title="page.title" />
+          <span class="min-w-0 truncate" :title="businessPageTitle(page)">{{ businessPageTitle(page) }}</span>
         </div>
       </template>
     </div>
@@ -877,6 +879,7 @@ import { useI18n } from 'vue-i18n'
 import SettingsDialog from './SettingsDialog.vue'
 import MenuIcon from './ui/MenuIcon.vue'
 import BusinessPageIcon from './ui/BusinessPageIcon.vue'
+import { agentDisplayName, businessPageTitle } from '@/utils/agentName'
 
 import type { SubagentListItem, BusinessPage } from '@/api/subagent'
 

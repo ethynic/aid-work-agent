@@ -1,6 +1,8 @@
 # 长期记忆系统
 
 > 让智能体"记住"每个用户的偏好、习惯和重要信息，提供个性化服务。
+>
+> 中期记忆、上下文压缩等新增记忆能力见 [docs/infrastructure/memory/](../infrastructure/memory/)（memory_design.md、context_compression_design.md）。
 
 ## 概述
 
@@ -38,7 +40,7 @@ APScheduler 每日 02:00 触发
 
 ```
 用户发送消息
-  → Agent 构建 system_prompt 时调用 _load_long_term_memory()
+  → Runner 装配 system_prompt 时调用 _load_long_term_memory()（src/services/agent_runner/runtime/prompt_sources.py）
     → 读取用户记忆文件
     → 按优先级排序分类，截断到 max_inject_tokens（默认 2000）
     → 以 [用户记忆] 标记注入 system_prompt
@@ -54,7 +56,9 @@ APScheduler 每日 02:00 触发
 
 ## 记忆文件格式
 
-文件路径：`storage/memory/{tenant_id}/memory_{user_id}.md`
+文件路径：`storage/tenants/{tenant_id}/memory/memory_{user_id}.md`
+
+> 2026-09 起迁移至租户目录 `storage/tenants/{tenant_id}/memory/`；旧路径 `storage/memory/{tenant_id}/` 的存量文件在首次访问时自动迁移。`config.yaml` 的 `memory.long_term.storage_dir` 已废弃，不再作为新写入路径，仅用于迁移时定位旧文件。
 
 ```markdown
 # 用户记忆
@@ -107,7 +111,7 @@ APScheduler 每日 02:00 触发
 memory:
   long_term:
     enabled: true               # 总开关
-    storage_dir: "storage/memory"   # 记忆文件存储目录
+    storage_dir: "storage/memory"   # （已废弃）仅用于定位旧记忆文件以自动迁移
     summary_cron: "0 2 * * *"       # 自动总结执行时间（Cron）
     max_users_per_run: 50           # 单次总结最多处理用户数
     max_inject_tokens: 2000         # 注入上下文的最大 token 数
@@ -134,7 +138,7 @@ memory:
 | `src/scheduler/manager.py` | APScheduler 调度，注册和执行每日记忆总结任务 |
 | `src/api/memory.py` | 长期记忆 REST API（查看/编辑） |
 | `src/config/settings.py` | `LongTermMemoryConfig` 配置模型 |
-| `src/core/agent.py` | 记忆注入 system_prompt、remember 意图检测、回复风格解析 |
+| `src/services/agent_runner/runtime/prompt_sources.py` | 记忆注入 system_prompt（`_load_long_term_memory`，约 :471） |
 
 ## 多 Worker 部署注意事项
 

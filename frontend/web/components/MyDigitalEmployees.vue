@@ -77,7 +77,7 @@
 
           <!-- 描述（JS 截断 30 字 + CSS line-clamp-2 双保险；定制弹框已去掉简介描述，优先用能力摘要覆盖） -->
           <p class="text-sm text-muted line-clamp-2 break-words flex-1 mb-4">
-            {{ truncateDescription(agent.greeting_summary || agent.description) }}
+            {{ truncateDescription(getDisplayDescription(agent)) }}
           </p>
 
           <!-- 操作按钮：管理员显示「立即使用 + 定制」双按钮，普通用户仅「立即使用」 -->
@@ -131,6 +131,7 @@ import AppHeader from '@/components/AppHeader.vue'
 import AgentIcon from '@/components/ui/AgentIcon.vue'
 import TenantAgentCustomizeDialog from '@/components/TenantAgentCustomizeDialog.vue'
 import { listSubagents, type SubagentListItem } from '@/api/subagent'
+import { agentDisplayName, localizedText } from '@/utils/agentName'
 import { deleteTenantAgentInstance } from '@/api/tenantAgentInstances'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useSubagentList } from '@/composables/useSubagentList'
@@ -186,9 +187,17 @@ function truncateDescription(desc: string | undefined): string {
   return desc.length > 30 ? desc.slice(0, 30) + '...' : desc
 }
 
-// 显示名优先用 display_name / instance_name，回退到 name
+// 显示名：多语言映射（后端已收口 fallback 链）按 locale 取值，
+// 兜底 display_name / instance_name / name（zh-CN 原文）
 function getDisplayName(agent: SubagentListItem): string {
-  return agent.display_name || agent.instance_name || agent.name
+  return agentDisplayName(agent)
+}
+
+// 描述：租户空态摘要（单语言内容）优先原样展示；否则走简介多语言映射
+// （后端已合并平台译名；不得把 greeting_summary 喂给映射，会被平台译名遮蔽）
+function getDisplayDescription(agent: SubagentListItem): string {
+  if (agent.greeting_summary) return agent.greeting_summary
+  return localizedText(agent.description, agent.description_i18n)
 }
 
 // 排序：直用实例在前（保持接口原有顺序），副本实例按创建时间升序

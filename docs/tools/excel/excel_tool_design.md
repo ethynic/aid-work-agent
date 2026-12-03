@@ -110,6 +110,30 @@ Pipeline 执行器 (按顺序分发到各 handler)
     └─ excel_to_md.py       → to_md (Excel → Markdown)
 ```
 
+### 3.3 重工具服务远程派发（2026-11-13 起）
+
+`excel_process` 已登记进 `configs/config.yaml` 的 `agent_runner.heavy_tools` 白名单（openpyxl 全量加载/模板填充在大文件场景内存可逼近执行容器上限）。`HEAVY_TOOLS_MODE=remote` 时的执行拓扑：
+
+```
+外部 Agent
+    │ 调用 excel_process
+    ▼
+ExcelProcessTool（轻容器本地）
+    │ Router（excel_router）LLM 路由——LLM 直连与计费链路必须留在轻容器
+    ▼
+openpyxl handler（read / to_md / export / modify / format /
+fill_template / list_templates / merge / convert 全部 9 种）
+    │ 经 src/services/heavy_tool_service/client 远程派发
+    ▼
+重工具容器：src/services/heavy_tool_service/handlers.py
+    按相同 handler 键分发到 ExcelProcessTool 各 handler 执行
+```
+
+- **开关与回退**：`HEAVY_TOOLS_MODE=remote` 且工具在 `heavy_tools` 白名单内才远程派发（`ExcelProcessTool._remote_dispatch_enabled`）；`local` 时全部本地执行，故障回退零代码切换
+- **fill_template 拆两段执行**：data（智能填充）模式的结构分析段是 LLM 直连链路（`excel_template_ai._default_llm`），必须留在轻容器（计费前提），仅 openpyxl 渲染段以 `fill_template_render` handler 远程执行；重容器侧对直接进入的 fill_template data 请求 fail-closed 拒绝
+- **失败语义**：`HeavyToolBusy` 原样透传给调用方（不自动立即重试）；`HeavyToolUnavailable` 转为中性失败文案，细节进日志
+- 机制详见 `docs/system/runner-heavy-tool-service-design.md` §3（切分原则）/ §9
+
 ---
 
 ## 4. 详细设计
@@ -126,23 +150,53 @@ src/tools/excel/
 ├── excel_writer.py             # 导出/创建 Excel
 ├── excel_modifier.py           # 修改 Excel 内容
 ├── excel_formatter.py          # 格式化样式
-├── excel_template.py           # 模板管理（列表 + 填充）
-└── excel_to_md.py              # Excel → Markdown
+├── excel_template.py           # 模板管理（列表 + 占位符填充）
+├── excel_template_ai.py        # AI 样例填充（fill_with_sample：LLM 结构分析 + openpyxl 渲染）
+├── excel_to_md.py              # Excel → Markdown
+├── excel_extract.py            # Excel ETL 抽取层（LLM 抽取 + 校验修复回路 + 同人标注；纯库不注册工具，skill pipeline 编排）
+├── excel_fill.py               # Excel ETL 填充层（纯代码零 LLM 模板填充 + 校验报告生成；skill pipeline 编排）
+├── excel_mask.py               # Excel ETL 敏感数据脱敏钩子（身份证/手机号占位符往返，LLM 全程不见真值）
+└── assets/
+    └── schema.json             # ETL 填充模板字段 schema（字段类型/别名表头/校验规则）
 ```
 
 ### 4.2 工具注册
 
 ```python
-# src/tools/excel/excel_process_tool.py
+# src/tools/excel/excel_process_tool.py（2026-06-30 输入契约重构 + AI 模板填充后现状）
 
 class ExcelProcessInput(BaseModel):
+    instruction: Optional[str] = Field(
+        None,
+        description="用户目的描述，如导出Excel、读取、修改、格式化、合并、转换。"
+                    "导出Excel时建议只放目的，不要混入表格数据。"
+    )
+    content: Optional[str] = Field(
+        None,
+        description="待导出的表格数据。导出Excel时优先使用此字段传 Markdown表格、CSV 或 JSON。"
+    )
+    content_type: Optional[str] = Field(
+        None,
+        description="content 的格式类型，可选：markdown、csv、json、auto。默认自动识别。"
+    )
+    output_name: Optional[str] = Field(
+        None,
+        description="输出文件名，可选。导出Excel时可传入业务文件名，如 报价单.xlsx"
+    )
+    data: Optional[Dict[str, Any]] = Field(
+        None,
+        description="按样例版式填充的结构化数据（AI 智能模板填充模式，见 7.8），"
+                    "形如 {title, meta, rows, group_subtotals, totals}，所有值必须是标量"
+    )
     context: Optional[str] = Field(
-        default=None,
-        description="用户的原始需求描述，包含所有相关内容"
+        None,
+        description="兼容旧调用：用户的原始需求描述，包含所有相关内容。"
+                    "如果要把对话中的表格数据转为Excel，context 中必须包含表格数据；"
+                    "新调用建议改用 instruction + content。"
     )
     file_paths: Optional[List[str]] = Field(
-        default=None,
-        description="用户上传的附件文件路径列表"
+        None,
+        description="用户上传的附件文件路径列表（.xlsx/.csv/.json 文件等）"
     )
 
 class ExcelProcessTool(BaseTool):
@@ -150,6 +204,18 @@ class ExcelProcessTool(BaseTool):
     description = TOOL_DESCRIPTION
     InputModel = ExcelProcessInput
 ```
+
+**字段职责**：
+
+| 字段 | 用途 |
+|------|------|
+| `instruction` | 用户目的描述（导出/读取/修改/格式化/合并/转换），建议不混入表格数据 |
+| `content` | 待导出的表格数据（Markdown 表格 / CSV / JSON），导出场景优先使用 |
+| `content_type` | content 格式：`markdown` / `csv` / `json` / `auto`，默认自动识别 |
+| `output_name` | 输出文件名（业务文件名，如 报价单.xlsx） |
+| `data` | 按样例版式填充的结构化数据（AI 智能模板填充模式），值必须全为标量，数据不写进 instruction |
+| `context` | **兼容旧调用**：用户原始需求描述（含表格数据）；新调用建议改用 `instruction + content` |
+| `file_paths` | 用户上传的附件路径列表 |
 
 **TOOL_DESCRIPTION**（对外部 Agent 的说明）：
 
@@ -232,7 +298,7 @@ class TaskType:
      a) 系统模板：用户从已有模板列表中选择 → template_name 参数
      b) 用户上传的临时模板：附件中包含 .xlsx 且上下文明确提到"模板"、"按这个格式"等 → template_file 参数（附件路径）
    - 模板有两种填充模式（工具自动检测，路由器无需指定）：
-     - 占位符模式：模板中有 {{变量}} 等 Jinja2 语法，由 xltpl 引擎处理
+     - 占位符模式：模板中有 {{变量}} 占位符，由自研模板引擎（TemplateEngine）处理
      - 结构感知模式：模板中无占位符但有表头-数据区域结构，由 openpyxl 引擎处理
    - 参数：{template_name: "系统模板名（二选一）", template_file: "用户上传的模板文件路径（二选一）", variables: {key: value}, output_name: "可选"}
    - variables 中：字符串/数字值为单值替换；列表值为行循环数据（占位符模式）或数据行填充（结构感知模式）
@@ -1185,6 +1251,20 @@ Agent 将模板内容展示给用户后，用户说明要填什么，再触发 `
 | 无占位符填充 | 不支持 | 支持（结构感知模式） |
 | 格式保留 | replace_text_cross_run | `dst._style = copy(src._style)` |
 | 表格数据 | 扁平文本替换 | 行展开 + 格式复制 |
+
+### 7.8 AI 样例填充模式（excel_template_ai.fill_with_sample，已上线）
+
+在占位符替换与结构感知 fallback 之外，`fill_template` 还支持第三种填充模式——**AI 样例填充**（`src/tools/excel/excel_template_ai.py`，设计文档 `docs/tools/excel/excel-template-ai-design.md`）。路由为 `fill_template` 且传入 `data` 参数（而非 `variables`）时由 `fill_with_sample` 执行，已被其他智能体日常使用：
+
+- **调用方式**：样例附件放 `file_paths`（或 `template_file`），结构化数据放 `data` 参数——形如 `{title, meta, rows, group_subtotals, totals}`，**所有值必须是标量**（一格一值，不得嵌套 dict/list）；模板填充数据必须放 `data` 字段，不要写进 instruction 文本
+- **执行流程**：AI（LLM，结构分析开思考）读取样例版式做结构分析，产出列绑定 / 顶部信息字段 / 合计区等结构模型 → openpyxl 渲染段按样例版式把数据填入
+- **行数不匹配自适应**：样例明细区行数与 `data.rows` 多 / 少 / 相等都正确处理（插入/删除模板行并复制样式、显式重锚定合并单元格），输出明细区不残留任何样例示例数据（行级 + 单元格级强校验）
+- **样式保留**：以克隆样例为基底，填充只写 `.value` 不重建样式
+- **结构分析缓存**：结构分析单次思考型 LLM 调用耗时约 80~90s，同模板 + 同 data 键集合的分析结果缓存 1h（缓存键含模板内容 hash 与 data 键签名，模板改动或数据键集合变化不命中）；渲染失败自动失效缓存
+- **重工具服务拆分**：远程模式下结构分析段（LLM）留轻容器、渲染段（`fill_template_render`）远程执行，见 §3.3
+- **引导兜底**：`data` 缺可填充行（rows 为空或非列表）时返回引导文案并附模板内容预览，Agent 一次往返即可构造 data 自愈
+
+该模式为无状态契约（每次调用必传样例文件路径，工具只读不改原件）。
 
 ---
 

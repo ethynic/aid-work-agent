@@ -23,6 +23,9 @@ export interface AgentDefinition {
   agent_id: string
   name: string
   description: string | null
+  /** 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}），null = 未配置 */
+  name_i18n?: Record<string, string> | null
+  description_i18n?: Record<string, string> | null
   version: string
   author: string | null
   triggers: Record<string, any>

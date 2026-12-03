@@ -21,6 +21,15 @@ from tests.unit.desktop_automation.fakes import (
 
 pytestmark = pytest.mark.unit
 
+def _register_device(tenant_id: str, user_id: str = "owner-1"):
+    """直建 active 设备行（enqueue 需设备就绪锁 lock_active_device，2026-11-16 起）"""
+    from src.local_tools import repository as lt_repository
+    from src.local_tools.security import sha256_hex as _sha
+    token = f"dev-{uuid.uuid4().hex}"
+    return str(lt_repository.create_device(tenant_id, user_id, _sha(token))["id"])
+
+
+
 
 def _claim_and_start(tenant_id, device_id, invocation_id):
     """模拟 Runtime 领取 + started，返回 claim token 明文"""
@@ -68,7 +77,7 @@ class TestEndToEnd:
             request_id="e2e-req-1", user_id="owner-1", now=harness.utcnow(),
         )
         assert trigger["created"] is True
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
 
         # claim + prepare：3 条 delivery 落行（payload hash 预载校验通过）
         prepared = executor.claim_and_prepare_run(
@@ -291,7 +300,7 @@ class TestEnqueueIdempotency:
         from src.local_tools.service import LocalInvocationService
 
         service = LocalInvocationService()
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         inv1 = service.enqueue(
             tenant_id=tenant_id, user_id="owner-1", device_id=device_id,
             tool_name="fake_op_one",

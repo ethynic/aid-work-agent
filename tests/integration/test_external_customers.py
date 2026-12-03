@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 from unittest.mock import patch
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -164,7 +165,7 @@ def _insert_referral(tenant_id: str, customer_user_id: str, referrer_user_id: st
 def _call(fn, *args, **kwargs):
     """在补丁 require_admin + settings 下同步调用异步 API 函数"""
     import asyncio
-    return asyncio.get_event_loop().run_until_complete(fn(*args, **kwargs))
+    return run_coro_sync(fn(*args, **kwargs))
 
 
 class FakeRequest:

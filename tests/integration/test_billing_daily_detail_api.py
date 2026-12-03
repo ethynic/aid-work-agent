@@ -13,8 +13,9 @@ import json
 
 import pytest
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import patch
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -207,7 +208,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -291,7 +292,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -417,7 +418,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -497,7 +498,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -541,7 +542,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -570,7 +571,7 @@ class TestDailyUsageDetailAPI:
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
             with pytest.raises(HTTPException) as exc_info:
-                asyncio.get_event_loop().run_until_complete(
+                run_coro_sync(
                     billing_balance.get_daily_usage_detail(
                         FakeRequest(),
                         date=today,
@@ -610,7 +611,7 @@ class TestDailyUsageDetailAPI:
         for invalid_date in invalid_dates:
             with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
                 import asyncio
-                response = asyncio.get_event_loop().run_until_complete(
+                response = run_coro_sync(
                     billing_balance.get_daily_usage_detail(
                         FakeRequest(),
                         date=invalid_date,
@@ -652,7 +653,7 @@ class TestDailyUsageDetailAPI:
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
             # 查第 2 页
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -715,7 +716,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -781,7 +782,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -834,7 +835,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -877,7 +878,7 @@ class TestDailyUsageDetailAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(),
                     date=today,
@@ -956,7 +957,7 @@ class TestClientUsageRowsMerged:
 
             with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
                 import asyncio
-                response = asyncio.get_event_loop().run_until_complete(
+                response = run_coro_sync(
                     billing_balance.get_daily_usage_detail(
                         FakeRequest(),
                         date=today,
@@ -1031,7 +1032,7 @@ class TestImageParseAggregation:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            return asyncio.get_event_loop().run_until_complete(
+            return run_coro_sync(
                 billing_balance.get_daily_usage_detail(
                     FakeRequest(), date=date_str, page=1, page_size=50)
             )

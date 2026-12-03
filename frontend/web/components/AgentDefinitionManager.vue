@@ -124,8 +124,18 @@
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
                   </div>
                   <div>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.nameEn') }}</label>
+                    <input v-model="form.name_en" type="text"
+                      class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400" />
+                  </div>
+                  <div>
                     <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.description') }}</label>
                     <textarea v-model="form.description" rows="2"
+                      class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400"></textarea>
+                  </div>
+                  <div>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.descriptionEn') }}</label>
+                    <textarea v-model="form.description_en" rows="2"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400"></textarea>
                   </div>
 
@@ -324,12 +334,21 @@
                     <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.businessPages') }}</label>
                     <div class="bg-gray-50 rounded-lg p-2 space-y-1.5">
                       <div v-for="(page, i) in businessPages" :key="i"
-                        class="flex items-center gap-1 bg-white rounded-lg p-1.5 border border-gray-100">
-                        <MenuIcon :icon="page.icon" />
-                        <span class="text-xs text-default flex-1 truncate">{{ page.title }}</span>
-                        <span class="text-xs text-gray-400 truncate">{{ page.route }}</span>
-                        <button @click="businessPages.splice(i, 1)"
-                          class="text-danger-400 hover:text-danger-600 text-sm px-1">&times;</button>
+                        class="bg-white rounded-lg p-1.5 border border-gray-100">
+                        <div class="flex items-center gap-1">
+                          <MenuIcon :icon="page.icon" />
+                          <span class="text-xs text-default flex-1 truncate">{{ page.title }}</span>
+                          <span class="text-xs text-gray-400 truncate">{{ page.route }}</span>
+                          <button @click="businessPages.splice(i, 1)"
+                            class="text-danger-400 hover:text-danger-600 text-sm px-1">&times;</button>
+                        </div>
+                        <!-- 业务菜单英文名（title_i18n.en；展示层按 locale 取值缺回落 title） -->
+                        <div class="flex items-center gap-1 mt-1">
+                          <span class="text-[10px] text-gray-400 flex-shrink-0">EN</span>
+                          <input v-model="page.title_i18n.en" type="text"
+                            :placeholder="$t('saasMisc.agentDef.field.pageTitleEnPlaceholder')"
+                            class="flex-1 min-w-0 px-2 py-0.5 text-xs border border-gray-200 rounded focus:outline-none focus:border-primary-400" />
+                        </div>
                       </div>
                       <button @click="showPageSelector = true"
                         class="w-full px-2 py-1 text-xs text-primary-600 bg-primary-50 hover:bg-primary-100 rounded-lg">
@@ -719,8 +738,8 @@ const availableTools = ref<ToolMeta[]>([])
 const availableSkills = ref<SkillMeta[]>([])
 const replyStyles = ref<ReplyStyleMeta[]>([])
 
-// Business pages
-const businessPages = ref<{ id: string; title: string; icon: string; route: string }[]>([])
+// Business pages（title_i18n 为业务菜单名称多语言映射，随 business_pages JSONB 整体落库）
+const businessPages = ref<{ id: string; title: string; icon: string; route: string; title_i18n: Record<string, string> }[]>([])
 const showPageSelector = ref(false)
 const selectedPageIds = computed(() => businessPages.value.map(p => p.id))
 
@@ -981,7 +1000,9 @@ function populateForm(data: AgentDefinition) {
   form.value = {
     agent_id: data.agent_id,
     name: data.name,
+    name_en: data.name_i18n?.en || '',
     description: data.description || '',
+    description_en: data.description_i18n?.en || '',
     tools: { ...data.tools },
     skills: { ...data.skills },
     reply_style: data.reply_style || null,
@@ -998,7 +1019,8 @@ function populateForm(data: AgentDefinition) {
   allowLocalRuntimeTools.value = data.tools?.allow_local_runtime_tools === true
   toolListKey.value = data.tools?.allowed?.length ? 'allowed' : 'additional'
   additionalTools.value = [...(data.tools?.[toolListKey.value] || [])]
-  businessPages.value = (data.business_pages || []).map((p: any) => ({ ...p }))
+  // title_i18n 统一补空对象，保证模板 v-model 双向绑定可写
+  businessPages.value = (data.business_pages || []).map((p: any) => ({ ...p, title_i18n: p.title_i18n || {} }))
   recapTasks.value = (data.recap?.tasks || []).map(t => ({
     name: t.name || '',
     when: t.when || 'every_round',
@@ -1170,7 +1192,8 @@ function removeSkillRecapRequirements(skillId: string) {
 
 // ============== Business Pages ==============
 function onPagesSelected(pages: Array<{ id: string; title: string; icon: string; route: string }>) {
-  businessPages.value = pages
+  // 新选页面补空 title_i18n（page_metadata 目录暂无译名，管理员按需填写英文）
+  businessPages.value = pages.map(p => ({ ...p, title_i18n: {} as Record<string, string> }))
 }
 
 // ============== Definition CRUD ==============
@@ -1231,6 +1254,9 @@ async function saveDefinition() {
       tools,
       skills: form.value.skills,
       reply_style: form.value.reply_style || null,
+      // 名称/简介译名：有英文值写 {en}，空 = 清除（后端 exclude_unset 语义，null 可清空）
+      name_i18n: (form.value.name_en || '').trim() ? { en: form.value.name_en.trim() } : null,
+      description_i18n: (form.value.description_en || '').trim() ? { en: form.value.description_en.trim() } : null,
       business_pages: businessPages.value.length > 0 ? businessPages.value : null,
       // 全部删除时传 {tasks: []} 而非 null：后端 update 过滤 None 值，传 null 无法清空配置
       recap: recapTasks.value.length > 0 ? { tasks: recapTasks.value } : { tasks: [] },

@@ -9,6 +9,7 @@
 
 import pytest
 from unittest.mock import patch
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -105,7 +106,7 @@ class TestBillingBalanceAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_balance(FakeRequest())
             )
 
@@ -137,7 +138,7 @@ class TestBillingBalanceAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_usage(
                     FakeRequest(),
                     date_from=None,
@@ -197,7 +198,7 @@ class TestBillingBalanceAPI:
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
             # page_size=1 强制分页
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.get_usage(
                     FakeRequest(),
                     date_from=None,
@@ -236,7 +237,7 @@ class TestBillingBalanceAPI:
 
         with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
             import asyncio
-            response = asyncio.get_event_loop().run_until_complete(
+            response = run_coro_sync(
                 billing_balance.list_my_recharges(FakeRequest(), page=1, page_size=20)
             )
 
@@ -291,7 +292,7 @@ class TestUsageUnionClientLogs:
 
             with patch("src.saas.api.billing_balance.require_admin", fake_require_admin):
                 import asyncio
-                response = asyncio.get_event_loop().run_until_complete(
+                response = run_coro_sync(
                     billing_balance.get_usage(
                         FakeRequest(),
                         date_from=None,

@@ -109,7 +109,7 @@ class MemoryRunners:
         return {'rows': rows, 'active': [row for row in rows if row['status'] not in {'completed', 'failed', 'cancelled'}],
             'has_more': False, 'next_cursor': None}
 
-    def cancel(self, principal, identifier):
+    def cancel(self, principal, identifier, reason=None):
         self.cancelled.append(identifier)
         self.rows[identifier]['status'] = 'cancelled'
         return self.get(identifier)
@@ -914,3 +914,4 @@ async def test_wecom_observation_and_controls_reject_foreign_subject(bridge, ope
         await bridge.client.request(method, path, **kwargs)
     assert len(bridge.repository.submitted) == 1 and bridge.repository.cancelled == []
     assert bridge.controls == {}
+

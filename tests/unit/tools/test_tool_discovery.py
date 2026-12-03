@@ -73,6 +73,8 @@ GOLDEN_TOOLS = [
     "get_channel_user_info",
     "grep",
     "http_api",
+    "image_read",
+    "image_render",
     "knowledge_base_search",
     "knowledge_file_search",
     "manage_scheduled_task",

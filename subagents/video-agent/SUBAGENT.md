@@ -1,6 +1,10 @@
 ---
 name: 视频创作智能体
 description: 会话化视频创作智能体，精修/敏捷双模 + 企业组织沉淀（素材库 / 视频库 / 提示词库）
+name_i18n:
+  en: Video Creation
+description_i18n:
+  en: Conversational video creation agent with refine and agile dual modes plus enterprise knowledge retention (asset library, video library, prompt library).
 version: 1.1.0
 author: system
 capabilities:
@@ -43,10 +47,13 @@ upload_accept: "image/*"
 # 业务数据页面（知识中心三页面）
 business_pages:
   - title: 素材库
+    title_i18n: {en: Assets}
     route: /assets
   - title: 视频库
+    title_i18n: {en: Videos}
     route: /videos
   - title: 提示词库
+    title_i18n: {en: Prompts}
     route: /prompts
 
 # 上下文约束

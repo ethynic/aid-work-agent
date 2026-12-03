@@ -1,6 +1,10 @@
 ---
 name: AI投标助手
 description: 投标决策与投标书生成智能体：先评估招标项目值不值得投（投标可行性评估报告），判定可投后再依据甲方招标书 + 历史标书 + 我方资质 + 产品价格四要素，拆分生成技术标/商务标/报价/资格审查/承诺函等多份投标 DOCX 与偏离矩阵
+name_i18n:
+  en: AI Bidding Assistant
+description_i18n:
+  en: "Bid decision and proposal generation agent: evaluates tender feasibility first, then generates technical, commercial, pricing, qualification and commitment proposal documents from the tender document, historical bids, company qualifications and product pricing."
 version: 1.0.0
 author: system
 capabilities:

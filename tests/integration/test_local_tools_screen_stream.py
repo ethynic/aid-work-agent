@@ -2312,8 +2312,11 @@ class TestLegacyDeviceCompatibility:
     def test_device_list_items_are_unchanged_plus_screen_stream(self, client, users):
         """设备列表每一项是原有的九个键加 screen_stream，不下发能力原始内容"""
         user = users[0]
-        legacy_id, _ = _online_device(client, user, "旧设备列表对照", screen=False)
-        capable_id, _ = _online_device(client, user, "新设备列表对照")
+        legacy_id, legacy_token = _online_device(client, user, "旧设备列表对照", screen=False)
+        capable_id, capable_token = _online_device(client, user, "新设备列表对照")
+        # online 判定基于 ≤30s 心跳；负载下 fixture 心跳可能已过期，先刷新
+        _heartbeat(client, legacy_token)
+        _heartbeat(client, capable_token)
         resp = client.get("/api/local-tools/devices", headers=_auth(user["token"]))
         assert resp.status_code == 200
         assert set(resp.json()) == {"success", "devices"}

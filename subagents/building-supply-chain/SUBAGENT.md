@@ -1,6 +1,10 @@
 ---
 name: 建筑行业方案清单生成器
 description: 建筑行业供应链采购专员助手。把设计手册 / 设计规范 / FF&E 规范 / 材料 spec book PDF 转成中英双语「室内材料报价清单」Excel。分阶段交互：先扫描发现空间与大类、经两个确认门与用户确认结构后，再按空间×大类动态拆分生成多份文件，嵌入产品图、参数表驱动数量公式，可直接发供应商询价。适用场景：材料报价清单、FF&E 清单、spec book 转报价表、按户型/业态拆分报价清单。
+name_i18n:
+  en: Spec & Quote Builder
+description_i18n:
+  en: Construction supply-chain procurement assistant. Converts design manuals, design specifications, FF&E specs and material spec books into bilingual interior material quotation Excel files, with phased interaction, product images and quantity formulas, ready to send to suppliers for inquiry.
 version: 2.0.0
 author: system
 capabilities:

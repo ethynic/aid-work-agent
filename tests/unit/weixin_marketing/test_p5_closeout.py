@@ -476,10 +476,15 @@ class TestRollbackRealtimeGate:
 
     @pytest.fixture()
     def gate_yaml(self, tmp_path, monkeypatch):
-        """可写 yaml 副本 + 门控热读路径指向副本（enabled=true 起步）"""
+        """可写 yaml 副本 + 门控热读路径指向副本（enabled=true 起步）
+
+        仓库 config.yaml 现含生产 tenant_allowlist（2026-09-09 CR-P1-2），
+        随机测试租户会被授权闸门拒绝；副本统一以空清单（=不限制）起步，
+        白名单行为用例自行写入各自清单。
+        """
         copy = tmp_path / "config.yaml"
         shutil.copyfile(self._REPO_YAML, copy)
-        self._write_gate_yaml(copy, enabled=True)
+        self._write_gate_yaml(copy, enabled=True, tenant_allowlist=[])
         import src.weixin_marketing.config as wxm_config_module
 
         monkeypatch.setattr(wxm_config_module, "_gate_yaml_path", lambda: copy)
@@ -533,7 +538,9 @@ class TestRollbackRealtimeGate:
 
         manual_run_pending(service, tenant_id, automation_id)
         revision_config = service.load_revision_config(tenant_id, revision_id)
-        device_id = str(uuid.uuid4())
+        # 交付链 enqueue 需 active 设备行（2026-11-16 设备就绪锁）
+        token_dev = f"dev-{uuid.uuid4().hex}"
+        device_id = str(repository.create_device(tenant_id, "owner-1", sha256_hex(token_dev))["id"])
         prepared = da_executor.claim_and_prepare_run(
             revision_config=revision_config, device_id=device_id,
             tenant_id=tenant_id, lease_seconds=300,

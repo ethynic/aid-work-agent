@@ -159,9 +159,22 @@ class SubagentLoader:
         } or None
 
         # 构建配置对象
+        def _clean_i18n_dict(key: str) -> Optional[Dict[str, str]]:
+            """读取 frontmatter 中的 *_i18n 映射，剔除非字符串项与空值"""
+            raw = frontmatter.get(key)
+            if not isinstance(raw, dict):
+                return None
+            cleaned = {
+                str(k): str(v) for k, v in raw.items()
+                if isinstance(v, str) and v.strip()
+            }
+            return cleaned or None
+
         config = SubagentConfig(
             name=frontmatter.get("name", ""),
             description=frontmatter.get("description", ""),
+            name_i18n=_clean_i18n_dict("name_i18n"),
+            description_i18n=_clean_i18n_dict("description_i18n"),
             version=frontmatter.get("version", "1.0.0"),
             author=frontmatter.get("author", "unknown"),
             triggers=frontmatter.get("triggers", {}),

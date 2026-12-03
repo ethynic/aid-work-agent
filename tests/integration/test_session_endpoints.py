@@ -71,7 +71,8 @@ class TestSessionCRUD:
         for i in range(3):
             SessionDB.create(user_id, title=f"Session {i}")
 
-        sessions = SessionDB.list_by_user(user_id, limit=10)
+        result = SessionDB.list_by_user(user_id, page=1, page_size=10)
+        sessions = result['sessions']
 
         assert len(sessions) >= 3
 
@@ -104,8 +105,10 @@ class TestSessionCRUD:
         assert result is True
 
         updated = SessionDB.get_by_id(session_id)
-        import json
-        context = json.loads(updated["context_data"])
+        context = updated["context_data"]
+        if isinstance(context, str):
+            import json
+            context = json.loads(context)
         assert context["key"] == "value"
 
     def test_delete_session(self, test_user_for_session):
@@ -134,7 +137,7 @@ class TestSessionCRUD:
         session_id = session["session_id"]
 
         # 写入一条消息和一条计费记录
-        MessageDB.add(session_id, "user", "测试消息")
+        MessageDB.create(session_id, "user", "测试消息")
         record = ChatRecordDB.create(
             session_id=session_id,
             user_id=user_id,

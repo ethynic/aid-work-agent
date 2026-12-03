@@ -1,5 +1,7 @@
 # AI 视频生成工具 MVP - 技术设计文档
 
+> **状态：⛔ 项目已停止**（2026，生产视频成本太高没有竞争力，ideas_finished.md #184 留档）；`src/video_gen/` 原型代码保留，provider 层被视频创作智能体（`src/video_agent/`）复用；后续演进见 [plan-video-agent-phase1.md](../../plans/plan-video-agent-phase1.md)。文内「不进 chat」等决策已被后续演进部分超越。
+>
 > 本文档为 MVP 的**零歧义技术方案**，供 AI 开发直接执行，无需猜测或回头询问。所有接口签名、字段、文件路径、外部 API 规格、对接点均钉死。
 >
 > 关联：[PRD v0.4](ai-video-production-prd.md)（第 0 章为产品权威定义）/ [深度调研](../../research/ai-video-production-research.md)
@@ -66,7 +68,7 @@
 - 后端代码独立（`src/video_gen/`），生成完的成片可登记到 `social_media_assets`，但 **MVP 先独立下载**，暂不接审核发布链。
 
 **前端入口（钉死）**：
-- 改造 `SocialMediaWorkbench.vue`（`frontend/src/components/social-media/`），加 Tab 切换（如：「账号与发布」「内容创作」「运营数据」）。
+- 改造 `SocialMediaWorkbench.vue`（`frontend/web/components/social-media/`），加 Tab 切换（如：「账号与发布」「内容创作」「运营数据」）。
 - 视频生成放"内容创作"Tab，作为子组件 `VideoGeneration.vue`。
 - 路由不变（仍是 `/social-media` 和 `/t/:tenant_id/social-media`），不新增菜单项、不新增 business_pages。
 - 视频生成的独立前端组件和 API 客户端仍单独建文件（`VideoGeneration.vue` + `videoGen.ts`），只是被工作台 Tab 引用。
@@ -134,8 +136,8 @@
 | `src/video_gen/wanx_provider.py` | 通义万相 r2v 调用（提交任务+查状态） |
 | `src/video_gen/service.py` | VideoGenService 业务逻辑 |
 | `src/api/video_gen.py` | API 路由（`/api/video-gen/*`，独立） |
-| `frontend/src/api/videoGen.ts` | 前端 API 客户端 |
-| `frontend/src/components/social-media/VideoGeneration.vue` | **视频生成子组件**（嵌入社媒工作台Tab） |
+| `frontend/web/api/videoGen.ts` | 前端 API 客户端 |
+| `frontend/web/components/social-media/VideoGeneration.vue` | **视频生成子组件**（嵌入社媒工作台Tab） |
 
 ### 2.3 修改文件清单（最小侵入）
 
@@ -145,7 +147,7 @@
 | `src/db/database.py` | 调用 init_video_gen_tables | L1306 后 |
 | `src/scheduler/manager.py` | 注册 30s 轮询 job | _register_system_jobs 末尾 |
 | `src/config/settings.py` | 新增 wanx 配置项 | LLMConfig |
-| `frontend/src/components/social-media/SocialMediaWorkbench.vue` | **加 Tab 容器，"内容创作"Tab 引入 VideoGeneration** | L42-161 主体section |
+| `frontend/web/components/social-media/SocialMediaWorkbench.vue` | **加 Tab 容器，"内容创作"Tab 引入 VideoGeneration** | L42-161 主体section |
 
 > v0.5：**不新增路由**（复用 /social-media），**不改 social_media 后端**（零侵入），**不改 agentRoutes.ts**。
 
@@ -764,9 +766,9 @@ file_id = register_local(labeled_path, mime_type="video/mp4")  # 注册
 
 ---
 
-## 12. 前端（frontend/src/）
+## 12. 前端（frontend/web/）
 
-### 12.1 API 客户端（frontend/src/api/videoGen.ts）
+### 12.1 API 客户端（frontend/web/api/videoGen.ts）
 
 照抄 `socialMedia.ts` 结构，prefix 改 `/video-gen`：
 
@@ -796,7 +798,7 @@ export const videoGenAPI = {
 }
 ```
 
-### 12.2 视频生成子组件（frontend/src/components/social-media/VideoGeneration.vue）
+### 12.2 视频生成子组件（frontend/web/components/social-media/VideoGeneration.vue）
 
 > v0.5：视频生成**不是独立页面**，而是 `SocialMediaWorkbench.vue` 的"内容创作"Tab 内的子组件。不新增路由。
 
@@ -823,7 +825,7 @@ export const videoGenAPI = {
 
 ### 12.3 工作台 Tab 改造（SocialMediaWorkbench.vue）
 
-改造现有 `SocialMediaWorkbench.vue`（`frontend/src/components/social-media/`），把 L42-161 的主体 `<section>` 改成 Tab 容器：
+改造现有 `SocialMediaWorkbench.vue`（`frontend/web/components/social-media/`），把 L42-161 的主体 `<section>` 改成 Tab 容器：
 
 - 新增 `ref activeTab`（默认 'accounts'），Tab 项：「账号与发布」「内容创作」「运营数据」。
 - "内容创作"Tab 内 `<VideoGeneration />`（import 子组件）。

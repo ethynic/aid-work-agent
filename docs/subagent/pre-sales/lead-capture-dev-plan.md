@@ -2,7 +2,7 @@
 关联想法: 客户留资（售前咨询）——pre-sales 智能体 + record_lead_capture 工具
 关联设计: docs/subagent/pre-sales/lead-capture-design.md
 关联设计(上游): docs/channel/wecom_kf/wecom_kf_design.md
-状态: 📋 待开发
+状态: 🔧 Phase 1-3 已完成（2026-10-29 留资口径调整后部分行为以 lead-capture-design.md §十六 为准）；Phase 4 待排期
 创建日期: 2026-08-21
 ---
 
@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS bs_lead_capture_leads (
     customer_user_id TEXT,                 -- 微信侧 external_userid（老客户识别；与 user_id 是两套 ID）
     channel_chat_id TEXT,                  -- open_kfid（来源客服账号）
     kf_account_name TEXT,                  -- 客服账号名快照
-    contact_method TEXT,                   -- phone | qr
+    contact_method TEXT,                   -- phone | qr（⚠️ 2026-10-29 起已扩展，见下方注记）
     phone TEXT,                            -- 手机号（加密存储，见 3.1.1）
     contact_name TEXT,                     -- 客户姓名（对话中抽取，可选）
     demand_summary TEXT,                   -- 需求摘要（对话中抽取，可选）
@@ -117,13 +117,17 @@ class RecordLeadCaptureInput(BaseModel):
     demand_summary: Optional[str] = Field(None, description="客户基本需求摘要（对话中提取，可选）")
 ```
 
+> ⚠️ **contact_method 已扩展（2026-10-29 修订）**：从 `phone|qr` 扩展为手机号/固定电话/邮箱（`phone` / `landline` / `email`，按派生优先级取主联系方式）+ `other_contact` JSONB 列逐条加密存储其余联系方式，以 [lead-capture-design.md](./lead-capture-design.md) 为准。
+
 **execute 逻辑**：
 1. `get_kf_context()` → 无则返回渠道受限失败（与 `transfer_to_human` 渠道隔离同款，防非 wecom_kf 渠道误调用）
 2. 校验 `contact_method=phone` 时 `phone` 非空（手机号格式校验，异常引导重提供）
 3. **防重复**：读 `channel_session_manager.get_session(session_id).metadata.lead_capture`，已 `captured` → 拒绝「该客户已留资，勿重复引导」
+   > ⚠️ **语义已反转（2026-10-29 修订）**：已留资客户再次明确要求留资视为新的跟进需求，**正常登记、不拒绝**（见 `src/saas/api/channel_routes.py` 注释与 `src/tools/lead_capture/record_lead_capture.py`），以 [lead-capture-design.md §十六](./lead-capture-design.md) 为准。
 4. 生成 `lead_id`，INSERT `bs_lead_capture_leads`（`assigned_to` 取 `kf_config.tenant_user_id`，`user_id` 取 `kf_context` 的租户侧用户）
 5. `update_session(session_id, metadata={"lead_capture": {...}})` 写入状态
 6. `contact_method=qr`：从 `kf_config.employee_qr_file_id` 读取顾问二维码，返回 `images=[ImageRef]`（Phase 2 启用；无 file_id 返回失败「未配置顾问二维码，请仅引导留手机号」）
+   > ⚠️ **已拆分（2026-10-29 修订）**：二维码发码已拆为独立工具 `send_advisor_qr`（`src/tools/lead_capture/`），不再由 `record_lead_capture(qr)` 返回 ImageRef（见 ideas_finished 20261029-1140）。
 
 **description（给 LLM）**：描述"收集到客户手机号或客户选择添加顾问微信时调用"，注明"调用后提示客户客服会联系/可添加下方微信"，"该客户已留资过则不要重复调用"。
 

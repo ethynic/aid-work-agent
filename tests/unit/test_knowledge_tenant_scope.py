@@ -333,8 +333,12 @@ class TestVectorSearchGlobalViewSQL:
     @staticmethod
     async def _search(cur, **kwargs):
         vdb_cls = _load_real_vector_db().VectorDBPostgreSQL
-        vdb = vdb_cls(dimension=4, conn=_FakeConn(cur))
-        return await vdb.search([0.1, 0.2, 0.3, 0.4], top_k=5, **kwargs)
+        # 本组用例只断言 search 的 SQL 形态；_ensure_table 的建表/探测
+        # （to_regclass 探测 fetchone）与断言无关，patch 掉避免 fake cursor
+        # 缺少探测结果行导致 TypeError（2026-12-02 同步）。
+        with patch.object(vdb_cls, "_ensure_table", lambda self, conn: None):
+            vdb = vdb_cls(dimension=4, conn=_FakeConn(cur))
+            return await vdb.search([0.1, 0.2, 0.3, 0.4], top_k=5, **kwargs)
 
     @staticmethod
     def _select_sql(cur):

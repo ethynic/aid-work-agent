@@ -83,6 +83,10 @@ def test_frontend_exposes_accessible_progress_and_evidence_regions():
 def test_run_api_redacts_summary_and_only_detail_endpoint_decrypts(
     monkeypatch, tmp_path
 ):
+    # 审计明细加密默认走 Windows DPAPI；本用例测脱敏/解密语义，注入可逆替身（2026-12-02）
+    import src.services.association_enrichment_ui as ui_service
+    monkeypatch.setattr(ui_service, "_dpapi_transform",
+                        lambda data, *, protect: data[::-1])
     manager = MODULE.AssociationUiRunManager(
         tmp_path,
         lambda _progress, _audit: None,

@@ -28,9 +28,17 @@ class Actor:
     token: str = field(repr=False)
 
 
+# 会话启动（collection 导入期，根 conftest 的 guard 已完成规范化）即捕获
+# 测试库 URL：全量运行中 os.environ["DATABASE_URL"] 存在被瞬态改写回 .env
+# 业务值的路径（根因未定位，2026-12-03），实时重读会让本目录全部用例
+# ERROR at setup（"Runner service tests require --isolated-db"）。
+# capture 一次并复用，隔离库 URL 在整个会话内不变。
+_SESSION_DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
+
 class IsolatedDatabase:
     def __init__(self):
-        self._url = os.environ.get("DATABASE_URL", "")
+        self._url = _SESSION_DATABASE_URL
         self.name = urlsplit(self._url).path.lstrip("/")
         if not self.name.startswith("aid_test_"):
             raise RuntimeError("Runner service tests require --isolated-db")
@@ -214,3 +222,4 @@ def wait_for(predicate, *, timeout=10):
             return value
         time.sleep(0.025)
     raise AssertionError("Observable runner service state did not converge before deadline")
+
