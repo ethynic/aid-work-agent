@@ -30,6 +30,42 @@ function Write-WeComTextSendTrace($Clock, [string]$Phase, $Copy, $Sequence, [swi
     try { Write-DriverLog ('text_send phase=' + $Phase + ' elapsed_ms=' + $Clock.ElapsedMilliseconds) } catch {}
 }
 
+function Test-WeComMessageTextEqual([string]$Expected, [string]$Actual) {
+    # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
+    return [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
+        $Actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)
+}
+
+function Test-WeComPasteClipboardSource([uint32]$Sequence, [IntPtr]$Owner) {
+    return ([WeComWin32]::GetClipboardSequenceNumber() -eq $Sequence -and [WeComWin32]::GetClipboardOwner() -eq $Owner)
+}
+
+function Wait-WeComPasteClipboardText([string]$Expected, [uint32]$Sequence, [IntPtr]$Owner, $Clock) {
+    # Set-Clipboard 返回后，同一代剪贴板的 Unicode 文本仍可能暂未可读。
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    $timeoutMs = 850
+    Write-WeComTextSendTrace $Clock 'paste_clipboard_wait'
+    do {
+        if (-not (Test-WeComPasteClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        $failure = 'paste_clipboard_unready'
+        $actual = $null
+        try { $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) }
+        catch { $failure = 'paste_clipboard_read_failed' }
+        if (-not (Test-WeComPasteClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        if (-not [string]::IsNullOrEmpty($actual)) {
+            if (-not (Test-WeComMessageTextEqual $Expected $actual)) { $failure = 'paste_clipboard_mismatch'; break }
+            if ($wait.ElapsedMilliseconds -lt $timeoutMs) {
+                Write-WeComTextSendTrace $Clock 'paste_clipboard_ready'
+                return
+            }
+        }
+        $remaining = $timeoutMs - $wait.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(45, $remaining)) }
+    } while ($wait.ElapsedMilliseconds -lt $timeoutMs)
+    Write-WeComTextSendTrace $Clock $failure
+    Throw-DriverError 'UI_CHANGED' ('无法确认粘贴前的剪贴板正文（' + $failure + '），未粘贴或按 Enter')
+}
+
 function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string]$Expected, $Clock, $Trace, [int]$Attempt, [switch]$CaptureFailure) {
     $phase = 'composer_window_changed'
     $copyTrace = $Trace.Clone()
@@ -67,10 +103,8 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
             $phase = 'composer_clipboard_changed'
             if ($seq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
                 $owner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard changed' }
-            # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
             $phase = 'composer_text_mismatch'
-            if (-not [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
-                $actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)) { throw 'composer mismatch' }
+            if (-not (Test-WeComMessageTextEqual $Expected $actual)) { throw 'composer mismatch' }
             Write-WeComTextSendTrace $Clock 'composer_text_confirmed' $copyTrace $seq
             return $true
         }
@@ -178,7 +212,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Write-WeComTextSendTrace $sw 'paste_clipboard_write_failed'
         Throw-DriverError 'CONFIG_MISSING' '发送文本剪贴板写入失败，未按 Enter'
     }
+    $pasteSequence = [WeComWin32]::GetClipboardSequenceNumber()
+    $pasteOwner = [WeComWin32]::GetClipboardOwner()
+    Wait-WeComPasteClipboardText $Text $pasteSequence $pasteOwner $sw
     Write-WeComTextSendTrace $sw 'paste_begin' $focusTrace -WithFocus
+    if (-not (Test-WeComPasteClipboardSource $pasteSequence $pasteOwner)) {
+        Write-WeComTextSendTrace $sw 'paste_clipboard_changed'
+        Throw-DriverError 'UI_CHANGED' '粘贴前剪贴板已变化，未粘贴或按 Enter'
+    }
     if (-not (Send-WeComTextComposerKey $main $currentPoint $editor 0x56 -Control)) {
         Write-WeComTextSendTrace $sw 'paste_not_posted' $focusTrace -WithFocus
         Throw-DriverError 'UI_CHANGED' 'Ctrl+V 未成功投递，未按 Enter'

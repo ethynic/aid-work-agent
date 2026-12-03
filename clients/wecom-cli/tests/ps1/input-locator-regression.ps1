@@ -10,6 +10,8 @@ Add-Type @'
 public static class WeComWin32 {
     public static uint GetDpiForWindow(System.IntPtr hwnd) { return 96; }
     public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)101; }
+    public static uint GetClipboardSequenceNumber() { return 10; }
+    public static System.IntPtr GetClipboardOwner() { return (System.IntPtr)202; }
 }
 '@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
@@ -36,6 +38,10 @@ function Enter-WeComTextComposer { param($Main,$Point)
 }
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
+function Test-WeComPasteClipboardSource { param($Sequence,$Owner) return ($Sequence -eq 10 -and $Owner -eq [IntPtr]202) }
+function Wait-WeComPasteClipboardText { param($Expected,$Sequence,$Owner,$Clock)
+    Assert-True ($Expected -ceq $Text -and (Test-WeComPasteClipboardSource $Sequence $Owner)) 'paste proof must use this text and clipboard source'
+}
 function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Control,[switch]$AllowSelection)
     if ($Vk -eq 0x2E) { [void]$script:actions.Add('clear') }
     if ($Vk -eq 0x56) { [void]$script:actions.Add('paste') }

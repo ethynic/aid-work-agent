@@ -11,6 +11,7 @@ public static class WeComWin32 {
     public static uint Sequence;
     public static long Owner;
     public static int Reads;
+    public static int PasteReads;
     public static int Copies;
     public static string Text;
     public static string Composer;
@@ -130,6 +131,19 @@ public static class WeComForegroundInput {
 }
 public static class ComposerClipboard {
     public static string GetText(object format) {
+        if (WeComWin32.Copies == 0) {
+            WeComWin32.PasteReads++;
+            switch (WeComWin32.Mode) {
+                case "paste-clipboard-empty": return "";
+                case "paste-clipboard-delayed": if (WeComWin32.PasteReads == 1) return ""; break;
+                case "paste-clipboard-transient-read-error":
+                    if (WeComWin32.PasteReads == 1) throw new InvalidOperationException("scrub-me-private-text");
+                    break;
+                case "paste-clipboard-mismatch": return "scrub-me-private-text";
+                case "paste-clipboard-owner-changed": WeComWin32.Owner = 202; break;
+            }
+            return WeComWin32.Text;
+        }
         WeComWin32.Reads++;
         if (WeComWin32.Mode == "read-failed") throw new InvalidOperationException("scrub-me-private-text");
         if (WeComWin32.Mode == "during-read-change") { WeComWin32.Owner = 404; WeComWin32.Sequence++; }
@@ -144,10 +158,11 @@ public static class ComposerClipboard {
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $DriverDir 'message-send.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-$trace = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-WeComTextSendTrace' }, $true)
-$confirm = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-WeComComposerText' }, $true)
-. ([scriptblock]::Create($trace.Extent.Text))
-. ([scriptblock]::Create($confirm.Extent.Text.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]')))
+foreach ($name in @('Write-WeComTextSendTrace', 'Test-WeComMessageTextEqual', 'Test-WeComPasteClipboardSource',
+    'Wait-WeComPasteClipboardText', 'Confirm-WeComComposerText')) {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]')))
+}
 $run = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-DriverMain' }, $true)
 $body = ($run.CommandElements | Where-Object { $_ -is [Management.Automation.Language.ScriptBlockExpressionAst] }).ScriptBlock.GetScriptBlock()
 
@@ -181,16 +196,24 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
 function Set-Clipboard { param($Value)
     [void]$script:Actions.Add('set-clipboard')
-    [WeComWin32]::Text = $Value; [WeComWin32]::Owner = 404; [WeComWin32]::Sequence++
+    [WeComWin32]::Text = $Value; [WeComWin32]::Owner = 404
+    if ([WeComWin32]::Mode -ne 'paste-clipboard-same-generation') { [WeComWin32]::Sequence++ }
     if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
 }
-function Start-Sleep { param($Milliseconds) if ($Milliseconds -eq 75) { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds } }
+function Start-Sleep { param($Milliseconds)
+    if ($Milliseconds -eq 75 -or ($Milliseconds -gt 0 -and $Milliseconds -le 45)) {
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+    }
+}
 function Get-WeComCopyFocusTrace($Copy) {
     if ([WeComWin32]::Mode -eq 'diagnostic-focus-failed') { throw 'scrub-me-private-text' }
     return 'focus_hwnd=101 caret_hwnd=101'
 }
 function Write-DriverLog { param($Msg)
     if ([WeComWin32]::Mode -eq 'diagnostic-log-failed') { throw 'scrub-me-private-text' }
+    if ([WeComWin32]::Mode -eq 'paste-clipboard-generation-changed' -and $Msg -like 'text_send phase=paste_begin*') {
+        [WeComWin32]::Sequence++
+    }
     [void]$script:Logs.Add($Msg)
 }
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
@@ -210,7 +233,8 @@ $TargetName = 'Synthetic group'
 $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
 function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation) {
-    [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::Copies = 0
+    [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
+    if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
     [WeComSearchFocusWin32]::Front = 404
@@ -223,7 +247,7 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     $output = ($script:Logs -join ';') + ';' + $failure
     Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text|other-private-chat') ('diagnostics exposed input or clipboard data in ' + $Mode)
     return @{ result = $result; failure = $failure; keys = ([WeComWin32]::Keys -join ',');
-        actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; logs = ($script:Logs -join ';');
+        actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; pasteReads = [WeComWin32]::PasteReads; logs = ($script:Logs -join ';');
         titleModes = ($script:TitleModes -join ',') }
 }
 
@@ -234,6 +258,30 @@ Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads 
     $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
     $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
     $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
+
+foreach ($case in @(
+    @('paste-clipboard-delayed', 2),
+    @('paste-clipboard-transient-read-error', 2),
+    @('paste-clipboard-same-generation', 1)
+)) {
+    $r = Run-Case $case[0]
+    Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -ceq $expectedActions -and
+        $r.pasteReads -eq $case[1] -and $r.reads -eq 1 -and $r.logs -match 'paste_clipboard_ready.*paste_begin') (
+        'only stable exact Unicode permits one paste, with no rewrite or artificial generation change: ' + $case[0])
+}
+Assert-True ($normal.pasteReads -eq 1) 'immediately available Unicode should need only one sample'
+foreach ($case in @(
+    @('paste-clipboard-empty', 'paste_clipboard_unready', 2),
+    @('paste-clipboard-mismatch', 'paste_clipboard_mismatch', 1),
+    @('paste-clipboard-owner-changed', 'paste_clipboard_changed', 1),
+    @('paste-clipboard-generation-changed', 'paste_clipboard_changed', 1)
+)) {
+    $r = Run-Case $case[0]
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1] + '\b') -and
+        $r.actions -ceq 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard' -and
+        $r.pasteReads -ge $case[2] -and $r.reads -eq 0 -and -not $r.keys -and $null -eq $r.result) (
+        'clipboard readiness failure must not paste or enter: ' + $case[0])
+}
 
 $offset = Run-Case 'offset-title'
 Assert-True ($offset.result.sent -and $offset.actions -eq $expectedActions -and $offset.keys -eq '39:256,39:257,13:256,13:257') 'a legitimate caret right of the divider must not depend on the title point'
@@ -358,4 +406,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=42'
+Write-Output 'PS_SEND_COMPOSER_OK cases=49'
