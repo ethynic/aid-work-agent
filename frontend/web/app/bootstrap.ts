@@ -5,7 +5,7 @@ import Toast from 'vue-toastification'
 import 'vue-toastification/dist/index.css'
 
 import App from '@/App.vue'
-import i18n, { initLocale } from '@/i18n'
+import i18n, { DEFAULT_LOCALE, applyLocale, initLocale } from '@/i18n'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useTheme } from '@/composables/useTheme'
 import '@/style.css'
@@ -55,6 +55,11 @@ export function createApplicationRouter(options: BootstrapOptions) {
     if (options.rejectRoute?.(path)) {
       return '/'
     }
+    // 管理后台（/portal）固定中文：SPA 内从租户前台（可能已是英文）导航过来时切回中文。
+    // zh-CN 资源常驻，applyLocale 与当前一致时为 no-op
+    if (path.startsWith('/portal')) {
+      void applyLocale(DEFAULT_LOCALE)
+    }
     if (path.endsWith('/login') || path.endsWith('/reset-password')) {
       return
     }
@@ -75,11 +80,15 @@ export async function bootstrapApplication(options: BootstrapOptions): Promise<v
 
   // 语言首屏解析：localStorage 显式选择 > 服务端偏好已生效标记 > navigator.language > zh-CN，
   // 并加载对应语言包；租户默认与用户服务端偏好由 useTenantAuth.init 在 /me 返回后接管（变化时 reload）。
-  // 语言包动态 import 失败不阻塞应用启动（退化为 fallback 中文渲染）
-  try {
-    await initLocale()
-  } catch (e) {
-    console.warn('前端日志：语言包加载失败，按默认语言启动', e)
+  // 管理后台（/portal）固定中文，不走多语言解析链（平台管理员无租户，「跟随租户默认」无意义）；
+  // i18n 实例初始即为 zh-CN，跳过解析即可
+  if (!window.location.pathname.startsWith('/portal')) {
+    // 语言包动态 import 失败不阻塞应用启动（退化为 fallback 中文渲染）
+    try {
+      await initLocale()
+    } catch (e) {
+      console.warn('前端日志：语言包加载失败，按默认语言启动', e)
+    }
   }
 
   const router = createApplicationRouter(options)
