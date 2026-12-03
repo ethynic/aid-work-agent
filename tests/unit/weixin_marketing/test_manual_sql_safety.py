@@ -42,7 +42,10 @@ class TestManualRollbackSqlScenarioSafety:
     def test_rollback_sql_only_cancels_weixin_scenario(self, tenant_id, adapter, wx_config):
         """手册全部 SQL 块按序执行后：微信 queued 被取消，他场景 queued/许可不动。"""
         user_id = "owner-1"
-        device_id = str(__import__("uuid").uuid4())
+        # enqueue 需 active 设备行（2026-11-16 设备就绪锁）
+        import uuid as _uuid
+        from src.local_tools.security import sha256_hex
+        device_id = str(lt_repository.create_device(tenant_id, user_id, sha256_hex(f"dev-{_uuid.uuid4().hex}"))["id"])
         wx_inv = _create_scenario_invocation(
             tenant_id, user_id, device_id, "weixin.fixed_content.v1", "wx-1"
         )

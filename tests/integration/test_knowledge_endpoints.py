@@ -11,34 +11,35 @@ import json
 from pathlib import Path
 
 
+
+@pytest.fixture
+def test_user_for_knowledge():
+    """创建测试用户（模块级：TestKnowledgeChunks 经 test_doc_id 也依赖）"""
+    from src.db.models import UserDB, hash_password
+
+    user_id = f"kb_test_{uuid.uuid4().hex[:8]}"
+    phone = f"138{uuid.uuid4().hex[:8]}"
+
+    user_data = {
+        "user_id": user_id,
+        "username": "kb_test",
+        "phone": phone,
+        "password_hash": hash_password("Test123456"),
+        "status": "active"
+    }
+
+    UserDB.create(user_data)
+
+    yield user_id
+
+    # 清理
+    try:
+        UserDB.delete(user_id)
+    except Exception:
+        pass
+
 class TestKnowledgeDocuments:
     """知识库文档测试"""
-
-    @pytest.fixture
-    def test_user_for_knowledge(self):
-        """创建测试用户"""
-        from src.db.models import UserDB, hash_password
-
-        user_id = f"kb_test_{uuid.uuid4().hex[:8]}"
-        phone = f"138{uuid.uuid4().hex[:8]}"
-
-        user_data = {
-            "user_id": user_id,
-            "username": "kb_test",
-            "phone": phone,
-            "password_hash": hash_password("Test123456"),
-            "status": "active"
-        }
-
-        UserDB.create(user_data)
-
-        yield user_id
-
-        # 清理
-        try:
-            UserDB.delete(user_id)
-        except Exception:
-            pass
 
     def test_create_document(self, test_user_for_knowledge):
         """测试创建文档记录"""
@@ -52,8 +53,9 @@ class TestKnowledgeDocuments:
             cursor.execute("""
                 INSERT INTO documents (
                     user_id, title, source_type, file_type, file_path,
-                    file_size, total_chunk, embedding_model, raw_text, metadata
+                    file_size, total_chunks, embedding_model, raw_text, metadata
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
             """, (
                 user_id,
                 "Test Document",
@@ -92,7 +94,7 @@ class TestKnowledgeDocuments:
             cursor.execute("""
                 INSERT INTO documents (
                     user_id, title, source_type, file_type, file_path,
-                    file_size, total_chunk, embedding_model
+                    file_size, total_chunks, embedding_model
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
@@ -130,7 +132,7 @@ class TestKnowledgeDocuments:
                 cursor.execute("""
                     INSERT INTO documents (
                         user_id, title, source_type, file_type, file_path,
-                        file_size, total_chunk, embedding_model
+                        file_size, total_chunks, embedding_model
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     user_id,
@@ -164,7 +166,7 @@ class TestKnowledgeDocuments:
             cursor.execute("""
                 INSERT INTO documents (
                     user_id, title, source_type, file_type, file_path,
-                    file_size, total_chunk, embedding_model
+                    file_size, total_chunks, embedding_model
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
@@ -210,7 +212,7 @@ class TestKnowledgeChunks:
             cursor.execute("""
                 INSERT INTO documents (
                     user_id, title, source_type, file_type, file_path,
-                    file_size, total_chunk, embedding_model
+                    file_size, total_chunks, embedding_model
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
@@ -237,7 +239,7 @@ class TestKnowledgeChunks:
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                INSERT INTO chunk (doc_id, chunk_index, text, tokens, metadata)
+                INSERT INTO chunks (doc_id, chunk_index, text, tokens, metadata)
                 VALUES (%s, %s, %s, %s, %s)
                 RETURNING id
             """, (
@@ -264,7 +266,7 @@ class TestKnowledgeChunks:
             cursor = conn.cursor()
             for i in range(3):
                 cursor.execute("""
-                    INSERT INTO chunk (doc_id, chunk_index, text, tokens, metadata)
+                    INSERT INTO chunks (doc_id, chunk_index, text, tokens, metadata)
                     VALUES (%s, %s, %s, %s, %s)
                 """, (
                     doc_id,
@@ -279,11 +281,11 @@ class TestKnowledgeChunks:
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT * FROM chunk WHERE doc_id = %s ORDER BY chunk_index
+                SELECT * FROM chunks WHERE doc_id = %s ORDER BY chunk_index
             """, (doc_id,))
             chunks = cursor.fetchall()
 
-        assert len(chunk) >= 3
+        assert len(chunks) >= 3
 
     def test_delete_chunks_by_doc(self, test_doc_id):
         """测试删除文档的所有文本块"""
@@ -296,7 +298,7 @@ class TestKnowledgeChunks:
             cursor = conn.cursor()
             for i in range(2):
                 cursor.execute("""
-                    INSERT INTO chunk (doc_id, chunk_index, text, tokens)
+                    INSERT INTO chunks (doc_id, chunk_index, text, tokens)
                     VALUES (%s, %s, %s, %s)
                 """, (doc_id, i, f"To delete {i}", 100))
             conn.commit()
@@ -304,13 +306,13 @@ class TestKnowledgeChunks:
         # 删除文本块
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM chunk WHERE doc_id = %s", (doc_id,))
+            cursor.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             conn.commit()
 
         # 验证删除成功
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM chunk WHERE doc_id = %s", (doc_id,))
+            cursor.execute("SELECT * FROM chunks WHERE doc_id = %s", (doc_id,))
             chunks = cursor.fetchall()
 
         assert len(chunk) == 0

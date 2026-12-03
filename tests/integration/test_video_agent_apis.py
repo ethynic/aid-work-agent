@@ -17,6 +17,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -187,7 +188,7 @@ class TestAssetsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.list_assets(request=None, page=1, page_size=20, scene=None, source=None)
             ))
 
@@ -208,7 +209,7 @@ class TestAssetsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.list_assets(request=None, page=1, page_size=20, scene="product", source=None)
             ))
 
@@ -223,7 +224,7 @@ class TestAssetsAPI:
 
         with patch("src.api.video_agent.get_current_tenant_id", return_value=None):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.list_assets(request=None, page=1, page_size=20, scene=None, source=None)
             ))
 
@@ -239,7 +240,7 @@ class TestAssetsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_asset(asset_id, request=None)
             ))
 
@@ -254,7 +255,7 @@ class TestAssetsAPI:
         ctx = temp_tenant_with_user
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_asset(99999999, request=None)
             ))
 
@@ -271,7 +272,7 @@ class TestAssetsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.delete_asset(asset_id, request=None)
             ))
 
@@ -302,7 +303,7 @@ class TestAssetsAPI:
         with _mock_tenant_ctx(ctx["tenant_id"]), \
              patch("src.api.video_agent.get_current_user", return_value={"user_id": ctx["user_id"], "role": "tenant_admin"}):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.manual_upload_asset(req, request=None)
             ))
 
@@ -336,7 +337,7 @@ class TestVideosAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.list_videos(request=None, page=1, page_size=20)
             ))
 
@@ -358,7 +359,7 @@ class TestVideosAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_video(video_id, request=None)
             ))
 
@@ -379,7 +380,7 @@ class TestVideosAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_video(video_id, request=None)
             ))
 
@@ -393,7 +394,7 @@ class TestVideosAPI:
         ctx = temp_tenant_with_user
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_video(99999999, request=None)
             ))
 
@@ -410,7 +411,7 @@ class TestVideosAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.delete_video(video_id, request=None)
             ))
 
@@ -437,7 +438,7 @@ class TestPromptsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.list_prompts(request=None, category="kept", scene_tag=None, page=1, page_size=20)
             ))
 
@@ -454,7 +455,7 @@ class TestPromptsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_prompt(prompt_id, request=None)
             ))
 
@@ -472,7 +473,7 @@ class TestPromptsAPI:
         ctx = temp_tenant_with_user
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.get_prompt(99999999, request=None)
             ))
 
@@ -490,7 +491,7 @@ class TestPromptsAPI:
         mock_user, mock_admin = _mock_user(ctx["user_id"], role="tenant_admin", tenant_id=ctx["tenant_id"])
         with _mock_tenant_ctx(ctx["tenant_id"]), mock_user, mock_admin:
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.promote_prompt(prompt_id, request=None)
             ))
 
@@ -519,7 +520,7 @@ class TestPromptsAPI:
         mock_user, mock_admin = _mock_user(ctx["user_id"], role="user", tenant_id=ctx["tenant_id"])
         with _mock_tenant_ctx(ctx["tenant_id"]), mock_user, mock_admin:
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.promote_prompt(prompt_id, request=None)
             ))
 
@@ -537,7 +538,7 @@ class TestPromptsAPI:
         mock_user, mock_admin = _mock_user(ctx["user_id"], role="tenant_admin", tenant_id=ctx["tenant_id"])
         with _mock_tenant_ctx(ctx["tenant_id"]), mock_user, mock_admin:
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.promote_prompt(prompt_id, request=None)
             ))
 
@@ -552,7 +553,7 @@ class TestPromptsAPI:
         mock_user, mock_admin = _mock_user(ctx["user_id"], role="tenant_admin", tenant_id=ctx["tenant_id"])
         with _mock_tenant_ctx(ctx["tenant_id"]), mock_user, mock_admin:
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.promote_prompt(99999999, request=None)
             ))
 
@@ -569,7 +570,7 @@ class TestPromptsAPI:
 
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.delete_prompt(prompt_id, request=None)
             ))
 
@@ -586,7 +587,7 @@ class TestPromptsAPI:
         ctx = temp_tenant_with_user
         with _mock_tenant_ctx(ctx["tenant_id"]):
             import asyncio
-            response = _unpack(asyncio.get_event_loop().run_until_complete(
+            response = _unpack(run_coro_sync(
                 video_agent.delete_prompt(99999999, request=None)
             ))
 
@@ -625,7 +626,7 @@ class TestTenantIsolation:
             # 用 B 租户身份访问 A 租户的素材，应返回 404
             with _mock_tenant_ctx(tenant_id_b):
                 import asyncio
-                response = _unpack(asyncio.get_event_loop().run_until_complete(
+                response = _unpack(run_coro_sync(
                     video_agent.get_asset(asset_id_a, request=None)
                 ))
             assert response["success"] is False

@@ -98,7 +98,8 @@ def test_accept_is_committed_and_readable_from_other_api_process(api_pair, actor
     # M3 freezes accepted routing/context independently of execution ownership.
     # Acceptance still must not create an Engine state or claim a worker.
     checkpoint = rows[0]["checkpoint"]
-    assert set(checkpoint) == {"execution_context"}
+    # durable control 冻结含 business_round_policy（2026-12 商务轮次策略）
+    assert set(checkpoint) == {"execution_context", "business_round_policy"}
     assert checkpoint["execution_context"] == {"version":1,"profile_id":"main",
         "profile_fingerprint":rows[0]["profile_fingerprint"],"prompt_augmentations":[],"request_data":{}}
     fetched = require_status(api_pair.call("GET", "/v1/runners/" + runner["runner_id"], actor=actor, api=1), 200)
@@ -306,6 +307,18 @@ def test_channel_current_actor_proof_is_required_for_read_and_cancel(api_pair, a
     request = {"client_request_id": uuid.uuid4().hex, "session": {"kind": "channel", "session_id": session},
                "text": "Channel acceptance", "source": source, "channel_user_id": platform_user,
                "channel_chat_id": platform_chat}
+    if source == "wecom_kf":
+        # kf 提交现在必查渠道配置绑定（channel_context.kf_binding：
+        # 缺 channel_config_id 直接 400 CHANNEL_CONFIG_REQUIRED），补齐 fixture
+        config_id = "kf_cfg_" + uuid.uuid4().hex[:8]
+        service_database.rows(
+            """INSERT INTO tenant_channel_configs(config_id,tenant_id,channel_type,subagent_type,config)
+               VALUES (%s,%s,'wecom_kf','main',%s)""",
+            (config_id, owner.tenant_id,
+             __import__("json").dumps({"corp_id": "fixture-corp", "secret": "fixture-secret",
+                 "enabled": True,
+                 "kf_account": [{"open_kfid": platform_chat, "subagent_type": "main"}]})))
+        request["request_data"] = {"channel_config_id": config_id}
     runner = require_status(api_pair.call("POST", "/v1/runners", json=request), 202)["runner"]
     own_headers = {**api_pair.headers(), "X-AgentRunner-Source": source,
                    "X-AgentRunner-Channel-User": platform_user, "X-AgentRunner-Channel-Chat": platform_chat}

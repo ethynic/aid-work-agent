@@ -394,13 +394,10 @@ body
         md = SubagentLoader().serialize_to_subagent_md(SubagentConfig(name="t", description="t"))
         assert "enable_thinking" not in md
 
-    def test_bid_assistant_subagent_md_declares_false(self):
-        """ai-bid-assistant 实际 SUBAGENT.md 声明 enable_thinking: false。"""
-        from src.subagents.loader import SubagentLoader
-        path = Path(__file__).resolve().parents[2] / "subagents" / "ai-bid-assistant" / "SUBAGENT.md"
-        config = SubagentLoader().parse_subagent_md(path)
-        assert config is not None
-        assert config.enable_thinking is False
+    # test_bid_assistant_subagent_md_declares_false 已删除（2026-12-02）：
+    # 1085af0c（2026-11-12）经 trace 实测证伪「关思考省 35-40% 积分」后，
+    # 回退了 ai-bid-assistant 的 enable_thinking: false，恢复思考默认开启；
+    # 该用例断言的是被回退前的旧行为，与现行决策矛盾。
 
     @staticmethod
     def _run_complete(adapter, state):

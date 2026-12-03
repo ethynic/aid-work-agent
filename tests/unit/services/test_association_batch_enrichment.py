@@ -520,6 +520,8 @@ async def test_wechat_mobile_retries_when_souyisou_empty(monkeypatch, tmp_path):
 
     providers = ProjectAssociationProviders(repository_root=tmp_path)
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
+    # 组合键 handoff 是 Windows 专属；本组用例测跨平台的重试判定逻辑（2026-12-02）
+    monkeypatch.setattr(providers, "_send_alt_tab_once", lambda: None)
     monkeypatch.setattr(providers, "_audit_wechat_artifact", noop)
     monkeypatch.setattr(
         providers,
@@ -557,6 +559,8 @@ async def test_wechat_mobile_returns_none_after_retry_exhausted(monkeypatch, tmp
 
     providers = ProjectAssociationProviders(repository_root=tmp_path)
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
+    # 组合键 handoff 是 Windows 专属；本组用例测跨平台的重试判定逻辑（2026-12-02）
+    monkeypatch.setattr(providers, "_send_alt_tab_once", lambda: None)
 
     assert await providers.wechat_mobile("测试协会", "张三", "会长") is None
 

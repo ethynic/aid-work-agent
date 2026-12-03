@@ -226,10 +226,17 @@ class TestProxyFullFlow:
 
     async def test_timeout_without_runtime(self, tenant_user, device):
         """无 Runtime 领取：超时 → TIMEOUT + request_cancel 落 cancelled 终态"""
+        import os as _os
+        print('ZZDEBUG result-print-enabled', _os.environ.get('ZZDEBUG'))
+        # 设备闸门要求 last_seen ≤30s；全套件负载下 fixture 心跳可能已过期
+        from src.local_tools.repository import touch_device_seen, list_devices
+        touch_device_seen(str(device["id"]), tenant_id=tenant_user["tenant_id"])
+        print('ZZDEBUG devices=', list_devices(tenant_user["tenant_id"], tenant_user["user_id"]))
         tool = BossGotoTool()
         tool.timeout_seconds = 2  # 缩短超时注入
 
         result = await tool.execute(target="recommend", **_proxy_kwargs(tenant_user))
+        print('ZZDEBUG result=', result)
         assert result["success"] is False
         assert result["code"] == "TIMEOUT"
 

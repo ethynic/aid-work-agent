@@ -20,6 +20,7 @@ from src.channels.dingtalk.adapter import DingTalkAdapter
 from src.channels.feishu.adapter import FeishuAdapter
 from src.channels.wecom.adapter import WeComAdapter
 from src.models.message import UnifiedResponse
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 
 pytestmark = pytest.mark.channels
@@ -126,7 +127,7 @@ class TestWeComStatusRateLimit:
 
         adapter = BareAdapter()
         adapter.send_message = AsyncMock(return_value=True)
-        result = asyncio.get_event_loop().run_until_complete(
+        result = run_coro_sync(
             adapter.send_status_message(_text_response("提示"))
         ) if False else None
         # 直接在事件循环内运行

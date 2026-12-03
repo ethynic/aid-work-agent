@@ -25,6 +25,20 @@ from PIL import Image
 pytestmark = pytest.mark.integration
 
 PREFIX = "/api/weixin-marketing"
+
+
+@pytest.fixture(autouse=True)
+def wxm_allowlist_open_to_tests():
+    """settings 级置空 weixin_marketing 白名单（详见 test_weixin_marketing_api.py）"""
+    from unittest.mock import patch as _patch
+    from src.config.settings import settings as _settings
+
+    node = getattr(_settings, "weixin_marketing", None)
+    if node is not None:
+        with _patch.object(node, "tenant_allowlist", []):
+            yield
+    else:
+        yield
 RUNTIME_PREFIX = "/api/local-tools/runtime"
 
 ALL_CLEANUP_TABLES = (
@@ -136,6 +150,9 @@ def img_adapter():
         config=_replace(
             wxm_config_module.get_weixin_marketing_config(),
             enabled=True, time_triggers_enabled=True, images_enabled=True,
+            # 仓库 yaml 现含生产 tenant_allowlist（2026-09-09 白名单闸门），
+            # 测试统一空清单（=不限制），白名单行为用例自行覆盖（2026-12-02）
+            tenant_allowlist=[],
         )
     )
     TrustedAdapterRegistry.register(instance)
@@ -305,7 +322,7 @@ class TestAssetsHttp:
             png = make_png()
             with images_enabled_config():
                 resp = _upload(client, user, png)
-            assert resp.status_code == 200, resp.text
+            assert resp.status_code == 200, resp.text[:400]
             meta = resp.json()["data"]
             assert meta["mime"] == "image/png"
             assert (meta["width"], meta["height"]) == (120, 80)

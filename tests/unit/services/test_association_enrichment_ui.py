@@ -375,7 +375,11 @@ async def test_progress_does_not_regress_for_repeated_or_unknown_stage(tmp_path)
     assert observed == [30, 30, 30, 60, 100]
 
 
-def test_audit_detail_ref_cannot_be_read_from_another_run(tmp_path):
+def test_audit_detail_ref_cannot_be_read_from_another_run(tmp_path, monkeypatch):
+    # 审计明细加密默认走 Windows DPAPI；本用例测跨 run 隔离，注入可逆替身（2026-12-02）
+    import src.services.association_enrichment_ui as ui_module
+    monkeypatch.setattr(ui_module, "_dpapi_transform",
+                        lambda data, *, protect: data[::-1])
     manager = AssociationUiRunManager(
         tmp_path,
         lambda _progress, _audit: FakeEnricher(),

@@ -25,6 +25,14 @@ from tests.unit.weixin_marketing.conftest import (
 
 pytestmark = pytest.mark.unit
 
+def _register_device(tenant_id: str, user_id: str = "owner-1"):
+    """直建 active 设备行（交付链 create_invocation 需设备就绪锁，2026-11-16 起）"""
+    token = f"dev-{uuid.uuid4().hex}"
+    device = repository.create_device(tenant_id, user_id, sha256_hex(token))
+    return str(device["id"])
+
+
+
 
 def _claim_and_prepare(service, tenant_id, revision_id, device_id):
     revision_config = service.load_revision_config(tenant_id, revision_id)
@@ -74,7 +82,7 @@ class TestManualRunExecution:
         _, group_id = bindings
         automation_id, revision_id, _ = create_and_publish(service, tenant_id, group_id)
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         run = prepared["run"]
         assert run["revision_ref"] == revision_id
@@ -115,7 +123,7 @@ class TestManualRunExecution:
             service, tenant_id, group_id, blocks=blocks
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         run = prepared["run"]
 
@@ -164,7 +172,7 @@ class TestManualRunExecution:
             _, group_id = bindings
             automation_id, revision_id, _ = create_and_publish(service, tenant_id, group_id)
             _, run_id = manual_run_pending(service, tenant_id, automation_id)
-            device_id = str(uuid.uuid4())
+            device_id = _register_device(tenant_id)
             prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
             run = prepared["run"]
 
@@ -218,7 +226,7 @@ class TestManualRunIdempotent:
         )
         _, manual_run_id = manual_run_pending(service, tenant_id, automation_id)
         # 手动 run 走完整执行链至终态
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         token = _claim_and_start(tenant_id, stepped["invocation_id"], device_id)
@@ -243,7 +251,7 @@ class TestCancelRun:
     def _prepare_two_delivery_run(self, service, tenant_id, group_id, adapter):
         automation_id, revision_id, _ = create_and_publish(service, tenant_id, group_id)
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         return automation_id, run_id, prepared["run"], device_id
 
@@ -383,7 +391,7 @@ class TestCancelPauseConcurrency:
             ],
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         _claim_and_start(tenant_id, stepped["invocation_id"], device_id)  # running 在途
@@ -445,7 +453,7 @@ class TestResolveAndRetry:
             service, tenant_id, group_id, blocks=[{"type": "text", "text_content": "唯一内容"}]
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         token = _claim_and_start(tenant_id, stepped["invocation_id"], device_id)
@@ -516,7 +524,7 @@ class TestResolveAndRetry:
             service, tenant_id, group_id, blocks=[{"type": "text", "text_content": "未知内容"}]
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         token = _claim_and_start(tenant_id, stepped["invocation_id"], device_id)
@@ -728,7 +736,7 @@ class TestResolveAndRetry:
             service, tenant_id, group_id, blocks=[{"type": "text", "text_content": "唯一内容"}]
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         token = _claim_and_start(tenant_id, stepped["invocation_id"], device_id)
@@ -747,7 +755,7 @@ class TestResolveAndRetry:
             service, tenant_id, group_id, blocks=[{"type": "text", "text_content": "唯一内容"}]
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         _claim_and_start(tenant_id, stepped["invocation_id"], device_id)  # running，未回结果
@@ -760,7 +768,7 @@ class TestResolveAndRetry:
             service, tenant_id, group_id, blocks=[{"type": "text", "text_content": "唯一内容"}]
         )
         _, run_id = manual_run_pending(service, tenant_id, automation_id)
-        device_id = str(uuid.uuid4())
+        device_id = _register_device(tenant_id)
         prepared = _claim_and_prepare(service, tenant_id, revision_id, device_id)
         stepped = executor.execute_next_delivery(prepared["run"])
         token = _claim_and_start(tenant_id, stepped["invocation_id"], device_id)

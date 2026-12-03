@@ -94,6 +94,15 @@ def _sender_available_patch():
 class TestSendSms:
     """send_sms 函数测试"""
 
+    @pytest.fixture(autouse=True)
+    def billing_identity(self, monkeypatch):
+        """计费身份 fail-closed（billing_audit.md §4.5）要求 AID_* env 存在，
+        否则 send_sms 在身份闸门直接拒绝，轮不到被测的频控/发送路径。
+        余额预检走真实 get_db_connection（无池时异常降级放行，符合实现语义）。"""
+        monkeypatch.setenv("AID_TENANT_ID", "tenant-unit-test")
+        monkeypatch.setenv("AID_USER_ID", "user-unit-test")
+        monkeypatch.setenv("AID_SESSION_ID", "session-unit-test")
+
     @patch.object(sms_cli, "send_sms_code", return_value=True)
     def test_send_success_with_sender_available(
         self, _mock_send, mock_redis, qb_code_empty

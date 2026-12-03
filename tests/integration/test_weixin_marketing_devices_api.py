@@ -159,6 +159,21 @@ def _create_payload(group_binding_id: str, *, blocks=None, name="P3 集成测试
 # ==================== fixtures ====================
 
 
+@pytest.fixture(autouse=True)
+def wxm_allowlist_open_to_tests():
+    """settings 级置空 weixin_marketing 白名单（service 预检每调用热读
+    settings.weixin_marketing，详见 test_weixin_marketing_api.py 同名 fixture）"""
+    from unittest.mock import patch as _patch
+    from src.config.settings import settings as _settings
+
+    node = getattr(_settings, "weixin_marketing", None)
+    if node is not None:
+        with _patch.object(node, "tenant_allowlist", []):
+            yield
+    else:
+        yield
+
+
 @pytest.fixture(scope="module")
 def wxm_adapter():
     from src.desktop_automation.adapters import TrustedAdapterRegistry
@@ -169,6 +184,9 @@ def wxm_adapter():
         get_weixin_marketing_config(),
         enabled=True,
         time_triggers_enabled=True,
+        # 仓库 yaml 现含生产 tenant_allowlist（2026-09-09 白名单闸门），
+        # 测试统一空清单（=不限制），白名单行为用例自行覆盖（2026-12-02）
+        tenant_allowlist=[],
         max_blocks=20,
         min_interval_seconds=300,
         quotas=WeixinQuotaConfig(window_seconds=3600, tenant_limit=100, task_limit=30,

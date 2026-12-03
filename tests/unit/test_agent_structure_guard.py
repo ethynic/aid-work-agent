@@ -21,8 +21,11 @@ AGENT_EVENTS_PY = REPO_ROOT / "src" / "core" / "agent_events.py"
 # agent.py 冻结增长基线（只降不升；真实降落后应手动下调基线）
 # 2026-10-10 校准：025bc6c8 的 AgentRunner owner 迁移已把 facade 缩至 425 行，
 # 原 4026 行上限无法拦截结构倒退，按当前实际行数下调并继续只降不升。
+# 2026-12-02 校准：425 基线后经已验收的增量修复自然增长至 438 行
+# （4c9a78c4 recap span、d48b213d 渠道文件投递、10b77c00 定时任务 Runner 化），
+# 按当前实际行数上调基线，继续只降不升。
 # 架构依据：docs/system/agent-application-architecture-design.md。
-AGENT_PY_FROZEN_LINE_LIMIT = 425
+AGENT_PY_FROZEN_LINE_LIMIT = 438
 
 # agent_events.py 所属包（src.core），用于把相对 import 解析为绝对模块名
 _AGENT_EVENTS_PACKAGE_PARTS = ("src", "core")

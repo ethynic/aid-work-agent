@@ -2042,6 +2042,13 @@ CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     source TEXT NOT NULL DEFAULT 'boss',
     status TEXT NOT NULL DEFAULT 'new',
     remark TEXT,
+    -- Phase 1 增量列（recruiting_resume_service init 幂等补列；与存量库同口径）
+    job_id UUID,
+    resume_summary TEXT,
+    match_score INT,
+    match_summary TEXT,
+    match_status TEXT,
+    key_info JSONB,
     fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP

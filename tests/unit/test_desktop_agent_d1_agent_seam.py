@@ -37,7 +37,8 @@ class FakeModelProvider:
     def get_model_name(self): return "fake-d1-model"
     def get_provider_name(self): return "fake-provider"
 
-    async def chat_with_tools(self, *, system_prompt, messages, tools):
+    # enable_thinking：子智能体级思考模式覆盖（a6b8d9c9）后 model 调用显式传参
+    async def chat_with_tools(self, *, system_prompt, messages, tools, enable_thinking=None):
         assert [tool["name"] for tool in tools] == ["test_echo"]
         self.calls += 1
         if self.calls == 1:
@@ -49,7 +50,7 @@ class FakeModelProvider:
 
 def test_default_agent_path_still_executes_tools_and_keeps_legacy_memory_order(monkeypatch):
     class LegacyProvider(FakeModelProvider):
-        async def chat_with_tools(self, *, system_prompt, messages, tools):
+        async def chat_with_tools(self, *, system_prompt, messages, tools, enable_thinking=None):
             assert "test_echo" in [tool["name"] for tool in tools]
             self.calls += 1
             if self.calls == 1:
@@ -67,6 +68,8 @@ def test_default_agent_path_still_executes_tools_and_keeps_legacy_memory_order(m
         monkeypatch.setattr(master_agent, "tool_executor", ToolExecutor(registry))
         monkeypatch.setattr("src.services.agent_runner.runtime.history_repository.HistoryRepository.legacy_session_kind", lambda _session, tenant_id=None: "web")
         monkeypatch.setattr("src.db.models.MessageDB.list_by_session", lambda _session, limit: [])
+        # visibility.prime 会查租户订阅表（DB）；本测试无 DB，stub 掉子智能体解析
+        monkeypatch.setattr("src.services.agent_runner.runtime.profile_resolver.ProfileResolver._resolve_available_subagents", lambda self, tenant_id: [])
         master_agent.memory.clear(session_id)
 
         events = [event async for event in master_agent.process_message("hello", session_id)]
@@ -127,7 +130,7 @@ def test_existing_agent_backend_pauses_real_agent_model_loop_and_resumes(monkeyp
 
 def test_existing_agent_backend_fails_loud_on_parallel_model_tool_calls(monkeypatch):
     class MultiProvider(FakeModelProvider):
-        async def chat_with_tools(self, *, system_prompt, messages, tools):
+        async def chat_with_tools(self, *, system_prompt, messages, tools, enable_thinking=None):
             return {"request_id": "multi", "content": "", "usage": {}, "tool_calls": [
                 {"id": "one", "function": {"name": "test_echo", "arguments": '{"text":"one"}'}},
                 {"id": "two", "function": {"name": "test_echo", "arguments": '{"text":"two"}'}},
@@ -140,6 +143,8 @@ def test_existing_agent_backend_fails_loud_on_parallel_model_tool_calls(monkeypa
         monkeypatch.setattr(master_agent, "tool_executor", ToolExecutor(registry))
         monkeypatch.setattr("src.services.agent_runner.runtime.history_repository.HistoryRepository.legacy_session_kind", lambda _session, tenant_id=None: "web")
         monkeypatch.setattr("src.db.models.MessageDB.list_by_session", lambda _session, limit: [])
+        # visibility.prime 会查租户订阅表（DB）；本测试无 DB，stub 掉子智能体解析
+        monkeypatch.setattr("src.services.agent_runner.runtime.profile_resolver.ProfileResolver._resolve_available_subagents", lambda self, tenant_id: [])
         backend = ExistingAgentBackend({"test_echo"}, agent_provider=lambda _session, _tenant: master_agent, persist_messages=lambda *_args: [], session_lookup=lambda _session: {"tenant_id": "tenant-1", "user_id": "user-1"})
         with pytest.raises(RuntimeError, match="MULTIPLE_TOOL_CALLS"):
             await backend.next_outcome({"type": "user_message", "content": "two"}, correlation(), "tenant-1", "user-1")
@@ -150,7 +155,7 @@ def test_existing_agent_backend_fails_loud_on_parallel_model_tool_calls(monkeypa
 
 def test_existing_agent_backend_persists_selected_call_after_empty_provider_call(monkeypatch):
     class EmptyThenValidProvider(FakeModelProvider):
-        async def chat_with_tools(self, *, system_prompt, messages, tools):
+        async def chat_with_tools(self, *, system_prompt, messages, tools, enable_thinking=None):
             return {"request_id": "mixed", "content": "", "usage": {}, "tool_calls": [
                 {"id": "empty", "function": {"name": "", "arguments": "{}"}},
                 {"id": "valid", "function": {"name": "test_echo", "arguments": '{"text":"ok"}'}},
@@ -163,6 +168,8 @@ def test_existing_agent_backend_persists_selected_call_after_empty_provider_call
         monkeypatch.setattr(master_agent, "tool_executor", ToolExecutor(registry))
         monkeypatch.setattr("src.services.agent_runner.runtime.history_repository.HistoryRepository.legacy_session_kind", lambda _session, tenant_id=None: "web")
         monkeypatch.setattr("src.db.models.MessageDB.list_by_session", lambda _session, limit: [])
+        # visibility.prime 会查租户订阅表（DB）；本测试无 DB，stub 掉子智能体解析
+        monkeypatch.setattr("src.services.agent_runner.runtime.profile_resolver.ProfileResolver._resolve_available_subagents", lambda self, tenant_id: [])
         persisted = []
         backend = ExistingAgentBackend({"test_echo"}, agent_provider=lambda *_args: master_agent, persist_messages=lambda _session, batch: persisted.extend(batch) or batch, session_lookup=lambda _session: {"tenant_id": "tenant-1", "user_id": "user-1"})
         outcome = await backend.next_outcome({"type": "user_message", "content": "one"}, correlation(), "tenant-1", "user-1")

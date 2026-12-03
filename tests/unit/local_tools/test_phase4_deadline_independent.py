@@ -398,11 +398,16 @@ class TestProtectionsPreserved:
 
         executed, fake = self._capture_conn(rowcount=3)
         with patch("src.local_tools.repository.get_db_connection", fake):
-            assert repository.expire_stale_claims() == 3
+            # 两段清扫各报 rowcount 3：租约过期（claimed/running/cancel_requested）
+            # + queued 截止（RESULT_TIMEOUT），合计 6（2026-12 同步）
+            assert repository.expire_stale_claims() == 6
         sql = executed[0]
         assert "'cancel_requested'" in sql
         assert "lease_expires_at IS NOT NULL" in sql and "lease_expires_at < NOW()" in sql
-        assert "'unknown'" in sql and "effect = 'unknown'" in sql
+        # unknown 分支经 CASE WHEN 表达（business_kind 未 started → expired/none，
+        # 否则 unknown/unknown），不再以字面量出现在 WHERE
+        assert "'expired'" in sql and "ELSE 'unknown'" in sql
+        assert "effect = CASE WHEN" in sql
 
     def test_claim_lease_expired_guards_state_lease_and_tenant(self):
         from src.local_tools import repository

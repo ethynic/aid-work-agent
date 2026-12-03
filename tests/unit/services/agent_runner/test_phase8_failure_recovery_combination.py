@@ -116,7 +116,10 @@ def _combined_owner(*, saved_phase_value, facts=None, consumed_keys=frozenset(),
     owner = object.__new__(RunnerLocalLifecycle)
     owner.control = owner.root = SimpleNamespace(
         durable_owner=True, attempt=Attempt(RUNNER_ID, 'p8-worker', 3),
-        repository=SimpleNamespace(connection_factory=connection_factory), usage_scope=None)
+        repository=SimpleNamespace(connection_factory=connection_factory), usage_scope=None,
+        # 恢复链读 DurableControl.envelope（verified_local_invocations/CHECKPOINT，
+        # 2026-12 同步）；本组用例不携带持久 envelope，置空即可
+        envelope={})
     owner.state = SimpleNamespace(execution_id=EXECUTION_ID, identity=None, resources={})
     owner.call_id = CALL_ID
     owner.saved_phase = AsyncMock(return_value=saved_phase_value)

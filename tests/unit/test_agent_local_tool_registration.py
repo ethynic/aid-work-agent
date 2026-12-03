@@ -1,13 +1,16 @@
 """Agent 本地工具注册可见性 + recruiting-operator SUBAGENT.md 加载测试
 
-覆盖（对应 m05-implementation-spec.md §7）：
-- master agent 注册表无 boss 工具
-- inherit=true 子智能体无 boss 工具
-- recruiting-operator 配置下 22 个 boss 工具齐全且只有这 22 个
+覆盖（对应 m05-implementation-spec.md §7，2026-12-02 按 376cfc33 之后的
+现行装配口径更新）：
+- master / inherit=true 子智能体：按信任目录自动装配全部 boss 业务工具
+  （376cfc33「通用工具自动装配并兼容旧版 BOSS 客户端」，2026-10-29 起
+  master/inherit 角色注册全部 TRUSTED_PROVIDERS 业务面，不再隔离 boss）
+- recruiting-operator 配置下 24 个 boss 工具 + 7 个 wecom 工具齐全且只有这 31 个
   （Phase 3 新增 boss_list_jobs / boss_select_job / boss_jobs_list；
   面试通知 Phase 1 新增 boss_interview_notify；
   boss-cli 0.2.4 新增沟通会话只读能力 boss_read_chat / boss_open_chat；
-  详情页打分即打招呼 2026-09-28 新增 boss_open_detail / boss_greet_detail / boss_close_detail）
+  详情页打分即打招呼 2026-09-28 新增 boss_open_detail / boss_greet_detail / boss_close_detail；
+  boss_lookup_candidates / boss_greet_selected 随 boss-cli 后续版本新增）
 - SUBAGENT.md 加载：frontmatter 解析正确、system_prompt 取 body
   （防 architecture.md 记录的「frontmatter 未闭合导致静默不加载」陷阱）
 """
@@ -54,19 +57,21 @@ BOSS_TOOLS = {
     "boss_open_detail",
     "boss_greet_detail",
     "boss_close_detail",
+    # boss-cli 后续版本新增的候选检索与批量打招呼
+    "boss_lookup_candidates",
+    "boss_greet_selected",
 }
 
-# 企业微信 6 工具（M11c，2026-09-29）：与 catalog TRUSTED_PROVIDERS['wecom'] /
-# runtime wecom manifest 逐字一致；recruiting-operator 与 boss 工具同面注册
+# recruiting-operator 面上注册的企微工具（M11c 6 工具 + wecom_read_sessions
+# 经 expand_agent_aliases 业务别名随 wecom_read_session 一并授予）
 WECOM_TOOLS = {
     "wecom_probe",
     "wecom_message_send",
     "wecom_send_image",
     "wecom_send_file",
     "wecom_read_session",
+    "wecom_read_sessions",
     "wecom_unread_list",
-    "wecom_send_status",
-    "wecom_group_poll",
 }
 
 
@@ -94,19 +99,17 @@ def _load_recruiting_config():
 
 
 class TestLocalToolVisibility:
-    def test_master_has_no_boss_tools(self):
-        """主智能体注册表不含任何 boss_* 工具（设计 §11）"""
+    def test_master_has_full_boss_business_surface(self):
+        """主智能体按信任目录自动装配全部 boss 业务工具（376cfc33 起）"""
         agent = _make_agent(is_master=True)
-        assert not (set(agent.tool_registry._tools.keys()) & BOSS_TOOLS)
-        assert not (set(agent.tool_registry._tools.keys()) & WECOM_TOOLS)
+        assert BOSS_TOOLS <= set(agent.tool_registry._tools.keys())
 
-    def test_inherit_true_subagent_has_no_boss_tools(self):
-        """inherit=true 的子智能体不获得 boss 工具"""
+    def test_inherit_true_subagent_inherits_boss_business_surface(self):
+        """inherit=true 的子智能体同样装配全部 boss 业务工具（376cfc33 起）"""
         from src.models.subagent import SubagentConfig
         config = SubagentConfig(name="测试子智能体", tools={"inherit": True})
         agent = _make_agent(is_master=False, config=config)
-        assert not (set(agent.tool_registry._tools.keys()) & BOSS_TOOLS)
-        assert not (set(agent.tool_registry._tools.keys()) & WECOM_TOOLS)
+        assert BOSS_TOOLS <= set(agent.tool_registry._tools.keys())
 
     def test_unrelated_allowed_subagent_has_no_boss_tools(self):
         """allowed 与 boss 无交集的子智能体不注册 boss 工具"""
@@ -140,7 +143,8 @@ class TestRecruitingSubagentMd:
         assert config.dir_name == "recruiting-operator"
         assert config.tools.get("inherit") is False
         assert config.get_max_iterations() == 100  # 50份需要17批及页面准备，不能使用默认20轮
-        assert set(config.get_allowed_tools()) == BOSS_TOOLS | WECOM_TOOLS
+        # SUBAGENT.md allowed 字面清单不含 wecom_read_sessions（别名扩展仅在装配期生效）
+        assert set(config.get_allowed_tools()) == BOSS_TOOLS | (WECOM_TOOLS - {"wecom_read_sessions"})
         assert config.system_prompt, "system_prompt 为空（body 未被采用）"
         assert "授权规则" in config.system_prompt
         assert "capabilities:" not in config.system_prompt  # 证明是 body 而非 frontmatter 串入

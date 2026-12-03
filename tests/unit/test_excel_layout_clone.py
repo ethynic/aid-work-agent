@@ -108,7 +108,8 @@ class TestExcelLayoutCloneSkillRegistry(unittest.TestCase):
         self.assertIn("excel-layout-clone", registry.list_skills())
         skill = registry.get("excel-layout-clone")
         self.assertIsNotNone(skill)
-        self.assertEqual(skill.version, "1.1.0")
+        # 2026-11-17 版本递增至 1.1.1（上游更新合并）
+        self.assertEqual(skill.version, "1.1.1")
         self.assertIn("cp", skill.requires_tools)
 
     def test_required_scripts_exist(self):
