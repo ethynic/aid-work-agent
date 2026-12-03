@@ -118,15 +118,18 @@ function Add-TestTitleChord { param($Vk)
 }
 function Send-WeComAttachChordKey { param($Hwnd, $Vk)
     if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or
+            $script:IsSelfConversation -or $script:IsCalibration -or
             ($script:IsGroup -and (-not $script:NoEditor -or $script:ClickOrder[-1] -ne 'group-title-double-click'))) {
         throw 'only the main-window copy after a double-click may use an attached chord'
     }
     return (Add-TestTitleChord $Vk)
 }
 function Set-WeComWindowForeground { param($Hwnd)
-    Assert-True ($Hwnd -eq 101 -and $script:IsGroup -and -not $script:NoEditor -and
-        $script:OpenObservations -ge 3 -and $script:ClickOrder[-1] -eq 'group-title') (
-        'foreground activation is only for the newly identified title editor before selection')
+    Assert-True ($Hwnd -eq 101 -and
+        (($script:IsCalibration -and $script:ClickOrder.Count -eq 0) -or
+         ($script:IsGroup -and -not $script:NoEditor -and
+          $script:OpenObservations -ge 3 -and $script:ClickOrder[-1] -eq 'group-title'))) (
+        'activate before calibration title handling, or before selecting a newly identified title editor')
     return (-not $script:ForegroundDenied)
 }
 function Send-WeComTitleEditChord { param($MainHwnd, $EditHwnd, $Vk)
@@ -134,6 +137,12 @@ function Send-WeComTitleEditChord { param($MainHwnd, $EditHwnd, $Vk)
         'foreground chords must target the newly identified editor of the original main window')
     if ($Vk -eq 0x43 -and $script:FocusLostBeforeCopy) { return $false }
     return (Add-TestTitleChord $Vk)
+}
+function Send-WeComSelfTitleCopy { param($MainHwnd)
+    Assert-True ($MainHwnd -eq 101 -and ($script:IsSelfConversation -or $script:IsCalibration) -and
+        $script:ClickOrder[-1] -eq 'contact-title') 'self title must copy from the original window after a double-click'
+    if ($script:FocusLostBeforeCopy) { return $false }
+    return (Add-TestTitleChord 0x43)
 }
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
@@ -144,7 +153,8 @@ function Write-DriverLog { param($Message)
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
     [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
-    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy) {
+    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy,
+    [switch]$SelfConversation, [switch]$Calibration) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
@@ -159,11 +169,13 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:InputY = $InputY
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
     $script:ForegroundDenied = $ForegroundDenied.IsPresent; $script:FocusLostBeforeCopy = $FocusLostBeforeCopy.IsPresent
+    $script:IsSelfConversation = $SelfConversation.IsPresent; $script:IsCalibration = $Calibration.IsPresent
     $script:ResetObservations = 0; $script:OpenObservations = 0
     $title = $null; $failure = ''
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
         else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
-    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:$RetryCopy }
+    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:$RetryCopy `
+            -SelfConversation:$SelfConversation -Calibration:$Calibration }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -277,6 +289,18 @@ Assert-True ($r.failure -like '*title_select_failed*' -and $r.order -ceq 'input,
 $r = Run-Case $false $false 'group' -FocusLostBeforeCopy
 Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,group-title,chord-41' -and
     $r.chords -eq 1 -and $r.reads -eq 0) 'losing editor focus after selection must not fall back to a background copy shortcut'
+$r = Run-Case $false $false -SelfConversation -RetryCopy
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and
+    $r.order -ceq 'input,contact-title,input,contact-title') 'both attempts to copy the self title use the main-window foreground chord'
+$r = Run-Case $false $false -Calibration
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 1 -and
+    ($r.logs -join ';') -match 'scope=calibration') 'calibration uses the same protected self title copy'
+$r = Run-Case $false $false -Calibration -ForegroundDenied
+Assert-True ($r.failure -like '*window_changed*' -and $r.order -eq '' -and $r.chords -eq 0 -and $r.reads -eq 0) (
+    'calibration unable to activate the main window must stop before clicking or copying')
+$r = Run-Case $false $false -SelfConversation -FocusLostBeforeCopy
+Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,contact-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'loss of main-window focus must not copy or fall back to the asynchronous shortcut'
 $cache = [IO.Path]::GetTempFileName()
 try {
     Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
@@ -304,4 +328,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=20'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=24'

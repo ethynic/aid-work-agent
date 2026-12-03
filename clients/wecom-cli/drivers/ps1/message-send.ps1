@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
+    [switch]$SelfConversation,
     # 仅供隔离环境中的模拟会话使用。常规 CLI 调用不传此开关。
     [switch]$CaptureComposerFailure
 )
@@ -107,7 +108,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     if ($null -eq $currentPoint) {
         Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
     }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -RetryUnconfirmed
+    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
     if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -168,7 +169,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Write-WeComTextSendTrace $sw 'composer_retry_focus_lost' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '正文复制无结果且输入区焦点已变化，未按 Enter'
         }
-        try { $retryTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint }
+        try { $retryTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation }
         catch {
             Write-WeComTextSendTrace $sw 'composer_retry_title_unconfirmed' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '重试时无法确认会话标题，未按 Enter'

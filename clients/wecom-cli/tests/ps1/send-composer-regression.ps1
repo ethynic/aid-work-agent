@@ -158,8 +158,9 @@ function Get-WeComCachedPoints {
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
-function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed)
+function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation)
     [void]$script:Actions.Add('title')
+    [void]$script:TitleModes.Add($SelfConversation.IsPresent)
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
     return $TargetName
 }
@@ -194,12 +195,13 @@ function Get-WeComWindowCrop { param($Hwnd, $Main, $Region)
 $TargetName = 'Synthetic group'
 $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
-function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure) {
+function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::Copies = 0
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
     [WeComSearchFocusWin32]::Front = 404
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
+    $script:TitleModes = New-Object Collections.ArrayList
     $script:Logs = New-Object Collections.ArrayList
     $script:DriverLogPath = if ($ArtifactDir) { Join-Path $ArtifactDir 'driver-log.txt' }
     $result = $null; $failure = ''
@@ -207,7 +209,8 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     $output = ($script:Logs -join ';') + ';' + $failure
     Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text|other-private-chat') ('diagnostics exposed input or clipboard data in ' + $Mode)
     return @{ result = $result; failure = $failure; keys = ([WeComWin32]::Keys -join ',');
-        actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; logs = ($script:Logs -join ';') }
+        actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; logs = ($script:Logs -join ';');
+        titleModes = ($script:TitleModes -join ',') }
 }
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
@@ -226,10 +229,14 @@ Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.ac
 $retryActions = $expectedActions + ',title,input-click,ctrl-41,ctrl-43'
 $r = Run-Case 'retry-copy'
 Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.reads -eq 1 -and $r.actions -eq $retryActions -and
+    $r.titleModes -eq 'False,False' -and
     $r.keys -eq '39:256,39:257,13:256,13:257' -and
     $r.logs -match 'paste_posted[^;]*click_window_xy=762,634[^;]*focus_hwnd=101' -and
     $r.logs -match 'composer_select_posted[^;]*copy_attempt=1.*composer_copy_unconfirmed[^;]*copy_attempt=1.*composer_text_confirmed[^;]*copy_attempt=2') (
     'a missed copy must revalidate the title and repeat selection/copy once, preserving the draft and marking the click')
+$r = Run-Case 'retry-copy' -SelfConversation
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -eq $retryActions -and
+    $r.titleModes -eq 'True,True') 'both title checks of the same self conversation must use the self copy path'
 $r = Run-Case 'retry-wrong-title'
 Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -eq ($expectedActions + ',title') -and
     -not $r.keys -and $r.reads -eq 0) 'a title change in the same main window must block the retry and omit private titles'
@@ -317,4 +324,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=34'
+Write-Output 'PS_SEND_COMPOSER_OK cases=35'

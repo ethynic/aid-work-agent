@@ -382,7 +382,7 @@ function Save-WeComCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$Sc
     }
 }
 
-function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration, [switch]$RetryUnconfirmed) {
+function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration, [switch]$RetryUnconfirmed, [switch]$SelfConversation) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
@@ -399,6 +399,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         if (-not [WeComWin32]::IsWindow([IntPtr]$Hwnd)) { throw 'window_changed' }
         if ($Section -notin @('group', 'contact', 'other')) { throw 'section_missing' }
         if (-not (Test-WeComInputPoint $main $Point)) { throw 'input_point_invalid' }
+        if ($Calibration -and -not (Set-WeComWindowForeground $Hwnd)) { throw 'window_changed' }
         # 失败路径可能清缓存，先保留本次使用的双点供下次标定对照。
         try {
             $copyTrace.dpi = [int][WeComWin32]::GetDpiForWindow([IntPtr]$Hwnd)
@@ -443,8 +444,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
-            $copyPosted = if ($copyHwnd -eq [IntPtr]$Hwnd) { Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43 }
-                else { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
+            $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
+                elseif ($SelfConversation -or $Calibration) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
+                else { Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43 }
             if (-not $copyPosted) { throw 'title_copy_failed' }
             Write-WeComTitleCopyTrace $clock 'copy_chord_end' $copyTrace -WithFocus
             $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
@@ -624,6 +626,13 @@ function Send-WeComTitleEditChord([int64]$MainHwnd, [IntPtr]$EditHwnd, [int]$Vk)
     if ($EditHwnd -eq [IntPtr]::Zero) { return $false }
     Initialize-WeComForegroundInput
     return [WeComForegroundInput]::KeyPress([IntPtr]$MainHwnd, [uint16]$Vk, $true, $EditHwnd)
+}
+
+function Send-WeComSelfTitleCopy([int64]$MainHwnd) {
+    # 双击选中的自会话标题由主窗本身持有焦点；避免旧异步组合键只留下裸 C。
+    if ($MainHwnd -eq 0) { return $false }
+    Initialize-WeComForegroundInput
+    return [WeComForegroundInput]::KeyPress([IntPtr]$MainHwnd, 0x43, $true, [IntPtr]$MainHwnd)
 }
 
 function Set-WeComTextSendForeground([int64]$Hwnd) {
