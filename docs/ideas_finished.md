@@ -247,6 +247,7 @@
 | 20261203-wecom-paste-ready | 企微正文粘贴前确认剪贴板 | ✅ 已完成开发，Runtime 正文只粘贴四轮均完整回读。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w44-粘贴前确认剪贴板2026-12-03) |
 | 20261203-wecom-title-cold-search | 企微标题回读与重标定后搜索 | ✅ 已完成开发，Runtime 冷标定后恢复搜索并确认标题 5/5。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w45-标题回读与重标定后搜索2026-12-03) |
 | 20261203-wecom-composer-unicode-readback | 企微正文复制后等待 Unicode | ✅ 已完成开发，Runtime 受控首读空的正文回读红绿通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w46-正文复制后等待-unicode2026-12-03) |
+| 20261203-wecom-composer-paste-retry | 企微首次粘贴未落地后的恢复 | ✅ 已完成开发，Runtime 验证标题复核、替换粘贴和全文回读。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w47-首次粘贴未落地后的恢复2026-12-03) |
 | 20261118-1530 | Excel 模板填充耗时优化（结构缓存 + 残留提示 + 读取快路径） | ✅ 已完成开发，验收通过：结构分析缓存（模板 hash+data 键签名 1h）+未映射数值行提示+读取意图快路径；不做关思考（用户裁决）；三轮审查 17 条发现全修复，路由判定收敛白名单残差法。 | — | [计划](plans/plan-excel-template-fill-latency-optimization.md) |
 | 20261111-1130 | lead-search-proxy 双出口扩展（46 新增出口 + web_search.py 多代理轮换） | ✅ 已完成开发，验收通过：sci-dialog-46 双隧道+151→243 隧道补建（双落点验证通过）；web_search.py 多代理 round-robin 轮换+失败出口 10 分钟熔断回直连（daa80168）；agent2 e2e 验证轮换生效。 | — | — |
 | 20261110-1130 | 跨轮 workspace 旧路径改写（防 image_render 等工具首调失败） | ✅ 已完成开发，验收通过：context_assembler 加载历史后改写（ws_file_idx 反查转 file_id/失效标记）+图片附件注册 ImageRegistry+image_render 自纠提示；25 单测通过。 | — | — |

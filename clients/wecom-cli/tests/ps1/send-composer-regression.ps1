@@ -13,6 +13,8 @@ public static class WeComWin32 {
     public static int Reads;
     public static int PasteReads;
     public static int Copies;
+    public static int Pastes;
+    public static bool PastePrepared;
     public static string Text;
     public static string Composer;
     public static string Mode;
@@ -95,11 +97,18 @@ public static class WeComForegroundInput {
     public static bool KeyPress(IntPtr target, ushort vk, bool control) {
         if (target.ToInt64() != WeComSearchFocusWin32.Front || control != (vk != 0x2E)) throw new InvalidOperationException("unexpected global input");
         WeComWin32.Actions.Add(control ? "ctrl-" + vk.ToString("X") : "delete");
-        if (vk == 0x41) WeComWin32.Selected = true;
+        if (vk == 0x41) {
+            if (WeComWin32.Mode == "retry-select-rejected" && WeComWin32.Copies == 1) return false;
+            WeComWin32.Selected = true;
+        }
         if (vk == 0x2E) { WeComWin32.Composer = ""; WeComWin32.Selected = false; }
         if (vk == 0x56) {
+            WeComWin32.Pastes++;
+            WeComWin32.PastePrepared = false;
             if (WeComWin32.Mode == "paste-not-posted") return false;
-            WeComWin32.Composer = WeComWin32.Text;
+            if (WeComWin32.Mode == "retry-paste-missed" && WeComWin32.Pastes == 1) return true;
+            WeComWin32.Composer = WeComWin32.Selected ? WeComWin32.Text : WeComWin32.Composer + WeComWin32.Text;
+            WeComWin32.Selected = false;
             if (WeComWin32.Mode == "lost-before-copy") WeComSearchFocusWin32.Front = 404;
         }
         if (vk == 0x43) {
@@ -110,9 +119,11 @@ public static class WeComForegroundInput {
                     WeComSearchFocusWin32.Front = 404;
                     return true;
                 }
-                if (WeComWin32.Mode == "retry-copy" || WeComWin32.Mode == "retry-wrong-title") return true;
+                if (WeComWin32.Mode == "retry-copy" || WeComWin32.Mode == "retry-wrong-title" ||
+                    WeComWin32.Mode == "retry-select-rejected" || WeComWin32.Mode == "retry-clipboard-changed") return true;
             }
-            if (WeComWin32.Mode == "stale-clipboard") return true;
+            if (WeComWin32.Mode == "stale-clipboard" ||
+                (WeComWin32.Mode == "retry-paste-missed" && string.IsNullOrEmpty(WeComWin32.Composer))) return true;
             if (WeComWin32.Mode == "copy-not-posted") return false;
             WeComWin32.Sequence++;
             WeComWin32.Owner = WeComWin32.Mode == "foreign-clipboard" ? 404 : 202;
@@ -131,7 +142,7 @@ public static class WeComForegroundInput {
 }
 public static class ComposerClipboard {
     public static string GetText(object format) {
-        if (WeComWin32.Copies == 0) {
+        if (WeComWin32.PastePrepared) {
             WeComWin32.PasteReads++;
             switch (WeComWin32.Mode) {
                 case "paste-clipboard-empty": return "";
@@ -162,9 +173,8 @@ public static class ComposerClipboard {
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $DriverDir 'message-send.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Write-WeComTextSendTrace', 'Test-WeComMessageTextEqual', 'Test-WeComClipboardSource',
-    'Wait-WeComPasteClipboardText', 'Confirm-WeComComposerText')) {
-    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+foreach ($fn in $ast.EndBlock.Statements) {
+    if ($fn -isnot [Management.Automation.Language.FunctionDefinitionAst]) { continue }
     . ([scriptblock]::Create($fn.Extent.Text.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]')))
 }
 $run = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-DriverMain' }, $true)
@@ -182,8 +192,8 @@ function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('na
 function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground)
     [void]$script:Actions.Add('title')
     [void]$script:TitleModes.Add($SelfConversation.IsPresent)
-    Assert-True ($RequireForeground.IsPresent -eq ([WeComWin32]::Mode -like 'click-recovery-*' -and $script:TitleModes.Count -eq 2)) (
-        'only the first-click recovery title check may require uninterrupted foreground')
+    [void]$script:TitleForegroundModes.Add($RequireForeground.IsPresent)
+    [void]$script:TitleRetryModes.Add($RetryUnconfirmed.IsPresent)
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
     if ([WeComWin32]::Mode -like 'click-recovery-*') {
         if ($script:TitleModes.Count -eq 1) {
@@ -200,6 +210,7 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
 function Set-Clipboard { param($Value)
     [void]$script:Actions.Add('set-clipboard')
+    [WeComWin32]::PastePrepared = $true
     [WeComWin32]::Text = $Value; [WeComWin32]::Owner = 404
     if ([WeComWin32]::Mode -ne 'paste-clipboard-same-generation') { [WeComWin32]::Sequence++ }
     if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
@@ -222,7 +233,9 @@ function Get-WeComCopyFocusTrace($Copy) {
 }
 function Write-DriverLog { param($Msg)
     if ([WeComWin32]::Mode -eq 'diagnostic-log-failed') { throw 'scrub-me-private-text' }
-    if ([WeComWin32]::Mode -eq 'paste-clipboard-generation-changed' -and $Msg -like 'text_send phase=paste_begin*') {
+    if (([WeComWin32]::Mode -eq 'paste-clipboard-generation-changed' -or
+            ([WeComWin32]::Mode -eq 'retry-clipboard-changed' -and [WeComWin32]::Pastes -eq 1)) -and
+        $Msg -like 'text_send phase=paste_begin*') {
         [WeComWin32]::Sequence++
     }
     [void]$script:Logs.Add($Msg)
@@ -247,10 +260,13 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
+    [WeComWin32]::Pastes = 0; [WeComWin32]::PastePrepared = $false
     [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
     [WeComSearchFocusWin32]::Front = 404
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:TitleModes = New-Object Collections.ArrayList
+    $script:TitleForegroundModes = New-Object Collections.ArrayList
+    $script:TitleRetryModes = New-Object Collections.ArrayList
     $script:Logs = New-Object Collections.ArrayList
     $script:DriverLogPath = if ($ArtifactDir) { Join-Path $ArtifactDir 'driver-log.txt' }
     $result = $null; $failure = ''
@@ -259,13 +275,15 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text|other-private-chat') ('diagnostics exposed input or clipboard data in ' + $Mode)
     return @{ result = $result; failure = $failure; keys = ([WeComWin32]::Keys -join ',');
         actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; pasteReads = [WeComWin32]::PasteReads; logs = ($script:Logs -join ';');
-        titleModes = ($script:TitleModes -join ',') }
+        titleModes = ($script:TitleModes -join ','); titleForegroundModes = ($script:TitleForegroundModes -join ',');
+        titleRetryModes = ($script:TitleRetryModes -join ',') }
 }
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
 $normal = Run-Case 'exact'
 Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads -eq 1 -and
     $normal.actions -eq $expectedActions -and $normal.keys -eq '39:256,39:257,13:256,13:257' -and
+    $normal.titleForegroundModes -eq 'False' -and $normal.titleRetryModes -eq 'True' -and
     $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
     $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
     $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
@@ -308,6 +326,7 @@ Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.ac
 $recoveryActions = 'activate,navigate,title,activate,title'
 $r = Run-Case 'click-recovery-same-title' -SelfConversation
 Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.titleModes -eq 'True,True' -and
+    $r.titleForegroundModes -eq 'False,True' -and $r.titleRetryModes -eq 'True,False' -and
     $r.actions -ceq $expectedActions.Replace('navigate,title','navigate,title,activate,title') -and
     $r.logs -match 'composer_click_foreground_lost.*composer_click_title_reconfirmed.*enter_posted') (
     'recover the original window once, and reconfirm the full title before clicking the composer')
@@ -325,14 +344,19 @@ foreach ($case in @(
         'recovery safety gate must leave the composer untouched: ' + $case[0])
 }
 
-$retryActions = $expectedActions + ',title,input-click,ctrl-41,ctrl-43'
+$retryActions = $expectedActions + ',title,input-click,ctrl-41,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
+$r = Run-Case 'retry-paste-missed'
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -ceq $retryActions -and
+    $r.titleForegroundModes -eq 'False,True' -and $r.keys -eq '39:256,39:257,13:256,13:257' -and [WeComWin32]::Composer -ceq $Text) (
+    "an acknowledged first paste that never reached the composer must be replaced once and fully verified (failure=$($r.failure), actions=$($r.actions))")
 $r = Run-Case 'retry-copy'
 Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.reads -eq 1 -and $r.actions -eq $retryActions -and
-    $r.titleModes -eq 'False,False' -and
+    $r.titleModes -eq 'False,False' -and $r.titleForegroundModes -eq 'False,True' -and $r.titleRetryModes -eq 'True,True' -and
+    [WeComWin32]::Composer -ceq $Text -and
     $r.keys -eq '39:256,39:257,13:256,13:257' -and
     $r.logs -match 'paste_posted[^;]*click_window_xy=762,634[^;]*focus_hwnd=101' -and
     $r.logs -match 'composer_select_posted[^;]*copy_attempt=1.*composer_copy_unconfirmed[^;]*copy_attempt=1.*composer_text_confirmed[^;]*copy_attempt=2') (
-    'a missed copy must revalidate the title and repeat selection/copy once, preserving the draft and marking the click')
+    'a missed copy must revalidate the title and replace the existing draft once without appending a duplicate')
 $r = Run-Case 'retry-copy' -SelfConversation
 Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -eq $retryActions -and
     $r.titleModes -eq 'True,True') 'both title checks of the same self conversation must use the self copy path'
@@ -368,6 +392,8 @@ try {
 
 $failures = @(
     @('stale-clipboard', 'composer_copy_unconfirmed', 0),
+    @('retry-select-rejected', 'composer_retry_select_not_posted', 0),
+    @('retry-clipboard-changed', 'paste_clipboard_changed', 0),
     @('foreign-clipboard', 'composer_clipboard_changed', 0),
     @('during-read-change', 'composer_clipboard_changed', 1),
     @('owner-only-change', 'composer_clipboard_changed', 1),
@@ -390,7 +416,10 @@ $failures = @(
 foreach ($case in $failures) {
     $r = Run-Case $case[0]
     $actions = if ($case[0] -eq 'paste-not-posted') { 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56' }
-        elseif ($case[0] -eq 'stale-clipboard') { $retryActions } else { $expectedActions }
+        elseif ($case[0] -eq 'stale-clipboard') { $retryActions }
+        elseif ($case[0] -eq 'retry-select-rejected') { $expectedActions + ',title,input-click,ctrl-41' }
+        elseif ($case[0] -eq 'retry-clipboard-changed') { $expectedActions + ',title,input-click,ctrl-41,set-clipboard' }
+        else { $expectedActions }
     $readsMatch = if ($case[0] -eq 'empty-copy') { $r.reads -ge $case[2] } else { $r.reads -eq $case[2] }
     $onlyExpectedKeys = if ($case[0] -eq 'lost-after-right') { $r.keys -eq '39:256,39:257' } else { -not $r.keys }
     Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1]) -and
@@ -429,4 +458,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=54'
+Write-Output 'PS_SEND_COMPOSER_OK cases=57'

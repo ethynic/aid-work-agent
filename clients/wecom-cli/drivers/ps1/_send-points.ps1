@@ -413,7 +413,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 ' input_x=' + $Point.input_x + ' input_y=' + $Point.input_y)
         } catch {}
         $maxAttempts = if ($RetryUnconfirmed) { 2 } else { 1 }
-        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        :copyAttempt for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
                     -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi))) { throw 'window_changed' }
             $phase = 'title_ui'
@@ -451,7 +451,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
             if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
             $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
-                elseif ($SelfConversation -or $Calibration) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
+                elseif ($SelfConversation -or $Calibration -or $RequireForeground) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
                 else { Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43 }
             if (-not $copyPosted) { throw 'title_copy_failed' }
             Write-WeComTitleCopyTrace $clock 'copy_chord_end' $copyTrace -WithFocus
@@ -473,13 +473,22 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
                         ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
                 Write-WeComTitleCopyTrace $clock 'copy_read_begin' $copyTrace $copySeq
-                if ($copySeq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
-                        $copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
-                # 企微新一代剪贴板可能先发布富格式，Unicode 正文稍后才可读。
-                $title = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
-                Write-WeComTitleCopyTrace $clock 'copy_read_end' $copyTrace $copySeq
-                if ($copySeq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
-                        $copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
+                $observedSeq = [WeComWin32]::GetClipboardSequenceNumber()
+                if ($copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
+                if ($copySeq -eq $observedSeq) {
+                    # 企微新一代剪贴板可能先发布富格式，Unicode 正文稍后才可读。
+                    $title = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
+                    Write-WeComTitleCopyTrace $clock 'copy_read_end' $copyTrace $copySeq
+                    $observedSeq = [WeComWin32]::GetClipboardSequenceNumber()
+                    if ($copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
+                }
+                if ($copySeq -ne $observedSeq) {
+                    if (-not $RequireForeground -or $copyHwnd -ne [IntPtr]$Hwnd -or $attempt -ge $maxAttempts) {
+                        throw 'clipboard_changed'
+                    }
+                    Write-WeComTitleCopyTrace $clock 'copy_read_generation_changed' $copyTrace $observedSeq
+                    continue copyAttempt
+                }
                 if (-not [string]::IsNullOrEmpty($title)) { return $title }
                 Start-Sleep -Milliseconds 75
             }
@@ -643,7 +652,7 @@ function Send-WeComTitleEditChord([int64]$MainHwnd, [IntPtr]$EditHwnd, [int]$Vk)
 }
 
 function Send-WeComSelfTitleCopy([int64]$MainHwnd) {
-    # 双击选中的自会话标题由主窗本身持有焦点；避免旧异步组合键只留下裸 C。
+    # Protect double-clicked titles using the original main-window focus and an ordered Ctrl+C.
     if ($MainHwnd -eq 0) { return $false }
     Initialize-WeComForegroundInput
     return [WeComForegroundInput]::KeyPress([IntPtr]$MainHwnd, 0x43, $true, [IntPtr]$MainHwnd)
