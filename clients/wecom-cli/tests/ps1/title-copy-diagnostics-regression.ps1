@@ -105,18 +105,9 @@ function Send-WeComTitleDoubleClick { param($Hwnd, $ScreenX, $ScreenY)
     }
     $script:TitleClicks++
 }
-function Send-WeComAttachChordKey { param($Hwnd, $Vk)
+function Add-TestTitleChord { param($Vk)
     $script:Chords++
-    if ($script:IsGroup) {
-        if ($script:NoEditor) {
-            if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or $script:ClickOrder[-1] -ne 'group-title-double-click') {
-                throw 'read-only group must only copy from the main window after double-click'
-            }
-        } elseif ($Hwnd -ne 303 -or $script:OpenObservations -lt 3) {
-            throw 'chords must target only the newly visible editor'
-        }
-        [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk))
-    }
+    if ($script:IsGroup) { [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk)) }
     if ($Vk -eq 0x43 -and -not $script:NoCopy) {
         if ($script:RetryCopy -and $script:TitleClicks -eq 1) { return $true }
         [WeComWin32]::Text = 'Peer'
@@ -124,6 +115,25 @@ function Send-WeComAttachChordKey { param($Hwnd, $Vk)
         [WeComWin32]::Sequence++
     }
     return $true
+}
+function Send-WeComAttachChordKey { param($Hwnd, $Vk)
+    if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or
+            ($script:IsGroup -and (-not $script:NoEditor -or $script:ClickOrder[-1] -ne 'group-title-double-click'))) {
+        throw 'only the main-window copy after a double-click may use an attached chord'
+    }
+    return (Add-TestTitleChord $Vk)
+}
+function Set-WeComWindowForeground { param($Hwnd)
+    Assert-True ($Hwnd -eq 101 -and $script:IsGroup -and -not $script:NoEditor -and
+        $script:OpenObservations -ge 3 -and $script:ClickOrder[-1] -eq 'group-title') (
+        'foreground activation is only for the newly identified title editor before selection')
+    return (-not $script:ForegroundDenied)
+}
+function Send-WeComTitleEditChord { param($MainHwnd, $EditHwnd, $Vk)
+    Assert-True ($MainHwnd -eq 101 -and $EditHwnd -eq 303 -and $script:OpenObservations -ge 3) (
+        'foreground chords must target the newly identified editor of the original main window')
+    if ($Vk -eq 0x43 -and $script:FocusLostBeforeCopy) { return $false }
+    return (Add-TestTitleChord $Vk)
 }
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
@@ -134,7 +144,7 @@ function Write-DriverLog { param($Message)
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
     [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
-    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy) {
+    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [TitleClipboard]::Reads = 0
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
@@ -148,6 +158,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:ClickOrder = New-Object Collections.ArrayList
     $script:InputY = $InputY
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
+    $script:ForegroundDenied = $ForegroundDenied.IsPresent; $script:FocusLostBeforeCopy = $FocusLostBeforeCopy.IsPresent
     $script:ResetObservations = 0; $script:OpenObservations = 0
     $title = $null; $failure = ''
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
@@ -260,6 +271,12 @@ Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'inp
 $r = Run-Case $false $false 'group' $true
 Assert-True ($r.failure -like '*title_edit_not_reset*' -and $r.order -ceq 'input' -and
     $r.chords -eq 0) 'persistent edit mode must fail without selecting or typing into a stale editor'
+$r = Run-Case $false $false 'group' -ForegroundDenied
+Assert-True ($r.failure -like '*title_select_failed*' -and $r.order -ceq 'input,group-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'an editor that cannot be brought to the foreground must receive no shortcut'
+$r = Run-Case $false $false 'group' -FocusLostBeforeCopy
+Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,group-title,chord-41' -and
+    $r.chords -eq 1 -and $r.reads -eq 0) 'losing editor focus after selection must not fall back to a background copy shortcut'
 $cache = [IO.Path]::GetTempFileName()
 try {
     Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
@@ -287,4 +304,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=18'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=20'

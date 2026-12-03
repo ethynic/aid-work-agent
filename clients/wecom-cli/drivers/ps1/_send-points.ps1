@@ -429,10 +429,13 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             if ($copyHwnd -eq [IntPtr]::Zero) {
                 Send-WeComTitleDoubleClick -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY
                 $copyHwnd = [IntPtr]$Hwnd
-            } elseif (-not (Send-WeComAttachChordKey -Hwnd $copyHwnd.ToInt64() -Vk 0x41)) {
-                throw 'title_select_failed'
             }
             $copyTrace.target_hwnd = $copyHwnd
+            if ($copyHwnd -ne [IntPtr]$Hwnd -and
+                    (-not (Set-WeComWindowForeground $Hwnd) -or
+                     -not (Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x41))) {
+                throw 'title_select_failed'
+            }
             Write-WeComTitleCopyTrace $clock 'title_ui_end' $copyTrace
             Start-Sleep -Milliseconds 120
             if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
@@ -440,7 +443,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
-            if (-not (Send-WeComAttachChordKey -Hwnd $copyHwnd.ToInt64() -Vk 0x43)) { throw 'title_copy_failed' }
+            $copyPosted = if ($copyHwnd -eq [IntPtr]$Hwnd) { Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43 }
+                else { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
+            if (-not $copyPosted) { throw 'title_copy_failed' }
             Write-WeComTitleCopyTrace $clock 'copy_chord_end' $copyTrace -WithFocus
             $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
             while ([DateTime]::UtcNow -lt $deadline) {
@@ -546,9 +551,15 @@ public static class WeComForegroundInput {
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
 
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct GUITHREADINFO {
+        public uint cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public int caretLeft, caretTop, caretRight, caretBottom;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public INPUTVALUE value; }
     [StructLayout(LayoutKind.Explicit)] private struct INPUTVALUE {
         [FieldOffset(0)] public KEYBDINPUT key;
@@ -569,11 +580,19 @@ public static class WeComForegroundInput {
         return new INPUT { type = 1, value = new INPUTVALUE { key = new KEYBDINPUT { vk = vk, flags = up ? 2u : 0u } } };
     }
     public static bool KeyPress(IntPtr target, ushort vk, bool control) {
+        return KeyPress(target, vk, control, IntPtr.Zero);
+    }
+    public static bool KeyPress(IntPtr target, ushort vk, bool control, IntPtr expectedFocus) {
         const ushort LeftControl = 0xA2;
         INPUT keyUp = Key(vk, true);
         INPUT ctrlUp = Key(LeftControl, true);
         var inputs = control ? new[] { Key(LeftControl, false), Key(vk, false), keyUp, ctrlUp } : new[] { Key(vk, false), keyUp };
         int size = Marshal.SizeOf(typeof(INPUT));
+        if (expectedFocus != IntPtr.Zero) {
+            var info = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO)) };
+            if (!GetGUIThreadInfo(0, ref info) || info.hwndActive != target || info.hwndFocus != expectedFocus ||
+                GetAncestor(expectedFocus, 2) != target) return false;
+        }
         if (GetForegroundWindow() != target) return false;
         uint sent = SendInput((uint)inputs.Length, inputs, size);
         if (sent == inputs.Length) return true;
@@ -598,6 +617,13 @@ public static class WeComForegroundInput {
     }
 }
 '@
+}
+
+function Send-WeComTitleEditChord([int64]$MainHwnd, [IntPtr]$EditHwnd, [int]$Vk) {
+    # 编辑框内使用真正的 Ctrl 按下/抬起事件，避免异步投递的裸字母改写群名。
+    if ($EditHwnd -eq [IntPtr]::Zero) { return $false }
+    Initialize-WeComForegroundInput
+    return [WeComForegroundInput]::KeyPress([IntPtr]$MainHwnd, [uint16]$Vk, $true, $EditHwnd)
 }
 
 function Set-WeComTextSendForeground([int64]$Hwnd) {
