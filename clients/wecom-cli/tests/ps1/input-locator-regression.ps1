@@ -6,7 +6,12 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-DriverMain'},$true)[0]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
 . (Join-Path $DriverDir '_send-points.ps1')
-Add-Type 'public static class WeComWin32 { public static uint GetDpiForWindow(System.IntPtr hwnd) { return 96; } }'
+Add-Type @'
+public static class WeComWin32 {
+    public static uint GetDpiForWindow(System.IntPtr hwnd) { return 96; }
+    public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)101; }
+}
+'@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Resolve-WeComMainWindow { return 101 }
 function Get-WeComWindowInfo { param($Hwnd) return @{X=100;Y=200;W=1000;H=800} }

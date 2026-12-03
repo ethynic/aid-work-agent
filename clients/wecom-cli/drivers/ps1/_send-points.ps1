@@ -173,9 +173,10 @@ function Wait-WeComTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY, [
     return [IntPtr]::Zero
 }
 
-function Get-WeComGroupTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY) {
+function Get-WeComGroupTitleEditWindow([int64]$Hwnd, [int]$ScreenX, [int]$ScreenY, [switch]$RequireForeground) {
     # 上一步已经点击输入区，等旧编辑框退出后再点击标题。
     [void](Wait-WeComTitleEditWindow -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY -Closed)
+    if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
     # 一次点击会从未选中态选中完整群名；重复点击可能取消全选。
     [void](Send-WeComClick -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY)
     return (Wait-WeComTitleEditWindow -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY)
@@ -382,7 +383,8 @@ function Save-WeComCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$Sc
     }
 }
 
-function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration, [switch]$RetryUnconfirmed, [switch]$SelfConversation) {
+function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration,
+    [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
@@ -412,7 +414,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         } catch {}
         $maxAttempts = if ($RetryUnconfirmed) { 2 } else { 1 }
         for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            if ($attempt -gt 1 -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
+            if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
                     -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi))) { throw 'window_changed' }
             $phase = 'title_ui'
             $copyTrace.attempt = $attempt
@@ -425,17 +427,20 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             Write-WeComTitleCopyTrace $clock 'title_ui_begin' $copyTrace
             $copyHwnd = [IntPtr]::Zero
             if ($Section -eq 'group') {
-                $copyHwnd = Get-WeComGroupTitleEditWindow -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY
+                $copyHwnd = Get-WeComGroupTitleEditWindow -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY -RequireForeground:$RequireForeground
             }
             if ($copyHwnd -eq [IntPtr]::Zero) {
+                if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
                 Send-WeComTitleDoubleClick -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY
                 $copyHwnd = [IntPtr]$Hwnd
             }
             $copyTrace.target_hwnd = $copyHwnd
-            if ($copyHwnd -ne [IntPtr]$Hwnd -and
-                    (-not (Set-WeComWindowForeground $Hwnd) -or
-                     -not (Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x41))) {
-                throw 'title_select_failed'
+            if ($copyHwnd -ne [IntPtr]$Hwnd) {
+                $titleForeground = if ($RequireForeground) { [WeComWin32]::GetForegroundWindow() -eq [IntPtr]$Hwnd }
+                    else { Set-WeComWindowForeground $Hwnd }
+                if (-not $titleForeground -or -not (Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x41)) {
+                    throw 'title_select_failed'
+                }
             }
             Write-WeComTitleCopyTrace $clock 'title_ui_end' $copyTrace
             Start-Sleep -Milliseconds 120
@@ -444,6 +449,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
+            if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
             $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
                 elseif ($SelfConversation -or $Calibration) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
                 else { Send-WeComAttachChordKey -Hwnd $Hwnd -Vk 0x43 }

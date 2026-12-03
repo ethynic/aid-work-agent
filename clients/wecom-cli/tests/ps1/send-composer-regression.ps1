@@ -22,7 +22,7 @@ public static class WeComWin32 {
     public struct POINT { public int X, Y; }
     public static IntPtr WindowFromPoint(POINT point) {
         if (point.X != 762 || point.Y != 634) throw new InvalidOperationException("unexpected click point");
-        return (IntPtr)(Mode == "pointer-foreign" ? 404 : 101);
+        return (IntPtr)(Mode == "pointer-foreign" || Mode == "click-recovery-covered" ? 404 : 101);
     }
     public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
     public static bool IsWindow(IntPtr hwnd) { return hwnd.ToInt64() == 101; }
@@ -30,7 +30,9 @@ public static class WeComWin32 {
     public static bool BringWindowToTop(IntPtr hwnd) { return true; }
     public static bool SetForegroundWindow(IntPtr hwnd) {
         WeComWin32.Actions.Add("activate");
-        if (WeComWin32.Mode != "foreground-rejected") WeComSearchFocusWin32.Front = hwnd.ToInt64();
+        if (Mode != "foreground-rejected" && (Mode != "click-recovery-denied" || !Actions.Contains("title"))) {
+            WeComSearchFocusWin32.Front = hwnd.ToInt64();
+        }
         return true;
     }
     public static uint GetClipboardSequenceNumber() { return Sequence; }
@@ -158,10 +160,22 @@ function Get-WeComCachedPoints {
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
-function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation)
+function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground)
     [void]$script:Actions.Add('title')
     [void]$script:TitleModes.Add($SelfConversation.IsPresent)
+    Assert-True ($RequireForeground.IsPresent -eq ([WeComWin32]::Mode -like 'click-recovery-*' -and $script:TitleModes.Count -eq 2)) (
+        'only the first-click recovery title check may require uninterrupted foreground')
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
+    if ([WeComWin32]::Mode -like 'click-recovery-*') {
+        if ($script:TitleModes.Count -eq 1) {
+            [WeComSearchFocusWin32]::Front = 404
+            if ([WeComWin32]::Mode -eq 'click-recovery-window-moved') { [WeComWin32]::GeometryChanged = $true }
+        } else {
+            if ([WeComWin32]::Mode -eq 'click-recovery-other-title') { return $TargetName.ToLowerInvariant() }
+            if ([WeComWin32]::Mode -eq 'click-recovery-copy-unconfirmed') { throw 'scrub-me-private-text' }
+            if ([WeComWin32]::Mode -eq 'click-recovery-lost-again') { [WeComSearchFocusWin32]::Front = 404 }
+        }
+    }
     return $TargetName
 }
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
@@ -225,6 +239,26 @@ $offset = Run-Case 'offset-title'
 Assert-True ($offset.result.sent -and $offset.actions -eq $expectedActions -and $offset.keys -eq '39:256,39:257,13:256,13:257') 'a legitimate caret right of the divider must not depend on the title point'
 $leftPane = Run-Case 'left-pane-caret'
 Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.actions -eq 'activate,navigate,title,input-click' -and -not $leftPane.keys -and $leftPane.reads -eq 0) 'a same-window caret in the left pane must be rejected before draft clearing, paste, or Enter'
+
+$recoveryActions = 'activate,navigate,title,activate,title'
+$r = Run-Case 'click-recovery-same-title' -SelfConversation
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.titleModes -eq 'True,True' -and
+    $r.actions -ceq $expectedActions.Replace('navigate,title','navigate,title,activate,title') -and
+    $r.logs -match 'composer_click_foreground_lost.*composer_click_title_reconfirmed.*enter_posted') (
+    'recover the original window once, and reconfirm the full title before clicking the composer')
+foreach ($case in @(
+    @('click-recovery-denied', 'UI_CHANGED', 'activate,navigate,title,activate', 'composer_click_foreground_rejected'),
+    @('click-recovery-window-moved', 'UI_CHANGED', 'activate,navigate,title', 'composer_click_foreground_rejected'),
+    @('click-recovery-other-title', 'TARGET_NOT_FOUND', $recoveryActions, 'composer_click_title_mismatch'),
+    @('click-recovery-copy-unconfirmed', 'UI_CHANGED', $recoveryActions, 'composer_click_title_unconfirmed'),
+    @('click-recovery-lost-again', 'UI_CHANGED', $recoveryActions, 'composer_click_rejected'),
+    @('click-recovery-covered', 'UI_CHANGED', $recoveryActions, 'composer_click_rejected')
+)) {
+    $r = Run-Case $case[0]
+    Assert-True ($r.failure -like ('WECOMDRIVE|' + $case[1] + '|*') -and $r.actions -ceq $case[2] -and
+        $r.logs -match ('phase=' + $case[3]) -and -not $r.keys -and $r.reads -eq 0) (
+        'recovery safety gate must leave the composer untouched: ' + $case[0])
+}
 
 $retryActions = $expectedActions + ',title,input-click,ctrl-41,ctrl-43'
 $r = Run-Case 'retry-copy'
@@ -324,4 +358,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=35'
+Write-Output 'PS_SEND_COMPOSER_OK cases=42'

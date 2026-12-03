@@ -127,6 +127,31 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             ' click_screen_xy=' + (($main.X + $currentPoint.input_x), ($main.Y + $currentPoint.input_y) -join ',')) }
     # 常规调用的正文诊断只记点击、焦点和剪贴板状态。
     Write-WeComTextSendTrace $sw 'composer_click_begin' $focusTrace -WithFocus
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd) {
+        Write-WeComTextSendTrace $sw 'composer_click_foreground_lost' $focusTrace -WithFocus
+        if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi) -or
+                -not (Set-WeComWindowForeground $mainHwnd) -or
+                -not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi)) {
+            Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '首次点击输入区前无法恢复原企业微信窗口，未输入或发送消息'
+        }
+        try {
+            $recoveredTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground
+        } catch {
+            Write-WeComTextSendTrace $sw 'composer_click_title_unconfirmed' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '恢复前台后无法确认原会话标题，未输入或发送消息'
+        }
+        if ($recoveredTitle -cne $title) {
+            Write-WeComTextSendTrace $sw 'composer_click_title_mismatch' $focusTrace -WithFocus
+            Throw-DriverError 'TARGET_NOT_FOUND' '恢复前台后会话标题已变化，未输入或发送消息'
+        }
+        if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi)) {
+            Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '复核标题后原企业微信窗口已变化，未输入或发送消息'
+        }
+        Write-WeComTextSendTrace $sw 'composer_click_title_reconfirmed' $focusTrace -WithFocus
+    }
     if (-not (Enter-WeComTextComposer $main $currentPoint)) {
         Write-WeComTextSendTrace $sw 'composer_click_rejected' $focusTrace -WithFocus
         Throw-DriverError 'UI_CHANGED' '无法点击企业微信前台输入区，未输入或发送消息'
