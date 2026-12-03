@@ -315,4 +315,4 @@ class TestKnowledgeChunks:
             cursor.execute("SELECT * FROM chunks WHERE doc_id = %s", (doc_id,))
             chunks = cursor.fetchall()
 
-        assert len(chunk) == 0
+        assert not chunks
