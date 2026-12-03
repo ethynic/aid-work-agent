@@ -36,7 +36,7 @@ function Test-WeComMessageTextEqual([string]$Expected, [string]$Actual) {
         $Actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)
 }
 
-function Test-WeComPasteClipboardSource([uint32]$Sequence, [IntPtr]$Owner) {
+function Test-WeComClipboardSource([uint32]$Sequence, [IntPtr]$Owner) {
     return ([WeComWin32]::GetClipboardSequenceNumber() -eq $Sequence -and [WeComWin32]::GetClipboardOwner() -eq $Owner)
 }
 
@@ -46,12 +46,12 @@ function Wait-WeComPasteClipboardText([string]$Expected, [uint32]$Sequence, [Int
     $timeoutMs = 850
     Write-WeComTextSendTrace $Clock 'paste_clipboard_wait'
     do {
-        if (-not (Test-WeComPasteClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        if (-not (Test-WeComClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
         $failure = 'paste_clipboard_unready'
         $actual = $null
         try { $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) }
         catch { $failure = 'paste_clipboard_read_failed' }
-        if (-not (Test-WeComPasteClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        if (-not (Test-WeComClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
         if (-not [string]::IsNullOrEmpty($actual)) {
             if (-not (Test-WeComMessageTextEqual $Expected $actual)) { $failure = 'paste_clipboard_mismatch'; break }
             if ($wait.ElapsedMilliseconds -lt $timeoutMs) {
@@ -85,28 +85,49 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
         $phase = 'composer_copy_unconfirmed'
         $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
         Write-WeComTextSendTrace $Clock 'composer_copy_end' $copyTrace -WithFocus
+        $seq = $null
+        $owner = [IntPtr]::Zero
         while ([DateTime]::UtcNow -lt $deadline) {
-            $seq = [WeComWin32]::GetClipboardSequenceNumber()
-            if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
-            if ($null -eq $copyTrace.first_change_observed_ms) {
-                Write-WeComTextSendTrace $Clock 'composer_copy_observed' $copyTrace $seq
+            $readingAgain = $null -ne $seq
+            if ($readingAgain) {
+                $phase = 'composer_copy_focus_lost'
+                if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) { throw 'composer focus lost' }
+            } else {
+                $nextSeq = [WeComWin32]::GetClipboardSequenceNumber()
+                if ($nextSeq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+                if ($null -eq $copyTrace.first_change_observed_ms) {
+                    Write-WeComTextSendTrace $Clock 'composer_copy_observed' $copyTrace $nextSeq
+                }
+                $phase = 'composer_clipboard_changed'
+                $owner = [WeComWin32]::GetClipboardOwner()
+                $ownerPid = [uint32]0
+                if ($owner -eq [IntPtr]::Zero -or
+                    [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid) {
+                    throw 'clipboard changed'
+                }
+                $seq = $nextSeq
             }
-            $phase = 'composer_clipboard_changed'
-            $owner = [WeComWin32]::GetClipboardOwner()
-            $ownerPid = [uint32]0
-            if ($owner -eq [IntPtr]::Zero -or
-                [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid -or
-                $seq -ne [WeComWin32]::GetClipboardSequenceNumber()) { throw 'clipboard changed' }
-            $phase = 'composer_clipboard_read_failed'
             Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin' $copyTrace $seq
+            $phase = 'composer_clipboard_changed'
+            if (-not (Test-WeComClipboardSource $seq $owner)) { throw 'clipboard changed' }
+            $phase = 'composer_clipboard_read_failed'
             $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
             $phase = 'composer_clipboard_changed'
-            if ($seq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
-                $owner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard changed' }
+            if (-not (Test-WeComClipboardSource $seq $owner)) { throw 'clipboard changed' }
+            if ([string]::IsNullOrEmpty($actual)) {
+                # Re-read only the generation published by this copy; a first empty Unicode read can be transient.
+                Start-Sleep -Milliseconds 75
+                continue
+            }
             $phase = 'composer_text_mismatch'
-            if (-not (Test-WeComMessageTextEqual $Expected $actual)) { throw 'composer mismatch' }
+            if (-not (Test-WeComMessageTextEqual $Expected $actual) -or
+                ($readingAgain -and [DateTime]::UtcNow -ge $deadline)) { throw 'composer mismatch' }
             Write-WeComTextSendTrace $Clock 'composer_text_confirmed' $copyTrace $seq
             return $true
+        }
+        if ($null -ne $seq) {
+            $phase = 'composer_text_mismatch'
+            throw 'composer mismatch'
         }
         Write-WeComTextSendTrace $Clock $phase $copyTrace -WithFocus
         if ($CaptureFailure) {
@@ -217,7 +238,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $pasteOwner = [WeComWin32]::GetClipboardOwner()
     Wait-WeComPasteClipboardText $Text $pasteSequence $pasteOwner $sw
     Write-WeComTextSendTrace $sw 'paste_begin' $focusTrace -WithFocus
-    if (-not (Test-WeComPasteClipboardSource $pasteSequence $pasteOwner)) {
+    if (-not (Test-WeComClipboardSource $pasteSequence $pasteOwner)) {
         Write-WeComTextSendTrace $sw 'paste_clipboard_changed'
         Throw-DriverError 'UI_CHANGED' '粘贴前剪贴板已变化，未粘贴或按 Enter'
     }

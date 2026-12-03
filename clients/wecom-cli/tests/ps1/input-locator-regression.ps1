@@ -43,9 +43,9 @@ function Enter-WeComTextComposer { param($Main,$Point)
 }
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
-function Test-WeComPasteClipboardSource { param($Sequence,$Owner) return ($Sequence -eq 10 -and $Owner -eq [IntPtr]202) }
+function Test-WeComClipboardSource { param($Sequence,$Owner) return ($Sequence -eq 10 -and $Owner -eq [IntPtr]202) }
 function Wait-WeComPasteClipboardText { param($Expected,$Sequence,$Owner,$Clock)
-    Assert-True ($Expected -ceq $Text -and (Test-WeComPasteClipboardSource $Sequence $Owner)) 'paste proof must use this text and clipboard source'
+    Assert-True ($Expected -ceq $Text -and (Test-WeComClipboardSource $Sequence $Owner)) 'paste proof must use this text and clipboard source'
 }
 function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Control,[switch]$AllowSelection)
     if ($Vk -eq 0x2E) { [void]$script:actions.Add('clear') }

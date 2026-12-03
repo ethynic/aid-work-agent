@@ -150,6 +150,10 @@ public static class ComposerClipboard {
         if (WeComWin32.Mode == "owner-only-change") WeComWin32.Owner = 404;
         if (WeComWin32.Mode == "window-moved") WeComWin32.GeometryChanged = true;
         if (WeComWin32.Mode == "lost-after-copy") WeComSearchFocusWin32.Front = 404;
+        if (WeComWin32.Mode.StartsWith("first-copy-empty", StringComparison.Ordinal)) {
+            if (WeComWin32.Reads == 1) return "";
+            if (WeComWin32.Mode == "first-copy-empty-then-different") return "another-private-draft";
+        }
         return WeComWin32.Text;
     }
 }
@@ -158,7 +162,7 @@ public static class ComposerClipboard {
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $DriverDir 'message-send.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Write-WeComTextSendTrace', 'Test-WeComMessageTextEqual', 'Test-WeComPasteClipboardSource',
+foreach ($name in @('Write-WeComTextSendTrace', 'Test-WeComMessageTextEqual', 'Test-WeComClipboardSource',
     'Wait-WeComPasteClipboardText', 'Confirm-WeComComposerText')) {
     $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     . ([scriptblock]::Create($fn.Extent.Text.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]')))
@@ -201,6 +205,13 @@ function Set-Clipboard { param($Value)
     if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
 }
 function Start-Sleep { param($Milliseconds)
+    if ($Milliseconds -eq 75 -and [WeComWin32]::Reads -eq 1) {
+        switch ([WeComWin32]::Mode) {
+            'first-copy-empty-new-generation' { [WeComWin32]::Sequence++ }
+            'first-copy-empty-new-owner' { [WeComWin32]::Owner = 404 }
+            'first-copy-empty-lost-focus' { [WeComSearchFocusWin32]::Front = 404 }
+        }
+    }
     if ($Milliseconds -eq 75 -or ($Milliseconds -gt 0 -and $Milliseconds -le 45)) {
         Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
     }
@@ -258,6 +269,12 @@ Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads 
     $normal.logs -match 'composer_text_confirmed.*enter_posted' -and
     $normal.logs -match 'composer_copy_begin[^;]*seq_before=11 seq=11 first_change_observed_ms=none[^;]*focus_hwnd=101 caret_hwnd=101' -and
     $normal.logs -match 'composer_copy_end[^;]*seq_before=11 seq=12 first_change_observed_ms=\d+ owner_hwnd=202 owner_pid=7') 'fresh exact Unicode composer permits one Enter and records copy metadata without contents'
+
+$r = Run-Case 'first-copy-empty'
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.reads -eq 2 -and
+    $r.actions -ceq $expectedActions -and $r.keys -eq '39:256,39:257,13:256,13:257' -and
+    $r.logs -match 'composer_text_confirmed.*enter_posted') (
+    'a trusted composer copy can become readable in the same generation after an empty first read, without another copy or paste')
 
 foreach ($case in @(
     @('paste-clipboard-delayed', 2),
@@ -356,7 +373,11 @@ $failures = @(
     @('owner-only-change', 'composer_clipboard_changed', 1),
     @('read-failed', 'composer_clipboard_read_failed', 1),
     @('wrong-composer', 'composer_text_mismatch', 1),
-    @('empty-copy', 'composer_text_mismatch', 1),
+    @('empty-copy', 'composer_text_mismatch', 2),
+    @('first-copy-empty-then-different', 'composer_text_mismatch', 2),
+    @('first-copy-empty-new-generation', 'composer_clipboard_changed', 1),
+    @('first-copy-empty-new-owner', 'composer_clipboard_changed', 1),
+    @('first-copy-empty-lost-focus', 'composer_copy_focus_lost', 1),
     @('trimmed-composer', 'composer_text_mismatch', 1),
     @('different-case', 'composer_text_mismatch', 1),
     @('trailing-copy-difference', 'composer_text_mismatch', 1),
@@ -370,8 +391,10 @@ foreach ($case in $failures) {
     $r = Run-Case $case[0]
     $actions = if ($case[0] -eq 'paste-not-posted') { 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56' }
         elseif ($case[0] -eq 'stale-clipboard') { $retryActions } else { $expectedActions }
+    $readsMatch = if ($case[0] -eq 'empty-copy') { $r.reads -ge $case[2] } else { $r.reads -eq $case[2] }
+    $onlyExpectedKeys = if ($case[0] -eq 'lost-after-right') { $r.keys -eq '39:256,39:257' } else { -not $r.keys }
     Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1]) -and
-        $null -eq $r.result -and $r.keys -notmatch '13:' -and $r.reads -eq $case[2] -and $r.actions -eq $actions) ('pre-Enter failures never send; only unchanged sequence allows one retry: ' + $case[0])
+        $null -eq $r.result -and $onlyExpectedKeys -and $readsMatch -and $r.actions -eq $actions) ('pre-Enter failures never send; only unchanged sequence allows one retry: ' + $case[0])
     if ($case[0] -eq 'stale-clipboard') {
         Assert-True ($r.logs -match 'composer_copy_unconfirmed[^;]*seq_before=11 seq=11 first_change_observed_ms=none') 'timeout must record the unchanged clipboard sequence'
     }
@@ -406,4 +429,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=49'
+Write-Output 'PS_SEND_COMPOSER_OK cases=54'
