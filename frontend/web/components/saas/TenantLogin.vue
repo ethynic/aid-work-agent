@@ -237,6 +237,11 @@ async function handleLogin() {
       }
       // 根据当前路由决定跳转
       const notificationReturn = notificationReturnUrl(route.query.return_to)
+      // 强制改密：管理员重置密码后首登必须先改密（租户前台，非平台后台）
+      if (res.user?.must_change_password && !isPortalRoute.value) {
+        router.push(`/t/${tenantId.value}/change-password?force=1`)
+        return
+      }
       if (notificationReturn) {
         window.location.assign(notificationReturn)
       } else if (isPortalRoute.value) {

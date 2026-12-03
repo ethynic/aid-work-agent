@@ -625,6 +625,7 @@ async def password_login(http_request: Request, request: AdminPasswordLoginReque
             "phone": user.get("phone"),
             "username": user.get("username"),
             "role": role,
+            "must_change_password": bool(user.get("must_change_password")),
         },
         tenant={
             "tenant_id": tenant["tenant_id"],

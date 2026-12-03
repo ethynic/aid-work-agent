@@ -64,6 +64,7 @@ describe('entry route responsibilities', () => {
         "",
         "login",
         "reset-password",
+        "change-password",
         "users",
         "knowledge",
         "knowledge/tdoc-imports",

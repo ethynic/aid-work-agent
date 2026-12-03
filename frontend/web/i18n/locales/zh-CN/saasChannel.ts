@@ -630,6 +630,17 @@ export default {
         abuseSettings: '防滥用设置',
         suspend: '停用',
         enable: '启用',
+        resetPassword: '重置密码',
+      },
+      resetPassword: {
+        confirm: '确定重置用户"{name}"的密码吗？重置后其当前密码与登录状态将立即失效。',
+        resultTitle: '密码已重置',
+        resultFor: '用户"{name}"的临时密码：',
+        resultHint: '临时密码仅显示这一次，请立即复制并线下告知用户。该用户首次登录时将被要求修改密码。',
+        copy: '复制',
+        copied: '已复制到剪贴板',
+        copyFailed: '复制失败，请手动选择复制',
+        failed: '重置密码失败，请稍后重试',
       },
       empty: {
         noUsers: '暂无企业用户',

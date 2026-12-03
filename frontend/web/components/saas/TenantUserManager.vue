@@ -73,6 +73,7 @@
                 <div class="flex gap-2">
                   <template v-if="!row.source">
                     <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEditDialog(row)">{{ $t('common.button.edit') }}</BaseButton>
+                    <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="resettingPassword" @click="handleResetPassword(row)">{{ $t('saasChannel.tenantUserManager.actions.resetPassword') }}</BaseButton>
                     <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="removingUser" @click="handleRemove(row.user_id)">{{ $t('common.button.delete') }}</BaseButton>
                   </template>
                   <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openAbusePolicy(row)">{{ $t('saasChannel.tenantUserManager.actions.abuseSettings') }}</BaseButton>
@@ -107,6 +108,23 @@
         </div>
       </div>
     </div>
+
+    <!-- 重置密码结果弹窗：临时密码仅显示一次 -->
+    <BaseModal v-model="showResetResult" :title="$t('saasChannel.tenantUserManager.resetPassword.resultTitle')" size="md" :close-on-overlay="false">
+      <div class="space-y-4">
+        <p class="text-sm text-default">
+          {{ $t('saasChannel.tenantUserManager.resetPassword.resultFor', { name: resetTargetName }) }}
+        </p>
+        <div class="flex items-center gap-2">
+          <code class="flex-1 px-3 py-2 bg-gray-100 rounded-lg font-mono text-base text-default select-all">{{ resetTempPassword }}</code>
+          <BaseButton intent="secondary" size="md" @click="copyTempPassword">{{ $t('saasChannel.tenantUserManager.resetPassword.copy') }}</BaseButton>
+        </div>
+        <p class="text-xs text-muted">{{ $t('saasChannel.tenantUserManager.resetPassword.resultHint') }}</p>
+      </div>
+      <template #footer>
+        <BaseButton intent="secondary" @click="showResetResult = false">{{ $t('common.button.close') }}</BaseButton>
+      </template>
+    </BaseModal>
 
     <!-- 添加用户弹窗 -->
     <BaseModal v-model="showAdd" :title="$t('saasChannel.tenantUserManager.toolbar.addUser')" size="lg">
@@ -338,7 +356,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 import { usePageContext } from '@/composables/usePageContext'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { listTenantUsers, createTenantUser, batchImportUsers, removeTenantUser, updateTenantUser } from '@/api/saasTenant'
+import { listTenantUsers, createTenantUser, batchImportUsers, removeTenantUser, updateTenantUser, resetTenantUserPassword } from '@/api/saasTenant'
 import { updateUserStatus } from '@/api/abuse'
 import AbusePolicyEditor from '@/components/saas/AbusePolicyEditor.vue'
 import { getTenantAvailableUserAgents, getUserAgentPermissions, setUserAgentPermissions, type AgentItem } from '@/api/saasPermissions'
@@ -399,7 +417,7 @@ const columns = computed(() => [
   { key: 'department', label: t('saasChannel.tenantUserManager.form.department') },
   { key: 'role', label: t('saasChannel.tenantUserManager.form.role') },
   { key: 'agent_auth', label: t('saasChannel.tenantUserManager.agentAuth.header') },
-  { key: 'actions', label: t('common.table.actions'), width: '240px', thAlign: 'center' as const },
+  { key: 'actions', label: t('common.table.actions'), width: '300px', thAlign: 'center' as const },
 ])
 
 const loading = ref(true)
@@ -429,6 +447,41 @@ const removingUser = ref(false)
 const togglingUserStatus = ref(false)
 const batchDeletingUsers = ref(false)
 const editError = ref('')
+// 重置密码
+const resettingPassword = ref(false)
+const showResetResult = ref(false)
+const resetTempPassword = ref('')
+const resetTargetName = ref('')
+
+async function handleResetPassword(row: any) {
+  if (resettingPassword.value) return
+  const name = row.username || row.phone || row.user_id
+  if (!confirm(t('saasChannel.tenantUserManager.resetPassword.confirm', { name }))) return
+  resettingPassword.value = true
+  try {
+    const res = await resetTenantUserPassword(row.user_id)
+    if (res.success && res.temp_password) {
+      resetTempPassword.value = res.temp_password
+      resetTargetName.value = name
+      showResetResult.value = true
+    } else {
+      toast.error(res.message || t('saasChannel.tenantUserManager.resetPassword.failed'))
+    }
+  } catch (e: any) {
+    toast.error(e?.message || t('saasChannel.tenantUserManager.resetPassword.failed'))
+  } finally {
+    resettingPassword.value = false
+  }
+}
+
+async function copyTempPassword() {
+  try {
+    await navigator.clipboard.writeText(resetTempPassword.value)
+    toast.success(t('saasChannel.tenantUserManager.resetPassword.copied'))
+  } catch {
+    toast.error(t('saasChannel.tenantUserManager.resetPassword.copyFailed'))
+  }
+}
 
 const total = ref(0)
 const { currentPage, pageSize, searchKeyword, seqNumber, handleSearch } =
