@@ -48,8 +48,13 @@ public static class WeComSearchFocusWin32 {
 }
 public static class TitleClipboard {
  public static int Reads = 0;
- public static bool ContainsText() { Reads++; return true; }
- public static string GetText() { Reads++; return WeComWin32.Text; }
+ public static string Mode;
+ public static string GetText(object format) {
+  if (format == null || format.ToString() != "UnicodeText") throw new ArgumentException();
+  Reads++;
+  if (!String.IsNullOrEmpty(Mode) && (Reads == 1 || Mode == "empty")) return "";
+  return WeComWin32.Text;
+ }
 }
 '@
 $tokens = $null; $errors = $null
@@ -146,7 +151,18 @@ function Send-WeComSelfTitleCopy { param($MainHwnd)
     if ($script:FocusLostBeforeCopy) { return $false }
     return (Add-TestTitleChord 0x43)
 }
-function Start-Sleep { param($Milliseconds) }
+function Start-Sleep { param($Milliseconds)
+    if ($Milliseconds -eq 75 -and [TitleClipboard]::Mode) {
+        if ([TitleClipboard]::Reads -eq 1) {
+            switch ([TitleClipboard]::Mode) {
+                'new-generation' { [WeComWin32]::Sequence++ }
+                'new-owner' { [WeComWin32]::Owner = 404 }
+                'window-moved' { $script:WindowX++ }
+            }
+        }
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+    }
+}
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
 function Write-DriverLog { param($Message)
     if ($script:LogsFail) { throw 'private-diagnostic-error' }
@@ -160,10 +176,11 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
     [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy,
     [switch]$SelfConversation, [switch]$Calibration, [switch]$RequireForeground,
-    [switch]$LoseForegroundOnTitleClick, [switch]$LoseForegroundBeforeCopy) {
+    [switch]$LoseForegroundOnTitleClick, [switch]$LoseForegroundBeforeCopy, [string]$ClipboardMode) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [WeComWin32]::Foreground = 101
     [TitleClipboard]::Reads = 0
+    [TitleClipboard]::Mode = $ClipboardMode
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
     [WeComSearchFocusWin32]::FailFocus = $DiagnosticFails.IsPresent
     $script:LogsFail = $LogFails.IsPresent
@@ -338,6 +355,33 @@ try {
 } finally {
     if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
 }
+$cache = [IO.Path]::GetTempFileName()
+try {
+    foreach ($case in @(
+        @('delayed', '', $true, 2),
+        @('empty', 'title_copy_unconfirmed', $false, 2),
+        @('new-generation', 'clipboard_changed', $true, 1),
+        @('new-owner', 'clipboard_changed', $true, 1),
+        @('window-moved', 'window_changed', $true, 1)
+    )) {
+        Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+        $cacheBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache))
+        $r = Run-Case $false $false -CachePath $cache -ClipboardMode $case[0]
+        $cacheExists = Test-Path -LiteralPath $cache
+        $cacheIntact = $cacheExists -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache)) -ceq $cacheBefore
+        $correctTitle = if ($case[0] -eq 'delayed') { $r.title -ceq 'Peer' } else { $null -eq $r.title }
+        $correctFailure = if ($case[1]) { $r.failure -like ('*' + $case[1] + '*') } else { -not $r.failure }
+        $correctReads = if ($case[0] -eq 'empty') { $r.reads -ge $case[3] } else { $r.reads -eq $case[3] }
+        Assert-True ($correctTitle -and $correctFailure -and $correctReads -and $r.chords -eq 1 -and
+            $cacheExists -eq $case[2] -and $cacheIntact -eq $case[2]) "same-generation title proof and cache lifecycle: $($case[0])"
+    }
+} finally {
+    $script:WindowX = 0
+    if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
+}
+$r = Run-Case $false $false -Calibration -ClipboardMode delayed
+Assert-True ($r.title -ceq 'Peer' -and -not $r.failure -and $r.reads -eq 2 -and $r.chords -eq 1 -and
+    ($r.logs -join ';') -match 'scope=calibration') 'cold-start calibration must wait for Unicode in its own published generation too'
 $r = Run-Case $false $false -DiagnosticFails
 Assert-True ($r.title -ceq 'Peer' -and $r.failure -eq '' -and $r.chords -eq 1 -and ($r.logs -join ';') -match
     'owner_hwnd=unavailable.*focus_sample=unavailable' -and ($r.logs -join ';') -notmatch 'private-diagnostic-error') 'diagnostic native read failures must preserve title copy and omit raw exception text'
@@ -347,4 +391,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=27'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=33'

@@ -21,12 +21,17 @@ function Get-WeComCachedPoints { param($Hwnd)
     if ($script:cache) { return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='cache'} }
     return $null
 }
-function Invoke-WeComCalibration { param($SelfName,$ArtifactDir)
+function Invoke-WeComCalibration { param($SelfName,$ArtifactDir,[switch]$TextSend)
     [void]$script:actions.Add('calibrate:'+$SelfName)
+    if ($CalibrationFails) { Throw-DriverError 'UI_CHANGED' 'synthetic calibration failure' }
+    Assert-True $TextSend.IsPresent 'only the text-send calibration precedes the optional cold search recovery'
     $script:cache=$true
     return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='glm'}
 }
-function Open-WeComNamedChat { param($Hwnd,$Name) [void]$script:actions.Add('search:'+$Name) }
+function Open-WeComNamedChat { param($Hwnd,$Name,[switch]$AfterColdCalibration)
+    [void]$script:actions.Add('search:'+$Name)
+    $script:coldSearchRecovery = $AfterColdCalibration.IsPresent
+}
 function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
     [void]$script:actions.Add('copy-title');return $script:title }
 function Set-WeComTextSendForeground { param($Hwnd) [void]$script:actions.Add('activate') }
@@ -58,15 +63,16 @@ function Send-WeComEnter { param($Hwnd,[switch]$PassThru) [void]$script:actions.
 function Start-Sleep { param($Milliseconds) }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
 function Write-DriverLog { param($Message) }
-function Run-Scenario([bool]$Cached,[string]$Title,[string]$Text='hello',[string]$Name='Peer',[bool]$AllowPlain=$false) {
+function Run-Scenario([bool]$Cached,[string]$Title,[string]$Text='hello',[string]$Name='Peer',[bool]$AllowPlain=$false,[switch]$CalibrationFails) {
     $script:actions=New-Object Collections.ArrayList
     $script:cache=$Cached;$script:title=$Title
+    $script:coldSearchRecovery = $false
     $TargetName=$Name;$Subtitle='';$Section='contact';$SelfName='Self';$ArtifactDir=$env:TEMP
     $AllowPlainWechatTitle=$AllowPlain
     $SkipVerify=$true
     $result=$null;$failure=''
     try { $result=& $body } catch { $failure=$_.Exception.Message }
-    return @{result=$result;failure=$failure;actions=@($script:actions.ToArray())}
+    return @{result=$result;failure=$failure;actions=@($script:actions.ToArray());coldSearchRecovery=$script:coldSearchRecovery}
 }
 $script:cachePath=Join-Path $env:TEMP ('wecom-send-test-'+[guid]::NewGuid().ToString('N')+'.json')
 try {
@@ -74,11 +80,17 @@ try {
     $r=Run-Scenario $true 'Peer'
     Assert-True ($r.failure -eq '') "cached send should complete: $($r.failure)"
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
+    Assert-True (-not $r.coldSearchRecovery) 'a warm target navigation must not opt in to cold search recovery'
     Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
     Assert-True ($r.actions[0] -eq 'activate' -and $r.actions[1] -eq 'calibrate:Self') 'calibration must use verified self display name after activation'
+    Assert-True ($r.coldSearchRecovery -and $r.actions[2] -eq 'search:Peer') 'only the target search after success opts in to cold recovery'
     Assert-True (@($r.actions | Where-Object {$_ -eq 'paste'}).Count -eq 1) 'multiline also pastes once'
+    $r=Run-Scenario $false 'Peer' -CalibrationFails
+    Assert-True ($r.failure -ceq 'WECOMDRIVE|UI_CHANGED|synthetic calibration failure' -and
+        ($r.actions -join ',') -ceq 'activate,calibrate:Self' -and -not $r.coldSearchRecovery) (
+        'failed calibration must preserve its original error without navigating to the target')
     $r=Run-Scenario $true 'Peer' 'hello' 'Peer@微信' $true
     Assert-True ($r.failure -eq '' -and $r.actions -contains 'enter') 'a proven unique WeChat target may send when double-click copied only the name'
     Assert-True (Test-Path -LiteralPath $script:cachePath) 'a valid plain title must preserve calibration'

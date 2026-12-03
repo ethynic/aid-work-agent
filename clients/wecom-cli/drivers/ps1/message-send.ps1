@@ -129,13 +129,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $mainHwnd = Resolve-WeComMainWindow
     Set-WeComTextSendForeground -Hwnd $mainHwnd
     $point = Get-WeComCachedPoints -Hwnd $mainHwnd
-    if ($null -eq $point) {
+    $afterColdCalibration = $null -eq $point
+    if ($afterColdCalibration) {
         $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
     }
     $mainHwnd = Resolve-WeComMainWindow
     # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
     $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query
+    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration
     $mainHwnd = Resolve-WeComMainWindow
     $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
     $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
