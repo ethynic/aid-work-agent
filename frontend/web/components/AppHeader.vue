@@ -102,7 +102,8 @@
 
     <!-- Right Side - Actions -->
     <div class="flex items-center gap-3 flex-shrink-0">
-      <LanguageSwitcher />
+      <!-- 管理后台（/portal）固定中文，不提供语言切换 -->
+      <LanguageSwitcher v-if="!isPortalAdmin" />
       <NotificationBell v-if="isLoggedIn" />
     </div>
   </header>
@@ -110,6 +111,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useRoute } from 'vue-router'
 import type { AgentItem } from '@/api/saasPermissions'
 import { localizedText } from '@/utils/agentName'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
@@ -139,6 +141,10 @@ const emit = defineEmits<{
 
 const showSubagentDropdown = ref(false)
 const { t } = useI18n()
+const route = useRoute()
+
+// 管理后台（/portal）固定中文，隐藏语言切换器
+const isPortalAdmin = computed(() => route.path.startsWith('/portal'))
 
 
 

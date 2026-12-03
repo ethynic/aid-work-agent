@@ -86,6 +86,9 @@ function resolveLoginKey(base: SaasBaseKey, tenantId: string | undefined): strin
  * 若只靠 reload，下次加载首屏又按 navigator 解析回旧语言，会陷入无限 reload 循环。
  */
 async function syncLanguageFromMe(info: { user?: { locale?: string | null }; tenant?: { default_locale?: string | null } } | null): Promise<void> {
+  // 管理后台（/portal）固定中文：平台管理员无租户属性，「跟随租户默认」无意义，
+  // 不跟随用户服务端偏好 / navigator 语言（与 bootstrap 启动跳过解析链同口径）
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/portal')) return
   const target = resolveLocale({
     explicit: getExplicitLocale(),
     userLocale: info?.user?.locale ?? null,
