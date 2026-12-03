@@ -212,7 +212,10 @@ async def _settle_running_batch(batch, runner_states):
         await asyncio.to_thread(_release_to_waiting, batch, state)
         return
     if status == 'interrupted':
-        await _drive_interrupted_resume(batch, state)
+        if batch.get('stop_requested'):
+            await asyncio.to_thread(proxy_settlement.resume_exhausted, batch)
+        else:
+            await _drive_interrupted_resume(batch, state)
         return
     # queued/running/finalizing：执行中，占用保持
 
@@ -406,6 +409,7 @@ def _occupy_batch(batch):
             if target is None or target['status'] != proxy_tasks.TARGET_ACTIVE:
                 conn.rollback()
                 return False
+            proxy_tasks.reset_monitor_read_in_tx(cursor, batch['tenant_id'], batch['task_id'], batch['session'])
             proxy_tasks.start_batch_in_tx(cursor, batch['tenant_id'], batch['id'])
             conn.commit()
         return True
@@ -552,6 +556,27 @@ def render_batch_text(batch, recent_messages=None):
     snapshot = batch.get('input_snapshot') or {}
     messages = [item for item in snapshot.get('messages') or [] if isinstance(item, dict)]
     lines = [f'目标会话：{batch["session"]}']
+    if snapshot.get('read_range'):
+        lines.append(f'本批新入站 {len(messages)} 条，入站截止 msg_id={batch["batch_end_msg_id"]}。'
+                     '以下为同一会话的往来（北京时间），每条注明是否属于本批待处理入站。')
+        if snapshot.get('unconfirmed_send'):
+            lines.append('上一轮存在发送效果未确认的调用，请结合实际往来判断接下来的回复。')
+        inbound_ids = {message['msg_id'] for message in messages}
+        timeline = {message['msg_id']: message
+                    for message in (*(recent_messages or []), *snapshot['timeline'], *messages)}
+        ordered = sorted(timeline.values(), key=lambda message: message['msg_id'])
+        # Local-record receipts may prove the exact outbound text and position
+        # without publishing its timestamp. Keep those entries in source ID order.
+        timed = iter(sorted((message for message in ordered if type(message.get('send_time')) is int),
+                            key=lambda message: (message['send_time'], message['msg_id'])))
+        for message in ordered:
+            if type(message.get('send_time')) is int:
+                message = next(timed)
+            role = ('待处理入站' if message['msg_id'] in inbound_ids else
+                    '本人出站' if message.get('side') == 'self' else '会话上下文')
+            lines.append(f'【{role}】{_format_message_line(message)}')
+        return '\n'.join(lines)
+
     if recent_messages:
         lines.append(f'以下为本批之前的近期往来 {len(recent_messages)} 条（背景上下文，'
                      '不计入本批待处理范围）：')
@@ -565,33 +590,42 @@ def render_batch_text(batch, recent_messages=None):
 def reply_discipline_augmentation(batch):
     """回复纪律（内部受信追加，代理任务契约 §6 prompt_augmentations）。
 
-    固定模板：目标会话限定、@我必答（服务端仍按 mentions 核定）、结束 JSON
-    输出格式（契约 §5 字段，引用实际发送回执字段）。
+    旧提交在重提时保留原模板，保证已受理请求的幂等校验。
     """
+    snapshot = batch.get('input_snapshot') or {}
+    ai_decides = snapshot.get('read_range') or snapshot.get('reply_policy') == 'ai_decides'
+    decision = (
+        '2. 结合任务指令、完整往来和本批待处理入站，自主判断哪些消息需要回复。'
+        '本人出站、时间以及提及信息都属于会话上下文。提及解析可能不完整，需结合原文判断；\n'
+        if ai_decides else
+        '2. 结合会话近期历史与本批消息判断是否需要回复：明确 @ 当前账号的消息必须回复，'
+        '不能被"闲聊不回复"规则吞掉；消息的 mentions 标记可能不完整'
+        '（mentions_complete=false），需结合原文判断是否 @ 本人；\n'
+    )
+    group_reply = ('3. 群内多个成员的问题可分别回复或合并回复；' if ai_decides else
+                   '3. 群内多个成员的问题可分别回复或合并回复，无实质内容则不发送；')
     return (
         '本次为企业微信代理任务批次执行，无法向网页用户提问；缺少信息时按任务指令'
         '自主判断，不得请求用户补充。\n'
         '执行纪律：\n'
         '1. 只允许操作目标会话（用输入给出的稳定会话标识原样调用读取与发送工具），'
         '不读取、不回复任何其他会话；\n'
-        '2. 结合会话近期历史与本批消息判断是否需要回复：明确 @ 当前账号的消息必须回复，'
-        '不能被"闲聊不回复"规则吞掉；消息的 mentions 标记可能不完整'
-        '（mentions_complete=false），需结合原文判断是否 @ 本人；\n'
-        '3. 群内多个成员的问题可分别回复或合并回复，无实质内容则不发送；'
-        '发送用 wecom_message_send 并原样传入目标会话标识；\n'
+        + decision + group_reply +
+        '发送用 wecom_message_send 并原样传入目标会话标识。若调用结果未知，保留原调用 ID，'
+        '结束本轮交给监控自动核对，不得补发；\n'
         '4. 最终输出必须是且仅是一个合法 JSON（UTF-8，不带其它文字或代码围栏），'
         '结构：{"schema_version":1,"batch_id":"' + str(batch['id']) + '","task_id":"'
         + str(batch['task_id']) + '","session":"' + batch['session'] + '","batch_end_msg_id":'
         + str(batch['batch_end_msg_id']) + ',"needs_reply":true/false,"replies":'
-        '[{"inbound_msg_ids":[消息ID],"text":"回复文本","receipt_id":"发送回执ID",'
+        '[{"inbound_msg_ids":[消息ID],"text":"回复文本","invocation_id":"原调用ID","receipt_id":"发送回执ID",'
         '"verification":"local-record","verification_detail":{"method":"local-record",'
         '"message_id":本机库消息ID,"source_generation":"读取回执中的代际"}}],'
         '"unanswered":[{"msg_id":消息ID,"reason":"原因","cli_error":{"code":"错误码",'
         '"invocation_id":"调用ID"}}]}；\n'
         '5. replies 只列真实发送成功的项，receipt_id/verification/verification_detail '
         '必须引用发送工具回执中的实际字段，不得编造；未成功或未回复的消息列入 '
-        'unanswered 并写真实错误码；全批无需回复时 replies 与 unanswered 为空数组、'
-        'needs_reply=false。'
+        'unanswered。发送失败时写真实错误码；无需回复时按消息 ID 写简短业务原因'
+        '（如重复问题、礼貌收尾），省略 cli_error。全批无需回复时 replies 为空数组、needs_reply=false。'
     )
 
 
@@ -604,8 +638,7 @@ def build_submit_body(batch, submit_text=None):
     return {
         'source': PROXY_SERVICE_ID,
         'session': {'kind': 'web', 'session_id': batch['web_session_id']},
-        # 幂等键：同批同 retry_count 重试返回原 Runner；零发送重试 retry_count+1
-        # 换新键 → 新 Runner（契约 §5 规则 3）
+        # 同批提交恢复时复用原 Runner；新的读取批次有独立幂等键。
         'client_request_id': f'{batch["id"]}:{int(batch.get("retry_count") or 0)}',
         'text': submit_text if submit_text is not None else render_batch_text(batch),
         'attachments': [],
@@ -686,6 +719,7 @@ def _persist_submit_text(tenant_id, batch_id, submit_text):
         cursor = conn.cursor()
         cursor.execute(
             '''UPDATE bs_wecom_proxy_batches SET submit_text=%s,
+                   input_snapshot=COALESCE(input_snapshot,'{}'::jsonb) || '{"reply_policy":"ai_decides"}'::jsonb,
                    updated_at=CURRENT_TIMESTAMP WHERE id=%s AND tenant_id=%s''',
             (submit_text, batch_id, tenant_id))
         conn.commit()
@@ -713,4 +747,5 @@ async def _resolve_submit_text(batch, device=None):
     submit_text = render_batch_text(batch, recent)
     await asyncio.to_thread(_persist_submit_text, batch['tenant_id'], batch['id'],
                             submit_text)
+    batch['input_snapshot'] = {**(batch.get('input_snapshot') or {}), 'reply_policy': 'ai_decides'}
     return submit_text

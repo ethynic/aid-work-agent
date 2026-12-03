@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query, Request
@@ -24,6 +25,8 @@ _CLIENT_UPGRADE_CODES = ('TOOL_NOT_SUPPORTED', 'TOOL_NOT_ALLOWED', 'LOCAL_DEVICE
 
 # 受信读取排空页数上限（基线读取与 P5 监控读同上限；超限明确报错不静默截断）
 READ_MAX_PAGES = 20
+MONITOR_PAGE_SIZE = 50
+MONITOR_MAX_IN_FLIGHT = 4
 
 
 def _service_error(exc: service.ConversationServiceError):
@@ -171,6 +174,10 @@ async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_
         if invocation is None:
             return None, _err(409, '定时消息已到期，监控本轮让位', 'WECOM_SCHEDULED_TURN')
         result = await tool._poll_invocation(invocation, tenant_id, None)
+    return _monitor_read_response(result)
+
+
+def _monitor_read_response(result):
     if not result.get('success'):
         code = result.get('code') or 'PROXY_READ_FAILED'
         if code in _CLIENT_UPGRADE_CODES:
@@ -181,6 +188,104 @@ async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_
     if not isinstance(data, dict) or not data.get('self_user_id'):
         return None, _err(409, '本地读取结果不完整，请升级企业微信插件', 'PROXY_READ_INVALID')
     return data, None
+
+
+def _start_parallel_monitor_read(item, arguments, purpose, scan):
+    """Bind one read to the target and original cursor before making it claimable."""
+    from uuid import uuid4
+
+    from psycopg2.extras import Json
+    from src.db.database import get_db_connection
+    from src.local_tools import repository
+    from src.local_tools.proxy_tool import WecomReadSessionsTool
+    from .proxy_monitor import _read_purpose_in_tx
+
+    tenant_id, device_id = item['tenant_id'], str(item['device_id'])
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''SELECT s.monitor_invocation_id FROM bs_wecom_proxy_tasks t
+            JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=t.tenant_id AND s.task_id=t.id
+                                              AND s.user_id=t.user_id
+            WHERE t.tenant_id=%s AND t.user_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
+              AND t.id=%s AND t.status='running' AND NOT t.stop_requested
+              AND t.revision=%s
+              AND s.id=%s AND s.session=%s AND s.status=%s
+              AND s.wb1_cursor IS NOT DISTINCT FROM %s AND s.last_checked_at IS NOT DISTINCT FROM %s
+              AND s.monitor_scan IS NOT DISTINCT FROM %s
+            FOR UPDATE OF t,s''', (tenant_id, item['user_id'], device_id, item['wecom_account_id'],
+                                  item['task_id'], item['task_revision'], item['target_id'], item['session'], item['status'],
+                                  item['wb1_cursor'], item['last_checked_at'],
+                                  Json(item['monitor_scan']) if item['monitor_scan'] else None))
+        target = cursor.fetchone()
+        if not target or target['monitor_invocation_id']:
+            return
+        required_purpose = 'inbound' if purpose == 'baseline' else purpose
+        if _read_purpose_in_tx(cursor, item) != required_purpose:
+            return
+        repository.lock_operation_admission(cursor, tenant_id)
+        if not repository.lock_active_device(cursor, tenant_id, device_id) or not (
+                repository.device_supports_wecom_parallel_monitor(cursor, tenant_id, device_id)):
+            return
+        cursor.execute('''SELECT COUNT(*) AS busy, COALESCE(BOOL_OR(arguments_json->'sessions' = %s::jsonb), FALSE)
+                         AS same_session FROM local_tool_invocations
+                          WHERE tenant_id=%s AND device_id=%s AND business_kind='wecom_proxy_monitor_read'
+                            AND (state IN ('claimed','running','cancel_requested')
+                              OR (state='queued' AND deadline_at>=clock_timestamp()))''',
+                       (json.dumps(arguments['sessions']), tenant_id, device_id))
+        active = cursor.fetchone()
+        if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
+            return
+        cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
+                       (WecomReadSessionsTool.timeout_seconds,))
+        invocation = repository.create_invocation_in_tx(
+            cursor, tenant_id, item['user_id'], device_id, 'wecom_read_sessions', arguments, None,
+            provider_key='wecom', business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
+            business_ref={'parallel': True, 'target_id': item['target_id'], 'monitor_purpose': purpose},
+            deadline_at=cursor.fetchone()['deadline'])
+        cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=%s,monitor_scan=%s
+                          WHERE tenant_id=%s AND id=%s''',
+                       (invocation, Json(scan) if scan else None, tenant_id, item['target_id']))
+        conn.commit()
+
+
+async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
+    """Dispatch or observe once. A slow device consumes one slot across ticks."""
+    from src.local_tools import repository
+    from src.local_tools.proxy_tool import WecomReadSessionsTool
+
+    invocation_id = item['monitor_invocation_id']
+    if not invocation_id:
+        arguments = {'sessions': [item['session']], 'limit': limit}
+        scan = item['monitor_scan'] or {}
+        if scan.get('purpose') != purpose:
+            scan = {'purpose': purpose}
+        cursor = scan.get('cursor')
+        if cursor is None and purpose != 'baseline':
+            cursor = item['wb1_cursor']
+        if cursor:
+            arguments['cursor'] = cursor
+        try:
+            await asyncio.to_thread(_start_parallel_monitor_read, item, arguments, purpose, scan)
+        except repository.DeviceOperationUnresolved:
+            pass  # A device stop fence gets its own turn.
+        return None, None
+    invocation = await asyncio.to_thread(repository.get_invocation, invocation_id, item['tenant_id'])
+    if not invocation:
+        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST')
+    if invocation['state'] not in repository.TERMINAL_STATES:
+        if datetime.now(timezone.utc) >= invocation['deadline_at']:
+            await asyncio.to_thread(repository.request_cancel, invocation_id, item['tenant_id'])
+        return None, None
+    recorded_purpose = (invocation.get('business_ref') or {}).get('monitor_purpose')
+    if not recorded_purpose:  # Queued by the earlier monitor format.
+        recorded_purpose = 'inbound' if 'cursor' in invocation['arguments_json'] else 'baseline'
+    if purpose != recorded_purpose:
+        return None, _err(409, '监控读取阶段已变化，下轮重新读取', 'WECOM_MONITOR_READ_LOST')
+    tool = WecomReadSessionsTool()
+    result = tool._map_terminal(invocation)
+    if not result.get('success') and invocation['state'] in ('unknown', 'expired', 'cancelled'):
+        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST')
+    return _monitor_read_response(result)
 
 
 async def _baseline_read(tenant_id, user_id, device, locator, *, monitor_account=None):

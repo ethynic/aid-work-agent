@@ -69,6 +69,18 @@ describe('wecomConversation API 接缝（响应解包）', () => {
       conversation_ids: [], hour: 2, minute: 0 }, false)).plan.task_id).toBe('sched-one')
   })
 
+  it.each([
+    { code: 'CURSOR_UNSUPPORTED' },
+    { error_code: 'IDENTITY_UNCONFIRMED' },
+  ])('目录续页失败时将业务码传给页面 (%o)', async errorFields => {
+    const message = '目录账号或源库已变化，请重新查询'
+    server.use(http.get('/api/wecom-conversations/directory', () =>
+      HttpResponse.json({ success: false, error: message, ...errorFields, field_errors: [], debug: null }, { status: 409 })))
+    await expect(listDirectory({ cursor: 'wdir1.previous' })).rejects.toMatchObject({
+      message, code: errorFields.code ?? errorFields.error_code,
+    })
+  })
+
   it('添加携带目录来源预期值供服务端拒绝选定设备变化', async () => {
     server.use(http.post('/api/wecom-conversations/conversations/add', async ({ request }) => {
       expect(await request.json()).toEqual({ sessions: ['ws1.locator'], expected_device_id: 'device-a',

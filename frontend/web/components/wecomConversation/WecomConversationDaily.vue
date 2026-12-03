@@ -59,7 +59,7 @@
                 class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-xs text-default"
                 :class="isToday ? 'cursor-pointer' : ''">
                 <input v-if="isToday" type="checkbox" :checked="selectedIds.has(conversation.id)" @change="toggleConversation(conversation.id)" />
-                {{ conversation.name || $t('wecom.common.sessionHash', { id: conversation.id }) }}
+                {{ conversationName(conversation.id, conversation.name) }}
               </label>
             </div>
           </section>
@@ -74,7 +74,7 @@
               <article v-for="entry in reports" :key="entry.conversation_id" class="rounded-xl border border-default overflow-hidden bg-surface">
                 <header class="px-5 py-4 bg-gray-50 border-b border-default flex items-start justify-between gap-3">
                   <div class="min-w-0">
-                    <h4 class="text-xl font-semibold text-default m-0 break-words">{{ entry.name || $t('wecom.common.sessionHash', { id: entry.conversation_id }) }}</h4>
+                    <h4 class="text-xl font-semibold text-default m-0 break-words">{{ conversationName(entry.conversation_id, entry.name) }}</h4>
                     <p class="text-xs text-muted m-0 mt-1">{{ coverageText(entry) }}</p>
                   </div>
                   <BaseBadge class="shrink-0 whitespace-nowrap" :intent="badgeIntent(targetFor(entry.conversation_id)?.status, !!entry.summary)">{{ targetLabel(targetFor(entry.conversation_id)?.status, !!entry.summary) }}</BaseBadge>
@@ -138,7 +138,7 @@
               <p v-if="detailError" role="alert" class="text-danger-700">{{ detailError }}</p>
               <p v-else-if="!executionDetail">{{ $t('wecom.daily.loadingDetail') }}</p>
               <div v-for="target in executionDetail?.targets || []" :key="target.conversation_id" class="flex items-start justify-between gap-2 border-t border-default pt-2">
-                <span>{{ target.name || $t('wecom.common.sessionHash', { id: target.conversation_id }) }} · {{ targetLabel(target.status, false) }} · {{ targetReason(target, executionDetail).label }}
+                <span>{{ conversationName(target.conversation_id, target.name) }} · {{ targetLabel(target.status, false) }} · {{ targetReason(target, executionDetail).label }}
                   <template v-if="targetReason(target, executionDetail).code"> · {{ $t('wecom.daily.errorCode', { code: targetReason(target, executionDetail).code }) }}</template>
                   {{ $t('wecom.daily.phasePrefix') }} {{ target.phase }}</span>
                 <BaseButton intent="ghost" @click="copyDiagnostic(target.diagnostic)">{{ $t('wecom.daily.copyDiagnostic') }}</BaseButton>
@@ -198,7 +198,7 @@
                 <label class="flex gap-2 mb-2"><input v-model="planScope" type="radio" value="all" />{{ $t('wecom.daily.schedule.scopeAll') }}</label>
                 <label class="flex gap-2 mb-2"><input v-model="planScope" type="radio" value="selected" />{{ $t('wecom.daily.schedule.scopeSelected') }}</label>
                 <div v-if="planScope === 'selected'" class="max-h-52 overflow-y-auto border border-default rounded-lg p-2 space-y-2">
-                  <label v-for="item in conversations" :key="item.id" class="flex gap-2 text-xs"><input type="checkbox" :checked="planSelected.has(item.id)" @change="togglePlanConversation(item.id)" />{{ item.name || $t('wecom.common.sessionHash', { id: item.id }) }}</label>
+                  <label v-for="item in conversations" :key="item.id" class="flex gap-2 text-xs"><input type="checkbox" :checked="planSelected.has(item.id)" @change="togglePlanConversation(item.id)" />{{ conversationName(item.id, item.name) }}</label>
                   <p v-if="!conversations.length" class="text-xs text-muted m-0">{{ $t('wecom.daily.schedule.addFirst') }}</p>
                 </div>
               </div>
@@ -216,7 +216,7 @@
 // 企业微信Agent 工作区内嵌模式（WecomAgentHub Tab）：根容器 h-full
 defineProps<{ embedded?: boolean }>()
 
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
@@ -261,6 +261,58 @@ const dateTitle = computed(() => t('wecom.daily.dateTitle', { date: businessDate
 
 const conversations = ref<{ id: number; name: string | null; daily_plan_task_id: string | null }[]>([])
 const conversationsLoaded = ref(false)
+const directoryNames = ref(new Map<number, string>())
+let directoryNamesSeq = 0
+let directoryNamesRequest = Promise.resolve()
+let directoryNamesActive = true
+let refreshNamesPending = false
+
+function conversationName(id: number, savedName: string | null) {
+  return directoryNames.value.get(id) || savedName || t('wecom.common.sessionHash', { id })
+}
+
+function refreshDirectoryNames() {
+  const seq = ++directoryNamesSeq
+  const tenant = route.params.tenant_id
+  const remaining = new Set(conversations.value.map(item => item.id))
+  const isCurrent = () => seq === directoryNamesSeq && tenant === route.params.tenant_id
+  directoryNames.value = new Map()
+  if (!remaining.size) return
+
+  // Wait for an older request to finish before dispatching another request to the device.
+  directoryNamesRequest = directoryNamesRequest.then(async () => {
+    const seenCursors = new Set<string>()
+    let source: string | undefined
+    let cursor: string | undefined
+    try {
+      while (isCurrent() && remaining.size) {
+        const page = await listDirectory({ cursor, limit: 30 })
+        if (!isCurrent()) return
+        const pageSource = JSON.stringify([page.device_id, page.self_user_id, page.source_generation])
+        if (source !== undefined && source !== pageSource) {
+          directoryNames.value = new Map()
+          return
+        }
+        source = pageSource
+        for (const item of page.conversations) {
+          if (item.conversation_id !== undefined && remaining.delete(item.conversation_id) && item.name?.trim()) {
+            directoryNames.value.set(item.conversation_id, item.name)
+          }
+        }
+        cursor = page.next_cursor || undefined
+        if (!cursor || seenCursors.has(cursor)) return
+        seenCursors.add(cursor)
+      }
+    } catch (error) {
+      if (isCurrent() && error instanceof Error && 'code' in error
+          && (error.code === 'CURSOR_UNSUPPORTED' || error.code === 'IDENTITY_UNCONFIRMED')) {
+        directoryNames.value = new Map()
+      }
+      // The live directory is optional; retain any names already matched and use saved names for the rest.
+    }
+  })
+}
+
 const selectedIds = ref(new Set<number>())
 const reports = ref<DailyReportEntry[]>([])
 const loadingReports = ref(false)
@@ -292,7 +344,7 @@ function chooseDate(date: string, taskId = '') {
   activeExecution.value = null
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
-  reloadReports()
+  void reloadReports(true)
   if (showExecutions.value) loadExecutions(false)
 }
 watch(() => [route.query.date, route.query.task_id], ([date, taskId]) => {
@@ -310,7 +362,11 @@ function toggleConversation(id: number) {
 }
 function toggleAll() { selectedIds.value = allSelected.value ? new Set() : new Set(conversations.value.map(item => item.id)) }
 
-async function reloadReports() {
+async function reloadReports(refreshNames = false) {
+  if (refreshNames && directoryNamesActive) {
+    directoryNamesSeq++
+    refreshNamesPending = true
+  }
   const seq = ++reportSeq
   const date = businessDate.value
   loadingReports.value = true
@@ -337,6 +393,10 @@ async function reloadReports() {
     conversationsLoaded.value = true
     reports.value = rows
     latestExecution.value = generation
+    if (refreshNamesPending) {
+      refreshNamesPending = false
+      refreshDirectoryNames()
+    }
     if (isToday.value && generation && !['completed', 'failed', 'cancelled'].includes(generation.status) && !activeRunnerId.value) {
       activeRunnerId.value = generation.runner_id
       activeExecution.value = generation
@@ -348,7 +408,12 @@ async function reloadReports() {
     if (seq === reportSeq) loadingReports.value = false
   }
 }
-function reload() { void reloadReports(); void loadPlan() }
+function reload() { void reloadReports(true); void loadPlan() }
+watch(() => route.params.tenant_id, tenant => {
+  directoryNamesSeq++
+  directoryNames.value = new Map()
+  if (tenant && directoryNamesActive) reload()
+})
 
 function startActivePolling(runnerId: string) {
   if (pollTimer) clearInterval(pollTimer)
@@ -592,7 +657,7 @@ async function confirmAdd() {
     await addConversations([...directorySelected.value], { expected_device_id: directorySource.value.split('|')[0],
       expected_source_generation: directorySource.value.split('|')[2] })
     addOpen.value = false
-    await reloadReports()
+    await reloadReports(true)
   } catch (error) { directoryError.value = errorText(error) }
   finally { adding.value = false }
 }
@@ -717,9 +782,19 @@ onMounted(() => {
   reload()
   dateTimer = setInterval(() => { today.value = shanghaiDate(); yesterday.value = shanghaiDate(-1) }, 60000)
 })
+onActivated(() => {
+  directoryNamesActive = true
+  if (conversationsLoaded.value && !loadingReports.value) refreshDirectoryNames()
+  else refreshNamesPending = true
+})
+onDeactivated(() => {
+  directoryNamesActive = false
+  refreshNamesPending = false
+  directoryNamesSeq++
+})
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   if (dateTimer) clearInterval(dateTimer)
-  reportSeq++; directorySeq++; executionSeq++; detailSeq++
+  reportSeq++; directorySeq++; directoryNamesSeq++; executionSeq++; detailSeq++
 })
 </script>

@@ -83,11 +83,15 @@ def _bind_head(group, execution_id):
         repository.lock_operation_admission(cursor, tenant_id)
         if not repository.lock_active_device(cursor, tenant_id, device_id):
             return False
-        repository.assert_device_stop_available(cursor, tenant_id, device_id)
+        parallel_monitor = repository.device_supports_wecom_parallel_monitor(cursor, tenant_id, device_id)
+        repository.assert_device_stop_available(cursor, tenant_id, device_id,
+                                                concurrent_wecom_reads=parallel_monitor)
         cursor.execute('''SELECT 1 FROM local_tool_invocations WHERE tenant_id=%s AND device_id=%s
                             AND business_kind='wecom_proxy_monitor_read' AND state='queued'
+                            AND (NOT %s OR (provider_key='wecom' AND tool_name='wecom_read_sessions'
+                                 AND business_ref->>'parallel'='true') IS NOT TRUE)
                             AND deadline_at>=clock_timestamp() LIMIT 1''',
-                       (tenant_id, device_id))
+                       (tenant_id, device_id, parallel_monitor))
         if cursor.fetchone():
             return False
         row = delivery._locked_execution(cursor, tenant_id, execution_id)

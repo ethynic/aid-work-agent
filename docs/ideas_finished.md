@@ -237,6 +237,8 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261202-wecom-daily-names | 企微每日总结名称与自动聊天配置导航 | ✅ 已完成开发，按稳定 ID 显示目录最新会话名。 | [设计](design/wecom/wecom-conversation-operations-design.md#每日总结会话名称与自动聊天配置导航2026-12-02) | [计划](plans/plan-wecom-daily-summary-workbench.md#d9-目录名称与自动聊天配置导航2026-12-02) |
+| 20261202-wecom-title-crop | 企微标题复制失败截图 | ✅ 已完成开发，本机保存标注实际点击位置的标题裁剪。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w40-标题复制失败截图2026-12-02) |
 | 20261118-1530 | Excel 模板填充耗时优化（结构缓存 + 残留提示 + 读取快路径） | ✅ 已完成开发，验收通过：结构分析缓存（模板 hash+data 键签名 1h）+未映射数值行提示+读取意图快路径；不做关思考（用户裁决）；三轮审查 17 条发现全修复，路由判定收敛白名单残差法。 | — | [计划](plans/plan-excel-template-fill-latency-optimization.md) |
 | 20261111-1130 | lead-search-proxy 双出口扩展（46 新增出口 + web_search.py 多代理轮换） | ✅ 已完成开发，验收通过：sci-dialog-46 双隧道+151→243 隧道补建（双落点验证通过）；web_search.py 多代理 round-robin 轮换+失败出口 10 分钟熔断回直连（daa80168）；agent2 e2e 验证轮换生效。 | — | — |
 | 20261110-1130 | 跨轮 workspace 旧路径改写（防 image_render 等工具首调失败） | ✅ 已完成开发，验收通过：context_assembler 加载历史后改写（ws_file_idx 反查转 file_id/失效标记）+图片附件注册 ImageRegistry+image_render 自纠提示；25 单测通过。 | — | — |
@@ -317,7 +319,7 @@
 | 20261130-1312 | 企微任务通知会话回跳修复 | ✅ 已完成开发，登录后直达原会话，任务继续后待答通知仍可打开。 | [设计](system/wecom-app-task-notification-design.md#44-点击回跳决策-4) | [计划](plans/plan-wecom-app-task-notification.md#十一轮通知登录后直达原会话2026-11-30设计-44) |
 | 20261116-1430 | 官网客服渠道（web_c） | ✅ 已完成开发，验收通过：C 端免登录聊天渠道，签名/匿名双身份、SSE 流式、附件与代理下载、留资/防滥用/计费接入；uid 模式会话 chat_id 改 NULL+metadata 标记（聊易生产撞线）；单测/SQL 集成回归通过。 | [设计](system/web-c-channel-design.md) | — |
 | 20261113-1126 | 企业微信/飞书/钉钉个人任务通知 | ✅ 已完成开发，企微按开关绑定，澄清和失败提醒按智能体择一发送。 | [设计](system/wecom-app-task-notification-design.md) | [计划](plans/plan-wecom-app-task-notification.md) |
-| 20261110-1313 | 企业微信首次启动发送与定时消息发送 | ✅ 已完成开发（定时群发已验证，待完整验收） | [首次启动](design/wecom/wecom-conversation-operations-design.md#921-监控配置首次启动发送p0) / [定时发送](design/wecom/wecom-scheduled-send-design.md) | [计划](plans/plan-wecom-scheduled-send.md) |
+| 20261110-1313 | 企业微信首次启动发送与定时消息发送 | ✅ 已完成开发（定时群发已验证，待完整验收） | [首次启动](design/wecom/wecom-conversation-operations-design.md#921-监控配置首次启动发送p0) / [定时发送](design/wecom/wecom-scheduled-send-design.md) / [文本发送](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-scheduled-send.md) |
 | 20261106-2052 | wecom-cli 登录探测移除 OCR | ✅ 已完成开发；登录态按窗口枚举判断，扫码截图保留，待真机复验。 | [设计](design/wecom/wecom-cli-design.md) | — |
 | 20261106-1200 | 企微文本发送双点标定与去 OCR | ✅ 已完成开发；双点缓存复用单聊发送及本地库核验真机通过，未部署。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w24-文本发送双点标定与去-ocr2026-11-06) |
 | 20261107-0001 | 企微会话搜索与进入去 OCR | ✅ 已完成开发；独测、真机及 CR 通过，未部署。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w25-会话搜索与进入去-ocr2026-11-07) |

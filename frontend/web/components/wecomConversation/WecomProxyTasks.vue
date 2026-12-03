@@ -94,8 +94,8 @@
               </BaseButton>
               <template v-if="detailTask">
                 <span v-if="detailTask.status === 'stopped'" class="inline-flex"
-                  :title="!activeTargets.length ? $t('wecom.proxy.noStartableTargets') : $t('wecom.proxy.start')">
-                  <BaseButton intent="ghost" :aria-label="$t('wecom.proxy.start')" :disabled="actionPending(detailTask.id) || !activeTargets.length" @click="startTask(detailTask)">
+                  :title="!hasStartableTarget ? $t('wecom.proxy.noStartableTargets') : $t('wecom.proxy.start')">
+                  <BaseButton intent="ghost" :aria-label="$t('wecom.proxy.start')" :disabled="actionPending(detailTask.id) || !hasStartableTarget" @click="startTask(detailTask)">
                     <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m8 5 12 7-12 7Z" /></svg>
                   </BaseButton>
                 </span>
@@ -151,14 +151,11 @@
                   <template #status="{ row }">
                     <BaseBadge :intent="targetBadge(row.status).intent">{{ targetBadge(row.status).label }}</BaseBadge>
                     <div v-if="row.opening_send_status" class="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
-                      {{ $t('wecom.proxy.openingSend', { label: openingStatusLabel(row.opening_send_status) }) }}
+                      {{ $t('wecom.proxy.openingSend', { label: openingStatusLabel(row.opening_send_status, detailTask.status === 'running') }) }}
                       <span v-if="row.opening_send_error"> · {{ row.opening_send_error }}</span>
                       <span v-if="row.opening_send_error && row.opening_send_invocation_id" class="block">{{ $t('wecom.proxy.invocationId', { id: row.opening_send_invocation_id }) }}</span>
                     </div>
-                    <span v-if="row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.status === 'active' ? $t('wecom.proxy.pendingRetry') : '' }}{{ row.halted_reason }}</span>
-                    <BaseButton v-if="detailTask.status === 'stopped' && row.status === 'halted' && row.halted_reason === 'zero_send_retry_exhausted'"
-                      size="sm" intent="secondary" class="mt-2 !px-2" :disabled="actionPending(detailTask.id)"
-                      :data-testid="`recover-target-${row.id}`" @click="askRecover(detailTask, row as WecomProxyTarget)">{{ $t('wecom.proxy.recoverRetry') }}</BaseButton>
+                    <span v-if="row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.halted_reason }}</span>
                   </template>
                   <template #idle_read_count="{ row }">{{ row.idle_read_count ?? 0 }}</template>
                   <template #empty>{{ $t('wecom.proxy.emptyTargets') }}</template>
@@ -183,18 +180,18 @@
                   </div>
                   <div class="flex items-center gap-2 flex-wrap">
                     <BaseBadge v-if="batch.retry_count > 0" intent="warning">{{ $t('wecom.proxy.retried', { count: batch.retry_count }) }}</BaseBadge>
-                    <BaseBadge :intent="batchBadge(batch.status).intent">{{ batchBadge(batch.status).label }}</BaseBadge>
+                    <BaseBadge :intent="batchBadge(batch.status, detailTask.status === 'running').intent">{{ batchBadge(batch.status, detailTask.status === 'running').label }}</BaseBadge>
                   </div>
                 </header>
                 <div class="px-4 py-3">
-                  <div v-if="batch.cli_error" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700 mb-3 break-all">
+                  <div v-if="batch.cli_error && batch.status !== 'reconcile_hold'" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700 mb-3 break-all">
                     <p class="m-0">{{ $t('wecom.proxy.cliError', { error: batch.cli_error }) }}</p>
                   </div>
                   <template v-if="batch.end_json">
-                    <p v-if="batchNeedsReply(batch.end_json) === false && !batch.end_json.replies?.length" class="text-sm text-default m-0">
+                    <p v-if="batchNeedsReply(batch.end_json) === false && !batch.end_json.replies?.length && !sendResults(batch).length" class="text-sm text-default m-0">
                       {{ $t('wecom.proxy.noReplyNeeded') }}
                     </p>
-                    <div v-for="(reply, index) in batchReplies(batch.end_json)" :key="index"
+                    <div v-for="({ reply, invocationId }, index) in batchReplies(batch)" :key="invocationId || index"
                       class="mb-3 rounded-lg border border-default overflow-hidden" data-testid="batch-reply">
                       <div class="bg-gray-50 px-3 py-2 border-b border-default">
                         <p class="text-xs text-muted m-0 mb-1">{{ $t('wecom.proxy.originalMessage') }}</p>
@@ -209,20 +206,31 @@
                       <div class="px-3 py-2">
                         <div class="flex items-center justify-between gap-2 mb-1">
                           <p class="text-xs text-muted m-0">{{ $t('wecom.proxy.replyText') }}</p>
+                          <BaseBadge v-if="invocationId" intent="success">{{ $t('wecom.proxy.openingStatus.succeeded') }}</BaseBadge>
                           <BaseButton v-if="typeof reply.text === 'string' && reply.text" size="sm" intent="ghost"
                             @click="copyBatchValue(reply.text, $t('wecom.proxy.copyFullTextLabel'))">{{ $t('wecom.proxy.copyFullText') }}</BaseButton>
                         </div>
                         <p class="text-sm text-default m-0 line-clamp-6 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ reply.text || '—' }}</p>
                       </div>
                     </div>
-                    <div v-if="batchUnanswered(batch.end_json).length" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700">
-                      <p class="m-0 mb-1 font-medium">{{ $t('wecom.proxy.unansweredTitle', { count: batchUnanswered(batch.end_json).length }) }}</p>
-                      <p v-for="(item, index) in batchUnanswered(batch.end_json)" :key="index" class="m-0 break-all">
+                    <div v-if="batchUnanswered(batch).length" class="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-700">
+                      <p class="m-0 mb-1 font-medium">{{ $t('wecom.proxy.unansweredTitle', { count: batchUnanswered(batch).length }) }}</p>
+                      <p v-for="(item, index) in batchUnanswered(batch)" :key="index" class="m-0 break-all">
                         {{ $t('wecom.proxy.unansweredLine', { id: item.msg_id ?? '—', reason: unansweredReason(item) }) }}<template v-if="item.cli_error?.code"> · {{ $t('wecom.proxy.errorCode', { code: item.cli_error.code }) }}</template><template v-if="item.cli_error?.invocation_id"> · {{ $t('wecom.proxy.invocation', { id: item.cli_error.invocation_id }) }}</template>
                       </p>
                     </div>
                   </template>
-                  <p v-else-if="!batch.cli_error" class="text-xs text-muted m-0">{{ $t('wecom.proxy.noEndRecord') }}</p>
+                  <div v-for="result in additionalSendResults(batch)" :key="result.invocation_id"
+                    class="mb-3 rounded-lg border border-default px-3 py-2">
+                    <BaseBadge :intent="result.status === 'sent' ? 'success' : 'warning'">
+                      {{ $t(result.status === 'sent' ? 'wecom.proxy.openingStatus.succeeded' : 'wecom.proxy.openingStatus.failed') }}
+                    </BaseBadge>
+                    <span v-if="result.status === 'not_sent' && result.evidence" class="text-xs text-muted ml-2 [overflow-wrap:anywhere]">
+                      {{ $t('wecom.proxy.errorCode', { code: result.evidence }) }}
+                    </span>
+                    <p v-if="result.text" class="mt-1 mb-0 text-sm text-default whitespace-pre-wrap [overflow-wrap:anywhere]">{{ result.text }}</p>
+                  </div>
+                  <p v-if="!batch.end_json && !batch.cli_error && !sendResults(batch).length" class="text-xs text-muted m-0">{{ $t('wecom.proxy.noEndRecord') }}</p>
                   <div v-if="batch.runner_id || batch.end_json" class="flex gap-1 flex-wrap mt-2">
                     <BaseButton v-if="batch.runner_id" intent="ghost" @click="copyBatchValue(batch.runner_id, 'Runner ID')">{{ $t('wecom.proxy.copyRunnerId') }}</BaseButton>
                     <BaseButton v-if="batch.end_json" intent="ghost" @click="copyBatchValue(JSON.stringify(batch.end_json, null, 2), 'End JSON')">{{ $t('wecom.proxy.copyEndJson') }}</BaseButton>
@@ -362,7 +370,7 @@ import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
   createProxyTask, deleteProxyTask, editProxyTask, getProxyTask, listProxyTasks,
-  proxyErrorText, recoverProxyTarget, startProxyTask, stopProxyTask,
+  proxyErrorText, startProxyTask, stopProxyTask,
   type ProxyBatchEndJson, type ProxyBatchReply, type ProxyBatchUnanswered,
   type WecomProxyBatch, type WecomProxyTask, type WecomProxyTarget,
 } from '@/api/wecomProxy'
@@ -516,31 +524,6 @@ function askStop(task: WecomProxyTask) {
   }
 }
 
-function askRecover(task: WecomProxyTask, target: WecomProxyTarget) {
-  const failed = (task.batches || []).find(batch => batch.session === target.session
-    && batch.status === 'failed' && batch.cli_error === 'zero_send_retry_exhausted')
-  const end = failed?.batch_end_msg_id ?? target.latest_seen_msg_id
-  confirmState.value = {
-    title: t('wecom.proxy.confirm.recoverTitle'),
-    message: t('wecom.proxy.confirm.recoverMessage', {
-      name: targetName(target),
-      suffix: end == null ? '' : t('wecom.proxy.confirm.recoverUntil', { id: end }),
-    }),
-    intent: 'primary',
-    taskId: task.id,
-    action: async () => {
-      await recoverProxyTarget(task.id, target.id)
-      try {
-        await startProxyTask(task.id)
-      } catch (error) {
-        await reloadAfterAction(task.id)
-        throw new Error(t('wecom.proxy.confirm.recoverStartFailed', { error: proxyErrorText(error) }))
-      }
-      await reloadAfterAction(task.id)
-    },
-  }
-}
-
 function askDelete(task: WecomProxyTask) {
   confirmState.value = {
     title: t('wecom.proxy.confirm.deleteTitle'),
@@ -665,6 +648,7 @@ watch(canPollDetail, (enabled, _, onCleanup) => {
 })
 
 const activeTargets = computed(() => (detailTask.value?.targets || []).filter(item => item.status === 'active'))
+const hasStartableTarget = computed(() => (detailTask.value?.targets || []).some(item => item.startable ?? item.status === 'active'))
 
 const targetColumns = computed(() => [
   { key: 'conversation_name', label: t('wecom.proxy.targetCols.conversation') },
@@ -679,12 +663,12 @@ function targetBadge(status: string): { label: string; intent: 'success' | 'warn
   if (status === 'halted') return { label: t(key), intent: 'warning' }
   return { label: t('wecom.proxy.targetStatus.removed'), intent: 'neutral' }
 }
-function batchBadge(status: string): { label: string; intent: 'success' | 'warning' | 'primary' | 'neutral' } {
+function batchBadge(status: string, monitoring: boolean): { label: string; intent: 'success' | 'warning' | 'primary' | 'neutral' } {
   const keys: Record<string, { key: string; intent: 'success' | 'warning' | 'primary' | 'neutral' }> = {
     pending: { key: 'wecom.proxy.targetBadge.pending', intent: 'neutral' },
     running: { key: 'wecom.proxy.targetBadge.running', intent: 'primary' },
     waiting: { key: 'wecom.proxy.targetBadge.waiting', intent: 'warning' },
-    reconcile_hold: { key: 'wecom.proxy.targetBadge.reconcile_hold', intent: 'warning' },
+    reconcile_hold: { key: monitoring ? 'wecom.proxy.openingStatus.sending' : 'wecom.proxy.openingStatus.failed', intent: 'neutral' },
     succeeded: { key: 'wecom.proxy.targetBadge.succeeded', intent: 'success' },
     failed: { key: 'wecom.proxy.targetBadge.failed', intent: 'warning' },
     ended_by_removal: { key: 'wecom.proxy.targetBadge.ended_by_removal', intent: 'neutral' },
@@ -696,8 +680,9 @@ function batchBadge(status: string): { label: string; intent: 'success' | 'warni
 function batchNeedsReply(endJson: ProxyBatchEndJson): boolean | undefined {
   return typeof endJson.needs_reply === 'boolean' ? endJson.needs_reply : undefined
 }
-function batchReplies(endJson: ProxyBatchEndJson): ProxyBatchReply[] {
-  return (endJson.replies || [])
+function batchReplies(batch: WecomProxyBatch): Array<{ reply: ProxyBatchReply; invocationId?: string }> {
+  if (batch.status !== 'succeeded') return []
+  const replies = (batch.end_json?.replies || [])
     .filter(reply => reply && typeof reply === 'object' && !Array.isArray(reply))
     .map(reply => ({
       ...reply,
@@ -705,10 +690,50 @@ function batchReplies(endJson: ProxyBatchEndJson): ProxyBatchReply[] {
         ? reply.inbound_msg_ids.filter(Number.isInteger)
         : [],
     }))
+  const results = sendResults(batch)
+  if (!results.length) return replies.map(reply => ({ reply }))
+  const sent = results.filter(result => result.status === 'sent')
+  const explicit = replies.map(reply => sent.filter(result =>
+    reply.invocation_id ? reply.invocation_id === result.invocation_id
+      : reply.receipt_id && reply.receipt_id === result.receipt_id))
+  const assignments = new Map<ProxyBatchReply, typeof sent[number]>()
+  const assigned = new Set<string>()
+  const explicitlyLinked = new Set(explicit.flat().map(result => result.invocation_id))
+  explicit.forEach((matches, index) => {
+    if (matches.length !== 1) return
+    const id = matches[0]!.invocation_id
+    if (explicit.filter(items => items.some(item => item.invocation_id === id)).length !== 1) return
+    assignments.set(replies[index]!, matches[0]!)
+    assigned.add(id)
+  })
+  const unassigned = replies.filter(reply => !assignments.has(reply) && !reply.invocation_id && !reply.receipt_id)
+  for (const reply of unassigned) {
+    if (!reply.text || unassigned.filter(item => item.text === reply.text).length !== 1) continue
+    const matches = sent.filter(result => !assigned.has(result.invocation_id)
+      && !explicitlyLinked.has(result.invocation_id) && result.text === reply.text)
+    if (matches.length === 1) {
+      assignments.set(reply, matches[0]!)
+      assigned.add(matches[0]!.invocation_id)
+    }
+  }
+  return replies.flatMap(reply => {
+    const result = assignments.get(reply)
+    return result ? [{ reply: { ...reply, text: result.text ?? reply.text }, invocationId: result.invocation_id }] : []
+  })
 }
-function batchUnanswered(endJson: ProxyBatchEndJson): ProxyBatchUnanswered[] {
-  return (endJson.unanswered || [])
+function batchUnanswered(batch: WecomProxyBatch): ProxyBatchUnanswered[] {
+  const sent = new Set(sendResults(batch).filter(item => item.status === 'sent').map(item => item.invocation_id))
+  return (batch.end_json?.unanswered || [])
     .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+    .filter(item => !item.cli_error?.invocation_id || !sent.has(item.cli_error.invocation_id))
+}
+function sendResults(batch: WecomProxyBatch) {
+  return Array.isArray(batch.send_results) ? batch.send_results.filter(result =>
+    result && typeof result.invocation_id === 'string' && (result.status === 'sent' || result.status === 'not_sent')) : []
+}
+function additionalSendResults(batch: WecomProxyBatch) {
+  const displayed = new Set(batchReplies(batch).map(reply => reply.invocationId))
+  return sendResults(batch).filter(result => !displayed.has(result.invocation_id))
 }
 function replySources(batch: WecomProxyBatch, reply: ProxyBatchReply) {
   return [...new Set(reply.inbound_msg_ids || [])].map(msgId =>
@@ -725,8 +750,7 @@ async function copyBatchValue(value: string, label: string) {
 }
 function unansweredReason(item: ProxyBatchUnanswered): string {
   const reason = typeof item.reason === 'string' ? item.reason : ''
-  const key = reason === 'send_failed' ? 'wecom.proxy.unansweredReasons.send_failed'
-    : reason === 'send_unknown' ? 'wecom.proxy.unansweredReasons.send_unknown' : ''
+  const key = ['send_failed', 'send_unknown'].includes(reason) ? 'wecom.proxy.openingStatus.failed' : ''
   return (key ? t(key) : reason) || t('wecom.proxy.unansweredReasons.fallback')
 }
 
@@ -839,7 +863,9 @@ async function submitForm() {
   }
 }
 
-function openingStatusLabel(status: NonNullable<WecomProxyTarget['opening_send_status']>) {
+function openingStatusLabel(status: NonNullable<WecomProxyTarget['opening_send_status']>, monitoring: boolean) {
+  if (status === 'unknown') status = monitoring ? 'sending' : 'failed'
+  if (status === 'unconfirmed' || status === 'cancelled') status = 'failed'
   return t(`wecom.proxy.openingStatus.${status}`)
 }
 

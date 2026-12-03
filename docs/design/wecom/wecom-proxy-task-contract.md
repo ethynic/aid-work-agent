@@ -1,5 +1,17 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-02 自动聊天逐轮消费契约
+
+服务端持久化内部批次输入扩展 `input_snapshot.read_range={start_cursor,end_cursor}` 和 `input_snapshot.timeline`。两个游标为本轮可信读取的原始工具游标，分段达到页数上限时以当前页游标作为 `end_cursor`。`timeline` 保存同轮读取的原始消息和可核实的本人出站，`messages` 仍只保存待处理入站。缺少扩展字段的历史快照沿原入口恢复。派发器首次保存提交意图时一同冻结 `input_snapshot.reply_policy`，历史已持久化提交沿用原请求，实现幂等恢复。监控唯一写入批次读取范围和时间线，核定服务在成功事务内推进 `wb1_cursor` 和 `processed_position`。进行中的分页用 `monitor_scan` 存续页游标和已有页面消息。失败重读达到分段上限后可用 `monitor_scan.retry_inbound` 保存本次重新读到的原入站，继续查询后续页，主游标保持未提交。等待结案的发送读走 `purpose=observation`，供原调用独立核对。核定服务可在 `send_results[].outbound` 保存已确认的原出站消息供下一轮作为上下文。原 Device API、CLI 与 Runtime 协议保持当前版本。
+
+普通回复续批、失效回执和智能体决定以[逐轮消费设计](wecom-conversation-operations-design.md#2026-12-02-自动聊天按会话逐轮消费)为准。以下是旧 P17 核定历史。
+
+## 2026-12-02 自动聊天发送核定补充
+
+P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动聊天批次核定服务唯一写入。每项 `{invocation_id, receipt_id?, status:'sent'|'not_sent', evidence, text?}` 来自同批的受信发送调用。Runner 的原 `end_json` 保存回复与决定，无需回复可列消息 ID 和简短业务原因。页面按调用 ID、原回执 ID 或唯一文本对应显示已发送或未发送。历史旧数据缺少逐条核定时保留原决策记录。
+
+下轮有效监控读先核旧 `reconcile_hold` 和首次发送未结案记录，使用原回执、原作用域下的核验回执、已归属的消息记录和同账号同会话同设备的唯一可信本人出站证据。并行读取发生在发送完成前时留待下一轮取证，跨页观察等待结束页。在途调用保持该会话原顺序。原调用确认未发送或完整新鲜观测没有出站时，当前运行任务的普通回复和首次发送各可重试一次。多重候选、部分已发、证据不完整或旧任务已停时，原调用结案并保留诊断。新消息缓冲与只读并行规则见[修订设计](wecom-conversation-operations-design.md#2026-12-02-自动聊天持续读入与发送恢复)。原 Device API 和 Runtime 工具协议延续既有语义。
+
 状态：**P1 已冻结（2026-11-08 编码基线）。经设计者三轮评审定稿：首轮五项冲突与 Q1–Q6 裁决落地；二轮修订 needs_reply 分流、停止标志检查点与批次输入快照；终轮删除 `send_effect` 转述字段，规则 3/4 以"发送调用事实＋原回执"分流（无调用或全部证明未发送→重试一次；有调用且任一次无法证明未发送→只读对账）。后续变更须升 schema_version 并登记兼容影响。**
 依据：[设计 §9](wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发)、[开发计划](../../plans/plan-wecom-proxy-event-driven.md)、[共同契约 2.17](../../system/runner-desktop-runtime-integration-contract.md)。
 本文件只冻结跨模块输入/输出 schema、能力协商、身份边界、失败语义与生产消费样例；模块内部实现由 P2–P7 各自细化，不在本文展开。所有新业务结构带 `schema_version:1`，且均为 MCP `structuredContent` 外层 `OperationResult`（`success/code/message/effect/data/retryable/run_id`）中 **`data` 字段内的业务报告**；本文样例直接展示 `data` 内容，外层沿现有 OperationResult 语义不再重复。旧客户端缺新能力只影响代理任务对应环节，不改原 Device wire 字段结构或全局最低版本。

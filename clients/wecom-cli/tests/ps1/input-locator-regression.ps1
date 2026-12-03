@@ -6,6 +6,7 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-DriverMain'},$true)[0]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
 . (Join-Path $DriverDir '_send-points.ps1')
+Add-Type 'public static class WeComWin32 { public static uint GetDpiForWindow(System.IntPtr hwnd) { return 96; } }'
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Resolve-WeComMainWindow { return 101 }
 function Get-WeComWindowInfo { param($Hwnd) return @{X=100;Y=200;W=1000;H=800} }
@@ -22,7 +23,12 @@ function Open-WeComNamedChat { param($Hwnd,$Name) [void]$script:actions.Add('sea
 function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
     [void]$script:actions.Add('copy-title');return $script:title }
 function Set-WeComTextSendForeground { param($Hwnd) [void]$script:actions.Add('activate') }
-function Enter-WeComTextComposer { param($Main,$Point) [void]$script:actions.Add('click-input'); return $true }
+function Enter-WeComTextComposer { param($Main,$Point)
+    # A new driver process must load the real input type before the first click.
+    [void][WeComForegroundInput]
+    [void]$script:actions.Add('click-input')
+    return $true
+}
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
 function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Control,[switch]$AllowSelection)
@@ -30,7 +36,10 @@ function Send-WeComTextComposerKey { param($Main,$Point,$Editor,$Vk,[switch]$Con
     if ($Vk -eq 0x56) { [void]$script:actions.Add('paste') }
     return $true
 }
-function Confirm-WeComComposerText { param($Hwnd,$Main,$Point,$Editor,$Expected,$Clock) [void]$script:actions.Add('verify-composer') }
+function Confirm-WeComComposerText { param($Hwnd,$Main,$Point,$Editor,$Expected,$Clock,$Trace,[int]$Attempt,[switch]$CaptureFailure)
+    [void]$script:actions.Add('verify-composer')
+    return $true
+}
 function Send-WeComPostedKey { param($Hwnd,$Vk) [void]$script:actions.Add('close-selection') }
 function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
 function Write-WeComTextSendTrace { param($Clock,$Phase) }
@@ -52,7 +61,7 @@ $script:cachePath=Join-Path $env:TEMP ('wecom-send-test-'+[guid]::NewGuid().ToSt
 try {
     Set-Content -LiteralPath $script:cachePath -Value '{}' -Encoding UTF8
     $r=Run-Scenario $true 'Peer'
-    Assert-True ($r.failure -eq '') 'cached send should complete'
+    Assert-True ($r.failure -eq '') "cached send should complete: $($r.failure)"
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
     Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
@@ -70,6 +79,7 @@ try {
     Assert-True ($r.failure -eq '' -and $r.actions -contains 'enter') 'an explicitly marked title remains valid without a plain-name grant'
     $r=Run-Scenario $true 'Wrong'
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*') 'wrong title must reject before input'
+    Assert-True ($r.failure -cnotmatch 'Wrong') 'wrong title must not disclose the other conversation in the error'
     Assert-True (@($r.actions | Where-Object {$_ -eq 'clear' -or $_ -eq 'enter'}).Count -eq 0) 'wrong title must not clear or send'
     Assert-True (-not (Test-Path -LiteralPath $script:cachePath)) 'unmatched title invalidates cached coordinates for next calibration'
 } finally {

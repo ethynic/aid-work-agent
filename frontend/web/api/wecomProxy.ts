@@ -136,6 +136,7 @@ export interface WecomProxyTarget {
   /** 空闲读取轮次（监控无候选推游标时累加；P7 评审补充） */
   idle_read_count: number
   status: ProxyTargetStatus
+  startable?: boolean
   opening_send_status?: 'pending' | 'sending' | 'succeeded' | 'failed' | 'unknown' | 'unconfirmed' | 'cancelled' | null
   opening_send_error?: string | null
   opening_send_invocation_id?: string | null
@@ -156,6 +157,7 @@ export interface WecomProxyBatch {
   runner_id: string | null
   status: string
   end_json: ProxyBatchEndJson | null
+  send_results?: Array<{ invocation_id: string; receipt_id?: string; status: 'sent' | 'not_sent'; evidence?: string; text?: string | null }>
   /** 仅投影该批回复已引用的原消息，不包含其他运行快照内容 */
   inbound_messages?: Array<{ msg_id: number; sender_name: string | null; text: string | null }>
   cli_error: string | null
@@ -185,6 +187,7 @@ export interface ProxyBatchEndJson {
 export interface ProxyBatchReply {
   inbound_msg_ids?: number[]
   text?: string
+  invocation_id?: string
   receipt_id?: string
   verification?: string
   verification_detail?: { method?: string; message_id?: number; source_generation?: string }

@@ -11,6 +11,7 @@ public static class WeComWin32 {
     public static uint Sequence;
     public static long Owner;
     public static int Reads;
+    public static int Copies;
     public static string Text;
     public static string Composer;
     public static string Mode;
@@ -24,6 +25,7 @@ public static class WeComWin32 {
         return (IntPtr)(Mode == "pointer-foreign" ? 404 : 101);
     }
     public static uint GetDpiForWindow(IntPtr hwnd) { return 96; }
+    public static bool IsWindow(IntPtr hwnd) { return hwnd.ToInt64() == 101; }
     public static IntPtr GetForegroundWindow() { return WeComSearchFocusWin32.GetForegroundWindow(); }
     public static bool BringWindowToTop(IntPtr hwnd) { return true; }
     public static bool SetForegroundWindow(IntPtr hwnd) {
@@ -84,6 +86,7 @@ public static class WeComForegroundInput {
         if (target.ToInt64() != WeComSearchFocusWin32.Front) throw new InvalidOperationException("click outside foreground window");
         if (WeComSearchFocusWin32.X != expectedX || WeComSearchFocusWin32.Y != expectedY) throw new InvalidOperationException("click outside actual composer point");
         WeComWin32.Actions.Add("input-click");
+        WeComWin32.Selected = false;
         return true;
     }
     public static bool KeyPress(IntPtr target, ushort vk, bool control) {
@@ -98,6 +101,14 @@ public static class WeComForegroundInput {
         }
         if (vk == 0x43) {
             if (!WeComWin32.Selected) throw new InvalidOperationException("copy without selection");
+            WeComWin32.Copies++;
+            if (WeComWin32.Copies == 1) {
+                if (WeComWin32.Mode == "lost-during-copy") {
+                    WeComSearchFocusWin32.Front = 404;
+                    return true;
+                }
+                if (WeComWin32.Mode == "retry-copy" || WeComWin32.Mode == "retry-wrong-title") return true;
+            }
             if (WeComWin32.Mode == "stale-clipboard") return true;
             if (WeComWin32.Mode == "copy-not-posted") return false;
             WeComWin32.Sequence++;
@@ -147,7 +158,11 @@ function Get-WeComCachedPoints {
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
-function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point) [void]$script:Actions.Add('title'); return $TargetName }
+function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed)
+    [void]$script:Actions.Add('title')
+    if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
+    return $TargetName
+}
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
 function Set-Clipboard { param($Value)
     [void]$script:Actions.Add('set-clipboard')
@@ -164,21 +179,33 @@ function Write-DriverLog { param($Msg)
     [void]$script:Logs.Add($Msg)
 }
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
+function Get-WeComWindowCrop { param($Hwnd, $Main, $Region)
+    Assert-True ($Hwnd -eq 101 -and [WeComWin32]::Selected -and $Region.X -eq 650 -and $Region.Y -eq 582 -and
+        $Region.Width -eq 225 -and $Region.Height -eq 105) 'the isolated capture must follow the actual click around the selected composer'
+    $bitmap = [Drawing.Bitmap]::new($Region.Width, $Region.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.Clear([Drawing.Color]::White)
+        $graphics.FillRectangle([Drawing.Brushes]::LightBlue, 0, 46, $Region.Width, 14)
+    } finally { $graphics.Dispose() }
+    return $bitmap
+}
 
 $TargetName = 'Synthetic group'
 $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
-function Run-Case([string]$Mode) {
-    [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0
+function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure) {
+    [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::Copies = 0
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
     [WeComSearchFocusWin32]::Front = 404
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:Logs = New-Object Collections.ArrayList
+    $script:DriverLogPath = if ($ArtifactDir) { Join-Path $ArtifactDir 'driver-log.txt' }
     $result = $null; $failure = ''
     try { $result = & $body } catch { $failure = $_.Exception.Message }
     $output = ($script:Logs -join ';') + ';' + $failure
-    Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text') ('diagnostics exposed input or clipboard data in ' + $Mode)
+    Assert-True ($output -notmatch 'Exact|another-private-draft|private-existing|scrub-me-private-text|other-private-chat') ('diagnostics exposed input or clipboard data in ' + $Mode)
     return @{ result = $result; failure = $failure; keys = ([WeComWin32]::Keys -join ',');
         actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; logs = ($script:Logs -join ';') }
 }
@@ -195,6 +222,43 @@ $offset = Run-Case 'offset-title'
 Assert-True ($offset.result.sent -and $offset.actions -eq $expectedActions -and $offset.keys -eq '39:256,39:257,13:256,13:257') 'a legitimate caret right of the divider must not depend on the title point'
 $leftPane = Run-Case 'left-pane-caret'
 Assert-True ($leftPane.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $leftPane.actions -eq 'activate,navigate,title,input-click' -and -not $leftPane.keys -and $leftPane.reads -eq 0) 'a same-window caret in the left pane must be rejected before draft clearing, paste, or Enter'
+
+$retryActions = $expectedActions + ',title,input-click,ctrl-41,ctrl-43'
+$r = Run-Case 'retry-copy'
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.reads -eq 1 -and $r.actions -eq $retryActions -and
+    $r.keys -eq '39:256,39:257,13:256,13:257' -and
+    $r.logs -match 'paste_posted[^;]*click_window_xy=762,634[^;]*focus_hwnd=101' -and
+    $r.logs -match 'composer_select_posted[^;]*copy_attempt=1.*composer_copy_unconfirmed[^;]*copy_attempt=1.*composer_text_confirmed[^;]*copy_attempt=2') (
+    'a missed copy must revalidate the title and repeat selection/copy once, preserving the draft and marking the click')
+$r = Run-Case 'retry-wrong-title'
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -eq ($expectedActions + ',title') -and
+    -not $r.keys -and $r.reads -eq 0) 'a title change in the same main window must block the retry and omit private titles'
+$r = Run-Case 'lost-during-copy'
+Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -eq $expectedActions -and -not $r.keys -and
+    $r.reads -eq 0) 'loss of foreground during the first copy must stop before another click or title copy'
+
+$artifacts = Join-Path ([IO.Path]::GetTempPath()) ('wecom-composer-copy-test-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($artifacts)
+try {
+    $r = Run-Case 'retry-copy' -ArtifactDir $artifacts
+    Assert-True ($r.result.sent -and @(Get-ChildItem -LiteralPath $artifacts -Filter '*.png').Count -eq 0) (
+        'normal invocations must not persist any screenshot of the composer')
+    $r = Run-Case 'retry-copy' -ArtifactDir $artifacts -CaptureComposerFailure
+    $images = @(Get-ChildItem -LiteralPath $artifacts -Filter 'composer-copy-failure-target-try-1-*.png')
+    Assert-True ($r.result.sent -and $r.result.screenshot_paths.Count -eq 0 -and $images.Count -eq 1 -and
+        $r.logs -match 'composer_copy_unconfirmed.*screenshot_saved[^;]*crop_window_xywh=650,582,225,105[^;]*click_window_xy=762,634 click_image_xy=130,88') (
+        'only the explicit isolated case saves a marked crop before title recheck; never attach it to the tool result')
+    $image = [Drawing.Bitmap]::new($images[0].FullName)
+    try {
+        Assert-True ($image.Width -eq 243 -and $image.Height -eq 141 -and
+            $image.GetPixel(130, 88).ToArgb() -eq [Drawing.Color]::LightBlue.ToArgb() -and
+            $image.GetPixel(112, 72).ToArgb() -eq [Drawing.Color]::Firebrick.ToArgb()) (
+            'composer image must mark the click and retain the underlying synthetic selection')
+    } finally { $image.Dispose() }
+} finally {
+    foreach ($file in Get-ChildItem -LiteralPath $artifacts -Filter '*.png') { Remove-Item -LiteralPath $file.FullName }
+    [IO.Directory]::Delete($artifacts)
+}
 
 $failures = @(
     @('stale-clipboard', 'composer_copy_unconfirmed', 0),
@@ -215,9 +279,10 @@ $failures = @(
 )
 foreach ($case in $failures) {
     $r = Run-Case $case[0]
-    $actions = if ($case[0] -eq 'paste-not-posted') { 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56' } else { $expectedActions }
+    $actions = if ($case[0] -eq 'paste-not-posted') { 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56' }
+        elseif ($case[0] -eq 'stale-clipboard') { $retryActions } else { $expectedActions }
     Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.logs -match ('phase=' + $case[1]) -and
-        $null -eq $r.result -and $r.keys -notmatch '13:' -and $r.reads -eq $case[2] -and $r.actions -eq $actions) ('no Enter or retry when pre-Enter evidence fails: ' + $case[0])
+        $null -eq $r.result -and $r.keys -notmatch '13:' -and $r.reads -eq $case[2] -and $r.actions -eq $actions) ('pre-Enter failures never send; only unchanged sequence allows one retry: ' + $case[0])
     if ($case[0] -eq 'stale-clipboard') {
         Assert-True ($r.logs -match 'composer_copy_unconfirmed[^;]*seq_before=11 seq=11 first_change_observed_ms=none') 'timeout must record the unchanged clipboard sequence'
     }
@@ -252,4 +317,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=29'
+Write-Output 'PS_SEND_COMPOSER_OK cases=34'
