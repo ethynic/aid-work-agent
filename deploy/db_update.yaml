@@ -5100,3 +5100,8 @@
   remark: "AI获客 contact_channels 加 phone_type 列（上游 b2b-lead-research v1.2.0 电话分类口径）"
   statements: |
     ALTER TABLE bs_ai_lead_gen_contact_channels ADD COLUMN IF NOT EXISTS phone_type TEXT;
+
+- datetime: "2026-12-03 16:00:00"
+  remark: "users 加 must_change_password 字段，支撑管理员重置密码后强制用户首登改密"
+  statements: |
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;

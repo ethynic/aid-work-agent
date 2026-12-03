@@ -315,3 +315,24 @@ export async function resetPassword(request: ResetPasswordRequest): Promise<{ su
   })
   return res.json()
 }
+
+// ============== 登录态修改本人密码 ==============
+
+export interface ChangePasswordResponse {
+  success: boolean
+  message?: string
+  error_code?: string
+}
+
+/**
+ * 登录态修改本人密码（旧密码 + 新密码，不依赖短信）
+ * 用于管理员重置密码后的强制改密，以及日常改密
+ */
+export async function changePassword(oldPassword: string, newPassword: string): Promise<ChangePasswordResponse> {
+  const res = await fetch(`${API_BASE}/change-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+  })
+  return res.json()
+}

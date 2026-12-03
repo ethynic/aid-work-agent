@@ -49,7 +49,7 @@ export interface AdminPasswordLoginRequest {
 export async function adminPasswordLogin(request: AdminPasswordLoginRequest): Promise<{
   success: boolean
   token?: string
-  user?: { user_id: string; phone: string; username: string; role: string }
+  user?: { user_id: string; phone: string; username: string; role: string; must_change_password?: boolean }
   tenant?: { tenant_id: string; company_name: string; plan: string; status: string; expire_at?: string }
   message?: string
   /** 机器可读错误码（设计 §5.2，见 src/saas/models/enums.py ErrorCode） */
@@ -622,6 +622,17 @@ export async function updateTenantUser(userId: string, data: { username?: string
     body: JSON.stringify(data)
   })
   if (!res.ok) throw new Error('更新用户信息失败')
+  return res.json()
+}
+
+// 管理员重置用户密码：服务端生成临时密码，仅本次响应返回一次
+export async function resetTenantUserPassword(userId: string): Promise<{ success: boolean; temp_password?: string; message?: string; error_code?: string }> {
+  const res = await fetch(`${API_BASE}/users/${userId}/reset_password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getSaasAuthHeader() },
+    body: JSON.stringify({})
+  })
+  if (!res.ok) throw new Error('重置密码请求失败')
   return res.json()
 }
 

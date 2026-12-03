@@ -513,6 +513,23 @@ export default {
     },
   },
 
+  changePassword: {
+    title: '修改密码',
+    subtitle: '使用旧密码修改登录密码，无需短信验证码',
+    forceNotice: '管理员已重置你的密码，首次登录请先设置新密码，设置完成后才能继续使用。',
+    oldPasswordLabel: '旧密码',
+    oldPasswordPlaceholder: '请输入旧密码（管理员下发的临时密码）',
+    submitting: '提交中...',
+    submit: '确认修改',
+    successTitle: '密码修改成功',
+    successRedirect: '请使用新密码重新登录',
+    backToChat: '返回对话',
+    msg: {
+      oldPasswordRequired: '请输入旧密码',
+      sameAsOld: '新密码不能与旧密码相同',
+      failed: '密码修改失败，请稍后重试',
+    },
+  },
   resetPassword: {
     titleLoggedIn: '修改密码',
     titleReset: '重置密码',

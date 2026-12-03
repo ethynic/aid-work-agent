@@ -370,6 +370,40 @@ class UserDB:
     update = update_info
 
     @staticmethod
+    def reset_password(user_id: str, password_hash: str) -> bool:
+        """管理员重置密码：写入新哈希并置 must_change_password=TRUE，强制用户首登改密
+
+        注意：update_info 的 allowed_fields 刻意不含 password_hash/must_change_password，
+        密码变更只能走本方法与 change_password，避免泛化更新入口绕过强制改密语义。
+        """
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET password_hash = %s, must_change_password = TRUE, updated_at = %s WHERE user_id = %s",
+                (password_hash, get_current_timestamp(), user_id),
+            )
+            conn.commit()
+            result = cursor.rowcount > 0
+            if result:
+                invalidate_user_cache(user_id)
+            return result
+
+    @staticmethod
+    def change_password(user_id: str, password_hash: str) -> bool:
+        """用户本人改密：写入新哈希并清除 must_change_password 标志"""
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET password_hash = %s, must_change_password = FALSE, updated_at = %s WHERE user_id = %s",
+                (password_hash, get_current_timestamp(), user_id),
+            )
+            conn.commit()
+            result = cursor.rowcount > 0
+            if result:
+                invalidate_user_cache(user_id)
+            return result
+
+    @staticmethod
     def list_users(page: int = 1, page_size: int = 20, tenant_id: str = None,
                    status: str = None, source: str = None) -> dict:
         """获取用户列表（分页）

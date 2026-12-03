@@ -627,6 +627,17 @@ export default {
         abuseSettings: 'Abuse Settings',
         suspend: 'Disable',
         enable: 'Enable',
+        resetPassword: 'Reset Password',
+      },
+      resetPassword: {
+        confirm: 'Reset the password for "{name}"? Their current password and login sessions will be invalidated immediately.',
+        resultTitle: 'Password Reset',
+        resultFor: 'Temporary password for "{name}":',
+        resultHint: 'This temporary password is shown only once. Copy it now and share it with the user offline. They will be required to change it on first login.',
+        copy: 'Copy',
+        copied: 'Copied to clipboard',
+        copyFailed: 'Copy failed, please select and copy manually',
+        failed: 'Failed to reset password, please try again later',
       },
       empty: {
         noUsers: 'No tenant users yet',

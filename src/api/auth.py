@@ -121,6 +121,7 @@ def get_user_info_with_admin(user: dict) -> dict:
         "phone": user["phone"],
         "avatar_url": user.get("avatar_url"),
         "is_admin": is_admin,
+        "must_change_password": bool(user.get("must_change_password")),
     }
 
 
@@ -716,6 +717,7 @@ async def get_current_user_info(request: Request):
             "phone": user["phone"],
             "avatar_url": user.get("avatar_url"),
             "is_admin": is_admin,
+            "must_change_password": bool(user.get("must_change_password")),
             "locale": user.get("locale"),
         }
     raise HTTPException(status_code=401, detail="未登录")
@@ -866,6 +868,63 @@ async def reset_password(http_request: Request, request: ResetPasswordRequest):
                           resource_type=BehaviorResourceType.ACCOUNT, resource_id=user["user_id"],
                           detail={"phone": request.phone})
     return {"success": True, "message": "密码重置成功"}
+
+
+class ChangePasswordRequest(BaseModel):
+    """登录态修改本人密码"""
+    old_password: str = Field(..., description="旧密码")
+    new_password: str = Field(..., description="新密码")
+
+
+@router.post("/change-password")
+async def change_password(http_request: Request, request: ChangePasswordRequest):
+    """登录态修改本人密码（不依赖短信，用于管理员重置后的强制改密与日常改密）
+
+    成功后清除 must_change_password 标志；旧密码错误时拒绝并记审计。
+    """
+    user = get_current_user(http_request)
+    if not user:
+        return {"success": False, "message": "未登录或登录已过期", "error_code": "unauthorized"}
+
+    # 重新查库取 password_hash（get_by_id 缓存不含该字段）
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE user_id = %s", (user["user_id"],))
+        row = cursor.fetchone()
+        full_user = dict(row) if row else None
+    if not full_user or not full_user.get("password_hash"):
+        return {"success": False, "message": "当前账号未设置密码，请联系企业管理员", "error_code": "unauthorized"}
+
+    # 校验旧密码
+    if not verify_password(request.old_password, full_user["password_hash"]):
+        await record_behavior(http_request, BehaviorAction.PASSWORD_CHANGE, success=False,
+                              error_msg="旧密码错误",
+                              resource_type=BehaviorResourceType.ACCOUNT,
+                              detail={"user_id": user["user_id"]})
+        return {"success": False, "message": "旧密码错误", "error_code": "unauthorized"}
+
+    # 校验新密码规则（与 reset-password 同口径）
+    password_rule = getattr(settings, "password_rule", r"^(?=.*[A-Za-z])(?=.*\d).{8,50}$")
+    password_msg = getattr(settings, "password_msg", "长度8-50位，必须有字母+数字")
+    if not re.match(password_rule, request.new_password):
+        await record_behavior(http_request, BehaviorAction.PASSWORD_CHANGE, success=False,
+                              error_msg=f"密码不符合规则：{password_msg}",
+                              resource_type=BehaviorResourceType.ACCOUNT,
+                              detail={"user_id": user["user_id"]})
+        return {"success": False, "message": f"密码不符合规则：{password_msg}", "error_code": "invalid_params"}
+
+    # 新旧密码不能相同
+    if verify_password(request.new_password, full_user["password_hash"]):
+        return {"success": False, "message": "新密码不能与旧密码相同", "error_code": "invalid_params"}
+
+    # 写入新密码并清除强制改密标志（内部同时清用户缓存）
+    UserDB.change_password(user["user_id"], hash_password(request.new_password))
+
+    await record_behavior(http_request, BehaviorAction.PASSWORD_CHANGE, user_id=user["user_id"],
+                          user_role=full_user.get("role"), tenant_id=full_user.get("tenant_id"),
+                          resource_type=BehaviorResourceType.ACCOUNT, resource_id=user["user_id"],
+                          detail={"user_id": user["user_id"]})
+    return {"success": True, "message": "密码修改成功"}
 
 
 @router.post("/logout")

@@ -1645,10 +1645,10 @@ async function confirmRename() {
   }
 }
 
-// 租户模式修改密码
+// 租户模式修改密码（登录态走旧密码改密，不依赖短信）
 function handleModifyPassword() {
   if (tenantId.value) {
-    router.push(`/t/${tenantId.value}/reset-password`)
+    router.push(`/t/${tenantId.value}/change-password`)
   }
   // 手机端点击后自动收起左侧菜单
   if (props.isMobile) {

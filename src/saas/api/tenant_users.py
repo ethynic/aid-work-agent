@@ -10,6 +10,8 @@ SaaS 企业用户管理 API
 
 import csv
 import io
+import secrets
+import string
 from typing import Optional, List
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File
@@ -23,7 +25,7 @@ from src.saas.db.permission_db import UserAgentPermissionDB
 from src.saas.db.subscription_db import SubscriptionDB
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType, UserStatus
 from src.services.behavior_log import audit_action
-from src.db.models import UserDB
+from src.db.models import UserDB, hash_password
 from src.db.database import get_db_connection
 
 router = APIRouter(prefix="/api/saas/users", tags=["SaaS 企业用户"])
@@ -257,6 +259,76 @@ async def batch_import_users(request: Request, file: UploadFile = File(...), ten
         "total": len(users_to_import) + len(errors),
         "errors": errors,
     }
+
+
+def _generate_temp_password(length: int = 10) -> str:
+    """生成随机临时密码：含字母+数字，剔除易混淆字符（0/O/1/l/I），满足 password_rule 强度要求"""
+    alphabet = string.ascii_letters + string.digits
+    ambiguous = set("0O1lI")
+    pool = "".join(c for c in alphabet if c not in ambiguous)
+    # 保证至少含一个字母和一个数字，满足 /^(?=.*[A-Za-z])(?=.*\d).{8,50}$/
+    return (
+        secrets.choice(string.ascii_letters)
+        + secrets.choice(string.digits)
+        + "".join(secrets.choice(pool) for _ in range(length - 2))
+    )
+
+
+class ResetPasswordRequest(BaseModel):
+    """管理员重置用户密码（无参数，临时密码由服务端生成）"""
+    pass
+
+
+@router.post("/{user_id}/reset_password")
+@audit_action(BehaviorAction.UPDATE, BehaviorResourceType.TENANT_USER, id_arg="user_id")
+async def reset_user_password(user_id: str, request: Request, body: ResetPasswordRequest):
+    """管理员重置用户密码
+
+    服务端生成随机临时密码并置 must_change_password=TRUE（用户首登强制改密），
+    临时密码仅在本次响应中返回一次，管理员线下告知用户；日志不落明文。
+    同时清除该用户全部登录 token，重置立即生效。
+    """
+    admin = require_admin(request)
+
+    user = UserDB.get_by_id(user_id)
+    if not user or user.get("tenant_id") != admin["tenant_id"]:
+        raise HTTPException(status_code=404, detail="用户不在此企业中")
+
+    if user.get("source"):
+        return {"success": False, "message": "外部用户不允许重置密码"}
+
+    if user.get("role") == "platform_admin":
+        return {"success": False, "message": "无法重置平台管理员密码"}
+
+    temp_password = _generate_temp_password()
+    success = UserDB.reset_password(user_id, hash_password(temp_password))
+    if not success:
+        return {"success": False, "message": "重置密码失败，请稍后重试",
+                "debug": f"UserDB.reset_password returned False for user_id={user_id}"}
+
+    # 清该用户全部 token 缓存并作废登录态（与停用用户同口径）
+    try:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT token FROM tokens WHERE user_id = %s", (user_id,))
+            tokens = [row["token"] for row in cursor.fetchall()]
+        from src.core.cache_utils import CacheKeys, delete_cached
+        for token in tokens:
+            delete_cached(CacheKeys.TOKEN, token)
+        if tokens:
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM tokens WHERE user_id = %s", (user_id,))
+                conn.commit()
+    except Exception as e:
+        # 缓存/作废失败不阻断重置（token TTL 内自然过期），仅记日志
+        logger.warning(f"后端日志：重置密码后清理用户 token 失败 user_id={user_id}: {e}")
+
+    logger.info(
+        f"后端日志：管理员重置用户密码 tenant={admin['tenant_id']} "
+        f"user={user_id} by={admin.get('user_id')}"
+    )
+    return {"success": True, "temp_password": temp_password}
 
 
 @router.patch("/{user_id}")

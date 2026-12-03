@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
     tenant_id TEXT,
     role TEXT DEFAULT 'user',
     status TEXT DEFAULT 'active',
+    must_change_password BOOLEAN DEFAULT FALSE,  -- TRUE=登录后强制改密（管理员重置密码后置位，用户改密成功后清除）
     locale TEXT,                             -- 用户显式语言偏好（BCP 47：zh-CN/en；NULL=未显式设置，跟随租户默认）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

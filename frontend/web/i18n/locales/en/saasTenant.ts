@@ -511,6 +511,23 @@ export default {
     },
   },
 
+  changePassword: {
+    title: 'Change Password',
+    subtitle: 'Change your login password with the old password, no SMS code needed',
+    forceNotice: 'Your password has been reset by an administrator. Please set a new password before continuing.',
+    oldPasswordLabel: 'Old Password',
+    oldPasswordPlaceholder: 'Enter old password (temporary password from your administrator)',
+    submitting: 'Submitting...',
+    submit: 'Confirm Change',
+    successTitle: 'Password Changed',
+    successRedirect: 'Please log in again with your new password',
+    backToChat: 'Back to Chat',
+    msg: {
+      oldPasswordRequired: 'Please enter the old password',
+      sameAsOld: 'New password must differ from the old one',
+      failed: 'Failed to change password, please try again later',
+    },
+  },
   resetPassword: {
     titleLoggedIn: 'Change Password',
     titleReset: 'Reset Password',
