@@ -352,6 +352,7 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
+                      ...(target.type === 'contact' && plan.conversationId === `S:${plan.account}_${plan.account}` ? ['-SelfConversation'] : []),
                       ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
                     ],
                     signal: opCtx.signal,

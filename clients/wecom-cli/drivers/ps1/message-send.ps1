@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
+    [switch]$SelfConversation,
     # 仅供隔离环境中的模拟会话使用。常规 CLI 调用不传此开关。
     [switch]$CaptureComposerFailure
 )
@@ -29,6 +30,87 @@ function Write-WeComTextSendTrace($Clock, [string]$Phase, $Copy, $Sequence, [swi
     try { Write-DriverLog ('text_send phase=' + $Phase + ' elapsed_ms=' + $Clock.ElapsedMilliseconds) } catch {}
 }
 
+function Test-WeComMessageTextEqual([string]$Expected, [string]$Actual) {
+    # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
+    return [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
+        $Actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)
+}
+
+function Test-WeComClipboardSource([uint32]$Sequence, [IntPtr]$Owner) {
+    return ([WeComWin32]::GetClipboardSequenceNumber() -eq $Sequence -and [WeComWin32]::GetClipboardOwner() -eq $Owner)
+}
+
+function Wait-WeComPasteClipboardText([string]$Expected, [uint32]$Sequence, [IntPtr]$Owner, $Clock) {
+    # Set-Clipboard 返回后，同一代剪贴板的 Unicode 文本仍可能暂未可读。
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    $timeoutMs = 850
+    Write-WeComTextSendTrace $Clock 'paste_clipboard_wait'
+    do {
+        if (-not (Test-WeComClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        $failure = 'paste_clipboard_unready'
+        $actual = $null
+        try { $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) }
+        catch { $failure = 'paste_clipboard_read_failed' }
+        if (-not (Test-WeComClipboardSource $Sequence $Owner)) { $failure = 'paste_clipboard_changed'; break }
+        if (-not [string]::IsNullOrEmpty($actual)) {
+            if (-not (Test-WeComMessageTextEqual $Expected $actual)) { $failure = 'paste_clipboard_mismatch'; break }
+            if ($wait.ElapsedMilliseconds -lt $timeoutMs) {
+                Write-WeComTextSendTrace $Clock 'paste_clipboard_ready'
+                return
+            }
+        }
+        $remaining = $timeoutMs - $wait.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(45, $remaining)) }
+    } while ($wait.ElapsedMilliseconds -lt $timeoutMs)
+    Write-WeComTextSendTrace $Clock $failure
+    Throw-DriverError 'UI_CHANGED' ('无法确认粘贴前的剪贴板正文（' + $failure + '），未粘贴或按 Enter')
+}
+
+function Send-WeComComposerText($Main, $Point, $Editor, [string]$Text, $Clock, $Trace, [switch]$Replace) {
+    if (-not (Test-WeComTextComposerFocus $Main $Point $Editor)) {
+        Write-WeComTextSendTrace $Clock 'paste_focus_lost'
+        Throw-DriverError 'UI_CHANGED' '无法确认企业微信前台输入区仍有焦点，未粘贴或发送消息'
+    }
+    if ($Replace -and -not (Send-WeComTextComposerKey $Main $Point $Editor 0x41 -Control)) {
+        Write-WeComTextSendTrace $Clock 'composer_retry_select_not_posted' $Trace -WithFocus
+        Throw-DriverError 'UI_CHANGED' '无法选中企业微信输入区原正文，未再次粘贴或按 Enter'
+    }
+    if ($Replace -and $Text -notmatch '[\p{Cc}\u2028\u2029]') {
+        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_begin' $Trace -WithFocus
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
+            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_focus_lost' $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '无法确认恢复时企业微信原输入区仍有焦点，未按 Enter'
+        }
+        if (-not [WeComForegroundInput]::TypePlainUnicode([IntPtr]$Main.Hwnd, [IntPtr]$Editor.focus, $Text)) {
+            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_not_posted' $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '恢复正文的 Unicode 按键未完整投递，未按 Enter'
+        }
+        Start-Sleep -Milliseconds 500
+        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_posted' $Trace -WithFocus
+        return
+    }
+    # 不立即恢复剪贴板，以免企微异步 paste handler 读到旧内容。
+    try { Set-Clipboard -Value $Text }
+    catch {
+        Write-WeComTextSendTrace $Clock 'paste_clipboard_write_failed'
+        Throw-DriverError 'CONFIG_MISSING' '发送文本剪贴板写入失败，未按 Enter'
+    }
+    $pasteSequence = [WeComWin32]::GetClipboardSequenceNumber()
+    $pasteOwner = [WeComWin32]::GetClipboardOwner()
+    Wait-WeComPasteClipboardText $Text $pasteSequence $pasteOwner $Clock
+    Write-WeComTextSendTrace $Clock 'paste_begin' $Trace -WithFocus
+    if (-not (Test-WeComClipboardSource $pasteSequence $pasteOwner)) {
+        Write-WeComTextSendTrace $Clock 'paste_clipboard_changed'
+        Throw-DriverError 'UI_CHANGED' '粘贴前剪贴板已变化，未粘贴或按 Enter'
+    }
+    if (-not (Send-WeComTextComposerKey $Main $Point $Editor 0x56 -Control -AllowSelection:$Replace)) {
+        Write-WeComTextSendTrace $Clock 'paste_not_posted' $Trace -WithFocus
+        Throw-DriverError 'UI_CHANGED' 'Ctrl+V 未成功投递，未按 Enter'
+    }
+    Start-Sleep -Milliseconds 500
+    Write-WeComTextSendTrace $Clock 'paste_posted' $Trace -WithFocus
+}
+
 function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string]$Expected, $Clock, $Trace, [int]$Attempt, [switch]$CaptureFailure) {
     $phase = 'composer_window_changed'
     $copyTrace = $Trace.Clone()
@@ -48,30 +130,49 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
         $phase = 'composer_copy_unconfirmed'
         $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
         Write-WeComTextSendTrace $Clock 'composer_copy_end' $copyTrace -WithFocus
+        $seq = $null
+        $owner = [IntPtr]::Zero
         while ([DateTime]::UtcNow -lt $deadline) {
-            $seq = [WeComWin32]::GetClipboardSequenceNumber()
-            if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
-            if ($null -eq $copyTrace.first_change_observed_ms) {
-                Write-WeComTextSendTrace $Clock 'composer_copy_observed' $copyTrace $seq
+            $readingAgain = $null -ne $seq
+            if ($readingAgain) {
+                $phase = 'composer_copy_focus_lost'
+                if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) { throw 'composer focus lost' }
+            } else {
+                $nextSeq = [WeComWin32]::GetClipboardSequenceNumber()
+                if ($nextSeq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+                if ($null -eq $copyTrace.first_change_observed_ms) {
+                    Write-WeComTextSendTrace $Clock 'composer_copy_observed' $copyTrace $nextSeq
+                }
+                $phase = 'composer_clipboard_changed'
+                $owner = [WeComWin32]::GetClipboardOwner()
+                $ownerPid = [uint32]0
+                if ($owner -eq [IntPtr]::Zero -or
+                    [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid) {
+                    throw 'clipboard changed'
+                }
+                $seq = $nextSeq
             }
-            $phase = 'composer_clipboard_changed'
-            $owner = [WeComWin32]::GetClipboardOwner()
-            $ownerPid = [uint32]0
-            if ($owner -eq [IntPtr]::Zero -or
-                [WeComWin32]::GetWindowThreadProcessId($owner, [ref]$ownerPid) -eq 0 -or $ownerPid -ne $Main.Pid -or
-                $seq -ne [WeComWin32]::GetClipboardSequenceNumber()) { throw 'clipboard changed' }
-            $phase = 'composer_clipboard_read_failed'
             Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin' $copyTrace $seq
+            $phase = 'composer_clipboard_changed'
+            if (-not (Test-WeComClipboardSource $seq $owner)) { throw 'clipboard changed' }
+            $phase = 'composer_clipboard_read_failed'
             $actual = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
             $phase = 'composer_clipboard_changed'
-            if ($seq -ne [WeComWin32]::GetClipboardSequenceNumber() -or
-                $owner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard changed' }
-            # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
+            if (-not (Test-WeComClipboardSource $seq $owner)) { throw 'clipboard changed' }
+            if ([string]::IsNullOrEmpty($actual)) {
+                # Re-read only the generation published by this copy; a first empty Unicode read can be transient.
+                Start-Sleep -Milliseconds 75
+                continue
+            }
             $phase = 'composer_text_mismatch'
-            if (-not [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
-                $actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)) { throw 'composer mismatch' }
+            if (-not (Test-WeComMessageTextEqual $Expected $actual) -or
+                ($readingAgain -and [DateTime]::UtcNow -ge $deadline)) { throw 'composer mismatch' }
             Write-WeComTextSendTrace $Clock 'composer_text_confirmed' $copyTrace $seq
             return $true
+        }
+        if ($null -ne $seq) {
+            $phase = 'composer_text_mismatch'
+            throw 'composer mismatch'
         }
         Write-WeComTextSendTrace $Clock $phase $copyTrace -WithFocus
         if ($CaptureFailure) {
@@ -94,20 +195,21 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $mainHwnd = Resolve-WeComMainWindow
     Set-WeComTextSendForeground -Hwnd $mainHwnd
     $point = Get-WeComCachedPoints -Hwnd $mainHwnd
-    if ($null -eq $point) {
+    $afterColdCalibration = $null -eq $point
+    if ($afterColdCalibration) {
         $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
     }
     $mainHwnd = Resolve-WeComMainWindow
     # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
     $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query
+    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration
     $mainHwnd = Resolve-WeComMainWindow
     $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
     $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
     if ($null -eq $currentPoint) {
         Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
     }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -RetryUnconfirmed
+    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
     if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -126,6 +228,31 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             ' click_screen_xy=' + (($main.X + $currentPoint.input_x), ($main.Y + $currentPoint.input_y) -join ',')) }
     # 常规调用的正文诊断只记点击、焦点和剪贴板状态。
     Write-WeComTextSendTrace $sw 'composer_click_begin' $focusTrace -WithFocus
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd) {
+        Write-WeComTextSendTrace $sw 'composer_click_foreground_lost' $focusTrace -WithFocus
+        if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi) -or
+                -not (Set-WeComWindowForeground $mainHwnd) -or
+                -not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi)) {
+            Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '首次点击输入区前无法恢复原企业微信窗口，未输入或发送消息'
+        }
+        try {
+            $recoveredTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground
+        } catch {
+            Write-WeComTextSendTrace $sw 'composer_click_title_unconfirmed' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '恢复前台后无法确认原会话标题，未输入或发送消息'
+        }
+        if ($recoveredTitle -cne $title) {
+            Write-WeComTextSendTrace $sw 'composer_click_title_mismatch' $focusTrace -WithFocus
+            Throw-DriverError 'TARGET_NOT_FOUND' '恢复前台后会话标题已变化，未输入或发送消息'
+        }
+        if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi)) {
+            Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '复核标题后原企业微信窗口已变化，未输入或发送消息'
+        }
+        Write-WeComTextSendTrace $sw 'composer_click_title_reconfirmed' $focusTrace -WithFocus
+    }
     if (-not (Enter-WeComTextComposer $main $currentPoint)) {
         Write-WeComTextSendTrace $sw 'composer_click_rejected' $focusTrace -WithFocus
         Throw-DriverError 'UI_CHANGED' '无法点击企业微信前台输入区，未输入或发送消息'
@@ -142,23 +269,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' '输入区清理键未成功投递，未输入或发送消息'
     }
     Start-Sleep -Milliseconds 300
-    if (-not (Test-WeComTextComposerFocus $main $currentPoint $editor)) {
-        Write-WeComTextSendTrace $sw 'paste_focus_lost'
-        Throw-DriverError 'UI_CHANGED' '无法确认企业微信前台输入区仍有焦点，未粘贴或发送消息'
-    }
-    # 文本一律走剪贴板粘贴；不立即恢复，以免企微异步 paste handler 读到旧内容。
-    try { Set-Clipboard -Value $Text }
-    catch {
-        Write-WeComTextSendTrace $sw 'paste_clipboard_write_failed'
-        Throw-DriverError 'CONFIG_MISSING' '发送文本剪贴板写入失败，未按 Enter'
-    }
-    Write-WeComTextSendTrace $sw 'paste_begin' $focusTrace -WithFocus
-    if (-not (Send-WeComTextComposerKey $main $currentPoint $editor 0x56 -Control)) {
-        Write-WeComTextSendTrace $sw 'paste_not_posted' $focusTrace -WithFocus
-        Throw-DriverError 'UI_CHANGED' 'Ctrl+V 未成功投递，未按 Enter'
-    }
-    Start-Sleep -Milliseconds 500
-    Write-WeComTextSendTrace $sw 'paste_posted' $focusTrace -WithFocus
+    Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace
     $composerProof = @{ Hwnd = $mainHwnd; Main = $main; Point = $currentPoint; Editor = $editor;
         Expected = $Text; Clock = $sw; Trace = $focusTrace; CaptureFailure = $CaptureComposerFailure }
     if (-not (Confirm-WeComComposerText @composerProof -Attempt 1)) {
@@ -168,8 +279,10 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Write-WeComTextSendTrace $sw 'composer_retry_focus_lost' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '正文复制无结果且输入区焦点已变化，未按 Enter'
         }
-        try { $retryTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint }
-        catch {
+        try {
+            $retryTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
+        } catch {
             Write-WeComTextSendTrace $sw 'composer_retry_title_unconfirmed' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '重试时无法确认会话标题，未按 Enter'
         }
@@ -183,6 +296,8 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Throw-DriverError 'UI_CHANGED' '重试时无法点击原输入区，未按 Enter'
         }
         Start-Sleep -Milliseconds 300
+        # 首次粘贴或复制可能未落地，只替换一次原输入区正文。
+        Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace -Replace
         if (-not (Confirm-WeComComposerText @composerProof -Attempt 2)) {
             Throw-DriverError 'UI_CHANGED' '无法确认企业微信输入框已收到完整正文（composer_copy_unconfirmed），未按 Enter'
         }

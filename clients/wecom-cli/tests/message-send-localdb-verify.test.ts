@@ -29,11 +29,13 @@ import { createTargetRef, verifyTargetRef } from '../src/platform/targetRef.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { loadSendReceipt } from '../src/platform/sendReceipt.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
+import { sessionLocator } from '../src/platform/localdb/sessions.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const python = join(root, '..', '..', 'venv', 'Scripts', 'python.exe')
 const helper = join(root, 'tests', 'py', 'read_session_fixture.py')
 const SELF = '9007199254740997'
+const PEER = '9007199254740999'
 const KEY = '000102030405060708090a0b0c0d0e0f'
 const VERSION = '5.0.11.6029'
 const windows = { skip: process.platform !== 'win32' }
@@ -205,6 +207,36 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
+
+for (const [conversationId, isSelf] of [[`S:${SELF}_${SELF}`, true], [`S:${SELF}_${PEER}`, false]] as const) {
+  test('稳定会话标识决定自会话标题复制方式：' + (isSelf ? '本人' : '同名联系人'), windows, async () => {
+    const f = await fixture()
+    try {
+      if (!isSelf) {
+        f.deps.runPyFn = async (args, opts) => {
+          const result = await runLocaldbPy(args, opts)
+          return args[args.indexOf('--task') + 1] === 'context' && result.data
+            ? { ...result, data: { ...result.data, self_name: 'Peer' } } : result
+        }
+      }
+      const target = { keyDir: f.stateDir, account: SELF }
+      const mock: DriverMock = { calls: [], stages: [new CodedOperationError('UI_CHANGED', 'synthetic title failure', 'none')] }
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, target),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot,
+        localdb: f.deps,
+      })
+      const r = await op.execute({ session: sessionLocator(SELF, conversationId), text: 'synthetic' }, silentCtx())
+      assert.equal(r.code, 'UI_CHANGED', r.message)
+      assert.equal(mock.calls.length, 1)
+      const args = driverArgs(mock.calls[0]!)
+      if (!isSelf) assert.equal(args[args.indexOf('-TargetName') + 1], args[args.indexOf('-SelfName') + 1])
+      assert.equal(args.includes('-SelfConversation'), isSelf)
+    } finally { f.close() }
+  })
+}
 
 test('发送基线探测超时保留旧服务端已知未发错误码，且不调用发送驱动', windows, async () => {
   const f = await fixture()

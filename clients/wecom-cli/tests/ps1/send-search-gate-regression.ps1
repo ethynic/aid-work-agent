@@ -3,11 +3,13 @@ $ErrorActionPreference='Stop'
 . (Join-Path $DriverDir '_send-points.ps1')
 Add-Type @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint GetWindowThreadProcessId(IntPtr hwnd, ref uint pid) { pid=7; return 11; }
     public static bool OldMenuVisible;
     public static bool IsWindowVisible(IntPtr hwnd) { return hwnd.ToInt64() == 301 && OldMenuVisible; }
+    public static IntPtr GetForegroundWindow() { return (IntPtr)WeComSearchFocusWin32.Front; }
 }
 public static class WeComSearchFocusWin32 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -18,7 +20,7 @@ public static class WeComSearchFocusWin32 {
         public RECT rcCaret;
     }
     public static IntPtr Focus, Caret;
-    public static int X, Y, Height, ScreenX, ScreenY, ForeignOwner;
+    public static int X, Y, Height, ScreenX, ScreenY, ForeignOwner, Front = 101;
     public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
         info.hwndActive=(IntPtr)101; info.hwndFocus=Focus; info.hwndCaret=Caret;
         info.rcCaret.Left=X; info.rcCaret.Right=X+1;
@@ -32,6 +34,28 @@ public static class WeComSearchFocusWin32 {
         point.X += ScreenX; point.Y += ScreenY; return true;
     }
 }
+public static class WeComForegroundInput {
+    public static List<string> Actions = new List<string>();
+    public static bool SearchPosted, SearchCleared;
+    public static ushort RejectedKey;
+    public static bool KeyPress(IntPtr target, ushort vk, bool control, IntPtr expectedFocus) {
+        if (target != (IntPtr)101 || expectedFocus != target) {
+            throw new InvalidOperationException("expected foreground keys guarded by the original main HWND");
+        }
+        if (target != (IntPtr)WeComSearchFocusWin32.Front || target != WeComSearchFocusWin32.Focus || vk == RejectedKey) return false;
+        if (vk == 0x46 && control) {
+            Actions.Add("foreground-focus");
+            SearchPosted = true;
+            WeComSearchFocusWin32.Caret = target;
+        } else if (vk == 0x41 && control && SearchPosted) {
+            Actions.Add("foreground-select");
+        } else if (vk == 0x2e && !control && Actions[Actions.Count - 1] == "foreground-select") {
+            Actions.Add("foreground-delete");
+            SearchCleared = true;
+        } else throw new InvalidOperationException("unexpected foreground search key or order");
+        return true;
+    }
+}
 '@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
@@ -42,9 +66,11 @@ function Get-WeComWindowInfo($Hwnd) {
 function Focus-WeComSearchBox($MainHwnd) {
     [void]$script:actions.Add('focus')
     $script:focusCount++
+    if ($script:AttachNoSearch) { [WeComSearchFocusWin32]::Caret = [IntPtr]::Zero }
     return 'shortcut'
 }
 function Clear-WeComFocusedInput($Hwnd) {
+    Assert-True (-not [WeComForegroundInput]::SearchPosted) 'native recovery must not clear with the background chord'
     [void]$script:actions.Add('clear')
     $script:cleared=$true
     if ($script:lossAfterClear) { [WeComSearchFocusWin32]::Y=700 }
@@ -56,14 +82,17 @@ function Get-Panel([int]$Hwnd,[string]$Class) {
         Y=([WeComSearchFocusWin32]::ScreenY + $script:menuY) }
 }
 function Get-WeComTopLevelWindows {
+    $cleared = $script:cleared -or [WeComForegroundInput]::SearchCleared
     if ([WeComWin32]::OldMenuVisible) { Get-Panel 301 'DuiMenuWnd' }
-    if (($script:staleResult -and $script:cleared) -or ($script:existingQuery -and -not $script:cleared)) {
+    if (($script:staleResult -and $cleared) -or ($script:existingQuery -and -not $cleared) -or
+            $script:AlreadyVisibleResult) {
         Get-Panel 202 'SearchResultWindow2'
     }
     if ($script:focusCount -gt 0 -and -not [WeComWin32]::OldMenuVisible -and $script:menuAvailable -and
+            (-not $script:AttachNoSearch -or [WeComForegroundInput]::SearchPosted) -and
             $script:focusCount -gt $script:menuDismissedAtFocus -and
-            (-not $script:existingQuery -or $script:cleared) -and
-            (-not ($script:cleared -and $script:reopenAfterClear) -or $script:focusCount -gt 1)) {
+            (-not $script:existingQuery -or $cleared) -and
+            (-not ($cleared -and $script:reopenAfterClear) -or $script:focusCount -gt 1)) {
         Get-Panel 302 'DuiMenuWnd'
         if ($script:duplicateMenu) { Get-Panel 303 'DuiMenuWnd' }
     }
@@ -83,12 +112,14 @@ function Wait-WeComWindow { param($ClassName,$TimeoutMs) [void]$script:actions.A
 function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
 function Send-WeComEnter { param($Hwnd) [void]$script:actions.Add('enter') }
 function Start-Sleep { param($Milliseconds) }
-function Invoke-Scenario {
-    $script:actions=New-Object System.Collections.ArrayList
+function Invoke-Scenario([switch]$AfterColdCalibration) {
+    $script:actions=[WeComForegroundInput]::Actions; $script:actions.Clear()
+    [WeComForegroundInput]::SearchPosted=$false
+    [WeComForegroundInput]::SearchCleared=$false
     $script:focusCount=0
     $script:menuDismissedAtFocus=0
     $script:cleared=$false
-    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' } catch { $failure=$_.Exception.Message }
+    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' -AfterColdCalibration:$AfterColdCalibration } catch { $failure=$_.Exception.Message }
     return @{failure=$failure;actions=($script:actions -join ',')}
 }
 function Assert-Actions($Result,[string]$Expected,[string]$Why,[switch]$Rejected) {
@@ -144,4 +175,26 @@ $script:staleResult=$false; $script:foreignResult=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'foreign result panel must not Enter' -Rejected
 $script:foreignResult=$false; [WeComSearchFocusWin32]::ForeignOwner=202
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'a result panel owned by a different window must not Enter' -Rejected
+
+[WeComSearchFocusWin32]::ForeignOwner=0
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) $normal 'cold calibration with existing attached proof must not send an extra Ctrl+F'
+[WeComWin32]::OldMenuVisible=$true; $script:menuDismisses=$true
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,esc,focus,clear,query,wait,enter' (
+    'cold calibration must preserve the existing anchored-menu dismissal path')
+$script:AttachNoSearch=$true
+Assert-Actions (Invoke-Scenario) 'focus' 'an unconfirmed hot search must not try the cold foreground fallback' -Rejected
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,foreground-focus,foreground-select,foreground-delete,query,wait,enter' (
+    'only a fresh anchored panel after the cold foreground shortcut allows foreground clearing')
+[WeComForegroundInput]::RejectedKey=0x41
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,foreground-focus' 'a rejected selection must not delete or type' -Rejected
+[WeComForegroundInput]::RejectedKey=0x2e
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,foreground-focus,foreground-select' 'a rejected deletion must not type' -Rejected
+[WeComForegroundInput]::RejectedKey=0
+$script:menuAvailable=$false
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,foreground-focus' 'posting the foreground shortcut without a panel never clears' -Rejected
+$script:AlreadyVisibleResult=$true
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,foreground-focus' 'posting the foreground shortcut cannot reuse a previously visible result panel' -Rejected
+$script:AlreadyVisibleResult=$false
+[WeComSearchFocusWin32]::Focus=[IntPtr]909
+Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus' 'the cold shortcut must not post with focus in another HWND' -Rejected
 Write-Output 'PS_SEND_SEARCH_GATE_OK'

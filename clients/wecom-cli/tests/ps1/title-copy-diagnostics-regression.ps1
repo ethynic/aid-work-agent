@@ -7,8 +7,18 @@ using System.Runtime.InteropServices;
 public static class WeComWin32 {
  public static uint Sequence = 10; public static long Owner = 404; public static string Text = "old-rich-data";
  public static uint Dpi = 96;
+ public static long Foreground = 101;
  public static bool FailOwnerSample;
- public static uint GetClipboardSequenceNumber() { return Sequence; }
+ public static bool AdvanceSequenceOnNextSample;
+ public static uint GetClipboardSequenceNumber() {
+  if (AdvanceSequenceOnNextSample) {
+   AdvanceSequenceOnNextSample = false;
+   Sequence++;
+   if (TitleClipboard.Mode == "foreign-before-read") Owner = 404;
+   if (TitleClipboard.Mode == "focus-before-read") Foreground = 404;
+  }
+  return Sequence;
+ }
  public static IntPtr GetClipboardOwner() {
   if (FailOwnerSample) { FailOwnerSample = false; throw new InvalidOperationException("private-diagnostic-error"); }
   return (IntPtr)Owner;
@@ -18,7 +28,7 @@ public static class WeComWin32 {
  }
  public static bool IsWindow(System.IntPtr hwnd) { return true; }
  public static uint GetDpiForWindow(IntPtr hwnd) { return Dpi; }
- public static IntPtr GetForegroundWindow() { return (IntPtr)101; }
+ public static IntPtr GetForegroundWindow() { return (IntPtr)Foreground; }
 }
 public static class WeComSearchFocusWin32 {
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -47,8 +57,21 @@ public static class WeComSearchFocusWin32 {
 }
 public static class TitleClipboard {
  public static int Reads = 0;
- public static bool ContainsText() { Reads++; return true; }
- public static string GetText() { Reads++; return WeComWin32.Text; }
+ public static string Mode;
+ public static string GetText(object format) {
+  if (format == null || format.ToString() != "UnicodeText") throw new ArgumentException();
+  Reads++;
+  if (Reads == 1 &&
+      (Mode == "generation-after-read" || Mode == "foreign-after-read" || Mode == "focus-after-read")) {
+   WeComWin32.Sequence += 2;
+   if (Mode == "foreign-after-read") WeComWin32.Owner = 404;
+   if (Mode == "focus-after-read") WeComWin32.Foreground = 404;
+   return "invalidated-title";
+  }
+  if (!String.IsNullOrEmpty(Mode) && !Mode.EndsWith("-before-read", StringComparison.Ordinal) &&
+      (Reads == 1 || Mode == "empty")) return "";
+  return WeComWin32.Text;
+ }
 }
 '@
 $tokens = $null; $errors = $null
@@ -82,6 +105,7 @@ function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY)
         if ($script:ResetObservations -lt 3 -or $script:KeepEdit) { throw 'title must not be clicked while the old editor is visible' }
         [void]$script:ClickOrder.Add('group-title')
         $script:TitleClicks++
+        if ($script:LoseForegroundOnTitleClick) { [WeComWin32]::Foreground = 404 }
     } else { throw 'unexpected click location' }
 }
 function Get-WeComTitleEditWindow { param($Hwnd, $ScreenX, $ScreenY)
@@ -105,18 +129,9 @@ function Send-WeComTitleDoubleClick { param($Hwnd, $ScreenX, $ScreenY)
     }
     $script:TitleClicks++
 }
-function Send-WeComAttachChordKey { param($Hwnd, $Vk)
+function Add-TestTitleChord { param($Vk)
     $script:Chords++
-    if ($script:IsGroup) {
-        if ($script:NoEditor) {
-            if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or $script:ClickOrder[-1] -ne 'group-title-double-click') {
-                throw 'read-only group must only copy from the main window after double-click'
-            }
-        } elseif ($Hwnd -ne 303 -or $script:OpenObservations -lt 3) {
-            throw 'chords must target only the newly visible editor'
-        }
-        [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk))
-    }
+    if ($script:IsGroup) { [void]$script:ClickOrder.Add(('chord-{0:X}' -f [int]$Vk)) }
     if ($Vk -eq 0x43 -and -not $script:NoCopy) {
         if ($script:RetryCopy -and $script:TitleClicks -eq 1) { return $true }
         [WeComWin32]::Text = 'Peer'
@@ -125,19 +140,72 @@ function Send-WeComAttachChordKey { param($Hwnd, $Vk)
     }
     return $true
 }
-function Start-Sleep { param($Milliseconds) }
+function Send-WeComAttachChordKey { param($Hwnd, $Vk)
+    if ($Hwnd -ne 101 -or $Vk -ne 0x43 -or
+            $script:IsSelfConversation -or $script:IsCalibration -or
+            ($script:IsGroup -and (-not $script:NoEditor -or $script:ClickOrder[-1] -ne 'group-title-double-click'))) {
+        throw 'only the main-window copy after a double-click may use an attached chord'
+    }
+    if ($script:DropAttachedCopy) { return $true }
+    return (Add-TestTitleChord $Vk)
+}
+function Set-WeComWindowForeground { param($Hwnd)
+    Assert-True (-not $script:RequireForeground -and $Hwnd -eq 101 -and
+        (($script:IsCalibration -and $script:ClickOrder.Count -eq 0) -or
+         ($script:IsGroup -and -not $script:NoEditor -and
+          $script:OpenObservations -ge 3 -and $script:ClickOrder[-1] -eq 'group-title'))) (
+        'activate before calibration title handling, or before selecting a newly identified title editor')
+    return (-not $script:ForegroundDenied)
+}
+function Send-WeComTitleEditChord { param($MainHwnd, $EditHwnd, $Vk)
+    Assert-True ($MainHwnd -eq 101 -and $EditHwnd -eq 303 -and $script:OpenObservations -ge 3) (
+        'foreground chords must target the newly identified editor of the original main window')
+    if ($Vk -eq 0x43 -and $script:FocusLostBeforeCopy) { return $false }
+    return (Add-TestTitleChord $Vk)
+}
+function Send-WeComSelfTitleCopy { param($MainHwnd)
+    Assert-True ($MainHwnd -eq 101 -and ($script:IsSelfConversation -or $script:IsCalibration -or $script:RequireForeground) -and
+        $script:ClickOrder[-1] -in @('contact-title', 'group-title-double-click')) (
+        'the foreground title chord must target the original window after a double-click')
+    if ($script:FocusLostBeforeCopy) { return $false }
+    return (Add-TestTitleChord 0x43)
+}
+function Start-Sleep { param($Milliseconds)
+    if ($Milliseconds -eq 75 -and [TitleClipboard]::Mode) {
+        if ([TitleClipboard]::Reads -eq 1) {
+            switch ([TitleClipboard]::Mode) {
+                'new-generation' { [WeComWin32]::Sequence++ }
+                'new-owner' { [WeComWin32]::Owner = 404 }
+                'window-moved' { $script:WindowX++ }
+            }
+        }
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+    }
+}
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
 function Write-DriverLog { param($Message)
     if ($script:LogsFail) { throw 'private-diagnostic-error' }
+    if ($script:LoseForegroundBeforeCopy -and $Message -match '^title_copy phase=copy_chord_begin ') {
+        [WeComWin32]::Foreground = 404
+    }
+    if ([TitleClipboard]::Mode -like '*-before-read' -and $Message -match '^title_copy phase=copy_read_begin .* copy_attempt=1\b') {
+        [WeComWin32]::AdvanceSequenceOnNextSample = $true
+    }
     [void]$script:Logs.Add($Message)
 }
 function Assert-True($Value, [string]$Why) { if (-not $Value) { throw $Why } }
 function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'contact', [bool]$KeepEdit = $false,
     [bool]$NoEditor = $false, [switch]$DiagnosticFails, [switch]$LogFails, [string]$CachePath, [int]$InputY = 710,
-    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy) {
+    [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy,
+    [switch]$SelfConversation, [switch]$Calibration, [switch]$RequireForeground,
+    [switch]$LoseForegroundOnTitleClick, [switch]$LoseForegroundBeforeCopy, [string]$ClipboardMode,
+    [switch]$DropAttachedCopy, [switch]$AllowRetry) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
+    [WeComWin32]::Foreground = 101
     [TitleClipboard]::Reads = 0
+    [TitleClipboard]::Mode = $ClipboardMode
     [WeComWin32]::FailOwnerSample = $DiagnosticFails.IsPresent
+    [WeComWin32]::AdvanceSequenceOnNextSample = $false
     [WeComSearchFocusWin32]::FailFocus = $DiagnosticFails.IsPresent
     $script:LogsFail = $LogFails.IsPresent
     $script:CaptureFails = $CaptureFails.IsPresent
@@ -148,11 +216,18 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:ClickOrder = New-Object Collections.ArrayList
     $script:InputY = $InputY
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
+    $script:ForegroundDenied = $ForegroundDenied.IsPresent; $script:FocusLostBeforeCopy = $FocusLostBeforeCopy.IsPresent
+    $script:IsSelfConversation = $SelfConversation.IsPresent; $script:IsCalibration = $Calibration.IsPresent
+    $script:RequireForeground = $RequireForeground.IsPresent
+    $script:DropAttachedCopy = $DropAttachedCopy.IsPresent
+    $script:LoseForegroundOnTitleClick = $LoseForegroundOnTitleClick.IsPresent
+    $script:LoseForegroundBeforeCopy = $LoseForegroundBeforeCopy.IsPresent
     $script:ResetObservations = 0; $script:OpenObservations = 0
     $title = $null; $failure = ''
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
         else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
-    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:$RetryCopy }
+    try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:($RetryCopy -or $AllowRetry) `
+            -SelfConversation:$SelfConversation -Calibration:$Calibration -RequireForeground:$RequireForeground }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -260,6 +335,80 @@ Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'inp
 $r = Run-Case $false $false 'group' $true
 Assert-True ($r.failure -like '*title_edit_not_reset*' -and $r.order -ceq 'input' -and
     $r.chords -eq 0) 'persistent edit mode must fail without selecting or typing into a stale editor'
+$r = Run-Case $false $false 'group' -ForegroundDenied
+Assert-True ($r.failure -like '*title_select_failed*' -and $r.order -ceq 'input,group-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'an editor that cannot be brought to the foreground must receive no shortcut'
+$r = Run-Case $false $false 'group' -FocusLostBeforeCopy
+Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,group-title,chord-41' -and
+    $r.chords -eq 1 -and $r.reads -eq 0) 'losing editor focus after selection must not fall back to a background copy shortcut'
+$r = Run-Case $false $false 'group' -RequireForeground -LoseForegroundOnTitleClick
+Assert-True ($r.failure -like '*title_select_failed*' -and $r.order -ceq 'input,group-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'a foreground-required group recheck must stop without another activation or title shortcut'
+$r = Run-Case $false $false 'group' -NoEditor $true -RequireForeground -LoseForegroundOnTitleClick
+Assert-True ($r.failure -like '*window_changed*' -and $r.order -ceq 'input,group-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'a foreground-required group recheck must not fall back to a background double-click'
+$r = Run-Case $false $false -RequireForeground -DropAttachedCopy
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 1 -and $r.reads -eq 1) (
+    "a guarded title recheck must publish through the foreground chord even when the attached chord cannot copy (failure=$($r.failure))")
+$r = Run-Case $false $false 'group' -NoEditor $true -RequireForeground -DropAttachedCopy
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.reads -eq 1 -and
+    $r.order -ceq 'input,group-title,group-title-double-click,chord-43') (
+    'a guarded read-only group recheck must also copy from the foreground main window after the fallback double-click')
+$r = Run-Case $false $false -RequireForeground -FocusLostBeforeCopy
+Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,contact-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'a guarded recheck with the wrong focused control must emit no key or use any attached chord'
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode generation-before-read
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and $r.reads -eq 1 -and
+    $r.order -ceq 'input,contact-title,input,contact-title' -and
+    ($r.logs -join ';') -match 'copy_read_begin[^;]*seq=11[^;]*copy_attempt=1.*copy_read_generation_changed[^;]*seq=12[^;]*copy_attempt=1.*copy_chord_begin[^;]*seq_before=12[^;]*copy_attempt=2.*copy_read_end[^;]*seq=13[^;]*copy_attempt=2' -and
+    ($r.logs -join ';') -notmatch 'copy_read_end[^;]*copy_attempt=1') (
+    "a same-owner replacement before GetText must be skipped and a fresh Ctrl+C required (failure=$($r.failure))")
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode foreign-before-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 0) (
+    'a new owner detected before reading must prevent both GetText and a second copy')
+$r = Run-Case $false $false -RequireForeground -ClipboardMode generation-before-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 0) (
+    'a title confirmation without a retry budget must stop when the sequence changes before reading')
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode focus-before-read
+Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 0 -and
+    $r.order -ceq 'input,contact-title') 'a sequence change before reading cannot trigger a second selection after foreground loss'
+
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode generation-after-read
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and $r.reads -eq 2 -and
+    $r.order -ceq 'input,contact-title,input,contact-title' -and
+    ($r.logs -join ';') -match 'copy_read_end[^;]*seq=11[^;]*copy_attempt=1.*copy_read_generation_changed[^;]*seq=13[^;]*copy_attempt=1.*copy_chord_begin[^;]*seq_before=13[^;]*copy_attempt=2.*copy_read_end[^;]*seq=14[^;]*copy_attempt=2' -and
+    ($r.logs -join ';') -notmatch 'invalidated-title') (
+    "a guarded main-window retry must discard the invalidated title and require a fresh copy (failure=$($r.failure))")
+$r = Run-Case $false $false -RequireForeground -ClipboardMode generation-after-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 1) (
+    'a foreground-only title check without a retry budget must stop if the generation changes after reading')
+$r = Run-Case $false $false -AllowRetry -ClipboardMode generation-after-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 1) (
+    'an unguarded title check must keep rejecting generation changes without copying again')
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode foreign-after-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 1) (
+    'a new owner must stop the guarded recheck without another copy or reading another generation')
+$r = Run-Case $false $false 'group' -RequireForeground -AllowRetry -ClipboardMode generation-after-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 2 -and
+    $r.titleClicks -eq 1 -and $r.reads -eq 1) 'editor-specific title selection must not retry on generation changes'
+$r = Run-Case $false $false -RequireForeground -AllowRetry -ClipboardMode focus-after-read
+Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and
+    $r.order -ceq 'input,contact-title') 'a same-owner generation change gives no permission to reclaim lost foreground'
+$r = Run-Case $false $false -RequireForeground -LoseForegroundBeforeCopy
+Assert-True ($r.failure -like '*window_changed*' -and $r.order -ceq 'input,contact-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'a foreground-required recheck must not post even a legacy copy after losing foreground'
+$r = Run-Case $false $false -SelfConversation -RetryCopy
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and
+    $r.order -ceq 'input,contact-title,input,contact-title') 'both attempts to copy the self title use the main-window foreground chord'
+$r = Run-Case $false $false -Calibration
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 1 -and
+    ($r.logs -join ';') -match 'scope=calibration') 'calibration uses the same protected self title copy'
+$r = Run-Case $false $false -Calibration -ForegroundDenied
+Assert-True ($r.failure -like '*window_changed*' -and $r.order -eq '' -and $r.chords -eq 0 -and $r.reads -eq 0) (
+    'calibration unable to activate the main window must stop before clicking or copying')
+$r = Run-Case $false $false -SelfConversation -FocusLostBeforeCopy
+Assert-True ($r.failure -like '*title_copy_failed*' -and $r.order -ceq 'input,contact-title' -and
+    $r.chords -eq 0 -and $r.reads -eq 0) 'loss of main-window focus must not copy or fall back to the asynchronous shortcut'
 $cache = [IO.Path]::GetTempFileName()
 try {
     Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
@@ -278,6 +427,33 @@ try {
 } finally {
     if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
 }
+$cache = [IO.Path]::GetTempFileName()
+try {
+    foreach ($case in @(
+        @('delayed', '', $true, 2),
+        @('empty', 'title_copy_unconfirmed', $false, 2),
+        @('new-generation', 'clipboard_changed', $true, 1),
+        @('new-owner', 'clipboard_changed', $true, 1),
+        @('window-moved', 'window_changed', $true, 1)
+    )) {
+        Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+        $cacheBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache))
+        $r = Run-Case $false $false -CachePath $cache -ClipboardMode $case[0]
+        $cacheExists = Test-Path -LiteralPath $cache
+        $cacheIntact = $cacheExists -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($cache)) -ceq $cacheBefore
+        $correctTitle = if ($case[0] -eq 'delayed') { $r.title -ceq 'Peer' } else { $null -eq $r.title }
+        $correctFailure = if ($case[1]) { $r.failure -like ('*' + $case[1] + '*') } else { -not $r.failure }
+        $correctReads = if ($case[0] -eq 'empty') { $r.reads -ge $case[3] } else { $r.reads -eq $case[3] }
+        Assert-True ($correctTitle -and $correctFailure -and $correctReads -and $r.chords -eq 1 -and
+            $cacheExists -eq $case[2] -and $cacheIntact -eq $case[2]) "same-generation title proof and cache lifecycle: $($case[0])"
+    }
+} finally {
+    $script:WindowX = 0
+    if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force }
+}
+$r = Run-Case $false $false -Calibration -ClipboardMode delayed
+Assert-True ($r.title -ceq 'Peer' -and -not $r.failure -and $r.reads -eq 2 -and $r.chords -eq 1 -and
+    ($r.logs -join ';') -match 'scope=calibration') 'cold-start calibration must wait for Unicode in its own published generation too'
 $r = Run-Case $false $false -DiagnosticFails
 Assert-True ($r.title -ceq 'Peer' -and $r.failure -eq '' -and $r.chords -eq 1 -and ($r.logs -join ';') -match
     'owner_hwnd=unavailable.*focus_sample=unavailable' -and ($r.logs -join ';') -notmatch 'private-diagnostic-error') 'diagnostic native read failures must preserve title copy and omit raw exception text'
@@ -287,4 +463,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=18'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=46'
