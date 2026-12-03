@@ -77,6 +77,7 @@
     - `halted` 语义从“永久死刑”收敛为**“暂停中，后台按退避持续自动检测，排障后自动恢复”**。
     - 每次嗅探若**仍失败但错误码变化**（例如用户启动企微但尚未扫码，从 `WECOM_NOT_FOUND` 变为 `NOT_LOGGED_IN`），实时覆写 `halted_reason`、`halted_at` 与 `monitor_scan.retry_reason`，让前端立即展示下一步处理指引。
     - 嗅探成功（真实业务读取验明账号/源代次/归属，或纯 DB 余额/权限复核通过）后，**同事务将 `halted → active`、清 `halted_reason` 与退避标记，并当场消费本轮新消息或复排原 `waiting` 批次**（零多余探测 RPC，消除探活与干活之间的竞态窗口）。
+    - 已保存 `wb1_cursor` 的目标在停启、读取用途切换或清除退避后，从原游标继续读取。`TIMEOUT`、`EXECUTION_UNKNOWN` 和历史 `purpose=baseline` 记录沿用此规则。自动建基线只用于没有已保存游标的目标，用户确认【从最新消息恢复】后才可替换已失效的游标。
 - **调度器全量保活（取消“白名单退组”）**：
   - **`src/wecom_conversation/proxy_tasks.py`**：
     - `MONITOR_TARGET_CONDITION` 简化为：

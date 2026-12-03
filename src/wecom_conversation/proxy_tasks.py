@@ -670,9 +670,10 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
 # ==================== 启动（基线与 web_session 登记） ====================
 
 def monitor_target_needs_baseline(target):
-    """Keep the historic initial-baseline recovery path for old lost read receipts."""
+    """Initialize legacy halted targets only if they have no saved read position."""
     scan = target.get('monitor_scan') or {}
     return (target.get('status') == TARGET_HALTED
+            and target.get('wb1_cursor') is None
             and (scan.get('purpose') == 'baseline'
                  or (not scan.get('purpose') and target.get('halted_reason') in MONITOR_READ_RECOVERY_REASONS)))
 
@@ -890,8 +891,8 @@ def request_target_recovery(tenant_id, user_id, task_id, target_id, *, mode=None
 def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, baselines):
     """启动落位：核对账号一致与归属唯一，建缺失基线、恢复只读监控并登记 web_session_id。
 
-    - baselines：{locator: {'cursor','generation','watermark'}}，仅覆盖
-      wb1_cursor 为空的目标或历史只读丢回执的停住目标；正常已建基线保持；
+    - baselines：{locator: {'cursor','generation','watermark'}}，仅用于
+      尚未保存 wb1_cursor 的目标；已有游标的目标继续从原位置读取；
     - 账号一致性以受信读取返回的 self_user_id 核对（运行条件，不要求配置工具）；
     - 归属唯一性在同账号 advisory lock 事务内权威复核，冲突明确报错。
     """
@@ -940,8 +941,7 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
                     raise _err('PROXY_BASELINE_MISSING', '监控恢复需要重新读取当前会话水位')
                 if not _restore_monitor_target(cursor, tenant_id, task_id, target['id'], baseline,
                                                [target['halted_reason']]):
-                    if target['wb1_cursor'] is None:
-                        raise _err('PROXY_BATCH_OCCUPIED', '会话原回答仍在执行，暂不能重建监控位置')
+                    raise _err('PROXY_BATCH_OCCUPIED', '会话原回答仍在执行，暂不能重建监控位置')
             elif target['wb1_cursor'] is None:
                 baseline = baselines.get(locator)
                 if baseline is None:

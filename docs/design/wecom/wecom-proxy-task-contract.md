@@ -117,7 +117,7 @@ P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动�
 
 2026-11-09 加性恢复入口：仅 `stopped` 任务中 `halted_reason='zero_send_retry_exhausted'` 的目标可由当前用户明确请求恢复。恢复请求只将目标置 `active`，保留 `halted_reason` 作为待重试标记，不建批；设备离线等启动失败时不会留下停止任务的 `pending` 批占用其他任务。随后原启动 API 核对设备/账号/权限和会话归属成功，在启动事务内新建 `pending/retry_count=0` 批，复制原失败批的冻结 `input_snapshot`、`batch_end_msg_id`、固定 `web_session_id`，使用当前任务的智能体/指令快照，并清除标记；原失败批及回执留作历史。`wb1_cursor`、`source_generation`、`processed_position`、`latest_seen_msg_id` 不变。失败批次无快照或已处理位置已达到批次上界时拒绝恢复；初始空会话的已处理位置可以是 `NULL`，其首条失败消息仍可恢复。同会话已有未决批拒绝启动建批。普通启动将其他 `halted` 目标纳入各自的恢复流程，`reconcile_hold` 仍沿原发送核定处理。仅增加后台与页面 API，不改 Device/Runtime/CLI wire 或既有批次 JSON schema。
 
-2026-11-30 只读监控回执恢复：受信 `wecom_read_sessions` 调用缺回执返回 `EXECUTION_UNKNOWN` 或 `TIMEOUT` 时，本轮保留游标与水位，下轮从原位置重读。存量只有旧监控读取按原样写入的 `EXECUTION_UNKNOWN`、`TIMEOUT` 可恢复。运行中的任务由原设备组调度重读当前水位，已停止的任务只在用户用原配置启动时这样处理。成功核对固定设备、企微账号和会话，且该会话未被其他运行任务或未决批次占用，才提交原目标的恢复水位并清停住标记，保留原任务和智能体会话。基线读取不建回答批次，恢复前积压仍供人工处理。发送结果未知继续按原规则核对。
+只读监控缺回执时，`EXECUTION_UNKNOWN` 或 `TIMEOUT` 的目标继续保留游标、水位及未读消息。运行中的任务由原设备组补读，停止的任务在用户重新启动后补读。停止和读取用途切换可以清理 `monitor_scan` 与在途读槽，已保存的 `wb1_cursor` 始终用于下一次读取，包括此前按旧规则停住的目标。只有缺少已保存游标的目标才进入自动建基线，已失效的原游标由用户确认从最新消息恢复后替换。账号、源代次、会话归属和未决发送仍按既有规则核定。
 
 ### 4.1 Web 任务详情只读投影
 

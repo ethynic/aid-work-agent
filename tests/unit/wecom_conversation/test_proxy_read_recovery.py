@@ -253,7 +253,53 @@ async def test_short_fault_repeats_then_refreshes_reason_on_next_probe(scheduled
 
 
 @pytest.mark.asyncio
-async def test_probe_and_rebaseline_recover_same_target_via_api(scheduled, monkeypatch):
+async def test_owner_conflict_clears_retry_scan_without_rebaselining_saved_cursor(scheduled, recovery_clock):
+    group, auth = scheduled
+    tenant_id, _, account = group
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+    original = _target(group, task)
+    await proxy_monitor.run_tick(group)
+    initial = await _claim_parallel_monitor(auth)
+    await _result(auth, initial, success=False, effect='none', code='TIMEOUT', data={})
+    await proxy_monitor.run_tick(group)
+    paused, = _execute('SELECT monitor_scan FROM bs_wecom_proxy_task_sessions WHERE id=%s', (original['id'],))
+    assert paused['monitor_scan']['purpose'] == 'inbound'
+    assert _target(group, task)['halted_reason'] == 'TIMEOUT'
+
+    # The halted task released the conversation. Another bound device can take
+    # ownership while the original monitor is still waiting to retry.
+    successor_device = str(uuid4())
+    _execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash) VALUES (%s,%s,%s,%s)',
+             (successor_device, tenant_id, USER, successor_device))
+    _register(tenant_id, locator, device=successor_device)
+    successor = _create(tenant_id, [locator], device=successor_device)
+    proxy_tasks.complete_start(tenant_id, USER, successor['id'], device_id=successor_device,
+                               self_user_id=account, baselines={locator: _baseline(110, 'wb1.successor')})
+    recovery_clock(60)
+    await proxy_monitor.run_tick(group)
+    assert await _empty_claim(auth)
+    cleared, = _execute('SELECT monitor_scan FROM bs_wecom_proxy_task_sessions WHERE id=%s', (original['id'],))
+    assert cleared['monitor_scan'] is None
+    blocked = _target(group, task)
+    assert blocked['halted_reason'] == 'TIMEOUT'
+    assert blocked['wb1_cursor'] == original['wb1_cursor']
+    assert blocked['processed_position'] == original['processed_position']
+
+    assert proxy_tasks.request_stop(tenant_id, USER, successor['id'])['status'] == 'stopped'
+    await proxy_monitor.run_tick(group)
+    recovered = await _claim_parallel_monitor(auth)
+    assert recovered['arguments']['cursor'] == original['wb1_cursor']
+    await _parallel_read_result(auth, recovered, 'wb1.recovered', 101, 110)
+    await proxy_monitor.run_tick(group)
+    batch, = _batches(group, task)
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
+    assert _target(group, task)['processed_position'] == original['processed_position']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_for_edit', [False, True])
+async def test_probe_and_rebaseline_recover_same_target_via_api(scheduled, monkeypatch, stopped_for_edit):
     from types import SimpleNamespace
 
     group, auth = scheduled
@@ -284,6 +330,16 @@ async def test_probe_and_rebaseline_recover_same_target_via_api(scheduled, monke
         'self_user_id': ACCOUNT, 'source_generation': 'gen-new', 'cursor': 'wb1.fresh',
         'sessions': [{'session': locator, 'messages': [{'msg_id': 301}]}]}, None))
     monkeypatch.setattr(proxy_api, '_read_sessions_call', read_baseline)
+    if stopped_for_edit:
+        assert (await proxy_api.stop_proxy_task(task['id'], object())).status_code == 200
+        edit = SimpleNamespace(json=AsyncMock(return_value={'title': '编辑后的任务'}))
+        assert (await proxy_api.edit_proxy_task(task['id'], edit)).status_code == 200
+        read_baseline.assert_not_awaited()
+        unchanged = _target(group, task)
+        assert unchanged['halted_reason'] == 'CURSOR_STALE'
+        assert unchanged['wb1_cursor'] == initial['wb1_cursor']
+        assert unchanged['processed_position'] == initial['processed_position']
+        assert unchanged['recovery_actions'] == ['rebaseline']
     rebaseline_request = SimpleNamespace(body=AsyncMock(return_value=b'{"mode":"rebaseline"}'))
     response = await proxy_api.recover_proxy_target(task['id'], initial['id'], rebaseline_request)
     assert response.status_code == 200

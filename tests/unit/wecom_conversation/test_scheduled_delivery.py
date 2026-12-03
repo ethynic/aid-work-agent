@@ -597,7 +597,8 @@ async def test_parallel_legacy_baseline_recovery_does_not_pause_another_conversa
     tenant_id = group[0]
     historical, active = _locator(3), _locator(4)
     task = _start_parallel_monitor(scheduled, [historical, active])
-    _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason='TIMEOUT' "
+    _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason='TIMEOUT',"
+             'wb1_cursor=NULL,source_generation=NULL,processed_position=NULL,latest_seen_msg_id=NULL '
              'WHERE tenant_id=%s AND task_id=%s AND session=%s', (tenant_id, task['id'], historical))
 
     await asyncio.wait_for(proxy_monitor.run_tick(group), 2)
