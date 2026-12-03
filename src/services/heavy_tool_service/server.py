@@ -15,7 +15,7 @@
 - 调用方消失后的登记 TTL 清扫（按各 job 实际超时 + JOB_TTL_GRACE_SECONDS 派生，§4.3）；
 - 执行超时只取消等待：重负载线程继续运行，信号量槽位移交后台任务等线程真正
   结束后才释放（防止实际并发超过 HEAVY_TOOLS_CONCURRENCY 击穿重容器内存上限）；
-- 每次 execute 落 tlog（主题「重工具服务」）+ 结构化日志（tool_call_id、耗时、
+- 每次 execute 落结构化日志（tool_call_id、耗时、
   VmHWM 峰值内存采样），供验收与排障（§4.1 审计）。
 
 容器约束：本进程无 DB 连接、无 LLM 凭证；路径 allowlist 是权限判定留在轻容器
@@ -213,9 +213,6 @@ async def execute(request: Request):
     cancel_event = job_entry["cancel_event"]
     started = time.monotonic()
     memory_before = _peak_memory_mb()
-    from src.core.temp_logger import tlog
-    tlog("重工具服务", "execute 开始 tool={tool} handler={handler} tcid={tcid}",
-         tool=tool, handler=handler, tcid=tool_call_id)
     logger.info("heavy-tools execute tool={} handler={} tcid={}", tool, handler, tool_call_id)
 
     from src.tools.context import ToolExecutionContext, tool_execution_scope
@@ -266,9 +263,6 @@ async def execute(request: Request):
                 release_owned = False
                 loop.create_task(_drain_orphan(future, semaphore, tool_call_id))
                 duration = round(time.monotonic() - started, 1)
-                tlog("重工具服务",
-                     "execute 超时 tool={tool} handler={handler} tcid={tcid} 耗时={d}s",
-                     tool=tool, handler=handler, tcid=tool_call_id, d=duration, level="ERROR")
                 logger.error("heavy-tools execute timeout tool={} handler={} tcid={} {}s",
                              tool, handler, tool_call_id, duration)
                 return {"success": False,
@@ -290,10 +284,6 @@ async def execute(request: Request):
 
     result = result if isinstance(result, dict) else {"success": False, "error": "重工具返回非对象结果"}
     duration = round(time.monotonic() - started, 1)
-    tlog("重工具服务",
-         "execute 完成 tool={tool} handler={handler} tcid={tcid} success={ok} 耗时={d}s peak_mem={mem}MB",
-         tool=tool, handler=handler, tcid=tool_call_id, ok=result.get("success"),
-         d=duration, mem=_peak_memory_mb())
     logger.info("heavy-tools done tool={} handler={} tcid={} success={} duration={}s "
                 "peak_rss={}MB(before={})",
                 tool, handler, tool_call_id, result.get("success"), duration,

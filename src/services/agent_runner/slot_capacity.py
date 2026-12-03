@@ -67,9 +67,6 @@ class LoopWatchdog:
             if self._triggered:
                 continue
             self._triggered = True
-            from src.core.temp_logger import tlog
-            tlog("runner看门狗", "事件循环停跳 worker={worker} 阈值={threshold}s，回收执行体后硬退",
-                 worker=self.worker_id, threshold=self.threshold_seconds, level="ERROR")
             logger.error('AgentRunner loop watchdog triggered worker={} threshold={}s; '
                          'reclaiming owned attempts and exiting', self.worker_id,
                          self.threshold_seconds)
