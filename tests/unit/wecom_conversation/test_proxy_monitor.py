@@ -591,7 +591,7 @@ async def test_target_failed_halts_session_and_continues_others(tenant_id):
 
 @pytest.mark.asyncio
 async def test_offline_skips_group_without_failing_task(tenant_id):
-    """Runtime 离线：本轮跳过并记日志，不读不失败任务、位置不动。"""
+    """Runtime 离线时保留任务与读取位置，重新在线后从原游标恢复。"""
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     with patch.object(proxy_api, '_task_device', AsyncMock(return_value=(
@@ -601,8 +601,12 @@ async def test_offline_skips_group_without_failing_task(tenant_id):
     read.assert_not_awaited()
     assert _task_row(tenant_id, task['id'])['status'] == 'running'
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['wb1_cursor'] == 'wb1.base-0'
+    assert target['status'] == 'halted' and target['halted_reason'] == 'DEVICE_OFFLINE'
+    assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
+    await _tick([(_page(_locator(1), [_peer(101)]), None)])
+    assert _target(tenant_id, task['id'], _locator(1))['status'] == 'active'
+    assert [row['batch_end_msg_id'] for row in _batch_rows(tenant_id, task['id'])] == [101]
 
 
 @pytest.mark.asyncio
@@ -618,18 +622,20 @@ async def test_busy_skips_target_without_halt(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_identity_unconfirmed_skips_and_auto_resumes(tenant_id):
-    """切号（IDENTITY_UNCONFIRMED）：瞬态跳过——active 保持、游标保留；原账号重新
-    登录后下一轮成功读自动继续（§9.3：中断且不改绑定）。"""
+async def test_identity_unconfirmed_pauses_and_auto_resumes(tenant_id, monkeypatch):
+    """切号时停止接受消息，原账号回来后自动从同一游标读取。"""
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
     await _tick([(None, _err_stub('账号已切换', 'IDENTITY_UNCONFIRMED'))])
     target = _target(tenant_id, task['id'], locator)
-    assert target['status'] == 'active' and target['halted_reason'] is None
-    assert target['wb1_cursor'] == 'wb1.base-0'  # 游标与位置保留
-    assert target['halted_at'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'IDENTITY_UNCONFIRMED'
+    assert target['wb1_cursor'] == 'wb1.base-0'
+    assert target['halted_at'] is not None
     assert _batch_rows(tenant_id, task['id']) == []
+    now[0] += 60
     read = await _tick([(_page(locator, [_peer(101)], cursor='wb1.i1'), None)])
     read.assert_awaited_once()  # 切回后自动继续
     assert len(_batch_rows(tenant_id, task['id'])) == 1
@@ -637,25 +643,23 @@ async def test_identity_unconfirmed_skips_and_auto_resumes(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_identity_unconfirmed_via_failed_array_skips(tenant_id):
-    """failed 数组路径透传 IDENTITY_UNCONFIRMED：同样走瞬态集，不 halt。"""
+async def test_identity_unconfirmed_via_failed_array_pauses(tenant_id):
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     await _tick([(_page(_locator(1), [], failed=[{'code': 'IDENTITY_UNCONFIRMED'}]), None)])
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['halted_reason'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'IDENTITY_UNCONFIRMED'
     assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
 
 
 @pytest.mark.asyncio
-async def test_capability_missing_skips_without_halt(tenant_id):
-    """PROXY_CAPABILITY_MISSING（invocation 级重映射码）：跳过不 halt，升级后恢复。"""
+async def test_capability_missing_waits_for_upgrade(tenant_id):
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     await _tick([(None, _err_stub('缺少监控读取能力', 'PROXY_CAPABILITY_MISSING'))])
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['halted_reason'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'PROXY_CAPABILITY_MISSING'
     assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
 
@@ -704,16 +708,22 @@ async def test_serial_monitor_resumes_at_source_page_boundary_after_a_full_segme
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('read_failures', [('EXECUTION_UNKNOWN',), ('TIMEOUT', 'EXECUTION_UNKNOWN', 'TIMEOUT')])
-async def test_missing_read_receipts_retry_from_original_cursor(tenant_id, read_failures):
+async def test_missing_read_receipts_retry_from_original_cursor(tenant_id, read_failures, monkeypatch):
     locator = _locator(1)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
     original = _target(tenant_id, task['id'], locator)
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
     for code in read_failures:
         read = await _tick([(None, _err_stub('缺少读取回执', code))])
         assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
-        assert _target(tenant_id, task['id'], locator) == original
+        paused = _target(tenant_id, task['id'], locator)
+        assert paused['halted_reason'] == code and paused['status'] == 'halted'
+        assert paused['wb1_cursor'] == original['wb1_cursor']
+        assert paused['processed_position'] == original['processed_position']
         assert _batch_rows(tenant_id, task['id']) == []
+        now[0] += 60
     read = await _tick([(_page(locator, [_peer(101)]), None)])
     assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
     assert [batch['batch_end_msg_id'] for batch in _batch_rows(tenant_id, task['id'])] == [101]
@@ -727,8 +737,8 @@ def _halt_for_missing_receipt(tenant_id, task_id, locator, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', ['EXECUTION_UNKNOWN', 'TIMEOUT'])
-async def test_running_legacy_target_rebases_without_replying_to_backlog(tenant_id, reason):
+@pytest.mark.parametrize('reason,unfinished_baseline', [('EXECUTION_UNKNOWN', False), ('TIMEOUT', True)])
+async def test_running_legacy_target_resumes_saved_cursor(tenant_id, reason, unfinished_baseline, monkeypatch):
     from src.scheduler.manager import ScheduledTaskManager
 
     locator = _locator(1)
@@ -737,80 +747,131 @@ async def test_running_legacy_target_rebases_without_replying_to_backlog(tenant_
     _halt_for_missing_receipt(tenant_id, task['id'], locator, reason)
     original = _target(tenant_id, task['id'], locator)
     assert (tenant_id, DEVICE, ACCOUNT) in ScheduledTaskManager()._load_wecom_proxy_groups()
+    if unfinished_baseline:
+        # The previous server had already started rebaselining this halted target.
+        with get_db_connection() as conn:
+            conn.cursor().execute(
+                """UPDATE bs_wecom_proxy_task_sessions
+                      SET monitor_scan='{"purpose":"baseline","cursor":"wb1.abandoned","watermark":110}'::jsonb
+                    WHERE id=%s""", (original['id'],))
+            conn.commit()
+        read = await _tick([(_page(locator, [_peer(110)], cursor='wb1.should-not-be-used'), None)])
+        read.assert_not_awaited()
+        assert _target(tenant_id, task['id'], locator)['monitor_scan'] is None
 
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
     mismatched = _page(locator, [_peer(105)], cursor='wb1.mismatch')
     mismatched['self_user_id'] = 'other-account'
-    await _tick([(mismatched, None)])
-    assert _target(tenant_id, task['id'], locator) == original
+    read = await _tick([(mismatched, None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    paused = _target(tenant_id, task['id'], locator)
+    assert paused['halted_reason'] == 'IDENTITY_UNCONFIRMED'
+    assert paused['wb1_cursor'] == original['wb1_cursor']
+    assert paused['processed_position'] == original['processed_position']
+    assert not _batch_rows(tenant_id, task['id'])
+    now[0] += 60
 
-    read = await _tick([(_page(locator, [_peer(109), _self(110)], cursor='wb1.recovered'), None)])
-    assert read.await_args.args[3] == {'sessions': [locator], 'limit': 50}
+    read = await _tick([(_page(locator, [_peer(101), _self(109), _peer(110)], cursor='wb1.recovered'), None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
     assert read.await_args.kwargs['monitor_account'] == ACCOUNT
     restored = _target(tenant_id, task['id'], locator)
-    assert restored['id'] == original['id']
-    assert restored['web_session_id'] == original['web_session_id']
+    assert restored['id'] == original['id'] and restored['web_session_id'] == original['web_session_id']
     assert restored['status'] == 'active' and restored['halted_reason'] is None
-    assert restored['wb1_cursor'] == 'wb1.recovered'
-    assert restored['processed_position'] == restored['latest_seen_msg_id'] == 110
+    assert restored['wb1_cursor'] == original['wb1_cursor']
+    assert restored['processed_position'] == original['processed_position']
+    assert restored['latest_seen_msg_id'] == 110
     assert _task_row(tenant_id, task['id']) == task
-    assert _batch_rows(tenant_id, task['id']) == []
-
-    await _tick([(_page(locator, [_peer(109), _peer(111)]), None)])
     batch, = _batch_rows(tenant_id, task['id'])
     assert batch['web_session_id'] == original['web_session_id']
-    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [111]
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['EXECUTION_UNKNOWN', 'TIMEOUT'])
-async def test_stopped_legacy_target_recovers_only_when_original_task_is_started(tenant_id, reason):
+async def test_stopping_after_unacknowledged_read_then_start_preserves_backlog(tenant_id, reason):
     from src.scheduler.manager import ScheduledTaskManager
 
     locator = _locator(1)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
-    _halt_for_missing_receipt(tenant_id, task['id'], locator, reason)
+    await _tick([(None, _err_stub('缺少读取回执', reason))])
+    paused = _target(tenant_id, task['id'], locator)
+    assert paused['halted_reason'] == reason and paused['monitor_scan']['purpose'] == 'inbound'
+
     proxy_tasks.request_stop(tenant_id, USER, task['id'])
     assert (tenant_id, DEVICE, ACCOUNT) not in ScheduledTaskManager()._load_wecom_proxy_groups()
     read = await _tick([])
     read.assert_not_awaited()
     original = _target(tenant_id, task['id'], locator)
-    assert original['status'] == 'halted'
+    assert original['status'] == 'halted' and original['monitor_scan'] is None
 
     user = {'user_id': USER}
     with patch.object(proxy_api, '_current_user_context', AsyncMock(return_value=(tenant_id, USER, user))), \
          patch.object(proxy_api, '_agent_allowed', AsyncMock(return_value=True)), \
          patch.object(proxy_api, '_task_device', AsyncMock(return_value=({'id': DEVICE}, None))), \
          patch.object(proxy_api, '_read_sessions_call', AsyncMock(return_value=(
-             _page(locator, [_peer(120)], cursor='wb1.restarted'), None))) as startup_read:
+             _page(locator, [_peer(110)], cursor='wb1.identity-probe'), None))) as startup_read:
         response = await proxy_api.start_proxy_task(task['id'], object())
     assert response.status_code == 200
-    assert 'cursor' not in startup_read.await_args.args[3]
+    assert startup_read.await_args.args[3] == {'sessions': [locator], 'limit': 1}
     restored = _target(tenant_id, task['id'], locator)
     assert restored['id'] == original['id'] and restored['web_session_id'] == original['web_session_id']
-    assert restored['status'] == 'active' and restored['processed_position'] == 120
+    assert restored['status'] == 'halted' and restored['processed_position'] == 100
+    assert restored['wb1_cursor'] == original['wb1_cursor']
     assert _task_row(tenant_id, task['id'])['status'] == 'running'
     assert _batch_rows(tenant_id, task['id']) == []
 
+    read = await _tick([(_page(locator, [_peer(101), _peer(110)], cursor='wb1.recovered'), None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    batch, = _batch_rows(tenant_id, task['id'])
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
+    recovered = _target(tenant_id, task['id'], locator)
+    assert recovered['status'] == 'active' and recovered['processed_position'] == 100
+
 
 @pytest.mark.asyncio
-async def test_legacy_target_stays_halted_while_send_result_is_unresolved(tenant_id):
+@pytest.mark.parametrize('has_saved_cursor', [False, True])
+async def test_legacy_read_recovery_keeps_unresolved_send_and_never_skips_it(tenant_id, has_saved_cursor):
+    from datetime import datetime, timezone
+    from src.wecom_conversation import proxy_settlement
+    from .test_proxy_settlement import _insert_runner, _insert_send
+
     locator = _locator(1)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
-    batch = _make_batch(tenant_id, task['id'], locator)
+    await _tick([(_page(locator, [_peer(101)], cursor='wb1.before-answer'), None)])
+    batch, = _batch_rows(tenant_id, task['id'])
+    runner = _insert_runner(tenant_id, batch['web_session_id'])
+    send = _insert_send(tenant_id, runner, state='running', effect='unknown', session=locator,
+                        text='Reply to unread message', started=datetime.now(timezone.utc))
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running')
-        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'reconcile_hold')
+        cursor.execute('UPDATE local_tool_invocations SET finished_at=NULL WHERE id=%s', (send,))
+        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running', runner_id=runner)
+        if not has_saved_cursor:
+            # Represent the original uninitialized target with no established baseline.
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor=NULL,source_generation=NULL,
+                       processed_position=NULL,latest_seen_msg_id=NULL WHERE task_id=%s""", (task['id'],))
         conn.commit()
+    proxy_settlement.adjudicate_batch(proxy_tasks.get_batch(tenant_id, batch['id']))
+    frozen, = _batch_rows(tenant_id, task['id'])
+    assert frozen['status'] == 'reconcile_hold'
+
     _halt_for_missing_receipt(tenant_id, task['id'], locator, 'EXECUTION_UNKNOWN')
     original = _target(tenant_id, task['id'], locator)
-
-    read = await _tick([])
-    read.assert_not_awaited()
-    assert _target(tenant_id, task['id'], locator) == original
-    assert [row['status'] for row in _batch_rows(tenant_id, task['id'])] == ['reconcile_hold']
+    read = await _tick([(_page(locator, [_peer(110)], cursor='wb1.observation'), None)])
+    if has_saved_cursor:
+        read.assert_awaited_once()
+        assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+        current = _target(tenant_id, task['id'], locator)
+        assert current['wb1_cursor'] == original['wb1_cursor']
+        assert current['processed_position'] == original['processed_position']
+    else:
+        read.assert_not_awaited()
+        assert _target(tenant_id, task['id'], locator) == original
+    assert _batch_rows(tenant_id, task['id']) == [frozen]
 
 
 # ==================== 空闲读取轮次计数（P7 评审补充，加性） ====================

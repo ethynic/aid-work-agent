@@ -80,6 +80,25 @@ def test_readiness_rejects_invalid_structures():
     assert proxy_tasks.evaluate_creation_readiness(_doctor_data(), _calibrate_data()) == []
 
 
+@pytest.mark.asyncio
+async def test_successful_doctor_wakes_only_its_confirmed_device_account():
+    from src.wecom_conversation import proxy_monitor
+
+    doctor = MagicMock()
+    doctor.name = 'wecom_config_doctor'
+    doctor._dispatch_and_wait = AsyncMock(return_value={'success': True, 'data': _doctor_data()})
+    with patch.object(proxy_monitor, 'clear_retry_backoff') as clear:
+        _, error = await proxy_api._config_call(doctor, 'tenant-1', 'user-1', {'id': 'device-a'})
+        assert error is None
+        clear.assert_called_once_with(('tenant-1', 'user-1', 'device-a', 'account-a'))
+        clear.reset_mock()
+        doctor._dispatch_and_wait.return_value = {
+            'success': True, 'data': _doctor_data(localdb={'localdb_ready': False})}
+        _, error = await proxy_api._config_call(doctor, 'tenant-1', 'user-1', {'id': 'device-a'})
+        assert error is None
+        clear.assert_not_called()
+
+
 # ==================== 创建：能力闸门与受信检查 ====================
 
 @pytest.mark.asyncio

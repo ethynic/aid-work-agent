@@ -10,7 +10,8 @@ from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor
 
 def _group(device_id, *sessions):
     return [{'tenant_id': 'tenant', 'user_id': 'user', 'device_id': device_id,
-             'wecom_account_id': 'account', 'session': session}
+             'wecom_account_id': 'account', 'session': session, 'task_id': 1,
+             'status': 'active', 'halted_reason': None, 'stop_requested': False, 'monitor_scan': None}
             for session in sessions]
 
 

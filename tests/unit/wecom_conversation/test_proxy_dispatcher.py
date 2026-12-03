@@ -360,8 +360,8 @@ async def test_removed_target_not_dispatched(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_agent_not_allowed_fails_batch_and_stops_task(tenant_id):
-    """智能体失权：批次 failed＋会话停住＋任务停止（契约 §6 失权即停任务）。"""
+async def test_agent_not_allowed_pauses_batch_and_keeps_task_running(tenant_id):
+    """失权暂停原批和任务监控，保留用户已开启的配置。"""
     locator = _locator(1)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
@@ -369,9 +369,11 @@ async def test_agent_not_allowed_fails_batch_and_stops_task(tenant_id):
     client = _ClientStub()
     await _tick(client, agent_ok=False)
     assert client.requests == []
-    assert _batch_row(tenant_id, batch['id'])['status'] == 'failed'
+    paused = _batch_row(tenant_id, batch['id'])
+    assert paused['status'] == 'waiting' and paused['cli_error'] == 'submit_rejected:AGENT_NOT_ALLOWED'
     assert _target_row(tenant_id, task['id'], locator)['status'] == 'halted'
-    assert _task_row(tenant_id, task['id'])['status'] == 'stopped'
+    running = _task_row(tenant_id, task['id'])
+    assert running['status'] == 'running' and running['stop_requested'] is False
 
 
 @pytest.mark.asyncio
@@ -395,17 +397,125 @@ async def test_transient_submit_failure_keeps_occupancy_then_retries(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_deterministic_submit_rejection_fails_batch_and_halts(tenant_id):
-    """确定性拒绝（非权限类）：批次 failed＋会话停住，任务保持 running。"""
+async def test_deterministic_submit_rejection_pauses_batch_and_halts(tenant_id):
+    """确定性拒绝保留原批输入，任务仍处于运行状态。"""
     locator = _locator(1)
     _register(tenant_id, locator)
     task = _create_started(tenant_id, [locator])
     batch = _make_batch(tenant_id, task['id'], locator)
     client = _ClientStub(responses=[RunnerError('INVALID_REQUEST', 422)])
     await _tick(client)
-    assert _batch_row(tenant_id, batch['id'])['status'] == 'failed'
+    row = _batch_row(tenant_id, batch['id'])
+    assert row['status'] == 'waiting' and row['cli_error'] == 'submit_rejected:INVALID_REQUEST'
+    assert row['input_snapshot']['messages'] == batch['input_snapshot']['messages']
     assert _target_row(tenant_id, task['id'], locator)['status'] == 'halted'
     assert _task_row(tenant_id, task['id'])['status'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_credit_pause_uses_only_database_until_original_batch_can_dispatch(tenant_id, monkeypatch):
+    from src.config.settings import settings
+
+    monkeypatch.setattr(settings.deployment, 'private_cloud', False)
+    now = [1000]
+    monkeypatch.setattr(proxy_dispatcher, '_recovery_clock', lambda: now[0])
+    locator, sibling = _locator(1), _locator(2)
+    for session in (locator, sibling):
+        _register(tenant_id, session)
+    task = _create_started(tenant_id, [locator, sibling])
+    _grant_agent(tenant_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('INSERT INTO tenants (tenant_id,credit_balance) VALUES (%s,0)', (tenant_id,))
+        conn.commit()
+    batch = _make_batch(tenant_id, task['id'], locator, end=101, messages=[_peer(101)])
+    client = _ClientStub(responses=[RunnerError('CREDIT_BLOCKED', 402)])
+    await _tick(client)
+    paused = _batch_row(tenant_id, batch['id'])
+    assert paused['status'] == 'waiting' and paused['submit_text']
+    target = _target_row(tenant_id, task['id'], locator)
+    retry = proxy_tasks.list_tasks(tenant_id, USER)[0]['monitor_retry']
+    assert retry['reason'] == 'submit_rejected:CREDIT_BLOCKED' and retry['scope'] == 'task'
+    assert target['monitor_scan']['retry_at'] == 1060
+
+    now[0] += 60
+    with patch.object(proxy_api, '_task_device', AsyncMock()) as device, \
+         patch.object(proxy_dispatcher, '_agent_allowed', AsyncMock(return_value=True)), \
+         patch.object(proxy_dispatcher, '_proxy_client') as runner:
+        await run_tick()
+        await proxy_monitor.run_tick()
+    device.assert_not_called()
+    runner.assert_not_called()
+    assert _batch_row(tenant_id, batch['id'])['status'] == 'waiting'
+    assert _target_row(tenant_id, task['id'], locator)['monitor_scan']['retry_at'] == 1180
+
+    now[0] += 120
+    with get_db_connection() as conn:
+        conn.cursor().execute('UPDATE tenants SET credit_balance=10 WHERE tenant_id=%s', (tenant_id,))
+        conn.commit()
+    recovered_client = _ClientStub(responses=[lambda body: _submit_response('runner_credit_resume')])
+    await _tick(recovered_client)
+    assert recovered_client.requests[0][2] == client.requests[0][2]
+    recovered = _batch_row(tenant_id, batch['id'])
+    assert recovered['status'] == 'running' and recovered['runner_id'] == 'runner_credit_resume'
+    assert recovered['input_snapshot']['messages'] == batch['input_snapshot']['messages']
+    target = _target_row(tenant_id, task['id'], locator)
+    assert target['status'] == 'active' and target['monitor_scan'] is None
+    assert target['processed_position'] == 100
+
+
+@pytest.mark.asyncio
+async def test_historical_stopped_permission_rejection_resumes_identical_batch_only_after_start(
+        tenant_id, monkeypatch):
+    from src.config.settings import settings
+
+    monkeypatch.setattr(settings.deployment, 'private_cloud', True)
+    now = [1000]
+    monkeypatch.setattr(proxy_dispatcher, '_recovery_clock', lambda: now[0])
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    _grant_agent(tenant_id)
+    _revoke_agent(tenant_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('INSERT INTO tenants (tenant_id) VALUES (%s)', (tenant_id,))
+        conn.commit()
+    batch = _make_batch(tenant_id, task['id'], locator, end=101, messages=[_peer(101)])
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'failed',
+                                           cli_error='submit_rejected:AGENT_NOT_ALLOWED')
+        proxy_tasks.mark_target_halted_in_tx(cursor, tenant_id, task['id'], locator,
+                                            'submit_rejected:AGENT_NOT_ALLOWED')
+        conn.commit()
+    proxy_tasks.request_stop(tenant_id, USER, task['id'])
+    assert proxy_tasks.has_stopped_submission_recovery(tenant_id, USER, task['id'])
+    client = _ClientStub()
+    await _tick(client)
+    assert _task_row(tenant_id, task['id'])['status'] == 'stopped'
+    assert _batch_row(tenant_id, batch['id'])['status'] == 'failed'
+    assert not client.requests
+
+    user = {'user_id': USER, 'tenant_id': tenant_id, 'role': 'user'}
+    with patch.object(proxy_api, '_current_user_context', AsyncMock(return_value=(tenant_id, USER, user))), \
+         patch.object(proxy_api, '_agent_allowed', AsyncMock(return_value=False)), \
+         patch.object(proxy_api, '_task_device', AsyncMock(return_value=({'id': DEVICE}, None))), \
+         patch.object(proxy_api, '_identity_probe', AsyncMock(return_value=(ACCOUNT, None))) as identity:
+        reply = await proxy_api.start_proxy_task(task['id'], object())
+    assert reply.status_code == 200
+    identity.assert_awaited_once()
+    await _tick(client, agent_ok=False)
+    assert _task_row(tenant_id, task['id'])['status'] == 'running'
+    assert _batch_row(tenant_id, batch['id'])['status'] == 'failed'
+    assert not client.requests
+    now[0] += 60
+    _grant_agent(tenant_id)
+    await _tick(client)
+    assert len(client.requests) == 1
+    assert client.requests[0][2]['client_request_id'] == f"{batch['id']}:0"
+    recovered = _batch_row(tenant_id, batch['id'])
+    assert recovered['status'] == 'running' and recovered['finished_at'] is None
+    assert recovered['input_snapshot']['messages'] == batch['input_snapshot']['messages']
+    assert _target_row(tenant_id, task['id'], locator)['processed_position'] == 100
 
 
 @pytest.mark.asyncio
@@ -465,6 +575,147 @@ async def test_runner_waiting_releases_batch_then_resume_original(tenant_id):
     assert body['client_request_id'].startswith('wecom-proxy-wake:')
     row = _batch_row(tenant_id, batch['id'])
     assert row['status'] == 'running' and row['runner_id'] == runner_id  # 原 Runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('legacy,runner_status', [(True, 'waiting'), (False, 'paused'), (True, 'completed')])
+async def test_rejected_resume_keeps_accepted_runner_and_its_frozen_batch(
+        tenant_id, monkeypatch, legacy, runner_status):
+    from src.config.settings import settings
+
+    monkeypatch.setattr(settings.deployment, 'private_cloud', True)
+    now = [1000]
+    monkeypatch.setattr(proxy_dispatcher, '_recovery_clock', lambda: now[0])
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    _grant_agent(tenant_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('INSERT INTO tenants (tenant_id) VALUES (%s)', (tenant_id,))
+        conn.commit()
+    batch = _make_batch(tenant_id, task['id'], locator, end=101, messages=[_peer(101)])
+    await _tick(_ClientStub())
+    original = _batch_row(tenant_id, batch['id'])
+    runner_id = original['runner_id']
+    _insert_runner(tenant_id, original['web_session_id'], status='waiting', runner_id=runner_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('UPDATE agent_runners SET client_request_id=%s WHERE runner_id=%s',
+                              (f"{batch['id']}:0", runner_id))
+        conn.commit()
+    await _tick(_ClientStub())
+    with get_db_connection() as conn:
+        assert proxy_tasks.requeue_waiting_batches_in_tx(conn.cursor(), tenant_id) == 1
+        conn.commit()
+
+    _revoke_agent(tenant_id)
+    client = _ClientStub(responses=[lambda body: _control_response(runner_id, body['client_request_id'])])
+    if legacy:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            reason = 'submit_rejected:AGENT_NOT_ALLOWED'
+            proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'failed', cli_error=reason)
+            proxy_tasks.mark_target_halted_in_tx(cursor, tenant_id, task['id'], locator, reason)
+            conn.commit()
+        proxy_tasks.request_stop(tenant_id, USER, task['id'])
+        assert proxy_tasks.has_stopped_submission_recovery(tenant_id, USER, task['id'])
+        await _tick(client, agent_ok=False)
+        assert _task_row(tenant_id, task['id'])['status'] == 'stopped'
+        proxy_tasks.complete_start(tenant_id, USER, task['id'], device_id=DEVICE,
+                                   self_user_id=ACCOUNT, baselines={})
+    else:
+        await _tick(client, agent_ok=False)
+    paused = _batch_row(tenant_id, batch['id'])
+    assert paused['status'] == ('failed' if legacy else 'waiting')
+    assert paused['runner_id'] == runner_id
+    assert _target_row(tenant_id, task['id'], locator)['status'] == 'halted'
+    assert not client.requests
+
+    end = {'schema_version': 1, 'batch_id': str(batch['id']), 'task_id': str(task['id']),
+           'session': locator, 'batch_end_msg_id': 101, 'needs_reply': False,
+           'replies': [], 'unanswered': []}
+    with get_db_connection() as conn:
+        conn.cursor().execute('UPDATE agent_runners SET status=%s,result=%s::jsonb WHERE runner_id=%s',
+                              (runner_status, json.dumps({'output': json.dumps(end)}), runner_id))
+        conn.commit()
+    _grant_agent(tenant_id)
+    now[0] += 60
+    await _tick(client)
+    recovered = _batch_row(tenant_id, batch['id'])
+    assert recovered['runner_id'] == runner_id and recovered['input_snapshot'] == original['input_snapshot']
+    target = _target_row(tenant_id, task['id'], locator)
+    assert target['status'] == 'active' and target['halted_reason'] is None
+    if runner_status == 'completed':
+        assert recovered['status'] == 'succeeded' and target['processed_position'] == 101
+        assert not client.requests
+    else:
+        assert recovered['status'] == 'running' and target['processed_position'] == 100
+        assert len(client.requests) == 1
+        assert client.requests[0][:2] == ('POST', f'/v1/runners/{runner_id}/controls')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code,http_status', [('CREDIT_BLOCKED', 402), ('PROFILE_FORBIDDEN', 403)])
+async def test_resume_control_rejection_waits_for_database_and_preserves_original_runner(
+        tenant_id, monkeypatch, code, http_status):
+    from src.config.settings import settings
+
+    monkeypatch.setattr(settings.deployment, 'private_cloud', False)
+    now = [1000]
+    monkeypatch.setattr(proxy_dispatcher, '_recovery_clock', lambda: now[0])
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    _grant_agent(tenant_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('INSERT INTO tenants (tenant_id,credit_balance) VALUES (%s,10)', (tenant_id,))
+        conn.commit()
+    batch = _make_batch(tenant_id, task['id'], locator, end=101, messages=[_peer(101)])
+    await _tick(_ClientStub())
+    original = _batch_row(tenant_id, batch['id'])
+    runner_id = original['runner_id']
+    _insert_runner(tenant_id, original['web_session_id'], status='paused', runner_id=runner_id)
+    with get_db_connection() as conn:
+        conn.cursor().execute('UPDATE agent_runners SET client_request_id=%s WHERE runner_id=%s',
+                              (f"{batch['id']}:0", runner_id))
+        conn.commit()
+    await _tick(_ClientStub())
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        assert proxy_tasks.requeue_waiting_batches_in_tx(cursor, tenant_id) == 1
+        if code == 'CREDIT_BLOCKED':
+            cursor.execute('UPDATE tenants SET credit_balance=0 WHERE tenant_id=%s', (tenant_id,))
+        conn.commit()
+    if code == 'PROFILE_FORBIDDEN':
+        _revoke_agent(tenant_id)
+
+    client = _ClientStub(responses=[RunnerError(code, http_status)])
+    await _tick(client)
+    assert client.requests[0][:2] == ('POST', f'/v1/runners/{runner_id}/controls')
+    assert len(client.requests) == 1
+    paused = _batch_row(tenant_id, batch['id'])
+    assert paused['status'] == 'waiting' and paused['runner_id'] == runner_id
+    assert paused['cli_error'] == f'submit_rejected:{code}'
+    target = _target_row(tenant_id, task['id'], locator)
+    assert target['status'] == 'halted' and target['monitor_scan']['retry_at'] == 1060
+    assert _runner_row(runner_id)['status'] == 'paused'
+
+    now[0] += 60
+    next_client = _ClientStub(responses=[lambda body: _control_response(runner_id, body['client_request_id'])])
+    await _tick(next_client)
+    assert not next_client.requests and _batch_row(tenant_id, batch['id'])['status'] == 'waiting'
+    now[0] += 120
+    if code == 'CREDIT_BLOCKED':
+        with get_db_connection() as conn:
+            conn.cursor().execute('UPDATE tenants SET credit_balance=10 WHERE tenant_id=%s', (tenant_id,))
+            conn.commit()
+    else:
+        _grant_agent(tenant_id)
+    await _tick(next_client)
+    assert next_client.requests == client.requests
+    recovered = _batch_row(tenant_id, batch['id'])
+    assert recovered['status'] == 'running' and recovered['runner_id'] == runner_id
+    assert recovered['input_snapshot'] == original['input_snapshot']
+    assert _target_row(tenant_id, task['id'], locator)['status'] == 'active'
 
 
 @pytest.mark.asyncio

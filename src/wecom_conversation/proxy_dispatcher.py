@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from time import time as _recovery_clock
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -37,12 +38,6 @@ PROXY_SERVICE_ID = 'wecom_proxy'
 
 # 派发前核对的运行条件（契约 §3：监控读取/历史读取/发送能力）
 DISPATCH_REQUIRED_TOOLS = proxy_tasks.RUNTIME_TOOL_NAMES
-
-# 确定性提交拒绝中的权限/额度类：失权即停任务（契约 §6"恢复后由用户手动启动"）
-_PERMISSION_REJECT_CODES = frozenset({
-    'CREDIT_BLOCKED', 'PROFILE_FORBIDDEN', 'TENANT_FORBIDDEN', 'TENANT_UNAVAILABLE',
-    'TENANT_EXPIRED', 'USER_UNAUTHORIZED',
-})
 
 # 任务已不在可派发状态（派发核对竞态）：批次回 pending 留待下次启动排队
 _REQUEUE_REJECT_CODES = frozenset({'WECOM_PROXY_TASK_NOT_RUNNING'})
@@ -95,6 +90,11 @@ def _proxy_api():
 
 async def run_tick(group_key=None):
     """单设备派发轮：核定 → 释放 → 恢复驱动 → 派发。"""
+    for candidate in await asyncio.to_thread(_load_submission_recovery, group_key):
+        try:
+            await _recover_submission(candidate)
+        except Exception:
+            logger.exception(f'后端日志：企微代理恢复提交批次失败 batch={candidate["id"]}')
     if group_key is None:
         batches = await asyncio.to_thread(_load_active_batches)
     else:
@@ -176,9 +176,12 @@ def _load_active_batches(group_key=None):
                LEFT JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=b.tenant_id
                       AND s.task_id=b.task_id AND s.session=b.session
                WHERE (b.status=%s OR (b.status=%s AND t.status=%s AND t.stop_requested=FALSE
-                     AND s.status=%s))'''
-        params = [proxy_tasks.BATCH_RUNNING, proxy_tasks.BATCH_PENDING,
-                  proxy_tasks.TASK_RUNNING, proxy_tasks.TARGET_ACTIVE]
+                     AND s.status=%s AND NOT EXISTS (
+                         SELECT 1 FROM bs_wecom_proxy_task_sessions blocked
+                          WHERE blocked.tenant_id=t.tenant_id AND blocked.task_id=t.id
+                            AND blocked.status='halted' AND blocked.halted_reason=ANY(%s))))'''
+        params = [proxy_tasks.BATCH_RUNNING, proxy_tasks.BATCH_PENDING, proxy_tasks.TASK_RUNNING,
+                  proxy_tasks.TARGET_ACTIVE, list(proxy_tasks.PERMISSION_REJECT_REASONS)]
         if group_key is not None:
             query += ' AND b.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
             params.extend(group_key)
@@ -267,8 +270,11 @@ async def _post_resume(batch, runner_id, attempt, *, key_prefix):
                     'RUNNER_RESUME_PENDING'):
             return  # 状态自解或已有控制待消费：下轮按新状态处理
         if not _is_transient(error):
-            # 确定性拒绝（额度/权限类）：不再恢复，按事实停住
-            await asyncio.to_thread(proxy_settlement.resume_exhausted, batch)
+            reason = proxy_tasks.SUBMIT_REJECTED_PREFIX + code
+            if key_prefix == 'wecom-proxy-wake' and reason in proxy_tasks.PERMISSION_REJECT_REASONS:
+                await _fail_deterministic(batch, code)
+            else:
+                await asyncio.to_thread(proxy_settlement.resume_exhausted, batch)
             return
         logger.warning(f'后端日志：企微代理恢复控制暂时失败 batch={batch["id"]} '
                        f'runner={runner_id} code={code or type(error).__name__}')
@@ -301,9 +307,8 @@ async def _dispatch_batch(batch, runner_states):
         return False
     if not await _agent_allowed(batch):
         clear_dispatch_turn(key)
-        # 失权走占用→终态路径（状态白名单 running→failed；同时停任务）
         if await asyncio.to_thread(_occupy_batch, batch):
-            await _fail_deterministic(batch, 'AGENT_NOT_ALLOWED', stop_task=True)
+            await _fail_deterministic(batch, 'AGENT_NOT_ALLOWED')
         return False
     lock = group_lock(key)
     if not lock.acquire(blocking=False):
@@ -318,9 +323,10 @@ async def _dispatch_batch(batch, runner_states):
             return False  # 同组正在发送首启、占用已被取得或本批失效
         if batch['runner_id']:
             # 等待恢复来源：恢复原 Runner（占用已取得，工具门随之放行）
-            state = runner_states.get(batch['runner_id']) or {}
-            await _post_resume(batch, batch['runner_id'],
-                               int(state.get('attempt') or 0), key_prefix='wecom-proxy-wake')
+            state = runner_states.get(batch['runner_id'])
+            if _runner_waiting_to_resume(state):
+                await _post_resume(batch, batch['runner_id'],
+                                   int(state.get('attempt') or 0), key_prefix='wecom-proxy-wake')
             return True
         # 提交意图：首次构建（含近期往来，best-effort）并先持久化再 HTTP 提交；
         # 已持久化则原样使用（评审：重启后孤儿重提不重读不重渲染）
@@ -392,7 +398,8 @@ def _occupy_batch(batch):
                 (batch['task_id'], batch['tenant_id']))
             task = cursor.fetchone()
             if (task is None or task['status'] != proxy_tasks.TASK_RUNNING
-                    or task['stop_requested']):
+                    or task['stop_requested'] or proxy_tasks.task_submission_paused_in_tx(
+                        cursor, batch['tenant_id'], batch['task_id'])):
                 conn.rollback()
                 return False
             proxy_tasks.lock_device_group_in_tx(cursor, task)
@@ -465,7 +472,7 @@ async def _handle_submit_error(batch, error):
         # 停住待人工（可见、不循环、不重复建执行）
         logger.opt(exception=error).error(
             f'后端日志：企微代理提交幂等失配（缺陷信号）batch={batch["id"]} code={code}')
-        await _fail_deterministic(batch, code, stop_task=False)
+        await _fail_deterministic(batch, code)
         return
     if code in _REQUEUE_REJECT_CODES:
         # 任务已停止/删除竞态：批次回 pending 留待下次启动排队（不循环重试）
@@ -484,41 +491,205 @@ async def _handle_submit_error(batch, error):
         logger.info(f'后端日志：企微代理提交遇任务不可派发，批次回队列 batch={batch["id"]} '
                     f'code={code}')
         return
-    await _fail_deterministic(batch, code,
-                              stop_task=code in _PERMISSION_REJECT_CODES)
+    await _fail_deterministic(batch, code)
 
 
-async def _fail_deterministic(batch, code, *, stop_task):
-    """确定性提交失败：批次转 failed＋记 cli_error；权限类同时停任务。"""
+async def _fail_deterministic(batch, code):
+    await asyncio.to_thread(_pause_rejected_submission, batch, code)
+
+
+def _runner_waiting_to_resume(runner):
+    return runner and runner['status'] in ('waiting', 'paused') and not runner['resume_control_id']
+
+
+def _accepted_runner(cursor, batch):
+    cursor.execute(
+        """SELECT runner_id,status,resume_control_id FROM agent_runners
+            WHERE tenant_id=%s AND user_id=%s AND session_id=%s
+              AND source='wecom_proxy' AND service_id=%s AND client_request_id=%s
+              AND runner_id=COALESCE(%s, runner_id)""",
+        (batch['tenant_id'], batch['user_id'], batch['web_session_id'], PROXY_SERVICE_ID,
+         f"{batch['id']}:{batch['retry_count']}", batch.get('runner_id')))
+    return cursor.fetchone()
+
+
+def _pause_rejected_submission(batch, code):
+    from psycopg2.extras import Json
+    from src.db.database import get_db_connection
+
+    reason = (proxy_tasks.SUBMIT_REJECTED_PREFIX + code)[:500]
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        task = proxy_tasks._task_for_update(cursor, batch['tenant_id'], batch['user_id'], batch['task_id'])
+        cursor.execute(
+            """SELECT id,status,monitor_scan FROM bs_wecom_proxy_task_sessions
+                WHERE tenant_id=%s AND task_id=%s AND session=%s FOR UPDATE""",
+            (batch['tenant_id'], batch['task_id'], batch['session']))
+        target = cursor.fetchone()
+        cursor.execute('SELECT status,runner_id FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND id=%s FOR UPDATE',
+                       (batch['tenant_id'], batch['id']))
+        current = cursor.fetchone()
+        if not current or current['status'] != proxy_tasks.BATCH_RUNNING:
+            return
+        conflict = reason in proxy_tasks.IDEMPOTENCY_REJECT_REASONS
+        if current['runner_id']:
+            # A requeued waiting Runner can lose access before its resume is sent.
+            # Park that batch with the same Runner attached. Let the normal
+            # settlement path consume a Runner that has already moved on.
+            if (reason not in proxy_tasks.PERMISSION_REJECT_REASONS or current['runner_id'] != batch['runner_id']
+                    or not _runner_waiting_to_resume(_accepted_runner(cursor, batch))):
+                return
+        elif not conflict:
+            # Orphan retries can race an accepted submit. Preserve that Runner.
+            accepted = _accepted_runner(cursor, batch)
+            if accepted:
+                cursor.execute('UPDATE bs_wecom_proxy_batches SET runner_id=%s WHERE id=%s',
+                               (accepted['runner_id'], batch['id']))
+                conn.commit()
+                return
+        proxy_tasks.transition_batch_in_tx(cursor, batch['tenant_id'], batch['id'],
+                                           proxy_tasks.BATCH_FAILED if conflict else proxy_tasks.BATCH_WAITING,
+                                           cli_error=reason)
+        if target and target['status'] != proxy_tasks.TARGET_REMOVED:
+            scan = (None if conflict else proxy_tasks.make_retry_scan(
+                target['monitor_scan'] or {}, reason, _recovery_clock(), purpose='submission'))
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason=%s,
+                       halted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,monitor_scan=%s
+                    WHERE tenant_id=%s AND id=%s""",
+                (reason, Json(scan) if scan else None, batch['tenant_id'], target['id']))
+            if reason in proxy_tasks.PERMISSION_REJECT_REASONS:
+                cursor.execute(
+                    """UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
+                         FROM bs_wecom_proxy_task_sessions s
+                        WHERE s.tenant_id=%s AND s.task_id=%s AND i.id=s.monitor_invocation_id
+                          AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
+                          AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued'""",
+                    (batch['tenant_id'], batch['task_id']))
+        proxy_tasks.settle_stop_in_tx(cursor, task)
+        conn.commit()
+    logger.warning(f'后端日志：企微代理提交被拒绝 batch={batch["id"]} code={code}')
+
+
+def _load_submission_recovery(group_key=None):
     from src.db.database import get_db_connection
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        try:
-            proxy_tasks.transition_batch_in_tx(
-                cursor, batch['tenant_id'], batch['id'], proxy_tasks.BATCH_FAILED,
-                cli_error=f'submit_rejected:{code}')
-        except proxy_tasks.ConversationServiceError as exc:
-            if exc.code != 'PROXY_BATCH_STATE_INVALID':
-                raise
-            conn.rollback()
-            return  # 并发下状态已变，不覆盖
-        # 会话停住待人工（提交确定性失败），其他会话继续；页面展示 cli_error
-        proxy_tasks.mark_target_halted_in_tx(
-            cursor, batch['tenant_id'], batch['task_id'], batch['session'],
-            f'submit_rejected:{code}')
-        if stop_task:
-            # 失权即停任务（契约 §6）：置 stop_requested，无 running 批时立即
-            # 收敛 stopped；位置与日志保留，恢复后由用户手动启动
+        query = f"""SELECT b.*, t.wecom_account_id, s.id AS target_id, s.monitor_scan
+                       FROM bs_wecom_proxy_tasks t
+                       JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=t.tenant_id AND s.task_id=t.id
+                       JOIN bs_wecom_proxy_batches b ON b.tenant_id=t.tenant_id
+                                                    AND b.task_id=t.id AND b.session=s.session
+                      WHERE t.status='running' AND NOT t.stop_requested AND s.status='halted'
+                        AND {proxy_tasks.SUBMIT_RECOVERY_BATCH_SQL}
+                        AND COALESCE((s.monitor_scan->>'retry_at')::double precision,0)<=%s"""
+        params = [list(proxy_tasks.IDEMPOTENCY_REJECT_REASONS), _recovery_clock()]
+        if group_key is not None:
+            query += ' AND t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
+            params.extend(group_key)
+        cursor.execute(query + ' ORDER BY b.updated_at,b.id', params)
+        return [dict(row) for row in cursor.fetchall()]
+
+
+async def _recover_submission(batch):
+    agent_allowed = await _agent_allowed(batch)
+    await asyncio.to_thread(_check_submission_recovery, batch, agent_allowed)
+
+
+def _submission_block_in_tx(cursor, candidate, agent_allowed):
+    """Reuse the Runner's authoritative tenant/profile policies without a Runner call."""
+    from src.config.settings import settings
+    from src.saas.models.enums import UserRole, UserStatus
+    from src.services.agent_runner.authorization import RunnerAuthorizer
+    from src.services.agent_runner.contracts import RunnerError
+
+    tenant_id = candidate['tenant_id']
+    cursor.execute('SELECT user_id,tenant_id,role,status FROM users WHERE user_id=%s', (candidate['user_id'],))
+    user = cursor.fetchone()
+    if not user or user['status'] != UserStatus.ACTIVE.value:
+        return 'USER_UNAUTHORIZED'
+    if user['role'] != UserRole.PLATFORM_ADMIN.value and user['tenant_id'] != tenant_id:
+        return 'TENANT_FORBIDDEN'
+    try:
+        RunnerAuthorizer._tenant(cursor, tenant_id)
+        RunnerAuthorizer._profile(cursor, candidate['agent_id'], dict(user), tenant_id)
+    except RunnerError as exc:
+        return exc.code
+    if not agent_allowed:
+        return 'AGENT_NOT_ALLOWED'
+    if not settings.deployment.private_cloud:
+        cursor.execute('SELECT credit_balance FROM tenants WHERE tenant_id=%s', (tenant_id,))
+        tenant = cursor.fetchone()
+        if not tenant:
+            return 'TENANT_UNAVAILABLE'
+        if tenant['credit_balance'] <= 0:
+            return 'CREDIT_BLOCKED'
+    return None
+
+
+def _check_submission_recovery(batch, agent_allowed):
+    from psycopg2.extras import Json
+    from src.db.database import get_db_connection
+
+    tenant_id, task_id = batch['tenant_id'], batch['task_id']
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        task = proxy_tasks._task_for_update(cursor, tenant_id, batch['user_id'], task_id)
+        if task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']:
+            return
+        proxy_tasks._lock_start(cursor, tenant_id, task['wecom_account_id'])
+        cursor.execute(
+            f"""SELECT b.*, s.monitor_scan FROM bs_wecom_proxy_task_sessions s
+                  JOIN bs_wecom_proxy_batches b ON b.task_id=s.task_id AND b.tenant_id=s.tenant_id
+                                               AND b.session=s.session
+                 WHERE s.tenant_id=%s AND s.id=%s AND s.task_id=%s AND b.id=%s
+                   AND s.status='halted' AND {proxy_tasks.SUBMIT_RECOVERY_BATCH_SQL}
+                   AND COALESCE((s.monitor_scan->>'retry_at')::double precision,0)<=%s
+                   FOR UPDATE OF s,b""",
+            (tenant_id, batch['target_id'], task_id, batch['id'],
+             list(proxy_tasks.IDEMPOTENCY_REJECT_REASONS), _recovery_clock()))
+        candidate = cursor.fetchone()
+        if not candidate:
+            return
+        code = _submission_block_in_tx(cursor, candidate, agent_allowed)
+        owned = proxy_tasks._running_session_owners(cursor, tenant_id, task['wecom_account_id'], task_id,
+                                                    [candidate['session']])
+        if not code and not owned:
             cursor.execute(
-                '''UPDATE bs_wecom_proxy_tasks SET stop_requested=TRUE,
-                       updated_at=CURRENT_TIMESTAMP WHERE id=%s AND tenant_id=%s''',
-                (batch['task_id'], batch['tenant_id']))
-            proxy_settlement._settle_stop_if_requested(cursor, batch['tenant_id'],
-                                                       batch['task_id'])
+                """SELECT 1 FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND session=%s AND id<>%s
+                    AND status IN ('pending','running','waiting','reconcile_hold') LIMIT 1""",
+                (tenant_id, candidate['session'], candidate['id']))
+            owned = cursor.fetchone()
+        if code or owned:
+            reason = proxy_tasks.SUBMIT_REJECTED_PREFIX + code if code else candidate['cli_error']
+            scan = proxy_tasks.make_retry_scan(candidate['monitor_scan'] or {}, reason, _recovery_clock(),
+                                               purpose='submission')
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_task_sessions SET halted_reason=%s,monitor_scan=%s,
+                       halted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=%s AND id=%s""",
+                (reason, Json(scan), tenant_id, batch['target_id']))
+            if reason != candidate['cli_error']:
+                cursor.execute('UPDATE bs_wecom_proxy_batches SET cli_error=%s WHERE id=%s',
+                               (reason, candidate['id']))
+        else:
+            accepted = _accepted_runner(cursor, candidate)
+            if candidate['runner_id'] and not accepted:
+                return
+            # Waiting Runners only need their original resume control. Other
+            # accepted Runners return to the normal running/settlement path.
+            status = (proxy_tasks.BATCH_RUNNING if accepted and not _runner_waiting_to_resume(accepted)
+                      else proxy_tasks.BATCH_PENDING)
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_batches SET status=%s,cli_error=NULL,finished_at=NULL,
+                       runner_id=%s,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=%s AND id=%s""",
+                (status, accepted['runner_id'] if accepted else None, tenant_id, candidate['id']))
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_task_sessions SET status='active',halted_reason=NULL,
+                       halted_at=NULL,monitor_scan=NULL,updated_at=CURRENT_TIMESTAMP
+                    WHERE tenant_id=%s AND id=%s""",
+                (tenant_id, batch['target_id']))
         conn.commit()
-    logger.error(f'后端日志：企微代理提交被确定性拒绝 batch={batch["id"]} code={code} '
-                 f'task_stopped={stop_task}')
 
 
 # ==================== 提交体（契约 §6 受信提交） ====================

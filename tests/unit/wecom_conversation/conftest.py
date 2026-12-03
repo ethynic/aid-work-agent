@@ -20,7 +20,7 @@ WECOM_TABLES = ("bs_wecom_scheduled_sends", "bs_wecom_proxy_batches", "bs_wecom_
 
 RECEIPT_TABLES = ("local_tool_invocations", "chat_sessions", "scheduled_tasks",
                   # P6 派发/核定测试直插的 Runner 行与权限行（按 tenant_id 清理）
-                  "user_agent_permissions", "subscriptions", "users", "agent_runners")
+                  "user_agent_permissions", "subscriptions", "users", "agent_runners", "tenants")
 
 
 def _cleanup_tenant(tenant_id: str) -> None:

@@ -315,6 +315,109 @@ export default {
       status: 'Status',
       idleReads: 'Idle Checks',
     },
+    recovery: {
+      taskWaiting: 'Waiting for Auto-Recovery',
+      targetWaiting: 'Waiting for Auto-Recovery',
+      probe: 'Check Now',
+      rebaseline: 'Resume from Latest Messages',
+      probeScheduled: 'A check is scheduled for the next monitoring cycle.',
+      rebaselineDone: 'The monitoring position was moved to the latest message.',
+      rebaselineConfirm: 'Move monitoring for "{name}" to the latest message? This skips unread messages between the old and new positions. Only newly received messages will be processed.',
+      nextRetryAt: 'Next automatic check {time}',
+      nextRound: 'Waiting for the next automatic check.',
+      startToResume: 'Start this task to resume automatic checks.',
+      stopping: 'This task is stopping. Automatic checks resume after you start it again.',
+      causes: {
+        wecomNotRunning: {
+          label: 'WeCom isn\'t running on the linked computer',
+          guide: 'Open WeCom on the linked computer and sign in.',
+        },
+        notLoggedIn: {
+          label: 'WeCom is signed out',
+          guide: 'Sign in to the original WeCom account on the linked computer.',
+        },
+        accountChanged: {
+          label: 'The signed-in WeCom account changed',
+          guide: 'Switch to the original WeCom account on the linked computer.',
+        },
+        versionUnsupported: {
+          label: 'This WeCom version isn\'t supported',
+          guide: 'Update the WeCom plugin, or switch to a supported WeCom version and run doctor.',
+        },
+        keyScan: {
+          label: 'The local chat database couldn\'t be unlocked',
+          guide: 'Restart WeCom on the linked computer, or run doctor --localdb to diagnose the local chat database.',
+        },
+        localDb: {
+          label: 'The local chat database is unavailable',
+          guide: 'Check WeCom and the local environment on the linked computer. Make sure the chat history opens.',
+        },
+        temporaryRead: {
+          label: 'Chat history is temporarily unavailable',
+          guide: 'Temporary read issues usually clear on their own. Check again in a moment.',
+        },
+        targetMissing: {
+          label: 'This conversation hasn\'t synced to the local database',
+          guide: 'Open the conversation on the linked computer so WeCom can sync its history.',
+        },
+        deviceOffline: {
+          label: 'The linked device is offline',
+          guide: 'Start Runtime and check the network connection on the linked computer.',
+        },
+        deviceUnavailable: {
+          label: 'The linked device is unavailable',
+          guide: 'Check the device is still linked in Device Management and Runtime is online on the linked computer.',
+        },
+        capability: {
+          label: 'The linked device can\'t read WeCom chats',
+          guide: 'Check the WeCom plugin is enabled, and update Runtime and the plugin on the linked computer.',
+        },
+        invalidRead: {
+          label: 'The chat history couldn\'t be read in full',
+          guide: 'Open the conversation on the linked computer, check its history has synced, and check for WeCom plugin updates.',
+        },
+        credit: {
+          label: 'The tenant has insufficient credits',
+          guide: 'Add credits in the console or contact your tenant admin. Pending messages will resume after credits are added.',
+        },
+        agentPermission: {
+          label: 'This user doesn\'t have access to the selected agent',
+          guide: 'Ask your tenant admin to restore access to this agent.',
+        },
+        tenantPermission: {
+          label: 'Tenant or member access is unavailable',
+          guide: 'Ask your tenant admin to check the tenant status and this account\'s membership.',
+        },
+        tenantExpired: {
+          label: 'The tenant has expired',
+          guide: 'Ask your tenant admin to renew the tenant.',
+        },
+        userPermission: {
+          label: 'The task owner isn\'t authorized',
+          guide: 'Ask your tenant admin to check the task owner\'s account and permissions.',
+        },
+        cursor: {
+          label: 'The local chat database changed and its read position is invalid',
+          guide: 'Switch back to the original chat database on the linked computer. If WeCom was reinstalled or history was cleared, choose Resume from Latest Messages.',
+        },
+        backlog: {
+          label: 'The conversation backlog exceeds the read limit',
+          guide: 'Wait for the next check, or choose Resume from Latest Messages to skip the older unread messages.',
+        },
+        content: {
+          label: 'A message exceeds the current read limit',
+          guide: 'Check for a WeCom plugin update on the linked computer, or choose Resume from Latest Messages.',
+        },
+        unknownSubmit: {
+          label: 'The service can\'t accept the auto-reply task right now',
+          guide: 'Ask your tenant admin to check the task settings and share error code {code}.',
+        },
+        unknownClient: {
+          label: 'This conversation can\'t be read right now',
+          guide: 'Check WeCom and Runtime on the linked computer. If the issue continues, share error code {code} with your admin.',
+        },
+      },
+    },
     targetStatus: {
       active: 'Monitored',
       halted: 'Halted',
@@ -443,7 +546,7 @@ export default {
       sessionInvalid: 'Invalid session selection. Please re-pick registered sessions from the local directory',
       noTargets: 'The task has no enabled session targets. Edit and add them first',
       baselineMissing: 'Session baseline read result missing. Not started',
-      batchOccupied: 'This session already has a pending batch; not creating another',
+      batchOccupied: 'This conversation has a pending read, send, or reply. Wait for it to finish and try again.',
       recoveryUnavailable: 'This session cannot be recovered for retry right now. See batch records',
       batchStateInvalid: 'Batch state does not allow this transition',
       backlogTooLarge: 'Session backlog exceeds the per-read limit (20 pages × 50 messages). Clear the backlog and retry',

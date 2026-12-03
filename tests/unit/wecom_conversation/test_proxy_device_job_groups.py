@@ -77,8 +77,8 @@ def test_stopped_task_running_batch_keeps_only_its_device_dispatch_job(tenant_id
     assert set(manager._load_wecom_proxy_groups()) == {group_b}
 
 
-def test_halted_only_group_ends_but_stop_request_still_settles(tenant_id):
-    """唯一目标停住后不空转；随后停止请求仍需一次监控轮把任务落 stopped。"""
+def test_halted_only_group_stays_scheduled_until_explicitly_stopped(tenant_id):
+    """唯一目标停住后继续调度，用户停止请求仍可结束任务。"""
     task, target = _started_task(tenant_id, DEVICE_A, 'account-a')
     group = (tenant_id, DEVICE_A, 'account-a')
     manager = ScheduledTaskManager()
@@ -89,7 +89,7 @@ def test_halted_only_group_ends_but_stop_request_still_settles(tenant_id):
         assert proxy_tasks.mark_target_halted_in_tx(
             cursor, tenant_id, task['id'], target['session'], 'test_halted')
         conn.commit()
-    assert manager._load_wecom_proxy_groups() == []
+    assert manager._load_wecom_proxy_groups() == [group]
 
     with get_db_connection() as conn:
         cursor = conn.cursor()

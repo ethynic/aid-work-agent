@@ -141,7 +141,7 @@ async def test_device_account_outage_sends_one_probe_and_leaves_other_device_rea
     await proxy_monitor.run_tick(group)
     assert await _empty_claim(auth)
 
-    recovery_clock(30)
+    recovery_clock(60)
     await proxy_monitor.run_tick(group)
     probe = await _claim_parallel_monitor(auth)
     assert await _empty_claim(auth)
@@ -186,24 +186,270 @@ async def test_historical_target_retries_from_its_original_cursor(scheduled, mon
 @pytest.mark.parametrize('code,data', [
     ('LOCALDB_UNAVAILABLE', {}), ('LOCALDB_UNAVAILABLE', {'reason': 'OTHER_TIMEOUT'}),
     ('VERSION_UNSUPPORTED', {}), ('KEY_SCAN_FAILED', {}), ('CURSOR_UNSUPPORTED', {}),
-    ('CONTENT_UNAVAILABLE', {}), ('TARGET_NOT_FOUND', {}),
+    ('CONTENT_UNAVAILABLE', {}), ('TARGET_NOT_FOUND', {}), ('UNRECOGNIZED_READ_ERROR', {}),
 ])
-async def test_permanent_read_failure_stays_halted(scheduled, recovery_clock, code, data):
+async def test_read_failure_stays_scheduled_until_original_cursor_recovers(scheduled, recovery_clock, code, data):
     group, auth = scheduled
     task = _start_parallel_monitor(scheduled, [_locator(3)])
     await proxy_monitor.run_tick(group)
     read = await _claim_parallel_monitor(auth)
     await _result(auth, read, success=False, effect='none', code=code, data=data)
     await proxy_monitor.run_tick(group)
-    recovery_clock(120)
+    target = _target(group, task)
+    assert target['status'] == 'halted' and target['halted_reason'] == code
+    assert group in ScheduledTaskManager()._load_wecom_proxy_groups()
+    delay = 600 if code == 'KEY_SCAN_FAILED' else 60
+    recovery_clock(delay - 1)
     await proxy_monitor.run_tick(group)
-    assert _target(group, task)['halted_reason'] == code
-    assert group not in ScheduledTaskManager()._load_wecom_proxy_groups()
     assert await _empty_claim(auth)
+    recovery_clock(1)
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    assert probe['arguments']['cursor'] == target['wb1_cursor']
+    await _parallel_read_result(auth, probe, 'wb1.healthy', 102)
+    await proxy_monitor.run_tick(group)
+    recovered = _target(group, task)
+    assert recovered['status'] == 'active' and recovered['halted_reason'] is None
+    assert [batch['batch_end_msg_id'] for batch in _batches(group, task)] == [102]
 
 
 @pytest.mark.asyncio
-async def test_historical_recovery_rejects_wrong_account_and_halts_on_new_source(scheduled):
+async def test_key_scan_pause_wakes_after_runtime_heartbeat_changes(scheduled, recovery_clock, monkeypatch):
+    group, auth = scheduled
+    task = _start_parallel_monitor(scheduled, [_locator(3)])
+    device = {**auth, 'runtime_version': '2.0.0'}
+    monkeypatch.setattr(proxy_api, '_task_device', AsyncMock(return_value=(device, None)))
+    await proxy_monitor.run_tick(group)
+    read = await _claim_parallel_monitor(auth)
+    await _result(auth, read, success=False, effect='none', code='KEY_SCAN_FAILED', data={})
+    await proxy_monitor.run_tick(group)
+    assert _target(group, task)['halted_reason'] == 'KEY_SCAN_FAILED'
+    recovery_clock(9)
+    await proxy_monitor.run_tick(group)
+    assert await _empty_claim(auth)
+    device['runtime_version'] = '2.0.1'
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    assert probe['arguments']['cursor'] == read['arguments']['cursor']
+    await _parallel_read_result(auth, probe, 'wb1.after-upgrade', 101)
+    await proxy_monitor.run_tick(group)
+    assert _target(group, task)['status'] == 'active'
+    assert [batch['batch_end_msg_id'] for batch in _batches(group, task)] == [101]
+
+
+@pytest.mark.asyncio
+async def test_short_fault_repeats_then_refreshes_reason_on_next_probe(scheduled, recovery_clock):
+    group, auth = scheduled
+    task = _start_parallel_monitor(scheduled, [_locator(3)])
+    for index, code in enumerate(('WECOM_NOT_FOUND', 'WECOM_NOT_FOUND', 'NOT_LOGGED_IN')):
+        await proxy_monitor.run_tick(group)
+        read = await _claim_parallel_monitor(auth)
+        await _result(auth, read, success=False, effect='none', code=code, data={})
+        await proxy_monitor.run_tick(group)
+        target = _target(group, task)
+        assert target['status'] == ('active' if index == 0 else 'halted')
+        assert target['halted_reason'] == (None if index == 0 else code)
+        recovery_clock(30)
+
+
+@pytest.mark.asyncio
+async def test_owner_conflict_clears_retry_scan_without_rebaselining_saved_cursor(scheduled, recovery_clock):
+    group, auth = scheduled
+    tenant_id, _, account = group
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+    original = _target(group, task)
+    await proxy_monitor.run_tick(group)
+    initial = await _claim_parallel_monitor(auth)
+    await _result(auth, initial, success=False, effect='none', code='TIMEOUT', data={})
+    await proxy_monitor.run_tick(group)
+    paused, = _execute('SELECT monitor_scan FROM bs_wecom_proxy_task_sessions WHERE id=%s', (original['id'],))
+    assert paused['monitor_scan']['purpose'] == 'inbound'
+    assert _target(group, task)['halted_reason'] == 'TIMEOUT'
+
+    # The halted task released the conversation. Another bound device can take
+    # ownership while the original monitor is still waiting to retry.
+    successor_device = str(uuid4())
+    _execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash) VALUES (%s,%s,%s,%s)',
+             (successor_device, tenant_id, USER, successor_device))
+    _register(tenant_id, locator, device=successor_device)
+    successor = _create(tenant_id, [locator], device=successor_device)
+    proxy_tasks.complete_start(tenant_id, USER, successor['id'], device_id=successor_device,
+                               self_user_id=account, baselines={locator: _baseline(110, 'wb1.successor')})
+    recovery_clock(60)
+    await proxy_monitor.run_tick(group)
+    assert await _empty_claim(auth)
+    cleared, = _execute('SELECT monitor_scan FROM bs_wecom_proxy_task_sessions WHERE id=%s', (original['id'],))
+    assert cleared['monitor_scan'] is None
+    blocked = _target(group, task)
+    assert blocked['halted_reason'] == 'TIMEOUT'
+    assert blocked['wb1_cursor'] == original['wb1_cursor']
+    assert blocked['processed_position'] == original['processed_position']
+
+    assert proxy_tasks.request_stop(tenant_id, USER, successor['id'])['status'] == 'stopped'
+    await proxy_monitor.run_tick(group)
+    recovered = await _claim_parallel_monitor(auth)
+    assert recovered['arguments']['cursor'] == original['wb1_cursor']
+    await _parallel_read_result(auth, recovered, 'wb1.recovered', 101, 110)
+    await proxy_monitor.run_tick(group)
+    batch, = _batches(group, task)
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
+    assert _target(group, task)['processed_position'] == original['processed_position']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_for_edit', [False, True])
+async def test_probe_and_rebaseline_recover_same_target_via_api(scheduled, monkeypatch, stopped_for_edit):
+    from types import SimpleNamespace
+
+    group, auth = scheduled
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+    initial = _target(group, task)
+    monkeypatch.setattr(proxy_api, '_current_user_and_tenant', AsyncMock(return_value=(group[0], USER)))
+    await proxy_monitor.run_tick(group)
+    read = await _claim_parallel_monitor(auth)
+    await _result(auth, read, success=False, effect='none', code='CURSOR_STALE', data={})
+    await proxy_monitor.run_tick(group)
+    summary = proxy_tasks.list_tasks(group[0], USER)[0]['monitor_retry']
+    assert summary['category'] == 'cursor_invalid' and summary['next_retry_at']
+    assert proxy_tasks.get_task_detail(group[0], USER, task['id'])['targets'][0]['recovery_actions'] == [
+        'probe', 'rebaseline']
+    assert await _empty_claim(auth)
+
+    probe_request = SimpleNamespace(body=AsyncMock(return_value=b'{"mode":"probe"}'))
+    response = await proxy_api.recover_proxy_target(task['id'], initial['id'], probe_request)
+    assert response.status_code == 200
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    assert probe['arguments']['cursor'] == initial['wb1_cursor']
+    await _result(auth, probe, success=False, effect='none', code='CURSOR_STALE', data={})
+    await proxy_monitor.run_tick(group)
+
+    read_baseline = AsyncMock(return_value=({
+        'self_user_id': ACCOUNT, 'source_generation': 'gen-new', 'cursor': 'wb1.fresh',
+        'sessions': [{'session': locator, 'messages': [{'msg_id': 301}]}]}, None))
+    monkeypatch.setattr(proxy_api, '_read_sessions_call', read_baseline)
+    if stopped_for_edit:
+        assert (await proxy_api.stop_proxy_task(task['id'], object())).status_code == 200
+        edit = SimpleNamespace(json=AsyncMock(return_value={'title': '编辑后的任务'}))
+        assert (await proxy_api.edit_proxy_task(task['id'], edit)).status_code == 200
+        read_baseline.assert_not_awaited()
+        unchanged = _target(group, task)
+        assert unchanged['halted_reason'] == 'CURSOR_STALE'
+        assert unchanged['wb1_cursor'] == initial['wb1_cursor']
+        assert unchanged['processed_position'] == initial['processed_position']
+        assert unchanged['recovery_actions'] == ['rebaseline']
+    rebaseline_request = SimpleNamespace(body=AsyncMock(return_value=b'{"mode":"rebaseline"}'))
+    response = await proxy_api.recover_proxy_target(task['id'], initial['id'], rebaseline_request)
+    assert response.status_code == 200
+    assert 'cursor' not in read_baseline.await_args.args[3]
+    assert read_baseline.await_args.kwargs['monitor_account'] == ACCOUNT
+    target = _target(group, task)
+    assert target['id'] == initial['id'] and target['web_session_id'] == initial['web_session_id']
+    assert target['status'] == 'active' and target['wb1_cursor'] == 'wb1.fresh'
+    assert target['processed_position'] == 301 and target['source_generation'] == 'gen-new'
+    assert _batches(group, task) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('legacy_send_halt', [False, True])
+async def test_rebaseline_keeps_failed_history_without_reusing_its_message_ids(
+        scheduled, monkeypatch, legacy_send_halt):
+    from types import SimpleNamespace
+
+    group, auth = scheduled
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+    original = _target(group, task)
+    await proxy_monitor.run_tick(group)
+    read = await _claim_parallel_monitor(auth)
+    await _parallel_read_result(auth, read, 'wb1.previous-source', 101)
+    await proxy_monitor.run_tick(group)
+    old, = _batches(group, task)
+    runner_id = _insert_runner(group[0], original['web_session_id'], status='failed')
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE bs_wecom_proxy_batches SET retry_count=1 WHERE id=%s', (old['id'],))
+        proxy_tasks.transition_batch_in_tx(cursor, group[0], old['id'], 'running', runner_id=runner_id)
+        conn.commit()
+    proxy_settlement.adjudicate_batch(proxy_tasks.get_batch(group[0], old['id']))
+    failed = _batches(group, task)[0]
+    assert failed['status'] == 'failed' and failed['cli_error'] == 'runner_failed_after_retry'
+    if legacy_send_halt:
+        with get_db_connection() as conn:
+            assert proxy_tasks.mark_target_halted_in_tx(
+                conn.cursor(), group[0], task['id'], locator, failed['cli_error'])
+            conn.commit()
+
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    await _result(auth, probe, success=False, effect='none', code='CURSOR_UNSUPPORTED', data={})
+    await proxy_monitor.run_tick(group)
+    halted = _target(group, task)
+    assert halted['halted_reason'] == (failed['cli_error'] if legacy_send_halt else 'CURSOR_UNSUPPORTED')
+    assert halted['monitor_retry']['reason'] == 'CURSOR_UNSUPPORTED'
+    assert halted['recovery_actions'] == ['probe', 'rebaseline']
+    assert proxy_tasks.list_tasks(group[0], USER)[0]['monitor_retry']['reason'] == 'CURSOR_UNSUPPORTED'
+
+    monkeypatch.setattr(proxy_api, '_current_user_and_tenant', AsyncMock(return_value=(group[0], USER)))
+    monkeypatch.setattr(proxy_api, '_read_sessions_call', AsyncMock(return_value=({
+        'self_user_id': ACCOUNT, 'source_generation': 'gen-new', 'cursor': 'wb1.new-baseline',
+        'sessions': [{'session': locator, 'messages': [{'msg_id': 90}]}]}, None)))
+    request = SimpleNamespace(body=AsyncMock(return_value=b'{"mode":"rebaseline"}'))
+    response = await proxy_api.recover_proxy_target(task['id'], original['id'], request)
+    assert response.status_code == 200
+    assert _target(group, task)['processed_position'] == 90
+
+    await proxy_monitor.run_tick(group)
+    idle = await _claim_parallel_monitor(auth)
+    assert idle['arguments']['cursor'] == 'wb1.new-baseline'
+    await _result(auth, idle, success=True, effect='none', data={
+        'self_user_id': ACCOUNT, 'source_generation': 'gen-new', 'cursor': 'wb1.new-idle',
+        'sessions': [{'session': locator, 'messages': []}]})
+    await proxy_monitor.run_tick(group)
+    assert _target(group, task)['wb1_cursor'] == 'wb1.new-idle'
+
+    await proxy_monitor.run_tick(group)
+    new_read = await _claim_parallel_monitor(auth)
+    assert new_read['arguments']['cursor'] == 'wb1.new-idle'
+    await _result(auth, new_read, success=True, effect='none', data={
+        'self_user_id': ACCOUNT, 'source_generation': 'gen-new', 'cursor': 'wb1.new-message',
+        'sessions': [{'session': locator, 'messages': [
+            {'msg_id': 101, 'side': 'peer', 'kind': 'text', 'text': '新库中的消息'}]}]})
+    await proxy_monitor.run_tick(group)
+    prior, pending = _batches(group, task)
+    assert prior == failed
+    assert pending['status'] == 'pending' and pending['retry_count'] == 0
+    assert pending['input_snapshot']['source_generation'] == 'gen-new'
+    assert [entry['msg_id'] for entry in pending['input_snapshot']['messages']] == [101]
+
+
+@pytest.mark.asyncio
+async def test_rebaseline_does_not_displace_new_running_owner(scheduled, monkeypatch):
+    from types import SimpleNamespace
+    import json
+
+    group, _auth = scheduled
+    locator = _locator(3)
+    original = _start_parallel_monitor(scheduled, [locator])
+    target = _target(group, original)
+    _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason='CURSOR_STALE' WHERE id=%s",
+             (target['id'],))
+    successor = _create(group[0], [locator], device=group[1])
+    proxy_tasks.complete_start(group[0], USER, successor['id'], device_id=group[1], self_user_id=ACCOUNT,
+                               baselines={locator: _baseline()})
+    monkeypatch.setattr(proxy_api, '_current_user_and_tenant', AsyncMock(return_value=(group[0], USER)))
+    baseline = AsyncMock()
+    monkeypatch.setattr(proxy_api, '_baseline_read', baseline)
+    request = SimpleNamespace(body=AsyncMock(return_value=b'{"mode":"rebaseline"}'))
+    response = await proxy_api.recover_proxy_target(original['id'], target['id'], request)
+    assert response.status_code == 409 and json.loads(response.body)['code'] == 'PROXY_SESSION_OWNED'
+    baseline.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_historical_recovery_rejects_wrong_account_and_halts_on_new_source(scheduled, recovery_clock):
     group, auth = scheduled
     locator = _locator(3)
     task = _start_parallel_monitor(scheduled, [locator])
@@ -211,7 +457,7 @@ async def test_historical_recovery_rejects_wrong_account_and_halts_on_new_source
     _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted', halted_reason='WECOM_NOT_FOUND' WHERE id=%s",
              (original['id'],))
 
-    for account, generation, error in [('different-account', 'gen-1', 'WECOM_NOT_FOUND'),
+    for account, generation, error in [('different-account', 'gen-1', 'IDENTITY_UNCONFIRMED'),
                                        (ACCOUNT, 'different-generation', 'CURSOR_STALE')]:
         await proxy_monitor.run_tick(group)
         read = await _claim_parallel_monitor(auth)
@@ -225,7 +471,8 @@ async def test_historical_recovery_rejects_wrong_account_and_halts_on_new_source
         assert target['wb1_cursor'] == original['wb1_cursor']
         assert target['processed_position'] == original['processed_position']
         assert _batches(group, task) == []
-    assert group not in ScheduledTaskManager()._load_wecom_proxy_groups()
+        recovery_clock(60)
+    assert group in ScheduledTaskManager()._load_wecom_proxy_groups()
 
 
 @pytest.mark.asyncio

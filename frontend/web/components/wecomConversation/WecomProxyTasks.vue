@@ -32,7 +32,13 @@
           <div class="table-scroll-wrapper">
             <BaseTable :columns="taskColumns" :data="tasks" row-key="id" table-fixed>
               <template #status="{ row }">
-                <BaseBadge :intent="statusBadge(row as WecomProxyTask).intent">{{ statusBadge(row as WecomProxyTask).label }}</BaseBadge>
+                <template v-if="showsRecoverySummary(row as WecomProxyTask)">
+                  <BaseBadge intent="warning">{{ $t('wecom.proxy.recovery.taskWaiting') }}</BaseBadge>
+                  <span class="mt-1 block text-xs text-muted [overflow-wrap:anywhere]" data-testid="task-recovery-reason">
+                    {{ recoveryReason(row.monitor_retry) }}
+                  </span>
+                </template>
+                <BaseBadge v-else :intent="statusBadge(row as WecomProxyTask).intent">{{ statusBadge(row as WecomProxyTask).label }}</BaseBadge>
               </template>
               <template #title="{ row }">
                 <span class="block truncate text-sm font-medium text-default">{{ row.title }}</span>
@@ -144,18 +150,40 @@
               <h3 class="text-sm font-semibold text-default m-0 mb-3">{{ $t('wecom.proxy.targetsTitle', { count: activeTargets.length }) }}</h3>
               <div class="table-scroll-wrapper">
                 <BaseTable :columns="targetColumns" :data="detailTask.targets || []" row-key="id" table-fixed
-                  class="[&_th]:px-2 [&_td]:px-2">
+                  class="[&_th]:px-2 [&_td]:px-2"
+                  :class="hasRecoveryDetails ? '[&_th:first-child]:w-[27%] [&_th:last-child]:w-[18%] [&_td]:align-top [&_td]:py-2' : ''">
                   <template #conversation_name="{ row }">
                     <span class="text-sm text-default [overflow-wrap:anywhere]">{{ targetName(row as WecomProxyTarget) }}</span>
                   </template>
                   <template #status="{ row }">
-                    <BaseBadge :intent="targetBadge(row.status).intent">{{ targetBadge(row.status).label }}</BaseBadge>
+                    <div v-if="row.monitor_retry" class="space-y-1 text-left [overflow-wrap:anywhere]">
+                      <BaseBadge intent="warning">
+                        {{ detailTask.status === 'running' && !detailTask.stop_requested
+                          ? $t('wecom.proxy.recovery.targetWaiting') : $t('wecom.proxy.targetStatus.halted') }}
+                      </BaseBadge>
+                      <p class="m-0 text-sm font-medium text-default">{{ recoveryReason(row.monitor_retry) }}</p>
+                      <p class="m-0 text-xs text-muted">{{ recoveryGuide(row.monitor_retry) }}</p>
+                      <p v-if="detailTask.status !== 'deleted'" class="m-0 text-xs text-muted" data-testid="target-next-probe">
+                        {{ recoverySchedule(detailTask, row.monitor_retry) }}
+                      </p>
+                      <div class="flex flex-wrap gap-1">
+                        <BaseButton v-if="canRecover(detailTask, row as WecomProxyTarget, 'probe')" size="sm" intent="secondary"
+                          class="!h-auto min-h-8 max-w-full !whitespace-normal py-1 [overflow-wrap:anywhere]"
+                          :disabled="actionPending(detailTask.id)" :data-testid="`probe-target-${row.id}`"
+                          @click="recoverTarget(detailTask, row as WecomProxyTarget, 'probe')">{{ $t('wecom.proxy.recovery.probe') }}</BaseButton>
+                        <BaseButton v-if="canRecover(detailTask, row as WecomProxyTarget, 'rebaseline')" size="sm" intent="secondary"
+                          class="!h-auto min-h-8 max-w-full !whitespace-normal py-1 [overflow-wrap:anywhere]"
+                          :disabled="actionPending(detailTask.id)" :data-testid="`rebaseline-target-${row.id}`"
+                          @click="recoverTarget(detailTask, row as WecomProxyTarget, 'rebaseline')">{{ $t('wecom.proxy.recovery.rebaseline') }}</BaseButton>
+                      </div>
+                    </div>
+                    <BaseBadge v-else :intent="targetBadge(row.status).intent">{{ targetBadge(row.status).label }}</BaseBadge>
                     <div v-if="row.opening_send_status" class="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
                       {{ $t('wecom.proxy.openingSend', { label: openingStatusLabel(row.opening_send_status, detailTask.status === 'running') }) }}
                       <span v-if="row.opening_send_error"> · {{ row.opening_send_error }}</span>
                       <span v-if="row.opening_send_error && row.opening_send_invocation_id" class="block">{{ $t('wecom.proxy.invocationId', { id: row.opening_send_invocation_id }) }}</span>
                     </div>
-                    <span v-if="row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.halted_reason }}</span>
+                    <span v-if="!row.monitor_retry && row.halted_reason" class="block text-xs text-warning-700 mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ row.halted_reason }}</span>
                   </template>
                   <template #idle_read_count="{ row }">{{ row.idle_read_count ?? 0 }}</template>
                   <template #empty>{{ $t('wecom.proxy.emptyTargets') }}</template>
@@ -340,7 +368,7 @@
       </template>
     </BaseModal>
 
-    <!-- ==================== 操作确认（停止 / 删除） ==================== -->
+    <!-- ==================== 操作确认 ==================== -->
     <BaseModal :model-value="!!confirmState" :title="confirmState?.title || $t('wecom.proxy.confirm.defaultTitle')" size="sm" accessible :show-fullscreen="false"
       @update:model-value="v => { if (!v) confirmState = null }">
       <p class="text-sm text-default m-0" data-testid="confirm-message">{{ confirmState?.message }}</p>
@@ -370,7 +398,8 @@ import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
   createProxyTask, deleteProxyTask, editProxyTask, getProxyTask, listProxyTasks,
-  proxyErrorText, startProxyTask, stopProxyTask,
+  proxyErrorText, recoverProxyTarget, startProxyTask, stopProxyTask,
+  type ProxyMonitorRetry, type ProxyRecoveryMode,
   type ProxyBatchEndJson, type ProxyBatchReply, type ProxyBatchUnanswered,
   type WecomProxyBatch, type WecomProxyTask, type WecomProxyTarget,
 } from '@/api/wecomProxy'
@@ -420,6 +449,7 @@ const includeDeleted = ref(false)
 const LIST_PAGE_SIZE = 50
 const hasMoreTasks = ref(false)
 let listSeq = 0
+let listSnapshot = 0
 const actionIds = ref(new Set<number>())
 const startingId = ref<number | null>(null)
 function actionPending(id: number): boolean { return actionIds.value.has(id) }
@@ -430,7 +460,7 @@ function markAction(id: number, on: boolean) {
 }
 
 const taskColumns = computed<TableColumn[]>(() => [
-  { key: 'status', label: t('wecom.proxy.cols.status'), width: '92px' },
+  { key: 'status', label: t('wecom.proxy.cols.status'), width: tasks.value.some(showsRecoverySummary) ? '180px' : '92px' },
   { key: 'title', label: t('wecom.proxy.cols.title') },
   { key: 'agent_name', label: t('wecom.proxy.cols.agent'), width: '172px', tooltip: row => agentName(row.agent_id) },
   { key: 'last_checked_at', label: t('wecom.proxy.cols.lastChecked'), width: '176px' },
@@ -446,6 +476,7 @@ async function loadList() {
     const value = await listProxyTasks({ includeDeleted: includeDeleted.value,
       limit: LIST_PAGE_SIZE, offset: 0 })
     if (seq !== listSeq) return
+    listSnapshot++
     tasks.value = value.tasks || []
     hasMoreTasks.value = tasks.value.length === LIST_PAGE_SIZE
   } catch (error) {
@@ -483,6 +514,10 @@ function reload() {
   if (detailId.value) void loadDetail()
 }
 
+function showsRecoverySummary(task: WecomProxyTask): boolean {
+  return task.status === 'running' && !task.stop_requested && !!task.monitor_retry
+}
+
 function statusBadge(task: WecomProxyTask): { label: string; intent: 'success' | 'warning' | 'neutral' } {
   if (task.status === 'running') return { label: t('wecom.proxy.status.running'), intent: 'success' }
   if (task.status === 'deleted') return { label: t('wecom.proxy.status.deleted'), intent: 'neutral' }
@@ -508,6 +543,7 @@ const confirmState = ref<{
   message: string
   intent: 'primary' | 'danger'
   taskId: number
+  viewVersion?: number
   action: () => Promise<void>
 } | null>(null)
 
@@ -540,13 +576,22 @@ function askDelete(task: WecomProxyTask) {
 async function runConfirmed() {
   const current = confirmState.value
   confirmState.value = null
-  if (!current) return
-  markAction(current.taskId, true)
+  if (current) await runTaskAction(current.taskId, current.action, current.viewVersion)
+}
+
+async function runTaskAction(taskId: number, action: () => Promise<void>, viewVersion?: number) {
+  if (actionPending(taskId) || (viewVersion !== undefined && viewVersion !== detailViewVersion)) return
+  markAction(taskId, true)
   actionError.value = ''
   try {
-    await current.action()
-  } catch (error) { actionError.value = proxyErrorText(error) }
-  finally { markAction(current.taskId, false) }
+    await action()
+  } catch (error) {
+    if (viewVersion === undefined || viewVersion === detailViewVersion) {
+      actionError.value = proxyErrorText(error, viewVersion !== undefined)
+    }
+  } finally {
+    markAction(taskId, false)
+  }
 }
 
 /** 操作成功后刷新：列表必刷；操作对象在详情视图时同步重查详情。 */
@@ -567,6 +612,8 @@ const DETAIL_POLL_INTERVAL_MS = 10_000
 const BATCH_PAGE_SIZE = 50
 const batchesHasMore = ref(false)
 let detailSeq = 0
+let detailViewVersion = 0
+let detailListSnapshot = 0
 
 function openDetail(id: number) {
   router.push({ query: { ...route.query, task: String(id) } })
@@ -580,6 +627,7 @@ async function loadDetail() {
   const id = detailId.value
   if (!id) return
   const seq = ++detailSeq
+  const snapshotAtRequest = listSnapshot
   detailLoading.value = true
   try {
     const value = await getProxyTask(Number(id), { batchLimit: BATCH_PAGE_SIZE })
@@ -593,6 +641,7 @@ async function loadDetail() {
     const older = hasMore && oldest && previous.some(batch => batch.id === oldest.id)
       ? previous.filter(batch => batch.id < oldest.id)
       : []
+    detailListSnapshot = snapshotAtRequest
     detailTask.value = { ...task, batches: [...latest, ...older] }
     if (!older.length) batchesHasMore.value = hasMore
     detailError.value = ''
@@ -629,6 +678,19 @@ async function loadMoreBatches() {
   }
 }
 watch(detailId, id => {
+  // An older detail request must not replace a successfully refreshed list row.
+  const previous = detailTask.value
+  if (previous && previous.monitor_retry !== undefined && detailListSnapshot === listSnapshot) {
+    const listed = tasks.value.find(task => task.id === previous.id)
+    if (listed) {
+      listed.status = previous.status
+      listed.stop_requested = previous.stop_requested
+      listed.monitor_retry = previous.monitor_retry
+    }
+  }
+  detailViewVersion++
+  actionError.value = ''
+  if (confirmState.value?.viewVersion !== undefined) confirmState.value = null
   detailSeq++
   detailTask.value = null
   detailLoading.value = false
@@ -650,11 +712,104 @@ watch(canPollDetail, (enabled, _, onCleanup) => {
 const activeTargets = computed(() => (detailTask.value?.targets || []).filter(item => item.status === 'active'))
 const hasStartableTarget = computed(() => (detailTask.value?.targets || []).some(item => item.startable ?? item.status === 'active'))
 
-const targetColumns = computed(() => [
+const hasRecoveryDetails = computed(() => !!detailTask.value?.targets?.some(item => item.monitor_retry))
+const targetColumns = computed<TableColumn[]>(() => [
   { key: 'conversation_name', label: t('wecom.proxy.targetCols.conversation') },
-  { key: 'status', label: t('wecom.proxy.targetCols.status'), width: '106px' },
-  { key: 'idle_read_count', label: t('wecom.proxy.targetCols.idleReads'), width: '100px', tdAlign: 'center' as const },
+  { key: 'status', label: t('wecom.proxy.targetCols.status'), width: hasRecoveryDetails.value ? undefined : '106px' },
+  { key: 'idle_read_count', label: t('wecom.proxy.targetCols.idleReads'),
+    width: hasRecoveryDetails.value ? undefined : '100px', tdAlign: 'center' },
 ])
+
+const RECOVERY_CAUSES: Record<string, string> = {
+  WECOM_NOT_FOUND: 'wecomNotRunning',
+  NOT_LOGGED_IN: 'notLoggedIn',
+  IDENTITY_UNCONFIRMED: 'accountChanged',
+  PROXY_ACCOUNT_MISMATCH: 'accountChanged',
+  VERSION_UNSUPPORTED: 'versionUnsupported',
+  KEY_SCAN_FAILED: 'keyScan',
+  LOCALDB_UNAVAILABLE: 'localDb',
+  SNAPSHOT_UNSTABLE: 'temporaryRead',
+  VERSION_PROBE_TIMEOUT: 'temporaryRead',
+  EXECUTION_UNKNOWN: 'temporaryRead',
+  TIMEOUT: 'temporaryRead',
+  TARGET_NOT_FOUND: 'targetMissing',
+  DEVICE_UNAVAILABLE: 'deviceUnavailable',
+  DEVICE_OFFLINE: 'deviceOffline',
+  LOCAL_DEVICE_OFFLINE: 'deviceOffline',
+  LOCAL_DEVICE_NOT_READY: 'deviceUnavailable',
+  PROXY_CAPABILITY_MISSING: 'capability',
+  LOCAL_DEVICE_UNSUPPORTED: 'capability',
+  PROXY_READ_INVALID: 'invalidRead',
+  PROXY_CURSOR_MISSING: 'invalidRead',
+  PROXY_READ_FAILED: 'invalidRead',
+  'submit_rejected:CREDIT_BLOCKED': 'credit',
+  'submit_rejected:AGENT_NOT_ALLOWED': 'agentPermission',
+  'submit_rejected:PROFILE_FORBIDDEN': 'agentPermission',
+  'submit_rejected:TENANT_FORBIDDEN': 'tenantPermission',
+  'submit_rejected:TENANT_UNAVAILABLE': 'tenantPermission',
+  'submit_rejected:TENANT_EXPIRED': 'tenantExpired',
+  'submit_rejected:USER_UNAUTHORIZED': 'userPermission',
+  CURSOR_STALE: 'cursor',
+  CURSOR_UNSUPPORTED: 'cursor',
+  PROXY_BACKLOG_TOO_LARGE: 'backlog',
+  CONTENT_UNAVAILABLE: 'content',
+}
+
+function recoveryCause(retry: ProxyMonitorRetry) {
+  if (Object.prototype.hasOwnProperty.call(RECOVERY_CAUSES, retry.reason)) return RECOVERY_CAUSES[retry.reason]
+  return retry.reason.startsWith('submit_rejected:') ? 'unknownSubmit' : 'unknownClient'
+}
+
+function recoveryReason(retry: ProxyMonitorRetry) {
+  return t('wecom.proxy.recovery.causes.' + recoveryCause(retry) + '.label')
+}
+
+function recoveryGuide(retry: ProxyMonitorRetry) {
+  return t('wecom.proxy.recovery.causes.' + recoveryCause(retry) + '.guide', { code: retry.reason })
+}
+
+function recoverySchedule(task: WecomProxyTask, retry: ProxyMonitorRetry) {
+  if (task.status === 'stopped') return t('wecom.proxy.recovery.startToResume')
+  if (task.stop_requested) return t('wecom.proxy.recovery.stopping')
+  if (retry.next_retry_at && !Number.isNaN(Date.parse(retry.next_retry_at))) {
+    return t('wecom.proxy.recovery.nextRetryAt', { time: formatTime(retry.next_retry_at) })
+  }
+  return t('wecom.proxy.recovery.nextRound')
+}
+
+function canRecover(task: WecomProxyTask, target: WecomProxyTarget, mode: ProxyRecoveryMode) {
+  return target.status === 'halted' && task.status !== 'deleted'
+    && !(task.status === 'running' && task.stop_requested)
+    && (mode !== 'probe' || task.status === 'running') && !!target.recovery_actions?.includes(mode)
+}
+
+function recoverTarget(task: WecomProxyTask, target: WecomProxyTarget, mode: ProxyRecoveryMode) {
+  if (actionPending(task.id) || !canRecover(task, target, mode)) return
+  const viewVersion = detailViewVersion
+  const action = async () => {
+    const currentTask = detailTask.value
+    const currentTarget = currentTask?.targets?.find(item => item.id === target.id)
+    if (!currentTask || !currentTarget || !canRecover(currentTask, currentTarget, mode)) return
+    await recoverProxyTarget(task.id, target.id, mode)
+    if (viewVersion === detailViewVersion) {
+      toast.success(t(mode === 'probe' ? 'wecom.proxy.recovery.probeScheduled' : 'wecom.proxy.recovery.rebaselineDone'))
+    }
+    await reloadAfterAction(task.id)
+  }
+
+  if (mode === 'probe') {
+    void runTaskAction(task.id, action, viewVersion)
+    return
+  }
+  confirmState.value = {
+    title: t('wecom.proxy.recovery.rebaseline'),
+    message: t('wecom.proxy.recovery.rebaselineConfirm', { name: targetName(target) }),
+    intent: 'danger',
+    taskId: task.id,
+    viewVersion,
+    action,
+  }
+}
 
 function targetBadge(status: string): { label: string; intent: 'success' | 'warning' | 'neutral' } {
   const keys: Record<string, string> = { active: 'wecom.proxy.targetStatus.active', halted: 'wecom.proxy.targetStatus.halted' }
@@ -961,10 +1116,12 @@ onActivated(() => {
 })
 onDeactivated(() => {
   detailPageActive.value = false
+  detailViewVersion++
+  if (confirmState.value?.viewVersion !== undefined) confirmState.value = null
   detailSeq++
   detailLoading.value = false
 })
 onUnmounted(() => {
-  listSeq++; detailSeq++; directorySeq++
+  listSeq++; detailSeq++; directorySeq++; detailViewVersion++
 })
 </script>
