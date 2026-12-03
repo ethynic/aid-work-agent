@@ -150,5 +150,17 @@
   "webc.attachment_invalid_file_id": "附件 file_id 无效",
   "webc.unsupported_file_type": "不支持的文件类型",
   "webc.file_too_large": "文件过大，最大支持 20MB",
-  "webc.default_attachment_name": "附件"
+  "webc.default_attachment_name": "附件",
+  "runner.progress.plan_created": "📋 执行计划已创建",
+  "runner.progress.skill_loaded": "📦 已加载技能: {name}",
+  "runner.progress.skill_execute_done": "✅ 技能「{name}」执行完成: {preview}",
+  "runner.progress.skill_execute_failed": "❌ 技能「{name}」执行失败: {preview}",
+  "runner.progress.clarify_needed": "❓ 需要澄清: {question}...",
+  "runner.progress.checkout_done": "📎 检出会话文件: {preview}",
+  "runner.progress.checkout_failed": "❌ 检出会话文件: {preview}",
+  "runner.progress.delegate_started": "🚀 正在调用{name}子智能体处理任务...",
+  "runner.progress.delegate_done": "✅ {name}子智能体任务完成: {preview}...",
+  "runner.progress.delegate_failed": "❌ {name}子智能体任务失败: {preview}...",
+  "runner.progress.unknown_error": "未知错误",
+  "runner.progress.checkout_failed_error": "检出失败"
 }

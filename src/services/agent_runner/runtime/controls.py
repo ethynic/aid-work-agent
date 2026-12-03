@@ -18,6 +18,22 @@ class ControlToolAdapter:
         self.durable_owner = durable_owner
         self.attachments = attachments
 
+    def _locale(self) -> str:
+        """进度文案语言：Runner 无 HTTP 链路，按 agent 默认链解析后显式传给 t()。
+
+        ToolExecutionContext 的 subagent_id 即实例行 agent_id（副本实例 dir_name
+        已切为实例 id），与 prompt_sources 语言规则解析同一口径；fail-open 回落 zh-CN。
+        """
+        from src.services.locale_resolver import resolve_agent_default_locale
+        return resolve_agent_default_locale(
+            getattr(self.context, "tenant_id", None),
+            getattr(self.context, "subagent_id", None),
+        )
+
+    def _progress(self, key: str, **kwargs) -> str:
+        from src.core.i18n import t
+        return t(f"runner.progress.{key}", locale=self._locale(), **kwargs)
+
     async def execute(self, state, call):
         args = json.loads(json.dumps(call.arguments))
         name = call.name
@@ -93,7 +109,7 @@ class ControlToolAdapter:
             args["_session_kind"] = state.identity.session_kind
         elif name == "delegate_to_subagent":
             args.update(session_id=state.identity.session_id, user_id=state.identity.user_id)
-            yield make_event("progress", data=f"🚀 正在调用{args.get('subagent_name', '')}子智能体处理任务...")
+            yield make_event("progress", data=self._progress("delegate_started", name=args.get('subagent_name', '')))
 
         tool = self.controls.get(name)
         with tool_execution_scope(self.context.derive(
@@ -104,7 +120,7 @@ class ControlToolAdapter:
         if name == "create_plan":
             plan = self.plan_manager.get_plan(state.identity.session_id)
             state.plan_ref = getattr(plan, "plan_id", None)
-            yield make_event("progress", data="📋 执行计划已创建")
+            yield make_event("progress", data=self._progress("plan_created"))
         elif name == "use_skill":
             skill = self.registry.get(args.get("skill", ""))
             if success and skill and skill.hooks:
@@ -116,7 +132,7 @@ class ControlToolAdapter:
                     result["content"] = result.get("content", "") + f"\n\n**Hook output:**\n{hook}"
             if success and result.get("skill_version"):
                 state.loaded_skills[args.get("skill", "")] = result["skill_version"]
-            yield make_event("progress", data=f"📦 已加载技能: {args.get('skill', '')}")
+            yield make_event("progress", data=self._progress("skill_loaded", name=args.get('skill', '')))
         elif name == "skill_execute":
             log_skill_execute(skill_name=args.get("skill", ""), command=args.get("command") or "",
                 session_id=state.identity.session_id, user_id=state.identity.user_id or "",
@@ -124,11 +140,13 @@ class ControlToolAdapter:
                 stdout=result.get("stdout", ""), stderr=result.get("stderr", ""),
                 error=result.get("error", ""), duration=result.get("duration", 0),
                 input_content=str(args.get("content") or ""))
-            preview = result.get("stdout", "")[:100] if success else (result.get("stderr") or result.get("error") or "未知错误")[-300:]
-            yield make_event("progress", data=f"{'✅' if success else '❌'} 技能「{args.get('skill', '')}」执行{'完成' if success else '失败'}: {preview}")
+            preview = result.get("stdout", "")[:100] if success else (result.get("stderr") or result.get("error") or self._progress("unknown_error"))[-300:]
+            yield make_event("progress", data=self._progress(
+                "skill_execute_done" if success else "skill_execute_failed",
+                name=args.get('skill', ''), preview=preview))
         elif name == "clarify":
             question = result.get("question", "")
-            yield make_event("progress", data=f"❓ 需要澄清: {question[:50]}...")
+            yield make_event("progress", data=self._progress("clarify_needed", question=question[:50]))
             # root（MASTER/STANDALONE）durable 链路的 clarification 等待与子执行
             # 契约一致，经真实 park/reply 受理/恢复应用/续跑验证并沉淀为正式
             # 用例（设计 §11.1）；task_record 仅属于子执行，root 不写澄清任务
@@ -145,7 +163,7 @@ class ControlToolAdapter:
             if isinstance(form, dict) and form.get("questions"):
                 first_prompt = form["questions"][0].get("prompt", "")
                 question = str(form.get("title") or first_prompt)[:50]
-                yield make_event("progress", data=f"❓ 需要澄清: {question[:50]}...")
+                yield make_event("progress", data=self._progress("clarify_needed", question=question[:50]))
                 # 与 clarify 同一等待管道：wait 附 ask_user 生成的 form（kind 保持
                 # clarification，受理/恢复按 kind+form 识别，canonical 经 reply 载荷
                 # answer 键回注为本工具的 tool result，设计 §4.4）。root 不调
@@ -168,8 +186,9 @@ class ControlToolAdapter:
                     yield DispatchResult(result, wait=wait)
                     return
         elif name == "checkout_session_file":
-            preview = result.get("file_name") if success and isinstance(result, dict) else (result.get("error") if isinstance(result, dict) else "检出失败")
-            yield make_event("progress", data=f"{'📎' if success else '❌'} 检出会话文件: {str(preview)[:80]}")
+            preview = result.get("file_name") if success and isinstance(result, dict) else (result.get("error") if isinstance(result, dict) else self._progress("checkout_failed_error"))
+            yield make_event("progress", data=self._progress(
+                "checkout_done" if success else "checkout_failed", preview=str(preview)[:80]))
         elif name == "delegate_to_subagent":
             execution_id = result.get("execution_id")
             if execution_id:
@@ -203,7 +222,9 @@ class ControlToolAdapter:
                 return
             else:
                 preview = (result.get("summary") or result.get("error") or "")[:100]
-                yield make_event("progress", data=f"{'✅' if success else '❌'} {args.get('subagent_name', '')}子智能体任务{'完成' if success else '失败'}: {preview}...")
+                yield make_event("progress", data=self._progress(
+                    "delegate_done" if success else "delegate_failed",
+                    name=args.get('subagent_name', ''), preview=preview))
         if name == "delegate_to_subagent" and state.resources.get("clarification_reply_call_id") == call.id:
             self.clarification_store.clear(state.identity)
             content = result.get("result") or {}
