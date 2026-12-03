@@ -642,18 +642,18 @@ class TestJobListStatsAndRequirementOptions:
     def test_requirement_options_endpoint(self):
         """GET /jobs/requirement-options 返回三维度静态档位候选（无需租户）"""
         from src.api import recruiting_operator
-        from src.services import recruiting_job_service as job_service
 
         resp = _unpack(_call(recruiting_operator.get_requirement_options(request=None)))
         assert resp["success"] is True
         data = resp["data"]
-        # 档位候选随业务扩展（2026-11 新增在校/应届与毕业年份档位）；
-        # 兼容键 experiences/job_statuses/vip_filters 一并返回
-        assert data["experience"] == job_service.REQUIREMENT_EXPERIENCE_OPTIONS
-        assert data["educations"] == job_service.REQUIREMENT_EDUCATION_OPTIONS
+        assert data["experience"] == [
+            "在校/应届", "26年毕业", "27年毕业", "27年后毕业",
+            "1年以内", "1-3年", "3-5年", "5-10年", "10年以上",
+        ]
+        assert data["experiences"] == data["experience"]
+        assert data["educations"] == ["初中及以下", "中专/中技", "高中", "大专", "本科", "硕士", "博士"]
         assert data["salary"] == ["3-5K", "5-10K", "10-15K", "15-25K", "25-50K", "50K以上"]
-        assert "1年以内" in data["experience"]
-        assert {"experiences", "job_statuses", "vip_filters"} <= set(data)
+        assert {"job_statuses", "vip_filters"} <= set(data)
 
     def test_requirement_options_route_not_swallowed_by_job_id(self):
         """路由顺序：/jobs/requirement-options 不被 /jobs/{job_id} 吞掉（FastAPI 声明序校验）"""

@@ -97,6 +97,7 @@ def test_existing_agent_backend_pauses_real_agent_model_loop_and_resumes(monkeyp
         monkeypatch.setattr(master_agent, "tool_registry", registry)
         monkeypatch.setattr(master_agent, "tool_executor", ToolExecutor(registry))
         monkeypatch.setattr("src.services.agent_runner.runtime.history_repository.HistoryRepository.legacy_session_kind", lambda _session, tenant_id=None: "web")
+        monkeypatch.setattr("src.services.agent_runner.runtime.profile_resolver.ProfileResolver._resolve_available_subagents", lambda self, tenant_id: [])
 
         def rows(_session_id, limit):
             result = []
