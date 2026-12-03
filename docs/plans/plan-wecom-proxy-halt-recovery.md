@@ -1,4 +1,4 @@
-# 开发计划：企业微信自动聊天停住（Halt）自愈与原地恢复
+# 开发计划：企业微信自动聊天停住（Halt）全量自动检测与恢复
 
 对应设计：[wecom-proxy-halt-recovery-design.md](../design/wecom/wecom-proxy-halt-recovery-design.md)
 
@@ -6,74 +6,86 @@
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
-| Phase 1 | 服务端黑名单调度、统一退避探活、权限停机修正与原地恢复 API | 📋 待开发 | 方案设计已完成，待确认 2 项产品细节后开工 |
-| Phase 2 | 前端退避倒计时、【立即检测】与【从最新消息恢复】交互 | 📋 待开发 | 依赖 Phase 1 API 投影字段 |
-| Phase 3 | 隔离 PostgreSQL 全链路回归、CR 与真机验收 | 📋 待开发 | 覆盖 A/B/C 三类故障及历史 halted 升级兼容 |
+| Phase 1 | 服务端全量调度保活、统一退避探活、权限/余额自动检测续跑与原地恢复 API | 📋 待开发 | 方案已按“全量自动检测+前端告知+可选立即恢复”定稿，待开发 |
+| Phase 2 | 前端异常告知指引、下次检测时间与【立即检测】/【从最新消息恢复】按钮 | 📋 待开发 | 依赖 Phase 1 API 投影字段 |
+| Phase 3 | 隔离 PostgreSQL 全链路回归、CR 与真机验收 | 📋 待开发 | 覆盖端侧环境/余额权限/游标失效三类及历史 halted 兼容 |
 
 ---
 
-## 1. Phase 1：服务端核心改造（纯服务端，高收益）
+## 1. Phase 1：服务端核心改造
 
-**风险分级**：高（涉及调度注册、监控状态流转、任务启动与权限停机），按完整三智能体流程执行（开发 → 独立测试 → 独立 CodeReview）。
+**风险分级**：高（涉及调度保活、监控退避状态机、派发余额/权限自动恢复、归属锁与基线重建），按完整三智能体流程执行（开发 → 独立测试 → 独立 CodeReview）。
 
 ### 1.1 改动范围
 
 1. **[`src/wecom_conversation/proxy_tasks.py`](../../src/wecom_conversation/proxy_tasks.py)**
-   - 定义 `MANUAL_REBASELINE_REASONS = ('CURSOR_STALE', 'CURSOR_UNSUPPORTED', 'PROXY_BACKLOG_TOO_LARGE', 'CONTENT_UNAVAILABLE')`。
-   - 将 `MONITOR_TARGET_CONDITION` 改为排除 `MANUAL_REBASELINE_REASONS` 的黑名单条件；同步更新 `_start_targets`、`monitor_target_resumes_cursor` 与 `_public_target`（加性输出 `monitor_retry` 与 `recovery_mode`）。
-   - `complete_start` 在验证设备与账号通过后，清理同 `(tenant_id, user_id, device_id, wecom_account_id)` 下残留的组级退避标记及本任务目标的 `retry_at`。
-   - 扩展 `request_target_recovery`（或拆分为 `clear_target_backoff` + `rebaseline_target_in_tx`）：支持 A 类立即清退避复检、C 类在 `_lock_start` 归属校验下原地刷新基线并恢复 `active`，保留旧 `zero_send_retry_exhausted` 兼容。
+   - 将 `MONITOR_TARGET_CONDITION` 改为全量保活：`s.status IN ('active', 'halted')`（不再用白名单将故障目标踢出调度器）。
+   - 定义 `REBASELINE_RECOVERY_REASONS = ('CURSOR_STALE', 'CURSOR_UNSUPPORTED', 'PROXY_BACKLOG_TOO_LARGE', 'CONTENT_UNAVAILABLE')`（仅用于决定前端是否额外展示【从最新消息恢复】按钮及自动探测失败提示，**不退出自动检测**）。
+   - `_start_targets` 放开所有 `active`/`halted` 目标；`complete_start` 验证通过后清空同设备同账号残留的组级退避与本任务目标的 `retry_at`。
+   - 扩展 `_public_target` 与列表聚合投影：输出 `monitor_retry`（`reason`、`category`、`next_retry_at`、`attempt`、`scope`）与 `recovery_actions`（`['probe']` 或 `['probe', 'rebaseline']`），列表页可直接展示故障原因摘要。
+   - 扩展 `request_target_recovery`：支持 `mode='probe'`（清退避立即复检，保持自动检测运转）与 `mode='rebaseline'`（`_lock_start` 归属核对后原地刷新基线并翻回 `active`），兼容历史 `zero_send_retry_exhausted`。
 2. **[`src/scheduler/manager.py`](../../src/scheduler/manager.py)**
-   - `_load_wecom_proxy_groups()` 同步使用新的 `MONITOR_TARGET_CONDITION` 参数（`MANUAL_REBASELINE_REASONS`），确保 A 类故障与历史非 C 类 `halted` 目标不会被注销。
+   - `_load_wecom_proxy_groups()` 移除 `MONITOR_RECOVERY_REASONS` 参数，改为与 `MONITOR_TARGET_CONDITION` 一致的全量保活 SQL，确保任何 `running` 任务只要还有非 `removed` 目标就持续驻留调度。
 3. **[`src/wecom_conversation/proxy_monitor.py`](../../src/wecom_conversation/proxy_monitor.py)**
-   - 统一退避函数：短波动（`WECOM_NOT_FOUND` / `NOT_LOGGED_IN` / `SNAPSHOT_UNSTABLE` / `VERSION_PROBE_TIMEOUT`）30s；`KEY_SCAN_FAILED` 600s；其余非 C 类错误按 `60s → 120s → 240s → 300s` 指数退避封顶。
-   - 退避元数据统一持久化到 `monitor_scan`（`retry_at` / `retry_reason` / `retry_attempt` / `group_pause`），进程重启时自动从 DB 还原组级暂停。
-   - 组级错误（`WECOM_NOT_FOUND` / `NOT_LOGGED_IN` / `KEY_SCAN_FAILED` / `VERSION_UNSUPPORTED` / `LOCALDB_UNAVAILABLE`）严格单探针协调；会话级错误独立退避。
-   - `_read_purpose_in_tx` 兼容历史 `failed(submit_rejected:*)` 在目标被重新激活后不再永久阻断读取。
-   - 提供 `clear_group_pause(key)` 供【立即检测】和 `complete_start` 同步清除内存组暂停。
+   - 统一持久化退避状态写入 `monitor_scan`（`purpose`、`retry_at`、`retry_reason`、`retry_attempt`、`group_pause`）：
+     - 短波动（`WECOM_NOT_FOUND`/`NOT_LOGGED_IN`/`SNAPSHOT_UNSTABLE`/`VERSION_PROBE_TIMEOUT`）30s；
+     - `KEY_SCAN_FAILED` 600s；
+     - 其余端侧/游标错按 `60s → 120s → 240s → 300s` 封顶低频探活。
+   - 进程启动/切换时从 DB 恢复同组 `group_pause` 状态；客户端级故障严格组内单探针，会话级故障按会话独立退避。
+   - 探测成功并校验账号与 `source_generation` 一致后，自动清除退避（历史 `halted` 目标经 `restore_monitor_cursor_in_tx` 翻回 `active`），从原游标补读。
+   - `_read_purpose_in_tx` 兼容历史 `failed(submit_rejected:*)` 恢复后不再死锁读取。
+   - 提供 `clear_retry_backoff(key, target_id=None)` 供【立即检测】与 `complete_start` 同步清理退避。
 4. **[`src/wecom_conversation/proxy_dispatcher.py`](../../src/wecom_conversation/proxy_dispatcher.py)**
-   - 修改 `_fail_deterministic`：权限/余额类拒绝（`stop_task=True`）时，将批次退回 `waiting`（保留 `cli_error` 诊断）、**保持 `session.status = 'active'`**、仅停任务（`stop_requested=TRUE` 并收敛 `stopped`），确保充值/赋权后点启动自动续跑原批次。
+   - 改造 `_fail_deterministic` 对权限/余额类拒单（`_PERMISSION_REJECT_CODES` 及 `_agent_allowed` 失败）：
+     - **不再把会话标 `halted`、不再永久停任务**；
+     - 将批次退回 `waiting` 并保留 `cli_error = 'submit_rejected:<code>'`，写入任务/目标级纯 DB 退避（`60s → 120s → 240s → 300s` 封顶）；
+     - 派发循环到期后执行纯 DB 预检（余额 `tenants.credit_balance > 0`、`_agent_allowed`、租户/用户状态）：未满足继续顺延下次检测；满足后立即清除暂停标记并将该 `waiting` 批复排为 `pending` 自动续发。
+   - 其他确定性 4xx 拒绝不再导致永久退出调度，保留诊断与低频复检入口。
 5. **[`src/wecom_conversation/proxy_api.py`](../../src/wecom_conversation/proxy_api.py)**
-   - 扩展 `POST /{task_id}/targets/{target_id}/recover`：支持 `mode='probe'`（清退避立即复检）与 `mode='rebaseline'`（执行 `_baseline_read` 后原地刷新基线）。
+   - 扩展 `POST /{task_id}/targets/{target_id}/recover` 支持可选 `{ "mode": "probe" | "rebaseline" }`：`probe` 清退避立即触发下轮探测；`rebaseline` 执行 `_baseline_read` 后原地更新游标与水位。
 
 ### 1.2 Phase 1 验收用例（隔离 PostgreSQL）
 
-- **A 类自动自愈**：
-  - `KEY_SCAN_FAILED`（600s）、`VERSION_UNSUPPORTED`（60→120→240→300s）、`LOCALDB_UNAVAILABLE`、`TARGET_NOT_FOUND` 均不退出调度器；
-  - 模拟端侧修复后，下一次探活验明身份与 `source_generation` 一致，自动恢复并从原 `wb1_cursor` 无损补读积压消息；
-  - 模拟调度进程重启（清空内存 `_account_read_pauses`），仍受 DB 中 `retry_at` 与退避步数约束；
-  - 模拟修复期间重装企微换库（`source_generation` 变化），自动转入 C 类 `CURSOR_STALE`，不吞消息。
-- **B 类权限/余额恢复**：
-  - 模拟 `CREDIT_BLOCKED` / `AGENT_NOT_ALLOWED`：任务自动停机、会话保持 `active`、原批次转 `waiting`；
-  - 模拟恢复余额/权限后调用 `start_proxy_task`：启动成功，下一 tick `_requeue_waiting` 复排原批次并正常执行，不再报 `PROXY_NO_TARGETS`。
-- **C 类原地恢复与立即检测**：
-  - A 类退避中调用 `POST /targets/{id}/recover`（`mode='probe'`）或停止后重启（`complete_start`），立即清除退避并在下一 tick 探活；
-  - C 类 `CURSOR_STALE` / `PROXY_BACKLOG_TOO_LARGE` 调用 `POST /targets/{id}/recover`（`mode='rebaseline'`），原地重读基线并恢复 `active`，保留任务 ID、指令与历史批次；若会话已被其他运行中任务占用则拒绝并返回 `PROXY_SESSION_OWNED`。
-- **历史数据兼容**：旧库中已落 `halted` 且原因为 `KEY_SCAN_FAILED` / `VERSION_UNSUPPORTED` / `LOCALDB_UNAVAILABLE` / `submit_rejected:CREDIT_BLOCKED` 的目标升级后均可恢复。
+- **全量保活与端侧自动自愈**：
+  - `KEY_SCAN_FAILED`（600s）、`VERSION_UNSUPPORTED`（60→120→240→300s）、`LOCALDB_UNAVAILABLE`、`TARGET_NOT_FOUND` 及任意未知读错误码均保持在调度器内持续低频探测；
+  - 客户端级故障全组只派 1 个探针；会话级故障不影响同设备其他会话；
+  - 端侧问题排除后下轮自动恢复并从原 `wb1_cursor` 无损补读积压消息；
+  - 清空内存模拟调度进程重启，DB 持久化退避仍生效。
+- **余额/权限纯 DB 自动探测与续跑**：
+  - 模拟 `CREDIT_BLOCKED` / `AGENT_NOT_ALLOWED`：任务保持 `running`、会话不永久停死、原批次落 `waiting` 并展示暂停原因与下次检测时间；
+  - 余额仍为 0 时仅走纯 DB 检查、不产生客户端调用和 LLM 调用；
+  - 恢复余额/权限后，无需手动重启，下一探测周期自动将原批次复排为 `pending` 并成功派发。
+- **游标物理失效持续探测 + 原地恢复**：
+  - `CURSOR_STALE` / `CURSOR_UNSUPPORTED` / `PROXY_BACKLOG_TOO_LARGE` / `CONTENT_UNAVAILABLE` 仍保留低频探测（旧库切回或积压缓解时可自动恢复）；
+  - 调用 `POST /targets/{id}/recover`（`mode='rebaseline'`）原地重读基线恢复 `active`，保留任务与历史记录；会话被其他任务占用时拒绝并返回 `PROXY_SESSION_OWNED`。
+- **立即检测与历史兼容**：
+  - 任意退避态调用 `mode='probe'` 或停止再启动（`complete_start`），立即清除退避并在下一 tick 探活；
+  - 历史库中已落 `halted` 的 `KEY_SCAN_FAILED` / `VERSION_UNSUPPORTED` / `LOCALDB_UNAVAILABLE` / `submit_rejected:CREDIT_BLOCKED` 目标升级后均自动进入检测并恢复。
 
 ---
 
-## 2. Phase 2：前端展示与交互
+## 2. Phase 2：前端异常告知与操作交互
 
 ### 2.1 改动范围
 
-1. **[`frontend/web/api/wecomProxy.ts`](../../frontend/web/api/wecomProxy.ts)**：为 `WecomProxyTarget` 增加可选 `monitor_retry` 与 `recovery_mode` 类型定义，`recoverProxyTarget` 支持可选 `mode` 参数。
+1. **[`frontend/web/api/wecomProxy.ts`](../../frontend/web/api/wecomProxy.ts)**：补充 `monitor_retry`、`recovery_actions` 类型及 `recoverProxyTarget(taskId, targetId, mode?)`。
 2. **[`frontend/web/components/wecomConversation/WecomProxyTasks.vue`](../../frontend/web/components/wecomConversation/WecomProxyTasks.vue)**：
-   - 详情页目标状态列展示 `等待自动恢复 · <中文原因> · 下次检测 <时间>`；
-   - 按 `recovery_mode` 渲染【立即检测】或【从最新消息恢复】（带二次确认）；
-   - 复用既有 `BaseBadge` / `BaseButton` / 语义 token，不引入额外布局或样式系统。
-3. **[`frontend/web/i18n/locales/zh-CN/wecom.ts`](../../frontend/web/i18n/locales/zh-CN/wecom.ts)** & **[`en/wecom.ts`](../../frontend/web/i18n/locales/en/wecom.ts)**：补充状态文案、按钮文案与错误码中文说明。
+   - 任务列表状态列增加“异常等待自动恢复”徽标与主原因摘要；
+   - 任务详情会话列展示中文原因、明确用户处理指引（告知用户去客户端或后台怎么修）、`下次自动检测 <本地时间>`；
+   - 展示可选【立即检测】按钮；对游标物理失效目标额外展示【从最新消息恢复】按钮（带二次确认）；
+   - 复用既有 `BaseBadge` / `BaseButton` 与语义 token。
+3. **[`frontend/web/i18n/locales/zh-CN/wecom.ts`](../../frontend/web/i18n/locales/zh-CN/wecom.ts)** & **[`en/wecom.ts`](../../frontend/web/i18n/locales/en/wecom.ts)**：补齐全部错误码的用户可读原因与处理指引文案。
 
 ### 2.2 Phase 2 验收
 
-- 容器内执行 `npm run build` 与 `WecomProxyTasks.workbench.test.ts`、i18n 测试；
-- 校验桌面端（1280px）与窄屏（390px）渲染，确认无文本截断与按钮溢出。
+- 容器内执行 `npm run build`、`WecomProxyTasks.workbench.test.ts` 与 i18n 单测；
+- 检查桌面端（1280px）与窄屏（390px）展示，确保长指引文案自然换行、按钮不挤压溢出。
 
 ---
 
-## 3. Phase 3：回归、评审与发布准备
+## 3. Phase 3：全量回归、独立 CR 与联测
 
-- 使用 `docker compose -f docker-compose.test-db.yml run --rm sql` 跑通 `tests/unit/wecom_conversation/`、`tests/unit/scheduler/`、`tests/unit/local_tools/` 关联回归；
+- 隔离 PostgreSQL 跑通 `tests/unit/wecom_conversation/`、`tests/unit/scheduler/`、`tests/unit/local_tools/` 关联回归；
 - 核验语法、模块导入与应用 `/health`；
-- 独立 CodeReview 沿“退避状态机 → 调度准入 → 归属锁 → 余额停机续跑 → 历史兼容”逐链审查；
-- **客户端兼容性**：不修改 `clients/wecom-cli/` 与 `clients/agent-tool-runtime/`，无需新打 CLI/Runtime 包，配合已发布的 WeCom `1.3.12` 即可真机验收。
+- 独立 CodeReview 核对全量保活调度、退避状态机、余额/权限纯 DB 探测、归属互斥锁与历史数据兼容；
+- **零客户端升级依赖**：不改 `clients/wecom-cli/` 与 `clients/agent-tool-runtime/`，直接配合已发布的 WeCom `1.3.12` 验收。
