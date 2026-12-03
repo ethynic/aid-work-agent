@@ -8,7 +8,7 @@ description: >
   适用于外贸开发、客户线索挖掘、lead generation、市场摸底等场景，
   覆盖海外市场（LinkedIn/X/WhatsApp 等）与国内市场（微博/抖音/小红书/知乎/B站/
   视频号/QQ 等企业号与关键人个人号）。
-version: 1.1.0
+version: 1.2.0
 init_script: lead_db.py
 requires_tools: [web_search, web_fetch]
 metadata:
@@ -46,7 +46,7 @@ metadata:
    | campaigns | 获客活动 | brief、send_mode（发送侧消费） |
    | leads | 企业 | `summary`（一句话业务综述）、`profile_md`（详细综述） |
    | contacts | 联系人 | email / phone / linkedin |
-   | contact_channels | 多渠道坐标 | channel / value / source / source_url / confidence / evidence |
+   | contact_channels | 多渠道坐标 | channel / value / phone_type（sms/call 电话分类） / source / source_url / confidence / evidence |
    | messages | 非 email 渠道成品话术 | channel / content / language / cta |
    | emails | 邮件草稿与发送状态 | `hook_id`（钩子战绩回写锚点）、status=draft |
    | replies / opens | 回复与打开（发送侧写入） | 本技能只读汇报 |
@@ -91,10 +91,21 @@ metadata:
    批量入库、导出）一律用 `lead_db.py` 既有子命令完成；确需临时脚本时写到
    `/tmp/` 下并用**绝对路径**执行，不要落租户 conversation 目录，也不要用
    相对路径引用存储文件。
-9. **多渠道坐标只记录公开商务信息**。社媒/IM 坐标必须是官网、名录、公开主页上
-   明示的企业商务入口；不推断、不拼装、不把私人账号当商务坐标。采集口径与
-   置信度判定见 `references/multi-channel-discovery.md`。
-10. **社媒 / IM / 手机类坐标本轮只记录不触达**。sms/call/whatsapp/telegram/
+9. **多渠道坐标只记录公开商务信息**。官网通常只公开姓名、不列本人联系方式，必须走
+   **「官网定人 → 按姓名逐层外查」**（官网当场记录 → 搜索引擎按人名 → 企业信息站 →
+   带姓名回官网深挖，见 `references/decision-maker-playbook.md`）：只有能证明属于
+   该人本人的邮箱/电话才挂到该联系人，企业总机/通用邮箱不得伪装成负责人本人直线。
+   社媒/IM 坐标必须是官网、名录、公开主页上明示的企业商务入口；不推断、不拼装、
+   不把私人账号当商务坐标。采集口径与置信度判定见
+   `references/multi-channel-discovery.md`。
+10. **电话必须分类**。每条 sms/call 坐标带 `phone_type` = `mobile`（手机，可加微信/
+    发短信）/ `landline`（固话）/ `toll_free`（400/800）/ `switchboard`（总机）。
+    显式标注（entry.phone_type）优先，缺失时 `add-channel` 按号码自动推断补空
+    （仅大陆形态，海外判不出留空、evidence 显式标注）；下游按动作选号——加微信/
+    发短信**只能 `mobile`**，建联电话可用 landline/400/总机。不把总机当负责人直线、
+    400 不当个人号。详见 `references/multi-channel-discovery.md` §2 与
+    `references/decision-maker-playbook.md` §3。
+11. **社媒 / IM / 手机类坐标本轮只记录不触达**。sms/call/whatsapp/telegram/
     wechat/line/kakao/qq/linkedin/x/facebook/instagram/weixin_channels/weibo/
     douyin/xiaohongshu/zhihu/bilibili 仅入库供后续人工或后续技能消费；
     本轮不做任何私信、连接请求、电话等触达动作（EU/EEA/UK/CA 市场
@@ -121,7 +132,7 @@ python lead_db.py set-lead-profile --campaign-id ID --company C --summary S --pr
 python lead_db.py set-status --campaign-id ID --company C --status S [reason]
 python lead_db.py set-status-batch --campaign-id ID --data F           # 批量改状态：JSON 数组（--data 不传从 stdin 读），单事务
 python lead_db.py add-contact --campaign-id ID --json-file F           # 联系人入库（闸门强制）
-python lead_db.py add-channel --campaign-id ID --json-file F           # 多渠道坐标入库（枚举/E.164/@handle 校验 + 去重）
+python lead_db.py add-channel --campaign-id ID --json-file F           # 多渠道坐标入库（枚举/E.164/@handle 校验 + phone_type 推断 + 去重）
 python lead_db.py list-channels --campaign-id ID [--contact-id CID]
 python lead_db.py add-email-draft --campaign-id ID --contact-id CID \
     --subject-a A --subject-b B --body-file F [--hook-id PATTERN]      # email 成品（带钩子标注）
@@ -297,14 +308,37 @@ python scripts/facts_builder.py --probe <campaign>/probe \
    >   与目标官网同域 / 子域或「品牌前缀 + 通用 TLD」的地址。
    > - **判定纪律**：先反混淆 + 深层路径 + 变体重试，仍无结果才标 `no_email`，
    >   不要把可还原的地址提前判死。
-6. **联系人 + 多渠道坐标**：从巡检结果抽联系人，`add-contact` 入库
-   （闸门自动拒收：无关职能/公开窗口/guessed 低置信）；同一份抓取结果里的
-   电话（E.164）/ 社媒 / IM 坐标用 `add-channel` 入库（渠道枚举校验 + 去重；
-   source/source_url/confidence/evidence 必填可回溯）。**国内市场额外采集**：
-   微博/抖音/小红书/知乎/B站 的企业官方账号（建一条 name=「官方账号」的
-   contact 行挂企业坐标，不占决策链联系人口径）与对口联系人个人账号（挂在
-   真实联系人下）；视频号主页、公众号/企业微信 ID 一并记录。采集口径、渠道偏好、
-   企业号 vs 个人号区分与置信度判定见 `references/multi-channel-discovery.md`。
+6. **分层寻人 + 姓名驱动找联系方式（多渠道）**：官网通常只公开核心人员姓名、
+   不列其本人联系方式（手机/直邮）。因此本步走
+   **「官网定人 → 按姓名逐层外查联系方式 → 逐级回退」** 的四层漏斗，
+   每层命中即停、未命中才进下一层（六条找负责人路径与四层细则见
+   `references/decision-maker-playbook.md`）：
+
+   ```
+   层1 官网定人：复用第 5 步巡检结果抽目标岗位负责人姓名（姓名+职位+来源URL+摘录，
+        过中文人名闸门）；官网当场可见的邮箱/电话一并记录，不单独再抓一次
+        ↓ 有姓名但无本人联系方式
+   层2 搜索引擎按人名找："<公司名>" "<姓名>" 邮箱 OR 电话 OR 手机 / contact / 名片
+        ↓ 未命中
+   层3 企业信息站找：企查查 / 天眼查 / 爱企查 / 企信通 的「主要人员 / 联系人 / 企业邮箱」
+        ↓ 未命中
+   层4 回官网深挖：新闻稿署名 / 团队页深层 / 招聘JD / PDF手册 / 展会名录 / 页面源码反混淆
+        ↓ 仍未命中 → 留空或挂通用邮箱总机（name=公开联系方式），不得伪装成本人
+   ```
+
+   命中的联系方式入库：联系人 `add-contact`（闸门自动拒收：无关职能/公开窗口/
+   guessed 低置信）；邮箱/电话（E.164）/ 社媒 / IM 坐标用 `add-channel` 入库
+   （渠道枚举校验 + 去重 + sms/call 坐标自动推断 `phone_type`；
+   source/source_url/confidence/evidence 必填可回溯）。企业信息站给的
+   总机/通用邮箱如实标 `directory` + `medium`「公开联系窗口」，不冒充本人直线。
+   **国内市场额外采集**：微博/抖音/小红书/知乎/B站 的企业官方账号（建一条
+   name=「官方账号」的 contact 行挂企业坐标，不占决策链联系人口径）与对口联系人
+   个人账号（挂在真实联系人下）；视频号主页、公众号/企业微信 ID 一并记录。
+   采集口径、渠道偏好、企业号 vs 个人号区分与置信度判定见
+   `references/multi-channel-discovery.md`。
+   **效率纪律**：层 1 官网定人复用第 5 步巡检的同一份抓取结果，不重复抓同一 URL；
+   层 2-4 只对「有姓名但缺本人联系方式」的联系人发起定向补查，按人名合并成
+   一批 query 一次性委托，不做逐家停等。
    **没有可用邮箱的企业照常交付坐标与综述，不阻塞**。
 7. **话术素材 + 分渠道成品**：先 `hook_library.py recommend --business <key>
    --market <码>` 查钩子库（战绩排名 + 可复用实例 + 结构骨架，见

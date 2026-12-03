@@ -163,6 +163,7 @@
 | 20261201-2256 | 数据分析关系数据库接入 | ✅ 已完成开发，PostgreSQL 与 MySQL 真库交测通过。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) / [审计](audit/data-analysis-relational-readiness.md) | [计划](plans/plan-data-analysis-relational-readiness.md) |
 | 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |
 | 20261119-1501 | b2b-lead-research 上游 v1.1.0 合并（国内社媒渠道 + 澄清范围 + 脱敏） | ✅ 已完成开发，验收通过：新增国内社媒 7 渠道+brief 渠道范围澄清+脱敏上游信息；不引入 pack_tools/outreach-pack 文件契约；78 单测绿+前端构建过。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
+| 20261203-1400 | b2b-lead-research 上游 v1.2.0 合并（四层寻人漏斗 + 电话分类 phone_type） | ✅ 已完成开发：新增 decision-maker-playbook（官网定人→按姓名逐层外查）；lead_db.py sms/call 坐标 phone_type 推断入库（contact_channels 加列，db_update 登记）；email_deobfuscate BAD_DOMAINS 精确匹配修复；不引入 batch_delegate/pack_tools 文件契约；83 单测绿。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
 | 20261117-1213 | travel-consultant 对接 qbweb3.1 推送 | ✅ 已完成开发，验收通过：挂 pre-sales-api 技能与 http_api 等工具，开启 external_push/lead_refresh 轮后推送。 | — | — |
 | 20261116-2200 | Excel 模板复刻（excel-layout-clone 技能移植） | ✅ 已完成开发，验收通过：移植 v1.0.0 并合并上游 v1.1.0（aab1edce）；样式/宏/透视按字节保留+板式指纹验收+hash 缓存复用；补丁 3 处；8 单测绿，负载 light 不接入 heavy_tools。 | — | — |
 | 20261116-1600 | 样版板式复刻（doc-layout-clone 技能移植） | ✅ 已完成开发，验收通过：移植并合并上游至 1.5.0（最高铁律「模板≠内容来源」+ask_user 选项问答+来源审计+残留扫描），我方补丁全保留；18 单测绿。 | — | — |

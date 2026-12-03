@@ -5095,3 +5095,8 @@
   statements: |
     ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS send_results JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS opening_send_retry_count INTEGER NOT NULL DEFAULT 0;
+
+- datetime: "2026-12-03 10:30:00"
+  remark: "AI获客 contact_channels 加 phone_type 列（上游 b2b-lead-research v1.2.0 电话分类口径）"
+  statements: |
+    ALTER TABLE bs_ai_lead_gen_contact_channels ADD COLUMN IF NOT EXISTS phone_type TEXT;
