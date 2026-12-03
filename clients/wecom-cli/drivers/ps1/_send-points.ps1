@@ -628,6 +628,26 @@ public static class WeComForegroundInput {
         }
         return false;
     }
+    public static bool TypePlainUnicode(IntPtr target, IntPtr expectedFocus, string text) {
+        if (expectedFocus == IntPtr.Zero || string.IsNullOrEmpty(text)) return false;
+        const uint Unicode = 0x0004;
+        const uint KeyUp = 0x0002;
+        var inputs = new INPUT[text.Length * 2];
+        for (int i = 0; i < text.Length; i++) {
+            char unit = text[i];
+            if (char.IsControl(unit) || unit == '\u2028' || unit == '\u2029') return false;
+            inputs[i * 2] = new INPUT { type = 1, value = new INPUTVALUE { key = new KEYBDINPUT { scan = unit, flags = Unicode } } };
+            inputs[i * 2 + 1] = new INPUT { type = 1, value = new INPUTVALUE { key = new KEYBDINPUT { scan = unit, flags = Unicode | KeyUp } } };
+        }
+        var info = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO)) };
+        if (!GetGUIThreadInfo(0, ref info) || info.hwndActive != target || info.hwndFocus != expectedFocus ||
+            GetAncestor(expectedFocus, 2) != target || GetForegroundWindow() != target) return false;
+        int size = Marshal.SizeOf(typeof(INPUT));
+        uint sent = SendInput((uint)inputs.Length, inputs, size);
+        // 部分入队时只补最后一个按下事件的释放，不重新投递正文。
+        if (sent % 2 == 1) SendInput(1, new[] { inputs[sent] }, size);
+        return sent == inputs.Length;
+    }
     public static bool LeftClick(IntPtr target, int expectedX, int expectedY) {
         var down = new INPUT { value = new INPUTVALUE { mouse = new MOUSEINPUT { flags = 0x0002 } } };
         var up = new INPUT { value = new INPUTVALUE { mouse = new MOUSEINPUT { flags = 0x0004 } } };

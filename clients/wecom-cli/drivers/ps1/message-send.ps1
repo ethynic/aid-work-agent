@@ -66,7 +66,7 @@ function Wait-WeComPasteClipboardText([string]$Expected, [uint32]$Sequence, [Int
     Throw-DriverError 'UI_CHANGED' ('无法确认粘贴前的剪贴板正文（' + $failure + '），未粘贴或按 Enter')
 }
 
-function Send-WeComComposerPaste($Main, $Point, $Editor, [string]$Text, $Clock, $Trace, [switch]$Replace) {
+function Send-WeComComposerText($Main, $Point, $Editor, [string]$Text, $Clock, $Trace, [switch]$Replace) {
     if (-not (Test-WeComTextComposerFocus $Main $Point $Editor)) {
         Write-WeComTextSendTrace $Clock 'paste_focus_lost'
         Throw-DriverError 'UI_CHANGED' '无法确认企业微信前台输入区仍有焦点，未粘贴或发送消息'
@@ -75,7 +75,21 @@ function Send-WeComComposerPaste($Main, $Point, $Editor, [string]$Text, $Clock, 
         Write-WeComTextSendTrace $Clock 'composer_retry_select_not_posted' $Trace -WithFocus
         Throw-DriverError 'UI_CHANGED' '无法选中企业微信输入区原正文，未再次粘贴或按 Enter'
     }
-    # 文本一律走剪贴板粘贴；不立即恢复，以免企微异步 paste handler 读到旧内容。
+    if ($Replace -and $Text -notmatch '[\p{Cc}\u2028\u2029]') {
+        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_begin' $Trace -WithFocus
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
+            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_focus_lost' $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '无法确认恢复时企业微信原输入区仍有焦点，未按 Enter'
+        }
+        if (-not [WeComForegroundInput]::TypePlainUnicode([IntPtr]$Main.Hwnd, [IntPtr]$Editor.focus, $Text)) {
+            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_not_posted' $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '恢复正文的 Unicode 按键未完整投递，未按 Enter'
+        }
+        Start-Sleep -Milliseconds 500
+        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_posted' $Trace -WithFocus
+        return
+    }
+    # 不立即恢复剪贴板，以免企微异步 paste handler 读到旧内容。
     try { Set-Clipboard -Value $Text }
     catch {
         Write-WeComTextSendTrace $Clock 'paste_clipboard_write_failed'
@@ -255,7 +269,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' '输入区清理键未成功投递，未输入或发送消息'
     }
     Start-Sleep -Milliseconds 300
-    Send-WeComComposerPaste $main $currentPoint $editor $Text $sw $focusTrace
+    Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace
     $composerProof = @{ Hwnd = $mainHwnd; Main = $main; Point = $currentPoint; Editor = $editor;
         Expected = $Text; Clock = $sw; Trace = $focusTrace; CaptureFailure = $CaptureComposerFailure }
     if (-not (Confirm-WeComComposerText @composerProof -Attempt 1)) {
@@ -282,8 +296,8 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Throw-DriverError 'UI_CHANGED' '重试时无法点击原输入区，未按 Enter'
         }
         Start-Sleep -Milliseconds 300
-        # Ctrl+V may have been dropped, or only the copy failed. Replace the editor contents once.
-        Send-WeComComposerPaste $main $currentPoint $editor $Text $sw $focusTrace -Replace
+        # 首次粘贴或复制可能未落地，只替换一次原输入区正文。
+        Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace -Replace
         if (-not (Confirm-WeComComposerText @composerProof -Attempt 2)) {
             Throw-DriverError 'UI_CHANGED' '无法确认企业微信输入框已收到完整正文（composer_copy_unconfirmed），未按 Enter'
         }

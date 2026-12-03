@@ -94,25 +94,41 @@ public static class WeComForegroundInput {
         WeComWin32.Selected = false;
         return true;
     }
+    public static bool TypePlainUnicode(IntPtr target, IntPtr expectedFocus, string text) {
+        if (target.ToInt64() != 101 || expectedFocus.ToInt64() != 101 ||
+            target.ToInt64() != WeComSearchFocusWin32.Front) throw new InvalidOperationException("unexpected Unicode target");
+        WeComWin32.Actions.Add("unicode-text");
+        if (WeComWin32.Mode == "retry-unicode-rejected") {
+            WeComWin32.Composer = text.Substring(0, 1);
+            return false;
+        }
+        if (WeComWin32.Mode == "retry-unicode-mismatch") text += "unexpected";
+        WeComWin32.Composer = WeComWin32.Selected ? text : WeComWin32.Composer + text;
+        WeComWin32.Selected = false;
+        return true;
+    }
     public static bool KeyPress(IntPtr target, ushort vk, bool control) {
         if (target.ToInt64() != WeComSearchFocusWin32.Front || control != (vk != 0x2E)) throw new InvalidOperationException("unexpected global input");
         WeComWin32.Actions.Add(control ? "ctrl-" + vk.ToString("X") : "delete");
+        bool emptyAfterDroppedPastes = WeComWin32.Mode == "retry-both-pastes-missed" && string.IsNullOrEmpty(WeComWin32.Composer);
         if (vk == 0x41) {
             if (WeComWin32.Mode == "retry-select-rejected" && WeComWin32.Copies == 1) return false;
-            WeComWin32.Selected = true;
+            WeComWin32.Selected = !emptyAfterDroppedPastes;
+            if (WeComWin32.Mode == "retry-unicode-focus-lost" && WeComWin32.Copies == 1) WeComSearchFocusWin32.Front = 404;
         }
         if (vk == 0x2E) { WeComWin32.Composer = ""; WeComWin32.Selected = false; }
         if (vk == 0x56) {
             WeComWin32.Pastes++;
             WeComWin32.PastePrepared = false;
             if (WeComWin32.Mode == "paste-not-posted") return false;
-            if (WeComWin32.Mode == "retry-paste-missed" && WeComWin32.Pastes == 1) return true;
+            if (WeComWin32.Mode == "retry-both-pastes-missed" ||
+                (WeComWin32.Mode == "retry-paste-missed" && WeComWin32.Pastes == 1)) return true;
             WeComWin32.Composer = WeComWin32.Selected ? WeComWin32.Text : WeComWin32.Composer + WeComWin32.Text;
             WeComWin32.Selected = false;
             if (WeComWin32.Mode == "lost-before-copy") WeComSearchFocusWin32.Front = 404;
         }
         if (vk == 0x43) {
-            if (!WeComWin32.Selected) throw new InvalidOperationException("copy without selection");
+            if (!WeComWin32.Selected && !emptyAfterDroppedPastes) throw new InvalidOperationException("copy without selection");
             WeComWin32.Copies++;
             if (WeComWin32.Copies == 1) {
                 if (WeComWin32.Mode == "lost-during-copy") {
@@ -120,10 +136,12 @@ public static class WeComForegroundInput {
                     return true;
                 }
                 if (WeComWin32.Mode == "retry-copy" || WeComWin32.Mode == "retry-wrong-title" ||
-                    WeComWin32.Mode == "retry-select-rejected" || WeComWin32.Mode == "retry-clipboard-changed") return true;
+                    WeComWin32.Mode == "retry-select-rejected" || WeComWin32.Mode == "retry-clipboard-changed" ||
+                    WeComWin32.Mode.StartsWith("retry-unicode-", StringComparison.Ordinal)) return true;
             }
             if (WeComWin32.Mode == "stale-clipboard" ||
-                (WeComWin32.Mode == "retry-paste-missed" && string.IsNullOrEmpty(WeComWin32.Composer))) return true;
+                ((WeComWin32.Mode == "retry-paste-missed" || WeComWin32.Mode == "retry-both-pastes-missed") &&
+                string.IsNullOrEmpty(WeComWin32.Composer))) return true;
             if (WeComWin32.Mode == "copy-not-posted") return false;
             WeComWin32.Sequence++;
             WeComWin32.Owner = WeComWin32.Mode == "foreign-clipboard" ? 404 : 202;
@@ -256,7 +274,9 @@ function Get-WeComWindowCrop { param($Hwnd, $Main, $Region)
 $TargetName = 'Synthetic group'
 $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
-function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation) {
+$singleLineText = "  Exact$([char]0x6D4B)$([char]0x8BD5)$([char]::ConvertFromUtf32(0x1F642)) e$([char]0x0301)  "
+function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message) {
+    if ($PSBoundParameters.ContainsKey('Message')) { $Text = $Message }
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
@@ -344,7 +364,39 @@ foreach ($case in @(
         'recovery safety gate must leave the composer untouched: ' + $case[0])
 }
 
+$r = Run-Case 'exact' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.actions -ceq $expectedActions -and $r.pasteReads -eq 1 -and $r.reads -eq 1) (
+    'a healthy first single-line paste must not enter Unicode recovery')
+
+$unicodeRetryStart = $expectedActions + ',title,input-click,ctrl-41'
+$unicodeRetryActions = $unicodeRetryStart + ',unicode-text,ctrl-41,ctrl-43'
+$r = Run-Case 'retry-both-pastes-missed' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -ceq $unicodeRetryActions -and
+    $r.pasteReads -eq 1 -and $r.reads -eq 1 -and [WeComWin32]::Composer -ceq $singleLineText -and
+    $r.keys -eq '39:256,39:257,13:256,13:257' -and
+    $r.logs -match 'composer_retry_unicode_posted.*composer_text_confirmed[^;]*copy_attempt=2.*enter_posted') (
+    "single-line recovery must confirm full Unicode when even the second accepted Ctrl+V never reaches the editor (failure=$($r.failure), actions=$($r.actions), keys=$($r.keys))")
+$r = Run-Case 'retry-copy' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.actions -ceq $unicodeRetryActions -and $r.pasteReads -eq 1 -and
+    $r.reads -eq 1 -and [WeComWin32]::Composer -ceq $singleLineText) (
+    'when the first copy is missed but the first paste landed, Unicode must replace the full existing draft once')
+
+foreach ($case in @(
+    @('retry-unicode-rejected', 'composer_retry_unicode_not_posted', ',unicode-text', 0),
+    @('retry-unicode-focus-lost', 'composer_retry_unicode_focus_lost', '', 0),
+    @('retry-unicode-mismatch', 'composer_text_mismatch', ',unicode-text,ctrl-41,ctrl-43', 1)
+)) {
+    $r = Run-Case $case[0] -Message $singleLineText
+    Assert-True ($null -eq $r.result -and $r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and
+        $r.logs -match ('phase=' + $case[1] + '\b') -and $r.actions -ceq ($unicodeRetryStart + $case[2]) -and
+        $r.pasteReads -eq 1 -and $r.reads -eq $case[3] -and -not $r.keys) (
+        'failed Unicode recovery must stop without a second clipboard paste or Enter: ' + $case[0])
+}
+
 $retryActions = $expectedActions + ',title,input-click,ctrl-41,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
+$r = Run-Case 'retry-copy' -Message ($singleLineText + [char]0x2028 + 'More' + [char]0x2029 + 'Text')
+Assert-True ($r.result.sent -and $r.actions -ceq $retryActions -and $r.pasteReads -eq 2 -and $r.reads -eq 1) (
+    'Unicode line separators must remain on the verified clipboard path even without a CR/LF')
 $r = Run-Case 'retry-paste-missed'
 Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.actions -ceq $retryActions -and
     $r.titleForegroundModes -eq 'False,True' -and $r.keys -eq '39:256,39:257,13:256,13:257' -and [WeComWin32]::Composer -ceq $Text) (
@@ -458,4 +510,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=57'
+Write-Output 'PS_SEND_COMPOSER_OK cases=64'
