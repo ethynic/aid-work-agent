@@ -73,6 +73,8 @@
 
 ## Desktop / Runtime 共同契约
 
+开发或评审客户端的点击、双击、全选、复制、粘贴和文字输入时，先读[桌面客户端输入操作实现规范](docs/guides/development/desktop-client-operation-reliability.md)。业务代码复用包含实际效果确认及恢复的应用输入操作。新增输入调用只发快捷键、只看投递结果或只等待固定时长就继续，须在合并前修正。按真实入口验证正常路径、可恢复故障和错目标时的安全退出。
+
 Runtime 安装器和 BOSS、企微、微信、浏览器离线插件统一走 [打包手册](docs/guides/deployment/runtime-boss-release-guide.md)。从仓库根运行 `clients/agent-desktop/scripts/release-batch.ps1`，每次显式选择 `-Component Runtime|Boss|Wecom|Weixin|Browser` 中的一个组件。打 Runtime 必须传 `-RuntimeVersion`，插件默认使用源码版本。先带 `-Plan` 核对。成品默认按 Windows「下载」下的 `AID-Work-Releases/<组件>/<版本>/` 归档。
 
 Runtime 和每个插件的新交付版本都在各自的[打包日志](docs/guides/deployment/runtime-boss-release-guide.md#版本打包日志)登记。每版一条，填写版本号、实际打包时间和本版更新内容。出包前准备版本和更新内容，验包通过后以交付批次 `build-info.json` 的 `builtAt` 补记时间，并提交日志。

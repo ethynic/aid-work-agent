@@ -6,6 +6,8 @@
 
 关联：[微信营销场景设计](../weixin/weixin-marketing-automation-design.md) · [BOSS 端侧接入设计](boss-edge-session-design.md) · [灰度发布与回滚手册](../../guides/deployment/weixin-marketing-rollout.md)。
 
+客户端窗口、输入、内容确认与真实入口的回归方法见[桌面客户端操作可靠性指南](../../guides/development/desktop-client-operation-reliability.md)。
+
 ## 1. 分层与消费方
 
 | 层 | 位置 | 职责 |
