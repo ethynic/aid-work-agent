@@ -69,7 +69,7 @@ def _system_msg(msg_id):
     return _peer(msg_id, system=True)
 
 
-def _page(locator, messages, *, cursor='wb1.next', generation='gen-2',
+def _page(locator, messages, *, cursor='wb1.next', generation='gen-1',
           has_more=False, failed=None):
     return {'self_user_id': ACCOUNT, 'source_generation': generation, 'cursor': cursor,
             'has_more': has_more, 'failed': list(failed or []),
@@ -156,7 +156,7 @@ async def test_candidates_freeze_both_positions_until_adjudication(tenant_id):
     assert snapshot['read_range'] == {'start_cursor': 'wb1.base-0', 'end_cursor': 'wb1.pos-1'}
     assert target['processed_position'] == 100  # 保持（推进语义属 P6 核定）
     assert target['latest_seen_msg_id'] == 107  # 本轮最大 msg_id（含自己消息）
-    assert target['source_generation'] == 'gen-2'
+    assert target['source_generation'] == 'gen-1'
 
 
 @pytest.mark.asyncio

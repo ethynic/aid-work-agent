@@ -1489,6 +1489,8 @@ class ScheduledTaskManager:
             return
         try:
             groups = self._load_wecom_proxy_groups()
+            from src.wecom_conversation.proxy_monitor import retain_read_pauses
+            retain_read_pauses(groups)
             desired = set()
             for group in groups:
                 for kind, callback in (('monitor', self._run_wecom_proxy_monitor),
