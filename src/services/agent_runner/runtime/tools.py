@@ -170,7 +170,15 @@ class ToolDispatcher:
                 raise CheckpointFailure('RECOVERY_TOOL_MISSING_RESULT')
             return result
         else:
-            name = f'执行技能 {skill.name}' if skill is not None else tool.display_name or call.name
+            if skill is not None:
+                # 核对问题按用户语言渲染（作用域 A 链）；技能名随问题本地化，
+                # 其余 server 工具的 display_name 中文收敛另行登记
+                from src.core.i18n import t
+                from src.services.locale_resolver import resolve_user_locale
+                locale = resolve_user_locale(state.identity.user_id, state.identity.tenant_id)
+                name = t('runner.external.skill_operation', locale=locale, name=skill.name)
+            else:
+                name = tool.display_name or call.name
             return await request_external_check(state,call,root.attempt,name,
                 task_id=args.task_id if args is not None else None,can_retry=can_retry)
         await self._finish_plan_task(state,call,result)

@@ -31,7 +31,7 @@ class TestControlProgressI18n:
         """无租户上下文（DB 解析全空）回落 zh-CN，且不触发 DB 查询。"""
         adapter = _adapter()
         assert adapter._locale() == "zh-CN"
-        assert adapter._progress("skill_loaded", name="web-search-pro") == "📦 已加载技能: web-search-pro"
+        assert adapter._text("skill_loaded", name="web-search-pro") == "📦 已加载技能: web-search-pro"
 
     def test_agent_locale_resolved_and_explicitly_passed(self):
         """有租户/实例上下文时按 agent 默认链解析并显式传 locale（fail-open 由 resolver 保证）。"""
@@ -40,7 +40,7 @@ class TestControlProgressI18n:
                                                subagent_id="ai-lead-gen")
         with patch("src.services.locale_resolver.resolve_agent_default_locale",
                    return_value="en") as mock_resolve:
-            text = adapter._progress("skill_execute_failed", name="web-search-pro", preview="boom")
+            text = adapter._text("skill_execute_failed", name="web-search-pro", preview="boom")
         assert text == '❌ Skill "web-search-pro" failed: boom'
         mock_resolve.assert_called_once_with("tenant_1", "ai-lead-gen")
 
@@ -71,3 +71,16 @@ class TestControlProgressI18n:
         assert progress[0]["data"] == "📦 Skill loaded: web-search-pro"
         # 其余事件构造不受影响（make_event 基线）
         assert make_event("progress", data="x")["type"] == "progress"
+
+    def test_clarify_and_reexec_texts_localized(self):
+        """delegate 子执行澄清回复文案与重试失败 final_output 走 t()（P2-1 修复）。"""
+        adapter = _adapter()
+        assert adapter._text("clarify_fallback") == "需要补充信息"
+        assert adapter._text("clarify_response", name="ai-lead-gen", question="要几个公司？") == (
+            "\n❓ **ai-lead-gen** 需要补充信息：要几个公司？\n请提供以上信息，系统将自动继续执行任务。")
+        assert adapter._text("reexec_failed", error=adapter._text("reexec_failed_error")) == (
+            "\n❌ 重新执行任务失败：重新执行失败")
+        with patch("src.services.locale_resolver.resolve_agent_default_locale",
+                   return_value="en"):
+            assert adapter._text("clarify_fallback") == "Additional information needed"
+            assert adapter._text("reexec_failed", error="boom") == "\n❌ Failed to re-run the task: boom"

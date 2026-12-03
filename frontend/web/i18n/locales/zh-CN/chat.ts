@@ -75,7 +75,7 @@ export default {
     shareLink: '复制分享链接',
     share: '分享',
     toolStart: '🔧 需要调用工具【{name}】',
-    toolDone: '✅ {name}执行完成',
+    toolDone: '✅ {name}完成',
     toolIncomplete: '{name}未完成',
     cancelledBadge: '用户已取消本轮回复',
   },
@@ -249,7 +249,7 @@ export default {
   // B12-2：Runner 消息投影兜底文案（utils/runnerMessages.ts 渲染进对话流）
   runner: {
     toolStart: '🔧 需要调用工具【{name}】',
-    toolDone: '✅ 【{name}】执行完成',
+    toolDone: '✅ 【{name}】完成',
     toolFailed: '{name}未完成',
     waitingVerification: '任务已暂停，当前操作结果需要核对。请先检查页面和实际结果，再决定如何继续；系统不会自动重复操作。',
     interrupted: '任务已中断，尚未完成。已保留执行记录；下方进度仅表示已执行的步骤，不能作为最终结果。可尝试继续，若仍无法恢复请联系管理员。',
