@@ -1,5 +1,11 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-03 自动聊天暂时读失败恢复
+
+沿用 `wecom_read_sessions` 的受信调用和既有 Runtime 结果协议。CLI 产出 `OperationResult`，Runtime 回传既有 `success/code/effect/data`，服务端从已接受的终态读取 `LOCALDB_UNAVAILABLE` 的 `data.reason`。精确匹配 `VERSION_PROBE_TIMEOUT` 时按暂时错处理。监控仍为游标与读段进度的唯一写入者，在原目标和读位置的事务核对后，用既有 `monitor_scan={purpose,retry_at}` 持久记录下一次可读时刻（Unix 秒）。历史目标的归属核对与状态恢复在同一事务内进行。入站补读在该事务接受；待核对发送的有效观察先恢复原目标，再交由既有发送核定事务，以便保存已确认发送对应的位点。原授权、设备调用、能力协商、发送核定、计费及批次 schema 沿用既有契约。已交付 Runtime 和 CLI 可继续使用。[设计](wecom-conversation-operations-design.md#2026-12-03-自动聊天暂时读失败恢复)
+
+跨任务结案只推进该批的原目标。后续入站持久化时，监控在同租户、同用户、同账号、同稳定会话、同 `source_generation` 的 `succeeded` 批次中，按 `input_snapshot.messages[].msg_id` 匹配待处理候选。成功发送、无需回复及已按现有规则结案的部分发送批次均遵循相同边界。每个目标继续使用自己的游标和已处理位置。
+
 ## 2026-12-02 自动聊天逐轮消费契约
 
 服务端持久化内部批次输入扩展 `input_snapshot.read_range={start_cursor,end_cursor}` 和 `input_snapshot.timeline`。两个游标为本轮可信读取的原始工具游标，分段达到页数上限时以当前页游标作为 `end_cursor`。`timeline` 保存同轮读取的原始消息和可核实的本人出站，`messages` 仍只保存待处理入站。缺少扩展字段的历史快照沿原入口恢复。派发器首次保存提交意图时一同冻结 `input_snapshot.reply_policy`，历史已持久化提交沿用原请求，实现幂等恢复。监控唯一写入批次读取范围和时间线，核定服务在成功事务内推进 `wb1_cursor` 和 `processed_position`。进行中的分页用 `monitor_scan` 存续页游标和已有页面消息。失败重读达到分段上限后可用 `monitor_scan.retry_inbound` 保存本次重新读到的原入站，继续查询后续页，主游标保持未提交。等待结案的发送读走 `purpose=observation`，供原调用独立核对。核定服务可在 `send_results[].outbound` 保存已确认的原出站消息供下一轮作为上下文。原 Device API、CLI 与 Runtime 协议保持当前版本。

@@ -174,15 +174,19 @@ async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_
         if invocation is None:
             return None, _err(409, '定时消息已到期，监控本轮让位', 'WECOM_SCHEDULED_TURN')
         result = await tool._poll_invocation(invocation, tenant_id, None)
-    return _monitor_read_response(result)
+    return _monitor_read_response(result, for_monitor=monitor_account is not None)
 
 
-def _monitor_read_response(result):
+def _monitor_read_response(result, *, for_monitor=False):
     if not result.get('success'):
         code = result.get('code') or 'PROXY_READ_FAILED'
         if code in _CLIENT_UPGRADE_CODES:
             return None, _err(409, '当前设备缺少监控读取能力，请安装最新版 Runtime 和 CLI',
                               'PROXY_CAPABILITY_MISSING')
+        data = result.get('data')
+        if (for_monitor and code == 'LOCALDB_UNAVAILABLE' and isinstance(data, dict)
+                and data.get('reason') == 'VERSION_PROBE_TIMEOUT'):
+            code = 'VERSION_PROBE_TIMEOUT'
         return None, _err(409, result.get('message') or '本地会话读取失败', code)
     data = result.get('data')
     if not isinstance(data, dict) or not data.get('self_user_id'):
@@ -246,10 +250,11 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
                           WHERE tenant_id=%s AND id=%s''',
                        (invocation, Json(scan) if scan else None, tenant_id, item['target_id']))
         conn.commit()
+        return str(invocation)
 
 
 async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
-    """Dispatch or observe once. A slow device consumes one slot across ticks."""
+    """Return (data, error, in-flight ID). A slow read keeps its slot across ticks."""
     from src.local_tools import repository
     from src.local_tools.proxy_tool import WecomReadSessionsTool
 
@@ -265,27 +270,28 @@ async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
         if cursor:
             arguments['cursor'] = cursor
         try:
-            await asyncio.to_thread(_start_parallel_monitor_read, item, arguments, purpose, scan)
+            invocation_id = await asyncio.to_thread(_start_parallel_monitor_read, item, arguments, purpose, scan)
         except repository.DeviceOperationUnresolved:
             pass  # A device stop fence gets its own turn.
-        return None, None
+        return None, None, invocation_id
     invocation = await asyncio.to_thread(repository.get_invocation, invocation_id, item['tenant_id'])
     if not invocation:
-        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST')
+        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST'), None
     if invocation['state'] not in repository.TERMINAL_STATES:
         if datetime.now(timezone.utc) >= invocation['deadline_at']:
             await asyncio.to_thread(repository.request_cancel, invocation_id, item['tenant_id'])
-        return None, None
+        return None, None, str(invocation_id)
     recorded_purpose = (invocation.get('business_ref') or {}).get('monitor_purpose')
     if not recorded_purpose:  # Queued by the earlier monitor format.
         recorded_purpose = 'inbound' if 'cursor' in invocation['arguments_json'] else 'baseline'
     if purpose != recorded_purpose:
-        return None, _err(409, '监控读取阶段已变化，下轮重新读取', 'WECOM_MONITOR_READ_LOST')
+        return None, _err(409, '监控读取阶段已变化，下轮重新读取', 'WECOM_MONITOR_READ_LOST'), None
     tool = WecomReadSessionsTool()
     result = tool._map_terminal(invocation)
     if not result.get('success') and invocation['state'] in ('unknown', 'expired', 'cancelled'):
-        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST')
-    return _monitor_read_response(result)
+        return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST'), None
+    data, error = _monitor_read_response(result, for_monitor=True)
+    return data, error, None
 
 
 async def _baseline_read(tenant_id, user_id, device, locator, *, monitor_account=None):

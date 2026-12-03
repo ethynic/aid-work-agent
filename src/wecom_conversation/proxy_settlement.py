@@ -404,7 +404,7 @@ def _reconcile_target_read(item, pages):
         if (task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']
                 or task['revision'] != item.get('task_revision', task['revision'])):
             return False
-        cursor.execute('''SELECT status,halted_reason,source_generation FROM bs_wecom_proxy_task_sessions
+        cursor.execute('''SELECT status,halted_reason FROM bs_wecom_proxy_task_sessions
                            WHERE tenant_id=%s AND task_id=%s AND id=%s AND session=%s''',
                        (tenant_id, task['id'], item['target_id'], item['session']))
         target = cursor.fetchone()
@@ -449,12 +449,6 @@ def _reconcile_target_read(item, pages):
                 ready = False
                 continue
             _retire_read_batch(cursor, batch, outcomes, transferred=foreign, retryable=all_retryable)
-            previous_generation = (batch.get('input_snapshot') or {}).get('source_generation')
-            if (foreign and any(result['status'] == 'sent' for result in outcomes)
-                    and batch['user_id'] == item['user_id'] and previous_generation is not None
-                    and previous_generation == target['source_generation'] == pages[-1].get('source_generation')):
-                proxy_tasks.update_processed_position_in_tx(
-                    cursor, tenant_id, task['id'], batch['session'], batch['batch_end_msg_id'])
             if batch['runner_id'] and (foreign or batch['status'] == proxy_tasks.BATCH_RECONCILE_HOLD):
                 cancel.append(batch)
         if ready:

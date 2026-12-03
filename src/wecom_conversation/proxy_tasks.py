@@ -40,10 +40,13 @@ TARGET_REMOVED = 'removed'
 
 # 兼容旧版直接保存的读取及发送失败码。
 MONITOR_READ_RECOVERY_REASONS = ('EXECUTION_UNKNOWN', 'TIMEOUT')
+MONITOR_ACCOUNT_PAUSE_REASONS = ('WECOM_NOT_FOUND', 'NOT_LOGGED_IN')
+MONITOR_CURSOR_RECOVERY_REASONS = (*MONITOR_ACCOUNT_PAUSE_REASONS, 'SNAPSHOT_UNSTABLE', 'VERSION_PROBE_TIMEOUT')
 MONITOR_SEND_RECOVERY_REASONS = ('zero_send_retry_exhausted', 'runner_failed_after_retry',
                                  'runner_cancelled_after_retry', 'runner_interrupted_after_retry',
                                  'interrupted_resume_exhausted:runner_interrupted_after_retry')
-MONITOR_RECOVERY_REASONS = (*MONITOR_READ_RECOVERY_REASONS, *MONITOR_SEND_RECOVERY_REASONS)
+MONITOR_RECOVERY_REASONS = (*MONITOR_READ_RECOVERY_REASONS, *MONITOR_CURSOR_RECOVERY_REASONS,
+                            *MONITOR_SEND_RECOVERY_REASONS)
 FRESH_REPLY_RETRY_ERRORS = ('zero_send_retry', 'runner_failed', 'runner_cancelled', 'runner_interrupted',
                             'interrupted_resume_exhausted:runner_interrupted', 'SEND_NOT_OBSERVED')
 NON_BLOCKING_SEND_ERRORS = (*FRESH_REPLY_RETRY_ERRORS, *MONITOR_SEND_RECOVERY_REASONS,
@@ -525,11 +528,15 @@ def monitor_target_needs_baseline(target):
             and target.get('halted_reason') in MONITOR_READ_RECOVERY_REASONS)
 
 
+def monitor_target_resumes_cursor(target):
+    return (target.get('status') == TARGET_HALTED
+            and target.get('halted_reason') in MONITOR_CURSOR_RECOVERY_REASONS)
+
+
 def _start_targets(cursor, tenant_id, task_id, *, for_update=False):
     return [target for target in _task_targets(
         cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE, TARGET_HALTED), for_update=for_update)
-        if (target['status'] == TARGET_ACTIVE or monitor_target_needs_baseline(target)
-            or target['halted_reason'] in MONITOR_SEND_RECOVERY_REASONS)]
+        if target['status'] == TARGET_ACTIVE or target['halted_reason'] in MONITOR_RECOVERY_REASONS]
 
 
 def _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline):
@@ -571,6 +578,19 @@ def resume_running_monitor_target(item, baseline):
             return False
         conn.commit()
     return True
+
+
+def restore_monitor_cursor_in_tx(cursor, item):
+    """Reactivate the original target after a verified read at its saved position."""
+    tenant_id, account = item['tenant_id'], item['wecom_account_id']
+    _lock_start(cursor, tenant_id, account)
+    if _running_session_owners(cursor, tenant_id, account, item['task_id'], [item['session']]):
+        return False
+    cursor.execute(
+        """UPDATE bs_wecom_proxy_task_sessions SET status='active',halted_reason=NULL,halted_at=NULL
+            WHERE tenant_id=%s AND id=%s AND status='halted' AND halted_reason=%s""",
+        (tenant_id, item['target_id'], item['halted_reason']))
+    return cursor.rowcount == 1
 
 
 def start_prep(tenant_id, user_id, task_id):
