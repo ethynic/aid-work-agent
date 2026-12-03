@@ -27,29 +27,30 @@
 2. **[`src/scheduler/manager.py`](../../src/scheduler/manager.py)**
    - `_load_wecom_proxy_groups()` 移除 `MONITOR_RECOVERY_REASONS` 参数，改为与 `MONITOR_TARGET_CONDITION` 一致的全量保活 SQL，确保任何 `running` 任务只要还有非 `removed` 目标就持续驻留调度。
 3. **[`src/wecom_conversation/proxy_monitor.py`](../../src/wecom_conversation/proxy_monitor.py)**
-   - 统一持久化退避状态写入 `monitor_scan`（`purpose`、`retry_at`、`retry_reason`、`retry_attempt`、`group_pause`）：
-     - 短波动（`WECOM_NOT_FOUND`/`NOT_LOGGED_IN`/`SNAPSHOT_UNSTABLE`/`VERSION_PROBE_TIMEOUT`）30s；
-     - `KEY_SCAN_FAILED` 600s；
-     - 其余端侧/游标错按 `60s → 120s → 240s → 300s` 封顶低频探活。
+   - **统一 `halted` 状态机**：30s 短波动首次容忍 1 次不闪红，复检仍失败或命中其余故障时统一落 `status='halted'` + `halted_reason=<code>` + 持久化 `monitor_scan`（`purpose`、`retry_at`、`retry_reason`、`retry_attempt`、`group_pause`、`device_fingerprint`）；每次嗅探若错误码变化则实时刷新 `halted_reason`。
+   - 退避策略：短波动（`WECOM_NOT_FOUND`/`NOT_LOGGED_IN`/`SNAPSHOT_UNSTABLE`/`VERSION_PROBE_TIMEOUT`）30s；`KEY_SCAN_FAILED` 600s；其余端侧/游标错按 `60s → 120s → 240s → 300s` 封顶低频探活。
+   - **事件提前唤醒**：`_run_group` 比对设备 `(runtime_version, wecom manifest_digest)` 与 `monitor_scan.device_fingerprint`（升级插件/重启客户端后立即跳过剩余退避）及设备离线恢复在线状态；同组其他读取、`doctor` 或 `complete_start` 成功后清零同组退避。
    - 进程启动/切换时从 DB 恢复同组 `group_pause` 状态；客户端级故障严格组内单探针，会话级故障按会话独立退避。
-   - 探测成功并校验账号与 `source_generation` 一致后，自动清除退避（历史 `halted` 目标经 `restore_monitor_cursor_in_tx` 翻回 `active`），从原游标补读。
+   - 嗅探成功并校验账号与 `source_generation` 一致后，同事务将 `halted → active`、清 `halted_reason` 与退避，并当场消费本轮新消息或推进游标。
    - `_read_purpose_in_tx` 兼容历史 `failed(submit_rejected:*)` 恢复后不再死锁读取。
-   - 提供 `clear_retry_backoff(key, target_id=None)` 供【立即检测】与 `complete_start` 同步清理退避。
+   - 提供 `clear_retry_backoff(key, target_id=None)` 供【立即检测】、`doctor` 成功回执与 `complete_start` 同步清理退避。
 4. **[`src/wecom_conversation/proxy_dispatcher.py`](../../src/wecom_conversation/proxy_dispatcher.py)**
    - 改造 `_fail_deterministic` 对权限/余额类拒单（`_PERMISSION_REJECT_CODES` 及 `_agent_allowed` 失败）：
-     - **不再把会话标 `halted`、不再永久停任务**；
-     - 将批次退回 `waiting` 并保留 `cli_error = 'submit_rejected:<code>'`，写入任务/目标级纯 DB 退避（`60s → 120s → 240s → 300s` 封顶）；
-     - 派发循环到期后执行纯 DB 预检（余额 `tenants.credit_balance > 0`、`_agent_allowed`、租户/用户状态）：未满足继续顺延下次检测；满足后立即清除暂停标记并将该 `waiting` 批复排为 `pending` 自动续发。
+     - **不再永久停任务、不退出调度**；
+     - 将批次退回 `waiting` 并保留 `cli_error = 'submit_rejected:<code>'`，会话落统一 `status='halted'` + `halted_reason='submit_rejected:<code>'` + 任务/目标级纯 DB 退避（`60s → 120s → 240s → 300s` 封顶）；
+     - 派发循环到期后执行纯 DB 预检（余额 `tenants.credit_balance > 0`、`_agent_allowed`、租户/用户状态）：未满足继续顺延下次检测；满足后同事务将 `halted → active`、清退避并将该 `waiting` 批复排为 `pending` 自动续发。
    - 其他确定性 4xx 拒绝不再导致永久退出调度，保留诊断与低频复检入口。
 5. **[`src/wecom_conversation/proxy_api.py`](../../src/wecom_conversation/proxy_api.py)**
    - 扩展 `POST /{task_id}/targets/{target_id}/recover` 支持可选 `{ "mode": "probe" | "rebaseline" }`：`probe` 清退避立即触发下轮探测；`rebaseline` 执行 `_baseline_read` 后原地更新游标与水位。
 
 ### 1.2 Phase 1 验收用例（隔离 PostgreSQL）
 
-- **全量保活与端侧自动自愈**：
-  - `KEY_SCAN_FAILED`（600s）、`VERSION_UNSUPPORTED`（60→120→240→300s）、`LOCALDB_UNAVAILABLE`、`TARGET_NOT_FOUND` 及任意未知读错误码均保持在调度器内持续低频探测；
+- **全量保活、统一状态机与端侧自动自愈**：
+  - `KEY_SCAN_FAILED`（600s）、`VERSION_UNSUPPORTED`（60→120→240→300s）、`LOCALDB_UNAVAILABLE`、`TARGET_NOT_FOUND` 及任意未知读错误码均落统一 `halted` 并保持在调度器内持续低频探测；
+  - 嗅探仍失败但错误码变化（如 `WECOM_NOT_FOUND` → `NOT_LOGGED_IN`）时，实时刷新 `halted_reason`；
   - 客户端级故障全组只派 1 个探针；会话级故障不影响同设备其他会话；
-  - 端侧问题排除后下轮自动恢复并从原 `wb1_cursor` 无损补读积压消息；
+  - 端侧问题排除后下轮自动 `halted → active` 并在同一次读取中无损补读积压消息；
+  - **事件提前唤醒**：模拟设备心跳中 `runtime_version` / `wecom` 插件摘要变更、设备从离线恢复在线、或同组 `doctor`/重启成功，验证无需等待剩余 5–10 分钟即在下一 tick 立刻复检；
   - 清空内存模拟调度进程重启，DB 持久化退避仍生效。
 - **余额/权限纯 DB 自动探测与续跑**：
   - 模拟 `CREDIT_BLOCKED` / `AGENT_NOT_ALLOWED`：任务保持 `running`、会话不永久停死、原批次落 `waiting` 并展示暂停原因与下次检测时间；

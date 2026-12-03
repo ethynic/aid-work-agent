@@ -46,15 +46,15 @@
 
 - **覆盖范围**：派发 Runner 阶段的余额与权限拒单：`CREDIT_BLOCKED`、`AGENT_NOT_ALLOWED`、`PROFILE_FORBIDDEN`、`TENANT_FORBIDDEN`、`TENANT_UNAVAILABLE`、`TENANT_EXPIRED`、`USER_UNAUTHORIZED`。
 - **停机与保活机制**：
-  - **不再把任务永久停为 `stopped`，也不再把会话打成不可恢复的 `halted`！**
+  - **不再把任务永久停为 `stopped`，也不再让会话退出调度！**
   - 发生上述拒绝时：
     1. 批次退回 `waiting`（不落成阻断读取的 `failed`），保留冻结的 `input_snapshot` 与 `cli_error = 'submit_rejected:<code>'`；
-    2. 任务保持 `status = 'running'`（不置 `stop_requested`），会话保持可自动检测状态，记录暂停原因与退避时刻；
+    2. 任务保持 `status = 'running'`（不置 `stop_requested`），会话走统一暂停态：`status = 'halted'`、`halted_reason = 'submit_rejected:<code>'`、`monitor_scan` 写入退避时刻；
     3. 派发器与监控按**任务级纯 DB 退避（60s → 120s → 240s → 300s 封顶）**低频自动检查恢复条件（**纯 DB 查询，不调用客户端 CLI、不调用 LLM、零费用开销**）：
        - `CREDIT_BLOCKED`：检查 `tenants.credit_balance > 0`；
        - `AGENT_NOT_ALLOWED` / `PROFILE_FORBIDDEN`：复核 `_agent_allowed(user, task['agent_id'])`；
        - `TENANT_*` / `USER_UNAUTHORIZED`：复核租户与用户状态有效。
-    4. 一旦检测到余额恢复或权限恢复，**自动清除暂停标记并将原 `waiting` 批次复排为 `pending` 继续发送**，全程无需人工点启动、不丢任何一条待回复消息。
+    4. 一旦检测到余额恢复或权限恢复，**同事务将 `halted → active`、清 `halted_reason` 与退避标记，并将原 `waiting` 批次复排为 `pending` 继续发送**，全程无需人工点启动、不丢任何一条待回复消息。
   - **历史兼容**：历史库中已落 `halted_reason LIKE 'submit_rejected:%'` 且对应 `failed(submit_rejected:*)` 的旧数据，自动检测通过后一并恢复 `active` 并解除对 `_read_purpose_in_tx` 的阻断。
 
 ### 2.3 原游标物理失效类（持续低频探测 + 原地重建基线入口）
@@ -69,19 +69,26 @@
 
 ## 3. 核心实现机制
 
-### 3.1 调度器全量保活（取消“白名单退组”）
+### 3.1 调度器全量保活与统一 `halted` 状态机
 
-- **`src/wecom_conversation/proxy_tasks.py`**：
-  - `MONITOR_TARGET_CONDITION` 简化为：
-    ```sql
-    s.status IN ('active', 'halted')
-    ```
-    只要任务为 `running` 且会话未被用户移除（`status <> 'removed'`），**永久保留在调度组中**，彻底消除任何错误码漏写进白名单就静默失联的根因。
-  - `_start_targets` 同步包含所有 `status IN ('active', 'halted')` 的目标，用户停止再启动任务时绝不会再因某会话曾暂停而报 `PROXY_NO_TARGETS`。
-- **`src/scheduler/manager.py`**：
-  - `_load_wecom_proxy_groups()` 移除 `MONITOR_RECOVERY_REASONS` 参数过滤，与 `proxy_monitor._load_work_items()` 保持同一口径。
+- **单一状态流转（新故障与历史 `halted` 走同一路径）**：
+  - 不维护“表面 `active` 实际在退避”与“历史 `halted` 等待恢复”两套平行逻辑：
+    - 30s 短波动（`WECOM_NOT_FOUND`、`NOT_LOGGED_IN`、`SNAPSHOT_UNSTABLE`、`VERSION_PROBE_TIMEOUT`）首次触发可容忍 1 次保持 `active`（避免瞬抖闪红）；若下一轮复检仍失败，或直接命中非短波动故障（`KEY_SCAN_FAILED`、`VERSION_UNSUPPORTED`、`LOCALDB_UNAVAILABLE`、余额/权限拒单、游标失效等），统一落 **`status = 'halted'` + `halted_reason = <最新错误码>` + `monitor_scan.retry_at = <下次检测时间>`**。
+    - `halted` 语义从“永久死刑”收敛为**“暂停中，后台按退避持续自动检测，排障后自动恢复”**。
+    - 每次嗅探若**仍失败但错误码变化**（例如用户启动企微但尚未扫码，从 `WECOM_NOT_FOUND` 变为 `NOT_LOGGED_IN`），实时覆写 `halted_reason`、`halted_at` 与 `monitor_scan.retry_reason`，让前端立即展示下一步处理指引。
+    - 嗅探成功（真实业务读取验明账号/源代次/归属，或纯 DB 余额/权限复核通过）后，**同事务将 `halted → active`、清 `halted_reason` 与退避标记，并当场消费本轮新消息或复排原 `waiting` 批次**（零多余探测 RPC，消除探活与干活之间的竞态窗口）。
+- **调度器全量保活（取消“白名单退组”）**：
+  - **`src/wecom_conversation/proxy_tasks.py`**：
+    - `MONITOR_TARGET_CONDITION` 简化为：
+      ```sql
+      s.status IN ('active', 'halted')
+      ```
+      只要任务为 `running` 且会话未被用户移除（`status <> 'removed'`），**永久保留在调度组中**，彻底消除任何错误码漏写进白名单就静默失联的根因。
+    - `_start_targets` 同步包含所有 `status IN ('active', 'halted')` 的目标，用户停止再启动任务时绝不会再因某会话曾暂停而报 `PROXY_NO_TARGETS`。
+  - **`src/scheduler/manager.py`**：
+    - `_load_wecom_proxy_groups()` 移除 `MONITOR_RECOVERY_REASONS` 参数过滤，与 `proxy_monitor._load_work_items()` 保持同一口径。
 
-### 3.2 统一持久化退避状态（复用 `monitor_scan` JSONB，无 DDL 变更）
+### 3.2 统一持久化退避状态与事件提前唤醒（复用 `monitor_scan` JSONB，无 DDL 变更）
 
 所有等待自动检测的会话（包括历史 `halted` 目标）统一在 `bs_wecom_proxy_task_sessions.monitor_scan` 保存退避状态：
 
@@ -91,7 +98,8 @@
   "retry_at": 1764733200.0,
   "retry_reason": "VERSION_UNSUPPORTED",
   "retry_attempt": 2,
-  "group_pause": true
+  "group_pause": true,
+  "device_fingerprint": "<runtime_version>:<wecom_manifest_digest>"
 }
 ```
 
@@ -101,11 +109,14 @@
   - 其他客户端/权限/游标类错误 → `min(300, 60 * (2 ** min(attempt, 3)))`（`60s → 120s → 240s → 300s` 封顶）
 - **跨进程重启保持**：
   - 调度进程重启或 Redis 锁切换时，`_run_targets` 从同组目标的 `monitor_scan` 读取 `group_pause=true` 的最大 `retry_at` 重建组级协调状态，避免重启瞬间并发打爆客户端；
-  - 探活成功时同事务清理同组所有目标的 `retry_at` / `retry_reason` / `retry_attempt` / `group_pause` 并释放内存组暂停。
+  - 探活成功时同事务清理同组所有目标的 `retry_at` / `retry_reason` / `retry_attempt` / `group_pause` / `device_fingerprint` 并释放内存组暂停。
 - **权限/余额类纯 DB 探测**：
-  - 在 `proxy_dispatcher.py` 中维护任务级/目标级退避检查：当任务存在 `waiting` 批且 `cli_error LIKE 'submit_rejected:%'`，到期后先做纯 DB 余额/权限核对；未恢复则递增 `retry_attempt` 顺延下一次检测时间；一旦恢复则清空退避、放行 `_requeue_waiting` 并将原批次重新派发。
-- **陈旧退避即时清理**：
-  - `complete_start`（用户手动重启并通过了 `_identity_probe` / `_baseline_read`）或用户点击【立即检测】时，立刻清空 DB 中的 `retry_at` 与内存 `_account_read_pauses[key]`，下个 10s tick 立刻复检。
+  - 在 `proxy_dispatcher.py` 中维护任务级/目标级退避检查：当任务存在 `waiting` 批且 `cli_error LIKE 'submit_rejected:%'`，到期后先做纯 DB 余额/权限核对；未恢复则递增 `retry_attempt` 顺延下一次检测时间；一旦恢复则清空退避、翻回 `active` 并放行 `_requeue_waiting` 将原批次重新派发。
+- **事件提前唤醒（修好后几秒内恢复，不等 5–10 分钟）**：
+  满足以下任一信号即自动清零对应退避（跳过剩余 `retry_at` 等待，下个 10s tick 立刻复检）：
+  1. **设备心跳版本/能力变化或离线重连**：`proxy_monitor._run_group` 每轮核对 `local_tool_devices` 的 `(runtime_version, wecom manifest_digest)` 与 `monitor_scan.device_fingerprint`；若用户刚升级完 `wecom-cli` / Runtime（指纹变化）或设备刚从 `DEVICE_OFFLINE` 恢复在线，立即跳过剩余退避触发一次探活（不侵入 `local_tools/repository.py`）。
+  2. **同设备同账号其他入口成功回执**：同 `(tenant_id, user_id, device_id, wecom_account_id)` 在任务重启（`complete_start` 通过 `_identity_probe` / `_baseline_read`）、其他会话读取成功或 `wecom_config_doctor` 成功返回时，自动清零同组退避标记与内存 `_account_read_pauses[key]`。
+  3. **用户点击前端【立即检测】**：调用 `recover(mode='probe')` 立刻清零目标与同组退避（不影响后续继续自动检测）。
 
 ### 3.3 统一原地恢复接口与详情投影
 
