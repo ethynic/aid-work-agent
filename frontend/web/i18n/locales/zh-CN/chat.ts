@@ -42,6 +42,8 @@ export default {
     removeAttachment: '移除附件',
     cancelUpload: '取消上传',
     addAttachment: '添加附件（也可 Ctrl+V 粘贴）',
+    wideModeOn: '宽屏模式：已开启（点击恢复居中定宽）',
+    wideModeOff: '宽屏模式：已关闭（点击让消息列填满屏幕）',
     continuousTooltip: '任务会持续运行，直到您停止或遇到需要处理的阻断',
     continuous: '持续执行',
     processing: '处理中',

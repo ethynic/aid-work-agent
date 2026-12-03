@@ -1,6 +1,6 @@
 <template>
   <div class="h-full overflow-y-auto p-2 md:p-4 bg-gray-50" ref="containerRef">
-    <div class="max-w-4xl mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
+    <div :class="wideMode ? 'max-w-none' : 'max-w-4xl min-[1920px]:max-w-6xl'" class="mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
       <div v-if="history" class="flex flex-wrap items-center gap-2 text-sm text-muted" :aria-label="$t('chat.list.historyLoading')">
         <p role="status" class="min-w-0 flex-1">{{ history.loading ? $t('chat.list.historyLoading') : history.older ? $t('chat.list.viewingOlder') : $t('chat.list.showingRecent') }}</p>
         <BaseButton v-if="history.hasMore" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'older')">{{ $t('chat.list.older') }}</BaseButton>
@@ -61,6 +61,7 @@ import { DEFAULT_GREETING, type SubagentGreeting } from '@/utils/sessionGreeting
 import MessageItem from './MessageItem.vue'
 import BaseButton from './ui/BaseButton.vue'
 import { useI18n } from 'vue-i18n'
+import { useChatWideMode } from '@/composables/useChatWideMode'
 
 interface Props {
   messages: ChatMessage[]
@@ -85,6 +86,7 @@ defineEmits<{
 }>()
 const containerRef = ref<HTMLElement | null>(null)
 const { t } = useI18n()
+const { wideMode } = useChatWideMode()
 
 // 空态展示翻译：summaryKey/labelKey 静态配置经 t() 渲染；
 // DB 实例覆盖与后端 LLM 生成的 summary/label（已按请求语言本地化）走原文
