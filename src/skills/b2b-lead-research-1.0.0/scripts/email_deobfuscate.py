@@ -94,7 +94,9 @@ def _valid(addr: str) -> bool:
     if addr.rsplit(".", 1)[-1].lower() not in KNOWN_TLDS:
         return False
     dom = addr.rsplit("@", 1)[-1].lower()
-    if any(b in dom for b in BAD_DOMAINS):
+    # 精确匹配（b == dom 或 dom.endswith("." + b)），避免子串误杀
+    # （如 legit@cloudflare.com 含 "cloudflare" 被旧逻辑误杀；上游 v1.2.0 修复）
+    if any(b == dom or dom.endswith("." + b) for b in BAD_DOMAINS):
         return False
     if addr.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".js")):
         return False

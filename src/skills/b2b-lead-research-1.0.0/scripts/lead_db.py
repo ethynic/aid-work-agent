@@ -77,6 +77,36 @@ CN_SOCIAL = {"weixin_channels", "weibo", "douyin", "xiaohongshu", "zhihu", "bili
 E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 SOCIAL_HANDLE_RE = re.compile(r"^@[A-Za-z0-9_.-]{1,60}$")
 
+# 电话子类型枚举（上游 v1.2.0 口径）：sms/call 等 phone 族渠道坐标必须可分类，
+# 加微信/发短信下游只取 mobile；400/800 不当个人号、总机不当本人直线。
+VALID_PHONE_TYPES = ("mobile", "landline", "toll_free", "switchboard")
+
+
+def infer_phone_type(value):
+    """电话子类型自动推断兜底（中国大陆口径，与 b2b-decision-maker-contact 的
+    contact_pack.infer_phone_type 同语义）。显式标注（entry.phone_type）优先，
+    推断只用于补空；无法判型返回空串（保留数据、evidence 显式标注，不硬猜）。
+
+    只对可确认为中国大陆形态的号码推断（+86 前缀 / 400-800 / 区号前导 0），
+    海外号码形态多样不硬猜。注意 E.164 大陆固话去区号前导 0：
+    0510-86685808 -> +8651086685808。
+    """
+    v = (value or "").strip()
+    digits = re.sub(r"\D", "", v)
+    is_cn = False
+    if digits.startswith("86") and len(digits) > 11:
+        digits = digits[2:]
+        is_cn = True
+    if digits.startswith("400") or digits.startswith("800"):
+        return "toll_free"
+    if re.match(r"^0\d{2,3}\d{7,8}$", digits):
+        return "landline"  # 带区号前导 0 的固话（本地写法）
+    if is_cn and re.match(r"^1[3-9]\d{9}$", digits):
+        return "mobile"
+    if is_cn and re.match(r"^\d{10,12}$", digits):
+        return "landline"  # E.164 无前导 0 的大陆固话
+    return ""
+
 
 # ---------- 身份与环境 ----------
 
@@ -134,6 +164,7 @@ def init_tables():
     _REQUIRED_COLUMNS = {
         "bs_ai_lead_gen_emails": ("opens_at", "open_count", "hook_id"),
         "bs_ai_lead_gen_leads": ("summary", "profile_md"),
+        "bs_ai_lead_gen_contact_channels": ("phone_type",),
     }
 
     with get_conn() as conn, conn.cursor(cursor_factory=NamedTupleCursor) as cur:
@@ -314,6 +345,7 @@ def init_tables():
                 user_id TEXT,
                 channel TEXT NOT NULL,
                 value TEXT NOT NULL,
+                phone_type TEXT,
                 source TEXT,
                 source_url TEXT,
                 confidence TEXT,
@@ -322,6 +354,9 @@ def init_tables():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # phone 族渠道电话子类型（上游 v1.2.0 口径：mobile/landline/toll_free/switchboard）
+        cur.execute("ALTER TABLE bs_ai_lead_gen_contact_channels "
+                    "ADD COLUMN IF NOT EXISTS phone_type TEXT")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_bs_ailg_channels_campaign "
                     "ON bs_ai_lead_gen_contact_channels(campaign_id)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_bs_ailg_channels_contact "
@@ -1155,7 +1190,9 @@ def cmd_add_channel(args):
     """联系人多渠道坐标入库（每行 = 联系人 × 渠道 × 坐标）。
 
     输入 JSON 数组：[{contact_id, channel, value, source?, source_url?,
-    confidence?, evidence?, notes?}]。email 渠道拒收（落点是 contacts.email）。
+    confidence?, evidence?, notes?, phone_type?}]。email 渠道拒收（落点是
+    contacts.email）。phone 族渠道（sms/call）的 phone_type 缺失时按号码自动推断
+    （mobile/landline/toll_free/switchboard），加微信/发短信下游只取 mobile。
     """
     tenant_id, user_id = get_identity()
     entries = load_json_entries(args.json_file)
@@ -1189,6 +1226,18 @@ def cmd_add_channel(args):
             if err:
                 print(f"ERROR: {err}")
                 return 1
+            # 电话族渠道记录 phone_type：显式合法标注优先；缺失/非法时按号码推断补空，
+            # 无法判型保留空串（宁可空也不硬猜，evidence 注明判定依据）
+            phone_type = ""
+            if CHANNEL_FAMILY.get(channel) == "phone":
+                raw_pt = (entry.get("phone_type") or "").strip().lower()
+                if raw_pt in VALID_PHONE_TYPES:
+                    phone_type = raw_pt
+                else:
+                    if raw_pt:
+                        print(f"[warn] phone_type={raw_pt!r} 非法"
+                              f"（{'/'.join(VALID_PHONE_TYPES)}），改按号码推断")
+                    phone_type = infer_phone_type(value)
             key = (cid, channel, value)
             if key in seen:
                 skipped += 1
@@ -1197,13 +1246,14 @@ def cmd_add_channel(args):
                 """
                 INSERT INTO bs_ai_lead_gen_contact_channels
                     (campaign_id, contact_id, lead_id, tenant_id, user_id,
-                     channel, value, source, source_url, confidence, evidence, notes)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     channel, value, phone_type, source, source_url, confidence,
+                     evidence, notes)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (args.campaign_id, cid, entry.get("lead_id"), tenant_id, user_id,
-                 channel, value, entry.get("source", ""), entry.get("source_url", ""),
-                 entry.get("confidence", ""), entry.get("evidence", ""),
-                 entry.get("notes", "")),
+                 channel, value, phone_type, entry.get("source", ""),
+                 entry.get("source_url", ""), entry.get("confidence", ""),
+                 entry.get("evidence", ""), entry.get("notes", "")),
             )
             seen.add(key)
             added += 1
@@ -1217,7 +1267,7 @@ def cmd_list_channels(args):
     tenant_id, _ = get_identity()
     with get_conn() as conn, conn.cursor(cursor_factory=NamedTupleCursor) as cur:
         get_campaign(cur, tenant_id, args.campaign_id)
-        sql = ("SELECT id, contact_id, channel, value, confidence, source "
+        sql = ("SELECT id, contact_id, channel, value, phone_type, confidence, source "
                "FROM bs_ai_lead_gen_contact_channels WHERE campaign_id = %s")
         params = [args.campaign_id]
         if getattr(args, "contact_id", None):
@@ -1228,7 +1278,7 @@ def cmd_list_channels(args):
         rows = cur.fetchall()
     print(json.dumps([
         {"id": r[0], "contact_id": r[1], "channel": r[2], "value": r[3],
-         "confidence": r[4], "source": r[5]}
+         "phone_type": r[4] or "", "confidence": r[5], "source": r[6]}
         for r in rows
     ], ensure_ascii=False, indent=2))
     return 0
