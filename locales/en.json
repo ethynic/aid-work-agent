@@ -150,5 +150,17 @@
   "webc.attachment_invalid_file_id": "Invalid attachment file_id",
   "webc.unsupported_file_type": "Unsupported file type",
   "webc.file_too_large": "File too large; maximum 20MB",
-  "webc.default_attachment_name": "Attachment"
+  "webc.default_attachment_name": "Attachment",
+  "runner.progress.plan_created": "📋 Execution plan created",
+  "runner.progress.skill_loaded": "📦 Skill loaded: {name}",
+  "runner.progress.skill_execute_done": "✅ Skill \"{name}\" finished: {preview}",
+  "runner.progress.skill_execute_failed": "❌ Skill \"{name}\" failed: {preview}",
+  "runner.progress.clarify_needed": "❓ Needs clarification: {question}...",
+  "runner.progress.checkout_done": "📎 Session file checked out: {preview}",
+  "runner.progress.checkout_failed": "❌ Session file checkout failed: {preview}",
+  "runner.progress.delegate_started": "🚀 Delegating the task to the {name} agent...",
+  "runner.progress.delegate_done": "✅ {name} agent task finished: {preview}...",
+  "runner.progress.delegate_failed": "❌ {name} agent task failed: {preview}...",
+  "runner.progress.unknown_error": "unknown error",
+  "runner.progress.checkout_failed_error": "checkout failed"
 }

@@ -175,6 +175,7 @@ import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useAgent } from '@/composables/useAgent'
 import BaseButton from './ui/BaseButton.vue'
 import { useI18n } from 'vue-i18n'
+import { localizedToolDisplayName, buildToolArgsLookup } from '@/utils/toolNames'
 
 interface Props {
   message: ChatMessage
@@ -274,12 +275,15 @@ function getProgressIcon(msg: ProgressMessage): string {
 
 const PROGRESS_EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu
 
+/** tool_result 不带 toolArgs，从同消息的 tool_start 按 toolCallId 回查（工具名本地化用） */
+const toolArgsLookup = computed(() => buildToolArgsLookup(props.message.progressMessages))
+
 function formatProgressContent(msg: ProgressMessage): string {
   if (msg.type === 'tool_start' && msg.toolName) {
-    return t('chat.message.toolStart', { name: msg.displayName || msg.toolName })
+    return t('chat.message.toolStart', { name: localizedToolDisplayName(msg, toolArgsLookup.value) })
   }
   if (msg.type === 'tool_result' && msg.toolName) {
-    const name = msg.displayName || msg.toolName
+    const name = localizedToolDisplayName(msg, toolArgsLookup.value)
     // 失败不展示错误详情（含堆栈），完整内容已输出到 console
     return msg.success !== false ? t('chat.message.toolDone', { name }) : t('chat.message.toolIncomplete', { name })
   }

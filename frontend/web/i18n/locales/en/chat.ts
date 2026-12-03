@@ -53,6 +53,14 @@ export default {
     sendAsNormal: 'Send as normal task',
   },
   message: {
+    toolName: {
+      useSkill: 'load skill "{name}"',
+      useSkillBase: 'load skill',
+      skillExecute: 'run skill "{name}"',
+      skillExecuteBase: 'run skill',
+      delegate: 'delegate to {name} agent',
+      delegateBase: 'agent delegation',
+    },
     retryTitle: 'Retry message',
     processingFailure: 'Processing failed message',
     deleteFailure: 'Delete failed message',

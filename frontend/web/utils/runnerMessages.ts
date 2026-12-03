@@ -2,6 +2,7 @@ import i18n from '@/i18n'
 import type { ChatMessage, ProgressMessage, DownloadableFile, ImageRef } from '@/types'
 import type { ChatMessageRecord, FailedMessageUI } from '@/api/session'
 import type { RunnerSupplementalInput, RunnerView, RunnerPresentation } from '@/api/runner'
+import { localizedToolDisplayName, buildToolArgsLookup, type ToolEventLike } from '@/utils/toolNames'
 
 const time = (value: unknown, fallback: number) => {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN
@@ -10,10 +11,12 @@ const time = (value: unknown, fallback: number) => {
 
 /** One mapper for cumulative public facts and persisted legacy display events. */
 export function progressMessages(values: Record<string, unknown>[] | undefined, timestamp: number): ProgressMessage[] {
+  // tool_result 事件不带 toolArgs，从同序列的 tool_start 按 toolCallId 回查
+  const argsByCallId = buildToolArgsLookup(values as ToolEventLike[])
   return (values || []).flatMap(value => {
     const type = value.type as ProgressMessage['type']
     if (!['progress', 'complete', 'error', 'thinking', 'tool_start', 'tool_result'].includes(type)) return []
-    const name = String(value.displayName || value.toolName || '')
+    const name = localizedToolDisplayName(value as ToolEventLike, argsByCallId)
     let content = String(value.content || value.data || '')
     const t = (key: string, params?: Record<string, unknown>) =>
       params ? i18n.global.t(key, params) : i18n.global.t(key)

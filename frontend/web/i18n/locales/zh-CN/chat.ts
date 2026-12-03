@@ -55,6 +55,14 @@ export default {
     sendAsNormal: '按普通任务发送',
   },
   message: {
+    toolName: {
+      useSkill: '加载技能「{name}」',
+      useSkillBase: '加载技能',
+      skillExecute: '执行技能「{name}」',
+      skillExecuteBase: '执行技能',
+      delegate: '调用{name}子智能体',
+      delegateBase: '调用子智能体',
+    },
     retryTitle: '重试消息',
     processingFailure: '正在处理失败消息',
     deleteFailure: '删除失败消息',
