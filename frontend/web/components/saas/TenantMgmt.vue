@@ -259,6 +259,15 @@
           </select>
           <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.tenantTypeHint') }}</p>
         </div>
+        <div>
+          <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.defaultLocale') }}</label>
+          <select v-model="formData.default_locale"
+            class="w-full px-3 py-2 bg-surface-hover border border-hover rounded-lg text-default focus:outline-none focus:border-primary-400">
+            <option value="">{{ $t('tenantMgmt.defaultLocaleZh') }}</option>
+            <option value="en">English</option>
+          </select>
+          <p class="text-xs text-muted mt-1">{{ $t('tenantMgmt.defaultLocaleHint') }}</p>
+        </div>
         <div v-if="isEdit">
           <label class="text-sm text-muted mb-1 block">{{ $t('tenantMgmt.status') }}</label>
           <select v-model="formData.status"
@@ -802,6 +811,7 @@ const defaultFormData: TenantFormData = {
   tenant_type: 'test',
   expire_at: '',
   logo_file_id: null,
+  default_locale: '',
 }
 
 const formData = ref<TenantFormData & { status: string }>({ ...defaultFormData, status: 'active' })
@@ -950,6 +960,7 @@ async function openEditDialog(tenant: any) {
     status: String(tenant.status),
     expire_at: tenant.expire_at ? tenant.expire_at.split('T')[0].split(' ')[0] : '',
     logo_file_id: tenant.logo_file_id || null,
+    default_locale: tenant.default_locale || '',
   }
   originalFormData.value = { ...formData.value }
   allowLlmEdit.value = tenant.settings?.allow_llm_provider_edit === true

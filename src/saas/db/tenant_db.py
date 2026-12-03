@@ -31,6 +31,7 @@ class TenantDB:
         max_users: int = 50,
         settings: Optional[dict] = None,
         expire_at=None,
+        default_locale: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """创建租户"""
         tenant_id = f"tenant_{uuid.uuid4().hex[:12]}"
@@ -48,14 +49,16 @@ class TenantDB:
                 cursor.execute("""
                     INSERT INTO tenants (tenant_id, company_name, tenant_code, contact_name, contact_phone,
                                         initial_admin_name, initial_admin_phone,
-                                        plan, tenant_type, max_instances, max_users, settings, expire_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                        plan, tenant_type, max_instances, max_users, settings, expire_at,
+                                        default_locale)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     tenant_id, company_name, tenant_code_upper, contact_name, contact_phone,
                     initial_admin_name, initial_admin_phone,
                     plan, tenant_type, max_instances, max_users,
                     json.dumps(settings or {}, ensure_ascii=False),
                     expire_at,
+                    default_locale,
                 ))
                 conn.commit()
                 logger.info(f"Tenant created: {tenant_id} ({company_name}) code: {tenant_code_upper}")
