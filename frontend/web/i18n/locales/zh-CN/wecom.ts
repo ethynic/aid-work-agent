@@ -319,6 +319,109 @@ export default {
       status: '状态',
       idleReads: '空闲检查次数',
     },
+    recovery: {
+      taskWaiting: '异常等待自动恢复',
+      targetWaiting: '等待自动恢复',
+      probe: '立即检测',
+      rebaseline: '从最新消息恢复',
+      probeScheduled: '已安排在下一轮检测。',
+      rebaselineDone: '已从最新消息更新监控位置。',
+      rebaselineConfirm: '将「{name}」的监控位置移到最新消息，旧位置到最新位置之间的未读消息将被跳过，后续只处理新收到的消息。',
+      nextRetryAt: '下次自动检测 {time}',
+      nextRound: '等待下一轮自动检测。',
+      startToResume: '启动任务后继续自动检测。',
+      stopping: '任务正在停止，重新启动后继续自动检测。',
+      causes: {
+        wecomNotRunning: {
+          label: '绑定电脑未运行企业微信',
+          guide: '请在绑定电脑上启动企业微信并登录。',
+        },
+        notLoggedIn: {
+          label: '企业微信未登录',
+          guide: '请在绑定电脑上登录任务原来绑定的企业微信账号。',
+        },
+        accountChanged: {
+          label: '当前登录的企业微信账号不匹配',
+          guide: '请在绑定电脑上切回任务原来绑定的企业微信账号。',
+        },
+        versionUnsupported: {
+          label: '当前企业微信版本暂不支持',
+          guide: '请在绑定电脑上更新企微插件，或切换到受支持的企业微信版本后运行 doctor。',
+        },
+        keyScan: {
+          label: '无法解锁本地聊天库',
+          guide: '请在绑定电脑上重启企业微信，或运行 doctor --localdb 排查本地聊天库。',
+        },
+        localDb: {
+          label: '本地聊天库暂不可用',
+          guide: '请在绑定电脑上检查企业微信和本地运行环境，确认聊天记录可以正常打开。',
+        },
+        temporaryRead: {
+          label: '本地聊天记录读取暂时波动',
+          guide: '短时读取波动通常会自行消失，请稍后查看。',
+        },
+        targetMissing: {
+          label: '本地聊天库还没有同步该会话',
+          guide: '请在绑定电脑上打开该会话，让企业微信同步聊天记录。',
+        },
+        deviceOffline: {
+          label: '绑定设备离线',
+          guide: '请在绑定电脑上启动 Runtime 并检查网络连接。',
+        },
+        deviceUnavailable: {
+          label: '绑定设备暂不可用',
+          guide: '请在设备管理中确认设备仍已绑定，再检查绑定电脑上的 Runtime 是否在线。',
+        },
+        capability: {
+          label: '绑定设备缺少企微读取能力',
+          guide: '请在绑定电脑上确认企微插件已启用，并更新 Runtime 和企微插件。',
+        },
+        invalidRead: {
+          label: '暂未取得完整的聊天记录',
+          guide: '请在绑定电脑上打开该会话，确认聊天记录已同步，并检查企微插件是否需要更新。',
+        },
+        credit: {
+          label: '租户积分余额不足',
+          guide: '请在后台充值或联系租户管理员。充值后原待处理消息会继续派发。',
+        },
+        agentPermission: {
+          label: '当前用户暂无所选智能体的使用权限',
+          guide: '请联系租户管理员恢复该智能体的可用权限。',
+        },
+        tenantPermission: {
+          label: '租户暂不可用或成员权限发生变化',
+          guide: '请联系租户管理员检查租户状态和当前账号的成员权限。',
+        },
+        tenantExpired: {
+          label: '租户已到期',
+          guide: '请联系租户管理员处理续期。',
+        },
+        userPermission: {
+          label: '任务所属用户当前无权运行',
+          guide: '请联系租户管理员检查任务所属用户的账号状态和权限。',
+        },
+        cursor: {
+          label: '本地聊天库已变更，原游标失效',
+          guide: '可在绑定电脑上切回原聊天库。若已重装企业微信或清除记录，可选择从最新消息恢复。',
+        },
+        backlog: {
+          label: '积压消息超过读取上限',
+          guide: '可等待下次检测，或选择从最新消息恢复。恢复时会跳过积压的旧未读消息。',
+        },
+        content: {
+          label: '有消息超出当前读取能力',
+          guide: '请在绑定电脑上检查企微插件是否需要更新，或选择从最新消息恢复。',
+        },
+        unknownSubmit: {
+          label: '服务暂时无法接收自动回复任务',
+          guide: '请联系租户管理员检查任务设置，并提供错误码 {code}。',
+        },
+        unknownClient: {
+          label: '暂时无法读取该会话',
+          guide: '请检查绑定电脑上的企业微信和 Runtime。问题持续时请联系管理员，并提供错误码 {code}。',
+        },
+      },
+    },
     targetStatus: {
       active: '监控中',
       halted: '已停住',
@@ -447,7 +550,7 @@ export default {
       sessionInvalid: '所选会话无效，请重新从本地目录选择已登记会话',
       noTargets: '任务没有启用的会话目标，请先编辑添加',
       baselineMissing: '会话基线读取结果缺失，未启动',
-      batchOccupied: '该会话已有未决批次，不重复建批',
+      batchOccupied: '该会话仍有未完成的读取、发送或回答，请等待结束后再试。',
       recoveryUnavailable: '该会话当前无法恢复重试，请查看批次记录',
       batchStateInvalid: '批次状态不允许该迁移',
       backlogTooLarge: '会话积压超过单次读取上限（20 页×50 条），请先消化积压后重试',

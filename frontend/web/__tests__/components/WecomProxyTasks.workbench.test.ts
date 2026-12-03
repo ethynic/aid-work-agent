@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { h, KeepAlive, nextTick, ref } from 'vue'
 import WecomProxyTasks from '@/components/wecomConversation/WecomProxyTasks.vue'
-import { WecomProxyApiError } from '@/api/wecomProxy'
+import { WecomProxyApiError, type ProxyMonitorRetry, type ProxyRecoveryMode } from '@/api/wecomProxy'
+import i18n, { loadLocaleMessages } from '@/i18n'
 
 // 覆盖七个 API 封装函数，保留 proxyErrorText/WecomProxyApiError 真实实现
 const proxyApi = vi.hoisted(() => ({
@@ -50,6 +51,23 @@ const runningTask = { ...taskBase, id: 8, title: '运行中的任务', status: '
 const deletedTask = { ...taskBase, id: 9, title: '已删除任务', status: 'deleted', active_target_count: 0,
   deleted_at: '2026-11-08T08:00:00Z' }
 
+const creditRetry: ProxyMonitorRetry = {
+  reason: 'submit_rejected:CREDIT_BLOCKED', category: 'permission', attempt: 1,
+  scope: 'task', next_retry_at: '2026-12-03T09:00:00+00:00',
+}
+const cursorRetry: ProxyMonitorRetry = {
+  reason: 'CURSOR_STALE', category: 'cursor_invalid', attempt: 2,
+  scope: 'session', next_retry_at: null,
+}
+
+function haltedTarget(taskId: number, retry: ProxyMonitorRetry, actions: ProxyRecoveryMode[]) {
+  return {
+    id: 13, task_id: taskId, status: 'halted', session: 'ws1.acc.R%3Aone', conversation_name: '售前群',
+    halted_reason: retry.reason, monitor_retry: retry, recovery_actions: actions,
+  }
+}
+
+
 let wrapper: VueWrapper | null = null
 
 async function mountPage() {
@@ -94,6 +112,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+  i18n.global.locale.value = 'zh-CN'
 })
 
 it('历史发送故障从普通启动入口恢复，无需手动核对或补发', async () => {
@@ -112,7 +131,8 @@ it('历史发送故障从普通启动入口恢复，无需手动核对或补发'
     .mockResolvedValue({ task: { ...stoppedTask, targets: [{ ...halted, status: 'active' }], batches: [failed] } })
   proxyApi.startProxyTask.mockRejectedValueOnce(new WecomProxyApiError('设备离线', 'DEVICE_OFFLINE', 409))
   await mountPage()
-  expect(wrapper!.find('[data-testid="recover-target-13"]').exists()).toBe(false)
+  expect(wrapper!.find('[data-testid="probe-target-13"]').exists()).toBe(false)
+  expect(wrapper!.find('[data-testid="rebaseline-target-13"]').exists()).toBe(false)
   await wrapper!.find('button[aria-label="启动"]').trigger('click')
   await flushPromises()
   expect(proxyApi.recoverProxyTarget).not.toHaveBeenCalled()
@@ -130,7 +150,124 @@ it('其他停住原因不提供恢复操作', async () => {
     halted_at: '', created_at: '', updated_at: '',
   }], batches: [] } })
   await mountPage()
-  expect(wrapper!.find('[data-testid="recover-target-13"]').exists()).toBe(false)
+  expect(wrapper!.find('[data-testid="probe-target-13"]').exists()).toBe(false)
+  expect(wrapper!.find('[data-testid="rebaseline-target-13"]').exists()).toBe(false)
+})
+
+it('列表只为运行中的等待任务显示权限原因和恢复徽标', async () => {
+  proxyApi.listProxyTasks.mockResolvedValue({ tasks: [
+    { ...runningTask, monitor_retry: creditRetry },
+    { ...stoppedTask, monitor_retry: creditRetry },
+  ] })
+  const page = await mountPage()
+  const [running, stopped] = page.findAll('tbody tr')
+  expect(running!.text()).toContain('异常等待自动恢复')
+  expect(running!.get('[data-testid="task-recovery-reason"]').text()).toBe('租户积分余额不足')
+  expect(stopped!.text()).toContain('已停止')
+  expect(stopped!.find('[data-testid="task-recovery-reason"]').exists()).toBe(false)
+})
+
+it('权限暂停只提供立即检测，提交一次并刷新本地化的下次检测状态', async () => {
+  routeState.route!.query = { task: '8' }
+  const task = { ...runningTask, targets: [haltedTarget(8, creditRetry, ['probe'])], batches: [] }
+  proxyApi.getProxyTask.mockResolvedValue({ task })
+  const submitting = deferred<{ target: unknown }>()
+  proxyApi.recoverProxyTarget.mockReturnValueOnce(submitting.promise)
+  const page = await mountPage()
+  expect(page.text()).toContain('请在后台充值或联系租户管理员')
+  const initialTime = new Date(creditRetry.next_retry_at!).toLocaleString('zh-CN')
+  expect(page.get('[data-testid="target-next-probe"]').text()).toBe('下次自动检测 ' + initialTime)
+  expect(page.find('[data-testid="rebaseline-target-13"]').exists()).toBe(false)
+
+  const button = page.get('[data-testid="probe-target-13"]')
+  const first = button.trigger('click')
+  void button.trigger('click')
+  await first
+  expect(proxyApi.recoverProxyTarget).toHaveBeenCalledExactlyOnceWith(8, 13, 'probe')
+  expect(button.attributes('disabled')).toBeDefined()
+
+  const ready = { ...creditRetry, next_retry_at: null }
+  const target = haltedTarget(8, ready, ['probe'])
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...task, targets: [target] } })
+  submitting.resolve({ target })
+  await flushPromises()
+  expect(proxyApi.getProxyTask).toHaveBeenCalledTimes(2)
+  expect(proxyApi.listProxyTasks).toHaveBeenCalledTimes(2)
+  expect(page.get('[data-testid="target-next-probe"]').text()).toBe('等待下一轮自动检测。')
+  expect(page.get('[data-testid="probe-target-13"]').attributes('disabled')).toBeUndefined()
+})
+
+it('立即检测错误显示本地化状态并允许重试', async () => {
+  routeState.route!.query = { task: '8' }
+  const task = { ...runningTask, targets: [haltedTarget(8, creditRetry, ['probe'])], batches: [] }
+  proxyApi.getProxyTask.mockResolvedValue({ task })
+  proxyApi.recoverProxyTarget.mockRejectedValueOnce(new WecomProxyApiError('raw server detail', 'PROXY_STATE_CONFLICT', 409))
+  const page = await mountPage()
+  const button = page.get('[data-testid="probe-target-13"]')
+  await button.trigger('click')
+  await flushPromises()
+  expect(page.get('[role="alert"]').text()).toBe('任务当前状态不允许该操作')
+  expect(button.attributes('disabled')).toBeUndefined()
+  await button.trigger('click')
+  await flushPromises()
+  expect(proxyApi.recoverProxyTarget).toHaveBeenCalledTimes(2)
+  expect(page.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('已停止的任务只展示服务端给出的从最新恢复，确认提示跳过旧未读消息', async () => {
+  routeState.route!.query = { task: '7' }
+  const task = { ...stoppedTask, stop_requested: true,
+    targets: [haltedTarget(7, cursorRetry, ['rebaseline'])], batches: [] }
+  proxyApi.getProxyTask.mockResolvedValue({ task })
+  const page = await mountPage()
+  expect(page.text()).toContain('启动任务后继续自动检测。')
+  expect(page.find('[data-testid="probe-target-13"]').exists()).toBe(false)
+  const button = page.get('[data-testid="rebaseline-target-13"]')
+  await button.trigger('click')
+  expect(document.body.querySelector('[data-testid="confirm-message"]')!.textContent)
+    .toContain('旧位置到最新位置之间的未读消息将被跳过')
+  const cancel = [...dialogs()[0]!.querySelectorAll('button')].find(item => item.textContent === '取消')!
+  cancel.click()
+  await nextTick()
+  expect(proxyApi.recoverProxyTarget).not.toHaveBeenCalled()
+
+  await button.trigger('click')
+  const confirm = [...dialogs()[0]!.querySelectorAll('button')].find(item => item.textContent === '确认')!
+  confirm.click()
+  confirm.click()
+  await flushPromises()
+  expect(proxyApi.recoverProxyTarget).toHaveBeenCalledExactlyOnceWith(7, 13, 'rebaseline')
+})
+
+it('切换详情后不会把前一会话恢复失败显示到当前任务', async () => {
+  routeState.route!.query = { task: '8' }
+  const task = { ...runningTask, targets: [haltedTarget(8, cursorRetry, ['probe', 'rebaseline'])], batches: [] }
+  proxyApi.getProxyTask.mockResolvedValueOnce({ task })
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [] } })
+  const submitting = deferred<{ target: unknown }>()
+  proxyApi.recoverProxyTarget.mockReturnValueOnce(submitting.promise)
+  const page = await mountPage()
+  await page.get('[data-testid="probe-target-13"]').trigger('click')
+  routeState.route!.query = { task: '7' }
+  await flushPromises()
+  submitting.reject(new Error('上一个任务恢复失败'))
+  await flushPromises()
+  expect(page.get('[data-testid="detail-title"]').text()).toBe(stoppedTask.title)
+  expect(page.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('未知原因仍提供英文状态、排障路径和错误码', async () => {
+  await loadLocaleMessages('en')
+  i18n.global.locale.value = 'en'
+  routeState.route!.query = { task: '8' }
+  const retry: ProxyMonitorRetry = { ...cursorRetry, reason: 'NEW_READ_ERROR_DETAIL', category: 'client_env' }
+  proxyApi.getProxyTask.mockResolvedValue({ task: { ...runningTask, targets: [haltedTarget(8, retry, [])], batches: [] } })
+  const page = await mountPage()
+  expect(page.text()).toContain('Waiting for Auto-Recovery')
+  expect(page.text()).toContain("This conversation can't be read right now")
+  expect(page.text()).toContain('share error code NEW_READ_ERROR_DETAIL with your admin')
+  expect(page.find('[data-testid="probe-target-13"]').exists()).toBe(false)
+  expect(page.find('[data-testid="rebaseline-target-13"]').exists()).toBe(false)
 })
 
 it('详情显示服务端核定的发送结果，并保留无需回复的业务原因', async () => {
@@ -522,6 +659,68 @@ describe('企微代理任务页', () => {
     expect(page.get('[aria-label="会话目标"] tbody td:last-child').text()).toBe('9')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(proxyApi.getProxyTask).toHaveBeenCalledTimes(4)
+  })
+
+  it('详情轮询恢复后返回列表会同步该任务并保留已加载分页', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({ ...stoppedTask, id: 101 + index }))
+    const waiting = { ...runningTask, monitor_retry: creditRetry }
+    proxyApi.listProxyTasks.mockResolvedValueOnce({ tasks: firstPage })
+      .mockResolvedValueOnce({ tasks: [waiting] })
+    proxyApi.getProxyTask.mockResolvedValueOnce({
+      task: { ...waiting, targets: [haltedTarget(8, creditRetry, ['probe'])], batches: [] },
+    }).mockResolvedValueOnce({
+      task: { ...runningTask, monitor_retry: null, targets: [{ id: 13, status: 'active' }], batches: [] },
+    })
+
+    const page = await mountPage()
+    await page.get('[data-testid="load-more-tasks"]').trigger('click')
+    await flushPromises()
+    expect(page.findAll('tbody tr')).toHaveLength(51)
+    expect(page.get('[data-testid="task-recovery-reason"]').text()).toBe('租户积分余额不足')
+    routeState.route!.query = { task: '8' }
+    await flushPromises()
+    expect(page.find('[data-testid="target-next-probe"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(page.find('[data-testid="target-next-probe"]').exists()).toBe(false)
+
+    routeState.route!.query = {}
+    await flushPromises()
+    expect(page.find('[data-testid="task-recovery-reason"]').exists()).toBe(false)
+    expect(page.findAll('tbody tr')).toHaveLength(51)
+    expect(page.get('[data-testid="detail-8"]').element.closest('tr')!.textContent).toContain('运行中')
+    expect(proxyApi.listProxyTasks).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['failed', 'stale'])('返回列表时优先保留较新的完整列表结果（详情 %s）', async (outcome) => {
+    const waiting = { ...runningTask, monitor_retry: creditRetry }
+    const oldDetail = { task: { ...waiting, targets: [haltedTarget(8, creditRetry, ['probe'])], batches: [] } }
+    const recoveryDetail = deferred<typeof oldDetail>()
+    proxyApi.listProxyTasks.mockResolvedValueOnce({ tasks: [waiting] })
+      .mockResolvedValueOnce({ tasks: [{ ...runningTask, monitor_retry: null }] })
+    proxyApi.getProxyTask.mockResolvedValueOnce(oldDetail).mockReturnValueOnce(recoveryDetail.promise)
+    const page = await mountPage()
+    expect(page.find('[data-testid="task-recovery-reason"]').exists()).toBe(true)
+
+    routeState.route!.query = { task: '8' }
+    await flushPromises()
+    await page.get('[data-testid="probe-target-13"]').trigger('click')
+    await flushPromises()
+    expect(proxyApi.listProxyTasks).toHaveBeenCalledTimes(2)
+    expect(proxyApi.getProxyTask).toHaveBeenCalledTimes(2)
+    if (outcome === 'failed') {
+      recoveryDetail.reject(new Error('详情请求超时'))
+    } else {
+      recoveryDetail.resolve(oldDetail)
+    }
+    await flushPromises()
+    expect(page.find('[data-testid="target-next-probe"]').exists()).toBe(true)
+
+    routeState.route!.query = {}
+    await flushPromises()
+    expect(page.find('[data-testid="task-recovery-reason"]').exists()).toBe(false)
+    expect(page.get('[data-testid="detail-8"]').element.closest('tr')!.textContent).toContain('运行中')
+    expect(proxyApi.listProxyTasks).toHaveBeenCalledTimes(2)
   })
 
   it('慢请求不会重叠，自动刷新失败保留当前详情并重试', async () => {

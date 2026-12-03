@@ -71,6 +71,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export type ProxyTaskStatus = 'stopped' | 'running' | 'deleted'
 export type ProxyTargetStatus = 'active' | 'halted' | 'removed'
+export type ProxyRecoveryMode = 'probe' | 'rebaseline'
+
+export interface ProxyMonitorRetry {
+  reason: string
+  category: 'client_env' | 'permission' | 'cursor_invalid'
+  next_retry_at: string | null
+  attempt: number
+  scope: 'group' | 'session' | 'task'
+}
 
 export interface WecomProxyTask {
   id: number
@@ -104,6 +113,7 @@ export interface WecomProxyTask {
   credit_cost?: number
   /** 仅列表投影返回：最近错误（目标 halted_reason 或最近批次 cli_error，取时间最新） */
   last_error?: string | null
+  monitor_retry?: ProxyMonitorRetry | null
   /** 仅详情投影返回 */
   device_name?: string | null
   /** 已归档的本账号本人显示名称，仅详情投影返回 */
@@ -141,6 +151,8 @@ export interface WecomProxyTarget {
   opening_send_error?: string | null
   opening_send_invocation_id?: string | null
   halted_reason: string | null
+  monitor_retry?: ProxyMonitorRetry | null
+  recovery_actions?: ProxyRecoveryMode[]
   halted_at: string | null
   created_at: string
   updated_at: string
@@ -233,12 +245,14 @@ export const PROXY_ERROR_KEYS: Record<string, string> = {
   UNAUTHORIZED: 'wecom.proxy.errors.unauthorized',
 }
 
-/** 页面统一错误文案：服务端 message 优先（更具体），缺省时按码取词。 */
-export function proxyErrorText(error: unknown): string {
+/** 旧入口保留服务端具体提示，恢复入口优先展示已映射的本地化文案。 */
+export function proxyErrorText(error: unknown, preferLocalized = false): string {
   const t = i18n.global.t
   if (error instanceof WecomProxyApiError) {
+    const key = Object.prototype.hasOwnProperty.call(PROXY_ERROR_KEYS, error.code) ? PROXY_ERROR_KEYS[error.code] : undefined
+    if (preferLocalized && key) return t(key)
     if (error.message) return error.message
-    if (error.code && PROXY_ERROR_KEYS[error.code]) return t(PROXY_ERROR_KEYS[error.code])
+    if (key) return t(key)
     return t('wecom.proxy.errors.operationFailed', { detail: error.code || error.status || t('wecom.proxy.errors.unknownError') })
   }
   return error instanceof Error ? error.message : String(error)
@@ -301,8 +315,8 @@ export function startProxyTask(taskId: number): Promise<{ task: WecomProxyTask }
   return request('POST', `/${taskId}/start`)
 }
 
-export function recoverProxyTarget(taskId: number, targetId: number): Promise<{ target: WecomProxyTarget }> {
-  return request('POST', `/${taskId}/targets/${targetId}/recover`)
+export function recoverProxyTarget(taskId: number, targetId: number, mode?: ProxyRecoveryMode): Promise<{ target: WecomProxyTarget }> {
+  return request('POST', `/${taskId}/targets/${targetId}/recover`, mode ? { mode } : undefined)
 }
 
 export function stopProxyTask(taskId: number): Promise<{ task: WecomProxyTask }> {
