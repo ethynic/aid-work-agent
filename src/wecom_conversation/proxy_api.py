@@ -99,6 +99,15 @@ async def _config_call(tool, tenant_id, user_id, device):
     data = result.get('data')
     if not isinstance(data, dict) or data.get('schema_version') != 1:
         return None, _err(409, '配置检查结果结构无效，请升级客户端后再试', 'PROXY_CLIENT_UPGRADE')
+    localdb = data.get('localdb') or {}
+    mode = localdb.get('mode_decision') if isinstance(localdb, dict) else None
+    if (tool.name == 'wecom_config_doctor' and data.get('success') is True
+            and isinstance(data.get('self_user_id'), str) and data['self_user_id']
+            and isinstance(mode, dict) and mode.get('mode') == 'db' and localdb.get('localdb_ready') is True):
+        from .proxy_monitor import clear_retry_backoff
+
+        await asyncio.to_thread(clear_retry_backoff,
+                                (tenant_id, user_id, str(device['id']), data['self_user_id']))
     return data, None
 
 
@@ -325,15 +334,18 @@ async def _baseline_read(tenant_id, user_id, device, locator, *, monitor_account
             code = first.get('code') or 'PROXY_READ_FAILED'
             return None, _err(409, '目标会话本地读取未完成，未建立基线；请核对会话状态后重试', code)
         self_user_id = data.get('self_user_id')
-        generation = data.get('source_generation')
+        source_generation = data.get('source_generation')
         if monitor_account is not None:
             if self_user_id != monitor_account:
                 return None, _err(409, '设备当前企微账号与任务固定账号不一致，未恢复',
                                   'PROXY_ACCOUNT_MISMATCH')
             observed = (*(data.get('sessions') or []), *(data.get('resolved_targets') or []))
-            if not generation or not any(isinstance(row, dict) and row.get('session') == locator
-                                         for row in observed):
+            if not source_generation or not any(isinstance(row, dict) and row.get('session') == locator
+                                                for row in observed):
                 return None, _err(409, '本地读取结果未确认原会话，未恢复', 'PROXY_READ_INVALID')
+            if generation is not None and source_generation != generation:
+                return None, _err(409, '分页读取期间本地聊天库已变更，请重试', 'CURSOR_STALE')
+        generation = source_generation
         cursor = data.get('cursor')
         if not isinstance(cursor, str) or not cursor:
             return None, _err(409, '本地读取结果缺少游标，无法记录基线', 'PROXY_CURSOR_MISSING')
@@ -439,11 +451,38 @@ async def get_proxy_task_detail(task_id: int, request: Request,
 
 @router.post('/{task_id}/targets/{target_id}/recover')
 async def recover_proxy_target(task_id: int, target_id: int, request: Request):
-    """用户明确要求重试零发送失败批；实际建批由随后启动事务完成。"""
+    """Release a retry delay or reset a physically invalid cursor after confirmation."""
     try:
         tenant_id, user_id = await _current_user_and_tenant(request)
-        target = await asyncio.to_thread(proxy_tasks.request_target_recovery,
-                                         tenant_id, user_id, task_id, target_id)
+        body = await request.body()
+        mode = None
+        if body:
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeError):
+                return _err(400, '恢复方式无效', 'VALIDATION_FAILED')
+            if not isinstance(payload, dict) or set(payload) - {'mode'}:
+                return _err(400, '恢复方式无效', 'VALIDATION_FAILED')
+            mode = payload.get('mode')
+            if 'mode' in payload and mode not in ('probe', 'rebaseline'):
+                return _err(400, '恢复方式无效', 'VALIDATION_FAILED')
+        if mode == 'rebaseline':
+            expected = await asyncio.to_thread(proxy_tasks.request_target_recovery,
+                                               tenant_id, user_id, task_id, target_id, mode=mode)
+            task, target = expected
+            device, error = await _task_device(tenant_id, user_id, task['device_id'], ('wecom_read_sessions',))
+            if error:
+                return error
+            baseline, error = await _baseline_read(tenant_id, user_id, device, target['session'],
+                                                   monitor_account=task['wecom_account_id'])
+            if error:
+                return error
+            target = await asyncio.to_thread(proxy_tasks.request_target_recovery,
+                                             tenant_id, user_id, task_id, target_id, mode=mode,
+                                             expected=expected, baseline=baseline)
+        else:
+            target = await asyncio.to_thread(proxy_tasks.request_target_recovery,
+                                             tenant_id, user_id, task_id, target_id, mode=mode)
         return _ok({'target': target})
     except service.ConversationServiceError as exc:
         return _service_error(exc)
@@ -462,9 +501,9 @@ async def start_proxy_task(task_id: int, request: Request):
             return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
         if task['status'] == proxy_tasks.TASK_DELETED:
             return _err(409, '任务已删除，不可启动', 'PROXY_TASK_DELETED')
-        if not await _agent_allowed(user, task['agent_id']):
-            return _err(409, '所选智能体已被删除或当前用户已无权使用，无法启动',
-                        'AGENT_NOT_ALLOWED')
+        if not await _agent_allowed(user, task['agent_id']) and not await asyncio.to_thread(
+                proxy_tasks.has_stopped_submission_recovery, tenant_id, user_id, task_id):
+            return _err(409, '所选智能体已被删除或当前用户已无权使用，无法启动', 'AGENT_NOT_ALLOWED')
         task, targets, conflicts = await asyncio.to_thread(
             proxy_tasks.start_prep, tenant_id, user_id, task_id)
         if conflicts:

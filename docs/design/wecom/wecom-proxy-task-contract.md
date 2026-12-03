@@ -1,5 +1,11 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-03 自动聊天暂停检测与原地恢复
+
+恢复 API 沿用现有 Web 路径，请求体加性支持 `mode=probe` 与 `mode=rebaseline`。旧页面无请求体的零发送耗尽恢复继续走原启动衔接。监控与派发分别写入客户端读取和服务端拒单的内部退避，沿用 `monitor_scan`，Web 通过 `monitor_retry` 与 `recovery_actions` 读取投影。自动恢复沿用固定租户、用户、设备、企微账号及会话归属检查。手动从最新消息恢复在既有会话归属锁内核对，未决发送由原核定链路处理。Device API、Runtime 与 CLI wire 保持现有版本。
+
+任务仍在 `running` 时，历史 `halted` 会话升级后进入自动检测。历史 `stopped` 保持停止，用户点击一次启动后进入检测，旧拒单批次按原 ID 和冻结输入续跑。已受理批次沿原 Runner 接续或核定。[设计与验收范围](wecom-proxy-halt-recovery-design.md)
+
 ## 2026-12-03 自动聊天暂时读失败恢复
 
 沿用 `wecom_read_sessions` 的受信调用和既有 Runtime 结果协议。CLI 产出 `OperationResult`，Runtime 回传既有 `success/code/effect/data`，服务端从已接受的终态读取 `LOCALDB_UNAVAILABLE` 的 `data.reason`。精确匹配 `VERSION_PROBE_TIMEOUT` 时按暂时错处理。监控仍为游标与读段进度的唯一写入者，在原目标和读位置的事务核对后，用既有 `monitor_scan={purpose,retry_at}` 持久记录下一次可读时刻（Unix 秒）。历史目标的归属核对与状态恢复在同一事务内进行。入站补读在该事务接受；待核对发送的有效观察先恢复原目标，再交由既有发送核定事务，以便保存已确认发送对应的位点。原授权、设备调用、能力协商、发送核定、计费及批次 schema 沿用既有契约。已交付 Runtime 和 CLI 可继续使用。[设计](wecom-conversation-operations-design.md#2026-12-03-自动聊天暂时读失败恢复)
@@ -109,7 +115,7 @@ P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动�
 
 **状态机要点**：创建后 `stopped`，首次启动为 `initial` 目标建基线（当前水位，历史不算新事件）；`running` 期间拒绝一切编辑；停止＝置 `stop_requested`，等当前 Runner 结束或进入 `waiting` 后任务落 `stopped`；停止期间可改标题/会话/指令，新增目标在编辑加入时由编辑 API 经同一受信读取能力一次性读取记水位（`baseline_origin='edit_join_read'`，保存 `wb1_cursor`＋`source_generation`＋当时水位，后续启动不得覆盖；该读取与监控循环共用同设备/账号串行占用）；软删除或移除目标使对应未决批次（含 `waiting`、`reconcile_hold` 中的未发送批次）转 `ended_by_*`，不得再恢复发送。并发启动仅允许同账号同稳定会话一个 `running` 且目标为 `active` 的归属，冲突在启动时明确报错。
 
-2026-11-09 加性恢复入口：仅 `stopped` 任务中 `halted_reason='zero_send_retry_exhausted'` 的目标可由当前用户明确请求恢复。恢复请求只将目标置 `active`，保留 `halted_reason` 作为待重试标记，不建批；设备离线等启动失败时不会留下停止任务的 `pending` 批占用其他任务。随后原启动 API 核对设备/账号/权限和会话归属成功，在启动事务内新建 `pending/retry_count=0` 批，复制原失败批的冻结 `input_snapshot`、`batch_end_msg_id`、固定 `web_session_id`，使用当前任务的智能体/指令快照，并清除标记；原失败批及回执留作历史。`wb1_cursor`、`source_generation`、`processed_position`、`latest_seen_msg_id` 不变。失败批次无快照或已处理位置已达到批次上界时拒绝恢复；初始空会话的已处理位置可以是 `NULL`，其首条失败消息仍可恢复。同会话已有未决批拒绝启动建批。普通启动不解除其他 `halted` 原因，`reconcile_hold` 不得借此自动重发。仅增加后台与页面 API，不改 Device/Runtime/CLI wire 或既有批次 JSON schema。
+2026-11-09 加性恢复入口：仅 `stopped` 任务中 `halted_reason='zero_send_retry_exhausted'` 的目标可由当前用户明确请求恢复。恢复请求只将目标置 `active`，保留 `halted_reason` 作为待重试标记，不建批；设备离线等启动失败时不会留下停止任务的 `pending` 批占用其他任务。随后原启动 API 核对设备/账号/权限和会话归属成功，在启动事务内新建 `pending/retry_count=0` 批，复制原失败批的冻结 `input_snapshot`、`batch_end_msg_id`、固定 `web_session_id`，使用当前任务的智能体/指令快照，并清除标记；原失败批及回执留作历史。`wb1_cursor`、`source_generation`、`processed_position`、`latest_seen_msg_id` 不变。失败批次无快照或已处理位置已达到批次上界时拒绝恢复；初始空会话的已处理位置可以是 `NULL`，其首条失败消息仍可恢复。同会话已有未决批拒绝启动建批。普通启动将其他 `halted` 目标纳入各自的恢复流程，`reconcile_hold` 仍沿原发送核定处理。仅增加后台与页面 API，不改 Device/Runtime/CLI wire 或既有批次 JSON schema。
 
 2026-11-30 只读监控回执恢复：受信 `wecom_read_sessions` 调用缺回执返回 `EXECUTION_UNKNOWN` 或 `TIMEOUT` 时，本轮保留游标与水位，下轮从原位置重读。存量只有旧监控读取按原样写入的 `EXECUTION_UNKNOWN`、`TIMEOUT` 可恢复。运行中的任务由原设备组调度重读当前水位，已停止的任务只在用户用原配置启动时这样处理。成功核对固定设备、企微账号和会话，且该会话未被其他运行任务或未决批次占用，才提交原目标的恢复水位并清停住标记，保留原任务和智能体会话。基线读取不建回答批次，恢复前积压仍供人工处理。发送结果未知继续按原规则核对。
 
@@ -155,7 +161,7 @@ Runner 正常结束输出（服务端核定后存 `end_json`，页面据此展�
 - **受信 source：新增内部来源 `wecom_proxy`**（P1 冻结名称）。现有 `chat` 需用户 Bearer token、`scheduled` 为零历史，均不适配；`wecom_proxy` 由服务端内部提交，无用户请求令牌，**非零历史**——按固定 `web_session_id` 加载该会话历史＋活动摘要（区别于 `scheduled` 的 `zero_history` 语义）。
 - **身份核定**：tenant/user 从 `bs_wecom_proxy_tasks` 持久行核定（创建时已认证固定），不经请求参数或模型上下文传入；模型用量与积分按该 tenant/user 记账（与 chat 同语义）。
 - **Web session 登记与恢复**：`web_session_id` 由服务端在任务首次启动建基线时登记（复用现有 Web 会话存储语义）；跨批次、服务端重启、`waiting` 恢复均沿用同一 `web_session_id`；新任务新会话，不复用旧智能体的会话历史。
-- **核对检查点（区分两处）**：`stop_requested` **仅在新批派发与 `waiting` 恢复排队时**核对为 `false`，停止请求不阻断已运行批次；已运行批次（含每次企微工具派发时）仅核对任务未软删、目标仍 `active`、智能体仍有权限，允许其完成至正常结束或进入持久等待。失权即停任务、保留位置与日志，恢复后由用户手动启动。
+- **核对检查点（区分两处）**：`stop_requested` **仅在新批派发与 `waiting` 恢复排队时**核对为 `false`，停止请求不阻断已运行批次；已运行批次（含每次企微工具派发时）仅核对任务未软删、目标仍 `active`、智能体仍有权限，允许其完成至正常结束或进入持久等待。新批的确定性提交拒单触发持久退避。运行中任务在恢复权限后续跑原批次，已停止任务由用户重新启动。已受理批次在企微工具调用前遭遇撤权时，沿原授权检查拒绝本次调用并停止任务，由原发送核定处理已发生的动作。
 - 任务指令经内部 `prompt_augmentations` 追加（现有 Web 网关不接受该字段，属内部受信路径既有机制，不新增 wire）。每批新 `runner_id`；批次创建时冻结 `instruction_snapshot`/`agent_id`/`batch_end_msg_id`，等待恢复沿旧快照，编辑后新指令只用于新批次。
 - 工具装配：仅装配租户有权且该任务选定智能体的工具集＋企微读发（企微调用限定当前目标会话），不改智能体共享 profile；业务提示词不当设备/会话授权，工具调用仍按原 tenant/user、设备与目标校验。
 

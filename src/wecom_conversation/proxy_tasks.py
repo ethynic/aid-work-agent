@@ -18,6 +18,8 @@ invocation 由 API 层沿目录先例发起（结果作为参数传入，失败�
 from __future__ import annotations
 
 from psycopg2 import errors as pg_errors
+from datetime import datetime, timezone
+
 from psycopg2.extras import Json
 
 from src.db.database import get_db_connection
@@ -40,24 +42,53 @@ TARGET_REMOVED = 'removed'
 
 # 兼容旧版直接保存的读取及发送失败码。
 MONITOR_READ_RECOVERY_REASONS = ('EXECUTION_UNKNOWN', 'TIMEOUT')
-MONITOR_ACCOUNT_PAUSE_REASONS = ('WECOM_NOT_FOUND', 'NOT_LOGGED_IN')
-MONITOR_CURSOR_RECOVERY_REASONS = (*MONITOR_ACCOUNT_PAUSE_REASONS, 'SNAPSHOT_UNSTABLE', 'VERSION_PROBE_TIMEOUT')
+MONITOR_SHORT_RETRY_REASONS = ('WECOM_NOT_FOUND', 'NOT_LOGGED_IN', 'SNAPSHOT_UNSTABLE', 'VERSION_PROBE_TIMEOUT')
+MONITOR_ACCOUNT_PAUSE_REASONS = ('WECOM_NOT_FOUND', 'NOT_LOGGED_IN', 'KEY_SCAN_FAILED', 'VERSION_UNSUPPORTED',
+                                 'LOCALDB_UNAVAILABLE', 'DEVICE_OFFLINE', 'DEVICE_UNAVAILABLE',
+                                 'PROXY_CAPABILITY_MISSING', 'LOCAL_DEVICE_OFFLINE', 'LOCAL_DEVICE_NOT_READY',
+                                 'LOCAL_DEVICE_UNSUPPORTED', 'IDENTITY_UNCONFIRMED')
+REBASELINE_RECOVERY_REASONS = ('CURSOR_STALE', 'CURSOR_UNSUPPORTED', 'PROXY_BACKLOG_TOO_LARGE',
+                               'CONTENT_UNAVAILABLE')
+SUBMIT_REJECTED_PREFIX = 'submit_rejected:'
+PERMISSION_REJECT_REASONS = tuple(SUBMIT_REJECTED_PREFIX + code for code in (
+    'CREDIT_BLOCKED', 'AGENT_NOT_ALLOWED', 'PROFILE_FORBIDDEN', 'TENANT_FORBIDDEN',
+    'TENANT_UNAVAILABLE', 'TENANT_EXPIRED', 'USER_UNAUTHORIZED'))
+IDEMPOTENCY_REJECT_REASONS = ('submit_rejected:IDEMPOTENCY_INPUT_MISMATCH',
+                              'submit_rejected:IDEMPOTENCY_CONFLICT')
+SUBMIT_RECOVERY_BATCH_SQL = """
+    b.end_json IS NULL AND b.send_results='[]'::jsonb
+    AND (b.runner_id IS NULL OR EXISTS (
+        SELECT 1 FROM agent_runners r WHERE r.runner_id=b.runner_id AND r.tenant_id=b.tenant_id
+          AND r.user_id=b.user_id AND r.session_id=b.web_session_id
+          AND r.source='wecom_proxy' AND r.service_id='wecom_proxy'
+          AND r.client_request_id=b.id::text || ':' || b.retry_count::text))
+    AND b.cli_error=s.halted_reason AND b.cli_error LIKE 'submit_rejected:%%'
+    AND b.cli_error<>ALL(%s) AND b.status IN ('waiting','failed')
+    AND jsonb_typeof(b.input_snapshot)='object' AND b.batch_end_msg_id IS NOT NULL
+    AND (s.processed_position IS NULL OR b.batch_end_msg_id>s.processed_position)
+    AND NOT EXISTS (
+        SELECT 1 FROM bs_wecom_proxy_batches newer WHERE newer.tenant_id=b.tenant_id
+          AND newer.task_id=b.task_id AND newer.session=b.session AND newer.id>b.id)
+"""
+MONITOR_RETRY_KEYS = ('retry_at', 'retry_reason', 'retry_attempt', 'group_pause', 'device_fingerprint')
 MONITOR_SEND_RECOVERY_REASONS = ('zero_send_retry_exhausted', 'runner_failed_after_retry',
                                  'runner_cancelled_after_retry', 'runner_interrupted_after_retry',
                                  'interrupted_resume_exhausted:runner_interrupted_after_retry')
-MONITOR_RECOVERY_REASONS = (*MONITOR_READ_RECOVERY_REASONS, *MONITOR_CURSOR_RECOVERY_REASONS,
-                            *MONITOR_SEND_RECOVERY_REASONS)
 FRESH_REPLY_RETRY_ERRORS = ('zero_send_retry', 'runner_failed', 'runner_cancelled', 'runner_interrupted',
                             'interrupted_resume_exhausted:runner_interrupted', 'SEND_NOT_OBSERVED')
 NON_BLOCKING_SEND_ERRORS = (*FRESH_REPLY_RETRY_ERRORS, *MONITOR_SEND_RECOVERY_REASONS,
                             'SEND_EFFECT_UNCERTAIN', 'SUPERSEDED_BY_MONITOR')
-MONITOR_TARGET_CONDITION = (
-    "(s.status='active' OR (s.status='halted' AND s.halted_reason=ANY(%s)))"
-)
+MONITOR_TARGET_CONDITION = "s.status IN ('active','halted')"
 # A first send waiting behind its own session's previous work must leave room
 # for the monitor to settle that work. Other sessions keep their existing turn.
-OPENING_BLOCKS_GROUP_SQL = """(s.opening_send_status='sending' OR
-    (s.opening_send_status='pending' AND NOT EXISTS (
+PERMISSION_REJECTION_SQL = ','.join(f"'{reason}'" for reason in PERMISSION_REJECT_REASONS)
+TASK_SUBMISSION_ALLOWED_SQL = f"""NOT EXISTS (
+    SELECT 1 FROM bs_wecom_proxy_task_sessions blocked
+    WHERE blocked.tenant_id=s.tenant_id AND blocked.task_id=s.task_id AND blocked.status='halted'
+      AND blocked.halted_reason IN ({PERMISSION_REJECTION_SQL}))"""
+OPENING_BLOCKS_GROUP_SQL = f"""(s.opening_send_status='sending' OR
+    (s.opening_send_status='pending' AND s.status='active' AND {TASK_SUBMISSION_ALLOWED_SQL}
+      AND NOT EXISTS (
         SELECT 1 FROM bs_wecom_proxy_batches b WHERE b.tenant_id=s.tenant_id AND b.session=s.session
           AND b.task_id<>s.task_id AND b.status IN ('pending','running','waiting','reconcile_hold'))
       AND NOT EXISTS (
@@ -258,12 +289,106 @@ def _task_targets(cursor, tenant_id, task_id, *, statuses=None, for_update=False
     return [_row(item) for item in cursor.fetchall()]
 
 
-def _public_target(target):
+def make_retry_scan(previous, code, now, *, purpose, device_fingerprint=None):
+    attempt = int(previous.get('retry_attempt', 0)) + 1 if previous.get('retry_reason') == code else 1
+    if code in MONITOR_SHORT_RETRY_REASONS:
+        delay = 30
+    elif code == 'KEY_SCAN_FAILED':
+        delay = 600
+    else:
+        delay = min(300, 60 * (2 ** min(attempt - 1, 3)))
+    scan = {'purpose': purpose, 'retry_at': now + delay, 'retry_reason': code,
+            'retry_attempt': attempt}
+    if device_fingerprint is not None:
+        scan['device_fingerprint'] = device_fingerprint
+    if code in MONITOR_ACCOUNT_PAUSE_REASONS:
+        scan['group_pause'] = True
+    return scan
+
+
+def _cursor_recovery_reason(target):
+    reason = target.get('halted_reason')
+    if reason in MONITOR_SEND_RECOVERY_REASONS:
+        # Keep the sending marker for ordinary observation while exposing a
+        # physical cursor failure that prevents observation of the old source.
+        reason = (target.get('monitor_scan') or {}).get('retry_reason')
+    return reason if reason in REBASELINE_RECOVERY_REASONS else None
+
+
+def _public_monitor_retry(target):
+    reason = _cursor_recovery_reason(target) or target.get('halted_reason')
+    if (target['status'] != TARGET_HALTED or not reason
+            or reason in (*MONITOR_SEND_RECOVERY_REASONS, *IDEMPOTENCY_REJECT_REASONS)):
+        return None
+    scan = target.get('monitor_scan') or {}
+    permission = reason in PERMISSION_REJECT_REASONS
+    category = ('permission' if permission else
+                'cursor_invalid' if reason in REBASELINE_RECOVERY_REASONS else 'client_env')
+    retry_at = scan.get('retry_at')
+    return {'reason': reason, 'category': category,
+            'next_retry_at': datetime.fromtimestamp(retry_at, tz=timezone.utc).isoformat()
+            if retry_at else None,
+            'attempt': scan.get('retry_attempt') or 0,
+            'scope': 'task' if permission else 'group' if reason in MONITOR_ACCOUNT_PAUSE_REASONS else 'session'}
+
+
+def _public_target(target, task_status):
+    retry = _public_monitor_retry(target)
     target = {key: value for key, value in target.items()
               if key not in {'pending_inbound', 'monitor_invocation_id', 'monitor_scan'}}
-    target['startable'] = (target['status'] == TARGET_ACTIVE or
-                           target['status'] == TARGET_HALTED and target.get('halted_reason') in MONITOR_RECOVERY_REASONS)
+    target['startable'] = target['status'] in (TARGET_ACTIVE, TARGET_HALTED)
+    target['monitor_retry'] = retry
+    actions = []
+    if retry and task_status != TASK_DELETED:
+        if task_status == TASK_RUNNING:
+            actions.append('probe')
+        if retry['category'] == 'cursor_invalid':
+            actions.append('rebaseline')
+    target['recovery_actions'] = actions
     return target
+
+
+def _clear_retry_backoff_in_tx(cursor, key, *, target_id=None, all_group=False, early=False):
+    tenant_id, user_id, device_id, account = key
+    cursor.execute(
+        """WITH targets AS (
+               SELECT s.id FROM bs_wecom_proxy_task_sessions s
+                JOIN bs_wecom_proxy_tasks t ON t.id=s.task_id AND t.tenant_id=s.tenant_id
+                                           AND t.user_id=s.user_id
+               WHERE s.tenant_id=%s AND s.user_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
+                 AND s.monitor_invocation_id IS NULL AND s.monitor_scan ? 'retry_at'
+                 AND (s.monitor_scan @> '{"group_pause": true}'::jsonb OR s.id=%s OR %s)
+                 AND (s.id=%s OR NOT COALESCE(s.halted_reason LIKE 'submit_rejected:%%', FALSE))
+               FOR UPDATE OF s SKIP LOCKED
+           )
+           UPDATE bs_wecom_proxy_task_sessions s
+              SET monitor_scan=CASE WHEN %s THEN jsonb_set(s.monitor_scan, '{retry_at}', '0'::jsonb)
+                                    ELSE NULLIF(s.monitor_scan - %s::text[], '{}'::jsonb) END
+             FROM targets WHERE s.id=targets.id RETURNING s.id,s.monitor_scan""",
+        (tenant_id, user_id, str(device_id), account, target_id, all_group, target_id, early, list(MONITOR_RETRY_KEYS)))
+    return {row['id']: row['monitor_scan'] for row in cursor.fetchall()}
+
+
+def task_submission_paused_in_tx(cursor, tenant_id, task_id):
+    cursor.execute(
+        '''SELECT 1 FROM bs_wecom_proxy_task_sessions
+            WHERE tenant_id=%s AND task_id=%s AND status='halted' AND halted_reason=ANY(%s) LIMIT 1''',
+        (tenant_id, task_id, list(PERMISSION_REJECT_REASONS)))
+    return cursor.fetchone() is not None
+
+
+def has_stopped_submission_recovery(tenant_id, user_id, task_id):
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f'''SELECT 1 FROM bs_wecom_proxy_tasks t
+                  JOIN bs_wecom_proxy_task_sessions s ON s.task_id=t.id AND s.tenant_id=t.tenant_id
+                  JOIN bs_wecom_proxy_batches b ON b.tenant_id=t.tenant_id AND b.task_id=t.id AND b.session=s.session
+                 WHERE t.id=%s AND t.tenant_id=%s AND t.user_id=%s AND t.status='stopped' AND t.has_started
+                   AND s.status='halted' AND s.wb1_cursor IS NOT NULL AND s.source_generation IS NOT NULL
+                   AND {SUBMIT_RECOVERY_BATCH_SQL} LIMIT 1''',
+            (task_id, tenant_id, user_id, list(IDEMPOTENCY_REJECT_REASONS)))
+        return cursor.fetchone() is not None
 
 
 def _running_session_owners(cursor, tenant_id, account, task_id, sessions):
@@ -378,7 +503,7 @@ def get_task(tenant_id, user_id, task_id, *, include_targets=True):
             return None
         targets = _task_targets(cursor, tenant_id, task_id) if include_targets else []
     if include_targets:
-        task['targets'] = [_public_target(target) for target in targets]
+        task['targets'] = [_public_target(target, task['status']) for target in targets]
     return task
 
 
@@ -403,6 +528,18 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
                     SELECT count(*) FROM bs_wecom_proxy_task_sessions s
                     WHERE s.tenant_id=t.tenant_id AND s.task_id=t.id AND s.status='active'
                 ) AS active_target_count,
+                (
+                    SELECT jsonb_build_object('status',s.status,'halted_reason',s.halted_reason,
+                              'monitor_scan',jsonb_build_object('retry_at',s.monitor_scan->'retry_at',
+                                  'retry_attempt',s.monitor_scan->'retry_attempt',
+                                  'retry_reason',s.monitor_scan->'retry_reason'))
+                    FROM bs_wecom_proxy_task_sessions s
+                    WHERE s.tenant_id=t.tenant_id AND s.task_id=t.id AND s.status='halted'
+                      AND s.halted_reason IS NOT NULL
+                      AND (s.halted_reason<>ALL(%s) OR (s.halted_reason=ANY(%s)
+                           AND s.monitor_scan->>'retry_reason'=ANY(%s)))
+                    ORDER BY s.halted_at DESC NULLS LAST, s.id LIMIT 1
+                ) AS monitor_target,
                 (
                     -- P7 评审补充：最近检查取实际监控读取时刻（新建/核定不写，NULL=从未检查）
                     SELECT MAX(s.last_checked_at) FROM bs_wecom_proxy_task_sessions s
@@ -438,8 +575,14 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
                 FROM bs_wecom_proxy_tasks t
                 WHERE t.tenant_id=%s AND t.user_id=%s{clause}
                 ORDER BY t.updated_at DESC LIMIT %s OFFSET %s''',
-            (tenant_id, user_id, min(int(limit), 200), int(offset)))
-        return [_row(item) for item in cursor.fetchall()]
+            (list((*MONITOR_SEND_RECOVERY_REASONS, *IDEMPOTENCY_REJECT_REASONS)),
+             list(MONITOR_SEND_RECOVERY_REASONS), list(REBASELINE_RECOVERY_REASONS),
+             tenant_id, user_id, min(int(limit), 200), int(offset)))
+        tasks = [_row(item) for item in cursor.fetchall()]
+    for task in tasks:
+        target = task.pop('monitor_target')
+        task['monitor_retry'] = _public_monitor_retry(target) if target else None
+    return tasks
 
 
 def _reply_inbound_messages(end_json, snapshot):
@@ -515,7 +658,10 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
         item['conversation_name'] = names.get(item['session'])
     for batch in batches:
         batch['inbound_messages'] = _reply_inbound_messages(batch['end_json'], batch.pop('input_snapshot'))
-    task['targets'] = [_public_target(target) for target in targets]
+    task['targets'] = [_public_target(target, task['status']) for target in targets]
+    halted = sorted(targets, key=lambda row: (row['halted_at'] is not None, row['halted_at']),
+                    reverse=True)
+    task['monitor_retry'] = next((retry for target in halted if (retry := _public_monitor_retry(target))), None)
     task['batches'] = batches
     task['batches_has_more'] = len(batches) == min(int(batch_limit), 200)
     return task
@@ -524,22 +670,25 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
 # ==================== 启动（基线与 web_session 登记） ====================
 
 def monitor_target_needs_baseline(target):
+    """Keep the historic initial-baseline recovery path for old lost read receipts."""
+    scan = target.get('monitor_scan') or {}
     return (target.get('status') == TARGET_HALTED
-            and target.get('halted_reason') in MONITOR_READ_RECOVERY_REASONS)
+            and (scan.get('purpose') == 'baseline'
+                 or (not scan.get('purpose') and target.get('halted_reason') in MONITOR_READ_RECOVERY_REASONS)))
 
 
 def monitor_target_resumes_cursor(target):
-    return (target.get('status') == TARGET_HALTED
-            and target.get('halted_reason') in MONITOR_CURSOR_RECOVERY_REASONS)
+    reason = target.get('halted_reason') or ''
+    return (target.get('status') == TARGET_HALTED and not monitor_target_needs_baseline(target)
+            and reason not in MONITOR_SEND_RECOVERY_REASONS and not reason.startswith(SUBMIT_REJECTED_PREFIX))
 
 
 def _start_targets(cursor, tenant_id, task_id, *, for_update=False):
-    return [target for target in _task_targets(
-        cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE, TARGET_HALTED), for_update=for_update)
-        if target['status'] == TARGET_ACTIVE or target['halted_reason'] in MONITOR_RECOVERY_REASONS]
+    return _task_targets(cursor, tenant_id, task_id, statuses=(TARGET_ACTIVE, TARGET_HALTED),
+                         for_update=for_update)
 
 
-def _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline):
+def _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline, reasons):
     # A fresh baseline must never advance over an undecided reply or unknown send.
     cursor.execute(
         '''UPDATE bs_wecom_proxy_task_sessions s
@@ -555,26 +704,25 @@ def _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline):
              )''',
         (TARGET_ACTIVE, baseline['cursor'], baseline['generation'], baseline['watermark'],
          baseline['watermark'], target_id, tenant_id, task_id, TARGET_HALTED,
-         list(MONITOR_READ_RECOVERY_REASONS), [*BATCH_UNDECIDED, BATCH_RUNNING]))
+         list(reasons), [*BATCH_UNDECIDED, BATCH_RUNNING]))
     return cursor.rowcount == 1
 
 
 def resume_running_monitor_target(item, baseline):
     """Record a verified fresh watermark on the same running task and target."""
+    from .proxy_monitor import _lock_read_position
+
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        task = _task_for_update(cursor, item['tenant_id'], item['user_id'], item['task_id'])
-        if (task['status'] != TASK_RUNNING or task['stop_requested']
-                or task['revision'] != item['task_revision']):
+        if (item['wecom_account_id'] != baseline['self_user_id']
+                or not _lock_read_position(cursor, item)):
             return False
-        if (str(task['device_id']) != str(item['device_id'])
-                or task['wecom_account_id'] != baseline['self_user_id']):
-            return False
-        _lock_start(cursor, item['tenant_id'], task['wecom_account_id'])
-        if _running_session_owners(cursor, item['tenant_id'], task['wecom_account_id'],
+        _lock_start(cursor, item['tenant_id'], item['wecom_account_id'])
+        if _running_session_owners(cursor, item['tenant_id'], item['wecom_account_id'],
                                    item['task_id'], [item['session']]):
             return False
-        if not _restore_monitor_target(cursor, item['tenant_id'], item['task_id'], item['target_id'], baseline):
+        if not _restore_monitor_target(cursor, item['tenant_id'], item['task_id'], item['target_id'], baseline,
+                                       [item['halted_reason']]):
             return False
         conn.commit()
     return True
@@ -633,7 +781,7 @@ def _recovery_batch(cursor, tenant_id, task_id, target):
     return batch
 
 
-def request_target_recovery(tenant_id, user_id, task_id, target_id):
+def _request_zero_send_recovery(tenant_id, user_id, task_id, target_id):
     """显式恢复请求：只标记为可启动；待原启动核对成功时才建批。"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -661,7 +809,82 @@ def request_target_recovery(tenant_id, user_id, task_id, target_id):
             (TARGET_ACTIVE, target_id))
         target = _row(cursor.fetchone())
         conn.commit()
-    return _public_target(target)
+    return _public_target(target, task['status'])
+
+
+def _recovery_target(cursor, tenant_id, user_id, task_id, target_id):
+    cursor.execute(
+        """SELECT * FROM bs_wecom_proxy_task_sessions
+            WHERE tenant_id=%s AND user_id=%s AND task_id=%s AND id=%s FOR UPDATE""",
+        (tenant_id, user_id, task_id, target_id))
+    target = _row(cursor.fetchone())
+    if not target or target['status'] != TARGET_HALTED:
+        raise _err('PROXY_RECOVERY_UNAVAILABLE', '这个会话当前不能恢复')
+    return target
+
+
+def _check_rebaseline_in_tx(cursor, task, target):
+    if not _cursor_recovery_reason(target):
+        raise _err('PROXY_RECOVERY_UNAVAILABLE', '这个会话当前不能重建基线')
+    tenant_id, account = task['tenant_id'], task['wecom_account_id']
+    if _running_session_owners(cursor, tenant_id, account, task['id'], [target['session']]):
+        raise _err('PROXY_SESSION_OWNED', '同一企微账号的会话已由其他运行中的任务监控')
+    cursor.execute(
+        """SELECT 1 FROM bs_wecom_proxy_batches
+            WHERE tenant_id=%s AND session=%s AND status=ANY(%s)
+            UNION ALL
+           SELECT 1 FROM bs_wecom_proxy_task_sessions
+            WHERE tenant_id=%s AND session=%s AND opening_send_status IN ('sending','unknown','unconfirmed')
+            UNION ALL
+           SELECT 1 FROM bs_wecom_proxy_task_sessions s
+             JOIN local_tool_invocations i ON i.tenant_id=s.tenant_id AND i.user_id=s.user_id
+                      AND i.id=s.monitor_invocation_id
+            WHERE s.id=%s AND i.state IN ('queued','claimed','running','cancel_requested')
+            LIMIT 1""",
+        (tenant_id, target['session'], [*BATCH_UNDECIDED, BATCH_RUNNING],
+         tenant_id, target['session'], target['id']))
+    if cursor.fetchone():
+        raise _err('PROXY_BATCH_OCCUPIED', '会话仍有未完成的读写或回答，暂不能重建基线')
+
+
+def request_target_recovery(tenant_id, user_id, task_id, target_id, *, mode=None,
+                            expected=None, baseline=None):
+    if mode is None:
+        return _request_zero_send_recovery(tenant_id, user_id, task_id, target_id)
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        task = _task_for_update(cursor, tenant_id, user_id, task_id)
+        if task['status'] == TASK_DELETED or (task['status'] == TASK_RUNNING and task['stop_requested']):
+            raise _err('PROXY_STATE_CONFLICT', '请等待任务完全停止后再恢复')
+        target = _recovery_target(cursor, tenant_id, user_id, task_id, target_id)
+        key = (tenant_id, user_id, task['device_id'], task['wecom_account_id'])
+        if mode == 'probe':
+            if task['status'] != TASK_RUNNING or not _public_monitor_retry(target):
+                raise _err('PROXY_RECOVERY_UNAVAILABLE', '这个会话当前不能立即检测')
+            _clear_retry_backoff_in_tx(cursor, key, target_id=target_id, early=True)
+        elif mode == 'rebaseline':
+            _lock_start(cursor, tenant_id, task['wecom_account_id'])
+            _check_rebaseline_in_tx(cursor, task, target)
+            if baseline is None:
+                return task, target
+            old_task, old_target = expected
+            relevant = ('status', 'halted_reason', 'wb1_cursor', 'source_generation',
+                        'processed_position', 'last_checked_at', 'monitor_invocation_id')
+            if task['revision'] != old_task['revision'] or task['status'] != old_task['status'] or any(
+                    target[field] != old_target[field] for field in relevant):
+                raise _err('PROXY_STATE_CONFLICT', '会话读取状态已变化，请重新检测')
+            if baseline['self_user_id'] != task['wecom_account_id']:
+                raise _err('PROXY_ACCOUNT_MISMATCH', '设备当前企微账号与任务固定账号不一致')
+            if not _restore_monitor_target(cursor, tenant_id, task_id, target_id, baseline,
+                                           [target['halted_reason']]):
+                raise _err('PROXY_BATCH_OCCUPIED', '会话仍有未完成的回答，暂不能重建基线')
+            _clear_retry_backoff_in_tx(cursor, key)
+        else:
+            raise _err('VALIDATION_FAILED', '恢复方式无效', 400)
+        cursor.execute('SELECT * FROM bs_wecom_proxy_task_sessions WHERE id=%s', (target_id,))
+        target = _row(cursor.fetchone())
+        conn.commit()
+    return _public_target(target, task['status'])
 
 
 def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, baselines):
@@ -715,7 +938,8 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
                 baseline = baselines.get(locator)
                 if baseline is None:
                     raise _err('PROXY_BASELINE_MISSING', '监控恢复需要重新读取当前会话水位')
-                if not _restore_monitor_target(cursor, tenant_id, task_id, target['id'], baseline):
+                if not _restore_monitor_target(cursor, tenant_id, task_id, target['id'], baseline,
+                                               [target['halted_reason']]):
                     if target['wb1_cursor'] is None:
                         raise _err('PROXY_BATCH_OCCUPIED', '会话原回答仍在执行，暂不能重建监控位置')
             elif target['wb1_cursor'] is None:
@@ -748,6 +972,12 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
                    revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *''',
             (task_id,))
         task = _row(cursor.fetchone())
+        _clear_retry_backoff_in_tx(cursor, (tenant_id, user_id, device_id, self_user_id))
+        cursor.execute(
+            '''UPDATE bs_wecom_proxy_task_sessions SET monitor_scan=NULLIF(monitor_scan - %s::text[], '{}'::jsonb)
+                WHERE tenant_id=%s AND task_id=%s AND status IN ('active','halted')
+                  AND monitor_invocation_id IS NULL AND monitor_scan ? 'retry_at' ''',
+            (list(MONITOR_RETRY_KEYS), tenant_id, task_id))
         conn.commit()
     return task
 
@@ -944,7 +1174,7 @@ def edit_stopped_task(tenant_id, user_id, task_id, *, title=None, instruction=No
         task = _row(cursor.fetchone())
         targets = _task_targets(cursor, tenant_id, task_id)
         conn.commit()
-    task['targets'] = [_public_target(target) for target in targets]
+    task['targets'] = [_public_target(target, task['status']) for target in targets]
     return task
 
 

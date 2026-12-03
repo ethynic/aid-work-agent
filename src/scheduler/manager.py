@@ -1478,8 +1478,7 @@ class ScheduledTaskManager:
                                         OR i.result_json->'_late_result'->'data' ? 'receipt_id'))
                               OR i.result_json ? '_late_result' OR r.result_json ? '_late_result'
                               OR r.state IN ('queued','claimed','running','cancel_requested','succeeded')))
-                   ) groups ORDER BY tenant_id, device_id, wecom_account_id''',
-                (list(proxy_tasks.MONITOR_RECOVERY_REASONS),))
+                   ) groups ORDER BY tenant_id, device_id, wecom_account_id''')
             return [(row['tenant_id'], str(row['device_id']), row['wecom_account_id'])
                     for row in cursor.fetchall()]
 
@@ -1489,8 +1488,6 @@ class ScheduledTaskManager:
             return
         try:
             groups = self._load_wecom_proxy_groups()
-            from src.wecom_conversation.proxy_monitor import retain_read_pauses
-            retain_read_pauses(groups)
             desired = set()
             for group in groups:
                 for kind, callback in (('monitor', self._run_wecom_proxy_monitor),

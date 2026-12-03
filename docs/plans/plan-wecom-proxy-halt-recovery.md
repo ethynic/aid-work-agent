@@ -6,7 +6,7 @@
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
-| Phase 1 | 服务端全量调度保活、统一退避探活、权限/余额自动检测续跑与原地恢复 API | 📋 待开发 | 方案已按“全量自动检测+前端告知+可选立即恢复”定稿，待开发 |
+| Phase 1 | 服务端全量调度保活、统一退避探活、权限/余额自动检测续跑与原地恢复 API | ✅ 完成（2026-12-03） | 隔离 PostgreSQL 独测 1885 通过，启动/API 冒烟与主控 CR 通过 |
 | Phase 2 | 前端异常告知指引、下次检测时间与【立即检测】/【从最新消息恢复】按钮 | 📋 待开发 | 依赖 Phase 1 API 投影字段 |
 | Phase 3 | 隔离 PostgreSQL 全链路回归、CR 与真机验收 | 📋 待开发 | 覆盖端侧环境/余额权限/游标失效三类及历史 halted 兼容 |
 
@@ -61,7 +61,8 @@
   - 调用 `POST /targets/{id}/recover`（`mode='rebaseline'`）原地重读基线恢复 `active`，保留任务与历史记录；会话被其他任务占用时拒绝并返回 `PROXY_SESSION_OWNED`。
 - **立即检测与历史兼容**：
   - 任意退避态调用 `mode='probe'` 或停止再启动（`complete_start`），立即清除退避并在下一 tick 探活；
-  - 历史库中已落 `halted` 的 `KEY_SCAN_FAILED` / `VERSION_UNSUPPORTED` / `LOCALDB_UNAVAILABLE` / `submit_rejected:CREDIT_BLOCKED` 目标升级后均自动进入检测并恢复。
+  - 运行中任务的历史 `halted` 目标升级后自动进入检测，覆盖 `KEY_SCAN_FAILED`、`VERSION_UNSUPPORTED`、`LOCALDB_UNAVAILABLE` 和 `submit_rejected:CREDIT_BLOCKED`。
+  - 历史 `stopped` 任务在调度轮中保持停止。用户点击一次【启动】后进入检测，恢复条件满足时同一批次 ID 自动续跑并使用原冻结输入。
 
 ---
 

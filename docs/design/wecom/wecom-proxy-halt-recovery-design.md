@@ -55,7 +55,7 @@
        - `AGENT_NOT_ALLOWED` / `PROFILE_FORBIDDEN`：复核 `_agent_allowed(user, task['agent_id'])`；
        - `TENANT_*` / `USER_UNAUTHORIZED`：复核租户与用户状态有效。
     4. 一旦检测到余额恢复或权限恢复，**同事务将 `halted → active`、清 `halted_reason` 与退避标记，并将原 `waiting` 批次复排为 `pending` 继续发送**，全程无需人工点启动、不丢任何一条待回复消息。
-  - **历史兼容**：历史库中已落 `halted_reason LIKE 'submit_rejected:%'` 且对应 `failed(submit_rejected:*)` 的旧数据，自动检测通过后一并恢复 `active` 并解除对 `_read_purpose_in_tx` 的阻断。
+  - **历史兼容（2026-12-03 确认）**：任务仍为 `running` 时，历史 `halted` 会话升级后自动进入检测。历史 `stopped` 任务继续保持停止。两类停止在旧库使用相同的状态字段，用户需点击一次【启动】恢复运行意图。原任务重新进入调度后，从已有游标和冻结输入续跑原批次。已受理的历史批次核对已绑定的同一 Runner 后接续原执行或原核定。已受理 Runner 在企微工具调用前遭遇撤权时，仍拒绝权限外调用并沿原流程停止和核定发送，恢复权限后可由用户重新启动。
 
 ### 2.3 原游标物理失效类（持续低频探测 + 原地重建基线入口）
 
@@ -177,4 +177,4 @@
 1. **不触碰发送核定与防重发契约**：本次改造不修改 `proxy_send_recovery.py` 与 `proxy_settlement.py` 的发送核定和 `reconcile_hold` 规则，避免引入发送侧回归。
 2. **严格身份与源代次防线**：自动检测恢复必须校验 `self_user_id == wecom_account_id` 和 `source_generation == target.source_generation`，绝不串号、绝不因换库静默吞消息。
 3. **归属互斥与零资源风暴**：恢复翻回 `active` 或 `rebaseline` 均在 `_lock_start` advisory lock 事务内校验 `_running_session_owners`；客户端级错误严格单探针 + 封顶退避（5~10 分钟），余额/权限错误走纯 DB 核对（零客户端和 LLM 开销）。
-4. **向后兼容**：不改数据库 schema，不改 Runtime/CLI 协议，历史所有 `halted` 目标升级服务端后直接纳入自动检测与恢复。
+4. **向后兼容**：数据库 schema 与 Runtime/CLI 协议沿用既有版本。运行中的历史 `halted` 目标升级后直接进入自动检测，历史 `stopped` 任务等用户启动后再纳入调度。
