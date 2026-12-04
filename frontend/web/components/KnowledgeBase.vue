@@ -840,6 +840,7 @@ const tenantId = computed(() => String(route.params.tenant_id || ''))
 const showImportMenu = ref(false)
 const importSources = computed(() => [
   { key: 'tdoc', label: t('knowledge.page.importSourceTdoc'), to: `/t/${tenantId.value}/knowledge/tdoc-imports` },
+  { key: 'lxkb', label: t('knowledge.page.importSourceLxkb'), to: `/t/${tenantId.value}/knowledge/lxkb-imports` },
 ])
 
 function goImportSource(src: { to: string }) {

@@ -675,6 +675,65 @@ CREATE TABLE IF NOT EXISTS tdoc_imported_docs (
     UNIQUE(tenant_id, tdoc_file_id)
 );
 
+-- 乐享知识库导入：租户级凭据表（AppKey/AppSecret 由租户管理员上传，AppSecret Fernet 加密）
+CREATE TABLE IF NOT EXISTS lxkb_credentials (
+    id SERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL UNIQUE,
+    app_key TEXT NOT NULL,
+    app_secret_enc TEXT NOT NULL,
+    status TEXT DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 乐享知识库导入批次表
+CREATE TABLE IF NOT EXISTS lxkb_import_batches (
+    batch_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    status TEXT DEFAULT 'queued',
+    total_count INT DEFAULT 0,
+    success_count INT DEFAULT 0,
+    fail_count INT DEFAULT 0,
+    skip_count INT DEFAULT 0,
+    error_message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_lxkb_batches_tenant ON lxkb_import_batches(tenant_id, created_at);
+
+-- 乐享知识库导入批次项表（每个知识节点一行）
+CREATE TABLE IF NOT EXISTS lxkb_import_items (
+    id BIGSERIAL PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    lxkb_entry_id TEXT NOT NULL,
+    title TEXT,
+    entry_type TEXT,
+    status TEXT DEFAULT 'pending',
+    entry_updated_at TEXT,
+    document_id BIGINT,
+    error_message TEXT,
+    retry_count INT DEFAULT 0,
+    next_retry_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_lxkb_items_batch ON lxkb_import_items(batch_id);
+CREATE INDEX IF NOT EXISTS idx_lxkb_items_due ON lxkb_import_items(status, next_retry_at);
+
+-- 乐享知识库导入映射表（覆盖更新/跳过判断依据；entry_updated_at 为乐享侧节点更新时间，TEXT 原样存比对）
+CREATE TABLE IF NOT EXISTS lxkb_imported_docs (
+    id SERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    lxkb_entry_id TEXT NOT NULL,
+    document_id BIGINT NOT NULL,
+    title TEXT,
+    entry_updated_at TEXT,
+    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, lxkb_entry_id)
+);
+
 -- 用户邮箱配置表
 CREATE TABLE IF NOT EXISTS user_email_settings (
     id SERIAL PRIMARY KEY,

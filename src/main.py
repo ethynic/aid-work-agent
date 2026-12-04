@@ -1629,6 +1629,8 @@ app.include_router(email_settings.router)
 app.include_router(knowledge_router)
 from src.api.knowledge_tdoc import router as knowledge_tdoc_router
 app.include_router(knowledge_tdoc_router)
+from src.api.knowledge_lxkb import router as knowledge_lxkb_router
+app.include_router(knowledge_lxkb_router)
 app.include_router(admin_subagent.router)
 app.include_router(admin_redis.router)
 app.include_router(subagent_extra.router)

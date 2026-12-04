@@ -488,6 +488,18 @@ AI 获客邮件打开追踪的定时合并任务（每 10 分钟）记录已扫�
 **失效时机**：回调消费时 GETDEL 原子取删（防重放）；TTL 过期自动失效。消费侧 `getdel` 禁降级（Redis 不可用返回 None，回调 fail-closed 引导重试）
 **源文件**：`src/services/tencent_docs/oauth.py`（前缀注册：`src/core/cache_utils.py`）
 
+### 7.10 乐享知识库 access_token
+
+乐享知识库导入（`src/services/lexiang_kb/`）的 OpenAPI access_token 缓存。token 2h 有效，获取接口限 20 次/10 分钟，必须全局缓存复用。
+
+**存储**：Redis + 内存降级
+**键模式**：`lxkb_token:{tenant_id}`（凭据租户级，每租户一个乐享企业）
+**TTL**：7000s（略短于官方 7200s，留刷新余量）
+**失效时机**：TTL 过期自动失效；凭据保存/解绑时主动删除（AK/SK 轮换后旧 token 不沿用）
+**源文件**：`src/services/lexiang_kb/client.py`（前缀注册：`src/core/cache_utils.py`）
+
+另登记：`lxkb_scheduler_lock`（乐享导入调度器单副本驱动锁，复用 tdoc 调度器，TTL 300s 周期续期，语义同 tdoc 调度锁；tdoc 的 `tdoc_import_scheduler_lock` 历史上未注册进 CacheKeys，口径一致性可后续补齐）。
+
 ---
 
 ## 8. 去重缓存（PostgreSQL）
