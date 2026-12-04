@@ -89,7 +89,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261204-1030 | 门户页集成企业微信Agent / 微信Agent 工作台入口 | ✅ 已完成开发（待合并与验收） | 「我的数字员工」追加两张工作台卡片，点击打开各自落地页，不进聊天框。 | [连接中心设计](system/connection-center-design.md#21-用户入口) | [计划](plans/plan-my-agents-workspace-entries.md) |
+| 20261204-1030 | 门户页集成企业微信Agent / 微信Agent 工作台入口 | ✅ 已完成开发（已合并 master，待 agent2 验收） | 「我的数字员工」追加两张工作台卡片，点击打开各自落地页，不进聊天框。 | [连接中心设计](system/connection-center-design.md#21-用户入口) | [计划](plans/plan-my-agents-workspace-entries.md) |
 | 20260714-1912 | Agent 跨平台桌面客户端 | 🔧 部分完成（H3待人工验收） | 共用 Runner 与 Runtime，UI竞态修复后的首期验收包已重建验证。 | [桌面设计 v3](system/desktop-agent-client-design.md) / [Runner 架构](system/agent-application-architecture-design.md) / [共同契约](system/runner-desktop-runtime-integration-contract.md) | [开发计划](plans/plan-desktop-agent-client.md) |
 | 20261130-1000 | 多语言支持（中文/英文首期） | 🔧 清扫 14 批完成（B1~B14，2026-12-02）；P1 仅剩 B7、英文走查 | P0/P0.5/P1 批次见设计文档 §11；本轮 P2（error_code 收口+通知模板多 locale）、P3（语言规则+web_c ?lang=+渠道文案 locale 化）、P4 全部完成（12-02 补租户级 tenants.default_locale 配置入口）；12-02 遗留页面全量清扫 14 批完成（A 类组件 $t 归零，验收记录见清扫计划 §6） | [设计](system/design-i18n-multilanguage-support.md) / [清扫计划](plans/plan-i18n-coverage-sweep.md) | — |
 | 20261202-2100 | 数字员工名称/简介与业务菜单多语言 | ✅ 已完成开发（待部署） | fallback 链收口 compose_effective_i18n；双层 i18n JSONB + SUBAGENT.md 20 智能体/27 业务页英文；图标匹配迁 route；渠道侧豁免 | [设计](system/design-i18n-multilanguage-support.md) §11 | — |
