@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][string]$WorkDir,
     [int]$Port = 18765,
     [ValidateSet('helper','hani')][string]$Target = 'helper',
-    [ValidateSet('none','partial_query','stale_query','focus_steal_after_click','focus_steal_after_char_1','focus_steal_around_char_2')][string]$Fault = 'none',
+    [ValidateSet('none','partial_query','fallback_partial','stale_query','focus_steal_after_click','focus_steal_after_char_1','focus_steal_around_char_2')][string]$Fault = 'none',
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$ReceiverScript
@@ -29,11 +29,22 @@ Set-WeixinProbeDpiContext
 Install-P1Wrappers
 # The composer reader lives in message-send.ps1: load the production functions from the commit-free copy.
 . ([scriptblock]::Create((New-P1SealedSend (Join-Path $DriverDir 'message-send.ps1')).Functions))
-if ($Fault -eq 'partial_query') { Set-P1Fault partial_text -DropLast 1 } else { Set-P1Fault none }
+# 'partial_query': the preferred write (ValuePattern.SetValue) puts one character less into the search box.
+# 'fallback_partial': SetValue reports success and writes nothing, then the key fallback does not deliver the last character.
+if ($Fault -eq 'partial_query') { Set-P1Fault setvalue_wrong -DropLast 1 }
+elseif ($Fault -eq 'fallback_partial') { Set-P1Fault fallback_partial }
+else { Set-P1Fault none }
 
 $driverFile = Join-Path $DriverDir 'chat-search.ps1'
 Write-Output ('driver sha256={0}' -f (Get-FileHash -Algorithm SHA256 -Path $driverFile).Hash.ToLower())
 Write-Output ('production entry={0}' -f @(Select-String -Path $driverFile -Pattern 'Invoke-WeixinChatSearch -Query' | ForEach-Object { $_.Line.Trim() }))
+# The production logic is the function Invoke-WeixinChatSearch in chat-search.ps1. The file cannot be dot-sourced
+# (its last statement runs the driver entry), so its function definitions are loaded from the AST.
+$tokens = $null; $parseErrors = $null
+$chatAst = [Management.Automation.Language.Parser]::ParseFile($driverFile, [ref]$tokens, [ref]$parseErrors)
+$loaded = @($chatAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true))
+foreach ($fn in $loaded) { . ([scriptblock]::Create($fn.Extent.Text)) }
+Write-Output ('chat-search.ps1 functions loaded={0}' -f $loaded.Count)
 
 $script:P1OrigClose = ${function:Close-WeixinSearchOverlay}
 function script:Close-WeixinSearchOverlay([int64]$OverlayHwnd) {
@@ -80,9 +91,11 @@ if ($Fault -like 'focus_steal*') {
     $script:P1ClickLabel = 'search box'
     $stealMoment = @{ focus_steal_after_click = 'after_main_click'; focus_steal_after_char_1 = 'after_char_1'; focus_steal_around_char_2 = 'around_char_2' }[$Fault]
     Set-P1FocusStealFault $receiver $stealMoment
+    if ($stealMoment -in @('after_char_1','around_char_2')) { Set-P1Fault setvalue_silent }   # the per-character moments act on the key fallback
     Write-Output ('receiver fixture started: pid={0} thief_hwnd={1} steal_moment={2}' -f $receiver.Process.Id, $receiver.B, $stealMoment)
 }
-$clip = Save-P1ClipboardText
+# Production does not write the clipboard in the candidate search: nothing is saved, nothing is put back.
+$clip = [pscustomobject]@{ seq = [P1.Native]::GetClipboardSequenceNumber(); had_text = $false }
 try {
     # Held for the whole run so a production send cannot interleave.
     $stub = Start-Process -FilePath 'node.exe' -ArgumentList ($stubArgs -join ' ') -WindowStyle Hidden -PassThru
@@ -103,6 +116,7 @@ try {
         $Query = $script:P1Target; $Type = $SearchType; $Limit = 10
         for ($run = 1; $run -le $Runs; $run++) {
             $script:P1FaultFired = $false
+            $script:P1UnicodeSeen = 0
             $rxIndex = 0
             if ($receiver) { $rxIndex = (Get-P1ReceiverKeySummary $receiver 0).Lines }
             $precondition = '-'
@@ -140,15 +154,20 @@ try {
                 elseif ($cc.Text.Length -lt $Query.Length -and $Query.Contains($cc.Text)) {
                     Write-Output ('  composer draft after the run: leaked query fragment len={0} focused={1}' -f $cc.Text.Length, $cc.Focused)
                     Write-Output ('  fragment cleanup: {0}' -f (Clear-P1OwnDraft $cs $cc.Id $Query -QueryFragment))
+                    Initialize-P1OwnInput   # that cleanup sends physical keys of its own
                     Write-Output ('  composer draft after cleanup: len={0}' -f (Get-WeixinSendComposer $cs).Text.Length)
                 } else { Write-Output ('  composer draft after the run: len={0} (not query text; left alone)' -f $cc.Text.Length) }
             } catch { Write-Output ('  composer check after the run: {0}' -f $_.Exception.Message) }
-            # A partial residue in the search box only arises from a disturbed run: removed under a focus guard.
+            # The watchdog stopped the run because somebody is operating: no further run touches WeChat.
+            if ($code -like 'ABORTED*' -or $code -like '*P1_USER_ACTIVE*') { Write-Output '  stopping: input from outside the probe keeps coming'; break }
+            # Text in the search box or a panel still open (a disturbed run, or the stale-query precondition): removed the
+            # production way under a focus guard.
             $len = -1
             if ($after -match 'len=(-?\d+)') { $len = [int]$Matches[1] }
-            if ($len -gt 0 -and $len -lt $Query.Length) { Write-Output ('  search box residue cleanup: {0}' -f (Clear-P1SearchBox $mainHwnd)) }
-            # The watchdog stopped the run because somebody is operating: no further run touches WeChat.
-            if ($code -like 'ABORTED*') { Write-Output '  stopping: input from outside the probe'; break }
+            if ($len -gt 0 -or (Get-WeixinSearchOverlayHwnd) -ne 0) {
+                if (-not (Test-P1ForegroundIsWeixin)) { $null = Invoke-WeixinActivation $mainHwnd }
+                Write-Output ('  search box / panel cleanup: {0}' -f (Clear-P1SearchBox $mainHwnd))
+            }
         }
     }
 } finally {

@@ -621,7 +621,7 @@ function Invoke-CaseSleep([int]$SleepMs) {
 }
 
 function Invoke-CaseFocusStolen {
-    $expected = 'Send-WeixinKeyChord throws FOREGROUND_LOST from the guard BEFORE pressing any key; zero keyboard messages logged by either window afterwards'
+    $expected = 'Send-WeixinKeyChord throws a driver error with code FOREGROUND_LOST (WXDRIVE|FOREGROUND_LOST|...) from the guard BEFORE pressing any key; zero keyboard messages logged by either window afterwards'
     $startCount = (Read-LogLines).Count
     $focus = Invoke-FocusA ($startCount - 1)
     if (-not $focus.found) {
@@ -645,11 +645,11 @@ function Invoke-CaseFocusStolen {
     $keyCount = @($window | Where-Object { $null -ne $_.msg }).Count
     $text = ''
     if ($snap.found) { $text = [string]$snap.record.editor_text }
-    $pass = (($sendErr -eq 'FOREGROUND_LOST') -and ($keyCount -eq 0))
+    $pass = (($sendErr -match '^WXDRIVE\|FOREGROUND_LOST\|') -and ($keyCount -eq 0))
     $reason = ''
     if (-not $pass) {
         $reasons = @('expected FOREGROUND_LOST and 0 key records after the steal')
-        if ($sendErr -ne 'FOREGROUND_LOST') { $reasons += ('got send error=' + $sendErr) }
+        if ($sendErr -notmatch '^WXDRIVE\|FOREGROUND_LOST\|') { $reasons += ('got send error=' + $sendErr) }
         if ($keyCount -ne 0) { $reasons += ('got key records after steal=' + $keyCount) }
         $reason = ($reasons -join '; ')
     }
@@ -680,7 +680,7 @@ function Invoke-CaseUnicodeChar {
     $errs = @()
     foreach ($c in $chars) {
         try {
-            Send-WeixinUnicodeChar -Char $c -ForegroundGuard $script:GuardAFocused
+            [void](Send-WeixinUnicodeChar -Char $c -ForegroundGuard $script:GuardAFocused)   # returns the SendInput count since Phase 2
         } catch { $errs += [string]$_.Exception.Message }
         Start-Sleep -Milliseconds 100
     }

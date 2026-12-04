@@ -232,8 +232,11 @@ function Send-WeixinKeyChord {
 
 function Send-WeixinUnicodeChar {
     # 逐字输入单个 Unicode 字符（KEYEVENTF_UNICODE，不经过 IME），事件由 C# 构造，
-    # 返回 SendInput 接收的事件数。2026-12-04 真机实测（微信 4.2.1.10）：搜索框逐字
-    # 接收该方式注入的字符，4/4 字符 51–83 毫秒落地、全文逐字相等。
+    # 返回 SendInput 接收的事件数。搜索词输入的后备路径（首选 ValuePattern.SetValue，
+    # 见 Set-WeixinNativeSearchText）。2026-12-04 真机实测（微信 4.2.1.10，本机常驻
+    # 微信输入法）：14 个合成字符串里 5 个被环境改写（长度不变、内容不同，模式是
+    # 「某个字符变成它前面的字符」，机制未确定）；纯 ASCII、纯汉字、emoji、20 字长文
+    # 在另一次运行中逐字一致。全文回读把改写全部拦下，因此只能当后备。
     # 教训：旧版在本函数内对 INPUT 结构体嵌套字段赋值（$down.u.ki.*），PowerShell 对
     # struct 的这类赋值只改副本，实际发出全零事件，字符从未落地——由此得出过
     # 「微信 4.x 搜索框不接收 Unicode 按键」的错误结论。
@@ -389,16 +392,9 @@ function Send-WeixinPostMessageText {
     # 2026-08-26 实测：微信 4.x 输入框接受 WM_CHAR（含中文，需 PostMessageW 即
     # CharSet.Unicode，ANSI 版会按 GBK 转码成乱码）；窗口非前台时也能正常输入。
     # 注意：退格/回车等控制键不能用 WM_CHAR（无效），要用 Send-WeixinPostMessageKey。
-    # BeforeEachChar：每个字符投递之前调用，收到已投递的字符数（0 起），可用于焦点守卫。
-    param(
-        [Parameter(Mandatory)][int64]$Hwnd,
-        [Parameter(Mandatory)][string]$Text,
-        [scriptblock]$BeforeEachChar
-    )
-    $units = $Text.ToCharArray()
-    for ($i = 0; $i -lt $units.Count; $i++) {
-        if ($BeforeEachChar) { [void](& $BeforeEachChar $i) }
-        [void][WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$units[$i], [IntPtr]1)  # WM_CHAR
+    param([Parameter(Mandatory)][int64]$Hwnd, [Parameter(Mandatory)][string]$Text)
+    foreach ($ch in $Text.ToCharArray()) {
+        [void][WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]1)  # WM_CHAR
         Start-Sleep -Milliseconds 30
     }
 }

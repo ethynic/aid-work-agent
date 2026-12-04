@@ -8,7 +8,7 @@ param(
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$TargetType = 'other',
     [ValidateSet('helper','hani')][string]$Target = 'helper',
-    [ValidateSet('none','stale_popover','context_menu','partial_unicode','clipboard_held_input','clipboard_hijack','clipboard_held','focus_steal_chord','focus_steal_after_click')]
+    [ValidateSet('none','stale_popover','context_menu','partial_unicode','setvalue_wrong','setvalue_throws','clipboard_held_input','clipboard_hijack','clipboard_held','focus_steal_chord','focus_steal_after_click')]
     [string]$Fault = 'none',
     [string]$ReceiverScript,
     [string]$WorkDir = (Join-Path $env:TEMP 'aid-weixin-p1')
@@ -25,7 +25,13 @@ Set-WeixinProbeDpiContext
 Install-P1Wrappers
 # clipboard_held_input keeps the clipboard open across the search-word input. The two Ctrl+V faults belong to the
 # paste path production no longer has: they are kept to show that a run with the new code no longer meets them.
-if ($Fault -cin @('partial_unicode','clipboard_held_input','clipboard_hijack','clipboard_held')) { Set-P1Fault $Fault } else { Set-P1Fault none }
+# 'partial_unicode' is the same disturbance on the key fallback: SetValue reports success and writes nothing, then the
+# last character of the target name is not delivered. 'setvalue_wrong' / 'setvalue_throws': SetValue writes one
+# character less / throws. clipboard_held_input keeps the clipboard open around the SetValue call.
+$faultName = if ($Fault -eq 'partial_unicode') { 'fallback_partial' }
+    elseif ($Fault -cin @('setvalue_wrong','setvalue_throws','clipboard_held_input','clipboard_hijack','clipboard_held')) { $Fault }
+    else { 'none' }
+Set-P1Fault $faultName
 
 $mutex = New-Object Threading.Mutex($false, 'Local\AidWorkAgent.WeixinCli.MessageSend', [ref]$null)
 if (-not $mutex.WaitOne(0)) { Write-Output 'BUSY: another weixin send driver is running; abort without touching WeChat'; exit 0 }
@@ -46,7 +52,9 @@ if ($Fault -like 'focus_steal*') {
     $receiver = $script:RunReceiver
     Write-Output ('receiver fixture started: pid={0} thief_hwnd={1}' -f $receiver.Process.Id, $receiver.B)
 }
-$clip = Save-P1ClipboardText
+# Production no longer writes the clipboard in the search flow: it is saved and restored only for the Ctrl+V faults,
+# so an ordinary run does not put the user's clipboard text into the clipboard history a second time.
+$clip = if ($Fault -cin @('clipboard_held','clipboard_hijack')) { Save-P1ClipboardText } else { [pscustomobject]@{ seq = [P1.Native]::GetClipboardSequenceNumber(); had_text = $false } }
 Write-Output ('before: foreground={0} main={1} clipboard_seq={2} had_text={3} idle_ms={4}' -f $fgBefore, $script:P1Main, $clip.seq, $clip.had_text, (Get-P1IdleMs))
 try {
     for ($i = 1; $i -le $Runs; $i++) {
@@ -56,6 +64,7 @@ try {
         $precondition = '-'
         $classesBefore = @(); $classesAfter = @()
         $script:P1FaultFired = $false
+        $script:P1UnicodeSeen = 0   # Unicode key characters are counted per run
         $rxIndex = 0
         if ($receiver) { $rxIndex = (Get-P1ReceiverKeySummary $receiver 0).Lines }
         if ($Fault -eq 'stale_popover') {

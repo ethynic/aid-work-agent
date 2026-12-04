@@ -13,7 +13,7 @@ param(
     [ValidateSet('helper','hani')][string]$Target = 'hani',
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
-    [ValidateSet('none','partial_body','partial_unicode','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
+    [ValidateSet('none','partial_body','partial_unicode','setvalue_wrong','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
     [string]$Fault = 'none',
     [string]$ReceiverScript
 )
@@ -32,7 +32,8 @@ Install-P1Wrappers
 Install-P1SearchWrappers
 switch ($Fault) {
     'partial_body' { Set-P1Fault partial_text -DropLast 2 }
-    'partial_unicode' { Set-P1Fault partial_unicode }   # the native search stage does not receive the last character of the target name
+    'partial_unicode' { Set-P1Fault fallback_partial }   # the native search stage does not receive the last character of the target name (SetValue disabled, keys fallback)
+    'setvalue_wrong' { Set-P1Fault setvalue_wrong }     # the native search stage reads back one character less than the target name
     'clipboard_hijack' { Set-P1Fault clipboard_hijack }   # a Ctrl+V fault: production has no paste any more, the run is expected to pass
     'own_draft' { Set-P1Fault none; $Runs = 2 }
     default { Set-P1Fault none }
@@ -74,7 +75,9 @@ if ($stealMoment) {
     Start-RunReceiver
     $receiver = $script:RunReceiver
 }
-$clip = Save-P1ClipboardText
+# Production no longer writes the clipboard in the search flow: it is saved and restored only for the Ctrl+V faults,
+# so an ordinary run does not put the user's clipboard text into the clipboard history a second time.
+$clip = if ($Fault -eq 'clipboard_hijack') { Save-P1ClipboardText } else { [pscustomobject]@{ seq = [P1.Native]::GetClipboardSequenceNumber(); had_text = $false } }
 Write-Output ('before: foreground={0} main={1} clipboard_seq={2} had_text={3} idle_ms={4}' -f $fgBefore, $script:P1Main, $clip.seq, $clip.had_text, (Get-P1IdleMs))
 try {
     $stub = Start-Process -FilePath 'node.exe' -ArgumentList ($stubArgs -join ' ') -WindowStyle Hidden -PassThru
@@ -140,6 +143,7 @@ try {
                     $pre = Get-WeixinSendComposer $session
                     Write-Output ('  draft before cleanup: same_composer={0} focused={1} text_is_exact={2} len={3}' -f ($pre.Id -ceq $composerId), $pre.Focused, ($pre.Text -ceq $cleanupText), $pre.Text.Length)
                     $cleanup = Clear-P1OwnDraft $session $composerId $cleanupText
+                    Initialize-P1OwnInput   # that cleanup sends physical keys of its own
                 }
                 Write-Output ('  cleanup: {0}' -f $cleanup)
                 if ($null -ne $session) {

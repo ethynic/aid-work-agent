@@ -13,6 +13,8 @@ $ErrorActionPreference = 'Stop'
 $ast = [Management.Automation.Language.Parser]::ParseFile(${JSON.stringify(search).replaceAll('\\\\', '\\')}, [ref]$null, [ref]$null)
 $helper = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Select-WeixinNativeSearchCandidate' }, $true)
 . ([ScriptBlock]::Create($helper.Extent.Text))
+# 提取的函数引用脚本级分组表；单独提取时需自行提供（生产文件 dot-source 时自带）。
+$script:WeixinSearchCompleteSections = @('聊天记录','搜索网络结果')
 function Throw-DriverError($Code, $Message) { throw $Code }
 function Item($label, $class = 'mmui::XTableCell', $id = '') {
     return @{Current=@{ClassName=$class; AutomationId=$id; ProcessId=42;

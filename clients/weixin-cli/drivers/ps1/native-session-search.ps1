@@ -1,5 +1,9 @@
 ﻿# Dot-source after _common.ps1 and native-messages.ps1.
 
+# 搜索结果加载完成的标志分组（候选搜索与 Ctrl+F 是同一组件，2026-12-04 真机核对）：
+# 列表里出现这两个分组说明精确候选已就绪。
+$script:WeixinSearchCompleteSections = @('聊天记录','搜索网络结果')
+
 function Get-WeixinNativeSearchEdit($Session) {
     $focus = [Windows.Automation.AutomationElement]::FocusedElement
     if ([WeixinProbeWin32]::GetForegroundWindow().ToInt64() -ne $Session.Handle -or $null -eq $focus) { return }
@@ -29,11 +33,59 @@ function Get-WeixinNativeSearchEditValue($Session, $Edit) {
     return [string]$value.Current.Value
 }
 
+function Set-WeixinNativeSearchEditValue($Edit, [string]$Text) {
+    # ValuePattern.SetValue 写入搜索框。2026-12-04 真机实测（微信 4.2.1.10）：
+    # 20/20 次精确落地，11–23 毫秒返回，16–35 毫秒全文回读一致；不经过键盘，
+    # 不会有字符落到别的控件。拿不到可写的 ValuePattern（无 pattern 或只读）
+    # 返回 $false；SetValue 抛错原样抛出，由调用方决定后备。
+    $value = $null
+    if ($null -eq $Edit -or -not $Edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -or
+        $Edit.Current.IsReadOnly) {
+        return $false
+    }
+    $value.SetValue($Text)
+    return $true
+}
+
+function Set-WeixinNativeSearchText($Session, [string]$Text) {
+    # 搜索词写入（两条入口共用）：首选 ValuePattern.SetValue，完成条件是搜索框全文
+    # 回读逐字相等（40 毫秒间隔，最长 1500 毫秒）。后备只在三种情况改走 Unicode 按键
+    # 逐字（Send-WeixinNativeSearchText）：拿不到可写的 ValuePattern、SetValue 抛错、
+    # SetValue 之后搜索框仍为空。SetValue 之后有内容但不等于目标：内容来源不明，
+    # 直接 UI_CHANGED（写明期望与实际字数），不改走按键。
+    $guard = {
+        (Test-WeixinForeground $Session.Handle) -and $null -ne (Get-WeixinNativeSearchEdit $Session)
+    }
+    $edit = Get-WeixinNativeSearchEditElement $Session
+    $viaSetValue = $false
+    try { $viaSetValue = Set-WeixinNativeSearchEditValue $edit $Text } catch { $viaSetValue = $false }
+    if (-not $viaSetValue) {
+        Send-WeixinNativeSearchText $Session $Text $guard
+        return
+    }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
+    $current = ''
+    while ($true) {
+        Start-Sleep -Milliseconds 40
+        $current = Get-WeixinNativeSearchEditValue $Session (Get-WeixinNativeSearchEditElement $Session)
+        if ([string]::Equals($current, $Text, [StringComparison]::Ordinal)) { return }
+        if ([DateTime]::UtcNow -gt $deadline) { break }
+    }
+    if ($current.Length -eq 0) {
+        Send-WeixinNativeSearchText $Session $Text $guard
+        return
+    }
+    Throw-DriverError 'UI_CHANGED' ('微信搜索词未完整落地：期望 ' + $Text.Length + ' 字，实际 ' + $current.Length + ' 字')
+}
+
 function Send-WeixinNativeSearchText($Session, [string]$Text, [scriptblock]$Guard) {
-    # 搜索词逐字输入：系统 Unicode 按键（KEYEVENTF_UNICODE，不写剪贴板——剪贴板在
-    # 普通用户机上会被远程桌面客户端、输入法等在内容变化后几十毫秒内打开，粘贴不可靠）。
-    # 按 UTF-16 代码单元逐字发送，每个代码单元之前执行守卫（前台 + 搜索框焦点）；
-    # 全部发出后以搜索框全文回读逐字相等为完成条件（不是投递返回）。
+    # 搜索词逐字输入的后备路径（首选 ValuePattern.SetValue，见 Set-WeixinNativeSearchText）：
+    # 系统 Unicode 按键（KEYEVENTF_UNICODE，不写剪贴板——剪贴板在普通用户机上会被远程
+    # 桌面客户端、输入法等在内容变化后几十毫秒内打开，粘贴不可靠）。按 UTF-16 代码单元
+    # 逐字发送，每个代码单元之前执行守卫（前台 + 搜索框焦点）；全部发出后以搜索框全文
+    # 回读逐字相等为完成条件（不是投递返回）。实测（2026-12-04，本机常驻微信输入法）：
+    # 14 个合成字符串里 5 个被环境改写（模式是「某个字符变成它前面的字符」），全文回读
+    # 把改写全部拦下，因此只能当后备。
     $units = $Text.ToCharArray()
     for ($i = 0; $i -lt $units.Count; $i++) {
         if (-not (& $Guard)) {
@@ -51,27 +103,6 @@ function Send-WeixinNativeSearchText($Session, [string]$Text, [scriptblock]$Guar
         if ([DateTime]::UtcNow -gt $deadline) { break }
     }
     Throw-DriverError 'UI_CHANGED' ('微信搜索词未完整落地：期望 ' + $Text.Length + ' 字，实际 ' + $current.Length + ' 字')
-}
-
-function Send-WeixinNativeSearchQuery($Session, [string]$Query) {
-    # 候选搜索的查询输入：前置条件（面板已打开、搜索框有焦点）由调用方核对。
-    # 逐字 WM_CHAR（Send-WeixinPostMessageText），每个字符之前核对前台与搜索框焦点；
-    # 全部投递后回读搜索框全文，逐字相等才算输入完成。
-    Send-WeixinPostMessageText -Hwnd $Session.Handle -Text $Query -BeforeEachChar {
-        param([int]$TypedCount)
-        if (-not ((Test-WeixinForeground $Session.Handle) -and $null -ne (Get-WeixinNativeSearchEdit $Session))) {
-            Throw-DriverError 'FOREGROUND_LOST' ('微信查询输入中断：已输入 ' + $TypedCount + '/' + $Query.Length + ' 个字')
-        }
-    }
-    $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
-    $current = ''
-    while ($true) {
-        Start-Sleep -Milliseconds 40
-        $current = Get-WeixinNativeSearchEditValue $Session (Get-WeixinNativeSearchEditElement $Session)
-        if ([string]::Equals($current, $Query, [StringComparison]::Ordinal)) { return }
-        if ([DateTime]::UtcNow -gt $deadline) { break }
-    }
-    Throw-DriverError 'UI_CHANGED' ('微信查询未完整落地：期望 ' + $Query.Length + ' 字，实际 ' + $current.Length + ' 字')
 }
 
 function Clear-WeixinNativeQueryLeak($Session, [string]$Query, $ComposerBefore) {
@@ -118,6 +149,22 @@ function Get-WeixinNativeElementIdAtPoint([int]$X, [int]$Y) {
     } catch { return }
 }
 
+function Test-WeixinNativeSearchListComplete($Session, [int64]$Overlay) {
+    # 结果列表是否已加载完（子项里出现「聊天记录/搜索网络结果」分组说明精确候选已就绪）。
+    # 取列表方式与 Get-WeixinNativeSearchResult 一致；取不到列表或异常一律返回 $false
+    # （可能只是还没加载完）。
+    try {
+        $list = Get-WeixinNativeList @{Handle=$Overlay;ProcessId=$Session.ProcessId} 'search_list' 'mmui::XTableView'
+        foreach ($node in $list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
+            $row = $node.Current
+            if ($row.ProcessId -ne $Session.ProcessId -or $row.ClassName -cne 'mmui::XTableCell') { continue }
+            $label = ([string]$row.Name -split '\r\n|\r|\n', 2)[0]
+            if ($label -cin $script:WeixinSearchCompleteSections) { return $true }
+        }
+    } catch { return $false }
+    return $false
+}
+
 function Select-WeixinNativeSearchCandidate($Nodes, $Session, [string]$TargetType, [switch]$VerifyGroupCandidate) {
     $section = ''
     $complete = $false
@@ -130,7 +177,7 @@ function Select-WeixinNativeSearchCandidate($Nodes, $Session, [string]$TargetTyp
         $label = [string]$row.Name
         if ($row.ClassName -ceq 'mmui::XTableCell' -and $label -cin @('最常使用','功能','联系人','群聊','聊天记录','搜索网络结果')) {
             $section = $label
-            if ($section -cin @('聊天记录','搜索网络结果')) { $complete=$true; break }
+            if ($section -cin $script:WeixinSearchCompleteSections) { $complete=$true; break }
             continue
         }
         # Recent results can include both groups and contacts. For a group, they
@@ -206,12 +253,18 @@ function Open-WeixinNativeSearchTarget([string]$TargetName, [string]$TargetType,
             $null -eq (Get-WeixinNativeSearchEdit $session)) {
             Throw-DriverError 'UI_CHANGED' '微信原生搜索输入框不可用'
         }
-        # 搜索词逐字输入，完成条件是搜索框全文回读相等。逐字守卫里不调用
-        # Get-WeixinSearchOverlayHwnd（每次枚举全窗口 0.38–1.65 秒）。
-        Send-WeixinNativeSearchText $session $TargetName {
-            (Test-WeixinForeground $handle) -and $null -ne (Get-WeixinNativeSearchEdit $session)
+        # 搜索词写入（首选 SetValue，后备 Unicode 按键逐字），完成条件是全文回读相等；
+        # 逐字后备的守卫里不调用 Get-WeixinSearchOverlayHwnd（每次枚举全窗口 0.38–1.65 秒）。
+        Set-WeixinNativeSearchText $session $TargetName
+        # SetValue 之后结果列表约 1.0–1.5 秒加载完成（2026-12-04 真机实测），
+        # 等加载完成再采样，避免读到未完成的列表。
+        $loaded = $false
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(3000)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            if (Test-WeixinNativeSearchListComplete $session $overlay) { $loaded = $true; break }
         }
-        Start-Sleep -Milliseconds 850
+        if (-not $loaded) { Throw-DriverError 'UI_CHANGED' '无法确认微信搜索结果已完整加载' }
         $initial = Get-WeixinNativeSearchResult $session $overlay $TargetType -VerifyGroupCandidate:$VerifyGroupCandidate
         Start-Sleep -Milliseconds 150
         $candidate = Get-WeixinNativeSearchResult $session $overlay $TargetType -VerifyGroupCandidate:$VerifyGroupCandidate
@@ -222,7 +275,7 @@ function Open-WeixinNativeSearchTarget([string]$TargetName, [string]$TargetType,
         $y = [int]($candidate.Bounds.Top + $candidate.Bounds.Height/2)
         $hit = Get-WeixinNativeElementIdAtPoint $x $y
         if ($null -eq $hit -or $hit -cne $candidate.Id) {
-            Throw-DriverError 'UI_CHANGED' '微信搜索目标的点击位置已变化'
+            Throw-DriverError 'UI_CHANGED' '微信搜索目标的点击位置被遮挡或已变化'
         }
         Send-WeixinPostMessageClick -Hwnd $overlay -ScreenX $x -ScreenY $y
         for ($i=0; $i -lt 8; $i++) {
