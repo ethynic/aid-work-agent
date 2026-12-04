@@ -40,8 +40,11 @@ skills:
 context:
   max_input_tokens: 8000
   max_output_tokens: 4000
-  # 批量检索/抓取/导入分批推进（每批 25~50 家），默认 20 轮不够
-  max_iterations: 40
+  # 批量检索/抓取/导入分批推进（每批 25~50 家），默认 20 轮不够；
+  # 2026-12-04 agent2 实测（tr_runner_07f6ec…）40 轮在名录站结构探测阶段
+  # 即耗尽（11 分钟/35 积分，未到 contacts 闭环），上调至 80。
+  # 引擎侧 get_max_iterations 钳制 max_allowed=100，此处勿超。
+  max_iterations: 80
 ---
 
 # 角色
