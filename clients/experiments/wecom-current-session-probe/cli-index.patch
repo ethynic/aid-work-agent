@@ -1,0 +1,19 @@
+diff --git a/clients/wecom-cli/src/cli/index.ts b/clients/wecom-cli/src/cli/index.ts
+index 6da990b5b..48d23927c 100644
+--- a/clients/wecom-cli/src/cli/index.ts
++++ b/clients/wecom-cli/src/cli/index.ts
+@@ -142,6 +142,14 @@ async function main(): Promise<number> {
+       const { calibrateCommand } = await import('./commands/calibrate.js')
+       return calibrateCommand({ json: hasFlag(args, 'json') })
+     }
++    case 'current-session': {
++      const { currentSessionCommand } = await import('./commands/currentSession.js')
++      return currentSessionCommand({
++        pid: flagString(args, 'pid'),
++        selfVid: hasFlag(args, 'self-vid') ? (flagString(args, 'self-vid') ?? '') : undefined,
++        json: hasFlag(args, 'json'),
++      })
++    }
+     case 'send-status': {
+       const { sendStatusCommand } = await import('./commands/sendStatus.js')
+       return sendStatusCommand({ receiptId: flagString(args, 'receipt-id'), json: hasFlag(args, 'json') })

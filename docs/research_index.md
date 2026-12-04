@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| 企微当前会话只读识别可行性 | [调研](research/wecom-current-session-detection-research.md) | 已在企微 5.0.13.8035 验证有限场景，代码已归档，待另行验证和启用。 |
 | 数据分析关系数据库真机准入 | [审计](audit/data-analysis-relational-readiness.md) | 智能客服第 14 行，核对选表导入与实际数据库加载。 |
 | Runtime 与插件制品托管和升级 | [调研](research/runtime-yunxiao-artifact-distribution.md) | 云效免费额度、本地打包、Nginx 分发与 Windows 安装路径。 |
 | 微信 UIA 控件树间歇不可读 | [真机实验](research/weixin-uia-intermittent-20261126.md) | 微信 4.2.1.10 的好友只查和关窗未复现控件树丢失。 |

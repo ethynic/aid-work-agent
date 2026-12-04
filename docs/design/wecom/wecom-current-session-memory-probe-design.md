@@ -1,0 +1,230 @@
+# wecom-cli 当前会话只读内存探测设计（源码归档）
+
+> 定位：以只读进程内存识别企业微信当前打开会话的 ID 与名称，作为"双击标题 + 剪贴板"的备选通道。
+> 状态：**已归档，待启用**。驱动、命令包装、测试和入口补丁保存在[独立实验目录](../../../clients/experiments/wecom-current-session-probe/README.md)，正式企微 CLI 和插件包没有实验入口及文件。本文的命令、内部结构和测试是原实验记录。启用工作见[开发计划](../../plans/plan-wecom-current-session-probe.md)。
+> 调研依据：[企微当前会话识别可行性调研](../../research/wecom-current-session-detection-research.md)（结论、排除路线与验证记录）。
+> 修订记录：2026-12-03 首版真机实测失败（按 SQL 文本指针的 ±0x80 窗口找绑定值，会取到无关语句的绑定值，且把绑定值误当成消息级 ID）。当日改为按 SQLite `Vdbe` 结构签名定位，`conversation_id` 更正为模型层 ID，名称改为精确匹配。差异原因见 §3.4；开发回炉时由开发方指出"只走到链表头不能证明语句存活"，存活校验据此补上逐级回指核对。
+
+## 开发进度
+
+| 阶段 | 内容 | 状态 | 完成记录 |
+|------|------|------|---------|
+| P1 | 独立 Python 驱动 `drivers/py/wecom_current_session.py`（只读内存定位当前会话 ID 与名称）+ 合成内存单测 | ✅ 完成（2026-12-03，隔离实验） | 21 项单测通过；首版按 ±0x80 窗口定位真机失败，改为 `Vdbe` 签名后通过 |
+| P2 | 插件内部 CLI 命令 `current-session`（不注册）+ 单测 | ✅ 完成（2026-12-03，隔离实验） | 7 项单测通过；`help` / `version --json` 不暴露，tools=17、`schema_digest` 不变 |
+| 验证 | 独立测试 + CodeReview + 真机只读实测 | ✅ 完成（2026-12-03） | 独立测试：TS 523/523、Python 283（1 skip 为既有用例）、注册面 diff 为空、无缺陷；主控者 CR 无缺陷。真机 9 轮与取证脚本一致（群聊 8 轮、本人会话 1 轮，约 2.2 秒），捕捉到 2 次会话切换。遗留：与他人的单聊、企微重启后、备注名一致性见 §11 |
+
+## 1. 目标与非目标
+
+**目标**
+
+- 给定企微主进程 PID，被动得出当前打开会话的 **ID**（模型层形态，与本地库 `conversation_table.id` 同形）与**名称**，全程只读：不点击、不切换焦点、不占用剪贴板、不注入、不写目标进程。
+- 定位不到时明确返回"未知"及失败阶段，不猜测、不静默兜底。
+- 归档保留原手动命令实现。未来恢复入口须另行评审及验证，现有功能沿用当前调用链。
+
+**非目标**
+
+- 本阶段不替换、不接入 `chat-select` / `send` / `calibrate` 等流程的标题核对。
+- 不自动解析 PID（由调用方提供，例如取自 `probe --json` 的主窗口 PID）。
+- 不适配 64 位企微客户端；不做版本矩阵与自动分派。
+
+## 2. 注册边界
+
+下表记录原实验副本的接线方式。归档版本保留第一行的补丁，五处正式入口均以主分支现有实现为准。
+
+| 注册面 | 本次处理 |
+|---|---|
+| `src/cli/index.ts` 的 `switch` | 原实验副本增加的 `current-session` 分支，现仅作为 `cli-index.patch` 保存 |
+| `src/cli/index.ts` 的 `USAGE` 帮助文本 | 不写入 |
+| `src/operations/registry.ts`（`OPERATIONS`） | 不动 |
+| `src/mcp/toolDefs.ts`（`TOOL_DEFS`）、`src/mcp/manifest.ts`（`DECLARED_TOOLS`、`schema_digest`） | 不动，`version --json` 输出零变化 |
+| `provider-manifest.json`、`scripts/copy-matrix.mjs`、`README.md`、`tests/manifest.test.ts` | 不动 |
+
+当前正式 CLI、MCP 和 Runtime 均没有该实验的调用入口。原实验包装方式的先例是`src/cli/commands/calibrate.ts` 的内联命令（构造局部 operation 交给 `runCliOperation`，不进任何注册表）。
+
+## 3. 原理
+
+以下事实均来自调研与只读取证（证据见调研报告 §4），针对企业微信 5.0.13.8035（32 位）。
+
+### 3.1 会话 ID 的形态
+
+内存里 `wework::model::Conversation` 对象的 ID 只有两类真实形态（180 个对象、87 个不同 ID 的实测）：`R:<群会话ID>` 这类"前缀:数字"，以及单聊的 `S:<vid>_<vid>`。它与本地库 `conversation_table.id` 同形（同形为调研时的比对结论，按 ID 查本地库的端到端验证列入 §11 待办）。
+
+消息表里另有带后缀的形态（如 `R:<群会话ID>_<vid>`），本命令不涉及，也不做任何前缀换算。
+
+### 3.2 当前会话指示器
+
+企微打开会话时执行草稿查询 `select content from draft_table_1 where conversation_id = ?;`。这条预处理语句被 SQLite 缓存，`sqlite3_reset()` 不清除绑定值，所以它一直保持着**最近一次打开的会话**的 ID。切换会话时该值同步改写（调研与开发期间十余次切换均一致）。
+
+全进程实测（65 个数据库连接、1057 条语句）：魔数匹配的 `Vdbe` 里 `zSql` 等于这条草稿 SQL 的**恰好一条**。
+
+绑定值必须**按 `Mem.n` 精确读取**：记录的类型位只有 `MEM_Str`（没有 `MEM_Term`），字符串不以 0 结尾，所在缓冲区会复用。按 C 字符串读到下一个 0 会越过真实长度，读出先前复用同一缓冲区的更长的消息级 ID——这是首版误判的直接原因。
+
+绑定值跟随的是"最近打开"，因此独立聊天窗口、多开、企微刚启动尚未打开会话时，"当前会话"不唯一或不存在，需要调用方知晓。
+
+### 3.3 名称来源
+
+| 会话类型 | 来源 | 取法 |
+|---|---|---|
+| 群（`R:`）及其他前缀 | `Conversation` 对象 | ID 与当前会话 ID **精确相等**的对象，读其名称成员 |
+| 单聊（`S:`） | `User` 对象 | `Conversation` 的名称成员为空；取 ID 中不等于本人 vid 的一侧，按 vid 查 `User` 对象的名称成员 |
+
+本人 vid：优先取 `--self-vid`；未给定时取全部单聊模型 ID 中出现次数最多的操作数（并列则视为无法推断）。
+
+名称取全部匹配对象中**非空名称的去重集合**：恰有一个才输出；多于一个不投票、不猜，返回 `id_only` + `name_conflict`，并把候选名称带出。依据是一次真机实测：同一群的 5 个对象里，打开着的会话所持有的那个对象名称是 `a`，其余 4 个是正常群名（成因未定，离开该会话后该对象即释放）；哪个名称与页眉标题一致没有验证过。
+
+### 3.4 与首版的差异
+
+| 项 | 首版（失败） | 本版 |
+|---|---|---|
+| 找语句 | 搜 SQL 文本 → 搜指向文本的指针（两遍扫描） | 搜 `Vdbe` 魔数（一遍扫描），再读 `zSql` 核对是否草稿语句 |
+| 取绑定值 | 指针前后 ±0x80 窗口里逐个 DWORD 试探，按 C 字符串读 | 固定偏移 `aVar` → `Mem`，按 `n` 精确读 |
+| 排除无关项 | 靠 ID 形状正则 | `Vdbe` 结构签名：魔数、`db` 指针、语句链表头 `db+4`、`Mem.db == Vdbe.db` |
+| `conversation_id` | 消息级 ID（读越界产物） | 模型层 ID |
+| 群名称匹配 | 模型 ID 是消息级 ID 的前缀 | 精确相等 |
+
+## 4. 组成
+
+| 文件 | 职责 |
+|---|---|
+| `drivers/py/wecom_current_session.py`（新增） | 独立驱动：打开进程、流式扫描、结构解析、输出 `LOCALDB_JSON:` 协议。自成一体，不改动 `wecom_localdb.py` |
+| `src/cli/commands/currentSession.ts`（新增） | 内联命令：参数校验、平台检查、经 `runLocaldbPy` 调驱动、把结果映射为 `OperationResult` |
+| `src/cli/index.ts`（修改一处） | `switch` 增加隐藏 case |
+
+沿用既有机制，不新增调用方式：
+
+- 解释器解析与子进程拉起复用 `runLocaldbPy(args, opts, { driverPath })`（`src/platform/localdb/driver.ts` 已支持驱动路径覆盖）。
+- 驱动输出协议对齐 `wecom_localdb.py`：stdout 末行 `LOCALDB_JSON: {…}`，`ensure_ascii=True` 单行 JSON，任何失败也输出协议行且退出码为 0。
+- 原实验如放在企微 CLI 的 `drivers/`，会因正式打包递归复制而随包交付。归档将所有实验资产放在独立目录，正式编译与打包不消费归档。
+
+## 5. 原实验调用与参数
+
+本节记录原隔离实验接口。正式插件没有这个入口。
+
+```
+aid-wecom current-session --pid <企微主进程PID> [--self-vid <本人vid>] [--json]
+```
+
+- `--pid`：必填，正整数。企微有多个 `WXWork.exe` 进程，必须是主窗口所属进程（`probe --json` 的主窗口 PID）。
+- `--self-vid`：可选。单聊名称解析需要本人 vid；省略时按 §3.3 推断。
+- 权限效果：`readonly`，不持互斥锁。
+
+## 6. 输出契约
+
+成功（`success: true`，`code: "OK"`，`effect: "none"`）时 `data` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `status` | `"found"` \| `"id_only"` | `id_only` 表示 ID 已定位但名称未解析 |
+| `conversation_id` | string | 当前会话 ID（模型层形态） |
+| `kind` | `"group"` \| `"single"` \| `"other"` | 由前缀判定 |
+| `name` | string \| null | 会话名称；仅唯一时非空 |
+| `name_source` | `"conversation"` \| `"user"` \| null | 名称来自哪类模型对象 |
+| `name_reason` | null \| string | 仅 `id_only` 时非空：`model_not_loaded` / `name_conflict` / `self_vid_unknown` / `no_user_name` |
+| `name_candidates` | string[] \| null | 仅 `name_conflict` 时非空：匹配对象上出现过的不同名称（升序） |
+| `peer_vid` | string \| null | 单聊对端 vid |
+| `self_vid` | string \| null | 实际采用的本人 vid |
+| `evidence` | object | 计数与开销：`vdbe_candidates`、`vdbes`、`draft_statements`、`conversation_objects`、`user_objects`、`bytes_scanned`、`elapsed_ms` |
+
+失败（`success: false`，`effect: "none"`）时 `data` 带 `stage` 与 `evidence`：
+
+| 触发条件 | `code` | `stage` |
+|---|---|---|
+| 非 Windows | `WINDOWS_REQUIRED` | — |
+| `--pid` 缺失或非法 | `INVALID_ARGUMENT` | — |
+| 进程不存在，或目标主模块不是 `WXWork.exe` | `WECOM_NOT_FOUND` | `open` |
+| 无权读取进程 | `CONTENT_UNAVAILABLE` | `open` |
+| 目标不是 32 位进程 | `VERSION_UNSUPPORTED` | `bitness` |
+| 进程镜像内找不到模型类名或虚表 | `VERSION_UNSUPPORTED` | `rtti` |
+| 找不到任何结构有效的 `Vdbe`（魔数或偏移已变） | `VERSION_UNSUPPORTED` | `vdbe` |
+| 没有草稿语句（尚未打开会话）、绑定值不是会话 ID、或多条草稿语句绑定不同 ID | `CONTENT_UNAVAILABLE` | `draft_binding` |
+| 驱动桥失败（无解释器、超时、无协议行） | `LOCALDB_UNAVAILABLE` | — |
+
+`VERSION_UNSUPPORTED` 表示"结构不符，需按新版企微重新核对常量"；`CONTENT_UNAVAILABLE` 表示"结构在但当前取不到"，消息中写明可能原因（刚启动未打开会话、独立聊天窗口、多开）。两者都用现有错误码，不新增。
+
+## 7. 安全边界
+
+- 只申请 `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`；不申请写、创建线程、改内存保护等任何权限，不调整调试特权。
+- 只读取主模块为 `WXWork.exe` 的进程，拒绝其他目标。
+- 不写目标进程、不注入、不附加调试器；不操作窗口、焦点、剪贴板。
+- 内存数据只在驱动进程内流式处理，不落盘、不写日志；输出只含会话 ID 与名称这一业务载荷。
+- 单测里的 ID、vid、名称一律用虚构值，不写入真实账号数据。
+
+## 8. 定位步骤
+
+不硬编码任何地址；`WXWork.exe` 之外的模块不参与解析。
+
+1. **打开与校验**：打开进程 → `QueryFullProcessImageNameW` 校验主模块 → `IsWow64Process` 校验位数 → `EnumProcessModulesEx(LIST_MODULES_32BIT)` 取 `WXWork.exe` 的基址与大小。
+2. **RTTI 求虚表**（只读镜像区）：按类名找 TypeDescriptor（类名地址 − 8）→ 找指向它的指针 → 回溯 CompleteObjectLocator → 校验 `vftable−4` 指回 COL 且 `COL+12` 指回 TD → 得到两类模型的主虚表。
+3. **单遍流式扫描**（已提交且可读的区域，地址 < 4 GB，逐区域读取、不驻留；镜像区内的命中不计）：
+   - 值等于两个虚表地址的 DWORD 位置 → 模型对象控制块；
+   - 值等于 `Vdbe` 魔数且 4 字节对齐的 DWORD 位置 → `Vdbe` 候选，`V = 位置 − 20`。
+4. **校验 `Vdbe` 候选**（随机读，每个候选先一次读入 `V` 起 192 字节）：
+   - `db = u32(V)`、`aVar = u32(V+96)`、`zSql = u32(V+188)` 都是用户态指针，`zSql` 所指字符串可读 → 记为结构有效的 `Vdbe`；
+   - `zSql` 字符串逐字节等于草稿 SQL（含结尾分号，后随 0）；
+   - **存活**：从 `V` 沿 `pPrev = u32(V+4)` 向链表头走，每一步都要求上一条语句的 `pNext` 指回当前这条，走到头（`pPrev == 0`，步数有上限）后要求 `u32(db+4) == 头`。只走到头不够：语句销毁时先被摘链，它自己的 `pPrev` 仍指向旧邻居，沿旧指针照样能走到真头；摘链后旧邻居的 `pNext` 已改指别处，不再指回它。这一步用来排除已释放但内容未覆写的旧草稿语句，否则旧语句里残留的上一个会话 ID 会被当成本次结果；
+   - 同时满足以上三点的记为草稿语句。
+5. **读绑定值**：`aVar` 处是一条 40 字节的 `Mem`：类型位（`flags` 低 5 位）恰为 `MEM_Str`、`enc == 1`（UTF-8）、`0 < n <= 128`、`z` 为用户态指针、`u32(Mem+32) == db`；绑定值 = `z[:n]` 按 UTF-8 解码，并符合 `^[A-Z]:[0-9A-Za-z_]{4,96}$`。全部草稿语句的绑定值去重后必须恰有一个。
+6. **解析名称**（随机读）：按 §3.3。
+
+与 PoC 的差异：调研 PoC 把全部内存快照到本进程再多次扫描（约 1 GB、25–30 秒）；本实现逐区域流式、只扫一遍。
+
+## 9. 测试设计
+
+不依赖真实企微。
+
+- **Python 单测**（`tests/py/test_wecom_current_session.py`，`unittest`）：驱动以"内存源"对象为注入点（`regions()` 与 `read(addr, size)`），真实实现封装 ctypes，测试提供合成内存。合成内存包含：一个进程镜像区（两类模型的 RTTI 名、COL、虚表）、一个连接对象（`+4` 存语句链表头）、`Vdbe`（魔数、`db`、`pPrev`/`pNext`、`aVar`、`zSql`）、`Mem` 与绑定字符串、`Conversation` 与 `User` 控制块。覆盖：群命中；绑定字符串无结尾 0 且后随更长垃圾串时仍按 `n` 精确读；单聊命中（显式与推断本人 vid）；本人会话；其他前缀；`id_only` 的四种原因；名称冲突带出候选（复现实测形态：多个副本同名、实时对象异名）；已从链表摘除的旧草稿语句被忽略；魔数不符 → `vdbe`；无草稿语句、绑定值不是会话 ID、两条草稿语句绑定不同 ID → `draft_binding`；RTTI 缺失；损坏的 `std::string` 被忽略；RTTI 名、虚表值、魔数各自跨分块边界（`chunk_size=96`）；参数错误。另以子进程方式验证协议行与退出码。
+- **TS 单测**（`tests/current-session-command.test.ts`，`node:test`）：注入驱动的替身，覆盖成功、`id_only`（含 `name_candidates` 透传）、各类失败的错误码映射、驱动桥失败 → `LOCALDB_UNAVAILABLE`、缺 `--pid` → `INVALID_ARGUMENT`。端到端断言两点"不注册"约束：`help` 输出不含 `current-session`；不带参数调用返回退出码 2。
+- **真机只读实测**（手动，记录在上表）：对在线企微运行命令，与调研 PoC v2（`Vdbe` 定位器）的输出比对。
+
+## 10. 版本常量（5.0.13.8035）
+
+| 常量 | 值 | 取证范围 |
+|---|---|---|
+| 草稿查询 SQL（含结尾分号） | `select content from draft_table_1 where conversation_id = ?;` | 进程内 `zSql` 与之相同的语句恰 1 条 |
+| 会话模型 RTTI 类名 | `.?AV?$_Ref_count_obj2@VConversation@model@wework@@@std@@` | 实测 180 个对象 |
+| 联系人模型 RTTI 类名 | `.?AV?$_Ref_count_obj2@VUser@model@wework@@@std@@` | — |
+| `std::_Ref_count_obj2<T>` 控制块 | +0 vftable、+4 引用计数、+8 弱引用计数，对象自 +0xC 起 | — |
+| `Conversation` | +0x10 `std::string` ID；+0x28 `std::string` 名称 | — |
+| `User` | +0x10 int64 vid；+0x18 `std::string` 名称 | — |
+| `std::string`（MSVC x86） | 24 字节：`union { char[16] \| char* }` @0、size @16、cap @20；cap == 15 时内容内联在对象起始处 | — |
+| MSVC RTTI（x86） | `vftable−4` → COL；COL+0 签名为 0；COL+12 → TypeDescriptor；TD+8 为类名 | — |
+| SQLite 版本 | 3.21.0（WCDB 封装，源码 ID `2017-10-24 18:55:49`） | — |
+| `Vdbe` 运行态魔数 | `0x2df20da3`（上游四个魔数在本进程 0 命中） | 全进程 995 处 |
+| `Vdbe` | `db`@0、`pPrev`@4、`pNext`@8、`magic`@20、`aVar`@96、`zSql`@188 | 1057 条语句 |
+| `sqlite3` | `pVdbe`（语句链表头）@+4 | 65 个连接全部成立 |
+| `Mem`（40 字节） | `flags`(u16)@8、`enc`(u8)@10、`n`@12、`z`@16、`zMalloc`@20、`szMalloc`@24、`db`@32 | 与上游 32 位布局逐字段一致 |
+| `MEM_Str` | `flags` = `0x0002`，无 `MEM_Term`；`enc` = 1 为 UTF-8 | 实测绑定值 |
+| 会话 ID 形状 | `^[A-Z]:[0-9A-Za-z_]{4,96}$`（实测只有数字与下划线，字符集留余量） | 87 个不同 ID |
+
+企微升级后上述任一项变化，命令在对应阶段返回 `VERSION_UNSUPPORTED` 或 `CONTENT_UNAVAILABLE`，需要重新核对。
+
+## 11. 已知限制与启用前待办
+
+限制：
+
+- 只适配 32 位 5.0.13.8035；结构强耦合，升级即可能失效（失效可显式识别）。
+- 单聊标题可能显示**备注名**而非 `User.name`，未验证。
+- 真机只覆盖了群聊与本人会话（`S:` 两个操作数相同）；与他人的单聊只有合成内存单测。
+- 打开中的会话所持对象的名称可能与其他副本不一致（实测一次），此时只返回 ID 与候选名称。
+- 独立聊天窗口、多开时"当前会话"不唯一。
+- 本地库按名称反查 ID 时的同名歧义，本命令不受影响（ID 直接来自内存）。
+
+启用前待办：
+
+1. 与他人的单聊真机验证；备注名与标题一致性验证；名称冲突时与页眉标题对照。
+2. 用本命令输出的 ID 直接查本地库 `conversation_table`，确认可直接按 ID 取名称。
+3. 企微重启后复测（验证不依赖堆地址）；不同账号、多开与独立聊天窗口场景。
+4. 与 `chat-select` / `send` 标题核对的接线方案（届时另立设计，含与标题复制法的交叉校验和回退顺序）。
+
+## 12. 原开发态记录
+
+下列命令仅记录原实验副本的调用方式，给将来恢复入口后的隔离验证参考。
+
+```
+cd clients/wecom-cli && npm run build:main
+node dist/src/cli/index.js current-session --pid <PID> --json
+# worktree 等无仓库根 venv 的环境需指定解释器：
+#   AID_WECOM_LOCALDB_PYTHON=<venv>\Scripts\python.exe
+```
+
+调研 PoC：`clients/wecom-cli/experiments/current-session-memory/`（不写入仓库）。
