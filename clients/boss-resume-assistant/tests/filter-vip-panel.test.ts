@@ -99,8 +99,12 @@ test('不可读年龄只排除年龄；普通薪资仍可完成设置，显式�
   assert.match(probe.setter.unreadableRows[0]!.reason, /年龄轨道/)
   const apply = setup([broken, broken, breakAge(down), breakAge(selected(down, ['20-50K'])), done(1)])
   assert.equal((await apply.setter.apply({ salary: '20-50K' })).filterCount, 1)
-  const age = setup([broken], async () => { assert.fail('不可读年龄禁止拖动') })
-  await assert.rejects(age.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25 } }), /年龄轨道/)
+  const age = setup([broken], async () => { assert.fail('页面年龄滑块已屏蔽，禁止拖动') })
+  const ageResult = await age.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25 } })
+  assert.equal(ageResult.applied, false)
+  assert.equal(ageResult.skippedFilters.length, 1)
+  assert.equal(ageResult.skippedFilters[0]!.label, '年龄')
+  assert.equal(ageResult.skippedFilters[0]!.reason, 'disabled')
   assert.equal(age.clicks.length, 0)
 })
 
@@ -156,50 +160,26 @@ test('CSS矩形缺失时绝不向错误坐标发送滚轮', async () => {
   assert.equal(f.clicks.length, 0) // 完整几何门禁在清除前。
 })
 
-test('年龄25以上：必须拖动且读取真实tooltip精确25/不限才提交', async () => {
-  const age25 = structuredClone(top)
-  age25.strings = age25.strings.map((s) => s === '16' ? '25' : s)
+test('页面年龄滑块已屏蔽：单独请求 age 不打开面板、不拖动、原筛选保留并记入 skippedFilters', async () => {
   const drags: Array<{ from: ClickPoint; to: ClickPoint }> = []
-  const f = setup([top, top, age25, age25, done(1)], async (from, to) => { drags.push({ from, to }) })
+  const f = setup([top], async (from, to) => { drags.push({ from, to }) })
   const result = await f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25, max: null } })
-  assert.deepEqual(result.age, { min: 25, max: null })
+  assert.equal(result.applied, false)
+  assert.equal(result.age, undefined)
+  assert.deepEqual(result.skippedFilters, [{ label: '年龄', range: { min: 25, max: null }, reason: 'disabled' }])
+  assert.equal(drags.length, 0)
+  assert.equal(f.clicks.length, 0)
+})
+
+test('页面年龄滑块已屏蔽：age 与其他条件同传时跳过年龄拖动并正常应用其余条件', async () => {
+  const drags: Array<{ from: ClickPoint; to: ClickPoint }> = []
+  const f = setup([top, top, down, selected(down, ['20-50K']), done(1)], async (from, to) => { drags.push({ from, to }) })
+  const result = await f.setter.apply({ salary: '20-50K', age: { min: 25, max: 35 } })
+  assert.equal(result.applied, true)
   assert.equal(result.filterCount, 1)
-  assert.equal(drags.length, 1)
-  assert.deepEqual(drags[0]!.from, { x: 996, y: 392 })
-  assert.equal(f.clicks.length, 2)
-})
-
-test('年龄拖动未改变tooltip：有限重试后拒绝确认，不能只按落点声称精确值', async () => {
-  let drags = 0
-  const f = setup([top], async () => { drags++ })
-  await assert.rejects(f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25, max: null } }), /未达到精确值/)
-  assert.equal(drags, 7)
-  assert.equal(f.clicks.length, 1)
-})
-
-test('真机偏档轨迹26→24→25：基于输入x与真实反馈收敛，不追随输出句柄重复26', async () => {
-  const ageAt = (min: number) => {
-    const snap = structuredClone(top)
-    snap.strings = snap.strings.map((s) => s === '16' ? String(min) : s)
-    for (const bounds of snap.documents[2]!.layout.bounds) {
-      if (bounds[0] === 636 && bounds[1] === 288 && bounds[2] === 48) bounds[0] = 636 + (min - 16) * 760 / 30
-    }
-    return snap
-  }
-  const inputs: number[] = []
-  const f = setup([top, top, ageAt(26), ageAt(24), ageAt(25), ageAt(25), done(1)], async (_from, to) => { inputs.push(to.x) })
-  assert.deepEqual((await f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25, max: null } })).age, { min: 25, max: null })
-  assert.equal(inputs.length, 3)
-  assert.ok(inputs[1]! < inputs[0]!)
-  assert.ok(inputs[2]! > inputs[1]! && inputs[2]! < inputs[0]!)
-})
-
-test('超出实测年龄范围或缺少拖动能力：清除之前拒绝', async () => {
-  for (const age of [{ min: 46 }, { min: 25 }]) {
-    const f = setup([top])
-    await assert.rejects(f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age }))
-    assert.equal(f.clicks.length, 0)
-  }
+  assert.equal(result.age, undefined)
+  assert.deepEqual(result.skippedFilters, [{ label: '年龄', range: { min: 25, max: 35 }, reason: 'disabled' }])
+  assert.equal(drags.length, 0)
 })
 
 test('徽章数量不能替代行勾选状态核验，未激活选项不确认', async () => {
@@ -214,12 +194,4 @@ test('曾解析到真实结构，提交前结构消失不能回退跳过已选�
   const f = setup([top, top, done(1)])
   await assert.rejects(f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, filters: [{ label: '性别', options: ['男'] }] }), /结构在校验前丢失/)
   assert.equal(f.clicks.length, 2)
-})
-
-test('年龄曾精确到25，提交前被页面重置也必须拒绝', async () => {
-  const age25 = structuredClone(top)
-  age25.strings = age25.strings.map((s) => s === '16' ? '25' : s)
-  const f = setup([top, top, age25, top], async () => {})
-  await assert.rejects(f.setter.apply({ membership_hint: 'vip', membership_account_ref: membershipAccountKey(top)!, age: { min: 25, max: null } }), /提交前年龄范围已变化/)
-  assert.equal(f.clicks.length, 1)
 })

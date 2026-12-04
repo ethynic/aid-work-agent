@@ -352,11 +352,20 @@ async function main(): Promise<number> {
       const continuation = args.positional[0] === 'resume-next'
       const excludeNames = flagString(args, 'exclude-names')?.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
       const expectedJobName = flagString(args, 'job')?.trim()
+      let age: { min?: number; max?: number | null } | undefined
+      if (args.flags.has('age')) {
+        try {
+          age = JSON.parse(flagString(args, 'age')!)
+        } catch {
+          console.error('--age 必须是 JSON 范围对象，如 {"min":25,"max":35} 或 {"min":25,"max":null}')
+          return 2
+        }
+      }
       if (continuation && (!excludeNames?.length || !expectedJobName)) {
         console.error('resume-next 必须传 --exclude-names 姓名列表及 --job 原职位名')
         return 2
       }
-      return resumeBatchCommand({ limit, saveDir, cdpPort, continuation, excludeNames, expectedJobName })
+      return resumeBatchCommand({ limit, saveDir, cdpPort, continuation, excludeNames, expectedJobName, age })
     }
     case 'open-detail': {
       const name = args.positional[1]

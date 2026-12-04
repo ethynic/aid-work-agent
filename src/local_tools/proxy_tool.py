@@ -926,7 +926,7 @@ class BossFilterInput(BaseModel):
     salary: Optional[str] = Field(None, description="薪资档位，如「10-20K」；省略会清空该维度")
     filters: Optional[List[Annotated[Dict[str, Any], WithJsonSchema(BossFilterRowInput.model_json_schema())]]] = Field(None, description="用户当轮补充的页面精确行筛选；与职位默认条件合并，不回写数据库")
     options_ref: Optional[str] = Field(None, description="扩展条件必填：本次 boss_filter_options 成功结果的 invocation_id，用于确认同设备支持扩展参数")
-    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="真实年龄范围，如25岁以上传{min:25,max:null}；页面精确整数16至45岁，范围外拒绝，需options_ref")
+    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="页面年龄滑块筛选已屏蔽（传入会被跳过）；年龄筛选请改为在 boss_resume_batch / boss_resume_next 中传 age 参数于点击卡片前匹配")
     first_degree_only: Optional[bool] = Field(None, strict=True, description="院校筛选附加的只看第一学历；需先选院校，属于VIP条件")
     membership_hint: Optional[Literal["vip", "non_vip"]] = Field(None, description="仅用户明确确认当前登录账号会员状态后传入；只在页面身份未知时使用，不覆盖非VIP或付费弹窗证据")
     membership_account_ref: Optional[str] = Field(None, min_length=64, max_length=64, pattern=r"^[a-f0-9]{64}$", description="使用会员提示必填：同一次boss_filter_options返回的account_ref；绑定用户确认的登录账号，换账号失效")
@@ -1860,6 +1860,10 @@ class BossResumeBatchTool(LocalToolProxyTool):
             le=3,
             description="本次调用最多读取的份数，1～3，省略为1；不是整项任务总量。返回成功数可能少于该值",
         )
+        age: Optional[Dict[str, Any]] = Field(
+            None,
+            description="可选：年龄范围筛选，如 {\"min\": 25, \"max\": 35} 或 {\"min\": 25, \"max\": null}。设置后会在点击候选人卡片进入详情页前先匹配列表卡片年龄，不符合则跳过不点击；未设置则直接点击",
+        )
 
     timeout_seconds = 600
 
@@ -2057,6 +2061,10 @@ class BossResumeNextTool(BossResumeBatchTool):
             pattern=r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
             description='最新结果 continuation.arguments.continue_from（同 continuation_id）；UUID 引用，不接受自行提供的排除名单')
         limit: int = Field(3, ge=1, le=3, description='本次最多读取1～3份，省略为3；不是用户任务总量，可按剩余份数设置')
+        age: Optional[Dict[str, Any]] = Field(
+            None,
+            description='可选：沿用本轮年龄范围筛选，如 {"min": 25, "max": 35}；点击候选人卡片前先匹配年龄，不符合则跳过不点击',
+        )
 
     # 一批可能扫描多屏；停止仍受 CLI 搜索上限约束。
     timeout_seconds = 900

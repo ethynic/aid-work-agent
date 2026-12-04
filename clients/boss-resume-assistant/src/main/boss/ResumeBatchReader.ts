@@ -1,7 +1,16 @@
 import { DetailGreetExecutor } from './DetailGreetExecutor.js'
 import { mapExecutorError } from '../operations/errorMapping.js'
 import type { PageExecution } from '../operations/pageOperation.js'
-import { candidateButtonVisible, candidateReference, candidateScrollEvent, loadedCandidates, resolveCandidateReference } from './LoadedCandidateNavigation.js'
+import {
+  candidateButtonVisible,
+  candidateReference,
+  candidateScrollEvent,
+  loadedCandidates,
+  matchesAgeFilter,
+  parseCandidateAge,
+  resolveCandidateReference,
+  type AgeRangeFilter,
+} from './LoadedCandidateNavigation.js'
 import { WinClickError, nativeWindowInputFailure } from '../input/WinMouseClicker.js'
 import { isTransientCdpError } from '../cdp/errors.js'
 /**
@@ -266,11 +275,12 @@ export class ResumeBatchReader {
    * 已安全收尾的单人读取失败可继续；打开重试耗尽、直接输入异常或无法收尾则保留成果并返回recovery
    * （弹层挡住列表没法点下一张）。signal 取消抛 CancelledError（已读的份数不返回，由调用方按 CANCELLED 处理）。
    */
-  async readBatch(opts: { limit: number; saveDir?: string; excludeNames?: string[]; scanMore?: boolean }): Promise<{
+  async readBatch(opts: { limit: number; saveDir?: string; excludeNames?: string[]; scanMore?: boolean; age?: AgeRangeFilter }): Promise<{
     resumes: BatchResumeResult[]
     failures: BatchResumeFailure[]
     attempted: number
     processed_names: string[]
+    skipped_by_age?: number
     stop_reason: string
     recovery?: { code: string; summary: string; execution: PageExecution; nativeInputFailure?: string }
   }> {
@@ -287,6 +297,7 @@ export class ResumeBatchReader {
     let scrollRounds = checkpoint.scrollRounds ?? 0
     let stopReason = 'viewport_complete'
     let attempted = checkpoint.attempted ?? 0
+    let skippedByAge = 0
     let firstRound = true
     let currentName: string | null = null
     let recovery: { code: string; summary: string; execution: PageExecution; nativeInputFailure?: string } | undefined
@@ -385,11 +396,35 @@ export class ResumeBatchReader {
         )
       }
       firstRound = false
+      // 点击卡片前按年龄筛选：若用户设置了 age 条件，先匹配列表卡片上的年龄，不符合则跳过不点击（也不滚动）
+      if (opts.age) {
+        for (const c of loaded) {
+          if (c.excluded || (resumeName && c.name === resumeName)) continue
+          if (processedNames.has(c.name) || excluded.has(c.name) || unavailableThisRun.has(c.name)) continue
+          const candidateAge = parseCandidateAge(c.cardInfo)
+          if (!matchesAgeFilter(candidateAge, opts.age)) {
+            processedNames.add(c.name)
+            skippedByAge += 1
+            batchLog(`卡片[${c.name}] 年龄不符（${candidateAge === null ? '未解析到年龄' : `${candidateAge}岁`}），跳过不点击`)
+          }
+        }
+      }
       // key = name ?? `row@${按钮y}`：无名卡按行去重；同名牛人跳过（推荐流极少重复，重复时不重读同一人）。
       // 取卡即标记 key 已处理（含失败路径）——否则失败的卡会被下一轮重复选中，死循环
-      const card = resumeName ? cards.find(c => c.name === resumeName) : cards.find((c) => c.name
-        ? !processedNames.has(c.name) && !excluded.has(c.name) && !unavailableThisRun.has(c.name)
-        : !anonymousRows.has(c.greetButtonY))
+      const card = resumeName ? cards.find(c => c.name === resumeName) : cards.find((c) => {
+        if (!c.name) return !anonymousRows.has(c.greetButtonY)
+        if (processedNames.has(c.name) || excluded.has(c.name) || unavailableThisRun.has(c.name)) return false
+        if (opts.age) {
+          const matchedLoaded = loaded.find((item) => !item.excluded && item.name === c.name)
+          if (!matchedLoaded || !matchesAgeFilter(parseCandidateAge(matchedLoaded.cardInfo), opts.age)) {
+            processedNames.add(c.name)
+            skippedByAge += 1
+            batchLog(`卡片[${c.name}] 年龄无法确认或不符，跳过不点击`)
+            return false
+          }
+        }
+        return true
+      })
       const hiddenTarget = loaded.find(c => !c.excluded && c.buttonText === GREET_TEXT && c.point
         && (resumeName ? c.name === resumeName : !processedNames.has(c.name) && !excluded.has(c.name) && !unavailableThisRun.has(c.name))
         && (!candidateButtonVisible(c) || !c.namePoint || c.namePoint.y < c.top + 8 || c.namePoint.y > c.bottom - 8))
@@ -653,11 +688,19 @@ export class ResumeBatchReader {
       recovery = { code: mapped.code, summary: mapped.message, execution: structuredClone(this.execution),
         ...(nativeFailure ? { nativeInputFailure: nativeFailure } : {}) }
     }
-    batchLog(`批量结束：尝试 ${attempted} 张，成功 ${resumes.length} 份，失败 ${failures.length} 个`)
+    batchLog(`批量结束：尝试 ${attempted} 张，成功 ${resumes.length} 份，失败 ${failures.length} 个${skippedByAge > 0 ? `，年龄过滤跳过 ${skippedByAge} 人` : ''}`)
     checkpoint.attempted = attempted
     checkpoint.scrollRounds = scrollRounds
     checkpoint.execution = structuredClone(this.execution)
-    return { resumes: [...resumes], failures: [...failures], attempted, processed_names: [...processedNames], stop_reason: stopReason, ...(recovery ? { recovery } : {}) }
+    return {
+      resumes: [...resumes],
+      failures: [...failures],
+      attempted,
+      processed_names: [...processedNames],
+      ...(skippedByAge > 0 ? { skipped_by_age: skippedByAge } : {}),
+      stop_reason: stopReason,
+      ...(recovery ? { recovery } : {}),
+    }
   }
 
   /** Escape 关闭详情并轮询 canvas 消失；超时未消失返回 false（弹层挡住列表，调用方必须停止） */

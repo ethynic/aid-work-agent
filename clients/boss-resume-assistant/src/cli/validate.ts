@@ -34,8 +34,8 @@ const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'list-jobs': [],
   'select-job': [],
   'resume-detail': ['name', 'save-image'],
-  'resume-batch': ['limit', 'save-dir'],
-  'resume-next': ['limit', 'save-dir', 'exclude-names', 'job'],
+  'resume-batch': ['limit', 'save-dir', 'age'],
+  'resume-next': ['limit', 'save-dir', 'exclude-names', 'job', 'age'],
   // 详情页打招呼三件套（2026-09-28 筛选主路径）：open/greet-detail 的姓名走位置参数（select-job 同款）
   'open-detail': [], // 无专属 flag（必带 1 个姓名位置参数；缺失/空白在 command 层 fail-loud）
   'greet-detail': ['dry-run', 'greet-in-detail'],

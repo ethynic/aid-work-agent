@@ -270,10 +270,18 @@ export function createBossFilterOperation(
           const subNote = result.substitutions
             .map((s) => `${s.row}「${s.requested}」无该档位，已按最接近的「${s.matched}」设置`)
             .join('；')
-          const skippedNote = result.skippedFilters.length > 0 ? `；已跳过VIP条件：${result.skippedFilters.map((s) => s.label).join('、')}（${result.membership.source === 'paywall' ? '当前页面付费拦截已安全关闭' : '本次账号按非VIP处理'}）` : ''
+          const disabledSkipped = result.skippedFilters.filter((s) => s.reason === 'disabled')
+          const vipSkipped = result.skippedFilters.filter((s) => s.reason !== 'disabled')
+          const disabledNote = disabledSkipped.length > 0 ? `；已屏蔽页面控件筛选：${disabledSkipped.map((s) => s.label).join('、')}（请在读取候选人列表时按年龄匹配过滤）` : ''
+          const skippedNote = vipSkipped.length > 0 ? `；已跳过VIP条件：${vipSkipped.map((s) => s.label).join('、')}（${result.membership.source === 'paywall' ? '当前页面付费拦截已安全关闭' : '本次账号按非VIP处理'}）` : ''
+          const baseMessage = result.applied
+            ? `筛选已应用并校验通过：筛选·${result.filterCount}`
+            : disabledSkipped.length > 0 && vipSkipped.length === 0
+              ? '页面年龄滑块筛选已屏蔽，原筛选保留'
+              : '本次没有可应用的普通条件，原筛选保留'
           return {
             message:
-              (result.applied ? `筛选已应用并校验通过：筛选·${result.filterCount}` : '本次没有可应用的普通条件，原筛选保留') + (subNote ? `；${subNote}` : '') + skippedNote,
+              baseMessage + (subNote ? `；${subNote}` : '') + disabledNote + skippedNote,
             data: {
               filter_schema_version: 3,
               operation_recovery: pageFacts('boss_filter', goal, expected, execution),
