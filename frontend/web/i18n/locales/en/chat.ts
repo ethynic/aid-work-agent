@@ -6,6 +6,10 @@
  */
 
 export default {
+  header: {
+    wideModeOn: 'Wide mode: on (click to restore centered width)',
+    wideModeOff: 'Wide mode: off (click to let messages fill the screen)',
+  },
   session: {
     defaultTitle: 'New chat',
     withTitle: 'Chat: {title}',
@@ -40,8 +44,6 @@ export default {
     removeAttachment: 'Remove attachment',
     cancelUpload: 'Cancel upload',
     addAttachment: 'Add attachment (or paste with Ctrl+V)',
-    wideModeOn: 'Wide mode: on (click to restore centered width)',
-    wideModeOff: 'Wide mode: off (click to let messages fill the screen)',
     continuousTooltip: 'The task keeps running until you stop it or it hits a blocker needing your attention',
     continuous: 'Continuous',
     processing: 'Processing',

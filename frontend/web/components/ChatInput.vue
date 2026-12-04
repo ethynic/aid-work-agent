@@ -1,5 +1,5 @@
 <template>
-  <div :class="wideMode ? '' : 'md:max-w-4xl min-[1920px]:max-w-6xl'" class="max-w-none mx-auto">
+  <div :class="wideMode ? '' : 'md:max-w-4xl 2xl:max-w-6xl'" class="max-w-none mx-auto">
     <div class="relative">
       <!-- 子智能体快捷按钮（点击将预设消息填入输入框，用户补充后手动发送，避免预设指令不完整直接执行） -->
       <div v-if="quickPrompts && quickPrompts.length > 0" class="mb-2 flex flex-wrap gap-2">
@@ -87,21 +87,6 @@
             >
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-              </svg>
-            </button>
-
-            <!-- 宽屏模式开关：消息列填满内容区 vs 居中定宽（偏好存 localStorage） -->
-            <button
-              @click="toggleWideMode"
-              class="w-8 h-8 rounded-full border transition-colors flex items-center justify-center"
-              :class="wideMode
-                ? 'border-primary-400 text-primary-600 bg-primary-50'
-                : 'border-gray-300 text-gray-500 hover:text-primary-600 hover:border-primary-400'"
-              :title="wideMode ? $t('chat.input.wideModeOn') : $t('chat.input.wideModeOff')"
-              :aria-pressed="wideMode"
-            >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 15l-4-3 4-3M17 9l4 3-4 3M3 12h18" />
               </svg>
             </button>
 
@@ -235,7 +220,7 @@ const emit = defineEmits<{
 const { isMobile } = useMobile()
 const { openPreview } = useAttachmentPreview()
 const { t } = useI18n()
-const { wideMode, toggleWideMode } = useChatWideMode()
+const { wideMode } = useChatWideMode()
 const inputText = ref('')
 const continuousSelected = ref(false)
 const showContinuousPrompt = ref(false)
