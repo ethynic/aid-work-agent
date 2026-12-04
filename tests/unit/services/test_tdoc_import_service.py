@@ -77,6 +77,10 @@ class FakeKnowledgeService:
         self.categories = set()
         self.upload_result = {"success": True, "document_id": 101}
         self.delete_result = {"success": True}
+        # doc_id -> 文档详情（get_document_detail 返回值）；缺省 None = 文档不存在
+        self.docs = {}
+        # 模拟子分类已被删除等非法场景
+        self.invalid_sub_category = False
 
     def attach_original_file(self, document_id, tenant_id, file_path, filename):
         self.originals.append({"doc": document_id, "path": file_path, "name": filename})
@@ -86,10 +90,15 @@ class FakeKnowledgeService:
         self.uploads.append({
             "file_path": file_path, "filename": file_filename, "user_id": user_id,
             "tenant_id": tenant_id, "source_type": source_type,
+            "sub_category": sub_category,
         })
         return dict(self.upload_result)
 
     async def delete_document(self, doc_id, tenant_id=None, global_view=False):
+        # 模拟真实租户作用域：已登记且租户不匹配的文档删除失败
+        doc = self.docs.get(doc_id)
+        if doc is not None and doc.get("tenant_id") != tenant_id:
+            return {"success": False, "error": "文档不存在"}
         self.deleted.append(doc_id)
         return dict(self.delete_result)
 
@@ -99,6 +108,17 @@ class FakeKnowledgeService:
     def create_category(self, tenant_id, source_type=None, display_name=None, parent_id=None):
         self.categories.add(source_type)
         return {"success": True}
+
+    def get_document_detail(self, doc_id, tenant_id=None, global_view=False,
+                            include_deleted=False):
+        doc = self.docs.get(doc_id)
+        if doc is not None and doc.get("tenant_id") != tenant_id:
+            return None
+        return dict(doc) if doc else None
+
+    def _validate_sub_category(self, tenant_id, source_type, sub_category):
+        if self.invalid_sub_category:
+            raise ValueError("子分类不存在")
 
 
 class FakeClient:
@@ -386,6 +406,79 @@ class TestExecuteItem:
         await execute_item(_make_item(), CREDS)
         assert env["ks"].deleted == [9]
         assert env["imported"].store[("t1", "300000000$AAA")]["document_id"] == 101
+
+    @pytest.mark.asyncio
+    async def test_reimport_keeps_moved_category(self, env, monkeypatch):
+        """二次导入沿用旧文档当前栏目（用户已把旧文档移到其他分类）"""
+        env["imported"].store[("t1", "300000000$AAA")] = {
+            "document_id": 9, "title": "旧版", "last_modify_time": 50,
+        }
+        env["ks"].docs[9] = {"tenant_id": "t1", "source_type": "product_manual",
+                             "sub_category": None}
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        upload = env["ks"].uploads[0]
+        assert upload["source_type"] == "product_manual"
+        assert upload["sub_category"] is None
+        assert env["ks"].deleted == [9]
+
+    @pytest.mark.asyncio
+    async def test_reimport_keeps_moved_sub_category(self, env, monkeypatch):
+        """二次导入沿用旧文档的子分类挂载"""
+        env["imported"].store[("t1", "300000000$AAA")] = {
+            "document_id": 9, "title": "旧版", "last_modify_time": 50,
+        }
+        env["ks"].docs[9] = {"tenant_id": "t1", "source_type": "product_manual",
+                             "sub_category": "product_manual_specs"}
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        await execute_item(_make_item(), CREDS)
+        upload = env["ks"].uploads[0]
+        assert upload["source_type"] == "product_manual"
+        assert upload["sub_category"] == "product_manual_specs"
+
+    @pytest.mark.asyncio
+    async def test_reimport_falls_back_when_old_doc_gone(self, env, monkeypatch):
+        """旧文档已不存在/已删除：回退 tencent_docs 默认分类"""
+        env["imported"].store[("t1", "300000000$AAA")] = {
+            "document_id": 9, "title": "旧版", "last_modify_time": 50,
+        }
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        await execute_item(_make_item(), CREDS)
+        upload = env["ks"].uploads[0]
+        assert upload["source_type"] == "tencent_docs"
+        assert upload["sub_category"] is None
+
+    @pytest.mark.asyncio
+    async def test_reimport_falls_back_when_sub_category_deleted(self, env, monkeypatch):
+        """旧文档挂的子分类已被删除：预校验失败回退默认顶级分类"""
+        env["imported"].store[("t1", "300000000$AAA")] = {
+            "document_id": 9, "title": "旧版", "last_modify_time": 50,
+        }
+        env["ks"].docs[9] = {"tenant_id": "t1", "source_type": "product_manual",
+                             "sub_category": "gone_sub"}
+        env["ks"].invalid_sub_category = True
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        upload = env["ks"].uploads[0]
+        assert upload["source_type"] == "tencent_docs"
+        assert upload["sub_category"] is None
+
+    @pytest.mark.asyncio
+    async def test_reimport_cross_tenant_old_doc_ignored(self, env, monkeypatch):
+        """映射指向其他租户文档（脏数据）：不沿用其栏目，回退默认分类"""
+        env["imported"].store[("t1", "300000000$AAA")] = {
+            "document_id": 9, "title": "旧版", "last_modify_time": 50,
+        }
+        env["ks"].docs[9] = {"tenant_id": "t2", "source_type": "product_manual",
+                             "sub_category": None}
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        await execute_item(_make_item(), CREDS)
+        upload = env["ks"].uploads[0]
+        assert upload["source_type"] == "tencent_docs"
+        # 跨租户旧文档不删除
+        assert env["ks"].deleted == []
 
     @pytest.mark.asyncio
     async def test_upload_failure_keeps_old_mapping(self, env, monkeypatch):

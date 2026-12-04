@@ -330,20 +330,50 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
 
         ensure_tdoc_category(tenant_id)
 
+        # 二次导入（覆盖更新）保留用户调整后的栏目：新文档沿用旧文档当前
+        # source_type/sub_category（用户可能已把旧文档移到其他栏目）；旧文档
+        # 不存在/已删除/读取失败时回退到 tencent_docs 顶级分类
+        mapped = TdocImportedDocDB.get(tenant_id, file_id)
+        target_source_type = TDOC_SOURCE_TYPE
+        target_sub_category = None
+        if mapped and mapped.get("document_id"):
+            old_doc = knowledge_service.get_document_detail(
+                int(mapped["document_id"]), tenant_id
+            )
+            if old_doc and old_doc.get("source_type"):
+                target_source_type = old_doc["source_type"]
+                target_sub_category = old_doc.get("sub_category") or None
+                if target_source_type != TDOC_SOURCE_TYPE:
+                    logger.info(
+                        f"腾讯文档二次导入沿用现有栏目 item_id={item_id} "
+                        f"source_type={target_source_type} sub_category={target_sub_category}"
+                    )
+        # 防御：旧文档挂的子分类可能已被删除，预校验失败回退默认顶级分类，
+        # 避免入库阶段（已耗导出配额/解析成本）才失败
+        try:
+            knowledge_service._validate_sub_category(tenant_id, target_source_type, target_sub_category)
+        except ValueError as e:
+            logger.warning(
+                f"腾讯文档二次导入栏目预校验失败，回退默认分类 item_id={item_id}: {e}"
+            )
+            target_source_type = TDOC_SOURCE_TYPE
+            target_sub_category = None
+
         last_modify = item.get("last_modify_time")
         result = await knowledge_service.upload_document(
             file_path=file_path,
             file_filename=upload_name,
             user_id=user_id or None,
             tenant_id=tenant_id,
-            source_type=TDOC_SOURCE_TYPE,
+            source_type=target_source_type,
+            sub_category=target_sub_category,
         )
         if not result.get("success") or not result.get("document_id"):
             raise TencentDocsError(-1, f"知识库入库失败：{result.get('error') or '未知错误'}")
         document_id = int(result["document_id"])
 
         # 覆盖更新：先建新（上面已成功）再删旧，中途失败保留旧版本
-        mapped = TdocImportedDocDB.get(tenant_id, file_id)
+        # （mapped 已在入库前查询，此处直接复用）
         if mapped and mapped.get("document_id"):
             try:
                 del_result = await knowledge_service.delete_document(
