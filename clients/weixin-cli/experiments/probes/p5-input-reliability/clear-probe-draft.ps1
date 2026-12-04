@@ -26,6 +26,7 @@ if (-not $mutex.WaitOne(0)) { Write-Output 'BUSY: another weixin send driver is 
 $script:P1Main = [int64](Resolve-WeixinMainWindowHwnd)
 $script:P1Pid = (Get-WindowIdentityByHwnd $script:P1Main).ProcessId
 $fgBefore = [P1.Native]::GetForegroundWindow().ToInt64()
+Assert-P1UserQuiet   # when skipped, the draft stays in the composer: run this script again when the machine is idle
 try {
     $null = Invoke-WeixinActivation $script:P1Main   # the composer reader requires WeChat in front
     Start-Sleep -Milliseconds 500

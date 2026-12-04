@@ -223,6 +223,16 @@ function readHardStopMarker() {
 }
 
 let sendAttempted = false
+// The user works on this machine: like the PowerShell probes, do not bring WeChat to the front while they are
+// typing. --min-idle-ms is how long the machine must have been quiet (default 1500 ms).
+const minIdleMs = Number(opt('min-idle-ms', '1500'))
+let idleMs = null
+try { idleMs = runPowerShell(join(import.meta.dirname, 'user-idle.ps1'), ['-MinIdleMs', String(minIdleMs)]) } catch {}
+if (idleMs === null) {
+  out(`${stamp()} refused: keyboard or mouse input within the last ${minIdleMs} ms (somebody may be operating); WeChat not touched`)
+  process.exit(3)
+}
+out(`${stamp()} input idle for ${idleMs} ms`)
 const adapter = new LegacyExecution(process.execPath, home, undefined, true)
 try {
   await adapter.initialize()

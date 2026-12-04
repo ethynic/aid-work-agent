@@ -20,11 +20,25 @@ Add-Type -Namespace P1 -Name Native -MemberDefinition @'
 # injection explains means somebody else was operating the machine during the run.
 function P1Li { $i = New-Object P1.Native+LASTINPUTINFO; $i.cbSize = 8; [void][P1.Native]::GetLastInputInfo([ref]$i); [int64]$i.dwTime }
 function Get-P1IdleMs { (([int64][Environment]::TickCount -band 0xFFFFFFFFL) - (P1Li)) }
-# A probe that activates WeChat and sends real keys must not fight the user for the keyboard: with input this
-# recent the run is skipped before WeChat is touched.
+# A probe that activates WeChat and sends real keys must not compete with the user for the keyboard. Two guards:
+# the run does not start while input is this recent, and once running every wrapped action first makes sure that
+# no input arrived from anywhere but this probe since its last injection. On 2026-12-04 the first probes brought
+# WeChat to the front while the user was typing.
 function Assert-P1UserQuiet([int]$MinIdleMs = 1500) {
     $idle = Get-P1IdleMs
     if ($idle -lt $MinIdleMs) { Write-P1Log ('SKIPPED: keyboard or mouse input {0} ms ago (somebody may be operating); WeChat not touched' -f $idle); exit 0 }
+    Initialize-P1OwnInput
+}
+$script:P1OwnLi = $null
+# The tick of the last input event, taken right after this probe's own injection: a later tick that differs
+# belongs to somebody else (the user, another automation).
+function Initialize-P1OwnInput { $script:P1OwnLi = P1Li }
+function Assert-P1NoForeignInput {
+    if ($null -eq $script:P1OwnLi) { Initialize-P1OwnInput; return }
+    if ((P1Li) -ne $script:P1OwnLi) {
+        Write-P1Log ('  [t+{0}] ABORT: input from outside this probe since its last injection (the user may be operating); WeChat is left alone from here' -f (Ts))
+        throw 'P1_USER_ACTIVE'
+    }
 }
 Add-Type -AssemblyName System.Windows.Forms
 
@@ -42,30 +56,41 @@ function Install-P1Wrappers {
     $script:P1OrigText  = ${function:Send-WeixinPostMessageText}
     $script:P1OrigKey   = ${function:Send-WeixinPostMessageKey}
     $script:P1OrigSel   = ${function:Select-WeixinNativeSearchCandidate}
+    $script:P1OrigActivate = ${function:Invoke-WeixinActivation}
     $script:P1DumpFull = $false
+    # Each wrapped action stops first when input from outside this probe has shown up since its last injection.
+    function script:Invoke-WeixinActivation { Assert-P1NoForeignInput; & $script:P1OrigActivate @args }
     function script:Send-WeixinKeyChord { param([Parameter(Mandatory)][string[]]$Keys,[Parameter(Mandatory)][scriptblock]$ForegroundGuard)
+        Assert-P1NoForeignInput
         if ($script:P1FaultChordBefore) { $null = & $script:P1FaultChordBefore $Keys }
         Write-P1Log ('  [t+{0}] chord {1} li={2}' -f (Ts), ($Keys -join '+'), (P1Li))
         # The After hook also runs when production's guard throws: a fault that opened the clipboard must release it.
         try { & $script:P1OrigChord -Keys $Keys -ForegroundGuard $ForegroundGuard }
-        finally { if ($script:P1FaultChordAfter) { $null = & $script:P1FaultChordAfter $Keys } } }
+        finally { if ($script:P1FaultChordAfter) { $null = & $script:P1FaultChordAfter $Keys } }
+        Initialize-P1OwnInput }   # from here on the last input event is this probe's own injection
     function script:Send-WeixinPasteText { param([Parameter(Mandatory)][string]$Text,[Parameter(Mandatory)][scriptblock]$ForegroundGuard)
+        Assert-P1NoForeignInput
         $seq0 = [P1.Native]::GetClipboardSequenceNumber(); $t0 = Ts
         & $script:P1OrigPaste -Text $Text -ForegroundGuard $ForegroundGuard
         $len = -1; try { $len = ([Windows.Forms.Clipboard]::GetText()).Length } catch {}
-        Write-P1Log ('  [t+{0}] paste done: seq {1}->{2} inproc_read_len={3} ms={4}' -f (Ts), $seq0, [P1.Native]::GetClipboardSequenceNumber(), $len, ((Ts) - $t0)) }
+        Write-P1Log ('  [t+{0}] paste done: seq {1}->{2} inproc_read_len={3} ms={4}' -f (Ts), $seq0, [P1.Native]::GetClipboardSequenceNumber(), $len, ((Ts) - $t0))
+        Initialize-P1OwnInput }   # the production paste ends with a chord of its own
     function script:Send-WeixinPostMessageClick { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][int]$ScreenX,[Parameter(Mandatory)][int]$ScreenY)
+        Assert-P1NoForeignInput
         Write-P1Log ('  [t+{0}] click hwnd={1} ({2},{3})' -f (Ts), $Hwnd, $ScreenX, $ScreenY)
         & $script:P1OrigClick -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY
         if ($script:P1FaultClickAfter) { $null = & $script:P1FaultClickAfter $Hwnd } }
     function script:Send-WeixinPostMessageText { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][string]$Text)
+        Assert-P1NoForeignInput
         if ($script:P1FaultTextBefore) { $Text = [string](& $script:P1FaultTextBefore $Text) }
         Write-P1Log ('  [t+{0}] wm_char text len={1} hwnd_is_main={2} li={3}' -f (Ts), $Text.Length, ($Hwnd -eq $script:P1Main), (P1Li))
         & $script:P1OrigText -Hwnd $Hwnd -Text $Text
         if ($script:P1FaultTextAfter) { $null = & $script:P1FaultTextAfter $Text } }
     function script:Send-WeixinPostMessageKey { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][int]$Vk,[Parameter(Mandatory)][int]$ScanCode)
+        Assert-P1NoForeignInput
         Write-P1Log ('  [t+{0}] post key vk=0x{1:X2} {2}' -f (Ts), $Vk, $(if ($Vk -eq 0x0D) { 'ENTER-COMMIT' } else { '' })); & $script:P1OrigKey -Hwnd $Hwnd -Vk $Vk -ScanCode $ScanCode }
     function script:Select-WeixinNativeSearchCandidate { param($Nodes,$Session,[string]$TargetType,[switch]$VerifyGroupCandidate)
+        Assert-P1NoForeignInput
         $overlay = Get-WeixinSearchOverlayHwnd
         $rows = @($Nodes | ForEach-Object { $_.Current })
         $sections = @($rows | Where-Object { $_.ClassName -ceq 'mmui::XTableCell' -and (([string]$_.Name -split '\r\n|\r|\n', 2)[0]) -cin $script:P1Known } |
@@ -398,6 +423,7 @@ function Set-P1FocusStealFault($Receiver, [ValidateSet('before_chord_ctrl_f','af
 }
 # The error Invoke-DriverMain would emit for a message thrown inside the driver body (same mapping as _common.ps1).
 function Convert-P1ToDriverResult([string]$Message) {
+    if ($Message -eq 'P1_USER_ACTIVE') { return 'ABORTED|input from outside the probe (the user may be operating)' }
     if ($Message -match '^WXDRIVE\|([A-Z_]+)\|([\s\S]*)$') { return ('{0}|{1}' -f $Matches[1], $Matches[2]) }
     if ($Message -match 'DPI_AWARENESS_FAILED') { return 'INTERNAL_ERROR|DPI_AWARENESS_FAILED' }
     return ('INTERNAL_ERROR|{0}{1}' -f (P1Str @(0x9A71,0x52A8,0x5185,0x90E8,0x9519,0x8BEF,0xFF1A)), $Message)

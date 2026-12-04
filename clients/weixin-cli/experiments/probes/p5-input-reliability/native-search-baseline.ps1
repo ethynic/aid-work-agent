@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$DriverDir,
     [Parameter(Mandatory)][string]$Lib,
     [int]$Runs = 1,
+    [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$TargetType = 'other',
     [ValidateSet('helper','hani')][string]$Target = 'helper',
     [ValidateSet('none','stale_popover','context_menu','clipboard_hijack','clipboard_held','focus_steal_chord','focus_steal_after_click')]
@@ -27,7 +28,7 @@ if ($Fault -cin @('clipboard_hijack','clipboard_held')) { Set-P1Fault $Fault } e
 $mutex = New-Object Threading.Mutex($false, 'Local\AidWorkAgent.WeixinCli.MessageSend', [ref]$null)
 if (-not $mutex.WaitOne(0)) { Write-Output 'BUSY: another weixin send driver is running; abort without touching WeChat'; exit 0 }
 $fgBefore = [P1.Native]::GetForegroundWindow().ToInt64()
-Assert-P1UserQuiet
+Assert-P1UserQuiet -MinIdleMs $MinIdleMs
 $script:P1Main = [int64](Resolve-WeixinMainWindowHwnd)
 $script:P1Pid = (Get-WindowIdentityByHwnd $script:P1Main).ProcessId
 $receiver = $null

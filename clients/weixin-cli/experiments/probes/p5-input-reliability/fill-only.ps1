@@ -12,6 +12,7 @@ param(
     [int]$Port = 18766,
     [ValidateSet('helper','hani')][string]$Target = 'hani',
     [int]$Runs = 1,
+    [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [ValidateSet('none','partial_body','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
     [string]$Fault = 'none',
     [string]$ReceiverScript
@@ -55,7 +56,7 @@ $listening = $false
 $mutex = New-Object Threading.Mutex($false, 'Local\AidWorkAgent.WeixinCli.MessageSend', [ref]$null)
 if (-not $mutex.WaitOne(0)) { Write-Output 'BUSY: another weixin send driver is running; abort without touching WeChat'; exit 0 }
 $fgBefore = [P1.Native]::GetForegroundWindow().ToInt64()
-Assert-P1UserQuiet
+Assert-P1UserQuiet -MinIdleMs $MinIdleMs
 $script:P1Main = [int64](Resolve-WeixinMainWindowHwnd)
 $script:P1Pid = (Get-WindowIdentityByHwnd $script:P1Main).ProcessId
 $stealMoment = @{ focus_steal_after_open = 'after_overlay_click'; focus_steal_before_text = 'after_main_click'; focus_steal_after_text = 'after_text' }[$Fault]

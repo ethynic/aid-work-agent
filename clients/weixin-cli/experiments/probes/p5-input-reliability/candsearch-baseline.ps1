@@ -12,6 +12,7 @@ param(
     [ValidateSet('helper','hani')][string]$Target = 'helper',
     [ValidateSet('none','partial_query','stale_query','focus_steal_after_click')][string]$Fault = 'none',
     [int]$Runs = 1,
+    [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$ReceiverScript
 )
 $ErrorActionPreference = 'Stop'
@@ -76,7 +77,7 @@ $mainHwnd = [int64](Resolve-WeixinMainWindowHwnd)
 $script:P1Main = $mainHwnd
 $script:P1Pid = (Get-WindowIdentityByHwnd $mainHwnd).ProcessId
 $fgBefore = [P1.Native]::GetForegroundWindow().ToInt64()
-Assert-P1UserQuiet
+Assert-P1UserQuiet -MinIdleMs $MinIdleMs
 $tempBefore = @(Get-ChildItem -Path $env:TEMP -Filter 'weixin-driver-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $receiver = $null
 if ($Fault -eq 'focus_steal_after_click') {
