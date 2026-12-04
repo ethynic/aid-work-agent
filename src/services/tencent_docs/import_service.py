@@ -213,9 +213,10 @@ async def create_batch(
             return {
                 "success": False,
                 "error": (
-                    f"所选文档中有 {needs_export_count} 篇需走导出兜底（doc v3 无法直接读取），"
-                    f"今日导出配额仅剩 {remaining}/{EXPORT_DAILY_LIMIT} 次，"
-                    "请减少选择或明日再试"
+                    f"所选文档中有 {needs_export_count} 篇无法直接读取内容，"
+                    f"需要先导出成文件才能导入；腾讯文档每天最多导出 {EXPORT_DAILY_LIMIT} 次，"
+                    f"今日还剩 {remaining} 次，不够完成本次导入。"
+                    "请减少勾选数量后重试，剩余文档可明天再导入"
                 ),
             }
 
