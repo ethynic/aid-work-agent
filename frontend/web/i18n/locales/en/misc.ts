@@ -304,6 +304,9 @@ export default {
     deleteCopyConfirm: 'Delete this copy? New sessions will no longer be able to use it.',
     loadFailed: 'Failed to load the Digital Employee list',
     deleteFailed: 'Delete failed',
+    openWorkspace: 'Open',
+    workspaceWecom: 'Conversations, summaries and scheduled messages',
+    workspaceWeixin: 'Group tracking, summaries and friend requests',
   },
   login: {
     title: 'Sign In',
