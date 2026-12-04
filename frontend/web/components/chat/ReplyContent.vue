@@ -5,7 +5,7 @@
       <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-warning-100 text-warning-700">{{ $t('chat.message.cancelledBadge') }}</span>
     </div>
     <div v-if="message.content || !message.cancelled"
-      class="text-gray-700 leading-relaxed markdown-content prose-sm md:prose-base prose-slate max-w-none"
+      class="text-gray-700 leading-relaxed markdown-content prose-sm prose-slate max-w-none"
       v-html="renderedContent"></div>
     <p v-if="message.waitingNotice" class="mt-2 text-sm text-muted" role="status">{{ message.waitingNotice }}</p>
     <ImageGallery v-if="afterImages.length" :images="afterImages" />

@@ -7,7 +7,7 @@
     <div class="flex flex-col items-end w-full">
       <div class="flex w-full items-center justify-end gap-1">
         <div class="message-user-bubble bg-primary-600 w-fit min-w-0">
-          <div class="message-user-content text-white">
+          <div class="message-user-content text-white text-sm">
             <div class="leading-relaxed" v-html="renderedContent"></div>
 
             <!-- 附件标签 -->
