@@ -1,7 +1,7 @@
-# Candidate-search baseline: execute the UNMODIFIED body of the production chat-search.ps1 with a loopback
-# vision stand-in. Only the file header (param block + library include) is skipped because the library is
-# already loaded and the arguments are provided by this harness. Read-only for the business: it types the
-# query into the WeChat search box, never opens a chat and never sends.
+# Candidate-search baseline: run the UNMODIFIED production chat-search logic (since Phase 2 the function
+# Invoke-WeixinChatSearch in chat-search.ps1; the file entry only wraps it in Invoke-DriverMain) with a loopback
+# vision stand-in. The arguments are provided by this harness and the result is printed in DRIVER_JSON form.
+# Read-only for the business: it types the query into the WeChat search box, never opens a chat and never sends.
 # -Fault replays one realistic disturbance at a time; every fault names its business source.
 param(
     [Parameter(Mandatory)][string]$DriverDir,
@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][string]$WorkDir,
     [int]$Port = 18765,
     [ValidateSet('helper','hani')][string]$Target = 'helper',
-    [ValidateSet('none','partial_query','stale_query','focus_steal_after_click')][string]$Fault = 'none',
+    [ValidateSet('none','partial_query','stale_query','focus_steal_after_click','focus_steal_after_char_1','focus_steal_around_char_2')][string]$Fault = 'none',
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$ReceiverScript
@@ -32,16 +32,8 @@ Install-P1Wrappers
 if ($Fault -eq 'partial_query') { Set-P1Fault partial_text -DropLast 1 } else { Set-P1Fault none }
 
 $driverFile = Join-Path $DriverDir 'chat-search.ps1'
-$raw = [IO.File]::ReadAllText($driverFile, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-$marker = "Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.ChatSearch'"
-$index = $raw.IndexOf($marker, [StringComparison]::Ordinal)
-if ($index -lt 0) { Write-Output 'chat-search.ps1 layout changed: marker not found'; exit 1 }
-$prefix = $raw.Substring(0, $index)
-$body = $raw.Substring($index)
-$prefixStatements = @($prefix -split "`r?`n" | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') })
 Write-Output ('driver sha256={0}' -f (Get-FileHash -Algorithm SHA256 -Path $driverFile).Hash.ToLower())
-Write-Output ('skipped header statements={0}: {1}' -f $prefixStatements.Count, (($prefixStatements | ForEach-Object { ($_.Trim() -split ' ')[0..1] -join ' ' }) -join ' | '))
-if ($prefixStatements.Count -ne 9) { Write-Output 'chat-search.ps1 header has unexpected statements; refuse to run'; exit 1 }
+Write-Output ('production entry={0}' -f @(Select-String -Path $driverFile -Pattern 'Invoke-WeixinChatSearch -Query' | ForEach-Object { $_.Line.Trim() }))
 
 $script:P1OrigClose = ${function:Close-WeixinSearchOverlay}
 function script:Close-WeixinSearchOverlay([int64]$OverlayHwnd) {
@@ -80,13 +72,15 @@ $fgBefore = [P1.Native]::GetForegroundWindow().ToInt64()
 Assert-P1UserQuiet -MinIdleMs $MinIdleMs
 $tempBefore = @(Get-ChildItem -Path $env:TEMP -Filter 'weixin-driver-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $receiver = $null
-if ($Fault -eq 'focus_steal_after_click') {
+if ($Fault -like 'focus_steal*') {
     if (-not $ReceiverScript) { Write-Output 'focus-steal faults need -ReceiverScript <fixtures\key-receiver.ps1>'; exit 1 }
     $rxDir = Join-Path $WorkDir 'receiver'
     if (-not (Test-Path -LiteralPath $rxDir)) { New-Item -ItemType Directory -Path $rxDir | Out-Null }
     $receiver = Start-P1Receiver $ReceiverScript $rxDir
     $script:P1ClickLabel = 'search box'
-    Set-P1FocusStealFault $receiver 'after_main_click'
+    $stealMoment = @{ focus_steal_after_click = 'after_main_click'; focus_steal_after_char_1 = 'after_char_1'; focus_steal_around_char_2 = 'around_char_2' }[$Fault]
+    Set-P1FocusStealFault $receiver $stealMoment
+    Write-Output ('receiver fixture started: pid={0} thief_hwnd={1} steal_moment={2}' -f $receiver.Process.Id, $receiver.B, $stealMoment)
 }
 $clip = Save-P1ClipboardText
 try {
@@ -124,12 +118,10 @@ try {
             }
             Write-Output ('  precondition: {0}' -f $precondition)
             $t0 = Ts
-            $out = @(& ([scriptblock]::Create($body)))
-            $driver = @($out | ForEach-Object { [string]$_ } | Where-Object { $_.StartsWith('DRIVER_JSON:') }) | Select-Object -Last 1
-            $code = 'no DRIVER_JSON'
-            if ($driver) { $j = $driver.Substring(12) | ConvertFrom-Json; $code = if ($j.ok) { 'OK items={0}' -f @($j.data.items).Count } else { '{0}|{1}' -f $j.code, $j.message } }
+            $code = 'no result'
+            try { $r = Invoke-WeixinChatSearch -Query $Query -Type $Type -Limit $Limit; $code = 'OK items={0}' -f @($r.items).Count }
+            catch { $code = Convert-P1ToDriverResult ([string]$_.Exception.Message) }
             Write-Output ('  result: {0} body_ms={1} fault_fired={2}' -f $code, ((Ts) - $t0), $script:P1FaultFired)
-            foreach ($line in $out) { if ([string]$line -notlike 'DRIVER_JSON*') { $s = [string]$line; if ($s.Length -gt 300) { $s = $s.Substring(0, 300) + '...' }; Write-Output ('  out: ' + $s) } }
             Start-Sleep -Milliseconds 400
             $after = Get-P1SearchEditState $mainHwnd
             Write-Output ('after: search_edit {0} overlay={1}' -f $after, (Get-WeixinSearchOverlayHwnd))
@@ -137,7 +129,7 @@ try {
                 Stop-P1Receiver $receiver
                 Write-Output ('  receiver window received: {0}' -f (Get-P1ReceiverKeySummary $receiver $rxIndex).Text)
                 $null = Invoke-WeixinActivation $mainHwnd
-                if ($run -lt $Runs) { $receiver = Start-P1Receiver $ReceiverScript $rxDir; Set-P1FocusStealFault $receiver 'after_main_click' }
+                if ($run -lt $Runs) { $receiver = Start-P1Receiver $ReceiverScript $rxDir; Set-P1FocusStealFault $receiver $stealMoment }
             }
             # A query fragment leaked into the composer of the open chat is removed; any other draft is left alone.
             try {
@@ -155,6 +147,8 @@ try {
             $len = -1
             if ($after -match 'len=(-?\d+)') { $len = [int]$Matches[1] }
             if ($len -gt 0 -and $len -lt $Query.Length) { Write-Output ('  search box residue cleanup: {0}' -f (Clear-P1SearchBox $mainHwnd)) }
+            # The watchdog stopped the run because somebody is operating: no further run touches WeChat.
+            if ($code -like 'ABORTED*') { Write-Output '  stopping: input from outside the probe'; break }
         }
     }
 } finally {

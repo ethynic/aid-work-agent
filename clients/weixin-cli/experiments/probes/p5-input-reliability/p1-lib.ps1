@@ -49,9 +49,10 @@ function Write-P1Log([string]$Line) { Write-Host $Line }
 # them); unset, they do nothing. Hook return values never enter the wrappers' output stream.
 $script:P1FaultChordBefore = $null; $script:P1FaultChordAfter = $null
 $script:P1FaultTextBefore = $null; $script:P1FaultTextAfter = $null; $script:P1FaultClickAfter = $null
+$script:P1FaultUnicodeBefore = $null; $script:P1FaultCharAfter = $null; $script:P1FaultCharAround = $null
 function Install-P1Wrappers {
     $script:P1OrigChord = ${function:Send-WeixinKeyChord}
-    $script:P1OrigPaste = ${function:Send-WeixinPasteText}
+    $script:P1OrigUnicode = ${function:Send-WeixinUnicodeChar}
     $script:P1OrigClick = ${function:Send-WeixinPostMessageClick}
     $script:P1OrigText  = ${function:Send-WeixinPostMessageText}
     $script:P1OrigKey   = ${function:Send-WeixinPostMessageKey}
@@ -68,23 +69,41 @@ function Install-P1Wrappers {
         try { & $script:P1OrigChord -Keys $Keys -ForegroundGuard $ForegroundGuard }
         finally { if ($script:P1FaultChordAfter) { $null = & $script:P1FaultChordAfter $Keys } }
         Initialize-P1OwnInput }   # from here on the last input event is this probe's own injection
-    function script:Send-WeixinPasteText { param([Parameter(Mandatory)][string]$Text,[Parameter(Mandatory)][scriptblock]$ForegroundGuard)
+    function script:Send-WeixinUnicodeChar { param([Parameter(Mandatory)][char]$Char,[Parameter(Mandatory)][scriptblock]$ForegroundGuard)
         Assert-P1NoForeignInput
-        $seq0 = [P1.Native]::GetClipboardSequenceNumber(); $t0 = Ts
-        & $script:P1OrigPaste -Text $Text -ForegroundGuard $ForegroundGuard
-        $len = -1; try { $len = ([Windows.Forms.Clipboard]::GetText()).Length } catch {}
-        Write-P1Log ('  [t+{0}] paste done: seq {1}->{2} inproc_read_len={3} ms={4}' -f (Ts), $seq0, [P1.Native]::GetClipboardSequenceNumber(), $len, ((Ts) - $t0))
-        Initialize-P1OwnInput }   # the production paste ends with a chord of its own
+        # A fault may withhold one character: production is told it was sent (2 events), like a delivery that went missing.
+        if ($script:P1FaultUnicodeBefore -and -not (& $script:P1FaultUnicodeBefore $Char)) { return 2 }
+        $t0 = Ts
+        $r = & $script:P1OrigUnicode -Char $Char -ForegroundGuard $ForegroundGuard
+        Write-P1Log ('  [t+{0}] unicode char sent={1} ms={2} li={3}' -f (Ts), $r, ((Ts) - $t0), (P1Li))
+        Initialize-P1OwnInput   # the injected key is this probe's own last input event
+        return $r }
     function script:Send-WeixinPostMessageClick { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][int]$ScreenX,[Parameter(Mandatory)][int]$ScreenY)
         Assert-P1NoForeignInput
         Write-P1Log ('  [t+{0}] click hwnd={1} ({2},{3})' -f (Ts), $Hwnd, $ScreenX, $ScreenY)
         & $script:P1OrigClick -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY
         if ($script:P1FaultClickAfter) { $null = & $script:P1FaultClickAfter $Hwnd } }
-    function script:Send-WeixinPostMessageText { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][string]$Text)
+    function script:Send-WeixinPostMessageText { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][string]$Text,[scriptblock]$BeforeEachChar)
         Assert-P1NoForeignInput
         if ($script:P1FaultTextBefore) { $Text = [string](& $script:P1FaultTextBefore $Text) }
         Write-P1Log ('  [t+{0}] wm_char text len={1} hwnd_is_main={2} li={3}' -f (Ts), $Text.Length, ($Hwnd -eq $script:P1Main), (P1Li))
-        & $script:P1OrigText -Hwnd $Hwnd -Text $Text
+        if ($null -eq $script:P1FaultCharAfter -and $null -eq $script:P1FaultCharAround) {
+            # Production's per-character callback is passed on unchanged.
+            & $script:P1OrigText -Hwnd $Hwnd -Text $Text -BeforeEachChar $BeforeEachChar
+        } else {
+            # One production call per character, each with production's own callback and index: the same posts, callbacks
+            # and sleeps as a single call, but the probe can act between two characters.
+            # The production callback is captured under another name: inside the production function $BeforeEachChar
+            # is the wrapped callback, and a scriptblock resolves variables through the call stack.
+            $units = $Text.ToCharArray()
+            $prod = $BeforeEachChar
+            for ($i = 0; $i -lt $units.Count; $i++) {
+                $cb = $prod
+                if ($script:P1FaultCharAround) { $around = $script:P1FaultCharAround; $cb = { param($n) & $prod $n; & $around $n } }
+                & $script:P1OrigText -Hwnd $Hwnd -Text ([string]$units[$i]) -BeforeEachChar $cb
+                if ($script:P1FaultCharAfter) { $null = & $script:P1FaultCharAfter $i }
+            }
+        }
         if ($script:P1FaultTextAfter) { $null = & $script:P1FaultTextAfter $Text } }
     function script:Send-WeixinPostMessageKey { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][int]$Vk,[Parameter(Mandatory)][int]$ScanCode)
         Assert-P1NoForeignInput
@@ -378,13 +397,30 @@ function Restore-P1Foreground([int64]$Hwnd, [string[]]$OwnedProcessNames = @()) 
 
 # ---- fault injection and the receiver fixture (probe only) ----
 # 'partial_text' hands production a text shorter by $DropLast characters (some WM_CHAR posts are missing).
-# The clipboard faults act on the Ctrl+V of the native search paste.
-function Set-P1Fault([ValidateSet('none','partial_text','clipboard_hijack','clipboard_held')][string]$Name = 'none', [int]$DropLast = 1) {
+# 'partial_unicode' withholds the last character of the target name (a Unicode key event that goes missing).
+# 'clipboard_held_input' keeps the clipboard open across the search-word input (it no longer uses the clipboard).
+# The 'clipboard_hijack'/'clipboard_held' faults act on a Ctrl+V chord; production has had no paste since Phase 2,
+# they are kept for the receiver fixture and for proving that a run no longer meets them.
+function Set-P1Fault([ValidateSet('none','partial_text','partial_unicode','clipboard_hijack','clipboard_held','clipboard_held_input')][string]$Name = 'none', [int]$DropLast = 1) {
     $script:P1FaultTextBefore = $null; $script:P1FaultChordBefore = $null; $script:P1FaultChordAfter = $null
-    $script:P1DropLast = $DropLast; $script:P1ClipHeld = $false
+    $script:P1FaultUnicodeBefore = $null; $script:P1DropLast = $DropLast; $script:P1ClipHeld = $false
     switch ($Name) {
         'partial_text' { $script:P1FaultTextBefore = { param([string]$Text) $cut = $Text.Substring(0, $Text.Length - $script:P1DropLast)
             Write-P1Log ('  [t+{0}] FAULT partial_text: production receives {1} of {2} characters' -f (Ts), $cut.Length, $Text.Length); $cut } }
+        'partial_unicode' { $script:P1UnicodeSeen = 0
+            $script:P1FaultUnicodeBefore = { param([char]$c) $script:P1UnicodeSeen++
+                if ($script:P1UnicodeSeen -eq $script:P1Target.Length) {
+                    Write-P1Log ('  [t+{0}] FAULT partial_unicode: character {1} of {2} is not delivered' -f (Ts), $script:P1UnicodeSeen, $script:P1Target.Length); return $false }
+                return $true } }
+        'clipboard_held_input' {
+            # A real window handle is needed for a hold that blocks other processes (OpenClipboard(NULL) blocks nobody).
+            if (-not $script:P1HoldForm) { $script:P1HoldForm = New-Object System.Windows.Forms.Form; $null = $script:P1HoldForm.Handle }
+            $script:P1FaultUnicodeBefore = { param([char]$c) if (-not $script:P1ClipHeld) {
+                # Business source: a remote desktop client, input method or clipboard manager holds the clipboard open
+                # while the search word is being entered.
+                $script:P1ClipHeld = [P1.Native]::OpenClipboard($script:P1HoldForm.Handle)
+                Write-P1Log ('  [t+{0}] FAULT clipboard_held_input: clipboard open by the probe with a window handle={1}' -f (Ts), $script:P1ClipHeld) }
+                return $true } }
         'clipboard_hijack' { $script:P1FaultChordBefore = { param($Keys) if (($Keys -join '+') -ceq 'CTRL+V') {
             # Business source: another application (clipboard manager, sync tool, the user) puts its own text
             # on the clipboard between our SetText and the Ctrl+V.
@@ -405,8 +441,12 @@ function Set-P1Fault([ValidateSet('none','partial_text','clipboard_hijack','clip
 }
 
 # Focus-steal faults: the receiver fixture's thief window takes the foreground at one production step.
-function Set-P1FocusStealFault($Receiver, [ValidateSet('before_chord_ctrl_f','after_overlay_click','after_main_click','after_text')][string]$Moment) {
+# 'after_char_1' steals right after the first WM_CHAR character was posted (before production's guard of the next one);
+# 'around_char_2' steals after production's guard accepted the second character and before it is posted (the race
+# a per-character guard cannot close).
+function Set-P1FocusStealFault($Receiver, [ValidateSet('before_chord_ctrl_f','after_overlay_click','after_main_click','after_text','after_char_1','around_char_2')][string]$Moment) {
     $script:P1Receiver = $Receiver; $script:P1FaultFired = $false
+    $script:P1FaultCharAfter = $null; $script:P1FaultCharAround = $null
     $script:P1Steal = { param([string]$Label)
         if ($script:P1FaultFired) { return }
         $script:P1FaultFired = $true; Invoke-P1FocusSteal $script:P1Receiver $Label }
@@ -415,11 +455,15 @@ function Set-P1FocusStealFault($Receiver, [ValidateSet('before_chord_ctrl_f','af
         after_overlay_click = @{ ClickAfter = { param([int64]$Hwnd) if (($Hwnd -ne $script:P1Main) -and -not $script:P1FaultFired) { & $script:P1Steal 'after the candidate click' } } }
         after_main_click = @{ ClickAfter = { param([int64]$Hwnd) if (($Hwnd -eq $script:P1Main) -and -not $script:P1FaultFired) { & $script:P1Steal ('after the click on the main window (' + $script:P1ClickLabel + ')') } } }
         after_text = @{ TextAfter = { param([string]$Text) if (-not $script:P1FaultFired) { & $script:P1Steal 'after the text, before the check that follows' } } }
+        after_char_1 = @{ CharAfter = { param([int]$Index) if (($Index -eq 0) -and -not $script:P1FaultFired) { & $script:P1Steal 'after character 1 was posted' } } }
+        around_char_2 = @{ CharAround = { param([int]$Index) if (($Index -eq 1) -and -not $script:P1FaultFired) { & $script:P1Steal 'after the guard of character 2, before it is posted' } } }
     }
     $hook = $hooks[$Moment]
     if ($hook.ContainsKey('ChordBefore')) { $script:P1FaultChordBefore = $hook.ChordBefore }
     if ($hook.ContainsKey('ClickAfter')) { $script:P1FaultClickAfter = $hook.ClickAfter }
     if ($hook.ContainsKey('TextAfter')) { $script:P1FaultTextAfter = $hook.TextAfter }
+    if ($hook.ContainsKey('CharAfter')) { $script:P1FaultCharAfter = $hook.CharAfter }
+    if ($hook.ContainsKey('CharAround')) { $script:P1FaultCharAround = $hook.CharAround }
 }
 # The error Invoke-DriverMain would emit for a message thrown inside the driver body (same mapping as _common.ps1).
 function Convert-P1ToDriverResult([string]$Message) {

@@ -725,66 +725,10 @@ function Invoke-CaseUnicodeChar {
     }
 }
 
-function Invoke-CasePasteText {
-    $expected = "editor text equals 'P1-PASTE-001' after Send-WeixinPasteText; clipboard sequence advanced by at least 1"
-    $startCount = (Read-LogLines).Count
-    $focus = Invoke-FocusA ($startCount - 1)
-    if (-not $focus.found) {
-        return @{ pass = $false; reason = 'focus_a timeout'; expected = $expected; observed = ''; evidence = @() }
-    }
-    $clear = Invoke-ClearEditor $focus.index
-    if (-not $clear.found) {
-        return @{ pass = $false; reason = 'cleared timeout'; expected = $expected; observed = ''; evidence = @() }
-    }
-    $seqBefore = [int64][P1HarnessNative]::GetClipboardSequenceNumber()
-    $startIdx = $clear.index + 1
-    $sendErr = $null
-    try {
-        Send-WeixinPasteText -Text 'P1-PASTE-001' -ForegroundGuard $script:GuardAFocused
-    } catch { $sendErr = [string]$_.Exception.Message }
-    $waitNote = ''
-    $anchor = -1
-    if (-not $sendErr) {
-        # Sync on evidence: KEYUP 0x11 (chord injected) and ev:paste_done
-        # (base WM_PASTE handling completed), searched independently.
-        $ku = Wait-Log -Predicate { param($x)
-            (($x.role -eq 'editor') -and ($x.msg -eq 0x101) -and ([int]$x.vk -eq 0x11))
-        } -TimeoutMs 5000 -AfterIndex $clear.index
-        $done = Wait-Log -Predicate { param($x)
-            (($x.ev -eq 'paste_done') -and ($x.role -eq 'editor'))
-        } -TimeoutMs 5000 -AfterIndex $clear.index
-        if ($ku.found) { $anchor = $ku.index }
-        if ($done.found -and ($done.index -gt $anchor)) { $anchor = $done.index }
-        $missing = @()
-        if (-not $ku.found) { $missing += 'KEYUP vk=0x11' }
-        if (-not $done.found) { $missing += 'ev:paste_done' }
-        if ($missing.Count -gt 0) { $waitNote = ('sync timeout waiting for ' + ($missing -join ' and ')) }
-    }
-    if ($anchor -lt 0) { $anchor = (Read-LogLines).Count - 1 }
-    $snap = Invoke-Snapshot $anchor
-    $window = Get-LogWindow $startIdx
-    $seqAfter = [int64][P1HarnessNative]::GetClipboardSequenceNumber()
-    $text = ''
-    if ($snap.found) { $text = [string]$snap.record.editor_text }
-    $delta = $seqAfter - $seqBefore
-    $pass = (($text -ceq 'P1-PASTE-001') -and ($delta -ge 1) -and (-not $sendErr))
-    $reasons = @()
-    if ($sendErr) { $reasons += ('send=' + $sendErr) }
-    if ($waitNote) { $reasons += $waitNote }
-    if ($text -ne 'P1-PASTE-001') { $reasons += ('text expected "P1-PASTE-001" got "' + $text + '"') }
-    if ($delta -lt 1) { $reasons += ('clipboard sequence did not advance (delta=' + $delta + ')') }
-    return @{
-        pass = $pass
-        reason = ($reasons -join '; ')
-        expected = $expected
-        observed = ('text="' + $text + '" seq_delta=' + $delta)
-        evidence = (@($window) + @(@{ seq_before = $seqBefore; seq_after = $seqAfter; seq_delta = $delta }))
-    }
-}
-
 function Invoke-CasePasteSettextImmediate {
-    # Isomorphic model of the production Send-WeixinPasteText contract:
-    # SetText returns -> immediately send Ctrl+V, no readiness wait, no retry.
+    # Model of the paste contract production used before Phase 2 (SetText returns -> immediately Ctrl+V, no
+    # readiness wait, no retry). Production no longer pastes into the WeChat search box; the case is kept as the
+    # measurement behind that decision and as a timing model of the paste path.
     # Each iteration must land its own marker; paste_probe/paste_done from the
     # receiver explain any miss (clipboard open? Unicode available? seq?).
     $expected = ('every iteration lands its own marker in the editor right after SetText returns, with no wait or retry; per iteration record SetText-to-paste_done ms, harness clipboard seq after SetText, and receiver paste_probe (probe_open/unicode_available/clip_seq/holder_process); any miss fails the case')
@@ -1233,8 +1177,6 @@ try {
     $uni = Invoke-CaseUnicodeChar
     Add-CaseResult -Name 'unicode-char' -Params @{ chars = @('U+0041', 'U+4E2D', 'U+1F600 (surrogate pair)') } -Expected $uni.expected -BodyResult $uni
 
-    $paste = Invoke-CasePasteText
-    Add-CaseResult -Name 'paste-text' -Params @{ text = 'P1-PASTE-001' } -Expected $paste.expected -BodyResult $paste
 
     $imm = Invoke-CasePasteSettextImmediate
     Add-CaseResult -Name 'paste-settext-immediate' -Params @{ iterations = $script:PasteProbeN; marker_prefix = 'P1-I-' } -Expected $imm.expected -BodyResult $imm

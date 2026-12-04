@@ -16,20 +16,11 @@ function Get-WeixinSendComposer($Session) {
     if (-not [string]::Equals($title.title, $Session.Title, [StringComparison]::Ordinal)) {
         Throw-DriverError 'TARGET_AMBIGUOUS' '微信当前会话已变化'
     }
-    $composer = @(Get-WeixinNativeElements $Session.Handle ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'chat_input_field' |
-        Where-Object { $_.Current.ProcessId -eq $Session.ProcessId -and -not $_.Current.IsOffscreen -and
-            $_.Current.ClassName -ceq 'mmui::ChatInputField' })
-    $value = $null
-    if ($composer.Count -ne 1 -or -not $composer[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+    $composer = Get-WeixinNativeComposer $Session
+    if ($null -eq $composer) {
         Throw-DriverError 'UI_CHANGED' '微信原生输入框不可核对'
     }
-    $current = $composer[0].Current
-    $bounds = $current.BoundingRectangle
-    $runtimeId = $composer[0].GetRuntimeId() -join '.'
-    if (-not $runtimeId -or $bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) {
-        Throw-DriverError 'UI_CHANGED' '微信原生输入框边界不可核对'
-    }
-    return @{ Bounds=$bounds; Id=$runtimeId; Text=[string]$value.Current.Value; Focused=$current.HasKeyboardFocus }
+    return $composer
 }
 
 function Assert-WeixinSameSendComposer($Session, $Expected, [string]$Text, [switch]$RequireFocus, [switch]$PinBounds) {
@@ -41,6 +32,27 @@ function Assert-WeixinSameSendComposer($Session, $Expected, [string]$Text, [swit
         ($RequireFocus -and -not $composer.Focused)) {
         Throw-DriverError 'UI_CHANGED' '微信输入框内容或焦点已变化，请人工核对草稿'
     }
+}
+
+function Clear-WeixinOwnSendDraft($Session, $Composer, [string]$Text) {
+    # 正文写入失败后的草稿处置。输入前已核对输入框为空，因此当前文本是本轮正文的
+    # 开头片段（含全文）且输入框 ID 相同时才认定为本轮写入，逐字退格清除并回读；
+    # 其余情形不动（kept）。返回 none（输入框为空或不存在）| cleared | kept。
+    # 注意 $currentText 不能叫 $text：PowerShell 变量名不分大小写，会覆盖参数 $Text。
+    $current = Get-WeixinNativeComposer $Session
+    if ($null -eq $current -or [string]::IsNullOrEmpty($current.Text)) { return 'none' }
+    $currentText = [string]$current.Text
+    if ($null -eq $Composer -or -not [string]::Equals($current.Id, [string]$Composer.Id, [StringComparison]::Ordinal) -or
+        -not $Text.StartsWith($currentText, [StringComparison]::Ordinal)) {
+        return 'kept'
+    }
+    if (Clear-WeixinComposerByBackspace $Session $current {
+            param($value)
+            $Text.StartsWith($value, [StringComparison]::Ordinal)
+        }) {
+        return 'cleared'
+    }
+    return 'kept'
 }
 
 function Find-WeixinSendComposerPoint($Session, $Composer, $NativeView) {
@@ -162,10 +174,32 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.MessageSend' -Body {
     Send-WeixinPostMessageClick -Hwnd $session.Handle @point
     Start-Sleep -Milliseconds 200
     Assert-WeixinSameSendComposer $session $composer '' -RequireFocus
-    Send-WeixinPostMessageText -Hwnd $session.Handle -Text $text
-    Start-Sleep -Milliseconds 160
-    $before = Get-WeixinSendBottom $session
-    Assert-WeixinSameSendComposer $session $composer $text -RequireFocus
+    try {
+        Send-WeixinPostMessageText -Hwnd $session.Handle -Text $text
+        Start-Sleep -Milliseconds 160
+        $before = Get-WeixinSendBottom $session
+        Assert-WeixinSameSendComposer $session $composer $text -RequireFocus
+    } catch {
+        $raw = [string]$_.Exception.Message
+        if ($raw -notmatch '^WXDRIVE\|([A-Z_]+)\|([\s\S]*)$') { throw }
+        $code = $Matches[1]
+        $message = $Matches[2]
+        # 清除前先读一次输入框，用于按失败阶段区分措辞（X/Y 取清除前读到的长度）。
+        $partial = Get-WeixinNativeComposer $session
+        $partialText = if ($null -ne $partial) { [string]$partial.Text } else { '' }
+        $leak = Clear-WeixinOwnSendDraft $session $composer $text
+        if ($leak -eq 'cleared') {
+            if ($text.StartsWith($partialText, [StringComparison]::Ordinal) -and
+                -not [string]::Equals($partialText, $text, [StringComparison]::Ordinal)) {
+                Throw-DriverError $code ('微信输入框未收到完整正文（期望 ' + $text.Length + ' 字，实际 ' + $partialText.Length + ' 字），已清除本轮写入')
+            }
+            Throw-DriverError $code ($message + '；已清除本轮写入')
+        }
+        if ($leak -eq 'kept') {
+            Throw-DriverError $code ($message + '；输入框留有本轮正文，请人工核对后清除')
+        }
+        throw
+    }
     try {
         Send-WeixinPostMessageKey -Hwnd $session.Handle -Vk 0x0D -ScanCode 0x1C
         for ($i=0; $i -lt 8; $i++) {

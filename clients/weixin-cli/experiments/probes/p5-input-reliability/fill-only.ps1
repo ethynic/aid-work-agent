@@ -13,7 +13,7 @@ param(
     [ValidateSet('helper','hani')][string]$Target = 'hani',
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
-    [ValidateSet('none','partial_body','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
+    [ValidateSet('none','partial_body','partial_unicode','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
     [string]$Fault = 'none',
     [string]$ReceiverScript
 )
@@ -32,7 +32,8 @@ Install-P1Wrappers
 Install-P1SearchWrappers
 switch ($Fault) {
     'partial_body' { Set-P1Fault partial_text -DropLast 2 }
-    'clipboard_hijack' { Set-P1Fault clipboard_hijack }
+    'partial_unicode' { Set-P1Fault partial_unicode }   # the native search stage does not receive the last character of the target name
+    'clipboard_hijack' { Set-P1Fault clipboard_hijack }   # a Ctrl+V fault: production has no paste any more, the run is expected to pass
     'own_draft' { Set-P1Fault none; $Runs = 2 }
     default { Set-P1Fault none }
 }
