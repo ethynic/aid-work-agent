@@ -183,3 +183,29 @@ class TestChangePassword:
             resp = tc.post("/api/auth/change-password",
                            json={"old_password": "samepass1", "new_password": "samepass1"})
         assert resp.json()["success"] is False
+
+
+class TestUserDBPasswordSqlShape:
+    """回归锁：get_current_timestamp() 返回 SQL 关键字 CURRENT_TIMESTAMP，
+    只能内插进 SQL，不能作为 %s 参数值（会被引号包成字面量导致
+    invalid input syntax for type timestamp，2026-12-04 agent2 改密 500 事故）"""
+
+    def test_change_password_sql_interpolates_timestamp(self):
+        from src.db import models as db_models
+        fake_db, cursor, conn = _make_db()
+        cursor.rowcount = 1
+        with patch.object(db_models, "get_db_connection", fake_db):
+            db_models.UserDB.change_password("u1", "new_hash")
+        sql, params = cursor.execute.call_args[0]
+        assert "updated_at = CURRENT_TIMESTAMP" in sql
+        assert params == ("new_hash", "u1")
+
+    def test_reset_password_sql_interpolates_timestamp(self):
+        from src.db import models as db_models
+        fake_db, cursor, conn = _make_db()
+        cursor.rowcount = 1
+        with patch.object(db_models, "get_db_connection", fake_db):
+            db_models.UserDB.reset_password("u1", "new_hash")
+        sql, params = cursor.execute.call_args[0]
+        assert "updated_at = CURRENT_TIMESTAMP" in sql
+        assert params == ("new_hash", "u1")
