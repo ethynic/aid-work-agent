@@ -214,6 +214,31 @@ async def _run():
             f"background runner: tencent_docs 导入调度器启动失败（不影响 runner）: {e}",
         )
 
+    # 6b. 乐享知识库导入批次调度（复用 tdoc 调度器注入 Lxkb DB 类；单副本 Redis 锁，
+    # 启动失败不影响 runner）
+    _lxkb_scheduler = None
+    try:
+        from src.core.cache_utils import CacheKeys
+        from src.db.lxkb_import import LxkbImportBatchDB, LxkbImportItemDB
+        from src.services.lexiang_kb.import_service import execute_item as lxkb_execute_item
+        from src.services.tencent_docs.import_scheduler import TdocImportScheduler
+
+        _lxkb_scheduler = TdocImportScheduler(
+            batch_db=LxkbImportBatchDB,
+            item_db=LxkbImportItemDB,
+            # execute_item 必须显式注入：调度器默认懒加载解析到 tdoc 的执行器，
+            # 会让乐享 item 落进 tdoc 逻辑（KeyError / 跨表脏写）
+            execute_item=lxkb_execute_item,
+            lock_prefix=CacheKeys.LXKB_SCHEDULER_LOCK,
+            log_name="乐享知识库导入调度器",
+            task_name="lxkb-import-scheduler",
+        )
+        await _lxkb_scheduler.start()
+    except Exception as e:
+        logger.opt(exception=True).error(
+            f"background runner: 乐享知识库导入调度器启动失败（不影响 runner）: {e}",
+        )
+
     # 7. 租户定制模块调度按需加载（configs/config.yaml tenant_custom_modules 清单
     # 控制；每个工厂返回带 start()/stop() 的调度器，启动失败不影响 runner）
     _optional_schedulers = []
@@ -293,12 +318,18 @@ async def _run():
     if _billing_scheduler is not None:
         await _billing_scheduler.stop()
 
-    # 停机：wechat_mp scheduler → tencent_docs 调度器 → hongtao_shop scheduler → scheduler → DB 池
+    # 停机：wechat_mp scheduler → tencent_docs 调度器 → 乐享调度器 → hongtao_shop scheduler → scheduler → DB 池
     try:
         if _tdoc_scheduler is not None:
             await _tdoc_scheduler.stop()
     except Exception as e:
         logger.opt(exception=True).error(f"background runner: tencent_docs 调度器 stop error: {e}")
+
+    try:
+        if _lxkb_scheduler is not None:
+            await _lxkb_scheduler.stop()
+    except Exception as e:
+        logger.opt(exception=True).error(f"background runner: 乐享知识库导入调度器 stop error: {e}")
 
     try:
         if _wmp_scheduler is not None:

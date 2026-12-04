@@ -146,10 +146,10 @@ export async function listTdocFiles(folderId = '', start = 0): Promise<TdocFileL
 
 // ========== 导入批次 ==========
 
-export async function createTdocImport(files: TdocImportFileInput[]): Promise<TdocImportCreateResult> {
+export async function createTdocImport(files: TdocImportFileInput[], keepOriginal = false): Promise<TdocImportCreateResult> {
   return request<TdocImportCreateResult>('/imports', {
     method: 'POST',
-    body: JSON.stringify({ files })
+    body: JSON.stringify({ files, keep_original: keepOriginal })
   })
 }
 

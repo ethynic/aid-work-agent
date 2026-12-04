@@ -18,6 +18,7 @@ export interface DocumentResponse {
   created_at: string
   summary: string | null
   disabled?: boolean
+  has_original?: boolean
 }
 
 export interface UploadResponse {
@@ -287,7 +288,7 @@ export async function getDocumentChunks(docId: number): Promise<ChunkListRespons
  * original_url：直接新开页面打开原文链接；API 同步类外部文档（如宏陶商品）
  * 既无本地文件也无原文链接，提示改走操作列「详情」查看。
  */
-export async function downloadDocument(docId: number, fallbackName: string): Promise<void> {
+export async function downloadDocument(docId: number, fallbackName: string, variant?: 'original'): Promise<void> {
   const resp = await fetch(`${API_BASE}/documents/${docId}/download_ticket`, {
     method: 'POST',
     headers: { ...getAuthHeader() }
@@ -306,7 +307,7 @@ export async function downloadDocument(docId: number, fallbackName: string): Pro
   }
   if (!ticket) throw new Error('获取下载票据失败')
   triggerNativeDownload(
-    `${API_BASE}/documents/${docId}/download?ticket=${encodeURIComponent(ticket)}`,
+    `${API_BASE}/documents/${docId}/download?ticket=${encodeURIComponent(ticket)}${variant ? `&variant=${variant}` : ''}`,
     fallbackName
   )
 }

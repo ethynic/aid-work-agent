@@ -68,6 +68,21 @@ def check_and_consume_export_quota(open_id: str, limit: int = EXPORT_DAILY_LIMIT
     return used
 
 
+# 文档类型 -> 原格式导出的文件扩展名（exportType 不填 = 导出原类型，快照 03 §2.2：
+# doc/sheet/slide/pdf/smartcanvas 均可原格式导出；sheet 实测文件格式待真机确认，暂按 xlsx）
+ORIGINAL_SUFFIX_BY_DOC_TYPE = {
+    "doc": "docx",
+    "sheet": "xlsx",
+    "pdf": "pdf",
+}
+
+
+def _resolve_suffix(export_type: Optional[str], doc_type: str) -> str:
+    if export_type == "pdf":
+        return "pdf"
+    return ORIGINAL_SUFFIX_BY_DOC_TYPE.get(doc_type, "docx")
+
+
 async def export_document(
     client: TencentDocsClient,
     file_id: str,
@@ -77,15 +92,18 @@ async def export_document(
     timeout: float = 120.0,
     consume_quota: bool = False,
     daily_limit: int = EXPORT_DAILY_LIMIT,
+    doc_type: str = "doc",
 ) -> ExportResult:
     """发起导出 -> 轮询进度 -> 下载到 dest_dir。
 
-    export_type: None = 导出原类型（doc 实测得 DOCX）；"pdf" = 转 PDF。
+    export_type: None = 导出原类型（doc 实测得 DOCX、sheet 得 XLSX、pdf 得 PDF）；
+    "pdf" = 转 PDF（仅 doc/slide/smartcanvas 支持）。
+    doc_type: 腾讯文档类型，决定原格式导出的扩展名（见 ORIGINAL_SUFFIX_BY_DOC_TYPE）。
     consume_quota=True 时在 start_export 成功后占用一次每日配额（官方按
     发起的导出任务计配额，start 失败不应白耗次数）。
     返回 ExportResult，文件名固定 {file_id 段}.{ext}。
     """
-    suffix = "pdf" if export_type == "pdf" else "docx"
+    suffix = _resolve_suffix(export_type, doc_type)
     os.makedirs(dest_dir, exist_ok=True)
 
     operation_id = await client.start_export(file_id, export_type=export_type)
@@ -121,13 +139,21 @@ async def fetch_document_with_fallback(
     file_id: str,
     dest_dir: str,
     daily_limit: int = EXPORT_DAILY_LIMIT,
+    doc_type: str = "doc",
 ) -> dict:
-    """知识库导入的内容获取编排：doc v3 优先，400010 降级导出 DOCX。
+    """知识库导入的内容获取编排：doc 类型走 doc v3 优先，400010 降级导出 DOCX；
+    非 doc 类型（sheet/pdf，doc v3 不支持）直接原格式导出。
 
     返回 {"path_type": "tree"|"docx", "document": {...}} 或
     {"path_type": "file", "export": ExportResult}。配额超限向上抛
     ExportQuotaExceededError，由任务层决定排队或失败。
     """
+    if doc_type != "doc":
+        export = await export_document(
+            client, file_id, dest_dir, export_type=None,
+            consume_quota=True, daily_limit=daily_limit, doc_type=doc_type,
+        )
+        return {"path_type": "file", "export": export}
     try:
         data = await client.get_doc_content(file_id)
         return {"path_type": "tree", "document": data["document"]}

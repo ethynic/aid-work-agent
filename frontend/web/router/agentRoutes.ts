@@ -17,6 +17,7 @@ export const agentRoutes: RouteRecordRaw[] = [
       { path: 'users', name: 'tenant-users', component: () => import('@/components/saas/TenantUserManager.vue') },
       { path: 'knowledge', name: 'tenant-knowledge', component: () => import('@/components/KnowledgeBase.vue') },
       { path: 'knowledge/tdoc-imports', name: 'tenant-knowledge-tdoc-imports', component: () => import('@/components/knowledge/TencentDocsImport.vue') },
+      { path: 'knowledge/lxkb-imports', name: 'tenant-knowledge-lxkb-imports', component: () => import('@/components/knowledge/LexiangImport.vue') },
       { path: 'connections', name: 'tenant-connections', component: () => import('@/components/connections/ConnectionCenter.vue') },
       { path: 'connections/external-systems', name: 'tenant-external-systems', component: () => import('@/components/connections/ExternalSystems.vue') },
       { path: 'connections/email', name: 'tenant-connect-mailbox', component: () => import('@/components/connections/ConnectMailbox.vue') },
