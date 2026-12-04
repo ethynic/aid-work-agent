@@ -5,7 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$DriverDir,
     [Parameter(Mandatory)][string]$Lib,
-    [ValidateSet('helper','hani')][string]$Target = 'hani',
+    [ValidateSet('helper','hani','wayne')][string]$Target = 'hani',
     [Parameter(Mandatory)][string]$ProbeText
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir 'native-messages.ps1')
 . $Lib
 if ($Target -eq 'hani') { Set-P1TargetHani }
+if ($Target -eq 'wayne') { $script:P1Target = [string]::Join('', @('W','a','y','n','e','L','u')) }   # the private chat the user named for the Phase 3 tests (2026-12-04)
 if ($ProbeText -notmatch '^P1-FILL-[0-9]+-[0-9]+$') { Write-Output 'refuse: probe text must look like P1-FILL-<run>-<time>'; exit 1 }
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext

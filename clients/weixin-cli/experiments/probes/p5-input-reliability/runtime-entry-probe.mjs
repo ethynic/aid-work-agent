@@ -4,7 +4,7 @@
 //
 //   node runtime-entry-probe.mjs --runtime-dist <agent-tool-runtime/dist> --entry <isolated>/dist/src/cli/index.js
 //        --drivers <weixin-cli/drivers/ps1> --home <new work dir> --target <name> --text P1-FILL-<run>-<hhmmss>
-//        [--type group|any] [--cleanup-target hani|helper]
+//        [--type group|any] [--kind friend|group|other] [--cleanup-target hani|helper|wayne]
 //
 // 1) weixin_chat_search  (production chat-search.ps1; vision answered by the loopback stand-in)
 // 2) weixin_message_send (isolated copy: production flow up to the exact-text check, then a hard stop)
@@ -40,6 +40,11 @@ const home = opt('home')
 const target = opt('target')
 const text = opt('text')
 const type = opt('type', 'any')
+// What the stand-in answers as the result's kind. It decides the type carried in target_ref, and the send driver
+// checks it against the section the native search finds the target in: the product prompt asks for "other" for a
+// function icon such as the file transfer assistant, so that target needs --kind other.
+const kind = opt('kind', type === 'group' ? 'group' : 'friend')
+if (!['friend', 'group', 'other'].includes(kind)) { console.error('--kind must be friend, group or other'); process.exit(2) }
 const cleanupTarget = opt('cleanup-target', 'hani')
 if (!runtimeDist || !entry || !drivers || !home || !target || !text) {
   console.error('required: --runtime-dist --entry --drivers --home --target --text')
@@ -137,7 +142,7 @@ const proxy = http.createServer((req, res) => {
       const size = pngSize(text0)
       let answer = '{}'
       if (step === 'layout') answer = JSON.stringify({ two_column: true })
-      if (step === 'list') answer = JSON.stringify({ items: [{ label: target, section: 'probe', kind: type === 'group' ? 'group' : 'friend' }] })
+      if (step === 'list') answer = JSON.stringify({ items: [{ label: target, section: 'probe', kind }] })
       if (step === 'composer') {
         const x = size ? Math.floor(size.width / 2) : 20
         const y = size ? Math.floor(size.height / 2) : 20
