@@ -243,3 +243,202 @@ class TestScrapeExecutorHelpers:
         """容器/仓库环境下应能定位 web-search-pro 的 web_search.py。"""
         ws = self.mod._load_web_search()
         assert Path(ws).name == "web_search.py" and Path(ws).exists()
+
+
+class TestImportClosedLoop:
+    """上游 v1.2.0 新增：CN 名录站「同页姓名一致闭环」导入。"""
+
+    @classmethod
+    def setup_class(cls):
+        sys.path.insert(0, str(SCRIPTS))  # import_closed_loop 惰性 import contact_pack
+        cls.mod = _load("import_closed_loop")
+
+    def test_e164_normalization(self):
+        assert self.mod.e164("13800138000") == "+8613800138000"
+        assert self.mod.e164("8613800138000") == "+8613800138000"
+        assert self.mod.e164("138-0013-8000") == "+8613800138000"
+        assert self.mod.e164("0510-86685808") == ""  # 固话不收
+        assert self.mod.e164("") == ""
+
+    def test_closed_loop_mode_a(self):
+        ev = "qiyeku b2b 商铺页显示联系人张三手机13800138000，同页法定代表人为张三，姓名一致闭环"
+        assert self.mod.closed_loop_ok("张三", ev)
+
+    def test_closed_loop_mode_c(self):
+        ev = "顺企网页面显示经理王五（法定代表人，100%股东），页面手机18000180000，姓名一致闭环"
+        assert self.mod.closed_loop_ok("王五", ev)
+
+    def test_closed_loop_rejected_no_identity(self):
+        # 只有「联系人+电话」无法人/高管身份字段 -> 不能证明归属
+        ev = "名录页显示联系人张三手机13800138000"
+        assert not self.mod.closed_loop_ok("张三", ev)
+
+    def test_closed_loop_rejected_name_mismatch(self):
+        # 联系人与法人不同名 -> 手机归联系人、法人另有其人
+        ev = "商铺页显示联系人张三手机13800138000，同页法定代表人为李四，姓名一致闭环"
+        assert not self.mod.closed_loop_ok("张三", ev)
+
+    def test_import_and_idempotent(self, contact_pack, campaign_dir, tmp_path):
+        self._run(contact_pack, "init", "--campaign", str(campaign_dir), "--market", "CN")
+        batch = tmp_path / "ver_batch1.json"
+        batch.write_text(json.dumps([{
+            "company": "无锡示例五金厂", "city": "无锡", "industry": "五金",
+            "name": "张三", "phone": "13800138000", "title": "法定代表人",
+            "source_url": "https://www.qiyeku.cn/b2b/1.html",
+            "evidence": "qiyeku b2b 商铺页显示联系人张三手机13800138000，同页法定代表人为张三，姓名一致闭环",
+        }], ensure_ascii=False), encoding="utf-8")
+
+        class A:
+            pass
+
+        # 直接调用 main（走 sys.argv 注入参数）
+        old = sys.argv
+        sys.argv = ["import_closed_loop.py", "--campaign", str(campaign_dir),
+                    "--data", str(batch), "--source", "directory"]
+        try:
+            self.mod.main()
+        finally:
+            sys.argv = old
+        # 三张表都写入
+        leads = (campaign_dir / "leads.csv").read_text(encoding="utf-8-sig")
+        contacts = (campaign_dir / "contacts.csv").read_text(encoding="utf-8-sig")
+        ev = (campaign_dir / "channel_evidence.jsonl").read_text(encoding="utf-8")
+        assert "无锡示例五金厂" in leads
+        assert "张三" in contacts
+        assert json.loads(ev.strip())["value"] == "+8613800138000"
+        assert json.loads(ev.strip())["verified"] is True
+        # 幂等重跑：0 新增
+        import io
+        import contextlib
+        old = sys.argv
+        sys.argv = ["import_closed_loop.py", "--campaign", str(campaign_dir),
+                    "--data", str(batch), "--source", "directory"]
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.mod.main()
+        finally:
+            sys.argv = old
+        assert "leads=0" in buf.getvalue()
+
+    def _run(self, contact_pack, *argv):
+        old = sys.argv
+        sys.argv = ["contact_pack.py"] + list(argv)
+        try:
+            return contact_pack.main()
+        finally:
+            sys.argv = old
+
+
+class TestContactPackV101:
+    """上游 contact_pack.py v1.0.1 修复集。"""
+
+    @classmethod
+    def setup_class(cls):
+        cls.mod = _load("contact_pack")
+
+    def _run(self, *argv):
+        old = sys.argv
+        sys.argv = ["contact_pack.py"] + list(argv)
+        try:
+            return self.mod.main()
+        finally:
+            sys.argv = old
+
+    def test_add_channel_rejects_invalid_e164(self, campaign_dir, tmp_path, capsys):
+        self._run("init", "--campaign", str(campaign_dir), "--market", "CN")
+        ch = tmp_path / "ch_bad.jsonl"
+        ch.write_text(json.dumps({
+            "contact_id": "c1", "company": "ACME", "channel": "call",
+            "value": "13800138000",  # 缺 +86 前缀，非 E.164
+            "phone_type": "mobile", "source": "directory",
+            "source_url": "https://x.test", "confidence": "high",
+            "evidence": "明示手机", "verified": True,
+        }, ensure_ascii=False), encoding="utf-8")
+        self._run("add-channel", "--campaign", str(campaign_dir), "--data", str(ch))
+        # 非法号码不落盘
+        content = (campaign_dir / "channel_evidence.jsonl").read_text(encoding="utf-8").strip()
+        assert content == ""
+        assert "非法 E.164" in capsys.readouterr().err
+
+    def test_export_columns_subset(self, campaign_dir, tmp_path):
+        self._run("init", "--campaign", str(campaign_dir), "--market", "CN")
+        leads = tmp_path / "leads.json"
+        leads.write_text(json.dumps([{"company": "ACME", "country": "CN"}], ensure_ascii=False), encoding="utf-8")
+        contacts = tmp_path / "contacts.json"
+        contacts.write_text(json.dumps([{
+            "company": "ACME", "contact_id": "c1", "name": "张三",
+            "title": "法定代表人", "role_level": "owner", "source": "directory",
+            "source_url": "https://x.test", "notes": "",
+        }], ensure_ascii=False), encoding="utf-8")
+        ch = tmp_path / "ch.jsonl"
+        ch.write_text(json.dumps({
+            "contact_id": "c1", "company": "ACME", "channel": "call",
+            "value": "+8613800138000", "phone_type": "mobile",
+            "source": "directory", "source_url": "https://x.test",
+            "confidence": "high", "evidence": "明示手机", "verified": True,
+        }, ensure_ascii=False), encoding="utf-8")
+        self._run("upsert-lead", "--campaign", str(campaign_dir), "--data", str(leads))
+        self._run("upsert-contact", "--campaign", str(campaign_dir), "--data", str(contacts))
+        self._run("add-channel", "--campaign", str(campaign_dir), "--data", str(ch))
+        self._run("build", "--campaign", str(campaign_dir))
+        out = tmp_path / "mobile_slim.csv"
+        self._run("export", "--campaign", str(campaign_dir), "--channel", "call",
+                  "--phone-type", "mobile", "--columns", "company,name,title,value",
+                  "--out", str(out), "--format", "csv")
+        import csv as _csv
+        with open(out, encoding="utf-8") as f:
+            rows = list(_csv.DictReader(f))
+        assert list(rows[0].keys()) == ["company", "name", "title", "value"]
+        assert rows[0]["value"] == "+8613800138000"
+
+    def test_build_flags_cross_company_contact_conflict(self, campaign_dir, tmp_path):
+        import csv as _csv
+        self._run("init", "--campaign", str(campaign_dir), "--market", "CN")
+        # 手工写 contacts.csv：同 contact_id 跨公司 -> build 必须标 fail
+        contacts = campaign_dir / "contacts.csv"
+        with open(contacts, "w", encoding="utf-8", newline="") as f:
+            w = _csv.DictWriter(f, fieldnames=self.mod.CONTACTS_COLUMNS)
+            w.writeheader()
+            w.writerow({"company": "ACME", "contact_id": "c1", "name": "张三",
+                        "title": "法定代表人", "role_level": "owner",
+                        "source": "directory", "source_url": "", "notes": ""})
+            w.writerow({"company": "其他公司", "contact_id": "c1", "name": "李四",
+                        "title": "总经理", "role_level": "c_level",
+                        "source": "directory", "source_url": "", "notes": ""})
+        self._run("build", "--campaign", str(campaign_dir))
+        pack = json.loads((campaign_dir / "contact_pack.json").read_text(encoding="utf-8"))
+        issues = pack["validation"]["issues"]
+        assert any("跨公司冲突" in i for i in issues)
+        assert pack["validation"]["status"] == "fail"
+
+
+class TestMultiSourceParse:
+    """multi_source_crawl 离线解析函数（不发网络请求）。"""
+
+    @classmethod
+    def setup_class(cls):
+        cls.mod = _load("multi_source_crawl")
+
+    def test_parse_detail_b2b168(self):
+        html = (
+            "<html><head><title>无锡示例五金厂 - 八方资源网</title></head><body>"
+            "<table><tr><th>法人代表或负责人</th><td>张三</td></tr></table>"
+            "<dl><dt>移动电话：</dt><dd>13800138000</dd></dl>"
+            "</body></html>"
+        )
+        rec = self.mod.parse_detail(html, "https://www.b2b168.com/c168-123.html")
+        assert rec is not None
+        assert rec["company"] == "无锡示例五金厂"
+        assert rec["name"] == "张三"
+        assert rec["phone"] == "13800138000"
+        assert "张三" in rec["evidence"]
+
+    def test_parse_detail_landline_not_accepted(self):
+        html = (
+            "<html><head><title>某厂 - 八方资源网</title></head><body>"
+            "<table><tr><th>法人代表或负责人</th><td>张三</td></tr></table>"
+            "<dl><dt>移动电话：</dt><dd>051086685808</dd></dl>"
+            "</body></html>"
+        )
+        assert self.mod.parse_detail(html, "https://www.b2b168.com/c168-124.html") is None
