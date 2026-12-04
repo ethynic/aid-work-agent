@@ -55,10 +55,15 @@ class FakeBatchesDB:
     def __init__(self):
         self.created = []
         self.refreshed = []
+        self.keep_original = False
 
-    def create(self, batch_id, tenant_id, user_id, items, error_message=""):
+    def create(self, batch_id, tenant_id, user_id, items, error_message="", keep_original=False):
         self.created.append({"batch_id": batch_id, "items": items, "error": error_message})
+        self.keep_original = keep_original
         return batch_id
+
+    def get(self, batch_id, tenant_id=None):
+        return {"batch_id": batch_id, "keep_original": self.keep_original}
 
     def refresh_progress(self, batch_id):
         self.refreshed.append(batch_id)
@@ -68,9 +73,13 @@ class FakeKnowledgeService:
     def __init__(self):
         self.uploads = []
         self.deleted = []
+        self.originals = []
         self.categories = set()
         self.upload_result = {"success": True, "document_id": 101}
         self.delete_result = {"success": True}
+
+    def attach_original_file(self, document_id, tenant_id, file_path, filename):
+        self.originals.append({"doc": document_id, "path": file_path, "name": filename})
 
     async def upload_document(self, file_path, file_filename, user_id=None, tenant_id=None,
                               source_type=None, sub_category=None):
@@ -271,6 +280,38 @@ class TestCreateBatch:
         assert env["batches"].created[-1]["items"][0]["status"] == "pending"
 
     @pytest.mark.asyncio
+    async def test_keep_original_tree_counts_export_quota(self, env, monkeypatch):
+        # keep_original + tree 路径：执行期原件导出计入配额闸门（占 1 次）
+        _patch_client(monkeypatch, {"F1": "ok"})
+        monkeypatch.setattr(svc_mod, "get_export_quota_used", lambda open_id: 9)  # 剩 0
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "A", "doc_type": "doc", "last_modify_time": 1},
+        ], keep_original=True)
+        assert result["success"] is False  # 1 篇需原件导出 > 剩余 0 -> 整批拒绝
+        assert not env["batches"].created
+
+    @pytest.mark.asyncio
+    async def test_keep_original_unmarshal_no_extra_quota(self, env, monkeypatch):
+        # 400010 降级文档复用兜底导出的 DOCX 作原件：不额外计入配额
+        # （内容导出本身仍占 1 次：used=8 剩 1，1 篇恰好用尽，证明未翻倍成 2）
+        _patch_client(monkeypatch, {"F1": "unmarshal"})
+        monkeypatch.setattr(svc_mod, "get_export_quota_used", lambda open_id: 8)
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "A", "doc_type": "doc", "last_modify_time": 1},
+        ], keep_original=True)
+        assert result["success"] is True
+        assert result["queued"] == 1
+
+    @pytest.mark.asyncio
+    async def test_keep_original_tree_within_quota_passes(self, env, monkeypatch):
+        _patch_client(monkeypatch, {"F1": "ok"})
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "A", "doc_type": "doc", "last_modify_time": 1},
+        ], keep_original=True)
+        assert result["success"] is True
+        assert env["batches"].keep_original is True
+
+    @pytest.mark.asyncio
     async def test_preflight_api_error_marks_failed(self, env, monkeypatch):
         _patch_client(monkeypatch, {"F1": TencentDocsError(300001, "no permission")})
         result = await create_batch("t1", "u1", [
@@ -395,6 +436,68 @@ class TestExecuteItem:
         assert call[0] == "failed"
         assert call[3] is None
         assert "重新授权" in call[2]
+
+    @pytest.mark.asyncio
+    async def test_keep_original_tree_exports_docx(self, env, monkeypatch):
+        # tree 路径 + 批次勾选保留原件：额外导出 DOCX 并登记 original_file
+        from src.services.tencent_docs.models import ExportResult
+
+        async def fake_export(client, file_id, dest_dir, **kw):
+            assert kw.get("consume_quota") is True and kw.get("doc_type") == "doc"
+            import os
+            path = os.path.join(dest_dir, "tdoc_orig.docx")
+            with open(path, "wb") as f:
+                f.write(b"PK original docx")
+            return ExportResult(file_id=file_id, export_type="docx", file_path=path, size_bytes=16)
+
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        monkeypatch.setattr(svc_mod, "export_document", fake_export)
+        env["batches"].keep_original = True
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        assert [o["doc"] for o in env["ks"].originals] == [101]
+        assert env["ks"].originals[0]["name"] == "测试文档.docx"
+
+    @pytest.mark.asyncio
+    async def test_keep_original_export_fallback_reuses_docx(self, env, monkeypatch):
+        # 400010 降级路径：复用已导出的 DOCX，不再发起第二次导出
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_file)
+
+        async def unexpected_export(*args, **kw):
+            raise AssertionError("不应再次发起导出")
+
+        monkeypatch.setattr(svc_mod, "export_document", unexpected_export)
+        env["batches"].keep_original = True
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        assert [o["name"] for o in env["ks"].originals] == ["测试文档.docx"]
+
+    @pytest.mark.asyncio
+    async def test_keep_original_export_failure_keeps_success(self, env, monkeypatch):
+        # 原件导出失败（如配额被并发用尽）：item 仍成功，仅告警
+        async def failing_export(*args, **kw):
+            from src.services.tencent_docs.exporter import ExportQuotaExceededError
+            raise ExportQuotaExceededError("quota used up")
+
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+        monkeypatch.setattr(svc_mod, "export_document", failing_export)
+        env["batches"].keep_original = True
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        assert env["ks"].originals == []
+
+    @pytest.mark.asyncio
+    async def test_no_keep_original_skips_attach(self, env, monkeypatch):
+        # 未勾选保留原件：不发起导出、不登记
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
+
+        async def unexpected_export(*args, **kw):
+            raise AssertionError("未勾选不应导出原件")
+
+        monkeypatch.setattr(svc_mod, "export_document", unexpected_export)
+        await execute_item(_make_item(), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        assert env["ks"].originals == []
 
     @pytest.mark.asyncio
     async def test_batch_progress_refreshed_in_finally(self, env, monkeypatch):

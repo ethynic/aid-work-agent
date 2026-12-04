@@ -48,6 +48,7 @@ export default {
     disabled: 'Disabled',
     enable: 'Enable',
     disable: 'Disable',
+    downloadOriginal: 'Original',
   },
   upload: {
     willUploadTo: 'Documents will be uploaded to category:',
@@ -223,6 +224,8 @@ export default {
     importedOverwrite: 'Imported, will be overwritten',
     selectedCount: '{n} selected ({m} to be skipped)',
     loadMore: 'Load more',
+    keepOriginalLabel: 'Also keep Word original',
+    keepOriginalHint: 'Online docs are additionally exported as downloadable DOCX, costing 1 extra export quota each (9/day); spreadsheets and PDFs are already original files',
     createTask: 'Create Import Task ({n})',
     creating: 'Creating...',
     detailTitle: 'Import Task Details - {id}',

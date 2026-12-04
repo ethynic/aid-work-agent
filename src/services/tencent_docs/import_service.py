@@ -43,6 +43,7 @@ from .exporter import (
     EXPORT_DAILY_LIMIT,
     ExportQuotaExceededError,
     check_and_consume_export_quota,
+    export_document,
     fetch_document_with_fallback,
     get_export_quota_used,
     has_export_scope,
@@ -107,11 +108,16 @@ def ensure_tdoc_category(tenant_id: str) -> None:
 async def create_batch(
     tenant_id: str, user_id: str,
     files: List[Dict[str, Any]],
+    keep_original: bool = False,
 ) -> Dict[str, Any]:
     """创建导入批次。
 
     files 每项：file_id（内容操作 ID，快捷方式文档传 shortcut_id）/ title /
     doc_type / last_modify_time（前端选择器从 drive 列表取得）。
+
+    keep_original：批次级「同时保留 Word 原件」开关。tree 路径成功的在线文档
+    会额外导出 DOCX 作附件（每篇多耗 1 次导出配额，计入下方配额闸门）；
+    400010 降级的文档复用兜底导出的 DOCX 不额外消耗；sheet/pdf 本身即原文件。
 
     Returns: {"success": True, "batch_id": ...} 或
              {"success": False, "error": ...}（整批拒绝/无有效项）。
@@ -175,6 +181,9 @@ async def create_batch(
                     async with TencentDocsClient(credentials) as client:
                         await client.get_doc_content(file_id)
                     item["path_hint"] = "tree"
+                    if keep_original:
+                        # tree 路径成功且要求保留原件：执行期额外导出 DOCX，占 1 次配额
+                        needs_export_count += 1
                 except TencentDocsUnmarshalError:
                     # 需走导出兜底的文档：先校验授权串是否含导出权限，
                     # 缺失时预检即失败并给出可操作的指引（避免执行阶段撞 10017）
@@ -227,6 +236,7 @@ async def create_batch(
     TdocImportBatchDB.create(
         batch_id, tenant_id, user_id, prechecked,
         error_message="；".join(error_summary_parts),
+        keep_original=keep_original,
     )
     return {
         "success": True,
@@ -242,6 +252,40 @@ async def create_batch(
 
 def _retry_backoff(retry_count: int) -> int:
     return min(RETRY_BASE_SECONDS * (2 ** retry_count), RETRY_MAX_SECONDS)
+
+
+async def _attach_original_file(
+    tenant_id: str, file_id: str, document_id: int, title: str,
+    credentials: TencentDocsCredentials,
+    fetched_path_type: str, exported: Optional[Any],
+) -> None:
+    """批次勾选「保留原件」时，为在线文档登记 Word 原件（best-effort）。
+
+    内容（MD）已入库成功，原件导出/登记失败仅告警，不回滚 item 终态：
+    - tree 路径：额外导出 DOCX（耗 1 次导出配额，预检已计入闸门）
+    - 400010 导出兜底路径：复用已导出的 DOCX，不重复消耗配额
+    - sheet/pdf：文档文件本身即原格式原件，无需登记
+    """
+    try:
+        if fetched_path_type == "tree":
+            async with TencentDocsClient(credentials) as client:
+                await throttle_tdoc_call()
+                dest_dir = get_tenant_storage_dir(tenant_id, "knowledge")
+                export = await export_document(
+                    client, file_id, dest_dir,
+                    export_type=None, consume_quota=True, doc_type="doc",
+                )
+            file_path, filename = export.file_path, f"{title}.{export.export_type}"
+        elif fetched_path_type == "file" and exported is not None and exported.export_type == "docx":
+            file_path, filename = exported.file_path, f"{title}.{exported.export_type}"
+        else:
+            return
+        await knowledge_service.attach_original_file(document_id, tenant_id, file_path, filename)
+        logger.info(f"腾讯文档原件已登记 doc_id={document_id} file={filename}")
+    except Exception as e:
+        logger.opt(exception=True).warning(
+            f"腾讯文档原件导出/登记失败（不影响导入结果） doc_id={document_id} file_id={file_id}: {e}"
+        )
 
 
 async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCredentials] = None) -> None:
@@ -315,6 +359,15 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
                     f"腾讯文档覆盖更新：旧文档删除异常（保留旧版） doc_id={mapped['document_id']}: {e}"
                 )
         TdocImportedDocDB.upsert(tenant_id, file_id, document_id, title, last_modify)
+
+        # 批次勾选「保留原件」：为在线文档登记 Word 原件（best-effort，失败不影响终态）
+        batch_row = TdocImportBatchDB.get(item["batch_id"], tenant_id) or {}
+        if batch_row.get("keep_original"):
+            await _attach_original_file(
+                tenant_id, file_id, document_id, title, credentials,
+                fetched_path_type=fetched["path_type"],
+                exported=fetched.get("export"),
+            )
 
         TdocImportItemDB.mark_succeeded(item_id, document_id)
         logger.info(f"腾讯文档导入成功 item_id={item_id} title={title} document_id={document_id}")

@@ -49,6 +49,7 @@ export default {
     disabled: '已禁用',
     enable: '启用',
     disable: '禁用',
+    downloadOriginal: '下载原件',
   },
   upload: {
     willUploadTo: '文档将上传到分类：',
@@ -224,6 +225,8 @@ export default {
     importedOverwrite: '已导入，将覆盖更新',
     selectedCount: '已选 {n} 篇（跳过 {m} 篇）',
     loadMore: '加载更多',
+    keepOriginalLabel: '同时保留 Word 原件',
+    keepOriginalHint: '在线文档将额外导出 DOCX 供下载，每篇额外消耗 1 次导出配额（每日 9 次）；表格/PDF 本身即原文件，不受影响',
     createTask: '创建导入任务（{n}）',
     creating: '创建中...',
     detailTitle: '导入任务详情 - {id}',

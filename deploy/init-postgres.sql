@@ -638,6 +638,7 @@ CREATE TABLE IF NOT EXISTS tdoc_import_batches (
     fail_count INT DEFAULT 0,
     skip_count INT DEFAULT 0,
     error_message TEXT,
+    keep_original BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

@@ -5160,3 +5160,7 @@
         imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(tenant_id, lxkb_entry_id)
     );
+- datetime: "2026-12-04 16:45:00"
+  remark: "tdoc_import_batches 增加 keep_original 字段，支持导入时同时保留 Word 原件（DOCX 附件）"
+  statements: |
+    ALTER TABLE tdoc_import_batches ADD COLUMN IF NOT EXISTS keep_original BOOLEAN NOT NULL DEFAULT FALSE;

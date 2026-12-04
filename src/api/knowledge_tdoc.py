@@ -50,6 +50,7 @@ class ImportFileItem(BaseModel):
 
 class CreateImportRequest(BaseModel):
     files: List[ImportFileItem]
+    keep_original: bool = Field(default=False, description="批次级「同时保留 Word 原件」开关：在线文档额外导出 DOCX 作附件，每篇多耗 1 次导出配额")
 
 
 def _require_auth(http_request: Request) -> Dict[str, Any]:
@@ -231,6 +232,7 @@ async def create_import(request: CreateImportRequest, http_request: Request):
             tenant_id=ctx["tenant_id"],
             user_id=ctx["user_id"],
             files=[f.model_dump() for f in request.files],
+            keep_original=request.keep_original,
         )
     except CredentialsNotBoundError as e:
         raise HTTPException(status_code=409, detail=str(e))

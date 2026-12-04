@@ -133,9 +133,13 @@ class TdocImportBatchDB:
         user_id: str,
         items: List[Dict[str, Any]],
         error_message: str = "",
+        keep_original: bool = False,
     ) -> str:
         """创建批次 + items（单事务）。items 每项含：
         tdoc_file_id / title / doc_type / status / last_modify_time / error_message。
+
+        keep_original：批次级「同时保留 Word 原件」开关（tree 路径文档导出 DOCX
+        作附件，每篇额外消耗 1 次导出配额）；sheet/pdf 文档本身即原文件，不受影响。
 
         skip_count 在创建时即落定（无变化跳过在预检阶段判定）；其余计数由
         _refresh_batch_progress 在执行期滚动更新。
@@ -147,10 +151,10 @@ class TdocImportBatchDB:
                 """
                 INSERT INTO tdoc_import_batches (
                     batch_id, tenant_id, user_id, status,
-                    total_count, skip_count, error_message
-                ) VALUES (%s, %s, %s, 'queued', %s, %s, %s)
+                    total_count, skip_count, error_message, keep_original
+                ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s)
                 """,
-                (batch_id, tenant_id, user_id, len(items), skip_count, error_message),
+                (batch_id, tenant_id, user_id, len(items), skip_count, error_message, keep_original),
             )
             for item in items:
                 cursor.execute(

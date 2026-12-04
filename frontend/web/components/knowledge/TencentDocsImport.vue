@@ -171,7 +171,14 @@
           </div>
         </div>
 
-        <div class="flex items-center justify-between text-xs text-muted">
+        <label class="flex items-start gap-2 mt-3 cursor-pointer">
+          <input type="checkbox" class="table-checkbox mt-0.5" v-model="keepOriginal" />
+          <span class="text-sm text-default">{{ $t('knowledge.tdoc.keepOriginalLabel') }}
+            <span class="block text-xs text-muted">{{ $t('knowledge.tdoc.keepOriginalHint') }}</span>
+          </span>
+        </label>
+
+        <div class="flex items-center justify-between text-xs text-muted mt-2">
           <span>{{ $t('knowledge.tdoc.selectedCount', { n: selectableSelectedCount, m: skippedSelectedCount }) }}</span>
           <button v-if="filesNext !== null" class="text-primary-600 hover:underline" :disabled="isLoadingFiles" @click="loadMoreFiles">{{ $t('knowledge.tdoc.loadMore') }}</button>
         </div>
@@ -387,6 +394,8 @@ const currentFolderId = ref('')
 const folderCrumbs = ref<TdocFileItem[]>([])
 const selectedFileIds = ref<Set<string>>(new Set())
 const isCreating = ref(false)
+// 批次级「同时保留 Word 原件」：在线文档额外导出 DOCX 作附件（每篇多耗 1 次导出配额）
+const keepOriginal = ref(false)
 
 // 可导入的文档类型（后端 SUPPORTED_DOC_TYPES 同步：doc 在线文档 / sheet 表格 / pdf）
 const IMPORTABLE_TYPES = new Set(['doc', 'sheet', 'pdf'])
@@ -494,7 +503,7 @@ async function handleCreateImport() {
       title: f.title,
       doc_type: f.type,
       last_modify_time: f.last_modify_time
-    })))
+    })), keepOriginal.value)
     if (result.success) {
       toast.success(result.skipped
         ? t('knowledge.tdoc.toast.importCreatedSkipped', { n: result.queued || 0, skipped: result.skipped })
