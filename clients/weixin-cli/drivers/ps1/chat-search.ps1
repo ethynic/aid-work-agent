@@ -89,6 +89,7 @@ function Invoke-WeixinChatSearch([string]$Query, [string]$Type, [int]$Limit) {
         }
         # 等结果列表加载完成：只轮询面板子树（每次毫秒级），仍用同一个期限。
         # 本入口只读：列表不完整只是少条目，超时后面板在就继续截图。
+        $script:WeixinSearchListLastCount = -1
         $loaded = $false
         while ($overlayHwnd -ne 0 -and [DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 250

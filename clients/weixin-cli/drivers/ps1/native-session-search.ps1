@@ -150,12 +150,16 @@ function Get-WeixinNativeElementIdAtPoint([int]$X, [int]$Y) {
 }
 
 function Test-WeixinNativeSearchListComplete($Session, [int64]$Overlay) {
-    # 结果列表是否已加载完（子项里出现「聊天记录/搜索网络结果」分组说明精确候选已就绪）。
-    # 取列表方式与 Get-WeixinNativeSearchResult 一致；取不到列表或异常一律返回 $false
-    # （可能只是还没加载完）。
+    # 结果列表加载完成 = 出现完成分组，且子项数与上一次轮询相同。网络结果排在功能
+    # 之前（2026-12-04 真机，查询 A），只看到完成分组不代表后面的分组已经填充。
+    # 上一次计数由调用方在开始轮询前置 -1；取不到列表或异常一律返回 $false。
     try {
         $list = Get-WeixinNativeList @{Handle=$Overlay;ProcessId=$Session.ProcessId} 'search_list' 'mmui::XTableView'
-        foreach ($node in $list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
+        $nodes = @($list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition))
+        $stable = ($nodes.Count -eq $script:WeixinSearchListLastCount)
+        $script:WeixinSearchListLastCount = $nodes.Count
+        if (-not $stable) { return $false }
+        foreach ($node in $nodes) {
             $row = $node.Current
             if ($row.ProcessId -ne $Session.ProcessId -or $row.ClassName -cne 'mmui::XTableCell') { continue }
             $label = ([string]$row.Name -split '\r\n|\r|\n', 2)[0]
@@ -166,8 +170,11 @@ function Test-WeixinNativeSearchListComplete($Session, [int64]$Overlay) {
 }
 
 function Select-WeixinNativeSearchCandidate($Nodes, $Session, [string]$TargetType, [switch]$VerifyGroupCandidate) {
+    # 遍历到列表末尾：列表是否加载完由调用方的等待负责（Test-WeixinNativeSearchListComplete）。
+    # 「聊天记录」「搜索网络结果」分组下的行类型没有穷举，且网络建议里会出现与目标同名
+    # 的行（2026-12-04 真机，查询 A row 2），它们永远不是候选：分组头照常识别，其后的行
+    # 直接跳过。宁可报错，不可选错行。
     $section = ''
-    $complete = $false
     $candidates = @()
     foreach ($node in $Nodes) {
         $row = $node.Current
@@ -177,9 +184,9 @@ function Select-WeixinNativeSearchCandidate($Nodes, $Session, [string]$TargetTyp
         $label = [string]$row.Name
         if ($row.ClassName -ceq 'mmui::XTableCell' -and $label -cin @('最常使用','功能','联系人','群聊','聊天记录','搜索网络结果')) {
             $section = $label
-            if ($section -cin $script:WeixinSearchCompleteSections) { $complete=$true; break }
             continue
         }
+        if ($section -cin $script:WeixinSearchCompleteSections) { continue }
         # Recent results can include both groups and contacts. For a group, they
         # compete with results in 群聊; the opened conversation must still prove its type.
         $eligible = ($section -ceq '最常使用' -and $TargetType -cne 'other') -or
@@ -197,11 +204,24 @@ function Select-WeixinNativeSearchCandidate($Nodes, $Session, [string]$TargetTyp
             }
             continue
         }
+        # 功能分组的功能行（2026-12-04 真机，查询 A row 8）：XTableCell、AutomationId 以
+        # search_item_ 开头（不再等于 search_item_<标题>）、Name 单行整体等于目标名。
+        # TargetType=other 时是候选；名字不相等的是其他功能，跳过。形态相同但分组或
+        # 目标类型不对、或在屏幕外的同名行，宁可报错。
+        if ($row.ClassName -ceq 'mmui::XTableCell' -and
+            ([string]$row.AutomationId).StartsWith('search_item_', [StringComparison]::Ordinal)) {
+            if ([string]::Equals($label, $Session.Title, [StringComparison]::Ordinal)) {
+                if ($row.IsOffscreen -or $section -cne '功能' -or $TargetType -cne 'other') {
+                    Throw-DriverError 'TARGET_AMBIGUOUS' '微信搜索同名结果无法核对'
+                }
+                $candidates += $node
+            }
+            continue
+        }
         if (-not $eligible -and $section -and $row.ClassName -ceq 'mmui::XTableCell' -and
             $label -cmatch '^(查看更多|更多|查看全部|展开)') { continue }
         Throw-DriverError 'TARGET_AMBIGUOUS' '微信搜索结果有尚未核对的分组或候选'
     }
-    if (-not $complete) { Throw-DriverError 'UI_CHANGED' '无法确认微信搜索结果已完整加载' }
     if ($candidates.Count -eq 0) { Throw-DriverError 'TARGET_NOT_FOUND' '微信搜索没有原生精确目标' }
     if ($candidates.Count -ne 1) { Throw-DriverError 'TARGET_AMBIGUOUS' '微信搜索存在多个同名目标' }
     return $candidates[0]
@@ -220,7 +240,7 @@ function Get-WeixinNativeSearchResult($Session, [int64]$Overlay, [string]$Target
         Throw-DriverError 'UI_CHANGED' '微信原生搜索面板无法核对'
     }
     $list = Get-WeixinNativeList @{Handle=$Overlay;ProcessId=$Session.ProcessId} 'search_list' 'mmui::XTableView'
-    $nodes = $list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)
+    $nodes = @($list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition))
     $match = Select-WeixinNativeSearchCandidate $nodes $Session $TargetType -VerifyGroupCandidate:$VerifyGroupCandidate
     $bounds = $match.Current.BoundingRectangle
     $visible = [Windows.Rect]::Intersect($bounds,$list.Current.BoundingRectangle)
@@ -228,7 +248,7 @@ function Get-WeixinNativeSearchResult($Session, [int64]$Overlay, [string]$Target
     if (-not $runtimeId -or $visible.IsEmpty -or $visible.Width -le 0 -or $visible.Height -le 0) {
         Throw-DriverError 'UI_CHANGED' '微信搜索目标在当前视口中不可核对'
     }
-    return @{ Id=$runtimeId; Bounds=$visible }
+    return @{ Id=$runtimeId; Bounds=$visible; Count=$nodes.Count }
 }
 
 function Open-WeixinNativeSearchTarget([string]$TargetName, [string]$TargetType, [switch]$VerifyGroupCandidate) {
@@ -258,6 +278,7 @@ function Open-WeixinNativeSearchTarget([string]$TargetName, [string]$TargetType,
         Set-WeixinNativeSearchText $session $TargetName
         # SetValue 之后结果列表约 1.0–1.5 秒加载完成（2026-12-04 真机实测），
         # 等加载完成再采样，避免读到未完成的列表。
+        $script:WeixinSearchListLastCount = -1
         $loaded = $false
         $deadline = [DateTime]::UtcNow.AddMilliseconds(3000)
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -268,7 +289,8 @@ function Open-WeixinNativeSearchTarget([string]$TargetName, [string]$TargetType,
         $initial = Get-WeixinNativeSearchResult $session $overlay $TargetType -VerifyGroupCandidate:$VerifyGroupCandidate
         Start-Sleep -Milliseconds 150
         $candidate = Get-WeixinNativeSearchResult $session $overlay $TargetType -VerifyGroupCandidate:$VerifyGroupCandidate
-        if ($candidate.Id -cne $initial.Id -or -not $candidate.Bounds.Equals($initial.Bounds)) {
+        if ($candidate.Id -cne $initial.Id -or -not $candidate.Bounds.Equals($initial.Bounds) -or
+            $candidate.Count -cne $initial.Count) {
             Throw-DriverError 'UI_CHANGED' '微信搜索结果仍在更新'
         }
         $x = [int]($candidate.Bounds.Left + $candidate.Bounds.Width/2)

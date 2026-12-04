@@ -70,10 +70,13 @@ const sendDriverFile = join(pluginRoot, 'drivers', 'ps1', 'message-send.ps1')
 const sendDriverBytes = existsSync(sendDriverFile) ? readFileSync(sendDriverFile) : Buffer.alloc(0)
 const sendDriverText = sendDriverBytes.toString('utf8')
 let recordedSha = null
+let commitCapable = null
 try {
-  recordedSha = JSON.parse(readFileSync(join(dirname(pluginRoot), basename(pluginRoot) + '.manifest.json'), 'utf8')).sealed_send_sha256
+  const recorded = JSON.parse(readFileSync(join(dirname(pluginRoot), basename(pluginRoot) + '.manifest.json'), 'utf8'))
+  recordedSha = recorded.send_sha256
+  commitCapable = recorded.commit_capable
 } catch {}
-const sealedOk = sendDriverText.includes('aid-weixin-p1-hardstop.txt') && recordedSha !== null &&
+const sealedOk = commitCapable === false && sendDriverText.includes('aid-weixin-p1-hardstop.txt') && recordedSha !== null &&
   recordedSha === createHash('sha256').update(sendDriverBytes).digest('hex') &&
   !/Send-WeixinPostMessageKey|EXECUTION_UNKNOWN|0x0D/i.test(sendDriverText) && !/-Vk\s+(0x0?D|13)\b/i.test(sendDriverText)
 if (!sealedOk) {

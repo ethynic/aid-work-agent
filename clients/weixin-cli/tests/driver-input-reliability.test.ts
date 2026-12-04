@@ -240,6 +240,8 @@ $script:setValueCalls = 0
 $script:listComplete = $true
 $script:listCompleteCalls = 0
 $script:listCompleteReadyAt = 3
+$script:resultCounts = @(7, 7)
+$script:resultCallIndex = 0
 
 function Start-Sleep($Milliseconds) {}
 function Resolve-WeixinMainWindowHwnd { return [int64]100 }
@@ -290,7 +292,10 @@ function Test-WeixinNativeSearchListComplete($Session, [int64]$Overlay) {
 }
 function Get-WeixinNativeSearchResult($Session, [int64]$Overlay, [string]$TargetType, [switch]$VerifyGroupCandidate) {
     $script:calls.Add('result')
-    return @{ Id = 'cand1'; Bounds = 'bounds-stub' }
+    $idx = [Math]::Min($script:resultCallIndex, $script:resultCounts.Count - 1)
+    $count = $script:resultCounts[$idx]
+    $script:resultCallIndex++
+    return @{ Id = 'cand1'; Bounds = 'bounds-stub'; Count = $count }
 }
 function Send-WeixinPostMessageClick($Hwnd, $ScreenX, $ScreenY) {
     $script:calls.Add('click')
@@ -338,6 +343,8 @@ function Run([string]$case) {
     $script:listComplete = $true
     $script:listCompleteCalls = 0
     $script:listCompleteReadyAt = 3
+    $script:resultCounts = @(7, 7)
+    $script:resultCallIndex = 0
     switch ($case) {
         'panelLeftOpen' { $script:overlay = [int64]300 }
         'closeStuck' { $script:overlay = [int64]300; $script:closeFailed = $true }
@@ -345,6 +352,7 @@ function Run([string]$case) {
         'noLand' { $script:setValueMode = 'silent'; $script:landChars = $false }
         'focusLostMid' { $script:setValueMode = 'silent'; $script:fgFlipsAfterFirst = $true }
         'listNeverComplete' { $script:listComplete = $false }
+        'resultCountChanged' { $script:resultCounts = @(7, 8) }
         'fgLostAfterClick' { $script:fgLostAfterClick = $true }
     }
     $code = 'OK'
@@ -375,10 +383,11 @@ function Run([string]$case) {
         msgSwitched = ($message -like '*会话可能已切换*')
         msgStuck = ($message -like '*手动关闭后重试*')
         msgIncomplete = ($message -like '*结果已完整加载*')
+        msgUpdating = ($message -like '*仍在更新*')
     }
 }
 $result = @{}
-foreach ($c in @('normal','panelLeftOpen','closeStuck','chordGuardFail','noLand','focusLostMid','listNeverComplete','fgLostAfterClick')) {
+foreach ($c in @('normal','panelLeftOpen','closeStuck','chordGuardFail','noLand','focusLostMid','listNeverComplete','resultCountChanged','fgLostAfterClick')) {
     $result[$c] = Run $c
 }
 ConvertTo-Json $result -Compress -Depth 4
@@ -434,6 +443,13 @@ test('Open-WeixinNativeSearchTarget writes via SetValue, waits for the list to l
   assert.equal(listNeverComplete.results, 0)
   assert.equal(listNeverComplete.clicks, 0)
   assert.equal(listNeverComplete.chars, 0)
+
+  const resultCountChanged = result.resultCountChanged as Record<string, unknown>
+  assert.equal(resultCountChanged.code, 'UI_CHANGED')
+  assert.equal(resultCountChanged.msgUpdating, true)
+  assert.equal(resultCountChanged.results, 2)
+  assert.equal(resultCountChanged.clicks, 0)
+  assert.equal(resultCountChanged.chars, 0)
 
   const fgLostAfterClick = result.fgLostAfterClick as Record<string, unknown>
   assert.equal(fgLostAfterClick.code, 'FOREGROUND_LOST')
@@ -858,4 +874,64 @@ test('Clear-WeixinOwnSendDraft removes only its own partial draft and never with
   assert.deepEqual(result.idChanged, { result: 'kept', backspaces: 0, left: '3' })
   assert.deepEqual(result.noFocus, { result: 'kept', backspaces: 0, left: '3' })
   assert.deepEqual(result.emptyComposer, { result: 'none', backspaces: 0, left: '0' })
+})
+
+// Test-WeixinNativeSearchListComplete：完成分组出现且子项数与上一次轮询相同才算加载完。
+const listCompleteHarness = `
+$ErrorActionPreference = 'Stop'
+[void](Add-Type -AssemblyName UIAutomationClient)
+[void](Add-Type -AssemblyName UIAutomationTypes)
+$ps1Dir = ${psString(ps1Dir)}
+. (Join-Path $ps1Dir '_common.ps1')
+. (Join-Path $ps1Dir 'native-messages.ps1')
+. (Join-Path $ps1Dir 'native-session-search.ps1')
+
+$script:WeixinSearchListLastCount = -1
+$script:listRows = @()
+
+function Start-Sleep($Milliseconds) {}
+function Get-WeixinNativeList($Session, $Id, $Class) {
+    return [pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name FindAll -Value { @($script:listRows) } -PassThru
+}
+
+function RunStep([int]$RowCount, [bool]$WithSection) {
+    $script:listRows = @()
+    if ($WithSection) { $script:listRows += , @{ Current = @{ ProcessId = 42; ClassName = 'mmui::XTableCell'; Name = '聊天记录' } } }
+    for ($i = 1; $i -lt $RowCount; $i++) {
+        $script:listRows += , @{ Current = @{ ProcessId = 42; ClassName = 'mmui::XTableCell'; Name = 'row' + $i } }
+    }
+    return [bool](Test-WeixinNativeSearchListComplete @{ Handle = [int64]100; ProcessId = [uint32]42 } 200)
+}
+
+$script:WeixinSearchListLastCount = -1
+$first = RunStep 5 $true
+$stable = RunStep 5 $true
+$script:WeixinSearchListLastCount = -1
+$growing1 = RunStep 2 $true
+$growing2 = RunStep 3 $true
+$growing3 = RunStep 3 $true
+$script:WeixinSearchListLastCount = -1
+$noSection1 = RunStep 3 $false
+$noSection2 = RunStep 3 $false
+ConvertTo-Json @{
+    firstCall = $first
+    stableWithSection = $stable
+    growing1 = $growing1
+    growing2 = $growing2
+    growing3 = $growing3
+    noSectionStable1 = $noSection1
+    noSectionStable2 = $noSection2
+} -Compress
+`
+
+test('search list completion needs the section marker and a stable child count across polls', { skip: process.platform !== 'win32' }, () => {
+  assert.deepEqual(runScript(listCompleteHarness), {
+    firstCall: false,
+    stableWithSection: true,
+    growing1: false,
+    growing2: false,
+    growing3: true,
+    noSectionStable1: false,
+    noSectionStable2: false,
+  })
 })

@@ -7,7 +7,7 @@ param(
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [string]$TargetType = 'other',
-    [ValidateSet('helper','hani')][string]$Target = 'helper',
+    [ValidateSet('helper','hani','wayne')][string]$Target = 'helper',
     [ValidateSet('none','stale_popover','context_menu','partial_unicode','setvalue_wrong','setvalue_throws','clipboard_held_input','clipboard_hijack','clipboard_held','focus_steal_chord','focus_steal_after_click')]
     [string]$Fault = 'none',
     [string]$ReceiverScript,
@@ -20,6 +20,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir 'native-session-search.ps1')
 . $Lib
 if ($Target -eq 'hani') { Set-P1TargetHani; $TargetType = 'group' }
+if ($Target -eq 'wayne') { $script:P1Target = [string]::Join('', @('W','a','y','n','e','L','u')); $TargetType = 'friend' }   # the private chat the user named for the Phase 3 send test (2026-12-04)
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext
 Install-P1Wrappers

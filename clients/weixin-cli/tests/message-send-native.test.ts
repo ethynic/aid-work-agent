@@ -37,6 +37,32 @@ $hidden = Item 'contact' 'mmui::SearchContentCellView' 'search_item_contact'
 $hidden.Current.IsOffscreen = $true
 $truncated = Item 'cont...' 'mmui::SearchContentCellView' 'search_item_contact'
 $unknown = Item '未知栏目'
+# 查询 A（other）：网络建议排在功能之前，row 2 是与目标同名的网络诱饵；功能行的
+# AutomationId 是 search_item_+其他字符（2026-12-04 真机，文件传输助手）。
+$funcRow = Item 'contact' 'mmui::XTableCell' 'search_item_transfer_assistant'
+$funcRowB = Item 'contact' 'mmui::XTableCell' 'search_item_other'
+$funcOffscreen = Item 'contact' 'mmui::XTableCell' 'search_item_off'
+$funcOffscreen.Current.IsOffscreen = $true
+$funcOtherName = Item 'contactX' 'mmui::XTableCell' 'search_item_transfer_other'
+$funcBadId = Item 'contact' 'mmui::XTableCell' 'plain_id'
+# 查询 B（friend）：联系人候选在群聊、聊天记录、同名网络诱饵之前。
+$queryB = @(
+    (Item '联系人'),
+    (Item 'contact' 'mmui::SearchContentCellView' 'search_item_contact'),
+    (Item '群聊'),
+    (Item 'contact-group-a' 'mmui::SearchContentCellView' 'search_item_contact-group-a'),
+    (Item 'contact-group-b' 'mmui::SearchContentCellView' 'search_item_contact-group-b'),
+    (Item 'contact-group-c' 'mmui::SearchContentCellView' 'search_item_contact-group-c'),
+    (Item '查看更多(42)'),
+    (Item '聊天记录'),
+    (Item 'contact 12:30' 'mmui::SearchMessageCellView'),
+    (Item 'contact 11:00' 'mmui::SearchMessageCellView'),
+    (Item '查看更多'),
+    (Item '时间'),
+    (Item '搜索网络结果'),
+    (Item 'contact'),
+    (Item '另一网页')
+)
 ConvertTo-Json @{
     unambiguous=Pick @($recent,$person,$groups,$more,$history,(Item 'contact' 'mmui::SearchMessageCellView' 'history-match'),$web,(Item 'contact'))
     duplicate=Pick @($recent,$person,$contacts,$person,$web)
@@ -54,6 +80,14 @@ ConvertTo-Json @{
     summaryIncompleteRecent=Pick @($recent,$person) -TargetType 'group' -VerifyGroupCandidate
     summaryPerson=Pick @($contacts,$person,$web) -TargetType 'group' -VerifyGroupCandidate
     summaryTwoGroups=Pick @($groups,$person,$person,$web) -TargetType 'group' -VerifyGroupCandidate
+    otherFunctionRow=Pick @((Item '搜索网络结果'),(Item 'contact'),(Item '功能'),$funcRow) -TargetType 'other'
+    webDecoyOnly=Pick @((Item '搜索网络结果'),(Item 'contact'),(Item '另一网页')) -TargetType 'other'
+    queryBFriend=Pick $queryB -TargetType 'friend'
+    twoFunctionRows=Pick @((Item '功能'),$funcRow,$funcRowB) -TargetType 'other'
+    offscreenFunctionRow=Pick @((Item '功能'),$funcOffscreen) -TargetType 'other'
+    functionRowWrongType=Pick @((Item '功能'),$funcRow) -TargetType 'friend'
+    functionRowBadId=Pick @((Item '功能'),$funcBadId) -TargetType 'other'
+    longerNameFunction=Pick @((Item '功能'),$funcOtherName) -TargetType 'other'
 } -Compress
 `
   const result = spawnSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' })
@@ -62,7 +96,7 @@ ConvertTo-Json @{
     unambiguous: 'search_item_contact',
     duplicate: 'TARGET_AMBIGUOUS',
     moreContacts: 'TARGET_AMBIGUOUS',
-    noCompletionBoundary: 'UI_CHANGED',
+    noCompletionBoundary: 'search_item_contact',
     sendKnownGroup: 'search_item_contact',
     summaryKnownGroup: 'search_item_contact',
     summaryUniqueRecent: 'search_item_contact',
@@ -72,9 +106,17 @@ ConvertTo-Json @{
     summaryOffscreenCandidate: 'TARGET_AMBIGUOUS',
     summaryMoreRecent: 'TARGET_AMBIGUOUS',
     summaryUnknownSection: 'TARGET_AMBIGUOUS',
-    summaryIncompleteRecent: 'UI_CHANGED',
+    summaryIncompleteRecent: 'search_item_contact',
     summaryPerson: 'TARGET_NOT_FOUND',
     summaryTwoGroups: 'TARGET_AMBIGUOUS',
+    otherFunctionRow: 'search_item_transfer_assistant',
+    webDecoyOnly: 'TARGET_NOT_FOUND',
+    queryBFriend: 'search_item_contact',
+    twoFunctionRows: 'TARGET_AMBIGUOUS',
+    offscreenFunctionRow: 'TARGET_AMBIGUOUS',
+    functionRowWrongType: 'TARGET_AMBIGUOUS',
+    functionRowBadId: 'TARGET_AMBIGUOUS',
+    longerNameFunction: 'TARGET_NOT_FOUND',
   })
 })
 
