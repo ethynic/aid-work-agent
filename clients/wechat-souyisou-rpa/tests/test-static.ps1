@@ -672,6 +672,7 @@ try {
         found_result=[pscustomobject]@{
             matched=$true;person_name='王承展';mobile='18511597486'
             evidence_quote=$semanticEvidence;confidence=1.0;reason='llm_semantic_binding'
+            phone_type='mobile';normalized_phone='18511597486'
         }
     }
     $extractScript = Join-Path $PSScriptRoot '..\scripts\extract-mobile.ps1'
@@ -680,7 +681,25 @@ try {
     Assert ($LASTEXITCODE -eq 0) 'encrypted LLM found result extraction exits zero'
     $semanticResult = $semanticOutput | ConvertFrom-Json
     Assert ($semanticResult.matched -eq $true -and
-        $semanticResult.mobile -eq '18511597486') 'helper preserves validated LLM semantic binding'
+        $semanticResult.mobile -eq '18511597486' -and
+        $semanticResult.phone_type -eq 'mobile') 'helper preserves validated LLM semantic binding'
+    $landlineEvidence = '秘书处联系人王承展 电话（010）1234 5678'
+    $landlineArtifact = Protect-EvidenceArtifact $artifactDir @{
+        kind='collect_result';status='found'
+        records=@([pscustomobject]@{text=$landlineEvidence;ocr_text=$null})
+        found_result=[pscustomobject]@{
+            matched=$true;person_name='王承展';mobile='（010）1234 5678'
+            evidence_quote=$landlineEvidence;confidence=1.0;reason='llm_landline_binding'
+            phone_type='landline';normalized_phone='010-12345678'
+        }
+    }
+    $landlineOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $extractScript `
+        -ArtifactPath $landlineArtifact.artifact_ref -AssociationName '测试协会' -PersonName '王承展'
+    Assert ($LASTEXITCODE -eq 0) 'encrypted landline found result extraction exits zero'
+    $landlineResult = $landlineOutput | ConvertFrom-Json
+    Assert ($landlineResult.matched -eq $true -and
+        $landlineResult.mobile -eq '010-12345678' -and
+        $landlineResult.phone_type -eq 'landline') 'helper outputs normalized landline with phone type'
 } finally {
     if (Test-Path -LiteralPath $artifactDir) { Remove-Item -LiteralPath $artifactDir -Recurse -Force }
 }
@@ -993,6 +1012,86 @@ Assert (
     ([regex]::Matches($entryText,'& \$assertWorkBudget 60000')).Count -ge 4 -and
     $entryText -match "'FOREGROUND_LOST','WECHAT_WORK_TIMEOUT'"
 ) 'blocking open judge and OCR calls reserve their timeout plus cleanup minute'
+# ---- 座机降级（手机优先，无手机用座机）：共享工具、判定与主流程契约 ----
+Assert ((Get-LandlineCandidates '办公室 010-12345678，传真 010-87654321').Count -eq 2) 'landline extraction finds both numbers'
+Assert ((Get-LandlineCandidates '热线 400-1234567').Count -eq 0) 'hotline numbers never match the landline pattern'
+Assert ((Get-LandlineCandidates '成立于2026-12-04').Count -eq 0) 'date strings never match the landline pattern'
+Assert ((ConvertTo-NormalizedLandline '（010）1234 5678') -eq '010-12345678') 'fullwidth parenthesized area normalizes'
+Assert ((ConvertTo-NormalizedLandline '(021) 12345678') -eq '021-12345678') 'ascii parenthesized area normalizes'
+Assert ((ConvertTo-NormalizedLandline '010 12345678') -eq '010-12345678') 'space after area code normalizes'
+Assert ((ConvertTo-NormalizedLandline '0571-1234567') -eq '0571-1234567') 'seven digit host keeps its area normalization'
+Assert ((ConvertTo-NormalizedLandline '0571-88888888 转 801') -eq '0571-88888888转801') 'chinese extension normalizes'
+Assert ((ConvertTo-NormalizedLandline '0571-88888888-801') -eq '0571-88888888转801') 'hyphen extension normalizes'
+Assert ((ConvertTo-NormalizedLandline '0571-88888888 ext.801') -eq '0571-88888888转801') 'ext extension normalizes'
+Assert ((ConvertTo-NormalizedLandline '0571-88888888分机801') -eq '0571-88888888转801') 'fenji extension normalizes'
+Assert ($null -eq (ConvertTo-NormalizedLandline '021-6666666')) 'two digit area requires eight digit host'
+Assert ($null -eq (ConvertTo-NormalizedLandline '010-1234567')) '010 requires eight digit host'
+Assert ($null -eq (ConvertTo-NormalizedLandline '12345678')) 'bare seven digit number has no area code'
+Assert ($null -eq (ConvertTo-NormalizedLandline '13812345678')) 'mobile numbers are never landlines'
+Assert ($null -eq (ConvertTo-NormalizedLandline '800-1234567')) '800 hotline is not a landline'
+Assert ((Get-ContactPhoneType '138 1234-5678') -eq 'mobile') 'separator spaced mobile is classified as mobile'
+Assert ((Get-ContactPhoneType '（010）1234 5678') -eq 'landline') 'landline is classified as landline'
+Assert ($null -eq (Get-ContactPhoneType '400-1234567')) 'hotline has no contact phone type'
+Assert ((ConvertTo-NormalizedContactPhone '185 1159-7486') -eq '18511597486') 'contact phone normalizes mobile to digits'
+Assert ((ConvertTo-NormalizedContactPhone '0571-88888888 转 801') -eq '0571-88888888转801') 'contact phone normalizes landline with extension'
+Assert ($null -eq (ConvertTo-NormalizedContactPhone 'not-a-phone')) 'contact phone rejects junk'
+$landlineHitJudge = [pscustomobject]@{
+    matched=$true;person_name='王承展';mobile='010-12345678'
+    evidence_quote='秘书处电话 010-12345678，联系人王承展';confidence=1.0;reason='llm_landline'
+}
+Assert (Test-JudgeResult $landlineHitJudge '秘书处电话 010-12345678，联系人王承展' '王承展') 'verbatim landline hit passes judge validation'
+Assert (-not (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='010-87654321';evidence_quote='秘书处电话 010-87654321';confidence=1.0;reason='llm'}) '秘书处电话 010-12345678' '王承展')) 'landline absent from evidence is rejected'
+Assert (-not (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='010-12345678';evidence_quote='传真：010-12345678 王承展';confidence=1.0;reason='llm'}) '传真：010-12345678 王承展' '王承展')) 'fax-labeled landline evidence is rejected'
+Assert (-not (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='010-12345678';evidence_quote='Fax: 010-12345678 王承展';confidence=1.0;reason='llm'}) 'Fax: 010-12345678 王承展' '王承展')) 'fax keyword case-insensitively rejects landline evidence'
+Assert (-not (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='010-12345678';evidence_quote='FAX: 010-12345678 王承展';confidence=1.0;reason='llm'}) 'FAX: 010-12345678 王承展' '王承展')) 'uppercase FAX evidence quote rejects landline hit'
+$normalizedLandlineJudge = [pscustomobject]@{
+    matched=$true;person_name='王承展';mobile='010-12345678'
+    evidence_quote='秘书处联系人王承展 电话（010）1234 5678';confidence=1.0;reason='llm_landline_normalized'
+}
+Assert (Test-JudgeResult $normalizedLandlineJudge '秘书处联系人王承展 电话（010）1234 5678' '王承展') 'landline accepted when normalized value matches evidence layout variants'
+Assert (-not (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='021-88888888';evidence_quote='王承展 电话（010）1234 5678';confidence=1.0;reason='llm'}) '秘书处联系人王承展 电话（010）1234 5678' '王承展')) 'landline that normalizes outside evidence is rejected'
+$faxUpperClauseJudge = Invoke-DeterministicJudge '王承展 FAX 010-12345678' '王承展'
+Assert (-not $faxUpperClauseJudge.matched) 'uppercase fax clause never binds deterministically'
+Assert (Test-JudgeResult ([pscustomobject]@{matched=$true;person_name='王承展';mobile='18511597486';evidence_quote='手机18511597486 王承展';confidence=1.0;reason='llm'}) '手机18511597486 王承展' '王承展') 'mobile judge validation is unchanged'
+$bothPhonesJudge = Invoke-DeterministicJudge '王承展 手机 13912345678；电话 010-12345678' '王承展'
+Assert ($bothPhonesJudge.matched -and
+    $bothPhonesJudge.reason -eq 'deterministic_same_clause' -and
+    $bothPhonesJudge.phone_type -eq 'mobile') 'deterministic judge prefers mobile when both phones are present'
+$landlineClauseJudge = Invoke-DeterministicJudge '秘书处联系人王承展 电话 010-12345678' '王承展'
+Assert ($landlineClauseJudge.matched -and
+    $landlineClauseJudge.reason -eq 'deterministic_same_clause_landline' -and
+    $landlineClauseJudge.phone_type -eq 'landline' -and
+    $landlineClauseJudge.normalized_phone -eq '010-12345678') 'same clause landline binds deterministically with normalization'
+Assert (-not (Invoke-DeterministicJudge '王承展 传真 010-12345678' '王承展').matched) 'fax clause never binds deterministically'
+Assert (-not (Invoke-DeterministicJudge '王承展 总机 010-12345678' '王承展').matched) 'switchboard clause never binds deterministically'
+$landlineOnlyJudge = Invoke-EvidenceJudge '秘书处联系人王承展 电话 010-12345678' '协会' '王承展' $null
+Assert ($landlineOnlyJudge.matched -and
+    $landlineOnlyJudge.reason -eq 'deterministic_same_clause_landline' -and
+    $landlineOnlyJudge.phone_type -eq 'landline') 'evidence judge no longer short-circuits on landline-only evidence'
+$annotatedMobileJudge = Invoke-EvidenceJudge '王承展 18511597486' '协会' '王承展' $null
+Assert ($annotatedMobileJudge.matched -and
+    $annotatedMobileJudge.phone_type -eq 'mobile' -and
+    $annotatedMobileJudge.normalized_phone -eq '18511597486') 'evidence judge annotates mobile hits with phone type'
+$extractScriptText = Get-Content -LiteralPath (Join-Path $root 'scripts\extract-mobile.ps1') -Encoding UTF8 -Raw
+Assert ($extractScriptText -match 'normalized_phone' -and
+    $extractScriptText -match 'phone_type=') 'extract-mobile outputs normalized phone and phone type'
+Assert (-not (($extractScriptText -split '\r?\n') | Where-Object { $_ -match 'matched=\$true' -and $_ -match '\bmobile=\[string\]\$judge\.mobile\b' })) 'extract-mobile never echoes raw evidence spelling as the result'
+Assert ($entryText -match '\$landlineJudge = \$null') 'collect tracks a held landline fallback judge'
+Assert ($entryText -match '(?s)if \(\[string\]\$listJudge\.phone_type -eq ''landline''\).*?\$landlineJudge = \$listJudge') 'list landline hit is held as fallback instead of exiting'
+Assert ($entryText -match '\$effectiveJudge = if \(\$foundJudge\) \{ \$foundJudge \} else \{ \$landlineJudge \}' -and
+    $entryText -match 'Get-WeixinCollectStatus\s+`\s*\$effectiveJudge' -and
+    $entryText -match 'found_result=if\(\$effectiveJudge\)\{\$effectiveJudge\}else\{\$null\}'
+) 'final collect result prefers the mobile hit and falls back to the held landline'
+Assert ($entryText -match 'phone_type=\$\(if\(\$effectiveJudge\)') 'collect done diag reports phone type'
+foreach ($diagLine in @($entryText -split '\r?\n' | Where-Object { $_ -match 'wechat_diag\.log' })) {
+    Assert ($diagLine -notmatch '\$point\.name|point_name') 'plaintext diag log never carries the locating point name'
+}
+$cliScriptsDir = Join-Path (Split-Path -Parent $root) 'association-client-cli\scripts'
+foreach ($scriptName in @('wechat-souyisou.ps1','wechat-souyisou-lib.ps1','extract-mobile.ps1')) {
+    $rpaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root ('scripts\' + $scriptName))).Hash
+    $cliHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $cliScriptsDir $scriptName)).Hash
+    Assert ($rpaHash -eq $cliHash) "dev and packaged script copies stay byte identical: $scriptName"
+}
 $assertionCount = ([regex]::Matches(
     (Get-Content -Raw -LiteralPath $PSCommandPath), '(?m)^Assert\s')).Count
 Write-Output (@{ok=$true;tests=$assertionCount} | ConvertTo-Json -Compress)

@@ -5,6 +5,9 @@ $script:WeixinPluginRoot = if ($env:APPDATA) {
 } else { $null }
 $script:WeixinTitle = [string]([char]0x5FAE) + [char]0x4FE1
 $script:MobilePattern = '(?<!\d)1[3-9]\d{9}(?!\d)'
+# 带中国大陆区号的固定电话（可带分机）；Python 侧
+# association_profile_extractor._LANDLINE_RE 必须与这里是同一条正则字符串。
+$script:LandlinePattern = '(?<!\d)\(?(0(?:10|2[0-57-9]|[3-9]\d{2}))\)?[\s\-]?(\d{7,8}|\d{3,4}[\s\-]\d{4})(?:\s*(?:转|ext\.?|分机|-)\s*(\d{1,6}))?(?!\d)'
 
 function Test-WeixinExecutablePath {
     param([string]$Path)
@@ -473,6 +476,59 @@ function Get-MobileCandidates {
     @([regex]::Matches($Text, $script:MobilePattern) | ForEach-Object Value | Select-Object -Unique)
 }
 
+function Get-LandlineCandidates {
+    param([AllowEmptyString()][string]$Text)
+    @([regex]::Matches($Text, $script:LandlinePattern) | ForEach-Object Value | Select-Object -Unique)
+}
+
+function ConvertTo-NormalizedLandline {
+    param([AllowEmptyString()][string]$Value)
+    # 全角括号/连字符/全角空格转半角后整体匹配座机正则；010/02x 区号要求
+    # 8 位主机号，0[3-9]xx 区号允许 7 或 8 位主机号。不合法返回 $null。
+    $text = $Value.Trim()
+    $text = $text.Replace([string][char]0xFF08, '(').Replace([string][char]0xFF09, ')')
+    $text = $text.Replace([string][char]0xFF0D, '-').Replace([string][char]0x3000, ' ')
+    $match = [regex]::Match($text, ('^(?:' + $script:LandlinePattern + ')$'))
+    if (-not $match.Success) { return $null }
+    $area = $match.Groups[1].Value
+    $hostDigits = [regex]::Replace($match.Groups[2].Value, '\D', '')
+    $extension = $match.Groups[3].Value
+    if ($area -match '^(?:0(?:10|2[0-57-9]))$') {
+        if ($hostDigits.Length -ne 8) { return $null }
+    } elseif ($hostDigits.Length -notin @(7, 8)) { return $null }
+    $normalized = "$area-$hostDigits"
+    if ($extension) { $normalized += "转$extension" }
+    return $normalized
+}
+
+function Get-ContactPhoneType {
+    param([AllowEmptyString()][string]$Value)
+    # 手机判定先去空白/连字符（与 Python is_valid_mobile 同口径），再试座机。
+    $trimmed = $Value.Trim()
+    $stripped = [regex]::Replace($trimmed, '[\s\-－]', '')
+    if ($stripped -match ('^(?:' + $script:MobilePattern + ')$')) { return 'mobile' }
+    if ($null -ne (ConvertTo-NormalizedLandline $trimmed)) { return 'landline' }
+    return $null
+}
+
+function ConvertTo-NormalizedContactPhone {
+    param([AllowEmptyString()][string]$Value)
+    $trimmed = $Value.Trim()
+    $stripped = [regex]::Replace($trimmed, '[\s\-－]', '')
+    if ($stripped -match ('^(?:' + $script:MobilePattern + ')$')) { return $stripped }
+    return ConvertTo-NormalizedLandline $trimmed
+}
+
+function Add-ContactPhoneKind([object]$Result) {
+    # 给已通过证据校验的命中结果补 phone_type/normalized_phone；mobile 属性
+    # 保持证据原文写法不变（extract-mobile.ps1 还要拿它与证据逐字比对）。
+    $phoneType = Get-ContactPhoneType ([string]$Result.mobile)
+    $Result | Add-Member -NotePropertyName phone_type -NotePropertyValue $phoneType -Force
+    $Result | Add-Member -NotePropertyName normalized_phone -NotePropertyValue (
+        ConvertTo-NormalizedContactPhone ([string]$Result.mobile)) -Force
+    return $Result
+}
+
 function Test-JudgeResponseSchema {
     param([object]$Result)
     if (-not $Result -or -not ($Result.matched -is [bool])) { return $false }
@@ -495,14 +551,31 @@ function Test-JudgeResult {
     if (-not (Test-JudgeResponseSchema $Result) -or $Result.matched -ne $true) { return $false }
     if ([string]$Result.person_name -ne $PersonName) { return $false }
     $mobile = [string]$Result.mobile
-    if (-not $mobile -or $Evidence.IndexOf($mobile, [StringComparison]::Ordinal) -lt 0) { return $false }
-    if ((Get-MobileCandidates $Evidence) -notcontains $mobile) { return $false }
+    if (-not $mobile) { return $false }
+    if ((Get-MobileCandidates $Evidence) -contains $mobile) { return $true }
+    $normalized = ConvertTo-NormalizedLandline $mobile
+    if ($null -eq $normalized) { return $false }
+    # 座机：LLM 可能改写括号/空格/连字符等排版，按标准化值与证据中的座机候选比对；
+    # 仍必须出现在证据里，不允许编造。证据先做与 ConvertTo-NormalizedLandline
+    # 一致的全角→半角归一，否则（010）这类全角排版圈不到候选。
+    $comparableEvidence = $Evidence.Replace([string][char]0xFF08, '(').Replace([string][char]0xFF09, ')').Replace([string][char]0xFF0D, '-').Replace([string][char]0x3000, ' ')
+    $evidenceNumbers = @(Get-LandlineCandidates $comparableEvidence |
+        ForEach-Object { ConvertTo-NormalizedLandline $_ })
+    if ($normalized -notin $evidenceNumbers) { return $false }
+    if (([string]$Result.evidence_quote) -match '传真|(?i:fax)') { return $false }
     return $true
 }
 
 function Invoke-DeterministicJudge {
     param([string]$Evidence, [string]$PersonName)
-    if (-not @(Get-MobileCandidates $Evidence).Count -or $Evidence.IndexOf($PersonName, [StringComparison]::Ordinal) -lt 0) {
+    # 手机优先：无任何手机/座机候选、或证据不含目标姓名时短路。
+    if (
+        (
+            -not @(Get-MobileCandidates $Evidence).Count -and
+            -not @(Get-LandlineCandidates $Evidence).Count
+        ) -or
+        $Evidence.IndexOf($PersonName, [StringComparison]::Ordinal) -lt 0
+    ) {
         return [pscustomobject]@{ matched = $false; reason = 'name_or_mobile_absent' }
     }
     foreach ($line in ($Evidence -split '\r?\n')) {
@@ -522,7 +595,36 @@ function Invoke-DeterministicJudge {
                     matched = $true; person_name = $PersonName
                     mobile = $binding.Groups['mobile'].Value
                     evidence_quote = $clause; confidence = 1.0
-                    reason = 'deterministic_same_clause'
+                    reason = 'deterministic_same_clause'; phone_type = 'mobile'
+                }
+            }
+        }
+    }
+    # 第二遍：座机绑定（手机优先未命中时才尝试）。传真/总机/热线子句跳过。
+    $landlineBinding = [regex]::New(
+        '^(?:\s|[:：,，()（）-]|联系电话|联系手机|手机号码|手机号|手机|电话|座机|办公室|秘书处){0,16}(?<landline>' +
+        $script:LandlinePattern + ')(?:\D|$)'
+    )
+    foreach ($line in ($Evidence -split '\r?\n')) {
+        foreach ($clause in ($line -split '[;；]')) {
+            if ($clause -match '传真|(?i:fax)|总机|热线') { continue }
+            $nameIndex = $clause.IndexOf($PersonName, [StringComparison]::Ordinal)
+            if ($nameIndex -lt 0 -or $clause.Length -gt 160) { continue }
+            $prefix = $clause.Substring(0, $nameIndex)
+            if ($prefix -match '[\p{IsCJKUnifiedIdeographs}]{2,4}[、,，]\s*$') { continue }
+            $afterName = $clause.Substring($nameIndex + $PersonName.Length)
+            $binding = $landlineBinding.Match($afterName)
+            if ($binding.Success) {
+                $raw = $binding.Groups['landline'].Value
+                $normalized = ConvertTo-NormalizedLandline $raw
+                if ($null -ne $normalized) {
+                    return [pscustomobject]@{
+                        matched = $true; person_name = $PersonName
+                        mobile = $raw
+                        evidence_quote = $clause; confidence = 1.0
+                        reason = 'deterministic_same_clause_landline'
+                        phone_type = 'landline'; normalized_phone = $normalized
+                    }
                 }
             }
         }
@@ -535,7 +637,12 @@ function Invoke-EvidenceJudge {
         [string]$Evidence, [string]$AssociationName, [string]$PersonName,
         [AllowNull()][scriptblock]$Judge
     )
-    if (-not $Judge -and -not @(Get-MobileCandidates $Evidence).Count) {
+    # 无外部 judge 且证据既无手机也无座机候选时短路（reason 保留旧码以兼容审计）。
+    if (
+        -not $Judge -and
+        -not @(Get-MobileCandidates $Evidence).Count -and
+        -not @(Get-LandlineCandidates $Evidence).Count
+    ) {
         return [pscustomobject]@{ matched = $false; reason = 'no_mobile_candidate' }
     }
     try {
@@ -558,7 +665,9 @@ function Invoke-EvidenceJudge {
         return [pscustomobject]@{ matched = $false; inconclusive = $true; reason = 'judge_schema_rejected' }
     }
     if ($Judge -and $result.matched -eq $false) { return $result }
-    if (Test-JudgeResult $result $Evidence $PersonName) { return $result }
+    if (Test-JudgeResult $result $Evidence $PersonName) {
+        return (Add-ContactPhoneKind $result)
+    }
     if ($Judge -and $result.matched -eq $true) {
         return [pscustomobject]@{ matched = $false; inconclusive = $true; reason = 'judge_evidence_rejected' }
     }
@@ -688,6 +797,8 @@ function Unprotect-EvidenceArtifact {
 function Get-RedactedSummary {
     param([AllowEmptyString()][string]$Text)
     $redacted = [regex]::Replace($Text, $script:MobilePattern, '1**********')
+    # 座机保留区号，主机号打码（含分机整体替换）。
+    $redacted = [regex]::Replace($redacted, $script:LandlinePattern, '$1-********')
     if ($redacted.Length -gt 160) { $redacted = $redacted.Substring(0, 160) }
     $redacted
 }

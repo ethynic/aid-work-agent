@@ -26,7 +26,10 @@ from src.services.association_batch_enrichment import (
     parse_association_input,
     write_enrichment_workbook,
 )
-from src.services.association_profile_extractor import _parse_json_object
+from src.services.association_profile_extractor import (
+    _parse_json_object,
+    redact_contact_phones,
+)
 from src.services.llm_usage_meter import (
     TokenUsage,
     install_usage_recorder,
@@ -59,11 +62,7 @@ def _stage_progress_fraction(stage: str) -> float:
 
 
 def redact_sensitive(text: object) -> str:
-    value = str(text or "")
-    return _MOBILE_RE.sub(
-        lambda match: f"{match.group()[:3]}****{match.group()[-4:]}",
-        value,
-    )[:500]
+    return redact_contact_phones(str(text or ""))[:500]
 
 
 def _evidence_identity(value: object) -> str:

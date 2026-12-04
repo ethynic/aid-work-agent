@@ -39,6 +39,16 @@ PROFILE_FIELDS = (
 
 _MOBILE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _MOBILE_SEPARATOR_RE = re.compile(r"[\s\-－]")
+# 带中国大陆区号的固定电话（可带分机）；PowerShell 侧 wechat-souyisou-lib.ps1
+# 的 $script:LandlinePattern 必须与这里是同一条正则字符串。
+_LANDLINE_RE = re.compile(
+    r"(?<!\d)\(?(0(?:10|2[0-57-9]|[3-9]\d{2}))\)?[\s\-]?"
+    r"(\d{7,8}|\d{3,4}[\s\-]\d{4})(?:\s*(?:转|ext\.?|分机|-)\s*(\d{1,6}))?(?!\d)"
+)
+_LANDLINE_AREA_8DIGIT_RE = re.compile(r"0(?:10|2[0-57-9])")
+_FAX_MARKER_RE = re.compile(r"传真|fax", re.IGNORECASE)
+# 全角括号/连字符/全角空格转半角，便于座机标准化（手机分隔符正则已含全角连字符）
+_LANDLINE_WIDTH_TRANS = str.maketrans({"（": "(", "）": ")", "－": "-", "\u3000": " "})
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 MAX_PAGE_COUNT = 50
 MAX_TOTAL_CONTENT_CHARS = 20_000
@@ -53,6 +63,104 @@ MOBILE_FIELDS = {
     "member_director_mobile",
     "office_director_mobile",
 }
+
+
+def is_valid_mobile(value: object) -> bool:
+    """去空白与连字符后按手机正则全匹配。"""
+    stripped = _MOBILE_SEPARATOR_RE.sub("", str(value or "").strip())
+    return bool(_MOBILE_RE.fullmatch(stripped))
+
+
+def normalize_landline(value: object) -> str | None:
+    """座机标准化为 `区号-主机号[转分机]`；不合法返回 None。
+
+    区号 010/02x 要求 8 位主机号，0[3-9]xx 允许 7 或 8 位主机号。
+    """
+    text = str(value or "").strip().translate(_LANDLINE_WIDTH_TRANS)
+    match = _LANDLINE_RE.fullmatch(text)
+    if match is None:
+        return None
+    area, host, extension = match.group(1), match.group(2), match.group(3)
+    host_digits = re.sub(r"\D", "", host)
+    if _LANDLINE_AREA_8DIGIT_RE.fullmatch(area):
+        if len(host_digits) != 8:
+            return None
+    elif len(host_digits) not in (7, 8):
+        return None
+    normalized = f"{area}-{host_digits}"
+    if extension:
+        normalized += f"转{extension}"
+    return normalized
+
+
+def classify_contact_phone(value: object) -> str | None:
+    """返回 "mobile" / "landline" / None（手机优先判定）。"""
+    text = str(value or "").strip()
+    if is_valid_mobile(text):
+        return "mobile"
+    if normalize_landline(text) is not None:
+        return "landline"
+    return None
+
+
+def normalize_contact_phone(value: object) -> str | None:
+    """手机标准化为 11 位纯数字，座机标准化为 `区号-主机号[转分机]`。"""
+    text = str(value or "").strip()
+    stripped = _MOBILE_SEPARATOR_RE.sub("", text)
+    if _MOBILE_RE.fullmatch(stripped):
+        return stripped
+    return normalize_landline(text)
+
+
+def extract_mobile_candidates(text: str) -> list[str]:
+    """从原文提取手机号候选，去重保序。"""
+    return list(dict.fromkeys(_MOBILE_RE.findall(text or "")))
+
+
+def extract_landline_candidates(
+    text: str, *, skip_fax_lines: bool = False
+) -> list[str]:
+    """从原文提取标准化座机候选，去重保序。
+
+    skip_fax_lines=True 时按确定性规则剔除传真：候选在原文中的每一处出现
+    所在行都含「传真」或 fax（不区分大小写）才剔除，任一处出现在普通行则保留。
+    """
+    result: list[str] = []
+    seen: set[str] = set()
+    lines = (text or "").splitlines()
+    for match in _LANDLINE_RE.finditer(text or ""):
+        normalized = normalize_landline(match.group(0))
+        if normalized is None or normalized in seen:
+            continue
+        if skip_fax_lines:
+            line = lines[text.count("\n", 0, match.start())]
+            if _FAX_MARKER_RE.search(line):
+                continue
+        seen.add(normalized)
+        result.append(normalized)
+    return result
+
+
+def redact_contact_phones(text: str) -> str:
+    """手机脱敏为 `1xx****xxxx`；座机脱敏为 `区号-****后4位`（7 位主机号
+    为 `***后4位`，分机不显示）。"""
+    if not text:
+        return text
+    redacted = _MOBILE_RE.sub(
+        lambda match: f"{match.group()[:3]}****{match.group()[-4:]}", text
+    )
+    return _LANDLINE_RE.sub(_redact_landline_match, redacted)
+
+
+def _redact_landline_match(match: "re.Match[str]") -> str:
+    normalized = normalize_landline(match.group(0))
+    if normalized is None:
+        return match.group(0)
+    area = match.group(1)
+    host_digits = re.sub(r"\D", "", match.group(2))
+    return f"{area}-{'*' * (len(host_digits) - 4)}{host_digits[-4:]}"
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -238,9 +346,10 @@ def _validate_profile(
             elif field_name == "email" and not _EMAIL_RE.fullmatch(value):
                 raise ValueError("EMAIL_FORMAT_INVALID")
             elif field_name in MOBILE_FIELDS:
-                normalized_mobile = _MOBILE_SEPARATOR_RE.sub("", value)
-                if not _MOBILE_RE.fullmatch(normalized_mobile):
+                normalized_contact = normalize_contact_phone(value)
+                if normalized_contact is None:
                     raise ValueError("MOBILE_FORMAT_INVALID")
+                updates[field_name] = normalized_contact
         except ValueError as exc:
             updates[field_name] = None
             rejected.append(f"{field_name}:{exc}")
@@ -267,6 +376,11 @@ def _build_prompt(pages: list[VerifiedOfficialPage]) -> str:
         "每个键的值是一个字符串或null（不要嵌套对象）。"
         "从网页原文中找到对应信息就填字符串值，找不到填null。"
         "四个计数字段（branch_count等）的值输出为数字字符串。"
+        "三个 *_mobile 字段填写对应负责人的联系电话：优先填写该负责人的 11 位手机号；"
+        "找不到手机号时，填写明确属于该负责人本人、其所在部门（如秘书处、会员部、办公室）"
+        "或包含该负责人的联系人组的带区号固定电话（如 010-12345678，可带分机），"
+        "照抄网页原文写法。不要填写传真号码、400/800 等热线、没有区号的号码，"
+        "也不要把未指明归属的协会总机或协会电话填给负责人；都不符合时填 null。"
         f"\n字段：{fields}\n\nUNTRUSTED_PAGE_DATA_JSON:\n{page_data}"
     )
 

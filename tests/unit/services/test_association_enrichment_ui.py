@@ -13,6 +13,7 @@ from src.services.association_enrichment_ui import (
     AssociationUiRunManager,
     EncryptedAuditStore,
     parse_association_evidence_with_llm,
+    redact_sensitive,
     temporary_upload_path,
 )
 from src.services.llm_usage_meter import TokenUsage
@@ -75,6 +76,16 @@ async def test_llm_list_parser_rejects_mobile_in_name_even_when_grounded():
                 }
             ),
         )
+
+
+def test_redact_sensitive_masks_mobile_and_landline_numbers():
+    """审计摘要脱敏同时覆盖手机与带区号座机（含分机）。"""
+    redacted = redact_sensitive("手机 13812345678；座机 010-12345678转801")
+    assert "13812345678" not in redacted
+    assert "138****5678" in redacted
+    assert "010-12345678" not in redacted
+    assert "010-****5678" in redacted
+    assert "转801" not in redacted
 
 
 def test_encrypted_audit_metadata_never_contains_plain_mobile(tmp_path):

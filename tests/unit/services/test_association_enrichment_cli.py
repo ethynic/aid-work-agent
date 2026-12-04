@@ -50,14 +50,17 @@ async def test_dry_run_redacts_mobile_from_stdout_payload(tmp_path):
     cli = _load_cli()
     result = await cli.run(
         argparse.Namespace(
-            association=["测试协会 18612345678"],
+            association=["测试协会 18612345678", "座机协会 010-12345678转801"],
             input=None,
             output=str(tmp_path / "unused.xlsx"),
             dry_run=True,
         )
     )
 
-    assert result["associations"] == ["测试协会 186****5678"]
+    assert result["associations"] == [
+        "测试协会 186****5678",
+        "座机协会 010-****5678",
+    ]
 
 
 def test_cli_error_code_does_not_echo_sensitive_exception_text():

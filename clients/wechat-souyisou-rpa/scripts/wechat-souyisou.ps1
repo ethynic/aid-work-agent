@@ -463,7 +463,7 @@ public static class WechatSouyisouWin32 {
         $readySamples = 0
         $text = ''
         $html = ''
-        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect START: command=$Command query='$query' person=$PersonName assoc=$AssociationName"
+        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect START: command=$Command person=$PersonName assoc=$AssociationName"
         do {
             & $assertWorkBudget 60000
             Start-Sleep -Milliseconds 500
@@ -490,7 +490,7 @@ public static class WechatSouyisouWin32 {
             [DateTimeOffset]::UtcNow -lt $readyDeadline
         )
         if ($readySamples -lt 2) {
-            # 区分两种"列表不就绪"：结果页已正常加载（栏目标记齐全）但人名不在
+            # 区分两种“列表不就绪”：结果页已正常加载（栏目标记齐全）但人名不在
             # 列表里 → 确定搜过了没有，返回 not_found（上层不重试，避免同一个人
             # 白搜第二遍）；只有页面真没加载出来（无栏目标记）才返回 inconclusive
             # 交由上层重试兜住偶发焦点/加载问题。
@@ -501,10 +501,10 @@ public static class WechatSouyisouWin32 {
                 Where-Object { $candidateLines -contains $_ }).Count
             $pageLoaded = $markerMatches -ge 3
             $waitOutcome = if ($pageLoaded) { 'not_found' } else { 'inconclusive' }
-            Add-Content -Path "$env:TEMP\wechat_diag.log" -Value ("[{0}] collect search_wait {1}: readySamples={2} last_candidate_len={3} person_in_candidate={4} page_loaded={5} query='{6}' person={7} assoc={8}" -f `
+            Add-Content -Path "$env:TEMP\wechat_diag.log" -Value ("[{0}] collect search_wait {1}: readySamples={2} last_candidate_len={3} person_in_candidate={4} page_loaded={5} person={6} assoc={7}" -f `
                 [DateTimeOffset]::Now.ToString('HH:mm:ss'), $waitOutcome, $readySamples,
                 $candidateText.Length, [bool]$candidateText.Contains($PersonName),
-                $pageLoaded, $query, $PersonName, $AssociationName)
+                $pageLoaded, $PersonName, $AssociationName)
             $artifact=Protect-EvidenceArtifact $ArtifactDirectory @{
                 kind='result_page_unbounded';association_name=$AssociationName
                 person_name=$PersonName;text='';links=@();input_verified=[bool]$inputVerified
@@ -514,8 +514,7 @@ public static class WechatSouyisouWin32 {
                 kind='collect_result';status=$waitOutcome;checked=0;failures=1
                 list_artifact_id=$artifact.artifact_id;records=@([pscustomobject]@{
                     stage='list_judge';reason='list_text_unavailable';text_length=0
-                    page_loaded=$pageLoaded
-                });found_result=$null;captured_at=[DateTimeOffset]::Now.ToString('o')
+                });page_loaded=$pageLoaded;found_result=$null;captured_at=[DateTimeOffset]::Now.ToString('o')
             }
             $stage='cleanup';$sessionCleanupAttempted=$true
             $cleanupResult=Complete-WeixinPluginSession `
@@ -530,6 +529,9 @@ public static class WechatSouyisouWin32 {
         $stage = 'copy'
         $links = @(Get-CfHtmlLinks $html)
         $judge = $null
+        # 列表/详情先采到的座机命中先记为备选，不早停；全部搜完仍无手机号时，
+        # 才以座机作为 found_result（手机优先，无手机用座机）。
+        $landlineJudge = $null
         if ($UseProjectLlm) {
             if ($CliExe) {
                 # 打包：cli exe 内含 python + ProxyLLMGateway，不依赖客户机 python
@@ -624,18 +626,51 @@ public static class WechatSouyisouWin32 {
                 "llm_$listJudgeStatus"
             }
             if ($listJudge.matched) {
+                if ([string]$listJudge.phone_type -eq 'landline') {
+                    # 座机只记为备选，不早停：继续进详情找手机号。
+                    $landlineJudge = $listJudge
+                } else {
+                    $detailArtifact = Protect-EvidenceArtifact $ArtifactDirectory @{
+                        kind='collect_result';status='found';checked=0;failures=0
+                        source='result_page_unbounded';list_artifact_id=$artifact.artifact_id
+                        list_judge_status=$listJudgeStatus
+                        list_judge_reason_code=$listJudgeReasonCode
+                        llm_usages=$llmUsages
+                        records=@();found_result=$listJudge
+                        captured_at=[DateTimeOffset]::Now.ToString('o')
+                    }
+                    $stage = 'cleanup'
+                    $sessionCleanupAttempted = $true
+                    $cleanupResult = Complete-WeixinPluginSession `
+                        ([ref]$sessionCleanupCompleted) $cleanupSession
+                    Write-Result @{
+                        ok=$true;executed=$true;status='found';checked=0;failures=0
+                        source='result_page_unbounded'
+                        artifact_ref=$detailArtifact.artifact_ref
+                        session_closed=[bool]$cleanupResult.session_closed
+                    }
+                    exit 0
+                }
+            }
+            # list_judge inconclusive（列表有、LLM 没判出手机号）不在此 exit：
+            # 落到下面 Test-ListHasActionableCandidates → 进详情页找手机号，与
+            # L545 注释「未匹配或不确定才进入详情」一致。原逻辑在此 exit，导致
+            # 「列表有结果却没进详情、还因 inconclusive 被上层当空结果重搜一遍」。
+        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect list: person=$PersonName text_len=$($text.Length) person_in_text=$([bool]$text.Contains($PersonName)) links=$($links.Count) list_judge=$listJudgeStatus assoc=$AssociationName"
+        if (-not (Test-ListHasActionableCandidates $text $PersonName $links)) {
+            if ($landlineJudge) {
+                # 列表无更多可操作候选，但已持有座机命中 → 以该座机收尾为 found。
                 $detailArtifact = Protect-EvidenceArtifact $ArtifactDirectory @{
                     kind='collect_result';status='found';checked=0;failures=0
                     source='result_page_unbounded';list_artifact_id=$artifact.artifact_id
                     list_judge_status=$listJudgeStatus
                     list_judge_reason_code=$listJudgeReasonCode
                     llm_usages=$llmUsages
-                    records=@();found_result=$listJudge
+                    records=@();found_result=$landlineJudge
                     captured_at=[DateTimeOffset]::Now.ToString('o')
                 }
-                $stage = 'cleanup'
-                $sessionCleanupAttempted = $true
-                $cleanupResult = Complete-WeixinPluginSession `
+                $stage='cleanup';$sessionCleanupAttempted=$true
+                $cleanupResult=Complete-WeixinPluginSession `
                     ([ref]$sessionCleanupCompleted) $cleanupSession
                 Write-Result @{
                     ok=$true;executed=$true;status='found';checked=0;failures=0
@@ -645,12 +680,6 @@ public static class WechatSouyisouWin32 {
                 }
                 exit 0
             }
-            # list_judge inconclusive（列表有、LLM 没判出手机号）不在此 exit：
-            # 落到下面 Test-ListHasActionableCandidates → 进详情页找手机号，与
-            # L545 注释「未匹配或不确定才进入详情」一致。原逻辑在此 exit，导致
-            # 「列表有结果却没进详情、还因 inconclusive 被上层当空结果重搜一遍」。
-        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect list: person=$PersonName text_len=$($text.Length) person_in_text=$([bool]$text.Contains($PersonName)) links=$($links.Count) list_judge=$listJudgeStatus query='$query' assoc=$AssociationName"
-        if (-not (Test-ListHasActionableCandidates $text $PersonName $links)) {
             $detailArtifact = Protect-EvidenceArtifact $ArtifactDirectory @{
                 kind='collect_result';status='inconclusive';checked=0;failures=0
                 list_artifact_id=$artifact.artifact_id
@@ -1013,11 +1042,22 @@ public static class WechatSouyisouWin32 {
                 }
                 $seenDetailText[$detail]=$true
                 $consecutiveFailures=0
-                # 详情文本无手机号 pattern 就不走大模型（用户要求：只有含手机 pattern 才问 LLM）。
-                # OCR 已屏蔽——无手机的详情（如新闻稿）直接记 no_mobile_pattern 返回，省一次 LLM。
-                if ((Get-MobileCandidates $detail).Count -eq 0) {
+                # 详情既无手机也无座机 pattern 就不走大模型；无手机但有座机且已
+                # 持有列表座机命中时，再判也只能得到重复座机，直接跳过省一次 LLM。
+                # 其余情况（无手机但有座机、尚未持有座机命中）进入 LLM 判定。
+                $detailMobileCount = @(Get-MobileCandidates $detail).Count
+                $detailLandlineCount = @(Get-LandlineCandidates $detail).Count
+                $skipReason = $null
+                if ($detailMobileCount -eq 0) {
+                    if ($detailLandlineCount -eq 0) {
+                        $skipReason = 'no_mobile_pattern'
+                    } elseif ($landlineJudge) {
+                        $skipReason = 'no_mobile_pattern_landline_held'
+                    }
+                }
+                if ($skipReason) {
                     $records += [pscustomobject]@{
-                        ordinal=$checked; stage='detail_judge'; reason='no_mobile_pattern'
+                        ordinal=$checked; stage='detail_judge'; reason=$skipReason
                         text_length=$detail.Length; detail_hash=$afterHash
                         text=$detail
                     }
@@ -1068,7 +1108,14 @@ public static class WechatSouyisouWin32 {
                 $detailCloseInProgress=$false
                 $detailMayBeOpen=$false
                 if ($judgeResult.inconclusive) { $failures++; continue }
-                if ($judgeResult.matched) { $foundJudge=$judgeResult; break }
+                if ($judgeResult.matched) {
+                    if ([string]$judgeResult.phone_type -eq 'landline') {
+                        # 命中座机只记为备选（保留首个），继续看下一条详情找手机。
+                        if (-not $landlineJudge) { $landlineJudge = $judgeResult }
+                    } else {
+                        $foundJudge=$judgeResult; break
+                    }
+                }
             }
             if (
                 $foundJudge -or $sessionNaturallyClosed -or
@@ -1088,8 +1135,10 @@ public static class WechatSouyisouWin32 {
             Start-Sleep -Milliseconds 700
             $scrolls++
         }
+        # 最终汇总：手机命中优先；全程只有座机命中时以座机作为结果。
+        $effectiveJudge = if ($foundJudge) { $foundJudge } else { $landlineJudge }
         $status=Get-WeixinCollectStatus `
-            $foundJudge $recoveryEvidenceUnavailable $checked $Limit $failures
+            $effectiveJudge $recoveryEvidenceUnavailable $checked $Limit $failures
         $detailArtifact=Protect-EvidenceArtifact $ArtifactDirectory @{
             kind='collect_result';status=$status;checked=$checked;failures=$failures
             list_artifact_id=$artifact.artifact_id
@@ -1097,14 +1146,14 @@ public static class WechatSouyisouWin32 {
             list_judge_status=if ($listJudgeStatus){$listJudgeStatus}else{$null}
             list_judge_reason_code=if ($listJudgeReasonCode){$listJudgeReasonCode}else{$null}
             llm_usages=$llmUsages
-            found_result=if($foundJudge){$foundJudge}else{$null}
+            found_result=if($effectiveJudge){$effectiveJudge}else{$null}
             captured_at=[DateTimeOffset]::Now.ToString('o')
         }
         $stage = 'cleanup'
         $sessionCleanupAttempted = $true
         $cleanupResult = Complete-WeixinPluginSession `
             ([ref]$sessionCleanupCompleted) $cleanupSession
-        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect done: status=$status checked=$checked failures=$failures list_judge=$listJudgeStatus list_reason=$listJudgeReasonCode person=$PersonName assoc=$AssociationName"
+        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect done: status=$status checked=$checked failures=$failures list_judge=$listJudgeStatus list_reason=$listJudgeReasonCode phone_type=$(if($effectiveJudge){[string]$effectiveJudge.phone_type}else{'none'}) person=$PersonName assoc=$AssociationName"
         Write-Result @{
             ok=$true;executed=$true;status=$status;checked=$checked;failures=$failures
             artifact_ref=$detailArtifact.artifact_ref

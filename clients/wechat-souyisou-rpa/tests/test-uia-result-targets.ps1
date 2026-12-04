@@ -50,8 +50,11 @@ Assert ($targets.Count -eq 2) `
 Assert ($targets[0].control_type -eq 'Button' -and $targets[0].top -eq 756) `
     'visible result buttons are preferred and sorted from top to bottom'
 Assert ($targets[1].top -eq 1000) 'second independent result remains available'
-Assert (($targets | ConvertTo-Json -Depth 4) -notmatch [regex]::Escape($matchingName)) `
-    'selected descriptor never carries result text into diagnostics'
+# 描述符的 name 是主脚本按 InvokePattern 重新定位活元素所必需（2026-08-06 起），
+# 且只写入 DPAPI 加密产物、不进明文日志；除此之外不得携带结果标题文本。
+$serializedTargets = @($targets | Select-Object * -ExcludeProperty name) | ConvertTo-Json -Depth 4
+Assert ($serializedTargets -notmatch [regex]::Escape($matchingName)) `
+    'selected descriptor carries no result text into diagnostics except the locating name'
 
 $wrongAssociation = @(Select-WeixinUiaResultTargets `
     @((New-UiaDescriptor ($person + ([string][char]0x8054)+[char]0x7CFB+[char]0x4EBA))) `
