@@ -59,19 +59,26 @@ def load_csv(root, name):
 
 
 def closed_loop_ok(name, ev_text):
-    """evidence 文本是否构成「姓名 + 职位身份」闭环。
+    """evidence 文本是否构成闭环。返回 (ok, role_override) 二元组。
 
-    防护：若 evidence 同时出现「联系人<A>」与「法人<B>」，要求 A==B，
-    否则说明页面两处姓名不一致（手机归联系人、法人另有其人），拒绝入库。
+    2026-12-04 用户裁决放宽（对齐 workbuddy 实测产出口径并修正其缺陷）：
+    页面同时给出「联系人+手机」与法人/高管身份字段即闭环成立——手机归属页面
+    明示的联系人本人（页面直证，归属可靠）；联系人姓名 != 法人姓名时不再拒绝，
+    改为身份如实降级 role_override=「联系人」（不冒认法人姓名；workbuddy 原实现
+    此场景误标「法定代表人」，属已知缺陷）。同页同名保持原身份（法定代表人等）。
+
+    Returns:
+        (True, None)      同页同名或仅高管职位，身份按页面/默认
+        (True, "联系人")  页面有法人字段但联系人不同名，身份降级
+        (False, None)     不闭环（缺身份字段 / 缺姓名）
     """
     if not name or not ev_text:
-        return False
-    # 交叉校验：两处姓名都能提取时，必须一致（姓名后紧跟手机/电话/标点/空格等分隔词）
+        return False, None
+    # 交叉校验：两处姓名都能提取且不一致 -> 身份降级为「联系人」（不再拒绝）
     tail = r"(?:手机|电话|的|[，,。、；;\s]|$)"
     m_contact = re.search(r"联系人([\u4e00-\u9fa5]{2,4}?)" + tail, ev_text)
     m_fr = re.search(r"(?:法定代表人|法人代表)(?:为|：|:|\s)?([\u4e00-\u9fa5]{2,4}?)" + tail, ev_text)
-    if m_contact and m_fr and m_contact.group(1) != m_fr.group(1):
-        return False  # 联系人与法人不同名 -> 手机不能证明归属该人
+    mismatch = bool(m_contact and m_fr and m_contact.group(1) != m_fr.group(1))
     # 身份字段必须存在（法人/高管职位），且出现该姓名
     has_identity = (
         "法定代表人" in ev_text or "法人代表" in ev_text
@@ -79,8 +86,10 @@ def closed_loop_ok(name, ev_text):
         or any(k in ev_text for k in LOOP_KEYWORDS)
     )
     if not has_identity:
-        return False
-    return name in ev_text
+        return False, None
+    if name not in ev_text:
+        return False, None
+    return True, ("联系人" if mismatch else None)
 
 
 def main():
@@ -124,7 +133,8 @@ def main():
             skipped["bad_phone"] += 1
             continue
         ev_text = it.get("evidence") or ""
-        if not closed_loop_ok(name, ev_text):
+        ok, role_override = closed_loop_ok(name, ev_text)
+        if not ok:
             skipped["no_closed_loop"] += 1
             continue
         if company in existing_companies:
@@ -137,6 +147,9 @@ def main():
         cid = "v" + str(len(existing_ev) + len(new_ev) + 1)
         title = it.get("title") or DEFAULT_TITLE
         role = it.get("role") or DEFAULT_ROLE
+        if role_override:
+            # 联系人 != 法人：身份如实降级（覆盖页面/上游给的法人头衔），避免冒认
+            title, role = role_override, "unknown"
         src = args.source
         src_url = it.get("source_url") or ""
         city = it.get("city") or ""

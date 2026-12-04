@@ -137,6 +137,15 @@ export const agentRoutes: RouteRecordRaw[] = [
           { path: 'replies', name: '回复记录', component: () => import('@/components/aiLeadGen/ReplyList.vue') },
         ]
       },
+      {
+        // AI寻客业务数据页面（只读列表；page_metadata 状态 planned，验收后 published）
+        path: 'ai-lead-scout',
+        name: 'tenant-ai-lead-scout',
+        component: () => import('@/components/BaseBusinessLayout.vue'),
+        children: [
+          { path: 'contacts', name: '寻客记录', component: () => import('@/components/aiLeadScout/ScoutContactList.vue') },
+        ]
+      },
     ]
   }
 ]

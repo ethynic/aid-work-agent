@@ -8,8 +8,12 @@
 
 用法：
   python scripts/qiyeku_mass_crawl.py --lists lists.txt --industry 金属制品 --city 广东 \
-      --campaign CN-mfg-sme-20261203 --delay 0.3
+      --campaign CN-mfg-sme-20261203 --workers 8 --target 1000 \
+      --exclude-values /tmp/known_values.txt
   lists.txt 每行一个列表页 URL（可含分页 _N.html）。
+  --workers 详情页并发（默认 8，上限 24；workbuddy 2026-12-04 实测 24 并发可扛）。
+  --target 达标即停；--exclude-values 传 lead_scout_db.py known-values 导出的已库
+  号码文件，命中直接跳过不导入（重跑不浪费抓取）。
 
 产出：自动把闭环记录写入 campaign（leads/contacts/evidence），打印新增计数。
 断点续跑：out-dir 下 done.txt 记录已抓详情页，重跑自动跳过。
@@ -17,11 +21,39 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from qiyeku_crawl import fetch, parse_list, parse_detail
+
+# 2026-12-04 并发扩量改造（借鉴 workbuddy 实测：qiyeku 详情页 24 并发可扛，
+# 见 .workbuddy/memory/2026-12-04.md；两阶段 ID 池 + ThreadPool + target 提前停）
+MAX_WORKERS = 24
+FLUSH_EVERY = 500
+
+
+def norm_mobile(raw):
+    """与 lead_scout_db.norm_value('call') 同口径：仅保留数字，+86 前缀归一。"""
+    digits = re.sub(r"\D", "", str(raw or ""))
+    if len(digits) == 13 and digits.startswith("86") and digits[2:].startswith("1"):
+        digits = digits[2:]
+    return digits
+
+
+def load_exclude_set(path):
+    """读已库坐标文件（lead_scout_db.py known-values 导出，每行一个规范化值）。"""
+    if not path:
+        return set()
+    p = os.path.abspath(path)
+    if not os.path.isfile(p):
+        print(f"[warn] --exclude-values 文件不存在，跳过预排除: {p}")
+        return set()
+    with open(p, encoding="utf-8") as f:
+        return set(l.strip() for l in f if l.strip())
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -54,10 +86,16 @@ def main():
     ap.add_argument("--city", default="")
     ap.add_argument("--campaign", default="", help="campaign 目录名；缺省只落盘不导入")
     ap.add_argument("--out-dir", default="/tmp/qy_mass", help="断点与批次落盘目录")
-    ap.add_argument("--delay", type=float, default=0.35, help="详情页间隔秒数")
+    ap.add_argument("--delay", type=float, default=0.35, help="列表页间隔秒数")
+    ap.add_argument("--workers", type=int, default=8, help="详情页并发数 1-%d（默认 8；高并发实测可扛，反爬异常时降回 1-4）" % MAX_WORKERS)
+    ap.add_argument("--target", type=int, default=0, help="目标闭环条数，达标提前停止（0=跑完全部）")
+    ap.add_argument("--exclude-values", default="", help="已库坐标文件（lead_scout_db.py known-values --out 导出），命中号码直接跳过")
     ap.add_argument("--max-per-list", type=int, default=0, help="每列表页最多抓多少家，0=全部")
     ap.add_argument("--limit-lists", type=int, default=0, help="最多处理几个列表页，0=全部")
     args = ap.parse_args()
+
+    workers = max(1, min(args.workers, MAX_WORKERS))
+    exclude = load_exclude_set(args.exclude_values)
 
     os.makedirs(args.out_dir, exist_ok=True)
     done_path = os.path.join(args.out_dir, "done.txt")
@@ -72,45 +110,85 @@ def main():
         list_urls = list_urls[:args.limit_lists]
     print(f"[mass] 列表页 {len(list_urls)} 个，delay={args.delay}s")
 
-    total_records = 0
+    # ---- 阶段 1：串行抓列表页，收集详情页任务池（列表页少，串行+delay 稳妥）----
+    tasks = []
     for li, lurl in enumerate(list_urls, 1):
-        # 抓列表页
         html = fetch(lurl)
         if len(html) < 5000:
             print(f"[{li}/{len(list_urls)}] 列表页反爬/失败 {lurl}")
+            time.sleep(args.delay)
             continue
         found = parse_list(html)
         if args.max_per_list > 0:
             found = found[:args.max_per_list]
-        print(f"[{li}/{len(list_urls)}] {lurl} -> {len(found)} 家")
+        fresh = [f"https://m.qiyeku.cn/hy{hid}" for _, hid in found if f"https://m.qiyeku.cn/hy{hid}" not in done]
+        tasks.extend(fresh)
+        print(f"[{li}/{len(list_urls)}] {lurl} -> {len(found)} 家（未抓 {len(fresh)}）")
+        time.sleep(args.delay)
+    print(f"[mass] 详情页任务 {len(tasks)} 个，workers={workers}，已库预排除 {len(exclude)} 条")
 
+    # ---- 阶段 2：并发抓详情页，闭环记录增量落盘，达标即停 ----
     records = []
-    for i, (url, hid) in enumerate(found, 1):
-        murl = f"https://m.qiyeku.cn/hy{hid}"
-        if murl in done:
-            continue
+    skipped_existing = 0
+    stat = {"done": 0, "fail": 0, "miss": 0}
+    write_lock = threading.Lock()
+
+    def flush():
+        if records:
+            with open(os.path.join(args.out_dir, "results.json"), "w", encoding="utf-8") as f:
+                json.dump(records, f, ensure_ascii=False)
+        with open(done_path + ".tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(sorted(done)))
+        os.replace(done_path + ".tmp", done_path)
+
+    def stop_now():
+        return args.target > 0 and len(records) >= args.target
+
+    def fetch_one(murl):
         h = fetch(murl)
         if len(h) < 1000:
-            # 反爬/空：快速跳过不标记 done（下轮可重试），避免永久丢失
-            print(f"    [{i}/{len(found)}] 反爬/空 len={len(h)}")
-            time.sleep(args.delay)
-            continue
+            return ("fail", murl, None)  # 反爬/空：不标 done，下轮重试
         rec = parse_detail(h, murl)
-        if rec:
-            rec["city"] = args.city
-            rec["industry"] = args.industry
-            records.append(rec)
-        with open(done_path, "a", encoding="utf-8") as f:
-            f.write(murl + "\n")
-        done.add(murl)
-        time.sleep(args.delay)
+        return ("ok", murl, rec)
 
-        print(f"[{li}/{len(list_urls)}] 本页闭环 {len(records)} 家，累计新增 {total_records + len(records)}")
-        if args.campaign:
-            import_batch(args.campaign, records, args.out_dir)
-        total_records += len(records)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch_one, u): u for u in tasks}
+        for fut in as_completed(futures):
+            status, murl, rec = fut.result()
+            with write_lock:
+                stat["done"] += 1
+                if status == "fail":
+                    stat["fail"] += 1
+                else:
+                    done.add(murl)
+                    if rec:
+                        if norm_mobile(rec.get("phone")) in exclude:
+                            skipped_existing += 1
+                        else:
+                            rec["city"] = args.city
+                            rec["industry"] = args.industry
+                            records.append(rec)
+                    else:
+                        stat["miss"] += 1
+                if stat["done"] % FLUSH_EVERY == 0:
+                    flush()
+                    print(f"[progress] 已抓 {stat['done']} 闭环 {len(records)} "
+                          f"预排除跳过 {skipped_existing} 反爬 {stat['fail']} 无闭环 {stat['miss']}", flush=True)
+            if stop_now():
+                break
+        if stop_now():
+            # 达标：取消未开始的任务（进行中的允许完成，结果仍计入）
+            for f2 in futures:
+                f2.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
 
-    print(f"[done] 本轮新增闭环 {total_records} 家")
+    flush()
+    if records and args.campaign:
+        # 分批导入（每批 1000，避免单命令参数/文件过大）
+        for i in range(0, len(records), 1000):
+            import_batch(args.campaign, records[i:i + 1000], args.out_dir)
+    print(f"[done] 本轮闭环 {len(records)} 家（已库预排除跳过 {skipped_existing}，"
+          f"反爬失败 {stat['fail']}，无闭环 {stat['miss']}，断点 {done_path}）")
 
 
 if __name__ == "__main__":

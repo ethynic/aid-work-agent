@@ -245,6 +245,30 @@ class TestScrapeExecutorHelpers:
         assert Path(ws).name == "web_search.py" and Path(ws).exists()
 
 
+class TestCrawlConcurrencyHelpers:
+    """2026-12-04 并发扩量改造：预排除归一化与排除文件加载（借鉴 workbuddy）。"""
+
+    @classmethod
+    def setup_class(cls):
+        sys.path.insert(0, str(SCRIPTS))
+        cls.msc = _load("multi_source_crawl")
+        cls.mass = _load("qiyeku_mass_crawl")
+
+    def test_norm_mobile_alignment_with_lead_scout_db(self):
+        # 与 lead_scout_db.norm_value('call') 同口径（known-values 导出文件直接可比）
+        assert self.msc.norm_mobile("+8613911382193") == "13911382193"
+        assert self.msc.norm_mobile("139 1138 2193") == "13911382193"
+        assert self.mass.norm_mobile("8613809668802") == "13809668802"
+        assert self.mass.norm_mobile("") == ""
+
+    def test_load_exclude_set(self, tmp_path):
+        f = tmp_path / "known.txt"
+        f.write_text("13911382193\n\n13809668802\n", encoding="utf-8")
+        assert self.msc.load_exclude_set(str(f)) == {"13911382193", "13809668802"}
+        assert self.msc.load_exclude_set("") == set()
+        assert self.mass.load_exclude_set(str(tmp_path / "missing.txt")) == set()
+
+
 class TestImportClosedLoop:
     """上游 v1.2.0 新增：CN 名录站「同页姓名一致闭环」导入。"""
 
@@ -269,14 +293,46 @@ class TestImportClosedLoop:
         assert self.mod.closed_loop_ok("王五", ev)
 
     def test_closed_loop_rejected_no_identity(self):
-        # 只有「联系人+电话」无法人/高管身份字段 -> 不能证明归属
+        # 只有「联系人+电话」无法人/高管身份字段 -> 不闭环（返回 (False, None)）
         ev = "名录页显示联系人张三手机13800138000"
-        assert not self.mod.closed_loop_ok("张三", ev)
+        assert self.mod.closed_loop_ok("张三", ev) == (False, None)
 
-    def test_closed_loop_rejected_name_mismatch(self):
-        # 联系人与法人不同名 -> 手机归联系人、法人另有其人
+    def test_closed_loop_name_mismatch_downgraded_not_rejected(self):
+        # 2026-12-04 放宽：联系人与法人不同名 -> 不再拒绝，闭环成立但身份降级「联系人」
+        # （手机归属页面明示的联系人本人；不冒认法人姓名）
         ev = "商铺页显示联系人张三手机13800138000，同页法定代表人为李四，姓名一致闭环"
-        assert not self.mod.closed_loop_ok("张三", ev)
+        ok, override = self.mod.closed_loop_ok("张三", ev)
+        assert ok is True
+        assert override == "联系人"
+
+    def test_closed_loop_same_name_no_override(self):
+        # 同页同名：身份保持默认（无 override）
+        ev = "qiyeku b2b 商铺页显示联系人张三手机13800138000，同页法定代表人为张三，姓名一致闭环"
+        ok, override = self.mod.closed_loop_ok("张三", ev)
+        assert ok is True and override is None
+
+    def test_import_name_mismatch_downgrades_title(self, contact_pack, campaign_dir, tmp_path):
+        # 2026-12-04 放宽语义：联系人A + 法人B 同页不同名 -> 入库，title 降级「联系人」
+        self._run(contact_pack, "init", "--campaign", str(campaign_dir), "--market", "CN")
+        batch = tmp_path / "ver_batch_mismatch.json"
+        batch.write_text(json.dumps([{
+            "company": "示例差异五金厂", "city": "苏州", "industry": "五金",
+            "name": "张三", "phone": "13800138001", "title": "法定代表人",
+            "source_url": "https://www.qiyeku.cn/b2b/2.html",
+            "evidence": "商铺页显示联系人张三手机13800138001，同页法定代表人为李四",
+        }], ensure_ascii=False), encoding="utf-8")
+        old = sys.argv
+        sys.argv = ["import_closed_loop.py", "--campaign", str(campaign_dir),
+                    "--data", str(batch), "--source", "directory"]
+        try:
+            self.mod.main()
+        finally:
+            sys.argv = old
+        contacts = (campaign_dir / "contacts.csv").read_text(encoding="utf-8-sig")
+        assert "张三" in contacts and "联系人" in contacts
+        # evidence 行仍带 verified=True（手机归属联系人本人，页面直证）
+        ev = json.loads((campaign_dir / "channel_evidence.jsonl").read_text(encoding="utf-8").strip())
+        assert ev["value"] == "+8613800138001" and ev["verified"] is True
 
     def test_import_and_idempotent(self, contact_pack, campaign_dir, tmp_path):
         self._run(contact_pack, "init", "--campaign", str(campaign_dir), "--market", "CN")
