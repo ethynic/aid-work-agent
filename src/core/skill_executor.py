@@ -694,8 +694,14 @@ Follow the instructions in the skill above to complete the user's task."""
                 if failed_deps:
                     logger.warning(f"Failed to install dependencies: {failed_deps}")
             
-            # 替换命令中的变量
-            processed_command = self._process_command(command, context)
+            # 替换命令中的变量。假异步修复（2026-12-04 看门狗事故 trace
+            # tr_runner_0f46abc0… 栈实证）：_process_command 内部经
+            # _resolve_file_path 逐参数做磁盘 stat 与上传目录全量扫描
+            # （find_uploaded_file_on_disk 遍历 uploads/tenants 目录），
+            # 同步 IO 跑在事件循环上，存储挂载慢/文件多时阻塞 >15s 被看门狗
+            # 判停跳、worker 硬退、任务中断。底层保持同步，async 入口
+            # to_thread 隔离（backend_dev.md 假异步规范）。
+            processed_command = await asyncio.to_thread(self._process_command, command, context)
             
             # 执行命令 - 直接执行，不使用沙盒
             result = await self._execute_command(
