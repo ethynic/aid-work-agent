@@ -231,6 +231,7 @@ export default {
       sheet: 'Spreadsheet',
       slide: 'Slides',
       file: 'File',
+      pdf: 'PDF File',
     },
     batchColumn: {
       batchId: 'Batch ID',

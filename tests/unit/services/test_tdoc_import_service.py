@@ -156,12 +156,39 @@ class TestCreateBatch:
     async def test_non_doc_type_failed_not_queued(self, env, monkeypatch):
         _patch_client(monkeypatch, {})
         result = await create_batch("t1", "u1", [
-            {"file_id": "F1", "title": "表格", "doc_type": "sheet", "last_modify_time": 100},
+            {"file_id": "F1", "title": "幻灯片", "doc_type": "slide", "last_modify_time": 100},
         ])
         # 全部预检失败（无可导入项）：整批拒绝且不落库
         assert result["success"] is False
-        assert "sheet" in result["error"]
+        assert "slide" in result["error"]
         assert not env["batches"].created
+
+    @pytest.mark.asyncio
+    async def test_sheet_and_pdf_queue_export_path(self, env, monkeypatch):
+        # sheet/pdf 无内容读取 API：不调 doc v3，直接登记导出路径并计入配额闸门
+        _patch_client(monkeypatch, {})
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "表格A", "doc_type": "sheet", "last_modify_time": 1},
+            {"file_id": "F2", "title": "报告.pdf", "doc_type": "pdf", "last_modify_time": 2},
+        ])
+        assert result["success"] is True
+        assert result["queued"] == 2
+        items = env["batches"].created[-1]["items"]
+        assert [i["path_hint"] for i in items] == ["export", "export"]
+
+    @pytest.mark.asyncio
+    async def test_sheet_missing_export_scope_fails_preflight(self, env, monkeypatch):
+        scoped = TencentDocsCredentials(
+            client_id="cid", access_token="tok", open_id="oid",
+            scope="scope.doc.readonly,scope.drive.readonly",
+        )
+        monkeypatch.setattr(svc_mod, "get_credentials_with_refresh", AsyncMock(return_value=scoped))
+        _patch_client(monkeypatch, {})
+        result = await create_batch("t1", "u1", [
+            {"file_id": "F1", "title": "表格A", "doc_type": "sheet", "last_modify_time": 1},
+        ])
+        assert result["success"] is False
+        assert "scope.drive.exportable" in result["error"]
 
     @pytest.mark.asyncio
     async def test_preflight_ok_creates_queued_batch(self, env, monkeypatch):
@@ -291,6 +318,23 @@ class TestExecuteItem:
         await execute_item(_make_item(), CREDS)
         assert env["items"].calls[0] == ("succeeded", 1, 101)
         assert env["ks"].uploads[0]["filename"] == "测试文档.docx"
+
+    @pytest.mark.asyncio
+    async def test_sheet_item_uploads_xlsx(self, env, monkeypatch):
+        # sheet 走导出路径：文件名扩展名取 export.export_type（xlsx）
+        async def fetch_sheet(client, file_id, dest_dir, **kw):
+            assert kw.get("doc_type") == "sheet"
+            import os
+            path = os.path.join(dest_dir, "tdoc_export.xlsx")
+            with open(path, "wb") as f:
+                f.write(b"PK xlsx")
+            return {"path_type": "file", "export": ExportResult(
+                file_id=file_id, export_type="xlsx", file_path=path, size_bytes=7)}
+
+        monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", fetch_sheet)
+        await execute_item(_make_item(doc_type="sheet"), CREDS)
+        assert env["items"].calls[0] == ("succeeded", 1, 101)
+        assert env["ks"].uploads[0]["filename"] == "测试文档.xlsx"
 
     @pytest.mark.asyncio
     async def test_overwrite_deletes_old_after_new_created(self, env, monkeypatch):

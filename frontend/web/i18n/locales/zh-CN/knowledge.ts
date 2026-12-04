@@ -232,6 +232,7 @@ export default {
       sheet: '表格',
       slide: '幻灯片',
       file: '文件',
+      pdf: 'PDF 文件',
     },
     batchColumn: {
       batchId: '批次号',

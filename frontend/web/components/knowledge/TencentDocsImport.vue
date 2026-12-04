@@ -152,7 +152,7 @@
             <input
               type="checkbox"
               class="table-checkbox flex-shrink-0"
-              :disabled="f.type !== 'doc'"
+              :disabled="!isImportable(f)"
               :checked="selectedFileIds.has(f.file_id)"
               @change="toggleFileSelect(f)"
             />
@@ -164,7 +164,7 @@
             >{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
             <span v-else class="flex-1 min-w-0 truncate text-sm text-default" :title="f.title">{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
             <BaseBadge v-if="f.type === 'folder'" intent="neutral">{{ $t('knowledge.tdoc.folder') }}</BaseBadge>
-            <BaseBadge v-else-if="f.type !== 'doc'" intent="neutral">{{ $t('knowledge.tdoc.notSupported') }}</BaseBadge>
+            <BaseBadge v-else-if="!isImportable(f)" intent="neutral">{{ $t('knowledge.tdoc.notSupported') }}</BaseBadge>
             <BaseBadge v-else-if="f.unchanged" intent="info">{{ $t('knowledge.tdoc.unchangedSkip') }}</BaseBadge>
             <BaseBadge v-else-if="f.imported" intent="warning">{{ $t('knowledge.tdoc.importedOverwrite') }}</BaseBadge>
             <span class="text-xs text-muted w-16 text-right flex-shrink-0">{{ docTypeLabel(f.type) }}</span>
@@ -388,12 +388,20 @@ const folderCrumbs = ref<TdocFileItem[]>([])
 const selectedFileIds = ref<Set<string>>(new Set())
 const isCreating = ref(false)
 
+// 可导入的文档类型（后端 SUPPORTED_DOC_TYPES 同步：doc 在线文档 / sheet 表格 / pdf）
+const IMPORTABLE_TYPES = new Set(['doc', 'sheet', 'pdf'])
+
+function isImportable(f: TdocFileItem): boolean {
+  return IMPORTABLE_TYPES.has(f.type)
+}
+
 // 文档类型 i18n key 映射（knowledge.tdoc.docType.*）
 const DOC_TYPE_KEYS: Record<string, string> = {
   doc: 'doc',
   sheet: 'sheet',
   slide: 'slide',
-  file: 'file'
+  file: 'file',
+  pdf: 'pdf'
 }
 
 function docTypeLabel(v: string): string {
@@ -468,16 +476,16 @@ function toggleFileSelect(f: TdocFileItem) {
 }
 
 const selectableSelectedCount = computed(() => {
-  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc').length
+  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f)).length
 })
 
 const skippedSelectedCount = computed(() => {
-  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc' && f.unchanged).length
+  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f) && f.unchanged).length
 })
 
 async function handleCreateImport() {
   if (isCreating.value) return
-  const selected = files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc')
+  const selected = files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f))
   if (selected.length === 0) return
   isCreating.value = true
   try {

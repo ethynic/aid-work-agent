@@ -7,7 +7,8 @@
   无变化文档不重复入库、不删旧版）
 
 执行 item（background runner 调度器进程）：
-- fetch_document_with_fallback（400010 自动降级导出 DOCX，exporter.py）
+- fetch_document_with_fallback：doc 类型 400010 自动降级导出 DOCX；sheet/pdf
+  直接原格式导出（XLSX/PDF），exporter.py
 - tree -> Markdown 写 .md；file -> 直接用导出的 DOCX
 - KnowledgeService.upload_document 全管线入库（source_type=tencent_docs）
 - 覆盖更新：先建新文档，成功后删旧文档并 UPSERT 映射（中途失败保留旧版，不丢内容）
@@ -50,8 +51,11 @@ from .models import TencentDocsCredentials
 
 TDOC_SOURCE_TYPE = "tencent_docs"
 TDOC_CATEGORY_NAME = "腾讯文档导入"
-# Phase 1 仅支持 Word 类在线文档（表格类/幻灯片见计划 §8 决策点 3）
-SUPPORTED_DOC_TYPES = {"doc"}
+# 支持导入的文档类型：doc（在线文档，doc v3 读取为主）+ sheet/pdf（无内容读取 API，
+# 直接原格式导出 XLSX/PDF 后复用既有解析入库）；slide 等暂不支持
+SUPPORTED_DOC_TYPES = {"doc", "sheet", "pdf"}
+# 仅需走导出路径的类型（跳过 doc v3 预检，直接计导出配额）
+EXPORT_ONLY_DOC_TYPES = {"sheet", "pdf"}
 
 RETRY_BASE_SECONDS = 300
 RETRY_MAX_SECONDS = 3600
@@ -139,7 +143,7 @@ async def create_batch(
             item.update(status="failed", error_message="缺少文档 ID")
             preflight_fail_count += 1
         elif doc_type not in SUPPORTED_DOC_TYPES:
-            item.update(status="failed", error_message=f"暂不支持该文档类型（{doc_type or '未知'}），Phase 1 仅支持在线文档")
+            item.update(status="failed", error_message=f"暂不支持该文档类型（{doc_type or '未知'}），目前支持在线文档/表格/PDF")
             preflight_fail_count += 1
         else:
             # 无变化跳过：已导入且 last_modify_time 未变
@@ -151,6 +155,20 @@ async def create_batch(
                 and int(mapped["last_modify_time"]) == item["last_modify_time"]
             ):
                 item.update(status="skipped", error_message="文档自上次导入后无变化，已跳过")
+            elif doc_type in EXPORT_ONLY_DOC_TYPES:
+                # sheet/pdf 无内容读取 API，必须走导出：只校验授权串是否含导出权限
+                if not has_export_scope(credentials.scope):
+                    item.update(
+                        status="failed",
+                        error_message=(
+                            "预检失败：当前授权缺少导出权限（scope.drive.exportable），"
+                            "请在腾讯文档开放平台为应用申请该权限并重新授权后重试"
+                        ),
+                    )
+                    preflight_fail_count += 1
+                else:
+                    item["path_hint"] = "export"
+                    needs_export_count += 1
             else:
                 try:
                     await throttle_tdoc_call()
@@ -249,7 +267,9 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
         async with TencentDocsClient(credentials) as client:
             await throttle_tdoc_call()
             dest_dir = get_tenant_storage_dir(tenant_id, "knowledge")
-            fetched = await fetch_document_with_fallback(client, file_id, dest_dir)
+            fetched = await fetch_document_with_fallback(
+                client, file_id, dest_dir, doc_type=item.get("doc_type") or "doc",
+            )
 
         if fetched["path_type"] == "tree":
             markdown = document_tree_to_markdown(fetched["document"])
