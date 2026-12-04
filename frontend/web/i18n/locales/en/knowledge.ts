@@ -230,6 +230,9 @@ export default {
     creating: 'Creating...',
     detailTitle: 'Import Task Details - {id}',
     noFiles: 'No files in this folder',
+    columnTitle: 'Name',
+    columnType: 'Type',
+    columnModified: 'Modified',
     docType: {
       doc: 'Online Doc',
       sheet: 'Spreadsheet',

@@ -231,6 +231,9 @@ export default {
     creating: '创建中...',
     detailTitle: '导入任务详情 - {id}',
     noFiles: '当前目录没有文件',
+    columnTitle: '文件名',
+    columnType: '类型',
+    columnModified: '修改时间',
     docType: {
       doc: '在线文档',
       sheet: '表格',
