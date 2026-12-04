@@ -868,6 +868,35 @@ async def download_document(doc_id: int, http_request: Request = None):
         if original_url:
             return RedirectResponse(original_url, status_code=302)
         raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
+
+    # 原件下载变体（腾讯文档导入勾选「保留原件」的 MD 文档）：
+    # ?variant=original 时返回 metadata.original_file 登记的 DOCX 原件。
+    # 票据只绑 path 不含 query，前端复用同一张票据追加 &variant=original
+    variant = (http_request.query_params.get("variant") or "").strip().lower() if http_request else ""
+    if variant == "original":
+        from src.core.storage import is_tenant_owned_file
+
+        meta = _parse_doc_metadata(row.get("metadata"))
+        original = meta.get("original_file") if isinstance(meta, dict) else None
+        original_path = original.get("file_path") if isinstance(original, dict) else None
+        if not original_path:
+            raise ApiError(status_code=404, error="该文档没有可下载的原件", error_code="not_found")
+        # 登记由导入器写入（非用户输入），但下载目标仍按租户目录白名单校验，
+        # 防止元数据被其他写入口污染后构造任意路径读取
+        if not is_tenant_owned_file(original_path, row.get("tenant_id") or ""):
+            logger.warning(f"后端日志：原件下载路径未通过租户目录校验 doc_id={doc_id}")
+            raise ApiError(status_code=404, error="文档不存在或文件已丢失", error_code="not_found")
+        if not os.path.exists(original_path):
+            logger.warning(f"后端日志：原件文件不存在 doc_id={doc_id} path={original_path}")
+            raise ApiError(status_code=404, error="原件文件不存在，可能已被清理", error_code="not_found")
+        original_name = original.get("filename") or (row.get("title") or f"document_{doc_id}")
+        logger.info(f"后端日志：下载文档原件成功 doc_id={doc_id}")
+        return FileResponse(
+            path=original_path,
+            filename=original_name,
+            media_type='application/octet-stream'
+        )
+
     file_path = row.get("file_path")
     # schema 文档兜底：无 documents.file_path 时从 metadata 还原源文件路径与原始文件名
     download_name_base = None

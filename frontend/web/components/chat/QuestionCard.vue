@@ -4,18 +4,19 @@
   <article
     v-if="answered"
     data-test="answered-card"
-    class="mt-3 overflow-hidden rounded-2xl border border-gray-200 bg-gray-50/60 shadow-sm"
+    class="mt-3 overflow-hidden rounded-2xl border border-primary-300 bg-primary-50/40 shadow-sm"
   >
-    <div class="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-2.5">
-      <div class="flex items-center gap-2 text-xs font-medium text-gray-500">
-        <span class="h-2 w-2 rounded-full bg-primary-400"></span>
+    <!-- 用户话语语义：标题栏主题色底白字，与右侧用户气泡同色系 -->
+    <div class="flex items-center justify-between gap-3 bg-primary-600 px-4 py-2.5">
+      <div class="flex items-center gap-2 text-xs font-medium text-white">
+        <span class="h-2 w-2 rounded-full bg-white/90"></span>
         {{ $t('chat.question.answeredTitle') }}
       </div>
-      <div class="flex items-center gap-2 text-xs text-gray-400">
-        <span data-test="answered-status" class="rounded-full bg-white px-2 py-0.5 font-medium text-gray-500">
+      <div class="flex items-center gap-2 text-xs">
+        <span data-test="answered-status" class="rounded-full bg-white/20 px-2 py-0.5 font-medium text-white">
           {{ answeredStatusLabel }}
         </span>
-        <span v-if="answeredTime">{{ answeredTime }}</span>
+        <span v-if="answeredTime" class="text-white/80">{{ answeredTime }}</span>
       </div>
     </div>
     <div class="space-y-3 px-4 py-3">
@@ -50,11 +51,12 @@
   <article
     v-else-if="card"
     data-test="question-card"
-    class="mt-3 overflow-hidden rounded-2xl border border-primary-200 bg-primary-50/40 shadow-sm"
+    class="mt-3 overflow-hidden rounded-2xl border border-primary-300 bg-white shadow-sm"
   >
-    <header class="flex items-start justify-between gap-3 border-b border-primary-200/70 px-4 py-3">
-      <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary-700">
-        <span aria-hidden="true" class="h-2 w-2 shrink-0 rounded-full bg-primary-500"></span>
+    <!-- 用户话语语义：标题栏主题色底白字（内容区含交互控件，保持白底保证可读性） -->
+    <header class="flex items-start justify-between gap-3 bg-primary-600 px-4 py-3">
+      <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-white">
+        <span aria-hidden="true" class="h-2 w-2 shrink-0 rounded-full bg-white/90"></span>
         <h3 class="break-words">{{ card.form.title?.trim() || $t('chat.question.needAnswerTitle') }}</h3>
       </div>
       <div v-if="statusLabel || allowSkip" class="ml-auto flex max-w-[60%] shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
@@ -68,7 +70,7 @@
           type="button"
           data-test="skip-btn"
           :disabled="!editable"
-          class="shrink-0 rounded px-1 text-xs text-gray-500 hover:text-gray-700 disabled:opacity-50"
+          class="shrink-0 rounded px-1 text-xs text-white/80 hover:text-white disabled:opacity-50"
           @click="skip"
         >{{ $t('chat.question.skip') }}</button>
       </div>

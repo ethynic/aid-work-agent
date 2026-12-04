@@ -19,6 +19,8 @@ domains:
     label: 企业管理
   - id: ai-lead-gen
     label: AI获客
+  - id: ai-lead-scout
+    label: AI寻客
   - id: wecom-conversation
     label: 企微会话
 
@@ -238,6 +240,14 @@ pages:
     icon: "M3 10h10a8 8 0 018 8v2M3 10l6-6M3 10l6 6"
     domain: ai-lead-gen
     status: developing
+
+  - page_id: ai-lead-scout-contacts
+    title: 寻客记录
+    description: 查看 AI 寻客挖掘到的企业负责人联系方式：公司、联系人、职务、手机/邮箱及每条号码的来源链接与证据摘录，支持按批次筛选
+    route: /ai-lead-scout/contacts
+    icon: "M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16zM11 8v6M8 11h6"
+    domain: ai-lead-scout
+    status: planned
 
   - page_id: wecom-conversation-center
     title: 企微会话

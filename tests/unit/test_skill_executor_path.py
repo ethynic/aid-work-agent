@@ -538,3 +538,38 @@ class TestFileIdResolution:
             f"python3 prep.py --templates {real}"
         )
         assert str(real) in cmd
+
+
+class TestProcessCommandOffLoop:
+    """假异步修复（2026-12-04 agent2 看门狗事故 tr_runner_0f46abc0…）。
+
+    _process_command 内部经 _resolve_file_path 对命令参数逐个做磁盘 stat 与
+    上传目录全量扫描（find_uploaded_file_on_disk），同步 IO 跑在事件循环上会
+    阻塞 Runner 心跳 >15s 被看门狗判停跳、worker 硬退。修复：async 入口
+    to_thread 隔离，_process_command 必须不在事件循环线程执行。"""
+
+    @pytest.mark.asyncio
+    async def test_process_command_runs_off_event_loop(self, tmp_path):
+        import threading
+
+        executor = _make_executor(tmp_path)
+        executor._execute_command = AsyncMock(return_value=ExecutionResult(
+            success=True, stdout="ok", stderr="", exit_code=0, duration=0))
+        loop_thread_id = threading.get_ident()
+        observed = {}
+        real_process = executor._process_command
+
+        def spy_process(command, context):
+            observed['in_loop'] = threading.get_ident() == loop_thread_id
+            return real_process(command, context)
+
+        executor._process_command = spy_process
+        workdir = tmp_path / "tenants" / "abc" / "conversation"
+        workdir.mkdir(parents=True)
+
+        result = await executor.execute_skill_command(
+            "demo", "python lead_db.py list", session_id="s1", workdir=workdir)
+
+        assert result.success is True
+        assert observed.get('in_loop') is False, \
+            '_process_command 在事件循环线程执行，会阻塞 Runner 心跳'

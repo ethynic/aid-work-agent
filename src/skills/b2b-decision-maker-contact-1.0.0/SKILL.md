@@ -6,12 +6,18 @@ description: >
   聚焦创始人/董事长/总经理/CEO 及客服/运营/技术/采购等关键决策人，采集其公开
   邮箱与电话（E.164，电话区分手机/固话/400/总机），每条坐标带来源与证据，
   输出 Contact Pack v1（contacts_ready.csv + contact_pack.json 文件数据包）。
-  明确不生成话术、不分析对方企业特点或痛点、不触碰发送、不写业务数据库。
+  CN 场景挖手机号支持「同页姓名一致闭环」批量法（qiyeku/b2b168/likuso 等名录
+  黄页站列表页批量抓取，多来源脚本 + 每小时双通道执行器，见
+  references/bulk-multi-source-playbook.md）。
+  明确不生成话术、不分析对方企业特点或痛点、不触碰发送、不写 AI获客 业务库
+  （bs_ai_lead_gen_*）。build 后经 lead_scout_db.py 把结果导入寻客专表
+  bs_ai_lead_scout_*（跨轮去重，租户前台「寻客记录」页可预览）。
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.0.0
+version: 1.2.1
 requires_tools: [web_search, web_fetch]
+init_script: lead_scout_db.py
 metadata:
   openclaw:
     emoji: "📇"
@@ -68,6 +74,10 @@ metadata:
 4. **对 `b2b-email-sender` 的关系**：其发送队列消费数据库 emails 表草稿，本技能
    文件包不直接进发送队列；下游只消费 `status=ready` 坐标，**不得**自己重抓官网、
    改 `contacts_ready.csv`、绕过 `suppression.csv`。
+5. **CN 闭环批量脚本 campaign 口径**：`import_closed_loop.py` / `hourly_b2b_crawl.py`
+   与其余批量脚本一样统一走第 1 条的 campaign 解析规则（纯名称 → 租户存储）；
+   上游默认示例 campaign（CN-mfg-sme-20261203）已移除，`--campaign` 必填。批量脚本
+   抓取临时落盘仍在 `/tmp`（out-dir 默认值），闭环记录经导入脚本进租户存储。
 
 ## 铁律（违反会导致任务失败）
 
@@ -83,6 +93,7 @@ metadata:
 10. **电话必须分类**：每条 call 坐标带 `phone_type` = `mobile`（手机，可加微信/发短信）/ `landline`（固话）/ `toll_free`（400/800）/ `switchboard`（总机）。显式标注优先，缺失时脚本按号码推断；下游按动作选号——加微信/发短信**只能 mobile**，建联电话可用 landline/400/总机。不把总机当负责人直线，400 不当个人号。
 11. **数据库零依赖**：本技能不建表、不连库；需要身份的只有 campaign 目录解析（`AID_TENANT_ID`）。
 12. **禁止猜测任何文件路径**。campaign 实际落盘路径以 `contact_pack.py init` 输出与目录列表为准，不凭记忆拼路径。
+13. **只挖手机号（加微信/发短信场景）时，中国法人/高管手机走「同页姓名一致闭环」**：名录/黄页详情页同一页面同时显示「联系人姓名+手机」与「法定代表人（或高管职位）同姓名」，姓名一致才算证明归属，才可标 `verified=true` 入库；仅显示「联系人+电话」而无法人/高管身份的，不能证明归属，一律不入库（宁慢勿滥）。方法与 evidence 模板见 `references/cn-directory-mobile-playbook.md`，导入用 `scripts/import_closed_loop.py`。
 
 ## 输出契约：Contact Pack v1（先读）
 
@@ -109,7 +120,8 @@ metadata:
 
 沿用 `references/retrieval-layer.md`。要点：
 
-- **一次停等覆盖整批**：`queries.txt` 每行一条纯文本 query；scrape 复用 `leads.csv`。结果只落盘，对话里只回一行 `[batch] ...` 摘要。
+- **一次停等覆盖整批**：`queries.txt` 每行一条纯文本 query；scrape 复用 `leads.csv`。结果只落盘，对话里只回一行 `[batch] ...` 摘要。搜索批量加 `--workers 2`（默认串行，8 条 query 串行约 3 分钟；worker 上限 3，名录/官网会限流不宜更高）。
+- **禁止手搓抓取循环**：不得用 `python3 -c` / urllib 内联脚本替代批量脚本逐站抓取——2026-12-04 agent2 trace（tr_runner_e50fd301）实证该模式 59 轮迭代仅出 3 家，且易触碰租户存储/源码目录防护。CN 名录挖手机一律走 `multi_source_crawl.py` / `import_closed_loop.py`。
 - **批量护栏**：停等一次，最多催一次；重查合并成一批、最多 2 轮；失败站合并一个降级批次、只降级 1 次；仍失败标 `blocked` / `needs_manual` 如实上报。
 - 宿主 `WebSearch` / `WebFetch` 豁免仅限整个 campaign 累计查询 ≤3 条，或单页人工核对。
 - **同一 URL 只抓一次**：负责人、邮箱、电话共用一份 `evidence/probe/<company>.json`。
@@ -131,7 +143,7 @@ python scripts/batch_delegate.py scrape --input <campaign>/leads.csv \
 
 1. 先问目标国家/地区（2 位码）——决定搜索源与渠道偏好。
 2. 再问负责人范围（决策链关键人 / 只最高决策人 / 所有公开联系人）与输入模式（已有名单 / 从零找）。
-3. **渠道按问答/上下文确定，不强制 email+call 都找**：用户提到「加微信/发短信/手机号/WhatsApp」→ 聚焦 `channels=["call"]` + `phone_types=["mobile"]`；提到「发邮件/邮箱」→ 只开 `email`；提到「打电话/建联」→ 开 `call`（手机/固话/400/总机按需）；**都没说才默认** `["email","call"]` + 全 phone_types。下游动作直接决定采集口径，这一步不要漏判。不生成话术、不分析企业特点属固定边界，无需确认。
+3. **渠道按问答/上下文确定，不强制 email+call 都找**：用户提到「加微信/发短信/手机号/WhatsApp」→ 聚焦 `channels=["call"]` + `phone_types=["mobile"]`（中国法人/高管手机走第 5 步层 3b「同页姓名一致闭环」法，见 `references/cn-directory-mobile-playbook.md`）；提到「发邮件/邮箱」→ 只开 `email`；提到「打电话/建联」→ 开 `call`（手机/固话/400/总机按需）；**都没说才默认** `["email","call"]` + 全 phone_types。下游动作直接决定采集口径，这一步不要漏判。不生成话术、不分析企业特点属固定边界，无需确认。
 
 `brief.md` 至少含：目标市场、ICP（行业/规模/地域/排除）、负责人范围、**渠道与电话类型范围**、目标数量、business_key、segment。
 同时写 `meta.json`（`business` / `market` / `segment` / `default_lang` / `timezone` /
@@ -177,12 +189,19 @@ python scripts/contact_pack.py upsert-lead --campaign <campaign> --data leads_ba
 - **层 1（官网）**：按 `references/decision-maker-playbook.md` 的 6 条路径与优先级抽姓名，每条必须有姓名 + 职位 + 来源 URL + 摘录；过中文人名形态闸门。官网当场可见的邮箱/电话一并记录。
 - **层 2（搜索引擎按人名）**：拿到姓名后，把 `<公司名> + <姓名> + 联系方式词` 合并成一批 query 检索；可命中官网新闻稿、行业媒体报道、展会名录、公开 PDF、公开职业页署名。**只认公开商业信息**，命中人名的电话/邮箱必须有原文摘录与 URL，能证明是该人的才挂到该联系人。
 - **层 3（企业信息站）**：企查查/天眼查/爱企查/企信通等公开详情页的「主要人员 / 联系人 / 企业邮箱 / 联系电话」，只取公开可见内容，不绕过登录墙。这类站点常给的是企业总机或通用邮箱 → 标注 `directory` + `medium`，如实写成「企业总机/公开联系窗口」，**不得当成该人本人直线**。
+- **层 3b（中国名录/黄页站闭环挖法人手机）**：目标市场 CN 且只挖 `mobile`（加微信/发短信场景）时，优先走 `references/cn-directory-mobile-playbook.md` 的「同页姓名一致闭环」法——qiyeku.cn / b2b168.com / yunhuangye.com / likuso.com 等名录黄页详情页**同一页面**同时给出「联系人姓名+手机」与「法定代表人（或高管职位）同姓名」，姓名一致才证明归属（2026-12-04 放宽：联系人≠法人姓名时照常入库，身份如实标「联系人」不冒认法人，见 playbook 判定规则节）。三种闭环模式：A 商铺页「联系人=法定代表人同名」；B 黄页页「法人：X 电话：Y」且在线联系同号；C 高管职位（总经理/董事长/厂长/执行董事）+姓名。闭环通过才入库（`verified=true`、`confidence=high`、`source=directory`），逐批用 `import_closed_loop.py` 幂等导入；仅「联系人+电话」无身份字段的一律不入库。
+  - **批量扩量（数十~数千家/轮，CN mobile 默认首选）**：走 `references/bulk-multi-source-playbook.md` —— 用 `multi_source_crawl.py` 按列表页批量闭环（b2b168 省-市-行业黄页为主、qiyeku 黄页为辅），`hourly_b2b_crawl.py` 每小时双通道轮转执行；搜索发现的详情 URL 用 `b2b_urls_import.py` / `qy_import_fresh.py` 直导。批量参数：`--workers 8~24`（workbuddy 2026-12-04 实测 qiyeku 详情页 24 并发可扛）、`--target N` 达标即停、`--exclude-values` 传 `lead_scout_db.py known-values --channel call --out <绝对路径>` 导出的已库号码（抓取前预排除，重跑不浪费抓取）。出现无「法人」字段模板页 = 该源被限流信号，换数据源不硬刷。来源站清单与反爬纪律见 `references/search-engine-map.md`「中国名录/黄页批量来源站」节。
 - **层 4（回官网深挖）**：带姓名回官网找新闻稿署名、团队页深层路径、招聘 JD 联系人、产品手册 PDF、展会名录、`email_deobfuscate.py` 反混淆还原。这是「带着人去找」，与层 1 的广撒网不同。
 - **仍未命中**：写 1 条 `name=公开联系方式`、`role_level=unknown`，挂官网明示的通用邮箱/总机；或保留已找到的姓名但联系方式留空。**绝不编造，手机号一律不推断。**
 
 **邮箱/电话处理**：`aid_scrape_executor.py` 已内置反混淆 + 邮箱职能分类（`cmd_contacts` 映射口径：relevant+personal→medium（个人归属需核验）/ relevant+generic→high（官网明示）/ generic→medium）+ 电话 `phone_type` 初判（CN 规则 + 北美 800 段；海外判不出的留空，由证据显式标注）。电话统一 E.164 后再写 `channel_evidence`。标注写进坐标的 `phone_type` 字段，同时在 evidence 里注明判断依据（如「官网标 Mobil」「400-xxx 企业热线」「0510 区号固话」）。
 
-先写联系人主表，再逐条追加坐标：
+先写联系人主表，再逐条追加坐标（**名录站闭环批量导入可直接走 `import_closed_loop.py`，一次写齐三张表**）：
+
+```bash
+python scripts/import_closed_loop.py --campaign <campaign> --data ver_batchN.json
+# 或逐条手动路径：
+
 
 ```bash
 python scripts/contact_pack.py upsert-contact --campaign <campaign> --data contacts_batch.json
@@ -216,16 +235,25 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 
 `build` 执行内置工程规则（免打扰、推断邮箱拦截、每公司 ≤2 人、EU/EEA/UK/CA 电话同意记录、E.164 校验、缺证据拦截），把不合规坐标标成非 `ready` 并写进 `contact_pack.json.validation`。
 
-**交付终点**：一句话摘要（企业数 / 联系人数 / 各渠道 ready 坐标数 / 校验结论）+ 数据包路径 + 下游命令。**不粘贴名单全文，不发送任何消息。**
+**交付终点**：`build` 成功后执行 `python scripts/lead_scout_db.py import-pack --campaign <campaign>` 落库（跨轮去重，返回 JSON 报新增/跳过已库数），然后一句话摘要（企业数 / 联系人数 / 各渠道可用联系方式数 / 校验结论）+ 数据包路径 + 下游命令。**不粘贴名单全文，不发送任何消息。**
+
+**面向用户的话术规范**：给用户看的回复用自然语言（如「3 条号码均校验通过，可直接拨打/加微信」），**禁止**出现 ready / issues / campaign / status / 坐标 等内部术语与 `(ready 3 / issues 0)` 这类计数格式——这些术语只留在文件内容与控制台输出里。
 
 ## 脚本清单（经 skill_execute 调用）
 
 | 脚本 | 用途 |
 |------|------|
-| `contact_pack.py` | Contact Pack v1 生产端：init / upsert / add-channel / suppress / build / validate / export / status；campaign 目录解析进租户存储 |
+| `contact_pack.py` | Contact Pack v1 生产端：init / upsert / add-channel / suppress / build / validate / export / status；campaign 目录解析进租户存储。上游 v1.0.1：跨公司 contact_id 冲突拦截、add-channel 即时 E.164 校验、增量追加、坏行容错、export --columns |
 | `batch_delegate.py` | 批量 search / scrape / contacts 字段映射（执行器经 `B2B_WEB_SEARCH` / `B2B_WEB_SCRAPE` 注入） |
 | `aid_scrape_executor.py` | 官网巡检执行器：bridge web-search-pro 抓取实现 + 邮箱反混淆/职能分类 + 电话分类 |
 | `email_deobfuscate.py` | 邮箱反混淆（ROT13 / Cloudflare / `[at]` / JSON-LD），纯标准库，`--selftest` 自检 |
+| `import_closed_loop.py` | ★ 闭环法人手机批量导入（幂等，三种闭环模式校验，CN 名录站专用；campaign 解析同租户存储规则） |
+| `multi_source_crawl.py` | ★ 多来源批量闭环抓取（b2b168 + qiyeku + likuso 列表页→详情页→自动导入，done.txt 断点去重） |
+| `hourly_b2b_crawl.py` | ★ 每小时双通道执行器（b2b168+qiyeku 轮转、自动递增 rotate、供定时任务调用；campaign 解析同租户存储规则） |
+| `b2b_urls_import.py` | ★ qiyeku b2b 商铺页 URL 批量导入（搜索通道，断点去重） |
+| `qy_import_fresh.py` | ★ 绕过 done.txt 的 qiyeku 详情页直导（搜索通道降级用） |
+| `qiyeku_mass_crawl.py` / `qiyeku_crawl.py` | qiyeku 黄页列表批量 / 单页抓取解析（含 m.qiyeku.cn 移动黄页闭环） |
+| `lead_scout_db.py` | ★ 寻客专表落库（init_tables 自启动建表；import-pack 幂等导入 contacts_ready.csv，租户级 dedup_key 跨轮去重；list-companies 已库公司清单供下一轮排除重挖；stats 汇总） |
 
 ## 资源索引
 
@@ -236,7 +264,9 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 | `references/multi-channel-email-phone.md` | 邮箱/电话采集口径与置信度表 |
 | `references/contact-discovery.md` | 联系人通用路径（官网/名录/报道） |
 | `references/retrieval-layer.md` | 检索层总纲、降级链、批量护栏 |
-| `references/search-engine-map.md` | 各国搜索引擎、名录、渠道偏好 |
+| `references/search-engine-map.md` | 各国搜索引擎、名录、渠道偏好 + 中国名录/黄页批量来源站清单 |
+| `references/cn-directory-mobile-playbook.md` | ★ 中国名录/黄页站法人手机号「同页姓名一致闭环」法（CN 挖 mobile 首选） |
+| `references/bulk-multi-source-playbook.md` | ★ 批量多来源名录抓取（b2b168/qiyeku 列表页批量闭环、来源站全景、反爬纪律、每小时执行器用法） |
 | `references/lead-search-playbook.md` | 搜索词模板 |
 | `references/email-compliance.md` | 各地区冷邮件法规（合规标记依据） |
 | `assets/brief_template.md` | brief 模板 |

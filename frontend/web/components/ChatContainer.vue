@@ -29,6 +29,22 @@
             @logout="handleLogout"
             @change-subagent="handleSubagentChange"
           >
+            <!-- 宽屏模式开关：控制消息列/输入框显示宽度，属显示偏好故放头部（偏好存 localStorage） -->
+            <template #header-actions>
+              <button
+                @click="toggleWideMode"
+                class="w-9 h-9 rounded-lg flex items-center justify-center transition-colors"
+                :class="wideMode
+                  ? 'text-primary-600 bg-primary-50'
+                  : 'text-gray-400 hover:text-primary-600 hover:bg-gray-100'"
+                :title="wideMode ? $t('chat.header.wideModeOn') : $t('chat.header.wideModeOff')"
+                :aria-pressed="wideMode"
+              >
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 15l-4-3 4-3M17 9l4 3-4 3M3 12h18" />
+                </svg>
+              </button>
+            </template>
           </AppHeader>
 
           <p v-if="existingSessionLoading" role="status" class="px-4 py-3 text-muted">{{ $t('chat.session.loadingExisting') }}</p>
@@ -128,6 +144,7 @@ import { getSubagentGreeting } from '@/api/subagent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useSession } from '@/composables/useSession'
 import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
+import { useChatWideMode } from '@/composables/useChatWideMode'
 import { useSubagentList } from '@/composables/useSubagentList'
 import { useMobile } from '@/composables/useMobile'
 import { useToast } from 'vue-toastification'
@@ -185,6 +202,7 @@ watch(runnerFeedback, feedback => {
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, init: initAuth, logout: doLogout } = useTenantAuth()
 const { currentSessionId, sessions, createNewSession, loadSessions, loadLatestSession, selectSession, renameSession, clearSessionCache: clearSessionListCache } = useSession()
 const { previewAttachment, isPreviewOpen, closePreview } = useAttachmentPreview()
+const { wideMode, toggleWideMode } = useChatWideMode()
 
 const route = useRoute()
 const subagentName = computed<string | null>(() => {

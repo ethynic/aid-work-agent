@@ -35,7 +35,8 @@
 | 20261110-2201 | 系统健康真实模型错误率 | 📋 待规划 | 模型网关侧 LLM 调用失败率统计（KeyPool/CircuitBreaker 补失败计数），发现「限流被重试兜住、对话未失败」隐患；替代已删除的同源重复行（2026-11-10） | — | — |
 | 20261113-1000 | Runner 重工具服务化 | 🔧 部分完成（B1 压测达标，验收修复已部署 agent2） | 2026-11-14 真机压测：23 并发混合负载全过（排队 p95 12.9s、DB 34、看门狗零误杀、busy/allowlist/认证/计费扫描达标）；F1 重放接管/F3 取消传播/F4 guard 脚本已修并部署 agent2（f45016ca）、F2 heavy 内存已调 2g、F5 口径登记；B2（analyze_data 远程派发）、验收 7 四工具本地全链路回归、验收 11 真实模板端到端待办。 | [设计](system/runner-heavy-tool-service-design.md) | — |
 | 20261020-recruiting-error-perf | 招聘链路单点错误治理与 Win32 输入性能修复 | 🔧 部分完成 | 单份跳过+多轮CR+读取链路PS全迁Node完成（双通道对照验证），Phase 6 真机观察待做 | [复盘](incidents/recruiting-runtime-filter-timeout-and-resume-blocked-20261020.md) | [计划](plans/plan-recruiting-error-containment-and-input-performance.md) |
-| 20261020-1223 | 腾讯文档知识库导入 | ✅ 已完成开发（待生产部署） | 2026-12-03 测试环境真机验收全通：exportable 权限过审+重新授权后，金路径（tree）与导出兜底（400010 降级 async-export DOCX）双路径入库成功，预检拦截+10017 友好报错已部署。遗留：search 参数名、400010 触发条件定位（有兜底不阻塞）。 | — | [计划](plans/plan-tencent-docs-knowledge-import.md) |
+| 20261020-1223 | 腾讯文档知识库导入 | ✅ 已完成开发（待生产部署） | 2026-12-03 真机验收全通（双路径入库）；12-04 扩展支持表格（sheet）与 PDF 类型：原格式导出 XLSX/PDF 复用既有解析入库，sheet 导出实际格式待真机确认。 12-04 增加批次级「保留 Word 原件」开关（tdoc_import_batches.keep_original）：tree 路径在线文档额外导出 DOCX 登记 metadata.original_file，文档列表「下载原件」；12-04 二次导入沿用旧文档现有栏目，不再重置回默认分类。 | — | [计划](plans/plan-tencent-docs-knowledge-import.md) |
+| 20261204-1400 | 乐享知识库导入 | 🔧 部分完成（待部署联调） | Phase 1 已合并 master 7b1870cb：租户级 AK/SK + page/file 导入 + 树浏览，97 单测绿、CR P0/P1/P2 已修；遗留 content 响应形态待真机确认。 | — | [计划](plans/plan-lexiang-kb-import.md) |
 | 20261130-1031 | 金山文档知识库导入（Phase 2A kdocs / 2B WPS365） | 📋 方案已定 | 两体系调研核对完毕（ext/kdocs-integration/ 快照可溯源）；先 kdocs 个人版（复用腾讯沉淀，刷新即失效需 single-flight）后 WPS365；服务商/应用审核为最长前置待发起。 | — | [计划](plans/plan-kdocs-knowledge-import.md) |
 | 20261013-1055 | Agent 网络搜索增强 | 🔧 部分完成 | Read/PDF工具已提交；实验研究流程已撤回，Skills串联另行负责。 | [设计](system/agent-web-search-enhancement-design.md) | [计划](plans/plan-agent-web-search-enhancement.md) / 接续指南（已清理） |
 | 20261008-runtime-plugin-host | Runtime 执行环境、插件宿主与可视化客户端 | 🔧 部分完成 | Runtime0.0.37实包独测通过，已替换Downloads，未安装。 | [唯一架构](system/runtime-plugin-host-architecture-design.md) / [共同契约](system/runner-desktop-runtime-integration-contract.md) / [接口](../contracts/runtime-host/v1/README.md) | [统一计划](plans/plan-runtime-plugin-host.md) |
@@ -48,7 +49,9 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（待真机验收） | workbuddy 新包移植：Contact Pack v1 文件包 + 四层寻人漏斗；campaign 落租户存储，巡检执行器 bridge web-search-pro，已挂 ai-lead-gen；14 单测绿+容器冒烟过。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
+| 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（v1.2.0 已合并，待真机验收） | 2026-12-04 合并上游 v1.2.0：CN 名录站「同页姓名一致闭环」挖法人手机 + 批量多来源脚本 + contact_pack v1.0.1 修复；25 单测绿+容器冒烟过；改挂 ai-lead-scout。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
+| 20261204-1130 | AI寻客助手子智能体 | 🔧 部分完成（待真机验收） | 新建薄壳数字员工：b2b-decision-maker-contact + web-search-pro，轻量快挖联系人交付 Contact Pack 文件包；AI获客移除该技能并引导分流。 | [SUBAGENT](../subagents/ai-lead-scout/SUBAGENT.md) | — |
+| 20261204-1730 | AI寻客结果落库+预览页+话术提速整改 | 🔧 部分完成（待部署真机验收） | trace 复盘后落地：bs_ai_lead_scout_* 两表+跨轮去重、寻客记录列表页、回复去术语；借鉴 workbuddy 实测：批量脚本 24 并发+target+预排除+增量落盘、闭环放宽（联系人≠法人标「联系人」）；43 单测+3 SQL+3 组件测试过。 | [SUBAGENT](../subagents/ai-lead-scout/SUBAGENT.md) | — |
 | 20261013-1700 | BOSS操作验证与GLM视觉异常恢复 | 🔧 部分完成（原任务续做独立验证通过，待真机） | 页面CLI排障后按原目标续做已独立验证，待新版Runtime真机验收。 | [设计](design/recruiting/boss-overlay-heal-design.md) / [原需求](plans/desktop-automation/plan-boss-job-vip-entitlements.md#glm-obstacle-recovery) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
 | 20261015-1726 | 招聘智能体、Runtime与BOSS待优化项 | 📋 待评估 | 保留原审查编号，登记当前视觉恢复计划之外的候选优化与用户反馈。 | — | [待优化清单](plans/desktop-automation/boss-recruiting-optimization-backlog.md) |
 | 20260908-1432 | BOSS 直聘聊天自动化 | 🔧 部分完成 | B1/B2 完成入库（场景包默认关闭）；B3 起待开发，B0 测试账号授权阻塞中；旁支已交付（见 finished）。 | [BOSS 端侧接入设计](design/desktop-automation/boss-edge-session-design.md) / [底座设计](design/desktop-automation/desktop-cli-automation-design.md) | [BOSS 端侧接入计划](plans/desktop-automation/plan-boss-edge-session.md) |
@@ -90,6 +93,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261204-1030 | 门户页集成企业微信Agent / 微信Agent 工作台入口 | ✅ 已完成开发（已合并 master，待 agent2 验收） | 「我的数字员工」追加两张工作台卡片，点击打开各自落地页，不进聊天框。 | [连接中心设计](system/connection-center-design.md#21-用户入口) | [计划](plans/plan-my-agents-workspace-entries.md) |
 | 20260714-1912 | Agent 跨平台桌面客户端 | 🔧 部分完成（H3待人工验收） | 共用 Runner 与 Runtime，UI竞态修复后的首期验收包已重建验证。 | [桌面设计 v3](system/desktop-agent-client-design.md) / [Runner 架构](system/agent-application-architecture-design.md) / [共同契约](system/runner-desktop-runtime-integration-contract.md) | [开发计划](plans/plan-desktop-agent-client.md) |
 | 20261130-1000 | 多语言支持（中文/英文首期） | 🔧 清扫 14 批完成（B1~B14，2026-12-02）；P1 仅剩 B7、英文走查 | P0/P0.5/P1 批次见设计文档 §11；本轮 P2（error_code 收口+通知模板多 locale）、P3（语言规则+web_c ?lang=+渠道文案 locale 化）、P4 全部完成（12-02 补租户级 tenants.default_locale 配置入口）；12-02 遗留页面全量清扫 14 批完成（A 类组件 $t 归零，验收记录见清扫计划 §6） | [设计](system/design-i18n-multilanguage-support.md) / [清扫计划](plans/plan-i18n-coverage-sweep.md) | — |
 | 20261202-2100 | 数字员工名称/简介与业务菜单多语言 | ✅ 已完成开发（待部署） | fallback 链收口 compose_effective_i18n；双层 i18n JSONB + SUBAGENT.md 20 智能体/27 业务页英文；图标匹配迁 route；渠道侧豁免 | [设计](system/design-i18n-multilanguage-support.md) §11 | — |

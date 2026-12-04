@@ -32,15 +32,35 @@ CLAIM_BATCH_SIZE = 10
 
 
 class TdocImportScheduler:
-    """腾讯文档导入批次调度器。"""
+    """腾讯文档导入批次调度器。
 
-    def __init__(self, redis: Any = None, execute_item: Any = None):
+    通用批次导入调度器（Redis 单副本锁 + 扫描循环 + item 并发执行）；
+    batch_db/item_db/lock_prefix/task_name 可注入——乐享知识库导入（src/services/lexiang_kb/）
+    复用本调度器，注入 LxkbImportBatchDB / LxkbImportItemDB、专属锁前缀与任务名。
+    注意：复用方必须显式注入 execute_item（默认懒加载解析到 tdoc 的执行器）。
+    """
+
+    def __init__(
+        self,
+        redis: Any = None,
+        execute_item: Any = None,
+        batch_db: Any = None,
+        item_db: Any = None,
+        lock_prefix: str = DRIVER_LOCK_PREFIX,
+        log_name: str = "腾讯文档导入调度器",
+        task_name: str = "tdoc-import-scheduler",
+    ):
         if redis is None:
             from src.core.redis_client import redis_client
 
             redis = redis_client
         self._redis = redis
         self._execute_item = execute_item  # 注入点（测试替身）；None 时懒加载真实实现
+        self._batch_db = batch_db  # 注入点；None 时用腾讯文档 DB 类
+        self._item_db = item_db
+        self._lock_prefix = lock_prefix
+        self._log_name = log_name
+        self._task_name = task_name
         self._stop_event = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
         self._owner = uuid.uuid4().hex
@@ -49,30 +69,30 @@ class TdocImportScheduler:
     async def start(self) -> bool:
         """启动驱动；锁被占也启动驱动任务（循环内重试接管），Redis 不可用拒绝启动。"""
         if self._task is not None and not self._task.done():
-            logger.warning("腾讯文档导入调度器已在运行，跳过重复启动")
+            logger.warning(f"{self._log_name}已在运行，跳过重复启动")
             return True
 
         if not await asyncio.to_thread(self._redis.is_available):
-            logger.error("后端日志：腾讯文档导入调度器拒绝启动：Redis 不可用（不能无锁单副本驱动）")
+            logger.error(f"后端日志：{self._log_name}拒绝启动：Redis 不可用（不能无锁单副本驱动）")
             return False
 
-        self._lock_key = self._redis.make_key(DRIVER_LOCK_PREFIX)
+        self._lock_key = self._redis.make_key(self._lock_prefix)
         acquired = await asyncio.to_thread(
             self._redis.acquire_lock, self._lock_key, self._owner, DRIVER_LOCK_TTL_SECONDS
         )
         self._stop_event.clear()
-        self._task = asyncio.create_task(self._run_loop(), name="tdoc-import-scheduler")
+        self._task = asyncio.create_task(self._run_loop(), name=self._task_name)
         if acquired:
             logger.info(
-                "腾讯文档导入调度器已启动 owner={} scan={}s 并发={}",
+                "{}已启动 owner={} scan={}s 并发={}", self._log_name,
                 self._owner, SCAN_INTERVAL_SECONDS, ITEM_CONCURRENCY,
             )
         else:
             # 锁被占：可能为强杀残留的幽灵锁（TTL 过期后可接管）。不再放弃启动，
             # 保留锁 key 交给 _run_loop 内 _ensure_driver_lock 的失锁自愈路径重试接管
             logger.info(
-                "腾讯文档导入调度器锁被占（可能为强杀残留幽灵锁），驱动任务已启动，"
-                "循环内每 {}s 重试接管 owner={}",
+                "{}锁被占（可能为强杀残留幽灵锁），驱动任务已启动，"
+                "循环内每 {}s 重试接管 owner={}", self._log_name,
                 LOCK_RETRY_SECONDS, self._owner,
             )
         return True
@@ -90,9 +110,9 @@ class TdocImportScheduler:
             try:
                 self._redis.release_lock(self._lock_key, self._owner)
             except Exception as e:  # noqa: BLE001 释放失败靠 TTL 过期兜底
-                logger.warning("腾讯文档导入调度器锁释放失败（等待 TTL 过期）: {}", e)
+                logger.warning(f"{self._log_name}锁释放失败（等待 TTL 过期）: {e}")
             self._lock_key = None
-        logger.info("腾讯文档导入调度器已停止")
+        logger.info(f"{self._log_name}已停止")
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -108,18 +128,18 @@ class TdocImportScheduler:
 
                 await self._scan_round()
             except Exception as e:
-                logger.opt(exception=True).error(f"腾讯文档导入调度器轮次异常: {e}")
+                logger.opt(exception=True).error(f"{self._log_name}轮次异常: {e}")
 
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=SCAN_INTERVAL_SECONDS)
             except asyncio.TimeoutError:
                 pass
-        logger.info("腾讯文档导入调度器驱动循环退出")
+        logger.info(f"{self._log_name}驱动循环退出")
 
     async def _ensure_driver_lock(self) -> bool:
         """续期驱动锁；失锁尝试重取，Redis 不可用暂停驱动（不无锁降级）。"""
         if not await asyncio.to_thread(self._redis.is_available):
-            logger.warning("腾讯文档导入调度器暂停驱动：Redis 不可用（恢复后自动继续）")
+            logger.warning(f"{self._log_name}暂停驱动：Redis 不可用（恢复后自动继续）")
             return False
         renewed = await asyncio.to_thread(
             self._redis.renew_lock, self._lock_key, self._owner, DRIVER_LOCK_TTL_SECONDS
@@ -133,17 +153,21 @@ class TdocImportScheduler:
 
     async def _scan_round(self) -> None:
         """一轮领取：queued 批次置 running -> 领到期 item -> 并发执行。"""
-        await asyncio.to_thread(TdocImportBatchDB.claim_queued, CLAIM_BATCH_SIZE)
-        items: List[Dict[str, Any]] = await asyncio.to_thread(
-            TdocImportItemDB.claim_due, CLAIM_BATCH_SIZE
-        )
-        if not items:
-            return
-
+        if self._batch_db is None or self._item_db is None:
+            # 引用模块全局名（而非函数内 import）：存量测试 patch 模块属性仍生效
+            self._batch_db = self._batch_db or TdocImportBatchDB
+            self._item_db = self._item_db or TdocImportItemDB
         if self._execute_item is None:
             from .import_service import execute_item as _real_execute
 
             self._execute_item = _real_execute
+
+        await asyncio.to_thread(self._batch_db.claim_queued, CLAIM_BATCH_SIZE)
+        items: List[Dict[str, Any]] = await asyncio.to_thread(
+            self._item_db.claim_due, CLAIM_BATCH_SIZE
+        )
+        if not items:
+            return
 
         # 补齐批次 user_id（items 表无 user_id 列）
         batch_ids = {i["batch_id"] for i in items}
@@ -163,7 +187,8 @@ class TdocImportScheduler:
 
         await asyncio.gather(*(_run_one(i) for i in items))
 
-    @staticmethod
-    def _get_batch_user(batch_id: str) -> str:
-        batch = TdocImportBatchDB.get(batch_id)  # 后台驱动无租户上下文，按 batch_id 直查
+    def _get_batch_user(self, batch_id: str) -> str:
+        if self._batch_db is None:
+            self._batch_db = TdocImportBatchDB
+        batch = self._batch_db.get(batch_id)  # 后台驱动无租户上下文，按 batch_id 直查
         return (batch or {}).get("user_id") or ""

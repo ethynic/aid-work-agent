@@ -795,6 +795,35 @@ class KnowledgeBaseService:
             conn.commit()
         return doc_id
 
+    def attach_original_file(self, document_id: int, tenant_id: str, file_path: str, filename: str) -> None:
+        """登记文档的原始格式附件（metadata.original_file），供前端「下载原件」。
+
+        目前仅腾讯文档导入使用：在线文档以 MD 入库，勾选「保留原件」时
+        导出的 DOCX 路径登记在此。metadata 为 TEXT JSON 列，读改写合并
+        （应用层实现，避免 DB 端 JSON 函数）；tenant_id 严格隔离防越权改写。
+        """
+        with self._get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT metadata FROM documents WHERE id = %s AND tenant_id = %s",
+                (document_id, tenant_id),
+            )
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError(f"文档不存在或不属于该租户 doc_id={document_id}")
+            try:
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+            except (TypeError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta["original_file"] = {"file_path": file_path, "filename": filename}
+            cursor.execute(
+                "UPDATE documents SET metadata = %s WHERE id = %s AND tenant_id = %s",
+                (json.dumps(meta, ensure_ascii=False), document_id, tenant_id),
+            )
+            conn.commit()
+
     async def delete_document(self, doc_id: int, tenant_id: Optional[str] = None, global_view: bool = False) -> Dict[str, Any]:
         """删除文档
 
@@ -1122,7 +1151,9 @@ class KnowledgeBaseService:
 
                 cursor.execute(f"""
                     SELECT id, title, source_type, sub_category, file_type, file_path, file_size,
-                           total_chunks, created_at, summary, origin, status, expires_at, disabled
+                           total_chunks, created_at, summary, origin, status, expires_at, disabled,
+                           CASE WHEN metadata IS NOT NULL AND metadata LIKE '%"original_file"%'
+                                THEN TRUE ELSE FALSE END AS has_original
                     FROM documents
                     {where_clause}
                     ORDER BY created_at DESC

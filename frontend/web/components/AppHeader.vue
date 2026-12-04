@@ -102,6 +102,8 @@
 
     <!-- Right Side - Actions -->
     <div class="flex items-center gap-3 flex-shrink-0">
+      <!-- 页面级动作插槽（如聊天页宽屏开关），显示在语言切换器左侧 -->
+      <slot name="header-actions"></slot>
       <!-- 管理后台（/portal）固定中文，不提供语言切换 -->
       <LanguageSwitcher v-if="!isPortalAdmin" />
       <NotificationBell v-if="isLoggedIn" />

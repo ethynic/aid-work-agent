@@ -19,6 +19,7 @@ import zhCNErrors from './locales/zh-CN/errors'
 import zhCNEnums from './locales/zh-CN/enums'
 import zhCNKnowledge from './locales/zh-CN/knowledge'
 import zhCNLeadGen from './locales/zh-CN/leadGen'
+import zhCNLeadScout from './locales/zh-CN/leadScout'
 import zhCNMenu from './locales/zh-CN/menu'
 import zhCNMisc from './locales/zh-CN/misc'
 import zhCNNotifications from './locales/zh-CN/notifications'
@@ -147,7 +148,7 @@ export function resolveLocale(opts: ResolveLocaleOptions = {}): SupportedLocale 
 
 // saasMonitor 包按组件域拆顶层命名空间（tenantMgmt/health/...），展开注册，组件 key 无需 saasMonitor 前缀
 // enums 模块同样注册为顶层命名空间（enums.*），消费方是 api/enums.ts 各映射表的 labelKey
-const zhCNMessages = { afterSales: zhCNAfterSales, chat: zhCNChat, common: zhCNCommon, connections: zhCNConnections, enums: zhCNEnums, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, menu: zhCNMenu, misc: zhCNMisc, notifications: zhCNNotifications, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, saasTenant: zhCNSaasTenant, socialMedia: zhCNSocialMedia, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, weixinMarketing: zhCNWeixinMarketing, weixinConversation: zhCNWeixinConversation, videoAgent: zhCNVideoAgent, ...zhCNSaasMonitor }
+const zhCNMessages = { afterSales: zhCNAfterSales, chat: zhCNChat, common: zhCNCommon, connections: zhCNConnections, enums: zhCNEnums, errors: zhCNErrors, knowledge: zhCNKnowledge, leadGen: zhCNLeadGen, leadScout: zhCNLeadScout, menu: zhCNMenu, misc: zhCNMisc, notifications: zhCNNotifications, recruiting: zhCNRecruiting, reports: zhCNReports, saasChannel: zhCNSaasChannel, saasMisc: zhCNSaasMisc, saasTenant: zhCNSaasTenant, socialMedia: zhCNSocialMedia, tasks: zhCNTasks, travel: zhCNTravel, wecom: zhCNWecom, webcChat: zhCNWebcChat, weixinMarketing: zhCNWeixinMarketing, weixinConversation: zhCNWeixinConversation, videoAgent: zhCNVideoAgent, ...zhCNSaasMonitor }
 // en 资源与 zh-CN 同构（key 一一对应，CI 校验差集）；初始为空占位，loadLocaleMessages 动态合并。
 // 类型上断言同构仅为满足 vue-i18n messages 推断，运行时空对象即触发 fallback zh-CN
 const enMessages = {} as typeof zhCNMessages
@@ -171,7 +172,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   if (locale === DEFAULT_LOCALE) return
   if (Object.keys(enMessages).length > 0) return
   // en 资源模块在此登记：新增模块（chat/knowledge/saas...）两处同步 import
-  const [afterSales, chat, common, connections, enums, errors, knowledge, leadGen, menu, misc, notifications, recruiting, reports, saasChannel, saasMonitor, saasMisc, saasTenant, socialMedia, tasks, travel, wecom, webcChat, weixinMarketing, weixinConversation, videoAgent] = await Promise.all([
+  const [afterSales, chat, common, connections, enums, errors, knowledge, leadGen, leadScout, menu, misc, notifications, recruiting, reports, saasChannel, saasMonitor, saasMisc, saasTenant, socialMedia, tasks, travel, wecom, webcChat, weixinMarketing, weixinConversation, videoAgent] = await Promise.all([
     import('./locales/en/afterSales'),
     import('./locales/en/chat'),
     import('./locales/en/common'),
@@ -180,6 +181,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
     import('./locales/en/errors'),
     import('./locales/en/knowledge'),
     import('./locales/en/leadGen'),
+    import('./locales/en/leadScout'),
     import('./locales/en/menu'),
     import('./locales/en/misc'),
     import('./locales/en/notifications'),
@@ -206,6 +208,7 @@ export async function loadLocaleMessages(locale: SupportedLocale): Promise<void>
   enMessages.errors = errors.default
   enMessages.knowledge = knowledge.default
   enMessages.leadGen = leadGen.default
+  enMessages.leadScout = leadScout.default
   enMessages.menu = menu.default
   enMessages.misc = misc.default
   enMessages.notifications = notifications.default

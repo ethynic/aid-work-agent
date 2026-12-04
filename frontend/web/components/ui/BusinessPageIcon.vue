@@ -73,6 +73,9 @@ const ROUTE_RULES: Array<{ prefixes: string[]; path: string }> = [
   { prefixes: ['/ai-lead-gen/campaigns'], path: 'M12 22a10 10 0 100-20 10 10 0 000 20zm0-4a6 6 0 100-12 6 6 0 000 12zm0-8a2 2 0 100 4 2 2 0 000-4z' },
   { prefixes: ['/ai-lead-gen/leads'], path: 'M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M15 9h.01M9 13h.01M15 13h.01M9 17h.01M15 17h.01' },
   { prefixes: ['/ai-lead-gen/contacts'], path: 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75' },
+
+  // AI寻客（放 AI获客 之后，route 前缀 /ai-lead-scout 与 /ai-lead-gen 互不干扰）
+  { prefixes: ['/ai-lead-scout/contacts'], path: 'M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16zM11 8v6M8 11h6' },
   { prefixes: ['/ai-lead-gen/emails'], path: 'M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2zM22 6l-10 7L2 6' },
   { prefixes: ['/ai-lead-gen/replies'], path: 'M3 10h10a8 8 0 018 8v2M3 10l6-6M3 10l6 6' },
 

@@ -305,6 +305,9 @@ export default {
     deleteCopyConfirm: '确定删除该副本？删除后新会话无法继续使用。',
     loadFailed: '数字员工列表加载失败',
     deleteFailed: '删除失败',
+    openWorkspace: '进入',
+    workspaceWecom: '企业微信会话记录、每日总结与定时发送',
+    workspaceWeixin: '微信群聊跟踪、总结与好友请求',
   },
   login: {
     title: '统一登录',

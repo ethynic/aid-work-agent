@@ -244,6 +244,7 @@
                       <template #actions="{ row }">
                         <div class="flex justify-center gap-2">
                           <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openDocDetail(row as DocumentResponse)">{{ $t('common.button.detail') }}</BaseButton>
+                          <BaseButton v-if="(row as DocumentResponse).has_original" intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openOriginal(row as DocumentResponse)">{{ $t('knowledge.list.downloadOriginal') }}</BaseButton>
                           <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="isTogglingDisabled" @click="handleToggleDisabled(row as DocumentResponse)">{{ row.disabled ? $t('knowledge.list.enable') : $t('knowledge.list.disable') }}</BaseButton>
                           <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
                         </div>
@@ -677,7 +678,7 @@ const columns = computed(() => [
   { key: 'total_chunks', label: t('knowledge.list.totalChunks'), width: '70px' },
   { key: 'status', label: t('knowledge.list.status'), width: '80px', thAlign: 'center' as const },
   { key: 'created_at', label: t('knowledge.list.uploadTime'), width: '160px' },
-  { key: 'actions', label: t('common.table.actions'), width: '190px', thAlign: 'center' as const },
+  { key: 'actions', label: t('common.table.actions'), width: '230px', thAlign: 'center' as const },
 ])
 
 // ========== 分类状态 ==========
@@ -840,6 +841,7 @@ const tenantId = computed(() => String(route.params.tenant_id || ''))
 const showImportMenu = ref(false)
 const importSources = computed(() => [
   { key: 'tdoc', label: t('knowledge.page.importSourceTdoc'), to: `/t/${tenantId.value}/knowledge/tdoc-imports` },
+  { key: 'lxkb', label: t('knowledge.page.importSourceLxkb'), to: `/t/${tenantId.value}/knowledge/lxkb-imports` },
 ])
 
 function goImportSource(src: { to: string }) {
@@ -1595,6 +1597,15 @@ function getFileIconClassByExt(filename: string): string {
 async function openDocument(docId: number, title: string) {
   try {
     await downloadDocument(docId, title)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : t('knowledge.toast.downloadFailed'))
+  }
+}
+
+// 下载导入时保留的原始格式原件（如腾讯文档在线文档的 DOCX），票据复用主文件下载链路
+async function openOriginal(row: DocumentResponse) {
+  try {
+    await downloadDocument(row.id, row.title, 'original')
   } catch (e) {
     toast.error(e instanceof Error ? e.message : t('knowledge.toast.downloadFailed'))
   }

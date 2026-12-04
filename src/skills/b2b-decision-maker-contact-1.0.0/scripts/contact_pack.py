@@ -27,10 +27,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "1.0"
-
-# campaign 名称允许形态（纯名称时解析进租户存储；防路径穿越）
+# campaign 名称允许形态（纯名称时解析进租户存储；防路径穿越）——我方适配补丁
 CAMPAIGN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+SCHEMA_VERSION = "1.0"
 
 LEADS_COLUMNS = [
     "company", "country", "city", "website", "industry", "employees",
@@ -139,7 +139,13 @@ def read_csv(path, columns):
     if not Path(path).exists():
         return []
     with open(path, "r", encoding="utf-8-sig", newline="") as f:
-        return [dict(r) for r in csv.DictReader(f)]
+        reader = csv.DictReader(f)
+        out = []
+        for raw in reader:
+            # v1.0.1：CSV 缺列时补空串，避免后续 .get() 意外且保证列齐全
+            row = {c: (raw.get(c) or "") for c in columns}
+            out.append(row)
+        return out
 
 
 def write_csv(path, columns, rows):
@@ -158,8 +164,13 @@ def read_jsonl(path):
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
-            if line and not line.startswith("#"):
+            if not line or line.startswith("#"):
+                continue
+            try:
                 out.append(json.loads(line))
+            except ValueError:
+                # v1.0.1：单条损坏行不拖垮全表，跳过并告警（build 的 issues 会提示）
+                print(f"[warn] 跳过损坏的 evidence 行（{path}: 前80字符 {line[:80]}）", file=sys.stderr)
     return out
 
 
@@ -308,13 +319,25 @@ def cmd_upsert(kind):
         rows = read_csv(path, columns)
         index = {(r.get(key) or "").strip().lower(): i for i, r in enumerate(rows)}
         added = updated = 0
+        bad = 0
+        conflict = 0
         for item in load_data(args.data):
             k = (item.get(key) or "").strip()
             if not k:
-                print(f"[warn] skip row without {key}", file=sys.stderr)
+                bad += 1
+                print(f"[warn] skip row without {key}: {json.dumps(item, ensure_ascii=False)[:80]}", file=sys.stderr)
                 continue
             lk = k.lower()
             if lk in index:
+                # v1.0.1：contact_id 是全包唯一主键，跨公司同 id 属数据错误，
+                # 覆盖会把联系人串到错误公司（手机号挂错人）。发现即警告并跳过。
+                if kind == "contact":
+                    prev_company = (rows[index[lk]].get("company") or "").strip()
+                    cur_company = (item.get("company") or "").strip()
+                    if prev_company and cur_company and prev_company != cur_company:
+                        conflict += 1
+                        print(f"[warn] contact_id={k} 跨公司冲突: {prev_company} vs {cur_company}，跳过更新（请修正 contact_id）", file=sys.stderr)
+                        continue
                 rows[index[lk]].update(item)
                 updated += 1
             else:
@@ -322,7 +345,11 @@ def cmd_upsert(kind):
                 rows.append(item)
                 added += 1
         write_csv(path, columns, rows)
-        print(f"[contact-pack] {kind}s total={len(rows)} added={added} updated={updated}")
+        print(f"[contact-pack] {kind}s total={len(rows)} added={added} updated={updated} skipped_no_key={bad} conflict={conflict}")
+        # 输入全部缺主键（如误喂空表/错文件）时明确报错，避免"看起来成功"
+        if added == 0 and updated == 0 and bad > 0:
+            print(f"[error] {kind}s 全部行缺 {key}，未写入任何数据，请检查输入文件", file=sys.stderr)
+            return 2
         return 0
     return _run
 
@@ -335,6 +362,7 @@ def cmd_add_channel(args):
     rows = read_jsonl(path)
     seen = {(r.get("contact_id"), r.get("channel"), (r.get("value") or "").strip()) for r in rows}
     added = 0
+    new_rows = []
     for item in load_data(args.data):
         ch = (item.get("channel") or "").strip().lower()
         if ch not in VALID_CHANNELS:
@@ -356,13 +384,23 @@ def cmd_add_channel(args):
                 item["phone_type"] = inferred
             else:
                 item["phone_type"] = pt
+            # v1.0.1：call 坐标写入时即校验 E.164，非法号码不落盘（等 build 才拦会污染数据）
+            ok_addr, addr_note = valid_address(ch, item.get("value"))
+            if not ok_addr:
+                print(f"[warn] skip 非法 E.164 电话 {item.get('value')!r}: {addr_note}", file=sys.stderr)
+                continue
         sig = (item.get("contact_id"), ch, (item.get("value") or "").strip())
         if sig in seen:
             continue
         seen.add(sig)
         rows.append(item)
+        new_rows.append(item)
         added += 1
-    write_jsonl(path, rows)
+    # v1.0.1：增量追加而非全量重写——大数据量下只写新增行，避免 O(n) 重写
+    if new_rows:
+        with open(path, "a", encoding="utf-8") as f:
+            for it in new_rows:
+                f.write(json.dumps(it, ensure_ascii=False) + "\n")
     print(f"[contact-pack] channel_evidence total={len(rows)} added={added}")
     return 0
 
@@ -386,7 +424,19 @@ def build_rows(root):
     meta = read_meta(root)
     market = (meta.get("market") or "").upper()
     leads = {r["company"].strip().lower(): r for r in read_csv(root / "leads.csv", LEADS_COLUMNS)}
-    contacts = {r["contact_id"].strip(): r for r in read_csv(root / "contacts.csv", CONTACTS_COLUMNS)}
+    # contact_id 是全包唯一主键；跨公司同 id 会导致联系人串号（数据串到错误公司）。
+    # 冲突时保留先写入者，并把冲突记进 issues 供 build 标 fail（v1.0.1 修复）。
+    contacts = {}
+    contacts_conflict = []
+    for r in read_csv(root / "contacts.csv", CONTACTS_COLUMNS):
+        cid = (r.get("contact_id") or "").strip()
+        if not cid:
+            continue
+        if cid in contacts and (contacts[cid].get("company") or "") != (r.get("company") or ""):
+            contacts_conflict.append(f"contact_id={cid} 跨公司冲突: {contacts[cid].get('company')} vs {r.get('company')}")
+            continue
+        if cid not in contacts:
+            contacts[cid] = r
     evidence = read_jsonl(root / "channel_evidence.jsonl")
     suppression = read_csv(root / "suppression.csv", SUPPRESSION_COLUMNS)
     issues = []
@@ -498,6 +548,7 @@ def build_rows(root):
 
     rows.sort(key=lambda r: (
         r["company"].lower(), -ROLE_RANK.get(r["role_level"], 1), r["channel"], r["contact_id"]))
+    issues.extend(contacts_conflict)
     return meta, rows, issues
 
 
@@ -517,7 +568,7 @@ def cmd_build(args):
             if r["channel"] == "call":
                 pt = r.get("phone_type") or "unknown"
                 ready_by_phone_type[pt] = ready_by_phone_type.get(pt, 0) + 1
-    level = "fail" if any("invalid " in i or "unknown contact" in i for i in issues) else (
+    level = "fail" if any("invalid " in i or "unknown contact" in i or "跨公司冲突" in i for i in issues) else (
         "warn" if issues else "pass")
     write_json(root / "contact_pack.json", {
         "schema_version": SCHEMA_VERSION,
@@ -615,10 +666,18 @@ def cmd_export(args):
            if (not channels or r["channel"] in channels)
            and (not phone_types or (r.get("phone_type") or "") in phone_types)
            and (args.include_blocked or r["status"] == "ready")]
+    # v1.0.1：--columns 精简导出列（加微信/短信场景常用 company,name,title,value）；
+    # 未指定时用 READY_COLUMNS 全列，向后兼容。
+    cols = [c.strip() for c in (args.columns or "").split(",") if c.strip()]
+    if cols:
+        unknown_cols = [c for c in cols if c not in READY_COLUMNS]
+        if unknown_cols:
+            raise SystemExit(f"ERROR: unknown column(s): {sorted(unknown_cols)}")
+        out = [{c: (r.get(c) or "") for c in cols} for r in out]
     if args.format == "json":
         write_json(args.out, out)
     else:
-        write_csv(args.out, READY_COLUMNS, out)
+        write_csv(args.out, cols or READY_COLUMNS, out)
     print(f"[contact-pack] export ok channel={','.join(sorted(channels)) or 'all'} "
           f"phone_type={','.join(sorted(phone_types)) or 'all'} tasks={len(out)} out={args.out}")
     return 0
@@ -683,6 +742,8 @@ def main():
     s.add_argument("--channel", default="")
     s.add_argument("--phone-type", default="",
                    help="电话子类型过滤：mobile/landline/toll_free/switchboard，逗号分隔；用于加微信/短信只导 mobile")
+    s.add_argument("--columns", default="",
+                   help="精简导出列（逗号分隔，如 company,name,title,value）；缺省全列")
     s.add_argument("--out", required=True)
     s.add_argument("--format", choices=["csv", "json"], default="csv")
     s.add_argument("--include-blocked", action="store_true")

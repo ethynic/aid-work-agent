@@ -17,6 +17,7 @@ export const agentRoutes: RouteRecordRaw[] = [
       { path: 'users', name: 'tenant-users', component: () => import('@/components/saas/TenantUserManager.vue') },
       { path: 'knowledge', name: 'tenant-knowledge', component: () => import('@/components/KnowledgeBase.vue') },
       { path: 'knowledge/tdoc-imports', name: 'tenant-knowledge-tdoc-imports', component: () => import('@/components/knowledge/TencentDocsImport.vue') },
+      { path: 'knowledge/lxkb-imports', name: 'tenant-knowledge-lxkb-imports', component: () => import('@/components/knowledge/LexiangImport.vue') },
       { path: 'connections', name: 'tenant-connections', component: () => import('@/components/connections/ConnectionCenter.vue') },
       { path: 'connections/external-systems', name: 'tenant-external-systems', component: () => import('@/components/connections/ExternalSystems.vue') },
       { path: 'connections/email', name: 'tenant-connect-mailbox', component: () => import('@/components/connections/ConnectMailbox.vue') },
@@ -134,6 +135,15 @@ export const agentRoutes: RouteRecordRaw[] = [
           { path: 'contacts', name: '联系人', component: () => import('@/components/aiLeadGen/ContactList.vue') },
           { path: 'emails', name: '邮件记录', component: () => import('@/components/aiLeadGen/EmailList.vue') },
           { path: 'replies', name: '回复记录', component: () => import('@/components/aiLeadGen/ReplyList.vue') },
+        ]
+      },
+      {
+        // AI寻客业务数据页面（只读列表；page_metadata 状态 planned，验收后 published）
+        path: 'ai-lead-scout',
+        name: 'tenant-ai-lead-scout',
+        component: () => import('@/components/BaseBusinessLayout.vue'),
+        children: [
+          { path: 'contacts', name: '寻客记录', component: () => import('@/components/aiLeadScout/ScoutContactList.vue') },
         ]
       },
     ]

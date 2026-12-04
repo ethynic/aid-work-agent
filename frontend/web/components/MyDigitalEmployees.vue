@@ -52,6 +52,7 @@
         <div
           v-for="agent in agents"
           :key="agent.agent_id"
+          data-testid="agent-card"
           class="group bg-surface rounded-xl border border-default p-5 cursor-pointer hover:border-primary-300 hover:shadow-md transition-all flex flex-col"
           @click="handleUseAgent(agent)"
         >
@@ -107,6 +108,35 @@
             </button>
           </div>
         </div>
+
+        <!-- 工作台入口：企业微信Agent / 微信Agent 有独立落地页而不是聊天框，排在数字员工之后 -->
+        <div
+          v-for="entry in visibleWorkspaceEntries"
+          :key="entry.key"
+          data-testid="workspace-card"
+          class="group bg-surface rounded-xl border border-default p-5 cursor-pointer hover:border-primary-300 hover:shadow-md transition-all flex flex-col"
+          @click="handleOpenWorkspace(entry)"
+        >
+          <!-- 图标 + 名称：沿用侧边栏「连接中心」同名菜单项 -->
+          <div class="flex items-center gap-3 mb-3">
+            <div class="w-10 h-10 rounded-lg bg-gray-50 flex items-center justify-center text-gray-600 group-hover:bg-primary-50 group-hover:text-primary-600 transition-colors">
+              <MenuIcon :icon="entry.iconPath" class="w-6 h-6" />
+            </div>
+            <h3 class="flex-1 min-w-0 text-base font-semibold text-default truncate">{{ $t(entry.nameKey) }}</h3>
+          </div>
+
+          <!-- 描述：中英文案已控制长度，只靠 CSS line-clamp-2，不走按中文字数的 JS 截断 -->
+          <p class="text-sm text-muted line-clamp-2 break-words flex-1 mb-4">
+            {{ $t(entry.descriptionKey) }}
+          </p>
+
+          <button
+            class="w-full h-9 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition-colors"
+            @click.stop="handleOpenWorkspace(entry)"
+          >
+            {{ $t('misc.myAgents.openWorkspace') }}
+          </button>
+        </div>
         </div>
       </div>
     </div>
@@ -129,6 +159,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import AgentIcon from '@/components/ui/AgentIcon.vue'
+import MenuIcon from '@/components/ui/MenuIcon.vue'
 import TenantAgentCustomizeDialog from '@/components/TenantAgentCustomizeDialog.vue'
 import { listSubagents, type SubagentListItem } from '@/api/subagent'
 import { agentDisplayName, localizedText } from '@/utils/agentName'
@@ -140,7 +171,7 @@ const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
 
-const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
+const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout, hiddenMenus } = useTenantAuth()
 // 新会话页/菜单栏共用的模块级列表缓存，定制变更后必须强制刷新
 const { loadAvailableSubagents } = useSubagentList()
 
@@ -250,6 +281,40 @@ function handleUseAgent(agent: SubagentListItem) {
     router.push(`/t/${tid}/chat/${agent.agent_id}`)
   } else {
     router.push(`/chat/${agent.agent_id}`)
+  }
+}
+
+// 工作台入口：企业微信Agent / 微信Agent 有独立落地页而不是聊天框。
+// 只在本页追加，不进入列表接口和共享缓存（渠道绑定、代理任务等下拉框共用那份列表）；
+// key 与侧边栏菜单键一致，随部署的 hidden_menus 一起隐藏
+const WORKSPACE_ENTRIES = [
+  {
+    key: 'wecom_agent',
+    routeName: 'tenant-wecom-agent',
+    nameKey: 'menu.connection.wecomAgent',
+    descriptionKey: 'misc.myAgents.workspaceWecom',
+    // 与 MenuSidebar 同名菜单项的图标保持一致
+    iconPath: 'M12 3a8 8 0 018 8v6H4v-6a8 8 0 018-8zM9 21h6M9 11h6',
+  },
+  {
+    key: 'weixin_agent',
+    routeName: 'tenant-weixin-agent',
+    nameKey: 'menu.connection.weixinAgent',
+    descriptionKey: 'misc.myAgents.workspaceWeixin',
+    iconPath: 'M8 10h.01M12 10h.01M16 10h.01M20 11.5c0 4.1-3.6 7.5-8 7.5a8.9 8.9 0 01-3-.5L4 20l1.4-4.2A7 7 0 014 11.5C4 7.4 7.6 4 12 4s8 3.4 8 7.5z',
+  },
+] as const
+
+// 侧边栏隐藏了对应菜单时，门户页也不显示该入口
+const visibleWorkspaceEntries = computed(() =>
+  WORKSPACE_ENTRIES.filter(entry => !hiddenMenus.value.has(entry.key))
+)
+
+// 打开工作台落地页（企业微信Agent 默认进「会话记录」Tab）
+function handleOpenWorkspace(entry: (typeof WORKSPACE_ENTRIES)[number]) {
+  const tid = route.params.tenant_id
+  if (tid) {
+    router.push({ name: entry.routeName, params: { tenant_id: tid } })
   }
 }
 

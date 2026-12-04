@@ -1,6 +1,6 @@
 <template>
   <div class="h-full overflow-y-auto p-2 md:p-4 bg-gray-50" ref="containerRef">
-    <div :class="wideMode ? 'max-w-none' : 'max-w-4xl min-[1920px]:max-w-6xl'" class="mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
+    <div :class="wideMode ? 'max-w-none' : 'max-w-4xl 2xl:max-w-6xl'" class="mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
       <div v-if="history" class="flex flex-wrap items-center gap-2 text-sm text-muted" :aria-label="$t('chat.list.historyLoading')">
         <p role="status" class="min-w-0 flex-1">{{ history.loading ? $t('chat.list.historyLoading') : history.older ? $t('chat.list.viewingOlder') : $t('chat.list.showingRecent') }}</p>
         <BaseButton v-if="history.hasMore" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'older')">{{ $t('chat.list.older') }}</BaseButton>

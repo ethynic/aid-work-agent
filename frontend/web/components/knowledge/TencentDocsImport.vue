@@ -122,7 +122,7 @@
     </BaseModal>
 
     <!-- 文件选择弹框 -->
-    <BaseModal v-model="showFileModal" :title="$t('knowledge.tdoc.importFromTdoc')" size="lg" :close-on-overlay="false">
+    <BaseModal v-model="showFileModal" :title="$t('knowledge.tdoc.importFromTdoc')" size="lgx" :close-on-overlay="false">
       <div class="flex flex-col gap-3 min-h-[400px]">
         <!-- 面包屑 -->
         <div class="flex items-center gap-1 text-sm flex-wrap">
@@ -143,35 +143,51 @@
         <div v-else-if="files.length === 0" class="empty-state py-16">
           <p class="text-sm text-muted">{{ $t('knowledge.tdoc.noFiles') }}</p>
         </div>
-        <div v-else class="border border-default rounded-lg overflow-y-auto max-h-[45vh]">
-          <div
-            v-for="f in files"
-            :key="f.file_id"
-            class="flex items-center gap-3 px-3 py-2 border-b border-default last:border-b-0 hover:bg-surface-hover"
-          >
-            <input
-              type="checkbox"
-              class="table-checkbox flex-shrink-0"
-              :disabled="f.type !== 'doc'"
-              :checked="selectedFileIds.has(f.file_id)"
-              @change="toggleFileSelect(f)"
-            />
-            <span
-              v-if="f.type === 'folder'"
-              class="flex-1 min-w-0 truncate text-sm text-primary-600 cursor-pointer hover:underline"
-              :title="$t('knowledge.tdoc.enterFolderTitle', { name: f.title || $t('knowledge.tdoc.unnamed') })"
-              @click="enterFolder(f)"
-            >{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
-            <span v-else class="flex-1 min-w-0 truncate text-sm text-default" :title="f.title">{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
-            <BaseBadge v-if="f.type === 'folder'" intent="neutral">{{ $t('knowledge.tdoc.folder') }}</BaseBadge>
-            <BaseBadge v-else-if="f.type !== 'doc'" intent="neutral">{{ $t('knowledge.tdoc.notSupported') }}</BaseBadge>
-            <BaseBadge v-else-if="f.unchanged" intent="info">{{ $t('knowledge.tdoc.unchangedSkip') }}</BaseBadge>
-            <BaseBadge v-else-if="f.imported" intent="warning">{{ $t('knowledge.tdoc.importedOverwrite') }}</BaseBadge>
-            <span class="text-xs text-muted w-16 text-right flex-shrink-0">{{ docTypeLabel(f.type) }}</span>
+        <div v-else>
+          <!-- 列头：文件名 / 类型 / 修改时间 -->
+          <div class="flex items-center gap-3 px-3 pb-1 text-xs text-muted">
+            <span class="flex-1 min-w-0">{{ $t('knowledge.tdoc.columnTitle') }}</span>
+            <span class="w-16 text-right flex-shrink-0">{{ $t('knowledge.tdoc.columnType') }}</span>
+            <span class="w-44 text-right flex-shrink-0">{{ $t('knowledge.tdoc.columnModified') }}</span>
+          </div>
+          <div class="border border-default rounded-lg overflow-y-auto max-h-[55vh]">
+            <div
+              v-for="f in files"
+              :key="f.file_id"
+              class="flex items-center gap-3 px-3 py-2 border-b border-default last:border-b-0 hover:bg-surface-hover"
+            >
+              <input
+                type="checkbox"
+                class="table-checkbox flex-shrink-0"
+                :disabled="!isImportable(f)"
+                :checked="selectedFileIds.has(f.file_id)"
+                @change="toggleFileSelect(f)"
+              />
+              <span
+                v-if="f.type === 'folder'"
+                class="flex-1 min-w-0 truncate text-sm text-primary-600 cursor-pointer hover:underline"
+                :title="$t('knowledge.tdoc.enterFolderTitle', { name: f.title || $t('knowledge.tdoc.unnamed') })"
+                @click="enterFolder(f)"
+              >{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
+              <span v-else class="flex-1 min-w-0 truncate text-sm text-default" :title="f.title">{{ f.title || $t('knowledge.tdoc.unnamed') }}</span>
+              <BaseBadge v-if="f.type === 'folder'" intent="neutral">{{ $t('knowledge.tdoc.folder') }}</BaseBadge>
+              <BaseBadge v-else-if="!isImportable(f)" intent="neutral">{{ $t('knowledge.tdoc.notSupported') }}</BaseBadge>
+              <BaseBadge v-else-if="f.unchanged" intent="info">{{ $t('knowledge.tdoc.unchangedSkip') }}</BaseBadge>
+              <BaseBadge v-else-if="f.imported" intent="warning">{{ $t('knowledge.tdoc.importedOverwrite') }}</BaseBadge>
+              <span class="text-xs text-muted w-16 text-right flex-shrink-0">{{ docTypeLabel(f.type) }}</span>
+              <span class="text-xs text-muted w-44 text-right flex-shrink-0">{{ formatModifyTime(f.last_modify_time) }}</span>
+            </div>
           </div>
         </div>
 
-        <div class="flex items-center justify-between text-xs text-muted">
+        <label class="flex items-start gap-2 mt-3 cursor-pointer">
+          <input type="checkbox" class="table-checkbox mt-0.5" v-model="keepOriginal" />
+          <span class="text-sm text-default">{{ $t('knowledge.tdoc.keepOriginalLabel') }}
+            <span class="block text-xs text-muted">{{ $t('knowledge.tdoc.keepOriginalHint') }}</span>
+          </span>
+        </label>
+
+        <div class="flex items-center justify-between text-xs text-muted mt-2">
           <span>{{ $t('knowledge.tdoc.selectedCount', { n: selectableSelectedCount, m: skippedSelectedCount }) }}</span>
           <button v-if="filesNext !== null" class="text-primary-600 hover:underline" :disabled="isLoadingFiles" @click="loadMoreFiles">{{ $t('knowledge.tdoc.loadMore') }}</button>
         </div>
@@ -387,13 +403,23 @@ const currentFolderId = ref('')
 const folderCrumbs = ref<TdocFileItem[]>([])
 const selectedFileIds = ref<Set<string>>(new Set())
 const isCreating = ref(false)
+// 批次级「同时保留 Word 原件」：在线文档额外导出 DOCX 作附件（每篇多耗 1 次导出配额）
+const keepOriginal = ref(false)
+
+// 可导入的文档类型（后端 SUPPORTED_DOC_TYPES 同步：doc 在线文档 / sheet 表格 / pdf）
+const IMPORTABLE_TYPES = new Set(['doc', 'sheet', 'pdf'])
+
+function isImportable(f: TdocFileItem): boolean {
+  return IMPORTABLE_TYPES.has(f.type)
+}
 
 // 文档类型 i18n key 映射（knowledge.tdoc.docType.*）
 const DOC_TYPE_KEYS: Record<string, string> = {
   doc: 'doc',
   sheet: 'sheet',
   slide: 'slide',
-  file: 'file'
+  file: 'file',
+  pdf: 'pdf'
 }
 
 function docTypeLabel(v: string): string {
@@ -468,16 +494,16 @@ function toggleFileSelect(f: TdocFileItem) {
 }
 
 const selectableSelectedCount = computed(() => {
-  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc').length
+  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f)).length
 })
 
 const skippedSelectedCount = computed(() => {
-  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc' && f.unchanged).length
+  return files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f) && f.unchanged).length
 })
 
 async function handleCreateImport() {
   if (isCreating.value) return
-  const selected = files.value.filter(f => selectedFileIds.value.has(f.file_id) && f.type === 'doc')
+  const selected = files.value.filter(f => selectedFileIds.value.has(f.file_id) && isImportable(f))
   if (selected.length === 0) return
   isCreating.value = true
   try {
@@ -486,7 +512,7 @@ async function handleCreateImport() {
       title: f.title,
       doc_type: f.type,
       last_modify_time: f.last_modify_time
-    })))
+    })), keepOriginal.value)
     if (result.success) {
       toast.success(result.skipped
         ? t('knowledge.tdoc.toast.importCreatedSkipped', { n: result.queued || 0, skipped: result.skipped })
@@ -523,6 +549,13 @@ function formatTime(s: string | null | undefined): string {
   if (!s) return '-'
   // 时间本地化展示按当前 UI 语言（§9：Intl 走前端 locale，不动后端）
   return new Date(s).toLocaleString(locale.value, { hour12: false })
+}
+
+function formatModifyTime(t: number | null | undefined): string {
+  if (!t || t <= 0) return '-'
+  // 腾讯文档 API 的 lastModifyTime 未明确秒/毫秒口径，按量级自适应（>1e12 视为毫秒）
+  const ms = t > 1e12 ? t : t * 1000
+  return new Date(ms).toLocaleString(locale.value, { hour12: false })
 }
 
 // 批次状态 i18n key 映射（knowledge.tdoc.batchStatus.*）

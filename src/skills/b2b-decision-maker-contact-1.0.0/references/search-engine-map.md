@@ -96,3 +96,18 @@
 ## 排除源
 （列出会污染结果、需 -site: 排除的域名）
 ```
+## 中国名录/黄页批量来源站（CN 挖 mobile 专用）
+
+> 详细打法见 `bulk-multi-source-playbook.md`；闭环证据标准见 `cn-directory-mobile-playbook.md`。
+
+| 来源站 | 列表页格式 | 闭环字段 | 批量能力 | 反爬注意 |
+|---|---|---|---|---|
+| **b2b168.com** | `https://www.b2b168.com/<省>-<市>-<行业>/` | 移动电话 + 法人代表或负责人/法定代表人 | ★★★ 每页 10-80 家 | delay≥0.12s，每轮 ≤40 页 |
+| **qiyeku.cn** | `huangye/<省>_<行业>_<分页>.html` | 联系人+手机+法定代表人 | ★★ 每页 ~20 家 | 列表页连抓 >5 页会 503 |
+| **likuso.com** | 详情页 `city<N>/<id>.html` | 法定代表人 + 企业相关手机号 | ★ 列表动态加载，需搜索发现 | 低 |
+| yunhuangye.com | `b2b/<id>.html` | 联系人+手机+法定代表人 | ★（当前 404） | 低 |
+
+已排除：qyml.curtao.com（手机打码）、mingluji.com（无手机号）、11467.com（429 限流）、企查查/天眼查/爱企查（付费）。
+待验证：huangye88.com、makepolo.com、worlduc.com、qygxhy.cn、xizhi.com、yellowurl.cn。
+
+脚本：`multi_source_crawl.py`（批量闭环导入）、`hourly_b2b_crawl.py`（每小时双通道执行器）、`b2b_urls_import.py` / `qy_import_fresh.py`（搜索 URL 直导）。

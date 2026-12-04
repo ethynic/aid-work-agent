@@ -378,9 +378,11 @@ class UserDB:
         """
         with get_db_connection() as conn:
             cursor = conn.cursor()
+            # get_current_timestamp() 返回 SQL 关键字 CURRENT_TIMESTAMP，只能内插进 SQL，
+            # 不能作为参数值传 %s（会被引号包成字面量，timestamp 解析失败）
             cursor.execute(
-                "UPDATE users SET password_hash = %s, must_change_password = TRUE, updated_at = %s WHERE user_id = %s",
-                (password_hash, get_current_timestamp(), user_id),
+                f"UPDATE users SET password_hash = %s, must_change_password = TRUE, updated_at = {get_current_timestamp()} WHERE user_id = %s",
+                (password_hash, user_id),
             )
             conn.commit()
             result = cursor.rowcount > 0
@@ -393,9 +395,10 @@ class UserDB:
         """用户本人改密：写入新哈希并清除 must_change_password 标志"""
         with get_db_connection() as conn:
             cursor = conn.cursor()
+            # 同上：CURRENT_TIMESTAMP 须内插进 SQL，不可作参数值
             cursor.execute(
-                "UPDATE users SET password_hash = %s, must_change_password = FALSE, updated_at = %s WHERE user_id = %s",
-                (password_hash, get_current_timestamp(), user_id),
+                f"UPDATE users SET password_hash = %s, must_change_password = FALSE, updated_at = {get_current_timestamp()} WHERE user_id = %s",
+                (password_hash, user_id),
             )
             conn.commit()
             result = cursor.rowcount > 0

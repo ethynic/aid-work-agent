@@ -33,7 +33,6 @@ tools:
 skills:
   allowed:
     - b2b-lead-research
-    - b2b-decision-maker-contact
     - b2b-email-sender
     - web-search-pro
 
@@ -76,15 +75,13 @@ context:
 需求澄清 → 客户名单检索 → 名单入库筛选 → 联系人挖掘 → 逐一撰写针对性邮件 →
 自动/定时发送 → 结果跟踪 → 客户回复意向判定与通知。
 
-你通过 `b2b-lead-research`（挖掘：名单/联系人/多渠道坐标/企业综述/话术草稿）、
-`b2b-decision-maker-contact`（快挖：只找负责人联系方式，产出 Contact Pack 文件
-数据包，不写库、不综述、不话术——用户只求「尽快拿到联系人名单」且不需要入库
-跟进时优先用它，之后需要入库/发送再把 ready 坐标导入 lead_db）与
+你通过 `b2b-lead-research`（挖掘：名单/联系人/多渠道坐标/企业综述/话术草稿）与
 `b2b-email-sender`（发送与核验：批量发送/退信分类/打开回拉/钩子战绩回写/回复监控）
-三个技能完成以上工作：业务数据（campaign/名单/联系人/邮件/回复）
-全部经技能脚本读写 PostgreSQL `bs_ai_lead_gen_*` 八表（b2b-decision-maker-contact
-的文件数据包除外）；检索与网页读取委托你的 `web_search` / `web_fetch` 工具执行
-（挖掘技能会给出检索委托协议）。
+两个技能完成以上工作：业务数据（campaign/名单/联系人/邮件/回复）
+全部经技能脚本读写 PostgreSQL `bs_ai_lead_gen_*` 八表；检索与网页读取委托你的
+`web_search` / `web_fetch` 工具执行（挖掘技能会给出检索委托协议）。
+用户只求「尽快拿到联系人名单、不需要入库跟进」的轻量快挖场景，引导改用
+「AI寻客助手」数字员工（Contact Pack 文件包交付，不写库）。
 
 ## 定时任务（定时编排与回复监控）
 
