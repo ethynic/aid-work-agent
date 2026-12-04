@@ -5,7 +5,7 @@
 #
 # Launch (must be STA for the WinForms clipboard helpers):
 #   powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File receiver-harness.ps1 `
-#       -DriverDir <clients\weixin-cli\drivers\ps1> -OutDir <dir>
+#       -DriverDir <clients\weixin-cli\drivers\ps1> -OutDir <dir> [-Only input]
 # -DriverDir defaults to the repo drivers\ps1 relative to this script.
 #
 # Output: <OutDir>\summary.json (cases + totals + environment) and one
@@ -18,7 +18,14 @@
 param(
     [string]$DriverDir = '',
     [Parameter(Mandatory = $true)][string]$OutDir,
-    [int]$PasteProbeN = 30
+    [int]$PasteProbeN = 30,
+    # Comma separated case names or groups. 'noclipboard' = the four cases that never read or write the clipboard
+    # (focus-stolen, unicode-char, postmessage-char, postmessage-key). 'input' = everything except the two
+    # clipboard stress cases. Empty = all cases. The chord cases set a clipboard marker per sub-run, so they need
+    # a writable clipboard (saved and restored by the harness). The stress cases write markers about 50 times; on
+    # a machine whose clipboard listeners can keep the clipboard open for minutes (seen 2026-12-04, UU remote),
+    # run them apart from everything else.
+    [string]$Only = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1134,18 +1141,45 @@ $script:ClipboardRestored = $false
 $script:ClipboardRestoreNote = 'skipped: no text before the run'
 $script:ClipInitialState = ''
 $script:ForegroundRestoreNote = 'not attempted'
+# Case selection: empty -Only runs everything; a name runs that case; 'input' runs everything except the two
+# clipboard stress cases; 'noclipboard' runs the four cases that never touch the clipboard. The clipboard is
+# saved and restored whenever a selected case may write it (the chord cases set a marker per sub-run).
+$script:StressCases = @('paste-settext-immediate', 'clipboard-crossproc')
+$script:ClipboardFreeCases = @('focus-stolen', 'unicode-char', 'postmessage-char', 'postmessage-key')
+$script:AllCaseNames = @('chord-baseline', 'chord-held-until-sent', 'chord-sleep-50', 'chord-sleep-200', 'chord-sleep-1000',
+    'focus-stolen', 'unicode-char', 'paste-settext-immediate', 'clipboard-crossproc', 'postmessage-char', 'postmessage-key')
+$script:Selected = @()
+if (-not [string]::IsNullOrWhiteSpace($Only)) {
+    $script:Selected = @($Only.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+}
+function Test-CaseSelected([string]$Name) {
+    if ($script:Selected.Count -eq 0) { return $true }
+    if ($script:Selected -ccontains $Name.ToLowerInvariant()) { return $true }
+    if (($script:Selected -ccontains 'input') -and ($script:StressCases -cnotcontains $Name)) { return $true }
+    if (($script:Selected -ccontains 'noclipboard') -and ($script:ClipboardFreeCases -ccontains $Name)) { return $true }
+    return $false
+}
+$script:UsesClipboard = $false
+foreach ($caseName in $script:AllCaseNames) {
+    if ((Test-CaseSelected $caseName) -and ($script:ClipboardFreeCases -cnotcontains $caseName)) { $script:UsesClipboard = $true }
+}
 
 try {
-    # Save the current clipboard state with a retry budget: "no text" from a
-    # locked clipboard must never be mistaken for "empty clipboard", or the
-    # fixture markers would overwrite unsaved user text.
-    $clipSave = Get-ClipboardTextWithRetry -TimeoutMs 5000
-    if ($clipSave.state -eq 'unknown') {
-        $script:ClipboardRestoreNote = ('aborted: clipboard state unreadable before the run (' + $clipSave.why + '), original clipboard untouched')
-        throw ('CLIPBOARD_SAVE_UNKNOWN: clipboard not readable for 5000 ms before the run; run aborted so the original clipboard is not overwritten')
+    if (-not $script:UsesClipboard) {
+        $script:ClipInitialState = 'skipped'
+        $script:ClipboardRestoreNote = 'skipped: only clipboard-free cases selected, the clipboard was neither read nor written'
+    } else {
+        # Save the current clipboard state with a retry budget: "no text" from a
+        # locked clipboard must never be mistaken for "empty clipboard", or the
+        # fixture markers would overwrite unsaved user text.
+        $clipSave = Get-ClipboardTextWithRetry -TimeoutMs 5000
+        if ($clipSave.state -eq 'unknown') {
+            $script:ClipboardRestoreNote = ('aborted: clipboard state unreadable before the run (' + $clipSave.why + '), original clipboard untouched')
+            throw ('CLIPBOARD_SAVE_UNKNOWN: clipboard not readable for 5000 ms before the run; run aborted so the original clipboard is not overwritten')
+        }
+        $script:ClipInitialState = $clipSave.state
+        $script:SavedClip = $clipSave.text
     }
-    $script:ClipInitialState = $clipSave.state
-    $script:SavedClip = $clipSave.text
     $script:PrevFgHwnd = [WeixinProbeWin32]::GetForegroundWindow().ToInt64()
 
     $rx = Start-Receiver
@@ -1160,35 +1194,44 @@ try {
     $rt = Wait-Log -Predicate { param($x) ($x.ev -eq 'snapshot') } -TimeoutMs 3000 -AfterIndex -1
     if (-not $rt.found) { throw 'RECEIVER_NOT_RESPONDING: snapshot roundtrip failed' }
 
-    $baseline = Invoke-CaseBaseline
-    Add-CaseResult -Name 'chord-baseline' -Params $baseline.params -Expected $baseline.expected -BodyResult $baseline
-
-    $held = Invoke-CaseHeld
-    Add-CaseResult -Name 'chord-held-until-sent' -Params $held.params -Expected $held.expected -BodyResult $held
-
-    foreach ($ms in @(50, 200, 1000)) {
-        $slept = Invoke-CaseSleep $ms
-        Add-CaseResult -Name ('chord-sleep-{0}' -f $ms) -Params $slept.params -Expected $slept.expected -BodyResult $slept
+    if (Test-CaseSelected 'chord-baseline') {
+        $baseline = Invoke-CaseBaseline
+        Add-CaseResult -Name 'chord-baseline' -Params $baseline.params -Expected $baseline.expected -BodyResult $baseline
     }
-
-    $stolen = Invoke-CaseFocusStolen
-    Add-CaseResult -Name 'focus-stolen' -Params @{ steal_to = 'P1-FOCUS-THIEF' } -Expected $stolen.expected -BodyResult $stolen
-
-    $uni = Invoke-CaseUnicodeChar
-    Add-CaseResult -Name 'unicode-char' -Params @{ chars = @('U+0041', 'U+4E2D', 'U+1F600 (surrogate pair)') } -Expected $uni.expected -BodyResult $uni
-
-
-    $imm = Invoke-CasePasteSettextImmediate
-    Add-CaseResult -Name 'paste-settext-immediate' -Params @{ iterations = $script:PasteProbeN; marker_prefix = 'P1-I-' } -Expected $imm.expected -BodyResult $imm
-
-    $cross = Invoke-CaseClipboardCrossProc
-    Add-CaseResult -Name 'clipboard-crossproc' -Params @{ trials = 20; markers = 'P1-X-1..P1-X-10' } -Expected $cross.expected -BodyResult $cross
-
-    $pmChar = Invoke-CasePostMessageChar
-    Add-CaseResult -Name 'postmessage-char' -Params @{ text = ('abc' + [string][char]0x4E2D); modes = @('direct', 'hold') } -Expected $pmChar.expected -BodyResult $pmChar
-
-    $pmKey = Invoke-CasePostMessageKey
-    Add-CaseResult -Name 'postmessage-key' -Params @{ vk = 0x0D; scan = 0x1C } -Expected $pmKey.expected -BodyResult $pmKey
+    if (Test-CaseSelected 'chord-held-until-sent') {
+        $held = Invoke-CaseHeld
+        Add-CaseResult -Name 'chord-held-until-sent' -Params $held.params -Expected $held.expected -BodyResult $held
+    }
+    foreach ($ms in @(50, 200, 1000)) {
+        if (Test-CaseSelected ('chord-sleep-{0}' -f $ms)) {
+            $slept = Invoke-CaseSleep $ms
+            Add-CaseResult -Name ('chord-sleep-{0}' -f $ms) -Params $slept.params -Expected $slept.expected -BodyResult $slept
+        }
+    }
+    if (Test-CaseSelected 'focus-stolen') {
+        $stolen = Invoke-CaseFocusStolen
+        Add-CaseResult -Name 'focus-stolen' -Params @{ steal_to = 'P1-FOCUS-THIEF' } -Expected $stolen.expected -BodyResult $stolen
+    }
+    if (Test-CaseSelected 'unicode-char') {
+        $uni = Invoke-CaseUnicodeChar
+        Add-CaseResult -Name 'unicode-char' -Params @{ chars = @('U+0041', 'U+4E2D', 'U+1F600 (surrogate pair)') } -Expected $uni.expected -BodyResult $uni
+    }
+    if (Test-CaseSelected 'paste-settext-immediate') {
+        $imm = Invoke-CasePasteSettextImmediate
+        Add-CaseResult -Name 'paste-settext-immediate' -Params @{ iterations = $script:PasteProbeN; marker_prefix = 'P1-I-' } -Expected $imm.expected -BodyResult $imm
+    }
+    if (Test-CaseSelected 'clipboard-crossproc') {
+        $cross = Invoke-CaseClipboardCrossProc
+        Add-CaseResult -Name 'clipboard-crossproc' -Params @{ trials = 20; markers = 'P1-X-1..P1-X-10' } -Expected $cross.expected -BodyResult $cross
+    }
+    if (Test-CaseSelected 'postmessage-char') {
+        $pmChar = Invoke-CasePostMessageChar
+        Add-CaseResult -Name 'postmessage-char' -Params @{ text = ('abc' + [string][char]0x4E2D); modes = @('direct', 'hold') } -Expected $pmChar.expected -BodyResult $pmChar
+    }
+    if (Test-CaseSelected 'postmessage-key') {
+        $pmKey = Invoke-CasePostMessageKey
+        Add-CaseResult -Name 'postmessage-key' -Params @{ vk = 0x0D; scan = 0x1C } -Expected $pmKey.expected -BodyResult $pmKey
+    }
 
     $passCount = @($script:Cases | Where-Object { $_.pass }).Count
     $failCount = $script:Cases.Count - $passCount

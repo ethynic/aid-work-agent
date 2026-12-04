@@ -43,7 +43,7 @@ Windows TypeScript 驱动可复用[共享 Win32 输入](../../../clients/shared/
 
 恢复资格要由可观察状态决定。已确认暂时空读可继续读；确认输入未落且未动到用户草稿可以替换；观测到未识别的内容、编辑器更换或目标变化则退出。发送 Enter 由业务路径在全文核对后单独执行一次。已提交但回执不明时，保留原回执并走只读核对。自动保存的可编辑标题同样有写入边界。Runtime 的授权、资源锁和效果语义沿用[共同契约](../../system/runner-desktop-runtime-integration-contract.md)及[桌面任务底座](../../design/desktop-automation/desktop-cli-automation-design.md#6-写动作许可幂等与恢复)。
 
-企微已验证的实现是首次粘贴先确认剪贴板就绪，再核对输入框全文；符合条件的单行恢复改用前台 Unicode 替换，仍逐字回读。B 批 50/50，四次实际走过替代路径。企微多行仍用已验证的剪贴板恢复。微信 4.x 搜索控件曾丢弃 Unicode 按键，须对它验证其他输入方式。 [企微写入和回读实现](../../../clients/wecom-cli/drivers/ps1/message-send.ps1#L39) · [微信原有输入记录](../../../clients/weixin-cli/drivers/ps1/win32-lib.ps1#L210) · [真机复盘](../../incidents/wecom-desktop-input-reliability-20261203.md)
+企微已验证的实现是首次粘贴先确认剪贴板就绪，再核对输入框全文；符合条件的单行恢复改用前台 Unicode 替换，仍逐字回读。B 批 50/50，四次实际走过替代路径。企微多行仍用已验证的剪贴板恢复。微信 4.x（4.2.1.10 实测）的搜索框可用 UIA `ValuePattern.SetValue` 直接写入：两条搜索入口都以它为首选、以搜索框全文回读为完成条件，含空格、标点和 emoji 的字符串逐字一致，也不经过键盘。系统 Unicode 按键只作后备：同一台机器在输入法环境下，14 个合成字符串里有 5 个被改写（长度不变、内容不同），全文回读能拦下。早先“微信搜索控件丢弃 Unicode 按键”的记录来自注入器自身（PowerShell 对嵌套结构体字段赋值只改副本，事件全零），不是客户端行为。写入后结果列表约 1.0–1.5 秒才加载完，要等完成分组出现后再读。 [企微写入和回读实现](../../../clients/wecom-cli/drivers/ps1/message-send.ps1#L39) · [微信搜索词写入](../../../clients/weixin-cli/drivers/ps1/native-session-search.ps1#L50) · [真机复盘](../../incidents/wecom-desktop-input-reliability-20261203.md)
 
 ## 合并前必须验证什么
 
