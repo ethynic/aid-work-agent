@@ -212,6 +212,11 @@ public static class WechatSouyisouWin32 {
  public static bool SendWheel(uint mouseData) {
      return SendInput(1, new INPUT[] { Mouse(0x0800, mouseData) }, Marshal.SizeOf(typeof(INPUT))) == 1;
  }
+ // 主窗口线程键盘焦点读取与子窗口判定；停靠形态识别需枚举主窗口子窗口。
+ [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
+ [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr p);
+ [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
+ [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public uint cbSize; public uint flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture; public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret; }
 }
 "@)
         # UIA 的 BoundingRectangle/ClickablePoint 是物理屏幕坐标。在线程进入任何
@@ -411,17 +416,6 @@ public static class WechatSouyisouWin32 {
             }
             $null
         }
-        $preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()
-        foreach ($visibleWindow in $windows) {
-            $visibleIdentity = Get-WindowIdentityByHwnd ([int64]$visibleWindow.Hwnd)
-            if (
-                $null -ne $visibleIdentity -and
-                [int64]$visibleIdentity.Hwnd -ne [int64]$main.Hwnd -and
-                (Test-WeixinForegroundIdentity $visibleIdentity ([int64]$main.Hwnd))
-            ) {
-                [void]$preexistingPluginHwnds.Add([int64]$visibleIdentity.Hwnd)
-            }
-        }
         if ($Command -eq 'open') {
             $stage = 'open'
             $virtualKeyMap = @{CTRL=0x11;F=0x46;DOWN=0x28;ENTER=0x0D;A=0x41;C=0x43;V=0x56;W=0x57}
@@ -479,6 +473,29 @@ public static class WechatSouyisouWin32 {
             },[IntPtr]::Zero) | Out-Null
             return $script:visibleWindowSnapshot
         }
+        $enumVisibleWindowsAll = {
+            # F2：顶层快照 ∪ EnumChildWindows(主窗口) 中可见且属于 WeChatAppEx 的窗口
+            # （复用 Get-WeixinCachedProcessInfo 同一份 pid 缓存）。停靠（WS_CHILD）形态
+            # 的搜一搜页 EnumWindows 看不到，只能在这里看到；面板识别仍只用顶层快照。
+            $script:allWindowSnapshot = @(& $enumVisibleWindows)
+            [WechatSouyisouWin32]::EnumChildWindows(
+                [IntPtr][int64]$main.Hwnd, {
+                    param($h,$unused)
+                    if ([WechatSouyisouWin32]::IsWindowVisible($h)) {
+                        $childProcessId = [uint32]0
+                        [void][WechatSouyisouWin32]::GetWindowThreadProcessId($h,[ref]$childProcessId)
+                        $childInfo = Get-WeixinCachedProcessInfo $childProcessId
+                        if (
+                            $null -ne $childInfo -and
+                            [string]$childInfo.Name -eq 'WeChatAppEx'
+                        ) {
+                            $script:allWindowSnapshot +=
+                                [pscustomobject]@{ Hwnd=$h.ToInt64(); ProcessPath=$childInfo.Path }
+                        }
+                    }; return $true
+                },[IntPtr]::Zero) | Out-Null
+            return $script:allWindowSnapshot
+        }
         $findNewOverlayIdentity = {
             param($knownHwnds)
             $overlayCandidates = @()
@@ -496,7 +513,8 @@ public static class WechatSouyisouWin32 {
         }
         $findNewPluginIdentity = {
             # 新可信插件窗口按窗口枚举识别（不依赖前台；前台竞态由后续显式激活兜住）。
-            foreach ($visible in (& $enumVisibleWindows)) {
+            # F2：改用 All 快照（顶层 ∪ 主窗口子窗口），停靠形态的搜一搜页也能识别。
+            foreach ($visible in (& $enumVisibleWindowsAll)) {
                 $candidateIdentity = Get-WindowIdentityByHwnd ([int64]$visible.Hwnd)
                 if (
                     $null -ne $candidateIdentity -and
@@ -517,6 +535,19 @@ public static class WechatSouyisouWin32 {
             }
             return $null
         }
+        # F2：预存在插件窗口基线改用 All 快照，停靠（主窗口子窗口）形态的搜一搜页
+        # 残留也会被记入基线，不会被误当成「新」插件窗口。
+        $preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()
+        foreach ($visibleWindow in (& $enumVisibleWindowsAll)) {
+            $visibleIdentity = Get-WindowIdentityByHwnd ([int64]$visibleWindow.Hwnd)
+            if (
+                $null -ne $visibleIdentity -and
+                [int64]$visibleIdentity.Hwnd -ne [int64]$main.Hwnd -and
+                (Test-WeixinForegroundIdentity $visibleIdentity ([int64]$main.Hwnd))
+            ) {
+                [void]$preexistingPluginHwnds.Add([int64]$visibleIdentity.Hwnd)
+            }
+        }
         # 打开搜一搜状态机：Ctrl+F → 面板按窗口枚举识别（不依赖前台）→ UIA 入口项触发
         # （Invoke 优先、keys 兜底、legacy 是 UIA 读不到入口项时的最后手段）→ 新可信插件
         # 窗口按枚举识别 → 显式激活并确认前台。轮询重发与回退由 lib 纯判定函数驱动。
@@ -526,12 +557,81 @@ public static class WechatSouyisouWin32 {
             trigger_mode=[string]$OpenTrigger; path=$null; ctrlf_sends=0
             overlay_ms=$null; entry_ms=$null; plugin_ms=$null; activate_ok=$false
             panel_foreground=$false
+            focus_restored=0; focus_ms=$null; natural_fg_ms=$null; hosting=$null
+        }
+        # F1：主窗口线程键盘焦点读取与判定。真机实测：执行过搜索的搜一搜页关闭后
+        # hwndFocus 变 0，前台虽是主窗口但 Ctrl+F 不被处理；UIA SetFocus 可恢复。
+        $readMainFocusHeld = {
+            $mainThreadId = & $getThread ([int64]$main.Hwnd)
+            $focusInfo = New-Object WechatSouyisouWin32+GUITHREADINFO
+            $focusInfo.cbSize = [uint32][Runtime.InteropServices.Marshal]::SizeOf(
+                [type][WechatSouyisouWin32+GUITHREADINFO])
+            if (
+                -not $mainThreadId -or
+                -not [WechatSouyisouWin32]::GetGUIThreadInfo(
+                    [uint32]$mainThreadId, [ref]$focusInfo)
+            ) { return $false }
+            $focusHwnd = [int64]$focusInfo.hwndFocus
+            $focusIsChild = [bool][WechatSouyisouWin32]::IsChild(
+                [IntPtr][int64]$main.Hwnd, [IntPtr]$focusHwnd)
+            return [bool](Test-WeixinMainKeyboardFocusHeld `
+                $focusHwnd ([int64]$main.Hwnd) $focusIsChild)
+        }
+        $waitMainFocusHeld = {
+            # ≤400ms 轮询（20ms 步进）等待主窗口线程键盘焦点恢复。
+            $focusPollClock = [Diagnostics.Stopwatch]::StartNew()
+            while ($focusPollClock.ElapsedMilliseconds -lt 400) {
+                if (& $readMainFocusHeld) { return $true }
+                Start-Sleep -Milliseconds 20
+            }
+            return $false
+        }
+        $ensureMainKeyboardFocus = {
+            # 已持有直接返回；未持有按「主窗口根元素 → 会话列表元素（mmui::XTableView
+            # + List）」两级 UIA SetFocus 恢复；仍未恢复不得发 Ctrl+F。
+            if (& $readMainFocusHeld) { return }
+            $restoreClock = [Diagnostics.Stopwatch]::StartNew()
+            try {
+                $mainRoot = [Windows.Automation.AutomationElement]::FromHandle(
+                    [IntPtr][int64]$main.Hwnd)
+                if ($null -ne $mainRoot) { $mainRoot.SetFocus() }
+            } catch {}
+            if (-not (& $waitMainFocusHeld)) {
+                try {
+                    $mainRoot = [Windows.Automation.AutomationElement]::FromHandle(
+                        [IntPtr][int64]$main.Hwnd)
+                    if ($null -ne $mainRoot) {
+                        $sessionList = $mainRoot.FindFirst(
+                            [Windows.Automation.TreeScope]::Descendants,
+                            (New-Object Windows.Automation.AndCondition(
+                                (New-Object Windows.Automation.PropertyCondition(
+                                    [Windows.Automation.AutomationElement]::ClassNameProperty,
+                                    'mmui::XTableView')),
+                                (New-Object Windows.Automation.PropertyCondition(
+                                    [Windows.Automation.AutomationElement]::ControlTypeProperty,
+                                    [Windows.Automation.ControlType]::List)))))
+                        if ($null -ne $sessionList) { $sessionList.SetFocus() }
+                    }
+                } catch {}
+                if (-not (& $waitMainFocusHeld)) {
+                    throw 'WX_MAIN_FOCUS_UNRESTORED'
+                }
+            }
+            $openDiagnostics.focus_restored = 1 + [int]$openDiagnostics.focus_restored
+            $openDiagnostics.focus_ms = [int]$restoreClock.ElapsedMilliseconds
+        }
+        # F3：面板阶段发键前的面板可见性守卫（面板失焦收起后不再发任何按键）。
+        $overlayVisibleGuard = {
+            [bool]([WechatSouyisouWin32]::IsWindowVisible(
+                [IntPtr][int64]$script:openedOverlayHwnd))
         }
         $openSouyisou = {
             # 步骤 0：主窗口前台守卫；恢复一次失败即放弃（主窗口不在时无法打开搜一搜）。
             if (-not (& $mainGuard) -and -not (& $activateWindow ([int64]$main.Hwnd))) {
                 throw 'WX_ACTIVATION_FAILED'
             }
+            # 步骤 0 之后（F1）：核实主窗口线程仍持有键盘焦点，未持有先恢复再发键。
+            & $ensureMainKeyboardFocus
             # 步骤 1：主进程当前可见顶层窗口集合（before 基线，面板与新插件都必须是新窗口）。
             $beforeHwnds = [Collections.Generic.HashSet[int64]]::new()
             [void]$beforeHwnds.Add([int64]$main.Hwnd)
@@ -551,6 +651,8 @@ public static class WechatSouyisouWin32 {
                     $waitSends $overlayClock.ElapsedMilliseconds
                 if ($overlayDecision -eq 'give_up') { throw 'OVERLAY_NOT_OPEN' }
                 if ($overlayDecision -eq 'resend') {
+                    # 重发前同样核实主窗口键盘焦点（焦点丢失的复现正是首轮超时主因）。
+                    & $ensureMainKeyboardFocus
                     & $send @('CTRL','F') $mainProcessGuard
                     $openDiagnostics.ctrlf_sends++; $waitSends++
                     $overlayClock.Restart()
@@ -572,7 +674,9 @@ public static class WechatSouyisouWin32 {
                     # 最后手段：沿用已验证的 Down→250ms→Enter 时序，仍以新插件窗口为完成条件。
                     $openDiagnostics.panel_foreground = (
                         [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$overlayIdentity.Hwnd)
+                    if (-not (& $overlayVisibleGuard)) { throw 'OVERLAY_CLOSED' }
                     & $send @('DOWN') $mainProcessGuard; Start-Sleep -Milliseconds 250
+                    if (-not (& $overlayVisibleGuard)) { throw 'OVERLAY_CLOSED' }
                     & $send @('ENTER') $mainProcessGuard
                     $openDiagnostics.path = 'legacy'
                     $newPluginIdentity = & $waitNewPluginWindow 3000
@@ -610,10 +714,14 @@ public static class WechatSouyisouWin32 {
                             $entryHasFocus $downSends $focusClock.ElapsedMilliseconds
                         if ($focusDecision -eq 'ready') { break }
                         if ($focusDecision -eq 'OPEN_ENTRY_NOT_FOCUSED') {
-                            try { & $send @('ESC') $mainProcessGuard } catch {}
+                            # 面板已不可见时跳过 Esc（无面板可收，发键只会落到主窗口）。
+                            if (& $overlayVisibleGuard) {
+                                try { & $send @('ESC') $mainProcessGuard } catch {}
+                            }
                             throw 'OPEN_ENTRY_NOT_FOCUSED'
                         }
                         if ($focusDecision -eq 'send_down' -or $focusDecision -eq 'resend_down') {
+                            if (-not (& $overlayVisibleGuard)) { throw 'OVERLAY_CLOSED' }
                             & $send @('DOWN') $mainProcessGuard
                             $downSends++
                             continue
@@ -622,6 +730,7 @@ public static class WechatSouyisouWin32 {
                     }
                     $openDiagnostics.entry_ms =
                         [int]$openDiagnostics.entry_ms + [int]$focusClock.ElapsedMilliseconds
+                    if (-not (& $overlayVisibleGuard)) { throw 'OVERLAY_CLOSED' }
                     & $send @('ENTER') $mainProcessGuard
                     $openDiagnostics.path = 'keys'
                     $newPluginIdentity = & $waitNewPluginWindow 3000
@@ -635,32 +744,57 @@ public static class WechatSouyisouWin32 {
             }
             $openDiagnostics.plugin_ms = [int]$pluginClock.ElapsedMilliseconds
             if (-not $newPluginIdentity) {
-                # 步骤 6 失败：面板仍可见则 Esc 收起，避免残留面板影响下一次尝试。
-                try { & $send @('ESC') $mainProcessGuard } catch {}
+                # 步骤 6 失败：面板仍可见才 Esc 收起，避免残留面板影响下一次尝试；
+                # 面板已收起时不再发键。
+                if (& $overlayVisibleGuard) {
+                    try { & $send @('ESC') $mainProcessGuard } catch {}
+                }
                 throw 'SOUYISOU_WINDOW_UNTRUSTED'
             }
-            # 步骤 7：显式激活新插件窗口并 ≤1000ms 确认前台（前台漂移由激活兜住）。
-            [void](& $activateWindow ([int64]$newPluginIdentity.Hwnd))
-            $activateClock = [Diagnostics.Stopwatch]::StartNew()
-            while ($activateClock.ElapsedMilliseconds -lt 1000) {
+            # 步骤 7（F2）：先不激活，等前台自然等于新页面窗口；真机实测页面打开后
+            # 前台可能短暂回落到主窗口再回到页面（28ms–1s），需间隔 ≥100ms 的第二次
+            # 复查仍相等才算自然确认。未确认才显式激活一次再 ≤1000ms 确认（前台漂移
+            # 由激活兜住）；对页面调用激活无必要时不打扰前台。
+            $naturalClock = [Diagnostics.Stopwatch]::StartNew()
+            $naturalConfirmed = $false
+            while ($naturalClock.ElapsedMilliseconds -lt 1000) {
                 if ([WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$newPluginIdentity.Hwnd) {
-                    $openDiagnostics.activate_ok = $true
-                    break
+                    Start-Sleep -Milliseconds 100
+                    if ([WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$newPluginIdentity.Hwnd) {
+                        $naturalConfirmed = $true
+                        $openDiagnostics.natural_fg_ms = [int]$naturalClock.ElapsedMilliseconds
+                        break
+                    }
+                } else {
+                    Start-Sleep -Milliseconds 20
                 }
-                Start-Sleep -Milliseconds 20
             }
-            if (-not $openDiagnostics.activate_ok) {
-                # 激活失败：先关闭刚打开的插件窗口，避免残留窗口被下一次尝试的
-                # 新窗口枚举先看到（≤1500ms 等不可见，等不到也照常抛错）。
-                [void](& $requestCloseWindow ([int64]$newPluginIdentity.Hwnd))
-                $closeClock = [Diagnostics.Stopwatch]::StartNew()
-                while ($closeClock.ElapsedMilliseconds -lt 1500) {
-                    if (-not ([bool]([WechatSouyisouWin32]::IsWindowVisible(
-                        [IntPtr][int64]$newPluginIdentity.Hwnd)))) { break }
-                    Start-Sleep -Milliseconds 50
+            if (-not $naturalConfirmed) {
+                [void](& $activateWindow ([int64]$newPluginIdentity.Hwnd))
+                $activateClock = [Diagnostics.Stopwatch]::StartNew()
+                while ($activateClock.ElapsedMilliseconds -lt 1000) {
+                    if ([WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$newPluginIdentity.Hwnd) { break }
+                    Start-Sleep -Milliseconds 20
                 }
-                throw 'SOUYISOU_WINDOW_UNTRUSTED'
+                if ([WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -ne [int64]$newPluginIdentity.Hwnd) {
+                    # 激活失败：先关闭刚打开的插件窗口，避免残留窗口被下一次尝试的
+                    # 新窗口枚举先看到（≤1500ms 等不可见，等不到也照常抛错）。
+                    [void](& $requestCloseWindow ([int64]$newPluginIdentity.Hwnd))
+                    $closeClock = [Diagnostics.Stopwatch]::StartNew()
+                    while ($closeClock.ElapsedMilliseconds -lt 1500) {
+                        if (-not ([bool]([WechatSouyisouWin32]::IsWindowVisible(
+                            [IntPtr][int64]$newPluginIdentity.Hwnd)))) { break }
+                        Start-Sleep -Milliseconds 50
+                    }
+                    throw 'SOUYISOU_WINDOW_UNTRUSTED'
+                }
             }
+            $openDiagnostics.activate_ok = $true
+            # 停靠（主窗口子窗口）形态诊断：EnumWindows 看不到的 WS_CHILD 搜一搜页。
+            $openDiagnostics.hosting = if (
+                [bool][WechatSouyisouWin32]::IsChild(
+                    [IntPtr][int64]$main.Hwnd, [IntPtr][int64]$newPluginIdentity.Hwnd)
+            ) { 'docked' } else { 'toplevel' }
             $script:openedSouyisouIdentity = $newPluginIdentity
         }
         $requestCloseWindow = {

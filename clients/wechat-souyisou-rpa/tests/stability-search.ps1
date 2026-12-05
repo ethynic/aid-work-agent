@@ -122,9 +122,12 @@ for ($i = 0; $i -lt $roundsToRun.Count; $i++) {
         $previousTexts
     if ($verdict -eq 'pass') { $previousTexts += $plainText }
     $openPath = $null; $ctrlfSends = $null; $submitMethod = $null
+    $hostingMode = $null; $focusRestoredCount = $null
     if ($payload -and $payload.open_diagnostics) {
         $openPath = [string]$payload.open_diagnostics.path
         $ctrlfSends = $payload.open_diagnostics.ctrlf_sends
+        $hostingMode = $payload.open_diagnostics.hosting
+        $focusRestoredCount = $payload.open_diagnostics.focus_restored
     }
     if ($payload -and $payload.input_diagnostics) {
         $submitMethod = [string]$payload.input_diagnostics.submit_method
@@ -160,8 +163,9 @@ for ($i = 0; $i -lt $roundsToRun.Count; $i++) {
         copy_summary = $copySummaryPayload
         artifact_directory = $roundDirectory
     }
-    Write-Output ("round {0,3} {1,-22} {2,6}ms path={3} ctrlf={4} submit={5}" -f `
-        ($i + 1), $verdict, [int]$clock.ElapsedMilliseconds, $openPath, $ctrlfSends, $submitMethod)
+    Write-Output ("round {0,3} {1,-22} {2,6}ms path={3} ctrlf={4} submit={5} hosting={6} focus={7}" -f `
+        ($i + 1), $verdict, [int]$clock.ElapsedMilliseconds, $openPath, $ctrlfSends, $submitMethod,
+        $hostingMode, $focusRestoredCount)
     if ($verdict -ne 'pass') {
         Write-Output ("  failure: error_code={0} stage={1} assoc={2} artifacts={3}" -f `
             $errorCode, $failureStage, $round.Association, $roundDirectory)

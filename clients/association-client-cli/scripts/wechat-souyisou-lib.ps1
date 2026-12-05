@@ -619,6 +619,21 @@ function Test-WeixinSameProcessForeground {
     )
 }
 
+function Test-WeixinMainKeyboardFocusHeld {
+    param(
+        # GetGUIThreadInfo 读到的主窗口线程键盘焦点句柄。
+        [int64]$FocusHwnd,
+        [Parameter(Mandatory)][int64]$MainHwnd,
+        # 焦点句柄是否为主窗口的子窗口（IsChild 结果；焦点为 0 时该标记被忽略）。
+        [bool]$FocusIsChildOfMain
+    )
+    # 真机实测：执行过搜索的搜一搜页关闭后 hwndFocus 变 0（UIA FocusedElement 落到
+    # 桌面），前台虽仍是主窗口但 Ctrl+F 不被处理。焦点等于主窗口自身、或非 0 且是
+    # 主窗口子窗口，均判为主窗口线程持有键盘焦点。
+    return [int64]$FocusHwnd -eq [int64]$MainHwnd -or
+        ([int64]$FocusHwnd -ne [int64]0 -and [bool]$FocusIsChildOfMain)
+}
+
 function Test-WeixinMainProcessWindowIdentity {
     param([AllowNull()][object]$Identity, [Parameter(Mandatory)][int64]$MainHwnd)
     # 主进程可见顶层窗口（含主窗口自身与 Qt 搜索面板），路径以 Weixin.exe 结尾即可；

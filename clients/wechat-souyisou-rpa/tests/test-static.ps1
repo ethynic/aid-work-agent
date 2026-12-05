@@ -645,6 +645,13 @@ Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,3) -join ',') -eq '
 Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,2) -join ',') -eq '70,2,17,2') 'release repair walks the delivered presses in reverse order'
 Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,1) -join ',') -eq '17,2') 'a single delivered press is repaired on its own'
 Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,0) -join ',') -eq '') 'an undelivered chord is never replayed during repair'
+$guiProbe = New-Object WechatSouyisouWin32+GUITHREADINFO
+$guiProbe.cbSize = [uint32][Runtime.InteropServices.Marshal]::SizeOf(
+    [type][WechatSouyisouWin32+GUITHREADINFO])
+$guiProbe.hwndFocus = [IntPtr]111
+Assert (
+    [int64]$guiProbe.hwndFocus -eq 111 -and $guiProbe.cbSize -gt [uint32]0
+) 'GUITHREADINFO exposes the keyboard focus hwnd for the main thread focus check'
 
 # ---- Invoke-SafeKeyChord：整组有序投递契约 ----
 $chordEvents=@(); $chordPauses=0
@@ -901,6 +908,11 @@ Assert (
 Assert (
     -not (Test-WeixinSameProcessForeground 5003 77 { param($h) $null })
 ) 'an unreadable foreground pid fails the panel phase guard'
+Assert (Test-WeixinMainKeyboardFocusHeld 111 111 $false) 'focus on the main window itself holds the main keyboard focus'
+Assert (Test-WeixinMainKeyboardFocusHeld 222 111 $true) 'focus on a child of the main window holds the main keyboard focus'
+Assert (-not (Test-WeixinMainKeyboardFocusHeld 0 111 $false)) 'a zero focus handle means the main window thread lost keyboard focus'
+Assert (-not (Test-WeixinMainKeyboardFocusHeld 0 111 $true)) 'a zero focus handle is never held even when the child flag is set'
+Assert (-not (Test-WeixinMainKeyboardFocusHeld 333 111 $false)) 'focus on an unrelated top-level window means the main keyboard focus is lost'
 
 # ---- Phase 2b：Invoke-LimitedTrustedOpen 的可重试打开错误 ----
 $openRetryEvents=@(); $openRetryCode=$null
@@ -1480,9 +1492,28 @@ Assert (
 Assert (
     ([regex]::Matches($entryText, '\$copyFailureCounts = @\{\}')).Count -eq 1
 ) 'search wait failure counting reuses the single table referenced by copy_summary'
+$step7StartIndex = $entryText.IndexOf('# 步骤 7', [StringComparison]::Ordinal)
+$step7EndIndex = $entryText.IndexOf(
+    '$script:openedSouyisouIdentity = $newPluginIdentity',
+    $step7StartIndex, [StringComparison]::Ordinal)
+$step7Text = ''
+if ($step7StartIndex -ge 0 -and $step7EndIndex -gt $step7StartIndex) {
+    $step7Text = $entryText.Substring($step7StartIndex, $step7EndIndex - $step7StartIndex)
+}
+$step7NaturalIndex = $step7Text.IndexOf('natural_fg_ms', [StringComparison]::Ordinal)
+$step7ActivateIndex = $step7Text.IndexOf('& $activateWindow', [StringComparison]::Ordinal)
 Assert (
-    $entryText -match '(?s)if \(-not \$openDiagnostics\.activate_ok\) \{.*?\$requestCloseWindow.*?throw ''SOUYISOU_WINDOW_UNTRUSTED'''
-) 'an activation failure closes the freshly opened plugin window before failing the open'
+    $step7NaturalIndex -ge 0 -and $step7ActivateIndex -gt $step7NaturalIndex
+) 'step 7 waits for the natural foreground of the new page window before any activation'
+Assert (
+    $step7Text -match 'naturalConfirmed' -and
+    $step7Text -match '\$openDiagnostics\.hosting' -and
+    $step7Text -match "'docked'" -and
+    $step7Text -match "'toplevel'"
+) 'step 7 confirms the page foreground twice and records the docked or toplevel hosting form'
+Assert (
+    $step7Text -match '(?s)\$requestCloseWindow.*?IsWindowVisible.*?throw ''SOUYISOU_WINDOW_UNTRUSTED'''
+) 'an unconfirmed page foreground closes the freshly opened plugin window before failing the open'
 Assert (
     $entryText -match 'Get-WeixinOpenPathAfterPluginWait \$path \(\$null -ne \$newPluginIdentity\)'
 ) 'the trigger loop consults the pure next-path decision after every plugin window wait'
@@ -1515,6 +1546,54 @@ Assert (
     $entryText -match 'Get-WeixinCachedProcessInfo' -and
     $entryText -match '\$processInfo\.Name -eq ''WeChatAppEx'''
 ) 'the window snapshot caches process info by pid and filters to the two WeChat processes'
+# ---- F1/F2/F3：主窗口键盘焦点核实、停靠形态识别与面板可见性守卫（源码契约） ----
+Assert (
+    $entryText.IndexOf('$ensureMainKeyboardFocus = {', [StringComparison]::Ordinal) -gt 0 -and
+    $entryText -match 'Test-WeixinMainKeyboardFocusHeld'
+) 'the main keyboard focus ensure step is defined before the open machine'
+$firstEnsureIndex = $openMachineText.IndexOf(
+    '& $ensureMainKeyboardFocus', [StringComparison]::Ordinal)
+$firstCtrlfIndex = $openMachineText.IndexOf(
+    '& $send @(''CTRL'',''F'')', [StringComparison]::Ordinal)
+Assert (
+    $firstEnsureIndex -ge 0 -and $firstCtrlfIndex -gt $firstEnsureIndex
+) 'the open machine verifies main keyboard focus before the first Ctrl+F'
+$resendBranchIndex = $openMachineText.IndexOf(
+    "`$overlayDecision -eq 'resend'", [StringComparison]::Ordinal)
+$resendEnsureIndex = $openMachineText.IndexOf(
+    '& $ensureMainKeyboardFocus', $resendBranchIndex, [StringComparison]::Ordinal)
+$resendSendIndex = $openMachineText.IndexOf(
+    '& $send @(''CTRL'',''F'')', $resendBranchIndex, [StringComparison]::Ordinal)
+Assert (
+    $resendBranchIndex -ge 0 -and
+    $resendEnsureIndex -gt $resendBranchIndex -and
+    $resendSendIndex -gt $resendEnsureIndex
+) 'the Ctrl+F resend re-verifies main keyboard focus before resending'
+Assert (
+    ([regex]::Matches($openMachineText,
+        [regex]::Escape("if (-not (& `$overlayVisibleGuard)) { throw 'OVERLAY_CLOSED' }"))).Count -eq 4
+) 'every keys and legacy Down or Enter is preceded by an overlay visibility guard'
+Assert (
+    ([regex]::Matches($openMachineText,
+        '(?s)if \(& \$overlayVisibleGuard\) \{\s*try \{ & \$send @\(''ESC''\) \$mainProcessGuard \} catch \{\}\s*\}')).Count -eq 2
+) 'Esc cleanup is skipped when the overlay panel is no longer visible'
+Assert (
+    $entryText -match '\$enumVisibleWindowsAll = \{' -and
+    $entryText -match 'EnumChildWindows'
+) 'the All snapshot enumerates main window child windows on top of the top-level snapshot'
+$overlayFinderStartIndex = $entryText.IndexOf(
+    '$findNewOverlayIdentity = {', [StringComparison]::Ordinal)
+$overlayFinderEndIndex = $entryText.IndexOf(
+    '$findNewPluginIdentity = {', $overlayFinderStartIndex, [StringComparison]::Ordinal)
+Assert (
+    $overlayFinderStartIndex -ge 0 -and $overlayFinderEndIndex -gt $overlayFinderStartIndex -and
+    -not $entryText.Substring($overlayFinderStartIndex,
+        $overlayFinderEndIndex - $overlayFinderStartIndex).Contains('$enumVisibleWindowsAll') -and
+    $entryText.Substring($overlayFinderEndIndex).Contains('& $enumVisibleWindowsAll')
+) 'the panel finder stays on the top-level snapshot while the plugin finder uses the All snapshot'
+Assert (
+    $entryText -match '(?s)\$preexistingPluginHwnds = \[Collections\.Generic\.HashSet\[int64\]\]::new\(\)\s*foreach \(\$visibleWindow in \(& \$enumVisibleWindowsAll\)\)'
+) 'the preexisting plugin baseline is collected from the child-aware All snapshot'
 # ---- SendInput 适配层的入口静态契约 ----
 Assert ($entryText -notmatch 'keybd_event|mouse_event') 'entry no longer declares or calls the legacy keybd_event and mouse_event APIs'
 Assert (
@@ -1663,6 +1742,11 @@ Assert (
     $stabilityText -match 'duration_p50_ms' -and
     $stabilityText -match 'stability-report\.json'
 ) 'the stability harness reports per-round verdicts and duration percentiles'
+Assert (
+    $stabilityText -match 'hosting=\{6\} focus=\{7\}' -and
+    $stabilityText -match 'open_diagnostics\.hosting' -and
+    $stabilityText -match 'open_diagnostics\.focus_restored'
+) 'the stability harness reports the hosting form and focus restore count per round'
 Assert (
     $stabilityText.Contains('open_diagnostics = $openDiagnosticsPayload') -and
     $stabilityText.Contains('input_diagnostics = $inputDiagnosticsPayload') -and

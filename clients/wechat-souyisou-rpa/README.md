@@ -66,10 +66,19 @@ UIA 读不到入口项时保留 `Down → 250ms → Enter` 的 legacy 时序。�
 失败会区分输入回读和前台丢失稳定码；加密 failure artifact 仅记录回读是否匹配，
 不记录 query、剪贴板文本或 OCR。
 成功 JSON 与 failure artifact 均携带 `open_diagnostics`（trigger_mode/path/ctrlf_sends/
-overlay_ms/entry_ms/plugin_ms/activate_ok）、`input_diagnostics`（readback_matched/
+overlay_ms/entry_ms/plugin_ms/activate_ok/focus_restored/focus_ms/natural_fg_ms/hosting）、
+`input_diagnostics`（readback_matched/
 focus_method/set_value_ms/submit_method/submit_confirm_ms）与 `copy_summary`
 （search_wait 失败计数 + foreground_restored 次数），只含计数、布尔、枚举和毫秒，
-不含查询文本。
+不含查询文本。`focus_restored`/`focus_ms` 记录打开阶段主窗口键盘焦点的恢复次数与最后一次
+恢复耗时（无恢复为 null）；`natural_fg_ms` 为步骤 7 从开始到首次前台等于页面窗口的毫秒
+（未自然达到为 null）；`hosting` 为确认前台后页面窗口的承载形态（`docked`=主窗口子窗口 /
+`toplevel`=顶层窗口）。
+打开阶段在每次 `Ctrl+F` 前核实主窗口线程的 Win32 键盘焦点（真机实测：执行过搜索的搜一搜页
+关闭后焦点句柄变 0，前台虽是主窗口但 `Ctrl+F` 不被处理），未持有则按「主窗口根元素 →
+会话列表元素」两级 UIA `SetFocus` 恢复，仍未恢复返回 `WX_MAIN_FOCUS_UNRESTORED`。面板阶段的
+`Down`/`Enter` 发送前都会核实面板窗口仍可见，面板已收起时不再发键并返回 `OVERLAY_CLOSED`。
+这两个错误码均为打开阶段失败，不属于可重开错误。
 结果页整页复制可能包含第 11 条及之后内容，因此 artifact 会明确保留该来源边界，供复核。
 图片/PDF 详情会默认调用项目 PaddleOCR adapter，只截取整页详情中央正文区域的最多 3 个滚动
 视口作为补充证据，避免把左侧其他搜索结果混入当前详情。
