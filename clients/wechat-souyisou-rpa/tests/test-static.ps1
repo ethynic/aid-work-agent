@@ -614,26 +614,204 @@ Assert (
     $cleanupEnabledIndex -gt $openBranchIndex
 ) 'probe and open remain outside per-person cleanup ownership'
 
-$events=@()
+# ---- SendInput 适配层：组合键事件计划是纯函数，可离线验证 ----
+$csMarker = 'Add-Type -TypeDefinition @"'
+$csStart = $entryText.IndexOf($csMarker, [StringComparison]::Ordinal)
+Assert ($csStart -ge 0) 'entry embeds the Win32 SendInput C# source'
+$csBody = $entryText.Substring($csStart + $csMarker.Length)
+$csEnd = $csBody.IndexOf('"@)', [StringComparison]::Ordinal)
+Assert ($csEnd -gt 0) 'embedded Win32 C# source is closed'
+if (-not ('WechatSouyisouWin32' -as [type])) {
+    Add-Type -TypeDefinition ($csBody.Substring(0, $csEnd))
+}
+$twoKeyPlan = [WechatSouyisouWin32]::BuildChordPlan([uint16[]]@(0x11,0x46))
+Assert (($twoKeyPlan -join ',') -eq '17,0,70,0,70,2,17,2') 'chord plan presses every key in order and releases them in reverse'
+Assert (([WechatSouyisouWin32]::BuildChordPlan([uint16[]]@(0x0D)) -join ',') -eq '13,0,13,2') 'single key chord plan is one ordered down/up pair'
+Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,4) -join ',') -eq '') 'a fully delivered chord needs no release repair'
+Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,3) -join ',') -eq '17,2') 'a partially delivered chord releases only the still pressed key'
+Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,2) -join ',') -eq '70,2,17,2') 'release repair walks the delivered presses in reverse order'
+Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,1) -join ',') -eq '17,2') 'a single delivered press is repaired on its own'
+Assert (([WechatSouyisouWin32]::BuildReleasePlan($twoKeyPlan,0) -join ',') -eq '') 'an undelivered chord is never replayed during repair'
+
+# ---- Invoke-SafeKeyChord：整组有序投递契约 ----
+$chordEvents=@(); $chordPauses=0
+Invoke-SafeKeyChord @('CTRL','C') {param($keys) $script:chordEvents += ,@($keys); 0} { $script:chordPauses++ } {$true}
+Assert (($chordEvents.Count -eq 1 -and ($chordEvents[0] -join ',') -eq 'CTRL,C' -and $chordPauses -eq 1)) 'key chord delivers the ordered chord once and pauses before returning'
+$partialPauses=0; $partialCode=$null
 try {
-    Invoke-SafeKeyChord @('CTRL','C') {param($k,$up) $script:events += "$k/$up"; if ($k -eq 'C' -and -not $up) { throw 'injected' }} {} {$true}
-} catch {}
-Assert (($events -join ',') -eq 'CTRL/False,C/False,C/True,CTRL/True') 'all pressed keys released'
-$guardEvents=@()
-try { Invoke-SafeKeyChord @('CTRL','C') {param($k,$up) $script:guardEvents += "$k/$up"} {} {$false} } catch {}
-Assert ($guardEvents.Count -eq 0) 'foreground guard blocks all input'
-$mouseEvents=@()
+    Invoke-SafeKeyChord @('CTRL','C') {param($keys) 2} { $script:partialPauses++ } {$true}
+} catch { $partialCode=$_.Exception.Message }
+Assert (($partialCode -eq 'KEY_DELIVERY_INCOMPLETE:2' -and $partialPauses -eq 0)) 'a partially delivered chord fails loud before any pause'
+$guardedChords=0; $guardedCode=$null
 try {
-    Invoke-SafeMouseClick {
-        param($up)
-        $script:mouseEvents += $(if($up){'up'}else{'down'})
-        if (-not $up) { throw 'injected mouse failure' }
-    } {$true}
-} catch {}
-Assert (($mouseEvents -join ',') -eq 'down,up') 'mouse button released after injected failure'
-$guardedMouseEvents=@()
-try { Invoke-SafeMouseClick {param($up) $script:guardedMouseEvents += $up} {$false} } catch {}
-Assert ($guardedMouseEvents.Count -eq 0) 'foreground guard blocks mouse input'
+    Invoke-SafeKeyChord @('CTRL','C') {param($keys) $script:guardedChords++} {} {$false}
+} catch { $guardedCode=$_.Exception.Message }
+Assert (($guardedCode -eq 'FOREGROUND_LOST' -and $guardedChords -eq 0)) 'foreground guard blocks the whole chord delivery'
+
+# ---- Invoke-SafeMouseClick：命中核对先于成对投递 ----
+$clickEvents=@()
+Invoke-SafeMouseClick { $script:clickEvents += 'complete'; 'complete' } { $true }
+Invoke-SafeMouseClick { $script:clickEvents += 'released'; 'released' } { $true }
+Assert (($clickEvents -join ',') -eq 'complete,released') 'paired click delivery accepts complete and released outcomes'
+$hitBeforeClickOrder=@()
+Invoke-SafeMouseClick { $script:hitBeforeClickOrder += 'click'; 'complete' } { $script:hitBeforeClickOrder += 'guard'; $true }
+Assert (($hitBeforeClickOrder -join ',') -eq 'guard,click') 'hit guard runs before the paired click delivery'
+$targetLostCode=$null; $lostClicks=0
+try {
+    Invoke-SafeMouseClick { $script:lostClicks++; 'complete' } { $false }
+} catch { $targetLostCode=$_.Exception.Message }
+Assert (($targetLostCode -eq 'CLICK_TARGET_LOST' -and $lostClicks -eq 0)) 'an unverified click target blocks the mouse delivery'
+$incompleteCode=$null
+try { Invoke-SafeMouseClick { 'incomplete' } { $true } } catch { $incompleteCode=$_.Exception.Message }
+Assert ($incompleteCode -eq 'MOUSE_DELIVERY_INCOMPLETE') 'an incomplete paired click fails loud without a second delivery'
+
+# ---- Invoke-WeixinVerifiedClipboardCopy：序号推进 + 所有者归属 + 受限前台恢复 ----
+$copySeqState=[uint32]5
+$copyDiag1=@{}
+$firstCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) $script:copySeqState++ } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { } `
+    -GetSequence { $script:copySeqState } `
+    -GetOwnerProcessName { 'WeChatAppEx.exe' } `
+    -ReadText { '王承展 13912345678' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics $copyDiag1
+Assert (
+    $firstCopy.ok -and $firstCopy.attempts -eq 1 -and
+    $firstCopy.text -eq '王承展 13912345678' -and
+    $copyDiag1.copy_attempt -eq 1
+) 'verified clipboard copy returns the copied text with owner evidence on the first attempt'
+$emptyReadCalls=0; $emptySeqCalls=0
+$emptyReadyCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { } `
+    -GetSequence { $script:emptySeqCalls++; if ($script:emptySeqCalls -eq 1) { [uint32]5 } else { [uint32]6 } } `
+    -GetOwnerProcessName { 'Weixin.exe' } `
+    -ReadText { $script:emptyReadCalls++; if ($script:emptyReadCalls -ge 3) { '正文' } else { '' } } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert ($emptyReadyCopy.ok -and $emptyReadCalls -eq 3) 'a momentarily empty clipboard is polled until the copied text appears'
+$stallCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { } `
+    -GetSequence { [uint32]5 } `
+    -GetOwnerProcessName { 'WeChatAppEx.exe' } `
+    -ReadText { '正文' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert (-not $stallCopy.ok -and $stallCopy.reason -eq 'copy_unconfirmed' -and $stallCopy.attempts -eq 2) 'an unchanged clipboard sequence exhausts the bounded attempts as copy_unconfirmed'
+$genSeqQueue=[Collections.Generic.Queue[uint32]]::new()
+@(5,6,7,7,8,8) | ForEach-Object { $genSeqQueue.Enqueue([uint32]$_) }
+$genCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { } `
+    -GetSequence { $script:genSeqQueue.Dequeue() } `
+    -GetOwnerProcessName { 'WeChatAppEx.exe' } `
+    -ReadText { '正文' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert ($genCopy.ok -and $genCopy.attempts -eq 2) 'a clipboard sequence advanced during reading voids that attempt and retries once'
+$foreignSeqCalls=0
+$foreignCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { } `
+    -GetSequence { $script:foreignSeqCalls++; if ($script:foreignSeqCalls -eq 1) { [uint32]5 } else { [uint32]6 } } `
+    -GetOwnerProcessName { 'notepad.exe' } `
+    -ReadText { '正文' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert (-not $foreignCopy.ok -and $foreignCopy.reason -eq 'clipboard_owner_foreign' -and $foreignCopy.attempts -eq 1) 'a foreign clipboard owner is reported once without retry'
+$noRestoreClears=0
+$fgLostCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $false } `
+    -ClearClipboard { $script:noRestoreClears++ } `
+    -GetSequence { [uint32]1 } `
+    -GetOwnerProcessName { $null } `
+    -ReadText { '' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert (
+    -not $fgLostCopy.ok -and $fgLostCopy.reason -eq 'FOREGROUND_LOST' -and $noRestoreClears -eq 0
+) 'clipboard copy reports foreground loss without touching the clipboard'
+$restoreCopyCalls=0; $restoreGuardCalls=0; $restoreSeq=[uint32]0; $restoreDiag=@{}
+$restoredCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) $script:restoreSeq++ } `
+    -ForegroundGuard { $script:restoreGuardCalls++; $script:restoreGuardCalls -gt 1 } `
+    -RestoreForeground { $script:restoreCopyCalls++; $true } `
+    -ClearClipboard { } `
+    -GetSequence { $script:restoreSeq } `
+    -GetOwnerProcessName { 'WeChatAppEx.exe' } `
+    -ReadText { 'text' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics $restoreDiag
+Assert (
+    $restoredCopy.ok -and $restoreCopyCalls -eq 1 -and [bool]$restoreDiag.foreground_restored
+) 'clipboard copy restores the trusted foreground once and then completes the copy'
+$clearAdvanceSeq=[uint32]100
+$clearAdvanceCopy = Invoke-WeixinVerifiedClipboardCopy `
+    -SendChord { param($keys) } `
+    -ForegroundGuard { $true } `
+    -ClearClipboard { $script:clearAdvanceSeq++ } `
+    -GetSequence { $script:clearAdvanceSeq } `
+    -GetOwnerProcessName { 'WeChatAppEx.exe' } `
+    -ReadText { '正文' } `
+    -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics @{}
+Assert (-not $clearAdvanceCopy.ok -and $clearAdvanceCopy.reason -eq 'copy_unconfirmed') 'the clear-induced sequence advance is never mistaken for the copy itself'
+
+# ---- Wait-WeixinDetailSettled：分段等待，每段前核对前台 ----
+$settleSleeps=@(); $settleGuards=0
+Wait-WeixinDetailSettled `
+    { $script:settleGuards++; $true } `
+    { param($milliseconds) $script:settleSleeps += $milliseconds }
+Assert (
+    (($settleSleeps | Measure-Object -Sum).Sum -eq 5000) -and
+    (@($settleSleeps | Where-Object { $_ -gt 500 })).Count -eq 0 -and
+    $settleGuards -eq $settleSleeps.Count + 1
+) 'detail settle sleeps 5000 ms in segments of at most 500 ms with a guard before every segment'
+$midLostSleeps=@(); $midLostGuards=0; $midLostCode=$null
+try {
+    Wait-WeixinDetailSettled `
+        { $script:midLostGuards++; $script:midLostGuards -eq 1 } `
+        { param($milliseconds) $script:midLostSleeps += $milliseconds }
+} catch { $midLostCode=$_.Exception.Message }
+Assert ($midLostCode -eq 'FOREGROUND_LOST' -and $midLostSleeps.Count -eq 1) 'a foreground loss mid-wait stops further settle sleeping'
+$recoverSleeps=@(); $recoverGuards=0; $recoverRestores=0
+Wait-WeixinDetailSettled `
+    { $script:recoverGuards++; $script:recoverGuards -gt 1 } `
+    { param($milliseconds) $script:recoverSleeps += $milliseconds } `
+    { $script:recoverRestores++; $true }
+Assert (
+    (($recoverSleeps | Measure-Object -Sum).Sum -eq 5000) -and $recoverRestores -eq 1
+) 'one successful foreground restore completes the segmented settle wait'
+$restoreFailCode=$null
+try {
+    Wait-WeixinDetailSettled { $false } { param($milliseconds) } { $false }
+} catch { $restoreFailCode=$_.Exception.Message }
+Assert ($restoreFailCode -eq 'FOREGROUND_LOST') 'a failed foreground restore fails the settle wait loud'
+$secondLossRestores=0; $secondLossGuards=0; $secondLossSleeps=@(); $secondLossCode=$null
+try {
+    Wait-WeixinDetailSettled `
+        { $script:secondLossGuards++; $script:secondLossGuards -eq 2 } `
+        { param($milliseconds) $script:secondLossSleeps += $milliseconds } `
+        { $script:secondLossRestores++; $true }
+} catch { $secondLossCode=$_.Exception.Message }
+Assert (
+    $secondLossCode -eq 'FOREGROUND_LOST' -and $secondLossRestores -eq 1
+) 'a second foreground loss in the same settle wait stays fatal despite restore'
+
+# ---- Restore-WeixinOriginalClipboard：有限重试的剪贴板恢复 ----
+$transientSetCalls=0
+$transientRestored = Restore-WeixinOriginalClipboard ([pscustomobject]@{data=1}) { } `
+    { $script:transientSetCalls++; if ($script:transientSetCalls -lt 3) { throw 'clipboard busy' } } `
+    -RetryDelayMilliseconds 0
+Assert ($transientRestored -and $transientSetCalls -eq 3) 'clipboard restore retries a transiently busy clipboard'
+$failingSetCalls=0
+$failingRestore = Restore-WeixinOriginalClipboard ([pscustomobject]@{data=1}) { } `
+    { $script:failingSetCalls++; throw 'clipboard busy' } `
+    -MaxAttempts 5 -RetryDelayMilliseconds 0
+Assert (-not $failingRestore -and $failingSetCalls -eq 5) 'clipboard restore gives up after the bounded attempts'
+$emptyClearCalls=0
+[void](Restore-WeixinOriginalClipboard $null { $script:emptyClearCalls++ } { })
+Assert ($emptyClearCalls -eq 1) 'an empty original clipboard is restored by clearing'
 Assert ((Get-RedactedSummary '联系人王承展 18511597486') -notlike '*18511597486*') 'PII redacted from summaries'
 
 $artifactDir = Join-Path ([IO.Path]::GetTempPath()) ('wechat-rpa-test-' + [guid]::NewGuid().ToString('N'))
@@ -850,8 +1028,8 @@ Assert (
     $entryText -match '(?s)if \(-not \(Test-WeixinDetailOpened \$beforeHash \$afterHash\)\).*?\$checked\+\+; \$failures\+\+\s+continue'
 ) 'an unchanged click is counted and skipped without ending the collection'
 Assert (
-    $entryText -match '(?s)Start-Sleep -Milliseconds \$WaitMilliseconds.*?Add-WeixinWindowSessionForeground.*?Get-TrustedForegroundIdentity -RequirePlugin.*?''detail''.*?\$after = & \$capture'
-) 'production accepts a new independently opened detail hwnd only immediately after a guarded click and full plugin identity validation'
+    $entryText -match '(?s)\$detailOpenDeadline.*?Add-WeixinWindowSessionForeground.*?Get-TrustedForegroundIdentity -RequirePlugin.*?''detail''.*?\$after = & \$capture'
+) 'production accepts a new independently opened detail hwnd only after a guarded click, a poll-until-change wait and full plugin identity validation'
 $detailSettleIndex = $productionText.IndexOf("`$stage = 'detail_settle'", [StringComparison]::Ordinal)
 $detailCopyIndex = $productionText.IndexOf("`$stage = 'detail_copy'", $detailSettleIndex, [StringComparison]::Ordinal)
 $detailSettleText = $productionText.Substring($detailSettleIndex, $detailCopyIndex - $detailSettleIndex)
@@ -862,7 +1040,7 @@ Assert (
     ([regex]::Matches($productionText, 'Wait-WeixinDetailSettled \$pluginGuard')).Count -eq 1
 ) 'formal collect waits exactly once after detail confirmation and before content copy'
 Assert (
-    $productionText -match '(?s)& \$assertWorkBudget 95000.*?Invoke-SafeMouseClick.*?Start-Sleep -Milliseconds \$WaitMilliseconds.*?& \$assertWorkBudget 65000\s+Wait-WeixinDetailSettled'
+    $productionText -match '(?s)& \$assertWorkBudget 95000.*?Invoke-SafeMouseClick.*?\$detailOpenDeadline.*?& \$assertWorkBudget 65000\s+Wait-WeixinDetailSettled'
 ) 'detail click and settle budgets retain the final cleanup minute'
 Assert (
     $libText -match 'function Wait-WeixinDetailSettled' -and
@@ -939,9 +1117,18 @@ $freshOpenIndex = $entryText.LastIndexOf(
     [StringComparison]::Ordinal)
 $focusCriticalSection = $entryText.Substring(
     $freshOpenIndex, $focusedInputIndex - $freshOpenIndex)
+# $restorePluginForeground 的定义只是惰性 scriptblock 字面量（search_wait 复制失败时才
+# 会调用），定义本身不在回读路径上执行；剥离该定义后再核对「无激活调用」。
+$restoreDefinition = $null
+if ($focusCriticalSection -match '(?s)\$restorePluginForeground = \{.*?\r?\n        \}') {
+    $restoreDefinition = $Matches[0]
+}
+$focusExecutableText = if ($restoreDefinition) {
+    $focusCriticalSection.Replace($restoreDefinition, '')
+} else { $focusCriticalSection }
 Assert (
-    $focusCriticalSection -notmatch 'CopyFromScreen|SetCursorPos|mouse_event' -and
-    $focusCriticalSection -notmatch '&\s*\$activateWindow'
+    $focusExecutableText -notmatch 'CopyFromScreen|SetCursorPos|SendLeftClick|SendWheel' -and
+    $focusExecutableText -notmatch '&\s*\$activateWindow'
 ) 'single trusted open reaches paste/readback without screenshot mouse or activation'
 Assert ($libText -notmatch '\$Refocus|for \(\$attempt = 1; \$attempt -le 2') 'post-paste mismatch never triggers Enter-based refocus'
 Assert ($entryText -notmatch '(?m)\bquery=') 'logs and artifacts do not add plaintext query fields'
@@ -957,7 +1144,7 @@ Assert (
     $probeCleanupIndex -gt $probeClipboardRestoreIndex -and
     $probeOutputIndex -gt $probeCleanupIndex -and $probeReadyIndex -gt $probeOutputIndex
 ) 'input-only probe restores clipboard, closes plugin, then exits before ready processing'
-Assert ($entryText -match "catch \{ throw 'CLIPBOARD_RESTORE_FAILED' \}") 'input-only clipboard restore fails loud'
+Assert ($entryText -match "throw 'CLIPBOARD_RESTORE_FAILED'") 'input-only clipboard restore fails loud'
 Assert ($entryText -match 'input_verified=\$true; submitted=\$false') 'input-only success output is query-free and explicitly unsubmitted'
 Assert (
     $entryText -match 'readback_matched=\[bool\]\$inputDiagnostics\.readback_matched' -and
@@ -983,6 +1170,31 @@ Assert (
         'Invoke-LimitedTrustedOpen \$openSouyisou \$verifySouyisou 1'
     )).Count -eq 1
 ) 'formal search and collect share exactly one trusted open call'
+# ---- SendInput 适配层的入口静态契约 ----
+Assert ($entryText -notmatch 'keybd_event|mouse_event') 'entry no longer declares or calls the legacy keybd_event and mouse_event APIs'
+Assert (
+    $entryText -match 'SendKeyChord' -and
+    $entryText -match 'SendLeftClick' -and
+    $entryText -match 'SendWheel' -and
+    $entryText -match 'GetClipboardSequenceNumber' -and
+    $entryText -match 'GetClipboardOwner' -and
+    $entryText -match 'WindowFromPoint' -and
+    $entryText -match 'GetAncestor' -and
+    $entryText -match 'GetCursorPos'
+) 'entry wires the atomic SendInput and clipboard provenance Win32 surface'
+Assert (([regex]::Matches($productionText, 'Invoke-WeixinVerifiedClipboardCopy')).Count -eq 2) 'search wait and detail copy share exactly the verified clipboard copy path'
+Assert ($entryText -notmatch 'Clipboard\]::Clear\(\)\s*\r?\n\s*& \$send @\(''CTRL'',''A''\)') 'the unverified clear-then-copy sequence is gone from the entry'
+Assert (
+    $entryText.IndexOf('$restorePluginForeground = {', [StringComparison]::Ordinal) -lt
+    $entryText.IndexOf("`$stage = 'search_wait'", [StringComparison]::Ordinal)
+) 'search wait copy can restore the trusted plugin foreground'
+Assert (
+    $entryText -match '\$detailOpenDeadline' -and
+    $entryText -match '\$clickTargetGuard' -and
+    $entryText -match '\$scrollTargetGuard' -and
+    $entryText -match 'scroll_target_unverified' -and
+    $entryText -match 'copy_failure='
+) 'entry carries the polling wait and hit-target guards'
 $sessionRegistrationIndex = $productionText.IndexOf(
     'New-WeixinWindowSession', [StringComparison]::Ordinal)
 $singleOpenSection = $productionText.Substring(0, $sessionRegistrationIndex)

@@ -233,22 +233,24 @@ try {
 } catch { $budgetRejected = $_.Exception.Message -eq 'WECHAT_WORK_TIMEOUT' }
 Assert $budgetRejected 'blocking helper cannot consume cleanup reserve'
 
-# A confirmed detail gets one fixed settle delay before content work starts.
+# A confirmed detail settle sleeps in guarded segments before content work starts.
 $settleEvents = @()
 $settleGuardCalls = 0
 Wait-WeixinDetailSettled `
     { $script:settleGuardCalls++; $true } `
     { param($milliseconds) $script:settleEvents += $milliseconds }
-Assert (($settleEvents -join ',') -eq '5000') 'detail settle waits exactly once for 5000 ms'
-Assert ($settleGuardCalls -eq 2) 'detail settle guards foreground before and after waiting'
+Assert ((($settleEvents | Measure-Object -Sum).Sum) -eq 5000) 'detail settle waits 5000 ms in total'
+Assert ((@($settleEvents | Where-Object { $_ -gt 500 })).Count -eq 0) 'detail settle sleeps in segments of at most 500 ms'
+Assert ($settleGuardCalls -eq $settleEvents.Count + 1) 'detail settle guards foreground before every segment and once at the end'
 $lostAfterSettle = $false
 $lostGuardCalls = 0
+$lostSleeps = 0
 try {
     Wait-WeixinDetailSettled `
         { $script:lostGuardCalls++; $script:lostGuardCalls -eq 1 } `
-        { param($milliseconds) }
+        { param($milliseconds) $script:lostSleeps++ }
 } catch { $lostAfterSettle = $_.Exception.Message -eq 'FOREGROUND_LOST' }
-Assert $lostAfterSettle 'detail settle fails loud if foreground is lost during the wait'
+Assert ($lostAfterSettle -and $lostSleeps -eq 1) 'detail settle fails loud without more sleeps if foreground is lost during the wait'
 
 # Unreadable copied content is skipped without OCR or judge work.
 $ocrCalls = 0

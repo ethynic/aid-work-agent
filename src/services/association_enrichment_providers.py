@@ -45,7 +45,6 @@ _WECHAT_SESSION_FATAL_CODES = {
     "SOUYISOU_WINDOW_UNTRUSTED",
     "WECHAT_RPA_TIMEOUT",
     "WECHAT_WORK_TIMEOUT",
-    "WECHAT_HANDOFF_FAILED",
 }
 _WECHAT_INPUT_FAILURE_CODES = {
     "SEARCH_INPUT_FOCUS_FAILED",
@@ -152,10 +151,7 @@ class ProjectAssociationProviders:
         # 客户端 CLI 传 ProxyLLMGateway 走服务端代理计费。
         self._gateway_override = gateway
         # Provider 在 CLI 单批次/UI 单次运行内创建一次，微信调用由 enricher 串行执行。
-        # 只有上一条明确完成且 session_closed=true，下一条才允许消费一次交接。
-        self._wechat_handoff_ready = False
         self._wechat_query_index = 0
-        self._wechat_handoff_sleep = asyncio.sleep
 
     @property
     def _gateway(self):
@@ -865,18 +861,6 @@ class ProjectAssociationProviders:
     async def wechat_mobile(
         self, association_name: str, person_name: str, role: str
     ) -> str | None:
-        try:
-            handoff_performed = await self._prepare_wechat_query_handoff()
-        except Exception as exc:
-            self._audit(
-                association=association_name,
-                stage=f"微信搜一搜·{role}",
-                kind="wechat_failed",
-                summary="WECHAT_HANDOFF_FAILED",
-            )
-            raise WechatRpaError(
-                "WECHAT_HANDOFF_FAILED", stage="handoff", session_fatal=True
-            ) from exc
         script = self._wechat_script_path("wechat-souyisou.ps1")
         import sys
 
@@ -891,10 +875,7 @@ class ProjectAssociationProviders:
             stage=f"微信搜一搜·{role}",
             kind="wechat_start",
             summary=f"开始检索 {person_name}",
-            detail={
-                "query_index": self._wechat_query_index + 1,
-                "handoff_performed": handoff_performed,
-            },
+            detail={"query_index": self._wechat_query_index + 1},
         )
         # ps1 collect 正常返回但 status != found（搜一搜焦点丢失/返回空/未匹配
         # 到手机号）时，重试一次——等于重发 Ctrl+F/下/回车 组合键重搜，兜住偶
@@ -926,10 +907,7 @@ class ProjectAssociationProviders:
             # 进过详情(checked>0)说明已尽力搜过，重搜结果一样；not_found 等也不重试。
             if status != "inconclusive" or payload.get("checked") or mobile_attempt > 0:
                 return None
-            # 重试前 alt+tab 把微信切到后台，ps1 打开搜一搜时会 activate 把微信
-            # 重新置顶，重置焦点（用户经验：这样一般能保证焦点落到输入框）。
-            self._send_alt_tab_once()
-            await self._wechat_handoff_sleep(1.0)
+            # 重试时脚本自身重新激活微信主窗口并确认搜索框焦点，不再向未知前台发 Alt+Tab。
             self._audit(
                 association=association_name,
                 stage=f"微信搜一搜·{role}",
@@ -1120,8 +1098,6 @@ class ProjectAssociationProviders:
                 stage=str(payload.get("stage") or "cleanup"),
                 session_fatal=True,
             )
-        # 仅明确成功且确认会话关闭的真实查询，才授权下一条发送一次交接键。
-        self._wechat_handoff_ready = True
         return payload
 
     async def wechat_search_leader_name(
@@ -1132,12 +1108,6 @@ class ProjectAssociationProviders:
         搜 "协会名 秘书长" 等角色词，复制列表文本，让 LLM 解析出姓名。
         搜索完关闭搜一搜窗口。不进详情、不找手机号。
         """
-        try:
-            handoff_performed = await self._prepare_wechat_query_handoff()
-        except Exception as exc:
-            raise WechatRpaError(
-                "WECHAT_HANDOFF_FAILED", stage="handoff", session_fatal=True
-            ) from exc
         script = self._wechat_script_path("wechat-souyisou.ps1")
         import sys
 
@@ -1152,10 +1122,7 @@ class ProjectAssociationProviders:
             stage=f"微信搜领导·{role}",
             kind="wechat_start",
             summary=f"搜索{role}姓名",
-            detail={
-                "query_index": self._wechat_query_index + 1,
-                "handoff_performed": handoff_performed,
-            },
+            detail={"query_index": self._wechat_query_index + 1},
         )
         list_text = ""
         for search_attempt in range(2):
@@ -1219,9 +1186,7 @@ class ProjectAssociationProviders:
             # 搜索列表为空（搜一搜结果没读到/没加载）：重试一次，等于重发
             # Ctrl+F/下/回车 组合键 + 重输 + 重搜。偶发焦点/加载问题靠它兜底。
             if search_attempt == 0:
-                # 重试前 alt+tab 把微信切到后台，ps1 打开搜一搜时 activate 回前台，重置焦点
-                self._send_alt_tab_once()
-                await self._wechat_handoff_sleep(1.0)
+                # 重试时脚本自身重新激活微信主窗口并确认搜索框焦点，不再向未知前台发 Alt+Tab。
                 self._audit(
                     association=association_name,
                     stage=f"微信搜领导·{role}",
@@ -1294,32 +1259,6 @@ class ProjectAssociationProviders:
             return str(data.get("text") or "")
         except Exception:
             return ""
-
-    async def _prepare_wechat_query_handoff(self) -> bool:
-        if not self._wechat_handoff_ready:
-            return False
-        # 先消费资格；发送或等待失败时不得在后续调用再次向未知前台补发。
-        self._wechat_handoff_ready = False
-        self._send_alt_tab_once()
-        await self._wechat_handoff_sleep(1.0)
-        return True
-
-    @staticmethod
-    def _send_alt_tab_once() -> None:
-        if os.name != "nt":
-            raise RuntimeError("WECHAT_HANDOFF_WINDOWS_REQUIRED")
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        vk_menu = 0x12
-        vk_tab = 0x09
-        key_up = 0x0002
-        user32.keybd_event(vk_menu, 0, 0, 0)
-        try:
-            user32.keybd_event(vk_tab, 0, 0, 0)
-            user32.keybd_event(vk_tab, 0, key_up, 0)
-        finally:
-            user32.keybd_event(vk_menu, 0, key_up, 0)
 
     async def _extract_wechat_mobile(
         self,

@@ -223,10 +223,29 @@ function Wait-WeixinDetailSettled {
     param(
         [Parameter(Mandatory)][scriptblock]$ForegroundGuard,
         [Parameter(Mandatory)][scriptblock]$SleepMilliseconds,
-        [ValidateRange(1,30000)][int]$DelayMilliseconds = 5000
+        # 失焦时的一次受限前台恢复，返回是否恢复成功；整段等待内最多使用一次。
+        [AllowNull()][scriptblock]$RestoreForeground,
+        [ValidateRange(1,30000)][int]$DelayMilliseconds = 5000,
+        [ValidateRange(50,5000)][int]$SegmentMilliseconds = 500
     )
-    if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-    & $SleepMilliseconds $DelayMilliseconds
+    # 盲睡改为分段：每段之前核对前台，失焦时最多做一次受限恢复；
+    # 恢复失败、第二次失焦或没有恢复手段时立即按致命错误处理。
+    $remaining = $DelayMilliseconds
+    $restoreUsed = $false
+    while ($remaining -gt 0) {
+        if (-not (& $ForegroundGuard)) {
+            if (
+                $null -eq $RestoreForeground -or
+                $restoreUsed -or
+                -not [bool](& $RestoreForeground) -or
+                -not (& $ForegroundGuard)
+            ) { throw 'FOREGROUND_LOST' }
+            $restoreUsed = $true
+        }
+        $segment = [Math]::Min($remaining, $SegmentMilliseconds)
+        & $SleepMilliseconds $segment
+        $remaining -= $segment
+    }
     if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
 }
 
@@ -382,49 +401,120 @@ function Invoke-LimitedTrustedOpen {
 
 function Invoke-SafeKeyChord {
     param(
-        [object[]]$Keys, [scriptblock]$KeyEvent, [scriptblock]$Pause,
+        [object[]]$Keys,
+        # 把整组有序组合键（按下 + 逆序抬起）作为一次系统输入投递，返回未投递的事件数（0=完整）。
+        [Parameter(Mandatory)][scriptblock]$ChordEvent,
+        [AllowNull()][scriptblock]$Pause,
         [AllowNull()][scriptblock]$ForegroundGuard
     )
-    $failure = $null
-    $releaseFailures = @()
-    $pressedKeys = @()
-    try {
-        if ($ForegroundGuard -and -not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-        foreach ($key in $Keys) {
-            $pressedKeys += $key
-            & $KeyEvent $key $false
-        }
-        & $Pause
-    } catch { $failure = $_ } finally {
-        for ($i = $pressedKeys.Count - 1; $i -ge 0; $i--) {
-            try { & $KeyEvent $pressedKeys[$i] $true } catch { $releaseFailures += $_ }
-        }
-    }
-    if ($failure) { throw $failure }
-    if ($releaseFailures.Count) { throw "KEY_RELEASE_FAILED: $($releaseFailures[0].Exception.Message)" }
+    if ($ForegroundGuard -and -not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
+    $unsent = [int](& $ChordEvent ([string[]]$Keys))
+    if ($unsent -gt 0) { throw "KEY_DELIVERY_INCOMPLETE:$unsent" }
+    if ($Pause) { & $Pause }
 }
 
 function Invoke-SafeMouseClick {
     param(
-        [Parameter(Mandatory)][scriptblock]$MouseEvent,
-        [Parameter(Mandatory)][scriptblock]$ForegroundGuard
+        # 成对投递左键按下+抬起，返回 "complete"/"released"/"incomplete"。
+        [Parameter(Mandatory)][scriptblock]$ClickEvent,
+        # 投递前核对：前台仍是目标窗口、光标位置与预期一致、落点最上层窗口归属于目标窗口。
+        [Parameter(Mandatory)][scriptblock]$HitGuard
     )
-    $failure = $null
-    $downAttempted = $false
-    try {
-        if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-        $downAttempted = $true
-        & $MouseEvent $false
-        if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-    } catch { $failure = $_ } finally {
-        if ($downAttempted) {
-            try { & $MouseEvent $true }
-            catch {
-                if (-not $failure) { throw "MOUSE_RELEASE_FAILED: $($_.Exception.Message)" }
+    if (-not [bool](& $HitGuard)) { throw 'CLICK_TARGET_LOST' }
+    $delivery = [string](& $ClickEvent)
+    if ($delivery -eq 'incomplete') { throw 'MOUSE_DELIVERY_INCOMPLETE' }
+}
+
+function Invoke-WeixinVerifiedClipboardCopy {
+    param(
+        # 有序组合键投递：param($keys)
+        [Parameter(Mandatory)][scriptblock]$SendChord,
+        # 当前前台仍是目标插件窗口则返回 $true
+        [Parameter(Mandatory)][scriptblock]$ForegroundGuard,
+        # 失焦时的一次受限前台恢复，返回是否恢复成功；不传则不恢复
+        [AllowNull()][scriptblock]$RestoreForeground,
+        # 复制前清空剪贴板（序号基线在清空之后记录）
+        [Parameter(Mandatory)][scriptblock]$ClearClipboard,
+        # 剪贴板序号
+        [Parameter(Mandatory)][scriptblock]$GetSequence,
+        # 剪贴板所有者进程名（含 .exe）；无所有者返回 $null
+        [Parameter(Mandatory)][scriptblock]$GetOwnerProcessName,
+        # 读取 Unicode 文本；暂时读不到返回空字符串
+        [Parameter(Mandatory)][scriptblock]$ReadText,
+        [string[]]$TrustedOwnerProcesses = @('WeChatAppEx.exe','Weixin.exe'),
+        [ValidateRange(100,10000)][int]$WaitMilliseconds = 1200,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 40,
+        [ValidateRange(1,3)][int]$MaxAttempts = 2,
+        [hashtable]$Diagnostics = @{}
+    )
+    # 返回 @{ ok=$true; text=…; sequence=…; attempts=… } 或 @{ ok=$false; reason=…; attempts=…; text='' }
+    $lastAttempt = 0
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $lastAttempt = $attempt
+        if (-not [bool](& $ForegroundGuard)) {
+            if ($null -eq $RestoreForeground -or -not [bool](& $RestoreForeground) -or -not [bool](& $ForegroundGuard)) {
+                return [pscustomobject]@{ ok=$false; reason='FOREGROUND_LOST'; attempts=$attempt; text=''; sequence=$null }
             }
+            $Diagnostics.foreground_restored = $true
+        }
+        $reason = $null
+        try { & $ClearClipboard } catch { $reason = 'CLIPBOARD_CLEAR_FAILED' }
+        if (-not $reason) {
+            $baseline = [uint32](& $GetSequence)
+            & $SendChord @('CTRL','A')
+            & $SendChord @('CTRL','C')
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $seenSequence = $null
+            $owner = $null
+            while ($clock.ElapsedMilliseconds -lt $WaitMilliseconds) {
+                $sequence = [uint32](& $GetSequence)
+                if ($null -eq $seenSequence) {
+                    if ($sequence -eq $baseline) { Start-Sleep -Milliseconds $PollMilliseconds; continue }
+                    $seenSequence = $sequence
+                    $owner = & $GetOwnerProcessName
+                    # 其他进程接管剪贴板：来源不明，直接退出，不重试。
+                    if ($owner -and @($TrustedOwnerProcesses) -notcontains [string]$owner) { $reason = 'clipboard_owner_foreign'; break }
+                } elseif ($sequence -ne $seenSequence) {
+                    # 读取期间序号被推进，本次证据作废；同一目标仍可核对时由外层重选重复制一次。
+                    $reason = 'clipboard_generation_changed'; break
+                }
+                $text = [string](& $ReadText)
+                if ([uint32](& $GetSequence) -ne $seenSequence) { $reason = 'clipboard_generation_changed'; break }
+                if (-not [string]::IsNullOrEmpty($text)) {
+                    $Diagnostics.copy_attempt = $attempt
+                    $Diagnostics.clipboard_owner = $owner
+                    return [pscustomobject]@{ ok=$true; reason=''; attempts=$attempt; text=$text; sequence=$seenSequence }
+                }
+                Start-Sleep -Milliseconds $PollMilliseconds
+            }
+            if (-not $reason) { $reason = 'copy_unconfirmed' }
+        }
+        $Diagnostics.last_copy_failure = $reason
+        if ($reason -eq 'clipboard_owner_foreign') { break }
+    }
+    [pscustomobject]@{ ok=$false; reason=$reason; attempts=$lastAttempt; text=''; sequence=$null }
+}
+
+function Restore-WeixinOriginalClipboard {
+    param(
+        [AllowNull()][object]$Original,
+        # $Original 为 $null 时清空剪贴板
+        [Parameter(Mandatory)][scriptblock]$Clear,
+        # param($data) 写回原剪贴板数据对象
+        [Parameter(Mandatory)][scriptblock]$Set,
+        [ValidateRange(1,10)][int]$MaxAttempts = 5,
+        [ValidateRange(0,1000)][int]$RetryDelayMilliseconds = 80
+    )
+    # 剪贴板可能被其他程序短暂占用，有限重试；返回是否恢复成功。
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            if ($null -eq $Original) { & $Clear } else { & $Set $Original }
+            return $true
+        } catch {
+            if ($attempt -lt $MaxAttempts) { Start-Sleep -Milliseconds $RetryDelayMilliseconds }
         }
     }
-    if ($failure) { throw $failure }
+    return $false
 }
 
 function Invoke-WeixinActivation {

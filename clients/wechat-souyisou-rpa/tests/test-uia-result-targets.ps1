@@ -111,21 +111,21 @@ Assert $dpiRejected 'virtualized coordinate context is rejected'
 $mouseEvents = @()
 $guardCalls = 0
 Invoke-SafeMouseClick `
-    { param($up) $script:mouseEvents += $(if($up){'up'}else{'down'}) } `
+    { $script:mouseEvents += 'click'; 'complete' } `
     { $script:guardCalls++; $true }
-Assert (($mouseEvents -join ',') -eq 'down,up') `
-    'one target produces exactly one mouse down/up click'
-Assert ($guardCalls -eq 2) 'foreground is verified immediately around the click'
+Assert (($mouseEvents -join ',') -eq 'click') `
+    'one target produces exactly one paired SendInput click'
+Assert ($guardCalls -eq 1) 'hit target is verified before the paired click is delivered'
 
 $blockedEvents = @()
 $blocked = $false
 try {
     Invoke-SafeMouseClick `
-        { param($up) $script:blockedEvents += $(if($up){'up'}else{'down'}) } `
+        { $script:blockedEvents += 'click'; 'complete' } `
         { $false }
-} catch { $blocked = $_.Exception.Message -eq 'FOREGROUND_LOST' }
+} catch { $blocked = $_.Exception.Message -eq 'CLICK_TARGET_LOST' }
 Assert ($blocked -and $blockedEvents.Count -eq 0) `
-    'failed foreground verification sends no mouse event'
+    'unverified click target sends no mouse event'
 
 $initialExhaustion = New-WeixinUiaCandidateExhaustionRecord 0
 Assert (

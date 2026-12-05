@@ -34,11 +34,13 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 
 `search` 只复制并封存结果页。`collect` 使用项目 LLM 时先判断整页列表文字；列表命中后
 直接返回并把来源标记为 `result_page_unbounded`，未命中或不确定才继续打开前 10 条详情。
-提交搜索后不会按固定短等待直接复制：脚本每 500ms 复制一次页面，必须连续两次识别到
-结果页固定栏目才进入取证。默认最多等待 15 秒，可用
+提交搜索后不会按固定短等待直接复制：脚本每 500ms 复制一次页面（组合键由 SendInput
+一次成组投递；复制等待新的剪贴板序号并校验所有者归属，外部进程接管剪贴板时本次文本
+作废），必须连续两次识别到结果页固定栏目才进入取证。默认最多等待 15 秒，可用
 `-SearchReadyTimeoutMilliseconds 10000..60000` 调整；超时返回
 `SEARCH_RESULTS_TIMEOUT`，并由 finally 关闭本次搜一搜会话。
-可信主窗口执行 `Ctrl+F → Down → Enter` 打开新搜一搜会话后直接粘贴并从当前控件回读 query；
+可信主窗口执行 `Ctrl+F → Down → Enter`（组合键由 SendInput 一次成组投递）打开新搜一搜
+会话后直接粘贴并从当前控件回读 query；
 期间不截图、不点击鼠标、不激活窗口。只有规范空白后精确一致且前台仍可信时才提交；首次不一致
 最多再三键重聚焦一次。失败返回稳定输入子码和 `input_verify`，不会把聊天框内容计为有效检索。
 真机诊断可在 `search` 或 `collect` 且带 `-Execute` 时增加 `-VerifyInputOnly`：复用相同键盘聚焦、
@@ -62,21 +64,22 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 
 `collect` 默认使用 UIA `ClickablePoint` 打开详情。正式线程在读取窗口矩形和 UIA 坐标前声明
 Per-Monitor DPI Aware V2；两者均按物理屏幕坐标处理，所以 150% 缩放不再除以 1.5，也不叠加
-窗口原点，位于副屏的负坐标保持有效。点击前后仍严格复验同一可信前台，并且每个候选只单击一次。
+窗口原点，位于副屏的负坐标保持有效。点击前后仍严格复验同一可信前台；鼠标回退点击与滚轮
+前都会回读光标位置并核对落点最上层窗口的归属，目标不可信时不产生点击，并且每个候选只单击一次。
 有界恢复后没有 UIA 候选，或已检查候选后没有新候选，表示详情枚举自然结束：记录不含正文的
 `uia_candidates_unavailable/no_new_uia_candidate`，由现有状态规则返回 `inconclusive` 并正常清理，
 前台或窗口身份失败仍是致命安全错误。
 
-正式批处理的查询间交接由 Python provider 管理，不修改本脚本的单条 `collect`：上一条明确返回
-`ok=true/session_closed=true` 后，下一条启动前只发送一次 Alt+Tab、等待 1000ms，再由现有脚本
-激活微信主窗口。首条、上一条未启动或清理不确定时不发送；交接失败返回
-`WECHAT_HANDOFF_FAILED` 并停止批次。详见
+正式批处理不再由 Python provider 发送查询间 Alt+Tab 交接键：上一条明确返回
+`ok=true/session_closed=true` 后，下一条直接由脚本激活微信主窗口并重开搜一搜、确认搜索框
+焦点；窗口激活与焦点确认全部收敛在 PowerShell 脚本自身。详见
 [连续查询会话交接记录](../../docs/tools/wechat-rpa-session-handoff.md)。
 
 详情闭环会验证
 点击前台、页面截图变化、详情文本特征、`Alt+Left` 后结果页恢复；非终止路径不发送 `Ctrl+W`。
-详情页当前已有截图变化和详情文本特征校验，但加载等待仍主要受
-`-WaitMilliseconds` 控制；慢网详情的稳定就绪轮询仍属于后续真机强化项。
+详情页当前已有截图变化和详情文本特征校验；详情点击后的加载改为轮询等待（截图哈希变化
+或前台切换到新的可信插件窗口，最长 `max($WaitMilliseconds,4000)`ms），确认打开后的稳定
+等待按分段核对前台，不再中途盲等后直接判失焦。
 当前内置 judge 是确定性预筛选；正式接 LLM Gateway 时可通过
 `-UseProjectLlm` 调用 `scripts/llm_judge.py` 和项目现有 `LLMGateway`，也可用
 `-JudgeCommand <executable>` 接外部单行 JSON judge。模型给出的姓名和手机号仍由

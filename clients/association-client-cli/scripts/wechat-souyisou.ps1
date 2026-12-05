@@ -133,16 +133,83 @@ public static class WechatSouyisouWin32 {
  [DllImport("user32.dll")] public static extern IntPtr SetActiveWindow(IntPtr h);
  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a,uint b,bool v);
- [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,IntPtr e);
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
- [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr e);
  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
  [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
  [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out UIntPtr r);
+ [DllImport("user32.dll",SetLastError=true)] public static extern uint SendInput(uint n,INPUT[] p,int cb);
+ [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+ [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint f);
+ [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+ [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
  public struct RECT { public int Left,Top,Right,Bottom; }
+ public struct POINT { public int X,Y; }
+ [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+ [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
+ [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk,wScan; public uint dwFlags,time; public IntPtr dwExtraInfo; }
+ [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx,dy; public uint mouseData,dwFlags,time; public IntPtr dwExtraInfo; }
+ // 有序组合键事件计划：扁平数组 [vk,标志,vk,标志…]（标志 0=按下 2=抬起），
+ // 前半段按 keys 顺序按下，后半段逆序抬起。纯计算。
+ public static int[] BuildChordPlan(ushort[] keys) {
+     int n = keys.Length;
+     int[] plan = new int[n * 4];
+     for (int i = 0; i < n; i++) { plan[i * 2] = keys[i]; plan[i * 2 + 1] = 0; }
+     for (int i = 0; i < n; i++) { plan[(n + i) * 2] = keys[n - 1 - i]; plan[(n + i) * 2 + 1] = 2; }
+     return plan;
+ }
+ // SendInput 只接收了 sent 个事件时，还需补发的抬起事件。
+ // 只释放「已按下且尚未抬起」的键，不重投快捷键。
+ public static int[] BuildReleasePlan(int[] plan, int sent) {
+     int n = plan.Length / 4;
+     if (sent < 0) sent = 0;
+     if (sent > n * 2) sent = n * 2;
+     int deliveredDowns = sent < n ? sent : n;
+     int upper = deliveredDowns < (2 * n - sent) ? deliveredDowns : (2 * n - sent);
+     int[] release = new int[upper * 2];
+     for (int i = 0; i < upper; i++) { release[i * 2] = plan[(upper - 1 - i) * 2]; release[i * 2 + 1] = 2; }
+     return release;
+ }
+ private static INPUT Key(ushort vk, uint flags) {
+     return new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = flags } } };
+ }
+ private static INPUT Mouse(uint flags, uint data) {
+     return new INPUT { type = 0, u = new INPUTUNION { mi = new MOUSEINPUT { dwFlags = flags, mouseData = data } } };
+ }
+ private static uint SendPlan(int[] plan) {
+     int count = plan.Length / 2;
+     if (count == 0) return 0;
+     INPUT[] inputs = new INPUT[count];
+     for (int i = 0; i < count; i++) inputs[i] = Key((ushort)plan[i * 2], (uint)plan[i * 2 + 1]);
+     return SendInput((uint)count, inputs, Marshal.SizeOf(typeof(INPUT)));
+ }
+ // 整组有序投递组合键，返回未投递的事件数（0=完整）；部分投递时先补发释放再返回剩余数。
+ public static int SendKeyChord(ushort[] keys) {
+     if (keys == null || keys.Length == 0) return 0;
+     int[] plan = BuildChordPlan(keys);
+     int total = plan.Length / 2;
+     uint sent = SendPlan(plan);
+     if (sent == total) return 0;
+     int[] release = BuildReleasePlan(plan, (int)sent);
+     if (release.Length > 0) SendPlan(release);
+     return total - (int)sent;
+ }
+ // 左键按下+抬起成对投递。返回 "complete"（一次成对入队）/ "released"（只入队按下，已补发抬起）/ "incomplete"（未产生完整点击）。
+ public static string SendLeftClick() {
+     int size = Marshal.SizeOf(typeof(INPUT));
+     INPUT[] inputs = new INPUT[] { Mouse(0x0002, 0), Mouse(0x0004, 0) };
+     uint sent = SendInput(2, inputs, size);
+     if (sent == 2) return "complete";
+     if (sent == 1) return SendInput(1, new INPUT[] { inputs[1] }, size) == 1 ? "released" : "incomplete";
+     return "incomplete";
+ }
+ // 垂直滚轮一格事件；mouseData 为 wheel delta 的 uint 位模式。返回是否入队。
+ public static bool SendWheel(uint mouseData) {
+     return SendInput(1, new INPUT[] { Mouse(0x0800, mouseData) }, Marshal.SizeOf(typeof(INPUT))) == 1;
+ }
 }
 "@)
         # UIA 的 BoundingRectangle/ClickablePoint 是物理屏幕坐标。在线程进入任何
@@ -293,7 +360,7 @@ public static class WechatSouyisouWin32 {
                 $AssociationName $PersonName $WindowRect)
         }
         # 按名字+控件类型重新定位结果卡片的「活」UIA 元素（Chromium 元素会失效，需现取），
-        # 供 InvokePattern.Invoke() 触发点击——绕开鼠标 mouse_event 的前台抢占。
+        # 供 InvokePattern.Invoke() 触发点击——绕开鼠标投递的前台抢占。
         # name 用去空白精确匹配（Select-WeixinUiaResultTargets 存的已是去空白名）。
         function Find-WeixinCardElement([IntPtr]$Hwnd, [string]$Name, [string]$ControlType) {
             if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
@@ -330,7 +397,7 @@ public static class WechatSouyisouWin32 {
             $stage = 'open'
             $virtualKeyMap = @{CTRL=0x11;F=0x46;DOWN=0x28;ENTER=0x0D;A=0x41;C=0x43;V=0x56;W=0x57}
             $mainGuard = { [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$main.Hwnd }
-            $send = { param($ks) Invoke-SafeKeyChord $ks {param($k,$up) [WechatSouyisouWin32]::keybd_event($virtualKeyMap[$k],0, $(if($up){2}else{0}),[IntPtr]::Zero)} {Start-Sleep -Milliseconds 40} $mainGuard }
+            $send = { param($ks) Invoke-SafeKeyChord $ks { param($chordKeys) [WechatSouyisouWin32]::SendKeyChord([uint16[]]@($chordKeys | ForEach-Object { $virtualKeyMap[$_] })) } {Start-Sleep -Milliseconds 40} $mainGuard }
             & $send @('CTRL','F'); Start-Sleep -Milliseconds 400
             & $send @('DOWN'); Start-Sleep -Milliseconds 250
             & $send @('ENTER'); Start-Sleep -Milliseconds $WaitMilliseconds
@@ -341,7 +408,7 @@ public static class WechatSouyisouWin32 {
         # search/collect 从主窗口重新打开搜一搜，避免依赖未知页面状态。
         $virtualKeyMap = @{CTRL=0x11;ALT=0x12;TAB=0x09;F=0x46;DOWN=0x28;LEFT=0x25;ENTER=0x0D;A=0x41;C=0x43;V=0x56;W=0x57}
         $mainGuard = { [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$main.Hwnd }
-        $send = { param($ks,$guard) Invoke-SafeKeyChord $ks {param($k,$up) [WechatSouyisouWin32]::keybd_event($virtualKeyMap[$k],0,$(if($up){2}else{0}),[IntPtr]::Zero)} {Start-Sleep -Milliseconds 40} $guard }
+        $send = { param($ks,$guard) Invoke-SafeKeyChord $ks { param($chordKeys) [WechatSouyisouWin32]::SendKeyChord([uint16[]]@($chordKeys | ForEach-Object { $virtualKeyMap[$_] })) } {Start-Sleep -Milliseconds 40} $guard }
         $openSouyisou = {
             if (-not (& $mainGuard) -and -not (& $activateWindow ([int64]$main.Hwnd))) {
                 return
@@ -372,6 +439,11 @@ public static class WechatSouyisouWin32 {
         $pluginGuard = {
             $identity = Get-TrustedForegroundIdentity -RequirePlugin
             $null -ne $identity -and [int64]$identity.Hwnd -eq $pluginHwnd.ToInt64()
+        }
+        $restorePluginForeground = {
+            Test-OrRestoreTrustedForeground $pluginGuard `
+                { & $activateWindow $pluginHwnd.ToInt64() } `
+                { Start-Sleep -Milliseconds 250 }
         }
         $cleanupSession = {
             $cleanupResult = Close-WeixinWindowSession $windowSession {
@@ -438,14 +510,12 @@ public static class WechatSouyisouWin32 {
         }
         $inputVerified = [bool]$inputResult.input_verified
         if ($VerifyInputOnly) {
-            try {
-                if ($null -eq $originalClipboard) {
-                    [Windows.Forms.Clipboard]::Clear()
-                } else {
-                    [Windows.Forms.Clipboard]::SetDataObject($originalClipboard, $true)
-                }
-                $clipboardCaptured = $false
-            } catch { throw 'CLIPBOARD_RESTORE_FAILED' }
+            if (-not [bool](Restore-WeixinOriginalClipboard $originalClipboard `
+                { [Windows.Forms.Clipboard]::Clear() } `
+                { param($data) [Windows.Forms.Clipboard]::SetDataObject($data,$true) })) {
+                throw 'CLIPBOARD_RESTORE_FAILED'
+            }
+            $clipboardCaptured = $false
             $stage = 'cleanup'
             $sessionCleanupAttempted = $true
             $cleanupResult = Complete-WeixinPluginSession `
@@ -464,24 +534,50 @@ public static class WechatSouyisouWin32 {
         $text = ''
         $html = ''
         Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect START: command=$Command person=$PersonName assoc=$AssociationName"
+        # 复制证据链：清空后等新的剪贴板序号并校验所有者归属（微信插件进程），
+        # 不再把「可能来自任何窗口」的剪贴板文本当作搜索结果证据。
+        $copyDiagnostics = @{}
+        $copyFailureCounts = @{}
+        $sendCopyChord = { param($keys) & $send $keys $pluginGuard }
+        $clearClipboard = { try { [Windows.Forms.Clipboard]::Clear() } catch { throw 'CLIPBOARD_CLEAR_FAILED' } }
+        $getClipboardSequence = { [WechatSouyisouWin32]::GetClipboardSequenceNumber() }
+        $getClipboardOwnerProcessName = {
+            $ownerHwnd = [WechatSouyisouWin32]::GetClipboardOwner()
+            if ($ownerHwnd -eq [IntPtr]::Zero) { return $null }
+            $ownerPid = [uint32]0
+            [void][WechatSouyisouWin32]::GetWindowThreadProcessId($ownerHwnd,[ref]$ownerPid)
+            try { [IO.Path]::GetFileName((Get-Process -Id $ownerPid -ErrorAction Stop).Path) } catch { return $null }
+        }
+        $readClipboardText = {
+            try { [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) } catch { '' }
+        }
         do {
             & $assertWorkBudget 60000
             Start-Sleep -Milliseconds 500
-            if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
-            [Windows.Forms.Clipboard]::Clear()
-            & $send @('CTRL','A') $pluginGuard
-            & $send @('CTRL','C') $pluginGuard
-            Start-Sleep -Milliseconds 200
-            $candidateText = [Windows.Forms.Clipboard]::GetText(
-                [Windows.Forms.TextDataFormat]::UnicodeText
-            )
+            $candidateText = ''
+            $copyResult = Invoke-WeixinVerifiedClipboardCopy `
+                -SendChord $sendCopyChord -ForegroundGuard $pluginGuard `
+                -RestoreForeground $restorePluginForeground `
+                -ClearClipboard $clearClipboard -GetSequence $getClipboardSequence `
+                -GetOwnerProcessName $getClipboardOwnerProcessName `
+                -ReadText $readClipboardText -WaitMilliseconds 600 `
+                -Diagnostics $copyDiagnostics
+            if ($copyResult.reason -eq 'FOREGROUND_LOST') { throw 'FOREGROUND_LOST' }
+            if ($copyResult.ok) {
+                $candidateText = $copyResult.text
+                # 序号仍一致才读 HTML；序号已被推进时本次 HTML 不可信。
+                if ([WechatSouyisouWin32]::GetClipboardSequenceNumber() -eq $copyResult.sequence) {
+                    try { $html = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::Html) } catch { $html = '' }
+                } else { $html = '' }
+            } else {
+                $copyFailureCounts[[string]$copyResult.reason] =
+                    1 + [int]$copyFailureCounts[[string]$copyResult.reason]
+                $readySamples = 0
+            }
             if (Test-SearchResultReady $candidateText $query `
                 $AssociationName $PersonName $inputVerified) {
                 $readySamples++
                 $text = $candidateText
-                $html = [Windows.Forms.Clipboard]::GetText(
-                    [Windows.Forms.TextDataFormat]::Html
-                )
             } else {
                 $readySamples = 0
             }
@@ -501,10 +597,12 @@ public static class WechatSouyisouWin32 {
                 Where-Object { $candidateLines -contains $_ }).Count
             $pageLoaded = $markerMatches -ge 3
             $waitOutcome = if ($pageLoaded) { 'not_found' } else { 'inconclusive' }
-            Add-Content -Path "$env:TEMP\wechat_diag.log" -Value ("[{0}] collect search_wait {1}: readySamples={2} last_candidate_len={3} person_in_candidate={4} page_loaded={5} person={6} assoc={7}" -f `
+            $copyFailSummary = (@($copyFailureCounts.GetEnumerator() |
+                ForEach-Object { '{0}:{1}' -f $_.Key, $_.Value }) -join ',')
+            Add-Content -Path "$env:TEMP\wechat_diag.log" -Value ("[{0}] collect search_wait {1}: readySamples={2} last_candidate_len={3} person_in_candidate={4} page_loaded={5} person={6} assoc={7} copy_fail={8}" -f `
                 [DateTimeOffset]::Now.ToString('HH:mm:ss'), $waitOutcome, $readySamples,
                 $candidateText.Length, [bool]$candidateText.Contains($PersonName),
-                $pageLoaded, $PersonName, $AssociationName)
+                $pageLoaded, $PersonName, $AssociationName, $copyFailSummary)
             $artifact=Protect-EvidenceArtifact $ArtifactDirectory @{
                 kind='result_page_unbounded';association_name=$AssociationName
                 person_name=$PersonName;text='';links=@();input_verified=[bool]$inputVerified
@@ -543,11 +641,6 @@ public static class WechatSouyisouWin32 {
             }
         } elseif ($JudgeCommand) {
             $judge = New-ExternalJudge $JudgeCommand
-        }
-        $restorePluginForeground = {
-            Test-OrRestoreTrustedForeground $pluginGuard `
-                { & $activateWindow $pluginHwnd.ToInt64() } `
-                { Start-Sleep -Milliseconds 250 }
         }
         $newPluginViewport = {
             param([int64]$Hwnd)
@@ -796,7 +889,7 @@ public static class WechatSouyisouWin32 {
                 try { $beforeHash=Get-BitmapSha256 $before } finally { $before.Dispose() }
                 & $assertWorkBudget 95000
                 # 优先 UIA InvokePattern 触发点击——不依赖窗口前台/鼠标，绕开前台抢占
-                # （mouse_event 在前台漂走时 FOREGROUND_LOST）。找不到卡片元素/不支持 Invoke/
+                # （前台漂走时 FOREGROUND_LOST）。找不到卡片元素/不支持 Invoke/
                 # 抛异常则回退鼠标点击。两种方式后续都走同一套"等待→新详情 HWND→截图比对"。
                 $invokeClicked = $false
                 try {
@@ -822,7 +915,7 @@ public static class WechatSouyisouWin32 {
                     })
                 }
                 if (-not $invokeClicked) {
-                    # 回退：鼠标点击（前台 guard + SetCursorPos + mouse_event）
+                    # 回退：鼠标点击（前台恢复 + SetCursorPos + 成对 SendInput 点击）
                     if (-not (& $pluginGuard)) {
                         $clickForegroundRecoveryUsed=$true
                         if (-not (& $restorePluginForeground)) { throw 'FOREGROUND_LOST' }
@@ -831,10 +924,18 @@ public static class WechatSouyisouWin32 {
                         throw 'MOUSE_POSITION_FAILED'
                     }
                     Start-Sleep -Milliseconds 100
-                    if (-not (& $pluginGuard)) {
-                        if ($clickForegroundRecoveryUsed -or -not (& $restorePluginForeground)) {
-                            throw 'FOREGROUND_LOST'
-                        }
+                    # 命中核对：光标确实在目标点、该点最上层窗口属于当前插件窗口、插件仍在前台。
+                    $clickTargetGuard = {
+                        $cursor = New-Object WechatSouyisouWin32+POINT
+                        if (
+                            -not [WechatSouyisouWin32]::GetCursorPos([ref]$cursor) -or
+                            $cursor.X -ne $x -or $cursor.Y -ne $y
+                        ) { return $false }
+                        $hitRoot = [WechatSouyisouWin32]::GetAncestor([WechatSouyisouWin32]::WindowFromPoint($cursor),2)
+                        return ($hitRoot -eq $pluginHwnd) -and [bool](& $pluginGuard)
+                    }
+                    if (-not [bool](& $clickTargetGuard)) {
+                        if ($clickForegroundRecoveryUsed -or -not [bool](& $restorePluginForeground)) { throw 'FOREGROUND_LOST' }
                         $clickForegroundRecoveryUsed=$true
                     }
                     $clickDiagnostics.Add([pscustomobject]@{
@@ -842,19 +943,27 @@ public static class WechatSouyisouWin32 {
                         cursor_x=$x; cursor_y=$y
                         foreground=(Get-CurrentForegroundIdentitySafe)
                     })
-                    Invoke-SafeMouseClick {
-                        param($up)
-                        [WechatSouyisouWin32]::mouse_event($(if($up){4}else{2}),0,0,0,[IntPtr]::Zero)
-                    } $pluginGuard
-                    $clickDiagnostics.Add([pscustomobject]@{
-                        checkpoint='after_mouse_click'
-                        foreground=(Get-CurrentForegroundIdentitySafe)
-                    })
+                    try {
+                        Invoke-SafeMouseClick { [WechatSouyisouWin32]::SendLeftClick() } $clickTargetGuard
+                    } catch {
+                        if ($_.Exception.Message -notin @('CLICK_TARGET_LOST','MOUSE_DELIVERY_INCOMPLETE')) { throw }
+                        # 目标不可信或点击未完整投递：没有产生点击，跳过该候选。
+                        $records += [pscustomobject]@{stage='click';reason=$_.Exception.Message;text_length=0}
+                        $checked++; $failures++
+                        continue
+                    }
                 }
-                Start-Sleep -Milliseconds $WaitMilliseconds
+                # 点击后轮询等待详情出现：截图哈希相对点击前发生变化，或前台切到新的可信插件窗口；
+                # 最长等 max($WaitMilliseconds,4000)ms，不再盲等固定时长。
+                $detailOpenDeadline = [DateTimeOffset]::UtcNow.AddMilliseconds([Math]::Max($WaitMilliseconds,4000))
+                do {
+                    Start-Sleep -Milliseconds 300
+                    if (-not (& $pluginGuard)) { break }
+                    $after = & $capture
+                    try { $afterHash=Get-BitmapSha256 $after } finally { $after.Dispose() }
+                } while ($afterHash -eq $beforeHash -and [DateTimeOffset]::UtcNow -lt $detailOpenDeadline)
                 $clickDiagnostics.Add([pscustomobject]@{
                     checkpoint='after_wait'
-                    wait_ms=$WaitMilliseconds
                     foreground=(Get-CurrentForegroundIdentitySafe)
                 })
                 if (-not (& $pluginGuard)) {
@@ -883,17 +992,24 @@ public static class WechatSouyisouWin32 {
                 $stage = 'detail_settle'
                 & $assertWorkBudget 65000
                 Wait-WeixinDetailSettled $pluginGuard `
-                    { param($milliseconds) Start-Sleep -Milliseconds $milliseconds } 5000
+                    { param($milliseconds) Start-Sleep -Milliseconds $milliseconds } `
+                    $restorePluginForeground 5000
                 $stage = 'detail_copy'
-                [Windows.Forms.Clipboard]::Clear()
-                & $send @('CTRL','A') $pluginGuard; & $send @('CTRL','C') $pluginGuard
-                Start-Sleep -Milliseconds 200
-                $detail=[Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
+                $detailCopy = Invoke-WeixinVerifiedClipboardCopy `
+                    -SendChord $sendCopyChord -ForegroundGuard $pluginGuard `
+                    -RestoreForeground $restorePluginForeground `
+                    -ClearClipboard $clearClipboard -GetSequence $getClipboardSequence `
+                    -GetOwnerProcessName $getClipboardOwnerProcessName `
+                    -ReadText $readClipboardText -WaitMilliseconds 1500 `
+                    -Diagnostics $copyDiagnostics
+                if ($detailCopy.reason -eq 'FOREGROUND_LOST') { throw 'FOREGROUND_LOST' }
+                $detail = if ($detailCopy.ok) { $detailCopy.text } else { '' }
                 $checked++
                 if (-not (Test-WeixinReadableDetailCopy $detail $text)) {
                     $records += [pscustomobject]@{
                         ordinal=$checked;stage='detail_copy';reason='detail_copy_unreadable'
                         text_length=if($detail){$detail.Length}else{0};detail_hash=$afterHash
+                        copy_failure=[string]$detailCopy.reason
                     }
                     $failures++
                     $stage='recover'; $detailCloseInProgress=$true
@@ -956,8 +1072,7 @@ public static class WechatSouyisouWin32 {
                                     [void][WechatSouyisouWin32]::SetCursorPos(
                                         $rect.Left+[int]($width*0.50),$rect.Top+[int]($height*0.72))
                                     if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
-                                    [WechatSouyisouWin32]::mouse_event(
-                                        0x0800,0,0,(ConvertTo-MouseWheelData -480),[IntPtr]::Zero)
+                                    [void][WechatSouyisouWin32]::SendWheel((ConvertTo-MouseWheelData -480))
                                     Start-Sleep -Milliseconds 500
                                 }
                             }
@@ -1126,12 +1241,25 @@ public static class WechatSouyisouWin32 {
                 break
             }
             $stage = 'scroll'
-            if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
-            [void][WechatSouyisouWin32]::SetCursorPos(
-                $rect.Left+[int]($width*0.38),$rect.Top+[int]($height*0.72))
-            if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
-            [WechatSouyisouWin32]::mouse_event(
-                0x0800,0,0,(ConvertTo-MouseWheelData -360),[IntPtr]::Zero)
+            if (-not (& $pluginGuard) -and -not [bool](& $restorePluginForeground)) { throw 'FOREGROUND_LOST' }
+            $scrollX=$rect.Left+[int]($width*0.38); $scrollY=$rect.Top+[int]($height*0.72)
+            [void][WechatSouyisouWin32]::SetCursorPos($scrollX,$scrollY)
+            # 滚轮前核对：光标在预期位置、该位置最上层窗口属于当前插件窗口、插件仍在前台。
+            $scrollTargetGuard = {
+                $cursor = New-Object WechatSouyisouWin32+POINT
+                if (
+                    -not [WechatSouyisouWin32]::GetCursorPos([ref]$cursor) -or
+                    $cursor.X -ne $scrollX -or $cursor.Y -ne $scrollY
+                ) { return $false }
+                $hitRoot = [WechatSouyisouWin32]::GetAncestor([WechatSouyisouWin32]::WindowFromPoint($cursor),2)
+                return ($hitRoot -eq $pluginHwnd) -and [bool](& $pluginGuard)
+            }
+            if (-not [bool](& $scrollTargetGuard)) {
+                # 落点被其他窗口遮挡等：不能安全滚动，按有界枚举结束处理。
+                $records += [pscustomobject]@{stage='scroll';reason='scroll_target_unverified';text_length=0}
+                break
+            }
+            if (-not [WechatSouyisouWin32]::SendWheel((ConvertTo-MouseWheelData -360))) { throw 'SCROLL_DELIVERY_INCOMPLETE' }
             Start-Sleep -Milliseconds 700
             $scrolls++
         }
@@ -1180,10 +1308,10 @@ public static class WechatSouyisouWin32 {
             }
         } catch { $sessionCleanupFailure = $_ }
         if ($clipboardCaptured) {
-            try {
-                if ($null -eq $originalClipboard) { [Windows.Forms.Clipboard]::Clear() }
-                else { [Windows.Forms.Clipboard]::SetDataObject($originalClipboard, $true) }
-            } catch {}
+            # 尽力恢复，失败不影响已得出的业务结果。
+            [void](Restore-WeixinOriginalClipboard $originalClipboard `
+                { [Windows.Forms.Clipboard]::Clear() } `
+                { param($data) [Windows.Forms.Clipboard]::SetDataObject($data,$true) })
         }
         if ($mutex) { try { $mutex.ReleaseMutex() } catch {}; $mutex.Dispose() }
         if ($sessionCleanupFailure) {

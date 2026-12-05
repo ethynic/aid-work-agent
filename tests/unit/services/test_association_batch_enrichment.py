@@ -499,7 +499,6 @@ async def test_wechat_audit_failure_does_not_discard_found_mobile(
         await providers.wechat_mobile("测试协会", "张三", "会长")
         == "13912345678"
     )
-    assert providers._wechat_handoff_ready is True
 
 
 @pytest.mark.asyncio
@@ -545,8 +544,6 @@ async def test_wechat_mobile_retries_when_souyisou_empty(monkeypatch, tmp_path):
 
     providers = ProjectAssociationProviders(repository_root=tmp_path)
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
-    # 组合键 handoff 是 Windows 专属；本组用例测跨平台的重试判定逻辑（2026-12-02）
-    monkeypatch.setattr(providers, "_send_alt_tab_once", lambda: None)
     monkeypatch.setattr(providers, "_audit_wechat_artifact", noop)
     monkeypatch.setattr(
         providers,
@@ -584,8 +581,6 @@ async def test_wechat_mobile_returns_none_after_retry_exhausted(monkeypatch, tmp
 
     providers = ProjectAssociationProviders(repository_root=tmp_path)
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
-    # 组合键 handoff 是 Windows 专属；本组用例测跨平台的重试判定逻辑（2026-12-02）
-    monkeypatch.setattr(providers, "_send_alt_tab_once", lambda: None)
 
     assert await providers.wechat_mobile("测试协会", "张三", "会长") is None
 
@@ -657,48 +652,26 @@ async def test_wechat_mobile_no_retry_after_detail_checked(monkeypatch, tmp_path
     assert call_count == 1  # 进过详情(checked>0)不重试，只搜一次
 
 
-@pytest.mark.asyncio
-async def test_wechat_inter_query_handoff_runs_once_only_after_confirmed_close(
-    monkeypatch, tmp_path
-):
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    events = []
+def test_wechat_provider_source_has_no_alt_tab_handoff():
+    """查询间的 Alt+Tab 交接已整体移除：Python 侧不得再向未知前台发裸组合键。
 
-    monkeypatch.setattr(
-        providers, "_send_alt_tab_once", lambda: events.append("alt_tab")
+    窗口激活与搜索框焦点确认收敛到 PowerShell 脚本自身（Invoke-WeixinActivation
+    + 可信主窗口重开搜一搜），provider 只负责启动脚本和消费返回值。
+    """
+    source_path = (
+        Path(__file__).resolve().parents[3]
+        / "src"
+        / "services"
+        / "association_enrichment_providers.py"
     )
-
-    async def fake_sleep(seconds):
-        events.append(("sleep", seconds))
-
-    providers._wechat_handoff_sleep = fake_sleep
-
-    assert await providers._prepare_wechat_query_handoff() is False
-    assert events == []
-
-    providers._wechat_handoff_ready = True
-    assert await providers._prepare_wechat_query_handoff() is True
-    assert events == ["alt_tab", ("sleep", 1.0)]
-
-    assert await providers._prepare_wechat_query_handoff() is False
-    assert events == ["alt_tab", ("sleep", 1.0)]
-
-
-@pytest.mark.asyncio
-async def test_wechat_inter_query_handoff_failure_consumes_authorization(
-    monkeypatch, tmp_path
-):
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    providers._wechat_handoff_ready = True
-
-    def fail_alt_tab():
-        raise RuntimeError("injection failed")
-
-    monkeypatch.setattr(providers, "_send_alt_tab_once", fail_alt_tab)
-    with pytest.raises(RuntimeError, match="injection failed"):
-        await providers._prepare_wechat_query_handoff()
-
-    assert providers._wechat_handoff_ready is False
+    source = source_path.read_text(encoding="utf-8")
+    for banned in (
+        "keybd_event",
+        "_send_alt_tab_once",
+        "_prepare_wechat_query_handoff",
+        "WECHAT_HANDOFF_FAILED",
+    ):
+        assert banned not in source, f"provider source must not contain {banned}"
 
 
 def test_wechat_artifact_ref_is_scoped_to_local_uuid_directory(
