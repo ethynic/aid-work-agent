@@ -64,6 +64,8 @@ export interface RelationItem {
   to_column: string
   relation_type: string
   description?: string
+  /** 关联来源：manual=手动添加 / inferred=自动推断；缺失时按 relation_type==='manual' 兜底（存量数据） */
+  origin?: 'manual' | 'inferred'
 }
 
 export interface SchemaDocument {
@@ -368,6 +370,8 @@ export function uploadExcelStream(
 ): { cancel: () => void } {
   const formData = new FormData()
   formData.append('file', file)
+  // ok+error 混合工作簿也停到确认（能力协商；旧后端忽略该字段，行为不变）
+  formData.append('confirm_on_error', '1')
 
   const abortController = new AbortController()
 
@@ -415,6 +419,8 @@ export function confirmUploadStream(
     file_id: string
     sheets: { sheet_name: string; header_row: number; selected: boolean }[]
     filename?: string  // 用户原始文件名（needs_confirmation 事件回传），用于来源列展示
+    /** 本次要解析的工作表名（继续解析/重新解析的能力协商）：派生文件保持完整，只解析列出的表；缺省=全部选中 */
+    parse_sheets?: string[]
   },
   callbacks: UploadStreamCallbacks
 ): { cancel: () => void } {

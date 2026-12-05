@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
@@ -590,6 +590,7 @@ def _sse_event(event: Dict[str, Any]) -> str:
 @router.post("/upload")
 async def upload_excel(
     file: UploadFile = File(...),
+    confirm_on_error: int = Form(0),
     request: Request = None,
 ):
     """
@@ -600,8 +601,10 @@ async def upload_excel(
     采用 SSE 流式响应：推送解析、推断进度，最终 complete 事件携带 schemas。
     上传时先做结构校验（excel_validator，确定性代码无 LLM）：
     - 全部 sheet ok -> 继续常规管线；
-    - 存在 fixable sheet -> 推 validation + needs_confirmation 后结束，
-      前端展示"检测+预览+确认"，确认后调 /upload/confirm 继续；
+    - 存在 fixable sheet，或新前端带 confirm_on_error=1 且存在 error sheet
+      （能力协商字段，旧前端不带时缺省 0、行为不变）-> 推 validation +
+      needs_confirmation 后结束，前端展示"检测+预览+确认"，确认后调
+      /upload/confirm 继续；
     - 全部 sheet error -> 推 validation + error，流结束。
     """
     tenant_id = get_current_tenant_id()
@@ -643,7 +646,11 @@ async def upload_excel(
                 })
                 return
 
-            if any(s["verdict"] == VERDICT_FIXABLE for s in sheets_v):
+            # 新前端带 confirm_on_error=1 时，ok+error 混合簿也停在确认，用户能看到
+            # error 工作表的原因；全部 error 仍走上面的 error 事件
+            if any(s["verdict"] == VERDICT_FIXABLE for s in sheets_v) or (
+                confirm_on_error == 1 and any(s["verdict"] == VERDICT_ERROR for s in sheets_v)
+            ):
                 yield _sse_event({
                     "type": "needs_confirmation",
                     "file_id": file_id,
@@ -697,6 +704,14 @@ class UploadConfirmRequest(BaseModel):
         max_length=200,
         description="用户原始文件名（上传阶段 needs_confirmation 事件回传），仅用于展示与表名提示",
     )
+    parse_sheets: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "本次要解析的工作表名（继续解析/单张重新解析的能力协商字段，旧前端缺省不传）："
+            "规范化始终按 selected 生成完整派生文件，解析只处理列出且选中的工作表；"
+            "缺省=解析全部选中工作表"
+        ),
+    )
 
 
 @router.post("/upload/confirm")
@@ -708,6 +723,8 @@ async def confirm_upload(
     用户确认修复决策后继续上传管线：按决策生成规范化派生文件
     （data_sources/{file_id}_n.xlsx，原文件不动），再走解析 + schema 推断。
     SSE 事件与 /upload 一致（无 validation 阶段）。
+    规范化始终生成完整派生文件（幂等覆盖）；parse_sheets 只缩小本次解析范围
+    （继续解析/单张重新解析场景），缺省解析全部选中工作表（旧前端行为不变）。
     """
     tenant_id = get_current_tenant_id()
 
@@ -753,7 +770,7 @@ async def confirm_upload(
             normalized_path = await asyncio.to_thread(normalize_workbook, str(src_path), decisions)
             logger.info(f"[upload_confirm] tenant={tenant_id} normalized in {time.monotonic() - t0:.2f}s -> {normalized_path}")
 
-            async for event in _schema_pipeline_events(Path(normalized_path), filename, tenant_id):
+            async for event in _schema_pipeline_events(Path(normalized_path), filename, tenant_id, payload.parse_sheets):
                 yield event
         except ValueError as e:
             logger.warning(f"[upload_confirm] value error: {e}")
@@ -773,14 +790,30 @@ async def confirm_upload(
     )
 
 
-async def _schema_pipeline_events(persist_path: Path, filename: str, tenant_id: Optional[str]):
-    """共享管线：解析文件结构 + LLM 推断各 sheet schema（SSE 事件流）。"""
+async def _schema_pipeline_events(
+    persist_path: Path,
+    filename: str,
+    tenant_id: Optional[str],
+    parse_sheets: Optional[List[str]] = None,
+):
+    """共享管线：解析文件结构 + LLM 推断各 sheet schema（SSE 事件流）。
+
+    parse_sheets：可选的工作表名过滤（继续解析/单张重新解析场景，能力协商字段）——
+    只解析列出且存在的工作表，过滤后为空直接发 complete（schemas 为空数组）；
+    缺省 None=不过滤（旧行为）。
+    """
     total_start = time.monotonic()
     try:
         # 阶段 1：解析文件
         yield _sse_event({"type": "progress", "stage": "parsing", "message": "正在解析文件结构..."})
         t0 = time.monotonic()
         sheets = await asyncio.to_thread(sheet_parser.parse_file, str(persist_path))
+        # 表名后缀（table_hint）按派生文件里的全部工作表数判断，与首次解析保持一致：
+        # parse_sheets 过滤只缩小本次解析范围，不改变表名风格
+        total_in_file = len(sheets)
+        if parse_sheets is not None:
+            requested = set(parse_sheets)
+            sheets = [s for s in sheets if s["sheet_name"] in requested]
         logger.info(f"[upload_excel] parsing done in {time.monotonic() - t0:.2f}s, {len(sheets)} sheets: {[s['sheet_name'] for s in sheets]}")
 
         if not sheets:
@@ -802,7 +835,7 @@ async def _schema_pipeline_events(persist_path: Path, filename: str, tenant_id: 
         for idx, sheet_info in enumerate(sheets):
             sheet_name = sheet_info.get("sheet_name", f"sheet_{idx + 1}")
             table_hint = Path(filename).stem
-            if total > 1:
+            if total_in_file > 1:
                 table_hint = f"{table_hint}_{sheet_name}"
 
             yield _sse_event({

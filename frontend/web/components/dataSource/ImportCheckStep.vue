@@ -143,6 +143,8 @@ function headRow(f: WizardFile, s: SheetValidation): number {
 
 function setHeaderRow(f: WizardFile, s: SheetValidation, row: number) {
   f.headerRow[s.sheet_name] = row
+  // 表头行变了，之前的解析结果失效：删缓存，让该工作表重新解析
+  delete f.parsedSchemas[s.sheet_name]
 }
 
 /** 原始行数据；后端未返回 raw_rows 时回退用服务端 preview 拼（此时无表头行切换） */
@@ -186,10 +188,10 @@ function checkSummary(f: WizardFile): string {
   const count = (v: SheetValidation['verdict']) => f.sheets.filter(s => s.verdict === v).length
   const parts = [
     count('ok') ? t('saasTenant.dataSource.wizard.summaryOk', { n: count('ok') }) : '',
-    count('fixable') ? t('saasTenant.dataSource.wizard.summaryFixable', { n: count('fixable') }) : '',
+    count('fixable') ? t('saasTenant.dataSource.wizard.summaryFixable', { n: count('fixable') }, count('fixable')) : '',
     count('error') ? t('saasTenant.dataSource.wizard.summaryError', { n: count('error') }) : '',
   ].filter(Boolean)
-  return `${t('saasTenant.dataSource.wizard.sheetCount', { n: f.sheets.length })} · ${parts.join('，')}`
+  return `${t('saasTenant.dataSource.wizard.sheetCount', { n: f.sheets.length }, f.sheets.length)} · ${parts.join('，')}`
 }
 
 // 预览：所选表头行作为表头，其后最多 3 行作为数据（对照原型）

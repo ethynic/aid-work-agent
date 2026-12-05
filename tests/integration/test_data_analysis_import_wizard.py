@@ -261,3 +261,108 @@ class TestUploadSseWizardFields:
         assert [e["sheet_name"] for e in done] == ["数据", "说明"]
         assert all(isinstance(e.get("schema"), dict) and e["schema"]["table_name"] for e in done)
         assert len(complete["schemas"]) == 2
+
+    def test_confirm_on_error_negotiation_with_mixed_workbook(self, source_config, portal, tmp_path):
+        """1 张 ok + 1 张 error（无 fixable）：旧前端不带参数行为不变，带 confirm_on_error=1 停在确认。"""
+        client, ((_tenant, auth), _other) = portal
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "数据"
+        for row in (["名称", "数量"], ["甲", "5"]):
+            ws.append(row)
+        wb.create_sheet("空表")  # 全空 sheet -> error
+        path = tmp_path / "混合.xlsx"
+        wb.save(path)
+        files = {"file": ("混合.xlsx", path.read_bytes(),
+                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+
+        # 旧前端（不带 confirm_on_error）：validation 后直接进解析管线、无 needs_confirmation；
+        # 管线对 error 工作表也发 sheet_done，并在 complete.schemas 里给出空列的 schema（现状行为，保持不变）
+        response = client.post("upload", headers=auth, files=files)
+        assert response.is_success, response.status_code
+        events = _sse_events(response.text)
+        assert "needs_confirmation" not in {e["type"] for e in events}
+        done = [e for e in events if e["type"] == "sheet_done"]
+        assert [e["sheet_name"] for e in done] == ["数据", "空表"]
+        assert [e["type"] for e in events][-1] == "complete"
+
+        # 新前端（confirm_on_error=1）：ok+error 停在确认
+        response = client.post("upload", headers=auth, files=files, data={"confirm_on_error": "1"})
+        assert response.is_success, response.status_code
+        events = _sse_events(response.text)
+        needs = next(e for e in events if e["type"] == "needs_confirmation")
+
+        # 确认流只选 ok 表（error 表 selected=false）：sheet_done 只含 ok 表、complete.schemas 长度 1
+        confirm = client.post("upload/confirm", headers=auth, json={
+            "file_id": needs["file_id"],
+            "filename": "混合.xlsx",
+            "sheets": [
+                {"sheet_name": "数据", "header_row": 1, "selected": True},
+                {"sheet_name": "空表", "header_row": 1, "selected": False},
+            ],
+        })
+        assert confirm.is_success, confirm.status_code
+        confirm_events = _sse_events(confirm.text)
+        done = [e for e in confirm_events if e["type"] == "sheet_done"]
+        assert [e["sheet_name"] for e in done] == ["数据"]
+        assert len(next(e for e in confirm_events if e["type"] == "complete")["schemas"]) == 1
+
+    def test_confirm_parse_sheets_keeps_normalized_file_complete(self, source_config, portal, tmp_path):
+        """继续解析只解析指定工作表（parse_sheets 能力协商）；派生文件保持完整（数据完整性）。"""
+        client, ((_tenant, auth), _other) = portal
+        from openpyxl import Workbook, load_workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "数据"
+        for row in (["名称", "数量"], ["甲", "5"]):
+            ws.append(row)
+        ws2 = wb.create_sheet("回款")
+        for row in (["编号", "金额"], ["R-1", "10"]):
+            ws2.append(row)
+        ws3 = wb.create_sheet("说明")
+        for row in (["标题标题标题标题标题"], ["这里是口径说明行"], ["项目", "数值"], ["a", "1"]):
+            ws3.append(row)
+        path = tmp_path / "三表.xlsx"
+        wb.save(path)
+        response = client.post("upload", headers=auth, files={
+            "file": ("三表.xlsx", path.read_bytes(),
+                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+        assert response.is_success, response.status_code
+        events = {e["type"]: e for e in _sse_events(response.text)}
+        file_id = events["needs_confirmation"]["file_id"]
+
+        all_sheets = [
+            {"sheet_name": "说明", "header_row": 3, "selected": True},
+            {"sheet_name": "数据", "header_row": 1, "selected": True},
+            {"sheet_name": "回款", "header_row": 1, "selected": True},
+        ]
+
+        def _confirm(extra=None):
+            body = {"file_id": file_id, "filename": "三表.xlsx", "sheets": all_sheets}
+            if extra:
+                body.update(extra)
+            return client.post("upload/confirm", headers=auth, json=body)
+
+        # 首次确认（不带 parse_sheets，旧前端行为）：全部选中工作表都解析
+        confirm = _confirm()
+        assert confirm.is_success, confirm.status_code
+        done = [e["sheet_name"] for e in _sse_events(confirm.text) if e["type"] == "sheet_done"]
+        assert sorted(done) == ["回款", "数据", "说明"]
+
+        # 继续解析场景：sheets 与首次一致（全选），parse_sheets 只让后端解析「数据」；
+        # sheet_done 只含该张，派生文件仍包含全部 3 张工作表（已入库的表取数不受影响）
+        confirm = _confirm({"parse_sheets": ["数据"]})
+        assert confirm.is_success, confirm.status_code
+        confirm_events = _sse_events(confirm.text)
+        done = [e["sheet_name"] for e in confirm_events if e["type"] == "sheet_done"]
+        assert done == ["数据"]
+        assert len(next(e for e in confirm_events if e["type"] == "complete")["schemas"]) == 1
+        # 多表工作簿只解析 1 张：表名风格与首次一致（仍带工作表名后缀，不退化为单表文件写法）
+        assert next(e for e in confirm_events if e["type"] == "sheet_done")["table_name"] == "三表_数据"
+
+        from src.core.storage import ensure_tenant_storage_dir
+        normalized = Path(ensure_tenant_storage_dir(_tenant, "data_sources")) / f"{file_id}_n.xlsx"
+        assert sorted(load_workbook(normalized).sheetnames) == ["回款", "数据", "说明"]

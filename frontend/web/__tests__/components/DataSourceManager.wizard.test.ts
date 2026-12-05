@@ -1,9 +1,13 @@
 /**
- * DataSourceManager 导入入口重构测试（设计 docs/system/design-data-source-import-optimization-design.md 4.1/4.2/4.5）
+ * DataSourceManager 导入向导页面接线测试（设计 docs/system/design-data-source-import-optimization-design.md 4.1/4.2/4.5）
  *
- * 覆盖：工具栏单一主按钮与空状态两张入口卡片进入向导对应分支、行内「导入」预选连接器、
- * 向导解析完成后交接 Schema 审核（source_meta 不入库）、连接器状态列（未检测→测试后正常/异常）、
- * 端口随数据库类型联动、「关联数」按已保存关系统计、inferRelations 发送 { schemas } 请求体。
+ * ImportWizard 以 stub 挂载（③④ 组件内部行为由 ImportReviewStep / ImportDoneStep /
+ * reviewHelpers / RelationsModal 各自的测试覆盖），只验证页面侧接线：
+ * 向导 props（allowedAgentIds / agentName / repair）、③④ 事件回到页面
+ * （edit-agents → import 范围弹框、edit-table-agents → 单表范围弹框、infer-relations → 关联弹框、
+ * finished → 刷新三个列表）、工具栏与空状态入口、连接器行内「导入」预选、
+ * 「源已失效」行内「重新上传」、编辑弹框收敛为编辑专用（请求体不带 source_meta / allowed_agent_ids）、
+ * 连接器状态列、端口随数据库类型联动、「关联数」按已保存关系统计。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
@@ -17,12 +21,15 @@ const ds = vi.hoisted(() => ({
   listSchemas: vi.fn(),
   listConnectors: vi.fn(),
   listRelations: vi.fn(),
+  deleteRelation: vi.fn(),
   inferRelations: vi.fn(),
+  batchSaveRelations: vi.fn(),
+  addRelation: vi.fn(),
   testSavedConnector: vi.fn(),
-  listRemoteTables: vi.fn(),
-  importTables: vi.fn(),
   createConnector: vi.fn(),
-  saveSchema: vi.fn(),
+  updateSchema: vi.fn(),
+  updateAgentScope: vi.fn(),
+  deleteSchema: vi.fn(),
 }))
 
 const subagents = vi.hoisted(() => ({
@@ -51,20 +58,15 @@ vi.mock('@/api/dataSource', () => ({
   deleteConnector: vi.fn(),
   testConnection: vi.fn(),
   testSavedConnector: ds.testSavedConnector,
-  listRemoteTables: ds.listRemoteTables,
-  importTables: ds.importTables,
-  uploadExcelStream: vi.fn(),
-  confirmUploadStream: vi.fn(),
-  getSchemaNameIndex: vi.fn(),
   listSchemas: ds.listSchemas,
-  saveSchema: ds.saveSchema,
-  updateSchema: vi.fn(),
-  updateAgentScope: vi.fn(),
-  deleteSchema: vi.fn(),
+  updateSchema: ds.updateSchema,
+  updateAgentScope: ds.updateAgentScope,
+  deleteSchema: ds.deleteSchema,
   inferRelations: ds.inferRelations,
   listRelations: ds.listRelations,
-  addRelation: vi.fn(),
-  deleteRelation: vi.fn(),
+  batchSaveRelations: ds.batchSaveRelations,
+  addRelation: ds.addRelation,
+  deleteRelation: ds.deleteRelation,
 }))
 
 vi.mock('@/api/subagent', () => ({
@@ -95,7 +97,42 @@ vi.mock('@/composables/useTenantAuth', async () => {
   }
 })
 
+// ImportWizard 用stub 替身：页面接线只依赖最终接口（props/emits），不依赖 ③④ 组件实现进度
+vi.mock('@/components/dataSource/ImportWizard.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'ImportWizard',
+      props: {
+        visible: { type: Boolean, default: false },
+        connectors: { type: Array, default: () => [] },
+        source: { type: String, default: null },
+        connectorId: { type: String, default: null },
+        allowedAgentIds: { type: Array, default: () => [] },
+        agentName: { type: Function, default: null },
+        repair: { type: Object, default: null },
+        canEditAgents: { type: Boolean, default: true },
+      },
+      emits: [
+        'update:visible',
+        'update:source',
+        'update:connectorId',
+        'create-connector',
+        'edit-agents',
+        'edit-table-agents',
+        'infer-relations',
+        'finished',
+      ],
+      render() {
+        return h('div', { 'data-test': 'import-wizard-stub', tabindex: -1 })
+      },
+    }),
+  }
+})
+
 import DataSourceManager from '@/pages/DataSourceManager.vue'
+import ImportWizard from '@/components/dataSource/ImportWizard.vue'
+import RelationsModal from '@/components/dataSource/RelationsModal.vue'
 
 // ===== 测试数据与工具 =====
 
@@ -139,6 +176,10 @@ async function mountPage() {
   return wrapper
 }
 
+function wizardOf(wrapper: ReturnType<typeof mount>) {
+  return wrapper.findComponent(ImportWizard)
+}
+
 function findButtonByText(wrapper: ReturnType<typeof mount>, text: string) {
   return wrapper.findAll('button').find(b => b.text().trim() === text)
 }
@@ -172,17 +213,26 @@ afterEach(() => {
 
 // ===== 工具栏与空状态入口 =====
 
-describe('导入入口', () => {
-  it('工具栏主按钮「导入数据」打开向导，默认进入选择来源步', async () => {
+describe('导入入口与向导 props', () => {
+  it('工具栏主按钮打开向导：初始名单为空数组（全部智能体）、repair 为 null、agentName 可解析目录名称', async () => {
     const wrapper = await mountPage()
     await clickButton(wrapper, '导入数据')
-    expect(wrapper.text()).toContain('选择要导入的数据来源')
-    // 两张来源卡片都在
-    expect(wrapper.find('[data-test="source-card-file"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="source-card-db"]').exists()).toBe(true)
-    // 未选来源时下一步不可点
-    const next = findButtonByText(wrapper, '下一步')!
-    expect(next.attributes('disabled')).toBeDefined()
+    const wizard = wizardOf(wrapper)
+    expect(wizard.props('visible')).toBe(true)
+    expect(wizard.props('allowedAgentIds')).toEqual([])
+    expect(wizard.props('repair')).toBeNull()
+    expect((wizard.props('agentName') as (id: string) => string)('main')).toBe('CEO智能体')
+    expect(wizard.props('canEditAgents')).toBe(true)
+  })
+
+  it('非租户管理员：向导拿到 canEditAgents=false（③④ 隐藏「更改」/「设置」）', async () => {
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '导入数据')
+    // 数据源管理页面对非管理员整页拒绝、向导不可达；这里验证绑定随角色响应：
+    // 角色变为非管理员（如代管收回/租户切换）时，已打开的向导立即隐藏名单编辑入口
+    auth.adminRef!.value = { role: 'user' }
+    await flushPromises()
+    expect(wizardOf(wrapper).props('canEditAgents')).toBe(false)
   })
 
   it('空状态直接给出两张入口卡片，分别进入向导对应分支', async () => {
@@ -192,22 +242,21 @@ describe('导入入口', () => {
     expect(wrapper.find('[data-test="empty-hero"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('还没有已注册的数据表')
 
-    // 文件分支：上传卡片高亮
     await wrapper.find('[data-test="empty-entry-file"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="source-card-file"]').classes()).toContain('border-primary-500')
-    // 取消后走数据库分支
-    await clickButton(wrapper, '取消')
+    expect(wizardOf(wrapper).props('visible')).toBe(true)
+    expect(wizardOf(wrapper).props('source')).toBe('file')
+
     await wrapper.find('[data-test="empty-entry-db"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="source-card-db"]').classes()).toContain('border-primary-500')
+    expect(wizardOf(wrapper).props('source')).toBe('db')
   })
 
   it('有数据表时不显示空状态卡片，向导默认关闭', async () => {
     const wrapper = await mountPage()
     expect(wrapper.find('[data-test="empty-hero"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="empty-entry-file"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('选择要导入的数据来源')
+    expect(wizardOf(wrapper).props('visible')).toBe(false)
   })
 
   it('连接器行内「导入」打开向导并预选该连接器', async () => {
@@ -215,74 +264,206 @@ describe('导入入口', () => {
     const wrapper = await mountPage()
     await clickButton(wrapper, '数据连接器')
     await clickButton(wrapper, '导入')
+    const wizard = wizardOf(wrapper)
+    expect(wizard.props('visible')).toBe(true)
+    expect(wizard.props('source')).toBe('db')
+    expect(wizard.props('connectorId')).toBe('c1')
+  })
 
-    const radio = wrapper.find('input[aria-label="测试库"]')
-    expect((radio.element as HTMLInputElement).checked).toBe(true)
-    // 已选连接器：下一步可点
-    expect(findButtonByText(wrapper, '下一步')!.attributes('disabled')).toBeUndefined()
+  it('关闭向导后再打开：本批名单与修复目标重置（不记忆上次）', async () => {
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '导入数据')
+    wizardOf(wrapper).vm.$emit('edit-agents')
+    await flushPromises()
+    await wrapper.find('input[aria-label="销售助手"]').setValue(true)
+    await clickButton(wrapper, '保存')
+    expect(wizardOf(wrapper).props('allowedAgentIds')).toEqual(['sales-assistant'])
+
+    wizardOf(wrapper).vm.$emit('update:visible', false)
+    await flushPromises()
+    await clickButton(wrapper, '导入数据')
+    expect(wizardOf(wrapper).props('allowedAgentIds')).toEqual([])
+    expect(wizardOf(wrapper).props('repair')).toBeNull()
   })
 })
 
-// ===== 向导交接 Schema 审核 =====
+// ===== ③④ 事件接线 =====
 
-describe('向导解析完成后的交接', () => {
-  const remoteTable = {
-    table_name: 't1',
-    row_count: 10,
-    columns: [{ name: 'id', type: 'int' }],
-    comment: '测试表',
-    is_imported: false,
-    imported_at: null,
-  }
-
-  it('数据库导入解析完成 → 打开现有 Schema 审核弹框；保存请求体不含 source_meta', async () => {
-    ds.listConnectors.mockResolvedValue([CONNECTOR_ROW])
-    ds.listRemoteTables.mockResolvedValue([remoteTable])
-    ds.importTables.mockResolvedValue({
-      schemas: [{
-        table_name: 't1',
-        description: '',
-        source_info: 'mysql://c1/t1',
-        columns: [{ name: 'id', semantic_name: 'ID', data_type: 'text', description: '' }],
-        source_meta: { table_comment: '测试表', columns: [{ name: 'id', semantic_name_source: 'comment' }] },
-      }],
-    })
-    ds.saveSchema.mockResolvedValue({ success: true, allowed_agent_ids: [] })
-
+describe('③④ 事件接线', () => {
+  it('edit-agents 打开 import 范围弹框；保存只更新草稿并回传向导，不写库', async () => {
     const wrapper = await mountPage()
-    await clickButton(wrapper, '数据连接器')
-    await clickButton(wrapper, '导入')
-    await clickButton(wrapper, '下一步')
+    await clickButton(wrapper, '导入数据')
+    wizardOf(wrapper).vm.$emit('edit-agents')
     await flushPromises()
-    await wrapper.find('[data-test="pick-checkbox"]').setValue(true)
-    await clickButton(wrapper, '解析并继续（1 张表）')
+    expect(wrapper.text()).toContain('设置本批新表可用智能体')
 
-    // 向导关闭，交接现有审核弹框
-    expect(wrapper.text()).toContain('Schema 审核')
-    expect(wrapper.find('[data-test="pick-checkbox"]').exists()).toBe(false)
+    await wrapper.find('input[aria-label="销售助手"]').setValue(true)
+    await clickButton(wrapper, '保存')
 
-    await clickButton(wrapper, '确认入库')
-    expect(ds.saveSchema).toHaveBeenCalledTimes(1)
-    const payload = ds.saveSchema.mock.calls[0][0]
-    expect(payload.table_name).toBe('t1')
-    expect(payload.source_meta).toBeUndefined()
+    expect(ds.updateAgentScope).not.toHaveBeenCalled()
+    expect(wizardOf(wrapper).props('allowedAgentIds')).toEqual(['sales-assistant'])
   })
 
-  it('导入未返回任何 schema 时提示完成并刷新列表，不打开审核', async () => {
-    ds.listConnectors.mockResolvedValue([CONNECTOR_ROW])
-    ds.listRemoteTables.mockResolvedValue([remoteTable])
-    ds.importTables.mockResolvedValue({ schemas: [] })
-
+  it('范围弹框取消丢弃未保存勾选，向导名单不变', async () => {
     const wrapper = await mountPage()
-    await clickButton(wrapper, '数据连接器')
-    await clickButton(wrapper, '导入')
-    await clickButton(wrapper, '下一步')
+    await clickButton(wrapper, '导入数据')
+    wizardOf(wrapper).vm.$emit('edit-agents')
     await flushPromises()
-    await wrapper.find('[data-test="pick-checkbox"]').setValue(true)
-    await clickButton(wrapper, '解析并继续（1 张表）')
+    await wrapper.find('input[aria-label="销售助手"]').setValue(true)
+    await clickButton(wrapper, '取消')
 
-    expect(toastMock.success).toHaveBeenCalledWith('导入完成')
+    expect(ds.updateAgentScope).not.toHaveBeenCalled()
+    expect(wizardOf(wrapper).props('allowedAgentIds')).toEqual([])
+  })
+
+  it('edit-table-agents 打开单表范围弹框：目标文档取 docId、标题带表名、名单回显本批草稿', async () => {
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '导入数据')
+    // 先把本批草稿设为指定名单
+    wizardOf(wrapper).vm.$emit('edit-agents')
+    await flushPromises()
+    await wrapper.find('input[aria-label="销售助手"]').setValue(true)
+    await clickButton(wrapper, '保存')
+
+    wizardOf(wrapper).vm.$emit('edit-table-agents', { docId: 42, schema: { table_name: 't1' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('设置可用智能体 — [数据表] t1')
+    // 回显本批草稿：指定模式且销售助手已勾选
+    const radios = wrapper.findAll('input[name="agent-scope-choice"]')
+    expect((radios[1].element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.find('input[aria-label="销售助手"]').element as HTMLInputElement).checked).toBe(true)
+
+    await clickButton(wrapper, '保存')
+    expect(ds.updateAgentScope).toHaveBeenCalledTimes(1)
+    expect(ds.updateAgentScope).toHaveBeenCalledWith(42, ['sales-assistant'])
+  })
+
+  it('infer-relations 打开关联弹框并只推断本批表名', async () => {
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '导入数据')
+    wizardOf(wrapper).vm.$emit('infer-relations', ['ta', 'tb'])
+    await flushPromises()
+    const relations = wrapper.findComponent(RelationsModal)
+    expect(relations.props('visible')).toBe(true)
+    expect(relations.props('scopeTableNames')).toEqual(['ta', 'tb'])
+  })
+
+  it('finished 刷新数据表、连接器与关联数三个列表', async () => {
+    const wrapper = await mountPage()
+    expect(ds.listSchemas).toHaveBeenCalledTimes(1)
+    expect(ds.listConnectors).toHaveBeenCalledTimes(1)
+    expect(ds.listRelations).toHaveBeenCalledTimes(1)
+
+    wizardOf(wrapper).vm.$emit('finished')
+    await flushPromises()
+    expect(ds.listSchemas).toHaveBeenCalledTimes(2)
+    expect(ds.listConnectors).toHaveBeenCalledTimes(2)
+    expect(ds.listRelations).toHaveBeenCalledTimes(2)
+  })
+})
+
+// ===== 「源已失效」行内重新上传 =====
+
+describe('「源已失效」行内重新上传', () => {
+  it('missing 行显示「重新上传」，其他行不显示；点击后 repair 带目标文档与表名进入向导', async () => {
+    ds.listSchemas.mockResolvedValue({
+      schemas: [
+        schemaRow(5, { source_status: 'missing', metadata: { table_name: 'sales_old', source_info: 'file:/tmp/old.xlsx', columns: [] } }),
+        schemaRow(6),
+      ],
+      total: 2,
+      has_outbound_knowledge_share: false,
+    })
+    const wrapper = await mountPage()
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows[0].text()).toContain('源已失效')
+    const reupload = rows[0].findAll('button').find(b => b.text().trim() === '重新上传')
+    expect(reupload).toBeDefined()
+    expect(rows[1].findAll('button').find(b => b.text().trim() === '重新上传')).toBeUndefined()
+
+    // missing 行操作列含三个按钮（编辑/删除/重新上传），「重新上传」占满整行（w-full，独占第二行）；
+    // 普通行操作列只有编辑/删除两个按钮
+    const missingActions = rows[0].findAll('td')[9]
+    expect(missingActions.findAll('button').length).toBe(3)
+    expect(reupload!.classes()).toContain('w-full')
+    expect(missingActions.find('div').classes()).toContain('flex-wrap')
+    expect(rows[1].findAll('td')[9].findAll('button').length).toBe(2)
+
+    await reupload!.trigger('click')
+    await flushPromises()
+    const wizard = wizardOf(wrapper)
+    expect(wizard.props('visible')).toBe(true)
+    expect(wizard.props('source')).toBe('file')
+    expect(wizard.props('repair')).toEqual({ docId: 5, tableName: 'sales_old' })
+  })
+
+  it('重新上传后改走其他入口：修复目标清空', async () => {
+    ds.listSchemas.mockResolvedValue({
+      schemas: [schemaRow(5, { source_status: 'missing', metadata: { table_name: 'sales_old', source_info: 'file:/tmp/old.xlsx', columns: [] } })],
+      total: 1,
+      has_outbound_knowledge_share: false,
+    })
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '重新上传')
+    expect(wizardOf(wrapper).props('repair')).toEqual({ docId: 5, tableName: 'sales_old' })
+
+    wizardOf(wrapper).vm.$emit('update:visible', false)
+    await flushPromises()
+    await clickButton(wrapper, '导入数据')
+    expect(wizardOf(wrapper).props('repair')).toBeNull()
+    expect(wizardOf(wrapper).props('source')).toBeNull()
+  })
+})
+
+// ===== 编辑弹框（收敛为编辑专用） =====
+
+describe('编辑弹框收敛为编辑专用', () => {
+  it('编辑弹框无批次界面；保存走 updateSchema，请求体不带 source_meta 与 allowed_agent_ids', async () => {
+    ds.listSchemas.mockResolvedValue({
+      schemas: [
+        schemaRow(1, {
+          title: '[数据表] sales',
+          metadata: {
+            table_name: 'sales',
+            source_info: 'file:/tmp/a.xlsx',
+            source_meta: { table_comment: '备注' },
+            columns: [{ name: 'a', semantic_name: 'A', data_type: 'text', description: '' }],
+          },
+        }),
+      ],
+      total: 1,
+      has_outbound_knowledge_share: false,
+    })
+    ds.updateSchema.mockResolvedValue({ success: true })
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '编辑')
+
+    expect(wrapper.text()).toContain('Schema 审核')
+    // 批次相关界面在编辑态不再出现
+    expect(wrapper.text()).not.toContain('本批新表可用智能体')
+    expect(findButtonByText(wrapper, '更改')).toBeUndefined()
+    expect(findButtonByText(wrapper, '跳过')).toBeUndefined()
+
+    await clickButton(wrapper, '确认入库')
+    expect(ds.updateSchema).toHaveBeenCalledTimes(1)
+    const payload = ds.updateSchema.mock.calls[0][1]
+    expect(payload.table_name).toBe('sales')
+    expect(payload.source_meta).toBeUndefined()
+    expect(payload.allowed_agent_ids).toBeUndefined()
+    // 弹框关闭并刷新列表
     expect(wrapper.text()).not.toContain('Schema 审核')
+    expect(ds.listSchemas).toHaveBeenCalledTimes(2)
+  })
+
+  it('保存失败保留弹框并提示，不刷新列表', async () => {
+    ds.updateSchema.mockRejectedValue(new Error('保存失败'))
+    const wrapper = await mountPage()
+    await clickButton(wrapper, '编辑')
+    await clickButton(wrapper, '确认入库')
+
+    expect(alertMock).toHaveBeenCalledWith('保存失败')
+    expect(wrapper.text()).toContain('Schema 审核')
+    expect(ds.listSchemas).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -376,9 +557,9 @@ describe('连接器状态与端口联动', () => {
   })
 })
 
-// ===== 关联数与关联推断 =====
+// ===== 关联数与关联关系弹框 =====
 
-describe('关联数与自动推断', () => {
+describe('关联数与关联关系弹框', () => {
   it('「关联数」按已保存关系统计（from/to 任一端命中该表名）', async () => {
     ds.listSchemas.mockResolvedValue({
       schemas: [
@@ -399,34 +580,91 @@ describe('关联数与自动推断', () => {
     expect(rows[1].findAll('td')[7].text().trim()).toBe('0')
   })
 
-  it('「自动推断关联」发送 { schemas: [...] } 完整表结构，不再发送表 ID 数组', async () => {
+  // 推断请求体（{ schemas: [...] } 完整表结构）改由 RelationsModal.test.ts 覆盖（原内联弹框已抽成组件）
+  it('「管理关联关系」打开独立弹框；弹框内删除后经 changed 刷新列表「关联数」', async () => {
+    ds.listSchemas.mockResolvedValue({
+      schemas: [schemaRow(1, { metadata: { table_name: 'ta', columns: [{ name: 'a' }] } })],
+      total: 1,
+      has_outbound_knowledge_share: false,
+    })
+    const REL = { from_table: 'ta', from_column: 'x', to_table: 'tb', to_column: 'y', relation_type: 'many_to_one', origin: 'inferred' }
+    // 页面挂载 → 弹框打开 → 弹框删除后自身刷新与页面 changed 刷新
+    ds.listRelations
+      .mockResolvedValueOnce([REL])
+      .mockResolvedValueOnce([REL])
+      .mockResolvedValue([])
+    ds.deleteRelation.mockResolvedValue(undefined)
+    const wrapper = await mountPage()
+    expect(wrapper.findAll('tbody tr')[0].findAll('td')[7].text().trim()).toBe('1')
+
+    await clickButton(wrapper, '管理关联关系')
+    // 独立组件的三个区块：待确认区（空）、已保存列表、手动添加
+    expect(wrapper.text()).toContain('待确认的推断结果（0）')
+    expect(wrapper.text()).toContain('已保存的关联（1）')
+    expect(wrapper.text()).toContain('手动添加')
+
+    await wrapper.find('[data-test="rel-delete"]').trigger('click')
+    await flushPromises()
+    expect(ds.deleteRelation).toHaveBeenCalledTimes(1)
+    // changed → 页面重新拉取已保存关联，「关联数」归零
+    expect(wrapper.findAll('tbody tr')[0].findAll('td')[7].text().trim()).toBe('0')
+  })
+})
+
+// ===== 列表表格列展示（1440 视口下「操作」列不越出可视区） =====
+
+describe('列表表格列展示', () => {
+  it('来源单元格超长截断且 title 显示全文，文件来源仍是下载链接；序号/字段数/关联数表头单行', async () => {
     ds.listSchemas.mockResolvedValue({
       schemas: [
-        schemaRow(1, {
-          summary: '客户表',
-          metadata: {
-            table_name: 'ta',
-            columns: [{ name: 'a', semantic_name: '客户编号', data_type: 'text', description: '主键' }],
-          },
-        }),
-        schemaRow(2, { metadata: { table_name: 'tb', columns: [] } }),
+        schemaRow(1),
+        schemaRow(2, { metadata: { source_info: 'postgresql://postgres@10.0.8.21:5432/dsi_sales/warehouses', columns: [{ name: 'a' }] } }),
       ],
       total: 2,
       has_outbound_knowledge_share: false,
     })
-    ds.inferRelations.mockResolvedValue([])
     const wrapper = await mountPage()
-    await clickButton(wrapper, '管理关联关系')
-    await clickButton(wrapper, '自动推断关联')
+    // 列顺序（管理员）：序号、选择、表名、来源、状态、可用智能体、字段数、关联数、创建时间、操作
+    const sourceCells = wrapper.findAll('tbody tr').map(r => r.findAll('td')[3])
 
-    expect(ds.inferRelations).toHaveBeenCalledTimes(1)
-    expect(ds.inferRelations).toHaveBeenCalledWith([
-      {
-        table_name: 'ta',
-        description: '客户表',
-        columns: [{ name: 'a', semantic_name: '客户编号', data_type: 'text', description: '主键' }],
-      },
-      { table_name: 'tb', description: '', columns: [] },
-    ])
+    // 文件来源：可点击下载的链接，块级截断，title 显示全文
+    const fileLink = sourceCells[0].find('a')
+    expect(fileLink.exists()).toBe(true)
+    expect(fileLink.text()).toBe('a.xlsx')
+    expect(fileLink.classes()).toContain('block')
+    expect(fileLink.classes()).toContain('max-w-[200px]')
+    expect(fileLink.classes()).toContain('truncate')
+    expect(fileLink.attributes('title')).toBe('file:/tmp/a.xlsx')
+
+    // 非文件来源：块级截断 + title 全文，不把「操作」列挤出可视区
+    const plain = sourceCells[1].find('span')
+    expect(plain.classes()).toContain('block')
+    expect(plain.classes()).toContain('max-w-[200px]')
+    expect(plain.classes()).toContain('truncate')
+    expect(plain.attributes('title')).toBe('postgresql://postgres@10.0.8.21:5432/dsi_sales/warehouses')
+
+    // 窄定宽列表头单行不换行（序号 0、字段数 6、关联数 7）；表名表头无此约束
+    const headers = wrapper.findAll('thead th')
+    expect(headers[0].find('span').classes()).toContain('whitespace-nowrap')
+    expect(headers[6].find('span').classes()).toContain('whitespace-nowrap')
+    expect(headers[7].find('span').classes()).toContain('whitespace-nowrap')
+    expect(headers[2].find('span').exists()).toBe(false)
+  })
+
+  it('表格为固定布局（table-fixed），列宽不随内容膨胀：来源 160px、状态 96、创建时间 140、操作 140，表名列不定宽', async () => {
+    const wrapper = await mountPage()
+    const table = wrapper.find('table')
+    expect(table.classes()).toContain('table-fixed')
+    // 长表名/长来源串不再把「操作」列挤出可视区（1440 实测自动布局溢出）
+    const headers = wrapper.findAll('thead th')
+    expect(headers[3].attributes('style')).toContain('width: 160px')
+    expect(headers[4].attributes('style')).toContain('width: 96px')
+    expect(headers[8].attributes('style')).toContain('width: 140px')
+    expect(headers[9].attributes('style')).toContain('width: 140px')
+    // 表名列不定宽（BaseTable 只兜底 min-width，table-fixed 下其不约束分配）：
+    // 吃剩余空间（约 206px），内容可换行
+    const titleStyle = headers[2].attributes('style') || ''
+    expect(titleStyle).toContain('min-width')
+    expect(titleStyle).not.toMatch(/(?<!min-)width:\s*\d/)
   })
 })

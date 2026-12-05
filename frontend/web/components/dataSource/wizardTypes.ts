@@ -2,7 +2,7 @@
  * 导入向导内部共享类型与展示工具。
  * 仅向导相关组件使用；不引入运行时依赖。
  */
-import type { SheetValidation } from '@/api/dataSource'
+import type { SchemaInfo, SheetValidation } from '@/api/dataSource'
 
 /** 向导里一个待解析文件的完整状态（校验结果与勾选/表头行草稿都挂在文件上） */
 export interface WizardFile {
@@ -23,6 +23,8 @@ export interface WizardFile {
   open: Record<string, boolean>
   /** 每张工作表用户选择的表头行（默认取系统检测值） */
   headerRow: Record<string, number>
+  /** 工作表名 → 已解析出的 schema 缓存：上一步回退后重建审核项复用，不重新触发解析 */
+  parsedSchemas: Record<string, SchemaInfo>
 }
 
 /** 文件大小展示：1MB 以上保留一位小数，否则取 KB 整数 */
