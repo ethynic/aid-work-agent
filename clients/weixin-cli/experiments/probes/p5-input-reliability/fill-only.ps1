@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory)][string]$StubScript,
     [Parameter(Mandatory)][string]$WorkDir,
     [int]$Port = 18766,
-    [ValidateSet('helper','hani')][string]$Target = 'hani',
+    [ValidateSet('helper','group')][string]$Target = 'group',
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
     [ValidateSet('none','partial_body','partial_unicode','setvalue_wrong','clipboard_hijack','own_draft','focus_steal_after_open','focus_steal_before_text','focus_steal_after_text')]
@@ -25,7 +25,7 @@ if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path
 . (Join-Path $DriverDir 'native-session-search.ps1')
 . $Lib
 $TargetType = 'other'
-if ($Target -eq 'hani') { Set-P1TargetHani; $TargetType = 'group' }
+if ($Target -eq 'group') { Set-P1TargetGroup; $TargetType = 'group' }
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext
 Install-P1Wrappers

@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$DriverDir,
     [Parameter(Mandatory)][string]$Lib,
-    [ValidateSet('helper','hani')][string]$Target = 'hani',
+    [ValidateSet('helper','group')][string]$Target = 'group',
     [int]$MaxEsc = 3
 )
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir 'native-messages.ps1')
 . (Join-Path $DriverDir 'native-session-search.ps1')
 . $Lib
-if ($Target -eq 'hani') { Set-P1TargetHani }
+if ($Target -eq 'group') { Set-P1TargetGroup }
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext
 $main = [int64](Resolve-WeixinMainWindowHwnd)

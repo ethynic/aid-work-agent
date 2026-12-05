@@ -31,12 +31,12 @@ $cases = @(
     @{ Label = 'comma_space'; Text = 'a, b' }
     @{ Label = 'dot_upper'; Text = 'A.B' }
     @{ Label = 'at_dot'; Text = 'a@b.com' }
-    @{ Label = 'cjk_fullwidth_punct'; Text = (P1S @(0x54C8,0xFF0C,0x3002,0x5C3C)) }
+    @{ Label = 'cjk_fullwidth_punct'; Text = (P1S @(0x6D4B,0xFF0C,0x3002,0x8BD5)) }
     @{ Label = 'cjk_hyphen'; Text = (P1S @(0x7FA4,0x2D,0x6D4B,0x8BD5)) }
     @{ Label = 'fullwidth_parens'; Text = (P1S @(0xFF08,0x62EC,0x53F7,0xFF09)) }
-    @{ Label = 'cjk_space_lower'; Text = ((P1S @(0x54C8,0x5C3C)) + ' ab') }
+    @{ Label = 'cjk_space_lower'; Text = ((P1S @(0x6D4B,0x8BD5)) + ' ab') }
     @{ Label = 'emoji_space'; Text = ('x ' + (P1S @(0xD83D,0xDE00)) + ' y') }
-    @{ Label = 'cjk_only'; Text = (P1S @(0x54C8,0x5C3C)) }
+    @{ Label = 'cjk_only'; Text = (P1S @(0x6D4B,0x8BD5)) }
 )
 if ($Only) { $cases = @($cases | Where-Object { $Only.Split(',') -contains $_.Label }) }
 function Get-P1SearchEditBox([int64]$MainHwnd) {

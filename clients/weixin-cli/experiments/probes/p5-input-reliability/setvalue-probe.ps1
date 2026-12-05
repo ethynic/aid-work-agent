@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory)][string]$Lib,
     [int]$Runs = 1,
     [int]$MinIdleMs = 1500,   # the machine must have been quiet this long, or WeChat is not brought to the front
-    [ValidateSet('helper','hani')][string]$Target = 'hani'
+    [ValidateSet('helper','group')][string]$Target = 'group'
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir 'native-session-search.ps1')
 . $Lib
 $TargetType = 'other'
-if ($Target -eq 'hani') { Set-P1TargetHani; $TargetType = 'group' }
+if ($Target -eq 'group') { Set-P1TargetGroup; $TargetType = 'group' }
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext
 Install-P1Wrappers

@@ -4,7 +4,7 @@
 //
 //   node runtime-entry-probe.mjs --runtime-dist <agent-tool-runtime/dist> --entry <isolated>/dist/src/cli/index.js
 //        --drivers <weixin-cli/drivers/ps1> --home <new work dir> --target <name> --text P1-FILL-<run>-<hhmmss>
-//        [--type group|any] [--kind friend|group|other] [--cleanup-target hani|helper|wayne]
+//        [--type group|any] [--kind friend|group|other] [--cleanup-target group|helper|private]
 //
 // 1) weixin_chat_search  (production chat-search.ps1; vision answered by the loopback stand-in)
 // 2) weixin_message_send (isolated copy: production flow up to the exact-text check, then a hard stop)
@@ -45,7 +45,7 @@ const type = opt('type', 'any')
 // function icon such as the file transfer assistant, so that target needs --kind other.
 const kind = opt('kind', type === 'group' ? 'group' : 'friend')
 if (!['friend', 'group', 'other'].includes(kind)) { console.error('--kind must be friend, group or other'); process.exit(2) }
-const cleanupTarget = opt('cleanup-target', 'hani')
+const cleanupTarget = opt('cleanup-target', 'group')
 if (!runtimeDist || !entry || !drivers || !home || !target || !text) {
   console.error('required: --runtime-dist --entry --drivers --home --target --text')
   process.exit(2)

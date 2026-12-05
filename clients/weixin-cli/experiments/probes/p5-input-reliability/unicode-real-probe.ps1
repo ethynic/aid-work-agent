@@ -31,18 +31,18 @@ function Get-P1SearchEditBox([int64]$MainHwnd) {
     if ($edits[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$v)) { $text = [string]$v.Current.Value }
     return @{ Count = 1; Len = $text.Length; Focused = $edits[0].Current.HasKeyboardFocus; Text = $text }
 }
-# Code points of the test strings: 0x54C8,0x5C3C = the test group name; 0x5FAE,0x4FE1 / 0x53EF,0x9760 / 0x8F93,0x5165 / 0x6D4B,0x8BD5 = common two-character words
+# Code points of the test strings: 0x5FAE,0x4FE1 / 0x53EF,0x9760 / 0x8F93,0x5165 / 0x6D4B,0x8BD5 / 0x6587,0x672C = common two-character words
 $cases = @(
     @{ Label = 'ascii_lower'; Text = 'abc' }
     @{ Label = 'ascii_upper_digits'; Text = 'XYZ09' }
     @{ Label = 'ascii_punct_space'; Text = 'a b-c_d.e' }
-    @{ Label = 'cjk_2'; Text = (P1S @(0x54C8,0x5C3C)) }
-    @{ Label = 'mixed'; Text = ('a' + (P1S @(0x54C8)) + 'b' + (P1S @(0x5C3C)) + 'c') }
+    @{ Label = 'cjk_2'; Text = (P1S @(0x6D4B,0x8BD5)) }
+    @{ Label = 'mixed'; Text = ('a' + (P1S @(0x6D4B)) + 'b' + (P1S @(0x8BD5)) + 'c') }
     @{ Label = 'emoji_pair'; Text = (P1S @(0xD83D,0xDE00)) }
-    @{ Label = 'emoji_between_cjk'; Text = (P1S @(0x54C8,0xD83D,0xDE00,0x5C3C)) }
+    @{ Label = 'emoji_between_cjk'; Text = (P1S @(0x6D4B,0xD83D,0xDE00,0x8BD5)) }
     @{ Label = 'combining'; Text = ('e' + [char]0x0301) }
-    @{ Label = 'fullwidth_punct'; Text = (P1S @(0x54C8,0xFF0C,0x3002,0x5C3C)) }
-    @{ Label = 'long_20'; Text = (P1S @((0x5FAE,0x4FE1,0x53EF,0x9760,0x8F93,0x5165,0x6D4B,0x8BD5,0x54C8,0x5C3C) * 2)) }
+    @{ Label = 'fullwidth_punct'; Text = (P1S @(0x6D4B,0xFF0C,0x3002,0x8BD5)) }
+    @{ Label = 'long_20'; Text = (P1S @((0x5FAE,0x4FE1,0x53EF,0x9760,0x8F93,0x5165,0x6D4B,0x8BD5,0x6587,0x672C) * 2)) }
 )
 if ($Only) { $cases = @($cases | Where-Object { $Only.Split(',') -contains $_.Label }) }
 

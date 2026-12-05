@@ -100,7 +100,7 @@ function Invoke-WeixinChatSearch([string]$Query, [string]$Type, [int]$Limit) {
         $shotPath = Join-Path $env:TEMP 'weixin-driver-chat-search-overlay.png'
         Get-WeixinWindowSnapshot $overlayHwnd $shotPath | Out-Null
 
-        # 注意：「最常使用」分组同时可能含好友和群（2026-08-27 实测哈尼群在该分组），
+        # 注意：「最常使用」分组同时可能含好友和群（2026-08-27 真机实测有群在该分组），
         # 类型不能按分组名过滤，要靠头像形态（拼图头像=群，单头像=好友）逐项判断。
         $listSys = @"
 You are a result-list extractor for WeChat desktop search.

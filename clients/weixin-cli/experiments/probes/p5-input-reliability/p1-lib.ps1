@@ -3,7 +3,21 @@ $script:P1Clock = [Diagnostics.Stopwatch]::StartNew()
 function Ts { [int]$script:P1Clock.ElapsedMilliseconds }
 function P1Str([int[]]$CodePoints) { [string]::Join('', @($CodePoints | ForEach-Object { [char]$_ })) }
 $script:P1Target = P1Str @(0x6587,0x4EF6,0x4F20,0x8F93,0x52A9,0x624B)            # default: self-chat helper
-function Set-P1TargetHani { $script:P1Target = P1Str @(0x54C8,0x5C3C) }          # user-designated test group (2026-12-04)
+# The names of the user's test conversations stay on this machine: targets.local.json next to this file is not in
+# the repository (the repository is mirrored publicly). It maps "group" and "private" to the conversation
+# titles; targets.example.json is the template.
+$script:P1LibDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+function Get-P1LocalTarget([string]$Key) {
+    $file = Join-Path $script:P1LibDir 'targets.local.json'
+    if (-not (Test-Path -LiteralPath $file)) { throw ('test conversation names are not configured on this machine: ' + $file) }
+    $names = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    $name = [string]$names.$Key
+    if (-not $name) { throw ('targets.local.json has no name for "' + $Key + '"') }
+    if ($name.TrimStart().StartsWith('<')) { throw ('targets.local.json still has the template placeholder for "' + $Key + '"') }
+    return $name
+}
+function Set-P1TargetGroup { $script:P1Target = Get-P1LocalTarget 'group' }       # the user-designated test group (2026-12-04)
+function Set-P1TargetPrivate { $script:P1Target = Get-P1LocalTarget 'private' }   # the private chat the user named for the Phase 3 tests (2026-12-04)
 $script:P1Known = @(
     (P1Str @(0x6700,0x5E38,0x4F7F,0x7528)), (P1Str @(0x529F,0x80FD)), (P1Str @(0x8054,0x7CFB,0x4EBA)),
     (P1Str @(0x7FA4,0x804A)), (P1Str @(0x804A,0x5929,0x8BB0,0x5F55)), (P1Str @(0x641C,0x7D22,0x7F51,0x7EDC,0x7ED3,0x679C)))

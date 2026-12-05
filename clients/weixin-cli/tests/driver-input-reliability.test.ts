@@ -31,8 +31,8 @@ test('Unicode key events are built in C# with the correct KEYEVENTF_UNICODE fiel
 $ErrorActionPreference = 'Stop'
 . ${psString(win32Lib)}
 Initialize-WeixinProbeWin32
-$down = [WeixinProbeWin32]::UnicodeKey([uint16]0x54C8, $false)
-$up = [WeixinProbeWin32]::UnicodeKey([uint16]0x54C8, $true)
+$down = [WeixinProbeWin32]::UnicodeKey([uint16]0x4E2D, $false)
+$up = [WeixinProbeWin32]::UnicodeKey([uint16]0x4E2D, $true)
 ConvertTo-Json @{
   downType = $down.type
   downVk = $down.u.ki.wVk
@@ -49,13 +49,13 @@ ConvertTo-Json @{
   assert.deepEqual(runScript(script), {
     downType: 1,
     downVk: 0,
-    downScan: 0x54c8,
+    downScan: 0x4e2d,
     downFlags: 4,
     downTime: 0,
     downExtra: 0,
     upType: 1,
     upVk: 0,
-    upScan: 0x54c8,
+    upScan: 0x4e2d,
     upFlags: 6,
   })
 })

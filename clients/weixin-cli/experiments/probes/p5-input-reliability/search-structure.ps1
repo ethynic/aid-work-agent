@@ -5,7 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$DriverDir,
     [Parameter(Mandatory)][string]$Lib,
-    [ValidateSet('helper','wayne')][string]$Target = 'helper',
+    [ValidateSet('helper','private')][string]$Target = 'helper',
     [int]$MinIdleMs = 1500   # the machine must have been quiet this long, or WeChat is not brought to the front
 )
 $ErrorActionPreference = 'Stop'
@@ -14,9 +14,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir 'native-messages.ps1')
 . (Join-Path $DriverDir 'native-session-search.ps1')
 . $Lib
-# Target names are assembled here: the file transfer assistant (a WeChat built-in feature) and the private chat the
-# user named for the Phase 3 send test (2026-12-04).
-if ($Target -eq 'helper') { $name = P1Str @(0x6587,0x4EF6,0x4F20,0x8F93,0x52A9,0x624B) } else { $name = [string]::Join('', @('W','a','y','n','e','L','u')) }
+# Targets: the file transfer assistant (a WeChat built-in feature, assembled from code points) and the private chat
+# the user named for the Phase 3 send test (2026-12-04), read from targets.local.json.
+if ($Target -eq 'helper') { $name = P1Str @(0x6587,0x4EF6,0x4F20,0x8F93,0x52A9,0x624B) } else { $name = Get-P1LocalTarget 'private' }
 Initialize-WeixinProbeWin32
 Set-WeixinProbeDpiContext
 Install-P1Wrappers
