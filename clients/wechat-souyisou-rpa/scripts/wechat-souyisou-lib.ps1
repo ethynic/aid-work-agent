@@ -1215,7 +1215,10 @@ function Select-WeixinUiaResultTargets {
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Descriptors,
         [Parameter(Mandatory)][string]$AssociationName,
         [Parameter(Mandatory)][string]$PersonName,
-        [Parameter(Mandatory)][object]$WindowRect
+        [Parameter(Mandatory)][object]$WindowRect,
+        # 尺寸阈值的缩放系数：阈值按 150% 缩放（144 DPI）的物理像素标定，
+        # 调用方按搜一搜窗口 DPI ÷ 144 传入；不传即沿用原阈值。
+        [ValidateRange(0.25,4)][double]$SizeScale = 1.0
     )
     $association = [regex]::Replace($AssociationName.Trim(), '\s+', '')
     $person = [regex]::Replace($PersonName.Trim(), '\s+', '')
@@ -1253,10 +1256,14 @@ function Select-WeixinUiaResultTargets {
                 $name -match '(百科|小程序)' -or
                 $controlType -notin @('Button','ListItem')
             ) { continue }
+            # 阈值随窗口 DPI 等比换算：真机 200% 缩放下结果卡约 624×303、标题
+            # ListItem 约 540×142，按 150% 的原阈值会因高度上限被整体排除。
             $validSize = if ($controlType -eq 'Button') {
-                $width -ge 400 -and $height -ge 80 -and $height -le 300
+                $width -ge (400 * $SizeScale) -and
+                $height -ge (80 * $SizeScale) -and $height -le (300 * $SizeScale)
             } else {
-                $width -ge 300 -and $height -ge 25 -and $height -le 130
+                $width -ge (300 * $SizeScale) -and
+                $height -ge (25 * $SizeScale) -and $height -le (130 * $SizeScale)
             }
             if (-not $validSize) { continue }
             # 只接纳结果主列：排除顶部分类、右侧栏以及窗口外的虚拟化节点。

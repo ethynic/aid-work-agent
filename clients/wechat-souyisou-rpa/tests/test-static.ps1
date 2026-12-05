@@ -1594,6 +1594,12 @@ Assert (
 Assert (
     $entryText -match '(?s)\$preexistingPluginHwnds = \[Collections\.Generic\.HashSet\[int64\]\]::new\(\)\s*foreach \(\$visibleWindow in \(& \$enumVisibleWindowsAll\)\)'
 ) 'the preexisting plugin baseline is collected from the child-aware All snapshot'
+Assert (
+    $entryText -match '\[double\]\$resultSizeDpi / 144\.0' -and
+    $entryText -match 'GetDpiForWindow\(\$pluginHwnd\)' -and
+    $entryText -match '\$pluginHwnd\.ToInt64\(\) \$rect \$resultSizeScale' -and
+    (Select-WeixinUiaResultTargets @() '协会' '联系人' ([pscustomobject]@{Left=0;Top=0;Right=10;Bottom=10}) ([double]192 / 144)).Count -eq 0
+) 'the result card size thresholds are scaled from the search window DPI before selection'
 # ---- SendInput 适配层的入口静态契约 ----
 Assert ($entryText -notmatch 'keybd_event|mouse_event') 'entry no longer declares or calls the legacy keybd_event and mouse_event APIs'
 Assert (

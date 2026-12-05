@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\wechat-souyisou-lib.ps1')
 
 function Assert([bool]$Condition, [string]$Message) {
@@ -151,5 +151,25 @@ Assert (
     $entryText -match '(?s)if \(-not \$newCount\) \{\s+\$records \+= New-WeixinUiaCandidateExhaustionRecord \$checked' -and
     $entryText -match '(?s)\$status=Get-WeixinCollectStatus.*?Complete-WeixinPluginSession'
 ) 'only UIA exhaustion is recorded and it flows through existing status and normal cleanup'
+
+# 尺寸阈值按窗口 DPI 等比换算（基准 150% = 144 DPI）：真机 200% 缩放下结果卡约
+# 624×303、标题 ListItem 约 540×142，按原阈值会因高度上限被整体排除。
+$dpiScale = [double]192 / 144
+$narrowWindow = [pscustomobject]@{Left=4382;Top=724;Right=5102;Bottom=2278}
+$narrowCardName = $association + $person + ([string][char]0x7406)+[char]0x4E8B
+$narrowCards = @()
+$narrowCards += New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 303 -ClickableX 4742 -ClickableY 1221
+$narrowCards += New-UiaDescriptor $narrowCardName -ControlType ListItem -Left 4462 -Top 1102 -Width 540 -Height 142 -ClickableX 4732 -ClickableY 1173
+Assert (@(Select-WeixinUiaResultTargets $narrowCards $association $person $narrowWindow).Count -eq 0) `
+    'the unscaled thresholds still reject the 200 percent card layout'
+$dpiTargets = @(Select-WeixinUiaResultTargets $narrowCards $association $person $narrowWindow $dpiScale)
+Assert ($dpiTargets.Count -eq 1 -and $dpiTargets[0].control_type -eq 'Button') `
+    'DPI scaled thresholds accept the 200 percent result card and drop its nested title'
+$tallCards = @((New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 420 -ClickableX 4742 -ClickableY 1280))
+Assert (@(Select-WeixinUiaResultTargets $tallCards $association $person $narrowWindow $dpiScale).Count -eq 0) `
+    'DPI scaling still rejects cards taller than the scaled height limit'
+$smallCards = @((New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 90 -ClickableX 4742 -ClickableY 1115))
+Assert (@(Select-WeixinUiaResultTargets $smallCards $association $person $narrowWindow $dpiScale).Count -eq 0) `
+    'DPI scaling still rejects cards shorter than the scaled height floor'
 
 Write-Output 'UIA result target tests passed'

@@ -351,7 +351,8 @@ public static class WechatSouyisouWin32 {
         }
         function Get-WeixinUiaResultDescriptors(
             [int64]$Hwnd,
-            [object]$WindowRect
+            [object]$WindowRect,
+            [double]$SizeScale = 1.0
         ) {
             if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
             $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
@@ -391,7 +392,7 @@ public static class WechatSouyisouWin32 {
             }
             if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
             @(Select-WeixinUiaResultTargets $descriptors `
-                $AssociationName $PersonName $WindowRect)
+                $AssociationName $PersonName $WindowRect $SizeScale)
         }
         # 按名字+控件类型重新定位结果卡片的「活」UIA 元素（Chromium 元素会失效，需现取），
         # 供 InvokePattern.Invoke() 触发点击——绕开鼠标投递的前台抢占。
@@ -1292,6 +1293,10 @@ public static class WechatSouyisouWin32 {
                 hwnd=$returnedHwnd;session_closed=$false;evidence_verified=$true
             }
         }
+        # 结果卡尺寸阈值按 150% 缩放（144 DPI）标定，按搜一搜窗口 DPI 等比换算。
+        $resultSizeDpi = [int][WechatSouyisouWin32]::GetDpiForWindow($pluginHwnd)
+        if ($resultSizeDpi -lt 96 -or $resultSizeDpi -gt 480) { throw 'WINDOW_DPI_INVALID' }
+        $resultSizeScale = [double]$resultSizeDpi / 144.0
         while ($checked -lt $Limit -and $scrolls -le 6 -and $consecutiveFailures -lt 2) {
             & $assertWorkBudget 60000
             if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
@@ -1299,7 +1304,7 @@ public static class WechatSouyisouWin32 {
             try {
                 $viewportHash = Get-BitmapSha256 $viewport
                 $points = @(Get-WeixinUiaResultDescriptors `
-                    $pluginHwnd.ToInt64() $rect)
+                    $pluginHwnd.ToInt64() $rect $resultSizeScale)
                 Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect detail: points=$($points.Count) checked=$checked scrolls=$scrolls uiaRecovery=$uiaEnumerationRecoveryAttempts person=$PersonName assoc=$AssociationName"
             } finally { $viewport.Dispose() }
             if (-not $points.Count) {
