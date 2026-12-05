@@ -39,14 +39,33 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 作废），必须连续两次识别到结果页固定栏目才进入取证。默认最多等待 15 秒，可用
 `-SearchReadyTimeoutMilliseconds 10000..60000` 调整；超时返回
 `SEARCH_RESULTS_TIMEOUT`，并由 finally 关闭本次搜一搜会话。
-可信主窗口执行 `Ctrl+F → Down → Enter`（组合键由 SendInput 一次成组投递）打开新搜一搜
-会话后直接粘贴并从当前控件回读 query；
-期间不截图、不点击鼠标、不激活窗口。只有规范空白后精确一致且前台仍可信时才提交；首次不一致
-最多再三键重聚焦一次。失败返回稳定输入子码和 `input_verify`，不会把聊天框内容计为有效检索。
-真机诊断可在 `search` 或 `collect` 且带 `-Execute` 时增加 `-VerifyInputOnly`：复用相同键盘聚焦、
-聚焦和回读验证，但绝不按 Enter；成功后关闭插件并恢复主窗口，只报告已验证且未提交。
+打开搜一搜走状态机（可用 `-OpenTrigger auto|invoke|keys|legacy` 选择触发路径，默认
+`auto`）：主窗口确认前台后发原子 `Ctrl+F`，以「主进程新顶层窗口出现」为面板就绪信号
+（≤1500ms 轮询，未出现重发一次，仍无返回 `OVERLAY_NOT_OPEN`）；面板按窗口枚举识别、
+不依赖前台。UIA 读到「搜索网络结果」入口项时优先 `InvokePattern.Invoke()`（≤1200ms 内
+未出现新可信插件窗口转 keys），keys 路径确认入口项持有键盘焦点（未聚焦才发 `Down`，
+300ms 未
+聚焦重发一次，仍无则 `Esc` 收面板并返回 `OPEN_ENTRY_NOT_FOCUSED`）再发原子 `Enter`；
+UIA 读不到入口项时保留 `Down → 250ms → Enter` 的 legacy 时序。两条触发路径都以「新的
+可信插件窗口出现」为完成条件，新窗口按窗口枚举识别（不依赖前台），随后显式激活并
+≤1000ms 确认前台；整体由 `Invoke-LimitedTrustedOpen` 允许两次完整尝试。
+输入提交：轮询等搜索框渲染（优先 autoId `weixin-search-input`），`ValuePattern.SetValue`
+写入后轮询读回一致（不再固定睡 200ms）；提交前确认插件前台并核对搜索框持有键盘焦点
+（依次 UIA `SetFocus`、带命中核对的中心点击兜底，均失败返回 `SEARCH_INPUT_FOCUS_FAILED`）；
+发原子 `Enter` 后按「搜索框失去键盘焦点或落地页『搜索』按钮消失」轮询核实提交（约 1.5s），
+仍未确认且按钮仍在时 `Invoke`「搜索」按钮再试一次，仍不成立返回 `SEARCH_SUBMIT_UNCONFIRMED`。
+可整体重开的失败（回读不一致、`INPUT_FOCUS_LOST`、`OVERLAY_NOT_OPEN`、`OPEN_ENTRY_NOT_FOCUSED`、
+`SEARCHBOX_NOT_FOUND`、`SEARCH_INPUT_FOCUS_FAILED`、`SEARCH_SUBMIT_UNCONFIRMED`）在
+2 次尝试预算内先关闭已打开的插件窗口并 `Esc` 收面板，再走完整打开状态机重试一次。
+真机诊断可在 `search` 或 `collect` 且带 `-Execute` 时增加 `-VerifyInputOnly`：复用相同的
+打开、写入和回读验证，但绝不按 Enter；成功后关闭插件并恢复主窗口，只报告已验证且未提交。
 失败会区分输入回读和前台丢失稳定码；加密 failure artifact 仅记录回读是否匹配，
 不记录 query、剪贴板文本或 OCR。
+成功 JSON 与 failure artifact 均携带 `open_diagnostics`（trigger_mode/path/ctrlf_sends/
+overlay_ms/entry_ms/plugin_ms/activate_ok）、`input_diagnostics`（readback_matched/
+focus_method/set_value_ms/submit_method/submit_confirm_ms）与 `copy_summary`
+（search_wait 失败计数 + foreground_restored 次数），只含计数、布尔、枚举和毫秒，
+不含查询文本。
 结果页整页复制可能包含第 11 条及之后内容，因此 artifact 会明确保留该来源边界，供复核。
 图片/PDF 详情会默认调用项目 PaddleOCR adapter，只截取整页详情中央正文区域的最多 3 个滚动
 视口作为补充证据，避免把左侧其他搜索结果混入当前详情。
@@ -76,7 +95,8 @@ Per-Monitor DPI Aware V2；两者均按物理屏幕坐标处理，所以 150% �
 [连续查询会话交接记录](../../docs/tools/wechat-rpa-session-handoff.md)。
 
 详情闭环会验证
-点击前台、页面截图变化、详情文本特征、`Alt+Left` 后结果页恢复；非终止路径不发送 `Ctrl+W`。
+点击前台、页面截图变化和详情文本特征；返回结果页统一由共享会话迁移发送 `Ctrl+W` 关闭
+详情（同 HWND 与独立详情 HWND 都走同一迁移，不再使用 `Alt+Left`）。
 详情页当前已有截图变化和详情文本特征校验；详情点击后的加载改为轮询等待（截图哈希变化
 或前台切换到新的可信插件窗口，最长 `max($WaitMilliseconds,4000)`ms），确认打开后的稳定
 等待按分段核对前台，不再中途盲等后直接判失焦。
@@ -117,3 +137,19 @@ HWND、进程 basename、窗口类名和标题，不保存完整进程路径，�
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\test-static.ps1
 ```
+
+真机稳定性压测（会操作微信，仅限获得用户授权后运行）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\stability-search.ps1 `
+  -Count 50 [-QueryFile 每行"协会名[|人名]"的文本文件] [-OpenTrigger auto] [-ContinueOnFailure]
+```
+
+每轮启动独立进程走正式入口 `-Command search -Execute`，逐条核对退出码、`ok`、
+`session_closed`、解密正文经 `Test-SearchResultReady`（含完整查询词）且与既往轮正文互不相同；
+缺省查询集为 50 个全国性行业协会名 +「秘书长」，可用 `-QueryFile`（每行
+`协会名[|人名]`，`#` 为注释）覆盖。汇总报告写入 `-ReportDirectory` 下的
+`stability-report.json`：每轮 open path/`ctrlf_sends`/`submit_method`、耗时 p50 与 max、
+失败轮的 `error_code` 与 `stage`、各判据失败计数。缺省遇失败即停，`-ContinueOnFailure`
+跑完并汇总；全部通过才退出码 0。入口自身持有 `Local\AidWorkAgent.WechatSouyisouRpa`
+互斥量，压测期间不可并发其它搜一搜调用；压测脚本自身不持有互斥量。

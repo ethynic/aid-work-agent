@@ -234,16 +234,29 @@ Assert (-not (Test-SearchResultReady $resultPageSample '协会 王承展 联系�
 
 $failedRetryEvents = @(); $failedRetryRejected = $false
 try {
-    [void](Invoke-VerifiedWeixinUaSearchSubmission '协会 张三' {$true} {
-        '旧文本一'
-    } {
+    [void](Invoke-VerifiedWeixinUaSearchSubmission '协会 张三' {$true} $null {
+        [pscustomobject]@{ element=$null; value='旧文本一'; readback_matched=$false }
+    } { param($el) $true } { param($el) } { param($el) } {
         $script:failedRetryEvents += 'ENTER'
-    } $true @{})
+    } $null { param($el) @{} } $true @{})
 } catch { $failedRetryRejected = $_.Exception.Message -eq 'SEARCH_INPUT_READBACK_MISMATCH' }
 Assert (
     $failedRetryRejected -and
     $failedRetryEvents -notcontains 'ENTER'
 ) 'first readback mismatch fails without unsafe keyboard refocus or search submission'
+$fullFlowDiag=@{}
+$fullFlowResult = Invoke-VerifiedWeixinUaSearchSubmission '协会 张三' {$true} $null {
+    [pscustomobject]@{ element=[pscustomobject]@{Id='box'}; value='协会 张三'; readback_matched=$true }
+} { param($el) $true } { param($el) } { param($el) } {
+    $script:fullFlowEnterCount = 1 + [int]$script:fullFlowEnterCount
+} $null { param($el) @{ searchbox_focus=$false; button_present=$true } } $true $fullFlowDiag
+Assert (
+    $fullFlowResult.input_verified -and $fullFlowResult.submitted -and
+    ([int]$script:fullFlowEnterCount -eq 1) -and
+    $fullFlowDiag.readback_matched -and
+    $fullFlowDiag.focus_method -eq 'already' -and
+    $fullFlowDiag.submit_method -eq 'enter'
+) 'a verified write submits once through the confirmed focus chain and records method diagnostics'
 
 $dynamicResultPage = $resultPageSample.Replace(
     '会议联系人和参会安排详细说明',
@@ -641,7 +654,7 @@ $partialPauses=0; $partialCode=$null
 try {
     Invoke-SafeKeyChord @('CTRL','C') {param($keys) 2} { $script:partialPauses++ } {$true}
 } catch { $partialCode=$_.Exception.Message }
-Assert (($partialCode -eq 'KEY_DELIVERY_INCOMPLETE:2' -and $partialPauses -eq 0)) 'a partially delivered chord fails loud before any pause'
+Assert (($partialCode -eq 'KEY_DELIVERY_INCOMPLETE' -and $partialPauses -eq 0)) 'a partially delivered chord fails loud with a stable code before any pause'
 $guardedChords=0; $guardedCode=$null
 try {
     Invoke-SafeKeyChord @('CTRL','C') {param($keys) $script:guardedChords++} {} {$false}
@@ -744,8 +757,8 @@ $restoredCopy = Invoke-WeixinVerifiedClipboardCopy `
     -ReadText { 'text' } `
     -WaitMilliseconds 100 -PollMilliseconds 5 -Diagnostics $restoreDiag
 Assert (
-    $restoredCopy.ok -and $restoreCopyCalls -eq 1 -and [bool]$restoreDiag.foreground_restored
-) 'clipboard copy restores the trusted foreground once and then completes the copy'
+    $restoredCopy.ok -and $restoreCopyCalls -eq 1 -and $restoreDiag.foreground_restored -eq 1
+) 'clipboard copy restores the trusted foreground once and records the restore count'
 $clearAdvanceSeq=[uint32]100
 $clearAdvanceCopy = Invoke-WeixinVerifiedClipboardCopy `
     -SendChord { param($keys) } `
@@ -812,6 +825,249 @@ Assert (-not $failingRestore -and $failingSetCalls -eq 5) 'clipboard restore giv
 $emptyClearCalls=0
 [void](Restore-WeixinOriginalClipboard $null { $script:emptyClearCalls++ } { })
 Assert ($emptyClearCalls -eq 1) 'an empty original clipboard is restored by clearing'
+
+# ---- Phase 2b：打开搜一搜状态机的「下一步」纯判定 ----
+Assert ((Get-WeixinOverlayWaitDecision 1 200) -eq 'wait') 'overlay wait keeps polling inside the first timeout'
+Assert ((Get-WeixinOverlayWaitDecision 1 1600) -eq 'resend') 'a missing overlay triggers exactly one Ctrl+F resend'
+Assert ((Get-WeixinOverlayWaitDecision 2 200) -eq 'wait') 'the resent Ctrl+F keeps polling for a fresh timeout window'
+Assert ((Get-WeixinOverlayWaitDecision 2 1600) -eq 'give_up') 'overlay wait gives up after the second Ctrl+F times out'
+Assert ((Get-WeixinEntryPathAction 'auto' $true) -eq 'invoke') 'auto prefers the UIA invoke trigger'
+Assert ((Get-WeixinEntryPathAction 'invoke' $true) -eq 'invoke') 'the forced invoke trigger stays on invoke when the entry item is readable'
+Assert ((Get-WeixinEntryPathAction 'keys' $true) -eq 'keys') 'the forced keys trigger stays on keys when the entry item is readable'
+Assert ((Get-WeixinEntryPathAction 'legacy' $true) -eq 'legacy') 'the forced legacy trigger stays on legacy'
+Assert ((Get-WeixinEntryPathAction 'auto' $false) -eq 'legacy') 'a missing entry item falls back to the legacy timing'
+Assert ((Get-WeixinEntryPathAction 'invoke' $false) -eq 'legacy') 'invoke without a readable entry item degrades to legacy'
+Assert ((Get-WeixinEntryPathAction 'keys' $false) -eq 'legacy') 'keys without a readable entry item degrades to legacy'
+Assert ((Get-WeixinOpenNextTrigger 'invoke') -eq 'keys') 'a failed invoke trigger falls back to the keys path'
+Assert ($null -eq (Get-WeixinOpenNextTrigger 'keys')) 'the keys path has no further trigger fallback'
+Assert ($null -eq (Get-WeixinOpenNextTrigger 'legacy')) 'the legacy timing has no trigger fallback'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'invoke' $false) -eq 'keys') 'an invoke wait that found no plugin window switches to the keys path'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'keys' $false) -eq $null) 'a failed keys wait ends the open instead of repeating the same keys path'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'legacy' $false) -eq $null) 'a failed legacy wait ends the open instead of repeating the blind timing'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'invoke' $true) -eq 'invoke') 'a found plugin window completes the invoke path'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'keys' $true) -eq 'keys') 'a found plugin window completes the keys path'
+Assert ((Get-WeixinOpenPathAfterPluginWait 'legacy' $true) -eq 'legacy') 'a found plugin window completes the legacy path'
+# P1-1：面板 HWND 失效后 FromHandle 持续抛异常也不得退化成无休眠死循环——
+# 显然无效的 HWND 必须在超时窗口内有界返回 $null（纯 UIA 调用，不涉及微信）。
+$overlayInvalidStopwatch = [Diagnostics.Stopwatch]::StartNew()
+$overlayInvalidResult = Find-WeixinOverlayEntryItem ([IntPtr]987654321) 200 -PollMilliseconds 20
+$overlayInvalidStopwatch.Stop()
+Assert (
+    ($null -eq $overlayInvalidResult) -and ($overlayInvalidStopwatch.ElapsedMilliseconds -lt 5000)
+) 'an unreadable overlay hwnd returns null from the entry-item search within its bounded window'
+Assert ((Get-WeixinEntryFocusDecision $true 0 50) -eq 'ready') 'an already focused entry item completes the keys path without sending any key'
+Assert ((Get-WeixinEntryFocusDecision $true 1 50) -eq 'ready') 'a focused entry item completes the keys path'
+Assert ((Get-WeixinEntryFocusDecision $false 0 50) -eq 'send_down') 'an unfocused entry item gets its first Down only after the focus check'
+Assert ((Get-WeixinEntryFocusDecision $false 1 50) -eq 'wait') 'a freshly sent Down keeps polling for entry focus'
+Assert ((Get-WeixinEntryFocusDecision $false 0 700) -eq 'OPEN_ENTRY_NOT_FOCUSED') '600 ms without focus and without a sent Down still fails the open'
+Assert ((Get-WeixinEntryFocusDecision $false 1 400) -eq 'resend_down') 'a dropped Down is resent once after 300 ms'
+Assert ((Get-WeixinEntryFocusDecision $false 2 400) -eq 'wait') 'after the resend the entry focus keeps polling'
+Assert ((Get-WeixinEntryFocusDecision $false 2 700) -eq 'OPEN_ENTRY_NOT_FOCUSED') 'an entry item that never takes focus fails the open with a stable code'
+Assert (
+    (Test-WeixinMainProcessWindowIdentity (
+        [pscustomobject]@{Hwnd=[int64]5;ProcessPath='C:\Program Files\Tencent\Weixin\Weixin.exe'}) 100)
+) 'a second visible top-level window of the main process counts as an overlay candidate'
+Assert (
+    -not (Test-WeixinMainProcessWindowIdentity (
+        [pscustomobject]@{Hwnd=[int64]7;ProcessPath='C:\Windows\notepad.exe'}) 100)
+) 'a foreign process window is never an overlay candidate'
+Assert (-not (Test-WeixinMainProcessWindowIdentity $null 100)) 'a missing identity is not an overlay candidate'
+Assert (
+    -not (Test-WeixinMainProcessWindowIdentity (
+        [pscustomobject]@{Hwnd=[int64]9;ProcessPath=''}) 100)
+) 'an identity without a process path is not an overlay candidate'
+$overlayPreferred = Select-WeixinOverlayIdentity @(
+    [pscustomobject]@{Hwnd=[int64]11;ClassName='Qt51514QWindowIcon';ProcessPath='C:\Program Files\Tencent\Weixin\Weixin.exe'},
+    [pscustomobject]@{Hwnd=[int64]12;ClassName='Qt51514QWindowToolSaveBits';ProcessPath='C:\Program Files\Tencent\Weixin\Weixin.exe'}
+)
+Assert (($overlayPreferred.Hwnd -eq 12)) 'the search panel is preferred by its QWindowToolSaveBits class suffix'
+Assert (
+    (Select-WeixinOverlayIdentity @(
+        [pscustomobject]@{Hwnd=[int64]14;ClassName='qt51514qwindowtoolsavebits';ProcessPath='C:\x\Weixin.exe'})).Hwnd -eq 14
+) 'the panel class suffix match tolerates the Qt version prefix casing'
+$overlayFallback = Select-WeixinOverlayIdentity @(
+    [pscustomobject]@{Hwnd=[int64]13;ClassName='SomeOtherWindowClass';ProcessPath='C:\Program Files\Tencent\Weixin\Weixin.exe'}
+)
+Assert (($overlayFallback.Hwnd -eq 13)) 'any new main-process top-level window still works when no panel class matches'
+Assert (($null -eq (Select-WeixinOverlayIdentity @()))) 'an empty overlay candidate list returns no identity'
+
+# ---- Phase 2b：Invoke-LimitedTrustedOpen 的可重试打开错误 ----
+$openRetryEvents=@(); $openRetryCode=$null
+try {
+    [void](Invoke-LimitedTrustedOpen {
+        $script:openRetryEvents += 'open'
+        throw 'OVERLAY_NOT_OPEN'
+    } { $null } 2)
+} catch { $openRetryCode=$_.Exception.Message }
+Assert (($openRetryEvents.Count -eq 2 -and $openRetryCode -eq 'OVERLAY_NOT_OPEN')) 'a retryable open failure runs a second full attempt then rethrows its stable code'
+$fatalOpenRuns=0; $fatalOpenCode=$null
+try {
+    [void](Invoke-LimitedTrustedOpen {
+        $script:fatalOpenRuns++
+        throw 'WX_ACTIVATION_FAILED'
+    } { $null } 2)
+} catch { $fatalOpenCode=$_.Exception.Message }
+Assert (($fatalOpenCode -eq 'WX_ACTIVATION_FAILED' -and $fatalOpenRuns -eq 1)) 'a non-retryable open failure propagates immediately without a second attempt'
+
+# ---- Phase 2b：提交前焦点确认链（脚本块参数化，离线 fake 元素） ----
+$focusAlreadyDiag=@{}; $focusAlreadyCalls=@()
+Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+    { $script:focusAlreadyCalls += 'guard'; $true } $null `
+    { param($el) $script:focusAlreadyCalls += 'getfocus'; $true } `
+    { param($el) $script:focusAlreadyCalls += 'setfocus' } `
+    { param($el) $script:focusAlreadyCalls += 'click' } `
+    -Diagnostics $focusAlreadyDiag -PollMilliseconds 5
+Assert (
+    (($focusAlreadyCalls -join ',') -eq 'guard,getfocus') -and
+    $focusAlreadyDiag.focus_method -eq 'already'
+) 'an already focused searchbox skips every recovery'
+$setFocusDiag=@{}; $setFocusState=@{focused=$false}
+Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+    { $true } $null `
+    { param($el) $script:setFocusState.focused } `
+    { param($el) $script:setFocusState.focused=$true } `
+    { param($el) } `
+    -Diagnostics $setFocusDiag -WaitMilliseconds 100 -PollMilliseconds 5
+Assert (($setFocusDiag.focus_method -eq 'set_focus')) 'UIA SetFocus restores the searchbox keyboard focus'
+$clickFocusDiag=@{}; $clickFocusState=@{focused=$false;clicked=$false}
+Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+    { $true } $null `
+    { param($el) $script:clickFocusState.focused } `
+    { param($el) } `
+    { param($el) $script:clickFocusState.clicked=$true; $script:clickFocusState.focused=$true } `
+    -Diagnostics $clickFocusDiag -WaitMilliseconds 100 -PollMilliseconds 5
+Assert (($clickFocusDiag.focus_method -eq 'click' -and $clickFocusState.clicked)) 'a verified center click is the last focus recovery'
+$chainFailedCode=$null
+try {
+    [void](Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+        { $true } $null `
+        { param($el) $false } `
+        { param($el) } `
+        { param($el) } `
+        -Diagnostics @{} -WaitMilliseconds 100 -PollMilliseconds 5)
+} catch { $chainFailedCode=$_.Exception.Message }
+Assert (($chainFailedCode -eq 'SEARCH_INPUT_FOCUS_FAILED')) 'an unrestorable searchbox focus fails the chain with a stable code'
+$chainLostCode=$null; $chainLostReads=0
+try {
+    [void](Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+        { $false } $null `
+        { param($el) $script:chainLostReads++; $true } `
+        { param($el) } `
+        { param($el) } `
+        -Diagnostics @{})
+} catch { $chainLostCode=$_.Exception.Message }
+Assert (($chainLostCode -eq 'FOREGROUND_LOST' -and $chainLostReads -eq 0)) 'a lost plugin foreground blocks the focus chain before reading the searchbox'
+$chainRestoreState=@{guard=$false;restores=0}; $chainRestoredDiag=@{}
+Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+    { $script:chainRestoreState.guard } `
+    { $script:chainRestoreState.restores++; $script:chainRestoreState.guard=$true; $true } `
+    { param($el) $script:chainRestoreState.guard } `
+    { param($el) } `
+    { param($el) } `
+    -Diagnostics $chainRestoredDiag -PollMilliseconds 5
+Assert (
+    $chainRestoredDiag.focus_method -eq 'already' -and $chainRestoreState.restores -eq 1
+) 'the focus chain restores the plugin foreground once before reading focus'
+$chainClickLostCode=$null
+try {
+    [void](Invoke-WeixinSearchboxFocusChain ([pscustomobject]@{Id='box'}) `
+        { $true } $null `
+        { param($el) $false } `
+        { param($el) } `
+        { param($el) throw 'CLICK_TARGET_LOST' } `
+        -Diagnostics @{} -WaitMilliseconds 100 -PollMilliseconds 5)
+} catch { $chainClickLostCode=$_.Exception.Message }
+Assert (($chainClickLostCode -eq 'SEARCH_INPUT_FOCUS_FAILED')) 'an unverified click target degrades the focus chain to a stable input failure'
+
+# ---- Phase 2b：提交核实判据与兜底 ----
+Assert (((Test-WeixinSearchSubmitted $true $true) -eq $false)) 'a focused searchbox with a present button is not yet submitted'
+Assert ((Test-WeixinSearchSubmitted $false $true)) 'a searchbox that lost keyboard focus is submit evidence'
+Assert ((Test-WeixinSearchSubmitted $true $false)) 'a disappeared search button is submit evidence'
+Assert ((Test-WeixinSearchSubmitted $false $false)) 'a gone searchbox and button count as submitted'
+$submitEnterDiag=@{}; $submitEnterEvents=@()
+$submitEnterMethod = Invoke-WeixinSearchSubmitConfirmed `
+    { $script:submitEnterEvents += 'enter' } `
+    { param($el) $script:submitEnterEvents += 'state'; @{ searchbox_focus=$false; button_present=$true } } `
+    { $script:submitEnterEvents += 'button' } `
+    ([pscustomobject]@{Id='box'}) `
+    -Diagnostics $submitEnterDiag -PollMilliseconds 5
+Assert (
+    ($submitEnterMethod -eq 'enter') -and (($submitEnterEvents -join ',') -eq 'enter,state')
+) 'an immediately confirmed submit keeps only the atomic Enter path'
+$submitFlow=@{entered=0;button=0;submitted=$false}; $submitFlowDiag=@{}
+$submitFlowMethod = Invoke-WeixinSearchSubmitConfirmed `
+    { $script:submitFlow.entered++ } `
+    { param($el) @{ searchbox_focus=$true; button_present=(-not $script:submitFlow.submitted) } } `
+    { $script:submitFlow.button++; $script:submitFlow.submitted=$true } `
+    ([pscustomobject]@{Id='box'}) `
+    -Diagnostics $submitFlowDiag -ConfirmWaitMilliseconds 100 -ButtonRetryWaitMilliseconds 100 -PollMilliseconds 5
+Assert (
+    ($submitFlowMethod -eq 'invoke_button') -and $submitFlow.entered -eq 1 -and $submitFlow.button -eq 1
+) 'an unconfirmed Enter falls back to exactly one search button invoke'
+$submitNoneDiag=@{}; $submitNoneCode=$null
+try {
+    [void](Invoke-WeixinSearchSubmitConfirmed `
+        { } `
+        { param($el) @{ searchbox_focus=$true; button_present=$true } } `
+        $null `
+        ([pscustomobject]@{Id='box'}) `
+        -Diagnostics $submitNoneDiag -ConfirmWaitMilliseconds 100 -PollMilliseconds 5)
+} catch { $submitNoneCode=$_.Exception.Message }
+Assert (($submitNoneCode -eq 'SEARCH_SUBMIT_UNCONFIRMED')) 'a submit that never confirms without a button fallback fails with a stable code'
+$submitRetryDiag=@{}; $submitRetryCode=$null
+try {
+    [void](Invoke-WeixinSearchSubmitConfirmed `
+        { } `
+        { param($el) @{ searchbox_focus=$true; button_present=$true } } `
+        { } `
+        ([pscustomobject]@{Id='box'}) `
+        -Diagnostics $submitRetryDiag -ConfirmWaitMilliseconds 100 -ButtonRetryWaitMilliseconds 100 -PollMilliseconds 5)
+} catch { $submitRetryCode=$_.Exception.Message }
+Assert (($submitRetryCode -eq 'SEARCH_SUBMIT_UNCONFIRMED')) 'a submit that never confirms even after the button invoke fails with a stable code'
+
+# ---- Phase 2b：压测单轮判定（stability-search.ps1 共用） ----
+$stableQuery = New-SearchQuery '测试协会' '秘书长'
+$stableText = ("测试协会 秘书长 联系人 13912345678`r`n全部`r`n文章`r`n账号`r`n更多搜索结果内容用于补足正文长度判定`r`n") * 3
+Assert ((Test-SearchResultReady $stableText $stableQuery '测试协会' '秘书长' $true)) 'the stability sample text is a ready result page'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$true;session_closed=$true;status='captured'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'pass'
+) 'a clean stability round passes'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 1 (
+        [pscustomobject]@{ok=$true;session_closed=$true;status='captured'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'exit_code_nonzero'
+) 'a nonzero exit code fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 $null `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'payload_missing'
+) 'a missing stdout payload fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$false;session_closed=$true;status='captured'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'ok_false'
+) 'a false ok field fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$true;session_closed=$false;status='captured'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'session_not_closed'
+) 'an unclosed session fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$true;session_closed=$true;status='inconclusive'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @()) -eq 'status_not_captured'
+) 'a non-captured status fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$true;session_closed=$true;status='captured'}) `
+        '无正文' $stableQuery '测试协会' '秘书长' @()) -eq 'text_not_ready'
+) 'decrypted text without the query fails the stability round'
+Assert (
+    (Get-WeixinStabilityRoundVerdict 0 (
+        [pscustomobject]@{ok=$true;session_closed=$true;status='captured'}) `
+        $stableText $stableQuery '测试协会' '秘书长' @($stableText)) -eq 'duplicate_text'
+) 'text identical to an earlier round fails the stability round'
 Assert ((Get-RedactedSummary '联系人王承展 18511597486') -notlike '*18511597486*') 'PII redacted from summaries'
 
 $artifactDir = Join-Path ([IO.Path]::GetTempPath()) ('wechat-rpa-test-' + [guid]::NewGuid().ToString('N'))
@@ -994,8 +1250,9 @@ Assert (([regex]::Matches(
     [regex]::Escape('$returnResult = & $returnToResultPage')
 )).Count -eq 5) 'each detail branch uses the shared session return transition'
 $productionStart = $entryText.IndexOf(
-    '$pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 1',
+    '$pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2',
     [StringComparison]::Ordinal)
+Assert ($productionStart -gt 0) 'the formal open entry point keeps its single shared trusted-open call'
 $productionText = $entryText.Substring($productionStart)
 Assert (
     $libText -match '\$usedIndependentDetail = \[int64\]\$current\.Hwnd -ne \[int64\]\$Session\.ListHwnd' -and
@@ -1112,7 +1369,7 @@ $focusedInputIndex = $entryText.IndexOf(
     $productionStart,
     [StringComparison]::Ordinal)
 $freshOpenIndex = $entryText.LastIndexOf(
-    'Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 1',
+    'Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2',
     $focusedInputIndex,
     [StringComparison]::Ordinal)
 $focusCriticalSection = $entryText.Substring(
@@ -1167,9 +1424,69 @@ Assert ($libText -match 'function Test-OrRestoreTrustedForeground') 'foreground 
 Assert (
     ([regex]::Matches(
         $productionText,
-        'Invoke-LimitedTrustedOpen \$openSouyisou \$verifySouyisou 1'
+        'Invoke-LimitedTrustedOpen \$openSouyisou \$verifySouyisou 2'
     )).Count -eq 1
-) 'formal search and collect share exactly one trusted open call'
+) 'formal search and collect share exactly one trusted open call with two full attempts'
+# ---- Phase 2b：入口静态契约（打开状态机 / 提交核实 / 诊断输出） ----
+Assert ($entryText -match 'ESC=0x1B') 'the escape key is mapped for overlay cleanup'
+Assert (
+    $productionText -notmatch "@\('CTRL','F'\) \$mainGuard; Start-Sleep -Milliseconds 400" -and
+    $entryText -match '\$openSouyisou = \{'
+) 'search and collect open through the overlay state machine instead of the blind key timing'
+Assert (
+    $entryText -match '\[ValidateSet\(''auto'',''invoke'',''keys'',''legacy''\)\]\[string\]\$OpenTrigger=''auto'''
+) 'the open trigger mode is selectable for the real-machine A/B'
+Assert (
+    $entryText -match '\$verifySouyisou' -and
+    $entryText -match '\$script:openedSouyisouIdentity'
+) 'the open verify checks the enumerated identity instead of only the foreground'
+Assert (
+    $entryText -match '\$resetSouyisouSession' -and
+    $entryText -match "'OVERLAY_NOT_OPEN'" -and
+    $entryText -match "'OPEN_ENTRY_NOT_FOCUSED'" -and
+    $entryText -match "'SEARCHBOX_NOT_FOUND'" -and
+    $entryText -match "'SEARCH_INPUT_FOCUS_FAILED'" -and
+    $entryText -match "'SEARCH_SUBMIT_UNCONFIRMED'"
+) 'the input retry resets the session and accepts every reopenable open error'
+$openDiagBlock = [regex]::Match($entryText, '(?s)\$openDiagnostics = @\{.*?\r?\n        \}').Value
+$inputDiagBlock = [regex]::Match($entryText, '(?s)\$inputDiagnostics = @\{.*?\r?\n        \}').Value
+Assert (
+    $openDiagBlock -and $openDiagBlock -notmatch '\$query|\$PersonName|\$AssociationName|\$text\b' -and
+    $inputDiagBlock -and $inputDiagBlock -notmatch '\$query|\$PersonName|\$AssociationName|\$text\b'
+) 'open and input diagnostics carry only counters enums and milliseconds'
+Assert (
+    ([regex]::Matches($entryText, '\} \+ \$diagnosticsOutput')).Count -ge 7 -and
+    $entryText -match 'open_diagnostics=\$openDiagnostics' -and
+    $entryText -match 'input_diagnostics=\$inputDiagnostics' -and
+    $entryText -match 'copy_summary=\$copySummary' -and
+    $entryText -match '\$searchCopyDiagnostics' -and
+    $entryText -match '\$detailCopyDiagnostics'
+) 'success outputs and failure artifacts carry open input and copy diagnostics with split copy scopes'
+Assert (
+    $entryText -match '\$waitNewPluginWindow 1200' -and
+    ([regex]::Matches($entryText, '\$waitNewPluginWindow 3000')).Count -eq 2
+) 'the invoke path waits 1200 ms for the plugin window while keys and legacy keep 3000 ms'
+Assert (
+    ([regex]::Matches($entryText, '\$copyFailureCounts = @\{\}')).Count -eq 1
+) 'search wait failure counting reuses the single table referenced by copy_summary'
+Assert (
+    $entryText -match '(?s)if \(-not \$openDiagnostics\.activate_ok\) \{.*?\$requestCloseWindow.*?throw ''SOUYISOU_WINDOW_UNTRUSTED'''
+) 'an activation failure closes the freshly opened plugin window before failing the open'
+Assert (
+    $entryText -match 'Get-WeixinOpenPathAfterPluginWait \$path \(\$null -ne \$newPluginIdentity\)'
+) 'the trigger loop consults the pure next-path decision after every plugin window wait'
+Assert (
+    $entryText -match '\$downSends = 0' -and
+    $entryText -match "'send_down'" -and
+    $entryText -notmatch "& \$send @\('DOWN'\) \$mainGuard\r?\n\s+\$downSends = "
+) 'the keys path checks entry focus first and only sends Down when the entry is unfocused'
+Assert (
+    $entryText -match '(?s)elseif \(\$path -eq ''invoke''\) \{.*?try \{.*?TryGetCurrentPattern.*?\$entryInvokePattern\.Invoke\(\).*?\} catch \{\s*\$path = Get-WeixinOpenNextTrigger \$path; continue'
+) 'the invoke path treats pattern and COM failures as a fallback to the keys path'
+Assert (
+    $entryText -match '\$overlayCandidates \+= \$overlayIdentity' -and
+    $entryText -match 'Select-WeixinOverlayIdentity \$overlayCandidates'
+) 'the overlay finder collects main-process candidates then applies the panel class preference'
 # ---- SendInput 适配层的入口静态契约 ----
 Assert ($entryText -notmatch 'keybd_event|mouse_event') 'entry no longer declares or calls the legacy keybd_event and mouse_event APIs'
 Assert (
@@ -1298,6 +1615,32 @@ Assert ($entryText -match 'phone_type=\$\(if\(\$effectiveJudge\)') 'collect done
 foreach ($diagLine in @($entryText -split '\r?\n' | Where-Object { $_ -match 'wechat_diag\.log' })) {
     Assert ($diagLine -notmatch '\$point\.name|point_name') 'plaintext diag log never carries the locating point name'
 }
+# ---- Phase 2b：压测脚本（开发工具）离线契约 ----
+$stabilityPath = Join-Path $PSScriptRoot 'stability-search.ps1'
+Assert (Test-Path -LiteralPath $stabilityPath) 'the stability harness ships with the offline tests'
+$stabilityTokens=$null; $stabilityErrors=$null
+[void][Management.Automation.Language.Parser]::ParseFile(
+    $stabilityPath,[ref]$stabilityTokens,[ref]$stabilityErrors)
+Assert (($stabilityErrors.Count -eq 0)) "stability harness parses: $($stabilityErrors[0])"
+$stabilityText = Get-Content -LiteralPath $stabilityPath -Encoding UTF8 -Raw
+Assert (
+    -not ($stabilityText -match 'AidWorkAgent\.WechatSouyisouRpa') -and
+    $stabilityText.Contains("'-Command','search','-Execute'") -and
+    $stabilityText.Contains('association-client-cli\scripts\wechat-souyisou.ps1') -and
+    $stabilityText -match 'Get-WeixinStabilityRoundVerdict' -and
+    $stabilityText -match 'Unprotect-EvidenceArtifact'
+) 'the stability harness drives the formal entry without holding the RPA mutex'
+Assert (
+    $stabilityText -match 'ContinueOnFailure' -and
+    $stabilityText -match 'duration_p50_ms' -and
+    $stabilityText -match 'stability-report\.json'
+) 'the stability harness reports per-round verdicts and duration percentiles'
+Assert (
+    $stabilityText.Contains('open_diagnostics = $openDiagnosticsPayload') -and
+    $stabilityText.Contains('input_diagnostics = $inputDiagnosticsPayload') -and
+    $stabilityText.Contains('copy_summary = $copySummaryPayload') -and
+    $stabilityText.Contains("Join-Path `$roundDirectory 'result.json'")
+) 'every stability round records the full diagnostics objects and archives the raw stdout json'
 $cliScriptsDir = Join-Path (Split-Path -Parent $root) 'association-client-cli\scripts'
 foreach ($scriptName in @('wechat-souyisou.ps1','wechat-souyisou-lib.ps1','extract-mobile.ps1')) {
     $rpaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root ('scripts\' + $scriptName))).Hash

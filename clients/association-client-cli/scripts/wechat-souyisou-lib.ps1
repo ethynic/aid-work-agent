@@ -388,14 +388,26 @@ function Invoke-LimitedTrustedOpen {
     param(
         [Parameter(Mandatory)][scriptblock]$OpenAttempt,
         [Parameter(Mandatory)][scriptblock]$Verify,
-        [int]$MaxAttempts = 2
+        [int]$MaxAttempts = 2,
+        # OpenAttempt 抛出的可整体重开错误：记录后重试一次；其余错误直接向上传播。
+        [AllowEmptyCollection()][string[]]$RetryableOpenErrors = @(
+            'OVERLAY_NOT_OPEN','OPEN_ENTRY_NOT_FOCUSED','SOUYISOU_WINDOW_UNTRUSTED'
+        )
     )
     if ($MaxAttempts -lt 1 -or $MaxAttempts -gt 2) { throw 'OPEN_ATTEMPTS_INVALID' }
+    $lastOpenError = $null
     for ($attempt = 0; $attempt -lt $MaxAttempts; $attempt++) {
-        & $OpenAttempt
+        try {
+            & $OpenAttempt
+        } catch {
+            if ($_.Exception.Message -notin $RetryableOpenErrors) { throw }
+            $lastOpenError = $_.Exception.Message
+            continue
+        }
         $identity = & $Verify
         if ($identity) { return $identity }
     }
+    if ($lastOpenError) { throw $lastOpenError }
     throw 'SOUYISOU_WINDOW_UNTRUSTED'
 }
 
@@ -409,7 +421,12 @@ function Invoke-SafeKeyChord {
     )
     if ($ForegroundGuard -and -not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
     $unsent = [int](& $ChordEvent ([string[]]$Keys))
-    if ($unsent -gt 0) { throw "KEY_DELIVERY_INCOMPLETE:$unsent" }
+    if ($unsent -gt 0) {
+        # 数量进 diag 日志；对外只暴露稳定错误码（顶层 catch 依赖 ^[A-Z][A-Z0-9_]+$）。
+        Add-Content -Path (Join-Path ([IO.Path]::GetTempPath()) 'wechat_diag.log') `
+            -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] SendInput partial delivery: unsent=$unsent keys=$($Keys.Count)"
+        throw 'KEY_DELIVERY_INCOMPLETE'
+    }
     if ($Pause) { & $Pause }
 }
 
@@ -455,7 +472,8 @@ function Invoke-WeixinVerifiedClipboardCopy {
             if ($null -eq $RestoreForeground -or -not [bool](& $RestoreForeground) -or -not [bool](& $ForegroundGuard)) {
                 return [pscustomobject]@{ ok=$false; reason='FOREGROUND_LOST'; attempts=$attempt; text=''; sequence=$null }
             }
-            $Diagnostics.foreground_restored = $true
+            # 计数器而非布尔：copy_summary 要报告本次会话累计恢复次数。
+            $Diagnostics.foreground_restored = 1 + [int]$Diagnostics.foreground_restored
         }
         $reason = $null
         try { & $ClearClipboard } catch { $reason = 'CLIPBOARD_CLEAR_FAILED' }
@@ -515,6 +533,236 @@ function Restore-WeixinOriginalClipboard {
         }
     }
     return $false
+}
+
+# ---- 打开搜一搜状态机的「下一步」纯判定（真机探测结论驱动，离线可测） ----
+
+function Get-WeixinOverlayWaitDecision {
+    param(
+        # 本次等待窗口内已发送的 Ctrl+F 次数（1..2）。
+        [ValidateRange(1,2)][int]$CtrlFSendsThisWait,
+        [int]$ElapsedMilliseconds,
+        [ValidateRange(100,10000)][int]$TimeoutMilliseconds = 1500
+    )
+    # 面板 37–181ms 出现，16 次首按 1 次未弹出：首个超时窗口后重发一次，再等一个窗口。
+    if ($ElapsedMilliseconds -lt $TimeoutMilliseconds) { return 'wait' }
+    if ($CtrlFSendsThisWait -ge 2) { return 'give_up' }
+    return 'resend'
+}
+
+function Get-WeixinEntryPathAction {
+    param(
+        [ValidateSet('auto','invoke','keys','legacy')][string]$OpenTrigger,
+        [bool]$EntryItemAvailable
+    )
+    # UIA 读不到入口项时只剩 legacy 时序（此时无法确认键盘焦点，keys 判据也不成立）。
+    if (-not $EntryItemAvailable) { return 'legacy' }
+    if ($OpenTrigger -eq 'auto') { return 'invoke' }
+    return $OpenTrigger
+}
+
+function Get-WeixinOpenNextTrigger {
+    param([ValidateSet('invoke','keys','legacy')][string]$CurrentTrigger)
+    # Qt 的 Invoke 可能只是选中：Invoke 未打开搜一搜时转入 keys；keys/legacy 无回退。
+    if ($CurrentTrigger -eq 'invoke') { return 'keys' }
+    return $null
+}
+
+function Get-WeixinOpenPathAfterPluginWait {
+    param(
+        [ValidateSet('invoke','keys','legacy')][string]$CurrentPath,
+        [bool]$PluginWindowFound
+    )
+    # 等待新插件窗口后的下一步：keys/legacy 未找到必须返回 $null 结束（面板仍在、
+    # 入口项仍聚焦时若重跑同一路径会无限 Down→Enter→等 3s 挂死）；只有 invoke
+    # 未找到才转 keys 再试一次；找到则保持当前路径完成。
+    if ($PluginWindowFound) { return $CurrentPath }
+    if ($CurrentPath -eq 'invoke') { return 'keys' }
+    return $null
+}
+
+function Get-WeixinEntryFocusDecision {
+    param(
+        [bool]$HasKeyboardFocus,
+        [ValidateRange(0,2)][int]$DownSends,
+        [int]$ElapsedMilliseconds,
+        [int]$ResendAfterMilliseconds = 300,
+        [ValidateRange(100,10000)][int]$TimeoutMilliseconds = 600
+    )
+    # 先看焦点再决定发键：UIA Invoke 或面板本身可能已把键盘焦点放到入口项，
+    # 此时再发 Down 会把焦点移到下一行（真机探测：面板出现后约 40ms 内发的
+    # Down 会被丢弃）。未聚焦才发 Down，300ms 未聚焦重发一次，600ms 仍无焦点判失败。
+    if ($HasKeyboardFocus) { return 'ready' }
+    if ($ElapsedMilliseconds -ge $TimeoutMilliseconds) { return 'OPEN_ENTRY_NOT_FOCUSED' }
+    if ($DownSends -lt 1) { return 'send_down' }
+    if ($ElapsedMilliseconds -ge $ResendAfterMilliseconds -and $DownSends -lt 2) {
+        return 'resend_down'
+    }
+    return 'wait'
+}
+
+function Test-WeixinMainProcessWindowIdentity {
+    param([AllowNull()][object]$Identity, [Parameter(Mandatory)][int64]$MainHwnd)
+    # 主进程可见顶层窗口（含主窗口自身与 Qt 搜索面板），路径以 Weixin.exe 结尾即可；
+    # 不按窗口类名收窄，避免微信版本升级面板类名变化时误判。
+    if ($null -eq $Identity) { return $false }
+    if ([int64]$Identity.Hwnd -eq $MainHwnd) { return $true }
+    return (Test-WeixinExecutablePath ([string]$Identity.ProcessPath))
+}
+
+function Select-WeixinOverlayIdentity {
+    param([AllowEmptyCollection()][object[]]$CandidateIdentities)
+    # 面板优先：类名以 QWindowToolSaveBits 结尾（真机 Qt51514QWindowToolSaveBits，
+    # 前缀含 Qt 版本号，不写死前缀）。没有命中再退回任意主进程新窗口，避免微信
+    # 改面板类名时读不到入口项就误走 legacy 向主窗口发键。
+    foreach ($identity in $CandidateIdentities) {
+        if (
+            $null -ne $identity -and
+            ([string]$identity.ClassName).EndsWith(
+                'QWindowToolSaveBits', [StringComparison]::OrdinalIgnoreCase)
+        ) { return $identity }
+    }
+    foreach ($identity in $CandidateIdentities) {
+        if ($null -ne $identity) { return $identity }
+    }
+    return $null
+}
+
+function Test-WeixinSearchSubmitted {
+    # 已提交判据（纯函数）：搜索框失去键盘焦点，或落地页「搜索」按钮消失。
+    param([bool]$SearchBoxHasFocus, [bool]$SubmitButtonPresent)
+    return (-not $SearchBoxHasFocus) -or (-not $SubmitButtonPresent)
+}
+
+function Invoke-WeixinSearchboxFocusChain {
+    param(
+        [AllowNull()][object]$SearchboxElement,
+        # 前台是目标插件窗口则返回 $true
+        [Parameter(Mandatory)][scriptblock]$ForegroundGuard,
+        # 失焦时的一次受限前台恢复；不传或恢复失败按 FOREGROUND_LOST 处理
+        [AllowNull()][scriptblock]$RestoreForeground,
+        # param($element) → 搜索框当前是否持有键盘焦点（控件不可用返回 $false）
+        [Parameter(Mandatory)][scriptblock]$GetElementHasFocus,
+        # param($element) 一次 UIA SetFocus()
+        [Parameter(Mandatory)][scriptblock]$SetElementFocus,
+        # param($element) 带命中核对的中心点击；CLICK_TARGET_LOST 等按焦点链失败处理
+        [Parameter(Mandatory)][scriptblock]$ClickElementCenter,
+        [hashtable]$Diagnostics = @{},
+        [ValidateRange(100,10000)][int]$WaitMilliseconds = 800,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 100
+    )
+    # 提交前焦点确认链：前台 → 已聚焦 → UIA SetFocus → 命中核对点击；全不成立即失败。
+    if (-not [bool](& $ForegroundGuard)) {
+        if (
+            $null -eq $RestoreForeground -or
+            -not [bool](& $RestoreForeground) -or
+            -not [bool](& $ForegroundGuard)
+        ) { throw 'FOREGROUND_LOST' }
+    }
+    if ([bool](& $GetElementHasFocus $SearchboxElement)) {
+        $Diagnostics.focus_method = 'already'
+        return
+    }
+    & $SetElementFocus $SearchboxElement
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $WaitMilliseconds) {
+        if ([bool](& $GetElementHasFocus $SearchboxElement)) {
+            $Diagnostics.focus_method = 'set_focus'
+            return
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    try { & $ClickElementCenter $SearchboxElement } catch {
+        if ($_.Exception.Message -in @('CLICK_TARGET_LOST','MOUSE_DELIVERY_INCOMPLETE')) {
+            throw 'SEARCH_INPUT_FOCUS_FAILED'
+        }
+        throw
+    }
+    $clock.Restart()
+    while ($clock.ElapsedMilliseconds -lt $WaitMilliseconds) {
+        if ([bool](& $GetElementHasFocus $SearchboxElement)) {
+            $Diagnostics.focus_method = 'click'
+            return
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    throw 'SEARCH_INPUT_FOCUS_FAILED'
+}
+
+function Invoke-WeixinSearchSubmitConfirmed {
+    param(
+        # 原子 Enter（前台插件 guard 由调用方封入）
+        [Parameter(Mandatory)][scriptblock]$SubmitChord,
+        # param($element) → @{ searchbox_focus=[bool]; button_present=[bool] }
+        [Parameter(Mandatory)][scriptblock]$GetSubmitState,
+        # Invoke 落地页「搜索」按钮；$null 时超时直接判失败
+        [AllowNull()][scriptblock]$SubmitButtonInvoke,
+        [AllowNull()][object]$SearchboxElement,
+        [hashtable]$Diagnostics = @{},
+        [ValidateRange(100,10000)][int]$ConfirmWaitMilliseconds = 1500,
+        [ValidateRange(100,10000)][int]$ButtonRetryWaitMilliseconds = 3000,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 100
+    )
+    # 提交核实：Enter 后 ≤ConfirmWaitMilliseconds 轮询已提交判据；未提交且按钮仍在时
+    # 用「搜索」按钮 Invoke 再试一次并 ≤ButtonRetryWaitMilliseconds 复核。
+    & $SubmitChord
+    $Diagnostics.submit_method = 'enter'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $ConfirmWaitMilliseconds) {
+        $state = & $GetSubmitState $SearchboxElement
+        $hasBoxFocus = [bool]$state.searchbox_focus
+        $hasButton = [bool]$state.button_present
+        if (Test-WeixinSearchSubmitted $hasBoxFocus $hasButton) {
+            $Diagnostics.submit_confirm_ms = [int]$clock.ElapsedMilliseconds
+            return 'enter'
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    if (-not $SubmitButtonInvoke) { throw 'SEARCH_SUBMIT_UNCONFIRMED' }
+    & $SubmitButtonInvoke
+    $Diagnostics.submit_method = 'invoke_button'
+    $clock.Restart()
+    while ($clock.ElapsedMilliseconds -lt $ButtonRetryWaitMilliseconds) {
+        $state = & $GetSubmitState $SearchboxElement
+        $hasBoxFocus = [bool]$state.searchbox_focus
+        $hasButton = [bool]$state.button_present
+        if (Test-WeixinSearchSubmitted $hasBoxFocus $hasButton) {
+            $Diagnostics.submit_confirm_ms = [int]$clock.ElapsedMilliseconds
+            return 'invoke_button'
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    throw 'SEARCH_SUBMIT_UNCONFIRMED'
+}
+
+function Get-WeixinStabilityRoundVerdict {
+    param(
+        [int]$ExitCode,
+        [AllowNull()][object]$Payload,
+        [AllowNull()][string]$PlainText,
+        [string]$Query,
+        [AllowNull()][string]$AssociationName,
+        [AllowNull()][string]$PersonName,
+        [AllowNull()][AllowEmptyCollection()][object[]]$PreviousTexts
+    )
+    # stability-search.ps1 的单轮判定：退出码、ok、session_closed、status=captured、
+    # 解密正文经 Test-SearchResultReady（含完整查询词）、与既往轮正文互不相同。
+    if ($ExitCode -ne 0) { return 'exit_code_nonzero' }
+    if (-not $Payload) { return 'payload_missing' }
+    if ($Payload.ok -ne $true) { return 'ok_false' }
+    if ($Payload.session_closed -ne $true) { return 'session_not_closed' }
+    if ([string]$Payload.status -ne 'captured') { return 'status_not_captured' }
+    $plainResultText = [string]$PlainText
+    if (-not (Test-SearchResultReady `
+        $plainResultText $Query $AssociationName $PersonName $true)) {
+        return 'text_not_ready'
+    }
+    foreach ($previous in @($PreviousTexts)) {
+        if ([string]::Equals([string]$previous, [string]$PlainText, [StringComparison]::Ordinal)) {
+            return 'duplicate_text'
+        }
+    }
+    return 'pass'
 }
 
 function Invoke-WeixinActivation {
@@ -1068,33 +1316,59 @@ function Normalize-WeixinSearchInputText {
     return [regex]::Replace($Text.Trim(), '[\s\u3000]+', ' ')
 }
 
+function Find-WeixinSearchboxElement {
+    param(
+        [Parameter(Mandatory)][IntPtr]$PluginHwnd,
+        [ValidateRange(100,10000)][int]$WaitMilliseconds = 3000,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 100
+    )
+    # ≤WaitMilliseconds 轮询等搜索框渲染：优先 autoId weixin-search-input（真机探测），
+    # 找不到再按「合法矩形 Edit」规则兜底（落地页唯一）。UIA 树可能晚于窗口出现。
+    # Windows PowerShell 5.1（.NET Framework 4.x）没有 [double]::IsFinite，用
+    # Width/Height>0 + 左上顶<+∞ 判合法矩形（NaN 与任何值比较均为 false，自动排除）。
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $root = $null
+        try { $root = [Windows.Automation.AutomationElement]::FromHandle($PluginHwnd) } catch {}
+        if ($null -ne $root) {
+            $nodes = $root.FindAll(
+                [Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.Condition]::TrueCondition)
+            $fallback = $null
+            foreach ($node in $nodes) {
+                try {
+                    $current = $node.Current
+                    if ([string]$current.ControlType.ProgrammaticName.Replace('ControlType.','') -ne 'Edit') { continue }
+                    if ([string]$current.AutomationId -eq 'weixin-search-input') { return $node }
+                    $b = $current.BoundingRectangle
+                    if (
+                        $null -eq $fallback -and
+                        [double]$b.Width -gt 0 -and [double]$b.Height -gt 0 -and
+                        [double]$b.Left -lt [double]::PositiveInfinity -and
+                        [double]$b.Top -lt [double]::PositiveInfinity
+                    ) { $fallback = $node }
+                } catch { continue }
+            }
+            if ($null -ne $fallback) { return $fallback }
+        }
+        if ($clock.ElapsedMilliseconds -ge $WaitMilliseconds) { return $null }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+}
+
 function Invoke-WeixinSouyisouSetValueAndReadback {
     param(
         [Parameter(Mandatory)][IntPtr]$PluginHwnd,
-        [Parameter(Mandatory)][string]$Query
+        [Parameter(Mandatory)][string]$Query,
+        [ValidateRange(100,10000)][int]$FindWaitMilliseconds = 3000,
+        [ValidateRange(100,10000)][int]$ReadbackWaitMilliseconds = 1500,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 100
     )
-    # UIA 原生写搜一搜搜索框：枚举插件窗找到合法矩形 Edit（搜索框，落地页唯一），
-    # ValuePattern.SetValue 写入查询并返回读回文本（供上层比对）。不依赖窗口前台/键盘焦点/剪贴板。
-    # Windows PowerShell 5.1（.NET Framework 4.x）没有 [double]::IsFinite，用
-    # Width/Height>0 + 左上顶<+∞ 判合法矩形（NaN 与任何值比较均为 false，自动排除）。
-    $root = [Windows.Automation.AutomationElement]::FromHandle($PluginHwnd)
-    if ($null -eq $root) { throw 'UIA_ROOT_UNAVAILABLE' }
-    $nodes = $root.FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.Condition]::TrueCondition)
-    $target = $null
-    foreach ($node in $nodes) {
-        try {
-            $current = $node.Current
-            if ([string]$current.ControlType.ProgrammaticName.Replace('ControlType.','') -ne 'Edit') { continue }
-            $b = $current.BoundingRectangle
-            if ([double]$b.Width -gt 0 -and [double]$b.Height -gt 0 -and
-                [double]$b.Left -lt [double]::PositiveInfinity -and
-                [double]$b.Top -lt [double]::PositiveInfinity) {
-                $target = $node; break
-            }
-        } catch { continue }
-    }
+    # UIA 原生写搜一搜搜索框：轮询等控件渲染（autoId 优先，合法矩形 Edit 兜底），
+    # ValuePattern.SetValue 写入查询后 ≤ReadbackWaitMilliseconds 轮询读回一致；
+    # 不再固定睡 200ms。返回元素与读回结果，供提交前焦点链复用同一「活」元素。
+    # SetValue 不依赖窗口前台/键盘焦点（实测：TAB 移走焦点后仍写入成功）。
+    $target = Find-WeixinSearchboxElement $PluginHwnd $FindWaitMilliseconds $PollMilliseconds
     if ($null -eq $target) { throw 'SEARCHBOX_NOT_FOUND' }
     $vp = $null
     if (-not $target.TryGetCurrentPattern(
@@ -1102,36 +1376,160 @@ function Invoke-WeixinSouyisouSetValueAndReadback {
         throw 'SEARCHBOX_VALUE_PATTERN_UNAVAILABLE'
     }
     $vp.SetValue($Query)
-    Start-Sleep -Milliseconds 200
-    return [string]$vp.Current.Value
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $value = [string]$vp.Current.Value
+    while ($clock.ElapsedMilliseconds -lt $ReadbackWaitMilliseconds) {
+        if ([string]::Equals(
+            (Normalize-WeixinSearchInputText $value),
+            (Normalize-WeixinSearchInputText $Query),
+            [StringComparison]::Ordinal)) {
+            return [pscustomobject]@{ element=$target; value=$value; readback_matched=$true }
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+        $value = [string]$vp.Current.Value
+    }
+    return [pscustomobject]@{ element=$target; value=$value; readback_matched=$false }
+}
+
+function Find-WeixinOverlayEntryItem {
+    param(
+        [Parameter(Mandatory)][IntPtr]$OverlayHwnd,
+        [ValidateRange(100,10000)][int]$WaitMilliseconds = 1500,
+        [ValidateRange(5,500)][int]$PollMilliseconds = 20
+    )
+    # 面板 UIA：找 name「搜索网络结果」的 ListItem（真机探测：mmui::XTableCell，
+    # 支持 Invoke+SelectionItem）。面板树晚于窗口出现，≤WaitMilliseconds 轮询；
+    # 读不到返回 $null，由打开状态机退回 legacy 时序。
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            $root = [Windows.Automation.AutomationElement]::FromHandle($OverlayHwnd)
+            if ($null -ne $root) {
+                $nodes = $root.FindAll(
+                    [Windows.Automation.TreeScope]::Descendants,
+                    [Windows.Automation.Condition]::TrueCondition)
+                foreach ($node in $nodes) {
+                    try {
+                        $current = $node.Current
+                        if ([string]$current.Name -ne '搜索网络结果') { continue }
+                        if ([string]$current.ControlType.ProgrammaticName.Replace('ControlType.','') -ne 'ListItem') { continue }
+                        return $node
+                    } catch { continue }
+                }
+            }
+        } catch {}
+        # 每轮都必须执行超时判断与休眠：面板失焦即收起后 HWND 失效会让
+        # FromHandle 持续抛异常，catch 里 continue 会退化成无休眠死循环。
+        if ($clock.ElapsedMilliseconds -ge $WaitMilliseconds) { return $null }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+}
+
+function Find-WeixinSubmitButton {
+    param([Parameter(Mandatory)][IntPtr]$PluginHwnd)
+    # 落地页「搜索」按钮（name=搜索、带 InvokePattern；真机探测）。读不到返回 $null。
+    try {
+        $root = [Windows.Automation.AutomationElement]::FromHandle($PluginHwnd)
+        if ($null -eq $root) { return $null }
+        $nodes = $root.FindAll(
+            [Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.Condition]::TrueCondition)
+        foreach ($node in $nodes) {
+            try {
+                $current = $node.Current
+                if ([string]$current.Name -ne '搜索') { continue }
+                if ([string]$current.ControlType.ProgrammaticName.Replace('ControlType.','') -ne 'Button') { continue }
+                $pattern = $null
+                if (-not $node.TryGetCurrentPattern(
+                    [Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { continue }
+                return $node
+            } catch { continue }
+        }
+    } catch {}
+    return $null
+}
+
+function Invoke-WeixinSubmitButton {
+    param([Parameter(Mandatory)][IntPtr]$PluginHwnd)
+    # Invoke「搜索」按钮；按钮不存在或不可 Invoke 返回 $false。
+    $button = Find-WeixinSubmitButton $PluginHwnd
+    if ($null -eq $button) { return $false }
+    $pattern = $null
+    if (-not $button.TryGetCurrentPattern(
+        [Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { return $false }
+    $pattern.Invoke()
+    return $true
+}
+
+function Invoke-WeixinSearchboxElementClick {
+    param(
+        [Parameter(Mandatory)][object]$SearchboxElement,
+        [Parameter(Mandatory)][IntPtr]$PluginHwnd,
+        [Parameter(Mandatory)][scriptblock]$PluginGuard
+    )
+    # 搜索框中心带命中核对的一次成对点击；点击后的焦点核对由调用方轮询完成。
+    # UIA BoundingRectangle 是物理坐标（线程已固定 Per-Monitor V2）。
+    $b = $SearchboxElement.Current.BoundingRectangle
+    if ([double]$b.Width -le 0 -or [double]$b.Height -le 0) { throw 'SEARCHBOX_RECT_INVALID' }
+    $x = [int]([double]$b.Left + [double]$b.Width / 2)
+    $y = [int]([double]$b.Top + [double]$b.Height / 2)
+    if (-not [WechatSouyisouWin32]::SetCursorPos($x,$y)) { throw 'MOUSE_POSITION_FAILED' }
+    Start-Sleep -Milliseconds 100
+    $hitGuard = {
+        $cursor = New-Object WechatSouyisouWin32+POINT
+        if (
+            -not [WechatSouyisouWin32]::GetCursorPos([ref]$cursor) -or
+            $cursor.X -ne $x -or $cursor.Y -ne $y
+        ) { return $false }
+        $hitRoot = [WechatSouyisouWin32]::GetAncestor(
+            [WechatSouyisouWin32]::WindowFromPoint($cursor),2)
+        return ($hitRoot -eq $PluginHwnd) -and [bool](& $PluginGuard)
+    }
+    Invoke-SafeMouseClick { [WechatSouyisouWin32]::SendLeftClick() } $hitGuard
 }
 
 function Invoke-VerifiedWeixinUaSearchSubmission {
     param(
         [Parameter(Mandatory)][string]$Query,
         [Parameter(Mandatory)][scriptblock]$ForegroundGuard,
+        [AllowNull()][scriptblock]$RestoreForeground,
+        # 写入并返回 @{ element=…; value=…; readback_matched=… }；找不到搜索框抛 SEARCHBOX_NOT_FOUND。
         [Parameter(Mandatory)][scriptblock]$WriteAndReadback,
+        # param($element) → 搜索框是否持有键盘焦点（控件不可用返回 $false）
+        [Parameter(Mandatory)][scriptblock]$GetElementHasFocus,
+        # param($element) 一次 UIA SetFocus()
+        [Parameter(Mandatory)][scriptblock]$SetElementFocus,
+        # param($element) 带命中核对的中心点击
+        [Parameter(Mandatory)][scriptblock]$ClickElementCenter,
+        # 原子 Enter（前台插件 guard 由调用方封入）
         [AllowNull()][scriptblock]$SubmitChord,
+        # Invoke 落地页「搜索」按钮；$null 时提交核实失败不再兜底
+        [AllowNull()][scriptblock]$SubmitButtonInvoke,
+        # param($element) → @{ searchbox_focus=[bool]; button_present=[bool] }
+        [Parameter(Mandatory)][scriptblock]$GetSubmitState,
         [bool]$Submit = $true,
-        [hashtable]$Diagnostics = @{}
+        [hashtable]$Diagnostics = @{ readback_matched=$false }
     )
+    # 一次输入尝试：SetValue+逐字读回 → 提交前焦点确认链 → 原子 Enter → 提交核实
+    # （未确认且按钮仍在时 Invoke「搜索」按钮兜底一次）。
     try {
         $Diagnostics.readback_matched = $false
-        # SetValue 不依赖窗口前台/键盘焦点（实测：TAB 移走焦点后仍写入成功），故写入前不查前台，
-        # 避免搜一搜窗前台漂走时被误判 INPUT_FOCUS_LOST 触发无谓重开——这正是改用 SetValue 的意义。
-        $actual = [string](& $WriteAndReadback)
-        $Diagnostics.readback_matched = [string]::Equals(
-            (Normalize-WeixinSearchInputText $actual),
-            (Normalize-WeixinSearchInputText $Query),
-            [StringComparison]::Ordinal
-        )
+        $writeClock = [Diagnostics.Stopwatch]::StartNew()
+        $written = & $WriteAndReadback
+        $Diagnostics.readback_matched = [bool]$written.readback_matched
         if (-not $Diagnostics.readback_matched) {
             throw 'SEARCH_INPUT_READBACK_MISMATCH'
         }
+        $Diagnostics.set_value_ms = [int]$writeClock.ElapsedMilliseconds
         if ($Submit -and $SubmitChord) {
-            # 提交（回车）需要窗口前台：显式查一次，INPUT_FOCUS_LOST 由上层重开兜底。
-            if (-not (& $ForegroundGuard)) { throw 'INPUT_FOCUS_LOST' }
-            & $SubmitChord
+            # 提交前焦点确认链（前台恢复 → SetFocus → 命中核对点击）。
+            Invoke-WeixinSearchboxFocusChain $written.element `
+                $ForegroundGuard $RestoreForeground `
+                $GetElementHasFocus $SetElementFocus $ClickElementCenter `
+                -Diagnostics $Diagnostics
+            $Diagnostics.submit_method = Invoke-WeixinSearchSubmitConfirmed `
+                $SubmitChord $GetSubmitState $SubmitButtonInvoke $written.element `
+                -Diagnostics $Diagnostics
         }
         return [pscustomobject]@{
             input_verified=$true; submitted=[bool]($Submit -and $SubmitChord)
@@ -1139,7 +1537,10 @@ function Invoke-VerifiedWeixinUaSearchSubmission {
         }
     } catch {
         if ($_.Exception.Message -in @(
-            'SEARCH_INPUT_READBACK_MISMATCH', 'INPUT_FOCUS_LOST'
+            'SEARCH_INPUT_READBACK_MISMATCH','SEARCHBOX_NOT_FOUND',
+            'SEARCHBOX_VALUE_PATTERN_UNAVAILABLE','SEARCH_INPUT_FOCUS_FAILED',
+            'SEARCH_SUBMIT_UNCONFIRMED','FOREGROUND_LOST','CLICK_TARGET_LOST',
+            'MOUSE_DELIVERY_INCOMPLETE','UIA_ROOT_UNAVAILABLE','SEARCHBOX_RECT_INVALID'
         )) { throw }
         throw 'SEARCH_INPUT_FOCUS_FAILED'
     }
