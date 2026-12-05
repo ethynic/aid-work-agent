@@ -586,12 +586,14 @@ function Get-WeixinEntryFocusDecision {
         [bool]$HasKeyboardFocus,
         [ValidateRange(0,2)][int]$DownSends,
         [int]$ElapsedMilliseconds,
-        [int]$ResendAfterMilliseconds = 300,
-        [ValidateRange(100,10000)][int]$TimeoutMilliseconds = 600
+        [ValidateRange(50,10000)][int]$ResendAfterMilliseconds = 600,
+        [ValidateRange(100,30000)][int]$TimeoutMilliseconds = 1200
     )
     # 先看焦点再决定发键：UIA Invoke 或面板本身可能已把键盘焦点放到入口项，
     # 此时再发 Down 会把焦点移到下一行（真机探测：面板出现后约 40ms 内发的
-    # Down 会被丢弃）。未聚焦才发 Down，300ms 未聚焦重发一次，600ms 仍无焦点判失败。
+    # Down 会被丢弃，但也可能被延迟处理——首拍后等满 600ms 再决定是否重发，
+    # 避免「首拍延迟处理 + 重发也被处理」把焦点推到第二行）。
+    # 600ms 未聚焦重发一次，1200ms 仍无焦点判失败。
     if ($HasKeyboardFocus) { return 'ready' }
     if ($ElapsedMilliseconds -ge $TimeoutMilliseconds) { return 'OPEN_ENTRY_NOT_FOCUSED' }
     if ($DownSends -lt 1) { return 'send_down' }
@@ -599,6 +601,22 @@ function Get-WeixinEntryFocusDecision {
         return 'resend_down'
     }
     return 'wait'
+}
+
+function Test-WeixinSameProcessForeground {
+    param(
+        [Parameter(Mandatory)][int64]$ForegroundHwnd,
+        [Parameter(Mandatory)][uint32]$TargetProcessId,
+        # param($hwnd) → 前台窗口的进程 id（取不到返回 $null）
+        [Parameter(Mandatory)][scriptblock]$GetWindowProcessId
+    )
+    # 面板阶段守卫：前台窗口属于微信主进程即为真。面板弹出后前台可能切到
+    # 面板窗口（真机压测第 1 轮即因前台=面板被「前台==主窗口」守卫误判），
+    # 因此面板阶段的 Ctrl+F/Down/Enter/Esc 都按进程判定而非按主窗口句柄。
+    $foregroundPid = & $GetWindowProcessId $ForegroundHwnd
+    return (
+        $null -ne $foregroundPid -and [uint32]$foregroundPid -eq $TargetProcessId
+    )
 }
 
 function Test-WeixinMainProcessWindowIdentity {

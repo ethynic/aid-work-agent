@@ -273,17 +273,44 @@ public static class WechatSouyisouWin32 {
         $stage = 'activate'
         $activated = & $activateWindow ([int64]$main.Hwnd)
         if (-not $activated) { throw 'WX_ACTIVATION_FAILED' }
+        # 进程信息按 pid 缓存：真机 58 个可见窗口逐个 Get-Process -Id 约 640ms（约
+        # 11ms/窗口），[Diagnostics.Process]::GetProcessById + 缓存后热态整轮「枚举+识别」
+        # ≤100ms。取不到的 pid（已退出/无权限）缓存为不可用，避免每轮重复探测。
+        $script:weixinProcessInfoCache = @{}
+        function Get-WeixinCachedProcessInfo([uint32]$ProcessId) {
+            if ($script:weixinProcessInfoCache.ContainsKey($ProcessId)) {
+                return $script:weixinProcessInfoCache[$ProcessId]
+            }
+            $cachedInfo = $null
+            try {
+                $cachedProcess = [Diagnostics.Process]::GetProcessById([int]$ProcessId)
+                $cachedPath = $null
+                try { $cachedPath = $cachedProcess.MainModule.FileName } catch {}
+                if ($cachedPath) {
+                    $cachedInfo = [pscustomobject]@{
+                        Name=[string]$cachedProcess.ProcessName; Path=[string]$cachedPath
+                    }
+                }
+            } catch {}
+            if ($null -eq $cachedInfo) {
+                $cachedInfo = [pscustomobject]@{ Name=$null; Path=$null }
+            }
+            $script:weixinProcessInfoCache[$ProcessId] = $cachedInfo
+            return $cachedInfo
+        }
         function Get-WindowIdentityByHwnd([int64]$Hwnd) {
             if (-not [WechatSouyisouWin32]::IsWindow([IntPtr]$Hwnd)) { return $null }
             $currentPid = [uint32]0
             [void][WechatSouyisouWin32]::GetWindowThreadProcessId([IntPtr]$Hwnd,[ref]$currentPid)
-            try { $currentProcess = Get-Process -Id $currentPid -ErrorAction Stop } catch { return $null }
+            # ProcessId/ProcessPath 走同一份 pid 缓存；返回结构与语义不变。
+            $currentProcessInfo = Get-WeixinCachedProcessInfo $currentPid
+            $currentProcessPath = if ($currentProcessInfo) { $currentProcessInfo.Path } else { $null }
             $currentClass = New-Object Text.StringBuilder 256
             $currentTitle = New-Object Text.StringBuilder 256
             [void][WechatSouyisouWin32]::GetClassName([IntPtr]$Hwnd,$currentClass,$currentClass.Capacity)
             [void][WechatSouyisouWin32]::GetWindowText([IntPtr]$Hwnd,$currentTitle,$currentTitle.Capacity)
             [pscustomobject]@{
-                Hwnd=$Hwnd; ProcessPath=$currentProcess.Path
+                Hwnd=$Hwnd; ProcessPath=$currentProcessPath
                 ProcessId=[uint32]$currentPid
                 ClassName=$currentClass.ToString(); Title=$currentTitle.ToString()
             }
@@ -411,27 +438,43 @@ public static class WechatSouyisouWin32 {
         $virtualKeyMap = @{CTRL=0x11;ALT=0x12;TAB=0x09;ESC=0x1B;F=0x46;DOWN=0x28;LEFT=0x25;ENTER=0x0D;A=0x41;C=0x43;V=0x56;W=0x57}
         $mainGuard = { [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$main.Hwnd }
         $send = { param($ks,$guard) Invoke-SafeKeyChord $ks { param($chordKeys) [WechatSouyisouWin32]::SendKeyChord([uint16[]]@($chordKeys | ForEach-Object { $virtualKeyMap[$_] })) } {Start-Sleep -Milliseconds 40} $guard }
-        # Esc 的前台守卫放宽到「主窗口或搜索面板」：面板弹出后前台可能在面板上，
-        # 此时仍要把 Esc 送达面板收起，避免残留面板影响下一次尝试。
-        $escGuard = {
-            $escForegroundHwnd = [WechatSouyisouWin32]::GetForegroundWindow().ToInt64()
-            $escForegroundHwnd -eq [int64]$main.Hwnd -or
-                $escForegroundHwnd -eq [int64]$script:openedOverlayHwnd
+        # 面板阶段守卫：前台属于微信主进程即为真（面板弹出后前台可能切到面板窗口，
+        # 真机压测第 1 轮即因前台=面板被「前台==主窗口」守卫误判 FOREGROUND_LOST）。
+        # 面板阶段的 Ctrl+F/Down/Enter/Esc 全部用它；主窗口激活判断仍用 $mainGuard。
+        $getWindowPid = {
+            param($hwnd)
+            $guardPid = [uint32]0
+            if ([WechatSouyisouWin32]::GetWindowThreadProcessId([IntPtr]$hwnd,[ref]$guardPid)) {
+                return $guardPid
+            }
+            return $null
+        }
+        $mainProcessId = & $getWindowPid ([int64]$main.Hwnd)
+        $mainProcessGuard = {
+            Test-WeixinSameProcessForeground `
+                ([WechatSouyisouWin32]::GetForegroundWindow().ToInt64()) `
+                $mainProcessId $getWindowPid
         }
         $enumVisibleWindows = {
-            # 当前可见顶层窗口快照（与启动枚举同一方式），供打开状态机识别新窗口。
+            # 当前微信相关可见顶层窗口快照（EnumWindows 一次遍历；进程信息按 pid 缓存，
+            # 只保留 Weixin/WeChatAppEx 的窗口，显著缩短打开状态机的每轮识别耗时）。
             $script:visibleWindowSnapshot = @()
             [WechatSouyisouWin32]::EnumWindows({
                 param($h,$unused)
                 if ([WechatSouyisouWin32]::IsWindowVisible($h)) {
                     $windowProcessId = [uint32]0
                     [void][WechatSouyisouWin32]::GetWindowThreadProcessId($h,[ref]$windowProcessId)
-                    try {
-                        $p = Get-Process -Id $windowProcessId -ErrorAction Stop
+                    $processInfo = Get-WeixinCachedProcessInfo $windowProcessId
+                    if (
+                        $null -ne $processInfo -and (
+                            [string]$processInfo.Name -eq 'Weixin' -or
+                            [string]$processInfo.Name -eq 'WeChatAppEx'
+                        )
+                    ) {
                         $script:visibleWindowSnapshot += [pscustomobject]@{
-                            Hwnd=$h.ToInt64(); ProcessPath=$p.Path
+                            Hwnd=$h.ToInt64(); ProcessPath=$processInfo.Path
                         }
-                    } catch {}
+                    }
                 }; return $true
             },[IntPtr]::Zero) | Out-Null
             return $script:visibleWindowSnapshot
@@ -482,6 +525,7 @@ public static class WechatSouyisouWin32 {
         $openDiagnostics = @{
             trigger_mode=[string]$OpenTrigger; path=$null; ctrlf_sends=0
             overlay_ms=$null; entry_ms=$null; plugin_ms=$null; activate_ok=$false
+            panel_foreground=$false
         }
         $openSouyisou = {
             # 步骤 0：主窗口前台守卫；恢复一次失败即放弃（主窗口不在时无法打开搜一搜）。
@@ -495,7 +539,7 @@ public static class WechatSouyisouWin32 {
                 [void]$beforeHwnds.Add([int64]$visible.Hwnd)
             }
             # 步骤 2-3：原子 Ctrl+F → ≤1500ms 轮询面板；未出现重发一次再等 1500ms。
-            & $send @('CTRL','F') $mainGuard
+            & $send @('CTRL','F') $mainProcessGuard
             $openDiagnostics.ctrlf_sends++
             $waitSends = 1
             $overlayIdentity = $null
@@ -507,7 +551,7 @@ public static class WechatSouyisouWin32 {
                     $waitSends $overlayClock.ElapsedMilliseconds
                 if ($overlayDecision -eq 'give_up') { throw 'OVERLAY_NOT_OPEN' }
                 if ($overlayDecision -eq 'resend') {
-                    & $send @('CTRL','F') $mainGuard
+                    & $send @('CTRL','F') $mainProcessGuard
                     $openDiagnostics.ctrlf_sends++; $waitSends++
                     $overlayClock.Restart()
                     continue
@@ -526,13 +570,17 @@ public static class WechatSouyisouWin32 {
             while ($true) {
                 if ($path -eq 'legacy') {
                     # 最后手段：沿用已验证的 Down→250ms→Enter 时序，仍以新插件窗口为完成条件。
-                    & $send @('DOWN') $mainGuard; Start-Sleep -Milliseconds 250
-                    & $send @('ENTER') $mainGuard
+                    $openDiagnostics.panel_foreground = (
+                        [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$overlayIdentity.Hwnd)
+                    & $send @('DOWN') $mainProcessGuard; Start-Sleep -Milliseconds 250
+                    & $send @('ENTER') $mainProcessGuard
                     $openDiagnostics.path = 'legacy'
                     $newPluginIdentity = & $waitNewPluginWindow 3000
                 } elseif ($path -eq 'invoke') {
                     # Qt 的 Invoke 可能只是选中，且面板在步骤 4 与 5 之间失焦收起时
                     # 元素会失效抛 COM 异常：任何异常都视为 invoke 路径未生效，转 keys。
+                    $openDiagnostics.panel_foreground = (
+                        [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$overlayIdentity.Hwnd)
                     try {
                         $entryInvokePattern = $null
                         if (-not $entryItem.TryGetCurrentPattern(
@@ -550,7 +598,9 @@ public static class WechatSouyisouWin32 {
                 } else {
                     # 步骤 5b keys：先确认入口项是否已持有键盘焦点（Invoke/面板本身可能
                     # 已把焦点放到入口项，此时发 Down 会把焦点移到下一行），未聚焦才发
-                    # Down，300ms 未聚焦重发一次；聚焦后才发原子 Enter。
+                    # Down，600ms 未聚焦重发一次；聚焦后才发原子 Enter。
+                    $openDiagnostics.panel_foreground = (
+                        [WechatSouyisouWin32]::GetForegroundWindow().ToInt64() -eq [int64]$overlayIdentity.Hwnd)
                     $downSends = 0
                     $focusClock = [Diagnostics.Stopwatch]::StartNew()
                     while ($true) {
@@ -560,11 +610,11 @@ public static class WechatSouyisouWin32 {
                             $entryHasFocus $downSends $focusClock.ElapsedMilliseconds
                         if ($focusDecision -eq 'ready') { break }
                         if ($focusDecision -eq 'OPEN_ENTRY_NOT_FOCUSED') {
-                            try { & $send @('ESC') $escGuard } catch {}
+                            try { & $send @('ESC') $mainProcessGuard } catch {}
                             throw 'OPEN_ENTRY_NOT_FOCUSED'
                         }
                         if ($focusDecision -eq 'send_down' -or $focusDecision -eq 'resend_down') {
-                            & $send @('DOWN') $mainGuard
+                            & $send @('DOWN') $mainProcessGuard
                             $downSends++
                             continue
                         }
@@ -572,7 +622,7 @@ public static class WechatSouyisouWin32 {
                     }
                     $openDiagnostics.entry_ms =
                         [int]$openDiagnostics.entry_ms + [int]$focusClock.ElapsedMilliseconds
-                    & $send @('ENTER') $mainGuard
+                    & $send @('ENTER') $mainProcessGuard
                     $openDiagnostics.path = 'keys'
                     $newPluginIdentity = & $waitNewPluginWindow 3000
                 }
@@ -586,7 +636,7 @@ public static class WechatSouyisouWin32 {
             $openDiagnostics.plugin_ms = [int]$pluginClock.ElapsedMilliseconds
             if (-not $newPluginIdentity) {
                 # 步骤 6 失败：面板仍可见则 Esc 收起，避免残留面板影响下一次尝试。
-                try { & $send @('ESC') $escGuard } catch {}
+                try { & $send @('ESC') $mainProcessGuard } catch {}
                 throw 'SOUYISOU_WINDOW_UNTRUSTED'
             }
             # 步骤 7：显式激活新插件窗口并 ≤1000ms 确认前台（前台漂移由激活兜住）。
@@ -633,6 +683,8 @@ public static class WechatSouyisouWin32 {
             Get-TrustedForegroundIdentity -RequirePlugin
         }
                 & $assertWorkBudget 90000
+        # 打开阶段（状态机 + LimitedTrustedOpen）的失败要报 stage=open，不再沿用 activate。
+        $stage = 'open'
         $pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2
         $pluginHwnd = [IntPtr]$pluginIdentity.Hwnd
         $windowSession = New-WeixinWindowSession ([int64]$main.Hwnd) `
@@ -701,7 +753,7 @@ public static class WechatSouyisouWin32 {
                 [bool]([WechatSouyisouWin32]::IsWindow([IntPtr]$script:openedOverlayHwnd)) -and
                 [bool]([WechatSouyisouWin32]::IsWindowVisible([IntPtr]$script:openedOverlayHwnd))
             ) {
-                & $send @('ESC') $escGuard
+                & $send @('ESC') $mainProcessGuard
             }
             $script:openedSouyisouIdentity = $null
             $script:openedOverlayHwnd = [int64]0

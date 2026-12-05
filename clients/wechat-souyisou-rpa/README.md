@@ -40,15 +40,19 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 `-SearchReadyTimeoutMilliseconds 10000..60000` 调整；超时返回
 `SEARCH_RESULTS_TIMEOUT`，并由 finally 关闭本次搜一搜会话。
 打开搜一搜走状态机（可用 `-OpenTrigger auto|invoke|keys|legacy` 选择触发路径，默认
-`auto`）：主窗口确认前台后发原子 `Ctrl+F`，以「主进程新顶层窗口出现」为面板就绪信号
-（≤1500ms 轮询，未出现重发一次，仍无返回 `OVERLAY_NOT_OPEN`）；面板按窗口枚举识别、
-不依赖前台。UIA 读到「搜索网络结果」入口项时优先 `InvokePattern.Invoke()`（≤1200ms 内
+`auto`）：确认前台属于微信主进程后发原子 `Ctrl+F`（面板弹出后前台可能切到面板窗口，
+面板阶段的 Ctrl+F/Down/Enter/Esc 都以「前台属于主进程」为守卫而非要求前台==主窗口，
+`open_diagnostics.panel_foreground` 记录触发时前台是否为面板），以「主进程新顶层窗口
+出现」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无返回 `OVERLAY_NOT_OPEN`）；
+面板按窗口枚举识别、不依赖前台，且优先类名以 `QWindowToolSaveBits` 结尾的窗口。
+UIA 读到「搜索网络结果」入口项时优先 `InvokePattern.Invoke()`（≤1200ms 内
 未出现新可信插件窗口转 keys），keys 路径确认入口项持有键盘焦点（未聚焦才发 `Down`，
-300ms 未
-聚焦重发一次，仍无则 `Esc` 收面板并返回 `OPEN_ENTRY_NOT_FOCUSED`）再发原子 `Enter`；
+600ms 未聚焦重发一次，仍无则 `Esc` 收面板并返回 `OPEN_ENTRY_NOT_FOCUSED`）再发原子 `Enter`；
 UIA 读不到入口项时保留 `Down → 250ms → Enter` 的 legacy 时序。两条触发路径都以「新的
 可信插件窗口出现」为完成条件，新窗口按窗口枚举识别（不依赖前台），随后显式激活并
-≤1000ms 确认前台；整体由 `Invoke-LimitedTrustedOpen` 允许两次完整尝试。
+≤1000ms 确认前台；整体由 `Invoke-LimitedTrustedOpen` 允许两次完整尝试。窗口快照的
+进程信息按 pid 缓存（`[Diagnostics.Process]::GetProcessById`），只保留 Weixin/WeChatAppEx
+的可见窗口，避免逐窗口 `Get-Process -Id` 拖慢面板识别。
 输入提交：轮询等搜索框渲染（优先 autoId `weixin-search-input`），`ValuePattern.SetValue`
 写入后轮询读回一致（不再固定睡 200ms）；提交前确认插件前台并核对搜索框持有键盘焦点
 （依次 UIA `SetFocus`、带命中核对的中心点击兜底，均失败返回 `SEARCH_INPUT_FOCUS_FAILED`）；

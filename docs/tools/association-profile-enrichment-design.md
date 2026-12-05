@@ -732,9 +732,13 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
   `WECHAT_HANDOFF_FAILED` 全部移除），窗口激活与焦点确认收敛到 PowerShell 脚本自身。
 
 **Phase 2b（打开/提交状态机 + 压测）**：
-- 打开搜一搜状态机：主窗口确认前台 → 原子 `Ctrl+F` → 以「主进程新顶层窗口」为面板就绪信号
-  （≤1500ms 轮询，未出现重发一次，仍无 `OVERLAY_NOT_OPEN`）→ UIA 入口项「搜索网络结果」
-  `Invoke` 优先、keys 路径（确认入口项键盘焦点，未聚焦才发 `Down`，300ms 未聚焦重发一次）兜底、
+- 打开搜一搜状态机：主窗口确认前台 → 原子 `Ctrl+F`（面板阶段的 Ctrl+F/Down/Enter/Esc 以
+  「前台属于主进程」为守卫而非前台==主窗口——真机压测第 1 轮面板自身成为前台曾被误判
+  `FOREGROUND_LOST`；`open_diagnostics.panel_foreground` 记录触发时前台是否为面板）→ 以
+  「主进程新顶层窗口」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无 `OVERLAY_NOT_OPEN`；
+  窗口快照进程信息按 pid 缓存并只保留 Weixin/WeChatAppEx，优先 `QWindowToolSaveBits` 类名
+  后缀）→ UIA 入口项「搜索网络结果」
+  `Invoke` 优先、keys 路径（确认入口项键盘焦点，未聚焦才发 `Down`，600ms 未聚焦重发一次）兜底、
   legacy（`Down→250ms→Enter`）为 UIA 读不到入口项时的最后手段 → 新可信插件窗口按窗口
   枚举识别（不依赖前台）→ 显式激活并 ≤1000ms 确认前台。`-OpenTrigger auto|invoke|keys|legacy`
   供真机 A/B；`Invoke-LimitedTrustedOpen` 允许两次完整尝试，可重试打开错误记录后重开。

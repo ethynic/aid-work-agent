@@ -858,11 +858,13 @@ Assert (
 Assert ((Get-WeixinEntryFocusDecision $true 0 50) -eq 'ready') 'an already focused entry item completes the keys path without sending any key'
 Assert ((Get-WeixinEntryFocusDecision $true 1 50) -eq 'ready') 'a focused entry item completes the keys path'
 Assert ((Get-WeixinEntryFocusDecision $false 0 50) -eq 'send_down') 'an unfocused entry item gets its first Down only after the focus check'
-Assert ((Get-WeixinEntryFocusDecision $false 1 50) -eq 'wait') 'a freshly sent Down keeps polling for entry focus'
-Assert ((Get-WeixinEntryFocusDecision $false 0 700) -eq 'OPEN_ENTRY_NOT_FOCUSED') '600 ms without focus and without a sent Down still fails the open'
-Assert ((Get-WeixinEntryFocusDecision $false 1 400) -eq 'resend_down') 'a dropped Down is resent once after 300 ms'
+Assert ((Get-WeixinEntryFocusDecision $false 0 1300) -eq 'OPEN_ENTRY_NOT_FOCUSED') '1200 ms without focus fails the open even before any Down'
+Assert ((Get-WeixinEntryFocusDecision $false 1 50) -eq 'wait') 'a freshly sent Down keeps polling for the full 600 ms window'
+Assert ((Get-WeixinEntryFocusDecision $false 1 400) -eq 'wait') 'an early focus check never resends before the 600 ms window'
+Assert ((Get-WeixinEntryFocusDecision $false 1 700) -eq 'resend_down') 'a still unfocused entry gets exactly one Down resend after 600 ms'
 Assert ((Get-WeixinEntryFocusDecision $false 2 400) -eq 'wait') 'after the resend the entry focus keeps polling'
-Assert ((Get-WeixinEntryFocusDecision $false 2 700) -eq 'OPEN_ENTRY_NOT_FOCUSED') 'an entry item that never takes focus fails the open with a stable code'
+Assert ((Get-WeixinEntryFocusDecision $false 2 700) -eq 'wait') 'after the resend the entry focus polls until the 1200 ms deadline'
+Assert ((Get-WeixinEntryFocusDecision $false 2 1300) -eq 'OPEN_ENTRY_NOT_FOCUSED') 'an entry item that never takes focus fails the open with a stable code'
 Assert (
     (Test-WeixinMainProcessWindowIdentity (
         [pscustomobject]@{Hwnd=[int64]5;ProcessPath='C:\Program Files\Tencent\Weixin\Weixin.exe'}) 100)
@@ -890,6 +892,15 @@ $overlayFallback = Select-WeixinOverlayIdentity @(
 )
 Assert (($overlayFallback.Hwnd -eq 13)) 'any new main-process top-level window still works when no panel class matches'
 Assert (($null -eq (Select-WeixinOverlayIdentity @()))) 'an empty overlay candidate list returns no identity'
+Assert (
+    (Test-WeixinSameProcessForeground 5001 77 { param($h) if ($h -eq 5001 -or $h -eq 5002) { [uint32]77 } else { $null } })
+) 'a foreground window of the same process passes the panel phase guard'
+Assert (
+    -not (Test-WeixinSameProcessForeground 5003 77 { param($h) if ($h -eq 5001 -or $h -eq 5002) { [uint32]77 } else { $null } })
+) 'a foreign foreground window fails the panel phase guard'
+Assert (
+    -not (Test-WeixinSameProcessForeground 5003 77 { param($h) $null })
+) 'an unreadable foreground pid fails the panel phase guard'
 
 # ---- Phase 2b：Invoke-LimitedTrustedOpen 的可重试打开错误 ----
 $openRetryEvents=@(); $openRetryCode=$null
@@ -1487,6 +1498,23 @@ Assert (
     $entryText -match '\$overlayCandidates \+= \$overlayIdentity' -and
     $entryText -match 'Select-WeixinOverlayIdentity \$overlayCandidates'
 ) 'the overlay finder collects main-process candidates then applies the panel class preference'
+$openMachineStart = $entryText.IndexOf('$openSouyisou = {', [StringComparison]::Ordinal)
+$openMachineEnd = $entryText.IndexOf('$requestCloseWindow = {', $openMachineStart, [StringComparison]::Ordinal)
+$openMachineText = $entryText.Substring($openMachineStart, $openMachineEnd - $openMachineStart)
+Assert (
+    $openMachineStart -ge 0 -and $openMachineEnd -gt $openMachineStart -and
+    ([regex]::Matches($openMachineText, '& \$send @\([^\r\n]+\$mainGuard')).Count -eq 0 -and
+    ([regex]::Matches($openMachineText, '& \$send @\([^\r\n]+\$mainProcessGuard')).Count -ge 8
+) 'every panel phase key delivery uses the main-process foreground guard instead of the main window guard'
+Assert (
+    $openMachineText -match '\$openDiagnostics\.panel_foreground = \(' -and
+    $entryText -match 'panel_foreground=\$false'
+) 'the open diagnostics record whether the panel held the foreground at trigger time'
+Assert (
+    $entryText -match '\$script:weixinProcessInfoCache = @\{\}' -and
+    $entryText -match 'Get-WeixinCachedProcessInfo' -and
+    $entryText -match '\$processInfo\.Name -eq ''WeChatAppEx'''
+) 'the window snapshot caches process info by pid and filters to the two WeChat processes'
 # ---- SendInput 适配层的入口静态契约 ----
 Assert ($entryText -notmatch 'keybd_event|mouse_event') 'entry no longer declares or calls the legacy keybd_event and mouse_event APIs'
 Assert (
