@@ -209,6 +209,8 @@ export function createBossResumeBatchOperation(
               message = '当前筛选条件没有符合的牛人，已停止读取；下方为推荐内容，未读取或打开推荐卡片'
             } else if (result.stop_reason === 'recommendations_boundary') {
               message = `已读取 ${result.resumes.length} 份筛选结果简历，到达推荐内容边界，已停止继续读取`
+            } else if (result.resumes.length === 0 && result.failures.length === 0 && result.skipped_by_age) {
+              message = `完成：可见候选人均不符合年龄条件（跳过 ${result.skipped_by_age} 人），未读取简历`
             } else if (result.resumes.length === 0 && result.failures.length > 0) {
               const first = result.failures[0]!
               message = `完成：未能读取任何简历（尝试 ${result.attempted} 张卡片全部失败，第一个失败：${first.name ?? '未知姓名'}—${first.error}）`
@@ -225,7 +227,8 @@ export function createBossResumeBatchOperation(
               const namesSuspect = seamSuspect.map((r) => r.name).join('、')
               message += `；⚠️ ${seamSuspect.length} 份存在可疑拼接接缝（${namesSuspect}）：拼接图内容可能有重复/缺失，请人工核对拼接图`
             }
-            if (result.skipped_by_age) {
+            // 「可见候选人均不符合年龄条件」分支已含跳过数，不重复追加
+            if (result.skipped_by_age && !(result.resumes.length === 0 && result.failures.length === 0)) {
               message += `；点击前按年龄过滤跳过 ${result.skipped_by_age} 人`
             }
             return {

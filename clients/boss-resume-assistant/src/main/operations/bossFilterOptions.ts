@@ -98,12 +98,12 @@ export function createBossFilterOptionsOperation(
               cleanupFacts = retained.facts
               cleanupError = retained.cleanupError
             }
-            const lines = rows.map((r) => `${r.label}：${r.range ? `整数范围${r.range.min}–${r.range.max}岁，上限可设不限（age.max=null）` : r.options.map((o) => o.text).join('、')}`)
+            const lines = rows.map((r) => `${r.label}：${r.range ? `页面控件，本插件已停用设置；年龄筛选在 boss_resume_batch / boss_resume_next 传 age 参数（点击卡片前按卡片年龄匹配）` : r.options.map((o) => o.text).join('、')}`)
             return {
               message: `完成：读取到 ${rows.length} 行筛选条件可选档位`,
               data: {
                 filter_schema_version: 3,
-                supported_fields: ['experience', 'educations', 'salary', 'filters', 'age', 'membership_hint', 'membership_account_ref', 'first_degree_only'],
+                supported_fields: ['experience', 'educations', 'salary', 'filters', 'membership_hint', 'membership_account_ref', 'first_degree_only'],
                 membership: setter.membership,
                 account_ref: setter.accountRef,
                 groups: {

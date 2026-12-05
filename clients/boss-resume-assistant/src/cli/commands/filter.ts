@@ -37,7 +37,8 @@ export async function filterCommand(opts: FilterCommandOptions): Promise<number>
   // 原始参数仍交给 operation（清洗告知与零输入回执由 operation 统一产生）
   const sanitized = sanitizeBossFilterInput(opts)
   console.log('筛选条件:', JSON.stringify(sanitized.input))
-  if (sanitized.hasAnyCondition) {
+  // 合法 age 会在 operation 触达页面前被整体拒绝（无任何鼠标动作），不打印鼠标警示
+  if (sanitized.hasAnyCondition && sanitized.input.age === undefined) {
     console.log('⚠️ 即将通过 Win32 真实鼠标操作筛选面板：请勿移动鼠标，勿遮挡 BOSS 窗口。')
   }
   return runCliOperation(

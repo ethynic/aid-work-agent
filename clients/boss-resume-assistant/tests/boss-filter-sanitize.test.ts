@@ -132,12 +132,13 @@ test('age：非法实际值（超范围/倒序/错误类型/非整数）删除�
     const s = sanitizeBossFilterInput({ age: raw, experience: '5-10年' })
     assert.equal(s.input.age, undefined, `age=${JSON.stringify(raw)} 应整体删除`)
     assert.equal(s.notices.length, 1, `age=${JSON.stringify(raw)} 应告知`)
-    assert.ok(s.notices[0]!.includes('年龄'), `告知应提到年龄：${s.notices[0]}`)
+    assert.equal(s.notices[0], '年龄不在 boss_filter 设置，已忽略；年龄条件请在 boss_resume_batch / boss_resume_next 传 age（16至80岁整数，点击候选人卡片前按卡片年龄匹配）', `age=${JSON.stringify(raw)} 告知应引导到续筛工具，不引导重传 boss_filter 的 age`)
     assert.equal(s.hasAnyCondition, true, '同批有效条件不受影响')
   }
   const reversed = sanitizeBossFilterInput({ age: { min: 30, max: 20 } })
   assert.equal(reversed.input.age, undefined)
   assert.equal(reversed.notices.length, 1)
+  assert.equal(reversed.notices[0], '年龄范围上下限倒置，已忽略；年龄条件请在 boss_resume_batch / boss_resume_next 传 age（下限不得大于上限）')
 })
 
 test('first_degree_only：布尔保留（false 保留）；null 按未填写静默省略并出具证据；其余类型删除并告知', () => {

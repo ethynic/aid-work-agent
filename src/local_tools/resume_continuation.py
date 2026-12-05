@@ -226,6 +226,11 @@ async def prepare_next(kwargs, operation=None):
     canonical = {'continue_from': parent_id, 'limit': limit, 'exclude_names': names,
         'expected_job_name': job.strip(), '_resume_expected_device_id': str(parent['device_id']),
         '_resume_history_version': 2}
+    # 年龄筛选只沿可信历史继承：父调用 arguments_json 的 age 由 BossResumeBatchTool 入参校验产生；
+    # 不读模型传入的 kwargs（boss_resume_next 不向模型开放该参数，Provider 静默传入也会被丢弃）。
+    parent_age = arguments.get('age')
+    if isinstance(parent_age, dict) and parent_age:
+        canonical['age'] = parent_age
     if operation is not None:
         canonical = await operation.owner.complete_phase(branch='resume.next.request', ordinal=operation.ordinal,
             intent=intent, result=canonical)

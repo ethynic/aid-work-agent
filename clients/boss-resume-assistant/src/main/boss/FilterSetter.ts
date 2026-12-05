@@ -139,7 +139,7 @@ export interface SkippedFilter {
   label: string
   options?: string[]
   range?: { min?: number; max?: number | null }
-  reason: 'non_vip' | 'paywall' | 'disabled'
+  reason: 'non_vip' | 'paywall'
 }
 
 export interface FilterApplyResult {
@@ -359,26 +359,18 @@ export class FilterSetter {
     this.observedMembership = observed.status === 'unknown' && effective !== 'unknown'
       ? { status: effective, source: 'user_hint', observed_status: 'unknown', evidence: ['本次用户明确提供会员状态提示；未以推广徽标或标题证明会员'] }
       : observed
-    const skippedFilters: SkippedFilter[] = []
-    if (spec.age !== undefined) {
-      // 页面年龄双端滑块控件易错且易变更，已屏蔽页面拖动操作；年龄筛选改为点击候选人卡片前按列表年龄匹配
-      skippedFilters.push({ label: '年龄', range: spec.age, reason: 'disabled' })
-      spec = { ...spec, age: undefined }
-      if (rows.length === 0 && !resetAfterVipFailure) {
-        const badge = initial.strings.map((s) => FILTER_BADGE_PATTERN.exec(s.trim())).find((m) => m !== null)
-        return { filterCount: badge ? Number(badge[1]) : 0, substitutions: [], appliedRows: [], firstDegreeOnly: false, membership: this.observedMembership, skippedFilters, applied: false }
-      }
-    }
-    const vipRequested = rows.some((r) => filterGroup(r.labelPrefix) === 'vip') || spec.first_degree_only === true
+    const vipRequested = rows.some((r) => filterGroup(r.labelPrefix) === 'vip') || spec.age !== undefined || spec.first_degree_only === true
     if (vipRequested && effective === 'unknown') throw new CodedOperationError('MEMBERSHIP_REQUIRED', '未可靠识别当前BOSS账号是否为VIP，请先询问用户会员状态并传membership_hint；原筛选未清除')
     if (vipRequested && effective === 'vip' && !this.accountKey) throw new CodedOperationError('MEMBERSHIP_REQUIRED', '无法把本次会员状态绑定到可核验的导航头像账号，原筛选未清除，请恢复账号页面后确认')
+    const skippedFilters: SkippedFilter[] = []
     if (effective === 'non_vip') {
       const reason = observed.source === 'paywall' ? 'paywall' as const : 'non_vip' as const
       const vipRows = rows.filter((r) => filterGroup(r.labelPrefix) === 'vip')
       skippedFilters.push(...vipRows.map((r) => ({ label: r.labelPrefix, options: r.options, reason })))
       rows.splice(0, rows.length, ...rows.filter((r) => filterGroup(r.labelPrefix) === 'ordinary'))
+      if (spec.age) skippedFilters.push({ label: '年龄', range: spec.age, reason })
       if (spec.first_degree_only) skippedFilters.push({ label: '只看第一学历', options: ['true'], reason })
-      spec = { ...spec, first_degree_only: spec.first_degree_only === undefined ? undefined : false }
+      spec = { ...spec, age: undefined, first_degree_only: spec.first_degree_only === undefined ? undefined : false }
       if (rows.length === 0 && !resetAfterVipFailure) {
         const badge = initial.strings.map((s) => FILTER_BADGE_PATTERN.exec(s.trim())).find((m) => m !== null)
         return { filterCount: badge ? Number(badge[1]) : 0, substitutions: [], appliedRows: [], firstDegreeOnly: false, membership: this.observedMembership, skippedFilters, applied: false }

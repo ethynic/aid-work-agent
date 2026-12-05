@@ -208,6 +208,19 @@ export function createBossFilterOperation(
       // 插件独立容错：MCP 严格校验与页面动作之前清洗可选筛选值（与 z.preprocess / CLI 命令同规则），
       // 被跳过的请求项出具 filter_evidence（R5：云端核对豁免依据）
       const sanitized = sanitizeBossFilterInput(args)
+      // 页面年龄滑块筛选已停用（改为点击候选人卡片前按卡片年龄匹配）：调用方给出合法 age
+      // 时在连接 Chrome / 触达页面前直接结构化拒绝，不做任何页面动作；
+      // 其余筛选条件一并未执行，由调用方去掉 age 后重试，年龄条件改在续筛工具传。
+      if (sanitized.input.age !== undefined) {
+        const refusal = failResult(randomUUID(), 'INVALID_ARGUMENT',
+          '页面年龄滑块筛选已停用，未改动页面现有筛选；年龄条件请在 boss_resume_batch / boss_resume_next 传 age（点击候选人卡片前按卡片年龄匹配）。其余筛选条件未执行，请去掉 age 后重试',
+          'none', { applied: false })
+        return (ctx.executionReceipt === '1.1'
+          ? attachReceipt1_1(refusal, { step: 'validate_input' })
+          : Promise.resolve(refusal))
+          .then(filterEffect)
+          .then((result) => withFilterInputFacts(result, sanitized))
+      }
       if (!sanitized.hasAnyCondition) {
         const result = zeroInputResult(sanitized)
         // 零输入结构化回执保持既有形态；协商 1.1 时补 step/reason/known_effect
@@ -270,18 +283,10 @@ export function createBossFilterOperation(
           const subNote = result.substitutions
             .map((s) => `${s.row}「${s.requested}」无该档位，已按最接近的「${s.matched}」设置`)
             .join('；')
-          const disabledSkipped = result.skippedFilters.filter((s) => s.reason === 'disabled')
-          const vipSkipped = result.skippedFilters.filter((s) => s.reason !== 'disabled')
-          const disabledNote = disabledSkipped.length > 0 ? `；已屏蔽页面控件筛选：${disabledSkipped.map((s) => s.label).join('、')}（请在读取候选人列表时按年龄匹配过滤）` : ''
-          const skippedNote = vipSkipped.length > 0 ? `；已跳过VIP条件：${vipSkipped.map((s) => s.label).join('、')}（${result.membership.source === 'paywall' ? '当前页面付费拦截已安全关闭' : '本次账号按非VIP处理'}）` : ''
-          const baseMessage = result.applied
-            ? `筛选已应用并校验通过：筛选·${result.filterCount}`
-            : disabledSkipped.length > 0 && vipSkipped.length === 0
-              ? '页面年龄滑块筛选已屏蔽，原筛选保留'
-              : '本次没有可应用的普通条件，原筛选保留'
+          const skippedNote = result.skippedFilters.length > 0 ? `；已跳过VIP条件：${result.skippedFilters.map((s) => s.label).join('、')}（${result.membership.source === 'paywall' ? '当前页面付费拦截已安全关闭' : '本次账号按非VIP处理'}）` : ''
           return {
             message:
-              baseMessage + (subNote ? `；${subNote}` : '') + disabledNote + skippedNote,
+              (result.applied ? `筛选已应用并校验通过：筛选·${result.filterCount}` : '本次没有可应用的普通条件，原筛选保留') + (subNote ? `；${subNote}` : '') + skippedNote,
             data: {
               filter_schema_version: 3,
               operation_recovery: pageFacts('boss_filter', goal, expected, execution),
