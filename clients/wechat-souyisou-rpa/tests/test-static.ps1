@@ -838,7 +838,7 @@ Assert ((Get-WeixinOverlayWaitDecision 1 200) -eq 'wait') 'overlay wait keeps po
 Assert ((Get-WeixinOverlayWaitDecision 1 1600) -eq 'resend') 'a missing overlay triggers exactly one Ctrl+F resend'
 Assert ((Get-WeixinOverlayWaitDecision 2 200) -eq 'wait') 'the resent Ctrl+F keeps polling for a fresh timeout window'
 Assert ((Get-WeixinOverlayWaitDecision 2 1600) -eq 'give_up') 'overlay wait gives up after the second Ctrl+F times out'
-Assert ((Get-WeixinEntryPathAction 'auto' $true) -eq 'invoke') 'auto prefers the UIA invoke trigger'
+Assert ((Get-WeixinEntryPathAction 'auto' $true) -eq 'keys') 'auto uses the keys trigger: on the real machine the entry item Invoke only dismisses the panel'
 Assert ((Get-WeixinEntryPathAction 'invoke' $true) -eq 'invoke') 'the forced invoke trigger stays on invoke when the entry item is readable'
 Assert ((Get-WeixinEntryPathAction 'keys' $true) -eq 'keys') 'the forced keys trigger stays on keys when the entry item is readable'
 Assert ((Get-WeixinEntryPathAction 'legacy' $true) -eq 'legacy') 'the forced legacy trigger stays on legacy'

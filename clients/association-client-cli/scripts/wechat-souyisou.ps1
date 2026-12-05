@@ -12,7 +12,7 @@ param(
     [string]$CliExe,
     [string]$OcrCommand,
     [switch]$DisableOcr,
-    # 打开搜一搜的触发路径：auto=Invoke 优先退 keys；invoke/keys/legacy 强制指定（真机 A/B 用）。
+    # 打开搜一搜的触发路径：auto=keys；invoke/keys/legacy 强制指定（invoke 仅作显式实验选项，真机 4.2.1.10 实测只收起面板、不开页面）。
     [ValidateSet('auto','invoke','keys','legacy')][string]$OpenTrigger='auto',
     [switch]$VerifyInputOnly,
     [string]$ArtifactDirectory = (Join-Path $env:LOCALAPPDATA 'AidWorkAgent\wechat-souyisou-rpa\artifacts'),
@@ -549,8 +549,8 @@ public static class WechatSouyisouWin32 {
             }
         }
         # 打开搜一搜状态机：Ctrl+F → 面板按窗口枚举识别（不依赖前台）→ UIA 入口项触发
-        # （Invoke 优先、keys 兜底、legacy 是 UIA 读不到入口项时的最后手段）→ 新可信插件
-        # 窗口按枚举识别 → 显式激活并确认前台。轮询重发与回退由 lib 纯判定函数驱动。
+        # （默认 keys；invoke 仅显式实验选项，真机 4.2.1.10 实测只收起面板；legacy 是 UIA 读不到入口项时的最后手段）→ 新可信插件
+        # 窗口按枚举识别 → 等前台自然到达，未到再显式激活并确认。轮询重发与回退由 lib 纯判定函数驱动。
         $script:openedOverlayHwnd = [int64]0
         $script:openedSouyisouIdentity = $null
         $openDiagnostics = @{

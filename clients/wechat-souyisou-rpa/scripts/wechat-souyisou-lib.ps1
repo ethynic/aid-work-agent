@@ -555,9 +555,9 @@ function Get-WeixinEntryPathAction {
         [ValidateSet('auto','invoke','keys','legacy')][string]$OpenTrigger,
         [bool]$EntryItemAvailable
     )
-    # UIA 读不到入口项时只剩 legacy 时序（此时无法确认键盘焦点，keys 判据也不成立）。
+    # UIA 读不到入口项时只剩 legacy 时序（此时无法确认键盘焦点，keys 判据也不成立）。真机 4.2.1.10 实测入口项 Invoke 只收起面板、不开页面，auto 直接走 keys，invoke 仅作显式实验选项。
     if (-not $EntryItemAvailable) { return 'legacy' }
-    if ($OpenTrigger -eq 'auto') { return 'invoke' }
+    if ($OpenTrigger -eq 'auto') { return 'keys' }
     return $OpenTrigger
 }
 

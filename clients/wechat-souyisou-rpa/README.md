@@ -45,8 +45,9 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 `open_diagnostics.panel_foreground` 记录触发时前台是否为面板），以「主进程新顶层窗口
 出现」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无返回 `OVERLAY_NOT_OPEN`）；
 面板按窗口枚举识别、不依赖前台，且优先类名以 `QWindowToolSaveBits` 结尾的窗口。
-UIA 读到「搜索网络结果」入口项时优先 `InvokePattern.Invoke()`（≤1200ms 内
-未出现新可信插件窗口转 keys），keys 路径确认入口项持有键盘焦点（未聚焦才发 `Down`，
+UIA 读到「搜索网络结果」入口项时默认走 keys 路径（`-OpenTrigger invoke` 显式指定才用
+`InvokePattern.Invoke()`；真机 4.2.1.10 实测它只收起面板、不开页面，随后返回 `OVERLAY_CLOSED`）。
+keys 路径确认入口项持有键盘焦点（未聚焦才发 `Down`，
 600ms 未聚焦重发一次，仍无则 `Esc` 收面板并返回 `OPEN_ENTRY_NOT_FOCUSED`）再发原子 `Enter`；
 UIA 读不到入口项时保留 `Down → 250ms → Enter` 的 legacy 时序。两条触发路径都以「新的
 可信插件窗口出现」为完成条件，新窗口按窗口枚举识别（不依赖前台），随后显式激活并
