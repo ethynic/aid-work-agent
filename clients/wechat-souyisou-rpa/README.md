@@ -34,17 +34,52 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 
 `search` 只复制并封存结果页。`collect` 使用项目 LLM 时先判断整页列表文字；列表命中后
 直接返回并把来源标记为 `result_page_unbounded`，未命中或不确定才继续打开前 10 条详情。
-提交搜索后不会按固定短等待直接复制：脚本每 500ms 复制一次页面，必须连续两次识别到
-结果页固定栏目才进入取证。默认最多等待 15 秒，可用
+提交搜索后不会按固定短等待直接复制：脚本每 500ms 复制一次页面（组合键由 SendInput
+一次成组投递；复制等待新的剪贴板序号并校验所有者归属，外部进程接管剪贴板时本次文本
+作废），必须连续两次识别到结果页固定栏目才进入取证。默认最多等待 15 秒，可用
 `-SearchReadyTimeoutMilliseconds 10000..60000` 调整；超时返回
 `SEARCH_RESULTS_TIMEOUT`，并由 finally 关闭本次搜一搜会话。
-可信主窗口执行 `Ctrl+F → Down → Enter` 打开新搜一搜会话后直接粘贴并从当前控件回读 query；
-期间不截图、不点击鼠标、不激活窗口。只有规范空白后精确一致且前台仍可信时才提交；首次不一致
-最多再三键重聚焦一次。失败返回稳定输入子码和 `input_verify`，不会把聊天框内容计为有效检索。
-真机诊断可在 `search` 或 `collect` 且带 `-Execute` 时增加 `-VerifyInputOnly`：复用相同键盘聚焦、
-聚焦和回读验证，但绝不按 Enter；成功后关闭插件并恢复主窗口，只报告已验证且未提交。
+打开搜一搜走状态机（可用 `-OpenTrigger auto|invoke|keys|legacy` 选择触发路径，默认
+`auto`）：确认前台属于微信主进程后发原子 `Ctrl+F`（面板弹出后前台可能切到面板窗口，
+面板阶段的 Ctrl+F/Down/Enter/Esc 都以「前台属于主进程」为守卫而非要求前台==主窗口，
+`open_diagnostics.panel_foreground` 记录触发时前台是否为面板），以「主进程新顶层窗口
+出现」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无返回 `OVERLAY_NOT_OPEN`）；
+面板按窗口枚举识别、不依赖前台，且优先类名以 `QWindowToolSaveBits` 结尾的窗口。
+UIA 读到「搜索网络结果」入口项时默认走 keys 路径（`-OpenTrigger invoke` 显式指定才用
+`InvokePattern.Invoke()`；真机 4.2.1.10 实测它只收起面板、不开页面，随后返回 `OVERLAY_CLOSED`）。
+keys 路径确认入口项持有键盘焦点（未聚焦才发 `Down`，
+600ms 未聚焦重发一次，仍无则 `Esc` 收面板并返回 `OPEN_ENTRY_NOT_FOCUSED`）再发原子 `Enter`；
+UIA 读不到入口项时保留 `Down → 250ms → Enter` 的 legacy 时序。两条触发路径都以「新的
+可信插件窗口出现」为完成条件，新窗口按窗口枚举识别（不依赖前台），随后显式激活并
+≤1000ms 确认前台；整体由 `Invoke-LimitedTrustedOpen` 允许两次完整尝试。窗口快照的
+进程信息按 pid 缓存（`[Diagnostics.Process]::GetProcessById`），只保留 Weixin/WeChatAppEx
+的可见窗口，避免逐窗口 `Get-Process -Id` 拖慢面板识别。
+输入提交：轮询等搜索框渲染（优先 autoId `weixin-search-input`），`ValuePattern.SetValue`
+写入后轮询读回一致（不再固定睡 200ms）；提交前确认插件前台并核对搜索框持有键盘焦点
+（依次 UIA `SetFocus`、带命中核对的中心点击兜底，均失败返回 `SEARCH_INPUT_FOCUS_FAILED`）；
+发原子 `Enter` 后按「搜索框失去键盘焦点或落地页『搜索』按钮消失」轮询核实提交（约 1.5s），
+仍未确认且按钮仍在时 `Invoke`「搜索」按钮再试一次，仍不成立返回 `SEARCH_SUBMIT_UNCONFIRMED`。
+可整体重开的失败（回读不一致、`INPUT_FOCUS_LOST`、`OVERLAY_NOT_OPEN`、`OPEN_ENTRY_NOT_FOCUSED`、
+`SEARCHBOX_NOT_FOUND`、`SEARCH_INPUT_FOCUS_FAILED`、`SEARCH_SUBMIT_UNCONFIRMED`）在
+2 次尝试预算内先关闭已打开的插件窗口并 `Esc` 收面板，再走完整打开状态机重试一次。
+真机诊断可在 `search` 或 `collect` 且带 `-Execute` 时增加 `-VerifyInputOnly`：复用相同的
+打开、写入和回读验证，但绝不按 Enter；成功后关闭插件并恢复主窗口，只报告已验证且未提交。
 失败会区分输入回读和前台丢失稳定码；加密 failure artifact 仅记录回读是否匹配，
 不记录 query、剪贴板文本或 OCR。
+成功 JSON 与 failure artifact 均携带 `open_diagnostics`（trigger_mode/path/ctrlf_sends/
+overlay_ms/entry_ms/plugin_ms/activate_ok/focus_restored/focus_ms/natural_fg_ms/hosting）、
+`input_diagnostics`（readback_matched/
+focus_method/set_value_ms/submit_method/submit_confirm_ms）与 `copy_summary`
+（search_wait 失败计数 + foreground_restored 次数），只含计数、布尔、枚举和毫秒，
+不含查询文本。`focus_restored`/`focus_ms` 记录打开阶段主窗口键盘焦点的恢复次数与最后一次
+恢复耗时（无恢复为 null）；`natural_fg_ms` 为步骤 7 从开始到首次前台等于页面窗口的毫秒
+（未自然达到为 null）；`hosting` 为确认前台后页面窗口的承载形态（`docked`=主窗口子窗口 /
+`toplevel`=顶层窗口）。
+打开阶段在每次 `Ctrl+F` 前核实主窗口线程的 Win32 键盘焦点（真机实测：执行过搜索的搜一搜页
+关闭后焦点句柄变 0，前台虽是主窗口但 `Ctrl+F` 不被处理），未持有则按「主窗口根元素 →
+会话列表元素」两级 UIA `SetFocus` 恢复，仍未恢复返回 `WX_MAIN_FOCUS_UNRESTORED`。面板阶段的
+`Down`/`Enter` 发送前都会核实面板窗口仍可见，面板已收起时不再发键并返回 `OVERLAY_CLOSED`。
+这两个错误码均为打开阶段失败，不属于可重开错误。
 结果页整页复制可能包含第 11 条及之后内容，因此 artifact 会明确保留该来源边界，供复核。
 图片/PDF 详情会默认调用项目 PaddleOCR adapter，只截取整页详情中央正文区域的最多 3 个滚动
 视口作为补充证据，避免把左侧其他搜索结果混入当前详情。
@@ -62,21 +97,23 @@ failure artifact 保留具体关闭或主窗口恢复错误码。
 
 `collect` 默认使用 UIA `ClickablePoint` 打开详情。正式线程在读取窗口矩形和 UIA 坐标前声明
 Per-Monitor DPI Aware V2；两者均按物理屏幕坐标处理，所以 150% 缩放不再除以 1.5，也不叠加
-窗口原点，位于副屏的负坐标保持有效。点击前后仍严格复验同一可信前台，并且每个候选只单击一次。
+窗口原点，位于副屏的负坐标保持有效。点击前后仍严格复验同一可信前台；鼠标回退点击与滚轮
+前都会回读光标位置并核对落点最上层窗口的归属，目标不可信时不产生点击，并且每个候选只单击一次。
 有界恢复后没有 UIA 候选，或已检查候选后没有新候选，表示详情枚举自然结束：记录不含正文的
 `uia_candidates_unavailable/no_new_uia_candidate`，由现有状态规则返回 `inconclusive` 并正常清理，
 前台或窗口身份失败仍是致命安全错误。
 
-正式批处理的查询间交接由 Python provider 管理，不修改本脚本的单条 `collect`：上一条明确返回
-`ok=true/session_closed=true` 后，下一条启动前只发送一次 Alt+Tab、等待 1000ms，再由现有脚本
-激活微信主窗口。首条、上一条未启动或清理不确定时不发送；交接失败返回
-`WECHAT_HANDOFF_FAILED` 并停止批次。详见
+正式批处理不再由 Python provider 发送查询间 Alt+Tab 交接键：上一条明确返回
+`ok=true/session_closed=true` 后，下一条直接由脚本激活微信主窗口并重开搜一搜、确认搜索框
+焦点；窗口激活与焦点确认全部收敛在 PowerShell 脚本自身。详见
 [连续查询会话交接记录](../../docs/tools/wechat-rpa-session-handoff.md)。
 
 详情闭环会验证
-点击前台、页面截图变化、详情文本特征、`Alt+Left` 后结果页恢复；非终止路径不发送 `Ctrl+W`。
-详情页当前已有截图变化和详情文本特征校验，但加载等待仍主要受
-`-WaitMilliseconds` 控制；慢网详情的稳定就绪轮询仍属于后续真机强化项。
+点击前台、页面截图变化和详情文本特征；返回结果页统一由共享会话迁移发送 `Ctrl+W` 关闭
+详情（同 HWND 与独立详情 HWND 都走同一迁移，不再使用 `Alt+Left`）。
+详情页当前已有截图变化和详情文本特征校验；详情点击后的加载改为轮询等待（截图哈希变化
+或前台切换到新的可信插件窗口，最长 `max($WaitMilliseconds,4000)`ms），确认打开后的稳定
+等待按分段核对前台，不再中途盲等后直接判失焦。
 当前内置 judge 是确定性预筛选；正式接 LLM Gateway 时可通过
 `-UseProjectLlm` 调用 `scripts/llm_judge.py` 和项目现有 `LLMGateway`，也可用
 `-JudgeCommand <executable>` 接外部单行 JSON judge。模型给出的姓名和手机号仍由
@@ -114,3 +151,19 @@ HWND、进程 basename、窗口类名和标题，不保存完整进程路径，�
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\test-static.ps1
 ```
+
+真机稳定性压测（会操作微信，仅限获得用户授权后运行）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\stability-search.ps1 `
+  -Count 50 [-QueryFile 每行"协会名[|人名]"的文本文件] [-OpenTrigger auto] [-ContinueOnFailure]
+```
+
+每轮启动独立进程走正式入口 `-Command search -Execute`，逐条核对退出码、`ok`、
+`session_closed`、解密正文经 `Test-SearchResultReady`（含完整查询词）且与既往轮正文互不相同；
+缺省查询集为 50 个全国性行业协会名 +「秘书长」，可用 `-QueryFile`（每行
+`协会名[|人名]`，`#` 为注释）覆盖。汇总报告写入 `-ReportDirectory` 下的
+`stability-report.json`：每轮 open path/`ctrlf_sends`/`submit_method`、耗时 p50 与 max、
+失败轮的 `error_code` 与 `stage`、各判据失败计数。缺省遇失败即停，`-ContinueOnFailure`
+跑完并汇总；全部通过才退出码 0。入口自身持有 `Local\AidWorkAgent.WechatSouyisouRpa`
+互斥量，压测期间不可并发其它搜一搜调用；压测脚本自身不持有互斥量。

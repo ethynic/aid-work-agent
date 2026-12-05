@@ -18,15 +18,13 @@ from src.services.association_batch_enrichment import (  # noqa: E402
     parse_association_input,
     write_enrichment_workbook,
 )
-
-_MOBILE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
-
+from src.services.association_profile_extractor import (  # noqa: E402
+    redact_contact_phones,
+)
 
 def _redact_mobiles(text: str) -> str:
-    return _MOBILE_RE.sub(
-        lambda match: f"{match.group()[:3]}****{match.group()[-4:]}",
-        text,
-    )
+    """手机与座机统一脱敏（委托共享工具）。"""
+    return redact_contact_phones(text)
 
 
 def _safe_error_code(exc: Exception) -> str:

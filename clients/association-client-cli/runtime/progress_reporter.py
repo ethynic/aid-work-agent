@@ -8,23 +8,17 @@ NDJSON 进度上报 —— stdout 输出换行分隔的 JSON 事件，供 Electr
 from __future__ import annotations
 
 import json
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-# 手机号脱敏正则
-_MOBILE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+from src.services.association_profile_extractor import redact_contact_phones
 
 
 def _redact_mobiles(text: str) -> str:
-    """手机号脱敏：1xx****xxxx"""
-    if not text:
-        return text
-    return _MOBILE_RE.sub(
-        lambda m: f"{m.group()[:3]}****{m.group()[-4:]}", text
-    )
+    """手机与座机脱敏（手机 1xx****xxxx，座机 区号-****后4位）。"""
+    return redact_contact_phones(text)
 
 
 def _now() -> str:
@@ -221,7 +215,7 @@ class CliProgressReporter:
                     self.gateway.current_stage = "official_profile"
                 elif "微信搜索" in action:
                     self.gateway.current_stage = "wechat_search_leader"
-                elif "微信检索" in action or "手机号" in action:
+                elif "微信检索" in action or "手机号" in action or "联系电话" in action:
                     self.gateway.current_stage = "wechat_mobile"
         else:
             action = message
@@ -237,7 +231,7 @@ class CliProgressReporter:
             step = "official_profile"
         elif "微信搜索" in action:
             step = "wechat_search_leader"
-        elif "微信检索" in action or "微信" in action or "手机号" in action:
+        elif "微信检索" in action or "微信" in action or "手机号" in action or "联系电话" in action:
             step = "wechat_mobile"
 
         emit_progress(

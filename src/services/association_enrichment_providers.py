@@ -16,7 +16,12 @@ from src.services.association_profile_extractor import (
     MOBILE_FIELDS,
     PROFILE_FIELDS,
     _parse_json_object,
+    classify_contact_phone,
     extract_association_profile,
+    extract_landline_candidates,
+    extract_mobile_candidates,
+    normalize_contact_phone,
+    redact_contact_phones,
 )
 from src.services.official_site_browser_collector import (
     collect_official_pages_with_playwright,
@@ -40,7 +45,6 @@ _WECHAT_SESSION_FATAL_CODES = {
     "SOUYISOU_WINDOW_UNTRUSTED",
     "WECHAT_RPA_TIMEOUT",
     "WECHAT_WORK_TIMEOUT",
-    "WECHAT_HANDOFF_FAILED",
 }
 _WECHAT_INPUT_FAILURE_CODES = {
     "SEARCH_INPUT_FOCUS_FAILED",
@@ -53,9 +57,9 @@ _WECHAT_INPUT_FAILURE_CODES = {
 _WECHAT_RPA_TIMEOUT_SECONDS = 600
 # 文心联网采集单题超时：提问+生成+稳定判断最多约 90s，留余量到 180s。
 _WENXIN_COLLECT_TIMEOUT_SECONDS = 180
-# 文心查秘书长手机号的提问模板（仅秘书长手机号快速路径用，
+# 文心查秘书长联系电话的提问模板（仅秘书长手机号快速路径用，
 # 详见 wenxin_search_secretary_mobile）。
-_SECRETARY_MOBILE_QUERY_TMPL = "{association} {name} 联系人手机号"
+_SECRETARY_MOBILE_QUERY_TMPL = "{association} {name} 联系电话 手机号"
 
 
 def _load_stop_flag():
@@ -147,10 +151,7 @@ class ProjectAssociationProviders:
         # 客户端 CLI 传 ProxyLLMGateway 走服务端代理计费。
         self._gateway_override = gateway
         # Provider 在 CLI 单批次/UI 单次运行内创建一次，微信调用由 enricher 串行执行。
-        # 只有上一条明确完成且 session_closed=true，下一条才允许消费一次交接。
-        self._wechat_handoff_ready = False
         self._wechat_query_index = 0
-        self._wechat_handoff_sleep = asyncio.sleep
 
     @property
     def _gateway(self):
@@ -602,7 +603,8 @@ class ProjectAssociationProviders:
         build.spec 把 scripts/*.ps1 打成扁平 _MEIPASS/scripts/（非源码的
         clients/wechat-souyisou-rpa/scripts/ 嵌套结构），故打包后不能照
         self._root 模式解析——照 runtime.powershell_runner.scripts_dir() 做
-        frozen-aware 解析。
+        frozen-aware 解析。dev 态与打包态同源，都指向
+        clients/association-client-cli/scripts/（脚本单源主线，消除两份漂移）。
         """
         import sys
         if getattr(sys, "frozen", False):
@@ -615,7 +617,7 @@ class ProjectAssociationProviders:
         return (
             self._root
             / "clients"
-            / "wechat-souyisou-rpa"
+            / "association-client-cli"
             / "scripts"
             / filename
         )
@@ -734,13 +736,14 @@ class ProjectAssociationProviders:
     async def wenxin_search_secretary_mobile(
         self, association_name: str, secretary_name: str
     ) -> str | None:
-        """文心联网搜秘书长手机号（仅秘书长手机号快速路径）。
+        """文心联网搜秘书长联系电话（仅秘书长快速路径；手机优先，无手机用座机）。
 
-        用 _SECRETARY_MOBILE_QUERY_TMPL 提问，文心回答可能含**多个**手机号
+        用 _SECRETARY_MOBILE_QUERY_TMPL 提问，文心回答可能含**多个**号码
         （协会其他人/办公室座机旁列出的手机），纯正则取第一个会拿错人。
-        改为：正则先圈出候选手机号 → LLM 结合上下文判别哪个确属该秘书长本人
-        （姓名与号码需同段/同条目/明确绑定）→ 只在 LLM 明确绑定时返回。
-        未命中/文心失败/LLM 无法确认均返回 None——由 enricher 落回微信搜一搜兜底。
+        改为：正则先圈出候选手机号与候选座机（传真行剔除）→ LLM 结合上下文
+        判别哪个确属该秘书长本人（优先手机；无本人手机时才接受归属明确的座机）
+        → 只在 LLM 明确绑定时返回。未命中/文心失败/LLM 无法确认均返回 None
+        ——由 enricher 落回微信搜一搜兜底。
         """
         query = _SECRETARY_MOBILE_QUERY_TMPL.format(
             association=association_name, name=secretary_name
@@ -765,16 +768,14 @@ class ProjectAssociationProviders:
                 ),
             )
             return None
-        # 正则仅圈候选：1 开头 11 位，天然排除座机(0开头/带区号)/传真/400/800
-        candidates = list(dict.fromkeys(
-            re.findall(r"(?<!\d)1[3-9]\d{9}(?!\d)", raw)
-        ))
-        if not candidates:
+        mobile_candidates = extract_mobile_candidates(raw)
+        landline_candidates = extract_landline_candidates(raw, skip_fax_lines=True)
+        if not mobile_candidates and not landline_candidates:
             self._audit(
                 association=association_name,
                 stage="秘书长手机号·文心",
                 kind="wenxin_mobile_not_found",
-                summary="回答中无手机号",
+                summary="回答中无手机号或带区号座机",
             )
             return None
         # LLM 判别：回答可能混有多个号码，必须明确绑定到该秘书长本人才返回
@@ -784,13 +785,18 @@ class ProjectAssociationProviders:
                     {
                         "role": "system",
                         "content": (
-                            "下面是文心联网检索到的原文，其中可能包含多个手机号"
+                            "下面是文心联网检索到的原文，其中可能包含多个电话号码"
                             "（可能属于协会其他人、办公室或其他人员）。"
-                            f"请判断哪一个手机号明确属于{association_name}现任秘书长"
-                            f"{secretary_name}本人——姓名与号码需出现在同一段落/同一条目，"
-                            "或有明确的职务绑定表述。"
-                            "只输出JSON：{\"mobile\":\"号码\"}。"
-                            "找不到明确属于该秘书长本人的号码时输出{\"mobile\":null}，"
+                            f"请优先找出明确属于{association_name}现任秘书长"
+                            f"{secretary_name}本人的手机号——姓名与号码需出现在"
+                            "同一段落/同一条目，或有明确的职务绑定表述。"
+                            "没有属于本人的手机号时，才给出明确属于该秘书长本人、"
+                            "其所在部门（秘书处/办公室）或包含秘书长的联系人组的"
+                            "座机（带区号固定电话）。"
+                            "传真、协会总机、其他人的号码一律为 null。"
+                            "只输出JSON：{\"mobile\":\"手机号或null\","
+                            "\"landline\":\"座机或null\"}。"
+                            "mobile/landline 的值必须逐字取自给定候选列表，"
                             "严禁猜测。"
                         ),
                     },
@@ -799,7 +805,8 @@ class ProjectAssociationProviders:
                         "content": (
                             f"协会：{association_name}\n"
                             f"秘书长：{secretary_name}\n"
-                            f"候选手机号：{','.join(candidates)}\n\n"
+                            f"候选手机号：{','.join(mobile_candidates) or '无'}\n"
+                            f"候选座机：{','.join(landline_candidates) or '无'}\n\n"
                             f"检索原文：\n{raw[:4000]}"
                         ),
                     },
@@ -819,16 +826,30 @@ class ProjectAssociationProviders:
         if (
             isinstance(mobile, str)
             and mobile.strip()
-            and mobile.strip() in candidates
+            and mobile.strip() in mobile_candidates
         ):
             mobile = mobile.strip()
             self._audit(
                 association=association_name,
                 stage="秘书长手机号·文心",
                 kind="wenxin_mobile_found",
-                summary=f"{mobile[:3]}****{mobile[-4:]}",  # 脱敏：_audit 不自动脱敏
+                summary=redact_contact_phones(mobile),  # 脱敏：_audit 不自动脱敏
             )
             return mobile
+        landline = parsed.get("landline")
+        if (
+            isinstance(landline, str)
+            and landline.strip()
+            and landline.strip() in landline_candidates
+        ):
+            landline = landline.strip()
+            self._audit(
+                association=association_name,
+                stage="秘书长手机号·文心",
+                kind="wenxin_landline_found",
+                summary=redact_contact_phones(landline),
+            )
+            return landline
         self._audit(
             association=association_name,
             stage="秘书长手机号·文心",
@@ -840,18 +861,6 @@ class ProjectAssociationProviders:
     async def wechat_mobile(
         self, association_name: str, person_name: str, role: str
     ) -> str | None:
-        try:
-            handoff_performed = await self._prepare_wechat_query_handoff()
-        except Exception as exc:
-            self._audit(
-                association=association_name,
-                stage=f"微信搜一搜·{role}",
-                kind="wechat_failed",
-                summary="WECHAT_HANDOFF_FAILED",
-            )
-            raise WechatRpaError(
-                "WECHAT_HANDOFF_FAILED", stage="handoff", session_fatal=True
-            ) from exc
         script = self._wechat_script_path("wechat-souyisou.ps1")
         import sys
 
@@ -866,10 +875,7 @@ class ProjectAssociationProviders:
             stage=f"微信搜一搜·{role}",
             kind="wechat_start",
             summary=f"开始检索 {person_name}",
-            detail={
-                "query_index": self._wechat_query_index + 1,
-                "handoff_performed": handoff_performed,
-            },
+            detail={"query_index": self._wechat_query_index + 1},
         )
         # ps1 collect 正常返回但 status != found（搜一搜焦点丢失/返回空/未匹配
         # 到手机号）时，重试一次——等于重发 Ctrl+F/下/回车 组合键重搜，兜住偶
@@ -901,10 +907,7 @@ class ProjectAssociationProviders:
             # 进过详情(checked>0)说明已尽力搜过，重搜结果一样；not_found 等也不重试。
             if status != "inconclusive" or payload.get("checked") or mobile_attempt > 0:
                 return None
-            # 重试前 alt+tab 把微信切到后台，ps1 打开搜一搜时会 activate 把微信
-            # 重新置顶，重置焦点（用户经验：这样一般能保证焦点落到输入框）。
-            self._send_alt_tab_once()
-            await self._wechat_handoff_sleep(1.0)
+            # 重试时脚本自身重新激活微信主窗口并确认搜索框焦点，不再向未知前台发 Alt+Tab。
             self._audit(
                 association=association_name,
                 stage=f"微信搜一搜·{role}",
@@ -1095,8 +1098,6 @@ class ProjectAssociationProviders:
                 stage=str(payload.get("stage") or "cleanup"),
                 session_fatal=True,
             )
-        # 仅明确成功且确认会话关闭的真实查询，才授权下一条发送一次交接键。
-        self._wechat_handoff_ready = True
         return payload
 
     async def wechat_search_leader_name(
@@ -1107,12 +1108,6 @@ class ProjectAssociationProviders:
         搜 "协会名 秘书长" 等角色词，复制列表文本，让 LLM 解析出姓名。
         搜索完关闭搜一搜窗口。不进详情、不找手机号。
         """
-        try:
-            handoff_performed = await self._prepare_wechat_query_handoff()
-        except Exception as exc:
-            raise WechatRpaError(
-                "WECHAT_HANDOFF_FAILED", stage="handoff", session_fatal=True
-            ) from exc
         script = self._wechat_script_path("wechat-souyisou.ps1")
         import sys
 
@@ -1127,10 +1122,7 @@ class ProjectAssociationProviders:
             stage=f"微信搜领导·{role}",
             kind="wechat_start",
             summary=f"搜索{role}姓名",
-            detail={
-                "query_index": self._wechat_query_index + 1,
-                "handoff_performed": handoff_performed,
-            },
+            detail={"query_index": self._wechat_query_index + 1},
         )
         list_text = ""
         for search_attempt in range(2):
@@ -1194,9 +1186,7 @@ class ProjectAssociationProviders:
             # 搜索列表为空（搜一搜结果没读到/没加载）：重试一次，等于重发
             # Ctrl+F/下/回车 组合键 + 重输 + 重搜。偶发焦点/加载问题靠它兜底。
             if search_attempt == 0:
-                # 重试前 alt+tab 把微信切到后台，ps1 打开搜一搜时 activate 回前台，重置焦点
-                self._send_alt_tab_once()
-                await self._wechat_handoff_sleep(1.0)
+                # 重试时脚本自身重新激活微信主窗口并确认搜索框焦点，不再向未知前台发 Alt+Tab。
                 self._audit(
                     association=association_name,
                     stage=f"微信搜领导·{role}",
@@ -1269,32 +1259,6 @@ class ProjectAssociationProviders:
             return str(data.get("text") or "")
         except Exception:
             return ""
-
-    async def _prepare_wechat_query_handoff(self) -> bool:
-        if not self._wechat_handoff_ready:
-            return False
-        # 先消费资格；发送或等待失败时不得在后续调用再次向未知前台补发。
-        self._wechat_handoff_ready = False
-        self._send_alt_tab_once()
-        await self._wechat_handoff_sleep(1.0)
-        return True
-
-    @staticmethod
-    def _send_alt_tab_once() -> None:
-        if os.name != "nt":
-            raise RuntimeError("WECHAT_HANDOFF_WINDOWS_REQUIRED")
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        vk_menu = 0x12
-        vk_tab = 0x09
-        key_up = 0x0002
-        user32.keybd_event(vk_menu, 0, 0, 0)
-        try:
-            user32.keybd_event(vk_tab, 0, 0, 0)
-            user32.keybd_event(vk_tab, 0, key_up, 0)
-        finally:
-            user32.keybd_event(vk_menu, 0, key_up, 0)
 
     async def _extract_wechat_mobile(
         self,
@@ -1369,21 +1333,30 @@ class ProjectAssociationProviders:
             )
             raise RuntimeError("WECHAT_ARTIFACT_INVALID") from exc
         mobile = evidence.get("mobile") if evidence.get("matched") else None
-        if mobile is not None and not re.fullmatch(r"1[3-9]\d{9}", str(mobile)):
+        if mobile is not None:
+            normalized = normalize_contact_phone(str(mobile))
+            if normalized is None:
+                self._audit(
+                    association=association_name,
+                    stage=f"微信搜一搜·{role}",
+                    kind="wechat_failed",
+                    summary="WECHAT_ARTIFACT_INVALID",
+                )
+                raise RuntimeError("WECHAT_ARTIFACT_INVALID")
             self._audit(
                 association=association_name,
                 stage=f"微信搜一搜·{role}",
-                kind="wechat_failed",
-                summary="WECHAT_ARTIFACT_INVALID",
+                kind="wechat_complete",
+                summary="已完成微信取证",
             )
-            raise RuntimeError("WECHAT_ARTIFACT_INVALID")
+            return normalized
         self._audit(
             association=association_name,
             stage=f"微信搜一搜·{role}",
             kind="wechat_complete",
             summary="已完成微信取证",
         )
-        return str(mobile) if mobile is not None else None
+        return None
 
     async def _audit_wechat_artifact(
         self,

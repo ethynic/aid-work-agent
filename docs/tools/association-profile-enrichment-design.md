@@ -1,5 +1,17 @@
 # 协会官网优先资料补全设计
 
+## 2026-12-04：联系电话手机优先、无手机用带区号座机
+
+官网提取、文心秘书长检索、微信搜一搜 Judge 与批量编排此前每一层都用 `1[3-9]\d{9}` 把座机丢掉。本次改为手机优先、无手机用座机：
+
+1. **统一号码工具**：`association_profile_extractor.py` 与 `wechat-souyisou-lib.ps1` 使用同一条座机正则，只接受带中国大陆区号的固话（`010`/`02x` 要求 8 位主机号，可带分机），标准化为 `区号-主机号[转分机]`；传真、400/800 热线、无区号号码不算。
+2. **归属口径**：座机必须明确关联目标领导本人、其所在部门（秘书处/会员部/办公室）或包含该领导的联系人组，无归属的协会总机不填给领导。
+3. **批量编排**：只有已有手机号才跳过第 4 步；采到座机时继续找手机，最终无手机按 官网 > 微信 > 文心 回填，回填不记 `not_found`。微信搜一搜不因座机早停，列表或详情命中座机只记备选。
+4. **输出**：保持单列，内部 `*_mobile` 字段名不变，Excel 表头改为「联系电话」。
+5. **脚本单源**：开发态改用 `clients/association-client-cli/scripts/`，`clients/wechat-souyisou-rpa/scripts/` 为字节一致副本，由静态测试校验。
+
+验证结果、遗留项与微信搜一搜输入操作可靠性（Phase 2/3，已完成）见[计划文档](../plans/plan-association-contact-reliability.md)。
+
 ## 2026-08-24：官网领导页第一优先 + LLM 逐层导航搜索
 
 秘书长的姓名以**官网为权威来源**（文心大部分正确但存在过期/换届/张冠李戴，
@@ -210,6 +222,9 @@ Electron 客户端取代，见 [协会信息收集客户端设计](association-c
 stderr 不直接进入审计或 Excel，仅记录长度与 SHA-256。
 
 ### 2026-08-05：正式连续查询会话交接
+
+> **已被 2026-12-05 Phase 2 取代（见下）**：Python provider 查询间的 Alt+Tab 交接已整体移除，
+> 窗口激活与焦点确认收敛到 PowerShell 脚本自身；`WECHAT_HANDOFF_FAILED` 错误码已不存在。
 
 正式批次中，同一 `ProjectAssociationProviders` 实例串行承载微信查询序号。仅当上一条 RPA 已实际
 启动并返回 `ok=true/session_closed=true`，下一条启动前发送一次 Alt+Tab、等待 1000ms，再进入原有
@@ -698,3 +713,56 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
 后续真机已确认当前微信版本的 `Ctrl+Tab` 不再切换“文章”。正式 `search/collect` 已删除该快捷键和切换后二次复制，直接使用稳定的“全部”结果列表。
 
 列表文字通过 ready 门禁后直接写入 artifact、交给 Phase 1E5 纯文本 Judge，并作为详情判断基准。文本不可用或 Judge 异常时仍返回 `inconclusive + cleanup`；窗口身份或清理失败仍为会话级错误。
+
+## 2026-12-05：微信搜一搜输入操作可靠性 Phase 2（SendInput 适配层 + 打开/提交状态机）
+
+依据 2026-12-05 只读真机探测结论（微信 4.2.1.10，双屏 200% 缩放，详见
+`docs/plans/plan-association-contact-reliability.md` Phase 2 节），分两轮落地：
+
+**Phase 2a（输入适配层）**：
+- 组合键删除 `keybd_event`/`mouse_event`，改为 `SendInput` 一次成组投递（`BuildChordPlan`/`BuildReleasePlan`
+  纯函数计划按下与逆序抬起）；部分投递只补发已按下键的抬起，不重投快捷键，稳定错误码 `KEY_DELIVERY_INCOMPLETE`。
+- 复制统一走「清空 → 记剪贴板序号基线 → `Ctrl+A`/`Ctrl+C` → 轮询序号推进 → 校验所有者
+  （WeChatAppEx.exe/Weixin.exe）→ 同序号暂时空读继续读」；读取期间序号再推进作废重试一次，
+  外部进程接管即退出（`clipboard_owner_foreign`）；search_wait 与 detail_copy 各持一份诊断。
+- 鼠标回退点击与滚轮前回读光标位置并核对落点最上层窗口归属（`WindowFromPoint`+`GetAncestor`），
+  目标不可信不产生点击；详情点击后改为轮询截图哈希变化/前台切换（≤max(Wait,4000)ms）；
+  详情加载稳定等待分段（≤500ms）核对前台并允许一次受限恢复；剪贴板恢复有限重试。
+- Python provider 删除查询间裸 Alt+Tab（`_send_alt_tab_once`/`_prepare_wechat_query_handoff`/
+  `WECHAT_HANDOFF_FAILED` 全部移除），窗口激活与焦点确认收敛到 PowerShell 脚本自身。
+
+**Phase 2b（打开/提交状态机 + 压测）**：
+- 打开搜一搜状态机：主窗口确认前台 → 原子 `Ctrl+F`（面板阶段的 Ctrl+F/Down/Enter/Esc 以
+  「前台属于主进程」为守卫而非前台==主窗口——真机压测第 1 轮面板自身成为前台曾被误判
+  `FOREGROUND_LOST`；`open_diagnostics.panel_foreground` 记录触发时前台是否为面板）→ 以
+  「主进程新顶层窗口」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无 `OVERLAY_NOT_OPEN`；
+  窗口快照进程信息按 pid 缓存并只保留 Weixin/WeChatAppEx，优先 `QWindowToolSaveBits` 类名
+  后缀）→ 入口项触发默认走 keys 路径（确认入口项键盘焦点，未聚焦才发 `Down`，600ms 未聚焦重发一次）；
+  真机实测对入口项「搜索网络结果」调 `Invoke` 只收起面板、不开页面，`invoke` 仅保留为显式实验选项；
+  legacy（`Down→250ms→Enter`）为 UIA 读不到入口项时的最后手段 → 新可信插件窗口按窗口
+  枚举识别（不依赖前台）→ 先 ≤1s 等前台自然到达，未到再显式激活并确认。`-OpenTrigger auto|invoke|keys|legacy`
+  供真机 A/B（`auto` 即 keys）；`Invoke-LimitedTrustedOpen` 允许两次完整尝试，可重试打开错误记录后重开。
+- 输入与提交：轮询等搜索框渲染（autoId `weixin-search-input` 优先）→ `SetValue` 后轮询逐字读回
+  → 提交前焦点确认链（前台恢复 → 搜索框 `HasKeyboardFocus` → UIA `SetFocus` → 带命中核对的
+  中心点击，均失败 `SEARCH_INPUT_FOCUS_FAILED`）→ 原子 `Enter` → 提交核实（搜索框失焦或
+  「搜索」按钮消失为判据；未确认且按钮仍在时 `Invoke` 按钮兜底一次，仍不成立
+  `SEARCH_SUBMIT_UNCONFIRMED`）。可整体重开的错误在重试前关闭已登记插件窗口并 `Esc` 收面板。
+- 诊断：成功 JSON 与 failure artifact 携带 `open_diagnostics`/`input_diagnostics`/`copy_summary`，
+  只含计数、布尔、枚举和毫秒，不含查询文本。
+- 压测：新增开发工具 `clients/wechat-souyisou-rpa/tests/stability-search.ps1`，走正式入口
+  `-Command search -Execute` 连续跑 50 个不同关键词，单轮判定复用 lib 纯函数
+  `Get-WeixinStabilityRoundVerdict`（退出码/`ok`/`session_closed`/解密正文经
+  `Test-SearchResultReady`/与既往轮正文互不相同），汇总每轮 open path/`ctrlf_sends`/
+  `submit_method`、耗时 p50/max 与失败根因；验收口径为 50/50 通过。
+
+**Phase 2c（压测后修正）与 Phase 3（验收、出包，2026-12-05）**：
+- 连续搜索失败的根因是搜一搜页关闭后主窗口线程的键盘焦点句柄被清空，`Ctrl+F` 不被处理。现在发 `Ctrl+F` 前
+  用 `GetGUIThreadInfo` 核实键盘焦点在主窗口内，不在则对主窗口做一次 UIA `SetFocus()`（根元素，未恢复再试
+  会话列表），800ms 内未恢复以 `WX_MAIN_FOCUS_UNRESTORED` 失败，不在焦点未核实时发键。
+- 搜一搜页偶尔以主窗口子窗口形态（停靠）打开，`EnumWindows` 看不到；新插件窗口改按「顶层窗口 ∪ 主窗口的
+  可见子窗口」枚举。页面刚打开时前台会短暂回落到主窗口，所以先等前台自然到达（≤1s）再显式激活，避免误判
+  `SOUYISOU_WINDOW_UNTRUSTED`。面板阶段的 `Down`/`Enter` 发送前核实面板仍可见（`OVERLAY_CLOSED`）。
+- 结果卡尺寸阈值原按 150% 缩放标定，200% 缩放下结果卡全部被高度上限排除、采集从不打开详情页；改为按
+  搜一搜窗口 DPI ÷ 144 换算（`Select-WeixinUiaResultTargets -SizeScale`）。
+- 真机结果：连续搜索 50/50（每轮核实关键词与复制），最终代码复测 10/10；焦点恢复分支经脚本副本 3/3；
+  详情页采集冒烟通过。已重打 `AssociationClient-1.2.0-win-x64.exe`。未覆盖项见计划文档文末。

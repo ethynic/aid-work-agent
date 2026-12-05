@@ -4,6 +4,7 @@
 > 当前基线：`7f387b9 重构微信搜一搜RPA为UIA定位`
 
 > **状态声明（2026-12-02）**：主线工作已于 2026-08-06 起迁至 `clients/association-client-cli/`（独立客户端 CLI 工程，沿用同套搜一搜脚本）；`clients/wechat-souyisou-rpa/` 目录 2026-08-24 后冻结。后续演进见 `docs/tools/association-profile-enrichment-design.md` 与 git 历史。本文其余内容保留为冻结前的会话交接记录。
+> **状态更新（2026-12-05）**：Python provider 查询间的 Alt+Tab 交接已移除，窗口激活与焦点确认收敛到 PowerShell 脚本自身。
 
 ## 当前结论
 

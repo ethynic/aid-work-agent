@@ -411,7 +411,8 @@ async def test_duplicate_json_field_is_rejected_instead_of_last_value_wins():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mobile", ["185 1159 7486", "185-1159-7486", "185－1159－7486"])
-async def test_mobile_with_common_separators_keeps_verbatim_evidence(mobile):
+async def test_mobile_with_common_separators_normalizes_to_digits(mobile):
+    """联系电话字段里的手机号校验通过后标准化为 11 位纯数字。"""
     quote = f"秘书长王承展 联系电话 {mobile}"
     data = empty_profile()
     data["secretary_general_name"] = {
@@ -424,7 +425,64 @@ async def test_mobile_with_common_separators_keeps_verbatim_evidence(mobile):
         [page(quote)], "www.caapa.org", MockGateway(json.dumps(data, ensure_ascii=False)),
     )
     assert result.status == "success"
-    assert result.profile.secretary_general_mobile == mobile
+    assert result.profile.secretary_general_mobile == "18511597486"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("010-12345678", "010-12345678"),
+        ("（010）1234 5678", "010-12345678"),
+        ("0571-88888888 转 801", "0571-88888888转801"),
+        ("0571-1234567", "0571-1234567"),
+    ],
+)
+async def test_landline_phone_is_accepted_and_normalized(value, expected):
+    """官网采到带区号座机时，联系电话字段按标准化座机保留。"""
+    quote = f"秘书处联系电话 {value}"
+    data = empty_profile()
+    data["secretary_general_name"] = {
+        "value": "王承展", "evidence_quote": quote, "source_url": URL,
+    }
+    data["secretary_general_mobile"] = {
+        "value": value, "evidence_quote": quote, "source_url": URL,
+    }
+    result = await extract_association_profile(
+        [page(quote)], "www.caapa.org", MockGateway(json.dumps(data, ensure_ascii=False)),
+    )
+    assert result.status == "success"
+    assert result.profile.secretary_general_mobile == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value", ["not-a-phone", "12345678", "400-1234567", "021-6666666", "010-1234567"]
+)
+async def test_invalid_contact_phone_still_clears_field_with_format_invalid(value):
+    """既非手机也非合法座机的联系电话仍以 MOBILE_FORMAT_INVALID 置空。"""
+    data = empty_profile()
+    data["secretary_general_mobile"] = {
+        "value": value, "evidence_quote": "联系号码", "source_url": URL,
+    }
+    result = await extract_association_profile(
+        [page("联系号码")], "www.caapa.org", MockGateway(json.dumps(data, ensure_ascii=False)),
+    )
+    assert result.status == "success"
+    assert result.profile.secretary_general_mobile is None
+
+
+def test_prompt_includes_contact_phone_landline_guidance():
+    """提示词包含「手机优先、无手机用带区号座机」指引与传真/总机排除约束。"""
+    prompt = _build_prompt([page("秘书处联系电话 010-12345678。")])
+
+    assert "优先填写该负责人的 11 位手机号" in prompt
+    assert "带区号固定电话" in prompt
+    assert "010-12345678" in prompt
+    assert "不要填写传真号码" in prompt
+    assert "400/800" in prompt
+    assert "没有区号的号码" in prompt
+    assert "协会总机" in prompt
 
 
 @pytest.mark.asyncio

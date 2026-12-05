@@ -315,6 +315,7 @@
 | 20260612-0941 | 文件操作工具集重新设计 v2 | ✅ 已完成开发。拆分为 read/write/edit/cp 四个工具（对齐 Claude Code 命名），删除 file_list 工具，edit 三种编辑模式（replace_string/replace_section/replace_lines）。 | 设计（已清理） | — |
 | 20260518-2228 | Word 客户模板格式参考生成 | ✅ 已完成开发（三智能体流程）。 | [设计](tools/word/word_tool_design.md) | — |
 | 20260518-2229 | Word 模板占位符填充增强（场景一） | ✅ 已完成开发（三智能体流程）。 | [设计](tools/word/word_tool_design.md) | — |
+| 20261204-1020 | 协会客户端联系电话座机降级与微信输入可靠性 | ✅ 已完成开发（2026-12-05）：座机降级与搜一搜输入可靠性，真机搜索 50/50，已重打 1.2.0 安装包 | [设计](tools/association-profile-enrichment-design.md) · [输入规范](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-association-contact-reliability.md) |
 
 ## 渠道集成
 

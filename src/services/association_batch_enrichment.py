@@ -13,7 +13,11 @@ from urllib.parse import urlparse, urlunparse
 
 from openpyxl import Workbook, load_workbook
 
-from src.services.association_profile_extractor import PROFILE_FIELDS
+from src.services.association_profile_extractor import (
+    PROFILE_FIELDS,
+    classify_contact_phone,
+    redact_contact_phones,
+)
 
 
 AUDIT_FIELDS = (
@@ -25,25 +29,30 @@ AUDIT_FIELDS = (
 )
 OUTPUT_FIELDS = ("association_name",) + PROFILE_FIELDS + AUDIT_FIELDS[1:]
 
-# 采集目标联系角色（姓名+手机成对）：秘书长、会员服务相关部门负责人、办公室/综合办负责人。
-# 会长及其他职务不采——聚焦能联系上的实操对接人。每项：(检索/展示角色词, 姓名字段, 手机号字段)。
+# 采集目标联系角色（姓名+联系电话成对，手机优先，无手机用带区号座机）：
+# 秘书长、会员服务相关部门负责人、办公室/综合办负责人。
+# 会长及其他职务不采——聚焦能联系上的实操对接人。每项：(检索/展示角色词, 姓名字段, 联系电话字段)。
 CONTACT_ROLES = (
     ("秘书长", "secretary_general_name", "secretary_general_mobile"),
     ("会员部主任", "member_director_name", "member_director_mobile"),
     ("办公室主任", "office_director_name", "office_director_mobile"),
 )
 
-# Excel 中文表头：非人员基础信息列 + 3 个采集目标联系角色列（姓名+手机）。
+# 座机备选来源优先级：官网 > 微信 > 文心（数字越小优先级越高）。
+_LANDLINE_SOURCE_PRIORITY = {"official": 0, "wechat": 1, "wenxin": 2}
+_LANDLINE_SOURCE_LABELS = {"official": "官网", "wechat": "微信", "wenxin": "文心"}
+
+# Excel 中文表头：非人员基础信息列 + 3 个采集目标联系角色列（姓名+联系电话）。
 _EXCEL_HEADERS: tuple[tuple[str, str | None], ...] = (
     ("客户名称", "association_name"),
     ("主管单位", "supervising_unit"),
     ("单位等级", "organization_level"),
     ("秘书长\n姓名", "secretary_general_name"),
-    ("秘书长\n手机", "secretary_general_mobile"),
+    ("秘书长\n联系电话", "secretary_general_mobile"),
     ("会员服务负责人\n姓名", "member_director_name"),
-    ("会员服务负责人\n手机", "member_director_mobile"),
+    ("会员服务负责人\n联系电话", "member_director_mobile"),
     ("办公室/综合办负责人\n姓名", "office_director_name"),
-    ("办公室/综合办负责人\n手机", "office_director_mobile"),
+    ("办公室/综合办负责人\n联系电话", "office_director_mobile"),
     ("单位地址", "address"),
     ("单位邮箱", "email"),
     ("分支机构数量", "branch_count"),
@@ -58,7 +67,6 @@ _EXCEL_HEADERS: tuple[tuple[str, str | None], ...] = (
 )
 
 ASSOCIATION_COLUMN_NAMES = {"协会名称", "association_name", "association", "单位名称"}
-_MOBILE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 OfficialSiteResolver = Callable[[str], Awaitable[str | None]]
@@ -125,7 +133,7 @@ class AssociationBatchResult(list["AssociationEnrichmentRow"]):
 
 
 def _redact(text: str) -> str:
-    return _MOBILE_RE.sub(lambda match: f"{match.group()[:3]}****{match.group()[-4:]}", text)
+    return redact_contact_phones(text)
 
 
 def _user_stop_requested() -> bool:
@@ -444,24 +452,37 @@ class AssociationBatchEnricher:
 
         for role, name_field, mobile_field in CONTACT_ROLES:
             person_name = row.values.get(name_field)
-            if not person_name or row.values.get(mobile_field):
-                if not person_name:
-                    self._progress(f"[{association_name}] 【4/4】跳过{role}手机号检索（无姓名）")
+            if not person_name:
+                self._progress(f"[{association_name}] 【4/4】跳过{role}手机号检索（无姓名）")
                 continue
-            # 秘书长手机号：先走文心快速路径（公开网更易命中），命中即跳过微信兜底。
-            # 其余角色直接走微信兜底（公开手机号概率低，不值得先文心）。
+            # 手机优先：已有手机号跳过；已有座机（来自官网采集）只记为备选，继续找手机。
+            landline_candidates: dict[str, str] = {}
+            wechat_not_found = False
+            existing_kind = classify_contact_phone(row.values.get(mobile_field))
+            if existing_kind == "mobile":
+                continue
+            if existing_kind == "landline":
+                landline_candidates["official"] = str(row.values[mobile_field])
+                self._progress(f"[{association_name}] 【4/4】官网只采到{role}座机，继续查手机号")
+            # 秘书长手机号：先走文心快速路径（公开网更易命中），命中手机即跳过微信兜底。
+            # 文心只给座机时记为备选继续找手机；其余角色直接走微信兜底（公开手机号概率低）。
             if role == "秘书长" and self._wenxin_secretary_mobile is not None:
                 try:
                     self._progress(f"[{association_name}] 【4/4】正在文心查秘书长（{person_name}）手机号")
                     wenxin_mobile = await self._wenxin_secretary_mobile(
                         association_name, str(person_name)
                     )
-                    if wenxin_mobile:
+                    wenxin_kind = classify_contact_phone(wenxin_mobile)
+                    if wenxin_kind == "mobile":
                         row.values[mobile_field] = str(wenxin_mobile)
                         row.sources.append("wenxin_mobile:秘书长")
                         self._progress(f"[{association_name}] 【4/4】文心查到秘书长手机号，跳过微信")
                         continue
-                    self._progress(f"[{association_name}] 【4/4】文心未查到秘书长手机号，转微信兜底")
+                    if wenxin_kind == "landline":
+                        landline_candidates["wenxin"] = str(wenxin_mobile)
+                        self._progress(f"[{association_name}] 【4/4】文心只查到秘书长座机，转微信找手机号")
+                    else:
+                        self._progress(f"[{association_name}] 【4/4】文心未查到秘书长手机号，转微信兜底")
                 except Exception as exc:
                     self._progress(f"[{association_name}] 【4/4】文心查秘书长手机号失败，转微信兜底：{type(exc).__name__}")
             try:
@@ -469,30 +490,57 @@ class AssociationBatchEnricher:
                 mobile = await self._wechat_mobile(
                     association_name, str(person_name), role
                 )
-                if mobile:
-                    if not _MOBILE_RE.fullmatch(str(mobile)):
-                        row.errors.append(f"wechat:{role}:invalid_mobile")
-                        self._progress(f"[{association_name}] 【4/4】{role}手机号格式无效")
-                    else:
-                        row.values[mobile_field] = str(mobile)
-                        row.sources.append(f"wechat:{role}")
-                        self._progress(f"[{association_name}] 【4/4】{role}手机号检索完成")
+                mobile_kind = classify_contact_phone(mobile) if mobile else None
+                if mobile_kind == "mobile":
+                    row.values[mobile_field] = str(mobile)
+                    row.sources.append(f"wechat:{role}")
+                    self._progress(f"[{association_name}] 【4/4】{role}手机号检索完成")
+                elif mobile_kind == "landline":
+                    landline_candidates["wechat"] = str(mobile)
+                    self._progress(f"[{association_name}] 【4/4】{role}未找到手机号，微信采到座机")
+                elif mobile is None:
+                    # 不立即记 not_found：座机备选也满足「能联系上」，推迟到收尾决定。
+                    wechat_not_found = True
                 else:
-                    row.errors.append(f"wechat:{role}:not_found")
-                    self._progress(f"[{association_name}] 【4/4】{role}手机号未找到")
+                    row.errors.append(f"wechat:{role}:invalid_mobile")
+                    self._progress(f"[{association_name}] 【4/4】{role}手机号格式无效")
             except Exception as exc:
                 error_code = getattr(exc, "error_code", type(exc).__name__)
                 stage = getattr(exc, "stage", "unknown")
                 recovered_mobile = getattr(exc, "recovered_mobile", None)
-                if recovered_mobile and _MOBILE_RE.fullmatch(str(recovered_mobile)):
+                recovered_kind = (
+                    classify_contact_phone(recovered_mobile)
+                    if recovered_mobile else None
+                )
+                if recovered_kind == "mobile":
                     row.values[mobile_field] = str(recovered_mobile)
                     row.sources.append(f"wechat:{role}")
                     self._progress(f"[{association_name}] 【4/4】{role}手机号恢复成功")
+                elif recovered_kind == "landline":
+                    landline_candidates["wechat"] = str(recovered_mobile)
+                    self._progress(f"[{association_name}] 【4/4】{role}未找到手机号，微信采到座机")
                 row.errors.append(f"wechat:{role}:{error_code}:{stage}")
                 self._progress(f"[{association_name}] 【4/4】{role}手机号检索失败：{error_code}:{stage}")
                 if getattr(exc, "session_fatal", False):
                     self._finalize_row(row)
                     raise AssociationBatchAborted(row, exc) from exc
+            # 角色收尾：仍无手机号时回填优先级最高的座机备选（官网 > 微信 > 文心），
+            # 不记 not_found；既无手机也无座机且微信确认没找到才记 not_found。
+            if classify_contact_phone(row.values.get(mobile_field)) != "mobile":
+                if landline_candidates:
+                    best_source = min(
+                        landline_candidates,
+                        key=lambda source: _LANDLINE_SOURCE_PRIORITY[source],
+                    )
+                    row.values[mobile_field] = landline_candidates[best_source]
+                    row.sources.append(f"landline:{best_source}:{role}")
+                    self._progress(
+                        f"[{association_name}] 【4/4】{role}未找到手机号，"
+                        f"使用{_LANDLINE_SOURCE_LABELS[best_source]}座机"
+                    )
+                elif wechat_not_found:
+                    row.errors.append(f"wechat:{role}:not_found")
+                    self._progress(f"[{association_name}] 【4/4】{role}手机号未找到")
 
         self._finalize_row(row)
         return row
