@@ -235,6 +235,8 @@ class RelationItem(BaseModel):
     to_column: str
     relation_type: str = "one_to_many"
     description: str = ""
+    # 来源（manual / inferred）；留空由接口按入口补
+    origin: str = ""
 
 
 class RelationBatch(BaseModel):
@@ -1353,7 +1355,10 @@ async def batch_save_relations(req: RelationBatch, request: Request):
     tenant_id = get_current_tenant_id()
 
     try:
-        relations_data = sanitize_value([r.dict() for r in req.relations], source="data_analysis_api")
+        relations_data = sanitize_value(
+            [{**r.dict(), "origin": r.origin or "inferred"} for r in req.relations],
+            source="data_analysis_api",
+        )
 
         def _save():
             with get_db_connection() as conn:
@@ -1451,7 +1456,12 @@ async def list_relations(request: Request):
                     meta = json.loads(meta)
                 except json.JSONDecodeError:
                     meta = {}
-            return meta.get("relations", [])
+            relations = meta.get("relations", [])
+            # 兼容存量数据：无 origin 的按旧规则推导（relation_type=manual 即手动添加）
+            for relation in relations:
+                if not relation.get("origin"):
+                    relation["origin"] = "manual" if relation.get("relation_type") == "manual" else "inferred"
+            return relations
 
     try:
         relations = await asyncio.to_thread(_list)
@@ -1467,7 +1477,9 @@ async def add_relation(req: RelationItem, request: Request):
     tenant_id = get_current_tenant_id()
 
     try:
-        relation_data = sanitize_value(req.dict(), source="data_analysis_api")
+        relation_data = sanitize_value(
+            {**req.dict(), "origin": req.origin or "manual"}, source="data_analysis_api"
+        )
 
         def _add():
             with get_db_connection() as conn:
