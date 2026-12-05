@@ -67,6 +67,22 @@ public static class WeixinProbeWin32 {
     if (sent == 1) SendInput(1, new[] { events[1] }, size);
     return sent;
  }
+ // KEYEVENTF_UNICODE 事件必须由 C# 构造：INPUT/INPUTUNION/KEYBDINPUT 都是 struct，
+ // PowerShell 对嵌套字段（$ev.u.ki.*）的赋值只改副本，发出的是全零事件。
+ public static INPUT UnicodeKey(ushort scan, bool keyUp) {
+    var ev = new INPUT();
+    ev.type = 1; // INPUT_KEYBOARD
+    ev.u.ki.wVk = 0;
+    ev.u.ki.wScan = scan;
+    ev.u.ki.dwFlags = 0x0004 | (keyUp ? 0x0002u : 0u); // KEYEVENTF_UNICODE [| KEYEVENTF_KEYUP]
+    ev.u.ki.time = 0;
+    ev.u.ki.dwExtraInfo = IntPtr.Zero;
+    return ev;
+ }
+ public static uint SendUnicodeChar(ushort scan) {
+    var events = new[] { UnicodeKey(scan, false), UnicodeKey(scan, true) };
+    return SendInput(2, events, Marshal.SizeOf(typeof(INPUT)));
+ }
 }
 "@)
 }
@@ -186,50 +202,49 @@ function Invoke-WeixinActivation {
     return $false
 }
 
+function Test-WeixinForeground([int64]$Handle) {
+    # 前台守卫：当前系统前台窗口是否为目标窗口。流程内的前台判断统一走这里（便于打桩测试）。
+    return [WeixinProbeWin32]::GetForegroundWindow().ToInt64() -eq $Handle
+}
+
+# 组合键虚拟键表（共享助手）。键表曾缺 C，CTRL+C 实发 vk=0x00（2026-12-04 接收夹具证实）。
+$script:WeixinKeyChordVks = @{ CTRL = 0x11; ALT = 0x12; F = 0x46; V = 0x56; A = 0x41; C = 0x43; DEL = 0x2E; ESC = 0x1B; ENTER = 0x0D; DOWN = 0x28 }
+
 function Send-WeixinKeyChord {
     # 安全组合键：按下前查前台守卫，异常路径逐键 KeyUp
     param([Parameter(Mandatory)][string[]]$Keys, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    $virtualKeyMap = @{ CTRL = 0x11; ALT = 0x12; F = 0x46; V = 0x56; A = 0x41; DEL = 0x2E; ESC = 0x1B; ENTER = 0x0D; DOWN = 0x28 }
     $failure = $null
     $pressedKeys = @()
     try {
-        if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
+        if (-not (& $ForegroundGuard)) { Throw-DriverError 'FOREGROUND_LOST' '微信组合键发送前前台已不是目标窗口' }
         foreach ($key in $Keys) {
             $pressedKeys += $key
-            [WeixinProbeWin32]::keybd_event($virtualKeyMap[$key], 0, 0, [IntPtr]::Zero)
+            [WeixinProbeWin32]::keybd_event($script:WeixinKeyChordVks[$key], 0, 0, [IntPtr]::Zero)
         }
         Start-Sleep -Milliseconds 40
     } catch { $failure = $_ } finally {
         for ($i = $pressedKeys.Count - 1; $i -ge 0; $i--) {
-            [WeixinProbeWin32]::keybd_event($virtualKeyMap[$pressedKeys[$i]], 0, 2, [IntPtr]::Zero)
+            [WeixinProbeWin32]::keybd_event($script:WeixinKeyChordVks[$pressedKeys[$i]], 0, 2, [IntPtr]::Zero)
         }
     }
     if ($failure) { throw $failure }
 }
 
 function Send-WeixinUnicodeChar {
-    # 逐字输入单个 Unicode 字符（KEYEVENTF_UNICODE，不经过 IME）
-    # 实测：微信 4.x Qt 搜索框不接收该方式注入的字符（输入被丢弃），
-    # 中文逐字输入改用 Send-WeixinPasteText（剪贴板逐字粘贴）。
+    # 逐字输入单个 Unicode 字符（KEYEVENTF_UNICODE，不经过 IME），事件由 C# 构造，
+    # 返回 SendInput 接收的事件数。搜索词输入的后备路径（首选 ValuePattern.SetValue，
+    # 见 Set-WeixinNativeSearchText）。2026-12-04 真机实测（微信 4.2.1.10，本机常驻
+    # 微信输入法）：14 个合成字符串里 5 个被环境改写（长度不变、内容不同，模式是
+    # 「某个字符变成它前面的字符」，机制未确定）；纯 ASCII、纯汉字、emoji、20 字长文
+    # 在另一次运行中逐字一致。全文回读把改写全部拦下，因此只能当后备。
+    # 教训：旧版在本函数内对 INPUT 结构体嵌套字段赋值（$down.u.ki.*），PowerShell 对
+    # struct 的这类赋值只改副本，实际发出全零事件，字符从未落地——由此得出过
+    # 「微信 4.x 搜索框不接收 Unicode 按键」的错误结论。
     param([Parameter(Mandatory)][char]$Char, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-    $scan = [uint16][int]$Char
-    $down = New-Object WeixinProbeWin32+INPUT
-    $down.type = 1  # INPUT_KEYBOARD
-    $down.u.ki.wVk = 0
-    $down.u.ki.wScan = $scan
-    $down.u.ki.dwFlags = 0x0004  # KEYEVENTF_UNICODE
-    $down.u.ki.time = 0
-    $down.u.ki.dwExtraInfo = [IntPtr]::Zero
-    $up = New-Object WeixinProbeWin32+INPUT
-    $up.type = 1
-    $up.u.ki.wVk = 0
-    $up.u.ki.wScan = $scan
-    $up.u.ki.dwFlags = 0x0004 -bor 0x0002  # KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-    $up.u.ki.time = 0
-    $up.u.ki.dwExtraInfo = [IntPtr]::Zero
-    $sent = [WeixinProbeWin32]::SendInput(2, @($down, $up), [Runtime.InteropServices.Marshal]::SizeOf([type][WeixinProbeWin32+INPUT]))
-    if ($sent -ne 2) { throw "UNICODE_INPUT_FAILED:$sent" }
+    if (-not (& $ForegroundGuard)) { Throw-DriverError 'FOREGROUND_LOST' '微信字符输入前前台已不是目标窗口' }
+    $sent = [WeixinProbeWin32]::SendUnicodeChar([uint16][int]$Char)
+    if ($sent -ne 2) { Throw-DriverError 'UI_CHANGED' ('微信 Unicode 字符投递不完整：SendInput 接收 ' + $sent + '/2 个事件') }
+    return $sent
 }
 
 function Get-ClipboardTextSafe {
@@ -253,13 +268,6 @@ function Set-ClipboardTextRetry {
         }
     }
     throw 'CLIPBOARD_SET_FAILED'
-}
-
-function Send-WeixinPasteText {
-    # 通过剪贴板粘贴输入一段文本（用于 Qt 搜索框逐字输入：每次只放一个字符再 Ctrl+V）
-    param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    Set-ClipboardTextRetry $Text
-    Send-WeixinKeyChord @('CTRL', 'V') $ForegroundGuard
 }
 
 function Send-WeixinPostMessageClick {
@@ -348,14 +356,31 @@ function Get-WeixinWindowSnapshot {
     }
 }
 
+# 认可的搜索结果面板 UIA 类名。会话列表右键菜单等微信工具窗口的窗口类名同为
+# Qt51514QWindowToolSaveBits，只看窗口类名会把菜单当成搜索面板（2026-12-04 真机复核：
+# 搜索结果窗口的 UIA 类名是 mmui::SearchContentPopover）。候选搜索结果面板的 UIA 类名
+# 尚未单独真机复核，确认后加入本表。
+$script:WeixinSearchPanelClasses = @('mmui::SearchContentPopover')
+
+function Test-WeixinSearchContentPopover([int64]$Hwnd) {
+    # 该窗口的 UIA 类名是否属于搜索面板；取不到元素或异常时返回 $false。
+    try {
+        $element = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
+        if ($null -eq $element) { return $false }
+        return ([string]$element.Current.ClassName) -cin $script:WeixinSearchPanelClasses
+    } catch { return $false }
+}
+
 function Get-WeixinSearchOverlayHwnd {
     # Ctrl+F 搜索结果面板是独立顶层窗口（Qt51514QWindowToolSaveBits），结果项在它上面，
     # PostMessage 点击必须投递给该窗口；投给主窗口会被当作"点击面板外"而关闭面板。
+    # 还要求窗口的 UIA 类名属于搜索面板（排除右键菜单等同类名工具窗口）。
     # 返回 [int64] hwnd，未找到返回 0。
     foreach ($w in @(Get-VisibleWindowList)) {
         $id = Get-WindowIdentityByHwnd ([int64]$w.Hwnd)
         if ($null -ne $id -and [string]$id.ClassName -eq 'Qt51514QWindowToolSaveBits' -and
-            (Test-WeixinExecutablePath ([string]$id.ProcessPath))) {
+            (Test-WeixinExecutablePath ([string]$id.ProcessPath)) -and
+            (Test-WeixinSearchContentPopover ([int64]$id.Hwnd))) {
             return [int64]$id.Hwnd
         }
     }

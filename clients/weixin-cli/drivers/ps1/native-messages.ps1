@@ -57,6 +57,60 @@ function Assert-WeixinNativeSelectedSession($Session) {
     }
 }
 
+function Test-WeixinNativeFocused($Session, [string]$RuntimeId) {
+    # 键盘焦点核对：FocusedElement 属于微信进程且运行时 ID 与目标控件一致；
+    # 取不到焦点或 UIA 异常一律按失焦处理。
+    try {
+        $focus = [Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $focus) { return $false }
+        $item = $focus.Current
+        return $item.ProcessId -eq $Session.ProcessId -and (($focus.GetRuntimeId() -join '.') -ceq $RuntimeId)
+    } catch { return $false }
+}
+
+function Get-WeixinNativeComposer($Session) {
+    # 只读查找当前会话输入框（chat_input_field / mmui::ChatInputField）。不要求前台、
+    # 不抛错：找不到、不唯一或不可核对时返回 $null，由调用方决定语义。
+    # 返回结构与 Get-WeixinSendComposer 相同：@{ Id; Bounds; Text; Focused }。
+    $composer = @(Get-WeixinNativeElements $Session.Handle ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'chat_input_field' |
+        Where-Object { $_.Current.ProcessId -eq $Session.ProcessId -and -not $_.Current.IsOffscreen -and
+            $_.Current.ClassName -ceq 'mmui::ChatInputField' })
+    if ($composer.Count -ne 1) { return }
+    $value = $null
+    if (-not $composer[0].TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { return }
+    $current = $composer[0].Current
+    $bounds = $current.BoundingRectangle
+    $runtimeId = $composer[0].GetRuntimeId() -join '.'
+    if (-not $runtimeId -or $bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { return }
+    return @{ Id=$runtimeId; Bounds=$bounds; Text=[string]$value.Current.Value; Focused=$current.HasKeyboardFocus }
+}
+
+function Clear-WeixinComposerByBackspace($Session, $Composer, [scriptblock]$OwnText) {
+    # 逐字退格清除已归属本轮的输入框文本（草稿归属由调用方先核对，本函数只做机械清除）。
+    # 每一步先核对输入框仍持有键盘焦点（失焦即停），投递 Backspace 后等待文本长度变短
+    # （最长 1000 毫秒；字素簇如 emoji 代理对一次退格会减多个 UTF-16 代码单元），重读并
+    # 确认仍是同一输入框、文本仍是本轮内容（& $OwnText）；任何一步不符返回 $false，
+    # 清到空返回 $true。
+    $text = [string]$Composer.Text
+    while ($text.Length -gt 0) {
+        if (-not (Test-WeixinNativeFocused $Session $Composer.Id)) { return $false }
+        Send-WeixinPostMessageKey -Hwnd $Session.Handle -Vk 0x08 -ScanCode 0x0E
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(1000)
+        while ($true) {
+            Start-Sleep -Milliseconds 40
+            $current = Get-WeixinNativeComposer $Session
+            if ($null -eq $current -or -not [string]::Equals($current.Id, $Composer.Id, [StringComparison]::Ordinal)) { return $false }
+            # 两侧都取数值比较：包 [string] 会变成字典序（'9' -lt '10' 为 False）
+            if ($current.Text.Length -lt $text.Length) { break }
+            if ([DateTime]::UtcNow -gt $deadline) { return $false }
+        }
+        $Composer = $current
+        $text = [string]$current.Text
+        if ($text.Length -gt 0 -and -not (& $OwnText $text)) { return $false }
+    }
+    return $true
+}
+
 function Send-WeixinNativeMessageWheel($Session, $Viewport, [int]$Delta, [int]$Count) {
     Assert-WeixinNativeSelectedSession $Session
     if ([WeixinProbeWin32]::GetForegroundWindow().ToInt64() -ne $Session.Handle) {

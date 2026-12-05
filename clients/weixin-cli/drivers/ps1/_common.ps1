@@ -266,14 +266,20 @@ Return ONLY a single JSON object, no markdown, no explanation:
 
 function Close-WeixinSearchOverlay([int64]$OverlayHwnd) {
     # 关闭搜索面板（best-effort）：PostMessage ESC 投递未真机验证过，失败则退化
-    # keybd_event ESC（脚本已激活过窗口，有前台）；仍关不掉不影响结果正确性。
+    # keybd_event ESC（只在微信窗口仍是前台时才发，避免裸 ESC 落到用户前台应用）；
+    # 仍关不掉不影响结果正确性。
     if ($OverlayHwnd -eq 0) { return }
     try {
         Send-WeixinPostMessageKey -Hwnd $OverlayHwnd -Vk 0x1B -ScanCode 0x01
         Start-Sleep -Milliseconds 300
     } catch {}
     if ((Get-WeixinSearchOverlayHwnd) -ne 0) {
-        try { [WeixinProbeWin32]::keybd_event(0x1B, 0x01, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [WeixinProbeWin32]::keybd_event(0x1B, 0x01, 2, [IntPtr]::Zero) } catch {}
+        $fgIdentity = $null
+        $fg = [WeixinProbeWin32]::GetForegroundWindow()
+        if ($fg -ne [IntPtr]::Zero) { $fgIdentity = Get-WindowIdentityByHwnd $fg.ToInt64() }
+        if ($null -ne $fgIdentity -and (Test-WeixinExecutablePath ([string]$fgIdentity.ProcessPath))) {
+            try { [WeixinProbeWin32]::keybd_event(0x1B, 0x01, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [WeixinProbeWin32]::keybd_event(0x1B, 0x01, 2, [IntPtr]::Zero) } catch {}
+        }
     }
 }
 
