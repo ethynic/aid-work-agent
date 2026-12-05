@@ -44,6 +44,8 @@ vi.mock('@/api/dataSource', () => ({
   listRemoteTables: ds.listRemoteTables,
   importTables: ds.importTables,
   uploadExcelStream: vi.fn(),
+  confirmUploadStream: vi.fn(),
+  getSchemaNameIndex: vi.fn(),
   listSchemas: ds.listSchemas,
   saveSchema: ds.saveSchema,
   updateSchema: ds.updateSchema,
@@ -608,18 +610,21 @@ describe('连接器与导入批次可用智能体', () => {
     // 连接器数据必须在挂载前就绪：连接器列表在 onMounted 加载一次
     ds.listConnectors.mockResolvedValue([connectorRow])
     ds.listRemoteTables.mockResolvedValue([
-      { table_name: 't1', row_count: 1, columns: [] },
+      { table_name: 't1', row_count: 1, columns: [], comment: '', is_imported: false, imported_at: null },
     ])
     ds.importTables.mockResolvedValue({ schemas })
 
     const wrapper = await mountPage()
-    // 切到连接器页签
+    // 行内「导入」快捷入口：打开向导并预选该连接器（新导入路径，设计 4.1）
     await clickButton(wrapper, '数据连接器')
     await clickButton(wrapper, '导入')
-    // 勾选远程表并导入
-    const checkbox = wrapper.find('input[type="checkbox"]')
+    // 连接器已预选，下一步进入选表
+    await clickButton(wrapper, '下一步')
+    await flushPromises()
+    // 勾选远程表并解析继续（交接给 Schema 审核弹框）
+    const checkbox = wrapper.find('[data-test="pick-checkbox"]')
     await checkbox.setValue(true)
-    await clickButton(wrapper, '导入选中表')
+    await clickButton(wrapper, '解析并继续（1 张表）')
     await flushPromises()
     return wrapper
   }
