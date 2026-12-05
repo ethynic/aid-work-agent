@@ -29,6 +29,7 @@ from src.knowledge.vector_db.vector_db import get_vector_db
 from src.saas.context import get_current_tenant_id
 from src.services.data_analysis.access_scope import (
     ALLOWED_AGENT_IDS_FIELD,
+    DATA_TABLE_TITLE_PREFIX,
     normalize_agent_scope_ids,
     standardize_display_ids,
     valid_data_table_condition,
@@ -39,6 +40,8 @@ from src.services.data_analysis.database_source import (
     DATABASE_CONNECTOR_ID_SQL,
     database_source_info,
     get_connector_config,
+    get_imported_table_registry,
+    get_tenant_imported_tables,
     read_database_source,
     resolve_database_table_name,
 )
@@ -52,6 +55,7 @@ from src.services.data_analysis.excel_validator import (
 from src.services.data_analysis.schema_extractor import SchemaExtractor
 from src.services.data_analysis.schema_saver import generate_schema_text, save_schema_to_knowledge
 from src.services.data_analysis.sheet_parser import SheetParser
+from src.services.locale_resolver import resolve_tenant_locale
 
 class _DataAnalysisRoute(APIRoute):
     def get_route_handler(self):
@@ -326,6 +330,10 @@ async def list_connectors(request: Request):
 
     try:
         connectors = await asyncio.to_thread(_list)
+        # 已导入表按已注册文档实时计算（data_connectors.imported_tables 列从未被维护，不读）
+        imported_map = await asyncio.to_thread(get_tenant_imported_tables, tenant_id)
+        for connector in connectors:
+            connector["imported_tables"] = imported_map.get(str(connector.get("id")), [])
         return {"success": True, "connectors": connectors}
     except Exception as e:
         logger.opt(exception=True).error(f"获取连接器列表失败: {e}")
@@ -461,6 +469,14 @@ async def get_connector_tables(connector_id: uuid.UUID, request: Request):
             return _error_response("连接器不存在或无权限", status_code=404)
 
         tables = await asyncio.to_thread(db_connector.list_tables, config)
+        # 已注册的表实时登记，供前端禁选已导入的表
+        imported = await asyncio.to_thread(
+            get_imported_table_registry, str(connector_id), tenant_id, config
+        )
+        for table in tables:
+            imported_at = imported.get(table.get("table_name"))
+            table["is_imported"] = imported_at is not None
+            table["imported_at"] = imported_at
         return {"success": True, "tables": tables}
     except Exception as e:
         logger.error("获取远程表列表失败: {}", type(e).__name__)
@@ -485,6 +501,9 @@ async def import_connector_tables(connector_id: uuid.UUID, req: ConnectorImport,
         if any(name not in available for name in table_names):
             return _error_response("选中的表已不可用，请刷新连接器表列表后重新选择", status_code=400)
 
+        # 推断生成文字的语言跟随租户默认语言（函数内部 fail-open 兜底，不抛异常）
+        locale = await asyncio.to_thread(resolve_tenant_locale, tenant_id)
+
         schemas = []
         for table_name in table_names:
             # 获取采样数据
@@ -502,13 +521,23 @@ async def import_connector_tables(connector_id: uuid.UUID, req: ConnectorImport,
                     col["name"]: _map_db_type(col["type"])
                     for col in sample_result["columns"]
                 },
+                # 表注释与字段注释原文送给推断（schema_extractor 按注释提炼语义名称）
+                "table_comment": sample_result.get("table_comment") or "",
+                "column_comments": {
+                    col["name"]: col.get("comment") or ""
+                    for col in sample_result["columns"]
+                },
             }
 
-            # LLM 推断 schema
+            # LLM 推断 schema（失败时 extractor 内部已回退为基础结构）
             schema = await schema_extractor.extract_schema(
                 sheet_info=sheet_info,
                 table_name_hint=table_name,
+                locale=locale,
             )
+
+            # 采样得到的字段注释与主外键标记并入 source_meta，供审核页删除字段保护与来源标记
+            _attach_column_flags(schema, sample_result)
             schema["source_type"] = "database"
             schema["connector_id"] = connector_key
             schema["source"] = {"type": "database", "connector_id": connector_key, "db_table_name": table_name}
@@ -520,6 +549,16 @@ async def import_connector_tables(connector_id: uuid.UUID, req: ConnectorImport,
     except Exception as e:
         logger.error("导入表结构失败: {}", type(e).__name__)
         return _error_response("导入表结构失败，请检查连接和所选表的读取权限", debug=type(e).__name__)
+
+
+def _attach_column_flags(schema: Dict[str, Any], sample_result: Dict[str, Any]) -> None:
+    """把采样得到的字段注释与主外键标记并入 source_meta（按列名对齐；增量字段，不入库）。"""
+    flags = {col["name"]: col for col in sample_result["columns"]}
+    for entry in schema["source_meta"]["columns"]:
+        col = flags[entry["name"]]
+        entry["comment"] = col.get("comment") or ""
+        entry["is_primary_key"] = bool(col.get("is_primary_key"))
+        entry["is_foreign_key"] = bool(col.get("is_foreign_key"))
 
 
 def _map_db_type(db_type_str: str) -> str:
@@ -611,7 +650,7 @@ async def upload_excel(
                 return
 
             # 全部 ok -> 常规管线（解析 + schema 推断）
-            async for event in _schema_pipeline_events(persist_path, filename):
+            async for event in _schema_pipeline_events(persist_path, filename, tenant_id):
                 yield event
 
         except ValueError as e:
@@ -712,7 +751,7 @@ async def confirm_upload(
             normalized_path = await asyncio.to_thread(normalize_workbook, str(src_path), decisions)
             logger.info(f"[upload_confirm] tenant={tenant_id} normalized in {time.monotonic() - t0:.2f}s -> {normalized_path}")
 
-            async for event in _schema_pipeline_events(Path(normalized_path), filename):
+            async for event in _schema_pipeline_events(Path(normalized_path), filename, tenant_id):
                 yield event
         except ValueError as e:
             logger.warning(f"[upload_confirm] value error: {e}")
@@ -732,7 +771,7 @@ async def confirm_upload(
     )
 
 
-async def _schema_pipeline_events(persist_path: Path, filename: str):
+async def _schema_pipeline_events(persist_path: Path, filename: str, tenant_id: Optional[str]):
     """共享管线：解析文件结构 + LLM 推断各 sheet schema（SSE 事件流）。"""
     total_start = time.monotonic()
     try:
@@ -745,6 +784,9 @@ async def _schema_pipeline_events(persist_path: Path, filename: str):
         if not sheets:
             yield _sse_event({"type": "complete", "schemas": []})
             return
+
+        # 推断生成文字的语言跟随租户默认语言（函数内部 fail-open 兜底，不抛异常）
+        locale = await asyncio.to_thread(resolve_tenant_locale, tenant_id)
 
         # 阶段 2：LLM 推断每个 sheet 的 schema
         yield _sse_event({
@@ -772,6 +814,7 @@ async def _schema_pipeline_events(persist_path: Path, filename: str):
             schema = await schema_extractor.extract_schema(
                 sheet_info=sheet_info,
                 table_name_hint=table_hint,
+                locale=locale,
             )
             logger.info(f"[upload_excel] schema extracted ({idx + 1}/{total}) sheet='{sheet_name}' table='{schema.get('table_name')}' in {time.monotonic() - t1:.2f}s")
 
@@ -784,12 +827,14 @@ async def _schema_pipeline_events(persist_path: Path, filename: str):
             }
             schemas.append(schema)
 
+            # 附带该表完整 schema，供前端边解析边审核
             yield _sse_event({
                 "type": "sheet_done",
                 "current": idx + 1,
                 "total": total,
                 "sheet_name": sheet_name,
                 "table_name": schema.get("table_name", ""),
+                "schema": schema,
             })
 
         logger.info(f"[upload_excel] complete: {len(schemas)} schemas, total {time.monotonic() - total_start:.2f}s")
@@ -895,6 +940,48 @@ def _resolve_schema_source_status(meta: dict, valid_connector_ids: set) -> str:
             return "available" if os.path.exists(path) else "missing"
 
     return "unknown"
+
+
+@router.get("/schemas/name-index")
+async def name_index(request: Request):
+    """当前租户全部已注册表的精简索引（文件重复表入库前判重用，不分页）。
+
+    只返回满足文件判重键的行（有效数据表条件 + 标题 = 前缀拼接 metadata 表名），
+    table_name / source_info 取自 metadata（缺失为空串）。
+    """
+    tenant_id = get_current_tenant_id()
+
+    def _list():
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            valid_sql, valid_params = valid_data_table_condition(tenant_id)
+            cursor.execute(
+                f"""
+                SELECT id,
+                       metadata::jsonb->>'table_name' AS table_name,
+                       COALESCE(metadata::jsonb->>'source_info', '') AS source_info
+                FROM documents
+                WHERE {valid_sql}
+                  AND title = %s || (metadata::jsonb->>'table_name')
+                ORDER BY id
+                """,
+                (*valid_params, DATA_TABLE_TITLE_PREFIX),
+            )
+            return [
+                {
+                    "doc_id": row["id"],
+                    "table_name": row["table_name"] or "",
+                    "source_info": row["source_info"] or "",
+                }
+                for row in cursor.fetchall()
+            ]
+
+    try:
+        tables = await asyncio.to_thread(_list)
+        return {"success": True, "tables": tables}
+    except Exception as e:
+        logger.opt(exception=True).error(f"获取已注册表索引失败: {e}")
+        return _error_response("获取已注册表索引失败", debug=str(e))
 
 
 @router.get("/schemas")

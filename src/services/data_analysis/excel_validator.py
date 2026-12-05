@@ -264,6 +264,8 @@ def _validate_sheet_rows(
         "header_row": header_row if verdict == VERDICT_FIXABLE else 1,
         "issues": issues,
         "column_warnings": column_warnings,
+        # 前若干行原始数据（空单元格为 ""），供前端让用户改表头行
+        "raw_rows": rows[:MAX_HEADER_SCAN_ROWS + SAMPLE_PREVIEW_ROWS],
     }
     if verdict == VERDICT_FIXABLE:
         result["preview"] = _build_preview(rows, header_idx)
