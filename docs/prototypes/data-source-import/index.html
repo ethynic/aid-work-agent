@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>数据源导入优化 · 交互设计稿</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="proto-bar">
+    <strong class="proto-title">数据源导入优化 · 交互设计稿</strong>
+    <div class="proto-switch" role="tablist" aria-label="视图">
+      <button type="button" role="tab" data-view="compare" aria-selected="true">流程对比</button>
+      <button type="button" role="tab" data-view="demo" aria-selected="false">交互演示</button>
+    </div>
+    <label class="proto-field" id="scene-field">
+      <span>场景</span>
+      <select id="scene" aria-label="原型场景"></select>
+    </label>
+    <div class="proto-seg" id="lang-field" role="group" aria-label="模拟租户语言">
+      <button type="button" data-lang="zh-CN" aria-pressed="true">中文租户</button>
+      <button type="button" data-lang="en" aria-pressed="false">英文租户</button>
+    </div>
+    <button type="button" class="proto-action" id="notes-toggle" aria-pressed="true">隐藏设计说明</button>
+  </header>
+
+  <main class="proto-main">
+    <section id="compare" class="view" aria-label="流程对比"></section>
+    <section id="demo" class="view" hidden aria-label="交互演示">
+      <div class="app-frame">
+        <aside class="app-sidebar" aria-label="主导航">
+          <div class="app-brand"><span class="app-brand-mark"></span><span>AID 工作台</span></div>
+          <nav class="app-nav">
+            <button type="button" class="app-nav-item">对话</button>
+            <button type="button" class="app-nav-item">我的数字员工</button>
+            <button type="button" class="app-nav-item">知识中心</button>
+            <button type="button" class="app-nav-item is-active" aria-current="page">数据源管理</button>
+            <button type="button" class="app-nav-item">连接中心</button>
+            <button type="button" class="app-nav-item">企业设置</button>
+          </nav>
+        </aside>
+        <div class="app-body">
+          <header class="app-header">
+            <button type="button" class="app-burger" aria-label="展开侧边栏"><span></span><span></span><span></span></button>
+            <h1>数据源管理</h1>
+            <span class="app-header-more">更多</span>
+          </header>
+          <div class="app-content" id="app-content"></div>
+        </div>
+      </div>
+      <div id="app-overlay"></div>
+    </section>
+
+    <aside class="notes" id="notes" aria-label="设计说明">
+      <div class="notes-head">
+        <strong id="notes-title">设计说明</strong>
+        <span class="notes-legend"><i class="dep dep-fe"></i>仅前端 <i class="dep dep-be"></i>需后端小改</span>
+      </div>
+      <div class="notes-body" id="notes-body"></div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

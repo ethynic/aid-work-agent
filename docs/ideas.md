@@ -27,6 +27,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261205-1824 | 数据分析数据源导入流程优化（统一导入向导） | 🔧 部分完成（开发中） | 统一「导入数据」四步向导，批量审核一键入库；数据库选表显示表注释、审核可删字段；AI 按字段说明推断语义名称与枚举值 | [设计](system/design-data-source-import-optimization-design.md) / [交互设计稿](prototypes/data-source-import/index.html) | [开发进度](system/design-data-source-import-optimization-design.md#开发进度) |
 | 20261203-1520 | 密码管理去短信依赖（管理员重置） | 🔧 部分完成 | 第一层管理员重置已实现（临时密码+首登强制改密+登录态改密页），渠道重置链接/扫码免密登录为后续阶段。 | — | — |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
