@@ -1,4 +1,11 @@
 ﻿$ErrorActionPreference = 'Stop'
+# 离线测试会走到模拟的失败分支（外部 Judge 失败、SendInput 部分投递）和 dry run，它们都写
+# 诊断日志。把临时目录指到独立位置，避免模拟行混进真机排查用的 %TEMP%\wechat_diag.log；
+# dry run 子进程继承该环境变量。
+$testTempDir = Join-Path ([IO.Path]::GetTempPath()) ('wechat-rpa-test-static-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $testTempDir)
+$env:TEMP = $testTempDir
+$env:TMP = $testTempDir
 $root = Split-Path -Parent $PSScriptRoot
 $entry = Join-Path $root 'scripts\wechat-souyisou.ps1'
 $lib = Join-Path $root 'scripts\wechat-souyisou-lib.ps1'
@@ -1765,6 +1772,10 @@ foreach ($scriptName in @('wechat-souyisou.ps1','wechat-souyisou-lib.ps1','extra
     $cliHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $cliScriptsDir $scriptName)).Hash
     Assert ($rpaHash -eq $cliHash) "dev and packaged script copies stay byte identical: $scriptName"
 }
+$isolatedDiag = Join-Path $testTempDir 'wechat_diag.log'
+Assert ((Test-Path -LiteralPath $isolatedDiag) -and ((Get-Content -LiteralPath $isolatedDiag -Raw) -match 'SendInput partial delivery')) `
+    'offline tests keep simulated diagnostic lines out of the real wechat_diag.log'
+Remove-Item -LiteralPath $testTempDir -Recurse -Force -ErrorAction SilentlyContinue
 $assertionCount = ([regex]::Matches(
     (Get-Content -Raw -LiteralPath $PSCommandPath), '(?m)^Assert\s')).Count
 Write-Output (@{ok=$true;tests=$assertionCount} | ConvertTo-Json -Compress)

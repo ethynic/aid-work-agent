@@ -10,7 +10,7 @@
 4. **输出**：保持单列，内部 `*_mobile` 字段名不变，Excel 表头改为「联系电话」。
 5. **脚本单源**：开发态改用 `clients/association-client-cli/scripts/`，`clients/wechat-souyisou-rpa/scripts/` 为字节一致副本，由静态测试校验。
 
-验证结果、遗留项与微信搜一搜输入操作可靠性（Phase 2，待开始）见[计划文档](../plans/plan-association-contact-reliability.md)。
+验证结果、遗留项与微信搜一搜输入操作可靠性（Phase 2/3，已完成）见[计划文档](../plans/plan-association-contact-reliability.md)。
 
 ## 2026-08-24：官网领导页第一优先 + LLM 逐层导航搜索
 
@@ -737,11 +737,11 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
   `FOREGROUND_LOST`；`open_diagnostics.panel_foreground` 记录触发时前台是否为面板）→ 以
   「主进程新顶层窗口」为面板就绪信号（≤1500ms 轮询，未出现重发一次，仍无 `OVERLAY_NOT_OPEN`；
   窗口快照进程信息按 pid 缓存并只保留 Weixin/WeChatAppEx，优先 `QWindowToolSaveBits` 类名
-  后缀）→ UIA 入口项「搜索网络结果」
-  `Invoke` 优先、keys 路径（确认入口项键盘焦点，未聚焦才发 `Down`，600ms 未聚焦重发一次）兜底、
+  后缀）→ 入口项触发默认走 keys 路径（确认入口项键盘焦点，未聚焦才发 `Down`，600ms 未聚焦重发一次）；
+  真机实测对入口项「搜索网络结果」调 `Invoke` 只收起面板、不开页面，`invoke` 仅保留为显式实验选项；
   legacy（`Down→250ms→Enter`）为 UIA 读不到入口项时的最后手段 → 新可信插件窗口按窗口
-  枚举识别（不依赖前台）→ 显式激活并 ≤1000ms 确认前台。`-OpenTrigger auto|invoke|keys|legacy`
-  供真机 A/B；`Invoke-LimitedTrustedOpen` 允许两次完整尝试，可重试打开错误记录后重开。
+  枚举识别（不依赖前台）→ 先 ≤1s 等前台自然到达，未到再显式激活并确认。`-OpenTrigger auto|invoke|keys|legacy`
+  供真机 A/B（`auto` 即 keys）；`Invoke-LimitedTrustedOpen` 允许两次完整尝试，可重试打开错误记录后重开。
 - 输入与提交：轮询等搜索框渲染（autoId `weixin-search-input` 优先）→ `SetValue` 后轮询逐字读回
   → 提交前焦点确认链（前台恢复 → 搜索框 `HasKeyboardFocus` → UIA `SetFocus` → 带命中核对的
   中心点击，均失败 `SEARCH_INPUT_FOCUS_FAILED`）→ 原子 `Enter` → 提交核实（搜索框失焦或
@@ -754,3 +754,15 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
   `Get-WeixinStabilityRoundVerdict`（退出码/`ok`/`session_closed`/解密正文经
   `Test-SearchResultReady`/与既往轮正文互不相同），汇总每轮 open path/`ctrlf_sends`/
   `submit_method`、耗时 p50/max 与失败根因；验收口径为 50/50 通过。
+
+**Phase 2c（压测后修正）与 Phase 3（验收、出包，2026-12-05）**：
+- 连续搜索失败的根因是搜一搜页关闭后主窗口线程的键盘焦点句柄被清空，`Ctrl+F` 不被处理。现在发 `Ctrl+F` 前
+  用 `GetGUIThreadInfo` 核实键盘焦点在主窗口内，不在则对主窗口做一次 UIA `SetFocus()`（根元素，未恢复再试
+  会话列表），800ms 内未恢复以 `WX_MAIN_FOCUS_UNRESTORED` 失败，不在焦点未核实时发键。
+- 搜一搜页偶尔以主窗口子窗口形态（停靠）打开，`EnumWindows` 看不到；新插件窗口改按「顶层窗口 ∪ 主窗口的
+  可见子窗口」枚举。页面刚打开时前台会短暂回落到主窗口，所以先等前台自然到达（≤1s）再显式激活，避免误判
+  `SOUYISOU_WINDOW_UNTRUSTED`。面板阶段的 `Down`/`Enter` 发送前核实面板仍可见（`OVERLAY_CLOSED`）。
+- 结果卡尺寸阈值原按 150% 缩放标定，200% 缩放下结果卡全部被高度上限排除、采集从不打开详情页；改为按
+  搜一搜窗口 DPI ÷ 144 换算（`Select-WeixinUiaResultTargets -SizeScale`）。
+- 真机结果：连续搜索 50/50（每轮核实关键词与复制），最终代码复测 10/10；焦点恢复分支经脚本副本 3/3；
+  详情页采集冒烟通过。已重打 `AssociationClient-1.2.0-win-x64.exe`。未覆盖项见计划文档文末。

@@ -65,7 +65,6 @@
 |---|------|------|------|---------|---------|
 | 20261203-1224 | 企微当前会话只读探测实验 | 🔧 部分完成（已归档待启用） | 保留驱动、测试和接线补丁，正式 CLI 与安装包不含实验入口。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 📋 待开发（已列排期） | 先复现搜索、正文输入与发送回执风险，再盘点其他客户端。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
-| 20261204-1020 | 协会客户端联系电话座机降级与微信输入可靠性 | 🔧 部分完成（开发完成，待出包） | 座机降级与搜一搜输入可靠性已提交，真机连续搜索 50/50 通过；重打安装包未做。 | [设计](tools/association-profile-enrichment-design.md) · [输入规范](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-association-contact-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | 🔧 部分完成（待客户机联测） | 自动聊天暂时读失败后从原游标恢复，保持同会话逐轮消费。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261203-1130 | 企微自动聊天停住（Halt）全量自动检测与恢复 | 🔧 部分完成（待真机验收） | 运行中会话自动复检恢复，历史停止任务启动后续跑，页面提供恢复指引。 | [设计](design/wecom/wecom-proxy-halt-recovery-design.md) | [计划](plans/plan-wecom-proxy-halt-recovery.md) |
