@@ -23,7 +23,7 @@
  *   node dist/src/cli/index.js list-jobs
  *   node dist/src/cli/index.js select-job <职位名>
  *   node dist/src/cli/index.js resume-detail [--name <姓名>] [--save-image <path>]
- *   node dist/src/cli/index.js resume-batch [--limit N] [--save-dir <目录>]
+ *   node dist/src/cli/index.js resume-batch [--limit N] [--save-dir <目录>] [--age '{"min":25,"max":35}']
  *   node dist/src/cli/index.js open-detail <姓名>
  *   node dist/src/cli/index.js greet-detail <姓名> --greet-in-detail [--dry-run]
  *   node dist/src/cli/index.js close-detail
@@ -44,7 +44,7 @@ const USAGE = `BOSS 招聘操作 CLI
   filter-options                 查询筛选面板全部可选档位（只读；给 AI/用户选精确档位用；开收面板借鼠标约 2 秒）
   filter [--experience 5-10年] [--education 本科,硕士,博士] [--salary 10-20K]   自动设置筛选面板（Win32 真实鼠标，期间勿动鼠标）
   filter --clear              清除全部筛选（开面板 → 清除 → 确定，期间勿动鼠标）
-  filter --filters '[{"label":"性别","options":["男"]}]' --age '{"min":25,"max":null}'  页面动态行与年龄范围（需精确值）
+  filter --filters '[{"label":"性别","options":["男"]}]'  页面动态行（需精确值；年龄不在此设置，年龄筛选在 resume-batch/resume-next 传 --age）
   filter --filters '[{"label":"院校","options":["985"]}]' --first-degree-only true --membership-hint vip
                                  会员未知时使用本次用户确认并传 --membership-account-ref <探查account_ref>；真实证据优先
   greet --names <姓名>[,<姓名2>,<姓名3>] [--limit N]   定向打招呼：只打姓名精确匹配的人（1-3 人，半角/全角逗号分隔；配对失败一律跳过——宁可不打，不能打错；真实写动作，期间勿动鼠标）
@@ -62,8 +62,8 @@ const USAGE = `BOSS 招聘操作 CLI
   list-jobs                    列出当前招聘者的所有职位（打开职位下拉解析；只读，但借用真实鼠标点开下拉，期间勿动鼠标）
   select-job <职位名>          切换到指定职位（精确职位名，可用 list-jobs 查看；真实写动作，期间勿动鼠标）
   resume-detail --name <姓名> [--save-image <path>]   读取当前打开的候选人简历详情（canvas 截图拼接，文本在云端识别；--name 候选人姓名必传，缺省报错；前提先点开候选人详情；只读，但滚动借用真实鼠标，期间勿动鼠标）
-  resume-next --exclude-names <姓名,姓名> --job <原职位> [--limit N]   跳过已处理者并滚动继续读取（默认3，最多10）
-  resume-batch [--limit N] [--save-dir <目录>]   批量打开推荐牛人卡片并读取简历（默认 1 份，最大 10；逐个点开→读取→关闭→下一份，文本在云端识别；只读，但滚动借用真实鼠标约 30 秒/份，期间勿动鼠标）
+  resume-next --exclude-names <姓名,姓名> --job <原职位> [--limit N] [--age '{"min":25,"max":35}']   跳过已处理者并滚动继续读取（默认3，最多10；年龄沿用本轮首批 resume-batch 的 --age）
+  resume-batch [--limit N] [--save-dir <目录>] [--age '{"min":25,"max":35}']   批量打开推荐牛人卡片并读取简历（默认 1 份，最大 10；点击卡片前按卡片年龄匹配，不符跳过；逐个点开→读取→关闭→下一份，文本在云端识别；只读，但滚动借用真实鼠标约 30 秒/份，期间勿动鼠标）
   open-detail <姓名>            打开指定姓名候选人的简历详情（推荐牛人页按姓名找人并点开，详情保持打开供 resume-detail 读取；当前屏没有自动滚动查找，找不到 fail-loud 列出当前屏可见姓名；点击/滚动借用真实鼠标，期间勿动鼠标）
   greet-detail <姓名> --greet-in-detail [--dry-run]   详情页打招呼默认关闭，仅明确选择直接模式后启用（校验归属；已打过幂等；打完关闭；--dry-run只核验不发送，必要时关闭重开详情）
   close-detail                  关闭当前打开的简历详情弹层（筛选不合格时的清理步，无业务副作用，详情未打开时幂等成功；期间勿动鼠标键盘）
@@ -352,11 +352,20 @@ async function main(): Promise<number> {
       const continuation = args.positional[0] === 'resume-next'
       const excludeNames = flagString(args, 'exclude-names')?.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
       const expectedJobName = flagString(args, 'job')?.trim()
+      let age: { min?: number; max?: number | null } | undefined
+      if (args.flags.has('age')) {
+        try {
+          age = JSON.parse(flagString(args, 'age')!)
+        } catch {
+          console.error('--age 必须是 JSON 范围对象，如 {"min":25,"max":35} 或 {"min":25,"max":null}')
+          return 2
+        }
+      }
       if (continuation && (!excludeNames?.length || !expectedJobName)) {
         console.error('resume-next 必须传 --exclude-names 姓名列表及 --job 原职位名')
         return 2
       }
-      return resumeBatchCommand({ limit, saveDir, cdpPort, continuation, excludeNames, expectedJobName })
+      return resumeBatchCommand({ limit, saveDir, cdpPort, continuation, excludeNames, expectedJobName, age })
     }
     case 'open-detail': {
       const name = args.positional[1]

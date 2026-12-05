@@ -127,12 +127,12 @@ function cleanAge(raw: unknown, notices: string[]): { min?: number; max?: number
     else invalidBound = true
   }
   if (invalidBound) {
-    notices.push('年龄条件无效（需16至45岁整数），已跳过年龄筛选')
+    notices.push('年龄不在 boss_filter 设置，已忽略；年龄条件请在 boss_resume_batch / boss_resume_next 传 age（16至80岁整数，点击候选人卡片前按卡片年龄匹配）')
     return undefined
   }
   if (min === undefined && typeof max !== 'number') return undefined
   if (min !== undefined && typeof max === 'number' && max < min) {
-    notices.push('年龄范围上下限倒置，已跳过年龄筛选')
+    notices.push('年龄范围上下限倒置，已忽略；年龄条件请在 boss_resume_batch / boss_resume_next 传 age（下限不得大于上限）')
     return undefined
   }
   const age: { min?: number; max?: number | null } = {}

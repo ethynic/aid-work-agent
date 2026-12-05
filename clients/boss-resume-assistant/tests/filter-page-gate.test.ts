@@ -31,7 +31,9 @@ test('筛选及探查在错误页看到完整后台会员面板也必须零输�
     for (const kind of ['filter', 'options', 'clear']) {
       const f = sessionAt(url)
       const result = kind === 'filter'
-        ? await createBossFilterOperation(f.factory).execute({ filters: [{ label: '性别', options: ['男'] }], age: { min: 25, max: null } }, context())
+        // 2026-12-05 起合法 age 在触达页面前被前置拒绝（boss-filter-age-refusal.test 覆盖），
+        // 页面门禁用例改用不含 age 的条件继续核验 WRONG_PAGE。
+        ? await createBossFilterOperation(f.factory).execute({ filters: [{ label: '性别', options: ['男'] }] }, context())
         : kind === 'options' ? await createBossFilterOptionsOperation(f.factory).execute({}, context())
         : await createBossClearFilterOperation(f.factory).execute({}, context())
       assert.equal(result.code, 'WRONG_PAGE', `${kind} ${url}`)

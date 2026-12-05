@@ -43,7 +43,7 @@ from .wecom_business import AttachmentReadInput
 from src.config.settings import settings
 from src.db.client_binding_db import ClientUsageLogDB
 from src.local_tools import catalog, repository
-from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE
+from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE, load_device_tools
 from src.local_tools.pricing import (
     RESUME_RECOGNITION_TOOL_NAME,
     overlay_heal_price,
@@ -775,6 +775,19 @@ class BossAgeRangeInput(BaseModel):
         return self
 
 
+class BossCardAgeRangeInput(BaseModel):
+    """boss_resume_batch 的卡片年龄范围（点击候选人卡片前按列表卡片年龄匹配，不操作页面滑块）。"""
+    model_config = {"extra": "forbid"}
+    min: Optional[int] = Field(None, ge=16, le=80, strict=True)
+    max: Optional[int] = Field(None, ge=16, le=80, strict=True, description="null表示不限上限")
+
+    @model_validator(mode="after")
+    def valid_range(self):
+        if not self.model_fields_set or ("min" in self.model_fields_set and self.min is None) or (self.max is not None and self.max < (self.min or 16)):
+            raise ValueError("年龄范围至少提供一端，且下限不得大于上限")
+        return self
+
+
 def _filter_label(label: str) -> str:
     return label.replace("[单选]", "").strip()
 
@@ -926,7 +939,7 @@ class BossFilterInput(BaseModel):
     salary: Optional[str] = Field(None, description="薪资档位，如「10-20K」；省略会清空该维度")
     filters: Optional[List[Annotated[Dict[str, Any], WithJsonSchema(BossFilterRowInput.model_json_schema())]]] = Field(None, description="用户当轮补充的页面精确行筛选；与职位默认条件合并，不回写数据库")
     options_ref: Optional[str] = Field(None, description="扩展条件必填：本次 boss_filter_options 成功结果的 invocation_id，用于确认同设备支持扩展参数")
-    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="真实年龄范围，如25岁以上传{min:25,max:null}；页面精确整数16至45岁，范围外拒绝，需options_ref")
+    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="仅当同次 boss_filter_options 返回的 supported_fields 含 age 时可用（该设备经页面滑块设置年龄）；不含 age 的设备传入会在触达页面前被拒绝，年龄改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配）")
     first_degree_only: Optional[bool] = Field(None, strict=True, description="院校筛选附加的只看第一学历；需先选院校，属于VIP条件")
     membership_hint: Optional[Literal["vip", "non_vip"]] = Field(None, description="仅用户明确确认当前登录账号会员状态后传入；只在页面身份未知时使用，不覆盖非VIP或付费弹窗证据")
     membership_account_ref: Optional[str] = Field(None, min_length=64, max_length=64, pattern=r"^[a-f0-9]{64}$", description="使用会员提示必填：同一次boss_filter_options返回的account_ref；绑定用户确认的登录账号，换账号失效")
@@ -954,6 +967,8 @@ class BossFilterTool(LocalToolProxyTool):
         "仅提交探查中可匹配的行与精确选项；未匹配或不可读的条件跳过，简要告知后继续简历筛选，无需确认忽略。"
         "全部条件未匹配时不调用本工具或清除原筛选，按当前页面结果继续并说明；跳过条件仍保留在原有职位评分要求中。"
         "发生档位映射时返回 substitutions，必须说明实际档位；不可把未解析说成页面不存在。"
+        "年龄按设备能力走两条路径：本次探查 supported_fields 含 age 时经本工具用页面滑块设置；"
+        "不含 age 时本工具不接受 age（传入会被拒绝），年龄改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），续筛自动沿用。"
         "普通条件为经验、学历、求职状态、薪资；其他高级条件需VIP。会员未知且请求高级条件时先询问用户，"
         "用户确认后用membership_hint；非VIP或付费弹窗会屏蔽高级项并返回skipped_filters，必须告知哪些未执行。"
         "前置：已在推荐牛人页（不在时先 boss_goto recommend）。仅改变页面筛选，无外部副作用"
@@ -1005,7 +1020,6 @@ class BossFilterTool(LocalToolProxyTool):
                     or not _filter_probe_covers_request(data, args)
                     or not isinstance(data.get("supported_fields"), list)
                     or (args.get("filters") and "filters" not in data.get("supported_fields", []))
-                    or (args.get("age") and "age" not in data.get("supported_fields", []))
                     or (args.get("first_degree_only") is not None and "first_degree_only" not in data.get("supported_fields", []))
                     or (args.get("membership_hint") and "membership_hint" not in data.get("supported_fields", []))
                     or (args.get("membership_account_ref") and "membership_account_ref" not in data.get("supported_fields", []))
@@ -1013,6 +1027,13 @@ class BossFilterTool(LocalToolProxyTool):
                     or (args.get("membership_account_ref") and data.get("account_ref") != args.get("membership_account_ref"))):
                 return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
                         "message": "当前探查尚未确认请求中的筛选条件；请只提交已识别行与精确选项，跳过未匹配条件，原筛选未改动"}
+            # 探查引用有效且声明不含 age（插件已停用页面年龄滑块）：单独给出可恢复文案，
+            # 覆盖「age 是唯一筛选条件」情形，避免模型去掉 age 后再调一次空 boss_filter；
+            # 旧设备探查仍含 age，照旧走滑块，不经此分支。
+            if args.get("age") and "age" not in data.get("supported_fields", []):
+                return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
+                        "message": "当前设备的 BOSS 插件不在页面设置年龄，原筛选未改动。请去掉 age 重新设置其余筛选（没有其他筛选条件时无需再调用本工具）；"
+                            "年龄条件改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），续筛自动沿用"}
         # 保留引用字段在原始 intent / durable request / replay 中一致；Provider 接受但不使用此云端引用。
         return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
@@ -1825,6 +1846,24 @@ class BossResumeDetailTool(LocalToolProxyTool):
         return {**result, "data": {**recovery, **summary}, "message": message}
 
 
+def _device_declares_card_age_filter(device) -> bool:
+    """设备已验签插件清单是否声明 boss_resume_batch 的 age 入参（能力上报协商，无版本号门禁）。
+
+    用法同 weixin_tracking.check_device：清单缺失、格式异常或验签失败由 load_device_tools
+    自行处理并返回空清单，此处按未声明处理，旧插件与无清单设备不会收到该参数。
+    """
+    capabilities = device.get("capabilities_json") or {}
+    declared = catalog.declared_tools_for_device(capabilities) or {}
+    signed = load_device_tools(settings.agent_runner.plugin_trust_roots, capabilities,
+                               {'boss-recruiting': declared.get('boss-recruiting')})
+    for provider, tool in signed:
+        if provider == 'boss-recruiting' and tool.get('name') == 'boss_resume_batch':
+            schema = tool.get('inputSchema') if isinstance(tool.get('inputSchema'), dict) else {}
+            properties = schema.get('properties') if isinstance(schema.get('properties'), dict) else {}
+            return 'age' in properties
+    return False
+
+
 class BossResumeBatchTool(LocalToolProxyTool):
     """BOSS 批量读取简历入库：CLI 批量 payload 逐份「识别→入库→记账」，图片字节绝不进 LLM 上下文。
 
@@ -1846,6 +1885,10 @@ class BossResumeBatchTool(LocalToolProxyTool):
         "前置：已在推荐牛人页；不改变当前职位或筛选条件。只读取当前视口，没有历史排除，重复调用可能重读。"
         "limit 是单批容量，不是用户任务总份数。返回 data.resumes（成功入库及评分摘要）、failures（失败项）、"
         "attempted（卡片尝试数）、stop_reason（本批停止原因），以及 continuation。"
+        "可选 age（16-80整数，max=null 不限上限，至少一端）：在点击候选人卡片进入详情页前先按列表卡片年龄匹配，"
+        "不符合跳过不点击；未设置直接点击。设备插件未声明该能力时明确失败不下发，可去掉 age 或改在 boss_filter 传 age。"
+        "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，"
+        "此时年龄改在 boss_filter 传 age，不在本工具传。"
         "no_matching_candidates表示当前条件无匹配，recommendations_boundary表示已到补充推荐区；"
         "下方推荐不作为筛选结果，不读取不入库，此时停止并告知用户。"
         "continuation.available=true 时，tool 和 arguments 给出续筛调用；可按任务剩余数量指定下一批 limit。"
@@ -1860,8 +1903,27 @@ class BossResumeBatchTool(LocalToolProxyTool):
             le=3,
             description="本次调用最多读取的份数，1～3，省略为1；不是整项任务总量。返回成功数可能少于该值",
         )
+        age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
+            None,
+            description="可选：年龄范围筛选（16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35} 或 {\"min\": 25, \"max\": null}。"
+                "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；未设置则直接点击。"
+                "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，此时年龄改在 boss_filter 传 age，不在本工具传",
+        )
+
+        @field_validator("age")
+        @classmethod
+        def json_age(cls, value):
+            return BossCardAgeRangeInput(**value).model_dump(exclude_unset=True) if value is not None else None
 
     timeout_seconds = 600
+
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        # legacy 与 domain 两条执行流程都经过此处：下发前按设备已验签清单核对 age 能力声明，
+        # 旧插件与无清单设备不会收到该参数（能力上报协商，无版本号门禁）。
+        if args.get("age") and not _device_declares_card_age_filter(device):
+            return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
+                "message": "当前设备的 BOSS 插件不支持在读取时按年龄筛选，未读取候选人。可去掉 age 继续读取；需要年龄筛选时改在 boss_filter 传 age"}
+        return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
     def _tool_credit_price(self) -> float:
         # 截图免费（价目表 detail/batch=0，write_result 不扣），预检与扣费口径改为按份简历识别费
@@ -2047,6 +2109,7 @@ class BossResumeNextTool(BossResumeBatchTool):
         '按姓名去重，可能跳过同名不同人，不提供跨轮全局候选人去重。'
         '引用串行消费，过期引用返回 STALE_CONTINUATION，不重复派发。'
         'limit 是单批容量；输出与 boss_resume_batch 相同，每次 continuation.arguments 是下一批引用。'
+        '年龄沿用本轮首批 boss_resume_batch 的 age（续筛参数自动继承，不单独设置）。'
         'continuation.available=false 时停止推进，reason 表明原因；无进展不等于全列表读完。'
         'no_matching_candidates为当前条件无匹配；recommendations_boundary为无更多匹配，补充推荐不读取。'
         '读取并识别入库，不打招呼或发送消息；每份约30秒并按份计识别费。'
