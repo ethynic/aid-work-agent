@@ -1152,7 +1152,7 @@ class KnowledgeBaseService:
                 cursor.execute(f"""
                     SELECT id, title, source_type, sub_category, file_type, file_path, file_size,
                            total_chunks, created_at, summary, origin, status, expires_at, disabled,
-                           CASE WHEN metadata IS NOT NULL AND metadata LIKE '%"original_file"%'
+                           CASE WHEN metadata IS NOT NULL AND metadata LIKE '%%"original_file"%%'
                                 THEN TRUE ELSE FALSE END AS has_original
                     FROM documents
                     {where_clause}
