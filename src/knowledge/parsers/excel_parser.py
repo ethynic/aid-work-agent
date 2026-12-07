@@ -4,8 +4,14 @@ Excel 文档解析器
 二维表 sheet 走「一行数据 = 一个 chunk」的行级分块旁路（表头字段名注入每个
 数据行），非二维表 sheet 回退普通文本分块。格式判定为启发式（零成本），
 可选 LLM 兜底（knowledge.excel_llm_layout_fallback，默认关闭）。
+
+执行模型（2026-12-07 假异步规范统一改造）：openpyxl 全量加载与逐 sheet 行
+矩阵提取是 CPU/IO 密集同步计算，分两段经 asyncio.to_thread 在工作线程执行；
+LLM 兜底判定（网络调用，默认关闭）留在事件循环，判定结果确定后第二轮线程
+组装 chunks。
 """
 
+import asyncio
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
@@ -132,6 +138,19 @@ class ExcelParser(BaseParser):
 
     async def parse(self, file_path: str) -> ParseResult:
         logger.info(f"后端日志：开始解析 Excel 文档: {file_path}")
+        # 第一段线程：load_workbook 全量加载 + 逐 sheet 行矩阵 + 文本拼接 + 启发式判定
+        sheets = await asyncio.to_thread(self._extract_sheets_sync, file_path)
+        # 事件循环：灰色地带 LLM 兜底判定（网络调用，默认关闭，仅极少数 sheet 触发）
+        await self._refine_verdicts_with_llm(sheets)
+        # 第二段线程：chunks 组装 + mini_chunker 分块
+        return await asyncio.to_thread(self._assemble_result_sync, file_path, sheets)
+
+    def _extract_sheets_sync(self, file_path: str) -> List[Dict[str, Any]]:
+        """同步提取（工作线程执行）：加载工作簿并逐 sheet 提取行矩阵与文本
+
+        Returns:
+            每个 sheet 一条 {name, sheet_rows, cell_rows, sheet_text, verdict}
+        """
         from openpyxl import load_workbook
         from openpyxl.utils.exceptions import InvalidFileException
 
@@ -153,43 +172,61 @@ class ExcelParser(BaseParser):
             ) from e
 
         try:
-            return await self._parse_workbook(wb, file_path)
+            sheets: List[Dict[str, Any]] = []
+            for sheet_name in wb.sheetnames:
+                sheet_rows = _sheet_matrix(wb[sheet_name])
+                cell_rows = [cells for _, cells in sheet_rows]
+
+                sheet_text_lines = [f"## 工作表: {sheet_name}"]
+                for cells in cell_rows:
+                    row_text = _row_text(cells)
+                    if row_text:
+                        sheet_text_lines.append(row_text)
+                sheet_text = "\n\n".join(sheet_text_lines)
+
+                sheets.append({
+                    "name": sheet_name,
+                    "sheet_rows": sheet_rows,
+                    "cell_rows": cell_rows,
+                    "sheet_text": sheet_text,
+                    "verdict": _detect_layout(cell_rows),
+                })
+            return sheets
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：Excel 文档解析失败: {file_path}, error: {e}")
             raise
         finally:
             wb.close()
 
-    async def _parse_workbook(self, wb, file_path: str) -> ParseResult:
-        total_sheets = len(wb.sheetnames)
+    async def _refine_verdicts_with_llm(self, sheets: List[Dict[str, Any]]) -> None:
+        """灰色地带（rule 6 + 得分 0.4~0.6）的 LLM 兜底重判；默认关闭，命中即跳过"""
+        for sheet in sheets:
+            verdict = sheet["verdict"]
+            if verdict["layout"] == "table" and verdict["rule"] == 6 \
+                    and 0.4 <= verdict["score"] < 0.6:
+                llm_layout = await self._llm_judge_layout(sheet["cell_rows"])
+                if llm_layout == "freeform":
+                    sheet["verdict"] = {"layout": "freeform", "has_header": False,
+                                        "rule": 7, "score": verdict["score"]}
+                elif llm_layout == "table":
+                    sheet["verdict"] = {**verdict, "rule": 8}
+
+    def _assemble_result_sync(self, file_path: str,
+                              sheets: List[Dict[str, Any]]) -> ParseResult:
+        """同步组装（工作线程执行）：chunks 生成与结果聚合"""
+        total_sheets = len(sheets)
         multi_sheet = total_sheets > 1
 
         layout_report = []
         table_chunks: List[ParsedChunk] = []
-        sheet_texts: Dict[str, str] = {}    # 全部 sheet 的老格式文本（供 text/raw_text/摘要）
         freeform_in_mixed: List[Tuple[str, str]] = []  # (sheet, 文本)，混合文件时单独分块
 
-        for sheet_name in wb.sheetnames:
-            sheet_rows = _sheet_matrix(wb[sheet_name])
-            cell_rows = [cells for _, cells in sheet_rows]
-
-            sheet_text_lines = [f"## 工作表: {sheet_name}"]
-            for cells in cell_rows:
-                row_text = _row_text(cells)
-                if row_text:
-                    sheet_text_lines.append(row_text)
-            sheet_text = "\n\n".join(sheet_text_lines)
-            sheet_texts[sheet_name] = sheet_text
-
-            verdict = _detect_layout(cell_rows)
-            if verdict["layout"] == "table" and verdict["rule"] == 6 \
-                    and 0.4 <= verdict["score"] < 0.6:
-                llm_layout = await self._llm_judge_layout(cell_rows)
-                if llm_layout == "freeform":
-                    verdict = {"layout": "freeform", "has_header": False,
-                               "rule": 7, "score": verdict["score"]}
-                elif llm_layout == "table":
-                    verdict = {**verdict, "rule": 8}
+        for sheet in sheets:
+            sheet_name = sheet["name"]
+            sheet_rows = sheet["sheet_rows"]
+            cell_rows = sheet["cell_rows"]
+            sheet_text = sheet["sheet_text"]
+            verdict = sheet["verdict"]
 
             layout_report.append({"sheet": sheet_name, **verdict})
 
@@ -222,7 +259,7 @@ class ExcelParser(BaseParser):
                     table_chunks.append(ParsedChunk(text=seg, metadata=metadata))
 
         # ParseResult.text 保持老格式（供摘要 / documents.raw_text），全部 sheet 拼接
-        text = "\n\n".join(sheet_texts[name] for name in wb.sheetnames)
+        text = "\n\n".join(sheet["sheet_text"] for sheet in sheets)
 
         # 混合文件（含 table + freeform sheet）：freeform sheet 文本用 TextChunker
         # 就近分块，统一走 precomputed 旁路；纯 freeform 文件返回 None 完全走老路径。
@@ -246,7 +283,7 @@ class ExcelParser(BaseParser):
         )
         metadata = {
             "sheet_count": total_sheets,
-            "sheets": list(wb.sheetnames),
+            "sheets": [sheet["name"] for sheet in sheets],
             "char_count": len(text),
             "layout_report": layout_report,
         }

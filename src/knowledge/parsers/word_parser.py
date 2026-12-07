@@ -1,7 +1,12 @@
 """
 Word 文档解析器
+
+python-docx 的 Document() 加载与段落/表格遍历是 CPU/IO 密集同步计算，
+async 入口经 asyncio.to_thread 在工作线程执行，严禁阻塞事件循环
+（大文件会堵死 gunicorn worker 心跳触发 WORKER TIMEOUT）。
 """
 
+import asyncio
 from typing import List
 from loguru import logger
 from . import BaseParser, DocumentParseError, ParseResult
@@ -14,6 +19,10 @@ class WordParser(BaseParser):
         return [".docx"]
 
     async def parse(self, file_path: str) -> ParseResult:
+        return await asyncio.to_thread(self._parse_sync, file_path)
+
+    def _parse_sync(self, file_path: str) -> ParseResult:
+        """同步解析（工作线程执行；DocumentParseError 经 to_thread 原样传播）"""
         logger.info(f"后端日志：开始解析 Word 文档: {file_path}")
         try:
             from docx import Document

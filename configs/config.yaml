@@ -559,6 +559,11 @@ agent_runner:
     - excel_process        # openpyxl 全量加载/模板填充，病理样本实测可逼近 1GiB（11-05 事故类）；Router 留本地，handler 远程
     - paddleocr_doc_parsing # PaddleOCR 全页文档识别，大文件处理；整体远程
     - upload_data_file     # 数据表注册：大文件解析远程，DB 注册留本地
+    # knowledge_parse（知识库上传 PDF 解析，2026-12-07）不进本清单：它不是 runner
+    # 装配工具，由 src/knowledge/parsers/pdf_parser.py 上传链路经
+    # heavy_tool_service.client 直派（API 容器内），handler 注册在
+    # src/services/heavy_tool_service/handlers.py dispatch()；受 HEAVY_TOOLS_MODE
+    # 同一开关控制，local 模式自动回退本地 to_thread 解析
     # B2 待接入（远程派发落地时加入）：analyze_data（数据操作远程派发）
     # image_render 观察期留轻容器不远程（设计 §3：AI 生图是网络等待，本地重活仅参考图解码）
   # heavy_skills 清单已随判型退役删除（2026-11-13 §9）：interior-render 的重负载
