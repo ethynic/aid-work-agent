@@ -21,6 +21,9 @@ W, H = 1920, 1080
 MARGIN = 120
 FOOTER_Y = 1000
 
+# 禁则：这些字符不允许出现在行首（与 PowerPoint 的 CJK 断行一致）
+NO_LINE_START = "，。、；：！？）〕］｝〉》」』】’”%·…,.;:!?)]}"
+
 
 def _hex(c):
     if isinstance(c, str):
@@ -111,6 +114,10 @@ class Canvas:
             for ch in para:
                 if self.textwidth(cur + ch, kind, size) <= max_w or not cur:
                     cur += ch
+                elif ch in NO_LINE_START:
+                    # 禁则处理：标点不另起一行（PowerPoint 默认就有这条规则，
+                    # 预览端不补的话会出现"行首逗号/句号"的假问题）
+                    cur += ch
                 else:
                     out.append(cur)
                     cur = ch
@@ -135,8 +142,24 @@ class Canvas:
                 break
             lines = self.wrap(s, kind, size, max_w) if max_w else [str(s)]
             if int(size * lh) * len(lines) <= max_h:
-                return size
+                break
             size -= 2
+        # Q163：末行只剩标点时再收一档，避免孤字行（与 native.fit_size 同规则）
+        while size > 8 and max_w:
+            lines = self.wrap(s, kind, size, max_w)
+            if len(lines) <= 1:
+                break
+            if lines[-1].strip("。，、；：！？,.;:!?）)」』】》"):
+                break
+            size -= 1
+        # Q163：末行只剩 1–2 个实字也是孤字行，收一档回填（与 native 同规则）
+        for _ in range(3):
+            if size <= 8 or not max_w:
+                break
+            lines = self.wrap(s, kind, size, max_w)
+            if len(lines) <= 1 or len(lines[-1].strip()) >= 3:
+                break
+            size -= 1
         return max(size, 8)
 
     def _draw_line(self, x, y, s, size, color, kind, alpha, anchor):
@@ -407,8 +430,17 @@ def render(vi, page, index, total, page_image=None, page_images=None):
     c = Canvas(vi)
     c._page_image = page_image
     c._page_images = page_images or []
+    # Q157：图片母版需要页面语境（role/index/title/base_dir）确定性选图。
+    c._page_ctx = {"role": page.get("role"), "index": index,
+                   "title": page.get("title", ""),
+                   "bg_image": page.get("bg_image"),
+                   "bg_image_tag": page.get("bg_image_tag"),
+                   "base_dir": vi.get("_base_dir")}
     role = page["role"]
-    if role not in RENDERERS:
+    variant = page.get("variant")
+    key = f"{role}:{variant}" if variant else None
+    renderer = (RENDERERS.get(key) if key else None) or RENDERERS.get(role)
+    if renderer is None:
         # graceful preview fallback so a new native role never blocks QA
         c.vgrad(vi["brand"], vi["dark"])
         c.text((MARGIN, 120), page.get("title", role), 58, "#FFFFFF",
@@ -416,7 +448,7 @@ def render(vi, page, index, total, page_image=None, page_images=None):
         c.text((MARGIN, 240), f"[preview N/A for role: {role}]", 30,
                "#A9C2DA")
         return c
-    RENDERERS[role](c, page, index, total)
+    renderer(c, page, index, total)
     return c
 
 

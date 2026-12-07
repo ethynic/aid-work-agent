@@ -273,7 +273,7 @@
 | 20261107-0949 | 企微搜索门禁真机回炉 | ✅ 已完成开发；CLI 真机通过，Agent 工具调度待验。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w28-搜索门禁真机回炉2026-11-07) |
 | 20261201-1601 | 企微本地库运行时轻量验收 | ✅ 已完成开发，WAL 回放、索引漏项和大库回查验证通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p17-本地库运行时轻量验收2026-12-01) |
 | 20261107-1004 | 企微发送前复制诊断 | ✅ 已完成开发 | 记录标题、正文、双点和剪贴板变化，真机捕获正文回读失败。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w29-标题复制剪贴板诊断2026-11-07) |
-| 20261021-1625 | pptx-vi-gen 技能：模板 VI 提取 + 原生可编辑 PPT 生成与修改 | ✅ 已完成并部署：python-pptx 原生可编辑渲染 14 版式 + edit_deck 修改 + 模板填充，三轮上游合并至 v2.2.0，单测与上游 verify 全过（5719f10f4）。 | — | — |
+| 20261021-1625 | pptx-vi-gen 技能：模板 VI 提取 + 原生可编辑 PPT 生成与修改 | ✅ 已完成并部署：python-pptx 原生可编辑渲染 14 role + edit_deck 修改 + 模板填充，四轮上游合并至 v2.3.0（母版/变体/实景配图/图标库），单测与上游 verify 全过（5719f10f4）。 | — | — |
 | 20261015-1457 | Excel读取性能与正式库KB补迁 | ✅ 已完成开发；正式库240份已补迁，Excel修复独验96通过，代码未部署。 | [设计](tools/excel-read-performance-design.md) | — |
 | 20261015-1516 | BOSS部分筛选项不可读时继续执行 | ✅ 已完成开发：跳过未匹配条件，独立测试与CR通过，待部署验收。 | [设计](design/recruiting/resume-job-matching-design.md) | — |
 | 20261013-1410 | BOSS 会员筛选与聊天补充条件 | ✅ 已完成开发；会员滚动和聊天补充条件已通过真机验证。 | [设计](design/recruiting/resume-job-matching-design.md) | — |
