@@ -9,7 +9,9 @@ WORKER TIMEOUT（pid 被强杀），前端提示「服务器响应异常」。
 1. pdf / word / ppt / excel 解析器的同步重活必须经 asyncio.to_thread 在
    工作线程执行（与 test_knowledge_upload_nonblocking.py 的落库线程口径一致）；
 2. HEAVY_TOOLS_MODE=remote 且文件 ≥10MB 时 PDF 解析经重工具服务远程派发
-   （tool=knowledge_parse），繁忙/不可用回退本地 to_thread，上传不失败；
+   （tool=knowledge_parse）；大文件远程失败不本地兜底、直接拒绝（2026-12-07
+   agent2 OOM 事故：本地兜底解析 43MB PDF 撑爆轻容器 1GiB cgroup 连杀两个
+   gunicorn worker），小文件不走远程门、本地解析行为不变；
 3. heavy_tool_service.handlers 注册 knowledge_parse（产物写新文件，文本不走
    HTTP 内容）。
 """
@@ -177,38 +179,67 @@ class TestRemoteDispatchGate:
         assert not os.path.exists(output_file)
 
     @pytest.mark.asyncio
-    async def test_parse_busy_falls_back_to_local(self, tmp_path):
+    async def test_parse_busy_rejects_big_file(self, tmp_path):
+        from src.knowledge.parsers import DocumentParseError
         from src.services.heavy_tool_service.client import HeavyToolBusy
 
-        path = _make_pdf(tmp_path)
+        path = self._write_big_file(tmp_path)
 
         async def busy_execute(**kwargs):
             raise HeavyToolBusy()
 
         with patch("src.services.heavy_tool_service.config.is_remote_mode", return_value=True), \
                 patch("src.services.heavy_tool_service.client.execute", side_effect=busy_execute), \
-                patch("pypdf.PdfReader", _ThreadRecordingReader):
-            result = await PDFParser().parse(path)
+                patch("pypdf.PdfReader", side_effect=AssertionError("大文件禁止本地兜底解析")):
+            # 2026-12-07 agent2 OOM 事故回归：大文件远程失败不本地兜底
+            # （pypdf 撑爆轻容器 1GiB cgroup 连杀两个 worker），直接拒绝
+            with pytest.raises(DocumentParseError) as exc_info:
+                await PDFParser().parse(path)
 
-        # 繁忙不失败：本地 to_thread 兜底出结果
-        assert isinstance(result, ParseResult)
-        assert result.metadata["page_count"] == 3
-        assert "parse_via" not in result.metadata
+        assert "解析服务暂时不可用" in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_parse_remote_business_failure_falls_back(self, tmp_path):
-        path = _make_pdf(tmp_path)
+    async def test_parse_remote_business_failure_rejects(self, tmp_path):
+        from src.knowledge.parsers import DocumentParseError
+
+        path = self._write_big_file(tmp_path)
 
         async def fail_execute(**kwargs):
             return {"success": False, "error": "PDF 解析失败: encrypted"}
 
         with patch("src.services.heavy_tool_service.config.is_remote_mode", return_value=True), \
                 patch("src.services.heavy_tool_service.client.execute", side_effect=fail_execute), \
-                patch("pypdf.PdfReader", _ThreadRecordingReader):
+                patch("pypdf.PdfReader", side_effect=AssertionError("大文件禁止本地兜底解析")):
+            with pytest.raises(DocumentParseError):
+                await PDFParser().parse(path)
+
+    @pytest.mark.asyncio
+    async def test_parse_remote_dispatch_exception_rejects(self, tmp_path):
+        from src.knowledge.parsers import DocumentParseError
+
+        path = self._write_big_file(tmp_path)
+
+        async def broken_execute(**kwargs):
+            raise RuntimeError("connection reset")
+
+        with patch("src.services.heavy_tool_service.config.is_remote_mode", return_value=True), \
+                patch("src.services.heavy_tool_service.client.execute", side_effect=broken_execute), \
+                patch("pypdf.PdfReader", side_effect=AssertionError("大文件禁止本地兜底解析")):
+            with pytest.raises(DocumentParseError):
+                await PDFParser().parse(path)
+
+    @pytest.mark.asyncio
+    async def test_small_file_remote_mode_still_local(self, tmp_path):
+        # 小文件不走远程门（gate closed），remote 模式下本地解析行为不变
+        path = _make_pdf(tmp_path)
+
+        with patch("src.services.heavy_tool_service.config.is_remote_mode", return_value=True), \
+                patch("src.services.heavy_tool_service.client.execute",
+                      side_effect=AssertionError("小文件不应远程派发")):
             result = await PDFParser().parse(path)
 
         assert isinstance(result, ParseResult)
-        assert result.metadata["page_count"] == 3
+        assert "parse_via" not in result.metadata
 
 
 class TestExcelOffloopSplit:
@@ -303,3 +334,106 @@ class TestKnowledgeParseHandler:
         from src.services.heavy_tool_service import handlers
 
         assert "output_file" in handlers.PATH_PARAM_KEYS
+
+
+class TestPypdfCmapCache:
+    """pypdf ToUnicode CMap 跨字体缓存补丁（2026-12-07 投标 PDF OOM 事故回归）"""
+
+    def _make_font_dict(self, cmap_bytes: bytes) -> "object":
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        tu = DecodedStreamObject()
+        tu.set_data(cmap_bytes)
+        return DictionaryObject(
+            {
+                NameObject("/BaseFont"): NameObject("/BNDBKV+SimSun Regular"),
+                NameObject("/Subtype"): NameObject("/Type0"),
+                NameObject("/ToUnicode"): tu,
+            }
+        )
+
+    def setup_method(self):
+        from src.knowledge.parsers.pdf_parser import _reset_pypdf_cmap_cache_for_test
+
+        _reset_pypdf_cmap_cache_for_test()
+
+    def teardown_method(self):
+        # 还原真实 pypdf 环境，避免 stub 泄漏到其他测试
+        from src.knowledge.parsers.pdf_parser import _reset_pypdf_cmap_cache_for_test
+
+        _reset_pypdf_cmap_cache_for_test()
+
+    def test_cache_key_equal_for_distinct_dicts_with_same_content(self):
+        # 每页重复子集字体是不同对象但内容相同 -> 键相同 -> 命中缓存
+        from src.knowledge.parsers.pdf_parser import _font_cmap_cache_key
+
+        d1 = self._make_font_dict(b"bfchar stuff")
+        d2 = self._make_font_dict(b"bfchar stuff")
+        assert _font_cmap_cache_key(d1) == _font_cmap_cache_key(d2)
+
+        d3 = self._make_font_dict(b"different cmap")
+        assert _font_cmap_cache_key(d1) != _font_cmap_cache_key(d3)
+
+    def test_install_wraps_once_and_caches(self, monkeypatch):
+        import pypdf.generic._font as fm
+
+        from src.knowledge.parsers.pdf_parser import _install_pypdf_cmap_cache
+
+        calls = []
+
+        def counting_original(ft):
+            calls.append(ft)
+            return ({"enc": 1}, {"cm": 2})
+
+        monkeypatch.setattr(fm, "get_encoding", counting_original)
+        _install_pypdf_cmap_cache()
+        wrapped = fm.get_encoding
+
+        d1 = self._make_font_dict(b"same cmap")
+        d2 = self._make_font_dict(b"same cmap")
+        r1 = wrapped(d1)
+        r2 = wrapped(d2)
+
+        # 两个内容相同的字体 dict 只触发一次原始解析，且共享同一返回对象
+        assert len(calls) == 1
+        assert r1 is r2
+
+        # 幂等：重复安装不再二次包装（wrapped 仍指向同一函数对象）
+        _install_pypdf_cmap_cache()
+        assert fm.get_encoding is wrapped
+
+    def test_key_build_failure_falls_back_to_direct_parse(self):
+        # 键构建异常时必须降级直解，不影响上传可用性
+        import pypdf.generic._font as fm
+
+        from src.knowledge.parsers.pdf_parser import _install_pypdf_cmap_cache
+
+        real_calls = []
+
+        def counting_original(ft):
+            real_calls.append(1)
+            return (None, {})
+
+        fm.get_encoding = counting_original
+        _install_pypdf_cmap_cache()
+
+        class ExplodingDict:
+            def get(self, key, default=None):
+                raise RuntimeError("malformed font dict")
+
+        result = fm.get_encoding(ExplodingDict())
+        assert result == (None, {})
+        assert len(real_calls) == 1
+
+    def test_maybe_gc_by_rss_triggers_collect_over_threshold(self, monkeypatch):
+        # 水位超限必须触发全代回收（2026-12-07 GC 高水位事故回归：maxrss 5GB）；
+        # 正常文件水位低于阈值零开销
+        import gc as gc_module
+
+        from src.knowledge.parsers import pdf_parser as pdf_parser_module
+
+        calls = []
+        monkeypatch.setattr(gc_module, "collect", lambda *a, **k: calls.append(1) or 0)
+        monkeypatch.setattr(pdf_parser_module, "_PARSE_GC_RSS_THRESHOLD_MB", 0)
+        PDFParser._maybe_gc_by_rss()
+        assert len(calls) == 1
