@@ -188,6 +188,7 @@ def clean_dataframe(df: "pd.DataFrame") -> Tuple["pd.DataFrame", Dict[str, Any]]
     """清洗 DataFrame 并生成列质量报告。
 
     清洗规则：
+    0. 原生 datetime64/timedelta64 列直接保留，不清洗不重推断（报告 dtype 为 date/duration）；
     1. 单元格级：仅转换整格匹配的确定性形态（见 clean_cell）；
     2. 列级重推断类型：非空值中数值占比 >= NUMERIC_COLUMN_THRESHOLD 转 numeric，
        日期占比 >= DATE_COLUMN_THRESHOLD 转 datetime，与 sheet_parser._infer_type
@@ -205,6 +206,17 @@ def clean_dataframe(df: "pd.DataFrame") -> Tuple["pd.DataFrame", Dict[str, Any]]
     column_quality: Dict[str, Any] = {}
 
     for col in df.columns:
+        # 原生时间/时长列直接保留：datetime64（含时区）与 timedelta64 列本就无需
+        # 逐格清洗。若走下方通用流程，逐格清洗会把整列转成 object，列级重推断的
+        # non_null 又被 pandas 自动推成 datetime64，pd.to_numeric 将其换算为微秒
+        # 整数，numeric_ratio==1.0 误走数值分支，to_numeric 作用在 object 列上把
+        # Timestamp 整体置 NaN——数据库 DATETIME/TIMESTAMP 列与 Excel 真实日期
+        # 单元格整列被抹空（读出来即 datetime64 的列，字符串日期列不受影响）。
+        is_datetime_col = pd.api.types.is_datetime64_any_dtype(df[col])
+        if is_datetime_col or pd.api.types.is_timedelta64_dtype(df[col]):
+            column_quality[str(col)] = {"dtype": "date" if is_datetime_col else "duration"}
+            continue
+
         converted = 0
         to_null = 0
         month_cells = 0
@@ -236,7 +248,10 @@ def clean_dataframe(df: "pd.DataFrame") -> Tuple["pd.DataFrame", Dict[str, Any]]
         note: Optional[str] = None
         granularity: Optional[str] = "month" if month_cells > 0 else None
 
-        non_null = pd.Series(new_values, index=df.index).dropna()
+        # 固定按 object 构造：若放任 pandas 自动推断，值全是 datetime 对象的列表
+        # 会被推成 datetime64（datetime.date 对象不会），随后 pd.to_numeric 换算成
+        # 微秒整数，numeric_ratio==1.0 误走数值分支把时间值整体置空
+        non_null = pd.Series(new_values, index=df.index, dtype=object).dropna()
         if len(non_null) > 0:
             numeric_vals = pd.to_numeric(non_null, errors="coerce")
             numeric_ratio = numeric_vals.notna().mean()
