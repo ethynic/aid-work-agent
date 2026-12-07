@@ -134,11 +134,11 @@ function Install-P1Wrappers {
         $r = if ($script:P1FaultSetValue) { & $script:P1FaultSetValue $Edit $Text } else { & $script:P1OrigSetValue $Edit $Text }
         Write-P1Log ('  [t+{0}] setvalue len={1} result={2} fault={3} li={4}' -f (Ts), $Text.Length, $r, [bool]$script:P1FaultSetValue, (P1Li))
         return $r }
-    function script:Send-WeixinPostMessageText { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][string]$Text)
+    function script:Send-WeixinPostMessageText { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][string]$Text,[scriptblock]$ForegroundGuard)
         Assert-P1NoForeignInput
         if ($script:P1FaultTextBefore) { $Text = [string](& $script:P1FaultTextBefore $Text) }
         Write-P1Log ('  [t+{0}] wm_char text len={1} hwnd_is_main={2} li={3}' -f (Ts), $Text.Length, ($Hwnd -eq $script:P1Main), (P1Li))
-        & $script:P1OrigText -Hwnd $Hwnd -Text $Text
+        & $script:P1OrigText -Hwnd $Hwnd -Text $Text -ForegroundGuard $ForegroundGuard
         if ($script:P1FaultTextAfter) { $null = & $script:P1FaultTextAfter $Text } }
     function script:Send-WeixinPostMessageKey { param([Parameter(Mandatory)][int64]$Hwnd,[Parameter(Mandatory)][int]$Vk,[Parameter(Mandatory)][int]$ScanCode)
         Assert-P1NoForeignInput
@@ -217,7 +217,7 @@ function Save-P1ClipboardText {
     }
     return [pscustomobject]@{ seq = [P1.Native]::GetClipboardSequenceNumber(); had_text = ($null -ne $script:P1Clip) }
 }
-function Restore-P1ClipboardText {
+function Restore-P1ClipboardText($ExpectedSource) {
     if ($script:P1ClipHeld) { [void][P1.Native]::CloseClipboard(); $script:P1ClipHeld = $false; Write-P1Log '  clipboard: released by the probe (a fault left it open)' }
     if ($null -eq $script:P1Clip) { Write-P1Log '  clipboard: had no text before the run; nothing restored (this run did not save it, or there was no text before the run)'; return }
     # The clipboard stays busy for seconds at times, and a read right after a write can miss: write, confirm by
@@ -225,6 +225,7 @@ function Restore-P1ClipboardText {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($clock.ElapsedMilliseconds -lt 60000) {
         try {
+            if ($ExpectedSource -and -not (Test-WeixinSendClipboardSource $ExpectedSource)) { return }
             [Windows.Forms.Clipboard]::SetText($script:P1Clip)
             for ($r = 0; $r -lt 20; $r++) {
                 $back = $null
@@ -272,6 +273,51 @@ function Install-P1SendWrappers {
     $script:P1OrigComposer = ${function:Get-WeixinSendComposer}
     $script:P1OrigPoint = ${function:Find-WeixinSendComposerPoint}
     $script:P1OrigBottom = ${function:Get-WeixinSendBottom}
+    $script:P1OrigPaste = ${function:Send-WeixinComposerPaste}
+    $script:P1OrigPasteKey = ${function:Send-WeixinComposerPasteKey}
+    $script:P1OrigWaitClipboard = ${function:Wait-WeixinSendClipboardText}
+    $script:P1OrigWaitComposer = ${function:Wait-WeixinSendComposerText}
+    $script:P1OrigClearClipboard = ${function:Clear-WeixinSendClipboardSource}
+    $script:P1OwnedClipboardSource = $null
+    function script:Send-WeixinComposerPaste($Session, $Composer, [string]$MessageText, $Draft) {
+        Assert-P1NoForeignInput
+        # Reproduce loss on the WM_CHAR recovery path when partial_text is selected.
+        if ($script:P1FaultTextBefore) { return $false }
+        return (& $script:P1OrigPaste $Session $Composer $MessageText $Draft)
+    }
+    function script:Clear-WeixinSendClipboardSource($Source) {
+        # The standalone input probe saved a previous clipboard. Restore it while the probe's generation
+        # is still identifiable, before production releases it. Do not adopt a newer owner's clipboard.
+        try {
+            if ($null -ne $script:P1Clip) { Restore-P1ClipboardText $Source }
+        } finally {
+            $released = & $script:P1OrigClearClipboard $Source
+        }
+        return $released
+    }
+    function script:Send-WeixinComposerPasteKey($Session) {
+        Assert-P1NoForeignInput
+        $sent = & $script:P1OrigPasteKey $Session
+        Initialize-P1OwnInput
+        return $sent
+    }
+    function script:Wait-WeixinSendClipboardText($Source, [string]$MessageText) {
+        $script:P1OwnedClipboardSource = $Source
+        try {
+            if ($script:P1FaultChordBefore) {
+                $null = & $script:P1FaultChordBefore @('CTRL','V')
+                $script:P1OwnedClipboardSource = Get-WeixinSendClipboardSource
+            }
+            return (& $script:P1OrigWaitClipboard $Source $MessageText)
+        } finally {
+            if ($script:P1FaultChordAfter) { $null = & $script:P1FaultChordAfter @('CTRL','V') }
+        }
+    }
+    function script:Wait-WeixinSendComposerText($Session, $Composer, [string]$MessageText, $PasteSource) {
+        $r = & $script:P1OrigWaitComposer $Session $Composer $MessageText $PasteSource
+        if ($PasteSource -and $script:P1FaultTextAfter) { $null = & $script:P1FaultTextAfter $MessageText }
+        return $r
+    }
     function script:Get-WeixinSendComposer($Session) {
         $r = & $script:P1OrigComposer $Session
         Write-P1Log ('  [t+{0}] read composer id={1} focused={2} text_len={3}' -f (Ts), $r.Id, $r.Focused, $r.Text.Length)
@@ -283,9 +329,9 @@ function Install-P1SendWrappers {
         Write-P1Log ('  [t+{0}] vision click point ({1},{2}) ms={3}' -f (Ts), $r.ScreenX, $r.ScreenY, ((Ts) - $t0))
         return $r
     }
-    function script:Get-WeixinSendBottom($Session) {
+    function script:Get-WeixinSendBottom($Session, [switch]$WaitForReceipt) {
         $t0 = Ts
-        $r = & $script:P1OrigBottom $Session
+        $r = & $script:P1OrigBottom $Session -WaitForReceipt:$WaitForReceipt
         Write-P1Log ('  [t+{0}] send bottom at_bottom={1} rows={2} ms={3}' -f (Ts), $r.at_bottom, @($r.rows).Count, ((Ts) - $t0))
         return $r
     }
@@ -317,6 +363,7 @@ function New-P1SealedSend([Parameter(Mandatory)][string]$DriverFile) {
     # The marker file (%TEMP%) proves from the outside that the stop was actually reached, also when the
     # sealed driver runs as a real provider child process (Runtime entry probe).
     $stop = '    # INPUT-ONLY PROBE: the commit step is removed here. Nothing is ever submitted.' + $nl +
+        '    Release-WeixinSendClipboard $draft.Clipboard' + $nl +
         '    $script:P1Session = $session' + $nl +
         '    $script:P1Composer = $composer' + $nl +
         '    [IO.File]::WriteAllText((Join-Path $env:TEMP ''aid-weixin-p1-hardstop.txt''), (''before_enter text_len={0}'' -f $text.Length))' + $nl +
@@ -440,8 +487,7 @@ function Restore-P1Foreground([int64]$Hwnd, [string[]]$OwnedProcessNames = @()) 
 # 'fallback_partial' is 'setvalue_silent' plus 'partial_unicode': the key fallback gets a missing last character.
 # 'clipboard_held_input' keeps the clipboard open for 1500 ms around the SetValue call (the search word does not use
 #   the clipboard).
-# The 'clipboard_hijack'/'clipboard_held' faults act on a Ctrl+V chord; production has had no paste since Phase 2,
-# they are kept for the receiver fixture and for proving that a run no longer meets them.
+# The clipboard ownership and busy faults also run before validating the composer clipboard.
 function Set-P1Fault([ValidateSet('none','partial_text','partial_unicode','setvalue_silent','setvalue_wrong','setvalue_throws','fallback_partial','clipboard_hijack','clipboard_held','clipboard_held_input')][string]$Name = 'none', [int]$DropLast = 1) {
     $script:P1FaultTextBefore = $null; $script:P1FaultChordBefore = $null; $script:P1FaultChordAfter = $null
     $script:P1FaultUnicodeBefore = $null; $script:P1FaultSetValue = $null; $script:P1DropLast = $DropLast; $script:P1ClipHeld = $false

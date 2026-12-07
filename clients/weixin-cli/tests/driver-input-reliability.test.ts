@@ -44,6 +44,7 @@ ConvertTo-Json @{
   upVk = $up.u.ki.wVk
   upScan = $up.u.ki.wScan
   upFlags = $up.u.ki.dwFlags
+  paste = @([WeixinProbeWin32]::PasteKeys() | ForEach-Object { $_.u.ki.wVk.ToString() + ':' + $_.u.ki.dwFlags })
 } -Compress
 `
   assert.deepEqual(runScript(script), {
@@ -57,6 +58,7 @@ ConvertTo-Json @{
     upVk: 0,
     upScan: 0x4e2d,
     upFlags: 6,
+    paste: ['162:0', '86:0', '86:2', '162:2'],
   })
 })
 
@@ -494,6 +496,7 @@ $script:overlayScans = 0
 $script:snapshots = 0
 $script:visions = 0
 $script:backspaces = 0
+$script:searchBounds = [Windows.Rect]::new(300,90,160,40)
 
 function Start-Sleep($Milliseconds) {}
 function Resolve-WeixinMainWindowHwnd { return [int64]100 }
@@ -519,7 +522,14 @@ function Get-WeixinNativeSearchEdit($Session) {
     if ($script:editAvailable) { return @{ Stub = $true } }
     return $null
 }
-function Get-WeixinNativeSearchEditElement($Session) { return @{ Stub = $true } }
+function Get-WeixinNativeSearchEditElement($Session) {
+    $edit = [pscustomobject]@{ Current = @{ BoundingRectangle = $script:searchBounds } }
+    $edit | Add-Member -MemberType ScriptMethod -Name GetRuntimeId -Value { @(4,2) }
+    return $edit
+}
+function Get-WeixinNativeElementIdAtPoint($X, $Y) {
+    if (-not $script:searchCovered -and $script:searchBounds.Contains([Windows.Point]::new($X,$Y))) { return '4.2' }
+}
 function Get-WeixinNativeSearchEditValue($Session, $Edit) { return [string]$script:searchBox }
 function Set-WeixinNativeSearchEditValue($Edit, [string]$Text) {
     $script:setValueCalls++
@@ -547,6 +557,7 @@ function Test-WeixinNativeFocused($Session, [string]$RuntimeId) {
 function Send-WeixinPostMessageClick($Hwnd, $ScreenX, $ScreenY) {
     $script:calls.Add('click')
     $script:composerId = [string]$script:composerIdAfterClick
+    $script:editAvailable = $script:editAvailable -and $script:searchBounds.Contains([Windows.Point]::new($ScreenX,$ScreenY))
     if ($script:fgLostAfterClick) { $script:fg = $false }
 }
 function Send-WeixinUnicodeChar($Char, $ForegroundGuard) {
@@ -614,7 +625,11 @@ function Run([string]$case) {
     $script:snapshots = 0
     $script:visions = 0
     $script:backspaces = 0
+    $script:searchBounds = [Windows.Rect]::new(300,90,160,40)
+    $script:searchCovered = $false
     switch ($case) {
+        'coveredSearchBox' { $script:searchCovered = $true }
+        'shiftedSearchBox' { $script:searchBounds = [Windows.Rect]::new(106,46,174,20) }
         'residualText' { $script:searchBox = 'old-query' }
         'residualPanelCleared' { $script:overlay = [int64]300; $script:searchBox = 'old-query' }
         'residualPanelSticky' { $script:overlay = [int64]300; $script:searchBox = 'old-query'; $script:searchBoxAfterClose = 'old-query' }
@@ -667,7 +682,7 @@ function Run([string]$case) {
     }
 }
 $result = @{}
-foreach ($c in @('normal','residualText','residualPanelCleared','residualPanelSticky','fgLostAfterClick','focusNotReady','partialLand','leakCleared','leakKeptSeed','leakKeptChanged','leakKeptZ','setValueWrong','listWaitTimeout')) {
+foreach ($c in @('normal','shiftedSearchBox','coveredSearchBox','residualText','residualPanelCleared','residualPanelSticky','fgLostAfterClick','focusNotReady','partialLand','leakCleared','leakKeptSeed','leakKeptChanged','leakKeptZ','setValueWrong','listWaitTimeout')) {
     $result[$c] = Run $c
 }
 ConvertTo-Json $result -Compress -Depth 4
@@ -689,6 +704,17 @@ test('Invoke-WeixinChatSearch writes via SetValue, waits for the list, closes th
   // 成功路径的枚举 = 入口残留处置 1 次 + 面板等待 1 次；Close 之后 finally 被
   // $panelClosed 跳过，不再出现第二次枚举（旧实现这里是 3）。
   assert.equal(normal.overlayScans, 2)
+
+  // 微信 4.2.1.10 真机复现的搜索框几何。只有点击实际编辑器后才会取得焦点。
+  const shiftedSearchBox = result.shiftedSearchBox
+  assert.ok(shiftedSearchBox)
+  assert.equal(shiftedSearchBox.code, 'OK', 'a shifted native search editor must still be found')
+  assert.equal(shiftedSearchBox.setValueCalls, 1)
+  const coveredSearchBox = result.coveredSearchBox
+  assert.ok(coveredSearchBox)
+  assert.equal(coveredSearchBox.code, 'UI_CHANGED')
+  assert.equal(coveredSearchBox.clicks, 0)
+  assert.equal(coveredSearchBox.setValueCalls, 0)
 
   const residualText = result.residualText as Record<string, unknown>
   assert.equal(residualText.code, 'UI_CHANGED')
@@ -816,10 +842,15 @@ function Start-Sleep($Milliseconds) {}
 function Get-WeixinNativeComposer($Session) {
     return @{ Id = [string]$script:composerId; Bounds = 'bounds-stub'; Text = [string]$script:composerText; Focused = $script:composerFocused }
 }
+function Get-WeixinSendComposer($Session) { return (Get-WeixinNativeComposer $Session) }
 function Test-WeixinNativeFocused($Session, [string]$RuntimeId) { return $script:composerFocused }
 function Send-WeixinPostMessageKey($Hwnd, $Vk, $ScanCode) {
     if ($Vk -eq 0x08) {
         $script:backspaces++
+        if ($script:case -eq 'textReplacedDuringCleanup') {
+            $script:composerText = 'zzz'
+            return
+        }
         if ($script:trimSurrogate -and ($script:composerText.Length -ge 2)) {
             $last = [int]$script:composerText[$script:composerText.Length - 1]
             if ($last -ge 0xDC00 -and $last -le 0xDFFF) {
@@ -837,21 +868,32 @@ function Run([string]$case) {
     $script:composerFocused = $true
     $script:backspaces = 0
     $script:trimSurrogate = $false
+    $script:case = $case
     $ownText = 'hello world'
     $composerBefore = @{ Id = 'c1'; Bounds = 'bounds-stub'; Text = ''; Focused = $true }
     switch ($case) {
         'prefixCleared' { $script:composerText = 'hello wo' }
         'equalCleared' { $script:composerText = 'hello world' }
         'surrogateCleared' {
-            $ownText = [string][char]0xD83D + [char]0xDE00 + 'ab'
+            $script:case = $case
+    $ownText = [string][char]0xD83D + [char]0xDE00 + 'ab'
             $script:composerText = $ownText
             $script:trimSurrogate = $true
         }
+        'textReplacedDuringCleanup' { $script:composerText = 'hello wo' }
+        'changedBeforeFirstBackspace' { $script:composerText = 'hell' }
         'foreignText' { $script:composerText = 'zzz' }
         'idChanged' { $script:composerId = 'c2'; $script:composerText = 'hel' }
         'noFocus' { $script:composerText = 'hel'; $script:composerFocused = $false }
     }
-    $result = Clear-WeixinOwnSendDraft @{ Handle = [int64]100; ProcessId = [uint32]42 } $composerBefore $ownText
+    $composerBefore.Text = $script:composerText
+    if ($case -eq 'changedBeforeFirstBackspace') { $composerBefore.Text = 'hello' }
+    $result = try {
+        Clear-WeixinOwnSendDraft @{ Handle = [int64]100; ProcessId = [uint32]42 } $composerBefore $ownText
+    } catch {
+        if ($_.Exception.Message -notlike 'WXDRIVE|UI_CHANGED|*') { throw }
+        $false
+    }
     return [ordered]@{
         result = [string]$result
         backspaces = $script:backspaces
@@ -859,21 +901,23 @@ function Run([string]$case) {
     }
 }
 $out = @{}
-foreach ($c in @('prefixCleared','equalCleared','surrogateCleared','foreignText','idChanged','noFocus','emptyComposer')) { $out[$c] = Run $c }
+foreach ($c in @('prefixCleared','equalCleared','surrogateCleared','foreignText','idChanged','noFocus','emptyComposer','textReplacedDuringCleanup','changedBeforeFirstBackspace')) { $out[$c] = Run $c }
 ConvertTo-Json $out -Compress -Depth 4
 `
 
 test('Clear-WeixinOwnSendDraft removes only its own partial draft and never without focus', { skip: process.platform !== 'win32' }, () => {
   const result = runScript(ownDraftHarness) as Record<string, Record<string, unknown>>
-  assert.deepEqual(result.prefixCleared, { result: 'cleared', backspaces: 8, left: '0' })
-  assert.deepEqual(result.equalCleared, { result: 'cleared', backspaces: 11, left: '0' })
+  assert.deepEqual(result.prefixCleared, { result: 'True', backspaces: 8, left: '0' })
+  assert.deepEqual(result.equalCleared, { result: 'True', backspaces: 11, left: '0' })
   // U+1F600 是代理对（2 个 UTF-16 代码单元）：清掉 'a'、'b' 后，最后一次退格长度
   // 一次减 2（4→3→2→0），必须继续清到空而不是停住（kept）。
-  assert.deepEqual(result.surrogateCleared, { result: 'cleared', backspaces: 3, left: '0' })
-  assert.deepEqual(result.foreignText, { result: 'kept', backspaces: 0, left: '3' })
-  assert.deepEqual(result.idChanged, { result: 'kept', backspaces: 0, left: '3' })
-  assert.deepEqual(result.noFocus, { result: 'kept', backspaces: 0, left: '3' })
-  assert.deepEqual(result.emptyComposer, { result: 'none', backspaces: 0, left: '0' })
+  assert.deepEqual(result.surrogateCleared, { result: 'True', backspaces: 3, left: '0' })
+  assert.deepEqual(result.foreignText, { result: 'False', backspaces: 0, left: '3' })
+  assert.deepEqual(result.idChanged, { result: 'False', backspaces: 0, left: '3' })
+  assert.deepEqual(result.noFocus, { result: 'False', backspaces: 0, left: '3' })
+  assert.deepEqual(result.emptyComposer, { result: 'True', backspaces: 0, left: '0' })
+  assert.deepEqual(result.textReplacedDuringCleanup, { result: 'False', backspaces: 1, left: '3' })
+  assert.deepEqual(result.changedBeforeFirstBackspace, { result: 'False', backspaces: 0, left: '4' })
 })
 
 // Test-WeixinNativeSearchListComplete：完成分组出现且子项数与上一次轮询相同才算加载完。

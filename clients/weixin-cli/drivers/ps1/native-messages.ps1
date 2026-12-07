@@ -20,10 +20,11 @@ function Get-WeixinNativeTitleInfo($Session) {
     return @{title = [string]$title[0].Name; is_group = $group.Count -eq 1}
 }
 
-function Get-WeixinNativeList($Session, [string]$Id, [string]$Class) {
+function Get-WeixinNativeList($Session, [string]$Id, [string]$Class, [switch]$AllowMissing) {
     $matches = @(Get-WeixinNativeElements $Session.Handle ([Windows.Automation.AutomationElement]::AutomationIdProperty) $Id |
         Where-Object { $_.Current.ProcessId -eq $Session.ProcessId -and -not $_.Current.IsOffscreen -and
             $_.Current.ClassName -ceq $Class -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::List })
+    if ($matches.Count -eq 0 -and $AllowMissing) { return }
     if ($matches.Count -ne 1) { Throw-DriverError 'UI_CHANGED' '当前微信原生列表不可用' }
     return $matches[0]
 }
@@ -85,7 +86,7 @@ function Get-WeixinNativeComposer($Session) {
     return @{ Id=$runtimeId; Bounds=$bounds; Text=[string]$value.Current.Value; Focused=$current.HasKeyboardFocus }
 }
 
-function Clear-WeixinComposerByBackspace($Session, $Composer, [scriptblock]$OwnText) {
+function Clear-WeixinComposerByBackspace($Session, $Composer, [scriptblock]$OwnText, [scriptblock]$BeforeErase) {
     # 逐字退格清除已归属本轮的输入框文本（草稿归属由调用方先核对，本函数只做机械清除）。
     # 每一步先核对输入框仍持有键盘焦点（失焦即停），投递 Backspace 后等待文本长度变短
     # （最长 1000 毫秒；字素簇如 emoji 代理对一次退格会减多个 UTF-16 代码单元），重读并
@@ -93,7 +94,8 @@ function Clear-WeixinComposerByBackspace($Session, $Composer, [scriptblock]$OwnT
     # 清到空返回 $true。
     $text = [string]$Composer.Text
     while ($text.Length -gt 0) {
-        if (-not (Test-WeixinNativeFocused $Session $Composer.Id)) { return $false }
+        if ((-not (Test-WeixinNativeFocused $Session $Composer.Id)) -or
+            ($BeforeErase -and -not (& $BeforeErase $Composer))) { return $false }
         Send-WeixinPostMessageKey -Hwnd $Session.Handle -Vk 0x08 -ScanCode 0x0E
         $deadline = [DateTime]::UtcNow.AddMilliseconds(1000)
         while ($true) {
@@ -101,6 +103,7 @@ function Clear-WeixinComposerByBackspace($Session, $Composer, [scriptblock]$OwnT
             $current = Get-WeixinNativeComposer $Session
             if ($null -eq $current -or -not [string]::Equals($current.Id, $Composer.Id, [StringComparison]::Ordinal)) { return $false }
             # 两侧都取数值比较：包 [string] 会变成字典序（'9' -lt '10' 为 False）
+            if ($BeforeErase -and (-not $text.StartsWith([string]$current.Text, [StringComparison]::Ordinal))) { return $false }
             if ($current.Text.Length -lt $text.Length) { break }
             if ([DateTime]::UtcNow -gt $deadline) { return $false }
         }
@@ -152,7 +155,7 @@ function Get-WeixinCurrentNativeSession {
     return $session
 }
 
-function Get-WeixinNativeRows($Session) {
+function Get-WeixinNativeRows($Session, [switch]$AllowUnavailable) {
     $titleInfo = Get-WeixinNativeTitleInfo $Session
     if (-not [string]::Equals($titleInfo.title, $Session.Title, [StringComparison]::Ordinal)) {
         Throw-DriverError 'UI_CHANGED' '当前微信会话与目标不一致'
@@ -160,9 +163,11 @@ function Get-WeixinNativeRows($Session) {
     if ($Session.RequireGroup -and -not $titleInfo.is_group) {
         Throw-DriverError 'TARGET_NOT_FOUND' '当前会话未核实为微信群聊'
     }
-    $list = Get-WeixinNativeList $Session 'chat_message_list' 'mmui::RecyclerListView'
+    $list = Get-WeixinNativeList $Session 'chat_message_list' 'mmui::RecyclerListView' -AllowMissing:$AllowUnavailable
+    if ($null -eq $list -and $AllowUnavailable) { return }
     $listRect = $list.Current.BoundingRectangle
     if ($listRect.IsEmpty -or $listRect.Width -le 0 -or $listRect.Height -le 0) {
+        if ($AllowUnavailable) { return }
         Throw-DriverError 'UI_CHANGED' '当前微信消息视口不可用'
     }
     $rows = @(foreach ($node in $list.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
@@ -226,7 +231,7 @@ function Get-WeixinNativeSenderName($Session, $Row, $Viewport, [int]$BubbleTop, 
 }
 
 function Get-WeixinNativeMessageSnapshot {
-    param($Session, [switch]$IncludeEvidence)
+    param($Session, [switch]$IncludeEvidence, $ExpectedView)
     $identity = Get-WindowIdentityByHwnd $Session.Handle
     if (-not (Test-WeixinMainIdentity $identity $Session.Handle) -or $identity.ProcessId -ne $Session.ProcessId) {
         Throw-DriverError 'UI_CHANGED' '微信主窗口已变化'
@@ -235,16 +240,30 @@ function Get-WeixinNativeMessageSnapshot {
     $dpi = [WeixinProbeWin32]::GetDpiForWindow([IntPtr]$Session.Handle)
     if (-not $dpi) { Throw-DriverError 'UI_CHANGED' '微信消息像素比例不可用' }
     $scale = $dpi / 96.0
-    $first = Get-WeixinNativeRows $Session
-    $snapshot = Get-WeixinWindowSnapshot -Hwnd $Session.Handle
-    $last = Get-WeixinNativeRows $Session
-    if (-not [string]::Equals((ConvertTo-Json -InputObject $first -Compress -Depth 5),
-        (ConvertTo-Json -InputObject $last -Compress -Depth 5), [StringComparison]::Ordinal)) {
+    $allowUnavailable = $null -ne $ExpectedView
+    $first = Get-WeixinNativeRows $Session -AllowUnavailable:$allowUnavailable
+    if ($null -eq $first) { return }
+    $firstJson = ConvertTo-Json -InputObject $first -Compress -Depth 5
+    if ($null -ne $ExpectedView) {
+        # 发送回执仅接受已经确认滚到底部的同一帧，视口更新后由接收方重新取证。
+        $expected = [ordered]@{title=$ExpectedView.title;is_group=$ExpectedView.is_group;viewport=$ExpectedView.viewport;rows=$ExpectedView.rows}
+        if ($firstJson -cne (ConvertTo-Json -InputObject $expected -Compress -Depth 5)) { return }
+    }
+    try { $snapshot = Get-WeixinWindowSnapshot -Hwnd $Session.Handle }
+    catch {
+        if ($allowUnavailable -and $_.Exception.Message -ceq 'WINDOW_CAPTURE_FAILED') { return }
+        throw
+    }
+    $last = Get-WeixinNativeRows $Session -AllowUnavailable:$allowUnavailable
+    if ($null -eq $last) { return }
+    if ($firstJson -cne (ConvertTo-Json -InputObject $last -Compress -Depth 5)) {
+        if ($null -ne $ExpectedView) { return }
         Throw-DriverError 'UI_CHANGED' '采集期间微信消息视口已变化'
     }
     $currentRect = New-Object WeixinProbeWin32+RECT
     if (-not [WeixinProbeWin32]::GetWindowRect([IntPtr]$Session.Handle, [ref]$currentRect) -or
         -not $currentRect.Equals($snapshot.WindowRect)) {
+        if ($null -ne $ExpectedView) { return }
         Throw-DriverError 'UI_CHANGED' '采集期间微信窗口已移动'
     }
     $view = $first.viewport

@@ -1,5 +1,5 @@
 ﻿# drivers/ps1/chat-search.ps1 — weixin_chat_search 驱动（只读）
-# 激活微信主窗口 → 关闭残留搜索面板并确认搜索框为空 → PostMessage 点击搜索框 →
+# 激活微信主窗口 → 关闭残留搜索面板并确认搜索框为空 → 核对原生搜索框并点击 →
 # 等搜索框实际获得键盘焦点 → 写入 query（首选 ValuePattern.SetValue，后备 Unicode
 # 按键逐字），全文回读与 query 逐字核对 → 等结果面板打开且列表加载完成 → PrintWindow
 # 截图到 %TEMP% → Kimi 视觉返回结果列表 → 关闭面板 → DRIVER_JSON 输出 items[{label,
@@ -30,17 +30,27 @@ function Invoke-WeixinChatSearch([string]$Query, [string]$Type, [int]$Limit) {
 
     # 残留处置：先关闭已有面板，再确认搜索框为空（点击不会自动清空残留查询）。
     Reset-WeixinNativeSearchPanel $session
-    $leftover = Get-WeixinNativeSearchEditValue $session (Get-WeixinNativeSearchEditElement $session)
+    $edit = Get-WeixinNativeSearchEditElement $session
+    $leftover = Get-WeixinNativeSearchEditValue $session $edit
     if ($leftover.Length -ne 0) { Throw-DriverError 'UI_CHANGED' '微信搜索框有残留内容，请清空后重试' }
     $composerBefore = Get-WeixinNativeComposer $session
 
-    $rect = New-Object WeixinProbeWin32+RECT
-    [void][WeixinProbeWin32]::GetWindowRect([IntPtr]$mainHwnd, [ref]$rect)
-    # 搜索框固定相对位置（两栏布局下）。点击不会自动清空残留文本，残留已在上面核对排除；
-    # 不用退格清空搜索框（清空瞬间面板自动关闭且再输入不重开）。
-    Send-WeixinPostMessageClick -Hwnd $mainHwnd -ScreenX ($rect.Left + 335) -ScreenY ($rect.Top + 110)
     $panelClosed = $false
     try {
+        $bounds = $edit.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) {
+            Throw-DriverError 'UI_CHANGED' '微信搜索框不在可见范围内'
+        }
+        $x = [int]($bounds.Left + $bounds.Width / 2)
+        $y = [int]($bounds.Top + $bounds.Height / 2)
+        $editId = $edit.GetRuntimeId() -join '.'
+        if (-not $editId -or (Get-WeixinNativeElementIdAtPoint $x $y) -cne $editId) {
+            Throw-DriverError 'UI_CHANGED' '微信搜索框的点击位置被遮挡或已变化'
+        }
+        if (-not (Test-WeixinForeground $mainHwnd)) {
+            Throw-DriverError 'FOREGROUND_LOST' '点击搜索框前微信主窗口已不在前台'
+        }
+        Send-WeixinPostMessageClick -Hwnd $mainHwnd -ScreenX $x -ScreenY $y
         # 以 50 毫秒间隔等待「前台是主窗口且搜索框拥有键盘焦点」，最长 1500 毫秒。
         # 超时不投递任何字符（失焦时投递会把查询字符漏进当前聊天的输入框成为草稿）。
         $focusReady = $false
