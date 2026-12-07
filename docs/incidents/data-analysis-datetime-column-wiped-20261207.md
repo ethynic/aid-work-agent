@@ -44,11 +44,13 @@
 
 ## 五、修复
 
-修复分支 `fix/data-analysis-datetime-column`（基于 master）：
+修复分支 `fix/data-analysis-datetime-column`（基于 master），提交 `c69a29b30`，已推送，尚未合并 master、未部署：
 
 1. 原生时间列（`datetime64`，含带时区）和时长列（`timedelta64`）原样保留，不做字符串清洗，也不参与类型重推断。
 2. 推断类型用的序列固定按 object 构造，时间对象不再被当成数值。
 3. 单元测试补上原生时间列（带空值、带时区）、时长列、Excel 日期单元格，以及 `load_table` 对 Excel 来源和数据库来源的回归。
+
+验证：新增 8 例中 7 例在修复前失败、修复后通过；影响范围 495 个单测和真实 PostgreSQL 集成 1 例通过；修复前后对照 27 类非时间列，清洗结果逐项一致。
 
 ## 六、经验教训
 
