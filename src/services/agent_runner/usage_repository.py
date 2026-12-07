@@ -153,7 +153,7 @@ class UsageRepository:
             lock_runner(cursor, attempt.runner_id)
             cursor.execute("""UPDATE agent_runner_usage_receipts SET phase='unknown'
                 WHERE runner_id=%s AND authorized_attempt=%s AND phase='started'
-                  AND boundary LIKE 'skill-call:%%'""",
+                  AND billing_boundary LIKE 'skill-call:%%'""",
                 (attempt.runner_id, attempt.number))
             conn.commit()
 

@@ -224,3 +224,23 @@ def test_parent_and_child_actual_models_are_priced_in_separate_groups(ledger):
     cost, totals, detail = grouped_cost([main, child])
     assert cost == Decimal("0.09") and totals["prompt_tokens"] == 90
     assert {group["model"] for group in detail["groups"]} == {main["model"], child_model}
+
+
+def test_child_timeout_abandon_marks_inflight_skill_calls_unknown_only(ledger, service_database):
+    """回归 2026-12-07（agent2 ai-lead-scout 反复中断）。
+
+    abandon_inflight_skill_calls 的 UPDATE 曾把列名写成 boundary（实际列
+    billing_boundary），命令超时收口自身抛 UndefinedColumn -> UsageScope.fail
+    -> CheckpointFailure(RUNNER_USAGE_STORAGE_FAILED) 中断整个 attempt，重演
+    了 08e40836 要消除的「命令超时中断 runner」。此用例对真实 schema 执行，
+    纯 mock 单测（test_usage_child_timeout.py）无法拦截列名错误。"""
+    _, _, usage, owned, _, _ = ledger
+    skill = started(ledger, call="abandon-skill", boundary="skill-call:abandon-skill", purpose="skill")
+    main = started(ledger, call="abandon-main", purpose="llm")
+    usage.abandon_inflight_skill_calls(attempt(owned))
+    rows = service_database.rows("SELECT receipt_id, phase FROM agent_runner_usage_receipts WHERE receipt_id=ANY(%s)",
+                                 ([skill["receipt_id"], main["receipt_id"]],))
+    phases = {row["receipt_id"]: row["phase"] for row in rows}
+    # 在途 skill-call 收据标记 unknown（同 uncertain 语义）；主循环收据不受影响
+    assert phases[skill["receipt_id"]] == "unknown"
+    assert phases[main["receipt_id"]] == "started"
