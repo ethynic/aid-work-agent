@@ -119,6 +119,109 @@ class TestCleanDataFrame:
         assert df["v"].tolist() == original["v"].tolist()
 
 
+class TestCleanDataFrameNativeDatetime:
+    """原生时间/时长列不得被清洗抹空（数据库 DATETIME 列、Excel 真实日期单元格回归）。
+
+    根因：逐格清洗把 datetime64 列转成 object 列后，列级重推断的
+    pd.Series(new_values) 被 pandas 自动推成 datetime64，pd.to_numeric
+    将其换算为微秒整数，numeric_ratio==1.0 误走数值分支，
+    to_numeric 作用在 object 列上把 Timestamp 全部置 NaN。
+    """
+
+    def test_datetime64_column_with_nat_preserved(self):
+        df = pd.DataFrame({
+            "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
+            "数量": [1, 2, 3],
+        })
+        cleaned, quality = clean_dataframe(df)
+        assert pd.api.types.is_datetime64_any_dtype(cleaned["下单时间"])
+        assert cleaned["下单时间"].notna().sum() == 2
+        assert cleaned["下单时间"].iloc[0] == pd.Timestamp("2024-01-01 09:00:00")
+        assert quality["下单时间"] == {"dtype": "date"}
+        assert "to_null" not in quality["下单时间"]
+
+    def test_datetime64_tz_column_preserved(self):
+        ser = pd.to_datetime(
+            ["2024-01-01 09:00:00", "2024-06-01 10:30:00"]
+        ).tz_localize("Asia/Shanghai")
+        df = pd.DataFrame({"时间": ser})
+        cleaned, quality = clean_dataframe(df)
+        assert pd.api.types.is_datetime64_any_dtype(cleaned["时间"])
+        assert str(cleaned["时间"].dt.tz) == "Asia/Shanghai"
+        assert list(cleaned["时间"]) == list(ser)
+        assert quality["时间"] == {"dtype": "date"}
+
+    def test_timedelta64_column_preserved(self):
+        df = pd.DataFrame({"耗时": pd.to_timedelta(["1 days", "2 days 03:00:00", None])})
+        cleaned, quality = clean_dataframe(df)
+        assert pd.api.types.is_timedelta64_dtype(cleaned["耗时"])
+        assert cleaned["耗时"].iloc[0] == pd.Timedelta(days=1)
+        assert cleaned["耗时"].iloc[1] == pd.Timedelta(days=2, hours=3)
+        assert pd.isna(cleaned["耗时"].iloc[2])
+        assert quality["耗时"] == {"dtype": "duration"}
+
+    def test_object_datetime_column_kept_via_date_branch(self):
+        """object 列里全是 datetime.datetime（未经 pandas 推断成 datetime64 的时间列）：走日期分支保留（修复前实现会整列置空）"""
+        from datetime import datetime
+
+        df = pd.DataFrame({
+            "时间": pd.Series(
+                [datetime(2024, 1, 1, 9, 0), datetime(2024, 3, 15, 18, 30), datetime(2024, 6, 1, 8, 0)],
+                dtype=object,
+            ),
+        })
+        cleaned, quality = clean_dataframe(df)
+        assert quality["时间"] == {"dtype": "date"}
+        assert cleaned["时间"].notna().all()
+        assert cleaned["时间"].iloc[0] == datetime(2024, 1, 1, 9, 0)
+        assert cleaned["时间"].iloc[2] == datetime(2024, 6, 1, 8, 0)
+
+    def test_mixed_datetime_object_column_converts_and_reports(self):
+        """datetime 对象 + 日期字符串 + 普通文本：走日期分支，文本置空并留样例（回归保护）"""
+        from datetime import datetime
+
+        df = pd.DataFrame({
+            "时间": pd.Series(
+                [datetime(2024, 1, 1, 9, 0), "2024-03-15", "待定"],
+                dtype=object,
+            ),
+        })
+        cleaned, quality = clean_dataframe(df)
+        assert quality["时间"]["dtype"] == "date"
+        assert quality["时间"]["to_null"] == 1
+        assert quality["时间"]["examples_failed"] == ["待定"]
+        assert cleaned["时间"].notna().sum() == 2
+        assert cleaned["时间"].iloc[0] == datetime(2024, 1, 1, 9, 0)
+        assert cleaned["时间"].iloc[1] == datetime(2024, 3, 15)
+
+    def test_excel_real_date_cells_preserved(self, tmp_path):
+        """Excel 真实日期单元格（datetime + number_format）按 _load_from_path 读法清洗后非空"""
+        from datetime import datetime
+
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["订单号", "下单时间"])
+        rows = [
+            datetime(2024, 1, 1, 9, 0),
+            datetime(2024, 2, 15, 14, 30),
+            datetime(2024, 3, 20, 8, 5),
+        ]
+        for i, d in enumerate(rows):
+            ws.append([f"O{i}", d])
+            ws.cell(row=i + 2, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
+        xlsx_path = str(tmp_path / "orders.xlsx")
+        wb.save(xlsx_path)
+
+        # 与 DataAnalyzer._load_from_path 相同的读法
+        df = pd.read_excel(xlsx_path, sheet_name=0)
+        cleaned, quality = clean_dataframe(df)
+        assert quality["下单时间"]["dtype"] == "date"
+        assert "to_null" not in quality["下单时间"]
+        assert cleaned["下单时间"].notna().sum() == 3
+
+
 class TestReports:
     def test_column_warnings_text(self):
         quality = {"单价": {"dtype": "decimal", "converted": 3, "to_null": 1}}

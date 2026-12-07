@@ -86,6 +86,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |------|------|------|---------|---------|
+| 20261207-1200 | 数据分析时间列被清洗清空修复 | ✅ 已完成开发（已合并 master，未部署）：原生时间列在值清洗时原样保留并补 8 例回归；c69a29b30。 | [复盘](incidents/data-analysis-datetime-column-wiped-20261207.md) | — |
 | 20261205-1824 | 数据分析数据源导入流程优化（统一导入向导） | ✅ 已完成开发，待合并 master：四步向导、批量审核入库、按字段说明推断；分支 feat/data-source-import-wizard 已部署 agent3。 | [设计](system/design-data-source-import-optimization-design.md) / [交互设计稿](prototypes/data-source-import/index.html) | [开发进度](system/design-data-source-import-optimization-design.md#开发进度) |
 | 20261027-2100 | 引擎 Loop 内同步压缩（长任务上下文膨胀根治） | ⛔ 已停止（改动太大）：属共享引擎核心高风险改动，暂不推进；trace 曾实证 50 迭代 prompt 25.7k→181k 无压缩，现状维持 ContextAssembler 入口压缩+自适应预算。 | — | — |
 | 20261109-1441 | 知识库文档禁用/启用 | ✅ 已完成开发，验收通过：documents 加 disabled 列，检索全入口过滤（收口点+模式B/C+数据分析），页面状态列+禁用/启用按钮；11 单测绿+201 回归绿。 | — | — |
@@ -274,7 +275,7 @@
 | 20261107-0949 | 企微搜索门禁真机回炉 | ✅ 已完成开发；CLI 真机通过，Agent 工具调度待验。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w28-搜索门禁真机回炉2026-11-07) |
 | 20261201-1601 | 企微本地库运行时轻量验收 | ✅ 已完成开发，WAL 回放、索引漏项和大库回查验证通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p17-本地库运行时轻量验收2026-12-01) |
 | 20261107-1004 | 企微发送前复制诊断 | ✅ 已完成开发 | 记录标题、正文、双点和剪贴板变化，真机捕获正文回读失败。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w29-标题复制剪贴板诊断2026-11-07) |
-| 20261021-1625 | pptx-vi-gen 技能：模板 VI 提取 + 原生可编辑 PPT 生成与修改 | ✅ 已完成并部署：python-pptx 原生可编辑渲染 14 版式 + edit_deck 修改 + 模板填充，三轮上游合并至 v2.2.0，单测与上游 verify 全过（5719f10f4）。 | — | — |
+| 20261021-1625 | pptx-vi-gen 技能：模板 VI 提取 + 原生可编辑 PPT 生成与修改 | ✅ 已完成并部署：python-pptx 原生可编辑渲染 14 role + edit_deck 修改 + 模板填充，四轮上游合并至 v2.3.0（母版/变体/实景配图/图标库），单测与上游 verify 全过（5719f10f4）。 | — | — |
 | 20261015-1457 | Excel读取性能与正式库KB补迁 | ✅ 已完成开发；正式库240份已补迁，Excel修复独验96通过，代码未部署。 | [设计](tools/excel-read-performance-design.md) | — |
 | 20261015-1516 | BOSS部分筛选项不可读时继续执行 | ✅ 已完成开发：跳过未匹配条件，独立测试与CR通过，待部署验收。 | [设计](design/recruiting/resume-job-matching-design.md) | — |
 | 20261013-1410 | BOSS 会员筛选与聊天补充条件 | ✅ 已完成开发；会员滚动和聊天补充条件已通过真机验证。 | [设计](design/recruiting/resume-job-matching-design.md) | — |

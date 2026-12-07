@@ -227,6 +227,83 @@ class TestLoadTable:
         assert len(analyzer._resolve_source("db1")) == 2
 
 
+class TestLoadTableDatetimePreservation:
+    """load_table 经 clean_dataframe 后时间列不得被整列抹空。
+
+    agent2 生产复现：数据库 DATETIME/TIMESTAMP 列 54 行下单时间清洗后全空，
+    模型回答"数据里没有时间"。根因是列级重推断把纯时间对象误判为数值列
+    （详见 tests/unit/services/test_value_cleaner.py::TestCleanDataFrameNativeDatetime）。
+    """
+
+    def _assert_datetime_roundtrip(self, analyzer, back, col, expected):
+        """状态文件读回后时间列非空且为 datetime。
+
+        parquet 介导保 datetime64 dtype；CSV 介导（无 pyarrow 环境）读回无
+        dtype，按值校验可完整解析回等值时间戳。Series.equals 使 NaT==NaT 成立，
+        避免逐元素 == 把 NaT 判为不等。
+        """
+        expected_ts = pd.to_datetime(pd.Series(expected, dtype=object))
+        assert back[col].notna().sum() == int(expected_ts.notna().sum())
+        if analyzer._state_engine() == "parquet":
+            assert pd.api.types.is_datetime64_any_dtype(back[col])
+        assert pd.to_datetime(back[col]).equals(expected_ts)
+
+    @pytest.mark.asyncio
+    async def test_load_excel_preserves_datetime_column(self, analyzer, tmp_path):
+        from datetime import datetime
+
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["订单号", "下单时间", "数量"])
+        rows = [
+            datetime(2024, 1, 1, 9, 0),
+            datetime(2024, 2, 15, 14, 30),
+            datetime(2024, 3, 20, 8, 5),
+        ]
+        for i, d in enumerate(rows):
+            ws.append([f"O{i}", d, i + 1])
+            ws.cell(row=i + 2, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
+        xlsx_path = str(tmp_path / "orders.xlsx")
+        wb.save(xlsx_path)
+
+        tid = await analyzer.load_table({
+            "table_id": "xlsx_dt",
+            "source": {"type": "excel", "file_path": xlsx_path},
+        })
+        assert tid == "xlsx_dt"
+        back = analyzer._resolve_source(tid)
+        self._assert_datetime_roundtrip(analyzer, back, "下单时间", rows)
+        assert analyzer._table_meta[tid]["column_quality"]["下单时间"] == {"dtype": "date"}
+
+    @pytest.mark.asyncio
+    async def test_load_database_preserves_datetime_column(self, analyzer, monkeypatch):
+        """模拟 pd.read_sql 结果：datetime64 列含 NaT，读回仍非空且为 datetime"""
+
+        async def fake_load_database(source):
+            return pd.DataFrame({
+                "订单号": ["A", "B", "C"],
+                "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
+            }), False
+
+        monkeypatch.setattr(analyzer, "_load_database", fake_load_database)
+        tid = await analyzer.load_table({
+            "table_id": "db_dt",
+            "source": {
+                "type": "database", "connector_id": "x",
+                "owner_tenant_id": "t", "db_table_name": "orders",
+            },
+        })
+        assert tid == "db_dt"
+        back = analyzer._resolve_source(tid)
+        self._assert_datetime_roundtrip(
+            analyzer, back, "下单时间",
+            ["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"],
+        )
+        assert analyzer._table_meta[tid]["column_quality"]["下单时间"] == {"dtype": "date"}
+
+
 # ==================== 变量管理：_resolve_source / _store ====================
 
 

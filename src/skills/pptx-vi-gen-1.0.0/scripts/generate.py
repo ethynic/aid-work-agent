@@ -24,6 +24,17 @@ from pptx_gen.pipeline import generate_from_vi, preview_pngs  # noqa: E402
 from pptx_gen.vi import default_vi, extract_vi  # noqa: E402
 
 
+def _maybe_install_image_provider() -> None:
+    """方舟文生图 provider（opt-in）：配置了 ARK_PLAN_API_KEY（或兼容回退键）
+    时自动装配实景配图；无 Key 保持离线灰片占位，行为与旧版一致。
+    任何网络失败由渲染端回落中性灰片，不阻塞出片。"""
+    try:
+        from pptx_gen.native import install_ark_image_provider
+        install_ark_image_provider()
+    except Exception:
+        pass
+
+
 def _resolve_input_path(raw: str) -> Path:
     """解析输入文件路径：绝对路径优先，再按常见根目录查找。
 
@@ -126,8 +137,8 @@ def _validate_page_fields(i, role, page):
             return missing("quote（引言正文）")
     elif role == "image_grid":
         images = page.get("images")
-        if not isinstance(images, list) or not (2 <= len(images) <= 4):
-            return missing("images（2~4 项，每项为图片路径或 {src, caption}）")
+        if not isinstance(images, list) or not (1 <= len(images) <= 4):
+            return missing("images（1~4 项，每项为图片路径或 {src, caption} 或 {prompt, aspect} 实景配图槽）")
     return None
 
 
@@ -157,6 +168,7 @@ def main():
     try:
         content = _load_content(args.content)
         _resolve_image_refs(content)
+        _maybe_install_image_provider()
 
         vi_override = {}
         if args.brand:
@@ -184,7 +196,9 @@ def main():
                                   vi_override=vi_override or None, base_dir=base_dir,
                                   embed_fonts=args.embed_fonts)
 
-        vi_info = {k: v for k, v in vi.items()
+        # 新版 vi 含 template 路径键（上游新特性），Path 值统一转 str 保证可序列化
+        vi_info = {k: (str(v) if isinstance(v, Path) else v)
+                   for k, v in vi.items()
                    if k != "logo_img" and not k.startswith("font_")}
         vi_info["font_title"] = Path(vi["font_title"]).name if vi.get("font_title") else None
         vi_info["font_body"] = Path(vi["font_body"]).name if vi.get("font_body") else None
