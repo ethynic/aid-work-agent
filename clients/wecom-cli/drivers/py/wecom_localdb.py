@@ -946,7 +946,7 @@ QUERY_MESSAGE_COLUMNS = ('message_id', 'server_id', 'sequence', 'sender_id', 'co
                          'content_type', 'send_time', 'flag', 'content')
 
 QUERY_USAGE = ('用法：wecom_localdb.py query --workdir <dir> '
-               '--task messages|send-messages|conversations|last-per-conv|resolve|groups|history '
+               '--task messages|send-messages|mention-members|conversations|last-per-conv|resolve|groups|history '
                '[--conv <会话id>] [--after-id N] [--limit N] [--since <秒>] [--until <秒>] '
                '[--exclude-types <t[,t…]>] [--name <名称>] '
                '[--with-names（仅 last-per-conv，须与 --account 同传）] '
@@ -1434,14 +1434,50 @@ def _history_content(content, content_type, fallback):
 
 
 def _send_message_row(row):
-    """发送确认只信完整纯文本片段。"""
+    """原文本判据保持独立；仅投影完整且先提及后正文的结构。"""
     message = _message_row(row)
     parts, complete = _history_content(row[-1], message['content_type'], message)
     message['trusted'] = (message['content_type'] in _TEXT_CONTENT_TYPES and complete
                           and all(isinstance(part, str) for part in parts))
     if message['trusted']:
         message['text'] = ''.join(parts)
+    elif (message['content_type'] == 2 and complete and len(parts) >= 2
+          and isinstance(parts[-1], str)
+          and all(isinstance(part, dict) and part['kind'] == 'user' for part in parts[:-1])):
+        message['mention_ids'] = [part['user_id'] for part in parts[:-1]]
+        message['mention_text'] = parts[-1]
     return message
+
+
+def _query_mention_members(conn, conv, requested, workdir):
+    # The local DB does not supply a verified full roster. Same-group senders
+    # and locally retained complete structured mentions are affirmative evidence.
+    scope = ','.join('?' * len(requested))
+    sql = ('SELECT DISTINCT CAST(sender_id AS TEXT) FROM message_table NOT INDEXED '
+           'WHERE conversation_id=? AND CAST(sender_id AS TEXT) IN (%s)' % scope)
+    seen = {row[0] for row in conn.execute(sql, (conv, *requested))}
+    names = _history_user_names(workdir, requested)
+    candidates = {}
+    missing = set(requested) - seen.intersection(names)
+    if missing:
+        recent = conn.execute(
+            'SELECT content_type, content FROM message_table NOT INDEXED WHERE conversation_id=? '
+            'AND content_type IN (0,2) ORDER BY message_id DESC LIMIT 500', (conv,))
+        for kind, blob in recent:
+            parts, complete = _history_content(blob, kind, {'text': None, 'trusted': False})
+            if not complete:
+                continue
+            for part in parts:
+                if isinstance(part, dict) and part['kind'] == 'user' and part['user_id'] in missing:
+                    seen.add(part['user_id'])
+                    if part['name']:
+                        candidates.setdefault(part['user_id'], set()).add(part['name'])
+    for uid, observed in candidates.items():
+        if uid not in names and len(observed) == 1:
+            names[uid] = next(iter(observed))
+    return {'ok': True, 'task': 'mention-members', 'conversation_id': conv,
+            'members': [{'user_id': uid, 'name': names[uid]} for uid in requested
+                        if uid in seen and uid in names]}
 
 
 def _history_user_names(workdir, user_ids):
@@ -2199,10 +2235,18 @@ def _parse_query_args(args):
     if not workdir or not task:
         return None
     if task not in ('messages', 'send-messages', 'conversations', 'last-per-conv', 'resolve', 'context',
-                    'groups', 'history', 'group-poll', 'day-messages'):
+                    'groups', 'history', 'group-poll', 'day-messages', 'mention-members'):
         return None
     if task in ('messages', 'send-messages') and not conv:
         return None
+    if task == 'mention-members':
+        if not conv or not conv.startswith('R:') or not name:
+            return None
+        members = name.split(',')
+        if (len(members) > 20 or len(set(members)) != len(members)
+                or any(not re.fullmatch(r'[1-9][0-9]{0,19}', uid) or int(uid) > 0xffffffffffffffff
+                       for uid in members)):
+            return None
     if task == 'day-messages':
         # 日期模式：首次带 date（可选 tz/include-context）；续页显式携带首轮
         # 固定的范围/上界与页尾键，不允许混用旧参数。
@@ -2613,6 +2657,8 @@ def cmd_query(args):
             if data.get('ok'):
                 _annotate_senders(data.get('messages', []), workdir, account)
             return data
+        if task == 'mention-members':
+            return _query_mention_members(conn, conv, name.split(','), workdir)
         if task == 'groups':
             return _query_groups(conn, name, limit)
         if task == 'history':

@@ -185,3 +185,21 @@ def load_device_tools(path, capabilities, declared):
         except (ValueError, RecursionError, InvalidSignature):
             continue
     return tools
+
+
+
+def wecom_mentions_digest(path, capabilities):
+    """Current signed WeCom send schema, shared by Agent projection and dispatch."""
+    from .catalog import declared_tools_for_device
+    declared = declared_tools_for_device(capabilities) or {}
+    for provider, tool in load_device_tools(path, capabilities, {'wecom': declared.get('wecom')}):
+        if provider == 'wecom' and tool.get('name') == 'wecom_message_send':
+            schema = tool.get('inputSchema')
+            properties = schema.get('properties') if isinstance(schema, dict) else None
+            mentions = properties.get('mentions') if isinstance(properties, dict) else None
+            items = mentions.get('items') if isinstance(mentions, dict) and mentions.get('type') == 'array' else None
+            member_fields = items.get('properties') if isinstance(items, dict) else None
+            user_id = member_fields.get('user_id') if isinstance(member_fields, dict) else None
+            if isinstance(user_id, dict) and user_id.get('type') == 'string':
+                return capabilities[MANIFEST_DIGESTS]['wecom']
+    return None

@@ -186,7 +186,9 @@ class LocalInvocationRepository:
             now = cursor.fetchone()['now']
             if pinned:
                 from src.local_tools.device_policy import device_ready_error
-                reason = device_ready_error(dict(device), tool_name, now, require_selected=False)
+                reason = device_ready_error(dict(device), tool_name, now, require_selected=False,
+                    **({'declared_provider': provider_key, 'plugin_manifest_digest': plugin_manifest_digest}
+                       if plugin_manifest_digest is not None else {}))
             else:
                 reason = device_policy(dict(device), now)
             if reason is not None:

@@ -34,6 +34,8 @@ import { decodeGroupCursor, groupCursorError } from '../platform/localdb/groupCu
 import { queryLocaldbGroups } from '../platform/localdb/groups.js'
 import { readBusinessSessions, sessionLocator } from '../platform/localdb/sessions.js'
 import { normalizeMessages, type RawMessageRow } from '../platform/localdb/messages.js'
+import { resolveLocaldbPython } from '../platform/localdb/driver.js'
+import { readWecomMentionIds } from '../platform/wecomMention.js'
 import { hash, TransientSnapshotCaptureError } from '../platform/localdb/access.js'
 
 /** dist/src/operations → 包根 drivers/ps1 */
@@ -114,6 +116,7 @@ export interface WecomMessageSendArgs {
   /** 直达模式可选消歧副标题（同名多候选时收紧匹配，如「微信联系人」） */
   subtitle?: string
   text: string
+  mentions?: unknown
   /** Monitoring sends must carry the exact poll cursor, preventing a same-name group switch. */
   group_cursor?: string
 }
@@ -156,6 +159,7 @@ export function createWecomMessageSendOperation(
     /** 本地库核验轮询参数（缺省 3 次 × 1s；测试注入 0 延迟） */
     localdbVerifyPoll?: LocaldbVerifyPoll
     receiptCrypto?: ReceiptCrypto
+    mentionPythonFn?: () => string | null
   } = {},
 ): WecomOperation<WecomMessageSendArgs> {
   const runDriverFn = deps.runDriverFn ?? runPowerShellDriver
@@ -175,6 +179,7 @@ export function createWecomMessageSendOperation(
             if (typeof args.session !== 'string' || !args.session.trim() || args.session.length > 2048) return 'session须为会话名称或读取返回的会话标识'
             if (args.target_ref !== undefined || args.target_name !== undefined || args.group_cursor !== undefined || args.subtitle !== undefined) return 'session不能与旧目标参数同时传入'
             if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > MAX_TEXT_LENGTH) return 'text须为1–2000字非空消息'
+            if (readWecomMentionIds(args.mentions) === null) return 'mentions须为包含有效成员ID的JSON数组'
             return null
           }, opCtx => readBusinessSessions({ sessions: [args.session!], single: true, limit: 1, metadataOnly: true }, opCtx, local))
           if (!prepared.success) return prepared
@@ -183,12 +188,16 @@ export function createWecomMessageSendOperation(
             ...prepared, success: false, code: 'TARGET_NOT_FOUND', message: '原会话存在但当前名称未取得，未发送消息',
             data: { session: data.session, stage: 'resolve', recovery_action: 'refresh_original_session' },
           }
+          const mentionIds = readWecomMentionIds(args.mentions)!
+          if (mentionIds.length && data.kind !== 'group') return {
+            ...prepared, success: false, code: 'INVALID_ARGUMENT', message: '只有群聊支持成员提及，未发送',
+          }
           const account = data.self_user_id as string
           const conversationId = data.conversation_id as string
           const ref = createRefFn(data.title, data.kind === 'group' ? 'group' : 'contact',
             data.peer_platform === 'wechat' ? '微信联系人' : '', undefined, account)
           const result = await createWecomMessageSendOperation({ ...deps, resolvedSession: { account, conversationId } })
-            .execute({ target_ref: ref, text: args.text }, ctx)
+            .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
         })()
@@ -200,6 +209,8 @@ export function createWecomMessageSendOperation(
           if (args === null || typeof args !== 'object' || Array.isArray(args)) {
             return '参数必须是对象（target_ref/target_name 二选一；text 必填）'
           }
+          const mentionIds = readWecomMentionIds(args.mentions)
+          if (mentionIds === null || (mentionIds.length > 0 && !deps.resolvedSession)) return '成员提及需要群聊session及有效成员ID'
           const selectorErr = validateTargetSelector(args)
           if (selectorErr !== null) return selectorErr
           if (args.group_cursor !== undefined && (typeof args.group_cursor !== 'string' || !args.group_cursor ||
@@ -269,6 +280,8 @@ export function createWecomMessageSendOperation(
            * 本地库发送前准备：版本/身份准入、唯一目标 conversation_id、消息基线和本人显示名。
            * 任一失败都在 UI 写入前拒发。
            */
+          const mentionIds = readWecomMentionIds(args.mentions)!
+          let mentionMembers: { user_id: string; name: string }[] = []
           let selfName = ''
           let allowPlainWechatTitle = false
           const planLocaldb = async (): Promise<SendBaseline> => {
@@ -299,6 +312,17 @@ export function createWecomMessageSendOperation(
                 }
                 const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
                   .find((c) => c.conversation_id === conversationId)
+                if (mentionIds.length) {
+                  const members = await query(['--task', 'mention-members', '--conv', conversationId!,
+                    '--name', mentionIds.join(',')])
+                  if (members.conversation_id !== conversationId || !Array.isArray(members.members) ||
+                      members.members.length !== mentionIds.length ||
+                      !members.members.every((member, i) => member?.user_id === mentionIds[i] &&
+                        typeof member.name === 'string' && member.name.trim())) {
+                    throw new CodedOperationError('TARGET_NOT_FOUND', '未能在当前群确认所有提及对象，未发送', 'none')
+                  }
+                  mentionMembers = members.members
+                }
                 baseline = row ? row.last_message_id : 0
                 anchor = row?.last_anchor ?? ''
                 if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
@@ -312,6 +336,10 @@ export function createWecomMessageSendOperation(
 
           // —— 本地库方案：基线 → 发送 → 本地库核验 —— //
           const plan = await planLocaldb()
+          const mentionPython = mentionIds.length ? (deps.mentionPythonFn ?? resolveLocaldbPython)() : null
+          if (mentionIds.length && !mentionPython) {
+            throw new CodedOperationError('CONFIG_MISSING', '富文本提及组件不可用，未发送', 'none')
+          }
           {
             let receipt: SendReceipt | undefined
             let receiptId: string | undefined
@@ -332,6 +360,7 @@ export function createWecomMessageSendOperation(
                 try {
                   const now = (local.now ?? Date.now)()
                   const checkpoint: SendReceipt = { ...plan, version: 1, text: args.text,
+                    ...(mentionIds.length ? { mentionIds } : {}),
                     since: Math.floor(now / 1000) - 2, until: Math.ceil((now + DEFAULT_DRIVER_TIMEOUT_MS) / 1000) + 2 }
                   try {
                     receiptId = await saveSendReceipt(dir, checkpoint, deps.receiptCrypto)
@@ -352,6 +381,8 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
+                      ...(mentionPython ? ['-MentionPython', mentionPython, '-MentionMembersBase64',
+                        Buffer.from(JSON.stringify(mentionMembers), 'utf8').toString('base64')] : []),
                       ...(target.type === 'contact' && plan.conversationId === `S:${plan.account}_${plan.account}` ? ['-SelfConversation'] : []),
                       ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
                     ],

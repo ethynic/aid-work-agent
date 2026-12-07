@@ -109,6 +109,8 @@ def _known(result, proxy=None):
 async def poll_operation(proxy, operation, arguments, *, tenant_id, user_id, session_id, progress_queue,
                          expected_device_id=None, allow_visual_input_unknown=False):
     """Only a new original phase selects a device; saved phases poll their old ID."""
+    if proxy.name == 'wecom_message_send' and arguments.get('mentions') == []:
+        arguments = {key: value for key, value in arguments.items() if key != 'mentions'}
     original = await operation.owner.saved_phase(branch=operation.branch,ordinal=operation.ordinal)
     if original is not None:
         request, invocation = original['request'],original['invocation']

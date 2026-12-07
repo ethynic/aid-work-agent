@@ -351,6 +351,24 @@ export class ProviderManager {
       }
       await this.ensureStarted()
       const client = this.client!
+      if (name === 'wecom_message_send' && args.mentions !== undefined &&
+          (!Array.isArray(args.mentions) || args.mentions.length > 0)) {
+        if (!Array.isArray(args.mentions)) return { success: false, code: 'INVALID_ARGUMENT', effect: 'none',
+          retryable: false, run_id: randomUUID(), message: '成员提及必须是数组，未发送消息' }
+        let supported = false
+        try {
+          const listed = await client.listTools({}, { signal: opts.signal, timeout: opts.timeoutMs ?? 30_000 })
+          const mentions = listed.tools.find(tool => tool.name === name)?.inputSchema.properties?.mentions
+          const field = mentions as { type?: string; items?: { properties?: { user_id?: { type?: string } } } }
+            | undefined
+          supported = field?.type === 'array' && field.items?.properties?.user_id?.type === 'string'
+        } catch {
+          return { success: false, code: 'PROVIDER_NOT_AVAILABLE', effect: 'none', retryable: true, run_id: randomUUID(),
+            message: '无法确认企业微信插件的成员提及能力，未发送消息' }
+        }
+        if (!supported) return { success: false, code: 'WECOM_MENTION_CAPABILITY_REQUIRED', effect: 'none',
+          retryable: false, run_id: randomUUID(), message: '当前企业微信插件不支持成员提及，未发送消息；请升级插件' }
+      }
       if (name === 'wecom_group_poll' || (name === 'wecom_message_send' && args.group_cursor !== undefined)) {
         const poll = name === 'wecom_group_poll'
         const cached = poll ? this.groupPollSupported : this.groupSendSupported

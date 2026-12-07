@@ -357,3 +357,44 @@ class TestDeclarationClaimEndToEnd:
         row = _row_state(inv2)
         assert row["state"] == "failed" and row["error_code"] == "TOOL_NOT_ALLOWED", \
             "旧设备目录外工具沿静态目录拒绝（与升级前行为一致）"
+
+def test_wecom_mentions_require_the_original_digest_but_plain_send_still_claims(client, users):
+    from src.local_tools import repository
+    from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, PLUGIN_CHANGED_CODE
+
+    user = users[0]
+    old, new = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
+    caps = {'providers': ['wecom'], 'capabilities': ['local_v2', 'tool_declarations_v1'],
+            'declared_tools': {'wecom': WECOM_DECLARED}, MANIFEST_DIGESTS: {'wecom': old}}
+    device = _pair_device(client, user, '提及摘要绑定', caps)
+    headers = {'Authorization': f"Bearer {device['device_token']}"}
+    endpoint = '/api/local-tools/runtime/claim?wait=0'
+    base = {'session': 'ws1.fixture', 'text': 'ordinary@example.invalid'}
+    rich = {**base, 'mentions': [{'user_id': '9007199254740999'}]}
+
+    def enqueue(args, digest=None):
+        return repository.create_invocation(user['tenant_id'], user['user_id'], device['device_id'],
+            'wecom_message_send', args, provider_key='wecom',
+            business_ref={'plugin_manifest_digest': digest} if digest else None)
+
+    pending = enqueue(rich, old)
+    plain = enqueue(base)
+    # Old Host skips the protected row and can still claim the original text operation.
+    response = client.post(endpoint, headers=headers)
+    assert response.status_code == 200 and response.json()['invocation_id'] == plain
+    claim_hash = sha256_hex(response.json()['claim_token'])
+    assert repository.mark_started(plain, user['tenant_id'], claim_hash)
+    assert repository.write_runtime_result(plain, user['tenant_id'], claim_hash, True, effect='applied')
+    response = client.post(endpoint, headers=headers, json={MANIFEST_DIGESTS: {'wecom': new}})
+    assert response.status_code == 200 and response.json()['invocation'] is None
+
+    # A replacement capability snapshot finishes the stale send with zero write effect.
+    response = client.post('/api/local-tools/runtime/heartbeat', headers=headers,
+                           json={'capabilities': {**caps, MANIFEST_DIGESTS: {'wecom': new}}})
+    assert response.status_code == 200
+    assert _row_state(pending)['error_code'] == PLUGIN_CHANGED_CODE
+
+    bound = enqueue(rich, new)
+    response = client.post(endpoint, headers=headers, json={MANIFEST_DIGESTS: {'wecom': new}})
+    assert response.status_code == 200 and response.json()['invocation_id'] == bound
+    assert response.json()['arguments'] == rich

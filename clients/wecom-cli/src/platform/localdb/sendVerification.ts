@@ -21,6 +21,7 @@ export interface SendBaseline {
 export interface TextSendReceipt extends SendBaseline {
   version: 1
   text: string
+  mentionIds?: string[]
   since: number
   until: number
 }
@@ -149,11 +150,18 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
         if (row.sender_id === receipt.account && typeof row.send_time === 'number' &&
             row.send_time >= receipt.since && row.send_time <= receipt.until) {
           if ('text' in receipt) {
-            if ((row.content_type === 0 || row.content_type === 2) && row.trusted === true &&
+            if (!receipt.mentionIds && (row.content_type === 0 || row.content_type === 2) && row.trusted === true &&
                 typeof row.text === 'string') {
               const text = normalizeSendText(row.text)
               if (text === expectedText) matches.push(after)
               else if (text === textWithoutFinalNewline) newlineMatches.push(after)
+            } else if (receipt.mentionIds && row.content_type === 2 && Array.isArray(row.mention_ids) &&
+                row.mention_ids.length === receipt.mentionIds.length &&
+                receipt.mentionIds.every((id, index) => id === (row.mention_ids as unknown[])[index]) &&
+                typeof row.mention_text === 'string') {
+              const text = normalizeSendText(row.mention_text)
+              // Native send can store one generated separator after the last mention.
+              if (text === expectedText || text === ' ' + expectedText) matches.push(after)
             }
           } else if (receipt.kind === 'image') {
             if (row.content_type === 101 && (row.attachment as Record<string, unknown> | undefined)?.kind === 'image') matches.push(after)
