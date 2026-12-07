@@ -23,36 +23,176 @@ function Get-WeixinSendComposer($Session) {
     return $composer
 }
 
-function Assert-WeixinSameSendComposer($Session, $Expected, [string]$Text, [switch]$RequireFocus, [switch]$PinBounds) {
-    $composer = Get-WeixinSendComposer $Session
-    if ($composer.Id -cne $Expected.Id -or ($PinBounds -and -not $composer.Bounds.Equals($Expected.Bounds))) {
+function Get-WeixinSameSendComposer($Session, $Expected, [switch]$RequireFocus, [switch]$PinBounds) {
+    $current = Get-WeixinSendComposer $Session
+    if ($current.Id -cne $Expected.Id -or ($PinBounds -and -not $current.Bounds.Equals($Expected.Bounds))) {
         Throw-DriverError 'UI_CHANGED' '微信原生输入框已变化'
     }
-    if (-not [string]::Equals($composer.Text, $Text, [StringComparison]::Ordinal) -or
-        ($RequireFocus -and -not $composer.Focused)) {
-        Throw-DriverError 'UI_CHANGED' '微信输入框内容或焦点已变化，请人工核对草稿'
+    if ($RequireFocus -and -not $current.Focused) {
+        Throw-DriverError 'UI_CHANGED' '微信输入框焦点已变化，请人工核对草稿'
+    }
+    return $current
+}
+
+function Assert-WeixinSameSendComposer($Session, $Expected, [string]$Text, [switch]$RequireFocus, [switch]$PinBounds) {
+    $current = Get-WeixinSameSendComposer $Session $Expected -RequireFocus:$RequireFocus -PinBounds:$PinBounds
+    if (-not [string]::Equals($current.Text, $Text, [StringComparison]::Ordinal)) {
+        Throw-DriverError 'UI_CHANGED' '微信输入框内容已变化，请人工核对草稿'
     }
 }
 
-function Clear-WeixinOwnSendDraft($Session, $Composer, [string]$Text) {
-    # 正文写入失败后的草稿处置。输入前已核对输入框为空，因此当前文本是本轮正文的
-    # 开头片段（含全文）且输入框 ID 相同时才认定为本轮写入，逐字退格清除并回读；
-    # 其余情形不动（kept）。返回 none（输入框为空或不存在）| cleared | kept。
-    # 注意 $currentText 不能叫 $text：PowerShell 变量名不分大小写，会覆盖参数 $Text。
-    $current = Get-WeixinNativeComposer $Session
-    if ($null -eq $current -or [string]::IsNullOrEmpty($current.Text)) { return 'none' }
-    $currentText = [string]$current.Text
-    if ($null -eq $Composer -or -not [string]::Equals($current.Id, [string]$Composer.Id, [StringComparison]::Ordinal) -or
-        -not $Text.StartsWith($currentText, [StringComparison]::Ordinal)) {
-        return 'kept'
+function Clear-WeixinOwnSendDraft($Session, $Composer, [string]$MessageText) {
+    # $Composer 是已经读到的本轮草稿。每次退格前须看到同一会话、原编辑器和上次确认的文字。
+    # MessageText 与共享助手中的 $text 不同名，避免 PowerShell 动态作用域重新绑定比较对象。
+    if (-not $MessageText.StartsWith([string]$Composer.Text, [StringComparison]::Ordinal)) { return $false }
+    return (Clear-WeixinComposerByBackspace $Session $Composer {
+        param($value)
+        return $MessageText.StartsWith($value, [StringComparison]::Ordinal)
+    } -BeforeErase {
+        param($last)
+        Assert-WeixinSameSendComposer $Session $Composer ([string]$last.Text) -RequireFocus
+        return $true
+    })
+}
+
+function Get-WeixinSendClipboardSource {
+    return @{
+        Sequence = [WeixinProbeWin32]::GetClipboardSequenceNumber()
+        Owner = [WeixinProbeWin32]::GetClipboardOwner()
     }
-    if (Clear-WeixinComposerByBackspace $Session $current {
-            param($value)
-            $Text.StartsWith($value, [StringComparison]::Ordinal)
-        }) {
-        return 'cleared'
+}
+
+function Test-WeixinSendClipboardSource($Source) {
+    $current = Get-WeixinSendClipboardSource
+    return $current.Sequence -eq $Source.Sequence -and $current.Owner -eq $Source.Owner
+}
+
+function Set-WeixinSendClipboardText([string]$Text) {
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $source = [WeixinProbeWin32]::WritePrivateClipboardText($Text)
+        if ($null -ne $source) { return $source }
+        if ($attempt -lt 4) { Start-Sleep -Milliseconds 80 }
     }
-    return 'kept'
+    throw 'CLIPBOARD_SET_FAILED'
+}
+
+function Clear-WeixinSendClipboardSource($Source) {
+    try {
+        for ($attempt = 0; $attempt -le 25; $attempt++) {
+            if ($attempt -gt 0) { Start-Sleep -Milliseconds 40 }
+            # 序号、所有者与实际清理在同一个原生剪贴板锁内核对。
+            if ([WeixinProbeWin32]::TryClearPrivateClipboard($Source) -ge 0) { return $true }
+        }
+        return $false
+    } finally {
+        [WeixinProbeWin32]::DestroyClipboardOwner($Source)
+    }
+}
+
+function Release-WeixinSendClipboard($Source) {
+    if (-not $Source) { return }
+    try {
+        if (Clear-WeixinSendClipboardSource $Source) { return }
+    } catch {
+        # Clipboard cleanup must not replace the send result or its original error.
+    }
+    try { [Console]::Error.WriteLine('WEIXIN_SEND_CLIPBOARD_CLEANUP_UNCONFIRMED') } catch {}
+}
+
+function Get-WeixinSendClipboardText {
+    return [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText)
+}
+
+function Wait-WeixinSendClipboardText($Source, [string]$MessageText) {
+    $otherText = $false
+    for ($attempt = 0; $attempt -le 25; $attempt++) {
+        if ($attempt -gt 0) { Start-Sleep -Milliseconds 40 }
+        if (-not (Test-WeixinSendClipboardSource $Source)) {
+            Throw-DriverError 'UI_CHANGED' '粘贴前微信剪贴板已被接管'
+        }
+        $actual = ''
+        try { $actual = Get-WeixinSendClipboardText } catch {}
+        if (-not (Test-WeixinSendClipboardSource $Source)) {
+            Throw-DriverError 'UI_CHANGED' '读取待粘贴正文时微信剪贴板已被接管'
+        }
+        if ([string]::Equals($actual, $MessageText, [StringComparison]::Ordinal)) { return $true }
+        if ($actual) { $otherText = $true }
+    }
+    if ($otherText) { Throw-DriverError 'UI_CHANGED' '待粘贴的微信正文与写入的内容不一致' }
+    return $false
+}
+
+function Send-WeixinComposerPasteKey($Session) {
+    return [WeixinProbeWin32]::SendCtrlPaste([IntPtr]$Session.Handle)
+}
+
+function Send-WeixinComposerPaste($Session, $Composer, [string]$MessageText, $Draft) {
+    try { $Draft.Clipboard = Set-WeixinSendClipboardText $MessageText }
+    catch {
+        if ($_.Exception.Message -ne 'CLIPBOARD_SET_FAILED') { throw }
+        return $false # 未投递粘贴，可以在编辑器仍为空时使用备用路径。
+    }
+    $source = $Draft.Clipboard
+    if (-not (Wait-WeixinSendClipboardText $source $MessageText)) { return $false }
+
+    Assert-WeixinSameSendComposer $Session $Composer '' -RequireFocus
+    if (-not (Test-WeixinSendClipboardSource $source)) {
+        Throw-DriverError 'UI_CHANGED' '投递粘贴前微信剪贴板已被接管'
+    }
+    $sent = Send-WeixinComposerPasteKey $Session
+    if ($sent -eq 0) { return $false }
+    $Draft.PasteDispatched = $sent -ge 2
+    if ($sent -ne 4) {
+        # V 按下可能已入队。同源且仍在原输入框时，只观察延迟落地的草稿，不补投。
+        if ($Draft.PasteDispatched) {
+            try { $null = Wait-WeixinSendComposerText $Session $Composer $MessageText $source }
+            catch { $Draft.PasteDispatched = $false }
+        }
+        Throw-DriverError 'UI_CHANGED' '微信粘贴按键投递不完整，请核对输入框'
+    }
+    return $true
+}
+
+function Wait-WeixinSendComposerText($Session, $Composer, [string]$MessageText, $PasteSource) {
+    for ($attempt = 0; $attempt -le 25; $attempt++) {
+        if ($attempt -gt 0) { Start-Sleep -Milliseconds 40 }
+        $current = Get-WeixinSameSendComposer $Session $Composer -RequireFocus
+        if ($PasteSource -and -not (Test-WeixinSendClipboardSource $PasteSource)) {
+            Throw-DriverError 'UI_CHANGED' '等待微信粘贴落地时剪贴板已被接管，请核对输入框'
+        }
+        if ([string]::Equals($current.Text, $MessageText, [StringComparison]::Ordinal)) { return $current }
+        if (-not $MessageText.StartsWith([string]$current.Text, [StringComparison]::Ordinal)) {
+            Throw-DriverError 'UI_CHANGED' '微信输入框出现无法确认归属的内容，请人工核对草稿'
+        }
+    }
+    return $current
+}
+
+function Set-WeixinSendComposerText($Session, $Composer, [string]$MessageText, $Draft) {
+    Assert-WeixinSameSendComposer $Session $Composer '' -RequireFocus
+    if (Send-WeixinComposerPaste $Session $Composer $MessageText $Draft) {
+        $current = Wait-WeixinSendComposerText $Session $Composer $MessageText $Draft.Clipboard
+        $Draft.PasteDispatched = $false
+        if ([string]::Equals($current.Text, $MessageText, [StringComparison]::Ordinal)) {
+            $Draft.ConfirmedWrite = $true
+            return
+        }
+        # 清理失败时交给人工核对，不重复清理同一份草稿。
+        if ($current.Text.Length -gt 0 -and -not (Clear-WeixinOwnSendDraft $Session $current $MessageText)) {
+            Throw-DriverError 'UI_CHANGED' '微信部分正文无法安全替换，请人工核对草稿'
+        }
+    }
+
+    # 保留已在个人微信正文验证过的 WM_CHAR 路径，只在提交前恢复一次。
+    Assert-WeixinSameSendComposer $Session $Composer '' -RequireFocus
+    $Draft.ConfirmedWrite = $true
+    Send-WeixinPostMessageText -Hwnd $Session.Handle -Text $MessageText -ForegroundGuard {
+        (Test-WeixinForeground $Session.Handle) -and (Test-WeixinNativeFocused $Session $Composer.Id)
+    }
+    $current = Wait-WeixinSendComposerText $Session $Composer $MessageText
+    if (-not [string]::Equals($current.Text, $MessageText, [StringComparison]::Ordinal)) {
+        Throw-DriverError 'UI_CHANGED' '微信正文恢复后仍无法确认全文，请人工核对草稿'
+    }
 }
 
 function Find-WeixinSendComposerPoint($Session, $Composer, $NativeView) {
@@ -93,18 +233,20 @@ function Find-WeixinSendComposerPoint($Session, $Composer, $NativeView) {
     return @{ ScreenX=$screenX; ScreenY=$screenY }
 }
 
-function Get-WeixinSendBottom($Session) {
+function Get-WeixinSendBottom($Session, [switch]$WaitForReceipt) {
     Assert-WeixinNativeSelectedSession $Session
-    $view = Get-WeixinNativeRows $Session
+    $view = Get-WeixinNativeRows $Session -AllowUnavailable:$WaitForReceipt
+    if ($null -eq $view) { return }
     # This RecyclerListView does not publish ScrollPattern. Move toward latest until
     # consecutive windows agree after downward scrolling, with the same selected chat.
     for ($attempt=0; $attempt -lt 6; $attempt++) {
         Send-WeixinNativeMessageWheel $Session $view.viewport -120 4
-        $next = Get-WeixinNativeRows $Session
+        $next = Get-WeixinNativeRows $Session -AllowUnavailable:$WaitForReceipt
+        if ($null -eq $next) { return }
         if ((ConvertTo-Json -InputObject $view -Depth 5 -Compress) -ceq (ConvertTo-Json -InputObject $next -Depth 5 -Compress)) {
             $view.at_bottom = $true
             $view.empty_proven = $false
-            if ($view.rows.Count -eq 0) {
+            if (-not $WaitForReceipt -and $view.rows.Count -eq 0) {
                 $list = Get-WeixinNativeList $Session 'chat_message_list' 'mmui::RecyclerListView'
                 $view.empty_proven = $list.FindAll(
                     [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition).Count -eq 0
@@ -114,15 +256,15 @@ function Get-WeixinSendBottom($Session) {
         }
         $view = $next
     }
+    if ($WaitForReceipt) { return }
     Throw-DriverError 'CONTENT_UNAVAILABLE' '无法确认微信消息列表末尾'
 }
 
-function Test-WeixinSendNewMessage($Before, $After, [string]$Text) {
-    if (-not $Before.at_bottom -or -not $After.at_bottom) { return $false }
+function Test-WeixinSendNewMessage($Before, $After, [string]$Text, $Snapshot) {
+    if (-not $Before.at_bottom -or -not $After.at_bottom -or $null -eq $Snapshot) { return $false }
     $earlier = @($Before.rows)
     $later = @($After.rows)
     if ($later.Count -eq 0) { return $false }
-    $last = $later[-1]
     $previousIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($row in $earlier) {
         if (-not $row.runtime_id -or -not $previousIds.Add($row.runtime_id)) { return $false }
@@ -131,31 +273,38 @@ function Test-WeixinSendNewMessage($Before, $After, [string]$Text) {
     foreach ($row in $later) {
         if (-not $row.runtime_id -or -not $nextIds.Add($row.runtime_id)) { return $false }
     }
-    if ($last.class -cne 'mmui::ChatTextItemView' -or $last.clipped -or -not $last.runtime_id -or
-        -not [string]::Equals($last.text, $Text, [StringComparison]::Ordinal) -or
-        $previousIds.Contains($last.runtime_id)) { return $false }
-    # A newly observed row must follow a continuous suffix of the previous bottom viewport.
-    # A genuinely empty native list is also an anchor; an empty visible viewport alone is not.
-    for ($count=[Math]::Min($earlier.Count, $later.Count-1); $count -ge 0; $count--) {
-        if ($count -eq 0 -and ($earlier.Count -ne 0 -or -not $Before.empty_proven)) { return $false }
-        $aligned = $true
-        for ($i=0; $i -lt $count; $i++) {
-            $old = $earlier[$earlier.Count-$count+$i]
-            $next = $later[$i]
-            if (-not $old.runtime_id -or $old.runtime_id -cne $next.runtime_id -or $old.class -cne $next.class -or $old.text -cne $next.text) {
-                $aligned = $false
-                break
-            }
+
+    # 末尾两次视口之间须有连续的旧消息，或发送前已证实是空会话。
+    $overlap = [Math]::Min($earlier.Count, $later.Count)
+    for (; $overlap -gt 0; $overlap--) {
+        $index = 0
+        for (; $index -lt $overlap; $index++) {
+            $old = $earlier[$earlier.Count-$overlap+$index]
+            $current = $later[$index]
+            if ($old.runtime_id -cne $current.runtime_id -or $old.class -cne $current.class -or $old.text -cne $current.text) { break }
         }
-        if ($aligned) {
-            for ($i=$count; $i -lt $later.Count-1; $i++) {
-                if ($later[$i].class -cne 'mmui::ChatItemView' -or $later[$i].text -cnotmatch '\d{1,2}:\d{2}$' -or
-                    $previousIds.Contains($later[$i].runtime_id)) { return $false }
-            }
-            return $true
-        }
+        if ($index -eq $overlap) { break }
     }
-    return $false
+    if ($overlap -eq 0 -and ($earlier.Count -ne 0 -or -not $Before.empty_proven)) { return $false }
+
+    $directions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $Snapshot.rows) {
+        if (-not $row.runtime_id -or $directions.ContainsKey($row.runtime_id)) { return $false }
+        $directions.Add($row.runtime_id, $row.sender)
+    }
+    $confirmed = $false
+    for ($index=$overlap; $index -lt $later.Count; $index++) {
+        $row = $later[$index]
+        if ($previousIds.Contains($row.runtime_id)) { return $false }
+        if ($row.class -cne 'mmui::ChatTextItemView' -or
+            -not [string]::Equals($row.text, $Text, [StringComparison]::Ordinal)) { continue }
+        $sender = $null
+        if ($row.clipped -or -not $directions.TryGetValue($row.runtime_id, [ref]$sender)) { return $false }
+        if ($sender -ceq 'peer') { continue }
+        if ($sender -cne 'self' -or $confirmed) { return $false }
+        $confirmed = $true
+    }
+    return $confirmed
 }
 
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.MessageSend' -Body {
@@ -174,46 +323,46 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.MessageSend' -Body {
     Send-WeixinPostMessageClick -Hwnd $session.Handle @point
     Start-Sleep -Milliseconds 200
     Assert-WeixinSameSendComposer $session $composer '' -RequireFocus
+    $draft = @{ Clipboard=$null; PasteDispatched=$false; ConfirmedWrite=$false }
     try {
-        Send-WeixinPostMessageText -Hwnd $session.Handle -Text $text
-        Start-Sleep -Milliseconds 160
+        Set-WeixinSendComposerText $session $composer $text $draft
         $before = Get-WeixinSendBottom $session
         Assert-WeixinSameSendComposer $session $composer $text -RequireFocus
     } catch {
-        $raw = [string]$_.Exception.Message
-        if ($raw -notmatch '^WXDRIVE\|([A-Z_]+)\|([\s\S]*)$') { throw }
-        $code = $Matches[1]
-        $message = $Matches[2]
-        # 清除前先读一次输入框，用于按失败阶段区分措辞（X/Y 取清除前读到的长度）。
-        $partial = Get-WeixinNativeComposer $session
-        $partialText = if ($null -ne $partial) { [string]$partial.Text } else { '' }
-        $leak = Clear-WeixinOwnSendDraft $session $composer $text
-        if ($leak -eq 'cleared') {
-            if ($text.StartsWith($partialText, [StringComparison]::Ordinal) -and
-                -not [string]::Equals($partialText, $text, [StringComparison]::Ordinal)) {
-                Throw-DriverError $code ('微信输入框未收到完整正文（期望 ' + $text.Length + ' 字，实际 ' + $partialText.Length + ' 字），已清除本轮写入')
+        $failure = $_
+        try {
+            if ($draft.ConfirmedWrite -or $draft.PasteDispatched) {
+                $current = Get-WeixinSameSendComposer $session $composer -RequireFocus
+                if ($current.Text.Length -gt 0 -and ($draft.ConfirmedWrite -or (Test-WeixinSendClipboardSource $draft.Clipboard))) {
+                    $null = Clear-WeixinOwnSendDraft $session $current $text
+                }
             }
-            Throw-DriverError $code ($message + '；已清除本轮写入')
+        } catch {
+            # 目标或编辑器变化时保留草稿，维持原来的发送前失败原因。
         }
-        if ($leak -eq 'kept') {
-            Throw-DriverError $code ($message + '；输入框留有本轮正文，请人工核对后清除')
-        }
-        throw
+        Release-WeixinSendClipboard $draft.Clipboard
+        throw $failure
     }
     try {
         Send-WeixinPostMessageKey -Hwnd $session.Handle -Vk 0x0D -ScanCode 0x1C
         for ($i=0; $i -lt 8; $i++) {
             Start-Sleep -Milliseconds 200
-            $draft = Get-WeixinSendComposer $session
-            if ($draft.Id -cne $composer.Id -or $draft.Text.Length -ne 0) { continue }
-            $after = Get-WeixinSendBottom $session
+            $current = Get-WeixinSendComposer $session
+            if ($current.Id -cne $composer.Id -or $current.Text.Length -ne 0) { continue }
+            $after = Get-WeixinSendBottom $session -WaitForReceipt
+            if ($null -eq $after) { continue }
+            $snapshot = Get-WeixinNativeMessageSnapshot -Session $session -ExpectedView $after
+            if ($null -eq $snapshot) { continue }
             Assert-WeixinSameSendComposer $session $composer ''
-            if (Test-WeixinSendNewMessage $before $after $text) {
+            if (Test-WeixinSendNewMessage $before $after $text $snapshot) {
                 return @{ target=$session.Title; title=$session.Title; verified=$true }
             }
         }
     } catch {
         Throw-DriverError 'EXECUTION_UNKNOWN' '微信发送结果无法确认，请人工核对，勿重复发送'
+    } finally {
+        # Keep acknowledgement polling independent from clipboard contention.
+        Release-WeixinSendClipboard $draft.Clipboard
     }
     Throw-DriverError 'EXECUTION_UNKNOWN' '微信发送结果无法确认，请人工核对，勿重复发送'
 }

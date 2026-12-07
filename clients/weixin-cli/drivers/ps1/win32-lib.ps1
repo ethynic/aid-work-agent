@@ -38,6 +38,21 @@ public static class WeixinProbeWin32 {
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+ [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+ [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+ [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+ [DllImport("user32.dll")] private static extern bool CloseClipboard();
+ [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+ [DllImport("user32.dll")] private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string format);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+ private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style,
+    int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+ [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
+ [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr e);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool SetProp(IntPtr h,string name,IntPtr value);
@@ -78,6 +93,100 @@ public static class WeixinProbeWin32 {
     ev.u.ki.time = 0;
     ev.u.ki.dwExtraInfo = IntPtr.Zero;
     return ev;
+ }
+ private static INPUT VirtualKey(ushort vk, bool keyUp) {
+    var ev = new INPUT();
+    ev.type = 1;
+    ev.u.ki.wVk = vk;
+    ev.u.ki.dwFlags = keyUp ? 0x0002u : 0u;
+    return ev;
+ }
+ public static INPUT[] PasteKeys() {
+    return new[] { VirtualKey(0xA2, false), VirtualKey(0x56, false), VirtualKey(0x56, true), VirtualKey(0xA2, true) };
+ }
+ public static uint SendCtrlPaste(IntPtr target) {
+    var events = PasteKeys();
+    int size = Marshal.SizeOf(typeof(INPUT));
+    if (GetForegroundWindow() != target) return 0;
+    uint sent = SendInput((uint)events.Length, events, size);
+    // 部分投递时补发已经按下的键的释放事件。
+    if (sent == 2) SendInput(2, new[] { events[2], events[3] }, size);
+    if (sent == 1 || sent == 3) SendInput(1, new[] { events[3] }, size);
+    return sent;
+ }
+ public sealed class ClipboardSource {
+    public readonly uint Sequence;
+    public readonly IntPtr Owner;
+    public ClipboardSource(uint sequence, IntPtr owner) {
+        Sequence = sequence;
+        Owner = owner;
+    }
+ }
+ private static IntPtr AllocateClipboardBytes(byte[] data) {
+    const uint GMEM_MOVEABLE = 0x0002;
+    IntPtr memory = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)data.Length);
+    if (memory == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr pointer = GlobalLock(memory);
+    if (pointer == IntPtr.Zero) {
+        GlobalFree(memory);
+        return IntPtr.Zero;
+    }
+    Marshal.Copy(data, 0, pointer, data.Length);
+    GlobalUnlock(memory);
+    return memory;
+ }
+ public static ClipboardSource WritePrivateClipboardText(string text) {
+    const uint CF_UNICODETEXT = 13;
+    var messageOnly = new IntPtr(-3); // HWND_MESSAGE
+    uint privacyFormat = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+    if (privacyFormat == 0) return null;
+    IntPtr owner = CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, messageOnly,
+        IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (owner == IntPtr.Zero) return null;
+
+    IntPtr privacy = IntPtr.Zero;
+    IntPtr unicode = IntPtr.Zero;
+    bool keepOwner = false;
+    try {
+        privacy = AllocateClipboardBytes(new byte[] { 1 });
+        unicode = AllocateClipboardBytes(System.Text.Encoding.Unicode.GetBytes(text + "\0"));
+        if (privacy == IntPtr.Zero || unicode == IntPtr.Zero || !OpenClipboard(owner)) return null;
+        try {
+            if (!EmptyClipboard()) return null;
+            // Publish the exclusion marker before the text while the clipboard is locked.
+            if (SetClipboardData(privacyFormat, privacy) == IntPtr.Zero) return null;
+            privacy = IntPtr.Zero;
+            if (SetClipboardData(CF_UNICODETEXT, unicode) == IntPtr.Zero) {
+                EmptyClipboard();
+                return null;
+            }
+            unicode = IntPtr.Zero;
+        } finally {
+            CloseClipboard();
+        }
+        // Closing the clipboard can synthesize implicit formats and advance the sequence.
+        // Keep the HWND created for this write even if another owner already displaced it.
+        var source = new ClipboardSource(GetClipboardSequenceNumber(), owner);
+        keepOwner = true;
+        return source;
+    } finally {
+        if (privacy != IntPtr.Zero) GlobalFree(privacy);
+        if (unicode != IntPtr.Zero) GlobalFree(unicode);
+        if (!keepOwner) DestroyWindow(owner);
+    }
+ }
+ // Return 1 if cleared, 0 if displaced and -1 if the caller should retry.
+ public static int TryClearPrivateClipboard(ClipboardSource source) {
+    if (!OpenClipboard(source.Owner)) return -1;
+    try {
+        if (GetClipboardOwner() != source.Owner || GetClipboardSequenceNumber() != source.Sequence) return 0;
+        return EmptyClipboard() ? 1 : -1;
+    } finally {
+        CloseClipboard();
+    }
+ }
+ public static void DestroyClipboardOwner(ClipboardSource source) {
+    DestroyWindow(source.Owner);
  }
  public static uint SendUnicodeChar(ushort scan) {
     var events = new[] { UnicodeKey(scan, false), UnicodeKey(scan, true) };
@@ -392,9 +501,14 @@ function Send-WeixinPostMessageText {
     # 2026-08-26 实测：微信 4.x 输入框接受 WM_CHAR（含中文，需 PostMessageW 即
     # CharSet.Unicode，ANSI 版会按 GBK 转码成乱码）；窗口非前台时也能正常输入。
     # 注意：退格/回车等控制键不能用 WM_CHAR（无效），要用 Send-WeixinPostMessageKey。
-    param([Parameter(Mandatory)][int64]$Hwnd, [Parameter(Mandatory)][string]$Text)
+    param([Parameter(Mandatory)][int64]$Hwnd, [Parameter(Mandatory)][string]$Text, [scriptblock]$ForegroundGuard)
     foreach ($ch in $Text.ToCharArray()) {
-        [void][WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]1)  # WM_CHAR
+        if ($ForegroundGuard -and -not (& $ForegroundGuard)) {
+            Throw-DriverError 'FOREGROUND_LOST' '微信正文恢复时输入焦点已变化'
+        }
+        if (-not [WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]1)) { # WM_CHAR
+            Throw-DriverError 'UI_CHANGED' '无法投递微信正文字符，请核对输入框'
+        }
         Start-Sleep -Milliseconds 30
     }
 }

@@ -1,6 +1,6 @@
 # INPUT-ONLY body-fill baseline in live WeChat through the production send flow.
 # The production message-send.ps1 text is loaded with its commit step (Enter) removed in memory; every other
-# step (native search, composer detection, empty-draft guard, vision click point, click, focus check, WM_CHAR
+# step (native search, composer detection, empty-draft guard, vision click point, click, focus check, paste or WM_CHAR
 # text, bottom scroll, exact-text check) is the production code. The draft written by the probe is then
 # removed and verified empty, also when the flow fails after typing. Nothing is ever submitted to any chat.
 # -Fault replays one realistic disturbance at a time; every fault names its business source.
@@ -34,7 +34,7 @@ switch ($Fault) {
     'partial_body' { Set-P1Fault partial_text -DropLast 2 }
     'partial_unicode' { Set-P1Fault fallback_partial }   # the native search stage does not receive the last character of the target name (SetValue disabled, keys fallback)
     'setvalue_wrong' { Set-P1Fault setvalue_wrong }     # the native search stage reads back one character less than the target name
-    'clipboard_hijack' { Set-P1Fault clipboard_hijack }   # a Ctrl+V fault: production has no paste any more, the run is expected to pass
+    'clipboard_hijack' { Set-P1Fault clipboard_hijack }   # clipboard ownership changes before paste readiness is confirmed
     'own_draft' { Set-P1Fault none; $Runs = 2 }
     default { Set-P1Fault none }
 }
@@ -75,9 +75,8 @@ if ($stealMoment) {
     Start-RunReceiver
     $receiver = $script:RunReceiver
 }
-# Production no longer writes the clipboard in the search flow: it is saved and restored only for the Ctrl+V faults,
-# so an ordinary run does not put the user's clipboard text into the clipboard history a second time.
-$clip = if ($Fault -eq 'clipboard_hijack') { Save-P1ClipboardText } else { [pscustomobject]@{ seq = [P1.Native]::GetClipboardSequenceNumber(); had_text = $false } }
+# The composer now pastes by default. Preserve any prior text, and only restore over this probe's generation.
+$clip = Save-P1ClipboardText
 Write-Output ('before: foreground={0} main={1} clipboard_seq={2} had_text={3} idle_ms={4}' -f $fgBefore, $script:P1Main, $clip.seq, $clip.had_text, (Get-P1IdleMs))
 try {
     $stub = Start-Process -FilePath 'node.exe' -ArgumentList ($stubArgs -join ' ') -WindowStyle Hidden -PassThru
@@ -156,7 +155,9 @@ try {
     }
 } finally {
     Stop-P1Receiver $script:P1LastReceiver   # whatever went wrong, no fixture window is left on the desktop
-    Restore-P1ClipboardText
+    if ($script:P1OwnedClipboardSource) {
+        Restore-P1ClipboardText $script:P1OwnedClipboardSource
+    }
     if ($null -ne $stub) {
         try { if (-not $stub.HasExited) { $stub.Kill() } } catch {}
         Start-Sleep -Milliseconds 300
