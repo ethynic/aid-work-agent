@@ -100,13 +100,13 @@ class UsageScope:
             raise CheckpointFailure('RUNNER_CHILD_REGISTRATION_FAILED') from error
 
     def release_process(self, environment):
-        path = environment.get('AID_RUNNER_PROCESS_FILE')
-        if path:
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError as error:
-                self.fail(error)
-                raise CheckpointFailure('RUNNER_CHILD_REGISTRATION_CLEANUP_FAILED') from error
+        # 2026-12-07 事故定版：命令 shell 退出时不再删除注册文件。nohup 后台
+        # 批处理（如 batch_delegate search）会在命令结束后继续给后续任务派生
+        # python 孙进程，其 sitecustomize bootstrap 依赖此注册文件验证组归属；
+        # 提前 unlink 会让孙进程引导失败 → 写共享 guard 失败文件 →
+        # CheckpointFailure 中断整个 attempt。注册文件与 guard 一同延迟到
+        # attempt 收尾由 worker 统一清理（见 worker._cleanup_attempt_guard_files）。
+        return
 
     def child_exit(self, returncode):
         if returncode is None or returncode == 87 or returncode < 0:

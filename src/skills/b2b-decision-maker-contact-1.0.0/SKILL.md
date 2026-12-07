@@ -67,6 +67,10 @@ metadata:
 
    本技能 skill_execute 中的 `scripts/` 前缀会被替换为本技能脚本绝对路径；
    **不要**在本技能命令里直接写 web-search-pro 的相对路径。
+   **批量命令必须前台运行**：禁止 `nohup ... &` 挂后台后用 `sleep`/`tail`
+   轮询。批量脚本自身有断点续跑（默认跳过已落盘结果），命令超时后直接重发
+   同一条命令即可续跑；挂后台会让 Runner 的子进程记账引导失效，导致整个任务
+   被标记中断。
 3. **数据落地形态**：Contact Pack 文件数据包（CSV/JSONL/JSON），**不入**
    `bs_ai_lead_gen_*` 表。需要把坐标转入数据库链路（综述/话术/发送衔接）时，
    由用户明确要求后经 `b2b-lead-research` 的 `lead_db.py add-lead/add-contact/add-channel`

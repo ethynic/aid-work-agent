@@ -700,7 +700,7 @@ class RunnerWorker:
                                             row['status']=='finalizing')
                 await asyncio.to_thread(self._cleanup_completed_resources,row['runner_id'])
                 try:
-                    await asyncio.to_thread(guard.unlink,missing_ok=True)
+                    await asyncio.to_thread(self._cleanup_attempt_guard_files,guard)
                 except OSError as error:
                     logger.opt(exception=True).warning('AgentRunner guard cleanup unavailable')
                 await asyncio.to_thread(self._reclaim_process_memory)
@@ -721,6 +721,20 @@ class RunnerWorker:
             saved = await asyncio.to_thread(self.executions.save_checkpoint, attempt,
                 row['revision'], envelope, row['public_snapshot'])
             control.envelope, control.revision = saved['checkpoint'], saved['revision']
+
+    @staticmethod
+    def _cleanup_attempt_guard_files(guard):
+        # 2026-12-07 事故定版：注册文件（{guard}.child.{uuid}，每个 skill 命令
+        # 一个）与 guard 本体一样延迟到 attempt 收尾统一清理。release_process
+        # 提前删除会让 nohup 后台批处理派生的孙进程 bootstrap 读不到注册内容
+        # → RUNNER_CHILD_BOOTSTRAP_FAILED 写共享 guard → CheckpointFailure
+        # 中断整个 attempt。文件名前缀含 attempt 号，glob 不跨 attempt。
+        for path in guard.parent.glob(guard.name + '*'):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                logger.opt(exception=True).warning(
+                    'AgentRunner guard file cleanup failed path={}', path)
 
     def _cleanup_completed_resources(self, runner_id):
         # Execution finalization and owned-task drain precede resource cleanup.
