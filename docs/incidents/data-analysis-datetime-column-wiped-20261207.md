@@ -44,7 +44,7 @@
 
 ## 五、修复
 
-修复分支 `fix/data-analysis-datetime-column`（基于 master），提交 `c69a29b30`，已推送，尚未合并 master、未部署：
+修复分支 `fix/data-analysis-datetime-column`（基于 master），提交 `c69a29b30`，2026-12-07 已合并 master，尚未部署：
 
 1. 原生时间列（`datetime64`，含带时区）和时长列（`timedelta64`）原样保留，不做字符串清洗，也不参与类型重推断。
 2. 推断类型用的序列固定按 object 构造，时间对象不再被当成数值。
