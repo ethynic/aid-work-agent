@@ -932,3 +932,55 @@ test('只读核验期间原阶段已失效：返回confirmed前复核存在性�
     assert.equal(r.data.send_status, 'unknown')
   } finally { f.close() }
 })
+
+
+for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-group'] as const) {
+  test('mention intent is confirmed only by the same structured recipient: ' + stage, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      mock.onSend = () => execFileSync(python, [helper, f.base, stage], { windowsHide: true })
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot,
+        localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1, delayMs: 0 },
+      })
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'),
+        mentions: [{ user_id: PEER }, { user_id: PEER }], text: 'mail person@example.invalid' }, silentCtx())
+      const matched = stage === 'append-mention'
+      assert.equal(result.code, matched ? 'OK' : 'EXECUTION_UNKNOWN', JSON.stringify(result))
+      assert.equal(result.effect, matched ? 'applied' : 'unknown')
+      assert.equal(mock.calls.length, 1, 'read-only verification never retries a write')
+      const args = driverArgs(mock.calls[0]!)
+      assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
+        [{ user_id: PEER, name: 'Peer' }])
+      const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
+      assert.ok('text' in saved)
+      assert.deepEqual(saved.mentionIds, [PEER])
+      const reconciled = await createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+        .execute({ receipt_id: result.data.receipt_id as string }, silentCtx())
+      assert.equal(reconciled.data.send_status, matched ? 'confirmed' : 'unknown')
+    } finally { f.close() }
+  })
+}
+
+test('mention requests to a private chat or unobserved member never run the driver', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python })
+    for (const [session, user_id] of [[sessionLocator(SELF, 'S:' + SELF + '_' + PEER), PEER],
+      [sessionLocator(SELF, 'R:project'), '12345678']] as const) {
+      const result = await op.execute({ session, text: 'reply', mentions: [{ user_id }] }, silentCtx())
+      assert.equal(result.success, false)
+      assert.equal(result.effect, 'none')
+    }
+    assert.equal(mock.calls.length, 0)
+  } finally { f.close() }
+})

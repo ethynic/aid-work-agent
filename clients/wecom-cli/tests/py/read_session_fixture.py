@@ -133,6 +133,15 @@ def main():
         encrypted(base, 'user')
     elif command == 'unread-setup':
         unread_setup(base)
+    elif command in ('append-mention', 'append-wrong-mention', 'append-plain-group'):
+        from test_group_mentions import mention, text
+        with sqlite3.connect(base / 'message.plain.db') as conn:
+            recipient = PEER if command == 'append-mention' else SELF
+            body = text('mail person@example.invalid')
+            payload = body if command == 'append-plain-group' else mention(recipient, 'Peer') + body
+            conn.execute('INSERT INTO message_table(server_id,sequence,sender_id,conversation_id,content_type,send_time,flag,content) VALUES(?,?,?,?,?,?,?,?)',
+                         ('1000000000000000013', 13, SELF, 'R:project', 2, 1700000013, 0, payload))
+        encrypted(base, 'message')
     elif command in ('append', 'append-empty', 'replace', 'ack', 'reuse'):
         with sqlite3.connect(base / 'message.plain.db') as conn:
             if command == 'ack':

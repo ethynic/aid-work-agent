@@ -37,7 +37,7 @@ const USAGE = `aid-wecom — 企业微信操作 CLI / MCP Provider（M1）
   read-session --session <ws1.稳定标识> (--date YYYY-MM-DD | --cursor <wd1.日期游标>) [--timezone IANA] [--include-context] [--limit N≤100] [--json]  （日期模式：续页只传日期游标）
   read-sessions [--sessions <JSON字符串数组>] [--cursor <原游标>] [--limit N] [--json]
                             DB批量聊天记录与待回复候选，单批最多50条/16KiB
-  send --session <会话名或稳定标识> --text <文本> [--json]
+  send --session <会话名或稳定标识> --text <文本> [--mentions <JSON数组>] [--json]
                             本地库准入、双点缓存标定、复制标题确认、发送后本地库核验
   calibrate [--json]         用本人会话标定标题首字和文本输入区中心并缓存窗口相对坐标
 
@@ -131,6 +131,7 @@ async function main(): Promise<number> {
       return sendCommand({
         session: flagString(args, 'session'),
         groupCursor: flagString(args, 'group-cursor'),
+        mentions: hasFlag(args, 'mentions') ? (flagString(args, 'mentions') ?? '') : undefined,
         targetRef: flagString(args, 'target-ref'),
         targetName: flagString(args, 'target-name'),
         subtitle: flagString(args, 'subtitle'),

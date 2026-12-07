@@ -833,7 +833,9 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
                 invocation_provider = row_provider_key or default_provider_key
                 ref = (invocation.get('business_ref') or {}) if invocation.get('business_kind') == 'agent_runner' else {}
                 is_plugin = (ref.get('branch') == PLUGIN_PHASE
-                             or invocation.get('business_kind') in catalog.WEIXIN_SIGNED_KINDS)
+                             or invocation.get('business_kind') in catalog.WEIXIN_SIGNED_KINDS
+                             or (invocation['tool_name'] == 'wecom_message_send' and
+                                 bool((invocation.get('arguments_json') or {}).get('mentions'))))
                 capabilities = (invocation.get('device_capabilities') if is_plugin
                                 else device.get('capabilities_json'))
                 if not catalog.is_tool_allowed_for_device(

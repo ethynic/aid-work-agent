@@ -242,6 +242,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261207-1600 | 企微群聊原生成员提及 | ✅ 已完成开发，已验证单人和多人草稿，收件提醒待验收。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-native-mentions.md) |
 | 20261202-wecom-daily-names | 企微每日总结名称与自动聊天配置导航 | ✅ 已完成开发，按稳定 ID 显示目录最新会话名。 | [设计](design/wecom/wecom-conversation-operations-design.md#每日总结会话名称与自动聊天配置导航2026-12-02) | [计划](plans/plan-wecom-daily-summary-workbench.md#d9-目录名称与自动聊天配置导航2026-12-02) |
 | 20261202-wecom-title-crop | 企微标题复制失败截图 | ✅ 已完成开发，本机保存标注实际点击位置的标题裁剪。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w40-标题复制失败截图2026-12-02) |
 | 20261203-wecom-title-chord | 企微群标题组合键修复 | ✅ 已完成开发，延迟夹具无裸键，四个群标题核对通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w41-群标题组合键2026-12-03) |

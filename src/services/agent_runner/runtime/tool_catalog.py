@@ -20,6 +20,7 @@ class ToolCatalog:
         self._allow_local_runtime_tools = allow_local_runtime_tools
         self._excluded_tools = set(expand_agent_aliases(excluded_tools))
         self._plugin_tools = set()
+        self._wecom_mentions_available = False
 
     async def prime_local_tools(self, identity, provider_devices=None, *, include_runtime_plugins=False):
         """Refresh once per activation, using only the actor's reported capabilities."""
@@ -28,6 +29,7 @@ class ToolCatalog:
             self.tool_registry.remove_many(self._plugin_tools)
             self._plugin_tools.clear()
         self._capability_lookup_failed = False
+        self._wecom_mentions_available = False
         if not identity.tenant_id or not identity.user_id:
             self._device_tools = set()
             return
@@ -58,6 +60,12 @@ class ToolCatalog:
                     (device.get('capabilities_json') or {}).get('capabilities') or []
                 ):
                     visible = [name for name in visible if name != 'wecom_session_directory']
+                if key == 'wecom':
+                    from src.config.settings import settings
+                    from src.local_tools.plugin_manifests import wecom_mentions_digest
+                    self._wecom_mentions_available = bool(await asyncio.to_thread(
+                        wecom_mentions_digest, settings.agent_runner.plugin_trust_roots,
+                        device.get('capabilities_json') or {}))
                 self._device_tools.update(visible)
         if (include_runtime_plugins and self._allow_local_runtime_tools and selected
                 and identity.source == 'chat' and identity.session_kind == 'web'):
@@ -103,7 +111,21 @@ class ToolCatalog:
         # Discovery adds capabilities; it must not hide an existing explicit
         # profile tool (including legacy tools with a cloud-only branch).
         available = None if self._device_tools is None else self._device_tools | self._configured_tools
-        return project_agent_definitions(self.tool_registry.get_tool_definitions(), available)
+        tools = project_agent_definitions(self.tool_registry.get_tool_definitions(), available)
+        if self._wecom_mentions_available:
+            return tools
+        from src.local_tools.wecom_business import MENTIONS_DESCRIPTION
+        for index, item in enumerate(tools):
+            if item.get('name') != 'wecom_message_send':
+                continue
+            schema = item.get('input_schema') or {}
+            properties = {key: value for key, value in schema.get('properties', {}).items() if key != 'mentions'}
+            definitions = {key: value for key, value in schema.get('$defs', {}).items() if key != 'WecomMentionInput'}
+            stripped = {key: value for key, value in schema.items() if key not in ('properties', '$defs')}
+            tools[index] = {**item, 'description': (item.get('description') or '').replace(MENTIONS_DESCRIPTION, ''),
+                            'input_schema': {**stripped, 'properties': properties,
+                                             **({'$defs': definitions} if definitions else {})}}
+        return tools
 
     def _get_tools(self) -> List[Dict[str, Any]]:
         """

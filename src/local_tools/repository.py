@@ -771,16 +771,22 @@ def revoke_device(tenant_id: str, user_id: str, device_id: str) -> bool:
         return ok
 
 
+# Keep requests carrying WeCom mention arguments off the legacy claim path.
+_WECOM_MENTION_ROW = """(tool_name='wecom_message_send'
+    AND arguments_json ? 'mentions' AND arguments_json->'mentions' IS DISTINCT FROM '[]'::jsonb)"""
+
+
 def _fail_stale_plugin_queue(cursor, tenant_id, device_id, digests):
     result = {'success': False, 'code': PLUGIN_CHANGED_CODE, 'message': PLUGIN_CHANGED_MESSAGE,
               'data': None, 'retryable': False}
-    cursor.execute('''WITH rejected AS (
+    cursor.execute(f'''WITH rejected AS (
         UPDATE local_tool_invocations
         SET state='failed', effect='none', error_code=%s, error_message=%s, result_json=%s,
             finished_at=COALESCE(finished_at,NOW()), lease_expires_at=NULL,
             arguments_json=CASE WHEN business_kind=%s THEN arguments_json-'verify_message' ELSE arguments_json END
         WHERE tenant_id=%s AND device_id=%s AND state='queued'
-          AND ((business_kind='agent_runner' AND business_ref->>'branch'=%s) OR business_kind=ANY(%s))
+          AND ((business_kind='agent_runner' AND business_ref->>'branch'=%s) OR business_kind=ANY(%s)
+            OR {_WECOM_MENTION_ROW})
           AND (business_ref->>'plugin_manifest_digest' IS NULL
             OR business_ref->>'plugin_manifest_digest' IS DISTINCT FROM (%s::jsonb ->> provider_key))
         RETURNING id,tenant_id
@@ -1218,7 +1224,7 @@ def claim_next(
         device_capabilities = None
         signed_kinds = ','.join(f"'{kind}'" for kind in WEIXIN_SIGNED_KINDS)
         plugin_row = (f"(business_kind='agent_runner' AND business_ref->>'branch'='{PLUGIN_PHASE}')"
-                      f" OR business_kind IN ({signed_kinds})")
+                      f" OR business_kind IN ({signed_kinds}) OR {_WECOM_MENTION_ROW}")
         if plugin_manifest_digests:
             cursor.execute('''SELECT capabilities_json - %s::text AS capabilities_json
                 FROM local_tool_devices WHERE id=%s AND tenant_id=%s AND status='active' FOR SHARE''',

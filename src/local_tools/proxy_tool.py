@@ -43,7 +43,8 @@ from .wecom_business import AttachmentReadInput
 from src.config.settings import settings
 from src.db.client_binding_db import ClientUsageLogDB
 from src.local_tools import catalog, repository
-from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE, load_device_tools
+from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE, load_device_tools, wecom_mentions_digest
+from src.local_tools.wecom_business import MENTIONS_DESCRIPTION, WecomMentionInput
 from src.local_tools.pricing import (
     RESUME_RECOGNITION_TOOL_NAME,
     overlay_heal_price,
@@ -314,6 +315,8 @@ class LocalToolProxyTool(BaseTool):
         device: Dict[str, Any],
         args: Dict[str, Any],
         progress_queue: Optional[asyncio.Queue],
+        *,
+        plugin_manifest_digest: Optional[str] = None,
     ) -> Dict[str, Any]:
         """创建 invocation + 轮询 events/state 至终态/超时：终态映射（计费在 write_result 落库侧）
 
@@ -327,13 +330,17 @@ class LocalToolProxyTool(BaseTool):
         try:
             if operation is not None:
                 from src.local_tools.durable_flow import original_invocation
-                invocation = await original_invocation(self, operation, device, args)
+                invocation = await original_invocation(self, operation, device, args,
+                    **({'plugin_manifest_digest': plugin_manifest_digest}
+                       if plugin_manifest_digest is not None else {}))
             else:
                 invocation = await asyncio.to_thread(
                     LocalInvocationService().enqueue,
                     tenant_id=tenant_id, user_id=user_id, device_id=str(device["id"]),
                     tool_name=self.name, arguments=args, session_id=session_id,
                     provider_key=self.invocation_provider_key,
+                    **({'business_ref': {'plugin_manifest_digest': plugin_manifest_digest}}
+                       if plugin_manifest_digest is not None else {}),
                 )
         except repository.ResumeContinuationConflict as conflict:
             return {'success': False, 'code': 'STALE_CONTINUATION', 'effect': 'none',
@@ -2724,6 +2731,7 @@ class WecomProbeTool(WecomLocalToolProxyTool):
 
 
 class WecomMessageSendInput(WecomTargetInput):
+    mentions: list[WecomMentionInput] = Field(default_factory=list, max_length=20, description=MENTIONS_DESCRIPTION)
     session: Optional[str] = Field(None, min_length=1, max_length=2048)
     group_cursor: Optional[str] = Field(None, min_length=1, max_length=2048,
         description='持续群聊回复必须原样传入该群最近一次 wecom_group_poll 的 cursor，固定原账号与原群；不可自行构造')
@@ -2753,6 +2761,7 @@ class WecomMessageSendTool(WecomLocalToolProxyTool):
     display_name = "企业微信发送文本消息"
     description = (
         '向一个单聊或群发送文本，session优先原样使用读取结果的会话标识。'
+        + MENTIONS_DESCRIPTION +
         '用户只给名称且尚无稳定会话标识时，若有wecom_session_directory工具，先用search核对完整名称和全类型唯一性；'
         '内部先核对当前会话，匹配直接发送，不匹配才搜索选择；无需自行操作UI搜索。'
         '保留用户草稿。返回明确未发送、客户端记录已确认或可能已发送待核对及具体原因。'
@@ -2764,9 +2773,24 @@ class WecomMessageSendTool(WecomLocalToolProxyTool):
     timeout_seconds = 300
 
     def _validate_args(self, args):
+        if args.get('mentions') and not args.get('session'):
+            return '群聊成员提及需要 session，请原样使用原群会话标识或完整群名'
         if 'group_cursor' in args and args['group_cursor'] is None:
             return 'group_cursor 不接受 null；普通发送请省略，持续群回复须传原游标'
         return super()._validate_args(args)
+
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        if args.get('mentions'):
+            caps = device.get('capabilities_json') or {}
+            digest = await asyncio.to_thread(wecom_mentions_digest, settings.agent_runner.plugin_trust_roots, caps)
+            if not digest:
+                return {'success': False, 'code': 'WECOM_MENTION_CAPABILITY_REQUIRED', 'effect': 'none',
+                    'message': '当前设备的企微插件没有声明群聊提及能力，消息未发送。请升级插件再发原消息，勿降级为纯文本。'}
+            return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue,
+                                                    plugin_manifest_digest=digest)
+        elif args.get('mentions') == []:
+            args = {key: value for key, value in args.items() if key != 'mentions'}
+        return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
 
 class WecomSendImageInput(WecomTargetInput):

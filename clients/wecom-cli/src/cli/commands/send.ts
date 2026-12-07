@@ -22,6 +22,7 @@ export interface SendCommandOptions {
   subtitle?: string
   text?: string
   groupCursor?: string
+  mentions?: string
   /** true 时 stdout 最后一行输出 OperationResult JSON */
   json?: boolean
 }
@@ -31,7 +32,12 @@ export async function sendCommand(opts: SendCommandOptions): Promise<number> {
   if (entry.cli.write) {
     console.error('⚠️ 写操作：将向目标发送 1 条消息；发送后校验失败不会自动重试（effect=unknown 时请人工核对）')
   }
+  let mentions: unknown
+  if (opts.mentions !== undefined) {
+    try { mentions = JSON.parse(opts.mentions) } catch { mentions = null }
+  }
   const args: WecomMessageSendArgs = {
+    ...(opts.mentions === undefined ? {} : { mentions }),
     ...(opts.session === undefined ? {} : { session: opts.session }),
     ...(opts.targetRef !== undefined ? { target_ref: opts.targetRef } : {}),
     ...(opts.targetName !== undefined ? { target_name: opts.targetName } : {}),

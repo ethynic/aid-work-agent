@@ -3,6 +3,7 @@ import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, wr
 import { basename, join } from 'node:path'
 import { protectText, unprotectText } from '../security/dpapi.js'
 import { CodedOperationError } from '../operations/types.js'
+import { isWecomMentionId } from './wecomMention.js'
 import type { SendReceipt } from './localdb/sendVerification.js'
 
 export interface ReceiptCrypto {
@@ -64,6 +65,8 @@ export async function loadSendReceipt(root: string, id: string, crypto: ReceiptC
     !((('text' in r) && typeof r.text === 'string' && r.text.length >= 1 && r.text.length <= 2000) ||
       (('kind' in r) && (r.kind === 'image' || r.kind === 'file') &&
         (r.kind === 'image' || (typeof r.fileName === 'string' && r.fileName.length > 0 && r.fileName.length <= 255)))) ||
+    ('mentionIds' in r && (!('text' in r) || !Array.isArray(r.mentionIds) || !r.mentionIds.length ||
+      r.mentionIds.length > 20 || !r.mentionIds.every(isWecomMentionId) || new Set(r.mentionIds).size !== r.mentionIds.length)) ||
     !Number.isSafeInteger(r.since) || !Number.isSafeInteger(r.until) || r.since < 0 ||
     r.until < r.since || r.until - r.since > 310) throw new Error('invalid receipt payload')
   return r

@@ -617,3 +617,7 @@ H3可选automaticConnection只由新版独立Runtime preload开启。Device `/ru
 - 版本3停止证明绑定scope/device/原ID集合/runtime_generation，证据为supervised_device_boundary、resource_scope=managed_provider_pool；消费仅限原BOSS调用，不用于未受管skill-runner/Python。页面是否观察/匹配单列，目标冲突或损坏标记page_target_unavailable，跳过页面观察，仍可提交真实stop proof；不静默换页。仅精确当前版本3显式scope可解自身资源hold。
 - 版本3领取及started同时核验当前冻结scope与数据库时钟截止；过期或被新请求替代的queued stop永不执行物理回收，也不能阻塞新scope领取。迟到回执可保留历史，仅当前精确scope可改变hold。普通业务180秒与v2观察兼容语义不变。
 - 冻结源码通过独立120项（native15、PG27、frontend78）及宽窄屏UI，CR无未解决P0/P1/P2。实际native Job dummy→Host→result API/PG→新意图create/claim/start已验证；跨端夹具的Runner终态不是新增真实Worker结算，不操作真实业务或重启用户系统。唯一进度与结果见BOSS恢复计划Phase10；未部署。
+
+### 企微发送工具原生成员提及检查点
+
+2026-12-07。既有 `wecom_message_send` 新增可选 `mentions: [{user_id}]`，`text` 保持必填。只对群聊非空数组生效，省略和空数组按现有纯文本发送。Agent 装配定义由服务端维护，签名清单中的入参能力由具备该功能的企微 CLI 声明，服务端派发前按设备当前受信清单判定非空请求。缺少声明时只拒绝这一项提及请求，纯文本与原对账入口保持原有行为。非空请求沿已有签名清单摘要绑定、领取、换包失效逻辑，Runtime 按实际运行 Provider 的 MCP 形状作额外校验。继续透传已有工具参数，不改 H1、Device API、租约、计费和授权协议。企微 CLI 是原生富文本与本机回执的唯一写入者。新提及回执核对有序成员 ID 与实际正文，保留旧纯文本和媒体回执兼容。功能代码由本轮开发角色唯一写入，独立测试和主控审查负责共同验收。 [开发计划](../plans/plan-wecom-native-mentions.md)

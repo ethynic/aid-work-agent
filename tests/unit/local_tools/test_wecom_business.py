@@ -143,3 +143,72 @@ async def test_stable_send_keeps_the_single_operation_fast_path(monkeypatch):
     monkeypatch.setattr('src.local_tools.overlay_flow.poll_operation',dispatch)
     assert (await wecom_flow.run(WecomMessageSendTool(),context(),{'session':'ws1.stable','text':'reply'}))['success']
     assert dispatch.await_count == 1 and dispatch.await_args.args[0].name == 'wecom_message_send'
+
+
+
+def test_mention_input_is_ordered_and_stays_json_serializable():
+    from pydantic import ValidationError
+    from src.tools.executor import normalize_provided_parameters
+    args = {'session': 'ws1.fixture', 'text': 'a@b.invalid',
+            'mentions': [{'user_id': '18446744073709551615'}, {'user_id': '123'}]}
+    assert normalize_provided_parameters(WecomMessageSendTool(), args) == args
+    assert normalize_provided_parameters(WecomMessageSendTool(), {'session': 'old', 'text': 'text'}) == {
+        'session': 'old', 'text': 'text'}
+    for invalid in (123, '0', '18446744073709551616', 'fake'):
+        with pytest.raises(ValidationError):
+            normalize_provided_parameters(WecomMessageSendTool(),
+                {**args, 'mentions': [{'user_id': invalid}]})
+
+
+@pytest.mark.asyncio
+async def test_dispatch_binds_only_nonempty_mentions_to_the_verified_plugin(monkeypatch):
+    from src.local_tools.proxy_tool import LocalToolProxyTool
+    dispatch = AsyncMock(return_value={'success': True})
+    monkeypatch.setattr(LocalToolProxyTool, '_dispatch_and_wait', dispatch)
+    tool = WecomMessageSendTool()
+    base = {'session': 'ws1.fixture', 'text': 'reply to a@b.invalid'}
+    device = {'id': 'active', 'capabilities_json': {}}
+    monkeypatch.setattr('src.local_tools.proxy_tool.wecom_mentions_digest', lambda root, caps: None)
+    args = {**base, 'mentions': [{'user_id': '123'}]}
+    result = await tool._dispatch_and_wait('t', 'u', 's', device, args, None)
+    assert result['code'] == 'WECOM_MENTION_CAPABILITY_REQUIRED' and result['effect'] == 'none'
+    dispatch.assert_not_awaited()
+    for regular in (base, {**base, 'mentions': []}):
+        await tool._dispatch_and_wait('t', 'u', 's', device, regular, None)
+        assert dispatch.await_args.args[4] == base
+        assert dispatch.await_args.kwargs == {}
+    monkeypatch.setattr('src.local_tools.proxy_tool.wecom_mentions_digest', lambda root, caps: 'sha256:signed')
+    await tool._dispatch_and_wait('t', 'u', 's', device, args, None)
+    assert dispatch.await_args.args[4] == args
+    assert dispatch.await_args.kwargs == {'plugin_manifest_digest': 'sha256:signed'}
+
+
+def test_agent_tool_schema_hides_mentions_only_for_unsupported_devices():
+    from src.core.agent_engine.contracts import AgentMode
+    from src.services.agent_runner.runtime.tool_catalog import ToolCatalog
+    tool_definition = WecomMessageSendTool().to_tool_definition()
+    registry = SimpleNamespace(get_tool_definitions=lambda: [tool_definition])
+    catalog = ToolCatalog(AgentMode.STANDALONE, registry, None, SimpleNamespace(available=None))
+    old = catalog._visible_definitions()[0]
+    assert 'mentions' not in old['input_schema']['properties'] and 'user_id' not in old['description']
+    assert set(old['input_schema']['properties']) == {'session', 'text'}
+    catalog._wecom_mentions_available = True
+    new = catalog._visible_definitions()[0]
+    assert new is tool_definition
+    assert 'mentions' in new['input_schema']['properties'] and 'sender_id' in new['description']
+
+
+@pytest.mark.asyncio
+async def test_empty_mentions_recovery_compares_as_original_plain_request():
+    from src.local_tools.overlay_flow import poll_operation
+    tool = WecomMessageSendTool()
+    original = {'session': 'ws1.fixture', 'text': 'original'}
+    invocation = {'id': 'saved-send'}
+    owner = SimpleNamespace(saved_phase=AsyncMock(return_value={'request': {
+        'arguments': original, 'tool_name': tool.name, 'device_id': 'saved-device'}, 'invocation': invocation}))
+    operation = SimpleNamespace(owner=owner, branch='main', ordinal=0)
+    tool._poll_invocation = AsyncMock(return_value={'success': True})
+    result = await poll_operation(tool, operation, {**original, 'mentions': []},
+                                  tenant_id='t', user_id='u', session_id='s', progress_queue=None)
+    assert result['success'] is True
+    tool._poll_invocation.assert_awaited_once_with(invocation, 't', None, durable=True)

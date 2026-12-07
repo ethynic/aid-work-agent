@@ -2,7 +2,8 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
+from typing_extensions import TypedDict
 
 
 from .catalog import agent_tools, get_provider
@@ -54,7 +55,28 @@ class ReadInput(SessionInput):
         return self
 
 
+MENTIONS_DESCRIPTION = (
+    '仅群聊中明确回复或提醒一位或多位成员时使用。把同一群读取到的真实 sender_id 或个人提及 user_id '
+    '放入数组，例如 [{"user_id":"123456789"}]，保持 ID 为十进制字符串，不根据昵称猜测。'
+    'text 只写正文；普通 @、邮箱和引用保留原样。一般群消息和单聊省略或传空数组。'
+    '设备不支持提及时视为本次未发送，提示升级；不得改成纯文本重发同一条。'
+)
+
+
+def _read_mention_user_id(value):
+    if int(value) > 0xffffffffffffffff:
+        raise ValueError('提及成员 ID 超出范围')
+    return value
+
+
+class WecomMentionInput(TypedDict):
+    __pydantic_config__ = {'extra': 'forbid'}
+    user_id: Annotated[str, Field(pattern=r'^[1-9][0-9]{0,19}$', strict=True,
+        description='从同一目标群读取的成员 ID，使用十进制字符串。'), AfterValidator(_read_mention_user_id)]
+
+
 class SendInput(SessionInput):
+    mentions: list[WecomMentionInput] = Field(default_factory=list, max_length=20, description=MENTIONS_DESCRIPTION)
     text: str = Field(..., min_length=1, max_length=2000, description='本次发送的完整文本。')
 
 

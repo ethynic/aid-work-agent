@@ -84,6 +84,8 @@ export const TOOL_DEFS: WecomToolDef[] = [
     title: '企业微信发送文本消息',
     description:
       '向session指定的单聊/群发送一条文本；session优先原样使用读取返回的稳定标识，首次也可完整名称。' +
+      '群聊中明确回复或提醒成员时，从原群读取结果复制成员sender_id或个人提及user_id到mentions数组，text只写正文。' +
+      '单聊和普通群发省略mentions；邮箱、引用及其他普通@保留原样。不支持提及时整条未发送，勿降级为纯文本重发。' +
       '先检查当前会话是否目标，匹配直接发，不匹配才内部搜索选择；未知发送内部只读对账，不能再次发送。' +
       '旧调用兼容：向 target_ref 指定的联系人/群聊发送 1 条文本消息（写动作，单次单目标单条，智能分发）。' +
       'target_ref 必须来自 wecom_chat_search（有效期 5 分钟，过期 TARGET_REF_STALE 需重新搜索）。' +
@@ -103,7 +105,10 @@ export const TOOL_DEFS: WecomToolDef[] = [
       target_ref: z.string().min(1).optional().describe('发送目标句柄（wecom_chat_search 返回的 target_ref；与 target_name 二选一）'),
       target_name: z.string().min(1).max(100).optional().describe('直达模式：按会话名（联系人/群名，可含 @微信 后缀）定位目标，内部自动 search 并做身份校验（同名多候选无法消歧返回 TARGET_AMBIGUOUS）；与 target_ref 二选一'),
       subtitle: z.string().max(100).optional().describe('直达模式可选消歧副标题（同名多候选时收紧匹配，如「微信联系人」）；仅 target_name 模式生效'),
-      text: z.string().min(1).max(2000).describe('消息文本（最长 2000 字；发送前覆盖目标输入区已有文字；单行逐字输入，多行经剪贴板粘贴并覆盖用户剪贴板且不恢复；更长请分段多次发送）'),
+      text: z.string().min(1).max(2000).describe('消息正文，最长2000字；提及对象另传mentions，邮箱等普通@原样保留。'),
+      mentions: z.array(z.strictObject({ user_id: z.string().regex(/^[1-9][0-9]{0,19}$/)
+        .describe('当前群读取返回的成员ID，保留十进制字符串，不根据昵称猜测') })).max(20).optional()
+        .describe('仅群聊明确回复或提醒一位或多位成员时使用，如 [{"user_id":"123456789"}]；省略或空数组沿用纯文本输入'),
       group_cursor: z.string().min(1).max(2048).optional().describe('监控群回复时必须原样传wecom_group_poll的cursor；核验原账号/群/源库，不可用即拒绝发送'),
     },
     annotations: { title: '企业微信发送文本消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
