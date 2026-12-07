@@ -1,6 +1,6 @@
 {
-  "commit": "10b57975909968afd0fa4db699f04dead1d8aeaf",
-  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO",
+  "commit": "4bbe3ced365350d64345fe2f73055e0953134088",
+  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at 4bbe3ced365350d64345fe2f73055e0953134088)",
   "files": {
     "runtime_manifest.py": {
       "source": "src/services/agent_runner/runtime_manifest.py",
@@ -8,7 +8,8 @@
     },
     "recruiting-operator/SUBAGENT.md": {
       "source": "subagents/recruiting-operator/SUBAGENT.md",
-      "sha256": "7e18d339196181a3137beec872cb6514cb9c92f8d39cbf0e08910466962ba5f8"
+      "sha256": "44d1e1195597a6a883615b9a6da92e307968fa4f540f75e1f2cf0868705b1e2c"
     }
-  }
+  },
+  "note": "SUBAGENT.md refreshed at 4bbe3ced (2026-12-07): i18n display fields (name_i18n/description_i18n/title_i18n) added by a6d45de8/7fb5fefd; runtime_manifest.py frozen bytes unchanged (legacy hash algorithm)."
 }
