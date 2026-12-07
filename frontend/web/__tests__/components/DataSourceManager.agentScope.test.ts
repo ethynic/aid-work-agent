@@ -3,7 +3,10 @@
  *
  * 覆盖：范围显示格式（全部/限定/N+1）、普通用户只读、弹框草稿保存/取消、
  * 全部与指定互斥（取消最后一位不隐式共享）、批量并发与部分失败统计与重试、
- * 导入批次草稿不写库与首张入库锁定、失效 ID 展示与移除、目录加载失败不覆盖。
+ * 失效 ID 展示与移除、目录加载失败不覆盖。
+ * 导入批次的名单规则（草稿不写库、显式提交才改、请求体形态）改由向导 ③④ 路径覆盖：
+ * 页面接线见 DataSourceManager.wizard.test.ts，入库请求体见 reviewHelpers.test.ts
+ * 与 ImportReviewStep.test.ts。ImportWizard 以 stub 替身挂载，不依赖其内部实现。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
@@ -17,10 +20,7 @@ const ds = vi.hoisted(() => ({
   listSchemas: vi.fn(),
   listConnectors: vi.fn(),
   deleteConnector: vi.fn(),
-  listRemoteTables: vi.fn(),
-  importTables: vi.fn(),
   updateAgentScope: vi.fn(),
-  saveSchema: vi.fn(),
   updateSchema: vi.fn(),
   deleteSchema: vi.fn(),
   listRelations: vi.fn(),
@@ -41,19 +41,49 @@ vi.mock('@/api/dataSource', () => ({
   deleteConnector: ds.deleteConnector,
   testConnection: vi.fn(),
   testSavedConnector: vi.fn(),
-  listRemoteTables: ds.listRemoteTables,
-  importTables: ds.importTables,
-  uploadExcelStream: vi.fn(),
   listSchemas: ds.listSchemas,
-  saveSchema: ds.saveSchema,
   updateSchema: ds.updateSchema,
   updateAgentScope: ds.updateAgentScope,
   deleteSchema: ds.deleteSchema,
   inferRelations: vi.fn(),
   listRelations: ds.listRelations,
+  batchSaveRelations: vi.fn(),
   addRelation: vi.fn(),
   deleteRelation: vi.fn(),
 }))
+
+// ImportWizard 用 stub 替身：页面接线只依赖最终接口（props/emits），不依赖 ③④ 组件实现进度
+vi.mock('@/components/dataSource/ImportWizard.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'ImportWizard',
+      props: {
+        visible: { type: Boolean, default: false },
+        connectors: { type: Array, default: () => [] },
+        source: { type: String, default: null },
+        connectorId: { type: String, default: null },
+        allowedAgentIds: { type: Array, default: () => [] },
+        agentName: { type: Function, default: null },
+        repair: { type: Object, default: null },
+        canEditAgents: { type: Boolean, default: true },
+      },
+      emits: [
+        'update:visible',
+        'update:source',
+        'update:connectorId',
+        'create-connector',
+        'edit-agents',
+        'edit-table-agents',
+        'infer-relations',
+        'finished',
+      ],
+      render() {
+        return h('div', { 'data-test': 'import-wizard-stub', tabindex: -1 })
+      },
+    }),
+  }
+})
 
 vi.mock('@/api/subagent', () => ({
   listSubagents: subagents.listSubagents,
@@ -84,6 +114,7 @@ vi.mock('@/composables/useTenantAuth', async () => {
 })
 
 import DataSourceManager from '@/pages/DataSourceManager.vue'
+import ImportWizard from '@/components/dataSource/ImportWizard.vue'
 
 // ===== 测试数据与工具 =====
 
@@ -604,130 +635,20 @@ describe('连接器与导入批次可用智能体', () => {
     expect(wrapper.text()).toContain('已选 1 张表')
   })
 
-  async function openReviewViaConnectorImport(schemas: any[]) {
-    // 连接器数据必须在挂载前就绪：连接器列表在 onMounted 加载一次
-    ds.listConnectors.mockResolvedValue([connectorRow])
-    ds.listRemoteTables.mockResolvedValue([
-      { table_name: 't1', row_count: 1, columns: [] },
-    ])
-    ds.importTables.mockResolvedValue({ schemas })
+  // 旧「经由向导 complete 交接审核弹框」的批次用例改写说明（导入批次名单规则未删除，
+  // 只是改到向导 ③④ 新路径，避免页面级重复）：
+  // - 草稿保存不写库、显式提交才改、取消丢弃 → DataSourceManager.wizard.test.ts「③④ 事件接线」
+  // - 名单随新表提交 / 空数组不提交 / 已存在表更新不带名单 → reviewHelpers.test.ts「buildSchemaPayload
+  //   请求体」「persistReviewItem 单表入库」与 ImportReviewStep.test.ts「可用智能体名单随每张新表提交」
+  // - 判重命中改在 ③ 逐表标「已存在」由用户选跳过/更新 → ImportReviewStep.test.ts「已存在表的跳过/更新单选」
+  // - 「首张入库后锁定」按设计取消：名单入库前设置一次，对整批新表生效
 
+  it('导入批次「更改」打开范围弹框：焦点进入并约束 Tab，取消恢复焦点且不写库', async () => {
     const wrapper = await mountPage()
-    // 切到连接器页签
-    await clickButton(wrapper, '数据连接器')
-    await clickButton(wrapper, '导入')
-    // 勾选远程表并导入
-    const checkbox = wrapper.find('input[type="checkbox"]')
-    await checkbox.setValue(true)
-    await clickButton(wrapper, '导入选中表')
-    await flushPromises()
-    return wrapper
-  }
-
-  function schemaInfo(name: string) {
-    return {
-      table_name: name,
-      description: '',
-      source_info: 'mysql://c1/t1',
-      columns: [{ name: 'a', semantic_name: '', data_type: 'text', description: '' }],
-    }
-  }
-
-  it('默认共享零操作；更改后弹框保存只更新本批草稿不写库，名单随后续表提交；首张入库后锁定', async () => {
-    ds.saveSchema
-      .mockResolvedValueOnce({ success: true, existing: false, allowed_agent_ids: ['sales-assistant'] })
-      .mockResolvedValueOnce({ success: true, existing: false, allowed_agent_ids: ['sales-assistant'] })
-    const wrapper = await openReviewViaConnectorImport([schemaInfo('表A'), schemaInfo('表B')])
-
-    // 紧凑摘要默认显示全部智能体
-    expect(wrapper.text()).toContain('本批新表可用智能体：全部智能体')
-    expect(wrapper.text()).not.toContain('销售助手')
-
-    // 更改 → 选定名单 → 弹框保存
-    await clickButton(wrapper, '更改')
-    expect(wrapper.text()).toContain('设置本批新表可用智能体')
-    await wrapper.find('input[aria-label="销售助手"]').setValue(true)
-    await clickButton(wrapper, '保存')
-
-    // 草稿只更新前端状态，不调用 agent-scope 写库
-    expect(ds.updateAgentScope).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('本批新表可用智能体：销售助手')
-
-    // 首张确认入库：名单随请求提交
-    await clickButton(wrapper, '确认入库')
-    expect(ds.saveSchema).toHaveBeenCalledTimes(1)
-    expect(ds.saveSchema.mock.calls[0][0].allowed_agent_ids).toEqual(['sales-assistant'])
-
-    // 首张成功后摘要锁定为只读，已绑定值继续随第二张提交
-    expect(wrapper.text()).toContain('本批新表可用智能体：销售助手')
-    expect(wrapper.text()).toContain('本批设置已锁定')
-    expect(findButtonByText(wrapper, '更改')).toBeUndefined()
-
-    await clickButton(wrapper, '确认入库')
-    expect(ds.saveSchema).toHaveBeenCalledTimes(2)
-    expect(ds.saveSchema.mock.calls[1][0].allowed_agent_ids).toEqual(['sales-assistant'])
-  })
-
-  it('取消/关闭丢弃未保存勾选；本批从未保存过则按共享入库（不传名单字段）', async () => {
-    ds.saveSchema.mockResolvedValue({ success: true, existing: false, allowed_agent_ids: [] })
-    const wrapper = await openReviewViaConnectorImport([schemaInfo('表A')])
-
-    await clickButton(wrapper, '更改')
-    await wrapper.find('input[aria-label="财务助手"]').setValue(true)
-    // 取消丢弃
-    await clickButton(wrapper, '取消')
-    expect(wrapper.text()).toContain('本批新表可用智能体：全部智能体')
-
-    await clickButton(wrapper, '确认入库')
-    expect(ds.saveSchema).toHaveBeenCalledTimes(1)
-    const payload = ds.saveSchema.mock.calls[0][0]
-    expect(payload.allowed_agent_ids).toBeUndefined()
-  })
-
-  it('重复命中已有表：批次结束一条结果提示沿用原设置，不逐张弹窗', async () => {
-    ds.saveSchema.mockResolvedValue({
-      success: true,
-      existing: true,
-      allowed_agent_ids: ['finance-assistant'],
-    })
-    const wrapper = await openReviewViaConnectorImport([schemaInfo('旧表')])
-
-    await clickButton(wrapper, '确认入库')
-    expect(alertMock).toHaveBeenCalledTimes(1)
-    expect(alertMock.mock.calls[0][0]).toContain('已存在，沿用原可用智能体设置')
-    expect(alertMock.mock.calls[0][0]).toContain('旧表')
-  })
-
-  it('首张保存失败不锁定，更改入口仍可用', async () => {
-    ds.saveSchema
-      .mockRejectedValueOnce(new Error('保存失败'))
-      .mockResolvedValueOnce({ success: true, existing: false, allowed_agent_ids: [] })
-    const wrapper = await openReviewViaConnectorImport([schemaInfo('表A')])
-
-    await clickButton(wrapper, '确认入库')
-    expect(alertMock).toHaveBeenCalledWith('保存失败')
-    expect(findButtonByText(wrapper, '更改')).toBeDefined()
-    expect(wrapper.text()).not.toContain('本批设置已锁定')
-  })
-
-  it('普通用户/角色未就绪：整页拒绝，无法进入导入与入库流程', async () => {
-    ds.saveSchema.mockResolvedValue({ success: true, existing: false, allowed_agent_ids: [] })
-    for (const role of ['user', null]) {
-      auth.adminRef!.value = role === null ? null : { role }
-      const wrapper = await mountPage()
-
-      expect(wrapper.text()).toContain('仅管理员可访问数据源管理')
-      expect(findButtonByText(wrapper, '确认入库')).toBeUndefined()
-      expect(ds.saveSchema).not.toHaveBeenCalled()
-      ds.saveSchema.mockClear()
-    }
-  })
-
-  it('导入审核内打开范围弹框：焦点进入并约束 Tab，关闭恢复更改按钮且未提交入库', async () => {
-    const wrapper = await openReviewViaConnectorImport([schemaInfo('表A')])
-    const change = findButtonByText(wrapper, '更改')!
-    ;(change.element as HTMLElement).focus()
-    await change.trigger('click')
+    await clickButton(wrapper, '导入数据')
+    const wizard = wrapper.findComponent(ImportWizard)
+    ;(wizard.element as HTMLElement).focus()
+    wizard.vm.$emit('edit-agents')
     await flushPromises()
     const dialog = wrapper.find('[role="dialog"]')
     expect(document.activeElement).toBe(dialog.element)
@@ -739,26 +660,28 @@ describe('连接器与导入批次可用智能体', () => {
     first.focus()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
     expect(document.activeElement).toBe(last)
-    expect(ds.saveSchema).not.toHaveBeenCalled()
+    // 取消丢弃草稿，不写库
     await clickButton(wrapper, '取消')
-    expect(document.activeElement).toBe(change.element)
-    expect(ds.saveSchema).not.toHaveBeenCalled()
-    await clickButton(wrapper, '确认入库')
-    expect(ds.saveSchema).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(wizard.element)
+    expect(ds.updateAgentScope).not.toHaveBeenCalled()
   })
 
 })
 
 
 describe('编辑数据源定位', () => {
-  it('编辑已有表使用业务表名并携带原 source 和 connector_id，不重复添加标题前缀', async () => {
+  it('编辑已有表使用业务表名并携带原 source 和 connector_id；请求体不带 source_meta 与可用智能体名单', async () => {
     const source = { type: 'database', connector_id: 'c1', db_table_name: 'sales' }
-    ds.listSchemas.mockResolvedValue({ schemas: [schemaRow(1, { title: '[数据表] sales', metadata: { table_name: 'sales', source, connector_id: 'c1', columns: [] } })], total: 1 })
+    ds.listSchemas.mockResolvedValue({ schemas: [schemaRow(1, { title: '[数据表] sales', metadata: { table_name: 'sales', source, connector_id: 'c1', source_meta: { table_comment: '备注' }, columns: [] } })], total: 1 })
+    ds.updateSchema.mockResolvedValue({ success: true })
     const wrapper = await mountPage()
     await clickButton(wrapper, '编辑')
     await clickButton(wrapper, '确认入库')
     expect(ds.updateSchema).toHaveBeenCalledWith(1, expect.objectContaining({ table_name: 'sales', source, connector_id: 'c1' }))
-    expect(ds.saveSchema).not.toHaveBeenCalled()
+    // 更新已有表不改动可用智能体名单（保留原设置，改名单走行内「可用智能体」）
+    const payload = ds.updateSchema.mock.calls[0][1]
+    expect(payload).not.toHaveProperty('allowed_agent_ids')
+    expect(payload).not.toHaveProperty('source_meta')
   })
 })
 

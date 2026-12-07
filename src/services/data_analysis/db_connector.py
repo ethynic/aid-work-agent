@@ -87,7 +87,8 @@ class DatabaseConnector:
             config: 连接配置字典
 
         Returns:
-            [{"table_name": str, "row_count": int, "columns": [{"name": str, "type": str}]}]
+            [{"table_name": str, "row_count": int, "comment": str,
+              "columns": [{"name": str, "type": str}]}]
         """
         engine = None
         try:
@@ -110,6 +111,7 @@ class DatabaseConnector:
                     results.append({
                         "table_name": table_name,
                         "row_count": row_count,
+                        "comment": self._get_table_comment(inspector, table_name, schema),
                         "columns": columns,
                     })
 
@@ -117,6 +119,14 @@ class DatabaseConnector:
         finally:
             if engine:
                 engine.dispose()
+
+    def _get_table_comment(self, inspector, table_name: str, schema: str) -> str:
+        """读取表注释（COMMENT），取不到不影响列表"""
+        try:
+            return inspector.get_table_comment(table_name, schema=schema).get("text") or ""
+        except Exception as e:
+            logger.debug("读取表 {} 注释失败（方言不支持或无权限）: {}", table_name, type(e).__name__)
+            return ""
 
     def get_table_ddl(
         self, config: Dict[str, Any], table_name: str
@@ -183,7 +193,9 @@ class DatabaseConnector:
             limit: 采样行数
 
         Returns:
-            {"columns": [{"name": str, "type": str}], "sample_data": List[List], "rows": int}
+            {"columns": [{"name": str, "type": str, "comment": str,
+                          "is_primary_key": bool, "is_foreign_key": bool}],
+             "sample_data": List[List], "rows": int, "table_comment": str}
         """
         engine = None
         try:
@@ -193,8 +205,21 @@ class DatabaseConnector:
                 schema = inspector.default_schema_name
                 target = self._table(table_name, schema)
                 columns_info = inspector.get_columns(table_name, schema=schema)
+                # 主外键约束按列名集合展开成逐列标记（供审核页删除字段保护）
+                pk_columns = set(
+                    (inspector.get_pk_constraint(table_name, schema=schema) or {}).get("constrained_columns") or []
+                )
+                fk_columns = set()
+                for fk in inspector.get_foreign_keys(table_name, schema=schema) or []:
+                    fk_columns.update(fk.get("constrained_columns") or [])
                 columns = [
-                    {"name": col["name"], "type": str(col["type"])}
+                    {
+                        "name": col["name"],
+                        "type": str(col["type"]),
+                        "comment": col.get("comment") or "",
+                        "is_primary_key": col["name"] in pk_columns,
+                        "is_foreign_key": col["name"] in fk_columns,
+                    }
                     for col in columns_info
                 ]
                 result = conn.execute(select(literal_column("*")).select_from(target).limit(limit))
@@ -205,11 +230,13 @@ class DatabaseConnector:
 
                 # 行数
                 row_count = self._get_row_count(conn, target)
+                table_comment = self._get_table_comment(inspector, table_name, schema)
 
             return {
                 "columns": columns,
                 "sample_data": sample_data,
                 "rows": row_count,
+                "table_comment": table_comment,
             }
         finally:
             if engine:

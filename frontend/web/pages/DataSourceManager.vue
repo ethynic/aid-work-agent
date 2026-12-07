@@ -44,20 +44,73 @@
           </BaseButton>
           <BaseButton v-if="searched" intent="secondary" @click="clearSearch">{{ $t('saasTenant.dataSource.showAll') }}</BaseButton>
         </div>
+        <!-- 工具栏：管理关联关系（次要）在前，导入数据（主按钮）在最右（对照原型 list 场景） -->
         <div class="flex gap-2">
-          <BaseButton @click="openUploadDialog">{{ $t('saasTenant.dataSource.uploadExcelCsv') }}</BaseButton>
-          <BaseButton intent="secondary" @click="openRelationsDialog">{{ $t('saasTenant.dataSource.manageRelations') }}</BaseButton>
+          <BaseButton intent="secondary" @click="openRelationsDialog()">{{ $t('saasTenant.dataSource.manageRelations') }}</BaseButton>
+          <BaseButton @click="openWizard()">{{ $t('saasTenant.dataSource.wizard.title') }}</BaseButton>
         </div>
       </div>
 
-      <!-- 批量设置可用智能体：仅选中后出现，未选不常驻；全选限当前页 -->
-      <div v-if="isScopeAdmin && selectedSchemaIds.length > 0" class="flex items-center gap-3 mb-3">
-        <span class="text-sm text-muted">{{ $t('saasTenant.dataSource.selectedTables', { count: selectedSchemaIds.length }) }}</span>
-        <BaseButton size="sm" @click="openBatchScopeDialog">{{ $t('saasTenant.dataSource.setAgentScope') }}</BaseButton>
+      <!-- 空状态：两张入口卡片直接进入向导对应分支（对照原型 empty-hero） -->
+      <div v-if="showEmptyHero" class="flex flex-col items-center gap-4 py-10 text-center" data-test="empty-hero">
+        <svg class="w-12 h-12 text-gray-300" fill="none" stroke="currentColor" stroke-width="1.2" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 0 1-1.125-1.125M3.375 19.5h7.5a1.125 1.125 0 0 0 1.125-1.125M3.375 19.5V5.625m16.5 13.125V5.625m0 13.125a1.125 1.125 0 0 1-1.125 1.125m0-14.25H3.375m16.5 0c.621 0 1.125.504 1.125 1.125M20.625 4.5H12M3.375 4.5c-.621 0-1.125.504-1.125 1.125M3.375 4.5h7.5M12 4.5v15m0 0h7.125M12 19.5V4.5m0 0H8.25"/>
+        </svg>
+        <h3 class="text-base font-semibold text-default m-0">{{ $t('saasTenant.dataSource.empty.heroTitle') }}</h3>
+        <p class="text-muted m-0">{{ $t('saasTenant.dataSource.empty.heroDesc') }}</p>
+        <div class="grid sm:grid-cols-2 gap-4 w-full max-w-[700px]">
+          <button
+            type="button"
+            class="flex items-center gap-3 p-4 text-left rounded-xl border border-default bg-surface hover:border-primary-300 hover:shadow-sm cursor-pointer"
+            data-test="empty-entry-file"
+            @click="openWizard('file')"
+          >
+            <span class="flex-none flex items-center justify-center w-10 h-10 rounded-[10px] bg-primary-50 text-primary-600">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 12h6m-6 3.75h3.75M6.75 21h10.5a2.25 2.25 0 0 0 2.25-2.25V9.75a2.25 2.25 0 0 0-2.25-2.25h-4.5A1.125 1.125 0 0 1 11.625 6.4v-.6a2.25 2.25 0 0 0-2.25-2.25H6.75A2.25 2.25 0 0 0 4.5 6v12.75A2.25 2.25 0 0 0 6.75 21z"/>
+              </svg>
+            </span>
+            <span class="min-w-0">
+              <span class="block font-medium text-default">{{ $t('saasTenant.dataSource.empty.entryFileTitle') }}</span>
+              <span class="block mt-0.5 text-xs text-muted">{{ $t('saasTenant.dataSource.empty.entryFileDesc') }}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="flex items-center gap-3 p-4 text-left rounded-xl border border-default bg-surface hover:border-primary-300 hover:shadow-sm cursor-pointer"
+            data-test="empty-entry-db"
+            @click="openWizard('db')"
+          >
+            <span class="flex-none flex items-center justify-center w-10 h-10 rounded-[10px] bg-primary-50 text-primary-600">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 5.625c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125"/>
+              </svg>
+            </span>
+            <span class="min-w-0">
+              <span class="block font-medium text-default">{{ $t('saasTenant.dataSource.empty.entryDbTitle') }}</span>
+              <span class="block mt-0.5 text-xs text-muted">{{ $t('saasTenant.dataSource.empty.entryDbDesc') }}</span>
+            </span>
+          </button>
+        </div>
+        <!-- 格式契约 + 示例 + 模板（与向导①共用） -->
+        <ImportFormatGuide class="w-full max-w-[696px] text-left" />
       </div>
 
-      <BaseTable :columns="schemaColumns" :data="(schemas as any[])" row-key="id">
+      <template v-else>
+        <!-- 批量设置可用智能体：仅选中后出现，未选不常驻；全选限当前页 -->
+        <div v-if="isScopeAdmin && selectedSchemaIds.length > 0" class="flex items-center gap-3 mb-3">
+          <span class="text-sm text-muted">{{ $t('saasTenant.dataSource.selectedTables', { count: selectedSchemaIds.length }) }}</span>
+          <BaseButton size="sm" @click="openBatchScopeDialog">{{ $t('saasTenant.dataSource.setAgentScope') }}</BaseButton>
+        </div>
+
+        <!-- table-fixed：列宽完全由 columns 定义决定，长表名/长来源串不把「操作」列挤出可视区
+             （自动布局会把单行内容的最大宽度计为列最小宽度，1440 下实测溢出；做法同 ImportPickStep） -->
+        <BaseTable :columns="schemaColumns" :data="(schemas as any[])" row-key="id" table-fixed>
         <template #index="{ index }">{{ seqNumber(index) }}</template>
+        <!-- 「序号」「字段数」「关联数」表头单行不换行（窄定宽列被挤时不再折成两行） -->
+        <template #index_header><span class="whitespace-nowrap">{{ $t('common.table.seq') }}</span></template>
+        <template #columns_count_header><span class="whitespace-nowrap">{{ $t('saasTenant.dataSource.col.fields') }}</span></template>
+        <template #relations_header><span class="whitespace-nowrap">{{ $t('saasTenant.dataSource.col.relations') }}</span></template>
         <template #select_header>
           <input
             type="checkbox"
@@ -76,18 +129,23 @@
         </template>
         <template #title="{ row }"><span class="font-medium">{{ row.title }}</span></template>
         <template #source="{ row }">
+          <!-- 超长来源串块级截断（max-w 200px），悬浮显示全文；不把「操作」列挤出可视区。
+               文件来源仍是可点击下载的链接 -->
           <a
             v-if="isSchemaDownloadable(row)"
-            class="text-primary-600 hover:text-primary-700 hover:underline cursor-pointer"
-            :title="$t('saasTenant.dataSource.downloadSourceTip')"
+            class="block max-w-[200px] truncate text-primary-600 hover:text-primary-700 hover:underline cursor-pointer"
+            :title="schemaSourceInfo(row) || $t('saasTenant.dataSource.downloadSourceTip')"
             @click="handleSchemaDownload(row)"
           >{{ schemaSourceDisplay(row) }}</a>
-          <span v-else>{{ row.metadata?.source_info || '-' }}</span>
+          <span v-else class="block max-w-[200px] truncate" :title="row.metadata?.source_info || ''">{{ row.metadata?.source_info || '-' }}</span>
         </template>
         <template #source_status="{ row }">
-          <BaseBadge :intent="sourceStatusIntent(row.source_status)">
-            {{ sourceStatusLabel(row.source_status) }}
-          </BaseBadge>
+          <!-- 状态、可用智能体、字段数、关联数、创建时间单行不换行（对照原型 list 场景，行高不被挤成两倍） -->
+          <span class="whitespace-nowrap">
+            <BaseBadge :intent="sourceStatusIntent(row.source_status)">
+              {{ sourceStatusLabel(row.source_status) }}
+            </BaseBadge>
+          </span>
         </template>
         <template #agent_scope="{ row }">
           <!-- 管理员：范围文本+编辑图标的链接式按钮，原生 button 保证 Tab/Enter/Space 与可见焦点；
@@ -95,7 +153,7 @@
           <button
             v-if="isScopeAdmin"
             type="button"
-            class="inline-flex items-center gap-1 px-1 -mx-1 rounded text-primary-600 hover:text-primary-700 hover:underline cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary-500"
+            class="inline-flex items-center gap-1 px-1 -mx-1 rounded whitespace-nowrap text-primary-600 hover:text-primary-700 hover:underline cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary-500"
             @click="openSingleScopeDialog(row)"
           >
             <span>{{ agentScopeDisplay(row) }}</span>
@@ -103,15 +161,28 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931zm0 0L19.5 7.125" />
             </svg>
           </button>
-          <span v-else class="text-muted">{{ agentScopeDisplay(row) }}</span>
+          <span v-else class="whitespace-nowrap text-muted">{{ agentScopeDisplay(row) }}</span>
         </template>
-        <template #columns_count="{ row }">{{ row.metadata?.columns?.length || 0 }}</template>
-        <template #relations="{ row }">{{ countRelations(row) }}</template>
-        <template #created_at="{ row }">{{ formatDate(row.created_at) }}</template>
+        <template #columns_count="{ row }"><span class="whitespace-nowrap">{{ row.metadata?.columns?.length || 0 }}</span></template>
+        <template #relations="{ row }"><span class="whitespace-nowrap">{{ countRelations(row) }}</span></template>
+        <template #created_at="{ row }"><span class="whitespace-nowrap">{{ formatDate(row.created_at) }}</span></template>
         <template #actions="{ row }">
-          <div class="flex gap-2">
-            <BaseButton intent="ghost" size="sm" @click="editSchema(row)">{{ $t('common.button.edit') }}</BaseButton>
-            <BaseButton intent="danger" size="sm" @click="handleDeleteSchema(row)">{{ $t('common.button.delete') }}</BaseButton>
+          <!-- flex-wrap：普通行「编辑」「删除」一行（成组不换行，溢入本格 padding，不裁剪）；
+               源已失效行「重新上传」占满整行、独占第二行，只有这类行高一些 -->
+          <div class="flex flex-wrap gap-2">
+            <div class="flex gap-2">
+              <BaseButton intent="ghost" size="sm" @click="editSchema(row)">{{ $t('common.button.edit') }}</BaseButton>
+              <BaseButton intent="danger" size="sm" @click="handleDeleteSchema(row)">{{ $t('common.button.delete') }}</BaseButton>
+            </div>
+            <!-- 源已失效：行内重新上传修复（对照原型 list 场景） -->
+            <BaseButton
+              v-if="row.source_status === 'missing'"
+              intent="ghost"
+              size="sm"
+              full-width
+              data-test="reupload-btn"
+              @click="reuploadSource(row)"
+            >{{ $t('saasTenant.dataSource.reupload') }}</BaseButton>
           </div>
         </template>
         <template v-if="loadingSchemas" #empty>{{ $t('common.state.loading') }}</template>
@@ -125,6 +196,7 @@
         :page-size="pageSize"
         @change="handlePageChangeAndClearSelection"
       />
+      </template>
     </div>
 
     <!-- Tab: Connectors -->
@@ -140,9 +212,7 @@
         <template #db_type="{ row }"><BaseBadge intent="info">{{ row.db_type }}</BaseBadge></template>
         <template #host="{ row }">{{ row.host }}:{{ row.port }}</template>
         <template #status="{ row }">
-          <BaseBadge :intent="row.is_active ? 'success' : 'danger'">
-            {{ row.is_active ? $t('saasTenant.dataSource.statusActive') : $t('saasTenant.dataSource.statusInactive') }}
-          </BaseBadge>
+          <BaseBadge :intent="connectorStatusIntent(row)">{{ connectorStatusLabel(row) }}</BaseBadge>
         </template>
         <template #tables_count="{ row }">{{ row.imported_tables?.length || 0 }}</template>
         <template #actions="{ row }">
@@ -151,7 +221,8 @@
               {{ testingConnectorId === row.id ? $t('saasTenant.dataSource.testing') : $t('saasTenant.dataSource.testBtn') }}
             </BaseButton>
             <BaseButton intent="ghost" size="sm" @click="openConnectorDialog(row)">{{ $t('common.button.edit') }}</BaseButton>
-            <BaseButton intent="ghost" size="sm" @click="openImportDialog(row)">{{ $t('saasTenant.dataSource.importBtn') }}</BaseButton>
+            <!-- 快捷入口：打开向导并预选该连接器 -->
+            <BaseButton intent="ghost" size="sm" @click="openWizard('db', row.id)">{{ $t('saasTenant.dataSource.importBtn') }}</BaseButton>
             <BaseButton intent="danger" size="sm" @click="handleDeleteConnector(row)">{{ $t('common.button.delete') }}</BaseButton>
           </div>
         </template>
@@ -160,28 +231,9 @@
       </BaseTable>
     </div>
 
-    <!-- Modal: Schema Review -->
+    <!-- Modal: 编辑已有数据表（原「Schema 审核」弹框收敛为编辑专用；导入审核入库走 ImportWizard ③④） -->
     <BaseModal v-model="showSchemaReview" :title="$t('saasTenant.dataSource.schemaReviewTitle', { name: currentSchema?.table_name || '' })" size="xl" mode="edit">
-      <div v-if="reviewSchemas.length > 0 && currentSchema" class="space-y-4">
-        <div class="flex justify-between items-center">
-          <span class="text-muted text-sm">{{ currentReviewIndex + 1 }} / {{ reviewSchemas.length }}</span>
-        </div>
-        <!-- 本批新表可用智能体：紧凑摘要，默认不展开名单；更改复用选择弹框，
-             弹框点保存才更新本批草稿（仅前端状态）。首张新表成功入库后锁定为只读。 -->
-        <div v-if="!editingSchemaDoc" class="flex items-center gap-2 bg-surface-hover rounded px-3 py-2 text-sm">
-          <span class="text-muted shrink-0">{{ $t('saasTenant.dataSource.batchScopePrefix') }}</span>
-          <span class="text-default font-medium truncate">{{ importBatchScopeLabel }}</span>
-          <!-- 名单编辑仅管理员可用（Q1：普通用户可见但只读）；角色未就绪同样只读，
-               不影响按默认共享的导入 -->
-          <BaseButton
-            v-if="!importBatchLocked && isScopeAdmin"
-            intent="ghost"
-            size="sm"
-            class="shrink-0"
-            @click="openImportScopeDialog"
-          >{{ $t('saasTenant.dataSource.change') }}</BaseButton>
-          <span v-else class="text-xs text-muted shrink-0">{{ $t('saasTenant.dataSource.batchLocked') }}</span>
-        </div>
+      <div v-if="currentSchema" class="space-y-4">
         <div>
           <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.dataSource.labelTableName') }} <span class="text-danger-500">*</span></label>
           <BaseInput v-model="currentSchema.table_name" />
@@ -213,14 +265,33 @@
         </BaseTable>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" :disabled="schemaSaving" @click="skipSchema">{{ $t('saasTenant.dataSource.skip') }}</BaseButton>
         <BaseButton :disabled="schemaSaving" @click="confirmSchema">
           {{ schemaSaving ? $t('saasTenant.dataSource.confirmingImport') : $t('saasTenant.dataSource.confirmImportBtn') }}
         </BaseButton>
       </template>
     </BaseModal>
 
-    <!-- Modal: 可用智能体选择（单表 / 批量 / 导入批次共用同一弹框与选择规则） -->
+    <!-- Modal: 导入数据向导（①来源 ②选表/检查 ③审核入库 ④完成 自洽；页面提供本批可用
+         智能体名单与「源已失效」修复目标，完成/推断等事件回到页面刷新列表）。
+         放在范围弹框与连接器弹框之前：弹框都传送到 body 且同层级，模板顺序决定层级——
+         ③「更改」/④「设置」打开的范围弹框与连接器弹框都必须排在向导之后，才能盖在向导之上 -->
+    <ImportWizard
+      v-model:visible="showWizard"
+      v-model:source="wizardSource"
+      v-model:connector-id="wizardConnectorId"
+      :connectors="(connectors as any[])"
+      :allowed-agent-ids="wizardAllowedAgentIds"
+      :agent-name="agentIdLabel"
+      :repair="wizardRepair"
+      :can-edit-agents="isScopeAdmin"
+      @create-connector="openConnectorDialog()"
+      @edit-agents="openImportScopeDialog"
+      @edit-table-agents="openWizardTableScopeDialog"
+      @infer-relations="openRelationsDialog"
+      @finished="onWizardFinished"
+    />
+
+    <!-- Modal: 可用智能体选择（单表 / 批量 / 导入批次共用同一弹框与选择规则）；排在向导之后才能盖在向导上 -->
     <BaseModal
       :model-value="showScopeModal"
       :title="scopeModalTitle"
@@ -384,191 +455,37 @@
       </div>
       <template #footer>
         <BaseButton intent="secondary" @click="showConnectorModal = false">{{ $t('common.button.cancel') }}</BaseButton>
-        <BaseButton @click="saveConnector">{{ $t('common.button.save') }}</BaseButton>
-      </template>
-    </BaseModal>
-
-    <!-- Modal: Import tables from connector -->
-    <BaseModal v-model="showImportModal" :title="$t('saasTenant.dataSource.importDbTitle')" size="lg">
-      <div v-if="remoteTables.length > 0">
-        <div
-          v-for="table in remoteTables"
-          :key="table.table_name"
-          class="flex items-center gap-3 py-2 border-b border-default"
-        >
-          <input type="checkbox" v-model="selectedTables" :value="table.table_name" />
-          <span class="text-default">{{ table.table_name }}</span>
-          <span class="text-muted text-sm">{{ $t('saasTenant.dataSource.rowsCols', { rows: table.row_count, cols: table.columns?.length || 0 }) }}</span>
-        </div>
-      </div>
-      <div v-else class="text-muted text-center py-8">{{ $t('common.state.loading') }}</div>
-      <template #footer>
-        <BaseButton intent="secondary" @click="showImportModal = false">{{ $t('common.button.cancel') }}</BaseButton>
-        <BaseButton :disabled="selectedTables.length === 0 || importing" @click="doImport">
-          {{ importing ? $t('saasTenant.dataSource.importing') : $t('saasTenant.dataSource.importSelected') }}
+        <BaseButton :disabled="savingConnector" @click="saveConnector">
+          {{ savingConnector ? $t('common.state.saving') : $t('common.button.save') }}
         </BaseButton>
       </template>
     </BaseModal>
 
-    <!-- Modal: Relations management -->
-    <BaseModal v-model="showRelationsModal" :title="$t('saasTenant.dataSource.relationsTitle')" size="xl" mode="view">
-      <div class="flex justify-between items-center mb-4">
-        <BaseButton intent="secondary" :disabled="inferring" @click="inferRelations">
-          {{ inferring ? $t('saasTenant.dataSource.inferring') : $t('saasTenant.dataSource.autoInfer') }}
-        </BaseButton>
-      </div>
-      <BaseTable :columns="relationColumns" :data="(relations as any[])" row-key="id">
-        <template #index="{ index }">{{ index + 1 }}</template>
-        <template #from="{ row }">{{ row.from_table }}.{{ row.from_column }}</template>
-        <template #to="{ row }">{{ row.to_table }}.{{ row.to_column }}</template>
-        <template #type="{ row }">{{ row.relation_type }}</template>
-        <template #description="{ row }">{{ row.description || '-' }}</template>
-        <template #actions="{ row }">
-          <BaseButton intent="danger" size="sm" @click="handleDeleteRelation(row)">{{ $t('common.button.delete') }}</BaseButton>
-        </template>
-        <template #empty>{{ $t('saasTenant.dataSource.emptyRelations') }}</template>
-      </BaseTable>
-      <div class="mt-4 pt-4 border-t border-default">
-        <h4 class="text-sm font-medium text-muted mb-3">{{ $t('saasTenant.dataSource.manualAddTitle') }}</h4>
-        <div class="grid grid-cols-2 gap-3">
-          <BaseInput v-model="newRelation.from_table" :placeholder="$t('saasTenant.dataSource.phFromTable')" />
-          <BaseInput v-model="newRelation.from_column" :placeholder="$t('saasTenant.dataSource.phFromColumn')" />
-          <BaseInput v-model="newRelation.to_table" :placeholder="$t('saasTenant.dataSource.phToTable')" />
-          <BaseInput v-model="newRelation.to_column" :placeholder="$t('saasTenant.dataSource.phToColumn')" />
-        </div>
-        <div class="mt-2">
-          <BaseInput v-model="newRelation.description" :placeholder="$t('saasTenant.dataSource.phRelationDesc')" />
-        </div>
-        <BaseButton class="mt-2" @click="handleAddRelation">{{ $t('saasTenant.dataSource.addBtn') }}</BaseButton>
-      </div>
-      <template #footer>
-        <BaseButton intent="secondary" @click="showRelationsModal = false">{{ $t('common.button.close') }}</BaseButton>
-      </template>
-    </BaseModal>
-
-    <!-- Modal: Upload Progress -->
-    <BaseModal v-model="uploading" :title="$t('saasTenant.dataSource.analyzingTitle')" size="md">
-      <div class="py-4">
-        <div class="flex items-start gap-3 mb-4">
-          <div class="w-2.5 h-2.5 rounded-full bg-primary-500 animate-pulse mt-1.5 shrink-0"></div>
-          <div class="flex-1 min-w-0">
-            <div class="text-sm text-default font-medium">{{ uploadStage || $t('saasTenant.dataSource.preparing') }}</div>
-            <div v-if="uploadFilename" class="text-xs text-muted mt-1 truncate">{{ uploadFilename }}</div>
-          </div>
-        </div>
-
-        <div v-if="uploadSheetInfo" class="bg-surface-hover rounded-lg px-4 py-3">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-xs text-muted">{{ $t('saasTenant.dataSource.analyzingSheets') }}</span>
-            <span class="text-xs text-muted">{{ uploadSheetInfo.current }} / {{ uploadSheetInfo.total }}</span>
-          </div>
-          <div class="text-sm text-default">{{ uploadSheetInfo.sheetName }}</div>
-          <div class="mt-2 h-1.5 bg-gray-200 rounded-full overflow-hidden">
-            <div
-              class="h-full bg-primary-500 transition-all duration-300"
-              :style="{ width: (uploadSheetInfo.total > 0 ? (uploadSheetInfo.current / uploadSheetInfo.total) * 100 : 0) + '%' }"
-            ></div>
-          </div>
-        </div>
-
-        <div v-if="uploadCompletedSheets.length > 0" class="mt-3 space-y-1">
-          <div
-            v-for="s in uploadCompletedSheets"
-            :key="s.current"
-            class="flex items-center gap-2 text-xs text-muted"
-          >
-            <svg class="w-3.5 h-3.5 text-success-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
-            </svg>
-            <span class="truncate">{{ s.sheetName }} → {{ s.tableName || $t('saasTenant.dataSource.unnamed') }}</span>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <BaseButton intent="secondary" :disabled="uploadCancelling" @click="cancelUpload">
-          {{ uploadCancelling ? $t('saasTenant.dataSource.cancelling') : $t('saasTenant.dataSource.cancelUploadBtn') }}
-        </BaseButton>
-      </template>
-    </BaseModal>
-
-    <!-- Modal: 上传校验结果（修复确认 / 错误引导） -->
-    <BaseModal v-model="showValidationModal" :title="$t('saasTenant.dataSource.validationTitle')" size="lg">
-      <div class="py-2 space-y-3">
-        <div class="text-xs text-muted bg-info-50 border border-info-200 rounded-lg px-3 py-2">
-          {{ $t('saasTenant.dataSource.specIntroPre') }}<span class="text-default">{{ $t('saasTenant.dataSource.specIntroBold') }}</span>{{ $t('saasTenant.dataSource.specIntroEnd') }}
-        </div>
-
-        <div
-          v-for="s in validationSheets"
-          :key="s.sheet_name"
-          class="border rounded-lg px-3 py-3"
-          :class="{
-            'border-danger-300 bg-danger-50': s.verdict === 'error',
-            'border-warning-300 bg-warning-50': s.verdict === 'fixable',
-            'border-default bg-surface': s.verdict === 'ok',
-          }"
-        >
-          <div class="flex items-center gap-2">
-            <input
-              v-if="s.verdict !== 'error'"
-              type="checkbox"
-              v-model="validationSelection[s.sheet_name]"
-              class="w-3.5 h-3.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
-            />
-            <BaseBadge :intent="s.verdict === 'ok' ? 'success' : s.verdict === 'fixable' ? 'warning' : 'danger'">
-              {{ s.verdict === 'ok' ? $t('saasTenant.dataSource.verdictOk') : s.verdict === 'fixable' ? $t('saasTenant.dataSource.verdictFixable') : $t('saasTenant.dataSource.verdictError') }}
-            </BaseBadge>
-            <span class="text-sm font-medium text-default">{{ s.sheet_name }}</span>
-          </div>
-
-          <ul v-if="s.issues.length" class="mt-2 space-y-1">
-            <li v-for="(issue, i) in s.issues" :key="i" class="text-xs text-default">· {{ issue }}</li>
-          </ul>
-
-          <ul v-if="s.column_warnings.length" class="mt-2 space-y-1">
-            <li v-for="(w, i) in s.column_warnings" :key="'w' + i" class="text-xs text-muted">· {{ w }}{{ $t('saasTenant.dataSource.columnWarningSuffix') }}</li>
-          </ul>
-
-          <!-- fixable 预览：规范化后 AI 看到的样子 -->
-          <div v-if="s.verdict === 'fixable' && s.preview" class="mt-3">
-            <div class="text-xs text-muted mb-1">{{ $t('saasTenant.dataSource.fixablePreviewTitle') }}</div>
-            <div class="table-scroll-wrapper">
-              <BaseTable
-                :columns="previewColumns(s)"
-                :data="previewRows(s)"
-                row-key="__idx"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div v-if="allSheetsError" class="text-xs text-danger-600">
-          {{ $t('saasTenant.dataSource.allSheetsErrorText') }}
-        </div>
-      </div>
-      <template #footer>
-        <BaseButton intent="secondary" @click="showValidationModal = false">{{ $t('common.button.cancel') }}</BaseButton>
-        <BaseButton v-if="!allSheetsError" @click="confirmImport">
-          {{ $t('saasTenant.dataSource.confirmImportCount', { count: selectedSheetCount }) }}
-        </BaseButton>
-      </template>
-    </BaseModal>
-
-    <!-- Hidden file input -->
-    <input ref="fileInput" type="file" accept=".xlsx,.xls,.csv" style="display:none" @change="handleFileSelect" />
+    <!-- Modal: 关联关系管理（列表页 / 向导完成页共用组件）。
+         放在向导与连接器弹框之后：均传送到 body 且同为 z-50，模板顺序（DOM 顺序）决定
+         关联弹框叠在向导之上，做法与连接器弹框压在向导上一致（ImportSourceStep → create-connector） -->
+    <RelationsModal
+      v-model:visible="showRelationsModal"
+      :scope-table-names="relationsScope"
+      @changed="loadSavedRelations"
+    />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
+import ImportWizard from '@/components/dataSource/ImportWizard.vue'
+import ImportFormatGuide from '@/components/dataSource/ImportFormatGuide.vue'
+import RelationsModal from '@/components/dataSource/RelationsModal.vue'
 import { usePageContext } from '@/composables/usePageContext'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { listSubagents } from '@/api/subagent'
@@ -579,21 +496,11 @@ import {
   deleteConnector,
   testConnection,
   testSavedConnector,
-  listRemoteTables,
-  importTables,
-  uploadExcelStream,
-  confirmUploadStream,
-  type SheetValidation,
-  type UploadStreamCallbacks,
   listSchemas,
-  saveSchema,
   updateSchema,
   updateAgentScope,
   deleteSchema,
-  inferRelations as inferRelationsApi,
   listRelations,
-  addRelation as addRelationApi,
-  deleteRelation as deleteRelationApi,
   type Connector,
   type SchemaDocument,
   type SchemaInfo,
@@ -603,6 +510,7 @@ import { formatDateTime as formatDate } from '@/utils/date'
 import { downloadDocument } from '@/api/knowledge'
 
 const { t } = useI18n()
+const toast = useToast()
 
 // ===== Tab state =====
 const activeTab = ref<'schemas' | 'connectors'>('schemas')
@@ -681,18 +589,21 @@ async function handlePageChangeAndClearSelection(page: number) {
   await handlePageChange(page)
 }
 
-// schemaColumns 依赖管理员角色：选择列仅管理员可见
+// schemaColumns 依赖管理员角色：选择列仅管理员可见。
+// 配合 table-fixed（1440 实测边界校准）：固定列合计 896px，表名列吃剩余空间（约 206px）、
+// 长表名可折行；来源列定宽 160px 并在单元格内截断（见 #source 模板）。
+// 1440 视口（主内容区表格约 1102px）下无横向滚动条；1280 维持横向滚动即可
 const schemaColumns = computed(() => [
   { key: 'index', label: t('common.table.seq'), width: '60px' },
   ...(isScopeAdmin.value ? [{ key: 'select', label: '', width: '40px' }] : []),
   { key: 'title', label: t('saasTenant.dataSource.labelTableName') },
-  { key: 'source', label: t('saasTenant.dataSource.col.source') },
-  { key: 'source_status', label: t('saasTenant.dataSource.col.status'), width: '100px' },
-  { key: 'agent_scope', label: t('saasTenant.dataSource.col.agentScope'), width: '150px' },
-  { key: 'columns_count', label: t('saasTenant.dataSource.col.fields'), width: '80px' },
-  { key: 'relations', label: t('saasTenant.dataSource.col.relations'), width: '80px' },
-  { key: 'created_at', label: t('saasTenant.dataSource.col.createdAt'), width: '160px' },
-  { key: 'actions', label: t('common.table.actions'), width: '120px' },
+  { key: 'source', label: t('saasTenant.dataSource.col.source'), width: '160px' },
+  { key: 'source_status', label: t('saasTenant.dataSource.col.status'), width: '96px' },
+  { key: 'agent_scope', label: t('saasTenant.dataSource.col.agentScope'), width: '116px' },
+  { key: 'columns_count', label: t('saasTenant.dataSource.col.fields'), width: '72px' },
+  { key: 'relations', label: t('saasTenant.dataSource.col.relations'), width: '72px' },
+  { key: 'created_at', label: t('saasTenant.dataSource.col.createdAt'), width: '140px' },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
 ])
 
 async function loadSchemas() {
@@ -713,11 +624,13 @@ async function clearSearch() {
   await ctxSearch('')
 }
 
-function countRelations(row: any): number {
-  const cols = row.metadata?.columns
-  if (!Array.isArray(cols)) return 0
-  return cols.filter((c: any) => c.foreign_key).length
+// 行数据对应的业务表名（与编辑入口的取法一致）
+function rowTableName(row: any): string {
+  return row.metadata?.table_name || (row.title || '').replace(/^\[数据表\] /, '')
 }
+
+// 空状态入口卡片：仅在非搜索、非加载且确实没有数据表时展示
+const showEmptyHero = computed(() => !loadingSchemas.value && schemas.value.length === 0 && !searched.value)
 
 function sourceStatusIntent(s?: string): 'success' | 'danger' | 'neutral' {
   if (s === 'available') return 'success'
@@ -758,29 +671,10 @@ async function handleSchemaDownload(row: any) {
   }
 }
 
-// ===== Schema review modal =====
+// ===== 编辑已有数据表弹框（原「Schema 审核」弹框收敛：只服务编辑，导入走向导 ③④） =====
 const showSchemaReview = ref(false)
-const reviewSchemas = ref<SchemaInfo[]>([])
-const currentReviewIndex = ref(0)
+const currentSchema = ref<SchemaInfo | null>(null)
 const editingSchemaDoc = ref<SchemaDocument | null>(null)
-// 本批新表的可用智能体草稿（null=共享）。仅是本次导入表单的临时值：
-// 弹框点保存才更新，取消丢弃；新批次或切换租户重置，不记忆上次名单
-const importBatchScope = ref<string[] | null>(null)
-// 首张新表成功入库后锁定摘要（只读回显）；跳过/保存失败不锁定。
-// 锁定只表示摘要不可再改，已绑定名单继续随后续每张新表提交
-const importBatchLocked = ref(false)
-// 重复命中已有表（后端保留原名单），批次结束用一条结果提示统一列出
-const batchExistingTitles = ref<string[]>([])
-
-const currentSchema = computed(() => reviewSchemas.value[currentReviewIndex.value] || null)
-
-// 摘要显示格式与列表一致：全部智能体 / 名称 / 名称 +N
-const importBatchScopeLabel = computed(() => {
-  const ids = importBatchScope.value
-  if (!ids || ids.length === 0) return t('saasTenant.dataSource.allAgents')
-  const first = agentIdLabel(ids[0])
-  return ids.length === 1 ? first : `${first} +${ids.length - 1}`
-})
 
 const columnReviewColumns = computed(() => [
   { key: 'name', label: t('saasTenant.dataSource.col.originalName'), width: '120px' },
@@ -798,73 +692,25 @@ const dataTypes = computed(() => [
   { label: t('saasTenant.dataSource.dataType.boolean'), value: 'boolean' },
 ])
 
-function openSchemaReview(schemasData: SchemaInfo[]) {
-  reviewSchemas.value = schemasData.map(s => ({
-    ...s,
-    columns: s.columns.map(c => ({ ...c })),
-  }))
-  currentReviewIndex.value = 0
-  editingSchemaDoc.value = null
-  // 新批次重置为本批草稿：默认共享，不沿用上一次导入的专用名单
-  importBatchScope.value = null
-  importBatchLocked.value = false
-  batchExistingTitles.value = []
-  showSchemaReview.value = true
-}
-
-// 防重复提交：入库请求进行中时禁止再次点击（并发提交会在后端事务锁上互相阻塞）
+// 防重复提交：保存请求进行中时禁止再次点击
 const schemaSaving = ref(false)
 
 async function confirmSchema() {
-  if (!currentSchema.value || schemaSaving.value) return
   const schema = currentSchema.value
-  let saveResult: Awaited<ReturnType<typeof saveSchema>> | null = null
+  const doc = editingSchemaDoc.value
+  if (!schema || !doc || schemaSaving.value) return
+  // source_meta 只用于编辑页展示（主外键保护、推断依据标记），不入库（4.5 约定）；
+  // 编辑不提交可用智能体名单（原设置保持不变，改名单走行内「可用智能体」）
+  const { source_meta: _sourceMeta, ...schemaPayload } = schema
   schemaSaving.value = true
   try {
-    try {
-      if (editingSchemaDoc.value) {
-        await updateSchema(editingSchemaDoc.value.id, schema)
-      } else {
-        const batchIds = importBatchScope.value
-        // 已绑定批次名单随每张新表确认入库提交；从未保存过更改则按共享创建（不传字段）
-        saveResult = await saveSchema({
-          ...schema,
-          ...(batchIds && batchIds.length > 0 ? { allowed_agent_ids: batchIds } : {}),
-        })
-      }
-    } catch (e: any) {
-      alert(e.message || t('saasTenant.dataSource.msg.saveFailed'))
-      return // 保存失败不锁定本批摘要
-    }
-
-    if (!editingSchemaDoc.value) {
-      // 首张新表成功入库即锁定摘要，避免中途改名单使前面已保存表保持旧值
-      importBatchLocked.value = true
-      if (saveResult?.existing) {
-        // 重复命中已有表：后端保留原范围，本批值不覆盖
-        batchExistingTitles.value.push(schema.table_name)
-      }
-    }
-
-    if (currentReviewIndex.value < reviewSchemas.value.length - 1) {
-      currentReviewIndex.value++
-    } else {
-      showSchemaReview.value = false
-      if (!editingSchemaDoc.value && batchExistingTitles.value.length > 0) {
-        alert(t('saasTenant.dataSource.msg.batchExistingResult', { names: batchExistingTitles.value.join('、') }))
-      }
-      await loadSchemas()
-    }
+    await updateSchema(doc.id, schemaPayload)
+    showSchemaReview.value = false
+    await loadSchemas()
+  } catch (e: any) {
+    alert(e.message || t('saasTenant.dataSource.msg.saveFailed'))
   } finally {
     schemaSaving.value = false
-  }
-}
-
-function skipSchema() {
-  if (currentReviewIndex.value < reviewSchemas.value.length - 1) {
-    currentReviewIndex.value++
-  } else {
-    showSchemaReview.value = false
   }
 }
 
@@ -1015,7 +861,6 @@ function openBatchScopeDialog() {
 }
 
 function openImportScopeDialog() {
-  if (importBatchLocked.value) return
   scopeTargetKind.value = 'import'
   scopeTargetDocs.value = []
   initScopeDraft(importBatchScope.value)
@@ -1139,20 +984,19 @@ async function saveBatchScope(docs: SchemaDocument[], ids: string[] | null) {
   }
 }
 
-async function editSchema(row: any) {
-  const schema: SchemaInfo = {
-    table_name: row.metadata?.table_name || (row.title || '').replace(/^\[数据表\] /, ''),
+// 编辑已有表：打开编辑弹框（确认走 updateSchema，不会误发 POST 重复建表）；
+// 列做浅拷贝，弹框内编辑不直接改动行数据（§18.8.4：编辑不改原可用智能体名单）
+function editSchema(row: any) {
+  currentSchema.value = {
+    table_name: rowTableName(row),
     description: row.summary || '',
     source_info: row.metadata?.source_info || '',
     ...(row.metadata?.source && typeof row.metadata.source === 'object' ? { source: row.metadata.source } : {}),
     ...(row.metadata && 'connector_id' in row.metadata ? { connector_id: row.metadata.connector_id } : {}),
-    columns: row.metadata?.columns || [],
+    columns: (row.metadata?.columns || []).map((c: any) => ({ ...c })),
   }
-  openSchemaReview([schema])
-  // openSchemaReview 会重置为新建批次；编辑已有表必须在其后绑定目标文档，
-  // 确认入库才走 updateSchema（否则会误发 POST 重复建表），
-  // 且编辑视图不显示本批摘要、不修改原名单（§18.8.4）
   editingSchemaDoc.value = row
+  showSchemaReview.value = true
 }
 
 async function handleDeleteSchema(row: any) {
@@ -1165,176 +1009,50 @@ async function handleDeleteSchema(row: any) {
   }
 }
 
-// ===== Upload =====
-const fileInput = ref<HTMLInputElement | null>(null)
+// ===== 导入数据向导 =====
+// ①②③④ 在向导内自洽；页面提供本批可用智能体名单（③ 顶部「更改」编辑）与
+// 「源已失效」修复目标（repair），完成/推断等事件回到页面刷新列表
+const showWizard = ref(false)
+const wizardSource = ref<'file' | 'db' | null>(null)
+const wizardConnectorId = ref<string | null>(null)
+// 「源已失效」行内修复：重新上传的目标文档与表名；其他入口打开向导时清空
+const wizardRepair = ref<{ docId: number; tableName: string } | null>(null)
+// 本批新表的可用智能体草稿（null=共享）。仅是本次导入表单的临时值：
+// 弹框点保存才更新，取消丢弃；新批次重置，不记忆上次名单
+const importBatchScope = ref<string[] | null>(null)
 
-// 上传进度状态
-const uploading = ref(false)
-const uploadFilename = ref('')
-const uploadStage = ref('')
-const uploadSheetInfo = ref<{ current: number; total: number; sheetName: string } | null>(null)
-const uploadCompletedSheets = ref<{ current: number; sheetName: string; tableName: string }[]>([])
-const uploadCancelling = ref(false)
-let uploadAbortHandle: { cancel: () => void } | null = null
+// ③④ 的可用智能体名单：空数组=全部智能体
+const wizardAllowedAgentIds = computed(() => importBatchScope.value ?? [])
 
-function openUploadDialog() {
-  fileInput.value?.click()
+function openWizard(source: 'file' | 'db' | null = null, connectorId: string | null = null) {
+  wizardSource.value = source
+  wizardConnectorId.value = connectorId
+  wizardRepair.value = null
+  importBatchScope.value = null
+  showWizard.value = true
 }
 
-function resetUploadState() {
-  uploadStage.value = ''
-  uploadSheetInfo.value = null
-  uploadCompletedSheets.value = []
-  uploadFilename.value = ''
-  uploadCancelling.value = false
-  uploadAbortHandle = null
-  showValidationModal.value = false
-  validationSheets.value = []
-  validationSelection.value = {}
-  pendingConfirmFileId.value = ''
-  pendingConfirmFilename.value = ''
+// 「重新上传」：源失效行内修复，带目标文档进入向导文件分支
+function reuploadSource(row: any) {
+  openWizard('file')
+  wizardRepair.value = { docId: row.id, tableName: rowTableName(row) }
 }
 
-function cancelUpload() {
-  if (!uploadAbortHandle) return
-  uploadCancelling.value = true
-  uploadAbortHandle.cancel()
-  uploading.value = false
-  resetUploadState()
-}
-
-// ===== 校验结果弹框（修复确认 / 错误引导） =====
-const showValidationModal = ref(false)
-const validationSheets = ref<SheetValidation[]>([])
-const validationSelection = ref<Record<string, boolean>>({})
-const pendingConfirmFileId = ref('')
-const pendingConfirmFilename = ref('')  // 用户原始文件名（确认导入时回传后端，避免来源列显示 uuid 文件名）
-
-const allSheetsError = computed(() =>
-  validationSheets.value.length > 0 && validationSheets.value.every(s => s.verdict === 'error')
-)
-const selectedSheetCount = computed(() =>
-  validationSheets.value.filter(s => s.verdict !== 'error' && validationSelection.value[s.sheet_name]).length
-)
-
-function openValidationModal(sheets: SheetValidation[], fileId: string, filename: string = '') {
-  validationSheets.value = sheets
-  pendingConfirmFileId.value = fileId
-  pendingConfirmFilename.value = filename
-  const selection: Record<string, boolean> = {}
-  for (const s of sheets) {
-    selection[s.sheet_name] = s.verdict !== 'error'
-  }
-  validationSelection.value = selection
-  showValidationModal.value = true
-}
-
-function previewColumns(s: SheetValidation) {
-  return (s.preview?.columns || []).map((c, i) => ({ key: 'c' + i, label: c || t('saasTenant.dataSource.colNameN', { n: i + 1 }) }))
-}
-
-function previewRows(s: SheetValidation) {
-  return (s.preview?.rows || []).map((row, idx) => {
-    const obj: Record<string, any> = { __idx: idx }
-    row.forEach((v, i) => { obj['c' + i] = v || '' })
-    return obj
+// ④「设置」：打开单表范围弹框，目标文档取本批新入库（saved）记录的文档 id item.docId，
+// 当前名单回显本批草稿（空=全部）
+function openWizardTableScopeDialog(item: { docId?: number; schema: { table_name?: string } }) {
+  openSingleScopeDialog({
+    id: item.docId,
+    title: `[数据表] ${item.schema.table_name || ''}`,
+    allowed_agent_ids: wizardAllowedAgentIds.value,
   })
 }
 
-async function confirmImport() {
-  const sheets = validationSheets.value
-    .filter(s => s.verdict !== 'error' && validationSelection.value[s.sheet_name])
-    .map(s => ({
-      sheet_name: s.sheet_name,
-      header_row: s.header_row || 1,
-      selected: true,
-    }))
-  const unselected = validationSheets.value
-    .filter(s => s.verdict !== 'error' && !validationSelection.value[s.sheet_name])
-    .map(s => ({ sheet_name: s.sheet_name, header_row: s.header_row || 1, selected: false }))
-  if (sheets.length === 0) {
-    alert(t('saasTenant.dataSource.msg.selectSheet'))
-    return
-  }
-
-  showValidationModal.value = false
-  // 复用上传进度弹框继续展示规范化 + schema 推断进度
-  uploading.value = true
-  uploadStage.value = t('saasTenant.dataSource.stage.confirmSort')
-  uploadCompletedSheets.value = []
-
-  const payload = {
-    file_id: pendingConfirmFileId.value,
-    sheets: [...sheets, ...unselected],
-    filename: pendingConfirmFilename.value || undefined,
-  }
-  uploadAbortHandle = confirmUploadStream(payload, uploadStreamCallbacks())
-}
-
-/** 上传/确认共用的 SSE 回调集合 */
-function uploadStreamCallbacks(): UploadStreamCallbacks {
-  return {
-    onConnected: (filename: string) => {
-      uploadFilename.value = filename
-      uploadStage.value = t('saasTenant.dataSource.stage.received')
-    },
-    onProgress: (_stage: string, message: string) => {
-      uploadStage.value = message
-    },
-    onValidation: (sheets: SheetValidation[]) => {
-      validationSheets.value = sheets
-    },
-    onSheetProgress: (current: number, total: number, sheetName: string) => {
-      uploadSheetInfo.value = { current, total, sheetName }
-    },
-    onSheetDone: (current: number, total: number, sheetName: string, tableName: string) => {
-      uploadSheetInfo.value = { current, total, sheetName }
-      uploadCompletedSheets.value.push({ current, sheetName, tableName })
-    },
-    onNeedsConfirmation: (fileId: string, filename: string) => {
-      uploading.value = false
-      uploadAbortHandle = null
-      uploadFilename.value = ''
-      openValidationModal(validationSheets.value, fileId, filename)
-    },
-    onComplete: (schemas) => {
-      uploading.value = false
-      uploadAbortHandle = null
-      if (schemas && schemas.length > 0) {
-        openSchemaReview(schemas)
-      } else {
-        alert(t('saasTenant.dataSource.msg.noValidSchema'))
-      }
-      resetUploadState()
-    },
-    onError: (message: string, validation?: { sheets: SheetValidation[] }) => {
-      uploading.value = false
-      uploadAbortHandle = null
-      if (validation?.sheets?.length) {
-        // 结构校验整体拒绝：仅关进度弹框，打开校验弹框展示引导（不清 validation 状态）
-        uploadFilename.value = ''
-        openValidationModal(validation.sheets, '')
-        return
-      }
-      alert(message || t('saasTenant.dataSource.msg.uploadFailed'))
-      resetUploadState()
-    },
-  }
-}
-
-async function handleFileSelect(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  input.value = ''
-
-  // 立即打开进度弹框
-  resetUploadState()
-  uploading.value = true
-  uploadFilename.value = file.name
-  uploadStage.value = t('saasTenant.dataSource.stage.uploading')
-
-  uploadAbortHandle = uploadExcelStream(file, uploadStreamCallbacks())
+// ④「完成」：向导关闭后刷新数据表、连接器与关联数三个列表
+function onWizardFinished() {
+  loadSchemas()
+  loadConnectors()
+  loadSavedRelations()
 }
 
 // ===== Connectors tab =====
@@ -1347,7 +1065,7 @@ const connectorColumns = computed(() => [
   { key: 'name', label: t('saasTenant.dataSource.col.name') },
   { key: 'db_type', label: t('saasTenant.dataSource.col.type'), width: '100px' },
   { key: 'host', label: t('saasTenant.dataSource.col.address') },
-  { key: 'status', label: t('saasTenant.dataSource.col.status'), width: '80px' },
+  { key: 'status', label: t('saasTenant.dataSource.col.status'), width: '96px' },
   { key: 'tables_count', label: t('saasTenant.dataSource.col.importedTables'), width: '100px' },
   { key: 'actions', label: t('common.table.actions'), width: '240px' },
 ])
@@ -1364,18 +1082,37 @@ async function loadConnectors() {
   }
 }
 
+// 连接器状态仅本会话内：后端列表接口不返回 is_active，未测试显示「未检测」，点「测试」后按结果显示
+const connectorTestStatus = ref<Record<string, 'untested' | 'ok' | 'fail'>>({})
+
+function connectorStatusIntent(row: any): 'success' | 'danger' | 'neutral' {
+  const s = connectorTestStatus.value[row.id] || 'untested'
+  if (s === 'ok') return 'success'
+  if (s === 'fail') return 'danger'
+  return 'neutral'
+}
+
+function connectorStatusLabel(row: any): string {
+  const s = connectorTestStatus.value[row.id] || 'untested'
+  if (s === 'ok') return t('saasTenant.dataSource.statusActive')
+  if (s === 'fail') return t('saasTenant.dataSource.statusInactive')
+  return t('saasTenant.dataSource.statusUntested')
+}
+
 async function testConnector(row: any) {
+  if (testingConnectorId.value) return
   testingConnectorId.value = row.id
   try {
     const result = await testSavedConnector(row.id)
+    connectorTestStatus.value = { ...connectorTestStatus.value, [row.id]: result.success ? 'ok' : 'fail' }
     if (result.success) {
-      alert(t('saasTenant.dataSource.connSuccess', { version: result.version || '' }))
+      toast.success(t('saasTenant.dataSource.connSuccess', { version: result.version || '' }))
     } else {
-      alert(t('saasTenant.dataSource.connFail', { error: result.error || t('saasTenant.dataSource.msg.unknownError') }))
+      toast.error(t('saasTenant.dataSource.connFail', { error: result.error || t('saasTenant.dataSource.msg.unknownError') }))
     }
-    await loadConnectors()
   } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.testConnFailed'))
+    connectorTestStatus.value = { ...connectorTestStatus.value, [row.id]: 'fail' }
+    toast.error(e.message || t('saasTenant.dataSource.msg.testConnFailed'))
   } finally {
     testingConnectorId.value = null
   }
@@ -1406,6 +1143,15 @@ const connectorForm = ref({
   database_name: '',
   username: '',
   password: '',
+})
+
+// 各数据库类型的默认端口：新建时切换类型自动带出（编辑时类型不可改，不联动）
+const DEFAULT_PORT: Record<string, string> = { mysql: '3306', postgresql: '5432' }
+
+watch(() => connectorForm.value.db_type, (dbType) => {
+  if (editingConnector.value) return
+  const port = DEFAULT_PORT[dbType]
+  if (port) connectorForm.value.port = port
 })
 
 function openConnectorDialog(connector?: any) {
@@ -1454,13 +1200,18 @@ async function testConnectionForm() {
   }
 }
 
+// 防重复提交：保存请求进行中时禁止再次点击（并发保存会创建重复连接器）
+const savingConnector = ref(false)
+
 async function saveConnector() {
+  if (savingConnector.value) return
   const form = connectorForm.value
   if (!form.name || !form.host || !form.database_name || !form.username) {
     alert(t('saasTenant.dataSource.msg.fillRequired'))
     return
   }
 
+  savingConnector.value = true
   try {
     if (editingConnector.value) {
       const updateData: Record<string, any> = {
@@ -1479,7 +1230,7 @@ async function saveConnector() {
         alert(t('saasTenant.dataSource.msg.fillPassword'))
         return
       }
-      await createConnector({
+      const created = await createConnector({
         name: form.name,
         db_type: form.db_type,
         host: form.host,
@@ -1488,142 +1239,49 @@ async function saveConnector() {
         username: form.username,
         password: form.password,
       })
+      // 从向导里就地新建连接器：保存后自动选中，继续选表流程
+      if (showWizard.value && created?.id) {
+        wizardConnectorId.value = created.id
+      }
     }
     showConnectorModal.value = false
     await loadConnectors()
   } catch (e: any) {
     alert(e.message || t('saasTenant.dataSource.msg.saveFailed'))
-  }
-}
-
-// ===== Import modal =====
-const showImportModal = ref(false)
-const remoteTables = ref<{ table_name: string; row_count: number; columns: { name: string; type: string }[] }[]>([])
-const selectedTables = ref<string[]>([])
-const importing = ref(false)
-const importingConnectorId = ref<string | null>(null)
-
-async function openImportDialog(connector: any) {
-  importingConnectorId.value = connector.id
-  selectedTables.value = []
-  remoteTables.value = []
-  showImportModal.value = true
-
-  try {
-    remoteTables.value = await listRemoteTables(connector.id)
-  } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.remoteTablesFailed'))
-    showImportModal.value = false
-  }
-}
-
-async function doImport() {
-  if (selectedTables.value.length === 0 || !importingConnectorId.value) return
-  importing.value = true
-  try {
-    const result = await importTables(importingConnectorId.value, selectedTables.value)
-    showImportModal.value = false
-    if (result.schemas && result.schemas.length > 0) {
-      openSchemaReview(result.schemas)
-    } else {
-      alert(t('saasTenant.dataSource.msg.importDone'))
-      await loadSchemas()
-    }
-  } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.importFailed'))
   } finally {
-    importing.value = false
+    savingConnector.value = false
   }
 }
 
-// ===== Relations modal =====
+// ===== Relations =====
+// 关联关系管理抽成独立组件 RelationsModal（列表页与向导完成页共用）：
+// 增删保存成功后组件 emit changed，页面刷新「关联数」
 const showRelationsModal = ref(false)
-const relations = ref<(RelationItem & { id?: number })[]>([])
-const inferring = ref(false)
-const newRelation = ref({
-  from_table: '',
-  from_column: '',
-  to_table: '',
-  to_column: '',
-  description: '',
-})
+// 从向导完成页进入时传本批新入库的表名（只推断这些表）；列表页工具栏进入时不传（推断全部）
+const relationsScope = ref<string[]>([])
+// 已保存的关联关系：列表页「关联数」按它统计（页面加载取一次，关联弹框增删后经 changed 刷新）
+const savedRelations = ref<RelationItem[]>([])
 
-const relationColumns = computed(() => [
-  { key: 'index', label: t('common.table.seq'), width: '60px' },
-  { key: 'from', label: t('saasTenant.dataSource.col.from') },
-  { key: 'to', label: t('saasTenant.dataSource.col.to') },
-  { key: 'type', label: t('saasTenant.dataSource.col.type'), width: '100px' },
-  { key: 'description', label: t('saasTenant.dataSource.labelDescription') },
-  { key: 'actions', label: t('common.table.actions'), width: '80px' },
-])
+// 「关联数」= 已保存关联里 from_table 或 to_table 等于该行表名的条数
+// （metadata.columns[].foreign_key 无写入方恒为 0，不再使用）
+function countRelations(row: any): number {
+  const name = rowTableName(row)
+  return savedRelations.value.filter(r => r.from_table === name || r.to_table === name).length
+}
 
-async function openRelationsDialog() {
-  showRelationsModal.value = true
+async function loadSavedRelations() {
   try {
-    relations.value = await listRelations()
+    savedRelations.value = await listRelations()
   } catch (e) {
     console.error('加载关联关系失败', e)
-    relations.value = []
+    savedRelations.value = []
   }
 }
 
-async function inferRelationsFn() {
-  inferring.value = true
-  try {
-    const schemaDocIds = schemas.value.map(s => s.id)
-    if (schemaDocIds.length === 0) {
-      alert(t('saasTenant.dataSource.msg.noTablesForInfer'))
-      return
-    }
-    const inferred = await inferRelationsApi(schemaDocIds)
-    relations.value = inferred
-  } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.inferFailed'))
-  } finally {
-    inferring.value = false
-  }
-}
-
-// Alias for template
-const inferRelations = inferRelationsFn
-
-async function handleAddRelation() {
-  const r = newRelation.value
-  if (!r.from_table || !r.from_column || !r.to_table || !r.to_column) {
-    alert(t('saasTenant.dataSource.msg.fillRelation'))
-    return
-  }
-  try {
-    await addRelationApi({
-      from_table: r.from_table,
-      from_column: r.from_column,
-      to_table: r.to_table,
-      to_column: r.to_column,
-      relation_type: 'manual',
-      description: r.description || undefined,
-    })
-    newRelation.value = { from_table: '', from_column: '', to_table: '', to_column: '', description: '' }
-    relations.value = await listRelations()
-  } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.addRelationFailed'))
-  }
-}
-
-async function handleDeleteRelation(row: any) {
-  const from = `${row.from_table}.${row.from_column}`
-  const to = `${row.to_table}.${row.to_column}`
-  if (!confirm(t('saasTenant.dataSource.msg.confirmDeleteRelation', { from, to }))) return
-  try {
-    await deleteRelationApi({
-      from_table: row.from_table,
-      from_column: row.from_column,
-      to_table: row.to_table,
-      to_column: row.to_column,
-    })
-    relations.value = await listRelations()
-  } catch (e: any) {
-    alert(e.message || t('saasTenant.dataSource.msg.deleteRelationFailed'))
-  }
+// scope 不传 = 推断全部已注册的表；后续向导完成页传本批表名调用
+function openRelationsDialog(scope?: string[]) {
+  relationsScope.value = Array.isArray(scope) ? scope : []
+  showRelationsModal.value = true
 }
 
 // ===== Init =====
@@ -1636,6 +1294,7 @@ onMounted(async () => {
   authState.value = 'allowed'
   loadSchemas()
   loadConnectors()
+  loadSavedRelations()
   // 名称列展示需要目录解析；后台加载不阻塞列表渲染与默认导入
   ensureAgentOptions()
 })

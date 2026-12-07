@@ -30,6 +30,22 @@ export interface ColumnInfo {
   sample_values?: string[]
 }
 
+/** 列级来源元信息：只用于审核页展示与推断依据标记，保存时不提交 */
+export interface ColumnSourceMeta {
+  name: string
+  /** 语义名称推断依据：comment=字段说明 / header=表头或列名 / sample=列名加样例值 / none=判断不出 */
+  semantic_name_source: 'comment' | 'header' | 'sample' | 'none'
+  comment?: string
+  is_primary_key?: boolean
+  is_foreign_key?: boolean
+}
+
+/** 表级来源元信息（接口增量 4.5）：只用于审核页展示，保存时不提交 */
+export interface SchemaSourceMeta {
+  table_comment: string
+  columns: ColumnSourceMeta[]
+}
+
 export interface SchemaInfo {
   connector_id?: string | null
   source?: Record<string, any> | null
@@ -37,6 +53,8 @@ export interface SchemaInfo {
   description: string
   source_info: string
   columns: ColumnInfo[]
+  /** 来源元信息，仅审核展示；保存/更新时不得放进请求体 */
+  source_meta?: SchemaSourceMeta
 }
 
 export interface RelationItem {
@@ -46,6 +64,8 @@ export interface RelationItem {
   to_column: string
   relation_type: string
   description?: string
+  /** 关联来源：manual=手动添加 / inferred=自动推断；缺失时按 relation_type==='manual' 兜底（存量数据） */
+  origin?: 'manual' | 'inferred'
 }
 
 export interface SchemaDocument {
@@ -174,9 +194,20 @@ export async function testSavedConnector(id: string): Promise<{ success: boolean
   return response.json()
 }
 
-export async function listRemoteTables(connectorId: string): Promise<
-  { table_name: string; row_count: number; columns: { name: string; type: string }[] }[]
-> {
+/** 远程数据库表。row_count 为估算值，可能为 -1（未知）；comment/is_imported/imported_at 为 4.5 增量字段 */
+export interface RemoteTable {
+  table_name: string
+  row_count: number
+  columns: { name: string; type: string }[]
+  /** 表注释，可能为空串 */
+  comment: string
+  /** 是否已注册为数据表（已导入的表不可再选） */
+  is_imported: boolean
+  /** 导入时间 ISO 字符串或 null */
+  imported_at: string | null
+}
+
+export async function listRemoteTables(connectorId: string): Promise<RemoteTable[]> {
   const response = await fetch(`${API_BASE}/connectors/${connectorId}/tables`, {
     headers: { ...getAuthHeader() }
   })
@@ -216,6 +247,8 @@ export interface SheetValidation {
   issues: string[]
   column_warnings: string[]
   preview?: { columns: string[]; rows: (string | null)[][] }
+  /** 4.5 增量：verdict 为 ok/fixable 时有；前 N 行原始数据（第 1 行为原始第 1 行），用于改表头行预览 */
+  raw_rows?: string[][]
 }
 
 export async function uploadExcel(file: File): Promise<{ schemas: SchemaInfo[] }> {
@@ -239,7 +272,14 @@ export interface UploadStreamCallbacks {
   onProgress?: (stage: string, message: string) => void
   onValidation?: (sheets: SheetValidation[]) => void
   onSheetProgress?: (current: number, total: number, sheetName: string) => void
-  onSheetDone?: (current: number, total: number, sheetName: string, tableName: string) => void
+  /** 4.5 增量：schema 为该表推断出的 SchemaInfo（含 source_meta），文件来源可边解析边审核 */
+  onSheetDone?: (
+    current: number,
+    total: number,
+    sheetName: string,
+    tableName: string,
+    schema?: SchemaInfo
+  ) => void
   /** 存在可自动修复的 sheet，等待用户确认（流已结束；校验明细已在 onValidation 推送） */
   onNeedsConfirmation?: (fileId: string, filename: string) => void
   onComplete: (schemas: SchemaInfo[]) => void
@@ -301,7 +341,7 @@ async function consumeUploadSSE(
             callbacks.onSheetProgress?.(event.current, event.total, event.sheet_name)
             break
           case 'sheet_done':
-            callbacks.onSheetDone?.(event.current, event.total, event.sheet_name, event.table_name)
+            callbacks.onSheetDone?.(event.current, event.total, event.sheet_name, event.table_name, event.schema)
             break
           case 'complete':
             callbacks.onComplete(event.schemas || [])
@@ -330,6 +370,8 @@ export function uploadExcelStream(
 ): { cancel: () => void } {
   const formData = new FormData()
   formData.append('file', file)
+  // ok+error 混合工作簿也停到确认（能力协商；旧后端忽略该字段，行为不变）
+  formData.append('confirm_on_error', '1')
 
   const abortController = new AbortController()
 
@@ -377,6 +419,8 @@ export function confirmUploadStream(
     file_id: string
     sheets: { sheet_name: string; header_row: number; selected: boolean }[]
     filename?: string  // 用户原始文件名（needs_confirmation 事件回传），用于来源列展示
+    /** 本次要解析的工作表名（继续解析/重新解析的能力协商）：派生文件保持完整，只解析列出的表；缺省=全部选中 */
+    parse_sheets?: string[]
   },
   callbacks: UploadStreamCallbacks
 ): { cancel: () => void } {
@@ -526,16 +570,46 @@ export async function deleteSchema(docId: number): Promise<void> {
   }
 }
 
+// ===== Schema Name Index =====
+
+export interface SchemaNameIndexItem {
+  doc_id: number
+  table_name: string
+  source_info: string
+}
+
+/**
+ * 当前租户全部已注册表的名称索引（4.5 新增，不分页）。
+ * 用于文件重复表在审核前标出：按现有判重键（表名 + 来源信息）比对。
+ */
+export async function getSchemaNameIndex(): Promise<{ success: boolean; tables: SchemaNameIndexItem[] }> {
+  const response = await fetch(`${API_BASE}/schemas/name-index`, {
+    headers: { ...getAuthHeader() }
+  })
+  if (!response.ok) {
+    throw new Error(`获取表名索引失败: ${response.status}`)
+  }
+  const result = await response.json()
+  return { success: result.success !== false, tables: result.tables || [] }
+}
+
 // ===== Relations =====
 
-export async function inferRelations(schemaDocIds: number[]): Promise<RelationItem[]> {
+/** 关联推断请求里的单表结构（后端读取 body.schemas，不足 2 个返回 400） */
+export interface InferRelationSchema {
+  table_name: string
+  description: string
+  columns: { name: string; semantic_name: string; data_type: string; description: string }[]
+}
+
+export async function inferRelations(schemas: InferRelationSchema[]): Promise<RelationItem[]> {
   const response = await fetch(`${API_BASE}/relations/infer`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...getAuthHeader()
     },
-    body: JSON.stringify({ schema_doc_ids: schemaDocIds })
+    body: JSON.stringify({ schemas })
   })
   if (!response.ok) {
     const err = await response.json().catch(() => ({}))

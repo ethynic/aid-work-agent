@@ -101,7 +101,7 @@ def portal(monkeypatch, tmp_path):
     monkeypatch.setattr(importlib.import_module("src.config.settings"), "get_embedding_api_key", lambda: "test")
     monkeypatch.setattr("src.core.storage._TENANTS_ROOT", str(tmp_path))
 
-    async def sample_schema(sheet_info, table_name_hint):
+    async def sample_schema(sheet_info, table_name_hint="", locale=None):
         return data_analysis.schema_extractor._build_fallback_schema(sheet_info, table_name_hint)
 
     monkeypatch.setattr(data_analysis.schema_extractor, "extract_schema", sample_schema)

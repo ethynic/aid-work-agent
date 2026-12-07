@@ -87,6 +87,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |------|------|------|---------|---------|
 | 20261207-1200 | 数据分析时间列被清洗清空修复 | ✅ 已完成开发（已合并 master，未部署）：原生时间列在值清洗时原样保留并补 8 例回归；c69a29b30。 | [复盘](incidents/data-analysis-datetime-column-wiped-20261207.md) | — |
+| 20261205-1824 | 数据分析数据源导入流程优化（统一导入向导） | ✅ 已完成开发（已合并 master）：四步向导、批量审核入库、按字段说明推断；已在 agent3 部署验证。 | [设计](system/design-data-source-import-optimization-design.md) / [交互设计稿](prototypes/data-source-import/index.html) | [开发进度](system/design-data-source-import-optimization-design.md#开发进度) |
 | 20261027-2100 | 引擎 Loop 内同步压缩（长任务上下文膨胀根治） | ⛔ 已停止（改动太大）：属共享引擎核心高风险改动，暂不推进；trace 曾实证 50 迭代 prompt 25.7k→181k 无压缩，现状维持 ContextAssembler 入口压缩+自适应预算。 | — | — |
 | 20261109-1441 | 知识库文档禁用/启用 | ✅ 已完成开发，验收通过：documents 加 disabled 列，检索全入口过滤（收口点+模式B/C+数据分析），页面状态列+禁用/启用按钮；11 单测绿+201 回归绿。 | — | — |
 | 20261104-1639 | 知识库多轮检索新鲜度与结果去重 | ✅ 已完成开发，验收通过：工具说明对照无差异，Web 与正式微信 KF 复验通过。 | [设计](system/knowledge-base/knowledge-search-freshness-design.md) | [计划](plans/plan-knowledge-search-freshness.md) |
