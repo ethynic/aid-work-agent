@@ -245,6 +245,83 @@ def trigger_recap(
 _background_tasks: set = set()
 
 
+def trigger_recap_for_runner(runner: Any, result: Any) -> None:
+    """Runner worker finalize 后的 web_c 轮 recap 触发（入口 C，2026-12-07）
+
+    web_c 不经渠道 process_and_persist（渠道侧只观察，回复由 finalizer 事务内
+    落库），原入口 A（session.py trigger_recap）覆盖不到 web_c 轮——外部推送
+    （external_push）与线索意向度刷新（lead_refresh）对 web_c 全部失效。
+    本入口在 finalizer 提交后调用，以 runner 行为准取会话定位信息：
+    - round_message_id = runner_id：web_c 一轮执行对应一个 runner（追问回复
+      消费同一 runner），幂等键与消息 id 语义等价；任务侧仅用作幂等与 trace 标签；
+    - trace_id 与 finalizer._after_commit 同口径（'tr_'+runner_id，连续会话
+      附 attempt 后缀）；
+    - record_service=None（worker 侧无会话记录上下文），user_id 留空——
+      external_push 的计费归属退到租户级，与人工期入口一致。
+
+    仅 source=web_c 且终态 completed 且回复非空时触发（failed/cancelled/waiting
+    不触发，与 wecom_kf 仅 send_ok 轮触发的语义一致）；wecom_kf 等渠道轮由
+    入口 A 触发，此处不重复。任何异常吞掉，不影响 finalize 链路。
+    """
+    try:
+        if not isinstance(runner, dict) or (runner.get("source") or "") != "web_c":
+            return
+        if not isinstance(result, dict) or result.get("status") != "completed":
+            return
+        assistant_reply = str(result.get("output") or "").strip()
+        if not assistant_reply:
+            return
+        tenant_id = str(runner.get("tenant_id") or "").strip()
+        session_id = str(runner.get("session_id") or "").strip()
+        runner_id = str(runner.get("runner_id") or "").strip()
+        if not (tenant_id and session_id and runner_id):
+            logger.warning(
+                f"[recap] web_c runner 轮触发缺关键字段，放弃 runner={runner_id}"
+            )
+            return
+
+        # 复用渠道侧 ChannelRunnerAgent.subagent_config 的解析口径：
+        # 必须带 tenant_id（副本实例无租户上下文会 PROFILE_NOT_FOUND，
+        # recap 配置读取被 trigger_recap 静默吞掉、外部推送停摆）
+        from src.services.agent_runner.profiles import MainProfileCatalog
+
+        subagent_config = MainProfileCatalog().resolve(
+            str(runner.get("profile_id") or "main"), tenant_id=tenant_id
+        )[0]
+
+        from types import SimpleNamespace
+
+        agent_ref = SimpleNamespace(subagent_config=subagent_config)
+
+        raw_input = runner.get("input") if isinstance(runner.get("input"), dict) else {}
+        user_content = str(raw_input.get("text") or "").strip() or "（见附件）"
+
+        trace_id = "tr_" + runner_id
+        try:
+            from src.services.agent_runner.continuous import feature_enabled
+
+            if feature_enabled(runner.get("checkpoint")):
+                trace_id += ":" + str(runner.get("attempt"))
+        except Exception:
+            pass
+
+        trigger_recap(
+            agent=agent_ref,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            user_content=user_content,
+            assistant_reply=assistant_reply,
+            round_message_id=runner_id,
+            record_service=None,
+            trace_id=trace_id,
+        )
+    except Exception as e:
+        logger.warning(
+            f"[recap] web_c runner 轮 recap 触发失败（不影响对话）"
+            f"runner={(runner or {}).get('runner_id') if isinstance(runner, dict) else '?'}: {e}"
+        )
+
+
 def enqueue_human_period_tasks(tenant_id: str, session_id: str, round_message_id: Any) -> None:
     """人工期消息落库后的沉淀任务入队（轻量，不依赖 agent 实例）
 

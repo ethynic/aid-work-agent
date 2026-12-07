@@ -240,6 +240,61 @@ def _normalize_web_c_config(config: dict, existing: Optional[dict] = None) -> No
         config["channel_secret"] = old_secret or _generate_web_c_secret()
 
 
+# web_c 顾问二维码（2026-12-07）：与 kf 客服账号顾问二维码同上限（1MB，前端同款）
+_WEB_C_ADVISOR_QR_MAX_BYTES = 1024 * 1024
+
+
+def _validate_web_c_advisor_qr_bytes(qr_bytes: bytes) -> None:
+    """顾问二维码图片校验：png/jpg 魔数 + 1MB 上限（与 kf 同口径）。"""
+    if len(qr_bytes) > _WEB_C_ADVISOR_QR_MAX_BYTES:
+        raise ApiError(status_code=400, error="顾问二维码图片过大，请上传 1MB 以内的图片", error_code="file_too_large")
+    is_png = qr_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    is_jpg = qr_bytes[:3] == b"\xff\xd8\xff"
+    if not (is_png or is_jpg):
+        raise ApiError(status_code=400, error="顾问二维码仅支持 png/jpg 格式的图片", error_code="invalid_params")
+
+
+async def _apply_web_c_advisor_qr(config: dict, existing_config: Optional[dict],
+                                  tenant_id: str, user_id: Optional[str]) -> None:
+    """web_c 顾问二维码落库前处理（create/update 共用）。
+
+    - 前端携带 advisor_qr_base64（png/jpg，<=1MB，可带 data URL 前缀）时注册进
+      ImageRegistry（source=user_upload、永久 TTL，与 kf 顾问二维码同款复用
+      _register_employee_qr），file_id 落 config.advisor_qr_file_id；base64 键
+      不落库。Runner 侧 channel_context 以 employee_qr_file_id 键注入 kf_config，
+      send_advisor_qr 工具消费（wecom_kf 同名同语义）。
+    - 替换/清空时清理旧资产（旧 file_id 与新值不同即清理，防孤儿附件）。
+    - 未上传时按提交值规整为空串 = 未配置。
+    """
+    old_file_id = str((existing_config or {}).get("advisor_qr_file_id") or "").strip()
+    raw = str(config.pop("advisor_qr_base64", "") or "").strip()
+    new_file_id = str(config.get("advisor_qr_file_id") or "").strip()
+    if raw:
+        # data URL 前缀剥离（前端可能整串 reader.result 传入）
+        if raw.startswith("data:"):
+            comma = raw.find(",")
+            if comma >= 0:
+                raw = raw[comma + 1:]
+        import base64 as _b64
+
+        try:
+            qr_bytes = _b64.b64decode(raw)
+        except Exception as e:
+            raise ApiError(status_code=400, error="顾问二维码 base64 解码失败", error_code="invalid_params") from e
+        _validate_web_c_advisor_qr_bytes(qr_bytes)
+        from src.saas.api.wecom_kf_account import _register_employee_qr
+
+        new_file_id = await _register_employee_qr(tenant_id, qr_bytes, user_id or "")
+    config["advisor_qr_file_id"] = new_file_id
+    if old_file_id and old_file_id != new_file_id:
+        try:
+            from src.saas.api.wecom_kf_account import _cleanup_employee_qr
+
+            await _cleanup_employee_qr(old_file_id)
+        except Exception as e:
+            logger.warning(f"web_c 顾问二维码旧资产清理失败 file_id={old_file_id}: {e}")
+
+
 def _normalize_media_switch_config(channel_type: str, config: dict) -> None:
     """原地规整媒体识别开关字段（create/update 共用，2026-11-19）。
 
@@ -428,6 +483,7 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
         body.config = dict(body.config)
         _normalize_web_c_config(body.config)
         _validate_web_c_lead_assignee(admin["tenant_id"], body.config)
+        await _apply_web_c_advisor_qr(body.config, {}, admin["tenant_id"], admin.get("user_id"))
 
     # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关）
     if body.channel_type in MEDIA_SWITCH_CHANNEL_TYPES:
@@ -545,6 +601,8 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
         # web_c get_by_id 返回明文 config（非敏感字段机制渠道），旧 secret 可直接沿用
         _normalize_web_c_config(body.config, existing.get("config") or {})
         _validate_web_c_lead_assignee(admin["tenant_id"], body.config)
+        await _apply_web_c_advisor_qr(body.config, existing.get("config") or {},
+                                      admin["tenant_id"], admin.get("user_id"))
 
     # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关；
     # 前端漏传/存量旧表单整体覆盖时开关值确定，不会静默丢失）

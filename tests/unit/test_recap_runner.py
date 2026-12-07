@@ -348,3 +348,129 @@ class TestTraceAppendBestEffort:
             append_recap_span(trace_id="", name="recap:test")
             append_recap_summary("", {"recap": {}})
             assert mock_conn.called is False
+
+
+# ============== web_c Runner 轮触发（入口 C，2026-12-07） ==============
+
+def _make_web_c_runner(**overrides) -> dict:
+    base = {
+        "source": "web_c",
+        "tenant_id": "tenant_abc",
+        "session_id": "tenant_abc_web_c_ext_u1_pre-sales",
+        "runner_id": "runner_abc123",
+        "profile_id": "pre-sales",
+        "attempt": 1,
+        "input": {"text": "你们卖什么", "attachments": []},
+        "checkpoint": {},
+    }
+    base.update(overrides)
+    return base
+
+
+class TestTriggerRecapForRunner:
+    """web_c 不经渠道 process_and_persist，finalizer 提交后按 runner 行触发 recap。
+
+    仅 source=web_c 且 completed 且回复非空触发；round_message_id=runner_id；
+    trace_id 与 finalizer._after_commit 同口径（连续会话附 attempt 后缀）。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _isolate_background_tasks(self, monkeypatch):
+        monkeypatch.setattr("src.services.recap.runner._background_tasks", set())
+
+    def _patch_env(self, *, feature_enabled_value=False):
+        config = MagicMock()
+        config.recap = {"tasks": [{"name": "external_push", "when": "every_round", "enabled": True}]}
+        config.name = "pre-sales"
+        catalog = MagicMock()
+        catalog.resolve.return_value = (config, "fp")
+
+        return (
+            patch("src.services.agent_runner.profiles.MainProfileCatalog", return_value=catalog),
+            patch("src.services.agent_runner.continuous.feature_enabled", return_value=feature_enabled_value),
+            patch("src.services.recap.runner.redis_client"),
+        )
+
+    def test_web_c_completed_enqueues_with_runner_id(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env()
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(_make_web_c_runner(), {"status": "completed", "output": "我们卖……"})
+
+        assert mock_redis.rpush.called is True
+        key, data = mock_redis.rpush.call_args[0]
+        payload = json.loads(data) if isinstance(data, str) else data
+        assert payload["round_message_id"] == "runner_abc123"
+        assert payload["session_id"] == "tenant_abc_web_c_ext_u1_pre-sales"
+        assert payload["user_content"] == "你们卖什么"
+        assert payload["assistant_reply"] == "我们卖……"
+        assert payload["trace_id"] == "tr_runner_abc123"
+        assert payload["subagent_name"] == "pre-sales"
+        assert payload["task_config"] == [
+            {"name": "external_push", "when": "every_round", "enabled": True}
+        ]
+
+    def test_continuous_attempt_suffix_in_trace_id(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env(feature_enabled_value=True)
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(
+                _make_web_c_runner(attempt=3), {"status": "completed", "output": "ok"}
+            )
+
+        payload = mock_redis.rpush.call_args[0][1]
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        assert payload["trace_id"] == "tr_runner_abc123:3"
+
+    def test_non_web_c_source_noop(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env()
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(
+                _make_web_c_runner(source="wecom_kf"), {"status": "completed", "output": "ok"}
+            )
+        assert mock_redis.rpush.called is False
+
+    def test_failed_and_cancelled_noop(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env()
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(_make_web_c_runner(), {"status": "failed", "output": "x"})
+            trigger_recap_for_runner(_make_web_c_runner(), {"status": "cancelled", "output": ""})
+        assert mock_redis.rpush.called is False
+
+    def test_empty_output_noop(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env()
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(_make_web_c_runner(), {"status": "completed", "output": ""})
+        assert mock_redis.rpush.called is False
+
+    def test_profile_resolve_error_swallowed(self):
+        """配置解析异常被吞掉，不上抛、不入队（recap 失败不能影响 finalize）"""
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        catalog = MagicMock()
+        catalog.resolve.side_effect = RuntimeError("PROFILE_NOT_FOUND")
+        with patch("src.services.agent_runner.profiles.MainProfileCatalog", return_value=catalog), \
+                patch("src.services.recap.runner.redis_client") as mock_redis:
+            trigger_recap_for_runner(_make_web_c_runner(), {"status": "completed", "output": "ok"})
+        assert mock_redis.rpush.called is False
+
+    def test_attachment_only_input_fallback_text(self):
+        from src.services.recap.runner import trigger_recap_for_runner
+
+        cat_patch, feat_patch, redis_patch = self._patch_env()
+        with cat_patch, feat_patch, redis_patch as mock_redis:
+            trigger_recap_for_runner(
+                _make_web_c_runner(input={"text": "", "attachments": [{"file_id": "f1"}]}),
+                {"status": "completed", "output": "ok"},
+            )
+        payload = mock_redis.rpush.call_args[0][1]
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        assert payload["user_content"] == "（见附件）"

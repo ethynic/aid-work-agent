@@ -101,9 +101,9 @@ async def channel_runtime_scope(row, connection_factory):
         # web_c（官网客服）留资上下文（设计 web-c-channel-design.md §4.7）：复用
         # record_lead_capture 的 get_kf_context 消费口径，字段按 web_c 语义降维——
         # open_kfid=None（该列是 wecom_kf open_kfid 语义，web_c 线索靠 session_id
-        # 关联）、adapter=None（无渠道发送适配器，transfer_to_human/send_advisor_qr
-        # 各自走「渠道不支持/未配置」降级）、kf_config 按渠道配置的留资归属员工注入
-        # （未配置为 {}，assigned_to 为空）。
+        # 关联）、adapter=None（无渠道发送适配器，transfer_to_human 明确拒绝、
+        # send_advisor_qr 凭 kf_config 的 file_id 经 ImageRegistry 下发）、
+        # kf_config 按渠道配置注入留资归属员工与顾问二维码（未配置则缺省）。
         from .contracts import RunnerSubmit
         from src.channels.wecom_kf.context import _kf_context
         def load():
@@ -123,11 +123,20 @@ async def channel_runtime_scope(row, connection_factory):
             metadata = json.loads(metadata)
         # 留资归属员工（方案 2，2026-11-20）：渠道配置 lead_assignee_user_id 注入
         # kf_config.tenant_user_id，record_lead_capture 的 assigned_to/assignee 快照
-        # 与通知 kf_assignee 接收人全链路复用；未配置保持 {}（线索不归属员工）
+        # 与通知 kf_assignee 接收人全链路复用；未配置保持缺省。
+        # 顾问二维码（2026-12-07）：web_c 渠道配置 advisor_qr_file_id 以
+        # employee_qr_file_id 键注入（send_advisor_qr 工具读该键，wecom_kf 同名同语义），
+        # 工具无 adapter 也能凭 file_id 经 ImageRegistry 下发图片。
         assignee = str(config.get('lead_assignee_user_id') or '').strip()
+        kf_config: dict = {}
+        if assignee:
+            kf_config['tenant_user_id'] = assignee
+        advisor_qr = str(config.get('advisor_qr_file_id') or '').strip()
+        if advisor_qr:
+            kf_config['employee_qr_file_id'] = advisor_qr
         token = _kf_context.set({'adapter':None, 'open_kfid':None,
             'external_userid':session.get('channel_user_id') or row['channel_user_id'],
-            'kf_config':({'tenant_user_id':assignee} if assignee else {}),
+            'kf_config':kf_config,
             'kf_config_id':config_id,
             'session_id':row['session_id'], 'tenant_id':row['tenant_id'],
             'user_id':session.get('user_id'), 'channel_user_info':{},

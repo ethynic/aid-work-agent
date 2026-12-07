@@ -362,13 +362,58 @@ def _get_agent_token(tenant_id: str, subagent_name: Optional[str]) -> Optional[s
     return None
 
 
-def _resolve_assignee(tenant_id: str, open_kfid: str) -> tuple:
-    """归属员工 (手机号, 姓名)：open_kfid -> kf_account.tenant_user_id -> users 表
+def _resolve_web_c_assignee(tenant_id: str, session: Dict[str, Any]) -> tuple:
+    """web_c 归属员工 (手机号, 姓名)：session metadata.channel_config_id
+    -> 渠道配置 lead_assignee_user_id -> users 表
+
+    web_c 无 open_kfid/kf 账号体系，归属员工为渠道级配置（lead_assignee_user_id，
+    2026-11-20 方案 2）；查询口径与 wecom_kf 分支同款（姓名取 users.nickname or
+    username，用于委托登录自动建号）。
+    """
+    try:
+        metadata = session.get("metadata") or {}
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
+        config_id = str((metadata or {}).get("channel_config_id") or "").strip()
+        if not config_id:
+            return None, None
+        from src.saas.db.channel_config_db import ChannelConfigDB
+
+        cfg = ChannelConfigDB.get_by_tenant_and_id(tenant_id, config_id) or {}
+        tenant_user_id = str(
+            ((cfg.get("config") or {}) if isinstance(cfg.get("config"), dict) else {})
+            .get("lead_assignee_user_id")
+            or ""
+        ).strip()
+        if not tenant_user_id:
+            return None, None
+        from src.db.models import UserDB
+
+        user = UserDB.get_by_id(tenant_user_id) or {}
+        return (
+            (user or {}).get("phone") or None,
+            (user or {}).get("nickname") or (user or {}).get("username") or None,
+        )
+    except Exception as e:
+        logger.warning(
+            f"[external_push] web_c 归属员工解析失败 tenant={tenant_id}: {e}"
+        )
+    return None, None
+
+
+def _resolve_assignee(tenant_id: str, open_kfid: str, channel_type: str = "wecom_kf",
+                      session: Optional[Dict[str, Any]] = None) -> tuple:
+    """归属员工 (手机号, 姓名)
+
+    - wecom_kf：open_kfid -> kf_account.tenant_user_id -> users 表
+    - web_c：session metadata.channel_config_id -> lead_assignee_user_id -> users 表
 
     与 record_lead_capture._resolve_employee_phone/_resolve_employee_name 同款查询
     （姓名取 users.nickname or username），但 kf_config 不经 ContextVar（后台任务
     无上下文），改为从租户渠道配置反查。姓名用于委托登录自动建号。
     """
+    if channel_type == "web_c":
+        return _resolve_web_c_assignee(tenant_id, session or {})
     try:
         from src.saas.db.channel_config_db import ChannelConfigDB
 
@@ -418,31 +463,44 @@ def _collect_context(payload: RecapPayload) -> Optional[Dict[str, Any]]:
         open_kfid = parsed["open_kfid"]
         external_userid = parsed["external_userid"]
         subagent_name = parsed["subagent"]
-    elif channel_type != "wecom_kf":
+    elif channel_type not in ("wecom_kf", "web_c"):
         logger.warning(
-            f"[external_push] 非 wecom_kf 会话（channel_type={channel_type}），"
+            f"[external_push] 非支持渠道会话（channel_type={channel_type}），"
             f"放弃推送 session={payload.session_id}"
         )
         return None
+    # web_c：open_kfid 为空（无 kf 账号维度，渠道级绑定），归属员工走
+    # _resolve_web_c_assignee（渠道配置 lead_assignee_user_id）
 
     if not external_userid:
         logger.warning(f"[external_push] external_userid 为空，放弃推送 session={payload.session_id}")
         return None
 
     metadata = session.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except Exception:
+            metadata = {}
     nickname = (session.get("username") or "").strip()
 
     # 头像/性别：渠道客户的 users 记录（wecom_kf 注册时从企微 batchget 落库）
     avatar, gender = None, 0
+    user_record: Optional[Dict[str, Any]] = None
     if session.get("user_id"):
         try:
             from src.db.models import UserDB
 
             user = UserDB.get_by_id(session["user_id"]) or {}
+            user_record = user
             avatar = (user.get("avatar_url") or "").strip() or None
             gender = user.get("gender") or 0
         except Exception as e:
             logger.warning(f"[external_push] 读取客户头像/性别失败 user_id={session.get('user_id')}: {e}")
+
+    # web_c 会话行 username 常为空（官网访客无昵称），回退 users.username
+    if not nickname and user_record:
+        nickname = (user_record.get("username") or "").strip()
 
     # 留资手机号：metadata.lead_capture.lead_id -> 线索记录（phone 已解密返回）
     lead_phone = None
@@ -456,12 +514,15 @@ def _collect_context(payload: RecapPayload) -> Optional[Dict[str, Any]]:
         except Exception as e:
             logger.warning(f"[external_push] 读取留资手机号失败 lead_id={lead_id}: {e}")
 
-    assignee_phone, assignee_name = _resolve_assignee(payload.tenant_id, open_kfid)
+    assignee_phone, assignee_name = _resolve_assignee(
+        payload.tenant_id, open_kfid, channel_type=channel_type, session=session
+    )
 
     return {
         "open_kfid": open_kfid,
         "external_userid": external_userid,
         "subagent": subagent_name,
+        "channel_type": channel_type or "wecom_kf",
         "nickname": nickname,
         "avatar": avatar,
         "gender": gender,
@@ -568,7 +629,7 @@ async def _summarize(payload: RecapPayload, ctx: Dict[str, Any], topic: str = "�
             {
                 "role": "user",
                 "content": (
-                    f"客户微信昵称：{ctx.get('nickname') or '未知'}\n"
+                    f"客户昵称：{ctx.get('nickname') or '未知'}\n"
                     f"客户消息：{_truncate(payload.user_content, _DIALOGUE_TRUNCATE_CHARS)}\n"
                     f"AI回复：{_truncate(payload.assistant_reply, _DIALOGUE_TRUNCATE_CHARS)}"
                 ),
@@ -958,8 +1019,8 @@ def _build_user_message(
         "\n"
         "【客户上下文】\n"
         f"external_userid（客户唯一标识，同一客户跨轮稳定）：{ctx['external_userid']}\n"
-        f"微信昵称：{ctx.get('nickname') or '未知'}\n"
-        f"微信头像：{ctx.get('avatar') or '（无，留空）'}\n"
+        f"客户昵称：{ctx.get('nickname') or '未知'}\n"
+        f"客户头像：{ctx.get('avatar') or '（无，留空）'}\n"
         f"性别：{gender_label}（0未知/1男/2女，仅当租户文档声明性别字段时推送）\n"
         f"留资手机号：{lead_phone}\n"
         f"归属员工手机号：{ctx.get('assignee_phone') or ''}（已用于委托登录，无需再登录）\n"
@@ -1025,7 +1086,7 @@ async def _run_push_loop(
     context = ToolExecutionContext(
         tenant_id=payload.tenant_id,
         session_id=payload.session_id,
-        channel="wecom_kf",
+        channel=ctx.get("channel_type") or "wecom_kf",
         subagent_id=ctx.get("subagent"),
         env_vars={"AGENT_TOKEN": agent_token},
     )

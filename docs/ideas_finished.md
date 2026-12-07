@@ -93,6 +93,7 @@
 | 20261104-1639 | 知识库多轮检索新鲜度与结果去重 | ✅ 已完成开发，验收通过：工具说明对照无差异，Web 与正式微信 KF 复验通过。 | [设计](system/knowledge-base/knowledge-search-freshness-design.md) | [计划](plans/plan-knowledge-search-freshness.md) |
 | 20261022-1606 | 本地工具失败与原会话恢复闭环 | ✅ 已完成开发，验收通过：0.3.27 单调用归位接续与跨轮续读真机通过（累计 27 份），遗留 Phase 5/6 与业务验收随本验收闭环。 | [设计增量](system/agent-application-architecture-design.md#本地工具阻断与原会话恢复2026-10-22增量待实现)、[最小修复方案](design/recruiting/boss-overlay-heal-design.md#w4-原始日志核验后的最小修复方案2026-10-23) | [修复计划](plans/plan-runner-local-tool-recovery-lockup-fix.md) |
 | 20261127-1715 | web_c 多端排队同步与会话文件清单按需检出 | ✅ 已完成开发，验收通过：web_c 同会话改为排队+跨端同步，补齐取消观测一致性；会话历史文件改清单注入+按需检出。 | — | [计划](plans/plan-webc-queue-and-session-file-checkout.md) |
+| 20261207-1500 | web_c recap 推送与顾问二维码补齐 | ✅ 已完成开发待部署：轮后 recap 触发新增入口 C（finalizer 提交后），external_push/lead_refresh 支持 web_c（归属员工走渠道配置）；渠道配置新增 advisor_qr_file_id（send_advisor_qr 经 kf_config 同名键下发）。 | [设计](system/web-c-channel-design.md) | — |
 | 20261127-0900 | 多端并发提问边缘场景修补（被取消端取代提示 + 历史附件跨执行重物化） | ✅ 已完成开发，验收通过：superseded 终态透出 cancel_reason，历史附件按 file_id 重物化，详见设计 §6.6。 | [设计](system/runner-interrupt-observability-design.md) | — |
 | 20261125-1600 | Runner 中断执行可观测性（中断/取代 trace 投影 + 失败轮落库 + web_c 刷新接管） | ✅ 已完成开发，验收通过：中断误标「用户取消」改投影 interrupted；新消息取代在途执行投影 superseded + web_c 刷新接管，详见设计 §2/§6。 | [设计](system/runner-interrupt-observability-design.md) | — |
 | 20261124-1600 | 租户环境变量按智能体隔离（external_push 串推修复） | ✅ 已完成开发，验收通过：去除「租户任意智能体兜底」，env 仅按智能体精确读取，未配置即放弃推送。 | — | — |

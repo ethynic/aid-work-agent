@@ -281,3 +281,47 @@ C 端流程：
 - `configs/config.yaml` 改动（peers sources）随代码发布生效；无新表、无 `db_update.yaml` 变更。
 - nginx：`/c/` 路径与 `/api/c/` 走既有 SPA/API 转发即可；C 端上传与代理下载端点需加入三份 conf 的下载限速正则（§4.6）；C 端无登录态，`TenantContextMiddleware` 对 `/api/c/*` 的租户解析改为从 URL path 参数取（不走 X-Tenant-Id/token）。
 - 渠道启停 = 租户级配置行 `enabled`，无平台级 yaml 开关（如需平台总开关，仿 `weixin_marketing.enabled` 门控模式）。
+
+## 9. 轮后 recap 推送与顾问二维码（2026-12-07 增量）
+
+### 9.1 recap 轮后沉淀（入口 C）
+
+web_c 不经渠道 `process_and_persist`（渠道侧只观察，回复由 finalizer 事务内落库），
+原 recap 触发入口 A（`channels/session.py` send_ok 轮）覆盖不到 web_c 轮——`external_push`
+（客户信息/跟进记录推送 qbweb3.1 等外部系统）、`external_push_human`、`lead_refresh`
+（线索意向度回写）对 web_c 全部失效。本增量补齐：
+
+- **入口 C**（`src/services/recap/runner.py::trigger_recap_for_runner`）：Runner finalizer
+  （`src/services/agent_runner/finalizer.py`）提交事务后，对 `source='web_c'` 且终态
+  `completed` 且回复非空的轮调用。仅 web_c 走此入口（wecom_kf 等仍走入口 A，不双触发）；
+  failed/cancelled/waiting 轮不触发（与入口 A 仅 send_ok 轮触发语义一致）。
+- 关键口径：`round_message_id = runner_id`（web_c 一轮执行对应一个 runner，追问回复
+  消费同一 runner；任务侧仅用作幂等键与 trace 标签）；`trace_id = 'tr_'+runner_id`
+  （连续会话附 attempt 后缀，与 `_after_commit` 同口径）；`record_service=None`（worker
+  侧无会话记录上下文），external_push 计费归属退到租户级，与人工期入口 B 一致；
+  `subagent_config` 经 `MainProfileCatalog().resolve(profile_id, tenant_id=...)` 解析
+  （必须带 tenant_id，副本实例无租户上下文会 PROFILE_NOT_FOUND 被静默吞掉）。
+- **external_push 渠道闸门放开**（`src/services/recap/tasks/external_push.py`）：
+  `_collect_context` 支持渠道集合从 `{wecom_kf}` 扩为 `{wecom_kf, web_c}`（web_c 的
+  `open_kfid` 恒空）；web_c 归属员工新增 `_resolve_web_c_assignee`——session
+  metadata.channel_config_id -> 渠道配置 `lead_assignee_user_id` -> users 表（归属员工
+  手机号缺失仍放弃推送，fail-closed 语义不变）；推送循环 `ToolExecutionContext.channel`
+  改为会话真实 channel_type（原硬编码 wecom_kf）；客户昵称/头像提示词措辞改渠道无关，
+  web_c 会话 username 为空时回退 users.username。
+- `lead_refresh` 为拉模式（执行时自采 channel_messages），渠道无关，入口 C 接通后自动
+  覆盖 web_c；对接 qbweb3.1 租户的租户级跳过守卫维持不变。
+- `external_push_human` 维持 wecom_kf 专属（web_c 无人工期，入口 B 不涉及 web_c）。
+
+### 9.2 顾问二维码（send_advisor_qr 对 web_c 开放）
+
+- 渠道配置新增 `advisor_qr_file_id`：ChannelConfig.vue web_c 面板「顾问二维码」上传
+  （png/jpg、1MB 上限，与 kf 客服账号同口径）-> 保存时 `_apply_web_c_advisor_qr`
+  （channel_config.py）复用 wecom_kf_account 的 `_register_employee_qr` 注册进
+  ImageRegistry（source=user_upload、永久 TTL），base64 键不落库；替换/清空清理旧资产。
+- Runner 注入：`channel_context.py` web_c 分支把渠道配置 `advisor_qr_file_id` 以
+  `employee_qr_file_id` 键注入 kf_config（与 wecom_kf 同名同语义）；`send_advisor_qr`
+  工具零逻辑改动即对 web_c 生效（无 adapter 也能凭 file_id 经 ImageRegistry 下发图片，
+  图片随回复经 downloadableFiles/images 附件投影交付 C 端）。
+- 渠道裁决同步（2026-12-07）：转人工、引流体系（kf 账号/二维码/引流归因/引流统计）、
+  隐藏命令确认不对 web_c 实现；图片识别开关暂缓（等需求出现再对齐
+  MEDIA_SWITCH_CHANNEL_TYPES 口径）。

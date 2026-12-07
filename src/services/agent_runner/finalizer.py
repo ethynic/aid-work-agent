@@ -120,6 +120,12 @@ class RunnerFinalizer:
             runner = EventRepository.notify_in_tx(cursor,previous,after=runner)
             conn.commit()
         self._after_commit(runner, delta)
+        # web_c 轮后 recap 触发（入口 C，2026-12-07）：web_c 不经渠道
+        # process_and_persist，渠道侧入口 A（session.py）覆盖不到 web_c 轮；
+        # 仅 completed 轮触发，trigger_recap_for_runner 内部吞异常不影响 finalize
+        if runner.get('source') == 'web_c':
+            from src.services.recap.runner import trigger_recap_for_runner
+            trigger_recap_for_runner(runner, result)
         return runner
 
     def finalize_failed(self, attempt, error):

@@ -296,6 +296,28 @@
             <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.webc.leadAssigneeHint') }}</p>
           </div>
 
+          <!-- 顾问二维码（2026-12-07）：客户索要顾问微信二维码时由 send_advisor_qr
+               工具随回复下发；官网客服无客服账号体系，按渠道配置（对齐 wecom_kf
+               客服账号顾问二维码语义） -->
+          <div>
+            <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.channelConfig.webc.advisorQrLabel') }}</label>
+            <div class="flex items-center gap-3">
+              <img
+                v-if="webcAdvisorQrPreview"
+                :src="webcAdvisorQrPreview"
+                class="w-12 h-12 rounded-lg border border-default object-cover"
+              />
+              <input
+                type="file"
+                accept=".png,.jpg,.jpeg"
+                @change="handleWebCAdvisorQrUpload"
+                class="text-sm text-default file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100 cursor-pointer"
+              />
+              <BaseButton v-if="webcAdvisorQrPreview" intent="ghost" size="sm" @click="clearWebCAdvisorQr">{{ $t('saasChannel.channelConfig.webc.advisorQrRemove') }}</BaseButton>
+            </div>
+            <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.webc.advisorQrHint') }}</p>
+          </div>
+
           <!-- 附件上传开关（默认关：纯文字聊天） -->
           <div class="flex items-start gap-2">
             <input
@@ -1156,6 +1178,44 @@ function handleEmployeeQrUpload(event: Event) {
   reader.readAsDataURL(file)
 }
 
+// ==================== 官网客服（web_c）：顾问二维码（2026-12-07） ====================
+
+// 本次会话内新上传的 data URL 预览（不进 config，后端只收 base64）
+const webcAdvisorQrDataUrl = ref('')
+
+// 预览优先级：新上传 data URL > 存量 file_id 内联预览（/api/files 免认证 inline 端点）
+const webcAdvisorQrPreview = computed(() => {
+  if (webcAdvisorQrDataUrl.value) return webcAdvisorQrDataUrl.value
+  const fid = String(form.value.config.advisor_qr_file_id || '').trim()
+  return fid ? `/api/files/${fid}` : ''
+})
+
+function handleWebCAdvisorQrUpload(event: Event) {
+  const target = event.target as HTMLInputElement
+  const file = target.files?.[0]
+  if (!file) return
+  if (file.size > MAX_IMAGE_BYTES) {
+    alert(t('saasChannel.channelConfig.webc.advisorQrTooLarge'))
+    target.value = ''
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    const dataUrl = String(reader.result || '')
+    webcAdvisorQrDataUrl.value = dataUrl
+    const commaIdx = dataUrl.indexOf(',')
+    form.value.config.advisor_qr_base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl
+  }
+  reader.onerror = () => { alert(t('saasChannel.channelConfig.webc.advisorQrReadFailed')) }
+  reader.readAsDataURL(file)
+}
+
+function clearWebCAdvisorQr() {
+  webcAdvisorQrDataUrl.value = ''
+  form.value.config.advisor_qr_base64 = ''
+  form.value.config.advisor_qr_file_id = ''
+}
+
 function downloadQr(data: any) {
   if (!data?.qr_data_url) return
   const a = document.createElement('a')
@@ -1425,6 +1485,12 @@ function applyMediaSwitchDefaults() {
   if (form.value.channel_type === 'web_c' && form.value.config.logo === undefined) {
     form.value.config.logo = ''
   }
+  // web_c 顾问二维码（2026-12-07）：存量配置不含键时补空串初值（空串=未配置）
+  if (form.value.channel_type === 'web_c' && form.value.config.advisor_qr_file_id === undefined) {
+    form.value.config.advisor_qr_file_id = ''
+  }
+  // 编辑已配置二维码的渠道时清掉上次会话的本地新上传预览（避免残留误导）
+  webcAdvisorQrDataUrl.value = ''
 }
 
 // 钉钉「仅通知」用途补填字段：工作通知发送需应用 AgentId（2026-11-16 钉钉通知接入；
