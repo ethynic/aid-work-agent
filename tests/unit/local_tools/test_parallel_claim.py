@@ -72,10 +72,10 @@ class TestClaimNextParallelFilter:
         assert "provider_key IS NOT NULL" in sql
         assert "jsonb_array_elements_text" in sql
         assert "local_tool_invocations.tool_name = ANY" in sql
-        # jsonb 参数紧跟在 lane/provider 过滤参数之后
+        # jsonb 参数紧跟在 lane/provider 过滤参数之后，早于截止时间策略参数。
         select_call = next(call for call in executed if isinstance(call[0], str) and call[0].lstrip().startswith(BASELINE_SELECT))
         params = select_call[1]
-        assert json.loads(params[-1]) == {"wecom": ["wecom_read_session"]}
+        assert json.loads(params[-2]) == {"wecom": ["wecom_read_session"]}
 
     def test_default_args_keep_sql_unchanged(self):
         """缺省参数：SQL 不含并行过滤条件（与现状逐字节一致）"""
@@ -95,7 +95,7 @@ class TestClaimNextParallelFilter:
         sql = _select_sqls(executed)[0]
         assert "provider_key IS NOT NULL" in sql
         select_call = next(call for call in executed if isinstance(call[0], str) and call[0].lstrip().startswith(BASELINE_SELECT))
-        assert json.loads(select_call[1][-1]) == {}
+        assert json.loads(select_call[1][-2]) == {}
 
     def test_session_lane_directed_claim_unaffected(self):
         """既有调用方回归锚：session_tasks 定向领取（execution_lane + expected_invocation_id）

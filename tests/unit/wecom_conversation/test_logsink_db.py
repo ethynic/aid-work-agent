@@ -147,6 +147,7 @@ async def test_send_status_confirmed_registers_scope_and_attributes_original(ten
     original_id = uuid.uuid4()
     original = {'id': original_id, 'tenant_id': tenant_id, 'user_id': user_id,
                 'device_id': device, 'result_json': {'data': {
+                    'receipt_id': 'send-2026-11-03T00-01-02-000Z',
                     'session': locator,
                     'observed_chat': {'session': locator, 'source_generation': 'gen9',
                                       'messages': [
@@ -156,6 +157,7 @@ async def test_send_status_confirmed_registers_scope_and_attributes_original(ten
                                            'parse_trusted': True, 'content_type': 2}]}}}}
     status_row = {'id': uuid.uuid4(), 'tenant_id': tenant_id, 'user_id': user_id,
                   'tool_name': 'wecom_send_status', 'provider_key': 'wecom',
+                  'business_kind': 'wecom_send_status',
                   'state': 'succeeded', 'device_id': device,
                   'result_json': {'data': {
                       'send_status': 'confirmed',
@@ -170,9 +172,10 @@ async def test_send_status_confirmed_registers_scope_and_attributes_original(ten
                    (id, tenant_id, user_id, device_id, tool_name, provider_key, state,
                     result_json, arguments_json)
                VALUES (%s,%s,%s,%s,'wecom_message_send','wecom','unknown',%s,%s)''',
-            (str(original_id), tenant_id, user_id, str(device), json.dumps(original['result_json']), json.dumps({})))
+            (str(original_id), tenant_id, user_id, str(device), json.dumps(original['result_json']),
+             json.dumps({'session': locator, 'text': '可能已发'})))
         conn.commit()
-    await logsink._handle_send_status(status_row)
+    await logsink.on_result_accepted(status_row)
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -227,7 +230,8 @@ async def test_late_success_registers_scope_without_backfill(tenant_id):
     user_id = 'user-1'
     locator = _locator('acc1', 'R:late')
     late_payload = {'success': True, 'code': 'OK', 'effect': 'applied',
-                    'data': {'session': locator, 'title': '迟到会话', 'kind': 'group'}}
+                    'data': {'receipt_id': 'send-2026-11-03T00-01-03-000Z',
+                             'session': locator, 'title': '迟到会话', 'kind': 'group'}}
     invocation_id = str(uuid.uuid4())
     with get_db_connection() as connection:
         cursor = connection.cursor()
@@ -235,15 +239,13 @@ async def test_late_success_registers_scope_without_backfill(tenant_id):
             '''INSERT INTO local_tool_invocations
                    (id, tenant_id, user_id, device_id, tool_name, provider_key, state,
                     result_json, arguments_json)
-               VALUES (%s,%s,%s,%s,'wecom_message_send','wecom','unknown',%s,%s)''',
+               VALUES (%s,%s,%s,%s,'wecom_message_send','wecom','unknown',%s,%s)
+               RETURNING *''',
             (invocation_id, tenant_id, user_id, str(uuid.uuid4()),
-             json.dumps({'_late_result': late_payload}), json.dumps({})))
+             json.dumps({'_late_result': late_payload}),
+             json.dumps({'session': locator, 'text': '上一次回复'})))
+        row = dict(cursor.fetchone())
         connection.commit()
-    row = {'id': uuid.uuid4(), 'tenant_id': tenant_id, 'user_id': user_id,
-           'tool_name': 'wecom_message_send', 'provider_key': 'wecom',
-           'state': 'unknown', 'device_id': uuid.uuid4(),
-           'result_json': {'_late_result': late_payload},
-           'arguments_json': {}, 'business_ref': {}}
     await logsink.on_result_accepted(row)
     with get_db_connection() as connection:
         cursor = connection.cursor()
