@@ -133,6 +133,16 @@ def main():
         encrypted(base, 'user')
     elif command == 'unread-setup':
         unread_setup(base)
+    elif command in ('mention-same-group-title', 'mention-same-contact-title'):
+        unread_setup(base)
+        if command == 'mention-same-group-title':
+            with sqlite3.connect(base / 'session.plain.db') as conn:
+                conn.execute('INSERT INTO conversation_table VALUES(?,?)', ('R:same-project-title', '项目群'))
+            encrypted(base, 'session')
+        else:
+            with sqlite3.connect(base / 'user.plain.db') as conn:
+                conn.execute('UPDATE user_table SET name=? WHERE id=?', ('项目群', PEER))
+            encrypted(base, 'user')
     elif command in ('append-mention', 'append-wrong-mention', 'append-plain-group'):
         from test_group_mentions import mention, text
         with sqlite3.connect(base / 'message.plain.db') as conn:

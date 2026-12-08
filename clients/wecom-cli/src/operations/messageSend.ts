@@ -163,6 +163,11 @@ async function prepareTextSend(
     .find(c => c.conversation_id === conversationId)
   let mentionMembers: TextSendPreparation['mentionMembers'] = []
   if (mentionIds.length) {
+    // The native driver opens a default search result by title before replacing its draft.
+    const titleConversation = await resolveFocusConversation(query, target.name, account, undefined, undefined, 'literal')
+    if (titleConversation !== conversationId) {
+      throw new CodedOperationError('TARGET_NOT_FOUND', '会话名称未唯一指向原群，未发送成员提及', 'none')
+    }
     const members = await query(['--task', 'mention-members', '--conv', conversationId, '--name', mentionIds.join(',')])
     if (members.conversation_id !== conversationId || !Array.isArray(members.members) ||
         members.members.length !== mentionIds.length || !members.members.every((member, i) => member?.user_id === mentionIds[i] &&

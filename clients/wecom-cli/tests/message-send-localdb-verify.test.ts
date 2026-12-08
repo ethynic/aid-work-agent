@@ -1036,6 +1036,34 @@ test('mention requests to a private chat or unobserved member never run the driv
   } finally { f.close() }
 })
 
+for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
+  test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
+    const f = await fixture(setup)
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1 } })
+      const session = sessionLocator(SELF, 'R:project')
+      const text = 'mail person@example.invalid'
+      const mentioned = await op.execute({ session, text, mentions: [{ user_id: PEER }] }, silentCtx())
+      assert.equal(mock.calls.length, 0, 'the default search result has an ambiguous title and may contain an unrelated draft')
+      assert.equal(mentioned.code, 'TARGET_AMBIGUOUS')
+      assert.equal(mentioned.effect, 'none')
+      assert.equal(mentioned.data.receipt_id, undefined)
+
+      mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
+      const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
+      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
+      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
+      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
+        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+    } finally { f.close() }
+  })
+}
+
 test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
   const f = await fixture()
   try {
