@@ -80,13 +80,15 @@ def _err_stub(message, code):
     return {'code': code, 'message': message}
 
 
-async def _tick(read_pages):
+async def _tick(read_pages, *, batch_created=None):
     """跑一轮监控；read_pages 为 _read_sessions_call 的返回序列 [(data, error)]。"""
     with patch.object(proxy_api, '_task_device', AsyncMock(
             return_value=({'id': DEVICE}, None))), \
          patch.object(proxy_api, '_read_sessions_call',
                       AsyncMock(side_effect=read_pages)) as read:
-        await proxy_monitor.run_tick()
+        created = await proxy_monitor.run_tick()
+    if batch_created is not None:
+        assert created is batch_created
     return read
 
 
@@ -141,8 +143,9 @@ async def test_candidates_freeze_both_positions_until_adjudication(tenant_id):
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
     read = await _tick([(_page(locator, [_peer(101), _self(107), _peer(105)],
-                               cursor='wb1.pos-1'), None)])
+                               cursor='wb1.pos-1'), None)], batch_created=True)
     read.assert_awaited_once()
+    assert not proxy_monitor.group_lock((tenant_id, DEVICE, ACCOUNT)).locked()
     batches = _batch_rows(tenant_id, task['id'])
     assert len(batches) == 1 and batches[0]['status'] == 'pending'
     assert batches[0]['batch_end_msg_id'] == 105  # 本批候选最大 msg_id（≤ 读取位置 107）
@@ -166,7 +169,7 @@ async def test_no_candidates_creates_zero_batch(tenant_id):
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
     await _tick([(_page(locator, [_self(103), _system_msg(104)],
-                        cursor='wb1.pos-2'), None)])
+                        cursor='wb1.pos-2'), None)], batch_created=False)
     assert _batch_rows(tenant_id, task['id']) == []
     target = _target(tenant_id, task['id'], locator)
     assert target['wb1_cursor'] == 'wb1.pos-2'
@@ -283,7 +286,7 @@ async def test_serial_monitor_reads_reconcile_hold_behind_pending_and_waiting(te
                 proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], status)
             conn.commit()
     locator = statuses['reconcile_hold']
-    read = await _tick([(_page(locator, [_peer(101)]), None)])
+    read = await _tick([(_page(locator, [_peer(101)]), None)], batch_created=False)
     read.assert_awaited_once()
     assert read.await_args.args[3]['sessions'] == [locator]
     assert [(row['status'], row['batch_end_msg_id']) for row in _batch_rows(tenant_id, task['id'])] == [

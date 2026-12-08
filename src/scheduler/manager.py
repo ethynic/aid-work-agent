@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 
 from loguru import logger
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -1518,7 +1519,8 @@ class ScheduledTaskManager:
         try:
             asyncio.set_event_loop(loop)
             from src.wecom_conversation.proxy_monitor import run_tick
-            loop.run_until_complete(run_tick(group_key))
+            if loop.run_until_complete(run_tick(group_key)):
+                self._wake_wecom_proxy_dispatch(group_key)
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
         finally:
@@ -1526,6 +1528,22 @@ class ScheduledTaskManager:
                 loop.close()
             except Exception:
                 pass
+
+    def _wake_wecom_proxy_dispatch(self, group_key):
+        """监控完成并释放组锁后，提前同组现有派发任务。"""
+        scheduler = self._scheduler
+        if scheduler is None:
+            return
+        job = scheduler.get_job('job_system_wecom_proxy_dispatch:' + ':'.join(group_key))
+        if job is None:
+            return
+        next_run_time = job.next_run_time
+        now = datetime.now(scheduler.timezone)
+        if next_run_time is not None and next_run_time > now:
+            try:
+                job.modify(next_run_time=now)
+            except JobLookupError:
+                pass  # 设备组登记可能已经注销该任务。
 
     def _run_wecom_proxy_dispatch(self, group_key):
         """单设备企微代理批次派发回调（APScheduler 后台线程执行）。

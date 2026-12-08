@@ -54,15 +54,15 @@ async def test_read_failure_retries_saved_cursor_and_answers_backlog_once(schedu
     group, auth = scheduled
     task = _start_parallel_monitor(scheduled, [_locator(3)])
     original = _target(group, task)
-    await proxy_monitor.run_tick(group)
+    assert await proxy_monitor.run_tick(group) is False  # 在途的读取还没有建批
     first = await _claim_parallel_monitor(auth)
     await _parallel_read_result(auth, first, 'wb1.partial', 101, has_more=True)
-    await proxy_monitor.run_tick(group)
+    assert await proxy_monitor.run_tick(group) is False  # 部分页尚未冻结最终读段
     await proxy_monitor.run_tick(group)
     second = await _claim_parallel_monitor(auth)
     assert second['arguments']['cursor'] == 'wb1.partial'
     await _result(auth, second, success=False, effect='none', code=code, data=data)
-    await proxy_monitor.run_tick(group)
+    assert await proxy_monitor.run_tick(group) is False
     after_failure = _target(group, task)
     for key in ('wb1_cursor', 'processed_position', 'latest_seen_msg_id', 'source_generation', 'web_session_id'):
         assert after_failure[key] == original[key]
@@ -76,7 +76,7 @@ async def test_read_failure_retries_saved_cursor_and_answers_backlog_once(schedu
     recovered = await _claim_parallel_monitor(auth)
     assert recovered['arguments']['cursor'] == original['wb1_cursor']
     await _parallel_read_result(auth, recovered, 'wb1.recovered', 101, 103)
-    await proxy_monitor.run_tick(group)
+    assert await proxy_monitor.run_tick(group) is True  # 原游标补读后已成功建批
     batch, = _batches(group, task)
     assert batch['web_session_id'] == original['web_session_id']
     assert [row['msg_id'] for row in batch['input_snapshot']['messages']] == [101, 103]
