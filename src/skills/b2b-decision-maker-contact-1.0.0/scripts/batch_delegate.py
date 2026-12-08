@@ -54,8 +54,10 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -72,6 +74,36 @@ PROBE_SCRIPT = _injected_executor("B2B_WEB_SCRAPE")
 def log(msg: str) -> None:
     """进度信息一律走 stderr，保证 stdout 只有最后一行摘要。"""
     print(msg, file=sys.stderr, flush=True)
+
+
+class ExitPacer:
+    """出口级限速：同一代理出口的相邻任务至少间隔 delay 秒再派生。
+
+    百度风控是行为级的：换出口只能分摊速率，压不住速率本身。批量脚本
+    在任务派生前按出口记账，保证每个出口的查询节奏可配（--exit-delay）。
+    """
+
+    def __init__(self, delay: float):
+        self.delay = max(0.0, float(delay))
+        self._last: dict = {}
+        self._lock = threading.Lock()
+
+    def wait(self, exit_key) -> None:
+        if not exit_key or self.delay <= 0:
+            return
+        with self._lock:
+            now = time.time()
+            last = self._last.get(exit_key, 0.0)
+            wait_s = last + self.delay - now
+            self._last[exit_key] = max(now, last + self.delay)
+        if wait_s > 0:
+            time.sleep(wait_s)
+
+
+def _baidu_proxy_list() -> list:
+    """读 WEBSEARCH_BAIDU_PROXY（与 web_search.py 同一来源），逗号分隔。"""
+    raw = os.environ.get("WEBSEARCH_BAIDU_PROXY", "")
+    return [p.strip() for p in raw.split(",") if p.strip()]
 
 
 def slugify(text: str, fallback: str = "item") -> str:
@@ -169,8 +201,15 @@ def load_search_tasks(input_path: Path):
     return tasks
 
 
-def run_one(mode: str, task: dict, out_dir: Path, args, idx: int):
-    """执行单个子任务，结果写盘；返回 (文件名, ok, 摘要, 错误)。"""
+def run_one(mode: str, task: dict, out_dir: Path, args, idx: int,
+            shard=None, pacing: "ExitPacer | None" = None):
+    """执行单个子任务，结果写盘；返回 (文件名, ok, 摘要, 错误)。
+
+    shard：本任务的代理出口分片（轮转后的 WEBSEARCH_BAIDU_PROXY 列表，
+    本任务出口排在首位）——子进程 env 注入该列表，消除 web_search.py
+    进程级 cursor 归零导致「每任务第一发 baidu 都打同一出口」的结构性
+    连击。pacing：出口级限速记账（见 ExitPacer）。
+    """
     name = f"{idx:03d}-{slugify(task.get('company') or task.get('url') or task.get('query', ''))}"
     dest = out_dir / f"{name}.json"
     if args.skip_existing and dest.exists():
@@ -210,10 +249,16 @@ def run_one(mode: str, task: dict, out_dir: Path, args, idx: int):
         cmd.append("--insecure")
 
     started = time.time()
+    cmd_env = None
+    if shard:
+        cmd_env = dict(os.environ)
+        cmd_env["WEBSEARCH_BAIDU_PROXY"] = ",".join(shard)
+    if pacing is not None:
+        pacing.wait(shard[0] if shard else None)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
-                              timeout=args.timeout)
+                              timeout=args.timeout, env=cmd_env)
     except subprocess.TimeoutExpired:
         return name, False, {}, f"timeout after {args.timeout}s"
     except OSError as e:
@@ -390,6 +435,12 @@ def main() -> int:
     common.add_argument("--timeout", type=int, default=120, help="单任务超时秒数")
     common.add_argument("--no-skip-existing", action="store_true", help="不跳过已落盘的结果（默认跳过，支持断点续跑）")
     common.add_argument("--insecure", action="store_true", help="跳过 TLS 校验（内网自签证书）")
+    common.add_argument("--no-exit-shard", action="store_true",
+                        help="search 模式关闭出口分片（默认按 WEBSEARCH_BAIDU_PROXY 任务级轮转出口，均衡各出口压力）")
+    common.add_argument("--exit-delay", type=float, default=10.0,
+                        help="同一代理出口的相邻任务最小间隔秒数（出口级限速，0=不限）")
+    common.add_argument("--max-runtime", type=int, default=540,
+                        help="单次命令运行预算秒数（0=不限）：到点停下并在 index.json 记 remaining，重发同一命令断点续跑。默认 540s，为技能命令 600s 超时预留单任务余量")
 
     p = sub.add_parser("scrape", parents=[common], help="批量巡检官网（第7+8步合并，一次拿 site_text + emails）")
     p.add_argument("--status", default="", help="只处理指定 status，逗号分隔，如 qualified,new；默认不过滤")
@@ -449,13 +500,47 @@ def main() -> int:
         return 3
 
     workers = max(1, min(3, args.workers))
-    log(f"[批量] mode={args.mode} tasks={len(tasks)} workers={workers} -> {out_dir.resolve()}")
+
+    # 出口分片（仅 search 模式）：按任务序号轮转代理出口列表，本任务出口排首位。
+    # 任务序号在断点续跑间稳定（按输入顺序），同一任务每次都落到同一出口。
+    proxies = _baidu_proxy_list()
+    shard_plan = None
+    pacing = None
+    if args.mode == "search" and not args.no_exit_shard and proxies:
+        n = len(proxies)
+        # 任务 1 落首个出口（与 web_search.py cursor 归零行为对齐），此后逐任务轮转
+        shard_plan = {i: proxies[(i - 1) % n:] + proxies[:(i - 1) % n]
+                      for i in range(1, len(tasks) + 1)}
+        if args.exit_delay > 0:
+            pacing = ExitPacer(args.exit_delay)
+        log(f"[批量] 出口分片: {n} 个出口, 出口限速 {args.exit_delay}s")
+
+    deadline = (time.time() + args.max_runtime) if args.max_runtime > 0 else None
+
+    def _budget_left() -> bool:
+        # results 非空才判预算：保证至少执行一个任务；预留 args.timeout 余量，
+        # 使整批运行时间严格 < deadline（默认 540s < 技能命令 600s 超时）
+        if deadline is None or not results:
+            return True
+        if time.time() + args.timeout > deadline:
+            return False
+        return True
+
+    log(f"[批量] mode={args.mode} tasks={len(tasks)} workers={workers} "
+        f"max_runtime={args.max_runtime}s -> {out_dir.resolve()}")
 
     results = []
     started = time.time()
+    remaining = 0
     if workers == 1:
         for i, task in enumerate(tasks, 1):
-            name, ok, summary, error = run_one(args.mode, task, out_dir, args, i)
+            if not _budget_left():
+                remaining = len(tasks) - i + 1
+                log(f"[批量] 达到运行预算，剩余 {remaining} 条未执行；重发同一命令续跑（已 ok 的自动跳过）")
+                break
+            name, ok, summary, error = run_one(args.mode, task, out_dir, args, i,
+                                               shard=shard_plan.get(i) if shard_plan else None,
+                                               pacing=pacing)
             results.append({"file": f"{name}.json", "ok": ok, "task": task,
                             "summary": summary, "error": error})
             log(f"  [{i}/{len(tasks)}] {'OK ' if ok else 'FAIL'} {name}"
@@ -463,20 +548,33 @@ def main() -> int:
             if args.delay and i < len(tasks):
                 time.sleep(args.delay)
     else:
+        queue = deque(enumerate(tasks, 1))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(run_one, args.mode, t, out_dir, args, i): (i, t)
-                       for i, t in enumerate(tasks, 1)}
-            for fut in as_completed(futures):
-                i, task = futures[fut]
-                try:
-                    name, ok, summary, error = fut.result()
-                except Exception as e:  # noqa: BLE001 - 单任务失败不拖垮整批
-                    name, ok, summary, error = f"{i:03d}-error", False, {}, str(e)
-                results.append({"file": f"{name}.json", "ok": ok, "task": task,
-                                "summary": summary, "error": error})
-                log(f"  [{i}/{len(tasks)}] {'OK ' if ok else 'FAIL'} {name}")
-                if args.delay:
-                    time.sleep(args.delay / workers)
+            inflight = {}
+            while True:
+                while (queue and len(inflight) < workers and _budget_left()):
+                    i, t = queue.popleft()
+                    fut = pool.submit(run_one, args.mode, t, out_dir, args, i,
+                                      shard=shard_plan.get(i) if shard_plan else None,
+                                      pacing=pacing)
+                    inflight[fut] = (i, t)
+                if not inflight:
+                    break
+                done, _ = wait(set(inflight), return_when=FIRST_COMPLETED)
+                for fut in done:
+                    i, task = inflight.pop(fut)
+                    try:
+                        name, ok, summary, error = fut.result()
+                    except Exception as e:  # noqa: BLE001 - 单任务失败不拖垮整批
+                        name, ok, summary, error = f"{i:03d}-error", False, {}, str(e)
+                    results.append({"file": f"{name}.json", "ok": ok, "task": task,
+                                    "summary": summary, "error": error})
+                    log(f"  [{i}/{len(tasks)}] {'OK ' if ok else 'FAIL'} {name}")
+                    if args.delay:
+                        time.sleep(args.delay / workers)
+            remaining = len(queue)
+            if remaining:
+                log(f"[批量] 达到运行预算，剩余 {remaining} 条未执行；重发同一命令续跑（已 ok 的自动跳过）")
 
     results.sort(key=lambda r: r["file"])
     ok_n = sum(1 for r in results if r["ok"])
@@ -484,7 +582,9 @@ def main() -> int:
     index = {
         "mode": args.mode,
         "region": args.region,
-        "total": len(results),
+        "total": len(tasks),
+        "processed": len(results),
+        "remaining": remaining,
         "ok": ok_n,
         "failed": len(results) - ok_n,
         "skipped": skipped_n,
@@ -505,10 +605,12 @@ def main() -> int:
     index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # stdout 唯一一行：外层智能体只需把这一行贴回，不要把几十份 JSON 灌进上下文。
-    # hits/emails/fallback 让「整批成功但零命中」在摘要里一眼可见（v3.3.7）。
-    print(f"[batch] mode={args.mode} total={len(results)} ok={ok_n} "
+    # hits/emails/fallback 让「整批成功但零命中」在摘要里一眼可见（v3.3.7）；
+    # remaining>0 表示运行预算截断，重发同一命令即可断点续跑。
+    print(f"[batch] mode={args.mode} total={len(tasks)} ok={ok_n} "
           f"failed={len(results) - ok_n} skipped={skipped_n}{extra} "
-          f"elapsed={index['elapsed_sec']}s index={index_path.resolve()}")
+          f"remaining={remaining} elapsed={index['elapsed_sec']}s "
+          f"index={index_path.resolve()}")
     return 0 if ok_n else 2
 
 

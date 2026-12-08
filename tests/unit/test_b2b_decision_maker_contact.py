@@ -5,7 +5,9 @@ export，绝对路径模式）、campaign 相对名称身份校验、email_deobf
 batch_delegate contacts 字段映射、aid_scrape_executor 分类/规范化函数。
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -498,3 +500,145 @@ class TestMultiSourceParse:
             "</body></html>"
         )
         assert self.mod.parse_detail(html, "https://www.b2b168.com/c168-124.html") is None
+
+
+class TestBatchDelegateSearchPacing:
+    """batch_delegate search 模式的出口分片 / 出口限速 / 运行预算（2026-12-08）。
+
+    用假执行器脚本记录每次被调用时的 WEBSEARCH_BAIDU_PROXY 与时间戳，
+    走真实 main() 子进程链路验证行为。
+    """
+
+    FAKE_EXECUTOR = (
+        "import json, os, sys, time\n"
+        "rec = {'proxy': os.environ.get('WEBSEARCH_BAIDU_PROXY', ''),\n"
+        "       't': time.time(), 'query': sys.argv[2]}\n"
+        "with open(os.environ['REC_FILE'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(rec) + '\\n')\n"
+        "print(json.dumps({'results': [{'title': 'hit', 'url': 'https://x.cn'}]}))\n"
+    )
+
+    def _run_batch(self, tmp_path, queries, extra_args, proxies, monkeypatch):
+        """跑一次 batch_delegate search，返回 (stdout, index, 记录列表)。"""
+        rec_file = tmp_path / "rec.jsonl"
+        executor = tmp_path / "fake_search.py"
+        executor.write_text(self.FAKE_EXECUTOR, encoding="utf-8")
+        qfile = tmp_path / "queries.txt"
+        qfile.write_text("\n".join(queries) + "\n", encoding="utf-8")
+        out_dir = tmp_path / "search"
+
+        monkeypatch.setenv("B2B_WEB_SEARCH", str(executor))
+        monkeypatch.setenv("REC_FILE", str(rec_file))
+        monkeypatch.setenv("WEBSEARCH_BAIDU_PROXY", ",".join(proxies))
+        argv = ["batch_delegate.py", "search",
+                "--input", str(qfile), "--out-dir", str(out_dir),
+                "--delay", "0"] + extra_args
+        old_argv, old_rc = sys.argv, None
+        sys.argv = argv
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            mod = _load("batch_delegate")
+            try:
+                old_rc = mod.main()
+            finally:
+                sys.argv = old_argv
+        assert old_rc is not None
+        index = json.loads((out_dir / "index.json").read_text(encoding="utf-8"))
+        recs = [json.loads(l) for l in rec_file.read_text(encoding="utf-8").splitlines()] \
+            if rec_file.exists() else []
+        return stdout_buf.getvalue(), index, recs
+
+    def test_exit_shard_rotates_proxies_per_task(self, tmp_path, monkeypatch):
+        # 2 个出口、4 条 query、串行：env 里出口列表按任务序号轮转，本任务出口排首位
+        proxies = ["http://p1:18080", "http://p2:18081"]
+        _, index, recs = self._run_batch(
+            tmp_path, ["q1", "q2", "q3", "q4"], ["--workers", "1"], proxies, monkeypatch)
+        assert index["processed"] == 4
+        firsts = [r["proxy"].split(",")[0] for r in recs]
+        assert firsts == ["http://p1:18080", "http://p2:18081"] * 2
+        # 每条 env 都保留全部出口（首位是本任务出口）
+        assert all(set(r["proxy"].split(",")) == set(proxies) for r in recs)
+
+    def test_exit_shard_disabled_by_flag(self, tmp_path, monkeypatch):
+        proxies = ["http://p1:18080", "http://p2:18081"]
+        _, _, recs = self._run_batch(
+            tmp_path, ["q1", "q2"], ["--workers", "1", "--no-exit-shard"], proxies, monkeypatch)
+        # 关闭分片时不注入覆盖，env 保持原始顺序
+        assert all(r["proxy"] == ",".join(proxies) for r in recs)
+
+    def test_exit_delay_paces_same_exit(self, tmp_path, monkeypatch):
+        # 单出口 + exit-delay 1.2s：4 个瞬时任务的相邻执行间隔 ≈1.2s。
+        # 时间戳记录在子进程内，含 python 启动耗时抖动（~20ms），留容差
+        _, _, recs = self._run_batch(
+            tmp_path, ["q1", "q2", "q3", "q4"],
+            ["--workers", "1", "--exit-delay", "1.2"], ["http://p1:18080"], monkeypatch)
+        ts = [r["t"] for r in recs]
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        assert all(g >= 1.05 for g in gaps), gaps
+
+    def test_max_runtime_budget_stops_and_reports_remaining(self, tmp_path, monkeypatch):
+        # max-runtime 预算截断：remaining>0 写进 index 与摘要行；ok 的落盘
+        executor = tmp_path / "slow_search.py"
+        executor.write_text(
+            "import json, sys, time\n"
+            "time.sleep(1.0)\n"
+            "print(json.dumps({'results': [{'title': 'hit', 'url': 'https://x.cn'}]}))\n",
+            encoding="utf-8")
+        rec_file = tmp_path / "rec2.jsonl"
+        qfile = tmp_path / "queries.txt"
+        qfile.write_text("\n".join(f"q{i}" for i in range(1, 11)) + "\n", encoding="utf-8")
+        out_dir = tmp_path / "search2"
+        monkeypatch.setenv("B2B_WEB_SEARCH", str(executor))
+        monkeypatch.setenv("REC_FILE", str(rec_file))
+        monkeypatch.delenv("WEBSEARCH_BAIDU_PROXY", raising=False)
+        sys.argv = ["batch_delegate.py", "search",
+                    "--input", str(qfile), "--out-dir", str(out_dir),
+                    "--delay", "0", "--workers", "1",
+                    "--max-runtime", "2", "--timeout", "10",
+                    "--no-exit-shard"]
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            mod = _load("batch_delegate")
+            rc = None
+            old_argv = sys.argv
+            try:
+                rc = mod.main()
+            finally:
+                sys.argv = old_argv
+        assert rc == 0
+        stdout = stdout_buf.getvalue()
+        index = json.loads((out_dir / "index.json").read_text(encoding="utf-8"))
+        assert index["processed"] >= 1
+        assert index["remaining"] > 0
+        assert index["total"] == 10
+        assert f"remaining={index['remaining']}" in stdout
+        assert index["elapsed_sec"] < 12  # 预算生效，远小于 10 任务 x 1s + 余量
+
+    def test_budget_resume_skips_ok_items(self, tmp_path, monkeypatch):
+        # 续跑：重发同一命令，已 ok 的任务被跳过（skipped 标记），只跑剩余
+        executor = tmp_path / "fast_search.py"
+        executor.write_text(self.FAKE_EXECUTOR, encoding="utf-8")
+        rec_file = tmp_path / "rec3.jsonl"
+        qfile = tmp_path / "queries.txt"
+        qfile.write_text("q1\nq2\n", encoding="utf-8")
+        out_dir = tmp_path / "search3"
+        common = ["--input", str(qfile), "--out-dir", str(out_dir),
+                  "--delay", "0", "--workers", "1", "--no-exit-shard",
+                  "--exit-delay", "0"]
+        for max_rt in ("0", "0"):
+            monkeypatch.setenv("B2B_WEB_SEARCH", str(executor))
+            monkeypatch.setenv("REC_FILE", str(rec_file))
+            monkeypatch.delenv("WEBSEARCH_BAIDU_PROXY", raising=False)
+            sys.argv = ["batch_delegate.py", "search"] + common + ["--max-runtime", max_rt]
+            with contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                mod = _load("batch_delegate")
+                old_argv = sys.argv
+                try:
+                    mod.main()
+                finally:
+                    sys.argv = old_argv
+        index = json.loads((out_dir / "index.json").read_text(encoding="utf-8"))
+        assert index["remaining"] == 0
+        assert index["skipped"] == 2  # 第二轮全部命中已 ok 落盘 -> skipped

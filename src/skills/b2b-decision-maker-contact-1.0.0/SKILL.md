@@ -15,7 +15,7 @@ description: >
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.2.1
+version: 1.2.2
 requires_tools: [web_search, web_fetch]
 init_script: lead_scout_db.py
 metadata:
@@ -125,6 +125,7 @@ metadata:
 沿用 `references/retrieval-layer.md`。要点：
 
 - **一次停等覆盖整批**：`queries.txt` 每行一条纯文本 query；scrape 复用 `leads.csv`。结果只落盘，对话里只回一行 `[batch] ...` 摘要。搜索批量加 `--workers 2`（默认串行，8 条 query 串行约 3 分钟；worker 上限 3，名录/官网会限流不宜更高）。
+- **批量搜索的风控节奏（2026-12-08 定版）**：search 模式默认启用**任务级出口分片**——按 `WEBSEARCH_BAIDU_PROXY` 把任务序号轮转到各代理出口（web_search.py 的轮换 cursor 是进程级的，批量脚本不做分片时每个任务的第一发 baidu 都会打向同一出口）；同一出口相邻任务至少间隔 `--exit-delay`（默认 10s）。单次命令有 `--max-runtime`（默认 540s）运行预算，到点优雅停下，摘要行 `remaining=N` 表示未跑完——**重发同一命令即可断点续跑**（已 ok 的自动跳过），不要把大批查询硬塞进一条命令。
 - **禁止手搓抓取循环**：不得用 `python3 -c` / urllib 内联脚本替代批量脚本逐站抓取——2026-12-04 agent2 trace（tr_runner_e50fd301）实证该模式 59 轮迭代仅出 3 家，且易触碰租户存储/源码目录防护。CN 名录挖手机一律走 `multi_source_crawl.py` / `import_closed_loop.py`。
 - **批量护栏**：停等一次，最多催一次；重查合并成一批、最多 2 轮；失败站合并一个降级批次、只降级 1 次；仍失败标 `blocked` / `needs_manual` 如实上报。
 - 宿主 `WebSearch` / `WebFetch` 豁免仅限整个 campaign 累计查询 ≤3 条，或单页人工核对。
