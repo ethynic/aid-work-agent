@@ -161,6 +161,7 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
+import { useRoute } from 'vue-router'
 import { leadScoutAPI, scoutStatusColors, type ScoutContact, type ScoutRun } from '@/api/leadScout'
 import { useLeadGenList } from '@/components/aiLeadGen/useLeadGenList'
 import { formatShortDateTime as formatDate } from '@/utils/date'
@@ -252,6 +253,10 @@ function resetFilters() {
 }
 
 onMounted(async () => {
+  // 对话回复中的跳转链接带 run_id（如 ?run_id=3）：预置批次过滤，直达最新一批导入结果
+  const route = useRoute()
+  const queryRunId = route.query.run_id
+  if (queryRunId) filters.value.run_id = String(queryRunId)
   try {
     const res = await leadScoutAPI.listRuns({ page: 1, page_size: 50 })
     runOptions.value = res.items

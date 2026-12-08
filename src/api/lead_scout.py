@@ -94,7 +94,8 @@ async def list_runs(
             cursor = conn.cursor()
             cursor.execute(
                 f"SELECT count(*) FROM bs_ai_lead_scout_runs WHERE {where}", params)
-            total = cursor.fetchone()[0]
+            # 平台默认游标为字典行（RealDictCursor），计数必须按键名取（[0] 会 KeyError）
+            total = cursor.fetchone()["count"]
             cursor.execute(f"""
                 SELECT id, campaign, label, market, business, companies_total,
                        contacts_new, contacts_skipped, validation_status, pack_dir, created_at
@@ -152,7 +153,8 @@ async def list_contacts(
             cursor = conn.cursor()
             cursor.execute(
                 f"SELECT count(*) FROM bs_ai_lead_scout_contacts WHERE {where}", params)
-            total = cursor.fetchone()[0]
+            # 平台默认游标为字典行（RealDictCursor），计数必须按键名取（[0] 会 KeyError）
+            total = cursor.fetchone()["count"]
             cursor.execute(f"""
                 SELECT id, run_id, company_name, country, city, industry,
                        contact_name, title, role_level, channel, value, phone_type,

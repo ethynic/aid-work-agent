@@ -36,7 +36,7 @@ metadata:
 - **负责人范围**：默认决策链关键人（创始人/董事长/总经理/CEO 优先，兼顾客服/运营/技术/采购负责人，每家 ≤2 人且职位不同）；用户可选「只找最高决策人」或「所有公开联系人」。
 - **采集渠道由问答/上下文决定**：邮箱、电话都可采，但**不强制每单都找全**——用户要加微信/发短信就聚焦手机号（mobile），只要邮件触达就聚焦邮箱，没明说才默认 email + call 全量。写入 `meta.channels` 与 `meta.phone_types`。电话必须区分手机/固话/400/总机（见铁律 10），不同后续动作可用号码不同。不做社媒/IM。
 - **明确不做**：不生成话术（无邮件正文/短信/电话脚本/主题行/钩子）、不分析对方企业特点（无业务综述/痛点/画像分析）、不发送任何消息、**不写 bs_ai_lead_gen_* 业务数据库**。
-- 产出终点 = `Contact Pack v1`（`contacts_ready.csv` + `contact_pack.json`），文件数据包落在租户存储，可直接打包交付给用户。
+- 产出终点 = 寻客结果**落库**（`bs_ai_lead_scout_*` 专表，跨轮去重）+ 回复中的「寻客记录」页跳转链接。`Contact Pack v1`（`contacts_ready.csv` + `contact_pack.json`）文件数据包仅留在租户存储备查（数据源与人工核对用），**不作为附件交付给用户**——用户在寻客记录页查看全部结果，无需下载文件。
 - 触达交给下游：`b2b-email-sender`（DB 链路）等；本技能不碰 SMTP、不拨号、不写 emails 表。
 - 与 `b2b-lead-research` 的关系：复用其检索纪律、官网巡检、邮箱反混淆与联系人查找路径，裁掉综述与话术链路，专注「人 + 联系方式」的快挖交付。
 
@@ -239,7 +239,7 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 
 `build` 执行内置工程规则（免打扰、推断邮箱拦截、每公司 ≤2 人、EU/EEA/UK/CA 电话同意记录、E.164 校验、缺证据拦截），把不合规坐标标成非 `ready` 并写进 `contact_pack.json.validation`。
 
-**交付终点**：`build` 成功后执行 `python scripts/lead_scout_db.py import-pack --campaign <campaign>` 落库（跨轮去重，返回 JSON 报新增/跳过已库数），然后一句话摘要（企业数 / 联系人数 / 各渠道可用联系方式数 / 校验结论）+ 数据包路径 + 下游命令。**不粘贴名单全文，不发送任何消息。**
+**交付终点**：`build` 成功后执行 `python scripts/lead_scout_db.py import-pack --campaign <campaign>` 落库（跨轮去重，返回 JSON 报新增/跳过已库数与 `record_page_url`），然后一句话摘要（企业数 / 联系人数 / 各渠道可用联系方式数 / 校验结论）+ 用 markdown 链接给出寻客记录页跳转（`[查看寻客记录](record_page_url)`，链接原样引用 import-pack 返回值，已带 run_id 批次过滤参数，新 Tab 打开）。**不粘贴名单全文，不发送任何消息，不把 CSV/JSON 文件作为附件交付**（文件数据包仅在租户存储备查）。
 
 **面向用户的话术规范**：给用户看的回复用自然语言（如「3 条号码均校验通过，可直接拨打/加微信」），**禁止**出现 ready / issues / campaign / status / 坐标 等内部术语与 `(ready 3 / issues 0)` 这类计数格式——这些术语只留在文件内容与控制台输出里。
 

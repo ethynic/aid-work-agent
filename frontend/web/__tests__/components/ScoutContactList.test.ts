@@ -14,6 +14,12 @@ const listRunsMock = vi.fn()
 const getContactDetailMock = vi.fn()
 const revealContactPhoneMock = vi.fn()
 
+// mock vue-router：routeState.query 可变，验证 URL run_id 参数预置批次过滤
+const routeState: { query: Record<string, any> } = { query: {} }
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+}))
+
 vi.mock('@/api/leadScout', () => ({
   leadScoutAPI: {
     listRuns: (...args: any[]) => listRunsMock(...args),
@@ -49,6 +55,7 @@ const contactRows = [
 describe('ScoutContactList 寻客记录页', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    routeState.query = {}
     listRunsMock.mockResolvedValue({ items: [{ id: 1, campaign: 'cn-ai-build-tour-20261204', label: '建筑旅游决策人手机号', created_at: '2026-12-04T16:41:00' }], total: 1 })
     listContactsMock.mockResolvedValue({ items: contactRows, total: 2, page: 1, page_size: 20 })
     getContactDetailMock.mockResolvedValue({
@@ -83,6 +90,15 @@ describe('ScoutContactList 寻客记录页', () => {
     await flushPromises()
     expect(revealContactPhoneMock).toHaveBeenCalledWith(11)
     expect(wrapper.text()).toContain('13911382193')
+  })
+
+  it('URL 带 run_id 参数时预置批次过滤并按 run_id 查询', async () => {
+    routeState.query = { run_id: '3', expand_menu: 'ai-lead-scout' }
+    mountList()
+    await flushPromises()
+    expect(listContactsMock).toHaveBeenCalledWith(expect.objectContaining({ run_id: '3' }))
+    // 清理：routeState 是模块级对象，还原避免影响其他用例
+    routeState.query = {}
   })
 
   it('点击详情加载证据：来源链接与页面摘录', async () => {

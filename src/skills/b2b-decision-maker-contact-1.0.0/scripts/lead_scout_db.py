@@ -312,6 +312,10 @@ def cmd_import_pack(args):
         "skipped_invalid": skipped_invalid,
         "new_by_status": new_by_status,
         "validation_status": validation,
+        # 租户前台「寻客记录」页跳转路径（同源根路径，markdown 链接新 Tab 打开；
+        # run_id 预置批次过滤 + expand_menu 展开侧边栏菜单），供回复话术直接引用
+        "record_page_url": (f"/t/{tenant_id}/ai-lead-scout/contacts"
+                            f"?run_id={run_id}&expand_menu=ai-lead-scout"),
     }
     print(json.dumps(result, ensure_ascii=False))
     print(f"[lead-scout-db] imported run_id={run_id} companies={companies_total} "
