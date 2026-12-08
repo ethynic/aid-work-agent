@@ -62,6 +62,12 @@ export default {
   "empty": {
     "noContacts": "暂无寻客记录，去对话里让 AI 寻客助手挖一批联系方式吧"
   },
+  "export": {
+    "button": "导出",
+    "exporting": "导出中…",
+    "failed": "导出失败，请稍后重试",
+    "filename": "寻客记录.xlsx"
+  },
   "detail": {
     "title": "坐标详情",
     "basicInfo": "基本信息",

@@ -91,8 +91,14 @@ export function triggerNativeDownload(url: string, filename?: string): void {
  * @param downloadPath 含 /api 前缀的完整下载路径，
  *   如 `/api/knowledge/documents/3587/download`（对应签发端点为
  *   `POST /api/knowledge/documents/3587/download_ticket`）
+ * @param params 附加查询参数（随下载 URL 传递，如导出筛选条件；票据只绑定路径，
+ *   不含 query，签发端点无需感知）
  */
-export async function downloadViaTicket(downloadPath: string, filename?: string): Promise<void> {
+export async function downloadViaTicket(
+  downloadPath: string,
+  filename?: string,
+  params?: Record<string, string>
+): Promise<void> {
   const resp = await fetch(`${API_ROOT}${downloadPath}_ticket`, {
     method: 'POST',
     headers: { ...getAuthHeader() }
@@ -103,5 +109,6 @@ export async function downloadViaTicket(downloadPath: string, filename?: string)
   }
   const { ticket } = await resp.json()
   if (!ticket) throw new Error('获取下载票据失败')
-  triggerNativeDownload(`${API_ROOT}${downloadPath}?ticket=${encodeURIComponent(ticket)}`, filename)
+  const search = new URLSearchParams({ ticket, ...(params || {}) })
+  triggerNativeDownload(`${API_ROOT}${downloadPath}?${search.toString()}`, filename)
 }

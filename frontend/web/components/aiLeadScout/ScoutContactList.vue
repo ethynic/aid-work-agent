@@ -17,6 +17,14 @@
       </BaseSelect>
       <BaseInput v-model="keyword" :placeholder="$t('leadScout.filter.keywordPlaceholder')" size="sm" class="w-56" @keyup.enter="handleSearch(keyword)" />
       <div class="flex-1" />
+      <!-- 导出：按当前筛选条件全量导出 xlsx（流式生成不设上限），原生直链下载 -->
+      <BaseButton size="sm" intent="secondary" :disabled="exporting" @click="exportLeads">
+        <span
+          v-if="exporting"
+          class="inline-block w-3 h-3 mr-1 border-2 border-current border-t-transparent rounded-full animate-spin align-[-2px]"
+        ></span>
+        {{ exporting ? $t('leadScout.export.exporting') : $t('leadScout.export.button') }}
+      </BaseButton>
       <BaseButton size="sm" @click="handleSearch(keyword)">{{ $t('leadScout.filter.query') }}</BaseButton>
       <BaseButton size="sm" intent="secondary" @click="resetFilters">{{ $t('leadScout.filter.reset') }}</BaseButton>
     </div>
@@ -162,6 +170,7 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 import { useRoute } from 'vue-router'
+import { downloadViaTicket } from '@/utils/download'
 import { leadScoutAPI, scoutStatusColors, type ScoutContact, type ScoutRun } from '@/api/leadScout'
 import { useLeadGenList } from '@/components/aiLeadGen/useLeadGenList'
 import { formatShortDateTime as formatDate } from '@/utils/date'
@@ -250,6 +259,26 @@ function resetFilters() {
   filters.value = { run_id: '', channel: '', status: '' }
   keyword.value = ''
   handleSearch('')
+}
+
+// 导出（防重复提交守卫：票据换签 + 原生下载全链路期间禁点）
+const exporting = ref(false)
+async function exportLeads() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const params: Record<string, string> = {}
+    if (filters.value.run_id) params.run_id = filters.value.run_id
+    if (filters.value.channel) params.channel = filters.value.channel
+    if (filters.value.status) params.status = filters.value.status
+    if (keyword.value) params.keyword = keyword.value
+    await downloadViaTicket('/api/lead-scout/contacts/export', t('leadScout.export.filename'), params)
+  } catch (e: any) {
+    console.error('前端日志：寻客记录导出失败', e)
+    alert(e?.message || t('leadScout.export.failed'))
+  } finally {
+    exporting.value = false
+  }
 }
 
 onMounted(async () => {

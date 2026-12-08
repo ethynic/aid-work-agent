@@ -46,6 +46,7 @@ _TICKET_DOWNLOAD_PATHS = re.compile(
     r"|saas/tenant/config-file/[^/]+"
     r"|v1/travel-quote/(vehicles|meals|guides|fees|seasons|kb/attractions|kb/hotels)/export"
     r"|v1/travel-quote/import/template"
+    r"|lead-scout/contacts/export"
     r")$"
 )
 

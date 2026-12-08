@@ -59,6 +59,12 @@ export default {
   "empty": {
     "noContacts": "No scout records yet. Ask the AI Lead Scout agent in chat to dig up contacts."
   },
+  "export": {
+    "button": "Export",
+    "exporting": "Exporting…",
+    "failed": "Export failed. Please try again later.",
+    "filename": "scout-records.xlsx"
+  },
   "detail": {
     "title": "Contact detail",
     "basicInfo": "Basic info",

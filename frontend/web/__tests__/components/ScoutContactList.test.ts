@@ -37,6 +37,11 @@ vi.mock('@/utils/date', () => ({
   formatShortDateTime: (v?: string) => (v ? v.slice(0, 10) : '-'),
 }))
 
+const downloadViaTicketMock = vi.fn()
+vi.mock('@/utils/download', () => ({
+  downloadViaTicket: (...args: any[]) => downloadViaTicketMock(...args),
+}))
+
 import ScoutContactList from '@/components/aiLeadScout/ScoutContactList.vue'
 
 const contactRows = [
@@ -90,6 +95,42 @@ describe('ScoutContactList 寻客记录页', () => {
     await flushPromises()
     expect(revealContactPhoneMock).toHaveBeenCalledWith(11)
     expect(wrapper.text()).toContain('13911382193')
+  })
+
+  it('点击导出：携当前筛选条件走票据原生下载，导出中禁用按钮', async () => {
+    downloadViaTicketMock.mockResolvedValue(undefined)
+    const wrapper = mountList()
+    await flushPromises()
+    const exportBtn = wrapper.findAll('button').find(b => b.text() === '导出')
+    expect(exportBtn).toBeTruthy()
+    await exportBtn!.trigger('click')
+    await flushPromises()
+    expect(downloadViaTicketMock).toHaveBeenCalledTimes(1)
+    const [path, filename, params] = downloadViaTicketMock.mock.calls[0]
+    expect(path).toBe('/api/lead-scout/contacts/export')
+    expect(filename).toContain('xlsx')
+    expect(params).toEqual({})  // 默认筛选为空：全量导出
+  })
+
+  it('点击导出：筛选条件随下载参数传递', async () => {
+    downloadViaTicketMock.mockResolvedValue(undefined)
+    const wrapper = mountList()
+    await flushPromises()
+    // script setup 状态经 VTU 的 setup-state 代理直接改（原生 select 触发 v-model 较繁琐）
+    const vm = wrapper.vm as any
+    vm.filters.run_id = '3'
+    vm.filters.channel = 'call'
+    vm.filters.status = 'ready'
+    vm.keyword = '真空'
+    await flushPromises()
+    const exportBtn = wrapper.findAll('button').find(b => b.text() === '导出')
+    await exportBtn!.trigger('click')
+    await flushPromises()
+    expect(downloadViaTicketMock).toHaveBeenCalledWith(
+      '/api/lead-scout/contacts/export',
+      expect.any(String),
+      { run_id: '3', channel: 'call', status: 'ready', keyword: '真空' },
+    )
   })
 
   it('URL 带 run_id 参数时预置批次过滤并按 run_id 查询', async () => {

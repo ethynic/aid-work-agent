@@ -7,6 +7,7 @@ docker compose -f docker-compose.test-db.yml run --rm sql tests/integration/test
 
 import argparse
 import csv
+import io
 import json
 import uuid
 from pathlib import Path
@@ -193,6 +194,40 @@ def test_stats_and_list_companies(tenant_id, tmp_path):
     assert item["company_name"] == "公司甲"
     assert item["coordinates"] == 2 and item["ready_coordinates"] == 1
     assert item["has_mobile"] is True and item["has_email"] is True
+
+
+def test_stream_rows_to_xlsx_named_cursor(tenant_id, tmp_path):
+    """导出链路真实 PG 验证：命名游标（server-side）分批拉行 + write_only 流式写。
+
+    命名游标依赖非 autocommit 连接与池归还语义，必须真实 PG 验证（客户端游标
+    execute 即整装，测不出内存口径差异）。
+    """
+    scout_db = _load_scout_db()
+    pack = tmp_path / "pack5"
+    _write_pack(pack, [
+        {"company": "公司丙", "channel": "call", "value": "+8613900000002",
+         "phone_type": "mobile", "name": "丙总", "status": "ready",
+         "confidence": "high", "source": "directory", "source_url": "https://e.com/5",
+         "evidence": "页面证据"},
+        {"company": "公司丙", "channel": "email", "value": "c@corp.com", "name": "丙总",
+         "status": "needs_verification", "confidence": "low", "source": "official_site",
+         "source_url": "https://e.com/6", "evidence": ""},
+    ])
+    assert scout_db.cmd_import_pack(_args(str(pack), label="导出验证")) == 0
+
+    from src.api.lead_scout import _stream_rows_to_xlsx
+    buf, total = _stream_rows_to_xlsx("tenant_id = %s", [tenant_id])
+    assert total == 2
+
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()))
+    ws = wb["寻客记录"]
+    assert [c.value for c in ws[1]][:2] == ["公司", "联系人"]
+    # 明文导出（号码按入库原值导出，不掩码）与状态标签翻译
+    rows = [[c.value for c in r] for r in ws.iter_rows(min_row=2)]
+    by_row = [dict(zip([c.value for c in ws[1]], r)) for r in rows]
+    assert {r["号码/邮箱"] for r in by_row} == {"+8613900000002", "c@corp.com"}
+    assert {r["校验状态"] for r in by_row} == {"校验通过", "待核验"}
 
 
 def test_known_values_export(tenant_id, tmp_path):
