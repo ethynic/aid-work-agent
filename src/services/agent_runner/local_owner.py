@@ -48,10 +48,11 @@ class RunnerLocalLifecycle:
                 raise CheckpointFailure('LOCAL_CHILD_OWNER_MISMATCH')
             fact['checkpoint'] = state.checkpoint()
             state, control = control.parent_state, control.parent_control
-        from .wecom_device_binding import RESOURCE
-        marker = row['checkpoint']['execution'].get('resources', {}).get(RESOURCE)
-        if marker is not None:
-            state.resources[RESOURCE] = copy.deepcopy(marker)
+        from src.local_tools.product_policy import product_policies
+        resources = row['checkpoint']['execution'].get('resources', {})
+        for policy in product_policies().values():
+            if (key := policy.get('device_checkpoint_resource')) in resources:
+                state.resources[key] = copy.deepcopy(resources[key])
         self.root.envelope = copy.deepcopy(row['checkpoint'])
         self.root.revision = row['revision']
         self.root.snapshot = copy.deepcopy(row['public_snapshot'])
@@ -66,6 +67,8 @@ class RunnerLocalLifecycle:
         request = fact.get('request') or {}
         if request.get('plugin_manifest_digest') is not None:
             reference['plugin_manifest_digest'] = request['plugin_manifest_digest']
+        if request.get('operation_role') is not None:
+            reference['operation_role'] = request['operation_role']
         if (any(fact.get(key) != value for key, value in reference.items())
                 or not invocation or str(invocation.get('id')) != fact.get('invocation_id')):
             raise CheckpointFailure('LOCAL_INVOCATION_OWNER_VERIFICATION_REQUIRED')
@@ -112,8 +115,11 @@ class RunnerLocalLifecycle:
         """Check the current original owner before selecting a new operation."""
         await self.control.authorize_dispatch(self.state.profile_id)
 
-    def wecom_device_id(self):
-        from .wecom_device_binding import bound_device
+    def bound_product_device(self, provider):
+        from src.local_tools.product_policy import product_policy
+        bound_device = product_policy(provider).get('bound_device')
+        if bound_device is None:
+            return None
         return bound_device(self.root.envelope['execution'], self.root.attempt.runner_id,
             {key: getattr(self.state.identity, key) for key in
                 ('tenant_id', 'user_id', 'session_id', 'source', 'session_kind')})
@@ -122,7 +128,7 @@ class RunnerLocalLifecycle:
                               provider_key=None, deadline_at=None, authorization_epoch=None,
                               execution_lane='standard', recovery_deadline=None,
                               automatic_provider=None, recovery_key=None, declared_provider=None,
-                              plugin_manifest_digest=None):
+                              plugin_manifest_digest=None, operation_role=None):
         """New IO uses fresh permission; existing phase never picks a new device."""
         phase = self._phase(branch, ordinal)
         try:
@@ -130,7 +136,8 @@ class RunnerLocalLifecycle:
             if original is not None:
                 request = original['request']
                 if (request['tool_name'] != tool_name or request['arguments'] != arguments
-                        or request['provider_key'] != provider_key or request.get('plugin_manifest_digest') != plugin_manifest_digest):
+                        or request['provider_key'] != provider_key or request.get('plugin_manifest_digest') != plugin_manifest_digest
+                        or request.get('operation_role') != operation_role):
                     raise CheckpointFailure('LOCAL_PHASE_INTENT_CHANGED')
                 return original['invocation']
             await self.control.authorize_dispatch(self.state.profile_id)
@@ -150,6 +157,7 @@ class RunnerLocalLifecycle:
                        if recovery_deadline is not None else {}),
                     **({'automatic_provider': automatic_provider} if automatic_provider else {}),
                     **({'plugin_manifest_digest': plugin_manifest_digest} if plugin_manifest_digest is not None else {}),
+                    **({'operation_role': operation_role} if operation_role is not None else {}),
                     device_policy=lambda current, now: device_ready_error(
                         current, tool_name, now, declared_provider=declared_provider,
                         plugin_manifest_digest=plugin_manifest_digest))

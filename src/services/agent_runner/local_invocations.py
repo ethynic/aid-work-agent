@@ -106,7 +106,7 @@ class LocalInvocationRepository:
     def bind(self, attempt, revision, phase, *, device_id, tool_name, arguments,
              provider_key=None, deadline_at=None, authorization_epoch=None,
              execution_lane='standard', device_policy=None, recovery_deadline=None,
-             automatic_provider=None, recovery_key=None, plugin_manifest_digest=None):
+             automatic_provider=None, recovery_key=None, plugin_manifest_digest=None, operation_role=None):
         with self.connection_factory() as connection:
             try:
                 return self._bind(attempt, revision, phase, device_id=device_id,
@@ -114,7 +114,8 @@ class LocalInvocationRepository:
                     deadline_at=deadline_at, authorization_epoch=authorization_epoch,
                     execution_lane=execution_lane, device_policy=device_policy,
                     recovery_deadline=recovery_deadline, automatic_provider=automatic_provider,
-                    recovery_key=recovery_key, plugin_manifest_digest=plugin_manifest_digest, connection=connection)
+                    recovery_key=recovery_key, plugin_manifest_digest=plugin_manifest_digest,
+                    operation_role=operation_role, connection=connection)
             except (ResumeContinuationConflict, DeviceOperationUnresolved) as error:
                 # get_db_connection logs rollback errors while preserving the
                 # original exception. Require an explicit successful rollback
@@ -125,7 +126,7 @@ class LocalInvocationRepository:
     def _bind(self, attempt, revision, phase, *, device_id, tool_name, arguments,
               provider_key=None, deadline_at=None, authorization_epoch=None,
               execution_lane='standard', device_policy=None, recovery_deadline=None,
-              automatic_provider=None, recovery_key=None, plugin_manifest_digest=None, connection=None):
+              automatic_provider=None, recovery_key=None, plugin_manifest_digest=None, operation_role=None, connection=None):
         """Fence, insert/dedupe and associate the phase in one transaction.
 
         A slow invocation unique/device lock may consume the lease. Recheck the
@@ -156,13 +157,13 @@ class LocalInvocationRepository:
                 or fact.get('phase') not in {'dispatching', 'waiting'}):
             raise LeaseLost('LOCAL_TOOL_NOT_DISPATCHED')
 
-        from .wecom_device_binding import assert_proxy_dispatch_in_tx, bind_or_validate
-        if tool_name == 'wecom_group_poll' and (fact.get('call') or {}).get('name') != tool_name:
-            raise LeaseLost('WECOM_TASK_POLL_OWNER_MISMATCH')
-        pinned = bind_or_validate(checkpoint, row, tool_name, provider_key, device_id, arguments)
-        # wecom_proxy 行每次企微工具派发的门禁（代理任务契约 §6）：批次占用、
-        # 任务未软删、目标 active、会话限定；其他来源零开销直通
-        assert_proxy_dispatch_in_tx(cursor, row, tool_name, arguments)
+        from src.local_tools.product_policy import product_policies, product_policy
+        bind_device = product_policy(provider_key).get('bind_device')
+        pinned = bind_device(checkpoint, row, operation_role, provider_key, device_id, arguments,
+                             tool_name=tool_name, original_call=fact.get('call')) if bind_device else False
+        for policy in product_policies().values():
+            if row.get('source') in policy['trusted_sources'] and (authorize := policy.get('authorize_dispatch')):
+                authorize(cursor, row, operation_role, arguments)
 
         # A pre-existing row without its atomic checkpoint is an invariant
         # failure, never evidence that it is safe to enqueue another IO.
@@ -201,6 +202,8 @@ class LocalInvocationRepository:
                       execution_lane=execution_lane)
         if plugin_manifest_digest is not None:
             intent['plugin_manifest_digest'] = plugin_manifest_digest
+        if operation_role is not None:
+            intent['operation_role'] = operation_role
         intent_json = json.dumps(intent, sort_keys=True, separators=(',', ':'),
                                  ensure_ascii=False, allow_nan=False)
         digest = hashlib.sha256(intent_json.encode()).hexdigest()
@@ -215,6 +218,8 @@ class LocalInvocationRepository:
                          ordinal=phase.ordinal)
         if plugin_manifest_digest is not None:
             reference['plugin_manifest_digest'] = plugin_manifest_digest
+        if operation_role is not None:
+            reference['operation_role'] = operation_role
         invocation_id = create_invocation_in_tx(
             cursor, row['tenant_id'], row['user_id'], device_id, tool_name,
             arguments, row['session_id'], provider_key=provider_key,

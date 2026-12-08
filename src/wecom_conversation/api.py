@@ -32,16 +32,13 @@ def _service_error(exc: service.ConversationServiceError):
 
 
 async def _directory_device(tenant_id, user_id):
-    from src.local_tools.proxy_tool import WecomSessionDirectoryTool
-    tool = WecomSessionDirectoryTool()
+    from .operations import DIRECTORY, DeviceCall, UPGRADE_MESSAGE
+    tool = DeviceCall(DIRECTORY)
     device, error = await tool._find_ready_device(tenant_id, user_id)
     if device is None:
-        if error and '不支持企业微信操作' in error:
+        if error == UPGRADE_MESSAGE:
             return tool, None, _err(409, '当前选定设备缺少会话目录能力，请安装最新版 Runtime 和 CLI', 'TOOL_NOT_SUPPORTED')
         return tool, None, _err(409, error or '当前选定设备不可用', 'DEVICE_UNAVAILABLE')
-    capabilities = (device.get('capabilities_json') or {}).get('capabilities') or []
-    if tool.name not in capabilities:
-        return tool, None, _err(409, '当前选定设备缺少会话目录能力，请安装最新版 Runtime 和 CLI', 'TOOL_NOT_SUPPORTED')
     return tool, device, None
 
 

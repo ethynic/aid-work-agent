@@ -18,6 +18,7 @@ const apiMocks = vi.hoisted(() => ({
   getVersion: vi.fn(),
   getSections: vi.fn(),
   saveSection: vi.fn(),
+  listToolsMeta: vi.fn().mockResolvedValue({ success: true, data: [] }),
 }))
 
 vi.mock('@/api/agentDefinitions', () => ({
@@ -31,7 +32,7 @@ vi.mock('@/api/agentDefinitions', () => ({
   getVersion: apiMocks.getVersion,
   diffVersions: vi.fn(),
   rollbackSystemPrompt: vi.fn(),
-  listToolsMeta: vi.fn().mockResolvedValue({ success: true, data: [] }),
+  listToolsMeta: apiMocks.listToolsMeta,
   listSkillsMeta: vi.fn().mockResolvedValue({ success: true, data: [] }),
   listReplyStylesMeta: vi.fn().mockResolvedValue({ success: true, data: [] }),
   listRecapTasksMeta: vi.fn().mockResolvedValue({ success: true, data: { tasks: [], when_options: [] } }),
@@ -121,6 +122,38 @@ function deferred<T>() {
 
 describe('AgentDefinitionManager 本机 Runtime 插件工具', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('保存签名工具的稳定授权，并让未发现的历史授权可保留或移除', async () => {
+    const prior = 'legacy_send_name'
+    const grant = 'operation:sample:send_text'
+    apiMocks.listToolsMeta.mockResolvedValueOnce({ success: true,
+      data: [{ id: grant, name: '签名发送工具', description: '签名工具说明' }] })
+    const wrapper = await mountWithAgentSelected({ inherit: false, allowed: [prior] })
+    const option = (id: string) => wrapper.findAll('label').find(label => label.find(`[title="${id}"]`).exists())!
+      .get<HTMLInputElement>('input[type="checkbox"]')
+    expect(option(prior).element.checked).toBe(true)
+    expect(option(grant).element.checked).toBe(false)
+    await option(prior).setValue(false)
+    expect(option(prior).element.checked).toBe(false)
+    await option(prior).setValue(true)
+    await option(grant).setValue(true)
+
+    apiMocks.updateDefinition.mockResolvedValue({ success: true })
+    const save = wrapper.findAll('button').find(button => button.text() === '保存定义')!
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateDefinition).toHaveBeenLastCalledWith('emp_a', expect.objectContaining({
+      tools: expect.objectContaining({ inherit: false, allowed: [prior, grant] }),
+    }))
+
+    await option(prior).setValue(false)
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateDefinition).toHaveBeenLastCalledWith('emp_a', expect.objectContaining({
+      tools: expect.objectContaining({ inherit: false, allowed: [grant] }),
+    }))
+    wrapper.unmount()
+  })
 
   it('在两处同步勾选、保存和重开，并保留已经部署的工具配置', async () => {
     const original = {

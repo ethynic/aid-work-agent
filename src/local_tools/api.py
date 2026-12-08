@@ -8,8 +8,6 @@
 """
 
 import asyncio
-import base64
-import binascii
 import json
 import uuid as _uuid
 from datetime import datetime
@@ -17,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from src.api.auth import get_current_user
 from src.config.settings import settings
@@ -58,18 +56,6 @@ ONLINE_THRESHOLD_SECONDS = 30  # last_seen_at 距今 ≤30s 视为在线
 PROGRESS_MESSAGE_MAX_LEN = 500
 
 
-class WecomCalibrationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    image: str
-
-
-_WECOM_CALIBRATION_PROMPT = (
-    '只定位企业微信右侧聊天区顶部标题第一个字中心，以及底部大块文本输入框中心。'
-    '返回单个 JSON 对象，字段 divider_x、title_x、title_y、input_x、input_y 均为相对完整截图左上角的整数像素坐标。'
-    'divider_x 是左侧列表与右侧聊天区分界线。看不清时返回 {"error":"point_not_found"}。不要返回文字内容。'
-)
-
-
 def _http_error(status_code: int, error: str, exc: Optional[Exception] = None) -> HTTPException:
     """统一错误响应：{error, debug(sanitize 后)}"""
     detail: Dict[str, Any] = {"error": error}
@@ -78,22 +64,18 @@ def _http_error(status_code: int, error: str, exc: Optional[Exception] = None) -
     return HTTPException(status_code=status_code, detail=detail)
 
 
-_wecom_log_tasks: set = set()
+_result_callback_tasks: set = set()
 
 
-def _spawn_wecom_log_callback(row: Dict[str, Any]) -> None:
-    """企微旁路日志回调的 fire-and-forget 派发（保持强引用防 GC；回调自身不抛出）。"""
-    async def _run():
-        from src.wecom_conversation import logsink
-        await logsink.on_result_accepted(dict(row))
-
+def _spawn_result_callback(row: Dict[str, Any], callback) -> None:
+    """Dispatch an application subscriber after the accepted result is persisted."""
     try:
-        task = asyncio.create_task(_run())
-        _wecom_log_tasks.add(task)
-        task.add_done_callback(_wecom_log_tasks.discard)
+        task = asyncio.create_task(callback(dict(row)))
+        _result_callback_tasks.add(task)
+        task.add_done_callback(_result_callback_tasks.discard)
     except Exception as error:
-        logger.warning(f"后端日志：企微旁路日志回调派发失败 invocation={row.get('id')} "
-                       f"error={type(error).__name__}")
+        logger.warning('本地工具结果回调派发失败 invocation={} error={}', row.get('id'), type(error).__name__)
+
 
 
 async def _current_user_and_tenant(request: Request) -> tuple:
@@ -834,8 +816,7 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
                 ref = (invocation.get('business_ref') or {}) if invocation.get('business_kind') == 'agent_runner' else {}
                 is_plugin = (ref.get('branch') == PLUGIN_PHASE
                              or invocation.get('business_kind') in catalog.WEIXIN_SIGNED_KINDS
-                             or (invocation['tool_name'] == 'wecom_message_send' and
-                                 bool((invocation.get('arguments_json') or {}).get('mentions'))))
+                             or bool((invocation.get('business_ref') or {}).get('plugin_manifest_digest')))
                 capabilities = (invocation.get('device_capabilities') if is_plugin
                                 else device.get('capabilities_json'))
                 if not catalog.is_tool_allowed_for_device(
@@ -962,16 +943,17 @@ async def runtime_result(
         )
         if not row:
             raise _http_error(404, "invocation 不存在或 claim token 不匹配")
-        # 企微旁路日志（设计 §3.1）：原结果已接受并持久化之后的尽力异步回调，
+        # 原结果已接受并持久化之后的尽力异步回调，
         # 不进入本响应事务、不影响 ACK/Agent 结果/计费；失败允许丢失。
         # 迟到成功（原机制持久 state=unknown + _late_result）复用已有
-        # observed_invocation 可信完成视图纳入旁路登记；原 unknown 事实不改写
-        # （评审二 P1-7）。
-        if row.get("provider_key") == "wecom":
+        # observed_invocation 可信完成视图；原 unknown 事实不改写。
+        from src.local_tools.product_policy import product_policy
+        subscriber = product_policy(row.get('provider_key')).get('result_subscriber')
+        if subscriber:
             from src.local_tools.repository import observed_invocation
             view = observed_invocation(dict(row))
-            if view.get("state") == "succeeded":
-                _spawn_wecom_log_callback(view)
+            if view.get('state') == 'succeeded':
+                _spawn_result_callback(view, subscriber)
         # data_bytes：与客户端「终态已回传 data_bytes=」行比对，定位回传链路丢/裁 data（2026-09-10 排障整改）
         data_bytes = len(json.dumps(body.data).encode("utf-8")) if body.data else 0
         logger.info(
@@ -1025,79 +1007,6 @@ async def runtime_weixin_visual_locate(
     if float(tenant.get("credit_balance") or 0) <= 0:
         raise _http_error(402, "积分余额不足")
     return await weixin_visual.locate(body, device)
-
-
-@router.post("/runtime/wecom/calibrate")
-async def runtime_wecom_calibrate(
-    body: WecomCalibrationRequest, device: Dict = Depends(_require_device)
-):
-    """用已配对设备身份为企微双点标定定位；不接收任意模型或对话。"""
-    prefix = "data:image/png;base64,"
-    if not body.image.startswith(prefix):
-        raise _http_error(400, "标定截图必须是本地 PNG 数据")
-    encoded = body.image[len(prefix):]
-    if len(encoded) > 14_000_000:
-        raise _http_error(413, "标定截图过大")
-    try:
-        screenshot = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        raise _http_error(400, "标定截图不是有效 PNG 数据") from None
-    if not screenshot.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise _http_error(400, "标定截图不是有效 PNG 数据")
-    if len(screenshot) > 10 * 1024 * 1024:
-        raise _http_error(413, "标定截图过大")
-
-    tenant_id, user_id = device["tenant_id"], device["user_id"]
-    tenant, user = await asyncio.gather(
-        asyncio.to_thread(TenantDB.get_by_id, tenant_id),
-        asyncio.to_thread(UserDB.get_by_id, user_id),
-    )
-    if not tenant or tenant.get("status") != "active":
-        raise _http_error(403, "设备租户不存在或已停用")
-    if (not user or user.get("status") != "active"
-            or user.get("role") != "platform_admin" and user.get("tenant_id") != tenant_id):
-        raise _http_error(403, "设备用户不存在、已停用或不属于当前租户")
-    if float(tenant.get("credit_balance") or 0) <= 0:
-        raise _http_error(402, "积分余额不足")
-
-    from src.api.client_routes import _get_model_gateway
-
-    gateway = await asyncio.to_thread(_get_model_gateway, "GLM-5.3-Flash")
-    try:
-        response = await gateway.chat(
-            messages=[
-                {"role": "system", "content": _WECOM_CALIBRATION_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "按截图原像素给出两个中心坐标；不要缩放。"},
-                    {"type": "image_url", "image_url": {"url": body.image}},
-                ]},
-            ],
-            temperature=0,
-            max_tokens=4000,
-            response_format=None,
-            reasoning_effort="max",
-        )
-    except Exception as error:
-        logger.opt(exception=True).error(
-            f"后端日志：企微双点标定模型调用失败 device={device['id']} error={type(error).__name__}"
-        )
-        raise _http_error(502, "企微双点标定模型调用失败") from None
-
-    usage = response.get("usage") or {}
-    model = response.get("model") or gateway.get_model_name()
-    provider = response.get("provider") or gateway.get_provider_name()
-    billing = await asyncio.to_thread(
-        ClientUsageLogDB.record_llm_usage,
-        tenant_id=tenant_id,
-        binding_id="wecom-local-runtime",
-        model=model,
-        provider=provider,
-        usage=usage,
-        stage="wecom-title-coordinate",
-        detail={"device_id": str(device["id"])},
-    )
-    return {"content": response.get("content", ""), "model": model,
-            "provider": provider, "usage": usage, "billing": billing}
 
 
 @router.post("/runtime/resume/evaluate")

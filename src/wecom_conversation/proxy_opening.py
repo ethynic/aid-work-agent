@@ -7,15 +7,14 @@ from loguru import logger
 
 from src.db.database import get_db_connection
 from src.local_tools import repository
-from src.local_tools.proxy_tool import WecomMessageSendTool
-from src.local_tools.wecom_send_status import SendStatusScopeError, original_scope
+from src.wecom_conversation.wecom_send_status import SendStatusScopeError, original_scope
 
 from . import proxy_send_recovery, proxy_tasks
 from .scheduled_sends import group_has_turn_in_tx
 
-SEND_TOOL = 'wecom_message_send'
+from .operations import RECONCILE, RECONCILIATION_KIND, SEND_TEXT, DeviceCall, enqueue_in_tx
+
 SEND_KIND = 'wecom_proxy_opening'
-RECONCILE_TOOL = 'wecom_send_status'
 SCOPE_REJECTED = 'WECOM_SEND_SCOPE_INVALID'
 
 
@@ -109,7 +108,7 @@ def _bind(row, *, reconcile=False):
             repository.lock_operation_admission(cursor, tenant_id)
             scope = original_scope(cursor, tenant_id, user_id, target['web_session_id'],
                                    str(target['opening_send_invocation_id']), device_id=str(task['device_id']))
-            tool_name, kind = RECONCILE_TOOL, RECONCILE_TOOL
+            role, kind = RECONCILE, RECONCILIATION_KIND
             arguments = {'receipt_id': scope['receipt_id']}
             binding = {'version': 1, 'send_invocation_id': scope['send_invocation_id']}
         else:
@@ -120,15 +119,15 @@ def _bind(row, *, reconcile=False):
                                 AND {proxy_tasks.OPENING_BLOCKS_GROUP_SQL}''', (target['id'],))
             if cursor.fetchone() is None:
                 return False
-            tool_name, kind = SEND_TOOL, SEND_KIND
+            role, kind = SEND_TEXT, SEND_KIND
             arguments = {'session': target['session'], 'text': task['opening_message']}
             binding = {'version': 1, 'task_id': task['id'], 'target_id': target['id']}
         key = f'proxy-opening:{target["id"]}'
         if target['opening_send_retry_count']:
             key += f':{target["opening_send_retry_count"]}'
-        invocation_id = repository.create_invocation_in_tx(
-            cursor, tenant_id, user_id, str(task['device_id']), tool_name, arguments,
-            target['web_session_id'], provider_key='wecom', business_kind=kind,
+        invocation_id = enqueue_in_tx(
+            cursor, tenant_id, user_id, str(task['device_id']), role, arguments,
+            target['web_session_id'], business_kind=kind,
             business_ref=binding, dedupe_key=key, verify_binding=True)
         if reconcile:
             cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET opening_send_reconcile_id=%s
@@ -150,7 +149,7 @@ def _expire_unclaimed(invocation):
             '''UPDATE local_tool_invocations SET state='expired',effect='none',finished_at=NOW()
                 WHERE id=%s AND tenant_id=%s AND state='queued'
                   AND created_at<=NOW()-(%s*INTERVAL '1 second')''',
-            (invocation['id'], invocation['tenant_id'], WecomMessageSendTool.timeout_seconds))
+            (invocation['id'], invocation['tenant_id'], DeviceCall(SEND_TEXT).timeout_seconds))
         changed = cursor.rowcount
         conn.commit()
     return changed
@@ -238,14 +237,11 @@ async def run_tick(key, *, runner_busy, rows=None):
         if runner_busy:
             return True
         tenant_id, user_id = row['tenant_id'], row['user_id']
-        _, error = await proxy_api._task_device(tenant_id, user_id, row['device_id'], (SEND_TOOL,))
+        _, error = await proxy_api._task_device(tenant_id, user_id, row['device_id'], (SEND_TEXT,))
         code = None
-        tool = WecomMessageSendTool()
         if error is not None:
             from .proxy_dispatcher import proxy_monitor_error_parts
             code, _ = proxy_monitor_error_parts(error)
-        elif tool._tool_credit_price() > 0 and await tool._tenant_credit_blocked(tenant_id):
-            code = 'NO_CREDIT'
         else:
             try:
                 await asyncio.to_thread(_bind, row)
@@ -254,6 +250,9 @@ async def run_tick(key, *, runner_busy, rows=None):
                 return True
             except repository.DeviceOperationUnresolved as exc:
                 code = str(exc)
+        if code in ('PROXY_CAPABILITY_MISSING', 'LOCAL_DEVICE_UNSUPPORTED',
+                    'LOCAL_DEVICE_NOT_SELECTED', 'LOCAL_DEVICE_PLUGIN_CHANGED'):
+            return True  # No invocation was created. Keep the original opening send queued.
         failure = 'failed' if row['opening_send_retry_count'] else 'unknown'
         if code and not await asyncio.to_thread(_finish, row, 'pending', failure, code):
             return True

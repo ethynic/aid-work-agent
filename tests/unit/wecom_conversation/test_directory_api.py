@@ -25,9 +25,9 @@ class Request:
 async def test_old_selected_device_without_directory_capability_does_not_enqueue():
     device = {'id': 'device-1', 'capabilities_json': {'providers': ['wecom'],
                                                      'capabilities': ['wecom_read_session']}}
-    with patch('src.local_tools.proxy_tool.WecomSessionDirectoryTool._find_ready_device',
-               return_value=(device, None)), \
-         patch('src.local_tools.proxy_tool.WecomSessionDirectoryTool._dispatch_and_wait') as dispatch, \
+    with patch('src.wecom_conversation.operations.DeviceCall._find_ready_device',
+               return_value=(None, __import__('src.wecom_conversation.operations', fromlist=['UPGRADE_MESSAGE']).UPGRADE_MESSAGE)), \
+         patch('src.wecom_conversation.operations.DeviceCall._dispatch_and_wait') as dispatch, \
          patch.object(api, '_err', lambda status, message, code: {'code': code}):
         _, selected, error = await api._directory_device('tenant-1', 'user-1')
     assert selected is None and error == {'code': 'TOOL_NOT_SUPPORTED'}

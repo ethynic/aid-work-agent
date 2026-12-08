@@ -16,9 +16,7 @@ from loguru import logger
 
 from . import archive
 
-READ_TOOLS = {'wecom_read_session', 'wecom_read_sessions'}
-SEND_TOOL = 'wecom_message_send'
-SEND_STATUS_TOOL = 'wecom_send_status'
+from .operations import PROVIDER, READ_MANY, READ_ONE, READ_OPERATIONS, RECONCILE, SEND_TEXT, invocation_role
 
 
 def _open_connection():
@@ -104,7 +102,7 @@ def _register_read_targets(row, data, arguments):
         return
     if row.get('business_kind') != 'agent_runner':
         return
-    if row.get('tool_name') == 'wecom_read_session':
+    if invocation_role(row) == READ_ONE:
         requested = arguments.get('session')
         if isinstance(requested, str) and requested.startswith('ws1.') and requested != data.get('session'):
             return
@@ -226,13 +224,12 @@ async def _handle_send_status(row):
         with _open_connection() as connection:
             cursor = connection.cursor()
             cursor.execute(
-                '''SELECT id::text, tenant_id, user_id, device_id, state, result_json
-                   FROM local_tool_invocations
+                '''SELECT * FROM local_tool_invocations
                    WHERE id=%s AND tenant_id=%s AND user_id=%s
-                     AND tool_name='wecom_message_send' AND provider_key='wecom' LIMIT 1''',
+                     AND provider_key='wecom' LIMIT 1''',
                 (original_id, row['tenant_id'], row['user_id']))
             original = cursor.fetchone()
-            if original is None:
+            if original is None or invocation_role(original) != SEND_TEXT:
                 return None, False, None, None
             # 迟到成功视图（评审二 P1-7）：原发送可能仍为 unknown 但 _late_result
             # 已含有效 session/observed_chat；保持持久事实，仅读可信完成视图。
@@ -282,12 +279,18 @@ async def on_result_accepted(row):
         row = observed_invocation(dict(row))
         if row.get('provider_key') != 'wecom' or row.get('state') != 'succeeded':
             return
-        tool = row.get('tool_name')
-        if tool in READ_TOOLS:
-            await _handle_read(row)
-        elif tool == SEND_TOOL:
+        role = invocation_role(row)
+        if role in READ_OPERATIONS:
+            if role == READ_MANY and row.get('business_kind') == 'wecom_proxy_monitor_read':
+                from .monitor_wake import publish_inbound_receipt
+
+                await asyncio.gather(
+                    _handle_read(row), publish_inbound_receipt(row, _data_of(row), _arguments_of(row)))
+            else:
+                await _handle_read(row)
+        elif role == SEND_TEXT:
             await _handle_send(row)
-        elif tool == SEND_STATUS_TOOL:
+        elif role == RECONCILE:
             await _handle_send_status(row)
     except Exception as error:
         logger.opt(exception=True).warning(

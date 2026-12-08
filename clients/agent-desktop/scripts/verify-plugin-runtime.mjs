@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export const WECOM_BUSINESS_TOOLS = ['wecom_read_session', 'wecom_read_sessions', 'wecom_message_send', 'wecom_session_directory']
 const providerIds = {
   boss: 'ai.aidwork.boss-recruiting', wecom: 'ai.aidwork.wecom',
   weixin: 'ai.aidwork.weixin', browser: 'ai.aidwork.browser',
@@ -29,12 +28,12 @@ export async function verifyPluginRuntime(resources, packagePath, provider = 'we
   if (verified.manifest.provider_id !== providerIds[provider]) throw new Error(`Expected a ${provider} plugin`)
   const report = { result: `${provider.toUpperCase()}_TARGET_RUNTIME_PASS`, resources: runtime, runtimeVersion, hostVersion, coreVersion: version, providerVersion: verified.manifest.provider_version, publisher: verified.envelope.publisher_key_id }
   if (provider === 'wecom') {
-    const { getProviderManifest } = await import(pathToFileURL(join(core, 'dist/legacy/providers.js')).href)
-    const allowed = getProviderManifest('wecom')?.tools ?? []
-    const packaged = verified.manifest.tools.map(tool => typeof tool === 'string' ? tool : tool.name)
-    const missing = WECOM_BUSINESS_TOOLS.filter(tool => !allowed.includes(tool) || !packaged.includes(tool))
-    if (missing.length) throw new Error(`Target Runtime/plugin lacks business tools: ${missing.join(', ')}`)
-    report.tools = WECOM_BUSINESS_TOOLS
+    if (!verified.declaration) throw new Error('WeCom plugin lacks a valid signed tool declaration')
+    const { deriveProviderManifest } = await import(pathToFileURL(join(core, 'dist/legacy/providers.js')).href)
+    const allowed = deriveProviderManifest(verified.manifest).tools
+    const declared = verified.declaration.tools.map(tool => tool.name)
+    if (declared.some(name => !allowed.includes(name))) throw new Error('Target Runtime rejects a signed WeCom tool')
+    report.tools = [...allowed]
   }
   return report
 }

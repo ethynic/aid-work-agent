@@ -53,6 +53,8 @@ async def original_invocation(proxy, operation, device, arguments, *, plugin_man
     elif plugin_manifest_digest is not None:
         options['declared_provider'] = provider
         options['plugin_manifest_digest'] = plugin_manifest_digest
+    if role := getattr(proxy, 'operation_role', None):
+        options['operation_role'] = role
     if operation.branch == 'main' and operation.ordinal == 0 and enabled(operation.owner, provider):
         options['automatic_provider'] = provider
     return await operation.owner.bind_invocation(branch=operation.branch,

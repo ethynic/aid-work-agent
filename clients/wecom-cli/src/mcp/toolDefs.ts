@@ -27,6 +27,16 @@ export interface WecomToolDef {
   /** 中文标题 */
   title: string
   description: string
+  /** Presence opts in to signed Runtime dispatch. */
+  runtime?: {
+    parallel?: true
+    operation?: string
+    agent?: {
+      aliases?: readonly string[]
+      description: string
+      input: (shape: WecomToolDef['zodShape']) => Record<string, z.ZodTypeAny>
+    }
+  }
   /** registerTool 的 zod raw shape */
   zodShape: Record<string, z.ZodTypeAny>
   annotations: {
@@ -38,8 +48,14 @@ export interface WecomToolDef {
   }
 }
 
+const sessionField = z.string().min(1).max(2048).describe('读取结果返回的稳定会话标识；首次可用完整名称')
+const readLimit = z.number().int().min(1)
+const readCursor = z.string().min(1)
+const directoryQuery = z.string().max(100)
+
 export const TOOL_DEFS: WecomToolDef[] = [
   {
+    runtime: { operation: 'inspect_client' },
     name: 'wecom_probe',
     title: '企业微信环境探测',
     description:
@@ -80,6 +96,21 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信进入会话', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    runtime: {
+      operation: 'send_text',
+      agent: {
+        aliases: ['wecom_message_send'],
+        description:
+          '向一个单聊或群发送文本。群成员明确要求「@我」或「艾特我」时，必须把该条入站消息的sender_id原样填入mentions数组的user_id。' +
+          '群聊中明确回复或提醒一位或多位成员时，逐人从原群读取结果取得真实sender_id或个人提及user_id，填入mentions数组。' +
+          'user_id保留十进制字符串，无法确认时先核对身份，不根据昵称猜ID。text只写正文，邮箱、引用及普通@原样保留。' +
+          '单聊或普通群发省略mentions或传空数组。插件不支持提及时整条未发，勿降级重发。' +
+          'session优先原样使用读取返回的稳定会话标识。只有会话名称时，若目录工具可用，先用search核对完整名称及唯一性。' +
+          '用户授权范围继续适用。遇到发送结果未知，等待只读对账，勿重发同一条；其他独立会话可以继续。' +
+          '客户端记录确认表示本机已记录，不代表对方已收到或已读。',
+        input: ({ text, mentions }) => ({ session: sessionField, text: text!, mentions: mentions! }),
+      },
+    },
     name: 'wecom_message_send',
     title: '企业微信发送文本消息',
     description:
@@ -101,7 +132,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
       '本地库基线可用时，发送前保存加密凭据；结果或错误data.receipt_id供wecom_send_status只读对账，' +
       '不能因unknown再次调用发送。无receipt_id时须人工核对，不猜测凭据。',
     zodShape: {
-      session: z.string().min(1).max(2048).optional().describe('会话完整名称或读取返回的稳定session标识；与旧目标参数互斥'),
+      session: sessionField.optional().describe('会话完整名称或读取返回的稳定session标识；与旧目标参数互斥'),
       target_ref: z.string().min(1).optional().describe('发送目标句柄（wecom_chat_search 返回的 target_ref；与 target_name 二选一）'),
       target_name: z.string().min(1).max(100).optional().describe('直达模式：按会话名（联系人/群名，可含 @微信 后缀）定位目标，内部自动 search 并做身份校验（同名多候选无法消歧返回 TARGET_AMBIGUOUS）；与 target_ref 二选一'),
       subtitle: z.string().max(100).optional().describe('直达模式可选消歧副标题（同名多候选时收紧匹配，如「微信联系人」）；仅 target_name 模式生效'),
@@ -114,6 +145,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信发送文本消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
+    runtime: { operation: 'reconcile_send' },
     name: 'wecom_send_status',
     title: '企业微信发送结果对账',
     description:
@@ -128,6 +160,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信发送结果对账', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: { operation: 'send_image' },
     name: 'wecom_send_image',
     title: '企业微信发送图片消息',
     description:
@@ -148,6 +181,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信发送图片消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
+    runtime: { operation: 'send_file' },
     name: 'wecom_send_file',
     title: '企业微信发送文件消息',
     description:
@@ -168,6 +202,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信发送文件消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
+    runtime: {},
     name: 'wecom_unread_list',
     title: '企业微信未读/待回复会话快照',
     description:
@@ -186,6 +221,23 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信未读/待回复会话快照', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: {
+      operation: 'read_one',
+      parallel: true,
+      agent: {
+        aliases: ['wecom_read_session', 'wecom_unread_list', 'wecom_group_poll'],
+        description:
+          '从本机数据库读取一个单聊或群，无需进入企微界面。首次可用完整名称；若目录工具可用，先核对唯一性。' +
+          '后续用结果稳定session，原样传cursor读取增量，has_more时先排空。日期模式仅使用稳定session；' +
+          'timezone缺省Asia/Shanghai，每页默认100条，include_context可带该日零点前背景，续页继承原范围。' +
+          '首次历史只作上下文；监听处理后续新消息。根据sender_id/name/sender_platform和上下文决定回复，unknown不猜。' +
+          '需理解附件内容时以原msg_id指定attachment，图片按实际图像回答，文本按next_offset分段，不推进聊天游标。',
+        input: ({ attachment, date, timezone, include_context }) => ({
+          session: sessionField, cursor: readCursor.max(16384).optional().describe('原样回传该会话游标，首次省略'),
+          limit: readLimit.max(100).optional().describe('本批最多消息数，has_more时继续读取'), attachment: attachment!, date: date!, timezone: timezone!, include_context: include_context!,
+        }),
+      },
+    },
     name: 'wecom_read_session',
     title: '企业微信读取会话消息',
     description:
@@ -199,7 +251,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
       '旧目标参数也只使用已验证企业微信版本的本地库，默认最近100条；精确时间、消息ID和增量cursor，不切换会话或清角标，非文本占位。' +
       '本地库不可用时明确报错，不读取 UI 或 OCR；cursor绑定账号/会话/数据库代际。旧无账号ref拒绝，请重新搜索或使用target_name。',
     zodShape: {
-      session: z.string().min(1).max(2048).optional().describe('会话完整名称或读取返回的稳定session；与旧target参数互斥'),
+      session: sessionField.optional().describe('会话完整名称或读取返回的稳定session；与旧target参数互斥'),
       attachment: z.object({
         message_id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
         offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -212,20 +264,31 @@ export const TOOL_DEFS: WecomToolDef[] = [
       target_ref: z.string().min(1).optional().describe('目标句柄（wecom_chat_search 返回的 target_ref；与 target_name 二选一）'),
       target_name: z.string().min(1).max(100).optional().describe('按会话名定位（可含@微信后缀）；本地库精确匹配并消歧，歧义返回TARGET_AMBIGUOUS；与target_ref二选一'),
       channel: z.enum(['local-db', 'ui']).optional().describe('仅 local-db 可用；旧 ui 值会明确报 VERSION_UNSUPPORTED'),
-      limit: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional().describe('本地库最多返回条数，默认100；日期模式每页默认100条、上限100（超出会被服务端拒绝）'),
-      cursor: z.string().min(1).optional().describe('上次本地库返回的增量游标；绑定账号、会话和代际。日期模式返回独立日期游标（wd1），续页原样回传'),
+      limit: readLimit.max(Number.MAX_SAFE_INTEGER).optional().describe('本地库最多返回条数，默认100；日期模式每页默认100条、上限100（超出会被服务端拒绝）'),
+      cursor: readCursor.optional().describe('上次本地库返回的增量游标；绑定账号、会话和代际。日期模式返回独立日期游标（wd1），续页原样回传'),
       max_pages: z.number().int().min(1).max(10).optional().describe('旧 UI 参数，已停用；请使用 limit'),
       since_days: z.number().int().min(1).optional().describe('本地库按精确发送时间过滤最近N天'),
     },
     annotations: { title: '企业微信读取会话消息', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    runtime: {
+      operation: 'directory',
+      agent: {
+        description:
+          '只读本地会话目录。用户给出名称时，按原名称搜索以核对完整名称和唯一性。' +
+          'type默认any以跨联系人和群聊判断重名。返回match_count、same_name和candidates；唯一匹配才用候选的完整名称读取或发送。' +
+          '零匹配显示实际候选请用户确认；多个不同名称请用户选择，同名无法区分则请用户备注或重命名。' +
+          '目录结果本身不构成发送授权。',
+        input: ({ type, limit }) => ({ mode: z.literal('search'), query: directoryQuery.min(1), type: type!, limit: limit! }),
+      },
+    },
     name: 'wecom_session_directory',
     title: '企业微信会话目录',
     description: '只读本地会话目录：页面列表、预览、核验及按联系人/群名搜索；不推进监控游标。',
     zodShape: {
       mode: z.enum(['list', 'preview', 'resolve', 'search']),
-      query: z.string().max(100).optional(),
+      query: directoryQuery.optional(),
       type: z.enum(['contact', 'group', 'any']).optional(),
       cursor: z.string().max(4096).optional(),
       limit: z.number().int().min(1).max(50).optional(),
@@ -235,6 +298,18 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信会话目录', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: {
+      operation: 'read_many',
+      parallel: true,
+      agent: {
+        aliases: ['wecom_read_sessions', 'wecom_unread_list', 'wecom_group_poll', 'wecom_read_session'],
+        description:
+          '从本机数据库批量读取单聊和群聊，以及pending_sessions待回复候选。根据上下文、sender_platform及已处理msg_id判断是否应答；' +
+          '群同事最后发言不清空客户候选。首次baseline=true为历史上下文，监听处理后续消息。' +
+          '原样保存并回传cursor。has_more时先排空再休眠；单个会话failed时其他会话可继续。',
+        input: ({ sessions, cursor, limit }) => ({ sessions: sessions!, cursor: cursor!, limit: limit! }),
+      },
+    },
     name: 'wecom_read_sessions',
     title: '企业微信批量读取与待回复候选',
     description: '从本机DB批量读取单聊/群消息并单列pending_sessions候选；不依赖未读角标，不搜索或切换窗口。' +
@@ -303,6 +378,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信本地库群消息时间线', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: { operation: 'poll_group' },
     name: 'wecom_group_poll', title: '企业微信群增量轮询',
     description: '只读本机已同步的完整群名。首次context_messages仅供上下文、new_messages为空；以后原样回传各群cursor读取增量。' +
       'has_more时先排空，再用agent_sleep休眠；独立游标不消费共享watch水位。结构化mentions结合self_user_id判断@本人。' +
@@ -314,6 +390,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信群增量轮询', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: { operation: 'inspect_setup' },
     name: 'wecom_config_doctor', title: '企业微信配置检查',
     description:
       '受信配置流程专用本机诊断（不属模型业务工具）：执行基础环境门禁（Windows 平台/交互桌面会话/PowerShell/artifact 目录）' +
@@ -326,6 +403,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
     annotations: { title: '企业微信配置检查', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    runtime: { operation: 'apply_setup' },
     name: 'wecom_config_calibrate', title: '企业微信坐标标定',
     description:
       '受信配置流程专用本机坐标标定（写动作）：先经本地库身份预核（当前账号与本人显示名确认，失败返回 IDENTITY_UNCONFIRMED），' +

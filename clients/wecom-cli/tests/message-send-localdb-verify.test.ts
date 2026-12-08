@@ -12,9 +12,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createWecomMessageSendOperation } from '../src/operations/messageSend.js'
 import { CancelledError, CodedOperationError, type OpContext } from '../src/operations/types.js'
@@ -876,7 +876,12 @@ test('checkpoint处取消或进度回调失败：驱动零调用，原凭据失�
 })
 
 test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同文不使旧凭据确认', windows, async () => {
-  for (const stage of [{ navigate_required: true }, new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter')]) {
+  const stages = [
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_clipboard_changed），未按 Enter'),
+    { navigate_required: true },
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter'),
+  ]
+  for (const stage of stages) {
     const f = await fixture()
     try {
       const mock: DriverMock = { calls: [], stages: [stage] }
@@ -889,6 +894,8 @@ test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同
       assert.equal(r.effect, 'none')
       assert.equal(mock.calls.length, 1)
       assert.deepEqual(r.data.localdb_verification, [])
+      assert.equal(Object.hasOwn(r.data, 'receipt_id'), false, '明确未发送时不能返回已经失效的发送凭据')
+      assert.equal(Object.hasOwn(r.data, 'send_status'), false, '明确未发送时不能标为待对账')
       assert.ok(id)
       assert.equal(existsSync(join(f.artifactRoot, id, 'send-receipt.dpapi')), false)
       f.appendTwo()
@@ -940,6 +947,11 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
     try {
       const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
       mock.onSend = () => execFileSync(python, [helper, f.base, stage], { windowsHide: true })
+      const messageSnapshots: Array<'before Enter' | 'after Enter'> = []
+      f.deps.captureFn = async (db, wal, dir) => {
+        if (basename(db) === 'message.db') messageSnapshots.push(mock.calls.length ? 'after Enter' : 'before Enter')
+        return captureSnapshot(db, wal, dir)
+      }
       const op = createWecomMessageSendOperation({
         runDriverFn: makeRunDriver(mock),
         createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
@@ -954,6 +966,8 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
       assert.equal(result.code, matched ? 'OK' : 'EXECUTION_UNKNOWN', JSON.stringify(result))
       assert.equal(result.effect, matched ? 'applied' : 'unknown')
       assert.equal(mock.calls.length, 1, 'read-only verification never retries a write')
+      assert.deepEqual(messageSnapshots, ['before Enter', 'after Enter'],
+        'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
       const args = driverArgs(mock.calls[0]!)
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
@@ -967,6 +981,42 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
   })
 }
 
+for (const changed of ['account', 'pid', 'directory', 'message.db', 'user.db', 'session.db'] as const) {
+  test('stable session withholds Enter after its prepared identity or source changed: ' + changed, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [] }
+      let current = f.current
+      f.deps.probeAccountFn = async () => current
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+      let checkpoint = false
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'), text: 'synthetic', mentions: [] }, {
+        ...silentCtx(), progress: ({ stage }) => {
+          if (stage !== 'checkpoint') return
+          checkpoint = true
+          if (changed === 'account') current = { ...current, account: PEER }
+          else if (changed === 'pid') current = { ...current, windowPid: 4243 }
+          else if (changed === 'directory') current = { ...current, dataDir: { ...current.dataDir, dir: join(f.base, 'other') } }
+          else {
+            const path = join(f.base, SELF, 'Data', changed)
+            renameSync(path, path + '.old')
+            copyFileSync(path + '.old', path)
+          }
+        },
+      })
+      assert.equal(checkpoint, true, 'the original identity must have passed preparation')
+      assert.equal(result.code, changed.endsWith('.db') ? 'SNAPSHOT_UNSTABLE' : 'IDENTITY_UNCONFIRMED')
+      assert.equal(result.effect, 'none')
+      assert.equal(result.data.receipt_id, undefined)
+      assert.equal(result.data.send_status, undefined)
+      assert.deepEqual(mock.calls, [], 'no UI effects can occur on a changed identity/source')
+    } finally { f.close() }
+  })
+}
+
 test('mention requests to a private chat or unobserved member never run the driver', windows, async () => {
   const f = await fixture()
   try {
@@ -975,12 +1025,70 @@ test('mention requests to a private chat or unobserved member never run the driv
       createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
       verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
       artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python })
-    for (const [session, user_id] of [[sessionLocator(SELF, 'S:' + SELF + '_' + PEER), PEER],
-      [sessionLocator(SELF, 'R:project'), '12345678']] as const) {
+    for (const [session, user_id, code] of [[sessionLocator(SELF, 'S:' + SELF + '_' + PEER), PEER, 'INVALID_ARGUMENT'],
+      [sessionLocator(SELF, 'R:project'), '12345678', 'TARGET_NOT_FOUND']] as const) {
       const result = await op.execute({ session, text: 'reply', mentions: [{ user_id }] }, silentCtx())
-      assert.equal(result.success, false)
+      assert.equal(result.code, code)
       assert.equal(result.effect, 'none')
+      assert.equal(result.data.receipt_id, undefined)
     }
     assert.equal(mock.calls.length, 0)
+  } finally { f.close() }
+})
+
+for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
+  test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
+    const f = await fixture(setup)
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1 } })
+      const session = sessionLocator(SELF, 'R:project')
+      const text = 'mail person@example.invalid'
+      const mentioned = await op.execute({ session, text, mentions: [{ user_id: PEER }] }, silentCtx())
+      assert.equal(mock.calls.length, 0, 'the default search result has an ambiguous title and may contain an unrelated draft')
+      assert.equal(mentioned.code, 'TARGET_AMBIGUOUS')
+      assert.equal(mentioned.effect, 'none')
+      assert.equal(mentioned.data.receipt_id, undefined)
+
+      mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
+      const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
+      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
+      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
+      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
+        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+    } finally { f.close() }
+  })
+}
+
+test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => f.appendTwo() }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 },
+      mentionPythonFn: () => { throw new Error('plain text must not need the mention composer') } })
+    const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    const workdirs: string[] = []
+    f.deps.runPyFn = async (params, opts) => {
+      if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
+        workdirs.push(params[params.indexOf('--workdir') + 1]!)
+      }
+      return runLocaldbPy(params, opts)
+    }
+    const result = await op.execute({ session: target, text: 'synthetic-14', mentions: [] }, silentCtx())
+    assert.equal(result.code, 'OK', result.message)
+    assert.equal(result.data.session, target)
+    assert.equal(result.data.verification, 'local-record')
+    assert.equal(mock.calls.length, 1)
+    assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
+    assert.equal(workdirs.length, 3)
+    assert.equal(workdirs[0], workdirs[1], 'stable metadata and send baseline must query the same workdir')
+    assert.notEqual(workdirs[1], workdirs[2], 'outbound confirmation must open its own fresh workdir')
   } finally { f.close() }
 })

@@ -189,7 +189,7 @@
                               {{ $t('saasMisc.agentDef.allowRuntimeTools') }}
                             </label>
                             <div v-if="!toolsInherit" class="space-y-1.5">
-                              <label v-for="tool in availableTools" :key="tool.id"
+                              <label v-for="tool in selectableTools" :key="tool.id"
                                 class="flex items-center gap-3 px-3 py-2 text-sm bg-white rounded-lg border border-gray-200 hover:border-gray-300 cursor-pointer"
                                 :class="toolSources(tool.id) ? 'opacity-75' : ''">
                                 <input type="checkbox"
@@ -202,7 +202,7 @@
                                 <span class="text-[11px] text-gray-400 font-mono" :title="tool.id">{{ tool.id }}</span>
                                 <span class="text-gray-400 truncate flex-1" :title="tool.description">{{ tool.description }}</span>
                               </label>
-                              <div v-if="availableTools.length === 0" class="text-sm text-gray-400 py-2">{{ $t('common.state.loading') }}</div>
+                              <div v-if="selectableTools.length === 0" class="text-sm text-gray-400 py-2">{{ $t('common.state.loading') }}</div>
                             </div>
                           </div>
                         </template>
@@ -218,7 +218,7 @@
                         {{ $t('saasMisc.agentDef.allowRuntimeTools') }}
                       </label>
                       <div v-if="!toolsInherit" class="max-h-40 overflow-y-auto space-y-1">
-                        <label v-for="tool in availableTools" :key="tool.id"
+                        <label v-for="tool in selectableTools" :key="tool.id"
                           class="flex items-center gap-2 px-2 py-1 text-xs bg-white rounded border border-gray-100 hover:border-gray-200 cursor-pointer"
                           :class="toolSources(tool.id) ? 'opacity-75' : ''">
                           <input type="checkbox" :checked="additionalTools.includes(tool.id) || !!toolSources(tool.id)"
@@ -229,7 +229,7 @@
                           <span class="text-[11px] text-gray-400 font-mono" :title="tool.id">{{ tool.id }}</span>
                           <span class="text-gray-400 truncate flex-1" :title="tool.description">{{ tool.description }}</span>
                         </label>
-                        <div v-if="availableTools.length === 0" class="text-xs text-gray-400 py-1">{{ $t('common.state.loading') }}</div>
+                        <div v-if="selectableTools.length === 0" class="text-xs text-gray-400 py-1">{{ $t('common.state.loading') }}</div>
                       </div>
                     </div>
                   </div>
@@ -735,6 +735,12 @@ const saving = ref(false)
 
 // Metadata for pickers
 const availableTools = ref<ToolMeta[]>([])
+const selectableTools = computed(() => {
+  const known = new Set(availableTools.value.map(tool => tool.id))
+  const saved: string[] = form.value.tools?.[toolListKey.value] || []
+  return [...availableTools.value, ...saved.filter(id => !known.has(id))
+    .map(id => ({ id, name: id, description: '' }))]
+})
 const availableSkills = ref<SkillMeta[]>([])
 const replyStyles = ref<ReplyStyleMeta[]>([])
 

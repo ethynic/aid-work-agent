@@ -30,10 +30,16 @@ class RuntimePluginTool(LocalToolProxyTool):
     unknown_effect_notice = ''
     boss_login_recovery = False
 
-    def __init__(self, *, device_id, provider_key, definition, plugin_manifest_digest=None):
+    def __init__(self, *, device_id, provider_key, definition, plugin_manifest_digest=None,
+                 product_execution=None, result_transform=None, allow_unselected=False):
         self.device_id = device_id
         self.provider_key = self.invocation_provider_key = provider_key
         self.plugin_manifest_digest = plugin_manifest_digest
+        from .plugin_operations import operation_role
+        self.operation_role = operation_role(definition)
+        self.product_execution = product_execution
+        self.result_transform = result_transform
+        self.allow_unselected = allow_unselected
         self.name = definition['name']
         self.description = definition.get('description', '')
         self.display_name = definition.get('title') or self.name
@@ -63,15 +69,25 @@ class RuntimePluginTool(LocalToolProxyTool):
         from src.tools.context import current_tool_execution_context
 
         context = current_tool_execution_context()
-        if context is None or not context.tenant_id or not context.user_id or context.channel != 'chat':
+        if (context is None or not context.tenant_id or not context.user_id
+                or self.product_execution is None and context.channel != 'chat'):
             return _failure('NO_IDENTITY', '当前会话无法使用本机插件工具')
         operation = current_local_operation()
-        if operation is None:
+        if operation is None and self.product_execution is None:
             return plugin_not_dispatched()
         devices = await asyncio.to_thread(repository.list_devices, context.tenant_id, context.user_id)
         device = next((item for item in devices if str(item['id']) == self.device_id), None)
-        if not device or not device.get('selected') or device.get('status') != 'active':
+        if (not device or not (self.allow_unselected or device.get('selected'))
+                or device.get('status') != 'active'):
             return _failure('DEVICE_UNAVAILABLE', '已选 Runtime 发生变化，本次操作未派发')
+        if self.plugin_manifest_digest is not None:
+            from .plugin_manifests import MANIFEST_DIGESTS, PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE
+            digests = (device.get('capabilities_json') or {}).get(MANIFEST_DIGESTS)
+            if not isinstance(digests, dict) or digests.get(self.provider_key) != self.plugin_manifest_digest:
+                return _failure(PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE)
+        if self.product_execution is not None:
+            return await self.product_execution(self, operation, device, _public_arguments(kwargs),
+                                                kwargs.get('_progress_queue'))
         if self._tool_credit_price() > 0:
             blocked = await self._tenant_credit_blocked(context.tenant_id)
             if blocked:
@@ -82,6 +98,8 @@ class RuntimePluginTool(LocalToolProxyTool):
                 device, _public_arguments(kwargs), kwargs.get('_progress_queue'))
 
     async def recover(self, operation, progress_queue):
+        if self.product_execution is not None:
+            return await self.product_execution(self, operation, None, None, progress_queue)
         saved = await operation.owner.saved_phase(branch=PLUGIN_PHASE, ordinal=0)
         if saved is None:
             return plugin_not_dispatched()

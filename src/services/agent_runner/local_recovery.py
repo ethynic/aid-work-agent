@@ -92,6 +92,10 @@ class LocalRecoveryProof:
 
     def can_restore(self, row, state, fact):
         from src.local_tools.plugin_tool import PLUGIN_BINDINGS, PLUGIN_CALL_IDS, PLUGIN_PHASE, plugin_invocation_ref
+        from src.local_tools.product_policy import product_policies
+        for policy in product_policies().values():
+            if product_phases := policy['saved_phases'](state, fact.call.id):
+                return policy['can_restore'](row, state, fact, product_phases, self.connection_factory)
         plugin_ref = plugin_invocation_ref(state, fact.call.id)
         if plugin_ref is not None:
             phase = LocalPhase(state.execution_id, fact.call.id, PLUGIN_PHASE, 0)
@@ -129,40 +133,6 @@ class LocalRecoveryProof:
         phase = LocalPhase(state.execution_id, fact.call.id, 'main', 0)
         ref = refs.get(phase.key(row['runner_id']))
         if ref is None:
-            from src.local_tools.wecom_flow import modern_call
-            if cls.provider_key == 'wecom' and modern_call(cls.name, arguments):
-                from .local_invocations import _execution, phase_binding
-                with self.connection_factory() as connection:
-                    cursor = connection.cursor()
-                    current = lock_runner(cursor, row['runner_id'])
-                    if (current['revision'] != row['revision'] or current['lease_valid']
-                            or current['status'] not in {'waiting', 'paused', 'interrupted'}
-                            or current.get('cancel_requested')):
-                        return False
-                    node = _execution(current['checkpoint'], state.execution_id, row['runner_id'])
-                    saved = (node.get('tools') or {}).get(fact.call.id) or {}
-                    # The bind transaction writes the main row and reference
-                    # together. No such row means this call has not sent/read
-                    # its main operation yet; its status query is read-only
-                    # and reconnects via the same deterministic dedupe key.
-                    if saved.get('call') != vars(fact.call) or phase_binding(cursor, current, phase) is not None:
-                        return False
-                    from src.local_tools.wecom_inbound import validate_read_phase
-                    from src.local_tools.wecom_flow import named_send,validate_resolve_phase,RESOLVE_BRANCH
-                    for key, extra in refs.items():
-                        if extra.get('tool_call_id') != fact.call.id:
-                            continue
-                        branch = LocalPhase(state.execution_id, fact.call.id, extra['branch'], extra['ordinal'])
-                        if key != branch.key(row['runner_id']):
-                            return False
-                        original = repository.get_invocation(extra['invocation_id'], row['tenant_id'])
-                        RunnerLocalLifecycle.validate_invocation(state.identity, row['runner_id'], branch, extra, original)
-                        if extra['branch'] == RESOLVE_BRANCH:
-                            if not named_send(cls.name,arguments) or not validate_resolve_phase(arguments,extra):
-                                return False
-                        else:
-                            validate_read_phase(row, state, fact, extra, original)
-                    return True
             from src.local_tools.proxy_tool import BossResumeNextTool
             if cls is not BossResumeNextTool:
                 return False
@@ -201,31 +171,6 @@ class LocalRecoveryProof:
                     current_invocation_id=ref.get('invocation_id'))
             except CheckpointFailure as error:
                 raise RunnerError('LOCAL_RESUME_CONTINUATION_PROOF_INVALID',409) from error
-        from src.local_tools.proxy_tool import WecomSendStatusTool
-        if cls is WecomSendStatusTool:
-            from src.local_tools.wecom_send_status import original_scope, SendStatusScopeError, rejected_before_dispatch
-            try:
-                request = ref.get('request') or {}
-                failed = repository.get_invocation(ref['invocation_id'], row['tenant_id'])
-                if rejected_before_dispatch(failed, arguments, request):
-                    arguments = request['arguments']
-                else:
-                    with self.connection_factory() as connection:
-                        scope = original_scope(connection.cursor(), row['tenant_id'], row['user_id'],
-                            row['session_id'], arguments['send_invocation_id'], device_id=request.get('device_id'))
-                    arguments = {'receipt_id': scope['receipt_id']}
-            except SendStatusScopeError as error:
-                raise RunnerError('LOCAL_PHASE_INTENT_CHANGED', 409) from error
-        from src.local_tools.wecom_flow import named_send,validate_resolve_phase,canonical_send_arguments,RESOLVE_BRANCH
-        requested_arguments = arguments
-        if named_send(cls.name,arguments):
-            resolved = refs.get(LocalPhase(state.execution_id,fact.call.id,RESOLVE_BRANCH,0).key(row['runner_id']))
-            if resolved is None or not validate_resolve_phase(arguments,resolved):
-                raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409)
-            original = repository.get_invocation(resolved['invocation_id'],row['tenant_id'])
-            arguments = canonical_send_arguments(arguments,original) if original else None
-            if arguments is None:
-                raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409)
         if (ref.get('request') or {}).get('arguments')!=arguments:
             raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409)
         original_device = ref['request']['device_id']
@@ -244,13 +189,9 @@ class LocalRecoveryProof:
             original_phase = LocalPhase(state.execution_id, fact.call.id, 'main', 0)
             automatic = (ref['branch'] == retry_branch(original_phase, row['runner_id'])
                          and 1 <= ref['ordinal'] <= RETRY_LIMIT)
-            inbound = ref['branch'].startswith('wecom.inbound.') and cls.provider_key == 'wecom'
-            resolving = ref['branch'] == RESOLVE_BRANCH and named_send(cls.name,requested_arguments)
             if (key!=phase.key(row['runner_id']) or ref['ordinal']!=0 and not automatic
-                    or request.get('tool_name')!=('wecom_read_session' if inbound or resolving
-                        else cls.name if automatic else allowed.get(ref['branch']))
+                    or request.get('tool_name')!=(cls.name if automatic else allowed.get(ref['branch']))
                     or request.get('device_id')!=original_device
-                    or resolving and not validate_resolve_phase(requested_arguments,ref)
                     or (automatic or ref['branch'] in {'main','heal.retry'}) and request.get('arguments')!=arguments
                     or ref['branch']=='heal.inspect' and request.get('arguments')!={}):
                 raise RunnerError('LOCAL_INVOCATION_OWNER_VERIFICATION_REQUIRED',409)
@@ -259,9 +200,6 @@ class LocalRecoveryProof:
                 RunnerLocalLifecycle.validate_invocation(state.identity,row['runner_id'],phase,ref,invocation)
             except CheckpointFailure as error:
                 raise RunnerError('LOCAL_INVOCATION_OWNER_VERIFICATION_REQUIRED',409) from error
-            if inbound:
-                from src.local_tools.wecom_inbound import validate_read_phase
-                validate_read_phase(row, state, fact, ref, invocation)
             invocation = repository.observed_invocation(invocation)
             # R8 接续语义（契约「停止与接续」）：可信结束后旧调用的未知业务效果仍保留，
             # 完成判定已认证据（Phase 3 _runtime_completion 或已核回执）的 invocation 视为
@@ -272,12 +210,7 @@ class LocalRecoveryProof:
             if ((invocation['state']=='unknown' or invocation.get('effect')=='unknown')
                     and not repository.operation_completion_known(invocation)
                     and str(invocation['id']) not in verified):
-                from src.local_tools.wecom_flow import modern_call, readonly_db_call
-                if not (request.get('provider_key') == 'wecom'
-                        and ((inbound or resolving) and readonly_db_call(request.get('tool_name'), request.get('arguments') or {})
-                             or ref['branch'] == 'main' and (readonly_db_call(cls.name, arguments)
-                             or cls.name == 'wecom_message_send' and modern_call(cls.name, arguments)))):
-                    return False
+                return False
             if ref['branch']=='main' and invocation['state']=='failed':
                 from src.local_tools.durable_flow import healing_requires_verification
                 if healing_requires_verification(cls,invocation.get('error_code'),invocation.get('effect')):
@@ -362,12 +295,10 @@ def _cancel_facts(cursor, row, *, request):
                 (fact['invocation_id'], row['tenant_id']))
             invocation = dict(cursor.fetchone())
         invocation = repository.observed_invocation(invocation)
-        from src.local_tools.wecom_flow import readonly_db_call
-        safe_read = invocation.get('provider_key') == 'wecom' and readonly_db_call(
-            invocation.get('tool_name'), invocation.get('arguments_json') or {})
+        from src.local_tools.product_policy import safe_product_read
         facts.append({'kind':'local', 'holdable':phase is not None,
             'completion_known':repository.operation_completion_known(invocation),
-            'readonly_db': safe_read, 'provider_key': invocation.get('provider_key'),
+            'readonly_db': safe_product_read(cursor, invocation), 'provider_key': invocation.get('provider_key'),
             **{key:invocation.get(key) for key in ('id','state','effect','deadline_at')}})
     from .notify_audit import cancellation_facts
     facts.extend(cancellation_facts(row))
@@ -423,13 +354,16 @@ def cancel_owned_invocations(connection_factory, attempt, *, request=True, compl
             if not row['cancel_requested']:
                 raise CheckpointFailure('LOCAL_USER_CANCEL_NOT_REQUESTED')
             from .auto_local_recovery import CANCEL_CHECKPOINT_KEY
+            from src.local_tools.product_policy import product_policies
 
             original = row.get('checkpoint') or {}
             automatic = original.get(CANCEL_CHECKPOINT_KEY) is True
-            marker = (original.get('execution') or {}).get('resources', {}).get('wecom_task_device') or {}
-            if automatic or marker.get('version') == 2:
+            saved_execution = original.get('execution') or {}
+            fenced_providers = {provider for provider, policy in product_policies().items()
+                                if (requires_fence := policy.get('fenced_cancel')) and requires_fence(saved_execution)}
+            if automatic or fenced_providers:
                 repository.lock_operation_admission(cursor, row['tenant_id'])
-            if marker.get('version') == 2:
+            if fenced_providers:
                 devices = sorted({fact['request']['device_id'] for _, phase, fact in
                     owned_invocations(original.get('execution') or {}, row['runner_id']) if phase is not None})
                 cursor.execute('SELECT id FROM local_tool_devices WHERE tenant_id=%s AND user_id=%s '
@@ -450,8 +384,8 @@ def cancel_owned_invocations(connection_factory, attempt, *, request=True, compl
                 checkpoint['detached_local_wait'] = True
                 checkpoint['detached_local_invocations'] = sorted(str(fact['id']) for fact in unresolved
                     if fact['holdable'] and str(fact['id']) not in verified)
-            elif (marker.get('version') == 2 and unresolved
-                    and all(fact.get('provider_key') == 'wecom'
+            elif (fenced_providers and unresolved
+                    and all(fact.get('provider_key') in fenced_providers
                         and (fact.get('state') == 'unknown' or fact.get('effect') == 'unknown')
                         for fact in unresolved)):
                 # User stop ends the cloud task. Preserve an exact physical

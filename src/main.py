@@ -451,6 +451,9 @@ def _get_tenant_upload_dir() -> Path:
 
 
 # Create FastAPI app
+from src.application_local_tools import configure_local_tool_products
+
+configure_local_tool_products()
 app = FastAPI(
     title=settings.app.name,
     version=settings.app.version,
@@ -1805,6 +1808,8 @@ app.include_router(external_systems.router)
 # 见 docs/design/wecom/wecom-conversation-operations-design.md）
 from src.wecom_conversation import api as wecom_conversation_api  # noqa: E402
 app.include_router(wecom_conversation_api.router)
+from src.wecom_conversation import calibration_api as wecom_calibration_api  # noqa: E402
+app.include_router(wecom_calibration_api.router)
 from src.wecom_conversation import scheduled_api as wecom_scheduled_api  # noqa: E402
 app.include_router(wecom_scheduled_api.router)
 

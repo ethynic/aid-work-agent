@@ -16,7 +16,7 @@ import pytest
 from src.core.agent_engine.contracts import (AgentMode, CheckpointFailure,
     ExecutionState, Identity)
 from src.services.agent_runner.runtime.local_tools import LocalToolAdapter
-from src.services.agent_runner.runtime import wecom_business_flow as flow
+from src.wecom_conversation import wecom_business_flow as flow
 
 
 class _Attempt:
@@ -53,26 +53,22 @@ class _DurableControl:
         return None
 
 
-class _ToolStub:
-    """真实 proxy 工具替身：走 owned 分支的判定依据（不重写 execute 语义）。"""
-
-    name = 'wecom_read_session'
-
-    def __init__(self):
-        from src.local_tools.proxy_tool import LocalToolProxyTool
-        # 借真实基类类型标记：supports_original_invocation 依据 type(tool).execute
-        # is LocalToolProxyTool.execute；真实读取工具即满足。直接用真实工具类。
-        self._real = __import__('src.local_tools.proxy_tool', fromlist=['WecomReadSessionTool']) \
-            .WecomReadSessionTool()
-
-    def __getattr__(self, item):
-        return getattr(self._real, item)
-
-
 class _RegistryStub:
     def get_tool(self, name):
-        from src.local_tools.proxy_tool import WecomReadSessionTool
-        return WecomReadSessionTool()
+        from src.wecom_conversation.operations import READ_ONE, observer
+        return observer(READ_ONE)
+
+
+@pytest.fixture(autouse=True)
+def declared_native_tool(monkeypatch):
+    from src.local_tools.plugin_operations import PluginOperation
+    from src.wecom_conversation.operations import PROVIDER, READ_ONE
+
+    monkeypatch.setattr('src.local_tools.repository.list_devices',
+        lambda *args: [{'id': 'device-a', 'selected': True, 'status': 'active'}])
+    monkeypatch.setattr('src.wecom_conversation.operations.required', lambda device, role:
+        PluginOperation(PROVIDER, READ_ONE, {'name': 'signed_read', 'operation': {'role': READ_ONE, 'version': 1}},
+                        'sha256:fixture'))
 
 
 class _ExecutorStub:
@@ -127,17 +123,21 @@ async def test_direct_adapter_call_without_fact_reproduces_owner_required():
 
 
 @pytest.mark.asyncio
-async def test_read_tool_page_registers_fact_before_real_adapter():
+async def test_read_tool_page_registers_fact_before_real_adapter(monkeypatch):
     """修复验证：真实 adapter + durable_owner 下 _read_tool_page 通过生命周期构造。"""
     control, state = _DurableControl(), _real_state()
     adapter = _real_adapter(control, state)
     execution = _ExecutionView(control, state)
+    async def observed_execute(self, **kwargs):
+        raise RuntimeError('stop-after-lifecycle')
+
+    monkeypatch.setattr('src.local_tools.plugin_tool.RuntimePluginTool.execute', observed_execute)
     with pytest.raises(RuntimeError) as error:
         await flow._read_tool_page(execution, adapter, control, state,
                                    _base_context(), {'session': 'ws1.x', 'date': '2026-11-03'})
     assert 'stop-after-lifecycle' in str(error.value)  # 通过了 owner 检查后到达执行出口
     assert 'before_tool' in control.saved  # dispatch 意图先于外部副作用持久化
-    facts = [fact for fact in state.tools.values() if fact.call.name == 'wecom_read_session']
+    facts = [fact for fact in state.tools.values() if fact.call.name == 'signed_read']
     assert facts and facts[0].phase == 'dispatching'
     # 执行失败时消息不配对（配对只随成功结果写入，见下一条用例）
     assert state.messages == []
@@ -163,6 +163,12 @@ async def test_read_tool_page_records_result_and_invocation(monkeypatch):
             return {'success': True, 'data': {'read_window': {'start_utc': 1, 'end_utc': 2},
                                               'messages': [], 'has_more': False}}
 
+    async def observed_result(self, **kwargs):
+        kwargs['_progress_queue'].put_nowait({'invocation_id': 'inv-1'})
+        return {'success': True, 'data': {'read_window': {'start_utc': 1, 'end_utc': 2},
+                                          'messages': [], 'has_more': False}}
+
+    monkeypatch.setattr('src.local_tools.plugin_tool.RuntimePluginTool.execute', observed_result)
     adapter.tool_executor = _InvokedExecutor()
     result = await flow._read_tool_page(execution, adapter, control, state,
                                         _base_context(), {'session': 'ws1.x'})

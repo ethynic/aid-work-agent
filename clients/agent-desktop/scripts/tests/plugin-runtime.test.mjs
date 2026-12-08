@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { createOfflinePackage, sha256, zipBytes } from '../../../runtime-plugin-packaging/package.mjs'
-import { verifyPluginRuntime, WECOM_BUSINESS_TOOLS } from '../verify-plugin-runtime.mjs'
+import { verifyPluginRuntime } from '../verify-plugin-runtime.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 
@@ -23,12 +23,13 @@ test('installation preflight uses the target public roots and Host tools, not th
     writeFileSync(join(core, 'dist/plugins/package.js'), `export { verifyOfflinePackage } from ${JSON.stringify(verifier)}`)
     const config = pathToFileURL(join(root, 'clients/shared/local-tool-host-core/dist/legacy/config.js')).href
     writeFileSync(join(core, 'dist/legacy/config.js'), `export { RUNTIME_VERSION } from ${JSON.stringify(config)}`)
-    const allowlist = tools => writeFileSync(join(core, 'dist/legacy/providers.js'), `export const getProviderManifest=()=>({tools:${JSON.stringify(tools)}})`)
-    allowlist(WECOM_BUSINESS_TOOLS)
+    const providers = pathToFileURL(join(root, 'clients/shared/local-tool-host-core/dist/legacy/providers.js')).href
+    writeFileSync(join(core, 'dist/legacy/providers.js'), 'export { deriveProviderManifest } from ' + JSON.stringify(providers))
+    const declared = ['wecom_fixture_action', 'wecom_fixture_operation']
     const pair = generateKeyPairSync('ed25519')
     const trust = { key_id: 'anonymous-fixture', public_key: pair.publicKey.export({ format: 'pem', type: 'spki' }), providers: ['ai.aidwork.wecom'] }
     const cli = Buffer.from('// no execution')
-    const manifest = { manifest_version: 1, provider_id: 'ai.aidwork.wecom', provider_version: '1.2.3', display_name: 'Fixture', description: '', schema_digest: 'fixture', tools: WECOM_BUSINESS_TOOLS.map(name => ({ name })), execution_target: 'local_required', entrypoint: ['index.js', 'mcp', '--stdio'], distribution: { platform: process.platform, arch: process.arch, node: { version: process.versions.node, modules_abi: process.versions.modules }, required_files: [{ path: 'index.js', size: cli.length, sha256: sha256(cli) }] } }
+    const manifest = { manifest_version: 1, provider_id: 'ai.aidwork.wecom', provider_version: '1.2.3', display_name: 'Fixture', description: '', schema_digest: 'fixture', tools: [...declared, 'wecom_local_only'].map(name => ({ name })), tool_declaration: { version: 1, tools: declared.map(name => ({ name })) }, execution_target: 'local_required', entrypoint: ['index.js', 'mcp', '--stdio'], distribution: { platform: process.platform, arch: process.arch, node: { version: process.versions.node, modules_abi: process.versions.modules }, required_files: [{ path: 'index.js', size: cli.length, sha256: sha256(cli) }] } }
     const payload = await zipBytes([['runtime-manifest.json', Buffer.from(JSON.stringify(manifest))], ['index.js', cli]])
     const built = await createOfflinePackage(payload, manifest, { release_id: 'fixture-1', key_id: trust.key_id, created_at: '2026-11-02T00:00:00Z' }, pair.privateKey.export({ format: 'pem', type: 'pkcs8' }))
     const pkg = join(home, 'wecom.aidplugin.zip'); writeFileSync(pkg, built.archive)
@@ -39,6 +40,7 @@ test('installation preflight uses the target public roots and Host tools, not th
     const before = readFileSync(pkg)
     const report = await verifyPluginRuntime(home, pkg)
     assert.equal(report.result, 'WECOM_TARGET_RUNTIME_PASS')
+    assert.deepEqual(report.tools, declared)
     const { RUNTIME_VERSION } = await import(config)
     assert.equal(report.runtimeVersion, RUNTIME_VERSION, 'Import compatibility follows the actual RuntimeHost-consumed export, rather than guessing from Host/Core package metadata')
     assert.equal(report.hostVersion, '0.2.25')
@@ -65,13 +67,17 @@ test('installation preflight uses the target public roots and Host tools, not th
       writeFileSync(roots, JSON.stringify({ roots: [{ ...trust, providers: [...trust.providers, optionalManifest.provider_id] }] }))
       assert.equal((await verifyPluginRuntime(home, optionalPath, provider)).result, provider.toUpperCase() + '_TARGET_RUNTIME_PASS')
     }
-    // A separate resource tree models an old Host whose allowlist lacks the new directory tool.
     const old = join(home, 'old'); mkdirSync(old)
     const { cpSync } = await import('node:fs'); cpSync(join(home, 'host'), join(old, 'host'), { recursive: true })
     cpSync(join(home, 'node'), join(old, 'node'), { recursive: true }); cpSync(roots, join(old, 'trust-roots.json'))
     rmSync(join(old, 'host/productTrust.js'))
     await assert.rejects(verifyPluginRuntime(old, join(home, 'browser.aidplugin.zip'), 'browser'), /第一方/)
-    writeFileSync(join(old, 'host/node_modules/@aid/local-tool-host-core/dist/legacy/providers.js'), `export const getProviderManifest=()=>({tools:['wecom_read_session','wecom_read_sessions','wecom_message_send']})`)
-    await assert.rejects(verifyPluginRuntime(old, pkg), /wecom_session_directory/)
+    const unsignedTools = { ...manifest, tool_declaration: undefined }
+    const oldPayload = await zipBytes([['runtime-manifest.json', Buffer.from(JSON.stringify(unsignedTools))], ['index.js', cli]])
+    const oldPackage = await createOfflinePackage(oldPayload, unsignedTools,
+      { release_id: 'fixture-old', key_id: trust.key_id, created_at: '2026-11-02T00:00:00Z' },
+      pair.privateKey.export({ format: 'pem', type: 'pkcs8' }))
+    const oldPath = join(old, 'wecom.aidplugin.zip'); writeFileSync(oldPath, oldPackage.archive)
+    await assert.rejects(verifyPluginRuntime(old, oldPath), /lacks a valid signed tool declaration/)
   } finally { rmSync(home, { recursive: true, force: true }) }
 })

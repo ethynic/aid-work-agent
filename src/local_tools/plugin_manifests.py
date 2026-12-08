@@ -83,7 +83,7 @@ def _verify_manifest(material, digest, provider_key, trust):
     return manifest
 
 
-def _tool_definitions(manifest: dict) -> list[dict]:
+def _tool_definitions(manifest: dict, *, metadata=False) -> list[dict]:
     declaration = manifest.get('tool_declaration')
     definitions = manifest.get('tools')
     if not isinstance(declaration, dict) or declaration.get('version') != 1 or not isinstance(definitions, list):
@@ -107,6 +107,9 @@ def _tool_definitions(manifest: dict) -> list[dict]:
             raise ValueError('插件工具声明与清单不匹配')
         names.add(name)
         tool = tools[name]
+        if metadata:
+            # Execution and Agent metadata come from the signed dispatch entry.
+            tool = {**tool, 'agent': entry.get('agent'), 'operation': entry.get('operation')}
         if (isinstance(tool.get('description', ''), str)
                 and isinstance(tool.get('inputSchema'), dict)):
             visible.append(tool)
@@ -167,7 +170,7 @@ def sync_plugin_manifests(path, device_id, capabilities, previous, bundles):
     return capabilities, missing
 
 
-def load_device_tools(path, capabilities, declared):
+def load_device_tools(path, capabilities, declared, *, metadata=False):
     if not path or not declared:
         return []
     cached = _stored_bundles(capabilities)
@@ -181,25 +184,7 @@ def load_device_tools(path, capabilities, declared):
             continue
         try:
             signed = _verify_manifest(cached[provider], digest, provider, trust)
-            tools.extend((provider, tool) for tool in _tool_definitions(signed) if tool['name'] in names)
+            tools.extend((provider, tool) for tool in _tool_definitions(signed, metadata=metadata) if tool['name'] in names)
         except (ValueError, RecursionError, InvalidSignature):
             continue
     return tools
-
-
-
-def wecom_mentions_digest(path, capabilities):
-    """Current signed WeCom send schema, shared by Agent projection and dispatch."""
-    from .catalog import declared_tools_for_device
-    declared = declared_tools_for_device(capabilities) or {}
-    for provider, tool in load_device_tools(path, capabilities, {'wecom': declared.get('wecom')}):
-        if provider == 'wecom' and tool.get('name') == 'wecom_message_send':
-            schema = tool.get('inputSchema')
-            properties = schema.get('properties') if isinstance(schema, dict) else None
-            mentions = properties.get('mentions') if isinstance(properties, dict) else None
-            items = mentions.get('items') if isinstance(mentions, dict) and mentions.get('type') == 'array' else None
-            member_fields = items.get('properties') if isinstance(items, dict) else None
-            user_id = member_fields.get('user_id') if isinstance(member_fields, dict) else None
-            if isinstance(user_id, dict) and user_id.get('type') == 'string':
-                return capabilities[MANIFEST_DIGESTS]['wecom']
-    return None

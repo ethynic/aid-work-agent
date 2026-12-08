@@ -212,11 +212,18 @@ class TestDeclarationClaimEndToEnd:
         assert row["state"] == "failed" and row["error_code"] == "TOOL_NOT_ALLOWED", \
             "wecom_read_session 在静态目录内但未声明：声明设备以声明为准拒绝"
 
-        null_inv = _create(user, device["device_id"], "wecom_read_session", provider_key=None)
-        resp = client.post("/api/local-tools/runtime/claim?wait=1",
-                           headers={"Authorization": f"Bearer {device['device_token']}"})
+        denied_null = _create(user, device["device_id"], "wecom_read_session", provider_key=None)
+        accepted_null = _create(user, device["device_id"], "wecom_message_send", provider_key=None)
+        headers = {"Authorization": f"Bearer {device['device_token']}"}
+        resp = client.post("/api/local-tools/runtime/claim?wait=1", headers=headers)
         assert resp.status_code == 200
-        assert resp.json()["invocation_id"] == null_inv, "NULL provider 行（旧聊天链路）仍走目录判定放行"
+        assert _row_state(denied_null)["error_code"] == "TOOL_NOT_ALLOWED"
+        # The claim endpoint may yield after a rejected row. Retry to claim the allowed one.
+        if resp.json().get('invocation_id') is None:
+            resp = client.post("/api/local-tools/runtime/claim?wait=1", headers=headers)
+        assert resp.json()["invocation_id"] == accepted_null
+        assert resp.json()["provider"] == "wecom"
+
 
     def test_new_plugin_provider_claimable_from_declaration(self, client, users_devices):
         """新插件正式接入：目录外 provider（resume-tool）作业经声明驱动可领取（修复轮 3b）"""
@@ -339,24 +346,16 @@ class TestDeclarationClaimEndToEnd:
         stage.assert_not_called()
         assert list(tmp_path.iterdir()) == []
 
-    def test_legacy_device_falls_back_to_catalog(self, client, users_devices):
-        """旧设备（无声明上报）：声明内工具照常领取；目录外工具照常拒绝——行为不变"""
+    def test_unsigned_wecom_is_not_claimable(self, client, users_devices):
         device = users_devices["legacy"]
         user = users_devices["user"]
-        inv = _create(user, device["device_id"], "wecom_message_send")
-        resp = client.post("/api/local-tools/runtime/claim?wait=1",
-                           headers={"Authorization": f"Bearer {device['device_token']}"})
-        assert resp.status_code == 200
-        assert resp.json()["invocation_id"] == inv and "receipt_version" not in resp.json()
+        invocation = _create(user, device["device_id"], "wecom_message_send")
+        response = client.post("/api/local-tools/runtime/claim?wait=0",
+                               headers={"Authorization": f"Bearer {device['device_token']}"})
+        assert response.status_code == 200
+        assert response.json()["invocation"] is None
+        assert _row_state(invocation)["state"] == "queued"
 
-        inv2 = _create(user, device["device_id"], "wecom_chat_search")
-        resp = client.post("/api/local-tools/runtime/claim?wait=1",
-                           headers={"Authorization": f"Bearer {device['device_token']}"})
-        assert resp.status_code == 200
-        assert resp.json()["invocation"] is None
-        row = _row_state(inv2)
-        assert row["state"] == "failed" and row["error_code"] == "TOOL_NOT_ALLOWED", \
-            "旧设备目录外工具沿静态目录拒绝（与升级前行为一致）"
 
 def test_wecom_mentions_require_the_original_digest_but_plain_send_still_claims(client, users):
     from src.local_tools import repository

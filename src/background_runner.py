@@ -173,9 +173,12 @@ _recap_bg_tasks: set = set()
 
 async def _run():
     """主协程：初始化 → 启调度器 → 启心跳 → 等停机信号 → 优雅关闭。"""
+    from src.application_local_tools import configure_local_tool_products
+
     logger.info("background runner 启动")
 
     _init_resources()
+    configure_local_tool_products()
 
     # 1. APScheduler（线程化，非阻塞）
     from src.scheduler.manager import scheduled_task_manager

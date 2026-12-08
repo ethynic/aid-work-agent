@@ -22,10 +22,9 @@ class TestRegisterSystemJobs:
 
     def _make_manager(self):
         from src.scheduler.manager import ScheduledTaskManager
-        m = ScheduledTaskManager.__new__(ScheduledTaskManager)
+        m = ScheduledTaskManager()
         m._scheduler = MagicMock()
         m._running = True
-        m._lock_value = None
         return m
 
     def test_registers_memory_cleanup_dedup_cleanup(self):
@@ -104,13 +103,16 @@ class TestRegisterSystemJobs:
         import src.wecom_conversation.proxy_monitor as proxy_monitor
         from src.scheduler.manager import ScheduledTaskManager
 
-        m = ScheduledTaskManager.__new__(ScheduledTaskManager)
-        with patch.object(proxy_monitor, "run_tick", AsyncMock()) as tick:
+        m = ScheduledTaskManager()
+        with patch.object(proxy_monitor, "run_tick", AsyncMock(return_value=False)) as tick:
             m._run_wecom_proxy_monitor(('tenant', 'device', 'account'))
         tick.assert_awaited_once_with(('tenant', 'device', 'account'))
         with patch.object(proxy_monitor, "run_tick",
                           AsyncMock(side_effect=RuntimeError("boom"))):
             m._run_wecom_proxy_monitor(('tenant', 'device', 'account'))  # 不外抛
+        with patch.object(m, '_wake_wecom_proxy_job') as wake:
+            m._wake_wecom_proxy_monitor(('tenant', 'device', 'account'))
+            wake.assert_called_once_with('monitor', ('tenant', 'device', 'account'))
 
     def test_wecom_proxy_dispatch_callback_runs_tick_and_swallows_errors(self):
         """派发回调经新 event loop 执行 run_tick；异常不外抛线程"""
@@ -126,6 +128,119 @@ class TestRegisterSystemJobs:
         with patch.object(proxy_dispatcher, "run_tick",
                           AsyncMock(side_effect=RuntimeError("boom"))):
             m._run_wecom_proxy_dispatch(('tenant', 'device', 'account'))  # 不外抛
+
+    def test_wecom_monitor_wakes_only_same_groups_dispatch_job_after_new_batch(self):
+        """收到建批信号的设备立即派发，同组在途派发由 APScheduler 继续限制为一轮。"""
+        import asyncio
+        import threading
+        from datetime import datetime, timedelta
+        from unittest.mock import AsyncMock
+
+        from apscheduler.events import EVENT_JOB_MAX_INSTANCES
+        from apscheduler.schedulers.background import BackgroundScheduler
+
+        from src.wecom_conversation import proxy_dispatcher, proxy_monitor
+
+        m = self._make_manager()
+        scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+        scheduler.start(paused=True)
+        m._scheduler = scheduler
+        group_a = ('tenant', 'device-a', 'account')
+        group_b = ('tenant', 'device-b', 'account')
+        m._load_wecom_proxy_groups = lambda: [group_a, group_b]
+        started = threading.Event()
+        release = threading.Event()
+        skipped = threading.Event()
+        runs = []
+
+        async def dispatch_tick(group):
+            runs.append(group)
+            started.set()
+            await asyncio.to_thread(release.wait, 5)
+
+        try:
+            with patch.object(proxy_monitor, 'run_tick', AsyncMock(side_effect=[False, True, True])), \
+                    patch.object(proxy_dispatcher, 'run_tick', dispatch_tick):
+                m._refresh_wecom_proxy_group_jobs()
+                now = datetime.now(scheduler.timezone)
+                future = now + timedelta(seconds=30)
+                for job in scheduler.get_jobs():
+                    job.modify(next_run_time=future)
+                dispatch_a = scheduler.get_job('job_system_wecom_proxy_dispatch:tenant:device-a:account')
+                dispatch_b = scheduler.get_job('job_system_wecom_proxy_dispatch:tenant:device-b:account')
+                scheduler.add_listener(lambda event: skipped.set() if event.job_id == dispatch_a.id else None,
+                                       EVENT_JOB_MAX_INSTANCES)
+
+                m._run_wecom_proxy_monitor(group_a)
+                assert dispatch_a.next_run_time == future
+
+                m._run_wecom_proxy_monitor(group_a)
+                assert now <= dispatch_a.next_run_time <= datetime.now(scheduler.timezone)
+                assert dispatch_b.next_run_time == future
+                assert dispatch_a.trigger.interval == timedelta(seconds=10)
+                assert dispatch_a.max_instances == 1
+                assert len(scheduler.get_jobs()) == 4
+                scheduler.resume()
+                assert started.wait(3)
+
+                m._run_wecom_proxy_monitor(group_a)
+                assert skipped.wait(3)
+                assert runs == [group_a]
+                assert dispatch_b.next_run_time == future
+        finally:
+            release.set()
+            scheduler.shutdown(wait=True)
+
+    @pytest.mark.parametrize('state', ['paused', 'due', 'removed', 'removed_during_wake'])
+    @pytest.mark.parametrize('kind', ['monitor', 'dispatch'])
+    def test_wecom_wake_preserves_paused_due_and_removed_job(self, state, kind):
+        from datetime import datetime, timedelta
+        from unittest.mock import AsyncMock
+
+        from apscheduler.schedulers.background import BackgroundScheduler
+
+        from src.wecom_conversation import proxy_monitor
+
+        m = self._make_manager()
+        scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+        scheduler.start(paused=True)
+        m._scheduler = scheduler
+        group = ('tenant', 'device', 'account')
+        m._load_wecom_proxy_groups = lambda: [group]
+        try:
+            m._refresh_wecom_proxy_group_jobs()
+            job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:tenant:device:account')
+            now = datetime.now(scheduler.timezone)
+            next_run = {
+                'paused': None,
+                'due': now - timedelta(seconds=1),
+                'removed': now,
+                'removed_during_wake': now + timedelta(seconds=30),
+            }[state]
+            job.modify(next_run_time=next_run)
+            if state == 'removed':
+                job.remove()
+            modify_job = scheduler.modify_job
+
+            def modify_target_job(job_id, *args, **kwargs):
+                if state == 'removed_during_wake':
+                    scheduler.remove_job(job_id)
+                return modify_job(job_id, *args, **kwargs)
+
+            with patch.object(proxy_monitor, 'run_tick', AsyncMock(return_value=True)), \
+                    patch.object(scheduler, 'modify_job', side_effect=modify_target_job), \
+                    patch('src.scheduler.manager.logger.opt') as log_error:
+                if kind == 'dispatch':
+                    m._run_wecom_proxy_monitor(group)
+                else:
+                    m._wake_wecom_proxy_monitor(group)
+            log_error.assert_not_called()
+            if state in ('removed', 'removed_during_wake'):
+                assert scheduler.get_job(job.id) is None
+            else:
+                assert job.next_run_time == next_run
+        finally:
+            scheduler.shutdown(wait=True)
 
     def test_slow_device_does_not_block_other_device_second_tick(self):
         """A 超过轮询间隔未结束，B 的监控与派发仍各执行第二轮。"""

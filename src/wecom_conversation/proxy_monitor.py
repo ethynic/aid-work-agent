@@ -27,7 +27,9 @@ from . import proxy_settlement, proxy_tasks
 from .proxy_api import MONITOR_PAGE_SIZE, READ_MAX_PAGES
 
 # 监控读只核对读取能力（发送核对属 P6 派发路径，契约 §3 启动条件已含三者）
-_MONITOR_REQUIRED_TOOLS = ('wecom_read_sessions',)
+from .operations import READ_MANY, parallel_monitor_operation
+
+_MONITOR_REQUIRED_TOOLS = (READ_MANY,)
 
 # Occupied device turns and vanished read slots remain transient queue conditions.
 _TRANSIENT_READ_CODES = frozenset({
@@ -59,6 +61,7 @@ class _ReadOutcome:
     retry_at: float | None = None
     account_failure: bool = False
     in_flight: str | None = None
+    batch_created: bool = False
 
 
 _NO_READ = _ReadOutcome()
@@ -123,10 +126,10 @@ def _error_parts(error):
 
 # ==================== tick：加载 → 停止收敛 → 等待批重排 → 分组读 ====================
 
-async def run_tick(group_key=None):
+async def run_tick(group_key=None) -> bool:
     """单设备监控轮：停止收敛、waiting 重排和监控读取。
 
-    单组/单步异常只记日志不中断整轮（下 tick 从持久事实继续）；无任务时空转。
+    返回本轮是否提交了新批次。单组/单步异常只记日志不中断整轮，下轮从持久事实继续。
     """
     if group_key is None:
         tasks = await asyncio.to_thread(_load_running_tasks)
@@ -135,7 +138,7 @@ async def run_tick(group_key=None):
         tasks = await asyncio.to_thread(_load_running_tasks, group_key)
         items = await asyncio.to_thread(_load_work_items, group_key)
     if not tasks and not items:
-        return
+        return False
     logger.debug(f'后端日志：企微代理监控 tick tasks={len(tasks)} targets={len(items)}')
     try:
         await asyncio.to_thread(_settle_stop_requested, tasks)
@@ -145,11 +148,14 @@ async def run_tick(group_key=None):
         await asyncio.to_thread(_requeue_waiting, tasks)
     except Exception as e:  # noqa: BLE001
         logger.opt(exception=True).error(f'后端日志：企微代理等待批重排异常: {e}')
+    batch_created = False
     for group in _group_items(items).values():
         try:
-            await _run_group(group)
+            if await _run_group(group):
+                batch_created = True
         except Exception as e:  # noqa: BLE001 单组失败不中断其他组
             logger.opt(exception=True).error(f'后端日志：企微代理监控组处理异常: {e}')
+    return batch_created
 
 
 def _load_running_tasks(group_key=None):
@@ -272,21 +278,28 @@ def _group_runner_busy(tenant_id, device_id, account):
                 or group_has_turn_in_tx(cursor, (tenant_id, device_id, account), include_queued=True))
 
 
-async def _run_group(items):
+async def _run_group(items) -> bool:
     """Validate the bound device and choose its declared monitoring path."""
     paused_tasks = {item['task_id'] for item in items if item['status'] == proxy_tasks.TARGET_HALTED
                     and item['halted_reason'] in proxy_tasks.PERMISSION_REJECT_REASONS}
     items = [item for item in items if not item['stop_requested'] and item['task_id'] not in paused_tasks
              and not (item['halted_reason'] or '').startswith(proxy_tasks.SUBMIT_REJECTED_PREFIX)]
     if not items:
-        return
+        return False
     first = items[0]
     key = (first['tenant_id'], str(first['device_id']), first['wecom_account_id'])
     pause_key = (key[0], first['user_id'], key[1], key[2])
     proxy_api = _proxy_api()
     device, error = await proxy_api._task_device(key[0], first['user_id'], key[1], _MONITOR_REQUIRED_TOOLS)
     if error:
+        batch_created = False
         code, _ = _error_parts(error)
+        if code == 'PROXY_CAPABILITY_MISSING' and device is not None:
+            # The original receipt can be consumed while a new package is
+            # pending. This path never creates another monitor invocation.
+            pending = [item for item in items if item['monitor_invocation_id']]
+            if pending:
+                batch_created = await _run_targets(pending, device, parallel=True)
         # A device gate observation must not suspend an already accepted send.
         candidates = sorted(items, key=lambda item: not (item['monitor_scan'] or {}).get('group_pause'))
         for anchor in candidates:
@@ -297,7 +310,7 @@ async def _run_group(items):
                 await _defer_recoverable_read(anchor, scan.get('purpose') or 'inbound', code, device,
                                               checked=False)
             break
-        return
+        return batch_created
     fingerprint = _device_fingerprint(device)
     if any(
             (scan := item['monitor_scan'] or {}).get('retry_at')
@@ -309,27 +322,25 @@ async def _run_group(items):
         for item in items:
             if item['target_id'] in changed:
                 item['monitor_scan'] = changed[item['target_id']]
-    from src.local_tools.repository import wecom_monitor_parallel_capable
 
-    if wecom_monitor_parallel_capable(device.get('capabilities_json')):
+    if parallel_monitor_operation(device.get('capabilities_json')):
         with _group_locks_guard:
             offset = _read_round_offsets.get(key, 0) % len(items)
             _read_round_offsets[key] = (offset + 1) % len(items)
-        await _run_targets(items[offset:] + items[:offset], device, parallel=True)
-        return
+        return await _run_targets(items[offset:] + items[:offset], device, parallel=True)
     # 派发器确实抢锁失败过才让位；平时等待中的其他会话仍可继续读。
     if dispatch_turn_requested(key):
         if await asyncio.to_thread(_group_has_pending, *key):
-            return
+            return False
         clear_dispatch_turn(key)  # 批次已停止/移除，旧让位请求失效
     lock = group_lock(key)
     if not lock.acquire(blocking=False):
         # P6 派发器正占用/提交该组批次：本轮跳过，下轮再读
         logger.info(f'后端日志：企微代理派发器占用组级锁，本轮跳过读取 '
                     f'device={key[1]} account={key[2]}')
-        return
+        return False
     try:
-        await _run_group_locked(items, device)
+        return await _run_group_locked(items, device)
     finally:
         lock.release()
 
@@ -353,7 +364,7 @@ def _group_has_pending(tenant_id, device_id, account):
         return cursor.fetchone() is not None
 
 
-async def _run_group_locked(items, device):
+async def _run_group_locked(items, device) -> bool:
     """组级锁内的单组处理体。"""
     first = items[0]
     tenant_id = first['tenant_id']
@@ -362,11 +373,11 @@ async def _run_group_locked(items, device):
                                first['wecom_account_id']):
         logger.info(f'后端日志：企微代理组内回答 Runner 执行中，本轮整组不读 '
                     f'device={device_id} account={first["wecom_account_id"]}')
-        return
-    await _run_targets(items, device, parallel=False)
+        return False
+    return await _run_targets(items, device, parallel=False)
 
 
-async def _run_targets(items, device, *, parallel):
+async def _run_targets(items, device, *, parallel) -> bool:
     active_sessions = {item['session'] for item in items if item['status'] == proxy_tasks.TARGET_ACTIVE}
     first = items[0]
     key = (first['tenant_id'], first['user_id'], str(first['device_id']), first['wecom_account_id'])
@@ -374,6 +385,7 @@ async def _run_targets(items, device, *, parallel):
                     if (item['monitor_scan'] or {}).get('group_pause')]
     group_retry_at = max((scan['retry_at'] for scan in group_pauses), default=None)
     probe_in_flight = False
+    batch_created = False
     handled = set()
     # Consume outstanding results before admitting the next probe.
     for item in sorted(items, key=lambda target: (bool(target['monitor_invocation_id']),
@@ -409,6 +421,7 @@ async def _run_targets(items, device, *, parallel):
             logger.opt(exception=True).error(f'后端日志：企微代理监控目标读取异常 task={item["task_id"]} '
                                              f'target={item["target_id"]} error={type(error).__name__}')
             continue
+        batch_created |= outcome.batch_created
         if outcome.account_failure:
             group_retry_at = max(group_retry_at or 0, outcome.retry_at)
         elif group_retry_at is not None and outcome.healthy:
@@ -422,6 +435,7 @@ async def _run_targets(items, device, *, parallel):
             probe_in_flight |= outcome.in_flight is not None
             if outcome.retry_at is not None:
                 group_retry_at = max(group_retry_at, outcome.retry_at)
+    return batch_created
 
 
 async def _resume_target_baseline(item, device, *, parallel):
@@ -583,6 +597,7 @@ async def _process_target(item, device, *, parallel=False):
     if outcome == 'batch':
         logger.info(f'后端日志：企微代理监控建批 task={item["task_id"]} '
                     f'session={locator[:60]}')
+        return _ReadOutcome(healthy=True, batch_created=True)
     return _READ_OK
 
 

@@ -9,7 +9,7 @@ import hashlib
 
 from loguru import logger
 
-from .result_images import register_result_image, stage_result_image
+from src.local_tools.result_images import register_result_image, stage_result_image
 
 
 async def materialize_attachment(result, arguments, *, tenant_id, user_id,

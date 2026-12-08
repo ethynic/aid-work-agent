@@ -782,7 +782,7 @@ def reply_discipline_augmentation(batch):
         '1. 只允许操作目标会话（用输入给出的稳定会话标识原样调用读取与发送工具），'
         '不读取、不回复任何其他会话；\n'
         + decision + group_reply +
-        '发送用 wecom_message_send 并原样传入目标会话标识。若调用结果未知，保留原调用 ID，'
+        '使用可用的企业微信发送工具，并原样传入目标会话标识。若调用结果未知，保留原调用 ID，'
         '结束本轮交给监控自动核对，不得补发；\n'
         '4. 最终输出必须是且仅是一个合法 JSON（UTF-8，不带其它文字或代码围栏），'
         '结构：{"schema_version":1,"batch_id":"' + str(batch['id']) + '","task_id":"'

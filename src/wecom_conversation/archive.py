@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from psycopg2.extras import Json, execute_values
 
+from .operations import RECONCILIATION_KIND, SEND_TEXT
 from .adapters import (DEFAULT_TIMEZONE, decode_locator, extract_archive_plan,
     map_message, parse_local_time_text)
 
@@ -31,12 +32,14 @@ def _receipt_candidates(cursor, tenant_id, user_id, message_ids):
                   result_json->'data'->'verification_detail'->>'source_generation' AS generation,
                   'verification' AS method
            FROM local_tool_invocations
-           WHERE tenant_id=%s AND user_id=%s AND tool_name='wecom_message_send'
-             AND provider_key='wecom' AND state='succeeded'
+           WHERE tenant_id=%s AND user_id=%s AND provider_key='wecom' AND state='succeeded'
+             AND (business_ref->>'operation_role'=%s OR
+                  (business_ref->>'operation_role' IS NULL AND business_ref->>'branch' IS DISTINCT FROM 'runtime_plugin'
+                   AND jsonb_typeof(arguments_json->'text')='string'))
              AND result_json->'data'->'verification_detail' ? 'message_id'
              AND (result_json->'data'->'verification_detail'->>'message_id')::bigint = ANY(%s::bigint[])
            ORDER BY created_at DESC LIMIT 200''',
-        (tenant_id, user_id, list(message_ids)))
+        (tenant_id, user_id, SEND_TEXT, list(message_ids)))
     candidates = [dict(row) for row in cursor.fetchall()]
     cursor.execute(
         '''SELECT s.id::text AS invocation_id,
@@ -47,12 +50,13 @@ def _receipt_candidates(cursor, tenant_id, user_id, message_ids):
                   'reconciliation' AS method
            FROM local_tool_invocations s
            JOIN local_tool_invocations o ON o.id::text = s.business_ref->>'send_invocation_id'
-           WHERE s.tenant_id=%s AND s.user_id=%s AND s.tool_name='wecom_send_status'
-             AND s.provider_key='wecom' AND s.state='succeeded'
+           WHERE s.tenant_id=%s AND s.user_id=%s AND s.provider_key='wecom' AND s.state='succeeded'
+             AND s.business_kind=%s AND o.tenant_id=s.tenant_id AND o.user_id=s.user_id
+             AND o.provider_key=s.provider_key AND o.device_id=s.device_id
              AND s.result_json->'data'->'reconciliation' ? 'message_id'
              AND (s.result_json->'data'->'reconciliation'->>'message_id')::bigint = ANY(%s::bigint[])
            ORDER BY s.created_at DESC LIMIT 200''',
-        (tenant_id, user_id, list(message_ids)))
+        (tenant_id, user_id, RECONCILIATION_KIND, list(message_ids)))
     candidates.extend(dict(row) for row in cursor.fetchall())
     return candidates
 
@@ -295,7 +299,7 @@ def store_send_fragment(connection_factory, tenant_id, user_id, fragment, *, inv
 
 
 def store_reconciled_sends(connection_factory, tenant_id, user_id, reconciled, *, device_id=None):
-    """只读对账确认（wecom_send_status confirmed）→ 补写已存消息的代发归因。"""
+    """只读对账确认→ 补写已存消息的代发归因。"""
     if not isinstance(reconciled, list) or not reconciled:
         return {'attributed': 0}
     locators = {item.get('session') for item in reconciled

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from src.api import client_routes
 from src.local_tools import api, repository
 from src.local_tools.security import sha256_hex
+from src.wecom_conversation import calibration_api
 
 pytestmark = pytest.mark.unit
 
@@ -47,7 +48,7 @@ def rig(monkeypatch):
 
     monkeypatch.setattr(api.ClientUsageLogDB, "record_llm_usage", staticmethod(record))
     app = FastAPI()
-    app.include_router(api.router)
+    app.include_router(calibration_api.router)
     with TestClient(app) as client:
         yield SimpleNamespace(client=client, chat=chat, models=models, billed=billed)
 

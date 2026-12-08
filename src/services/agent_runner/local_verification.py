@@ -14,8 +14,7 @@ STOP_CAPABILITY = 'runtime_recovery_stop_v1'
 def stop_continue_admission(cursor, row, ids, *, capability, fence, online):
     """R8 契约「停止与接续」：stop_and_continue 投影与 verify_local 受理共用判断。
 
-    只读：单一受支持 provider（boss-recruiting/wecom）且单设备、设备 active 且
-    具备 capability（wecom 另需 runtime_recovery_wecom_v1）、`online=True` 时设备
+    只读：单一受支持 provider 且单设备、设备 active 且具备所需能力；`online=True` 时设备
     必须当前在线（离线不投影也不受理——命令排队只会静默等待并在期限后过期）、
     `fence=True` 时停止栅栏排除本 scope 原调用（本任务自己的原调用——含待协作
     取消的运行中行——不属于「另一任务占用」）。
@@ -23,6 +22,7 @@ def stop_continue_admission(cursor, row, ids, *, capability, fence, online):
     投影侧统一捕获为不可投影。
     """
     from src.local_tools import repository as local
+    from src.local_tools.product_policy import product_policy
     cursor.execute('SELECT * FROM local_tool_invocations WHERE tenant_id=%s AND id=ANY(%s::uuid[])',
         (row['tenant_id'], sorted(ids)))
     originals = [dict(item) for item in cursor.fetchall()]
@@ -34,11 +34,14 @@ def stop_continue_admission(cursor, row, ids, *, capability, fence, online):
         (device_id, row['tenant_id'], row['user_id']))
     device = cursor.fetchone()
     providers = {(item.get('provider_key') or 'boss-recruiting') for item in originals}
-    if len(providers) != 1 or not providers <= {'boss-recruiting', 'wecom'}:
+    if len(providers) != 1:
         raise RunnerError('LOCAL_VERIFICATION_PROVIDER_UNSUPPORTED', 409)
     provider = next(iter(providers))
+    policy = product_policy(provider)
+    if provider != 'boss-recruiting' and not policy.get('resource_observation'):
+        raise RunnerError('LOCAL_VERIFICATION_PROVIDER_UNSUPPORTED', 409)
     capabilities = ((device or {}).get('capabilities_json') or {}).get('capabilities') or []
-    if provider == 'wecom' and 'runtime_recovery_wecom_v1' not in capabilities:
+    if (required := policy.get('resource_observation_capability')) and required not in capabilities:
         raise RunnerError('LOCAL_VERIFICATION_RUNTIME_UPGRADE_REQUIRED', 409)
     if not device or capability not in capabilities:
         raise RunnerError('LOCAL_VERIFICATION_RUNTIME_UPGRADE_REQUIRED', 409)
@@ -219,8 +222,8 @@ def verify_local(repository, principal, runner_id, request_id, *, stop_resources
         version = 3 if stop_resources else 2
         arguments = {'version': version, 'scope_id': scope_id, 'device_id': device_id, 'original_invocation_ids': ids,
             'browser_target_ref': None if target_unavailable else next(iter(targets), None)}
-        if provider == 'wecom':
-            arguments['provider_key'] = 'wecom'
+        if provider != 'boss-recruiting':
+            arguments['provider_key'] = provider
         if stop_resources:
             arguments['stop_resources'] = True
             if target_unavailable:

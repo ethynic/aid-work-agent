@@ -50,12 +50,13 @@ function Reset-Focus([string[]]$States, [int]$Front = 101, [int]$ObservedX = 0) 
     $script:ObservedX = $ObservedX
 }
 
-# The actual Qt editor briefly loses its caret after Delete, then returns to
-# the exact original position. No Ctrl+V is authorized by the pending samples.
-Reset-Focus @('selection', 'no-caret', 'no-height', 'empty')
-$clear = Wait-WeComMentionCaret $main $point $editor $empty 'empty' 1000 'after-delete'
-if ($clear.State -ne 'ready' -or $clear.Left -ne 438 -or [WeComSearchFocusWin32]::Samples -ne 4) {
-    throw 'did not wait for the proven empty caret after template Delete'
+# The real editor briefly reports stale and transient caret positions after
+# Delete. A sample interrupted by an invalid caret does not count as stable.
+Reset-Focus @('pasted', 'selection', 'no-caret', 'empty', 'no-height', 'empty', 'empty')
+$selectedTemplate = @{ State = 'ready'; Left = 650; Top = 561 }
+$clear = Wait-WeComMentionCaret $main $point $editor $selectedTemplate 'settled' 1000 'after-delete'
+if ($clear.State -ne 'ready' -or $clear.Left -ne 438 -or [WeComSearchFocusWin32]::Samples -ne 7) {
+    throw 'did not wait for the same settled editor position away from the template caret'
 }
 
 # The same live window can briefly fail the UI thread query after a paste.

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProviderManager, ProviderSet } from '../dist/legacy/providerManager.js'
-import { getProviderManifest, isWriteToolFor } from '../dist/legacy/providers.js'
+import { deriveProviderManifest, isWriteToolFor } from '../dist/legacy/providers.js'
 import { runInvocation } from '../dist/legacy/invocationRunner.js'
 import { configureRuntimeHome } from '../dist/legacy/config.js'
 import { groupMonitorFixture, changeGroupFixture } from '../../../wecom-cli/dist/tests/helpers/groupMonitorFixture.js'
@@ -52,7 +52,9 @@ test('capability cache expires with Provider generation and the poll stays read-
     manager.client = client([])
     assert.equal((await manager.callTool('wecom_group_poll', { target_name: '合成群甲' })).code, 'TOOL_NOT_ALLOWED')
     assert.equal(lists, 2)
-    const manifest = getProviderManifest('wecom')
+    const manifest = deriveProviderManifest({ provider_id: 'ai.aidwork.wecom',
+      tools: [{ ...poll, annotations: { readOnlyHint: true } }],
+      tool_declaration: { version: 1, tools: [{ name: 'wecom_group_poll' }] } })
     assert.ok(manifest.tools.includes('wecom_group_poll'))
     assert.equal(isWriteToolFor(manifest, 'wecom_group_poll'), false)
     assert.equal(manifest.protocol_version, 1)

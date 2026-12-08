@@ -11,16 +11,30 @@ from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, p
 from src.wecom_conversation.service import ConversationServiceError
 from src.wecom_conversation.tables import init_tables
 
+from src.wecom_conversation.wecom_send_status import business_binding
+from src.wecom_conversation.operations import RECONCILE, SEND_TEXT
+from tests.fixtures.runtime_plugin_registry import signed_operation_capabilities
+
 from .test_proxy_tasks_service import ACCOUNT, USER, _baseline, _locator, _register
 
 
 @pytest.fixture
-def opening_task(db_ready, tenant_id, monkeypatch):
+def opening_task(db_ready, tenant_id, monkeypatch, tmp_path):
     device_id = str(uuid4())
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash) VALUES (%s,%s,%s,%s)',
                        (device_id, tenant_id, USER, device_id))
+        conn.commit()
+    from psycopg2.extras import Json
+    from src.config.settings import settings
+    trust, capabilities = signed_operation_capabilities(tmp_path, device_id, {
+        'wecom_message_send': SEND_TEXT, 'wecom_send_status': RECONCILE}, read_only=(RECONCILE,))
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE local_tool_devices SET capabilities_json=%s WHERE id=%s',
+                       (Json(capabilities), device_id))
         conn.commit()
     targets = [_locator(1), _locator(2)]
     for locator in targets:
@@ -43,8 +57,12 @@ def _targets(key, task):
 
 
 def _claim(key):
-    row = repository.claim_next(key[1], key[0], 'test-token', 60, provider_keys=['wecom'])
-    return row
+    with get_db_connection() as connection:
+        cursor = connection.cursor()
+        cursor.execute('SELECT capabilities_json FROM local_tool_devices WHERE id=%s', (key[1],))
+        digests = cursor.fetchone()['capabilities_json']['plugin_manifest_digests']
+    return repository.claim_next(key[1], key[0], 'test-token', 60, provider_keys=['wecom'],
+                                 plugin_manifest_digests=digests)
 
 
 def _result(key, row, *, success=False, code=None, effect='none', data=None):
@@ -88,7 +106,7 @@ async def test_failed_start_then_one_shot_serial_send_and_restart(opening_task):
     first = _claim(key)
     assert first['tool_name'] == 'wecom_message_send'
     assert first['arguments_json'] == {'session': locators[0], 'text': task['opening_message']}
-    assert first['business_ref'] == {'version': 1, 'task_id': task['id'],
+    assert business_binding(first) == {'version': 1, 'task_id': task['id'],
                                      'target_id': _targets(key, task)[0]['id']}
     await proxy_dispatcher.run_tick(key)
     assert _claim(key) is None  # The first invocation still owns the device turn.

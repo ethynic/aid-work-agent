@@ -3,7 +3,9 @@
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -14,6 +16,7 @@ from src.local_tools.api import router as device_router
 from src.local_tools.plugin_manifests import (
     MANIFEST_DIGESTS, PLUGIN_CHANGED_CODE, PLUGIN_PHASE, VERIFIED_MANIFESTS, load_device_tools,
 )
+from src.local_tools.product_policy import _policies
 from src.local_tools.security import sha256_hex
 
 from tests.fixtures.runtime_plugin_registry import PROVIDER, TOOL, definition, signed_registry
@@ -26,6 +29,124 @@ from .test_worker_recovery import logs_schema
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize('mode', ['callback_only', 'separate_billing', 'missing_authorizer'])
+def test_invocation_start_and_result_billing_require_separate_policy(actors, service_database, monkeypatch, mode):
+    actor = actors['a']
+    provider, kind = 'boss-recruiting', 'fixture_start_policy'
+    callback = Mock(side_effect=AssertionError('An unrequested start authorization must never run'))
+    policy = {
+        'callback_only': {'authorize_start': callback},
+        'separate_billing': {'authorize_start': callback, 'bill_on_result': False},
+        'missing_authorizer': {'requires_start_authorization': True},
+    }[mode]
+    monkeypatch.setitem(_policies, provider, {'invocation_kinds': {kind: policy}})
+    price = Mock(return_value=0.25)
+    monkeypatch.setattr(devices, 'tool_credit_price', price)
+    device = str(devices.create_device(actor.tenant_id, actor.user_id, uuid.uuid4().hex)['id'])
+    try:
+        invocation = devices.create_invocation(actor.tenant_id, actor.user_id, device, 'boss_goto',
+            {'url': 'https://fixture.invalid'}, actor.session_id, provider_key=provider, business_kind=kind)
+        claim = uuid.uuid4().hex
+        assert devices.claim_next(device, actor.tenant_id, claim, 60, [provider], expected_invocation_id=invocation)
+        service_database.rows('''UPDATE local_tool_invocations
+            SET lease_expires_at=clock_timestamp()-INTERVAL '1 second' WHERE id=%s''', (invocation,))
+
+        progress = devices.append_event(invocation, actor.tenant_id, claim, 'fixture', 1, 1, None, 60)
+        if mode == 'missing_authorizer':
+            assert progress is None
+            with pytest.raises(devices.DeviceOperationUnresolved, match='^LOCAL_START_AUTHORIZATION_UNAVAILABLE$'):
+                devices.mark_started(invocation, actor.tenant_id, claim, device_id=device)
+        else:
+            assert progress and progress[1] is False
+            assert devices.mark_started(invocation, actor.tenant_id, claim, device_id=device)['state'] == 'running'
+
+        result = devices.write_result(invocation, actor.tenant_id, claim, True, code='OK', effect='applied', device_id=device)
+        if mode == 'missing_authorizer':
+            assert result['state'] == 'claimed' and result['started_at'] is None
+        else:
+            assert result['state'] == 'succeeded'
+
+        costs = service_database.rows("SELECT credit_cost FROM client_usage_logs WHERE tenant_id=%s", (actor.tenant_id,))
+        if mode == 'callback_only':
+            assert len(costs) == 1 and costs[0]['credit_cost'] == result['credit_cost'] == Decimal('0.25')
+        else:
+            assert not costs and result['credit_cost'] is None
+            price.assert_not_called()
+        callback.assert_not_called()
+    finally:
+        service_database.rows('DELETE FROM client_usage_logs WHERE tenant_id=%s', (actor.tenant_id,))
+        service_database.rows('''DELETE FROM local_tool_events WHERE invocation_id IN
+            (SELECT id FROM local_tool_invocations WHERE device_id=%s)''', (device,))
+        service_database.rows('DELETE FROM local_tool_invocations WHERE device_id=%s', (device,))
+        service_database.rows('DELETE FROM local_tool_devices WHERE id=%s', (device,))
+
+
+def test_global_admin_tool_picker_uses_its_own_selected_signed_device(actors, service_database, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.api.agent_definitions import router
+    from src.core import agent
+    from src.local_tools.plugin_operations import operation_grant
+    from src.saas.middleware import TenantContextMiddleware
+    from src.tools.registry import ToolRegistry
+    from src.wecom_conversation.operations import PROVIDER as PRODUCT_PROVIDER, READ_ONE, SEND_TEXT
+
+    admin, other = actors['global'], actors['global_other']
+    first_tenant, second_tenant = actors['a'].tenant_id, actors['b'].tenant_id
+    sign = signed_registry(tmp_path, PRODUCT_PROVIDER)
+    trust = str(tmp_path / 'trust-roots.json')
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    monkeypatch.setattr(agent, 'master_agent', SimpleNamespace(tool_registry=ToolRegistry(),
+                                                              _tool_controls=SimpleNamespace(get=lambda _: None)))
+    app = FastAPI()
+    app.add_middleware(TenantContextMiddleware)
+    app.include_router(router)
+    url = '/api/admin/agent-definitions/meta/tools'
+    created = []
+
+    def select(actor, tenant, name, role, *, signed=True):
+        device = devices.create_device(tenant, actor.user_id, sha256_hex(uuid.uuid4().hex))
+        device_id = str(device['id'])
+        created.append(device_id)
+        tool = definition('session', name=name)
+        bundle = sign(tool, agent={name: {'description': name, 'inputSchema': tool['inputSchema']}},
+                      operations={name: {'version': 1, 'role': role}})
+        reported = {'capabilities': ['tool_declarations_v1'], 'declared_tools': {PRODUCT_PROVIDER: [name]},
+                    MANIFEST_DIGESTS: {PRODUCT_PROVIDER: bundle['envelope']['manifest_digest']}}
+        accepted = devices.touch_device_seen(device_id, capabilities=reported, tenant_id=tenant,
+            plugin_manifests={PRODUCT_PROVIDER: bundle} if signed else None, plugin_trust_roots=trust)
+        assert bool(accepted.get('missing_plugin_manifests')) is not signed
+        assert devices.select_device(tenant, actor.user_id, device_id)
+
+    def options(client, actor, tenant=None):
+        headers = {'Authorization': 'Bearer ' + actor.token}
+        if tenant:
+            headers['X-Tenant-Id'] = tenant
+        response = client.get(url, headers=headers)
+        assert response.status_code == 200
+        return {item['id']: item['name'] for item in response.json()['data']}
+
+    try:
+        with TestClient(app) as client:
+            assert options(client, admin) == {}
+            select(admin, first_tenant, 'owned_signed_send', SEND_TEXT)
+            select(admin, second_tenant, 'unsigned_send', SEND_TEXT, signed=False)
+            select(other, second_tenant, 'others_signed_read', READ_ONE)
+            owned = {operation_grant(PRODUCT_PROVIDER, SEND_TEXT): 'owned_signed_send'}
+            assert options(client, admin) == owned
+            assert options(client, admin, first_tenant) == owned
+            assert options(client, admin, second_tenant) == {}
+            assert options(client, other, first_tenant) == {}
+            assert options(client, other) == {operation_grant(PRODUCT_PROVIDER, READ_ONE): 'others_signed_read'}
+            assert client.get(url, headers={'Authorization': 'Bearer ' + admin.token,
+                                           'X-Tenant-Id': 'nonexistent-fixture-tenant'}).status_code == 403
+
+            service_database.rows("UPDATE tenants SET status='suspended' WHERE tenant_id=%s", (first_tenant,))
+            assert options(client, admin) == {}
+    finally:
+        service_database.rows('DELETE FROM local_tool_devices WHERE id=ANY(%s::uuid[])', (created,))
 
 
 @pytest.fixture

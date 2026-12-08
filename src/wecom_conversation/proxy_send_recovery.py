@@ -3,6 +3,7 @@
 import json
 from math import floor
 
+from .operations import RECONCILIATION_KIND, SEND_TEXT, invocation_role
 from src.local_tools import repository
 
 
@@ -77,10 +78,9 @@ def _status_receipt(cursor, send):
     # Its origin, device and receipt were revalidated at enqueue, claim and start.
     cursor.execute('''SELECT state,effect,error_code,result_json FROM local_tool_invocations
                         WHERE tenant_id=%s AND user_id=%s AND device_id=%s AND session_id=%s
-                          AND provider_key='wecom' AND tool_name='wecom_send_status'
-                          AND business_kind='wecom_send_status' AND business_ref->>'send_invocation_id'=%s
+                          AND provider_key='wecom' AND business_kind=%s AND business_ref->>'send_invocation_id'=%s
                           AND state IN ('succeeded','unknown')''',
-                   (send['tenant_id'], send['user_id'], send['device_id'], send['session_id'], str(send['id'])))
+                   (send['tenant_id'], send['user_id'], send['device_id'], send['session_id'], RECONCILIATION_KIND, str(send['id'])))
     reasons = set()
     for row in cursor.fetchall():
         observed = repository.observed_invocation(dict(row))
@@ -112,7 +112,7 @@ def _previous_monitor_pages(cursor, send, session, start):
     """Reuse accepted pages, including pages already consumed by the read cursor."""
     cursor.execute('''SELECT result_json->'data' AS page FROM local_tool_invocations
                        WHERE tenant_id=%s AND user_id=%s AND device_id=%s AND provider_key='wecom'
-                         AND tool_name='wecom_read_sessions' AND business_kind='wecom_proxy_monitor_read'
+                         AND business_kind='wecom_proxy_monitor_read'
                          AND arguments_json->'sessions'=%s::jsonb AND state='succeeded'
                          AND business_ref->>'monitor_purpose' IS DISTINCT FROM 'baseline'
                          AND finished_at::timestamptz>=to_timestamp(%s)
@@ -161,7 +161,7 @@ def observed_result(cursor, send, *, session, account, generation, pages=(), rea
         return 'not_sent', current.get('error_code') or 'SEND_NOT_EXECUTED', None
 
     arguments = send.get('arguments_json') or {}
-    if send['tool_name'] != 'wecom_message_send' or arguments.get('session') != session:
+    if invocation_role(send) != SEND_TEXT or arguments.get('session') != session:
         return 'not_sent', 'SEND_EVIDENCE_UNAVAILABLE', None
     status_receipt, detail = _status_receipt(cursor, send)
     if status_receipt == 'confirmed':

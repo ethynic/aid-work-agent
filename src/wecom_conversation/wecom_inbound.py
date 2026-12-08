@@ -10,7 +10,7 @@ import copy
 from datetime import datetime
 from uuid import UUID
 
-READ_TOOLS = {'wecom_read_session', 'wecom_read_sessions'}
+from .operations import PROVIDER, READ_ONE, READ_OPERATIONS, invocation_role
 INDEX = '_wecom_inbound'
 RECOVERED = '_wecom_recovered'
 SCAN = 'wecom_inbound_scan'
@@ -18,7 +18,7 @@ BATCH = 4
 
 
 def _effective(row):
-    from .repository import observed_invocation
+    from src.local_tools.repository import observed_invocation
     return observed_invocation(row)
 
 
@@ -40,10 +40,10 @@ def _owned(row, owner):
     reference = row.get('business_ref') or {}
     return (row.get('tenant_id') == identity.tenant_id and row.get('user_id') == identity.user_id
         and row.get('session_id') == identity.session_id and row.get('provider_key') == 'wecom'
-        and row.get('business_kind') == 'agent_runner' and row.get('tool_name') in READ_TOOLS
+        and row.get('business_kind') == 'agent_runner' and invocation_role(row) in READ_OPERATIONS
         and _effective(row).get('state') == 'succeeded' and reference.get('runner_id') == owner.root.attempt.runner_id
         and reference.get('execution_id') == owner.state.execution_id
-        and str(row.get('device_id')) == str(owner.wecom_device_id()))
+        and str(row.get('device_id')) == str(owner.bound_product_device(PROVIDER)))
 
 
 def _pending(row):
@@ -57,7 +57,7 @@ def _rows(owner, scan=None):
         cursor = connection.cursor()
         clauses = ''
         values = [identity.tenant_id, identity.user_id, identity.session_id,
-            owner.root.attempt.runner_id, owner.state.execution_id, str(owner.wecom_device_id())]
+            owner.root.attempt.runner_id, owner.state.execution_id, str(owner.bound_product_device(PROVIDER))]
         if scan:
             clauses = 'AND (created_at,id)>=(%s,%s::uuid)'
             values.extend([datetime.fromisoformat(scan['created_at']), scan['invocation_id']])
@@ -65,7 +65,7 @@ def _rows(owner, scan=None):
             WHERE tenant_id=%s AND user_id=%s AND session_id=%s
             AND business_kind='agent_runner' AND business_ref->>'runner_id'=%s
             AND business_ref->>'execution_id'=%s AND device_id=%s::uuid
-            AND provider_key='wecom' AND tool_name IN ('wecom_read_session','wecom_read_sessions')
+            AND provider_key='wecom'
             AND state IN ('succeeded','unknown') AND result_json->'_wecom_inbound'->>'version'='1'
             AND jsonb_array_length(result_json->'_wecom_inbound'->'pending')>0 '''+clauses+'''
             ORDER BY created_at,id LIMIT 5''', values)
@@ -105,7 +105,7 @@ async def before_read(owner, reread):
     await owner.authorize_operation()
     # The first main read selects/binds the Runtime through the normal path.
     # There cannot be old device-owned candidates to refresh before that bind.
-    if not owner.wecom_device_id():
+    if not owner.bound_product_device(PROVIDER):
         return []
     selected = await asyncio.to_thread(_select, owner)
     for item in selected:
@@ -202,14 +202,14 @@ async def after_read(owner, result, arguments, *, recovery=None):
 def validate_read_phase(row, state, fact, ref, invocation, *, load_original=None):
     """Verify a frozen private reread against original, immutable CLI evidence."""
     from src.core.agent_engine.contracts import CheckpointFailure
-    from .repository import get_invocation
+    from src.local_tools.repository import get_invocation
 
     def reject():
         raise CheckpointFailure('WECOM_INBOUND_OWNER_MISMATCH')
 
     prefix = 'wecom.inbound.'
     branch = ref.get('branch', '')
-    if not branch.startswith(prefix) or fact.call.name not in READ_TOOLS or ref.get('ordinal') != 0:
+    if not branch.startswith(prefix) or ref.get('ordinal') != 0:
         reject()
     source_id, separator, message_id = branch[len(prefix):].rpartition('.')
     try:
@@ -223,13 +223,13 @@ def validate_read_phase(row, state, fact, ref, invocation, *, load_original=None
     identity = state.identity
     request = ref.get('request') or {}
     reference = (original or {}).get('business_ref') or {}
-    if (not original or original.get('state') != 'succeeded' or original.get('tool_name') not in READ_TOOLS
+    if (not original or original.get('state') != 'succeeded' or invocation_role(original) not in READ_OPERATIONS
             or original.get('provider_key') != 'wecom' or original.get('business_kind') != 'agent_runner'
             or reference.get('runner_id') != row['runner_id'] or reference.get('execution_id') != state.execution_id
             or any(str(original.get(key)) != str(value) for key, value in
                 (('tenant_id',identity.tenant_id),('user_id',identity.user_id),('session_id',identity.session_id),
                  ('device_id',request.get('device_id'))))
-            or request.get('tool_name') != 'wecom_read_session'
+            or request.get('operation_role', READ_ONE) != READ_ONE
             or request.get('provider_key') != 'wecom'
             or str(invocation.get('device_id')) != str(original.get('device_id'))):
         reject()

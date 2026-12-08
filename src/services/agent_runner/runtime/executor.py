@@ -256,11 +256,14 @@ class RuntimeExecution:
         from ..continuous import supported
         self.supports_sleep = getattr(self.control,'durable_owner',False) and supported(identity.source,identity.session_kind)
         config = resources.subagent_config
+        from src.local_tools.product_policy import product_policies
         self.catalog = ToolCatalog(resources.mode, resources.tool_registry, resources._tool_controls,
             self.visibility, resources.skill_registry, supports_sleep=self.supports_sleep,
             configured_tools=config.get_allowed_tools() if config else (),
             allow_local_runtime_tools=config is not None and config.tools.get('allow_local_runtime_tools') is True,
-            excluded_tools=config.get_excluded_tools() if config else ())
+            excluded_tools=config.get_excluded_tools() if config else (),
+            product_providers=product_policies(),
+            inherit_product_tools=bool(resources.is_master or config and config.tools.get('inherit')))
         self.skills = SkillSession(identity.tenant_id, resources.skill_registry, resources.memory)
         history_source = identity.source if identity.session_kind == "channel" else "chat"
         self.history = SessionHistory(resources.memory, history_source,
@@ -315,23 +318,17 @@ class RuntimeExecution:
         while hasattr(root, 'parent_control'):
             root = root.parent_control
         provider_devices = {}
-        execution = getattr(root, 'envelope', {}).get('execution')
-        if execution is not None and getattr(root, 'durable_owner', False):
-            from ..wecom_device_binding import bound_device
-            device = bound_device(execution, root.attempt.runner_id,
-                {key: getattr(self.identity, key) for key in
-                 ('tenant_id', 'user_id', 'session_id', 'source', 'session_kind')})
+        allow_unselected = set()
+        from src.local_tools.product_policy import product_policies
+        for key, policy in product_policies().items():
+            device, can_use_unselected = policy['execution_device'](root, self.identity, request_data)
             if device is not None:
-                provider_devices['wecom'] = device
-        if 'wecom' not in provider_devices:
-            # Trusted per-task device (business-submitted request_data; not writable
-            # by web/scheduler submitters) so tool visibility matches the dispatch
-            # device instead of the user's currently selected one.
-            hint = request_data.get('wecom_task_device') if isinstance(request_data, Mapping) else None
-            if hint:
-                provider_devices['wecom'] = str(hint)
+                provider_devices[key] = device
+                if can_use_unselected:
+                    allow_unselected.add(key)
         await self.catalog.prime_local_tools(self.identity, provider_devices,
-            include_runtime_plugins=getattr(root, 'durable_owner', False))
+            include_runtime_plugins=getattr(root, 'durable_owner', False),
+            **({'allow_unselected_providers': allow_unselected} if allow_unselected else {}))
 
     async def run(self, text, user=None, attachments=None, request_context=None,
                   extra_system_prompt=None, continuation=None, defer_names=None,
@@ -518,20 +515,15 @@ class RuntimeExecution:
                 await self.control.save(self.state,'prepared')
                 resources_committed = True
             engine_started = True
-            # 企微会话局部业务适配（设计 §5.1）：受信业务描述仅由服务器构造
-            # （补录/日报计划提交），普通任务不携带；固定顺序由程序保证，
-            # 不进入模型驱动循环。
-            business_descriptor = None
+            # Installed workflows interpret their own server-authored request descriptors.
             if request_context is not None and isinstance(request_context.request_data, Mapping):
-                candidate = request_context.request_data.get('wecom_conversation_business')
-                if isinstance(candidate, Mapping):
-                    business_descriptor = dict(candidate)
-            if business_descriptor is not None:
-                from .wecom_business_flow import run_wecom_business
-                async for event in run_wecom_business(self, business_descriptor, local_adapter,
-                                                      request_context):
-                    yield event
-                return
+                from src.local_tools.product_policy import product_policies
+                for policy in product_policies().values():
+                    candidate = request_context.request_data.get(policy.get('business_descriptor'))
+                    if isinstance(candidate, Mapping) and (workflow := policy.get('run_workflow')):
+                        async for event in workflow(self, dict(candidate), local_adapter, request_context):
+                            yield event
+                        return
             async for event in AgentEngine().run(self.state,
                 ModelAdapter(self.resources.llm, defer_names, deferred_call_id,
                              resource_directory=self.resources.resource_directory,

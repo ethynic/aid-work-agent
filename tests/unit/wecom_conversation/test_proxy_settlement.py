@@ -114,6 +114,11 @@ def _insert_runner(tenant_id, session, *, status='completed', attempt=1, output=
 def _insert_send(tenant_id, runner_id, *, state='succeeded', effect='none',
                  tool='wecom_message_send', session=None, started=None, text=None):
     invocation_id = str(uuid.uuid4())
+    arguments = {'session': session or 'ws1.x', 'text': text or 'fixture response'}
+    if tool == 'wecom_send_image':
+        arguments = {'session': session or 'ws1.x', 'image_path': 'synthetic-image'}
+    if tool == 'wecom_send_file':
+        arguments = {'session': session or 'ws1.x', 'file_path': 'synthetic-file'}
     result = None
     if state == 'succeeded':
         result = json.dumps({'success': True, 'code': 'OK', 'effect': effect,
@@ -128,14 +133,15 @@ def _insert_send(tenant_id, runner_id, *, state='succeeded', effect='none',
             '''INSERT INTO local_tool_invocations
                    (id, tenant_id, user_id, session_id, device_id, tool_name, arguments_json,
                     state, effect, result_json, provider_key, business_kind, business_ref)
-               VALUES (%s,%s,%s,'sess-proxy',%s,%s,'{}'::jsonb,%s,%s,%s::jsonb,'wecom',
+               VALUES (%s,%s,%s,'sess-proxy',%s,%s,%s::jsonb,%s,%s,%s::jsonb,'wecom',
                        'agent_runner',%s::jsonb)''',
-            (invocation_id, tenant_id, USER, DEVICE, tool, state, effect, result,
-             json.dumps({'runner_id': runner_id})))
+            (invocation_id, tenant_id, USER, DEVICE, tool, json.dumps(arguments), state, effect, result,
+             json.dumps({'runner_id': runner_id, 'execution_id': runner_id,
+                         'tool_call_id': 'fixture-call', 'branch': 'main', 'ordinal': 0})))
         if session is not None:
             cursor.execute('''UPDATE local_tool_invocations SET arguments_json=%s::jsonb,
                                 started_at=%s,finished_at=%s WHERE id=%s''',
-                           (json.dumps({'session': session, 'text': text}), started,
+                           (json.dumps(arguments), started,
                             started + timedelta(seconds=8), invocation_id))
         conn.commit()
     return invocation_id

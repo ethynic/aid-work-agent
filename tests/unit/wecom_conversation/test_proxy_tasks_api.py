@@ -85,7 +85,7 @@ async def test_successful_doctor_wakes_only_its_confirmed_device_account():
     from src.wecom_conversation import proxy_monitor
 
     doctor = MagicMock()
-    doctor.name = 'wecom_config_doctor'
+    doctor.role = 'inspect_setup'
     doctor._dispatch_and_wait = AsyncMock(return_value={'success': True, 'data': _doctor_data()})
     with patch.object(proxy_monitor, 'clear_retry_backoff') as clear:
         _, error = await proxy_api._config_call(doctor, 'tenant-1', 'user-1', {'id': 'device-a'})
@@ -105,9 +105,9 @@ async def test_successful_doctor_wakes_only_its_confirmed_device_account():
 async def test_create_requires_config_capabilities_before_dispatch():
     device = {'id': 'device-1', 'capabilities_json': {'providers': ['wecom'],
                                                       'capabilities': ['wecom_read_session']}}
-    with patch('src.local_tools.proxy_tool.WecomConfigDoctorTool._find_ready_device',
+    with patch('src.wecom_conversation.operations.DeviceCall._find_ready_device',
                AsyncMock(return_value=(device, None))), \
-         patch('src.local_tools.proxy_tool.WecomConfigDoctorTool._dispatch_and_wait') as dispatch, \
+         patch('src.wecom_conversation.operations.DeviceCall._dispatch_and_wait') as dispatch, \
          patch.object(proxy_api, '_err', _err_stub):
         _, error = await proxy_api._config_device('tenant-1', 'user-1')
     assert error['code'] == 'PROXY_CLIENT_UPGRADE'
@@ -401,6 +401,7 @@ async def test_start_rejects_revoked_agent_without_touching_state():
     with patch.object(proxy_api, '_current_user_context', AsyncMock(
             return_value=('tenant-1', 'user-1', USER))), \
          patch.object(proxy_api, '_agent_allowed', AsyncMock(return_value=False)), \
+         patch.object(proxy_tasks, 'has_stopped_submission_recovery', return_value=False), \
          patch.object(proxy_tasks, 'get_task', return_value={
              'id': 1, 'status': 'stopped', 'agent_id': 'agent-a'}), \
          patch.object(proxy_tasks, 'start_prep') as prep, \

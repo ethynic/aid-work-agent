@@ -16,7 +16,7 @@ import { loadDeviceToken } from './credentials.js'
 import { checkDesktopInteractive, type DesktopCheckResult } from './desktopCheck.js'
 import { deriveResourceKey } from './desktopLock.js'
 import { PollLoop } from './pollLoop.js'
-import { inspectWecomToolSchemas, ProviderCheckError, ProviderSet, type ProviderManager } from './providerManager.js'
+import { inspectWecomToolSchemas, ProviderCheckError, ProviderSet } from './providerManager.js'
 import { ResultOutbox, resultOutboxDir } from './resultOutbox.js'
 import { dpapiProtect, dpapiUnprotect } from './dpapi.js'
 import { logInfo } from './log.js'
@@ -47,7 +47,7 @@ import { ProcessSupervision } from './processSupervision.js'
 import { resumeConnectionRecovery, recoverManagementRepairExecution } from './connectionRecoveryStore.js'
 import { connectionFailure } from './connectionDiagnosis.js'
 import { recordFreshConnectionEpoch } from './connectionRecoveryResources.js'
-import { assembleStoreManifests, setManifestOverride, weixinV2Manifest } from './providers.js'
+import { getProviderManifest, assembleStoreManifests, setManifestOverride, weixinV2Manifest } from './providers.js'
 
 function providerEnvironment(): Record<string, string> {
   const env: Record<string, string> = {}
@@ -377,7 +377,10 @@ export class LegacyExecution implements HostAdapter {
     const plugins = declared()
     const store = this.storeDeclarations(plugins)
     const { manifests: storeManifests, parallelTools } = store
-    const entries = Object.fromEntries(Object.entries(this.resolveEntries(config)).filter(([key, entry]) => Boolean(storeManifests[key]) || existsSync(entry)))
+    const usableEntries = (manifests: typeof storeManifests) => Object.fromEntries(
+      Object.entries(this.resolveEntries(config)).filter(([key, entry]) =>
+        Boolean(manifests[key] || (getProviderManifest(key) && existsSync(entry)))))
+    const entries = usableEntries(storeManifests)
     const api = new ApiClient(server, token)
     if (this.screenShell) this.beginScreen(api, server)
     const wecomLegacyEnv: Record<string, string> = {}
@@ -423,19 +426,14 @@ export class LegacyExecution implements HostAdapter {
     }
     const capabilities = () => {
       const active = declared()
-      const available = this.resolveEntries(config)
+      const activeStore = this.storeDeclarations(active)
+      const available = usableEntries(activeStore.manifests)
       const signedWecom = active.find(plugin => plugin.provider_key === 'wecom')
       const signedFlags = signedWecom ? inspectWecomToolSchemas(signedWecom.manifest.tools) : undefined
-      let wecom: ProviderManager | undefined
-      if (!signedWecom && available.wecom && !this.stopping) {
-        try { wecom = providers.get('wecom') } catch { /* The existing recovery operation temporarily owns the pool. */ }
-      }
-      // Only legacy directly configured WeCom needs discovery to advertise extra schemas.
-      void wecom?.inspectWecomBusinessTools().catch(() => {})
-      const value = deviceCapabilities(this.effectiveConfig(config, available), signedFlags?.businessSupported ?? wecom?.wecomBusinessReady,
-        signedFlags?.directorySupported ?? wecom?.wecomDirectoryReady, signedFlags?.directorySearchSupported ?? wecom?.wecomDirectorySearchReady,
-        signedFlags?.configDoctorSupported ?? wecom?.wecomConfigDoctorReady, signedFlags?.configCalibrateSupported ?? wecom?.wecomConfigCalibrateReady,
-        this.storeDeclarations(active))
+      const value = deviceCapabilities(this.effectiveConfig(config, available), signedFlags?.businessSupported,
+        signedFlags?.directorySupported, signedFlags?.directorySearchSupported,
+        signedFlags?.configDoctorSupported, signedFlags?.configCalibrateSupported,
+        activeStore)
       const { recoveryReady, wecomRecoveryReady } = recoveryCapabilities(available, active)
       if (recoveryReady && this.supervision.enabled) value.capabilities = [...(value.capabilities as string[]), 'runtime_recovery_stop_v1']
       if (wecomRecoveryReady) value.capabilities = [...(value.capabilities as string[]), 'runtime_recovery_wecom_v1']
@@ -502,7 +500,7 @@ export class LegacyExecution implements HostAdapter {
       // 契约 2.25：心跳成功后把响应交给画面会话（设计 4.4 隔离；回调异常由 PollLoop 消化）
       onScreenHeartbeat: hb => { this.screen?.controller.onHeartbeatScreen(hb) },
       pluginManifests: () => Object.fromEntries(declared().map(({ provider_key, envelope, manifest }) => [provider_key, { envelope, manifest }])),
-      canClaim: () => Object.entries(this.resolveEntries(config)).some(([key, entry]) => Boolean(storeManifests[key]) || existsSync(entry)),
+      canClaim: () => Object.keys(usableEntries(this.storeDeclarations(declared()).manifests)).length > 0,
       onConnection: value => {
         const firstOnline = value === 'online' && firstHeartbeat
         if (firstOnline) {

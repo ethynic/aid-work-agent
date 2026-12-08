@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 
 from loguru import logger
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -55,6 +56,9 @@ class ScheduledTaskManager:
 
     def __init__(self):
         self._scheduler: Optional[BackgroundScheduler] = None
+        self._wecom_monitor_wake = None
+        self._wecom_monitor_active = set()
+        self._wecom_monitor_active_lock = threading.Lock()
         self._running = False
         self._lock_value: Optional[str] = None
         # 锁重试接管线程（强杀残留幽灵锁场景）；None=未启动，启动成功后自然退出
@@ -104,6 +108,9 @@ class ScheduledTaskManager:
 
         # 注册系统级定时任务：每日记忆总结
         self._register_system_jobs()
+
+        from src.wecom_conversation.monitor_wake import start_monitor_wake_listener
+        self._wecom_monitor_wake = start_monitor_wake_listener(self._wake_wecom_proxy_monitor)
 
         logger.info("后端日志：定时任务调度器已启动（仅系统级 job；用户任务由 dispatch 循环驱动）")
 
@@ -1514,18 +1521,47 @@ class ScheduledTaskManager:
         设计 docs/design/wecom/wecom-conversation-operations-design.md §9.3。
         只在 background_runner 进程跑（调度器有 manager 级 Redis 锁）。
         """
-        loop = asyncio.new_event_loop()
+        with self._wecom_monitor_active_lock:
+            self._wecom_monitor_active.add(group_key)
+        loop = None
         try:
+            loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             from src.wecom_conversation.proxy_monitor import run_tick
-            loop.run_until_complete(run_tick(group_key))
+            if loop.run_until_complete(run_tick(group_key)):
+                self._wake_wecom_proxy_job('dispatch', group_key)
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
         finally:
             try:
-                loop.close()
+                if loop is not None:
+                    loop.close()
             except Exception:
                 pass
+            with self._wecom_monitor_active_lock:
+                self._wecom_monitor_active.discard(group_key)
+
+    def _wake_wecom_proxy_monitor(self, group_key):
+        # APScheduler 会推进被单实例限制跳过的轮询，忙时保留原到期时间。
+        with self._wecom_monitor_active_lock:
+            if group_key not in self._wecom_monitor_active:
+                self._wake_wecom_proxy_job('monitor', group_key)
+
+    def _wake_wecom_proxy_job(self, kind, group_key):
+        """提前同组已注册的作业，保留原定期轮询及单实例限制。"""
+        scheduler = self._scheduler
+        if scheduler is None:
+            return
+        job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:' + ':'.join(group_key))
+        if job is None or job.args != (group_key,):
+            return
+        next_run_time = job.next_run_time
+        now = datetime.now(scheduler.timezone)
+        if next_run_time is not None and next_run_time > now:
+            try:
+                job.modify(next_run_time=now)
+            except JobLookupError:
+                pass  # 设备组登记可能已经注销该任务。
 
     def _run_wecom_proxy_dispatch(self, group_key):
         """单设备企微代理批次派发回调（APScheduler 后台线程执行）。
@@ -1582,6 +1618,9 @@ class ScheduledTaskManager:
         if not self._running:
             return
 
+        if self._wecom_monitor_wake is not None:
+            self._wecom_monitor_wake.stop()
+            self._wecom_monitor_wake = None
         if self._scheduler:
             self._scheduler.shutdown(wait=True)
             self._scheduler = None

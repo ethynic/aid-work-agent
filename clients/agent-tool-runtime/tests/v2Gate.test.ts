@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { deriveProviderManifest, weixinV2Manifest } from '../src/providers.js'
-import { startTestStack, fakeProviderEntry } from './helpers/runtimeStack.js'
+import { startTestStack, fakeProviderEntry, wecomTestManifests } from './helpers/runtimeStack.js'
 
 async function waitForResult(stack: Awaited<ReturnType<typeof startTestStack>>, id: string, label: string) {
   await stack.cloud.waitFor(
@@ -97,7 +97,8 @@ test('云端领取微信正文工具时，旧直配、旧插件声明和 v2 变�
 })
 
 test('v2 门禁：wecom（M11b，v1 manifest）带 protocol_version=2 → PROTOCOL_NOT_SUPPORTED，不降级', async () => {
-  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() } })
+  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() },
+    manifests: wecomTestManifests({ wecom_message_send: false }) })
   try {
     const id = stack.cloud.enqueueInvocation(
       'wecom_message_send',

@@ -54,8 +54,8 @@ class Workers:
         self.children.append((child, identifier))
         return child, identifier
 
-    def assert_clean_exit(self, child):
-        code = child.wait(timeout=25)
+    def assert_clean_exit(self, child, *, timeout=25):
+        code = child.wait(timeout=timeout)
         if code != 0:
             log = (self.processes.root / f"child-{self.processes.children.index(child)}.log").read_text()
             locations = re.findall(r'File "([^"]+)", line (\d+)', log)
