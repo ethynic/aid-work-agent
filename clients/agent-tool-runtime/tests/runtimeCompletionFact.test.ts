@@ -1,3 +1,4 @@
+import { wecomTestManifests } from './helpers/runtimeStack.js'
 /**
  * 契约 2.20 候选「正常结束的事实」（Phase 3）：Runtime Host 在纯成功路径为 boss 调用
  * 附加 _runtime_completion={version:1} 结束事实。
@@ -142,7 +143,7 @@ test('boss 纯成功：v2 operation-result 与 legacy 同源携带', async () =>
 
 test('非 boss Provider 成功：不附加且剥离伪造字段（wecom）', async () => {
   const manager = { callTool: async () => ({ success: true, code: 'OK', effect: 'none', data: { ...FORGED_DATA }, retryable: false }) }
-  const { deps, results } = makeHarness({ providerKey: 'wecom', manager })
+  const { deps, results } = makeHarness({ providerKey: 'wecom', manager, manifests: wecomTestManifests({ wecom_probe: true }) })
   await runInvocation({ ...bossInvocation('wecom_probe'), provider: 'wecom' }, deps)
   const data = assertLegacyFacts(results, false) as Record<string, unknown>
   assert.equal(data['echo'], 1, '非 boss 其余 data 字段原样透传（零改写）')

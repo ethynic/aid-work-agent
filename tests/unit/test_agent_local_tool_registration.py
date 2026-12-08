@@ -130,7 +130,7 @@ class TestLocalToolVisibility:
         """
         config = _load_recruiting_config()
         agent = _make_agent(is_master=False, config=config)
-        assert set(agent.tool_registry._tools.keys()) == BOSS_TOOLS | WECOM_TOOLS
+        assert set(agent.tool_registry._tools.keys()) == BOSS_TOOLS
         for tool in agent.tool_registry._tools.values():
             from src.tools.base import ExecutionTarget
             assert tool.execution_target == ExecutionTarget.LOCAL_REQUIRED

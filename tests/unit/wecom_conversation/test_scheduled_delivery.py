@@ -16,6 +16,9 @@ from src.scheduler.manager import ScheduledTaskManager
 from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_tasks
 from src.wecom_conversation import scheduled_delivery as delivery, scheduled_sends as schedules
 
+from src.wecom_conversation.operations import READ_MANY, RECONCILE, SEND_TEXT
+from tests.fixtures.runtime_plugin_registry import signed_operation_capabilities
+
 from .test_proxy_tasks_service import ACCOUNT, USER, _baseline, _locator, _register
 from .test_scheduled_sends import TZ, _claim, _create, _enable, _history
 
@@ -32,18 +35,21 @@ def _execute(sql, params=()):
 
 
 @pytest.fixture
-def scheduled(db_ready, tenant_id, monkeypatch):
+def scheduled(db_ready, tenant_id, monkeypatch, tmp_path):
     device_id = str(uuid4())
     group = tenant_id, device_id, ACCOUNT
-    auth = {'tenant_id': tenant_id, 'id': device_id, 'user_id': USER,
-            'capabilities_json': {'providers': ['wecom']}}
-    _execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash) VALUES (%s,%s,%s,%s)',
-             (device_id, tenant_id, USER, device_id))
+    trust, capabilities = signed_operation_capabilities(tmp_path, device_id, {
+        'wecom_message_send': SEND_TEXT, 'wecom_send_status': RECONCILE, 'wecom_read_sessions': READ_MANY},
+        read_only=(RECONCILE, READ_MANY))
+    monkeypatch.setattr(delivery.settings.agent_runner, 'plugin_trust_roots', trust)
+    auth = {'tenant_id': tenant_id, 'id': device_id, 'user_id': USER, 'capabilities_json': capabilities}
+    _execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash,capabilities_json) '
+             'VALUES (%s,%s,%s,%s,%s::jsonb)', (device_id, tenant_id, USER, device_id, json.dumps(capabilities)))
     _execute('INSERT INTO tenants (tenant_id,credit_balance) VALUES (%s,10)', (tenant_id,))
     monkeypatch.setattr(delivery.settings.deployment, 'private_cloud', False)
     monkeypatch.setattr(proxy_api, '_task_device', AsyncMock(return_value=(auth, None)))
     monkeypatch.setattr(proxy_api, '_identity_probe', AsyncMock(return_value=(ACCOUNT, None)))
-    monkeypatch.setattr(runtime, '_spawn_wecom_log_callback', lambda view: None)
+    monkeypatch.setattr(runtime, '_spawn_result_callback', lambda view, callback: None)
     yield group, auth
     delivery.set_unit_price(None)
     _execute('DELETE FROM client_usage_logs WHERE tenant_id=%s', (tenant_id,))
@@ -60,7 +66,8 @@ def _plan(group, targets=None):
 
 
 async def _claim_device(auth):
-    response = await runtime.runtime_claim(wait=0, device=auth)
+    response = await runtime.runtime_claim(wait=0, device=auth,
+        body=runtime.ClaimRequest(plugin_manifest_digests=auth['capabilities_json']['plugin_manifest_digests']))
     return response if response.get('invocation_id') else response.get('invocation')
 
 
@@ -93,7 +100,7 @@ async def test_schedule_only_group_binds_once_freezes_price_and_credits_once(sch
     delivery.set_unit_price('2.20')
     await asyncio.gather(proxy_dispatcher.run_tick(group), proxy_dispatcher.run_tick(group))
     first = await _claim_device(auth)
-    assert first['tool_name'] == delivery.SEND_TOOL and first['arguments'] == {
+    assert first['tool_name'] == 'wecom_message_send' and first['arguments'] == {
         'session': targets[0], 'text': '  第一行\n第二行 '}
     with pytest.raises(HTTPException) as wrong_device:
         await _started({**auth, 'id': str(uuid4())}, first)
@@ -352,7 +359,7 @@ async def test_reconciliation_bills_the_original_and_requires_separate_release_e
     await _result(auth, first, success=False, effect='unknown', code='EXECUTION_UNKNOWN', data=data)
     await proxy_dispatcher.run_tick(group)
     read = await _claim_device(auth)
-    assert read['tool_name'] == delivery.READ_TOOL and read['arguments'] == {'receipt_id': RECEIPT}
+    assert read['tool_name'] == 'wecom_send_status' and read['arguments'] == {'receipt_id': RECEIPT}
     assert proxy_monitor._group_runner_busy(*group) != stopped
     await _started(auth, read)
     await _result(auth, read, success=True, effect='none', data={'receipt_id': RECEIPT, 'send_status': 'confirmed'})
@@ -422,9 +429,7 @@ async def test_previously_admitted_monitor_read_is_not_interrupted_by_due_send(s
 def _start_parallel_monitor(scheduled, locators):
     group, auth = scheduled
     tenant_id, device_id, account = group
-    caps = {'providers': ['wecom'], 'capabilities': ['tool_declarations_v1'],
-            'declared_tools': {'wecom': ['wecom_read_sessions', delivery.SEND_TOOL]},
-            'parallel_tools': {'wecom': ['wecom_read_sessions']}}
+    caps = {**auth['capabilities_json'], 'parallel_tools': {'wecom': ['wecom_read_sessions']}}
     auth['capabilities_json'] = caps
     _execute("UPDATE local_tool_devices SET capabilities_json=%s::jsonb WHERE id=%s",
              (json.dumps(caps), device_id))
@@ -438,7 +443,8 @@ def _start_parallel_monitor(scheduled, locators):
 
 
 async def _claim_parallel_monitor(auth):
-    response = await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)
+    response = await runtime.runtime_claim(wait=0, parallel_only=True, device=auth,
+        body=runtime.ClaimRequest(plugin_manifest_digests=auth['capabilities_json']['plugin_manifest_digests']))
     assert response['tool_name'] == 'wecom_read_sessions'
     await _started(auth, response)
     return response

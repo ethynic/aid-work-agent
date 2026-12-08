@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProviderManager } from '../src/providerManager.js'
 import { deviceCapabilities, type RuntimeConfig } from '../src/config.js'
-import { fakeProviderEntry } from './helpers/runtimeStack.js'
+import { fakeProviderEntry, wecomTestManifests } from './helpers/runtimeStack.js'
+
+const manifests = wecomTestManifests({ wecom_read_sessions: true, wecom_session_directory: true })
+const signedDeclaration = { manifests, declaredTools: { wecom: manifests.wecom!.tools }, hasDeclarations: true }
 
 for (const legacy of [true, false]) test(`WeCom ${legacy ? 'old' : 'new'} plugin keeps legacy calls and truthfully handles the three new interfaces`, async t => {
   const home = mkdtempSync(join(tmpdir(), 'aid-wecom-compat-'))
@@ -17,7 +20,7 @@ for (const legacy of [true, false]) test(`WeCom ${legacy ? 'old' : 'new'} plugin
   assert.ok(!(deviceCapabilities(config).capabilities as string[]).includes('wecom_read_sessions'), 'an entry alone does not prove batch support')
   assert.ok(!(deviceCapabilities(config).capabilities as string[]).includes('wecom_session_directory'), 'an entry alone does not prove picker support')
   await Promise.all([manager.inspectWecomBusinessTools(), manager.ensureStarted()])
-  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady)
+  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady, false, false, false, signedDeclaration)
   assert.equal((capabilities.capabilities as string[]).includes('wecom_read_sessions'), !legacy)
   assert.equal((capabilities.capabilities as string[]).includes('wecom_session_directory'), false)
   const directory = await manager.callTool('wecom_session_directory', { mode: 'list' })
@@ -66,7 +69,7 @@ test('page-only directory keeps page access but cannot advertise or execute Agen
   await manager.inspectWecomBusinessTools()
   assert.equal(manager.wecomDirectoryReady, true)
   assert.equal(manager.wecomDirectorySearchReady, false)
-  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady, manager.wecomDirectorySearchReady).capabilities as string[]
+  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady, manager.wecomDirectorySearchReady, false, false, signedDeclaration).capabilities as string[]
   assert.ok(capabilities.includes('wecom_session_directory'))
   assert.ok(!capabilities.includes('wecom_session_directory_search'))
   assert.equal((await manager.callTool('wecom_session_directory', { mode: 'list' })).success, true)
@@ -83,7 +86,7 @@ test('search directory capability requires actual MCP mode, type and query schem
   await manager.inspectWecomBusinessTools()
   assert.equal(manager.wecomDirectoryReady, true)
   assert.equal(manager.wecomDirectorySearchReady, true)
-  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady, manager.wecomDirectorySearchReady).capabilities as string[]
+  const capabilities = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady, manager.wecomDirectorySearchReady, false, false, signedDeclaration).capabilities as string[]
   assert.ok(capabilities.includes('wecom_session_directory'))
   assert.ok(capabilities.includes('wecom_session_directory_search'))
   assert.equal((await manager.callTool('wecom_session_directory', { mode: 'search', query: '沟通', type: 'group' })).success, true)

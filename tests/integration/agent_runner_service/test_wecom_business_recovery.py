@@ -14,9 +14,11 @@ from psycopg2.extras import Json
 
 from src.core.agent_engine.contracts import AgentMode, ExecutionState, ToolCall, ToolFact
 from src.local_tools import repository as devices
-from src.local_tools.wecom_send_status import original_scope
+from src.wecom_conversation.wecom_send_status import original_scope
 from src.services.agent_runner.local_recovery import LocalRecoveryProof, cancel_owned_invocations, cancel_completion_status
 from src.services.agent_runner.local_verification import verify_local
+from src.local_tools.plugin_operations import PluginOperation
+from src.wecom_conversation import operations as conversation
 from .test_storage import storage, attempt
 from .test_wecom_send_status_scope import send_scope
 
@@ -44,14 +46,24 @@ def named_scope(storage,actors,service_database,monkeypatch):
         'continuous':{'version':1,'enabled':True},'execution':state.checkpoint()})
     device = devices.create_device(actors['a'].tenant_id,actors['a'].user_id,uuid.uuid4().hex)
     identifier = str(device['id'])
+    names = {conversation.SEND_TEXT: 'wecom_message_send', conversation.READ_ONE: 'wecom_read_session',
+             conversation.READ_MANY: 'wecom_read_sessions'}
+    digest = 'sha256:' + 'a' * 64
+    caps = {'providers': ['wecom'], 'capabilities': ['tool_declarations_v1'],
+            'declared_tools': {'wecom': list(names.values())}, 'plugin_manifest_digests': {'wecom': digest}}
     service_database.rows('UPDATE local_tool_devices SET selected=TRUE,last_seen_at=NOW(),capabilities_json=%s WHERE id=%s',
-        (Json({'providers':['wecom']}),identifier))
+        (Json(caps),identifier))
+    actor_device = {'id': identifier, 'selected': True, 'status': 'active', 'capabilities_json': caps}
+    monkeypatch.setattr(conversation, 'required', lambda device, role: PluginOperation(
+        'wecom', role, {'name': names[role], 'operation': {'role': role, 'version': 1},
+                        'agent': {'description': 'Signed fixture', 'inputSchema': {'type': 'object'}}}, digest))
+    monkeypatch.setattr('src.wecom_conversation.wecom_flow.required', conversation.required)
     writes,reads = [],[]
     async def local_result(tool,invocation,tenant_id,progress,*,durable=False):
         raw = devices.get_invocation(str(invocation['id']),tenant_id)
         if raw['state'] == 'queued':
             token = uuid.uuid4().hex
-            assert devices.claim_next(identifier,tenant_id,token,60,['wecom'],expected_invocation_id=str(raw['id']))
+            assert devices.claim_next(identifier,tenant_id,token,60,['wecom'],expected_invocation_id=str(raw['id']), plugin_manifest_digests={'wecom': digest})
             assert devices.mark_started(str(raw['id']),tenant_id,token)
             if tool.name == 'wecom_message_send':
                 writes.append(dict(raw))
@@ -72,7 +84,7 @@ def named_scope(storage,actors,service_database,monkeypatch):
         control.state = state
         return RunnerLocalLifecycle(control,state,call_id)
     source = SimpleNamespace(repository=repository,executions=executions,principal=principal,
-        row=row,state=state,owner=owner(row,state,call.id),new_owner=owner,writes=writes,reads=reads,device=identifier)
+        row=row,state=state,owner=owner(row,state,call.id),new_owner=owner,writes=writes,reads=reads,device=identifier,actor_device=actor_device)
     try:
         yield source
     finally:
@@ -82,9 +94,8 @@ def named_scope(storage,actors,service_database,monkeypatch):
 
 
 async def business_call(source,name,arguments,*,new_call=False):
-    from src.local_tools import wecom_flow
+    from src.wecom_conversation import wecom_flow
     from src.local_tools.lifecycle import LocalOperationScope,local_operation_scope
-    from src.local_tools.proxy_tool import WecomMessageSendTool,WecomReadSessionsTool
     if new_call:
         old = source.state.tools[source.owner.call_id]
         old.phase,old.result_recorded = 'completed',True
@@ -94,9 +105,13 @@ async def business_call(source,name,arguments,*,new_call=False):
         source.state.pending = [call]
         await source.owner.control.save(source.state,'after_tool')
         source.owner = source.new_owner(source.repository.get(source.row['runner_id']),source.state,call.id)
-    tool = WecomMessageSendTool() if name == 'wecom_message_send' else WecomReadSessionsTool()
+    role = conversation.SEND_TEXT if name == 'wecom_message_send' else conversation.READ_MANY
+    from src.local_tools.plugin_tool import RuntimePluginTool
+    resolved = conversation.required(source.actor_device, role)
+    tool = RuntimePluginTool(device_id=source.device, provider_key='wecom',
+        definition=resolved.definition, plugin_manifest_digest=resolved.digest)
     with local_operation_scope(source.owner):
-        return await wecom_flow.run(tool,LocalOperationScope(source.owner,'main',0),arguments)
+        return await wecom_flow.run(tool,LocalOperationScope(source.owner,'main',0),arguments,device=source.actor_device)
 
 
 @pytest.mark.asyncio
@@ -119,20 +134,20 @@ async def test_named_unknown_without_returned_target_is_blocked_after_a_read_exp
 @pytest.mark.asyncio
 @pytest.mark.parametrize('boundary',['resolved_before_main','main_unknown'])
 async def test_fresh_attempt_reuses_owned_resolution_without_changing_model_intent(named_scope,service_database,monkeypatch,boundary):
-    from src.local_tools import overlay_flow,wecom_flow
+    from src.wecom_conversation import wecom_flow
     from src.services.agent_runner.recovery import RecoveryCoordinator
     from src.services.agent_runner.recovery_repository import RecoveryRepository
     source = named_scope
-    original_poll = overlay_flow.poll_operation
-    async def interrupted(tool,operation,arguments,**kwargs):
-        if tool.name == 'wecom_message_send':
+    original_poll = wecom_flow.poll_conversation
+    async def interrupted(role,operation,arguments,*args,**kwargs):
+        if role == conversation.SEND_TEXT:
             raise InterruptedError('fixture server publication before main bind')
-        return await original_poll(tool,operation,arguments,**kwargs)
+        return await original_poll(role,operation,arguments,*args,**kwargs)
     if boundary == 'resolved_before_main':
-        monkeypatch.setattr(overlay_flow,'poll_operation',interrupted)
+        monkeypatch.setattr(wecom_flow,'poll_conversation',interrupted)
         with pytest.raises(InterruptedError):
             await business_call(source,'wecom_message_send',source.state.pending[0].arguments)
-        monkeypatch.setattr(overlay_flow,'poll_operation',original_poll)
+        monkeypatch.setattr(wecom_flow,'poll_conversation',original_poll)
     else:
         await business_call(source,'wecom_message_send',source.state.pending[0].arguments)
     row = source.executions.interrupt_attempt(source.owner.root.attempt)
@@ -176,8 +191,8 @@ def test_interrupted_before_main_binding_can_resume_the_same_modern_read(storage
     state.pending = [call]
     executions.save_checkpoint(attempt(owned), owned['revision'], {'execution':state.checkpoint()})
     interrupted = executions.interrupt_attempt(attempt(owned))
-    assert LocalRecoveryProof(repository.connection_factory).can_restore(interrupted, state, state.tools[call.id])
-    assert not state.resources.get('local_invocations'), 'preflight must not fabricate a main invocation'
+    assert not LocalRecoveryProof(repository.connection_factory).can_restore(interrupted, state, state.tools[call.id])
+    assert not state.resources.get('local_invocations'), 'an old unbound tool name alone grants no dispatch'
 
 
 def test_user_stop_ends_modern_cloud_wait_but_preserves_unknown_physical_hold(send_scope, service_database):

@@ -17,9 +17,8 @@ END_JSON_SCHEMA_VERSION = 1
 END_JSON_REQUIRED_FIELDS = ('schema_version', 'batch_id', 'task_id', 'session',
                             'batch_end_msg_id', 'needs_reply', 'replies', 'unanswered')
 
-# 核定取证的企微发送工具调用事实范围（模型可见发送面为 wecom_message_send；
-# send_image/send_file 不在 agent_tools，列入仅为防绕过）
-_SEND_TOOL_NAMES = ('wecom_message_send', 'wecom_send_image', 'wecom_send_file')
+from .operations import SEND_OPERATIONS, SEND_TEXT, invocation_role
+
 
 # 中断 Runner 的恢复 attempt 上限；耗尽后由监控读接续核定原发送。
 MAX_RESUME_ATTEMPT = 5
@@ -132,13 +131,12 @@ def _send_invocation_rows(tenant_id, runner_id):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            '''SELECT id, tool_name, state, effect, result_json, error_code, arguments_json
-               FROM local_tool_invocations
+            '''SELECT * FROM local_tool_invocations
                WHERE tenant_id=%s AND business_kind='agent_runner'
                  AND business_ref->>'runner_id'=%s
-                 AND tool_name=ANY(%s) ORDER BY created_at,id''',
-            (tenant_id, runner_id, list(_SEND_TOOL_NAMES)))
-        return [observed_invocation(dict(row)) for row in cursor.fetchall()]
+                 AND provider_key='wecom' ORDER BY created_at,id''',
+            (tenant_id, runner_id))
+        return [observed_invocation(dict(row)) for row in cursor.fetchall() if invocation_role(row) in SEND_OPERATIONS]
 
 
 def previous_confirmed_outbound_in_tx(db, item, generation):
@@ -157,12 +155,14 @@ def previous_confirmed_outbound_in_tx(db, item, generation):
     messages = {result['outbound']['msg_id']: result['outbound'] for result in previous['send_results']
                 if 'outbound' in result}
     db.execute(
-        """SELECT state,result_json,arguments_json FROM local_tool_invocations
+        """SELECT * FROM local_tool_invocations
             WHERE tenant_id=%s AND user_id=%s AND device_id=%s AND business_kind='agent_runner'
-              AND tool_name='wecom_message_send' AND arguments_json->>'session'=%s
+              AND provider_key='wecom' AND arguments_json->>'session'=%s
               AND business_ref->>'runner_id'=%s""",
         (item['tenant_id'], item['user_id'], item['device_id'], item['session'], previous['runner_id']))
     for row in db.fetchall():
+        if invocation_role(row) != SEND_TEXT:
+            continue
         send = observed_invocation(dict(row))
         data = proxy_send_recovery._data(send)
         if (send['state'] != 'succeeded' or data.get('verification') != 'local-record'
@@ -348,10 +348,9 @@ def _outcomes_for_batch(cursor, batch, item, pages):
     cursor.execute(f'''SELECT {proxy_send_recovery.SEND_COLUMNS} FROM local_tool_invocations i
                        WHERE i.tenant_id=%s AND i.user_id=%s AND i.device_id=%s
                          AND i.business_kind='agent_runner' AND i.business_ref->>'runner_id'=%s
-                         AND i.tool_name=ANY(%s) ORDER BY i.created_at,i.id FOR UPDATE OF i''',
-                   (batch['tenant_id'], batch['user_id'], batch['device_id'], batch['runner_id'],
-                    list(_SEND_TOOL_NAMES)))
-    calls = [dict(row) for row in cursor.fetchall()]
+                         AND i.provider_key='wecom' ORDER BY i.created_at,i.id FOR UPDATE OF i''',
+                   (batch['tenant_id'], batch['user_id'], batch['device_id'], batch['runner_id']))
+    calls = [dict(row) for row in cursor.fetchall() if invocation_role(row) in SEND_OPERATIONS]
     read_start = proxy_send_recovery.monitor_read_start(cursor, item) if calls else None
     outcomes, all_retryable = [], bool(calls)
     for send in calls:

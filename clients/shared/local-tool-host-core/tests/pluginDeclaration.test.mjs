@@ -27,21 +27,6 @@ const BOSS_WRITE = [
   'boss_accept_resume', 'boss_reject_current', 'boss_interview_demo', 'boss_send_to',
   'boss_send_current', 'boss_select_job', 'boss_resume_detail', 'boss_resume_batch', 'boss_resume_next',
 ]
-// 与 wecom CLI TOOL_DEFS 一致（17 项）；写 = WECOM_WRITE_TOOLS（4）
-const WECOM_TOOLS = [
-  'wecom_probe', 'wecom_chat_search', 'wecom_chat_select', 'wecom_message_send', 'wecom_send_status',
-  'wecom_send_image', 'wecom_send_file', 'wecom_unread_list', 'wecom_read_session',
-  'wecom_session_directory', 'wecom_read_sessions', 'wecom_watch_poll', 'wecom_group_list',
-  'wecom_group_read', 'wecom_group_poll', 'wecom_config_doctor', 'wecom_config_calibrate',
-]
-const WECOM_WRITE = ['wecom_message_send', 'wecom_send_image', 'wecom_send_file', 'wecom_config_calibrate']
-const WECOM_PARALLEL = ['wecom_read_session', 'wecom_read_sessions']
-// wecom 声明白名单（CLI buildToolDeclaration）：12 个受信工具；5 个内部命令不声明
-const WECOM_DECLARED = [
-  'wecom_probe', 'wecom_message_send', 'wecom_send_status', 'wecom_send_image', 'wecom_send_file',
-  'wecom_unread_list', 'wecom_read_session', 'wecom_session_directory', 'wecom_read_sessions',
-  'wecom_group_poll', 'wecom_config_doctor', 'wecom_config_calibrate',
-]
 // 与当前 weixin CLI TOOL_DEFS 一致；保留标准多模态发送。
 const WEIXIN_TOOLS = [
   'weixin_probe', 'weixin_chat_search', 'weixin_message_send', 'weixin_history_read',
@@ -93,10 +78,9 @@ test('providerKeyOfPlugin：去除 ai.aidwork. 前缀，其余原样', () => {
   assert.equal(providerKeyOfPlugin('vendor.plugin'), 'vendor.plugin')
 })
 
-test('已交付三插件派生结果与 TRUSTED_MANIFESTS 逐字段一致', () => {
+test('BOSS 和微信派生结果保留 legacy manifest 兼容性', () => {
   const cases = [
     ['ai.aidwork.boss-recruiting', BOSS_TOOLS, BOSS_WRITE, [], BOSS_TOOLS, 'boss-recruiting'],
-    ['ai.aidwork.wecom', WECOM_TOOLS, WECOM_WRITE, WECOM_PARALLEL, WECOM_DECLARED, 'wecom'],
     ['ai.aidwork.weixin', WEIXIN_TOOLS, WEIXIN_WRITE, [], WEIXIN_DECLARED, 'weixin'],
   ]
   for (const [pluginId, names, write, parallel, declared, key] of cases) {
@@ -142,16 +126,12 @@ test('新版微信签名声明接受串行 latest 元数据工具，已交付名
 })
 
 test('清单未声明的本机工具不进云端受信面', () => {
-  // wecom 清单 17 项 vs 声明 12 项：内部命令不经云端派发，不进声明也不进受信面
-  const wecom = deriveProviderManifest(pluginManifest('ai.aidwork.wecom', WECOM_TOOLS, WECOM_WRITE, WECOM_PARALLEL, WECOM_DECLARED))
-  assert.equal(wecom.tools.length, 12, 'wecom 受信面 = 声明 12 工具')
-  for (const tool of ['wecom_chat_search', 'wecom_chat_select', 'wecom_watch_poll', 'wecom_group_list', 'wecom_group_read']) {
-    assert.ok(!wecom.tools.includes(tool), `${tool} 未声明，不得进入受信面`)
-    assert.ok(!wecom.write_tools.has(tool), `${tool} 不得派生为写`)
-  }
-  // 写分类仍按清单 annotations：声明内 4 个写工具照常派生
-  assert.deepEqual([...wecom.write_tools].sort(), [...WECOM_WRITE].sort())
-  assert.ok(wecom.tools.includes('wecom_config_calibrate'), '声明内的配置工具照常受信')
+  const current = pluginManifest('ai.aidwork.wecom', ['demo_read', 'demo_send', 'demo_internal'],
+    ['demo_send', 'demo_internal'], ['demo_read'], ['demo_read', 'demo_send'])
+  const wecom = deriveProviderManifest(current)
+  assert.equal(TRUSTED_MANIFESTS.wecom, undefined)
+  assert.deepEqual(wecom.tools, ['demo_read', 'demo_send'])
+  assert.deepEqual([...wecom.write_tools], ['demo_send'])
 
   const weixin = deriveProviderManifest(pluginManifest('ai.aidwork.weixin', WEIXIN_TOOLS, WEIXIN_WRITE, [], WEIXIN_DECLARED))
   assert.equal(weixin.tools.length, 4, 'weixin 受信面 = 声明 4 个 v1 工具')
@@ -176,15 +156,16 @@ test('已安装的旧签名包无法重新启用或上报正文读取工具', ()
 
 test('assembleStoreManifests：派生 manifest、并行工具与声明全集同源上报（legacy 直配不参与）', () => {
   const declared = [
-    { plugin_id: 'ai.aidwork.wecom', manifest: pluginManifest('ai.aidwork.wecom', WECOM_TOOLS, WECOM_WRITE, WECOM_PARALLEL, WECOM_DECLARED), declaration: declaration(WECOM_DECLARED, WECOM_PARALLEL) },
+    { plugin_id: 'ai.aidwork.wecom', manifest: pluginManifest('ai.aidwork.wecom', ['demo_read', 'demo_local'], [], ['demo_read'], ['demo_read']),
+      declaration: declaration(['demo_read'], ['demo_read']) },
     { plugin_id: 'ai.aidwork.test-tool', manifest: pluginManifest('ai.aidwork.test-tool', ['test_tool_status'], []), declaration: declaration(['test_tool_status']) },
   ]
   const assembled = assembleStoreManifests(declared)
   assert.deepEqual(Object.keys(assembled.manifests).sort(), ['test-tool', 'wecom'])
-  assert.deepEqual(assembled.parallelTools, { wecom: ['wecom_read_session', 'wecom_read_sessions'] },
+  assert.deepEqual(assembled.parallelTools, { wecom: ['demo_read'] },
     '全串行插件不出现在 parallel_tools')
   assert.deepEqual(assembled.declaredTools, {
-    wecom: WECOM_DECLARED,
+    wecom: ['demo_read'],
     'test-tool': ['test_tool_status'],
   }, 'declared_tools = 声明全集映射，与 parallel_tools 同源')
 })

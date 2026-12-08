@@ -876,7 +876,12 @@ test('checkpoint处取消或进度回调失败：驱动零调用，原凭据失�
 })
 
 test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同文不使旧凭据确认', windows, async () => {
-  for (const stage of [{ navigate_required: true }, new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter')]) {
+  const stages = [
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_clipboard_changed），未按 Enter'),
+    { navigate_required: true },
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter'),
+  ]
+  for (const stage of stages) {
     const f = await fixture()
     try {
       const mock: DriverMock = { calls: [], stages: [stage] }
@@ -889,6 +894,8 @@ test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同
       assert.equal(r.effect, 'none')
       assert.equal(mock.calls.length, 1)
       assert.deepEqual(r.data.localdb_verification, [])
+      assert.equal(Object.hasOwn(r.data, 'receipt_id'), false, '明确未发送时不能返回已经失效的发送凭据')
+      assert.equal(Object.hasOwn(r.data, 'send_status'), false, '明确未发送时不能标为待对账')
       assert.ok(id)
       assert.equal(existsSync(join(f.artifactRoot, id, 'send-receipt.dpapi')), false)
       f.appendTwo()

@@ -188,8 +188,11 @@ test('Runtime 在成功心跳后开始后台检查，检查期间继续心跳和
       query: stringValue, type: { ...stringValue, enum: ['contact', 'group', 'any'] }, limit: integer }],
     ['wecom_config_doctor', {}],
   ].map(([name, properties]) => ({ name: String(name), inputSchema: { type: 'object', properties }, annotations: { readOnlyHint: name !== 'wecom_message_send' } }))
+  const agentDefinition = { description: 'signed Agent projection',
+    inputSchema: { type: 'object', properties: { session: stringValue, text: stringValue }, required: ['session', 'text'] } }
   const wecomDeclaration = { version: 1 as const, tools: tools.map(({ name }) => ({ name,
-    ...(name === 'wecom_session_directory' ? { parallel: true } : {}) })) }
+    ...(name === 'wecom_session_directory' ? { parallel: true as const } : {}),
+    ...(name === 'wecom_message_send' ? { agent: agentDefinition } : {}) })) }
   const wecom = { ...TEST_TOOL_MANIFEST, provider_id: 'ai.aidwork.wecom', tools, tool_declaration: wecomDeclaration }
   const digest = (hex: string) => `sha256:${hex.repeat(64)}`
   const checks: string[] = []
@@ -200,7 +203,11 @@ test('Runtime 在成功心跳后开始后台检查，检查期间继续心跳和
   let delayFirstResponse = true
   t.mock.method(ApiClient.prototype, 'heartbeat', async function(this: ApiClient, ...args: Parameters<ApiClient['heartbeat']>) {
     const response = await heartbeat.apply(this, args)
-    if (delayFirstResponse) { delayFirstResponse = false; await firstResponse }
+    if (delayFirstResponse) {
+      delayFirstResponse = false
+      await firstResponse
+      return { ...response, missing_plugin_manifests: ['wecom'] }
+    }
     return response
   })
   let wecomAvailable = true
@@ -251,6 +258,11 @@ test('Runtime 在成功心跳后开始后台检查，检查期间继续心跳和
     }
     assert.deepEqual(capabilities()!.plugin_manifest_digests, { wecom: digest('a'), 'test-tool': digest('b') })
     assert.deepEqual((capabilities()!.parallel_tools as Record<string, string[]>).wecom, ['wecom_session_directory'])
+
+    const body = cloud.lastHeartbeatBody(token)!
+    const published = body.plugin_manifests as { wecom: { manifest: typeof wecom } }
+    assert.deepEqual(published.wecom.manifest.tool_declaration, wecomDeclaration,
+      'Agent metadata travels inside the original signed manifest on request')
 
     const a = cloud.enqueueInvocation('wecom_session_directory', {}, { provider: 'wecom', parallel: true })
     await cloud.waitFor(() => cloud.getInvocation(a)?.state === 'failed', 7_000, '损坏插件确定未执行')

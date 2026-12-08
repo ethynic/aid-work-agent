@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto'
 import { ProviderSet } from '../../dist/legacy/providerManager.js'
 import { runInvocation } from '../../dist/legacy/invocationRunner.js'
 import { configureRuntimeHome } from '../../dist/legacy/config.js'
+import { deriveProviderManifest } from '../../dist/legacy/providers.js'
+import { buildManifest } from '../../../../wecom-cli/dist/src/mcp/manifest.js'
 import { ApiError } from '../../dist/legacy/apiClient.js'
 
 const base = process.env.WECOM_TEST_HOME
@@ -24,7 +26,7 @@ try {
   await runInvocation({ invocation_id: randomUUID(), provider: 'wecom', tool_name: 'wecom_read_session',
     arguments: request, claim_token: 'synthetic', timeout_seconds: 60,
     lease_expires_at: new Date(Date.now() + 120000).toISOString() }, {
-    providers, api: { started: async () => {}, progress: async () => ({ seq: 0, cancel: false }),
+    providers, manifests: { wecom: deriveProviderManifest(buildManifest()) }, api: { started: async () => {}, progress: async () => ({ seq: 0, cancel: false }),
       result: async (_id, payload) => {
         attempts++
         if (attempts === 1) { firstPayload = JSON.stringify(payload); throw new ApiError(503, 'synthetic lost ACK') }

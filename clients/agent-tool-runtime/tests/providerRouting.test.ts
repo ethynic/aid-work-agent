@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { startTestStack, fakeProviderEntry } from './helpers/runtimeStack.js'
+import { startTestStack, fakeProviderEntry, wecomTestManifests } from './helpers/runtimeStack.js'
 
 test('claim 路由：provider=weixin 的 invocation 路由到 weixin Provider 实例执行成功', async () => {
   const stack = await startTestStack({
@@ -83,6 +83,7 @@ test('claim 路由：claim 回包无 provider 字段（旧服务端）→ 路由
 test('claim 路由：provider=wecom 的 invocation 路由到 wecom Provider 实例执行成功（M11b）', async () => {
   const stack = await startTestStack({
     providerEntries: { wecom: fakeProviderEntry() },
+    manifests: wecomTestManifests({ wecom_probe: true, wecom_message_send: false }),
   })
   try {
     // 只读工具（probe）+ 写工具（message_send：manifest 写集合驱动锁屏前置与桌面锁）
@@ -107,7 +108,8 @@ test('claim 路由：provider=wecom 的 invocation 路由到 wecom Provider 实�
 })
 
 test('claim 路由：WeCom新增批量读取沿原invocation执行且不扩大写权限', async () => {
-  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() } })
+  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() },
+    manifests: wecomTestManifests({ wecom_read_sessions: true }) })
   try {
     const id = stack.cloud.enqueueInvocation('wecom_read_sessions', { durationMs: 20 }, { provider: 'wecom' })
     await stack.cloud.waitFor(() => stack.cloud.getInvocation(id)?.state === 'succeeded', 10_000, 'batch read succeeded')
@@ -122,6 +124,7 @@ test('claim 路由：WeCom新增批量读取沿原invocation执行且不扩大�
 test('claim 路由：provider=wecom 未接入的工具（search/watch_poll）→ TOOL_NOT_ALLOWED', async () => {
   const stack = await startTestStack({
     providerEntries: { wecom: fakeProviderEntry() },
+    manifests: wecomTestManifests({ wecom_probe: true, wecom_message_send: false }),
   })
   try {
     for (const tool of ['wecom_chat_search', 'wecom_watch_poll']) {

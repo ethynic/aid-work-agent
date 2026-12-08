@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ApiClient } from '../../src/apiClient.js'
-import type { ProviderManifest } from '../../src/providers.js'
+import { deriveProviderManifest, type ProviderManifest } from '../../src/providers.js'
 import { deriveResourceKey } from '../../src/desktopLock.js'
 import { PollLoop } from '../../src/pollLoop.js'
 import { ProviderManager, ProviderSet, type ProviderSetOptions } from '../../src/providerManager.js'
@@ -23,6 +23,14 @@ export function fakeProviderEntry(): string {
 /** 双消费方 v2 契约假 Provider 入口（P1-D：weixin_message_send_v2 / boss_send_to_v2） */
 export function fakeV2ProviderEntry(): string {
   return path.join(here, 'fakeV2Provider.js')
+}
+
+export function wecomTestManifests(toolFlags: Record<string, boolean>): Record<string, ProviderManifest> {
+  const tools = Object.entries(toolFlags).map(([name, readOnlyHint]) => ({ name, annotations: { readOnlyHint } }))
+  return { wecom: deriveProviderManifest({
+    provider_id: 'ai.aidwork.wecom', tools,
+    tool_declaration: { version: 1, tools: tools.map(({ name }) => ({ name })) },
+  } as unknown as Parameters<typeof deriveProviderManifest>[0]) }
 }
 
 export interface TestStackOptions {

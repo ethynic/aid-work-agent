@@ -737,10 +737,12 @@ async def test_runner_interrupted_resume_drive_and_exhaustion(tenant_id):
             '''INSERT INTO local_tool_invocations
                    (id, tenant_id, user_id, session_id, device_id, tool_name, arguments_json,
                     state, effect, result_json, provider_key, business_kind, business_ref)
-               VALUES (%s,%s,%s,%s,%s,'wecom_message_send','{}'::jsonb,'unknown',
+               VALUES (%s,%s,%s,%s,%s,'wecom_message_send',%s::jsonb,'unknown',
                        'unknown',NULL,'wecom','agent_runner',%s::jsonb)''',
             (str(uuid.uuid4()), tenant_id, USER, batch['web_session_id'], DEVICE,
-             json.dumps({'runner_id': runner_id})))
+             json.dumps({'session': locator, 'text': 'fixture uncertain send'}),
+             json.dumps({'runner_id': runner_id, 'execution_id': runner_id, 'tool_call_id': 'fixture-call',
+                         'branch': 'main', 'ordinal': 0})))
         conn.commit()
     resume_client = _ClientStub(responses=[
         lambda body: _control_response(runner_id, body['client_request_id'])])
@@ -779,7 +781,7 @@ async def test_runner_paused_with_pending_resume_control_not_released(tenant_id)
 # ==================== 派发门智能体权限核对（契约 §6：每次企微工具派发核对） ====================
 
 from src.local_tools.repository import DeviceOperationUnresolved
-from src.services.agent_runner.wecom_device_binding import assert_proxy_dispatch_in_tx
+from src.wecom_conversation.wecom_device_binding import assert_proxy_dispatch_in_tx
 from src.wecom_conversation import proxy_monitor
 
 

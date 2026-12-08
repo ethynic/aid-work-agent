@@ -17,6 +17,8 @@ from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_
 from src.session_tasks.constants import SessionTaskError
 
 from . import proxy_tasks, service
+from .operations import (APPLY_SETUP, INSPECT_SETUP, READ_MANY, UPGRADE_MESSAGE, DeviceCall,
+                         enqueue_in_tx, invocation_role, parallel_monitor_in_tx, ready_error)
 
 router = APIRouter(prefix="/api/wecom-proxy-tasks", tags=["wecom-proxy-tasks"])
 
@@ -52,39 +54,22 @@ async def _agent_allowed(user, agent_id):
     return await asyncio.to_thread(check_agent_access, agent_id, user)
 
 
-def _missing_capabilities(device, required_tools):
-    """设备心跳上报的能力串核对（契约 §3：能力串＝MCP 工具名）。"""
-    capabilities = (device.get('capabilities_json') or {}).get('capabilities') or []
-    return [name for name in required_tools if name not in capabilities] or None
-
-
 async def _config_device(tenant_id, user_id):
-    """创建检查设备闸门：当前选定设备＋配置工具能力（缺能力只禁创建，提示升级）。"""
-    from src.local_tools.proxy_tool import WecomConfigDoctorTool
-
-    tool = WecomConfigDoctorTool()
-    device, error = await tool._find_ready_device(tenant_id, user_id)
+    device, error = await _doctor_tool()._find_ready_device(tenant_id, user_id)
     if device is None:
-        if error and '不支持企业微信操作' in error:
-            return None, _err(409, '当前设备缺少配置检查能力，请安装最新版 Runtime 和 CLI',
-                              'PROXY_CLIENT_UPGRADE')
-        return None, _err(409, error or '当前选定设备不可用', 'DEVICE_UNAVAILABLE')
-    missing = _missing_capabilities(device, proxy_tasks.CONFIG_TOOL_NAMES)
-    if missing:
-        return None, _err(409, '当前设备缺少配置检查能力（'
-                          + ', '.join(missing) + '），请安装最新版 Runtime 和 CLI',
-                          'PROXY_CLIENT_UPGRADE')
+        return None, _err(409, error or '当前选定设备不可用',
+                          'PROXY_CLIENT_UPGRADE' if error == UPGRADE_MESSAGE else 'DEVICE_UNAVAILABLE')
+    if await asyncio.to_thread(ready_error, device, (APPLY_SETUP,)):
+        return None, _err(409, UPGRADE_MESSAGE, 'PROXY_CLIENT_UPGRADE')
     return device, None
 
 
 def _doctor_tool():
-    from src.local_tools.proxy_tool import WecomConfigDoctorTool
-    return WecomConfigDoctorTool()
+    return DeviceCall(INSPECT_SETUP)
 
 
 def _calibrate_tool():
-    from src.local_tools.proxy_tool import WecomConfigCalibrateTool
-    return WecomConfigCalibrateTool()
+    return DeviceCall(APPLY_SETUP)
 
 
 async def _config_call(tool, tenant_id, user_id, device):
@@ -101,7 +86,7 @@ async def _config_call(tool, tenant_id, user_id, device):
         return None, _err(409, '配置检查结果结构无效，请升级客户端后再试', 'PROXY_CLIENT_UPGRADE')
     localdb = data.get('localdb') or {}
     mode = localdb.get('mode_decision') if isinstance(localdb, dict) else None
-    if (tool.name == 'wecom_config_doctor' and data.get('success') is True
+    if (tool.role == INSPECT_SETUP and data.get('success') is True
             and isinstance(data.get('self_user_id'), str) and data['self_user_id']
             and isinstance(mode, dict) and mode.get('mode') == 'db' and localdb.get('localdb_ready') is True):
         from .proxy_monitor import clear_retry_backoff
@@ -111,32 +96,26 @@ async def _config_call(tool, tenant_id, user_id, device):
     return data, None
 
 
-async def _task_device(tenant_id, user_id, device_id, required_tools):
+async def _task_device(tenant_id, user_id, device_id, required_operations):
     """任务固定设备闸门：active＋在线＋provider 覆盖＋能力串（不要求选定该设备）。"""
     from src.local_tools import repository
-    from src.local_tools.device_policy import device_ready_error
 
     devices = await asyncio.to_thread(repository.list_devices, tenant_id, user_id)
     device = next((item for item in devices if str(item['id']) == str(device_id)), None)
     if device is None:
         return None, _err(409, '任务固定的设备已不存在或已解绑，请检查设备', 'DEVICE_UNAVAILABLE')
-    ready_error = device_ready_error(device, required_tools[0], datetime.now(timezone.utc),
-                                     require_selected=False)
-    if ready_error == 'offline':
+    problem = await asyncio.to_thread(ready_error, device, required_operations, require_selected=False)
+    if problem == 'offline':
         return None, _err(409, '任务固定的设备当前离线，请保持本机 Runtime 在线后再试',
                           'DEVICE_OFFLINE')
-    if ready_error == 'unsupported':
-        return None, _err(409, '任务固定的设备缺少所需能力，请安装最新版 Runtime 和 CLI',
+    if problem == 'unsupported':
+        return device, _err(409, '任务固定的设备缺少所需能力，请安装最新版 Runtime 和 CLI',
                           'PROXY_CAPABILITY_MISSING')
-    if ready_error:
+    if problem:
         # require_selected=False 下仅剩设备非 active（解绑/撤销）：及时明确拒绝，
         # 不让受信 invocation 派发到不可领取的设备后空等到超时
         return None, _err(409, '任务固定的设备已解绑或被撤销，请检查设备绑定状态',
                           'DEVICE_UNAVAILABLE')
-    missing = _missing_capabilities(device, required_tools)
-    if missing:
-        return None, _err(409, '任务固定的设备缺少所需能力（' + ', '.join(missing)
-                          + '），请安装最新版 Runtime 和 CLI', 'PROXY_CAPABILITY_MISSING')
     return device, None
 
 
@@ -145,7 +124,6 @@ def _enqueue_monitor_read(tenant_id, user_id, device_id, account, arguments):
 
     from src.db.database import get_db_connection
     from src.local_tools import repository
-    from src.local_tools.proxy_tool import WecomReadSessionsTool
     from .scheduled_sends import _group_task, group_has_turn_in_tx
 
     group = (tenant_id, device_id, account)
@@ -155,21 +133,20 @@ def _enqueue_monitor_read(tenant_id, user_id, device_id, account, arguments):
         if group_has_turn_in_tx(cursor, group, include_queued=True):
             return None
         cursor.execute('SELECT clock_timestamp()+(%s*interval \'1 second\') AS deadline',
-                       (WecomReadSessionsTool.timeout_seconds,))
+                       (DeviceCall(READ_MANY).timeout_seconds,))
         deadline = cursor.fetchone()['deadline']
-        invocation_id = repository.create_invocation_in_tx(
-            cursor, tenant_id, user_id, device_id, 'wecom_read_sessions', arguments, None,
-            provider_key='wecom', business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
+        invocation_id = enqueue_in_tx(
+            cursor, tenant_id, user_id, device_id, READ_MANY, arguments, None,
+            business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
             deadline_at=deadline)
         conn.commit()
         return {'id': invocation_id}
 
 
 async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_account=None):
-    """受信监控读取（wecom_read_sessions 只读；与监控循环共用同设备串行占用）。"""
-    from src.local_tools.proxy_tool import WecomReadSessionsTool
+    """受信监控读取（批量读取只读；与监控循环共用同设备串行占用）。"""
 
-    tool = WecomReadSessionsTool()
+    tool = DeviceCall(READ_MANY)
     if monitor_account is None:
         result = await tool._dispatch_and_wait(tenant_id, user_id, None, device, arguments, None)
     else:
@@ -210,7 +187,6 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
     from psycopg2.extras import Json
     from src.db.database import get_db_connection
     from src.local_tools import repository
-    from src.local_tools.proxy_tool import WecomReadSessionsTool
     from .proxy_monitor import _read_purpose_in_tx
 
     tenant_id, device_id = item['tenant_id'], str(item['device_id'])
@@ -237,7 +213,7 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
             return
         repository.lock_operation_admission(cursor, tenant_id)
         if not repository.lock_active_device(cursor, tenant_id, device_id) or not (
-                repository.device_supports_wecom_parallel_monitor(cursor, tenant_id, device_id)):
+                parallel_monitor_in_tx(cursor, tenant_id, device_id)):
             return
         cursor.execute('''SELECT COUNT(*) AS busy, COALESCE(BOOL_OR(arguments_json->'sessions' = %s::jsonb), FALSE)
                          AS same_session FROM local_tool_invocations
@@ -249,10 +225,10 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
         if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
             return
         cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
-                       (WecomReadSessionsTool.timeout_seconds,))
-        invocation = repository.create_invocation_in_tx(
-            cursor, tenant_id, item['user_id'], device_id, 'wecom_read_sessions', arguments, None,
-            provider_key='wecom', business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
+                       (DeviceCall(READ_MANY).timeout_seconds,))
+        invocation = enqueue_in_tx(
+            cursor, tenant_id, item['user_id'], device_id, READ_MANY, arguments, None,
+            business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
             business_ref={'parallel': True, 'target_id': item['target_id'], 'monitor_purpose': purpose},
             deadline_at=cursor.fetchone()['deadline'])
         cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=%s,monitor_scan=%s
@@ -265,7 +241,6 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
 async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
     """Return (data, error, in-flight ID). A slow read keeps its slot across ticks."""
     from src.local_tools import repository
-    from src.local_tools.proxy_tool import WecomReadSessionsTool
 
     invocation_id = item['monitor_invocation_id']
     if not invocation_id:
@@ -284,7 +259,9 @@ async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
             pass  # A device stop fence gets its own turn.
         return None, None, invocation_id
     invocation = await asyncio.to_thread(repository.get_invocation, invocation_id, item['tenant_id'])
-    if not invocation:
+    if (not invocation or invocation_role(invocation) != READ_MANY
+            or str(invocation['device_id']) != str(item['device_id']) or invocation['user_id'] != item['user_id']
+            or (invocation.get('arguments_json') or {}).get('sessions') != [item['session']]):
         return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST'), None
     if invocation['state'] not in repository.TERMINAL_STATES:
         if datetime.now(timezone.utc) >= invocation['deadline_at']:
@@ -295,7 +272,7 @@ async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
         recorded_purpose = 'inbound' if 'cursor' in invocation['arguments_json'] else 'baseline'
     if purpose != recorded_purpose:
         return None, _err(409, '监控读取阶段已变化，下轮重新读取', 'WECOM_MONITOR_READ_LOST'), None
-    tool = WecomReadSessionsTool()
+    tool = DeviceCall(READ_MANY)
     result = tool._map_terminal(invocation)
     if not result.get('success') and invocation['state'] in ('unknown', 'expired', 'cancelled'):
         return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST'), None
@@ -470,7 +447,7 @@ async def recover_proxy_target(task_id: int, target_id: int, request: Request):
             expected = await asyncio.to_thread(proxy_tasks.request_target_recovery,
                                                tenant_id, user_id, task_id, target_id, mode=mode)
             task, target = expected
-            device, error = await _task_device(tenant_id, user_id, task['device_id'], ('wecom_read_sessions',))
+            device, error = await _task_device(tenant_id, user_id, task['device_id'], (READ_MANY,))
             if error:
                 return error
             baseline, error = await _baseline_read(tenant_id, user_id, device, target['session'],
@@ -578,7 +555,7 @@ async def edit_proxy_task(task_id: int, request: Request):
         add_baselines = None
         if add_sessions:
             device, error = await _task_device(tenant_id, user_id, task['device_id'],
-                                               ('wecom_read_sessions',))
+                                               (READ_MANY,))
             if error:
                 return error
             add_baselines = {}

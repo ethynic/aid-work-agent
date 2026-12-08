@@ -12,7 +12,7 @@ from psycopg2.extras import Json
 from src.api import scheduled_task
 from src.db.database import get_db_connection
 from src.local_tools import repository
-from src.local_tools.proxy_tool import WecomSessionDirectoryTool
+from src.wecom_conversation.operations import DeviceCall, DIRECTORY
 from src.saas.api import billing_balance
 from src.saas.middleware import TenantContextMiddleware
 from src.scheduler.db import ScheduledTaskDB
@@ -54,6 +54,8 @@ def bound_api(db_ready, tenant_id, monkeypatch):
     _, peer_headers = _authenticated(tenant_id, 'user')
     admin, admin_headers = _authenticated(None, 'platform_admin')
     device, other = str(uuid4()), str(uuid4())
+    monkeypatch.setattr('src.wecom_conversation.operations.ready_error',
+                        lambda device, roles, **kwargs: None if roles == (DIRECTORY,) else 'unsupported')
     capabilities = Json({'providers': ['wecom'], 'capabilities': ['wecom_session_directory']})
     for device_id, name, selected in [(device, '固定设备', True), (other, '另一设备', False)]:
         _run('''INSERT INTO local_tool_devices (id,tenant_id,user_id,name,token_hash,capabilities_json,selected,last_seen_at)
@@ -67,7 +69,7 @@ def bound_api(db_ready, tenant_id, monkeypatch):
                 {'session': loc, 'name': f'会话{index + 1}', 'kind': 'group' if index == 0 else 'single', 'peer_platform': 'wecom'}
                 for index, loc in enumerate(arguments['sessions'])]}}
 
-    monkeypatch.setattr(WecomSessionDirectoryTool, '_dispatch_and_wait', directory)
+    monkeypatch.setattr(DeviceCall, '_dispatch_and_wait', directory)
     app = FastAPI()
     app.add_middleware(TenantContextMiddleware)
     app.include_router(scheduled_api.router)

@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory)][string]$DriverDir)
+﻿param([Parameter(Mandatory)][string]$DriverDir, [switch]$MentionOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $DriverDir '_common.ps1')
 . (Join-Path $DriverDir '_send-points.ps1')
@@ -14,6 +14,11 @@ public static class WeComWin32 {
     public static int PasteReads;
     public static int Copies;
     public static int Pastes;
+    public static int MentionCopies;
+    public static int ForeignReads;
+    public static bool SearchFocused;
+    public static byte[] Rich;
+    public static byte[] ComposerRich;
     public static bool PastePrepared;
     public static string Text;
     public static string Composer;
@@ -77,8 +82,9 @@ public static class WeComSearchFocusWin32 {
         info.hwndActive = (IntPtr)Front;
         info.hwndFocus = (IntPtr)(WeComWin32.Mode == "foreign-caret" ? 404 : Front);
         info.hwndCaret = info.hwndFocus;
-        info.rcCaret.Left = WeComWin32.Mode == "offset-title" ? 420 : WeComWin32.Mode == "left-pane-caret" ? 399 : 432;
-        info.rcCaret.Top = WeComWin32.Mode == "search-caret" ? 27 : WeComWin32.Selected ? -32000 : 561;
+        info.rcCaret.Left = WeComWin32.Mode == "offset-title" ? 420 : WeComWin32.Mode == "left-pane-caret" ? 399 :
+            WeComWin32.Mode.StartsWith("mention-") && WeComWin32.Composer.Length > 0 ? 650 : 432;
+        info.rcCaret.Top = WeComWin32.Mode == "search-caret" || WeComWin32.SearchFocused ? 27 : WeComWin32.Selected ? -32000 : 561;
         info.rcCaret.Bottom = info.rcCaret.Top + 1;
         return true;
     }
@@ -110,13 +116,15 @@ public static class WeComForegroundInput {
     public static bool KeyPress(IntPtr target, ushort vk, bool control) {
         if (target.ToInt64() != WeComSearchFocusWin32.Front || control != (vk != 0x2E)) throw new InvalidOperationException("unexpected global input");
         WeComWin32.Actions.Add(control ? "ctrl-" + vk.ToString("X") : "delete");
+        bool mention = WeComWin32.Mode.StartsWith("mention-");
+        bool emptyMention = mention && WeComWin32.Composer.Length == 0;
         bool emptyAfterDroppedPastes = WeComWin32.Mode == "retry-both-pastes-missed" && string.IsNullOrEmpty(WeComWin32.Composer);
         if (vk == 0x41) {
             if (WeComWin32.Mode == "retry-select-rejected" && WeComWin32.Copies == 1) return false;
-            WeComWin32.Selected = !emptyAfterDroppedPastes;
+            WeComWin32.Selected = !emptyAfterDroppedPastes && !emptyMention;
             if (WeComWin32.Mode == "retry-unicode-focus-lost" && WeComWin32.Copies == 1) WeComSearchFocusWin32.Front = 404;
         }
-        if (vk == 0x2E) { WeComWin32.Composer = ""; WeComWin32.Selected = false; }
+        if (vk == 0x2E) { WeComWin32.Composer = ""; WeComWin32.ComposerRich = null; WeComWin32.Selected = false; }
         if (vk == 0x56) {
             WeComWin32.Pastes++;
             WeComWin32.PastePrepared = false;
@@ -124,10 +132,12 @@ public static class WeComForegroundInput {
             if (WeComWin32.Mode == "retry-both-pastes-missed" ||
                 (WeComWin32.Mode == "retry-paste-missed" && WeComWin32.Pastes == 1)) return true;
             WeComWin32.Composer = WeComWin32.Selected ? WeComWin32.Text : WeComWin32.Composer + WeComWin32.Text;
+            if (mention) WeComWin32.ComposerRich = WeComWin32.Mode == "mention-wrong-draft" ? new byte[] { 2 } : WeComWin32.Rich;
             WeComWin32.Selected = false;
             if (WeComWin32.Mode == "lost-before-copy") WeComSearchFocusWin32.Front = 404;
         }
         if (vk == 0x43) {
+            if (emptyMention) return true;
             if (!WeComWin32.Selected && !emptyAfterDroppedPastes) throw new InvalidOperationException("copy without selection");
             WeComWin32.Copies++;
             if (WeComWin32.Copies == 1) {
@@ -154,11 +164,40 @@ public static class WeComForegroundInput {
                 case "trailing-copy-difference": text += "\n "; break;
             }
             WeComWin32.Text = text;
+            if (mention) {
+                WeComWin32.Rich = WeComWin32.ComposerRich ?? new byte[] { 0 };
+                if (WeComWin32.Pastes > 0) WeComWin32.MentionCopies++;
+            }
         }
         return true;
     }
 }
+public class ComposerData {
+    public byte[] Rich;
+    public void SetData(string format, bool autoConvert, System.IO.MemoryStream value) { Rich = value.ToArray(); }
+    public bool GetDataPresent(string format, bool autoConvert) { return Rich != null; }
+    public byte[] GetData(string format, bool autoConvert) { return Rich; }
+}
 public static class ComposerClipboard {
+    public static void SetDataObject(ComposerData data, bool copy) {
+        WeComWin32.Rich = data.Rich;
+        WeComWin32.Text = "@Synthetic mention Exact body";
+        WeComWin32.Owner = 404;
+        WeComWin32.Sequence++;
+        WeComWin32.PastePrepared = true;
+    }
+    public static ComposerData GetDataObject() {
+        if (!WeComWin32.PastePrepared && WeComWin32.Owner != 202) {
+            WeComWin32.ForeignReads++;
+            throw new InvalidOperationException("scrub-me-private-text");
+        }
+        var snapshot = new ComposerData { Rich = WeComWin32.Rich };
+        if (WeComWin32.Mode == "mention-rich-takeover" && WeComWin32.MentionCopies == 1) {
+            WeComWin32.Owner = 404;
+            WeComWin32.Sequence++;
+        }
+        return snapshot;
+    }
     public static string GetText(object format) {
         if (WeComWin32.PastePrepared) {
             WeComWin32.PasteReads++;
@@ -174,6 +213,22 @@ public static class ComposerClipboard {
             return WeComWin32.Text;
         }
         WeComWin32.Reads++;
+        if (WeComWin32.Mode.StartsWith("mention-")) {
+            if (WeComWin32.Owner != 202) {
+                WeComWin32.ForeignReads++;
+                throw new InvalidOperationException("scrub-me-private-text");
+            }
+            if ((WeComWin32.MentionCopies == 1 &&
+                    (WeComWin32.Mode == "mention-takeover" || WeComWin32.Mode == "mention-twice" ||
+                     WeComWin32.Mode == "mention-other-control" || WeComWin32.Mode == "mention-window-moved")) ||
+                (WeComWin32.MentionCopies == 2 && WeComWin32.Mode == "mention-twice") ||
+                (WeComWin32.MentionCopies == 0 && WeComWin32.Reads == 1 && WeComWin32.Mode == "mention-template-takeover")) {
+                WeComWin32.Owner = 404;
+                WeComWin32.Sequence++;
+                WeComWin32.SearchFocused = WeComWin32.Mode == "mention-other-control";
+                WeComWin32.GeometryChanged = WeComWin32.Mode == "mention-window-moved";
+            }
+        }
         if (WeComWin32.Mode == "read-failed") throw new InvalidOperationException("scrub-me-private-text");
         if (WeComWin32.Mode == "during-read-change") { WeComWin32.Owner = 404; WeComWin32.Sequence++; }
         if (WeComWin32.Mode == "owner-only-change") WeComWin32.Owner = 404;
@@ -195,6 +250,9 @@ foreach ($fn in $ast.EndBlock.Statements) {
     if ($fn -isnot [Management.Automation.Language.FunctionDefinitionAst]) { continue }
     . ([scriptblock]::Create($fn.Extent.Text.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]')))
 }
+$mentionSource = [IO.File]::ReadAllText((Join-Path $DriverDir '_mention-composer.ps1'))
+. ([scriptblock]::Create($mentionSource.Replace('[Windows.Forms.Clipboard]', '[ComposerClipboard]').
+    Replace('[Windows.Forms.DataObject]', '[ComposerData]')))
 $run = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-DriverMain' }, $true)
 $body = ($run.CommandElements | Where-Object { $_ -is [Management.Automation.Language.ScriptBlockExpressionAst] }).ScriptBlock.GetScriptBlock()
 
@@ -226,6 +284,18 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
     return $TargetName
 }
 function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
+function Invoke-WeComMentionCodec($Python, $Request) {
+    Assert-True ($Request.text -ceq $Text -and $Request.members.Count -eq 1 -and
+        $Request.members[0].user_id -eq '9007199254740999') 'the full body and exact member ID must reach the codec'
+    if ($Request.action -eq 'build') { return 'AQ==' }
+    if ($Request.archive -cne 'AQ==') { return 'mismatch' }
+    if ([WeComWin32]::Mode -eq 'mention-change-after-proof') {
+        [WeComWin32]::Owner = 404
+        [WeComWin32]::Sequence++
+    }
+    if ([WeComWin32]::Mode -eq 'mention-focus-after-proof') { [WeComSearchFocusWin32]::Front = 404 }
+    return 'verified'
+}
 function Set-Clipboard { param($Value)
     [void]$script:Actions.Add('set-clipboard')
     [WeComWin32]::PastePrepared = $true
@@ -281,7 +351,15 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Pastes = 0; [WeComWin32]::PastePrepared = $false
+    [WeComWin32]::MentionCopies = 0; [WeComWin32]::ForeignReads = 0; [WeComWin32]::SearchFocused = $false
+    [WeComWin32]::Rich = $null; [WeComWin32]::ComposerRich = $null
     [WeComWin32]::Composer = 'private-existing'; [WeComWin32]::Selected = $false
+    if ($Mode -like 'mention-*') {
+        [WeComWin32]::Composer = ''
+        $MentionPython = 'synthetic'
+        $MentionMembersBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+            '[{"user_id":"9007199254740999","name":"Synthetic mention"}]'))
+    }
     [WeComSearchFocusWin32]::Front = 404
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:TitleModes = New-Object Collections.ArrayList
@@ -297,6 +375,45 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
         actions = ($script:Actions -join ','); reads = [WeComWin32]::Reads; pasteReads = [WeComWin32]::PasteReads; logs = ($script:Logs -join ';');
         titleModes = ($script:TitleModes -join ','); titleForegroundModes = ($script:TitleForegroundModes -join ',');
         titleRetryModes = ($script:TitleRetryModes -join ',') }
+}
+
+function Test-WeComMentionReadback {
+    $expectedActions = 'activate,navigate,title,input-click,ctrl-41,ctrl-43,ctrl-41,ctrl-43,unicode-text,ctrl-41,ctrl-43,delete,ctrl-56,ctrl-41,ctrl-43,ctrl-41,ctrl-43'
+    foreach ($takeover in @('mention-takeover', 'mention-rich-takeover')) {
+        $r = Run-Case $takeover
+        Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.keys -eq '39:256,39:257,13:256,13:257' -and
+            $r.actions -ceq $expectedActions -and [WeComWin32]::MentionCopies -eq 2 -and [WeComWin32]::ForeignReads -eq 0 -and
+            $r.logs -match 'composer_clipboard_changed[^;]*copy_attempt=1.*composer_copy_begin[^;]*copy_attempt=2.*mention_draft_verified.*enter_posted') (
+            'a takeover during the first proof must trigger one fresh copy, no extra draft edits and one Enter: ' + $r.failure)
+    }
+    $r = Run-Case 'mention-change-after-proof'
+    Assert-True ($r.result.sent -and $r.failure -eq '' -and $r.keys -eq '39:256,39:257,13:256,13:257' -and
+        [WeComWin32]::Pastes -eq 1 -and [WeComWin32]::MentionCopies -eq 1 -and [WeComWin32]::ForeignReads -eq 0) (
+        'a complete stable proof remains valid if the clipboard changes while its captured archive is verified: ' + $r.failure)
+    foreach ($mode in @('mention-twice', 'mention-other-control', 'mention-window-moved', 'mention-focus-after-proof',
+            'mention-wrong-draft', 'mention-template-takeover')) {
+        $r = Run-Case $mode
+        $expectedPastes = if ($mode -eq 'mention-template-takeover') { 0 } else { 1 }
+        Assert-True ($null -eq $r.result -and $r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and -not $r.keys -and
+            [WeComWin32]::Pastes -eq $expectedPastes -and [WeComWin32]::ForeignReads -eq 0 -and
+            $r.logs -notmatch 'mention_draft_verified|enter_posted') ('must stop safely before Enter: ' + $mode)
+        if ($mode -in @('mention-other-control', 'mention-window-moved')) {
+            Assert-True ([WeComWin32]::MentionCopies -eq 1) ('must not copy from a changed input: ' + $mode)
+        }
+        if ($mode -eq 'mention-twice') {
+            Assert-True ($r.logs -match 'composer_clipboard_changed[^;]*copy_attempt=1.*composer_clipboard_changed[^;]*copy_attempt=2') (
+                'a second lost snapshot must stop without a third verification attempt')
+        }
+        if ($mode -eq 'mention-wrong-draft') {
+            Assert-True ($null -ne [WeComWin32]::ComposerRich) 'cleanup must preserve a draft that failed exact rich verification'
+        }
+    }
+    Write-Output 'PS_MENTION_CLIPBOARD_OK cases=9'
+}
+
+if ($MentionOnly) {
+    Test-WeComMentionReadback
+    return
 }
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
@@ -511,3 +628,4 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
     }
 }
 Write-Output 'PS_SEND_COMPOSER_OK cases=64'
+Test-WeComMentionReadback

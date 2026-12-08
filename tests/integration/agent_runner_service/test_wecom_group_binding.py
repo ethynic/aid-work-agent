@@ -6,31 +6,45 @@ import uuid
 
 import pytest
 
+from src.config.settings import settings
 from src.core.agent_engine.contracts import AgentMode, ExecutionState, Identity, ToolCall, ToolFact
 from src.local_tools import repository as devices
 from src.local_tools.device_policy import device_ready_error
 from src.services.agent_runner.local_invocations import LocalInvocationRepository, LocalPhase, LocalDispatchRejected
 from src.services.agent_runner.ownership import LeaseLost
-from src.services.agent_runner.wecom_device_binding import RESOURCE
+from src.wecom_conversation.wecom_device_binding import RESOURCE
+from src.wecom_conversation.operations import POLL_GROUP, PROVIDER, SEND_FILE, SEND_IMAGE, SEND_TEXT, required
+from tests.fixtures.runtime_plugin_registry import signed_operation_manifest
 from .test_storage import storage, attempt
 
 pytestmark = pytest.mark.integration
+TOOLS = {'fixture_group_read': POLL_GROUP, 'fixture_text_write': SEND_TEXT,
+         'fixture_image_write': SEND_IMAGE, 'fixture_file_write': SEND_FILE}
+POLL = 'fixture_group_read'
+SEND = 'fixture_text_write'
 
 
 @pytest.fixture
-def monitor_store(storage, actors, service_database):
+def monitor_store(storage, actors, service_database, tmp_path, monkeypatch):
     repository, execution, submit = storage
     actor = actors['a']
-    originals = [devices.create_device(actor.tenant_id, actor.user_id, uuid.uuid4().hex,
-                 capabilities={'provider_id': 'ai.aidwork.wecom'}) for _ in range(2)]
-    assert devices.select_device(actor.tenant_id, actor.user_id, str(originals[0]['id']))
+    trust, capabilities, manifests = signed_operation_manifest(tmp_path, TOOLS, read_only={POLL_GROUP})
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    ids = [str(devices.create_device(actor.tenant_id, actor.user_id, uuid.uuid4().hex)['id']) for _ in range(2)]
+    for device_id in ids:
+        accepted = devices.touch_device_seen(device_id, capabilities=capabilities, tenant_id=actor.tenant_id,
+                                             plugin_manifests=manifests, plugin_trust_roots=trust)
+        assert not accepted.get('missing_plugin_manifests')
+    assert devices.select_device(actor.tenant_id, actor.user_id, ids[0])
+    by_id = {str(device['id']): device for device in devices.list_devices(actor.tenant_id, actor.user_id)}
+    originals = [by_id[device_id] for device_id in ids]
 
     def prepare(child=False):
         row, principal = submit(actor)
         owned = execution.acquire('monitor-store-owner', 60)
         root = ExecutionState(principal.identity, row['runner_id'], AgentMode.STANDALONE, 'synthetic', [])
         node = ExecutionState(principal.identity, 'child-'+uuid.uuid4().hex, AgentMode.SUBAGENT, 'synthetic', []) if child else root
-        call = ToolCall('poll-initial', 'wecom_group_poll', {'target_name': 'Synthetic'})
+        call = ToolCall('poll-initial', POLL, {'target_name': 'Synthetic'})
         node.tools[call.id] = ToolFact(call, phase='dispatching')
         if child:
             root.children['delegate'] = {'execution_id': node.execution_id, 'checkpoint': node.checkpoint()}
@@ -45,10 +59,13 @@ def monitor_store(storage, actors, service_database):
         service_database.rows('DELETE FROM local_tool_devices WHERE user_id=%s', (actor.user_id,))
 
 
-def bind(service_database, row, phase, device, tool='wecom_group_poll', arguments=None):
+def bind(service_database, row, phase, device, tool=POLL, arguments=None):
+    operation = required(device, TOOLS[tool])
     return LocalInvocationRepository(service_database.connect).bind(attempt(row), row['revision'], phase,
-        device_id=str(device['id']), tool_name=tool, arguments=arguments or {'target_name': 'Synthetic'}, provider_key='wecom',
-        device_policy=lambda current, now: device_ready_error(current, tool, now))
+        device_id=str(device['id']), tool_name=operation.tool_name, arguments=arguments or {'target_name': 'Synthetic'},
+        provider_key=PROVIDER, operation_role=operation.role, plugin_manifest_digest=operation.digest,
+        device_policy=lambda current, now: device_ready_error(current, operation.tool_name, now,
+            declared_provider=PROVIDER, plugin_manifest_digest=operation.digest))
 
 
 def add_call(execution, row, phase, tool, arguments):
@@ -87,13 +104,13 @@ def test_new_phase_stays_original_after_selected_changes_and_scope_cannot_be_omi
     row = bind(service_database, row, phase, originals[0])
     assert devices.select_device(row['tenant_id'], row['user_id'], str(originals[1]['id']))
     args = {'target_name': 'Synthetic', 'text': 'from-model', 'group_cursor': 'opaque'}
-    row, next_phase = add_call(execution, row, phase, 'wecom_message_send', args)
+    row, next_phase = add_call(execution, row, phase, SEND, args)
     with pytest.raises(LocalDispatchRejected):
-        bind(service_database, row, next_phase, originals[1], 'wecom_message_send', args)
-    row = bind(service_database, row, next_phase, originals[0], 'wecom_message_send', args)
-    for tool, args in [('wecom_message_send', {'target_name': 'Synthetic', 'text': 'missing-scope'}),
-                       ('wecom_send_image', {'target_name': 'Synthetic', 'image_path': 'x'}),
-                       ('wecom_send_file', {'target_name': 'Synthetic', 'file_path': 'x'})]:
+        bind(service_database, row, next_phase, originals[1], SEND, args)
+    row = bind(service_database, row, next_phase, originals[0], SEND, args)
+    for tool, args in [(SEND, {'target_name': 'Synthetic', 'text': 'missing-scope'}),
+                       ('fixture_image_write', {'target_name': 'Synthetic', 'image_path': 'x'}),
+                       ('fixture_file_write', {'target_name': 'Synthetic', 'file_path': 'x'})]:
         row, rejected = add_call(execution, row, phase, tool, args)
         with pytest.raises(LocalDispatchRejected):
             bind(service_database, row, rejected, originals[0], tool, args)
@@ -127,7 +144,7 @@ def test_child_accept_updates_root_pin_and_saved_phase_reads_original_after_revo
         invocations=LocalInvocationRepository(service_database.connect))
     owner._accept(saved)
     assert root.resources[RESOURCE]['device_id'] == str(originals[0]['id'])
-    assert owner.wecom_device_id() == str(originals[0]['id'])
+    assert owner.bound_product_device('wecom') == str(originals[0]['id'])
     assert RESOURCE not in root.children['delegate']['checkpoint']['resources']
     service_database.rows("UPDATE local_tool_devices SET selected=false,status='revoked' WHERE id=%s", (str(originals[0]['id']),))
     original = asyncio.run(owner.saved_phase(branch='main', ordinal=0))

@@ -36,7 +36,7 @@ from loguru import logger
 from src.core.agent_events import make_event
 from src.core.agent_engine.contracts import CheckpointFailure, Outcome, ToolCall, ToolFact
 
-READ_TOOL = 'wecom_read_session'
+from .operations import READ_ONE, invocation_role
 PAGE_LIMIT = 100
 DIRECT_SUMMARY_CHAR_LIMIT = 12000
 # 合成输入预算（评审二 P2-10：构造性受控）——per-item=预算/4 < 归并组预算=预算/2，
@@ -69,7 +69,7 @@ CHUNK_SYSTEM_TEMPLATE = '''你是企业微信会话日报的分组分析引擎�
 {"digest": "每件独立事情一句话", "items": [{"kind": "event|pending|anomaly", "detail": "...", "evidence": [msg_id]}]}'''
 
 
-from ..contracts import RunnerError as _RunnerError
+from src.services.agent_runner.contracts import RunnerError as _RunnerError
 
 
 class WecomBusinessFlowError(_RunnerError):
@@ -207,9 +207,9 @@ async def _verify_device_before_daily(execution, descriptor):
     root = control
     while hasattr(root, 'parent_control'):
         root = root.parent_control
-    from src.services.agent_runner.wecom_device_binding import bound_device
+    from src.wecom_conversation.wecom_device_binding import bound_device
     from src.local_tools import repository
-    from src.local_tools.device_policy import device_ready_error
+    from .operations import ready_error
     identity = {key: getattr(execution.identity, key) for key in
                 ('tenant_id', 'user_id', 'session_id', 'source', 'session_kind')}
     original = bound_device(root.envelope['execution'], root.attempt.runner_id, identity)
@@ -220,8 +220,7 @@ async def _verify_device_before_daily(execution, descriptor):
                                       execution.identity.tenant_id,
                                       execution.identity.user_id)
     device = next((row for row in devices if str(row.get('id')) == device_id), None)
-    if (device is None or device_ready_error(device, READ_TOOL,
-            datetime.now(_tz('UTC')), require_selected=False)):
+    if device is None or await asyncio.to_thread(ready_error, device, (READ_ONE,), require_selected=False):
         raise WecomSourceError('DEVICE_UNAVAILABLE', '受理设备离线、已失权或不支持日期读取')
 
 
@@ -256,7 +255,7 @@ async def _verify_read_source(execution, descriptor, result, fact, args, expecte
         raise CheckpointFailure('WECOM_INVOCATION_FACT_UNAVAILABLE') from error
     if (invocation is None or str(invocation.get('device_id')) != str(descriptor.get('device'))
             or invocation.get('user_id') != execution.identity.user_id
-            or invocation.get('tool_name') != READ_TOOL
+            or invocation_role(invocation) != READ_ONE
             or invocation.get('session_id') != execution.identity.session_id):
         raise WecomSourceError('WECOM_SOURCE_MISMATCH', '日期读取执行设备与受理来源不符')
 
@@ -270,8 +269,27 @@ async def _read_tool_page(execution, local_adapter, control, state, base_context
     → invocation/结果回写事实并逐段保存。权威存储（CheckpointFailure）与
     所有权异常原样上抛，不当作会话失败吞掉。
     """
+    from src.local_tools import repository
+    from src.local_tools.plugin_tool import RuntimePluginTool
+    from src.local_tools.plugin_operations import PluginOperationUnavailable
+    from src.wecom_conversation.wecom_flow import execute
+    from .operations import PROVIDER, UPGRADE_MESSAGE, project_operation_result, required
+
+    devices = await asyncio.to_thread(repository.list_devices, state.identity.tenant_id, state.identity.user_id)
+    original = (source or {}).get('device')
+    device = next((item for item in devices if item.get('status') == 'active'
+                   and (str(item['id']) == str(original) if original else item.get('selected'))), None)
+    if device is None:
+        raise WecomBusinessFlowError('DEVICE_UNAVAILABLE', '原设备不可用，无法读取会话。')
+    try:
+        read = await asyncio.to_thread(required, device, READ_ONE)
+    except PluginOperationUnavailable as error:
+        raise WecomBusinessFlowError('TOOL_NOT_SUPPORTED', UPGRADE_MESSAGE) from error
+    adapter = RuntimePluginTool(device_id=str(device['id']), provider_key=PROVIDER,
+                                definition=read.definition, plugin_manifest_digest=read.digest,
+                                product_execution=execute, result_transform=project_operation_result, allow_unselected=bool(original))
     call_id = 'call_' + uuid.uuid4().hex
-    call = ToolCall(call_id, READ_TOOL, dict(args))
+    call = ToolCall(call_id, read.tool_name, dict(args))
     if call_id in state.tools:
         raise CheckpointFailure('TOOL_CALL_ID_ALREADY_USED')
     state.tools[call_id] = ToolFact(call)
@@ -283,8 +301,8 @@ async def _read_tool_page(execution, local_adapter, control, state, base_context
     result = None
     verification = None
     async for kind, payload in local_adapter._run_local_required_tool(
-            READ_TOOL, call.arguments, state.identity.tenant_id, state.identity.user_id,
-            cancel_check=cancel_check, context=context):
+            call.name, call.arguments, state.identity.tenant_id, state.identity.user_id,
+            cancel_check=cancel_check, context=context, resolved_tool=adapter):
         if kind == 'invocation':
             fact.invocation_id = payload
             try:
@@ -367,7 +385,7 @@ async def _model_call(execution, system_prompt, user_text):
             'iteration': state.iteration, 'phase': 'started'}
     state.model_calls.append(fact)
     await _save_fact(control, state, 'before_model')
-    from ..usage_context import execution_call
+    from src.services.agent_runner.usage_context import execution_call
     with execution_call(state.execution_id, call_id):
         response = await execution.resources.llm.chat_with_tools(
             system_prompt=system_prompt,

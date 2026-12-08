@@ -90,44 +90,6 @@ TRUSTED_PROVIDERS: Dict[str, Dict[str, Any]] = {
             "weixin_message_send_v2",
         ],
     },
-    # 企业微信 Provider（M11c，2026-09-29）：与 Runtime src/providers.ts 的 wecom
-    # manifest（WECOM_TOOLS，M11b bdcd1233）逐字对齐——**照 boss 先例全量 6 工具含
-    # v1 写**（message_send/send_image/send_file），与 weixin 只读+v2 名单的特例不同：
-    # - boss 先例：v1 写（boss_send_to 等）一直走底座 invocation 链路进受信清单；
-    # - wecom 写动作自带 fail-closed 身份校验链（target_ref 为 HMAC 签名短期句柄
-    #   5 分钟 TTL；target_name 直达模式内部 search 定位 + 身份校验 + 唯一匹配，
-    #   同名多候选 TARGET_AMBIGUOUS 拒绝），不存在 weixin「v1 写不经底座许可链路」
-    #   的特例前提，故 weixin 排除 v1 写的理由不适用于 wecom。
-    # 6 工具 = runtime 接入面（search/select/watch_poll/add_customer 按用户定稿不接入）。
-    "wecom": {
-        "provider_id": "ai.aidwork.wecom",
-        "min_provider_version": "1.0.0",
-        "execution_target": "local_required",
-        "agent_tools": ["wecom_read_session", "wecom_message_send", "wecom_read_sessions",
-                        "wecom_session_directory"],
-        "agent_tool_aliases": {
-            "wecom_read_session": ["wecom_read_session", "wecom_read_sessions"],
-            "wecom_unread_list": ["wecom_read_session", "wecom_read_sessions"],
-            "wecom_group_poll": ["wecom_read_session", "wecom_read_sessions"],
-        },
-        "tools": [
-            "wecom_probe",
-            "wecom_message_send",
-            "wecom_send_image",
-            "wecom_send_file",
-            "wecom_read_session",
-            "wecom_unread_list",
-            "wecom_send_status",
-            "wecom_group_poll",
-            "wecom_read_sessions",
-            "wecom_session_directory",
-            # 代理任务 P4（契约 §2/§3）：两个配置检查工具仅受信配置流程可发起，
-            # 不进 agent_tools（模型不可见，同 session_directory 先例）；
-            # 列入 tools 供设备闸门（device_ready_error）与 claim 行级过滤放行
-            "wecom_config_doctor",
-            "wecom_config_calibrate",
-        ],
-    },
     # 通用 Skill 脚本执行 Provider（M2，docs/system/runtime-plugin-host-architecture-design.md 第9节）：
     # 设备端 skill-runner 通用执行器（进程内 handler，不走 MCP stdio），承载已审批
     # 插件 device 技能的脚本执行。与三 CLI「封闭 schema 工具」不同——skill_script_run
@@ -166,6 +128,10 @@ def get_provider_key_for_device(capabilities: Optional[Dict[str, Any]]) -> Optio
     for key, provider in TRUSTED_PROVIDERS.items():
         if provider["provider_id"] == provider_id:
             return key
+    if isinstance(provider_id, str) and provider_id.startswith('ai.aidwork.'):
+        declared_key = provider_id.removeprefix('ai.aidwork.')
+        if declared_key in (declared_tools_for_device(capabilities) or {}):
+            return declared_key
     return None
 
 
@@ -317,8 +283,10 @@ def is_tool_allowed_for_device(capabilities: Optional[Dict[str, Any]], provider_
     if declared is not None:
         if provider_key in declared:
             return tool_name in declared[provider_key]
-        if provider_key is None and default_provider_key in declared and not declared[default_provider_key]:
-            return False
+        if provider_key is None and default_provider_key in declared:
+            names = declared[default_provider_key]
+            if not names or not allowed_tools(default_provider_key):
+                return tool_name in names
     return is_tool_allowed(provider_key or default_provider_key, tool_name)
 
 

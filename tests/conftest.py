@@ -313,6 +313,13 @@ def _no_behavior_log_insert(monkeypatch):
     monkeypatch.setattr("src.services.behavior_log._insert_sync", lambda row: None)
 
 
+@pytest.fixture(scope='session', autouse=True)
+def configure_application_local_tools():
+    from src.application_local_tools import configure_local_tool_products
+
+    configure_local_tool_products()
+
+
 # ============================================================
 # 主线程事件循环兜底（2026-12-03）
 #

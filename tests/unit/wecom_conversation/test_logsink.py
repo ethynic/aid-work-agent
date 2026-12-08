@@ -21,6 +21,9 @@ def _locator(account='acc1', conversation='R:group1'):
 
 def _row(tool='wecom_read_session', data=None, arguments=None, state='succeeded',
          provider_key='wecom'):
+    if tool == 'wecom_message_send' and arguments is None:
+        arguments = {'session': (data or {}).get('session', _locator()), 'text': 'fixture message'}
+        data = {'receipt_id': 'send-2026-10-26T01-02-03-004Z', **(data or {})}
     return {'id': uuid.uuid4(), 'tenant_id': 't1', 'user_id': 'u1', 'tool_name': tool,
             'provider_key': provider_key, 'state': state, 'device_id': uuid.uuid4(),
             'result_json': {'data': data or {}}, 'arguments_json': arguments or {},
@@ -252,6 +255,7 @@ async def test_send_status_confirmed_consumes_original_observed_chat():
                data={'send_status': 'confirmed',
                      'reconciliation': {'message_id': 9, 'source_generation': 'gen1'}})
     row['business_ref'] = {'send_invocation_id': str(original_id)}
+    row['business_kind'] = 'wecom_send_status'
     fragment_saved = {}
 
     class FakeCursor:
@@ -263,8 +267,9 @@ async def test_send_status_confirmed_consumes_original_observed_chat():
 
         def fetchone(self):
             if self.step == 1:  # 原发送行（含 unknown 时的 observed_chat）
-                return {'id': str(original_id), 'result_json': {'data': {
-                    'session': locator, 'observed_chat': {
+                return {'id': str(original_id), 'provider_key': 'wecom',
+                        'arguments_json': {'session': locator, 'text': 'sent'}, 'result_json': {'data': {
+                    'receipt_id': 'send-2026-10-26T01-02-03-004Z', 'session': locator, 'observed_chat': {
                         'session': locator, 'source_generation': 'gen1', 'messages': []}}}}
             if self.step == 2:  # _runner_profile：agent_runners 查询
                 return None

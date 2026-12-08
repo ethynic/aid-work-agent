@@ -3,14 +3,14 @@
 import copy
 from collections.abc import Mapping
 
-from .ownership import LeaseLost
+from src.services.agent_runner.ownership import LeaseLost
 
 RESOURCE = 'wecom_task_device'
 IDENTITY_FIELDS = ('tenant_id', 'user_id', 'session_id', 'source', 'session_kind')
 
-# wecom_proxy 行按 session 参数限定目标的工具（契约 §6"企微调用限定当前目标
-# 会话"）；wecom_read_sessions 单独按 sessions 列表核对
-_PROXY_SESSION_TOOLS = frozenset({'wecom_read_session', 'wecom_message_send'})
+from .operations import POLL_GROUP, READ_MANY, READ_ONE, SEND_FILE, SEND_IMAGE, SEND_TEXT
+
+_PROXY_SESSION_ROLES = frozenset({READ_ONE, SEND_TEXT})
 
 
 def _revoke_stop_task_in_tx(tenant_id, task_id):
@@ -53,7 +53,7 @@ def _agent_has_access(cursor, agent_id, task_user_id):
     return bool(check_agent_access(agent_id, dict(user)))
 
 
-def assert_proxy_dispatch_in_tx(cursor, row, tool_name, arguments):
+def assert_proxy_dispatch_in_tx(cursor, row, role, arguments):
     """wecom_proxy 行每次企微工具派发的门禁（代理任务契约 §6 核对检查点）。
 
     - 队列占用：批次必须处于 running——等待 Runner 唤醒/恢复后未重新取得
@@ -95,13 +95,13 @@ def assert_proxy_dispatch_in_tx(cursor, row, tool_name, arguments):
         _revoke_stop_task_in_tx(row['tenant_id'], batch['task_id'])
         raise DeviceOperationUnresolved('WECOM_PROXY_AGENT_REVOKED')
     batch_session = batch['session']
-    if tool_name == 'wecom_read_sessions':
+    if role == READ_MANY:
         sessions = arguments.get('sessions')
         if (not isinstance(sessions, list) or not sessions
                 or any(item != batch_session for item in sessions)):
             raise DeviceOperationUnresolved('WECOM_PROXY_SESSION_SCOPE')
         return
-    if tool_name in _PROXY_SESSION_TOOLS or 'session' in arguments:
+    if role in _PROXY_SESSION_ROLES or 'session' in arguments:
         if arguments.get('session') != batch_session:
             # 指令快照已固定目标会话稳定标识，不允许改发/改读其他会话
             raise DeviceOperationUnresolved('WECOM_PROXY_SESSION_SCOPE')
@@ -137,15 +137,18 @@ def bound_device(root, runner_id, identity):
     return marker['device_id']
 
 
-def bind_or_validate(checkpoint, row, tool_name, provider_key, device_id, arguments):
+def bind_or_validate(checkpoint, row, role, provider_key, device_id, arguments, *, tool_name=None, original_call=None):
     """Called under the root row lock, in the invocation insertion transaction."""
     if provider_key != 'wecom':
         return False
     root = checkpoint['execution']
     identity = {key: row[key] for key in IDENTITY_FIELDS}
     original = bound_device(root, row['runner_id'], identity)
+    if role == POLL_GROUP and (original_call or {}).get('name') != tool_name:
+        from src.services.agent_runner.ownership import LeaseLost
+        raise LeaseLost('WECOM_TASK_POLL_OWNER_MISMATCH')
     daily_device = accepted_daily_device((row.get('input') or {}).get('request_data'))
-    modern = tool_name == 'wecom_read_sessions' or bool(arguments.get('session'))
+    modern = role == READ_MANY or bool(arguments.get('session'))
     from src.local_tools.repository import DeviceOperationUnresolved
 
     if daily_device is not None and daily_device != str(device_id):
@@ -158,13 +161,13 @@ def bind_or_validate(checkpoint, row, tool_name, provider_key, device_id, argume
         # accepted group_cursor calls retain their original validation below.
         marker['version'] = 2
     if original is not None and not modern:
-        if tool_name in {'wecom_send_image', 'wecom_send_file'}:
+        if role in {SEND_IMAGE, SEND_FILE}:
             raise DeviceOperationUnresolved('WECOM_TASK_SEND_SCOPE_REQUIRED')
-        if tool_name == 'wecom_message_send' and (
+        if role == SEND_TEXT and (
                 not isinstance(arguments.get('group_cursor'), str) or not arguments['group_cursor']
                 or not arguments.get('target_name') or arguments.get('target_ref')):
             raise DeviceOperationUnresolved('WECOM_TASK_SEND_SCOPE_REQUIRED')
-    if original is None and (tool_name == 'wecom_group_poll' or modern):
+    if original is None and (role == POLL_GROUP or modern):
         root.setdefault('resources', {})[RESOURCE] = {
             'version': 2 if modern else 1, 'runner_id': row['runner_id'], 'identity': copy.deepcopy(identity),
             'device_id': str(device_id)}

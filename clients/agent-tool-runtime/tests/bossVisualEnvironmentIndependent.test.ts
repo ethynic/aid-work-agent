@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import type { RuntimeManifest } from '@aid/local-tool-host-core'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,7 +53,21 @@ const {startFakeProvider}=await import(${JSON.stringify(pathToFileURL(fakeProvid
       providers: { 'boss-recruiting': { entry }, wecom: { entry }, weixin: { entry } } }))
     configureRuntimeHome(home); await saveDeviceToken(device.token)
     adapter = new LegacyExecution(process.execPath, home, undefined, true)
-    await adapter.initialize(); await adapter.executionMarker(randomUUID()); await adapter.start(() => {}, () => {})
+    await adapter.initialize()
+    const tools = [{ name: 'fixture_read', annotations: { readOnlyHint: true } }]
+    const declaration = { version: 1 as const, tools: tools.map(({ name }) => ({ name })) }
+    const manifest = { provider_id: 'ai.aidwork.wecom', provider_version: '1.0.0', tools,
+      tool_declaration: declaration } as unknown as RuntimeManifest
+    // Stub only the verified store boundary. Real Host/credentials/stdio compose the process environment.
+    Object.assign(adapter, { pluginStore: {
+      async verifyEnabledPlugins() {},
+      async verifyForExecution() {},
+      resetExecutionChecks() {},
+      resolveEntries: () => ({ 'boss-recruiting': entry, wecom: entry, weixin: entry }),
+      declaredPlugins: () => [{ plugin_id: manifest.provider_id, provider_key: 'wecom', manifest, declaration,
+        envelope: { manifest_digest: `sha256:${'e'.repeat(64)}` } }],
+    } })
+    await adapter.executionMarker(randomUUID()); await adapter.start(() => {}, () => {})
     const providers = (adapter as unknown as { providers: ProviderSet }).providers
     await providers.get('boss-recruiting').ensureStarted()
     assert.deepEqual(JSON.parse(readFileSync(join(home, 'observed.json'), 'utf8')), { bossUrl: true, bossBinding: true, legacyUrl: false, legacyToken: false, vendorPresent: false })

@@ -18,6 +18,8 @@ import type { RunnerDeps } from '../src/invocationRunner.js'
 import type { ApiClient, ClaimedInvocation, InvocationResultPayload } from '../src/apiClient.js'
 import { deriveResourceKey, desktopLockName, withDesktopLock } from '../src/desktopLock.js'
 
+import { wecomTestManifests } from './helpers/runtimeStack.js'
+
 function makeHarness(overrides: {
   callTool?: () => Promise<Record<string, unknown>>
   events?: string[]
@@ -35,6 +37,7 @@ function makeHarness(overrides: {
   const provider = { callTool: overrides.callTool ?? (async () => ({ success: true, effect: 'applied', data: {} })) }
   const deps: RunnerDeps = {
     api,
+    manifests: wecomTestManifests({ wecom_message_send: false }),
     providers: { has: (key: string) => key === 'wecom', get: (key: string) => key === 'wecom' ? provider : undefined } as unknown as RunnerDeps['providers'],
     desktopCheck: async () => true,
     desktopResourceKey: overrides.resourceKey ?? deriveResourceKey(randomUUID()),

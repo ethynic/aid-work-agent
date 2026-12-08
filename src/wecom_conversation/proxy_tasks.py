@@ -131,8 +131,10 @@ BATCH_TRANSITIONS = {
 
 # 创建检查要求配置工具能力；启动只核对运行条件（既有工具能力，不要求配置工具，
 # 契约 §3：已存在任务不因缺少创建专用配置能力失去运行路径）
-CONFIG_TOOL_NAMES = ('wecom_config_doctor', 'wecom_config_calibrate')
-RUNTIME_TOOL_NAMES = ('wecom_read_sessions', 'wecom_read_session', 'wecom_message_send')
+from .operations import APPLY_SETUP, INSPECT_SETUP, READ_MANY, READ_ONE, SEND_TEXT
+
+CONFIG_TOOL_NAMES = (INSPECT_SETUP, APPLY_SETUP)
+RUNTIME_TOOL_NAMES = (READ_MANY, READ_ONE, SEND_TEXT)
 
 TITLE_MAX = 100
 INSTRUCTION_MAX = 5000
@@ -1303,7 +1305,7 @@ def transition_batch_in_tx(cursor, tenant_id, batch_id, to_status, *, runner_id=
 
 
 def session_watermark(data, locator):
-    """从 wecom_read_sessions 结果提取该会话已见最高 msg_id（当前水位）。"""
+    """从批量读取结果提取该会话已见最高 msg_id（当前水位）。"""
     if not isinstance(data, dict):
         return None
     entries = []

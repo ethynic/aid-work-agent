@@ -35,47 +35,10 @@ test('配置 weixin entry：providers 数组含 weixin，manifests 双份，旧 
   assert.notEqual(manifests['weixin']!['manifest_digest'], manifests['boss-recruiting']!['manifest_digest'])
 })
 
-test('配置 wecom entry：providers 数组含 wecom，manifests 含独立摘要，capabilities 上报 8 工具能力', () => {
-  const caps = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }))
-  assert.deepEqual(caps['providers'], ['boss-recruiting', 'wecom'])
-  assert.equal(caps['provider_id'], 'ai.aidwork.boss-recruiting', 'boss 恒为第一个可用 provider（云端兼容）')
-  const manifests = caps['provider_manifests'] as Record<string, Record<string, unknown>>
-  assert.equal(manifests['wecom']!['provider_id'], 'ai.aidwork.wecom')
-  assert.equal(manifests['wecom']!['manifest_digest'], 'b7c278721d218db6c6fd2a9f07a4c543403f4fbb597a0c8d345a8c7f59f35279', 'unverified entry retains the accepted eight-tool manifest')
-  assert.notEqual(manifests['wecom']!['manifest_digest'], manifests['boss-recruiting']!['manifest_digest'])
-  assert.equal(manifests['wecom']!['protocol_version'], 1)
-  // M11b：wecom 工具能力按工具名上报（与 manifest 同源；粒度对齐 weixin_message_send_v2）
-  const capabilities = caps['capabilities'] as string[]
-  assert.ok(!capabilities.includes('wecom_read_sessions'), 'a configured path does not prove the new plugin capability')
-  assert.ok(!capabilities.includes('wecom_session_directory'), 'a configured path does not prove the picker capability')
-  assert.ok(!capabilities.includes('wecom_session_directory_search'))
-  const verified = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }), true)
-  assert.ok((verified.capabilities as string[]).includes('wecom_read_sessions'))
-  assert.ok(!(verified.capabilities as string[]).includes('wecom_session_directory'))
-  assert.ok(!(verified.capabilities as string[]).includes('wecom_session_directory_search'))
-  // 代理任务 P3：配置工具未验证（缺省 false）→ 与 session_directory 同规则被过滤出摘要
-  assert.equal((verified.provider_manifests as Record<string, Record<string, unknown>>).wecom!.manifest_digest,
-    manifestDigestOf({ ...TRUSTED_MANIFESTS.wecom!, tools: TRUSTED_MANIFESTS.wecom!.tools.filter(name =>
-      name !== 'wecom_session_directory' && name !== 'wecom_config_doctor' && name !== 'wecom_config_calibrate') }))
-  const directoryVerified = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }), true, true)
-  assert.equal((directoryVerified.provider_manifests as Record<string, Record<string, unknown>>).wecom!.manifest_digest,
-    manifestDigestOf({ ...TRUSTED_MANIFESTS.wecom!, tools: TRUSTED_MANIFESTS.wecom!.tools.filter(name =>
-      name !== 'wecom_config_doctor' && name !== 'wecom_config_calibrate') }))
-  assert.ok((directoryVerified.capabilities as string[]).includes('wecom_session_directory'))
-  assert.ok(!(directoryVerified.capabilities as string[]).includes('wecom_session_directory_search'), 'page-only schema does not prove search')
-  const searchVerified = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }), true, true, true)
-  assert.ok((searchVerified.capabilities as string[]).includes('wecom_session_directory_search'))
-  assert.equal((searchVerified.provider_manifests as Record<string, Record<string, unknown>>).wecom!.manifest_digest,
-    manifestDigestOf({ ...TRUSTED_MANIFESTS.wecom!, tools: TRUSTED_MANIFESTS.wecom!.tools.filter(name =>
-      name !== 'wecom_config_doctor' && name !== 'wecom_config_calibrate') }),
-    'search is a feature capability, not a new trusted tool')
-  for (const tool of ['wecom_probe', 'wecom_message_send', 'wecom_send_status', 'wecom_group_poll', 'wecom_send_image', 'wecom_send_file', 'wecom_read_session', 'wecom_unread_list']) {
-    assert.ok(capabilities.includes(tool), `${tool} 应在 capabilities`)
-  }
-  // 未接入 runtime 受信面的工具不得上报
-  for (const tool of ['wecom_chat_search', 'wecom_chat_select', 'wecom_watch_poll']) {
-    assert.ok(!capabilities.includes(tool), `${tool} 未接入不得上报`)
-  }
+test('an existing unsigned WeCom entry cannot advertise tools or Provider capability', () => {
+  const caps = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }), true, true, true, true, true)
+  assert.deepEqual(caps.providers, ['boss-recruiting'])
+  assert.ok(!(caps.capabilities as string[]).some(name => name.startsWith('wecom_')))
 })
 
 test('未配置 wecom entry：capabilities 与 provider_manifests 均不含 wecom（未安装不上报）', () => {
@@ -184,7 +147,7 @@ const TEST_TOOL_MANIFEST = {
     { name: 'test_tool_poll', annotations: { readOnlyHint: true } },
   ],
   tool_declaration: { version: 1, tools: [{ name: 'test_tool_status' }, { name: 'test_tool_poll', parallel: true }] },
-} as unknown as Parameters<typeof deriveProviderManifest>[0]
+} as unknown as unknown as Parameters<typeof deriveProviderManifest>[0]
 
 test('商店声明上报：派生 manifest 进 provider_manifests，parallel_tools 仅并行工具，declared_tools 为声明全集，legacy 直配不参与', () => {
   const derived = deriveProviderManifest(TEST_TOOL_MANIFEST)
@@ -222,15 +185,23 @@ test('declared_tools 与 parallel_tools 同过滤：entry 缺失的声明 provid
   assert.ok((caps['capabilities'] as string[]).includes('tool_declarations_v1'))
 })
 
-test('商店派生 manifest 优先于 TRUSTED 回退（同 key 摘要随派生结果变化）', () => {
-  const narrowed: ProviderManifest = { ...TRUSTED_MANIFESTS.wecom!, tools: TRUSTED_MANIFESTS.wecom!.tools.filter(name => name !== 'wecom_unread_list') }
-  // 业务就绪布尔全真：wecom 业务条件过滤为恒等，摘要差异完全来自派生 manifest
-  const caps = deviceCapabilities(makeConfig({ providers: { wecom: { entry: existingEntry } } }),
-    true, true, false, true, true, { hasDeclarations: true, declaredTools: { wecom: [...narrowed.tools] }, manifests: { wecom: narrowed } })
-  const manifests = caps['provider_manifests'] as Record<string, Record<string, unknown>>
-  assert.equal(manifests['wecom']!['manifest_digest'], manifestDigestOf(narrowed))
-  assert.notEqual(manifests['wecom']!['manifest_digest'], manifestDigestFor('wecom'), '派生结果优先于 TRUSTED 回退')
-  assert.ok((caps['capabilities'] as string[]).includes('tool_declarations_v1'))
-  assert.equal(caps['parallel_tools'], undefined, '无并行工具时整个字段省略')
-  assert.deepEqual(caps['declared_tools'], { wecom: [...narrowed.tools] })
+test('signed dispatch remains intact while readiness tracks the existing schema probes', () => {
+  const definition = {
+    provider_id: 'ai.aidwork.wecom',
+    tools: ['wecom_future_status', 'wecom_read_sessions', 'wecom_session_directory', 'wecom_config_doctor']
+      .map(name => ({ name, annotations: { readOnlyHint: true } })),
+  }
+  const declaration = { version: 1 as const, tools: definition.tools.map(({ name }) => ({ name })) }
+  const manifest = deriveProviderManifest({ ...definition, tool_declaration: declaration } as unknown as Parameters<typeof deriveProviderManifest>[0])
+  const report = { hasDeclarations: true, declaredTools: { wecom: manifest.tools },
+    manifests: { wecom: manifest }, parallelTools: { wecom: ['wecom_read_sessions'] } }
+  const config = makeConfig({ providers: { wecom: { entry: existingEntry } } })
+  const unavailable = deviceCapabilities(config, false, false, false, false, false, report)
+  assert.deepEqual(unavailable.declared_tools, report.declaredTools)
+  assert.deepEqual(unavailable.parallel_tools, report.parallelTools)
+  assert.deepEqual((unavailable.capabilities as string[]).filter(name => name.startsWith('wecom_')), ['wecom_future_status'])
+  const ready = deviceCapabilities(config, true, true, true, false, false, report)
+  assert.deepEqual(ready.declared_tools, report.declaredTools)
+  assert.deepEqual(ready.parallel_tools, { wecom: ['wecom_read_sessions'] })
+  assert.ok((ready.capabilities as string[]).includes('wecom_session_directory_search'))
 })

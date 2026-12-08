@@ -4,6 +4,7 @@
 提供 /api/admin/agent-definitions 路由，管理子智能体定义和 system_prompt。
 """
 
+import asyncio
 import json
 import re
 from datetime import datetime, date
@@ -249,23 +250,47 @@ async def create_definition(request: Request, body: CreateDefinitionRequest):
 @router.get("/meta/tools")
 async def list_tools_meta(request: Request):
     """获取工具元数据列表（供前端选择器使用）"""
-    _require_admin(request)
+    admin = _require_admin(request)
     from src.core.agent import master_agent
-    tool_registry = master_agent.tool_registry
-    if not tool_registry:
-        return _success([])
+    from src.local_tools.catalog import project_agent_definitions
+
+    registered = master_agent.tool_registry.snapshot()
     tools = []
-    for name, tool in tool_registry._tools.items():
+    for name, tool in registered.items():
         tools.append({
             "id": name,
             "name": getattr(tool, 'display_name', None) or name,
             "description": getattr(tool, 'description', '') or '',
         })
-    # Authoring lists known business choices, independent of device installation.
-    from src.local_tools.catalog import project_agent_definitions
     projected = project_agent_definitions([{'name': item['id']} for item in tools])
     visible = {item['name'] for item in projected}
-    return _success([item for item in tools if item['id'] in visible])
+    tools = [item for item in tools if item['id'] in visible]
+
+    tenant_id = getattr(request.state, 'tenant_id', None)
+    user_id = admin.get('user_id')
+    if (not tenant_id and user_id and not admin.get('tenant_id') and admin.get('role') == 'platform_admin'
+            and getattr(request.state, 'user_id', None) == user_id
+            and getattr(request.state, 'user_role', None) == 'platform_admin'
+            and not request.headers.get('X-Tenant-Id')):
+        from src.local_tools.repository import latest_selected_plugin_device_tenant
+
+        # Portal management is global, but discovery uses one of the administrator's own devices.
+        tenant_id = await asyncio.to_thread(latest_selected_plugin_device_tenant, user_id)
+    if tenant_id and user_id:
+        from src.core.agent_engine.contracts import AgentMode, Identity
+        from src.local_tools.product_policy import product_policies
+        from src.services.agent_runner.runtime.tool_catalog import ToolCatalog
+        from src.tools.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        for tool in registered.values():
+            registry.register(tool)
+        catalog = ToolCatalog(AgentMode.MASTER, registry, master_agent._tool_controls, None,
+                              product_providers=product_policies(),
+                              inherit_product_tools=True)
+        await catalog.prime_local_tools(Identity(tenant_id, user_id, ''))
+        tools.extend(catalog.product_tool_options())
+    return _success(tools)
 
 
 @router.get("/meta/skills")

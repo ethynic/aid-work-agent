@@ -115,7 +115,7 @@ function Send-WeComComposerText($Main, $Point, $Editor, [string]$Text, $Clock, $
 }
 
 function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string]$Expected, $Clock, $Trace, [int]$Attempt, [switch]$CaptureFailure,
-                                   [switch]$ReadDraft, [switch]$RequireRich) {
+                                   [switch]$ReadDraft, [switch]$RequireRich, [switch]$AllowClipboardChangeRetry) {
     $phase = 'composer_window_changed'
     $copyTrace = $Trace.Clone()
     $copyTrace.attempt = $Attempt
@@ -200,6 +200,7 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
     } catch {
         Write-WeComTextSendTrace $Clock $phase $copyTrace -WithFocus
         if ($_.Exception.Message -like 'WECOMDRIVE|*') { throw }
+        if ($AllowClipboardChangeRetry -and $phase -eq 'composer_clipboard_changed') { return $null }
         Throw-DriverError 'UI_CHANGED' ('无法确认企业微信输入框已收到完整正文（' + $phase + '），未按 Enter')
     }
 }

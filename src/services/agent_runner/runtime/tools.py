@@ -59,7 +59,12 @@ class ToolDispatcher:
             await self._finish_plan_task(state,call,result)
             return result
         from src.local_tools.plugin_tool import PLUGIN_BINDINGS, PLUGIN_CALL_IDS, bound_plugin_tool, plugin_not_dispatched
-        plugin = bound_plugin_tool(state, call)
+        from src.local_tools.product_policy import product_policies
+        plugin = None
+        for policy in product_policies().values():
+            if (recover_tool := policy.get('recovery_tool')) and (plugin := await recover_tool(state, call)) is not None:
+                break
+        plugin = plugin or bound_plugin_tool(state, call)
         if (plugin is None and (call.id in state.resources.get(PLUGIN_CALL_IDS, ())
                 or call.name in state.resources.get(PLUGIN_BINDINGS, {}))
                 and not state.tools[call.id].invocation_id):

@@ -14,9 +14,9 @@ from pydantic import ValidationError
 
 from src.core.agent_engine.contracts import AgentMode, ExecutionState, Identity
 from src.core.image_asset import ImageRef
-from src.local_tools.wecom_business import ReadInput
+from src.wecom_conversation.operations import READ_ONE, project_operation_result
 from src.local_tools.result_images import MAX_IMAGE_BYTES
-from src.local_tools.wecom_attachments import materialize_attachment
+from src.wecom_conversation.wecom_attachments import materialize_attachment
 from src.services.agent_runner.resource_paths import workspace_directory
 from src.services.agent_runner.runtime.attachments import AttachmentAssembler
 from src.services.agent_runner.runtime.executor import ModelAdapter
@@ -236,16 +236,16 @@ async def test_text_chunk_needs_no_registration_or_model_conversion(assets):
 
 @pytest.mark.asyncio
 async def test_attachment_expansion_never_advances_inbound_recovery_cursor(monkeypatch):
-    from src.local_tools.wecom_flow import run
+    from src.wecom_conversation.wecom_flow import run
     current = state()
     current.resources['wecom_inbound_scan'] = {'invocation_id': 'original', 'offset': 2}
     original = copy.deepcopy(current.resources['wecom_inbound_scan'])
     before = AsyncMock(return_value=[])
     after = AsyncMock()
-    monkeypatch.setattr('src.local_tools.wecom_inbound.before_read', before)
-    monkeypatch.setattr('src.local_tools.wecom_inbound.after_read', after)
-    monkeypatch.setattr('src.local_tools.overlay_flow.poll_operation', AsyncMock(return_value=receipt()))
-    result = await run(SimpleNamespace(name='wecom_read_session'),
+    monkeypatch.setattr('src.wecom_conversation.wecom_inbound.before_read', before)
+    monkeypatch.setattr('src.wecom_conversation.wecom_inbound.after_read', after)
+    monkeypatch.setattr('src.wecom_conversation.wecom_flow.poll_conversation', AsyncMock(return_value=receipt()))
+    result = await run(SimpleNamespace(operation_role=READ_ONE),
         SimpleNamespace(owner=SimpleNamespace(state=current)), ARGS)
     assert result['success']
     assert current.resources['wecom_inbound_scan'] == original
@@ -260,7 +260,8 @@ async def test_local_adapter_consumes_bytes_on_normal_and_recovered_paths(tmp_pa
     context = SimpleNamespace(session_id=IDENTITY.session_id, tenant_id=IDENTITY.tenant_id,
         user_id=IDENTITY.user_id, tool_call_id='attachment-call')
     executor = SimpleNamespace(execute=AsyncMock(return_value=receipt()),
-        registry=SimpleNamespace(get_tool=lambda name: object()))
+        registry=SimpleNamespace(get_tool=lambda name: SimpleNamespace(
+            operation_role=READ_ONE, result_transform=project_operation_result)))
     if recover:
         monkeypatch.setattr('src.local_tools.domain_flow.supports_owned_tool', lambda tool: True)
         monkeypatch.setattr('src.services.agent_runner.local_owner.RunnerLocalLifecycle', lambda *args: object())
@@ -276,20 +277,3 @@ async def test_local_adapter_consumes_bytes_on_normal_and_recovered_paths(tmp_pa
     assert len(assets.registered) == 1
     if recover:
         executor.execute.assert_not_awaited()
-
-
-def test_old_inputs_stay_valid_and_new_read_does_not_consume_chat_cursor():
-    from src.local_tools.proxy_tool import WecomReadSessionTool
-    from src.tools.executor import normalize_provided_parameters
-    from src.local_tools.durable_flow import supports_original_invocation
-    assert supports_original_invocation(WecomReadSessionTool()), 'new attachment handling must not replace the old execute/recovery route'
-    normalized = normalize_provided_parameters(WecomReadSessionTool(), ARGS)
-    assert json.loads(json.dumps(normalized)) == ARGS, 'native invocation arguments must stay JSON, including nested attachment'
-    assert ReadInput(session='same').model_dump(exclude_none=True) == {'session': 'same'}
-    assert ReadInput(**ARGS).attachment.message_id == 11
-    with pytest.raises(ValidationError):
-        ReadInput(**ARGS, cursor='original cursor')
-    with pytest.raises(ValidationError):
-        ReadInput(session='same', attachment={'message_id': True})
-    with pytest.raises(ValidationError):
-        ReadInput(session='same', attachment={'message_id': 11, 'max_bytes': 8193})

@@ -320,10 +320,10 @@ def retire_local_references(control,state,retire_all=False):
                 ([ref['invocation_id'] for ref in candidates.values()],state.identity.tenant_id,
                  state.identity.user_id,state.identity.session_id,control.attempt.runner_id))
             from src.local_tools.repository import operation_completion_known
-            from src.local_tools.wecom_flow import readonly_db_call
+            from src.local_tools.product_policy import safe_product_read
             completed = {str(row['id']) for row in cursor.fetchall()
                 if operation_completion_known(dict(row)) or (row['state']=='unknown'
-                    and readonly_db_call(row['tool_name'],row.get('arguments_json') or {}))}
+                    and safe_product_read(cursor, row))}
         for key,ref in candidates.items():
             if ref['invocation_id'] in completed:
                 refs.pop(key,None)

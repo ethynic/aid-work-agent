@@ -73,12 +73,12 @@ class TestDeclaredToolsForDevice:
         # 已有 provider 集合与旧解析一致（不因声明重复/换序）
         assert catalog.get_provider_keys_for_device(
             declared_capabilities({"declared_tools": {"resume-tool": ["resume_parse"]}})) == \
-            ["wecom", "resume-tool"]
+            ["resume-tool"]
 
-    def test_legacy_device_provider_keys_unchanged(self):
+    def test_legacy_device_preserves_non_wecom_provider_keys(self):
         """旧设备（无声明上报）：可领 provider 列表与升级前逐字节一致"""
         legacy = {"providers": ["wecom"], "provider_id": "ai.aidwork.boss-recruiting"}
-        assert catalog.get_provider_keys_for_device(legacy) == ["wecom", "boss-recruiting"]
+        assert catalog.get_provider_keys_for_device(legacy) == ["boss-recruiting"]
         assert catalog.get_provider_keys_for_device({"providers": ["skill-runner"]}) == ["skill-runner"]
         # 无 tool_declarations_v1 能力串的 declared_tools 不生效（形态归一回退，不抛错）
         assert catalog.get_provider_keys_for_device({"declared_tools": {"wecom": ["wecom_probe"]}}) == []
@@ -156,7 +156,7 @@ class TestIsToolAllowedForDevice:
         """旧设备（无声明上报）：决策与 catalog.is_tool_allowed 逐字节一致"""
         legacy = {"providers": ["wecom"], "provider_id": "ai.aidwork.boss-recruiting"}
         for provider, tool, expected in [
-            ("wecom", "wecom_message_send", True),
+            ("wecom", "wecom_message_send", False),
             ("wecom", "wecom_chat_search", False),
             ("wecom", "boss_send_to", False),
             ("boss-recruiting", "boss_send_to", True),
@@ -196,7 +196,7 @@ class TestDeviceReadyErrorDeclarations:
         assert device_policy.device_ready_error(_device(legacy), "wecom_chat_search",
                                                 datetime.now(timezone.utc)) == "unsupported"
         assert device_policy.device_ready_error(_device(legacy), "wecom_message_send",
-                                                datetime.now(timezone.utc)) is None
+                                                datetime.now(timezone.utc)) == "unsupported"
 
     def test_hybrid_device_catalog_fallback_for_non_declared_provider(self):
         """混合设备（声明 wecom + 目录覆盖 skill-runner）：非声明 provider 沿目录判定"""
@@ -263,24 +263,16 @@ class TestRuntimeClaimDeclarationGate:
             result = asyncio.run(local_tools_api.runtime_claim(wait=0, device=device))
         assert result["invocation_id"] == "inv-1", "NULL provider 行按 default provider 目录判定放行"
 
-    def test_claim_legacy_device_decisions_unchanged(self):
-        """旧设备（无声明上报）：放行/拒绝决策与现状逐字节一致"""
-        executed = []
-        legacy = {"id": DEVICE, "tenant_id": TENANT,
-                  "capabilities_json": {"providers": ["wecom"], "capabilities": ["local_v2"]}}
-        patches = self._patch_repository(self._invocation("wecom_message_send"), executed)
-        with patches[0], patches[1], patches[2]:
-            result = asyncio.run(local_tools_api.runtime_claim(wait=0, device=legacy))
-        assert result["invocation_id"] == "inv-1", "旧设备声明内工具照常放行"
-        assert executed == []
-
-        executed = []
-        patches = self._patch_repository(self._invocation("wecom_chat_search"), executed)
-        with patches[0], patches[1], patches[2]:
-            result = asyncio.run(local_tools_api.runtime_claim(wait=0, device=legacy))
-        assert result == {"success": True, "invocation": None}
-        writes = [entry for entry in executed if entry[0] == "write_runtime_result"]
-        assert len(writes) == 1 and writes[0][1][4] == "TOOL_NOT_ALLOWED", "旧设备目录外工具照常拒绝"
+    def test_claim_rejects_wecom_without_declarations(self):
+        unsigned = {"id": DEVICE, "tenant_id": TENANT,
+                    "capabilities_json": {"providers": ["wecom"], "capabilities": ["local_v2"]}}
+        for name in ("wecom_message_send", "wecom_chat_search"):
+            executed = []
+            patches = self._patch_repository(self._invocation(name), executed)
+            with patches[0], patches[1], patches[2]:
+                result = asyncio.run(local_tools_api.runtime_claim(wait=0, device=unsigned))
+            assert result == {"success": True, "invocation": None}
+            assert executed[0][1][3:5] == (False, "TOOL_NOT_ALLOWED")
 
     @pytest.mark.parametrize("tool", sorted(catalog.LOCAL_ONLY_WEIXIN_TOOLS))
     def test_weixin_plaintext_tools_stay_local_even_when_old_package_declared_them(self, tool):

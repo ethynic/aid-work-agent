@@ -356,6 +356,8 @@ export function createWecomMessageSendOperation(
                       '已知无发送动作，但恢复凭据失效失败；已停止本次调用，勿用该凭据自动确认或重发', 'unknown',
                       { receipt_invalidation_failed: true })
                   }
+                  receipt = undefined
+                  receiptId = undefined
                 }
                 try {
                   const now = (local.now ?? Date.now)()

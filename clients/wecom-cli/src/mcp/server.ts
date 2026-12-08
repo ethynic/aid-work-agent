@@ -15,7 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { TOOL_DEFS } from './toolDefs.js'
-import { isParallelTool, providerVersion } from './manifest.js'
+import { providerVersion } from './manifest.js'
 import { getOperationEntry } from '../operations/registry.js'
 import { failResult, type OperationResult } from '../operations/types.js'
 import { NamedMutex, resolveMutexScope } from '../platform/namedMutex.js'
@@ -163,7 +163,7 @@ export function createMcpServer(mutex: NamedMutex): McpServer {
             },
           })
         const lockOptions = cli.write ? { waitMs: WINDOW_LOCK_WAIT_MS, signal: extra.signal } : undefined
-        const result = await (isParallelTool(def.name)
+        const result = await (def.runtime?.parallel
           ? execute()
           : runExclusive(running, mutex, def.name, execute, lockOptions))
         logLine(

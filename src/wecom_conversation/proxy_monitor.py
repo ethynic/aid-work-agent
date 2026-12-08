@@ -27,7 +27,9 @@ from . import proxy_settlement, proxy_tasks
 from .proxy_api import MONITOR_PAGE_SIZE, READ_MAX_PAGES
 
 # 监控读只核对读取能力（发送核对属 P6 派发路径，契约 §3 启动条件已含三者）
-_MONITOR_REQUIRED_TOOLS = ('wecom_read_sessions',)
+from .operations import READ_MANY, parallel_monitor_operation
+
+_MONITOR_REQUIRED_TOOLS = (READ_MANY,)
 
 # Occupied device turns and vanished read slots remain transient queue conditions.
 _TRANSIENT_READ_CODES = frozenset({
@@ -287,6 +289,12 @@ async def _run_group(items):
     device, error = await proxy_api._task_device(key[0], first['user_id'], key[1], _MONITOR_REQUIRED_TOOLS)
     if error:
         code, _ = _error_parts(error)
+        if code == 'PROXY_CAPABILITY_MISSING' and device is not None:
+            # The original receipt can be consumed while a new package is
+            # pending. This path never creates another monitor invocation.
+            pending = [item for item in items if item['monitor_invocation_id']]
+            if pending:
+                await _run_targets(pending, device, parallel=True)
         # A device gate observation must not suspend an already accepted send.
         candidates = sorted(items, key=lambda item: not (item['monitor_scan'] or {}).get('group_pause'))
         for anchor in candidates:
@@ -309,9 +317,8 @@ async def _run_group(items):
         for item in items:
             if item['target_id'] in changed:
                 item['monitor_scan'] = changed[item['target_id']]
-    from src.local_tools.repository import wecom_monitor_parallel_capable
 
-    if wecom_monitor_parallel_capable(device.get('capabilities_json')):
+    if parallel_monitor_operation(device.get('capabilities_json')):
         with _group_locks_guard:
             offset = _read_round_offsets.get(key, 0) % len(items)
             _read_round_offsets[key] = (offset + 1) % len(items)

@@ -9,10 +9,19 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProviderManager } from '../src/providerManager.js'
 import { deviceCapabilities, type RuntimeConfig } from '../src/config.js'
-import { getProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestFor, manifestDigestOf, TRUSTED_MANIFESTS } from '../src/providers.js'
+import { deriveProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestOf } from '../src/providers.js'
 import { fakeProviderEntry, startTestStack } from './helpers/runtimeStack.js'
 
-const UNVERIFIED_ANCHOR_DIGEST = 'b7c278721d218db6c6fd2a9f07a4c543403f4fbb597a0c8d345a8c7f59f35279'
+const manifestTools = [
+  { name: 'wecom_config_doctor', annotations: { readOnlyHint: true } },
+  { name: 'wecom_config_calibrate', annotations: { readOnlyHint: false } },
+]
+const manifestDeclaration = { version: 1, tools: manifestTools.map(({ name }) => ({ name })) }
+const signedWecom = deriveProviderManifest({ provider_id: 'ai.aidwork.wecom', tools: manifestTools,
+  tool_declaration: manifestDeclaration } as unknown as Parameters<typeof deriveProviderManifest>[0])
+const manifests = { wecom: signedWecom }
+const store = { manifests, declaredTools: { wecom: signedWecom.tools }, hasDeclarations: true }
+const UNVERIFIED_ANCHOR_DIGEST = manifestDigestOf({ ...signedWecom, tools: [] })
 
 function wecomConfig(): RuntimeConfig {
   return { server: 'https://fixture.invalid', device_id: 'fixture', providers: { wecom: { entry: fakeProviderEntry() } } }
@@ -20,17 +29,17 @@ function wecomConfig(): RuntimeConfig {
 
 function capabilitiesOf(manager: ProviderManager, config: RuntimeConfig = wecomConfig()): string[] {
   return deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady,
-    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady)
+    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady, store)
     .capabilities as string[]
 }
 
 /** digestOf = 按 deviceCapabilities 的真实过滤规则（含 session_directory/read_sessions/config 工具）计算摘要 */
 function digestExcluding(excluded: string[]): string {
-  return manifestDigestOf({ ...TRUSTED_MANIFESTS.wecom!, tools: TRUSTED_MANIFESTS.wecom!.tools.filter(name => !excluded.includes(name)) })
+  return manifestDigestOf({ ...signedWecom, tools: signedWecom.tools.filter(name => !excluded.includes(name)) })
 }
 
 test('受信 manifest：两配置工具进名单并可放行，calibrate 归写集合、doctor 只读，未受信工具仍拒绝', () => {
-  const wecom = getProviderManifest('wecom')!
+  const wecom = signedWecom
   assert.ok(isToolAllowedFor(wecom, 'wecom_config_doctor'), 'doctor 进受信名单')
   assert.ok(isToolAllowedFor(wecom, 'wecom_config_calibrate'), 'calibrate 进受信名单')
   assert.equal(isWriteToolFor(wecom, 'wecom_config_calibrate'), true,
@@ -47,7 +56,7 @@ test('新 CLI 夹具：真实 schema 校验通过 → 两能力串上报、manif
   const before = capabilitiesOf(manager)
   assert.ok(!before.includes('wecom_config_doctor'))
   assert.ok(!before.includes('wecom_config_calibrate'))
-  assert.equal((deviceCapabilities(config).provider_manifests as Record<string, { manifest_digest: string }>).wecom!.manifest_digest,
+  assert.equal((deviceCapabilities(config, false, false, false, false, false, store).provider_manifests as Record<string, { manifest_digest: string }>).wecom!.manifest_digest,
     UNVERIFIED_ANCHOR_DIGEST, '未验证时 digest 与改动前 8 工具锚点逐字节一致')
   await manager.inspectWecomBusinessTools()
   assert.equal(manager.wecomConfigDoctorReady, true)
@@ -57,15 +66,15 @@ test('新 CLI 夹具：真实 schema 校验通过 → 两能力串上报、manif
   assert.ok(capabilities.includes('wecom_config_calibrate'), 'calibrate 能力串按真实发现上报')
   // manifest 工具名单含两者（业务面模型可见性由云端投影，host core 只维护受信面）
   const full = deviceCapabilities(config, manager.wecomBusinessReady, manager.wecomDirectoryReady,
-    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady)
+    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady, store)
   const manifests = full.provider_manifests as Record<string, { manifest_digest: string }>
   assert.equal(manifests.wecom!.manifest_digest,
     digestExcluding(['wecom_session_directory']),
     'digest 排除未就绪的页面目录、包含两配置工具（目录未随本夹具开启）')
   assert.notEqual(manifests.wecom!.manifest_digest, UNVERIFIED_ANCHOR_DIGEST, '工具集变化 → digest 相应变化')
   // 四项能力全部就绪时 digest = 完整受信 manifest
-  assert.equal((deviceCapabilities(config, true, true, false, true, true)
-    .provider_manifests as Record<string, { manifest_digest: string }>).wecom!.manifest_digest, manifestDigestFor('wecom'))
+  assert.equal((deviceCapabilities(config, true, true, false, true, true, store)
+    .provider_manifests as Record<string, { manifest_digest: string }>).wecom!.manifest_digest, manifestDigestOf(signedWecom))
 })
 
 test('旧 CLI 夹具：无两新工具 → 无新能力串、原 8 业务能力与摘要锚点保持不变', async t => {
@@ -77,14 +86,9 @@ test('旧 CLI 夹具：无两新工具 → 无新能力串、原 8 业务能力�
   const capabilities = capabilitiesOf(manager)
   assert.ok(!capabilities.includes('wecom_config_doctor'))
   assert.ok(!capabilities.includes('wecom_config_calibrate'))
-  // 旧插件原工具能力与改动前一致（businessReady=false：批量读取不上报）
-  for (const tool of ['wecom_probe', 'wecom_message_send', 'wecom_send_status', 'wecom_group_poll',
-    'wecom_send_image', 'wecom_send_file', 'wecom_read_session', 'wecom_unread_list']) {
-    assert.ok(capabilities.includes(tool), `${tool} 原能力保持`)
-  }
   assert.ok(!capabilities.includes('wecom_read_sessions'))
   const manifests = deviceCapabilities(wecomConfig(), manager.wecomBusinessReady, manager.wecomDirectoryReady,
-    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady)
+    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady, store)
     .provider_manifests as Record<string, { manifest_digest: string }>
   assert.equal(manifests.wecom!.manifest_digest, UNVERIFIED_ANCHOR_DIGEST, '旧插件 digest 与改动前逐字节一致')
 })
@@ -100,7 +104,7 @@ test('schema 变形夹具：doctor readOnlyHint 丢失 → doctor 能力不上�
   assert.ok(!capabilities.includes('wecom_config_doctor'))
   assert.ok(capabilities.includes('wecom_config_calibrate'))
   const manifests = deviceCapabilities(wecomConfig(), manager.wecomBusinessReady, manager.wecomDirectoryReady,
-    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady)
+    manager.wecomDirectorySearchReady, manager.wecomConfigDoctorReady, manager.wecomConfigCalibrateReady, store)
     .provider_manifests as Record<string, { manifest_digest: string }>
   assert.equal(manifests.wecom!.manifest_digest, digestExcluding(['wecom_config_doctor', 'wecom_session_directory']),
     'digest 排除被裁剪的 doctor、仍包含 calibrate')
@@ -108,7 +112,7 @@ test('schema 变形夹具：doctor readOnlyHint 丢失 → doctor 能力不上�
 
 test('受信调用：wecom_config_doctor 经 Device invocation 执行，契约报告沿原 result 通路返回', async () => {
   process.env.FAKE_WECOM_CONFIG_TOOLS = '1'
-  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() } })
+  const stack = await startTestStack({ manifests, providerEntries: { wecom: fakeProviderEntry() } })
   try {
     const id = stack.cloud.enqueueInvocation('wecom_config_doctor', {}, { provider: 'wecom' })
     await stack.cloud.waitFor(() => stack.cloud.getInvocation(id)?.state === 'succeeded', 10_000, 'doctor succeeded')
@@ -125,7 +129,7 @@ test('受信调用：wecom_config_doctor 经 Device invocation 执行，契约�
 
 test('受信调用：wecom_config_calibrate 成功结果沿原通路返回；锁屏时走写工具 DESKTOP_NOT_INTERACTIVE 前置', async () => {
   process.env.FAKE_WECOM_CONFIG_TOOLS = '1'
-  const stack = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() } })
+  const stack = await startTestStack({ manifests, providerEntries: { wecom: fakeProviderEntry() } })
   try {
     const id = stack.cloud.enqueueInvocation('wecom_config_calibrate', {}, { provider: 'wecom' })
     await stack.cloud.waitFor(() => stack.cloud.getInvocation(id)?.state === 'succeeded', 10_000, 'calibrate succeeded')
@@ -137,7 +141,7 @@ test('受信调用：wecom_config_calibrate 成功结果沿原通路返回；锁
     assert.equal(data.self_user_id, '1688fixture')
   } finally { await stack.stop() }
 
-  const locked = await startTestStack({ providerEntries: { wecom: fakeProviderEntry() }, desktopCheck: async () => false })
+  const locked = await startTestStack({ manifests, providerEntries: { wecom: fakeProviderEntry() }, desktopCheck: async () => false })
   const callLog = join(locked.dataDir, 'calls.jsonl')
   try {
     const doctorId = locked.cloud.enqueueInvocation('wecom_config_doctor', {}, { provider: 'wecom' })

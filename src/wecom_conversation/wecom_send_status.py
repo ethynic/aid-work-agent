@@ -4,8 +4,9 @@ import re
 from copy import deepcopy
 from uuid import UUID
 
-TOOL = 'wecom_send_status'
-BUSINESS_KIND = 'wecom_send_status'
+from src.local_tools.product_policy import ReadbackScope, ReadbackStatus
+
+from .operations import PROVIDER, RECONCILE, RECONCILIATION_KIND as BUSINESS_KIND, SEND_TEXT, invocation_role
 NO_DISPATCH = '_wecom_send_status_no_dispatch'
 RECEIPT_ID = re.compile(r'^send-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-[1-9]\d*)?$', re.ASCII)
 
@@ -32,7 +33,7 @@ def original_scope(cursor, tenant_id, user_id, session_id, send_invocation_id, *
     if (not original or str(original['id']) != send_invocation_id
             or any(str(original.get(key)) != str(value) for key, value in
                    (('tenant_id', tenant_id), ('user_id', user_id), ('session_id', session_id)))
-            or original.get('tool_name') != 'wecom_message_send' or original.get('provider_key') != 'wecom'
+            or invocation_role(original) != SEND_TEXT or original.get('provider_key') != PROVIDER
             or original.get('state') not in {'unknown', 'succeeded', 'failed', 'expired', 'cancelled'}
             or original.get('state') == 'cancelled' and original.get('claimed_at') is None
             or original.get('effect') not in {'unknown', 'applied', 'partial'}
@@ -67,14 +68,38 @@ def original_scope(cursor, tenant_id, user_id, session_id, send_invocation_id, *
 
 
 def resolve_original(tenant_id, user_id, session_id, send_invocation_id, *, device_id=None):
-    from .repository import get_db_connection
+    from src.local_tools.repository import get_db_connection
     with get_db_connection() as connection:
         return original_scope(connection.cursor(), tenant_id, user_id, session_id,
                               send_invocation_id, device_id=device_id)
 
 
+def business_binding(invocation):
+    reference = invocation.get('business_ref')
+    return {key: value for key, value in reference.items()
+            if key not in {'operation_role', 'plugin_manifest_digest'}} if isinstance(reference, dict) else {}
+
+
+def is_reconciliation(invocation):
+    if invocation.get('provider_key') != PROVIDER:
+        return False
+    role = invocation_role(invocation)
+    if role is not None:
+        if role != RECONCILE:
+            return False
+        # Legacy internal receipts preserve their original kind-as-operation
+        # identity; current terminals carry the digest-bound explicit role.
+        return (invocation.get('business_kind') != BUSINESS_KIND
+                or (invocation.get('business_ref') or {}).get('operation_role') == RECONCILE
+                or invocation.get('tool_name') == invocation.get('business_kind'))
+    # Older Runner phases predate role metadata. Validate their scoped receipt
+    # and the original Runner call during admission, as for new phases.
+    return (invocation.get('business_kind') == 'agent_runner'
+            and set(invocation.get('arguments_json') or {}) == {'receipt_id'})
+
+
 def _runner_send_id(cursor, invocation, *, dispatch):
-    binding = invocation.get('business_ref') or {}
+    binding = business_binding(invocation)
     if (not isinstance(binding, dict) or set(binding) != {'runner_id', 'execution_id', 'tool_call_id', 'branch', 'ordinal'}
             or binding.get('branch') != 'main' or type(binding.get('ordinal')) is not int
             or binding['ordinal'] != 0):
@@ -102,12 +127,12 @@ def _runner_send_id(cursor, invocation, *, dispatch):
         raise SendStatusScopeError()
     call = ((found[0].get('tools') or {}).get(binding['tool_call_id']) or {}).get('call') or {}
     arguments = call.get('arguments') or {}
-    if (call.get('id') != binding['tool_call_id'] or call.get('name') != TOOL
+    if (call.get('id') != binding['tool_call_id'] or call.get('name') != invocation.get('tool_name')
             or not isinstance(arguments, dict) or set(arguments) != {'send_invocation_id'}):
         raise SendStatusScopeError()
     if dispatch:
         saved = (found[0].get('resources', {}).get('local_invocations') or {}).get(invocation.get('dedupe_key'))
-        expected_request = {'tool_name': TOOL, 'arguments': invocation.get('arguments_json'),
+        expected_request = {'tool_name': invocation['tool_name'], 'arguments': invocation.get('arguments_json'),
                             'device_id': str(invocation['device_id']), 'provider_key': 'wecom'}
         if (not isinstance(saved, dict) or saved.get('invocation_id') != str(invocation.get('id'))
                 or any(saved.get(key) != value for key, value in binding.items())
@@ -117,13 +142,13 @@ def _runner_send_id(cursor, invocation, *, dispatch):
 
 
 def _send_id(cursor, invocation, *, dispatch=False):
-    if (invocation.get('tool_name') != TOOL or invocation.get('provider_key') != 'wecom'
+    if (not is_reconciliation(invocation) or invocation.get('provider_key') != 'wecom'
             or not invocation.get('device_id')):
         raise SendStatusScopeError()
     if invocation.get('business_kind') == 'agent_runner':
         send_id = _runner_send_id(cursor, invocation, dispatch=dispatch)
     elif invocation.get('business_kind') == BUSINESS_KIND:
-        binding = invocation.get('business_ref') or {}
+        binding = business_binding(invocation)
         if (not isinstance(binding, dict) or set(binding) != {'version', 'send_invocation_id'} or type(binding.get('version')) is not int
                 or binding['version'] != 1):
             raise SendStatusScopeError()
@@ -157,7 +182,7 @@ def rejected_before_dispatch(invocation, cloud_arguments, request):
     if not isinstance(result, dict):
         return False
     marker = result.get(NO_DISPATCH)
-    if (invocation.get('tool_name') != TOOL or invocation.get('provider_key') != 'wecom'
+    if (not is_reconciliation(invocation) or invocation.get('provider_key') != 'wecom'
             or invocation.get('business_kind') not in {'agent_runner', BUSINESS_KIND}
             or invocation.get('state') != 'failed' or invocation.get('effect') != 'none'
             or invocation.get('started_at') is not None or invocation.get('error_code') != 'WECOM_SEND_SCOPE_INVALID'
@@ -170,14 +195,14 @@ def rejected_before_dispatch(invocation, cloud_arguments, request):
             or marker.get('invocation_id') != str(invocation.get('id'))
             or marker.get('business_kind') != invocation.get('business_kind')
             or marker.get('business_ref') != invocation.get('business_ref')
-            or marker.get('native_request') != {'tool_name': TOOL, 'provider_key': 'wecom',
+            or marker.get('native_request') != {'tool_name': invocation['tool_name'], 'provider_key': 'wecom',
                 'device_id': str(invocation.get('device_id')), 'arguments': invocation.get('arguments_json')}
             or cloud_arguments != {'send_invocation_id': marker['send_invocation_id']}):
         return False
     native = invocation.get('arguments_json')
     return (isinstance(native, dict) and set(native) == {'receipt_id'}
         and isinstance(native['receipt_id'], str) and RECEIPT_ID.fullmatch(native['receipt_id']) is not None
-        and request.get('tool_name') == TOOL and request.get('provider_key') == 'wecom'
+        and request.get('tool_name') == invocation.get('tool_name') and request.get('provider_key') == 'wecom'
         and request.get('device_id') == str(invocation.get('device_id')) and request.get('arguments') == native)
 
 
@@ -199,3 +224,36 @@ def invocation_scope(cursor, invocation, *, dispatch=False):
     if invocation.get('arguments_json') != {'receipt_id': scope['receipt_id']}:
         raise SendStatusScopeError()
     return scope
+
+
+def guarded_readback(cursor, invocation, *, pending_state=None) -> ReadbackScope:
+    if not is_reconciliation(invocation):
+        return ReadbackScope(ReadbackStatus.NOT_APPLICABLE)
+    try:
+        scope = invocation_scope(cursor, invocation, dispatch=pending_state is not None)
+    except SendStatusScopeError:
+        if pending_state is not None and invocation.get('state') == pending_state:
+            _reject_undispatched_send_status(cursor, invocation, pending_state)
+        return ReadbackScope(ReadbackStatus.REJECTED, error_code='WECOM_SEND_SCOPE_INVALID')
+    return ReadbackScope(ReadbackStatus.AUTHORIZED, original_invocation_id=scope['send_invocation_id'])
+
+
+def _reject_undispatched_send_status(cursor, invocation, expected_state):
+    """Retire only this read before dispatch; do not leave an invalid queued head."""
+    message = '原发送对账来源已失效，未派发只读核对；原发送结果与等待状态保持不变。'
+    result = {'success': False, 'code': 'WECOM_SEND_SCOPE_INVALID', 'message': message,
+              'data': None, 'retryable': False}
+    from psycopg2.extras import Json
+    marker = no_dispatch_marker(cursor, invocation)
+    if marker is not None:
+        result[NO_DISPATCH] = marker
+    cursor.execute('''UPDATE local_tool_invocations SET state='failed',effect='none',
+        error_code='WECOM_SEND_SCOPE_INVALID',error_message=%s,result_json=%s,
+        finished_at=COALESCE(finished_at,NOW()),lease_expires_at=NULL
+        WHERE id=%s AND tenant_id=%s
+          AND state=%s AND started_at IS NULL RETURNING id''',
+        (message, Json(result), invocation['id'], invocation['tenant_id'], expected_state))
+    if cursor.fetchone() is not None:
+        cursor.execute('''INSERT INTO local_tool_events (invocation_id,tenant_id,seq,stage,message)
+            SELECT %s,%s,COALESCE(MAX(seq),0)+1,'failed',%s FROM local_tool_events WHERE invocation_id=%s''',
+            (invocation['id'], invocation['tenant_id'], message, invocation['id']))

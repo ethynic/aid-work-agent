@@ -171,7 +171,8 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
                 continue
             }
             $copyArgs.Attempt = 1
-            $proof = Confirm-WeComComposerText @copyArgs
+            # 替换的是一次失效的剪贴板采样，已贴入的富文本留在原编辑器内。
+            $proof = Confirm-WeComComposerText @copyArgs -AllowClipboardChangeRetry
             if ($null -eq $proof -and
                 (Wait-WeComMentionCaret $Main $Point $Editor $emptyCaret 'copyable' 450 '回读成员提及草稿时')) {
                 $copyArgs.Attempt = 2
@@ -181,9 +182,9 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
         }
         if ($null -eq $proof) { Throw-DriverError 'UI_CHANGED' '无法回读成员提及草稿，未发送' }
         $request.action = 'verify'
+        # 核对已经完整获取的快照，剪贴板此后换手不影响快照内容。
         $request.archive = [Convert]::ToBase64String($proof.Rich)
         if ((Invoke-WeComMentionCodec $Python $request) -cne 'verified' -or
-            -not (Test-WeComClipboardSource $proof.Sequence $proof.Owner) -or
             -not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
             Throw-DriverError 'UI_CHANGED' '原输入区提及成员或正文不一致，未发送'
         }

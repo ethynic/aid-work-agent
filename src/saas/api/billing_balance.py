@@ -512,7 +512,7 @@ async def get_daily_usage_detail(
                     u2.phone,
                     u2.nickname,
                     CASE
-                        WHEN cl.stage = 'boss_tool' AND cl.model = 'wecom_message_send'
+                        WHEN cl.stage = 'boss_tool'
                             AND starts_with(cl.session_id, 'wecom_scheduled_send:')
                             THEN '企业微信定时发送'
                         WHEN cl.stage = 'boss_tool' THEN 'BOSS 工具'
