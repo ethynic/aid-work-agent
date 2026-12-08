@@ -56,6 +56,10 @@ fi
 #      文件（成功零输出、失败回显错误尾部，不依赖 --progress）；git fetch/npm
 #      静默；docker update 输出抑制；删除 /tmp ls 回显；pip 加
 #      --disable-pip-version-check、逐容器行改单行汇总
+#  12. 2026-12-08 runner 服务重建清单补入 heavy-tools：原 grep '^runner' 匹配不到
+#      该服务，代码经 .:/app bind-mount 更新后进程不重启就一直跑旧模块（如
+#      6a7c0792 PDF 解析修复要求 api+heavy 双容器生效）。对齐 agent2/agent3
+#      同款 '^runner|^heavy-tools' 口径
 # ==============================================================================
 
 main() {
@@ -311,13 +315,13 @@ echo "    主服务已就绪（api/background Healthy）"
 # runner 服务重建使新代码生效；服务名以 overlay 实际定义为准，仅重建存在的服务
 if [ -f docker-compose.agent-runner.yml ]; then
     RUNNER_SERVICES=$(docker compose "${COMPOSE_ARGS[@]}" config --services 2>/dev/null \
-        | grep -E '^runner' || true)
+        | grep -E '^runner|^heavy-tools' || true)
     if [ -n "$RUNNER_SERVICES" ]; then
         # shellcheck disable=SC2086
         compose_up "runner 服务重建" up -d --force-recreate $RUNNER_SERVICES
         echo "    runner 服务已重建: $(echo $RUNNER_SERVICES | tr '\n' ' ')"
     else
-        echo "  警告：overlay 中未找到 runner-* 服务定义，未重建 runner"
+        echo "  警告：overlay 中未找到 runner-*/heavy-tools 服务定义，未重建 runner"
     fi
     # 从主 API 容器内验证 runner-api 可达（DNS + /health），失败仅告警不阻断
     if docker exec aid-agent-api python -c \

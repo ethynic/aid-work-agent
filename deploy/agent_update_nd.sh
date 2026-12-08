@@ -273,16 +273,18 @@ compose_up "后端主服务重启（api/background）" up -d --force-recreate --
     aid-agent-api aid-agent-background
 echo "    主服务已就绪（api/background Healthy）"
 
-# runner 服务重建使新代码生效；服务名 runner-api / runner-worker
+# runner 服务重建使新代码生效；服务名 runner-api / runner-worker / heavy-tools
+# （heavy-tools 必须一并重建：代码 bind-mount 更新后进程不重启一直跑旧模块，
+#   与 243 版 agent_update.sh 变更记录 12 同款修复，2026-12-08）
 if [ -f "$RUNNER_OVERLAY" ]; then
     RUNNER_SERVICES=$(sudo docker compose "${COMPOSE_ARGS[@]}" config --services 2>/dev/null \
-        | grep -E '^runner' || true)
+        | grep -E '^runner|^heavy-tools' || true)
     if [ -n "$RUNNER_SERVICES" ]; then
         # shellcheck disable=SC2086
         compose_up "runner 服务重建" up -d --force-recreate $RUNNER_SERVICES
         echo "    runner 服务已重建: $(echo $RUNNER_SERVICES | tr '\n' ' ')"
     else
-        echo "  警告：overlay 中未找到 runner-* 服务定义，未重建 runner"
+        echo "  警告：overlay 中未找到 runner-*/heavy-tools 服务定义，未重建 runner"
     fi
     # 从主 API 容器内验证 runner-api 可达（DNS + /health），失败仅告警不阻断
     if sudo docker exec aid-agent-api python -c \
