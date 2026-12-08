@@ -192,6 +192,78 @@ async def list_contacts(
         return JsonResponse(success=False, error="查询失败", debug=sanitize_error_info(str(e)))
 
 
+@router.get("/contacts/export")
+async def export_contacts(
+    request: Request,
+    run_id: Optional[int] = Query(None),
+    channel: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+):
+    """寻客记录导出（xlsx 全量，不设上限；与列表接口同筛选条件）
+
+    电话坐标导出明文（导出即加微信/拨打用途），整次导出落一条 EXPORT 行为审计。
+    经前端 downloadViaTicket 原生直链下载（票据还原租户上下文，见 middleware
+    _TICKET_DOWNLOAD_PATHS 与 nginx 下载限速 location）。
+
+    注意：必须在 /contacts/{contact_id} 之前注册，否则字面量 export 会被
+    路径参数路由吞掉（422 int_parsing）。
+    """
+    try:
+        tid = _resolve_tenant(request, None)
+        if not tid:
+            return JsonResponse(success=False, error="缺少租户上下文")
+        if channel and channel not in ("email", "call"):
+            return JsonResponse(success=False, error=f"非法的 channel 参数: {channel}",
+                                debug="allowed=['email', 'call']")
+        conditions = ["tenant_id = %s"]
+        params: list = [tid]
+        if run_id is not None:
+            conditions.append("run_id = %s")
+            params.append(run_id)
+        if channel:
+            conditions.append("channel = %s")
+            params.append(channel)
+        if status:
+            conditions.append("status = %s")
+            params.append(status)
+        if keyword:
+            conditions.append("(company_name ILIKE %s OR contact_name ILIKE %s OR value ILIKE %s)")
+            kw = f"%{keyword}%"
+            params.extend([kw, kw, kw])
+
+        buf, total = await asyncio.to_thread(
+            _stream_rows_to_xlsx, " AND ".join(conditions), params)
+
+        # 导出审计（尽力而为：导出成功优先，写审计失败只记日志，与显码审计同口径）
+        try:
+            from src.services.behavior_log import record_behavior
+            from src.saas.models.enums import BehaviorAction, BehaviorResourceType
+            await record_behavior(
+                request,
+                BehaviorAction.EXPORT.value,
+                resource_type=BehaviorResourceType.EXTERNAL_CUSTOMER.value,
+                resource_id="lead_scout_contacts_export",
+                resource_name=f"寻客记录导出（{total} 条）",
+                detail={"rows": total},
+            )
+        except Exception as audit_err:
+            logger.opt(exception=True).error(
+                f"后端日志：寻客记录导出审计写入失败 tenant={tid}: {audit_err}")
+
+        filename = f"寻客记录_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+        from src.api.message_share import content_disposition_header
+        return StreamingResponse(
+            buf,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": content_disposition_header(filename, attachment=True),
+                     "Cache-Control": "no-store"},
+        )
+    except Exception as e:
+        logger.error(f"寻客记录导出失败: {e}\n{traceback.format_exc()}")
+        return JsonResponse(success=False, error="导出失败", debug=sanitize_error_info(str(e)))
+
+
 @router.get("/contacts/{contact_id}", response_model=JsonResponse)
 async def get_contact_detail(
     request: Request,
@@ -358,75 +430,6 @@ def _stream_rows_to_xlsx(where: str, params: list) -> tuple[io.BytesIO, int]:
         return buf, total
     finally:
         return_pooled_connection(conn)
-
-
-@router.get("/contacts/export")
-async def export_contacts(
-    request: Request,
-    run_id: Optional[int] = Query(None),
-    channel: Optional[str] = Query(None),
-    status: Optional[str] = Query(None),
-    keyword: Optional[str] = Query(None),
-):
-    """寻客记录导出（xlsx 全量，不设上限；与列表接口同筛选条件）
-
-    电话坐标导出明文（导出即加微信/拨打用途），整次导出落一条 EXPORT 行为审计。
-    经前端 downloadViaTicket 原生直链下载（票据还原租户上下文，见 middleware
-    _TICKET_DOWNLOAD_PATHS 与 nginx 下载限速 location）。
-    """
-    try:
-        tid = _resolve_tenant(request, None)
-        if not tid:
-            return JsonResponse(success=False, error="缺少租户上下文")
-        if channel and channel not in ("email", "call"):
-            return JsonResponse(success=False, error=f"非法的 channel 参数: {channel}",
-                                debug="allowed=['email', 'call']")
-        conditions = ["tenant_id = %s"]
-        params: list = [tid]
-        if run_id is not None:
-            conditions.append("run_id = %s")
-            params.append(run_id)
-        if channel:
-            conditions.append("channel = %s")
-            params.append(channel)
-        if status:
-            conditions.append("status = %s")
-            params.append(status)
-        if keyword:
-            conditions.append("(company_name ILIKE %s OR contact_name ILIKE %s OR value ILIKE %s)")
-            kw = f"%{keyword}%"
-            params.extend([kw, kw, kw])
-
-        buf, total = await asyncio.to_thread(
-            _stream_rows_to_xlsx, " AND ".join(conditions), params)
-
-        # 导出审计（尽力而为：导出成功优先，写审计失败只记日志，与显码审计同口径）
-        try:
-            from src.services.behavior_log import record_behavior
-            from src.saas.models.enums import BehaviorAction, BehaviorResourceType
-            await record_behavior(
-                request,
-                BehaviorAction.EXPORT.value,
-                resource_type=BehaviorResourceType.EXTERNAL_CUSTOMER.value,
-                resource_id="lead_scout_contacts_export",
-                resource_name=f"寻客记录导出（{total} 条）",
-                detail={"rows": total},
-            )
-        except Exception as audit_err:
-            logger.opt(exception=True).error(
-                f"后端日志：寻客记录导出审计写入失败 tenant={tid}: {audit_err}")
-
-        filename = f"寻客记录_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
-        from src.api.message_share import content_disposition_header
-        return StreamingResponse(
-            buf,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": content_disposition_header(filename, attachment=True),
-                     "Cache-Control": "no-store"},
-        )
-    except Exception as e:
-        logger.error(f"寻客记录导出失败: {e}\n{traceback.format_exc()}")
-        return JsonResponse(success=False, error="导出失败", debug=sanitize_error_info(str(e)))
 
 
 @router.post("/contacts/export_ticket")
