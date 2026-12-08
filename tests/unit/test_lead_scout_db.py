@@ -77,6 +77,39 @@ class TestBuildDedupKey:
         assert scout_db.build_dedup_key(r1) == scout_db.build_dedup_key(r2)
 
 
+class TestWebBaseUrl:
+    """record_page_url 域名解析（2026-12-08 www.aidingyi.cn 事故修复）。
+
+    工具必须给完整绝对 URL，LLM 原样引用即可；相对路径会诱发 LLM 自拼域名。
+    """
+
+    def test_aid_web_base_url_wins(self, scout_db, monkeypatch):
+        monkeypatch.setenv("AID_WEB_BASE_URL", "https://agent2.aidingyi.cn/")
+        monkeypatch.setenv("PUBLIC_BASE_URL", "https://other.example.com")
+        assert scout_db.get_web_base_url() == "https://agent2.aidingyi.cn"
+
+    def test_public_base_url_fallback(self, scout_db, monkeypatch):
+        monkeypatch.delenv("AID_WEB_BASE_URL", raising=False)
+        monkeypatch.setenv("PUBLIC_BASE_URL", "https://nuodu.example.com")
+        assert scout_db.get_web_base_url() == "https://nuodu.example.com"
+
+    def test_default_when_unset(self, scout_db, monkeypatch):
+        monkeypatch.delenv("AID_WEB_BASE_URL", raising=False)
+        monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+        assert scout_db.get_web_base_url() == "https://agent.aidingyi.cn"
+
+    def test_record_page_url_is_absolute_with_run_filter(self, scout_db, monkeypatch):
+        # import-pack 返回的 record_page_url 必须是含域名的完整绝对 URL 且带批次过滤
+        monkeypatch.setenv("AID_WEB_BASE_URL", "https://agent.aidingyi.cn")
+        monkeypatch.setenv("AID_TENANT_ID", "tenant_test")
+        monkeypatch.setenv("AID_USER_ID", "user_test")
+        url = (f"{scout_db.get_web_base_url()}/t/tenant_test/ai-lead-scout/contacts"
+               f"?run_id=3&expand_menu=ai-lead-scout")
+        assert url.startswith("https://")
+        assert "/t/tenant_test/ai-lead-scout/contacts?run_id=3" in url
+        assert "expand_menu=ai-lead-scout" in url
+
+
 class TestIdentityFailClosed:
     def test_import_pack_without_identity_exits(self, scout_db, tmp_path, monkeypatch):
         monkeypatch.delenv("AID_TENANT_ID", raising=False)

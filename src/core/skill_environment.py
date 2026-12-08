@@ -28,7 +28,27 @@ def _dotenv(path, inherited):
 def base_environment():
     process = dict(os.environ)
     project = _dotenv(Path(__file__).resolve().parents[2] / ".env", process)
-    return {**project, **process}
+    env = {**project, **process}
+    _bind_web_base_url(env)
+    return env
+
+
+def _bind_web_base_url(env):
+    """注入前端入口域名（AID_WEB_BASE_URL），供技能脚本拼用户可点的绝对链接。
+
+    域名不随租户/会话变化，取 app.public_base_url（PUBLIC_BASE_URL）。
+    2026-12-08 事故：lead_scout_db 只返回相对路径，LLM 引用时自拼
+    www.aidingyi.cn 落到官网营销站 404——工具端直接给绝对 URL 不留拼接空间。
+    """
+    if env.get("AID_WEB_BASE_URL"):
+        return
+    try:
+        from src.config.settings import settings
+        web_base = (getattr(settings.app, "public_base_url", "") or "").strip().rstrip("/")
+    except Exception:
+        web_base = ""
+    if web_base:
+        env["AID_WEB_BASE_URL"] = web_base
 
 
 def bind_identity(environment, context=None, tenant_id=None):

@@ -66,6 +66,20 @@ def get_identity():
     return tenant_id, user_id
 
 
+def get_web_base_url():
+    """前端入口域名：AID_WEB_BASE_URL（skill_environment 注入）> PUBLIC_BASE_URL > 生产默认。
+
+    record_page_url 是用户直接点击的跳转链接，必须给完整绝对 URL——LLM 引用
+    相对路径时会自作主张补域名（2026-12-08 事故：拼成 www.aidingyi.cn 落到
+    官网营销站 404），工具端直接给绝对 URL，不留让 LLM 拼接的空间。
+    """
+    for name in ("AID_WEB_BASE_URL", "PUBLIC_BASE_URL"):
+        value = (os.environ.get(name) or "").strip().rstrip("/")
+        if value:
+            return value
+    return "https://agent.aidingyi.cn"
+
+
 def get_conn():
     from src.db.database import (
         get_db_connection as _get_conn,
@@ -312,9 +326,10 @@ def cmd_import_pack(args):
         "skipped_invalid": skipped_invalid,
         "new_by_status": new_by_status,
         "validation_status": validation,
-        # 租户前台「寻客记录」页跳转路径（同源根路径，markdown 链接新 Tab 打开；
-        # run_id 预置批次过滤 + expand_menu 展开侧边栏菜单），供回复话术直接引用
-        "record_page_url": (f"/t/{tenant_id}/ai-lead-scout/contacts"
+        # 租户前台「寻客记录」页跳转链接（完整绝对 URL，含前端入口域名；
+        # markdown 链接新 Tab 打开，run_id 预置批次过滤 + expand_menu 展开侧边栏菜单），
+        # 供回复话术原样引用——禁止 LLM 再自行拼接域名（2026-12-08 www.aidingyi.cn 事故）
+        "record_page_url": (f"{get_web_base_url()}/t/{tenant_id}/ai-lead-scout/contacts"
                             f"?run_id={run_id}&expand_menu=ai-lead-scout"),
     }
     print(json.dumps(result, ensure_ascii=False))

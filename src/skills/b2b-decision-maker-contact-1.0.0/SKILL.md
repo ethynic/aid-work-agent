@@ -15,7 +15,7 @@ description: >
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.2.2
+version: 1.2.3
 requires_tools: [web_search, web_fetch]
 init_script: lead_scout_db.py
 metadata:
@@ -240,7 +240,7 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 
 `build` 执行内置工程规则（免打扰、推断邮箱拦截、每公司 ≤2 人、EU/EEA/UK/CA 电话同意记录、E.164 校验、缺证据拦截），把不合规坐标标成非 `ready` 并写进 `contact_pack.json.validation`。
 
-**交付终点**：`build` 成功后执行 `python scripts/lead_scout_db.py import-pack --campaign <campaign>` 落库（跨轮去重，返回 JSON 报新增/跳过已库数与 `record_page_url`），然后一句话摘要（企业数 / 联系人数 / 各渠道可用联系方式数 / 校验结论）+ 用 markdown 链接给出寻客记录页跳转（`[查看寻客记录](record_page_url)`，链接原样引用 import-pack 返回值，已带 run_id 批次过滤参数，新 Tab 打开）。**不粘贴名单全文，不发送任何消息，不把 CSV/JSON 文件作为附件交付**（文件数据包仅在租户存储备查）。
+**交付终点**：`build` 成功后执行 `python scripts/lead_scout_db.py import-pack --campaign <campaign>` 落库（跨轮去重，返回 JSON 报新增/跳过已库数与 `record_page_url`），然后一句话摘要（企业数 / 联系人数 / 各渠道可用联系方式数 / 校验结论）+ 用 markdown 链接给出寻客记录页跳转（`[查看寻客记录](record_page_url)`，链接原样引用 import-pack 返回值（已是含域名的完整绝对 URL，已带 run_id 批次过滤参数，新 Tab 打开；**禁止自行增删改链接的任何部分，尤其禁止改换/拼接域名**——拼错域名会落到无关站点 404））。**不粘贴名单全文，不发送任何消息，不把 CSV/JSON 文件作为附件交付**（文件数据包仅在租户存储备查）。
 
 **面向用户的话术规范**：给用户看的回复用自然语言（如「3 条号码均校验通过，可直接拨打/加微信」），**禁止**出现 ready / issues / campaign / status / 坐标 等内部术语与 `(ready 3 / issues 0)` 这类计数格式——这些术语只留在文件内容与控制台输出里。
 

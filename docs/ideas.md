@@ -49,7 +49,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（v1.2.0 已合并，待真机验收） | 2026-12-04 合并上游 v1.2.0：CN 名录站「同页姓名一致闭环」挖法人手机 + 批量多来源脚本 + contact_pack v1.0.1 修复；25 单测绿+容器冒烟过；改挂 ai-lead-scout。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
+| 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（v1.2.3 待部署，修 record_page_url 域名） | 2026-12-08 v1.2.3：record_page_url 改完整绝对 URL（AID_WEB_BASE_URL 注入 + PUBLIC_BASE_URL/默认兜底），修 LLM 自拼 www.aidingyi.cn 落官网 404；2026-12-04 合并上游 v1.2.0：CN 名录站「同页姓名一致闭环」挖法人手机 + 批量多来源脚本 + contact_pack v1.0.1 修复；改挂 ai-lead-scout。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
 | 20261207-1340 | ppt-content-planner PPT 内容策划技能移植 | 🔧 部分完成（本地验证过，待真机验收） | 移植 workbuddy 前置策划技能：ask_user 多轮访谈 → 叙事架构/逐页策划 → content.json 校验（容量表按我方 pptx-vi-gen 渲染器实测对齐，拦截静默截断）→ handoff 交接出片；新建 ppt-planner 子智能体挂载；12 单测绿+容器端到端冒烟过。 | [技能](../src/skills/ppt-content-planner-1.0.0/SKILL.md) / [SUBAGENT](../subagents/ppt-planner/SUBAGENT.md) | — |
 | 20261208-1130 | AI寻客长任务可观测性与批搜索风控优化 | 🔧 部分完成（批脚本改造已实现待部署验证；追踪页/进度推送待开发） | 2026-12-08「假卡死」复盘衍生三项：① 追踪页突出最新 attempt；② 长技能命令推送进度事件；③ batch_delegate 出口分片+出口限速+540s 运行预算已实现（34 单测绿，v1.2.2，根因=web_search 轮换 cursor 进程级归零致 35 连击同一出口）。 | [SUBAGENT](../subagents/ai-lead-scout/SUBAGENT.md) | — |
 | 20261204-1130 | AI寻客助手子智能体 | 🔧 部分完成（待真机验收） | 新建薄壳数字员工：b2b-decision-maker-contact + web-search-pro，轻量快挖联系人交付 Contact Pack 文件包；AI获客移除该技能并引导分流。 | [SUBAGENT](../subagents/ai-lead-scout/SUBAGENT.md) | — |
