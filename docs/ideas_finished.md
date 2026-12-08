@@ -242,6 +242,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |
 | 20261207-1600 | 企微群聊原生成员提及 | ✅ 已完成开发，签名工具装配、本地实发及草稿回读恢复通过。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-native-mentions.md) |
 | 20261202-wecom-daily-names | 企微每日总结名称与自动聊天配置导航 | ✅ 已完成开发，按稳定 ID 显示目录最新会话名。 | [设计](design/wecom/wecom-conversation-operations-design.md#每日总结会话名称与自动聊天配置导航2026-12-02) | [计划](plans/plan-wecom-daily-summary-workbench.md#d9-目录名称与自动聊天配置导航2026-12-02) |
 | 20261202-wecom-title-crop | 企微标题复制失败截图 | ✅ 已完成开发，本机保存标注实际点击位置的标题裁剪。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w40-标题复制失败截图2026-12-02) |

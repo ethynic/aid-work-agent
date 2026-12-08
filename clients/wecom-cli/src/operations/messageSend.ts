@@ -15,6 +15,7 @@ import {
   createTargetRef,
   verifyTargetRef,
   type CreateTargetRefFn,
+  type TargetRefIdentity,
   type VerifyTargetRefFn,
 } from '../platform/targetRef.js'
 import {
@@ -22,7 +23,8 @@ import {
   validateTargetSelector,
   type ResolvedByNameTarget,
 } from './navigate.js'
-import { canUsePlainWechatTitle, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt, type SendCheck } from '../platform/localdb/sendVerification.js'
+import { canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
+  type SendCheck, type SendSnapshotQuery } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { mapExecutorError } from './errorMapping.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
@@ -123,6 +125,59 @@ export interface WecomMessageSendArgs {
 
 const MAX_TEXT_LENGTH = 2000
 
+interface TextSendPreparation {
+  plan: SendBaseline
+  selfName: string
+  mentionMembers: { user_id: string; name: string }[]
+  allowPlainWechatTitle: boolean
+}
+
+interface ResolvedSendSession {
+  account: string
+  conversationId: string
+  prepared?: {
+    target: TargetRefIdentity
+    text: TextSendPreparation
+    assertFresh: (ctx: OpContext) => Promise<void>
+  }
+}
+
+async function prepareTextSend(
+  query: SendSnapshotQuery, sourceId: string, context: Record<string, unknown>, account: string, target: TargetRefIdentity,
+  mentionIds: string[], resolvedSession?: ResolvedSendSession, bound?: ReturnType<typeof decodeGroupCursor>,
+): Promise<TextSendPreparation> {
+  const { self_user_id: sender, self_name: selfName, schema_version: schema } = context
+  if (typeof sender !== 'string' || sender !== account || !Number.isSafeInteger(schema) || typeof selfName !== 'string' || !selfName.trim()) {
+    throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人 sender_id 域身份未确认')
+  }
+  const conversationId = resolvedSession?.conversationId ?? await resolveFocusConversation(query, target.name, account,
+    bound ? 'group' : target.type === 'contact' ? 'contact' : undefined, target.subtitle)
+  if (resolvedSession && account !== resolvedSession.account) {
+    throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前会话定位与原读取目标不一致，未发送消息')
+  }
+  if (bound && (bound.account !== account || bound.conversationId !== conversationId ||
+      bound.generation !== hash([sourceId, schema]))) throw groupCursorError()
+  const allowPlainWechatTitle = hasExternalWechatHint(target.name, target.type, target.subtitle) &&
+    await canUsePlainWechatTitle(query, target.name, account, conversationId)
+  const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
+    .find(c => c.conversation_id === conversationId)
+  let mentionMembers: TextSendPreparation['mentionMembers'] = []
+  if (mentionIds.length) {
+    const members = await query(['--task', 'mention-members', '--conv', conversationId, '--name', mentionIds.join(',')])
+    if (members.conversation_id !== conversationId || !Array.isArray(members.members) ||
+        members.members.length !== mentionIds.length || !members.members.every((member, i) => member?.user_id === mentionIds[i] &&
+          typeof member.name === 'string' && member.name.trim())) {
+      throw new CodedOperationError('TARGET_NOT_FOUND', '未能在当前群确认所有提及对象，未发送', 'none')
+    }
+    mentionMembers = members.members
+  }
+  const baseline = row?.last_message_id ?? 0
+  const anchor = row?.last_anchor ?? ''
+  if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
+  return { plan: { account, conversationId, baseline, anchor, sourceId, schema: schema as number },
+    selfName, mentionMembers, allowPlainWechatTitle }
+}
+
 /** 本地库核验轮询参数（P0：发送后落库延迟未实测，缺省 3 次 × 1s；测试可注入 0 延迟） */
 export interface LocaldbVerifyPoll {
   attempts?: number
@@ -155,7 +210,7 @@ export function createWecomMessageSendOperation(
     /** P2 任务 3.4 本地库依赖（LocaldbReadDeps，测试注入 mock；缺省读真实状态/驱动） */
     localdb?: LocaldbReadDeps
     /** Internal DB-resolved locator; never accepted from MCP tool arguments. */
-    resolvedSession?: { account: string; conversationId: string }
+    resolvedSession?: ResolvedSendSession
     /** 本地库核验轮询参数（缺省 3 次 × 1s；测试注入 0 延迟） */
     localdbVerifyPoll?: LocaldbVerifyPoll
     receiptCrypto?: ReceiptCrypto
@@ -175,13 +230,39 @@ export function createWecomMessageSendOperation(
     execute(args: WecomMessageSendArgs, ctx: OpContext): Promise<OperationResult> {
       if (args && args.session !== undefined) {
         return (async () => {
+          const readArgs = { sessions: [args.session!], single: true, limit: 1, metadataOnly: true }
+          const preparation: { stable?: { ref: string; session: ResolvedSendSession } } = {}
+          const createSessionRef = (data: Record<string, unknown>, title: string) => createRefFn(
+            title, data.kind === 'group' ? 'group' : 'contact', data.peer_platform === 'wechat' ? '微信联系人' : '',
+            undefined, data.self_user_id as string)
           const prepared = await runWecomOperation('readonly', ctx, () => {
             if (typeof args.session !== 'string' || !args.session.trim() || args.session.length > 2048) return 'session须为会话名称或读取返回的会话标识'
             if (args.target_ref !== undefined || args.target_name !== undefined || args.group_cursor !== undefined || args.subtitle !== undefined) return 'session不能与旧目标参数同时传入'
             if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > MAX_TEXT_LENGTH) return 'text须为1–2000字非空消息'
             if (readWecomMentionIds(args.mentions) === null) return 'mentions须为包含有效成员ID的JSON数组'
             return null
-          }, opCtx => readBusinessSessions({ sessions: [args.session!], single: true, limit: 1, metadataOnly: true }, opCtx, local))
+          }, opCtx => readBusinessSessions(readArgs, opCtx, local, args.session!.startsWith('ws1.') ? async (data, snapshot) => {
+            const mentionIds = readWecomMentionIds(args.mentions)!
+            if (typeof data.title !== 'string' || !data.title.trim() || (mentionIds.length && data.kind !== 'group') ||
+                /^[\s\u0085]*$/.test(args.text)) return
+            const session: ResolvedSendSession = { account: data.self_user_id as string, conversationId: data.conversation_id as string }
+            try {
+              const ref = createSessionRef(data, data.title)
+              const target = verifyRefFn(ref)
+              if (target.account !== undefined && target.account !== session.account) {
+                throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新搜索')
+              }
+              const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, local), snapshot.sourceId,
+                snapshot.context, session.account, target, mentionIds, session)
+              session.prepared = { target, text, assertFresh: snapshot.assertFresh }
+              preparation.stable = { ref, session }
+            } catch (error) {
+              const mapped = mapExecutorError(error)
+              throw new CodedOperationError(mapped.code, mapped.message, 'none', {
+                ...(error instanceof CodedOperationError ? error.data : {}), session: data.session,
+              })
+            }
+          } : undefined))
           if (!prepared.success) return prepared
           const data = prepared.data
           if (typeof data.title !== 'string' || !data.title.trim()) return {
@@ -194,9 +275,9 @@ export function createWecomMessageSendOperation(
           }
           const account = data.self_user_id as string
           const conversationId = data.conversation_id as string
-          const ref = createRefFn(data.title, data.kind === 'group' ? 'group' : 'contact',
-            data.peer_platform === 'wechat' ? '微信联系人' : '', undefined, account)
-          const result = await createWecomMessageSendOperation({ ...deps, resolvedSession: { account, conversationId } })
+          const ref = preparation.stable?.ref ?? createSessionRef(data, data.title)
+          const resolvedSession = preparation.stable?.session ?? { account, conversationId }
+          const result = await createWecomMessageSendOperation({ ...deps, resolvedSession })
             .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
@@ -264,10 +345,11 @@ export function createWecomMessageSendOperation(
                 hasExternalWechatHint(args.target_name, 'contact', args.subtitle) ? '微信联系人' : '', undefined, current.account),
             }
           }
-          const target = verifyRefFn(resolved !== null ? resolved.target_ref : args.target_ref!)
+          const preparedSession = deps.resolvedSession?.prepared
+          const target = preparedSession?.target ?? verifyRefFn(resolved !== null ? resolved.target_ref : args.target_ref!)
           if (bound && (target.type !== 'group' || target.name !== args.target_name!.trim())) throw groupCursorError()
           // target_ref 账号绑定校验必须在任何 UI 写入前完成。
-          if (target.account !== undefined) {
+          if (!preparedSession && target.account !== undefined) {
             const refAccount = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
             checkCancelled(opCtx.signal)
             if (target.account !== refAccount.account) {
@@ -281,61 +363,19 @@ export function createWecomMessageSendOperation(
            * 任一失败都在 UI 写入前拒发。
            */
           const mentionIds = readWecomMentionIds(args.mentions)!
-          let mentionMembers: { user_id: string; name: string }[] = []
-          let selfName = ''
-          let allowPlainWechatTitle = false
-          const planLocaldb = async (): Promise<SendBaseline> => {
-              const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
-              checkCancelled(opCtx.signal)
-              let conversationId: string | null = null
-              let baseline = 0
-              let anchor = ''
-              let source = ''
-              let schema = 0
-              await withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId) => {
-                const meta = await query(['--task', 'context', '--account', current.account])
-                checkCancelled(opCtx.signal)
-                if (typeof meta.self_user_id !== 'string' || meta.self_user_id !== current.account || !Number.isSafeInteger(meta.schema_version) ||
-                    typeof meta.self_name !== 'string' || !meta.self_name.trim()) {
-                  throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人 sender_id 域身份未确认')
-                }
-                selfName = meta.self_name as string
-                conversationId = deps.resolvedSession?.conversationId ?? await resolveFocusConversation(query, target.name, meta.self_user_id as string,
-                  bound ? 'group' : target.type === 'contact' ? 'contact' : undefined, target.subtitle)
-                if (deps.resolvedSession && (current.account !== deps.resolvedSession.account || conversationId !== deps.resolvedSession.conversationId)) {
-                  throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前会话定位与原读取目标不一致，未发送消息')
-                }
-                if (bound && (bound.account !== current.account || bound.conversationId !== conversationId ||
-                    bound.generation !== hash([sourceId, meta.schema_version]))) throw groupCursorError()
-                if (hasExternalWechatHint(target.name, target.type, target.subtitle)) {
-                  allowPlainWechatTitle = await canUsePlainWechatTitle(query, target.name, current.account, conversationId)
-                }
-                const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
-                  .find((c) => c.conversation_id === conversationId)
-                if (mentionIds.length) {
-                  const members = await query(['--task', 'mention-members', '--conv', conversationId!,
-                    '--name', mentionIds.join(',')])
-                  if (members.conversation_id !== conversationId || !Array.isArray(members.members) ||
-                      members.members.length !== mentionIds.length ||
-                      !members.members.every((member, i) => member?.user_id === mentionIds[i] &&
-                        typeof member.name === 'string' && member.name.trim())) {
-                    throw new CodedOperationError('TARGET_NOT_FOUND', '未能在当前群确认所有提及对象，未发送', 'none')
-                  }
-                  mentionMembers = members.members
-                }
-                baseline = row ? row.last_message_id : 0
-                anchor = row?.last_anchor ?? ''
-                if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
-                source = sourceId
-                schema = meta.schema_version as number
-              }, deps.resolvedSession !== undefined)
-              checkCancelled(opCtx.signal)
-              opCtx.progress({ stage: 'execute', message: `本地库发送基线已记录（「${target.name}」max message_id=${baseline}）` })
-              return { account: current.account, conversationId: conversationId!, baseline, anchor, sourceId: source, schema }
+          const planLocaldb = async (): Promise<TextSendPreparation> => {
+            const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
+            checkCancelled(opCtx.signal)
+            return withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId) => {
+              const context = await query(['--task', 'context', '--account', current.account])
+              return prepareTextSend(query, sourceId, context, current.account, target, mentionIds, deps.resolvedSession, bound)
+            }, deps.resolvedSession !== undefined)
           }
 
           // —— 本地库方案：基线 → 发送 → 本地库核验 —— //
-          const plan = await planLocaldb()
+          const { plan, selfName, mentionMembers, allowPlainWechatTitle } = preparedSession?.text ?? await planLocaldb()
+          checkCancelled(opCtx.signal)
+          opCtx.progress({ stage: 'execute', message: `本地库发送基线已记录（「${target.name}」max message_id=${plan.baseline}）` })
           const mentionPython = mentionIds.length ? (deps.mentionPythonFn ?? resolveLocaldbPython)() : null
           if (mentionIds.length && !mentionPython) {
             throw new CodedOperationError('CONFIG_MISSING', '富文本提及组件不可用，未发送', 'none')
@@ -372,6 +412,7 @@ export function createWecomMessageSendOperation(
                     throw new CodedOperationError('INTERNAL_ERROR', '发送前加密凭据未落盘，未调用发送驱动', 'none')
                   }
                   opCtx.progress({ stage: 'checkpoint', message: `发送恢复凭据：${receiptId}（结果未知时仅用 send-status 对账，勿重发）` })
+                  if (preparedSession) await preparedSession.assertFresh(opCtx)
                   if (opCtx.signal.aborted) throw new CodedOperationError('CANCELLED', '发送前已取消，未调用发送驱动', 'none')
                   driverInvoked = true
                   const result = await runDriverFn({

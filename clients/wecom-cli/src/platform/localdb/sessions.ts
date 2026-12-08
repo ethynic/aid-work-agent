@@ -252,7 +252,15 @@ export async function readSessionDay(
   return outcome!
 }
 
-export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {}): Promise<OperationOutcome> {
+type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
+  workDir: string
+  sourceId: string
+  context: Record<string, unknown>
+  assertFresh: (ctx: OpContext) => Promise<void>
+}) => Promise<void>
+
+export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
+  prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
   const current = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
   const previous = args.cursor ? decode(args.cursor, 'wb1.') as Cursor : undefined
   let targets = args.sessions?.map(value => parseSession(value, current.account))
@@ -279,6 +287,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const { work, sourceId } = await prepareDecryptedDbs(paths, {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
   })
+  const assertFresh = async (verificationCtx: OpContext) => {
+    const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)
+    if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
+    if (sourceId !== identities[0] || sourcePaths.some((path, index) => getFileId(path) !== identities[index])) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '读取期间源库发生替换，原游标未推进')
+    checkCancelled(verificationCtx.signal)
+  }
   let outcome: OperationOutcome | undefined
   let failure: unknown
   try {
@@ -379,10 +393,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    const after = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
-    if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
-    if (sourceId !== identities[0] || sourcePaths.some((path, index) => getFileId(path) !== identities[index])) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '读取期间源库发生替换，原游标未推进')
-    checkCancelled(ctx.signal)
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, assertFresh })
+    await assertFresh(ctx)
   } catch (error) { failure = error }
   finally {
     if (!work.cleanup()) {

@@ -35,10 +35,10 @@ export interface MediaSendReceipt extends SendBaseline {
 }
 export type SendReceipt = TextSendReceipt | MediaSendReceipt
 
-type Query = (params: string[]) => Promise<Record<string, unknown>>
+export type SendSnapshotQuery = (params: string[]) => Promise<Record<string, unknown>>
 
 /** A bare title needs an unfiltered, unique conversation match with positive WeChat platform evidence. */
-export async function canUsePlainWechatTitle(query: Query, name: string, account: string, conversationId: string): Promise<boolean> {
+export async function canUsePlainWechatTitle(query: SendSnapshotQuery, name: string, account: string, conversationId: string): Promise<boolean> {
   try {
     return await resolveFocusConversation(query, wechatTitleBase(name), account, undefined, undefined, 'wechat-title') === conversationId
   } catch (error) {
@@ -49,9 +49,26 @@ export async function canUsePlainWechatTitle(query: Query, name: string, account
   }
 }
 
+/** Run the sender's exact query contract on an already prepared workdir. */
+export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: LocaldbReadDeps): SendSnapshotQuery {
+  return async params => {
+    checkCancelled(ctx.signal)
+    const result = await (local.runPyFn ?? runLocaldbPy)(['query', '--workdir', workDir, ...params], { signal: ctx.signal })
+    checkCancelled(ctx.signal)
+    if (!result.ok || !result.data) throw unavailable('本地库子进程未完成')
+    const value = result.data
+    if (value.ok === true) return value
+    if (value.error === 'IDENTITY_UNCONFIRMED') throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
+    if (value.error === 'SCHEMA_UNSUPPORTED') throw new CodedOperationError('VERSION_UNSUPPORTED', '本地库 schema 不支持当前读取')
+    // Do not expose Python payloads: they can contain message text and account identifiers.
+    if (value.error === 'CURSOR_STALE') throw unavailable('发送基线失效，不能确认原发送结果')
+    throw unavailable('本地库查询未完成')
+  }
+}
+
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
-  workPrefix: 'send-baseline' | 'send-verify', fn: (query: Query, sourceId: string) => Promise<T>,
+  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
   forcedVersion = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
@@ -66,20 +83,7 @@ export async function withSendSnapshot<T>(
       state, getState, putState, workPrefix, tolerateSessionFailure: true, deps: local },
   )
   try {
-    const query: Query = async params => {
-      checkCancelled(ctx.signal)
-      const result = await (local.runPyFn ?? runLocaldbPy)(['query', '--workdir', prepared.work.dir, ...params], { signal: ctx.signal })
-      checkCancelled(ctx.signal)
-      if (!result.ok || !result.data) throw unavailable('本地库子进程未完成')
-      const value = result.data
-      if (value.ok === true) return value
-      if (value.error === 'IDENTITY_UNCONFIRMED') throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
-      if (value.error === 'SCHEMA_UNSUPPORTED') throw new CodedOperationError('VERSION_UNSUPPORTED', '本地库 schema 不支持当前读取')
-      // Do not expose Python payloads: they can contain message text and account identifiers.
-      if (value.error === 'CURSOR_STALE') throw unavailable('发送基线失效，不能确认原发送结果')
-      throw unavailable('本地库查询未完成')
-    }
-    return await fn(query, prepared.sourceId)
+    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
   } finally {
     if (!prepared.work.cleanup()) (local.logFn ?? logLocaldbEvent)({ type: 'db_fallback', stage: 'send-verify', reason: 'remove_failed' })
   }
