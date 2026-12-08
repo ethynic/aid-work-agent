@@ -8,7 +8,7 @@
 - get_db_connection：画面作用域里从画面连接池借，作用域外从业务连接池借；正常路径、异常路径都归还到借来的那个池；
   回滚不了的连接、借出来已经失效的连接，都在借来的那个池里丢弃；业务连接池这一路的行为不变
 - 画面作用域：默认不在；进入后可见，退出（包括异常退出）后恢复；随上下文复制到别的线程
-- 健康检查：后台线程每轮只查业务连接池；画面连接仅在借出后检查
+- 健康检查：后台线程每轮查业务连接池与追踪库连接池；画面连接仅在借出后检查
 """
 
 import threading
@@ -464,6 +464,40 @@ class TestHealthCheck:
         self._kill_one_idle_connection(screen)
         assert database.health_check_pool()["bad"] == 0
         assert screen._pool[-1].dead_on_check and screen._pool[-1].rollbacks == 0
+
+    def test_background_round_also_checks_the_logs_pool_and_leaves_screen_alone(self, pools, monkeypatch):
+        """后台轮同时检查追踪库连接池（坏连接清理并补回）；画面连接池仍然不碰。
+
+        背景：服务端 idle_session_timeout（600s）会掐掉闲置 10 分钟的连接，追踪库
+        池此前没有健康检查，是 aid_work_logs 上每日数十次 FATAL 断连的主要来源。
+        """
+        business, screen = pools
+        logs = _FakePool(database.LOGS_DB_POOL_MIN, database.LOGS_DB_POOL_MAX)
+        logs._pool[-1].dead_on_check = True
+        monkeypatch.setattr(database, "_logs_connection_pool", logs)
+
+        class EndHealthCheck(BaseException):
+            pass
+
+        monkeypatch.setattr(database, "_pool_health_check_thread", None)
+        monkeypatch.setattr(database, "time", SimpleNamespace(sleep=Mock(side_effect=[None, EndHealthCheck])))
+        monkeypatch.setattr(database, "threading", SimpleNamespace(
+            Thread=lambda *, target, **_: SimpleNamespace(start=target),
+        ))
+        with pytest.raises(EndHealthCheck):
+            database._start_pool_health_check_thread()
+
+        # 追踪库池：坏连接被清理，补回到 minconn 水位，借出的连接都是活的
+        assert logs.created == logs.minconn + 1
+        idle = _idle(logs)
+        assert len(idle) == logs.minconn and len(set(idle)) == logs.minconn
+        first = logs.getconn()
+        assert not first.closed
+        logs.putconn(first)
+        # 业务池照常检查（每条健康空闲连接被 SELECT 1 + rollback 一次）
+        assert all(conn.rollbacks == 1 for conn in business._pool)
+        # 画面连接池始终不进后台检查（f056d559 不变量）
+        assert all(conn.rollbacks == 0 for conn in screen._pool)
 
     def test_without_pools_it_reports_not_initialized(self, monkeypatch):
         monkeypatch.setattr(database, "_pg_connection_pool", None)

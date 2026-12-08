@@ -144,7 +144,9 @@ def init_postgres_pool(minconn: int = None, maxconn: int = None):
     # 而 psycopg2 的 keepalives 参数在当前环境未生效（OS 默认 7200s）。
     # 后台线程每 POOL_HEALTH_CHECK_INTERVAL 秒对池内连接做 SELECT 1，保证业务侧
     # get_pooled_connection 取到的连接总是刚校验过的，避免 "server closed the connection
-    # unexpectedly" 警告。
+    # unexpectedly" 警告。同时 keeps 空闲连接不跨过服务端 idle_session_timeout（600s，
+    # PG 容器命令行设置）红线：SELECT 1 算活动，连接不会被服务端按空闲掐掉。
+    # 检查范围：业务连接池 + 追踪库连接池。画面连接池刻意不进后台检查（f056d559）。
     _start_pool_health_check_thread()
 
 
@@ -162,8 +164,17 @@ def _start_pool_health_check_thread():
         while True:
             try:
                 time.sleep(interval)
-                if _pg_connection_pool is not None:
-                    health_check_pool()
+                # 每轮同时检查业务连接池与追踪库连接池：两者都是「空闲连接长期趴在池里」
+                # 的池，服务端 idle_session_timeout（600s）和中间网络层都会单方面掐掉它们。
+                # 逐池兜底异常：一个池出问题不影响另一个池本轮的检查。
+                # 画面连接池刻意不进后台检查：画面信令连接只在借出时检查（f056d559，
+                # 后台回滚可能撤销未提交的信令写入），不变量见
+                # tests/unit/db/test_screen_connection_pool.py TestHealthCheck。
+                for pool, label in ((_pg_connection_pool, "业务"), (_logs_connection_pool, "追踪库")):
+                    try:
+                        _health_check_idle_connections(pool, label)
+                    except Exception as e:
+                        logger.warning(f"PostgreSQL {label}连接池健康检查异常（已忽略，继续运行）: {e}")
             except Exception as e:
                 # 线程内异常不能让线程退出，记日志后继续
                 logger.warning(f"PostgreSQL 连接池健康检查线程异常（已忽略，继续运行）: {e}")
@@ -483,13 +494,19 @@ def _replenish_pool_to_min(pool=None):
         logger.warning(f"PostgreSQL 补充连接池异常: {e}")
 
 
-def health_check_pool() -> dict:
-    """业务连接池健康检查：检测并清理坏连接。
+def _health_check_idle_connections(pool, label: str) -> dict:
+    """单个连接池的健康检查：检测并清理空闲坏连接，低于 minconn 时补回。
+
+    只检查池中空闲连接（_pool），不触碰已借出的连接（_used）。
+    pool 为 None（未初始化/未配置）时返回 initialized=False，调用方无需区分。
+
+    Args:
+        pool: 要检查的连接池
+        label: 日志用的池名称（如 "业务" / "追踪库"）
 
     Returns:
         dict: 包含 healthy/bad 连接数和详细信息
     """
-    pool = _pg_connection_pool
     if pool is None:
         return {"initialized": False, "healthy": 0, "bad": 0}
 
@@ -545,9 +562,19 @@ def health_check_pool() -> dict:
         result["bad_details"] = bad_details
 
     if bad > 0:
-        logger.warning(f"后端日志：连接池健康检查发现 {bad} 个坏连接，已清理")
+        logger.warning(f"后端日志：{label}连接池健康检查发现 {bad} 个坏连接，已清理")
 
     return result
+
+
+def health_check_pool() -> dict:
+    """业务连接池健康检查（兼容旧签名，后台线程经 _health_check_idle_connections
+    同时检查业务池与追踪库池）。
+
+    Returns:
+        dict: 包含 healthy/bad 连接数和详细信息
+    """
+    return _health_check_idle_connections(_pg_connection_pool, "业务")
 
 
 def get_postgres_pool_status() -> dict:
