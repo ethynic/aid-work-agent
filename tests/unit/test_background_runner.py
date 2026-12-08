@@ -22,10 +22,9 @@ class TestRegisterSystemJobs:
 
     def _make_manager(self):
         from src.scheduler.manager import ScheduledTaskManager
-        m = ScheduledTaskManager.__new__(ScheduledTaskManager)
+        m = ScheduledTaskManager()
         m._scheduler = MagicMock()
         m._running = True
-        m._lock_value = None
         return m
 
     def test_registers_memory_cleanup_dedup_cleanup(self):
@@ -104,13 +103,16 @@ class TestRegisterSystemJobs:
         import src.wecom_conversation.proxy_monitor as proxy_monitor
         from src.scheduler.manager import ScheduledTaskManager
 
-        m = ScheduledTaskManager.__new__(ScheduledTaskManager)
+        m = ScheduledTaskManager()
         with patch.object(proxy_monitor, "run_tick", AsyncMock(return_value=False)) as tick:
             m._run_wecom_proxy_monitor(('tenant', 'device', 'account'))
         tick.assert_awaited_once_with(('tenant', 'device', 'account'))
         with patch.object(proxy_monitor, "run_tick",
                           AsyncMock(side_effect=RuntimeError("boom"))):
             m._run_wecom_proxy_monitor(('tenant', 'device', 'account'))  # 不外抛
+        with patch.object(m, '_wake_wecom_proxy_job') as wake:
+            m._wake_wecom_proxy_monitor(('tenant', 'device', 'account'))
+            wake.assert_called_once_with('monitor', ('tenant', 'device', 'account'))
 
     def test_wecom_proxy_dispatch_callback_runs_tick_and_swallows_errors(self):
         """派发回调经新 event loop 执行 run_tick；异常不外抛线程"""
@@ -190,7 +192,8 @@ class TestRegisterSystemJobs:
             scheduler.shutdown(wait=True)
 
     @pytest.mark.parametrize('state', ['paused', 'due', 'removed', 'removed_during_wake'])
-    def test_wecom_monitor_preserves_paused_due_and_removed_dispatch_job(self, state):
+    @pytest.mark.parametrize('kind', ['monitor', 'dispatch'])
+    def test_wecom_wake_preserves_paused_due_and_removed_job(self, state, kind):
         from datetime import datetime, timedelta
         from unittest.mock import AsyncMock
 
@@ -206,7 +209,7 @@ class TestRegisterSystemJobs:
         m._load_wecom_proxy_groups = lambda: [group]
         try:
             m._refresh_wecom_proxy_group_jobs()
-            dispatch = scheduler.get_job('job_system_wecom_proxy_dispatch:tenant:device:account')
+            job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:tenant:device:account')
             now = datetime.now(scheduler.timezone)
             next_run = {
                 'paused': None,
@@ -214,25 +217,28 @@ class TestRegisterSystemJobs:
                 'removed': now,
                 'removed_during_wake': now + timedelta(seconds=30),
             }[state]
-            dispatch.modify(next_run_time=next_run)
+            job.modify(next_run_time=next_run)
             if state == 'removed':
-                dispatch.remove()
+                job.remove()
             modify_job = scheduler.modify_job
 
-            def modify_dispatch_job(job_id, *args, **kwargs):
+            def modify_target_job(job_id, *args, **kwargs):
                 if state == 'removed_during_wake':
                     scheduler.remove_job(job_id)
                 return modify_job(job_id, *args, **kwargs)
 
             with patch.object(proxy_monitor, 'run_tick', AsyncMock(return_value=True)), \
-                    patch.object(scheduler, 'modify_job', side_effect=modify_dispatch_job), \
+                    patch.object(scheduler, 'modify_job', side_effect=modify_target_job), \
                     patch('src.scheduler.manager.logger.opt') as log_error:
-                m._run_wecom_proxy_monitor(group)
+                if kind == 'dispatch':
+                    m._run_wecom_proxy_monitor(group)
+                else:
+                    m._wake_wecom_proxy_monitor(group)
             log_error.assert_not_called()
             if state in ('removed', 'removed_during_wake'):
-                assert scheduler.get_job(dispatch.id) is None
+                assert scheduler.get_job(job.id) is None
             else:
-                assert dispatch.next_run_time == next_run
+                assert job.next_run_time == next_run
         finally:
             scheduler.shutdown(wait=True)
 

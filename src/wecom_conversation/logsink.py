@@ -16,7 +16,7 @@ from loguru import logger
 
 from . import archive
 
-from .operations import PROVIDER, READ_ONE, READ_OPERATIONS, RECONCILE, SEND_TEXT, invocation_role
+from .operations import PROVIDER, READ_MANY, READ_ONE, READ_OPERATIONS, RECONCILE, SEND_TEXT, invocation_role
 
 
 def _open_connection():
@@ -281,7 +281,13 @@ async def on_result_accepted(row):
             return
         role = invocation_role(row)
         if role in READ_OPERATIONS:
-            await _handle_read(row)
+            if role == READ_MANY and row.get('business_kind') == 'wecom_proxy_monitor_read':
+                from .monitor_wake import publish_inbound_receipt
+
+                await asyncio.gather(
+                    _handle_read(row), publish_inbound_receipt(row, _data_of(row), _arguments_of(row)))
+            else:
+                await _handle_read(row)
         elif role == SEND_TEXT:
             await _handle_send(row)
         elif role == RECONCILE:
