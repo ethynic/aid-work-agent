@@ -27,6 +27,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261209-1600 | 智能体职责边界规则（平台层统一注入） | ✅ 已完成开发（待部署） | 正向白名单收口替代不可穷尽的负面清单：`_build_scope_rule` 与语言规则同位注入，全智能体（master/文件版/DB 自定义）零配置生效，scope 取各智能体 description；含批量遍历知识库禁令与数据分析等固有业务流程豁免；14+123 单测绿。 | [设计](system/agent-scope-rule-design.md) | — |
 | 20261203-1520 | 密码管理去短信依赖（管理员重置） | 🔧 部分完成 | 第一层管理员重置已实现（临时密码+首登强制改密+登录态改密页），渠道重置链接/扫码免密登录为后续阶段。 | — | — |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
