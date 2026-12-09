@@ -230,7 +230,8 @@
 
     <!-- 业务数据 - 扁平 trigger 列表（每个有业务页的数字员工是一级菜单项） -->
     <!-- 手机端暂时隐藏：业务数据页面尚未适配手机端；flyout 在 isMobile=true 时不会触发 -->
-    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-shrink-0 p-2">
+    <!-- 独立滚动区：空间不足时与顶部菜单区、会话面板各自收缩滚动（flex-auto 勿改 flex-1+min-h，会复现 clamp 溢出） -->
+    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-auto min-h-0 overflow-y-auto p-2">
       <div class="flex-shrink-0 px-2 py-2">
         <div class="flex items-center gap-3">
           <div class="flex-1 h-px bg-gradient-to-r from-transparent via-gray-300 to-transparent"></div>
