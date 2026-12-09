@@ -791,7 +791,9 @@ class BossCardAgeRangeInput(BaseModel):
 
     @model_validator(mode="after")
     def valid_range(self):
-        if not self.model_fields_set or ("min" in self.model_fields_set and self.min is None) or (self.max is not None and self.max < (self.min or 16)):
+        # 显式 min=null 只在 max 也未给出有效值时才算「未提供一端」：{"min": null, "max": 40} 合法，
+        # 与文档示例 {"min": 25, "max": null} 对称；下发前由 json_age 去掉 min。
+        if not self.model_fields_set or ("min" in self.model_fields_set and self.min is None and self.max is None) or (self.max is not None and self.max < (self.min or 16)):
             raise ValueError("年龄范围至少提供一端，且下限不得大于上限")
         return self
 
@@ -1894,7 +1896,8 @@ class BossResumeBatchTool(LocalToolProxyTool):
         "limit 是单批容量，不是用户任务总份数。返回 data.resumes（成功入库及评分摘要）、failures（失败项）、"
         "attempted（卡片尝试数）、stop_reason（本批停止原因），以及 continuation。"
         "可选 age（16-80整数，max=null 不限上限，至少一端）：在点击候选人卡片进入详情页前先按列表卡片年龄匹配，"
-        "不符合跳过不点击；未设置直接点击。设备插件未声明该能力时明确失败不下发，可去掉 age 或改在 boss_filter 传 age。"
+        "不符合跳过不点击；未设置直接点击。设备插件未确认支持该能力时明确失败不下发，"
+        "此时不要去掉 age 继续读取，先告知用户本机暂时无法按年龄筛选。"
         "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，"
         "此时年龄改在 boss_filter 传 age，不在本工具传。"
         "no_matching_candidates表示当前条件无匹配，recommendations_boundary表示已到补充推荐区；"
@@ -1913,7 +1916,7 @@ class BossResumeBatchTool(LocalToolProxyTool):
         )
         age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
             None,
-            description="可选：年龄范围筛选（16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35} 或 {\"min\": 25, \"max\": null}。"
+            description="可选：年龄范围筛选（16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
                 "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；未设置则直接点击。"
                 "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，此时年龄改在 boss_filter 传 age，不在本工具传",
         )
@@ -1921,16 +1924,27 @@ class BossResumeBatchTool(LocalToolProxyTool):
         @field_validator("age")
         @classmethod
         def json_age(cls, value):
-            return BossCardAgeRangeInput(**value).model_dump(exclude_unset=True) if value is not None else None
+            if value is None:
+                return None
+            normalized = BossCardAgeRangeInput(**value).model_dump(exclude_unset=True)
+            # 插件侧 age.min 不接受 null（只有 max=null 表示不限上限）：显式 min=null 等同于不传，下发前去掉
+            if normalized.get("min") is None:
+                normalized.pop("min", None)
+            return normalized
 
     timeout_seconds = 600
 
     async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
         # legacy 与 domain 两条执行流程都经过此处：下发前按设备已验签清单核对 age 能力声明，
         # 旧插件与无清单设备不会收到该参数（能力上报协商，无版本号门禁）。
+        # 未确认能力时不引导「去掉 age 继续」：那会读入年龄范围外的候选人并按份计费，
+        # 且续筛会继承「无年龄」。页面滑块设备（探查 supported_fields 含 age）才指向 boss_filter。
         if args.get("age") and not _device_declares_card_age_filter(device):
             return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
-                "message": "当前设备的 BOSS 插件不支持在读取时按年龄筛选，未读取候选人。可去掉 age 继续读取；需要年龄筛选时改在 boss_filter 传 age"}
+                "message": "当前设备未能确认 BOSS 插件支持在读取时按年龄筛选，未读取候选人。"
+                           "同次 boss_filter_options 返回的 supported_fields 含 age 时，年龄改在 boss_filter 传；"
+                           "否则不要去掉 age 继续读取，先告诉用户：本机 BOSS 插件暂时无法按年龄筛选，本轮未读取，"
+                           "请升级 BOSS 插件后再试，已是最新版时联系管理员"}
         return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
     def _tool_credit_price(self) -> float:
