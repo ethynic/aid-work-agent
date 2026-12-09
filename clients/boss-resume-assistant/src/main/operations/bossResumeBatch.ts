@@ -39,7 +39,7 @@ export interface BossResumeBatchArgs {
   save_dir?: string
   exclude_names?: string[]
   expected_job_name?: string
-  /** 可选：年龄范围筛选（点击候选人卡片进入详情前先按列表卡片年龄匹配，不符合则跳过不点击） */
+  /** 年龄条件（职位要求或用户条件含年龄时必须传，没有年龄条件时不传）：点击候选人卡片进入详情前先按列表卡片年龄匹配，不符合则跳过不点击 */
   age?: AgeRangeFilter
 }
 

@@ -3,10 +3,11 @@
  *
  * - boss_filter 携带合法 age（单独带、与其他条件同传）→ 连接 Chrome / 触达页面前返回
  *   结构化失败（INVALID_ARGUMENT / effect=none，形态同零输入回执），其余筛选条件一并不执行，
- *   文案含「已停用」并引导到 boss_resume_batch；
+ *   文案说明年龄不在页面筛选里设置并引导到 boss_resume_batch；
  * - CLI filter 命令级同一拒绝（exit 2、拒绝文案、不连 Chrome、无鼠标警示）；
  * - boss_filter_options 能力声明：supported_fields 不含 age，hint 与年龄行可读文案说明
- *   年龄不在页面设置、改在续筛工具传 age；rows 中年龄行结构（control='range'）保持不变。
+ *   年龄不在页面设置、必须传给续筛工具且不受会员状态影响；rows 中年龄行结构（control='range'）保持不变；
+ * - 面向模型的文案（拒绝文案、探查 hint、工具清单描述）不再出现「年龄滑块」。
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -15,6 +16,7 @@ import net from 'node:net'
 import { createBossFilterOperation } from '../src/main/operations/bossFilter.js'
 import { createBossFilterOptionsOperation } from '../src/main/operations/bossFilterOptions.js'
 import { filterCommand, type FilterCommandOptions } from '../src/cli/commands/filter.js'
+import { TOOL_DEFS } from '../src/mcp/toolDefs.js'
 import type { BossSession } from '../src/main/operations/bossContext.js'
 import type { OpContext } from '../src/main/operations/types.js'
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
@@ -52,7 +54,8 @@ test('boss_filter：单独传合法 age → 触达页面前结构化拒绝，不
   assert.equal(r.code, 'INVALID_ARGUMENT')
   assert.equal(r.effect, 'none')
   assert.equal(r.retryable, false)
-  assert.ok(r.message.includes('已停用'), '拒绝文案须说明页面年龄滑块已停用')
+  assert.ok(r.message.includes('年龄不在页面筛选里设置'), '拒绝文案须说明年龄不在页面筛选里设置')
+  assert.ok(!r.message.includes('滑块'), '拒绝文案不得再提年龄滑块')
   assert.ok(r.message.includes('boss_resume_batch'), '拒绝文案须引导到续筛工具传 age')
   assert.ok(r.run_id.length > 0)
   assert.equal(r.data.applied, false)
@@ -66,7 +69,7 @@ test('boss_filter：age 与其他条件同传 → 一并拒绝，其余筛选条
   assert.equal(r.success, false)
   assert.equal(r.code, 'INVALID_ARGUMENT')
   assert.equal(r.effect, 'none')
-  assert.ok(r.message.includes('已停用'))
+  assert.ok(r.message.includes('年龄不在页面筛选里设置'))
   assert.ok(r.message.includes('请去掉 age'), '须告知其余条件未执行并引导去掉 age 重试')
   assert.equal(f.calls.length, 0, '同传 age 时其余条件也不得触达页面')
 })
@@ -92,7 +95,7 @@ test('CLI filter：合法 age → exit 2、拒绝文案、不连 Chrome、无鼠
     const opts = { age: { min: 25, max: null }, cdpPort: port } as unknown as FilterCommandOptions
     const exit = await filterCommand(opts)
     assert.equal(exit, 2, 'INVALID_ARGUMENT 参数拒绝 → exit 2（连接失败才会 exit 1）')
-    assert.ok(errors.join('\n').includes('已停用'), '拒绝文案应经 renderer 输出')
+    assert.ok(errors.join('\n').includes('年龄不在页面筛选里设置'), '拒绝文案应经 renderer 输出')
     assert.ok(errors.join('\n').includes('boss_resume_batch'))
     assert.ok(!logs.join('\n').includes('请勿移动鼠标'), 'age 拒绝不触碰鼠标，不得打印鼠标警示')
     assert.ok(!logs.join('\n').includes('连接 Chrome'), 'age 拒绝不得尝试连接 Chrome')
@@ -142,10 +145,25 @@ test('boss_filter_options：supported_fields 不含 age，hint 与年龄行可�
   assert.equal(supported.includes('age'), false, '新插件能力声明不含 age：boss_filter 的 age 探查门禁据此拒绝')
   const hint = (data.hint as string) ?? ''
   assert.ok(hint.includes('年龄') && hint.includes('boss_resume_batch'), 'hint 须说明年龄改在续筛工具传 age')
+  assert.ok(hint.includes('不受会员状态影响') && hint.includes('必须在首批boss_resume_batch传age'), 'hint 须写明年龄条件必须传且不受会员状态影响')
   const ageLine = ((data.readable_lines as string[]) ?? []).find((line) => line.startsWith('年龄'))
   assert.ok(ageLine, '年龄行仍有可读条目')
   assert.ok(ageLine!.includes('boss_resume_batch'), '年龄行可读文案引导到续筛工具传 age')
   assert.equal(/整数范围/.test(ageLine!), false, '年龄行不再声称可在页面设置整数范围')
+  assert.equal(`${hint}${ageLine}`.includes('滑块'), false, '面向模型的探查文案不再出现年龄滑块')
   const rows = data.rows as Array<{ label: string; control?: string }>
   assert.equal(rows.find((row) => row.label === '年龄')?.control, 'range', 'rows 中年龄行结构保持 range 控件不变')
+})
+
+test('工具清单描述：年龄条件指向续筛工具且必须传，不再出现年龄滑块', () => {
+  const defs = TOOL_DEFS.filter((def) => ['boss_filter', 'boss_filter_options', 'boss_resume_batch', 'boss_resume_next'].includes(def.name))
+  assert.equal(defs.length, 4)
+  for (const def of defs) {
+    assert.equal(def.description.includes('滑块'), false, `${def.name} 描述不得再提年龄滑块`)
+    for (const field of Object.values(def.zodShape)) assert.equal(field.description?.includes('滑块') ?? false, false, `${def.name} 参数描述不得再提年龄滑块`)
+  }
+  const description = (name: string) => defs.find((def) => def.name === name)!.description
+  assert.ok(description('boss_filter_options').includes('boss_resume_batch 传 age'))
+  const batchAge = defs.find((def) => def.name === 'boss_resume_batch')!.zodShape.age!
+  assert.ok(batchAge.description!.includes('含年龄时必须传') && batchAge.description!.includes('不受会员状态影响'))
 })
