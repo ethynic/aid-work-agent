@@ -18,6 +18,7 @@ export default {
     errTenantMismatch: 'The session does not match the current tenant or agent.',
     errAgentMismatch: 'The session does not match the current agent.',
     errLoadFailed: 'Failed to load the original session.',
+    revokedAgentNotice: 'This session originally belonged to the agent "{name}", whose authorization has been revoked. History is preserved; further messages will be handled by the main agent.',
     confirmDelete: 'Delete this session?',
   },
   recovery: {

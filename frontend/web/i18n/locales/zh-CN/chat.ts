@@ -20,6 +20,7 @@ export default {
     errTenantMismatch: '原会话与当前租户或数字员工不匹配。',
     errAgentMismatch: '原会话与当前数字员工不匹配。',
     errLoadFailed: '原会话加载失败。',
+    revokedAgentNotice: '该会话原属数字员工「{name}」，现已停止授权。历史消息保留；继续对话将由主智能体处理。',
     confirmDelete: '确定要删除这个会话吗？',
   },
   recovery: {
