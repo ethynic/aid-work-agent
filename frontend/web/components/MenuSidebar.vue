@@ -50,10 +50,10 @@
       </div>
     </div>
 
-    <!-- 菜单和标签固定，仅当前列表滚动 -->
+    <!-- 菜单和标签固定，仅当前列表滚动；导航区超高时改为内部滚动（保底 120px），会话列表始终可见 -->
     <div class="flex-1 flex flex-col min-h-0">
-    <!-- Navigation Menu - 导航菜单区域（固定不滚动） -->
-    <div class="flex-shrink-0 p-2 space-y-1">
+    <!-- Navigation Menu - 导航菜单区域（超出可视高度时内部滚动） -->
+    <div class="flex-initial min-h-[120px] overflow-y-auto p-2 space-y-1">
       <!-- New Session Button -->
       <button
         v-if="showNewSession"
@@ -294,7 +294,7 @@
       role="tabpanel"
       :aria-labelledby="`${sidebarTabId}-recent-tab`"
       tabindex="0"
-      class="flex-1 min-h-0 overflow-y-auto px-2 pt-1 pb-2"
+      class="flex-1 min-h-[120px] overflow-y-auto px-2 pt-1 pb-2"
     >
       <div v-if="isLoading" class="p-4 text-center text-gray-500">
         <svg class="w-6 h-6 mx-auto animate-spin" fill="none" viewBox="0 0 24 24">
@@ -403,7 +403,7 @@
       role="tabpanel"
       :aria-labelledby="`${sidebarTabId}-scheduled-tab`"
       tabindex="0"
-      class="flex-1 min-h-0 overflow-y-auto px-2 pt-1 pb-2"
+      class="flex-1 min-h-[120px] overflow-y-auto px-2 pt-1 pb-2"
     >
         <div v-if="scheduledTasksError" class="p-4 text-center text-xs text-gray-600" role="status">
           {{ $t('menu.scheduled.loadFailed') }}
