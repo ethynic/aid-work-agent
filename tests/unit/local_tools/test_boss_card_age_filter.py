@@ -179,10 +179,32 @@ async def test_age_without_declaration_fails_without_dispatch(tool_cls, monkeypa
         result = await tool_cls()._dispatch_and_wait("t", "u", "s", {"id": "d"}, {"age": {"min": 25}}, None)
     assert result["code"] == "FILTER_CAPABILITY_REQUIRED"
     assert result["effect"] == "none"
-    assert "不支持在读取时按年龄筛选" in result["message"]
+    assert "未能确认 BOSS 插件支持在读取时按年龄筛选" in result["message"]
     assert "未读取候选人" in result["message"]
-    assert "boss_filter" in result["message"]
+    # 不得引导「去掉 age 继续读取」（会读入范围外候选人并计费，续筛还会继承「无年龄」）；
+    # 只有点明探查 supported_fields 含 age 的页面滑块设备才指向 boss_filter。
+    assert "可去掉 age" not in result["message"]
+    assert "不要去掉 age 继续读取" in result["message"]
+    assert "supported_fields 含 age" in result["message"] and "boss_filter" in result["message"]
     dispatched.assert_not_awaited()
+
+
+def test_tool_descriptions_do_not_tell_model_to_drop_age():
+    """工具描述与 age 入参说明同样不引导去掉 age 继续。"""
+    for text in (BossResumeBatchTool.description, BossResumeBatchTool.InputModel.model_fields["age"].description):
+        assert "可去掉 age" not in text
+
+
+@pytest.mark.asyncio
+async def test_explicit_null_min_dropped_before_dispatch(monkeypatch):
+    """{"min": null, "max": 40} 合法且下发为 {"max": 40}：插件侧 age.min 不接受 null。"""
+    args = BossResumeBatchTool.InputModel(**{"limit": 3, "age": {"min": None, "max": 40}}).model_dump()
+    dispatched = AsyncMock(return_value={"success": True})
+    with patch("src.local_tools.proxy_tool._device_declares_card_age_filter", return_value=True), \
+            patch.object(LocalToolProxyTool, "_dispatch_and_wait", new=dispatched):
+        result = await BossResumeBatchTool()._dispatch_and_wait("t", "u", "s", {"id": "d"}, args, None)
+    assert result["success"] is True
+    assert dispatched.await_args.args[4] == {"limit": 3, "age": {"max": 40}}
 
 
 @pytest.mark.asyncio
@@ -242,10 +264,13 @@ def test_batch_input_model_validates_and_normalizes_age():
     assert unlimited.model_dump()["age"] == {"min": 25, "max": None}
     upper_only = BossResumeBatchTool.InputModel(**{"age": {"max": None}})
     assert upper_only.model_dump()["age"] == {"max": None}, "exclude_unset 只保留显式提供的一端"
+    # 显式 min=null 等同于不传：校验放行，下发前去掉 min（插件侧 age.min 不接受 null）
+    explicit_null_min = BossResumeBatchTool.InputModel(**{"age": {"min": None, "max": 40}})
+    assert explicit_null_min.model_dump()["age"] == {"max": 40}
     assert BossCardAgeRangeInput(**{"min": 16, "max": 80}).model_dump() == {"min": 16, "max": 80}
     for bad in [{"age": {}}, {"age": {"min": 15}}, {"age": {"min": 81}}, {"age": {"max": 90}},
-                {"age": {"min": 40, "max": 30}}, {"age": {"min": None}}, {"age": {"min": "25"}},
-                {"age": {"min": 25.5}}, {"age": {"extra": 1}}]:
+                {"age": {"min": 40, "max": 30}}, {"age": {"min": None}}, {"age": {"min": None, "max": None}},
+                {"age": {"min": "25"}}, {"age": {"min": 25.5}}, {"age": {"extra": 1}}]:
         with pytest.raises(ValidationError):
             BossResumeBatchTool.InputModel(**bad)
 

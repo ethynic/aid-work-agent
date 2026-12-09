@@ -518,6 +518,8 @@ agent_runner:
   web_enabled: true
   # 插件发布者公开信任文件。空值时仅 agent2（aid-network2）默认使用 configs/runtime-plugin-trust 下的验收公钥。
   # AGENT_RUNNER_PLUGIN_TRUST_ROOTS 优先，显式为空时关闭清单同步。
+  # 生产（aid-network）与 agent3（aid-network3）无默认回退，须在服务器 .env 显式配置；
+  # 未配置时依赖已验签清单的能力门禁一律拒绝（如 boss_resume_batch 的 age）。
   plugin_trust_roots: ""
   # 同池 API/worker 全部升级并完成隔离验收后才显式开启。
   durable_sleep_enabled: false
