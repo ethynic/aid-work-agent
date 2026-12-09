@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -27,11 +28,14 @@ from src.local_tools import repository, resume_continuation as continuation
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, sync_plugin_manifests
 from src.local_tools.proxy_tool import (
     BossCardAgeRangeInput,
+    BossFilterOptionsTool,
     BossFilterTool,
+    BossJobsListTool,
     BossResumeBatchTool,
     BossResumeNextTool,
     LocalToolProxyTool,
     _device_declares_card_age_filter,
+    _job_filter_defaults,
 )
 
 pytestmark = pytest.mark.unit
@@ -193,6 +197,42 @@ def test_tool_descriptions_do_not_tell_model_to_drop_age():
     """工具描述与 age 入参说明同样不引导去掉 age 继续。"""
     for text in (BossResumeBatchTool.description, BossResumeBatchTool.InputModel.model_fields["age"].description):
         assert "可去掉 age" not in text
+
+
+# ---------- 年龄条件必须生效：不归在页面 VIP 筛选、不受会员状态影响 ----------
+
+def test_job_age_default_is_projected_outside_vip_page_filters():
+    """职位库把年龄归在 vip_filters；投影给模型时年龄单独成项，不随 VIP 页面筛选默认值取舍。"""
+    defaults = _job_filter_defaults({"vip_filters": {"age": {"max": 38}, "gender": "女"}})
+    assert defaults["age"] == {"max": 38}
+    assert defaults["vip"] == {"filters": [{"label": "性别", "options": ["女"]}]}
+    assert "age" not in _job_filter_defaults({"vip_filters": {"gender": "女"}})
+    assert "age" not in _job_filter_defaults(None)
+
+
+def test_tool_descriptions_make_age_mandatory_and_independent_of_membership():
+    """2026-12-09 生产：探查把会员报成未知 → VIP 分组不可用 → 模型把职位年龄要求当 VIP 页面筛选丢弃，
+    且对用户说“年龄滑块没法用”。工具描述须写明年龄条件必须生效、与会员状态无关，且不再提页面滑块。"""
+    batch_age = BossResumeBatchTool.InputModel.model_fields["age"].description
+    assert "含年龄时必须传" in BossResumeBatchTool.description and "含年龄时必须传" in batch_age
+    assert "不受会员状态影响" in BossResumeBatchTool.description and "不受会员状态影响" in batch_age
+    assert "与会员状态无关" in BossFilterTool.description
+    assert "不受会员状态影响" in BossFilterOptionsTool.description
+    assert "不受会员状态影响" in BossJobsListTool.description
+    model_facing = (BossResumeBatchTool.description, batch_age, BossResumeNextTool.description,
+                    BossFilterTool.description, BossFilterTool.InputModel.model_fields["age"].description,
+                    BossFilterOptionsTool.description, BossJobsListTool.description)
+    assert all("滑块" not in text for text in model_facing), "面向模型的描述不再出现“页面滑块”"
+
+
+def test_operator_prompt_routes_age_regardless_of_membership():
+    """提示词是模型执行筛选的首要依据：年龄不进 boss_filter 的页面筛选映射与忽略范围，
+    按探查能力传给 boss_resume_batch（或旧插件的 boss_filter）。"""
+    prompt = (Path(__file__).resolve().parents[3] / "subagents" / "recruiting-operator" / "SUBAGENT.md").read_text(encoding="utf-8")
+    assert "年龄条件必须生效" in prompt
+    assert "不受会员状态影响" in prompt
+    assert "首批 boss_resume_batch 传 age" in prompt and "含 age 时才在 boss_filter 传 age" in prompt
+    assert "年龄范围用 age" not in prompt, "年龄不再写成 boss_filter 的页面筛选参数"
 
 
 @pytest.mark.asyncio

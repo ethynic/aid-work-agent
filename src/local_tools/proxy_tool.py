@@ -949,7 +949,7 @@ class BossFilterInput(BaseModel):
     salary: Optional[str] = Field(None, description="薪资档位，如「10-20K」；省略会清空该维度")
     filters: Optional[List[Annotated[Dict[str, Any], WithJsonSchema(BossFilterRowInput.model_json_schema())]]] = Field(None, description="用户当轮补充的页面精确行筛选；与职位默认条件合并，不回写数据库")
     options_ref: Optional[str] = Field(None, description="扩展条件必填：本次 boss_filter_options 成功结果的 invocation_id，用于确认同设备支持扩展参数")
-    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="仅当同次 boss_filter_options 返回的 supported_fields 含 age 时可用（该设备经页面滑块设置年龄）；不含 age 的设备传入会在触达页面前被拒绝，年龄改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配）")
+    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossAgeRangeInput.model_json_schema())]] = Field(None, description="仅当同次 boss_filter_options 返回的 supported_fields 含 age 时可用；不含 age 的设备传入会在触达页面前被拒绝，年龄条件改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），不要因此放弃年龄条件")
     first_degree_only: Optional[bool] = Field(None, strict=True, description="院校筛选附加的只看第一学历；需先选院校，属于VIP条件")
     membership_hint: Optional[Literal["vip", "non_vip"]] = Field(None, description="仅用户明确确认当前登录账号会员状态后传入；只在页面身份未知时使用，不覆盖非VIP或付费弹窗证据")
     membership_account_ref: Optional[str] = Field(None, min_length=64, max_length=64, pattern=r"^[a-f0-9]{64}$", description="使用会员提示必填：同一次boss_filter_options返回的account_ref；绑定用户确认的登录账号，换账号失效")
@@ -974,11 +974,11 @@ class BossFilterTool(LocalToolProxyTool):
         "替换语义：先清除原筛选，再设置提供的维度，未提供的维度不保留。"
         "先用 boss_filter_options 查询当前账号页面，将职位默认条件与聊天补充条件合并，用户当轮要求优先；"
         "性别、活跃度、求职状态等用 filters 精确行设置，无需先入库。扩展条件须传查询结果 invocation_id 为 options_ref。"
-        "仅提交探查中可匹配的行与精确选项；未匹配或不可读的条件跳过，简要告知后继续简历筛选，无需确认忽略。"
+        "仅提交探查中可匹配的行与精确选项；未匹配或不可读的条件跳过（年龄条件除外），简要告知后继续简历筛选，无需确认忽略。"
         "全部条件未匹配时不调用本工具或清除原筛选，按当前页面结果继续并说明；跳过条件仍保留在原有职位评分要求中。"
         "发生档位映射时返回 substitutions，必须说明实际档位；不可把未解析说成页面不存在。"
-        "年龄按设备能力走两条路径：本次探查 supported_fields 含 age 时经本工具用页面滑块设置；"
-        "不含 age 时本工具不接受 age（传入会被拒绝），年龄改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），续筛自动沿用。"
+        "年龄条件必须生效，与会员状态无关，按设备能力选择入口：本次探查 supported_fields 含 age 时经本工具传 age；"
+        "不含 age 时本工具不接受 age（传入会被拒绝），年龄条件改在 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），续筛自动沿用。"
         "普通条件为经验、学历、求职状态、薪资；其他高级条件需VIP。会员未知且请求高级条件时先询问用户，"
         "用户确认后用membership_hint；非VIP或付费弹窗会屏蔽高级项并返回skipped_filters，必须告知哪些未执行。"
         "前置：已在推荐牛人页（不在时先 boss_goto recommend）。仅改变页面筛选，无外部副作用"
@@ -1138,6 +1138,8 @@ class BossFilterOptionsTool(LocalToolProxyTool):
         "（如 15k-20k、5年以上、本科及以上）映射成页面实际存在的精确档位后再调 boss_filter。"
         "部分行不可读时返回已识别rows及unreadable_rows，probe_complete=false不阻塞已识别条件；"
         "只提交rows中可匹配的条件，未匹配项跳过并继续任务，不要求用户刷新或确认忽略，不编造不可读行的数量、名称或原因。"
+        "rows里的年龄行不是页面筛选项：年龄条件不在这里匹配，也不受会员状态影响；supported_fields 含 age 时在 boss_filter 传 age，"
+        "不含时在 boss_resume_batch 传 age。"
         "扩展筛选使用本工具成功结果的 invocation_id 作为 boss_filter.options_ref；未解析不等于页面不存在。"
         "前置：已在推荐牛人页（不在时先 boss_goto recommend）"
     )
@@ -1501,7 +1503,10 @@ def _salary_range_text(value: Dict[str, Any]) -> str:
 
 
 def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """仅投影执行默认值；页面能力和会员资格仍由当次探查决定。"""
+    """仅投影执行默认值；页面能力和会员资格仍由当次探查决定。
+
+    age 单独投影：年龄条件不属于页面 VIP 筛选，不随会员权益取舍（职位库把它归在高级条件里）。
+    """
     reqs = reqs or {}
     ordinary: Dict[str, Any] = {}
     rows = []
@@ -1526,11 +1531,12 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             vip_rows.append({"label": label, "options": options})
     if vip_rows:
         vip["filters"] = vip_rows
-    if vip_req.get("age"):
-        vip["age"] = vip_req["age"]
     if vip_req.get("first_degree_only"):
         vip["first_degree_only"] = True
-    return {"ordinary": ordinary, "vip": vip}
+    defaults: Dict[str, Any] = {"ordinary": ordinary, "vip": vip}
+    if vip_req.get("age"):
+        defaults["age"] = vip_req["age"]
+    return defaults
 
 
 class BossJobsListTool(LocalToolProxyTool):
@@ -1550,7 +1556,8 @@ class BossJobsListTool(LocalToolProxyTool):
     display_name = "BOSS 查询职位库"
     description = (
         "查询云端「职位管理」里的在招职位（status=active，暂停职位不返回）：每个职位返回 "
-        "job_id/job_name/match_threshold/job_requirements（普通/VIP完整配置）及filter_defaults（ordinary/vip分组执行默认值），"
+        "job_id/job_name/match_threshold/job_requirements（普通/VIP完整配置）及filter_defaults"
+        "（ordinary/vip是页面筛选的执行默认值；age是年龄条件，不属于页面VIP筛选、不受会员状态影响，按设备能力在boss_resume_batch或boss_filter传age），"
         "resume_count/matched_count（该职位简历数与匹配数）。先查boss_filter_options确认当前账号权益与精确选项，"
         "将默认值和聊天覆盖合并，同维度只传一次；salary手填范围只能映射页面档位时须汇报实际范围。"
         "模板中的VIP条件不证明当前账号有会员；身份未知则询问用户，非VIP跳过高级条件并告知。"
@@ -1895,11 +1902,10 @@ class BossResumeBatchTool(LocalToolProxyTool):
         "前置：已在推荐牛人页；不改变当前职位或筛选条件。只读取当前视口，没有历史排除，重复调用可能重读。"
         "limit 是单批容量，不是用户任务总份数。返回 data.resumes（成功入库及评分摘要）、failures（失败项）、"
         "attempted（卡片尝试数）、stop_reason（本批停止原因），以及 continuation。"
-        "可选 age（16-80整数，max=null 不限上限，至少一端）：在点击候选人卡片进入详情页前先按列表卡片年龄匹配，"
-        "不符合跳过不点击；未设置直接点击。设备插件未确认支持该能力时明确失败不下发，"
+        "职位要求或用户条件含年龄时必须传 age（16-80整数，max=null 不限上限，至少一端）：在点击候选人卡片进入详情页前先按列表卡片年龄匹配，"
+        "不符合跳过不点击；没有年龄条件时不传。该筛选不受会员状态影响。设备插件未确认支持该能力时明确失败不下发，"
         "此时不要去掉 age 继续读取，先告知用户本机暂时无法按年龄筛选。"
-        "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，"
-        "此时年龄改在 boss_filter 传 age，不在本工具传。"
+        "若同次 boss_filter_options 返回的 supported_fields 含 age，年龄改在 boss_filter 传 age，不在本工具传。"
         "no_matching_candidates表示当前条件无匹配，recommendations_boundary表示已到补充推荐区；"
         "下方推荐不作为筛选结果，不读取不入库，此时停止并告知用户。"
         "continuation.available=true 时，tool 和 arguments 给出续筛调用；可按任务剩余数量指定下一批 limit。"
@@ -1916,9 +1922,9 @@ class BossResumeBatchTool(LocalToolProxyTool):
         )
         age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
             None,
-            description="可选：年龄范围筛选（16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
-                "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；未设置则直接点击。"
-                "若同次 boss_filter_options 返回的 supported_fields 含 age，说明该设备经页面滑块设置年龄，此时年龄改在 boss_filter 传 age，不在本工具传",
+            description="年龄条件（职位要求或用户条件含年龄时必须传；16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
+                "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；没有年龄条件时不传。不受会员状态影响。"
+                "若同次 boss_filter_options 返回的 supported_fields 含 age，年龄改在 boss_filter 传 age，不在本工具传",
         )
 
         @field_validator("age")
