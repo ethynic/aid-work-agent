@@ -22,21 +22,180 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urljoin
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
+# ---- 反向隧道验证日志（tlog 同款独立文件，写 log/temp/{topic}.log） ----
+# 背景：qiyeku 走 151/46 反向隧道出口（AID_SCRAPE_PROXY -> socat 18080/18081）时，
+# 隧道常见故障是「SSH 会话活但通道 0 字节」——TCP 可达不代表流量真的走了隧道。
+# 本模块记录两类证据，供人工核对隧道是否真实生效：
+#   1. 启动时出口 IP 对比：直连出口 IP vs 代理出口 IP（不同 = 生效）
+#   2. 抓取期经代理请求的结果流（失败逐条记，成功每 100 条记里程碑）
+# 技能脚本是独立子进程（CWD 可能是 /tmp），故不 import src.core.temp_logger，
+# 自带落盘实现并按脚本位置解析项目根，不可写时回落 /tmp。
+
+_TUNNEL_TOPIC = "qiyeku-tunnel"
+_PROXY_EXIT_URLS = ("https://ifconfig.me/ip", "https://api.ipify.org")
+_tlog_dir: Path = None
+_fetch_stat = {"ok": 0, "fail": 0}
+
+
+def _tlog(topic, message, level="INFO"):
+    """独立子进程版 tlog：绝对路径落盘，失败静默（临时日志不影响主流程）。"""
+    global _tlog_dir
+    try:
+        if _tlog_dir is None:
+            candidates = [Path(__file__).resolve().parents[4] / "log" / "temp",
+                          Path("/tmp") / "log" / "temp"]
+            for cand in candidates:
+                try:
+                    cand.mkdir(parents=True, exist_ok=True)
+                    probe = cand / ".tlog_write_probe"
+                    probe.touch()
+                    probe.unlink()
+                    _tlog_dir = cand
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+        if _tlog_dir is None:
+            return
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {level:<8} | {message}\n"
+        with open(_tlog_dir / f"{topic}.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def mask_proxy(proxy):
+    """去掉代理 URL 中的凭据，仅留 scheme://host:port（日志与摘要安全）。"""
+    return re.sub(r"(://)[^@/]+@", r"\1", proxy or "")
+
+
+def exit_ip(proxy=None, timeout=8):
+    """查询当前出口 IP：传 proxy 走代理出口，否则直连出口。失败返回空串。"""
+    cmd = ["curl", "-s", "-m", str(timeout), "--compressed"]
+    if proxy:
+        cmd += ["-x", proxy]
+    for url in _PROXY_EXIT_URLS:
+        try:
+            r = subprocess.run(cmd + [url], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=timeout + 5)
+            out = (r.stdout or "").strip().splitlines()[0].strip() if r.stdout else ""
+            if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", out):
+                return out
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def verify_proxy_tunnel():
+    """AID_SCRAPE_PROXY 配置时验证反向隧道是否真实生效（出口 IP 对比）。
+
+    判定：代理出口 IP 查得到且 != 直连出口 IP -> 生效；相同或查不到 = 流量
+    没走隧道（隧道断/退化直连）。结果写 tlog（log/temp/qiyeku-tunnel.log）
+    并返回 (ok, 摘要文本)——摘要含日志落盘位置，供 stdout 展示。
+    """
+    proxy = os.environ.get("AID_SCRAPE_PROXY", "").strip()
+    if not proxy:
+        return True, "AID_SCRAPE_PROXY 未配置，qiyeku 走本机直连出口（不记录隧道日志）"
+    direct = exit_ip(None)
+    via = exit_ip(proxy)
+    ok = bool(via) and via != direct
+    if ok:
+        msg = f"tunnel check OK: proxy={mask_proxy(proxy)} 直连出口={direct} 代理出口={via}"
+    elif via == direct and via:
+        msg = (f"tunnel check FAIL: 代理出口与直连出口相同（{via}），流量未走隧道"
+               f" proxy={mask_proxy(proxy)}")
+    else:
+        msg = (f"tunnel check FAIL: 代理出口 IP 查询失败（隧道断/半死），"
+               f"直连出口={direct or 'UNKNOWN'} proxy={mask_proxy(proxy)}")
+    _tlog(_TUNNEL_TOPIC, msg, level="INFO" if ok else "ERROR")
+    log_path = f"{_tlog_dir}/{_TUNNEL_TOPIC}.log" if _tlog_dir else "(落盘失败)"
+    return ok, msg + f" [log: {log_path}]"
+
+
+def _log_fetch_result(url, proxy, ok, rc, length, dur_s):
+    """抓取期经代理的结果流：失败逐条记 ERROR，成功每 100 条记里程碑。"""
+    masked = mask_proxy(proxy)
+    if not ok:
+        _fetch_stat["fail"] += 1
+        _tlog(_TUNNEL_TOPIC,
+              f"proxy fetch FAIL {url} via {masked} rc={rc} len={length} {dur_s:.1f}s",
+              level="ERROR")
+        return
+    _fetch_stat["ok"] += 1
+    if _fetch_stat["ok"] % 100 == 0:
+        _tlog(_TUNNEL_TOPIC,
+              f"proxy fetch x100 milestone: ok={_fetch_stat['ok']} fail={_fetch_stat['fail']} "
+              f"via {masked}（最近 100 条内隧道持续可用）")
+
 
 def fetch(url, timeout=15):
-    """curl 抓取（Windows 环境无 requests，用 curl 最稳；反爬页快速超时）。"""
+    """curl 抓取（Windows 环境无 requests，用 curl 最稳；反爬页快速超时）。
+
+    环境变量 AID_SCRAPE_PROXY 非空时走该代理出口（如 http://user:pass@host:port），
+    用于机房 IP 被名录站限流时切换住宅代理出口——部署层配环境变量即可，脚本零改动
+    （workbuddy 2026-12-04 实测桌面网络 24 并发可扛，机房 IP 是反爬差距的根源）。
+    经代理的请求结果流写 tlog（qiyeku-tunnel 主题），验证反向隧道真实生效。
+    """
+    cmd = ["curl", "-s", "-m", str(timeout), "--compressed", "-A", UA,
+           "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+           "-H", "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
+           "-H", "Referer: https://www.qiyeku.cn/huangye/",
+           "-L", url]
+    proxy = os.environ.get("AID_SCRAPE_PROXY", "").strip()
+    if proxy:
+        cmd[1:1] = ["-x", proxy]
+    started = time.time()
     r = subprocess.run(
-        ["curl", "-s", "-m", str(timeout), "--compressed", "-A", UA,
-         "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-         "-H", "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
-         "-H", "Referer: https://www.qiyeku.cn/huangye/",
-         "-L", url],
+        cmd,
         capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return r.stdout if r.returncode == 0 else ""
+    out = r.stdout if r.returncode == 0 else ""
+    if proxy:
+        _log_fetch_result(url, proxy, bool(out) and len(out) >= 1000,
+                          r.returncode, len(out or ""), time.time() - started)
+    return out
+
+
+class AdaptiveGate:
+    """反爬自适应降速门：连续失败（空页/000/5xx）时插入递增休眠，缓解机房 IP 限流。
+
+    用法（串行循环或并发 worker 内均可，线程安全靠 GIL 的计数原子性）：
+        gate = AdaptiveGate()
+        html = fetch(url)
+        if len(html) < 1000:
+            gate.on_fail()   # 触发时内部 sleep 并打印提示
+        else:
+            gate.on_ok()     # 成功后逐级恢复
+    """
+
+    def __init__(self, threshold=5, base_sleep=10.0, max_sleep=60.0):
+        self.threshold = max(1, threshold)
+        self.base_sleep = base_sleep
+        self.max_sleep = max_sleep
+        self._consec_fail = 0
+        self._level = 0
+
+    def on_fail(self):
+        """记录一次失败；连续失败达到 threshold 时按 level 指数休眠（10/20/40/60s 封顶）。"""
+        self._consec_fail += 1
+        if self._consec_fail >= self.threshold:
+            self._level = min(self._level + 1, 4)
+            self._consec_fail = 0
+            sleep_s = min(self.base_sleep * (2 ** (self._level - 1)), self.max_sleep)
+            print(f"[adaptive] 连续反爬触发降速，休眠 {sleep_s:.0f}s（level={self._level}，"
+                  f"持续恶化请换数据源或配 AID_SCRAPE_PROXY 出口）", flush=True)
+            time.sleep(sleep_s)
+            return sleep_s
+        return 0.0
+
+    def on_ok(self):
+        """成功一次：清零连败计数，并逐级恢复降速档位。"""
+        self._consec_fail = 0
+        if self._level > 0:
+            self._level -= 1
 
 
 def parse_list(html, base_url="https://www.qiyeku.cn"):
@@ -120,6 +279,9 @@ def main():
     ap.add_argument("--max-pages", type=int, default=1, help="列表页抓多少页")
     args = ap.parse_args()
 
+    # 反向隧道生效验证：出口 IP 对比，未生效立即暴露而非等抓取全败才排查
+    _tunnel_ok, _tunnel_msg = verify_proxy_tunnel()
+    print("[proxy] " + _tunnel_msg)
     os.makedirs(args.out_dir, exist_ok=True)
     details = []
 

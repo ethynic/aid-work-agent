@@ -15,7 +15,7 @@ description: >
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.2.3
+version: 1.3.0
 requires_tools: [web_search, web_fetch]
 init_script: lead_scout_db.py
 metadata:
@@ -98,6 +98,8 @@ metadata:
 11. **数据库零依赖**：本技能不建表、不连库；需要身份的只有 campaign 目录解析（`AID_TENANT_ID`）。
 12. **禁止猜测任何文件路径**。campaign 实际落盘路径以 `contact_pack.py init` 输出与目录列表为准，不凭记忆拼路径。
 13. **只挖手机号（加微信/发短信场景）时，中国法人/高管手机走「同页姓名一致闭环」**：名录/黄页详情页同一页面同时显示「联系人姓名+手机」与「法定代表人（或高管职位）同姓名」，姓名一致才算证明归属，才可标 `verified=true` 入库；仅显示「联系人+电话」而无法人/高管身份的，不能证明归属，一律不入库（宁慢勿滥）。方法与 evidence 模板见 `references/cn-directory-mobile-playbook.md`，导入用 `scripts/import_closed_loop.py`。
+14. **CN 手机号场景，名录直抓优先于搜索引擎（企业清单环节的第一条命令）**：目标市场 CN 且只挖 mobile 时，第 3 步「找企业清单」直接用 `qy_pipeline.py --city <省> --industry <行业> --target N` 一条命令跑完（站点发现 → 并发抓取 → 闭环 → 导入全在脚本内部，抓取循环零 LLM 参与）。**禁止**先跑大规模搜索引擎批查询再转名录——2026-12-08 生产 trace（tr_runner_2197f04b844549668ec2fcbdca837f85）实证：36 条搜索 18 败白烧 7 分钟才转名录，全程 28 分钟仅出 19 条。搜索引擎只在名录源打不开/目标品类确实不在名录时兜底，且批查询必须带运行预算（见检索纪律）。脚本匹配不到省/行业会打印候选名并以 exit 3 退出——**用候选里的准确名称重发同一命令**，禁止盲试 URL 编码。
+15. **达标即停，不自行扩量**：brief 里的目标数量 N 就是抓取脚本的 `--target`（可上浮至 ≤2N 覆盖预排除与无效页，禁止不传 target 跑全量）；达标立刻导入、汇报、收工。2026-12-08 生产 trace 实证：用户要 3 家挖到 19 家才收工，多花的 15 分钟与 3.5M tokens 全是浪费。扩量必须用户明确提出后再重发同一命令（断点续跑，已抓不浪费）。
 
 ## 输出契约：Contact Pack v1（先读）
 
@@ -126,7 +128,7 @@ metadata:
 
 - **一次停等覆盖整批**：`queries.txt` 每行一条纯文本 query；scrape 复用 `leads.csv`。结果只落盘，对话里只回一行 `[batch] ...` 摘要。搜索批量加 `--workers 2`（默认串行，8 条 query 串行约 3 分钟；worker 上限 3，名录/官网会限流不宜更高）。
 - **批量搜索的风控节奏（2026-12-08 定版）**：search 模式默认启用**任务级出口分片**——按 `WEBSEARCH_BAIDU_PROXY` 把任务序号轮转到各代理出口（web_search.py 的轮换 cursor 是进程级的，批量脚本不做分片时每个任务的第一发 baidu 都会打向同一出口）；同一出口相邻任务至少间隔 `--exit-delay`（默认 10s）。单次命令有 `--max-runtime`（默认 540s）运行预算，到点优雅停下，摘要行 `remaining=N` 表示未跑完——**重发同一命令即可断点续跑**（已 ok 的自动跳过），不要把大批查询硬塞进一条命令。
-- **禁止手搓抓取循环**：不得用 `python3 -c` / urllib 内联脚本替代批量脚本逐站抓取——2026-12-04 agent2 trace（tr_runner_e50fd301）实证该模式 59 轮迭代仅出 3 家，且易触碰租户存储/源码目录防护。CN 名录挖手机一律走 `multi_source_crawl.py` / `import_closed_loop.py`。
+- **禁止手搓抓取循环**：不得用 `python3 -c` / heredoc / urllib / curl 内联脚本替代批量脚本逐站抓取——2026-12-04 agent2 trace（tr_runner_e50fd301）实证该模式 59 轮迭代仅出 3 家；2026-12-08 生产 trace（tr_runner_2197f04b844549668ec2fcbdca837f85）再次复犯（heredoc python 盲试 10 种列表页 URL 编码 + 串行 curl，25 分钟仅出十余条）。CN 名录挖手机一律走 `qy_pipeline.py`（首选，一条命令全链）/ `multi_source_crawl.py` / `import_closed_loop.py`，列表页发现、URL 编码、分页规律全部交给脚本，LLM 不在循环里试错。
 - **批量护栏**：停等一次，最多催一次；重查合并成一批、最多 2 轮；失败站合并一个降级批次、只降级 1 次；仍失败标 `blocked` / `needs_manual` 如实上报。
 - 宿主 `WebSearch` / `WebFetch` 豁免仅限整个 campaign 累计查询 ≤3 条，或单页人工核对。
 - **同一 URL 只抓一次**：负责人、邮箱、电话共用一份 `evidence/probe/<company>.json`。
@@ -195,7 +197,7 @@ python scripts/contact_pack.py upsert-lead --campaign <campaign> --data leads_ba
 - **层 2（搜索引擎按人名）**：拿到姓名后，把 `<公司名> + <姓名> + 联系方式词` 合并成一批 query 检索；可命中官网新闻稿、行业媒体报道、展会名录、公开 PDF、公开职业页署名。**只认公开商业信息**，命中人名的电话/邮箱必须有原文摘录与 URL，能证明是该人的才挂到该联系人。
 - **层 3（企业信息站）**：企查查/天眼查/爱企查/企信通等公开详情页的「主要人员 / 联系人 / 企业邮箱 / 联系电话」，只取公开可见内容，不绕过登录墙。这类站点常给的是企业总机或通用邮箱 → 标注 `directory` + `medium`，如实写成「企业总机/公开联系窗口」，**不得当成该人本人直线**。
 - **层 3b（中国名录/黄页站闭环挖法人手机）**：目标市场 CN 且只挖 `mobile`（加微信/发短信场景）时，优先走 `references/cn-directory-mobile-playbook.md` 的「同页姓名一致闭环」法——qiyeku.cn / b2b168.com / yunhuangye.com / likuso.com 等名录黄页详情页**同一页面**同时给出「联系人姓名+手机」与「法定代表人（或高管职位）同姓名」，姓名一致才证明归属（2026-12-04 放宽：联系人≠法人姓名时照常入库，身份如实标「联系人」不冒认法人，见 playbook 判定规则节）。三种闭环模式：A 商铺页「联系人=法定代表人同名」；B 黄页页「法人：X 电话：Y」且在线联系同号；C 高管职位（总经理/董事长/厂长/执行董事）+姓名。闭环通过才入库（`verified=true`、`confidence=high`、`source=directory`），逐批用 `import_closed_loop.py` 幂等导入；仅「联系人+电话」无身份字段的一律不入库。
-  - **批量扩量（数十~数千家/轮，CN mobile 默认首选）**：走 `references/bulk-multi-source-playbook.md` —— 用 `multi_source_crawl.py` 按列表页批量闭环（b2b168 省-市-行业黄页为主、qiyeku 黄页为辅），`hourly_b2b_crawl.py` 每小时双通道轮转执行；搜索发现的详情 URL 用 `b2b_urls_import.py` / `qy_import_fresh.py` 直导。批量参数：`--workers 8~24`（workbuddy 2026-12-04 实测 qiyeku 详情页 24 并发可扛）、`--target N` 达标即停、`--exclude-values` 传 `lead_scout_db.py known-values --channel call --out <绝对路径>` 导出的已库号码（抓取前预排除，重跑不浪费抓取）。出现无「法人」字段模板页 = 该源被限流信号，换数据源不硬刷。来源站清单与反爬纪律见 `references/search-engine-map.md`「中国名录/黄页批量来源站」节。
+  - **批量扩量（数十~数千家/轮，CN mobile 默认首选）**：走 `references/bulk-multi-source-playbook.md` —— **qiyeku 源首选 `qy_pipeline.py`（关键词一条命令全链：`--city 上海 --industry 房地产 --target N --workers 8`）**；跨来源或已有列表页 URL 时用 `multi_source_crawl.py` 批量闭环（b2b168 省-市-行业黄页为主、qiyeku 黄页为辅），`hourly_b2b_crawl.py` 每小时双通道轮转执行；搜索发现的详情 URL 用 `b2b_urls_import.py` / `qy_import_fresh.py` 直导。批量参数：`--workers 8~24`（workbuddy 2026-12-04 实测 qiyeku 详情页 24 并发可扛）、`--target N` 达标即停（铁律 15）、`--exclude-values` 传 `lead_scout_db.py known-values --channel call --out <绝对路径>` 导出的已库号码（抓取前预排除，重跑不浪费抓取）。出现无「法人」字段模板页 = 该源被限流信号——脚本已内置自适应降速（AdaptiveGate 指数休眠），持续恶化时换数据源不硬刷；机房 IP 被名录站限流可配环境变量 `AID_SCRAPE_PROXY`（住宅代理/反向隧道出口，脚本层零改动，配了即生效；脚本启动自动做出口 IP 对比验证——代理出口≠直连出口才算生效——并记录经代理结果流到 `log/temp/qiyeku-tunnel.log`，隧道断/半死会话活但通道 0 字节的形态靠它识别）。来源站清单与反爬纪律见 `references/search-engine-map.md`「中国名录/黄页批量来源站」节。
 - **层 4（回官网深挖）**：带姓名回官网找新闻稿署名、团队页深层路径、招聘 JD 联系人、产品手册 PDF、展会名录、`email_deobfuscate.py` 反混淆还原。这是「带着人去找」，与层 1 的广撒网不同。
 - **仍未命中**：写 1 条 `name=公开联系方式`、`role_level=unknown`，挂官网明示的通用邮箱/总机；或保留已找到的姓名但联系方式留空。**绝不编造，手机号一律不推断。**
 
@@ -256,8 +258,9 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 | `multi_source_crawl.py` | ★ 多来源批量闭环抓取（b2b168 + qiyeku + likuso 列表页→详情页→自动导入，done.txt 断点去重） |
 | `hourly_b2b_crawl.py` | ★ 每小时双通道执行器（b2b168+qiyeku 轮转、自动递增 rotate、供定时任务调用；campaign 解析同租户存储规则） |
 | `b2b_urls_import.py` | ★ qiyeku b2b 商铺页 URL 批量导入（搜索通道，断点去重） |
-| `qy_import_fresh.py` | ★ 绕过 done.txt 的 qiyeku 详情页直导（搜索通道降级用） |
-| `qiyeku_mass_crawl.py` / `qiyeku_crawl.py` | qiyeku 黄页列表批量 / 单页抓取解析（含 m.qiyeku.cn 移动黄页闭环） |
+| `qy_pipeline.py` | ★ qiyeku 一条命令全链（2026-12-09 新增）：`--city/--industry` 中文关键词自动发现省/行业列表页（匹配不到打印候选名单 exit 3，用候选名重发，禁止盲试 URL）→ 并发抓详情（AdaptiveGate 降速、移动黄页优先失败回退桌面页）→ 闭环 → 导入，`--target` 达标即停，末尾 `[pipeline] {...}` summary 一行汇报 |
+| `qy_import_fresh.py` | ★ 绕过 done.txt 的 qiyeku 详情页直导（搜索通道降级用；2026-12-09 升级：--workers 并发 + done_fresh.txt 断点 + 降速自适应 + --exclude-values + --target） |
+| `qiyeku_mass_crawl.py` / `qiyeku_crawl.py` | qiyeku 黄页列表批量 / 单页抓取解析（含 m.qiyeku.cn 移动黄页闭环；fetch 统一支持 `AID_SCRAPE_PROXY` 代理出口与 AdaptiveGate 降速） |
 | `lead_scout_db.py` | ★ 寻客专表落库（init_tables 自启动建表；import-pack 幂等导入 contacts_ready.csv，租户级 dedup_key 跨轮去重；list-companies 已库公司清单供下一轮排除重挖；stats 汇总） |
 
 ## 资源索引
