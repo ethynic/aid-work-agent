@@ -12,7 +12,7 @@ class SessionHistory:
         self.tolerate_read_failure = tolerate_read_failure
         self.runtime_plugin_tool_names = set()
         self.session_kind = session_kind or ("channel" if source_type in {
-            "wecom", "wecom_kf", "feishu", "dingtalk", "channel"} else "web")
+            "wecom", "wecom_kf", "feishu", "dingtalk", "web_c", "channel"} else "web")
 
     def _detect_source_type(self):
         return self.source_type

@@ -127,6 +127,7 @@ export default {
       manual: 'Manual',
     },
     channelLabel: {
+      web_c: 'Website Service',
       wecom: 'WeCom',
       dingtalk: 'DingTalk',
       feishu: 'Feishu',

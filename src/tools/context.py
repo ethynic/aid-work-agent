@@ -12,7 +12,8 @@ from typing import Any, Iterator, Mapping, Optional
 from src.core.request_context import freeze_request_mapping
 
 # 渠道入口 start_record 使用的 source_type 值（与前端 WorkOutcomes channelLabels 对齐）
-_CHANNEL_SOURCE_TYPES = {"wecom", "wecom_kf", "dingtalk", "feishu"}
+# web_c 仅走 Runner 执行链路（无 legacy start_record 入口），此处对齐补齐防未来接入漏判
+_CHANNEL_SOURCE_TYPES = {"wecom", "wecom_kf", "dingtalk", "feishu", "web_c"}
 
 
 @dataclass(frozen=True)

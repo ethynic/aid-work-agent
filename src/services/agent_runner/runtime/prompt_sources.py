@@ -13,6 +13,7 @@ class PromptSources:
         'wecom_kf': '企业微信客服',
         'dingtalk': '钉钉',
         'feishu': '飞书',
+        'web_c': '官网客服',
     }
 
     def __init__(self, *, mode, subagent_config, tenant_id, skill_registry,

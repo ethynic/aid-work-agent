@@ -38,6 +38,7 @@
           <option value="wecom_kf">企微客服</option>
           <option value="dingtalk">钉钉</option>
           <option value="feishu">飞书</option>
+          <option value="web_c">官网客服</option>
         </select>
         <select v-model="timeRange" @change="loadData"
           class="px-3 py-1.5 border border-default rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
@@ -195,6 +196,7 @@ const SOURCE_LABELS: Record<string, string> = {
   wecom_kf: '企微客服',
   dingtalk: '钉钉',
   feishu: '飞书',
+  web_c: '官网客服',
 }
 
 const SOURCE_BADGE_CLASSES: Record<string, string> = {
@@ -203,6 +205,7 @@ const SOURCE_BADGE_CLASSES: Record<string, string> = {
   wecom_kf: 'bg-success-100 text-success-700',
   dingtalk: 'bg-primary-100 text-primary-700',
   feishu: 'bg-warning-100 text-warning-700',
+  web_c: 'bg-info-100 text-info-700',
 }
 
 function sourceLabel(s: string | null): string {

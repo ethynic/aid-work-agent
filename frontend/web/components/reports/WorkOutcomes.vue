@@ -288,6 +288,7 @@ const channelLabels = computed<Record<string, string>>(() => ({
   dingtalk: t('reports.outcomes.channelLabel.dingtalk'),
   feishu: t('reports.outcomes.channelLabel.feishu'),
   wecom_kf: t('reports.outcomes.channelLabel.wecom_kf'),
+  web_c: t('reports.outcomes.channelLabel.web_c'),
 }))
 
 function outcomeTypeBadgeClass(type: string): string {

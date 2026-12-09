@@ -272,7 +272,7 @@ async def list_traced_sessions(
     user_id: Optional[str] = Query(None),
     time_range: Optional[str] = Query(None, description="时间范围：1h/24h/7d/30d"),
     status: Optional[str] = Query(None, description="状态筛选：completed/failed/cancelled"),
-    source_type: Optional[str] = Query(None, description="来源筛选：chat/wecom/wecom_kf/dingtalk/feishu"),
+    source_type: Optional[str] = Query(None, description="来源筛选：chat/wecom/wecom_kf/dingtalk/feishu/web_c"),
     search: Optional[str] = Query(None, description="搜索会话ID"),
 ):
     """获取有追踪数据的会话列表"""
@@ -655,7 +655,7 @@ async def get_trace_detail(
             )
 
             # 渠道来源时，跨库补充 channel_sessions 业务信息（失败不影响 trace 返回）
-            if trace.source_type in ('wecom', 'wecom_kf', 'dingtalk', 'feishu'):
+            if trace.source_type in ('wecom', 'wecom_kf', 'dingtalk', 'feishu', 'web_c'):
                 try:
                     from src.db.database import get_db_connection
                     with get_db_connection() as biz_cur:
