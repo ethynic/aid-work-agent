@@ -24,7 +24,11 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from pydantic import ValidationError
 
 from src.config.settings import settings
+from src.core.agent_engine.contracts import CheckpointFailure
 from src.local_tools import repository, resume_continuation as continuation
+from src.services.agent_runner.contracts import canonical_json
+from src.services.agent_runner.local_invocations import LocalPhase
+from src.services.agent_runner.resume_next_proof import continuation_arguments
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, sync_plugin_manifests
 from src.local_tools.proxy_tool import (
     BossCardAgeRangeInput,
@@ -293,6 +297,64 @@ async def test_prepare_next_without_parent_age_has_no_age(monkeypatch):
     result, failure = await continuation.prepare_next(next_kwargs(age={"max": 40}))
     assert failure is None
     assert "age" not in result
+
+
+# ---------- 恢复/识别前证明：与派发同一口径继承 age ----------
+
+PROOF_ROW = {"runner_id": "runner", "tenant_id": "tenant", "user_id": "user", "session_id": "session",
+             "source": "chat", "session_kind": "web"}
+NEXT_REQUEST_PHASE = LocalPhase("exec", "call", "resume.next.request", 0)
+MAIN_PHASE = LocalPhase("exec", "call", "main", 0)
+
+
+async def _dispatched_next(monkeypatch, parent_arguments):
+    """按派发口径（prepare_next）得到续筛参数，还原设备读完后证明读取的执行节点。"""
+    monkeypatch.setattr(repository, "list_resume_next_attempts", lambda *a, **k: [])
+    monkeypatch.setattr(repository, "get_invocation", lambda *a: parent(arguments_json=parent_arguments))
+    dispatched, failure = await continuation.prepare_next(next_kwargs())
+    assert failure is None
+    intent = {"continue_from": PARENT, "limit": 3}
+    public = {key: value for key, value in dispatched.items() if not key.startswith("_")}
+    node = {"identity": {key: PROOF_ROW[key] for key in ("tenant_id", "user_id", "session_id", "source", "session_kind")},
+            "execution_id": "exec", "resources": {
+                "local_domain_phases": {NEXT_REQUEST_PHASE.key("runner"): {
+                    "runner_id": "runner", "execution_id": "exec", "tool_call_id": "call",
+                    "branch": NEXT_REQUEST_PHASE.branch, "ordinal": 0, "phase": "completed", "request": intent,
+                    "intent_digest": hashlib.sha256(canonical_json(intent).encode()).hexdigest(),
+                    "result": {key: value for key, value in dispatched.items()
+                               if not key.startswith("_") or key.startswith("_resume_")}}},
+                "local_invocations": {MAIN_PHASE.key("runner"): {
+                    "request": {"device_id": "device", "arguments": public},
+                    "invocation_id": "next-current"}}}}
+    return node, public
+
+
+def _prove(node):
+    return continuation_arguments(PROOF_ROW, node, "call", {"continue_from": PARENT, "limit": 3},
+                                  lambda parent_id: repository.get_invocation(parent_id),
+                                  load_attempts=lambda parent: [], current_invocation_id="next-current")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_arguments,has_age", [
+    ({"limit": 3, "age": {"max": 35}}, True), ({"limit": 3}, False)])
+async def test_recovery_proof_matches_dispatched_continuation(monkeypatch, parent_arguments, has_age):
+    """设备读完后、识别计费前的证明（恢复/停稳接续/旧执行收敛共用同一函数）按派发口径
+    复算续筛参数：父批带 age 时派发参数继承 age，证明必须同样带 age 才与派发一致——
+    否则设备已读完却被 LOCAL_RESUME_CONTINUATION_PROOF_INVALID 中断（2026-12-09 生产复测）。"""
+    node, public = await _dispatched_next(monkeypatch, parent_arguments)
+    proven = _prove(node)
+    assert proven == public
+    assert ("age" in proven) is has_age
+
+
+@pytest.mark.asyncio
+async def test_recovery_proof_rejects_changed_inherited_age(monkeypatch):
+    """证明保持严格：保存的续筛参数与父批可信历史的 age 不一致即拒绝。"""
+    node, _ = await _dispatched_next(monkeypatch, {"limit": 3, "age": {"max": 35}})
+    node["resources"]["local_domain_phases"][NEXT_REQUEST_PHASE.key("runner")]["result"]["age"] = {"max": 40}
+    with pytest.raises(CheckpointFailure, match="^LOCAL_RESUME_CONTINUATION_PROOF_INVALID$"):
+        _prove(node)
 
 
 # ---------- 入参校验与模型 schema ----------

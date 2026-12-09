@@ -169,6 +169,19 @@ def error(code, message):
     return {'success': False, 'code': code, 'message': message, 'data': None}
 
 
+def inherited_age(arguments):
+    """续筛沿可信历史继承的年龄条件：只取父调用 arguments_json 的 age（由 BossResumeBatchTool
+    入参校验产生，父调用本身是续筛时其 age 同样源自本轮首批的校验结果），不读模型传入的
+    kwargs（boss_resume_next 不向模型开放该参数）。
+
+    派发（prepare_next）与设备读完后的续筛证明（resume_next_proof.continuation_arguments）
+    必须共用本口径：证明按参数严格比较，两处不一致时设备已读完，任务却被
+    LOCAL_RESUME_CONTINUATION_PROOF_INVALID 中断。
+    """
+    age = arguments.get('age')
+    return {'age': age} if isinstance(age, dict) and age else {}
+
+
 async def prepare_next(kwargs, operation=None):
     intent = {'continue_from': kwargs.get('continue_from'), 'limit': kwargs.get('limit', 3)}
     try:
@@ -226,11 +239,7 @@ async def prepare_next(kwargs, operation=None):
     canonical = {'continue_from': parent_id, 'limit': limit, 'exclude_names': names,
         'expected_job_name': job.strip(), '_resume_expected_device_id': str(parent['device_id']),
         '_resume_history_version': 2}
-    # 年龄筛选只沿可信历史继承：父调用 arguments_json 的 age 由 BossResumeBatchTool 入参校验产生；
-    # 不读模型传入的 kwargs（boss_resume_next 不向模型开放该参数，Provider 静默传入也会被丢弃）。
-    parent_age = arguments.get('age')
-    if isinstance(parent_age, dict) and parent_age:
-        canonical['age'] = parent_age
+    canonical.update(inherited_age(arguments))
     if operation is not None:
         canonical = await operation.owner.complete_phase(branch='resume.next.request', ordinal=operation.ordinal,
             intent=intent, result=canonical)
