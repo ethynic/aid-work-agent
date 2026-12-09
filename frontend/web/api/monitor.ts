@@ -153,11 +153,21 @@ export async function getTraces(params: {
   return res.json()
 }
 
+export interface RunnerSegment {
+  trace_id: string
+  status: string
+  created_at: string | null
+  duration_ms: number
+}
+
 export async function getTraceDetail(traceId: string): Promise<{
   success: boolean
   trace: TraceDetail | null
   spans: SpanDetail[]
   message?: string
+  runner_segments?: RunnerSegment[]
+  runner_status?: string | null
+  runner_attempt?: number | null
 }> {
   const res = await fetch(`${API_BASE}/traces/${encodeURIComponent(traceId)}`, {
     headers: { ...getAuthHeader() },
