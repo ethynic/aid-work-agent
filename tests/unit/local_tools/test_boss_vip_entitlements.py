@@ -143,7 +143,8 @@ def test_job_defaults_preserve_all_dimensions_and_separate_scoring_keywords():
     assert defaults["ordinary"]["filters"] == [{"label": "经验要求", "options": ["在校/应届", "1年以内"]}, {"label": "求职状态", "options": ["离职-随时到岗"]}]
     assert defaults["ordinary"]["salary"] == "15-25K"
     assert defaults["ordinary"]["educations"] == ["本科", "硕士"]
-    assert defaults["vip"] == {"filters": [{"label": "性别", "options": ["男"]}, {"label": "院校", "options": ["985", "211"]}, {"label": "牛人关键词", "options": ["HTML", "MYSQL"]}], "age": {"min": 25, "max": None}, "first_degree_only": True}
+    assert defaults["vip"] == {"filters": [{"label": "性别", "options": ["男"]}, {"label": "院校", "options": ["985", "211"]}, {"label": "牛人关键词", "options": ["HTML", "MYSQL"]}], "first_degree_only": True}
+    assert defaults["age"] == {"min": 25, "max": None}, "年龄单独投影，不归在页面 VIP 筛选默认值里"
     assert "含VIP专享条件" in _job_option_description({"job_requirements": requirements}, 3, 1)
     assert "15-25K" in _job_option_description({"job_requirements": requirements}, 3, 1)
     assert _job_filter_defaults({"experience": "3-5年", "salary": "50K以上"})["ordinary"] == {"filters": [{"label": "经验要求", "options": ["3-5年"]}], "salary": "50K以上"}

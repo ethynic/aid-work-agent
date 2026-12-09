@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -27,11 +28,14 @@ from src.local_tools import repository, resume_continuation as continuation
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, sync_plugin_manifests
 from src.local_tools.proxy_tool import (
     BossCardAgeRangeInput,
+    BossFilterOptionsTool,
     BossFilterTool,
+    BossJobsListTool,
     BossResumeBatchTool,
     BossResumeNextTool,
     LocalToolProxyTool,
     _device_declares_card_age_filter,
+    _job_filter_defaults,
 )
 
 pytestmark = pytest.mark.unit
@@ -179,10 +183,68 @@ async def test_age_without_declaration_fails_without_dispatch(tool_cls, monkeypa
         result = await tool_cls()._dispatch_and_wait("t", "u", "s", {"id": "d"}, {"age": {"min": 25}}, None)
     assert result["code"] == "FILTER_CAPABILITY_REQUIRED"
     assert result["effect"] == "none"
-    assert "不支持在读取时按年龄筛选" in result["message"]
+    assert "未能确认 BOSS 插件支持在读取时按年龄筛选" in result["message"]
     assert "未读取候选人" in result["message"]
-    assert "boss_filter" in result["message"]
+    # 不得引导「去掉 age 继续读取」（会读入范围外候选人并计费，续筛还会继承「无年龄」）；
+    # 只有点明探查 supported_fields 含 age 的页面滑块设备才指向 boss_filter。
+    assert "可去掉 age" not in result["message"]
+    assert "不要去掉 age 继续读取" in result["message"]
+    assert "supported_fields 含 age" in result["message"] and "boss_filter" in result["message"]
     dispatched.assert_not_awaited()
+
+
+def test_tool_descriptions_do_not_tell_model_to_drop_age():
+    """工具描述与 age 入参说明同样不引导去掉 age 继续。"""
+    for text in (BossResumeBatchTool.description, BossResumeBatchTool.InputModel.model_fields["age"].description):
+        assert "可去掉 age" not in text
+
+
+# ---------- 年龄条件必须生效：不归在页面 VIP 筛选、不受会员状态影响 ----------
+
+def test_job_age_default_is_projected_outside_vip_page_filters():
+    """职位库把年龄归在 vip_filters；投影给模型时年龄单独成项，不随 VIP 页面筛选默认值取舍。"""
+    defaults = _job_filter_defaults({"vip_filters": {"age": {"max": 38}, "gender": "女"}})
+    assert defaults["age"] == {"max": 38}
+    assert defaults["vip"] == {"filters": [{"label": "性别", "options": ["女"]}]}
+    assert "age" not in _job_filter_defaults({"vip_filters": {"gender": "女"}})
+    assert "age" not in _job_filter_defaults(None)
+
+
+def test_tool_descriptions_make_age_mandatory_and_independent_of_membership():
+    """2026-12-09 生产：探查把会员报成未知 → VIP 分组不可用 → 模型把职位年龄要求当 VIP 页面筛选丢弃，
+    且对用户说“年龄滑块没法用”。工具描述须写明年龄条件必须生效、与会员状态无关，且不再提页面滑块。"""
+    batch_age = BossResumeBatchTool.InputModel.model_fields["age"].description
+    assert "含年龄时必须传" in BossResumeBatchTool.description and "含年龄时必须传" in batch_age
+    assert "不受会员状态影响" in BossResumeBatchTool.description and "不受会员状态影响" in batch_age
+    assert "与会员状态无关" in BossFilterTool.description
+    assert "不受会员状态影响" in BossFilterOptionsTool.description
+    assert "不受会员状态影响" in BossJobsListTool.description
+    model_facing = (BossResumeBatchTool.description, batch_age, BossResumeNextTool.description,
+                    BossFilterTool.description, BossFilterTool.InputModel.model_fields["age"].description,
+                    BossFilterOptionsTool.description, BossJobsListTool.description)
+    assert all("滑块" not in text for text in model_facing), "面向模型的描述不再出现“页面滑块”"
+
+
+def test_operator_prompt_routes_age_regardless_of_membership():
+    """提示词是模型执行筛选的首要依据：年龄不进 boss_filter 的页面筛选映射与忽略范围，
+    按探查能力传给 boss_resume_batch（或旧插件的 boss_filter）。"""
+    prompt = (Path(__file__).resolve().parents[3] / "subagents" / "recruiting-operator" / "SUBAGENT.md").read_text(encoding="utf-8")
+    assert "年龄条件必须生效" in prompt
+    assert "不受会员状态影响" in prompt
+    assert "首批 boss_resume_batch 传 age" in prompt and "含 age 时才在 boss_filter 传 age" in prompt
+    assert "年龄范围用 age" not in prompt, "年龄不再写成 boss_filter 的页面筛选参数"
+
+
+@pytest.mark.asyncio
+async def test_explicit_null_min_dropped_before_dispatch(monkeypatch):
+    """{"min": null, "max": 40} 合法且下发为 {"max": 40}：插件侧 age.min 不接受 null。"""
+    args = BossResumeBatchTool.InputModel(**{"limit": 3, "age": {"min": None, "max": 40}}).model_dump()
+    dispatched = AsyncMock(return_value={"success": True})
+    with patch("src.local_tools.proxy_tool._device_declares_card_age_filter", return_value=True), \
+            patch.object(LocalToolProxyTool, "_dispatch_and_wait", new=dispatched):
+        result = await BossResumeBatchTool()._dispatch_and_wait("t", "u", "s", {"id": "d"}, args, None)
+    assert result["success"] is True
+    assert dispatched.await_args.args[4] == {"limit": 3, "age": {"max": 40}}
 
 
 @pytest.mark.asyncio
@@ -242,10 +304,13 @@ def test_batch_input_model_validates_and_normalizes_age():
     assert unlimited.model_dump()["age"] == {"min": 25, "max": None}
     upper_only = BossResumeBatchTool.InputModel(**{"age": {"max": None}})
     assert upper_only.model_dump()["age"] == {"max": None}, "exclude_unset 只保留显式提供的一端"
+    # 显式 min=null 等同于不传：校验放行，下发前去掉 min（插件侧 age.min 不接受 null）
+    explicit_null_min = BossResumeBatchTool.InputModel(**{"age": {"min": None, "max": 40}})
+    assert explicit_null_min.model_dump()["age"] == {"max": 40}
     assert BossCardAgeRangeInput(**{"min": 16, "max": 80}).model_dump() == {"min": 16, "max": 80}
     for bad in [{"age": {}}, {"age": {"min": 15}}, {"age": {"min": 81}}, {"age": {"max": 90}},
-                {"age": {"min": 40, "max": 30}}, {"age": {"min": None}}, {"age": {"min": "25"}},
-                {"age": {"min": 25.5}}, {"age": {"extra": 1}}]:
+                {"age": {"min": 40, "max": 30}}, {"age": {"min": None}}, {"age": {"min": None, "max": None}},
+                {"age": {"min": "25"}}, {"age": {"min": 25.5}}, {"age": {"extra": 1}}]:
         with pytest.raises(ValidationError):
             BossResumeBatchTool.InputModel(**bad)
 

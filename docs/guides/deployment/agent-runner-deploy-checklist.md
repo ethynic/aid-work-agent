@@ -72,6 +72,19 @@ runner-monitor(只读 Runner 状态、写告警/通知/扫描状态, 无HTTP)
   三个变量可在 `.env` 追加（条目格式参考 `deploy/env.sim.example`，形如
   `AGENT_RUNNER_NETWORK=aid-network2`）或命令行 `AGENT_RUNNER_NETWORK=... docker compose ...` 注入。
 
+- 签名插件清单验签（应用读取，非 compose 插值）：主 API 在设备心跳时验签插件清单，Runner 据此做能力门禁与插件工具接入，信任文件由 `AGENT_RUNNER_PLUGIN_TRUST_ROOTS` 指定。空值时只有 `aid-network2`（agent2）回退到仓库内的验收公钥；生产与 agent3 必须在服务器 `.env` 显式配置，否则依赖已验签清单的能力门禁（如 `boss_resume_batch` 的 `age`）对任何插件版本都拒绝：
+
+  ```dotenv
+  AGENT_RUNNER_PLUGIN_TRUST_ROOTS=/app/configs/runtime-plugin-trust/acceptance-roots.json
+  ```
+
+  修改 `.env` 后用 `agent_update.sh recreate` 重建容器才生效（`docker restart` 不重读 env），设备下一次心跳后清单投影写入。核对方法（只读）：
+
+  ```sql
+  SELECT count(*) FILTER (WHERE capabilities_json->'_verified_plugin_manifests' ? 'boss-recruiting')
+  FROM local_tool_devices;
+  ```
+
 ## 1. 前置检查（不启动任何容器）
 
 ### ① 迁移前置：db_update 已含全部 AgentRunner 增量块（assert_schema 只断言不建表）
