@@ -124,19 +124,42 @@ def _runner_row(runner_id):
         return dict(row) if row else None
 
 
+def _read_send_invocations(cursor, tenant_id, runner_id, *, reply=None):
+    reply_filter = ("AND arguments_json->>'session'=%s AND arguments_json->>'text'=%s "
+                    "AND state IN ('succeeded','unknown')" if reply is not None else "")
+    cursor.execute(
+        f'''SELECT * FROM local_tool_invocations
+           WHERE tenant_id=%s AND business_kind='agent_runner'
+             AND business_ref->>'runner_id'=%s
+             AND provider_key='wecom' {reply_filter} ORDER BY created_at,id''',
+        (tenant_id, runner_id, *(reply or ())))
+    return [observed_invocation(dict(row)) for row in cursor.fetchall() if invocation_role(row) in SEND_OPERATIONS]
+
+
 def _send_invocation_rows(tenant_id, runner_id):
     """本 runner 的企微发送调用事实（business_kind='agent_runner' 原回执）。"""
     from src.db.database import get_db_connection
 
     with get_db_connection() as conn:
+        return _read_send_invocations(conn.cursor(), tenant_id, runner_id)
+
+
+def confirmed_duplicate_reply(tenant_id, runner_id, session, text):
+    """Return the confirmed original send and optional scoped readback evidence."""
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            '''SELECT * FROM local_tool_invocations
-               WHERE tenant_id=%s AND business_kind='agent_runner'
-                 AND business_ref->>'runner_id'=%s
-                 AND provider_key='wecom' ORDER BY created_at,id''',
-            (tenant_id, runner_id))
-        return [observed_invocation(dict(row)) for row in cursor.fetchall() if invocation_role(row) in SEND_OPERATIONS]
+        candidates = _read_send_invocations(cursor, tenant_id, runner_id, reply=(session, text))
+        confirmed, unprovable = classify_send_facts(row for row in candidates if invocation_role(row) == SEND_TEXT)
+        if confirmed:
+            return confirmed[0], None
+        for sent in unprovable:
+            if sent['state'] == 'unknown':
+                status, detail = proxy_send_recovery._status_receipt(cursor, sent)
+                if status == 'confirmed':
+                    return sent, detail
+    return None, None
 
 
 def previous_confirmed_outbound_in_tx(db, item, generation):

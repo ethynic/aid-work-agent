@@ -11,7 +11,8 @@ import pytest
 from src.db.database import get_db_connection
 from src.local_tools import api as runtime, proxy_tool
 from src.scheduler.manager import ScheduledTaskManager
-from src.wecom_conversation import proxy_api, proxy_monitor, proxy_settlement, proxy_tasks
+from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_settlement, proxy_tasks
+from tests.fixtures.runtime_plugin_registry import signed_registry
 
 from .test_proxy_settlement import _end_json, _insert_runner, _insert_send
 from .test_proxy_tasks_service import ACCOUNT, USER, _baseline, _create, _locator, _register
@@ -43,6 +44,100 @@ def _batches(group, task):
 
 async def _empty_claim(auth):
     return not (await runtime.runtime_claim(wait=0, parallel_only=True, device=auth)).get('invocation_id')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode,proof', [
+    ('parallel', 'valid'), ('parallel', 'empty'), ('parallel', 'truncated'),
+    ('parallel', 'wrong_boundary'), ('parallel', 'old_plugin'), ('serial', 'valid'),
+])
+async def test_signed_monitor_recent_context_freezes_first_page_and_skips_extra_device_read(
+        scheduled, monkeypatch, tmp_path, mode, proof):
+    from src.config.settings import settings
+    from src.local_tools.plugin_manifests import sync_plugin_manifests
+
+    group, auth = scheduled
+    locator = _locator(3)
+    task = _start_parallel_monitor(scheduled, [locator])
+    supports_context = proof != 'old_plugin'
+    if supports_context:
+        tool = 'wecom_read_sessions'
+        manifest = signed_registry(tmp_path, provider='wecom')({
+            'name': tool, 'description': 'Synthetic trusted monitor',
+            'inputSchema': {'type': 'object', 'properties': {'include_recent_context': {'type': 'boolean'}}},
+            'annotations': {'readOnlyHint': True},
+        }, operations={tool: {'role': 'read_many', 'version': 1}})
+        reported = {**auth['capabilities_json'], 'declared_tools': {'wecom': [tool]},
+                    'plugin_manifest_digests': {'wecom': manifest['envelope']['manifest_digest']}}
+        trust = str(tmp_path / 'trust-roots.json')
+        capabilities, missing = sync_plugin_manifests(trust, group[1], reported, None, {'wecom': manifest})
+        assert not missing
+        monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+        auth['capabilities_json'] = capabilities
+    if mode == 'serial':
+        auth['capabilities_json'].pop('parallel_tools', None)
+    _execute('UPDATE local_tool_devices SET capabilities_json=%s::jsonb WHERE id=%s',
+             (json.dumps(auth['capabilities_json']), group[1]))
+
+    async def serial_claim():
+        async with asyncio.timeout(5):
+            while not (invocation := await _claim_device(auth)):
+                await asyncio.sleep(.01)
+            await _started(auth, invocation)
+            return invocation
+
+    async def result(invocation, msg_id, cursor, has_more, recent):
+        await _result(auth, invocation, success=True, code='OK', effect='none', data={
+            'self_user_id': ACCOUNT, 'source_generation': _baseline()['generation'],
+            'cursor': cursor, 'has_more': has_more, 'history_truncated': proof == 'truncated',
+            'sessions': [{'session': locator, 'messages': [{'msg_id': msg_id, 'side': 'peer', 'text': 'inbound'}],
+                          'recent_context': recent}],
+        })
+
+    first_recent = {'complete': True, 'before_msg_id': 100 if proof == 'wrong_boundary' else 101,
+                    'messages': [] if proof == 'empty' else [{'msg_id': 90, 'side': 'peer', 'text': 'first prefix'}]}
+    if mode == 'parallel':
+        await proxy_monitor.run_tick(group)
+        first = await _claim_parallel_monitor(auth)
+        assert first['arguments'].get('include_recent_context', False) == supports_context
+        await result(first, 101, 'wb1.p23first', True, first_recent)
+        assert await proxy_monitor.run_tick(group) is False
+        await proxy_monitor.run_tick(group)
+        second = await _claim_parallel_monitor(auth)
+        assert second['arguments']['cursor'] == 'wb1.p23first'
+        assert 'include_recent_context' not in second['arguments']
+        await result(second, 102, 'wb1.p23last', False, {'complete': True, 'before_msg_id': 102, 'messages': [
+            {'msg_id': 99, 'side': 'peer', 'text': 'replacement prefix'}]})
+        assert await proxy_monitor.run_tick(group) is True
+    else:
+        monitor = asyncio.create_task(proxy_monitor.run_tick(group))
+        try:
+            first = await serial_claim()
+            assert first['arguments']['include_recent_context'] is True
+            await result(first, 101, 'wb1.p23last', False, first_recent)
+            assert await asyncio.wait_for(monitor, timeout=5) is True
+        finally:
+            if not monitor.done():
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+
+    batch, = _batches(group, task)
+    snapshot = batch['input_snapshot']
+    assert [item['msg_id'] for item in snapshot['messages']] == ([101, 102] if mode == 'parallel' else [101])
+    assert snapshot['read_range']['end_cursor'] == 'wb1.p23last'
+    assert all(item['msg_id'] != 90 for item in snapshot['timeline'])
+    reuse = proof in ('valid', 'empty')
+    assert snapshot.get('recent_context') == (first_recent if reuse else None)
+    fallback = AsyncMock(return_value=[{'msg_id': 92, 'side': 'peer', 'text': 'legacy fallback'}])
+    monkeypatch.setattr(proxy_dispatcher, '_fetch_recent_context', fallback)
+    text = await proxy_dispatcher._resolve_submit_text(batch, auth)
+    assert ('first prefix' in text) == (proof == 'valid')
+    assert 'replacement prefix' not in text
+    assert ('legacy fallback' in text) is not reuse
+    assert fallback.await_count == (0 if reuse else 1)
+    reloaded, = _batches(group, task)
+    assert await proxy_dispatcher._resolve_submit_text(reloaded, auth) == text
+    assert fallback.await_count == (0 if reuse else 1)
 
 
 @pytest.mark.asyncio

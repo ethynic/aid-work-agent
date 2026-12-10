@@ -18,7 +18,8 @@ from src.session_tasks.constants import SessionTaskError
 
 from . import proxy_tasks, service
 from .operations import (APPLY_SETUP, INSPECT_SETUP, READ_MANY, UPGRADE_MESSAGE, DeviceCall,
-                         enqueue_in_tx, invocation_role, parallel_monitor_in_tx, ready_error)
+                         device_operation_in_tx, enqueue_in_tx, invocation_role, parallel_monitor_in_tx,
+                         ready_error)
 
 router = APIRouter(prefix="/api/wecom-proxy-tasks", tags=["wecom-proxy-tasks"])
 
@@ -119,11 +120,19 @@ async def _task_device(tenant_id, user_id, device_id, required_operations):
     return device, None
 
 
-def _enqueue_monitor_read(tenant_id, user_id, device_id, account, arguments):
+def _monitor_read_arguments(arguments, operation):
+    sessions = arguments['sessions']
+    properties = operation.definition['inputSchema'].get('properties') or {}
+    if (len(sessions) == 1 and sessions[0].startswith('ws1.') and arguments.get('cursor', '').startswith('wb1.')
+            and properties.get('include_recent_context', {}).get('type') == 'boolean'):
+        return {**arguments, 'include_recent_context': True}
+    return arguments
+
+
+def _enqueue_monitor_read(tenant_id, user_id, device_id, account, arguments, *, include_recent_context=False):
     from uuid import uuid4
 
     from src.db.database import get_db_connection
-    from src.local_tools import repository
     from .scheduled_sends import _group_task, group_has_turn_in_tx
 
     group = (tenant_id, device_id, account)
@@ -132,21 +141,27 @@ def _enqueue_monitor_read(tenant_id, user_id, device_id, account, arguments):
         proxy_tasks.lock_device_group_in_tx(cursor, _group_task(group))
         if group_has_turn_in_tx(cursor, group, include_queued=True):
             return None
+        operation = None
+        if include_recent_context:
+            operation = device_operation_in_tx(cursor, tenant_id, user_id, device_id, READ_MANY)
+            arguments = _monitor_read_arguments(arguments, operation)
         cursor.execute('SELECT clock_timestamp()+(%s*interval \'1 second\') AS deadline',
                        (DeviceCall(READ_MANY).timeout_seconds,))
         deadline = cursor.fetchone()['deadline']
         invocation_id = enqueue_in_tx(
             cursor, tenant_id, user_id, device_id, READ_MANY, arguments, None,
             business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
-            deadline_at=deadline)
+            deadline_at=deadline, expected_digest=operation.digest if operation else None)
         conn.commit()
-        return {'id': invocation_id}
+        return {'id': invocation_id, 'include_recent_context': arguments.get('include_recent_context') is True}
 
 
-async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_account=None):
+async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_account=None,
+                              include_recent_context=False):
     """受信监控读取（批量读取只读；与监控循环共用同设备串行占用）。"""
 
     tool = DeviceCall(READ_MANY)
+    context_requested = False
     if monitor_account is None:
         result = await tool._dispatch_and_wait(tenant_id, user_id, None, device, arguments, None)
     else:
@@ -154,16 +169,19 @@ async def _read_sessions_call(tenant_id, user_id, device, arguments, *, monitor_
 
         try:
             invocation = await asyncio.to_thread(_enqueue_monitor_read, tenant_id, user_id,
-                                                 str(device['id']), monitor_account, arguments)
+                                                 str(device['id']), monitor_account, arguments,
+                                                 include_recent_context=include_recent_context)
         except repository.DeviceOperationUnresolved as error:
             return None, _err(409, '设备暂不能开始监控读取，下轮重试', str(error))
         if invocation is None:
             return None, _err(409, '定时消息已到期，监控本轮让位', 'WECOM_SCHEDULED_TURN')
         result = await tool._poll_invocation(invocation, tenant_id, None)
-    return _monitor_read_response(result, for_monitor=monitor_account is not None)
+        context_requested = invocation['include_recent_context']
+    return _monitor_read_response(result, for_monitor=monitor_account is not None,
+                                  context_requested=context_requested)
 
 
-def _monitor_read_response(result, *, for_monitor=False):
+def _monitor_read_response(result, *, for_monitor=False, context_requested=False):
     if not result.get('success'):
         code = result.get('code') or 'PROXY_READ_FAILED'
         if code in _CLIENT_UPGRADE_CODES:
@@ -177,6 +195,10 @@ def _monitor_read_response(result, *, for_monitor=False):
     data = result.get('data')
     if not isinstance(data, dict) or not data.get('self_user_id'):
         return None, _err(409, '本地读取结果不完整，请升级企业微信插件', 'PROXY_READ_INVALID')
+    if not context_requested and isinstance(data.get('sessions'), list) and any(
+            isinstance(row, dict) and 'recent_context' in row for row in data['sessions']):
+        data = {**data, 'sessions': [{key: value for key, value in row.items() if key != 'recent_context'}
+                                    if isinstance(row, dict) else row for row in data['sessions']]}
     return data, None
 
 
@@ -189,6 +211,7 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
     from src.local_tools import repository
     from .proxy_monitor import _read_purpose_in_tx
 
+    scan = scan or {}
     tenant_id, device_id = item['tenant_id'], str(item['device_id'])
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -212,8 +235,10 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
         if _read_purpose_in_tx(cursor, item) != required_purpose:
             return
         repository.lock_operation_admission(cursor, tenant_id)
-        if not repository.lock_active_device(cursor, tenant_id, device_id) or not (
-                parallel_monitor_in_tx(cursor, tenant_id, device_id)):
+        if not repository.lock_active_device(cursor, tenant_id, device_id):
+            return
+        operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
+        if operation is None:
             return
         cursor.execute('''SELECT COUNT(*) AS busy, COALESCE(BOOL_OR(arguments_json->'sessions' = %s::jsonb), FALSE)
                          AS same_session FROM local_tool_invocations
@@ -224,13 +249,15 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
         active = cursor.fetchone()
         if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
             return
+        if purpose == 'inbound' and arguments.get('cursor') and not scan.get('messages') and 'retry_inbound' not in scan:
+            arguments = _monitor_read_arguments(arguments, operation)
         cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
                        (DeviceCall(READ_MANY).timeout_seconds,))
         invocation = enqueue_in_tx(
             cursor, tenant_id, item['user_id'], device_id, READ_MANY, arguments, None,
             business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex,
             business_ref={'parallel': True, 'target_id': item['target_id'], 'monitor_purpose': purpose},
-            deadline_at=cursor.fetchone()['deadline'])
+            deadline_at=cursor.fetchone()['deadline'], expected_digest=operation.digest)
         cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=%s,monitor_scan=%s
                           WHERE tenant_id=%s AND id=%s''',
                        (invocation, Json(scan) if scan else None, tenant_id, item['target_id']))
@@ -276,7 +303,8 @@ async def _parallel_monitor_read(item, *, limit, purpose='inbound'):
     result = tool._map_terminal(invocation)
     if not result.get('success') and invocation['state'] in ('unknown', 'expired', 'cancelled'):
         return None, _err(409, '监控读取回执已失效，下轮重试', 'WECOM_MONITOR_READ_LOST'), None
-    data, error = _monitor_read_response(result, for_monitor=True)
+    data, error = _monitor_read_response(result, for_monitor=True,
+        context_requested=(invocation['arguments_json'].get('include_recent_context') is True))
     return data, error, None
 
 
