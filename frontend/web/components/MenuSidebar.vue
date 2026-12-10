@@ -1133,7 +1133,7 @@ const connectionSubMenuItems = computed(() => {
     // 企业微信Agent：三入口合并（会话记录/每日总结/代理任务，页内 Tab 切换）
     { key: 'wecom_agent', path: `${base}/wecom-agent`, label: t('menu.connection.wecomAgent'), icon: 'M12 3a8 8 0 018 8v6H4v-6a8 8 0 018-8zM9 21h6M9 11h6', adminOnly: false },
     { key: 'weixin_agent', path: `${base}/weixin-agent`, label: t('menu.connection.weixinAgent'), icon: 'M8 10h.01M12 10h.01M16 10h.01M20 11.5c0 4.1-3.6 7.5-8 7.5a8.9 8.9 0 01-3-.5L4 20l1.4-4.2A7 7 0 014 11.5C4 7.4 7.6 4 12 4s8 3.4 8 7.5z', adminOnly: false },
-    { key: 'xiaohongshu', path: `${base}/connections/xiaohongshu`, label: '小红书', icon: 'M7 3H17A2 2 0 0119 5V19A2 2 0 0117 21H7A2 2 0 015 19V5A2 2 0 017 3zM8 8h8M8 12h8M8 16h5', adminOnly: false },
+    { key: 'xiaohongshu', path: `${base}/connections/xiaohongshu`, label: t('menu.connection.xiaohongshuAgent'), icon: 'M7 3H17A2 2 0 0119 5V19A2 2 0 0117 21H7A2 2 0 015 19V5A2 2 0 017 3zM8 8h8M8 12h8M8 16h5', adminOnly: false },
     // 外部系统：链接（管理员与普通员工均可见）
     { key: 'external_systems', path: `${base}/connections/external-systems`, label: t('menu.connection.externalSystems'), icon: 'M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71', adminOnly: false },
     // 连接邮箱：信封（管理员与普通员工均可见，排在「外部系统」之后）

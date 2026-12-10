@@ -267,6 +267,14 @@ export const API_ERROR_CODES = [
   'file_too_large',
   'upload_failed',
   'download_failed',
+  // 连接中心设备与小红书扫描
+  'device_not_selected',
+  'device_offline',
+  'device_operation_unresolved',
+  'xhs_radar_plugin_unavailable',
+  'xhs_radar_plugin_changed',
+  'xhs_batch_request_conflict',
+  'xhs_batch_not_found',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

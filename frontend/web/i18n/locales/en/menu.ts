@@ -81,6 +81,7 @@ export default {
     localTools: 'Connect computer',
     wecomAgent: 'WeCom Agent',
     weixinAgent: 'WeChat Agent',
+    xiaohongshuAgent: 'Xiaohongshu Agent',
     externalSystems: 'External systems',
     connectEmail: 'Connect email',
     hongtaoShop: 'Shop product sync',

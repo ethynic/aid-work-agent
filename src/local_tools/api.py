@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from src.api.auth import get_current_user
 from src.config.settings import settings
@@ -47,6 +47,7 @@ from src.saas.services.credit_gate import check_tenant_credit_blocked
 from src.local_tools.security import generate_claim_token, sha256_hex
 from src.local_tools.device_policy import device_ready_error
 from src.local_tools.service import LocalInvocationService
+from src.local_tools import xiaohongshu_radar
 from src.utils import sanitize_error_info
 
 router = APIRouter(prefix="/api/local-tools", tags=["local-tools"])
@@ -384,7 +385,7 @@ async def list_devices(request: Request):
 
 
 _XHS_ACTIONS = {"login": "xiaohongshu_login", "open": "xiaohongshu_open"}
-_XHS_KIND = "xiaohongshu_connector"
+_XHS_KIND = xiaohongshu_radar.KIND
 _XHS_RECEIPT_ERRORS = frozenset({
     "XHS_LOGIN_REQUIRED", "XHS_CHROME_UNAVAILABLE", "XHS_BROWSER_UNAVAILABLE",
     "XHS_PROFILE_IN_USE", "XHS_PAGE_UNCONFIRMED", "XHS_BUSY", "XHS_CANCELLED",
@@ -411,11 +412,56 @@ async def _xiaohongshu_selected_device(tenant_id: str, user_id: str, tool_name: 
     return device, status
 
 
+_XHS_RADAR_ERRORS = {
+    "DEVICE_NOT_SELECTED": (409, "请在本地工具中重新选择该批次的设备。"),
+    "DEVICE_OFFLINE": (409, "请在所选设备上启动 Runtime。"),
+    "DEVICE_OPERATION_UNRESOLVED": (409, "设备有待核对的操作，请检查本地工具。"),
+    "XHS_RADAR_PLUGIN_UNAVAILABLE": (409, "所选设备需要已验签的小红书读取插件。"),
+    "XHS_RADAR_PLUGIN_CHANGED": (409, "设备上的插件已变化，请提交新批次。"),
+    "XHS_BATCH_REQUEST_CONFLICT": (409, "请求已用于另一份扫描清单。"),
+    "XHS_BATCH_NOT_FOUND": (404, "未找到小红书线索记录。"),
+}
+
+
+async def _xiaohongshu_radar_call(request, operation, *args):
+    user, tenant_id = await _current_user_and_tenant(request)
+    try:
+        return await asyncio.to_thread(operation, tenant_id, user["user_id"], *args)
+    except xiaohongshu_radar.Unavailable as error:
+        code = str(error)
+        status, message = _XHS_RADAR_ERRORS[code]
+        raise HTTPException(status_code=status, detail={"error": message, "error_code": code.lower()}) from None
+    except repository.DeviceOperationUnresolved:
+        code = "DEVICE_OPERATION_UNRESOLVED"
+        status, message = _XHS_RADAR_ERRORS[code]
+        raise HTTPException(status_code=status, detail={"error": message, "error_code": code.lower()}) from None
+
+
+@router.post("/xiaohongshu/batches", status_code=202)
+async def create_xiaohongshu_batch(request: Request, body: xiaohongshu_radar.BatchRequest):
+    return await _xiaohongshu_radar_call(request, xiaohongshu_radar.create_batch, body)
+
+
+@router.get("/xiaohongshu/batches")
+async def list_xiaohongshu_batches(request: Request, offset: int = Query(0, ge=0)):
+    return await _xiaohongshu_radar_call(request, xiaohongshu_radar.list_batches, offset)
+
+
+@router.get("/xiaohongshu/batches/{batch_id}")
+async def get_xiaohongshu_batch(request: Request, batch_id: _uuid.UUID):
+    return await _xiaohongshu_radar_call(request, xiaohongshu_radar.get_batch, str(batch_id))
+
+
+@router.post("/xiaohongshu/batches/{batch_id}/advance")
+async def advance_xiaohongshu_batch(request: Request, batch_id: _uuid.UUID):
+    return await _xiaohongshu_radar_call(request, xiaohongshu_radar.advance_batch, str(batch_id))
+
 @router.get("/xiaohongshu/device")
 async def xiaohongshu_device(request: Request):
     user, tenant_id = await _current_user_and_tenant(request)
     device, status = await _xiaohongshu_selected_device(tenant_id, user["user_id"], _XHS_ACTIONS["login"])
-    return {"success": True, "status": status, "device": {
+    radar_status = await asyncio.to_thread(xiaohongshu_radar.device_status, device)
+    return {"success": True, "status": status, "radar_status": radar_status, "device": {
         "device_id": str(device["id"]), "name": device.get("name"),
     } if device else None}
 
@@ -431,7 +477,7 @@ async def start_xiaohongshu_action(request: Request, body: XiaohongshuActionRequ
     if status != "ready":
         raise _http_error(409, "所选设备已离线" if status == "offline" else "所选设备缺少小红书连接器")
     device_id = str(device["id"])
-    profile_key = sha256_hex(json.dumps([1, str(tenant_id), str(user_id), device_id], separators=(",", ":")))
+    profile_key = xiaohongshu_radar.profile_key(tenant_id, user_id, device_id)
     try:
         row = await asyncio.to_thread(
             LocalInvocationService().enqueue,

@@ -55,7 +55,7 @@ def tenants():
         try:
             with get_db_connection() as conn:
                 cur = conn.cursor()
-                for table in ("local_tool_events", "local_tool_invocations",
+                for table in ("bs_xiaohongshu_radar_batches", "local_tool_events", "local_tool_invocations",
                               "local_tool_devices", "local_tool_pairing_tickets"):
                     cur.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tenant_id,))
                 cur.execute("DELETE FROM tokens WHERE user_id IN (SELECT user_id FROM users WHERE tenant_id = %s)", (tenant_id,))
@@ -544,3 +544,130 @@ class TestXiaohongshuConnector:
             "success": True, "status": "qr_ready",
         }
         assert client.get(f"{action_root}/{current_id}", headers=_auth(another_tenant)).status_code == 404
+
+
+class TestXiaohongshuRadar:
+    def test_signed_device_reads_batches_and_persists_scoped_handoff(self, client, users, tmp_path, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from src.config.settings import settings
+        from src.db.database import get_db_connection
+        from src.local_tools import xiaohongshu_radar as radar
+        from src.local_tools.plugin_manifests import MANIFEST_DIGESTS
+        from tests.fixtures.runtime_plugin_registry import signed_registry
+
+        user, unrelated = users
+        web = _auth(user)
+        device_id, token = _pair_device(client, user)
+        runtime = {"Authorization": f"Bearer {token}"}
+        assert client.post(f"/api/local-tools/devices/{device_id}/select", headers=web).status_code == 200
+        base = "/api/local-tools/xiaohongshu/batches"
+        profile = radar.ORIGIN + "/user/profile/" + "a" * 24
+        other_profile = radar.ORIGIN + "/user/profile/" + "b" * 24
+        note_id = "c" * 24
+        request_id = str(uuid.uuid4())
+        body = {"request_id": request_id, "device_id": device_id,
+                "profile_urls": [profile + "?xsec_token=do-not-persist", profile, other_profile], "keywords": ["客服"]}
+        read_tools = sorted(radar.READ_TOOLS)
+        cap = {"providers": [radar.PROVIDER], "capabilities": ["tool_declarations_v1", "xiaohongshu_login", "xiaohongshu_open"],
+               "declared_tools": {radar.PROVIDER: read_tools + ["xiaohongshu_login", "xiaohongshu_open"]}}
+        heartbeat = "/api/local-tools/runtime/heartbeat"
+        assert client.post(heartbeat, headers=runtime, json={"capabilities": cap}).status_code == 200
+        assert client.get("/api/local-tools/xiaohongshu/device", headers=web).json()["status"] == "ready"
+        assert client.post(base, headers=web, json=body).json()["detail"]["error_code"] == "xhs_radar_plugin_unavailable"
+        offsite = client.post(base, headers=web, json={**body, "profile_urls": ["https://www.xiaohongshu.com.example.invalid/user/profile/" + "a" * 24]})
+        assert offsite.status_code == 422
+
+        sign = signed_registry(tmp_path, provider=radar.PROVIDER)
+        manifest = sign(*[
+            {"name": tool, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": tool in read_tools}}
+            for tool in cap["declared_tools"][radar.PROVIDER]
+        ])
+        digest = manifest["envelope"]["manifest_digest"]
+        monkeypatch.setattr(settings.agent_runner, "plugin_trust_roots", str(tmp_path / "trust-roots.json"))
+        cap[MANIFEST_DIGESTS] = {radar.PROVIDER: digest}
+        assert client.post(heartbeat, headers=runtime, json={"capabilities": cap, "plugin_manifests": {
+            radar.PROVIDER: manifest}}).status_code == 200
+        assert client.get("/api/local-tools/xiaohongshu/device", headers=web).json()["radar_status"] == "ready"
+
+        created = client.post(base, headers=web, json=body)
+        assert created.status_code == 202, created.text
+        assert created.json()["source_count"] == 2
+        assert "do-not-persist" not in created.text
+        detail = f"{base}/{request_id}"
+        assert client.get(detail, headers=_auth(unrelated)).status_code == 404
+        assert client.post(detail + "/advance", headers=_auth(unrelated)).status_code == 404
+        assert client.post(base, headers=web, json=body).json()["id"] == request_id
+        assert client.post(base, headers=web, json={**body, "keywords": ["采购"]}).status_code == 409
+
+        def claim():
+            response = client.post("/api/local-tools/runtime/claim?wait=0", headers=runtime,
+                                   json={"plugin_manifest_digests": {radar.PROVIDER: digest}})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def report(call, data=None, code=None):
+            payload = {"claim_token": call["claim_token"]}
+            path = f"/api/local-tools/runtime/invocations/{call['invocation_id']}"
+            assert client.post(path + "/started", headers=runtime, json=payload).status_code == 200
+            response = client.post(path + "/result", headers=runtime, json={
+                **payload, "success": code is None, "effect": "none", "data": data, "code": code})
+            assert response.status_code == 200, response.text
+
+        expired_claim = client.post("/api/local-tools/runtime/claim?wait=0", headers=runtime,
+                                    json={"plugin_manifest_digests": {radar.PROVIDER: "sha256:" + "0" * 64}})
+        assert expired_claim.json()["invocation"] is None
+        notes_call = claim()
+        assert notes_call["tool_name"] == radar.LIST_NOTES
+        assert notes_call["arguments"] == {"profile_key": radar.profile_key(user["tenant_id"], user["user_id"], device_id),
+                                           "profile_url": profile, "limit": 3}
+        report(notes_call, {"schema_version": 1, "profile_url": profile, "complete": True,
+                            "notes": [{"note_id": note_id, "title": "企业客服提效"}]})
+        assert client.get(detail, headers=web).json()["notes_read"] == 0
+        assert claim()["invocation"] is None  # GET history/detail never dispatches follow-up work.
+
+        def advance():
+            response = client.post(detail + "/advance", headers=web)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            updates = list(pool.map(lambda _: advance(), range(2)))
+        assert all(update["notes_read"] == 1 for update in updates)
+        comment_call = claim()
+        assert comment_call["tool_name"] == radar.LIST_COMMENTS
+        assert comment_call["arguments"]["note_id"] == note_id
+        assert claim()["invocation"] is None
+
+        buyer = radar.ORIGIN + "/user/profile/" + "d" * 24
+        casual = radar.ORIGIN + "/user/profile/" + "e" * 24
+        reporter = radar.ORIGIN + "/user/profile/" + "f" * 24
+        report(comment_call, {"schema_version": 1, "profile_url": profile, "note_id": note_id, "complete": False,
+                              "comments": [
+            {"comment_id": "buyer-1", "text": "我们公司想接客服机器人，能接企微吗？ 13800000000", "author": {"nickname": "买方", "profile_url": buyer}},
+            {"comment_id": "buyer-2", "text": "我们公司还有客服工作流需要提效", "author": {"nickname": "买方", "profile_url": buyer}},
+            {"comment_id": "review-1", "text": "有没有客服方案", "author": {"nickname": "待确认", "profile_url": casual}},
+            {"comment_id": "offer-1", "text": "我们公司主要做客服，我们提供部署", "author": {"nickname": "同行", "profile_url": reporter}},
+            {"comment_id": "skip-1", "text": "我们公司不需要客服机器人", "author": {"nickname": "无需求", "profile_url": reporter}},
+        ]})
+        assert advance()["candidate_count"] == 2
+        second = claim()
+        assert second["tool_name"] == radar.LIST_NOTES and second["arguments"]["profile_url"] == other_profile
+        report(second, code="XHS_PAGE_UNCONFIRMED")
+        final = advance()
+        assert final["state"] == "partial" and final["comments_read"] == 5
+        assert final["sources"][0]["notes"][0]["complete"] is False
+        assert final["sources"][1]["error_code"] == "XHS_PAGE_UNCONFIRMED"
+        assert [lead["level"] for lead in final["candidates"]] == ["qualified", "review"]
+        assert {item["comment_id"] for item in final["candidates"][0]["evidence"]} == {"buyer-1", "buyer-2"}
+        assert "13800000000" not in str(final) and "[已隐去]" in str(final)
+        assert client.get(detail, headers=web).json() == final
+        history = client.get(base, headers=web).json()["batches"]
+        assert history[0]["id"] == request_id and "candidates" not in history[0]
+        assert not client.get(base, headers=_auth(unrelated)).json()["batches"]
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""SELECT count(*) AS count FROM local_tool_invocations
+                WHERE tenant_id=%s AND business_kind=%s AND business_ref->>'batch_id'=%s""",
+                           (user["tenant_id"], radar.KIND, request_id))
+            assert cursor.fetchone()["count"] == 3  # concurrent and duplicate requests dispatch once per step.

@@ -83,6 +83,7 @@ export default {
     localTools: '连接电脑',
     wecomAgent: '企业微信Agent',
     weixinAgent: '微信 Agent',
+    xiaohongshuAgent: '小红书智能体',
     externalSystems: '外部系统',
     connectEmail: '连接邮箱',
     hongtaoShop: '商城产品同步',

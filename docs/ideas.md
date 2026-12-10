@@ -61,7 +61,7 @@
 | 20260908-1432 | BOSS 直聘聊天自动化 | 🔧 部分完成 | B1/B2 完成入库（场景包默认关闭）；B3 起待开发，B0 测试账号授权阻塞中；旁支已交付（见 finished）。 | [BOSS 端侧接入设计](design/desktop-automation/boss-edge-session-design.md) / [底座设计](design/desktop-automation/desktop-cli-automation-design.md) | [BOSS 端侧接入计划](plans/desktop-automation/plan-boss-edge-session.md) |
 | 20260905-1753 | 营销 App 智能外呼代理 | 🔧 部分完成 | 2026-09-05 完成调研、详细设计与实施规划。 | [设计](design/marketing-call-agent-design.md) | [验证与计划](plans/marketing-call-agent-plan.md) / [GLM 实验执行手册](plans/marketing-call-agent-experiment-runbook.md) |
 | 20260817-1154 | 工程审计智能体（客户方案阶段） | ⏸️ 已搁置 | 面向工程管理咨询公司的「四库一平台三智能体」工程审计智能体商务方案（客户需求《工程审计智能体开发建设方案V1.0》）。 | 见 `docs/backups/engineering-audit-agent/`（git 忽略，仅本地） | — |
-| 20260721-1145 | 社媒营销智能体 | 🔧 部分完成 | 小红书 CLI 已具备读取和首条私信能力，批量筛选和交接报告待接入。 | [调研](research/social-media-operations-agent-platform-research.md) / [小红书雷达调研](research/xiaohongshu-social-lead-radar-research.md) / [设计](subagent/social-media-marketing/social-media-marketing-agent-design.md) / [S1发布调度设计](system/publish-dispatcher-design.md) / [后台运行时设计](infrastructure/background-runner-design.md) | [开发计划](subagent/social-media-marketing/social-media-marketing-agent-dev-plan.md) |
+| 20260721-1145 | 社媒营销智能体 | 🔧 部分完成 | 小红书已接通主页扫描、线索筛选和交接记录，真实私信待验收。 | [调研](research/social-media-operations-agent-platform-research.md) / [小红书雷达调研](research/xiaohongshu-social-lead-radar-research.md) / [设计](subagent/social-media-marketing/social-media-marketing-agent-design.md) / [S1发布调度设计](system/publish-dispatcher-design.md) / [后台运行时设计](infrastructure/background-runner-design.md) | [开发计划](subagent/social-media-marketing/social-media-marketing-agent-dev-plan.md) |
 
 ## 工具
 

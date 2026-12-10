@@ -99,6 +99,8 @@ Device API、全局最低客户端版本和现有运行能力不变。未声明�
 
 
 2026-11-19 · 小红书线索能力为插件业务 schema v1 加性变更。CLI 是签名工具声明、浏览结果及首条发送事实的唯一生产端。现有可信清单、设备领取流程和 OperationResult 外层沿用，新增工具串行执行。本期只交付 CLI/MCP 能力，无云端模型投影。老插件保留登录和打开能力。共同契约、计划由主控登记，开发智能体写插件，独立测试与审查验证真实入口和兼容。详见[线索场景](../design/xiaohongshu-local-connector-design.md#指定主页线索与首条私信)。
+
+2026-12-10 · 小红书智能体工作台 Phase 4 实施检查点。工作台业务 API v1 加性接入，Device API、H1/H3、CLI 1.2.0 schema、Runtime 通道及 OperationResult 沿用。服务端按当前租户及发起用户冻结已选设备、既有 Profile 键、可信签名摘要和来源主页，按顺序创建 `xiaohongshu_list_notes` 与 `xiaohongshu_list_comments` 原调用。只有该设备上已验签且声明了两项相应能力的插件可领取新业务调用。业务批次服务唯一写入批次、子调用绑定和交接结果；CLI 唯一生产笔记和评论事实，Runtime 通过原串行领取及结果回执传输。阶段推进只消费本批原设备的终态，使用事务行锁和既有调用幂等机制。旧插件能力不足只提示线索任务不可用，扫码和打开动作及其他已交付客户端沿用原路径。开发角色写本阶段代码与本阶段测试，主控维护契约并评审，测试角色独立验证。见[设计](../design/xiaohongshu-local-connector-design.md#连接中心的小红书智能体)。
 ### BOSS 筛选容错与本机操作恢复共同检查点
 
 2026-11-12 · 本节登记契约 2.20 的既有事实与 2026-11-18 无人值守恢复增量（代码已实现，Windows 实机验收与正式发版待完成）。适用 BOSS 网页任务。规则见 [筛选输入](../design/recruiting/resume-job-matching-design.md#boss-筛选参数容错)、[恢复交互](agent-application-architecture-design.md#boss-本机操作恢复)。

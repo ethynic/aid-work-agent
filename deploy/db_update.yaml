@@ -5164,3 +5164,25 @@
   remark: "tdoc_import_batches 增加 keep_original 字段，支持导入时同时保留 Word 原件（DOCX 附件）"
   statements: |
     ALTER TABLE tdoc_import_batches ADD COLUMN IF NOT EXISTS keep_original BOOLEAN NOT NULL DEFAULT FALSE;
+
+- datetime: "2026-12-10 12:01:25"
+  remark: "小红书智能体保存只读线索批次和人工交接证据"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_xiaohongshu_radar_batches (
+        id UUID NOT NULL,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        device_id UUID NOT NULL,
+        manifest_digest TEXT NOT NULL,
+        keywords JSONB NOT NULL,
+        sources JSONB NOT NULL,
+        candidates JSONB NOT NULL DEFAULT '{}'::jsonb,
+        state TEXT NOT NULL DEFAULT 'queued',
+        active_invocation_id UUID,
+        pause_code TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (tenant_id, user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_xiaohongshu_radar_batch_owner
+        ON bs_xiaohongshu_radar_batches (tenant_id, user_id, created_at DESC, id DESC);

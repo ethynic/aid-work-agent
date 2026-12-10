@@ -22,7 +22,8 @@ def tool_credit_price(tool_name: str, *, provider_key=None) -> float:
     """工具单次积分价格：总开关关 → 0；未列入价目表 → default_credit_price（默认 0）"""
     from .product_policy import product_policy
     if (product_policy(provider_key).get('bill_invocation') is False
-            or tool_name in {WEIXIN_CHAT_LATEST, 'xiaohongshu_login', 'xiaohongshu_open'}):
+            or tool_name in {WEIXIN_CHAT_LATEST, 'xiaohongshu_login', 'xiaohongshu_open',
+                             'xiaohongshu_list_notes', 'xiaohongshu_list_comments'}):
         return 0.0  # Local receipt reconciliation has no model or per-tool charge.
     if tool_name in WEIXIN_CONNECTION_CENTER_TOOLS:
         return 0.0  # Only the model's actual usage is billed.

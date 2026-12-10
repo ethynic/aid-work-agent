@@ -13,6 +13,8 @@
  */
 
 import { getAuthHeader } from './auth'
+import i18n from '@/i18n'
+import { localizeApiError } from '@/i18n/errorCodes'
 
 const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/local-tools`
 
@@ -46,12 +48,15 @@ export interface PairingTicket {
  * 解析后端错误响应并抛出中文错误
  * 兼容两种结构：FastAPI HTTPException 的 {detail: {error}} 与业务层的 {success: false, error}
  */
-async function throwApiError(res: Response, fallback: string): Promise<never> {
+async function throwApiError(res: Response, fallback: string, localized = false): Promise<never> {
   let message = fallback
   try {
     const body = await res.json()
     const detail = body?.detail
-    if (detail && typeof detail === 'object' && detail.error) {
+    if (localized) {
+      const error = detail && typeof detail === 'object' ? detail : body
+      message = localizeApiError(error?.error_code, error?.error, key => i18n.global.t(key)) || fallback
+    } else if (detail && typeof detail === 'object' && detail.error) {
       message = detail.error
     } else if (typeof detail === 'string') {
       message = detail
@@ -65,13 +70,16 @@ async function throwApiError(res: Response, fallback: string): Promise<never> {
 }
 
 /** 校验成功响应（res.ok 且 body.success !== false），失败则抛中文错误 */
-async function ensureSuccess(res: Response, fallback: string): Promise<any> {
+async function ensureSuccess(res: Response, fallback: string, localized = false): Promise<any> {
   if (!res.ok) {
-    await throwApiError(res, fallback)
+    await throwApiError(res, fallback, localized)
   }
   const body = await res.json()
   if (body && body.success === false) {
-    throw new Error(body.error || fallback)
+    const message = localized
+      ? localizeApiError(body.error_code, body.error, key => i18n.global.t(key))
+      : body.error
+    throw new Error(message || fallback)
   }
   return body
 }
@@ -94,12 +102,13 @@ export async function listDevices(): Promise<LocalToolDevice[]> {
 export type XiaohongshuAction = 'login' | 'open'
 export interface XiaohongshuDevice {
   status: 'no_device' | 'offline' | 'missing_plugin' | 'ready'
+  radar_status?: XiaohongshuDevice['status']
   device: { device_id: string; name: string | null } | null
 }
 
 export async function getXiaohongshuDevice(signal: AbortSignal): Promise<XiaohongshuDevice> {
   const res = await fetch(`${API_BASE}/xiaohongshu/device`, { headers: getAuthHeader(), signal })
-  return ensureSuccess(res, '无法查询小红书设备，请刷新后重试')
+  return ensureSuccess(res, i18n.global.t('connections.xiaohongshu.deviceQueryFailed'), true)
 }
 
 export async function startXiaohongshuAction(action: XiaohongshuAction, deviceId: string, signal: AbortSignal): Promise<string> {
@@ -107,7 +116,90 @@ export async function startXiaohongshuAction(action: XiaohongshuAction, deviceId
     method: 'POST', headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, device_id: deviceId }), signal,
   })
-  return (await ensureSuccess(res, '无法启动小红书操作')).action_id
+  return (await ensureSuccess(res, i18n.global.t('connections.xiaohongshu.actionFailed'), true)).action_id
+}
+
+export type XiaohongshuBatchState = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed'
+type XiaohongshuReadState = 'queued' | 'succeeded' | 'failed' | 'skipped'
+
+export interface XiaohongshuBatchSummary {
+  id: string
+  device_id: string
+  state: XiaohongshuBatchState
+  pause_code: string | null
+  created_at: string
+  updated_at: string
+  source_count: number
+  notes_read: number
+  comments_read: number
+  candidate_count: number
+}
+
+export interface XiaohongshuBatch extends XiaohongshuBatchSummary {
+  note_limit: number
+  comment_limit: number
+  keywords: string[]
+  sources: Array<{
+    profile_url: string
+    state: XiaohongshuReadState
+    error_code?: string
+    notes_complete: boolean | null
+    notes: Array<{
+      note_id: string
+      title: string
+      state: XiaohongshuReadState
+      complete: boolean | null
+      comment_count: number
+      error_code?: string
+    }>
+  }>
+  candidates: Array<{
+    profile_url: string
+    nickname: string
+    level: 'qualified' | 'review'
+    evidence: Array<{
+      source_profile_url: string
+      note_id: string
+      note_title: string
+      comment_id: string
+      quote: string
+      reasons: Array<{ kind: 'keywords' | 'business' | 'intent'; value: string }>
+    }>
+  }>
+}
+
+export interface XiaohongshuBatchRequest {
+  request_id: string
+  device_id: string
+  profile_urls: string[]
+  keywords: string[]
+}
+
+export async function createXiaohongshuBatch(body: XiaohongshuBatchRequest, signal: AbortSignal): Promise<XiaohongshuBatch> {
+  const response = await fetch(`${API_BASE}/xiaohongshu/batches`, {
+    method: 'POST', headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal,
+  })
+  return ensureSuccess(response, i18n.global.t('connections.xiaohongshu.createFailed'), true)
+}
+
+export async function listXiaohongshuBatches(offset: number, signal: AbortSignal): Promise<{
+  batches: XiaohongshuBatchSummary[]; has_more: boolean
+}> {
+  const response = await fetch(`${API_BASE}/xiaohongshu/batches?offset=${offset}`, { headers: getAuthHeader(), signal })
+  return ensureSuccess(response, i18n.global.t('connections.xiaohongshu.historyFailed'), true)
+}
+
+export async function getXiaohongshuBatch(id: string, signal: AbortSignal): Promise<XiaohongshuBatch> {
+  const response = await fetch(`${API_BASE}/xiaohongshu/batches/${encodeURIComponent(id)}`, { headers: getAuthHeader(), signal })
+  return ensureSuccess(response, i18n.global.t('connections.xiaohongshu.detailsFailed'), true)
+}
+
+export async function advanceXiaohongshuBatch(id: string, signal: AbortSignal): Promise<XiaohongshuBatch> {
+  const response = await fetch(`${API_BASE}/xiaohongshu/batches/${encodeURIComponent(id)}/advance`, {
+    method: 'POST', headers: getAuthHeader(), signal,
+  })
+  return ensureSuccess(response, i18n.global.t('connections.xiaohongshu.scanInterrupted'), true)
 }
 
 export type XiaohongshuActionResult =
@@ -116,7 +208,7 @@ export type XiaohongshuActionResult =
 
 export async function getXiaohongshuAction(id: string, signal: AbortSignal): Promise<XiaohongshuActionResult> {
   const res = await fetch(`${API_BASE}/xiaohongshu/actions/${encodeURIComponent(id)}`, { headers: getAuthHeader(), signal })
-  return ensureSuccess(res, '无法确认本机操作结果，请检查 Chrome 窗口')
+  return ensureSuccess(res, i18n.global.t('connections.xiaohongshu.actionUnconfirmed'), true)
 }
 
 /**

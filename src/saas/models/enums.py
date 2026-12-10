@@ -559,3 +559,11 @@ class ErrorCode(str, Enum):
     FILE_TOO_LARGE = "file_too_large"
     UPLOAD_FAILED = "upload_failed"
     DOWNLOAD_FAILED = "download_failed"
+    # 连接中心设备与小红书扫描
+    DEVICE_NOT_SELECTED = "device_not_selected"
+    DEVICE_OFFLINE = "device_offline"
+    DEVICE_OPERATION_UNRESOLVED = "device_operation_unresolved"
+    XHS_RADAR_PLUGIN_UNAVAILABLE = "xhs_radar_plugin_unavailable"
+    XHS_RADAR_PLUGIN_CHANGED = "xhs_radar_plugin_changed"
+    XHS_BATCH_REQUEST_CONFLICT = "xhs_batch_request_conflict"
+    XHS_BATCH_NOT_FOUND = "xhs_batch_not_found"

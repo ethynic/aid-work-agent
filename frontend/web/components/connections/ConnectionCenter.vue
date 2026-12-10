@@ -35,9 +35,9 @@
 
       <div v-if="activeTab === 'builtin-connectors'" class="p-4 sm:p-6">
         <div class="max-w-sm bg-surface border border-default rounded-lg p-5">
-          <p class="text-sm font-medium text-default">小红书</p>
-          <p class="text-sm text-muted mt-2 mb-4">在选定设备的 Chrome 中扫码登录并复用登录会话。</p>
-          <BaseButton @click="router.push({ name: 'tenant-xiaohongshu', params: { tenant_id: tenantId } })">打开连接器</BaseButton>
+          <p class="text-sm font-medium text-default">{{ $t('connections.xiaohongshu.title') }}</p>
+          <p class="text-sm text-muted mt-2 mb-4">{{ $t('connections.xiaohongshu.cardHelp') }}</p>
+          <BaseButton @click="router.push({ name: 'tenant-xiaohongshu', params: { tenant_id: tenantId } })">{{ $t('connections.xiaohongshu.openAgent') }}</BaseButton>
         </div>
       </div>
 

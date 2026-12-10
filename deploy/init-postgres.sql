@@ -6249,3 +6249,23 @@ CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_device_created
     ON local_tool_screen_sessions (device_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_active
     ON local_tool_screen_sessions (device_id) WHERE state <> 'ended';
+
+-- 小红书指定主页扫描及人工交接记录。
+CREATE TABLE IF NOT EXISTS bs_xiaohongshu_radar_batches (
+    id UUID NOT NULL,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    manifest_digest TEXT NOT NULL,
+    keywords JSONB NOT NULL,
+    sources JSONB NOT NULL,
+    candidates JSONB NOT NULL DEFAULT '{}'::jsonb,
+    state TEXT NOT NULL DEFAULT 'queued',
+    active_invocation_id UUID,
+    pause_code TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, user_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_xiaohongshu_radar_batch_owner
+    ON bs_xiaohongshu_radar_batches (tenant_id, user_id, created_at DESC, id DESC);

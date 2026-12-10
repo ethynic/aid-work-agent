@@ -4,6 +4,13 @@
  */
 
 export default {
+  device_not_selected: "请在本地工具中重新选择该批次的设备。",
+  device_offline: "请在所选设备上启动 Runtime。",
+  device_operation_unresolved: "设备有待核对的操作，请检查本地工具。",
+  xhs_radar_plugin_unavailable: "所选设备需要已验签的小红书读取插件。",
+  xhs_radar_plugin_changed: "设备上的插件已变化，请提交新批次。",
+  xhs_batch_request_conflict: "请求已用于另一份扫描清单。",
+  xhs_batch_not_found: "未找到小红书线索记录。",
   auth_expired: '登录已过期，请重新登录',
   unauthorized: '未登录或登录已过期',
   forbidden: '无权执行此操作',

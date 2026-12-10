@@ -3,6 +3,13 @@
  */
 
 export default {
+  device_not_selected: "Select the original device for this scan in Local Tools.",
+  device_offline: "Start Runtime on the selected device.",
+  device_operation_unresolved: "An action on this device needs review. Check Local Tools.",
+  xhs_radar_plugin_unavailable: "Enable a verified Xiaohongshu reading plugin on the selected device.",
+  xhs_radar_plugin_changed: "The plugin has changed. Start a new scan.",
+  xhs_batch_request_conflict: "This request ID already belongs to a different scan.",
+  xhs_batch_not_found: "Xiaohongshu handoff record not found.",
   auth_expired: 'Session expired, please sign in again',
   unauthorized: 'Not logged in or session expired',
   forbidden: 'You do not have permission to perform this action',

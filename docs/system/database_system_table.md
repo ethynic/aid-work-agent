@@ -962,3 +962,7 @@ message、target、preference 的 scope CHECK 保证 NULL tenant 对应 `global`
 ### `task_result_shares` — 定时任务终态结果免登录映射
 
 2026-11-06 新增系统表；`share_key` 为随机主键，`(task_id,runner_id)` 唯一保证同次执行通知幂等。仅保存 `tenant_id/user_id/task_id/runner_id/session_id` 归属和创建时间，不复制回复或文件。公开读取同时核对任务、任务会话、终态 scheduled Web Runner 和最终回复；任务删除后映射行即使残留也不可访问。文件以分享内 alias 加下载票据读取。DDL 同步于 `deploy/init-postgres.sql`、`deploy/nuodu/init-postgres.sql` 与 `deploy/db_update.yaml`，服务为 `src/services/task_result_sharing/`。
+
+### 小红书智能体业务表
+
+`bs_xiaohongshu_radar_batches` 按租户、发起用户和请求 ID 保存指定主页扫描批次。固定同一设备及插件摘要，逐个关联标准本机调用，保存读取覆盖、候选证据和人工交接状态。Cookie、网页登录状态和导航令牌不入此表。表结构和迁移分别在 `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`。
