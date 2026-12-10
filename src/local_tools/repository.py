@@ -14,6 +14,7 @@ from loguru import logger
 from psycopg2.extras import Json
 
 from src.core.cache_utils import invalidate_tenant_cache
+from src.core.temp_logger import tlog
 from src.db.client_binding_db import ClientUsageLogDB
 from src.db.database import get_db_connection
 from src.local_tools.catalog import (
@@ -136,8 +137,60 @@ def stop_proof_verified(invocation_id, tenant_id):
 
 def lock_operation_admission(cursor, tenant_id):
     """Short transaction fence shared by detachment and all new device IO."""
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-        ('local-operation-admission:' + tenant_id,))
+    try:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ('local-operation-admission:' + tenant_id,))
+    except Exception as error:
+        _log_lock_timeout_blockers(cursor, tenant_id, 'admission', error)
+        raise
+
+
+def _log_lock_timeout_blockers(cursor, tenant_id, label: str, error) -> None:
+    """临时诊断（2026-12-10 设备 IO 锁超时排查）：语句被 lock_timeout 取消（55P03）时，
+    另开一条新连接查阻塞方（pg_blocking_pids）与同租户 admission 锁等待队列，
+    写入 tlog「设备IO锁超时」供巡检定位持锁事务。根因确认后删除本函数及调用点。
+
+    注意：被取消语句所在事务已 aborted，必须在全新连接上执行诊断查询；
+    阻塞方可能恰在此刻提交释放，查不到时如实记录（不代表没有过持锁）。"""
+    try:
+        if getattr(error, 'pgcode', None) != '55P03':
+            return
+        waiter_pid = cursor.connection.get_backend_pid()
+        blockers: List[Dict[str, Any]] = []
+        waiters: List[Dict[str, Any]] = []
+        holders: List[Dict[str, Any]] = []
+        with get_db_connection() as diag_conn:
+            diag = diag_conn.cursor()
+            diag.execute("""SELECT pid, application_name, state,
+                                   now()-xact_start AS xact_age, now()-query_start AS query_age,
+                                   left(query, 200) AS last_query
+                            FROM pg_stat_activity WHERE pid = ANY(pg_blocking_pids(%s))""",
+                         (waiter_pid,))
+            blockers = [dict(r) for r in diag.fetchall()]
+            diag.execute("""SELECT a.pid, a.application_name, a.state,
+                                   now()-a.xact_start AS xact_age, left(a.query, 200) AS last_query
+                            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                            WHERE l.locktype='advisory' AND l.granted AND l.classid=0
+                              AND l.objid=(SELECT hashtextextended('local-operation-admission:' || %s, 0))""",
+                         (tenant_id,))
+            holders = [dict(r) for r in diag.fetchall()]
+            diag.execute("""SELECT l.pid, a.state, now()-a.query_start AS waited, left(a.query, 120) AS query
+                            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                            WHERE l.locktype='advisory' AND NOT l.granted AND l.classid=0
+                              AND l.objid=(SELECT hashtextextended('local-operation-admission:' || %s, 0))""",
+                         (tenant_id,))
+            waiters = [dict(r) for r in diag.fetchall()]
+        tlog("设备IO锁超时",
+             "lock_timeout 诊断 tenant={tid} path={label} waiter_pid={pid} "
+             "blockers={blockers} admission_holders={holders} admission_waiters={waiters}",
+             tid=tenant_id, label=label, pid=waiter_pid,
+             blockers=json.dumps(blockers, ensure_ascii=False, default=str),
+             holders=json.dumps(holders, ensure_ascii=False, default=str),
+             waiters=json.dumps(waiters, ensure_ascii=False, default=str),
+             level="ERROR")
+    except Exception as diag_err:
+        logger.opt(exception=diag_err).warning(
+            f"后端日志：锁超时诊断记录失败 tenant={tenant_id} path={label}")
 
 
 def assert_device_stop_available(cursor, tenant_id, device_id, *, exclude=None, stop_only=False,
@@ -1419,13 +1472,17 @@ def append_event(
         # Serialize its update with that transition and reject a stale pre-start renewal.
         claim_fence = (" AND (state <> 'claimed' OR lease_expires_at > clock_timestamp()) FOR UPDATE"
                        if invocation_policy(owner).get('requires_start_authorization') is True else "")
-        cursor.execute(
-            """
-            SELECT state FROM local_tool_invocations
-            WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s
-            """ + claim_fence,
-            (invocation_id, tenant_id, claim_token_hash),
-        )
+        try:
+            cursor.execute(
+                """
+                SELECT state FROM local_tool_invocations
+                WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s
+                """ + claim_fence,
+                (invocation_id, tenant_id, claim_token_hash),
+            )
+        except Exception as error:
+            _log_lock_timeout_blockers(cursor, tenant_id, 'progress-renew', error)
+            raise
         row = cursor.fetchone()
         if not row or row["state"] not in ("claimed", "running", "cancel_requested"):
             conn.commit()

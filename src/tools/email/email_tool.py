@@ -260,7 +260,10 @@ class EmailProcessTool(BaseTool):
                 email_lib.send_email, user_email, to, subject, body, cc
             )
         except Exception as e:
-            logger.opt(exception=True).error(
+            # 发送失败均属用户自身邮箱配置/网络问题（安全文案已随工具结果返回用户），
+            # 2026-12-10 用户裁决降级 info：不进 error/warning 巡检清单；
+            # 堆栈经 opt(exception=True) 保留在文件日志供排障
+            logger.opt(exception=True).info(
                 f"邮件发送失败: from={user_email.email_address}, to={to}"
             )
             return {
@@ -308,8 +311,9 @@ class EmailProcessTool(BaseTool):
                 since=since,
             )
         except email_lib.EmailLibError as e:
-            # 已知错误：message 为固定安全文案，可直接透传
-            logger.warning(f"邮件收取失败: {e}")
+            # 已知错误：message 为固定安全文案，可直接透传；属用户邮箱配置问题，
+            # 降级 info 不进 error/warning 巡检清单（2026-12-10 用户裁决）
+            logger.info(f"邮件收取失败: {e}")
             return {"success": False, "error": str(e)}
         except Exception as e:
             logger.opt(exception=True).error(f"邮件收取失败: {e}")
