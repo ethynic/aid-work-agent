@@ -922,21 +922,29 @@ async def _resolve_submit_text(batch, device=None):
 
     - submit_text 非空（孤儿重提/同键重试）：直接原样使用，不重读近期往来、
       不重渲染——"服务端重启从持久事实继续"（设计 §9.3）；
-    - 为空（首次派发，device 可用）：取近期往来（best-effort）渲染并先持久化
-      （独立事务，在 HTTP 提交之前）；
-    - 为空且无 device（首次提交前崩溃的缺陷窗口重建）：现场渲染不带前文并
-      持久化，使后续重提收敛稳定。
+    - 为空：优先用监控冻结的前文，有设备时可用原受信读取补足。渲染后先
+      持久化，使后续重提保持同一输入。
     """
     submit_text = batch.get('submit_text')
     if submit_text:
         return submit_text
+    snapshot = batch.get('input_snapshot') or {}
+    prefix = snapshot.get('recent_context')
+    before_msg_id = _batch_min_msg_id(batch)
+    render_batch = batch
     recent = []
-    if device is not None:
-        before_msg_id = _batch_min_msg_id(batch)
-        if before_msg_id is not None:
-            recent = await _fetch_recent_context(batch['tenant_id'], batch['user_id'],
-                                                 device, batch['session'], before_msg_id)
-    submit_text = render_batch_text(batch, recent)
+    if (before_msg_id is not None and isinstance(prefix, dict) and prefix.get('complete') is True
+            and type(prefix.get('before_msg_id')) is int and prefix['before_msg_id'] <= before_msg_id):
+        timeline = snapshot['timeline']
+        preceding = {message['msg_id']: message for message in (*prefix['messages'], *timeline)
+                     if message['msg_id'] < before_msg_id}
+        recent = [preceding[msg_id] for msg_id in sorted(preceding)[-50:]]
+        render_batch = {**batch, 'input_snapshot': {**snapshot,
+            'timeline': [message for message in timeline if message['msg_id'] >= before_msg_id]}}
+    elif device is not None and before_msg_id is not None:
+        recent = await _fetch_recent_context(batch['tenant_id'], batch['user_id'],
+                                             device, batch['session'], before_msg_id)
+    submit_text = render_batch_text(render_batch, recent)
     await asyncio.to_thread(_persist_submit_text, batch['tenant_id'], batch['id'],
                             submit_text)
     batch['input_snapshot'] = {**(batch.get('input_snapshot') or {}), 'reply_policy': 'ai_decides'}

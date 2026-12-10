@@ -2311,13 +2311,60 @@ def _parse_query_args(args):
             after_msg_id, with_peer_platform)
 
 
+def _attach_recent_context(conn, cols, workdir, account, output, limit, account_dir):
+    session = output['sessions'][0]
+    current = session['messages']
+    if any(message['baseline'] for message in current):
+        return
+    before = current[0]['message_id']
+    remaining = limit - len(current)
+    try:
+        rows = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? AND message_id<? '
+                            'ORDER BY message_id DESC LIMIT ?' % cols,
+                            (session['conversation_id'], before, max(1, remaining))).fetchall()
+        if rows and not remaining:
+            return
+        rows.reverse()
+        messages, _ = _history_messages(rows, workdir, account)
+        for row, message in zip(rows, messages):
+            if message.get('content_type') in (101, 102):
+                message['attachment'] = _describe_attachment(
+                    row[-1], message['content_type'], account_dir, message.get('send_time'))
+            message['baseline'] = message['message_id'] <= output['state']['start_fence']
+    except sqlite3.Error:
+        # The optional prefix must not fail the already completed incremental read.
+        return
+    suffix = []
+    session['recent_context'] = {'before_msg_id': before, 'complete': True, 'messages': suffix}
+    budget = {key: value for key, value in output.items() if key not in ('selected_sessions', 'session_details')}
+    available = 15000 - len(json.dumps(budget, ensure_ascii=False).encode('utf-8'))
+    for message in reversed(messages):
+        # JSON's default separators add a comma and a space between rows.
+        cost = len(json.dumps(message, ensure_ascii=False).encode('utf-8')) + (2 if suffix else 0)
+        if cost > available:
+            break
+        suffix.append(message)
+        available -= cost
+    if available < 0 or messages and not suffix:
+        session.pop('recent_context')
+    else:
+        suffix.reverse()
+
+
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
-    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir', 'attachment'}
+    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
+                                                          'attachment', 'include_recent_context'}
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
         return {'ok': False, 'error': 'BAD_ARGS'}
     targets = request.get('targets')
     if targets is not None and (not isinstance(targets, list) or not 1 <= len(targets) <= 50):
+        return {'ok': False, 'error': 'BAD_ARGS'}
+    include_recent = request.get('include_recent_context', False)
+    if type(include_recent) is not bool or (include_recent and (
+            request.get('state') is None or request.get('metadata_only') or request.get('attachment') is not None
+            or not targets or len(targets) != 1 or not isinstance(targets[0], dict)
+            or not isinstance(targets[0].get('conversation_id'), str))):
         return {'ok': False, 'error': 'BAD_ARGS'}
     path = _resolve_dec_db(workdir, 'message')
     if path is None:
@@ -2614,6 +2661,8 @@ def cmd_sessions(workdir, account, request):
                                          for m in session['messages'] if m['message_id'] in unknown],
                     'basis': ('history_customer_messages' if all(mid <= state['start_fence'] for mid in candidates)
                               else 'new_customer_messages') if candidates else 'sender_platform_unknown'})
+        if include_recent and not baseline and not failed and output['sessions']:
+            _attach_recent_context(conn, cols, workdir, account, output, limit, request.get('account_dir'))
         return output
     except sqlite3.OperationalError as error:
         return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED' if 'no such table' in str(error) or 'no such column' in str(error) else 'SQL_ERROR'}

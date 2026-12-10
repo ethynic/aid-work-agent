@@ -225,9 +225,11 @@ test('Agent projection keeps canonical session and native mentions but excludes 
   const read = exposed.get('wecom_read_session')!
   assert.deepEqual(read.inputSchema.required, ['session'])
   assert.ok(Object.hasOwn(read.inputSchema.properties as object, 'attachment'))
+  const nativeReadMany = manifest.tools.find(tool => tool.name === 'wecom_read_sessions')!
+  assert.equal((nativeReadMany.inputSchema.properties as Record<string, { type: string }>).include_recent_context?.type, 'boolean')
   for (const definition of exposed.values()) {
     assert.equal(definition.inputSchema.additionalProperties, false)
-    for (const field of ['target_ref', 'target_name', 'group_cursor', 'resolve_only', 'image_path', 'file_path']) {
+    for (const field of ['target_ref', 'target_name', 'group_cursor', 'resolve_only', 'image_path', 'file_path', 'include_recent_context']) {
       assert.ok(!Object.hasOwn(definition.inputSchema.properties as object, field))
     }
   }

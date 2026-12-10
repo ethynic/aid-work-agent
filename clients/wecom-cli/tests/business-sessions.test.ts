@@ -158,6 +158,50 @@ test('session send avoids search when current target matches and returns canonic
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 
+test('incremental recent context uses normalized messages and keeps the exact ordinary cursor', windows, async () => {
+  const base = mkdtempSync(join(tmpdir(), 'wecom-recent-context-'))
+  try {
+    const f = await groupMonitorFixture(base)
+    const op = createWecomReadSessionsOperation(f.deps)
+    const initial = await op.execute({ sessions: ['合成群甲'] }, ctx())
+    const { session } = (initial.data.resolved_targets as { session: string }[])[0]!
+    assert.equal((await op.execute({ sessions: [session], include_recent_context: true }, ctx())).code, 'INVALID_ARGUMENT')
+    changeGroupFixture(base, 'append', { text: 'recent history '.repeat(185), count: 10 })
+    const baseline = await op.execute({ sessions: [session], limit: 1 }, ctx())
+    changeGroupFixture(base, 'append', { text: 'question after the monitoring cursor' })
+    const args = { sessions: [session], cursor: baseline.data.cursor as string }
+    const plain = await op.execute(args, ctx())
+    const enriched = await op.execute({ ...args, include_recent_context: true }, ctx())
+    assert.equal(enriched.success, true, enriched.message)
+    const [{ recent_context: recent, messages }] = enriched.data.sessions as [{
+      messages: { msg_id: number }[]
+      recent_context: { before_msg_id: number; complete: boolean; messages: { msg_id: number; text: string; side: string }[] }
+    }]
+    assert.equal(recent.before_msg_id, messages[0]!.msg_id)
+    assert.equal(recent.complete, true)
+    assert.ok(recent.messages.length > 0 && recent.messages.every(row =>
+      row.msg_id < recent.before_msg_id && typeof row.text === 'string' && Boolean(row.side)))
+    assert.ok(recent.messages.length < 10, 'a long history must retain the newest suffix instead of failing or truncating a message')
+    assert.deepEqual(recent.messages.map(row => row.msg_id).sort((a, b) => a - b),
+      Array.from({ length: recent.messages.length }, (_, index) => recent.before_msg_id - recent.messages.length + index))
+    assert.ok(Buffer.byteLength(JSON.stringify(enriched.data), 'utf8') <= 16384)
+    const [row] = enriched.data.sessions as [Record<string, unknown>]
+    delete row.recent_context
+    assert.deepEqual(enriched.data, plain.data)
+    const noSpareCapacity = await op.execute({ ...args, limit: 1, include_recent_context: true }, ctx())
+    assert.equal((noSpareCapacity.data.sessions as Record<string, unknown>[])[0]?.recent_context, undefined)
+    changeGroupFixture(base, 'append', { text: 'x'.repeat(8000) })
+    const longBaseline = await op.execute({ sessions: [session], limit: 1 }, ctx())
+    changeGroupFixture(base, 'append', { text: 'y'.repeat(8000) })
+    const longArgs = { sessions: [session], cursor: longBaseline.data.cursor as string }
+    const plainLong = await op.execute(longArgs, ctx())
+    const enrichedLong = await op.execute({ ...longArgs, include_recent_context: true }, ctx())
+    assert.equal(enrichedLong.success, true, enrichedLong.message)
+    assert.deepEqual(enrichedLong.data, plainLong.data, 'do not jump past a newest preceding row that cannot fit')
+    assert.deepEqual(f.calls, [], 'history and increments must stay on the read-only local DB path')
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
+
 test('internal resolution returns canonical metadata even when the latest body exceeds the read budget', windows, async () => {
   const base = mkdtempSync(join(tmpdir(), 'wecom-business-'))
   try {
