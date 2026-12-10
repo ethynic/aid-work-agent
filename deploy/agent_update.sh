@@ -60,6 +60,11 @@ fi
 #      该服务，代码经 .:/app bind-mount 更新后进程不重启就一直跑旧模块（如
 #      6a7c0792 PDF 解析修复要求 api+heavy 双容器生效）。对齐 agent2/agent3
 #      同款 '^runner|^heavy-tools' 口径
+#  13. 2026-12-10 [1.1] page cache 预热替代 .pyc 全量清理（同 agent2_update.sh
+#      变更记录 15）：git checkout 已更新 mtime，Python 按 mtime+size 自动失效
+#      旧字节码；全量清理迫使容器每次发布冷启动全量重编译 1133 个 .py。改为
+#      预热 node_modules/frontend/src/后端 src，消除发布窗口（双前端 lane +
+#      容器冷启动 + pip 并发）的磁盘冷读（agent2 同日实测 236-272s→113s）
 # ==============================================================================
 
 main() {
@@ -218,11 +223,11 @@ if [ "${AID_DEPLOY_RERUN:-0}" != "1" ] && [ -n "$SCRIPT_SELF_HASH" ] \
 fi
 find . -type d -name "__pycache__" -exec chmod -R 777 {} + 2>/dev/null || true
 
-# 1.1 清除 Python 字节码缓存（避免旧代码运行）
-echo "[1.1] 清除 Python .pyc 缓存..."
-find . -type f -name "*.pyc" -delete 2>/dev/null || true
-find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-step_done "拉取+清缓存"
+# 1.1 预热发布热数据到 page cache（2026-12-10 定版，见变更记录 13）
+echo "[1.1] 预热源码与依赖到 page cache..."
+find "$FRONTEND_DIR/node_modules" "$FRONTEND_DIR/src" ./src -type f -print0 2>/dev/null \
+    | xargs -0 -n 64 -P 2 cat >/dev/null 2>&1 || true
+step_done "拉取+预热"
 
 # 2. 前端依赖安装（node_modules 已持久化在宿主机，增量安装，通常很快）
 #    npm 缓存用命名卷持久化（容器内 /root/.npm 每次销毁，

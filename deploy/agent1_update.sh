@@ -30,6 +30,9 @@ fi
 #     不阻塞等待健康，发布后仅对 runner-api-sim 做 /health 探测告警
 #   - 与 sim.sh（复现模式，纯 rsync 生产代码整体替换）互为整体替换，
 #     仿真侧不保留任何自有代码改动
+#   - [1.1] 保留 .pyc 清理（rsync 同步的 root 属主残留仍需 sudo 清理），新增
+#     page cache 预热（2026-12-10，依据同 agent2_update.sh 变更记录 15：
+#     冷缓存下发布窗口陷入磁盘冷读）
 # ⚠️ 本脚本 git reset --hard 会丢弃工作区本地修改（含复现模式同步来的生产代码）；
 #    复现生产 bug 请改跑 sim.sh（默认附带代码同步）
 # ==============================================================================
@@ -175,7 +178,12 @@ fi
 echo "[1.1] 清除 Python .pyc 缓存..."
 sudo find "$SIM_DIR" -name .git -prune -o -type f -name '*.pyc' -delete 2>/dev/null || true
 sudo find "$SIM_DIR" -name .git -prune -o -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-step_done "拉取+清缓存"
+# 预热发布热数据到 page cache（2026-12-10，依据同 agent2_update.sh 变更记录 15：
+# 冷缓存下发布窗口（前端 lane + 容器冷启动 + pip）陷入磁盘冷读，拖慢整轮发布）
+echo "      预热源码与依赖到 page cache..."
+find "$SIM_DIR/frontend/node_modules" "$SIM_DIR/frontend/src" "$SIM_DIR/src" -type f -print0 2>/dev/null \
+    | xargs -0 -n 64 -P 2 cat >/dev/null 2>&1 || true
+step_done "拉取+清缓存+预热"
 
 # 2. 前端依赖安装（node_modules 持久化在宿主机，增量安装；npm 缓存用命名卷持久化）
 echo "[2] 安装前端依赖..."
