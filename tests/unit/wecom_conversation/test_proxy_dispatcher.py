@@ -202,13 +202,13 @@ def _patches(client, *, device_ok=True, agent_ok=True, recent_page=None, recent_
             patch.object(proxy_dispatcher, '_proxy_client', lambda: client))
 
 
-async def _tick(client, *, device_ok=True, agent_ok=True, recent_page=None, recent_error=None):
+async def _tick(client, *, group_key=None, device_ok=True, agent_ok=True, recent_page=None, recent_error=None):
     """跑一轮派发（近期往来读取沿 mock 缝）。"""
     device_patch, recent_patch, agent_patch, client_patch = _patches(
         client, device_ok=device_ok, agent_ok=agent_ok,
         recent_page=recent_page, recent_error=recent_error)
     with device_patch, recent_patch, agent_patch, client_patch:
-        await run_tick()
+        await run_tick(group_key)
 
 
 # ==================== 派发编排 ====================
@@ -519,14 +519,18 @@ async def test_historical_stopped_permission_rejection_resumes_identical_batch_o
 
 
 @pytest.mark.asyncio
-async def test_runner_terminal_adjudicates_advance(tenant_id):
-    """Runner 终态核定：已完成＋无需回复 JSON → 批次 succeeded＋推进。"""
-    locator = _locator(1)
-    _register(tenant_id, locator)
-    task = _create_started(tenant_id, [locator])
+@pytest.mark.parametrize('grouped', [True, False])
+async def test_runner_terminal_adjudicates_and_dispatches_next_in_same_tick(tenant_id, grouped):
+    """上一批完成核定后，本轮即取原队首，其他候选继续等待。"""
+    locator, next_locator, later_locator = (_locator(index) for index in (1, 2, 3))
+    locators = [locator, next_locator, later_locator]
+    for session in locators:
+        _register(tenant_id, session)
+    task = _create_started(tenant_id, locators)
+    group_key = (tenant_id, DEVICE, ACCOUNT) if grouped else None
     batch = _make_batch(tenant_id, task['id'], locator)
     client = _ClientStub()
-    await _tick(client)
+    await _tick(client, group_key=group_key)
     runner_id = _batch_row(tenant_id, batch['id'])['runner_id']
     end = {'schema_version': 1, 'batch_id': str(batch['id']), 'task_id': str(task['id']),
            'session': locator, 'batch_end_msg_id': 100, 'needs_reply': False,
@@ -538,10 +542,16 @@ async def test_runner_terminal_adjudicates_advance(tenant_id):
                        (json.dumps({'status': 'completed', 'output': json.dumps(end),
                                     'images': [], 'error_code': None}), runner_id))
         conn.commit()
-    await _tick(_ClientStub())
+    later_batch = _make_batch(tenant_id, task['id'], later_locator, updated_at='2026-11-08 09:01:00')
+    next_batch = _make_batch(tenant_id, task['id'], next_locator, updated_at='2026-11-08 09:00:00')
+    next_client = _ClientStub()
+    await _tick(next_client, group_key=group_key)
     row = _batch_row(tenant_id, batch['id'])
     assert row['status'] == 'succeeded' and row['end_json']['needs_reply'] is False
     assert _target_row(tenant_id, task['id'], locator)['processed_position'] == 100
+    assert [request[2]['client_request_id'] for request in next_client.requests] == [f"{next_batch['id']}:0"]
+    assert _batch_row(tenant_id, next_batch['id'])['status'] == 'running'
+    assert _batch_row(tenant_id, later_batch['id'])['status'] == 'pending'
 
 
 @pytest.mark.asyncio
@@ -765,17 +775,23 @@ async def test_runner_interrupted_resume_drive_and_exhaustion(tenant_id):
 async def test_runner_paused_with_pending_resume_control_not_released(tenant_id):
     """已有受理未消费的恢复控制（resume_control_id 非空）：不释放队列，避免
     释放→重排→同键幂等命中已消费控制的死循环。"""
-    locator = _locator(1)
+    locator, next_locator = _locator(1), _locator(2)
     _register(tenant_id, locator)
-    task = _create_started(tenant_id, [locator])
+    _register(tenant_id, next_locator)
+    task = _create_started(tenant_id, [locator, next_locator])
+    group_key = (tenant_id, DEVICE, ACCOUNT)
     batch = _make_batch(tenant_id, task['id'], locator)
     client = _ClientStub()
-    await _tick(client)
+    await _tick(client, group_key=group_key)
     runner_id = _batch_row(tenant_id, batch['id'])['runner_id']
     _insert_runner(tenant_id, batch['web_session_id'], status='waiting',
                    runner_id=runner_id, resume_control_id='ctrl_pending')
-    await _tick(_ClientStub())
+    next_batch = _make_batch(tenant_id, task['id'], next_locator)
+    next_client = _ClientStub()
+    await _tick(next_client, group_key=group_key)
     assert _batch_row(tenant_id, batch['id'])['status'] == 'running'  # 占用保持
+    assert next_client.requests == []
+    assert _batch_row(tenant_id, next_batch['id'])['status'] == 'pending'
 
 
 # ==================== 派发门智能体权限核对（契约 §6：每次企微工具派发核对） ====================

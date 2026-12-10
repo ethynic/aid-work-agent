@@ -125,9 +125,6 @@ async def run_tick(group_key=None):
         except Exception as e:  # noqa: BLE001
             logger.opt(exception=True).error(
                 f'后端日志：企微代理孤儿批重提异常 batch={batch["id"]} {e}')
-    # 同组派发前按当前占用重查：running/孤儿批（含本轮新占用）阻塞同组其余批次
-    busy_groups = {(item['tenant_id'], str(item['device_id']), item['wecom_account_id'])
-                   for item in running + orphans}
     if group_key is not None:
         from . import proxy_opening, scheduled_dispatch
 
@@ -136,6 +133,8 @@ async def run_tick(group_key=None):
             request_dispatch_turn(group_key)
             return
         try:
+            # 核定或释放已提交，重新读取持久占用后再与其他写入仲裁。
+            busy_groups = await asyncio.to_thread(_load_running_groups, group_key)
             opening_rows, opening_busy = await proxy_opening.settle_active(group_key)
             scheduled_busy = await scheduled_dispatch.run_tick(
                 group_key, runner_busy=group_key in busy_groups or opening_busy)
@@ -145,6 +144,10 @@ async def run_tick(group_key=None):
                 return
         finally:
             lock.release()
+    elif pending:
+        busy_groups = await asyncio.to_thread(_load_running_groups, None)
+    else:
+        return
     dispatched = set()
     for batch in pending:
         key = (batch['tenant_id'], str(batch['device_id']), batch['wecom_account_id'])
@@ -156,6 +159,24 @@ async def run_tick(group_key=None):
         except Exception as e:  # noqa: BLE001 单批失败不中断整轮
             logger.opt(exception=True).error(
                 f'后端日志：企微代理派发异常 batch={batch["id"]} {e}')
+
+
+def _load_running_groups(group_key):
+    """只读当前占用，避免再加载本轮已处理的批次输入。"""
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        query = '''SELECT DISTINCT b.tenant_id, t.device_id, t.wecom_account_id
+                   FROM bs_wecom_proxy_batches b
+                   JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
+                   WHERE b.status=%s'''
+        params = [proxy_tasks.BATCH_RUNNING]
+        if group_key is not None:
+            query += ' AND b.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
+            params.extend(group_key)
+        cursor.execute(query, params)
+        return {(row['tenant_id'], str(row['device_id']), row['wecom_account_id']) for row in cursor.fetchall()}
 
 
 def _load_active_batches(group_key=None):
