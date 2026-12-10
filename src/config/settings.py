@@ -901,6 +901,16 @@ class AntiAbuseConfig(BaseModel):
     tenant_default: AntiAbuseTenantDefaultPolicy = Field(default_factory=AntiAbuseTenantDefaultPolicy)
 
 
+class WecomProxyPilotGroup(BaseModel):
+    tenant_id: str
+    device_id: str
+    account: str
+
+
+class WecomProxyConfig(BaseModel):
+    dual_slot_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
+
+
 class Settings(BaseModel):
     """全局配置"""
     app: AppConfig = Field(default_factory=AppConfig)
@@ -929,6 +939,7 @@ class Settings(BaseModel):
     boss_visual: BossVisualConfig = Field(default_factory=BossVisualConfig)
     desktop_agent: DesktopAgentConfig = Field(default_factory=DesktopAgentConfig)
     agent_runner: AgentRunnerConfig = Field(default_factory=AgentRunnerConfig)
+    wecom_proxy: WecomProxyConfig = Field(default_factory=WecomProxyConfig)
     screen_stream: ScreenStreamConfig = Field(default_factory=ScreenStreamConfig)
     runtime_releases: RuntimeReleasesConfig = Field(default_factory=RuntimeReleasesConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)

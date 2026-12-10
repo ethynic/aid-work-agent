@@ -422,22 +422,23 @@ def lock_device_group_in_tx(cursor, task):
         (task['tenant_id'], str(task['device_id']), task['wecom_account_id']))
 
 
-def device_group_busy_in_tx(cursor, task, *, include_pending_opening):
+def device_group_busy_in_tx(cursor, task, *, include_pending_opening, reply_slots=1):
     """Read persisted occupancy while holding the same device group fence."""
     group = (task['tenant_id'], str(task['device_id']), task['wecom_account_id'])
     opening_blocks = OPENING_BLOCKS_GROUP_SQL if include_pending_opening else "s.opening_send_status='sending'"
     cursor.execute(
-        f'''SELECT 1 FROM bs_wecom_proxy_batches b
-             JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
-                                        AND t.user_id=b.user_id
-            WHERE t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s AND b.status=%s
+        f'''(SELECT 1 FROM bs_wecom_proxy_batches b
+              JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
+                                         AND t.user_id=b.user_id
+             WHERE t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s AND b.status=%s
+             OFFSET %s LIMIT 1)
             UNION ALL
            SELECT 1 FROM bs_wecom_proxy_task_sessions s
              JOIN bs_wecom_proxy_tasks t ON t.id=s.task_id AND t.tenant_id=s.tenant_id
                                         AND t.user_id=s.user_id
             WHERE t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
               AND {opening_blocks} LIMIT 1''',
-        (*group, BATCH_RUNNING, *group))
+        (*group, BATCH_RUNNING, reply_slots - 1, *group))
     return cursor.fetchone() is not None
 
 
