@@ -106,6 +106,7 @@ frontend/dist-desktop/
 frontend/.vite/
 frontend/.output/
 frontend/*.local
+frontend/*.tsbuildinfo
 clients/agent-desktop/release/
 
 # Frontend env

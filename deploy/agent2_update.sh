@@ -112,6 +112,15 @@ fi
 #      .pyc 冷启动编译叠加，7.5GB 内存触发 swap 颠簸，发布 90s→248s；空闲实测
 #      vite build 48s 证明非代码问题），削 pip 并发 ~500MB 峰值。配套服务器侧：
 #      agent3 开发容器暂停、root crontab 04:30 清 swap（/usr/local/bin/clear_swap.sh）
+#  15. 2026-12-10 发布提速定版（当日 90s→236-272s 排查结论：page cache 冷读 +
+#      内存超卖，脚本与代码无问题；预热缓存后同日同代码实测恢复 90s）：
+#      a) [1.1] 删除全量 .pyc 清理：git checkout 已更新文件 mtime，Python 按
+#         mtime+size 自动失效旧字节码，语义等价；全量清理迫使 7 个容器每次
+#         发布冷启动全量重编译 1133 个 .py，冷缓存下贡献约 40s（86s→46s 实测）。
+#         原 [1.1] 改为预热 node_modules/frontend/src 后端 src 到 page cache，
+#         消除发布窗口（双前端 lane + 容器冷启动 + pip 并发）的磁盘冷读
+#      b) 前端 typecheck 增量化：tsconfig.web.json 开 incremental（vue-tsc 2.x
+#         实测 39s→14s），tsbuildinfo 落 frontend/ 并入 .gitignore
 # ==============================================================================
 
 set -e
@@ -286,11 +295,11 @@ fi
 
 find . -type d -name "__pycache__" -exec chmod -R 777 {} + 2>/dev/null || true
 
-# 1.1 清除 Python 字节码缓存（避免旧代码运行）
-echo "[1.1] 清除 Python .pyc 缓存..."
-find . -type f -name "*.pyc" -delete 2>/dev/null || true
-find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-step_done "拉取+清缓存"
+# 1.1 预热发布热数据到 page cache（2026-12-10 排查定版，见变更记录 15）
+echo "[1.1] 预热源码与依赖到 page cache..."
+find "$FRONTEND_DIR/node_modules" "$FRONTEND_DIR/src" ./src -type f -print0 2>/dev/null \
+    | xargs -0 -n 64 -P 2 cat >/dev/null 2>&1 || true
+step_done "拉取+预热"
 
 # 2. 前端依赖安装（node_modules 已持久化在宿主机，增量安装，通常很快）
 #    npm 缓存用命名卷持久化（容器内 /root/.npm 每次销毁，
