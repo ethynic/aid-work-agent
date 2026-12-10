@@ -5186,3 +5186,16 @@
     );
     CREATE INDEX IF NOT EXISTS idx_xiaohongshu_radar_batch_owner
         ON bs_xiaohongshu_radar_batches (tenant_id, user_id, created_at DESC, id DESC);
+
+- datetime: "2026-12-10 14:06:26"
+  remark: "冻结小红书扫描批次的发布时间范围"
+  statements: |
+    ALTER TABLE bs_xiaohongshu_radar_batches
+      ADD COLUMN IF NOT EXISTS note_age_window TEXT,
+      ADD COLUMN IF NOT EXISTS published_since DATE;
+
+- datetime: "2026-12-10 14:54:07"
+  remark: "保存小红书扫描批次的人工首联文案"
+  statements: |
+    ALTER TABLE bs_xiaohongshu_radar_batches
+      ADD COLUMN IF NOT EXISTS first_message_template TEXT;

@@ -7,6 +7,21 @@
 
 export default {
   xiaohongshu: {
+    firstMessageLabel: "First message",
+    firstMessageHelp: "Edit this message for the current scan. Leave it blank to use the default. The saved text is for manual follow-up.",
+    savedFirstMessage: "Saved first message",
+    noteAgeLabel: "Note publication date",
+    noteAgeHelp: "Uses the original publication date in Beijing time. Comments are read only for notes with a verified date in range.",
+    noteDateRun: "Published {start} to {end} (inclusive, Beijing time)",
+    dateUnverified: "Notes skipped for an unverified publication date: {count}",
+    datePluginMissing: "Update the Xiaohongshu plugin on the selected device to scan by publication date.",
+    noteWindow: {
+      '7d': "Last 7 days",
+      '14d': "Last 2 weeks",
+      '1m': "Last month",
+      '2m': "Last 2 months",
+      '3m': "Last 3 months",
+    },
     title: "Xiaohongshu Agent",
     cardHelp: "Reuse the Chrome session on your selected device to read notes and comments and find leads.",
     openAgent: "Open Xiaohongshu Agent",
@@ -93,6 +108,7 @@ export default {
     createFailed: "Couldn't start the scan.",
     issueFallback: "Reading didn't finish. Check the device and Chrome.",
     issues: {
+      XHS_RADAR_DATE_FILTER_UNAVAILABLE: "Update the Xiaohongshu plugin to scan by publication date.",
       DEVICE_NOT_SELECTED: "Select the original device for this scan.",
       DEVICE_OFFLINE: "The original device is offline. Start Runtime to continue.",
       DEVICE_OPERATION_UNRESOLVED: "An action on this device needs review. Check Local Tools.",

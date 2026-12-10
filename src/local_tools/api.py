@@ -418,6 +418,7 @@ _XHS_RADAR_ERRORS = {
     "DEVICE_OPERATION_UNRESOLVED": (409, "设备有待核对的操作，请检查本地工具。"),
     "XHS_RADAR_PLUGIN_UNAVAILABLE": (409, "所选设备需要已验签的小红书读取插件。"),
     "XHS_RADAR_PLUGIN_CHANGED": (409, "设备上的插件已变化，请提交新批次。"),
+    "XHS_RADAR_DATE_FILTER_UNAVAILABLE": (409, "请更新小红书插件后按发布时间扫描。"),
     "XHS_BATCH_REQUEST_CONFLICT": (409, "请求已用于另一份扫描清单。"),
     "XHS_BATCH_NOT_FOUND": (404, "未找到小红书线索记录。"),
 }
@@ -460,8 +461,9 @@ async def advance_xiaohongshu_batch(request: Request, batch_id: _uuid.UUID):
 async def xiaohongshu_device(request: Request):
     user, tenant_id = await _current_user_and_tenant(request)
     device, status = await _xiaohongshu_selected_device(tenant_id, user["user_id"], _XHS_ACTIONS["login"])
-    radar_status = await asyncio.to_thread(xiaohongshu_radar.device_status, device)
-    return {"success": True, "status": status, "radar_status": radar_status, "device": {
+    radar_status, radar_date_filter = await asyncio.to_thread(xiaohongshu_radar.device_status, device)
+    return {"success": True, "status": status, "radar_status": radar_status, "radar_date_filter": radar_date_filter,
+            "default_first_message_template": xiaohongshu_radar.DEFAULT_FIRST_MESSAGE_TEMPLATE, "device": {
         "device_id": str(device["id"]), "name": device.get("name"),
     } if device else None}
 

@@ -6265,6 +6265,9 @@ CREATE TABLE IF NOT EXISTS bs_xiaohongshu_radar_batches (
     pause_code TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    note_age_window TEXT,
+    published_since DATE,
+    first_message_template TEXT,
     PRIMARY KEY (tenant_id, user_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_xiaohongshu_radar_batch_owner

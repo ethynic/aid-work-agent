@@ -3,6 +3,7 @@
  */
 
 export default {
+  xhs_radar_date_filter_unavailable: "Update the Xiaohongshu plugin to scan by publication date.",
   device_not_selected: "Select the original device for this scan in Local Tools.",
   device_offline: "Start Runtime on the selected device.",
   device_operation_unresolved: "An action on this device needs review. Check Local Tools.",

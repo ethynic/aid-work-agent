@@ -965,4 +965,4 @@ message、target、preference 的 scope CHECK 保证 NULL tenant 对应 `global`
 
 ### 小红书智能体业务表
 
-`bs_xiaohongshu_radar_batches` 按租户、发起用户和请求 ID 保存指定主页扫描批次。固定同一设备及插件摘要，逐个关联标准本机调用，保存读取覆盖、候选证据和人工交接状态。Cookie、网页登录状态和导航令牌不入此表。表结构和迁移分别在 `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`。
+`bs_xiaohongshu_radar_batches` 按租户、发起用户和请求 ID 保存指定主页扫描批次。固定同一设备及插件摘要，逐个关联标准本机调用，保存读取覆盖、候选证据和人工交接状态。新批保存日期档位 `note_age_window` 和下界 `published_since`，上界为 `created_at` 的北京时间日期。旧批两列为空时沿用原来的扫描范围。 `first_message_template` 保存批次创建时确定的人工交接文案，存量批次可为空，文案不随本机调用传输。Cookie、网页登录状态和导航令牌不入此表。表结构和迁移分别在 `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`。

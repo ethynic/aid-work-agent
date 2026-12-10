@@ -13,6 +13,21 @@
 
 export default {
   xiaohongshu: {
+    firstMessageLabel: "首联私信文案",
+    firstMessageHelp: "可按本批线索修改。留空使用默认文案，保存后供人工联系时参考。",
+    savedFirstMessage: "本批首联私信文案",
+    noteAgeLabel: "笔记发布时间",
+    noteAgeHelp: "按北京时间筛选首发日期，超出日期范围或日期无法确认的笔记不读取评论。",
+    noteDateRun: "笔记发布日期：{start} 至 {end}（北京时间，含首尾两日）",
+    dateUnverified: "{count} 篇笔记未能核实首发日期，已跳过。",
+    datePluginMissing: "请更新所选设备的小红书插件，再按发布时间发起扫描。",
+    noteWindow: {
+      '7d': "最近 7 天",
+      '14d': "最近 2 周",
+      '1m': "最近 1 个月",
+      '2m': "最近 2 个月",
+      '3m': "最近 3 个月",
+    },
     title: "小红书智能体",
     cardHelp: "在选定设备上复用 Chrome 登录，读取笔记与评论并整理线索。",
     openAgent: "打开小红书智能体",
@@ -99,6 +114,7 @@ export default {
     createFailed: "无法创建扫描批次。",
     issueFallback: "本机读取未完成，请查看设备及浏览器状态。",
     issues: {
+      XHS_RADAR_DATE_FILTER_UNAVAILABLE: "请更新小红书插件后按发布时间扫描。",
       DEVICE_NOT_SELECTED: "请选择发起本批次的原设备。",
       DEVICE_OFFLINE: "原设备已离线，请启动 Runtime 后继续。",
       DEVICE_OPERATION_UNRESOLVED: "设备有待核对的操作，请在本地工具里检查。",

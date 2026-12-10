@@ -25,8 +25,32 @@
             {{ text('filterHelp') }}
           </p>
         </div>
-        <p v-if="!deviceReady" class="text-sm text-muted" role="status">{{ readinessText }}</p>
-        <BaseButton type="submit" :disabled="!deviceReady || busy || !!batchBusy || !profileText.trim()">
+        <div>
+          <label for="xhs-note-age-window" class="mb-1 block text-sm font-medium text-default">
+            {{ text('noteAgeLabel') }}
+          </label>
+          <BaseSelect id="xhs-note-age-window" v-model="noteAgeWindow" aria-describedby="xhs-date-rule">
+            <option v-for="window in noteAgeWindows" :key="window" :value="window">{{ text('noteWindow.' + window) }}</option>
+          </BaseSelect>
+          <p id="xhs-date-rule" class="mt-1 text-xs text-muted">{{ text('noteAgeHelp') }}</p>
+        </div>
+        <div>
+          <label for="xhs-first-message-template" class="mb-1 block text-sm font-medium text-default">
+            {{ text('firstMessageLabel') }}
+          </label>
+          <textarea
+            id="xhs-first-message-template"
+            v-model="firstMessageTemplate"
+            :class="[input(), 'min-h-24 resize-y']"
+            rows="4"
+            maxlength="2000"
+            :disabled="busy"
+            aria-describedby="xhs-first-message-help"
+          />
+          <p id="xhs-first-message-help" class="mt-1 text-xs text-muted">{{ text('firstMessageHelp') }}</p>
+        </div>
+        <p v-if="!scanReady" class="text-sm text-muted" role="status">{{ readinessText }}</p>
+        <BaseButton type="submit" :disabled="!scanReady || busy || !!batchBusy || !profileText.trim()">
           {{ text(busy ? 'scanSubmitting' : 'scanStart') }}
         </BaseButton>
         <p v-if="formError" class="text-sm text-danger-600" role="alert">{{ formError }}</p>
@@ -75,10 +99,19 @@
             <BaseButton v-if="isActive(batch) && !batchBusy" size="sm" intent="secondary" :disabled="!canResume"
               @click="runBatch(batch)">{{ text('resume') }}</BaseButton>
           </div>
+          <p v-if="batch.published_since && batch.published_through" class="text-sm text-muted">
+            {{ text('noteDateRun', { start: batch.published_since, end: batch.published_through }) }}
+          </p>
           <p v-if="batch.pause_code" class="text-sm text-warning-700" role="status">{{ issueText(batch.pause_code) }}</p>
           <p v-if="isActive(batch) && !batchBusy && !canResume && !batch.pause_code" class="text-sm text-muted">
             {{ text('resumeHelp') }}
           </p>
+          <div v-if="batch.first_message_template">
+            <h3 class="mb-2 text-sm font-medium text-default">{{ text('savedFirstMessage') }}</h3>
+            <p class="select-text whitespace-pre-wrap break-words rounded border border-default px-3 py-2 text-sm text-default">
+              {{ batch.first_message_template }}
+            </p>
+          </div>
           <div>
             <h3 class="mb-2 text-sm font-medium text-default">{{ text('readRange') }}</h3>
             <ul class="space-y-2 text-sm">
@@ -90,10 +123,14 @@
                   </a>
                   <span class="text-muted">{{ readLabel(source.state, source.notes_complete) }} · {{ text('noteCount', { count: source.notes.length }) }}</span>
                 </div>
+                <p v-if="source.unverified_date_count" class="text-muted">
+                  {{ text('dateUnverified', { count: source.unverified_date_count }) }}
+                </p>
                 <p v-if="source.error_code" class="text-danger-600">{{ issueText(source.error_code) }}</p>
                 <ul v-if="source.notes.length" class="space-y-1">
                   <li v-for="note in source.notes" :key="note.note_id" class="flex flex-wrap gap-x-2">
                     <span class="text-default">{{ note.title || text('untitledNote') }}</span>
+                    <span v-if="note.published_on" class="text-muted">{{ note.published_on }}</span>
                     <span class="text-muted">{{ readLabel(note.state, note.complete) }} · {{ text('commentCount', { count: note.comment_count }) }}</span>
                     <span v-if="note.error_code" class="text-danger-600">{{ issueText(note.error_code) }}</span>
                   </li>
@@ -143,29 +180,41 @@ import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import { input } from '@/variants/input'
 import { generateUuid } from '@/utils/uuid'
 import {
   advanceXiaohongshuBatch, createXiaohongshuBatch, getXiaohongshuBatch, listXiaohongshuBatches,
   type XiaohongshuBatch, type XiaohongshuBatchRequest, type XiaohongshuBatchSummary,
-  type XiaohongshuDevice,
+  type XiaohongshuDevice, type XiaohongshuNoteAgeWindow,
 } from '@/api/localTools'
 
 const props = defineProps<{
   deviceId: string | null
   readiness: XiaohongshuDevice['status']
   deviceBusy: boolean
+  dateFilterReady: boolean
+  defaultFirstMessageTemplate: string
 }>()
 const { t, te, locale } = useI18n()
 const text = (key: string, values: Record<string, string | number> = {}) => t('connections.xiaohongshu.' + key, values)
 const deviceReady = computed(() => props.readiness === 'ready' && !!props.deviceId && !props.deviceBusy)
+const scanReady = computed(() => deviceReady.value && props.dateFilterReady)
 const readinessText = computed(() => {
   if (props.deviceBusy) return text('waitDevice')
   if (props.readiness === 'offline') return text('deviceState.offline')
   if (props.readiness === 'missing_plugin') return text('readPluginMissing')
+  if (props.readiness === 'ready') return text('datePluginMissing')
   return text('deviceState.no_device')
 })
 const profileText = ref('')
+const noteAgeWindows = ['7d', '14d', '1m', '2m', '3m'] as const satisfies readonly XiaohongshuNoteAgeWindow[]
+const noteAgeWindow = ref<XiaohongshuNoteAgeWindow>('1m')
+const firstMessageDraft = ref<string | null>(null)
+const firstMessageTemplate = computed({
+  get: () => firstMessageDraft.value ?? props.defaultFirstMessageTemplate,
+  set: value => { firstMessageDraft.value = value },
+})
 const keywordsText = ref('AI员工、智能体、企微、企业微信、客服、知识库、报表、流程、私有化、采购比价')
 const busy = ref(false)
 const formError = ref('')
@@ -191,7 +240,8 @@ const issueText = (code: string) => {
 }
 const formatTime = (value: string) => new Date(value).toLocaleString(locale.value, { timeZone: 'Asia/Shanghai', hour12: false })
 const isActive = (item: XiaohongshuBatchSummary) => item.state === 'queued' || item.state === 'running'
-const canResume = computed(() => deviceReady.value && batch.value?.device_id === props.deviceId)
+const canResume = computed(() => deviceReady.value && batch.value?.device_id === props.deviceId &&
+  (!batch.value?.published_since || props.dateFilterReady))
 const readLabel = (state: string, complete: boolean | null) => {
   if (state === 'succeeded') return text(complete ? 'readComplete' : 'batchState.partial')
   return text(state === 'failed' ? 'batchState.failed' : state === 'skipped' ? 'readSkipped' : 'batchState.queued')
@@ -250,7 +300,7 @@ async function runBatch(initial: XiaohongshuBatch) {
   batch.value = item
   batchBusy.value = true
   try {
-    while (!signal.aborted && isActive(item) && deviceReady.value && props.deviceId === item.device_id) {
+    while (!signal.aborted && isActive(item) && canResume.value) {
       item = await advanceXiaohongshuBatch(initial.id, signal)
       if (signal.aborted) return
       batch.value = item
@@ -267,7 +317,7 @@ async function runBatch(initial: XiaohongshuBatch) {
 
 async function submit() {
   const deviceId = props.deviceId
-  if (!deviceReady.value || !deviceId || busy.value || batchBusy.value) return
+  if (!scanReady.value || !deviceId || busy.value || batchBusy.value) return
   formError.value = ''
   const profileUrls = profileText.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   const keywords = keywordsText.value.split(/[、，,\n]/).map(part => part.trim()).filter(Boolean)
@@ -275,7 +325,10 @@ async function submit() {
     formError.value = text('scanInvalid')
     return
   }
-  const fields = { device_id: deviceId, profile_urls: profileUrls, keywords }
+  const fields: Omit<XiaohongshuBatchRequest, 'request_id'> = {
+    device_id: deviceId, profile_urls: profileUrls, keywords, note_age_window: noteAgeWindow.value,
+    first_message_template: firstMessageDraft.value ?? undefined,
+  }
   const shape = JSON.stringify(fields)
   if (lastSubmission?.shape !== shape) lastSubmission = { shape, request: { ...fields, request_id: generateUuid() } }
   busy.value = true
@@ -283,6 +336,7 @@ async function submit() {
     const item = await createXiaohongshuBatch(lastSubmission.request, page.signal)
     if (page.signal.aborted) return
     lastSubmission = undefined
+    firstMessageDraft.value = null
     updateHistory(item)
     void runBatch(item)
   } catch (error) {

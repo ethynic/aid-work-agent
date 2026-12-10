@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { BrowserFailure } from './errors.js'
-import { collectionLimit, listComments, listNotes, noteId, openConversation, profileTarget } from './browsing.js'
+import { collectionLimit, listComments, listNotes, noteId, openConversation, profileTarget, type PublicationWindow } from './browsing.js'
 import { sendFirstMessage, validateFirstMessage, type FirstMessageInput } from './firstMessage.js'
 import { FirstMessageStore } from './firstMessageStore.js'
 
@@ -57,10 +57,10 @@ export class XiaohongshuBrowser {
     return this.execute(profileKey, page => this.openPage(page, action, signal), signal)
   }
 
-  async listNotes(profileKey: string, profileUrl: string, limit?: number, signal?: AbortSignal) {
+  async listNotes(profileKey: string, profileUrl: string, limit?: number, signal?: AbortSignal, dates?: PublicationWindow) {
     const target = profileTarget(profileUrl)
     const maximum = collectionLimit(limit)
-    return this.execute(profileKey, page => listNotes(page, target, maximum, signal), signal)
+    return this.execute(profileKey, page => listNotes(page, target, maximum, signal, dates), signal)
   }
 
   async listComments(profileKey: string, profileUrl: string, id: string, limit?: number, signal?: AbortSignal) {

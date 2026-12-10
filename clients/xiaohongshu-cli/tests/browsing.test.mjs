@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { chromeExecutable, XiaohongshuBrowser } from '../dist/src/browser.js'
-import { collectionLimit, profileTarget } from '../dist/src/browsing.js'
+import { collectionLimit, notePublicationWindow, profileTarget } from '../dist/src/browsing.js'
 
 const executablePath = chromeExecutable()
 const origin = 'https://www.xiaohongshu.com'
@@ -31,7 +31,7 @@ async function fixture(t, profile, note = '', chat = '') {
     const url = new URL(route.request().url())
     navigations.push(url.pathname)
     const body = url.pathname === '/chat' ? chat
-      : url.pathname.startsWith('/explore/') ? note : profile
+      : url.pathname.startsWith('/explore/') ? (typeof note === 'function' ? note(url) : note) : profile
     await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body })
   })
   const api = new XiaohongshuBrowser(async () => context)
@@ -64,6 +64,38 @@ fixtureTest('笔记卡片按稳定 ID 去重并限量，规范结果不含站点
   const more = await api.listNotes(key, ownerUrl, 2)
   assert.equal(more.complete, false)
   assert.equal(more.notes.length, 2)
+})
+
+fixtureTest('日期扫描跨过置顶旧帖，忽略更新日期或未核实日期，并保留北京时间边界', async t => {
+  const [old, undated, future, atCutoff, atEnd] = ['3', '4', '5', '6', '7'].map(n => n.repeat(24))
+  const ids = [old, undated, future, atCutoff, atEnd]
+  const profile = identity + userInfo + ids.map(id => card(id, id.slice(0, 2))).join('') + `<script>
+    document.querySelectorAll('a.cover').forEach(cover => cover.onclick = event => {
+      event.preventDefault()
+      const id = new URL(cover.href).pathname.split('/').at(-1)
+      location.href = '/explore/' + id + '?xsec_token=local-only'
+    })
+  </script>`
+  const dates = {
+    [old]: '2026-11-30T15:59:59Z',
+    [future]: '2026-12-10T16:00:00Z',
+    [atCutoff]: '2026-11-30T16:00:00Z',
+    [atEnd]: '2026-12-10T15:59:59Z',
+  }
+  const { api, navigations } = await fixture(t, profile, url => {
+    const id = url.pathname.split('/').at(-1)
+    const published = dates[id] && Date.parse(dates[id])
+    const note = { noteId: id, time: published, lastUpdateTime: Date.parse('2026-12-06T00:00:00Z') }
+    const state = { note: { noteDetailMap: { [id]: { note } } } }
+    return identity + `<p class="date">编辑于 12-06</p><script>window.__INITIAL_STATE__ = ${JSON.stringify(state)}</script>`
+  })
+  const window = notePublicationWindow('2026-12-01', '2026-12-10')
+  const result = await api.listNotes(key, ownerUrl, 2, undefined, window)
+  assert.deepEqual(result.notes.map(note => [note.note_id, note.published_on]), [[atCutoff, '2026-12-01'], [atEnd, '2026-12-10']])
+  assert.equal(result.unverified_date_count, 1)
+  assert.equal(result.complete, false)
+  assert.ok(!JSON.stringify(result).includes('xsec_token'))
+  assert.deepEqual(navigations.filter(url => url.startsWith('/explore/')), ids.map(id => '/explore/' + id))
 })
 
 fixtureTest('明确空列表可以返回零，未能确认列表时不能称为无笔记', async t => {

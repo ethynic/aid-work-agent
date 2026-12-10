@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'playwright-core'
+import { errors, type BrowserContext, type Page } from 'playwright-core'
 import { BrowserFailure } from './errors.js'
 
 const ORIGIN = 'https://www.xiaohongshu.com'
@@ -9,6 +9,12 @@ const NOTES = 'section.note-item'
 const COMMENTS = '.comments-container .comment-item[id^="comment-"]'
 const MAX_ROUNDS = 8
 const PAGE_TIMEOUT = 8000
+const DATE_CARD_LIMIT = 12
+const DATE_SCAN_BUDGET = 65_000
+const DATE_NAV_TIMEOUT = 5000
+const CHINA_OFFSET_MS = 8 * 60 * 60 * 1000
+export const PUBLICATION_DAY_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$'
+const publicationDay = new RegExp(PUBLICATION_DAY_PATTERN)
 
 export interface ProfileTarget {
   id: string
@@ -42,11 +48,30 @@ export function noteId(value: string): string {
   return value.toLowerCase()
 }
 
+export interface PublicationWindow {
+  published_since: string
+  published_through: string
+}
+
+export function notePublicationWindow(since: unknown, through: unknown): PublicationWindow | undefined {
+  if (since === undefined && through === undefined) return undefined
+  const valid = (value: unknown): value is string => {
+    if (typeof value !== 'string' || !publicationDay.test(value)) return false
+    const date = new Date(value + 'T00:00:00Z')
+    return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value
+  }
+  if (!valid(since) || !valid(through) || since > through) {
+    throw new BrowserFailure('XHS_INVALID_INPUT', '需要有效且有序的笔记发布日期范围')
+  }
+  return { published_since: since, published_through: through }
+}
+
 export interface Note {
   note_id: string
   url: string
   title: string
   like_count: string
+  published_on?: string
 }
 export interface Comment {
   comment_id: string
@@ -128,8 +153,11 @@ async function readNotes(page: Page, target: ProfileTarget): Promise<Note[]> {
   return notes
 }
 
-export async function listNotes(page: Page, target: ProfileTarget, limit: number, signal?: AbortSignal) {
+export async function listNotes(
+  page: Page, target: ProfileTarget, limit: number, signal?: AbortSignal, dates?: PublicationWindow,
+) {
   await openProfile(page, target, signal)
+  if (dates) return listDatedNotes(page, target, limit, dates, signal)
   const notes = new Map<string, Note>()
   for (let round = 0; round < MAX_ROUNDS; round++) {
     await assertSignedIn(page, signal)
@@ -149,23 +177,105 @@ export async function listNotes(page: Page, target: ProfileTarget, limit: number
   return { ...collectionState(target, 'load_limit'), notes: Array.from(notes.values()) }
 }
 
+async function readPublicationDay(page: Page, id: string, timeout: number): Promise<string> {
+  const value = await page.waitForFunction(noteId => {
+    const state = window as typeof window & {
+      __INITIAL_STATE__?: { note?: { noteDetailMap?: Record<string, { note?: { noteId?: string; time?: number } }> } }
+    }
+    const note = state.__INITIAL_STATE__?.note?.noteDetailMap?.[noteId]?.note
+    return note?.noteId === noteId && Number.isSafeInteger(note.time) && note.time! >= 946684800000 ? note.time : false
+  }, id, { timeout })
+  try {
+    return new Date((await value.jsonValue() as number) + CHINA_OFFSET_MS).toISOString().slice(0, 10)
+  } finally {
+    await value.dispose()
+  }
+}
+
+async function listDatedNotes(page: Page, target: ProfileTarget, limit: number, dates: PublicationWindow, signal?: AbortSignal) {
+  const notes: Note[] = []
+  const inspected = new Set<string>()
+  const expiresAt = performance.now() + DATE_SCAN_BUDGET
+  let unverifiedDates = 0
+  const result = (stop: CollectionState['stop_reason']) => ({
+    ...collectionState(target, stop === 'end' && unverifiedDates ? 'load_limit' : stop),
+    ...dates, unverified_date_count: unverifiedDates, notes,
+  })
+  const remainingTime = () => Math.max(1, Math.min(DATE_NAV_TIMEOUT, expiresAt - performance.now()))
+
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    assertTarget(page, target)
+    await assertSignedIn(page, signal)
+    const cards = await readNotes(page, target)
+    for (const card of cards) {
+      if (inspected.has(card.note_id)) continue
+      if (inspected.size >= DATE_CARD_LIMIT || notes.length >= limit) return result('limit')
+      if (performance.now() >= expiresAt) return result('load_limit')
+      signal?.throwIfAborted()
+      let publishedOn: string | undefined
+      try {
+        if (await clickNoteCover(page, target, card.note_id, remainingTime(), signal)) {
+          publishedOn = await readPublicationDay(page, card.note_id, remainingTime())
+        }
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError) && !(error instanceof RangeError)) throw error
+      }
+      signal?.throwIfAborted()
+      inspected.add(card.note_id)
+      if (publishedOn === undefined) {
+        unverifiedDates++
+      } else if (publishedOn <= dates.published_through && publishedOn >= dates.published_since) {
+        notes.push({ ...card, published_on: publishedOn })
+      }
+      if (new URL(page.url()).pathname.toLowerCase() !== '/user/profile/' + target.id) {
+        // The card may open a detail overlay or a new document. Restore and verify the source before another click.
+        const profilePath = '/user/profile/' + target.id
+        try {
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: remainingTime() })
+          await page.waitForURL(url => url.origin === ORIGIN && url.pathname.toLowerCase() === profilePath,
+            { timeout: remainingTime() })
+          await page.locator('.user-info').filter({ visible: true }).first().waitFor({ timeout: remainingTime() })
+        } catch (error) {
+          if (!(error instanceof errors.TimeoutError)) throw error
+          return result('load_limit')
+        }
+        await assertSignedIn(page, signal)
+      }
+    }
+    if (await notesEnded(page)) return result('end')
+    if (inspected.size >= DATE_CARD_LIMIT || notes.length >= limit) return result('limit')
+    if (performance.now() >= expiresAt) return result('load_limit')
+    await page.evaluate(() => window.scrollBy(0, Math.max(600, innerHeight)))
+    await pauseForLoad(page, signal)
+  }
+  if (!inspected.size) throw new BrowserFailure('XHS_PAGE_UNCONFIRMED', '未确认主页笔记列表，请检查浏览器')
+  return result('load_limit')
+}
+
+async function clickNoteCover(page: Page, target: ProfileTarget, id: string, timeout: number, signal?: AbortSignal) {
+  const covers = page.locator('section.note-item a.cover')
+  const hrefs = await covers.evaluateAll(nodes => nodes.map(node => node.getAttribute('href') || ''))
+  const index = hrefs.findIndex(href => {
+    try {
+      const url = new URL(href, ORIGIN)
+      return url.origin === ORIGIN && url.pathname.toLowerCase() === '/user/profile/' + target.id + '/' + id
+    } catch { return false }
+  })
+  if (index < 0) return false
+  signal?.throwIfAborted()
+  await covers.nth(index).click({ timeout })
+  await page.waitForURL(url => url.origin === ORIGIN && url.pathname.toLowerCase() === '/explore/' + id, { timeout })
+  signal?.throwIfAborted()
+  return true
+}
+
 async function openNote(page: Page, target: ProfileTarget, id: string, signal?: AbortSignal) {
   await openProfile(page, target, signal)
   for (let round = 0; round < MAX_ROUNDS; round++) {
     await assertSignedIn(page, signal)
-    const covers = page.locator('section.note-item a.cover')
-    const hrefs = await covers.evaluateAll(nodes => nodes.map(node => node.getAttribute('href') || ''))
-    for (let index = 0; index < hrefs.length; index++) {
-      const url = new URL(hrefs[index], ORIGIN)
-      if (url.origin === ORIGIN && url.pathname.toLowerCase() === '/user/profile/' + target.id + '/' + id) {
-        signal?.throwIfAborted()
-        await covers.nth(index).click({ timeout: PAGE_TIMEOUT })
-        await page.waitForURL(url => url.origin === ORIGIN && url.pathname.toLowerCase() === '/explore/' + id,
-          { timeout: PAGE_TIMEOUT })
-        signal?.throwIfAborted()
-        await page.locator('.comments-container').first().waitFor({ timeout: PAGE_TIMEOUT })
-        return
-      }
+    if (await clickNoteCover(page, target, id, PAGE_TIMEOUT, signal)) {
+      await page.locator('.comments-container').first().waitFor({ timeout: PAGE_TIMEOUT })
+      return
     }
     if (await notesEnded(page)) throw new BrowserFailure('XHS_NOTE_NOT_FOUND', '指定主页没有找到这篇笔记')
     await page.evaluate(() => window.scrollBy(0, Math.max(600, innerHeight)))

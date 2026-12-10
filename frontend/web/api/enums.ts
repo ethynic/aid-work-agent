@@ -273,6 +273,7 @@ export const API_ERROR_CODES = [
   'device_operation_unresolved',
   'xhs_radar_plugin_unavailable',
   'xhs_radar_plugin_changed',
+  'xhs_radar_date_filter_unavailable',
   'xhs_batch_request_conflict',
   'xhs_batch_not_found',
 ] as const

@@ -4,6 +4,7 @@
  */
 
 export default {
+  xhs_radar_date_filter_unavailable: "请更新小红书插件后按发布时间扫描。",
   device_not_selected: "请在本地工具中重新选择该批次的设备。",
   device_offline: "请在所选设备上启动 Runtime。",
   device_operation_unresolved: "设备有待核对的操作，请检查本地工具。",

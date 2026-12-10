@@ -35,7 +35,8 @@
         <p v-else-if="result" class="text-sm text-primary-700" role="status">{{ result }}</p>
       </section>
       <XiaohongshuRadar v-if="isInitialized && isLoggedIn" :key="String(route.params.tenant_id)"
-        :device-id="device?.device_id ?? null" :readiness="radarStatus" :device-busy="loading || busy !== null" />
+        :device-id="device?.device_id ?? null" :readiness="radarStatus" :date-filter-ready="radarDateFilter" :device-busy="loading || busy !== null"
+        :default-first-message-template="defaultFirstMessageTemplate" />
     </main>
   </div>
 </template>
@@ -64,6 +65,8 @@ const loading = ref(false)
 const device = ref<XiaohongshuDevice['device']>(null)
 const status = ref<XiaohongshuDevice['status']>('no_device')
 const radarStatus = ref<XiaohongshuDevice['status']>('no_device')
+const radarDateFilter = ref(false)
+const defaultFirstMessageTemplate = ref('')
 const busy = ref<XiaohongshuAction | null>(null)
 const result = ref('')
 const deviceError = ref('')
@@ -84,12 +87,15 @@ async function refresh() {
       device.value = view.device
       status.value = view.status
       radarStatus.value = view.radar_status ?? (view.status === 'ready' ? 'missing_plugin' : view.status)
+      radarDateFilter.value = view.radar_date_filter === true
+      defaultFirstMessageTemplate.value = view.default_first_message_template ?? ''
     }
   } catch (error) {
     if (!signal.aborted) {
       device.value = null
       status.value = 'no_device'
       radarStatus.value = 'no_device'
+      radarDateFilter.value = false
       deviceError.value = error instanceof Error ? error.message : text('deviceQueryFailed')
     }
   } finally {
@@ -142,6 +148,8 @@ watch(() => route.params.tenant_id, () => {
   device.value = null
   status.value = 'no_device'
   radarStatus.value = 'no_device'
+  radarDateFilter.value = false
+  defaultFirstMessageTemplate.value = ''
   void refresh()
 }, { immediate: true })
 onBeforeUnmount(() => scope.abort())

@@ -17,6 +17,11 @@ test('签名清单和真实 MCP 工具一致，拒绝额外导航输入', async 
       'xiaohongshu_login', 'xiaohongshu_open', 'xiaohongshu_list_notes',
       'xiaohongshu_list_comments', 'xiaohongshu_open_conversation', 'xiaohongshu_send_first_message',
     ])
+    assert.equal(version.provider_version, '1.3.0')
+    const notes = version.tools.find(tool => tool.name === 'xiaohongshu_list_notes').inputSchema
+    assert.equal(notes.properties.published_since.type, 'string')
+    assert.equal(notes.properties.published_through.type, 'string')
+    assert.ok(!notes.required.includes('published_since'))
     assert.deepEqual(version.tool_declaration, {
       version: 1, tools: version.tools.map(tool => ({ name: tool.name })),
     })
@@ -25,7 +30,11 @@ test('签名清单和真实 MCP 工具一致，拒绝额外导航输入', async 
     } })
     assert.equal(result.structuredContent.success, false)
     assert.equal(result.structuredContent.code, 'XHS_INVALID_INPUT')
+    const profile = 'https://www.xiaohongshu.com/user/profile/' + 'a'.repeat(24)
     for (const args of [
+      { profile_url: profile, published_since: '2026-12-01' },
+      { profile_url: profile, published_since: '2026-02-30', published_through: '2026-12-10' },
+      { profile_url: profile, published_since: '2026-12-10', published_through: '2026-12-09' },
       { profile_url: 'https://example.com/user/profile/' + 'a'.repeat(24) },
       { profile_url: 'https://www.xiaohongshu.com/user/profile/' + 'a'.repeat(24), limit: 101 },
       { profile_url: 'https://www.xiaohongshu.com/user/profile/' + 'a'.repeat(24), limit: 0 },

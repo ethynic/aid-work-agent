@@ -4,6 +4,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { BrowserFailure, chromeExecutable, PROFILE_KEY, XiaohongshuBrowser } from '../browser.js'
+import { notePublicationWindow, PUBLICATION_DAY_PATTERN } from '../browsing.js'
 import type { FirstMessageInput } from '../firstMessage.js'
 
 const packageRoot = new URL('../../../', import.meta.url)
@@ -25,6 +26,7 @@ const profileUrlSchema = {
   type: 'string', maxLength: 2048,
   pattern: '^https://www\\.xiaohongshu\\.com/user/profile/[0-9a-fA-F]{24}(?:\\?[^#]*)?$',
 }
+const dateSchema = { type: 'string', pattern: PUBLICATION_DAY_PATTERN }
 const browsingTools = [
   { name: 'xiaohongshu_list_notes', description: '读取指定小红书主页的笔记卡片，返回有界结果与完整性状态', limit: true },
   { name: 'xiaohongshu_list_comments', description: '从来源主页打开指定笔记，读取文本评论和评论者主页', limit: true },
@@ -38,6 +40,7 @@ const browsingTools = [
       profile_key: { type: 'string', pattern: PROFILE_KEY.source },
       profile_url: profileUrlSchema,
       ...(tool.limit ? { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } } : {}),
+      ...(tool.name === 'xiaohongshu_list_notes' ? { published_since: dateSchema, published_through: dateSchema } : {}),
       ...(tool.name === 'xiaohongshu_list_comments' ? { note_id: { type: 'string', pattern: '^[0-9a-fA-F]{24}$' } } : {}),
     },
   },
@@ -110,7 +113,8 @@ async function serve() {
         }
         let data
         if (params.name === 'xiaohongshu_list_notes') {
-          data = await browser.listNotes(args.profile_key, args.profile_url, args.limit as number | undefined, extra.signal)
+          const dates = notePublicationWindow(args.published_since, args.published_through)
+          data = await browser.listNotes(args.profile_key, args.profile_url, args.limit as number | undefined, extra.signal, dates)
         } else if (params.name === 'xiaohongshu_list_comments') {
           if (typeof args.note_id !== 'string') throw new BrowserFailure('XHS_INVALID_INPUT', '需要有效的笔记 ID')
           data = await browser.listComments(args.profile_key, args.profile_url, args.note_id, args.limit as number | undefined, extra.signal)

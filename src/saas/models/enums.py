@@ -565,5 +565,6 @@ class ErrorCode(str, Enum):
     DEVICE_OPERATION_UNRESOLVED = "device_operation_unresolved"
     XHS_RADAR_PLUGIN_UNAVAILABLE = "xhs_radar_plugin_unavailable"
     XHS_RADAR_PLUGIN_CHANGED = "xhs_radar_plugin_changed"
+    XHS_RADAR_DATE_FILTER_UNAVAILABLE = "xhs_radar_date_filter_unavailable"
     XHS_BATCH_REQUEST_CONFLICT = "xhs_batch_request_conflict"
     XHS_BATCH_NOT_FOUND = "xhs_batch_not_found"

@@ -103,6 +103,8 @@ export type XiaohongshuAction = 'login' | 'open'
 export interface XiaohongshuDevice {
   status: 'no_device' | 'offline' | 'missing_plugin' | 'ready'
   radar_status?: XiaohongshuDevice['status']
+  radar_date_filter?: boolean
+  default_first_message_template?: string
   device: { device_id: string; name: string | null } | null
 }
 
@@ -119,6 +121,7 @@ export async function startXiaohongshuAction(action: XiaohongshuAction, deviceId
   return (await ensureSuccess(res, i18n.global.t('connections.xiaohongshu.actionFailed'), true)).action_id
 }
 
+export type XiaohongshuNoteAgeWindow = '7d' | '14d' | '1m' | '2m' | '3m'
 export type XiaohongshuBatchState = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed'
 type XiaohongshuReadState = 'queued' | 'succeeded' | 'failed' | 'skipped'
 
@@ -133,9 +136,13 @@ export interface XiaohongshuBatchSummary {
   notes_read: number
   comments_read: number
   candidate_count: number
+  note_age_window?: XiaohongshuNoteAgeWindow | null
+  published_since?: string | null
+  published_through?: string | null
 }
 
 export interface XiaohongshuBatch extends XiaohongshuBatchSummary {
+  first_message_template?: string | null
   note_limit: number
   comment_limit: number
   keywords: string[]
@@ -144,9 +151,11 @@ export interface XiaohongshuBatch extends XiaohongshuBatchSummary {
     state: XiaohongshuReadState
     error_code?: string
     notes_complete: boolean | null
+    unverified_date_count?: number
     notes: Array<{
       note_id: string
       title: string
+      published_on?: string
       state: XiaohongshuReadState
       complete: boolean | null
       comment_count: number
@@ -173,6 +182,8 @@ export interface XiaohongshuBatchRequest {
   device_id: string
   profile_urls: string[]
   keywords: string[]
+  note_age_window: XiaohongshuNoteAgeWindow
+  first_message_template?: string
 }
 
 export async function createXiaohongshuBatch(body: XiaohongshuBatchRequest, signal: AbortSignal): Promise<XiaohongshuBatch> {
