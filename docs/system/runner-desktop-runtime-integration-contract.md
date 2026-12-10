@@ -93,6 +93,15 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 - Device API、H1/H3 与 v2 许可/回执外层沿既有版本。无新签名工具的旧设备不参与新版推送；旧 Runtime 仍派发已有普通微信能力，只在具备协议 2 的 Runtime 与插件组合上启用本场景。服务端保留原已固化任务和已签发许可。验证阶段见[计划](../plans/plan-weixin-agent-promo.md#phase-b2-文字与链接发送)。
 
 
+### 微信 CLI 后台解耦共同检查点
+
+2026-12-10 · 加性接入。参考企业微信本地 MCP 和 Runtime 分工。新版微信 CLI 执行桌面操作，并经每次调用的私有本机服务获取摘要或视觉定位。Runtime 是后台 HTTP 调用、配对凭证和摘要一次性授权的唯一持有者与转发者。CLI 源码及驱动不含 `/api/local-tools`，不读取后台设备凭证；个人终端原有可配置视觉接入继续独立可用。
+
+- MCP 工具原名沿用。新版 `weixin_group_daily_summary` 和 `weixin_group_range_summary` 的签名入参只保留原生目标与时间边界，以及既有可选单群恢复参数。签名清单已有的时段摘要入参不含 `tenant_id`、`grant` 时，识别为本机服务版；该标志也适用于同一签名插件中的好友工具。仅支持这组新形态的 Runtime 上报 `weixin_host_services_v1`。服务端只允许具备该宿主能力的设备接收这组新版任务。旧版签名工具和旧 Runtime 形态继续原派发和结果回执。
+- Runtime 按实际受信的微信桌面调用签发仅对本次有效的 localhost 地址和随机凭证，由 MCP 私有 `_meta["aidwork/weixin_service"]` 中的 `{url,token}` 提供。仅绑定回环随机端口，单一操作、限长、鉴权并随调用完成、取消或失败回收。微信插件只消耗中立本机契约。摘要提交 `{messages}`，回复 `{summary}`；好友视觉提交 `{step,image_url}`，产出沿既有 `{content}`。CLI 的响应码沿旧行为映射。无该服务的新版专属摘要路径明确失败，既有本机历史读取继续可用。
+- 服务端仍在入队时冻结租户、时间和摘要一次性凭证，Runtime 接收原任务参数，向新版 CLI 派发前剥离这些服务端字段。Runtime 构造摘要请求，保持现有授权、正文尺寸、计费和结果归一约束。原文、截图及凭据不写入本机中继日志、结果或通用业务账本。好友代理保留现有步骤和配对归属。协议不增加 Device API 或 H1/H3 字段，心跳沿已有能力字段；老路径仍维护已安装的客户端。
+- 共同验证覆盖独立 CLI、旧版双端及服务端单独升级、配套新版本、错误和取消，确认原文仅经授权处理链路，回执限于结果。实施见[微信 Agent 开发计划](../plans/plan-weixin-agent-promo.md#phase-c-cli-后台解耦)。
+
 ### 微信好友申请共同检查点
 
 2026-11-26 · 加性工具接入。微信 CLI 从 0.1.4 的签名清单声明串行写工具 `weixin_friend_add`，参数为 `{identifier: string, verify_message?: string}`，标识沿本机校验，验证语可选，省略时保留微信预填。该能力仅供用户在连接中心手动提交的批次使用。CLI 是微信操作证据唯一生产者，复用本机好友添加和窗口核对。可信成功数据沿用 `request_sent`、`friend_added`、`already_requested`、`already_friend`，且须与原有 `effect` 相符。未确认是否送出用 `effect=unknown`；启动后没有确定回执也按未知处理。

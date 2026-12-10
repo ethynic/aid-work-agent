@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
-test('paired friend vision works without a legacy token and never falls back after refusal', {
+test('host-provided friend vision uses only its exact loopback URL and never falls back after refusal', {
   skip: process.platform !== 'win32',
   timeout: 20_000,
 }, async () => {
@@ -20,9 +20,9 @@ test('paired friend vision works without a legacy token and never falls back aft
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(chunk)
     requests.push({ url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString('utf8') })
-    const status = req.url === '/api/local-tools/runtime/weixin/visual-locate'
-      ? [200, 401, 404, 429][requests.length - 1] ?? 500 : 500
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+    const status = req.url === '/'
+      ? [200, 401, 404, 429, 302, 402][requests.length - 1] ?? 500 : 500
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...(status === 302 ? { Location: '/forbidden' } : {}) })
     res.end(JSON.stringify(status === 200 ? { content: '{"plus":{"x":12,"y":34}}' } : {}))
   })
   try {
@@ -36,9 +36,9 @@ test('paired friend vision works without a legacy token and never falls back aft
 $ErrorActionPreference = 'Stop'
 . '${common}'
 $image = [Text.Encoding]::UTF8.GetBytes('synthetic image bytes')
-$calls = @(foreach ($i in 1..6) {
-    if ($i -eq 5) { $env:AIDWORK_RUNTIME_DEVICE_TOKEN = '' }
-    if ($i -eq 6) { $env:AIDWORK_RUNTIME_SERVER = ''; $env:AIDWORK_RUNTIME_DEVICE_TOKEN = 'runtime-fixture-token' }
+$calls = @(foreach ($i in 1..8) {
+    if ($i -eq 7) { $env:AID_WEIXIN_HOST_FRIEND_TOKEN = '' }
+    if ($i -eq 8) { $env:AID_WEIXIN_HOST_FRIEND_URL = ''; $env:AID_WEIXIN_HOST_FRIEND_TOKEN = 'runtime-fixture-token' }
     try {
         Invoke-KimiVision -ImageBytes $image -SystemPrompt 'not transmitted' -UserText 'not transmitted' -ProxyOnly -RuntimeFriendStep 'plus'
     } catch {
@@ -54,8 +54,8 @@ Write-DriverJson @{ ok = $true; data = @{ calls = $calls; files = @([IO.Director
         ...process.env,
         TEMP: dir,
         NO_PROXY: '127.0.0.1',
-        AIDWORK_RUNTIME_SERVER: url,
-        AIDWORK_RUNTIME_DEVICE_TOKEN: 'runtime-fixture-token',
+        AID_WEIXIN_HOST_FRIEND_URL: url + '/',
+        AID_WEIXIN_HOST_FRIEND_TOKEN: 'runtime-fixture-token',
         AID_WEIXIN_SERVER_URL: url,
         AID_WEIXIN_ACCESS_TOKEN: '',
         AID_WEIXIN_PROXY_ERROR: 'legacy binding unavailable',
@@ -65,12 +65,13 @@ Write-DriverJson @{ ok = $true; data = @{ calls = $calls; files = @([IO.Director
     assert.ok(line)
     const { calls, files } = JSON.parse(line.slice('DRIVER_JSON: '.length)).data
     assert.deepEqual(calls, [
-      { plus: { x: 12, y: 34 } }, 'CONFIG_MISSING', 'CONFIG_MISSING', 'INTERNAL_ERROR', 'CONFIG_MISSING', 'CONFIG_MISSING',
+      { plus: { x: 12, y: 34 } }, 'CONFIG_MISSING', 'CONFIG_MISSING', 'INTERNAL_ERROR',
+      'INTERNAL_ERROR', 'INSUFFICIENT_CREDIT', 'CONFIG_MISSING', 'CONFIG_MISSING',
     ])
     assert.deepEqual(files, ['proxy-test.ps1'])
-    assert.equal(requests.length, 4)
+    assert.equal(requests.length, 6)
     for (const request of requests) {
-      assert.equal(request.url, '/api/local-tools/runtime/weixin/visual-locate')
+      assert.equal(request.url, '/')
       assert.equal(request.auth, 'Bearer runtime-fixture-token')
       assert.deepEqual(JSON.parse(request.body), {
         image_url: `data:image/png;base64,${Buffer.from('synthetic image bytes').toString('base64')}`,

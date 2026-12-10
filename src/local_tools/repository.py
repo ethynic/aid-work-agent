@@ -16,6 +16,7 @@ from psycopg2.extras import Json
 from src.core.cache_utils import invalidate_tenant_cache
 from src.db.client_binding_db import ClientUsageLogDB
 from src.db.database import get_db_connection
+from src.local_tools import weixin_host_services
 from src.local_tools.catalog import (
     LOCAL_ONLY_WEIXIN_MESSAGE, LOCAL_ONLY_WEIXIN_TOOLS, WEIXIN_CHAT_LATEST,
     WEIXIN_FRIEND_ADD, WEIXIN_FRIEND_BATCH_KIND, WEIXIN_GROUP_RANGE_SUMMARY,
@@ -770,6 +771,24 @@ def _fail_stale_plugin_queue(cursor, tenant_id, device_id, digests):
                        Json(digests), PLUGIN_CHANGED_MESSAGE))
 
 
+def _fail_weixin_host_waiting_calls(cursor, tenant_id, device_id, *, invocation_id=None):
+    code, message = weixin_host_services.ERROR_CODE, weixin_host_services.ERROR_MESSAGE
+    result = {'success': False, 'code': code, 'message': message, 'data': None, 'retryable': False}
+    cursor.execute('''WITH rejected AS (
+        UPDATE local_tool_invocations SET state='failed', effect='none', error_code=%s, error_message=%s,
+            result_json=%s, finished_at=NOW(), lease_expires_at=NULL,
+            arguments_json=arguments_json-'grant'-'verify_message'
+        WHERE tenant_id=%s AND device_id=%s AND provider_key='weixin' AND tool_name=ANY(%s)
+          AND (%s::uuid IS NULL OR id=%s) AND state IN ('queued','claimed') AND started_at IS NULL
+        RETURNING id,tenant_id
+    )
+    INSERT INTO local_tool_events (invocation_id,tenant_id,seq,stage,message)
+    SELECT id,tenant_id,COALESCE((SELECT MAX(seq) FROM local_tool_events
+        WHERE invocation_id=rejected.id),0)+1,'failed',%s FROM rejected''',
+                   (code, message, Json(result), tenant_id, device_id, weixin_host_services.TOOLS,
+                    invocation_id, invocation_id, message))
+
+
 def touch_device_seen(
     device_id: str,
     runtime_version: Optional[str] = None,
@@ -822,6 +841,8 @@ def touch_device_seen(
         row = cursor.fetchone()
         if row and reports_capabilities:
             _fail_stale_plugin_queue(cursor, tenant_id, device_id, digests if isinstance(digests, dict) else {})
+            if weixin_host_services.unavailable(capabilities or previous_capabilities, trust_roots=plugin_trust_roots):
+                _fail_weixin_host_waiting_calls(cursor, tenant_id, device_id)
         conn.commit()
         if not row:
             return None
@@ -1262,6 +1283,13 @@ def claim_next(
         if not row:
             conn.commit()
             return None
+        if (plugin_manifest_digests and row.get('provider_key') == 'weixin'
+                and row['tool_name'] in weixin_host_services.TOOLS
+                and weixin_host_services.CAPABILITY not in ((device_capabilities or {}).get('capabilities') or [])
+                and weixin_host_services.unavailable(_device_capabilities_json(cursor, row))):
+            _fail_weixin_host_waiting_calls(cursor, tenant_id, device_id, invocation_id=row['id'])
+            conn.commit()
+            return None
         if row.get('tool_name') in LOCAL_ONLY_WEIXIN_TOOLS:
             # Retire stale queued reads before issuing credentials to any Runtime.
             result = {'success': False, 'code': 'TOOL_NOT_ALLOWED', 'message': LOCAL_ONLY_WEIXIN_MESSAGE,
@@ -1343,6 +1371,12 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
             conn.commit()
             return row
         if not lock_active_device(cursor, tenant_id, str(owner['device_id'])):
+            return None
+        if (owner.get('provider_key') == 'weixin' and owner['tool_name'] in weixin_host_services.TOOLS
+                and owner['state'] == 'claimed'
+                and weixin_host_services.unavailable(_device_capabilities_json(cursor, owner))):
+            _fail_weixin_host_waiting_calls(cursor, tenant_id, str(owner['device_id']), invocation_id=invocation_id)
+            conn.commit()
             return None
         from .recovery_observation import (observation_scope, stop_superseded_by_completion,
             supersede_completed_stop)
@@ -1490,7 +1524,8 @@ def write_runtime_result(invocation_id, tenant_id, claim_token_hash, success, co
         if code not in {'OK', 'UI_CHANGED', 'TARGET_NOT_FOUND', 'TARGET_AMBIGUOUS', 'CONTENT_UNAVAILABLE',
                         'SUMMARY_COVERAGE_UNAVAILABLE', 'SUMMARY_FAILED', 'CANCELLED', 'BUSY',
                         'WEIXIN_NOT_FOUND', 'NOT_LOGGED_IN', 'WINDOW_AMBIGUOUS', 'FOREGROUND_LOST',
-                        'EXECUTION_UNKNOWN', 'TOOL_NOT_ALLOWED', 'RESULT_TIMEOUT', 'NO_CREDIT'}:
+                        'EXECUTION_UNKNOWN', 'TOOL_NOT_ALLOWED', 'RESULT_TIMEOUT', 'NO_CREDIT',
+                        weixin_host_services.ERROR_CODE}:
             code = 'INTERNAL_ERROR'
         accepted = success and code == 'OK' and public is not None
         return write_result(invocation_id, tenant_id, claim_token_hash, accepted, code,

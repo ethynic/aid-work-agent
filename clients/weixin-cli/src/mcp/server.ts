@@ -13,11 +13,12 @@
 import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { TOOL_DEFS } from './toolDefs.js'
+import { TOOL_DEFS, toolInputSchema } from './toolDefs.js'
 import { providerVersion } from './manifest.js'
 import { getOperationEntry } from '../operations/registry.js'
 import { failResult, type OperationResult } from '../operations/types.js'
 import { NamedMutex, resolveMutexScope } from '../platform/namedMutex.js'
+import { WEIXIN_HOST_SERVICE_META } from '../platform/hostService.js'
 import { redactSensitive } from '../security/redaction.js'
 
 /**
@@ -104,7 +105,7 @@ export async function startMcpServer(): Promise<void> {
       {
         title: def.title,
         description: def.description,
-        inputSchema: def.zodShape,
+        inputSchema: toolInputSchema(def),
         annotations: def.annotations,
       },
       async (args, extra) => {
@@ -113,6 +114,8 @@ export async function startMcpServer(): Promise<void> {
         const outcome = await runExclusive(running, mutex, def.name, () =>
           operation.execute(args ?? {}, {
             signal: extra.signal,
+            weixinHostService: extra._meta?.[WEIXIN_HOST_SERVICE_META],
+            runtimeManaged: server.server.getClientVersion()?.name === 'agent-tool-runtime',
             progress: (p) => {
               // progress 是可选增强：Host 不传 progressToken 则跳过，最终结果不受影响
               if (progressToken === undefined || progressToken === null) return

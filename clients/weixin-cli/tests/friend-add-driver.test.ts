@@ -78,6 +78,7 @@ public static class WeixinProbeWin32 {
 }
 '@
 function Throw-DriverError($Code, $Message) { throw "WXDRIVE|$Code|$Message" }
+function Get-WeixinHostFriendService {}
 function Resolve-WeixinMainWindowHwnd { return 1 }
 function Test-WeixinExecutablePath($Path) { return $Path -eq 'C:\\Fake\\Weixin.exe' }
 function Get-VisibleWindowList { return $script:windows.Values }

@@ -424,3 +424,116 @@ def test_signed_schedule_summarizes_at_the_planned_time_with_its_original_device
     assert 'notification_status' not in result
     assert not service_database.rows("""SELECT 1 FROM notification_messages
         WHERE tenant_id=%s AND producer='weixin-agent-scheduler'""", (owner.tenant_id,))
+
+
+def test_new_weixin_release_requires_host_services_only_for_summary_and_friend_calls(
+        actors, web_client, tmp_path, monkeypatch):
+    from src.local_tools import catalog, weixin_host_services
+
+    client, owner = web_client, actors['a']
+    user_headers = _headers(owner)
+    device_id, runtime_headers = _device(owner)
+    other_id, other_headers = _device(owner)
+    assert repository.select_device(owner.tenant_id, owner.user_id, device_id)
+    root = str(tmp_path / 'trust-roots.json')
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', root)
+    sign = runtime_plugin_registry.signed_registry(tmp_path, 'weixin')
+    summary, friend = catalog.WEIXIN_GROUP_DAILY_SUMMARY, catalog.WEIXIN_FRIEND_ADD
+    range_schema = {'type': 'object', 'required': ['target_name', 'start_at', 'end_at'],
+                    'properties': {'target_name': {'type': 'string'}, 'start_at': {'type': 'string'},
+                                   'end_at': {'type': 'string'}, 'allow_open_group': {'const': True}}}
+    tools = [summary, tracking.TOOL, friend, 'weixin_probe']
+    bundle = sign(
+        runtime_plugin_registry.definition('target_name', name=summary),
+        {'name': tracking.TOOL, 'inputSchema': range_schema, 'annotations': {'readOnlyHint': True}},
+        {**runtime_plugin_registry.definition('identifier', name=friend), 'annotations': {'readOnlyHint': False}},
+        runtime_plugin_registry.definition('target_name', name='weixin_probe'),
+    )
+    digests = {'weixin': bundle['envelope']['manifest_digest']}
+
+    def heartbeat(headers, modern):
+        flags = ['tool_declarations_v1']
+        if modern:
+            flags.append(weixin_host_services.CAPABILITY)
+        result = client.post(f'{RUNTIME}/heartbeat', headers=headers, json={
+            'capabilities': {'capabilities': flags, 'declared_tools': {'weixin': tools}, 'plugin_manifest_digests': digests},
+            'plugin_manifests': {'weixin': bundle},
+        })
+        assert result.status_code == 200 and not result.json().get('missing_plugin_manifests'), result.text
+
+    def claim(headers):
+        response = client.post(f'{RUNTIME}/claim?wait=0', headers=headers, json={'plugin_manifest_digests': digests})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    group = _group(client, user_headers, '新宿主测试群')
+    daily_path = '/api/local-tools/weixin-summary/runs'
+    friend_path = f'{PATH}/friends/batches'
+    friend_request = {'request_id': str(secrets.token_hex(16)), 'device_id': device_id, 'filename': 'contacts.csv',
+                      'verify_message': '不会留在失败回执中',
+                      'contacts': [{'identifier': 'synth_contact', 'name': '合成', 'selected': True}]}
+    requests = [
+        (daily_path, {'device_id': device_id, 'target_name': '新宿主测试群', 'confirmed': True}),
+        (f'{PATH}/batches', {'device_id': device_id, 'group_ids': [group], 'preset': '24h'}),
+        (friend_path, friend_request),
+    ]
+    heartbeat(runtime_headers, modern=False)
+    heartbeat(other_headers, modern=True)
+    for path, body in requests:
+        result = client.post(path, headers=user_headers, json=body)
+        assert result.status_code == 409 and result.json()['detail']['code'] == weixin_host_services.ERROR_CODE, result.text
+
+    heartbeat(runtime_headers, modern=True)
+    runs = [client.post(path, headers=user_headers, json=body) for path, body in requests]
+    assert [response.status_code for response in runs] == [200, 200, 200], [response.text for response in runs]
+    assert claim(other_headers).get('invocation_id') is None
+    call = claim(runtime_headers)
+    assert call['tool_name'] == summary
+    assert set(call['arguments']) == {'grant', 'tenant_id', 'target_name', 'business_date'}
+
+    heartbeat(runtime_headers, modern=False)
+    started = client.post(f"{RUNTIME}/invocations/{call['invocation_id']}/started", headers=runtime_headers, json={
+        'claim_token': call['claim_token'],
+    })
+    assert started.status_code == 409, started.text
+    assert 'grant' not in repository.get_invocation(call['invocation_id'], owner.tenant_id)['arguments_json']
+    daily, batch, friends = [response.json() for response in runs]
+    daily_result = client.get(f"{daily_path}/{daily['id']}", headers=user_headers).json()
+    group_result = client.get(f"{PATH}/batches/{batch['id']}", headers=user_headers).json()['groups'][0]
+    friend_result = client.get(f"{friend_path}/{friends['id']}", headers=user_headers).json()['contacts'][0]
+    assert daily_result['state'] == group_result['state'] == friend_result['status'] == 'failed'
+    assert daily_result['error_code'] == group_result['error_code'] == friend_result['reason'] == weixin_host_services.ERROR_CODE
+
+    probe = repository.create_invocation(owner.tenant_id, owner.user_id, device_id, 'weixin_probe', {},
+                                         provider_key='weixin')
+    assert claim(runtime_headers)['invocation_id'] == probe
+
+    # A compatible Runtime can fail to listen after /started, before calling the MCP provider.
+    heartbeat(runtime_headers, modern=True)
+    for (path, body), tool in ((requests[0], summary), (requests[2], friend)):
+        if tool == friend:
+            body = {**body, 'request_id': secrets.token_hex(16)}
+        run = client.post(path, headers=user_headers, json=body)
+        assert run.status_code == 200, run.text
+        call = claim(runtime_headers)
+        assert call['tool_name'] == tool
+        invocation_path = f"{RUNTIME}/invocations/{call['invocation_id']}"
+        claim_body = {'claim_token': call['claim_token']}
+        started = client.post(f'{invocation_path}/started', headers=runtime_headers, json=claim_body)
+        assert started.status_code == 200, started.text
+        result = client.post(f'{invocation_path}/result', headers=runtime_headers, json={
+            **claim_body, 'success': False, 'code': weixin_host_services.ERROR_CODE, 'effect': 'none',
+        })
+        assert result.status_code == 200 and result.json()['state'] == 'failed', result.text
+        detail = client.get(f"{path}/{run.json()['id']}", headers=user_headers).json()
+        if tool == summary:
+            assert (detail['state'], detail['error_code']) == ('failed', weixin_host_services.ERROR_CODE)
+        else:
+            contact = detail['contacts'][0]
+            assert (contact['status'], contact['reason'], contact['submitted_at']) == (
+                'failed', weixin_host_services.ERROR_CODE, None)
+
+    reimported = client.post(friend_path, headers=user_headers, json={
+        **friend_request, 'request_id': secrets.token_hex(16),
+    })
+    assert reimported.status_code == 200 and reimported.json()['counts'] == {'queued': 1}, reimported.text

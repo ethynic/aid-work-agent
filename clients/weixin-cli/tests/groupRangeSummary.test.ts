@@ -7,25 +7,23 @@ import { CodedOperationError, type OpContext } from '../src/operations/types.js'
 
 const args = {
   target_name: '合成群', start_at: '2026-11-20T16:00:00.000Z', end_at: '2026-11-23T02:00:00.000Z',
-  tenant_id: 'tenant-test', grant: 'g'.repeat(43),
 }
-const context = (): OpContext => ({ signal: new AbortController().signal, progress: () => {} })
+const service = { url: 'http://127.0.0.1:8372/', token: 'g'.repeat(43) }
+const context = (): OpContext => ({ signal: new AbortController().signal, progress: () => {}, weixinHostService: service })
 
 test('the range upload has exact UTC bounds and the operation receipt never includes raw content', async () => {
-  const { tenant_id, grant, ...read } = args
   const result = await createWeixinGroupRangeSummaryOperation({
-    serverUrl: 'https://paired.example.test',
     runDriverFn: async (request) => {
-      assert.deepEqual(JSON.parse(request.stdin!), { mode: 'range', ...read })
+      assert.deepEqual(JSON.parse(request.stdin!), { mode: 'range', ...args })
       assert.equal(request.useVisionProxy, false)
       return { messages: ['private synthetic chat'], partial: true }
     },
     fetchFn: async (url, options) => {
-      assert.equal(String(url), 'https://paired.example.test/api/local-tools/runtime/weixin-summary')
+      assert.equal(String(url), service.url)
       assert.equal(options?.redirect, 'error')
-      assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${grant}`)
+      assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${service.token}`)
       assert.deepEqual(JSON.parse(String(options?.body)), {
-        tenant_id, start_at: args.start_at, end_at: args.end_at, messages: ['private synthetic chat'],
+        messages: ['private synthetic chat'],
       })
       return Response.json({ summary: '验收安排', forbidden: 'private synthetic chat' })
     },
@@ -38,7 +36,6 @@ test('unverified group, partial empty result and reversed or unsupported dates n
   let requests = 0
   let driverCalls = 0
   const operation = createWeixinGroupRangeSummaryOperation({
-    serverUrl: 'https://paired.example.test',
     runDriverFn: async () => {
       driverCalls++
       return { messages: [], partial: true }

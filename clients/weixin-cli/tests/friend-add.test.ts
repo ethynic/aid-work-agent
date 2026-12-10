@@ -98,24 +98,34 @@ test('search-only requests the driver safety fence and never treats a write rece
   assert.equal((await timeout.execute(input, ctx)).effect, 'none')
 })
 
-test('a paired device uses its existing credentials without starting legacy activation', async () => {
-  const savedUrl = process.env.AIDWORK_RUNTIME_SERVER
-  const savedToken = process.env.AIDWORK_RUNTIME_DEVICE_TOKEN
-  process.env.AIDWORK_RUNTIME_SERVER = 'https://runtime.example.invalid'
-  process.env.AIDWORK_RUNTIME_DEVICE_TOKEN = 'synthetic-paired-device'
-  try {
-    const op = createWeixinFriendAddOperation(async (input) => {
-      assert.equal(input.useVisionProxy, false)
-      assert.ok(!JSON.stringify(input).includes('synthetic-paired-device'))
-      return { status: 'addable' }
-    })
-    assert.equal((await op.execute({ identifier: 'wx_user_a', searchOnly: true }, ctx)).effect, 'none')
-  } finally {
-    if (savedUrl === undefined) delete process.env.AIDWORK_RUNTIME_SERVER
-    else process.env.AIDWORK_RUNTIME_SERVER = savedUrl
-    if (savedToken === undefined) delete process.env.AIDWORK_RUNTIME_DEVICE_TOKEN
-    else process.env.AIDWORK_RUNTIME_DEVICE_TOKEN = savedToken
+test('managed friends use only current validated host credentials without standalone activation', async () => {
+  const service = { url: 'http://127.0.0.1:8373/', token: 'synthetic-local-call' }
+  let driverCalls = 0
+  const op = createWeixinFriendAddOperation(async (input) => {
+    driverCalls++
+    assert.equal(input.useVisionProxy, false)
+    assert.deepEqual(input.friendVisionService, service)
+    assert.ok(!input.stdin?.includes(service.token))
+    assert.equal(input.args, undefined)
+    return { status: 'addable' }
+  })
+  const args = { identifier: 'wx_user_a', searchOnly: true }
+  for (const invalid of [
+    { ...ctx, runtimeManaged: true },
+    { ...ctx, weixinHostService: null },
+    { ...ctx, weixinHostService: { ...service, url: 'http://127.0.0.1.example.test:8373/' } },
+    { ...ctx, weixinHostService: { ...service, url: 'http://localhost:8373/' } },
+  ]) {
+    const result = await op.execute(args, invalid)
+    assert.equal(result.code, 'CONFIG_MISSING')
+    assert.equal(result.effect, 'none')
   }
+  assert.equal(driverCalls, 0)
+  const result = await op.execute(args, { ...ctx, runtimeManaged: true, weixinHostService: service })
+  assert.equal(result.success, true)
+  assert.equal(result.effect, 'none')
+  assert.ok(!JSON.stringify(result).includes(service.token))
+  assert.equal(driverCalls, 1)
 })
 
 test('friend add CLI rejects duplicated or missing flags instead of submitting to a guessed target', () => {

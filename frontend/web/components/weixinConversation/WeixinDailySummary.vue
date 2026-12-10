@@ -120,6 +120,7 @@ const deviceStatus = computed(() => {
 const knownFailureCodes = new Set([
   'UI_CHANGED', 'TARGET_NOT_FOUND', 'TARGET_AMBIGUOUS', 'WEIXIN_NOT_FOUND', 'CONTENT_UNAVAILABLE',
   'SUMMARY_COVERAGE_UNAVAILABLE', 'NO_CREDIT', 'SUMMARY_FAILED', 'EXECUTION_UNKNOWN',
+  'WEIXIN_HOST_SERVICES_UNAVAILABLE',
 ])
 const runFailure = computed(() => {
   const code = run.value?.error_code

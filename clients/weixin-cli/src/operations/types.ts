@@ -76,6 +76,8 @@ export interface ProgressEvent {
 export interface OpContext {
   signal: AbortSignal
   progress: (p: ProgressEvent) => void
+  weixinHostService?: unknown
+  runtimeManaged?: boolean
 }
 
 export interface WeixinOperation<Args> {

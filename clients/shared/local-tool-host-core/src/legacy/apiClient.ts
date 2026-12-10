@@ -201,6 +201,11 @@ export interface SessionTaskPrepareSendResult {
   run_id: string | null
 }
 
+export interface WeixinHostReply {
+  status: number
+  body: Record<string, unknown>
+}
+
 /** 定向 claim 响应（C3 §9）：invocation 为 null 时 state 携带当前状态 */
 export interface SessionTaskTargetedClaim {
   invocation: ClaimedInvocation | null
@@ -269,6 +274,57 @@ export class ApiClient {
       throw new ApiError(response.status, `云端返回 HTTP ${response.status}${detail ? `: ${detail}` : ''}`, detail || undefined, code, retryAfterMs(response))
     }
     return parsed
+  }
+
+  async weixinSummarize(grant: string, body: unknown, signal: AbortSignal): Promise<WeixinHostReply> {
+    const base = new URL(this.baseUrl)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)
+    if (base.username || base.password || (base.protocol !== 'https:' && !(loopback && base.protocol === 'http:'))) {
+      return { status: 502, body: {} }
+    }
+    return this.weixinServiceRequest(new URL('/api/local-tools/runtime/weixin-summary', base),
+      grant, body, 'summary', 65_000, signal)
+  }
+
+  async weixinFriendLocate(body: unknown, signal: AbortSignal): Promise<WeixinHostReply> {
+    if (!this.token) return { status: 401, body: {} }
+    return this.weixinServiceRequest(new URL(this.baseUrl + '/api/local-tools/runtime/weixin/visual-locate'),
+      this.token, body, 'content', 180_000, signal)
+  }
+
+  private async weixinServiceRequest(url: URL, token: string, body: unknown, field: 'summary' | 'content',
+                                    timeoutMs: number, signal: AbortSignal): Promise<WeixinHostReply> {
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error',
+      headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    })
+    const reader = response.body?.getReader()
+    if (!reader) return { status: response.ok ? 502 : response.status, body: {} }
+    // Never forward an upstream validation error that can echo the submitted screenshot or chat text.
+    if (!response.ok && !(field === 'summary' && response.status === 403)) {
+      await reader.cancel()
+      return { status: response.status, body: {} }
+    }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > 64 * 1024) {
+        await reader.cancel()
+        return { status: 502, body: {} }
+      }
+      chunks.push(value)
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> | null
+    if (!response.ok) {
+      return { status: response.status, body: data?.code === 'NO_CREDIT' ? { code: 'NO_CREDIT' } : {} }
+    }
+    return typeof data?.[field] === 'string'
+      ? { status: 200, body: { [field]: data[field] } }
+      : { status: 502, body: {} }
   }
 
   /** GET 请求（决策状态查询等；错误分类与 post 一致） */

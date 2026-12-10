@@ -61,13 +61,17 @@ aid-weixin doctor --restore-window --json
 
 `doctor` 报告桌面条件、微信进程、主窗口状态与登录就绪情况。`weixin_probe` 使用相同的只读诊断。需要恢复时显式加 `--restore-window`。若微信已缩到托盘，命令通过 Windows 通知区打开原会话窗口。
 
+### 微信 Agent 工作台
+
+工作台通过 Runtime 调用本机 MCP。群聊历史由 CLI 读取，经当前调用的本机服务生成摘要。任务授权、模型计费和后台通信由 Runtime 处理。独立终端可继续用 `read --domain group-history` 读取群聊历史。
+
 ### 添加好友
 
 ```powershell
 aid-weixin add --domain friend --identifier "<手机号或微信号>" --verify-message "你好，我想添加你为好友" --json
 ```
 
-请在微信已登录、桌面未锁屏时执行。每次处理一个标识，省略 `--verify-message` 时使用微信预填的验证语。受信插件在已配对 Runtime 中使用设备凭证访问服务端视觉定位。独立终端沿用既有服务端计费配置。
+请在微信已登录、桌面未锁屏时执行。每次处理一个标识，省略 `--verify-message` 时使用微信预填的验证语。通过 Runtime 调用时，CLI 使用当前 MCP 调用提供的本机视觉服务，配对凭证和服务端计费由 Runtime 处理。独立终端沿用既有客户端计费配置。
 
 用 --search-only 在微信搜索结果处停止，保留搜索窗口，返回查找状态。此模式只执行搜索动作，和 --verify-message 互斥。
 

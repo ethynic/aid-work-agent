@@ -27,7 +27,7 @@ function testEnv(extra: Record<string, string> = {}): Record<string, string> {
   return { ...base, SESSIONNAME: 'Console', AID_WEIXIN_MUTEX_SCOPE: `test-mcp-${process.pid}-${scopeCounter++}`, ...extra }
 }
 
-async function startClient(extraEnv: Record<string, string> = {}): Promise<Client> {
+async function startClient(extraEnv: Record<string, string> = {}, clientName = 'mcp-server-test'): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [CLI, 'mcp', '--stdio'],
@@ -35,7 +35,7 @@ async function startClient(extraEnv: Record<string, string> = {}): Promise<Clien
     stderr: 'pipe',
   })
   transport.stderr?.on('data', () => {}) // 丢弃 server stderr 日志
-  const client = new Client({ name: 'mcp-server-test', version: '0.1.0' }, { capabilities: {} })
+  const client = new Client({ name: clientName, version: '0.1.0' }, { capabilities: {} })
   await client.connect(transport)
   return client
 }
@@ -74,7 +74,7 @@ test('initialize：serverInfo + instructions（前 512 字符内含仅 Windows/�
   }
 })
 
-test('list_tools：保留标准发送接口、其他本机操作，专用 v2 发送已撤下', async () => {
+test('list_tools：保留标准和专用工具，摘要只接收业务参数', async () => {
   const client = await startClient()
   try {
     const { tools } = await client.listTools()
@@ -100,6 +100,31 @@ test('list_tools：保留标准发送接口、其他本机操作，专用 v2 发
     const send = tools.find((tool) => tool.name === 'weixin_message_send')
     assert.deepEqual(send?.inputSchema.required, ['target_ref', 'text'])
     assert.equal(send?.annotations?.readOnlyHint, false)
+    const daily = tools.find((tool) => tool.name === 'weixin_group_daily_summary')!
+    assert.deepEqual(daily.inputSchema.required, ['target_name', 'business_date'])
+    assert.deepEqual(Object.keys(daily.inputSchema.properties!), daily.inputSchema.required)
+    assert.equal(daily.inputSchema.additionalProperties, false)
+    const range = tools.find((tool) => tool.name === 'weixin_group_range_summary')!
+    assert.deepEqual(range.inputSchema.required, ['target_name', 'start_at', 'end_at'])
+    assert.deepEqual(Object.keys(range.inputSchema.properties!), [...range.inputSchema.required, 'allow_open_group'])
+    assert.equal(range.inputSchema.additionalProperties, false)
+  } finally {
+    await client.close()
+  }
+})
+
+test('an old Runtime identity requires an authorized friend relay and malformed metadata cannot use fallback', async () => {
+  const client = await startClient({
+    AID_WEIXIN_SERVER_URL: '', AID_WEIXIN_ACTIVATION_CODE: '', AID_WEIXIN_ACCESS_TOKEN: '',
+  }, 'agent-tool-runtime')
+  try {
+    const args = { name: 'weixin_friend_add', arguments: { identifier: 'wx_fixture' } }
+    for (const packet of [args, { ...args, _meta: { 'aidwork/weixin_service': { url: 'http://localhost:9123/', token: 'fixture' } } }]) {
+      const result = structuredOf(await client.callTool(packet))
+      assert.equal(result.code, 'CONFIG_MISSING')
+      assert.equal(result.effect, 'none')
+      assert.match(String(result.message), /本次调用的本机视觉服务/)
+    }
   } finally {
     await client.close()
   }

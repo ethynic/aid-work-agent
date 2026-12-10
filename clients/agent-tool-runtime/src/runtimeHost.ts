@@ -49,6 +49,7 @@ import { connectionFailure } from './connectionDiagnosis.js'
 import { recordFreshConnectionEpoch } from './connectionRecoveryResources.js'
 import { getProviderManifest, assembleStoreManifests, setManifestOverride, weixinV2Manifest } from './providers.js'
 import { weixinMarketingProviderCall } from './weixinMarketingBridge.js'
+import { prepareWeixinHostService, supportsWeixinHostServices, WEIXIN_HOST_SERVICES } from './weixinHostServices.js'
 
 function providerEnvironment(): Record<string, string> {
   const env: Record<string, string> = {}
@@ -391,6 +392,7 @@ export class LegacyExecution implements HostAdapter {
     // Keep legacy WeCom credentials for already delivered plugins; new plugins use pairing.
     const pairedEnv = { AIDWORK_RUNTIME_SERVER: server, AIDWORK_RUNTIME_DEVICE_TOKEN: token }
     const marketingBridgeKey = storeManifests.weixin?.protocol_version === 2 ? randomBytes(32).toString('hex') : undefined
+    const weixinHostServices = supportsWeixinHostServices(plugins.find(plugin => plugin.provider_key === 'weixin'))
     const providers = new ProviderSet(entries, { nodeExecutable: this.nodeExecutable, baseEnv: providerEnvironment(),
       ...(this.supervision.enabled ? { prepareLaunch: (entry: string) => this.supervision.prepareLaunch(entry) } : {}),
       verifyProvider: async (key, entry, atLaunch) => {
@@ -401,7 +403,7 @@ export class LegacyExecution implements HostAdapter {
         ...(storeManifests.weixin ? { weixin: {
           AID_WEIXIN_SERVER_URL: server,
           ...(marketingBridgeKey ? { AID_WEIXIN_MARKETING_BRIDGE_KEY: marketingBridgeKey } : {}),
-          ...(storeManifests.weixin.tools.includes('weixin_friend_add') ? pairedEnv : {}),
+          ...(!weixinHostServices && storeManifests.weixin.tools.includes('weixin_friend_add') ? pairedEnv : {}),
         } } : {}) } })
     this.providers = providers
     this.runFailure = null
@@ -437,6 +439,9 @@ export class LegacyExecution implements HostAdapter {
         signedFlags?.directorySupported, signedFlags?.directorySearchSupported,
         signedFlags?.configDoctorSupported, signedFlags?.configCalibrateSupported,
         activeStore)
+      if (weixinHostServices && available.weixin && supportsWeixinHostServices(active.find(plugin => plugin.provider_key === 'weixin'))) {
+        value.capabilities = [...(value.capabilities as string[]), WEIXIN_HOST_SERVICES]
+      }
       const { recoveryReady, wecomRecoveryReady } = recoveryCapabilities(available, active)
       if (recoveryReady && this.supervision.enabled) value.capabilities = [...(value.capabilities as string[]), 'runtime_recovery_stop_v1']
       if (wecomRecoveryReady) value.capabilities = [...(value.capabilities as string[]), 'runtime_recovery_wecom_v1']
@@ -458,6 +463,7 @@ export class LegacyExecution implements HostAdapter {
         providers,
         manifests: storeManifests,
         prepareProviderCall: weixinMarketingProviderCall(api, marketingBridgeKey),
+        ...(weixinHostServices ? { prepareLocalToolService: prepareWeixinHostService(api) } : {}),
         beforeProviderCall: async (inv) => {
           const provider = inv.provider ?? 'boss-recruiting'
           if (provider === 'boss-recruiting' && inv.tool_name !== 'boss_recovery_probe'

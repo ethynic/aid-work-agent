@@ -14,6 +14,7 @@
 import { spawn } from 'node:child_process'
 import { CancelledError, CodedOperationError, type ErrorCode } from '../operations/types.js'
 import { resolveDriverProxyEnv } from './serverProxy.js'
+import type { WeixinHostService } from './hostService.js'
 
 export const DRIVER_JSON_PREFIX = 'DRIVER_JSON:'
 export const DEFAULT_DRIVER_TIMEOUT_MS = 300_000
@@ -26,6 +27,7 @@ export interface PowerShellScriptOptions {
   stdin?: string
   /** 纯本地驱动设为 false，跳过视觉代理绑定读取和惰性激活。缺省沿用代理解析。 */
   useVisionProxy?: boolean
+  friendVisionService?: WeixinHostService
   timeoutMs?: number
   signal?: AbortSignal
 }
@@ -83,7 +85,12 @@ export async function runPowerShellScript(opts: PowerShellScriptOptions): Promis
     const child = spawn('powershell.exe', args, {
       windowsHide: true,
       stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...proxyEnv },
+      env: {
+        ...process.env, ...proxyEnv,
+        // These per-call credentials cannot be inherited from a standalone CLI environment.
+        AID_WEIXIN_HOST_FRIEND_URL: opts.friendVisionService?.url ?? '',
+        AID_WEIXIN_HOST_FRIEND_TOKEN: opts.friendVisionService?.token ?? '',
+      },
     })
     let stdout = ''
     let stderr = ''

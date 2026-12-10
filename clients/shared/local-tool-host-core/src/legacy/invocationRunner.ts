@@ -79,6 +79,11 @@ export interface RunnerDeps {
   recoveryObservation?: Pick<ProviderManager, 'callTool'>
   /** Runtime-only bridge; called after lock/precheck/permit/journal, never by a model. */
   prepareProviderCall?: (inv: ClaimedInvocation, permit: WritePermit, signal: AbortSignal) => Promise<Record<string, unknown>>
+  prepareLocalToolService?: (inv: ClaimedInvocation, callArgs: Record<string, unknown>, signal: AbortSignal) => Promise<{
+    arguments: Record<string, unknown>
+    requestMeta: Record<string, unknown>
+    close(): void
+  } | undefined>
   onEvent?: (message: string) => void
   onLocalResult?: (status: ExecutionStatus) => void
   onDesktopOccupancy?: (occupied: boolean) => void
@@ -651,7 +656,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
           ? { ...inv.arguments, permit_id: permit.permitId, permit_token: permit.permitToken }
           : inv.arguments
         // 只向标准结果通道的已协商调用发送 MCP 元数据。
-        const requestMeta: Record<string, unknown> | undefined = !isV2Invocation && inv.receipt_version === '1.1'
+        let requestMeta: Record<string, unknown> | undefined = !isV2Invocation && inv.receipt_version === '1.1'
           ? { 'aidwork/receipt_version': inv.receipt_version }
           : undefined
         if (permit && deps.prepareProviderCall) {
@@ -728,7 +733,23 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
         await deps.beforeProviderCall?.(inv)
         phase.lockPrepMs = Date.now() - lockAcquiredMs
         const providerCallT0 = Date.now()
+        let localService: Awaited<ReturnType<NonNullable<RunnerDeps['prepareLocalToolService']>>>
         try {
+          if (abortController.signal.aborted) throw new Error('EXECUTION_AUTHORITY_LOST')
+          if (deps.prepareLocalToolService) {
+            try {
+              localService = await deps.prepareLocalToolService(inv, callArgs, abortController.signal)
+            } catch {
+              if (abortController.signal.aborted) throw new Error('EXECUTION_AUTHORITY_LOST')
+              lockPreabort = preabortFinal({ success: false, code: 'WEIXIN_HOST_SERVICES_UNAVAILABLE',
+                message: '微信本机服务未能启动，本次操作未执行', retryable: false, safe_to_retry: true })
+              return null
+            }
+            if (localService) {
+              callArgs = localService.arguments
+              requestMeta = { ...requestMeta, ...localService.requestMeta }
+            }
+          }
           if (abortController.signal.aborted) throw new Error('EXECUTION_AUTHORITY_LOST')
           providerStarted = true
           return await provider.callTool(inv.tool_name, callArgs, {
@@ -747,6 +768,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
             },
           })
         } finally {
+          localService?.close()
           phase.providerCallMs = Date.now() - providerCallT0
         }
       },

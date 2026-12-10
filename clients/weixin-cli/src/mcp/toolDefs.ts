@@ -22,6 +22,7 @@ export interface WeixinToolDef {
   description: string
   /** registerTool 的 zod raw shape */
   zodShape: Record<string, z.ZodTypeAny>
+  strictInput?: true
   annotations: {
     title: string
     readOnlyHint: boolean
@@ -29,6 +30,10 @@ export interface WeixinToolDef {
     idempotentHint: boolean
     openWorldHint: boolean
   }
+}
+
+export function toolInputSchema(def: WeixinToolDef) {
+  return def.strictInput ? z.strictObject(def.zodShape) : z.object(def.zodShape)
 }
 
 export const TOOL_DEFS: WeixinToolDef[] = [
@@ -121,14 +126,16 @@ TOOL_DEFS.push(
 )
 TOOL_DEFS.push({
   name: 'weixin_group_daily_summary', title: '生成微信群聊今日总结',
-  description: '核对已打开群聊，仅将用户授权的当天文字交给配对服务生成总结。回执仅含摘要和覆盖统计。',
+  description: '核对已打开群聊，仅将用户授权的当天文字交给本次调用的本机服务生成总结。回执仅含摘要和覆盖统计。',
   zodShape: dailySummaryShape,
+  strictInput: true,
   annotations: { title: '生成微信群聊今日总结', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 })
 TOOL_DEFS.push({
   name: 'weixin_group_range_summary', title: '生成微信群聊时段总结',
-  description: '连接中心专用。原生核对群聊，只向配对服务提交获准固定区间的文字。回执仅含摘要和覆盖统计。',
+  description: '连接中心专用。原生核对群聊，仅向本次调用的本机服务提交获准固定区间的文字。回执仅含摘要和覆盖统计。',
   zodShape: rangeSummaryShape,
+  strictInput: true,
   annotations: { title: '生成微信群聊时段总结', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 })
 TOOL_DEFS.push({

@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
-import { TOOL_DEFS } from './toolDefs.js'
+import { TOOL_DEFS, toolInputSchema } from './toolDefs.js'
 
 export interface ManifestTool {
   name: string
@@ -86,7 +86,7 @@ function sortKeys(value: unknown): unknown {
 
 /** zodShape → JSON Schema（与 SDK 1.30.0 list_tools 相同的推导：zod v4 toJSONSchema draft-7 / io=input） */
 export function jsonSchemaOf(def: (typeof TOOL_DEFS)[number]): Record<string, unknown> {
-  return z.toJSONSchema(z.object(def.zodShape), { target: 'draft-7', io: 'input' }) as Record<string, unknown>
+  return z.toJSONSchema(toolInputSchema(def), { target: 'draft-7', io: 'input' }) as Record<string, unknown>
 }
 
 /** manifest 的 tools 数组（digest 来源） */

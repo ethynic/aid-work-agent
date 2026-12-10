@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { parseWeixinHostService } from '../platform/hostService.js'
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
 import { runWeixinOperation } from './context.js'
 import { CancelledError, CodedOperationError, type WeixinOperation } from './types.js'
@@ -34,6 +35,10 @@ export function createWeixinFriendAddOperation(
         }
         return null
       }, async (opCtx) => {
+        const service = parseWeixinHostService(opCtx.weixinHostService)
+        if (!service && (opCtx.runtimeManaged || opCtx.weixinHostService !== undefined)) {
+          throw new CodedOperationError('CONFIG_MISSING', '托管的微信好友操作需要本次调用的本机视觉服务')
+        }
         opCtx.progress({ stage: 'execute', message: '在微信查找目标并检查好友申请状态' })
         let data: Record<string, unknown>
         try {
@@ -44,8 +49,7 @@ export function createWeixinFriendAddOperation(
               ...(searchOnly ? { search_only: true } : {}),
             }),
             signal: opCtx.signal,
-            ...(process.env.AIDWORK_RUNTIME_SERVER?.trim() || process.env.AIDWORK_RUNTIME_DEVICE_TOKEN?.trim()
-              ? { useVisionProxy: false } : {}),
+            ...(service ? { useVisionProxy: false, friendVisionService: service } : {}),
           })
         } catch (err) {
           if (searchOnly) throw err

@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import { parseWeixinHostService } from '../platform/hostService.js'
 import { requestWeixinSummary, type SummaryDependencies } from './groupDailySummary.js'
 import { runPowerShellDriver } from '../platform/powershell.js'
 import { runWeixinOperation } from './context.js'
@@ -11,8 +12,6 @@ export const rangeSummaryShape = {
   target_name: z.string().min(1).max(128),
   start_at: utc,
   end_at: utc,
-  tenant_id: z.string().min(1).max(128),
-  grant: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   allow_open_group: z.literal(true).optional(),
 }
 const schema = z.object(rangeSummaryShape).strict()
@@ -23,6 +22,7 @@ export function createWeixinGroupRangeSummaryOperation(deps: SummaryDependencies
   return {
     name: 'weixin_group_range_summary',
     async execute(args, ctx) {
+      const service = parseWeixinHostService(ctx.weixinHostService)
       const result = await runWeixinOperation('readonly', ctx, () => {
         if (!schema.safeParse(args).success || !args.target_name.trim() || /[\x00-\x1f\x7f]/.test(args.target_name)) {
           return '微信总结参数无效'
@@ -34,7 +34,8 @@ export function createWeixinGroupRangeSummaryOperation(deps: SummaryDependencies
         }
         return null
       }, async () => {
-        const { target_name, start_at, end_at, tenant_id, grant, allow_open_group } = args
+        if (!service) throw new CodedOperationError('SUMMARY_FAILED', '微信总结需要本次调用的本机服务')
+        const { target_name, start_at, end_at, allow_open_group } = args
         ctx.progress({ stage: 'execute', message: '在本机核对微信群聊和时间范围' })
         const raw = await (deps.runDriverFn ?? runPowerShellDriver)({
           script: HISTORY_DRIVER,
@@ -52,10 +53,11 @@ export function createWeixinGroupRangeSummaryOperation(deps: SummaryDependencies
         }
         if (ctx.signal.aborted) throw new CancelledError()
         ctx.progress({ stage: 'execute', message: '正在生成微信群聊总结' })
-        const summary = await requestWeixinSummary(deps, grant, { tenant_id, start_at, end_at, messages }, ctx.signal)
+        const summary = await requestWeixinSummary(deps, service, messages, ctx.signal)
         return { message: '微信群聊总结已生成', data: { summary, message_count: messages.length, partial } }
       })
-      return result.success ? result : { ...result, message: '微信群聊总结未完成', data: {} }
+      const serviceMissing = !service && result.code === 'SUMMARY_FAILED'
+      return result.success || serviceMissing ? result : { ...result, message: '微信群聊总结未完成', data: {} }
     },
   }
 }

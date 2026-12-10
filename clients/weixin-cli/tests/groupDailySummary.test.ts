@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createWeixinGroupDailySummaryOperation } from '../src/operations/groupDailySummary.js'
 import { CodedOperationError, type OpContext } from '../src/operations/types.js'
 
-const args = { target_name: '测试项目群', business_date: '2026-11-23', tenant_id: 'tenant-test', grant: 'g'.repeat(43) }
-const context = (): OpContext => ({ signal: new AbortController().signal, progress: () => {} })
+const args = { target_name: '测试项目群', business_date: '2026-11-23' }
+const service = { url: 'http://127.0.0.1:8371/', token: 'g'.repeat(43) }
+const context = (): OpContext => ({ signal: new AbortController().signal, progress: () => {}, weixinHostService: service })
 
-test('today’s verified text goes to the paired service, and only the summary enters the receipt', async () => {
+test('today’s verified text goes to the host service, and only the summary enters the receipt', async () => {
   const operation = createWeixinGroupDailySummaryOperation({
-    serverUrl: 'https://paired.example.test',
     runDriverFn: async (request) => {
       assert.equal(request.useVisionProxy, false)
       assert.deepEqual(JSON.parse(request.stdin!), {
@@ -19,11 +21,11 @@ test('today’s verified text goes to the paired service, and only the summary e
       return { messages: ['synthetic message body'], partial: true, snapshot: 'synthetic local image' }
     },
     fetchFn: async (url, options) => {
-      assert.equal(String(url), 'https://paired.example.test/api/local-tools/runtime/weixin-summary')
+      assert.equal(String(url), service.url)
       assert.equal(options?.redirect, 'error')
-      assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${args.grant}`)
+      assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${service.token}`)
       assert.deepEqual(JSON.parse(String(options?.body)), {
-        tenant_id: args.tenant_id, business_date: args.business_date, messages: ['synthetic message body'],
+        messages: ['synthetic message body'],
       })
       return Response.json({ summary: '讨论了测试安排。', unexpected_body: 'synthetic message body' })
     },
@@ -39,39 +41,80 @@ test('verified empty, uncertain coverage, untrusted URL and native refusal never
   const fetchFn = async () => { requests++; throw new Error('unexpected request') }
   for (const partial of [false, true]) {
     const result = await createWeixinGroupDailySummaryOperation({
-      serverUrl: 'https://paired.example.test', fetchFn,
+      fetchFn,
       runDriverFn: async () => ({ messages: [], partial }),
     }).execute(args, context())
     assert.equal(result.code, partial ? 'SUMMARY_COVERAGE_UNAVAILABLE' : 'OK')
     assert.deepEqual(result.data, partial ? {} : { summary: null, message_count: 0, partial: false })
   }
   const refused = await createWeixinGroupDailySummaryOperation({
-    serverUrl: 'https://paired.example.test', fetchFn,
+    fetchFn,
     runDriverFn: async () => { throw new CodedOperationError('TARGET_NOT_FOUND', 'synthetic private diagnostic') },
   }).execute(args, context())
   assert.equal(refused.code, 'TARGET_NOT_FOUND')
   assert.doesNotMatch(JSON.stringify(refused), /synthetic/)
   const untrusted = await createWeixinGroupDailySummaryOperation({
-    serverUrl: 'http://paired.example.test', fetchFn,
+    fetchFn,
     runDriverFn: async () => ({ messages: ['synthetic'], partial: false }),
-  }).execute(args, context())
+  }).execute(args, { ...context(), weixinHostService: { ...service, url: 'http://paired.example.test/' } })
   assert.equal(untrusted.code, 'SUMMARY_FAILED')
   assert.equal(requests, 0)
 })
 
-test('the paired service can report exhausted credits without putting its response in the receipt', async () => {
+test('the host service can report exhausted credits without putting its response in the receipt', async () => {
   for (const [body, code] of [
     [{ code: 'NO_CREDIT', details: 'private provider details' }, 'NO_CREDIT'],
     [{ code: 'unexpected', details: 'private provider details' }, 'SUMMARY_FAILED'],
   ] as const) {
     const result = await createWeixinGroupDailySummaryOperation({
-      serverUrl: 'https://paired.example.test',
       runDriverFn: async () => ({ messages: ['synthetic'], partial: false }),
       fetchFn: async () => Response.json(body, { status: 403 }),
     }).execute(args, context())
     assert.equal(result.code, code)
     assert.deepEqual(result.data, {})
     assert.doesNotMatch(JSON.stringify(result), /private provider details/)
+  }
+})
+
+test('the summary transport posts only text to the private endpoint, rejects redirects, and cancels cleanly', async () => {
+  const received: Array<{ url?: string; authorization?: string; body: unknown }> = []
+  const abort = new AbortController()
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    received.push({
+      url: req.url, authorization: req.headers.authorization,
+      body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+    })
+    if (req.url === '/redirect') {
+      res.writeHead(307, { Location: '/untrusted' }).end()
+    } else if (req.url === '/cancel') {
+      abort.abort()
+    } else {
+      res.end(JSON.stringify({ summary: '回环确认' }))
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  try {
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const base = 'http://127.0.0.1:' + address.port
+    const operation = createWeixinGroupDailySummaryOperation({
+      runDriverFn: async () => ({ messages: ['private fixture'], partial: false }),
+    })
+    const invoke = (path: string) => operation.execute(args, {
+      ...context(), signal: abort.signal, weixinHostService: { url: base + path, token: service.token },
+    })
+    assert.equal((await invoke('/')).data.summary, '回环确认')
+    assert.equal((await invoke('/redirect')).code, 'SUMMARY_FAILED')
+    assert.equal((await invoke('/cancel')).code, 'CANCELLED')
+    assert.deepEqual(received, ['/', '/redirect', '/cancel'].map((url) => ({
+      url, authorization: 'Bearer ' + service.token, body: { messages: ['private fixture'] },
+    })))
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 })
 

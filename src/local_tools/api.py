@@ -24,7 +24,7 @@ from src.db.models import UserDB
 from src.desktop_automation import audit, payload_resolver
 from src.desktop_automation.adapters import AdapterNotFoundError
 from src.desktop_automation.constants import BUSINESS_KIND_DESKTOP_AUTOMATION, OPERATION_PROTOCOL_V2
-from src.local_tools import catalog, operation_result, pairing, permits, repository, screen_stream, weixin_friends, weixin_summary, weixin_tracking, weixin_tracking_schedule, weixin_visual
+from src.local_tools import catalog, operation_result, pairing, permits, repository, screen_stream, weixin_friends, weixin_host_services, weixin_summary, weixin_tracking, weixin_tracking_schedule, weixin_visual
 from src.local_tools.models import (
     ClaimRequest,
     HeartbeatRequest,
@@ -136,6 +136,7 @@ async def create_weixin_summary_run(body: weixin_summary.CreateRun, request: Req
             'DEVICE_NOT_SELECTED': '运行设备已变化，请刷新页面或到本地工具重新选择设备',
             'DEVICE_OFFLINE': '选定的 Runtime 当前离线',
             'WEIXIN_SUMMARY_PLUGIN_UNAVAILABLE': '选定设备未启用支持今日总结的签名微信插件',
+            weixin_host_services.ERROR_CODE: weixin_host_services.ERROR_MESSAGE,
         }[code]
         raise HTTPException(status_code=409, detail={'error': message, 'code': code}) from None
     except repository.DeviceOperationUnresolved:
@@ -195,6 +196,7 @@ _WEIXIN_TRACKING_ERRORS = {
     'DEVICE_NOT_SELECTED': (409, '运行设备已变化或解绑，请核对本地工具中的设备'),
     'DEVICE_OFFLINE': (409, '运行设备当前离线'),
     'WEIXIN_RANGE_PLUGIN_UNAVAILABLE': (409, '运行设备未启用支持时间段总结的签名微信插件'),
+    weixin_host_services.ERROR_CODE: (409, weixin_host_services.ERROR_MESSAGE),
     'NO_CREDIT': (403, '积分余额已耗尽，无法生成微信总结'),
     'RULE_UNAVAILABLE': (409, '这条群机器人规则已停用或未配置总结适用的终态事件'),
 }

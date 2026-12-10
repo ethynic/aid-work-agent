@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from src.config.settings import settings
 from src.db.database import get_db_connection
-from src.local_tools import catalog, device_policy, repository, weixin_summary
+from src.local_tools import catalog, device_policy, repository, weixin_host_services, weixin_summary
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, load_device_tools
 from src.local_tools.security import sha256_hex
 from src.saas.services.credit_gate import check_tenant_credit_blocked
@@ -163,6 +163,8 @@ def check_device(cursor, tenant_id, user_id, device_id, *, selected):
                             and tool['annotations'].get('readOnlyHint') is True
                             for provider, tool in signed):
         raise Unavailable('WEIXIN_RANGE_PLUGIN_UNAVAILABLE')
+    if weixin_host_services.unavailable(capabilities, signed):
+        raise Unavailable(weixin_host_services.ERROR_CODE)
     return capabilities[MANIFEST_DIGESTS][PROVIDER]
 
 

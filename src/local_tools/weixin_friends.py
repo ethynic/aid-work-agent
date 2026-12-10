@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config.settings import settings
 from src.db.database import get_db_connection
-from src.local_tools import catalog, device_policy, repository, weixin_tracking
+from src.local_tools import catalog, device_policy, repository, weixin_host_services, weixin_tracking
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, load_device_tools
 from src.saas.services.credit_gate import check_tenant_credit_blocked
 
@@ -42,7 +42,7 @@ DEFINITE_FAILURES = {
     'NOT_LOGGED_IN', 'PROVIDER_NOT_AVAILABLE', 'TARGET_NOT_FOUND', 'TOOL_NOT_ALLOWED',
     'WEIXIN_NOT_FOUND', 'WINDOW_AMBIGUOUS', 'WINDOW_NOT_FOUND', 'UI_CHANGED', 'NO_CREDIT',
     'PROTOCOL_NOT_SUPPORTED', 'DESKTOP_RESOURCE_BUSY',
-    repository.PLUGIN_CHANGED_CODE,
+    repository.PLUGIN_CHANGED_CODE, weixin_host_services.ERROR_CODE,
 }
 
 
@@ -244,6 +244,8 @@ def _check_device(cursor, tenant_id, user_id, device_id):
         for provider, tool in tools
     ):
         raise Unavailable('WEIXIN_FRIEND_PLUGIN_UNAVAILABLE')
+    if weixin_host_services.unavailable(capabilities, tools):
+        raise Unavailable(weixin_host_services.ERROR_CODE)
     return capabilities[MANIFEST_DIGESTS][PROVIDER]
 
 

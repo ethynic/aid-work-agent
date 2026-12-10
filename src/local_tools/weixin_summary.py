@@ -13,7 +13,7 @@ from psycopg2.extras import Json
 
 from src.config.settings import settings
 from src.db.database import get_db_connection
-from src.local_tools import catalog, device_policy, repository
+from src.local_tools import catalog, device_policy, repository, weixin_host_services
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, load_device_tools
 from src.local_tools.security import sha256_hex
 from src.wechat_mp.summarize import extract_usage
@@ -100,6 +100,8 @@ def create_run(tenant_id, user_id, device_id, target_name):
         signed = load_device_tools(settings.agent_runner.plugin_trust_roots, capability, {PROVIDER: declared.get(PROVIDER)})
         if readiness or not any(provider == PROVIDER and tool['name'] == TOOL for provider, tool in signed):
             raise RunUnavailable('WEIXIN_SUMMARY_PLUGIN_UNAVAILABLE')
+        if weixin_host_services.unavailable(capability, signed):
+            raise RunUnavailable(weixin_host_services.ERROR_CODE)
 
         now = current['now'].astimezone(BEIJING)
         day = now.date()

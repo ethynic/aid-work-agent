@@ -68,6 +68,59 @@ function Resolve-WeixinMainWindowHwnd {
     return [int64]$valid[0]
 }
 
+function Get-WeixinHostFriendService {
+    $url = [string]$env:AID_WEIXIN_HOST_FRIEND_URL
+    $token = [string]$env:AID_WEIXIN_HOST_FRIEND_TOKEN
+    if (-not $url -and -not $token) { return }
+    $endpoint = $null
+    if ($url -cnotmatch '^http://127\.0\.0\.1:[0-9]{1,5}/[^\s\\?#]*$' -or
+        $token -cnotmatch '^[A-Za-z0-9_-]{1,256}$' -or
+        -not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$endpoint) -or
+        $endpoint.IsDefaultPort -or $endpoint.Port -le 0 -or $endpoint.AbsoluteUri -cne $url) {
+        Throw-DriverError 'CONFIG_MISSING' '本机微信好友视觉服务凭证无效'
+    }
+    return @{ Url = $endpoint; Token = $token }
+}
+
+function Invoke-WeixinHostFriendRequest($Service, [byte[]]$Body) {
+    $request = [Net.WebRequest]::Create($Service.Url)
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 180000
+    $request.ReadWriteTimeout = 180000
+    $request.Method = 'POST'
+    $request.ContentType = 'application/json; charset=utf-8'
+    $request.Headers['Authorization'] = 'Bearer ' + $Service.Token
+    $request.ContentLength = $Body.Length
+    $bodyStream = $request.GetRequestStream()
+    try { $bodyStream.Write($Body, 0, $Body.Length) }
+    finally { $bodyStream.Dispose() }
+    $received = $null
+    try {
+        $received = $request.GetResponse()
+        $status = [int]$received.StatusCode
+        if ($status -ne 200) { return @{ StatusCode = $status } }
+        $reader = [IO.StreamReader]::new($received.GetResponseStream(), [Text.Encoding]::UTF8)
+        try {
+            $buffer = [char[]]::new(4096)
+            $content = [Text.StringBuilder]::new()
+            while (($count = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if ($content.Length + $count -gt 65536) { throw '本机服务回执过长' }
+                $null = $content.Append($buffer, 0, $count)
+            }
+            return @{ StatusCode = $status; Content = $content.ToString() }
+        } finally {
+            $reader.Dispose()
+        }
+    } catch [Net.WebException] {
+        $received = $_.Exception.Response
+        if ($null -eq $received) { throw }
+        return @{ StatusCode = [int]$received.StatusCode }
+    } finally {
+        if ($null -ne $received) { $received.Dispose() }
+    }
+}
+
 function Invoke-KimiVision {
     # 通用视觉调用（函数名保留历史命名）：base64 PNG data URL，max_tokens=4096；
     # 每通道 429 重试 25s×4；返回可能是 ```json 包裹，正则提取首个 { 到末个 }。
@@ -82,9 +135,8 @@ function Invoke-KimiVision {
         [switch]$ProxyOnly,
         [string]$RuntimeFriendStep
     )
-    $runtimeServer = ([string]$env:AIDWORK_RUNTIME_SERVER).Trim().TrimEnd('/')
-    $runtimeToken = ([string]$env:AIDWORK_RUNTIME_DEVICE_TOKEN).Trim()
-    $runtimeFriend = $RuntimeFriendStep -and ($runtimeServer -or $runtimeToken)
+    $friendService = if ($RuntimeFriendStep) { Get-WeixinHostFriendService }
+    $runtimeFriend = $null -ne $friendService
     # TS 层激活/绑定了服务端但拿不到 token 时，通过 AID_WEIXIN_PROXY_ERROR 传入原因
     if (-not $runtimeFriend -and -not [string]::IsNullOrWhiteSpace($env:AID_WEIXIN_PROXY_ERROR)) {
         Throw-DriverError 'CONFIG_MISSING' ('服务端代理凭据不可用：' + $env:AID_WEIXIN_PROXY_ERROR)
@@ -101,10 +153,8 @@ function Invoke-KimiVision {
         $billingProxy = @{ ApiUrl = ($serverUrl + '/api/client/v1/llm/chat'); Token = [string]$env:AID_WEIXIN_ACCESS_TOKEN; Model = $script:ZhipuModel; Mode = 'proxy'; Tag = 'glm-proxy' }
     }
     if ($runtimeFriend) {
-        if (-not $ProxyOnly -or -not $runtimeServer -or -not $runtimeToken) {
-            Throw-DriverError 'CONFIG_MISSING' '已配对 Runtime 的微信视觉凭证不完整'
-        }
-        $candidates += @{ ApiUrl = ($runtimeServer + '/api/local-tools/runtime/weixin/visual-locate'); Token = $runtimeToken; Model = $script:ZhipuModel; Mode = 'proxy'; Tag = 'glm-runtime' }
+        if (-not $ProxyOnly) { Throw-DriverError 'CONFIG_MISSING' '好友视觉仅接受本次调用的受控图像' }
+        $candidates += @{ Token = $friendService.Token; Model = $script:ZhipuModel; Mode = 'proxy'; Tag = 'glm-host' }
     } elseif ($ProxyOnly) {
         if ($null -eq $billingProxy -or [string]::IsNullOrWhiteSpace([string]$billingProxy.Token)) {
             Throw-DriverError 'CONFIG_MISSING' '需要启用微信 CLI 服务端计费代理，请配置服务端地址并完成客户端激活'
@@ -170,9 +220,13 @@ function Invoke-KimiVision {
             if ($ProxyOnly) {
                 # Keep the token, private screenshot and model response in this process.
                 try {
-                    $response = Invoke-WebRequest -UseBasicParsing -Uri $cand.ApiUrl -Method Post `
+                    if ($runtimeFriend) {
+                        $response = Invoke-WeixinHostFriendRequest $friendService ($utf8NoBom.GetBytes($payload))
+                    } else {
+                        $response = Invoke-WebRequest -UseBasicParsing -Uri $cand.ApiUrl -Method Post `
                         -Headers @{ Authorization = "Bearer $($cand.Token)" } -ContentType 'application/json; charset=utf-8' `
-                        -Body $utf8NoBom.GetBytes($payload) -MaximumRedirection 0 -TimeoutSec 180 -ErrorAction Stop
+                            -Body $utf8NoBom.GetBytes($payload) -MaximumRedirection 0 -TimeoutSec 180 -ErrorAction Stop
+                    }
                     $http = [string][int]$response.StatusCode
                 } catch {
                     if ($null -eq $_.Exception.Response) { $fatal = '服务端视觉请求失败'; break }
@@ -189,10 +243,10 @@ function Invoke-KimiVision {
             # 服务端代理计费的业务性拒绝：402 余额不足 / 401 凭据失效，重试和降级都无意义
             if ($http -eq '402') { Throw-DriverError 'INSUFFICIENT_CREDIT' '积分余额不足，请充值后重试（视觉调用走服务端代理计费）' }
             if ($runtimeFriend -and $http -in @('401', '403')) {
-                Throw-DriverError 'CONFIG_MISSING' '已配对 Runtime 的设备或租户无权调用微信好友视觉'
+                Throw-DriverError 'CONFIG_MISSING' '本次调用无权使用本机微信好友视觉服务'
             }
             if ($runtimeFriend -and $http -eq '404') {
-                Throw-DriverError 'CONFIG_MISSING' '当前服务端未提供 Runtime 微信好友视觉入口'
+                Throw-DriverError 'CONFIG_MISSING' '本次调用的微信好友视觉服务不可用'
             }
             if ($http -eq '401') { Throw-DriverError 'CONFIG_MISSING' '服务端 access_token 无效或已吊销：请删除 %APPDATA%\aid-weixin\binding.json 并重新设置 AID_WEIXIN_ACTIVATION_CODE 激活' }
             if (-not $runtimeFriend -and $http -eq '429' -and $attempt -lt 4) {
@@ -204,7 +258,7 @@ function Invoke-KimiVision {
             break
         }
         if ($null -ne $fatal) {
-            if ($runtimeFriend) { Throw-DriverError 'INTERNAL_ERROR' ('Runtime 微信好友视觉请求失败：' + $fatal) }
+            if ($runtimeFriend) { Throw-DriverError 'INTERNAL_ERROR' ('本机微信好友视觉请求失败：' + $fatal) }
             Write-Host ("[vision] 通道 {0} 失败：{1}，尝试下一通道" -f $cand.Tag, $fatal)
             $lastErr = $fatal
             continue
@@ -225,7 +279,7 @@ function Invoke-KimiVision {
         $stripped = $content -replace '(?s)^```(?:json)?\s*', '' -replace '(?s)\s*```$', ''
         $m = [regex]::Match($stripped, '(?s)\{[\s\S]*\}')
         if (-not $m.Success) {
-            if ($runtimeFriend) { Throw-DriverError 'UI_CHANGED' 'Runtime 微信好友视觉响应格式无效' }
+            if ($runtimeFriend) { Throw-DriverError 'UI_CHANGED' '本机微信好友视觉响应格式无效' }
             Write-Host ("[vision] 通道 {0} 响应无 JSON，尝试下一通道" -f $cand.Tag)
             $lastErr = if ($ProxyOnly) { '响应无 JSON' } else {
                 '响应无 JSON：' + $content.Substring(0, [Math]::Min(200, $content.Length))

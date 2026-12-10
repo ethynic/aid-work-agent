@@ -149,7 +149,7 @@ const knownReasonCodes = new Set([
   'DUPLICATE', 'MISSING_IDENTIFIER', 'INVALID_IDENTIFIER', 'INVALID_VERIFICATION', 'PREVIOUS_REQUEST',
   'PREVIOUS_FRIEND', 'PREVIOUS_UNKNOWN', 'REQUEST_IN_PROGRESS', 'NOT_SELECTED', 'TARGET_NOT_FOUND',
   'NOT_LOGGED_IN', 'WEIXIN_NOT_FOUND', 'DESKTOP_NOT_INTERACTIVE', 'RESULT_TIMEOUT', 'CONFIG_MISSING',
-  'LOCAL_DEVICE_PLUGIN_CHANGED',
+  'LOCAL_DEVICE_PLUGIN_CHANGED', 'WEIXIN_HOST_SERVICES_UNAVAILABLE',
 ])
 function reasonLabel(code: string) {
   return knownReasonCodes.has(code) ? t(`weixinConversation.friends.reason.${code}`) : t('weixinConversation.friends.notEligible')

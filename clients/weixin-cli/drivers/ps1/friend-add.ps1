@@ -257,15 +257,10 @@ function Reset-WeixinFriendSearch($Main, $Owned, $Attempt) {
 }
 
 function Invoke-WeixinFriendAdd([string]$Identifier, [AllowNull()][string]$VerifyMessage, [switch]$SearchOnly) {
-    $runtimeServer = -not [string]::IsNullOrWhiteSpace($env:AIDWORK_RUNTIME_SERVER)
-    $runtimeToken = -not [string]::IsNullOrWhiteSpace($env:AIDWORK_RUNTIME_DEVICE_TOKEN)
-    if ($runtimeServer -or $runtimeToken) {
-        if (-not ($runtimeServer -and $runtimeToken)) {
-            Throw-DriverError 'CONFIG_MISSING' '已配对 Runtime 的微信视觉凭证不完整'
-        }
-    } elseif ([string]::IsNullOrWhiteSpace($env:AID_WEIXIN_SERVER_URL) -or
+    if ($null -eq (Get-WeixinHostFriendService) -and
+        ([string]::IsNullOrWhiteSpace($env:AID_WEIXIN_SERVER_URL) -or
         [string]::IsNullOrWhiteSpace($env:AID_WEIXIN_ACCESS_TOKEN) -or
-        -not [string]::IsNullOrWhiteSpace($env:AID_WEIXIN_PROXY_ERROR)) {
+        -not [string]::IsNullOrWhiteSpace($env:AID_WEIXIN_PROXY_ERROR))) {
         Throw-DriverError 'CONFIG_MISSING' '添加好友需要启用微信 CLI 服务端计费代理，请配置服务端地址并完成客户端激活'
     }
     Restore-WeixinFriendOwnedWindows
