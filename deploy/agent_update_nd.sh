@@ -13,6 +13,7 @@
 #   5. aid-postgres 在独立 compose 项目（/var/www/agent/postgres），本脚本不触碰
 #   6. npm 缓存卷名 agent_npm_cache（243 为 agent2_npm_cache）
 #   7. 2026-11-26 新增分段计时（step_done，与 243 版变更记录 10 同款）
+#   8. 2026-12-10 [1.1] page cache 预热替代 .pyc 全量清理（同 243 版变更记录 13）
 # 其余流程（dist.new 原子切换、前后端并行、凭据自愈、/tmp 修复、增量 pip）
 # 与 243 版保持一致，变更记录见 deploy/agent_update.sh。
 #
@@ -187,11 +188,11 @@ if [ "${AID_DEPLOY_RERUN:-0}" != "1" ] && [ -n "$SCRIPT_SELF_HASH" ] \
 fi
 find . -type d -name "__pycache__" -exec chmod -R 777 {} + 2>/dev/null || true
 
-# 1.1 清除 Python 字节码缓存（避免旧代码运行）
-echo "[1.1] 清除 Python .pyc 缓存..."
-find . -type f -name "*.pyc" -delete 2>/dev/null || true
-find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-step_done "拉取+清缓存"
+# 1.1 预热发布热数据到 page cache（2026-12-10 定版，同 243 版变更记录 13）
+echo "[1.1] 预热源码与依赖到 page cache..."
+find "$FRONTEND_DIR/node_modules" "$FRONTEND_DIR/src" ./src -type f -print0 2>/dev/null \
+    | xargs -0 -n 64 -P 2 cat >/dev/null 2>&1 || true
+step_done "拉取+预热"
 
 # 2. 前端依赖安装（node_modules 持久化在宿主机，增量安装）
 #    npm 缓存用命名卷持久化，--no-audit 跳过国内极慢的 audit 端点
