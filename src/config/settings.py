@@ -701,8 +701,14 @@ class DataAnalysisConfig(BaseModel):
       行数：内存占用与行列乘积正相关，100 万行 × 20 列与 200 万行 × 10 列
       同一量级。无主键上限、批大小、加载时限、锁等待等其余数值为代码常量，
       见 db_connector。
+    - snapshot_ttl_seconds: 短时快照缓存有效期（秒，设计 §5.7）。同一张全量
+      精确取回的大表在有效期内再次加载直接复用 parquet 快照，不连源库。
+    - snapshot_cache_max_gb: 快照缓存 parquet 总量上限（GB），超出按取数时间
+      从旧到新淘汰。
     """
     large_table_cell_limit: int = Field(default=20_000_000, gt=0)
+    snapshot_ttl_seconds: int = Field(default=600, gt=0)
+    snapshot_cache_max_gb: int = Field(default=2, gt=0)
 
 
 class BossVisualConfig(BaseModel):

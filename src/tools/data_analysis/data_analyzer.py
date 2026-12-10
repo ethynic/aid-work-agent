@@ -14,6 +14,7 @@ import time
 import uuid
 import re
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -33,8 +34,10 @@ from src.services.data_analysis.database_source import get_connector_config, res
 from src.services.data_analysis.db_connector import (
     LOCK_WAIT_SECONDS,
     DatabaseConnector,
+    TableLoadResult,
     big_table_slot,
 )
+from src.services.data_analysis.table_snapshot_cache import TableSnapshotCache
 
 
 def _safe_state_stem(name: str) -> str:
@@ -51,6 +54,73 @@ _DB_CONNECTION_ERROR_TYPES = (InterfaceError, OperationalError, _SATimeoutError)
 # 状态目录残留保留期（设计 §5.10）：analysis_vars_* 目录 1 天，产物 CSV 7 天
 STATE_DIR_RETENTION_SECONDS = 24 * 3600
 ARTIFACT_CSV_RETENTION_SECONDS = 7 * 24 * 3600
+
+# 结果规模上限（设计 §5.8 / §5.9，代码常量不配置化）：关联结果行数、关联结果
+# 与中间结果「行×列」的值个数上限
+MERGE_RESULT_ROW_LIMIT = 5_000_000
+BIG_RESULT_CELL_LIMIT = 20_000_000
+
+
+def format_data_time(epoch_seconds) -> str:
+    """取数时间展示格式（设计 §5.9）：YYYY-MM-DD HH:MM:SS。非法值返回空串。
+
+    时间用墙上时钟（time.time()）：要展示给人，也要跨进程比较。"""
+    try:
+        if isinstance(epoch_seconds, (int, float)) and not isinstance(epoch_seconds, bool) \
+                and epoch_seconds > 0:
+            return datetime.fromtimestamp(float(epoch_seconds)).strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, OverflowError, ValueError):
+        pass
+    return ""
+
+
+@dataclass
+class _DatabaseLoadOutcome:
+    """_load_database 工作线程的结果（设计 §5.7）。
+
+    未命中：result 为 DatabaseConnector.load_table 的返回，data_time 是发起读库
+    的时刻（epoch 秒），cache_key 为 (owner_tenant_id, connector_id, 物理表名)
+    供加载清洗后发布快照。快照命中：snapshot_state_path 为已硬链接进状态目录
+    的文件路径，snapshot_meta 为快照元信息（行数/列质量/取数时间）。
+    """
+
+    result: Optional[TableLoadResult] = None
+    data_time: float = 0.0
+    cache_key: Optional[tuple] = None
+    snapshot_state_path: str = ""
+    snapshot_meta: Optional[Dict] = None
+
+    @property
+    def snapshot_hit(self) -> bool:
+        return bool(self.snapshot_state_path)
+
+
+def _estimate_merge_rows(left_key: "pd.Series", right_key: "pd.Series",
+                         how: str) -> tuple:
+    """膨胀预检（设计 §5.8）：value_counts 精确计算关联结果行数。
+
+    空键不参与匹配（与数据库一致）；键列含不可哈希值时 value_counts 抛错，
+    与 pd.merge 同样抛错一致，不另加处理。返回 (结果行数, 左匹配行数, 右匹配行数)。
+    """
+    left_counts = left_key.dropna().value_counts()
+    right_counts = right_key.dropna().value_counts()
+    right_aligned = right_counts.reindex(left_counts.index).fillna(0)
+    paired = int((left_counts * right_aligned).sum())
+    left_matched = int(left_counts[left_counts.index.isin(right_counts.index)].sum())
+    right_matched = int(right_counts[right_counts.index.isin(left_counts.index)].sum())
+    n_left = int(len(left_key))
+    n_right = int(len(right_key))
+    n_right_null = int(right_key.isna().sum())
+    if how == "inner":
+        rows = paired
+    elif how == "left":
+        rows = n_left - left_matched + paired
+    elif how == "right":
+        rows = (n_right - n_right_null) - right_matched + paired + n_right_null
+    else:  # outer
+        rows = (n_left - left_matched) + (n_right - n_right_null) \
+            - right_matched + paired + n_right_null
+    return rows, left_matched, right_matched
 
 
 class DatabaseTableLoadError(RuntimeError):
@@ -229,21 +299,43 @@ class DataAnalyzer:
 
         source = metadata.get("source", {})
         source_type = source.get("type", "")
+        table_stem = _safe_state_stem(table_id)
         df = None
         truncated = False
+        db_data_time = 0.0
+        db_cache_key = None
 
         if source_type == "excel":
             df = await asyncio.to_thread(self._load_excel, source)
         elif source_type == "database":
             try:
-                result = await self._load_database(source)
-                df = result.frame
-                truncated = result.truncated
-                fallback_reason = result.fallback_reason
+                loaded = await self._load_database(source, table_stem)
             except DatabaseTableLoadError as e:
                 if not e.table_name:
                     e.table_name = metadata.get("table_name") or table_id
                 raise
+            if loaded.snapshot_hit:
+                # 快照命中（§5.7）：不连源库、不清洗、不重写状态文件——行数与
+                # 列质量取自快照元信息，data_time 为快照的取数时间
+                snapshot_meta = loaded.snapshot_meta or {}
+                self._tables[table_id] = loaded.snapshot_state_path
+                self._table_rows[table_id] = int(snapshot_meta.get("rows") or 0)
+                table_meta = dict(metadata)
+                quality = snapshot_meta.get("column_quality") or {}
+                if quality:
+                    table_meta["column_quality"] = quality
+                table_meta["data_time"] = snapshot_meta.get("data_time")
+                table_meta["data_from_cache"] = True
+                self._table_meta[table_id] = table_meta
+                logger.info(f"[DataAnalyzer] 快照命中加载表 {table_id}: "
+                            f"{self._table_rows[table_id]} 行（不连源库）")
+                return table_id
+            result = loaded.result
+            db_data_time = loaded.data_time
+            db_cache_key = loaded.cache_key
+            df = result.frame
+            truncated = result.truncated
+            fallback_reason = result.fallback_reason
             if df is None:
                 # database 分支的失败统一走 DatabaseTableLoadError（§5.5 整体失败），
                 # 正常不应到这里；保留兜底归为非连接类表级失败
@@ -278,9 +370,12 @@ class DataAnalyzer:
             except Exception:
                 logger.opt(exception=True).warning(f"[DataAnalyzer] 值清洗失败，使用原始数据 table={table_id}")
                 cleaned, column_quality = df, {}
-            # 状态介导落盘后立即释放内存（§5.1 去驻留：同时只有 1 张表在内存）
+            # 状态介导落盘后立即释放内存（§5.1 去驻留：同时只有 1 张表在内存）。
+            # 全量精确取回的大表先发布快照并硬链接进状态目录（§5.7），发布或
+            # 硬链接任一步失败退回现状（_write_state），加载不因缓存失败
             row_count, column_count = len(cleaned), len(cleaned.columns)
-            path = self._write_state(cleaned, f"table_{_safe_state_stem(table_id)}")
+            path = self._write_table_state(cleaned, table_stem, truncated,
+                                           column_quality, db_data_time, db_cache_key)
             return column_quality, path, row_count, column_count
 
         column_quality, state_path, row_count, column_count = await asyncio.to_thread(_finalize)
@@ -290,6 +385,10 @@ class DataAnalyzer:
         metadata = dict(metadata)
         if column_quality:
             metadata["column_quality"] = column_quality
+        if source_type == "database":
+            # 取数时间（epoch 秒）与缓存来源标记（§5.7/§5.9），供加载回执与关联回执
+            metadata["data_time"] = db_data_time
+            metadata["data_from_cache"] = False
         if truncated:
             # 大表退回取样必带退回原因（§5.1/§5.6）：说明文案按 reason 区分开头句
             metadata["data_scope"] = {"table_id": table_id, "table_name": metadata.get("table_name") or table_id,
@@ -339,10 +438,19 @@ class DataAnalyzer:
             return "csv"
 
     def _write_state(self, df: "pd.DataFrame", stem: str) -> str:
-        """DataFrame 写状态文件（parquet 优先，写失败降级 CSV），返回路径；不保留内存引用。"""
+        """DataFrame 写状态文件（parquet 优先，写失败降级 CSV），返回路径；不保留内存引用。
+
+        同名状态文件先删再写（§5.7）：它可能是先前快照命中留下的硬链接，直接
+        覆盖会写穿到快照内容。
+        """
         os.makedirs(self.state_dir, exist_ok=True)
         engine = self._state_engine()
         path = os.path.join(self.state_dir, f"{stem}.{engine}")
+        if os.path.lexists(path):
+            try:
+                os.remove(path)
+            except OSError as e:
+                logger.warning(f"[DataAnalyzer] 旧状态文件删除失败（覆盖写入）: {e}")
         if engine == "parquet":
             try:
                 df.to_parquet(path, index=False)
@@ -362,6 +470,49 @@ class DataAnalyzer:
                 path = os.path.join(self.state_dir, f"{stem}.csv")
         df.to_csv(path, index=False, encoding="utf-8-sig")
         return path
+
+    def _write_table_state(self, cleaned: "pd.DataFrame", stem: str, truncated: bool,
+                           column_quality: Dict[str, Any], data_time: float,
+                           cache_key: Optional[tuple]) -> str:
+        """库表状态落盘（设计 §5.7）：全量精确取回且行数超过 1 万的大表先发布
+        快照，再把快照硬链接进状态目录登记；发布或硬链接任一步失败写日志后退回
+        现状（_write_state 写状态目录）。缓存是尽力而为，不能让加载失败。"""
+        if (not truncated and cache_key and data_time
+                and len(cleaned) > DatabaseConnector.ANALYSIS_ROW_LIMIT):
+            published = TableSnapshotCache.publish(
+                cache_key[0], cache_key[1], cache_key[2],
+                cleaned, column_quality, data_time)
+            if published is not None:
+                linked = self._materialize_snapshot(published["parquet"], stem)
+                if linked is not None:
+                    return linked
+        return self._write_state(cleaned, stem)
+
+    def _materialize_snapshot(self, snapshot_parquet: str, stem: str) -> Optional[str]:
+        """把快照硬链接进本次分析的状态目录（§5.7），返回状态文件路径。
+
+        目标已有同名文件先删再链接（可能是先前命中留下的链接）；硬链接失败
+        （跨文件系统、文件系统不支持等 OSError）改为复制；两者都失败返回 None，
+        调用方当作未命中。读取方只读不写，不经由这个链接改写快照内容。
+        """
+        os.makedirs(self.state_dir, exist_ok=True)
+        target = os.path.join(self.state_dir, f"{stem}.parquet")
+        try:
+            if os.path.lexists(target):
+                os.remove(target)
+            try:
+                os.link(snapshot_parquet, target)
+            except OSError:
+                shutil.copyfile(snapshot_parquet, target)
+            return target
+        except OSError as e:
+            logger.warning(f"[DataAnalyzer] 快照硬链接进状态目录失败，按未命中处理: {e}")
+            try:
+                if os.path.lexists(target):
+                    os.remove(target)  # 清理复制中断留下的半截文件
+            except OSError:
+                pass
+            return None
 
     @staticmethod
     def _read_state(path: str, columns: Optional[List[str]] = None) -> "pd.DataFrame":
@@ -447,12 +598,16 @@ class DataAnalyzer:
             logger.opt(exception=True).error(f"[DataAnalyzer] 加载文件失败 {file_path}: {e}")
             return None
 
-    async def _load_database(self, source: dict) -> tuple[Optional[pd.DataFrame], bool]:
+    async def _load_database(self, source: dict, state_stem: str) -> _DatabaseLoadOutcome:
         """从数据库加载数据（读取在线程执行）。
 
         连接器归属校验：source.owner_tenant_id（服务端回查时写入的文档来源租户
         内部字段）必须与连接器归属租户一致——跨租户共享表使用来源租户的连接器，
         而非调用租户；不一致或记录缺失显式报错，不得折叠成「源数据不存在」。
+
+        短时快照缓存（设计 §5.7）：归属校验与物理表名解析之后才查缓存，命中时把
+        快照硬链接进状态目录（不连源库、不清洗）；链接或复制失败（如快照刚好被
+        淘汰）当作未命中照常读库。
 
         加载失败按连接类/非连接类抛出 DatabaseTableLoadError（设计 §5.5）：建连
         失败（InterfaceError/OperationalError/超时）为连接类，表不存在、权限不足
@@ -479,10 +634,25 @@ class DataAnalyzer:
             table_name = resolve_database_table_name(source, config)
             if not table_name:
                 raise ValueError("旧数据表缺少可确认的物理表名，请从数据库连接器重新选择原表导入")
+            # 短时快照缓存（§5.7）：归属校验先于一切，命中路径也经过它
+            from src.config.settings import settings
+            snapshot = TableSnapshotCache.lookup(
+                owner_tenant_id, str(connector_id), table_name,
+                settings.data_analysis.snapshot_ttl_seconds)
+            if snapshot is not None:
+                state_path = self._materialize_snapshot(snapshot["parquet"], state_stem)
+                if state_path is not None:
+                    return _DatabaseLoadOutcome(snapshot_state_path=state_path,
+                                                snapshot_meta=snapshot["meta"])
+                # 硬链接与复制都失败（如快照刚好被淘汰）：当作未命中，照常读库
             # 连接器锁按连接器 ID 建键（设计 §5.6），配置里补上 ID 供锁键使用
             config = dict(config)
             config["connector_id"] = str(connector_id)
-            return DatabaseConnector().load_table(config, table_name)
+            # data_time 是发起读库的时刻（epoch 秒），命中与回执都按它展示
+            data_time = time.time()
+            result = DatabaseConnector().load_table(config, table_name)
+            return _DatabaseLoadOutcome(result=result, data_time=data_time,
+                                        cache_key=(owner_tenant_id, str(connector_id), table_name))
 
         try:
             return await asyncio.to_thread(_load)
@@ -550,13 +720,21 @@ class DataAnalyzer:
 
         return None
 
-    def _store(self, var_name: str, df: pd.DataFrame) -> str:
+    def _store(self, var_name: str, df: pd.DataFrame) -> Optional[str]:
         """DataFrame 落盘介导（§5.1 去内存驻留 + §5.5 目录双轨）：
         - 工作状态写 parquet/CSV 到状态目录，var -> 路径映射（不驻留内存）；
         - 最终产物 CSV 维持 temp 现状（load_output 校验与 7 天清理口径不动）；
-        - 禁止把两类产物混到同一目录（清理归属歧义）。"""
+        - 禁止把两类产物混到同一目录（清理归属歧义）；
+        - 行×列超过 2000 万个值的中间结果不产出 CSV 产物（§5.9）：只保留本次
+          分析的状态文件，同时清掉同名变量先前登记的产物路径，返回 None。"""
         self._variables[var_name] = self._write_state(df, f"var_{_safe_state_stem(var_name)}")
         self._var_rows[var_name] = len(df)  # 大表操作识别（设计 §5.6）
+
+        if len(df) * len(df.columns) > BIG_RESULT_CELL_LIMIT:
+            self._artifact_paths.pop(var_name, None)
+            logger.info(f"[DataAnalyzer] 变量 {var_name} 结果过大（{len(df)} 行 × "
+                        f"{len(df.columns)} 列），不产出可复用 CSV 产物")
+            return None
 
         os.makedirs(self.data_output_dir, exist_ok=True)
         file_path = os.path.join(self.data_output_dir, f"analysis_output_{uuid.uuid4().hex}.csv")
@@ -585,7 +763,8 @@ class DataAnalyzer:
         """顺带清理当前租户 temp 的过期残留（每次开始分析时调用，线程内执行）。
 
         - 修改时间超过 1 天的 analysis_vars_* 目录（进程崩溃残留）；
-        - 修改时间超过 7 天的 analysis_output_*.csv 中间产物。
+        - 修改时间超过 7 天的 analysis_output_*.csv 中间产物；
+        - 当前租户快照目录里的过期条目（§5.7，只读小 JSON，不读 parquet）。
         只处理当前租户目录；无租户上下文跳过。条目已被其他执行体删掉时静默跳过，
         单条清理失败只写日志，不阻断分析。
         """
@@ -616,6 +795,13 @@ class DataAnalyzer:
                 continue  # 并发清理
             except Exception as e:
                 logger.warning(f"[DataAnalyzer] 租户 temp 残留清理失败 {name}: {e}")
+        # 快照目录的过期条目（table_snapshots 子目录不匹配上面两条规则，单独清理）
+        try:
+            from src.config.settings import settings
+            TableSnapshotCache.evict_tenant(
+                self.tenant_id, settings.data_analysis.snapshot_ttl_seconds)
+        except Exception as e:
+            logger.warning(f"[DataAnalyzer] 快照目录过期清理失败（跳过本轮）: {e}")
 
     # ==================== 过滤引擎 ====================
 
@@ -820,6 +1006,26 @@ class DataAnalyzer:
         result = result.head(limit).reset_index(drop=True)
         return result
 
+    def _merge_read_columns(self, source_ref: str, key_column: str,
+                            extra_columns: Optional[List[str]]) -> Optional[List[str]]:
+        """merge 的读取列（设计 §5.4/§5.8）：关联列 + 指定列。
+
+        指定列不存在的静默丢弃（与 query、aggregate 的列投影一致），与关联列去重，
+        读取列按状态文件原顺序。不传指定列时读全部列（None），行为不变。
+        """
+        if not extra_columns:
+            return None
+        wanted = [key_column, *[c for c in extra_columns if c]]
+        return self._clip_columns(source_ref, wanted)
+
+    def _source_data_time(self, source_ref: str) -> Optional[str]:
+        """数据源直接引用已加载库表时的取数时间（展示格式）；其余引用返回 None。"""
+        meta = self._table_meta.get(source_ref)
+        if isinstance(meta, dict):
+            formatted = format_data_time(meta.get("data_time"))
+            return formatted or None
+        return None
+
     def merge(
         self,
         left_ref: str,
@@ -827,9 +1033,11 @@ class DataAnalyzer:
         left_on: str,
         right_on: str,
         how: str = "left",
+        left_columns: Optional[List[str]] = None,
+        right_columns: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         """
-        表关联：pd.merge。
+        表关联：pd.merge（设计 §5.8 关联保护）。
 
         Args:
             left_ref: 左表引用
@@ -837,24 +1045,100 @@ class DataAnalyzer:
             left_on: 左表关联列
             right_on: 右表关联列
             how: "left" | "inner" | "outer" | "right"
+            left_columns: 左表只读关联列加这些列；不存在的列静默丢弃，不传读全部列
+            right_columns: 右表只读关联列加这些列；不存在的列静默丢弃，不传读全部列
+
+        空键不参与关联（与数据库一致）：右表空键行先摘出，left/inner 不出现，
+        right/outer 作为未匹配行放回（左表列补空）；左表空键行在 left/outer 里
+        作为未匹配行保留。膨胀预检超过 500 万行或 2000 万个值时拒绝。
+
+        Returns:
+            关联结果；attrs["merge_info"] 带匹配情况与两表取数时间（直接引用
+            已加载库表时才有）。
         """
-        left_df = self._resolve_source(left_ref)
-        if left_df is None:
+        # 校验顺序与文案不变（§5.8）：列是否存在用 _source_columns 判断，不必先读整表；
+        # 新增的膨胀拒绝排在这些之后
+        left_available = self._source_columns(left_ref)
+        if left_available is None and self.allow_arbitrary_path_source \
+                and os.path.exists(left_ref):
+            # 逃生开关的约定是低层直调保持旧行为（_resolve_source 注释）：文件路径
+            # 来源没有 _source_columns 口径，经 _resolve_source 读出后取列（非生产分支）
+            left_path_df = self._resolve_source(left_ref)
+            left_available = list(left_path_df.columns) if left_path_df is not None else None
+        if left_available is None:
             raise ValueError(f"左表不存在: {left_ref}")
-        right_df = self._resolve_source(right_ref)
-        if right_df is None:
+        right_available = self._source_columns(right_ref)
+        if right_available is None and self.allow_arbitrary_path_source \
+                and os.path.exists(right_ref):
+            right_path_df = self._resolve_source(right_ref)
+            right_available = list(right_path_df.columns) if right_path_df is not None else None
+        if right_available is None:
             raise ValueError(f"右表不存在: {right_ref}")
-
-        if left_on not in left_df.columns:
+        if left_on not in left_available:
             raise ValueError(f"左表关联列不存在: {left_on}")
-        if right_on not in right_df.columns:
+        if right_on not in right_available:
             raise ValueError(f"右表关联列不存在: {right_on}")
-
         if how not in ("left", "inner", "outer", "right"):
             raise ValueError(f"不支持的关联方式: {how}")
 
+        left_read = self._merge_read_columns(left_ref, left_on, left_columns)
+        right_read = self._merge_read_columns(right_ref, right_on, right_columns)
+
+        # 膨胀预检（§5.8）：只读两边键列精确算结果行数，超限拒绝（不读其他列）
+        left_key = self._resolve_source(left_ref, columns=[left_on])[left_on]
+        right_key = self._resolve_source(right_ref, columns=[right_on])[right_on]
+        estimate_rows, left_matched, right_matched = _estimate_merge_rows(
+            left_key, right_key, how)
+        # 结果列数：读取列数之和（None 表示读全部列），左右关联列同名时减 1
+        left_read_count = len(left_read) if left_read is not None else len(left_available)
+        right_read_count = len(right_read) if right_read is not None else len(right_available)
+        result_cols = left_read_count + right_read_count - (1 if left_on == right_on else 0)
+        if estimate_rows > MERGE_RESULT_ROW_LIMIT \
+                or estimate_rows * result_cols > BIG_RESULT_CELL_LIMIT:
+            raise ValueError(
+                f"关联结果约 {estimate_rows} 行 × {result_cols} 列，超过上限"
+                f"（500 万行或 2000 万个值）。请先聚合或筛选后再关联，"
+                f"或用 left_columns/right_columns 只保留需要的列")
+
+        left_df = self._resolve_source(left_ref, columns=left_read)
+        right_df = self._resolve_source(right_ref, columns=right_read)
+
+        # 空键不参与关联（§5.8）：右表空键行先摘出，pandas 对其余行的匹配与
+        # 数据库一致；右表空键行在 right/outer 里作为未匹配行放回（左表列补空）
+        right_null = right_df[right_df[right_on].isna()]
+        if len(right_null):
+            right_df = right_df[right_df[right_on].notna()]
+
         result = pd.merge(left_df, right_df, left_on=left_on, right_on=right_on, how=how)
-        return result.reset_index(drop=True)
+        if how in ("right", "outer") and len(right_null):
+            # 用「空的左表 + 右表空键行」做一次 how="right" 关联，得到与主结果
+            # 列名对齐（重名列带 _x/_y 后缀）的未匹配行，再纵向拼接
+            put_back = pd.merge(left_df.iloc[0:0], right_null,
+                                left_on=left_on, right_on=right_on, how="right")
+            result = pd.concat([result, put_back], ignore_index=True)
+        result = result.reset_index(drop=True)
+
+        # 关联回执（§5.8）：行数、匹配与未匹配行数、两表取数时间（直接引用
+        # 已加载库表时才有，引用中间变量时不标）
+        n_left = int(len(left_df))
+        n_right = int(len(right_df)) + int(len(right_null))
+        merge_info = {
+            "left_rows": n_left,
+            "right_rows": n_right,
+            "result_rows": int(len(result)),
+            "left_matched": left_matched,
+            "left_unmatched": n_left - left_matched,
+            "right_matched": right_matched,
+            "right_unmatched": n_right - right_matched,
+        }
+        left_data_time = self._source_data_time(left_ref)
+        right_data_time = self._source_data_time(right_ref)
+        if left_data_time:
+            merge_info["left_data_time"] = left_data_time
+        if right_data_time:
+            merge_info["right_data_time"] = right_data_time
+        result.attrs["merge_info"] = merge_info
+        return result
 
     def append(
         self,
@@ -1752,12 +2036,20 @@ class DataAnalyzer:
         # 前 3 行样本数据，帮助 LLM 快速理解数据内容
         sample_rows = self._df_to_native_rows(df.head(3))
 
+        # 大表的样本提示（§5.9）：不再要求 limit >= row_count（会把整表明细存成
+        # 中间结果），改为三条大表规则
+        if len(df) > DatabaseConnector.ANALYSIS_ROW_LIMIT:
+            sample_hint = ("以上为前 3 行样本数据，总行数见 row_count。这是大表，"
+                           "不要用 query 取整表明细，limit 按分组数或需要的行数设置")
+        else:
+            sample_hint = "以上为前 3 行样本数据，总行数见 row_count。query/filter 时请确保 limit >= row_count"
+
         return {
             "row_count": len(df),
             "column_count": len(df.columns),
             "columns_summary": col_stats,
             "sample_rows": sample_rows,
-            "sample_hint": "以上为前 3 行样本数据，总行数见 row_count。query/filter 时请确保 limit >= row_count",
+            "sample_hint": sample_hint,
         }
 
     def _transform_if_expr(self, expr: str) -> str:

@@ -426,13 +426,14 @@ class TestDataScopeReason:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["over_limit", "timeout", "insufficient_memory"])
     async def test_load_table_writes_data_scope_reason(self, reason, tmp_path):
+        from src.tools.data_analysis.data_analyzer import _DatabaseLoadOutcome
         analyzer = DataAnalyzer(session_id="lt-reason")
 
-        async def fake_load_database(source):
-            return TableLoadResult(
+        async def fake_load_database(source, state_stem):
+            return _DatabaseLoadOutcome(result=TableLoadResult(
                 frame=pd.DataFrame({"a": [1]}), truncated=True,
                 fallback_reason=reason, elapsed_seconds=1.0, path="pk",
-            )
+            ))
 
         analyzer._load_database = fake_load_database
         await analyzer.load_table({
@@ -499,7 +500,7 @@ class TestDataAnalysisConfig:
             asyncio.run(analyzer._load_database({
                 "type": "database", "connector_id": "c1",
                 "owner_tenant_id": "t", "db_table_name": "orders",
-            }))
+            }, "orders"))
         assert captured["config"]["connector_id"] == "c1"
         assert "cell_limit" not in captured["kwargs"]
         assert "password" in captured["config"]  # 连接配置原样保留（读取用）

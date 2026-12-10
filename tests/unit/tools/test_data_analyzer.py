@@ -295,12 +295,13 @@ class TestLoadTableDatetimePreservation:
     async def test_load_database_preserves_datetime_column(self, analyzer, monkeypatch):
         """模拟 pd.read_sql 结果：datetime64 列含 NaT，读回仍非空且为 datetime"""
         from src.services.data_analysis.db_connector import TableLoadResult
+        from src.tools.data_analysis.data_analyzer import _DatabaseLoadOutcome
 
-        async def fake_load_database(source):
-            return TableLoadResult(frame=pd.DataFrame({
+        async def fake_load_database(source, state_stem):
+            return _DatabaseLoadOutcome(result=TableLoadResult(frame=pd.DataFrame({
                 "订单号": ["A", "B", "C"],
                 "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
-            }))
+            })))
 
         monkeypatch.setattr(analyzer, "_load_database", fake_load_database)
         tid = await analyzer.load_table({

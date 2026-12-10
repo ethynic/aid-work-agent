@@ -785,6 +785,7 @@ class AnalysisAgent:
             "row_count": self.analyzer.table_rows(loaded_id),
             "column_count": len(meta.get("columns", [])),
         }
+        self._apply_load_receipt(result, loaded_id)
         loaded_meta = self.analyzer._table_meta.get(loaded_id) or {}
         if loaded_meta.get("data_scope"):
             result["data_scopes"] = [loaded_meta["data_scope"]]
@@ -797,7 +798,12 @@ class AnalysisAgent:
         return result
 
     def _handle_data_method(self, method_name: str, output_var: str, df, params: Dict) -> Dict[str, Any]:
-        """处理数据处理方法：持久化 DataFrame，返回摘要给 LLM。"""
+        """处理数据处理方法：持久化 DataFrame，返回摘要给 LLM。
+
+        行×列超过 2000 万个值的结果不产出可复用 CSV（§5.9，_store 返回 None）：
+        跳过产物登记，file_path 为 None，hint 引导只用 output_var 引用。
+        merge 关联回执（§5.8）经 attrs["merge_info"] 放进工具返回。
+        """
         import pandas as pd
 
         if not isinstance(df, pd.DataFrame):
@@ -823,13 +829,15 @@ class AnalysisAgent:
         # 注册到会话产物注册表：同会话后续 analyze_data 可 load_output 复用，
         # 免去重复「加载原始表 → 加工 → 合并」（392 积分事故主因）。
         # 改进3（2026-10）：同时记录 lineage 直接上游，供产物溯源；
-        # 复用资格以 source_table_ids（完整原始表集合）为准，upstreams 仅是提示
-        self._register_artifact(
-            output_var, method_name, description, rows, columns,
-            upstreams=self._extract_source_refs(method_name, params),
-            source_table_ids=source_table_ids,
-            data_scopes=list(data_scopes.values()),
-        )
+        # 复用资格以 source_table_ids（完整原始表集合）为准，upstreams 仅是提示。
+        # 结果过大未产出 CSV（file_path=None）时无产物可登记（§5.9）
+        if file_path:
+            self._register_artifact(
+                output_var, method_name, description, rows, columns,
+                upstreams=self._extract_source_refs(method_name, params),
+                source_table_ids=source_table_ids,
+                data_scopes=list(data_scopes.values()),
+            )
 
         step = {
             "step": len(self._steps) + 1,
@@ -846,7 +854,13 @@ class AnalysisAgent:
         }
         self._steps.append(step)
 
-        return {
+        if file_path:
+            hint = f"后续步骤可通过 output_var '{output_var}' 或文件路径 '{file_path}' 引用此数据"
+        else:
+            hint = (f"后续步骤可通过 output_var '{output_var}' 引用此数据"
+                    "（结果过大，未产出可复用的 CSV 文件）")
+
+        result = {
             "success": True,
             "output_var": output_var,
             "file_path": file_path,
@@ -854,8 +868,34 @@ class AnalysisAgent:
             "columns": columns,
             "preview_columns": columns,
             "preview_rows": min(3, rows),
-            "hint": f"后续步骤可通过 output_var '{output_var}' 或文件路径 '{file_path}' 引用此数据",
+            "hint": hint,
         }
+        # 关联回执（§5.8）：merge 在返回的 DataFrame attrs 上带匹配情况，
+        # 未匹配行占比过半时在 hint 后追加检查提示
+        merge_info = df.attrs.get("merge_info") if method_name == "merge" else None
+        if merge_info:
+            result["merge_info"] = merge_info
+            unmatched_hint = self._merge_unmatched_hint(merge_info, params.get("how", "left"))
+            if unmatched_hint:
+                result["hint"] = f"{hint}。{unmatched_hint}"
+        return result
+
+    @staticmethod
+    def _merge_unmatched_hint(merge_info: Dict, how: str) -> str:
+        """未匹配行占比过半时的检查提示（§5.8）：左表按 left/inner/outer 判定，
+        右表按 right/outer 判定。占比不过半或行数为 0 时不提示。"""
+        if not merge_info:
+            return ""
+        checks = []
+        if how in ("left", "inner", "outer"):
+            checks.append(("左表", merge_info.get("left_rows"), merge_info.get("left_unmatched")))
+        if how in ("right", "outer"):
+            checks.append(("右表", merge_info.get("right_rows"), merge_info.get("right_unmatched")))
+        for label, total, unmatched in checks:
+            if total and unmatched is not None and unmatched / total > 0.5:
+                return (f"注意：{label}有 {unmatched}/{total} 行未匹配到任何关联行"
+                        "（占比过半），请检查关联键与关联方式是否正确")
+        return ""
 
     def _handle_to_table(self, output_var: str, result: Dict, params: Dict) -> Dict[str, Any]:
         """处理 to_table 输出方法：收集表格 artifact（含 preview 供主智能体直接回答）。"""
@@ -1554,14 +1594,16 @@ class AnalysisAgent:
                 if str(meta.get("table_id", meta.get("doc_id", ""))) == table_id:
                     # 改进1：表已在开局由系统预加载，列定义已在初始消息清单里——
                     # 再回吐全量 columns 只会重复膨胀上下文，这里只回精简确认
+                    row_count = self.analyzer.table_rows(table_id) or meta.get("row_count", 0)
                     result = {
                         "success": True,
                         "table_id": table_id,
                         "table_name": meta.get("table_name", ""),
                         "message": "该表已在开局由系统预加载完成，字段结构见初始消息清单，无需重复加载",
-                        "row_count": meta.get("row_count", 0),
+                        "row_count": row_count,
                         "column_count": len(meta.get("columns", [])),
                     }
+                    self._apply_load_receipt(result, table_id)
                     scope = self._table_data_scope(table_id)
                     if scope:
                         result["data_scopes"] = [scope]
@@ -1663,6 +1705,7 @@ class AnalysisAgent:
                 "columns": columns_info,
                 "hint": f"表已加载，可使用 table_id '{loaded_id}' 作为 source 参数进行分析",
             }
+            self._apply_load_receipt(result, loaded_id)
             loaded_meta = self.analyzer._table_meta.get(loaded_id) or {}
             if loaded_meta.get("data_scope"):
                 result["data_scopes"] = [loaded_meta["data_scope"]]
@@ -1786,6 +1829,33 @@ class AnalysisAgent:
     def _table_data_scope(self, table_id: str) -> Optional[Dict]:
         loaded = getattr(self.analyzer, "_table_meta", {}).get(table_id)
         return loaded.get("data_scope") if isinstance(loaded, dict) else None
+
+    def _apply_load_receipt(self, result: Dict[str, Any], table_id: str) -> None:
+        """三处加载确认的公共口径（设计 §5.9 C.1）：库表增加 data_time 与
+        data_from_cache 字段。
+
+        - 来自缓存时加 data_note，回答要求注明数据截至快照取数时间；
+        - 行数超过 1 万且未截断时加 large_table_note（大表三条规则）；
+        - 小表且非缓存时只带 data_time；截断表沿用现有 data_scopes。
+        非库表来源没有 data_time，不加任何字段。
+        """
+        from src.services.data_analysis.db_connector import DatabaseConnector
+        from src.tools.data_analysis.data_analyzer import format_data_time
+
+        loaded_meta = getattr(self.analyzer, "_table_meta", {}).get(table_id) or {}
+        formatted = format_data_time(loaded_meta.get("data_time"))
+        if formatted:
+            result["data_time"] = formatted
+            if loaded_meta.get("data_from_cache"):
+                result["data_from_cache"] = True
+                result["data_note"] = (
+                    f"数据取自缓存快照，取数时间 {formatted}，回答中请注明数据截至该时间")
+        row_count = result.get("row_count") or 0
+        if row_count > DatabaseConnector.ANALYSIS_ROW_LIMIT and not loaded_meta.get("data_scope"):
+            result["large_table_note"] = (
+                f"该表共 {row_count} 行。不要用 query 取整表明细；"
+                "query/aggregate 的 limit 按分组数或实际需要的行数设置；"
+                "merge 关联时用 left_columns/right_columns 只带需要的列")
 
     def _data_scopes_for_refs(self, refs: List[str]) -> Dict[str, Dict]:
         scopes = {}
