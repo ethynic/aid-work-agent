@@ -362,6 +362,7 @@ class AnalysisAgent:
         session_id: Optional[str] = None,
         export_only_mode: bool = False,
         agent_id: Optional[str] = None,
+        lazy_table_ids: Optional[set] = None,
     ):
         self.llm = llm_gateway
         self.analyzer = analyzer
@@ -379,6 +380,12 @@ class AnalysisAgent:
         # 开局消息改为引导复用已有产物；误判时内层仍可 search/load_table 兜底，fail-soft
         self.export_only_mode = export_only_mode
 
+        # 延迟加载的库表（设计 §5.5）：自动选表路径下数据库来源的表开局只登记
+        # 元数据不连源库，由外层 SmartDataAnalysisTool 传入集合；首次被数据方法/
+        # describe 引用或模型显式 load_table 时才物理加载，且只加载一次。
+        # 未传入时为空集（调用方显式指定表等路径全部开局立即加载，行为不变）
+        self._lazy_table_ids: set = set(lazy_table_ids or set())
+        # 已物理加载的表（analysis_meta.tables_used 只列这些）
         self._loaded_table_ids: set = set()
         self._search_count: int = 0
         self._retriever = None
@@ -414,11 +421,13 @@ class AnalysisAgent:
         self._describe_cache: Dict[str, Dict] = {}
         self._last_table_df = None
 
-        # 如果传入了预加载的表，标记为已加载
+        # 传入的登记表按外层声明的加载状态分桶：延迟库表只登记元数据，
+        # 其余（开局立即加载路径）视为已加载
         for meta in self.tables_metadata:
             tid = str(meta.get("table_id", meta.get("doc_id", "")))
-            if tid:
-                self._loaded_table_ids.add(tid)
+            if not tid or tid in self._lazy_table_ids:
+                continue
+            self._loaded_table_ids.add(tid)
 
     async def run(self, requirement: str) -> Dict[str, Any]:
         """执行分析任务，返回结果字典。"""
@@ -435,6 +444,8 @@ class AnalysisAgent:
         summary = ""
         iterations = 0
         completed_data_tool = False
+        # 库表加载失败整体结束本次分析的信号类型（§5.5）；工具循环内捕获
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
 
         for iteration in range(MAX_ITERATIONS):
             iterations = iteration + 1
@@ -542,7 +553,9 @@ class AnalysisAgent:
             messages.append(assistant_msg)
 
             # 执行每个工具调用（一轮多个 tool_calls 顺序执行，逐个错误隔离：
-            # _dispatch_tool 内部捕获异常转为 {"success": False}，单工具失败不中断整轮）
+            # _dispatch_tool 内部捕获异常转为 {"success": False}，单工具失败不中断整轮；
+            # 唯一例外是库表加载失败（DatabaseTableLoadError，设计 §5.5）——立即整体失败，
+            # 固定文案返回，不再调用模型、不换表凑结果）
             for tc in tool_calls:
                 tool_name = tc.get("name") or tc.get("function", {}).get("name", "")
                 raw_args = tc.get("arguments") or tc.get("function", {}).get("arguments", {})
@@ -568,7 +581,23 @@ class AnalysisAgent:
                     tool_args=json.dumps(params, ensure_ascii=False)[:500],
                 )
 
-                result = await self._execute_tool(tool_name, params, iteration)
+                try:
+                    result = await self._execute_tool(tool_name, params, iteration)
+                except DatabaseTableLoadError as e:
+                    from src.tools.data_analysis.data_analyzer import database_source_count
+                    message = e.user_message(database_source_count(self.tables_metadata))
+                    logger.opt(exception=True).error(
+                        f"[AnalysisAgent] 数据库表加载失败，本次分析整体结束: {type(e).__name__}"
+                    )
+                    tool_span.end_time = time.time()
+                    tool_span.duration_ms = int((tool_span.end_time - tool_span.start_time) * 1000)
+                    tool_span.success = False
+                    tool_span.result = message
+                    self._spans.append(tool_span)
+                    return self._build_result(
+                        success=False, error=message, iterations=iterations,
+                        start_time=start_time, load_failure_only=True,
+                    )
                 tool_span.end_time = time.time()
                 tool_span.duration_ms = int((tool_span.end_time - tool_span.start_time) * 1000)
                 tool_span.success = result.get("success", False)
@@ -623,7 +652,14 @@ class AnalysisAgent:
         return result
 
     async def _dispatch_tool(self, method_name: str, params: Dict, iteration: int) -> Dict[str, Any]:
-        """按方法名分发执行（_execute_tool 主体，成功打点在其上层统一收口）。"""
+        """按方法名分发执行（_execute_tool 主体，成功打点在其上层统一收口）。
+
+        设计 §5.2：分析方法是 pandas/磁盘阻塞操作，一律经 asyncio.to_thread 放线程
+        执行，事件循环线程只做编排；分析循环顺序执行工具，处理函数在线程里改 self
+        上的状态不并发，不加锁。
+        """
+        # 库表加载失败不得被下方单工具错误隔离吞掉（§5.5 整体失败）
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
         # 白名单校验
         if method_name not in ALLOWED_METHODS:
             return {"success": False, "error": f"不允许的方法: {method_name}"}
@@ -648,9 +684,13 @@ class AnalysisAgent:
                 self._handle_load_output, params.get("output_var", "")
             )
 
+        # 延迟库表首次被数据方法/describe 引用时先物理加载（设计 §5.5）；加载失败
+        # 抛 DatabaseTableLoadError 上抛给 run() 整体失败，不按单工具错误隔离
+        await self._ensure_refs_loaded(method_name, params)
+
         # 概览工具（返回 dict，不走 DATA_PROCESSING_METHODS 路径）
         if method_name == "describe":
-            return self._handle_describe(params, iteration)
+            return await asyncio.to_thread(self._handle_describe, params, iteration)
 
         # 分析工具
         output_var = params.pop("output_var", f"step_{iteration}")
@@ -663,25 +703,79 @@ class AnalysisAgent:
             if asyncio.iscoroutinefunction(method):
                 result = await method(**params)
             else:
-                result = method(**params)
+                result = await asyncio.to_thread(method, **params)
 
-            # 数据处理方法 → 持久化 + 摘要
+            # 数据处理方法 → 持久化 + 摘要（落盘阻塞，放线程）
             if method_name in DATA_PROCESSING_METHODS:
-                return self._handle_data_method(method_name, output_var, result, params)
+                return await asyncio.to_thread(
+                    self._handle_data_method, method_name, output_var, result, params)
 
-            # to_table → 收集表格输出
+            # to_table → 收集表格输出（导出 Excel 阻塞，放线程）
             if method_name == "to_table":
-                return self._handle_to_table(output_var, result, params)
+                return await asyncio.to_thread(self._handle_to_table, output_var, result, params)
 
-            # to_chart → 收集图表输出
+            # to_chart → 收集图表输出（绘图阻塞，放线程）
             if method_name == "to_chart":
-                return self._handle_to_chart(output_var, result, params)
+                return await asyncio.to_thread(self._handle_to_chart, output_var, result, params)
 
             return {"success": False, "error": f"未知方法类型: {method_name}"}
 
+        except DatabaseTableLoadError:
+            # 库表加载失败是整体失败信号，不得被单工具错误隔离吞掉
+            raise
         except Exception as e:
             logger.info(f"AnalysisAgent tool execution failed (可恢复): {method_name} - {e}")
             return {"success": False, "error": str(e)}
+
+    async def _ensure_refs_loaded(self, method_name: str, params: Dict) -> None:
+        """延迟库表首次被本步工具引用时物理加载（设计 §5.5，只加载一次）。
+
+        引用口径与 _extract_source_refs 一致（source / left_ref+right_ref /
+        sources）；血缘、数据范围与清洗说明由 _materialize_lazy_table 与开局
+        预加载的表同口径登记。加载失败（DatabaseTableLoadError）原样上抛。
+        """
+        for ref in self._extract_source_refs(method_name, params):
+            if ref in self._lazy_table_ids:
+                await self._materialize_lazy_table(ref)
+
+    async def _materialize_lazy_table(self, table_id: str) -> Dict[str, Any]:
+        """物理加载开局仅登记元数据的延迟库表，返回与开局预加载一致的精简确认。
+
+        只加载一次：成功后从 _lazy_table_ids 移入 _loaded_table_ids；血缘
+        （_var_sources）、数据范围（data_scope）、清洗说明（column_quality）
+        与开局预加载的表处理一致。加载失败原样上抛 DatabaseTableLoadError，
+        由 run() 统一结束本次分析（固定文案，不换表凑结果）。
+        """
+        meta = next(
+            m for m in self.tables_metadata
+            if str(m.get("table_id", m.get("doc_id", ""))) == table_id
+        )
+        from src.tools.data_analysis.smart_analysis_tool import _load_one_table
+        loaded_id = await _load_one_table(self.analyzer, meta)
+
+        self._lazy_table_ids.discard(table_id)
+        self._loaded_table_ids.add(table_id)
+        self._var_sources[table_id] = {table_id}
+
+        # 精简确认 + 与预加载一致的登记（列结构已在开局清单，不回吐全量 columns）
+        result = {
+            "success": True,
+            "table_id": loaded_id,
+            "table_name": meta.get("table_name", ""),
+            "message": "该表已加载完成，字段结构见初始消息清单，无需重复加载",
+            "row_count": self.analyzer.table_rows(loaded_id),
+            "column_count": len(meta.get("columns", [])),
+        }
+        loaded_meta = self.analyzer._table_meta.get(loaded_id) or {}
+        if loaded_meta.get("data_scope"):
+            result["data_scopes"] = [loaded_meta["data_scope"]]
+        quality = loaded_meta.get("column_quality") or {}
+        if quality:
+            from src.services.data_analysis.value_cleaner import quality_summary_for_llm
+            summary = quality_summary_for_llm(quality)
+            if summary:
+                result["column_quality_note"] = summary
+        return result
 
     def _handle_data_method(self, method_name: str, output_var: str, df, params: Dict) -> Dict[str, Any]:
         """处理数据处理方法：持久化 DataFrame，返回摘要给 LLM。"""
@@ -918,16 +1012,19 @@ class AnalysisAgent:
         """构建初始用户消息。reusable_entries 可传预取的可复用产物条目（async 入口）。"""
         parts = [f"## 用户需求\n{requirement}"]
 
-        if self._loaded_table_ids:
-            # 改进1（2026-10）：表已由服务端预加载并附完整 schema，开局即明示禁止对
-            # 清单内的表重复 search/load（此前 36 张同构表被内层模型逐个 load_table
-            # 共 82 次，全量列定义永久滞留上下文拖垮成本）
+        if self.tables_metadata:
+            # 改进1（2026-10）：表已由服务端登记并附完整 schema，开局即明示清单内
+            # 无需再 search/load（此前 36 张同构表被内层模型逐个 load_table 共 82 次，
+            # 全量列定义永久滞留上下文拖垮成本）。Phase 2（§5.5）：数据库表延迟加载，
+            # 措辞改为「首次使用时自动加载」，不再宣称全部已物理加载完成
             table_count = len(self.tables_metadata)
             parts.append(
-                "## 已加载的数据表（系统已预加载）\n"
-                f"以下 {table_count} 张表已由系统预加载完成并附完整字段结构"
-                "（表名/列名/类型/说明），直接开始分析；对清单内的表调用 load_table 或 "
-                "search_data_tables 属于错误，仅当确实需要清单外的表时才允许，属例外情况。\n"
+                "## 已登记的数据表（系统已就绪）\n"
+                f"以下 {table_count} 张表已由系统登记就绪并附完整字段结构"
+                "（表名/列名/类型/说明），直接用 table_id 作为 source 开始分析即可，"
+                "表数据会在首次使用时自动加载，无需（也不应）逐张调用 load_table；"
+                "对清单内的表调用 search_data_tables 属于错误，"
+                "仅当确实需要清单外的表时才允许 search_data_tables / load_table，属例外情况。\n"
                 f"{self._build_tables_info()}"
             )
         elif self.export_only_mode:
@@ -1137,8 +1234,14 @@ class AnalysisAgent:
         iterations: int = 0,
         start_time: float = 0,
         include_preloaded_scope: bool = False,
+        load_failure_only: bool = False,
     ) -> Dict[str, Any]:
-        """构建最终返回结果，持久化 trace。"""
+        """构建最终返回结果，持久化 trace。
+
+        load_failure_only（设计 §5.5）：库表加载失败整体结束时为 True，结果只含
+        success/error/conclusion 与 analysis_meta，不带 artifacts、reusable_outputs、
+        data_scopes、data_scope_note（trace 照常持久化）。
+        """
         duration_ms = int((time.time() - start_time) * 1000) if start_time else 0
 
         trace = TraceRecord(
@@ -1164,6 +1267,22 @@ class AnalysisAgent:
             schedule_persist(trace)
         except Exception as e:
             logger.warning(f"Failed to persist trace: {e}")
+
+        if load_failure_only:
+            result = {
+                "success": success,
+                "conclusion": summary or error or "",
+                "analysis_meta": {
+                    "iterations": iterations,
+                    "duration_ms": duration_ms,
+                    "tokens_used": self._total_usage.get("total_tokens", 0),
+                    "tables_used": list(self._loaded_table_ids),
+                    "trace_id": self.analysis_id,
+                },
+            }
+            if error:
+                result["error"] = error
+            return result
 
         result = {
             "success": success,
@@ -1363,7 +1482,7 @@ class AnalysisAgent:
                     "description": doc.get("summary", ""),
                     "score": round(r["score"], 4),
                     "columns_count": len(meta.get("columns", [])),
-                    "loaded": table_id in self._loaded_table_ids,
+                    "loaded": table_id in self._model_visible_loaded_ids(),
                 })
 
             hint = "使用 load_table(table_id) 加载需要的表"
@@ -1404,6 +1523,7 @@ class AnalysisAgent:
         通过后再做等价产物拦截，最后才物理加载。检查与读取之间名单变化不做
         长事务锁定，已通过本次检查的读取按既定步骤完成。
         """
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
         if not table_id:
             return {"success": False, "error": "table_id 不能为空"}
 
@@ -1425,6 +1545,12 @@ class AnalysisAgent:
                         result["data_scopes"] = [scope]
                     return result
             return {"success": True, "table_id": table_id, "message": "表已加载"}
+
+        # 开局登记但未物理加载的延迟库表（设计 §5.5）：物理加载一次，返回与开局
+        # 预加载一致的精简确认。不走回查与等价产物拦截——登记时已完成名单校验，
+        # 且首次使用即真实加载，没有「重复加载」可拦截
+        if table_id in self._lazy_table_ids:
+            return await self._materialize_lazy_table(table_id)
 
         # 先回查当前范围（含名单）：未命中说明表不存在或当前身份不可用，
         # 统一拒绝，不区分原因、不返回该表的任何产物信息
@@ -1481,10 +1607,9 @@ class AnalysisAgent:
                 }
 
         try:
-            # 加载到 DataAnalyzer。Excel/文件源读取为阻塞 IO，复用 _load_one_table
-            # 的线程池隔离（与外层 smart_analysis_tool 预加载路径同一防线），避免在
-            # Runner 事件循环里同步跑 pandas.read_excel 阻塞心跳（2026-11-26
-            # agent2 看门狗中断事故同型隐患）；数据库源仍走原生协程。异常语义不变。
+            # 加载到 DataAnalyzer。阻塞读取/清洗/落盘的线程池隔离统一在
+            # DataAnalyzer.load_table 内部完成（设计 §5.2），_load_one_table 对
+            # 所有来源一致 await，异常语义不变。
             from src.tools.data_analysis.smart_analysis_tool import _load_one_table
             loaded_id = await _load_one_table(self.analyzer, table_meta)
 
@@ -1527,6 +1652,9 @@ class AnalysisAgent:
                     result["column_quality_note"] = summary
             return result
 
+        except DatabaseTableLoadError:
+            # 库表加载失败整体结束本次分析（设计 §5.5），不按单工具失败隔离
+            raise
         except Exception as e:
             logger.error(f"load_table failed: {e}")
             return {"success": False, "error": str(e)}
@@ -1588,11 +1716,13 @@ class AnalysisAgent:
         if not csv_path or not os.path.realpath(csv_path).startswith(temp_dir + os.sep):
             return {"success": False, "error": f"非法的产物路径: {output_var}"}
         if not os.path.exists(csv_path):
+            # 登记在册但 CSV 已不在（7 天保留期清理，设计 §5.10）：提示重新分析，
+            # 保留 load_table 原始表的兜底
             available = [v for v in reusable if v != output_var]
             hint = f"，当前可用: {available}" if available else ""
             return {
                 "success": False,
-                "error": f"产物 {output_var} 不存在{hint}。若清单中无所需数据，请 load_table 原始表",
+                "error": f"产物 {output_var} 已过期，请重新分析{hint}。若清单中无所需数据，请 load_table 原始表",
             }
 
         try:
@@ -1821,10 +1951,23 @@ class AnalysisAgent:
                 }
             return result
 
+    def _model_visible_loaded_ids(self) -> set:
+        """模型可见的「已加载」口径（search/list 的 loaded 标志）：物理加载 ∪ 延迟登记。
+
+        延迟库表（设计 §5.5）已登记就绪、引用即自动加载；若显示未加载，「使用
+        load_table 加载」的提示会把模型引向逐张显式加载——既绕开延迟加载，还会把
+        登记过但已读不出来的表读出来触发整体失败（按设计该表没被用到就不该读）。
+        analysis_meta.tables_used、数据范围、血缘仍只认物理加载（_loaded_table_ids）。
+        """
+        return self._loaded_table_ids | self._lazy_table_ids
+
     def _query_data_tables_list(self, keyword: str = "") -> List[Dict]:
-        """查询所有数据表列表（委托模块级 query_data_tables_list，供 SmartDataAnalysisTool 复用）。"""
+        """查询所有数据表列表（委托模块级 query_data_tables_list，供 SmartDataAnalysisTool 复用）。
+
+        loaded 口径用模型可见集合（物理加载 ∪ 延迟登记，见 _model_visible_loaded_ids）。
+        """
         return query_data_tables_list(
-            keyword, self.tenant_id, self.subagent_id, self._loaded_table_ids,
+            keyword, self.tenant_id, self.subagent_id, self._model_visible_loaded_ids(),
             self.agent_id,
         )
 

@@ -2,9 +2,10 @@
 SmartDataAnalysisTool — 对外工具接口
 
 BaseTool 子类，注册到主智能体工具列表。
-接收用户分析需求，服务端启动时一次性完成选表和加载（调用方未指定表时：数据表数不超过
-FULL_LOAD_THRESHOLD 全量预加载，超过则按需求语义检索 top SEMANTIC_SELECT_TOP_K），
-内部 Agent 循环直接在已加载的表上编排分析步骤，返回结果摘要和图表文件。
+接收用户分析需求，服务端启动时一次性完成选表和登记（调用方未指定表时：数据表数不超过
+FULL_LOAD_THRESHOLD 全量选中，超过则按需求语义检索 top SEMANTIC_SELECT_TOP_K；
+数据库来源的表只登记元数据、首次使用才物理加载，Excel/CSV 开局读取，设计 §5.5），
+内部 Agent 循环直接在已登记的表上编排分析步骤，返回结果摘要和图表文件。
 """
 
 import asyncio
@@ -37,13 +38,10 @@ _NEGATED_RE = re.compile(r"(?:不要|无需|不必|禁止|不用|不做|不再|�
 
 
 async def _load_one_table(analyzer, meta: dict) -> str:
-    """并发加载单表：数据库源走原生协程；Excel/文件源读取为阻塞 IO，
-    用 asyncio.to_thread 放线程池执行（load_table 的文件分支内部无 await，
-    可在线程的独立事件循环中同步跑完）。"""
-    source = meta.get("source") or {}
-    if source.get("type") == "database":
-        return await analyzer.load_table(meta)
-    return await asyncio.to_thread(lambda: asyncio.run(analyzer.load_table(meta)))
+    """加载单表：阻塞读取/清洗/落盘的线程池隔离统一在 DataAnalyzer.load_table
+    内部完成（设计 §5.2），所有来源一致 await——不再在线程里嵌套 asyncio.run
+    （旧文件源写法：线程里另起事件循环同步跑完，现随隔离下沉一并移除）。"""
+    return await analyzer.load_table(meta)
 
 
 class AnalyzeDataInput(BaseModel):
@@ -69,6 +67,8 @@ class SmartDataAnalysisTool(BaseTool):
         "编排分析步骤（查询、聚合、关联、对比、趋势、透视、计算、可视化等），"
         "一次性完成分析并返回结果摘要和图表文件。"
         "结果含 data_scope_note 时，向用户说明实际读取范围，任何部分数据的统计都只能按该范围引用。"
+        "返回「数据库无法连接，暂时无法分析」时，向用户原样说明数据库暂时无法连接、请稍后重试，"
+        "不要改用其他数据表继续分析，也不要猜测或编造数据。"
         "对同一数据源的多个分析子问题，尽量合并为一次调用完成（不要每个子问题单独调用一次）；"
         "本会话先前调用返回的 reusable_outputs 中的产物（如已合并的宽表）可直接复用，"
         "在 requirement 中注明要复用的 output_var 即可，无需重新分析原始数据。"
@@ -122,200 +122,237 @@ class SmartDataAnalysisTool(BaseTool):
 
         # 2. 初始化 DataAnalyzer（产物按租户落 storage/tenants/{tid}/report|temp）；
         #    生产路径显式关闭任意文件路径 source 逃生（allow_arbitrary_path_source=False）
-        from src.tools.data_analysis.data_analyzer import DataAnalyzer
+        from src.tools.data_analysis.data_analyzer import (
+            DataAnalyzer,
+            DatabaseTableLoadError,
+            database_source_count,
+        )
         analyzer = DataAnalyzer(
             session_id=session_id, tenant_id=tenant_id or "",
             allow_arbitrary_path_source=False,
         )
 
-        # 3. 预加载表：显式入参以 table_id/doc_id（缺 ID 时退化为表名线索，见下）为
-        # 选择依据，无论是否带 source 一律回查服务端记录（防 LLM 伪造 source 绕过名单）；
-        # 任一指定表不可用整体显式失败（不做部分加载、不回退传入 source、不用原始
-        # 请求 metadata）
-        if tables_metadata:
-            from src.tools.data_analysis.analysis_agent import fetch_table_metadata_from_db
+        # 状态目录生命周期（设计 §5.10）：开始分析时顺带清理本租户 temp 的过期
+        # 残留（任何失败只写日志，不阻断分析）；整个 execute 结束时（finally，
+        # 成功失败都算）删除本次分析的状态目录。两者都是磁盘 IO，放线程执行。
+        try:
+            await asyncio.to_thread(analyzer.cleanup_tenant_temp)
+        except Exception as e:
+            logger.warning(f"[SmartDataAnalysisTool] 租户 temp 顺带清理失败（不影响分析）: {e}")
 
-            # 2026-10-26 生产 case（tr_runner_2e6e90bd…）：外层模型从知识库搜索结果
-            # 拼 tables_metadata，条目只有 table_name/title 没有 table_id，此前整体
-            # 硬拒导致外层被迫多烧一轮生成才改走自动选表。现对带名称线索的条目在
-            # 调用方可见范围内按表名精确解析：query_data_tables_list 已内置租户范围
-            # + 移动兜底 + 智能体名单过滤；解析出的 table_id 仍走下方
-            # fetch_table_metadata_from_db 回查链路，防伪造 source、不做部分加载、
-            # 回查未命中整体失败等既有语义全部不变。解析结果只用于本次调用，
-            # 不回写请求。
-            visible_tables: Optional[List[dict]] = None  # 同请求内共享一次列表查询
+        try:
+            # 3. 预加载表：显式入参以 table_id/doc_id（缺 ID 时退化为表名线索，见下）为
+            # 选择依据，无论是否带 source 一律回查服务端记录（防 LLM 伪造 source 绕过名单）；
+            # 任一指定表不可用整体显式失败（不做部分加载、不回退传入 source、不用原始
+            # 请求 metadata）。默认空集：仅自动选表路径登记延迟库表（§5.5）
+            lazy_table_ids: set = set()
+            if tables_metadata:
+                from src.tools.data_analysis.analysis_agent import fetch_table_metadata_from_db
 
-            enriched_tables: List[dict] = []
-            for meta in tables_metadata:
-                table_id = meta.get("table_id") or meta.get("doc_id")
-                if not table_id:
-                    # 缺 table_id/doc_id：取名称线索（去掉 [数据表] 前缀）按表名精确解析；
-                    # str() 兜底非字符串名称（LLM 入参不保证类型，此前行内 .strip() 会抛
-                    # AttributeError 变成执行层裸异常，而非本工具的引导性失败）
-                    hint = str(meta.get("table_name") or meta.get("title") or "").strip()
-                    if hint.startswith("[数据表] "):
-                        hint = hint[len("[数据表] "):].strip()
-                    if not hint:
-                        # 无任何选择依据：维持硬拒
-                        return self._with_identity_notice(
-                            {
-                                "success": False,
-                                "error": "指定的数据表缺少 table_id，无法加载；请通过 "
-                                         "search_data_tables 获取 table_id 后重试，"
-                                         "或不传 tables_metadata 由服务端自动选表",
-                            },
-                            identity_notice,
-                        )
-                    if visible_tables is None:
-                        from src.tools.data_analysis.analysis_agent import query_data_tables_list
-                        try:
-                            visible_tables = await asyncio.to_thread(
-                                query_data_tables_list,
-                                keyword="", tenant_id=tenant_id,
-                                subagent_id=subagent_id, agent_id=agent_id,
-                            )
-                        except Exception as e:
-                            logger.warning(f"[SmartDataAnalysisTool] 按表名解析查询可见表列表失败: {e}")
+                # 2026-10-26 生产 case（tr_runner_2e6e90bd…）：外层模型从知识库搜索结果
+                # 拼 tables_metadata，条目只有 table_name/title 没有 table_id，此前整体
+                # 硬拒导致外层被迫多烧一轮生成才改走自动选表。现对带名称线索的条目在
+                # 调用方可见范围内按表名精确解析：query_data_tables_list 已内置租户范围
+                # + 移动兜底 + 智能体名单过滤；解析出的 table_id 仍走下方
+                # fetch_table_metadata_from_db 回查链路，防伪造 source、不做部分加载、
+                # 回查未命中整体失败等既有语义全部不变。解析结果只用于本次调用，
+                # 不回写请求。
+                visible_tables: Optional[List[dict]] = None  # 同请求内共享一次列表查询
+
+                enriched_tables: List[dict] = []
+                for meta in tables_metadata:
+                    table_id = meta.get("table_id") or meta.get("doc_id")
+                    if not table_id:
+                        # 缺 table_id/doc_id：取名称线索（去掉 [数据表] 前缀）按表名精确解析；
+                        # str() 兜底非字符串名称（LLM 入参不保证类型，此前行内 .strip() 会抛
+                        # AttributeError 变成执行层裸异常，而非本工具的引导性失败）
+                        hint = str(meta.get("table_name") or meta.get("title") or "").strip()
+                        if hint.startswith("[数据表] "):
+                            hint = hint[len("[数据表] "):].strip()
+                        if not hint:
+                            # 无任何选择依据：维持硬拒
                             return self._with_identity_notice(
                                 {
                                     "success": False,
-                                    "error": f"查询可用数据表失败，无法按表名解析「{hint}」；"
-                                             "请通过 search_data_tables 获取 table_id 后重试",
+                                    "error": "指定的数据表缺少 table_id，无法加载；请通过 "
+                                             "search_data_tables 获取 table_id 后重试，"
+                                             "或不传 tables_metadata 由服务端自动选表",
                                 },
                                 identity_notice,
                             )
-                    matches = [t for t in visible_tables if t.get("table_name") == hint]
-                    if len(matches) == 1:
-                        table_id = str(matches[0]["table_id"])
-                        logger.info(
-                            f"[SmartDataAnalysisTool] tables_metadata 缺 table_id，"
-                            f"已按表名解析：{hint} -> {table_id}（仅本次调用使用）"
+                        if visible_tables is None:
+                            from src.tools.data_analysis.analysis_agent import query_data_tables_list
+                            try:
+                                visible_tables = await asyncio.to_thread(
+                                    query_data_tables_list,
+                                    keyword="", tenant_id=tenant_id,
+                                    subagent_id=subagent_id, agent_id=agent_id,
+                                )
+                            except Exception as e:
+                                logger.warning(f"[SmartDataAnalysisTool] 按表名解析查询可见表列表失败: {e}")
+                                return self._with_identity_notice(
+                                    {
+                                        "success": False,
+                                        "error": f"查询可用数据表失败，无法按表名解析「{hint}」；"
+                                                 "请通过 search_data_tables 获取 table_id 后重试",
+                                    },
+                                    identity_notice,
+                                )
+                        matches = [t for t in visible_tables if t.get("table_name") == hint]
+                        if len(matches) == 1:
+                            table_id = str(matches[0]["table_id"])
+                            logger.info(
+                                f"[SmartDataAnalysisTool] tables_metadata 缺 table_id，"
+                                f"已按表名解析：{hint} -> {table_id}（仅本次调用使用）"
+                            )
+                        elif len(matches) > 1:
+                            cands = "；".join(
+                                f"{t.get('table_id')}({t.get('table_name')})" for t in matches
+                            )
+                            return self._with_identity_notice(
+                                {
+                                    "success": False,
+                                    "error": f"表名「{hint}」在当前可用范围内匹配到多张表"
+                                             f"（{cands}）；请在 tables_metadata 中带上对应 "
+                                             "table_id 后重试",
+                                },
+                                identity_notice,
+                            )
+                        else:
+                            return self._with_identity_notice(
+                                {
+                                    "success": False,
+                                    "error": f"在当前可用范围内未找到表「{hint}」；可通过 "
+                                             "search_data_tables 获取 table_id 后重试，"
+                                             "或不要传 tables_metadata，服务端会按需求自动选表",
+                                },
+                                identity_notice,
+                            )
+                    try:
+                        full_meta = await asyncio.to_thread(
+                            fetch_table_metadata_from_db,
+                            str(table_id), tenant_id, subagent_id, agent_id,
                         )
-                    elif len(matches) > 1:
-                        cands = "；".join(
-                            f"{t.get('table_id')}({t.get('table_name')})" for t in matches
+                    except Exception as e:
+                        logger.warning(f"[SmartDataAnalysisTool] 回查表 {table_id} 完整元数据失败: {e}")
+                        return self._with_identity_notice(
+                            {"success": False, "error": f"数据表 {table_id} 当前不可用，无法加载"},
+                            identity_notice,
                         )
+                    if not full_meta:
+                        # 不区分不存在/无权；传入的 source/原始 metadata 一律弃用
                         return self._with_identity_notice(
                             {
                                 "success": False,
-                                "error": f"表名「{hint}」在当前可用范围内匹配到多张表"
-                                         f"（{cands}）；请在 tables_metadata 中带上对应 "
-                                         "table_id 后重试",
+                                "error": f"指定的数据表 {table_id} 当前不可用"
+                                         "（不存在或未开放给当前调用身份），已跳过本次分析",
                             },
                             identity_notice,
                         )
-                    else:
+                    enriched_tables.append(full_meta)
+                # 全部回查通过后才开始物理加载（不做部分加载）；阻塞读取/清洗/落盘的
+                # 线程池隔离统一在 DataAnalyzer.load_table 内部完成（设计 §5.2）——
+                # 此前显式分支在 Runner 事件循环里同步跑 pandas.read_excel + 清洗 +
+                # 状态落盘，3 万行表阻塞心跳超过看门狗 15 秒阈值被误判 interrupted
+                # （2026-11-26 agent2 四次中断事故，tr_runner_55a9601f…）。
+                # 任一表加载失败仍整体显式失败；数据库表失败返回固定文案（§5.5）。
+                for meta in enriched_tables:
+                    try:
+                        await _load_one_table(analyzer, meta)
+                    except DatabaseTableLoadError as e:
+                        logger.opt(exception=True).error(
+                            f"[SmartDataAnalysisTool] 数据库表加载失败，本次分析结束: {type(e).__name__}"
+                        )
                         return self._with_identity_notice(
-                            {
-                                "success": False,
-                                "error": f"在当前可用范围内未找到表「{hint}」；可通过 "
-                                         "search_data_tables 获取 table_id 后重试，"
-                                         "或不要传 tables_metadata，服务端会按需求自动选表",
-                            },
+                            {"success": False,
+                             "error": e.user_message(database_source_count(enriched_tables))},
                             identity_notice,
                         )
-                try:
-                    full_meta = await asyncio.to_thread(
-                        fetch_table_metadata_from_db,
-                        str(table_id), tenant_id, subagent_id, agent_id,
-                    )
-                except Exception as e:
-                    logger.warning(f"[SmartDataAnalysisTool] 回查表 {table_id} 完整元数据失败: {e}")
-                    return self._with_identity_notice(
-                        {"success": False, "error": f"数据表 {table_id} 当前不可用，无法加载"},
-                        identity_notice,
-                    )
-                if not full_meta:
-                    # 不区分不存在/无权；传入的 source/原始 metadata 一律弃用
-                    return self._with_identity_notice(
-                        {
-                            "success": False,
-                            "error": f"指定的数据表 {table_id} 当前不可用"
-                                     "（不存在或未开放给当前调用身份），已跳过本次分析",
-                        },
-                        identity_notice,
-                    )
-                enriched_tables.append(full_meta)
-            # 全部回查通过后才开始物理加载（不做部分加载）；Excel/文件源读取为阻塞
-            # IO，必须走 _load_one_table 的线程池隔离——此前直接 await 在 Runner 事件
-            # 循环里同步跑 pandas.read_excel + 清洗 + 状态落盘，3 万行表阻塞心跳
-            # 超过看门狗 15 秒阈值被误判 interrupted（2026-11-26 agent2 四次中断事故，
-            # tr_runner_55a9601f…）。自动选表分支（_batch_select_and_load）早已隔离，
-            # 显式指定表分支此前漏用。任一表加载失败仍整体显式失败，语义不变。
-            for meta in enriched_tables:
-                try:
-                    await _load_one_table(analyzer, meta)
-                except Exception as e:
-                    logger.opt(exception=True).error(f"[SmartDataAnalysisTool] 加载表失败: {e}")
-                    return self._with_identity_notice(
-                        {"success": False, "error": f"加载数据表失败: {e}"},
-                        identity_notice,
-                    )
-            tables_metadata = enriched_tables
-            export_only_mode = False
-        else:
-            # 改进3（2026-10）：导出/整理类需求且会话已有产物时，跳过开局批量预加载
-            #（导出应基于已有产物而非重新加载原始数据；此前同会话连续 4 次导出类调用
-            # 每次都重付 49 表预加载 + schema 目录注入，实测单次多耗 20-40 积分）
-            # 可复用判定含来源表可用性 DB 回查：async 路径沿用 to_thread 模式
-            export_only_mode = (
-                SmartDataAnalysisTool._is_export_only_requirement(requirement)
-                and bool(session_id)
-                and await asyncio.to_thread(
-                    self._session_has_reusable_artifacts,
-                    tenant_id, session_id, subagent_id, agent_id,
-                )
-            )
-            if export_only_mode:
-                tables_metadata = []
-                logger.info(
-                    f"[SmartDataAnalysisTool] 导出/整理类需求，跳过开局批量预加载，"
-                    f"引导复用会话产物 (session={session_id})"
-                )
+                    except Exception as e:
+                        logger.opt(exception=True).error(f"[SmartDataAnalysisTool] 加载表失败: {e}")
+                        return self._with_identity_notice(
+                            {"success": False, "error": f"加载数据表失败: {e}"},
+                            identity_notice,
+                        )
+                tables_metadata = enriched_tables
+                # 显式指定表路径全部开局立即加载，保持 lazy_table_ids 为空集
+                export_only_mode = False
             else:
-                # 改进1（2026-10）：调用方未指定表时，服务端一次性完成选表和批量加载，
-                # 模型开局即面对「已加载的表 + 完整 schema」，禁止逐个 search/load_table
-                #（此前 36 张同构表被内层模型逐个 load_table 共 82 次，列定义永久滞留上下文）
-                tables_metadata = await self._batch_select_and_load(
-                    analyzer, requirement, tenant_id, subagent_id, agent_id
+                # 改进3（2026-10）：导出/整理类需求且会话已有产物时，跳过开局批量预加载
+                #（导出应基于已有产物而非重新加载原始数据；此前同会话连续 4 次导出类调用
+                # 每次都重付 49 表预加载 + schema 目录注入，实测单次多耗 20-40 积分）
+                # 可复用判定含来源表可用性 DB 回查：async 路径沿用 to_thread 模式
+                export_only_mode = (
+                    SmartDataAnalysisTool._is_export_only_requirement(requirement)
+                    and bool(session_id)
+                    and await asyncio.to_thread(
+                        self._session_has_reusable_artifacts,
+                        tenant_id, session_id, subagent_id, agent_id,
+                    )
+                )
+                if export_only_mode:
+                    tables_metadata = []
+                    logger.info(
+                        f"[SmartDataAnalysisTool] 导出/整理类需求，跳过开局批量预加载，"
+                        f"引导复用会话产物 (session={session_id})"
+                    )
+                else:
+                    # 改进1（2026-10）：调用方未指定表时，服务端一次性完成选表和批量加载，
+                    # 模型开局即面对「已登记的表 + 完整 schema」，禁止逐个 search/load_table
+                    #（此前 36 张同构表被内层模型逐个 load_table 共 82 次，列定义永久滞留上下文）
+                    tables_metadata = await self._batch_select_and_load(
+                        analyzer, requirement, tenant_id, subagent_id, agent_id
+                    )
+                    # 数据库来源的表开局只登记元数据不连源库（设计 §5.5 延迟加载），
+                    # 首次被数据方法/describe 引用或模型显式 load_table 时才物理加载
+                    lazy_table_ids = {
+                        str(meta.get("table_id", meta.get("doc_id", "")))
+                        for meta in tables_metadata
+                        if (meta.get("source") or {}).get("type") == "database"
+                    }
+
+            # 4. 运行 AnalysisAgent
+            try:
+                from src.core import master_agent
+                from src.tools.data_analysis.analysis_agent import AnalysisAgent
+
+                # 优先用调用方智能体的网关（跟随数字员工模型配置），无上下文时兜底 master 网关
+                llm = context.llm_gateway if context and context.llm_gateway else master_agent.llm
+
+                analysis_id = f"analysis_{uuid.uuid4().hex[:8]}"
+                agent = AnalysisAgent(
+                    llm_gateway=llm,
+                    analyzer=analyzer,
+                    analysis_id=analysis_id,
+                    tables_metadata=tables_metadata,
+                    tenant_id=tenant_id,
+                    subagent_id=subagent_id,
+                    session_id=session_id,
+                    export_only_mode=export_only_mode,
+                    agent_id=agent_id,
+                    lazy_table_ids=lazy_table_ids,
+                )
+                result = await agent.run(requirement)
+            except Exception as e:
+                logger.opt(exception=True).error(f"[SmartDataAnalysisTool] AnalysisAgent 运行失败: {e}")
+                return self._with_identity_notice(
+                    {"success": False, "error": f"分析执行失败: {e}"}, identity_notice
                 )
 
-        # 4. 运行 AnalysisAgent
-        try:
-            from src.core import master_agent
-            from src.tools.data_analysis.analysis_agent import AnalysisAgent
+            # 主智能体防线：success=True 但结论为空时降级为失败。
+            # 防止空结论被主智能体误判为"知识库中无相关数据"（2026-08 生产事故归因）。
+            if result.get("success") and not str(result.get("conclusion", "")).strip():
+                logger.error(f"[SmartDataAnalysisTool] 分析返回空结论（trace={result.get('analysis_meta', {}).get('trace_id')}），降级为失败")
+                result["success"] = False
+                result["error"] = "分析未产出有效结论（输出可能被截断），请重试或简化分析需求"
+                result["conclusion"] = result["error"]
 
-            # 优先用调用方智能体的网关（跟随数字员工模型配置），无上下文时兜底 master 网关
-            llm = context.llm_gateway if context and context.llm_gateway else master_agent.llm
-
-            analysis_id = f"analysis_{uuid.uuid4().hex[:8]}"
-            agent = AnalysisAgent(
-                llm_gateway=llm,
-                analyzer=analyzer,
-                analysis_id=analysis_id,
-                tables_metadata=tables_metadata,
-                tenant_id=tenant_id,
-                subagent_id=subagent_id,
-                session_id=session_id,
-                export_only_mode=export_only_mode,
-                agent_id=agent_id,
-            )
-            result = await agent.run(requirement)
-        except Exception as e:
-            logger.opt(exception=True).error(f"[SmartDataAnalysisTool] AnalysisAgent 运行失败: {e}")
-            return self._with_identity_notice(
-                {"success": False, "error": f"分析执行失败: {e}"}, identity_notice
-            )
-
-        # 主智能体防线：success=True 但结论为空时降级为失败。
-        # 防止空结论被主智能体误判为"知识库中无相关数据"（2026-08 生产事故归因）。
-        if result.get("success") and not str(result.get("conclusion", "")).strip():
-            logger.error(f"[SmartDataAnalysisTool] 分析返回空结论（trace={result.get('analysis_meta', {}).get('trace_id')}），降级为失败")
-            result["success"] = False
-            result["error"] = "分析未产出有效结论（输出可能被截断），请重试或简化分析需求"
-            result["conclusion"] = result["error"]
-
-        return self._with_identity_notice(result, identity_notice)
+            return self._with_identity_notice(result, identity_notice)
+        finally:
+            # 删除本次分析的状态目录（两种布局下 state_dir 本身即删除目标：
+            # skill_workdir 下只删 analysis_vars 子目录）。产物 CSV/图表都在
+            # 状态目录之外，返回结果不含指向状态目录内文件的路径
+            await asyncio.to_thread(analyzer.cleanup_state_dir)
 
     @staticmethod
     def _with_identity_notice(result: Dict[str, object], notice: Optional[str]) -> Dict[str, object]:
@@ -371,13 +408,15 @@ class SmartDataAnalysisTool(BaseTool):
         subagent_id: Optional[str],
         agent_id: Optional[str] = None,
     ) -> List[dict]:
-        """服务端一次性选表并批量加载，返回成功加载的完整 metadata 列表。
+        """服务端一次性选表并返回登记的完整 metadata 列表。
 
         选表策略：数据表数（已按名单过滤）<= FULL_LOAD_THRESHOLD 全量选中；超过时
         按 requirement 语义检索 top SEMANTIC_SELECT_TOP_K（检索失败退回不预加载，
         由内层模型自行 search_data_tables，即改动前的行为）。过滤发生在计数、
         选表与加载之前，受限表不影响阈值判定。
-        单表回查/加载失败仅跳过并告警，不阻断整体分析（个别孤儿表不应拖垮全部分析）。
+        Phase 2（设计 §5.5）：数据库来源的表只登记元数据不连源库（延迟加载，首次
+        使用才物理加载）；Excel/文件源照旧开局读取，单表回查/读取失败仅跳过并告警，
+        不阻断整体分析（个别孤儿文件表不应拖垮全部分析）。
         """
         from src.tools.data_analysis.analysis_agent import (
             fetch_table_metadata_from_db,
@@ -435,24 +474,38 @@ class SmartDataAnalysisTool(BaseTool):
         if not selected_metas:
             return []
 
-        # 批量并发加载：Excel/文件源在线程池读取，不阻塞事件循环
+        # 数据库来源只登记元数据，不连源库（§5.5 延迟加载）；Excel/文件源照旧
+        # 开局读取，批量并发（线程池隔离，不阻塞事件循环）
+        def _meta_id(meta: dict) -> str:
+            return str(meta.get("table_id", meta.get("doc_id", "")))
+
+        def _is_db_meta(meta: dict) -> bool:
+            return (meta.get("source") or {}).get("type") == "database"
+
+        file_metas = [meta for meta in selected_metas if not _is_db_meta(meta)]
         load_results = await asyncio.gather(
-            *(_load_one_table(analyzer, meta) for meta in selected_metas),
+            *(_load_one_table(analyzer, meta) for meta in file_metas),
             return_exceptions=True,
         )
-        loaded: List[dict] = []
-        for meta, res in zip(selected_metas, load_results):
+        loaded_file_ids = set()
+        for meta, res in zip(file_metas, load_results):
             if isinstance(res, BaseException):
                 logger.warning(
-                    f"[SmartDataAnalysisTool] 预加载表 {meta.get('table_name', meta.get('table_id'))} "
+                    f"[SmartDataAnalysisTool] 预加载文件表 {meta.get('table_name', meta.get('table_id'))} "
                     f"失败，已跳过: {res}"
                 )
             else:
-                loaded.append(meta)
+                loaded_file_ids.add(_meta_id(meta))
+        registered = [
+            meta for meta in selected_metas
+            if _is_db_meta(meta) or _meta_id(meta) in loaded_file_ids
+        ]
         logger.info(
-            f"[SmartDataAnalysisTool] 开局预加载完成：{len(loaded)}/{len(selected_metas)} 张成功"
+            f"[SmartDataAnalysisTool] 开局登记完成：文件表实读 "
+            f"{len(loaded_file_ids)}/{len(file_metas)} 张，库表延迟加载 "
+            f"{len(selected_metas) - len(file_metas)} 张"
         )
-        return loaded
+        return registered
 
     @staticmethod
     async def _semantic_select_ids(

@@ -277,3 +277,152 @@ async def test_connector_portal_to_authorized_runtime(source_config, portal, tmp
     assert not _query("SELECT id FROM chunks WHERE doc_id = ANY(%s)", (docs,))
     assert not _query("SELECT chunk_id FROM chunks_vec WHERE chunk_id = ANY(%s)", (chunks,))
     assert len(_query("SELECT id FROM documents WHERE id = ANY(%s)", (retained,))) == len(retained)
+
+
+# ============================================================
+# Phase 2（数据分析大表）：§5.5 库表延迟加载 / 连接失败整体失败（真实 PostgreSQL）
+# ============================================================
+
+
+def _db_document(tenant_id, table_name, connector_id, db_table_name, columns):
+    """直接登记一条数据库来源的数据表文档（绕过 API：保存端点会真连源库核对，
+    死连接器场景无法走 POST /schemas）。"""
+    metadata = {
+        "table_name": table_name,
+        "columns": columns,
+        "source": {"type": "database", "connector_id": str(connector_id),
+                   "db_table_name": db_table_name},
+    }
+    return _query(
+        """
+        INSERT INTO documents
+            (tenant_id, title, source_type, file_type, total_chunks,
+             embedding_model, raw_text, metadata, summary)
+        VALUES (%s, %s, 'data-analysis-metadata', 'json', 1, 'text-embedding-v3', '', %s, %s)
+        RETURNING id
+        """,
+        (tenant_id, f"[数据表] {table_name}", json.dumps(metadata, ensure_ascii=False), table_name),
+    )[0]["id"]
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+@pytest.mark.asyncio
+async def test_auto_select_registers_db_tables_and_loads_on_first_use(
+        source_config, portal, tmp_path, monkeypatch):
+    """自动选表路径：开局只登记库表元数据不连源库（Excel 照旧读取），
+    首个引用库表的数据方法触发恰好一次物理加载，再次引用不重复。"""
+    from src.tools.data_analysis.smart_analysis_tool import SmartDataAnalysisTool
+
+    client, ((tenant, auth), (_other_tenant, _other_auth)) = portal
+    key = _success(client.post("connectors", headers=auth,
+                               json={**source_config, "name": "Lazy load test"}))["connector"]["id"]
+    schemas = _success(client.post(f"connectors/{key}/import", headers=auth,
+                                   json={"table_names": list(TABLES[:2])}))["schemas"]
+    db_docs = [_success(client.post("schemas", headers=auth, json=s))["doc_id"] for s in schemas]
+
+    excel_path = tmp_path / "att.csv"
+    pd.DataFrame({"region": ["east"], "amount": [1]}).to_csv(excel_path, index=False)
+    excel_doc = _success(client.post("schemas", headers=auth, json={
+        "table_name": "附件表", "source_info": f"file:{excel_path}",
+        "columns": [{"name": "region"}],
+    }))["doc_id"]
+
+    monkeypatch.setattr("src.tools.data_analysis.analysis_agent.schedule_persist", lambda *_: None)
+    real_load = DatabaseConnector.load_table
+    db_calls = []
+
+    def spy(self, config, table_name):
+        db_calls.append(table_name)
+        return real_load(self, config, table_name)
+
+    monkeypatch.setattr(DatabaseConnector, "load_table", spy)
+
+    analyzer = DataAnalyzer(tenant_id=tenant, workspace_dir=str(tmp_path))
+    selected = await SmartDataAnalysisTool._batch_select_and_load(
+        analyzer, "各区域订单情况", tenant, None, "main")
+
+    selected_ids = {str(m["table_id"]) for m in selected}
+    assert {str(d) for d in db_docs} <= selected_ids
+    assert str(excel_doc) in selected_ids
+    # 开局未连源库：库表不在已加载集合，Excel 表已读取
+    assert db_calls == []
+    assert {str(d) for d in db_docs}.isdisjoint(analyzer._tables)
+    assert str(excel_doc) in analyzer._tables
+
+    metas = [fetch_table_metadata_from_db(str(d), tenant, None, "main")
+             for d in [*db_docs, excel_doc]]
+    assert all(metas)
+    lazy_ids = {m["table_id"] for m in metas
+                if (m.get("source") or {}).get("type") == "database"}
+    assert lazy_ids == {str(d) for d in db_docs}
+
+    responses = [
+        {"content": "", "tool_calls": [{"id": "c1", "name": "aggregate",
+         "arguments": {"source": str(db_docs[0]), "group_by": ["region"],
+                       "aggregations": [{"column": "amount", "function": "sum", "alias": "amount"}],
+                       "output_var": "agg1"}}]},
+        {"content": "订单表区域合计完成"},
+    ]
+    gateway = SimpleNamespace(chat_with_tools=AsyncMock(side_effect=responses),
+                              get_model_name=lambda: "test", get_provider_name=lambda: "test")
+    agent = AnalysisAgent(gateway, analyzer, "lazy-int", metas, tenant,
+                          agent_id="main", lazy_table_ids=lazy_ids)
+    result = await agent.run("各区域订单合计")
+    assert result["success"] is True
+    # 首次使用才物理加载，恰好一次
+    assert db_calls == [TABLES[0]]
+    assert str(db_docs[0]) in analyzer._tables
+    # tables_used 只列物理加载过的表
+    assert set(result["analysis_meta"]["tables_used"]) == {str(db_docs[0]), str(excel_doc)}
+    # 再次引用同一张表：不重复加载
+    again = await agent._execute_tool(
+        "aggregate", {"source": str(db_docs[0]), "group_by": ["region"],
+                      "aggregations": [{"column": "amount", "function": "sum", "alias": "amount"}],
+                      "output_var": "agg2"}, 9)
+    assert again["success"] is True
+    assert db_calls == [TABLES[0]]
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+@pytest.mark.asyncio
+async def test_unreachable_connector_fails_whole_analysis_with_fixed_message(
+        source_config, portal, tmp_path, monkeypatch):
+    """连接器建连立即失败：分析整体失败并返回固定文案，失败后不再调用模型，
+    结果不含产物/可复用清单/数据范围。
+
+    SQL 测试容器的连接守卫在 IO 前拒绝一切非隔离测试库目标（testing_db_guard
+    安全入口），「没有监听的端口」形态无法在此构造；改用同一建连边界上立即
+    失败的认证错误（libpq 报 FATAL 角色不存在 → SQLAlchemy 包装为
+    OperationalError，与连接被拒绝同属建连阶段失败，按规则归连接类）。
+    """
+    client, ((tenant, auth), (_other_tenant, _other_auth)) = portal
+    key = _success(client.post("connectors", headers=auth,
+                               json={**source_config, "name": "Dead test"}))["connector"]["id"]
+    # 创建后改用必然不存在的角色：libpq 立即报 FATAL，不会等待连接超时
+    _query("UPDATE data_connectors SET username = %s WHERE id = %s",
+           ("no_such_role_p2_" + uuid.uuid4().hex[:8], key))
+    dead_doc = _db_document(tenant, "订单", key, "orders",
+                            [{"name": "region", "data_type": "text"}])
+
+    monkeypatch.setattr("src.tools.data_analysis.analysis_agent.schedule_persist", lambda *_: None)
+    meta = fetch_table_metadata_from_db(str(dead_doc), tenant, None, "main")
+    assert meta and meta["source"]["type"] == "database"
+
+    analyzer = DataAnalyzer(tenant_id=tenant, workspace_dir=str(tmp_path))
+    gateway = SimpleNamespace(chat_with_tools=AsyncMock(side_effect=[
+        {"content": "", "tool_calls": [{"id": "c1", "name": "describe",
+                                        "arguments": {"source": str(dead_doc)}}]},
+    ]), get_model_name=lambda: "test", get_provider_name=lambda: "test")
+    agent = AnalysisAgent(gateway, analyzer, "dead-int", [meta], tenant,
+                          agent_id="main", lazy_table_ids={str(dead_doc)})
+    result = await agent.run("分析订单")
+
+    assert result["success"] is False
+    assert result["error"] == "数据库无法连接，暂时无法分析"
+    assert result["conclusion"] == result["error"]
+    assert "no_such_role" not in result["error"]  # 不暴露账号/原始异常
+    assert "artifacts" not in result
+    assert "reusable_outputs" not in result
+    assert "data_scopes" not in result
+    assert "data_scope_note" not in result
+    assert gateway.chat_with_tools.await_count == 1  # 失败后不再调用模型

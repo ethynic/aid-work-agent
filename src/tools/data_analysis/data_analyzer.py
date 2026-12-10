@@ -5,9 +5,12 @@ DataAnalyzer — pandas/numpy 数据分析执行引擎
 等分析方法，以及数据加载（load_table）和变量管理（_resolve_source/_store）。
 """
 
+import asyncio
 import json
 import math
 import os
+import shutil
+import time
 import uuid
 import re
 from datetime import datetime
@@ -22,6 +25,8 @@ import matplotlib.patheffects as pe
 import numpy as np
 import pandas as pd
 from loguru import logger
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as _SATimeoutError
 
 from src.services.data_analysis.database_source import get_connector_config, resolve_database_table_name
 from src.services.data_analysis.db_connector import DatabaseConnector
@@ -31,6 +36,55 @@ def _safe_state_stem(name: str) -> str:
     """状态文件名安全化：var_name/table_id 来自 LLM/DB，限制为文件名安全字符。"""
     stem = re.sub(r"[^\w一-鿿-]+", "_", str(name or "var")).strip("_")
     return stem[:60] or "var"
+
+
+# 建连阶段失败（连接类）的异常类型（设计 §5.5）：InterfaceError/OperationalError
+# 涵盖连不上、连接超时与连接中断；TimeoutError 为连接池获取超时。其余
+# （ProgrammingError、表不存在、权限不足等）归非连接类。分类靠异常类型，不匹配消息文本
+_DB_CONNECTION_ERROR_TYPES = (InterfaceError, OperationalError, _SATimeoutError)
+
+# 状态目录残留保留期（设计 §5.10）：analysis_vars_* 目录 1 天，产物 CSV 7 天
+STATE_DIR_RETENTION_SECONDS = 24 * 3600
+ARTIFACT_CSV_RETENTION_SECONDS = 7 * 24 * 3600
+
+
+class DatabaseTableLoadError(RuntimeError):
+    """数据库表加载失败（设计 §5.5 整体失败信号）。
+
+    connection_failure=True 表示建连阶段失败（连不上/连接超时）；False 表示表级
+    失败（表被删除、无读取权限、连接器配置缺失等）。source_name 为连接器显示
+    名称（取不到回退 database_name），仅当本次分析涉及多个数据库数据源时进入
+    用户文案；table_name 由 load_table 补齐。detail 只进日志，绝不进用户文案
+    （不得暴露主机/端口/账号/原始异常信息）。
+    """
+
+    def __init__(self, detail: str, *, connection_failure: bool,
+                 source_name: str = "", table_name: str = ""):
+        super().__init__(detail)
+        self.detail = detail
+        self.connection_failure = connection_failure
+        self.source_name = source_name
+        self.table_name = table_name
+
+    def user_message(self, source_count: int = 1) -> str:
+        """固定用户文案：单数据源连接失败不带名称，多数据源带连接器显示名称。"""
+        if self.connection_failure:
+            if source_count > 1 and self.source_name:
+                return f"数据库无法连接（数据源：{self.source_name}），暂时无法分析"
+            return "数据库无法连接，暂时无法分析"
+        return f"数据表「{self.table_name or '未知'}」无法读取，暂时无法分析"
+
+
+def database_source_count(metas) -> int:
+    """本次分析涉及的数据库数据源数量（按 connector_id 去重）。
+
+    供加载失败文案决定是否带数据源名称（设计 §5.5：仅多于一个时带）。"""
+    connector_ids = set()
+    for meta in metas or []:
+        source = meta.get("source") or {}
+        if source.get("type") == "database" and source.get("connector_id"):
+            connector_ids.add(str(source["connector_id"]))
+    return len(connector_ids)
 
 
 # 中文字体配置
@@ -114,6 +168,8 @@ class DataAnalyzer:
         workspace_dir: str = None,
     ):
         self.session_id = session_id or ""
+        # 租户上下文（可能为空）：租户 temp 顺带清理的执行范围依据，无租户跳过
+        self.tenant_id = tenant_id or ""
         # 产物按租户附件存储规范落盘：图表/导出表 -> report，中间聚合 CSV -> temp
         from src.core.storage import get_tenant_storage_dir
         _tid = tenant_id or "_anonymous"
@@ -151,7 +207,8 @@ class DataAnalyzer:
 
     async def load_table(self, metadata: dict) -> str:
         """
-        根据 metadata 加载数据到内存。
+        根据 metadata 加载数据到状态文件（设计 §5.2：文件读取、清洗、落盘均在线程
+        执行，事件循环线程只做编排——Runner 容器 1 核 + 看门狗 15 秒）。
 
         Args:
             metadata: 表元数据，包含 table_id/doc_id、source 等字段
@@ -169,14 +226,26 @@ class DataAnalyzer:
         truncated = False
 
         if source_type == "excel":
-            df = self._load_excel(source)
+            df = await asyncio.to_thread(self._load_excel, source)
         elif source_type == "database":
-            df, truncated = await self._load_database(source)
+            try:
+                df, truncated = await self._load_database(source)
+            except DatabaseTableLoadError as e:
+                if not e.table_name:
+                    e.table_name = metadata.get("table_name") or table_id
+                raise
+            if df is None:
+                # database 分支的失败统一走 DatabaseTableLoadError（§5.5 整体失败），
+                # 正常不应到这里；保留兜底归为非连接类表级失败
+                raise DatabaseTableLoadError(
+                    "数据库表加载失败", connection_failure=False,
+                    table_name=metadata.get("table_name") or table_id,
+                )
         else:
             # 尝试文件路径直接加载
             file_path = source.get("file_path", "")
             if file_path and os.path.exists(file_path):
-                df = self._load_from_path(file_path, source)
+                df = await asyncio.to_thread(self._load_from_path, file_path, source)
 
         if df is None:
             # 必须显式失败：否则调用方误以为加载成功，错误会延迟到 aggregate/query
@@ -186,20 +255,27 @@ class DataAnalyzer:
                 f"请检查源文件/数据库连接器是否仍存在"
             )
 
-        # 值级确定性清洗（'10万'/'-'/杂空格日期等 -> 标准值），报告并入表元信息
-        # 供分析 LLM 使用（excel-upload-validation-design.md §7）。清洗失败退回
-        # 原始 df 不阻断（fail-open）。缺失标记置空同时消除混合列导致 parquet
-        # 写入 ArrowInvalid 的隐患（2026-11-20 生产事故同因）。
-        column_quality = {}
-        try:
-            from src.services.data_analysis.value_cleaner import clean_dataframe
-            df, column_quality = clean_dataframe(df)
-        except Exception:
-            logger.opt(exception=True).warning(f"[DataAnalyzer] 值清洗失败，使用原始数据 table={table_id}")
+        # 值级确定性清洗 + 状态介导落盘（均为阻塞操作，放线程执行；§5.2）。
+        # 清洗（'10万'/'-'/杂空格日期等 -> 标准值）报告并入表元信息供分析 LLM 使用
+        # （excel-upload-validation-design.md §7）。清洗失败退回原始 df 不阻断
+        # （fail-open）。缺失标记置空同时消除混合列导致 parquet 写入 ArrowInvalid
+        # 的隐患（2026-11-20 生产事故同因）。
+        def _finalize() -> tuple:
+            column_quality = {}
+            try:
+                from src.services.data_analysis.value_cleaner import clean_dataframe
+                cleaned, column_quality = clean_dataframe(df)
+            except Exception:
+                logger.opt(exception=True).warning(f"[DataAnalyzer] 值清洗失败，使用原始数据 table={table_id}")
+                cleaned, column_quality = df, {}
+            # 状态介导落盘后立即释放内存（§5.1 去驻留：同时只有 1 张表在内存）
+            row_count, column_count = len(cleaned), len(cleaned.columns)
+            path = self._write_state(cleaned, f"table_{_safe_state_stem(table_id)}")
+            return column_quality, path, row_count, column_count
 
-        # 状态介导落盘后立即释放内存（§5.1 去驻留：同时只有 1 张表在内存）
-        row_count, column_count = len(df), len(df.columns)
-        self._tables[table_id] = self._write_state(df, f"table_{_safe_state_stem(table_id)}")
+        column_quality, state_path, row_count, column_count = await asyncio.to_thread(_finalize)
+
+        self._tables[table_id] = state_path
         self._table_rows[table_id] = row_count
         metadata = dict(metadata)
         if column_quality:
@@ -289,38 +365,53 @@ class DataAnalyzer:
             return None
 
     async def _load_database(self, source: dict) -> tuple[Optional[pd.DataFrame], bool]:
-        """从数据库加载数据。
+        """从数据库加载数据（读取在线程执行）。
 
         连接器归属校验：source.owner_tenant_id（服务端回查时写入的文档来源租户
         内部字段）必须与连接器归属租户一致——跨租户共享表使用来源租户的连接器，
         而非调用租户；不一致或记录缺失显式报错，不得折叠成「源数据不存在」。
+
+        加载失败按连接类/非连接类抛出 DatabaseTableLoadError（设计 §5.5）：建连
+        失败（InterfaceError/OperationalError/超时）为连接类，表不存在、权限不足
+        等为非连接类；不再折叠成 (None, False) 静默失败，由调用方结束本次分析并
+        返回固定文案。异常细节只进日志，不进用户文案。
         """
         connector_id = source.get("connector_id")
         owner_tenant_id = source.get("owner_tenant_id")
 
         if not connector_id:
-            return None, False
+            raise DatabaseTableLoadError("数据表缺少数据库连接器配置", connection_failure=False)
         if not owner_tenant_id:
-            raise ValueError("数据表缺少来源租户，已拒绝读取")
+            raise DatabaseTableLoadError("数据表缺少来源租户，已拒绝读取", connection_failure=False)
+
+        # 连接器显示名称（取不到回退 database_name），供多数据源失败文案使用；
+        # 线程内解析后经列表传回 except 分支
+        source_name: List[str] = []
 
         def _load():
             config = get_connector_config(connector_id, owner_tenant_id)
             if not config:
                 raise ValueError("连接器不存在或数据表来源租户与连接器归属租户不一致，已拒绝读取")
+            source_name.append(config.get("name") or config.get("database_name") or "")
             table_name = resolve_database_table_name(source, config)
             if not table_name:
                 raise ValueError("旧数据表缺少可确认的物理表名，请从数据库连接器重新选择原表导入")
             return DatabaseConnector().load_table(config, table_name)
 
         try:
-            import asyncio
             return await asyncio.to_thread(_load)
-        except ValueError:
-            # 业务/授权校验错误显式上抛：调用方需要看到具体原因
+        except DatabaseTableLoadError:
             raise
         except Exception as e:
-            logger.error("[DataAnalyzer] 数据库加载失败: {}", type(e).__name__)
-            return None, False
+            connection_failure = isinstance(e, _DB_CONNECTION_ERROR_TYPES)
+            logger.opt(exception=True).error(
+                f"[DataAnalyzer] 数据库表加载失败（连接类={connection_failure}）: {type(e).__name__}"
+            )
+            raise DatabaseTableLoadError(
+                str(e) or type(e).__name__,
+                connection_failure=connection_failure,
+                source_name=source_name[0] if source_name else "",
+            ) from e
 
     # ==================== 变量管理 ====================
 
@@ -379,6 +470,58 @@ class DataAnalyzer:
         self._artifact_paths[var_name] = file_path
         logger.info(f"[DataAnalyzer] 存储变量 {var_name}: {len(df)} 行 -> {file_path}")
         return file_path
+
+    # ==================== 清理（设计 §5.10） ====================
+
+    def cleanup_state_dir(self) -> None:
+        """删除本次分析的状态目录（分析结束后状态文件没有任何使用方）。
+
+        两种布局下 self.state_dir 本身就是删除目标：skill_workdir 注入时是
+        {workspace}/analysis_vars 子目录（workspace 其余内容不动）；兜底时是
+        租户 temp/analysis_vars_{随机后缀} 整目录。失败只写日志，不影响返回。
+        """
+        try:
+            shutil.rmtree(self.state_dir)
+        except FileNotFoundError:
+            pass  # 已被同容器其他执行体清理，容忍并发
+        except Exception as e:
+            logger.warning(f"[DataAnalyzer] 状态目录清理失败（不影响结果）: {e}")
+
+    def cleanup_tenant_temp(self) -> None:
+        """顺带清理当前租户 temp 的过期残留（每次开始分析时调用，线程内执行）。
+
+        - 修改时间超过 1 天的 analysis_vars_* 目录（进程崩溃残留）；
+        - 修改时间超过 7 天的 analysis_output_*.csv 中间产物。
+        只处理当前租户目录；无租户上下文跳过。条目已被其他执行体删掉时静默跳过，
+        单条清理失败只写日志，不阻断分析。
+        """
+        if not self.tenant_id:
+            return
+        now = time.time()
+        try:
+            names = os.listdir(self.data_output_dir)
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            logger.warning(f"[DataAnalyzer] 租户 temp 清理列举失败（跳过本轮）: {e}")
+            return
+        for name in names:
+            path = os.path.join(self.data_output_dir, name)
+            try:
+                age = now - os.path.getmtime(path)
+            except OSError:
+                continue  # 已被并发清理或不可读
+            try:
+                if (name.startswith("analysis_vars_") and os.path.isdir(path)
+                        and age > STATE_DIR_RETENTION_SECONDS):
+                    shutil.rmtree(path)
+                elif (name.startswith("analysis_output_") and name.endswith(".csv")
+                        and os.path.isfile(path) and age > ARTIFACT_CSV_RETENTION_SECONDS):
+                    os.remove(path)
+            except FileNotFoundError:
+                continue  # 并发清理
+            except Exception as e:
+                logger.warning(f"[DataAnalyzer] 租户 temp 残留清理失败 {name}: {e}")
 
     # ==================== 过滤引擎 ====================
 
