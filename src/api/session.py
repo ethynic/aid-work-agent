@@ -30,6 +30,40 @@ from src.services.behavior_log import audit_action
 router = APIRouter(prefix="/api/sessions", tags=["会话管理"])
 
 
+def _attach_subagent_display_names(sessions: list) -> None:
+    """从注册表解析会话智能体显示名（原地补充 subagent_name / subagent_name_i18n）。
+
+    名称来自全部智能体定义（文件版 + DB 定义），不依赖租户授权列表——
+    数字员工被取消授权后，其历史会话仍能显示原名（AI获客），而不是
+    前端兜底冒名显示第一个可用智能体。解析失败的行保持无该字段（前端回退
+    显示 subagent_id）。
+    """
+    if not sessions:
+        return
+    try:
+        from src.core.agent import master_agent
+        registry = master_agent.subagent_registry
+        if not registry:
+            return
+        ids = {s.get("subagent_id") for s in sessions if s.get("subagent_id")}
+        resolved = {}
+        for agent_id in ids:
+            config = registry.get(agent_id)
+            if config is None:
+                continue
+            entry = {"subagent_name": config.name}
+            if getattr(config, "name_i18n", None):
+                entry["subagent_name_i18n"] = config.name_i18n
+            resolved[agent_id] = entry
+        for s in sessions:
+            entry = resolved.get(s.get("subagent_id"))
+            if entry:
+                s.update(entry)
+    except Exception as e:
+        # 显示名增强失败不影响会话列表/详情主流程
+        logger.opt(exception=True).error(f"后端日志：解析会话智能体显示名失败: {e}")
+
+
 # ============== 请求/响应模型 ==============
 
 class CreateSessionRequest(BaseModel):
@@ -89,6 +123,7 @@ async def list_sessions(request: Request, page: int = 1, page_size: int = 20):
 
     tenant_id = get_current_tenant_id()
     result = SessionDB.list_by_user(user["user_id"], page=page, page_size=page_size, tenant_id=tenant_id)
+    _attach_subagent_display_names(result.get("sessions") or [])
     return result
 
 
@@ -225,10 +260,29 @@ async def get_session(request: Request, session_id: str):
     if isinstance(metadata, dict):
         value = metadata.get('scheduled_task')
         scheduled_task = value if isinstance(value, str) and value else None
-    return {"session": {**{key: session.get(key) for key in (
+    payload = {**{key: session.get(key) for key in (
         'session_id', 'user_id', 'tenant_id', 'title', 'subagent_id', 'instance_id',
         'created_at', 'updated_at')}, 'context_data': context,
-        'scheduled_task': scheduled_task}}
+        'scheduled_task': scheduled_task}
+    _attach_detail_subagent_display(session, payload)
+    return {"session": payload}
+
+
+def _attach_detail_subagent_display(session: dict, payload: dict) -> None:
+    """详情响应补充智能体显示名（与列表同一解析口径，失败静默跳过）。"""
+    subagent_id = session.get('subagent_id')
+    if not subagent_id:
+        return
+    try:
+        from src.core.agent import master_agent
+        registry = master_agent.subagent_registry
+        config = registry.get(subagent_id) if registry else None
+        if config is not None:
+            payload['subagent_name'] = config.name
+            if getattr(config, 'name_i18n', None):
+                payload['subagent_name_i18n'] = config.name_i18n
+    except Exception as e:
+        logger.opt(exception=True).error(f"后端日志：解析会话详情智能体显示名失败: {e}")
 
 
 @router.get("/{session_id}/messages")

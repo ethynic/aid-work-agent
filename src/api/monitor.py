@@ -8,6 +8,7 @@
 - GET /api/monitor/traces/{trace_id} - 追踪详情（含 span 列表）
 """
 
+import re
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 
@@ -124,11 +125,24 @@ class TraceListResponse(BaseModel):
     total_pages: int
 
 
+class RunnerSegment(BaseModel):
+    """Runner 同一次执行按唤醒（attempt）分段的 trace 概要。"""
+    trace_id: str
+    status: str = "running"
+    created_at: Optional[str] = None
+    duration_ms: int = 0
+
+
 class TraceDetailResponse(BaseModel):
     success: bool
     trace: Optional[TraceDetail] = None
     spans: List[SpanDetail] = []
     message: Optional[str] = None
+    # Runner 分段语义：waiting/paused 等中间态 trace 只是某次唤醒的历史段，
+    # 执行可能在后续唤醒段继续；详情页据此展示「已在新段继续/后台仍在运行」横幅
+    runner_segments: List[RunnerSegment] = []
+    runner_status: Optional[str] = None
+    runner_attempt: Optional[int] = None
 
 
 # ============== 工具函数 ==============
@@ -185,6 +199,15 @@ def _trace_display_fields(row: Dict[str, Any]) -> Dict[str, Any]:
         "is_intermediate": is_intermediate,
         "display_state": display_state,
     }
+
+
+def _parse_runner_attempt_trace(trace_id: str) -> Optional[str]:
+    """识别 Runner 分段 trace_id（tr_{runner_id}:{attempt}），返回 runner_id；非分段形态返回 None。
+
+    普通 trace（tr_{hex16} 无冒号段号）与渠道合并 trace 均不命中。
+    """
+    m = re.match(r"^tr_(.+):(\d+)$", trace_id or "")
+    return m.group(1) if m else None
 
 
 # ============== API 端点 ==============
@@ -249,7 +272,7 @@ async def list_traced_sessions(
     user_id: Optional[str] = Query(None),
     time_range: Optional[str] = Query(None, description="时间范围：1h/24h/7d/30d"),
     status: Optional[str] = Query(None, description="状态筛选：completed/failed/cancelled"),
-    source_type: Optional[str] = Query(None, description="来源筛选：chat/wecom/wecom_kf/dingtalk/feishu"),
+    source_type: Optional[str] = Query(None, description="来源筛选：chat/wecom/wecom_kf/dingtalk/feishu/web_c"),
     search: Optional[str] = Query(None, description="搜索会话ID"),
 ):
     """获取有追踪数据的会话列表"""
@@ -632,7 +655,7 @@ async def get_trace_detail(
             )
 
             # 渠道来源时，跨库补充 channel_sessions 业务信息（失败不影响 trace 返回）
-            if trace.source_type in ('wecom', 'wecom_kf', 'dingtalk', 'feishu'):
+            if trace.source_type in ('wecom', 'wecom_kf', 'dingtalk', 'feishu', 'web_c'):
                 try:
                     from src.db.database import get_db_connection
                     with get_db_connection() as biz_cur:
@@ -651,6 +674,53 @@ async def get_trace_detail(
                             }
                 except Exception as e:
                     logger.warning(f"Failed to load channel info for session {trace.session_id}: {e}")
+
+            # Runner 分段语义（tr_{runner_id}:{attempt}）：waiting/paused 是某次唤醒的
+            # 历史段，执行可能在后续唤醒段继续。补两组信息供详情页展示「已继续/仍在运行」
+            # 横幅，避免把历史段的「等待用户回复」误读为任务卡死。
+            runner_segments: List[RunnerSegment] = []
+            runner_status: Optional[str] = None
+            runner_attempt: Optional[int] = None
+            runner_id = _parse_runner_attempt_trace(trace_id)
+            if runner_id:
+                try:
+                    # 同一 Runner 的全部分段 trace（trace_id 前缀 LIKE，转义 runner_id 中的 _）
+                    like = "tr_" + runner_id.replace("_", "\\_") + ":%"
+                    cur.execute(
+                        """
+                        SELECT trace_id, status, created_at, duration_ms
+                        FROM obs_traces
+                        WHERE trace_id LIKE %s
+                        ORDER BY trace_id
+                        """,
+                        (like,),
+                    )
+                    runner_segments = [
+                        RunnerSegment(
+                            trace_id=r["trace_id"],
+                            status=r.get("status") or "running",
+                            created_at=_format_ts(r.get("created_at")),
+                            duration_ms=r.get("duration_ms") or 0,
+                        )
+                        for r in cur.fetchall()
+                    ]
+                except Exception as e:
+                    logger.warning(f"Failed to load runner segments for {trace_id}: {e}")
+                # 主库 agent_runners 实时状态：下一次唤醒运行中时 obs_traces 尚无新段行，
+                # 只有 runner 行能证明「后台仍在运行」
+                try:
+                    from src.db.database import get_db_connection
+                    with get_db_connection() as biz_cur:
+                        biz_cur.execute(
+                            "SELECT status, attempt FROM agent_runners WHERE runner_id = %s",
+                            (runner_id,),
+                        )
+                        rr = biz_cur.fetchone()
+                        if rr:
+                            runner_status = rr.get("status")
+                            runner_attempt = rr.get("attempt")
+                except Exception as e:
+                    logger.warning(f"Failed to load runner status for {runner_id}: {e}")
 
             # 查询 spans
             cur.execute("""
@@ -686,7 +756,9 @@ async def get_trace_detail(
                     start_time=_format_ts(r.get("start_time")),
                 ))
 
-            return TraceDetailResponse(success=True, trace=trace, spans=spans)
+            return TraceDetailResponse(success=True, trace=trace, spans=spans,
+                runner_segments=runner_segments, runner_status=runner_status,
+                runner_attempt=runner_attempt)
     except RuntimeError as e:
         if "追踪库" in str(e):
             return TraceDetailResponse(success=False, message="追踪库未配置")

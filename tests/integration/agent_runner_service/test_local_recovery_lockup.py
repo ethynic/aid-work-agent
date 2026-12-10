@@ -160,3 +160,41 @@ def test_rollback_failure_is_not_a_no_dispatch_proof(local_store, service_databa
             yield FailedRollback(actual)
     with pytest.raises(psycopg2.OperationalError):
         bind_next(LocalInvocationRepository(connection), row, phase, canonical)
+
+
+@pytest.mark.asyncio
+async def test_age_filtered_continuation_recovers_bound_invocation_with_dispatched_arguments(local_store, service_database):
+    """父批带 age：续筛参数由 prepare_next 继承 age 并原样绑定到设备调用；设备读完后的
+    恢复证明按同一口径复算，仍能找回原绑定。证明缺 age 时（2026-12-09 生产）任务在设备
+    已读完后被 LOCAL_RESUME_CONTINUATION_PROOF_INVALID 中断。"""
+    from src.local_tools.resume_continuation import prepare_next
+    from src.services.agent_runner.ownership import lock_runner
+    _, execution, row, main, legacy = seed_next(local_store, service_database)
+    phase = LocalPhase(main.execution_id, main.tool_call_id, 'resume.next.request', 0)
+    parent = legacy['continue_from']
+    service_database.rows('UPDATE local_tool_invocations SET arguments_json=%s WHERE id=%s',
+                          (Json({'age': {'max': 35}}), parent))
+    dispatched, failure = await prepare_next({'_trusted_tenant_id': row['tenant_id'],
+        '_trusted_user_id': row['user_id'], '_session_id': row['session_id'],
+        'continue_from': parent, 'limit': 3})
+    assert failure is None and dispatched['age'] == {'max': 35}
+    saved = {key: value for key, value in dispatched.items()
+             if not key.startswith('_') or key.startswith('_resume_')}
+    args = {key: value for key, value in dispatched.items() if not key.startswith('_')}
+    cp = copy.deepcopy(row['checkpoint'])
+    state = ExecutionState.restore(cp['execution'])
+    state.resources['local_domain_phases'][phase.key(row['runner_id'])].update(result=saved)
+    cp['execution'] = state.checkpoint()
+    row = execution.save_checkpoint(attempt(row), row['revision'], cp)
+    bound = bind_next(LocalInvocationRepository(service_database.connect), row, main, saved)
+    cp = copy.deepcopy(bound['checkpoint'])
+    original = cp['execution']['resources'].pop('local_invocations')[main.key(row['runner_id'])]['invocation_id']
+    torn = execution.save_checkpoint(attempt(bound), bound['revision'], cp)
+    with service_database.connect() as connection:
+        cursor = connection.cursor()
+        locked = lock_runner(cursor, torn['runner_id'])
+        node = locked['checkpoint']['execution']
+        assert resolve_next_in_tx(cursor, locked, node, phase.tool_call_id)
+        restored = node['resources']['local_invocations'][main.key(row['runner_id'])]
+    assert restored['invocation_id'] == original
+    assert restored['request']['arguments'] == args and args['age'] == {'max': 35}

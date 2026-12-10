@@ -40,10 +40,12 @@ export const TenantTypeMap = {
 /** 用户来源 */
 export enum UserSource {
   WECOM_KF = 'wecom_kf',
+  WEB_C = 'web_c',
 }
 
 export const UserSourceMap = {
   [UserSource.WECOM_KF]: { labelKey: 'enums.userSource.wecomKf', color: 'blue' },
+  [UserSource.WEB_C]: { labelKey: 'enums.userSource.webC', color: 'info' },
 } as const;
 
 /**
@@ -72,6 +74,7 @@ export function getStatusLabel<T extends string | number>(
 /** chat_records.source_type 枚举（与后端 ChatRecordSourceType 同步） */
 export enum ChatRecordSourceType {
   CHAT = 'chat',
+  WEB_C = 'web_c',
   WECOM = 'wecom',
   WECOM_KF = 'wecom_kf',
   DINGTALK = 'dingtalk',
@@ -86,6 +89,7 @@ export enum ChatRecordSourceType {
 
 export const ChatRecordSourceTypeMap: Record<string, { labelKey: string; color: string }> = {
   [ChatRecordSourceType.CHAT]: { labelKey: 'enums.sourceType.chat', color: 'blue' },
+  [ChatRecordSourceType.WEB_C]: { labelKey: 'enums.sourceType.webC', color: 'info' },
   [ChatRecordSourceType.WECOM]: { labelKey: 'enums.sourceType.wecom', color: 'green' },
   [ChatRecordSourceType.WECOM_KF]: { labelKey: 'enums.sourceType.wecomKf', color: 'green' },
   [ChatRecordSourceType.DINGTALK]: { labelKey: 'enums.sourceType.dingtalk', color: 'blue' },

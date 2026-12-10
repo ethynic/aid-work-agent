@@ -50,10 +50,10 @@
       </div>
     </div>
 
-    <!-- 菜单和标签固定，仅当前列表滚动 -->
-    <div class="flex-1 flex flex-col min-h-0">
-    <!-- Navigation Menu - 导航菜单区域（固定不滚动） -->
-    <div class="flex-shrink-0 p-2 space-y-1">
+    <!-- 菜单和标签固定，仅当前列表滚动；导航区超高时内部滚动（保底 120px），overflow-hidden 兜底极端矮视口不压到底部用户区 -->
+    <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <!-- Navigation Menu - 导航菜单区域（超出可视高度时内部滚动） -->
+    <div class="flex-initial min-h-[120px] overflow-y-auto p-2 space-y-1">
       <!-- New Session Button -->
       <button
         v-if="showNewSession"
@@ -230,7 +230,8 @@
 
     <!-- 业务数据 - 扁平 trigger 列表（每个有业务页的数字员工是一级菜单项） -->
     <!-- 手机端暂时隐藏：业务数据页面尚未适配手机端；flyout 在 isMobile=true 时不会触发 -->
-    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-shrink-0 p-2">
+    <!-- 独立滚动区：空间不足时与顶部菜单区、会话面板各自收缩滚动（flex-auto 勿改 flex-1+min-h，会复现 clamp 溢出） -->
+    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-auto min-h-0 overflow-y-auto p-2">
       <div class="flex-shrink-0 px-2 py-2">
         <div class="flex items-center gap-3">
           <div class="flex-1 h-px bg-gradient-to-r from-transparent via-gray-300 to-transparent"></div>
@@ -294,7 +295,7 @@
       role="tabpanel"
       :aria-labelledby="`${sidebarTabId}-recent-tab`"
       tabindex="0"
-      class="flex-1 min-h-0 overflow-y-auto px-2 pt-1 pb-2"
+      class="flex-auto min-h-0 overflow-y-auto px-2 pt-1 pb-2"
     >
       <div v-if="isLoading" class="p-4 text-center text-gray-500">
         <svg class="w-6 h-6 mx-auto animate-spin" fill="none" viewBox="0 0 24 24">
@@ -403,7 +404,7 @@
       role="tabpanel"
       :aria-labelledby="`${sidebarTabId}-scheduled-tab`"
       tabindex="0"
-      class="flex-1 min-h-0 overflow-y-auto px-2 pt-1 pb-2"
+      class="flex-auto min-h-0 overflow-y-auto px-2 pt-1 pb-2"
     >
         <div v-if="scheduledTasksError" class="p-4 text-center text-xs text-gray-600" role="status">
           {{ $t('menu.scheduled.loadFailed') }}

@@ -17,9 +17,11 @@ export default {
   },
   userSource: {
     wecomKf: '企微客服',
+    webC: '官网访客',
   },
   sourceType: {
     chat: 'Web 对话',
+    webC: '官网客服',
     wecom: '企业微信',
     wecomKf: '企微客服',
     dingtalk: '钉钉',

@@ -28,7 +28,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from qiyeku_crawl import fetch, parse_list, parse_detail
+from qiyeku_crawl import fetch, parse_list, parse_detail, verify_proxy_tunnel
 
 # 2026-12-04 并发扩量改造（借鉴 workbuddy 实测：qiyeku 详情页 24 并发可扛，
 # 见 .workbuddy/memory/2026-12-04.md；两阶段 ID 池 + ThreadPool + target 提前停）
@@ -95,6 +95,9 @@ def main():
     args = ap.parse_args()
 
     workers = max(1, min(args.workers, MAX_WORKERS))
+    # 反向隧道生效验证：出口 IP 对比，未生效立即暴露而非等抓取全败才排查
+    _tunnel_ok, _tunnel_msg = verify_proxy_tunnel()
+    print("[proxy] " + _tunnel_msg)
     exclude = load_exclude_set(args.exclude_values)
 
     os.makedirs(args.out_dir, exist_ok=True)

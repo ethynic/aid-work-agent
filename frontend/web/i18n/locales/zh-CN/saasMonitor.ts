@@ -433,6 +433,9 @@ export default {
     dsInterrupted: '已中断',
     dsFailed: '失败',
     dsInternal: '内部过程',
+    runnerStillRunning: '该执行仍在后台运行（第 {attempt} 次唤醒段）；本页是历史分段，段末"等待用户回复"表示该段曾在等待回复后归档，并非卡死',
+    runnerContinued: '等待用户回复后，执行已在新的追踪段继续',
+    viewSegment: '查看追踪段 :{id}',
   },
   clientLogs: {
     title: '客户端运行日志',

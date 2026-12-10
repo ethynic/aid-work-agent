@@ -1,6 +1,6 @@
 {
-  "commit": "4bbe3ced365350d64345fe2f73055e0953134088",
-  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at 4bbe3ced365350d64345fe2f73055e0953134088)",
+  "commit": "d40ae6849270d7b4a5fe9b6251de8fce993bf593",
+  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at d40ae6849270d7b4a5fe9b6251de8fce993bf593)",
   "files": {
     "runtime_manifest.py": {
       "source": "src/services/agent_runner/runtime_manifest.py",
@@ -8,8 +8,8 @@
     },
     "recruiting-operator/SUBAGENT.md": {
       "source": "subagents/recruiting-operator/SUBAGENT.md",
-      "sha256": "44d1e1195597a6a883615b9a6da92e307968fa4f540f75e1f2cf0868705b1e2c"
+      "sha256": "245e0f44f571877abfca23c3c062b3db989a36ad913972ef9c935b44ebffa938"
     }
   },
-  "note": "SUBAGENT.md refreshed at 4bbe3ced (2026-12-07): i18n display fields (name_i18n/description_i18n/title_i18n) added by a6d45de8/7fb5fefd; runtime_manifest.py frozen bytes unchanged (legacy hash algorithm)."
+  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix): the screening prompt now routes the age condition to boss_resume_batch regardless of BOSS membership; runtime_manifest.py frozen bytes unchanged (legacy hash algorithm)."
 }

@@ -25,6 +25,7 @@
             :user="effectiveUser"
             :available-subagents="availableSubagents"
             :current-subagent-id="currentSubagentId"
+            :session-agent-label="sessionAgentLabel"
             @toggle-sidebar="handleToggleSidebar"
             @logout="handleLogout"
             @change-subagent="handleSubagentChange"
@@ -49,6 +50,11 @@
 
           <p v-if="existingSessionLoading" role="status" class="px-4 py-3 text-muted">{{ $t('chat.session.loadingExisting') }}</p>
           <p v-if="existingSessionError" role="alert" class="px-4 py-3 text-danger-600">{{ existingSessionError }}</p>
+          <!-- 会话原属数字员工已停止授权：显示原智能体名提示，历史保留、后续对话由主智能体接管 -->
+          <div v-if="sessionAgentUnavailable" role="status"
+            class="mx-4 mt-2 rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-gray-700">
+            {{ $t('chat.session.revokedAgentNotice', { name: sessionAgentUnavailable.name }) }}
+          </div>
 
           <!-- Messages Area -->
           <div class="flex-1 overflow-hidden">
@@ -138,7 +144,7 @@ import { scheduledTaskSessionMark } from '@/api/scheduledTask'
 import { getAuthHeader } from '@/api/auth'
 import { sessionNavigationIntent } from '@/utils/chatSessionNavigation'
 import { quickPromptsForSubagent } from '@/utils/quickPrompts'
-import { agentBaseName } from '@/utils/agentName'
+import { agentBaseName, localizedText } from '@/utils/agentName'
 import { greetingForSubagent, DEFAULT_GREETING, type SubagentGreeting } from '@/utils/sessionGreetings'
 import { getSubagentGreeting } from '@/api/subagent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
@@ -413,6 +419,28 @@ const currentQuickPrompts = computed(() => quickPromptsForSubagent(currentSubage
 const currentSubagentName = computed(() =>
   currentSubagent.value ? agentBaseName(currentSubagent.value) : null
 )
+
+// 会话感知：当前加载会话原属的数字员工已不在可用列表（被取消授权/下架）时，
+// 头部显示原智能体名（后端从注册表透出 subagent_name，不依赖授权列表）并提示已停止授权。
+// 替代旧的"第一个可用智能体"兜底——取消授权的历史会话曾被冒名显示为其他智能体。
+// 可用列表未加载完成时不判定，避免首帧误报。
+const sessionAgentUnavailable = computed(() => {
+  if (!currentSessionId.value || availableSubagents.value.length === 0) return null
+  const session = sessions.value.find(s => s.session_id === currentSessionId.value)
+  const agentId = (session?.subagent_id ||
+    (session?.context_data as Record<string, any>)?.subagent || '') as string
+  if (!agentId || agentId === 'main') return null
+  const available = availableSubagents.value.some(
+    (a) => a.agent_id === agentId || a.subagent_type === agentId || a.instance_id === agentId,
+  )
+  if (available) return null
+  const name = localizedText(
+    (session as Record<string, any>)?.subagent_name,
+    (session as Record<string, any>)?.subagent_name_i18n,
+  ) || agentId
+  return { id: agentId, name }
+})
+const sessionAgentLabel = computed(() => sessionAgentUnavailable.value?.name ?? null)
 
 // 后端 LLM 生成的空态摘要（仅静态配置未命中时异步拉取，Redis 缓存 7 天）
 const llmGreeting = ref<SubagentGreeting | null>(null)

@@ -11,6 +11,25 @@
     <div class="flex-1 overflow-auto p-6 space-y-4">
       <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else-if="trace">
+        <!-- Runner 分段提示：历史唤醒段的 waiting 并非任务卡死 -->
+        <div
+          v-if="showRunnerContinuation"
+          class="bg-info-50 border border-info-200 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-default"
+        >
+          <span v-if="runnerStatus === 'running'">
+            {{ $t('trace.runnerStillRunning', { attempt: runnerAttempt ?? '-' }) }}
+          </span>
+          <span v-else>{{ $t('trace.runnerContinued') }}</span>
+          <button
+            v-for="seg in newerSegments"
+            :key="seg.trace_id"
+            class="px-2 py-0.5 rounded bg-info-100 text-info-700 hover:bg-info-200 text-xs font-medium whitespace-nowrap"
+            @click="goSegment(seg.trace_id)"
+          >
+            {{ $t('trace.viewSegment', { id: seg.trace_id.split(':').pop() }) }}
+            <span :class="statusClass(seg.status)" class="px-1 rounded">{{ statusLabel(seg.status) }}</span>
+          </button>
+        </div>
         <!-- 基本信息 -->
         <div class="bg-white rounded-xl shadow-sm border border-default p-4">
           <div :class="trace.channel_info ? 'grid grid-cols-3 gap-4 text-sm' : 'grid grid-cols-4 gap-4 text-sm'">
@@ -237,10 +256,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getTraceDetail, type TraceDetail as TraceDetailType, type SpanDetail } from '@/api/monitor'
+import { getTraceDetail, type TraceDetail as TraceDetailType, type SpanDetail, type RunnerSegment } from '@/api/monitor'
 import { formatDateTimeWithSeconds as formatDateTime } from '@/utils/date'
 import { formatTokensAuto as formatTokens } from '@/utils/formatTokens'
 import JsonViewer from '@/components/ui/JsonViewer.vue'
@@ -249,10 +268,13 @@ import FullscreenJsonViewer from '@/components/ui/FullscreenJsonViewer.vue'
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
-const traceId = route.params.trace_id as string
+const traceId = ref(route.params.trace_id as string)
 
 const trace = ref<TraceDetailType | null>(null)
 const spans = ref<SpanDetail[]>([])
+const runnerSegments = ref<RunnerSegment[]>([])
+const runnerStatus = ref<string | null>(null)
+const runnerAttempt = ref<number | null>(null)
 const loading = ref(false)
 const expandedSpans = ref<Set<string>>(new Set())
 const copyLlmSuccess = ref(false)
@@ -306,6 +328,31 @@ const transferredToHuman = computed(() =>
 
 function goBack() {
   router.back()
+}
+
+/**
+ * Runner 分段语义：tr_{runner_id}:{attempt}，一次唤醒一个 trace 段。
+ * ask_user 等待回复会把当前段归档为 waiting，后续唤醒在新段继续 ——
+ * 本段是历史快照而非任务卡死。检测到「仍在运行」或「存在更新段」时展示横幅。
+ */
+const currentAttempt = computed(() => {
+  const m = traceId.value.match(/:(\d+)$/)
+  return m ? parseInt(m[1], 10) : 0
+})
+
+const newerSegments = computed(() =>
+  runnerSegments.value.filter(s => {
+    const m = s.trace_id.match(/:(\d+)$/)
+    return m ? parseInt(m[1], 10) > currentAttempt.value : false
+  })
+)
+
+const showRunnerContinuation = computed(() =>
+  runnerStatus.value === 'running' || newerSegments.value.length > 0
+)
+
+function goSegment(tid: string) {
+  router.push({ name: 'portal-trace-detail', params: { trace_id: tid } })
 }
 
 function getTenantUrl(tenantId: string): string {
@@ -420,10 +467,13 @@ function formatDuration(ms: number): string {
 async function loadData() {
   loading.value = true
   try {
-    const res = await getTraceDetail(traceId)
+    const res = await getTraceDetail(traceId.value)
     if (res.success) {
       trace.value = res.trace
       spans.value = res.spans
+      runnerSegments.value = res.runner_segments || []
+      runnerStatus.value = res.runner_status || null
+      runnerAttempt.value = res.runner_attempt || null
     }
   } catch (e) {
     console.error('Failed to load trace detail:', e)
@@ -431,6 +481,14 @@ async function loadData() {
     loading.value = false
   }
 }
+
+// 段间跳转：同路由不同 trace_id 参数时组件复用，需 watch 后重载
+watch(() => route.params.trace_id, (v) => {
+  if (v && v !== traceId.value) {
+    traceId.value = v as string
+    loadData()
+  }
+})
 
 onMounted(loadData)
 </script>

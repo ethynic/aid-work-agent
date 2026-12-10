@@ -217,6 +217,10 @@ class LexiangClient:
     def _error_detail(resp: httpx.Response) -> str:
         try:
             data = resp.json()
+            # DRF list 形态错误体：[{"detail": "..."}]
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                if data[0].get("detail"):
+                    return str(data[0]["detail"])
             errors = data.get("errors") or {}
             if isinstance(errors, dict):
                 detail = errors.get("detail")

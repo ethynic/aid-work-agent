@@ -59,6 +59,11 @@ export interface ChatSession {
    * 任务会话经旧聊天链接/通知进入时的权威路由依据（Phase 5 二轮评审第 8 项）；
    * 列表行不携带该字段（仍读 metadata）。 */
   scheduled_task?: string | null
+  /** 会话原属数字员工显示名（注册表全量定义解析，不依赖租户授权列表；
+   * 取消授权的历史会话据此显示原名） */
+  subagent_name?: string
+  /** subagent_name 的多语言映射（按 locale 取值） */
+  subagent_name_i18n?: Record<string, string>
 }
 
 export interface ChatMessageRecord {

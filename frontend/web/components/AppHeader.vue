@@ -130,6 +130,9 @@ const props = withDefaults(defineProps<{
   availableSubagents?: AgentItem[]
   /** 当前选中的数字员工ID，null 表示主智能体（instance_id） */
   currentSubagentId?: string | null
+  /** 当前加载会话原属数字员工的显示名（该智能体已不在可用列表时由父组件传入；
+   * 存在时优先于"第一个可用智能体"兜底显示，避免取消授权的历史会话冒名显示其他智能体） */
+  sessionAgentLabel?: string | null
 }>(), {
   showBack: false,
 })
@@ -172,6 +175,10 @@ const showReadonlyLabel = computed(() => {
 // 当前选中的数字员工名称
 const currentSubagentName = computed(() => {
   if (props.currentSubagentId == null) {
+    // 会话感知：加载的历史会话原属数字员工已不在可用列表时，显示原智能体名
+    if (props.sessionAgentLabel) {
+      return props.sessionAgentLabel
+    }
     // 检查主智能体是否在可用列表中
     const mainAgent = filteredAvailableSubagents.value.find((s: AgentItem) => s.agent_id === 'main')
     if (mainAgent) {

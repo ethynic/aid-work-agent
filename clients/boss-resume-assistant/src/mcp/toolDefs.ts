@@ -54,7 +54,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '在 BOSS 直聘「推荐牛人」页设置筛选面板：旧经验/学历/薪资或当前页面动态filters行（替换语义，先清除残留再选）。' +
       '写动作：会改动页面上的筛选状态。至少提供一个条件，未提供的维度会清空，不保留原值。' +
       '先用 boss_filter_options 查实际行与档位，将职位默认要求与用户当轮补充条件合并，不回写职位库；新增行使用精确filters。' +
-      'age 仅在该次 boss_filter_options 返回的 supported_fields 含 age 时可用（旧设备走页面滑块）；否则传入会在触达页面前被拒绝，年龄改在 boss_resume_batch / boss_resume_next 传 age。' +
+      'age 仅在该次 boss_filter_options 返回的 supported_fields 含 age 时可用（旧设备）；否则传入会在触达页面前被拒绝，年龄条件在 boss_resume_batch 传 age。' +
       '只提交探查中已确认且可匹配的条件；未匹配或不可读的条件跳过，简要告知并继续其余筛选，不声称全部满足。全部未匹配时不调用空筛选或清除。' +
       '结果 substitutions 如有档位替换，须向用户转述实际档位；' +
       '扩展行不做模糊映射。经验/学历/求职状态可在filters中多选；先查membership/groups，未知会员有高级请求须先询问用户，再传membership_hint。' +
@@ -297,7 +297,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     name: 'boss_filter_options',
     title: '查询筛选可选档位',
     description:
-      '只读探查 BOSS 直聘「推荐牛人」页会员三态、普通/VIP分组及当前可见行与控件（含多选标记与真实年龄范围）；推广VIP标记不是会员证明，非VIP不展开高级区。' +
+      '只读探查 BOSS 直聘「推荐牛人」页会员三态、普通/VIP分组及当前可见行与控件（含多选标记）；推广VIP标记不是会员证明，非VIP不展开高级区。年龄条件不在页面筛选里设置，有年龄要求时在 boss_resume_batch 传 age。' +
       '读完后自动收起面板还原页面。用于把用户口语化的筛选要求（如 15k-20k、5年以上、本科及以上）' +
       '映射成页面实际存在的精确档位，再调 boss_filter。前置要求：当前在推荐牛人页，否则返回 WRONG_PAGE。' +
       '局部不可读时返回probe_complete=false与unreadable_rows，rows中的已确认条件仍可继续使用；只提交可匹配子集，未匹配跳过并简要告知，不声称全部满足。全部未匹配时不调用空筛选或清除。' +
@@ -344,7 +344,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       limit: z.number().int().min(1).max(3).default(1).describe('本次调用最多读取1～3份，省略为1；不是整项任务总量，实际成功数可能更少'),
       save_dir: z.string().min(1).optional().describe('可选：拼接长图保存目录（每份存 <姓名>.png）；缺省不保留图片'),
       age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
-        .describe('可选：年龄范围筛选（点击候选人卡片进入详情前先按列表卡片上的年龄匹配，不符合则跳过不点击；如25-35岁传{min:25,max:35}，25岁以上传{min:25,max:null}）'),
+        .describe('年龄条件：职位要求或用户条件含年龄时必须传（点击候选人卡片进入详情前先按列表卡片上的年龄匹配，不符合则跳过不点击；如25-35岁传{min:25,max:35}，25岁以上传{min:25,max:null}），没有年龄条件时不传；不受会员状态影响'),
     },
     // 入库为外部写（runtime 受信写集合含 resume_batch，契约 2.20 注解审计对齐）
     annotations: { title: '批量读取牛人简历入库', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

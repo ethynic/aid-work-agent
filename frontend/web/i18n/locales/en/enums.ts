@@ -17,9 +17,11 @@ export default {
   },
   userSource: {
     wecomKf: 'WeCom Service',
+    webC: 'Website Visitor',
   },
   sourceType: {
     chat: 'Web Chat',
+    webC: 'Website Service',
     wecom: 'WeCom Work',
     wecomKf: 'WeCom Service',
     dingtalk: 'DingTalk',

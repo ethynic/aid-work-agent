@@ -129,6 +129,7 @@ export default {
       manual: '手动',
     },
     channelLabel: {
+      web_c: '官网客服',
       wecom: '企微',
       dingtalk: '钉钉',
       feishu: '飞书',

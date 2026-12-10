@@ -642,3 +642,205 @@ class TestBatchDelegateSearchPacing:
         index = json.loads((out_dir / "index.json").read_text(encoding="utf-8"))
         assert index["remaining"] == 0
         assert index["skipped"] == 2  # 第二轮全部命中已 ok 落盘 -> skipped
+
+
+class TestQyPipelineDiscovery:
+    """2026-12-09 一条命令全链改造：站点发现解析、自适应降速、代理出口。
+
+    背景 trace tr_runner_2197f04b844549668ec2fcbdca837f85：LLM 在主循环盲试
+    列表页 URL 编码 + 串行 curl，28 分钟仅出 19 条。发现链结构取自
+    2026-12-09 qiyeku 站点实测快照（/huangye/ -> province-N -> <pid>_<iid>）。
+    """
+
+    @classmethod
+    def setup_class(cls):
+        sys.path.insert(0, str(SCRIPTS))
+        cls.pipe = _load("qy_pipeline")
+        cls.crawl = _load("qiyeku_crawl")
+        cls.fresh = _load("qy_import_fresh")
+
+    # ---- 发现阶段解析（基于 2026-12-09 实测快照样本） ----
+
+    def test_parse_provinces(self):
+        html = ('<a href="/huangye/province-409.html">上海市黄页名录大全</a>'
+                '<a href="/huangye/province-128.html">广东省黄页名录大全</a>')
+        entries = self.pipe.parse_provinces(html)
+        assert entries == [("/huangye/province-409.html", "上海市"),
+                           ("/huangye/province-128.html", "广东省")]
+
+    def test_pick_province_bidirectional(self):
+        entries = [("/huangye/province-409.html", "上海市")]
+        assert self.pipe.pick_province(entries, "上海")[0] == "/huangye/province-409.html"
+        # 站点名是子串（用户给「上海市」）也命中
+        assert self.pipe.pick_province(entries, "上海市")[0].endswith("409.html")
+        # 未命中返回候选清单
+        url, cands = self.pipe.pick_province([("/u", "广东省")], "上海")
+        assert url is None and "广东省" in cands
+
+    def test_parse_industries_strips_prefix_and_count(self):
+        html = ('<a href="/huangye/409_384.html">上海市房地产业黄页名录大全[9091]</a>'
+                '<a href="/huangye/409_291.html">上海市建筑装饰、装修和其他建筑业黄页名录大全[14894]</a>')
+        entries = self.pipe.parse_industries(html)
+        assert entries[0] == ("https://www.qiyeku.cn/huangye/409_384.html", "房地产业", 9091)
+        assert entries[1][1] == "建筑装饰、装修和其他建筑业"
+
+    def test_pick_industries_keyword_and_sort(self):
+        entries = [("u1", "房地产业", 9091), ("u2", "房地产业", 12000),
+                   ("u3", "土木工程建筑业", 3486)]
+        hits, _ = self.pipe.pick_industries(entries, "房地产")
+        # 同名按公司数大者优先
+        assert [h[0] for h in hits] == ["u2", "u1"]
+
+    def test_keyword_match(self):
+        assert self.pipe.keyword_match("房地产", "房地产业")
+        assert self.pipe.keyword_match("上海市", "上海市")
+        assert not self.pipe.keyword_match("化工", "房地产业")
+        assert not self.pipe.keyword_match("", "任意")
+
+    def test_list_page_urls_pagination(self):
+        urls = self.pipe.list_page_urls("https://www.qiyeku.cn/huangye/409_384.html", 3)
+        assert urls == ["https://www.qiyeku.cn/huangye/409_384.html",
+                        "https://www.qiyeku.cn/huangye/409_384_2.html",
+                        "https://www.qiyeku.cn/huangye/409_384_3.html"]
+
+    # ---- AdaptiveGate 降速自适应 ----
+
+    def test_adaptive_gate_escalation_and_recovery(self, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(self.crawl.time, "sleep", lambda s: sleeps.append(s))
+        gate = self.crawl.AdaptiveGate(threshold=3, base_sleep=10.0, max_sleep=60.0)
+        assert gate.on_fail() == 0.0  # 未达 threshold 不休眠
+        assert gate.on_fail() == 0.0
+        assert gate.on_fail() == 10.0   # 第 3 次连续失败触发第 1 级 10s
+        gate.on_fail(); gate.on_fail()
+        assert gate.on_fail() == 20.0   # 再次累计 3 连败 -> 第 2 级 20s
+        # 成功逐级恢复
+        for _ in range(3):
+            gate.on_ok()
+        assert gate._level == 0
+        assert sleeps == [10.0, 20.0]
+
+    # ---- 代理出口（建议 4 机制层：环境变量注入，脚本零改动） ----
+
+    def test_fetch_proxy_env(self, monkeypatch):
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            class R:
+                returncode = 0
+                stdout = "x" * 2000
+            return R()
+
+        monkeypatch.setattr(self.crawl.subprocess, "run", fake_run)
+        monkeypatch.setenv("AID_SCRAPE_PROXY", "http://user:pass@proxy:7890")
+        assert len(self.crawl.fetch("https://www.qiyeku.cn/huangye/")) >= 1000
+        assert "-x" in captured["cmd"]
+        assert captured["cmd"][captured["cmd"].index("-x") + 1] == "http://user:pass@proxy:7890"
+
+        monkeypatch.delenv("AID_SCRAPE_PROXY", raising=False)
+        self.crawl.fetch("https://www.qiyeku.cn/huangye/")
+        assert "-x" not in captured["cmd"]
+
+    # ---- qy_import_fresh 升级函数 ----
+
+    def test_mobile_candidate_conversion(self):
+        assert (self.fresh.mobile_candidate("https://www.qiyeku.cn/huangye/6704519.html")
+                == "https://m.qiyeku.cn/hy6704519")
+        assert self.fresh.mobile_candidate("https://www.qiyeku.cn/b2b/123.html") is None
+        assert self.fresh.mobile_candidate("https://m.qiyeku.cn/hy123") is None
+
+    def test_norm_mobile_alignment(self):
+        assert self.fresh.norm_mobile("+8613911382193") == "13911382193"
+        assert self.fresh.norm_mobile("") == ""
+
+
+class TestProxyTunnelLog:
+    """2026-12-09 反向隧道验证日志：出口 IP 对比 + 经代理结果流（qiyeku-tunnel 主题）。
+
+    背景：151/46 反向隧道常见故障是「SSH 会话活但通道 0 字节」——TCP 可达不代表
+    流量真走了隧道，只有代理出口 IP != 直连出口 IP 才算生效。
+    """
+
+    @classmethod
+    def setup_class(cls):
+        sys.path.insert(0, str(SCRIPTS))
+        cls.crawl = _load("qiyeku_crawl")
+
+    @pytest.fixture()
+    def tlog_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(self.crawl, "_tlog_dir", tmp_path)
+        monkeypatch.setattr(self.crawl, "_fetch_stat", {"ok": 0, "fail": 0})
+        return tmp_path
+
+    def _read_log(self, tlog_dir):
+        return (tlog_dir / "qiyeku-tunnel.log").read_text(encoding="utf-8")
+
+    def test_mask_proxy_strips_credentials(self):
+        assert (self.crawl.mask_proxy("http://leadproxy:secret@192.168.48.1:18080")
+                == "http://192.168.48.1:18080")
+        assert self.crawl.mask_proxy("http://192.168.48.1:18081") == "http://192.168.48.1:18081"
+        assert self.crawl.mask_proxy("") == ""
+
+    def test_verify_tunnel_not_configured(self, tlog_dir, monkeypatch):
+        monkeypatch.delenv("AID_SCRAPE_PROXY", raising=False)
+        ok, msg = self.crawl.verify_proxy_tunnel()
+        assert ok is True and "未配置" in msg
+
+    def test_verify_tunnel_effective(self, tlog_dir, monkeypatch):
+        monkeypatch.setenv("AID_SCRAPE_PROXY", "http://leadproxy:secret@172.20.0.1:18080")
+        monkeypatch.setattr(self.crawl, "exit_ip",
+                            lambda proxy=None, timeout=8: "1.2.3.4" if proxy else "10.0.0.1")
+        ok, msg = self.crawl.verify_proxy_tunnel()
+        assert ok is True and "1.2.3.4" in msg and "secret" not in msg
+        assert "tunnel check OK" in self._read_log(tlog_dir)
+
+    def test_verify_tunnel_dead_half_open(self, tlog_dir, monkeypatch):
+        """「会话活但通道 0 字节」形态：代理出口 IP 查询失败。"""
+        monkeypatch.setenv("AID_SCRAPE_PROXY", "http://172.20.0.1:18080")
+        monkeypatch.setattr(self.crawl, "exit_ip",
+                            lambda proxy=None, timeout=8: "" if proxy else "10.0.0.1")
+        ok, msg = self.crawl.verify_proxy_tunnel()
+        assert ok is False and "隧道断" in msg
+        assert "tunnel check FAIL" in self._read_log(tlog_dir)
+
+    def test_verify_tunnel_same_exit_as_direct(self, tlog_dir, monkeypatch):
+        """代理出口与直连出口相同 = 流量没走隧道（如 socat 转发失败回落直连判定）。"""
+        monkeypatch.setenv("AID_SCRAPE_PROXY", "http://172.20.0.1:18080")
+        monkeypatch.setattr(self.crawl, "exit_ip", lambda proxy=None, timeout=8: "10.0.0.1")
+        ok, msg = self.crawl.verify_proxy_tunnel()
+        assert ok is False and "未走隧道" in msg
+
+    def test_exit_ip_parses_and_falls_back(self, monkeypatch):
+        class R:
+            def __init__(self, stdout):
+                self.returncode = 0
+                self.stdout = stdout
+
+        monkeypatch.setattr(self.crawl.subprocess, "run",
+                            lambda *a, **k: R("203.0.113.9\n"))
+        assert self.crawl.exit_ip() == "203.0.113.9"
+        # 第一个 echo 服务挂 -> 回退第二个
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return R("not-an-ip" if len(calls) == 1 else "198.51.100.7")
+
+        monkeypatch.setattr(self.crawl.subprocess, "run", fake_run)
+        assert self.crawl.exit_ip() == "198.51.100.7"
+        assert len(calls) == 2
+
+    def test_fetch_proxy_failures_logged(self, tlog_dir, monkeypatch):
+        class R:
+            def __init__(self, rc, stdout):
+                self.returncode = rc
+                self.stdout = stdout
+
+        monkeypatch.setenv("AID_SCRAPE_PROXY", "http://172.20.0.1:18080")
+        monkeypatch.setattr(self.crawl.subprocess, "run",
+                            lambda *a, **k: R(28, ""))  # curl 28 = timeout
+        assert self.crawl.fetch("https://www.qiyeku.cn/x") == ""
+        log = self._read_log(tlog_dir)
+        assert "proxy fetch FAIL" in log and "rc=28" in log
+        assert "secret" not in log
