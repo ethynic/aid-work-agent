@@ -6,10 +6,12 @@
 多 worker 安全：所有文件 sink 启用 enqueue=True，日志通过 loguru 内部队列串行化写入，
 多个 Gunicorn worker 并发写同一文件不会产生交错损坏。
 
-按日期分片：主日志和错误日志每天半夜自动切换到新文件，文件名格式
-`aid-work-agent_YYYYMMDD.log` / `error_YYYYMMDD.log`，与 agent_session_logs /
-skill_execute / llm_invoke_logs 等按日期命名的 jsonl 日志一致。
+按日期分片：主日志每天半夜自动切换到新文件，文件名格式
+`aid-work-agent_YYYYMMDD.log`，与 skill_execute 等按日期命名的 jsonl 日志一致。
 `http_api_audit_YYYYMMDD.log` 为 http_api 工具外发请求/响应审计日志（单行 JSON）。
+
+ERROR 级别不再单独落文件（原 error_YYYYMMDD.log 已移除）：主日志含 ERROR 行兜底，
+结构化错误入库 log_error 表（error_log_sink）。
 
 保留期：15 天，由 src/core/log_retention.py 统一清理。
 启动时清理一次，运行中每天日期切换时触发一次惰性清理。
@@ -198,16 +200,6 @@ def setup_logging(
         _DatedFileSink(log_path, "aid-work-agent"),
         format=file_format,
         level=log_level,
-        enqueue=True,
-        diagnose=False,
-        filter=lambda record: not _is_http_audit(record),
-    )
-
-    # 错误日志 - 按日期分片，多 worker 安全
-    logger.add(
-        _DatedFileSink(log_path, "error"),
-        format=file_format,
-        level="ERROR",
         enqueue=True,
         diagnose=False,
         filter=lambda record: not _is_http_audit(record),
