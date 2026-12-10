@@ -15,7 +15,10 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    # 启动参数也覆盖旧数据卷里的默认时区。
+    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
     environment:
+      TZ: Asia/Shanghai
       POSTGRES_USER: aid_local
       POSTGRES_DB: aid_work_agent_local
       # 本地业务数据库仅加入本项目的数据网络，未发布宿主端口。
