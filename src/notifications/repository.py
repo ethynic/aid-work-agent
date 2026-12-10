@@ -1364,9 +1364,17 @@ class NotificationRepository:
         if batch and rule['event_type'] != SCHEDULED_TASK_RULE_TYPE:
             route.append({'rule_id': rule_id, 'skipped': 'rule_type_changed'})
             return
-        for target in self._rule_event_targets(cursor, rule, message['tenant_id']):
-            if not batch or target['channel'] == 'im_webhook':
-                self._append_delivery(cursor, message, target, route)
+        targets = self._rule_event_targets(cursor, rule, message['tenant_id'])
+        if batch:
+            targets = [target for target in targets if target['channel'] == 'im_webhook']
+            if targets and message['event_type'] == 'task.completed':
+                from src.local_tools.weixin_tracking import notification_summary
+
+                summary = notification_summary(cursor, message, rule_id)
+                if summary:
+                    message = {**message, '_weixin_batch_summary': summary}
+        for target in targets:
+            self._append_delivery(cursor, message, target, route)
 
     def expand(self):
         from src.services.locale_resolver import resolve_user_locale

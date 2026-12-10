@@ -10,6 +10,8 @@
               :class="workspace === item.id ? 'border-primary-700 text-primary-700 font-semibold' : 'border-transparent'"
               :aria-pressed="workspace === item.id" :aria-controls="`weixin-workspace-${item.id}`"
               @click="showWorkspace(item.id)">{{ item.label }}</BaseButton>
+            <RouterLink class="inline-flex items-center px-3 py-2 text-sm font-medium text-primary-700 hover:underline"
+              :to="{ name: 'tenant-weixin-agent-push', params: { tenant_id: tenantId } }">{{ $t('weixinMarketing.list.workspaceTitle') }}</RouterLink>
           </nav>
           <div class="flex flex-wrap items-center gap-3 text-sm">
             <span class="text-muted" role="status">{{ deviceStatus }}</span>

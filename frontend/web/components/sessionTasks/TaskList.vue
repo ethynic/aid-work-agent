@@ -1,7 +1,7 @@
 <template>
   <div class="page-container p-4">
     <div class="page-toolbar flex-wrap gap-2">
-      <div class="flex flex-wrap gap-2"><BaseButton intent="secondary" @click="router.push({ name: 'tenant-weixin-marketing-automations' })">{{ $t('tasks.session.backToAutomations') }}</BaseButton><BaseBadge intent="warning">{{ $t('tasks.session.badgeDeveloping') }}</BaseBadge></div>
+      <div class="flex flex-wrap gap-2"><BaseButton intent="secondary" @click="router.push({ name: 'tenant-weixin-agent-push' })">{{ $t('tasks.session.backToAutomations') }}</BaseButton><BaseBadge intent="warning">{{ $t('tasks.session.badgeDeveloping') }}</BaseBadge></div>
       <div class="flex gap-2"><BaseSelect v-model="status" :aria-label="$t('tasks.session.list.filterAria')" @update:model-value="load(1)"><option value="">{{ $t('tasks.session.list.allStatuses') }}</option><option v-for="(label, value) in statusOptions" :key="value" :value="value">{{ label }}</option></BaseSelect><BaseButton :disabled="loading" intent="ghost" @click="load(1)">{{ $t('common.button.refresh') }}</BaseButton><BaseButton @click="openCreate">{{ $t('tasks.session.list.newDraft') }}</BaseButton></div>
     </div>
     <p v-if="error" role="alert" class="text-sm text-danger-600 p-3">{{ error }}</p>

@@ -389,6 +389,8 @@ describe('MyDigitalEmployees 工作台入口（企业微信Agent / 微信Agent�
       data: [
         { agent_id: 'agent-1', name: '智能体A', description: 'desc' },
         { agent_id: 'agent-2', name: '智能体B', description: 'desc' },
+        { agent_id: 'weixin-marketing', name: '微信营销智能体', description: '旧入口' },
+        { agent_id: 'weixin-copy', subagent_type: 'weixin-marketing', name: '旧微信运营副本', type: 'tenant_instance' },
       ],
     })
 
@@ -404,6 +406,8 @@ describe('MyDigitalEmployees 工作台入口（企业微信Agent / 微信Agent�
     const cards = wrapper.findAll('[data-testid="workspace-card"]')
     expect(cards[0].text()).toContain('企业微信Agent')
     expect(cards[1].text()).toContain('微信 Agent')
+    expect(wrapper.text()).not.toContain('微信营销智能体')
+    expect(wrapper.text()).not.toContain('旧微信运营副本')
   })
 
   it('点击卡片或「进入」跳转到各自的命名路由，不进聊天框', async () => {

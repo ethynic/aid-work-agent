@@ -124,7 +124,7 @@ class SessionTaskPrepareTool(BaseTool):
                 result = service.create_draft(context.tenant_id, context.user_id, payload)
             task_id = result.get("task_id") or args.task_id
             return {**result, "published": False,
-                    "confirmation_url": f"/t/{quote(str(context.tenant_id), safe='')}/weixin-marketing/session-tasks/{task_id}",
+                    "confirmation_url": f"/t/{quote(str(context.tenant_id), safe='')}/weixin-agent/push/session-tasks/{task_id}",
                     "message": "草稿已保存。请打开工作台核对完整授权范围并点击发布；聊天确认不构成发布凭据。"}
         return await _execute(self.InputModel, kwargs, prepare)
 

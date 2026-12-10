@@ -183,7 +183,10 @@ export default {
     ruleLabel: '通知规则',
     rulePlaceholder: '选择可用规则',
     noRules: '暂无可用的定时任务群机器人规则。',
-    notifyNote: '通知仅包含任务名称、执行状态和本次结果链接。',
+    notifyNote: '通知包含任务名称、执行状态和本次结果链接。',
+    notifyWithSummary: '含 AI 摘要',
+    notifyShareSummary: '发送 AI 摘要到机器人所在群',
+    notifyShareSummaryNote: '机器人所在群的成员可看到摘要。超长时发送节选，可通过结果链接登录查看全文。',
     save: '保存任务',
     channel: {
       wecom_bot: '企业微信',

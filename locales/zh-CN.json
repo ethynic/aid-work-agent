@@ -83,6 +83,7 @@
   "notifications.email.result_link": "查看本次执行结果：{link}",
   "notifications.email.auto_footer": "（此邮件由平台自动发送，请勿回复）",
   "notifications.webhook.prefix": "【AI通知】",
+  "notifications.webhook.weixin_summary_excerpt": "（摘要节选，完整结果请打开上方链接。）",
   "notifications.webhook.alert_detail_link": "查看告警详情：{alert_link}",
   "notifications.app.default_session": "任务",
   "notifications.app.waiting.title": "{session}有提问待回答",

@@ -18,7 +18,7 @@ from src.local_tools.security import sha256_hex
 from src.notifications.authorization import resource_in_tx
 from src.notifications.contracts import NotificationError
 from src.notifications.events import render_inbox_text, scheduled_result_link
-from src.notifications.im_webhook import WecomBotAdapter
+from src.notifications.im_webhook import DingtalkBotAdapter, FeishuBotAdapter, WecomBotAdapter
 from src.notifications.repository import NotificationRepository, unprotect
 from src.saas.middleware import TenantContextMiddleware
 from tests.fixtures import runtime_plugin_registry
@@ -251,8 +251,9 @@ def test_schedules_are_bound_to_device_and_notification_is_single_owner_only_lin
 
 
 
+@pytest.mark.parametrize('include_summary', [False, True])
 def test_completion_only_robot_rule_expands_partial_once_and_skips_failed_batches(
-        actors, service_database, web_client, tmp_path, monkeypatch):
+        actors, service_database, web_client, tmp_path, monkeypatch, include_summary):
     client, owner = web_client, actors['a']
     headers = _headers(owner)
     device_id, runtime_headers, declaration = _signed_device(client, owner, tmp_path, monkeypatch)
@@ -266,7 +267,9 @@ def test_completion_only_robot_rule_expands_partial_once_and_skips_failed_batche
             VALUES (%s,%s,'scheduled.task',%s,'task_owner',%s::jsonb)""",
             (identifier, owner.tenant_id, identifier, conditions))
     for identifier, channel, provider, rule_id in (
-        (rule + '-robot', 'im_webhook', 'wecom_bot', rule),
+        (rule + '-wecom', 'im_webhook', 'wecom_bot', rule),
+        (rule + '-dingtalk', 'im_webhook', 'dingtalk_bot', rule),
+        (rule + '-feishu', 'im_webhook', 'feishu_bot', rule),
         (rule + '-email', 'email', 'smtp', rule),
         (rejected + '-robot', 'im_webhook', 'wecom_bot', rejected),
     ):
@@ -277,45 +280,75 @@ def test_completion_only_robot_rule_expands_partial_once_and_skips_failed_batche
 
     available = client.get(f'{PATH}/notification-rules', headers=headers).json()
     assert [item['rule_id'] for item in available] == [rule]
-    assert available[0]['channels'] == ['wecom_bot']
+    assert available[0]['channels'] == ['dingtalk_bot', 'feishu_bot', 'wecom_bot']
     bad = {'device_id': device_id, 'title': '合成研发提醒', 'group_ids': groups, 'preset': '24h',
            'frequency': 'daily', 'hour': 17, 'minute': 0, 'notify': True, 'notification_rule_id': rejected}
     assert client.post(f'{PATH}/schedules', headers=headers, json=bad).status_code == 409
-    created = client.post(f'{PATH}/schedules', headers=headers, json={**bad, 'notification_rule_id': rule})
-    assert created.status_code == 200
+    assert client.post(f'{PATH}/schedules', headers=headers, json={
+        **bad, 'notification_rule_id': None, 'notification_include_summary': True,
+    }).status_code == 422
+    definition = {**bad, 'notification_rule_id': rule}
+    if include_summary:
+        definition['notification_include_summary'] = True
+    created = client.post(f'{PATH}/schedules', headers=headers, json=definition)
+    assert created.status_code == 200, created.text
+    assert created.json()['notification_include_summary'] is include_summary
     scheduled_id = created.json()['id']
     service_database.rows("UPDATE bs_weixin_agent_schedules SET next_due_at=clock_timestamp() - interval '1 second' WHERE id=%s",
                           (scheduled_id,))
     schedules.run_tick()
-    for success in (True, False):
+    summary = '已确认合成里程碑'
+    raw = '合成聊天原文不得外发'
+
+    async def model(messages, tenant_id, user_id, *, for_range=False):
+        assert (messages, tenant_id, user_id, for_range) == ([raw], owner.tenant_id, owner.user_id, True)
+        return summary
+
+    monkeypatch.setattr(weixin_summary, 'summarize', model)
+    for _ in groups:
         call = _claim(client, runtime_headers, declaration)
-        assert 'allow_open_group' not in call['arguments']
+        arguments = call['arguments']
+        assert 'allow_open_group' not in arguments
         path, token = _started(client, call, runtime_headers)
+        success = arguments['target_name'] == '群名不进入通知'
+        if success:
+            upload = {key: arguments[key] for key in ('tenant_id', 'start_at', 'end_at')}
+            result = client.post(f'{RUNTIME}/weixin-summary', json={**upload, 'messages': [raw]},
+                                 headers={'Authorization': f"Bearer {arguments['grant']}"})
+            assert result.status_code == 200, result.text
+            assert result.json()['summary'] == summary
         reply = client.post(path + '/result', headers=runtime_headers, json={
             **token, 'success': success, 'code': 'OK' if success else 'TARGET_AMBIGUOUS', 'effect': 'none',
-            'data': {'summary': None, 'message_count': 0, 'partial': False} if success else {},
+            'data': {'summary': summary, 'message_count': 1, 'partial': False,
+                     'messages': [raw]} if success else {},
         })
         assert reply.status_code == 200, reply.text
     schedules.run_tick()
 
     monkeypatch.setattr(settings.app, 'public_base_url', 'https://public.example.test')
 
+    adapters = {cls.provider: cls() for cls in (WecomBotAdapter, DingtalkBotAdapter, FeishuBotAdapter)}
+
     class Registry:
         def get(self, channel, provider):
-            assert (channel, provider) == ('im_webhook', 'wecom_bot')
-            return WecomBotAdapter()
+            assert channel == 'im_webhook'
+            return adapters[provider]
 
     NotificationRepository(settings.notifications, Registry()).expand()
-    deliveries = service_database.rows("""SELECT d.target_id,d.state,d.rendered_encrypted,n.notification_ref,n.event_type
+    deliveries = service_database.rows("""SELECT d.target_id,d.state,d.rendered_encrypted,
+               n.notification_ref,n.event_type,n.parameters_encrypted
         FROM notification_deliveries d JOIN notification_messages n USING (notification_id)
         WHERE n.tenant_id=%s AND n.producer='weixin-agent-scheduler'""", (owner.tenant_id,))
-    assert len(deliveries) == 1 and deliveries[0]['state'] == 'pending'
-    assert deliveries[0]['target_id'] == rule + '-robot'
-    display = unprotect(deliveries[0]['rendered_encrypted'])['text']
-    assert '合成研发提醒' in display and '部分完成' in display
-    assert deliveries[0]['event_type'] == 'task.completed'
-    assert '群名不进入通知' not in display
-    assert f"https://public.example.test/notification?ref={deliveries[0]['notification_ref']}&tenant={owner.tenant_id}" in display
+    assert {row['target_id'] for row in deliveries} == {rule + '-' + name for name in ('wecom', 'dingtalk', 'feishu')}
+    for delivery in deliveries:
+        assert delivery['state'] == 'pending' and delivery['event_type'] == 'task.completed'
+        display = unprotect(delivery['rendered_encrypted'])['text']
+        assert '合成研发提醒' in display and '部分完成' in display
+        assert (summary in display) is include_summary
+        assert ('群名不进入通知' in display) is include_summary
+        assert '第二合成测试群' not in display and raw not in display
+        assert summary not in json.dumps(unprotect(delivery['parameters_encrypted']), ensure_ascii=False)
+        assert f"https://public.example.test/notification?ref={delivery['notification_ref']}&tenant={owner.tenant_id}" in display
 
     service_database.rows("UPDATE local_tool_devices SET last_seen_at=clock_timestamp()::timestamp - interval '2 minutes' WHERE id=%s",
                           (device_id,))

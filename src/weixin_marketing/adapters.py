@@ -15,11 +15,13 @@ import base64
 import hashlib
 import re
 import uuid
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Protocol
 
 from loguru import logger
 
 from src.db.database import get_db_connection
+from src.local_tools.catalog import declared_tools_for_device
 from src.desktop_automation.adapters import (
     AdapterContext,
     AuthorizeDecision,
@@ -42,6 +44,7 @@ from src.weixin_marketing.constants import (
     TEST_TASK_REF_SUFFIX,
 )
 from src.weixin_marketing.models import parse_trigger
+from src.weixin_marketing.send_target import SendTargetUnavailable, send_target_on
 from src.weixin_marketing.triggers import compile_trigger_specs, validate_blocks
 
 _EVIDENCE_REF_RE = re.compile(r"^weixin-evidence:[^:\s]+:\d+$")
@@ -235,6 +238,46 @@ class WeixinFixedContentAdapter:
         target_version = f"iv-{identity_version}-se-{session_epoch}"
         return TargetResolution(ok=True, target_handle=handle, target_version=target_version)
 
+    def _delivery_target_arguments_on(self, cursor, ctx, target_ref, payload_ref, device_id):
+        if self._to_uuid_text(device_id) is None:
+            return {}
+        cursor.execute('''SELECT g.*,d.capabilities_json,d.status AS device_status FROM local_tool_devices d
+                          LEFT JOIN bs_weixin_marketing_group_bindings g ON g.device_id=d.id AND g.tenant_id=d.tenant_id
+                            AND g.user_id=d.user_id AND g.id=%s
+                          WHERE d.tenant_id=%s AND d.user_id=%s AND d.id=%s''',
+                       (target_ref, ctx.tenant_id, ctx.user_id, str(device_id)))
+        binding = cursor.fetchone()
+        capabilities = binding['capabilities_json'] if binding else None
+        if PROVIDER_KEY not in (declared_tools_for_device(capabilities) or {}):
+            return {}
+        if binding['id'] is None or binding['device_status'] != 'active':
+            raise SendTargetUnavailable('发送设备与群绑定不匹配，请检查后重新绑定')
+        if not payload_ref:
+            raise SendTargetUnavailable('投递缺少已发布的内容块')
+        revision_id, position = content.parse_payload_ref(payload_ref)
+        cursor.execute('''SELECT kind,text_content,url FROM bs_weixin_marketing_content_blocks
+                          WHERE tenant_id=%s AND user_id=%s AND revision_id=%s AND position=%s''',
+                       (ctx.tenant_id, ctx.user_id, revision_id, position))
+        block = cursor.fetchone()
+        if block is None or revision_id != str(ctx.revision_ref):
+            raise SendTargetUnavailable('投递缺少对应的已发布内容块')
+        kind = block['kind']
+        target = send_target_on(cursor, binding, capabilities, [block])
+        return {'marketing_target': {**target, 'kind': kind}}
+
+    def resolve_delivery_target(self, ctx, delivery, device_id):
+        resolution = self.resolve_target(ctx, delivery['target_ref'])
+        if not resolution.ok:
+            return resolution
+        try:
+            with get_db_connection() as conn:
+                arguments = self._delivery_target_arguments_on(
+                    conn.cursor(), ctx, delivery['target_ref'], delivery.get('payload_ref'), device_id,
+                )
+        except (SendTargetUnavailable, content.ContentError) as error:
+            return TargetResolution(ok=False, reason=str(error))
+        return replace(resolution, invocation_arguments=arguments)
+
     def authorize_operation(
         self,
         ctx: AdapterContext,
@@ -261,8 +304,7 @@ class WeixinFixedContentAdapter:
         损坏 fail-closed 拒绝。测试注入配置时门控跟随注入值（文件级传播由
         TestHotGatePropagation 实证）。已签发许可与在途回执接纳不受影响（手册 §4）。
 
-        cursor（B1.2 协议形参）：本场景授权链全部为自开连接的普通读，保持现状
-        不切换游标（不接许可事务写可见性依赖）；形参仅满足协议签名。
+        冻结的签名发送目标使用本次许可事务复核。
         """
         if self._config is not None:
             gate_enabled = self._config.enabled
@@ -308,6 +350,16 @@ class WeixinFixedContentAdapter:
             blocks = self._load_revision_blocks(ctx.tenant_id, str(revision["id"]))
             if not any(b.get("payload_hash") == payload_hash for b in blocks):
                 return AuthorizeDecision(allowed=False, reason="payload_hash_not_in_revision")
+        if invocation is not None and cursor is not None:
+            args = invocation.get('arguments_json') or {}
+            try:
+                expected = self._delivery_target_arguments_on(
+                    cursor, ctx, str(target_ref), args.get('payload_ref'), invocation.get('device_id'),
+                )
+            except (SendTargetUnavailable, content.ContentError) as error:
+                return AuthorizeDecision(allowed=False, reason=str(error))
+            if args.get('marketing_target') != expected.get('marketing_target'):
+                return AuthorizeDecision(allowed=False, reason='设备或群绑定已变化，请按原任务状态重新执行')
         if is_test_task:
             scopes = quota_map.build_test_quota_scopes(
                 tenant_id=ctx.tenant_id,

@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'native-messages.ps1')
 
 . (Join-Path $PSScriptRoot 'native-session-search.ps1')
+. (Join-Path $PSScriptRoot 'marketing-account.ps1')
 
 function Get-WeixinSendComposer($Session) {
     if ([WeixinProbeWin32]::GetForegroundWindow().ToInt64() -ne $Session.Handle) {
@@ -314,7 +315,19 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.MessageSend' -Body {
     if (-not $request.target_name -or -not $text -or $text.Length -gt 500 -or $text -match '[\r\n]') {
         Throw-DriverError 'UI_CHANGED' '微信发送请求格式不可用'
     }
-    $session = Open-WeixinNativeSearchTarget -TargetName ([string]$request.target_name) -TargetType ([string]$request.target_type)
+    $expectedAccount = [string]$request.account_fingerprint
+    if ($expectedAccount) {
+        if ($expectedAccount -cnotmatch '^[a-f0-9]{64}$' -or
+            [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$request.expires_at_ms) {
+            Throw-DriverError 'BLOCKED' '微信定时推送的执行许可已失效'
+        }
+        $session = Open-WeixinNativeSearchTarget -TargetName ([string]$request.target_name) -TargetType 'group' -VerifyGroupCandidate
+        if ((Get-WeixinMarketingAccountFingerprint $session) -cne $expectedAccount) {
+            Throw-DriverError 'BLOCKED' '当前登录微信账号与群绑定不一致'
+        }
+    } else {
+        $session = Open-WeixinNativeSearchTarget -TargetName ([string]$request.target_name) -TargetType ([string]$request.target_type)
+    }
     $composer = Get-WeixinSendComposer $session
     if ($composer.Text.Length -ne 0) { Throw-DriverError 'UI_CHANGED' '微信输入框已有草稿，请人工核对' }
     $view = Get-WeixinNativeRows $session
@@ -328,6 +341,9 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.MessageSend' -Body {
         Set-WeixinSendComposerText $session $composer $text $draft
         $before = Get-WeixinSendBottom $session
         Assert-WeixinSameSendComposer $session $composer $text -RequireFocus
+        if ($expectedAccount -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$request.expires_at_ms) {
+            Throw-DriverError 'BLOCKED' '微信定时推送的执行许可已失效'
+        }
     } catch {
         $failure = $_
         try {

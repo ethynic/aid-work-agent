@@ -144,7 +144,7 @@ import { scheduledTaskSessionMark } from '@/api/scheduledTask'
 import { getAuthHeader } from '@/api/auth'
 import { sessionNavigationIntent } from '@/utils/chatSessionNavigation'
 import { quickPromptsForSubagent } from '@/utils/quickPrompts'
-import { agentBaseName, localizedText } from '@/utils/agentName'
+import { agentBaseName, isLegacyWeixinMarketingAgent, localizedText } from '@/utils/agentName'
 import { greetingForSubagent, DEFAULT_GREETING, type SubagentGreeting } from '@/utils/sessionGreetings'
 import { getSubagentGreeting } from '@/api/subagent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
@@ -340,11 +340,12 @@ function saveLastSelectedAgentId(agentId: string) {
 
 // 获取默认数字员工ID（上次选择的或第一个可用的）
 function getDefaultAgentId(): string | null {
+  const selectableAgents = availableSubagents.value.filter(agent => !isLegacyWeixinMarketingAgent(agent))
   // 1. 尝试获取上次选择的
   const lastSelected = getLastSelectedAgentId()
   if (lastSelected) {
     // 验证上次选择是否仍在可用列表中
-    const isAvailable = availableSubagents.value.some(agent =>
+    const isAvailable = selectableAgents.some(agent =>
       agent.agent_id === lastSelected || agent.instance_id === lastSelected
     )
     if (isAvailable) {
@@ -353,8 +354,8 @@ function getDefaultAgentId(): string | null {
   }
 
   // 2. 选择第一个可用的数字员工
-  if (availableSubagents.value.length > 0) {
-    const firstAgent = availableSubagents.value[0]
+  if (selectableAgents.length > 0) {
+    const firstAgent = selectableAgents[0]
     return firstAgent.instance_id || firstAgent.agent_id
   }
 

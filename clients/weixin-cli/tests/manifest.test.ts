@@ -66,8 +66,10 @@ test('manifest 字段完整且与静态 provider-manifest.json 同源（上位�
     'weixin_group_daily_summary',
     'weixin_group_range_summary',
     'weixin_friend_add',
+    'weixin_marketing_verify_group',
+    'weixin_message_send_v2',
   ])
-  assert.equal(m.tools.length, 10)
+  assert.equal(m.tools.length, 12)
   const probe = m.tools[0]!
   assert.equal(probe.name, 'weixin_probe')
   assert.ok(probe.title.length > 0 && probe.description.length > 0)
@@ -88,7 +90,7 @@ test('manifest 字段完整且与静态 provider-manifest.json 同源（上位�
   assert.equal(byName.has('weixin_name_resolve'), false)
   assert.throws(() => getOperationEntry('weixin_name_resolve'), /漂移/)
   assert.deepEqual(Object.keys(byName.get('weixin_chat_latest')!.inputSchema.properties as object), ['target_name'])
-  for (const n of ['weixin_chat_search', 'weixin_history_read', 'weixin_session_observe', 'weixin_unread_list']) {
+  for (const n of ['weixin_chat_search', 'weixin_history_read', 'weixin_session_observe', 'weixin_unread_list', 'weixin_marketing_verify_group']) {
     assert.equal(byName.get(n)!.annotations.readOnlyHint, true, `${n} 应为只读`)
   }
 })
@@ -108,9 +110,9 @@ test('toolDefs ↔ registry 一致性守卫：每个 toolDef 可取到 operation
   assert.throws(() => getOperationEntry('weixin_nonexistent'), /漂移/)
 })
 
-test('仅标准多模态发送和好友申请为写工具', () => {
+test('仅标准发送、定时推送和好友申请为写工具', () => {
   const derived = manifestTools().filter((t) => t.annotations.readOnlyHint !== true).map((t) => t.name).sort()
-  assert.deepEqual(derived, ['weixin_friend_add', 'weixin_message_send'])
+  assert.deepEqual(derived, ['weixin_friend_add', 'weixin_message_send', 'weixin_message_send_v2'])
 })
 
 test('tool_declaration：version 1、精确的云端工具声明；微信全部串行', () => {
@@ -126,6 +128,8 @@ test('tool_declaration：version 1、精确的云端工具声明；微信全部�
     'weixin_group_daily_summary',
     'weixin_group_range_summary',
     'weixin_friend_add',
+    'weixin_marketing_verify_group',
+    'weixin_message_send_v2',
   ])
   assert.equal(new Set(m.tool_declaration.tools.map((t) => t.name)).size, m.tool_declaration.tools.length, '声明名不重复')
   for (const declared of m.tool_declaration.tools) {
@@ -136,12 +140,13 @@ test('tool_declaration：version 1、精确的云端工具声明；微信全部�
   assert.equal(m.schema_digest, computeSchemaDigest())
 })
 
-test('微信正文读取仅供本机 MCP，已撤下专用 v2 发送', () => {
+test('微信正文读取仅供本机 MCP，定时推送只接收本机执行信封', () => {
   const m = buildManifest()
   const declared = new Set(m.tool_declaration.tools.map((t) => t.name))
-  assert.ok(!declared.has('weixin_message_send_v2'))
-  assert.ok(!TOOL_NAMES.includes('weixin_message_send_v2'))
-  assert.throws(() => getOperationEntry('weixin_message_send_v2'), /漂移/)
+  assert.ok(declared.has('weixin_message_send_v2'))
+  const tool = m.tools.find(item => item.name === 'weixin_message_send_v2')!
+  assert.deepEqual(tool.inputSchema.required, ['context', 'signature'])
+  assert.equal(tool.annotations.readOnlyHint, false)
   for (const name of ['weixin_history_read', 'weixin_unread_list', 'weixin_session_observe']) {
     assert.ok(!declared.has(name), `${name} 不能从云端调度`)
     assert.ok(m.tools.some(tool => tool.name === name), `${name} 仍可在本机 MCP 使用`)
@@ -166,6 +171,8 @@ test('version --json 输出与 buildManifest/computeSchemaDigest 同源', () => 
     'weixin_group_daily_summary',
     'weixin_group_range_summary',
     'weixin_friend_add',
+    'weixin_marketing_verify_group',
+    'weixin_message_send_v2',
   ])
   assert.deepEqual(parsed.tool_declaration, buildManifest().tool_declaration)
 })

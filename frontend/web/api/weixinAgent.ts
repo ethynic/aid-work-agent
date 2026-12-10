@@ -45,6 +45,7 @@ export interface ScheduleDefinition {
   minute: number
   notify: boolean
   notification_rule_id: string | null
+  notification_include_summary?: boolean
 }
 export interface Schedule extends ScheduleDefinition {
   id: string

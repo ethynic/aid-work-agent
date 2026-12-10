@@ -53,6 +53,7 @@ class TargetResolution:
     target_handle: Optional[str] = None
     target_version: Optional[str] = None
     reason: Optional[str] = None
+    invocation_arguments: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

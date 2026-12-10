@@ -162,7 +162,7 @@ import AgentIcon from '@/components/ui/AgentIcon.vue'
 import MenuIcon from '@/components/ui/MenuIcon.vue'
 import TenantAgentCustomizeDialog from '@/components/TenantAgentCustomizeDialog.vue'
 import { listSubagents, type SubagentListItem } from '@/api/subagent'
-import { agentDisplayName, localizedText } from '@/utils/agentName'
+import { agentDisplayName, isLegacyWeixinMarketingAgent, localizedText } from '@/utils/agentName'
 import { deleteTenantAgentInstance } from '@/api/tenantAgentInstances'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useSubagentList } from '@/composables/useSubagentList'
@@ -253,8 +253,8 @@ async function loadAgents() {
   try {
     const res = await listSubagents()
     const list = res.data || []
-    // 过滤掉 main（CEO 智能体不展示给用户）
-    agents.value = sortAgents(list.filter(a => a.agent_id !== 'main'))
+    // 微信运营统一从微信 Agent 工作台进入。
+    agents.value = sortAgents(list.filter(a => a.agent_id !== 'main' && !isLegacyWeixinMarketingAgent(a)))
     // 接口拒绝（如租户身份确认失败）时展示错误而非静默空列表
     if (!res.success) {
       loadError.value = res.error || t('misc.myAgents.loadFailed')

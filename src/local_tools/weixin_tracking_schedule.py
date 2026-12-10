@@ -34,6 +34,7 @@ class Definition(BaseModel):
     minute: int = Field(ge=0, le=59)
     notify: StrictBool = False
     notification_rule_id: RuleId | None = None
+    notification_include_summary: StrictBool = False
 
     @model_validator(mode='after')
     def validate_options(self):
@@ -41,6 +42,8 @@ class Definition(BaseModel):
             raise ValueError('weekday is required only for weekly schedules')
         if self.notification_rule_id and not self.notify:
             raise ValueError('notification rule requires notifications')
+        if self.notification_include_summary and not self.notification_rule_id:
+            raise ValueError('notification summary requires a group robot rule')
         return self
 
 
@@ -79,7 +82,7 @@ def rules(tenant_id):
 
 def _public(row, now):
     fields = ('id', 'device_id', 'title', 'group_ids', 'preset', 'frequency', 'weekday', 'hour',
-              'minute', 'notification_rule_id', 'notify', 'next_due_at')
+              'minute', 'notification_rule_id', 'notify', 'notification_include_summary', 'next_due_at')
     item = {field: row[field] for field in fields}
     item['paused'] = item['next_due_at'] is None
     if item['paused']:
@@ -123,16 +126,19 @@ def save_schedule(tenant_id, user_id, body, schedule_id=None):
         now = tracking.clock(cursor)
         due = _next_due(body.model_dump(), now) if not current or current['next_due_at'] else None
         values = (body.title, Json([group['group_id'] for group in groups]), body.preset, body.frequency,
-                  body.weekday, body.hour, body.minute, body.notification_rule_id, body.notify, due)
+                  body.weekday, body.hour, body.minute, body.notification_rule_id, body.notify,
+                  body.notification_include_summary, due)
         if current:
             cursor.execute('''UPDATE bs_weixin_agent_schedules SET
                 title=%s,group_ids=%s,preset=%s,frequency=%s,weekday=%s,hour=%s,minute=%s,
-                notification_rule_id=%s,notify=%s,next_due_at=%s WHERE id=%s RETURNING *''',
+                notification_rule_id=%s,notify=%s,notification_include_summary=%s,next_due_at=%s
+                WHERE id=%s RETURNING *''',
                 (*values, schedule_id))
         else:
             cursor.execute('''INSERT INTO bs_weixin_agent_schedules
-                (title,group_ids,preset,frequency,weekday,hour,minute,notification_rule_id,notify,next_due_at,
-                 tenant_id,user_id,device_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+                (title,group_ids,preset,frequency,weekday,hour,minute,notification_rule_id,notify,
+                 notification_include_summary,next_due_at,tenant_id,user_id,device_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
                 (*values, tenant_id, user_id, str(body.device_id)))
         result = _public(cursor.fetchone(), now)
         conn.commit()

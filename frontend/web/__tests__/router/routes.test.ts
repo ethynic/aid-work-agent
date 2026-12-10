@@ -68,6 +68,7 @@ describe('entry route responsibilities', () => {
         "users",
         "knowledge",
         "knowledge/tdoc-imports",
+        "knowledge/lxkb-imports",
         "connections",
         "connections/external-systems",
         "connections/email",
@@ -111,8 +112,15 @@ describe('entry route responsibilities', () => {
         "customer-followup",
         "complaint",
         "after-sales",
+        "weixin-agent/push",
+        "weixin-marketing/automations",
+        "weixin-marketing/runs/:runId",
+        "weixin-marketing/event-sources",
+        "weixin-marketing/session-tasks",
+        "weixin-marketing/session-tasks/:taskId",
         "weixin-marketing",
         "ai-lead-gen",
+        "ai-lead-scout",
       ]
     `)
   })
@@ -134,34 +142,32 @@ describe('entry route responsibilities', () => {
     }
   })
 
-  it('keeps weixin marketing workbench list and routed run detail pages for tenant', () => {
-    // 微信营销工作台（P3-A2）：列表页 + 路由化运行详情页（2 秒轮询页）
-    // P4-B 增 event-sources 子路由（事件源设置页）
+  it('opens migrated WeChat pages in the workspace and redirects old tenant bookmarks', async () => {
     const tenantChildren = agentRoutes.find((route) => route.path === '/t/:tenant_id')?.children ?? []
-    const weixin = tenantChildren.find((route) => route.path === 'weixin-marketing')
-    expect(weixin?.children?.map((route) => route.path)).toEqual([
-      'automations',
-      'session-tasks',
-      'session-tasks/:taskId',
-      'runs/:runId',
-      'event-sources',
-    ])
-    expect(weixin?.children?.map((route) => route.name)).toEqual([
-      'tenant-weixin-marketing-automations',
-      'tenant-weixin-session-tasks',
-      'tenant-weixin-session-task-detail',
-      'tenant-weixin-marketing-run-detail',
-      'tenant-weixin-marketing-event-sources',
-    ])
+    const oldRoutes = tenantChildren.filter((route) => route.path.startsWith('weixin-marketing'))
+    expect(oldRoutes).toHaveLength(6)
+    expect(oldRoutes.every((route) => route.redirect && !route.component && !route.children)).toBe(true)
 
+    // Stop navigation before lazy components load. The guard sees the canonical
+    // route after Vue Router applies the redirect at the real navigation entry.
     const router = createRouter({ history: createMemoryHistory(), routes: agentRoutes })
-    expect(router.resolve('/t/acme/weixin-marketing/automations').name).toBe('tenant-weixin-marketing-automations')
-    expect(router.resolve('/t/acme/weixin-marketing/runs/11111111-2222-3333-4444-555555555555').name).toBe(
-      'tenant-weixin-marketing-run-detail',
-    )
-    expect(router.resolve('/t/acme/weixin-marketing/event-sources').name).toBe(
-      'tenant-weixin-marketing-event-sources',
-    )
+    const destinations: Array<{ name: string; path: string }> = []
+    router.beforeEach((to) => {
+      destinations.push({ name: String(to.name), path: to.fullPath })
+      return false
+    })
+    const cases = [
+      ['automations', '', 'tenant-weixin-agent-push'],
+      ['runs/run-1', '/runs/run-1', 'tenant-weixin-agent-push-run'],
+      ['event-sources', '/event-sources', 'tenant-weixin-agent-push-events'],
+      ['session-tasks/task-1', '/session-tasks/task-1', 'tenant-weixin-session-task-detail'],
+    ]
+    for (const [oldPath, newPath, name] of cases) {
+      const canonical = '/t/acme/weixin-agent/push' + newPath
+      expect(router.resolve(canonical).name).toBe(name)
+      await router.push('/t/acme/weixin-marketing/' + oldPath + '?view=details')
+      expect(destinations[destinations.length - 1]).toEqual({ name, path: canonical + '?view=details' })
+    }
   })
 
   it('keeps ai-lead-gen read-only business pages for tenant', () => {

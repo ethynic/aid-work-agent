@@ -13,8 +13,8 @@ domains:
     label: 视频创作
   - id: reports
     label: 工作报表
-  - id: weixin-marketing
-    label: 微信营销
+  - id: weixin-agent
+    label: 微信 Agent
   - id: tenant-management
     label: 企业管理
   - id: ai-lead-gen
@@ -157,34 +157,34 @@ pages:
     domain: reports
     status: planned
 
-  - page_id: weixin-marketing-automations
-    title: 微信营销自动化
+  - page_id: weixin-agent-push
+    title: 微信 Agent 定时推送
     description: 管理微信固定内容自动化任务：触发配置、有序内容包、目标群绑定、试发与发布，以及运行记录逐条核查
-    route: /weixin-marketing/automations
+    route: /weixin-agent/push
     icon: "M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"
-    domain: weixin-marketing
+    domain: weixin-agent
     status: developing
 
-  - page_id: weixin-marketing-run-detail
+  - page_id: weixin-agent-push-run-detail
     title: 运行详情
     description: 查看微信自动化运行的逐条投递状态、效果与证据引用，支持人工结论、人工重试与取消
-    route: /weixin-marketing/runs/:runId
+    route: /weixin-agent/push/runs/:runId
     icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2M12 11v6M9 14h6"
-    domain: weixin-marketing
+    domain: weixin-agent
     status: developing
 
   - page_id: weixin-session-tasks
     title: 会话任务
     description: 配置会话目标与预算、明确授权、查看等待与接管状态
-    route: /weixin-marketing/session-tasks
-    domain: weixin-marketing
+    route: /weixin-agent/push/session-tasks
+    domain: weixin-agent
     status: developing
 
   - page_id: weixin-session-task-detail
     title: 会话任务详情
     description: 查看完成证据、逐条发送账本和显式基线恢复
-    route: /weixin-marketing/session-tasks/:taskId
-    domain: weixin-marketing
+    route: /weixin-agent/push/session-tasks/:taskId
+    domain: weixin-agent
     status: developing
   - page_id: abuse-center
     title: 防滥用中心

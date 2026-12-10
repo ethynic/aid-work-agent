@@ -112,18 +112,23 @@ export const agentRoutes: RouteRecordRaw[] = [
         ]
       },
       {
-        // 微信营销自动化工作台（P3-A2；page_metadata 状态 developing，验收后 published）
-        path: 'weixin-marketing',
-        name: 'tenant-weixin-marketing',
-        component: () => import('@/components/BaseBusinessLayout.vue'),
+        path: 'weixin-agent/push',
+        component: () => import('@/components/weixinConversation/WeixinAgentPush.vue'),
         children: [
-          { path: 'automations', name: 'tenant-weixin-marketing-automations', component: () => import('@/components/weixinMarketing/AutomationList.vue') },
+          { path: '', name: 'tenant-weixin-agent-push', component: () => import('@/components/weixinMarketing/AutomationList.vue') },
+          { path: 'runs/:runId', name: 'tenant-weixin-agent-push-run', component: () => import('@/components/weixinMarketing/RunDetail.vue') },
+          { path: 'event-sources', name: 'tenant-weixin-agent-push-events', component: () => import('@/components/weixinMarketing/EventSourceSettings.vue') },
           { path: 'session-tasks', name: 'tenant-weixin-session-tasks', component: () => import('@/components/sessionTasks/TaskList.vue') },
           { path: 'session-tasks/:taskId', name: 'tenant-weixin-session-task-detail', component: () => import('@/components/sessionTasks/TaskDetail.vue') },
-          { path: 'runs/:runId', name: 'tenant-weixin-marketing-run-detail', component: () => import('@/components/weixinMarketing/RunDetail.vue') },
-          { path: 'event-sources', name: 'tenant-weixin-marketing-event-sources', component: () => import('@/components/weixinMarketing/EventSourceSettings.vue') },
-        ]
+        ],
       },
+      // Keep old bookmarks and confirmation links working through the WeChat Agent workspace.
+      { path: 'weixin-marketing/automations', redirect: { name: 'tenant-weixin-agent-push' } },
+      { path: 'weixin-marketing/runs/:runId', redirect: { name: 'tenant-weixin-agent-push-run' } },
+      { path: 'weixin-marketing/event-sources', redirect: { name: 'tenant-weixin-agent-push-events' } },
+      { path: 'weixin-marketing/session-tasks', redirect: { name: 'tenant-weixin-session-tasks' } },
+      { path: 'weixin-marketing/session-tasks/:taskId', redirect: { name: 'tenant-weixin-session-task-detail' } },
+      { path: 'weixin-marketing', redirect: { name: 'tenant-weixin-agent-push' } },
       {
         // AI获客业务数据页面（只读列表；page_metadata 状态 planned，验收后 published）
         path: 'ai-lead-gen',

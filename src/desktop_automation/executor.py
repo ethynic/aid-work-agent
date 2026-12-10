@@ -368,7 +368,9 @@ def execute_next_delivery(
     adapter = TrustedAdapterRegistry.require(run["scenario_key"])
     ctx = _adapter_ctx(run)
     # target resolve：target handle 只在同一设备/账号及有效版本内使用（身份规则由适配器验证）
-    resolution = adapter.resolve_target(ctx, delivery["target_ref"])
+    resolve_delivery = getattr(adapter, 'resolve_delivery_target', None)
+    resolution = (resolve_delivery(ctx, delivery, run.get('device_id')) if resolve_delivery
+                  else adapter.resolve_target(ctx, delivery['target_ref']))
     if not resolution.ok:
         _abandon_run(run, f"target_unresolved:{resolution.reason}", now)
         return None
@@ -396,6 +398,8 @@ def execute_next_delivery(
         resource_key=resource_key,
         deadline_at=deadline_at,
     )
+
+    arguments.update(resolution.invocation_arguments)
 
     # Only a trusted server adapter can freeze a weaker command-only receipt policy.
     receipt_arguments = getattr(adapter, "invocation_receipt_arguments", None)

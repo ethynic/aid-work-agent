@@ -199,11 +199,11 @@ def insert_batch(cursor, tenant_id, user_id, device_id, selected_groups, start_a
     schedule = schedule or {}
     cursor.execute('''INSERT INTO bs_weixin_agent_batches
         (tenant_id,user_id,device_id,schedule_id,planned_at,retry_batch_id,title,start_at,end_at,
-         groups_json,notification_rule_id,notification_pending)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+         groups_json,notification_rule_id,notification_include_summary,notification_pending)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (tenant_id, user_id, device_id, schedule.get('id'), schedule.get('next_due_at'), retry_batch_id,
          schedule.get('title'), start_at, end_at, Json(group_results), schedule.get('notification_rule_id'),
-         bool(schedule.get('notify'))))
+         bool(schedule.get('notification_include_summary')), bool(schedule.get('notify'))))
     return cursor.fetchone()
 
 
@@ -308,6 +308,20 @@ def get_batch(tenant_id, user_id, batch_id):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         return project_batch(cursor, _load_batch(cursor, tenant_id, user_id, batch_id), clock(cursor))
+
+
+def notification_summary(cursor, message, rule_id):
+    cursor.execute('''SELECT * FROM bs_weixin_agent_batches
+                      WHERE id=%s AND tenant_id=%s AND user_id=%s AND notification_ref=%s
+                        AND notification_rule_id=%s AND notification_include_summary''',
+                   (message['resource_ref']['id'], message['tenant_id'], message['recipient_user_id'],
+                    message['notification_ref'], rule_id))
+    row = cursor.fetchone()
+    if not row:
+        return None
+    batch = project_batch(cursor, row, message['database_now'])
+    return '\n\n'.join(f"{group['name']}\n{group['summary']}" for group in batch['groups']
+                       if group['state'] == 'succeeded' and group.get('summary'))
 
 
 def list_batches(tenant_id, user_id, group_id=None, offset=0):

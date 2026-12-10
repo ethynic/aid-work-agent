@@ -8,6 +8,11 @@
 import type { I18nTextMap } from '@/api/subagent'
 import { getDisplayLocale } from '@/i18n'
 
+/** 新入口已迁到微信 Agent 工作台，旧会话仍使用历史的智能体身份。 */
+export function isLegacyWeixinMarketingAgent(agent: { agent_id: string; subagent_type?: string }): boolean {
+  return agent.agent_id === 'weixin-marketing' || agent.subagent_type === 'weixin-marketing'
+}
+
 /**
  * 按当前 UI locale 取多语言文本。
  * @param text 原字段（zh-CN 基准）

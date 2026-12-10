@@ -2,13 +2,13 @@
   <!-- 自动化列表：keyword/status/trigger_type 过滤 + 分页 + 5s 可见时轮询 + 操作入口 -->
   <div class="page-container p-5">
     <div class="page-content flex-1 flex flex-col min-h-0">
-      <div class="page-toolbar">
-        <div class="page-toolbar-left flex-wrap">
+      <div class="page-toolbar flex-wrap gap-2">
+        <div class="page-toolbar-left min-w-0 flex-wrap">
           <BaseInput
             v-model="keywordInput"
             :placeholder="$t('weixinMarketing.list.searchPlaceholder')"
             size="sm"
-            class="w-64"
+            class="w-64 max-w-full"
             :disabled="loading"
             @keyup.enter="applyFilters"
           />
@@ -25,11 +25,10 @@
             {{ $t('weixinMarketing.list.pollDegraded') }}
           </span>
         </div>
-        <div class="page-toolbar-right">
+        <div class="page-toolbar-right max-w-full flex-wrap gap-2">
           <BaseButton size="sm" intent="secondary" @click="showBindingsModal = true">{{ $t('weixinMarketing.list.navBinding') }}</BaseButton>
           <BaseButton size="sm" intent="secondary" @click="openRunsModal">{{ $t('weixinMarketing.list.navRuns') }}</BaseButton>
           <BaseButton size="sm" intent="secondary" @click="goEventSources">{{ $t('weixinMarketing.list.navEventSources') }}</BaseButton>
-          <BaseButton size="sm" intent="secondary" @click="router.push({ name: 'tenant-weixin-session-tasks' })">{{ $t('weixinMarketing.list.navSessionTasks') }}</BaseButton>
           <BaseButton size="sm" @click="openCreate">{{ $t('weixinMarketing.editor.titleCreate') }}</BaseButton>
         </div>
       </div>
@@ -180,7 +179,7 @@
  *   手动运行（202，成功后可直接跳转运行详情）。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -220,7 +219,6 @@ import {
 
 const LIST_POLL_MS = 5000
 
-const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { t } = useI18n()
@@ -464,7 +462,7 @@ const loadingRuns = ref(false)
 const runsError = ref('')
 
 function goEventSources() {
-  router.push({ name: 'tenant-weixin-marketing-event-sources' })
+  router.push({ name: 'tenant-weixin-agent-push-events' })
 }
 
 function openRunsModal() {
@@ -496,9 +494,7 @@ function goRunDetail(row: RunListItem) {
 
 function goRunId(runId: string) {
   showRunsModal.value = false
-  const match = route.path.match(/^(.*\/weixin-marketing)/)
-  const base = match ? match[1] : '/weixin-marketing'
-  router.push(`${base}/runs/${encodeURIComponent(runId)}`)
+  router.push({ name: 'tenant-weixin-agent-push-run', params: { runId } })
 }
 
 function shortId(value: string): string {

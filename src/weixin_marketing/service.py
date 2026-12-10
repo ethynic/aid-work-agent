@@ -59,10 +59,12 @@ from src.weixin_marketing.constants import (
     AUTOMATION_STATUS_ARCHIVED,
     AUTOMATION_STATUS_DRAFT,
     AUTOMATION_STATUS_PAUSED,
+    PROVIDER_KEY,
     REVISION_STATUS_DRAFT,
     REVISION_STATUS_PUBLISHED,
     REVISION_STATUS_SUPERSEDED,
     SCENARIO_KEY,
+    TEST_TASK_REF_SUFFIX,
 )
 from src.weixin_marketing.models import (
     AutomationCreateInput,
@@ -74,6 +76,8 @@ from src.weixin_marketing.models import (
     parse_blocks,
     parse_trigger,
 )
+
+from src.weixin_marketing.send_target import SendTargetUnavailable, send_target_on
 
 # 自动化状态机：按目标动作限定来源状态（publish 单独走 publish()）
 _PAUSE_FROM = {AUTOMATION_STATUS_ACTIVE}
@@ -155,6 +159,37 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _weixin_capability_view(capabilities: Any) -> Dict[str, Any]:
+    """capabilities_json → weixin provider 可用性视图（与 P1-B Runtime 上报格式对齐）。
+
+    不向 Web 暴露原始 capability payload（local_tools api.py 设计 §0 同口径），
+    只提取 weixin 是否在 providers 数组 / provider_manifests 内。
+    """
+    if not isinstance(capabilities, dict):
+        return {"available": False, "provider_key": None}
+    available = False
+    protocol_version = None
+    providers = capabilities.get("providers")
+    if isinstance(providers, list):
+        for entry in providers:
+            key = entry if isinstance(entry, str) else (
+                entry.get("provider_key") if isinstance(entry, dict) else None
+            )
+            if key == PROVIDER_KEY:
+                available = True
+    manifests = capabilities.get("provider_manifests")
+    if isinstance(manifests, dict):
+        manifest = manifests.get(PROVIDER_KEY)
+        if isinstance(manifest, dict):
+            available = True
+            protocol_version = manifest.get("protocol_version")
+    return {
+        "available": available,
+        "provider_key": PROVIDER_KEY if available else None,
+        "protocol_version": protocol_version,
+    }
+
+
 # ==================== 游标级行访问 ====================
 
 
@@ -198,6 +233,28 @@ def get_revision_row(tenant_id: str, revision_id: str) -> Optional[Dict[str, Any
     with get_db_connection() as conn:
         cursor = conn.cursor()
         return _get_revision_on(cursor, tenant_id, revision_id)
+
+
+def _require_revision_send_capability_on(cursor, tenant_id: str, user_id: str, revision_id: str, blocks=None) -> None:
+    cursor.execute(
+        """
+        SELECT g.*, d.capabilities_json
+        FROM bs_weixin_marketing_revisions r
+        JOIN bs_weixin_marketing_group_bindings g
+          ON g.id = r.group_binding_id AND g.tenant_id = r.tenant_id AND g.user_id = r.user_id
+        JOIN local_tool_devices d
+          ON d.id = g.device_id AND d.tenant_id = g.tenant_id AND d.user_id = g.user_id
+        WHERE r.tenant_id = %s AND r.user_id = %s AND r.id = %s
+        """,
+        (tenant_id, user_id, revision_id),
+    )
+    row = cursor.fetchone()
+    if row:
+        try:
+            send_target_on(cursor, row, row['capabilities_json'],
+                           blocks if blocks is not None else _list_revision_blocks_on(cursor, tenant_id, revision_id))
+        except SendTargetUnavailable as error:
+            raise WeixinValidationError(str(error)) from error
 
 
 def _list_revision_blocks_on(cursor, tenant_id: str, revision_id: str) -> List[Dict[str, Any]]:
@@ -254,7 +311,7 @@ def _insert_weixin_audit_on(
         """,
         (
             tenant_id, user_id,
-            str(automation_id) if automation_id else None,
+            str(automation_id).removesuffix(TEST_TASK_REF_SUFFIX) if automation_id else None,
             str(run_id) if run_id else None,
             action, actor_type, user_id, from_version, to_version,
             Json(details or {}),
@@ -841,6 +898,7 @@ class WeixinMarketingService:
             )
             if not validation.ok:
                 raise WeixinValidationError(f"发布校验失败: {validation.reason}")
+            _require_revision_send_capability_on(cursor, tenant_id, user_id, revision_id, blocks)
             # 冻结指纹复核（存储行与重算不一致即拒绝，防草稿窗口期外被改）
             mismatch = content.verify_stored_blocks_list(blocks)
             if mismatch:
@@ -1234,7 +1292,10 @@ class WeixinMarketingService:
                 scheduled_for=now,
                 authorization_epoch=task_row["authorization_epoch"],
             )
-            if not created:
+            if created:
+                # 只校验新接纳，失败时同事务回滚 occurrence、run 和 outbox。
+                _require_revision_send_capability_on(cursor, tenant_id, user_id, task_row["active_revision_ref"])
+            else:
                 existing = da_occurrences.get_occurrence_by_trigger_key_on(
                     cursor, tenant_id, SCENARIO_KEY, str(automation_id), trigger_key
                 )
@@ -1475,7 +1536,7 @@ class WeixinMarketingService:
             raise NotFoundError("run 不存在")
         adapter = _adapter()
         ctx = _adapter_ctx(tenant_id, user_id, run["task_ref"], run["revision_ref"])
-        resolution = adapter.resolve_target(ctx, str(delivery_pre.get("target_ref") or ""))
+        resolution = adapter.resolve_delivery_target(ctx, delivery_pre, run.get('device_id'))
         if not resolution.ok:
             raise ConflictError(f"目标不可解析: {resolution.reason}")
         request_id = str(uuid.uuid4())
@@ -1623,6 +1684,7 @@ class WeixinMarketingService:
                     resource_key=derive_resource_key(str(run.get("device_id") or "")),
                     deadline_at=deadline_at,
                 )
+                arguments.update(resolution.invocation_arguments)
                 candidate = LocalInvocationService().enqueue(
                     tenant_id=tenant_id,
                     user_id=user_id,

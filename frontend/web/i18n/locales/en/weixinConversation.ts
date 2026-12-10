@@ -178,7 +178,10 @@ export default {
     ruleLabel: 'Notification rule',
     rulePlaceholder: 'Select an available rule',
     noRules: 'No group robot rules for scheduled tasks yet.',
-    notifyNote: 'The notification contains only the schedule name, run status, and result link.',
+    notifyNote: 'The notification contains the schedule name, run status, and result link.',
+    notifyWithSummary: 'Includes AI summary',
+    notifyShareSummary: 'Share the AI summary with the robot’s group',
+    notifyShareSummaryNote: 'Group members can read the summary. Long summaries are excerpted. Sign in through the result link to read the full summary.',
     save: 'Save schedule',
     channel: {
       wecom_bot: 'WeCom',

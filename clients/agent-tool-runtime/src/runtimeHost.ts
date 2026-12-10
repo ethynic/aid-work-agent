@@ -1,6 +1,6 @@
 import { recoveryObservation } from './recoveryObservation.js'
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { ApiClient, ApiError, NetworkError } from './apiClient.js'
 import { registrationBlocksExecution } from './connectionRegistration.js'
 import {
@@ -48,6 +48,7 @@ import { resumeConnectionRecovery, recoverManagementRepairExecution } from './co
 import { connectionFailure } from './connectionDiagnosis.js'
 import { recordFreshConnectionEpoch } from './connectionRecoveryResources.js'
 import { getProviderManifest, assembleStoreManifests, setManifestOverride, weixinV2Manifest } from './providers.js'
+import { weixinMarketingProviderCall } from './weixinMarketingBridge.js'
 
 function providerEnvironment(): Record<string, string> {
   const env: Record<string, string> = {}
@@ -389,6 +390,7 @@ export class LegacyExecution implements HostAdapter {
     }
     // Keep legacy WeCom credentials for already delivered plugins; new plugins use pairing.
     const pairedEnv = { AIDWORK_RUNTIME_SERVER: server, AIDWORK_RUNTIME_DEVICE_TOKEN: token }
+    const marketingBridgeKey = storeManifests.weixin?.protocol_version === 2 ? randomBytes(32).toString('hex') : undefined
     const providers = new ProviderSet(entries, { nodeExecutable: this.nodeExecutable, baseEnv: providerEnvironment(),
       ...(this.supervision.enabled ? { prepareLaunch: (entry: string) => this.supervision.prepareLaunch(entry) } : {}),
       verifyProvider: async (key, entry, atLaunch) => {
@@ -398,6 +400,7 @@ export class LegacyExecution implements HostAdapter {
       providerEnv: { wecom: { ...wecomLegacyEnv, ...pairedEnv }, 'boss-recruiting': pairedEnv,
         ...(storeManifests.weixin ? { weixin: {
           AID_WEIXIN_SERVER_URL: server,
+          ...(marketingBridgeKey ? { AID_WEIXIN_MARKETING_BRIDGE_KEY: marketingBridgeKey } : {}),
           ...(storeManifests.weixin.tools.includes('weixin_friend_add') ? pairedEnv : {}),
         } } : {}) } })
     this.providers = providers
@@ -454,6 +457,7 @@ export class LegacyExecution implements HostAdapter {
       runnerDeps: {
         providers,
         manifests: storeManifests,
+        prepareProviderCall: weixinMarketingProviderCall(api, marketingBridgeKey),
         beforeProviderCall: async (inv) => {
           const provider = inv.provider ?? 'boss-recruiting'
           if (provider === 'boss-recruiting' && inv.tool_name !== 'boss_recovery_probe'

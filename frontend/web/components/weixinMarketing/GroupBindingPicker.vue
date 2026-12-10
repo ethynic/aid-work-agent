@@ -140,22 +140,13 @@
           </div>
         </template>
 
-        <!-- 创建绑定表单 -->
-        <div v-if="selectedCandidate" class="rounded-lg bg-canvas border border-default p-3 space-y-2">
-          <div class="text-sm text-default">
+        <div v-if="selectedCandidate" class="flex flex-wrap items-center gap-3 rounded-lg border border-default bg-canvas p-3">
+          <div class="min-w-0 break-words text-sm text-default">
             {{ $t('weixinMarketing.binding.selectedGroup') }}<span class="font-medium">{{ selectedCandidate.title }}</span>
           </div>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="form-label">{{ $t('weixinMarketing.binding.bindingLabel') }} <span class="form-required">*</span></label>
-              <BaseInput v-model="bindingLabel" :placeholder="$t('weixinMarketing.binding.labelPlaceholder')" :disabled="creating" />
-            </div>
-            <div class="flex items-end">
-              <BaseButton :disabled="!canCreateBinding || creating" @click="handleCreateBinding">
-                {{ creating ? $t('weixinMarketing.binding.creating') : $t('weixinMarketing.binding.createBtn') }}
-              </BaseButton>
-            </div>
-          </div>
+          <BaseButton :disabled="!canCreateBinding || creating" @click="handleCreateBinding">
+            {{ creating ? $t('weixinMarketing.binding.creating') : $t('weixinMarketing.binding.createBtn') }}
+          </BaseButton>
         </div>
       </section>
     </div>
@@ -353,16 +344,14 @@ const candidateColumns = computed(() => [
 
 // ---------- 创建绑定 ----------
 const selectedCandidate = ref<GroupSearchCandidate | null>(null)
-const bindingLabel = ref('')
 const creating = ref(false)
 
 const canCreateBinding = computed(
-  () => !!selectedCandidate.value && bindingLabel.value.trim().length > 0 && !!selectedDeviceId.value,
+  () => Boolean(selectedCandidate.value?.title.trim() && selectedDeviceId.value),
 )
 
 function selectCandidate(candidate: GroupSearchCandidate) {
   selectedCandidate.value = candidate
-  bindingLabel.value = String(candidate.title || '')
 }
 
 async function handleCreateBinding() {
@@ -371,13 +360,12 @@ async function handleCreateBinding() {
   try {
     const res = await createGroupBinding({
       device_id: selectedDeviceId.value,
-      label: bindingLabel.value.trim(),
+      label: selectedCandidate.value.title,
       target_ref: selectedCandidate.value.target_ref,
       search_id: String((searchDetailId.value)),
     })
     toast.success(t('weixinMarketing.binding.toast.created'))
     selectedCandidate.value = null
-    bindingLabel.value = ''
     await loadBindings()
     // 创建后立即引导核验
     await handleVerifyById(res.binding_id)

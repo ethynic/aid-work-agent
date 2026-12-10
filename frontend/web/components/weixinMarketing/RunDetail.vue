@@ -348,7 +348,7 @@ function shortId(value: string): string {
 }
 
 function goBack() {
-  router.back()
+  router.push({ name: 'tenant-weixin-agent-push' })
 }
 
 // ---------- 取消运行 ----------

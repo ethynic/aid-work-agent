@@ -12,6 +12,8 @@
 import { z } from 'zod'
 import { dailySummaryShape } from '../operations/groupDailySummary.js'
 import { rangeSummaryShape } from '../operations/groupRangeSummary.js'
+import { marketingVerifyGroupShape } from '../operations/marketingVerifyGroup.js'
+import { marketingMessageSendShape } from '../operations/marketingMessageSend.js'
 
 export interface WeixinToolDef {
   name: string
@@ -134,5 +136,17 @@ TOOL_DEFS.push({
   description: '连接中心专用。按单个手机号或微信号提交好友申请，回执报告已确认的微信操作结果。',
   zodShape: { identifier: z.string().min(1).max(64), verify_message: z.string().min(1).optional() },
   annotations: { title: '提交微信好友申请', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+})
+TOOL_DEFS.push({
+  name: 'weixin_marketing_verify_group', title: '核验定时推送微信群',
+  description: '微信定时推送专用。原生核对当前账号和唯一精确匹配的群聊，返回目标及本机生成的账号指纹。',
+  zodShape: marketingVerifyGroupShape,
+  annotations: { title: '核验定时推送微信群', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+})
+TOOL_DEFS.push({
+  name: 'weixin_message_send_v2', title: '执行微信定时推送',
+  description: 'Runtime 专用。凭本机签名执行上下文核对微信账号、群聊和正文，再提交一条已授权消息。',
+  zodShape: marketingMessageSendShape,
+  annotations: { title: '执行微信定时推送', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 })
 export const TOOL_NAMES = TOOL_DEFS.map((t) => t.name)

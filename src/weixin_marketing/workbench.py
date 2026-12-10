@@ -60,6 +60,7 @@ from src.desktop_automation.executor import (
     derive_resource_key,
 )
 from src.local_tools import repository as lt_repository
+from src.local_tools.catalog import declared_tools_for_device
 from src.local_tools.security import sha256_hex
 from src.local_tools.service import LocalInvocationService
 from src.weixin_marketing import content
@@ -87,6 +88,7 @@ from src.weixin_marketing.constants import (
     SCENARIO_KEY,
     TEST_TASK_REF_SUFFIX,
     TOOL_WEIXIN_CHAT_SEARCH,
+    TOOL_WEIXIN_MARKETING_VERIFY_GROUP,
     TOOL_WEIXIN_PROBE,
 )
 from src.weixin_marketing.models import (
@@ -94,6 +96,7 @@ from src.weixin_marketing.models import (
     GroupSearchCreateInput,
     TestSendInput,
 )
+from src.weixin_marketing.send_target import SendTargetUnavailable, send_target_on
 from src.weixin_marketing.service import (
     ConflictError,
     NotFoundError,
@@ -108,6 +111,7 @@ from src.weixin_marketing.service import (
     _get_revision_on,
     _insert_weixin_audit_on,
     _list_revision_blocks_on,
+    _weixin_capability_view,
     utcnow,
 )
 
@@ -124,6 +128,7 @@ READ_OP_DEADLINE_SECONDS = 300
 READ_OP_RETRY_MAX_ATTEMPTS = 5
 # 搜索结果候选条数上限（§6.1 完整候选集合 + 明确截断标志由设备侧回传）
 SEARCH_RESULT_LIMIT = 50
+SIGNED_SEARCH_RESULT_LIMIT = 20
 # 试发 run 的租约/存活窗口：覆盖操作截止 + 余量，超时由 runs_reclaim 收敛
 TEST_RUN_LEASE_SECONDS = DEFAULT_OPERATION_DEADLINE_SECONDS + 300
 
@@ -150,11 +155,20 @@ def _result_data(invocation: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _candidate_items(invocation: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """搜索回包候选（设备侧回传，服务端只透传并规整 target_ref 为字符串）"""
+    """将签名插件候选映射为工作台的 title，并保留旧搜索回执格式。"""
     items = _result_data(invocation).get("items")
     if not isinstance(items, list):
         return []
-    return [dict(item) for item in items if isinstance(item, dict)]
+    candidates = [dict(item) for item in items if isinstance(item, dict)]
+    # 用入队时的参数识别回执契约，设备此后可能升级或换回旧直配。
+    if (invocation.get("arguments_json") or {}).get("type") == "group":
+        return [
+            {**item, "title": item["label"]} for item in candidates
+            if item.get("kind") == "group" and isinstance(item.get("label"), str)
+            and item["label"].strip() and isinstance(item.get("target_ref"), str)
+            and item["target_ref"]
+        ]
+    return candidates
 
 
 def _candidates_incomplete_reason(
@@ -188,37 +202,6 @@ def _normalize_title(value: Any) -> str:
     不做任何剥离，宁可 0 命中走可重试失败，不做模糊匹配。
     """
     return str(value or "").strip()
-
-
-def _weixin_capability_view(capabilities: Any) -> Dict[str, Any]:
-    """capabilities_json → weixin provider 可用性视图（与 P1-B Runtime 上报格式对齐）。
-
-    不向 Web 暴露原始 capability payload（local_tools api.py 设计 §0 同口径），
-    只提取 weixin 是否在 providers 数组 / provider_manifests 内。
-    """
-    if not isinstance(capabilities, dict):
-        return {"available": False, "provider_key": None}
-    available = False
-    protocol_version = None
-    providers = capabilities.get("providers")
-    if isinstance(providers, list):
-        for entry in providers:
-            key = entry if isinstance(entry, str) else (
-                entry.get("provider_key") if isinstance(entry, dict) else None
-            )
-            if key == PROVIDER_KEY:
-                available = True
-    manifests = capabilities.get("provider_manifests")
-    if isinstance(manifests, dict):
-        manifest = manifests.get(PROVIDER_KEY)
-        if isinstance(manifest, dict):
-            available = True
-            protocol_version = manifest.get("protocol_version")
-    return {
-        "available": available,
-        "provider_key": PROVIDER_KEY if available else None,
-        "protocol_version": protocol_version,
-    }
 
 
 def _load_device_on(cursor, tenant_id: str, user_id: str, device_id: str) -> Optional[Dict[str, Any]]:
@@ -402,11 +385,16 @@ class WeixinWorkbenchService:
             device = _load_device_on(cursor, tenant_id, user_id, device_id)
             if device is None or device.get("status") != "active":
                 raise WeixinValidationError("群绑定关联的设备不存在或已撤销")
+            try:
+                signed_target = send_target_on(cursor, binding, device.get('capabilities_json'), [block])
+            except SendTargetUnavailable as error:
+                raise WeixinValidationError(str(error)) from error
 
         ctx = AdapterContext(
             tenant_id=tenant_id, user_id=user_id, scenario_key=SCENARIO_KEY,
             task_ref=test_task_ref, revision_ref=revision_id,
         )
+        payload_ref = content.build_payload_ref(revision_id, int(payload.block_position))
         resolution = adapter.resolve_target(ctx, str(payload.group_binding_id))
         if not resolution.ok:
             raise ConflictError(f"试发目标不可解析: {resolution.reason}")
@@ -467,7 +455,7 @@ class WeixinWorkbenchService:
                 "target_ref": str(payload.group_binding_id),
                 "target_handle": None,  # 执行期 resolve_target 现签（已预检通过）
                 "target_version": None,
-                "payload_ref": content.build_payload_ref(revision_id, int(payload.block_position)),
+                "payload_ref": payload_ref,
                 "payload_hash": block.get("payload_hash"),
             }
             delivery_ids = da_deliveries.insert_deliveries(cursor, run_row, [op])
@@ -500,6 +488,8 @@ class WeixinWorkbenchService:
             resource_key=derive_resource_key(device_id),
             deadline_at=deadline_at,
         )
+        if signed_target:
+            arguments['marketing_target'] = {**signed_target, 'kind': block['kind']}
         invocation = LocalInvocationService().enqueue(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -669,17 +659,23 @@ class WeixinWorkbenchService:
         now = _aware(now or utcnow())
         device = _require_active_device(tenant_id, user_id, payload.device_id)
         device_id = str(device["id"])
-        request_id = str(_uuid.uuid4())
+        declared = declared_tools_for_device(device.get("capabilities_json")) or {}
+        if PROVIDER_KEY in declared:
+            if TOOL_WEIXIN_CHAT_SEARCH not in declared[PROVIDER_KEY]:
+                raise WeixinValidationError("所选设备的微信插件不支持群搜索")
+            arguments = {"query": payload.keyword, "type": "group", "limit": SIGNED_SEARCH_RESULT_LIMIT}
+        else:
+            arguments = {
+                "keyword": payload.keyword,
+                "request_id": str(_uuid.uuid4()),
+                "limit": SEARCH_RESULT_LIMIT,
+            }
         invocation = _enqueue_read_op(
             tenant_id=tenant_id,
             user_id=user_id,
             device_id=device_id,
             tool_name=TOOL_WEIXIN_CHAT_SEARCH,
-            arguments={
-                "keyword": payload.keyword,
-                "request_id": request_id,
-                "limit": SEARCH_RESULT_LIMIT,
-            },
+            arguments=arguments,
             business_kind=BUSINESS_KIND_GROUP_SEARCH,
             business_ref={"device_id": device_id},
             dedupe_key=f"group-search:{dedupe_seed}",
@@ -725,7 +721,12 @@ class WeixinWorkbenchService:
         if state == "succeeded":
             data = _result_data(invocation)
             result["items"] = _candidate_items(invocation)
-            result["truncated"] = bool(data.get("truncated"))
+            arguments = invocation.get("arguments_json") or {}
+            result["truncated"] = bool(data.get("truncated")) or (
+                arguments.get("type") == "group"
+                and isinstance(data.get("items"), list)
+                and len(data["items"]) >= SIGNED_SEARCH_RESULT_LIMIT
+            )
         elif state in lt_repository.TERMINAL_STATES:
             result["error_code"] = invocation.get("error_code") or state
             result["error_message"] = invocation.get("error_message")
@@ -753,9 +754,15 @@ class WeixinWorkbenchService:
             raise WeixinValidationError("搜索未成功完成，不能从候选创建绑定")
         if str(search.get("device_id") or "") != payload.device_id:
             raise WeixinValidationError("候选不属于指定设备的搜索结果")
-        items = _candidate_items(search)
-        if not any(str(i.get("target_ref") or "") == payload.target_ref for i in items):
-            raise WeixinValidationError("target_ref 不在该搜索的候选集合中")
+        target_names = {
+            item["title"] for item in _candidate_items(search)
+            if item.get("target_ref") == payload.target_ref and isinstance(item.get("title"), str)
+        }
+        if len(target_names) != 1:
+            raise WeixinValidationError("搜索结果中无法确认所选群聊，请重新选择")
+        target_name = next(iter(target_names))
+        if not target_name.strip() or _normalize_title(target_name) != _normalize_title(payload.label):
+            raise WeixinValidationError("绑定群名必须与所选搜索结果一致")
         device = _require_active_device(tenant_id, user_id, payload.device_id)
         account_binding_id: Optional[str] = None
         if payload.account_binding_id:
@@ -786,7 +793,7 @@ class WeixinWorkbenchService:
                 """,
                 (
                     binding_id, tenant_id, user_id, str(device["id"]), account_binding_id,
-                    payload.label, GROUP_BINDING_STATE_PENDING,
+                    target_name, GROUP_BINDING_STATE_PENDING,
                 ),
             )
             row = cursor.fetchone()
@@ -804,7 +811,7 @@ class WeixinWorkbenchService:
                 "state": GROUP_BINDING_STATE_PENDING,
                 "device_id": str(device["id"]),
                 "account_binding_id": account_binding_id,
-                "label": payload.label,
+                "label": target_name,
                 "target_ref": payload.target_ref,
                 "search_id": payload.search_id,
                 "created_at": row["created_at"],
@@ -871,9 +878,8 @@ class WeixinWorkbenchService:
         状态机：pending（=pending_verification）→ complete（唯一精确命中，=verified）/
         rejected（同名多命中，候选冲突终态）；设备离线/工具失败/超时/零精确命中 →
         抛 VerifyFailedError（绑定保持 pending，可重试）——不在服务端伪造通过。
-        P3 复审 P1-2：唯一性判定前先过候选集合完整性门槛（§6.1 完整候选集合/明确
-        截断标志）——显式 truncated/complete 标志按标志，无标志且条数 ≥ 请求 limit
-        视为可能截断；不完整时不判 complete/rejected，保持 pending 可重试。
+        签名插件使用专用原生核验，不把视觉搜索列表当身份依据。旧直配沿用原有
+        完整性标志与候选上限规则，不完整时保持 pending，可重试。
         证据引用 identity_evidence_ref = weixin-bind-evidence:<verify 搜索 invocation id>。
         """
         now = _aware(now or utcnow())
@@ -890,17 +896,26 @@ class WeixinWorkbenchService:
         device = _require_active_device(tenant_id, user_id, device_id)
 
         keyword = str(binding.get("label") or "")
-        invocation = _enqueue_read_op(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            device_id=str(device["id"]),
-            tool_name=TOOL_WEIXIN_CHAT_SEARCH,
-            arguments={
+        declared = declared_tools_for_device(device.get("capabilities_json")) or {}
+        if PROVIDER_KEY in declared:
+            if TOOL_WEIXIN_MARKETING_VERIFY_GROUP not in declared[PROVIDER_KEY]:
+                raise VerifyFailedError("请更新微信插件以核验群聊，绑定保持待核验")
+            tool_name = TOOL_WEIXIN_MARKETING_VERIFY_GROUP
+            arguments = {"target_name": keyword}
+        else:
+            tool_name = TOOL_WEIXIN_CHAT_SEARCH
+            arguments = {
                 "keyword": keyword,
                 "request_id": str(_uuid.uuid4()),
                 "limit": SEARCH_RESULT_LIMIT,
                 "purpose": "binding_verify",
-            },
+            }
+        invocation = _enqueue_read_op(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            device_id=str(device["id"]),
+            tool_name=tool_name,
+            arguments=arguments,
             business_kind=BUSINESS_KIND_BINDING_VERIFY,
             business_ref={"binding_id": str(binding["id"]), "device_id": str(device["id"])},
             dedupe_key=f"binding-verify:{dedupe_seed}",
@@ -917,19 +932,23 @@ class WeixinWorkbenchService:
                 f"核验工具执行失败（{final.get('error_code') or state}），绑定保持待核验，可重试"
             )
         data = _result_data(final)
-        items = _candidate_items(final)
-        # P1-2 完整性门槛：候选集合不完整/可能截断时禁止唯一性判定（同名或依据
-        # 变化即阻断——§6.1），绑定保持 pending
-        incomplete_reason = _candidates_incomplete_reason(data, items)
-        if incomplete_reason:
-            raise VerifyFailedError(f"{incomplete_reason}，绑定保持待核验，可重试")
-        exact = [i for i in items if _normalize_title(i.get("title")) == _normalize_title(keyword)]
+        # 核验使用实际入队的工具，保留同幂等键的在途兼容。
+        if invocation["tool_name"] == TOOL_WEIXIN_MARKETING_VERIFY_GROUP:
+            if data.get("target_name") != keyword or data.get("target_type") != "group":
+                raise VerifyFailedError("原生核验回执与所选群聊不一致，绑定保持待核验，可重试")
+            exact_matches = 1
+        else:
+            items = _candidate_items(final)
+            incomplete_reason = _candidates_incomplete_reason(data, items)
+            if incomplete_reason:
+                raise VerifyFailedError(f"{incomplete_reason}，绑定保持待核验，可重试")
+            exact_matches = sum(_normalize_title(item.get("title")) == _normalize_title(keyword) for item in items)
         evidence_ref = f"{BINDING_EVIDENCE_NAMESPACE}:{invocation_id}"
-        if not exact:
+        if not exact_matches:
             raise VerifyFailedError(
                 "搜索结果中无标题精确一致的群（0 命中），绑定保持待核验，可重试"
             )
-        if len(exact) > 1:
+        if exact_matches > 1:
             new_state = "rejected"
             outcome = "rejected"
             reason = "candidate_conflict"
@@ -961,7 +980,7 @@ class WeixinWorkbenchService:
                     "binding_id": str(binding["id"]),
                     "verify_invocation_id": invocation_id,
                     "identity_evidence_ref": evidence_ref,
-                    "exact_matches": len(exact),
+                    "exact_matches": exact_matches,
                     "reason": reason,
                 },
             )
@@ -972,7 +991,7 @@ class WeixinWorkbenchService:
                 "reason": reason,
                 "verify_search_id": invocation_id,
                 "identity_evidence_ref": evidence_ref,
-                "exact_matches": len(exact),
+                "exact_matches": exact_matches,
                 "verified_at": row["verified_at"],
             }
             if idempotency is not None:
@@ -980,7 +999,7 @@ class WeixinWorkbenchService:
             conn.commit()
         logger.info(
             f"后端日志：weixin_marketing 绑定核验 tenant={tenant_id} binding={binding['id']} "
-            f"result={outcome} exact={len(exact)} evidence={invocation_id}"
+            f"result={outcome} exact={exact_matches} evidence={invocation_id}"
         )
         return result
 

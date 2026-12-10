@@ -51,6 +51,7 @@ async function mountPage() {
     routes: [
       { path: '/t/:tenant_id/weixin-agent', component: emptyPage },
       { path: '/t/:tenant_id/local-tools', name: 'tenant-local-tools', component: emptyPage },
+      { path: '/t/:tenant_id/weixin-agent/push', name: 'tenant-weixin-agent-push', component: emptyPage },
     ],
   })
   await router.push('/t/test/weixin-agent')

@@ -192,7 +192,7 @@ export function providerKeyOfPlugin(pluginId: string): string {
  *   不声明的工具不进受信面）；排除仅供本机读取微信消息的保留工具名。
  *   store 门禁已保证到达此处的清单带有效声明（声明名 ⊆ 清单 tools、无重复）。
  * - write_tools = 声明工具的 annotations.readOnlyHint !== true（缺省按写，保守）
- * - protocol_version=1 / shared_lock_capable=false / execution_target=local_required（验签已固定）
+ * - 微信签名发送桥使用 v2 与共享锁，其它签名声明沿用 v1
  */
 export function deriveProviderManifest(manifest: RuntimeManifest): ProviderManifest {
   const provider_id = String(manifest.provider_id ?? '')
@@ -206,15 +206,31 @@ export function deriveProviderManifest(manifest: RuntimeManifest): ProviderManif
     .filter((def): def is { name: string; annotations?: { readOnlyHint?: unknown } } => typeof def?.name === 'string' && def.name !== '')
     .map(def => [def.name, def.annotations?.readOnlyHint] as const))
   const write_tools = new Set(names.filter(name => readOnlyHints.get(name) !== true))
+  const marketingSend = key === 'weixin' && write_tools.has('weixin_message_send_v2')
+    && !(declaration!.tools as { name?: unknown; parallel?: unknown }[])
+      .some(tool => tool?.name === 'weixin_message_send_v2' && tool.parallel === true)
+    && manifest.tools.some(hasWeixinMarketingSendSchema)
   return {
     provider_key: key,
     provider_id,
     tools: names,
     execution_target: 'local_required',
-    protocol_version: 1,
-    shared_lock_capable: false,
+    protocol_version: marketingSend ? 2 : 1,
+    shared_lock_capable: marketingSend,
     write_tools,
   }
+}
+
+function hasWeixinMarketingSendSchema(definition: unknown): boolean {
+  const tool = definition as { name?: unknown; inputSchema?: Record<string, unknown> } | null
+  if (tool?.name !== 'weixin_message_send_v2') return false
+  const schema = tool.inputSchema
+  if (schema?.type !== 'object' || schema.additionalProperties !== false) return false
+  const required = schema.required
+  const properties = schema.properties as Record<string, { type?: unknown } | undefined> | undefined
+  return Array.isArray(required) && required.length === 2 && required.includes('context') && required.includes('signature')
+    && Boolean(properties && Object.keys(properties).length === 2
+      && properties.context?.type === 'string' && properties.signature?.type === 'string')
 }
 
 /** PluginStore 启动装配输入：启用且带有效调度声明的已验签插件 */

@@ -7,6 +7,8 @@
   真实证据存在性校验属可插拔校验器接口（R43），结构性通过不等于真实验证。
 """
 
+from src.local_tools.catalog import WEIXIN_MARKETING_VERIFY_GROUP as TOOL_WEIXIN_MARKETING_VERIFY_GROUP
+
 # ==================== 场景与操作 ====================
 
 SCENARIO_KEY = "weixin.fixed_content.v1"

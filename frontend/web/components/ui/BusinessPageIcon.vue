@@ -85,9 +85,9 @@ const ROUTE_RULES: Array<{ prefixes: string[]; path: string }> = [
   { prefixes: ['/customer-followup/sales-reps'], path: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21v-1a6 6 0 016-6h4a6 6 0 016 6v1M16 4l2 2 4-4' },
 
   // 微信营销（运行详情在自动化之前，避免前缀误命中）
-  { prefixes: ['/weixin-marketing/runs/', '/weixin-marketing/session-tasks/'], path: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2M12 11v6M9 14h6' },
-  { prefixes: ['/weixin-marketing/session-tasks'], path: 'M21 11a8 8 0 01-8 8H7l-4 3v-7a8 8 0 118-12h2a8 8 0 018 8zM8 9h8M8 13h5' },
-  { prefixes: ['/weixin-marketing'], path: 'M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z' },
+  { prefixes: ['/weixin-agent/push/runs/', '/weixin-agent/push/session-tasks/'], path: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2M12 11v6M9 14h6' },
+  { prefixes: ['/weixin-agent/push/session-tasks'], path: 'M21 11a8 8 0 01-8 8H7l-4 3v-7a8 8 0 118-12h2a8 8 0 018 8zM8 9h8M8 13h5' },
+  { prefixes: ['/weixin-agent/push'], path: 'M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z' },
 ]
 
 // title 关键字 → SVG path 映射（兜底：覆盖 router 未注册的 route 与未登记 route 规则的页面；

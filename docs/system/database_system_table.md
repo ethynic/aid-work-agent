@@ -775,6 +775,10 @@ run + pending items，worker 按租户串行领取（事务内 queued→running�
 
 新部署在 `deploy/init-postgres.sql`，现有环境由 `deploy/db_update.yaml` 增量块幂等添加（除主键外无 `NOT NULL`，无外键）。
 
+### 11.12 微信定时总结群机器人直推（2026-12-10）
+
+`bs_weixin_agent_schedules.notification_include_summary` 记录用户是否授权将 AI 摘要发送给所选规则的群机器人。`bs_weixin_agent_batches.notification_include_summary` 冻结每次执行的选项，两列均默认 `FALSE`。群机器人仅按该租户与用户的批次结果读取摘要。全量初始化和存量增量迁移分别登记在 `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`。
+
 ## 12. 核心表关系图
 
 ```

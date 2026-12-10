@@ -211,7 +211,18 @@ public static class WeixinProbeWin32 {
 $entry = [ScriptBlock]::Create($ast.EndBlock.Statements[-1].Extent.Text)
 function Throw-DriverError($Code, $Message) { throw $Code }
 function Invoke-DriverMain($MutexName, $Body) { & $Body }
-function Open-WeixinNativeSearchTarget($TargetName, $TargetType) { return @{Handle=1; ProcessId=42; Title=$TargetName} }
+function Open-WeixinNativeSearchTarget($TargetName, $TargetType, [switch]$VerifyGroupCandidate) {
+    if ($script:mode -like 'marketing*' -and ($TargetType -cne 'group' -or -not $VerifyGroupCandidate)) {
+        throw 'marketing must resolve a unique native group'
+    }
+    return @{Handle=1; ProcessId=42; Title=$TargetName}
+}
+function Get-WeixinMarketingAccountFingerprint($Session) {
+    $script:accountChecks++
+    if ($Session.Title -cne 'fixture') { throw 'account check is not tied to selected session' }
+    if ($script:mode -eq 'marketingWrongAccount') { return 'b' * 64 }
+    return 'a' * 64
+}
 function Find-WeixinSendComposerPoint($Session, $Composer, $NativeView) { return @{ScreenX=5;ScreenY=5} }
 function Send-WeixinPostMessageClick($Hwnd, $ScreenX, $ScreenY) {}
 function Start-Sleep($Milliseconds) {}
@@ -350,7 +361,8 @@ $cases=@(
     'partialDelayedChord','partialCtrlOnly','partialLostFocus','partialForeignChord','partialTakenChord','clipboardReleaseBusy',
     'transientCaptureFailure','exhaustedCaptureFailure','hardCaptureFailure',
     'clipboardUnknownReleaseBusy','clipboardPrecommitReleaseBusy','clipboardTemporarilyBusy',
-    'clipboardTakenAfterEnter','clipboardReleaseThrows'
+    'clipboardTakenAfterEnter','clipboardReleaseThrows',
+    'marketingSent','marketingWrongAccount','marketingExpired'
 )
 foreach ($case in $cases) {
     $script:mode=$case
@@ -373,7 +385,15 @@ foreach ($case in $cases) {
     $script:captures=0
     $script:erases=0
     $script:postReads=0
-    [Console]::SetIn([IO.StringReader]::new('{"target_name":"fixture","target_type":"friend","text":"fixture text"}'))
+    $script:accountChecks = 0
+    $request = @{ target_name = 'fixture'; target_type = 'friend'; text = 'fixture text' }
+    if ($case -like 'marketing*') {
+        $request.account_fingerprint = 'a' * 64
+        $request.expires_at_ms = if ($case -eq 'marketingExpired') { 1 } else {
+            [DateTimeOffset]::UtcNow.AddSeconds(30).ToUnixTimeMilliseconds()
+        }
+    }
+    [Console]::SetIn([IO.StringReader]::new((ConvertTo-Json -InputObject $request -Compress)))
     $code='OK'
     try {
         $receipt = & $entry
@@ -384,6 +404,7 @@ foreach ($case in $cases) {
         erases=$script:erases;draft=$script:typed;postReads=$script:postReads
         clipboardLeft=$script:clipboard;privateWrites=$script:privateWrites;cleanups=$script:cleanups
         cleanupEnter=$script:cleanupEnter;cleanupReads=$script:cleanupReads;stderr=$log.ToString().Trim()
+        accountChecks=$script:accountChecks
     }
 }
 ConvertTo-Json $result -Compress
@@ -434,6 +455,16 @@ test('the send entry verifies paste and one safe recovery, then polls for a rece
   assert.equal(cases.receiptMissingList.postReads, 2)
 })
 
+
+test('marketing send verifies the account in the selected group before writing any draft', { skip: process.platform !== 'win32' }, () => {
+  const cases = sendCases()
+  const sent = cases.marketingSent
+  assert.deepEqual([sent.code, sent.enter, sent.accountChecks], ['OK', 1, 1])
+  const mismatch = cases.marketingWrongAccount
+  assert.deepEqual([mismatch.code, mismatch.enter, mismatch.accountChecks, mismatch.paste], ['BLOCKED', 0, 1, 0])
+  const expired = cases.marketingExpired
+  assert.deepEqual([expired.code, expired.enter, expired.accountChecks, expired.paste], ['BLOCKED', 0, 0, 0])
+})
 
 test('the send entry releases private clipboard text and preserves another clipboard owner', { skip: process.platform !== 'win32' }, () => {
   const cases = sendCases()

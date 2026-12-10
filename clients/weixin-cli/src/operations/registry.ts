@@ -14,6 +14,8 @@ import { createWeixinChatLatestOperation } from './chatLatest.js'
 import { createWeixinGroupDailySummaryOperation } from './groupDailySummary.js'
 import { createWeixinGroupRangeSummaryOperation } from './groupRangeSummary.js'
 import { createWeixinFriendAddOperation } from './friendAdd.js'
+import { createWeixinMarketingVerifyGroupOperation } from './marketingVerifyGroup.js'
+import { createWeixinMarketingMessageSendOperation } from './marketingMessageSend.js'
 import type { WeixinOperation } from './types.js'
 
 export interface OperationEntry {
@@ -46,6 +48,8 @@ export const OPERATIONS: Record<string, OperationEntry> = {
     },
     cli: { write: true },
   },
+  weixin_marketing_verify_group: { operation: createWeixinMarketingVerifyGroupOperation(), cli: { write: false } },
+  weixin_message_send_v2: { operation: createWeixinMarketingMessageSendOperation(), cli: { write: true } },
 }
 
 export const OPERATION_NAMES = Object.keys(OPERATIONS)

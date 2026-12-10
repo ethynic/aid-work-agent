@@ -36,6 +36,21 @@ function mountHeader(props: Record<string, unknown>) {
 }
 
 describe('AppHeader sessionAgentLabel', () => {
+  it('已迁移的微信营销会话保留原标题，且切换菜单不再提供旧入口', async () => {
+    const wrapper = mountHeader({
+      currentSubagentId: 'old-marketing-instance',
+      availableSubagents: [
+        ...agents,
+        { agent_id: 'weixin-marketing', name: '旧微信营销入口' },
+        { agent_id: 'weixin-copy', subagent_type: 'weixin-marketing', instance_id: 'old-marketing-instance', name: '历史微信运营' },
+      ],
+    })
+    await wrapper.get('button[title="历史微信运营"]').trigger('click')
+    expect(wrapper.text()).toContain('数据分析专家')
+    expect(wrapper.find('span[title="历史微信运营"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('旧微信营销入口')
+  })
+
   it('传入 sessionAgentLabel 时显示原智能体名，不冒名显示第一个可用智能体', () => {
     const wrapper = mountHeader({ sessionAgentLabel: 'AI获客' })
     expect(wrapper.text()).toContain('AI获客')

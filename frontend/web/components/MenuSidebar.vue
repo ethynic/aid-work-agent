@@ -880,7 +880,7 @@ import { useI18n } from 'vue-i18n'
 import SettingsDialog from './SettingsDialog.vue'
 import MenuIcon from './ui/MenuIcon.vue'
 import BusinessPageIcon from './ui/BusinessPageIcon.vue'
-import { agentDisplayName, businessPageTitle } from '@/utils/agentName'
+import { agentDisplayName, businessPageTitle, isLegacyWeixinMarketingAgent } from '@/utils/agentName'
 
 import type { SubagentListItem, BusinessPage } from '@/api/subagent'
 
@@ -1179,7 +1179,7 @@ const isConnectionActive = computed(() => {
     `${base}/wecom-agent/proxy`,
     `${base}/wecom-agent/scheduled`,
     `${base}/weixin-agent`,
-  ].includes(route.path)
+  ].includes(route.path) || route.path.startsWith(`${base}/weixin-agent/`)
 })
 
 // 当前子智能体（从路由参数获取）
@@ -1404,7 +1404,7 @@ const ADMIN_ONLY_BUSINESS_ROUTES = ['/data-sources']
 // 按数字员工分组的业务页面
 const groupedBusinessPages = computed(() => {
   return filteredAvailableSubagents.value
-    .filter((s: SubagentListItem) => s.business_pages && s.business_pages.length > 0)
+    .filter(s => !isLegacyWeixinMarketingAgent(s) && s.business_pages && s.business_pages.length > 0)
     .map((s: SubagentListItem) => ({
       subagent: s,
       pages: isTenantAdmin.value

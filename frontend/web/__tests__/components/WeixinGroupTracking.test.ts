@@ -45,6 +45,7 @@ async function setup(query = '') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/t/:tenant_id/weixin-agent', component: page },
     { path: '/t/:tenant_id/local-tools', name: 'tenant-local-tools', component: page },
+    { path: '/t/:tenant_id/weixin-agent/push', name: 'tenant-weixin-agent-push', component: page },
     { path: '/t/:tenant_id/notification-rules', name: 'tenant-notification-rules', component: page },
   ] })
   await router.push('/t/test/weixin-agent' + query)
@@ -147,6 +148,7 @@ it('defaults schedules to no notifications and can distinctly select an existing
     await wrapper.get('input[value="robot"]').setValue(true)
     await flushPromises()
     await wrapper.get('#weixin-notification-rule').setValue('test-rule')
+    expect(wrapper.get<HTMLInputElement>('#weixin-notification-summary').element.checked).toBe(false)
     vi.mocked(api.saveSchedule).mockImplementation(async body => ({ ...body, id: 'schedule-1', next_due_at: '2026-11-24T10:00:00Z', paused: false }))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -155,5 +157,35 @@ it('defaults schedules to no notifications and can distinctly select an existing
       weekday: 1, hour: 18, minute: 0, notify: true, notification_rule_id: 'test-rule',
     }, undefined)
     expect(wrapper.text()).toContain('群机器人通知')
+  } finally { wrapper.unmount() }
+})
+
+it('requires a fresh opt-in when changing the robot rule that receives a summary', async () => {
+  vi.mocked(api.listRobotRules).mockResolvedValue([
+    { rule_id: 'test-rule', name: '项目通知', channels: ['wecom_bot'] },
+    { rule_id: 'other-rule', name: '工作通知', channels: ['feishu_bot'] },
+  ])
+  const { wrapper, click } = await setup()
+  try {
+    await click('定时总结')
+    await click('新建定时任务')
+    await wrapper.get('#weixin-schedule-title').setValue('每日进展')
+    await wrapper.get('form input[value="g-1"]').setValue(true)
+    await wrapper.findAll('form label').find(label => label.text() === '发送执行结果通知')!.get('input').setValue(true)
+    await wrapper.get('input[value="robot"]').setValue(true)
+    await flushPromises()
+    await wrapper.get('#weixin-notification-rule').setValue('test-rule')
+    await wrapper.get('#weixin-notification-summary').setValue(true)
+    await wrapper.get('#weixin-notification-rule').setValue('other-rule')
+    expect(wrapper.get<HTMLInputElement>('#weixin-notification-summary').element.checked).toBe(false)
+    await wrapper.get('#weixin-notification-summary').setValue(true)
+    vi.mocked(api.saveSchedule).mockImplementation(async body => ({ ...body, id: 'schedule-2', next_due_at: '2026-11-24T10:00:00Z', paused: false }))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.saveSchedule).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ notify: true, notification_rule_id: 'other-rule', notification_include_summary: true }),
+      undefined,
+    )
+    expect(wrapper.text()).toContain('含 AI 摘要')
   } finally { wrapper.unmount() }
 })

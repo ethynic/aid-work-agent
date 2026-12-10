@@ -1,15 +1,52 @@
 import { fileURLToPath } from 'node:url'
 import { runWeixinOperation } from './context.js'
-import { CancelledError, CodedOperationError, type WeixinOperation } from './types.js'
+import { CancelledError, CodedOperationError, type OpContext, type WeixinOperation } from './types.js'
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
 import { verifyTargetRef, type VerifyTargetRefFn } from '../platform/targetRef.js'
 
 const DRIVER_PATH = fileURLToPath(new URL('../../../drivers/ps1/message-send.ps1', import.meta.url))
-const MAX_TEXT_LENGTH = 500
+export const MAX_TEXT_LENGTH = 500
 
 export interface WeixinMessageSendArgs {
   target_ref: string
   text: string
+}
+
+type NativeTextSendRequest = {
+  target_name: string
+  target_type: string
+  text: string
+  account_fingerprint?: string
+  expires_at_ms?: number
+}
+
+export async function runWeixinNativeTextSend(
+  request: NativeTextSendRequest,
+  ctx: OpContext,
+  runDriverFn: RunPowerShellDriverFn,
+) {
+  ctx.progress({ stage: 'execute', message: '核对微信发送目标与输入框' })
+  let data: Record<string, unknown>
+  try {
+    data = await runDriverFn({
+      script: DRIVER_PATH,
+      stdin: JSON.stringify(request),
+      useVisionProxy: true,
+      signal: ctx.signal,
+    })
+  } catch (err) {
+    if (err instanceof CodedOperationError && err.code === 'RESULT_TIMEOUT') {
+      throw new CodedOperationError('EXECUTION_UNKNOWN', '发送链路超时，状态无法确认，请在微信中人工核对')
+    }
+    if (err instanceof CancelledError) {
+      throw new CodedOperationError('CANCELLED', '发送链路已取消，状态无法确认，请在微信中人工核对', 'unknown')
+    }
+    throw err
+  }
+  if (data.title !== request.target_name || data.verified !== true) {
+    throw new CodedOperationError('EXECUTION_UNKNOWN', '微信发送回执无法确认，请在微信中人工核对')
+  }
+  return data.title
 }
 
 export function createWeixinMessageSendOperation(
@@ -29,31 +66,13 @@ export function createWeixinMessageSendOperation(
         return null
       }, async (opCtx, tracker) => {
         const target = verifyRefFn(args.target_ref)
-        opCtx.progress({ stage: 'execute', message: '核对微信发送目标与输入框' })
-        let data: Record<string, unknown>
-        try {
-          data = await runDriverFn({
-            script: DRIVER_PATH,
-            stdin: JSON.stringify({ target_name: target.name, target_type: target.type, text: args.text }),
-            useVisionProxy: true,
-            signal: opCtx.signal,
-          })
-        } catch (err) {
-          if (err instanceof CodedOperationError && err.code === 'RESULT_TIMEOUT') {
-            throw new CodedOperationError('EXECUTION_UNKNOWN', '发送链路超时，状态无法确认，请在微信中人工核对')
-          }
-          if (err instanceof CancelledError) {
-            throw new CodedOperationError('CANCELLED', '发送链路已取消，状态无法确认，请在微信中人工核对', 'unknown')
-          }
-          throw err
-        }
-        if (data.title !== target.name || data.verified !== true) {
-          throw new CodedOperationError('EXECUTION_UNKNOWN', '微信发送回执无法确认，请在微信中人工核对')
-        }
+        const title = await runWeixinNativeTextSend(
+          { target_name: target.name, target_type: target.type, text: args.text }, opCtx, runDriverFn,
+        )
         tracker.completed = 1
         return {
           message: '已提交，微信界面已出现对应新增消息',
-          data: { target: target.name, title: data.title },
+          data: { target: target.name, title },
         }
       })
     },

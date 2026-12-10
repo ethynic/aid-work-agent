@@ -5164,3 +5164,9 @@
   remark: "tdoc_import_batches 增加 keep_original 字段，支持导入时同时保留 Word 原件（DOCX 附件）"
   statements: |
     ALTER TABLE tdoc_import_batches ADD COLUMN IF NOT EXISTS keep_original BOOLEAN NOT NULL DEFAULT FALSE;
+
+- datetime: "2026-12-10 09:18:40"
+  remark: "微信定时总结记录向群机器人发送 AI 摘要的开关和执行快照"
+  statements: |
+    ALTER TABLE bs_weixin_agent_schedules ADD COLUMN IF NOT EXISTS notification_include_summary BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE bs_weixin_agent_batches ADD COLUMN IF NOT EXISTS notification_include_summary BOOLEAN NOT NULL DEFAULT FALSE;

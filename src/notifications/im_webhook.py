@@ -23,6 +23,7 @@ def _json_object(raw):
 class ImWebhookAdapterBase:
     channel = 'im_webhook'
     capabilities = AdapterCapabilities(payload_limit=4096)
+    text_limit_bytes = 4096
     provider_hosts: tuple = ()
 
     def __init__(self, timeout_seconds=10):
@@ -62,8 +63,33 @@ class ImWebhookAdapterBase:
         if alert_link:
             text += '\n' + t('notifications.webhook.alert_detail_link', locale=locale,
                              alert_link=alert_link)
-        return {'schema_version': 1, 'notification_ref': message['notification_ref'],
-                'text': text}
+        payload = {'schema_version': 1, 'notification_ref': message['notification_ref'], 'text': text}
+        if summary := message.get('_weixin_batch_summary'):
+            # Feishu text messages interpret literal <at> tags; summaries are plain text.
+            summary = summary.replace('<', '＜')
+            suffix = '\n' + t('notifications.webhook.weixin_summary_excerpt', locale=locale)
+            payload['text'] = self._with_summary(payload, summary, suffix)
+        return payload
+
+    def _with_summary(self, payload, summary, suffix):
+        prefix = payload['text'] + '\n\n'
+
+        def fits(text):
+            return (len(text.encode('utf-8')) <= self.text_limit_bytes
+                    and len(json.dumps({**payload, 'text': text}, ensure_ascii=False).encode('utf-8'))
+                    <= self.capabilities.payload_limit)
+
+        if fits(prefix + summary):
+            return prefix + summary
+        low, high = 0, len(summary)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(prefix + summary[:mid] + suffix):
+                low = mid
+            else:
+                high = mid - 1
+        excerpt = summary[:low].rstrip()
+        return prefix + excerpt + suffix if excerpt else payload['text']
 
     def _request_body(self, text):
         raise NotImplementedError
@@ -136,6 +162,7 @@ class DingtalkBotAdapter(ImWebhookAdapterBase):
 
 class WecomBotAdapter(ImWebhookAdapterBase):
     provider = 'wecom_bot'
+    text_limit_bytes = 2048
     provider_hosts = ('qyapi.weixin.qq.com',)
 
     def _request_body(self, text):

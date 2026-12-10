@@ -44,7 +44,7 @@
             <template #delivery_state="{ row }">{{ row.delivery_phase === 'submitted' ? $t('tasks.session.detail.submittedState') : row.delivery_state }}</template>
             <template #created_at="{ row }">{{ dateLabel(row.created_at) }}</template>
             <template #evidence="{ row }"><pre class="whitespace-pre-wrap break-all text-xs max-w-lg">{{ evidenceText(row) }}</pre></template>
-            <template #run_id="{ row }"><RouterLink v-if="row.run_id" class="text-primary-600 underline" :to="{ name: 'tenant-weixin-marketing-run-detail', params: { runId: row.run_id } }">{{ row.run_id }}</RouterLink><span v-else>—</span></template>
+            <template #run_id="{ row }"><RouterLink v-if="row.run_id" class="text-primary-600 underline" :to="{ name: 'tenant-weixin-agent-push-run', params: { runId: row.run_id } }">{{ row.run_id }}</RouterLink><span v-else>—</span></template>
           </BaseTable>
           <p v-if="!timeline[section.key]?.length" class="text-sm text-muted p-3">{{ $t('tasks.session.detail.empty') }}</p>
         </div>

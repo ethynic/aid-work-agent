@@ -115,7 +115,7 @@
 import { ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import type { AgentItem } from '@/api/saasPermissions'
-import { localizedText } from '@/utils/agentName'
+import { isLegacyWeixinMarketingAgent, localizedText } from '@/utils/agentName'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
 import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
 import { useI18n } from 'vue-i18n'
@@ -154,22 +154,15 @@ const isPortalAdmin = computed(() => route.path.startsWith('/portal'))
 
 
 
-// 过滤后可用的数字员工列表（根据权限过滤）
-// 注意：后端已根据权限过滤，这里直接返回即可
-const filteredAvailableSubagents = computed(() => {
-  return props.availableSubagents || []
-})
+const filteredAvailableSubagents = computed(() =>
+  (props.availableSubagents ?? []).filter(agent => !isLegacyWeixinMarketingAgent(agent)),
+)
 
 
 
 // 是否应该显示选择框：只有多个选项时才显示
 const shouldShowSelector = computed(() => {
   return filteredAvailableSubagents.value && filteredAvailableSubagents.value.length > 1
-})
-
-// 是否显示只读标签：只有一个选项时显示只读标签
-const showReadonlyLabel = computed(() => {
-  return filteredAvailableSubagents.value && filteredAvailableSubagents.value.length === 1
 })
 
 // 当前选中的数字员工名称
@@ -190,12 +183,14 @@ const currentSubagentName = computed(() => {
     }
     return ''
   }
-  const found = filteredAvailableSubagents.value.find((s: AgentItem) =>
+  const found = props.availableSubagents?.find((s: AgentItem) =>
     // 租户模式下优先匹配 instance_id，其次匹配 agent_id
     s.instance_id === props.currentSubagentId || s.agent_id === props.currentSubagentId
   )
   return found ? getAgentDisplayName(found) : ''
 })
+
+const showReadonlyLabel = computed(() => filteredAvailableSubagents.value.length <= 1 && Boolean(currentSubagentName.value))
 
 // TODO: 临时修改 - 屏蔽实例并发控制
 // 显示名：多语言映射（后端已收口 fallback 链）按 locale 取值；

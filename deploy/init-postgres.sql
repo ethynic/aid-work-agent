@@ -6166,6 +6166,7 @@ CREATE TABLE IF NOT EXISTS bs_weixin_agent_schedules (
     minute SMALLINT NOT NULL,
     notification_rule_id TEXT,
     notify BOOLEAN NOT NULL DEFAULT FALSE,
+    notification_include_summary BOOLEAN NOT NULL DEFAULT FALSE,
     next_due_at TIMESTAMPTZ,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -6187,6 +6188,7 @@ CREATE TABLE IF NOT EXISTS bs_weixin_agent_batches (
     end_at TIMESTAMPTZ NOT NULL,
     groups_json JSONB NOT NULL,
     notification_rule_id TEXT,
+    notification_include_summary BOOLEAN NOT NULL DEFAULT FALSE,
     notification_pending BOOLEAN NOT NULL DEFAULT FALSE,
     notification_skipped BOOLEAN NOT NULL DEFAULT FALSE,
     notification_ref TEXT,

@@ -19,6 +19,7 @@
           <p class="m-0 text-sm text-muted">
             {{ item.next_due_at ? $t('weixinConversation.schedules.nextDue', { time: formatBeijing(item.next_due_at) }) : $t('weixinConversation.schedules.paused') }}
             · {{ item.notify ? (item.notification_rule_id ? $t('weixinConversation.schedules.notifyRobot') : $t('weixinConversation.schedules.notifyDefault')) : $t('weixinConversation.schedules.notifyOff') }}
+            <template v-if="item.notification_include_summary"> · {{ $t('weixinConversation.schedules.notifyWithSummary') }}</template>
           </p>
         </div>
         <div class="flex flex-wrap items-start gap-1">
@@ -84,6 +85,15 @@
                 </option>
               </BaseSelect>
             </label>
+            <label v-if="notifyMode === 'robot' && ruleId" :key="ruleId" class="flex items-start gap-2 text-sm text-default">
+              <input id="weixin-notification-summary" v-model="draft.notification_include_summary"
+                class="mt-1" type="checkbox" aria-describedby="weixin-notification-summary-note">
+              <span>{{ $t('weixinConversation.schedules.notifyShareSummary') }}</span>
+            </label>
+            <p v-if="notifyMode === 'robot' && ruleId"
+              id="weixin-notification-summary-note" class="m-0 text-sm text-muted">
+              {{ $t('weixinConversation.schedules.notifyShareSummaryNote') }}
+            </p>
             <p v-if="notifyMode === 'robot' && !rulesLoading && !rules.length" class="m-0 text-sm text-muted">
               {{ rulesError || $t('weixinConversation.schedules.noRules') }}
               <RouterLink class="text-primary-700 underline" :to="{ name: 'tenant-notification-rules', params: { tenant_id: tenantId } }">{{ $t('weixinConversation.schedules.ruleLabel') }}</RouterLink>
@@ -167,13 +177,19 @@ const saving = ref(false)
 const saveError = ref('')
 const newDraft = (): ScheduleDefinition => ({
   title: '', device_id: props.device?.device_id ?? '', group_ids: [], preset: 'today', frequency: 'daily',
-  weekday: null, hour: 18, minute: 0, notify: false, notification_rule_id: null,
+  weekday: null, hour: 18, minute: 0, notify: false, notification_rule_id: null, notification_include_summary: false,
 })
 const draft = ref<ScheduleDefinition>(newDraft())
 const weekday = ref('0')
 const time = ref('18:00')
 const notifyMode = ref<'default' | 'robot'>('default')
-const ruleId = ref('')
+const ruleId = computed({
+  get: () => draft.value.notification_rule_id ?? '',
+  set(value: string) {
+    if (value !== ruleId.value) draft.value.notification_include_summary = false
+    draft.value.notification_rule_id = value || null
+  },
+})
 const rulesLoading = ref(false)
 const rulesError = ref('')
 const rules = ref<RobotRule[]>([])
@@ -190,11 +206,11 @@ function openEditor(item?: Schedule) {
   if (item) {
     const { device_id, title, preset, frequency, notify, notification_rule_id } = item
     draft.value = { device_id, title, preset, frequency, notify, notification_rule_id,
-      group_ids: included(item).map(group => group.id), weekday: item.weekday, hour: item.hour, minute: item.minute }
+      notification_include_summary: Boolean(item.notification_include_summary), group_ids: included(item).map(group => group.id),
+      weekday: item.weekday, hour: item.hour, minute: item.minute }
   } else draft.value = newDraft()
   weekday.value = String(draft.value.weekday ?? 0)
   time.value = timeValue(draft.value.hour, draft.value.minute)
-  ruleId.value = draft.value.notification_rule_id ?? ''
   const mode = ruleId.value ? 'robot' : 'default'
   if (mode === notifyMode.value && mode === 'robot' && !rulesLoading.value) void loadRules()
   notifyMode.value = mode
@@ -224,10 +240,13 @@ async function submit() {
   saveError.value = ''
   const [hour, minute] = time.value.split(':').map(Number)
   try {
+    const { notification_include_summary, ...definition } = draft.value
+    const selectedRule = definition.notify && notifyMode.value === 'robot' ? ruleId.value : null
     const result = await saveSchedule({
-      ...draft.value, title: draft.value.title.trim(), hour, minute,
-      weekday: draft.value.frequency === 'weekly' ? Number(weekday.value) : null,
-      notification_rule_id: draft.value.notify && notifyMode.value === 'robot' ? ruleId.value : null,
+      ...definition, title: definition.title.trim(), hour, minute,
+      weekday: definition.frequency === 'weekly' ? Number(weekday.value) : null,
+      notification_rule_id: selectedRule,
+      ...(selectedRule && notification_include_summary ? { notification_include_summary: true } : {}),
     }, editing.value?.id)
     update(result)
     editor.value = false

@@ -655,8 +655,19 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
           ? { 'aidwork/receipt_version': inv.receipt_version }
           : undefined
         if (permit && deps.prepareProviderCall) {
-          callArgs = await deps.prepareProviderCall(inv, permit, abortController.signal)
-          if (!permit.isValid() || abortController.signal.aborted) throw new Error('发送许可或执行已失效')
+          try {
+            callArgs = await deps.prepareProviderCall(inv, permit, abortController.signal)
+            if (!permit.isValid() || abortController.signal.aborted) throw new Error('发送许可或执行已失效')
+          } catch {
+            lockPreabort = preabortFinal({
+              success: false,
+              code: 'PROVIDER_PREPARATION_FAILED',
+              message: '发送载荷或写入许可未通过执行前核验，未执行发送',
+              retryable: false,
+              safe_to_retry: true,
+            })
+            return null
+          }
         }
         // R9/R10 停止动作前最后复判（契约「停止与接续」）：started 幂等重发会让服务端
         // 再次执行「scope 原调用已全部可信终态 → 停止无需派发」复判。明确响应分派：

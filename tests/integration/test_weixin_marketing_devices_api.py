@@ -103,7 +103,9 @@ def _create_binding(tenant_id: str, user_id: str, *, device_id: str, state: str 
     return group_id
 
 
-def _create_device(tenant_id: str, user_id: str, *, weixin: bool = True, seen: bool = True) -> str:
+def _create_device(
+    tenant_id: str, user_id: str, *, weixin: bool = True, seen: bool = True, signed_tools=None,
+) -> str:
     from src.db.database import get_db_connection
     from psycopg2.extras import Json
 
@@ -119,6 +121,9 @@ def _create_device(tenant_id: str, user_id: str, *, weixin: bool = True, seen: b
         if weixin
         else {"providers": ["boss-recruiting"]}
     )
+    if signed_tools is not None:
+        capabilities["capabilities"] = ["tool_declarations_v1"]
+        capabilities["declared_tools"] = {"weixin": signed_tools}
     last_seen = datetime.now() if seen else datetime.now() - timedelta(hours=1)
     with get_db_connection() as conn:
         cur = conn.cursor()
@@ -292,7 +297,7 @@ class FakeDeviceWorker:
     """
 
     def __init__(self, tenant_id: str, device_id: str, *, search_results: dict = None,
-                 fail_tools: set = None):
+                 fail_tools: set = None, verify_result: dict = None, stop_before_send: bool = False):
         from src.local_tools import catalog as lt_catalog
         from src.local_tools import repository
         from src.local_tools.security import generate_claim_token, sha256_hex
@@ -308,9 +313,10 @@ class FakeDeviceWorker:
         self.handled = []
         self._stop = threading.Event()
         self._thread = None
-        self._provider_keys = lt_catalog.get_provider_keys_for_device(
-            self._device_capabilities()
-        )
+        self.verify_result = verify_result
+        self.stop_before_send = stop_before_send
+        self._capabilities = self._device_capabilities()
+        self._provider_keys = lt_catalog.get_provider_keys_for_device(self._capabilities)
 
     def _device_capabilities(self):
         from src.db.database import get_db_connection
@@ -373,7 +379,7 @@ class FakeDeviceWorker:
         invocation_provider = invocation.get("provider_key") or (
             self._provider_keys[0] if self._provider_keys else None
         )
-        if not self._catalog.is_tool_allowed(invocation_provider, tool):
+        if not self._catalog.is_tool_allowed_for_device(self._capabilities, invocation_provider, tool):
             self._repository.write_result(
                 invocation_id, self.tenant_id, claim_hash, False,
                 "TOOL_NOT_ALLOWED", "工具不在设备 Provider 批准清单内",
@@ -390,7 +396,7 @@ class FakeDeviceWorker:
             return
         arguments = invocation.get("arguments_json") or {}
         if tool == "weixin_chat_search":
-            keyword = str(arguments.get("keyword") or "")
+            keyword = str(arguments.get("query") or arguments.get("keyword") or "")
             spec = self.search_results.get(keyword, [])
             if isinstance(spec, dict):
                 # dict 形态：精确控制回包（items + 可选显式 truncated/complete
@@ -404,6 +410,10 @@ class FakeDeviceWorker:
                 data = {"items": items, "truncated": bool(arguments.get("limit", 50) < len(items))}
             self._repository.write_result(
                 invocation_id, self.tenant_id, claim_hash, True, data=data
+            )
+        elif tool == "weixin_marketing_verify_group":
+            self._repository.write_result(
+                invocation_id, self.tenant_id, claim_hash, True, data=self.verify_result,
             )
         elif tool == "weixin_probe":
             self._repository.write_result(
@@ -428,9 +438,11 @@ class FakeDeviceWorker:
                 invocation_id=invocation_id,
                 claim_token_hash=claim_hash,
                 request_id=request_id,
-                effect="applied",
-                phase="verified",
-                evidence_ref=f"weixin-evidence:{request_id}:1",
+                effect='none' if self.stop_before_send else 'applied',
+                phase='prepared' if self.stop_before_send else 'verified',
+                evidence_ref=None if self.stop_before_send else f'weixin-evidence:{request_id}:1',
+                safe_to_retry=self.stop_before_send,
+                code='ACCOUNT_IDENTITY_UNCONFIRMED' if self.stop_before_send else None,
                 permit_id=permit["permit_id"],
                 permit_token=permit["permit_token"],
             )
@@ -439,7 +451,7 @@ class FakeDeviceWorker:
                 invocation_id, self.tenant_id, claim_hash, False,
                 code="TOOL_NOT_SUPPORTED", message=f"fake device 不支持 {tool}",
             )
-        self.handled.append({"tool": tool, "invocation_id": invocation_id})
+        self.handled.append({"tool": tool, "invocation_id": invocation_id, "arguments": arguments})
 
 
 def _run_with_worker(worker: FakeDeviceWorker, call):
@@ -750,9 +762,9 @@ class TestGroupSearches:
 
 
 class TestGroupBindings:
-    def _search_succeeded(self, client, user, keyword: str, items: list) -> dict:
+    def _search_succeeded(self, client, user, keyword: str, items: list | dict, *, signed_tools=None) -> dict:
         tenant_id = user["tenant_id"]
-        device_id = _create_device(tenant_id, user["user_id"])
+        device_id = _create_device(tenant_id, user["user_id"], signed_tools=signed_tools)
         worker = FakeDeviceWorker(tenant_id, device_id, search_results={keyword: items}).start()
         try:
             resp = client.post(
@@ -767,11 +779,65 @@ class TestGroupBindings:
                 got = client.get(f"{PREFIX}/group-searches/{search_id}", headers=_auth(user))
                 data = got.json()["data"]
                 if data["status"] == "succeeded":
-                    return {"device_id": device_id, "search_id": search_id, "data": data}
+                    return {"device_id": device_id, "search_id": search_id, "data": data, "worker": worker}
                 time.sleep(0.1)
             raise AssertionError(f"搜索未成功: {data}")
         finally:
             worker.stop()
+
+    @pytest.mark.parametrize("has_verifier", [True, False])
+    def test_signed_group_binding_uses_native_verification(self, client, users, has_verifier):
+        """Visual search may offer a group candidate; only native exact verification enables it."""
+        user = users[0]
+        signed_tools = ["weixin_chat_search"]
+        if has_verifier:
+            signed_tools.append("weixin_marketing_verify_group")
+        found = self._search_succeeded(client, user, "测试群", {"items": [
+            {"label": "运营测试群", "kind": "group", "section": "群聊", "target_ref": "wxg:group"},
+            {"label": "运营测试群", "kind": "friend", "section": "联系人", "target_ref": "wxg:friend"},
+        ]}, signed_tools=signed_tools)
+        assert found["worker"].handled[0]["arguments"] == {"query": "测试群", "type": "group", "limit": 20}
+        assert [i["title"] for i in found["data"]["items"]] == ["运营测试群"]
+
+        body = {
+            "device_id": found["device_id"], "label": "运营测试群",
+            "target_ref": "wxg:group", "search_id": found["search_id"],
+        }
+        for change in ({"label": "另一个群"}, {"target_ref": "wxg:friend"}):
+            result = client.post(f"{PREFIX}/group-bindings", headers=_auth(user), json={**body, **change})
+            assert result.status_code == 422, result.text
+        result = client.post(f"{PREFIX}/group-bindings", headers=_auth(user), json=body)
+        assert result.status_code == 200, result.text
+        binding_id = result.json()["data"]["binding_id"]
+
+        verify_url = f"{PREFIX}/group-bindings/{binding_id}/verify"
+        if has_verifier:
+            other_group = FakeDeviceWorker(
+                user["tenant_id"], found["device_id"],
+                verify_result={"target_name": "另一个群", "target_type": "group"},
+            )
+            result = _run_with_worker(other_group, lambda: client.post(verify_url, headers=_auth(user), json={}))
+            assert result.status_code == 409, result.text
+            assert result.json()["code"] == "VERIFY_FAILED"
+
+            correct_group = FakeDeviceWorker(
+                user["tenant_id"], found["device_id"],
+                verify_result={"target_name": "运营测试群", "target_type": "group"},
+            )
+            result = _run_with_worker(correct_group, lambda: client.post(verify_url, headers=_auth(user), json={}))
+            assert result.status_code == 200, result.text
+            assert result.json()["data"]["state"] == "complete"
+            assert correct_group.handled[0]["tool"] == "weixin_marketing_verify_group"
+            assert correct_group.handled[0]["arguments"] == {"target_name": "运营测试群"}
+        else:
+            result = client.post(verify_url, headers=_auth(user), json={})
+            assert result.status_code == 409, result.text
+            assert result.json()["code"] == "VERIFY_FAILED"
+            assert "更新微信插件" in result.json()["error"]
+            listed = client.get(
+                f"{PREFIX}/group-bindings", headers=_auth(user), params={"device_id": found["device_id"]},
+            )
+            assert listed.json()["data"]["items"][0]["state"] == "pending"
 
     def test_create_binding_from_candidate_then_list(self, client, users):
         user = users[0]
@@ -790,13 +856,16 @@ class TestGroupBindings:
         assert binding["state"] == "pending"  # pending_verification
 
         # 列表 + 过滤
-        resp = client.get(f"{PREFIX}/group-bindings", headers=_auth(user))
+        resp = client.get(
+            f"{PREFIX}/group-bindings", headers=_auth(user), params={"device_id": found["device_id"]},
+        )
         assert resp.status_code == 200
         listed = resp.json()["data"]
         assert listed["total"] == 1
         assert listed["items"][0]["id"] == binding["binding_id"]
         resp = client.get(
-            f"{PREFIX}/group-bindings", headers=_auth(user), params={"state": "complete"}
+            f"{PREFIX}/group-bindings", headers=_auth(user),
+            params={"device_id": found["device_id"], "state": "complete"},
         )
         assert resp.json()["data"]["total"] == 0
         resp = client.get(
@@ -1041,13 +1110,13 @@ class TestGroupBindings:
         monkeypatch.setattr(wxm_workbench, "READ_OP_WAIT_SECONDS", 10)
         user = users[0]
         found = self._search_succeeded(client, user, "零命中群", [
-            {"title": "零命中群备份", "member_count": 9, "target_ref": "wxg:z1"},
+            {"title": "零命中群", "member_count": 9, "target_ref": "wxg:original"},
         ])
         resp = client.post(
             f"{PREFIX}/group-bindings", headers=_auth(user),
             json={
                 "device_id": found["device_id"], "label": "零命中群",
-                "target_ref": "wxg:z1", "search_id": found["search_id"],
+                "target_ref": "wxg:original", "search_id": found["search_id"],
             },
         )
         binding_id = resp.json()["data"]["binding_id"]
@@ -1583,3 +1652,143 @@ class TestTestSend:
         assert _count(
             "local_tool_invocations", tenant_id, "AND device_id = %s", (device_id,),
         ) == 0
+
+
+class TestSignedSendCapability:
+    @pytest.mark.parametrize("protocol,tools", [
+        (1, ["weixin_chat_search", "weixin_message_send_v2"]),
+        (2, ["weixin_chat_search"]),
+    ])
+    def test_only_supported_devices_admit_new_sends(self, client, users, wxm_adapter, protocol, tools,
+                                                   tmp_path, monkeypatch):
+        """Keep the draft and previously admitted actions usable through a device capability change."""
+        from src.config.settings import settings
+        from src.local_tools.repository import get_invocation, touch_device_seen
+        from src.weixin_marketing import registration
+        from src.weixin_marketing.dispatch import run_dispatch_tick
+        from tests.fixtures.runtime_plugin_registry import definition, signed_registry
+
+        trust_path = str(tmp_path / 'trust-roots.json')
+        sign = signed_registry(tmp_path, 'weixin')
+        monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust_path)
+        monkeypatch.setattr(registration, '_REGISTERED', True)
+        verify_tool = 'weixin_marketing_verify_group'
+        send_tool = 'weixin_message_send_v2'
+        bundle = sign(definition('query', name='weixin_chat_search'), definition('target_name', name=verify_tool), {
+            'name': send_tool, 'inputSchema': {'type': 'object', 'additionalProperties': False,
+                'required': ['context', 'signature'], 'properties': {
+                    'context': {'type': 'string'}, 'signature': {'type': 'string'},
+                }},
+        })
+
+        user = users[0]
+        tenant_id = user["tenant_id"]
+        device_id = _create_device(tenant_id, user["user_id"])
+        binding_id = _create_binding(tenant_id, user["user_id"], device_id=device_id)
+
+        def heartbeat(version, declared, *, signed=False):
+            touch_device_seen(device_id, capabilities={
+                "providers": ["weixin"],
+                "capabilities": ["local_v2", "tool_declarations_v1"],
+                "provider_manifests": {"weixin": {"provider_id": "ai.aidwork.weixin", "protocol_version": version}},
+                "declared_tools": {"weixin": declared},
+                **({'plugin_manifest_digests': {'weixin': bundle['envelope']['manifest_digest']}} if signed else {}),
+            }, tenant_id=tenant_id, plugin_trust_roots=trust_path,
+                plugin_manifests={'weixin': bundle} if signed else None)
+
+        heartbeat(protocol, tools)
+        detail = _api_create_automation(client, user, binding_id)
+        automation_id = str(detail["automation"]["id"])
+        base = f"{PREFIX}/automations/{automation_id}"
+        auth = _auth(user)
+        publish = {"expected_version": 1}
+        publish_key = {"Idempotency-Key": f"pub-{uuid.uuid4().hex}"}
+        assert client.post(f"{base}/validate", headers=auth, json={}).json()["data"]["ok"]
+        denied = client.post(f"{base}/publish", headers={**auth, **publish_key}, json=publish)
+        assert denied.status_code == 422
+        assert "Runtime" in denied.json()["error"]
+
+        heartbeat(2, ['weixin_chat_search', verify_tool, send_tool], signed=True)
+        no_evidence = client.post(f"{base}/publish", headers=auth, json=publish)
+        assert no_evidence.status_code == 422 and '重新绑定' in no_evidence.json()['error']
+
+        binding_id = _create_binding(tenant_id, user['user_id'], device_id=device_id, state='pending')
+        fingerprint = 'f' * 64
+        worker = FakeDeviceWorker(tenant_id, device_id, verify_result={
+            'target_name': '集成测试群', 'target_type': 'group', 'account_fingerprint': fingerprint,
+        })
+        verified = _run_with_worker(worker, lambda: client.post(
+            f'{PREFIX}/group-bindings/{binding_id}/verify', headers=auth, json={},
+        ))
+        assert verified.status_code == 200, verified.text
+        for invalid_text in ('🌕' * 251, '文字\t含制表符'):
+            invalid = _api_create_automation(client, user, binding_id,
+                blocks=[{'type': 'text', 'text_content': invalid_text}])
+            invalid_base = f"{PREFIX}/automations/{invalid['automation']['id']}"
+            rejected = client.post(f'{invalid_base}/publish', headers=auth, json=publish)
+            assert rejected.status_code == 422 and '500' in rejected.json()['error']
+        detail = _api_create_automation(client, user, binding_id)
+        automation_id = str(detail['automation']['id'])
+        base = f'{PREFIX}/automations/{automation_id}'
+        published = client.post(f"{base}/publish", headers={**auth, **publish_key}, json=publish)
+        assert published.status_code == 200
+        test_body = {"group_binding_id": binding_id, "block_position": 1}
+        test_key = {"Idempotency-Key": f"try-{uuid.uuid4().hex}"}
+        prior_test = client.post(f"{base}/test-send", headers={**auth, **test_key}, json=test_body)
+        assert prior_test.status_code == 202, prior_test.text
+        test_id = prior_test.json()['data']['invocation_id']
+        args = get_invocation(test_id, tenant_id)['arguments_json']
+        assert args['marketing_target'] == {'target_name': '集成测试群', 'account_fingerprint': fingerprint, 'kind': 'text'}
+        assert 'P3 第一条内容' not in str(args)
+        prior_manual = client.post(f"{base}/run", headers=auth, json={"request_id": "first-run"})
+        assert prior_manual.status_code == 202
+
+        heartbeat(protocol, tools)
+        for action, body in (("test-send", test_body), ("run", {"request_id": "second-run"})):
+            denied = client.post(f"{base}/{action}", headers=auth, json=body)
+            assert denied.status_code == 422
+            assert "Runtime" in denied.json()["error"]
+
+        # A replay must still return its original admitted state without creating another run.
+        replay = client.post(f"{base}/publish", headers={**auth, **publish_key}, json=publish)
+        assert replay.json() == published.json()
+        replay = client.post(f"{base}/test-send", headers={**auth, **test_key}, json=test_body)
+        assert replay.json() == prior_test.json()
+        replay = client.post(f"{base}/run", headers=auth, json={"request_id": "first-run"})
+        assert replay.status_code == 202
+        assert replay.json()["data"]["created"] is False
+        assert replay.json()["data"]["run_id"] == prior_manual.json()["data"]["run_id"]
+        assert _count("desktop_automation_runs", tenant_id,
+                      "AND task_ref IN (%s, %s)", (automation_id, f"{automation_id}:test")) == 2
+        assert _count('local_tool_invocations', tenant_id, 'AND device_id = %s AND tool_name = %s', (device_id, send_tool)) == 1
+
+        heartbeat(2, ['weixin_chat_search', verify_tool, send_tool], signed=True)
+        stopped = FakeDeviceWorker(tenant_id, device_id, stop_before_send=True).start()
+        try:
+            limit = time.monotonic() + 5
+            while not stopped.handled and time.monotonic() < limit:
+                time.sleep(0.05)
+        finally:
+            stopped.stop()
+        assert len(stopped.handled) == 1 and stopped.handled[0].get('invocation_id') == test_id, stopped.handled
+        assert get_invocation(test_id, tenant_id)['state'] == 'failed'
+        retry = client.post(f"{PREFIX}/deliveries/{prior_test.json()['data']['delivery_id']}/retry",
+                            headers=auth, json={'confirm': True})
+        assert retry.status_code == 200, retry.text
+        retry_id = retry.json()['data']['invocation_id']
+        retry_args = get_invocation(retry_id, tenant_id)['arguments_json']
+        assert retry_args['marketing_target'] == args['marketing_target']
+        assert retry_args['request_id'] != args['request_id']
+        worker = FakeDeviceWorker(tenant_id, device_id).start()
+        try:
+            for _ in range(35):
+                run_dispatch_tick(config=wxm_adapter.config, now=utcnow())
+                if len(worker.handled) >= 3:
+                    break
+                time.sleep(0.1)
+        finally:
+            worker.stop()
+        assert len(worker.handled) == 3, worker.handled
+        assert [item['arguments']['marketing_target']['kind'] for item in worker.handled] == ['text', 'text', 'link']
+        assert all(item['arguments']['marketing_target']['account_fingerprint'] == fingerprint for item in worker.handled)
+        assert all(get_invocation(item['invocation_id'], tenant_id)['state'] == 'succeeded' for item in worker.handled)

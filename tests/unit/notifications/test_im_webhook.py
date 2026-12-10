@@ -93,6 +93,26 @@ class TestRender:
         assert '任务执行失败' in payload['text']
         assert '帮我看下数据' in payload['text']
 
+    @pytest.mark.parametrize('adapter_type', [WecomBotAdapter, DingtalkBotAdapter, FeishuBotAdapter])
+    def test_limits_weixin_summary_and_keeps_link_without_mention_markup(self, monkeypatch, adapter_type):
+        from src.config.settings import settings
+
+        monkeypatch.setattr(settings.app, 'public_base_url', 'https://public.example.test')
+        adapter = adapter_type()
+        message = {'notification_ref': 'ref5', 'tenant_id': 'tenant1', 'event_type': 'task.completed',
+                   'parameters': {'session_title': '群总结', 'event_kind': 'completed',
+                                  'task_id': 'sched1', 'task_name': '群总结', 'weixin_batch_status': 'succeeded'},
+                   '_weixin_batch_summary': '摘要 <at user_id="all">所有人</at>\n' + '阶段📌 "\\"\n' * 1200}
+        payload = adapter.render(message, {})
+        text = payload['text']
+        assert '摘要' in text and '摘要节选' in text
+        assert '<at' not in text
+        assert 'https://public.example.test/notification?ref=ref5&tenant=tenant1' in text
+        assert len(text.encode('utf-8')) <= adapter.text_limit_bytes
+        assert len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) <= adapter.capabilities.payload_limit
+        body = adapter._request_body(text)
+        assert body['content']['text'] == text if adapter_type is FeishuBotAdapter else body['text']['content'] == text
+
 
 class TestInterpret:
     @pytest.mark.parametrize('raw,expected', [

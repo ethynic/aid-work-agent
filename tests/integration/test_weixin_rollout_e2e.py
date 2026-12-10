@@ -96,12 +96,16 @@ def rollout_config(_module_tables):
 
 
 @pytest.fixture()
-def adapter(rollout_config):
+def adapter(rollout_config, tenants, monkeypatch):
     from src.desktop_automation.adapters import TrustedAdapterRegistry
+    from src.weixin_marketing import registration
     from src.weixin_marketing.adapters import WeixinFixedContentAdapter
 
-    instance = WeixinFixedContentAdapter(config=rollout_config)
+    instance = WeixinFixedContentAdapter(config=replace(rollout_config, tenant_allowlist=[tenants[0]]))
     TrustedAdapterRegistry.register(instance)
+    # Dispatch reuses the adapter registered by startup. Keep this test's isolated
+    # allowlist when its manual ticks go through the same registration check.
+    monkeypatch.setattr(registration, "_REGISTERED", True)
     yield instance
     TrustedAdapterRegistry.unregister(instance.scenario_key)
 
@@ -111,6 +115,9 @@ def _make_bindings(tenant_id):
 
     account_id = str(uuid.uuid4())
     group_id = str(uuid.uuid4())
+    device_id = str(repository.create_device(
+        tenant_id, "owner-1", sha256_hex(f"rollout-device-{uuid.uuid4().hex}")
+    )["id"])
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -119,7 +126,7 @@ def _make_bindings(tenant_id):
                 (id, tenant_id, user_id, device_id, account_anchor_ref, session_epoch, status)
             VALUES (%s, %s, 'owner-1', %s, 'anchor-1', 3, 'active')
             """,
-            (account_id, tenant_id, str(uuid.uuid4())),
+            (account_id, tenant_id, device_id),
         )
         cur.execute(
             """
@@ -128,7 +135,7 @@ def _make_bindings(tenant_id):
                  identity_evidence_ref, identity_version, state, verified_at)
             VALUES (%s, %s, 'owner-1', %s, %s, '发布检查群', 'ev-1', '7', 'complete', NOW())
             """,
-            (group_id, tenant_id, str(uuid.uuid4()), account_id),
+            (group_id, tenant_id, device_id, account_id),
         )
         conn.commit()
     return group_id
@@ -202,7 +209,7 @@ def _drive_to_terminal(tenant_id, run_id, cfg, now):
 
 
 class TestRestrictedTenantRolloutE2E:
-    def test_full_cycle_single_allowlisted_tenant(self, tenants, rollout_config, adapter):
+    def test_full_cycle_single_allowlisted_tenant(self, tenants, rollout_config, adapter, monkeypatch):
         """受限租户完整周期：publish → time_scan → dispatch+假设备（verified×2）→
         sweep/reclaim/event_match（含轮换收敛）/assets_cleanup/retention 各一轮；
         allowlist 外租户全流程零动作。"""
@@ -211,6 +218,7 @@ class TestRestrictedTenantRolloutE2E:
 
         tenant_a, tenant_b = tenants
         cfg = replace(rollout_config, tenant_allowlist=[tenant_a])  # 受限租户：仅 A
+        monkeypatch.setattr("src.weixin_marketing.service.get_weixin_marketing_config", lambda: cfg)
         service = WeixinMarketingService()
 
         # --- 建绑定（两租户）---
@@ -262,6 +270,10 @@ class TestRestrictedTenantRolloutE2E:
         run_id_a = str(rows[0]["id"])
         assert _count(tenant_b, "desktop_automation_runs") == 0
 
+        # 扫描时钟仅注入到 tick，实际领取仍以 PostgreSQL 的时钟为准。
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT pg_sleep(GREATEST(EXTRACT(EPOCH FROM %s - clock_timestamp()), 0))", (run_at,))
         # --- dispatch tick × 假设备：A 到终态 succeeded（2 条 verified）---
         final_state = _drive_to_terminal(tenant_a, run_id_a, cfg, t1)
         assert final_state == "succeeded"

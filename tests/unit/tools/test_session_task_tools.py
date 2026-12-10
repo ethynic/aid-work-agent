@@ -73,7 +73,7 @@ async def test_prepare_returns_workbench_only(identity, service):
     service.create_draft.return_value = {"task_id": task_id, "version": 1, "status": "draft"}
     result = await tools.SessionTaskPrepareTool().execute(**draft())
     assert result["success"] and not result["published"]
-    assert result["confirmation_url"] == f"/t/tenant-a/weixin-marketing/session-tasks/{task_id}"
+    assert result["confirmation_url"] == f"/t/tenant-a/weixin-agent/push/session-tasks/{task_id}"
     assert service.create_draft.call_args.args[:2] == ("tenant-a", "user-a")
     assert [call[0] for call in service.mock_calls] == ["create_draft"]
 
