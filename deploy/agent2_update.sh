@@ -108,6 +108,10 @@ fi
 #      c) docker update 输出抑制（成功回显容器名）、删除 /tmp ls 回显
 #      d) pip 加 --disable-pip-version-check（[notice] 升级提示每次 2 行×9 容器）
 #      e) pip 目标容器清单改单行汇总（去掉逐容器 "-> 名" 行）
+#  14. 2026-12-10 pip 并发 4→2：254 发布窗口内存峰值撞车（vite/typecheck/pip/后端
+#      .pyc 冷启动编译叠加，7.5GB 内存触发 swap 颠簸，发布 90s→248s；空闲实测
+#      vite build 48s 证明非代码问题），削 pip 并发 ~500MB 峰值。配套服务器侧：
+#      agent3 开发容器暂停、root crontab 04:30 清 swap（/usr/local/bin/clear_swap.sh）
 # ==============================================================================
 
 set -e
@@ -459,7 +463,7 @@ if [ -z "$PIP_CONTAINERS" ]; then
     PIP_CONTAINERS="aid-agent-api2"
 fi
 PIP_TMPDIR=$(mktemp -d)
-echo "    目标 $(echo $PIP_CONTAINERS | wc -w) 个容器（并发 4，后台）: $(echo $PIP_CONTAINERS | tr '\n' ' ')"
+echo "    目标 $(echo $PIP_CONTAINERS | wc -w) 个容器（并发 2，后台）: $(echo $PIP_CONTAINERS | tr '\n' ' ')"
 (
     PIP_RUNNING=0
     for c in $PIP_CONTAINERS; do
@@ -468,8 +472,9 @@ echo "    目标 $(echo $PIP_CONTAINERS | wc -w) 个容器（并发 4，后台�
               -i https://mirrors.cloud.tencent.com/pypi/simple \
               --quiet --disable-pip-version-check || echo "$c" >> "$PIP_TMPDIR/failed" ) &
         PIP_RUNNING=$((PIP_RUNNING + 1))
-        # 限制并发 4 个：9 个容器同时跑 pip 的内存峰值对测试机偏高
-        if [ "$PIP_RUNNING" -ge 4 ]; then
+        # 限制并发 2 个（2026-12-10 由 4 降为 2）：发布窗口与 vite/typecheck/后端
+        # .pyc 编译叠加，内存峰值触发 swap 颠簸（254 发布 90s→248s 排查结论）
+        if [ "$PIP_RUNNING" -ge 2 ]; then
             wait -n || true
             PIP_RUNNING=$((PIP_RUNNING - 1))
         fi
