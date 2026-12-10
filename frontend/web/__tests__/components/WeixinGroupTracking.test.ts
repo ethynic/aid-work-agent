@@ -43,7 +43,7 @@ beforeEach(() => {
 async function setup(query = '') {
   const page = { template: '<div />' }
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/t/:tenant_id/weixin-agent', component: page },
+    { path: '/t/:tenant_id/weixin-agent', name: 'tenant-weixin-agent', component: page },
     { path: '/t/:tenant_id/local-tools', name: 'tenant-local-tools', component: page },
     { path: '/t/:tenant_id/weixin-agent/push', name: 'tenant-weixin-agent-push', component: page },
     { path: '/t/:tenant_id/notification-rules', name: 'tenant-notification-rules', component: page },

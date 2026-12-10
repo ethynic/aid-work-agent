@@ -49,7 +49,7 @@ async function mountPage() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/t/:tenant_id/weixin-agent', component: emptyPage },
+      { path: '/t/:tenant_id/weixin-agent', name: 'tenant-weixin-agent', component: emptyPage },
       { path: '/t/:tenant_id/local-tools', name: 'tenant-local-tools', component: emptyPage },
       { path: '/t/:tenant_id/weixin-agent/push', name: 'tenant-weixin-agent-push', component: emptyPage },
     ],
@@ -60,19 +60,24 @@ async function mountPage() {
   })
   await flushPromises()
   const button = (text: string) => wrapper.findAll('button').find(button => button.text() === text)!
-  return { wrapper, button }
+  const navLink = (text: string) => wrapper.get('nav[aria-label="微信 Agent 功能"]').findAll('a').find(link => link.text() === text)!
+  const navigate = async (text: string) => {
+    await navLink(text).trigger('click')
+    await flushPromises()
+  }
+  return { wrapper, button, navLink, navigate }
 }
 
 describe('微信 Agent 批量加好友', () => {
   it('keeps the shared device and exclusions intact across workspace switches and submits selected contacts only once', async () => {
     let complete: (batch: FriendBatch) => void = () => undefined
     vi.mocked(startFriendBatch).mockReturnValue(new Promise(resolve => { complete = resolve }))
-    const { wrapper, button } = await mountPage()
+    const { wrapper, button, navLink, navigate } = await mountPage()
     try {
       expect(wrapper.find('h1').exists()).toBe(false)
-      expect(button('群聊总结').attributes('aria-pressed')).toBe('true')
+      expect(navLink('群聊总结').attributes('aria-current')).toBe('page')
       expect(wrapper.text()).toContain('测试电脑 · 在线')
-      await button('批量加好友').trigger('click')
+      await navigate('批量加好友')
       const workspace = wrapper.get('#weixin-workspace-friends')
       const input = workspace.get('input[type=file]')
       const file = new File(['演示'], filename, { type: 'text/csv' })
@@ -86,9 +91,9 @@ describe('微信 Agent 批量加好友', () => {
       const checks = workspace.findAll('input[type=checkbox]')
       expect(checks.map(check => (check.element as HTMLInputElement).checked)).toEqual([true, true])
       await checks[1]!.setValue(false)
-      await button('群聊总结').trigger('click')
+      await navigate('群聊总结')
       expect(wrapper.get('#weixin-workspace-groups').isVisible()).toBe(true)
-      await button('批量加好友').trigger('click')
+      await navigate('批量加好友')
       expect(button('提交 1 条好友申请').exists()).toBe(true)
       await workspace.get('#weixin-friend-verification').setValue('批次验证语')
       const form = workspace.get('form')
@@ -117,9 +122,9 @@ describe('微信 Agent 批量加好友', () => {
 
   it('reopens persisted application records after mounting a fresh page', async () => {
     vi.mocked(getFriendBatch).mockResolvedValue(result)
-    const { wrapper, button } = await mountPage()
+    const { wrapper, button, navigate } = await mountPage()
     try {
-      await button('批量加好友').trigger('click')
+      await navigate('批量加好友')
       await button('申请记录').trigger('click')
       await flushPromises()
       await button('查看详情').trigger('click')
@@ -135,9 +140,9 @@ describe('微信 Agent 批量加好友', () => {
   })
 
   it('prevents submitting the old list if importing its replacement fails', async () => {
-    const { wrapper, button } = await mountPage()
+    const { wrapper, button, navigate } = await mountPage()
     try {
-      await button('批量加好友').trigger('click')
+      await navigate('批量加好友')
       const workspace = wrapper.get('#weixin-workspace-friends')
       const input = workspace.get('input[type=file]')
       const upload = async (name: string) => {

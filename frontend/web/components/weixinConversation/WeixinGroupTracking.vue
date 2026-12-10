@@ -1,175 +1,161 @@
 <template>
-  <div class="h-screen flex flex-col bg-canvas">
-    <AppHeader :title="$t('weixinConversation.app.title')" :is-logged-in="isLoggedIn" :user="admin" @toggle-sidebar="toggleSidebar?.()" @logout="logout" />
-    <main class="flex-1 min-h-0 overflow-y-auto px-4 py-6 sm:px-6">
-      <div class="mx-auto max-w-6xl space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default">
-          <nav :aria-label="$t('weixinConversation.app.navAria')" class="flex flex-wrap gap-3">
-            <BaseButton v-for="item in workspaces" :key="item.id" type="button" intent="ghost"
-              class="-mb-px rounded-none border-b-2"
-              :class="workspace === item.id ? 'border-primary-700 text-primary-700 font-semibold' : 'border-transparent'"
-              :aria-pressed="workspace === item.id" :aria-controls="`weixin-workspace-${item.id}`"
-              @click="showWorkspace(item.id)">{{ item.label }}</BaseButton>
-            <RouterLink class="inline-flex items-center px-3 py-2 text-sm font-medium text-primary-700 hover:underline"
-              :to="{ name: 'tenant-weixin-agent-push', params: { tenant_id: tenantId } }">{{ $t('weixinMarketing.list.workspaceTitle') }}</RouterLink>
-          </nav>
-          <div class="flex flex-wrap items-center gap-3 text-sm">
-            <span class="text-muted" role="status">{{ deviceStatus }}</span>
-            <RouterLink class="text-primary-700 underline" :to="{ name: 'tenant-local-tools', params: { tenant_id: tenantId } }">{{ $t('weixinConversation.app.manageDevices') }}</RouterLink>
-            <BaseButton type="button" intent="ghost" :disabled="loadingDevice" @click="refreshDevice">{{ $t('common.button.refresh') }}</BaseButton>
+  <div class="px-4 py-6 sm:px-6">
+    <div class="mx-auto max-w-6xl space-y-4">
+      <div class="flex flex-wrap items-center justify-end gap-3 text-sm">
+        <span class="text-muted" role="status">{{ deviceStatus }}</span>
+        <RouterLink class="text-primary-700 underline" :to="{ name: 'tenant-local-tools', params: { tenant_id: tenantId } }">{{ $t('weixinConversation.app.manageDevices') }}</RouterLink>
+        <BaseButton type="button" intent="ghost" :disabled="loadingDevice" @click="refreshDevice">{{ $t('common.button.refresh') }}</BaseButton>
+      </div>
+
+      <div v-show="workspace === 'groups'" id="weixin-workspace-groups" class="grid items-start gap-4 md:grid-cols-[minmax(14rem,17rem)_minmax(0,1fr)]">
+        <BaseCard>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="m-0 text-base font-semibold text-default">{{ $t('weixinConversation.groups.title') }}</h2>
+            <BaseButton type="button" intent="secondary" @click="editGroup()">{{ $t('weixinConversation.groups.add') }}</BaseButton>
           </div>
-        </div>
+          <p v-if="groupsError" class="mt-3 text-sm text-danger-700" role="alert">{{ groupsError }}</p>
+          <p v-else-if="!groupsReady" class="mt-3 text-sm text-muted">{{ $t('weixinConversation.groups.loading') }}</p>
+          <p v-else-if="!activeGroups.length" class="mt-3 text-sm text-muted">{{ $t('weixinConversation.groups.emptyHint') }}</p>
+          <template v-else>
+            <label class="mt-4 flex items-center gap-2 text-sm text-muted">
+              <input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" @change="toggleAll">
+              {{ $t('weixinConversation.groups.selectAll', { count: selected.length }) }}
+            </label>
+            <ul class="m-0 mt-2 list-none divide-y divide-default p-0">
+              <li v-for="group in activeGroups" :key="group.id" class="flex flex-wrap items-center gap-x-2 py-2">
+                <label class="flex min-w-0 flex-1 items-start gap-2 text-sm text-default">
+                  <input v-model="selected" class="mt-1 shrink-0" type="checkbox" :value="group.id">
+                  <span class="break-all">{{ group.name }}</span>
+                </label>
+                <BaseButton type="button" intent="ghost" :aria-label="$t('weixinConversation.groups.editAria', { name: group.name })" @click="editGroup(group)">{{ $t('common.button.edit') }}</BaseButton>
+                <BaseButton type="button" intent="danger-ghost" :aria-label="$t('weixinConversation.groups.removeAria', { name: group.name })" @click="confirmRemove(group)">{{ $t('weixinConversation.groups.remove') }}</BaseButton>
+              </li>
+            </ul>
+          </template>
+        </BaseCard>
 
-        <div v-show="workspace === 'groups'" id="weixin-workspace-groups" class="grid items-start gap-4 md:grid-cols-[minmax(14rem,17rem)_minmax(0,1fr)]">
-          <BaseCard>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="m-0 text-base font-semibold text-default">{{ $t('weixinConversation.groups.title') }}</h2>
-              <BaseButton type="button" intent="secondary" @click="editGroup()">{{ $t('weixinConversation.groups.add') }}</BaseButton>
-            </div>
-            <p v-if="groupsError" class="mt-3 text-sm text-danger-700" role="alert">{{ groupsError }}</p>
-            <p v-else-if="!groupsReady" class="mt-3 text-sm text-muted">{{ $t('weixinConversation.groups.loading') }}</p>
-            <p v-else-if="!activeGroups.length" class="mt-3 text-sm text-muted">{{ $t('weixinConversation.groups.emptyHint') }}</p>
-            <template v-else>
-              <label class="mt-4 flex items-center gap-2 text-sm text-muted">
-                <input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" @change="toggleAll">
-                {{ $t('weixinConversation.groups.selectAll', { count: selected.length }) }}
-              </label>
-              <ul class="m-0 mt-2 list-none divide-y divide-default p-0">
-                <li v-for="group in activeGroups" :key="group.id" class="flex flex-wrap items-center gap-x-2 py-2">
-                  <label class="flex min-w-0 flex-1 items-start gap-2 text-sm text-default">
-                    <input v-model="selected" class="mt-1 shrink-0" type="checkbox" :value="group.id">
-                    <span class="break-all">{{ group.name }}</span>
-                  </label>
-                  <BaseButton type="button" intent="ghost" :aria-label="$t('weixinConversation.groups.editAria', { name: group.name })" @click="editGroup(group)">{{ $t('common.button.edit') }}</BaseButton>
-                  <BaseButton type="button" intent="danger-ghost" :aria-label="$t('weixinConversation.groups.removeAria', { name: group.name })" @click="confirmRemove(group)">{{ $t('weixinConversation.groups.remove') }}</BaseButton>
-                </li>
-              </ul>
-            </template>
-          </BaseCard>
+        <div class="min-w-0 space-y-4">
+          <nav :aria-label="$t('weixinConversation.app.actionsAria')" class="flex flex-wrap gap-2">
+            <BaseButton v-for="item in tabs" :key="item.id" type="button" :intent="tab === item.id ? 'primary' : 'secondary'"
+              :aria-pressed="tab === item.id" @click="changeTab(item.id)">{{ item.label }}</BaseButton>
+          </nav>
 
-          <div class="min-w-0 space-y-4">
-            <nav :aria-label="$t('weixinConversation.app.actionsAria')" class="flex flex-wrap gap-2">
-              <BaseButton v-for="item in tabs" :key="item.id" type="button" :intent="tab === item.id ? 'primary' : 'secondary'"
-                :aria-pressed="tab === item.id" @click="changeTab(item.id)">{{ item.label }}</BaseButton>
-            </nav>
-
-            <BaseCard v-if="tab === 'generate'">
-              <form class="space-y-4" @submit.prevent="generate">
-                <h2 class="m-0 text-lg font-semibold text-default">{{ $t('weixinConversation.generate.title') }}</h2>
-                <fieldset class="space-y-2">
-                  <legend class="text-sm font-medium text-default">{{ $t('weixinConversation.generate.rangeLegend') }}</legend>
-                  <div class="flex flex-wrap gap-2">
-                    <BaseButton v-for="item in rangeOptions" :key="item.id" type="button" :intent="preset === item.id ? 'primary' : 'secondary'"
-                      :aria-pressed="preset === item.id" @click="choosePreset(item.id)">{{ item.label }}</BaseButton>
-                  </div>
-                </fieldset>
-                <div v-if="preset === 'custom'" class="grid gap-3 sm:grid-cols-2">
-                  <label for="weixin-start" class="space-y-1 text-sm text-default">
-                    <span>{{ $t('weixinConversation.generate.start') }}</span>
-                    <BaseInput id="weixin-start" v-model="customStart" type="datetime-local" required />
-                  </label>
-                  <label for="weixin-end" class="space-y-1 text-sm text-default">
-                    <span>{{ $t('weixinConversation.generate.end') }}</span>
-                    <BaseInput id="weixin-end" v-model="customEnd" type="datetime-local" required />
-                  </label>
+          <BaseCard v-if="tab === 'generate'">
+            <form class="space-y-4" @submit.prevent="generate">
+              <h2 class="m-0 text-lg font-semibold text-default">{{ $t('weixinConversation.generate.title') }}</h2>
+              <fieldset class="space-y-2">
+                <legend class="text-sm font-medium text-default">{{ $t('weixinConversation.generate.rangeLegend') }}</legend>
+                <div class="flex flex-wrap gap-2">
+                  <BaseButton v-for="item in rangeOptions" :key="item.id" type="button" :intent="preset === item.id ? 'primary' : 'secondary'"
+                    :aria-pressed="preset === item.id" @click="choosePreset(item.id)">{{ item.label }}</BaseButton>
                 </div>
-                <div class="space-y-1 rounded-lg border border-default px-3 py-2 text-sm text-muted">
-                  <p class="m-0">{{ $t('weixinConversation.generate.status', { range: rangeLabel }) }}</p>
-                  <p class="m-0">{{ $t('weixinConversation.generate.deviceLine', { device: device?.name || (device ? $t('weixinConversation.device.selectedDevice') : $t('weixinConversation.device.noDevice')), count: selected.length }) }}</p>
-                </div>
-                <p class="m-0 text-sm text-muted">{{ $t('weixinConversation.generate.hint') }}</p>
-                <div class="flex flex-wrap items-center gap-3">
-                  <BaseButton size="md" type="submit" :disabled="!canGenerate">{{ submitting ? $t('weixinConversation.common.submitting') : $t('weixinConversation.generate.submit') }}</BaseButton>
-                  <RouterLink v-if="showDailyLink" class="text-sm text-primary-700 underline" :to="{ query: { mode: 'daily' } }">{{ $t('weixinConversation.generate.dailyLink') }}</RouterLink>
-                </div>
-                <p v-if="submitError" class="m-0 text-sm text-danger-700" role="alert">{{ submitError }}</p>
-              </form>
-            </BaseCard>
-
-            <WeixinSchedules v-else-if="tab === 'schedule'" :groups="activeGroups" :device="device" />
-            <BaseCard v-else-if="!batchId">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="weixin-history-title" tabindex="-1" class="m-0 text-lg font-semibold text-default">{{ $t('weixinConversation.history.title') }}</h2>
-                <label class="flex items-center gap-2 text-sm text-muted">
-                  {{ $t('weixinConversation.history.filterLabel') }}
-                  <BaseSelect v-model="historyGroup" class="max-w-56" :aria-label="$t('weixinConversation.history.filterLabel')">
-                    <option value="">{{ $t('weixinConversation.history.allGroups') }}</option>
-                    <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}{{ group.deleted_at ? $t('weixinConversation.history.removedSuffix') : '' }}</option>
-                  </BaseSelect>
+              </fieldset>
+              <div v-if="preset === 'custom'" class="grid gap-3 sm:grid-cols-2">
+                <label for="weixin-start" class="space-y-1 text-sm text-default">
+                  <span>{{ $t('weixinConversation.generate.start') }}</span>
+                  <BaseInput id="weixin-start" v-model="customStart" type="datetime-local" required />
+                </label>
+                <label for="weixin-end" class="space-y-1 text-sm text-default">
+                  <span>{{ $t('weixinConversation.generate.end') }}</span>
+                  <BaseInput id="weixin-end" v-model="customEnd" type="datetime-local" required />
                 </label>
               </div>
-              <p v-if="historyError" class="my-3 text-sm text-danger-700" role="alert">{{ historyError }}</p>
-              <p v-else-if="historyLoading && !history.length" class="my-3 text-sm text-muted">{{ $t('weixinConversation.history.loading') }}</p>
-              <p v-else-if="!history.length" class="my-3 text-sm text-muted">{{ $t('weixinConversation.history.empty') }}</p>
-              <ul v-if="history.length" class="m-0 mt-2 list-none divide-y divide-default p-0">
-                <li v-for="item in history" :key="item.id">
-                  <button type="button" class="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-3 text-left text-sm text-default hover:bg-surface-hover"
-                    :id="`weixin-history-${item.id}`" :aria-current="item.id === historySelection ? 'true' : undefined" @click="openHistory(item)">
-                    <span class="min-w-0">
-                      <strong class="block break-words">{{ item.title || (item.retry_batch_id ? $t('weixinConversation.history.singleGroupRetry') : $t('weixinConversation.history.manual')) }}</strong>
-                      <span class="text-muted">{{ formatBeijing(item.created_at, true) }} · {{ item.source === 'schedule' ? $t('weixinConversation.history.sourceSchedule') : $t('weixinConversation.history.sourceManual') }}</span>
-                    </span>
-                    <span class="text-muted">{{ $t('weixinConversation.common.groupCount', { count: item.groups.length }) }} · {{ batchLabel(item.state) }}</span>
-                  </button>
+              <div class="space-y-1 rounded-lg border border-default px-3 py-2 text-sm text-muted">
+                <p class="m-0">{{ $t('weixinConversation.generate.status', { range: rangeLabel }) }}</p>
+                <p class="m-0">{{ $t('weixinConversation.generate.deviceLine', { device: device?.name || (device ? $t('weixinConversation.device.selectedDevice') : $t('weixinConversation.device.noDevice')), count: selected.length }) }}</p>
+              </div>
+              <p class="m-0 text-sm text-muted">{{ $t('weixinConversation.generate.hint') }}</p>
+              <div class="flex flex-wrap items-center gap-3">
+                <BaseButton size="md" type="submit" :disabled="!canGenerate">{{ submitting ? $t('weixinConversation.common.submitting') : $t('weixinConversation.generate.submit') }}</BaseButton>
+                <RouterLink v-if="showDailyLink" class="text-sm text-primary-700 underline" :to="{ query: { mode: 'daily' } }">{{ $t('weixinConversation.generate.dailyLink') }}</RouterLink>
+              </div>
+              <p v-if="submitError" class="m-0 text-sm text-danger-700" role="alert">{{ submitError }}</p>
+            </form>
+          </BaseCard>
+
+          <WeixinSchedules v-else-if="tab === 'schedule'" :groups="activeGroups" :device="device" />
+          <BaseCard v-else-if="!batchId">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="weixin-history-title" tabindex="-1" class="m-0 text-lg font-semibold text-default">{{ $t('weixinConversation.history.title') }}</h2>
+              <label class="flex items-center gap-2 text-sm text-muted">
+                {{ $t('weixinConversation.history.filterLabel') }}
+                <BaseSelect v-model="historyGroup" class="max-w-56" :aria-label="$t('weixinConversation.history.filterLabel')">
+                  <option value="">{{ $t('weixinConversation.history.allGroups') }}</option>
+                  <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}{{ group.deleted_at ? $t('weixinConversation.history.removedSuffix') : '' }}</option>
+                </BaseSelect>
+              </label>
+            </div>
+            <p v-if="historyError" class="my-3 text-sm text-danger-700" role="alert">{{ historyError }}</p>
+            <p v-else-if="historyLoading && !history.length" class="my-3 text-sm text-muted">{{ $t('weixinConversation.history.loading') }}</p>
+            <p v-else-if="!history.length" class="my-3 text-sm text-muted">{{ $t('weixinConversation.history.empty') }}</p>
+            <ul v-if="history.length" class="m-0 mt-2 list-none divide-y divide-default p-0">
+              <li v-for="item in history" :key="item.id">
+                <button type="button" class="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-3 text-left text-sm text-default hover:bg-surface-hover"
+                  :id="`weixin-history-${item.id}`" :aria-current="item.id === historySelection ? 'true' : undefined" @click="openHistory(item)">
+                  <span class="min-w-0">
+                    <strong class="block break-words">{{ item.title || (item.retry_batch_id ? $t('weixinConversation.history.singleGroupRetry') : $t('weixinConversation.history.manual')) }}</strong>
+                    <span class="text-muted">{{ formatBeijing(item.created_at, true) }} · {{ item.source === 'schedule' ? $t('weixinConversation.history.sourceSchedule') : $t('weixinConversation.history.sourceManual') }}</span>
+                  </span>
+                  <span class="text-muted">{{ $t('weixinConversation.common.groupCount', { count: item.groups.length }) }} · {{ batchLabel(item.state) }}</span>
+                </button>
+              </li>
+            </ul>
+            <BaseButton v-if="hasMore" type="button" intent="secondary" :disabled="historyLoading" @click="refreshHistory(true)">{{ $t('weixinConversation.common.loadMore') }}</BaseButton>
+          </BaseCard>
+
+          <BaseCard v-if="batchId" aria-labelledby="weixin-batch-title">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 ref="batchHeading" id="weixin-batch-title" tabindex="-1" class="m-0 break-words text-lg font-semibold text-default">{{ batch?.title || $t('weixinConversation.batch.currentExecution') }}</h2>
+              <BaseButton v-if="tab === 'history'" type="button" intent="secondary" @click="backToHistory">{{ $t('weixinConversation.history.back') }}</BaseButton>
+            </div>
+            <div v-if="batchError" class="mt-3 flex flex-wrap items-center gap-2">
+              <p class="m-0 text-sm text-danger-700" role="alert">{{ batchError }}</p>
+              <BaseButton type="button" intent="secondary" @click="refreshBatch">{{ $t('weixinConversation.common.retryView') }}</BaseButton>
+            </div>
+            <p v-else-if="!batch" class="mt-3 text-sm text-muted" role="status">{{ $t('weixinConversation.batch.loading') }}</p>
+            <template v-if="batch">
+              <p class="mt-1 text-sm text-muted">{{ $t('weixinConversation.batch.timeRange', { start: formatBeijing(batch.start_at), end: formatBeijing(batch.end_at) }) }}</p>
+              <p class="text-sm text-muted" role="status">
+                {{ batchLabel(batch.state) }} · {{ $t('weixinConversation.common.groupCount', { count: batch.groups.length }) }}
+                <span v-if="batch.notification_status"> · {{ notificationLabels[batch.notification_status] }}</span>
+              </p>
+              <ul class="m-0 list-none space-y-3 p-0">
+                <li v-for="group in batch.groups" :key="group.group_id" class="min-w-0 rounded-lg border border-default">
+                  <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-lg bg-canvas px-3 py-2.5">
+                    <div class="flex min-w-0 items-start gap-2">
+                      <BaseBadge intent="info" size="sm" class="shrink-0">{{ $t('weixinConversation.common.wechatGroup') }}</BaseBadge>
+                      <h3 class="m-0 min-w-0 break-all text-sm font-medium text-default">{{ group.name }}</h3>
+                    </div>
+                    <span class="text-xs text-muted">{{ groupLabel(group) }}</span>
+                  </header>
+                  <div v-if="group.summary || group.message_count !== undefined || canRetry(group)" class="min-w-0 space-y-2 border-t border-default p-3">
+                    <WeixinSummaryMarkdown v-if="group.summary" :source="group.summary" />
+                    <p v-if="group.message_count !== undefined" class="m-0 text-sm text-muted">
+                      {{ group.message_count ? $t('weixinConversation.batch.messagesUsed', { count: group.message_count }) : $t('weixinConversation.batch.noMessages') }}
+                      {{ group.partial ? $t('weixinConversation.batch.partialSuffix') : '' }}
+                    </p>
+                    <div v-if="canRetry(group)" class="flex flex-wrap items-center gap-2">
+                      <div class="min-w-0 space-y-1">
+                        <p class="m-0 text-sm text-danger-700">{{ reason(group.error_code) }}</p>
+                        <p class="m-0 text-sm text-muted">{{ $t('weixinConversation.batch.retryHint') }}</p>
+                      </div>
+                      <BaseButton type="button" intent="secondary" :disabled="Boolean(retrying)" @click="retry(group)">
+                        {{ retrying === group.group_id ? $t('weixinConversation.batch.retrySubmitting') : $t('weixinConversation.batch.retryThisGroup') }}
+                      </BaseButton>
+                    </div>
+                  </div>
                 </li>
               </ul>
-              <BaseButton v-if="hasMore" type="button" intent="secondary" :disabled="historyLoading" @click="refreshHistory(true)">{{ $t('weixinConversation.common.loadMore') }}</BaseButton>
-            </BaseCard>
-
-            <BaseCard v-if="batchId" aria-labelledby="weixin-batch-title">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 ref="batchHeading" id="weixin-batch-title" tabindex="-1" class="m-0 break-words text-lg font-semibold text-default">{{ batch?.title || $t('weixinConversation.batch.currentExecution') }}</h2>
-                <BaseButton v-if="tab === 'history'" type="button" intent="secondary" @click="backToHistory">{{ $t('weixinConversation.history.back') }}</BaseButton>
-              </div>
-              <div v-if="batchError" class="mt-3 flex flex-wrap items-center gap-2">
-                <p class="m-0 text-sm text-danger-700" role="alert">{{ batchError }}</p>
-                <BaseButton type="button" intent="secondary" @click="refreshBatch">{{ $t('weixinConversation.common.retryView') }}</BaseButton>
-              </div>
-              <p v-else-if="!batch" class="mt-3 text-sm text-muted" role="status">{{ $t('weixinConversation.batch.loading') }}</p>
-              <template v-if="batch">
-                <p class="mt-1 text-sm text-muted">{{ $t('weixinConversation.batch.timeRange', { start: formatBeijing(batch.start_at), end: formatBeijing(batch.end_at) }) }}</p>
-                <p class="text-sm text-muted" role="status">
-                  {{ batchLabel(batch.state) }} · {{ $t('weixinConversation.common.groupCount', { count: batch.groups.length }) }}
-                  <span v-if="batch.notification_status"> · {{ notificationLabels[batch.notification_status] }}</span>
-                </p>
-                <ul class="m-0 list-none space-y-3 p-0">
-                  <li v-for="group in batch.groups" :key="group.group_id" class="min-w-0 rounded-lg border border-default">
-                    <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-lg bg-canvas px-3 py-2.5">
-                      <div class="flex min-w-0 items-start gap-2">
-                        <BaseBadge intent="info" size="sm" class="shrink-0">{{ $t('weixinConversation.common.wechatGroup') }}</BaseBadge>
-                        <h3 class="m-0 min-w-0 break-all text-sm font-medium text-default">{{ group.name }}</h3>
-                      </div>
-                      <span class="text-xs text-muted">{{ groupLabel(group) }}</span>
-                    </header>
-                    <div v-if="group.summary || group.message_count !== undefined || canRetry(group)" class="min-w-0 space-y-2 border-t border-default p-3">
-                      <WeixinSummaryMarkdown v-if="group.summary" :source="group.summary" />
-                      <p v-if="group.message_count !== undefined" class="m-0 text-sm text-muted">
-                        {{ group.message_count ? $t('weixinConversation.batch.messagesUsed', { count: group.message_count }) : $t('weixinConversation.batch.noMessages') }}
-                        {{ group.partial ? $t('weixinConversation.batch.partialSuffix') : '' }}
-                      </p>
-                      <div v-if="canRetry(group)" class="flex flex-wrap items-center gap-2">
-                        <div class="min-w-0 space-y-1">
-                          <p class="m-0 text-sm text-danger-700">{{ reason(group.error_code) }}</p>
-                          <p class="m-0 text-sm text-muted">{{ $t('weixinConversation.batch.retryHint') }}</p>
-                        </div>
-                        <BaseButton type="button" intent="secondary" :disabled="Boolean(retrying)" @click="retry(group)">
-                          {{ retrying === group.group_id ? $t('weixinConversation.batch.retrySubmitting') : $t('weixinConversation.batch.retryThisGroup') }}
-                        </BaseButton>
-                      </div>
-                    </div>
-                  </li>
-                </ul>
-                <p v-if="retryError" class="mt-3 text-sm text-danger-700" role="alert">{{ retryError }}</p>
-                <RouterLink v-if="batch.retry_batch_id" class="mt-3 inline-block text-sm text-primary-700 underline"
-                  :to="{ query: { tab: 'history', batch: batch.retry_batch_id } }">{{ $t('weixinConversation.batch.viewOriginal') }}</RouterLink>
-              </template>
-            </BaseCard>
-          </div>
+              <p v-if="retryError" class="mt-3 text-sm text-danger-700" role="alert">{{ retryError }}</p>
+              <RouterLink v-if="batch.retry_batch_id" class="mt-3 inline-block text-sm text-primary-700 underline"
+                :to="{ query: { tab: 'history', batch: batch.retry_batch_id } }">{{ $t('weixinConversation.batch.viewOriginal') }}</RouterLink>
+            </template>
+          </BaseCard>
         </div>
-        <WeixinFriendRequests v-if="friendsVisited" v-show="workspace === 'friends'" id="weixin-workspace-friends"
-          :device="device" :loading-device="loadingDevice" />
       </div>
-    </main>
+      <WeixinFriendRequests v-if="friendsVisited" v-show="workspace === 'friends'" id="weixin-workspace-friends"
+        :device="device" :loading-device="loadingDevice" />
+    </div>
 
     <BaseModal v-model="groupDialog" :title="removing ? $t('weixinConversation.modal.removeTitle') : editing ? $t('weixinConversation.modal.editTitle') : $t('weixinConversation.modal.addTitle')" size="sm" accessible :show-fullscreen="false">
       <form class="space-y-3" @submit.prevent="saveGroupDialog">
@@ -191,7 +177,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { listDevices, type LocalToolDevice } from '@/api/localTools'
@@ -199,14 +185,12 @@ import {
   getBatch, listBatches, listGroups, presets, removeGroup, retryGroup, saveGroup, startBatch, WeixinAgentError,
   type Batch, type Group, type GroupResult, type HistoryBatch, type Preset,
 } from '@/api/weixinAgent'
-import AppHeader from '@/components/AppHeader.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
-import { useTenantAuth } from '@/composables/useTenantAuth'
 import WeixinFriendRequests from './WeixinFriendRequests.vue'
 import WeixinSchedules from './WeixinSchedules.vue'
 import WeixinSummaryMarkdown from './WeixinSummaryMarkdown.vue'
@@ -216,19 +200,11 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const tenantId = computed(() => String(route.params.tenant_id ?? ''))
-const toggleSidebar = inject<() => void>('toggleSidebar')
-const { admin, isLoggedIn, logout } = useTenantAuth()
-const workspaces = computed(() => [
-  { id: 'groups', label: t('weixinConversation.app.workspaceGroups') },
-  { id: 'friends', label: t('weixinConversation.app.workspaceFriends') },
-] as const)
-type Workspace = typeof workspaces.value[number]['id']
-const workspace = ref<Workspace>('groups')
+const props = defineProps<{ workspace: 'groups' | 'friends' }>()
 const friendsVisited = ref(false)
-function showWorkspace(id: Workspace) {
-  if (id === 'friends') friendsVisited.value = true
-  workspace.value = id
-}
+watch(() => props.workspace, (workspace) => {
+  if (workspace === 'friends') friendsVisited.value = true
+}, { immediate: true })
 const tabs = computed(() => [
   { id: 'generate', label: t('weixinConversation.tabs.generate') },
   { id: 'schedule', label: t('weixinConversation.tabs.schedule') },
@@ -237,7 +213,6 @@ const tabs = computed(() => [
 type Tab = typeof tabs.value[number]['id']
 const tab = computed<Tab>(() => route.query.tab === 'schedule' ? 'schedule' : route.query.tab === 'history' ? 'history' : 'generate')
 const batchId = computed(() => typeof route.query.batch === 'string' ? route.query.batch : '')
-watch([tab, batchId], () => { workspace.value = 'groups' })
 function changeTab(id: Tab) {
   if (id !== tab.value) void router.push({ query: { tab: id, ...(id === 'history' && batchId.value ? { batch: batchId.value } : {}) } })
 }

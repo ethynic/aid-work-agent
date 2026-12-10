@@ -62,7 +62,7 @@
 | 20260905-1753 | 营销 App 智能外呼代理 | 🔧 部分完成 | 2026-09-05 完成调研、详细设计与实施规划。 | [设计](design/marketing-call-agent-design.md) | [验证与计划](plans/marketing-call-agent-plan.md) / [GLM 实验执行手册](plans/marketing-call-agent-experiment-runbook.md) |
 | 20260817-1154 | 工程审计智能体（客户方案阶段） | ⏸️ 已搁置 | 面向工程管理咨询公司的「四库一平台三智能体」工程审计智能体商务方案（客户需求《工程审计智能体开发建设方案V1.0》）。 | 见 `docs/backups/engineering-audit-agent/`（git 忽略，仅本地） | — |
 | 20260721-1145 | 社媒营销智能体 | 🔧 部分完成 | 企业社媒营销全链路单一子智能体，三大模块共享账号/凭证/调度/审核/数据归一化/文件存储核心与统一社媒平台连接器：①内容管理（公众号/视频号自有阵地发布）；… | [调研](research/social-media-operations-agent-platform-research.md) / [设计](subagent/social-media-marketing/social-media-marketing-agent-design.md) / [S1发布调度设计](system/publish-dispatcher-design.md) / [后台运行时设计](infrastructure/background-runner-design.md) | [开发计划](subagent/social-media-marketing/social-media-marketing-agent-dev-plan.md) |
-| 20261210-0916 | 微信 Agent 宣传功能补齐 | 🔧 部分完成 | 工作台、文字推送和 CLI 后台解耦已完成，图片发送待补。 | [连接中心设计](system/connection-center-design.md#多群跟踪与近七天总结) | [计划](plans/plan-weixin-agent-promo.md) |
+| 20261210-0916 | 微信 Agent 宣传功能补齐 | 🔧 部分完成 | 三页签已统一，文字推送和 CLI 解耦已完成，图片发送待补。 | [连接中心设计](system/connection-center-design.md#多群跟踪与近七天总结) | [计划](plans/plan-weixin-agent-promo.md) |
 
 ## 工具
 
