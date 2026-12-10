@@ -838,9 +838,15 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
                         **({"effect": "none"} if invocation.get('business_kind') == catalog.WEIXIN_FRIEND_BATCH_KIND else {}),
                     )
                 else:
-                    logger.info(
+                    # 企微监控轮询读每 10s 一轮属后台空转，降为 DEBUG：
+                    # 否则 docker logs 永远滚动，发布前无法用日志判断「有人用」（2026-12-10）
+                    _log_claim = (logger.debug
+                                  if invocation.get("business_kind") == 'wecom_proxy_monitor_read'
+                                  else logger.info)
+                    _log_claim(
                         f"后端日志：invocation {invocation['id']} 被设备 {device_id} 领取 "
-                        f"tool={invocation['tool_name']} provider={invocation_provider}"
+                        f"tool={invocation['tool_name']} provider={invocation_provider} "
+                        f"tenant={invocation.get('tenant_id')} user={invocation.get('user_id')}"
                     )
                     receipt_version = catalog.execution_receipt_version(capabilities, invocation)
                     return {
@@ -956,9 +962,14 @@ async def runtime_result(
                 _spawn_result_callback(view, subscriber)
         # data_bytes：与客户端「终态已回传 data_bytes=」行比对，定位回传链路丢/裁 data（2026-09-10 排障整改）
         data_bytes = len(json.dumps(body.data).encode("utf-8")) if body.data else 0
-        logger.info(
+        # 与领取侧同口径：监控轮询读降 DEBUG，其余保留 INFO 并带租户/用户归属
+        _log_result = (logger.debug
+                       if row.get('business_kind') == 'wecom_proxy_monitor_read'
+                       else logger.info)
+        _log_result(
             f"后端日志：invocation {invocation_id} 写入终态 state={row['state']} effect={row['effect']} "
-            f"tool={row['tool_name']} data_bytes={data_bytes}"
+            f"tool={row['tool_name']} data_bytes={data_bytes} "
+            f"tenant={row.get('tenant_id')} user={row.get('user_id')}"
         )
         return {"success": True, "state": row["state"], "effect": row["effect"]}
     except HTTPException:

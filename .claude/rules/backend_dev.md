@@ -35,6 +35,15 @@ tlog("语音合并", "处理失败: {err}", err=e, level="ERROR")
 - **仅用于临时调试**，bug 修复后必须删除调用；主题名指向具体问题，禁止 `debug`/`test`
 - 整个 `log/temp/` 可随时清空
 
+### INFO 级别纪律（「有人用才响」，2026-12-10 定版）
+
+主日志 INFO 的语义是**用户活动信号**：发布/运维观察 `docker logs -f` 时，INFO 滚动 ≈ 有人正在使用。为维持该语义：
+
+1. **INFO 只留用户动作边界事件**，单次用户行为 ≤5 条 INFO（收到消息 → 开始处理 → 发送成功/计费落库）。轮询 tick、状态校准、管线中间步骤、报文 dump、缓存/注册表加载一律 `logger.debug`（排查时开 DEBUG 或 grep 文件日志，不丢信息）。
+2. **后台轮询类调用必须降级**：`local_tools` 企微监控轮询读（`business_kind='wecom_proxy_monitor_read'`，tool=`wecom_read_sessions`，每 10s/设备组一轮）的 claim/result 日志为 DEBUG（`src/local_tools/api.py`）。新增轮询型任务（调度 tick、拉取循环）默认 DEBUG，异常/终态才允许 INFO。
+3. **日志归属自动注入**：`src/config/logging.py` 的 `_enrich_request_context` patcher 从 ContextVar（`src/saas/context.py`）读租户/用户，格式串经 `{extra[ctx_tag]}` 展示为 `[t=... u=...]`；HTTP 链路自动生效（含 `asyncio.to_thread`）。无 HTTP 链路的调度线程（APScheduler 回调等）在入口 `with logger.contextualize(tenant=..., user=...):` 显式挂归属。
+4. **新增 INFO 前先问**：这条日志在 24h 内会打多少条？随请求/轮询成比例出现的写成 DEBUG；伴随真实用户/异常事件的一次性记录才用 INFO。判断存量噪音：`docker logs --since 6h <容器> | grep '| INFO' | awk -F'|' '{print $3}' | sort | uniq -c | sort -rn`。
+
 ## Runtime / CLI 服务端升级兼容
 
 已交付客户的 Runtime＋CLI 不强制跟随服务端升级，服务端升级必须保留其原有功能：

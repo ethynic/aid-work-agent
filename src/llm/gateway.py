@@ -219,7 +219,7 @@ class LLMGateway:
                 f"请在 .env 配置 {self.provider_name.upper()}_API_KEYS。"
             )
         call_start = time.time()
-        logger.info(f"[LLM] _call_with_pool started, provider={self.provider_name}, fn={fn_name}")
+        logger.debug(f"[LLM] _call_with_pool started, provider={self.provider_name}, fn={fn_name}")
 
         for attempt in range(1, _PROVIDER_RETRY_MAX_ATTEMPTS + 1):
             try:
@@ -271,7 +271,7 @@ class LLMGateway:
         chunk_count = 0
         if "messages" in kwargs:
             kwargs["messages"] = sanitize_messages(kwargs["messages"], source="llm_gateway")
-        logger.info(f"[LLM] _stream_with_pool started, provider={self.provider_name}, fn={fn_name}")
+        logger.debug(f"[LLM] _stream_with_pool started, provider={self.provider_name}, fn={fn_name}")
         
         try:
             async with self._key_pool.acquire() as api_key:
@@ -348,7 +348,7 @@ class LLMGateway:
         import time
         chat_start = time.time()
         max_tokens = self._resolve_max_tokens(max_tokens)
-        logger.info(f"[LLM] chat() called, provider={self.provider_name}, messages_count={len(messages)}, has_tools={tools is not None}")
+        logger.debug(f"[LLM] chat() called, provider={self.provider_name}, messages_count={len(messages)}, has_tools={tools is not None}")
 
         try:
             if self._failover_enabled:
@@ -641,7 +641,7 @@ class LLMGateway:
         import time
         cwt_start = time.time()
         max_tokens = self._resolve_max_tokens(max_tokens)
-        logger.info(f"[LLM] chat_with_tools() called, provider={self.provider_name}, messages_count={len(messages)}, tools_count={len(tools) if tools else 0}, has_system_prompt={system_prompt is not None}")
+        logger.debug(f"[LLM] chat_with_tools() called, provider={self.provider_name}, messages_count={len(messages)}, tools_count={len(tools) if tools else 0}, has_system_prompt={system_prompt is not None}")
 
         try:
             if system_prompt:
@@ -691,7 +691,7 @@ class LLMGateway:
         model = model or self.get_model_name()
         limit = settings.llm.model_max_tokens.get(model)
         if limit:
-            logger.info(f"[LLM] model={model} 未指定 max_tokens，使用配置上限 {limit}")
+            logger.debug(f"[LLM] model={model} 未指定 max_tokens，使用配置上限 {limit}")
             return limit
         return DEFAULT_MAX_TOKENS
 

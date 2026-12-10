@@ -116,6 +116,29 @@ def _is_http_audit(record) -> bool:
     return record["extra"].get("http_audit") is True
 
 
+def _enrich_request_context(record) -> None:
+    """把请求上下文（租户/用户）注入每条日志的 extra，供格式串展示归属。
+
+    HTTP 链路：TenantContextMiddleware/认证写入的 ContextVar 在发起日志调用的
+    同一线程/任务内可读到（asyncio.to_thread 会复制 context，后台线程同样生效）；
+    无 HTTP 链路（APScheduler 线程、后台任务）读不到则为空，归属由调用点
+    logger.bind(tenant=..., user=...) 显式补充。异常静默降级为空标记，不影响日志输出。
+    """
+    extra = record["extra"]
+    try:
+        from src.saas.context import current_tenant_id, current_user_id
+        tenant_id = current_tenant_id.get()
+        user_id = current_user_id.get()
+    except Exception:
+        tenant_id = user_id = None
+    if tenant_id or user_id:
+        extra["ctx_tag"] = f" [t={tenant_id} u={user_id}]"
+    else:
+        # 无 HTTP 上下文时，允许调用点经 logger.contextualize/bind 显式注入归属
+        t, u = extra.get("tenant"), extra.get("user")
+        extra["ctx_tag"] = f" [t={t} u={u}]" if (t or u) else ""
+
+
 def setup_logging(
     log_level: str = "INFO",
     log_dir: str = "log/agent",
@@ -135,12 +158,14 @@ def setup_logging(
     """
     # 移除默认处理器
     logger.remove()
+    # 全局注入请求归属（租户/用户）到每条日志 extra，格式串经 {extra[ctx_tag]} 展示
+    logger.configure(patcher=_enrich_request_context)
 
     # 控制台输出格式
     console_format = (
         "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
         "<level>{level: <8}</level> | "
-        "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | "
+        "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan>{extra[ctx_tag]} | "
         "<level>{message}</level>"
     )
 
@@ -164,7 +189,7 @@ def setup_logging(
     file_format = (
         "{time:YYYY-MM-DD HH:mm:ss} | "
         "{level: <8} | "
-        "{name}:{function}:{line} | "
+        "{name}:{function}:{line}{extra[ctx_tag]} | "
         "{message}"
     )
 
