@@ -54,6 +54,11 @@ Provider 命令：
 （如后续版本的 search --domain souyisou），不存在按对象命名的子命令。
 `
 
+function unknownCommand(command: string): number {
+  console.error(`未知子命令：${command}\n\n${USAGE}`)
+  return 2
+}
+
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2))
   const command = args.positional[0]
@@ -118,13 +123,17 @@ async function main(): Promise<number> {
       const { versionCommand } = await import('./commands/version.js')
       return versionCommand({ json: hasFlag(args, 'json') })
     }
+    case 'lab': {
+      if (flagString(args, 'domain') !== 'decode-prep') return unknownCommand(command)
+      const { labCommand } = await import('./commands/lab.js')
+      return labCommand(args)
+    }
     case undefined:
     case 'help':
       console.log(USAGE)
       return command === undefined ? 2 : 0
     default:
-      console.error(`未知子命令：${command}\n\n${USAGE}`)
-      return 2
+      return unknownCommand(command)
   }
 }
 

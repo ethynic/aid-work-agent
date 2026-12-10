@@ -242,6 +242,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261210-weixin-decode-prep | 微信 CLI 内部解码准备命令 | ✅ 已完成开发，内部命令不公开；227 测试通过、真机 21 库校验，微信长时间空闲时返回不能解码。 | [设计](design/weixin/weixin-cli-decode-prep.md) | [计划](plans/plan-weixin-cli-decode-prep.md) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |
 | 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |

@@ -216,3 +216,7 @@ get_url、official_account_follow）未产品化——实际方向转向会话�
 2026-12-07 实发排练复现候选搜索的固定点击点在当前布局中落在搜索框之外。候选搜索按微信原生搜索编辑器的 UIA 矩形取点击点，核对该点仍命中同一控件及前台窗口，等待编辑器确实取得焦点后再写入查询。 [排练证据与验收](../../plans/plan-weixin-cli-input-reliability.md#phase-32-runtime-三私聊实发验收)
 
 2026-12-07 发送异常恢复增量。正文临时剪贴板写入同时标记排除 Windows 历史和同步。发送结束或发送前失败时，仅清理仍属本轮的剪贴板内容。剪贴板清理独立于已确认正文的提交以及原回执。部分粘贴组合键投递后，在原会话和原编辑器观察有归属的草稿并清理，停止本次提交。发送后截图暂时失败沿用剩余只读轮询，目标身份不符仍立即停止。 [异常场景与测试](../../plans/plan-weixin-cli-input-reliability.md#phase-33-发送三类异常修复)
+
+## 17. 内部命令：解码准备
+
+`aid-weixin lab --domain decode-prep` 是不对外公开的内部命令，输出固定为 `OperationResult` JSON：判断当前能否解密微信本机数据库，能则返回 DPAPI 加密的各库密钥，否则返回“不能解码”。它不进帮助、README 与 MCP 工具表，不读取聊天内容；它只读访问微信进程内存，是 §6 之外唯一接触进程内存的步骤。方法、输出契约与限制见[内部设计](weixin-cli-decode-prep.md)，进度见[开发计划](../../plans/plan-weixin-cli-decode-prep.md)。
