@@ -356,7 +356,7 @@ class SessionRecordService:
         try:
             # 渠道侧余额阻断等场景跳过落库，避免写入空 chat_record 噪声
             if self.skip_save:
-                logger.info(
+                logger.debug(
                     f"Session record skipped (skip_save=True): "
                     f"session_id={self.session_id}, tenant_id={self.tenant_id}, "
                     f"source_type={self.source_type}"
