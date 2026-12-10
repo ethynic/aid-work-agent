@@ -77,6 +77,30 @@ Redis 应返回 `PONG`，PostgreSQL 应开始接受连接。沿用旧数据网�
 
 在当前工作区的 API 容器中调试命令行聊天时，进容器执行 `CLI_MODE=true python -m src.main`。
 
+#### 本地时区
+
+本地 Compose 将 API 和 Runner 的进程时区与 PostgreSQL 连接时区都设为 `Asia/Shanghai`。使用本地数据覆盖文件时，PostgreSQL 服务也采用相同的默认时区，复用已有数据卷时仍生效。沿用外部本地数据库时，应用通过 `PGTZ` 为每条新连接指定时区。这样 Python 的本地时间与 PostgreSQL 写入 `TIMESTAMP` 列的时间一致，刚收到心跳的设备可以正确显示在线。
+
+已有容器需要在本地任务结束后，沿用原项目和原 Compose 文件组执行本节的 `up -d --no-build --wait`。Compose 会重新创建配置已变化的服务，复用原数据库卷。`restart` 不会读取新配置。旧的无时区时间戳保留原值，Runtime 下次上报会刷新设备时间。自定义本地覆盖文件应去掉单独设置 `TZ`、`PGTZ` 或 PostgreSQL `timezone` 的旧配置。
+
+核对时从配套 API 容器走应用连接池。以下命令按实际环境替换 Compose 文件组。预期数据库会话为 `Asia/Shanghai`，两个本地时间相差不到 2 秒。
+
+```bash
+docker compose -f docker-compose.local.yml -f docker-compose.local-data.yml exec -T aid-agent-api python - <<'PY'
+from datetime import datetime
+from src.db.database import get_db_connection, init_postgres_pool
+
+init_postgres_pool(1, 1)
+with get_db_connection() as conn:
+    cur = conn.cursor()
+    cur.execute("SELECT current_setting('TimeZone') AS zone, LOCALTIMESTAMP AS local_time")
+    row = cur.fetchone()
+    difference = abs((datetime.now() - row['local_time']).total_seconds())
+    print(f"PostgreSQL session={row['zone']}, difference={difference:.3f}s")
+    assert row['zone'] == 'Asia/Shanghai' and difference < 2
+PY
+```
+
 ## 3. 在容器内自测
 
 **后端。** 从当前仓库根运行，替换示例测试路径。命令复用已有镜像并直接挂载当前源码。普通单测无需启动 API、PostgreSQL 或 Redis，也无需宿主机安装 Python。

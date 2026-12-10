@@ -267,13 +267,14 @@ def _connection_pool_for_scope():
     return init_screen_pool()
 
 
-def get_pooled_connection(max_retries: int = 2, pool=None) -> psycopg2.extensions.connection:
+def get_pooled_connection(max_retries: int = 2, pool=None, pool_label: str = "业务") -> psycopg2.extensions.connection:
     """从连接池获取连接，并检查连接有效性
 
     Args:
         max_retries: 最大重试次数，默认 2 次（减少阻塞时间）
         pool: 从哪个连接池借，缺省是业务连接池。画面连接池由 get_db_connection 按画面作用域选，
             借的时候指定了池的，归还时要把同一个池传给 return_pooled_connection
+        pool_label: 日志里标注池来源（业务/画面），便于巡检按池分桶定位断连重试来源
     """
     if pool is None:
         pool = _pg_connection_pool
@@ -287,7 +288,7 @@ def get_pooled_connection(max_retries: int = 2, pool=None) -> psycopg2.extension
         # 检查连接是否有效
         try:
             if conn.closed:
-                logger.warning("PostgreSQL 连接已关闭，重新获取 (attempt {}/{}): {}", attempt + 1, max_retries, conn)
+                logger.warning("PostgreSQL {}池连接已关闭，重新获取 (attempt {}/{}): {}", pool_label, attempt + 1, max_retries, conn)
                 pool.putconn(conn, close=True)
                 continue
             # 用轻量查询检测连接是否真的活着
@@ -295,7 +296,7 @@ def get_pooled_connection(max_retries: int = 2, pool=None) -> psycopg2.extension
             cursor.execute("SELECT 1")
             cursor.close()
         except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
-            logger.warning("PostgreSQL 连接失效，重新获取 (attempt {}/{}): {}", attempt + 1, max_retries, e)
+            logger.warning("PostgreSQL {}池连接失效，重新获取 (attempt {}/{}): {}", pool_label, attempt + 1, max_retries, e)
             try:
                 pool.putconn(conn, close=True)
             except Exception:
@@ -303,7 +304,7 @@ def get_pooled_connection(max_retries: int = 2, pool=None) -> psycopg2.extension
             last_error = e
             continue
         except Exception as e:
-            logger.warning("PostgreSQL 连接检查异常: {}，重新获取 (attempt {}/{})", e, attempt + 1, max_retries)
+            logger.warning("PostgreSQL {}池连接检查异常: {}，重新获取 (attempt {}/{})", pool_label, e, attempt + 1, max_retries)
             try:
                 pool.putconn(conn, close=True)
             except Exception:
@@ -314,7 +315,7 @@ def get_pooled_connection(max_retries: int = 2, pool=None) -> psycopg2.extension
         return conn
 
     # 所有重试都失败，抛出最后一个错误
-    raise RuntimeError(f"获取数据库连接失败：连续 {max_retries} 次获取到无效连接") from (last_error or Exception("unknown"))
+    raise RuntimeError(f"获取{pool_label}数据库连接失败：连续 {max_retries} 次获取到无效连接") from (last_error or Exception("unknown"))
 
 
 def return_pooled_connection(conn, close: bool = False, pool=None):
@@ -635,7 +636,7 @@ def get_db_connection() -> Generator[Any, None, None]:
         conn = get_pooled_connection()
     else:
         # 池内旧连接全失效时，逐条丢弃后还要有一次新建连接的机会。
-        conn = get_pooled_connection(max_retries=pool.maxconn + 1, pool=pool)
+        conn = get_pooled_connection(max_retries=pool.maxconn + 1, pool=pool, pool_label="画面")
 
     # 使用 DictCursor 使 psycopg2 返回字典-like 对象
     cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
