@@ -116,7 +116,9 @@ async def save_tenant_email_settings(
 
         if not test_result.get("success"):
             error = test_result.get("error", "未知错误")
-            logger.warning(f"租户邮箱测试发送失败: tenant_id={tenant_id}, error={error}")
+            # 测试发送失败 = 用户 SMTP 配置有误（结果已返回用户自修），降级 info
+            # 不进 error/warning 巡检清单（2026-12-10 用户裁决）
+            logger.info(f"租户邮箱测试发送失败: tenant_id={tenant_id}, error={error}")
             return {"success": False, "error": f"测试邮件发送失败: {error}"}
 
         TenantEmailCredentialDB.upsert(tenant_id, request.dict())
