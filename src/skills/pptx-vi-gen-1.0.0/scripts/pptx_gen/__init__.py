@@ -4,7 +4,8 @@
 from .template_analyzer import analyze
 from .generator import generate
 # 路线二：VI 提取 + 原生形状渲染（内容丰富 / 视觉美观 / 完全可编辑）
-from .vi import extract_vi
+from .vi import extract_vi, blank_vi
+from .template_resolver import resolve_template, default_template_path, CONFIG_PATH
 from .pipeline import generate_from_vi, preview_pngs
 from .native import generate_native
 # 迭代修改：对已生成的 deck 做手术式编辑
@@ -15,8 +16,9 @@ from .fonts import (FONT_NAME, FONT_NAME_LATIN, font_file, latin_font_file,
 
 __all__ = [
     "analyze", "generate",            # 路线一
-    "extract_vi", "generate_from_vi", # 路线二（= generate_native，原生可编辑）
-    "generate_native", "preview_pngs",
+    "extract_vi", "blank_vi",         # 路线二 VI（无模板时用 blank_vi）
+    "resolve_template", "default_template_path", "CONFIG_PATH",  # 模板解析
+    "generate_from_vi", "generate_native", "preview_pngs",
     "edit_deck",                      # 修改已生成的 PPT
     "FONT_NAME", "FONT_NAME_LATIN", "font_file", "latin_font_file",
     "remap_typeface", "remap_presentation", "embed_fonts",   # 商用免费字体策略

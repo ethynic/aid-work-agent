@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { runExclusive } from '../src/mcp/server.js'
+import { okResult } from '../src/operations/types.js'
 import { NamedMutex, mutexPath } from '../src/platform/namedMutex.js'
 
 test('同进程：占用后同 scope 再占用返回 false，释放后可再占用', async () => {
@@ -73,5 +76,56 @@ test('跨进程：子进程持有管道时占用失败；kill 子进程后名称
     await after.release()
   } finally {
     if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
+  }
+})
+
+test('跨进程：持续占用返回 BUSY，持有者退出后仍在等锁的窗口操作正常执行', {
+  skip: process.platform !== 'win32',
+  timeout: 10_000,
+}, async (t) => {
+  const scope = `test-wecom-window-xproc-${process.pid}`
+  const child = spawn(process.execPath, ['-e', `
+    const server = require('node:net').createServer(s => s.destroy())
+    server.listen(${JSON.stringify(mutexPath(scope))}, () => {
+      console.log('ready')
+      process.stdin.once('end', () => server.close())
+      process.stdin.resume()
+    })
+  `], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exit = once(child, 'exit')
+  const ready = once(child.stdout, 'data')
+  const running: { current: string | null } = { current: null }
+  const mutex = new NamedMutex(scope)
+  const execute = t.mock.fn(async () => okResult('test', 'ok', 'applied'))
+  try {
+    assert.match(String(await Promise.race([ready, exit])), /ready/)
+    const startedAt = performance.now()
+    const expired = await runExclusive(running, mutex, 'expired', execute, { waitMs: 100 })
+    assert.equal(expired.code, 'BUSY')
+    assert.equal(expired.effect, 'none')
+    assert.ok(performance.now() - startedAt >= 100)
+    assert.equal(execute.mock.callCount(), 0)
+    assert.equal(mutex.held, false)
+
+    let markAttempted!: () => void
+    const attempted = new Promise<void>(resolve => { markAttempted = resolve })
+    const originalAcquire = mutex.acquire.bind(mutex)
+    t.mock.method(mutex, 'acquire', async () => {
+      const acquired = await originalAcquire()
+      if (!acquired) markAttempted()
+      return acquired
+    })
+    const waiting = runExclusive(running, mutex, 'waiting', execute, { waitMs: 2_000 })
+    assert.equal(await Promise.race([attempted.then(() => true), waiting.then(() => false)]), true)
+    assert.equal(execute.mock.callCount(), 0)
+    child.stdin.end()
+    assert.equal((await exit)[0], 0)
+    assert.equal((await waiting).code, 'OK')
+    assert.equal(execute.mock.callCount(), 1)
+    assert.equal(mutex.held, false)
+    assert.equal(running.current, null)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exit
   }
 })

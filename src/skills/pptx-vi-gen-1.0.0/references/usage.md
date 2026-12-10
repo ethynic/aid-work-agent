@@ -8,11 +8,11 @@
 
 ```python
 import os, glob, sys, json
-SKILL_DIR = glob.glob(os.path.expanduser("~/.workbuddy/skills/pptx_gen"))[0]
+SKILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")  # 本仓库：包位于 scripts/pptx_gen
 sys.path.insert(0, SKILL_DIR)
 from pptx_gen import extract_vi, generate_from_vi
 
-tpl = "assets/demo_template.pptx"          # 客户模板（只需含 VI/Logo）
+tpl = None   # 无模板：视觉由 content 的 theme/master/colors 决定；也可传客户模板路径
 content = json.load(open("examples/demo_content.json", encoding="utf-8"))  # LLM 产出的内容
 res = generate_from_vi(tpl, content, "out.pptx",
                        vi_override={"brand": "#14395F", "accent": "#FFB545"})
@@ -31,6 +31,12 @@ print(res)  # {'out': 'out.pptx', 'slides': 7}  —— 原生可编辑
 
 每页是一个对象，必有 `role`，其余字段按角色不同。所有文本默认中文；`org` 是页脚公司名（可选）。
 
+顶层可选字段（整份 deck 生效，与 `master` / `colors` / `theme` 并列）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `title_rule` | str | 内容页标题区隔线形态：`bar` / `bar_split` / `hair` / `fade` / `double` / `none`。不写则按母版 title 样式自动选（同一份 deck 恒定）。母版自带横向色条时（如 `top_band`）默认不叠第二条，显式写 `title_rule` 才会强制加。 |
+
 ### cover（封面）
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -38,6 +44,8 @@ print(res)  # {'out': 'out.pptx', 'slides': 7}  —— 原生可编辑
 | `subtitle` | str | | 副标题 |
 | `date` | str | | 日期，与 `org` 用 `·` 拼接成页脚 meta |
 | `org` | str | | 机构/公司名 |
+| `bg_image` | str | | **仅图片母版（`photo_*`）**：显式背景图路径，绝对或相对 content 基目录 |
+| `bg_image_tag` | str | | **仅图片母版**：换用指定标签的图池，如 `"政务公文"` |
 
 ### section（章节页）
 | 字段 | 类型 | 必填 | 说明 |
@@ -141,7 +149,8 @@ print(res)  # {'out': 'out.pptx', 'slides': 7}  —— 原生可编辑
 |---|---|---|---|
 | `title` | str | | 缺省"目录" |
 | `lead` | str | | 导语 |
-| `items` | list | ✓ | 每项 `{"h": 章节名, "d": 一句说明(可选)}` 或纯字符串；超过 4 项自动分两栏 |
+| `items` | list | ✓ | 每项 `{"h": 章节名, "d": 一句说明(可选)}` 或纯字符串；`≤6` 项单列，`≥7` 项自动两列（两列之间带竖分隔线） |
+| `columns` | int | | 强制分栏：`1` 或 `2`，覆盖自动判断（例如 6 项也想排两列） |
 
 ### end（结尾）
 | 字段 | 类型 | 必填 | 说明 |
@@ -251,6 +260,106 @@ DARK_RENDERERS["swot"] = render_swot_preview    # dark_theme.py 里加同名预�
 - **接图表**：调用前用 matplotlib/自己的绘图生成 PNG，页用 `{"role":"image","image":"图.png"}` 或 `image_text`/`image_grid` 引用。示例见 `examples/run_demo2.py` 的 `make_chart/make_line_chart/make_panels`。
 - **多图解析**：`image_grid` 读 `page["images"]`（相对 `base_dir` 解析，`base_dir` 默认 = 模板所在目录，可用参数覆盖）；缺失文件保留占位面板并在 stderr 告警。
 - **QA 预览**：`preview_pngs(tpl, content, out_dir)` 用 Pillow 引擎出 1920×1080 预览图；它**不产出 deck**，deck 永远走原生可编辑路径。
+
+### 6.1 场景化母版与页面变体（Q151）
+
+**deck 级主题**写在 `content["theme"]`，合法值：
+
+- `business_navy`（默认）：商务深蓝，模板 VI 原路径；左侧竖条标题、角部光球、细线页脚。
+- `creative_amber`：创意暖橙，橙/焦糖主题色；顶部色带标题、大圆弧、胶囊页码。
+- `tech_dark`：科技暗色，青绿/近黑主题色；下划线标题、网格装饰、括号页脚。
+- `minimal_gray`：极简灰白，亮灰/蓝主题色；描边标题、直角框装饰、无横线页脚。
+
+每套主题同时改 **palette / header / decoration / footer** 四件事（`native.py:DECK_THEMES`），不是换一个颜色；不传时与旧版字节一致。非法值经 `resolve_deck_theme()` 降级默认。
+
+**页面级变体**写在 `page["variant"]`（与固定 role 叠加，不改变 role）。Q153 建目录、Q163 扩到 **43 个**（每个 role ≥3），并配有版式目录（`pptx_gen/variant_catalog.py`）描述每个 variant 最匹配的内容形态 + 段数区间 + 标签，供 LLM 按内容最优选版式：
+
+| role | 合法 variant（首个为默认） |
+|---|---|
+| `bullets` | `stack` / `cards` / `image_text` / `image_grid` / `icon_grid` / `pyramid` / **`icon_rows`**(2–7 图标横条行) / **`icon_cols`**(3–5 图标纵列) / **`icon_tiles`**(2–7 图标方格) / **`tiles`**(2–7 编号方格) / **`ladder`**(3–5 阶梯递进) / **`hex6`**(6 蜂窝六格) |
+| `stats` | `cards` / `compare` / `hero_number` / `dashboard` / **`icon_cards`**(2–4 图标指标卡) / **`strip`**(3–6 指标横带) |
+| `twocol` | `cards` / `stack` / `versus`（VS 对峙） |
+| `image_text` | `side` / `overlay` / `split_2_1`（2/3 图杂志分栏） |
+| `image_grid` | `grid` / `mosaic` / `film_strip`（胶带条三联图） |
+| `timeline` | `axis` / `cards` / `roadmap`（四象限路线图） / **`dense`**(4–7 密集里程碑) |
+| `process` | `cards` / `rail` / `funnel` / `loop` / **`chevron`**(3–6 箭头链) / **`grid`**(4–6 步骤网格) |
+| `quote` | `callout` / `banner` / `sidebar` |
+| `table` | `zebra` / `matrix` / `ledger` |
+
+每个 variant 的"适用内容"判断句见 `variant_catalog.VARIANT_CATALOG`（`catalog_prompt_lines()` 输出 prompt 片段，生产 prompt 已嵌入）。非法 variant 降级该 role 默认项。
+
+**版式标签与检索（Q163）**：每个条目另有 `n_seg=(min,max)` 与 `tags`（五维：段数/元素/结构/密度/用途）。按"内容几段 + 要什么元素"直接检索：
+
+```python
+from pptx_gen.variant_catalog import find_variants, recommend_for, tags_prompt_lines
+find_variants(n=6, tags=["图标", "并列"], role="bullets")[:3]   # 带 score / reason
+recommend_for("stats", 5, ["数字"])                            # [(variant, label, reason)]
+tags_prompt_lines()      # 每行 "bullets.icon_rows｜段数2-7｜2段、…、图标、并列｜图标横条行"
+```
+
+标签词表固定 33 个词；口语说法由 `normalize_tag()` 先归一（`"编号"→序号`、`"阶梯"→递进`、`"里程碑"→阶段规划`、`"紧凑"→中密`…40 余条），所以 `find_variants(n=3, tags=["编号"])` 能命中 `tiles`。标签打空的条目只是不加分，不会报错，段数仍决定基础排序。
+
+**图标（Q163）**：`pptx_gen/icons.py` 提供 55 个 0–100 网格线性图标，`icon_badge()` 画"圆形底牌 + 图标"。内容侧优先读 `item["icon"]`（支持中文别名 `"资金"`/`"合规"`/`"物流"`），未写时按标题关键词确定性推导（`pick_icon()`），再没有按文字哈希轮转——**同文同图标**，零人工指定也能成套。图标只描边、颜色跟随配色语义（默认分割线色），原生端与预览端同一份 ops。
+
+**关联配图（Q153，Q164 起改为实景口径）**：图文版式页（`image_text`/`image_grid` 及 bullets 的这两个变体形态）是**实景照片位**。`page["image_prompt"]`（或 `images[i]["prompt"]` / `image_prompts[i]`）写**场景**——谁、在哪、做什么、环境元素，例如"品牌团队在工作室拍摄产品内容，桌上有相机与样品"；**不要写"扁平矢量/等距风格/示意图"**，那会把模型拉回插画。渲染端 `scene_images.build_prompt()` 自动补"真实商业摄影…实拍质感，浅景深，无文字，无水印，无插画感"前后缀。
+
+- **图槽几何**定义在 `scene_images.PHOTO_SPEC`（图数/纵横比/裁切），`cover` 居中裁切填满，不拉伸不留黑边。
+- **动态出图**：`tools/gen_scene.py plan <content.json>` 列出每槽 prompt 与目标文件名 → 出图存到该路径 → 构建时 `ensure()` 按 prompt 哈希自动回填 `images[i]["path"]`。内容改了 prompt 就变、哈希就变，旧图不会误用。
+- **缺图不糊弄**：缺图时画**中性灰片**（`neutral_photo_placeholder()`）并在 stderr 列出缺图清单，**绝不回退成图标/线稿**。看到 warning 先出图再重建。
+- 真实文生图接口：`native.IMAGE_PROVIDER`（`install_ark_image_provider()` 装配；无 Key 时保持 None，离线行为不变）。也可直接写 `images[i]["src"]` / `["path"]` 指向自有素材。
+
+**真实配图（Q154，Q155-B 起走 Agent Plan 通道，默认不激活）**：设置环境变量后把火山方舟文生图接入 `IMAGE_PROVIDER`，让图文页生成与 `image_prompt` 语义关联的真实配图。
+
+- **启用**：设置 `ARK_PLAN_API_KEY`（Agent Plan 通道，系统默认通道；兼容回退 `ARK_API_KEY` / 旧名 `CORPGM_MODEL_API_KEY`），再调用 `pptx_gen.native.install_ark_image_provider()` 装配。无任何 Key 时 `IMAGE_PROVIDER` 保持 `None`，一切既有离线行为与禁网测试不受影响；Key 只从环境变量读取、不落盘。
+- **可配**：模型默认 `doubao-seedream-5-0-flash-260915`，`CORPGM_ARK_IMAGE_MODEL` 可覆盖；尺寸默认 `1024x1024`，`CORPGM_ARK_IMAGE_SIZE` 可覆盖（`SUPPORTED_SIZES = ("1024x1024", "768x1024", "1024x768")`）。
+- **请求构造**：`POST https://ark.cn-beijing.volces.com/api/plan/v3/images/generations`（Agent Plan 通道，OpenAI 兼容 `images/generations`），body 含 `model`/`prompt`/`size`/`response_format:"url"`/`watermark:true`（**不含 seed**），`seed` 只作为 URL query 参数（Q156：plan 通道 body+seed=400、query+seed=200）；配图 prompt = `image_prompt` + 主题色语义（主色 hex/明暗）+ **实景摄影后缀**（真实商业摄影/自然光线/实拍质感/浅景深/无文字/无水印/无插画感/无 3D 渲染感，Q164）。
+- **输出**：响应 `data[0].url`（带签名 TOS 链接）下载 → Pillow 解码 → 中心裁剪/缩放为目标纵横比（640×360）→ PNG bytes。同 seed 参与确定性。
+- **失败回落**：任何网络失败（4xx/5xx/超时/下载失败/解码失败）由 provider 抛异常、`native._placeholder_bytes` 捕获后回落**中性灰片**（`neutral_photo_placeholder`，无图形无图标，Q164），出片永不中断；缺图槽位会在 stderr 逐条列出页码/序号/比例/prompt。
+- **实现位置**：`pptx_gen/ark_image_provider.py`（`build_ark_image_provider`/`DEFAULT_IMAGE_MODEL`/`SUPPORTED_SIZES`/`ARK_IMAGE_ENDPOINT`），网络层只用标准库 `urllib.request`，超时 ≤40s，模块导入零副作用。
+
+注册：新变体 = `render_*` 函数 + `NATIVE_RENDERERS["role:variant"]` + `ROLE_VARIANTS` 白名单 + `variant_catalog.VARIANT_CATALOG` 条目（含 `n_seg`/`tags`）+ `dark_theme.py` 同名预览函数与 `DARK_RENDERERS["role:variant"]`（本仓库无平台白名单，登记完即生效）；新图标 = `icons.ICONS` 加 ops（0–100 网格）+ 中文别名 `ICON_ALIASES`/`KEYWORD_ICONS`（顺序即优先级）；新主题 = `DECK_THEMES` 四件套 + `dark_theme._pal/_bind` 对齐（本仓库无平台白名单，登记完即生效）。`image_text`/`image_grid` 已接入生产链路（无需 demo/editor）。
+
+### 6.2 母版与配色解耦（Q152）
+
+**两条正交的轴**：母版 `content["master"]`只管页面背景骨架（纯几何、零颜色），配色 `content["colors"]`（`deck.colors`）只管颜色（纯颜色、零几何），独立组合互不约束。
+
+**120 种母版 = 100 几何 + 20 图片**（`masters.py:MASTERS`，全部支持 bg/hero/title/footer 四件套随母版切换）：
+
+> Q153/Q154 起全部母版统一为「大色块 + 柔和球面 + 强留白 + 零细线」的大气风格，装饰集中在边缘、中部内容区干净；原有 20 个母版的 title/footer 返回值坐标与旧版逐点一致。Q154 新增 20 类几何母题 × 4 方位变体 = 80 个母版，全部带语义标签。
+>
+> **Q157 新增 20 个图片母版**（`photo_<标签拼音>`，如 `photo_business` / `photo_gov`）：封面/目录/章节/金句/尾页渲染全幅背景图，正文页纯渐变；不画侧栏色块装饰（只保留标题色签与横线），避免照片上出现硬边接缝。每标签备 5 张抽象质感背景图（共 100 张），按 `md5(master|title|index)` 确定性选图，页面可用 `bg_image`（显式路径）/ `bg_image_tag`（换标签池）覆盖。遮罩强度随背景图实际亮度自适应，保证文字可读。品牌营销/教育培训/医疗健康/设计创意/文旅出行/环保农业/美食生活 这 7 个浅色图池标签在未显式给 `theme` 时自动配 `minimal_gray`（浅底深字）。
+>
+> **完整目录与标签选型表见 `references/master-catalog.md`**。选型时先按 PPT 类型确定标签，再挑视觉最贴合内容结构的母版；程序化筛选用 `masters.recommend_masters("融资路演")` 或 `masters.masters_by_tag("科技")`。
+
+非法/缺失 master 降级 `side_rail`（旧 theme 兼容路径除外，见下），不抛异常、不空页。
+
+**`deck.colors`**：`{"bg":"#..","accent":"#..","ink":"#.."}`（`accent2` 可选；`#RGB`/`#RRGGBB`/无 `#` 均可）。按客户行业 VI 给真实十六进制，背景与文字对比要足够，accent 只用于强调。**优先级**：`deck.colors` > theme 自带配色 > 模板 VI > 默认。非法 hex 逐键丢弃走 fallback。
+
+**派生与可读性兜底**（`palette.py:resolve_palette`）：`bg_top`/`bg_bottom` 由 bg 明暗微变，`accent2` 由 accent 色相偏移，`body`/`muted` 由 ink 与 bg 混合，`card`/`card_alt` 由 bg 提亮/压暗，`darktxt` 感知明暗（深底浅字、浅底深字）。ink/bg 的 WCAG 对比度 <4.5 时自动调整 ink 且保持色相，`pal["_contrast"]` 记录最终对比度。
+
+**四类语义色（Q161）**：主标题 / 子标题 / 分割线 / 正文各有独立语义色。**外部 agent 不指定时按主色自动推导一套协调的默认搭配**（`palette.py:resolve_type_colors`），同一份 deck 内四类色互相成体系：
+
+| 语义色 | 默认推导 | 最低对比度（相对底色） |
+|---|---|---|
+| `title` 主标题 | 墨色 `ink` 再向纯白/纯黑推一档 | 7.0 |
+| `subtitle` 子标题 / 导语 | 主色向墨色收：深底 55%（主色浅调）、浅底 62%（主色深调） | 3.6 |
+| `rule` 分割线 | 主色本体（贴底色时向墨色推） | 2.2 |
+| `rule2` 分割线副段 | 主色浅调（同色系）；显式给了 `accent2` 才用第二主色 | 2.0 |
+| `text` 正文 | 墨色向底色收一档 | 4.5 |
+
+需要覆盖时在 `colors` 里直接写同名键，给了就原样采用、不再二次修正：
+
+```json
+{"colors": {"bg": "#0B1E3A", "accent": "#FFB545", "ink": "#F5F7FA",
+            "title": "#FFFFFF", "subtitle": "#FFD9A0",
+            "rule": "#FFB545", "rule2": "#FFD9A0", "text": "#DCE6F2"}}
+```
+
+`title/subtitle/rule/rule2/text` 是**可选覆盖**，只给 `bg/accent/ink` 时全部自动推导。旧键 `gold`（强调/分割线）与 `cyan`（副色）现在跟随 `rule` / `rule2`，因此同一 deck 不会出现"分割线一个色、强调块另一个近似色"。
+
+**旧 4 主题兼容**：`deck.theme` 仍可用（legacy），各映射一个兼容母版（`business_navy`→`legacy_orbs`、`creative_amber`→`legacy_arcs`、`tech_dark`→`legacy_grid`、`minimal_gray`→`legacy_corner`）；只给 theme 不给 master/colors 时渲染视觉与 Q151 完全一致。
+
+注册：新母版 = `masters.py` 的 `MASTERS` 登记 bg/hero/title/footer 四件套（纯几何，文件内禁止颜色字面量）；预览端经 `preview_backend.py` 自动复用同一份几何（`dark_theme.py` 不再持有母版几何）。
 - **路线一换图**：`pptx_gen/slide_copy.py` 已可靠深拷贝含图页面；若要"按内容换图"，在拷贝后替换 Picture 形状的 `image.blob` 并改写 `r:embed`（python-pptx 1.0.x 用 `get_or_add` 重建关系）。
 
 ---

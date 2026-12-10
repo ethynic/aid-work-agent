@@ -1,4 +1,5 @@
 import { getAuthHeader } from '@/api/auth'
+import i18n from '@/i18n'
 
 export interface NotificationTarget {
   target_id: string
@@ -15,7 +16,13 @@ export interface NotificationCapabilities {
 export interface NotificationPreference { category: string; channel: string; provider: string; enabled: boolean; enabled_since: string | null }
 export class NotificationApiError extends Error {
   constructor(public status: number) {
-    super(status === 409 ? '通知绑定已变化，请刷新后重试。' : status === 401 ? '请登录后查看通知。' : status === 403 ? '当前账号无权查看此通知。' : status === 404 ? '通知或原会话已不存在。' : '通知操作失败，请稍后重试。')
+    // message 会经调用方 catch 直出 UI（NotificationEntry/NotificationSettings），
+    // 构造时按当前 locale 取词（i18n.global 在组合式函数外安全可用）
+    super(status === 409 ? i18n.global.t('notifications.api.conflict')
+      : status === 401 ? i18n.global.t('notifications.api.unauthorized')
+      : status === 403 ? i18n.global.t('notifications.api.forbidden')
+      : status === 404 ? i18n.global.t('notifications.api.notFound')
+      : i18n.global.t('notifications.api.failed'))
   }
 }
 const API = `${import.meta.env.VITE_API_BASE_URL || '/api'}/notifications`
@@ -27,7 +34,7 @@ export async function notificationRequest<T>(path: string, options: RequestInit 
     if (!res.ok) throw new NotificationApiError(res.status)
     return res.status === 204 ? undefined as T : await res.json()
   } catch (error) {
-    if (controller.signal.aborted) throw new Error('通知请求超时，请稍后重试。')
+    if (controller.signal.aborted) throw new Error(i18n.global.t('notifications.api.timeout'))
     throw error
   } finally { clearTimeout(deadline) }
 }

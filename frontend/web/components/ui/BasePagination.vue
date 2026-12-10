@@ -1,7 +1,7 @@
 <template>
   <div :class="slots.wrapper()">
     <span :class="slots.info()">
-      共 {{ total }} 条
+      {{ $t('common.table.total', { total }) }}
     </span>
     <BaseSelect
       v-if="showSizeChanger"
@@ -10,7 +10,7 @@
       class="w-24"
       @update:model-value="handleSizeChange"
     >
-      <option v-for="opt in mergedSizeOptions" :key="opt" :value="String(opt)">{{ opt }}条/页</option>
+      <option v-for="opt in mergedSizeOptions" :key="opt" :value="String(opt)">{{ $t('common.table.perPage', { size: opt }) }}</option>
     </BaseSelect>
     <div :class="slots.buttons()">
         <button

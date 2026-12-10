@@ -73,6 +73,17 @@ class TenantUpdateRequest(BaseModel):
     initial_admin_name: Optional[str] = Field(None, max_length=50, description="初始管理员姓名")
     initial_admin_phone: Optional[str] = Field(None, max_length=11, description="初始管理员手机号")
     logo_file_id: Optional[str] = Field(None, description="租户 Logo 文件 ID，传 null 清空")
+    default_locale: Optional[str] = Field(None, description="租户默认 UI 语言（BCP 47：zh-CN/en），传 null 恢复中文默认")
+
+
+def _clean_default_locale(value: Optional[str]) -> Optional[str]:
+    """归一化租户默认语言；显式传非空但不支持的值时拒绝，空值返回 None（清除，恢复 zh-CN）"""
+    from src.core.i18n import normalize_locale
+
+    cleaned = normalize_locale(value)
+    if value and cleaned is None:
+        raise HTTPException(status_code=400, detail="不支持的语言，仅支持 zh-CN / en")
+    return cleaned
 
 
 def sanitize_error_info(error_msg: str) -> str:
@@ -149,6 +160,10 @@ async def update_tenant_info(request: Request, body: TenantUpdateRequest):
     """更新当前企业信息"""
     admin = require_admin(request)
     updates = body.model_dump(exclude_unset=True)
+
+    # default_locale 显式传入才更新（PATCH 语义）：归一化校验，空值清除（恢复 zh-CN 默认）
+    if "default_locale" in updates:
+        updates["default_locale"] = _clean_default_locale(updates["default_locale"])
 
     if not updates:
         return {"success": False, "message": "没有需要更新的字段"}
@@ -374,6 +389,9 @@ async def create_tenant(request: Request, body: TenantCreate):
     if admin.get("role") != "platform_admin":
         return {"success": False, "error": "权限不足", "debug": "Not platform_admin"}
 
+    # 处理默认语言：归一化校验（try 块外，不支持的语言 HTTP 400 冒泡，与 update_tenant 同口径）
+    default_locale = _clean_default_locale(body.default_locale)
+
     try:
         # 处理到期日期
         expire_at = _normalize_expire_date(body.expire_at) if body.expire_at else None
@@ -394,6 +412,7 @@ async def create_tenant(request: Request, body: TenantCreate):
             max_instances=body.max_instances or 5,
             max_users=body.max_users or 50,
             expire_at=expire_at,
+            default_locale=default_locale,
         )
         if not tenant:
             return {"success": False, "error": "创建租户失败", "debug": "TenantDB.create returned None"}
@@ -456,6 +475,10 @@ async def update_tenant(request: Request, tenant_id: str, body: TenantUpdate):
     # 处理到期日期：标准化为当天 23:59:59
     if "expire_at" in updates:
         updates["expire_at"] = _normalize_expire_date(updates["expire_at"])
+
+    # 处理默认语言：归一化校验，非法值拒绝，空值清除（恢复 zh-CN 默认）
+    if "default_locale" in updates:
+        updates["default_locale"] = _clean_default_locale(updates["default_locale"])
 
     try:
         success = TenantDB.update(tenant_id, **updates)

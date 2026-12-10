@@ -120,6 +120,8 @@ def test_norm_company_dedup_key():
 
 def test_init_tables_creates_eight_tables(monkeypatch):
     conn = FakeConn()
+    # 就绪性检查返回非零缺项，回落完整 DDL（零缺项走快路径见 fast_path 用例）
+    conn.cur.fetchone_queue = [(1,), (1,)]
     monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
     lead_db.init_tables()
     tables = {sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" (")[0]
@@ -138,6 +140,40 @@ def test_init_tables_creates_eight_tables(monkeypatch):
     assert any("bs_ai_lead_gen_emails" in s and "hook_id" in s for s in alters)
     # DDL 必须显式提交（get_db_connection 退出时无条件 rollback）
     assert conn.commits == 1
+
+
+def test_init_tables_fast_path_skips_ddl(monkeypatch):
+    """P3-4 deadlock 修复：表/索引/加列全部就绪时走只读快路径，不执行任何 DDL。
+
+    IF NOT EXISTS 在对象已存在时仍对表加锁（ALTER/CREATE INDEX 取表锁），
+    多容器并发启动的大事务锁序交叉撞 deadlock；就绪时必须零 DDL 返回。
+    """
+    conn = FakeConn()
+    conn.cur.fetchone_queue = [(0,), (0,)]  # 缺表 0 + 缺列 0
+    monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+    lead_db.init_tables()
+    ddl = [sql for sql, _ in conn.cur.executed
+           if sql.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE", "ALTER TABLE"))]
+    assert ddl == []
+    assert conn.commits == 0  # 快路径无写操作，不提交
+    # 就绪性检查是纯 catalog 只读查询（不含表锁语义的 DDL 关键字）
+    checks = [sql for sql, _ in conn.cur.executed
+              if "to_regclass" in sql or "information_schema.columns" in sql]
+    assert len(checks) == 2
+
+
+def test_init_tables_missing_item_triggers_full_ddl(monkeypatch):
+    """任一表/索引/加列缺失（新环境首建或存量升级）必须回落完整幂等 DDL。"""
+    for missing in ([(1,), (0,)], [(0,), (1,)]):  # 缺关系 / 缺列 两种缺口
+        conn = FakeConn()
+        conn.cur.fetchone_queue = list(missing)
+        monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+        lead_db.init_tables()
+        tables = {sql.split("CREATE TABLE IF NOT EXISTS ")[1].split(" (")[0]
+                  for sql, _ in conn.cur.executed
+                  if sql.startswith("CREATE TABLE IF NOT EXISTS bs_ai_lead_gen")}
+        assert len(tables) == 8
+        assert conn.commits == 1
 
 
 def test_add_lead_dedup_and_tenant_scope(monkeypatch, tmp_path):
@@ -209,6 +245,68 @@ def test_add_contact_guessed_forced_low_confidence(monkeypatch, tmp_path):
     # email_source 被纠正为 guessed，confidence 强制 low（列序见上一测试）
     assert insert_params[7] == "guessed"
     assert insert_params[11] == "low"
+
+
+def test_infer_phone_type_cn_forms_and_foreign_safety():
+    # 上游 v1.2.0 电话分类口径：显式标注优先，推断只对可确认的大陆形态补空
+    assert lead_db.infer_phone_type("+8613800138000") == "mobile"
+    # E.164 大陆固话去区号前导 0：0510-86685808 -> +8651086685808
+    assert lead_db.infer_phone_type("+8651086685808") == "landline"
+    assert lead_db.infer_phone_type("0510-86685808") == "landline"
+    assert lead_db.infer_phone_type("400-123-4567") == "toll_free"
+    assert lead_db.infer_phone_type("800-123-4567") == "toll_free"
+    # 海外号码形态多样不硬猜：美国手机形态不得被误判为大陆 mobile
+    assert lead_db.infer_phone_type("+13015550123") == ""
+    assert lead_db.infer_phone_type("+493012345678") == ""
+    assert lead_db.infer_phone_type("+447123456789") == ""
+    assert lead_db.infer_phone_type("") == ""
+    assert lead_db.infer_phone_type(None) == ""
+
+
+def test_add_channel_phone_type_explicit_inferred_and_reject_invalid(monkeypatch, tmp_path):
+    conn = FakeConn()
+    conn.cur.fetchone_queue.append(campaign_row())   # get_campaign
+    conn.cur.fetchall_queue.append([(1,)])           # campaign 内 contact ids
+    conn.cur.fetchall_queue.append([])               # 已有坐标（去重）
+    monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+    f = tmp_path / "channels.json"
+    f.write_text(json.dumps([
+        {"contact_id": 1, "channel": "call", "value": "+8613800138000",
+         "source": "official_site", "source_url": "https://a.com/contact",
+         "confidence": "high", "evidence": "页脚 Mobil 标注", "phone_type": "mobile"},
+        {"contact_id": 1, "channel": "call", "value": "+8651086685808",
+         "source": "official_site", "source_url": "https://a.com/contact",
+         "confidence": "high", "evidence": "页脚座机"},  # 缺 phone_type -> 推断 landline
+        {"contact_id": 1, "channel": "sms", "value": "+13015550123",
+         "source": "directory", "source_url": "https://d.com/c1",
+         "confidence": "medium", "evidence": "名录电话", "phone_type": "bogus"},
+        {"contact_id": 1, "channel": "weibo", "value": "https://weibo.com/acme",
+         "source": "social_profile", "source_url": "https://weibo.com/acme",
+         "confidence": "high", "evidence": "官方蓝V"},  # 非 phone 族 -> phone_type 空
+    ]), encoding="utf-8")
+    args = type("A", (), {"json_file": str(f), "campaign_id": 7})()
+    assert lead_db.cmd_add_channel(args) == 0
+    rows = [p for s, p in conn.cur.executed
+            if s.startswith("INSERT INTO bs_ai_lead_gen_contact_channels")]
+    assert len(rows) == 4
+    # 列序：campaign_id, contact_id, lead_id, tenant_id, user_id, channel, value, phone_type...
+    assert rows[0][7] == "mobile"    # 显式合法标注优先
+    assert rows[1][7] == "landline"  # 缺失 -> 推断补空（大陆固话 E.164）
+    assert rows[2][7] == ""          # 非法标注 -> 改推断，海外号码判不出留空不硬猜
+    assert rows[3][7] == ""          # 非 phone 族不写 phone_type
+    assert conn.commits == 1
+
+
+def test_init_tables_requires_contact_channels_phone_type_column(monkeypatch):
+    """phone_type 加列必须登记进快路径就绪清单，否则存量环境跳过 ALTER 永不加列。"""
+    conn = FakeConn()
+    conn.cur.fetchone_queue = [(0,), (0,)]  # 全部就绪走快路径
+    monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+    lead_db.init_tables()
+    # 列就绪检查的参数对（table_names, column_names）里必须含 contact_channels.phone_type
+    params = [p for s, p in conn.cur.executed if "information_schema.columns" in s][0]
+    assert "bs_ai_lead_gen_contact_channels" in params[0]
+    assert "phone_type" in params[1]
 
 
 def test_set_send_mode_invalid_rejected(monkeypatch):

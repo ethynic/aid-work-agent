@@ -8,9 +8,13 @@ from uuid import uuid4
 
 import pytest
 
-from src.local_tools import repository, wecom_send_status as scope, pricing
-from src.local_tools.proxy_tool import WecomSendStatusTool, WecomMessageSendTool, LocalToolProxyTool
-from src.local_tools.overlay_flow import poll_operation, _known
+from src.local_tools import pricing, repository
+from src.local_tools.product_policy import ReadbackScope, ReadbackStatus
+from src.wecom_conversation import wecom_send_status as scope
+from src.local_tools.proxy_tool import LocalToolProxyTool
+from src.wecom_conversation import wecom_flow
+from src.wecom_conversation.operations import RECONCILE, SEND_TEXT, observer
+from src.local_tools.overlay_flow import _known
 from src.local_tools.durable_flow import LocalContinuationRequired
 from src.services.agent_runner.local_invocations import LocalPhase
 from src.services.agent_runner.local_recovery import LocalRecoveryProof, owned_invocations
@@ -26,7 +30,7 @@ RECEIPT = 'send-2026-10-26T01-02-03-004Z'
 def original(**changes):
     return dict(id=SEND, tenant_id='tenant', user_id='user', session_id='session', device_id=DEVICE,
         tool_name='wecom_message_send', provider_key='wecom', state='unknown', effect='unknown',
-        claimed_at=datetime.now(timezone.utc),
+        claimed_at=datetime.now(timezone.utc), arguments_json={'session': 'ws1.fixture', 'text': 'accepted original'},
         result_json={'success': False, 'code': 'EXECUTION_UNKNOWN', 'data': {'receipt_id': RECEIPT}}, **changes)
 
 
@@ -38,7 +42,7 @@ def lookup(source=None):
 
 def status_row(**changes):
     row = dict(id=STATUS, tenant_id='tenant', user_id='user', session_id='session', device_id=DEVICE,
-        tool_name=scope.TOOL, provider_key='wecom', state='queued', arguments_json={'receipt_id': RECEIPT},
+        tool_name=scope.BUSINESS_KIND, provider_key='wecom', state='queued', arguments_json={'receipt_id': RECEIPT},
         business_kind=scope.BUSINESS_KIND, business_ref={'version': 1, 'send_invocation_id': SEND})
     row.update(changes)
     return row
@@ -52,9 +56,25 @@ def test_scope_uses_owned_original_and_only_its_receipt_not_model_input():
     assert 'tenant_id=%s' in cursor.execute.call_args.args[0]
 
 
+def test_readback_policy_distinguishes_ordinary_authorized_and_rejected_operations():
+    cursor = lookup()
+    assert scope.guarded_readback(cursor, original()) == ReadbackScope(ReadbackStatus.NOT_APPLICABLE)
+    cursor.execute.assert_not_called()
+    assert scope.guarded_readback(cursor, status_row()) == ReadbackScope(
+        ReadbackStatus.AUTHORIZED, original_invocation_id=SEND)
+    assert scope.guarded_readback(cursor, status_row(arguments_json={'receipt_id': '../arbitrary'})) == ReadbackScope(
+        ReadbackStatus.REJECTED, error_code='WECOM_SEND_SCOPE_INVALID')
+
+
+@pytest.mark.parametrize('invalid_id', [None, '', ' ', [SEND]])
+def test_authorized_readback_requires_one_nonempty_original_invocation_id(invalid_id):
+    with pytest.raises(ValueError, match='Invalid readback scope'):
+        ReadbackScope(ReadbackStatus.AUTHORIZED, original_invocation_id=invalid_id)
+
+
 @pytest.mark.parametrize('field,value', [
     ('tenant_id', 'another'), ('user_id', 'another'), ('session_id', 'another'), ('device_id', str(uuid4())),
-    ('tool_name', 'wecom_send_image'), ('provider_key', 'boss-recruiting'), ('state', 'running'),
+    ('arguments_json', {'image_path': 'attachment'}), ('provider_key', 'boss-recruiting'), ('state', 'running'),
     ('effect', 'none'), ('effect', None), ('result_json', {}),
     ('result_json', {'data': {'receipt_id': '../arbitrary'}}),
     ('result_json', {'data': {'receipt_id': RECEIPT, 'receipt_invalidation_failed': True}}),
@@ -108,51 +128,33 @@ def test_only_original_send_hold_is_bypassed_other_unknown_holds_still_block():
     cursor.fetchall.return_value = [hold]
     before = copy.deepcopy(hold)
     proof = scope.invocation_scope(lookup(), status_row())
-    repository.assert_device_operations_settled(cursor, 'tenant', DEVICE, send_status=proof)
+    repository.assert_device_operations_settled(cursor, 'tenant', DEVICE, readback_of=proof['send_invocation_id'])
     assert hold == before
     with pytest.raises(repository.DeviceOperationUnresolved):
         repository.assert_device_operations_settled(cursor, 'tenant', DEVICE)
     other = str(uuid4())
     cursor.fetchall.return_value = [hold, {**hold, 'id': other, 'checkpoint': {'detached_local_invocations': [other]}}]
     with pytest.raises(repository.DeviceOperationUnresolved):
-        repository.assert_device_operations_settled(cursor, 'tenant', DEVICE, send_status=proof)
+        repository.assert_device_operations_settled(cursor, 'tenant', DEVICE, readback_of=proof['send_invocation_id'])
 
 
 def test_zero_price_is_enforced_at_write_result_price_source_even_with_paid_defaults(monkeypatch):
     monkeypatch.setattr(pricing.settings, 'boss_tool_billing', SimpleNamespace(enabled=True,
         default_credit_price=99, tool_credit_prices={'wecom_send_status': 10}))
-    assert pricing.tool_credit_price(scope.TOOL) == 0
-    assert WecomSendStatusTool()._tool_credit_price() == 0
-
-
-async def test_proxy_dispatch_translates_cloud_id_but_never_calls_the_sender():
-    tool = WecomSendStatusTool()
-    proof = {'send_invocation_id': SEND, 'device_id': DEVICE, 'receipt_id': RECEIPT}
-    result = {'success': True, 'effect': 'none', 'data': {'send_status': 'unknown'}}
-    with patch.object(scope, 'resolve_original', return_value=proof), \
-         patch('src.local_tools.service.LocalInvocationService.enqueue', return_value=status_row()) as enqueue, \
-         patch.object(tool, '_poll_invocation', AsyncMock(return_value=result)):
-        actual = await tool._dispatch_and_wait('tenant', 'user', 'session', {'id': DEVICE},
-            {'send_invocation_id': SEND}, None)
-    assert actual is result and actual['data']['send_status'] == 'unknown'
-    assert enqueue.call_args.kwargs['tool_name'] == scope.TOOL
-    assert enqueue.call_args.kwargs['arguments'] == {'receipt_id': RECEIPT}
-    assert enqueue.call_args.kwargs['business_ref']['send_invocation_id'] == SEND
-    assert WecomSendStatusTool.execute is LocalToolProxyTool.execute
-    with pytest.raises(LocalContinuationRequired):
-        _known({'success': False, 'code': 'EXECUTION_UNKNOWN', 'effect': 'unknown'}, WecomMessageSendTool())
+    assert pricing.tool_credit_price(scope.BUSINESS_KIND, provider_key='wecom') == 0
+    assert observer(RECONCILE)._tool_credit_price() == 0
 
 
 def recovery_fixture():
     row = dict(runner_id=str(uuid4()), tenant_id='tenant', user_id='user', session_id='session',
         source='chat', session_kind='web', attempt=1)
     state = ExecutionState(Identity('tenant', 'user', 'session'), row['runner_id'], AgentMode.MASTER, '', [])
-    call = ToolCall('status-call', scope.TOOL, {'send_invocation_id': SEND})
+    call = ToolCall('status-call', scope.BUSINESS_KIND, {'send_invocation_id': SEND})
     state.tools[call.id] = ToolFact(call, phase='waiting', invocation_id=STATUS)
     phase = LocalPhase(state.execution_id, call.id, 'main', 0)
     reference = dict(runner_id=row['runner_id'], execution_id=state.execution_id,
         tool_call_id=call.id, branch='main', ordinal=0)
-    request = dict(tool_name=scope.TOOL, arguments={'receipt_id': RECEIPT}, device_id=DEVICE,
+    request = dict(tool_name=scope.BUSINESS_KIND, arguments={'receipt_id': RECEIPT}, device_id=DEVICE,
         provider_key='wecom', deadline_at=None, authorization_epoch=None, execution_lane='standard')
     ref = dict(reference, invocation_id=STATUS, request=request)
     state.resources['local_invocations'] = {phase.key(row['runner_id']): ref}
@@ -185,7 +187,7 @@ def test_restart_proof_rejects_tampered_cloud_source_device_native_and_phase(tam
     row, state, call, phase, ref, invocation = recovery_fixture()
     source = original()
     if tamper == 'cloud':
-        state.tools[call.id].call = ToolCall(call.id, scope.TOOL, {'send_invocation_id': str(uuid4())})
+        state.tools[call.id].call = ToolCall(call.id, scope.BUSINESS_KIND, {'send_invocation_id': str(uuid4())})
     elif tamper == 'source': source['user_id'] = 'another'
     elif tamper == 'device': ref['request']['device_id'] = str(uuid4())
     elif tamper == 'native': invocation['arguments_json'] = {'receipt_id': RECEIPT + '-2'}
@@ -200,13 +202,10 @@ async def test_recovered_status_polls_saved_row_without_enqueuing_any_send_or_st
     row, state, call, phase, ref, invocation = recovery_fixture()
     owner = SimpleNamespace(saved_phase=AsyncMock(return_value={'request': ref['request'], 'invocation': invocation}))
     operation = SimpleNamespace(owner=owner, branch='main', ordinal=0)
-    tool = WecomSendStatusTool()
     terminal = {'success': True, 'effect': 'none', 'data': {'send_status': 'unknown'}}
-    with patch.object(scope, 'resolve_original', return_value={'receipt_id': RECEIPT}), \
-         patch.object(tool, '_poll_invocation', AsyncMock(return_value=terminal)) as poll, \
-         patch.object(tool, '_dispatch_and_wait', AsyncMock(side_effect=AssertionError('must not enqueue'))):
-        result = await poll_operation(tool, operation, call.arguments, tenant_id='tenant', user_id='user',
-            session_id='session', progress_queue=None)
+    with patch.object(LocalToolProxyTool, '_poll_invocation', AsyncMock(return_value=terminal)) as poll:
+        result = await wecom_flow.poll_conversation(RECONCILE, operation, ref['request']['arguments'],
+            state.identity, None, None)
     assert result is terminal
     assert poll.call_args.args[0]['id'] == STATUS
 
@@ -282,7 +281,7 @@ class AdmissionDatabase:
 
 
 def enqueue(database):
-    return repository.create_invocation_in_tx(database, 'tenant', 'user', DEVICE, scope.TOOL,
+    return repository.create_invocation_in_tx(database, 'tenant', 'user', DEVICE, scope.BUSINESS_KIND,
         {'receipt_id': RECEIPT}, 'session', provider_key='wecom', business_kind=scope.BUSINESS_KIND,
         business_ref={'version': 1, 'send_invocation_id': SEND})
 
@@ -323,16 +322,6 @@ def test_source_invalidated_before_any_admission_stage_blocks_without_native_dis
             assert any('INSERT INTO local_tool_events' in sql for sql, _ in database.statements[count:])
 
 
-async def test_restart_source_changed_after_preflight_returns_verification_without_poll_or_dispatch():
-    row, state, call, phase, ref, invocation = recovery_fixture()
-    operation = SimpleNamespace(owner=SimpleNamespace(saved_phase=AsyncMock(return_value={
-        'request': ref['request'], 'invocation': invocation})), branch='main', ordinal=0)
-    tool = WecomSendStatusTool()
-    with patch.object(scope, 'resolve_original', side_effect=scope.SendStatusScopeError()), \
-         patch.object(tool, '_poll_invocation', AsyncMock(side_effect=AssertionError('no poll'))):
-        with pytest.raises(LocalContinuationRequired):
-            await poll_operation(tool, operation, call.arguments, tenant_id='tenant', user_id='user',
-                session_id='session', progress_queue=None)
 
 
 @pytest.mark.parametrize('state', ['running', 'succeeded', 'unknown'])
@@ -372,20 +361,6 @@ def rejected_fixture():
     return row, state, call, phase, ref, invocation
 
 
-async def test_server_no_dispatch_failure_is_consumed_after_restart_without_rechecking_invalid_source():
-    row, state, call, phase, ref, invocation = rejected_fixture()
-    with patch.object(repository, 'get_invocation', return_value=invocation), \
-         patch.object(scope, 'original_scope', side_effect=AssertionError('must not re-query invalid source')):
-        assert LocalRecoveryProof(lambda: source_connection({})).can_restore(row, state, state.tools[call.id])
-    tool = WecomSendStatusTool()
-    operation = SimpleNamespace(owner=SimpleNamespace(saved_phase=AsyncMock(return_value={
-        'request': ref['request'], 'invocation': invocation})), branch='main', ordinal=0)
-    with patch.object(tool, 'native_arguments', AsyncMock(side_effect=AssertionError('no source query'))), \
-         patch.object(tool, '_dispatch_and_wait', AsyncMock(side_effect=AssertionError('no new dispatch'))), \
-         patch.object(tool, '_poll_invocation', AsyncMock(return_value=tool._map_terminal(invocation))):
-        result = await poll_operation(tool, operation, call.arguments, tenant_id='tenant', user_id='user',
-            session_id='session', progress_queue=None)
-    assert result['code'] == 'WECOM_SEND_SCOPE_INVALID' and result['effect'] == 'none'
 
 
 @pytest.mark.parametrize('tamper', ['borrowed', 'id', 'native', 'version', 'nested', 'missing', 'cloud', 'business_ref'])

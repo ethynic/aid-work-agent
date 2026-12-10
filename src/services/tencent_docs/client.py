@@ -24,6 +24,8 @@ BASE_URL = "https://docs.qq.com"
 RETRYABLE_CODES = {9998, 400007, 400002, 400009}
 # V3 doc 接口文档解析失败（实测：含表格+图片的文档稳定触发，纯文本正常）
 CODE_UNMARSHAL_ERROR = 400010
+# V2 scope 权限不合法（token 实际授权串不含接口所需权限，如 async-export）
+CODE_SCOPE_INVALID = 10017
 
 
 class TencentDocsError(Exception):
@@ -39,6 +41,12 @@ class TencentDocsError(Exception):
 class TencentDocsUnmarshalError(TencentDocsError):
     """doc v3 文档解析失败（400010）：文档内容形态超出 doc v3 解析器能力，
     应降级 async-export 导出 DOCX 兜底。"""
+
+
+class TencentDocsScopeError(TencentDocsError):
+    """应用缺少接口所需 scope 权限（V2 10017）：token 实际授权串不含该接口
+    要求的权限（如 async-export 的 scope.drive.exportable）。修复路径：
+    开放平台为应用补权限审批 -> 用户重新授权（旧 token 刷新不扩展 scope）。"""
 
 
 class TencentDocsRateLimitError(TencentDocsError):
@@ -112,6 +120,8 @@ class TencentDocsClient:
     def _raise_v2(ret: int, msg: str) -> None:
         if ret == 9998:
             raise TencentDocsRateLimitError(ret, msg, retryable=True)
+        if ret == CODE_SCOPE_INVALID:
+            raise TencentDocsScopeError(ret, msg, retryable=False)
         raise TencentDocsError(ret, msg, retryable=False)
 
     @staticmethod

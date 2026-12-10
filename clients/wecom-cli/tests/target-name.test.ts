@@ -26,9 +26,9 @@ const ctx = (): OpContext => ({ signal: new AbortController().signal, progress: 
 const crypto = { protect: async (s: string) => Buffer.from(s).toString('base64'),
   unprotect: async (s: string) => Buffer.from(s, 'base64').toString('utf8') }
 
-async function fixture() {
+async function fixture(setup = 'unread-setup') {
   const base = mkdtempSync(join(tmpdir(), 'wecom-target-name-w26-'))
-  execFileSync(python, [helper, base, 'unread-setup'], { windowsHide: true })
+  execFileSync(python, [helper, base, setup], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
   const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
@@ -62,8 +62,8 @@ async function fixture() {
 
 type Kind = 'image' | 'file'
 type DirectoryMode = 'unique' | 'none' | 'ambiguous' | 'prefix'
-async function run(kind: Kind, mode: DirectoryMode, args: Record<string, unknown>) {
-  const f = await fixture()
+async function run(kind: Kind, mode: DirectoryMode, args: Record<string, unknown>, setup?: string) {
+  const f = await fixture(setup)
   const calls: PowerShellScriptOptions[] = []
   const catalog: string[] = []
   const localdb: LocaldbReadDeps = { ...f.localdb, runPyFn: async (params, opts) => {
@@ -99,6 +99,17 @@ async function run(kind: Kind, mode: DirectoryMode, args: Record<string, unknown
 }
 
 for (const kind of ['image', 'file'] as const) {
+  test(kind + ' 明确微信名称不会在目录到驱动之间丢失标记', async () => {
+    const x = await run(kind, 'unique', { target_name: 'Peer@微信' }, 'external-unique-setup')
+    try {
+      assert.equal(x.result.code, 'OK', JSON.stringify(x.result))
+      assert.deepEqual(x.catalog, ['Peer'])
+      assert.equal(x.calls.length, 1)
+      const args = x.calls[0]!.args!
+      assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
+      assert.ok(args.includes('-AllowPlainWechatTitle'), '同一快照无同名时媒体驱动可以接受纯标题')
+    } finally { x.f.close() }
+  })
   test(`${kind} target_name 唯一完整名称：只读目录后单次媒体驱动并本地库确认`, async () => {
     const x = await run(kind, 'unique', { target_name: 'Peer' })
     try {

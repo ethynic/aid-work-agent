@@ -153,6 +153,10 @@ tmp-boss-diag*/
 
 # SSH 私钥（每台开发机自放，含服务器凭据，绝不入库）
 deploy/ssh_key
+
+# Runtime 插件构建机的签名配置及私钥
+/configs/runtime-plugin-signers/
+
 .claude/scheduled_tasks.lock
 .claude/scheduled_tasks.json
 tmp/
@@ -175,6 +179,8 @@ test_uploads/office_preview/
 .playwright-mcp/
 deploy/codex_readonly
 .claude/settings.local.json
+# 微信输入可靠性探针：用户测试会话的真实名字只留在本机（仓库有公开镜像）
+clients/weixin-cli/experiments/probes/p5-input-reliability/targets.local.json
 ext_package/
 
 # 个人 agent skill（团队共享规范在 .claude/rules/ 与 AGENTS.md，个人流程 skill 不入库）

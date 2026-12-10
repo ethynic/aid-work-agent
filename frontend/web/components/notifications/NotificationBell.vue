@@ -4,7 +4,7 @@
     <button
       @click="togglePanel"
       class="relative p-2 min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-      title="站内通知"
+      :title="$t('notifications.bell.title')"
     >
       <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -21,15 +21,15 @@
       class="absolute right-0 top-full mt-2 w-[21rem] max-w-[calc(100vw-2rem)] bg-white border border-gray-200 rounded-lg shadow-lg z-[60] flex flex-col max-h-[70vh]"
     >
       <div class="flex items-center justify-between px-4 py-2.5 border-b border-gray-100 flex-shrink-0">
-        <span class="text-sm font-semibold text-gray-800">站内通知</span>
+        <span class="text-sm font-semibold text-gray-800">{{ $t('notifications.bell.title') }}</span>
         <button
           @click="loadInbox"
           class="text-xs text-gray-400 hover:text-primary-600 transition-colors"
-        >刷新</button>
+        >{{ $t('common.button.refresh') }}</button>
       </div>
       <div class="flex-1 overflow-y-auto">
-        <div v-if="loading" class="px-4 py-8 text-center text-xs text-gray-400">加载中...</div>
-        <div v-else-if="items.length === 0" class="px-4 py-8 text-center text-xs text-gray-400">暂无通知</div>
+        <div v-if="loading" class="px-4 py-8 text-center text-xs text-gray-400">{{ $t('common.state.loading') }}</div>
+        <div v-else-if="items.length === 0" class="px-4 py-8 text-center text-xs text-gray-400">{{ $t('notifications.bell.empty') }}</div>
         <button
           v-for="item in items"
           :key="item.notification_ref"
@@ -103,14 +103,20 @@ function togglePanel() {
   }
 }
 
+// 防重复触发：标记已读幂等危害低，但仍避免请求期间连点重复发送
+const markingReadIds = ref<Set<string>>(new Set())
+
 async function handleRead(item: InboxItem) {
-  if (!item.read_at) {
+  if (!item.read_at && !markingReadIds.value.has(item.notification_ref)) {
+    markingReadIds.value.add(item.notification_ref)
     try {
       await notificationsAPI.markRead(item.notification_ref)
       item.read_at = new Date().toISOString()
       unreadCount.value = Math.max(0, unreadCount.value - 1)
     } catch (e) {
       console.error('标记已读失败:', e)
+    } finally {
+      markingReadIds.value.delete(item.notification_ref)
     }
   }
   if (item.link) {

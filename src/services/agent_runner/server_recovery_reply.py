@@ -18,11 +18,35 @@ from .contracts import RunnerError, canonical_json
 
 FILE_WAIT = 'replacement_file'
 EXTERNAL_WAIT = 'external_effect'
-_LABELS = {
-    'confirmed_done': '已完成',
-    'retry': '未完成，按原操作重试',
-    'skipped': '无法确认，跳过此步骤',
+# 核对选项 label（2026-12-03 i18n）：label 随问题语言渲染，但回复校验必须接受
+# 全语言标签（英文界面可能回填旧中文 label，反之亦然），故匹配用并集。
+_CHOICE_KEYS = {
+    'confirmed_done': 'runner.external.choice_confirmed_done',
+    'retry': 'runner.external.choice_retry',
+    'skipped': 'runner.external.choice_skipped',
 }
+_LABEL_LOCALES = ('zh-CN', 'en')
+
+
+def _label(choice: str, locale: str) -> str:
+    from src.core.i18n import t
+    return t(_CHOICE_KEYS[choice], locale=locale)
+
+
+def _labels(locale: str) -> dict:
+    return {choice: _label(choice, locale) for choice in _CHOICE_KEYS}
+
+
+def _all_choice_texts(choice: str) -> set:
+    """该选项在全部支持语言下的 label 并集（含存量中文历史快照）。"""
+    return {_label(choice, locale) for locale in _LABEL_LOCALES}
+
+
+def _ui_locale(state) -> str:
+    """核对问题/选项的语言：作用域 A 链（users.locale > tenants.default_locale > zh-CN）。"""
+    from src.services.locale_resolver import resolve_user_locale
+    return resolve_user_locale(getattr(state.identity, 'user_id', None),
+                               getattr(state.identity, 'tenant_id', None))
 _READ_TOOLS = {
     'read', 'grep', 'image_read', 'get_channel_user_info', 'knowledge_base_search',
     'knowledge_file_search', 'attraction_search', 'hotel_search', 'web_search',
@@ -84,13 +108,23 @@ def _wait(state, call, attempt, purpose, question, *, form=None, choices=()):
 
 
 def request_workbook(state, call, attempt):
+    from src.core.i18n import t
     return _wait(state, call, attempt, FILE_WAIT,
-                 '任务中断后，原 Excel 文件无法读取。请上传一份要用于这一步的 .xlsx 文件并发送，我会从原步骤继续。')
+                 t('runner.external.workbook_question', locale=_ui_locale(state)))
 
 
-def _operation_label(call, name, task_id):
+def _detail_join(details, locale):
+    """明细片段按语言拼接并加括号；zh 用全角括号/顿号，en 用半角括号/逗号。"""
+    if not details:
+        return ''
+    body = ('，' if locale == 'zh-CN' else ', ').join(details)
+    return f'（{body}）' if locale == 'zh-CN' else f' ({body})'
+
+
+def _operation_label(call, name, task_id, locale):
+    from src.core.i18n import t
     if task_id:
-        return f'发布会话任务（任务编号 {task_id}）'
+        return t('runner.external.op_session_task', locale=locale, task_id=task_id)
     arguments = call.arguments
     if call.name == 'email_process' and str(arguments.get('action') or '').strip().lower() == 'send':
         from src.tools.email.email_lib import split_addresses
@@ -105,10 +139,15 @@ def _operation_label(call, name, task_id):
             subject = ' '.join(subject.split())[:60]
         details = []
         if re.fullmatch(r'[\w.+-]+@[\w.-]+',address) and len(address) <= 100:
-            details.append(f'收件人 {address}' + (f' 等 {len(recipients)} 人' if len(recipients)>1 else ''))
+            recipient = t('runner.external.email_recipient', locale=locale, address=address)
+            if len(recipients) > 1:
+                recipient += t('runner.external.email_recipients_suffix',
+                               locale=locale, count=len(recipients))
+            details.append(recipient)
         if subject:
-            details.append(f'主题《{subject}》')
-        return '发送邮件' + (f'（{"，".join(details)}）' if details else '')
+            details.append(t('runner.external.email_subject', locale=locale, subject=subject))
+        return t('runner.external.op_email', locale=locale,
+                 details=_detail_join(details, locale))
     if call.name == 'http_api':
         method = str(arguments.get('method') or 'GET').upper()
         if method in {'GET','HEAD','POST','PUT','DELETE','PATCH','OPTIONS'}:
@@ -117,25 +156,28 @@ def _operation_label(call, name, task_id):
             except ValueError:
                 host = ''
             if re.fullmatch(r'[\w.:-]{1,120}',host):
-                return f'发送 HTTP {method} 请求（{host}）'
-            return f'发送 HTTP {method} 请求'
+                return t('runner.external.op_http', locale=locale, method=method, host=host)
+            return t('runner.external.op_http_no_host', locale=locale, method=method)
     return name
 
 
 async def request_external_check(state, call, attempt, name, *, task_id=None, can_retry=False):
+    from src.core.i18n import t
     from src.tools.agent.ask_user_tool import AskUserTool
-    operation = _operation_label(call,name,task_id)
-    question = f'「{operation}」执行时服务发生中断。我无法确认操作是否成功，请检查结果后选择如何继续。'
+    locale = _ui_locale(state)
+    operation = _operation_label(call, name, task_id, locale)
+    question = t('runner.external.question', locale=locale, operation=operation)
     if call.name == 'http_api':
         identity = canonical_json([attempt.runner_id,state.execution_id,call.id])
         reference = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:10]
-        question += f' 原请求编号 {reference}。'
+        question += t('runner.external.question_reference', locale=locale, reference=reference)
     if task_id is not None and not can_retry:
-        question += ' 如果需要重试，请先在工作台核对任务状态和发布授权。'
+        question += t('runner.external.question_task_retry', locale=locale)
     choices = ('confirmed_done', 'retry', 'skipped') if can_retry else ('confirmed_done', 'skipped')
+    labels = _labels(locale)
     result = await AskUserTool().execute(allow_skip=False, questions=[{
         'prompt': question, 'type': 'single', 'required': True, 'allow_custom_text': False,
-        'options': [{'label': _LABELS[choice]} for choice in choices],
+        'options': [{'label': labels[choice]} for choice in choices],
     }])
     if not result['success']:
         raise CheckpointFailure('RECOVERY_QUESTION_UNAVAILABLE')
@@ -194,7 +236,7 @@ def validate_reply(cursor, row, wait, payload):
             from .ask_form import canonical_text
             for index, choice in enumerate(choices, 1):
                 answer = [{'question_id':'q1','selected_keys':[f'q1o{index}'],'text':None}]
-                if text in {str(index), _LABELS[choice], canonical_text(wait['form'], answer)}:
+                if text in {str(index), *_all_choice_texts(choice), canonical_text(wait['form'], answer)}:
                     return {'decision': choice}
     raise RunnerError('RECOVERY_CHOICE_REQUIRED', 422)
 

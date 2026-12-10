@@ -14,7 +14,7 @@ import pytest
 
 from src.core.agent_engine.contracts import AgentMode, CheckpointFailure, ExecutionState, Identity, Outcome
 from src.core.request_context import AgentRequestContext
-from src.services.agent_runner.runtime import wecom_business_flow as flow
+from src.wecom_conversation import wecom_business_flow as flow
 
 
 def test_v2_scheduled_scope_requires_frozen_ids_and_same_source():
@@ -80,6 +80,18 @@ def _digest(value):
     return json.dumps({'digest': value, 'items': []}, ensure_ascii=False)
 
 
+@pytest.fixture(autouse=True)
+def declared_read_adapter(monkeypatch):
+    from src.local_tools.plugin_operations import PluginOperation
+    from src.wecom_conversation.operations import PROVIDER, READ_ONE
+
+    monkeypatch.setattr('src.local_tools.repository.list_devices',
+        lambda *args: [{'id': 'device-a', 'selected': True, 'status': 'active'}])
+    operation = PluginOperation(PROVIDER, READ_ONE,
+        {'name': 'signed_read', 'operation': {'role': READ_ONE, 'version': 1}}, 'sha256:fixture')
+    monkeypatch.setattr('src.wecom_conversation.operations.required', lambda device, role: operation)
+
+
 class FakeAdapter:
     """工具端口替身：按会话返回预置页序列（每次调用消费一页）。"""
 
@@ -88,7 +100,7 @@ class FakeAdapter:
         self.calls = []
 
     def _run_local_required_tool(self, tool_name, args, tenant_id, user_id,
-                                 cancel_check=None, context=None):
+                                 cancel_check=None, context=None, resolved_tool=None):
         self.calls.append((tool_name, dict(args)))
         assert context is not None and context.tool_call_id  # 评审 P1-1：调用身份必达
 
@@ -390,7 +402,7 @@ async def test_v2_source_lost_on_next_page_stops_before_second_target(code):
     """A changed account or generation cannot be a per-target recoverable gap."""
     class SourceChangedAdapter(FakeAdapter):
         def _run_local_required_tool(self, tool_name, args, tenant_id, user_id,
-                                     cancel_check=None, context=None):
+                                     cancel_check=None, context=None, resolved_tool=None):
             self.calls.append((tool_name, dict(args)))
 
             async def generate():
@@ -427,7 +439,7 @@ async def test_cancelled_local_read_on_last_target_obeys_runner_command(
 
     class CancelledAdapter(FakeAdapter):
         def _run_local_required_tool(self, tool_name, args, tenant_id, user_id,
-                                     cancel_check=None, context=None):
+                                     cancel_check=None, context=None, resolved_tool=None):
             self.calls.append((tool_name, dict(args)))
 
             async def generate():
@@ -533,7 +545,7 @@ async def test_trusted_invocation_device_mismatch_is_fatal():
               'data': {'self_user_id': 'acc1', 'session': 'ws1.one'}}
     descriptor = {'schema_version': 2, 'account': 'acc1', 'device': 'device-a'}
     invocation = {'device_id': 'device-b', 'user_id': 'u1',
-                  'tool_name': flow.READ_TOOL, 'session_id': 'sess1'}
+                  'tool_name': 'signed_read', 'session_id': 'sess1'}
     with patch('src.local_tools.repository.get_invocation', return_value=invocation) as query:
         with pytest.raises(flow.WecomSourceError) as error:
             await flow._verify_read_source(execution, descriptor, result,

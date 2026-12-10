@@ -62,7 +62,7 @@ wecom-personal-rpa（企业微信个人账号 RPA，channel 类型 `wecom_person
 
 ### Phase 5 文档与索引
 - 删 11 份纯 rpa 文档（docs/system 6 + docs/plans 4 + docs/research 1）
-- 清理约 15 份文档中的 rpa 提及段落（wecom-cli-design、cache_usage §3.4、user-behavior-audit-log-design、background-runner-design、agent-application-architecture-design、plan-agent-runner-service、plan-recruiting-error-containment、wecom_kf/message-merge、ask-user-interactive 设计+计划、upload-storage-compliance-audit、weixin-auto-chat-demo-agent2、ideas_finished 3 处、wecom-kf-context-loss-research、admin-element-plus/toast-migration 页面条目、backend_dev.md、database_dev.md、服务器部署现状.md）
+- 清理约 15 份文档中的 rpa 提及段落（wecom-cli-design、cache_usage §3.4、user-behavior-audit-log-design、background-runner-design、agent-application-architecture-design、plan-agent-runner-service、plan-recruiting-error-containment、wecom_kf/message-merge、ask-user-interactive 设计+计划、weixin-auto-chat-demo-agent2、ideas_finished 3 处、wecom-kf-context-loss-research、admin-element-plus/toast-migration 页面条目、backend_dev.md、database_dev.md、服务器部署现状.md）
 - nginx conf 5 份删 rpa 路由段（agent/agent1/agent2/agent3/nuodu）
 
 ### Phase 6 验证

@@ -12,6 +12,9 @@ export interface TdocAuthStatus {
   success: boolean
   bound: boolean
   status: 'none' | 'active' | 'expired'
+  auth_type?: 'personal' | 'oauth'
+  nick?: string | null
+  oauth_enabled?: boolean
   client_id_masked?: string
   open_id_masked?: string
   updated_at?: string | null
@@ -128,6 +131,12 @@ export async function deleteTdocAuth(): Promise<{ success: boolean; deleted: boo
   return request('/auth', { method: 'DELETE' })
 }
 
+// ========== OAuth 授权流（任务 #2） ==========
+
+export async function startTdocOAuth(): Promise<{ success: boolean; authorize_url?: string; detail?: string }> {
+  return request('/oauth/start')
+}
+
 // ========== 目录浏览 ==========
 
 export async function listTdocFiles(folderId = '', start = 0): Promise<TdocFileListResponse> {
@@ -137,10 +146,10 @@ export async function listTdocFiles(folderId = '', start = 0): Promise<TdocFileL
 
 // ========== 导入批次 ==========
 
-export async function createTdocImport(files: TdocImportFileInput[]): Promise<TdocImportCreateResult> {
+export async function createTdocImport(files: TdocImportFileInput[], keepOriginal = false): Promise<TdocImportCreateResult> {
   return request<TdocImportCreateResult>('/imports', {
     method: 'POST',
-    body: JSON.stringify({ files })
+    body: JSON.stringify({ files, keep_original: keepOriginal })
   })
 }
 

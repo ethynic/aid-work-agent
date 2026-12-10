@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 from loguru import logger
 
-from src.models.subagent import SubagentConfig, extract_llm_config
+from src.models.subagent import SubagentConfig
 from src.subagents.loader import SubagentLoader
 
 
@@ -79,6 +79,11 @@ class SubagentRegistry:
                 "description": config.description,
                 "type": "custom" if getattr(config, "from_db", False) else "builtin",
             }
+            # 名称/简介多语言映射（平台层译名；租户覆盖合并见 tenant_agent_instance_service）
+            if getattr(config, "name_i18n", None):
+                item["name_i18n"] = config.name_i18n
+            if getattr(config, "description_i18n", None):
+                item["description_i18n"] = config.description_i18n
             if config.business_pages:
                 item["business_pages"] = config.business_pages
             # 透传 Phase 1.5 声明式 UI 字段（chat_toolbar/upload_accept）
@@ -421,7 +426,7 @@ class SubagentRegistry:
             加载的配置数量
         """
         from src.db.subagent_definition_db import SubagentDefinitionDB
-        from src.prompts.prompt_resolver import prompt_resolver
+        from src.subagents.db_config_builder import build_db_subagent_config
 
         definitions = SubagentDefinitionDB.list_active()
         loaded = 0
@@ -433,42 +438,15 @@ class SubagentRegistry:
         for row in definitions:
             agent_id = row["agent_id"]
 
-            # 整体判断：定义 + system_prompt 必须同时存在
-            prompt_content = prompt_resolver.resolve(
-                scope="subagent", scope_id=agent_id
-            )
-            if not prompt_content:
+            # 构造统一走公共构造器：与 factory._load_single_from_db 产出完全一致的
+            # config（指纹一致性），字段映射只维护 db_config_builder.py 一处
+            config = build_db_subagent_config(row, agent_id)
+            if config is None:
                 logger.warning(
                     f"跳过 DB 加载 {agent_id}：有定义但无 system_prompt，"
                     "由文件系统兜底"
                 )
                 continue
-
-            _provider, _model_codes = extract_llm_config(row.get("llm_provider"))
-            config = SubagentConfig(
-                name=row["name"],
-                dir_name=agent_id,
-                description=row.get("description") or "",
-                version=row.get("version", "1.0.0"),
-                author=row.get("author") or "unknown",
-                triggers=row.get("triggers", {}),
-                tools=row.get("tools", {}),
-                skills=row.get("skills", {}),
-                context=row.get("context", {}),
-                system_prompt=prompt_content,
-                delegatable_to=row.get("delegatable_to", []),
-                allow_delegation=row.get("allow_delegation", True),
-                llm_provider=_provider,
-                llm_model_codes=_model_codes,
-                enable_thinking=row.get("enable_thinking"),
-                reply_style=row.get("reply_style"),
-                business_pages=row.get("business_pages"),
-                chat_toolbar=row.get("chat_toolbar") or [],
-                upload_accept=row.get("upload_accept"),
-                knowledge_sources=row.get("knowledge_sources") or [],
-                recap=row.get("recap") or {},
-                from_db=True,
-            )
 
             self.upsert_db_config(config)
             effective_agent_ids.add(agent_id)

@@ -105,6 +105,27 @@ class TestExportDocument:
         assert result.file_path.endswith(".pdf")
 
     @pytest.mark.asyncio
+    async def test_sheet_export_suffix(self, tmp_path, stub_redis):
+        # sheet 原格式导出 -> XLSX
+        async with _export_client(progress_sequence=[100]) as client:
+            result = await export_document(
+                client, "300000000$AAA", str(tmp_path),
+                export_type=None, poll_interval=0.0, doc_type="sheet",
+            )
+        assert result.export_type == "xlsx"
+        assert result.file_path.endswith(".xlsx")
+
+    @pytest.mark.asyncio
+    async def test_pdf_file_export_suffix(self, tmp_path, stub_redis):
+        # pdf 类型原格式导出 -> PDF
+        async with _export_client(progress_sequence=[100]) as client:
+            result = await export_document(
+                client, "300000000$AAA", str(tmp_path),
+                export_type=None, poll_interval=0.0, doc_type="pdf",
+            )
+        assert result.export_type == "pdf"
+
+    @pytest.mark.asyncio
     async def test_timeout_when_never_complete(self, tmp_path, stub_redis, monkeypatch):
         # progress 一直在 0-99 循环，deadline 极短触发超时
         async with _export_client(progress_sequence=[10] * 100) as client:
@@ -172,3 +193,53 @@ class TestFetchWithFallback:
             with pytest.raises(ExportQuotaExceededError):
                 await fetch_document_with_fallback(
                     client, "300000000$AAA", str(tmp_path), daily_limit=0)
+
+
+    @pytest.mark.asyncio
+    async def test_non_doc_type_skips_v3_direct_export(self, tmp_path, stub_redis):
+        # sheet/pdf 类型不走 doc v3（读取不了），直接原格式导出并消耗配额
+        v3_called = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.startswith("/openapi/doc/v3/"):
+                v3_called.append(path)
+                return httpx.Response(200, json={"document": {"type": "Document"}, "version": 1})
+            if path.endswith("/async-export"):
+                return httpx.Response(200, json={"ret": 0, "data": {"operationID": "op-s"}})
+            if path.endswith("/export-progress"):
+                return httpx.Response(200, json={"ret": 0, "data": {
+                    "progress": 100, "url": "https://cos.example.com/f.xlsx?sig=1"}})
+            if request.url.host == "cos.example.com":
+                return httpx.Response(200, content=b"PK xlsx bytes")
+            return httpx.Response(404)
+
+        async with TencentDocsClient(CREDS, transport=httpx.MockTransport(handler)) as client:
+            result = await fetch_document_with_fallback(
+                client, "300000000$AAA", str(tmp_path), doc_type="sheet")
+        assert result["path_type"] == "file"
+        assert result["export"].export_type == "xlsx"
+        assert v3_called == []
+        assert stub_redis.store[export_count_key("oid-test")] == 1
+
+
+@pytest.mark.unit
+class TestHasExportScope:
+    def test_empty_scope_fail_open(self):
+        # 空 scope = 授权未知（手工绑定等），放行不拦截
+        assert exporter_mod.has_export_scope("") is True
+
+    def test_scope_contains_export(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly,scope.drive.exportable"
+        ) is True
+
+    def test_scope_missing_export(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly,scope.drive.readonly"
+        ) is False
+
+    def test_scope_with_spaces(self):
+        assert exporter_mod.has_export_scope(
+            "scope.doc.readonly , scope.drive.exportable"
+        ) is True

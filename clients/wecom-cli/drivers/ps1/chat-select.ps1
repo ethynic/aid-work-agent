@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$TargetName,
     [Parameter(Mandatory)][string]$Section,
+    [switch]$AllowPlainWechatTitle,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir
 )
@@ -21,15 +22,13 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.ChatSelect' -Body {
     $point = Get-WeComCachedPoints -Hwnd $mainHwnd
     if ($null -eq $point) { $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir }
     $mainHwnd = Resolve-WeComMainWindow
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name ($TargetName -replace '@微信$', '')
+    $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
+    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query
     $mainHwnd = Resolve-WeComMainWindow
     $point = Get-WeComCachedPoints -Hwnd $mainHwnd
     if ($null -eq $point) { Throw-DriverError 'UI_CHANGED' '进入会话后窗口尺寸或 DPI 变化' }
     $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $point
-    $titleMatches = Test-WeComTitleMatch -Title $title -Expected $TargetName -Group:($Section -eq 'group')
-    if (-not $titleMatches -and $Section -eq 'contact' -and -not $TargetName.EndsWith('@微信')) {
-        $titleMatches = Test-WeComTitleMatch -Title $title -Expected $TargetName -RequireWechat
-    }
+    $titleMatches = Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -AllowPlainWechatTitle:$AllowPlainWechatTitle
     if (-not $titleMatches) {
         if ($point.source -eq 'cache' -and (Test-Path -LiteralPath $point.cache_path)) {
             Remove-Item -LiteralPath $point.cache_path -Force

@@ -85,15 +85,34 @@ export function triggerNativeDownload(url: string, filename?: string): void {
 }
 
 /**
+ * 拼接 API_ROOT 与下载路径。
+ *
+ * downloadPath 约定传「含 /api 前缀的完整路径」（与后端路由、票据绑定路径一致，
+ * 如 `/api/knowledge/documents/3587/download`）；API_ROOT 本身是 `/api`（或部署
+ * 配置的 API 根），直接拼接会产出 `/api/api/...` 双前缀 404（2026-12-08 寻客记录
+ * 导出事故）。统一剥掉 downloadPath 的 `/api` 前缀再拼 API_ROOT，两种传法都兼容。
+ */
+function withApiRoot(downloadPath: string): string {
+  const stripped = downloadPath.replace(/^\/api(?=\/)/, '')
+  return `${API_ROOT}${stripped}`
+}
+
+/**
  * 下载票据流程：POST `{downloadPath}_ticket`（带认证 header）换取票据，
  * 然后原生下载 `{downloadPath}?ticket=xxx`。
  *
  * @param downloadPath 含 /api 前缀的完整下载路径，
  *   如 `/api/knowledge/documents/3587/download`（对应签发端点为
  *   `POST /api/knowledge/documents/3587/download_ticket`）
+ * @param params 附加查询参数（随下载 URL 传递，如导出筛选条件；票据只绑定路径，
+ *   不含 query，签发端点无需感知）
  */
-export async function downloadViaTicket(downloadPath: string, filename?: string): Promise<void> {
-  const resp = await fetch(`${API_ROOT}${downloadPath}_ticket`, {
+export async function downloadViaTicket(
+  downloadPath: string,
+  filename?: string,
+  params?: Record<string, string>
+): Promise<void> {
+  const resp = await fetch(`${withApiRoot(downloadPath)}_ticket`, {
     method: 'POST',
     headers: { ...getAuthHeader() }
   })
@@ -103,5 +122,6 @@ export async function downloadViaTicket(downloadPath: string, filename?: string)
   }
   const { ticket } = await resp.json()
   if (!ticket) throw new Error('获取下载票据失败')
-  triggerNativeDownload(`${API_ROOT}${downloadPath}?ticket=${encodeURIComponent(ticket)}`, filename)
+  const search = new URLSearchParams({ ticket, ...(params || {}) })
+  triggerNativeDownload(`${withApiRoot(downloadPath)}?${search.toString()}`, filename)
 }

@@ -1,5 +1,5 @@
 <template>
-  <div class="image-gallery" :class="`layout-${layoutMode}`">
+  <div class="image-gallery" :class="`layout-${layoutMode}`" :style="{ '--broken-text': $t('common.ui.loadFailed') }">
     <div
       v-for="(img, idx) in images"
       :key="img.file_id"
@@ -30,8 +30,8 @@
         :alt="images[lightboxIndex]?.display_name"
       />
       <template #footer>
-        <BaseButton intent="secondary" @click="lightboxOpen = false">关闭</BaseButton>
-        <BaseButton @click="downloadCurrent">下载</BaseButton>
+        <BaseButton intent="secondary" @click="lightboxOpen = false">{{ $t('common.button.close') }}</BaseButton>
+        <BaseButton @click="downloadCurrent">{{ $t('common.button.download') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -39,6 +39,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { ImageRef } from '@/types'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -60,6 +61,8 @@ const props = defineProps<{
   images: ImageRef[]
 }>()
 
+const { t } = useI18n()
+
 // 租户偏好：会话图片“AI生成”角标开关（缺省显示）
 const { tenant } = useTenantAuth()
 const showSourceBadge = computed(() => tenant.value?.show_ai_badge !== false)
@@ -76,18 +79,18 @@ const layoutMode = computed<'single' | 'row' | 'grid'>(() => {
   return 'grid'
 })
 
-/** source 标签映射 */
-const SOURCE_LABELS: Record<string, string> = {
-  knowledge_base: '知识库',
-  tool_generated: 'AI 生成',
-  user_upload: '上传',
-  web_fetch: '网络',
-  screenshot: '截图',
+/** source 标签映射（code -> locale key，未知值原样返回：业务数据不翻译） */
+const SOURCE_LABEL_KEYS: Record<string, string> = {
+  knowledge_base: 'common.imageSource.knowledgeBase',
+  tool_generated: 'common.imageSource.toolGenerated',
+  user_upload: 'common.imageSource.userUpload',
+  web_fetch: 'common.imageSource.webFetch',
+  screenshot: 'common.imageSource.screenshot',
 }
 
 function sourceLabel(source: string | undefined): string {
-  if (!source) return '未知'
-  return SOURCE_LABELS[source] || source
+  if (!source) return t('common.imageSource.unknown')
+  return SOURCE_LABEL_KEYS[source] ? t(SOURCE_LABEL_KEYS[source]) : source
 }
 
 /** Lightbox 状态 */
@@ -166,9 +169,9 @@ function downloadCurrent() {
   background: var(--bg-surface);
 }
 
-/* 图片错误占位（::before 由 .broken 类触发） */
+/* 图片错误占位（::before 由 .broken 类触发；文案经根节点 --broken-text 随 locale 注入） */
 .gallery-item.broken::before {
-  content: '加载失败';
+  content: var(--broken-text, '加载失败');
   display: flex;
   align-items: center;
   justify-content: center;

@@ -5,20 +5,20 @@
       <div class="page-toolbar">
         <div class="page-toolbar-left flex-wrap">
           <BaseSelect :model-value="typeFilter" size="sm" class="w-36" @update:model-value="onTypeFilter">
-            <option value="">全部类型</option>
+            <option value="">{{ $t('weixinMarketing.eventSource.allTypes') }}</option>
             <option value="webhook">webhook</option>
             <option value="internal">internal</option>
           </BaseSelect>
-          <BaseButton size="sm" intent="secondary" :disabled="loading" @click="load">刷新</BaseButton>
+          <BaseButton size="sm" intent="secondary" :disabled="loading" @click="load">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton size="sm" @click="openCreate">新增事件源</BaseButton>
+          <BaseButton size="sm" @click="openCreate">{{ $t('weixinMarketing.eventSource.add') }}</BaseButton>
         </div>
       </div>
 
       <div v-if="error && !items.length" class="page-content p-4">
         <p class="text-sm text-danger-600 mb-2">{{ error }}</p>
-        <BaseButton size="sm" intent="secondary" @click="load">重试</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="load">{{ $t('weixinMarketing.common.retry') }}</BaseButton>
       </div>
 
       <div v-else class="table-scroll-wrapper flex-1">
@@ -31,12 +31,12 @@
           </template>
           <template #status="{ row }">
             <BaseBadge :intent="row.status === 'active' ? 'success' : 'warning'">
-              {{ row.status === 'active' ? '启用' : row.status }}
+              {{ row.status === 'active' ? $t('weixinMarketing.eventSource.statusActive') : row.status }}
             </BaseBadge>
           </template>
           <template #allowed_event_types="{ row }">
             <span class="text-xs text-muted" :title="(row.allowed_event_types || []).join(', ')">
-              {{ row.allowed_event_types && row.allowed_event_types.length ? row.allowed_event_types.join('、') : '不限' }}
+              {{ row.allowed_event_types && row.allowed_event_types.length ? row.allowed_event_types.join('、') : $t('weixinMarketing.eventSource.whitelistUnlimited') }}
             </span>
           </template>
           <template #keys="{ row }">
@@ -59,49 +59,49 @@
                 v-if="row.source_type === 'webhook'"
                 size="sm"
                 intent="ghost"
-                title="复制 webhook 接收路径"
+                :title="$t('weixinMarketing.eventSource.copyPathTitle')"
                 @click="copyWebhookUrl(row as EventSourceItem)"
-              >路径</BaseButton>
+              >{{ $t('weixinMarketing.eventSource.pathBtn') }}</BaseButton>
               <BaseButton
                 v-if="row.source_type === 'webhook'"
                 size="sm"
                 intent="ghost"
                 :disabled="rotating === row.id"
                 @click="askRotate(row as EventSourceItem)"
-              >{{ rotating === row.id ? '...' : '轮换密钥' }}</BaseButton>
+              >{{ rotating === row.id ? '...' : $t('weixinMarketing.eventSource.rotateBtn') }}</BaseButton>
             </div>
           </template>
-          <template v-if="loading && !items.length" #empty>加载中...</template>
+          <template v-if="loading && !items.length" #empty>{{ $t('common.state.loading') }}</template>
           <template v-else-if="!items.length" #empty>
-            {{ error ? '加载失败' : '暂无事件源，点击右上角「新增事件源」创建' }}
+            {{ error ? $t('weixinMarketing.common.loadFailed') : $t('weixinMarketing.eventSource.emptyHint') }}
           </template>
         </BaseTable>
       </div>
     </div>
 
     <!-- 创建弹窗 -->
-    <BaseModal :model-value="showCreate" title="新增事件源" size="sm" @update:model-value="v => (showCreate = v)">
+    <BaseModal :model-value="showCreate" :title="$t('weixinMarketing.eventSource.create.title')" size="sm" @update:model-value="v => (showCreate = v)">
       <form class="space-y-3" @submit.prevent="submitCreate">
         <label class="block">
-          <span class="text-sm text-default">类型</span>
+          <span class="text-sm text-default">{{ $t('weixinMarketing.eventSource.create.type') }}</span>
           <BaseSelect v-model="createForm.source_type" size="sm" class="mt-1 w-full">
-            <option value="webhook">webhook（外部签名推送）</option>
-            <option value="internal">internal（内部业务事件）</option>
+            <option value="webhook">{{ $t('weixinMarketing.eventSource.create.typeWebhook') }}</option>
+            <option value="internal">{{ $t('weixinMarketing.eventSource.create.typeInternal') }}</option>
           </BaseSelect>
         </label>
         <label class="block">
-          <span class="text-sm text-default">标识（source_ref）</span>
+          <span class="text-sm text-default">{{ $t('weixinMarketing.eventSource.create.sourceRef') }}</span>
           <BaseInput
             v-model="createForm.source_ref"
             size="sm"
             class="mt-1"
-            placeholder="如 crm-order-events"
+            :placeholder="$t('weixinMarketing.eventSource.create.sourceRefPlaceholder')"
             maxlength="128"
             required
           />
         </label>
         <label class="block">
-          <span class="text-sm text-default">允许的事件类型（逗号分隔，留空=不限）</span>
+          <span class="text-sm text-default">{{ $t('weixinMarketing.eventSource.create.allowedTypes') }}</span>
           <BaseInput
             v-model="createForm.allowedTypes"
             size="sm"
@@ -110,12 +110,12 @@
           />
         </label>
         <p class="text-xs text-muted">
-          webhook 源创建后生成签名密钥；明文 secret 仅创建响应一次性展示，请立即保存。
+          {{ $t('weixinMarketing.eventSource.create.secretHint') }}
         </p>
         <div class="flex justify-end gap-2">
-          <BaseButton size="sm" intent="secondary" type="button" :disabled="creating" @click="showCreate = false">取消</BaseButton>
+          <BaseButton size="sm" intent="secondary" type="button" :disabled="creating" @click="showCreate = false">{{ $t('common.button.cancel') }}</BaseButton>
           <BaseButton size="sm" type="submit" :disabled="creating || !createForm.source_ref.trim()">
-            {{ creating ? '创建中...' : '创建' }}
+            {{ creating ? $t('weixinMarketing.eventSource.create.creating') : $t('weixinMarketing.eventSource.create.btn') }}
           </BaseButton>
         </div>
       </form>
@@ -124,40 +124,39 @@
     <!-- 一次性密钥展示（创建/轮换） -->
     <BaseModal
       :model-value="!!secretReveal"
-      title="密钥一次性展示"
+      :title="$t('weixinMarketing.eventSource.secret.title')"
       size="sm"
       @update:model-value="v => !v && (secretReveal = null)"
     >
       <div v-if="secretReveal" class="space-y-3" data-testid="secret-reveal">
         <p class="text-sm text-warning-700">
-          以下明文仅本次展示，关闭后无法再次获取（列表与后续接口不回明文/旧密钥）。
+          {{ $t('weixinMarketing.eventSource.secret.warning') }}
         </p>
         <div class="rounded border border-default bg-canvas p-2 font-mono text-xs break-all">
           {{ secretReveal.secret }}
         </div>
-        <div class="text-xs text-muted">key_id：{{ secretReveal.keyId }}</div>
+        <div class="text-xs text-muted">{{ $t('weixinMarketing.eventSource.secret.keyIdLabel') }}{{ secretReveal.keyId }}</div>
         <div v-if="secretReveal.url" class="text-xs text-muted break-all">
-          接收路径：POST {{ secretReveal.url }}（签名头 X-WX-Signature/Timestamp/Nonce/Key-Id）
+          {{ $t('weixinMarketing.eventSource.secret.webhookPath', { url: secretReveal.url }) }}
         </div>
         <div class="flex justify-end gap-2">
-          <BaseButton size="sm" intent="secondary" @click="copySecret">复制密钥</BaseButton>
-          <BaseButton size="sm" @click="secretReveal = null">我已保存，关闭</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="copySecret">{{ $t('weixinMarketing.eventSource.secret.copyBtn') }}</BaseButton>
+          <BaseButton size="sm" @click="secretReveal = null">{{ $t('weixinMarketing.eventSource.secret.savedClose') }}</BaseButton>
         </div>
       </div>
     </BaseModal>
 
     <!-- 轮换确认 -->
-    <BaseModal :model-value="!!rotateTarget" title="确认轮换签名密钥" size="sm" @update:model-value="v => !v && (rotateTarget = null)">
+    <BaseModal :model-value="!!rotateTarget" :title="$t('weixinMarketing.eventSource.rotate.title')" size="sm" @update:model-value="v => !v && (rotateTarget = null)">
       <div v-if="rotateTarget" class="space-y-3">
         <p class="text-sm text-default">
-          将为事件源 <span class="font-medium">{{ rotateTarget.source_ref }}</span> 生成新密钥；
-          旧密钥在并行窗内（默认 15 分钟）仍可验签，窗后自动失效。
+          {{ $t('weixinMarketing.eventSource.rotate.desc', { ref: rotateTarget.source_ref }) }}
         </p>
-        <p class="text-xs text-muted">仅事件源创建者或平台管理员可执行轮换。</p>
+        <p class="text-xs text-muted">{{ $t('weixinMarketing.eventSource.rotate.permissionHint') }}</p>
         <div class="flex justify-end gap-2">
-          <BaseButton size="sm" intent="secondary" @click="rotateTarget = null">取消</BaseButton>
+          <BaseButton size="sm" intent="secondary" @click="rotateTarget = null">{{ $t('common.button.cancel') }}</BaseButton>
           <BaseButton size="sm" intent="danger" :disabled="rotating === rotateTarget.id" @click="confirmRotate">
-            {{ rotating === rotateTarget.id ? '轮换中...' : '确认轮换' }}
+            {{ rotating === rotateTarget.id ? $t('weixinMarketing.eventSource.rotate.rotating') : $t('weixinMarketing.eventSource.rotate.confirm') }}
           </BaseButton>
         </div>
       </div>
@@ -166,7 +165,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -184,6 +184,7 @@ import {
 import { formatDateTime } from './weixinDisplay'
 
 const toast = useToast()
+const { t } = useI18n()
 
 const loading = ref(false)
 const error = ref('')
@@ -198,15 +199,15 @@ const secretReveal = ref<{ secret: string; keyId: string; url?: string } | null>
 const rotateTarget = ref<EventSourceItem | null>(null)
 const rotating = ref('')
 
-const columns = [
-  { key: 'source_ref', label: '标识', width: '18%' },
-  { key: 'source_type', label: '类型', width: '10%' },
-  { key: 'status', label: '状态', width: '10%' },
-  { key: 'allowed_event_types', label: '事件类型白名单', width: '22%' },
-  { key: 'keys', label: '密钥（掩码）', width: '20%' },
-  { key: 'created_at', label: '创建时间', width: '12%' },
-  { key: 'actions', label: '操作', width: '8%' },
-]
+const columns = computed(() => [
+  { key: 'source_ref', label: t('weixinMarketing.eventSource.colSourceRef'), width: '18%' },
+  { key: 'source_type', label: t('weixinMarketing.eventSource.colType'), width: '10%' },
+  { key: 'status', label: t('weixinMarketing.common.state'), width: '10%' },
+  { key: 'allowed_event_types', label: t('weixinMarketing.eventSource.colAllowedTypes'), width: '22%' },
+  { key: 'keys', label: t('weixinMarketing.eventSource.colKeys'), width: '20%' },
+  { key: 'created_at', label: t('weixinMarketing.common.createdAt'), width: '12%' },
+  { key: 'actions', label: t('common.table.actions'), width: '8%' },
+])
 
 async function load() {
   loading.value = true
@@ -215,7 +216,7 @@ async function load() {
     const result = await listEventSources({ source_type: typeFilter.value })
     items.value = result.items
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载事件源失败'
+    error.value = e instanceof Error ? e.message : t('weixinMarketing.eventSource.error.loadFailed')
   } finally {
     loading.value = false
   }
@@ -232,6 +233,7 @@ function openCreate() {
 }
 
 async function submitCreate() {
+  if (creating.value) return
   creating.value = true
   try {
     const allowed = createForm.value.allowedTypes
@@ -251,11 +253,11 @@ async function submitCreate() {
         url: result.source.webhook_url,
       }
     } else {
-      toast.success('internal 事件源已创建（无需密钥）')
+      toast.success(t('weixinMarketing.eventSource.toastInternalCreated'))
     }
     await load()
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '创建事件源失败')
+    toast.error(e instanceof Error ? e.message : t('weixinMarketing.eventSource.error.createFailed'))
   } finally {
     creating.value = false
   }
@@ -266,7 +268,7 @@ function askRotate(row: EventSourceItem) {
 }
 
 async function confirmRotate() {
-  if (!rotateTarget.value) return
+  if (!rotateTarget.value || rotating.value) return
   rotating.value = rotateTarget.value.id
   try {
     const result = await rotateEventSourceKey(rotateTarget.value.id)
@@ -278,7 +280,7 @@ async function confirmRotate() {
     }
     await load()
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '轮换密钥失败')
+    toast.error(e instanceof Error ? e.message : t('weixinMarketing.eventSource.error.rotateFailed'))
   } finally {
     rotating.value = ''
   }
@@ -287,22 +289,22 @@ async function confirmRotate() {
 function copySecret() {
   if (!secretReveal.value) return
   navigator.clipboard?.writeText(secretReveal.value.secret).then(
-    () => toast.success('已复制'),
-    () => toast.warning('复制失败，请手动选择复制'),
+    () => toast.success(t('weixinMarketing.common.copied')),
+    () => toast.warning(t('weixinMarketing.common.copyFailed')),
   )
 }
 
 function keyStatusHint(status: string): string {
-  if (status === 'active') return '当前验签密钥'
-  if (status === 'retiring') return '轮换并行窗内的旧密钥：窗口期内仍可验签，到期自动失效（不再用于新签名）'
-  return '已退役密钥（仅留档）'
+  if (status === 'active') return t('weixinMarketing.eventSource.keyHintActive')
+  if (status === 'retiring') return t('weixinMarketing.eventSource.keyHintRetiring')
+  return t('weixinMarketing.eventSource.keyHintRetired')
 }
 
 function copyWebhookUrl(row: EventSourceItem) {
   const url = row.webhook_url || `/api/weixin-marketing/webhooks/${row.id}`
   navigator.clipboard?.writeText(url).then(
-    () => toast.success(`已复制 ${url}`),
-    () => toast.warning('复制失败，请手动选择复制'),
+    () => toast.success(t('weixinMarketing.common.copiedWith', { text: url })),
+    () => toast.warning(t('weixinMarketing.common.copyFailed')),
   )
 }
 

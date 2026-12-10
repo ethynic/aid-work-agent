@@ -63,11 +63,12 @@
       </svg>
     </div>
   </button>
-  <WechatDownloadGuide v-model="showWechatGuide" />
+  <WechatDownloadGuide v-model="showWechatGuide" :download-url="wechatGuideUrl" />
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { DownloadableFile, AttachmentInfo } from '@/types'
 import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { useReplyResources } from '@/utils/replyResources'
@@ -83,11 +84,23 @@ import WechatDownloadGuide from './WechatDownloadGuide.vue'
 // 预览面板的页面必须传此属性，否则可预览类型点击会静默无响应
 const props = defineProps<{ file: DownloadableFile; downloadOnly?: boolean }>()
 
+const { t } = useI18n()
+
 const { openPreview } = useAttachmentPreview()
 const { resolver } = useReplyResources()
 
 const downloading = ref(false)
 const showWechatGuide = ref(false)
+const wechatGuideUrl = ref('')
+
+/** 相对路径转绝对 URL（微信引导弹框复制的链接要在系统浏览器独立打开，必须是完整地址） */
+function toAbsoluteUrl(url: string): string {
+  try {
+    return new URL(url, window.location.origin).href
+  } catch {
+    return url
+  }
+}
 
 async function handleDownload() {
   if (downloading.value) return
@@ -95,6 +108,10 @@ async function handleDownload() {
   // 策略见 utils/download.ts：微信引导 / 移动端小文件 blob / 其余原生
   const strategy = resolveDownloadStrategy(props.file.file_size)
   if (strategy === 'wechat_guide') {
+    // 复制直链方案（2026-11-24 iOS 微信真机反馈）：uid 模式聊天页「在浏览器打开」
+    // 是新会话（sessionStorage 持有，设计 §3.5），引导用户在浏览器打开页面重新下载
+    // 走不通；文件直链自带身份参数，粘贴打开即可直接下载。
+    wechatGuideUrl.value = toAbsoluteUrl(url)
     showWechatGuide.value = true
     return
   }
@@ -156,15 +173,15 @@ const iconKind = computed<FileIconKind>(() => detectFileIconKind(mime.value, pro
 
 const fileTypeLabel = computed(() => {
   const name = props.file.file_name.toLowerCase()
-  if (['html', 'htm'].includes(ext.value)) return 'HTML 文档'
-  if (name.endsWith('.pdf')) return 'PDF 文档'
-  if (name.endsWith('.doc') || name.endsWith('.docx')) return 'Word 文档'
-  if (name.endsWith('.xls') || name.endsWith('.xlsx')) return 'Excel 表格'
-  if (name.endsWith('.ppt') || name.endsWith('.pptx')) return 'PPT 演示'
-  if (name.endsWith('.zip')) return 'ZIP 压缩包'
-  if (name.endsWith('.txt')) return '文本文件'
-  if (name.endsWith('.csv')) return 'CSV 文件'
-  if (mime.value.startsWith('image/')) return '图片'
+  if (['html', 'htm'].includes(ext.value)) return t('common.fileType.html')
+  if (name.endsWith('.pdf')) return t('common.fileType.pdf')
+  if (name.endsWith('.doc') || name.endsWith('.docx')) return t('common.fileType.word')
+  if (name.endsWith('.xls') || name.endsWith('.xlsx')) return t('common.fileType.excel')
+  if (name.endsWith('.ppt') || name.endsWith('.pptx')) return t('common.fileType.ppt')
+  if (name.endsWith('.zip')) return t('common.fileType.zip')
+  if (name.endsWith('.txt')) return t('common.fileType.txt')
+  if (name.endsWith('.csv')) return t('common.fileType.csv')
+  if (mime.value.startsWith('image/')) return t('common.fileType.image')
   return ''
 })
 

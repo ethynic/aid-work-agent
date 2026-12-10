@@ -26,7 +26,9 @@ function failedMessage(runnerActive: boolean): ChatMessage {
 
 function expectNeutralFailure(wrapper: ReturnType<typeof mount>) {
   const text = wrapper.text()
-  expect(text).toContain('技能 [ai-lead-gen]未完成')
+  // 已知工具（skill_execute）显示名走前端 i18n 映射（无 toolArgs 时退回基础标签）
+  expect(text).toContain('执行技能未完成')
+  expect(text).not.toContain('技能 [ai-lead-gen]')
   expect(text).not.toContain('❌')
   expect(text).not.toContain('执行失败')
   expect(text).not.toContain('Traceback')

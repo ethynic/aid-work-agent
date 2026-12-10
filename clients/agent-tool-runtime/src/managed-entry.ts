@@ -1,7 +1,7 @@
 /** Trusted direct Node child entry for H3; no TCP listener or CLI side effects. */
 import { randomUUID } from 'node:crypto'
-import { ManagementError, type RuntimeHost, type RuntimePlatform, type RuntimePlatformResponse } from '@aid/local-tool-host-core'
-import { openRuntimeHost } from './runtimeHost.js'
+import { ManagementError, validSelectedOnlineRelease, type RuntimeHost, type RuntimePlatform, type RuntimePlatformResponse } from '@aid/local-tool-host-core'
+import { openRuntimeHost, type RuntimeScreenIpc } from './runtimeHost.js'
 import { runtimeHomeDir } from './config.js'
 import { inspectConnectionRecovery, type RecoveryAction } from './connectionRecoveryInspection.js'
 
@@ -12,7 +12,38 @@ export interface ManagementIpc {
   onDisconnect(listener: () => void): void
 }
 
-export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc): void {
+/** 受管画面通道（契约 2.25）：Host↔Main 的 runtime_screen 私有帧。SDP 与地址候选走这条
+ *  私有帧，不受管理通道 4096 字符限制；私有帧带固定键集合校验，不进 H1 管理解析。 */
+export interface ScreenShellChannel extends RuntimeScreenIpc {
+  /** 校验并分发一条 Main→Host 的画面帧（采集页消息或窗口崩溃通知）；返回是否为本通道的帧 */
+  handleFrame(frame: unknown): boolean
+}
+
+export function createScreenShellChannel(channel: ManagementIpc): ScreenShellChannel {
+  const shellMessages = new Set<(sessionId: string, message: unknown) => void>()
+  const crashes = new Set<(sessionId: string) => void>()
+  return {
+    open({ sessionId, stunUrls }) { channel.send({ event: 'runtime_screen', version: 1, action: 'open', session_id: sessionId, stun_urls: [...stunUrls] }) },
+    send(sessionId, message) { channel.send({ event: 'runtime_screen', version: 1, action: 'send', session_id: sessionId, message }) },
+    close(sessionId) { channel.send({ event: 'runtime_screen', version: 1, action: 'close', session_id: sessionId }) },
+    onShellMessage(listener) { shellMessages.add(listener) },
+    onWindowCrashed(listener) { crashes.add(listener) },
+    handleFrame(frame) {
+      if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return false
+      const value = frame as Record<string, unknown>
+      if (value.event !== 'runtime_screen' || value.version !== 1 || typeof value.session_id !== 'string'
+        || !value.session_id || value.session_id.length > 200) return false
+      if (value.kind === 'window-crashed') { for (const listener of crashes) listener(value.session_id); return true }
+      // FromPageMessage 形态（kind + 字段平铺）：字段类型由画面会话逐条校验，不认识的 kind 忽略
+      const { event: _event, version: _version, session_id, ...message } = value
+      if (typeof message.kind !== 'string') return false
+      for (const listener of shellMessages) listener(session_id, message)
+      return true
+    },
+  }
+}
+
+export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc, screen?: ScreenShellChannel): void {
   let disconnected = false
   let closing = false
   const send = (message: Record<string, unknown>) => {
@@ -21,10 +52,12 @@ export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc): 
   const unsubscribe = host.observe(send)
   channel.onMessage(message => {
     const frame = message as Record<string, unknown> | null
+    // 私有画面帧（契约 2.25）不进 H1 管理解析；Main→Host 方向由画面通道分发
+    if (frame?.event === 'runtime_screen') { screen?.handleFrame(message); return }
     if (frame?.kind === 'runtime_connection_request') {
       if (frame.version !== 1 || Object.keys(frame).sort().join(',') !== 'action,instance_id,kind,request_id,version'
         || frame.instance_id !== host.instanceId || typeof frame.request_id !== 'string' || !frame.request_id || frame.request_id.length > 200
-        || typeof frame.action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot'].includes(frame.action) || disconnected || closing) return
+        || typeof frame.action !== 'string' || !['diagnose', 'prepare_preserve', 'prepare_new', 'prepare_reboot', 'pairing_ready'].includes(frame.action) || disconnected || closing) return
       closing = true
       void inspectConnectionRecovery(host, runtimeHomeDir(), process.execPath, frame.action as RecoveryAction).then(result => {
         send({ kind: 'runtime_connection_response', version: 1, request_id: frame.request_id, instance_id: host.instanceId, method: 'runtime.connection', code: 0, error: '', result })
@@ -65,11 +98,20 @@ export function attachManagementIpc(host: RuntimeHost, channel: ManagementIpc): 
   })
 }
 
+function readRuntimeProductVersion(args: string[]): string | undefined {
+  const prefix = '--runtime-product-version='
+  const version = args.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
+  if (version && version === version.trim() && /^(?:0|[1-9][0-9]{0,15})(?:\.(?:0|[1-9][0-9]{0,15})){2}$/.test(version)
+    && version.split('.').every(part => Number.isSafeInteger(Number(part)))) return version
+}
+
 async function main(): Promise<void> {
   if (!process.send) throw new Error('受管Runtime需要直属父进程私有IPC')
   // H3 launches this entry with its fixed Node executable and trusted home environment.
   // Runtime never accepts executable/home paths through renderer management messages.
   const supervisor = process.argv.includes('--supervisor=desktop') ? 'desktop' : 'runtime_app'
+  const runtimeProductVersion = supervisor === 'runtime_app' && process.argv.includes('--supervisor=runtime_app')
+    ? readRuntimeProductVersion(process.argv) : undefined
   const messages = new Set<(message: unknown) => void>()
   const disconnects = new Set<() => void>()
   const channel: ManagementIpc = {
@@ -78,12 +120,20 @@ async function main(): Promise<void> {
     onMessage(listener) { messages.add(listener) },
     onDisconnect(listener) { disconnects.add(listener) },
   }
+  // 契约 2.25：壳在 spawn 参数里声明采集窗口能力；CLI 路径不传、不上报画面能力
+  const screen = process.argv.includes('--screen-capture=1') ? createScreenShellChannel(channel) : undefined
   const platform = createRuntimePlatformIpc(channel)
   const describes: Record<string, unknown>[] = []
   let host: RuntimeHost | undefined
   let failure: ManagementError | undefined
   let failureTimer: NodeJS.Timeout | undefined
   let connected = true
+  let desktopOccupancySequence = 0
+  const onDesktopOccupancy = supervisor === 'runtime_app' && process.argv.includes('--desktop-occupancy=1')
+    ? (occupied: boolean) => {
+      if (host) channel.send({ kind: 'runtime_desktop_occupancy', version: 1, instance_id: host.instanceId,
+        sequence: ++desktopOccupancySequence, occupied })
+    } : undefined
   const failHandshake = (request: Record<string, unknown>) => {
     clearTimeout(failureTimer)
     const response = { request_id: request.request_id, method: 'describe', code: failure!.code, error: failure!.message, result: null }
@@ -105,9 +155,10 @@ async function main(): Promise<void> {
   })
   process.once('disconnect', () => { connected = false; for (const listener of disconnects) listener() })
   try {
-    host = await openRuntimeHost({ nodeExecutable: process.execPath, supervisor, platform,
-      cleanGeneration: supervisor === 'runtime_app' && process.env.AIDWORK_RUNTIME_CLEAN_GENERATION === '1' })
-    attachManagementIpc(host, channel)
+    host = await openRuntimeHost({ nodeExecutable: process.execPath, supervisor, platform, runtimeProductVersion,
+      cleanGeneration: supervisor === 'runtime_app' && process.env.AIDWORK_RUNTIME_CLEAN_GENERATION === '1',
+      ...(screen ? { screen } : {}), ...(onDesktopOccupancy ? { onDesktopOccupancy } : {}) })
+    attachManagementIpc(host, channel, screen)
     channel.send({ kind: 'runtime_lifecycle', instance_id: host.instanceId, idle_exit: true, version: 1 })
     if (host.recoveredAfterInterruption) channel.send({ kind: 'runtime_recovery', instance_id: host.instanceId, processes_stopped: true })
     if (!connected) { await host.dispose(); return }
@@ -137,7 +188,8 @@ export function createRuntimePlatformIpc(channel: ManagementIpc, timeoutMs = 30_
     if (response.code !== 0) { item.reject(new ManagementError(response.code, response.error)); return }
     const snapshot = response.result
     if (!snapshot || typeof snapshot.staged_path !== 'string' || !snapshot.staged_path || !Number.isSafeInteger(snapshot.size)
-      || snapshot.size < 1 || typeof snapshot.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.sha256)) {
+      || snapshot.size < 1 || typeof snapshot.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.sha256)
+      || (snapshot.online_release !== undefined && !validSelectedOnlineRelease(snapshot.online_release))) {
       item.reject(new ManagementError(11, '本机文件选择快照无效')); return
     }
     item.resolve(snapshot)

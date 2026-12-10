@@ -7,7 +7,7 @@
     <div class="flex flex-col items-end w-full">
       <div class="flex w-full items-center justify-end gap-1">
         <div class="message-user-bubble bg-primary-600 w-fit min-w-0">
-          <div class="message-user-content text-white">
+          <div class="message-user-content text-white text-sm">
             <div class="leading-relaxed" v-html="renderedContent"></div>
 
             <!-- 附件标签 -->
@@ -27,10 +27,10 @@
             </div>
           </div>
         </div>
-        <div v-if="submitFailure || message.runnerFailure" class="flex shrink-0 items-center" aria-label="失败消息操作">
+        <div v-if="submitFailure || message.runnerFailure" class="flex shrink-0 items-center" :aria-label="$t('chat.message.processingFailure')">
           <BaseButton type="button" intent="ghost" size="sm" class="!w-8 !px-0"
-            :aria-label="failureBusy ? '正在处理失败消息' : '重试消息'"
-            :title="failureBusy ? '正在处理失败消息' : '重试消息'"
+            :aria-label="failureBusy ? $t('chat.message.processingFailure') : $t('chat.message.retryTitle')"
+            :title="failureBusy ? $t('chat.message.processingFailure') : $t('chat.message.retryTitle')"
             :disabled="failureBusy || !(submitFailure?.retry || message.runnerFailure?.retry)"
             @click="retryFailure">
             <svg class="h-4 w-4" :class="{ 'animate-spin': message.runnerFailure?.retrying }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
@@ -38,7 +38,7 @@
             </svg>
           </BaseButton>
           <BaseButton v-if="removeFailure" type="button" intent="ghost" size="sm" class="!w-8 !px-0"
-            aria-label="删除失败消息" title="删除失败消息" :disabled="failureBusy" @click="removeFailure?.()">
+            :aria-label="$t('chat.message.deleteFailure')" :title="$t('chat.message.deleteFailure')" :disabled="failureBusy" @click="removeFailure?.()">
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" />
             </svg>
@@ -59,10 +59,10 @@
         </svg>
         <span>
           {{ submitFailure?.kind === 'retrying'
-            ? '发送状态确认中，正在自动重试'
+            ? $t('chat.message.retryingHint')
             : submitFailure
-              ? '消息发送失败，请重试或删除后重新发送'
-              : '任务执行失败，请重试重新发起任务' }}
+              ? $t('chat.message.sendFailedHint')
+              : $t('chat.message.taskFailedHint') }}
         </span>
       </div>
     </div>
@@ -82,16 +82,6 @@
       </div>
 
       <ReplyContent v-if="!showInputHint" :message="message" :is-processing="isProcessing" />
-
-      <HumanAssistanceCard
-        v-if="message.browserAssistance"
-        :key="message.browserAssistance.run_id + ':' + message.browserAssistance.assistance_id"
-        :runner-id="message.runnerId"
-        :assistance="message.browserAssistance"
-        :auth-headers="authHeaders"
-        @updated="updateAssistance"
-        @continuation="handleContinuation"
-      />
 
       <!-- 结构化提问卡片（ask_user）：waiting.form 投影到问题消息时可作答 -->
       <QuestionCard
@@ -128,7 +118,7 @@
           >
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
           </svg>
-          <span>{{ isExpanded ? '收起' : '展开' }}执行详情 {{ totalCount }}条</span>
+          <span>{{ isExpanded ? $t('chat.message.detailCollapse', { count: totalCount }) : $t('chat.message.detailExpand', { count: totalCount }) }}</span>
         </button>
 
         <div
@@ -158,11 +148,11 @@
       <span v-if="formattedTime && canShare" aria-hidden="true" class="text-gray-300">·</span>
       <BaseButton v-if="canShare" type="button" intent="ghost" size="sm"
         class="!h-7 !px-1.5 !text-xs !font-normal text-muted focus:!ring-0 focus-visible:!ring-2 focus-visible:!ring-primary-500/40"
-        aria-label="复制分享链接" title="复制分享链接" @click="showShareDialog = true">
+        :aria-label="$t('chat.message.shareLink')" :title="$t('chat.message.shareLink')" @click="showShareDialog = true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7m2.7 6.4a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7" />
         </svg>
-        分享
+        {{ $t('chat.message.share') }}
       </BaseButton>
     </div>
     <MessageShareDialog v-if="showShareDialog && sessionId && message.messageId"
@@ -180,11 +170,12 @@ import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { renderMarkdown } from '@/utils/markdown'
 import { useReplyResources } from '@/utils/replyResources'
 import { useDebugMode } from '@/composables/useDebugMode'
-import HumanAssistanceCard from './browser/HumanAssistanceCard.vue'
 import QuestionCard from './chat/QuestionCard.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useAgent } from '@/composables/useAgent'
 import BaseButton from './ui/BaseButton.vue'
+import { useI18n } from 'vue-i18n'
+import { localizedToolDisplayName, buildToolArgsLookup } from '@/utils/toolNames'
 
 interface Props {
   message: ChatMessage
@@ -199,33 +190,8 @@ const props = withDefaults(defineProps<Props>(), {
 
 const { openPreview } = useAttachmentPreview()
 const { isDebugEnabled } = useDebugMode()
+const { t } = useI18n()
 const authHeaders = computed(() => useTenantAuth().getAuthHeader())
-
-function updateAssistance(assistance: any) {
-  if (props.message.runnerId) return
-  props.message.browserAssistance = assistance
-}
-
-function handleContinuation(events: any[]) {
-  if (props.message.runnerId) return
-  const responseText = events
-    .filter(event => event.type === 'response' && typeof event.data === 'string')
-    .map(event => event.data)
-    .join('')
-  if (responseText) props.message.content += responseText
-  const nextAssistance = events.find(event => event.type === 'browser_human_required')
-  if (nextAssistance) {
-    props.message.browserAssistance = { ...nextAssistance, state: 'pending' }
-    return
-  }
-  const terminal = events.find(event =>
-    event.type === 'agent_continuation_completed' || event.type === 'browser_run_closed'
-  )
-  if (!terminal || !props.message.browserAssistance) return
-  props.message.browserAssistance.state = terminal.type === 'browser_run_closed'
-    ? 'failed'
-    : 'resumed'
-}
 
 const isExpanded = ref(false)
 
@@ -262,7 +228,7 @@ const shareMessageId = computed(() => props.message.messageId?.endsWith(':final'
 const canShare = computed(() => getRuntime().target === 'web' && !!sessionId?.value && !!props.message.messageId
   && !props.isProcessing && !props.message.runnerActive && !props.message.questionCard
   && !!(props.message.content.trim() || props.message.images?.length || props.message.attachments?.length || props.message.downloadableFiles?.length))
-const liveHintText = computed(() => liveVerbose.value?.data || '对方正在输入中...')
+const liveHintText = computed(() => liveVerbose.value?.data || t('chat.message.typing'))
 
 const hasProgress = computed(() => {
   return props.message.progressMessages && props.message.progressMessages.length > 0
@@ -309,14 +275,17 @@ function getProgressIcon(msg: ProgressMessage): string {
 
 const PROGRESS_EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu
 
+/** tool_result 不带 toolArgs，从同消息的 tool_start 按 toolCallId 回查（工具名本地化用） */
+const toolArgsLookup = computed(() => buildToolArgsLookup(props.message.progressMessages))
+
 function formatProgressContent(msg: ProgressMessage): string {
   if (msg.type === 'tool_start' && msg.toolName) {
-    return `🔧 需要调用工具【${msg.displayName || msg.toolName}】`
+    return t('chat.message.toolStart', { name: localizedToolDisplayName(msg, toolArgsLookup.value) })
   }
   if (msg.type === 'tool_result' && msg.toolName) {
-    const name = msg.displayName || msg.toolName
+    const name = localizedToolDisplayName(msg, toolArgsLookup.value)
     // 失败不展示错误详情（含堆栈），完整内容已输出到 console
-    return msg.success !== false ? `✅ ${name}执行完成` : `${name}未完成`
+    return msg.success !== false ? t('chat.message.toolDone', { name }) : t('chat.message.toolIncomplete', { name })
   }
 
   const cleaned = msg.content.replace(PROGRESS_EMOJI, ' ').replace(/\s+/g, ' ').trim()

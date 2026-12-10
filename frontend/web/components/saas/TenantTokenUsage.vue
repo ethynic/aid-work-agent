@@ -14,20 +14,20 @@
       <div class="page-toolbar">
         <div class="page-toolbar-left">
           <div class="flex items-center gap-2">
-            <label class="text-sm text-default">开始日期:</label>
+            <label class="text-sm text-default">{{ $t('saasTenant.tokenUsage.dateFrom') }}</label>
             <input type="date" v-model="dateFrom" @change="handleFilterChange"
               class="px-3 py-1.5 border border-default rounded-lg text-sm bg-surface focus:outline-none focus:border-primary-400 focus:ring-1 focus:ring-primary-200">
-            <span class="text-muted text-sm">至</span>
+            <span class="text-muted text-sm">{{ $t('saasTenant.tokenUsage.dateTo') }}</span>
             <input type="date" v-model="dateTo" @change="handleFilterChange"
               class="px-3 py-1.5 border border-default rounded-lg text-sm bg-surface focus:outline-none focus:border-primary-400 focus:ring-1 focus:ring-primary-200">
           </div>
         </div>
         <div class="page-toolbar-right">
-          <BaseButton size="sm" @click="loadData(1)">刷新</BaseButton>
+          <BaseButton size="sm" @click="loadData(1)">{{ $t('common.button.refresh') }}</BaseButton>
         </div>
       </div>
 
-      <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
       <template v-else>
         <!-- 私有云：7 分项 token 汇总卡片（无积分概念） -->
@@ -40,26 +40,26 @@
         <!-- 公有云：余额 + 用量汇总卡片 -->
         <div v-else-if="balance || usageSummary" class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
           <div class="bg-surface rounded-lg p-4 border border-default">
-            <div class="text-xs text-muted">积分余额</div>
+            <div class="text-xs text-muted">{{ $t('saasTenant.tokenUsage.card.creditBalance') }}</div>
             <div class="text-xl font-bold text-primary-600 mt-1">{{ formatCredit(balance?.credit_balance) }}</div>
           </div>
           <div class="bg-surface rounded-lg p-4 border border-default">
-            <div class="text-xs text-muted">日均消耗</div>
+            <div class="text-xs text-muted">{{ $t('saasTenant.tokenUsage.card.dailyAvgCost') }}</div>
             <div class="text-xl font-bold text-default mt-1">{{ formatCredit(balance?.daily_avg_cost) }}</div>
           </div>
           <div class="bg-surface rounded-lg p-4 border border-default">
-            <div class="text-xs text-muted">预估可用天数</div>
+            <div class="text-xs text-muted">{{ $t('saasTenant.tokenUsage.card.estimatedDays') }}</div>
             <div class="text-xl font-bold text-default mt-1">{{ formatEstimatedDays(balance?.estimated_days_left) }}</div>
           </div>
           <div class="bg-surface rounded-lg p-4 border border-default">
-            <div class="text-xs text-muted">查询期总消耗积分</div>
+            <div class="text-xs text-muted">{{ $t('saasTenant.tokenUsage.card.totalCost') }}</div>
             <div class="text-xl font-bold text-danger-600 mt-1">{{ formatCredit(usageSummary?.total_credit_cost) }}</div>
           </div>
         </div>
 
         <!-- 按日聚合明细表格 -->
         <div class="mb-4">
-          <h3 class="text-sm font-medium text-default mb-3">每日用量明细</h3>
+          <h3 class="text-sm font-medium text-default mb-3">{{ $t('saasTenant.tokenUsage.dailyDetail') }}</h3>
           <div class="table-scroll-wrapper">
             <BaseTable :columns="columns" :data="data" row-key="date" table-fixed>
               <template #index="{ index }">{{ seqNumber(index) }}</template>
@@ -88,11 +88,11 @@
               <template #session_count="{ row }">{{ row.session_count }}</template>
               <template #message_count="{ row }">{{ row.message_count }}</template>
               <template #client_call_count="{ row }">
-                <span :title="row.client_credit_cost != null ? `客户端消耗 ${formatCredit(row.client_credit_cost)} 积分` : ''">
+                <span :title="row.client_credit_cost != null ? $t('saasTenant.tokenUsage.clientCostTitle', { credits: formatCredit(row.client_credit_cost) }) : ''">
                   {{ row.client_call_count || 0 }}
                 </span>
               </template>
-              <template #empty>暂无数据</template>
+              <template #empty>{{ $t('common.state.empty') }}</template>
             </BaseTable>
           </div>
         </div>
@@ -112,12 +112,12 @@
     <!-- 每日用量明细弹窗（平台管理员 + 租户管理员可见入口） -->
     <BaseModal
       v-model="showDetailModal"
-      :title="`${privateCloud ? '用量明细' : '积分用量明细'} - ${detailDate}`"
+      :title="detailModalTitle"
       size="xl"
       mode="view"
       :scrollable="false"
     >
-      <div v-if="detailLoading" class="text-center py-8 text-muted">加载中...</div>
+      <div v-if="detailLoading" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <div class="flex flex-col h-[calc(90vh-6rem)]">
           <div class="flex-1 min-h-0 mb-4 table-scroll-wrapper">
@@ -134,8 +134,8 @@
               <template #bd_embedding="{ row }">{{ formatBreakdownQty(row, 'embedding') }}</template>
               <template #usage_type="{ row }">
                 <span v-if="row.usage_type === 'client'"
-                      class="text-xs px-1.5 py-0.5 rounded bg-primary-50 text-primary-600 border border-primary-200">客户端</span>
-                <span v-else class="text-xs text-muted">对话</span>
+                      class="text-xs px-1.5 py-0.5 rounded bg-primary-50 text-primary-600 border border-primary-200">{{ $t('saasTenant.tokenUsage.detail.typeClient') }}</span>
+                <span v-else class="text-xs text-muted">{{ $t('saasTenant.tokenUsage.detail.typeChat') }}</span>
               </template>
               <template #session_title="{ row }">
                 <!-- client 行会话列改显来源（BOSS 工具/协会采集等 stage 标签） -->
@@ -163,7 +163,7 @@
               <template #credit_cost="{ row }">
                 <span class="text-danger-600 font-medium">{{ formatCredit(row.credit_cost) }}</span>
               </template>
-              <template #empty>该日暂无明细数据</template>
+              <template #empty>{{ $t('saasTenant.tokenUsage.detail.empty') }}</template>
             </BaseTable>
           </div>
           <div class="flex-shrink-0 flex items-center justify-center">
@@ -184,6 +184,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -205,6 +206,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout, privateCloud } = useTenantAuth()
 
 // 平台管理员判断
@@ -215,7 +217,9 @@ const isTenantAdmin = computed(() => tenantAdmin.value?.role === 'tenant_admin')
 const canViewDetail = computed(() => isPlatformAdmin.value || isTenantAdmin.value)
 
 // 页面标题：私有云不出现积分概念
-const pageTitle = computed(() => privateCloud.value ? 'Token 用量' : '积分用量')
+const pageTitle = computed(() => privateCloud.value
+  ? t('saasTenant.tokenUsage.pageTitlePrivate')
+  : t('saasTenant.tokenUsage.pageTitlePublic'))
 
 // 统一的登录状态检查
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
@@ -255,31 +259,31 @@ const pageSize = ref(20)
 const usageSummary = ref<UsageSummary | null>(null)
 
 // 7 分项定义（key 对应后端 token_qty / breakdown_items 的分项 key）
-const tokenQtyCols = [
-  { key: 'non_cached_input', label: '未命中缓存输入' },
-  { key: 'cached_input', label: '命中缓存输入' },
-  { key: 'cache_creation_input', label: '缓存创建输入' },
-  { key: 'output', label: '输出' },
-  { key: 'video', label: '视频模型(秒)' },
-  { key: 'asr', label: 'ASR(次)' },
-  { key: 'embedding', label: '向量模型' },
-] as const
+const tokenQtyCols = computed(() => [
+  { key: 'non_cached_input', label: t('saasTenant.tokenUsage.tokenQty.nonCachedInput') },
+  { key: 'cached_input', label: t('saasTenant.tokenUsage.tokenQty.cachedInput') },
+  { key: 'cache_creation_input', label: t('saasTenant.tokenUsage.tokenQty.cacheCreationInput') },
+  { key: 'output', label: t('saasTenant.tokenUsage.tokenQty.output') },
+  { key: 'video', label: t('saasTenant.tokenUsage.tokenQty.video') },
+  { key: 'asr', label: t('saasTenant.tokenUsage.tokenQty.asr') },
+  { key: 'embedding', label: t('saasTenant.tokenUsage.tokenQty.embedding') },
+] as const)
 
 const columns = computed(() => {
   const base: Array<{ key: string; label: string; width: string }> = [
-    { key: 'index', label: '序号', width: '60px' },
-    { key: 'date', label: '日期', width: '140px' },
+    { key: 'index', label: t('common.table.seq'), width: '60px' },
+    { key: 'date', label: t('saasTenant.tokenUsage.column.date'), width: '140px' },
   ]
   if (privateCloud.value) {
     // 私有云：消耗积分列换成 7 分项 token 数量
-    tokenQtyCols.forEach((c) => base.push({ key: `tq_${c.key}`, label: c.label, width: '130px' }))
+    tokenQtyCols.value.forEach((c) => base.push({ key: `tq_${c.key}`, label: c.label, width: '130px' }))
   } else {
-    base.push({ key: 'credit_cost', label: '消耗积分', width: '120px' })
+    base.push({ key: 'credit_cost', label: t('saasTenant.tokenUsage.column.creditCost'), width: '120px' })
   }
   base.push(
-    { key: 'session_count', label: '会话数', width: '100px' },
-    { key: 'message_count', label: '消息数', width: '100px' },
-    { key: 'client_call_count', label: '客户端调用', width: '100px' },
+    { key: 'session_count', label: t('saasTenant.tokenUsage.column.sessionCount'), width: '100px' },
+    { key: 'message_count', label: t('saasTenant.tokenUsage.column.messageCount'), width: '100px' },
+    { key: 'client_call_count', label: t('saasTenant.tokenUsage.column.clientCallCount'), width: '100px' },
   )
   return base
 })
@@ -290,7 +294,7 @@ function seqNumber(index: number): number {
 
 function formatEstimatedDays(days: number | null | undefined): string {
   if (days === null || days === undefined) return '-'
-  if (days < 0) return '暂无数据'
+  if (days < 0) return t('saasTenant.tokenUsage.estimatedNoData')
   // >365 天无意义封顶显示 365+
   if (days > 365) return '365+'
   return `${days}`
@@ -315,7 +319,7 @@ async function loadData(page: number = 1) {
     } else {
       balance.value = null
       if (!balanceRes.success) {
-        toast.error(balanceRes.message || '获取积分余额失败')
+        toast.error(balanceRes.message || t('saasTenant.tokenUsage.error.loadBalance'))
       }
     }
 
@@ -324,14 +328,14 @@ async function loadData(page: number = 1) {
       total.value = usageRes.total || 0
       usageSummary.value = usageRes.summary || null
     } else {
-      toast.error(usageRes.message || '加载用量明细失败')
+      toast.error(usageRes.message || t('saasTenant.tokenUsage.error.loadUsage'))
       data.value = []
       total.value = 0
       usageSummary.value = null
     }
   } catch (error: any) {
     console.error('加载积分用量明细失败:', error)
-    toast.error(error.message || '加载数据失败')
+    toast.error(error.message || t('saasTenant.tokenUsage.error.loadData'))
     balance.value = null
     data.value = []
     total.value = 0
@@ -358,23 +362,27 @@ const detailCurrentPage = ref(1)
 const detailPageSize = ref(20)
 const detailDate = ref('')
 
+// 弹窗标题：私有云不出现积分概念
+const detailModalTitle = computed(() =>
+  `${privateCloud.value ? t('saasTenant.tokenUsage.detail.titlePrivate') : t('saasTenant.tokenUsage.detail.titlePublic')} - ${detailDate.value}`)
+
 // 弹窗列定义：类型列区分智能体对话与客户端调用（P3 双表口径）。
 // 公有云仅积分列；私有云把积分列换成 7 分项数量列（后端已剥离单价/系数/积分，仅返回数量）
 const detailColumns = computed(() => {
   const cols: Array<{ key: string; label: string; width: string }> = [
-    { key: 'index', label: '序号', width: '60px' },
-    { key: 'usage_type', label: '类型', width: '80px' },
-    { key: 'created_at', label: '创建时间', width: '160px' },
-    { key: 'session_title', label: '会话/来源', width: '180px' },
-    { key: 'user_message', label: '消息/命令', width: '220px' },
-    { key: 'assistant_message', label: '回复/参数', width: '220px' },
-    { key: 'user_display', label: '用户', width: '200px' },
-    { key: 'channel_label', label: '渠道会话', width: '150px' },
+    { key: 'index', label: t('common.table.seq'), width: '60px' },
+    { key: 'usage_type', label: t('saasTenant.tokenUsage.detail.column.usageType'), width: '80px' },
+    { key: 'created_at', label: t('saasTenant.tokenUsage.detail.column.createdAt'), width: '160px' },
+    { key: 'session_title', label: t('saasTenant.tokenUsage.detail.column.sessionTitle'), width: '180px' },
+    { key: 'user_message', label: t('saasTenant.tokenUsage.detail.column.userMessage'), width: '220px' },
+    { key: 'assistant_message', label: t('saasTenant.tokenUsage.detail.column.assistantMessage'), width: '220px' },
+    { key: 'user_display', label: t('saasTenant.tokenUsage.detail.column.userDisplay'), width: '200px' },
+    { key: 'channel_label', label: t('saasTenant.tokenUsage.detail.column.channelLabel'), width: '150px' },
   ]
   if (privateCloud.value) {
-    tokenQtyCols.forEach((c) => cols.push({ key: `bd_${c.key}`, label: c.label, width: '130px' }))
+    tokenQtyCols.value.forEach((c) => cols.push({ key: `bd_${c.key}`, label: c.label, width: '130px' }))
   } else {
-    cols.push({ key: 'credit_cost', label: '消耗积分', width: '100px' })
+    cols.push({ key: 'credit_cost', label: t('saasTenant.tokenUsage.detail.column.creditCost'), width: '100px' })
   }
   return cols
 })
@@ -425,13 +433,13 @@ async function loadDetailData() {
       detailData.value = res.items || []
       detailTotal.value = res.total || 0
     } else {
-      toast.error(res.message || '加载积分用量明细失败')
+      toast.error(res.message || t('saasTenant.tokenUsage.error.loadDetail'))
       detailData.value = []
       detailTotal.value = 0
     }
   } catch (error: any) {
     console.error('加载积分用量明细失败:', error)
-    toast.error(error.message || '加载积分用量明细失败')
+    toast.error(error.message || t('saasTenant.tokenUsage.error.loadDetail'))
     detailData.value = []
     detailTotal.value = 0
   } finally {

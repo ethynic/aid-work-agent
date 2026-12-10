@@ -10,6 +10,9 @@ import { createWecomSessionDirectoryOperation } from '../src/operations/sessionD
 import { createWecomMessageSendOperation } from '../src/operations/messageSend.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { CodedOperationError } from '../src/operations/types.js'
+import { readLocaldbSession } from '../src/platform/localdb/readSession.js'
+import { loadMatrix } from '../src/platform/localdb/matrix.js'
+import { runLocaldbPy } from '../src/platform/localdb/driver.js'
 import { groupMonitorFixture, changeGroupFixture } from './helpers/groupMonitorFixture.js'
 import type { OpContext } from '../src/operations/types.js'
 
@@ -35,6 +38,67 @@ test('picker directory lists empty targets without monitor cursor and validates 
     const resolved = await op.execute({ mode: 'resolve', sessions: rows.map(row => row.session) }, ctx())
     assert.deepEqual((resolved.data.resolved_targets as { session: string }[]).map(row => row.session), rows.map(row => row.session))
     assert.deepEqual(f.calls, [], 'picker cannot navigate or send')
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
+
+test('same major.minor builds allow full compatibility including first-time cache initialization while rejecting other series or broken entries', windows, async () => {
+  const base = mkdtempSync(join(tmpdir(), 'wecom-business-compat-'))
+  try {
+    const f = await groupMonitorFixture(base)
+    const install = await f.deps.detectInstallFn!()
+    const fixtureKey = '000102030405060708090a0b0c0d0e0f'
+    let cachedKey: string | null = null
+    let keyscanCalls = 0
+    const savedKeys: string[] = []
+    // Unregistered 5.0.14.8035 (different 3rd & 4th segments, same 5.0 first two segments)
+    // and prior state recorded on 5.0.13.6005 (same 5.0 series).
+    f.deps.detectInstallFn = async () => ({ ...install, version: '5.0.14.8035' })
+    f.deps.detectRunningFn = async () => ({ running: true, pids: [install.pid!], probe: 'ok' })
+    f.deps.loadMatrixFn = loadMatrix
+    f.deps.readStateFn = () => ({ mode: 'db', version: '5.0.13.6005', checked_at: 'fixture' })
+    f.deps.loadKeyFn = async () => (cachedKey ? { keyHex: cachedKey, savedAt: 'fixture' } : null)
+    f.deps.saveKeyFn = async (keyHex) => { cachedKey = keyHex; savedKeys.push(keyHex); return true }
+    f.deps.runPyFn = async (args, opts) => {
+      if (args[0] === 'keyscan') {
+        keyscanCalls++
+        return { ok: true, data: { ok: true, key_hex: fixtureKey }, raw_last_line: null }
+      }
+      return runLocaldbPy(args, opts)
+    }
+
+    // 1) First-time use without existing cache initializes cache via keyscan + saveKey
+    const directory = createWecomSessionDirectoryOperation(f.deps)
+    const listed = await directory.execute({ mode: 'list' }, ctx())
+    assert.equal(listed.success, true, listed.message)
+    assert.equal(keyscanCalls, 1, 'first-time compatible 5.0.x.y build should initialize cache via keyscan')
+    assert.deepEqual(savedKeys, [fixtureKey])
+
+    const listedRows = listed.data.conversations as { session: string; name: string }[]
+    const group = listedRows.find(row => row.name === '合成群甲')
+    assert.ok(group)
+    // 2) Subsequent read and send verification reuse the initialized cache without rescanning
+    const read = await readLocaldbSession({ name: group.name }, ctx(), f.current, f.deps)
+    assert.equal(read.data?.channel, 'local-db')
+    const sent = await f.send.execute({ session: group.session, text: 'synthetic compatibility check' }, ctx())
+    assert.equal(sent.success, true, sent.message)
+    assert.equal(sent.data.verification, 'local-record')
+    assert.equal(keyscanCalls, 1)
+
+    // 3) Different major.minor (5.1.0.1000) is rejected before keyscan
+    cachedKey = null
+    f.deps.detectInstallFn = async () => ({ ...install, version: '5.1.0.1000' })
+    const otherSeries = await directory.execute({ mode: 'list' }, ctx())
+    assert.equal(otherSeries.code, 'VERSION_UNSUPPORTED', otherSeries.message)
+    assert.equal(keyscanCalls, 1)
+
+    // 4) Explicitly broken 5.0.x.y entry still takes precedence and rejects
+    f.deps.detectInstallFn = async () => ({ ...install, version: '5.0.14.9999' })
+    const realMatrix = loadMatrix()!
+    f.deps.loadMatrixFn = () => ({ ...realMatrix, entries: { ...realMatrix.entries, '5.0.14.9999': { status: 'broken' } } })
+    const explicitBroken = await directory.execute({ mode: 'list' }, ctx())
+    assert.equal(explicitBroken.code, 'VERSION_UNSUPPORTED', explicitBroken.message)
+    assert.equal(keyscanCalls, 1)
+    assert.deepEqual(f.calls, ['message-send.ps1'], 'only the validated fixture may reach the synthetic send driver')
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 

@@ -3,9 +3,9 @@
     <!-- 工具栏 -->
     <div class="page-toolbar">
       <div class="page-toolbar-left">
-        <h2 class="m-0 text-lg">行为日志</h2>
+        <h2 class="m-0 text-lg">{{ $t('behaviorLogs.title') }}</h2>
         <p class="text-sm text-muted mt-0.5 hidden sm:block">
-          {{ isPlatform ? '全局用户行为审计（可按租户筛选）' : '本企业用户行为审计记录' }}
+          {{ isPlatform ? $t('behaviorLogs.descPlatform') : $t('behaviorLogs.descTenant') }}
         </p>
       </div>
       <div class="page-toolbar-right">
@@ -14,47 +14,47 @@
           v-if="isPlatform"
           v-model="filterTenantId"
           size="sm"
-          placeholder="租户 ID"
+          :placeholder="$t('behaviorLogs.phTenantId')"
           class="w-40"
           @keyup.enter="handleSearch('')"
         />
         <!-- 行为类型 -->
         <BaseSelect v-model="filterAction" size="sm" class="w-32" @update:model-value="handleSearch('')">
-          <option value="">全部行为</option>
+          <option value="">{{ $t('behaviorLogs.allActions') }}</option>
           <option v-for="(info, value) in BehaviorActionMap" :key="value" :value="value">
-            {{ info.label }}
+            {{ $t(info.labelKey) }}
           </option>
         </BaseSelect>
         <!-- 资源类型 -->
         <BaseSelect v-model="filterResourceType" size="sm" class="w-32" @update:model-value="handleSearch('')">
-          <option value="">全部资源</option>
+          <option value="">{{ $t('behaviorLogs.allResources') }}</option>
           <option v-for="(info, value) in BehaviorResourceTypeMap" :key="value" :value="value">
-            {{ info.label }}
+            {{ $t(info.labelKey) }}
           </option>
         </BaseSelect>
         <!-- 结果 -->
         <BaseSelect v-model="filterSuccess" size="sm" class="w-24" @update:model-value="handleSearch('')">
-          <option value="">全部结果</option>
-          <option value="true">成功</option>
-          <option value="false">失败</option>
+          <option value="">{{ $t('behaviorLogs.allResults') }}</option>
+          <option value="true">{{ $t('behaviorLogs.resultSuccess') }}</option>
+          <option value="false">{{ $t('behaviorLogs.resultFailed') }}</option>
         </BaseSelect>
         <!-- 时间范围 -->
         <BaseSelect v-model="filterTimeRange" size="sm" class="w-28" @update:model-value="handleSearch('')">
-          <option value="">全部时间</option>
-          <option value="today">今天</option>
-          <option value="7d">近 7 天</option>
-          <option value="30d">近 30 天</option>
+          <option value="">{{ $t('behaviorLogs.allTimes') }}</option>
+          <option value="today">{{ $t('behaviorLogs.timeToday') }}</option>
+          <option value="7d">{{ $t('behaviorLogs.time7d') }}</option>
+          <option value="30d">{{ $t('behaviorLogs.time30d') }}</option>
         </BaseSelect>
         <!-- 关键字 -->
         <BaseInput
           v-model="filterKeyword"
           size="sm"
-          placeholder="用户ID/资源名称/资源ID"
+          :placeholder="$t('behaviorLogs.phKeyword')"
           class="w-56"
           @keyup.enter="handleSearch('')"
         />
-        <BaseButton size="sm" @click="handleSearch('')">搜索</BaseButton>
-        <BaseButton size="sm" intent="secondary" @click="refresh">刷新</BaseButton>
+        <BaseButton size="sm" @click="handleSearch('')">{{ $t('common.button.search') }}</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="refresh">{{ $t('common.button.refresh') }}</BaseButton>
       </div>
     </div>
 
@@ -98,12 +98,12 @@
         </template>
         <template #success="{ row }">
           <BaseBadge size="sm" :intent="row.success ? 'success' : 'danger'">
-            {{ row.success ? '成功' : '失败' }}
+            {{ row.success ? $t('behaviorLogs.resultSuccess') : $t('behaviorLogs.resultFailed') }}
           </BaseBadge>
         </template>
         <template #actions="{ row }">
           <div class="flex items-center justify-center gap-1">
-            <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="showDetail(row)">详情</BaseButton>
+            <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="showDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
           </div>
         </template>
         <template #empty>
@@ -112,9 +112,9 @@
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
             </svg>
-            加载中...
+            {{ $t('common.state.loading') }}
           </div>
-          <span v-else>暂无行为日志</span>
+          <span v-else>{{ $t('behaviorLogs.noLogs') }}</span>
         </template>
       </BaseTable>
     </div>
@@ -128,29 +128,29 @@
     />
 
     <!-- 详情 Modal -->
-    <BaseModal v-model="showModal" :title="`行为日志详情 #${selectedLog?.id ?? ''}`" size="lg" mode="view">
+    <BaseModal v-model="showModal" :title="$t('behaviorLogs.detailTitle', { n: selectedLog?.id ?? '' })" size="lg" mode="view">
       <template v-if="selectedLog">
         <!-- 渠道回调来源提示（设计文档 §5.6：渠道事件无用户侧 IP/UA，避免误读） -->
         <div
           v-if="selectedLog.entry === 'channel'"
           class="mb-3 p-2 rounded bg-warning-50 border border-warning-200 text-xs text-warning-700"
         >
-          渠道回调来源：本条事件由渠道侧回调触发，client_ip / user_agent / 设备字段为空属正常现象，不代表用户实际设备。
+          {{ $t('behaviorLogs.channelNote') }}
         </div>
 
         <div class="grid grid-cols-2 gap-3 text-sm">
           <div>
-            <span class="text-muted">时间：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.time') }}</span>
             <span class="text-default tabular-nums">{{ formatDateTime(selectedLog.created_at) }}</span>
           </div>
           <div>
-            <span class="text-muted">结果：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.result') }}</span>
             <BaseBadge size="sm" :intent="selectedLog.success ? 'success' : 'danger'">
-              {{ selectedLog.success ? '成功' : '失败' }}
+              {{ selectedLog.success ? $t('behaviorLogs.resultSuccess') : $t('behaviorLogs.resultFailed') }}
             </BaseBadge>
           </div>
           <div>
-            <span class="text-muted">用户：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.user') }}</span>
             <span class="text-default">
               {{ selectedLog ? userDisplayName(selectedLog) : '-' }}
               <span v-if="selectedLog && userSubInfo(selectedLog)" class="text-muted text-xs">
@@ -159,85 +159,85 @@
             </span>
           </div>
           <div v-if="selectedLog?.user_id">
-            <span class="text-muted">用户 ID：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.userId') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.user_id }}</span>
           </div>
           <div>
-            <span class="text-muted">角色：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.role') }}</span>
             <span class="text-default">{{ roleLabel(selectedLog.user_role) }}</span>
           </div>
           <div>
-            <span class="text-muted">行为：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.action') }}</span>
             <span class="text-default">{{ actionInfo(selectedLog.action).label }}</span>
           </div>
           <div>
-            <span class="text-muted">入口：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.entry') }}</span>
             <span class="text-default">{{ selectedLog.entry ? entryInfo(selectedLog.entry).label : '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">租户：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.tenant') }}</span>
             <span class="text-default">{{ selectedLog.tenant_id || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">资源类型：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.resourceType') }}</span>
             <span class="text-default">{{ resourceTypeInfo(selectedLog.resource_type) }}</span>
           </div>
           <div>
-            <span class="text-muted">资源 ID：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.resourceId') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.resource_id || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">资源名称：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.resourceName') }}</span>
             <span class="text-default">{{ selectedLog.resource_name || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">客户端 IP：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.clientIp') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.client_ip || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">设备：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.device') }}</span>
             <span class="text-default">
               {{ deviceTypeLabel(selectedLog.device_type) }}
               <span v-if="selectedLog.device_info" class="text-muted text-xs">（{{ selectedLog.device_info }}）</span>
             </span>
           </div>
           <div v-if="selectedLog.login_method">
-            <span class="text-muted">登录方式：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.loginMethod') }}</span>
             <span class="text-default">{{ selectedLog.login_method }}</span>
           </div>
           <div v-if="selectedLog.http_method || selectedLog.path">
-            <span class="text-muted">请求：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.request') }}</span>
             <span class="text-default font-mono text-xs">
               {{ selectedLog.http_method || '-' }} {{ selectedLog.path || '-' }}
             </span>
           </div>
           <div v-if="selectedLog.token_id">
-            <span class="text-muted">Token 指纹：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.tokenFp') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.token_id }}</span>
           </div>
           <div v-if="selectedLog.request_id">
-            <span class="text-muted">Trace ID：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.traceId') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.request_id }}</span>
           </div>
           <div v-if="selectedLog.channel">
-            <span class="text-muted">渠道：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.channel') }}</span>
             <span class="text-default">{{ selectedLog.channel }}</span>
           </div>
           <div v-if="selectedLog.channel_user_id">
-            <span class="text-muted">渠道用户：</span>
+            <span class="text-muted">{{ $t('behaviorLogs.detail.channelUser') }}</span>
             <span class="text-default font-mono text-xs">{{ selectedLog.channel_user_id }}</span>
           </div>
         </div>
 
         <div v-if="selectedLog.error_msg" class="mt-4">
-          <h3 class="text-sm font-medium text-muted mb-2 uppercase tracking-wider">失败原因</h3>
+          <h3 class="text-sm font-medium text-muted mb-2 uppercase tracking-wider">{{ $t('behaviorLogs.detail.failReason') }}</h3>
           <div class="p-3 bg-danger-50 border border-danger-200 rounded-lg text-sm text-danger-700 whitespace-pre-wrap">
             {{ selectedLog.error_msg }}
           </div>
         </div>
 
         <div v-if="detailText" class="mt-4">
-          <h3 class="text-sm font-medium text-muted mb-2 uppercase tracking-wider">变更摘要</h3>
+          <h3 class="text-sm font-medium text-muted mb-2 uppercase tracking-wider">{{ $t('behaviorLogs.detail.changeSummary') }}</h3>
           <div class="p-3 bg-gray-900 border border-gray-700 rounded-lg text-xs text-success-400 overflow-auto max-h-64 whitespace-pre font-mono">
             {{ detailText }}
           </div>
@@ -251,7 +251,7 @@
         </div>
       </template>
       <template #footer>
-        <BaseButton size="sm" intent="secondary" @click="showModal = false">关闭</BaseButton>
+        <BaseButton size="sm" intent="secondary" @click="showModal = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -260,6 +260,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
 import { useToast } from 'vue-toastification'
+import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -294,27 +295,28 @@ const props = withDefaults(defineProps<{
 const isPlatform = computed(() => props.scope === 'platform')
 
 const toast = useToast()
+const { t } = useI18n()
 
 // ------- Columns -------
-const columns = [
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'created_at', label: '时间', width: '170px' },
-  { key: 'user_id', label: '用户', width: '260px' },
-  { key: 'action', label: '行为', width: '100px', thAlign: 'center' as const },
+const columns = computed(() => [
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'created_at', label: t('behaviorLogs.colTime'), width: '170px' },
+  { key: 'user_id', label: t('behaviorLogs.colUser'), width: '260px' },
+  { key: 'action', label: t('behaviorLogs.colAction'), width: '100px', thAlign: 'center' as const },
   {
     key: 'resource',
-    label: '资源',
+    label: t('behaviorLogs.colResource'),
     minWidth: '220px',
     tooltip: (row: Record<string, any>) => {
       const type = resourceTypeInfo(row.resource_type)
       const name = row.resource_name || row.resource_id || ''
-      return name ? `${type}：${name}` : type
+      return name ? t('behaviorLogs.resourceTooltip', { type, name }) : type
     }
   },
-  { key: 'entry', label: '入口', width: '90px', thAlign: 'center' as const },
-  { key: 'success', label: '结果', width: '80px', thAlign: 'center' as const },
-  { key: 'actions', label: '操作', width: '80px', thAlign: 'center' as const },
-]
+  { key: 'entry', label: t('behaviorLogs.colEntry'), width: '90px', thAlign: 'center' as const },
+  { key: 'success', label: t('behaviorLogs.colResult'), width: '80px', thAlign: 'center' as const },
+  { key: 'actions', label: t('common.table.actions'), width: '80px', thAlign: 'center' as const },
+])
 
 // ------- State -------
 const filterTenantId = ref('')
@@ -348,14 +350,14 @@ async function loadData() {
       logs.value = response.data
       total.value = response.total
     } else {
-      toast.error(response.message || '加载数据失败')
+      toast.error(response.message || t('behaviorLogs.loadFailed'))
       logs.value = []
       total.value = 0
     }
   } catch (error: any) {
     // 前端日志：加载行为日志失败
     console.error('前端日志：加载行为日志失败:', error)
-    toast.error(error.message || '加载数据失败')
+    toast.error(error.message || t('behaviorLogs.loadFailed'))
     logs.value = []
     total.value = 0
   }
@@ -384,25 +386,26 @@ const detailText = computed(() => {
 
 // ------- Label helpers -------
 function actionInfo(action: string): { label: string; color: string } {
-  return (BehaviorActionMap as Record<string, { label: string; color: string }>)[action]
-    ?? { label: action, color: 'gray' }
+  const info = (BehaviorActionMap as Record<string, { labelKey: string; color: string }>)[action]
+  return info ? { label: t(info.labelKey), color: info.color } : { label: action, color: 'gray' }
 }
 
 function resourceTypeInfo(type: string | null): string {
   if (!type) return '-'
-  return (BehaviorResourceTypeMap as Record<string, { label: string }>)[type]?.label ?? type
+  const info = (BehaviorResourceTypeMap as Record<string, { labelKey: string }>)[type]
+  return info ? t(info.labelKey) : type
 }
 
 function entryInfo(entry: string): { label: string; color: string } {
-  return (BehaviorEntryMap as Record<string, { label: string; color: string }>)[entry]
-    ?? { label: entry, color: 'gray' }
+  const info = (BehaviorEntryMap as Record<string, { labelKey: string; color: string }>)[entry]
+  return info ? { label: t(info.labelKey), color: info.color } : { label: entry, color: 'gray' }
 }
 
 function roleLabel(role: string | null): string {
   switch (role) {
-    case 'platform_admin': return '平台管理员'
-    case 'tenant_admin': return '租户管理员'
-    case 'user': return '用户'
+    case 'platform_admin': return t('behaviorLogs.rolePlatformAdmin')
+    case 'tenant_admin': return t('behaviorLogs.roleTenantAdmin')
+    case 'user': return t('behaviorLogs.roleUser')
     default: return role || '-'
   }
 }
@@ -431,9 +434,9 @@ function userSubInfo(row: Record<string, any>): string {
 function deviceTypeLabel(type: string | null): string {
   switch (type) {
     case 'pc': return 'PC'
-    case 'mobile': return '移动端'
-    case 'tablet': return '平板'
-    case 'unknown': return '未知'
+    case 'mobile': return t('behaviorLogs.deviceMobile')
+    case 'tablet': return t('behaviorLogs.deviceTablet')
+    case 'unknown': return t('behaviorLogs.deviceUnknown')
     default: return type || '-'
   }
 }

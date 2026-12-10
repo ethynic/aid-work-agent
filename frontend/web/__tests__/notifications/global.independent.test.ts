@@ -14,8 +14,7 @@ import GlobalNotificationSession from '@/notifications/GlobalNotificationSession
 
 const runner = { runner_id: 'original-runner', client_request_id: 'original-request', queue_order: 1,
   status: 'completed', session: { kind: 'web', session_id: 'original-session' },
-  snapshot: { input: { text: 'original input' }, quickOptions: [{ label: 'Do another task', value: 'send again' }],
-    browserAssistance: { kind: 'verification', url: 'https://provider.invalid' } },
+  snapshot: { input: { text: 'original input' }, quickOptions: [{ label: 'Do another task', value: 'send again' }] },
   result: { output: 'Original result' } }
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear()
@@ -41,9 +40,10 @@ async function page() {
 describe('independent global notification read-only boundary', () => {
   it('loads only the original session and runner with no task submission or action controls', async () => {
     const wrapper = await page()
-    expect(boundaries.resolve).toHaveBeenCalledWith('/messages/notification-reference', {}, { Authorization: 'Bearer fixture-portal-token' })
+    // headers 用 objectContaining：getAuthHeader 后续追加 X-Language 等字段不破坏断言（P0 i18n 教训）
+    expect(boundaries.resolve).toHaveBeenCalledWith('/messages/notification-reference', {}, expect.objectContaining({ Authorization: 'Bearer fixture-portal-token' }))
     expect(boundaries.session).toHaveBeenCalledWith('original-session')
-    expect(boundaries.getRunner).toHaveBeenCalledWith('original-runner', { Authorization: 'Bearer fixture-portal-token' })
+    expect(boundaries.getRunner).toHaveBeenCalledWith('original-runner', expect.objectContaining({ Authorization: 'Bearer fixture-portal-token' }))
     expect(wrapper.text()).toContain('Original result')
     expect(wrapper.findAll('input,textarea')).toHaveLength(0)
     const renderedMessages = wrapper.findAllComponents({ name: 'IndependentMessageItem' })
@@ -51,7 +51,6 @@ describe('independent global notification read-only boundary', () => {
     for (const component of renderedMessages) {
       const message = component.props('message')
       expect(message).not.toHaveProperty('quickOptions')
-      expect(message.browserAssistance).toBeUndefined()
       expect(message.runnerActive).toBe(false)
     }
     expect(boundaries.submit).not.toHaveBeenCalled()

@@ -250,6 +250,8 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("联系人/联络人", prompt)
         self.assertIn("组内每个人", prompt)
         self.assertIn("多人共用", prompt)
+        # 保持真机调过的原句（多人共用或同时服务其他人）
+        self.assertIn("即使该号码为多人共用或同时服务其他人", prompt)
 
     async def test_prompt_rejects_phone_exclusively_bound_to_another_person(self):
         mobile = "18612345678"
@@ -309,6 +311,55 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         prompt = gateway.kwargs["messages"][1]["content"]
         self.assertIn("优先选择", prompt)
         self.assertIn("而不是只出现一次的候选", prompt)
+
+    async def test_prompt_contains_landline_rules_with_mobile_priority(self):
+        """提示词必须包含座机降级规则与「同时有手机和座机必须返回手机」。"""
+        gateway = MockGateway(json.dumps({
+            "matched": False, "person_name": "", "mobile": "",
+            "evidence_quote": "", "confidence": 0.1, "reason": "none",
+        }))
+
+        await MODULE.run_judge(
+            {
+                "association_name": "测试协会",
+                "person_name": "陈戟",
+                "text": "秘书处电话 010-12345678",
+            },
+            gateway,
+        )
+
+        prompt = gateway.kwargs["messages"][1]["content"]
+        self.assertIn("座机", prompt)
+        self.assertIn("带区号的固定电话", prompt)
+        self.assertIn("同时有可用手机号和座机时", prompt)
+        self.assertIn("必须返回手机号", prompt)
+        self.assertIn("传真号码", prompt)
+        self.assertIn("400/800", prompt)
+        self.assertIn("协会总机", prompt)
+
+    async def test_accepts_landline_in_mobile_field_without_protocol_change(self):
+        """座机也放在 mobile 字段逐字返回：6 字段协议保持不变。"""
+        quote = "秘书处电话：010-12345678，联系人陈戟"
+        expected = {
+            "matched": True,
+            "person_name": "陈戟",
+            "mobile": "010-12345678",
+            "evidence_quote": quote,
+            "confidence": 0.9,
+            "reason": "座机明确归属目标人所在秘书处",
+        }
+        gateway = MockGateway(json.dumps(expected, ensure_ascii=False))
+
+        result = await MODULE.run_judge(
+            {
+                "association_name": "测试协会",
+                "person_name": "陈戟",
+                "text": quote,
+            },
+            gateway,
+        )
+
+        self.assertEqual(result, expected)
 
     def test_rejects_invalid_json_fence_and_schema_types(self):
         invalid_values = [

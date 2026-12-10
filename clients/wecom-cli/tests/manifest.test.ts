@@ -189,40 +189,49 @@ test('toolDefs ↔ registry 一致性守卫：每个 toolDef 可取到 operation
   assert.throws(() => getOperationEntry('wecom_nonexistent'), /漂移/)
 })
 
-test('注解派生写集合 == runtime 受信写集合（WECOM_WRITE_TOOLS 4，契约 2.20 注解审计防回归）', () => {
+test('写入和标定的 MCP 注解保留外部副作用', () => {
   const runtimeWriteTools = ['wecom_message_send', 'wecom_send_image', 'wecom_send_file', 'wecom_config_calibrate']
   const derived = manifestTools().filter((t) => t.annotations.readOnlyHint !== true).map((t) => t.name).sort()
   assert.deepEqual(derived, [...runtimeWriteTools].sort())
 })
 
-test('tool_declaration：version 1、声明白名单恰为 12 个受信工具（写死防漂移）；并行标记恰为企微两个本地库读工具', () => {
+test('signed Runtime declaration follows TOOL_DEFS and only parallelizes local database reads', () => {
   const m = buildManifest()
   assert.equal(m.tool_declaration.version, 1)
-  // 声明即调度授权（契约 2.20 修订）：写死预期名单，防声明面漂移（与 runtime
-  // TRUSTED_MANIFESTS/服务端目录同一集合；新增云端工具必须显式更新此断言）
-  assert.deepEqual(m.tool_declaration.tools.map((t) => t.name), [
-    'wecom_probe',
-    'wecom_message_send',
-    'wecom_send_status',
-    'wecom_send_image',
-    'wecom_send_file',
-    'wecom_unread_list',
-    'wecom_read_session',
-    'wecom_session_directory',
-    'wecom_read_sessions',
-    'wecom_group_poll',
-    'wecom_config_doctor',
-    'wecom_config_calibrate',
-  ])
-  assert.equal(new Set(m.tool_declaration.tools.map((t) => t.name)).size, m.tool_declaration.tools.length, '声明名不重复')
-  for (const declared of m.tool_declaration.tools) {
-    assert.ok(TOOL_NAMES.includes(declared.name), `${declared.name} 必须出现在清单 tools 内`)
-    if (declared.name === 'wecom_read_session' || declared.name === 'wecom_read_sessions') {
-      assert.equal(declared.parallel, true, `${declared.name} 为纯本地库读，声明并行`)
-    } else {
-      assert.equal(declared.parallel, undefined, `${declared.name} 串行（缺省不带 parallel）`)
+  assert.deepEqual(m.tool_declaration.tools.map(tool => tool.name), TOOL_DEFS.filter(tool => tool.runtime).map(tool => tool.name))
+  const parallel = m.tool_declaration.tools.filter(tool => tool.parallel).map(tool => tool.name)
+  assert.deepEqual(parallel, ['wecom_read_session', 'wecom_read_sessions'])
+  assert.ok(parallel.every(name => m.tools.find(tool => tool.name === name)?.annotations.readOnlyHint === true))
+})
+
+test('signed operation roles are unambiguous and keep internal actions out of Agent definitions', () => {
+  const entries = buildManifest().tool_declaration.tools
+  const operations = entries.flatMap(entry => entry.operation ? [entry.operation] : [])
+  assert.equal(new Set(operations.map(entry => entry.role)).size, operations.length)
+  assert.ok(operations.every(entry => entry.version === 1))
+  assert.equal(entries.find(entry => entry.operation?.role === 'send_text')?.name, 'wecom_message_send')
+  assert.ok(!entries.find(entry => entry.operation?.role === 'reconcile_send')?.agent)
+  assert.ok(entries.find(entry => entry.operation?.role === 'read_many')?.agent?.aliases?.includes('wecom_read_session'))
+})
+
+test('Agent projection keeps canonical session and native mentions but excludes dispatch-only input', () => {
+  const manifest = buildManifest()
+  const exposed = new Map(manifest.tool_declaration.tools.flatMap(tool => tool.agent ? [[tool.name, tool.agent]] : []))
+  const send = exposed.get('wecom_message_send')!
+  assert.match(send.description, /sender_id/)
+  assert.match(send.description, /普通@/)
+  assert.deepEqual(send.inputSchema.required, ['session', 'text'])
+  assert.deepEqual(Object.keys(send.inputSchema.properties as object), ['session', 'text', 'mentions'])
+  const read = exposed.get('wecom_read_session')!
+  assert.deepEqual(read.inputSchema.required, ['session'])
+  assert.ok(Object.hasOwn(read.inputSchema.properties as object, 'attachment'))
+  for (const definition of exposed.values()) {
+    assert.equal(definition.inputSchema.additionalProperties, false)
+    for (const field of ['target_ref', 'target_name', 'group_cursor', 'resolve_only', 'image_path', 'file_path']) {
+      assert.ok(!Object.hasOwn(definition.inputSchema.properties as object, field))
     }
   }
+  assert.ok(!exposed.has('wecom_config_calibrate') && !exposed.has('wecom_send_status'))
 })
 
 test('tool_declaration：内部命令不声明（chat_search/chat_select/watch_poll/group_list/group_read 仅开放命令进程内调用）', () => {

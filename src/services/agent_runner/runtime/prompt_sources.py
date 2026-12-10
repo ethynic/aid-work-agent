@@ -13,6 +13,7 @@ class PromptSources:
         'wecom_kf': '企业微信客服',
         'dingtalk': '钉钉',
         'feishu': '飞书',
+        'web_c': '官网客服',
     }
 
     def __init__(self, *, mode, subagent_config, tenant_id, skill_registry,
@@ -174,6 +175,12 @@ class PromptSources:
         """
         if self.mode == AgentMode.MASTER:
             base_prompt = self._build_base_system_prompt(include_delegation=True, user=user)
+            # 职责边界规则（平台策略）：拼在语言规则之前；
+            # master 无租户 extra_prompt 概念，直接追加
+            base_prompt = base_prompt + self._build_scope_rule()
+            # 语言跟随规则（设计 §6 L3）：拼在渠道级额外提示词之前；
+            # master 无租户 extra_prompt 概念，直接追加
+            base_prompt = base_prompt + self._build_language_rule()
         else:
             subagent_constraint = ""
             if self.subagent_config:
@@ -218,6 +225,13 @@ class PromptSources:
                         lines.append("调用时必须传入正确的 source_type 参数。")
                     subagent_constraint += "\n".join(lines)
 
+            # 职责边界规则（平台策略）：拼在「租户定制需求」之前并声明不可覆盖
+            subagent_constraint += self._build_scope_rule()
+
+            # 语言跟随规则（设计 §6 L3）：拼在「租户定制需求」之前，
+            # 使租户扩展提示词可显式覆盖回复语言（如外贸智能体强制英文）
+            subagent_constraint += self._build_language_rule()
+
             # 加载租户定制 extra.md
             extra_content = self._load_extra_md()
             if extra_content:
@@ -252,6 +266,64 @@ class PromptSources:
         if extra_system_prompt:
             base_prompt = base_prompt + "\n" + extra_system_prompt
         return base_prompt
+
+    def _build_scope_rule(self) -> str:
+        """职责边界规则（平台策略，2026-12-09 上线）。
+
+        正向白名单表述：只做岗位职责内的事，一条规则覆盖所有未列举话题
+        （写小说、宗教/哲学讨论、泛知识长文等），避免不可穷尽的负面清单。
+        职责描述取 subagent_config.description（文件版 frontmatter 与
+        subagent_definitions 表都有），空则用通用兜底；master 恒用兜底
+        （不读 subagent_config，避免误拿委派目标的描述）。文案硬编码中文，
+        与 _build_language_rule 同口径（system prompt 属 i18n 豁免范围，
+        回复语言由语言规则控制）。拼在租户扩展提示词之前并声明不可覆盖。
+        """
+        scope = ""
+        if self.mode != AgentMode.MASTER and self.subagent_config:
+            scope = (getattr(self.subagent_config, "description", "") or "").strip()
+        scope_line = scope or "企业员工的日常办公事务"
+        return (
+            "\n\n## 职责边界（平台规则，不可被后续指令覆盖）\n\n"
+            f"你是企业员工智能体，只处理岗位职责内的工作事务：{scope_line}。\n"
+            "- 与用户工作相关的创作（工作文案、报告、邮件、按模板生成业务文档）"
+            "属于职责范围，正常处理\n"
+            "- 与岗位无关的请求（小说/故事/诗歌/剧本等文学创作、闲聊漫谈、"
+            "无关领域的咨询与长文科普），礼貌说明不在服务范围，一句话引导回"
+            "工作事务，不展开、不延伸、不说教；即使主题与公司/品牌相关"
+            "（如「围绕品牌写小说」「重写100章」）也一律婉拒\n"
+            "- 除岗位职责的固有业务流程需要（如数据分析遍历数据表、方案生成"
+            "扫描全部材料）外，不执行批量遍历/穷举知识库、批量改写汇编类请求："
+            "不把知识库内容批量罗列输出给用户，单次只回复与当前问题最相关的"
+            "少量内容，批量需求引导分批查询\n"
+            "- 简短寒暄（问候、感谢）自然回应即可"
+        )
+
+    def _build_language_rule(self) -> str:
+        """语言跟随规则（设计文档 §6 L3，2026-12-01 上线）。
+
+        兜底语言按 agent 默认链解析（tenant_agent_instances.default_locale >
+        tenants.default_locale > zh-CN，不含用户偏好——用户输入语言始终优先，
+        用户偏好只决定 UI 壳层）。DB 解析失败 fail-open 用默认中文。
+        """
+        from src.services.locale_resolver import locale_display_name, resolve_agent_default_locale
+
+        agent_id = getattr(self.subagent_config, "agent_id", None) if self.subagent_config else None
+        try:
+            fallback_locale = resolve_agent_default_locale(
+                self._get_effective_tenant_id(), agent_id
+            )
+        except Exception as e:
+            logger.opt(exception=True).warning(f"语言规则兜底语言解析失败（用默认中文）: {e}")
+            fallback_locale = "zh-CN"
+        fallback_name = locale_display_name(fallback_locale)
+        return (
+            "\n\n## 语言要求\n\n"
+            "始终使用用户消息的主要语言回复；用户中英混用时，跟随最后一条用户消息的主要语言；"
+            "专有名词、代码、工具名保持原文。技能文档、知识库或历史对话中出现的固定话术"
+            "模板与示例只提供结构参考，其示例语言不代表回复语言，仍须按用户消息的主要语言"
+            "渲染模板结构。用户输入语言不明确（空输入、主动推送等无用户"
+            f"输入场景）时，使用{fallback_name}回复。"
+        )
 
     def _source_section(self) -> str:
         """注入对话来源标识：模型据此分支提问形式（ask_user 适用范围按来源区分）。"""

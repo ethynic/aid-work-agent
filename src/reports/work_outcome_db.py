@@ -56,7 +56,7 @@ class WorkOutcomeDB:
             outcome_type: file / action / decision / other
             importance: normal / high（预留）
             subagent_id: 子智能体 ID（主智能体直接交付时为 None）
-            channel: web / wecom / dingtalk / feishu / wecom_kf
+            channel: web / wecom / dingtalk / feishu / wecom_kf / web_c
             file_id: cp 工具注册的 file_id（outcome_type=file 时必填）
             file_name: 面向用户的业务文件名
             file_path: 文件存储路径
@@ -152,7 +152,7 @@ class WorkOutcomeDB:
             subagent_id: 按子智能体筛选
             outcome_type: file / action / decision / other
             source: cp_realtime / scheduled_review / manual
-            channel: web / wecom / dingtalk / feishu / wecom_kf
+            channel: web / wecom / dingtalk / feishu / wecom_kf / web_c
             start_date: 开始日期（含）
             end_date: 结束日期（含）
             keyword: 摘要关键词搜索（ILIKE）

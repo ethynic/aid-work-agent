@@ -5,6 +5,9 @@
   结构分析段（LLM）留轻容器，openpyxl 渲染段（fill_template_render）远程；
 - paddleocr_doc_parsing：零 LLM，整体远程；
 - upload_data_file：解析远程（parse），DB 注册留轻容器；
+- knowledge_parse：知识库上传文档解析（src/knowledge 上传链路直派，非 runner
+  装配工具），PDF 大文件（≥10MB，src/knowledge/parsers/pdf_parser.py 阈值判定）
+  远程解析，产物写新文件回传路径、调用方读后即删；
 - analyze_data：B2 接入（数据操作远程派发），本期不注册；
 - image_render：留轻容器不远程（§3 观察期）。
 
@@ -49,6 +52,8 @@ def dispatch(tool: str, handler: Optional[str], params: Dict[str, Any],
         return _paddleocr(params, cancel_event)
     if tool == "upload_data_file":
         return _upload_parse(handler, params, cancel_event)
+    if tool == "knowledge_parse":
+        return _knowledge_parse(handler, params, cancel_event)
     return {"success": False, "error": f"重工具服务未注册工具: {tool}"}
 
 
@@ -183,6 +188,49 @@ def _upload_parse(handler: Optional[str], params: Dict[str, Any],
     return {"success": True, "sheets": [_json_safe(sheet) for sheet in sheets]}
 
 
+# ==================== knowledge_parse（知识库上传文档解析） ====================
+
+def _knowledge_parse(handler: Optional[str], params: Dict[str, Any],
+                     cancel_event: Optional[threading.Event] = None) -> Dict[str, Any]:
+    """知识库上传链路的 PDF 解析（src/knowledge/parsers/pdf_parser.py 直派）。
+
+    非 runner 装配工具（不进 config.yaml heavy_tools 白名单）；调用方是 API 容器
+    上传端点。产物写新文件 output_file（与源文件同目录，共享 storage 卷），文本
+    不走 HTTP 内容（§4.1）；调用方读取后负责删除产物文件。
+    """
+    if handler not in (None, "pdf"):
+        return {"success": False, "error": f"knowledge_parse 不支持远程 handler: {handler}"}
+    file_path = params.get("file_path") or ""
+    output_file = params.get("output_file") or ""
+    if not file_path or not os.path.exists(file_path):
+        return {"success": False, "error": f"文件不存在: {file_path}"}
+    if not output_file:
+        return {"success": False, "error": "缺少 output_file 参数"}
+    cancelled = _cancelled(cancel_event)
+    if cancelled:
+        return cancelled
+    try:
+        from src.knowledge.parsers.pdf_parser import PDFParser
+
+        parse_result = PDFParser()._parse_sync(file_path)
+    except Exception as error:  # noqa: BLE001 - 与轻容器解析失败口径一致
+        logger.opt(exception=True).error(f"[HeavyTool] knowledge_parse PDF 解析失败: {error}")
+        return {"success": False, "error": f"PDF 解析失败: {error}"}
+    try:
+        with open(output_file, "w", encoding="utf-8") as fh:
+            fh.write(parse_result.text or "")
+    except OSError as error:
+        logger.opt(exception=True).error(f"[HeavyTool] knowledge_parse 产物写入失败: {error}")
+        return {"success": False, "error": f"解析产物写入失败: {error}"}
+    metadata = parse_result.metadata or {}
+    return {
+        "success": True,
+        "text_file": output_file,
+        "page_count": metadata.get("page_count"),
+        "char_count": len(parse_result.text or ""),
+    }
+
+
 def _json_safe(value: Any) -> Any:
     """sheet_info JSON 安全化：pandas 采样值可能含 NaN/Timestamp 等不可序列化形态。"""
     try:
@@ -194,7 +242,8 @@ def _json_safe(value: Any) -> Any:
 # ==================== 路径 allowlist（server 校验用，§4.1） ====================
 
 # params 中按字段名单校验的路径键（其值为字符串或字符串列表）
-PATH_PARAM_KEYS = ("file_path", "file_paths", "template_file", "output_dir", "paths")
+PATH_PARAM_KEYS = ("file_path", "file_paths", "template_file", "output_dir",
+                   "output_file", "paths")
 
 
 def collect_request_paths(params: Dict[str, Any],

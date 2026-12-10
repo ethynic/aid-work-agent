@@ -8,14 +8,14 @@ const api = vi.hoisted(() => ({
   listDirectory: vi.fn(), previewDirectory: vi.fn(), addConversations: vi.fn(),
   saveDailyPlan: vi.fn(), pauseDailyPlan: vi.fn(), resumeDailyPlan: vi.fn(),
 }))
-const routeState = vi.hoisted(() => ({ route: null as { query: Record<string, string> } | null }))
+const routeState = vi.hoisted(() => ({ route: null as { params: { tenant_id: string }; query: Record<string, string> } | null }))
 vi.mock('@/api/wecomConversation', () => api)
 vi.mock('@/composables/useTenantAuth', () => ({ useTenantAuth: () => ({
   admin: { value: null }, isLoggedIn: { value: true }, logout: vi.fn(),
 }) }))
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
-  routeState.route = reactive({ query: {} })
+  routeState.route = reactive({ params: { tenant_id: 'tenant-a' }, query: {} })
   return { useRoute: () => routeState.route, useRouter: () => ({ push: vi.fn() }) }
 })
 
@@ -29,6 +29,13 @@ const conversation = (id: number) => ({ id, name: `会话 ${id}`, daily_plan_tas
 const report = (id: number, overview: string) => ({ conversation_id: id, name: `会话 ${id}`,
   timezone: 'Asia/Shanghai', daily_plan_task_id: null, summary: { overview }, coverage: null,
   snapshot_at: null, generated_at: null, source_runner_id: null, report_updated_at: null })
+function directoryPage(names: Array<{ conversation_id?: number; name: string | null }>, cursor: string | null = null, account = 'account-a') {
+  return { device_id: 'device-a', self_user_id: account, source_generation: 'gen-a', next_cursor: cursor,
+    conversations: names.map((item, index) => ({ session: `session-${index}`, kind: 'group', peer_platform: 'unknown', ...item })) }
+}
+function mountDaily() {
+  return mount(WecomConversationDaily, { global: { provide: { toggleSidebar: () => {} }, stubs: { AppHeader: true } } })
+}
 let wrapper: VueWrapper | null = null
 let focusHost: HTMLElement | null = null
 
@@ -46,6 +53,88 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = null; focusHost?.remove(); focusHost = null; vi.restoreAllMocks() })
 
 describe('每日总结工作台', () => {
+  it('进入每日总结即按登记 ID 读取更名，标签和卡片同步且原文及生成不等待目录', async () => {
+    const directory = deferred<ReturnType<typeof directoryPage>>()
+    api.listDirectory.mockReturnValueOnce(directory.promise)
+    api.dailyReports.mockResolvedValue({ reports: [report(1, '历史正文提到会话 1'), report(2, '旧正文')],
+      has_more: false, next_cursor: null, last_generation: null })
+    wrapper = mountDaily()
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('article h4').map(item => item.text())).toEqual(['会话 1', '会话 2'])
+    expect(wrapper.get('[data-testid="generate-daily"]').attributes('disabled')).toBeUndefined()
+
+    directory.resolve(directoryPage([
+      { conversation_id: 99, name: '会话 1' },
+      { conversation_id: 2, name: '同名群' }, { conversation_id: 1, name: '同名群' },
+    ], 'unneeded-page'))
+    await flushPromises()
+    expect(wrapper.findAll('article h4').map(item => item.text())).toEqual(['同名群', '同名群'])
+    expect(wrapper.findAll('section label').map(item => item.text())).toEqual(['全部会话（2）', '同名群', '同名群'])
+    expect(wrapper.findAll('article')[0]?.text()).toContain('历史正文提到会话 1')
+    expect(api.listDirectory).toHaveBeenCalledOnce()
+    await wrapper.get('[data-testid="generate-daily"]').trigger('click')
+    await flushPromises()
+    expect(api.generateDailyReport).toHaveBeenCalledWith(expect.objectContaining({ conversation_ids: [1, 2] }))
+    expect(api.listDirectory).toHaveBeenCalledOnce()
+  })
+
+  it('后页失败时保留已匹配名称，空名称和缺失会话沿用已有显示', async () => {
+    api.dailyReports.mockResolvedValue({ reports: [report(1, '一'), report(2, '二'), report(3, '三')],
+      has_more: false, next_cursor: null, last_generation: null })
+    api.listDirectory.mockResolvedValueOnce(directoryPage([
+      { conversation_id: 1, name: '已改名' }, { conversation_id: 2, name: '   ' },
+    ], 'next-page')).mockRejectedValueOnce(new Error('目录不可用'))
+    wrapper = mountDaily()
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenLastCalledWith({ cursor: 'next-page', limit: 30 })
+    expect(wrapper.findAll('article h4').map(item => item.text())).toEqual(['已改名', '会话 2', '会话 3'])
+    expect(wrapper.text()).not.toContain('目录不可用')
+    expect(wrapper.get('[data-testid="generate-daily"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each(['new-page', 'expired-cursor'])('目录翻页中切换账号时舍弃旧来源名称 (%s)', async outcome => {
+    api.dailyReports.mockResolvedValue({ reports: [report(1, '一'), report(2, '二')],
+      has_more: false, next_cursor: null, last_generation: null })
+    api.listDirectory.mockResolvedValueOnce(directoryPage([{ conversation_id: 1, name: '第一账号名称' }], 'next-page'))
+    if (outcome === 'new-page') {
+      api.listDirectory.mockResolvedValueOnce(directoryPage([{ conversation_id: 2, name: '第二账号名称' }], null, 'account-b'))
+    } else {
+      api.listDirectory.mockRejectedValueOnce(Object.assign(new Error('目录账号、源库或搜索条件已变化'), { code: 'CURSOR_UNSUPPORTED' }))
+    }
+    wrapper = mountDaily()
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('article h4').map(item => item.text())).toEqual(['会话 1', '会话 2'])
+  })
+
+  it('切换日期时立即忽略旧目录响应，等新日报返回才查询当前范围', async () => {
+    const stale = deferred<ReturnType<typeof directoryPage>>()
+    const history = deferred<{ reports: ReturnType<typeof report>[]; has_more: boolean; next_cursor: null; last_generation: null }>()
+    api.listDirectory.mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(directoryPage([{ conversation_id: 2, name: '当前名称' }]))
+    api.dailyReports.mockResolvedValueOnce({ reports: [report(1, '今日')], has_more: false, next_cursor: null, last_generation: null })
+      .mockReturnValueOnce(history.promise)
+    wrapper = mountDaily()
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenCalledOnce()
+    await wrapper.findAll('button').find(button => button.text() === '昨日')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('article').exists()).toBe(false)
+    expect(wrapper.findAll('section label').map(item => item.text())).toEqual(['会话 1'])
+
+    stale.resolve(directoryPage([{ conversation_id: 1, name: '过期名称' }], 'unneeded-page'))
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('section label').map(item => item.text())).toEqual(['会话 1'])
+
+    history.resolve({ reports: [report(2, '昨日')], has_more: false, next_cursor: null, last_generation: null })
+    await flushPromises()
+    expect(api.listDirectory).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('article h4').text()).toBe('当前名称')
+    expect(wrapper.findAll('section label').map(item => item.text())).toEqual(['当前名称'])
+  })
+
   it('新版日报只展示概览、文本跟进和已发生异常，保留消息证据', async () => {
     api.dailyReports.mockResolvedValue({ reports: [{ ...report(1, '孙晨咨询优惠和女鞋，确认购买两双。'),
       summary: { overview: ['本人宣布测试代理聊天和群聊总结。', '孙晨咨询优惠和女鞋，确认购买两双。'],

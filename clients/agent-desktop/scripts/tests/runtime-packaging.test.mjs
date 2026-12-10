@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { normalizeTrust, filesUnder, nodeSpecification, assertNoSensitiveAssets, validateReleaseInputs, digest, runtimeNodeSignExclusion, authenticodeStatus,
-  acceptanceTrustRegistryPath, runtimeR15TrustSnapshotPath, loadAcceptanceTrustRegistry, assertHistoricalTrustCoverage, assertRegisteredPublisherTrust, assertUnusedAcceptanceTestKeyId, main as prepareRuntime,
+  acceptanceTrustRegistryPath, runtimeR15TrustSnapshotPath, loadAcceptanceTrustRegistry, assertHistoricalTrustCoverage, assertRegisteredPublisherTrust, assertUnusedAcceptanceTestKeyId, parseReleasePublicKeyDescriptor, main as prepareRuntime,
 } from '../prepare-runtime.mjs'
 import { mergePublisherTrust, registerPublisherTrust } from '../../../runtime-plugin-packaging/register-publisher-trust.mjs'
 const require = createRequire(import.meta.url)
@@ -17,6 +17,16 @@ const { WinPackager } = require('app-builder-lib/out/winPackager.js')
 
 const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' })
 const roots = [{ key_id: 'name-does-not-define-trust', public_key: key, providers: ['ai.aidwork.weixin'], test_only: true }]
+test('在线制品公钥只随明确的 Runtime 发行通道打包', () => {
+  const signing = generateKeyPairSync('ed25519')
+  const rawPublicKey = signing.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')
+  const descriptor = { schemaVersion: 1, profile: 'acceptance', publicKey: rawPublicKey }
+  assert.deepEqual(parseReleasePublicKeyDescriptor(JSON.stringify(descriptor), 'acceptance'), descriptor)
+  assert.throws(() => parseReleasePublicKeyDescriptor(JSON.stringify(descriptor), 'production'), /public key configuration/)
+  assert.throws(() => parseReleasePublicKeyDescriptor(JSON.stringify({
+    ...descriptor, publicKey: signing.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  }), 'acceptance'), /public key configuration/)
+})
 test('打包仅原样消费最终wrapped信任输入', () => {
   const trust = { schemaVersion: 1, profile: 'acceptance', roots }
   assert.equal(normalizeTrust(trust, 'acceptance'), trust)

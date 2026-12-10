@@ -139,9 +139,8 @@ def create_feishu_bind_router(config=None, repository=None, user_loader=None,
             raise NotificationError('NOTIFICATION_FEISHU_APP_UNAVAILABLE', 503)
         return credentials
 
-    def _feishu_client(current):
+    def _feishu_client(credentials):
         """按租户凭据构造飞书 API 客户端；测试可注入固定 feishu_client。"""
-        credentials = _require_app(current)
         return feishu_client if feishu_client is not None else FeishuClient(
             credentials, config.timeout_seconds)
 
@@ -161,7 +160,7 @@ def create_feishu_bind_router(config=None, repository=None, user_loader=None,
         UserDB.set_feishu_open_id(current.user_id, open_id)
         return ''
 
-    def _register_target(current, open_id, name):
+    def _register_target(current, open_id, name, credentials):
         """绑定落库成功后登记 feishu_app 投递目标（对齐企微 Phase 3 登记接线）。
 
         幂等 upsert：复用 repository.register_target 的归属/幂等语义——同用户
@@ -179,19 +178,20 @@ def create_feishu_bind_router(config=None, repository=None, user_loader=None,
             installation_ref='feishu_bind_' + str(current.user_id),
             expected_binding_version=existing['binding_version'] if existing else None,
             configuration={'feishu_open_id': open_id, 'bound_user_name': name,
-                           'tenant_id': current.tenant_id or ''})
+                           'tenant_id': current.tenant_id or '',
+                           'binding_app': credentials.app_identity})
         # identity_preverified=True 标记本登记由服务端已核验飞书身份（confirm
         # 路径 batch_get_id 按登录用户手机号重新核实）的绑定流程发起，repository
         # 据此对接手/复活非 active 行豁免版本钉扎；Web Push 用户 API 不带此标记
         return repository.register_target(current, body, identity_preverified=True)
 
-    def _bind_and_register(current, open_id):
+    def _bind_and_register(current, open_id, credentials):
         """落库 + target 登记：登记失败不影响绑定落库本身，结果在响应
         （target_registered 字段）与日志可见。"""
         name = _bind(current, open_id)
         registered = True
         try:
-            _register_target(current, open_id, name)
+            _register_target(current, open_id, name, credentials)
         except Exception:
             registered = False
             logger.opt(exception=True).warning(
@@ -218,7 +218,7 @@ def create_feishu_bind_router(config=None, repository=None, user_loader=None,
         """手机号识别（只读）：登录用户手机号 → batch_get_id 查 open_id；
         命中 matched:true（batch_get_id 不返回姓名，name 恒空），未命中
         matched:false。不落库。"""
-        client = _feishu_client(current)
+        client = _feishu_client(_require_app(current))
         open_id = client.open_id_by_phone(_current_phone(current))
         if not open_id:
             return {'matched': False}
@@ -226,12 +226,13 @@ def create_feishu_bind_router(config=None, repository=None, user_loader=None,
 
     @router.post('/feishu/bind/confirm')
     def feishu_bind_confirm(body: FeishuBindConfirm, current: Subject = Depends(subject)):
-        client = _feishu_client(current)
+        credentials = _require_app(current)
+        client = _feishu_client(credentials)
         # 服务端以登录用户手机号重查核实，不信任前端传的 open_id
         server_open_id = client.open_id_by_phone(_current_phone(current))
         if not server_open_id or server_open_id != body.open_id:
             raise NotificationError('NOTIFICATION_FEISHU_BIND_MISMATCH')
-        return _bind_and_register(current, server_open_id)
+        return _bind_and_register(current, server_open_id, credentials)
 
     @router.delete('/feishu/bind')
     def feishu_bind_unbind(current: Subject = Depends(subject)):

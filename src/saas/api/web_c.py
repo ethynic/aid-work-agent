@@ -29,15 +29,25 @@ from fastapi.responses import FileResponse, JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from src.core.i18n import t
 from src.api.rate_limit import SlidingWindowRateLimiter
-from src.channels import ask_render
-from src.channels.runner_agent import ChannelRunnerAgent, _clarification_wait
+from src.channels.runner_agent import ChannelRunnerAgent
 from src.channels.session import channel_session_manager
 from src.config.settings import settings
 from src.core.cache_utils import CacheKeys
 from src.db.database import get_db_connection
 from src.saas.db.channel_config_db import ChannelConfigDB
 from src.saas.services.credit_gate import check_tenant_credit_blocked
+# 终态落库辅助已收敛到服务模块（SSE finalize / 拉取补写 / 扫描器三处共享）；
+# 下划线别名保留历史调用点与测试兼容
+from src.saas.services.web_c_runner_persist import (
+    backfill_session_runners as _backfill_session_runners,
+    clarification_from_row as _clarification_question,
+    persist_assistant_message as _persist_assistant_message,
+    persist_clarification_message as _persist_clarification_message,
+    persist_runner_result as _persist_runner_result,
+    runner_files_to_attachments as _runner_files_to_attachments,
+)
 from src.services.agent_runner.contracts import RunnerError
 from src.services.agent_runner.event_stream import FRAME_BYTES, ObserverResponse, parse_cursor
 from src.services.agent_runner.web_client import RunnerServiceClient, close_event_transport
@@ -51,12 +61,38 @@ def _guard(func):
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
+        # web_c 语言作用域（设计 §3.2 作用域 B）：?lang= 显式参数 > 接待 agent 默认 >
+        # 租户默认 > zh-CN；访客无登录态，不读 users.locale/localStorage。
+        # 处理链内 t() 固定文案按该语言渲染，结束恢复原值。
+        from src.core.i18n import normalize_locale, reset_locale, set_locale_scoped
+        from src.services.locale_resolver import resolve_agent_default_locale
+
+        token = None
+        try:
+            request = kwargs.get("request") or next(
+                (a for a in args if isinstance(a, Request)), None)
+            tenant_id = kwargs.get("tenant_id") or (args[0] if args else None)
+            config_id = kwargs.get("config_id") or (args[1] if len(args) > 1 else None)
+            agent_id = None
+            try:
+                cfg, _conf = _load_web_c_config(tenant_id, config_id)
+                agent_id = cfg.get("subagent_type")
+            except Exception:
+                pass  # 配置非法时各端点自行 403；语言解析取租户默认兜底
+            explicit = normalize_locale(request.query_params.get("lang")) if request else None
+            locale = explicit or resolve_agent_default_locale(tenant_id, agent_id)
+            token = set_locale_scoped(locale)
+        except Exception:
+            token = None
         try:
             return await func(*args, **kwargs)
         except RunnerError as error:
             status = error.status if 400 <= error.status < 600 else 502
             return JSONResponse(status_code=status, content={
                 "success": False, "error": error.code, "debug": error.code})
+        finally:
+            if token is not None:
+                reset_locale(token)
 
     return wrapper
 
@@ -178,22 +214,24 @@ def _load_web_c_config(tenant_id: str, config_id: str):
         or cfg.get("tenant_id") != tenant_id
         or cfg.get("channel_type") != "web_c"
     ):
-        raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+        raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
     conf = cfg.get("config") or {}
     if not conf.get("enabled"):
-        raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+        raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
     return cfg, conf
 
 
 def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCIdentity:
     """验签并构建 C 端身份（ext 签名优先，uid 模式免签名，其次匿名 uid）。"""
     cfg, conf = _load_web_c_config(tenant_id, config_id)
-    mode_cfg = str(conf.get("identity_mode") or "both")
+    # identity_mode 缺省 anon（2026-11-19 起下线 both 组合模式，新配置三选一；
+    # 存量 both 行为走既有分支不变，由管理员改配置收敛为单一模式）
+    mode_cfg = str(conf.get("identity_mode") or "anon")
 
     userid = _param(request, "u").strip()
     if userid:
         if mode_cfg == "anon":
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         # name 参与签名但可缺省（缺省时签名串用空串）；URL decode 由框架完成
         name = _param(request, "name")
         # uid 模式（仅 userid 链接免签名，设计 §3.5）：userid 不验签，只做归属
@@ -201,15 +239,15 @@ def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCI
         # 服务端置空。签名参数（ts/sig）在本模式被忽略，不做「验签通过升级 ext」混合语义。
         if mode_cfg == "uid":
             if not _EXT_USERID_RE.match(userid):
-                raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+                raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
             return WebCIdentity(tenant_id, config_id, "uid", f"uid_{userid}", name,
                                 cfg.get("subagent_type"), conf.get("greeting") or "")
         ts = _param(request, "ts")
         sig = _param(request, "sig")
         if not _EXT_USERID_RE.match(userid):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         if not _verify_ext_signature(str(conf.get("channel_secret") or ""), userid, ts, name, sig):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         return WebCIdentity(tenant_id, config_id, "ext", f"ext_{userid}", name,
                             cfg.get("subagent_type"), conf.get("greeting") or "")
 
@@ -217,18 +255,52 @@ def _resolve_identity(request: Request, tenant_id: str, config_id: str) -> WebCI
     if uid:
         # ext（仅签名）与 uid（仅 userid 链接）均为单一身份路径，匿名不放行
         if mode_cfg in ("ext", "uid"):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         if not _ANON_UID_RE.match(uid):
-            raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+            raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
         return WebCIdentity(tenant_id, config_id, "anon", uid, "", cfg.get("subagent_type"),
                             conf.get("greeting") or "")
 
-    raise HTTPException(status_code=403, detail=_RUNNER_HEADER_DESC)
+    raise HTTPException(status_code=403, detail=t("webc.invalid_identity"))
 
 
 # uid 模式会话 id 随机后缀（_s + 至少 8 位 hex）：确定性派生的会话 id 可由 userid
 # 推算，在 uid 模式（userid 不验签）下一律不可寻址（设计 §3.5）
 _UID_SESSION_SUFFIX_RE = re.compile(r"_s[0-9a-f]{8,}$", re.IGNORECASE)
+
+
+def _align_session_profile(identity: "WebCIdentity", session: dict) -> None:
+    """渠道改绑数字员工后对齐存量会话（2026-11-25 CHANNEL_PROFILE_MISMATCH 修复）。
+
+    chat() 提交的 profile_id 取当前渠道配置绑定（identity.subagent_type），而
+    channel_sessions.subagent_id 只在会话创建时写入一次；管理员改绑后两者不等，
+    Runner 授权 _channel_in_tx 严格比对（session.subagent_id != request.profile_id）
+    会永久 403 CHANNEL_PROFILE_MISMATCH——旧页面反复报错无法对话，新会话正常。
+
+    web_c 渠道级绑定语义下配置是接待者的唯一事实源：本会话提交前把 subagent_id
+    迁移为当前绑定（幂等；仅在该会话有消息提交时懒迁移，不批量改写其他会话，
+    未再被使用的旧会话保持原状）。session_id 内嵌的旧 subagent 段无解析消费方
+    （归属校验只用不含 subagent 的 session_prefix），迁移后沿用旧 id 无副作用。
+    """
+    current = identity.subagent_type or ""
+    if (session.get("subagent_id") or "") == current:
+        return
+    from datetime import datetime
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE channel_sessions SET subagent_id = %s, updated_at = %s "
+            "WHERE session_id = %s AND tenant_id = %s",
+            (current, now, session["session_id"], identity.tenant_id),
+        )
+        conn.commit()
+    session["subagent_id"] = current
+    logger.info(
+        f"web_c 渠道改绑跟随：会话 {session['session_id']} subagent_id "
+        f"迁移为当前绑定 '{current or 'main'}'（tenant={identity.tenant_id}）"
+    )
 
 
 def _assert_session_owned(identity: WebCIdentity, session_id: str) -> dict:
@@ -238,12 +310,12 @@ def _assert_session_owned(identity: WebCIdentity, session_id: str) -> dict:
     任何按 userid 确定性派生的会话 id 在该模式下一律拒绝。
     """
     if not session_id or not session_id.startswith(identity.session_prefix):
-        raise HTTPException(status_code=403, detail="会话不存在")
+        raise HTTPException(status_code=403, detail=t("webc.session_not_found"))
     if identity.mode == "uid" and not _UID_SESSION_SUFFIX_RE.search(session_id):
-        raise HTTPException(status_code=403, detail="会话不存在")
+        raise HTTPException(status_code=403, detail=t("webc.session_not_found"))
     session = channel_session_manager.get_session_by_id(session_id)
     if not session or session.get("tenant_id") != identity.tenant_id:
-        raise HTTPException(status_code=404, detail="会话不存在")
+        raise HTTPException(status_code=404, detail=t("webc.session_not_found"))
     return session
 
 
@@ -254,7 +326,7 @@ def _runner_client() -> RunnerServiceClient:
     return RunnerServiceClient(settings.agent_runner)
 
 
-_RUNNER_NOT_FOUND = HTTPException(status_code=404, detail="执行不存在")
+_RUNNER_NOT_FOUND = HTTPException(status_code=404, detail=t("webc.execution_not_found"))
 
 
 async def _get_owned_runner(identity: WebCIdentity, runner_id: str,
@@ -273,148 +345,21 @@ async def _get_owned_runner(identity: WebCIdentity, runner_id: str,
 
 
 # ============== 终态落库（代理层职责，设计 §4.3 步骤 3） ==============
-
-
-def _has_final_message(session_id: str, runner_id: str) -> bool:
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT 1 FROM channel_messages WHERE session_id = %s "
-            "AND metadata->>'runner_id' = %s AND COALESCE(metadata->>'kind', '') = '' LIMIT 1",
-            (session_id, runner_id),
-        )
-        return cursor.fetchone() is not None
-
-
-def _persist_assistant_message(tenant_id: str, session_id: str, runner_id: str,
-                               output: str, attachments: List[dict],
-                               kind: str = "", client_request_id: Optional[str] = None) -> None:
-    """assistant 消息落库（幂等：唯一部分索引 + ON CONFLICT，并发双写原子拦截）。
-
-    direct_reply 类（runner_id 为空）按 client_request_id 判重——同会话多次
-    纠正/重发回复内容各不相同，仅按 (runner_id, kind) 判重会吞掉后续回复。
-    """
-    message_id = f"msg_{uuid.uuid4().hex[:16]}"
-    metadata = {"runner_id": runner_id}
-    if kind:
-        metadata["kind"] = kind
-    if client_request_id:
-        metadata["client_request_id"] = client_request_id
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO channel_messages
-            (message_id, session_id, tenant_id, role, content, message_type, attachments, metadata)
-            VALUES (%s, %s, %s, 'assistant', %s, 'text', %s::jsonb, %s::jsonb)
-            ON CONFLICT DO NOTHING
-            """,
-            (
-                message_id, session_id, tenant_id, output or "",
-                json.dumps(attachments, ensure_ascii=False) if attachments else None,
-                json.dumps(metadata, ensure_ascii=False),
-            ),
-        )
-        inserted = cursor.rowcount > 0
-        if inserted:
-            from datetime import datetime
-
-            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            cursor.execute(
-                "UPDATE channel_sessions SET last_message_at = %s, updated_at = %s "
-                "WHERE session_id = %s",
-                (now, now, session_id),
-            )
-        conn.commit()
-        if not inserted:
-            logger.debug(f"[web_c] 终态消息已存在，跳过重复落库 runner={runner_id}")
-
-
-def _runner_files_to_attachments(row: dict) -> List[dict]:
-    """public snapshot 投影（口径同 runner_agent.py downloadableFiles/images）。"""
-    snapshot = row.get("snapshot") or {}
-    result = row.get("result") or {}
-    attachments: List[dict] = []
-    for item in snapshot.get("downloadableFiles") or []:
-        if isinstance(item, dict) and item.get("file_id"):
-            attachments.append({
-                "type": "file",
-                "file_id": item["file_id"],
-                "name": item.get("name"),
-                "mime_type": item.get("mime_type"),
-                "size": item.get("size"),
-                "download_url": item.get("download_url"),
-            })
-    images = result.get("images") or snapshot.get("images") or []
-    for item in images:
-        if isinstance(item, dict) and item.get("file_id"):
-            attachments.append({
-                "type": "image",
-                "file_id": item["file_id"],
-                "name": item.get("display_name"),
-                "mime_type": item.get("mime_type"),
-                "size": item.get("size_bytes"),
-                "download_url": item.get("download_url"),
-            })
-    return attachments
-
-
-async def _persist_runner_result(identity: WebCIdentity, session_id: str, row: dict) -> None:
-    """终态 assistant 消息落库（completed 幂等落库；失败/取消不落）。"""
-    if row.get("status") != "completed":
-        return
-    runner_id = row.get("runner_id") or ""
-    if not runner_id or await asyncio.to_thread(_has_final_message, session_id, runner_id):
-        return
-    result = row.get("result") or {}
-    output = result.get("output") or ""
-    attachments = _runner_files_to_attachments(row)
-    await asyncio.to_thread(
-        _persist_assistant_message, identity.tenant_id, session_id, runner_id, output, attachments
-    )
-
-
-async def _backfill_terminal_runners(identity: WebCIdentity, session_id: str) -> int:
-    """SSE 断开兜底：会话下未落库的终态 runner 补写检查（设计 §4.3 步骤 3）。"""
-    page = await _runner_client().request(
-        "GET", "/v1/sessions/channel/" + quote(session_id, safe="") + "/runners",
-        authorization=None, channel_source="web_c", channel_user=identity.channel_user_id,
-        params={"source": "web_c", "profile_id": identity.subagent_type or "main",
-                "channel_user_id": identity.channel_user_id, "channel_chat_id": ""})
-    persisted: set = set()
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT metadata->>'runner_id' FROM channel_messages WHERE session_id = %s "
-            "AND metadata->>'runner_id' IS NOT NULL AND COALESCE(metadata->>'kind', '') = ''",
-            (session_id,),
-        )
-        persisted = {row["runner_id"] for row in cursor.fetchall()}
-    count = 0
-    for row in (page.get("runners") or []):
-        if row.get("status") != "completed" or row.get("runner_id") in persisted:
-            continue
-        await _persist_runner_result(identity, session_id, row)
-        count += 1
-    return count
+# 落库/投影/补写实现已收敛到 src/saas/services/web_c_runner_persist.py，
+# 本模块经文件头部别名导入使用（_persist_runner_result / _backfill_session_runners 等）。
 
 
 def _waiting_text(row: dict) -> str:
     """提问等待的渠道文本化口径（web_c 归入 single 渠道组，设计 §4.3 步骤 4）。"""
-    wait = _clarification_wait((row.get("snapshot") or {}).get("waiting")) or {}
-    if wait.get("kind") != "clarification":
-        return ""
-    form = wait.get("form")
-    if isinstance(form, dict) and form.get("questions") and wait.get("wait_id"):
-        return ask_render.render_single_message(form, ask_render.source_segment_limit("web_c"))
-    return wait.get("question") or ""
+    return _clarification_question(row)[0]
 
 
-# ============== SSE 透传（事件流在 terminal+settled 时由上游关闭） ==============
+# ============== SSE 透传（事件流在 terminal+settled 或观察寿命上限 120s 时由上游关闭，
+# 非终态断流依赖前端凭 cursor 重连续传） ==============
 
 
 class WebCEventResponse(ObserverResponse):
-    """Runner events SSE 薄代理；上游流结束后触发代理层终态落库（幂等）。"""
+    """Runner events SSE 薄代理；连接收尾时触发代理层终态落库（幂等）。"""
 
     def __init__(self, response, client, admission, finalize=None):
         super().__init__(admission)
@@ -426,13 +371,18 @@ class WebCEventResponse(ObserverResponse):
             if len(chunk) > FRAME_BYTES:
                 return
             await send(chunk)
+
+    async def close(self):
+        # finalize 放在 close 而不是 pump：基类 __call__ 的 cleanup 整体被
+        # asyncio.shield 保护，客户端提前断开（如前端观察到 terminal 后主动
+        # 断流）或上游异常取消 pump 时同样走到 close，保证终态落库不依赖
+        # 访客保持连接。finalize 内部对 HTTPException 静默，其余异常仅记日志
+        # （落库还有扫描器与 messages 拉取补写兜底）。
         if self._finalize is not None:
             try:
                 await self._finalize()
             except Exception:
-                logger.opt(exception=True).warning("[web_c] SSE 终态落库失败（messages 拉取兜底补写）")
-
-    async def close(self):
+                logger.opt(exception=True).warning("[web_c] SSE 终态落库失败（扫描器与拉取补写兜底）")
         await close_event_transport(self.response, self.client)
 
 
@@ -498,11 +448,15 @@ def _create_extra_session_sync(identity: WebCIdentity, user_id: str) -> dict:
 
     session_id 须满足归属前缀 {tenant}_web_c_{uid}_（_assert_session_owned 校验），
     以 _s{12hex} 随机后缀与默认会话区分；uid 模式（仅 userid 链接）依赖该随机
-    后缀保证会话 id 不可由 userid 推算（48bit 熵，设计 §3.5）。channel_chat_id
-    用唯一 token 使 get_or_create_session 默认查找（按 chat_id 为空过滤）与缓存
-    key 均不冲突。
+    后缀保证会话 id 不可由 userid 推算（48bit 熵，设计 §3.5）。
+
+    channel_chat_id 恒为 NULL：Runner 侧 _channel_in_tx 把请求 chat_id 与
+    channel_sessions.channel_chat_id 严格比对（web_c 代理对 Runner 的 submit/
+    快照/SSE/cancel 调用全程 channel_chat_id=None，2026-11-19 聊易生产
+    CHANNEL_ACTOR_FORBIDDEN 事故），额外会话与默认会话的区分改用 metadata
+    extra_session 标记（get_or_create_session 默认查找按该标记排除），
+    不得再把唯一 token 写进 channel_chat_id 列。
     """
-    token = f"n_{uuid.uuid4().hex[:12]}"
     session_id = (
         f"{identity.tenant_id}_web_c_{identity.channel_user_id}_"
         f"{identity.subagent_type or ''}_s{uuid.uuid4().hex[:12]}"
@@ -512,10 +466,10 @@ def _create_extra_session_sync(identity: WebCIdentity, user_id: str) -> dict:
         channel_type="web_c",
         channel_user_id=identity.channel_user_id,
         tenant_id=identity.tenant_id,
-        channel_chat_id=token,
+        channel_chat_id=None,
         user_info={"user_id": user_id, "name": identity.display_name or ""},
         subagent_id=identity.subagent_type or "",
-        metadata={"channel_config_id": identity.config_id},
+        metadata={"channel_config_id": identity.config_id, "extra_session": "1"},
     )
 
 
@@ -564,16 +518,15 @@ async def bootstrap(tenant_id: str, config_id: str, request: Request):
     limiters = _get_limiters(config_id, conf)
     if not limiters["bootstrap"].is_allowed(f"{config_id}:{identity.channel_user_id}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "请求过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.rate_limited"), "code": "RATE_LIMITED"})
     from src.saas.services.agent_name_resolver import resolve_agent_names
 
     # uid 模式（设计 §3.5）：userid 不验签，只登记归属不派生默认会话；
-    # 最近会话摘要与历史入口在服务端强制置空（开关只挡 UI 不挡 API）
+    # 最近会话摘要在服务端强制置空（开关只挡 UI 不挡 API）
     if identity.mode == "uid":
         await _ensure_web_c_user(identity)
         await asyncio.to_thread(_backfill_session_channel_config, identity)
         recent = []
-        show_history = False
     else:
         _, sessions = await _ensure_user_and_session(identity)
         recent = await asyncio.to_thread(
@@ -581,7 +534,9 @@ async def bootstrap(tenant_id: str, config_id: str, request: Request):
             "web_c", None, identity.tenant_id, None, None, identity.channel_user_id, 10,
         )
         recent.sort(key=lambda x: x.get("updated_at") or x.get("created_at") or "", reverse=True)
-        show_history = bool(conf.get("show_history", False))
+    # 历史会话入口仅签名链接（ext）模式开放：uid 不验签无跨访问历史；anon 模式
+    # 强制关闭（2026-11-19 与渠道配置弹框禁用置灰同口径，开关只挡 UI 不挡 API）
+    show_history = bool(conf.get("show_history", False)) and identity.mode == "ext"
     subagent = None
     if identity.subagent_type:
         names = resolve_agent_names(tenant_id, [identity.subagent_type])
@@ -589,14 +544,24 @@ async def bootstrap(tenant_id: str, config_id: str, request: Request):
             "agent_id": identity.subagent_type,
             "name": names.get(identity.subagent_type, identity.subagent_type),
         }
+    # 解析后的语言回显（设计 §3.2 作用域 B）：前端无 ?lang= 时按此同步 UI 语言
+    from src.core.i18n import get_locale as _get_locale
+
     return {
         "success": True,
-        "greeting": identity.greeting or "您好，我是本公司的智能助手，有什么可以帮您？",
+        "locale": _get_locale(),
+        "greeting": identity.greeting or t("webc.default_greeting"),
         # 附件上传开关（渠道 config，默认 False：隐藏附件按钮 + 服务端拒绝上传）
         "allow_attachment": bool(conf.get("allow_attachment", False)),
         # 历史会话入口开关（渠道 config，默认 False：不显示右上角「历史会话」按钮；
-        # uid 模式服务端强制 False，见 §3.5）
+        # 仅 ext 模式生效，uid/anon 服务端强制 False，见 §3.5）
         "show_history": show_history,
+        # 页面标题（渠道 config，缺省空串：C 端保持系统默认标题不覆盖）
+        "title": str(conf.get("title") or "").strip(),
+        # 副标题（渠道 config，缺省空串：C 端兜底显示「智能助手」）
+        "subtitle": str(conf.get("subtitle") or "").strip(),
+        # 自定义 Logo（渠道 config，data URL；空串：C 端使用系统默认图标）
+        "logo": str(conf.get("logo") or "").strip(),
         "identity": {
             "mode": identity.mode,
             "channel_user_id": identity.channel_user_id,
@@ -621,6 +586,7 @@ class WebCChatRequest(BaseModel):
     attachments: List[dict] = Field(default_factory=list, max_length=10, description="上传 ref 数组")
     session_id: str = Field(default="", max_length=200, description="续聊目标会话（空=默认会话）")
     new_session: bool = Field(default=False, description="开新会话（首条消息时惰性创建）")
+    client_id: str = Field(default="", max_length=128, description="客户端标签页标识（跨端观测用，旧客户端可不传）")
 
     class Config:
         extra = "forbid"
@@ -629,7 +595,7 @@ class WebCChatRequest(BaseModel):
 @router.post("/{tenant_id}/{config_id}/chat")
 @_guard
 async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: Request):
-    """提交消息：验签 -> 限流 -> 积分拦截 -> 落用户消息 -> submit 受理 -> 返回 runner_id。"""
+    """提交消息：验签 -> 限流 -> 积分拦截 -> submit 受理（忙时 FIFO 排队）-> 按需落用户消息 -> 返回 runner_id。"""
     identity = _resolve_identity(request, tenant_id, config_id)
     cfg, conf = _load_web_c_config(tenant_id, config_id)
     if not _CLIENT_REQUEST_ID_RE.match(body.client_request_id):
@@ -640,10 +606,10 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
     uid_key = f"{config_id}:{identity.channel_user_id}"
     if not limiters["chat_uid"].is_allowed(uid_key):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "发送过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.chat_rate_limited"), "code": "RATE_LIMITED"})
     if not limiters["chat_ip"].is_allowed(f"{config_id}:{_client_ip(request)}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "当前网络请求过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.ip_rate_limited"), "code": "RATE_LIMITED"})
 
     credit = check_tenant_credit_blocked(tenant_id)
     if credit is not None:
@@ -653,9 +619,9 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
     refs = _validate_attachment_refs(body.attachments)
     # 附件开关（渠道 config，默认关）：未开启时拒绝带附件的消息（前端按钮已隐藏，此处兜底）
     if refs and not conf.get("allow_attachment", False):
-        raise HTTPException(status_code=403, detail="该渠道未开放附件发送")
+        raise HTTPException(status_code=403, detail=t("webc.attachments_disabled"))
     if not text and not refs:
-        raise HTTPException(status_code=422, detail="消息内容不能为空")
+        raise HTTPException(status_code=422, detail=t("webc.empty_message"))
 
     user_id = await _ensure_web_c_user(identity)
     # 会话解析：显式 session_id 续聊（归属校验）> new_session 惰性建新会话 > 默认会话
@@ -670,23 +636,32 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
         _, session = await _ensure_user_and_session(identity)
     session_id = session["session_id"]
 
-    # 用户消息落库（幂等）；附件元数据不含内容，Runner 侧按 file_id 租户域解析。
+    # 渠道改绑跟随：管理员改绑数字员工后，存量会话提交前先对齐 subagent_id，
+    # 否则 Runner 授权按旧值严格比对会永久 403 CHANNEL_PROFILE_MISMATCH
+    await asyncio.to_thread(_align_session_profile, identity, session)
+
     # 纯附件消息与 agent 输入同文案，保证历史渲染与执行输入一致。
-    user_content = text or "（见附件）"
+    user_content = text or t("webc.attachment_note")
     att_meta = [
         {"type": r.get("type") or "file", "file_id": r["file_id"], "name": r.get("name"),
          "mime_type": r.get("mime_type"), "size": r.get("size")}
         for r in refs
     ]
-    await asyncio.to_thread(
-        _add_user_message, session_id, tenant_id, user_content, att_meta, body.client_request_id)
 
     agent = ChannelRunnerAgent(
         source="web_c", session_id=session_id, channel_user_id=identity.channel_user_id,
         channel_chat_id=None, profile_id=identity.subagent_type or "main",
-        config_id=config_id, tenant_id=tenant_id)
+        config_id=config_id, tenant_id=tenant_id, client_id=body.client_id.strip() or None)
     outcome = await agent.submit(user_input=user_content, attachments=refs,
-                                 client_request_id=body.client_request_id)
+                                 client_request_id=body.client_request_id, queue_on_busy=True)
+
+    # 非排队提交（空闲新轮 / 追问回复 / 直接回复）立即落库用户消息；
+    # 排队提交（同会话有在途执行）延迟到 Runner finalize 事务中与回复按序原子落库，
+    # 避免出现 [user1, user2, assistant1] 的轮次错位污染下一轮上下文与聊天展示。
+    is_queued = bool(getattr(outcome, "queued", False))
+    if outcome.direct_response is not None or not is_queued:
+        await asyncio.to_thread(
+            _add_user_message, session_id, tenant_id, user_content, att_meta, body.client_request_id)
 
     # 纠正提示 / 重发分段等直接回复：不进入轮询，代理层直接落库并回显
     if outcome.direct_response is not None:
@@ -696,18 +671,24 @@ async def chat(tenant_id: str, config_id: str, body: WebCChatRequest, request: R
                 _persist_assistant_message, tenant_id, session_id, "", reply, [],
                 "direct_reply", body.client_request_id)
         return {"success": True, "session_id": session_id, "runner_id": None,
-                "status": "completed", "direct_reply": reply}
+                "status": "completed", "direct_reply": reply, "queued": False}
 
     row = outcome.row
     runner_id = row.get("runner_id")
     response = {"success": True, "session_id": session_id, "runner_id": runner_id,
-                "status": row.get("status"), "direct_reply": None}
+                "status": row.get("status"), "direct_reply": None,
+                "queued": is_queued}
     if row.get("status") == "waiting":
-        question = _waiting_text(row)
+        question, wait_id = _clarification_question(row)
+        # 追问回复受理后，runner 行快照可能仍是 control 消费前的陈旧 waiting
+        # （wait_id 与刚应答的相同）。此时不能把旧反问当新等待回给前端，
+        # 否则前端会误判停车并停止观察，恢复后的新一轮反问将无人接收。
+        if question and wait_id and wait_id == outcome.reply_wait_id:
+            return response
         if question:
             await asyncio.to_thread(
-                _persist_assistant_message, tenant_id, session_id, runner_id,
-                question, [], "clarification")
+                _persist_clarification_message, tenant_id, session_id,
+                runner_id, question, wait_id)
         response["waiting_text"] = question
     return response
 
@@ -720,9 +701,67 @@ async def get_runner(tenant_id: str, config_id: str, runner_id: str, request: Re
     row = await _get_owned_runner(identity, runner_id)
     waiting = _waiting_text(row)
     if waiting:
+        # 中途 ask_user 反问落库（幂等 by wait_id）：SSE 对 waiting 不关闭，
+        # 终态落库覆盖不到，C 端轮询本端点时补写，保证接待页与历史可见
+        session_id = ((row.get("session") or {}).get("session_id")) or ""
+        _, wait_id = _clarification_question(row)
+        await asyncio.to_thread(
+            _persist_clarification_message, tenant_id, session_id,
+            runner_id, waiting, wait_id)
         row = dict(row)
         row["waiting_text"] = waiting
     return {"success": True, "runner": row}
+
+
+@router.get("/{tenant_id}/{config_id}/sessions/{session_id}/active-runner")
+@_guard
+async def get_session_active_runner(tenant_id: str, config_id: str, session_id: str, request: Request):
+    """会话当前活跃/排队执行查询（刷新/重进/跨端切回后前端恢复观察用）。
+
+    返回可接管的活跃及排队 runner（running/finalizing/queued），按先后顺序排列；
+    waiting 不返回——反问已落历史消息，回复走新消息 reply 通道，接管反而挡住输入框。
+    归属校验：本端 DB 会话归属 + Runner 侧渠道身份过滤双重约束。
+    """
+    identity = _resolve_identity(request, tenant_id, config_id)
+    session = _assert_session_owned(identity, session_id)
+    profile_id = session.get("subagent_id") or identity.subagent_type or "main"
+    page = await _runner_client().request(
+        "GET", "/v1/sessions/channel/" + quote(session_id, safe="") + "/runners",
+        authorization=None, channel_source="web_c", channel_user=identity.channel_user_id,
+        params={
+            "source": "web_c",
+            "profile_id": profile_id,
+            "channel_user_id": identity.channel_user_id,
+        })
+    running_items = [
+        row for row in reversed(page.get("active_runners") or [])
+        if row.get("status") in ("running", "finalizing")
+    ]
+    seen_ids = {row.get("runner_id") for row in running_items if row.get("runner_id")}
+    queued_items = [
+        row for row in reversed(page.get("runners") or [])
+        if row.get("status") == "queued" and row.get("runner_id") not in seen_ids
+    ]
+    ordered = running_items + queued_items
+    summary = [
+        {
+            "runner_id": row.get("runner_id"),
+            "status": row.get("status"),
+            "client_id": row.get("client_id"),
+            "text": ((row.get("snapshot") or {}).get("input") or {}).get("text") or "",
+        }
+        for row in ordered
+        if row.get("runner_id")
+    ]
+    if summary:
+        primary = summary[0]
+        return {
+            "success": True,
+            "runner_id": primary["runner_id"],
+            "status": primary["status"],
+            "active_runners": summary,
+        }
+    return {"success": True, "runner_id": None, "status": None, "active_runners": []}
 
 
 @router.get("/{tenant_id}/{config_id}/runners/{runner_id}/events")
@@ -750,7 +789,12 @@ async def runner_events(tenant_id: str, config_id: str, runner_id: str, request:
         async def finalize():
             try:
                 row = await _get_owned_runner(identity, runner_id, client)
-                await _persist_runner_result(identity, row["session"]["session_id"], row)
+                # persist_runner_result 是同步 DB 函数，必须 to_thread 包裹；
+                # 直接 await 其返回值 None 会抛 TypeError（agent2 2026-11-25
+                # tr_runner_bc18 事故：SSE 收尾落库 100% 失败，全靠扫描器兜底）
+                await asyncio.to_thread(
+                    _persist_runner_result,
+                    identity.tenant_id, row["session"]["session_id"], row)
             except HTTPException:
                 pass
 
@@ -812,7 +856,7 @@ async def session_messages(tenant_id: str, config_id: str, session_id: str, requ
     identity = _resolve_identity(request, tenant_id, config_id)
     _assert_session_owned(identity, session_id)
     try:
-        await _backfill_terminal_runners(identity, session_id)
+        await _backfill_session_runners(identity.tenant_id, session_id)
     except Exception:
         logger.opt(exception=True).warning(f"[web_c] 终态补写检查失败 session={session_id[:40]}")
     result = await asyncio.to_thread(
@@ -830,10 +874,10 @@ def _validate_attachment_refs(attachments: List[dict]) -> List[dict]:
     refs = []
     for item in attachments or []:
         if not isinstance(item, dict):
-            raise HTTPException(status_code=422, detail="附件格式无效")
+            raise HTTPException(status_code=422, detail=t("webc.attachment_invalid"))
         file_id = str(item.get("file_id") or "")
         if not re.match(r"^file_[0-9a-f]{12}$", file_id):
-            raise HTTPException(status_code=422, detail="附件 file_id 无效")
+            raise HTTPException(status_code=422, detail=t("webc.attachment_invalid_file_id"))
         name = str(item.get("name") or file_id)[:512]
         refs.append({
             "file_id": file_id,
@@ -848,7 +892,7 @@ def _validate_attachment_refs(attachments: List[dict]) -> List[dict]:
 def _sanitize_filename(name: str) -> str:
     """文件名清洗：去路径分隔符与控制字符，保留可读名（落盘名另用 file_id）。"""
     cleaned = re.sub(r"[\\/\x00-\x1f<>:\"|?*]", "_", str(name or "")).strip("._ ")
-    return (cleaned or "附件")[:200]
+    return (cleaned or t("webc.default_attachment_name"))[:200]
 
 
 _MIME_BY_EXT = {
@@ -872,9 +916,9 @@ def _save_upload_sync(tenant_id: str, user_id: Optional[str], channel_user_id: s
 
     ext = os.path.splitext(filename)[1].lower()
     if ext not in _UPLOAD_ALLOWED_EXTS:
-        raise HTTPException(status_code=422, detail="不支持的文件类型")
+        raise HTTPException(status_code=422, detail=t("webc.unsupported_file_type"))
     if len(content) > _UPLOAD_MAX_BYTES:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     file_id = f"file_{uuid.uuid4().hex[:12]}"
     # 落盘 basename == file_id（Runner 侧 resolve_scoped_uploaded_file 磁盘兜底
@@ -917,16 +961,16 @@ async def upload_file(tenant_id: str, config_id: str, request: Request,
     _, conf = _load_web_c_config(tenant_id, config_id)
     # 附件开关（渠道 config，默认关）：未开启时拒绝上传（前端按钮已隐藏，此处兜底）
     if not conf.get("allow_attachment", False):
-        raise HTTPException(status_code=403, detail="该渠道未开放附件上传")
+        raise HTTPException(status_code=403, detail=t("webc.upload_disabled"))
     limiters = _get_limiters(config_id, conf)
     if not limiters["upload"].is_allowed(f"{config_id}:{identity.channel_user_id}"):
         return JSONResponse(status_code=429, content={
-            "success": False, "error": "上传过于频繁，请稍后再试", "code": "RATE_LIMITED"})
+            "success": False, "error": t("webc.upload_rate_limited"), "code": "RATE_LIMITED"})
 
     # Content-Length 早拒：避免 20MB 超限文件先全量读入内存再判（边界 +1MB 容忍分片开销）
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > _UPLOAD_MAX_BYTES + 1024 * 1024:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     filename = _sanitize_filename(file.filename or "")
     if not os.path.splitext(filename)[1]:
@@ -934,7 +978,7 @@ async def upload_file(tenant_id: str, config_id: str, request: Request,
 
     content = await file.read()
     if len(content) > _UPLOAD_MAX_BYTES:
-        raise HTTPException(status_code=422, detail="文件过大，最大支持 20MB")
+        raise HTTPException(status_code=422, detail=t("webc.file_too_large"))
 
     user_id, _ = await _ensure_user_and_session(identity)
     ref = await asyncio.to_thread(

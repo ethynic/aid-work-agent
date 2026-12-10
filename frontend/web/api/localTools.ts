@@ -25,10 +25,13 @@ export interface LocalToolDevice {
   name: string | null
   platform: string | null
   runtime_version: string | null
+  runtime_product_version?: string
   capabilities?: Record<string, any> | null
   selected: boolean
   status: string | null
   online: boolean
+  /** 设备 Runtime 是否支持实时画面；旧服务端没有该字段（视为不支持），listDevices 会补齐为布尔值 */
+  screen_stream?: boolean
   last_seen_at: string | null
   created_at: string | null
 }
@@ -81,7 +84,11 @@ export async function listDevices(): Promise<LocalToolDevice[]> {
     headers: { ...getAuthHeader() }
   })
   const body = await ensureSuccess(res, '查询设备列表失败，请稍后重试')
-  return body.devices || []
+  // screen_stream 是新增字段：旧服务端不返回，缺省按不支持处理
+  return (body.devices || []).map((device: Record<string, any>) => ({
+    ...device,
+    screen_stream: device?.screen_stream === true,
+  }))
 }
 
 export type XiaohongshuAction = 'login' | 'open'
@@ -163,4 +170,33 @@ export async function revokeDevice(deviceId: string): Promise<void> {
     headers: { ...getAuthHeader() }
   })
   await ensureSuccess(res, '解绑设备失败，请稍后重试')
+}
+
+export interface WeixinSummaryRun {
+  id: string
+  state: string
+  business_date: string
+  target_name?: string
+  summary?: string | null
+  message_count?: number
+  partial?: boolean
+  error_code?: string
+}
+
+export async function createWeixinSummary(targetName: string, deviceId: string, signal: AbortSignal): Promise<WeixinSummaryRun> {
+  const res = await fetch(`${API_BASE}/weixin-summary/runs`, {
+    method: 'POST',
+    headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_name: targetName, device_id: deviceId, confirmed: true }),
+    signal,
+  })
+  return ensureSuccess(res, '提交微信总结失败，请稍后重试')
+}
+
+export async function getWeixinSummary(id: string, signal: AbortSignal): Promise<WeixinSummaryRun> {
+  const res = await fetch(`${API_BASE}/weixin-summary/runs/${encodeURIComponent(id)}`, {
+    headers: { ...getAuthHeader() },
+    signal,
+  })
+  return ensureSuccess(res, '查看微信总结失败，请稍后刷新')
 }

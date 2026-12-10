@@ -9,14 +9,14 @@ from src.core.cache_utils import invalidate_tenant_cache
 from src.db.client_binding_db import ClientUsageLogDB
 from src.db.database import get_db_connection
 from src.local_tools import repository
-from src.local_tools.wecom_send_status import RECEIPT_ID, SendStatusScopeError, original_scope, valid_invocation_id
+from src.wecom_conversation.wecom_send_status import RECEIPT_ID, SendStatusScopeError, original_scope, valid_invocation_id
 
 from .adapters import decode_locator
 from .service import ConversationServiceError
 
-SEND_TOOL = 'wecom_message_send'
-SEND_KIND = repository.WECOM_SCHEDULED_SEND
-READ_TOOL = 'wecom_send_status'
+from .operations import RECONCILE, RECONCILIATION_KIND, SEND_TEXT, enqueue_in_tx, invocation_role
+
+SEND_KIND = 'wecom_scheduled_send'
 DEFAULT_PRICE = Decimal('0.50')
 CENT = Decimal('0.01')
 # The stable-session metadata and local database checks, pre-Enter driver
@@ -75,15 +75,21 @@ def _send_binding(execution_id):
     return {'version': 1, 'execution_id': execution_id}
 
 
+def _matches_binding(invocation, expected):
+    reference = invocation.get('business_ref') or {}
+    return {key: value for key, value in reference.items()
+            if key not in {'operation_role', 'plugin_manifest_digest'}} == expected
+
+
 def _bound_send(execution, invocation):
     return (str(execution['invocation_id']) == str(invocation['id'])
             and execution['tenant_id'] == invocation['tenant_id']
             and execution['user_id'] == invocation['user_id']
             and str(execution['device_id']) == str(invocation['device_id'])
-            and invocation['tool_name'] == SEND_TOOL and invocation['provider_key'] == 'wecom'
+            and invocation_role(invocation) == SEND_TEXT and invocation['provider_key'] == 'wecom'
             and invocation['business_kind'] == SEND_KIND
             and invocation['session_id'] == _invocation_session(execution['id'])
-            and invocation['business_ref'] == _send_binding(execution['id'])
+            and _matches_binding(invocation, _send_binding(execution['id']))
             and invocation['arguments_json'] == {'session': execution['session'], 'text': execution['text']})
 
 
@@ -192,15 +198,15 @@ def invocation_in_tx(cursor, row, *, read=False):
     session_id = _invocation_session(row['id'])
     if read:
         scope = original_scope(cursor, tenant_id, user_id, session_id, str(row['invocation_id']), device_id=device_id)
-        tool, kind = READ_TOOL, READ_TOOL
+        role, kind = RECONCILE, RECONCILIATION_KIND
         arguments = {'receipt_id': scope['receipt_id']}
         binding = {'version': 1, 'send_invocation_id': str(row['invocation_id'])}
     else:
-        tool, kind = SEND_TOOL, SEND_KIND
+        role, kind = SEND_TEXT, SEND_KIND
         arguments = {'session': row['session'], 'text': row['text']}
         binding = _send_binding(row['id'])
-    return repository.create_invocation_in_tx(
-        cursor, tenant_id, user_id, device_id, tool, arguments, session_id, provider_key='wecom',
+    return enqueue_in_tx(
+        cursor, tenant_id, user_id, device_id, role, arguments, session_id,
         business_kind=kind, business_ref=binding, dedupe_key=session_id, verify_binding=True)
 
 
@@ -231,6 +237,12 @@ def _stopped_with_uncertain_effect(payload, session):
             and data.get('receipt_invalidation_failed', False) is False
             and data.get('sent_verification') == {'method': 'skipped', 'result': 'unverified'}
             and isinstance(data.get('localdb_verification'), list))
+
+
+def confirms_late_send(invocation, *, success, effect, data):
+    return (success is True and effect == 'applied' and isinstance(data, dict)
+            and data.get('verification') == 'local-record'
+            and data.get('session') == (invocation.get('arguments_json') or {}).get('session'))
 
 
 def settle_execution(tenant_id, execution_id):
@@ -294,10 +306,10 @@ def _reconciled_in_tx(cursor, row):
         return False
     read = repository.observed_invocation(read)
     data = _result_data(read)
-    valid = (read['state'] == 'succeeded' and read['effect'] == 'none' and read['tool_name'] == READ_TOOL
-            and read['provider_key'] == 'wecom' and read['business_kind'] == READ_TOOL
+    valid = (read['state'] == 'succeeded' and read['effect'] == 'none' and invocation_role(read) == RECONCILE
+            and read['provider_key'] == 'wecom' and read['business_kind'] == RECONCILIATION_KIND
             and str(read['device_id']) == str(row['device_id']) and read['session_id'] == _invocation_session(row['id'])
-            and read['business_ref'] == {'version': 1, 'send_invocation_id': str(row['invocation_id'])}
+            and _matches_binding(read, {'version': 1, 'send_invocation_id': str(row['invocation_id'])})
             and data.get('send_status') == 'confirmed' and bool(data.get('receipt_id'))
             and read['arguments_json'] == {'receipt_id': data['receipt_id']})
     if not valid:
@@ -318,8 +330,13 @@ def _bill(tenant_id, execution_id):
             return
         price = row['unit_price']
         if price > 0:
+            cursor.execute('SELECT tool_name FROM local_tool_invocations WHERE tenant_id=%s AND id=%s',
+                           (tenant_id, row['invocation_id']))
+            invocation = cursor.fetchone()
+            if invocation is None:
+                raise RuntimeError('定时发送缺少原始计费调用')
             balance = ClientUsageLogDB.insert_tool_usage_row(
-                cursor, tenant_id=tenant_id, tool_name=SEND_TOOL, credit_cost=price,
+                cursor, tenant_id=tenant_id, tool_name=invocation['tool_name'], credit_cost=price,
                 invocation_id=str(row['invocation_id']), device_id=str(row['device_id']),
                 session_id=_invocation_session(execution_id), user_id=row['user_id'])
             if balance is None:

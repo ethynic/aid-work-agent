@@ -322,7 +322,7 @@ class UserDB:
             user_id: 用户ID
             **kwargs: 可更新字段，支持 username, avatar_url, gender, role, tenant_id, status
         """
-        allowed_fields = ["username", "avatar_url", "gender", "role", "tenant_id", "source", "nickname", "wx_openid", "wx_unionid", "phone", "status"]
+        allowed_fields = ["username", "avatar_url", "gender", "role", "tenant_id", "source", "nickname", "wx_openid", "wx_unionid", "phone", "status", "locale"]
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
 
         if not updates:
@@ -368,6 +368,43 @@ class UserDB:
 
     # 别名方法，保持向后兼容
     update = update_info
+
+    @staticmethod
+    def reset_password(user_id: str, password_hash: str) -> bool:
+        """管理员重置密码：写入新哈希并置 must_change_password=TRUE，强制用户首登改密
+
+        注意：update_info 的 allowed_fields 刻意不含 password_hash/must_change_password，
+        密码变更只能走本方法与 change_password，避免泛化更新入口绕过强制改密语义。
+        """
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            # get_current_timestamp() 返回 SQL 关键字 CURRENT_TIMESTAMP，只能内插进 SQL，
+            # 不能作为参数值传 %s（会被引号包成字面量，timestamp 解析失败）
+            cursor.execute(
+                f"UPDATE users SET password_hash = %s, must_change_password = TRUE, updated_at = {get_current_timestamp()} WHERE user_id = %s",
+                (password_hash, user_id),
+            )
+            conn.commit()
+            result = cursor.rowcount > 0
+            if result:
+                invalidate_user_cache(user_id)
+            return result
+
+    @staticmethod
+    def change_password(user_id: str, password_hash: str) -> bool:
+        """用户本人改密：写入新哈希并清除 must_change_password 标志"""
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            # 同上：CURRENT_TIMESTAMP 须内插进 SQL，不可作参数值
+            cursor.execute(
+                f"UPDATE users SET password_hash = %s, must_change_password = FALSE, updated_at = {get_current_timestamp()} WHERE user_id = %s",
+                (password_hash, user_id),
+            )
+            conn.commit()
+            result = cursor.rowcount > 0
+            if result:
+                invalidate_user_cache(user_id)
+            return result
 
     @staticmethod
     def list_users(page: int = 1, page_size: int = 20, tenant_id: str = None,
@@ -494,6 +531,7 @@ class UserDB:
         referral_end_date: str = None,
         keyword: str = None,
         group_by_subagent: bool = False,
+        group_by_session: bool = False,
         channel_config_id: str = None,
         channel_config_fallback_id: str = None,
         page: int = 1,
@@ -518,6 +556,9 @@ class UserDB:
             keyword: 组合搜索词（可选，办公软件会话页用）：用户名/昵称 OR 智能体名称/ID
             group_by_subagent: 按用户 × 渠道 × 智能体拆分组合（可选，办公软件会话页用），
                 返回行带 subagent_id 字段
+            group_by_session: 按用户 × 会话拆分组合（可选，官网接待页 web_c 用），
+                每条渠道会话一行，返回行带 session_id 字段；uid 模式每次进入
+                即新会话，按用户折叠会掩盖历史会话（2026-11-19 测试反馈）
             channel_config_id: 渠道配置归属筛选（可选，官网接待页 web_c 渠道下拉）：
                 只返回在该渠道有归属会话（channel_sessions.metadata.channel_config_id）的用户
             channel_config_fallback_id: 存量无归属会话的兜底渠道 config_id（可选，通常传租户
@@ -535,7 +576,20 @@ class UserDB:
             {"users": [...], "total": int, "page": int, "page_size": int}
         """
         offset = (page - 1) * page_size
-        if group_by_subagent:
+        if group_by_session:
+            # 官网接待页：按「用户 × 会话」拆分组合（first/last 即该会话起止时间）
+            cs_subquery = """
+                SELECT user_id,
+                       channel_type,
+                       session_id,
+                       '' AS channel_chat_id,
+                       MIN(created_at) AS first_session_at,
+                       MAX(updated_at) AS last_session_at
+                FROM channel_sessions
+                WHERE user_id IS NOT NULL
+                GROUP BY user_id, channel_type, session_id
+            """
+        elif group_by_subagent:
             # 办公软件会话页：按「用户 × 渠道 × 智能体」拆分组合
             # channel_chat_id 占位列：外层 SELECT/条件固定引用该列，拆智能体时不按客服账号拆分
             cs_subquery = """
@@ -683,6 +737,7 @@ class UserDB:
                 SELECT u.user_id, u.username, u.nickname, u.avatar_url, u.source, u.tenant_id, u.created_at,
                        cs.channel_type,
                        {'cs.subagent_id,' if group_by_subagent else ''}
+                       {'cs.session_id,' if group_by_session else ''}
                        cs.channel_chat_id,
                        cs.first_session_at,
                        cs.last_session_at,

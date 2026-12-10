@@ -8,25 +8,25 @@
 """
 
 import asyncio
-import base64
-import binascii
 import json
 import uuid as _uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from src.api.auth import get_current_user
+from src.config.settings import settings
 from src.db.client_binding_db import ClientUsageLogDB
 from src.db.models import UserDB
 from src.desktop_automation import audit, payload_resolver
 from src.desktop_automation.adapters import AdapterNotFoundError
 from src.desktop_automation.constants import BUSINESS_KIND_DESKTOP_AUTOMATION, OPERATION_PROTOCOL_V2
-from src.local_tools import catalog, operation_result, pairing, permits, repository
+from src.local_tools import catalog, operation_result, pairing, permits, repository, screen_stream, weixin_friends, weixin_summary, weixin_tracking, weixin_tracking_schedule, weixin_visual
 from src.local_tools.models import (
+    ClaimRequest,
     HeartbeatRequest,
     OperationResultRequest,
     PairRequest,
@@ -37,10 +37,13 @@ from src.local_tools.models import (
     StartedRequest,
     WriteAuthorizeRequest,
 )
+from src.local_tools.plugin_manifests import PLUGIN_PHASE, client_capabilities
 from src.local_tools.pricing import RESUME_RECOGNITION_TOOL_NAME, resume_recognition_price
+from src.local_tools.runtime_releases import ReleaseUnavailable, artifact_headers, is_release_version, load_release_scope
 from src.services import recruiting_match_service, resume_vl_service
 from src.services.boss_visual_service import BossVisualRequestBody, RuntimeVisualCaller, diagnose_visual
 from src.saas.db.tenant_db import TenantDB
+from src.saas.services.credit_gate import check_tenant_credit_blocked
 from src.local_tools.security import generate_claim_token, sha256_hex
 from src.local_tools.device_policy import device_ready_error
 from src.local_tools.service import LocalInvocationService
@@ -55,18 +58,6 @@ ONLINE_THRESHOLD_SECONDS = 30  # last_seen_at 距今 ≤30s 视为在线
 PROGRESS_MESSAGE_MAX_LEN = 500
 
 
-class WecomCalibrationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    image: str
-
-
-_WECOM_CALIBRATION_PROMPT = (
-    '只定位企业微信右侧聊天区顶部标题第一个字中心，以及底部大块文本输入框中心。'
-    '返回单个 JSON 对象，字段 divider_x、title_x、title_y、input_x、input_y 均为相对完整截图左上角的整数像素坐标。'
-    'divider_x 是左侧列表与右侧聊天区分界线。看不清时返回 {"error":"point_not_found"}。不要返回文字内容。'
-)
-
-
 def _http_error(status_code: int, error: str, exc: Optional[Exception] = None) -> HTTPException:
     """统一错误响应：{error, debug(sanitize 后)}"""
     detail: Dict[str, Any] = {"error": error}
@@ -75,22 +66,18 @@ def _http_error(status_code: int, error: str, exc: Optional[Exception] = None) -
     return HTTPException(status_code=status_code, detail=detail)
 
 
-_wecom_log_tasks: set = set()
+_result_callback_tasks: set = set()
 
 
-def _spawn_wecom_log_callback(row: Dict[str, Any]) -> None:
-    """企微旁路日志回调的 fire-and-forget 派发（保持强引用防 GC；回调自身不抛出）。"""
-    async def _run():
-        from src.wecom_conversation import logsink
-        await logsink.on_result_accepted(dict(row))
-
+def _spawn_result_callback(row: Dict[str, Any], callback) -> None:
+    """Dispatch an application subscriber after the accepted result is persisted."""
     try:
-        task = asyncio.create_task(_run())
-        _wecom_log_tasks.add(task)
-        task.add_done_callback(_wecom_log_tasks.discard)
+        task = asyncio.create_task(callback(dict(row)))
+        _result_callback_tasks.add(task)
+        task.add_done_callback(_result_callback_tasks.discard)
     except Exception as error:
-        logger.warning(f"后端日志：企微旁路日志回调派发失败 invocation={row.get('id')} "
-                       f"error={type(error).__name__}")
+        logger.warning('本地工具结果回调派发失败 invocation={} error={}', row.get('id'), type(error).__name__)
+
 
 
 async def _current_user_and_tenant(request: Request) -> tuple:
@@ -119,26 +106,6 @@ def _iso(value: Any) -> Optional[str]:
     return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
 
 
-def _device_parallel_tools(capabilities_json: Any) -> Dict[str, List[str]]:
-    """设备心跳上报的并行工具映射（契约 2.20）：{provider_key: [tool,...]}。
-
-    只做最小形态归一（防止异常上报形态让 jsonb 过滤在 SQL 端抛 500）：非 dict 或
-    值非字符串列表的键丢弃；结果为空时调用方匹配不到任何并行作业。
-    """
-    if not isinstance(capabilities_json, dict):
-        return {}
-    raw = capabilities_json.get("parallel_tools")
-    if not isinstance(raw, dict):
-        return {}
-    tools_map: Dict[str, List[str]] = {}
-    for key, tools in raw.items():
-        if isinstance(key, str) and isinstance(tools, list):
-            names = [tool for tool in tools if isinstance(tool, str)]
-            if names:
-                tools_map[key] = names
-    return tools_map
-
-
 def _valid_uuid(value: str) -> bool:
     """路径参数 UUID 形态预检：非法形态直接按 404 处理（P2-6），避免 DB 端 DataError 500"""
     try:
@@ -149,6 +116,220 @@ def _valid_uuid(value: str) -> bool:
 
 
 # ==================== Web 用户 API ====================
+
+
+@router.post("/weixin-summary/runs")
+async def create_weixin_summary_run(body: weixin_summary.CreateRun, request: Request):
+    user, tenant_id = await _current_user_and_tenant(request)
+    if not body.confirmed or not body.target_name.strip():
+        raise _http_error(400, '请输入完整群名并确认本次总结用途')
+    credit = await asyncio.to_thread(check_tenant_credit_blocked, tenant_id)
+    if credit is not None:
+        raise HTTPException(status_code=credit.status_code, detail={
+            'error': '积分余额已耗尽，无法生成今日总结', 'code': 'NO_CREDIT',
+        })
+    try:
+        return await asyncio.to_thread(
+            weixin_summary.create_run, tenant_id, user['user_id'], str(body.device_id), body.target_name,
+        )
+    except weixin_summary.RunUnavailable as error:
+        code = str(error)
+        message = {
+            'DEVICE_NOT_SELECTED': '运行设备已变化，请刷新页面或到本地工具重新选择设备',
+            'DEVICE_OFFLINE': '选定的 Runtime 当前离线',
+            'WEIXIN_SUMMARY_PLUGIN_UNAVAILABLE': '选定设备未启用支持今日总结的签名微信插件',
+        }[code]
+        raise HTTPException(status_code=409, detail={'error': message, 'code': code}) from None
+    except repository.DeviceOperationUnresolved:
+        raise _http_error(409, '选定设备当前有待核对的操作') from None
+
+
+@router.get("/weixin-summary/runs/{run_id}")
+async def get_weixin_summary_run(run_id: str, request: Request):
+    user, tenant_id = await _current_user_and_tenant(request)
+    if not _valid_uuid(run_id):
+        raise _http_error(404, '微信总结任务不存在')
+    result = await asyncio.to_thread(weixin_summary.get_run, run_id, tenant_id, user['user_id'])
+    if result is None:
+        raise _http_error(404, '微信总结任务不存在')
+    return result
+
+
+@router.post("/runtime/weixin-summary")
+async def runtime_weixin_summary(request: Request):
+    auth = request.headers.get('Authorization', '')
+    grant = auth[7:] if auth.startswith('Bearer ') else ''
+    if len(grant) != 43 or not all(char.isascii() and (char.isalnum() or char in '-_') for char in grant):
+        raise _http_error(401, '微信总结授权无效')
+    upload = await weixin_summary.read_upload(request)
+    if upload is None:
+        raise _http_error(400, '微信总结请求格式无效')
+    for_range = isinstance(upload, weixin_summary.RangeUpload)
+    if for_range:
+        run = await asyncio.to_thread(
+            weixin_summary.consume_range_grant, upload.tenant_id, upload.start_at, upload.end_at, sha256_hex(grant),
+        )
+    else:
+        run = await asyncio.to_thread(
+            weixin_summary.consume_grant, upload.tenant_id, upload.business_date, sha256_hex(grant),
+        )
+    if not run:
+        raise _http_error(403, '微信总结授权已失效')
+    credit = await asyncio.to_thread(check_tenant_credit_blocked, upload.tenant_id)
+    if credit is not None:
+        return credit
+    summary = await weixin_summary.summarize(
+        upload.messages, upload.tenant_id, run['user_id'], **({'for_range': True} if for_range else {}),
+    )
+    if summary is None:
+        raise _http_error(502, '微信总结生成失败')
+    return {'summary': summary}
+
+
+
+_WEIXIN_TRACKING_ERRORS = {
+    'BATCH_NOT_FOUND': (404, '微信总结批次不存在'),
+    'GROUP_NOT_FOUND': (404, '找不到所选跟踪群'),
+    'SCHEDULE_NOT_FOUND': (404, '定时总结不存在'),
+    'GROUP_DUPLICATE': (409, '已保存同名跟踪群'),
+    'GROUP_NOT_RETRYABLE': (409, '仅可重试本次执行中失败的群聊'),
+    'INVALID_RANGE': (400, '请选择最近 168 小时内的非空时间段'),
+    'DEVICE_NOT_SELECTED': (409, '运行设备已变化或解绑，请核对本地工具中的设备'),
+    'DEVICE_OFFLINE': (409, '运行设备当前离线'),
+    'WEIXIN_RANGE_PLUGIN_UNAVAILABLE': (409, '运行设备未启用支持时间段总结的签名微信插件'),
+    'NO_CREDIT': (403, '积分余额已耗尽，无法生成微信总结'),
+    'RULE_UNAVAILABLE': (409, '这条群机器人规则已停用或未配置总结适用的终态事件'),
+}
+
+
+async def _weixin_tracking_call(request, operation, *args):
+    user, tenant_id = await _current_user_and_tenant(request)
+    try:
+        return await asyncio.to_thread(operation, tenant_id, user['user_id'], *args)
+    except weixin_tracking.Unavailable as error:
+        code = str(error)
+        status, message = _WEIXIN_TRACKING_ERRORS[code]
+        raise HTTPException(status_code=status, detail={'error': message, 'code': code}) from None
+    except repository.DeviceOperationUnresolved:
+        raise HTTPException(status_code=409, detail={
+            'error': '运行设备当前有待核对的操作', 'code': 'DEVICE_OPERATION_UNRESOLVED',
+        }) from None
+
+
+@router.get('/weixin-agent/groups')
+async def list_weixin_groups(request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.groups)
+
+
+@router.post('/weixin-agent/groups')
+async def add_weixin_group(body: weixin_tracking.GroupName, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.save_group, body.name)
+
+
+@router.put('/weixin-agent/groups/{group_id}')
+async def update_weixin_group(group_id: _uuid.UUID, body: weixin_tracking.GroupName, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.save_group, body.name, str(group_id))
+
+
+@router.delete('/weixin-agent/groups/{group_id}', status_code=204, response_class=Response)
+async def remove_weixin_group(group_id: _uuid.UUID, request: Request):
+    await _weixin_tracking_call(request, weixin_tracking.remove_group, str(group_id))
+    return Response(status_code=204)
+
+
+@router.post('/weixin-agent/batches')
+async def start_weixin_batch(body: weixin_tracking.BatchRequest, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.create_batch, body)
+
+
+@router.get('/weixin-agent/batches')
+async def list_weixin_batches(request: Request, group_id: _uuid.UUID | None = None, offset: int = Query(0, ge=0)):
+    return await _weixin_tracking_call(request, weixin_tracking.list_batches, str(group_id) if group_id else None, offset)
+
+
+@router.get('/weixin-agent/batches/{batch_id}')
+async def get_weixin_batch(batch_id: _uuid.UUID, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.get_batch, str(batch_id))
+
+
+@router.post('/weixin-agent/batches/{batch_id}/retry/{group_id}')
+async def retry_weixin_group(batch_id: _uuid.UUID, group_id: _uuid.UUID, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking.retry_group, str(batch_id), str(group_id))
+
+
+@router.get('/weixin-agent/schedules')
+async def list_weixin_schedules(request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking_schedule.list_schedules)
+
+
+@router.get('/weixin-agent/notification-rules')
+async def list_weixin_notification_rules(request: Request):
+    _, tenant_id = await _current_user_and_tenant(request)
+    return await asyncio.to_thread(weixin_tracking_schedule.rules, tenant_id)
+
+
+@router.post('/weixin-agent/schedules')
+async def create_weixin_schedule(body: weixin_tracking_schedule.Definition, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking_schedule.save_schedule, body)
+
+
+@router.put('/weixin-agent/schedules/{schedule_id}')
+async def update_weixin_schedule(schedule_id: _uuid.UUID, body: weixin_tracking_schedule.Definition, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking_schedule.save_schedule, body, str(schedule_id))
+
+
+@router.patch('/weixin-agent/schedules/{schedule_id}')
+async def change_weixin_schedule_state(schedule_id: _uuid.UUID, body: weixin_tracking_schedule.ScheduleState, request: Request):
+    return await _weixin_tracking_call(request, weixin_tracking_schedule.set_paused, str(schedule_id), body.paused)
+
+
+_WEIXIN_FRIEND_ERRORS = {
+    'INVALID_FILE': (400, '请上传有效的 XLSX 或 UTF-8 CSV 文件。'),
+    'FILE_TOO_LARGE': (400, '文件过大，请使用小于 2 MB 的清单。'),
+    'MISSING_HEADER': (400, '清单缺少「手机号或微信号」列。'),
+    'DUPLICATE_HEADER': (400, '清单含重复列名，请保留一列同名字段。'),
+    'EMPTY_FILE': (400, '清单没有联系人。'),
+    'TOO_MANY_CONTACTS': (400, f'每份清单最多 {weixin_friends.MAX_ROWS} 位联系人。'),
+    'INVALID_VERIFICATION': (400, '验证语应为不超过 60 字的单行文字。'),
+    'WEIXIN_FRIEND_PLUGIN_UNAVAILABLE': (409, '运行设备未启用支持好友申请的签名微信插件。'),
+    'FRIEND_BATCH_NOT_FOUND': (404, '好友申请批次不存在。'),
+    'NO_CREDIT': (403, '积分余额已耗尽，无法提交好友申请。'),
+}
+
+
+async def _weixin_friends_call(request, operation, *args):
+    user, tenant_id = await _current_user_and_tenant(request)
+    try:
+        return await asyncio.to_thread(operation, tenant_id, user['user_id'], *args)
+    except weixin_friends.Unavailable as error:
+        code = str(error)
+        status, message = (_WEIXIN_FRIEND_ERRORS.get(code) or _WEIXIN_TRACKING_ERRORS[code])
+        raise HTTPException(status_code=status, detail={'error': message, 'code': code}) from None
+    except repository.DeviceOperationUnresolved:
+        raise HTTPException(status_code=409, detail={
+            'error': '运行设备当前有待核对的操作', 'code': 'DEVICE_OPERATION_UNRESOLVED',
+        }) from None
+
+
+@router.post('/weixin-agent/friends/preview')
+async def preview_weixin_friends(request: Request, file: UploadFile):
+    content = await file.read(weixin_friends.MAX_FILE_BYTES + 1)
+    return await _weixin_friends_call(request, weixin_friends.preview, file.filename or '', content)
+
+
+@router.post('/weixin-agent/friends/batches')
+async def start_weixin_friend_batch(body: weixin_friends.BatchRequest, request: Request):
+    return await _weixin_friends_call(request, weixin_friends.create_batch, body)
+
+
+@router.get('/weixin-agent/friends/batches')
+async def list_weixin_friend_batches(request: Request, offset: int = Query(0, ge=0)):
+    return await _weixin_friends_call(request, weixin_friends.list_batches, offset)
+
+
+@router.get('/weixin-agent/friends/batches/{batch_id}')
+async def get_weixin_friend_batch(batch_id: _uuid.UUID, request: Request):
+    return await _weixin_friends_call(request, weixin_friends.get_batch, str(batch_id))
 
 
 @router.post("/pairing-tickets")
@@ -172,24 +353,30 @@ async def list_devices(request: Request):
     try:
         devices = await asyncio.to_thread(repository.list_devices, tenant_id, user["user_id"])
         now = datetime.now()
+        screen_stream_enabled = settings.screen_stream.enabled
         items = []
         for d in devices:
             last_seen = d.get("last_seen_at")
             online = bool(last_seen and (now - last_seen).total_seconds() <= ONLINE_THRESHOLD_SECONDS)
-            items.append(
-                {
-                    "device_id": str(d["id"]),
-                    "name": d.get("name"),
-                    "platform": d.get("platform"),
-                    "runtime_version": d.get("runtime_version"),
-                    # 设计 §0：不向 Web 暴露原始 capability payload（设备 token/CLI 路径同理不下发）
-                    "selected": bool(d.get("selected")),
-                    "status": d.get("status"),
-                    "online": online,
-                    "last_seen_at": _iso(last_seen),
-                    "created_at": _iso(d.get("created_at")),
-                }
-            )
+            capabilities = d.get("capabilities_json")
+            product_version = capabilities.get("runtime_product_version") if isinstance(capabilities, dict) else None
+            item = {
+                "device_id": str(d["id"]),
+                "name": d.get("name"),
+                "platform": d.get("platform"),
+                "runtime_version": d.get("runtime_version"),
+                # 设计 §0：不向 Web 暴露原始 capability payload（设备 token/CLI 路径同理不下发）
+                "selected": bool(d.get("selected")),
+                "status": d.get("status"),
+                "online": online,
+                "last_seen_at": _iso(last_seen),
+                "created_at": _iso(d.get("created_at")),
+                # 契约 2.25：只下发「是否支持实时画面」的结论，同样不暴露原始能力内容
+                "screen_stream": screen_stream_enabled and screen_stream.supports_screen_stream(capabilities),
+            }
+            if is_release_version(product_version):
+                item["runtime_product_version"] = product_version
+            items.append(item)
         return {"success": True, "devices": items}
     except Exception as e:
         logger.opt(exception=True).error(f"后端日志：查询设备列表失败: {e}")
@@ -355,7 +542,139 @@ async def revoke_device(device_id: str, request: Request):
         raise _http_error(500, "撤销设备失败，请稍后重试", e)
 
 
+# ---- 实时画面（设计 runtime-screen-stream-design.md 第 5 节，契约 2.25）----
+# 画面走 WebRTC 点对点，服务端只做鉴权、记录会话、转交建连信令。轮询接口不打 info 日志；
+# 信令内容不解析、不写日志。
+
+SCREEN_NOTICE_TIMEOUT_SECONDS = 0.5  # 心跳里查画面会话通知的时限
+
+
+def _screen_stream_http_error(error: screen_stream.ScreenStreamError) -> HTTPException:
+    return HTTPException(status_code=error.status, detail={"error": error.message, "code": error.code, "debug": ""})
+
+
+def _require_screen_stream() -> None:
+    """功能开关：未启用时六个接口一律 503"""
+    if not settings.screen_stream.enabled:
+        raise _screen_stream_http_error(screen_stream.ScreenStreamError("SCREEN_STREAM_DISABLED"))
+
+
+async def _screen_stream_call(operation, *args, **kwargs):
+    """同步的画面会话函数放到线程里执行，类型化错误转成带 code 的 HTTP 错误"""
+    try:
+        return await asyncio.to_thread(operation, *args, **kwargs)
+    except screen_stream.ScreenStreamError as error:
+        raise _screen_stream_http_error(error) from None
+
+
+async def _screen_stream_viewer(request: Request) -> tuple:
+    """网页侧画面接口的公共入口：先登录态，再看功能开关（占用闸在它之前的中间件 ScreenStreamGateMiddleware 里）"""
+    user, tenant_id = await _current_user_and_tenant(request)
+    _require_screen_stream()
+    return user, tenant_id
+
+
+def _check_screen_session_path(device_id: str, session_id: str) -> None:
+    """路径里的设备与会话编号形态预检：非法按 404，避免 DB 端 DataError 500"""
+    if not (_valid_uuid(device_id) and _valid_uuid(session_id)):
+        raise _screen_stream_http_error(screen_stream.ScreenStreamError("SCREEN_SESSION_NOT_FOUND"))
+
+
+async def _load_screen_session(scope, session_id, *, viewer, after_seq):
+    """读取会话：不存在或无权访问一律 404，不区分是哪一种"""
+    result = await _screen_stream_call(
+        screen_stream.load_session, scope, session_id,
+        viewer=viewer, after_seq=after_seq, device_offline_seconds=ONLINE_THRESHOLD_SECONDS,
+    )
+    if result is None:
+        raise _screen_stream_http_error(screen_stream.ScreenStreamError("SCREEN_SESSION_NOT_FOUND"))
+    return {"success": True, **result}
+
+
+async def _append_screen_signal(scope, session_id, direction, signal_type, payload):
+    """追加一条信令：不存在或无权访问一律 404"""
+    result = await _screen_stream_call(
+        screen_stream.append_signal, scope, session_id, direction, signal_type, payload,
+        device_offline_seconds=ONLINE_THRESHOLD_SECONDS,
+    )
+    if result is None:
+        raise _screen_stream_http_error(screen_stream.ScreenStreamError("SCREEN_SESSION_NOT_FOUND"))
+    return result
+
+
+@router.post("/devices/{device_id}/screen-sessions")
+async def create_device_screen_session(device_id: str, request: Request):
+    """创建实时画面会话：同一设备同一时间只允许一个未结束会话"""
+    user, tenant_id = await _screen_stream_viewer(request)
+    if not _valid_uuid(device_id):
+        raise _screen_stream_http_error(screen_stream.ScreenStreamError("DEVICE_NOT_FOUND"))
+    session = await _screen_stream_call(
+        screen_stream.create_session, tenant_id, user["user_id"], device_id,
+        device_offline_seconds=ONLINE_THRESHOLD_SECONDS,
+    )
+    return {"success": True, "session": {**session, "stun_urls": list(settings.screen_stream.stun_urls)}}
+
+
+@router.get("/devices/{device_id}/screen-sessions/{session_id}")
+async def get_device_screen_session(request: Request, device_id: str, session_id: str,
+                                    after_seq: int = Query(0, ge=0)):
+    """网页轮询：会话状态和 Runtime 发来的、序号大于 after_seq 的信令"""
+    user, tenant_id = await _screen_stream_viewer(request)
+    _check_screen_session_path(device_id, session_id)
+    return await _load_screen_session(
+        screen_stream.viewer_scope(tenant_id, user["user_id"], device_id), session_id,
+        viewer=True, after_seq=after_seq,
+    )
+
+
+@router.post("/devices/{device_id}/screen-sessions/{session_id}/signals")
+async def append_device_screen_session_signal(request: Request, device_id: str, session_id: str,
+                                              body: screen_stream.ViewerSignalRequest):
+    """追加一条网页信令（start / answer / candidate / end）"""
+    user, tenant_id = await _screen_stream_viewer(request)
+    _check_screen_session_path(device_id, session_id)
+    result = await _append_screen_signal(
+        screen_stream.viewer_scope(tenant_id, user["user_id"], device_id), session_id,
+        screen_stream.DIR_WEB, body.type, body.payload.model_dump(exclude_unset=True),
+    )
+    return {"success": True, "seq": result["seq"]}
+
+
+@router.post("/devices/{device_id}/screen-sessions/{session_id}/end")
+async def end_device_screen_session(request: Request, device_id: str, session_id: str,
+                                    body: screen_stream.ViewerEndRequest = Body(default=screen_stream.ViewerEndRequest())):
+    """网页结束会话（幂等），结束原因固定记 viewer_closed；请求体里的 reason 原样忽略"""
+    user, tenant_id = await _screen_stream_viewer(request)
+    _check_screen_session_path(device_id, session_id)
+    result = await _append_screen_signal(
+        screen_stream.viewer_scope(tenant_id, user["user_id"], device_id), session_id,
+        screen_stream.DIR_WEB, "end", {},
+    )
+    return {"success": True, "session": result["session"]}
+
+
 # ==================== Runtime API ====================
+
+
+@router.get("/runtime/releases/{channel}/index")
+def runtime_release_index(channel: str, device: Dict = Depends(_require_device)):
+    """Serve the original signed envelope for this active device's publication scope."""
+    try:
+        _, envelope, _ = load_release_scope(settings.runtime_releases, channel, str(device["tenant_id"]), str(device["id"]))
+    except ReleaseUnavailable:
+        raise _http_error(404, "当前设备没有可用的更新索引") from None
+    return Response(json.dumps(envelope, separators=(",", ":")), media_type="application/json",
+                    headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/runtime/releases/{channel}/artifacts/{artifact_id}")
+def runtime_release_artifact(channel: str, artifact_id: str, device: Dict = Depends(_require_device)):
+    """Authorize each download or Range retry before Nginx reads the immutable bytes."""
+    try:
+        headers = artifact_headers(settings.runtime_releases, channel, str(device["tenant_id"]), str(device["id"]), artifact_id)
+    except ReleaseUnavailable:
+        raise _http_error(404, "当前设备没有可用的安装包") from None
+    return Response(headers=headers)
 
 
 @router.post("/runtime/pair")
@@ -438,26 +757,99 @@ async def runtime_heartbeat(body: HeartbeatRequest, device: Dict = Depends(_requ
             body.runtime_version,
             body.capabilities,
             body.manifest_digest,
+            tenant_id=device["tenant_id"],
+            plugin_manifests=body.plugin_manifests,
+            plugin_trust_roots=settings.agent_runner.plugin_trust_roots,
         )
         if not row:
             raise _http_error(404, "设备不存在")
-        return {
+        response = {
             "success": True,
             "selected": bool(row.get("selected")),
             "server_time": datetime.now().isoformat(),
             # 契约 2.20 支持协商：服务端实现 parallel_only 领取即恒回 True；
             # 旧客户端忽略该字段，新版 Runtime 读到后才发送 parallel_only
             "parallel_claim": True,
+            **({'missing_plugin_manifests': row['missing_plugin_manifests']}
+               if row.get('missing_plugin_manifests') else {}),
         }
     except HTTPException:
         raise
     except Exception as e:
         logger.opt(exception=True).error(f"后端日志：设备心跳失败 device={device['id']}: {e}")
         raise _http_error(500, "心跳失败，请稍后重试", e)
+    # 画面会话通知放在上面的 try/except 之外：设备更新成功就一定返回成功，
+    # 画面查询自己出错或超时只告警，不会被外层 except 变成 500（设计 4.4）。
+    # 查不查会话按这次心跳生效的能力体判断，取法与上面 touch_device_seen 存库时相同：
+    # 上报的能力体归一化后非空就用它，否则用设备已保存的
+    await _attach_screen_session_notice(
+        response, str(device["id"]), client_capabilities(body.capabilities) or device.get("capabilities_json"))
+    return response
+
+
+async def _attach_screen_session_notice(response: Dict[str, Any], device_id: str, capabilities: Any) -> None:
+    """设备更新成功后单独查画面会话通知（契约 2.25），写进心跳响应。
+
+    capabilities 是这次心跳生效的能力体。不支持画面的设备不可能有画面会话（创建会话时就被拒绝）：
+    不为它查会话，也就不拿占用闸的名额、不建画面连接；响应里照常带 screen_stream 标记。
+    传画面期间每次心跳都带当前会话，这就是 Runtime 的续期；查询拿不到结果时响应里不带
+    screen_session，只表示这一次不续期。日志里只出现设备编号，不出现信令内容。
+    """
+    if not settings.screen_stream.enabled:
+        return
+    response["screen_stream"] = {"version": screen_stream.PROTOCOL_VERSION}
+    if not screen_stream.supports_screen_stream(capabilities):
+        return
+    try:
+        notice = await asyncio.wait_for(
+            asyncio.to_thread(screen_stream.heartbeat_notice, device_id,
+                              device_offline_seconds=ONLINE_THRESHOLD_SECONDS),
+            timeout=SCREEN_NOTICE_TIMEOUT_SECONDS,
+        )
+    except screen_stream.ScreenStreamError:
+        # 画面请求同时借走的连接到了上限（占用闸已满），心跳里的画面查询让出了：这次不带会话通知，
+        # 只记一条不带堆栈的告警，不算失败。这是 heartbeat_notice 唯一会抛的类型化错误
+        logger.warning(f"后端日志：画面繁忙，本次心跳不带会话通知 device={device_id}")
+    except Exception as error:
+        # 两种超时都只记一条不带堆栈的告警：应用层等到 0.5 秒放弃（asyncio.TimeoutError），或者
+        # 数据库在库里的等待上限到点、取消了语句（连接已归还）。其余异常才带堆栈记为失败。
+        if isinstance(error, asyncio.TimeoutError) or screen_stream.is_database_timeout(error):
+            logger.warning(f"后端日志：画面会话查询超时 device={device_id}")
+        else:
+            logger.opt(exception=True).warning(f"后端日志：画面会话查询失败 device={device_id}")
+    else:
+        if notice:
+            response["screen_session"] = notice
+
+
+@router.post("/runtime/screen/session")
+async def get_runtime_screen_session(body: screen_stream.RuntimeSessionRequest,
+                                      device: Dict = Depends(_require_device)):
+    """Runtime 取会话：状态和网页发来的、序号大于 after_seq 的信令"""
+    _require_screen_stream()
+    result = await _load_screen_session(
+        screen_stream.runtime_scope(device["tenant_id"], str(device["id"])), str(body.session_id),
+        viewer=False, after_seq=body.after_seq,
+    )
+    result["session"]["stun_urls"] = list(settings.screen_stream.stun_urls)
+    return result
+
+
+@router.post("/runtime/screen/signal")
+async def append_runtime_screen_signal(body: screen_stream.RuntimeSignalRequest,
+                                        device: Dict = Depends(_require_device)):
+    """Runtime 追加一条信令（prepared / offer / candidate / status / end）"""
+    _require_screen_stream()
+    result = await _append_screen_signal(
+        screen_stream.runtime_scope(device["tenant_id"], str(device["id"])), str(body.session_id),
+        screen_stream.DIR_RT, body.type, body.payload.model_dump(exclude_unset=True),
+    )
+    return {"success": True, "seq": result["seq"]}
 
 
 @router.post("/runtime/claim")
-async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dict = Depends(_require_device)):
+async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dict = Depends(_require_device),
+                        body: Optional[ClaimRequest] = None):
     """长轮询领取 invocation（claim_token 明文仅此一次返回）。
     超时返回 {"success": true, "invocation": null}（200，简化客户端）。
 
@@ -483,8 +875,9 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
     provider_keys = catalog.get_provider_keys_for_device(device.get("capabilities_json"))
     parallel_tools: Optional[Dict[str, List[str]]] = None
     if parallel_only:
-        parallel_tools = _device_parallel_tools(device.get("capabilities_json"))
+        parallel_tools = catalog.parallel_tools_for_device(device.get("capabilities_json"))
     wait = max(0, min(wait, CLAIM_MAX_WAIT))
+    plugin_digests = (body.plugin_manifest_digests if body else None) or {}
 
     try:
         # 顺带清理租约过期的 claimed/running（MVP 无后台任务）
@@ -502,14 +895,21 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
                 provider_keys,
                 parallel_only=parallel_only,
                 parallel_tools=parallel_tools,
+                **({"plugin_manifest_digests": plugin_digests} if plugin_digests else {}),
             )
             if invocation:
                 # 校验 tool_name 在该 invocation Provider（行 provider_key 优先）批准的
                 # tools 内；声明设备以 declared_tools 分流（含并行领取路径）
                 row_provider_key = invocation.get("provider_key")
                 invocation_provider = row_provider_key or default_provider_key
+                ref = (invocation.get('business_ref') or {}) if invocation.get('business_kind') == 'agent_runner' else {}
+                is_plugin = (ref.get('branch') == PLUGIN_PHASE
+                             or invocation.get('business_kind') in catalog.WEIXIN_SIGNED_KINDS
+                             or bool((invocation.get('business_ref') or {}).get('plugin_manifest_digest')))
+                capabilities = (invocation.get('device_capabilities') if is_plugin
+                                else device.get('capabilities_json'))
                 if not catalog.is_tool_allowed_for_device(
-                    device.get("capabilities_json"), row_provider_key,
+                    capabilities, row_provider_key,
                     invocation["tool_name"], default_provider_key,
                 ):
                     logger.warning(
@@ -524,14 +924,14 @@ async def runtime_claim(wait: int = 20, parallel_only: bool = False, device: Dic
                         False,
                         "TOOL_NOT_ALLOWED",
                         "工具不在设备 Provider 批准清单内",
+                        **({"effect": "none"} if invocation.get('business_kind') == catalog.WEIXIN_FRIEND_BATCH_KIND else {}),
                     )
                 else:
                     logger.info(
                         f"后端日志：invocation {invocation['id']} 被设备 {device_id} 领取 "
                         f"tool={invocation['tool_name']} provider={invocation_provider}"
                     )
-                    receipt_version = catalog.execution_receipt_version(
-                        device.get("capabilities_json"), invocation)
+                    receipt_version = catalog.execution_receipt_version(capabilities, invocation)
                     return {
                         "success": True,
                         "invocation_id": str(invocation["id"]),
@@ -632,16 +1032,17 @@ async def runtime_result(
         )
         if not row:
             raise _http_error(404, "invocation 不存在或 claim token 不匹配")
-        # 企微旁路日志（设计 §3.1）：原结果已接受并持久化之后的尽力异步回调，
+        # 原结果已接受并持久化之后的尽力异步回调，
         # 不进入本响应事务、不影响 ACK/Agent 结果/计费；失败允许丢失。
         # 迟到成功（原机制持久 state=unknown + _late_result）复用已有
-        # observed_invocation 可信完成视图纳入旁路登记；原 unknown 事实不改写
-        # （评审二 P1-7）。
-        if row.get("provider_key") == "wecom":
+        # observed_invocation 可信完成视图；原 unknown 事实不改写。
+        from src.local_tools.product_policy import product_policy
+        subscriber = product_policy(row.get('provider_key')).get('result_subscriber')
+        if subscriber:
             from src.local_tools.repository import observed_invocation
             view = observed_invocation(dict(row))
-            if view.get("state") == "succeeded":
-                _spawn_wecom_log_callback(view)
+            if view.get('state') == 'succeeded':
+                _spawn_result_callback(view, subscriber)
         # data_bytes：与客户端「终态已回传 data_bytes=」行比对，定位回传链路丢/裁 data（2026-09-10 排障整改）
         data_bytes = len(json.dumps(body.data).encode("utf-8")) if body.data else 0
         logger.info(
@@ -656,13 +1057,7 @@ async def runtime_result(
         raise _http_error(500, "写入结果失败，请稍后重试", e)
 
 
-@router.post("/runtime/boss/visual-diagnose")
-async def runtime_boss_visual_diagnose(
-    body: BossVisualRequestBody, device: Dict = Depends(_require_device)
-):
-    """复用配对设备身份诊断；新请求按实际用量×20，旧费率和回执保持冻结。"""
-    from fastapi.responses import JSONResponse
-
+async def _active_runtime_owner(device: Dict) -> Dict:
     tenant_id, user_id = device["tenant_id"], device["user_id"]
     tenant, user = await asyncio.gather(
         asyncio.to_thread(TenantDB.get_by_id, tenant_id),
@@ -675,84 +1070,32 @@ async def runtime_boss_visual_diagnose(
     if (not user or user.get("status") != "active"
             or user.get("role") != "platform_admin" and user.get("tenant_id") != tenant_id):
         raise _http_error(403, "设备用户不存在、已停用或不属于当前租户")
-    caller = RuntimeVisualCaller(tenant_id=tenant_id, device_id=str(device["id"]), user_id=user_id)
+    return tenant
+
+
+@router.post("/runtime/boss/visual-diagnose")
+async def runtime_boss_visual_diagnose(
+    body: BossVisualRequestBody, device: Dict = Depends(_require_device)
+):
+    """复用配对设备身份诊断；新请求按实际用量×20，旧费率和回执保持冻结。"""
+    from fastapi.responses import JSONResponse
+
+    await _active_runtime_owner(device)
+    caller = RuntimeVisualCaller(tenant_id=device["tenant_id"], device_id=str(device["id"]), user_id=device["user_id"])
     result = await diagnose_visual(body, caller)
     if result["state"] in {"reserved", "dispatched"}:
         return JSONResponse(result, status_code=202, headers={"Retry-After": "2"})
     return result
 
 
-@router.post("/runtime/wecom/calibrate")
-async def runtime_wecom_calibrate(
-    body: WecomCalibrationRequest, device: Dict = Depends(_require_device)
+@router.post("/runtime/weixin/visual-locate")
+async def runtime_weixin_visual_locate(
+    body: weixin_visual.LocateRequest, device: Dict = Depends(_require_device)
 ):
-    """用已配对设备身份为企微双点标定定位；不接收任意模型或对话。"""
-    prefix = "data:image/png;base64,"
-    if not body.image.startswith(prefix):
-        raise _http_error(400, "标定截图必须是本地 PNG 数据")
-    encoded = body.image[len(prefix):]
-    if len(encoded) > 14_000_000:
-        raise _http_error(413, "标定截图过大")
-    try:
-        screenshot = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        raise _http_error(400, "标定截图不是有效 PNG 数据") from None
-    if not screenshot.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise _http_error(400, "标定截图不是有效 PNG 数据")
-    if len(screenshot) > 10 * 1024 * 1024:
-        raise _http_error(413, "标定截图过大")
-
-    tenant_id, user_id = device["tenant_id"], device["user_id"]
-    tenant, user = await asyncio.gather(
-        asyncio.to_thread(TenantDB.get_by_id, tenant_id),
-        asyncio.to_thread(UserDB.get_by_id, user_id),
-    )
-    if not tenant or tenant.get("status") != "active":
-        raise _http_error(403, "设备租户不存在或已停用")
-    if (not user or user.get("status") != "active"
-            or user.get("role") != "platform_admin" and user.get("tenant_id") != tenant_id):
-        raise _http_error(403, "设备用户不存在、已停用或不属于当前租户")
+    tenant = await _active_runtime_owner(device)
     if float(tenant.get("credit_balance") or 0) <= 0:
         raise _http_error(402, "积分余额不足")
-
-    from src.api.client_routes import _get_model_gateway
-
-    gateway = await asyncio.to_thread(_get_model_gateway, "GLM-5.3-Flash")
-    try:
-        response = await gateway.chat(
-            messages=[
-                {"role": "system", "content": _WECOM_CALIBRATION_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "按截图原像素给出两个中心坐标；不要缩放。"},
-                    {"type": "image_url", "image_url": {"url": body.image}},
-                ]},
-            ],
-            temperature=0,
-            max_tokens=4000,
-            response_format=None,
-            reasoning_effort="max",
-        )
-    except Exception as error:
-        logger.opt(exception=True).error(
-            f"后端日志：企微双点标定模型调用失败 device={device['id']} error={type(error).__name__}"
-        )
-        raise _http_error(502, "企微双点标定模型调用失败") from None
-
-    usage = response.get("usage") or {}
-    model = response.get("model") or gateway.get_model_name()
-    provider = response.get("provider") or gateway.get_provider_name()
-    billing = await asyncio.to_thread(
-        ClientUsageLogDB.record_llm_usage,
-        tenant_id=tenant_id,
-        binding_id="wecom-local-runtime",
-        model=model,
-        provider=provider,
-        usage=usage,
-        stage="wecom-title-coordinate",
-        detail={"device_id": str(device["id"])},
-    )
-    return {"content": response.get("content", ""), "model": model,
-            "provider": provider, "usage": usage, "billing": billing}
+    return await weixin_visual.locate(body, device)
 
 
 @router.post("/runtime/resume/evaluate")

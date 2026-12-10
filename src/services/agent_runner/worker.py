@@ -66,11 +66,11 @@ def _cgroup_memory_limit_bytes():
 def channel_verbose_config(source, request_data, base_config):
     """按来源 + request_data 构造最终 verbose 配置。
 
-    已接入渠道（wecom_kf/feishu/dingtalk/wecom）透传渠道侧冻结的 verbose 配置；
+    已接入渠道（wecom_kf/feishu/dingtalk/wecom/web_c）透传渠道侧冻结的 verbose 配置；
     force_disabled 与全局 base 取或——全局强制关闭时渠道配置不能重新启用。
     其余来源或无 request_data 时保持 base 不变。
     """
-    if source in ('wecom_kf', 'feishu', 'dingtalk', 'wecom') and request_data and request_data.get('verbose_feedback'):
+    if source in ('wecom_kf', 'feishu', 'dingtalk', 'wecom', 'web_c') and request_data and request_data.get('verbose_feedback'):
         from dataclasses import replace
         from src.core.verbose_feedback import VerboseFeedbackConfig
         channel_feedback = VerboseFeedbackConfig(**request_data['verbose_feedback'])
@@ -79,113 +79,20 @@ def channel_verbose_config(source, request_data, base_config):
 
 
 class RuntimeFactory:
-    def __init__(self, resource_directory=None, profiles=None, browser_process=None):
+    def __init__(self, resource_directory=None, profiles=None):
         self.resource_directory = Path(resource_directory or os.environ.get('AGENT_RUNNER_RESOURCE_DIR', 'storage/agent_runner')).resolve()
         self.profiles = profiles or MainProfileCatalog()
-        self.browser_process=browser_process
-        self._completion_scan_at=0.0
-        self._completion_scan_offset=0
 
     def recovery_port(self,connection_factory):
         """Install this application's finite capabilities for the scheduler."""
-        from .browser_recovery import ApplicationToolRecovery
-        return ApplicationToolRecovery(self.browser_process,connection_factory,self.profiles)
+        from .application_tool_recovery import ApplicationToolRecovery
+        return ApplicationToolRecovery(connection_factory,self.profiles)
 
     def source_capabilities(self,config,connection_factory):
         from .application_sources import build_source_capabilities
         return build_source_capabilities(config,connection_factory)
 
-    async def open(self):
-        """Start installed application observers before any task acquisition."""
-        process = self.browser_process
-        if process is not None and process['config'].view_enabled:
-            from .browser_sidecar import BrowserViewSidecar
-            if process.get('sidecar') is not None:
-                raise RuntimeError('BROWSER_VIEW_LISTENER_ALREADY_INSTALLED')
-            process['sidecar'] = BrowserViewSidecar(process)
-            await process['sidecar'].open()
-
-    async def close(self):
-        """Close resources installed by this application composition only."""
-        if self.browser_process is not None:
-            from src.tools.browser.run_manager import close_worker_browser_managers
-            sidecar = self.browser_process.get('sidecar')
-            if sidecar is not None:
-                await sidecar.stop_observations()
-            commands=tuple(self.browser_process.get('human_commands',set()))
-            if commands:
-                _,pending=await asyncio.wait(commands,timeout=35)
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*commands,return_exceptions=True)
-            try:
-                await close_worker_browser_managers(self.browser_process['boot'])
-            finally:
-                if sidecar is not None:
-                    await sidecar.close()
-
-    async def prepare_acquisition(self):
-        """Bounded application observations; no execution task or second queue."""
-        process=self.browser_process
-        if not process or time.monotonic()<self._completion_scan_at:
-            return
-        self._completion_scan_at=time.monotonic()+1.0
-        managers=sorted(process.get('retained_managers',set()),
-            key=lambda manager:getattr(getattr(manager,'execution_owner',None),'record',None).run_id)
-        start=self._completion_scan_offset
-        chosen=managers[start:start+16]
-        self._completion_scan_offset=start+len(chosen) if start+len(chosen)<len(managers) else 0
-        for manager in chosen:
-            owner=getattr(manager,'execution_owner',None)
-            if owner and owner.process_resources is process:
-                await owner.bridge_completions()
-
-    async def after_park(self,row):
-        await self.prepare_acquisition()
-
-    async def request_resource_cancellation(self,attempt):
-        """Application capabilities close only original resources of this claim."""
-        process=self.browser_process
-        if not process:
-            return
-        from .browser_human_repository import BrowserHumanRepository
-        from .contracts import RunnerError
-        from .ownership import LeaseLost
-        from src.tools.browser.owner_port import BrowserOwnerFailure,HumanActionRejected,browser_resource_close_scope
-        for manager in tuple(process.get('retained_managers',set())):
-            owner=getattr(manager,'execution_owner',None)
-            if (not owner or owner.process_resources is not process or owner.worker_boot!=process['boot']
-                    or owner.runner_id!=attempt.runner_id):
-                continue
-            try:
-                repository=BrowserHumanRepository(owner.repository.connection_factory)
-                binding=copy.deepcopy(owner._binding(owner.record.tenant_id,owner.record.run_id))
-                owner_root,owner_state=owner.root,owner.state
-                tenant_id,user_id,run_id=owner.record.tenant_id,owner.record.user_id,owner.record.run_id
-                needed=await asyncio.to_thread(repository.assert_cancel_owner,attempt,binding)
-                if needed:
-                    async def guard(repository=repository,owner=owner,binding=binding,
-                                    owner_root=owner_root,owner_state=owner_state,manager=manager):
-                        if (owner.root is not owner_root or owner.state is not owner_state
-                                or owner.worker_boot!=binding['owner_boot_id']
-                                or owner.browser_epoch!=binding['browser_epoch']
-                                or owner.state.execution_id!=binding['runner_execution_id']
-                                or owner.call_id!=binding['runner_tool_call_id']
-                                or manager.execution_owner is not owner):
-                            raise HumanActionRejected('BROWSER_CANCEL_OWNER_CHANGED')
-                        try:
-                            await asyncio.to_thread(repository.assert_cancel_owner,attempt,binding)
-                        except (RunnerError,LeaseLost) as error:
-                            raise HumanActionRejected('BROWSER_CANCEL_OWNER_CHANGED') from error
-                    with browser_resource_close_scope(guard):
-                        await manager.request_cancel(tenant_id,user_id,run_id)
-            except (RunnerError,LeaseLost,CheckpointFailure,BrowserOwnerFailure,HumanActionRejected):
-                # The existing all-tree cancellation proof preserves unknown
-                # resources/claim. A requested close is never its own proof.
-                continue
-
     async def create(self, row, principal, control):
-        control.browser_process=self.browser_process
         from .runtime.profile import RuntimeResources
         from .runtime.executor import RuntimeExecution
         from .runtime.history_repository import HistoryRepository
@@ -255,6 +162,59 @@ def _automatic_cancel_output(checkpoint):
     return None
 
 
+# 常量已收口 contracts（public_view 白名单透出复用），此处保留别名兼容既有引用
+from .contracts import (
+    SUPERSEDED_BY_OTHER_CLIENT_CANCEL_REASON,
+    SUPERSEDED_CANCEL_REASON,
+    SUPERSEDED_CANCEL_REASONS,
+)
+
+
+def _project_trace_status(runner):
+    """obs_traces 状态还原（设计 runner-interrupt-observability-design.md §2/§6）：
+
+    agent_runners 终态机保持 cancelled 不动，仅观测投影还原执行事实：
+    - cancel_only 收尾来源 interrupted -> 'interrupted'（系统中断，非用户取消）；
+    - cancel_reason in SUPERSEDED_CANCEL_REASONS（新消息/其他端取代在途执行）-> 'superseded'。
+    用户主动停止（无 reason）与 waiting/paused 取消保持 cancelled 不变。
+    """
+    status = runner['status']
+    if status != 'cancelled':
+        return status
+    checkpoint = runner.get('checkpoint') or {}
+    if checkpoint.get('cancel_reason') in SUPERSEDED_CANCEL_REASONS:
+        return 'superseded'
+    if checkpoint.get('cancel_only_from_status') == 'interrupted':
+        return 'interrupted'
+    return status
+
+
+def _sync_projected_trace_semantics(collector, runner, projected_status):
+    """同步修正 trace 的 termination_reason 与 tags，避免与投影后的 status 自相矛盾。
+
+    trace_collector.on_event('cancelled') 会写入 termination_reason='user_cancelled' 与
+    tag='cancelled'；当 runner 实际属于 superseded 或 interrupted 投影时，须同步改写，
+    避免 Trace 详情页出现「状态=被新消息取代，但 termination_reason=user_cancelled」。
+    """
+    if projected_status not in ('superseded', 'interrupted'):
+        return
+    checkpoint = runner.get('checkpoint') or {}
+    if projected_status == 'superseded':
+        reason = checkpoint.get('cancel_reason') or SUPERSEDED_CANCEL_REASON
+        tag_name = 'superseded'
+    else:
+        reason = 'execution_interrupted'
+        tag_name = 'interrupted'
+    metadata = getattr(collector.trace, 'metadata', None)
+    if isinstance(metadata, dict):
+        metadata['termination_reason'] = reason
+    tags = getattr(collector.trace, 'tags', None)
+    if isinstance(tags, list):
+        tags[:] = [t for t in tags if t != 'cancelled']
+        if tag_name not in tags:
+            tags.append(tag_name)
+
+
 def execution_result(state, status=None, error_code=None):
     if state is None:
         return {'status':status or 'failed','output':'','images':[], 'messages':[], 'error_code':error_code}
@@ -310,8 +270,7 @@ class RunnerWorker:
         self.authorizer = authorizer or RunnerAuthorizer(config)
         self.usage = usage_repository or UsageRepository()
         self.finalizer = finalizer or RunnerFinalizer()
-        self.factory = runtime_factory or RuntimeFactory(browser_process={
-            'boot':self.boot_id,'config':getattr(config,'browser_owner',None)})
+        self.factory = runtime_factory or RuntimeFactory()
         source_factory=getattr(self.factory,'source_capabilities',None)
         self.sources=source_factory(config,self.repository.connection_factory) if source_factory is not None else None
         if self.sources is not None:
@@ -337,12 +296,6 @@ class RunnerWorker:
         self._acquisition_turn = 0
         self._memory_limit = None
         self._memory_warn_at = 0.0
-
-    async def _park(self,control,state,status):
-        row=await control.park(state,status)
-        hook=getattr(self.factory,'after_park',None)
-        if hook is not None:
-            await hook(row)
 
     def stop(self):
         self.stopping.set()
@@ -437,9 +390,6 @@ class RunnerWorker:
     async def _await_cancel_completion(self, attempt, control, state=None):
         from .local_recovery import cancellation_ready
         from .cancellation_projection import accept_cancellation_row
-        resource_cancel=getattr(self.factory,'request_resource_cancellation',None)
-        if resource_cancel is not None:
-            await resource_cancel(attempt)
         async def collect(request):
             async with control.lock:
                 facts = await self._cancel_saved_invocations(attempt,request=request,complete_audit=True)
@@ -644,10 +594,10 @@ class RunnerWorker:
                                 await self._preserve_duration(attempt, control)
                                 await asyncio.to_thread(self.executions.interrupt_attempt,attempt)
                                 return
-                            await self._park(control,state,'paused')
+                            await control.park(state,'paused')
                         return
                     if state and state.outcome in {Outcome.WAITING,Outcome.PAUSED} and not control.cancel_requested:
-                        await self._park(control,state,state.outcome.value)
+                        await control.park(state,state.outcome.value)
                         return
                     if state and not control.cancel_requested:
                         from .aggregate_tree import park_unfinished_tree
@@ -657,7 +607,7 @@ class RunnerWorker:
                             await asyncio.to_thread(self.executions.interrupt_attempt,attempt)
                             return
                         if parked:
-                            await self._park(control,state,parked)
+                            await control.park(state,parked)
                             return
                     if control.cancel_requested:
                         if not await self._await_cancel_completion(attempt, control, state):
@@ -750,7 +700,7 @@ class RunnerWorker:
                                             row['status']=='finalizing')
                 await asyncio.to_thread(self._cleanup_completed_resources,row['runner_id'])
                 try:
-                    await asyncio.to_thread(guard.unlink,missing_ok=True)
+                    await asyncio.to_thread(self._cleanup_attempt_guard_files,guard)
                 except OSError as error:
                     logger.opt(exception=True).warning('AgentRunner guard cleanup unavailable')
                 await asyncio.to_thread(self._reclaim_process_memory)
@@ -771,6 +721,20 @@ class RunnerWorker:
             saved = await asyncio.to_thread(self.executions.save_checkpoint, attempt,
                 row['revision'], envelope, row['public_snapshot'])
             control.envelope, control.revision = saved['checkpoint'], saved['revision']
+
+    @staticmethod
+    def _cleanup_attempt_guard_files(guard):
+        # 2026-12-07 事故定版：注册文件（{guard}.child.{uuid}，每个 skill 命令
+        # 一个）与 guard 本体一样延迟到 attempt 收尾统一清理。release_process
+        # 提前删除会让 nohup 后台批处理派生的孙进程 bootstrap 读不到注册内容
+        # → RUNNER_CHILD_BOOTSTRAP_FAILED 写共享 guard → CheckpointFailure
+        # 中断整个 attempt。文件名前缀含 attempt 号，glob 不跨 attempt。
+        for path in guard.parent.glob(guard.name + '*'):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                logger.opt(exception=True).warning(
+                    'AgentRunner guard file cleanup failed path={}', path)
 
     def _cleanup_completed_resources(self, runner_id):
         # Execution finalization and owned-task drain precede resource cleanup.
@@ -876,7 +840,9 @@ class RunnerWorker:
                 # has a distinct ID; the old finally must also avoid projecting
                 # that newer attempt's totals into its stale collector.
                 return
-            collector.trace.status = runner['status']
+            projected_status = _project_trace_status(runner)
+            collector.trace.status = projected_status
+            _sync_projected_trace_semantics(collector, runner, projected_status)
             result = runner.get('result') or {}
             collector.trace.output = result.get('output') or control.snapshot.get('output') or ''
             # 失败终态把 runner result.error_code（如 ITERATION_LIMIT）投影进
@@ -906,9 +872,22 @@ class RunnerWorker:
                 return
             if finalization_retry:
                 from src.core.trace_persist import update_completion
-                update_completion(collector.trace.trace_id,status=runner['status'],output=collector.trace.output,
-                    duration_ms=((runner.get('checkpoint') or {}).get('pending_finalization') or {}).get('duration_ms',0),
-                    error_message=error_code)
+                # 中断/取代投影（2026-11-25 设计 runner-interrupt-observability-design.md §2
+                # + 2026-11-26 superseded 扩展）：obs_traces 照抄 agent_runners 终态会被
+                # 标成「用户取消」误导排查。两类还原（_project_trace_status 统一口径，
+                # 非 finalization_retry 分支的 collector.on_complete 同样受益）：
+                # ① interrupted 行经 cancel_only finalization（渠道收尾）还原为 interrupted，
+                #   error_message CASE 走 ELSE 保留 EXECUTION_INTERRUPTED；
+                # ② 渠道新消息取代在途执行（cancel_reason=superseded_by_new_message）
+                #   还原为 superseded（被新消息取代），用户主动停止（无 reason）不变。
+                projected_tag = projected_status if projected_status in ('superseded', 'interrupted') else None
+                termination_reason = (collector.trace.metadata or {}).get('termination_reason') if projected_tag else None
+                update_completion(
+                    collector.trace.trace_id, status=collector.trace.status, output=collector.trace.output,
+                    duration_ms=((runner.get('checkpoint') or {}).get('pending_finalization') or {}).get('duration_ms', 0),
+                    error_message=error_code,
+                    termination_reason=termination_reason,
+                    projected_tag=projected_tag)
                 return
             envelope = runner.get('checkpoint') or {}
             from src.core.execution_usage import execution_token_usage
@@ -1000,9 +979,6 @@ class RunnerWorker:
                 if close is not None: await close()
 
     async def _acquire_next(self):
-        hook=getattr(self.factory,'prepare_acquisition',None)
-        if hook is not None:
-            await hook()
         if time.monotonic() >= self._cancel_ready_scan_at:
             from .local_recovery import release_ready_cancellations
             self._cancel_scan_after = await asyncio.to_thread(release_ready_cancellations,
@@ -1055,9 +1031,6 @@ class RunnerWorker:
             if not interrupted_candidate(row):
                 continue
             try:
-                affinity=getattr(self.tool_recovery,'affinity',None)
-                if affinity is not None and not await affinity(row):
-                    continue
                 prepared_source=await self.sources.prepare_execution(row) if self.sources is not None else None
                 prepared=await asyncio.to_thread(RecoveryCoordinator(self.authorizer,self.factory.profiles,
                     tool_recovery=self.tool_recovery,attachment_resolver=self.factory.attachments,
@@ -1084,9 +1057,6 @@ class RunnerWorker:
         self._recovery_scan_after=candidates[-1]['queue_order'] if candidates else 0
         for row in candidates:
             try:
-                affinity=getattr(self.tool_recovery,'affinity',None)
-                if affinity is not None and not await affinity(row):
-                    continue
                 principal = await asyncio.to_thread(self.authorizer.authorize_persisted,row,execute=False)
                 control = await asyncio.to_thread(ControlRepository(self.repository.connection_factory).get,
                     principal,row['runner_id'],row['resume_control_id'])
@@ -1099,7 +1069,6 @@ class RunnerWorker:
                 resumed = await asyncio.to_thread(recovery.claim_resume,row['runner_id'],self.worker_id,
                     self.config.lease_seconds,revision=row['revision'],control_id=control['control_id'],
                     checkpoint=prepared.checkpoint,
-                    recovery_port=self.tool_recovery if hasattr(self.tool_recovery,'assert_claim_in_tx') else None,
                     source_port=self.sources,prepared_source=prepared_source)
                 if resumed is not None:
                     return resumed
@@ -1108,9 +1077,6 @@ class RunnerWorker:
                     control_id=row['resume_control_id'],public_verification=error.public_verification)
                 continue
             except RunnerError as error:
-                if getattr(error,'preserve_control',False):
-                    await asyncio.to_thread(self.tool_recovery.hold,row,error)
-                    continue
                 await asyncio.to_thread(recovery.reject_resume,row['runner_id'],revision=row['revision'],
                     control_id=row['resume_control_id'],error_code=error.code)
                 from .auto_local_recovery import fail_automatic_resume
@@ -1127,9 +1093,6 @@ class RunnerWorker:
             self._timer_scan_after=candidates[-1]['queue_order'] if candidates else 0
             for row in candidates:
                 try:
-                    affinity=getattr(self.tool_recovery,'affinity',None)
-                    if affinity is not None and not await affinity(row):
-                        continue
                     prepared_source=await self.sources.prepare_execution(row) if self.sources is not None else None
                     prepared=await asyncio.to_thread(RecoveryCoordinator(self.authorizer,self.factory.profiles,
                         tool_recovery=self.tool_recovery,attachment_resolver=self.factory.attachments,
@@ -1150,6 +1113,7 @@ class RunnerWorker:
 
 
 async def run_worker(arguments):
+    from src.application_local_tools import configure_local_tool_products
     from src.config.settings import settings
     from src.db.database import init_postgres_pool, close_postgres_pool, init_logs_pool, close_logs_pool
     config = settings.agent_runner
@@ -1164,6 +1128,7 @@ async def run_worker(arguments):
         raise RuntimeError('AGENT_RUNNER_DISABLED')
     if not config.peers or not config.web_service_token:
         raise RuntimeError('AGENT_RUNNER_SERVICE_AUTH_REQUIRED')
+    configure_local_tool_products()
     # DB 池上限随槽并发派生（并发+2：N 个执行体串行各持 1 连接 + 事件/计费/trace
     # 等共享写路径余量；psycopg2 池满快速失败，恰好=并发会在全执行体同时持连接时
     # 饿死其他写路径）。监督进程独立进程自带 (1,2) 小池，不受此影响。

@@ -24,8 +24,7 @@ from src.services.agent_runner.slot_capacity import (
 def _runner_config(slot_concurrency=4):
     return SimpleNamespace(enabled=True, slot_concurrency=slot_concurrency,
         watchdog_threshold=15, heartbeat_seconds=10, lease_seconds=30,
-        poll_seconds=0.05, durable_sleep_enabled=False, concurrency=1,
-        browser_owner=None)
+        poll_seconds=0.05, durable_sleep_enabled=False, concurrency=1)
 
 
 class TestResolveSlotConcurrency:
@@ -199,6 +198,8 @@ class TestLoopWatchdog:
         loop = _FakeLoop(execute_probes=False)  # 探针永不执行 = 循环停跳
         watchdog = LoopWatchdog(loop, executions, 'w1',
             threshold_seconds=0.1, probe_interval=0.05)
+        # 栈 dump 单独覆盖（见下方专项用例），这里 no-op 避免测试输出刷栈
+        monkeypatch.setattr(watchdog, '_dump_thread_stacks', lambda: None)
         exited = threading.Event()
 
         def fake_exit(code):
@@ -212,11 +213,41 @@ class TestLoopWatchdog:
         assert record['exit_code'] == 1
         assert record['interrupted'] == attempts
 
+    def test_dumps_thread_stacks_before_exit(self, monkeypatch):
+        # 2026-12-04 事故：os._exit 跳过一切收尾，不 dump 栈则停跳现场永久丢失
+        attempts = [Attempt('r1', 'w1', 1)]
+        executions, record = self._fake_executions(attempts)
+        loop = _FakeLoop(execute_probes=False)
+        watchdog = LoopWatchdog(loop, executions, 'w1',
+            threshold_seconds=0.1, probe_interval=0.05)
+        dumps = []
+        monkeypatch.setattr(watchdog, '_dump_thread_stacks', lambda: dumps.append(True))
+        exited = threading.Event()
+
+        def fake_exit(code):
+            record['exit_code'] = code
+            exited.set()
+
+        monkeypatch.setattr(slot_capacity.os, '_exit', fake_exit)
+        watchdog.start()
+        assert exited.wait(timeout=5.0), 'watchdog did not trigger within timeout'
+        watchdog.stop()
+        assert record['exit_code'] == 1
+        assert dumps == [True], 'stack dump must run before os._exit'
+
+    def test_real_stack_dump_never_raises(self):
+        # 真实 dump 路径可用性：sys._current_frames + traceback + faulthandler 均不抛
+        watchdog = LoopWatchdog(_FakeLoop(execute_probes=False),
+            SimpleNamespace(owned_attempts=lambda w: [], interrupt_attempt=lambda a: None),
+            'w1')
+        watchdog._dump_thread_stacks()
+
     def test_triggers_only_once(self, monkeypatch):
         executions, record = self._fake_executions([])
         loop = _FakeLoop(execute_probes=False)
         watchdog = LoopWatchdog(loop, executions, 'w1',
             threshold_seconds=0.05, probe_interval=0.02)
+        monkeypatch.setattr(watchdog, '_dump_thread_stacks', lambda: None)
         exited = threading.Event()
 
         def fake_exit(code):

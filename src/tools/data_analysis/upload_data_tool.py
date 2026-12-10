@@ -112,8 +112,11 @@ class UploadDataFileTool(BaseTool):
         # 4. 推断 schema 并保存到知识库
         from src.services.data_analysis.schema_extractor import SchemaExtractor
         from src.services.data_analysis.schema_saver import save_schema_to_knowledge
+        from src.services.locale_resolver import resolve_tenant_locale
 
         schema_extractor = SchemaExtractor()
+        # AI 生成文字跟随租户默认语言（查询 fail-open，失败回落 zh-CN）；循环外只查一次
+        tenant_locale = await asyncio.to_thread(resolve_tenant_locale, tenant_id)
 
         # 用文件名（不含扩展名）作为 table_name_hint
         file_basename = os.path.splitext(os.path.basename(file_path))[0]
@@ -132,6 +135,7 @@ class UploadDataFileTool(BaseTool):
                 schema = await schema_extractor.extract_schema(
                     sheet_info=sheet_info,
                     table_name_hint=table_name_hint,
+                    locale=tenant_locale,
                 )
 
                 table_name = schema.get("table_name", table_name_hint)

@@ -12,6 +12,7 @@
 
 import pytest
 from unittest.mock import patch
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -243,7 +244,7 @@ class TestBillingRechargesAPI:
 
             with pytest.raises(HTTPException) as exc_info:
                 import asyncio
-                asyncio.get_event_loop().run_until_complete(
+                run_coro_sync(
                     billing_recharges.list_recharges(FakeRequest())
                 )
             assert exc_info.value.status_code == 403

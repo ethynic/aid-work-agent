@@ -69,14 +69,15 @@ class TestToolDefinitions:
         """每个已注册 proxy 唯一，且与轻量 manifest 和受信 Provider 清单一致。"""
         registered = {cls.name for cls in LOCAL_PROXY_TOOL_CLASSES}
         boss = set(catalog.allowed_tools("boss-recruiting"))
-        wecom = set(catalog.allowed_tools("wecom"))
+        wecom = set()
         weixin_declared = set(catalog.agent_tools("weixin")) - set(catalog.allowed_tools("weixin"))
         assert len(registered) == len(LOCAL_PROXY_TOOL_CLASSES)
-        assert registered == LOCAL_PROXY_TOOL_NAMES == manifest.LOCAL_PROXY_TOOL_NAMES
+        assert registered == LOCAL_PROXY_TOOL_NAMES
+        assert {name for name in registered if not name.startswith("wecom_")} == manifest.LOCAL_PROXY_TOOL_NAMES
         assert registered == boss | wecom | weixin_declared
         assert boss.isdisjoint(wecom)
-        assert "wecom_session_directory" in registered
-        assert "wecom_session_directory" in catalog.agent_tools("wecom")
+        assert "wecom_session_directory" not in registered
+        assert not catalog.agent_tools("wecom")
         categories = {
             **dict.fromkeys(boss, "local_boss"),
             **dict.fromkeys(wecom, "local_wecom"),

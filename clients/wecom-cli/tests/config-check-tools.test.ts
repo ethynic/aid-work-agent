@@ -16,9 +16,11 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync } from 'node:fs'
 import { DRIVER_PATH } from '../src/cli/commands/calibrate.js'
 import {
@@ -30,6 +32,7 @@ import { CodedOperationError, type OperationResult, type OpContext } from '../sr
 import { getOperationEntry, OPERATIONS } from '../src/operations/registry.js'
 import { TOOL_DEFS, TOOL_NAMES } from '../src/mcp/toolDefs.js'
 import { jsonSchemaOf } from '../src/mcp/manifest.js'
+import { runExclusive } from '../src/mcp/server.js'
 import type { LocaldbDoctorDeps, LocaldbDoctorReport } from '../src/platform/localdb/doctorLocaldb.js'
 import type { DoctorWorkDir } from '../src/platform/localdb/doctorLocaldb.js'
 import type { InstallInfo } from '../src/platform/localdb/version.js'
@@ -39,8 +42,10 @@ import type { LocalDbState, VersionMatrix } from '../src/platform/localdb/matrix
 import type { DbFingerprintExpected, DbFingerprintResult } from '../src/platform/localdb/fingerprint.js'
 import type { CaptureSnapshotResult } from '../src/platform/localdb/snapshot.js'
 import type { CurrentAccount } from '../src/platform/localdb/identity.js'
+import { refreshCachedKey } from '../src/platform/localdb/keystore.js'
 import type { LocaldbPyResult, RunLocaldbPyOpts } from '../src/platform/localdb/driver.js'
 import type { EnvironmentProbe } from '../src/platform/environment.js'
+import { NamedMutex } from '../src/platform/namedMutex.js'
 
 // ---------- 固定夹具（与 localdb-doctor.test.ts 同源的精简版） ----------
 
@@ -170,7 +175,7 @@ function makeDoctorDeps(
 /** runDoctorChecks 的 env 注入（Console 交互会话 + PowerShell 可用 + 企微运行中） */
 const ENV_INJECT = {
   platform: 'win32' as NodeJS.Platform,
-  sessionName: 'Console',
+  desktopProbeFn: async () => 'interactive' as const,
   execFileFn: async (file: string) => ({
     stdout:
       file === 'where.exe'
@@ -211,6 +216,104 @@ test('doctor 深检结论 db：data 结构与就绪字段齐备，self_user_id �
     assert.ok(Array.isArray(localdb.guidance) && localdb.guidance.length > 0)
     // 契约密钥安全：报告不携带 key_hex
     assert.equal(JSON.stringify(r.data).includes(KEY_HEX), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('配置检查在等待 Windows 密钥缓存锁时取消，释放窗口锁且不写入诊断状态', { skip: process.platform !== 'win32' }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'wc-cfg-doctor-cancel-'))
+  const dir = join(home, 'keystore')
+  const scope = `test-doctor-cancel-${randomUUID()}`
+  const desktopLock = new NamedMutex(scope)
+  const controller = new AbortController()
+  let finishScan!: () => void
+  const scanSettled = new Promise<void>(resolve => { finishScan = resolve })
+  let beganScan!: () => void
+  const scanning = new Promise<void>(resolve => { beganScan = resolve })
+  let reachedWait!: () => void
+  const waiting = new Promise<void>(resolve => { reachedWait = resolve })
+  const acquire = NamedMutex.prototype.acquire
+  t.mock.method(NamedMutex.prototype, 'acquire', async function(this: NamedMutex) {
+    const acquired = await acquire.call(this)
+    if (!acquired && this.scope.startsWith('localdb-key-')) reachedWait()
+    return acquired
+  })
+  const holder = refreshCachedKey({
+    dir, load: async () => null, clear() {}, reuse() {},
+    scan: async () => { beganScan(); await scanSettled },
+  })
+  let execution: Promise<OperationResult> | undefined
+  let scans = 0
+  let keyWrites = 0
+  let modeWrites = 0
+  try {
+    await scanning
+    const deps = makeDoctorDeps()
+    deps.stateDir = dir
+    deps.loadKeyFn = async () => null
+    deps.saveKeyFn = async () => { keyWrites++; return true }
+    deps.writeLocalStateFn = () => { modeWrites++; return true }
+    const runPy = deps.runLocaldbPyFn!
+    deps.runLocaldbPyFn = async (args, opts) => {
+      if (args[0] === 'keyscan') { scans++; return pyResult({ ok: true, key_hex: KEY_HEX }) }
+      return runPy(args, opts)
+    }
+    const operation = createWecomConfigDoctorOperation({
+      env: ENV_INJECT, localAppData: home, localdbDeps: deps, probeAccountFn: async () => CURRENT,
+    })
+    execution = runExclusive({ current: null }, desktopLock, operation.name,
+      () => operation.execute({}, { signal: controller.signal, progress() {} }))
+    assert.equal(await Promise.race([waiting.then(() => true), execution.then(() => false)]), true)
+    assert.ok(desktopLock.held)
+    controller.abort()
+    const result = await Promise.race([execution, delay(1_000, null, { ref: false })])
+    assert.ok(result, '缓存锁仍被持有时，已取消的配置检查也应结束')
+    assert.equal(result.code, 'CANCELLED')
+    assert.equal(result.effect, 'none')
+    assert.deepEqual([scans, keyWrites, modeWrites], [0, 0, 0], '取消的等待者不能扫密钥、写缓存或落盘诊断')
+    assert.equal(desktopLock.held, false)
+    const nextDesktopLock = new NamedMutex(scope)
+    assert.equal(await nextDesktopLock.acquire(), true)
+    await nextDesktopLock.release()
+    const stillHeld = AbortSignal.timeout(100)
+    await assert.rejects(refreshCachedKey({
+      dir, signal: stillHeld, load: async () => assert.fail('持有者保留缓存锁'), clear() {}, reuse() {},
+      scan: async () => assert.fail('持有者保留缓存锁'),
+    }), { name: 'CancelledError' })
+  } finally {
+    finishScan()
+    await Promise.allSettled([holder, execution])
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('配置检查将取消传给扫描子进程，扫描在取消后命中也不写入缓存', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wc-cfg-scan-cancel-'))
+  try {
+    const controller = new AbortController()
+    const deps = makeDoctorDeps()
+    deps.stateDir = join(home, 'keystore')
+    deps.loadKeyFn = async () => null
+    let scanSignal: AbortSignal | undefined
+    let writes = 0
+    deps.saveKeyFn = async () => { writes++; return true }
+    deps.writeLocalStateFn = () => { writes++; return true }
+    const runPy = deps.runLocaldbPyFn!
+    deps.runLocaldbPyFn = async (args, opts) => {
+      if (args[0] !== 'keyscan') return runPy(args, opts)
+      scanSignal = opts?.signal
+      controller.abort()
+      return pyResult({ ok: true, key_hex: KEY_HEX })
+    }
+    const operation = createWecomConfigDoctorOperation({
+      env: ENV_INJECT, localAppData: home, localdbDeps: deps, probeAccountFn: async () => CURRENT,
+    })
+    const result = await operation.execute({}, { signal: controller.signal, progress() {} })
+    assert.equal(scanSignal, controller.signal)
+    assert.equal(result.code, 'CANCELLED')
+    assert.equal(result.effect, 'none')
+    assert.equal(writes, 0)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -261,6 +364,25 @@ test('doctor 引导阶段失败（未登录）：success=false + steps + guidanc
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('doctor 工具将版本探测超时带入摘要与结构化结果', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wc-cfg-doctor-timeout-'))
+  try {
+    const deps = makeDoctorDeps()
+    const detectInstall = deps.detectInstallFn!
+    deps.detectInstallFn = async opts => ({
+      ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true,
+    })
+    const result = await runDoctorTool({ env: ENV_INJECT, localAppData: home, localdbDeps: deps, probeAccountFn: async () => CURRENT })
+    assert.equal(result.success, true)
+    assert.match(result.message, /运行版本探测超时.*重试/)
+    const report = localdbOf(result)
+    assert.equal(report.error_code, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(report.mode_decision.mode, 'unset')
+    assert.equal(report.localdb_ready, false)
+    assert.equal(report.state_saved, false)
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
 test('doctor 身份不可确认：self_user_id 缺省且工具不报错', async () => {

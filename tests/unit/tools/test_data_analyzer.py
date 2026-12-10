@@ -9,7 +9,7 @@ import os
 import numpy as np
 import pandas as pd
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from src.tools.data_analysis.data_analyzer import (
     AGG_FUNC_WHITELIST,
@@ -152,18 +152,13 @@ class TestLoadTable:
     @pytest.mark.asyncio
     async def test_load_database_connector_tenant_mismatch_raises(self):
         """连接器租户 ≠ 表来源租户（owner_tenant_id）→ 显式拒绝，不折叠成源数据不存在"""
-        connector_row = {
-            "db_type": "postgresql", "host": "h", "port": 5432,
-            "database_name": "db", "username": "u", "password_encrypted": "x",
-            "tenant_id": "t_other_connector",
-        }
-
         class _Cur:
             def execute(self, sql, params=None):
-                pass
+                assert "WHERE id = %s AND tenant_id = %s" in sql
+                assert params == ("c1", "t_src")
 
             def fetchone(self):
-                return connector_row
+                return None
 
         class _Conn:
             def cursor(self, *a, **k):
@@ -199,7 +194,8 @@ class TestLoadTable:
 
         class _Cur:
             def execute(self, sql, params=None):
-                pass
+                assert "WHERE id = %s AND tenant_id = %s" in sql
+                assert params == ("c1", "t_src")
 
             def fetchone(self):
                 return connector_row
@@ -215,13 +211,10 @@ class TestLoadTable:
                 return False
 
         analyzer = DataAnalyzer(session_id="s")
-        fake_engine = MagicMock()
-        fake_engine.dispose = MagicMock()
         df = pd.DataFrame({"a": [1, 2]})
         with patch("src.db.database.get_db_connection", return_value=_Conn()), \
-             patch("src.tools.data_analysis.data_analyzer.decrypt_password", return_value="pw"), \
-             patch("sqlalchemy.create_engine", return_value=fake_engine), \
-             patch("pandas.read_sql", return_value=df):
+             patch("src.services.data_analysis.database_source.decrypt_password", return_value="pw"), \
+             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table", return_value=(df, False)):
             table_id = await analyzer.load_table({
                 "table_id": "db1",
                 "source": {
@@ -232,6 +225,83 @@ class TestLoadTable:
             })
         assert table_id == "db1"
         assert len(analyzer._resolve_source("db1")) == 2
+
+
+class TestLoadTableDatetimePreservation:
+    """load_table 经 clean_dataframe 后时间列不得被整列抹空。
+
+    agent2 生产复现：数据库 DATETIME/TIMESTAMP 列 54 行下单时间清洗后全空，
+    模型回答"数据里没有时间"。根因是列级重推断把纯时间对象误判为数值列
+    （详见 tests/unit/services/test_value_cleaner.py::TestCleanDataFrameNativeDatetime）。
+    """
+
+    def _assert_datetime_roundtrip(self, analyzer, back, col, expected):
+        """状态文件读回后时间列非空且为 datetime。
+
+        parquet 介导保 datetime64 dtype；CSV 介导（无 pyarrow 环境）读回无
+        dtype，按值校验可完整解析回等值时间戳。Series.equals 使 NaT==NaT 成立，
+        避免逐元素 == 把 NaT 判为不等。
+        """
+        expected_ts = pd.to_datetime(pd.Series(expected, dtype=object))
+        assert back[col].notna().sum() == int(expected_ts.notna().sum())
+        if analyzer._state_engine() == "parquet":
+            assert pd.api.types.is_datetime64_any_dtype(back[col])
+        assert pd.to_datetime(back[col]).equals(expected_ts)
+
+    @pytest.mark.asyncio
+    async def test_load_excel_preserves_datetime_column(self, analyzer, tmp_path):
+        from datetime import datetime
+
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["订单号", "下单时间", "数量"])
+        rows = [
+            datetime(2024, 1, 1, 9, 0),
+            datetime(2024, 2, 15, 14, 30),
+            datetime(2024, 3, 20, 8, 5),
+        ]
+        for i, d in enumerate(rows):
+            ws.append([f"O{i}", d, i + 1])
+            ws.cell(row=i + 2, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
+        xlsx_path = str(tmp_path / "orders.xlsx")
+        wb.save(xlsx_path)
+
+        tid = await analyzer.load_table({
+            "table_id": "xlsx_dt",
+            "source": {"type": "excel", "file_path": xlsx_path},
+        })
+        assert tid == "xlsx_dt"
+        back = analyzer._resolve_source(tid)
+        self._assert_datetime_roundtrip(analyzer, back, "下单时间", rows)
+        assert analyzer._table_meta[tid]["column_quality"]["下单时间"] == {"dtype": "date"}
+
+    @pytest.mark.asyncio
+    async def test_load_database_preserves_datetime_column(self, analyzer, monkeypatch):
+        """模拟 pd.read_sql 结果：datetime64 列含 NaT，读回仍非空且为 datetime"""
+
+        async def fake_load_database(source):
+            return pd.DataFrame({
+                "订单号": ["A", "B", "C"],
+                "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
+            }), False
+
+        monkeypatch.setattr(analyzer, "_load_database", fake_load_database)
+        tid = await analyzer.load_table({
+            "table_id": "db_dt",
+            "source": {
+                "type": "database", "connector_id": "x",
+                "owner_tenant_id": "t", "db_table_name": "orders",
+            },
+        })
+        assert tid == "db_dt"
+        back = analyzer._resolve_source(tid)
+        self._assert_datetime_roundtrip(
+            analyzer, back, "下单时间",
+            ["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"],
+        )
+        assert analyzer._table_meta[tid]["column_quality"]["下单时间"] == {"dtype": "date"}
 
 
 # ==================== 变量管理：_resolve_source / _store ====================
@@ -348,6 +418,71 @@ class TestStateMediation:
         analyzer.store_dataframe("v", pd.DataFrame({"a": [1]}))
         assert "v" in analyzer._variables
         assert "v" not in analyzer._artifact_paths
+
+
+class TestStateMediationMixedColumn:
+    """混合列（数字 + 占位符）降级场景：2026-11-20 生产事故回归
+
+    根因：to_parquet 遇 object 混合列（如单价列同时含数字与 — 占位符）
+    报 ArrowInvalid，load_table 直接失败。修复：parquet 写失败降级 CSV。
+    """
+
+    @pytest.fixture
+    def mixed_df(self):
+        """模拟生产事故形态：pd.read_excel 读出的 object 混合列"""
+        return pd.DataFrame({
+            "成本项": ["原料", "人工", "能耗"],
+            "单价(元)": [12.5, "—", 8.3],
+        })
+
+    def test_write_state_mixed_column_falls_back_to_csv(self, analyzer, mixed_df):
+        if analyzer._state_engine() != "parquet":
+            pytest.skip("无 pyarrow 环境本就走 CSV，降级逻辑不触发")
+        path = analyzer._write_state(mixed_df, "table_mixed")
+        assert path.endswith(".csv"), f"混合列应降级为 CSV，实际: {path}"
+        assert os.path.exists(path)
+        # 半截 parquet 残留必须清理
+        parquet_path = path[:-4] + ".parquet"
+        assert not os.path.exists(parquet_path)
+
+    def test_write_state_mixed_column_roundtrip(self, analyzer, mixed_df):
+        if analyzer._state_engine() != "parquet":
+            pytest.skip("无 pyarrow 环境本就走 CSV，降级逻辑不触发")
+        path = analyzer._write_state(mixed_df, "table_mixed")
+        back = analyzer._read_state(path)
+        assert list(back.columns) == ["成本项", "单价(元)"]
+        assert len(back) == 3
+        # 占位符原值保留（读回为 CSV 文本形态）
+        assert str(back.loc[1, "单价(元)"]).strip() == "—"
+
+    def test_store_dataframe_mixed_column(self, analyzer, mixed_df):
+        """store_dataframe 同走 _write_state，混合列不炸（LLM transform 产物路径）"""
+        path = analyzer.store_dataframe("v_mixed", mixed_df)
+        assert os.path.exists(path)
+        assert len(analyzer._resolve_source("v_mixed")) == 3
+
+    @pytest.mark.asyncio
+    async def test_load_table_mixed_excel_column(self, analyzer, tmp_path, mixed_df):
+        """端到端复现生产事故：Excel 单价列含数字 + — 占位符，load_table 不再失败"""
+        if analyzer._state_engine() != "parquet":
+            pytest.skip("无 pyarrow 环境本就走 CSV，降级逻辑不触发")
+        xlsx = str(tmp_path / "cost_baseline.xlsx")
+        mixed_df.to_excel(xlsx, index=False)
+        tid = await analyzer.load_table({
+            "table_id": "4462",
+            "source": {"type": "excel", "file_path": xlsx},
+        })
+        assert tid == "4462"
+        assert analyzer.table_rows("4462") == 3
+        df = analyzer._resolve_source("4462")
+        assert list(df.columns) == ["成本项", "单价(元)"]
+
+    def test_write_state_numeric_column_still_parquet(self, analyzer):
+        """纯数字列（含 None）不受影响，仍走 parquet 快路径"""
+        if analyzer._state_engine() != "parquet":
+            pytest.skip("无 pyarrow 环境本就走 CSV")
+        path = analyzer._write_state(pd.DataFrame({"a": [1.5, None, 2.5]}), "table_num")
+        assert path.endswith(".parquet")
 
 
 # ==================== 过滤引擎：_apply_filters ====================

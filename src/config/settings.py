@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import yaml
-from pydantic import SecretStr, BaseModel, Field, validator
 from dotenv import load_dotenv
+from loguru import logger
+from pydantic import SecretStr, BaseModel, Field, model_validator, validator
 
 load_dotenv()
 
@@ -21,6 +22,9 @@ load_dotenv()
 _LLM_PROVIDERS = ("qwen", "zhipu", "deepseek")
 # 公开别名：模块外（如 API 层校验）统一 import 此名，不引用私有成员
 LLM_PROVIDERS = _LLM_PROVIDERS
+
+# 实时画面只下发 STUN 服务器地址；stun_urls 里只保留这两种协议（协议名不区分大小写）
+STUN_SCHEMES = ("stun", "stuns")
 
 
 class LLMProviderConfig(BaseModel):
@@ -262,19 +266,6 @@ class WebFetchToolConfig(BaseModel):
     total_timeout_seconds: float = Field(90.0, gt=0, le=180)
 
 
-class BrowserToolConfig(BaseModel):
-    """浏览器工具配置"""
-    headless: bool = True  # 是否无头模式
-    timeout: int = 30000  # 默认超时时间（毫秒）
-    task_timeout: float = 300.0  # 单次工具总超时（秒）
-    command_timeout: float = 30.0  # worker 单命令超时（秒）
-    owner_lease_ttl: int = 30  # owner lease TTL（秒）
-    owner_renew_interval: float = 10.0  # owner lease 续租间隔（秒）
-    reaper_interval: float = 15.0  # 过期 run 回收周期（秒）
-    viewport_width: int = 1920  # 视口宽度
-    viewport_height: int = 1080  # 视口高度
-
-
 class MapsToolConfig(BaseModel):
     """地图工具配置"""
     amap_api_key: str = ""
@@ -295,7 +286,6 @@ class ToolsConfig(BaseModel):
     ocr: OCRToolConfig = Field(default_factory=OCRToolConfig)
     search: SearchToolConfig = Field(default_factory=SearchToolConfig)
     fetch: WebFetchToolConfig = Field(default_factory=WebFetchToolConfig)
-    browser: BrowserToolConfig = Field(default_factory=BrowserToolConfig)
     maps: MapsToolConfig = Field(default_factory=MapsToolConfig)
     asr: ASRToolConfig = Field(default_factory=ASRToolConfig)
 
@@ -541,8 +531,24 @@ class DeploymentConfig(BaseModel):
     - private_cloud: 私有云部署（客户自购 API key/短信通道，费用自行承担）。
       True 时隐藏/简化公有云专属能力：前台不展示"积分"概念（用量页改显 token 分项、
       隐藏充值记录入口、跳过余额提醒），短信发送不扣费
+    - tenant_hidden_menus: 租户前台侧边栏隐藏菜单键列表（.env TENANT_HIDDEN_MENUS，
+      逗号分隔）。私有云按客户需要裁剪菜单，仅控制显示，页面直链由后端 404 兜底。
+      合法键：api_config(API配置) / wechat_mp(公众号内容) / local_tools(本地工具) /
+      wecom_agent(企业微信Agent) / weixin_agent(微信Agent) / external_systems(外部系统) /
+      connect_email(连接邮箱) / token_usage(Token用量) / reply_styles(回复风格) /
+      behavior_logs(行为日志)；未识别的键忽略
     """
     private_cloud: bool = False
+    tenant_hidden_menus: List[str] = Field(default_factory=list)
+
+    @validator("tenant_hidden_menus", pre=True)
+    def _parse_tenant_hidden_menus(cls, v):
+        """兼容 config.yaml 空占位符（${TENANT_HIDDEN_MENUS:-} 替换为空串）与逗号分隔字符串"""
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            return [m.strip() for m in v.split(",") if m.strip()]
+        return v
 
 
 class PreSalesPushConfig(BaseModel):
@@ -577,6 +583,11 @@ class TencentDocsConfig(BaseModel):
     client_id: str = ""
     access_token: str = ""      # 开发测试期个人 Token；生产禁止落配置
     open_id: str = ""
+    # OAuth 第三方应用（任务 #2，2026-11-20 过审）
+    oauth_client_id: str = ""
+    oauth_client_secret: str = ""  # 仅服务端 env，不下发前端、不落库
+    oauth_redirect_uri: str = "https://agent.aidingyi.cn/api/knowledge/tdoc/oauth/callback"
+    oauth_state_ttl_seconds: int = 600  # 回调 state 一次性防 CSRF 有效期（code 本身 10 分钟）
     request_timeout: int = 30
     export_daily_limit: int = 9  # 官方每 openID 每日导出配额
 
@@ -724,25 +735,6 @@ class AgentRunnerPeerConfig(BaseModel):
     sources: List[str] = Field(default_factory=lambda: ["chat"])
 
 
-class BrowserGatewayPeerConfig(BaseModel):
-    """Dedicated Browser observer gateway; channel peers grant no view access."""
-    token_hash: str = ""
-
-
-class AgentRunnerBrowserOwnerConfig(BaseModel):
-    """Temporary producer admission while the owner sidecar is being wired."""
-    enabled: bool = False
-    endpoint: str = "http://127.0.0.1:8092/internal/runner-browser"
-    allowed_endpoints: List[str] = Field(default_factory=lambda: ["http://127.0.0.1:8092/internal/runner-browser"])
-    view_enabled: bool = False
-    bind_host: str = Field(default='127.0.0.1',min_length=1,max_length=253)
-    bind_port: int = Field(default=8092,ge=1,le=65535)
-    gateway_service_id: str = Field(default='browser-web',min_length=1,max_length=128)
-    gateway_peers: Dict[str, BrowserGatewayPeerConfig] = Field(default_factory=dict)
-
-
-
-
 class AgentRunnerLimitsConfig(BaseModel):
     """Byte ceilings for durable persistence and single-input admission.
 
@@ -758,6 +750,7 @@ class AgentRunnerLimitsConfig(BaseModel):
 class AgentRunnerConfig(BaseModel):
     enabled: bool = False
     web_enabled: bool = False
+    plugin_trust_roots: str = ""
     durable_sleep_enabled: bool = False
     auto_local_recovery_providers: List[str] = Field(default_factory=list)
     api_url: str = "http://127.0.0.1:8091"
@@ -786,7 +779,6 @@ class AgentRunnerConfig(BaseModel):
     # HEAVY_TOOLS_MODE=remote 时清单内工具经代理/处理器远程派发到重工具服务；
     # 按工具注册 name 匹配。清单移除某项即该工具回退轻容器本地执行。
     heavy_tools: List[str] = Field(default_factory=list)
-    browser_owner: AgentRunnerBrowserOwnerConfig = Field(default_factory=AgentRunnerBrowserOwnerConfig)
     limits: AgentRunnerLimitsConfig = Field(default_factory=AgentRunnerLimitsConfig)
 
     @validator("heartbeat_seconds")
@@ -794,6 +786,63 @@ class AgentRunnerConfig(BaseModel):
         if value * 2 > values.get("lease_seconds", 30):
             raise ValueError("AGENT_RUNNER_HEARTBEAT_REQUIRES_HALF_LEASE_MARGIN")
         return value
+
+
+class ScreenStreamConfig(BaseModel):
+    """Runtime 桌面实时画面（runtime-screen-stream-design.md 5.6）。
+
+    画面走 WebRTC 点对点直连，服务器只转交建连信令，所以这里只配 STUN、不配 TURN，
+    也不签发任何中转凭据。enabled=False 时六个接口返回 503，心跳不再带画面字段。
+    """
+    enabled: bool = True
+    # 为空时只有局域网直连可用，跨网络会以「当前网络无法直连」结束
+    stun_urls: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_means_default(cls, value):
+        """这一节里留空的值一律按缺省处理，不让只影响画面功能的配置错误拖垮服务启动。
+
+        YAML 里留空读出来是 None：整个 screen_stream: 节留空时 value 是 None，按空字典处理；
+        节里某个键留空（enabled:、stun_urls:）时是值为 None 的键，把它去掉，这个字段就用各自的缺省值
+        （enabled 缺省为真，stun_urls 缺省为空列表）。留空不记告警。
+        注意：模型里目前没有以 None 为有效值的字段，所以可以一律去掉；以后新增字段如果允许 None，
+        要在这里排除。
+        """
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if item is not None}
+        return value
+
+    @validator("stun_urls", pre=True)
+    @classmethod
+    def _stun_servers_only(cls, value):
+        """只保留协议是 stun 或 stuns 的地址（协议名不区分大小写），顺序不变。
+
+        共同契约 2.25：服务端只下发 STUN 地址。混进来的 TURN 地址（可能带凭据）、不带协议头的、
+        不是字符串的条目一律丢弃并告警；告警里只写丢弃了几条，不写地址。
+        这里不抛异常：只影响画面功能的配置错误，不该让整个服务起不来。
+        """
+        if not isinstance(value, list):
+            return value
+        kept = []
+        for url in value:
+            scheme, colon, _ = url.partition(":") if isinstance(url, str) else ("", "", "")
+            if colon and scheme.lower() in STUN_SCHEMES:
+                kept.append(url)
+        dropped = len(value) - len(kept)
+        if dropped:
+            logger.warning(f"后端日志：实时画面配置 screen_stream.stun_urls 里有 {dropped} 条不是 STUN 地址，已丢弃")
+        return kept
+
+
+class RuntimeReleasesConfig(BaseModel):
+    """Approved release files and the independent channel verification keys."""
+
+    root: str = ""
+    acceptance_public_key: str = ""
+    production_public_key: str = ""
 
 
 class NotificationPreviousKey(BaseModel):
@@ -833,7 +882,7 @@ class NotificationsConfig(BaseModel):
     tenant_expiry_thresholds: List[int] = Field(default_factory=lambda: [30, 7, 1])
     web_push: WebPushConfig = Field(default_factory=WebPushConfig)
     # 手动任务时长阈值（秒，wecom-app-task-notification-design §4.2）：
-    # source=chat 的 runner 本次执行时长达到该值才发布 task.completed/failed，
+    # source=chat 的 runner 本次执行时长达到该值才发布 task.completed，
     # 避免快问快答被推送；定时任务（scheduled）不受此限；0 表示不设阈值
     wecom_task_min_seconds: int = Field(default=300, ge=0, le=86400)
 
@@ -880,6 +929,8 @@ class Settings(BaseModel):
     boss_visual: BossVisualConfig = Field(default_factory=BossVisualConfig)
     desktop_agent: DesktopAgentConfig = Field(default_factory=DesktopAgentConfig)
     agent_runner: AgentRunnerConfig = Field(default_factory=AgentRunnerConfig)
+    screen_stream: ScreenStreamConfig = Field(default_factory=ScreenStreamConfig)
+    runtime_releases: RuntimeReleasesConfig = Field(default_factory=RuntimeReleasesConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
@@ -1086,9 +1137,30 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
     if os.getenv('WEB_PUSH_VAPID_PREVIOUS_KEYS') is not None:
         push_cfg['previous_keys'] = json.loads(os.environ['WEB_PUSH_VAPID_PREVIOUS_KEYS'])
 
+    stun_urls = os.getenv("SCREEN_STREAM_STUN_URLS")
+    if stun_urls is not None:
+        screen_cfg = yaml_config.get("screen_stream")
+        if screen_cfg is None:
+            screen_cfg = yaml_config["screen_stream"] = {}
+        if isinstance(screen_cfg, dict):
+            screen_cfg["stun_urls"] = [url.strip() for url in stun_urls.split(",") if url.strip()]
+
+    releases_cfg = yaml_config.get("runtime_releases") or {}
+    yaml_config["runtime_releases"] = releases_cfg
+    for field in ("root", "acceptance_public_key", "production_public_key"):
+        value = os.getenv("RUNTIME_RELEASES_" + field.upper())
+        if value is not None:
+            releases_cfg[field] = value
+
     runner_cfg = yaml_config.setdefault("agent_runner", {})
     if os.getenv("AGENT_RUNNER_WEB_ENABLED") is not None:
         runner_cfg["web_enabled"] = os.environ["AGENT_RUNNER_WEB_ENABLED"].lower() in ("true", "1", "yes")
+    if "AGENT_RUNNER_PLUGIN_TRUST_ROOTS" in os.environ:
+        runner_cfg["plugin_trust_roots"] = os.environ["AGENT_RUNNER_PLUGIN_TRUST_ROOTS"]
+    elif not runner_cfg.get("plugin_trust_roots") and os.getenv("AGENT_RUNNER_NETWORK") == "aid-network2":
+        runner_cfg["plugin_trust_roots"] = str(
+            Path(__file__).resolve().parents[2] / "configs/runtime-plugin-trust/acceptance-roots.json"
+        )
     if os.getenv("AGENT_RUNNER_API_URL") is not None:
         runner_cfg["api_url"] = os.environ["AGENT_RUNNER_API_URL"]
     if os.getenv("AGENT_RUNNER_WEB_SERVICE_ID") is not None:
@@ -1110,31 +1182,13 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
             runner_cfg['watchdog_threshold'] = int(os.environ['AGENT_RUNNER_WATCHDOG_THRESHOLD'])
         except ValueError:
             pass
-    browser_owner = runner_cfg.setdefault('browser_owner', {})
-    if os.getenv('AGENT_RUNNER_BROWSER_OWNER_ENABLED') is not None:
-        browser_owner['enabled'] = os.environ['AGENT_RUNNER_BROWSER_OWNER_ENABLED'].lower() in ('true','1','yes')
-    if os.getenv('AGENT_RUNNER_BROWSER_OWNER_ENDPOINT') is not None:
-        browser_owner['endpoint'] = os.environ['AGENT_RUNNER_BROWSER_OWNER_ENDPOINT']
-    if os.getenv('AGENT_RUNNER_BROWSER_ALLOWED_ENDPOINTS') is not None:
-        browser_owner['allowed_endpoints'] = [value.strip() for value in os.environ['AGENT_RUNNER_BROWSER_ALLOWED_ENDPOINTS'].split(',') if value.strip()]
-    if os.getenv('AGENT_RUNNER_BROWSER_VIEW_ENABLED') is not None:
-        browser_owner['view_enabled'] = os.environ['AGENT_RUNNER_BROWSER_VIEW_ENABLED'].lower() in ('true','1','yes')
-    if os.getenv('AGENT_RUNNER_BROWSER_BIND_HOST') is not None:
-        browser_owner['bind_host'] = os.environ['AGENT_RUNNER_BROWSER_BIND_HOST']
-    if os.getenv('AGENT_RUNNER_BROWSER_BIND_PORT') is not None:
-        browser_owner['bind_port'] = int(os.environ['AGENT_RUNNER_BROWSER_BIND_PORT'])
-    if os.getenv('AGENT_RUNNER_BROWSER_GATEWAY_SERVICE_ID') is not None:
-        browser_owner['gateway_service_id'] = os.environ['AGENT_RUNNER_BROWSER_GATEWAY_SERVICE_ID']
-    if os.getenv('AGENT_RUNNER_BROWSER_GATEWAY_TOKEN_HASH') is not None:
-        peer = browser_owner.setdefault('gateway_peers',{}).setdefault(browser_owner.get('gateway_service_id','browser-web'),{})
-        peer['token_hash'] = os.environ['AGENT_RUNNER_BROWSER_GATEWAY_TOKEN_HASH']
     if os.getenv("AGENT_RUNNER_WEB_SERVICE_TOKEN"):
         runner_cfg["web_service_token"] = os.environ["AGENT_RUNNER_WEB_SERVICE_TOKEN"]
     if os.getenv("AGENT_RUNNER_SERVICE_ID"):
         peer = runner_cfg.setdefault("peers", {}).setdefault(os.environ["AGENT_RUNNER_SERVICE_ID"], {})
         peer["sources"] = [value.strip() for value in os.getenv("AGENT_RUNNER_SERVICE_SOURCES", "chat").split(",") if value.strip()]
     # Byte ceilings for persistence admission/serialization; AGENT_RUNNER_LIMITS_*
-    # follows the same explicit-env override pattern as the KF/browser nodes.
+    # follows the same explicit-env override pattern as the KF node.
     limits_cfg = runner_cfg.setdefault("limits", {})
     for name in ("request_bytes", "checkpoint_bytes", "snapshot_bytes"):
         value = os.getenv("AGENT_RUNNER_LIMITS_" + name.upper())
@@ -1304,6 +1358,13 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
         yaml_config.setdefault("deployment", {})["private_cloud"] = (
             os.getenv("PRIVATE_CLOUD", "").strip().lower() in ("true", "1", "yes", "on")
         )
+
+    # 部署形态：租户前台隐藏菜单（.env TENANT_HIDDEN_MENUS，逗号分隔菜单键，
+    # 如 api_config,wechat_mp,local_tools；键名见 DeploymentConfig.tenant_hidden_menus 文档）
+    if os.getenv("TENANT_HIDDEN_MENUS") is not None:
+        yaml_config.setdefault("deployment", {})["tenant_hidden_menus"] = [
+            m.strip() for m in os.getenv("TENANT_HIDDEN_MENUS", "").split(",") if m.strip()
+        ]
 
     s = Settings(**yaml_config)
 

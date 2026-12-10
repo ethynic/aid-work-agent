@@ -1,14 +1,16 @@
 from __future__ import annotations
 import asyncio
+from collections import Counter
 from typing import List, Dict, Any
 from loguru import logger
 from src.core.agent_engine.contracts import AgentMode
 
 class ToolCatalog:
     def __init__(self, mode, registry, controls, visibility, skill_registry=None, supports_sleep=False,
-                 configured_tools=()):
+                 configured_tools=(), *, allow_local_runtime_tools=False, excluded_tools=(),
+                 product_providers=None, inherit_product_tools=False):
         self.mode, self.tool_registry, self._tool_controls = mode, registry, controls
-        self._get_available_subagents = visibility.available
+        self._get_available_subagents = visibility.available if visibility is not None else None
         self.skill_registry = skill_registry
         self.supports_sleep = supports_sleep
         # None is unknown availability, not a new authorization decision.
@@ -16,10 +18,19 @@ class ToolCatalog:
         self._capability_lookup_failed = False
         from src.local_tools.catalog import expand_agent_aliases
         self._configured_tools = set(expand_agent_aliases(configured_tools))
+        self._allow_local_runtime_tools = allow_local_runtime_tools
+        self._excluded_tools = set(expand_agent_aliases(excluded_tools))
+        self._plugin_tools = set()
+        self._product_providers = product_providers or {}
+        self._inherit_product_tools = inherit_product_tools
 
-    async def prime_local_tools(self, identity, provider_devices=None):
+    async def prime_local_tools(self, identity, provider_devices=None, *, include_runtime_plugins=False,
+                                allow_unselected_providers=()):
         """Refresh once per activation, using only the actor's reported capabilities."""
         from src.local_tools import catalog, repository
+        if self._plugin_tools:
+            self.tool_registry.remove_many(self._plugin_tools)
+            self._plugin_tools.clear()
         self._capability_lookup_failed = False
         if not identity.tenant_id or not identity.user_id:
             self._device_tools = set()
@@ -47,11 +58,89 @@ class ToolCatalog:
                     declared = catalog.declared_tools_for_device(device.get('capabilities_json')) or {}
                     if catalog.WEIXIN_CHAT_LATEST not in declared.get(key, []):
                         visible = [name for name in visible if name != catalog.WEIXIN_CHAT_LATEST]
-                if key == 'wecom' and 'wecom_session_directory_search' not in (
-                    (device.get('capabilities_json') or {}).get('capabilities') or []
-                ):
-                    visible = [name for name in visible if name != 'wecom_session_directory']
                 self._device_tools.update(visible)
+        from src.config.settings import settings
+        root = settings.agent_runner.plugin_trust_roots
+        if root:
+            allow_unregistered = (include_runtime_plugins and self._allow_local_runtime_tools and
+                                  identity.source == 'chat' and identity.session_kind == 'web')
+            await self._load_plugin_tools(root, selected, devices, overrides,
+                                          identity=identity, allow_unregistered=allow_unregistered,
+                                          allow_unselected_providers=allow_unselected_providers)
+
+    async def _load_plugin_tools(self, root, selected, devices, overrides, *, identity, allow_unregistered,
+                                 allow_unselected_providers):
+        from jsonschema.exceptions import SchemaError
+        from src.local_tools.catalog import TRUSTED_PROVIDERS, WEIXIN_CONNECTION_CENTER_TOOLS, declared_tools_for_device
+        from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, load_device_tools
+        from src.local_tools.plugin_operations import operation_role, signed_agent_definition
+        from src.local_tools.plugin_tool import RuntimePluginTool
+
+        selected_id = str(selected['id']) if selected else None
+        candidates = []
+        for device in devices:
+            device_id = str(device['id'])
+            if device.get('status') != 'active' or (device_id != selected_id and device_id not in overrides.values()):
+                continue
+            capabilities = device.get('capabilities_json') or {}
+            declared = {key: names for key, names in (declared_tools_for_device(capabilities) or {}).items()
+                        if overrides.get(key, selected_id) == device_id
+                        and (key in self._product_providers or allow_unregistered and device_id == selected_id)}
+            for key, definition in await asyncio.to_thread(
+                    load_device_tools, root, capabilities, declared, metadata=True):
+                candidates.append((device_id, capabilities, key, definition))
+        reserved = {name for provider in TRUSTED_PROVIDERS.values() for name in provider['tools']}
+        counts = Counter(definition['name'] for _, _, _, definition in candidates)
+        roles = Counter((provider, operation_role(definition)) for _, _, provider, definition in candidates)
+        for device_id, capabilities, provider_key, definition in candidates:
+            name = definition['name']
+            if name in WEIXIN_CONNECTION_CENTER_TOOLS or name in self._excluded_tools:
+                continue
+            policy = self._product_providers.get(provider_key)
+            if policy:
+                role = operation_role(definition)
+                if role is None or roles[provider_key, role] != 1:
+                    continue
+                if not policy['allows'](identity, role):
+                    continue
+                unrestricted = self._inherit_product_tools or identity.source in policy['trusted_sources']
+                definition = signed_agent_definition(definition, self._configured_tools,
+                    self._excluded_tools, unrestricted=unrestricted, provider=provider_key)
+                if definition is None:
+                    continue
+            elif definition.get('agent') is not None:
+                definition = signed_agent_definition(definition)
+                if definition is None:
+                    continue
+            if (counts[name] != 1 or name in reserved or self.tool_registry.has_tool(name)
+                    or self._tool_controls.get(name) or name in {'use_skill', 'skill_complete'}):
+                logger.warning('Runtime 插件工具名称冲突，provider={}, tool={}', provider_key, name)
+                continue
+            try:
+                tool = RuntimePluginTool(device_id=device_id, provider_key=provider_key, definition=definition,
+                    plugin_manifest_digest=capabilities[MANIFEST_DIGESTS][provider_key],
+                    product_execution=policy['execute'] if policy else None,
+                    result_transform=policy['result_transform'] if policy else None,
+                    allow_unselected=provider_key in allow_unselected_providers)
+            except SchemaError:
+                logger.warning('Runtime 插件工具参数定义无效，provider={}, tool={}', provider_key, name)
+                continue
+            self.tool_registry.register(tool)
+            self._plugin_tools.add(name)
+
+    def runtime_plugin_bindings(self):
+        return {name: self.tool_registry.get_tool(name).manifest_binding for name in self._plugin_tools}
+
+    def product_tool_options(self):
+        from src.local_tools.plugin_operations import operation_grant
+
+        options = []
+        for name in sorted(self._plugin_tools):
+            tool = self.tool_registry.get_tool(name)
+            if tool.provider_key in self._product_providers and tool.operation_role:
+                options.append({'id': operation_grant(tool.provider_key, tool.operation_role),
+                                'name': tool.display_name, 'description': tool.description})
+        return options
 
     def _visible_definitions(self):
         from src.local_tools.catalog import project_agent_definitions
@@ -72,15 +161,26 @@ class ToolCatalog:
         tools = self._visible_definitions()
 
         available_subagents = None
-        if self.mode == AgentMode.MASTER:
+        if self.mode == AgentMode.MASTER and self._get_available_subagents is not None:
             available_subagents = self._get_available_subagents()
         tools.extend(self._tool_controls.definitions(
             available_subagents=available_subagents
         ))
         if not self.supports_sleep:
             tools = [tool for tool in tools if tool.get('name')!='agent_sleep']
-        
-        return tools
+
+        # 同名工具定义只保留一份（Registry 与控制层重名时，DeepSeek 等提供商
+        # 会以 400 "Tool names must be unique" 拒绝整个请求）
+        seen = set()
+        deduped = []
+        for tool in tools:
+            name = tool.get('name')
+            if name in seen:
+                logger.warning('工具定义重名已去重: {}', name)
+                continue
+            seen.add(name)
+            deduped.append(tool)
+        return deduped
 
     def _get_tool_display_name(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
         """

@@ -33,6 +33,10 @@ class SubagentConfig(BaseModel):
     name: str = Field(..., description="智能体名称")
     dir_name: str = Field(default="", description="目录名称（用于URL路由等场景）")
     description: str = Field(default="", description="智能体描述")
+    # 名称/简介多语言映射（{"zh-CN": "...", "en": "..."}），来自 SUBAGENT.md frontmatter 或
+    # subagent_definitions 同名列；展示层 fallback 链收口见 src/saas/services/agent_name_resolver.py
+    name_i18n: Optional[Dict[str, str]] = Field(default=None, description="名称多语言映射")
+    description_i18n: Optional[Dict[str, str]] = Field(default=None, description="简介多语言映射")
     version: str = Field(default="1.0.0", description="版本号")
     author: str = Field(default="unknown", description="作者")
 

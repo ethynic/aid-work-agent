@@ -1,3 +1,4 @@
+import { buildManifest } from '../../../wecom-cli/dist/src/mcp/manifest.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ProviderManager, ProviderSet } from '../dist/legacy/providerManager.js'
-import { getProviderManifest, isWriteToolFor } from '../dist/legacy/providers.js'
+import { deriveProviderManifest, isWriteToolFor } from '../dist/legacy/providers.js'
 import { runInvocation } from '../dist/legacy/invocationRunner.js'
 import { configureRuntimeHome } from '../dist/legacy/config.js'
 
@@ -66,7 +67,9 @@ test('capability belongs to one Provider generation; query success never rewrite
     assert.equal((await manager.callTool('wecom_send_status', { receipt_id: id })).code, 'TOOL_NOT_ALLOWED')
     assert.equal(old.lists(), 1)
     assert.equal(old.calls.length, 0)
-    const manifest = getProviderManifest('wecom')
+    const manifest = deriveProviderManifest({ provider_id: 'ai.aidwork.wecom',
+      tools: [{ ...definition, annotations: { readOnlyHint: true } }],
+      tool_declaration: { version: 1, tools: [{ name: 'wecom_send_status' }] } })
     assert.ok(manifest.tools.includes('wecom_send_status'))
     assert.equal(isWriteToolFor(manifest, 'wecom_send_status'), false)
     assert.equal(manifest.protocol_version, 1)
@@ -101,7 +104,7 @@ test('real WeCom stdio -> Runtime invocation -> original result outbox preserves
     const invocation_id = randomUUID()
     await runInvocation({ invocation_id, provider: 'wecom', tool_name: 'wecom_send_status',
       arguments: { receipt_id: id }, claim_token: 'synthetic-claim', lease_expires_at: new Date(Date.now() + 60000).toISOString(),
-      timeout_seconds: 30 }, { api, providers, desktopCheck: async () => { desktopChecks++; return false },
+      timeout_seconds: 30 }, { api, providers, manifests: { wecom: deriveProviderManifest(buildManifest()) }, desktopCheck: async () => { desktopChecks++; return false },
       desktopResourceKey: 'isolated-' + randomUUID(), runtimeDataDir: home, retryBaseMs: 10, retryMaxMs: 20 })
     assert.equal(results.length, 1)
     assert.equal(results[0].invocation, invocation_id)

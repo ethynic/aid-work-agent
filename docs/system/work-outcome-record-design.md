@@ -1,6 +1,6 @@
 # 工作成果记录功能设计
 
-> 编号：47 ｜ 状态：📋 待开发 ｜ 创建日期：2026-07-29 ｜ 更新：2026-07-29（改为 cp 实时 + 定时复盘两层机制）
+> 编号：47 ｜ 状态：✅ 已实现 ｜ 创建日期：2026-07-29 ｜ 更新：2026-07-29（改为 cp 实时 + 定时复盘两层机制）
 >
 > 关联：[工作日报设计](../research/ai-agent-experience-daily-report-research.md)、[组织知识沉淀](../research/org-knowledge-sedimentation-research.md)
 
@@ -69,7 +69,7 @@
 **核心思路**：
 
 - **层1 解决"文件型成果实时记录"问题**：所有智能体输出文件都会调用 `cp` 工具注册下载，在 `cp` 内部同步写一条 `work_outcomes` 记录。无 LLM 调用，延时 <5ms，对主响应无感知。文件型成果是公司最关心的产出，必须 100% 覆盖且实时。
-- **层2 解决"非文件型成果覆盖"问题**：业务操作型（修改订单、调整客户信息）和决策建议型没有文件，无法靠 `cp` 捕获。每天半夜 02:30 跑一次定时任务，扫描当天有对话但**未产生文件型成果**的会话，用 `LITE_MODEL_CODE` 小模型分析会话内容，判断是否产生了 action/decision 类成果并提取摘要。准确度不高也可接受--因为主要的文件型成果已经实时记录了。
+- **层2 解决"非文件型成果覆盖"问题**：业务操作型（修改订单、调整客户信息）和决策建议型没有文件，无法靠 `cp` 捕获。每天半夜 02:30 跑一次定时任务，扫描当天有对话但**未产生文件型成果**的会话，用 `LITE_MODEL_CODE` 小模型分析会话内容，判断是否产生了 action/decision 类成果并提取摘要。准确度不高也可接受--因为主要的文件型成果已经实时记录了。（注：小模型配置现位于 `configs/config.yaml` 的 `llm.lite_model`；env 变量 `LITE_MODEL_CODE` 仍兼容，作为其默认值来源。下文 `LITE_MODEL_CODE` 均按此理解。）
 
 **为什么用小模型而非主模型**：
 - 复盘任务在半夜跑，不占用高峰期算力。
@@ -185,7 +185,7 @@ CREATE INDEX IF NOT EXISTS idx_work_outcomes_review_batch
 
 按 [database_dev.md](../../.claude/rules/database_dev.md) 规范：
 - `deploy/init-postgres.sql` 新增 `CREATE TABLE IF NOT EXISTS work_outcomes`（全新环境初始化）
-- `deploy/db_update.sql` 追加增量变更条目：
+- `deploy/db_update.yaml` 追加一个带 `datetime` 的增量块（remark 注明日期与说明，SQL 幂等）：
 
 ```sql
 -- 2026-07-29 新增工作成果记录表，记录子智能体产生的重要工作成果
@@ -299,7 +299,7 @@ async def _record_work_outcome(self, cp_result: Dict, **kwargs) -> None:
 self._scheduler.add_job(
     self._run_work_outcome_review,
     CronTrigger(hour=2, minute=30, timezone="Asia/Shanghai"),
-    id="work_outcome_review_daily",
+    id="job_system_work_outcome_review",
     name="工作成果复盘",
     max_instances=1,
     coalesce=True,
@@ -606,7 +606,7 @@ async def list_work_outcomes(
 
 ### 8.2 页面组件
 
-新组件：`frontend/src/components/reports/WorkOutcomes.vue`
+新组件：`frontend/web/components/reports/WorkOutcomes.vue`
 
 遵循 [list-page-convention.md](../../.claude/rules/list-page-convention.md) 列表页规范：
 
@@ -644,7 +644,7 @@ async def list_work_outcomes(
 
 ### 8.4 API 封装
 
-新文件：`frontend/src/api/workOutcomes.ts`，参考 `workReports.ts` 的封装风格，所有请求带 `getAuthHeader()`（含 `X-Tenant-Id`）。
+新文件：`frontend/web/api/workOutcomes.ts`，参考 `workReports.ts` 的封装风格，所有请求带 `getAuthHeader()`（含 `X-Tenant-Id`）。
 
 ### 8.5 页面元数据注册
 
@@ -670,7 +670,7 @@ async def list_work_outcomes(
 
 | 任务 | 文件 |
 |------|------|
-| 数据库表创建 | `deploy/init-postgres.sql` + `deploy/db_update.sql` |
+| 数据库表创建 | `deploy/init-postgres.sql` + `deploy/db_update.yaml` |
 | DB 访问层 | `src/reports/work_outcome_db.py`（新建，参考 `WorkDailyReportDB`） |
 | 上下文注入 | `src/tools/_helpers.py` 新增 `get_tool_execution_context` |
 | cp 工具增强 | `src/tools/file/cp_tool.py` 内嵌 `_record_work_outcome` |
@@ -678,8 +678,8 @@ async def list_work_outcomes(
 | 复盘任务注册 | `src/scheduler/manager.py` 注册 02:30 cron |
 | 小模型复盘提示词 | `src/reports/prompts/work_outcome_review.md`（新建） |
 | API 路由 | `src/api/work_outcomes.py`（新建）+ `src/main.py` 注册路由 |
-| 前端页面 | `frontend/src/components/reports/WorkOutcomes.vue` + 菜单注册 + 路由注册 |
-| 前端 API | `frontend/src/api/workOutcomes.ts` |
+| 前端页面 | `frontend/web/components/reports/WorkOutcomes.vue` + 菜单注册 + 路由注册 |
+| 前端 API | `frontend/web/api/workOutcomes.ts` |
 | 页面元数据 | `configs/page_metadata.yaml` |
 
 **验收**：

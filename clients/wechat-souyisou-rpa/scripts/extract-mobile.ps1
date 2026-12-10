@@ -41,7 +41,8 @@ if ($foundResult -and $foundResult.matched -eq $true) {
         if (Test-JudgeResult $foundResult ([string]$listArtifact.text) $PersonName) {
             [Console]::Out.WriteLine((@{
                 matched=$true
-                mobile=[string]$foundResult.mobile
+                mobile=[string]$foundResult.normalized_phone
+                phone_type=[string]$foundResult.phone_type
             } | ConvertTo-Json -Compress))
             exit 0
         }
@@ -52,7 +53,8 @@ if ($foundResult -and $foundResult.matched -eq $true) {
             if (Test-JudgeResult $foundResult $evidence $PersonName) {
                 [Console]::Out.WriteLine((@{
                     matched=$true
-                    mobile=[string]$foundResult.mobile
+                    mobile=[string]$foundResult.normalized_phone
+                    phone_type=[string]$foundResult.phone_type
                 } | ConvertTo-Json -Compress))
                 exit 0
             }
@@ -67,7 +69,8 @@ foreach ($record in @($artifact.records)) {
         if ($judge.matched -eq $true) {
             [Console]::Out.WriteLine((@{
                 matched=$true
-                mobile=[string]$judge.mobile
+                mobile=[string]$judge.normalized_phone
+                phone_type=[string]$judge.phone_type
             } | ConvertTo-Json -Compress))
             exit 0
         }

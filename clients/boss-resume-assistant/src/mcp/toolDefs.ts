@@ -51,9 +51,10 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     name: 'boss_filter',
     title: '设置筛选条件',
     description:
-      '在 BOSS 直聘「推荐牛人」页设置筛选面板：旧经验/学历/薪资或当前页面动态filters行及age范围（替换语义，先清除残留再选）。' +
+      '在 BOSS 直聘「推荐牛人」页设置筛选面板：旧经验/学历/薪资或当前页面动态filters行（替换语义，先清除残留再选）。' +
       '写动作：会改动页面上的筛选状态。至少提供一个条件，未提供的维度会清空，不保留原值。' +
-      '先用 boss_filter_options 查实际行与档位，将职位默认要求与用户当轮补充条件合并，不回写职位库；新增行使用精确filters，年龄使用age。' +
+      '先用 boss_filter_options 查实际行与档位，将职位默认要求与用户当轮补充条件合并，不回写职位库；新增行使用精确filters。' +
+      'age 仅在该次 boss_filter_options 返回的 supported_fields 含 age 时可用（旧设备）；否则传入会在触达页面前被拒绝，年龄条件在 boss_resume_batch 传 age。' +
       '只提交探查中已确认且可匹配的条件；未匹配或不可读的条件跳过，简要告知并继续其余筛选，不声称全部满足。全部未匹配时不调用空筛选或清除。' +
       '结果 substitutions 如有档位替换，须向用户转述实际档位；' +
       '扩展行不做模糊映射。经验/学历/求职状态可在filters中多选；先查membership/groups，未知会员有高级请求须先询问用户，再传membership_hint。' +
@@ -68,7 +69,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
         .describe('当轮扩展条件，使用 boss_filter_options 返回的实际行标签和精确选项；如 [{label:"性别",options:["男"]}]。与职位默认条件合并，同一行只传一次，不回写职位库')),
       options_ref: bossFilterField('options_ref', z.string().min(1).optional().describe('云端能力探查引用，Provider接受但不消费；保持调用与恢复意图一致')),
       age: bossFilterField('age', z.object({ min: z.number().int().min(16).max(45).optional(), max: z.number().int().min(16).max(45).nullable().optional() }).strict().optional()
-        .describe('真实双端年龄范围，16至45岁；如25岁以上传{min:25,max:null}，null代表页面不限。不能将超出45岁的下限映成不限')),
+        .describe('仅当同次 boss_filter_options 返回的 supported_fields 含 age 时使用：16至45岁整数范围，如25岁以上传{min:25,max:null}；否则传入会在触达页面前被拒绝，年龄改在 boss_resume_batch / boss_resume_next 传 age')),
       membership_hint: bossFilterField('membership_hint', z.enum(['vip', 'non_vip']).optional().describe('仅在头像无法可靠判断会员时使用用户本次明确回答；不能覆盖真实非VIP或付费证据，不能跨账号沿用')),
       membership_account_ref: bossFilterField('membership_account_ref', z.string().regex(/^[a-f0-9]{64}$/).optional().describe('使用未知会员的用户提示时必传最近boss_filter_options返回的account_ref；当前账号不匹配则动作前停止')),
       first_degree_only: z.boolean().nullable().optional().describe('院校筛选附属的只看第一学历；true必须同时选择院校，需VIP权益，结果回显实际勾选值'),
@@ -296,7 +297,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     name: 'boss_filter_options',
     title: '查询筛选可选档位',
     description:
-      '只读探查 BOSS 直聘「推荐牛人」页会员三态、普通/VIP分组及当前可见行与控件（含多选标记与真实年龄范围）；推广VIP标记不是会员证明，非VIP不展开高级区。' +
+      '只读探查 BOSS 直聘「推荐牛人」页会员三态、普通/VIP分组及当前可见行与控件（含多选标记）；推广VIP标记不是会员证明，非VIP不展开高级区。年龄条件不在页面筛选里设置，有年龄要求时在 boss_resume_batch 传 age。' +
       '读完后自动收起面板还原页面。用于把用户口语化的筛选要求（如 15k-20k、5年以上、本科及以上）' +
       '映射成页面实际存在的精确档位，再调 boss_filter。前置要求：当前在推荐牛人页，否则返回 WRONG_PAGE。' +
       '局部不可读时返回probe_complete=false与unreadable_rows，rows中的已确认条件仍可继续使用；只提交可匹配子集，未匹配跳过并简要告知，不声称全部满足。全部未匹配时不调用空筛选或清除。' +
@@ -342,6 +343,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     zodShape: {
       limit: z.number().int().min(1).max(3).default(1).describe('本次调用最多读取1～3份，省略为1；不是整项任务总量，实际成功数可能更少'),
       save_dir: z.string().min(1).optional().describe('可选：拼接长图保存目录（每份存 <姓名>.png）；缺省不保留图片'),
+      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+        .describe('年龄条件：职位要求或用户条件含年龄时必须传（点击候选人卡片进入详情前先按列表卡片上的年龄匹配，不符合则跳过不点击；如25-35岁传{min:25,max:35}，25岁以上传{min:25,max:null}），没有年龄条件时不传；不受会员状态影响'),
     },
     // 入库为外部写（runtime 受信写集合含 resume_batch，契约 2.20 注解审计对齐）
     annotations: { title: '批量读取牛人简历入库', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -357,6 +360,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       limit: z.number().int().min(1).max(3).default(3).describe('本次最多读取1～3份，省略为3；不是任务总量，按剩余份数设置'),
       exclude_names: z.array(z.string().trim().min(1).max(30)).min(1).max(999).describe('本轮累计已尝试姓名，包含成功与失败项；来自上一批continuation.arguments，累计到1000停止'),
       expected_job_name: z.string().trim().min(1).max(100).describe('原页面职位的精确名称；与当前页面不符时拒绝读取'),
+      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+        .describe('可选：年龄沿用本轮首批 boss_resume_batch 的 age（续筛参数自动继承，无需改动）；点击候选人卡片前先匹配卡片年龄，不符合则跳过不点击'),
       continue_from: z.string().uuid().optional().describe('云端历史引用，仅用于可信历史关联'),
     },
     // 入库为外部写（runtime 受信写集合含 resume_next，契约 2.20 注解审计对齐）

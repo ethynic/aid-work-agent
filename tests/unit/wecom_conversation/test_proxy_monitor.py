@@ -69,7 +69,7 @@ def _system_msg(msg_id):
     return _peer(msg_id, system=True)
 
 
-def _page(locator, messages, *, cursor='wb1.next', generation='gen-2',
+def _page(locator, messages, *, cursor='wb1.next', generation='gen-1',
           has_more=False, failed=None):
     return {'self_user_id': ACCOUNT, 'source_generation': generation, 'cursor': cursor,
             'has_more': has_more, 'failed': list(failed or []),
@@ -80,13 +80,15 @@ def _err_stub(message, code):
     return {'code': code, 'message': message}
 
 
-async def _tick(read_pages):
+async def _tick(read_pages, *, batch_created=None):
     """跑一轮监控；read_pages 为 _read_sessions_call 的返回序列 [(data, error)]。"""
     with patch.object(proxy_api, '_task_device', AsyncMock(
             return_value=({'id': DEVICE}, None))), \
          patch.object(proxy_api, '_read_sessions_call',
                       AsyncMock(side_effect=read_pages)) as read:
-        await proxy_monitor.run_tick()
+        created = await proxy_monitor.run_tick()
+    if batch_created is not None:
+        assert created is batch_created
     return read
 
 
@@ -135,14 +137,15 @@ def _batch_rows(tenant_id, task_id):
 # ==================== 1. 位置三事实与候选消费 ====================
 
 @pytest.mark.asyncio
-async def test_candidates_persist_batch_and_advance_cursor(tenant_id):
-    """候选持久化：批次冻结上界＋快照原文身份；wb1_cursor 推进、processed_position 不动。"""
+async def test_candidates_freeze_both_positions_until_adjudication(tenant_id):
+    """候选与完整读取范围落入新批，两个已确认位置等批次结案再推进。"""
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
     read = await _tick([(_page(locator, [_peer(101), _self(107), _peer(105)],
-                               cursor='wb1.pos-1'), None)])
+                               cursor='wb1.pos-1'), None)], batch_created=True)
     read.assert_awaited_once()
+    assert not proxy_monitor.group_lock((tenant_id, DEVICE, ACCOUNT)).locked()
     batches = _batch_rows(tenant_id, task['id'])
     assert len(batches) == 1 and batches[0]['status'] == 'pending'
     assert batches[0]['batch_end_msg_id'] == 105  # 本批候选最大 msg_id（≤ 读取位置 107）
@@ -152,10 +155,11 @@ async def test_candidates_persist_batch_and_advance_cursor(tenant_id):
     assert snapshot['messages'][0]['sender_id'] == 'customer-1'  # 原文与身份入快照
     assert snapshot['messages'][0]['text'] == '在吗'
     target = _target(tenant_id, task['id'], locator)
-    assert target['wb1_cursor'] == 'wb1.pos-1'  # 推进到读取位置（下次监控读起点）
+    assert target['wb1_cursor'] == 'wb1.base-0'
+    assert snapshot['read_range'] == {'start_cursor': 'wb1.base-0', 'end_cursor': 'wb1.pos-1'}
     assert target['processed_position'] == 100  # 保持（推进语义属 P6 核定）
     assert target['latest_seen_msg_id'] == 107  # 本轮最大 msg_id（含自己消息）
-    assert target['source_generation'] == 'gen-2'
+    assert target['source_generation'] == 'gen-1'
 
 
 @pytest.mark.asyncio
@@ -165,7 +169,7 @@ async def test_no_candidates_creates_zero_batch(tenant_id):
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
     await _tick([(_page(locator, [_self(103), _system_msg(104)],
-                        cursor='wb1.pos-2'), None)])
+                        cursor='wb1.pos-2'), None)], batch_created=False)
     assert _batch_rows(tenant_id, task['id']) == []
     target = _target(tenant_id, task['id'], locator)
     assert target['wb1_cursor'] == 'wb1.pos-2'
@@ -197,7 +201,8 @@ async def test_multi_page_drain_merges_single_batch(tenant_id):
     assert batches[0]['batch_end_msg_id'] == 105
     assert [item['msg_id'] for item in batches[0]['input_snapshot']['messages']] == [101, 105]
     target = _target(tenant_id, task['id'], locator)
-    assert target['wb1_cursor'] == 'wb1.tail'
+    assert target['wb1_cursor'] == 'wb1.base-0'
+    assert batches[0]['input_snapshot']['read_range']['end_cursor'] == 'wb1.tail'
     assert target['latest_seen_msg_id'] == 106
 
 
@@ -264,8 +269,8 @@ async def test_session_level_occupation_skips_only_that_session(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_waiting_and_reconcile_hold_occupy_sessions(tenant_id):
-    """waiting/reconcile_hold/pending 同样占用：本轮不读（推进属 P6/人工）。"""
+async def test_serial_monitor_reads_reconcile_hold_behind_pending_and_waiting(tenant_id):
+    """旧设备排队时仍可读取需核销的会话，并消费其后新的入站。"""
     _register(tenant_id, _locator(1))
     _register(tenant_id, _locator(2))
     _register(tenant_id, _locator(3))
@@ -280,28 +285,33 @@ async def test_waiting_and_reconcile_hold_occupy_sessions(tenant_id):
                 proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running')
                 proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], status)
             conn.commit()
-    read = await _tick([(_page(locator, [_peer(101)]), None) for locator in statuses.values()])
-    read.assert_not_awaited()
-    assert len(_batch_rows(tenant_id, task['id'])) == 3
+    locator = statuses['reconcile_hold']
+    read = await _tick([(_page(locator, [_peer(101)]), None)], batch_created=False)
+    read.assert_awaited_once()
+    assert read.await_args.args[3]['sessions'] == [locator]
+    assert [(row['status'], row['batch_end_msg_id']) for row in _batch_rows(tenant_id, task['id'])] == [
+        ('pending', 100), ('pending', 100), ('failed', 100)]
+    fresh = await _tick([(_page(locator, [_peer(101)]), None)])
+    assert fresh.await_args.args[3]['cursor'] == 'wb1.base-2'
+    assert [row['batch_end_msg_id'] for row in _batch_rows(tenant_id, task['id'])] == [100, 100, 100, 101]
 
 
 @pytest.mark.asyncio
-async def test_cross_task_occupation_skips_read(tenant_id):
-    """旧任务遗留未决批仍占同会话，避免违反数据库单未决批约束。"""
+async def test_new_task_retires_stopped_owners_pending_batch(tenant_id):
+    """停止后的旧待处理批不可复活占用新监控任务的会话。"""
     locator = _locator(1)
     _register(tenant_id, locator)
     other = _create_started(tenant_id, [locator])
     _make_batch(tenant_id, other['id'], locator, web_session_id='wecom_proxy_a')
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        # 模拟任务 A 已停止但遗留 pending 批（跨任务占用场景）
-        cursor.execute("UPDATE bs_wecom_proxy_tasks SET status='stopped' WHERE id=%s",
-                       (other['id'],))
-        conn.commit()
+    assert proxy_tasks.request_stop(tenant_id, USER, other['id'])['stop_settled']
     task_b = _create_started(tenant_id, [locator])  # A 非 running：B 可启动
     read = await _tick([(_page(locator, [_peer(101)], cursor='wb1.x'), None)])
-    read.assert_not_awaited()
+    read.assert_awaited_once()
+    assert [entry['status'] for entry in _batch_rows(tenant_id, other['id'])] == ['failed']
     assert _batch_rows(tenant_id, task_b['id']) == []
+    fresh = await _tick([(_page(locator, [_peer(101)], cursor='wb1.y'), None)])
+    assert fresh.await_args.args[3]['cursor'] == 'wb1.base-0'
+    assert [entry['batch_end_msg_id'] for entry in _batch_rows(tenant_id, task_b['id'])] == [101]
 
 
 @pytest.mark.asyncio
@@ -440,21 +450,43 @@ async def test_restart_continues_from_persisted_facts(tenant_id):
     # 服务端重启（新 tick）：pending 批占用会话 → 不重读不重建、游标不回退
     read = await _tick([(_page(locator, [_peer(101)], cursor='wb1.r2'), None)])
     read.assert_not_awaited()
-    assert _target(tenant_id, task['id'], locator)['wb1_cursor'] == 'wb1.r1'
+    assert _target(tenant_id, task['id'], locator)['wb1_cursor'] == 'wb1.base-0'
     assert len(_batch_rows(tenant_id, task['id'])) == 1
     # P6 模拟核定推进：批次成功＋processed_position 前移到冻结上界
     with get_db_connection() as conn:
         cursor = conn.cursor()
         proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batches[0]['id'], 'running')
         proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batches[0]['id'], 'succeeded')
-        cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET processed_position=101
-                          WHERE tenant_id=%s AND task_id=%s''', (tenant_id, task['id']))
+        proxy_tasks.finish_answer_read_in_tx(cursor, batches[0])
         conn.commit()
-    await _tick([(_page(locator, [_peer(102)], cursor='wb1.r3'), None)])
+    fresh = await _tick([(_page(locator, [_peer(102)], cursor='wb1.r3'), None)])
+    assert fresh.await_args.args[3]['cursor'] == 'wb1.r1'
     batches = _batch_rows(tenant_id, task['id'])
     assert len(batches) == 2
     assert batches[1]['batch_end_msg_id'] == 102  # 下批从 101 之后，不重复处理 101
     assert [item['msg_id'] for item in batches[1]['input_snapshot']['messages']] == [102]
+
+
+@pytest.mark.asyncio
+async def test_serial_read_from_before_stop_and_restart_is_discarded(tenant_id):
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+
+    async def old_read(*_args, **_kwargs):
+        assert proxy_tasks.request_stop(tenant_id, USER, task['id'])['stop_settled']
+        proxy_tasks.complete_start(tenant_id, USER, task['id'], device_id=DEVICE,
+                                   self_user_id=ACCOUNT, baselines={})
+        return _page(locator, [_peer(101)], cursor='wb1.from-old-start'), None
+
+    with patch.object(proxy_api, '_task_device', AsyncMock(return_value=({'id': DEVICE}, None))), \
+         patch.object(proxy_api, '_read_sessions_call', old_read):
+        await proxy_monitor.run_tick()
+    assert _batch_rows(tenant_id, task['id']) == []
+    fresh = await _tick([(_page(locator, [_peer(101), _peer(103)], cursor='wb1.fresh'), None)])
+    assert fresh.await_args.args[3]['cursor'] == 'wb1.base-0'
+    batch, = _batch_rows(tenant_id, task['id'])
+    assert [entry['msg_id'] for entry in batch['input_snapshot']['messages']] == [101, 103]
 
 
 @pytest.mark.asyncio
@@ -562,7 +594,7 @@ async def test_target_failed_halts_session_and_continues_others(tenant_id):
 
 @pytest.mark.asyncio
 async def test_offline_skips_group_without_failing_task(tenant_id):
-    """Runtime 离线：本轮跳过并记日志，不读不失败任务、位置不动。"""
+    """Runtime 离线时保留任务与读取位置，重新在线后从原游标恢复。"""
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     with patch.object(proxy_api, '_task_device', AsyncMock(return_value=(
@@ -572,8 +604,12 @@ async def test_offline_skips_group_without_failing_task(tenant_id):
     read.assert_not_awaited()
     assert _task_row(tenant_id, task['id'])['status'] == 'running'
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['wb1_cursor'] == 'wb1.base-0'
+    assert target['status'] == 'halted' and target['halted_reason'] == 'DEVICE_OFFLINE'
+    assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
+    await _tick([(_page(_locator(1), [_peer(101)]), None)])
+    assert _target(tenant_id, task['id'], _locator(1))['status'] == 'active'
+    assert [row['batch_end_msg_id'] for row in _batch_rows(tenant_id, task['id'])] == [101]
 
 
 @pytest.mark.asyncio
@@ -589,18 +625,20 @@ async def test_busy_skips_target_without_halt(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_identity_unconfirmed_skips_and_auto_resumes(tenant_id):
-    """切号（IDENTITY_UNCONFIRMED）：瞬态跳过——active 保持、游标保留；原账号重新
-    登录后下一轮成功读自动继续（§9.3：中断且不改绑定）。"""
+async def test_identity_unconfirmed_pauses_and_auto_resumes(tenant_id, monkeypatch):
+    """切号时停止接受消息，原账号回来后自动从同一游标读取。"""
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     locator = _locator(1)
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
     await _tick([(None, _err_stub('账号已切换', 'IDENTITY_UNCONFIRMED'))])
     target = _target(tenant_id, task['id'], locator)
-    assert target['status'] == 'active' and target['halted_reason'] is None
-    assert target['wb1_cursor'] == 'wb1.base-0'  # 游标与位置保留
-    assert target['halted_at'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'IDENTITY_UNCONFIRMED'
+    assert target['wb1_cursor'] == 'wb1.base-0'
+    assert target['halted_at'] is not None
     assert _batch_rows(tenant_id, task['id']) == []
+    now[0] += 60
     read = await _tick([(_page(locator, [_peer(101)], cursor='wb1.i1'), None)])
     read.assert_awaited_once()  # 切回后自动继续
     assert len(_batch_rows(tenant_id, task['id'])) == 1
@@ -608,25 +646,23 @@ async def test_identity_unconfirmed_skips_and_auto_resumes(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_identity_unconfirmed_via_failed_array_skips(tenant_id):
-    """failed 数组路径透传 IDENTITY_UNCONFIRMED：同样走瞬态集，不 halt。"""
+async def test_identity_unconfirmed_via_failed_array_pauses(tenant_id):
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     await _tick([(_page(_locator(1), [], failed=[{'code': 'IDENTITY_UNCONFIRMED'}]), None)])
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['halted_reason'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'IDENTITY_UNCONFIRMED'
     assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
 
 
 @pytest.mark.asyncio
-async def test_capability_missing_skips_without_halt(tenant_id):
-    """PROXY_CAPABILITY_MISSING（invocation 级重映射码）：跳过不 halt，升级后恢复。"""
+async def test_capability_missing_waits_for_upgrade(tenant_id):
     _register(tenant_id, _locator(1))
     task = _create_started(tenant_id, [_locator(1)])
     await _tick([(None, _err_stub('缺少监控读取能力', 'PROXY_CAPABILITY_MISSING'))])
     target = _target(tenant_id, task['id'], _locator(1))
-    assert target['status'] == 'active' and target['halted_reason'] is None
+    assert target['status'] == 'halted' and target['halted_reason'] == 'PROXY_CAPABILITY_MISSING'
     assert target['wb1_cursor'] == 'wb1.base-0'
     assert _batch_rows(tenant_id, task['id']) == []
 
@@ -644,18 +680,201 @@ async def test_invocation_read_failure_halts_session(tenant_id):
 
 
 @pytest.mark.asyncio
-async def test_backlog_too_large_halts_session(tenant_id):
-    """20 页排空后仍 has_more=true → PROXY_BACKLOG_TOO_LARGE，不静默截断不建批。"""
-    _register(tenant_id, _locator(1))
-    task = _create_started(tenant_id, [_locator(1)])
+async def test_serial_monitor_resumes_at_source_page_boundary_after_a_full_segment(tenant_id):
     locator = _locator(1)
-    pages = [(_page(locator, [_peer(101)], cursor=f'wb1.p{index}', has_more=True), None)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    pages = [(_page(locator, [_peer(101 + index)], cursor=f'wb1.p{index}', has_more=True), None)
              for index in range(proxy_api.READ_MAX_PAGES)]
-    await _tick(pages)
+    last_cursor = pages[-1][0]['cursor']
+    read = await _tick(pages)
+    assert read.await_count == proxy_api.READ_MAX_PAGES
     target = _target(tenant_id, task['id'], locator)
-    assert target['status'] == 'halted'
-    assert target['halted_reason'] == 'PROXY_BACKLOG_TOO_LARGE'
+    assert target['status'] == 'active' and target['wb1_cursor'] == 'wb1.base-0'
+    first, = _batch_rows(tenant_id, task['id'])
+    assert first['input_snapshot']['read_range']['end_cursor'] == last_cursor
+    message_ids = [entry['msg_id'] for entry in first['input_snapshot']['messages']]
+    assert message_ids == list(range(101, 101 + proxy_api.READ_MAX_PAGES))
+
+    with get_db_connection() as conn:
+        db = conn.cursor()
+        proxy_tasks.transition_batch_in_tx(db, tenant_id, first['id'], 'running')
+        proxy_tasks.transition_batch_in_tx(db, tenant_id, first['id'], 'succeeded')
+        proxy_tasks.finish_answer_read_in_tx(db, first)
+        conn.commit()
+    next_msg_id = first['batch_end_msg_id'] + 1
+    tail = await _tick([(_page(locator, [_peer(next_msg_id)], cursor='wb1.tail'), None)])
+    assert tail.await_args.args[3]['cursor'] == last_cursor
+    _, second = _batch_rows(tenant_id, task['id'])
+    assert [entry['msg_id'] for entry in second['input_snapshot']['messages']] == [next_msg_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('read_failures', [('EXECUTION_UNKNOWN',), ('TIMEOUT', 'EXECUTION_UNKNOWN', 'TIMEOUT')])
+async def test_missing_read_receipts_retry_from_original_cursor(tenant_id, read_failures, monkeypatch):
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    original = _target(tenant_id, task['id'], locator)
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
+    for code in read_failures:
+        read = await _tick([(None, _err_stub('缺少读取回执', code))])
+        assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+        paused = _target(tenant_id, task['id'], locator)
+        assert paused['halted_reason'] == code and paused['status'] == 'halted'
+        assert paused['wb1_cursor'] == original['wb1_cursor']
+        assert paused['processed_position'] == original['processed_position']
+        assert _batch_rows(tenant_id, task['id']) == []
+        now[0] += 60
+    read = await _tick([(_page(locator, [_peer(101)]), None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    assert [batch['batch_end_msg_id'] for batch in _batch_rows(tenant_id, task['id'])] == [101]
+
+
+def _halt_for_missing_receipt(tenant_id, task_id, locator, reason):
+    with get_db_connection() as conn:
+        assert proxy_tasks.mark_target_halted_in_tx(
+            conn.cursor(), tenant_id, task_id, locator, reason)
+        conn.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason,unfinished_baseline', [('EXECUTION_UNKNOWN', False), ('TIMEOUT', True)])
+async def test_running_legacy_target_resumes_saved_cursor(tenant_id, reason, unfinished_baseline, monkeypatch):
+    from src.scheduler.manager import ScheduledTaskManager
+
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    _halt_for_missing_receipt(tenant_id, task['id'], locator, reason)
+    original = _target(tenant_id, task['id'], locator)
+    assert (tenant_id, DEVICE, ACCOUNT) in ScheduledTaskManager()._load_wecom_proxy_groups()
+    if unfinished_baseline:
+        # The previous server had already started rebaselining this halted target.
+        with get_db_connection() as conn:
+            conn.cursor().execute(
+                """UPDATE bs_wecom_proxy_task_sessions
+                      SET monitor_scan='{"purpose":"baseline","cursor":"wb1.abandoned","watermark":110}'::jsonb
+                    WHERE id=%s""", (original['id'],))
+            conn.commit()
+        read = await _tick([(_page(locator, [_peer(110)], cursor='wb1.should-not-be-used'), None)])
+        read.assert_not_awaited()
+        assert _target(tenant_id, task['id'], locator)['monitor_scan'] is None
+
+    now = [1000]
+    monkeypatch.setattr(proxy_monitor, '_recovery_clock', lambda: now[0])
+    mismatched = _page(locator, [_peer(105)], cursor='wb1.mismatch')
+    mismatched['self_user_id'] = 'other-account'
+    read = await _tick([(mismatched, None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    paused = _target(tenant_id, task['id'], locator)
+    assert paused['halted_reason'] == 'IDENTITY_UNCONFIRMED'
+    assert paused['wb1_cursor'] == original['wb1_cursor']
+    assert paused['processed_position'] == original['processed_position']
+    assert not _batch_rows(tenant_id, task['id'])
+    now[0] += 60
+
+    read = await _tick([(_page(locator, [_peer(101), _self(109), _peer(110)], cursor='wb1.recovered'), None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    assert read.await_args.kwargs['monitor_account'] == ACCOUNT
+    restored = _target(tenant_id, task['id'], locator)
+    assert restored['id'] == original['id'] and restored['web_session_id'] == original['web_session_id']
+    assert restored['status'] == 'active' and restored['halted_reason'] is None
+    assert restored['wb1_cursor'] == original['wb1_cursor']
+    assert restored['processed_position'] == original['processed_position']
+    assert restored['latest_seen_msg_id'] == 110
+    assert _task_row(tenant_id, task['id']) == task
+    batch, = _batch_rows(tenant_id, task['id'])
+    assert batch['web_session_id'] == original['web_session_id']
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['EXECUTION_UNKNOWN', 'TIMEOUT'])
+async def test_stopping_after_unacknowledged_read_then_start_preserves_backlog(tenant_id, reason):
+    from src.scheduler.manager import ScheduledTaskManager
+
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    await _tick([(None, _err_stub('缺少读取回执', reason))])
+    paused = _target(tenant_id, task['id'], locator)
+    assert paused['halted_reason'] == reason and paused['monitor_scan']['purpose'] == 'inbound'
+
+    proxy_tasks.request_stop(tenant_id, USER, task['id'])
+    assert (tenant_id, DEVICE, ACCOUNT) not in ScheduledTaskManager()._load_wecom_proxy_groups()
+    read = await _tick([])
+    read.assert_not_awaited()
+    original = _target(tenant_id, task['id'], locator)
+    assert original['status'] == 'halted' and original['monitor_scan'] is None
+
+    user = {'user_id': USER}
+    with patch.object(proxy_api, '_current_user_context', AsyncMock(return_value=(tenant_id, USER, user))), \
+         patch.object(proxy_api, '_agent_allowed', AsyncMock(return_value=True)), \
+         patch.object(proxy_api, '_task_device', AsyncMock(return_value=({'id': DEVICE}, None))), \
+         patch.object(proxy_api, '_read_sessions_call', AsyncMock(return_value=(
+             _page(locator, [_peer(110)], cursor='wb1.identity-probe'), None))) as startup_read:
+        response = await proxy_api.start_proxy_task(task['id'], object())
+    assert response.status_code == 200
+    assert startup_read.await_args.args[3] == {'sessions': [locator], 'limit': 1}
+    restored = _target(tenant_id, task['id'], locator)
+    assert restored['id'] == original['id'] and restored['web_session_id'] == original['web_session_id']
+    assert restored['status'] == 'halted' and restored['processed_position'] == 100
+    assert restored['wb1_cursor'] == original['wb1_cursor']
+    assert _task_row(tenant_id, task['id'])['status'] == 'running'
     assert _batch_rows(tenant_id, task['id']) == []
+
+    read = await _tick([(_page(locator, [_peer(101), _peer(110)], cursor='wb1.recovered'), None)])
+    assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+    batch, = _batch_rows(tenant_id, task['id'])
+    assert [message['msg_id'] for message in batch['input_snapshot']['messages']] == [101, 110]
+    recovered = _target(tenant_id, task['id'], locator)
+    assert recovered['status'] == 'active' and recovered['processed_position'] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('has_saved_cursor', [False, True])
+async def test_legacy_read_recovery_keeps_unresolved_send_and_never_skips_it(tenant_id, has_saved_cursor):
+    from datetime import datetime, timezone
+    from src.wecom_conversation import proxy_settlement
+    from .test_proxy_settlement import _insert_runner, _insert_send
+
+    locator = _locator(1)
+    _register(tenant_id, locator)
+    task = _create_started(tenant_id, [locator])
+    await _tick([(_page(locator, [_peer(101)], cursor='wb1.before-answer'), None)])
+    batch, = _batch_rows(tenant_id, task['id'])
+    runner = _insert_runner(tenant_id, batch['web_session_id'])
+    send = _insert_send(tenant_id, runner, state='running', effect='unknown', session=locator,
+                        text='Reply to unread message', started=datetime.now(timezone.utc))
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE local_tool_invocations SET finished_at=NULL WHERE id=%s', (send,))
+        proxy_tasks.transition_batch_in_tx(cursor, tenant_id, batch['id'], 'running', runner_id=runner)
+        if not has_saved_cursor:
+            # Represent the original uninitialized target with no established baseline.
+            cursor.execute(
+                """UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor=NULL,source_generation=NULL,
+                       processed_position=NULL,latest_seen_msg_id=NULL WHERE task_id=%s""", (task['id'],))
+        conn.commit()
+    proxy_settlement.adjudicate_batch(proxy_tasks.get_batch(tenant_id, batch['id']))
+    frozen, = _batch_rows(tenant_id, task['id'])
+    assert frozen['status'] == 'reconcile_hold'
+
+    _halt_for_missing_receipt(tenant_id, task['id'], locator, 'EXECUTION_UNKNOWN')
+    original = _target(tenant_id, task['id'], locator)
+    read = await _tick([(_page(locator, [_peer(110)], cursor='wb1.observation'), None)])
+    if has_saved_cursor:
+        read.assert_awaited_once()
+        assert read.await_args.args[3]['cursor'] == original['wb1_cursor']
+        current = _target(tenant_id, task['id'], locator)
+        assert current['wb1_cursor'] == original['wb1_cursor']
+        assert current['processed_position'] == original['processed_position']
+    else:
+        read.assert_not_awaited()
+        assert _target(tenant_id, task['id'], locator) == original
+    assert _batch_rows(tenant_id, task['id']) == [frozen]
 
 
 # ==================== 空闲读取轮次计数（P7 评审补充，加性） ====================
@@ -677,6 +896,6 @@ async def test_idle_read_count_increments_on_empty_reads_only(tenant_id):
     assert target['idle_read_count'] == 2  # 建批轮不累加
     assert len(_batch_rows(tenant_id, task['id'])) == 1
     # 目标停住（halt）等路径不经过计数分支，保持原值
-    await asyncio.to_thread(proxy_monitor._halt_target, tenant_id, task['id'],
-                            locator, 'PROXY_CURSOR_MISSING')
+    current = proxy_monitor._load_work_items((tenant_id, DEVICE, ACCOUNT))[0]
+    await asyncio.to_thread(proxy_monitor._finish_read_failure, current, 'PROXY_CURSOR_MISSING')
     assert _target(tenant_id, task['id'], locator)['idle_read_count'] == 2

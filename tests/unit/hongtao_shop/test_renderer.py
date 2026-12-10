@@ -6,7 +6,6 @@ from src.tenant_custom.hongtao_shop.renderer import (
     PIPELINE_VERSION,
     RenderedProduct,
     build_chunks,
-    compute_content_hash,
     render_product,
 )
 from src.tenant_custom.hongtao_shop.vision import CachedVision
@@ -211,8 +210,3 @@ def test_build_chunks_whole_and_overflow():
     chunks2 = build_chunks(long_md)
     assert len(chunks2) > 1
     assert all(c.metadata["granularity"] == "overflow_chunked" for c in chunks2)
-
-
-def test_compute_content_hash_stable():
-    assert compute_content_hash("abc") == compute_content_hash("abc")
-    assert compute_content_hash("abc") != compute_content_hash("abd")

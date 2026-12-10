@@ -20,7 +20,8 @@ from src.core.agent_engine.contracts import AgentMode, Identity
 from src.services.agent_runner.authorization import RunnerAuthorizer
 from src.services.agent_runner.contracts import (RunnerError, RunnerSubmit, SessionQuery,
                                                  SessionRef)
-from src.services.agent_runner.wecom_device_binding import assert_proxy_dispatch_in_tx
+from src.wecom_conversation.wecom_device_binding import assert_proxy_dispatch_in_tx
+from src.wecom_conversation.operations import READ_MANY, READ_ONE, SEND_TEXT
 
 _BATCH = {
     "id": 12, "task_id": 7, "session": "ws1.abc", "web_session_id": "wecom_proxy_sess1",
@@ -264,7 +265,7 @@ def test_gate_passes_for_running_batch_target_session():
         assert_proxy_dispatch_in_tx(_gate_cursor(row),
                                     {"source": "wecom_proxy", "tenant_id": "t",
                                      "runner_id": "r"},
-                                    "wecom_message_send", {"session": "ws1.abc", "text": "hi"})
+                                    SEND_TEXT, {"session": "ws1.abc", "text": "hi"})
 
 
 def test_gate_blocks_revoked_agent_and_stops_task():
@@ -272,11 +273,11 @@ def test_gate_blocks_revoked_agent_and_stops_task():
     from unittest.mock import patch
 
     stops = []
-    with patch('src.services.agent_runner.wecom_device_binding._revoke_stop_task_in_tx',
+    with patch('src.wecom_conversation.wecom_device_binding._revoke_stop_task_in_tx',
                side_effect=lambda tenant_id, task_id: stops.append((tenant_id, task_id))):
         error = _gate_raise(_gate_row(), {"source": "wecom_proxy", "tenant_id": "t",
                                           "runner_id": "r"},
-                            "wecom_message_send", {"session": "ws1.abc", "text": "x"},
+                            SEND_TEXT, {"session": "ws1.abc", "text": "x"},
                             agent_allowed=False)
     assert error.args[0] == "WECOM_PROXY_AGENT_REVOKED"
     assert stops == [("t", 7)]  # _gate_row 的 task_id
@@ -286,7 +287,7 @@ def test_gate_blocks_when_queue_not_acquired():
     """等待 Runner 未重新取得队列占用（批次非 running）禁止派发企微工具。"""
     error = _gate_raise(_gate_row(status="waiting"),
                         {"source": "wecom_proxy", "tenant_id": "t", "runner_id": "r"},
-                        "wecom_read_session", {"session": "ws1.abc"})
+                        READ_ONE, {"session": "ws1.abc"})
     assert error.args[0] == "WECOM_PROXY_QUEUE_NOT_ACQUIRED"
 
 
@@ -298,11 +299,11 @@ def test_gate_blocks_deleted_task_and_inactive_target():
     with patch.object(checker, 'check_agent_access', lambda agent_id, user: True):
         error = _gate_raise(_gate_row(task_status="deleted"),
                         {"source": "wecom_proxy", "tenant_id": "t", "runner_id": "r"},
-                            "wecom_read_session", {"session": "ws1.abc"})
+                            READ_ONE, {"session": "ws1.abc"})
         assert error.args[0] == "WECOM_PROXY_TASK_DELETED"
         error = _gate_raise(_gate_row(target_status="halted"),
                             {"source": "wecom_proxy", "tenant_id": "t", "runner_id": "r"},
-                            "wecom_message_send", {"session": "ws1.abc", "text": "x"})
+                            SEND_TEXT, {"session": "ws1.abc", "text": "x"})
         assert error.args[0] == "WECOM_PROXY_TARGET_INVALID"
 
 
@@ -317,12 +318,12 @@ def test_gate_scopes_session_and_named_send():
         for arguments in ({"session": "ws1.other", "text": "x"},
                           {"session": "张三", "text": "x"},
                           {"target_name": "张三", "text": "x"}):
-            error = _gate_raise(_gate_row(), source_row, "wecom_message_send", arguments)
+            error = _gate_raise(_gate_row(), source_row, SEND_TEXT, arguments)
             assert error.args[0] == "WECOM_PROXY_SESSION_SCOPE", arguments
         # 批量读取仅限目标会话
         assert_proxy_dispatch_in_tx(_gate_cursor(_gate_row()), source_row,
-                                    "wecom_read_sessions", {"sessions": ["ws1.abc"]})
-        error = _gate_raise(_gate_row(), source_row, "wecom_read_sessions",
+                                    READ_MANY, {"sessions": ["ws1.abc"]})
+        error = _gate_raise(_gate_row(), source_row, READ_MANY,
                             {"sessions": ["ws1.abc", "ws1.x"]})
         assert error.args[0] == "WECOM_PROXY_SESSION_SCOPE"
 
@@ -330,7 +331,7 @@ def test_gate_scopes_session_and_named_send():
 def test_gate_missing_batch_rejects():
     """批次行缺失（重试已换新 runner）：原 runner 不再允许派发。"""
     error = _gate_raise(None, {"source": "wecom_proxy", "tenant_id": "t", "runner_id": "r"},
-                        "wecom_read_session", {"session": "ws1.abc"})
+                        READ_ONE, {"session": "ws1.abc"})
     assert error.args[0] == "WECOM_PROXY_BATCH_MISSING"
 
 
@@ -341,7 +342,7 @@ def test_gate_noop_for_other_sources():
         def execute(self, sql, params=()):
             raise AssertionError("unexpected query for non-proxy source")
 
-    assert_proxy_dispatch_in_tx(NoQueryCursor(), {"source": "scheduled"}, "wecom_message_send",
+    assert_proxy_dispatch_in_tx(NoQueryCursor(), {"source": "scheduled"}, SEND_TEXT,
                                 {"session": "ws1.other"})
 
 

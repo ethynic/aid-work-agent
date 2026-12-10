@@ -15,10 +15,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from src.db.database import get_db_connection
 from src.core.text_sanitizer import sanitize_text, sanitize_value
@@ -27,18 +29,52 @@ from src.knowledge.vector_db.vector_db import get_vector_db
 from src.saas.context import get_current_tenant_id
 from src.services.data_analysis.access_scope import (
     ALLOWED_AGENT_IDS_FIELD,
+    DATA_TABLE_TITLE_PREFIX,
     normalize_agent_scope_ids,
     standardize_display_ids,
     valid_data_table_condition,
     validate_agent_ids_against_catalog,
 )
-from src.services.data_analysis.crypto import decrypt_password, encrypt_password
+from src.services.data_analysis.crypto import encrypt_password
+from src.services.data_analysis.database_source import (
+    DATABASE_CONNECTOR_ID_SQL,
+    database_source_info,
+    get_connector_config,
+    get_imported_table_registry,
+    get_tenant_imported_tables,
+    read_database_source,
+    resolve_database_table_name,
+)
 from src.services.data_analysis.db_connector import DatabaseConnector
+from src.services.data_analysis.excel_validator import (
+    VERDICT_ERROR,
+    VERDICT_FIXABLE,
+    normalize_workbook,
+    validate_workbook,
+)
 from src.services.data_analysis.schema_extractor import SchemaExtractor
 from src.services.data_analysis.schema_saver import generate_schema_text, save_schema_to_knowledge
 from src.services.data_analysis.sheet_parser import SheetParser
+from src.services.locale_resolver import resolve_tenant_locale
 
-router = APIRouter(prefix="/api/data-analysis", tags=["数据分析"])
+class _DataAnalysisRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def valid_request(request):
+            try:
+                return await handler(request)
+            except RequestValidationError as error:
+                if not request.url.path.startswith("/api/data-analysis/connectors"):
+                    raise
+                # 默认校验响应会把失败请求的原始输入（可能含连接密码）回显。
+                fields = [".".join(map(str, item["loc"])) for item in error.errors()]
+                return _error_response("请求参数有误，请检查填写内容", debug=", ".join(fields), status_code=422)
+
+        return valid_request
+
+
+router = APIRouter(prefix="/api/data-analysis", tags=["数据分析"], route_class=_DataAnalysisRoute)
 
 # 全局实例
 sheet_parser = SheetParser()
@@ -142,14 +178,21 @@ def _validate_scope_ids_against_catalog(
 # ============== Pydantic Models ==============
 
 
-class ConnectorCreate(BaseModel):
-    name: str = Field(..., description="连接器名称")
+class ConnectorConnection(BaseModel):
     db_type: str = Field(..., description="数据库类型: mysql / postgresql")
     host: str = Field(..., description="主机地址")
     port: int = Field(..., description="端口")
     database_name: str = Field(..., description="数据库名")
     username: str = Field(..., description="用户名")
     password: str = Field(..., description="密码")
+
+
+class ConnectorCreate(ConnectorConnection):
+    name: str = Field(..., description="连接器名称")
+
+
+class ConnectorImport(BaseModel):
+    table_names: List[str] = Field(default_factory=list, validation_alias=AliasChoices("table_names", "tables"))
 
 
 class ConnectorUpdate(BaseModel):
@@ -192,6 +235,8 @@ class RelationItem(BaseModel):
     to_column: str
     relation_type: str = "one_to_many"
     description: str = ""
+    # 来源（manual / inferred）；留空由接口按入口补
+    origin: str = ""
 
 
 class RelationBatch(BaseModel):
@@ -205,16 +250,11 @@ class RelationBatch(BaseModel):
 async def create_connector(req: ConnectorCreate, request: Request):
     """创建数据连接器（先测试连接，再保存）"""
     tenant_id = get_current_tenant_id()
+    if not tenant_id:
+        return _error_response("请登录并选择目标租户", status_code=403)
 
     # 构建连接配置并测试
-    config = {
-        "db_type": req.db_type,
-        "host": req.host,
-        "port": req.port,
-        "database_name": req.database_name,
-        "username": req.username,
-        "password": req.password,
-    }
+    config = req.model_dump(exclude={"name"})
 
     try:
         test_result = await asyncio.to_thread(db_connector.test_connection, config)
@@ -225,7 +265,7 @@ async def create_connector(req: ConnectorCreate, request: Request):
                 status_code=400,
             )
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
     # 加密密码后保存
     encrypted_pwd = encrypt_password(req.password)
@@ -260,8 +300,8 @@ async def create_connector(req: ConnectorCreate, request: Request):
         return {"success": True, "connector": {**result, "name": req.name, "db_type": req.db_type}}
 
     except Exception as e:
-        logger.opt(exception=True).error(f"创建连接器失败: {e}")
-        return _error_response("创建连接器失败", debug=str(e))
+        logger.error("创建连接器失败: {}", type(e).__name__)
+        return _error_response("创建连接器失败", debug=type(e).__name__)
 
 
 @router.get("/connectors")
@@ -292,6 +332,10 @@ async def list_connectors(request: Request):
 
     try:
         connectors = await asyncio.to_thread(_list)
+        # 已导入表按已注册文档实时计算（data_connectors.imported_tables 列从未被维护，不读）
+        imported_map = await asyncio.to_thread(get_tenant_imported_tables, tenant_id)
+        for connector in connectors:
+            connector["imported_tables"] = imported_map.get(str(connector.get("id")), [])
         return {"success": True, "connectors": connectors}
     except Exception as e:
         logger.opt(exception=True).error(f"获取连接器列表失败: {e}")
@@ -348,45 +392,37 @@ async def update_connector(connector_id: str, req: ConnectorUpdate, request: Req
 
 
 @router.delete("/connectors/{connector_id}")
-async def delete_connector(connector_id: str, request: Request):
+async def delete_connector(connector_id: uuid.UUID, request: Request):
     """删除连接器及其关联的 schema"""
     tenant_id = get_current_tenant_id()
 
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            # 先查找关联的 schema 文档
+            # 与注册串行，防止删除关联文档后仍有新表引用这个连接器。
             cursor.execute(
                 """
-                SELECT id FROM documents
-                WHERE tenant_id = %s
-                  AND source_type = 'data-analysis-metadata'
-                  AND metadata::text LIKE %s
+                SELECT id FROM data_connectors WHERE id = %s AND tenant_id = %s FOR UPDATE
                 """,
-                (tenant_id, f'%"connector_id": {connector_id}%'),
+                (str(connector_id), tenant_id),
+            )
+            if not cursor.fetchone():
+                return _error_response("连接器不存在或无权限", status_code=404)
+
+            valid_sql, valid_params = valid_data_table_condition(tenant_id)
+            cursor.execute(
+                f"SELECT id FROM documents WHERE {valid_sql} AND ({DATABASE_CONNECTOR_ID_SQL}) = %s",
+                (*valid_params, str(connector_id)),
             )
             doc_ids = [row["id"] for row in cursor.fetchall()]
 
-            # 删除关联文档的向量和 chunks
             if doc_ids:
-                vector_db = get_vector_db(dimension=1024, conn=conn)
-                await vector_db.delete_by_doc(doc_ids[0] if len(doc_ids) == 1 else doc_ids[0])
-                for doc_id in doc_ids:
-                    await vector_db.delete_by_doc(doc_id)
-                placeholders = ",".join(["%s"] * len(doc_ids))
-                cursor.execute(
-                    f"DELETE FROM chunks WHERE doc_id IN ({placeholders})",
-                    doc_ids,
-                )
-                cursor.execute(
-                    f"DELETE FROM documents WHERE id IN ({placeholders})",
-                    doc_ids,
-                )
+                await _delete_table_documents(conn, doc_ids)
 
             # 删除连接器
             cursor.execute(
                 "DELETE FROM data_connectors WHERE id = %s AND tenant_id = %s",
-                (connector_id, tenant_id),
+                (str(connector_id), tenant_id),
             )
             conn.commit()
 
@@ -398,131 +434,77 @@ async def delete_connector(connector_id: str, request: Request):
 
 
 @router.post("/connectors/test")
-async def test_connection(req: ConnectorCreate, request: Request):
+async def test_connection(req: ConnectorConnection, request: Request):
     """测试连接（不保存）"""
-    config = {
-        "db_type": req.db_type,
-        "host": req.host,
-        "port": req.port,
-        "database_name": req.database_name,
-        "username": req.username,
-        "password": req.password,
-    }
-
+    if not get_current_tenant_id():
+        return _error_response("请登录并选择目标租户", status_code=403)
     try:
-        result = await asyncio.to_thread(db_connector.test_connection, config)
+        result = await asyncio.to_thread(db_connector.test_connection, req.model_dump())
         return {"success": result["success"], "version": result.get("version"), "error": result.get("error")}
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
 
 @router.post("/connectors/{connector_id}/test")
-async def test_saved_connector(connector_id: str, request: Request):
+async def test_saved_connector(connector_id: uuid.UUID, request: Request):
     """测试已保存的连接器"""
     tenant_id = get_current_tenant_id()
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        config = await asyncio.to_thread(get_connector_config, str(connector_id), tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
         result = await asyncio.to_thread(db_connector.test_connection, config)
         return {"success": result["success"], "version": result.get("version"), "error": result.get("error")}
     except Exception as e:
-        return _error_response("连接测试失败", debug=str(e), status_code=400)
+        return _error_response("连接测试失败", debug=type(e).__name__, status_code=400)
 
 
 @router.get("/connectors/{connector_id}/tables")
-async def get_connector_tables(connector_id: str, request: Request):
+async def get_connector_tables(connector_id: uuid.UUID, request: Request):
     """获取连接器的远程表列表"""
     tenant_id = get_current_tenant_id()
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        config = await asyncio.to_thread(get_connector_config, str(connector_id), tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
 
         tables = await asyncio.to_thread(db_connector.list_tables, config)
+        # 已注册的表实时登记，供前端禁选已导入的表
+        imported = await asyncio.to_thread(
+            get_imported_table_registry, str(connector_id), tenant_id, config
+        )
+        for table in tables:
+            imported_at = imported.get(table.get("table_name"))
+            table["is_imported"] = imported_at is not None
+            table["imported_at"] = imported_at
         return {"success": True, "tables": tables}
     except Exception as e:
-        logger.opt(exception=True).error(f"获取远程表列表失败: {e}")
-        return _error_response("获取远程表列表失败", debug=str(e))
+        logger.error("获取远程表列表失败: {}", type(e).__name__)
+        return _error_response("获取远程表列表失败，请检查连接和数据库权限", debug=type(e).__name__)
 
 
 @router.post("/connectors/{connector_id}/import")
-async def import_connector_tables(connector_id: int, request: Request):
-    """
-    从连接器导入表结构：获取 DDL + 采样数据 -> LLM 推断 schema -> 返回供用户确认。
-
-    请求体: {"table_names": ["table1", "table2"]}
-    """
+async def import_connector_tables(connector_id: uuid.UUID, req: ConnectorImport, request: Request):
+    """从当前连接器采样所选物理表，返回供用户审核的 schema。"""
     tenant_id = get_current_tenant_id()
-    body = await request.json()
-    table_names = body.get("table_names", [])
+    table_names = list(dict.fromkeys(req.table_names))
 
     if not table_names:
         return _error_response("请选择要导入的表", status_code=400)
 
-    def _get_connector():
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT db_type, host, port, database_name, username, password_encrypted
-                FROM data_connectors
-                WHERE id = %s AND tenant_id = %s
-                """,
-                (connector_id, tenant_id),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            r = dict(row)
-            r["password"] = decrypt_password(r["password_encrypted"])
-            del r["password_encrypted"]
-            return r
-
     try:
-        config = await asyncio.to_thread(_get_connector)
+        connector_key = str(connector_id)
+        config = await asyncio.to_thread(get_connector_config, connector_key, tenant_id)
         if not config:
             return _error_response("连接器不存在或无权限", status_code=404)
+        available = set(await asyncio.to_thread(db_connector.list_table_names, config))
+        if any(name not in available for name in table_names):
+            return _error_response("选中的表已不可用，请刷新连接器表列表后重新选择", status_code=400)
+
+        # 推断生成文字的语言跟随租户默认语言（函数内部 fail-open 兜底，不抛异常）
+        locale = await asyncio.to_thread(resolve_tenant_locale, tenant_id)
 
         schemas = []
         for table_name in table_names:
@@ -541,23 +523,44 @@ async def import_connector_tables(connector_id: int, request: Request):
                     col["name"]: _map_db_type(col["type"])
                     for col in sample_result["columns"]
                 },
+                # 表注释与字段注释原文送给推断（schema_extractor 按注释提炼语义名称）
+                "table_comment": sample_result.get("table_comment") or "",
+                "column_comments": {
+                    col["name"]: col.get("comment") or ""
+                    for col in sample_result["columns"]
+                },
             }
 
-            # LLM 推断 schema
+            # LLM 推断 schema（失败时 extractor 内部已回退为基础结构）
             schema = await schema_extractor.extract_schema(
                 sheet_info=sheet_info,
                 table_name_hint=table_name,
+                locale=locale,
             )
+
+            # 采样得到的字段注释与主外键标记并入 source_meta，供审核页删除字段保护与来源标记
+            _attach_column_flags(schema, sample_result)
             schema["source_type"] = "database"
-            schema["connector_id"] = connector_id
-            schema["source_info"] = f"{config['db_type']}://{config['host']}:{config['port']}/{config['database_name']}/{table_name}"
+            schema["connector_id"] = connector_key
+            schema["source"] = {"type": "database", "connector_id": connector_key, "db_table_name": table_name}
+            schema["source_info"] = database_source_info(config, table_name)
             schemas.append(schema)
 
         return {"success": True, "schemas": schemas}
 
     except Exception as e:
-        logger.opt(exception=True).error(f"导入表结构失败: {e}")
-        return _error_response("导入表结构失败", debug=str(e))
+        logger.error("导入表结构失败: {}", type(e).__name__)
+        return _error_response("导入表结构失败，请检查连接和所选表的读取权限", debug=type(e).__name__)
+
+
+def _attach_column_flags(schema: Dict[str, Any], sample_result: Dict[str, Any]) -> None:
+    """把采样得到的字段注释与主外键标记并入 source_meta（按列名对齐；增量字段，不入库）。"""
+    flags = {col["name"]: col for col in sample_result["columns"]}
+    for entry in schema["source_meta"]["columns"]:
+        col = flags[entry["name"]]
+        entry["comment"] = col.get("comment") or ""
+        entry["is_primary_key"] = bool(col.get("is_primary_key"))
+        entry["is_foreign_key"] = bool(col.get("is_foreign_key"))
 
 
 def _map_db_type(db_type_str: str) -> str:
@@ -587,6 +590,7 @@ def _sse_event(event: Dict[str, Any]) -> str:
 @router.post("/upload")
 async def upload_excel(
     file: UploadFile = File(...),
+    confirm_on_error: int = Form(0),
     request: Request = None,
 ):
     """
@@ -595,6 +599,13 @@ async def upload_excel(
     供后续数据分析时加载数据使用。
 
     采用 SSE 流式响应：推送解析、推断进度，最终 complete 事件携带 schemas。
+    上传时先做结构校验（excel_validator，确定性代码无 LLM）：
+    - 全部 sheet ok -> 继续常规管线；
+    - 存在 fixable sheet，或新前端带 confirm_on_error=1 且存在 error sheet
+      （能力协商字段，旧前端不带时缺省 0、行为不变）-> 推 validation +
+      needs_confirmation 后结束，前端展示"检测+预览+确认"，确认后调
+      /upload/confirm 继续；
+    - 全部 sheet error -> 推 validation + error，流结束。
     """
     tenant_id = get_current_tenant_id()
 
@@ -620,64 +631,36 @@ async def upload_excel(
             logger.info(f"[upload_excel] tenant={tenant_id} file={filename} persisted to {persist_path}")
             yield _sse_event({"type": "connected", "filename": filename})
 
-            # 阶段 1：解析文件
-            yield _sse_event({"type": "progress", "stage": "parsing", "message": "正在解析文件结构..."})
-            t0 = time.monotonic()
-            sheets = await asyncio.to_thread(sheet_parser.parse_file, str(persist_path))
-            logger.info(f"[upload_excel] parsing done in {time.monotonic() - t0:.2f}s, {len(sheets)} sheets: {[s['sheet_name'] for s in sheets]}")
+            # 阶段 0：结构校验（确定性代码，无 LLM）
+            yield _sse_event({"type": "progress", "stage": "validating", "message": "正在校验表格结构..."})
+            validation = await asyncio.to_thread(validate_workbook, str(persist_path))
+            sheets_v = validation.get("sheets", [])
+            yield _sse_event({"type": "validation", "sheets": sheets_v})
+            logger.info(f"[upload_excel] validation done: {[(s['sheet_name'], s['verdict']) for s in sheets_v]}")
 
-            if not sheets:
-                yield _sse_event({"type": "complete", "schemas": []})
+            if sheets_v and all(s["verdict"] == VERDICT_ERROR for s in sheets_v):
+                yield _sse_event({
+                    "type": "error",
+                    "message": "文件格式不符合导入要求，请按校验结果修改后重新上传",
+                    "validation": {"sheets": sheets_v},
+                })
                 return
 
-            # 阶段 2：LLM 推断每个 sheet 的 schema
-            yield _sse_event({
-                "type": "progress",
-                "stage": "extracting",
-                "message": f"正在分析 {len(sheets)} 张工作表..." if len(sheets) > 1 else "正在分析工作表结构...",
-            })
-
-            schemas = []
-            total = len(sheets)
-            for idx, sheet_info in enumerate(sheets):
-                sheet_name = sheet_info.get("sheet_name", f"sheet_{idx + 1}")
-                table_hint = Path(filename).stem
-                if total > 1:
-                    table_hint = f"{table_hint}_{sheet_name}"
-
+            # 新前端带 confirm_on_error=1 时，ok+error 混合簿也停在确认，用户能看到
+            # error 工作表的原因；全部 error 仍走上面的 error 事件
+            if any(s["verdict"] == VERDICT_FIXABLE for s in sheets_v) or (
+                confirm_on_error == 1 and any(s["verdict"] == VERDICT_ERROR for s in sheets_v)
+            ):
                 yield _sse_event({
-                    "type": "sheet_progress",
-                    "current": idx + 1,
-                    "total": total,
-                    "sheet_name": sheet_name,
+                    "type": "needs_confirmation",
+                    "file_id": file_id,
+                    "filename": filename,
                 })
+                return
 
-                t1 = time.monotonic()
-                schema = await schema_extractor.extract_schema(
-                    sheet_info=sheet_info,
-                    table_name_hint=table_hint,
-                )
-                logger.info(f"[upload_excel] schema extracted ({idx + 1}/{total}) sheet='{sheet_name}' table='{schema.get('table_name')}' in {time.monotonic() - t1:.2f}s")
-
-                schema["source_type"] = "file"
-                schema["source_info"] = filename
-                schema["source"] = {
-                    "type": "excel",
-                    "file_path": str(persist_path),
-                    "sheet_name": sheet_name,
-                }
-                schemas.append(schema)
-
-                yield _sse_event({
-                    "type": "sheet_done",
-                    "current": idx + 1,
-                    "total": total,
-                    "sheet_name": sheet_name,
-                    "table_name": schema.get("table_name", ""),
-                })
-
-            logger.info(f"[upload_excel] complete: {len(schemas)} schemas, total {time.monotonic() - total_start:.2f}s")
-            yield _sse_event({"type": "complete", "schemas": schemas})
+            # 全部 ok -> 常规管线（解析 + schema 推断）
+            async for event in _schema_pipeline_events(persist_path, filename, tenant_id):
+                yield event
 
         except ValueError as e:
             logger.warning(f"[upload_excel] value error: {e}")
@@ -700,6 +683,206 @@ async def upload_excel(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+MAX_HEADER_SCAN_ROWS_LIMIT = 10  # UploadConfirmItem.header_row 上限（与检测扫描行数一致）
+
+
+class UploadConfirmItem(BaseModel):
+    """单 sheet 的规范化决策（表头行以用户确认结果为准，不再重新检测）。"""
+
+    sheet_name: str = Field(..., description="工作表名")
+    header_row: int = Field(default=1, ge=1, le=MAX_HEADER_SCAN_ROWS_LIMIT, description="表头行号（1 起）")
+    selected: bool = Field(default=True, description="是否导入该 sheet")
+
+
+class UploadConfirmRequest(BaseModel):
+    file_id: str = Field(..., description="上传阶段返回的 file_id")
+    sheets: List[UploadConfirmItem] = Field(..., description="逐 sheet 决策")
+    filename: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="用户原始文件名（上传阶段 needs_confirmation 事件回传），仅用于展示与表名提示",
+    )
+    parse_sheets: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "本次要解析的工作表名（继续解析/单张重新解析的能力协商字段，旧前端缺省不传）："
+            "规范化始终按 selected 生成完整派生文件，解析只处理列出且选中的工作表；"
+            "缺省=解析全部选中工作表"
+        ),
+    )
+
+
+@router.post("/upload/confirm")
+async def confirm_upload(
+    payload: UploadConfirmRequest,
+    request: Request = None,
+):
+    """
+    用户确认修复决策后继续上传管线：按决策生成规范化派生文件
+    （data_sources/{file_id}_n.xlsx，原文件不动），再走解析 + schema 推断。
+    SSE 事件与 /upload 一致（无 validation 阶段）。
+    规范化始终生成完整派生文件（幂等覆盖）；parse_sheets 只缩小本次解析范围
+    （继续解析/单张重新解析场景），缺省解析全部选中工作表（旧前端行为不变）。
+    """
+    tenant_id = get_current_tenant_id()
+
+    # file_id 形态白名单（12 位 hex），杜绝路径拼接注入
+    if not re.fullmatch(r"[0-9a-f]{12}", payload.file_id):
+        return _error_response("无效的 file_id", status_code=400)
+    if not any(item.selected for item in payload.sheets):
+        return _error_response("至少需要选择一个工作表", status_code=400)
+
+    # 租户归属校验：源文件必须位于当前租户 data_sources 目录内（防跨租户路径枚举）
+    from src.core.storage import ensure_tenant_storage_dir
+    base_dir = Path(ensure_tenant_storage_dir(tenant_id or "_anonymous", "data_sources")).absolute()
+    candidates = [
+        p for p in base_dir.glob(f"{payload.file_id}.*")
+        if p.suffix.lower() in (".xlsx", ".xls", ".csv")
+    ]
+    if not candidates:
+        return _error_response("源文件不存在或已失效，请重新上传", status_code=404)
+    src_path = candidates[0]
+    # resolve 后必须仍在租户目录内（双保险）
+    if not src_path.resolve().is_relative_to(base_dir):
+        return _error_response("源文件不存在或已失效，请重新上传", status_code=404)
+
+    # 优先使用用户原始文件名（上传阶段经 needs_confirmation 回传）；
+    # 未携带或形态异常时回退为持久化文件名（旧前端兼容），仅丢展示名不影响功能
+    filename = (payload.filename or "").strip()
+    filename = Path(filename).name  # 只取 basename，杜绝路径分隔符
+    if not filename or filename in (".", "..") or len(filename) > 200:
+        filename = src_path.name
+    # 后缀与源文件不一致时以源文件后缀为准（防止展示名与实际可下载文件类型矛盾）
+    if src_path.suffix and Path(filename).suffix.lower() != src_path.suffix.lower():
+        filename = Path(filename).stem + src_path.suffix
+    decisions = [
+        {"sheet_name": item.sheet_name, "header_row": item.header_row, "selected": item.selected}
+        for item in payload.sheets
+    ]
+
+    async def event_generator():
+        try:
+            yield _sse_event({"type": "connected", "filename": filename})
+            yield _sse_event({"type": "progress", "stage": "normalizing", "message": "正在按确认结果整理表格..."})
+            t0 = time.monotonic()
+            normalized_path = await asyncio.to_thread(normalize_workbook, str(src_path), decisions)
+            logger.info(f"[upload_confirm] tenant={tenant_id} normalized in {time.monotonic() - t0:.2f}s -> {normalized_path}")
+
+            async for event in _schema_pipeline_events(Path(normalized_path), filename, tenant_id, payload.parse_sheets):
+                yield event
+        except ValueError as e:
+            logger.warning(f"[upload_confirm] value error: {e}")
+            yield _sse_event({"type": "error", "message": str(e)})
+        except Exception as e:
+            logger.opt(exception=True).error(f"确认修复并解析失败: {e}")
+            yield _sse_event({"type": "error", "message": "文件解析失败"})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+async def _schema_pipeline_events(
+    persist_path: Path,
+    filename: str,
+    tenant_id: Optional[str],
+    parse_sheets: Optional[List[str]] = None,
+):
+    """共享管线：解析文件结构 + LLM 推断各 sheet schema（SSE 事件流）。
+
+    parse_sheets：可选的工作表名过滤（继续解析/单张重新解析场景，能力协商字段）——
+    只解析列出且存在的工作表，过滤后为空直接发 complete（schemas 为空数组）；
+    缺省 None=不过滤（旧行为）。
+    """
+    total_start = time.monotonic()
+    try:
+        # 阶段 1：解析文件
+        yield _sse_event({"type": "progress", "stage": "parsing", "message": "正在解析文件结构..."})
+        t0 = time.monotonic()
+        sheets = await asyncio.to_thread(sheet_parser.parse_file, str(persist_path))
+        # 表名后缀（table_hint）按派生文件里的全部工作表数判断，与首次解析保持一致：
+        # parse_sheets 过滤只缩小本次解析范围，不改变表名风格
+        total_in_file = len(sheets)
+        if parse_sheets is not None:
+            requested = set(parse_sheets)
+            sheets = [s for s in sheets if s["sheet_name"] in requested]
+        logger.info(f"[upload_excel] parsing done in {time.monotonic() - t0:.2f}s, {len(sheets)} sheets: {[s['sheet_name'] for s in sheets]}")
+
+        if not sheets:
+            yield _sse_event({"type": "complete", "schemas": []})
+            return
+
+        # 推断生成文字的语言跟随租户默认语言（函数内部 fail-open 兜底，不抛异常）
+        locale = await asyncio.to_thread(resolve_tenant_locale, tenant_id)
+
+        # 阶段 2：LLM 推断每个 sheet 的 schema
+        yield _sse_event({
+            "type": "progress",
+            "stage": "extracting",
+            "message": f"正在分析 {len(sheets)} 张工作表..." if len(sheets) > 1 else "正在分析工作表结构...",
+        })
+
+        schemas = []
+        total = len(sheets)
+        for idx, sheet_info in enumerate(sheets):
+            sheet_name = sheet_info.get("sheet_name", f"sheet_{idx + 1}")
+            table_hint = Path(filename).stem
+            if total_in_file > 1:
+                table_hint = f"{table_hint}_{sheet_name}"
+
+            yield _sse_event({
+                "type": "sheet_progress",
+                "current": idx + 1,
+                "total": total,
+                "sheet_name": sheet_name,
+            })
+
+            t1 = time.monotonic()
+            schema = await schema_extractor.extract_schema(
+                sheet_info=sheet_info,
+                table_name_hint=table_hint,
+                locale=locale,
+            )
+            logger.info(f"[upload_excel] schema extracted ({idx + 1}/{total}) sheet='{sheet_name}' table='{schema.get('table_name')}' in {time.monotonic() - t1:.2f}s")
+
+            schema["source_type"] = "file"
+            schema["source_info"] = filename
+            schema["source"] = {
+                "type": "excel",
+                "file_path": str(persist_path),
+                "sheet_name": sheet_name,
+            }
+            schemas.append(schema)
+
+            # 附带该表完整 schema，供前端边解析边审核
+            yield _sse_event({
+                "type": "sheet_done",
+                "current": idx + 1,
+                "total": total,
+                "sheet_name": sheet_name,
+                "table_name": schema.get("table_name", ""),
+                "schema": schema,
+            })
+
+        logger.info(f"[upload_excel] complete: {len(schemas)} schemas, total {time.monotonic() - total_start:.2f}s")
+        yield _sse_event({"type": "complete", "schemas": schemas})
+
+    except ValueError as e:
+        logger.warning(f"[upload_excel] pipeline value error: {e}")
+        yield _sse_event({"type": "error", "message": str(e)})
+        return
+    except Exception as e:
+        logger.opt(exception=True).error(f"上传文件解析失败: {e}")
+        yield _sse_event({"type": "error", "message": "文件解析失败"})
+        return
 
 
 # ============== Schema Management ==============
@@ -729,14 +912,35 @@ async def save_schema(req: SchemaSave, request: Request):
         if scope_err is not None:
             return scope_err
 
+    source = req.source
+    connector_id = req.connector_id
+    source_info = req.source_info
+    database_source = read_database_source(req.model_dump())
+    if database_source:
+        try:
+            connector_id = str(uuid.UUID(database_source["connector_id"] or ""))
+        except ValueError:
+            return _error_response("数据库来源需要有效的连接器 ID", status_code=400)
+        try:
+            config = await asyncio.to_thread(get_connector_config, connector_id, tenant_id)
+            if not config:
+                return _error_response("连接器不存在或无权限", status_code=404)
+            table_name = resolve_database_table_name(database_source, config)
+            if not table_name or table_name not in await asyncio.to_thread(db_connector.list_table_names, config):
+                return _error_response("无法确认物理表，请在数据库连接器中重新选择原表导入", status_code=400)
+            source = {"type": "database", "connector_id": connector_id, "db_table_name": table_name}
+            source_info = database_source_info(config, table_name)
+        except Exception as e:
+            return _error_response("无法核对数据库来源，请检查连接后重试", debug=type(e).__name__)
+
     result = await save_schema_to_knowledge(
         tenant_id=tenant_id,
         table_name=req.table_name,
         description=req.description,
         columns=req.columns,
-        source_info=req.source_info or "",
-        connector_id=req.connector_id,
-        source=req.source,
+        source_info=source_info or "",
+        connector_id=connector_id,
+        source=source,
         allowed_agent_ids=scope_ids or None,
     )
 
@@ -753,21 +957,17 @@ def _resolve_schema_source_status(meta: dict, valid_connector_ids: set) -> str:
     """
     source = meta.get("source")
 
-    # 1. 结构化 source（API 上传 / 连接器导入）
+    database_source = read_database_source(meta)
+    if database_source:
+        return "available" if database_source["connector_id"] in valid_connector_ids else "missing"
+
+    # 1. 结构化文件来源（API 上传）
     if isinstance(source, dict):
         file_path = source.get("file_path")
         if file_path:
             return "available" if os.path.exists(file_path) else "missing"
-        connector_id = source.get("connector_id")
-        if connector_id is not None:
-            return "available" if str(connector_id) in valid_connector_ids else "missing"
 
-    # 2. 兜底：metadata 顶层的 connector_id
-    connector_id = meta.get("connector_id")
-    if connector_id is not None:
-        return "available" if str(connector_id) in valid_connector_ids else "missing"
-
-    # 3. 兜底：source_info 文件路径（兼容 "file:" 前缀），数据库连接串跳过
+    # 2. 兜底：source_info 文件路径（兼容 "file:" 前缀），数据库连接串跳过
     source_info = meta.get("source_info")
     if isinstance(source_info, str) and source_info:
         if not source_info.startswith(("postgresql", "mysql", "gauss", "opengauss")):
@@ -775,6 +975,48 @@ def _resolve_schema_source_status(meta: dict, valid_connector_ids: set) -> str:
             return "available" if os.path.exists(path) else "missing"
 
     return "unknown"
+
+
+@router.get("/schemas/name-index")
+async def name_index(request: Request):
+    """当前租户全部已注册表的精简索引（文件重复表入库前判重用，不分页）。
+
+    只返回满足文件判重键的行（有效数据表条件 + 标题 = 前缀拼接 metadata 表名），
+    table_name / source_info 取自 metadata（缺失为空串）。
+    """
+    tenant_id = get_current_tenant_id()
+
+    def _list():
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            valid_sql, valid_params = valid_data_table_condition(tenant_id)
+            cursor.execute(
+                f"""
+                SELECT id,
+                       metadata::jsonb->>'table_name' AS table_name,
+                       COALESCE(metadata::jsonb->>'source_info', '') AS source_info
+                FROM documents
+                WHERE {valid_sql}
+                  AND title = %s || (metadata::jsonb->>'table_name')
+                ORDER BY id
+                """,
+                (*valid_params, DATA_TABLE_TITLE_PREFIX),
+            )
+            return [
+                {
+                    "doc_id": row["id"],
+                    "table_name": row["table_name"] or "",
+                    "source_info": row["source_info"] or "",
+                }
+                for row in cursor.fetchall()
+            ]
+
+    try:
+        tables = await asyncio.to_thread(_list)
+        return {"success": True, "tables": tables}
+    except Exception as e:
+        logger.opt(exception=True).error(f"获取已注册表索引失败: {e}")
+        return _error_response("获取已注册表索引失败", debug=str(e))
 
 
 @router.get("/schemas")
@@ -943,7 +1185,13 @@ async def update_schema(doc_id: int, req: SchemaSave, request: Request):
 
             # 仅合并明确提交的字段；源定位及并发名单来自锁内最新记录。
             metadata = dict(latest_meta)
-            for field in ("connector_id", "source_info", "table_name", "columns", "source"):
+            source_fields = ("connector_id", "source_info", "source")
+            if read_database_source(latest_meta):
+                # 编辑只改展示信息，数据库绑定由连接器的选表入口管理。
+                source_fields = ()
+            elif read_database_source(req.model_dump()):
+                return _error_response("请从数据库连接器导入数据库表", status_code=400)
+            for field in ("table_name", "columns", *source_fields):
                 if field in submitted_fields:
                     metadata[field] = getattr(req, field)
             if scope_submitted:
@@ -1020,20 +1268,22 @@ async def delete_schema(doc_id: int, request: Request):
             if not cursor.fetchone():
                 return _error_response("Schema 不存在或无权限", status_code=404)
 
-            # 删除向量
-            vector_db = get_vector_db(dimension=1024, conn=conn)
-            await vector_db.delete_by_doc(doc_id)
-
-            # 删除 chunks
-            cursor.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
-            # 删除文档
-            cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            await _delete_table_documents(conn, [doc_id])
             conn.commit()
 
         return {"success": True, "message": "Schema 已删除"}
     except Exception as e:
         logger.opt(exception=True).error(f"删除 schema 失败: {e}")
         return _error_response("删除 schema 失败", debug=str(e))
+
+
+async def _delete_table_documents(conn, doc_ids: List[int]) -> None:
+    vector_db = get_vector_db(dimension=1024, conn=conn)
+    for doc_id in doc_ids:
+        await vector_db.delete_by_doc(doc_id)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM chunks WHERE doc_id = ANY(%s)", (doc_ids,))
+    cursor.execute("DELETE FROM documents WHERE id = ANY(%s)", (doc_ids,))
 
 
 @router.put("/schemas/{doc_id}/agent-scope")
@@ -1138,7 +1388,10 @@ async def batch_save_relations(req: RelationBatch, request: Request):
     tenant_id = get_current_tenant_id()
 
     try:
-        relations_data = sanitize_value([r.dict() for r in req.relations], source="data_analysis_api")
+        relations_data = sanitize_value(
+            [{**r.dict(), "origin": r.origin or "inferred"} for r in req.relations],
+            source="data_analysis_api",
+        )
 
         def _save():
             with get_db_connection() as conn:
@@ -1236,7 +1489,12 @@ async def list_relations(request: Request):
                     meta = json.loads(meta)
                 except json.JSONDecodeError:
                     meta = {}
-            return meta.get("relations", [])
+            relations = meta.get("relations", [])
+            # 兼容存量数据：无 origin 的按旧规则推导（relation_type=manual 即手动添加）
+            for relation in relations:
+                if not relation.get("origin"):
+                    relation["origin"] = "manual" if relation.get("relation_type") == "manual" else "inferred"
+            return relations
 
     try:
         relations = await asyncio.to_thread(_list)
@@ -1252,7 +1510,9 @@ async def add_relation(req: RelationItem, request: Request):
     tenant_id = get_current_tenant_id()
 
     try:
-        relation_data = sanitize_value(req.dict(), source="data_analysis_api")
+        relation_data = sanitize_value(
+            {**req.dict(), "origin": req.origin or "manual"}, source="data_analysis_api"
+        )
 
         def _add():
             with get_db_connection() as conn:

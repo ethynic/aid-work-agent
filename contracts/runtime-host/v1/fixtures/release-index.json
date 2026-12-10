@@ -1,0 +1,42 @@
+[
+  {
+    "name": "runtime_release_index_scoped_acceptance",
+    "schema": "release-index.schema.json",
+    "valid": true,
+    "value": {
+      "schema_version": 1,
+      "product": "aid-runtime",
+      "channel": "acceptance",
+      "tenant_id": "tenant-fixture",
+      "sequence": 1,
+      "expires_at": 2000000000000,
+      "device_ids": ["runtime-device-fixture"],
+      "entries": [
+        {
+          "kind": "runtime",
+          "id": "runtime",
+          "version": "2.0.0",
+          "artifact_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "filename": "AID-Work-Runtime-2.0.0-win-x64-acceptance-unsigned.exe",
+          "platform": "win-x64",
+          "bytes": 128000000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "install_mode": "manual"
+        },
+        {
+          "kind": "plugin",
+          "id": "ai.aidwork.boss-recruiting",
+          "version": "1.0.2",
+          "artifact_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "filename": "boss-1.0.2.aidplugin.zip",
+          "platform": "win-x64",
+          "bytes": 12000000,
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "install_mode": "plugin",
+          "min_runtime_version": "2.0.0",
+          "min_host_version": "0.2.28"
+        }
+      ]
+    }
+  }
+]

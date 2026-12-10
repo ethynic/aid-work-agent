@@ -3,7 +3,7 @@
        列表页：分页 + 按 scene/source 筛选 + 手动上传 -->
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="素材库"
+      :title="$t('videoAgent.title.asset')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -22,10 +22,10 @@
                 class="w-40"
                 @change="handleSearch"
               >
-                <option value="">全部场景</option>
-                <option value="product">产品图</option>
-                <option value="model">模特图</option>
-                <option value="bgm">背景音乐</option>
+                <option value="">{{ $t('videoAgent.asset.sceneAll') }}</option>
+                <option value="product">{{ $t('videoAgent.asset.scene.product') }}</option>
+                <option value="model">{{ $t('videoAgent.asset.scene.model') }}</option>
+                <option value="bgm">{{ $t('videoAgent.asset.scene.bgm') }}</option>
               </BaseSelect>
               <BaseSelect
                 v-model="filterSource"
@@ -33,14 +33,14 @@
                 class="w-40"
                 @change="handleSearch"
               >
-                <option value="">全部来源</option>
-                <option value="video_chat">对话生成</option>
-                <option value="user_upload">用户上传</option>
-                <option value="other_agent_manual">其他智能体</option>
+                <option value="">{{ $t('videoAgent.asset.sourceAll') }}</option>
+                <option value="video_chat">{{ $t('videoAgent.asset.source.video_chat') }}</option>
+                <option value="user_upload">{{ $t('videoAgent.asset.source.user_upload') }}</option>
+                <option value="other_agent_manual">{{ $t('videoAgent.asset.source.other_agent_manual') }}</option>
               </BaseSelect>
             </div>
             <div class="page-toolbar-right">
-              <BaseButton size="sm" @click="showUploadModal = true">上传素材</BaseButton>
+              <BaseButton size="sm" @click="showUploadModal = true">{{ $t('videoAgent.asset.uploadBtn') }}</BaseButton>
             </div>
           </div>
 
@@ -64,10 +64,10 @@
                 {{ formatTime(row.created_at) }}
               </template>
               <template #actions="{ row }">
-                <BaseButton size="sm" intent="ghost" @click="handleDownload(row)">下载</BaseButton>
-                <BaseButton size="sm" intent="danger-ghost" @click="handleDelete(row)">删除</BaseButton>
+                <BaseButton size="sm" intent="ghost" @click="handleDownload(row)">{{ $t('common.button.download') }}</BaseButton>
+                <BaseButton size="sm" intent="danger-ghost" :disabled="deletingAsset" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
               </template>
-              <template #empty>暂无素材</template>
+              <template #empty>{{ $t('videoAgent.asset.empty') }}</template>
             </BaseTable>
           </div>
 
@@ -83,10 +83,10 @@
     </main>
 
     <!-- 上传素材弹框 -->
-    <BaseModal v-model="showUploadModal" title="上传素材" size="md">
+    <BaseModal v-model="showUploadModal" :title="$t('videoAgent.asset.uploadTitle')" size="md">
       <div class="space-y-3">
         <div>
-          <label class="form-label">文件 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('videoAgent.asset.fileLabel') }} <span class="form-required">*</span></label>
           <input
             ref="uploadInputRef"
             type="file"
@@ -94,25 +94,27 @@
             accept="image/*,video/*"
             @change="handleFilePick"
           />
-          <p class="text-xs text-muted mt-1">支持图片和视频文件</p>
+          <p class="text-xs text-muted mt-1">{{ $t('videoAgent.asset.fileHint') }}</p>
         </div>
         <div>
-          <label class="form-label">显示名 <span class="form-required">*</span></label>
+          <label class="form-label">{{ $t('videoAgent.asset.displayNameLabel') }} <span class="form-required">*</span></label>
           <BaseInput v-model="uploadForm.display_name" size="md" />
         </div>
         <div>
-          <label class="form-label">场景</label>
+          <label class="form-label">{{ $t('videoAgent.asset.sceneLabel') }}</label>
           <BaseSelect v-model="uploadForm.scene" size="md">
-            <option value="">无</option>
-            <option value="product">产品图</option>
-            <option value="model">模特图</option>
-            <option value="bgm">背景音乐</option>
+            <option value="">{{ $t('videoAgent.asset.sceneNone') }}</option>
+            <option value="product">{{ $t('videoAgent.asset.scene.product') }}</option>
+            <option value="model">{{ $t('videoAgent.asset.scene.model') }}</option>
+            <option value="bgm">{{ $t('videoAgent.asset.scene.bgm') }}</option>
           </BaseSelect>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showUploadModal = false">取消</BaseButton>
-        <BaseButton :disabled="!canSubmitUpload" @click="handleSubmitUpload">上传</BaseButton>
+        <BaseButton intent="secondary" @click="showUploadModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="!canSubmitUpload || uploadSubmitting" @click="handleSubmitUpload">
+          {{ uploadSubmitting ? $t('videoAgent.asset.uploading') : $t('common.button.upload') }}
+        </BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -121,6 +123,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -139,6 +142,7 @@ import { getAuthHeader } from '@/api/auth'
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t, te, locale } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 
@@ -176,7 +180,7 @@ const { currentPage, pageSize, seqNumber, handleSearch, refresh } = usePageConte
     items.value = res.data.items
     total.value = res.data.total
   } else {
-    toast.error(res.error || '加载素材列表失败')
+    toast.error(res.error || t('videoAgent.asset.loadFailed'))
   }
 })
 
@@ -185,16 +189,16 @@ onMounted(() => {
 })
 
 // 表格列定义
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'display_name', label: '素材名称' },
-  { key: 'mime_type', label: '类型', width: '140px' },
-  { key: 'size_bytes', label: '大小', width: '100px' },
-  { key: 'scene', label: '场景', width: '100px' },
-  { key: 'source', label: '来源', width: '120px' },
-  { key: 'created_at', label: '创建时间', width: '160px' },
-  { key: 'actions', label: '操作', width: '140px' },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'display_name', label: t('videoAgent.asset.colName') },
+  { key: 'mime_type', label: t('videoAgent.asset.colType'), width: '140px' },
+  { key: 'size_bytes', label: t('videoAgent.asset.colSize'), width: '100px' },
+  { key: 'scene', label: t('videoAgent.asset.colScene'), width: '100px' },
+  { key: 'source', label: t('videoAgent.asset.colSource'), width: '120px' },
+  { key: 'created_at', label: t('videoAgent.asset.colCreatedAt'), width: '160px' },
+  { key: 'actions', label: t('common.table.actions'), width: '140px' },
+])
 
 function formatFileSize(bytes: number): string {
   if (!bytes) return '-'
@@ -203,23 +207,21 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-function formatTime(t?: string): string {
-  if (!t) return '-'
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
+function formatTime(ts?: string): string {
+  if (!ts) return '-'
+  return new Date(ts).toLocaleString(locale.value, { hour12: false })
 }
 
 function sceneLabel(scene?: string): string {
-  const map: Record<string, string> = { product: '产品', model: '模特', bgm: '背景音乐' }
-  return map[scene || ''] || scene || '-'
+  if (!scene) return '-'
+  const key = `videoAgent.asset.sceneBadge.${scene}`
+  return te(key) ? t(key) : scene
 }
 
 function sourceLabel(source?: string): string {
-  const map: Record<string, string> = {
-    video_chat: '对话生成',
-    user_upload: '用户上传',
-    other_agent_manual: '其他智能体',
-  }
-  return map[source || ''] || source || '-'
+  if (!source) return '-'
+  const key = `videoAgent.asset.source.${source}`
+  return te(key) ? t(key) : source
 }
 
 function sourceBadgeIntent(source?: string): 'info' | 'success' | 'neutral' {
@@ -234,14 +236,24 @@ function handleDownload(row: any) {
   }
 }
 
+// 防重复提交：删除与上传均为变更类 API，进行中禁止重复触发
+const deletingAsset = ref(false)
+const uploadSubmitting = ref(false)
+
 async function handleDelete(row: any) {
-  if (!confirm(`确定删除素材「${row.display_name}」？`)) return
-  const res = await deleteAsset(row.id)
-  if (res.success) {
-    toast.success('删除成功')
-    refresh()
-  } else {
-    toast.error(res.error || '删除失败')
+  if (deletingAsset.value) return
+  if (!confirm(t('videoAgent.asset.confirmDelete', { name: row.display_name }))) return
+  deletingAsset.value = true
+  try {
+    const res = await deleteAsset(row.id)
+    if (res.success) {
+      toast.success(t('videoAgent.asset.deleteSuccess'))
+      refresh()
+    } else {
+      toast.error(res.error || t('videoAgent.asset.deleteFailed'))
+    }
+  } finally {
+    deletingAsset.value = false
   }
 }
 
@@ -268,12 +280,13 @@ function handleFilePick(e: Event) {
 }
 
 async function handleSubmitUpload() {
-  if (!uploadForm.value.file) return
+  if (!uploadForm.value.file || uploadSubmitting.value) return
+  uploadSubmitting.value = true
   try {
     // 1. 先调 /api/upload 上传文件拿 file_id
     const uploadRes = await uploadFile(uploadForm.value.file, getAuthHeader())
     if (!uploadRes.file_id) {
-      toast.error('文件上传失败')
+      toast.error(t('videoAgent.asset.fileUploadFailed'))
       return
     }
     // 2. 调 manual_upload_asset 登记到 asset_library
@@ -286,15 +299,17 @@ async function handleSubmitUpload() {
     }
     const res = await manualUploadAsset(req)
     if (res.success) {
-      toast.success('上传成功')
+      toast.success(t('videoAgent.asset.uploadSuccess'))
       showUploadModal.value = false
       uploadForm.value = { display_name: '', scene: '', file: null }
       refresh()
     } else {
-      toast.error(res.error || '上传失败')
+      toast.error(res.error || t('videoAgent.asset.uploadFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '上传异常')
+    toast.error(e.message || t('videoAgent.asset.uploadError'))
+  } finally {
+    uploadSubmitting.value = false
   }
 }
 </script>

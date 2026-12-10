@@ -1,20 +1,12 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <main class="flex-1 flex overflow-hidden">
-      <MenuSidebar
-        v-if="!isNestedRoute"
-        :is-collapsed="isSidebarCollapsed"
-        :current-subagent-id="currentSubagentId"
-        :available-subagents="availableSubagents"
-        @collapse="isSidebarCollapsed = true"
-      />
-
       <div class="flex-1 flex flex-col min-w-0">
         <AppHeader
-          title="知识库"
+          :title="$t('knowledge.page.title')"
           :is-logged-in="effectiveIsLoggedIn"
           :user="effectiveUser"
-          @toggle-sidebar="isSidebarCollapsed = !isSidebarCollapsed"
+          @toggle-sidebar="handleToggleSidebar"
           @logout="handleLogout"
         />
 
@@ -26,7 +18,7 @@
               :style="categoryPanelStyle"
             >
               <div class="px-3 py-3 border-b border-default">
-                <span class="text-sm font-medium text-default">文档分类</span>
+                <span class="text-sm font-medium text-default">{{ $t('knowledge.page.docCategories') }}</span>
               </div>
               <div class="flex-1 overflow-auto p-2">
                 <!-- 全部 -->
@@ -37,7 +29,7 @@
                     !selectedSourceType ? 'bg-primary-50 text-primary-700 font-medium' : 'text-default hover:bg-surface-hover'
                   ]"
                 >
-                  <span>全部</span>
+                  <span>{{ $t('knowledge.page.all') }}</span>
                   <span class="text-xs text-muted">{{ totalAllDocuments }}</span>
                 </button>
 
@@ -58,7 +50,7 @@
               </div>
               <div class="p-2 border-t border-default">
                 <button @click="openAddCategory" class="w-full px-3 py-2 text-sm text-primary-600 hover:bg-primary-50 rounded-lg transition-colors text-center">
-                  + 添加分类
+                  {{ $t('knowledge.page.addCategory') }}
                 </button>
               </div>
 
@@ -75,26 +67,26 @@
             <div class="flex-1 flex flex-col min-w-0">
               <div class="page-toolbar mb-3">
                 <div class="page-toolbar-left">
-                  <BaseInput v-model="searchQuery" placeholder="在当前选中分类（含子级）中搜索文档" size="sm" class="w-[400px]" @keyup.enter="handleSearchInput" @input="handleSearchInput" />
+                  <BaseInput v-model="searchQuery" :placeholder="$t('knowledge.page.searchPlaceholder')" size="sm" class="w-[400px]" @keyup.enter="handleSearchInput" @input="handleSearchInput" />
                   <BaseSelect
                     v-if="showScopeToggle"
                     v-model="categoryScope"
                     size="sm"
                     class="w-[140px]"
-                    title="控制列表是否包含子分类下的文档（搜索始终包含子级）"
+                    :title="$t('knowledge.page.scopeToggleTip')"
                   >
-                    <option value="include">含子栏目</option>
-                    <option value="direct">不含子栏目</option>
+                    <option value="include">{{ $t('knowledge.page.scopeInclude') }}</option>
+                    <option value="direct">{{ $t('knowledge.page.scopeDirect') }}</option>
                   </BaseSelect>
-                  <BaseButton v-if="isSearchMode" size="sm" intent="secondary" @click="clearSearch">显示全部</BaseButton>
+                  <BaseButton v-if="isSearchMode" size="sm" intent="secondary" @click="clearSearch">{{ $t('knowledge.page.showAll') }}</BaseButton>
                 </div>
                 <div class="page-toolbar-right">
                   <!-- 外部文档导入：数据驱动，单项渲染为按钮，多项自动变下拉 -->
                   <template v-if="tenantId">
-                    <BaseButton v-if="importSources.length === 1" intent="secondary" @click="goImportSource(importSources[0])">外部文档导入</BaseButton>
+                    <BaseButton v-if="importSources.length === 1" intent="secondary" @click="goImportSource(importSources[0])">{{ $t('knowledge.page.importExternal') }}</BaseButton>
                     <div v-else-if="importSources.length > 1" class="relative">
                       <BaseButton intent="secondary" @click="showImportMenu = !showImportMenu">
-                        外部文档导入
+                        {{ $t('knowledge.page.importExternal') }}
                         <svg class="w-3.5 h-3.5 ml-1 inline-block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
                         </svg>
@@ -112,10 +104,10 @@
                       <div v-if="showImportMenu" class="fixed inset-0 z-10" @click="showImportMenu = false"></div>
                     </div>
                   </template>
-                  <BaseButton v-if="tenantId" intent="secondary" @click="showAuthMatrix = true">访问授权</BaseButton>
-                  <BaseButton :disabled="selectedArr.length === 0" intent="secondary" @click="openMoveModal">移动 ({{ selectedArr.length }})</BaseButton>
-                  <BaseButton :disabled="selectedArr.length === 0" intent="danger" @click="handleBatchDelete">批量删除 ({{ selectedArr.length }})</BaseButton>
-                  <BaseButton @click="openUploadModal">上传文档</BaseButton>
+                  <BaseButton v-if="tenantId" intent="secondary" @click="showAuthMatrix = true">{{ $t('knowledge.page.authAccess') }}</BaseButton>
+                  <BaseButton :disabled="selectedArr.length === 0" intent="secondary" @click="openMoveModal">{{ $t('knowledge.page.moveWithCount', { n: selectedArr.length }) }}</BaseButton>
+                  <BaseButton :disabled="selectedArr.length === 0 || isDeleting" intent="danger" @click="handleBatchDelete">{{ $t('knowledge.page.batchDeleteWithCount', { n: selectedArr.length }) }}</BaseButton>
+                  <BaseButton @click="openUploadModal">{{ $t('knowledge.page.uploadDoc') }}</BaseButton>
                 </div>
               </div>
 
@@ -126,7 +118,7 @@
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                   </svg>
-                  <span class="ml-3 text-muted">加载中...</span>
+                  <span class="ml-3 text-muted">{{ $t('common.state.loading') }}</span>
                 </div>
 
                 <!-- Searching -->
@@ -135,7 +127,7 @@
                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                   </svg>
-                  <span class="ml-3 text-muted">搜索中...</span>
+                  <span class="ml-3 text-muted">{{ $t('knowledge.page.searching') }}</span>
                 </div>
 
                 <!-- Search Error -->
@@ -143,7 +135,7 @@
                   <svg class="w-16 h-16 text-danger-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                   </svg>
-                  <p class="text-danger-500 mb-2">搜索失败</p>
+                  <p class="text-danger-500 mb-2">{{ $t('knowledge.page.searchFailed') }}</p>
                   <p class="text-sm text-muted">{{ searchError }}</p>
                 </div>
 
@@ -152,8 +144,8 @@
                   <svg class="w-16 h-16 text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  <p class="text-muted mb-2">未找到匹配的文档</p>
-                  <p class="text-sm text-muted">尝试其他关键词</p>
+                  <p class="text-muted mb-2">{{ $t('knowledge.page.noMatch') }}</p>
+                  <p class="text-sm text-muted">{{ $t('knowledge.page.tryOtherKeywords') }}</p>
                 </div>
 
                 <!-- Document List Empty（不含子栏目且子栏目有文档） -->
@@ -161,8 +153,8 @@
                   <svg class="w-16 h-16 text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  <p class="text-muted mb-2">本栏目下没有直接文档</p>
-                  <p class="text-sm text-muted">子栏目中共有 {{ selectedCategoryAggCount }} 篇文档，切换为「含子栏目」可查看</p>
+                  <p class="text-muted mb-2">{{ $t('knowledge.page.noDirectDocs') }}</p>
+                  <p class="text-sm text-muted">{{ $t('knowledge.page.subDocsHint', { n: selectedCategoryAggCount }) }}</p>
                 </div>
 
                 <!-- Document List Empty -->
@@ -170,8 +162,8 @@
                   <svg class="w-16 h-16 text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  <p class="text-muted mb-2">暂无已上传的文档</p>
-                  <p class="text-sm text-muted">点击上方按钮上传文档</p>
+                  <p class="text-muted mb-2">{{ $t('knowledge.page.noDocs') }}</p>
+                  <p class="text-sm text-muted">{{ $t('knowledge.page.uploadHint') }}</p>
                 </div>
 
                 <!-- Search Results -->
@@ -185,16 +177,16 @@
                           </svg>
                         </div>
                         <div class="flex-1 min-w-0">
-                          <h3 @click="openDocument(group.chunks[0].doc_id, group.title)" class="text-sm font-medium text-primary-600 hover:text-primary-700 hover:underline cursor-pointer truncate" :title="'点击下载原文: ' + group.title">{{ group.title }}</h3>
-                          <p class="text-xs text-muted">{{ group.chunks.length }} 个相关片段</p>
+                          <h3 @click="openDocument(group.chunks[0].doc_id, group.title)" class="text-sm font-medium text-primary-600 hover:text-primary-700 hover:underline cursor-pointer truncate" :title="$t('knowledge.page.downloadTip', { title: group.title })">{{ group.title }}</h3>
+                          <p class="text-xs text-muted">{{ $t('knowledge.page.relatedChunks', { n: group.chunks.length }) }}</p>
                         </div>
                       </div>
                       <div class="space-y-2">
                         <div v-for="(chunk, _idx) in group.chunks.slice(0, 3)" :key="chunk.chunk_id" class="bg-white rounded p-3 text-sm text-default border border-default">
                           <p class="line-clamp-3">{{ chunk.text }}</p>
-                          <p class="text-xs text-primary-500 mt-1">相关度: {{ (chunk.score * 100).toFixed(1) }}%</p>
+                          <p class="text-xs text-primary-500 mt-1">{{ $t('knowledge.page.relevance', { score: (chunk.score * 100).toFixed(1) }) }}</p>
                         </div>
-                        <p v-if="group.chunks.length > 3" class="text-xs text-muted text-center">还有 {{ group.chunks.length - 3 }} 个相关片段...</p>
+                        <p v-if="group.chunks.length > 3" class="text-xs text-muted text-center">{{ $t('knowledge.page.moreChunks', { n: group.chunks.length - 3 }) }}</p>
                       </div>
                     </div>
                   </div>
@@ -228,7 +220,7 @@
                               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                             </svg>
                           </div>
-                          <span @click="openDocument(row.id, row.title)" :class="row.disabled ? 'text-muted' : 'text-primary-600 hover:text-primary-700'" class="text-sm font-medium hover:underline cursor-pointer block flex-1 min-w-0 truncate" :title="'点击下载原文: ' + row.title">{{ row.title }}</span>
+                          <span @click="openDocument(row.id, row.title)" :class="row.disabled ? 'text-muted' : 'text-primary-600 hover:text-primary-700'" class="text-sm font-medium hover:underline cursor-pointer block flex-1 min-w-0 truncate" :title="$t('knowledge.page.downloadTip', { title: row.title })">{{ row.title }}</span>
                         </div>
                       </template>
                       <template #category_name="{ row }">
@@ -246,14 +238,15 @@
                         <span @click="openChunkDetail(row as DocumentResponse)" class="text-primary-600 hover:text-primary-700 hover:underline cursor-pointer">{{ row.total_chunks }}</span>
                       </template>
                       <template #status="{ row }">
-                        <BaseBadge :intent="row.disabled ? 'warning' : 'success'">{{ row.disabled ? '已禁用' : '启用' }}</BaseBadge>
+                        <BaseBadge :intent="row.disabled ? 'warning' : 'success'">{{ row.disabled ? $t('knowledge.list.disabled') : $t('knowledge.list.enabled') }}</BaseBadge>
                       </template>
                       <template #created_at="{ row }">{{ formatTime(row.created_at) }}</template>
                       <template #actions="{ row }">
                         <div class="flex justify-center gap-2">
-                          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openDocDetail(row as DocumentResponse)">详情</BaseButton>
-                          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="handleToggleDisabled(row as DocumentResponse)">{{ row.disabled ? '启用' : '禁用' }}</BaseButton>
-                          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" @click="handleDelete(row)">删除</BaseButton>
+                          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openDocDetail(row as DocumentResponse)">{{ $t('common.button.detail') }}</BaseButton>
+                          <BaseButton v-if="(row as DocumentResponse).has_original" intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openOriginal(row as DocumentResponse)">{{ $t('knowledge.list.downloadOriginal') }}</BaseButton>
+                          <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="isTogglingDisabled" @click="handleToggleDisabled(row as DocumentResponse)">{{ row.disabled ? $t('knowledge.list.enable') : $t('knowledge.list.disable') }}</BaseButton>
+                          <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
                         </div>
                       </template>
                     </BaseTable>
@@ -274,15 +267,15 @@
     </main>
 
     <!-- Upload Modal -->
-    <BaseModal v-model="showUploadModal" title="上传文档" size="md" mode="create">
+    <BaseModal v-model="showUploadModal" :title="$t('knowledge.page.uploadDoc')" size="md" mode="create">
       <!-- 分类提示：文档归入左侧当前选中的分类，弹框内不再重复选择 -->
       <div class="mb-4 p-3 bg-canvas rounded-lg">
         <p class="text-sm text-default">
-          文档将上传到分类：
+          {{ $t('knowledge.upload.willUploadTo') }}
           <span v-if="uploadSourceType" class="font-medium text-primary-600">
             {{ uploadCategoryPath.join(' / ') }}
           </span>
-          <span v-else class="text-muted">不分类（全部）</span>
+          <span v-else class="text-muted">{{ $t('knowledge.upload.noCategory') }}</span>
         </p>
       </div>
 
@@ -297,9 +290,9 @@
         </svg>
 
         <div v-if="selectedFiles.length === 0" class="space-y-2">
-          <p class="text-default font-medium">拖拽文件到此处，或<span @click="fileInputRef?.click()" class="text-primary-600 hover:text-primary-500 cursor-pointer">点击选择</span></p>
-          <p class="text-sm text-muted">支持多文件上传，单文件不超过 {{ MAX_FILE_SIZE_MB }}MB</p>
-          <p class="text-xs text-muted">支持格式：docx, xlsx, pptx, pdf, txt, md, json, yaml, yml, log, csv, xml, ini, properties, conf, config 等</p>
+          <p class="text-default font-medium">{{ $t('knowledge.upload.dragHere') }}<span @click="fileInputRef?.click()" class="text-primary-600 hover:text-primary-500 cursor-pointer">{{ $t('knowledge.upload.clickSelect') }}</span></p>
+          <p class="text-sm text-muted">{{ $t('knowledge.upload.multiHint', { limit: MAX_FILE_SIZE_MB }) }}</p>
+          <p class="text-xs text-muted">{{ $t('knowledge.upload.formatHint') }}</p>
         </div>
 
         <div v-else class="space-y-3">
@@ -324,8 +317,8 @@
             </div>
           </div>
           <div class="flex items-center justify-between">
-            <p class="text-sm text-muted">已选择 {{ selectedFiles.length }} 个文件</p>
-            <button @click.stop="clearFiles" class="text-sm text-muted hover:text-default">清空全部</button>
+            <p class="text-sm text-muted">{{ $t('knowledge.upload.selectedCount', { n: selectedFiles.length }) }}</p>
+            <button @click.stop="clearFiles" class="text-sm text-muted hover:text-default">{{ $t('knowledge.upload.clearAll') }}</button>
           </div>
         </div>
       </div>
@@ -334,7 +327,7 @@
         <p class="text-sm text-danger-500">{{ uploadError }}</p>
       </div>
       <div v-if="uploadErrors.length > 0" class="mt-3 p-3 bg-warning-50 rounded-lg">
-        <p class="text-sm text-warning-600 font-medium mb-2">以下文件上传失败：</p>
+        <p class="text-sm text-warning-600 font-medium mb-2">{{ $t('knowledge.upload.failedList') }}</p>
         <ul class="text-sm text-warning-700 space-y-1">
           <li v-for="(err, index) in uploadErrors" :key="index" class="flex items-start gap-2">
             <span class="text-warning-500">•</span>
@@ -344,7 +337,7 @@
       </div>
 
       <template #footer>
-        <BaseButton intent="secondary" @click="handleCancelUpload">取消</BaseButton>
+        <BaseButton intent="secondary" @click="handleCancelUpload">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="selectedFiles.length === 0 || isUploading" @click="handleUpload">
           {{ uploadButtonText }}
         </BaseButton>
@@ -352,7 +345,7 @@
     </BaseModal>
 
     <!-- Delete Document Confirmation Modal -->
-    <BaseModal v-model="showDeleteConfirm" title="删除文档" size="md" mode="view">
+    <BaseModal v-model="showDeleteConfirm" :title="$t('knowledge.delete.title')" size="md" mode="view">
       <template v-if="documentToDelete">
         <div class="flex items-center gap-4">
           <div class="w-12 h-12 rounded-full bg-danger-100 flex items-center justify-center">
@@ -361,26 +354,26 @@
             </svg>
           </div>
           <div>
-            <p class="text-sm text-default">确定要删除"{{ documentToDelete.title }}"吗？此操作不可恢复。</p>
+            <p class="text-sm text-default">{{ $t('knowledge.delete.confirmMsg', { name: documentToDelete.title }) }}</p>
           </div>
         </div>
       </template>
       <template #footer>
-        <BaseButton intent="secondary" @click="showDeleteConfirm = false">取消</BaseButton>
-        <BaseButton intent="danger" :disabled="isDeleting" @click="confirmDelete">{{ isDeleting ? '删除中...' : '删除' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showDeleteConfirm = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton intent="danger" :disabled="isDeleting" @click="confirmDelete">{{ isDeleting ? $t('common.state.deleting') : $t('common.button.delete') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- Move Documents Modal -->
-    <BaseModal v-model="showMoveModal" title="移动文档到分类" size="md" mode="create">
+    <BaseModal v-model="showMoveModal" :title="$t('knowledge.move.title')" size="md" mode="create">
       <div class="mb-4 p-3 bg-canvas rounded-lg">
         <p class="text-sm text-default">
-          将把 <span class="font-medium text-primary-600">{{ selectedArr.length }}</span> 个文档移动到目标分类
+          {{ $t('knowledge.move.willMove', { n: selectedArr.length }) }}
         </p>
       </div>
       <div v-if="moveTargetSourceType" class="mb-4 p-3 bg-primary-50 rounded-lg">
         <p class="text-sm text-default">
-          目标分类：<span class="font-medium text-primary-700">{{ moveCategoryPath.join(' / ') }}</span>
+          {{ $t('knowledge.move.target') }}<span class="font-medium text-primary-700">{{ moveCategoryPath.join(' / ') }}</span>
         </p>
       </div>
       <div class="max-h-[50vh] overflow-auto border border-default rounded-lg p-2">
@@ -397,24 +390,24 @@
         />
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showMoveModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" @click="showMoveModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="!moveTargetSourceType || isMoving" @click="confirmMove">
-          {{ isMoving ? '移动中...' : `移动到目标分类 (${selectedArr.length})` }}
+          {{ isMoving ? $t('knowledge.move.moving') : $t('knowledge.move.confirmWithCount', { n: selectedArr.length }) }}
         </BaseButton>
       </template>
     </BaseModal>
 
     <!-- Add Category Modal -->
-    <BaseModal v-model="showAddCategoryModal" title="添加分类" size="md" mode="create">
+    <BaseModal v-model="showAddCategoryModal" :title="$t('knowledge.category.addTitle')" size="md" mode="create">
       <div class="space-y-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">分类名称 <span class="text-danger-500">*</span></label>
-          <BaseInput v-model="newCategoryDisplayName" placeholder="如: 合同文档, 政策文件" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('knowledge.category.name') }} <span class="text-danger-500">*</span></label>
+          <BaseInput v-model="newCategoryDisplayName" :placeholder="$t('knowledge.category.namePlaceholder')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">父分类（可选，留空为顶级分类）</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('knowledge.category.parentLabel') }}</label>
           <BaseSelect v-model="newCategoryParentId">
-            <option value="">顶级分类</option>
+            <option value="">{{ $t('knowledge.category.topLevel') }}</option>
             <option v-for="cat in categories" :key="cat.id" :value="String(cat.id)">
               {{ cat.display_name || cat.source_type }}
             </option>
@@ -422,54 +415,54 @@
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showAddCategoryModal = false">取消</BaseButton>
-        <BaseButton :disabled="isCreatingCategory" @click="handleCreateCategory">{{ isCreatingCategory ? '创建中...' : '创建' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showAddCategoryModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="isCreatingCategory" @click="handleCreateCategory">{{ isCreatingCategory ? $t('knowledge.category.creating') : $t('knowledge.category.create') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- Rename Category Modal -->
-    <BaseModal v-model="showRenameCategoryModal" title="编辑分类" size="md" mode="edit">
+    <BaseModal v-model="showRenameCategoryModal" :title="$t('knowledge.category.editTitle')" size="md" mode="edit">
       <div class="space-y-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">英文代号</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('knowledge.category.code') }}</label>
           <BaseInput :model-value="renameCategorySourceType" disabled />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">分类名称 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('knowledge.category.name') }} <span class="text-danger-500">*</span></label>
           <BaseInput v-model="renameCategoryDisplayName" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">所属父栏目</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('knowledge.category.parentLabelShort') }}</label>
           <div v-if="renameCategoryParentId != null" class="flex items-center gap-2">
             <div class="flex-1">
               <BaseInput :model-value="renameCategoryPath.join(' / ')" disabled />
             </div>
-            <BaseButton intent="secondary" @click="openMoveCategory">移动</BaseButton>
+            <BaseButton intent="secondary" @click="openMoveCategory">{{ $t('knowledge.category.move') }}</BaseButton>
           </div>
-          <p v-else class="text-sm text-muted">顶级栏目，不支持移动（访问授权按一级栏目配置）</p>
+          <p v-else class="text-sm text-muted">{{ $t('knowledge.category.topNoMove') }}</p>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showRenameCategoryModal = false">取消</BaseButton>
-        <BaseButton :disabled="isRenamingCategory" @click="handleRenameCategory">{{ isRenamingCategory ? '保存中...' : '保存' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showRenameCategoryModal = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="isRenamingCategory" @click="handleRenameCategory">{{ isRenamingCategory ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- Move Category Modal -->
-    <BaseModal v-model="showMoveCategoryModal" title="移动栏目到目标父栏目" size="md" mode="edit">
+    <BaseModal v-model="showMoveCategoryModal" :title="$t('knowledge.category.moveTitle')" size="md" mode="edit">
       <div class="mb-4 p-3 bg-canvas rounded-lg">
         <p class="text-sm text-default">
-          将把「<span class="font-medium text-primary-600">{{ renameCategoryDisplayName }}</span>」移动到目标父栏目下
+          {{ $t('knowledge.category.moveWill', { name: renameCategoryDisplayName }) }}
         </p>
       </div>
       <div v-if="moveCategoryTargetId != null" class="mb-4 p-3 bg-primary-50 rounded-lg">
         <p class="text-sm text-default">
-          目标父栏目：<span class="font-medium text-primary-700">{{ moveCategoryTargetPath.join(' / ') }}</span>
+          {{ $t('knowledge.category.moveTarget') }}<span class="font-medium text-primary-700">{{ moveCategoryTargetPath.join(' / ') }}</span>
         </p>
       </div>
       <div v-if="isCrossTopMove" class="mb-4 p-3 bg-warning-50 rounded-lg">
         <p class="text-sm text-warning-700">
-          目标顶级栏目与当前不同，该栏目下 {{ renameCategoryDocCount }} 篇文档将同步变更所属顶级栏目，相关授权配置需检查
+          {{ $t('knowledge.category.crossTopWarning', { n: renameCategoryDocCount }) }}
         </p>
       </div>
       <div class="max-h-[50vh] overflow-auto border border-default rounded-lg p-2">
@@ -486,59 +479,59 @@
         />
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showMoveCategoryModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" @click="showMoveCategoryModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="moveCategoryTargetId == null || isMovingCategory" @click="confirmMoveCategory">
-          {{ isMovingCategory ? '移动中...' : '移动' }}
+          {{ isMovingCategory ? $t('knowledge.move.moving') : $t('knowledge.category.move') }}
         </BaseButton>
       </template>
     </BaseModal>
 
     <!-- Document Detail Modal（元数据查看） -->
-    <BaseModal v-model="showDocDetailModal" title="文档详情" size="lg" mode="view">
+    <BaseModal v-model="showDocDetailModal" :title="$t('knowledge.docDetail.title')" size="lg" mode="view">
       <div class="mb-3 text-sm text-muted truncate" :title="docDetailTitle">{{ docDetailTitle }}</div>
       <div v-if="isLoadingDocDetail" class="flex items-center justify-center py-12">
         <svg class="w-6 h-6 animate-spin text-primary-600" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <span class="ml-2 text-muted">加载中...</span>
+        <span class="ml-2 text-muted">{{ $t('common.state.loading') }}</span>
       </div>
       <div v-else-if="docDetail" class="overflow-y-auto">        <!-- 基本信息 -->
         <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
           <div class="flex gap-2 min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">来源</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.origin') }}</dt>
             <dd class="text-default break-all min-w-0">{{ docDetail.origin || 'manual_upload' }}</dd>
           </div>
           <div class="flex gap-2 min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">分类</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.category') }}</dt>
             <dd class="text-default break-all min-w-0">{{ docDetail.source_type }}<template v-if="docDetail.sub_category"> / {{ docDetail.sub_category }}</template></dd>
           </div>
           <div class="flex gap-2 min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">类型</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.type') }}</dt>
             <dd class="text-default min-w-0 uppercase">{{ docDetail.file_type.replace('.', '') }}</dd>
           </div>
           <div class="flex gap-2 min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">大小</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.size') }}</dt>
             <dd class="text-default min-w-0">{{ formatFileSize(docDetail.file_size) }}</dd>
           </div>
           <div class="flex gap-2 min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">分块数</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.chunks') }}</dt>
             <dd class="text-default min-w-0">{{ docDetail.total_chunks }}</dd>
           </div>
           <div class="flex gap-2 items-center min-w-0">
-            <dt class="text-muted flex-shrink-0 w-16">状态</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.status') }}</dt>
             <dd class="min-w-0"><BaseBadge :intent="docDetail.status === 'active' ? 'success' : 'warning'">{{ docDetail.status }}</BaseBadge></dd>
           </div>
           <div class="flex gap-2 min-w-0 col-span-2">
-            <dt class="text-muted flex-shrink-0 w-16">上传时间</dt>
+            <dt class="text-muted flex-shrink-0 w-16">{{ $t('knowledge.docDetail.uploadTime') }}</dt>
             <dd class="text-default min-w-0">{{ formatTime(docDetail.created_at) }}</dd>
           </div>
         </dl>
 
         <!-- 元数据 -->
         <div class="border-t border-default mt-4 pt-3">
-          <div class="text-sm font-medium text-default mb-2">元数据</div>
-          <p v-if="metaEntries.length === 0 && !rawPayloadText" class="text-sm text-muted">暂无元数据</p>
+          <div class="text-sm font-medium text-default mb-2">{{ $t('knowledge.docDetail.metaTitle') }}</div>
+          <p v-if="metaEntries.length === 0 && !rawPayloadText" class="text-sm text-muted">{{ $t('knowledge.docDetail.noMeta') }}</p>
           <div v-else class="space-y-1.5">
             <div v-for="entry in metaEntries" :key="entry.key" class="flex text-sm gap-2">
               <span class="text-muted flex-shrink-0 w-28 truncate text-right" :title="entry.key">{{ entry.label }}</span>
@@ -555,33 +548,33 @@
                 <svg :class="['w-3.5 h-3.5 transition-transform', rawPayloadExpanded ? 'rotate-90' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                 </svg>
-                原始记录（raw_payload）
+                {{ $t('knowledge.docDetail.rawPayload') }}
               </button>
-              <button class="text-xs text-primary-600 hover:text-primary-700" @click="copyToClipboard(rawPayloadText, '原始记录')">复制</button>
+              <button class="text-xs text-primary-600 hover:text-primary-700" @click="copyToClipboard(rawPayloadText, $t('knowledge.docDetail.rawPayload'))">{{ $t('knowledge.docDetail.copy') }}</button>
             </div>
             <pre v-if="rawPayloadExpanded"
                  class="bg-canvas rounded p-3 text-xs text-muted font-mono whitespace-pre-wrap break-all max-h-72 overflow-y-auto cursor-pointer hover:bg-primary-50 transition-colors"
-                 @click="copyToClipboard(rawPayloadText, '原始记录')" title="点击复制">{{ rawPayloadText }}</pre>
+                 @click="copyToClipboard(rawPayloadText, $t('knowledge.docDetail.rawPayload'))" :title="$t('knowledge.docDetail.clickCopy')">{{ rawPayloadText }}</pre>
           </div>
         </div>
       </div>
-      <div v-else class="text-center text-muted py-12">文档详情加载失败</div>
+      <div v-else class="text-center text-muted py-12">{{ $t('knowledge.docDetail.loadFailed') }}</div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showDocDetailModal = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="showDocDetailModal = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- Chunk Detail Modal -->
-    <BaseModal v-model="showChunkModal" title="分块详情" size="xl" mode="view">
+    <BaseModal v-model="showChunkModal" :title="$t('knowledge.chunk.title')" size="xl" mode="view">
       <div class="mb-2 text-sm text-muted">{{ chunkDocTitle }}</div>
       <div v-if="isLoadingChunks" class="flex items-center justify-center py-12">
         <svg class="w-6 h-6 animate-spin text-primary-600" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <span class="ml-2 text-muted">加载中...</span>
+        <span class="ml-2 text-muted">{{ $t('common.state.loading') }}</span>
       </div>
-      <div v-else-if="chunkList.length === 0" class="text-center text-muted py-12">暂无分块数据</div>
+      <div v-else-if="chunkList.length === 0" class="text-center text-muted py-12">{{ $t('knowledge.chunk.noData') }}</div>
       <div v-else class="space-y-3 overflow-y-auto">
         <div v-for="chunk in chunkList" :key="chunk.chunk_id" class="border border-default rounded-lg p-4">
           <div class="flex items-center justify-between mb-2">
@@ -590,27 +583,27 @@
               <span class="text-xs text-muted">ID: {{ chunk.chunk_id }}</span>
               <span class="text-xs text-muted">{{ chunk.tokens }} chars</span>
             </div>
-            <BaseBadge v-if="chunk.has_vector" intent="success">有向量</BaseBadge>
-            <BaseBadge v-else intent="neutral">无向量</BaseBadge>
+            <BaseBadge v-if="chunk.has_vector" intent="success">{{ $t('knowledge.chunk.hasVector') }}</BaseBadge>
+            <BaseBadge v-else intent="neutral">{{ $t('knowledge.chunk.noVector') }}</BaseBadge>
           </div>
           <div class="bg-canvas rounded p-3 text-sm text-default whitespace-pre-wrap break-all cursor-pointer hover:bg-primary-50 transition-colors"
-               @click="copyToClipboard(chunk.text, '分块内容')" title="点击复制内容">
+               @click="copyToClipboard(chunk.text, $t('knowledge.chunk.title'))" :title="$t('knowledge.chunk.clickCopyContent')">
             {{ chunk.text }}
           </div>
           <div v-if="chunk.has_vector && chunk.vector_text" class="mt-2">
             <div class="flex items-center gap-2 mb-1">
-              <span class="text-xs text-muted font-medium">向量</span>
-              <button class="text-xs text-primary-600 hover:text-primary-700" @click="copyToClipboard(chunk.vector_text!, '向量数据')">复制完整向量</button>
+              <span class="text-xs text-muted font-medium">{{ $t('knowledge.chunk.vector') }}</span>
+              <button class="text-xs text-primary-600 hover:text-primary-700" @click="copyToClipboard(chunk.vector_text!, $t('knowledge.chunk.vector'))">{{ $t('knowledge.chunk.copyVector') }}</button>
             </div>
             <div class="bg-canvas rounded p-2 text-xs text-muted font-mono break-all cursor-pointer hover:bg-primary-50 transition-colors"
-                 @click="copyToClipboard(chunk.vector_text!, '向量数据')" title="点击复制向量">
+                 @click="copyToClipboard(chunk.vector_text!, $t('knowledge.chunk.vector'))" :title="$t('knowledge.chunk.clickCopyVector')">
               {{ truncateVector(chunk.vector_text) }}
             </div>
           </div>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showChunkModal = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="showChunkModal = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
 
@@ -623,11 +616,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, inject } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from './AppHeader.vue'
-import MenuSidebar from './MenuSidebar.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -644,8 +637,6 @@ interface CategoryTreeNode extends CategoryResponse {
 }
 import { usePageContext } from '@/composables/usePageContext'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { type SubagentListItem } from '@/api/subagent'
-import { getMyAllowedAgents } from '@/api/saasPermissions'
 import {
   listDocuments, deleteDocument, uploadDocument, searchDocuments, downloadDocument,
   moveDocuments, setDocumentDisabled,
@@ -662,7 +653,7 @@ const router = useRouter()
 const route = useRoute()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
-const isTenantMode = computed(() => route.path.startsWith('/t/'))
+// 本页面仅注册在租户前台 /t/:tenant_id/knowledge（演示模式独立路由已废弃删除）
 
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
 
@@ -674,20 +665,21 @@ const effectiveUser = computed(() => {
   } : null
 })
 const toast = useToast()
+const { t } = useI18n()
 
-const columns = [
+const columns = computed(() => [
   { key: 'checkbox', label: '', width: '40px' },
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'title', label: '文档名称', width: '260px' },
-  { key: 'category_name', label: '所属栏目', width: '130px', tooltip: (row: Record<string, any>) => getCategoryPath(row as DocumentResponse) },
-  { key: 'summary', label: '摘要', width: '320px' },
-  { key: 'file_type', label: '类型', width: '110px' },
-  { key: 'file_size', label: '大小', width: '90px' },
-  { key: 'total_chunks', label: '分块数', width: '70px' },
-  { key: 'status', label: '状态', width: '80px', thAlign: 'center' as const },
-  { key: 'created_at', label: '上传时间', width: '160px' },
-  { key: 'actions', label: '操作', width: '190px', thAlign: 'center' as const },
-]
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'title', label: t('knowledge.list.title'), width: '260px' },
+  { key: 'category_name', label: t('knowledge.list.categoryName'), width: '130px', tooltip: (row: Record<string, any>) => getCategoryPath(row as DocumentResponse) },
+  { key: 'summary', label: t('knowledge.list.summary'), width: '320px' },
+  { key: 'file_type', label: t('knowledge.list.fileType'), width: '110px' },
+  { key: 'file_size', label: t('knowledge.list.fileSize'), width: '90px' },
+  { key: 'total_chunks', label: t('knowledge.list.totalChunks'), width: '70px' },
+  { key: 'status', label: t('knowledge.list.status'), width: '80px', thAlign: 'center' as const },
+  { key: 'created_at', label: t('knowledge.list.uploadTime'), width: '160px' },
+  { key: 'actions', label: t('common.table.actions'), width: '230px', thAlign: 'center' as const },
+])
 
 // ========== 分类状态 ==========
 const categories = ref<CategoryResponse[]>([])
@@ -848,7 +840,8 @@ const tenantId = computed(() => String(route.params.tenant_id || ''))
 // ========== 外部文档导入入口（数据驱动：单项渲染为按钮，多项自动变下拉） ==========
 const showImportMenu = ref(false)
 const importSources = computed(() => [
-  { key: 'tdoc', label: '腾讯文档', to: `/t/${tenantId.value}/knowledge/tdoc-imports` },
+  { key: 'tdoc', label: t('knowledge.page.importSourceTdoc'), to: `/t/${tenantId.value}/knowledge/tdoc-imports` },
+  { key: 'lxkb', label: t('knowledge.page.importSourceLxkb'), to: `/t/${tenantId.value}/knowledge/lxkb-imports` },
 ])
 
 function goImportSource(src: { to: string }) {
@@ -874,42 +867,11 @@ const MAX_FILE_SIZE_MB = Math.round(MAX_FILE_SIZE / 1024 / 1024)
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
-const isSidebarCollapsed = ref(typeof window !== 'undefined' && window.innerWidth < 768)
-const isNestedRoute = computed(() => route.path.startsWith('/t/'))
-const availableSubagents = ref<SubagentListItem[]>([])
+// 租户前台（TenantLayout）持有真实侧栏状态
+const toggleSidebarFn = inject<() => void>('toggleSidebar')
 
-const currentSubagentId = computed(() => {
-  const segments = route.path.split('/').filter(p => p)
-  if (segments[0] === 't' && segments.length >= 3) {
-    if (segments[2] === 'chat' && segments.length >= 4) {
-      return segments[3]
-    }
-    return segments[2]
-  }
-  if (segments.length >= 1) {
-    if (segments[0] === 'chat' && segments.length >= 2) {
-      return segments[1]
-    }
-    return segments[0]
-  }
-  return undefined
-})
-
-async function loadAvailableSubagents() {
-  try {
-    let res
-    if (isTenantMode.value) {
-      res = await getMyAllowedAgents()
-    } else {
-      const { listSubagents } = await import('@/api/subagent')
-      res = await listSubagents()
-    }
-    if (res.success && res.data) {
-      availableSubagents.value = res.data as SubagentListItem[]
-    }
-  } catch (e) {
-    console.error('加载数字员工列表失败:', e)
-  }
+function handleToggleSidebar() {
+  toggleSidebarFn?.()
 }
 
 const totalDocuments = ref(0)
@@ -935,11 +897,11 @@ const uploadButtonText = computed(() => {
   if (isUploading.value) {
     const progress = uploadProgress.value
     if (progress.total > 0) {
-      return `上传中 ${progress.current}/${progress.total} - ${progress.currentFileName}`
+      return t('knowledge.upload.progressWithFile', { current: progress.current, total: progress.total, name: progress.currentFileName })
     }
-    return `上传中 (${selectedFiles.value.length} 个文件)...`
+    return t('knowledge.upload.progressCount', { n: selectedFiles.value.length })
   }
-  return `上传 (${selectedFiles.value.length})`
+  return t('knowledge.upload.buttonWithCount', { n: selectedFiles.value.length })
 })
 
 const isSearchMode = computed(() => searchQuery.value.trim().length > 0)
@@ -970,12 +932,12 @@ async function performSearch(query: string) {
     if (result.success) {
       searchResults.value = result.results
     } else {
-      searchError.value = result.error || '搜索失败'
+      searchError.value = result.error || t('knowledge.page.searchFailed')
       searchResults.value = []
     }
   } catch (error: any) {
     console.error('前端日志：搜索文档失败', error)
-    searchError.value = error.message || '搜索失败'
+    searchError.value = error.message || t('knowledge.page.searchFailed')
     searchResults.value = []
   } finally {
     isSearching.value = false
@@ -1130,9 +1092,10 @@ function openAddCategory() {
 }
 
 async function handleCreateCategory() {
+  if (isCreatingCategory.value) return
   const name = newCategoryDisplayName.value.trim()
   if (!name) {
-    toast.error('分类名称不能为空')
+    toast.error(t('knowledge.toast.categoryNameRequired'))
     return
   }
   isCreatingCategory.value = true
@@ -1141,9 +1104,9 @@ async function handleCreateCategory() {
     await createCategory(name, parentId)
     showAddCategoryModal.value = false
     await loadCategories()
-    toast.success('分类创建成功')
+    toast.success(t('knowledge.toast.categoryCreated'))
   } catch (e: any) {
-    toast.error(e.message || '创建分类失败')
+    toast.error(e.message || t('knowledge.toast.categoryCreateFailed'))
   } finally {
     isCreatingCategory.value = false
   }
@@ -1158,10 +1121,11 @@ function openRenameCategory(cat: CategoryResponse) {
 }
 
 async function handleRenameCategory() {
+  if (isRenamingCategory.value) return
   if (!renameCategoryId.value) return
   const name = renameCategoryDisplayName.value.trim()
   if (!name) {
-    toast.error('分类名称不能为空')
+    toast.error(t('knowledge.toast.categoryNameRequired'))
     return
   }
   isRenamingCategory.value = true
@@ -1169,9 +1133,9 @@ async function handleRenameCategory() {
     await updateCategory(renameCategoryId.value, name)
     showRenameCategoryModal.value = false
     await loadCategories()
-    toast.success('分类更新成功')
+    toast.success(t('knowledge.toast.categoryUpdated'))
   } catch (e: any) {
-    toast.error(e.message || '更新失败')
+    toast.error(e.message || t('knowledge.toast.updateFailed'))
   } finally {
     isRenamingCategory.value = false
   }
@@ -1256,9 +1220,10 @@ function handleMoveCategoryTargetSelect(cat: CategoryTreeNode) {
 }
 
 async function confirmMoveCategory() {
+  if (isMovingCategory.value) return
   if (renameCategoryId.value == null || moveCategoryTargetId.value == null) return
   if (moveCategoryTargetId.value === renameCategoryParentId.value) {
-    toast.warning('目标父栏目与当前父栏目相同，无需移动')
+    toast.warning(t('knowledge.toast.sameParent'))
     return
   }
   isMovingCategory.value = true
@@ -1268,13 +1233,13 @@ async function confirmMoveCategory() {
     await loadCategories()
     await loadDocuments()
     if (result.moved_documents && result.moved_documents > 0) {
-      toast.success(`移动成功，${result.moved_documents} 篇文档已同步变更所属顶级栏目`)
+      toast.success(t('knowledge.toast.moveSuccessWithDocs', { n: result.moved_documents }))
     } else {
-      toast.success('栏目移动成功')
+      toast.success(t('knowledge.toast.categoryMoved'))
     }
   } catch (e: any) {
     console.error('前端日志：移动栏目失败', e)
-    toast.error(e.message || '移动栏目失败')
+    toast.error(e.message || t('knowledge.toast.categoryMoveFailed'))
   } finally {
     isMovingCategory.value = false
   }
@@ -1283,10 +1248,10 @@ async function confirmMoveCategory() {
 async function handleDeleteCategory(cat: CategoryResponse) {
   const node = findCategoryNode(categoryTree.value, cat.id)
   if (node && node.children.length > 0) {
-    toast.error('该分类下存在子分类，请先删除子分类')
+    toast.error(t('knowledge.toast.hasChildren'))
     return
   }
-  if (!confirm(`删除分类"${cat.display_name || cat.source_type}"不会删除已上传的文档，确定删除？`)) return
+  if (!confirm(t('knowledge.toast.categoryDeleteConfirm', { name: cat.display_name || cat.source_type }))) return
   try {
     await deleteCategory(cat.id)
     if (selectedSourceType.value === cat.source_type || selectedSubCategory.value === cat.source_type) {
@@ -1295,9 +1260,9 @@ async function handleDeleteCategory(cat: CategoryResponse) {
       loadDocuments()
     }
     await loadCategories()
-    toast.success('分类已删除')
+    toast.success(t('knowledge.toast.categoryDeleted'))
   } catch (e: any) {
-    toast.error(e.message || '删除分类失败')
+    toast.error(e.message || t('knowledge.toast.categoryDeleteFailed'))
   }
 }
 
@@ -1325,10 +1290,10 @@ const ALLOWED_EXTENSIONS = ['.docx', '.xlsx', '.pptx', '.pdf', '.txt', '.md', '.
 function validateFile(file: File): { valid: boolean; error?: string } {
   const ext = '.' + file.name.split('.').pop()?.toLowerCase()
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    return { valid: false, error: `不支持的文件格式: ${ext}` }
+    return { valid: false, error: t('knowledge.toast.unsupportedFormat', { ext }) }
   }
   if (file.size > MAX_FILE_SIZE) {
-    return { valid: false, error: `文件过大，最大支持 ${MAX_FILE_SIZE_MB}MB` }
+    return { valid: false, error: t('knowledge.toast.fileTooLarge', { limit: MAX_FILE_SIZE_MB }) }
   }
   return { valid: true }
 }
@@ -1403,6 +1368,7 @@ function handleCancelUpload() {
 }
 
 async function handleUpload() {
+  if (isUploading.value) return
   if (selectedFiles.value.length === 0) return
   isUploading.value = true
   uploadError.value = ''
@@ -1433,7 +1399,7 @@ async function handleUpload() {
         successResults.push(result)
         await loadDocuments()
       } catch (error: any) {
-        const errorMsg = error.response?.data?.error || error.message || '上传失败'
+        const errorMsg = error.response?.data?.error || error.message || t('knowledge.toast.uploadFailed')
         errorResults.push({ filename: file.name, error: errorMsg })
       }
     }
@@ -1446,20 +1412,20 @@ async function handleUpload() {
 
     if (successResults.length > 0) {
       if (successResults.length === totalFiles) {
-        toast.success('全部 ' + successResults.length + ' 个文件上传成功')
+        toast.success(t('knowledge.toast.allUploaded', { n: successResults.length }))
       } else {
-        toast.success('' + successResults.length + ' 个文件上传成功')
+        toast.success(t('knowledge.toast.partialUploaded', { n: successResults.length }))
       }
     }
     if (errorResults.length > 0) {
       // 保留弹框打开，让用户能看到每个文件的失败原因（错误详情渲染在弹框内）
       uploadErrors.value = errorResults
-      toast.warning('' + errorResults.length + ' 个文件上传失败，详情见弹框')
+      toast.warning(t('knowledge.toast.someUploadFailed', { n: errorResults.length }))
     } else {
       showUploadModal.value = false
     }
   } catch (error: any) {
-    const errorMsg = error.response?.data?.error || error.message || '上传失败'
+    const errorMsg = error.response?.data?.error || error.message || t('knowledge.toast.uploadFailed')
     uploadError.value = errorMsg
     toast.error(errorMsg)
   } finally {
@@ -1474,23 +1440,29 @@ function handleDelete(doc: any) {
 }
 
 // 禁用/启用为可逆操作，直接切换不弹确认
+const isTogglingDisabled = ref(false)
 async function handleToggleDisabled(doc: DocumentResponse) {
+  if (isTogglingDisabled.value) return
   const target = !doc.disabled
+  isTogglingDisabled.value = true
   try {
     const res = await setDocumentDisabled(doc.id, target)
     if (res.success) {
       doc.disabled = target
-      toast.success(target ? '已禁用，智能体检索不再使用该文档' : '已启用，恢复正常检索')
+      toast.success(target ? t('knowledge.toast.disabledMsg') : t('knowledge.toast.enabledMsg'))
     } else {
-      toast.error(res.error || '操作失败')
+      toast.error(res.error || t('knowledge.toast.operationFailed'))
     }
   } catch (error: any) {
     console.error('前端日志：切换文档禁用状态失败', error)
-    toast.error('操作失败，请稍后重试')
+    toast.error(t('common.state.failed'))
+  } finally {
+    isTogglingDisabled.value = false
   }
 }
 
 async function confirmDelete() {
+  if (isDeleting.value) return
   if (!documentToDelete.value) return
   isDeleting.value = true
   try {
@@ -1504,15 +1476,16 @@ async function confirmDelete() {
     await loadCategories()
   } catch (error: any) {
     console.error('前端日志：删除文档失败', error)
-    toast.error(error.response?.data?.error || '删除失败')
+    toast.error(error.response?.data?.error || t('knowledge.toast.deleteFailed'))
   } finally {
     isDeleting.value = false
   }
 }
 
 async function handleBatchDelete() {
+  if (isDeleting.value) return
   if (selectedArr.value.length === 0) return
-  if (!confirm(`确定要删除选中的 ${selectedArr.value.length} 个文档吗？此操作不可恢复。`)) return
+  if (!confirm(t('knowledge.toast.batchDeleteConfirm', { n: selectedArr.value.length }))) return
   isDeleting.value = true
   try {
     for (const docId of selectedArr.value) {
@@ -1521,10 +1494,10 @@ async function handleBatchDelete() {
     clearSelection()
     await loadDocuments()
     await loadCategories()
-    toast.success('批量删除成功')
+    toast.success(t('knowledge.toast.batchDeleted'))
   } catch (error: any) {
     console.error('前端日志：批量删除文档失败', error)
-    toast.error(error.response?.data?.error || '批量删除失败')
+    toast.error(error.response?.data?.error || t('knowledge.toast.batchDeleteFailed'))
   } finally {
     isDeleting.value = false
   }
@@ -1565,6 +1538,7 @@ const moveCategoryPath = computed(() => {
 })
 
 async function confirmMove() {
+  if (isMoving.value) return
   if (!moveTargetSourceType.value || selectedArr.value.length === 0) return
   // 所选文档均已位于目标分类时无需移动
   const targetSub = moveTargetSubCategory.value ?? null
@@ -1572,7 +1546,7 @@ async function confirmMove() {
     .filter(d => selectedArr.value.includes(d.id))
     .every(d => d.source_type === moveTargetSourceType.value && (d.sub_category ?? null) === targetSub)
   if (allAlreadyInTarget) {
-    toast.warning('所选文档已在目标分类中')
+    toast.warning(t('knowledge.toast.alreadyInTarget'))
     return
   }
   isMoving.value = true
@@ -1583,13 +1557,13 @@ async function confirmMove() {
     await loadDocuments()
     await loadCategories()
     if (result.skipped > 0) {
-      toast.success(`移动成功（${result.moved} 个），${result.skipped} 个已在目标分类`)
+      toast.success(t('knowledge.toast.moveSuccessSkipped', { moved: result.moved, skipped: result.skipped }))
     } else {
-      toast.success(`成功移动 ${result.moved} 个文档`)
+      toast.success(t('knowledge.toast.moveSuccess', { n: result.moved }))
     }
   } catch (error: any) {
     console.error('前端日志：移动文档失败', error)
-    toast.error(error.message || '移动失败')
+    toast.error(error.message || t('knowledge.toast.moveFailed'))
   } finally {
     isMoving.value = false
   }
@@ -1624,7 +1598,16 @@ async function openDocument(docId: number, title: string) {
   try {
     await downloadDocument(docId, title)
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '文档下载失败')
+    toast.error(e instanceof Error ? e.message : t('knowledge.toast.downloadFailed'))
+  }
+}
+
+// 下载导入时保留的原始格式原件（如腾讯文档在线文档的 DOCX），票据复用主文件下载链路
+async function openOriginal(row: DocumentResponse) {
+  try {
+    await downloadDocument(row.id, row.title, 'original')
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : t('knowledge.toast.downloadFailed'))
   }
 }
 
@@ -1638,7 +1621,7 @@ async function openChunkDetail(row: DocumentResponse) {
     chunkList.value = result.chunks || []
   } catch (e) {
     console.error('获取分块详情失败:', e)
-    toast.error('获取分块详情失败')
+    toast.error(t('knowledge.toast.chunkLoadFailed'))
   } finally {
     isLoadingChunks.value = false
   }
@@ -1646,20 +1629,20 @@ async function openChunkDetail(row: DocumentResponse) {
 
 // ========== 文档详情（元数据查看） ==========
 
-// 常见溯源/元数据键的展示名；未知键按原键名显示，不做穷举维护
+// 常见溯源/元数据键的展示名（i18n key 映射到 knowledge.meta.*）；未知键按原键名显示，不做穷举维护
 const META_LABELS: Record<string, string> = {
-  original_url: '原文链接',
-  external_id: '外部 ID',
-  native_id: '记录原生 ID',
-  source_code: '来源编码',
-  run_id: '同步运行 ID',
-  content_mode: '内容模式',
-  pipeline_version: '管线版本',
-  ingested_at: '入库时间',
-  granularity: '知识粒度',
-  granularity_overflow: '整条超限回退',
-  author: '作者',
-  publish_time: '发布时间',
+  original_url: 'originalUrl',
+  external_id: 'externalId',
+  native_id: 'nativeId',
+  source_code: 'sourceCode',
+  run_id: 'runId',
+  content_mode: 'contentMode',
+  pipeline_version: 'pipelineVersion',
+  ingested_at: 'ingestedAt',
+  granularity: 'granularity',
+  granularity_overflow: 'granularityOverflow',
+  author: 'author',
+  publish_time: 'publishTime',
 }
 
 interface MetaEntry {
@@ -1688,7 +1671,7 @@ const metaEntries = computed<MetaEntry[]>(() => {
     .filter(([key]) => key !== 'raw_payload')
     .map(([key, value]) => ({
       key,
-      label: META_LABELS[key] || key,
+      label: META_LABELS[key] ? t(`knowledge.meta.${META_LABELS[key]}`) : key,
       text: formatMetaValue(value),
       multiline: typeof value === 'object' && value !== null,
     }))
@@ -1715,7 +1698,7 @@ async function openDocDetail(row: DocumentResponse) {
   } catch (e) {
     if (requestId !== docDetailRequestId) return
     console.error('获取文档详情失败:', e)
-    toast.error(e instanceof Error ? e.message : '获取文档详情失败')
+    toast.error(e instanceof Error ? e.message : t('knowledge.toast.detailLoadFailed'))
   } finally {
     if (requestId === docDetailRequestId) {
       isLoadingDocDetail.value = false
@@ -1726,9 +1709,9 @@ async function openDocDetail(row: DocumentResponse) {
 async function copyToClipboard(text: string, label: string) {
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(`${label}已复制`)
+    toast.success(t('knowledge.toast.copied', { label }))
   } catch {
-    toast.error('复制失败')
+    toast.error(t('knowledge.toast.copyFailed'))
   }
 }
 
@@ -1736,16 +1719,15 @@ function truncateVector(vecText: string | null): string {
   if (!vecText) return ''
   const nums = vecText.replace(/^\[|\]$/g, '').split(',')
   if (nums.length <= 20) return vecText
-  return '[' + nums.slice(0, 20).join(',') + ', ...] (' + nums.length + ' 维)'
+  return '[' + nums.slice(0, 20).join(',') + ', ...] ' + t('knowledge.chunk.vectorDims', { n: nums.length })
 }
 
 async function handleLogout() {
   await tenantLogout()
-  router.push(isTenantMode.value ? route.path.replace(/\/knowledge.*/, '') : '/')
+  router.push(route.path.replace(/\/knowledge.*/, ''))
 }
 
 onMounted(() => {
-  loadAvailableSubagents()
   loadCategories()
   loadDocuments()
 })

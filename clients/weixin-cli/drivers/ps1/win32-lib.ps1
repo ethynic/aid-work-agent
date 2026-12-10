@@ -34,8 +34,30 @@ public static class WeixinProbeWin32 {
  [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,IntPtr e);
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+ [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+ [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+ [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+ [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+ [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+ [DllImport("user32.dll")] private static extern bool CloseClipboard();
+ [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+ [DllImport("user32.dll")] private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string format);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+ private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style,
+    int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+ [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
+ [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
+ [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr e);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool SetProp(IntPtr h,string name,IntPtr value);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr h,string name);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr RemoveProp(IntPtr h,string name);
  [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h,ref POINT p);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f);
  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
@@ -43,7 +65,7 @@ public static class WeixinProbeWin32 {
  [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out UIntPtr r);
- // SendInput：逐字输入 Unicode 字符（KEYEVENTF_UNICODE 不依赖 IME/键盘布局）
+ // SendInput：系统鼠标输入和不依赖 IME/键盘布局的 Unicode 按键输入
  [DllImport("user32.dll",SetLastError=true)] public static extern uint SendInput(uint n, INPUT[] p, int cb);
  public struct RECT { public int Left,Top,Right,Bottom; }
  public struct POINT { public int X, Y; }
@@ -51,6 +73,125 @@ public static class WeixinProbeWin32 {
  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+ public static uint SendLeftClick() {
+    var events = new INPUT[2];
+    events[0].u.mi.dwFlags = 0x0002; // MOUSEEVENTF_LEFTDOWN
+    events[1].u.mi.dwFlags = 0x0004; // MOUSEEVENTF_LEFTUP
+    int size = Marshal.SizeOf(typeof(INPUT));
+    uint sent = SendInput(2, events, size);
+    if (sent == 1) SendInput(1, new[] { events[1] }, size);
+    return sent;
+ }
+ // KEYEVENTF_UNICODE 事件必须由 C# 构造：INPUT/INPUTUNION/KEYBDINPUT 都是 struct，
+ // PowerShell 对嵌套字段（$ev.u.ki.*）的赋值只改副本，发出的是全零事件。
+ public static INPUT UnicodeKey(ushort scan, bool keyUp) {
+    var ev = new INPUT();
+    ev.type = 1; // INPUT_KEYBOARD
+    ev.u.ki.wVk = 0;
+    ev.u.ki.wScan = scan;
+    ev.u.ki.dwFlags = 0x0004 | (keyUp ? 0x0002u : 0u); // KEYEVENTF_UNICODE [| KEYEVENTF_KEYUP]
+    ev.u.ki.time = 0;
+    ev.u.ki.dwExtraInfo = IntPtr.Zero;
+    return ev;
+ }
+ private static INPUT VirtualKey(ushort vk, bool keyUp) {
+    var ev = new INPUT();
+    ev.type = 1;
+    ev.u.ki.wVk = vk;
+    ev.u.ki.dwFlags = keyUp ? 0x0002u : 0u;
+    return ev;
+ }
+ public static INPUT[] PasteKeys() {
+    return new[] { VirtualKey(0xA2, false), VirtualKey(0x56, false), VirtualKey(0x56, true), VirtualKey(0xA2, true) };
+ }
+ public static uint SendCtrlPaste(IntPtr target) {
+    var events = PasteKeys();
+    int size = Marshal.SizeOf(typeof(INPUT));
+    if (GetForegroundWindow() != target) return 0;
+    uint sent = SendInput((uint)events.Length, events, size);
+    // 部分投递时补发已经按下的键的释放事件。
+    if (sent == 2) SendInput(2, new[] { events[2], events[3] }, size);
+    if (sent == 1 || sent == 3) SendInput(1, new[] { events[3] }, size);
+    return sent;
+ }
+ public sealed class ClipboardSource {
+    public readonly uint Sequence;
+    public readonly IntPtr Owner;
+    public ClipboardSource(uint sequence, IntPtr owner) {
+        Sequence = sequence;
+        Owner = owner;
+    }
+ }
+ private static IntPtr AllocateClipboardBytes(byte[] data) {
+    const uint GMEM_MOVEABLE = 0x0002;
+    IntPtr memory = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)data.Length);
+    if (memory == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr pointer = GlobalLock(memory);
+    if (pointer == IntPtr.Zero) {
+        GlobalFree(memory);
+        return IntPtr.Zero;
+    }
+    Marshal.Copy(data, 0, pointer, data.Length);
+    GlobalUnlock(memory);
+    return memory;
+ }
+ public static ClipboardSource WritePrivateClipboardText(string text) {
+    const uint CF_UNICODETEXT = 13;
+    var messageOnly = new IntPtr(-3); // HWND_MESSAGE
+    uint privacyFormat = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+    if (privacyFormat == 0) return null;
+    IntPtr owner = CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, messageOnly,
+        IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (owner == IntPtr.Zero) return null;
+
+    IntPtr privacy = IntPtr.Zero;
+    IntPtr unicode = IntPtr.Zero;
+    bool keepOwner = false;
+    try {
+        privacy = AllocateClipboardBytes(new byte[] { 1 });
+        unicode = AllocateClipboardBytes(System.Text.Encoding.Unicode.GetBytes(text + "\0"));
+        if (privacy == IntPtr.Zero || unicode == IntPtr.Zero || !OpenClipboard(owner)) return null;
+        try {
+            if (!EmptyClipboard()) return null;
+            // Publish the exclusion marker before the text while the clipboard is locked.
+            if (SetClipboardData(privacyFormat, privacy) == IntPtr.Zero) return null;
+            privacy = IntPtr.Zero;
+            if (SetClipboardData(CF_UNICODETEXT, unicode) == IntPtr.Zero) {
+                EmptyClipboard();
+                return null;
+            }
+            unicode = IntPtr.Zero;
+        } finally {
+            CloseClipboard();
+        }
+        // Closing the clipboard can synthesize implicit formats and advance the sequence.
+        // Keep the HWND created for this write even if another owner already displaced it.
+        var source = new ClipboardSource(GetClipboardSequenceNumber(), owner);
+        keepOwner = true;
+        return source;
+    } finally {
+        if (privacy != IntPtr.Zero) GlobalFree(privacy);
+        if (unicode != IntPtr.Zero) GlobalFree(unicode);
+        if (!keepOwner) DestroyWindow(owner);
+    }
+ }
+ // Return 1 if cleared, 0 if displaced and -1 if the caller should retry.
+ public static int TryClearPrivateClipboard(ClipboardSource source) {
+    if (!OpenClipboard(source.Owner)) return -1;
+    try {
+        if (GetClipboardOwner() != source.Owner || GetClipboardSequenceNumber() != source.Sequence) return 0;
+        return EmptyClipboard() ? 1 : -1;
+    } finally {
+        CloseClipboard();
+    }
+ }
+ public static void DestroyClipboardOwner(ClipboardSource source) {
+    DestroyWindow(source.Owner);
+ }
+ public static uint SendUnicodeChar(ushort scan) {
+    var events = new[] { UnicodeKey(scan, false), UnicodeKey(scan, true) };
+    return SendInput(2, events, Marshal.SizeOf(typeof(INPUT)));
+ }
 }
 "@)
 }
@@ -170,50 +311,49 @@ function Invoke-WeixinActivation {
     return $false
 }
 
+function Test-WeixinForeground([int64]$Handle) {
+    # 前台守卫：当前系统前台窗口是否为目标窗口。流程内的前台判断统一走这里（便于打桩测试）。
+    return [WeixinProbeWin32]::GetForegroundWindow().ToInt64() -eq $Handle
+}
+
+# 组合键虚拟键表（共享助手）。键表曾缺 C，CTRL+C 实发 vk=0x00（2026-12-04 接收夹具证实）。
+$script:WeixinKeyChordVks = @{ CTRL = 0x11; ALT = 0x12; F = 0x46; V = 0x56; A = 0x41; C = 0x43; DEL = 0x2E; ESC = 0x1B; ENTER = 0x0D; DOWN = 0x28 }
+
 function Send-WeixinKeyChord {
     # 安全组合键：按下前查前台守卫，异常路径逐键 KeyUp
     param([Parameter(Mandatory)][string[]]$Keys, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    $virtualKeyMap = @{ CTRL = 0x11; ALT = 0x12; F = 0x46; V = 0x56; A = 0x41; DEL = 0x2E; ESC = 0x1B; ENTER = 0x0D; DOWN = 0x28 }
     $failure = $null
     $pressedKeys = @()
     try {
-        if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
+        if (-not (& $ForegroundGuard)) { Throw-DriverError 'FOREGROUND_LOST' '微信组合键发送前前台已不是目标窗口' }
         foreach ($key in $Keys) {
             $pressedKeys += $key
-            [WeixinProbeWin32]::keybd_event($virtualKeyMap[$key], 0, 0, [IntPtr]::Zero)
+            [WeixinProbeWin32]::keybd_event($script:WeixinKeyChordVks[$key], 0, 0, [IntPtr]::Zero)
         }
         Start-Sleep -Milliseconds 40
     } catch { $failure = $_ } finally {
         for ($i = $pressedKeys.Count - 1; $i -ge 0; $i--) {
-            [WeixinProbeWin32]::keybd_event($virtualKeyMap[$pressedKeys[$i]], 0, 2, [IntPtr]::Zero)
+            [WeixinProbeWin32]::keybd_event($script:WeixinKeyChordVks[$pressedKeys[$i]], 0, 2, [IntPtr]::Zero)
         }
     }
     if ($failure) { throw $failure }
 }
 
 function Send-WeixinUnicodeChar {
-    # 逐字输入单个 Unicode 字符（KEYEVENTF_UNICODE，不经过 IME）
-    # 实测：微信 4.x Qt 搜索框不接收该方式注入的字符（输入被丢弃），
-    # 中文逐字输入改用 Send-WeixinPasteText（剪贴板逐字粘贴）。
+    # 逐字输入单个 Unicode 字符（KEYEVENTF_UNICODE，不经过 IME），事件由 C# 构造，
+    # 返回 SendInput 接收的事件数。搜索词输入的后备路径（首选 ValuePattern.SetValue，
+    # 见 Set-WeixinNativeSearchText）。2026-12-04 真机实测（微信 4.2.1.10，本机常驻
+    # 微信输入法）：14 个合成字符串里 5 个被环境改写（长度不变、内容不同，模式是
+    # 「某个字符变成它前面的字符」，机制未确定）；纯 ASCII、纯汉字、emoji、20 字长文
+    # 在另一次运行中逐字一致。全文回读把改写全部拦下，因此只能当后备。
+    # 教训：旧版在本函数内对 INPUT 结构体嵌套字段赋值（$down.u.ki.*），PowerShell 对
+    # struct 的这类赋值只改副本，实际发出全零事件，字符从未落地——由此得出过
+    # 「微信 4.x 搜索框不接收 Unicode 按键」的错误结论。
     param([Parameter(Mandatory)][char]$Char, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    if (-not (& $ForegroundGuard)) { throw 'FOREGROUND_LOST' }
-    $scan = [uint16][int]$Char
-    $down = New-Object WeixinProbeWin32+INPUT
-    $down.type = 1  # INPUT_KEYBOARD
-    $down.u.ki.wVk = 0
-    $down.u.ki.wScan = $scan
-    $down.u.ki.dwFlags = 0x0004  # KEYEVENTF_UNICODE
-    $down.u.ki.time = 0
-    $down.u.ki.dwExtraInfo = [IntPtr]::Zero
-    $up = New-Object WeixinProbeWin32+INPUT
-    $up.type = 1
-    $up.u.ki.wVk = 0
-    $up.u.ki.wScan = $scan
-    $up.u.ki.dwFlags = 0x0004 -bor 0x0002  # KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-    $up.u.ki.time = 0
-    $up.u.ki.dwExtraInfo = [IntPtr]::Zero
-    $sent = [WeixinProbeWin32]::SendInput(2, @($down, $up), [Runtime.InteropServices.Marshal]::SizeOf([type][WeixinProbeWin32+INPUT]))
-    if ($sent -ne 2) { throw "UNICODE_INPUT_FAILED:$sent" }
+    if (-not (& $ForegroundGuard)) { Throw-DriverError 'FOREGROUND_LOST' '微信字符输入前前台已不是目标窗口' }
+    $sent = [WeixinProbeWin32]::SendUnicodeChar([uint16][int]$Char)
+    if ($sent -ne 2) { Throw-DriverError 'UI_CHANGED' ('微信 Unicode 字符投递不完整：SendInput 接收 ' + $sent + '/2 个事件') }
+    return $sent
 }
 
 function Get-ClipboardTextSafe {
@@ -237,13 +377,6 @@ function Set-ClipboardTextRetry {
         }
     }
     throw 'CLIPBOARD_SET_FAILED'
-}
-
-function Send-WeixinPasteText {
-    # 通过剪贴板粘贴输入一段文本（用于 Qt 搜索框逐字输入：每次只放一个字符再 Ctrl+V）
-    param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][scriptblock]$ForegroundGuard)
-    Set-ClipboardTextRetry $Text
-    Send-WeixinKeyChord @('CTRL', 'V') $ForegroundGuard
 }
 
 function Send-WeixinPostMessageClick {
@@ -332,14 +465,31 @@ function Get-WeixinWindowSnapshot {
     }
 }
 
+# 认可的搜索结果面板 UIA 类名。会话列表右键菜单等微信工具窗口的窗口类名同为
+# Qt51514QWindowToolSaveBits，只看窗口类名会把菜单当成搜索面板（2026-12-04 真机复核：
+# 搜索结果窗口的 UIA 类名是 mmui::SearchContentPopover）。候选搜索结果面板的 UIA 类名
+# 尚未单独真机复核，确认后加入本表。
+$script:WeixinSearchPanelClasses = @('mmui::SearchContentPopover')
+
+function Test-WeixinSearchContentPopover([int64]$Hwnd) {
+    # 该窗口的 UIA 类名是否属于搜索面板；取不到元素或异常时返回 $false。
+    try {
+        $element = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
+        if ($null -eq $element) { return $false }
+        return ([string]$element.Current.ClassName) -cin $script:WeixinSearchPanelClasses
+    } catch { return $false }
+}
+
 function Get-WeixinSearchOverlayHwnd {
     # Ctrl+F 搜索结果面板是独立顶层窗口（Qt51514QWindowToolSaveBits），结果项在它上面，
     # PostMessage 点击必须投递给该窗口；投给主窗口会被当作"点击面板外"而关闭面板。
+    # 还要求窗口的 UIA 类名属于搜索面板（排除右键菜单等同类名工具窗口）。
     # 返回 [int64] hwnd，未找到返回 0。
     foreach ($w in @(Get-VisibleWindowList)) {
         $id = Get-WindowIdentityByHwnd ([int64]$w.Hwnd)
         if ($null -ne $id -and [string]$id.ClassName -eq 'Qt51514QWindowToolSaveBits' -and
-            (Test-WeixinExecutablePath ([string]$id.ProcessPath))) {
+            (Test-WeixinExecutablePath ([string]$id.ProcessPath)) -and
+            (Test-WeixinSearchContentPopover ([int64]$id.Hwnd))) {
             return [int64]$id.Hwnd
         }
     }
@@ -351,9 +501,14 @@ function Send-WeixinPostMessageText {
     # 2026-08-26 实测：微信 4.x 输入框接受 WM_CHAR（含中文，需 PostMessageW 即
     # CharSet.Unicode，ANSI 版会按 GBK 转码成乱码）；窗口非前台时也能正常输入。
     # 注意：退格/回车等控制键不能用 WM_CHAR（无效），要用 Send-WeixinPostMessageKey。
-    param([Parameter(Mandatory)][int64]$Hwnd, [Parameter(Mandatory)][string]$Text)
+    param([Parameter(Mandatory)][int64]$Hwnd, [Parameter(Mandatory)][string]$Text, [scriptblock]$ForegroundGuard)
     foreach ($ch in $Text.ToCharArray()) {
-        [void][WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]1)  # WM_CHAR
+        if ($ForegroundGuard -and -not (& $ForegroundGuard)) {
+            Throw-DriverError 'FOREGROUND_LOST' '微信正文恢复时输入焦点已变化'
+        }
+        if (-not [WeixinProbeWin32]::PostMessage([IntPtr]$Hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]1)) { # WM_CHAR
+            Throw-DriverError 'UI_CHANGED' '无法投递微信正文字符，请核对输入框'
+        }
         Start-Sleep -Milliseconds 30
     }
 }

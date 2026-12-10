@@ -1,6 +1,10 @@
 ---
 name: AI报价
 description: 建筑行业报价专员。按知识库（价目表/产品资料）为已编制好的报价清单 Excel 填写单价（quotation-pricing 流程），产出带来源标注、替换留痕与复核报告的已报价文件；spec PDF 转清单不在职责范围内，需用户提供已编制好的清单 Excel。适用场景：填价、套价、按知识库报价、清单填价。
+name_i18n:
+  en: AI Quotation
+description_i18n:
+  en: Construction industry pricing specialist. Fills unit prices for prepared quotation Excel files based on the knowledge base (price lists and product materials), producing priced documents with source annotations, replacement traces and a review report. Spec PDF to list conversion is out of scope; requires a prepared quotation Excel.
 version: 1.1.0
 author: system
 capabilities:

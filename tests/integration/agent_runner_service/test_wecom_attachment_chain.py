@@ -17,7 +17,7 @@ import pytest
 
 from src.core.agent_engine.contracts import AgentMode, ExecutionState, Identity
 from src.core.image_asset import ImageRegistry
-from src.local_tools.proxy_tool import WecomReadSessionTool
+from src.wecom_conversation.operations import READ_ONE, DeviceCall, project_operation_result
 from src.services.agent_runner.resource_paths import workspace_directory
 from src.services.agent_runner.runtime.attachments import AttachmentAssembler
 from src.services.agent_runner.runtime.executor import ModelAdapter
@@ -79,7 +79,7 @@ async def test_attachment_bytes_reach_model_and_text_stays_paged(tmp_path, monke
     wire = runtime_read(arguments)
     assert wire['success'] is True
     original_bytes = base64.b64decode(wire['data']['attachment']['image']['data'])
-    proxy_result = WecomReadSessionTool()._map_terminal({'id': 'anonymous-invocation',
+    proxy_result = DeviceCall(READ_ONE)._map_terminal({'id': 'anonymous-invocation',
         'state': 'succeeded', 'effect': wire['effect'], 'result_json': wire})
 
     # Production ImageRegistry/tenant storage; replace only Redis and SQL IO.
@@ -97,7 +97,8 @@ async def test_attachment_bytes_reach_model_and_text_stays_paged(tmp_path, monke
     state = ExecutionState(identity, 'execution-fixture', AgentMode.MASTER, 'fixture', [])
     resources = tmp_path / 'resources'
     assembler = AttachmentAssembler(workspace_directory(resources, identity, state.execution_id))
-    executor = SimpleNamespace(registry=SimpleNamespace(get_tool=lambda name: None),
+    executor = SimpleNamespace(registry=SimpleNamespace(get_tool=lambda name: SimpleNamespace(
+        operation_role=READ_ONE, result_transform=project_operation_result)),
         execute=AsyncMock(return_value=proxy_result))
     adapter = LocalToolAdapter(session_id=identity.session_id, execution_id=state.execution_id,
         subagent_config=None, llm=None, tool_executor=executor, state=state, attachments=assembler)

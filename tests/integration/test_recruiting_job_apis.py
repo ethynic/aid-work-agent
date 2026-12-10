@@ -439,8 +439,8 @@ class TestJobNewFieldsAPI:
     @pytest.mark.parametrize("requirements,match_text", [
         ({"experience": 123}, "必须为字符串"),            # str 键给 int
         ({"salary": ["10-20K"]}, "必须为字符串"),         # str 键给 list
-        ({"educations": "本科"}, "必须为字符串数组"),      # list 键给 str
-        ({"keywords": [1, 2]}, "必须为字符串数组"),        # list 元素非 str
+        ({"educations": "本科"}, "必须为非空字符串数组"),  # list 键给 str
+        ({"keywords": [1, 2]}, "必须为非空字符串数组"),    # list 元素非 str
         ({"unknown_key": "x"}, "不支持的字段"),           # 未知键
     ])
     def test_create_requirements_invalid_returns_400(
@@ -646,9 +646,14 @@ class TestJobListStatsAndRequirementOptions:
         resp = _unpack(_call(recruiting_operator.get_requirement_options(request=None)))
         assert resp["success"] is True
         data = resp["data"]
-        assert data["experience"] == ["1年以内", "1-3年", "3-5年", "5-10年", "10年以上"]
-        assert data["educations"] == ["大专", "本科", "硕士", "博士"]
+        assert data["experience"] == [
+            "在校/应届", "26年毕业", "27年毕业", "27年后毕业",
+            "1年以内", "1-3年", "3-5年", "5-10年", "10年以上",
+        ]
+        assert data["experiences"] == data["experience"]
+        assert data["educations"] == ["初中及以下", "中专/中技", "高中", "大专", "本科", "硕士", "博士"]
         assert data["salary"] == ["3-5K", "5-10K", "10-15K", "15-25K", "25-50K", "50K以上"]
+        assert {"job_statuses", "vip_filters"} <= set(data)
 
     def test_requirement_options_route_not_swallowed_by_job_id(self):
         """路由顺序：/jobs/requirement-options 不被 /jobs/{job_id} 吞掉（FastAPI 声明序校验）"""

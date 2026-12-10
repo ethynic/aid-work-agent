@@ -29,6 +29,8 @@ class LocalToolAdapter:
         cancel_check: Optional[Callable[[], bool]] = None,
         context=None,
         recover=False,
+        recovery_tool=None,
+        resolved_tool=None,
     ) -> AsyncGenerator[tuple, None]:
         """执行 LOCAL_REQUIRED 本地工具并流式产出进度（m05-implementation-spec §5）
 
@@ -52,10 +54,12 @@ class LocalToolAdapter:
         execution_args["_progress_queue"] = progress_queue
         from src.local_tools.durable_flow import LocalContinuationRequired
         from src.local_tools.lifecycle import local_operation_scope, current_local_operation
-        tool = self.tool_executor.registry.get_tool(tool_name)
+        tool = recovery_tool if recover and recovery_tool else resolved_tool or self.tool_executor.registry.get_tool(tool_name)
         owner = None
         from src.local_tools.domain_flow import supports_owned_tool, recover_owned_tool
-        if getattr(self.control, 'durable_owner', False) and supports_owned_tool(tool):
+        from src.local_tools.plugin_tool import RuntimePluginTool
+        plugin = isinstance(tool, RuntimePluginTool)
+        if getattr(self.control, 'durable_owner', False) and (plugin or supports_owned_tool(tool)):
             from ..local_owner import RunnerLocalLifecycle
             owner = RunnerLocalLifecycle(self.control, self.state, context.tool_call_id)
         async def execute():
@@ -63,8 +67,15 @@ class LocalToolAdapter:
                 if owner is None:
                     raise LocalContinuationRequired('LOCAL_DOMAIN_CONTINUATION_REQUIRED')
                 with tool_execution_scope(context):
+                    if plugin:
+                        return await tool.recover(current_local_operation(), progress_queue)
                     return await recover_owned_tool(tool, current_local_operation(), progress_queue,
                         arguments=tool_args)
+            if resolved_tool is not None:
+                # A trusted business workflow supplied a verified device tool;
+                # it is not part of the model registry for this execution.
+                with tool_execution_scope(context):
+                    return await resolved_tool.execute(**execution_args)
             return await self.tool_executor.execute(tool_name, execution_args, context=context)
         if owner is not None:
             with local_operation_scope(owner):
@@ -119,11 +130,9 @@ class LocalToolAdapter:
                     yield ("progress", text)
             try:
                 result = await task
-                if tool_name == 'wecom_read_session':
-                    from src.local_tools.wecom_attachments import materialize_attachment
-                    result = await materialize_attachment(result, tool_args, tenant_id=tenant_id,
-                        user_id=user_id, tool_call_id=context.tool_call_id,
-                        state=self.state, assembler=self.attachments)
+                if transform := getattr(tool, 'result_transform', None):
+                    result = await transform(tool, result, tool_args, tenant_id=tenant_id, user_id=user_id,
+                        tool_call_id=context.tool_call_id, state=self.state, assembler=self.attachments)
                 if owner is not None and isinstance(result, dict):
                     from ..auto_local_recovery import note_unbound_failure
                     await note_unbound_failure(owner, getattr(tool, 'provider_key', None), result)

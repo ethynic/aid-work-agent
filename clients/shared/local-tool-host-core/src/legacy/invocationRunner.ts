@@ -22,10 +22,11 @@ import type { ApiClient, ClaimedInvocation, InvocationResultPayload, OperationRe
 import { ApiError, DeviceRevokedError, isRetryableTransportError } from './apiClient.js'
 import { getProviderManifest, isToolAllowedFor, isWriteToolFor, type ProviderManifest } from './providers.js'
 import type { ProviderSet, ProviderManager } from './providerManager.js'
-import { ProviderCrashError } from './providerManager.js'
+import { ProviderCheckError, ProviderCrashError } from './providerManager.js'
 import { DesktopLockTimeoutError, desktopLockName, withDesktopLock } from './desktopLock.js'
 import { appendJournalEntry, JournalWriteError } from './journal.js'
-import { backoffSleep, deliverOutboxEntry, type OutboxEntry, ResultOutbox, resultOutboxDir } from './resultOutbox.js'
+import { backoffSleep, deliverOutboxEntry, type OutboxEntry, type OutboxOutcome, ResultOutbox, resultOutboxDir } from './resultOutbox.js'
+import type { DesktopPhase, ExecutionStatus } from '../management.js'
 import { runtimeHomeDir } from './config.js'
 import { logError, logInfo } from './log.js'
 import { acquireWritePermit, PermitAcquireError, type WritePermit } from './writeAuthorize.js'
@@ -79,6 +80,9 @@ export interface RunnerDeps {
   /** Runtime-only bridge; called after lock/precheck/permit/journal, never by a model. */
   prepareProviderCall?: (inv: ClaimedInvocation, permit: WritePermit, signal: AbortSignal) => Promise<Record<string, unknown>>
   onEvent?: (message: string) => void
+  onLocalResult?: (status: ExecutionStatus) => void
+  onDesktopOccupancy?: (occupied: boolean) => void
+  onDesktopPhase?: (invocationId: string, phase: DesktopPhase) => void
   /** 契约 2.20：并行作业执行——跳过桌面资源锁（声明 parallel 的工具可与任何作业并发），
    *  Provider 调用走并行 lane（同 Provider 可与串行调用并发）。v2 门禁、写许可、journal、
    *  beforeProviderCall、取消/进度/租约/回执/补传通路全部不变；缺省串行（现状）。 */
@@ -268,7 +272,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
 
   /** 旧链路终态回传（/result）：payload 逐键显式构造——键集与顺序和改造前一致，
    *  FinalResult 的 v2 专用字段绝不进入旧路径（逐字节兼容，含计费语义） */
-  const sendFinalResultLegacy = async (final: FinalResult): Promise<void> => {
+  const sendFinalResultLegacy = async (final: FinalResult): Promise<OutboxOutcome> => {
     const payload: InvocationResultPayload = {
       claim_token: inv.claim_token,
       success: final.success,
@@ -283,12 +287,12 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
       entry = outbox.saveLegacy(inv.invocation_id, payload)
     } catch {
       logError(`invocation ${inv.invocation_id} v1 outbox 落盘失败，直接发送原结果一次（无重启保障）`)
-      try { await deps.api.result(inv.invocation_id, payload) } catch {
+      try { await deps.api.result(inv.invocation_id, payload); return 'acked' } catch {
         logError(`invocation ${inv.invocation_id} v1 原结果未获 ACK 且无法持久化，需核对原调用`)
+        return 'retry-exhausted'
       }
-      return
     }
-    await deliverOutboxEntry(deps.api, outbox, entry, {
+    return deliverOutboxEntry(deps.api, outbox, entry, {
       retryBaseMs: retryBase,
       retryMaxMs: retryMax,
       shutdownSignal: deps.shutdownSignal,
@@ -299,7 +303,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   /** v2 终态回传（operation-result）：先原子落 result outbox 再发送；仅 2xx ACK 删条目（R21），
    *  确定性 4xx 保留条目并标记 gave_up（停止主动重试、永不删除），5xx/断网退避重试
    *  （详见 resultOutbox.deliverOutboxEntry） */
-  const sendFinalResultV2 = async (final: FinalResult): Promise<void> => {
+  const sendFinalResultV2 = async (final: FinalResult): Promise<OutboxOutcome> => {
     const payload: OperationResultPayload = {
       claim_token: inv.claim_token,
       request_id: requestId,
@@ -328,12 +332,13 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
       try {
         await deps.api.operationResult(inv.invocation_id, payload)
         emit(`invocation ${inv.invocation_id} v2 终态已直发成功（无 outbox 保障）`)
+        return 'acked'
       } catch (err) {
         logError(`invocation ${inv.invocation_id} v2 终态直发失败: ${err instanceof Error ? err.message : String(err)}`)
+        return 'retry-exhausted'
       }
-      return
     }
-    await deliverOutboxEntry(deps.api, outbox!, entry, {
+    return deliverOutboxEntry(deps.api, outbox!, entry, {
       retryBaseMs: retryBase,
       retryMaxMs: retryMax,
       shutdownSignal: deps.shutdownSignal,
@@ -341,7 +346,11 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     })
   }
 
-  const sendFinalResult = isV2Invocation ? sendFinalResultV2 : sendFinalResultLegacy
+  const sendFinalResult = async (result: FinalResult, uncertainReceipt = false): Promise<void> => {
+    const outcome = await (isV2Invocation ? sendFinalResultV2(result) : sendFinalResultLegacy(result))
+    deps.onLocalResult?.(outcome !== 'acked' || result.effect === 'unknown' || result.phase === 'unknown' || uncertainReceipt ? 'unconfirmed'
+      : result.code === 'CANCELLED' ? 'cancelled' : result.success ? 'succeeded' : 'failed')
+  }
 
   // 0. Provider 路由：invocation 级 provider_key（服务端旧数据无该字段 → 设备默认 boss，现状不变）。
   const providerKey = inv.provider ?? 'boss-recruiting'
@@ -443,7 +452,7 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   }
 
   // 4. Provider 调用（进度转发 + 取消 + shutdown 中止 + 桌面资源仲裁）
-  const provider: Pick<ProviderManager, 'callTool'> = isRecoveryObservation ? deps.recoveryObservation! : deps.providers.get(providerKey)
+  const provider: Pick<ProviderManager, 'callTool'> & Partial<Pick<ProviderManager, 'prepareExecution'>> = isRecoveryObservation ? deps.recoveryObservation! : deps.providers.get(providerKey)
   const lockName = desktopLockName(deps.desktopResourceKey)
   const abortController = new AbortController()
   if (deps.shutdownSignal?.aborted) abortController.abort()
@@ -478,8 +487,15 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   let callError: Error | null = null
   let lockBusy = false
   let providerStarted = false
-  const lockEnterMs = Date.now()
+  let lockEnterMs = Date.now()
+  const notifyDesktopPhase = (desktopPhase: DesktopPhase) => {
+    try { deps.onDesktopPhase?.(inv.invocation_id, desktopPhase) } catch { /* Advisory execution summary. */ }
+  }
   try {
+    // started has been accepted and the forwarder renews the lease during slow disk reads.
+    // Plugin integrity is established before acquiring the desktop or requesting a write permit.
+    await provider.prepareExecution?.()
+    lockEnterMs = Date.now()
     // 桌面资源仲裁入口：全部 Provider（含旧 boss 链路）的 tool call 都持锁执行，不改 MCP 契约；
     // 等待超时按未提交处理回 DESKTOP_RESOURCE_BUSY（绝不复用旧 'BUSY' 码，避免误触发云端旧弹层自愈）。
     // v2 写动作的许可/journal 全部移入锁内（R20）：锁等待最长 120s 会耗尽 90s 本地许可有效期，
@@ -488,9 +504,22 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     // 并行作业（契约 2.20）：声明 parallel 的工具不取桌面锁，锁内前置与 Provider 调用同序直接执行。
     const enterLock = deps.parallel === true
       ? (body: () => Promise<Record<string, unknown> | null>) => body()
-      : (body: () => Promise<Record<string, unknown> | null>) =>
-        withDesktopLock(lockName, body, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal })
-    settled = await enterLock(
+      : async (body: () => Promise<Record<string, unknown> | null>) => {
+        notifyDesktopPhase('waiting')
+        try {
+          return await withDesktopLock(lockName, () => {
+            notifyDesktopPhase('holding')
+            return body()
+          }, { timeoutMs: deps.desktopLockTimeoutMs, signal: abortController.signal,
+            onOccupancy: deps.onDesktopOccupancy })
+        } finally {
+          notifyDesktopPhase('reporting')
+        }
+      }
+    if (abortController.signal.aborted) {
+      lockPreabort = preabortFinal({ success: false, code: forwarder.authorityLost ? 'EXECUTION_AUTHORITY_LOST' : 'CANCELLED',
+        message: '执行已停止，未开始 Provider 调用', retryable: false, safe_to_retry: false })
+    } else settled = await enterLock(
       async () => {
         const lockAcquiredMs = Date.now()
         phase.lockWaitMs = lockAcquiredMs - lockEnterMs
@@ -735,6 +764,12 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     return
   }
 
+  if (callError instanceof ProviderCheckError) {
+    await sendFinalResult(preabortFinal({ success: false, code: 'PROVIDER_NOT_AVAILABLE', message: callError.message,
+      retryable: false, safe_to_retry: false }))
+    return
+  }
+
   // 5. 终态映射（v2 写动作：拿不到可信结果一律 unknown，不可漏为 retryable——§5.3）
   // 执行后 v2 失败回执附 permit 身份（服务端 consume 结算额度）；未执行到输入的失败不附。
   // （permit 在锁内闭包赋值，重读一次恢复联合类型——闭包赋值不参与流分析）
@@ -865,13 +900,16 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
   for (const diagnostic of receiptValidation.diagnostics) {
     logError(`invocation ${inv.invocation_id} 执行回执扩展验证: ${diagnostic}`)
   }
+  const contradictoryReceipt = !receiptValidation.strip && data['receipt_version'] === '1.1'
+    && receiptEffectContradiction(r['effect'], data['known_effect'])
   if (receiptValidation.strip) {
     for (const key of RECEIPT_DATA_KEYS) delete data[key]
-  } else if (data['receipt_version'] === '1.1' && receiptEffectContradiction(r['effect'], data['known_effect'])) {
+  } else if (contradictoryReceipt) {
     logError(`invocation ${inv.invocation_id} 执行回执效果矛盾: known_effect 与外层 effect 不一致，保留原结果原扩展（自动恢复按 unknown 判断，禁止据此重试写动作）`)
   }
   // v1（旧 /result）：Provider 结果缺 effect 时键缺省——与 HEAD 逐字节一致，不注入默认值
   const rawEffect = strField(r['effect'])
+  const rawPhase = r['phase']
   await sendFinalResult({
     success: Boolean(r['success']),
     code: strField(r['code']),
@@ -879,12 +917,12 @@ export async function runInvocation(inv: ClaimedInvocation, deps: RunnerDeps): P
     effect: isV2Invocation ? sanitizeEffect(rawEffect, writeTool) : rawEffect,
     data: Object.keys(data).length > 0 ? data : undefined,
     retryable: typeof r['retryable'] === 'boolean' ? r['retryable'] : undefined,
-    // v2 Provider 未按契约回报 phase 时保守收敛（phase 仅 v2 路径携带）
-    phase: sanitizePhase(strField(r['phase']), writeTool),
+    // v1 的旧回执允许无 phase；只有 v2 缺失或显式提供非法 phase 才走归一化。
+    phase: isV2Invocation || rawPhase !== undefined ? sanitizePhase(strField(rawPhase), writeTool) : undefined,
     safe_to_retry: typeof r['safe_to_retry'] === 'boolean' ? r['safe_to_retry'] : undefined,
     evidence_ref: strField(r['evidence_ref']),
     ...permitFields,
-  })
+  }, contradictoryReceipt)
 }
 
 /** 服务端 effect 枚举（R10）；v2 回执非法/缺失 effect 一律收敛 unknown（防 422 永久拒绝） */

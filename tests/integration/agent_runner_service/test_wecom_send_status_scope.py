@@ -14,9 +14,9 @@ from src.core.agent_engine.contracts import AgentMode, ExecutionState, Identity,
 from src.local_tools import repository as devices
 from src.local_tools import api
 from src.local_tools.security import sha256_hex
-from src.local_tools import wecom_send_status as status_scope
-from src.local_tools.proxy_tool import WecomSendStatusTool
-from src.local_tools.overlay_flow import poll_operation
+from src.wecom_conversation import wecom_send_status as status_scope
+from src.wecom_conversation.wecom_flow import poll_conversation
+from src.wecom_conversation.operations import RECONCILE
 from src.services.agent_runner.local_invocations import LocalInvocationRepository, LocalPhase
 from src.services.agent_runner.local_recovery import LocalRecoveryProof, cancel_owned_invocations
 from src.services.agent_runner.finalizer import RunnerFinalizer
@@ -108,7 +108,10 @@ def test_source_is_revalidated_before_each_physical_dispatch_stage(send_scope, s
     else:
         service_database.rows("UPDATE local_tool_invocations SET result_json=jsonb_set(result_json,'{data,receipt_invalidation_failed}','true') WHERE id=%s", (source['original'],))
     if stage == 'enqueue':
-        with pytest.raises(devices.DeviceOperationUnresolved): enqueue(source)
+        with pytest.raises(devices.DeviceOperationUnresolved, match='^WECOM_SEND_SCOPE_INVALID$'):
+            enqueue(source)
+        assert not service_database.rows('''SELECT id FROM local_tool_invocations
+            WHERE device_id=%s AND business_kind=%s''', (source['device'], status_scope.BUSINESS_KIND))
     else:
         if stage == 'claim':
             assert devices.claim_next(source['device'], tenant, claim, 60, ['wecom'], expected_invocation_id=status) is None
@@ -282,11 +285,8 @@ def test_rejected_status_restart_consumes_private_failure_without_source_io_or_n
     ref = next(iter(restored.resources['local_invocations'].values()))
     operation = SimpleNamespace(owner=SimpleNamespace(saved_phase=AsyncMock(return_value={
         'request': ref['request'], 'invocation': rejected})), branch='main', ordinal=0)
-    tool = WecomSendStatusTool()
-    with patch.object(tool, 'native_arguments', AsyncMock(side_effect=AssertionError('no source query'))), \
-         patch.object(tool, '_dispatch_and_wait', AsyncMock(side_effect=AssertionError('no new invocation'))):
-        result = asyncio.run(poll_operation(tool, operation, call.arguments, tenant_id=tenant,
-            user_id=source['actor'].user_id, session_id=source['actor'].session_id, progress_queue=None))
+    result = asyncio.run(poll_conversation(RECONCILE, operation, ref['request']['arguments'],
+        restored.identity, None, None))
     assert result['code'] == 'WECOM_SEND_SCOPE_INVALID' and result['effect'] == 'none'
     assert service_database.rows('SELECT count(*) AS n FROM local_tool_invocations WHERE tenant_id=%s', (tenant,)) == count
     assert devices.get_invocation(source['original'], tenant) == original

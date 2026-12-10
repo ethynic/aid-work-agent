@@ -7,6 +7,9 @@ directories:
 files:
   - dist/electron/main.js
   - dist/electron/preload.cjs
+  - dist/electron/screen-preload.cjs
+  - dist/electron/screenCaptureSession.js
+  - dist/electron/runtimeDesktopOccupancy.js
   - dist/electron/credentials.js
   - dist/electron/apiConfiguration.js
   - dist/electron/desktopUpdater.js
@@ -23,6 +26,10 @@ files:
   - dist/electron/runtimeSelection.js
   - dist/electron/runtimeStartup.js
   - dist/electron/runtimeUpdate.js
+  - dist/electron/runtimeReleaseIndex.js
+  - dist/electron/runtimeReleaseFiles.js
+  - dist/electron/runtimeReleaseIntegration.js
+  - dist/electron/runtimeReleases.js
   - dist/electron/runtimeLogs.js
   - dist/renderer/**/*
   - package.json

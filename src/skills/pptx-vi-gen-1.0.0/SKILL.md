@@ -8,7 +8,7 @@ description: >
   模板风格 PPT、品牌VI PPT、美观演示文稿、套用公司模板做 PPT、
   修改已生成的 PPT（改字/加页/删页/移页/换页/换色）。
 metadata:
-  version: "2.2.0"
+  version: "2.3.0"
   author: aid-work-agent
   trigger_keywords:
     - 按模板生成PPT
@@ -29,7 +29,8 @@ metadata:
 **使用本技能用于**：
 - 用户上传了一份 .pptx 模板（公司模板/品牌模板），要求按模板风格生成 PPT
 - 用户强调美观、专业排版、品牌视觉（VI/主题色/Logo）
-- 用户没有模板但希望生成排版美观的演示文稿（不传 --template，用默认风格）
+- 用户没有模板但希望生成排版美观的演示文稿（不传 --template，先按内容选定
+  `theme`（4 套）+ `master`（20 种几何母版）+ `colors` 三色，视觉完全由 content 决定）
 - 用户对**本技能生成的 PPT** 提修改意见（改字/加页/删页/移页/整页换内容/换色）
 
 **不要使用本技能**（改用 ppt_process 工具）：
@@ -40,8 +41,8 @@ metadata:
 
 ## ⚠️ 严禁事项
 
-**不要自己设计版式或逐页堆文字**——14 种版式的视觉排版（配色、间距、字体层级）
-已由渲染引擎内置，自行拼凑必然效果差且浪费大量 token。所有生成必须通过
+**不要自己设计版式或逐页堆文字**——14 种 role × 43 个页面变体（variant）的视觉
+排版（配色、间距、字体层级）已由渲染引擎内置，自行拼凑必然效果差且浪费大量 token。所有生成必须通过
 `skill_execute` 调用本技能的管线脚本：
 
 ```
@@ -61,11 +62,27 @@ metadata:
 
 ### 内容 schema（content.json，由你编写）
 
-每页一个对象，按内容特点选 role。**版式分工**：cover（封面）和 end（结尾）各用
+**deck 顶层可选字段**（2.3.0 起核心，无模板时的唯一视觉来源）：
+
+- `theme`：4 套主题——`business_navy`（商务深蓝，默认）/ `creative_amber`（创意暖橙）/
+  `tech_dark`（科技暗色）/ `minimal_gray`（极简灰白）
+- `master`：20 种几何母版（`side_rail` / `top_band` / `bento_grid` / `blueprint_grid` 等，
+  清单见 `references/master-catalog.md`）；另有 `photo_<标签拼音>` 图片母版 20 个
+  （如 `photo_business` / `photo_tech` / `photo_gov`，封面/目录/章节/金句/尾页带
+  全幅背景图，背景图随包 100 张）
+- `colors`：三色定制 `{bg, accent, ink}`，与 master 正交组合
+- `title_rule`：内容页标题区隔线形态（`bar`/`hair`/`none` 等，不写自动）
+
+**无模板时生成前必做**：先按内容/受众/场景显式选定 `theme` + `master` + `colors`
+三项，不要沿用默认深蓝金。带客户模板时以模板 VI 为准，以上字段可省略。
+
+每页一个对象，按内容特点选 role，可加 `variant` 选页面变体（43 个，每 role ≥3，
+非法值降级该 role 第一项）。**版式分工**：cover（封面）和 end（结尾）各用
 一次；toc（目录）放正文前；section（章节页）划分篇章；正文页按内容特点组合：
 stats（大数字卡）/ bullets（要点列表）/ twocol（双栏对比）/ image（图片展示）/
 table（数据表格）/ image_text（图文组合）/ image_grid（多图画廊）/ timeline（时间轴）/
-process（流程步骤）/ quote（金句），避免连续多页同一 role。全部字段见
+process（流程步骤）/ quote（金句），避免连续多页同一 role。变体目录与按段数/标签
+检索（`variant_catalog.find_variants`）见 `references/usage.md` 第 6.1 节；角色字段见
 `references/usage.md` 第 1 节。
 
 ```jsonc
@@ -96,7 +113,7 @@ process（流程步骤）/ quote（金句），避免连续多页同一 role。�
 
 **第 1 步：确认输入**
 - 用户上传了 .pptx 模板：从会话附件取其**完整路径**
-- 无模板：省略 --template，使用默认品牌风格
+- 无模板：省略 --template，先在 content 顶层选定 `theme` + `master` + `colors`
 - 图片页素材：用户上传的图片同样取完整路径填入 `image` 字段
 - 图表来自 analyze_data 等工具结果时，`image` 路径**逐字复制**工具返回的
   `download_path` 全文（文件名含生成时间戳后缀，每个产物均不同），严禁凭
@@ -195,7 +212,7 @@ deck_spec 每页二选一（同一 spec 内可混用）：
 | 脚本 | 参数 | 必填 | 说明 |
 |------|------|------|------|
 | `generate.py` | `--content` | 是 | content.json 路径，或 `-` 表示 stdin |
-| | `--template` | 否 | 客户 .pptx 模板路径；省略则用默认 VI |
+| | `--template` | 否 | 客户 .pptx 模板路径；省略则走无模板路径（视觉由 content 的 theme/master/colors 决定） |
 | | `--output` | 否 | 输出文件名（默认 `vi_ppt_<时间戳>.pptx`） |
 | | `--brand` / `--accent` | 否 | 强制品牌色/强调色（十六进制，如 `#1F4E79`） |
 | | `--preview` | 否 | 输出每页 PNG 预览目录 |
@@ -205,6 +222,7 @@ deck_spec 每页二选一（同一 spec 内可混用）：
 | | `--output` | 否 | 输出路径（缺省原地修改，自动留 `.bak`） |
 | `template_fill.py` | `analyze --template` | 是 | 解析模板，输出版式/占位符 JSON |
 | | `generate --template --spec --output` | 是 | 按 deck_spec 生成 |
+| `tools/gen_scene.py` | `plan` / `check` + content.json | 是 | 列出实景配图槽 prompt/比例/目标文件名；只报缺图 |
 
 ## 商用免费字体策略（2.2.0 起强制）
 
@@ -215,11 +233,34 @@ deck_spec 每页二选一（同一 spec 内可混用）：
 - **路线一与 edit.py**：保存前把模板里的商业字体（微软雅黑/宋体/Arial/Calibri 等）按标签分流替换为免费字体；免费白名单字体（思源/Noto/MiSans/普惠体/HarmonyOS Sans 等）原样保留。替换清单在返回 JSON 的 `fonts_replaced` 字段，可审计。
 - **字体嵌入（opt-in）**：`--embed-fonts` 把两款字体嵌进 pptx（约 +18MB），未安装字体的电脑也能原样渲染；默认关闭（未嵌入时打开方按度量兼容字体替换，版式不散——单行元素禁换行 + 0.92 宽度预算兜底）。
 
+## 实景配图（image_text / image_grid，2.3.0）
+
+photo 版式的图槽是**实景照片位**，不是插图位。三条硬规则：
+
+- 图槽只放真实场景照片，缺图时用中性灰片占位并在 stderr 逐条提示（含页码/
+  比例/prompt），**绝不回退成图标或抽象线稿**；看到 warning 先出图再重建
+- `images` 条目支持 `{"prompt": "≤60 字实景描述"}`：构建期按 prompt 哈希
+  规划图槽（`assets_scene/` 缓存目录），出图后重建自动回填；改 prompt 即换图
+- `image_prompt` 写法：画面主体 + 场景动作 + 环境光线，用写实语汇（团队/现场/
+  设备/空间）；**禁止**风格词（扁平矢量/等距/示意图/插画）与图内文字
+
+出图两种方式：
+1. **手动/Agent 出图**：`python scripts/tools/gen_scene.py plan content.json`
+   列出每槽 prompt/比例/目标文件名，出图后存到给定路径（`check` 子命令只报缺图）
+2. **方舟文生图（opt-in）**：环境变量配置 `ARK_PLAN_API_KEY` 后 generate.py
+   自动装配 `install_ark_image_provider()`（doubao-seedream 模型），出图失败
+   自动回落中性灰片，不阻塞出片；无 Key 时一切离线行为不变
+
+内容页图标（55 个线性图标）从 `item["icon"]` / 标题关键词自动推导（如
+"跨境资金"→wallet、"物流履约"→truck），同一段文字恒定同一图标，无需人工指定。
+
 ## 边界与已知限制
 
-- 内置 14 种版式（cover/toc/section/stats/bullets/twocol/image/table/image_text/
-  image_grid/timeline/process/quote/end），支持原生表格；没有 SmartArt、动画
+- 内置 14 种 role（cover/toc/section/stats/bullets/twocol/image/table/image_text/
+  image_grid/timeline/process/quote/end）× 43 个页面变体，支持原生表格；
+  没有 SmartArt、动画
 - `image` role 的图片按等比缩放放入卡片，建议用户上传清晰的大图
-- 模板中提取不到主题色时使用默认深蓝品牌色
+- 模板中提取不到主题色时使用默认深蓝品牌色；无模板时视觉由 content 的
+  `theme`/`master`/`colors` 决定（未给 theme 降级 `business_navy`）
 - 路线二的 QA 预览 PNG（Pillow 渲染）与原生 deck 排版近似但不逐像素一致，
   以 PowerPoint/WPS 打开效果为准

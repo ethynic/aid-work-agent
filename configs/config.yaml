@@ -175,16 +175,6 @@ tools:
     max_results: 5
     include_answer: true
     search_depth: basic
-  browser:
-    headless: true  # 服务端默认使用无头模式，与 BrowserToolConfig 默认值保持一致
-    timeout: 30000  # 默认超时时间（毫秒）
-    task_timeout: 300  # 单次工具总超时（秒）
-    command_timeout: 30  # worker 单命令超时（秒）
-    owner_lease_ttl: 30  # owner lease TTL（秒）
-    owner_renew_interval: 10  # owner lease 续租间隔（秒）
-    reaper_interval: 15  # 过期 run 回收周期（秒）
-    viewport_width: 1920
-    viewport_height: 1080
   maps:
     amap_api_key: ${AMAP_API_KEY}
 
@@ -376,8 +366,13 @@ billing:
 
 # 部署形态配置：private_cloud 为 true 表示私有云部署（客户自购 API key/短信通道，费用自行承担），
 # 前台隐藏"积分"概念（用量页改显 token 分项、隐藏充值记录入口、跳过余额提醒），短信发送不扣费
+# tenant_hidden_menus：租户前台侧边栏隐藏菜单键列表（.env TENANT_HIDDEN_MENUS 逗号分隔），
+# 私有云按客户需要裁剪菜单。合法键：api_config/wechat_mp/local_tools/wecom_agent/
+# weixin_agent/external_systems/connect_email/token_usage/reply_styles/behavior_logs；
+# 仅控制菜单显示，页面直链由后端 404 兜底
 deployment:
   private_cloud: ${PRIVATE_CLOUD:-false}
+  tenant_hidden_menus: ${TENANT_HIDDEN_MENUS:-}
 
 # recap 任务推送配置（docs/subagent/recap-mechanism-design.md）
 external_push:
@@ -521,6 +516,11 @@ agent_runner:
   # 本地容器验证（2026-10-04）：Web 闭环走 Runner；令牌明文仅在 .env。
   enabled: true
   web_enabled: true
+  # 插件发布者公开信任文件。空值时仅 agent2（aid-network2）默认使用 configs/runtime-plugin-trust 下的验收公钥。
+  # AGENT_RUNNER_PLUGIN_TRUST_ROOTS 优先，显式为空时关闭清单同步。
+  # 生产（aid-network）与 agent3（aid-network3）无默认回退，须在服务器 .env 显式配置；
+  # 未配置时依赖已验签清单的能力门禁一律拒绝（如 boss_resume_batch 的 age）。
+  plugin_trust_roots: ""
   # 同池 API/worker 全部升级并完成隔离验收后才显式开启。
   durable_sleep_enabled: false
   # 原 invocation 所属插件。留空时沿用已有恢复流程。
@@ -561,24 +561,15 @@ agent_runner:
     - excel_process        # openpyxl 全量加载/模板填充，病理样本实测可逼近 1GiB（11-05 事故类）；Router 留本地，handler 远程
     - paddleocr_doc_parsing # PaddleOCR 全页文档识别，大文件处理；整体远程
     - upload_data_file     # 数据表注册：大文件解析远程，DB 注册留本地
+    # knowledge_parse（知识库上传 PDF 解析，2026-12-07）不进本清单：它不是 runner
+    # 装配工具，由 src/knowledge/parsers/pdf_parser.py 上传链路经
+    # heavy_tool_service.client 直派（API 容器内），handler 注册在
+    # src/services/heavy_tool_service/handlers.py dispatch()；受 HEAVY_TOOLS_MODE
+    # 同一开关控制，local 模式自动回退本地 to_thread 解析
     # B2 待接入（远程派发落地时加入）：analyze_data（数据操作远程派发）
     # image_render 观察期留轻容器不远程（设计 §3：AI 生图是网络等待，本地重活仅参考图解码）
   # heavy_skills 清单已随判型退役删除（2026-11-13 §9）：interior-render 的重负载
   # 随 image_render 观察结论走；paddleocr-doc-parsing 的重负载在工具远程化后消失。
-  # Server-only KF migration; text admission is opt-in, delivery remains separate.
-  browser_owner:
-    enabled: false
-    endpoint: "http://127.0.0.1:8092/internal/runner-browser"
-    allowed_endpoints: ["http://127.0.0.1:8092/internal/runner-browser"]
-    # Each Worker container has its own network namespace; the same loopback
-    # port does not conflict across replicas. Browser view is disabled by default.
-    view_enabled: false
-    bind_host: "127.0.0.1"
-    bind_port: 8092
-    gateway_service_id: "browser-web"
-    # Only dedicated Browser gateway hashes, never inherited channel peers.
-    # Caller plaintext stays solely in AGENT_RUNNER_BROWSER_GATEWAY_TOKEN.
-    gateway_peers: {}
 
 # 通用用户通知（常开，无总开关）；VAPID 密钥和 subject 由环境注入。
 notifications:
@@ -601,7 +592,7 @@ notifications:
       - web.push.apple.com
       - '*.notify.windows.com'
   # 手动任务时长阈值（秒）：source=chat 的 runner 本次执行时长达到该值才发布
-  # task.completed/failed（wecom-app-task-notification-design.md §4.2，避免快问
+  # task.completed（wecom-app-task-notification-design.md §4.2，避免快问
   # 快答被推送）；定时任务不受此限；0 表示不设阈值
   wecom_task_min_seconds: 300
 
@@ -632,5 +623,23 @@ tencent_docs:
   client_id: ${TDOC_CLIENT_ID:-}
   access_token: ${TDOC_ACCESS_TOKEN:-}
   open_id: ${TDOC_OPEN_ID:-}
+  # OAuth 第三方应用（任务 #2）：client_secret 仅存服务器 .env，禁止进仓库
+  oauth_client_id: ${TDOC_OAUTH_CLIENT_ID:-}
+  oauth_client_secret: ${TDOC_OAUTH_CLIENT_SECRET:-}
+  oauth_redirect_uri: ${TDOC_OAUTH_REDIRECT_URI:-https://agent.aidingyi.cn/api/knowledge/tdoc/oauth/callback}
+  oauth_state_ttl_seconds: ${TDOC_OAUTH_STATE_TTL:-600}
   request_timeout: 30
   export_daily_limit: 9
+
+# Runtime 桌面实时画面：画面走 WebRTC 点对点直连，服务器只转交建连信令，这里只配 STUN、不配任何中转
+# stun_urls 留空或写 [] 都表示只有局域网直连可用；enabled 设为 false 时六个接口返回 503
+# 各环境可在 .env 用 SCREEN_STREAM_STUN_URLS 覆盖列表，逗号分隔，空值清空列表。
+screen_stream:
+  enabled: true
+  stun_urls: []
+
+# Runtime 在线制品。为空时不提供索引及下载。公钥为 32 字节 Ed25519 原始公钥的标准 Base64。
+runtime_releases:
+  root: ""
+  acceptance_public_key: ""
+  production_public_key: ""

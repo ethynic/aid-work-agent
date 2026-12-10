@@ -80,6 +80,23 @@ test('save/load roundtrip（mock runner）：文件落盘、binding 齐备、blo
   }
 })
 
+test('DPAPI 加密期间取消密钥保存，不覆盖已经发布的缓存', async () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, KEY_FILE_NAME)
+    assert.ok(await saveKey({ keyHex: KEY_HEX, binding: BINDING, dir }, { runFn: makeMockRunner([]) }))
+    const before = readFileSync(file)
+    const controller = new AbortController()
+    const saved = await saveKey({ keyHex: KEY_HEX, binding: OTHER_BINDING, dir, signal: controller.signal }, {
+      runFn: async () => { controller.abort(); return 'synthetic-dpapi' },
+    })
+    assert.equal(saved, false)
+    assert.deepEqual(readFileSync(file), before)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('binding 三元组任一变化 → null 且文件被清（旧账号残留不留盘）', async () => {
   const dir = tempDir()
   const calls: RunnerCall[] = []
@@ -87,6 +104,10 @@ test('binding 三元组任一变化 → null 且文件被清（旧账号残留�
     assert.equal(await saveKey({ keyHex: KEY_HEX, binding: BINDING, dir }, { runFn: makeMockRunner(calls) }), true)
     const file = join(dir, KEY_FILE_NAME)
     assert.ok(existsSync(file))
+
+    assert.equal(await loadKey({ binding: OTHER_BINDING, dir, preserveOnMismatch: true }, { runFn: makeMockRunner(calls) }), null)
+    assert.ok(existsSync(file), '兼容核对不能清除其它账号的缓存')
+    assert.equal(calls.length, 1, '不匹配的绑定不能进入解密')
 
     assert.equal(await loadKey({ binding: OTHER_BINDING, dir }, { runFn: makeMockRunner(calls) }), null)
     assert.ok(!existsSync(file), 'binding 不匹配时顺带 clearKey')

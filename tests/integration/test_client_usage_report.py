@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -84,7 +85,7 @@ def _call(payload: dict, binding):
     from src.api import client_routes
 
     req = client_routes.UsageReportRequest(**payload)
-    return asyncio.get_event_loop().run_until_complete(
+    return run_coro_sync(
         client_routes.report_usage(req, binding=binding)
     )
 

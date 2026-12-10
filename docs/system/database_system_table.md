@@ -7,47 +7,6 @@
 
 `wecom_scheduled_send_settings` 保存 Portal 管理的企微定时消息平台单价覆盖值。表最多一行，`unit_price` 为非负两位小数，缺行或空值使用 `0.50`。授权时将适用单价冻结到 `bs_wecom_scheduled_sends` 执行记录，后续改价只影响新授权。
 
-> 2026-07-17 Browser Run/Executor Phase 2 例外登记：新增业务审计表
-> `bs_browser_runs`、`bs_browser_assistance_requests`。两表只保存租户归属、
-> 状态枚举和恢复关联，不保存完整 URL、DOM、截图、cookie、header、表单值或
-> 用户输入；所有读取和更新均要求 `tenant_id` 条件，不创建长期 device 表。
-> 2026-10-02 源码核对发现旧基础表未出现在部署 DDL；本次补入
-> `deploy/init-postgres.sql` 与 `deploy/db_update.yaml`，对既有表采用非破坏增列。
->
-> 2026-07-22 Phase 3R 已新增 `bs_browser_resume_jobs` 持久 lease 队列，替代
-> Redis Stream。字段仅包括任务/租户/assistance/run 标识、pending/processing/
-> completed/failed 状态、lease、重试调度、白名单错误码和时间戳；
-> `assistance_id` 唯一保证幂等入队。worker 用 `FOR UPDATE SKIP LOCKED` 领取，
-> lease 过期可回收。本次基础兼容 DDL 同步于上述两份实际部署文件，
-> Python service 为 `src/tools/browser/run_db.py` 的 `BrowserResumeJobDB`。
-> 遵循 `database_dev.md` 不加外键约束。
-
-> M4 Browser 原 Runner 绑定基础片：`bs_browser_runs` 新增可空的
-> `runner_id/runner_execution_id/runner_tool_call_id`、`owner_worker_id/owner_boot_id`、
-> `browser_epoch/owner_endpoint/owner_lease_until/runtime_state/closed_at`。
-> 原调用到 run 为部分唯一索引；原 worker boot/epoch 一旦绑定不得用同调用换 runtime。
-> legacy 行保持整组 NULL；原 Runner 行必须完整绑定，`starting/live` 有租约且无关闭时间，
-> `closed/lost` 清租约并保关闭时间。新 owner 租约为 TIMESTAMPTZ，锁后读数据库时钟；
-> 旧审计 TIMESTAMP 保持数据库会话原有墙钟语义，不作为 owner fence。
-> `bs_browser_assistance_requests` 新增可空 `runner_id/runner_wait_id/owner_boot_id/browser_epoch`
-> 和成对可空的 `completion_ref/completion_fact`，只容纳白名单完成事实，不含页面证据。
-> 原生人工操作使用 `extended_at TIMESTAMPTZ NULL` 标记唯一延期；同事务更新原 `expires_at`，旧 NULL 表示尚未延期。Redis 只投影已提交期限，不重新授予延期。
-> `owner_endpoint` 是服务器固定配置的内控服务地址，不是网页 URL，也不含凭据。
-> 新仓储将 mandatory run/wait 行和原完整执行树 CP 关联同事务提交；基础片尚未装配到
-> Browser Runtime，不以此声明人工续跑可用。原 Runner 完成不进入 `bs_browser_resume_jobs`。
-> 此 Browser 迁移块以单条原子 DO 执行并核对实际列类型、关键唯一索引和已验证 CHECK 定义；
-> 不兼容旧结构整块回滚且不推进原迁移水位，不自动删除或替换历史结构。
-> 旧自增主键 int4/int8、审计 timestamp/timestamptz 以及 text/无长度上限 varchar 可兼容；
-> 新 fencing 时间严格为 timestamptz，完成事实严格为 jsonb。
-> 等待绑定还须核当前受信 worker/boot/epoch，assistance SQL 锁等待后再次校验独立 Browser 租约。
->
-> 2026-10-05 M7 旧卡片透明迁移：`bs_browser_assistance_requests` 新增可空
-> `continuation_id`，native `bind_wait` 每新 wait 持久写入 audit 中的原随机 bac，
-> 与 Runner execution/call/wait 同事务关联，独立于 completion 相位；
-> 部分唯一索引 `uq_browser_assistance_continuation`（WHERE continuation_id IS NOT NULL）
-> 保证一 bac 一行，存量 legacy 行保持 NULL 不受影响。旧 events 薄读桥按该持久行
-> JOIN `agent_runners` 复验当前 owner/tenant；纯只读，不入 `bs_browser_resume_jobs`。
-
 > 2026-07-21 社媒营销智能体 outbound 模块 B0.5 例外登记：新增托管登录态表
 > `bs_outbound_account_sessions`。存知乎/小红书等 web 操作型连接器的 Playwright
 > `storage_state`（cookies + localStorage）**加密 blob**，跨 run 维持登录态（设计
@@ -781,7 +740,7 @@ run + pending items，worker 按租户串行领取（事务内 queued→running�
 
 ### 11.10 Runtime 干净安装注册协议3（2026-10-14，待部署）
 
-2026-10-14补偿登记：agent2代码发布后，存量`_db_update_applied.last_datetime=2026-10-14 18:00:00`使原17:00块被跳过，注册三列及索引未创建。追加`2026-10-14 22:45:00`同结构幂等迁移，不回拨已有水位，不修改设备/任务数据；用户授权后的复查已确认agent2结构齐全及22:45水位，助手没有重复写库，正式库只读确认水位为13日17:00、尚待发布。详情见[干净安装计划Phase7](../plans/plan-runtime-clean-install.md)和[复盘](../incidents/runtime-registration-migration-watermark-incident.md)。
+2026-10-14补偿登记：agent2代码发布后，存量`_db_update_applied.last_datetime=2026-10-14 18:00:00`使原17:00块被跳过，注册三列及索引未创建。追加`2026-10-14 22:45:00`同结构幂等迁移，不回拨已有水位，不修改设备/任务数据；用户授权后的复查已确认agent2结构齐全及22:45水位，助手没有重复写库，正式库只读确认水位为13日17:00、尚待发布。详情见 [Runtime 架构设计 §7](runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)的开发完成记录（原干净安装计划已清理）和[复盘](../incidents/runtime-registration-migration-watermark-incident.md)。
 
 - `local_tool_devices.registration_id UUID NULL`：客户端以现有256-bit随机token与DPAPI保存的注册UUID；部分唯一索引 `uq_lt_devices_registration` 保证一次注册只建一设备。旧协议记录为空。
 - `registration_request_hash TEXT NULL`：规范JSON不可变意图摘要（name/platform/runtime_version/capabilities/machine_fingerprint/previous token hash/protocol=3）；凭据、OTP均不明文落库。`registration_code_hash TEXT NULL` 保存首次票据hash，以核对仍带码的重试。
@@ -790,6 +749,31 @@ run + pending items，worker 按租户串行领取（事务内 queued→running�
 - 协议1/2保留11.9行为。`POST /runtime/activate {}` 是旧协议暂存凭据迁移完成后的显式自动收尾，仅能选定鉴权token自身；拒绝请求指定任何目标，不用于每次启动的自动抢选。
 - 新库及现有库增量定义分别维护于 `init-postgres.sql` 与 `db_update.yaml`；该段是待部署实现语义，不代表agent2已更新。
 - 旧设备撤销后不能通过在途HTTP鉴权继续领取/续租或新签写许可：local claim、progress续租、write-authorize以及session task claim/renew在事务中先取设备active行 `FOR SHARE`，再锁任务/subject。撤销只锁设备不取任务锁，提交后的等待调用会重验并拒绝；不改旧任务结果事实。
+
+### 11.11 Runtime 桌面实时画面会话表（2026-11-25，待部署）
+
+`local_tool_screen_sessions` 记录一次「网页查看某台 Runtime 电脑实时桌面画面」的会话，同时是审计记录：谁在何时查看了哪台电脑、同机判定结果、走了哪条线路、何时因何结束。画面走 WebRTC 点对点直连，不经过服务器；服务器只做鉴权、记录会话、在两端之间转交建连信令。设计见 [runtime-screen-stream-design.md](runtime-screen-stream-design.md) 第 3、5 节，契约登记在共同契约 2.25。
+
+- `id UUID`：会话编号，主键。
+- `tenant_id TEXT`、`user_id TEXT`：发起查看的租户和账号（登录态取自服务端，不接受请求自报）。
+- `device_id UUID`：被查看的 Runtime 设备，对应 `local_tool_devices.id`；不建外键。同一设备同一时间只允许一个未结束的会话，创建时在同一事务内锁设备行判断。
+- `state TEXT`：`pending`（等待 Runtime 应答）→ `prepared`（Runtime 已应答）→ `connecting`（建立不含画面的连接）→ `verifying`（Runtime 确认观看设备）→ `streaming`（画面传输中）→ `ended`。状态由信令触发、服务器判定。
+- `end_reason TEXT`：`viewer_closed`（网页关闭或点结束）、`runtime_stopped`（Runtime 端停止）、`runtime_rejected`（Runtime 端拒绝）、`same_machine`（确认是本机，未采集）、`machine_check_unknown`（无法确认，未采集）、`connect_failed`（当前网络无法直连，未采集）、`renewal_timeout`（Runtime 连续 30 秒没拿到续期）、`resource_busy`（这台电脑正在执行任务，降低画质后资源仍然不足）、`device_offline`（30 秒内未应答）、`runtime_offline`（传画面期间设备心跳超时）。中间七个由 Runtime 报告，服务器只接受这七个；`viewer_closed`、`device_offline`、`runtime_offline` 只由服务器判定，超时收敛时服务器也会写入 `viewer_closed`、`connect_failed`、`machine_check_unknown`。
+- `verdict TEXT`：同机判定结果，由服务器按 Runtime 的信令得出。报告 `streaming` 记 `other`（确认不是本机）；以 `same_machine` 结束记 `same`；以 `machine_check_unknown` 结束记 `unknown`；其余为空。
+- `path TEXT`：实际线路，`lan`（局域网直连）或 `p2p`（点对点直连），由 Runtime 报告，可以没有。
+- `signals JSONB`：建连期间转交的信令数组，每项 `{"seq": 序号, "dir": "web"|"rt", "type": 信令类型, "payload": 原样转交的内容}`。序号在会话内单调递增，两个方向共用一个计数；每个会话最多 128 条，单条序列化后不超过 16 KB。**会话结束时清空为 `[]`**，所以握手描述（含本次连接的密钥指纹、可能的内网地址候选）只在建连期间短暂存在。
+- `created_at TIMESTAMP`：网页创建会话的时间；`pending` 的 30 秒从这里起算。
+- `connected_at TIMESTAMP`：Runtime 报告连接已建立（仍无画面）的时间。
+- `started_at TIMESTAMP`：Runtime 报告开始出画面的时间。这之后结束的会话，在结束后 30 秒内每次心跳都继续通知 Runtime（让它收到结束）。
+- `ended_at TIMESTAMP`：会话结束的时间。
+- `viewer_seen_at TIMESTAMP`、`runtime_seen_at TIMESTAMP`：网页、Runtime 最后一次访问会话的时间，创建时 `viewer_seen_at` 为创建时刻、`runtime_seen_at` 为空。超时从被等待的一方最后一次访问起算：`prepared` 等网页发 `start`（60 秒）、`connecting` 和 `verifying` 等 Runtime 的结果（30 秒、15 秒）、`streaming` 等网页轮询（30 秒）和设备心跳（30 秒）。时间戳一律写数据库的 `NOW()`，比较也用数据库时钟。
+- 索引：`idx_lt_screen_sessions_device_created (device_id, created_at)`，心跳按设备取最新一条有关会话；`idx_lt_screen_sessions_active (device_id) WHERE state <> 'ended'`，创建会话时查该设备是否已有未结束会话。
+
+超时收敛不设后台任务：创建会话、读取会话（两端轮询、追加信令）和设备心跳时顺带判定，超时的会话改为 `ended` 并写结束原因。心跳只在三种情况下带会话通知：有待应答的 `pending` 会话；传画面期间每次心跳都带当前会话（作为续期）；开始传画面之后结束的 30 秒内带 `ended`。其余阶段 Runtime 自己在轮询信令，不经心跳通知；未出画面就超时的会话只在被心跳收敛的那一次带回 `ended`。
+
+**这张表不保留的信息**：不保存任何画面内容、截图；不保存两端的来源地址（内网地址候选、公网映射地址只在 `signals` 里随信令转交，会话结束即清空，不写入单独的列，也不写日志）；不保存设备令牌或任何凭据；不计费、不创建工具调用。`screen_stream.enabled` 设为 `false` 时六个接口返回 503，表保留，不影响其他功能。
+
+新部署在 `deploy/init-postgres.sql`，现有环境由 `deploy/db_update.yaml` 增量块幂等添加（除主键外无 `NOT NULL`，无外键）。
 
 ## 12. 核心表关系图
 

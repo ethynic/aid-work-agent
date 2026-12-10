@@ -70,9 +70,13 @@ def _make_tender_docx(path: Path) -> None:
     docx = pytest.importorskip("docx")
     doc = docx.Document()
     doc.add_heading("XX单位设备采购项目招标文件", 0)
+    # 投标截止时间须动态生成：评估含「投标已截止」硬门槛，固定日期过期后
+    # 整条链路必然 NO_GO（2026-12-03 修复）
+    from datetime import datetime, timedelta as _td
+    _deadline = (datetime.now() + _td(days=14)).strftime("%Y年%m月%d日 %H:%M")
     doc.add_paragraph(
         "项目编号：CS-2026-001。建设地点：某市某区。工期：30日历天。资金来源：财政资金。"
-        "投标截止时间：2026年11月30日 09:00。投标保证金：50000元。招标控制价：2000000元。"
+        f"投标截止时间：{_deadline}。投标保证金：50000元。招标控制价：2000000元。"
     )
     doc.add_heading("第一章 投标人资格要求", 1)
     doc.add_paragraph(

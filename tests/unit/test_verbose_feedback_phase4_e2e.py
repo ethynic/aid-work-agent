@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.core.agent import Agent
+from src.core.agent_engine.contracts import AgentMode
 from src.core.agent_events import make_verbose_event
 from src.core.skill_loader import SkillLoader
 from src.core.verbose_feedback import (
@@ -216,19 +217,25 @@ _ROUND_FINAL = _llm_round(content="完成", request_id="r2")
 
 
 def _patch_impl_deps(monkeypatch):
-    monkeypatch.setattr(Agent, "_get_pending_clarification", lambda self, sid: None)
-    monkeypatch.setattr(Agent, "_ensure_tenant_skills_loaded", lambda self: None)
-    monkeypatch.setattr(Agent, "_run_compression_phase", AsyncMock(return_value=None))
-    monkeypatch.setattr(Agent, "_handle_remember_intent", AsyncMock(return_value=None))
-    monkeypatch.setattr(Agent, "_build_messages", lambda self, sid: ([], []))
-    monkeypatch.setattr(Agent, "_build_system_prompt", lambda self, *a, **k: "SYSTEM-PROMPT")
-    monkeypatch.setattr(Agent, "_get_tools", lambda self: [{"name": "read"}])
-    monkeypatch.setattr(Agent, "_get_tool_display_name", lambda self, n, a: n)
-    monkeypatch.setattr(Agent, "_detect_source_type", lambda self: "chat")
-    monkeypatch.setattr(
-        Agent, "_check_skill_version_consistency",
-        lambda self, sid, skill: {"success": False, "error": "version-mismatch"},
-    )
+    # 兼容 Agent 的实现细节随 AgentRunner M0-M7 迁移持续精简
+    # （_get_pending_clarification/_ensure_tenant_skills_loaded 等已迁至
+    # agent_runner/runtime/*）；只 patch 仍存在的属性，避免迁移期漂移脆性
+    # （2026-12-02）。
+    patches = {
+        "_ensure_tenant_skills_loaded": lambda self: None,
+        "_run_compression_phase": AsyncMock(return_value=None),
+        "_handle_remember_intent": AsyncMock(return_value=None),
+        "_build_messages": lambda self, sid: ([], []),
+        "_build_system_prompt": lambda self, *a, **k: "SYSTEM-PROMPT",
+        "_get_tools": lambda self: [{"name": "read"}],
+        "_get_tool_display_name": lambda self, n, a: n,
+        "_detect_source_type": lambda self: "chat",
+        "_check_skill_version_consistency": lambda self, sid, skill: {
+            "success": False, "error": "version-mismatch"},
+    }
+    for name, stub in patches.items():
+        if hasattr(Agent, name):
+            monkeypatch.setattr(Agent, name, stub)
 
 
 def _make_agent(monkeypatch, llm_rounds, *, skills=None, tools=None):
@@ -238,6 +245,15 @@ def _make_agent(monkeypatch, llm_rounds, *, skills=None, tools=None):
     agent.subagent_config = None
     agent._init_tenant_id = None
     agent._pending_compression_event = None
+    # 兼容 Agent 的 RuntimeResources 装配所需实例属性（对齐 __init__，2026-12-02）
+    # STANDALONE：工具装配 role 无需 subagent_config（SUBAGENT 角色强校验），
+    # 本组用例是无子智能体上下文的通用对话面
+    agent.mode = AgentMode.STANDALONE
+    agent.session_id = None
+    agent.execution_id = None
+    agent.parent_plan_manager = None
+    agent._default_tenant_id = None
+    agent._default_user_id = None
     agent.memory = MagicMock()
     agent.memory.get_context.return_value = []
     agent.memory.short_term = MagicMock(max_messages=10)
@@ -248,7 +264,13 @@ def _make_agent(monkeypatch, llm_rounds, *, skills=None, tools=None):
         get=lambda n: None,
         get_user_feedback=lambda n: skills.get(n),
     )
-    agent.tool_registry = SimpleNamespace(get_tool=lambda n: (tools or {}).get(n))
+    agent.tool_registry = SimpleNamespace(
+        get_tool=lambda n: (tools or {}).get(n) or SimpleNamespace(
+            execution_target=None, get_usage_guide=lambda *a, **k: '',
+            get_display_name=lambda *a, **k: n),
+        # 工具目录投影走 get_tool_definitions（tool_catalog，2026-12 同步）
+        get_tool_definitions=lambda: [{"name": "read"}],
+    )
     agent._tool_controls = MagicMock()
     agent._tool_controls.get.return_value = None
     agent.tool_executor = MagicMock()

@@ -4902,3 +4902,265 @@
         singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
         unit_price NUMERIC(12,2) CHECK (unit_price >= 0)
     );
+
+- datetime: "2026-11-19 16:30:00"
+  remark: "web_c 额外会话 chat token 迁移：token 写入 channel_chat_id 导致 Runner 授权 CHANNEL_ACTOR_FORBIDDEN，改写为 NULL 并补 extra_session 标记"
+  statements: |
+    UPDATE channel_sessions
+    SET channel_chat_id = NULL,
+        metadata = COALESCE(metadata, '{}'::jsonb) || '{"extra_session": "1"}'::jsonb
+    WHERE channel_type = 'web_c'
+      AND channel_chat_id ~ '^n_[0-9a-f]{12}$';
+
+- datetime: "2026-11-20 11:00:00"
+  remark: "tdoc_credentials 增加 OAuth 授权字段（auth_type/expires_at/refresh_expires_at/union_id/nick/scope），任务 #2 多租户 OAuth 授权流"
+  statements: |
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS auth_type TEXT NOT NULL DEFAULT 'personal';
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS refresh_expires_at TIMESTAMP;
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS union_id TEXT;
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS nick TEXT;
+    ALTER TABLE tdoc_credentials ADD COLUMN IF NOT EXISTS scope TEXT;
+
+- datetime: "2026-11-23 16:18:33"
+  remark: "清理 chunks_fts 遗留触发器与表（2026-08-14 全文检索已迁移到 chunks.text_vec，触发器未随迁移清理，纯写放大且干扰备份部分恢复）"
+  statements: |
+    DROP TRIGGER IF EXISTS chunks_sync_fts_insert ON chunks;
+    DROP TRIGGER IF EXISTS chunks_sync_fts_update ON chunks;
+    DROP TRIGGER IF EXISTS chunks_sync_fts_delete ON chunks;
+    DROP TABLE IF EXISTS chunks_fts;
+
+- datetime: "2026-11-24 14:30:00"
+  remark: "微信 Agent 跟踪群、总结批次与定时配置"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_weixin_agent_groups (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        deleted_at TIMESTAMPTZ,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_weixin_agent_group_name
+        ON bs_weixin_agent_groups (tenant_id, user_id, name) WHERE deleted_at IS NULL;
+
+    CREATE TABLE IF NOT EXISTS bs_weixin_agent_schedules (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        device_id UUID NOT NULL,
+        title TEXT NOT NULL,
+        group_ids JSONB NOT NULL,
+        preset TEXT NOT NULL,
+        frequency TEXT NOT NULL,
+        weekday SMALLINT,
+        hour SMALLINT NOT NULL,
+        minute SMALLINT NOT NULL,
+        notification_rule_id TEXT,
+        notify BOOLEAN NOT NULL DEFAULT FALSE,
+        next_due_at TIMESTAMPTZ,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_weixin_agent_schedule_due
+        ON bs_weixin_agent_schedules (next_due_at) WHERE next_due_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_weixin_agent_schedule_owner
+        ON bs_weixin_agent_schedules (tenant_id, user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS bs_weixin_agent_batches (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        device_id UUID NOT NULL,
+        schedule_id UUID,
+        planned_at TIMESTAMPTZ,
+        retry_batch_id UUID,
+        title TEXT,
+        start_at TIMESTAMPTZ NOT NULL,
+        end_at TIMESTAMPTZ NOT NULL,
+        groups_json JSONB NOT NULL,
+        notification_rule_id TEXT,
+        notification_pending BOOLEAN NOT NULL DEFAULT FALSE,
+        notification_skipped BOOLEAN NOT NULL DEFAULT FALSE,
+        notification_ref TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_weixin_agent_batch_occurrence
+        ON bs_weixin_agent_batches (schedule_id, planned_at);
+    CREATE INDEX IF NOT EXISTS idx_weixin_agent_batch_owner
+        ON bs_weixin_agent_batches (tenant_id, user_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_weixin_agent_batch_notify
+        ON bs_weixin_agent_batches (created_at, id) WHERE notification_pending;
+
+
+    CREATE INDEX IF NOT EXISTS idx_lt_weixin_range_pending ON local_tool_invocations (deadline_at)
+        WHERE tool_name='weixin_group_range_summary'
+          AND (state IN ('queued','claimed','running','cancel_requested')
+               OR (state IN ('failed','unknown','expired','cancelled') AND arguments_json ? 'grant'));
+
+- datetime: "2026-11-26 11:31:20"
+  remark: "微信 Agent 新增批量好友申请记录及目标去重索引"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_weixin_friend_batches (
+        id UUID NOT NULL,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        device_id UUID NOT NULL,
+        filename TEXT NOT NULL,
+        contacts_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (tenant_id, user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_weixin_friend_batch_owner
+        ON bs_weixin_friend_batches (tenant_id, user_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_lt_weixin_friend_identifier
+        ON local_tool_invocations (tenant_id, user_id, (arguments_json->>'identifier'))
+        WHERE business_kind='weixin_friend_batch';
+    CREATE INDEX IF NOT EXISTS idx_lt_weixin_friend_queued
+        ON local_tool_invocations (deadline_at)
+        WHERE business_kind='weixin_friend_batch' AND state='queued';
+
+- datetime: "2026-11-28 08:24:00"
+  remark: "新增 Runtime 桌面实时画面会话表 local_tool_screen_sessions：记录发起人、设备、状态、同机判定结果、线路与结束原因，建连信令在会话结束时清空"
+  statements: |
+    CREATE TABLE IF NOT EXISTS local_tool_screen_sessions (
+        id UUID DEFAULT gen_random_uuid() NOT NULL,
+        tenant_id TEXT,
+        user_id TEXT,
+        device_id UUID,
+        state TEXT,
+        end_reason TEXT,
+        verdict TEXT,
+        path TEXT,
+        signals JSONB DEFAULT '[]'::jsonb,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        connected_at TIMESTAMP,
+        started_at TIMESTAMP,
+        ended_at TIMESTAMP,
+        viewer_seen_at TIMESTAMP,
+        runtime_seen_at TIMESTAMP,
+        PRIMARY KEY (id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_device_created
+        ON local_tool_screen_sessions (device_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_active
+        ON local_tool_screen_sessions (device_id) WHERE state <> 'ended';
+
+- datetime: "2026-11-30 15:00:00"
+  remark: "多语言支持 P0：users 新增 locale（用户显式语言偏好）、tenants 新增 default_locale（租户默认 UI 语言）、tenant_agent_instances 新增 default_locale（数字员工默认服务语言）；均为可空 TEXT，NULL 按设计文档语言解析链回落（docs/system/design-i18n-multilanguage-support.md §3.3）"
+  statements: |
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS default_locale TEXT;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS default_locale TEXT;
+
+- datetime: "2026-12-02 10:00:00"
+  remark: "多语言支持 P1：数字员工名称/简介多语言——subagent_definitions 新增 name_i18n/description_i18n（平台层译名，管理后台可编辑）、tenant_agent_instances 新增 display_name_i18n/description_i18n（租户覆盖译名）；JSONB 形如 {\"zh-CN\": \"...\", \"en\": \"...\"}，缺该 locale 时按 fallback 链回落原文"
+  statements: |
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS name_i18n JSONB;
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS display_name_i18n JSONB;
+    ALTER TABLE tenant_agent_instances ADD COLUMN IF NOT EXISTS description_i18n JSONB;
+
+- datetime: "2026-12-02 16:00:00"
+  remark: "数字员工英文名压缩：侧边栏菜单英文译名超过 24 字符会折行，统一压到 22 字符内（去 Agent/Specialist 后缀 + 缩写），同步修正 subagent_definitions.name_i18n 的 en 值（覆盖管理后台可能存在的旧译名，以本批次为准）；对应 SUBAGENT.md name_i18n 已同步"
+  statements: |
+    UPDATE subagent_definitions
+    SET name_i18n = jsonb_set(COALESCE(name_i18n, '{}'::jsonb), '{en}', to_jsonb(v.en::text), true)
+    FROM (VALUES
+        ('after-sales', 'E-commerce Support'),
+    ('building-supply-chain', 'Spec & Quote Builder'),
+    ('competitor-research', 'Competitor Research'),
+    ('complaint-handling', 'AI Complaint Handling'),
+    ('contract-archive-review', 'Contract Auto-Review'),
+    ('order-processing', 'Order Processing'),
+    ('procurement-comparison', 'Price Comparison'),
+    ('interior-render', 'Product Rendering'),
+    ('project-progress-assistant', 'Project Progress'),
+    ('recruiting-operator', 'Recruiting Operator'),
+    ('social-media-operations', 'Social Media Ops'),
+    ('supplier-qualification-review', 'Supplier Qualification'),
+    ('video-agent', 'Video Creation'),
+    ('weixin-marketing', 'WeChat Marketing')
+    ) AS v(agent_id, en)
+    WHERE subagent_definitions.agent_id = v.agent_id;
+
+- datetime: "2026-12-02 18:00:00"
+  remark: "企微监控游标推进时保存待处理入站，并持久关联当前读取调用"
+  statements: |
+    ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS pending_inbound JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS monitor_invocation_id UUID;
+    ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS monitor_scan JSONB;
+
+- datetime: "2026-12-02 18:01:00"
+  remark: "企微自动聊天批次保存服务端核定的发送结论，独立于原 Runner 决策记录"
+  statements: |
+    ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS send_results JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS opening_send_retry_count INTEGER NOT NULL DEFAULT 0;
+
+- datetime: "2026-12-03 10:30:00"
+  remark: "AI获客 contact_channels 加 phone_type 列（上游 b2b-lead-research v1.2.0 电话分类口径）"
+  statements: |
+    ALTER TABLE bs_ai_lead_gen_contact_channels ADD COLUMN IF NOT EXISTS phone_type TEXT;
+
+- datetime: "2026-12-03 16:00:00"
+  remark: "users 加 must_change_password 字段，支撑管理员重置密码后强制用户首登改密"
+  statements: |
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+
+- datetime: "2026-12-04 15:00:00"
+  remark: "乐享知识库导入四表：租户级凭据（AK/SK 加密）+ 导入批次/批次项/导入映射"
+  statements: |
+    CREATE TABLE IF NOT EXISTS lxkb_credentials (
+        id SERIAL PRIMARY KEY,
+        tenant_id TEXT NOT NULL UNIQUE,
+        app_key TEXT NOT NULL,
+        app_secret_enc TEXT NOT NULL,
+        status TEXT DEFAULT 'active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS lxkb_import_batches (
+        batch_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        status TEXT DEFAULT 'queued',
+        total_count INT DEFAULT 0,
+        success_count INT DEFAULT 0,
+        fail_count INT DEFAULT 0,
+        skip_count INT DEFAULT 0,
+        error_message TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_lxkb_batches_tenant ON lxkb_import_batches(tenant_id, created_at);
+    CREATE TABLE IF NOT EXISTS lxkb_import_items (
+        id BIGSERIAL PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        lxkb_entry_id TEXT NOT NULL,
+        title TEXT,
+        entry_type TEXT,
+        status TEXT DEFAULT 'pending',
+        entry_updated_at TEXT,
+        document_id BIGINT,
+        error_message TEXT,
+        retry_count INT DEFAULT 0,
+        next_retry_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_lxkb_items_batch ON lxkb_import_items(batch_id);
+    CREATE INDEX IF NOT EXISTS idx_lxkb_items_due ON lxkb_import_items(status, next_retry_at);
+    CREATE TABLE IF NOT EXISTS lxkb_imported_docs (
+        id SERIAL PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        lxkb_entry_id TEXT NOT NULL,
+        document_id BIGINT NOT NULL,
+        title TEXT,
+        entry_updated_at TEXT,
+        imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(tenant_id, lxkb_entry_id)
+    );
+- datetime: "2026-12-04 16:45:00"
+  remark: "tdoc_import_batches 增加 keep_original 字段，支持导入时同时保留 Word 原件（DOCX 附件）"
+  statements: |
+    ALTER TABLE tdoc_import_batches ADD COLUMN IF NOT EXISTS keep_original BOOLEAN NOT NULL DEFAULT FALSE;

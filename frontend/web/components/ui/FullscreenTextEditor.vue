@@ -9,18 +9,18 @@
       <div class="flex items-center gap-3 min-w-0 flex-1">
         <h3 class="text-sm font-semibold text-gray-800 truncate">{{ title }}</h3>
         <span v-if="showCharCount" class="text-[11px] text-gray-400 tabular-nums flex-shrink-0">
-          {{ charCount }} 字符
+          {{ $t('common.ui.charCount', { count: charCount }) }}
         </span>
         <span v-if="busy" class="inline-flex items-center text-[11px] text-info-600 flex-shrink-0">
           <svg class="w-3 h-3 animate-spin mr-1" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
-          <span>{{ busyText }}</span>
+          <span>{{ busyText || $t('common.ui.processing') }}</span>
         </span>
         <!-- 字号调节 -->
         <div v-if="enableMarkdownPreview && effectiveMode !== 'off'" class="flex items-center gap-1 flex-shrink-0">
-          <span class="text-[11px] text-gray-400">字号</span>
+          <span class="text-[11px] text-gray-400">{{ $t('common.ui.fontSize') }}</span>
           <div class="inline-flex rounded-md border border-gray-200 text-[11px] overflow-hidden">
             <button v-for="opt in fontSizeOptions" :key="opt.value"
               type="button"
@@ -41,25 +41,25 @@
           class="inline-flex rounded-md border border-gray-200 text-xs overflow-hidden">
           <button type="button"
             :class="['px-3 py-1 transition-colors', effectiveMode === 'off' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-            @click="setMode('off')">编辑</button>
+            @click="setMode('off')">{{ $t('common.ui.modeEdit') }}</button>
           <button type="button"
             :class="['px-3 py-1 transition-colors', effectiveMode === 'split' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-            @click="setMode('split')" title="左编辑右预览">双栏</button>
+            @click="setMode('split')" :title="$t('common.ui.modeSplitTitle')">{{ $t('common.ui.modeSplit') }}</button>
           <button type="button"
             :class="['px-3 py-1 transition-colors', effectiveMode === 'preview' ? 'bg-primary-50 text-primary-700' : 'bg-white text-gray-500 hover:bg-gray-50']"
-            @click="setMode('preview')">预览</button>
+            @click="setMode('preview')">{{ $t('common.ui.modePreview') }}</button>
         </div>
 
         <button type="button"
           class="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50"
-          @click="onCancel">取消</button>
+          @click="onCancel">{{ $t('common.button.cancel') }}</button>
         <button type="button"
           class="px-3 py-1 text-xs bg-primary-600 text-white rounded hover:bg-primary-700 disabled:opacity-50"
           :disabled="!isDirty"
-          @click="onSave">保存到编辑区</button>
+          @click="onSave">{{ $t('common.ui.saveToEditor') }}</button>
         <button type="button"
           class="text-gray-400 hover:text-gray-600 p-1"
-          title="关闭 (Esc)"
+          :title="$t('common.ui.closeEsc')"
           @click="onCancel">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -116,14 +116,14 @@
     <div v-if="showStatusBar"
       class="flex items-center justify-between px-4 py-1 border-t border-gray-200 text-[11px] text-gray-400 flex-shrink-0">
       <div class="flex items-center gap-3">
-        <span v-if="isDirty" class="text-warning-600">● 未保存</span>
-        <span v-else>已保存</span>
-        <span v-if="enableMarkdownPreview">行 {{ lineCount }} · 列 {{ colCount }}</span>
+        <span v-if="isDirty" class="text-warning-600">● {{ $t('common.ui.unsaved') }}</span>
+        <span v-else>{{ $t('common.ui.saved') }}</span>
+        <span v-if="enableMarkdownPreview">{{ $t('common.ui.lineCol', { line: lineCount, col: colCount }) }}</span>
       </div>
       <div class="flex items-center gap-3">
-        <span>Esc 关闭</span>
-        <span>Ctrl/Cmd+S 保存</span>
-        <span v-if="enableMarkdownPreview">Ctrl/Cmd+P 切换预览</span>
+        <span>{{ $t('common.ui.escClose') }}</span>
+        <span>{{ $t('common.ui.shortcutSave') }}</span>
+        <span v-if="enableMarkdownPreview">{{ $t('common.ui.shortcutPreview') }}</span>
       </div>
     </div>
 
@@ -135,17 +135,17 @@
         @click.self="cancelDirtyConfirm"
       >
         <div class="bg-white rounded-lg shadow-xl w-full max-w-sm p-5">
-          <div class="text-base font-semibold text-gray-800 mb-2">未保存的修改</div>
-          <div class="text-sm text-gray-500 mb-5">当前编辑有未保存的修改，确定要关闭吗？</div>
+          <div class="text-base font-semibold text-gray-800 mb-2">{{ $t('common.ui.dirtyTitle') }}</div>
+          <div class="text-sm text-gray-500 mb-5">{{ $t('common.ui.dirtyBody') }}</div>
           <div class="flex justify-end gap-2">
             <button
               class="h-9 px-4 rounded-lg text-sm font-medium border border-gray-300 text-gray-600 hover:bg-gray-50"
               @click="cancelDirtyConfirm"
-            >继续编辑</button>
+            >{{ $t('common.ui.continueEdit') }}</button>
             <button
               class="h-9 px-4 rounded-lg text-sm font-medium bg-danger-600 text-white hover:bg-danger-700"
               @click="confirmDiscard"
-            >不保存关闭</button>
+            >{{ $t('common.ui.discardClose') }}</button>
           </div>
         </div>
       </div>
@@ -155,6 +155,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import MarkdownPreview from './MarkdownPreview.vue'
 
 /**
@@ -182,11 +183,14 @@ import MarkdownPreview from './MarkdownPreview.vue'
 type PreviewMode = 'off' | 'preview' | 'split'
 type FontSize = 'sm' | 'base' | 'lg'
 
-const fontSizeOptions: { value: FontSize; label: string; title: string }[] = [
-  { value: 'sm', label: '小', title: '小号' },
-  { value: 'base', label: '中', title: '中号' },
-  { value: 'lg', label: '大', title: '大号' },
-]
+const { t } = useI18n()
+
+/** 字号选项（computed：随 locale 取词） */
+const fontSizeOptions = computed<{ value: FontSize; label: string; title: string }[]>(() => [
+  { value: 'sm', label: t('common.ui.fontSizeSm'), title: t('common.ui.fontSizeSmTitle') },
+  { value: 'base', label: t('common.ui.fontSizeMd'), title: t('common.ui.fontSizeMdTitle') },
+  { value: 'lg', label: t('common.ui.fontSizeLg'), title: t('common.ui.fontSizeLgTitle') },
+])
 
 const props = withDefaults(
   defineProps<{
@@ -211,7 +215,8 @@ const props = withDefaults(
     showCharCount: true,
     previewFontSize: 'sm',
     busy: false,
-    busyText: '处理中...',
+    /** 未传时回退 common.ui.processing（模板渲染，随 locale 取词） */
+    busyText: '',
   },
 )
 

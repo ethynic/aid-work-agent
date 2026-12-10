@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS users (
     tenant_id TEXT,
     role TEXT DEFAULT 'user',
     status TEXT DEFAULT 'active',
+    must_change_password BOOLEAN DEFAULT FALSE,  -- TRUE=登录后强制改密（管理员重置密码后置位，用户改密成功后清除）
+    locale TEXT,                             -- 用户显式语言偏好（BCP 47：zh-CN/en；NULL=未显式设置，跟随租户默认）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     source TEXT
@@ -613,6 +615,12 @@ CREATE TABLE IF NOT EXISTS tdoc_credentials (
     access_token_enc TEXT NOT NULL,
     refresh_token_enc TEXT,
     open_id TEXT NOT NULL,
+    auth_type TEXT NOT NULL DEFAULT 'personal',
+    expires_at TIMESTAMP,
+    refresh_expires_at TIMESTAMP,
+    union_id TEXT,
+    nick TEXT,
+    scope TEXT,
     status TEXT DEFAULT 'active',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -630,6 +638,7 @@ CREATE TABLE IF NOT EXISTS tdoc_import_batches (
     fail_count INT DEFAULT 0,
     skip_count INT DEFAULT 0,
     error_message TEXT,
+    keep_original BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -665,6 +674,65 @@ CREATE TABLE IF NOT EXISTS tdoc_imported_docs (
     last_modify_time BIGINT,
     imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(tenant_id, tdoc_file_id)
+);
+
+-- 乐享知识库导入：租户级凭据表（AppKey/AppSecret 由租户管理员上传，AppSecret Fernet 加密）
+CREATE TABLE IF NOT EXISTS lxkb_credentials (
+    id SERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL UNIQUE,
+    app_key TEXT NOT NULL,
+    app_secret_enc TEXT NOT NULL,
+    status TEXT DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 乐享知识库导入批次表
+CREATE TABLE IF NOT EXISTS lxkb_import_batches (
+    batch_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    status TEXT DEFAULT 'queued',
+    total_count INT DEFAULT 0,
+    success_count INT DEFAULT 0,
+    fail_count INT DEFAULT 0,
+    skip_count INT DEFAULT 0,
+    error_message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_lxkb_batches_tenant ON lxkb_import_batches(tenant_id, created_at);
+
+-- 乐享知识库导入批次项表（每个知识节点一行）
+CREATE TABLE IF NOT EXISTS lxkb_import_items (
+    id BIGSERIAL PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    lxkb_entry_id TEXT NOT NULL,
+    title TEXT,
+    entry_type TEXT,
+    status TEXT DEFAULT 'pending',
+    entry_updated_at TEXT,
+    document_id BIGINT,
+    error_message TEXT,
+    retry_count INT DEFAULT 0,
+    next_retry_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_lxkb_items_batch ON lxkb_import_items(batch_id);
+CREATE INDEX IF NOT EXISTS idx_lxkb_items_due ON lxkb_import_items(status, next_retry_at);
+
+-- 乐享知识库导入映射表（覆盖更新/跳过判断依据；entry_updated_at 为乐享侧节点更新时间，TEXT 原样存比对）
+CREATE TABLE IF NOT EXISTS lxkb_imported_docs (
+    id SERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    lxkb_entry_id TEXT NOT NULL,
+    document_id BIGINT NOT NULL,
+    title TEXT,
+    entry_updated_at TEXT,
+    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, lxkb_entry_id)
 );
 
 -- 用户邮箱配置表
@@ -750,6 +818,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     credit_balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
     logo_file_id TEXT,  -- 租户 Logo 文件 ID（对应 uploaded_file:{file_id}）
     tenant_type TEXT NOT NULL DEFAULT 'test',  -- 租户类型：real=真实租户（真实金额充值）/ test=测试/演示租户（虚拟充值），仅影响平台统计页汇总口径，不影响审计数据
+    default_locale TEXT,                     -- 租户默认 UI 语言（BCP 47：zh-CN/en；NULL=zh-CN）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1093,6 +1162,8 @@ CREATE TABLE IF NOT EXISTS subagent_definitions (
     agent_id TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
+    name_i18n JSONB,
+    description_i18n JSONB,
     version TEXT DEFAULT '1.0.0',
     author TEXT,
     triggers JSONB DEFAULT '{}',
@@ -2032,6 +2103,13 @@ CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     source TEXT NOT NULL DEFAULT 'boss',
     status TEXT NOT NULL DEFAULT 'new',
     remark TEXT,
+    -- Phase 1 增量列（recruiting_resume_service init 幂等补列；与存量库同口径）
+    job_id UUID,
+    resume_summary TEXT,
+    match_score INT,
+    match_summary TEXT,
+    match_status TEXT,
+    key_info JSONB,
     fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -5655,12 +5733,15 @@ CREATE TABLE IF NOT EXISTS tenant_agent_instances (
     base_source TEXT,
     display_name TEXT,
     description TEXT,
+    display_name_i18n JSONB,
+    description_i18n JSONB,
     extra_prompt TEXT,
     greeting_summary TEXT,
     greeting_prompts JSONB,
     -- 租户 LLM 覆盖：与 subagent_definitions.llm_provider 同构（pack/extract_llm_config），
     -- 是否生效由 tenants.settings.allow_llm_provider_edit 开关把关
     llm_provider JSONB,
+    default_locale TEXT,                     -- 该数字员工实例的默认服务语言（BCP 47；NULL=跟随租户默认，作用于对话服务语言链，不进 UI 壳层链）
     status TEXT DEFAULT 'active',
     created_by TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -5956,6 +6037,9 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_task_sessions (
     baseline_origin TEXT,
     processed_position BIGINT,
     latest_seen_msg_id BIGINT,
+    pending_inbound JSONB NOT NULL DEFAULT '[]'::jsonb,
+    monitor_invocation_id UUID,
+    monitor_scan JSONB,
     -- P7 评审补充（加性）：无候选仅推游标的监控轮次数（空闲读取，零回答 Runner）
     idle_read_count INTEGER NOT NULL DEFAULT 0,
     -- P7 评审补充（加性）：最近一次实际监控读取时刻（仅真实读取写入，新建/核定不写）
@@ -5964,6 +6048,7 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_task_sessions (
     halted_reason TEXT,
     halted_at TIMESTAMPTZ,
     opening_send_status TEXT,
+    opening_send_retry_count INTEGER NOT NULL DEFAULT 0,
     opening_send_invocation_id UUID,
     opening_send_reconcile_id UUID,
     opening_send_error TEXT,
@@ -5995,6 +6080,7 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_batches (
     runner_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     submit_text TEXT,
+    send_results JSONB NOT NULL DEFAULT '[]'::jsonb,
     end_json JSONB,
     cli_error TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
@@ -6054,3 +6140,112 @@ CREATE TABLE IF NOT EXISTS wecom_scheduled_send_settings (
     singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
     unit_price NUMERIC(12,2) CHECK (unit_price >= 0)
 );
+
+CREATE TABLE IF NOT EXISTS bs_weixin_agent_groups (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    deleted_at TIMESTAMPTZ,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_weixin_agent_group_name
+    ON bs_weixin_agent_groups (tenant_id, user_id, name) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS bs_weixin_agent_schedules (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    title TEXT NOT NULL,
+    group_ids JSONB NOT NULL,
+    preset TEXT NOT NULL,
+    frequency TEXT NOT NULL,
+    weekday SMALLINT,
+    hour SMALLINT NOT NULL,
+    minute SMALLINT NOT NULL,
+    notification_rule_id TEXT,
+    notify BOOLEAN NOT NULL DEFAULT FALSE,
+    next_due_at TIMESTAMPTZ,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_weixin_agent_schedule_due
+    ON bs_weixin_agent_schedules (next_due_at) WHERE next_due_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_weixin_agent_schedule_owner
+    ON bs_weixin_agent_schedules (tenant_id, user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bs_weixin_agent_batches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    schedule_id UUID,
+    planned_at TIMESTAMPTZ,
+    retry_batch_id UUID,
+    title TEXT,
+    start_at TIMESTAMPTZ NOT NULL,
+    end_at TIMESTAMPTZ NOT NULL,
+    groups_json JSONB NOT NULL,
+    notification_rule_id TEXT,
+    notification_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    notification_skipped BOOLEAN NOT NULL DEFAULT FALSE,
+    notification_ref TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_weixin_agent_batch_occurrence
+    ON bs_weixin_agent_batches (schedule_id, planned_at);
+CREATE INDEX IF NOT EXISTS idx_weixin_agent_batch_owner
+    ON bs_weixin_agent_batches (tenant_id, user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_weixin_agent_batch_notify
+    ON bs_weixin_agent_batches (created_at, id) WHERE notification_pending;
+
+
+CREATE INDEX IF NOT EXISTS idx_lt_weixin_range_pending ON local_tool_invocations (deadline_at)
+    WHERE tool_name='weixin_group_range_summary'
+      AND (state IN ('queued','claimed','running','cancel_requested')
+           OR (state IN ('failed','unknown','expired','cancelled') AND arguments_json ? 'grant'));
+
+CREATE TABLE IF NOT EXISTS bs_weixin_friend_batches (
+    id UUID NOT NULL,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    filename TEXT NOT NULL,
+    contacts_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, user_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_weixin_friend_batch_owner
+    ON bs_weixin_friend_batches (tenant_id, user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_lt_weixin_friend_identifier
+    ON local_tool_invocations (tenant_id, user_id, (arguments_json->>'identifier'))
+    WHERE business_kind='weixin_friend_batch';
+CREATE INDEX IF NOT EXISTS idx_lt_weixin_friend_queued
+    ON local_tool_invocations (deadline_at)
+    WHERE business_kind='weixin_friend_batch' AND state='queued';
+
+-- =================== Runtime 桌面实时画面会话（runtime-screen-stream-design.md 5.5）===================
+-- 只存发起人、设备、状态、同机判定结果、线路、起止时间和结束原因，以及建连期间转交的信令（会话结束时清空）；
+-- 不存画面内容、两端来源地址和任何凭据。超时在读取会话时顺带收敛，没有后台清扫任务。
+CREATE TABLE IF NOT EXISTS local_tool_screen_sessions (
+    id UUID DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id TEXT,
+    user_id TEXT,
+    device_id UUID,
+    state TEXT,
+    end_reason TEXT,
+    verdict TEXT,
+    path TEXT,
+    signals JSONB DEFAULT '[]'::jsonb,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    connected_at TIMESTAMP,
+    started_at TIMESTAMP,
+    ended_at TIMESTAMP,
+    viewer_seen_at TIMESTAMP,
+    runtime_seen_at TIMESTAMP,
+    PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_device_created
+    ON local_tool_screen_sessions (device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_lt_screen_sessions_active
+    ON local_tool_screen_sessions (device_id) WHERE state <> 'ended';

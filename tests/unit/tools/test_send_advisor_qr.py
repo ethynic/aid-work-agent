@@ -190,3 +190,33 @@ class TestSendAdvisorQrExecute:
         mocks["lead_db_create"].assert_not_called()
         mocks["update_session"].assert_not_called()
         mocks["notify_send"].assert_not_called()
+
+
+class TestSendAdvisorQrWebC:
+    """web_c（官网客服）渠道：无 adapter，凭 kf_config.employee_qr_file_id
+    （渠道配置 advisor_qr_file_id 由 Runner 注入，2026-12-07）下发二维码"""
+
+    @pytest.mark.asyncio
+    async def test_web_c_success_without_adapter(self):
+        ctx = _make_ctx(
+            adapter=None,
+            open_kfid=None,
+            kf_config={"tenant_user_id": "emp_001", "employee_qr_file_id": "file_employee_qr"},
+        )
+        with _patch_send_advisor_qr(ctx) as (tool, mocks):
+            result = await tool.execute()
+
+        assert result["success"] is True
+        assert result["images"][0]["file_id"] == "file_employee_qr"
+        mocks["lead_db_create"].assert_not_called()
+        mocks["notify_send"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_web_c_without_config_downgrades(self):
+        """web_c 渠道未配置 advisor_qr_file_id -> 降级引导留联系方式"""
+        ctx = _make_ctx(adapter=None, open_kfid=None, kf_config={"tenant_user_id": "emp_001"})
+        with _patch_send_advisor_qr(ctx) as (tool, _):
+            result = await tool.execute()
+
+        assert result["success"] is False
+        assert "未配置顾问二维码" in result["error"]

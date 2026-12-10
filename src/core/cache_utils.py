@@ -52,20 +52,10 @@ class CacheKeys:
     # 空转重试；多副本部署时只允许一个副本驱动任务循环，其余副本空转等待）
     WECHAT_MP_SCHEDULER_LOCK = "wechat_mp_scheduler_lock"        # 公众号内容调度器驱动锁（src/wechat_mp/scheduler.py）
     HONGTAO_SHOP_SCHEDULER_LOCK = "hongtao_shop_scheduler_lock"  # hongtao_shop 调度器驱动锁（src/tenant_custom/hongtao_shop/scheduler.py）
-    BROWSER_RUN = "browser_run"              # browser_run:{tenant_id}:{run_id}
-    BROWSER_OWNER = "browser_owner"          # browser_owner:{tenant_id}:{run_id}
-    BROWSER_CONTROL = "browser_control"      # browser_control:{tenant_id}:{run_id}
-    # Phase 3+ 预登记命名，不代表当前阶段已提供相应功能。
-    BROWSER_VIEW_TICKET = "browser_view_ticket"
-    BROWSER_WEB_PRESENCE = "browser_web_presence"
-    BROWSER_LAUNCH_TICKET = "browser_launch_ticket"
-    BROWSER_DESKTOP_RUNTIME_SESSION = "browser_desktop_runtime_session"
-    BROWSER_ASSISTANCE = "browser_assistance"
-    AGENT_TOOL_SUSPENSION = "agent_tool_suspension"
-    AGENT_SESSION_SUSPENSION = "agent_session_suspension"
-    BROWSER_RESUME_JOBS = "browser_resume_jobs"
-    AGENT_CONTINUATION_EVENTS = "agent_continuation_events"
     TDOC_EXPORT_COUNT = "tdoc_export_cnt"  # tdoc_export_cnt:{open_id}:{yyyymmdd}（腾讯文档每日导出配额计数，48h TTL）
+    TDOC_OAUTH_STATE = "tdoc_oauth_state"  # tdoc_oauth_state:{state}（OAuth 回调一次性防 CSRF，值={tenant_id,user_id}，TTL 600s）
+    LXKB_TOKEN = "lxkb_token"              # lxkb_token:{tenant_id}（乐享 access_token 缓存，值={access_token}，TTL 7000s；token 接口限 20 次/10 分钟必须缓存）
+    LXKB_SCHEDULER_LOCK = "lxkb_scheduler_lock"  # lxkb_scheduler_lock（乐享导入调度器单副本驱动锁，TTL 300s 周期续期）
     AI_LEAD_GEN_OPENS_SYNC = "ailg_opens_sync"  # ailg_opens_sync:watermark（AI获客打开记录合并已扫描的 opens.id 水位，持久无 TTL）
     # video-agent：精修模式提示词草稿缓存（draft_only=True 时写入，draft_only=False 时优先读取）
     # video_prompt_draft:{session_id} -> PromptResult 序列化 dict（含 business_prompt/craft_prompt/model_params）
@@ -77,7 +67,7 @@ class CacheKeys:
     WEB_C_RATE_LIMIT_IP = "rate_limit:web_c_ip"        # rate_limit:web_c_ip:{ip}（每 IP 每小时）
     WEB_C_RATE_LIMIT_UPLOAD = "rate_limit:web_c_upload"  # rate_limit:web_c_upload:{channel_user_id}（每身份每分钟）
     WEB_C_RATE_LIMIT_BOOTSTRAP = "rate_limit:web_c_bootstrap"  # rate_limit:web_c_bootstrap:{channel_user_id}（每身份每分钟）
-    SUBAGENT_GREETING = "subagent_greeting"  # subagent_greeting:{agent_id}；租户上下文为 subagent_greeting:{tenant_id}:{agent_id}（数字员工空态摘要+快捷按钮，LLM 生成后缓存）
+    SUBAGENT_GREETING = "subagent_greeting"  # subagent_greeting:{agent_id}:{locale}；租户上下文为 subagent_greeting:{tenant_id}:{agent_id}:{locale}（数字员工空态摘要+快捷按钮，LLM 生成后缓存；键带语言维度防同租户中英文用户串语言）
     WECOM_KF = "wecom_kf"                  # wecom_kf:{corp_id}:{key}（企微客服，key 必须带企业维度）
     WECOM_KF_PULL_LOCK = "wecom_kf_pull_lock"          # wecom_kf_pull_lock:{tenant_id}:{open_kfid}（拉取任务互斥锁，防并发 sync_msg 撞微信 45009 限频）
     WECOM_KF_PULL_PENDING = "wecom_kf_pull_pending"    # wecom_kf_pull_pending:{tenant_id}:{open_kfid}（任务运行中新回调到达标记，任务完成后补偿拉取）

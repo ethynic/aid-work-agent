@@ -316,6 +316,7 @@ async def list_contacts(
                 LEFT JOIN (
                     SELECT contact_id,
                            jsonb_agg(jsonb_build_object('channel', channel, 'value', value,
+                                                        'phone_type', phone_type,
                                                         'confidence', confidence) ORDER BY id) AS channels
                     FROM bs_ai_lead_gen_contact_channels
                     GROUP BY contact_id

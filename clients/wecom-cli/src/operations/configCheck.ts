@@ -19,6 +19,7 @@ import { runWecomOperation, type CompletedTracker } from './context.js'
 import { CodedOperationError, type OpContext, type WecomOperation } from './types.js'
 import { runDoctorChecks, type DoctorCommandOptions } from '../cli/commands/doctor.js'
 import { runLocaldbDoctor } from '../platform/localdb/doctorLocaldb.js'
+import { VERSION_PROBE_TIMEOUT } from '../platform/localdb/version.js'
 import { probeCurrentAccount, type CurrentAccount } from '../platform/localdb/identity.js'
 import { withSendSnapshot } from '../platform/localdb/sendVerification.js'
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
@@ -50,7 +51,7 @@ export function createWecomConfigDoctorOperation(deps: WecomConfigDoctorDeps = {
           localdbDeps: deps.localdbDeps,
         })
         opCtx.progress({ stage: 'check', message: '执行本地库深检' })
-        const localdb = await runLocaldbDoctor({}, deps.localdbDeps)
+        const localdb = await runLocaldbDoctor({ signal: opCtx.signal }, deps.localdbDeps)
         const data: Record<string, unknown> = {
           schema_version: 1,
           success: report.success,
@@ -65,11 +66,13 @@ export function createWecomConfigDoctorOperation(deps: WecomConfigDoctorDeps = {
         } catch {
           // 就绪结论已由 checks/localdb 承载；身份未确认只体现为 self_user_id 缺省
         }
-        const summary = !localdb.success
-          ? '本地库深检未能完成（引导阶段未通过），请按 localdb.guidance 处理后重试'
-          : localdb.localdb_ready
-            ? '配置检查完成：本地库通道就绪（mode=db）'
-            : '配置检查完成：本地库通道未就绪（mode=ui），业务将回退 UI 通道'
+        const summary = localdb.error_code === VERSION_PROBE_TIMEOUT
+          ? localdb.mode_decision.reason
+          : !localdb.success
+            ? '本地库深检未能完成（引导阶段未通过），请按 localdb.guidance 处理后重试'
+            : localdb.localdb_ready
+              ? '配置检查完成：本地库通道就绪（mode=db）'
+              : '配置检查完成：本地库通道未就绪（mode=ui），业务将回退 UI 通道'
         return { message: summary, data }
       }),
   }

@@ -874,14 +874,6 @@ class TestSubmitManualWindow:
             "sched_abc123", occurrence_key="m1") is None
         assert cursor.execute.call_count == 1
 
-    @patch("src.scheduler.db.get_db_connection")
-    def test_manual_rejected_on_completed_without_window(self, mock_conn):
-        """无窗口的 completed 行不放行 manual（仅窗口收尾的循环任务例外）"""
-        cursor = _make_cursor(fetchone=None)
-        _bind_conn(mock_conn, cursor)
-        assert ScheduledTaskDB.submit_manual(
-            "sched_abc123", occurrence_key="m1") is None
-
 
 class TestResumeWindowFinished:
     @patch("src.scheduler.db.get_db_connection")

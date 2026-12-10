@@ -1,6 +1,8 @@
+import i18n from '@/i18n'
 import type { ChatMessage, ProgressMessage, DownloadableFile, ImageRef } from '@/types'
 import type { ChatMessageRecord, FailedMessageUI } from '@/api/session'
 import type { RunnerSupplementalInput, RunnerView, RunnerPresentation } from '@/api/runner'
+import { localizedToolDisplayName, buildToolArgsLookup, type ToolEventLike } from '@/utils/toolNames'
 
 const time = (value: unknown, fallback: number) => {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN
@@ -9,13 +11,17 @@ const time = (value: unknown, fallback: number) => {
 
 /** One mapper for cumulative public facts and persisted legacy display events. */
 export function progressMessages(values: Record<string, unknown>[] | undefined, timestamp: number): ProgressMessage[] {
+  // tool_result 事件不带 toolArgs，从同序列的 tool_start 按 toolCallId 回查
+  const argsByCallId = buildToolArgsLookup(values as ToolEventLike[])
   return (values || []).flatMap(value => {
     const type = value.type as ProgressMessage['type']
     if (!['progress', 'complete', 'error', 'thinking', 'tool_start', 'tool_result'].includes(type)) return []
-    const name = String(value.displayName || value.toolName || '')
+    const name = localizedToolDisplayName(value as ToolEventLike, argsByCallId)
     let content = String(value.content || value.data || '')
-    if (type === 'tool_start' && !content) content = `🔧 需要调用工具【${name}】`
-    if (type === 'tool_result' && !content) content = value.success ? `✅ 【${name}】执行完成` : `${name}未完成`
+    const t = (key: string, params?: Record<string, unknown>) =>
+      params ? i18n.global.t(key, params) : i18n.global.t(key)
+    if (type === 'tool_start' && !content) content = t('chat.runner.toolStart', { name })
+    if (type === 'tool_result' && !content) content = value.success ? t('chat.runner.toolDone', { name }) : t('chat.runner.toolFailed', { name })
     // 冗余进度和失败预览只留后端日志：界面由中性工具结果承接，避免大段错误细节
     if (type === 'progress' && /^(🔧\s*正在执行|✅\s*.+执行完成$|❌)/.test(content.trim())) return []
     return [{ type, content, timestamp: time(value.timestamp, timestamp),
@@ -43,7 +49,7 @@ function presentation(value: RunnerPresentation, timestamp: number): Partial<Cha
     }
   }
   return { progressMessages: progress, downloadableFiles: Array.from(files.values()),
-    verboseMessages: value.verboseMessages || [], browserAssistance: value.browserAssistance }
+    verboseMessages: value.verboseMessages || [] }
 }
 
 export function historyMessages(records: ChatMessageRecord[]): ChatMessage[] {
@@ -74,9 +80,6 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
     placement: image.placement || snapshot.imagesPlacement || 'after_text' }))
   const common = { runnerId: row.runner_id, clientRequestId: row.client_request_id, queueOrder: row.queue_order }
   const details = presentation(display, accepted)
-  // The current safe snapshot may intentionally remove an unproved old card.
-  // Finalization metadata cannot recreate it on the cumulative runner view.
-  details.browserAssistance = snapshot.browserAssistance
   let wait = snapshot.waiting
   let depth = 64
   while (wait?.kind === 'child_wait' && depth-- > 0) wait = wait.child_wait
@@ -84,14 +87,14 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
     details.waitingNotice = wait.question
   }
   if (!automatic && !terminal && !details.waitingNotice && wait?.kind === 'verification') {
-    details.waitingNotice = '任务已暂停，当前操作结果需要核对。请先检查页面和实际结果，再决定如何继续；系统不会自动重复操作。'
+    details.waitingNotice = i18n.global.t('chat.runner.waitingVerification')
   }
   if (!automatic && !details.waitingNotice && row.status === 'interrupted') {
-    details.waitingNotice = '任务已中断，尚未完成。已保留执行记录；下方进度仅表示已执行的步骤，不能作为最终结果。可尝试继续，若仍无法恢复请联系管理员。'
+    details.waitingNotice = i18n.global.t('chat.runner.interrupted')
   }
   if (terminal && !details.progressMessages?.some(item => ['complete', 'error'].includes(item.type))) {
     details.progressMessages?.push({ type: row.status === 'completed' ? 'complete' : 'error', timestamp: finished,
-      content: row.status === 'completed' ? '✅ 任务完成' : row.status === 'cancelled' ? '已停止' : '任务未完成' })
+      content: row.status === 'completed' ? i18n.global.t('chat.runner.completed') : row.status === 'cancelled' ? i18n.global.t('chat.runner.stopped') : i18n.global.t('chat.runner.notFinished') })
   }
   const inputs = snapshot.supplementalInputs || []
   const additions: ChatMessage[] = []
@@ -112,8 +115,10 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
       ? { runnerId: row.runner_id, waitId: liveForm.wait_id!, targetExecutionId: liveForm.target_execution_id,
           form: liveForm.form!, terminal: false }
       : undefined
+    // Runner 的提问摘要取标题或首题的前缀。等候卡片已显示原文，卡片移除后保留历史摘要。
+    const formSummary = card && (card.form.title || card.form.questions[0]?.prompt)
     additions.push({ ...common, role:'assistant',messageId:question.message_id,
-      content:question.text,timestamp:time(question.created_at,accepted),
+      content:formSummary?.startsWith(question.text) ? '' : question.text,timestamp:time(question.created_at,accepted),
       ...(card ? { questionCard: card } : {}) })
     for (const input of inputs.filter(item => item.wait_id===question.wait_id)) {
       additions.push(inputMessage(input))
@@ -131,7 +136,7 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
     const input = [...messages].reverse().find(message => message.role === 'user')
     if (input) {
       const errorCode = row.result?.error_code || 'EXECUTION_FAILED'
-      input.runnerFailure = { message: `任务执行失败（${errorCode}），请重试。` }
+      input.runnerFailure = { message: i18n.global.t('chat.runner.failedRetry', { code: errorCode }) }
       console.log('前端日志：任务执行失败', {
         runner_id: row.runner_id, error_code: errorCode,
         result_status: row.result?.status, session_id: row.session?.session_id,
@@ -140,12 +145,12 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
   }
   const output = row.result?.output ?? snapshot.output ?? ''
   const assistant: ChatMessage = { ...common, role: 'assistant', messageId: row.runner_id + (row.execution_mode === 'continuous' || snapshot.history_version === 1 ? ':final' : ':assistant'),
-      content: automatic && row.status === 'failed' && !output.trim() ? '任务未完成。' : output, timestamp: finished,
+      content: automatic && row.status === 'failed' && !output.trim() ? i18n.global.t('chat.runner.notFinishedFinal') : output, timestamp: finished,
       ...details, images, cancelled: row.status === 'cancelled',
       runnerActive: !terminal }
   // 失败详情归到用户消息；已有回复/产物仍保留，不制造空白最终回复框。
   if (row.status !== 'failed' || assistant.content.trim() || images.length
-      || details.downloadableFiles?.length || details.browserAssistance) messages.push(assistant)
+      || details.downloadableFiles?.length) messages.push(assistant)
   return messages
 }
 

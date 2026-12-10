@@ -15,7 +15,7 @@ RegisterTarget API），发送走租户飞书应用的 interactive 卡片消息�
   repository/expand/binding 的租户感知点调用；无 available_for_tenant 语义的
   全局 available() 恒 False（平台无全局通知应用，不带租户上下文的 gate 一律
   fail-closed）。凭据每次实时读库（租户保存配置立即生效）；
-- tenant_access_token 按租户缓存（expire 提前 300 秒作废；过期后下次发送强制
+- tenant_access_token 按租户和应用缓存（expire 提前 300 秒作废；过期后下次发送强制
   取新 token）。飞书以响应 code 报错（HTTP 200 + code 非零），本期错误码语义
   （2026-11-15 官方文档查证）不含 token 失效专项码，不做 code 触发的刷新重试。
 
@@ -64,6 +64,14 @@ class FeishuAppCredentials:
     app_id: str
     app_secret: str
 
+    @property
+    def app_identity(self):
+        return self.app_id
+
+    @property
+    def token_key(self):
+        return self.tenant_id, self.app_identity, hashlib.sha256(self.app_secret.encode()).digest()
+
 
 def _credentials_from_channel_config(tenant_id, config):
     """从飞书渠道 config 提取通知凭据（app_id/app_secret 全齐才有效；
@@ -78,8 +86,7 @@ def _credentials_from_channel_config(tenant_id, config):
 
 
 def _default_credentials_source(tenant_id):
-    """默认租户凭据解析：飞书应用配置 channel_type=feishu 中通知用途为
-    both/notify_only 的最新一条；无则 None。"""
+    """默认绑定优先使用通用「仅通知」应用，缺省时取最新的两用应用。"""
     from src.saas.db.channel_config_db import ChannelConfigDB
     row = ChannelConfigDB.get_latest_feishu_notify_usage_decrypted(tenant_id)
     if not row:
@@ -103,20 +110,22 @@ def _clip(text, limit):
     return raw[:limit].decode('utf-8', errors='ignore')
 
 
-def _duration_label(seconds):
+def _duration_label(seconds, locale=None):
     """秒 → 人类可读时长（5分32秒 / 1小时 / 1小时1分1秒）；非正整数（缺省/
-    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。与 wecom_app 同口径。"""
+    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。与 wecom_app 同口径。
+    时长单位经 i18n 目录渲染（i18n 设计 §5.1 L5）。"""
+    from src.core.i18n import t
     if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds <= 0:
         return ''
     hours, rest = divmod(seconds, 3600)
     minutes, secs = divmod(rest, 60)
     parts = []
     if hours:
-        parts.append(f'{hours}小时')
+        parts.append(f'{hours}{t("notifications.duration.hour_unit", locale=locale)}')
     if minutes:
-        parts.append(f'{minutes}分')
+        parts.append(f'{minutes}{t("notifications.duration.minute_unit", locale=locale)}')
     if secs or not parts:
-        parts.append(f'{secs}秒')
+        parts.append(f'{secs}{t("notifications.duration.second_unit", locale=locale)}')
     return ''.join(parts)
 
 
@@ -131,7 +140,7 @@ class FeishuAppAdapter:
     def __init__(self, timeout_seconds=10, credentials_source=None):
         self.timeout_seconds = timeout_seconds
         self._credentials_source = credentials_source or _default_credentials_source
-        # tenant_id -> (tenant_access_token, expires_at)
+        # 应用与凭据版本 -> (tenant_access_token, expires_at)
         self._tokens = {}
 
     def available(self):
@@ -166,31 +175,48 @@ class FeishuAppAdapter:
         return hashlib.sha256(dto.feishu_open_id.encode()).hexdigest()
 
     def render(self, message, target):
+        from src.core.i18n import t
+        # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
+        # i18n 设计 §5.1 L5）
+        locale = message.get('_locale')
         parameters = message.get('parameters') if isinstance(message.get('parameters'), dict) else {}
-        title, description = self._card_text(message.get('event_type'), parameters)
+        title, description = self._card_text(message.get('event_type'), parameters, locale)
         return {'schema_version': 1, 'notification_ref': message['notification_ref'],
                 'title': _clip(title, _CARD_TITLE_BYTES),
                 'description': _clip(description, _CARD_DESCRIPTION_BYTES),
-                'url': self._notification_url(message)}
+                'url': self._notification_url(message),
+                # 按钮文案渲染期本地化；send 阶段无 locale，缺省回落原文
+                'btntxt': t('notifications.app.view_result_button', locale=locale)}
 
     @staticmethod
-    def _card_text(event_type, parameters):
-        """卡片文案（对齐 wecom_app._textcard_text）：飞书渠道仅终态通知
-        （PROVIDER_ALLOWED_EVENT_TYPES），只渲染 completed/failed；waiting_input
-        等非终态映射已删除，误接事件 fail loud。会话名快照沿用事件参数；
-        时长取事件参数 duration_seconds（0/缺省=未知）走旧文案兜底。"""
-        session = parameters.get('session_title') or '任务'
-        duration = _duration_label(parameters.get('duration_seconds'))
+    def _card_text(event_type, parameters, locale=None):
+        """渲染任务终态或待答提醒，仅包含会话标题与简要状态。"""
+        from src.core.i18n import t
+        from .events import weixin_batch_text
+
+        if batch := weixin_batch_text(parameters, locale):
+            return batch
+        session = (parameters.get('session_title')
+                   or t('notifications.app.default_session', locale=locale))
+        if event_type == 'task.waiting_input':
+            return (t('notifications.app.waiting.title', locale=locale, session=session),
+                    t('notifications.app.waiting.body', locale=locale))
+        duration = _duration_label(parameters.get('duration_seconds'), locale=locale)
         if event_type == 'task.completed':
-            description = (f'任务已执行 {duration}，点击查看结果。' if duration
-                           else '任务已执行完成，点击查看结果。')
-            return f'{session}相关任务已完成', description
+            description = (t('notifications.app.completed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.completed.body_no_duration', locale=locale))
+            return (t('notifications.app.completed.title', locale=locale, session=session),
+                    description)
         if event_type == 'task.failed':
             if summary := parameters.get('recovery_summary'):
-                return f'{session}相关任务执行失败', summary
-            description = (f'任务已执行 {duration} 后失败，点击查看结果。' if duration
-                           else '任务执行失败，点击查看结果。')
-            return f'{session}相关任务执行失败', description
+                return (t('notifications.app.failed.title', locale=locale, session=session),
+                        summary)
+            description = (t('notifications.app.failed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.failed.body_no_duration', locale=locale))
+            return (t('notifications.app.failed.title', locale=locale, session=session),
+                    description)
         raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
 
     @staticmethod
@@ -220,7 +246,8 @@ class FeishuAppAdapter:
             'elements': [
                 {'tag': 'div', 'text': {'tag': 'lark_md', 'content': payload['description']}},
                 {'tag': 'action', 'actions': [{'tag': 'button',
-                                               'text': {'tag': 'plain_text', 'content': '查看结果'},
+                                               'text': {'tag': 'plain_text',
+                                                        'content': payload.get('btntxt') or '查看结果'},
                                                'type': 'primary', 'url': payload['url']}]},
             ],
         }
@@ -255,10 +282,10 @@ class FeishuAppAdapter:
                 connection.close()
 
     def _access_token(self, address, credentials):
-        """按租户缓存 tenant_access_token（expire 提前 300 秒作废，过期后下次
+        """按租户和应用缓存 tenant_access_token（expire 提前 300 秒作废，过期后下次
         发送强制取新 token）；获取失败返回 None。日志只含接口名与 code，不含
         app_secret/tenant_access_token。"""
-        cached = self._tokens.get(credentials.tenant_id)
+        cached = self._tokens.get(credentials.token_key)
         if cached and cached[1] > time.time():
             return cached[0]
         status, raw = self._call(address, 'POST',
@@ -272,7 +299,7 @@ class FeishuAppAdapter:
             logger.warning(f'飞书通知 tenant_access_token 获取失败: code={code}')
             return None
         expire = data.get('expire')
-        self._tokens[credentials.tenant_id] = (
+        self._tokens[credentials.token_key] = (
             token,
             time.time() + (expire if isinstance(expire, int) and expire > 300 else 7200) - 300)
         return token
@@ -311,10 +338,23 @@ class FeishuAppAdapter:
         """发送凭据按 target 配置里的 tenant_id 延迟解析（租户自备）；租户
         无可用凭据（配置已删/不全）按配置类失败不重试。"""
         tenant_id = str((configuration or {}).get('tenant_id') or '').strip()
-        credentials = self.credentials_for_tenant(tenant_id) if tenant_id else None
+        credentials = configuration.get('_app_credentials') if configuration else None
+        if credentials is None and tenant_id:
+            credentials = self.credentials_for_tenant(tenant_id)
         if credentials is None:
             return SendResult('permanent_failure', 'provider_configuration')
         try:
+            if phone := configuration.get('_app_lookup_phone'):
+                from .feishu_bind import FeishuClient
+
+                origin = configuration['_app_origin_credentials']
+                verified = FeishuClient(origin, self.timeout_seconds).open_id_by_phone(phone)
+                if verified != configuration['feishu_open_id']:
+                    return SendResult('permanent_failure', 'provider_recipient_unverified')
+                recipient = FeishuClient(credentials, self.timeout_seconds).open_id_by_phone(phone)
+                if not recipient or not _OPEN_ID_PATTERN.fullmatch(recipient):
+                    return SendResult('permanent_failure', 'provider_recipient_unverified')
+                configuration = {**configuration, 'feishu_open_id': recipient}
             address = public_addresses(self.host)[0]
             body = json.dumps(self._request_body(configuration, payload),
                               ensure_ascii=False).encode()
@@ -323,10 +363,13 @@ class FeishuAppAdapter:
         except (KeyError, TypeError, ValueError):
             return SendResult('permanent_failure', 'provider_configuration')
         try:
-            return self._exchange(address, credentials, body)
+            result = self._exchange(address, credentials, body)
         except NotificationError:
             return SendResult('permanent_failure', 'endpoint_forbidden')
         except (OSError, TimeoutError, http.client.HTTPException):
             return SendResult('retryable', 'transport_unavailable')
         except Exception:
             return SendResult('permanent_failure', 'provider_configuration')
+        if configuration.get('_app_not_binding_source') and result.outcome == 'target_invalid':
+            return SendResult('permanent_failure', result.error_class)
+        return result

@@ -1,6 +1,7 @@
 import csv
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
@@ -279,7 +280,10 @@ def test_excel_contains_business_and_audit_columns_but_error_is_redacted(tmp_pat
     row = AssociationEnrichmentRow(
         association_name="测试协会",
         processing_status="partial",
-        errors=["provider returned 18612345678"],
+        errors=[
+            "provider returned 18612345678",
+            "office phone 010-12345678转801",
+        ],
         processed_at="2026-07-29T00:00:00+00:00",
     )
     row.values["secretary_general_mobile"] = "18612345678"
@@ -292,13 +296,34 @@ def test_excel_contains_business_and_audit_columns_but_error_is_redacted(tmp_pat
     finally:
         workbook.close()
 
-    # 表头输出中文标签（3 个目标联系角色列）。
+    # 表头输出中文标签（3 个目标联系角色列，表头为「联系电话」）。
     from src.services.association_batch_enrichment import _EXCEL_HEADERS
     assert headers == [label for label, _ in _EXCEL_HEADERS]
-    assert values["秘书长\n手机"] == "18612345678"
+    assert "秘书长\n联系电话" in headers
+    assert "会员服务负责人\n联系电话" in headers
+    assert "办公室/综合办负责人\n联系电话" in headers
+    assert values["秘书长\n联系电话"] == "18612345678"
     # 未命中的联系角色列存在且为空
     assert "会员服务负责人\n姓名" in values
     assert values["会员服务负责人\n姓名"] is None
+    # 错误摘要中手机与座机（含分机）都被脱敏（error_summary 仅内部记录，不进 Excel）
+    error_summary = row.as_excel_row()["error_summary"]
+    assert "18612345678" not in error_summary
+    assert "186****5678" in error_summary
+    assert "010-12345678" not in error_summary
+    assert "010-****5678" in error_summary
+
+
+def test_excel_headers_use_contact_phone_labels():
+    from src.services.association_batch_enrichment import _EXCEL_HEADERS
+
+    labels = [label for label, _field in _EXCEL_HEADERS]
+    assert "秘书长\n手机" not in labels
+    assert "会员服务负责人\n手机" not in labels
+    assert "办公室/综合办负责人\n手机" not in labels
+    assert labels.count("秘书长\n联系电话") == 1
+    assert labels.count("会员服务负责人\n联系电话") == 1
+    assert labels.count("办公室/综合办负责人\n联系电话") == 1
 
 
 def test_excel_treats_external_formula_prefixes_as_text(tmp_path):
@@ -474,7 +499,6 @@ async def test_wechat_audit_failure_does_not_discard_found_mobile(
         await providers.wechat_mobile("测试协会", "张三", "会长")
         == "13912345678"
     )
-    assert providers._wechat_handoff_ready is True
 
 
 @pytest.mark.asyncio
@@ -628,48 +652,26 @@ async def test_wechat_mobile_no_retry_after_detail_checked(monkeypatch, tmp_path
     assert call_count == 1  # 进过详情(checked>0)不重试，只搜一次
 
 
-@pytest.mark.asyncio
-async def test_wechat_inter_query_handoff_runs_once_only_after_confirmed_close(
-    monkeypatch, tmp_path
-):
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    events = []
+def test_wechat_provider_source_has_no_alt_tab_handoff():
+    """查询间的 Alt+Tab 交接已整体移除：Python 侧不得再向未知前台发裸组合键。
 
-    monkeypatch.setattr(
-        providers, "_send_alt_tab_once", lambda: events.append("alt_tab")
+    窗口激活与搜索框焦点确认收敛到 PowerShell 脚本自身（Invoke-WeixinActivation
+    + 可信主窗口重开搜一搜），provider 只负责启动脚本和消费返回值。
+    """
+    source_path = (
+        Path(__file__).resolve().parents[3]
+        / "src"
+        / "services"
+        / "association_enrichment_providers.py"
     )
-
-    async def fake_sleep(seconds):
-        events.append(("sleep", seconds))
-
-    providers._wechat_handoff_sleep = fake_sleep
-
-    assert await providers._prepare_wechat_query_handoff() is False
-    assert events == []
-
-    providers._wechat_handoff_ready = True
-    assert await providers._prepare_wechat_query_handoff() is True
-    assert events == ["alt_tab", ("sleep", 1.0)]
-
-    assert await providers._prepare_wechat_query_handoff() is False
-    assert events == ["alt_tab", ("sleep", 1.0)]
-
-
-@pytest.mark.asyncio
-async def test_wechat_inter_query_handoff_failure_consumes_authorization(
-    monkeypatch, tmp_path
-):
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    providers._wechat_handoff_ready = True
-
-    def fail_alt_tab():
-        raise RuntimeError("injection failed")
-
-    monkeypatch.setattr(providers, "_send_alt_tab_once", fail_alt_tab)
-    with pytest.raises(RuntimeError, match="injection failed"):
-        await providers._prepare_wechat_query_handoff()
-
-    assert providers._wechat_handoff_ready is False
+    source = source_path.read_text(encoding="utf-8")
+    for banned in (
+        "keybd_event",
+        "_send_alt_tab_once",
+        "_prepare_wechat_query_handoff",
+        "WECHAT_HANDOFF_FAILED",
+    ):
+        assert banned not in source, f"provider source must not contain {banned}"
 
 
 def test_wechat_artifact_ref_is_scoped_to_local_uuid_directory(
@@ -1784,19 +1786,27 @@ async def test_secretary_wenxin_skipped_when_no_secretary_name():
     assert wenxin_calls == []
 
 
-# ---- wenxin_search_secretary_mobile providers 级测试（正则圈候选 + LLM 判别归属）----
+# ---- wenxin_search_secretary_mobile providers 级测试（候选圈选 + LLM 判别归属）----
 
 
 class _MobileJudgeGateway:
-    """按号码返回固定 mobile 判别结果的假网关。"""
+    """按号码返回固定 mobile/landline 判别结果的假网关。"""
 
-    def __init__(self, mobile: str | None):
+    def __init__(self, mobile=None, landline=None):
         self.mobile = mobile
+        self.landline = landline
         self.messages = None
 
     async def chat(self, **kwargs):
         self.messages = kwargs.get("messages")
-        return {"content": json.dumps({"mobile": self.mobile}, ensure_ascii=False)}
+        return {"content": json.dumps(
+            {"mobile": self.mobile, "landline": self.landline},
+            ensure_ascii=False,
+        )}
+
+
+def _audit_kinds(events):
+    return [event.get("kind") for event in events]
 
 
 @pytest.mark.asyncio
@@ -1805,34 +1815,89 @@ async def test_wenxin_secretary_mobile_extracts_valid_number(monkeypatch, tmp_pa
     import src.services.association_enrichment_providers as module
     providers = ProjectAssociationProviders(repository_root=tmp_path)
 
-    async def fake_query(_query, **kwargs):
+    queries = []
+
+    async def fake_query(query, **kwargs):
+        queries.append(query)
         return {"ok": True, "answer": "秘书长张三，手机 13812345678", "note": ""}
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway("13812345678")
+    gateway = _MobileJudgeGateway(mobile="13812345678")
     monkeypatch.setattr(module, "llm_gateway", gateway)
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
     assert mobile == "13812345678"
+    # 提问模板同时包含座机与手机关键词（手机优先）
+    assert "联系电话" in queries[0]
+    assert "手机号" in queries[0]
 
 
 @pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_rejects_landline_fax(monkeypatch, tmp_path):
-    """回答含座机/传真 + 手机 → 候选只含手机号（座机0开头/传真被 1[3-9] 正则排除）。"""
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
+async def test_wenxin_secretary_mobile_excludes_fax_line_candidates(
+    monkeypatch, tmp_path,
+):
+    """号码只出现在传真行 → 座机候选被剔除，无候选时记 wenxin_mobile_not_found。"""
+    events = []
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path,
+        audit_callback=lambda **event: events.append(event),
+    )
 
     async def fake_query(_query, **kwargs):
         return {
             "ok": True,
-            "answer": "电话：010-12345678 传真：010-87654321 手机：13812345678",
+            "answer": "秘书长张三 联系传真：010-12345678",
             "note": "",
         }
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway("13812345678")
+
+    gateway_calls = []
+
+    class CountingGateway:
+        async def chat(self, **kwargs):
+            gateway_calls.append(kwargs)
+            return {"content": json.dumps({"mobile": None, "landline": None})}
+
+    import src.services.association_enrichment_providers as module
+    monkeypatch.setattr(module, "llm_gateway", CountingGateway())
+
+    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
+    assert mobile is None
+    assert _audit_kinds(events)[-1] == "wenxin_mobile_not_found"
+    # 传真候选剔除后无任何候选，不进 LLM 判别
+    assert gateway_calls == []
+
+
+@pytest.mark.asyncio
+async def test_wenxin_secretary_mobile_returns_landline_when_llm_confirms(
+    monkeypatch, tmp_path,
+):
+    """只有座机候选且 LLM 确认归属 → 返回座机并记 wenxin_landline_found（脱敏）。"""
+    events = []
+    import src.services.association_enrichment_providers as module
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path,
+        audit_callback=lambda **event: events.append(event),
+    )
+
+    async def fake_query(_query, **kwargs):
+        return {
+            "ok": True,
+            "answer": "秘书处联系电话 010-12345678，秘书长张三",
+            "note": "",
+        }
+    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
+    gateway = _MobileJudgeGateway(landline="010-12345678")
     monkeypatch.setattr(module, "llm_gateway", gateway)
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile == "13812345678"
+    assert mobile == "010-12345678"
+    assert _audit_kinds(events)[-1] == "wenxin_landline_found"
+    assert events[-1]["summary"] == "010-****5678"
+    # LLM 提示词要求座机仅在没有本人手机号时给出，且值必须来自候选列表
+    system_content = gateway.messages[0]["content"]
+    assert "没有属于本人的手机号时" in system_content
+    assert "逐字取自给定候选列表" in system_content
+    assert "010-12345678" in gateway.messages[1]["content"]
 
 
 @pytest.mark.asyncio
@@ -1856,7 +1921,7 @@ async def test_wenxin_mobile_llm_picks_right_person_when_multiple(monkeypatch, t
             "note": "",
         }
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway("13833334444")  # LLM 选出张三的号码（非第一个）
+    gateway = _MobileJudgeGateway(mobile="13833334444")  # LLM 选出张三的号码（非第一个）
     monkeypatch.setattr(module, "llm_gateway", gateway)
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
@@ -1876,42 +1941,55 @@ async def test_wenxin_mobile_llm_unconfirmed_returns_none(monkeypatch, tmp_path)
     async def fake_query(_query, **kwargs):
         return {"ok": True, "answer": "13811112222 13833334444", "note": ""}
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    monkeypatch.setattr(
-        module, "llm_gateway", _MobileJudgeGateway(None)  # LLM 判定都不是本人
-    )
+    gateway = _MobileJudgeGateway()  # LLM 判定都不是本人
+    monkeypatch.setattr(module, "llm_gateway", gateway)
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
     assert mobile is None
 
 
 @pytest.mark.asyncio
-async def test_wenxin_mobile_llm_hallucinated_number_rejected(monkeypatch, tmp_path):
-    """LLM 返回不在候选中的号码（幻觉/编造）→ 拒绝返回 None。"""
+@pytest.mark.parametrize(
+    ("answer", "gateway_kwargs"),
+    [
+        # 幻觉手机号：证据只有 13812345678，LLM 返回不在候选中的 13900000000
+        ("秘书长张三：13812345678", {"mobile": "13900000000"}),
+        # 幻觉座机：证据只有 010-12345678，LLM 返回不在候选中的 010-99999999
+        ("秘书处电话 010-12345678，秘书长张三", {"landline": "010-99999999"}),
+    ],
+)
+async def test_wenxin_mobile_llm_hallucinated_number_rejected(
+    monkeypatch, tmp_path, answer, gateway_kwargs,
+):
+    """LLM 返回不在候选中的号码（幻觉手机号/幻觉座机）→ 均拒绝返回 None。"""
     import src.services.association_enrichment_providers as module
     providers = ProjectAssociationProviders(repository_root=tmp_path)
 
     async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": "秘书长张三：13812345678", "note": ""}
+        return {"ok": True, "answer": answer, "note": ""}
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    monkeypatch.setattr(
-        module, "llm_gateway", _MobileJudgeGateway("13900000000")  # 不在候选中
-    )
+    monkeypatch.setattr(module, "llm_gateway", _MobileJudgeGateway(**gateway_kwargs))
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
     assert mobile is None
 
 
 @pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_none_on_no_mobile(monkeypatch, tmp_path):
-    """回答只有座机、无手机号 → None（不进 LLM 判别）。"""
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
+async def test_wenxin_secretary_mobile_none_on_no_candidates(monkeypatch, tmp_path):
+    """回答无任何手机/座机候选 → 记 wenxin_mobile_not_found，不进 LLM。"""
+    events = []
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path,
+        audit_callback=lambda **event: events.append(event),
+    )
 
     async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": "办公电话 010-12345678，无手机号", "note": ""}
+        return {"ok": True, "answer": "官网未公布联系方式", "note": ""}
     monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
     assert mobile is None
+    assert _audit_kinds(events)[-1] == "wenxin_mobile_not_found"
 
 
 @pytest.mark.asyncio
@@ -1957,3 +2035,277 @@ async def test_wenxin_secretary_mobile_none_on_llm_failure(monkeypatch, tmp_path
 
     mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
     assert mobile is None
+
+
+@pytest.mark.asyncio
+async def test_wechat_landline_artifact_output_is_normalized(monkeypatch, tmp_path):
+    """extract-mobile 输出座机 artifact（原文写法）→ 终验标准化后返回。"""
+    import src.services.association_enrichment_providers as module
+
+    artifact_root = (
+        tmp_path / "AidWorkAgent" / "wechat-souyisou-rpa" / "artifacts"
+    )
+    artifact_root.mkdir(parents=True)
+    artifact = artifact_root / f"{'a' * 32}.dpapi"
+    artifact.write_bytes(b"encrypted")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    class CompletedProcess:
+        returncode = 0
+
+        async def communicate(self):
+            return (
+                json.dumps({
+                    "matched": True,
+                    "mobile": "（010）1234 5678",
+                    "phone_type": "landline",
+                }).encode("utf-8"),
+                b"",
+            )
+
+    async def fake_subprocess(*_args, **_kwargs):
+        return CompletedProcess()
+
+    providers = ProjectAssociationProviders(repository_root=tmp_path)
+    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
+
+    mobile = await providers._extract_wechat_mobile(
+        tmp_path / "scripts" / "wechat-souyisou.ps1",
+        str(artifact),
+        "测试协会",
+        "张三",
+    )
+    assert mobile == "010-12345678"
+
+
+def test_wechat_script_path_uses_cli_scripts_directory():
+    """dev 态 ps1 与打包目录同源：一律指向 clients/association-client-cli/scripts/。"""
+    repo_root = Path(__file__).resolve().parents[3]
+    providers = ProjectAssociationProviders(repository_root=repo_root)
+
+    path = providers._wechat_script_path("wechat-souyisou.ps1")
+    assert path == (
+        repo_root / "clients" / "association-client-cli" / "scripts" / "wechat-souyisou.ps1"
+    )
+
+
+# ---- 第4步「手机优先，无手机用座机」编排测试 ----
+
+
+def _landline_enricher(collect_result, wenxin_phone, wechat_phone,
+                       *, wechat_calls=None, wechat_leader_name=None):
+    async def collect(_url, _headless, **kwargs):
+        return collect_result
+
+    async def fallback(_name):
+        return {
+            "secretary_general_name": "秘书长乙",
+            "member_director_name": "会员丙",
+            "office_director_name": "办公室丁",
+            "official_website": "https://association.example.cn/",
+        }
+
+    async def wenxin(_association, _name):
+        return wenxin_phone
+
+    async def wechat(_association, _person, role):
+        if wechat_calls is not None:
+            wechat_calls.append(role)
+        return wechat_phone
+
+    return AssociationBatchEnricher(
+        official_profile_collector=collect,
+        fallback_profile_provider=fallback,
+        wechat_mobile_provider=wechat,
+        wenxin_secretary_mobile_provider=wenxin,
+        wechat_leader_name_provider=wechat_leader_name,
+    )
+
+
+@pytest.mark.asyncio
+async def test_official_landline_with_wechat_mobile_prefers_mobile():
+    """官网只采到座机 + 微信查到手机 → 用手机，不落座机备选。"""
+    enricher = _landline_enricher(
+        {"secretary_general_name": "秘书长乙",
+         "secretary_general_mobile": "010-12345678"},
+        wenxin_phone=None,
+        wechat_phone="13900000000",
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] == "13900000000"
+    assert "wechat:秘书长" in row.sources
+    assert "landline:official:秘书长" not in row.sources
+
+
+@pytest.mark.asyncio
+async def test_official_landline_used_when_no_mobile_found_anywhere():
+    """官网座机 + 文心/微信均无手机 → 回填官网座机，不记 not_found。"""
+    async def collect(_url, _headless, **kwargs):
+        return {
+            "secretary_general_name": "秘书长乙",
+            "secretary_general_mobile": "010-12345678",
+            "member_director_name": "会员丙",
+            "member_director_mobile": "13911112222",
+            "office_director_name": "办公室丁",
+            "office_director_mobile": "13933334444",
+        }
+
+    async def fallback(_name):
+        return {"official_website": "https://association.example.cn/"}
+
+    async def wenxin(_association, _name):
+        return None
+
+    async def wechat(_association, _person, _role):
+        return None
+
+    enricher = AssociationBatchEnricher(
+        official_profile_collector=collect,
+        fallback_profile_provider=fallback,
+        wechat_mobile_provider=wechat,
+        wenxin_secretary_mobile_provider=wenxin,
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] == "010-12345678"
+    assert "landline:official:秘书长" in row.sources
+    assert "wechat:秘书长:not_found" not in row.errors
+    # 行状态不因「缺手机」降级：姓名与座机齐全且无错误 → complete
+    assert row.processing_status == "complete"
+
+
+@pytest.mark.asyncio
+async def test_wenxin_landline_with_wechat_landline_prefers_wechat():
+    """文心座机 + 微信座机 → 用微信座机（微信 > 文心）。"""
+    enricher = _landline_enricher(
+        {},
+        wenxin_phone="010-66666666",
+        wechat_phone="010-88888888",
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] == "010-88888888"
+    assert "landline:wechat:秘书长" in row.sources
+    assert "landline:wenxin:秘书长" not in row.sources
+
+
+@pytest.mark.asyncio
+async def test_wenxin_landline_used_when_wechat_finds_nothing():
+    """文心座机 + 微信无结果 → 用文心座机，不记 not_found。"""
+    enricher = _landline_enricher(
+        {},
+        wenxin_phone="010-66666666",
+        wechat_phone=None,
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] == "010-66666666"
+    assert "landline:wenxin:秘书长" in row.sources
+    assert "wechat:秘书长:not_found" not in row.errors
+
+
+@pytest.mark.asyncio
+async def test_official_mobile_still_skips_step_four():
+    """官网已采到手机号 → 第 4 步该角色直接跳过，不再微信/文心补查。"""
+    wechat_calls = []
+    wenxin_calls = []
+    enricher = _landline_enricher(
+        {"member_director_name": "会员丙",
+         "member_director_mobile": "13911112222"},
+        wenxin_phone=None,
+        wechat_phone="13900000000",
+    )
+    original_wechat = enricher._wechat_mobile
+
+    async def wechat(_association, _person, role):
+        wechat_calls.append(role)
+        return await original_wechat(_association, _person, role)
+
+    async def wenxin(_association, name):
+        wenxin_calls.append(name)
+        return None
+
+    enricher._wechat_mobile = wechat
+    enricher._wenxin_secretary_mobile = wenxin
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["member_director_mobile"] == "13911112222"
+    assert "会员部主任" not in wechat_calls
+    assert "会员丙" not in wenxin_calls
+
+
+@pytest.mark.asyncio
+async def test_non_secretary_official_landline_still_searches_wechat():
+    """非秘书长角色的官网座机 → 仍走微信找手机号。"""
+    wechat_calls = []
+    enricher = _landline_enricher(
+        {"member_director_name": "会员丙",
+         "member_director_mobile": "010-12345678"},
+        wenxin_phone=None,
+        wechat_phone="13900000000",
+        wechat_calls=wechat_calls,
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert "会员部主任" in wechat_calls
+    assert row.values["member_director_mobile"] == "13900000000"
+    assert "wechat:会员部主任" in row.sources
+
+
+@pytest.mark.asyncio
+async def test_no_phone_anywhere_records_wechat_not_found():
+    """微信与文心都无、也无官网座机 → 仍记 wechat:角色:not_found。"""
+    enricher = _landline_enricher({}, wenxin_phone=None, wechat_phone=None)
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] is None
+    assert "wechat:秘书长:not_found" in row.errors
+
+
+@pytest.mark.asyncio
+async def test_wechat_exception_recovered_landline_backfills_without_not_found():
+    """微信异常但恢复出座机 → 座机作为微信备选回填，错误码保留、不记 not_found。"""
+    from src.services.association_batch_enrichment import WechatRpaError
+
+    async def resolve(_name):
+        return "https://association.example.cn/"
+
+    async def collect(_url, _headless, **kwargs):
+        return {"secretary_general_name": "秘书长乙"}
+
+    async def fallback(_name):
+        return {}
+
+    async def wechat(_association, _person, _role):
+        raise WechatRpaError(
+            "CARD_LOCATE_FAILED",
+            stage="detail",
+            recovered_mobile="010-12345678",
+        )
+
+    enricher = AssociationBatchEnricher(
+        official_site_resolver=resolve,
+        official_profile_collector=collect,
+        fallback_profile_provider=fallback,
+        wechat_mobile_provider=wechat,
+    )
+    row = await enricher.enrich_one("测试协会")
+
+    assert row.values["secretary_general_mobile"] == "010-12345678"
+    assert "landline:wechat:秘书长" in row.sources
+    assert "wechat:秘书长:CARD_LOCATE_FAILED:detail" in row.errors
+    assert "wechat:秘书长:not_found" not in row.errors
+
+
+@pytest.mark.asyncio
+async def test_progress_redacts_landline_numbers():
+    """进度文本中的座机（含分机）被脱敏。"""
+    messages = []
+    enricher = _landline_enricher({}, wenxin_phone=None, wechat_phone=None)
+    enricher._progress_reporter = messages.append
+
+    await enricher.enrich_one("测试协会 010-12345678转801")
+
+    assert all("010-12345678" not in m for m in messages)
+    assert any("010-****5678" in m for m in messages)

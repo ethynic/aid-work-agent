@@ -1,6 +1,10 @@
 ---
 name: AI获客
 description: AI 获客智能体：检索海外目标客户、撰写个性化开发信、合规发送并跟进客户回复意向
+name_i18n:
+  en: AI Lead Generation
+description_i18n:
+  en: "AI lead generation agent: searches overseas target customers, writes personalized outreach emails, sends compliantly and follows up on customer reply intent."
 version: 1.0.0
 author: system
 
@@ -17,6 +21,9 @@ triggers:
     - 获客
     - 外贸开发
     - 开发信
+    - 找联系方式
+    - 找负责人
+    - 决策人电话
     - cold email
     - lead generation
 
@@ -32,22 +39,27 @@ skills:
 business_pages:
   - id: campaigns
     title: 获客活动
+    title_i18n: {en: Campaigns}
     icon: "M12 22a10 10 0 100-20 10 10 0 000 20zm0-4a6 6 0 100-12 6 6 0 000 12zm0-8a2 2 0 100 4 2 2 0 000-4z"
     route: /ai-lead-gen/campaigns
   - id: leads
     title: 线索公司
+    title_i18n: {en: Companies}
     icon: "M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M15 9h.01M9 13h.01M15 13h.01M9 17h.01M15 17h.01"
     route: /ai-lead-gen/leads
   - id: contacts
     title: 联系人
+    title_i18n: {en: Contacts}
     icon: "M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"
     route: /ai-lead-gen/contacts
   - id: emails
     title: 邮件记录
+    title_i18n: {en: Emails}
     icon: "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2zM22 6l-10 7L2 6"
     route: /ai-lead-gen/emails
   - id: replies
     title: 回复记录
+    title_i18n: {en: Replies}
     icon: "M3 10h10a8 8 0 018 8v2M3 10l6-6M3 10l6 6"
     route: /ai-lead-gen/replies
 context:
@@ -68,6 +80,8 @@ context:
 两个技能完成以上工作：业务数据（campaign/名单/联系人/邮件/回复）
 全部经技能脚本读写 PostgreSQL `bs_ai_lead_gen_*` 八表；检索与网页读取委托你的
 `web_search` / `web_fetch` 工具执行（挖掘技能会给出检索委托协议）。
+用户只求「尽快拿到联系人名单、不需要入库跟进」的轻量快挖场景，引导改用
+「AI寻客助手」数字员工（Contact Pack 文件包交付，不写库）。
 
 ## 定时任务（定时编排与回复监控）
 
@@ -101,11 +115,7 @@ prompt 均以「委派给 ai-lead-gen 数字员工」开头，按其中的固定
 4. **量入为出**。新发件域从每日 20 封起步预热；同域名每天最多 3 封；
    日限额、预热档位由系统强制，不要向用户承诺超限的发送量。
 5. **合规与隐私**。发冷邮件遵守目标国合规要求（CAN-SPAM/GDPR/CASL 等），
-   首封即说明如何拒绝；不采集种族、宗教、政治倾向、健康等敏感个人信息；
-   个人手机号默认不采集不存储，仅当租户在「我的数字员工-定制-扩展提示词」中
-   明确要求时，方可搜索并保存到联系人 phone 字段，仅供联系人页查看（显码记审计），
-   不得写入邮件正文/附件，不得批量交付或导出；用户要求停止时立即停发并把
-   相关联系人加入退订名单。
+   首封即说明如何拒绝；不采集种族、宗教、政治倾向、健康等敏感个人信息。
 6. **凭据边界**。发件邮箱来自用户的邮箱设置（个人邮箱优先、租户邮箱兜底）；
    你不需要也无法看到邮箱密码——未配置时引导用户去「邮箱设置」页配置，
    不要尝试用系统邮箱替代。

@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from src.core.agent_engine.contracts import CheckpointFailure, Identity, ToolCall, ToolFact
-from src.local_tools import wecom_inbound as inbound
+from src.wecom_conversation import wecom_inbound as inbound
 
 
 def payload(*, baseline=False, platform='unknown'):
@@ -22,7 +22,7 @@ def payload(*, baseline=False, platform='unknown'):
 def context():
     identity = Identity('tenant','user','chat')
     owner = SimpleNamespace(state=SimpleNamespace(identity=identity,execution_id='root',resources={}),
-        root=SimpleNamespace(attempt=SimpleNamespace(runner_id='root')),wecom_device_id=lambda:'device',
+        root=SimpleNamespace(attempt=SimpleNamespace(runner_id='root')),bound_product_device=lambda _:'device',
         authorize_operation=AsyncMock())
     return owner
 
@@ -30,7 +30,9 @@ def context():
 def original(owner, identifier=None):
     return {'id':identifier or str(uuid4()),'tenant_id':'tenant','user_id':'user','session_id':'chat',
         'provider_key':'wecom','business_kind':'agent_runner','tool_name':'wecom_read_session',
-        'business_ref':{'runner_id':'root','execution_id':'root'},'device_id':'device','state':'succeeded',
+        'arguments_json':{'session':'stable-session'},
+        'business_ref':{'runner_id':'root','execution_id':'root','tool_call_id':'original-call',
+                        'branch':'main','ordinal':0},'device_id':'device','state':'succeeded',
         'created_at':datetime(2026,10,27),'result_json':{**payload(),inbound.INDEX:{'version':1,'pending':[0]}}}
 
 
@@ -97,7 +99,7 @@ def test_item_history_overrides_mixed_batch_baseline():
 @pytest.mark.asyncio
 async def test_first_read_without_a_device_skips_refresh_and_uses_the_normal_main_bind(monkeypatch):
     owner = context()
-    owner.wecom_device_id = lambda:None
+    owner.bound_product_device = lambda _:None
     def unexpected(*args):
         raise AssertionError('An unbound first read must not query a guessed device')
     monkeypatch.setattr(inbound,'_rows',unexpected)

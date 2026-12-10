@@ -48,16 +48,6 @@ export type ResumeSource = 'boss' | 'manual'
 /** 匹配状态（简历-职位匹配）：matched 达标 / unmatched 接近或未关联 / rejected 不匹配 */
 export type MatchStatus = 'matched' | 'unmatched' | 'rejected'
 
-/**
- * 匹配状态中文标签（null/未知 → 未评分）。
- * 注意语义：unmatched 涵盖 50-69 分「接近」与未关联职位两种情况（设计 §3 阈值规则）。
- */
-export const MATCH_STATUS_LABELS: Record<string, string> = {
-  matched: '匹配',
-  unmatched: '接近',
-  rejected: '不匹配',
-}
-
 /** 简历图片（file_id 引用，展示走 /api/files/{file_id}） */
 export interface ResumeImage {
   file_id: string
@@ -411,28 +401,9 @@ export type CommChannel = 'boss' | 'wecom' | 'phone' | 'other'
 /** 邀约状态：pending待确认 / confirmed已确认 / done已到面 / noshow未到面 / cancelled已取消 */
 export type InvitationStatus = 'pending' | 'confirmed' | 'done' | 'noshow' | 'cancelled'
 
-/** 沟通方向中文标签（顺序即下拉顺序） */
-export const COMM_DIRECTIONS: Record<string, string> = {
-  out: '发出',
-  in: '收到',
-}
-
-/** 沟通渠道中文标签（顺序即下拉顺序） */
-export const COMM_CHANNELS: Record<string, string> = {
-  boss: 'BOSS 直聘',
-  wecom: '企业微信',
-  phone: '电话',
-  other: '其他',
-}
-
-/** 邀约状态中文标签（顺序即下拉顺序） */
-export const INVITATION_STATUSES: Record<string, string> = {
-  pending: '待确认',
-  confirmed: '已确认',
-  done: '已到面',
-  noshow: '未到面',
-  cancelled: '已取消',
-}
+// 展示标签口径（B13 清理）：MATCH_STATUS_LABELS / COMM_DIRECTIONS / COMM_CHANNELS /
+// INVITATION_STATUSES 已由组件层 recruiting.resume.* / recruiting.comm.* /
+// recruiting.invite.* locale key 取代，api 层不再维护中文标签映射
 
 /** 沟通记录（简历时间线，created_at DESC） */
 export interface CommLog {

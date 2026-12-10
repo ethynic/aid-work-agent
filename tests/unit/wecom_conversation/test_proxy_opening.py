@@ -7,20 +7,34 @@ import pytest
 
 from src.db.database import get_db_connection
 from src.local_tools import repository
-from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_opening, proxy_tasks
+from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_opening, proxy_settlement, proxy_tasks
 from src.wecom_conversation.service import ConversationServiceError
 from src.wecom_conversation.tables import init_tables
+
+from src.wecom_conversation.wecom_send_status import business_binding
+from src.wecom_conversation.operations import RECONCILE, SEND_TEXT
+from tests.fixtures.runtime_plugin_registry import signed_operation_capabilities
 
 from .test_proxy_tasks_service import ACCOUNT, USER, _baseline, _locator, _register
 
 
 @pytest.fixture
-def opening_task(db_ready, tenant_id, monkeypatch):
+def opening_task(db_ready, tenant_id, monkeypatch, tmp_path):
     device_id = str(uuid4())
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute('INSERT INTO local_tool_devices (id,tenant_id,user_id,token_hash) VALUES (%s,%s,%s,%s)',
                        (device_id, tenant_id, USER, device_id))
+        conn.commit()
+    from psycopg2.extras import Json
+    from src.config.settings import settings
+    trust, capabilities = signed_operation_capabilities(tmp_path, device_id, {
+        'wecom_message_send': SEND_TEXT, 'wecom_send_status': RECONCILE}, read_only=(RECONCILE,))
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('UPDATE local_tool_devices SET capabilities_json=%s WHERE id=%s',
+                       (Json(capabilities), device_id))
         conn.commit()
     targets = [_locator(1), _locator(2)]
     for locator in targets:
@@ -43,8 +57,12 @@ def _targets(key, task):
 
 
 def _claim(key):
-    row = repository.claim_next(key[1], key[0], 'test-token', 60, provider_keys=['wecom'])
-    return row
+    with get_db_connection() as connection:
+        cursor = connection.cursor()
+        cursor.execute('SELECT capabilities_json FROM local_tool_devices WHERE id=%s', (key[1],))
+        digests = cursor.fetchone()['capabilities_json']['plugin_manifest_digests']
+    return repository.claim_next(key[1], key[0], 'test-token', 60, provider_keys=['wecom'],
+                                 plugin_manifest_digests=digests)
 
 
 def _result(key, row, *, success=False, code=None, effect='none', data=None):
@@ -88,7 +106,7 @@ async def test_failed_start_then_one_shot_serial_send_and_restart(opening_task):
     first = _claim(key)
     assert first['tool_name'] == 'wecom_message_send'
     assert first['arguments_json'] == {'session': locators[0], 'text': task['opening_message']}
-    assert first['business_ref'] == {'version': 1, 'task_id': task['id'],
+    assert business_binding(first) == {'version': 1, 'task_id': task['id'],
                                      'target_id': _targets(key, task)[0]['id']}
     await proxy_dispatcher.run_tick(key)
     assert _claim(key) is None  # The first invocation still owns the device turn.
@@ -102,6 +120,16 @@ async def test_failed_start_then_one_shot_serial_send_and_restart(opening_task):
             data={'verification': 'local-record', 'session': locators[1]})
     await proxy_dispatcher.run_tick(key)
     assert not proxy_monitor._group_runner_busy(*key)
+    first_target = _targets(key, task)[0]
+    item = {**first_target, 'target_id': first_target['id'], 'device_id': key[1], 'wecom_account_id': key[2]}
+    assert not await proxy_settlement.reconcile_target(item, {'id': key[1]},
+        [{'self_user_id': key[2], 'source_generation': first_target['source_generation'], 'sessions': []}])
+    await proxy_dispatcher.run_tick(key)
+    retry = _claim(key)
+    assert retry['id'] != first['id'] and retry['arguments_json'] == first['arguments_json']
+    repository.mark_started(retry['id'], key[0], 'test-token')
+    _result(key, retry, code='TARGET_NOT_FOUND')
+    await proxy_dispatcher.run_tick(key)
     records = _targets(key, task)
     assert [(row['opening_send_status'], row['opening_send_error']) for row in records] == [
         ('failed', 'TARGET_NOT_FOUND'), ('succeeded', None)]
@@ -227,3 +255,54 @@ async def test_unknown_sends_are_never_replayed_and_reconcile_original_after_nex
     assert _claim(key) is None
     assert _targets(key, task)[0]['opening_send_status'] == 'succeeded'
     assert repository.get_invocation(first['id'], key[0])['state'] == 'unknown'
+
+
+@pytest.mark.parametrize('has_outbound,expected', [(True, 'succeeded'), (False, 'pending')])
+@pytest.mark.asyncio
+async def test_next_read_finishes_one_shot_opening_after_lost_receipt(opening_task, has_outbound, expected):
+    key, task, locators = opening_task
+    _start(key, task, locators)
+    first_target = _targets(key, task)[0]
+    item = {**first_target, 'target_id': first_target['id'], 'device_id': key[1], 'wecom_account_id': key[2]}
+    await proxy_dispatcher.run_tick(key)
+    original = _claim(key)
+    repository.mark_started(original['id'], key[0], 'test-token')
+    page = {'self_user_id': key[2], 'source_generation': first_target['source_generation'],
+            'has_more': False, 'sessions': []}
+    assert not await proxy_settlement.reconcile_target(item, {'id': key[1]}, [page])
+    assert _targets(key, task)[0]['opening_send_status'] == 'sending'  # The original still owns this session.
+    _result(key, original, code='EXECUTION_UNKNOWN', effect='unknown')
+    await proxy_dispatcher.run_tick(key)
+    assert _targets(key, task)[0]['opening_send_status'] == 'unknown'
+    if has_outbound:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''SELECT floor(extract(epoch FROM started_at::timestamptz))::bigint AS sent_at
+                               FROM local_tool_invocations WHERE id=%s''', (original['id'],))
+            sent_at = cursor.fetchone()['sent_at']
+        page['sessions'] = [{'session': locators[0], 'messages': [{'msg_id': 200, 'side': 'self',
+            'sender_id': key[2], 'parse_trusted': True, 'kind': 'text',
+            'text': task['opening_message'], 'send_time': sent_at}]}]
+    assert await proxy_settlement.reconcile_target(item, {'id': key[1]}, [page]) is has_outbound
+    assert _targets(key, task)[0]['opening_send_status'] == expected
+    assert _targets(key, task)[0]['opening_send_invocation_id'] == original['id']
+    assert repository.get_invocation(original['id'], key[0])['state'] == 'unknown'
+    next_send = _claim(key)
+    assert next_send['arguments_json']['session'] == locators[1]
+    repository.mark_started(next_send['id'], key[0], 'test-token')
+    _result(key, next_send, success=True, effect='applied',
+            data={'verification': 'local-record', 'session': locators[1]})
+    await proxy_dispatcher.run_tick(key)
+    retried = _claim(key)
+    if has_outbound:
+        assert retried is None
+    else:
+        assert retried['id'] != original['id'] and retried['arguments_json'] == original['arguments_json']
+        repository.mark_started(retried['id'], key[0], 'test-token')
+        _result(key, retried, code='EXECUTION_UNKNOWN', effect='unknown')
+        await proxy_dispatcher.run_tick(key)
+        assert await proxy_settlement.reconcile_target(item, {'id': key[1]}, [page])
+        target = _targets(key, task)[0]
+        assert target['opening_send_retry_count'] == 1 and target['opening_send_status'] == 'failed'
+        await proxy_dispatcher.run_tick(key)
+        assert _claim(key) is None

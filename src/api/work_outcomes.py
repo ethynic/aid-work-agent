@@ -100,7 +100,7 @@ async def list_work_outcomes(
     subagent_id: Optional[str] = Query(None, description="按子智能体筛选"),
     outcome_type: Optional[str] = Query(None, description="file / action / decision / other"),
     source: Optional[str] = Query(None, description="cp_realtime / scheduled_review / manual"),
-    channel: Optional[str] = Query(None, description="web / wecom / dingtalk / feishu / wecom_kf"),
+    channel: Optional[str] = Query(None, description="web / wecom / dingtalk / feishu / wecom_kf / web_c"),
     start_date: Optional[str] = Query(None, description="开始日期 YYYY-MM-DD（含）"),
     end_date: Optional[str] = Query(None, description="结束日期 YYYY-MM-DD（含）"),
     keyword: Optional[str] = Query(None, description="摘要关键词（ILIKE）"),

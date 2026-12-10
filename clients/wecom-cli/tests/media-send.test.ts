@@ -15,6 +15,7 @@ import { locateDataDir } from '../src/platform/localdb/datadir.js'
 import type { CurrentAccount } from '../src/platform/localdb/identity.js'
 import { writeLocalState } from '../src/platform/localdb/matrix.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
+import { captureSnapshot } from '../src/platform/localdb/snapshot.js'
 import type { RunPowerShellDriverFn, PowerShellScriptOptions } from '../src/platform/powershell.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -70,26 +71,33 @@ function withRows(deps: LocaldbReadDeps, rows: Record<string, unknown>[] | 'erro
 }
 
 async function execute(kind: 'image' | 'file', rows: Record<string, unknown>[] | 'error',
-  driverError?: Error, switchAccount = false, abortDuringPoll = false) {
+  options: { driverError?: Error; switchAccount?: boolean; abortDuringPoll?: boolean; firstSnapshotRace?: boolean } = {}) {
   const f = await fixture()
   let probes = 0
   const controller = new AbortController()
   let reads = 0
+  let capturesAfterEnter = 0
+  const calls: PowerShellScriptOptions[] = []
   const local = withRows({ ...f.deps, probeAccountFn: async () => {
     probes++
-    return switchAccount && probes >= 2 ? { ...f.current, account: 'other' } : f.current
-  } }, rows, abortDuringPoll ? () => {
+    return options.switchAccount && probes >= 2 ? { ...f.current, account: 'other' } : f.current
+  }, ...(options.firstSnapshotRace ? { captureFn: async (db, wal, dir) => {
+    if (calls.length > 0 && ++capturesAfterEnter <= 3) {
+      return { ok: false, reason: 'wal-shrunk', detail: 'synthetic checkpoint', concurrentChange: true } as const
+    }
+    return captureSnapshot(db, wal, dir)
+  } } : {}) }, rows, options.abortDuringPoll ? () => {
     if (++reads === 1) setTimeout(() => controller.abort(), 50)
   } : undefined)
-  const calls: PowerShellScriptOptions[] = []
   const driver = (async (opts: PowerShellScriptOptions) => {
     calls.push(opts)
-    if (driverError) throw driverError
+    if (options.driverError) throw options.driverError
     return { sent: true, verified: false, title: 'Peer', input_point: { x: 760, y: 1245, source: 'cache' } }
   }) as RunPowerShellDriverFn
   const common = { localdb: local, runDriverFn: driver, artifactDirFn: () => f.artifacts,
     verifyRefFn: () => ({ name: 'Peer', type: 'contact' as const, subtitle: '', account: SELF }),
-    receiptCrypto: crypto, localdbVerifyPoll: { attempts: abortDuringPoll ? 2 : 1, delayMs: abortDuringPoll ? 1000 : 0 } }
+    receiptCrypto: crypto, localdbVerifyPoll: { attempts: options.abortDuringPoll || options.firstSnapshotRace ? 2 : 1,
+      delayMs: options.abortDuringPoll ? 1000 : 0 } }
   const op = kind === 'image' ? createWecomSendImageOperation(common) : createWecomSendFileOperation(common)
   const result = await op.execute({ target_ref: 'synthetic-ref', [kind === 'image' ? 'image_path' : 'file_path']:
     kind === 'image' ? f.image : f.file }, { signal: controller.signal, progress: () => {} })
@@ -145,8 +153,17 @@ for (const [kind, rows] of [
   })
 }
 
+test('首轮快照发生 WAL 竞争，媒体仅续查并在下一轮确认唯一同名文件', async () => {
+  const x = await execute('file', [mediaRow('file')], { firstSnapshotRace: true })
+  try {
+    assert.equal(x.calls.length, 1, 'verification must not re-dispatch the send driver')
+    assert.equal(x.result.code, 'OK')
+    assert.equal(x.result.data.verification, 'local-record')
+  } finally { x.f.close() }
+})
+
 test('Enter 阶段超时留下 unknown receipt，不自动重发', async () => {
-  const x = await execute('image', [], new CodedOperationError('RESULT_TIMEOUT', 'synthetic timeout'))
+  const x = await execute('image', [], { driverError: new CodedOperationError('RESULT_TIMEOUT', 'synthetic timeout') })
   try {
     assert.equal(x.result.code, 'EXECUTION_UNKNOWN')
     assert.equal(x.result.effect, 'unknown')
@@ -156,7 +173,7 @@ test('Enter 阶段超时留下 unknown receipt，不自动重发', async () => {
 })
 
 test('Enter 已投递后第二轮等待期间取消仍是 unknown 且保留 receipt，只读恢复不重发', async () => {
-  const x = await execute('image', [], undefined, false, true)
+  const x = await execute('image', [], { abortDuringPoll: true })
   try {
     assert.equal(x.result.code, 'EXECUTION_UNKNOWN')
     assert.equal(x.result.effect, 'unknown')
@@ -169,7 +186,7 @@ test('Enter 已投递后第二轮等待期间取消仍是 unknown 且保留 rece
 })
 
 test('账号在发送驱动前切换，零 UI 派发且不保留可确认凭据', async () => {
-  const x = await execute('file', [], undefined, true)
+  const x = await execute('file', [], { switchAccount: true })
   try { assert.equal(x.result.code, 'TARGET_REF_STALE'); assert.equal(x.result.effect, 'none'); assert.equal(x.calls.length, 0) }
   finally { x.f.close() }
 })

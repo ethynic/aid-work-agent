@@ -9,12 +9,13 @@ import { DEFAULT_DRIVER_TIMEOUT_MS, runPowerShellDriver, type RunPowerShellDrive
 import { artifactDir } from '../platform/environment.js'
 import { createTargetRef, verifyTargetRef, type CreateTargetRefFn, type VerifyTargetRefFn } from '../platform/targetRef.js'
 import { resolveTargetByName, sanitizeTiming, validateTargetSelector, type ResolvedByNameTarget } from './navigate.js'
-import { withSendSnapshot, verifySendReceipt, type MediaSendReceipt, type SendBaseline } from '../platform/localdb/sendVerification.js'
+import { canUsePlainWechatTitle, withSendSnapshot, verifySendReceipt, type MediaSendReceipt, type SendBaseline } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
 import { resolveFocusConversation } from '../platform/localdb/unread.js'
+import { hasExternalWechatHint } from '../platform/localdb/contactScope.js'
 import { parseConversationRows } from '../platform/localdb/watch.js'
-import { hash } from '../platform/localdb/access.js'
+import { hash, TransientSnapshotCaptureError } from '../platform/localdb/access.js'
 import type { LocaldbReadDeps } from '../platform/localdb/readSession.js'
 import type { DirectoryArgs } from './sessionDirectory.js'
 import { mapExecutorError } from './errorMapping.js'
@@ -92,20 +93,30 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
           args.target_name, '', { notSentNote: `未发送${label}` })
         const target = verifyRef(resolved?.target_ref ?? args.target_ref!)
         if (!target.account) throw new CodedOperationError('TARGET_REF_STALE', '旧目标句柄缺少账号绑定，请重新 search', 'none')
+        const requestedName = args.target_name?.trim() ?? ''
+        const markedName = hasExternalWechatHint(requestedName)
+        if (markedName && target.type !== 'contact')
+          throw new CodedOperationError('TARGET_NOT_FOUND', '微信联系人名称命中非联系人，未发送', 'none')
+        const expectedName = markedName ? requestedName : target.name
         const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
         if (current.account !== target.account) throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新 search', 'none')
         let selfName = ''
         let plan: SendBaseline | undefined
+        let allowPlainWechatTitle = false
         await withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId) => {
           const meta = await query(['--task', 'context', '--account', current.account])
           if (meta.self_user_id !== current.account || typeof meta.self_name !== 'string' || !meta.self_name.trim() ||
               !Number.isSafeInteger(meta.schema_version)) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
           selfName = meta.self_name
           // Full-name global resolution prevents a contact/group same-name default-result mismatch.
-          const globalId = await resolveFocusConversation(query, target.name, current.account, undefined, target.subtitle)
-          const typedId = await resolveFocusConversation(query, target.name, current.account,
+          const globalId = await resolveFocusConversation(query, expectedName, current.account, undefined, target.subtitle,
+            target.type === 'group' ? 'literal' : 'default')
+          const typedId = await resolveFocusConversation(query, expectedName, current.account,
             target.type === 'group' ? 'group' : target.type === 'contact' ? 'contact' : undefined, target.subtitle)
           if (globalId !== typedId) throw new CodedOperationError('TARGET_AMBIGUOUS', '本地库目标身份不唯一，未发送')
+          if (hasExternalWechatHint(expectedName, target.type, target.subtitle)) {
+            allowPlainWechatTitle = await canUsePlainWechatTitle(query, expectedName, current.account, typedId)
+          }
           const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
             .find(c => c.conversation_id === globalId)
           const baseline = row?.last_message_id ?? 0
@@ -134,9 +145,10 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
           if (live.account !== target.account) throw new CodedOperationError('TARGET_REF_STALE', '发送前账号已切换，未发送', 'none')
           driverStarted = true
           data = await runDriver({ script: DRIVER[kind], args: [
-            '-TargetName', target.name, '-Subtitle', target.subtitle, '-Section', target.type,
+            '-TargetName', expectedName, '-Subtitle', target.subtitle, '-Section', target.type,
             kind === 'image' ? '-ImagePath' : '-FilePath', path,
             '-SelfName', selfName, '-ArtifactDir', dir,
+            ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
           ], signal: opCtx.signal })
           if (data.sent !== true) throw new CodedOperationError('EXECUTION_UNKNOWN', '驱动未确认 Enter 投递，结果未知', 'unknown')
         } catch (err) {
@@ -159,8 +171,12 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
           try {
             if (attempt) await delay(deps.localdbVerifyPoll?.delayMs ?? 1000, opCtx.signal)
             check = await verifySendReceipt(receipt, opCtx, local)
+            failure = ''
             if (check.status === 'confirmed') break
-          } catch (err) { failure = mapExecutorError(err).code; break }
+          } catch (err) {
+            failure = mapExecutorError(err).code
+            if (!(err instanceof TransientSnapshotCaptureError)) break
+          }
         }
         const baseData = {
           receipt_id: receiptId, target: target.name, title: data.title, navigated: true,

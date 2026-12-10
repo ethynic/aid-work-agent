@@ -108,6 +108,10 @@ class NotificationService:
             }
             color = urgency_colors.get(message.urgency, "#666666")
 
+            # 固定标签走 i18n（i18n 设计 §5.1 L5）：HTTP 链路调用，locale
+            # 缺省经 get_locale() 读取（LanguageMiddleware 写入）
+            from src.core.i18n import t
+
             html_body = f"""
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
                 <div style="background: {color}; color: white; padding: 12px 20px; border-radius: 4px 4px 0 0;">
@@ -117,8 +121,8 @@ class NotificationService:
                     <p>{message.content}</p>
                     <hr style="border: none; border-top: 1px solid #eee; margin: 15px 0;">
                     <p style="color: #999; font-size: 12px;">
-                        紧急程度: {message.urgency.upper()}
-                        {" | 关联ID: " + message.metadata.get("complaint_id", "") if message.metadata.get("complaint_id") else ""}
+                        {t('notifications.service.urgency_label')}: {message.urgency.upper()}
+                        {" | " + t('notifications.service.related_id') + ": " + message.metadata.get("complaint_id", "") if message.metadata.get("complaint_id") else ""}
                     </p>
                 </div>
             </div>

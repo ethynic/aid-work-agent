@@ -1,7 +1,7 @@
 """Trace 展示语义的集中兼容判定。"""
 
 PERSISTED_CHANNEL_SOURCES = frozenset({
-    "wecom", "wecom_kf", "dingtalk", "feishu",
+    "wecom", "wecom_kf", "dingtalk", "feishu", "web_c",
 })
 
 
@@ -13,7 +13,8 @@ def is_interrupted_trace(trace: dict) -> bool:
         return False
     if trace.get("subagent_id"):
         return False
-    if trace.get("status") not in {"completed", "cancelled"}:
+    # superseded（被新消息取代，2026-11-26）与 cancelled 同类：渠道轮次展示语义一致
+    if trace.get("status") not in {"completed", "cancelled", "superseded"}:
         return False
     if trace.get("error_message") or trace.get("output"):
         return False

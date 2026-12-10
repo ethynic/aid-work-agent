@@ -5,8 +5,9 @@ import asyncio
 from loguru import logger
 
 from src.db.database import get_db_connection
+from .operations import PROVIDER, READ_MANY, RECONCILE, SEND_TEXT, parallel_monitor_in_tx
 from src.local_tools import repository
-from src.local_tools.wecom_send_status import SendStatusScopeError
+from src.wecom_conversation.wecom_send_status import SendStatusScopeError
 
 from . import proxy_tasks, scheduled_delivery as delivery, scheduled_sends as schedules
 
@@ -83,11 +84,16 @@ def _bind_head(group, execution_id):
         repository.lock_operation_admission(cursor, tenant_id)
         if not repository.lock_active_device(cursor, tenant_id, device_id):
             return False
-        repository.assert_device_stop_available(cursor, tenant_id, device_id)
+        parallel_monitor = parallel_monitor_in_tx(cursor, tenant_id, device_id)
+        parallel_tool = parallel_monitor.tool_name if parallel_monitor is not None else None
+        repository.assert_device_stop_available(cursor, tenant_id, device_id,
+            concurrent_read=(PROVIDER, parallel_tool, 'wecom_proxy_monitor_read') if parallel_tool else None)
         cursor.execute('''SELECT 1 FROM local_tool_invocations WHERE tenant_id=%s AND device_id=%s
                             AND business_kind='wecom_proxy_monitor_read' AND state='queued'
+                            AND (%s IS NULL OR (provider_key=%s AND tool_name=%s
+                                AND business_ref->>'parallel'='true') IS NOT TRUE)
                             AND deadline_at>=clock_timestamp() LIMIT 1''',
-                       (tenant_id, device_id))
+                       (tenant_id, device_id, parallel_tool, PROVIDER, parallel_tool))
         if cursor.fetchone():
             return False
         row = delivery._locked_execution(cursor, tenant_id, execution_id)
@@ -147,7 +153,7 @@ async def run_tick(group, *, runner_busy):
         return pending
     if head:
         device, error = await proxy_api._task_device(head['tenant_id'], head['user_id'], head['device_id'],
-                                                     (delivery.SEND_TOOL, 'wecom_read_sessions'))
+                                                     (SEND_TEXT, READ_MANY))
         if error is None:
             account, error = await proxy_api._identity_probe(head['tenant_id'], head['user_id'], device, head['session'])
             if error is None and account == head['account']:
@@ -158,7 +164,7 @@ async def run_tick(group, *, runner_busy):
         return True
     candidates = await asyncio.to_thread(_reconcile_candidates, group, held_only=pending)
     for row in candidates:
-        _, error = await proxy_api._task_device(row['tenant_id'], row['user_id'], row['device_id'], (delivery.READ_TOOL,))
+        _, error = await proxy_api._task_device(row['tenant_id'], row['user_id'], row['device_id'], (RECONCILE,))
         if error is None:
             try:
                 await asyncio.to_thread(_bind_reconciliation, row)

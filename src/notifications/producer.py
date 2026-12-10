@@ -83,15 +83,13 @@ def _runner_duration_seconds(runner):
 def _should_notify_terminal(runner, config):
     """runner 终态通知触发判定（wecom-app-task-notification-design §4.2）：
 
-    web 渠道用户自有会话才发布；时长阈值仅作用于 source=chat 的手动任务
-    （避免快问快答被推送），scheduled 定时任务通过归属过滤后照常发布，
-    不受时长门禁。平台告警 runner.long_running（publish_platform_runner_alert_in_tx）
-    不经过本判定。"""
+    Web 用户自有任务才发布。时长阈值仅作用于手动聊天任务成功，
+    失败和定时任务通过归属过滤后直接发布。"""
     if not _user_owned_web_runner(runner):
         return False
     if runner['source'] != 'chat':
         return True
-    if _local_recovery_summary(runner):
+    if runner.get('status') == 'failed':
         return True
     return _runner_duration_seconds(runner) >= config.wecom_task_min_seconds
 
@@ -200,8 +198,7 @@ def publish_runner_terminal_in_tx(cursor, runner, config=None):
     if config is None:
         from src.config.settings import settings
         config = settings.notifications
-    # 触发判定（设计 §4.2）：web 渠道会话过滤 + 手动任务（chat）时长 ≥ 阈值，
-    # 均在发布前判定；不满足直接返回，短任务连 notification_messages 行都不写。
+    # Web 用户自有任务失败立即发布，手动聊天任务成功仍需达到时长阈值。
     if runner['status'] not in ('completed', 'failed') or not _should_notify_terminal(runner, config):
         return
     subject = Subject(runner['user_id'], runner['tenant_id'])
@@ -310,7 +307,7 @@ def publish_runner_waiting_in_tx(cursor, runner, config=None):
 
 # 确需用户动作的等待类型（设计 §8.1：设备确认/人工辅助/登录；远程结果与
 # 子执行等待是系统自行推进的正常状态，不通知防噪声——按下钻叶子实际类型判断）。
-NEEDS_ACTION_WAIT_KINDS = {'verification', 'human_assistance'}
+NEEDS_ACTION_WAIT_KINDS = {'verification'}
 
 
 def _needs_action_leaf(waiting):
@@ -328,14 +325,13 @@ def _needs_action_leaf(waiting):
 
 _ACTION_LABELS = {
     'verification': '需要在设备上确认操作结果',
-    'human_assistance': '需要人工处理（如登录或页面确认）',
 }
 
 
 def publish_runner_needs_action_in_tx(cursor, runner, config=None):
     """scheduled 非提问类等待停车通知（Phase 3，设计 §8.1）。
 
-    仅确需用户动作的等待（verification/human_assistance）生产；event_key 按
+    仅确需用户动作的等待（verification）生产；event_key 按
     (runner, wait 标识) 幂等——同一次停车的重复 park 不重复通知，恢复后再次
     停车产生新通知。"""
     if config is None:

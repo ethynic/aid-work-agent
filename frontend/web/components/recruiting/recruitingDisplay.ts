@@ -5,17 +5,18 @@
  * 详情页路径拼法在拆分后的列表页与详情页之间保持一致。
  */
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
-import { MATCH_STATUS_LABELS, type ResumeListItem } from '@/api/recruitingOperator'
+import i18n from '@/i18n'
+import type { ResumeListItem } from '@/api/recruitingOperator'
 
 // ============== 状态徽标 ==============
 
-/** 状态中文标签（顺序即下拉顺序） */
-export const STATUS_LABELS: Record<string, string> = {
-  new: '新简历',
-  viewed: '已查看',
-  shortlisted: '有意向',
-  interviewed: '已约面',
-  rejected: '不合适',
+/** 简历状态键（顺序即下拉顺序）；文案经 statusLabel 走 i18n（recruiting.resume.status.*） */
+export const STATUS_KEYS: readonly string[] = ['new', 'viewed', 'shortlisted', 'interviewed', 'rejected']
+
+/** 状态标签（未知值原样返回，业务数据不翻译） */
+export function statusLabel(status?: string | null): string {
+  const key = String(status || '')
+  return (STATUS_KEYS as readonly string[]).includes(key) ? i18n.global.t(`recruiting.resume.status.${key}`) : key
 }
 
 export function statusIntent(status?: string): 'info' | 'neutral' | 'success' | 'warning' | 'danger' {
@@ -29,9 +30,11 @@ export function statusIntent(status?: string): 'info' | 'neutral' | 'success' | 
   return map[status || ''] || 'neutral'
 }
 
+/** 来源标签（未知值原样返回） */
 export function sourceLabel(source?: string): string {
-  const map: Record<string, string> = { boss: 'CLI 入库', manual: '页面补录' }
-  return map[source || ''] || source || '-'
+  const keyMap: Record<string, string> = { boss: 'recruiting.resume.source.boss', manual: 'recruiting.resume.source.manual' }
+  const key = keyMap[source || '']
+  return key ? i18n.global.t(key) : source || '-'
 }
 
 // 匹配度徽标（简历-职位匹配 Phase 5）：matched 绿（分数+✓）/ unmatched 黄（分数，含 50-69 接近）/
@@ -46,8 +49,11 @@ export function matchIntent(status?: string | null): 'success' | 'warning' | 'ne
 }
 
 export function matchText(row: Pick<ResumeListItem, 'match_score' | 'match_status'>): string {
-  if (!row.match_status) return '未评分'
-  if (row.match_score == null) return MATCH_STATUS_LABELS[row.match_status] || row.match_status
+  if (!row.match_status) return i18n.global.t('recruiting.resume.match.notScored')
+  if (row.match_score == null) {
+    const key = `recruiting.resume.match.${row.match_status}`
+    return i18n.global.te(key) ? i18n.global.t(key) : row.match_status
+  }
   return row.match_status === 'matched' ? `${row.match_score} ✓` : String(row.match_score)
 }
 

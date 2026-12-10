@@ -13,19 +13,18 @@
 #       ④ 有效前缀内统计提交帧（帧头 bytes[4:8] dbsize>0）。
 #       → {ok, total_frames, valid_prefix_frames, commit_frames, stale_tail_frames,
 #          wal_magic_ok, page_size, detail}
-#   decrypt <db快照路径> <wal快照路径|-> <输出目录>
+#   decrypt <db快照路径> <wal快照路径|-> <输出目录> [--runtime]
 #       先内联执行 snapshot-verify 语义（不可信 → {ok:false,error:'SNAPSHOT_UNSTABLE'}，【不产生
 #       任何输出文件】——失败场景不返回半解密结果，§3.3 步骤 8）；再逐页解密主库（页 1 校验 =
 #       密钥先知快速失败）→ 按「有效前缀 + 提交边界」重建明文 WAL：帧页按帧头 pgno 解密，明文
 #       校验和【重算】（原校验和是对密文的；实验 decrypt_wxaes128.decrypt_wal 不重算的逻辑不可
-#       照搬，正确算法参考 decrypt_full）；最后 sqlite3 PRAGMA integrity_check 验收（可写打开让
-#       WAL 回放，只读打开会跳过 WAL——decrypt_full 注释）。密钥从 stdin 读 hex（评审定稿：
-#       不进 argv/日志/JSON 输出）。
+#       照搬，正确算法参考 decrypt_full）；默认用 SQLite PRAGMA integrity_check 验收。
+#       --runtime 可写打开临时库验证 schema 可读，并显式确认全部已提交 WAL 帧已回填。
+#       密钥从 stdin 读 hex（评审定稿：不进 argv/日志/JSON 输出）。
 #       → {ok, pages, wal_frames, stale_tail_frames, integrity, out_db, out_wal?}
 #       wal_frames = 有效前缀内、最后一个提交帧边界内的帧数（实际重建写入数）；有效前缀内提交
 #       边界之后未提交的帧不入库（snapshot-verify 的 valid/commit 计数可看出该差值）。
-#       integrity_check 的可写连接关闭时 checkpoint：回放内容落库、-wal 被消费删除，成功后
-#       out_db 自包含——out_wal 仅在文件仍存在时才出现在输出（实践中通常已被消费）。
+#       可写连接关闭时回填剩余 WAL，out_wal 仅在文件仍存在时报告。--runtime 不返回 integrity。
 #   keyscan --pids <pid[,pid…]> --db <页1源库副本> [--max-region-bytes N] [--aligned-first|--full]
 #       C6 内存密钥提取（Windows-only，只读观察：OpenProcess(PROCESS_VM_READ|QUERY_INFORMATION)
 #       + ReadProcessMemory，无注入/无写/无提权）。从 --db 读页 1 构造验证先知（对齐实验
@@ -130,6 +129,7 @@ import sqlite3
 import struct
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 SALT = bytes([0x73, 0x41, 0x6C, 0x54])  # "sAlT"（页密钥派生 MD5 输入盐）
@@ -342,8 +342,8 @@ def cmd_snapshot_verify(wal_path):
 
 # ---------- decrypt 模式（先验证后解密，不产生半解密产物） ----------
 
-def cmd_decrypt(db_path, wal_path, outdir, mkey):
-    """§3.3 步骤 4-8：内联验证 → 整库解密 → 有效前缀+提交边界重建明文 WAL → integrity 验收。"""
+def cmd_decrypt(db_path, wal_path, outdir, mkey, *, runtime=False):
+    """§3.3：内联验证 → 整库解密 → 重建已提交的明文 WAL → SQLite 验收。"""
     # ① WAL 内联验证（不可信 → 不产生任何输出文件）
     raw_wal = None
     vr = None
@@ -411,7 +411,7 @@ def cmd_decrypt(db_path, wal_path, outdir, mkey):
         stale_tail = vr['stale_tail_frames']
         plain_wal = bytes(out)  # 无提交帧时为仅头 WAL（SQLite 视为空），仍与主库配对
 
-    # ④ 写明文库 + integrity_check（可写打开让 WAL 回放；只读 URI 会跳过 WAL）。
+    # ④ 在可写临时库上回放 WAL，按调用模式选择检查深度。
     # out_wal 命名必须是 <out_db>-wal：SQLite 按 '<库路径>-wal' 定位 WAL，命名错会静默跳过回放。
     os.makedirs(outdir, exist_ok=True)
     out_db = os.path.join(outdir, _out_base(db_path) + '.db')
@@ -421,32 +421,31 @@ def cmd_decrypt(db_path, wal_path, outdir, mkey):
         out_wal_path = out_db + '-wal'
         with open(out_wal_path, 'wb') as f:
             f.write(plain_wal)
-    integrity = 'unknown'
+    payload = {'ok': True, 'pages': pages, 'wal_frames': wal_frames,
+               'stale_tail_frames': stale_tail, 'out_db': out_db}
     try:
         conn = sqlite3.connect(out_db)
         try:
-            rows = conn.execute('PRAGMA integrity_check').fetchall()
-            integrity = ';'.join(str(r[0]) for r in rows) if rows else 'unknown'
+            if runtime:
+                conn.execute('SELECT name FROM sqlite_schema LIMIT 1').fetchall()
+                if wal_frames:
+                    checkpoint = conn.execute('PRAGMA main.wal_checkpoint(FULL)').fetchone()
+                    # SQLite 可正常打开主库但忽略 WAL；必须确认已提交帧全部回填。
+                    if checkpoint != (0, wal_frames, wal_frames):
+                        raise sqlite3.OperationalError('SQLite 未回填全部已提交 WAL 帧')
+            else:
+                rows = conn.execute('PRAGMA integrity_check').fetchall()
+                payload['integrity'] = ';'.join(str(r[0]) for r in rows) if rows else 'unknown'
         finally:
             conn.close()
     except sqlite3.Error as e:
-        integrity = 'sqlite3 error: %s' % e
-    # integrity_check 的可写连接关闭时会对 WAL checkpoint（回放内容落库、-wal 被消费删除），
-    # 成功后 out_db 自包含；out_wal 仅在文件仍存在时报告（实践中通常已被 checkpoint 消费）。
-    if out_wal_path is not None and not os.path.exists(out_wal_path):
-        out_wal_path = None
-    ok = integrity == 'ok'
-    payload = {
-        'ok': ok,
-        'pages': pages,
-        'wal_frames': wal_frames,
-        'stale_tail_frames': stale_tail,
-        'integrity': integrity,
-        'out_db': out_db,
-    }
-    if out_wal_path is not None:
+        if runtime:
+            return {'ok': False, 'error': 'DB_UNREADABLE', 'stage': 'sqlite', 'detail': str(e)}
+        payload['integrity'] = 'sqlite3 error: %s' % e
+    if out_wal_path is not None and os.path.exists(out_wal_path):
         payload['out_wal'] = out_wal_path
-    if not ok:
+    if not runtime and payload['integrity'] != 'ok':
+        payload['ok'] = False
         payload['error'] = 'INTEGRITY_FAILED'
     return payload
 
@@ -710,8 +709,14 @@ def _read_varint(b, i):
 
 
 def _is_printable_text(s):
-    """可打印判定（对齐实验 parse_messages：可见字符 + 换行/回车/制表放行；空串不算文本）。"""
+    """二进制回退和旧游标锚点使用原可打印规则。"""
     return bool(s) and all(ch.isprintable() or ch in '\n\r\t' for ch in s)
+
+
+def _is_known_text(s):
+    """已识别字段允许原样携带 Unicode 空格及常用的零宽格式符。"""
+    return bool(s) and all(ch.isprintable() or ch in '\n\r\t\u200b\u200c\u200d'
+                           or unicodedata.category(ch) == 'Zs' for ch in s)
 
 
 def _pb_fields(b):
@@ -754,7 +759,7 @@ def _pb_fields(b):
     return out
 
 
-def _strict_extract(data, content_type):
+def _strict_extract(data, content_type, *, text_check=_is_known_text):
     """严格解析已知包装（结构与长度精确覆盖校验，越界/不匹配 → None）：
     type=2：0a<len1>( 08<varint> 12<len2>( 0a<len3> <utf8> ) )，各级字段须恰好覆盖本级
     （P0 实测形态，EVIDENCE.md：0a<len> 08 00 12 <len> 0a <len> <UTF-8文本>）；
@@ -771,7 +776,7 @@ def _strict_extract(data, content_type):
     try:
         if content_type == 0:
             text = payload.decode('utf-8')
-            return text if _is_printable_text(text) else None
+            return text if text_check(text) else None
         # type=2：payload = 08<varint> 12<len2>( 0a<len3> <utf8> )
         if not payload or payload[0] != 0x08:
             return None
@@ -797,7 +802,7 @@ def _strict_extract(data, content_type):
         if ln3 <= 0 or k + ln3 != len(wrap):
             return None
         text = wrap[k:k + ln3].decode('utf-8')
-        return text if _is_printable_text(text) else None
+        return text if text_check(text) else None
     except UnicodeDecodeError:
         return None
 
@@ -826,7 +831,7 @@ def _recursive_text(data):
     return max(texts, key=lambda t: (t[0], t[1]))[2]
 
 
-def extract_content(content, content_type):
+def extract_content(content, content_type, *, legacy_text=False):
     """C9a：content blob → {text, trusted}（任务 1.9a；query 的 messages 行就地使用）。
 
     - type 0/2：先严格解析已知包装（_strict_extract，长度精确覆盖校验）→ {text, trusted:True}；
@@ -867,7 +872,7 @@ def extract_content(content, content_type):
         return {'text': '群机器人提示', 'trusted': False}
     if ct not in _TEXT_CONTENT_TYPES:
         return {'text': None, 'trusted': False}
-    strict = _strict_extract(data, ct)
+    strict = _strict_extract(data, ct, text_check=_is_printable_text if legacy_text else _is_known_text)
     if strict is not None:
         return {'text': strict, 'trusted': True}
     fallback = _recursive_text(data)
@@ -876,12 +881,12 @@ def extract_content(content, content_type):
     return {'text': None, 'trusted': False}
 
 
-def _readable_utf8(data):
+def _readable_utf8(data, *, text_check=_is_known_text):
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
         return None
-    return text if _is_printable_text(text) else None
+    return text if text_check(text) else None
 
 
 def _card_content(data):
@@ -919,7 +924,7 @@ def _card_content(data):
                 text = section.get('text')
                 if (section.get('type') != 'basic' or not isinstance(text, dict)
                         or text.get('type') != 'markdown' or not isinstance(text.get('content'), str)
-                        or not _is_printable_text(text['content'])):
+                         or not _is_known_text(text['content'])):
                     complete = False
                     continue
                 texts.append(text['content'])
@@ -941,11 +946,11 @@ QUERY_MESSAGE_COLUMNS = ('message_id', 'server_id', 'sequence', 'sender_id', 'co
                          'content_type', 'send_time', 'flag', 'content')
 
 QUERY_USAGE = ('用法：wecom_localdb.py query --workdir <dir> '
-               '--task messages|send-messages|conversations|last-per-conv|resolve|groups|history '
+               '--task messages|send-messages|mention-members|conversations|last-per-conv|resolve|groups|history '
                '[--conv <会话id>] [--after-id N] [--limit N] [--since <秒>] [--until <秒>] '
                '[--exclude-types <t[,t…]>] [--name <名称>] '
                '[--with-names（仅 last-per-conv，须与 --account 同传）] '
-               '[--external-only（仅 resolve，须与 --account 同传）]')
+               '[--external-only 或 --with-peer-platform（仅 resolve，须与 --account 同传）]')
 
 # workdir 内解密库定位名：优先任务契约名 <logical>.db.dec.db，兼容 decrypt 自然产物名
 # <logical>.dec.db（_out_base 产物）。两命名都是显式约定，运行时确认存在才用。
@@ -963,6 +968,7 @@ def _resolve_dec_db(workdir, logical):
 
 def _open_ro(path):
     """只读打开 SQLite（uri ro；不创建文件、不写不改——§8 本地库原文永不修改）。"""
+    # 业务 SQL 用 NOT INDEXED，从表读取而不依赖运行时未深检的二级索引。
     uri = 'file:' + urllib.parse.quote(path.replace('\\', '/'), safe='/') + '?mode=ro'
     conn = sqlite3.connect(uri, uri=True)
     conn.text_factory = lambda b: b.decode('utf-8', errors='replace')
@@ -1017,7 +1023,7 @@ def _attachment_cache_path(content, content_type, account_dir, send_time):
     resources = []
     for number in ((3, 26) if content_type == 101 else (3,)):
         resources.extend(t for n, w, v in fields if (n, w) == (number, 2)
-                         for t in [_readable_utf8(v)] if t)
+                         for t in [_readable_utf8(v, text_check=_is_printable_text)] if t)
     folder = 'Image' if content_type == 101 else 'File'
     month = time.strftime('%Y-%m', time.localtime(send_time)) if type(send_time) is int and send_time >= 0 else ''
 
@@ -1062,7 +1068,8 @@ def _attachment_cache_path(content, content_type, account_dir, send_time):
     if content_type == 102:
         descriptor = _attachment_descriptor(content, content_type)
         name, size = descriptor.get('name'), descriptor.get('size_bytes')
-        digests = {t.lower() for n, w, v in fields if w == 2 for t in [_readable_utf8(v)]
+        digests = {t.lower() for n, w, v in fields if w == 2
+                   for t in [_readable_utf8(v, text_check=_is_printable_text)]
                    if t and re.fullmatch(r'[0-9a-fA-F]{32}', t)}
         if (name and not any(ch in name for ch in '/\\:') and type(size) is int
                 and size <= 16 * 1024 * 1024 and digests):
@@ -1116,7 +1123,7 @@ def _read_attachment(conn, conversation_id, account_dir, request):
             or type(request.get('max_bytes', 4096)) is not int or not 1 <= request.get('max_bytes', 4096) <= 8192):
         return {'ok': False, 'error': 'BAD_ARGS'}
     mid = request['message_id']
-    row = conn.execute('SELECT content_type,content,send_time FROM message_table '
+    row = conn.execute('SELECT content_type,content,send_time FROM message_table NOT INDEXED '
                        'WHERE conversation_id=? AND message_id=?', (conversation_id, mid)).fetchone()
     if row is None:
         return {'ok': True, 'attachment': {'message_id': mid, 'status': 'not_found'}}
@@ -1203,10 +1210,13 @@ def _message_row(row):
 
 def _message_anchor(row):
     # 服务端确认可能补齐 server_id/sequence；包装字段不是稳定消息身份。
-    fields = [row.get(k) for k in ('message_id', 'sender_id', 'conversation_id', 'send_time', 'text')]
-    # 旧 v2/wb1 游标的非文本正文始终为 None；新增阅读解码不改变既有锚点。
-    if row.get('content_type') not in _TEXT_CONTENT_TYPES:
-        fields[-1] = None
+    message_id, _, _, sender_id, conversation_id, content_type, send_time, _, content = row
+    # 始终用旧提取规则和原始记录重算，保留旧游标的空值及递归回退正文。
+    text = None
+    if content_type in _TEXT_CONTENT_TYPES:
+        text = extract_content(content, content_type, legacy_text=True)['text']
+    fields = [message_id, str(sender_id) if sender_id is not None else None,
+              str(conversation_id) if conversation_id is not None else None, send_time, text]
     return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
@@ -1214,13 +1224,13 @@ def _query_messages(conn, conv, after_id, limit, since, anchor=None, *, until=No
     """首次取最近 limit 条；显式 after-id（含 0）取水位之后最早 limit 条。
     返回集按入库序，next_cursor_id 只认返回集末端；空批次保留原水位/锚点。
     since 可选过滤，排除表不影响本任务。"""
-    sql = ('SELECT %s FROM message_table WHERE conversation_id = ? AND message_id > ?'
+    sql = ('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id = ? AND message_id > ?'
            % ', '.join(QUERY_MESSAGE_COLUMNS))
     params = [conv, after_id if after_id is not None else 0]
     if after_id is not None and after_id > 0 and anchor is not None:
-        previous = conn.execute('SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?'
+        previous = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=? AND conversation_id=?'
                                 % ', '.join(QUERY_MESSAGE_COLUMNS), (after_id, conv)).fetchone()
-        if previous is None or anchor != _message_anchor(_message_row(previous)):
+        if previous is None or anchor != _message_anchor(previous):
             return {'ok': False, 'error': 'CURSOR_STALE'}
     if since is not None:
         sql += ' AND send_time >= ?'
@@ -1233,12 +1243,12 @@ def _query_messages(conn, conv, after_id, limit, since, anchor=None, *, until=No
     rows = conn.execute(sql, params).fetchall()
     if after_id is None:
         rows.reverse()
-    legacy_messages = [_message_row(row) for row in rows]
-    messages = [_send_message_row(row) for row in rows] if send_projection else legacy_messages
+    project = _send_message_row if send_projection else _message_row
+    messages = [project(row) for row in rows]
     next_cursor_id = messages[-1]['message_id'] if messages else (after_id or 0)
     return {'ok': True, 'task': 'send-messages' if send_projection else 'messages', 'conversation_id': conv,
             'count': len(messages), 'next_cursor_id': next_cursor_id, 'messages': messages,
-            'next_anchor': _message_anchor(legacy_messages[-1]) if messages else (anchor or '')}
+            'next_anchor': _message_anchor(rows[-1]) if rows else (anchor or '')}
 
 
 def _query_conversations(conn):
@@ -1251,15 +1261,16 @@ def _query_conversations(conn):
     rows = conn.execute(
         'SELECT %s, a.cnt '
         'FROM (SELECT conversation_id AS _grp_conv, COUNT(*) AS cnt, MAX(message_id) AS max_id '
-        '      FROM message_table GROUP BY conversation_id) AS a '
-        'JOIN message_table AS m ON m.message_id = a.max_id '
+        '      FROM message_table NOT INDEXED GROUP BY conversation_id) AS a '
+        'JOIN message_table AS m NOT INDEXED ON m.message_id = a.max_id '
         'ORDER BY m.message_id DESC' % cols).fetchall()
     conversations = []
     for r in rows:
-        row = _message_row(r[:len(QUERY_MESSAGE_COLUMNS)])
-        conversations.append({'conversation_id': row['conversation_id'], 'count': r[-1],
-                              'last_send_time': row['send_time'],
-                              'last_message_id': row['message_id'],
+        row = r[:-1]
+        message_id, _, _, _, conversation_id, _, send_time, _, _ = row
+        conversations.append({'conversation_id': str(conversation_id) if conversation_id is not None else None,
+                              'count': r[-1], 'last_send_time': send_time,
+                              'last_message_id': message_id,
                               'last_anchor': _message_anchor(row)})
     return {'ok': True, 'task': 'conversations', 'conversations': conversations}
 
@@ -1273,7 +1284,7 @@ def _query_groups(conn, keyword, limit):
         return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED',
                 'detail': 'conversation_table 缺少可确认的群会话 ID 或 name 列'}
     cid = _qi(id_col)
-    sql = ('SELECT %s, MIN(name) AS group_name FROM conversation_table '
+    sql = ('SELECT %s, MIN(name) AS group_name FROM conversation_table NOT INDEXED '
            "WHERE typeof(%s) = 'text' AND %s GLOB 'R:*' "
            "AND typeof(name) = 'text' AND trim(name) <> '' "
            'AND instr(name, ?) > 0 GROUP BY %s '
@@ -1360,7 +1371,7 @@ def _history_segment(data):
             text = texts[0].decode('utf-8')
         except UnicodeDecodeError:
             return [_HISTORY_GAP], False, False
-        if text and not _is_printable_text(text):
+        if text and not _is_known_text(text):
             return [_HISTORY_GAP], False, False
         complete = complete and len(payload) == 1
         return [text] + ([] if complete else [_HISTORY_GAP]), complete, True
@@ -1373,7 +1384,7 @@ def _history_segment(data):
         if names:
             try:
                 decoded = names[0].decode('utf-8')
-                if decoded and not _is_printable_text(decoded):
+                if decoded and not _is_known_text(decoded):
                     complete = False
                 elif decoded.strip():
                     name = decoded
@@ -1389,7 +1400,7 @@ def _history_segment(data):
 
 
 def _history_content(content, content_type, fallback):
-    """history 专用有序片段；旧 messages/watch 的正文与锚点继续使用原解析。"""
+    """history 专用有序片段；messages/watch 继续使用单段提取。"""
     if content_type not in (0, 2):
         return [fallback['text']] if fallback['text'] is not None else [], fallback['trusted']
     if isinstance(content, str):
@@ -1423,14 +1434,50 @@ def _history_content(content, content_type, fallback):
 
 
 def _send_message_row(row):
-    """发送确认只信完整纯文本片段；不改变旧消息正文或游标锚点。"""
+    """原文本判据保持独立；仅投影完整且先提及后正文的结构。"""
     message = _message_row(row)
     parts, complete = _history_content(row[-1], message['content_type'], message)
     message['trusted'] = (message['content_type'] in _TEXT_CONTENT_TYPES and complete
                           and all(isinstance(part, str) for part in parts))
     if message['trusted']:
         message['text'] = ''.join(parts)
+    elif (message['content_type'] == 2 and complete and len(parts) >= 2
+          and isinstance(parts[-1], str)
+          and all(isinstance(part, dict) and part['kind'] == 'user' for part in parts[:-1])):
+        message['mention_ids'] = [part['user_id'] for part in parts[:-1]]
+        message['mention_text'] = parts[-1]
     return message
+
+
+def _query_mention_members(conn, conv, requested, workdir):
+    # The local DB does not supply a verified full roster. Same-group senders
+    # and locally retained complete structured mentions are affirmative evidence.
+    scope = ','.join('?' * len(requested))
+    sql = ('SELECT DISTINCT CAST(sender_id AS TEXT) FROM message_table NOT INDEXED '
+           'WHERE conversation_id=? AND CAST(sender_id AS TEXT) IN (%s)' % scope)
+    seen = {row[0] for row in conn.execute(sql, (conv, *requested))}
+    names = _history_user_names(workdir, requested)
+    candidates = {}
+    missing = set(requested) - seen.intersection(names)
+    if missing:
+        recent = conn.execute(
+            'SELECT content_type, content FROM message_table NOT INDEXED WHERE conversation_id=? '
+            'AND content_type IN (0,2) ORDER BY message_id DESC LIMIT 500', (conv,))
+        for kind, blob in recent:
+            parts, complete = _history_content(blob, kind, {'text': None, 'trusted': False})
+            if not complete:
+                continue
+            for part in parts:
+                if isinstance(part, dict) and part['kind'] == 'user' and part['user_id'] in missing:
+                    seen.add(part['user_id'])
+                    if part['name']:
+                        candidates.setdefault(part['user_id'], set()).add(part['name'])
+    for uid, observed in candidates.items():
+        if uid not in names and len(observed) == 1:
+            names[uid] = next(iter(observed))
+    return {'ok': True, 'task': 'mention-members', 'conversation_id': conv,
+            'members': [{'user_id': uid, 'name': names[uid]} for uid in requested
+                        if uid in seen and uid in names]}
 
 
 def _history_user_names(workdir, user_ids):
@@ -1449,13 +1496,13 @@ def _history_user_names(workdir, user_ids):
         for start in range(0, len(wanted), 400):
             batch = wanted[start:start + 400]
             found = {}
-            sql = ('SELECT CAST(id AS TEXT), name FROM user_table '
+            sql = ('SELECT CAST(id AS TEXT), name FROM user_table NOT INDEXED '
                    'WHERE CAST(id AS TEXT) IN (%s)' % ','.join('?' * len(batch)))
             for uid, name in user.execute(sql, batch):
                 found.setdefault(uid, []).append(name)
             for uid, values in found.items():
                 if (len(values) == 1 and isinstance(values[0], str) and values[0].strip()
-                        and _is_printable_text(values[0])):
+                         and _is_known_text(values[0])):
                     names[uid] = values[0]
         return names
     except sqlite3.Error:
@@ -1480,7 +1527,7 @@ def _sender_platforms(workdir, user_ids, account=None):
         wechat_corp = '1970325134026788'
         own_corp = None
         if account:
-            own_rows = conn.execute('SELECT CAST(corp_id AS TEXT) FROM user_table WHERE CAST(id AS TEXT)=?',
+            own_rows = conn.execute('SELECT CAST(corp_id AS TEXT) FROM user_table NOT INDEXED WHERE CAST(id AS TEXT)=?',
                                     (account,)).fetchall()
             if len(own_rows) == 1 and isinstance(own_rows[0][0], str) and own_rows[0][0].isdigit() and int(own_rows[0][0]) > 0:
                 own_corp = own_rows[0][0]
@@ -1490,7 +1537,7 @@ def _sender_platforms(workdir, user_ids, account=None):
             placeholders = ','.join('?' for _ in batch)
             found = {}
             for uid, corp in conn.execute(
-                    'SELECT CAST(id AS TEXT), CAST(corp_id AS TEXT) FROM user_table '
+                    'SELECT CAST(id AS TEXT), CAST(corp_id AS TEXT) FROM user_table NOT INDEXED '
                     'WHERE CAST(id AS TEXT) IN (%s)' % placeholders, batch):
                 found.setdefault(uid, set()).add(corp)
             for uid, corps in found.items():
@@ -1559,11 +1606,11 @@ def _history_messages(rows, workdir, account=None):
 def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None):
     """Stateless insertion-order pages; the first batch is context, never old work to replay."""
     if after_id is not None and after_id > 0:
-        previous = conn.execute('SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?'
+        previous = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=? AND conversation_id=?'
                                 % ', '.join(QUERY_MESSAGE_COLUMNS), (after_id, conv)).fetchone()
-        if previous is None or anchor != _message_anchor(_message_row(previous)):
+        if previous is None or anchor != _message_anchor(previous):
             return {'ok': False, 'error': 'CURSOR_STALE'}
-    rows = conn.execute('SELECT %s FROM message_table WHERE conversation_id=? AND message_id>? '
+    rows = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? AND message_id>? '
                         'ORDER BY message_id %s LIMIT ?' % (', '.join(QUERY_MESSAGE_COLUMNS),
                         'DESC' if after_id is None else 'ASC'),
                         (conv, after_id or 0, limit + 1)).fetchall()
@@ -1589,10 +1636,10 @@ def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None
     more = after_id is not None and (len(rows) > limit or len(kept) < len(selected))
     selected = [selected[index] for index in kept]
     messages = [messages[index] for index in kept]
-    last = _message_row(selected[-1]) if selected else None
+    last = selected[-1] if selected else None
     return {'ok': True, 'task': 'group-poll', 'conversation_id': conv, 'messages': messages,
             'count': len(messages), 'has_more': more,
-            'next_cursor_id': last['message_id'] if last else (after_id or 0),
+            'next_cursor_id': last[0] if last else (after_id or 0),
             'next_anchor': _message_anchor(last) if last else (anchor or ''),
             'invalid_time_count': 0, 'naming_incomplete': incomplete}
 
@@ -1602,9 +1649,9 @@ def _query_history(conn, conv, limit, since, until, workdir=None, account=None):
     valid_time = ("typeof(send_time) = 'integer' "
                   'AND send_time >= 0 AND send_time <= 253402271999')
     invalid_time_count = conn.execute(
-        'SELECT COUNT(*) FROM message_table WHERE conversation_id = ? AND NOT (%s)'
+        'SELECT COUNT(*) FROM message_table NOT INDEXED WHERE conversation_id = ? AND NOT (%s)'
         % valid_time, (conv,)).fetchone()[0]
-    sql = ('SELECT %s FROM message_table WHERE conversation_id = ? AND %s'
+    sql = ('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id = ? AND %s'
            % (', '.join(QUERY_MESSAGE_COLUMNS), valid_time))
     params = [conv]
     if since is not None:
@@ -1663,11 +1710,11 @@ def _query_day_messages(conn, conv, limit, *, date, tz_name, include_context, st
         start, end = bounds
         snapshot_at = int(_time.time())
         row = conn.execute(
-            'SELECT MAX(message_id) FROM message_table WHERE conversation_id = ?', (conv,)).fetchone()
+            'SELECT MAX(message_id) FROM message_table NOT INDEXED WHERE conversation_id = ?', (conv,)).fetchone()
         max_msg_id = row[0] if row and row[0] is not None else 0
         if include_context:
             boundary = conn.execute(
-                ('SELECT send_time, message_id FROM message_table WHERE conversation_id = ? AND %s '
+                ('SELECT send_time, message_id FROM message_table NOT INDEXED WHERE conversation_id = ? AND %s '
                  'AND send_time < ? ORDER BY send_time DESC, message_id DESC LIMIT 100')
                 % valid_time, (conv, start)).fetchall()
             if boundary:
@@ -1680,7 +1727,7 @@ def _query_day_messages(conn, conv, limit, *, date, tz_name, include_context, st
             context_start, context_msg_id = None, None
     # 背景边界为闭含复合键：包含边界消息本身及同秒更大 ID（即"最近100条"整组），
     # 不纳入同秒更小 ID 的第 101 条之前的记录；无背景下界时 floor=窗口起点。
-    sql = ('SELECT %s FROM message_table WHERE conversation_id = ? AND %s '
+    sql = ('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id = ? AND %s '
            'AND send_time < ? AND message_id <= ?'
            % (', '.join(QUERY_MESSAGE_COLUMNS), valid_time))
     params = [conv, end, max_msg_id]
@@ -1700,7 +1747,7 @@ def _query_day_messages(conn, conv, limit, *, date, tz_name, include_context, st
     page = rows[:limit]
     messages, naming_incomplete = _history_messages(page, workdir, account)
     invalid_time_count = conn.execute(
-        'SELECT COUNT(*) FROM message_table WHERE conversation_id = ? AND NOT (%s)'
+        'SELECT COUNT(*) FROM message_table NOT INDEXED WHERE conversation_id = ? AND NOT (%s)'
         % valid_time, (conv,)).fetchone()[0]
     last = page[-1] if page else None
     return {'ok': True, 'task': 'day-messages', 'conversation_id': conv,
@@ -1756,7 +1803,7 @@ def _conversation_display_names(workdir, conv_ids, account):
                 else:
                     ph = ','.join('?' * len(r_ids))
                     for cid, name in conn.execute(
-                            'SELECT %s, %s FROM conversation_table WHERE %s IN (%s)'
+                            'SELECT %s, %s FROM conversation_table NOT INDEXED WHERE %s IN (%s)'
                             % (_qi(id_col), _qi('name'), _qi(id_col), ph), r_ids).fetchall():
                         if isinstance(cid, str) and isinstance(name, str) and name:
                             names[cid] = name
@@ -1777,7 +1824,7 @@ def _conversation_display_names(workdir, conv_ids, account):
                         ph = ','.join('?' * len(wanted))
                         select = ', '.join([_qi('id')] + [_qi(c) for c in name_cols])
                         for row in conn.execute(
-                                'SELECT %s FROM user_table WHERE %s IN (%s)'
+                                'SELECT %s FROM user_table NOT INDEXED WHERE %s IN (%s)'
                                 % (select, _qi('id'), ph), wanted).fetchall():
                             entry = {'name': None, 'match_names': []}
                             for offset, col in enumerate(name_cols, start=1):
@@ -1810,13 +1857,13 @@ def _query_last_per_conv(conn, exclude_extra, workdir=None, account=None, with_n
     exclude = tuple(sorted(set(CONFIRMED_SYSTEM_TYPES) | set(exclude_extra)))
     cols = ', '.join(QUERY_MESSAGE_COLUMNS)
     last_rows = conn.execute(
-        'SELECT %s FROM message_table WHERE message_id IN '
-        '(SELECT MAX(message_id) FROM message_table GROUP BY conversation_id) '
+        'SELECT %s FROM message_table NOT INDEXED WHERE message_id IN '
+        '(SELECT MAX(message_id) FROM message_table NOT INDEXED GROUP BY conversation_id) '
         'ORDER BY message_id DESC' % cols).fetchall()
     ph = ','.join('?' * len(exclude))
     part_rows = conn.execute(
-        'SELECT %s FROM message_table WHERE content_type NOT IN (%s) AND message_id IN '
-        '(SELECT MAX(message_id) FROM message_table WHERE content_type NOT IN (%s) '
+        'SELECT %s FROM message_table NOT INDEXED WHERE content_type NOT IN (%s) AND message_id IN '
+        '(SELECT MAX(message_id) FROM message_table NOT INDEXED WHERE content_type NOT IN (%s) '
         ' GROUP BY conversation_id) ORDER BY message_id DESC' % (cols, ph, ph),
         list(exclude) + list(exclude)).fetchall()
     participating = {}
@@ -1874,7 +1921,7 @@ def _find_conversation_id_column(conn, table, columns):
     for col in columns:
         if col == 'id':
             continue  # 已实证适配只接受声明 TEXT 的 id，不盲信数值标识或宽松 SQLite 存储。
-        sql = 'SELECT %s FROM %s WHERE %s IS NOT NULL LIMIT 20' % (_qi(col), table, _qi(col))
+        sql = 'SELECT %s FROM %s NOT INDEXED WHERE %s IS NOT NULL LIMIT 20' % (_qi(col), table, _qi(col))
         values = [r[0] for r in conn.execute(sql).fetchall()]
         if values and all(isinstance(v, str) and v.startswith(_CONV_ID_VALUE_PREFIXES)
                           for v in values):
@@ -1891,7 +1938,7 @@ def _resolve_conversation_table(conn, name):
     id_col = _find_conversation_id_column(conn, 'conversation_table', columns)
     if id_col is None:
         return 'schema-unknown', []
-    rows = conn.execute('SELECT %s, %s FROM conversation_table WHERE %s = ?'
+    rows = conn.execute('SELECT %s, %s FROM conversation_table NOT INDEXED WHERE %s = ?'
                         % (_qi(id_col), _qi('name'), _qi('name')), (name,)).fetchall()
     candidates = [{'source': 'conversation_table', 'conversation_id': str(r[0]), 'name': r[1],
                    'matched_column': 'name'} for r in rows]
@@ -1925,7 +1972,7 @@ def _resolve_user_table(conn, name, account=None, external_only=False):
         if (not account or 'corp_id' not in columns or
                 'user_id' not in _table_columns(conn, 'external_user_relation_v3')):
             return 'schema-unknown', []
-        own_rows = conn.execute('SELECT corp_id FROM user_table WHERE CAST(id AS TEXT)=?',
+        own_rows = conn.execute('SELECT corp_id FROM user_table NOT INDEXED WHERE CAST(id AS TEXT)=?',
                                 (account,)).fetchall()
         if len(own_rows) != 1 or _corp_identifier(own_rows[0][0]) is None:
             return 'schema-unknown', []
@@ -1937,9 +1984,9 @@ def _resolve_user_table(conn, name, account=None, external_only=False):
         select_cols = [_qi('id')] + ([_qi(conv_col)] if conv_col else []) + [_qi(col)]
         if external_only:
             select_cols.extend([_qi('corp_id'),
-                                'EXISTS (SELECT 1 FROM external_user_relation_v3 AS er '
+                                'EXISTS (SELECT 1 FROM external_user_relation_v3 AS er NOT INDEXED '
                                 'WHERE er.user_id = user_table.id)'])
-        rows = conn.execute('SELECT %s FROM user_table WHERE %s = ?' % (', '.join(select_cols), _qi(col)),
+        rows = conn.execute('SELECT %s FROM user_table NOT INDEXED WHERE %s = ?' % (', '.join(select_cols), _qi(col)),
                             (name,)).fetchall()
         for r in rows:
             if r[0] in seen:
@@ -1976,7 +2023,7 @@ def _query_context(workdir, conn, account):
         if 'id' not in columns:
             return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED'}
         name_expr = 'name' if 'name' in columns else 'NULL'
-        rows = user.execute('SELECT CAST(id AS TEXT), %s FROM user_table WHERE CAST(id AS TEXT)=?' % name_expr,
+        rows = user.execute('SELECT CAST(id AS TEXT), %s FROM user_table NOT INDEXED WHERE CAST(id AS TEXT)=?' % name_expr,
                             (account,)).fetchall()
         if len(rows) != 1:
             return {'ok': False, 'error': 'IDENTITY_UNCONFIRMED'}
@@ -1987,11 +2034,13 @@ def _query_context(workdir, conn, account):
         user.close()
 
 
-def _query_resolve(workdir, name, account=None, external_only=False):
+def _query_resolve(workdir, name, account=None, external_only=False, *, known_conversations=None,
+                   with_peer_platform=False):
     """resolve 任务：群名经 session 库、人名经 user 库。对应 .dec.db 缺失 → 该来源标
     unavailable（不报错）；零候选 → ambiguous=false 空列表；多候选 → ambiguous=true 全返回。
     message 解密库在位仍为 workdir 契约（缺失已在 cmd_query 报 DB_UNREADABLE）。
-    external_only 只查询联系人；无实际会话的外部同名人仍参与身份消歧。"""
+    external_only 只查询联系人；无实际会话的外部同名人仍参与身份消歧。
+    批量调用可复用同一快照中已查出的会话 ID。"""
     candidates = []
     sources = {}
     resolvers = [('user_table', 'user', _resolve_user_table)] if external_only else [
@@ -2012,32 +2061,49 @@ def _query_resolve(workdir, name, account=None, external_only=False):
         candidates.extend(found)
     if account is not None:
         # 只选实际存在的 S: 会话；不因知道两端用户 id 就虚构一个 conversation_id。
-        msg = _open_ro(_resolve_dec_db(workdir, 'message'))
-        session_path = _resolve_dec_db(workdir, 'session')
-        session = _open_ro(session_path) if session_path else None
+        ids_by_user = {item['user_id']: {'S:%s_%s' % (account, item['user_id']),
+                                       'S:%s_%s' % (item['user_id'], account)}
+                       for item in candidates if item['source'] == 'user_table'}
         resolved = []
-        try:
-            id_col = (_find_conversation_id_column(session, 'conversation_table',
-                       _table_columns(session, 'conversation_table')) if session else None)
-            for item in candidates:
-                if item['source'] != 'user_table':
-                    resolved.append(item)
-                    continue
-                ids = ('S:%s_%s' % (account, item['user_id']), 'S:%s_%s' % (item['user_id'], account))
-                existing = {str(r[0]) for r in msg.execute(
-                    'SELECT DISTINCT conversation_id FROM message_table WHERE conversation_id IN (?,?)', ids)}
-                if session and id_col:
-                    existing.update(str(r[0]) for r in session.execute(
-                        'SELECT %s FROM conversation_table WHERE %s IN (?,?)' % (_qi(id_col), _qi(id_col)), ids))
-                if existing:
-                    resolved.extend({**item, 'conversation_id': cid} for cid in sorted(existing))
-                else:
-                    resolved.append({**item, 'conversation_id': None})  # 同名但无历史者仍须参与身份消歧。
-            candidates = resolved
-        finally:
-            msg.close()
-            if session:
-                session.close()
+        existing = known_conversations
+        if existing is None:
+            existing = set()
+            msg = _open_ro(_resolve_dec_db(workdir, 'message'))
+            session_path = _resolve_dec_db(workdir, 'session')
+            session = _open_ro(session_path) if session_path else None
+            try:
+                id_col = (_find_conversation_id_column(session, 'conversation_table',
+                            _table_columns(session, 'conversation_table')) if session else None)
+                if ids_by_user:
+                    # 一次查询核对所有同名候选，避免重复扫表及 SQLite 绑定变量数上限。
+                    candidate_ids = json.dumps(sorted({cid for ids in ids_by_user.values() for cid in ids}))
+                    existing.update(str(r[0]) for r in msg.execute(
+                        'SELECT DISTINCT conversation_id FROM message_table NOT INDEXED '
+                        'WHERE conversation_id IN (SELECT value FROM json_each(?))', (candidate_ids,)))
+                    if session and id_col:
+                        quoted_id = _qi(id_col)
+                        existing.update(str(r[0]) for r in session.execute(
+                            'SELECT %s FROM conversation_table NOT INDEXED '
+                            'WHERE %s IN (SELECT value FROM json_each(?))' % (quoted_id, quoted_id), (candidate_ids,)))
+            finally:
+                msg.close()
+                if session:
+                    session.close()
+        for item in candidates:
+            if item['source'] != 'user_table':
+                resolved.append(item)
+                continue
+            matches = ids_by_user[item['user_id']] & existing
+            if matches:
+                resolved.extend({**item, 'conversation_id': cid} for cid in sorted(matches))
+            else:
+                resolved.append({**item, 'conversation_id': None})  # 同名但无历史者仍须参与身份消歧。
+        candidates = resolved
+    if with_peer_platform:
+        platforms = _sender_platforms(workdir, {item['user_id'] for item in candidates if item['source'] == 'user_table'}, account)
+        for item in candidates:
+            if item['source'] == 'user_table':
+                item['peer_platform'] = platforms.get(item['user_id'], 'unknown')
     return {'ok': True, 'task': 'resolve', 'name': name, 'candidates': candidates,
             'ambiguous': len(candidates) > 1, 'sources': sources}
 
@@ -2057,6 +2123,7 @@ def _parse_query_args(args):
     exclude_types = []
     with_names = False
     external_only = False
+    with_peer_platform = False
     date = None
     tz_name = None
     include_context = False
@@ -2078,6 +2145,9 @@ def _parse_query_args(args):
             i += 1
         elif arg == '--external-only':
             external_only = True
+            i += 1
+        elif arg == '--with-peer-platform':
+            with_peer_platform = True
             i += 1
         elif arg in ('--date', '--tz') and i + 1 < len(args):
             if arg == '--date':
@@ -2165,10 +2235,18 @@ def _parse_query_args(args):
     if not workdir or not task:
         return None
     if task not in ('messages', 'send-messages', 'conversations', 'last-per-conv', 'resolve', 'context',
-                    'groups', 'history', 'group-poll', 'day-messages'):
+                    'groups', 'history', 'group-poll', 'day-messages', 'mention-members'):
         return None
     if task in ('messages', 'send-messages') and not conv:
         return None
+    if task == 'mention-members':
+        if not conv or not conv.startswith('R:') or not name:
+            return None
+        members = name.split(',')
+        if (len(members) > 20 or len(set(members)) != len(members)
+                or any(not re.fullmatch(r'[1-9][0-9]{0,19}', uid) or int(uid) > 0xffffffffffffffff
+                       for uid in members)):
+            return None
     if task == 'day-messages':
         # 日期模式：首次带 date（可选 tz/include-context）；续页显式携带首轮
         # 固定的范围/上界与页尾键，不允许混用旧参数。
@@ -2192,6 +2270,8 @@ def _parse_query_args(args):
     if task == 'resolve' and not name:
         return None
     if external_only and (task != 'resolve' or not account):
+        return None
+    if with_peer_platform and (task != 'resolve' or not account or external_only):
         return None
     if task == 'context' and not account:
         return None
@@ -2228,7 +2308,7 @@ def _parse_query_args(args):
     return (task, workdir, conv, after_id, limit, since, exclude_types, name, account,
             anchor, with_names, until, external_only, date, tz_name, include_context,
             start, end, context_start, context_msg_id, max_msg_id, after_send_time,
-            after_msg_id)
+            after_msg_id, with_peer_platform)
 
 
 def cmd_sessions(workdir, account, request):
@@ -2248,7 +2328,7 @@ def cmd_sessions(workdir, account, request):
         if not context.get('ok') or context.get('self_user_id') != account:
             return {'ok': False, 'error': 'IDENTITY_UNCONFIRMED'}
         cols = ', '.join(QUERY_MESSAGE_COLUMNS)
-        known = {r[0] for r in conn.execute('SELECT DISTINCT conversation_id FROM message_table')
+        known = {r[0] for r in conn.execute('SELECT DISTINCT conversation_id FROM message_table NOT INDEXED')
                  if isinstance(r[0], str) and (r[0].startswith('R:') or
                     r[0].startswith('S:') and account in r[0][2:].split('_'))}
         session_path = _resolve_dec_db(workdir, 'session')
@@ -2258,7 +2338,7 @@ def cmd_sessions(workdir, account, request):
                 columns = _table_columns(session_conn, 'conversation_table')
                 id_col = _find_conversation_id_column(session_conn, 'conversation_table', columns)
                 if id_col:
-                    known.update(r[0] for r in session_conn.execute('SELECT %s FROM conversation_table' % _qi(id_col))
+                    known.update(r[0] for r in session_conn.execute('SELECT %s FROM conversation_table NOT INDEXED' % _qi(id_col))
                                  if isinstance(r[0], str) and (r[0].startswith('R:') or
                                      r[0].startswith('S:') and account in r[0][2:].split('_')))
             finally:
@@ -2294,18 +2374,17 @@ def cmd_sessions(workdir, account, request):
             return {'ok': False, 'error': 'CURSOR_STALE'}
         after_id = state['after_id']
         if not first and after_id:
-            anchor_row = conn.execute('SELECT %s FROM message_table WHERE message_id=?' % cols, (after_id,)).fetchone()
-            if anchor_row is None or _message_anchor(_message_row(anchor_row)) != state['anchor']:
+            anchor_row = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=?' % cols, (after_id,)).fetchone()
+            if anchor_row is None or _message_anchor(anchor_row) != state['anchor']:
                 return {'ok': False, 'error': 'CURSOR_STALE'}
-        global_latest = conn.execute('SELECT %s FROM message_table ORDER BY message_id DESC LIMIT 1' % cols).fetchone()
+        global_latest = conn.execute('SELECT %s FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 1' % cols).fetchone()
         def before_point(message_id):
-            previous = conn.execute('SELECT %s FROM message_table WHERE message_id<? ORDER BY message_id DESC LIMIT 1' % cols,
+            previous = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id<? ORDER BY message_id DESC LIMIT 1' % cols,
                                     (message_id,)).fetchone()
-            return ({'after_id': previous[0], 'anchor': _message_anchor(_message_row(previous))} if previous
+            return ({'after_id': previous[0], 'anchor': _message_anchor(previous)} if previous
                     else {'after_id': 0, 'anchor': ''})
-        floor = _message_row(global_latest) if global_latest else None
-        floor_point = {'after_id': floor['message_id'] if floor else 0,
-                       'anchor': _message_anchor(floor) if floor else ''}
+        floor_point = {'after_id': global_latest[0] if global_latest else 0,
+                       'anchor': _message_anchor(global_latest) if global_latest else ''}
         if first:
             state.update(floor_point)
             state['start_fence'] = floor_point['after_id']
@@ -2325,7 +2404,8 @@ def cmd_sessions(workdir, account, request):
                 elif isinstance(target.get('name'), str) and target['name'].strip():
                     name = target['name'].strip()
                     external = name.endswith('@微信')
-                    resolved = _query_resolve(workdir, name[:-3].strip() if external else name, account)
+                    resolved = _query_resolve(workdir, name[:-3].strip() if external else name, account,
+                                              known_conversations=known)
                     matching = resolved.get('candidates', [])
                     platform_unknown = False
                     if external:
@@ -2365,9 +2445,9 @@ def cmd_sessions(workdir, account, request):
                     or type(point.get('after_id')) is not int or point['after_id'] < 0):
                 return {'ok': False, 'error': 'CURSOR_STALE'}
             if point['after_id']:
-                row = conn.execute('SELECT %s FROM message_table WHERE message_id=?' % cols,
+                row = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=?' % cols,
                                    (point['after_id'],)).fetchone()
-                if row is None or _message_anchor(_message_row(row)) != point.get('anchor'):
+                if row is None or _message_anchor(row) != point.get('anchor'):
                     return {'ok': False, 'error': 'CURSOR_STALE'}
         selected_list = sorted(selected)
         placeholders = ','.join('?' for _ in selected_list)
@@ -2390,20 +2470,20 @@ def cmd_sessions(workdir, account, request):
         if baseline:
             # Empty synchronized sessions have no startup context and must not delay live-message reads.
             context_ids = {r[0] for r in conn.execute(
-                'SELECT DISTINCT conversation_id FROM message_table WHERE message_id<=?',
+                'SELECT DISTINCT conversation_id FROM message_table NOT INDEXED WHERE message_id<=?',
                 (state['start_fence'],))}
             remaining = [cid for cid in selected_list if cid in context_ids and cid > state['context_after']]
             context_page = remaining[:min(5, limit)]
             per_session = max(1, limit // max(1, len(context_page)))
             rows = []
             for cid in context_page:
-                page = conn.execute('SELECT %s FROM message_table WHERE conversation_id=? AND message_id<=? '
+                page = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? AND message_id<=? '
                                     'ORDER BY message_id DESC LIMIT ?' % cols,
                                     (cid, state['after_id'], per_session + 1)).fetchall()
                 history_truncated = history_truncated or len(page) > per_session
                 rows.extend(reversed(page[:per_session]))
         else:
-            rows = conn.execute('SELECT %s FROM message_table WHERE %s ORDER BY message_id ASC LIMIT ?'
+            rows = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE %s ORDER BY message_id ASC LIMIT ?'
                                 % (cols, ' OR '.join(clauses)), params + [limit + 1]).fetchall()
         names, _ = _conversation_display_names(workdir, {r[4] for r in rows} | (selected if targets else set()), account)
         details = []
@@ -2428,7 +2508,7 @@ def cmd_sessions(workdir, account, request):
             for detail in details:
                 if not detail['name']:
                     continue
-                found = _query_resolve(workdir, detail['name'], account).get('candidates', [])
+                found = _query_resolve(workdir, detail['name'], account, known_conversations=known).get('candidates', [])
                 if detail['kind'] == 'group':
                     found = [r for r in found if r.get('source') == 'conversation_table']
                 else:
@@ -2480,7 +2560,7 @@ def cmd_sessions(workdir, account, request):
                     if baseline:
                         blocked_context.add(cid)
                     if cid not in retry_ids and not baseline:
-                        state['after_id'], state['anchor'] = message['message_id'], _message_anchor(_message_row(row))
+                        state['after_id'], state['anchor'] = message['message_id'], _message_anchor(row)
                     continue
                 output['has_more'] = True
                 stopped_context = cid
@@ -2489,9 +2569,9 @@ def cmd_sessions(workdir, account, request):
                 break
             consumed += 1
             if baseline:
-                context_points[cid] = {'after_id': message['message_id'], 'anchor': _message_anchor(_message_row(row))}
+                context_points[cid] = {'after_id': message['message_id'], 'anchor': _message_anchor(row)}
             if not baseline:
-                point = {'after_id': message['message_id'], 'anchor': _message_anchor(_message_row(row))}
+                point = {'after_id': message['message_id'], 'anchor': _message_anchor(row)}
                 if cid in state['retry']:
                     state['retry'][cid] = point
                 elif message['message_id'] > state['after_id']:
@@ -2507,7 +2587,7 @@ def cmd_sessions(workdir, account, request):
             for cid in list(state['retry']):
                 point = state['retry'][cid]
                 if cid in selected and conn.execute(
-                        'SELECT 1 FROM message_table WHERE conversation_id=? AND message_id>? AND message_id<=? LIMIT 1',
+                        'SELECT 1 FROM message_table NOT INDEXED WHERE conversation_id=? AND message_id>? AND message_id<=? LIMIT 1',
                         (cid, point['after_id'], state['after_id'])).fetchone() is None:
                     state['retry'].pop(cid)
         for session in output['sessions']:
@@ -2554,7 +2634,7 @@ def cmd_query(args):
     (task, workdir, conv, after_id, limit, since, exclude_extra, name, account,
      anchor, with_names, until, external_only, date, tz_name, include_context,
      start, end, context_start, context_msg_id, max_msg_id, after_send_time,
-     after_msg_id) = parsed
+     after_msg_id, with_peer_platform) = parsed
     logical_db = 'session' if task == 'groups' else 'message'
     query_db = _resolve_dec_db(workdir, logical_db)
     if query_db is None:
@@ -2577,6 +2657,8 @@ def cmd_query(args):
             if data.get('ok'):
                 _annotate_senders(data.get('messages', []), workdir, account)
             return data
+        if task == 'mention-members':
+            return _query_mention_members(conn, conv, name.split(','), workdir)
         if task == 'groups':
             return _query_groups(conn, name, limit)
         if task == 'history':
@@ -2597,7 +2679,7 @@ def cmd_query(args):
             return _query_conversations(conn)
         if task == 'last-per-conv':
             return _query_last_per_conv(conn, exclude_extra, workdir, account, with_names)
-        return _query_resolve(workdir, name, account, external_only)  # task == 'resolve'
+        return _query_resolve(workdir, name, account, external_only, with_peer_platform=with_peer_platform)
     except sqlite3.OperationalError as e:
         # 缺表/缺列（sqlite3.OperationalError "no such table/column"）= 真实 schema 不支持：
         # 返回稳定错误码 SCHEMA_UNSUPPORTED（评审 v6），detail 保留原始消息（sqlite 消息
@@ -2627,7 +2709,7 @@ def _directory_search(workdir, session, account, request):
         id_col = _find_conversation_id_column(session, 'conversation_table', columns)
         if not id_col or 'name' not in columns:
             return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED'}
-        for cid, name in session.execute('SELECT %s, %s FROM conversation_table'
+        for cid, name in session.execute('SELECT %s, %s FROM conversation_table NOT INDEXED'
                                          % (_qi(id_col), _qi('name'))):
             if isinstance(cid, str) and cid.startswith('R:') and isinstance(name, str) and name.strip():
                 rows.append({'identity': cid, 'name': name.strip(), 'section': '群聊',
@@ -2643,7 +2725,7 @@ def _directory_search(workdir, session, account, request):
             if 'id' not in columns or not name_cols:
                 return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED'}
             select = ', '.join(['CAST(%s AS TEXT)' % _qi('id')] + [_qi(col) for col in name_cols])
-            for record in user.execute('SELECT %s FROM user_table' % select):
+            for record in user.execute('SELECT %s FROM user_table NOT INDEXED' % select):
                 uid = record[0]
                 names = list(dict.fromkeys(value.strip() for value in record[1:]
                                            if isinstance(value, str) and value.strip()))
@@ -2696,8 +2778,8 @@ def cmd_directory(workdir, account, request):
             id_col = _find_conversation_id_column(session, 'conversation_table', columns)
             if not id_col or 'name' not in columns:
                 return {'ok': False, 'error': 'SCHEMA_UNSUPPORTED'}
-            ids = {row[0] for row in msg.execute('SELECT DISTINCT conversation_id FROM message_table')}
-            ids.update(row[0] for row in session.execute('SELECT %s FROM conversation_table' % _qi(id_col)))
+            ids = {row[0] for row in msg.execute('SELECT DISTINCT conversation_id FROM message_table NOT INDEXED')}
+            ids.update(row[0] for row in session.execute('SELECT %s FROM conversation_table NOT INDEXED' % _qi(id_col)))
             ids = {cid for cid in ids if isinstance(cid, str) and
                    (cid.startswith('R:') or cid.startswith('S:') and account in cid[2:].split('_'))}
             if request['mode'] == 'resolve':
@@ -2727,7 +2809,7 @@ def cmd_directory(workdir, account, request):
                 if type(limit) is not int or not 1 <= limit <= 3:
                     return {'ok': False, 'error': 'BAD_ARGS'}
                 cols = ', '.join(QUERY_MESSAGE_COLUMNS)
-                rows = msg.execute('SELECT %s FROM message_table WHERE conversation_id=? '
+                rows = msg.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? '
                                    'ORDER BY message_id DESC LIMIT ?' % cols, (cid, limit)).fetchall()
                 messages, _ = _history_messages(list(reversed(rows)), workdir, account)
                 preview = [{'msg_id': row.get('message_id'), 'send_time': row.get('send_time'),
@@ -2841,7 +2923,7 @@ def _query_watch(conn, watermarks, limit, account, exclude_extra):
     - last_sender_state：该会话最后一条可参与回复判定消息（排除表 = CONFIRMED_SYSTEM_TYPES
       + --exclude-types 追加；尾部系统消息不顶掉判定）的 sender 相对 --account 判向
       self/peer；会话全是系统类 / 未传 --account → null；
-    - has_more：水位之后仍有未返回消息（total > len(messages)）；
+    - has_more：水位之后还存在本页未返回的消息；
     - 水位指向的会话在表中无任何行（账号切换残留水位等）→ 不出现在输出与
       next_watermarks（水位不推进，基线决策归调用方）。"""
     exclude = tuple(sorted(set(CONFIRMED_SYSTEM_TYPES) | set(exclude_extra)))
@@ -2849,48 +2931,79 @@ def _query_watch(conn, watermarks, limit, account, exclude_extra):
     ph = ','.join('?' * len(exclude))
     per_conversation = []
     next_watermarks = {}
+    result = {'ok': True, 'task': 'watch', 'per_conversation': per_conversation,
+              'next_watermarks': next_watermarks}
+    if not watermarks:
+        return result
+
+    lower_bounds = {}
+    reset_watermarks = set()
     for conv in sorted(watermarks):
         after_id, stored_anchor = watermarks[conv]
-        watermark_reset = False
         if after_id > 0:
             previous = conn.execute(
-                'SELECT %s FROM message_table WHERE message_id=? AND conversation_id=?' % cols,
+                'SELECT %s FROM message_table NOT INDEXED WHERE message_id=? AND conversation_id=?' % cols,
                 (after_id, conv)).fetchone()
-            if previous is None or _message_anchor(_message_row(previous)) != stored_anchor:
+            if previous is None or _message_anchor(previous) != stored_anchor:
                 after_id = 0  # 水位失效：按 0 全量重报（宁重报不漏报），标注由调用方透传消费侧
-                watermark_reset = True
-        rows = conn.execute(
-            'SELECT %s FROM message_table WHERE conversation_id = ? AND message_id > ? '
-            'ORDER BY message_id ASC LIMIT ?' % cols, (conv, after_id, limit)).fetchall()
-        if not rows:
+                reset_watermarks.add(conv)
+        lower_bounds[conv] = after_id
+
+    # 所有会话共用主键顺序扫描，仅记下每页需要的 ID，避免按群重复扫历史或读取无关正文。
+    pages = {conv: [] for conv in lower_bounds}
+    incomplete = len(pages)
+    for mid, conv in conn.execute(
+            'SELECT message_id, conversation_id FROM message_table NOT INDEXED '
+            'WHERE message_id > ? AND conversation_id IN (SELECT value FROM json_each(?)) '
+            'ORDER BY message_id ASC', (min(lower_bounds.values()), json.dumps(list(pages)))):
+        page = pages[conv]
+        if mid <= lower_bounds[conv] or len(page) > limit:
             continue
-        messages = [_message_row(r) for r in rows]
-        total_new = conn.execute(
-            'SELECT COUNT(*) FROM message_table WHERE conversation_id = ? AND message_id > ?',
-            (conv, after_id)).fetchone()[0]
-        max_id = conn.execute(
-            'SELECT MAX(message_id) FROM message_table WHERE conversation_id = ?',
-            (conv,)).fetchone()[0]
-        part = conn.execute(
-            'SELECT sender_id FROM message_table WHERE conversation_id = ? '
-            'AND content_type NOT IN (%s) ORDER BY message_id DESC LIMIT 1' % ph,
-            tuple([conv] + list(exclude))).fetchone()
-        if account is not None and part is not None and part[0] is not None:
-            state = 'self' if str(part[0]) == str(account) else 'peer'
+        page.append(mid)
+        if len(page) > limit:
+            incomplete -= 1
+            if not incomplete:
+                break
+    pages = {conv: page for conv, page in pages.items() if page}
+    if not pages:
+        return result
+    page_ids = [mid for page in pages.values() for mid in page[:limit]]
+    rows_by_id = {row[0]: row for row in conn.execute(
+        'SELECT %s FROM message_table NOT INDEXED WHERE message_id IN (SELECT value FROM json_each(?))' % cols,
+        (json.dumps(page_ids),))}
+
+    # 判向依据整场会话。最新消息为系统消息时，最后发言者可能在水位之前。
+    latest_ids = {}
+    latest_senders = {}
+    for mid, conv, sender_id, participating in conn.execute(
+            'SELECT message_id, conversation_id, sender_id, content_type NOT IN (%s) '
+            'FROM message_table NOT INDEXED WHERE conversation_id IN (SELECT value FROM json_each(?)) '
+            'ORDER BY message_id DESC' % ph, (*exclude, json.dumps(list(pages)))):
+        latest_ids.setdefault(conv, mid)
+        if account is None or participating:
+            latest_senders.setdefault(conv, sender_id)
+            if len(latest_senders) == len(pages):
+                break
+
+    for conv, page in pages.items():
+        selected = page[:limit]
+        messages = [_message_row(rows_by_id[mid]) for mid in selected]
+        sender_id = latest_senders.get(conv)
+        if account is not None and sender_id is not None:
+            state = 'self' if str(sender_id) == str(account) else 'peer'
         else:
             state = None
         per_conversation.append({
             'conversation_id': conv,
             'messages': messages,
-            'last_message_id': max_id,
+            'last_message_id': latest_ids[conv],
             'last_sender_state': state,
-            'has_more': total_new > len(messages),
-            **({'watermark_reset': True} if watermark_reset else {}),
-            'next_anchor': _message_anchor(messages[-1]) if messages else '',
+            'has_more': len(page) > limit,
+            **({'watermark_reset': True} if conv in reset_watermarks else {}),
+            'next_anchor': _message_anchor(rows_by_id[selected[-1]]),
         })
         next_watermarks[conv] = messages[-1]['message_id']
-    return {'ok': True, 'task': 'watch', 'per_conversation': per_conversation,
-            'next_watermarks': next_watermarks}
+    return result
 
 
 def _parse_watch_args(args):
@@ -2974,10 +3087,13 @@ def cmd_watch(args):
         conn.close()
 
 
+_ACCOUNT_MESSAGE_PATH_END = re.compile(r'\\\d+\\Data\\message\.db$', re.IGNORECASE)
+
+
 def _account_from_message_paths(pid, paths):
     """只接受目标进程当前打开的唯一消息主库；历史目录和其他库不构成身份证据。"""
     import ntpath
-    candidates = [p for p in paths if re.search(r'\\\d+\\Data\\message\.db$', p, re.IGNORECASE)]
+    candidates = [p for p in paths if _ACCOUNT_MESSAGE_PATH_END.search(p)]
     if any(not re.match(r'^[A-Za-z]:\\', p) for p in candidates):
         return {'ok': False, 'error': 'ACCOUNT_UNAVAILABLE'}
     matches = {ntpath.normcase(ntpath.normpath(p)): p for p in candidates}
@@ -2988,7 +3104,8 @@ def _account_from_message_paths(pid, paths):
 
 def cmd_active_account(pid):
     """只查询操作主窗口所属 WXWork 的磁盘句柄路径，不读库内容/进程内存，不提权。
-    持有进程句柄直到枚举结束；任一文件路径无法确认或进程已退出均不返回部分证据。
+    持有进程句柄直到枚举结束；仅跳过已确认不相关的路径。
+    句柄失效时丢弃本轮路径，有限重取完整快照。
     ProcessHandleInformation (51) 避免扫描系统全部进程的句柄。
     """
     if sys.platform != 'win32':
@@ -3001,6 +3118,8 @@ def cmd_active_account(pid):
     class Entry(c.Structure):
         _fields_ = [('handle', w.HANDLE), ('handles', c.c_size_t), ('pointers', c.c_size_t),
                     ('access', w.ULONG), ('type', w.ULONG), ('attrs', w.ULONG), ('reserved', w.ULONG)]
+    class UnicodeString(c.Structure):
+        _fields_ = [('length', w.USHORT), ('maximum_length', w.USHORT), ('buffer', c.c_void_p)]
     k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
     k.OpenProcess.restype = w.HANDLE
     k.CloseHandle.argtypes = [w.HANDLE]
@@ -3008,13 +3127,21 @@ def cmd_active_account(pid):
     k.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
     k.GetFileType.argtypes = [w.HANDLE]
     k.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+    k.GetFinalPathNameByHandleW.restype = w.DWORD
     k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
     k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
     nt.NtQueryInformationProcess.argtypes = [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
+    nt.NtQueryObject.argtypes = [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
     proc = k.OpenProcess(0x440, False, pid)  # QUERY_INFORMATION | DUP_HANDLE
     if not proc:
         return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
     try:
+        def process_error():
+            exit_code = w.DWORD()
+            if not k.GetExitCodeProcess(proc, c.byref(exit_code)):
+                return 'HANDLE_QUERY_FAILED'
+            return None if exit_code.value == 259 else 'PROCESS_EXITED'  # STILL_ACTIVE
+
         image = c.create_unicode_buffer(32768)
         length = w.DWORD(len(image))
         if not k.QueryFullProcessImageNameW(proc, 0, image, c.byref(length)) or os.path.basename(image.value).lower() != 'wxwork.exe':
@@ -3036,40 +3163,99 @@ def cmd_active_account(pid):
                 size = max(size * 2, needed.value)
             raise OSError('HANDLE_QUERY_FAILED')
         # 对象类型索引由本机运行态取得，不硬编码；非文件对象有些不能 DuplicateHandle。
-        with open(__file__, 'rb') as own_file:
-            own_handle = msvcrt.get_osfhandle(own_file.fileno())
-            file_type = next(e.type for e in snapshot(k.GetCurrentProcess()) if e.handle == own_handle)
-        paths = []
-        for entry in snapshot(proc):
-            if entry.type != file_type:
-                continue
-            handle = w.HANDLE()
-            if not k.DuplicateHandle(proc, entry.handle, k.GetCurrentProcess(), c.byref(handle), 0, False, 2):
-                return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-            try:
+        try:
+            with open(__file__, 'rb') as own_file:
+                own_handle = msvcrt.get_osfhandle(own_file.fileno())
+                file_type = next((e.type for e in snapshot(k.GetCurrentProcess()) if e.handle == own_handle), None)
+        except OSError:
+            file_type = None
+        if file_type is None:
+            return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
+
+        def is_raw_volume(handle):
+            buf = c.create_string_buffer(4096)
+            if nt.NtQueryObject(handle, 1, buf, len(buf), None) != 0:  # ObjectNameInformation
+                return False
+            name = UnicodeString.from_buffer(buf)
+            unit = c.sizeof(w.WCHAR)
+            start = c.addressof(buf)
+            # 对象名只识别纯设备卷，不能替代文件的规范路径。
+            if (not name.length or name.length % unit or not name.buffer or name.buffer < start
+                    or name.buffer + name.length > start + len(buf)):
+                return False
+            return re.fullmatch(r'\\Device\\HarddiskVolume[0-9]+\\?',
+                                c.wstring_at(name.buffer, name.length // unit), re.IGNORECASE) is not None
+
+        unavailable_path_errors = (1, 3, 5, 50)  # INVALID_FUNCTION, PATH_NOT_FOUND, ACCESS_DENIED, NOT_SUPPORTED
+        def final_path(handle):
+            path = c.create_unicode_buffer(32768)
+            c.set_last_error(0)
+            n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)  # VOLUME_NAME_DOS
+            if not n:
+                dos_error = c.get_last_error()
+                if dos_error not in unavailable_path_errors:
+                    raise c.WinError(dos_error)
                 c.set_last_error(0)
-                file_kind = k.GetFileType(handle)
-                if file_kind == 0 and c.get_last_error() != 0:
-                    return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                if file_kind != 1:  # FILE_TYPE_DISK；跳过管道，避免路径查询阻塞
+                n = k.GetFinalPathNameByHandleW(handle, path, len(path), 2)  # VOLUME_NAME_NT
+                if not n:
+                    nt_error = c.get_last_error()
+                    if nt_error in unavailable_path_errors and is_raw_volume(handle):
+                        return None
+                    raise c.WinError(nt_error)
+                if (n < len(path) and re.match(r'^\\Device\\[^\\]+(?:\\|$)', path.value, re.IGNORECASE)
+                        and not _ACCOUNT_MESSAGE_PATH_END.search(path.value.rstrip('\\'))):
+                    return None
+                raise OSError('HANDLE_QUERY_FAILED')
+            if n >= len(path):
+                raise OSError('HANDLE_QUERY_FAILED')
+            return path.value
+
+        def collect_paths(entries):
+            paths = []
+            for entry in entries:
+                if entry.type != file_type:
                     continue
-                path = c.create_unicode_buffer(32768)
-                n = k.GetFinalPathNameByHandleW(handle, path, len(path), 0)
-                if not n or n >= len(path):
+                handle = w.HANDLE()
+                c.set_last_error(0)
+                if not k.DuplicateHandle(proc, entry.handle, k.GetCurrentProcess(), c.byref(handle), 0, False, 2):
+                    raise c.WinError(c.get_last_error())
+                try:
+                    c.set_last_error(0)
+                    file_kind = k.GetFileType(handle)
+                    file_error = c.get_last_error() if file_kind == 0 else 0
+                    if file_error:
+                        raise c.WinError(file_error)
+                    if file_kind != 1:  # FILE_TYPE_DISK；跳过管道，避免路径查询阻塞
+                        continue
+                    value = final_path(handle)
+                    if value is None:
+                        continue
+                    if value.startswith('\\\\?\\UNC\\'):
+                        value = '\\\\' + value[8:]
+                    elif value.startswith('\\\\?\\'):
+                        value = value[4:]
+                    if _ACCOUNT_MESSAGE_PATH_END.search(value) and not os.path.isfile(value):
+                        raise OSError('HANDLE_QUERY_FAILED')
+                    paths.append(value)
+                finally:
+                    k.CloseHandle(handle)
+            return paths
+
+        for attempt in range(4):
+            try:
+                paths = collect_paths(snapshot(proc))
+                break
+            except OSError as error:
+                failure = process_error()
+                if failure:
+                    return {'ok': False, 'error': failure}
+                # ERROR_INVALID_HANDLE：快照里的句柄已失效，丢弃本轮全部路径，重扫同一进程。
+                if attempt == 3 or getattr(error, 'winerror', None) != 6:
                     return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                value = path.value
-                if value.startswith('\\\\?\\UNC\\'):
-                    value = '\\\\' + value[8:]
-                elif value.startswith('\\\\?\\'):
-                    value = value[4:]
-                if re.search(r'\\\d+\\Data\\message\.db$', value, re.IGNORECASE) and not os.path.isfile(value):
-                    return {'ok': False, 'error': 'HANDLE_QUERY_FAILED'}
-                paths.append(value)
-            finally:
-                k.CloseHandle(handle)
-        exit_code = w.DWORD()
-        if not k.GetExitCodeProcess(proc, c.byref(exit_code)) or exit_code.value != 259:
-            return {'ok': False, 'error': 'PROCESS_EXITED'}
+                time.sleep(0.02)
+        failure = process_error()
+        if failure:
+            return {'ok': False, 'error': failure}
         return _account_from_message_paths(pid, paths)
     finally:
         k.CloseHandle(proc)
@@ -3117,7 +3303,7 @@ def main():
         pid_list, db, max_region, full = parsed
         emit(cmd_keyscan(pid_list, db, max_region, full), keep_hex_fields=('key_hex',))
         return
-    if len(args) == 4 and args[0] == 'decrypt':
+    if len(args) >= 4 and args[0] == 'decrypt' and args[4:] in ([], ['--runtime']):
         db_path, wal_arg, outdir = args[1], args[2], args[3]
         wal_path = None if wal_arg in ('-', '') else wal_arg
         key_text = sys.stdin.read()
@@ -3130,10 +3316,10 @@ def main():
             emit({'ok': False, 'error': 'BAD_KEY',
                   'detail': '密钥长度须为 16 字节（wxaes128 主密钥），实际 %d 字节' % len(mkey)})
             return
-        emit(cmd_decrypt(db_path, wal_path, outdir, mkey))
+        emit(cmd_decrypt(db_path, wal_path, outdir, mkey, runtime=len(args) == 5))
         return
     emit({'ok': False, 'error': 'BAD_ARGS',
-          'message': '用法：wecom_localdb.py snapshot-verify <wal> | decrypt <db> <wal|-> <outdir>'
+          'message': '用法：wecom_localdb.py snapshot-verify <wal> | decrypt <db> <wal|-> <outdir> [--runtime]'
                      '（密钥经 stdin 传 hex） | keyscan --pids <pid[,pid…]> --db <页1源库副本>'
                      ' [--max-region-bytes N] [--aligned-first|--full]'
                      ' | query --workdir <dir> --task messages|conversations|last-per-conv|resolve'

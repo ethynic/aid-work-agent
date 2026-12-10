@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 from src.db.tenant_agent_instance_db import TenantAgentInstanceDB, OVERRIDABLE_FIELDS
+from src.saas.services.agent_name_resolver import compose_effective_i18n
 
 
 class TenantAgentInstanceError(Exception):
@@ -129,7 +130,7 @@ def create_copy(
     inherited: Dict[str, Any] = {}
     if source_row and source_row.get("status") == "active":
         actual_base = source_row["base_agent_id"]
-        for field in ("description", "extra_prompt", "greeting_summary", "greeting_prompts"):
+        for field in ("description", "description_i18n", "extra_prompt", "greeting_summary", "greeting_prompts", "default_locale"):
             if source_row.get(field) is not None:
                 inherited[field] = source_row[field]
     else:
@@ -165,6 +166,7 @@ def create_copy(
         extra_prompt=inherited.get("extra_prompt"),
         greeting_summary=inherited.get("greeting_summary"),
         greeting_prompts=inherited.get("greeting_prompts"),
+        default_locale=inherited.get("default_locale"),
         created_by=created_by,
     )
 
@@ -225,11 +227,27 @@ def update_overrides(tenant_id: str, agent_id: str, overrides: Dict[str, Any]) -
     if "display_name" in filtered and filtered["display_name"] is not None:
         filtered["display_name"] = str(filtered["display_name"]).strip()[:100] or None
 
+    # *_i18n 仅接受 {locale: 非空字符串} 形态：合法项清洗截断；None/非 dict/空 dict
+    # 统一写 None（显式清除覆盖，回落平台译名），防止脏数据进 JSONB 破坏 fallback 链
+    for field in ("display_name_i18n", "description_i18n"):
+        if field in filtered:
+            raw = filtered[field]
+            if not isinstance(raw, dict):
+                filtered[field] = None
+                continue
+            cleaned = {
+                str(k): str(v).strip()[:200]
+                for k, v in raw.items()
+                if isinstance(v, str) and v.strip()
+            }
+            filtered[field] = cleaned or None
+
     ok = TenantAgentInstanceDB.update_overrides(tenant_id, agent_id, filtered)
     if not ok:
         raise TenantAgentInstanceError("更新失败")
-    # 名称/简介参与空态摘要的 LLM 生成输入；不失效缓存会继续展示旧摘要（TTL 7 天）
-    if {"display_name", "description"} & set(filtered):
+    # 名称/简介（含译名）参与空态摘要的 LLM 生成输入；default_locale 参与生成语言（作用域 B 链）。
+    # 不失效缓存会继续展示旧摘要/旧语言（TTL 7 天）
+    if {"display_name", "description", "display_name_i18n", "description_i18n", "default_locale"} & set(filtered):
         try:
             from src.core.cache_utils import CacheKeys, delete_cached
 
@@ -292,6 +310,17 @@ def apply_direct_customization_overrides(
         row = overrides.get(item.get("agent_id"))
         if not row:
             continue
+        # 名称/简介多语言：以平台层（基础条目原文/译名）为底、租户覆盖为顶，收口为
+        # 完整 per-locale 映射随列表下发（fallback 链见 compose_effective_i18n）。
+        # 必须在下方文本覆盖前用平台原文合成，避免把租户覆盖名当平台名重复套链
+        item["name_i18n"] = compose_effective_i18n(
+            item.get("name"), item.get("name_i18n"),
+            row.get("display_name"), row.get("display_name_i18n"),
+        )
+        item["description_i18n"] = compose_effective_i18n(
+            item.get("description"), item.get("description_i18n"),
+            row.get("description"), row.get("description_i18n"),
+        )
         if row.get("display_name"):
             item["name"] = row["display_name"]
             item["display_name"] = row["display_name"]
@@ -341,6 +370,17 @@ def build_tenant_instance_items(tenant_id: str, allowed_ids: Any) -> List[Dict[s
             "agent_id": row["agent_id"],
             "name": row.get("display_name") or (base_cfg.name if base_cfg else row["agent_id"]),
             "description": row.get("description") or (base_cfg.description if base_cfg else ""),
+            # 名称/简介多语言：平台父定义为底、租户覆盖为顶（fallback 链见 compose_effective_i18n）
+            "name_i18n": compose_effective_i18n(
+                base_cfg.name if base_cfg else None,
+                getattr(base_cfg, "name_i18n", None) if base_cfg else None,
+                row.get("display_name"), row.get("display_name_i18n"),
+            ),
+            "description_i18n": compose_effective_i18n(
+                base_cfg.description if base_cfg else None,
+                getattr(base_cfg, "description_i18n", None) if base_cfg else None,
+                row.get("description"), row.get("description_i18n"),
+            ),
             "type": "tenant_instance",
             "base_agent_id": row["base_agent_id"],
             "created_at": row.get("created_at"),

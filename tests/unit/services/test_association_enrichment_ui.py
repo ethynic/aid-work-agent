@@ -13,6 +13,7 @@ from src.services.association_enrichment_ui import (
     AssociationUiRunManager,
     EncryptedAuditStore,
     parse_association_evidence_with_llm,
+    redact_sensitive,
     temporary_upload_path,
 )
 from src.services.llm_usage_meter import TokenUsage
@@ -75,6 +76,16 @@ async def test_llm_list_parser_rejects_mobile_in_name_even_when_grounded():
                 }
             ),
         )
+
+
+def test_redact_sensitive_masks_mobile_and_landline_numbers():
+    """审计摘要脱敏同时覆盖手机与带区号座机（含分机）。"""
+    redacted = redact_sensitive("手机 13812345678；座机 010-12345678转801")
+    assert "13812345678" not in redacted
+    assert "138****5678" in redacted
+    assert "010-12345678" not in redacted
+    assert "010-****5678" in redacted
+    assert "转801" not in redacted
 
 
 def test_encrypted_audit_metadata_never_contains_plain_mobile(tmp_path):
@@ -375,7 +386,11 @@ async def test_progress_does_not_regress_for_repeated_or_unknown_stage(tmp_path)
     assert observed == [30, 30, 30, 60, 100]
 
 
-def test_audit_detail_ref_cannot_be_read_from_another_run(tmp_path):
+def test_audit_detail_ref_cannot_be_read_from_another_run(tmp_path, monkeypatch):
+    # 审计明细加密默认走 Windows DPAPI；本用例测跨 run 隔离，注入可逆替身（2026-12-02）
+    import src.services.association_enrichment_ui as ui_module
+    monkeypatch.setattr(ui_module, "_dpapi_transform",
+                        lambda data, *, protect: data[::-1])
     manager = AssociationUiRunManager(
         tmp_path,
         lambda _progress, _audit: FakeEnricher(),

@@ -19,7 +19,19 @@ def _probe(enabled: bool | None, *, secret: str | None = None) -> str:
     code = """
 import sys
 from src.main import app
-paths = [route.path for route in app.routes]
+# FastAPI >=0.165 将 include_router 的路由包进 _IncludedRouter（无 path 属性），
+# 顶层取不到的需穿透 original_router.routes 递归收集
+def collect(routes):
+    out = []
+    for route in routes:
+        path = getattr(route, 'path', None)
+        if path:
+            out.append(path)
+        nested = getattr(route, 'original_router', None)
+        if nested is not None:
+            out.extend(collect(getattr(nested, 'routes', [])))
+    return out
+paths = collect(app.routes)
 print('D1_IMPORTED=' + str('src.desktop_agent.api' in sys.modules))
 print('D1_ROUTES=' + str(any(path.startswith('/api/desktop/v1') for path in paths)))
 """

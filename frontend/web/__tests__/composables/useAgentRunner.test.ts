@@ -873,13 +873,12 @@ describe('Existing useAgent public interface with durable Runner transport', () 
     expect(agent.error.value).toBeFalsy()
   })
 
-  it('a browser assistance wait preserves input and does not pretend to reply to a clarification', async () => {
-    await discoverParked(runnerView({ status: 'waiting', snapshot: { waiting: { kind: 'browser', wait_id: 'browser-wait' } } }))
+  it('an unrecognized wait preserves input and does not send a clarification reply', async () => {
+    await discoverParked(runnerView({ status: 'waiting', snapshot: { waiting: { kind: 'unknown_wait', wait_id: 'original-wait' } } }))
     const before = network.requests.length
-    expect(await agent.sendMessage('keep browser assistance answer', null, 'A')).toMatchObject({ restoreInput: true })
+    expect(await agent.sendMessage('keep pending input', null, 'A')).toMatchObject({ restoreInput: true })
     expect(network.requests).toHaveLength(before)
-    expect(agent.error.value).toContain('请先完成原任务的人工协助')
-    expect(agent.error.value).toContain('本次输入已保留')
+    expect(agent.error.value).toBe('原任务正在等待，本次输入已保留。')
     expect(external.legacy).not.toHaveBeenCalled()
   })
 
@@ -1313,10 +1312,10 @@ describe('Existing useAgent public interface with durable Runner transport', () 
     expect(agent.currentFiles.value).toEqual([attachment])
     const key = JSON.parse(original).client_request_id
     const optimistic = agent.messages.value.find(item => item.role === 'assistant' && item.clientRequestId === key)
-    expect(optimistic?.submitFailure).toMatchObject({ kind: 'definitive', message: '积分不足，请充值后重试。' })
+    expect(optimistic?.submitFailure).toMatchObject({ kind: 'definitive', message: '积分余额不足，请充值后重试' })
     const progress = optimistic?.progressMessages || []
     expect(progress.some(item => item.content === '🚀 正在发送请求...')).toBe(false)
-    expect(progress.some(item => item.type === 'error' && item.content.includes('积分不足'))).toBe(true)
+    expect(progress.some(item => item.type === 'error' && item.content.includes('积分余额不足'))).toBe(true)
     await vi.advanceTimersByTimeAsync(60000)
     expect(network.requests.filter(item => item.method === 'POST' && item.url.endsWith('/runners'))).toHaveLength(1)
     expect(agent.isSessionRunning('A')).toBe(false)
@@ -1377,7 +1376,7 @@ describe('Existing useAgent public interface with durable Runner transport', () 
     await flush()
     const key = JSON.parse(retry.body!).client_request_id
     const optimistic = agent.messages.value.find(item => item.role === 'assistant' && item.clientRequestId === key)
-    expect(optimistic?.submitFailure).toMatchObject({ kind: 'definitive', message: '积分不足，请充值后重试。' })
+    expect(optimistic?.submitFailure).toMatchObject({ kind: 'definitive', message: '积分余额不足，请充值后重试' })
     expect(agent.isSessionRunning('A')).toBe(false)
     await vi.advanceTimersByTimeAsync(60000)
     expect(network.requests.filter(item => item.method === 'POST' && item.url.endsWith('/runners'))).toHaveLength(2)

@@ -12,6 +12,7 @@
  *   循环退避；否则完全沿用原串行循环。drain/shutdown 等待全部在途（串行 + 并行）调用完成
  */
 import type { ApiClient, ClaimedInvocation } from './apiClient.js'
+import type { SignedPluginManifest } from '../plugins/package.js'
 import { AbortLoopError, ApiError, DeviceRevokedError, NetworkError } from './apiClient.js'
 import { deviceCapabilities, RUNTIME_VERSION } from './config.js'
 import { runInvocation, type RunnerDeps } from './invocationRunner.js'
@@ -20,10 +21,11 @@ import { replayPendingOutbox } from './resultOutbox.js'
 import { pruneCompletedJournals } from './completionProof.js'
 import { dirname } from 'node:path'
 import { logError, logInfo } from './log.js'
+import type { ExecutionStatus } from '../management.js'
 
 export interface PollLoopOptions {
   api: ApiClient
-  runnerDeps: Omit<RunnerDeps, 'api' | 'shutdownSignal' | 'onEvent'>
+  runnerDeps: Omit<RunnerDeps, 'api' | 'shutdownSignal' | 'onEvent' | 'onLocalResult'>
   heartbeatIntervalMs?: number
   claimWaitSeconds?: number
   backoffBaseMs?: number
@@ -31,11 +33,16 @@ export interface PollLoopOptions {
   onEvent?: (message: string) => void
   /** 测试钩子：每次心跳尝试的时间戳（退避序列断言用） */
   onHeartbeatAttempt?: (timestamp: number) => void
-  onInvocationStart?: (inv: ClaimedInvocation) => void
-  onInvocationEnd?: (inv: ClaimedInvocation) => void
+  onInvocationStart?: (inv: ClaimedInvocation, parallel: boolean) => void
+  onInvocationEnd?: (inv: ClaimedInvocation, status: ExecutionStatus) => void
   capabilities?: () => Record<string, unknown>
+  /** Re-read local dispatch metadata so first-use failure withdraws both digest and body. */
+  pluginManifests?: Record<string, SignedPluginManifest> | (() => Record<string, SignedPluginManifest>)
   canClaim?: () => boolean
   onConnection?: (state: 'online' | 'offline' | 'revoked') => void
+  /** 契约 2.25：心跳成功后把原始响应交给画面会话（设计 4.4 画面与心跳隔离）。
+   *  回调必须自行消化异常；这里再用 try/catch 兜底并记日志，回调异常不影响心跳成败判定。 */
+  onScreenHeartbeat?: (response: unknown) => void
   /** 契约 2.20：本设备心跳已上报的并行工具映射（provider_key → tool 名单），与能力上报
    *  同源（runtimeHost 装配传入）。用于判定领到的作业是否可后台并行执行；缺省/空 =
    *  全部按串行执行（现状，无声明插件路径行为不变）。 */
@@ -87,9 +94,17 @@ export class PollLoop {
       backoffMaxMs: 30_000,
       ...options,
     }
-    this.hasParallelTools = Object.values(options.parallelTools ?? {})
-      .some(tools => Array.isArray(tools) && (tools as readonly string[]).length > 0)
+    this.hasParallelTools = Object.values(options.parallelTools ?? {}).some(tools => tools.length > 0)
   }
+
+  private get pluginManifests() {
+    return typeof this.opts.pluginManifests === 'function' ? this.opts.pluginManifests() : this.opts.pluginManifests
+  }
+
+  private pluginManifestDigests(manifests = this.pluginManifests) {
+    return manifests && Object.fromEntries(Object.entries(manifests).map(([key, bundle]) => [key, bundle.envelope.manifest_digest]))
+  }
+
 
   get isStopped(): boolean {
     return this.stopped
@@ -172,15 +187,31 @@ export class PollLoop {
 
   private async heartbeatLoop(): Promise<void> {
     const { api, heartbeatIntervalMs, backoffBaseMs, backoffMaxMs } = this.opts
+    let missingPlugins: string[] = []
     let backoff = backoffBaseMs
     while (!this.stopped) {
       this.opts.onHeartbeatAttempt?.(Date.now())
       try {
+        const capabilities = this.opts.capabilities?.() ?? deviceCapabilities()
+        const plugins = this.pluginManifests
+        const digests = this.pluginManifestDigests(plugins)
+        const requested = Object.entries(plugins ?? {}).filter(([key]) => missingPlugins.includes(key))
         const hb = await api.heartbeat({
           runtime_version: RUNTIME_VERSION,
-          capabilities: this.opts.capabilities?.() ?? deviceCapabilities(),
+          capabilities: digests ? { ...capabilities, plugin_manifest_digests: digests } : capabilities,
           manifest_digest: manifestDigest(),
+          ...(requested.length ? { plugin_manifests: Object.fromEntries(requested) } : {}),
         }, this.controller.signal)
+        missingPlugins = hb.missing_plugin_manifests ?? []
+        // 画面会话通知挂在心跳成功之后（设计 4.4）：只读取响应里的可选字段，不参与成败判断，
+        // 回调异常只记日志，不改变退避、不把设备标成离线
+        if (this.opts.onScreenHeartbeat) {
+          try {
+            this.opts.onScreenHeartbeat(hb)
+          } catch (err) {
+            logError(`画面心跳处理异常（不影响心跳）: ${err instanceof Error ? err.name : String(err)}`)
+          }
+        }
         backoff = backoffBaseMs
         this.opts.onConnection?.('online')
         // 契约 2.20 支持协商：服务端心跳声明支持 parallel_only 才启用并行领取参数；
@@ -228,7 +259,7 @@ export class PollLoop {
       }
       let inv: ClaimedInvocation | null = null
       try {
-        inv = await api.claim(claimWaitSeconds, false, this.claimController.signal)
+        inv = await api.claim(claimWaitSeconds, false, this.claimController.signal, this.pluginManifestDigests())
         backoff = backoffBaseMs
       } catch (err) {
         if (err instanceof AbortLoopError || this.stopped || !this.accepting) break
@@ -285,7 +316,7 @@ export class PollLoop {
       }
       let inv: ClaimedInvocation | null = null
       try {
-        inv = await api.claim(claimWaitSeconds, true, this.claimController.signal)
+        inv = await api.claim(claimWaitSeconds, true, this.claimController.signal, this.pluginManifestDigests())
         backoff = backoffBaseMs
       } catch (err) {
         if (err instanceof AbortLoopError || this.stopped || !this.accepting) return
@@ -316,7 +347,7 @@ export class PollLoop {
   private handleClaimed(inv: ClaimedInvocation): Promise<void> | null {
     const parallel = this.serverParallelClaim && this.isParallelInvocation(inv)
     this.emit(`领取 invocation ${inv.invocation_id} tool=${inv.tool_name}${parallel ? '（并行）' : ''}`)
-    this.opts.onInvocationStart?.(inv)
+    this.opts.onInvocationStart?.(inv, parallel)
     if (parallel) {
       this.startRunner(inv, { parallel: true, releaseSerial: false })
       return null
@@ -335,6 +366,7 @@ export class PollLoop {
   /** 启动 tracked runner（串行 + 并行统一入账）：promise 永不 reject（runner 内部已兜底），
    *  settle 时清理在途记录并按需解除串行占用。 */
   private startRunner(inv: ClaimedInvocation, opts: { parallel: boolean; releaseSerial: boolean }): Promise<void> {
+    let status: ExecutionStatus = 'unconfirmed'
     const runner = (async () => {
       try {
         await runInvocation(inv, {
@@ -342,6 +374,7 @@ export class PollLoop {
           api: this.opts.api,
           shutdownSignal: this.runnerShutdown.signal,
           onEvent: this.opts.onEvent,
+          onLocalResult: result => { status = result },
           ...(opts.parallel ? { parallel: true } : {}),
         })
       } catch (err) {
@@ -352,7 +385,7 @@ export class PollLoop {
     const tracked = runner.finally(() => {
       this.inFlight.delete(tracked)
       if (opts.releaseSerial) this.serialOccupied = false
-      this.opts.onInvocationEnd?.(inv)
+      this.opts.onInvocationEnd?.(inv, status)
     })
     this.inFlight.set(tracked, inv.invocation_id)
     return tracked

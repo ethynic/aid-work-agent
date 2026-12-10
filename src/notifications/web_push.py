@@ -131,6 +131,7 @@ class WebPushAdapter:
         return hashlib.sha256(dto.endpoint.encode()).hexdigest()
 
     def render(self, message, target):
+        from src.core.i18n import t
         # task.paused/task.needs_action 参数以 task_name 映射标题（paused 无
         # session_title 字段；needs_action 的 session_title 即任务名），event_kind
         # 取 'paused'/'needs_action'，其余 task.* 事件沿用参数原字段（Phase 3，
@@ -144,12 +145,54 @@ class WebPushAdapter:
         else:
             session_title = message['parameters']['session_title']
             event_kind = message['parameters']['event_kind']
+        # 本地化 title/body（i18n 设计 §5.1 L5）：渲染语言随消息注入的 _locale
+        # （expand 阶段按接收人语言链解析）；老版 sw 脚本缺这两个字段时按旧
+        # 拼装逻辑回落，向后兼容
+        locale = message.get('_locale')
+        outcome_map = {'succeeded': 'completed', 'partial': 'partial', 'failed': 'failed'}
+        batch_state = message['parameters'].get('weixin_batch_status')
+        if batch_state:
+            title = t('notifications.webpush.batch_title', locale=locale,
+                      session=session_title,
+                      outcome=t(f'notifications.outcome.{outcome_map[batch_state]}',
+                                locale=locale))
+        elif event_kind == 'test':
+            title = t('notifications.webpush.title_test', locale=locale)
+        elif event_kind == 'waiting_input':
+            title = t('notifications.webpush.title_waiting', locale=locale,
+                      session=session_title)
+        elif event_kind == 'manual_rejected':
+            title = t('notifications.webpush.title_manual_rejected', locale=locale,
+                      session=session_title)
+        elif event_kind == 'paused':
+            title = t('notifications.webpush.title_paused', locale=locale,
+                      session=session_title)
+        elif event_kind == 'needs_action':
+            title = t('notifications.webpush.title_needs_action', locale=locale,
+                      session=session_title)
+        else:
+            outcome_key = ('notifications.outcome.completed'
+                           if event_kind == 'completed'
+                           else 'notifications.outcome.failed')
+            title = t('notifications.webpush.title_terminal', locale=locale,
+                      session=session_title, outcome=t(outcome_key, locale=locale))
+        body_keys = {'test': 'notifications.webpush.body_test',
+                     'waiting_input': 'notifications.webpush.body_waiting',
+                     'manual_rejected': 'notifications.webpush.body_manual_rejected',
+                     'paused': 'notifications.webpush.body_paused',
+                     'needs_action': 'notifications.webpush.body_needs_action'}
+        body = t(body_keys.get(event_kind, 'notifications.webpush.body_default'),
+                 locale=locale)
         payload = {'schema_version':1, 'notification_ref':message['notification_ref'],
                 'session_title':session_title,
                 'event_kind':event_kind,
+                'title':title,
+                'body':body,
                 'installation_ref':target['installation_ref'],
                 'binding_version':target['binding_version'],
                 'expiry':int(message['expires_at'].timestamp())}
+        if state := message['parameters'].get('weixin_batch_status'):
+            payload['weixin_batch_status'] = state
         if (message['event_type'] in ('task.completed', 'task.failed')
                 and message['parameters'].get('task_id')
                 and message.get('_task_result_share_key')):

@@ -98,12 +98,12 @@ export function createBossFilterOptionsOperation(
               cleanupFacts = retained.facts
               cleanupError = retained.cleanupError
             }
-            const lines = rows.map((r) => `${r.label}：${r.range ? `整数范围${r.range.min}–${r.range.max}岁，上限可设不限（age.max=null）` : r.options.map((o) => o.text).join('、')}`)
+            const lines = rows.map((r) => `${r.label}：${r.range ? `不在页面筛选里设置；年龄条件在首批 boss_resume_batch 传 age（点击卡片前按卡片年龄匹配），续筛自动沿用` : r.options.map((o) => o.text).join('、')}`)
             return {
               message: `完成：读取到 ${rows.length} 行筛选条件可选档位`,
               data: {
                 filter_schema_version: 3,
-                supported_fields: ['experience', 'educations', 'salary', 'filters', 'age', 'membership_hint', 'membership_account_ref', 'first_degree_only'],
+                supported_fields: ['experience', 'educations', 'salary', 'filters', 'membership_hint', 'membership_account_ref', 'first_degree_only'],
                 membership: setter.membership,
                 account_ref: setter.accountRef,
                 groups: {
@@ -120,7 +120,7 @@ export function createBossFilterOptionsOperation(
                   ...(r.range ? { range: r.range } : {}),
                   ...(r.group ? { group: r.group } : {}),
                 })),
-                hint: '将职位默认要求与用户当轮补充条件合并；只提交rows中已确认且可匹配的行与选项，匹配不到或unreadable_rows中的条件忽略，简要告知并继续其余筛选，不声称全部条件已满足；全部未匹配时不调用空筛选或清除。经验/学历/求职状态支持filters多选，年龄用age。membership未知时先询问用户再传membership_hint；推广VIP徽标不是会员证明。非VIP高级条件只跳过，按skipped_filters报告。院校附属第一学历用first_degree_only。',
+                hint: '将职位默认要求与用户当轮补充条件合并；只提交rows中已确认且可匹配的行与选项，匹配不到或unreadable_rows中的条件忽略，简要告知并继续其余筛选，不声称全部条件已满足；全部未匹配时不调用空筛选或清除。经验/学历/求职状态支持filters多选；年龄条件不在页面筛选里设置，也不受会员状态影响：职位默认要求或用户补充条件含年龄时，必须在首批boss_resume_batch传age（如38岁以内传{"max":38}，25岁以上传{"min":25,"max":null}），续筛自动沿用。membership未知时先询问用户再传membership_hint；推广VIP徽标不是会员证明。非VIP高级条件只跳过，按skipped_filters报告。院校附属第一学历用first_degree_only。',
                 readable_lines: lines,
               },
               effect: 'none' as const,

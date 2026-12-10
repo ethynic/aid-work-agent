@@ -1,5 +1,7 @@
 # 订单处理智能体 — 深度设计文档
 
+> **现状注记（2026-12-02）**：本文的 4 个 skill、9 张 bs_ 表、SUBAGENT 定义已按设计落地；但第五节 REST API/Webhook 17 个端点未实现；MCP 未按本文"order 专用 MCP tool"结构实现，实际走通用 skill→MCP 网关（src/mcp/，config.yaml `mcp.tools` 声明式映射，默认 enabled=false）。
+
 ## Context
 
 企业员工智能代理系统需要新增"订单处理智能体"，实现从订单创建到完成的全流程自动化管理。该智能体需要：

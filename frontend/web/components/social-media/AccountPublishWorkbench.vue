@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="账号与发布"
+      :title="$t('socialMedia.header.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -13,12 +13,12 @@
         <div class="px-6 py-5">
           <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p class="text-sm text-muted">微信公众号 / 微信视频号</p>
-              <h1 class="mt-1 text-2xl font-semibold text-default">计划、审核、发布和数据统一看板</h1>
+              <p class="text-sm text-muted">{{ $t('socialMedia.hero.platform') }}</p>
+              <h1 class="mt-1 text-2xl font-semibold text-default">{{ $t('socialMedia.hero.tagline') }}</h1>
             </div>
             <div class="flex flex-wrap gap-2">
-              <BaseButton intent="secondary" @click="loadAll">刷新</BaseButton>
-              <BaseButton @click="seedDemoFlow">创建示例草稿</BaseButton>
+              <BaseButton intent="secondary" @click="loadAll">{{ $t('common.button.refresh') }}</BaseButton>
+              <BaseButton :disabled="seedingDemo" @click="seedDemoFlow">{{ $t('socialMedia.action.createDemo') }}</BaseButton>
             </div>
           </div>
         </div>
@@ -26,73 +26,73 @@
 
       <section class="grid gap-4 px-6 py-5 md:grid-cols-3">
         <div class="rounded-lg border border-default bg-surface p-4">
-          <p class="text-sm text-muted">账号</p>
+          <p class="text-sm text-muted">{{ $t('socialMedia.stats.accounts') }}</p>
           <p class="mt-2 text-2xl font-semibold text-default">{{ accounts.length }}</p>
         </div>
         <div class="rounded-lg border border-default bg-surface p-4">
-          <p class="text-sm text-muted">内容计划</p>
+          <p class="text-sm text-muted">{{ $t('socialMedia.stats.plans') }}</p>
           <p class="mt-2 text-2xl font-semibold text-default">{{ plans.length }}</p>
         </div>
         <div class="rounded-lg border border-default bg-surface p-4">
-          <p class="text-sm text-muted">发布任务</p>
+          <p class="text-sm text-muted">{{ $t('socialMedia.stats.jobs') }}</p>
           <p class="mt-2 text-2xl font-semibold text-default">{{ publishJobs.length }}</p>
         </div>
       </section>
 
       <section class="grid gap-5 px-6 pb-6 xl:grid-cols-[360px_1fr]">
         <div class="space-y-5">
-          <BaseCard title="绑定平台账号">
+          <BaseCard :title="$t('socialMedia.card.bindAccount')">
             <div class="space-y-3">
               <label class="block text-sm text-default">
-                平台
+                {{ $t('socialMedia.form.platform') }}
                 <BaseSelect v-model="accountForm.platform" class="mt-1">
-                  <option value="wechat_official">微信公众号</option>
-                  <option value="wechat_channels">微信视频号</option>
+                  <option value="wechat_official">{{ $t('socialMedia.platform.wechat_official') }}</option>
+                  <option value="wechat_channels">{{ $t('socialMedia.platform.wechat_channels') }}</option>
                 </BaseSelect>
               </label>
               <label class="block text-sm text-default">
-                账号名称
-                <BaseInput v-model="accountForm.display_name" class="mt-1" placeholder="例如：品牌服务号" />
+                {{ $t('socialMedia.form.accountName') }}
+                <BaseInput v-model="accountForm.display_name" class="mt-1" :placeholder="$t('socialMedia.form.accountNamePlaceholder')" />
               </label>
               <label class="block text-sm text-default">
-                外部账号 ID
-                <BaseInput v-model="accountForm.external_account_id" class="mt-1" placeholder="AppID 或账号标识" />
+                {{ $t('socialMedia.form.externalId') }}
+                <BaseInput v-model="accountForm.external_account_id" class="mt-1" :placeholder="$t('socialMedia.form.externalIdPlaceholder')" />
               </label>
               <BaseButton full-width :disabled="savingAccount" @click="createAccount">
-                {{ savingAccount ? '保存中...' : '保存账号' }}
+                {{ savingAccount ? $t('common.state.saving') : $t('socialMedia.action.saveAccount') }}
               </BaseButton>
             </div>
           </BaseCard>
 
-          <BaseCard title="创建周计划">
+          <BaseCard :title="$t('socialMedia.card.createPlan')">
             <div class="space-y-3">
               <label class="block text-sm text-default">
-                计划名称
-                <BaseInput v-model="planForm.name" class="mt-1" placeholder="本周品牌内容运营" />
+                {{ $t('socialMedia.form.planName') }}
+                <BaseInput v-model="planForm.name" class="mt-1" :placeholder="$t('socialMedia.form.planNamePlaceholder')" />
               </label>
               <label class="block text-sm text-default">
-                目标
-                <BaseInput v-model="planForm.goal" class="mt-1" placeholder="获客、转化、活动预热" />
+                {{ $t('socialMedia.form.goal') }}
+                <BaseInput v-model="planForm.goal" class="mt-1" :placeholder="$t('socialMedia.form.goalPlaceholder')" />
               </label>
               <BaseButton full-width intent="secondary" :disabled="savingPlan" @click="createPlan">
-                {{ savingPlan ? '创建中...' : '创建计划' }}
+                {{ savingPlan ? $t('socialMedia.action.creating') : $t('socialMedia.action.createPlan') }}
               </BaseButton>
             </div>
           </BaseCard>
         </div>
 
         <div class="space-y-5">
-          <BaseCard title="账号能力">
-            <div v-if="accounts.length === 0" class="py-8 text-center text-sm text-muted">暂无账号</div>
+          <BaseCard :title="$t('socialMedia.card.capabilities')">
+            <div v-if="accounts.length === 0" class="py-8 text-center text-sm text-muted">{{ $t('socialMedia.empty.accounts') }}</div>
             <div v-else class="overflow-x-auto">
               <table class="w-full min-w-[720px] text-left text-sm">
                 <thead class="border-b border-default text-muted">
                   <tr>
-                    <th class="py-2 font-medium">账号</th>
-                    <th class="py-2 font-medium">平台</th>
-                    <th class="py-2 font-medium">能力</th>
-                    <th class="py-2 font-medium">状态</th>
-                    <th class="py-2 text-right font-medium">操作</th>
+                    <th class="py-2 font-medium">{{ $t('socialMedia.table.account') }}</th>
+                    <th class="py-2 font-medium">{{ $t('socialMedia.table.platform') }}</th>
+                    <th class="py-2 font-medium">{{ $t('socialMedia.table.capability') }}</th>
+                    <th class="py-2 font-medium">{{ $t('socialMedia.table.status') }}</th>
+                    <th class="py-2 text-right font-medium">{{ $t('common.table.actions') }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-default">
@@ -113,7 +113,7 @@
                     </td>
                     <td class="py-3"><BaseBadge intent="success" size="sm">{{ account.status }}</BaseBadge></td>
                     <td class="py-3 text-right">
-                      <BaseButton intent="ghost" size="sm" @click="refreshAccount(account.account_id)">验证</BaseButton>
+                      <BaseButton intent="ghost" size="sm" :disabled="verifyingAccount" @click="refreshAccount(account.account_id)">{{ $t('socialMedia.action.verify') }}</BaseButton>
                     </td>
                   </tr>
                 </tbody>
@@ -121,8 +121,8 @@
             </div>
           </BaseCard>
 
-          <BaseCard title="发布队列">
-            <div v-if="publishJobs.length === 0" class="py-8 text-center text-sm text-muted">暂无发布任务</div>
+          <BaseCard :title="$t('socialMedia.card.publishQueue')">
+            <div v-if="publishJobs.length === 0" class="py-8 text-center text-sm text-muted">{{ $t('socialMedia.empty.jobs') }}</div>
             <div v-else class="grid gap-3">
               <article
                 v-for="job in publishJobs"
@@ -139,20 +139,20 @@
                       {{ platformLabel(job.platform || '') }} / {{ modeLabel(job.publish_mode) }}
                     </p>
                   </div>
-                  <p class="text-sm text-muted">{{ job.created_at ? new Date(job.created_at).toLocaleString() : '' }}</p>
+                  <p class="text-sm text-muted">{{ job.created_at ? new Date(job.created_at).toLocaleString(getDisplayLocale()) : '' }}</p>
                 </div>
               </article>
             </div>
           </BaseCard>
 
-          <BaseCard title="运营数据">
+          <BaseCard :title="$t('socialMedia.card.analytics')">
             <div class="grid gap-3 md:grid-cols-2">
               <div class="rounded-lg bg-surface-hover p-4">
-                <p class="text-sm text-muted">平台账号分布</p>
+                <p class="text-sm text-muted">{{ $t('socialMedia.analytics.byPlatform') }}</p>
                 <p class="mt-2 text-default">{{ overviewText(overview.accounts_by_platform) }}</p>
               </div>
               <div class="rounded-lg bg-surface-hover p-4">
-                <p class="text-sm text-muted">发布状态分布</p>
+                <p class="text-sm text-muted">{{ $t('socialMedia.analytics.byStatus') }}</p>
                 <p class="mt-2 text-default">{{ overviewText(overview.publish_jobs_by_status) }}</p>
               </div>
             </div>
@@ -174,6 +174,8 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { getDisplayLocale } from '@/i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -185,6 +187,7 @@ import { socialMediaAPI, type ContentPlan, type PublishJob, type SocialAccount }
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 
@@ -250,7 +253,7 @@ async function loadAll() {
 
 async function createAccount() {
   if (!accountForm.value.display_name) {
-    showMessage('请填写账号名称', 'error')
+    showMessage(t('socialMedia.msg.pleaseAccountName'), 'error')
     return
   }
   savingAccount.value = true
@@ -262,13 +265,13 @@ async function createAccount() {
         ? { app_id: accountForm.value.external_account_id, app_secret: '' }
         : {},
     })
-    if (!res.success) throw new Error(res.error || '保存失败')
-    showMessage('账号已保存')
+    if (!res.success) throw new Error(res.error || t('socialMedia.msg.saveFailed'))
+    showMessage(t('socialMedia.msg.accountSaved'))
     accountForm.value.display_name = ''
     accountForm.value.external_account_id = ''
     await loadAll()
   } catch (error: any) {
-    showMessage(error.message || '保存账号失败', 'error')
+    showMessage(error.message || t('socialMedia.msg.saveAccountFailed'), 'error')
   } finally {
     savingAccount.value = false
   }
@@ -276,40 +279,52 @@ async function createAccount() {
 
 async function createPlan() {
   if (!planForm.value.name) {
-    showMessage('请填写计划名称', 'error')
+    showMessage(t('socialMedia.msg.pleasePlanName'), 'error')
     return
   }
   savingPlan.value = true
   try {
     const res = await socialMediaAPI.createPlan(planForm.value)
-    if (!res.success) throw new Error(res.error || '创建失败')
-    showMessage('计划已创建')
+    if (!res.success) throw new Error(res.error || t('socialMedia.msg.createFailed'))
+    showMessage(t('socialMedia.msg.planCreated'))
     planForm.value.name = ''
     planForm.value.goal = ''
     await loadAll()
   } catch (error: any) {
-    showMessage(error.message || '创建计划失败', 'error')
+    showMessage(error.message || t('socialMedia.msg.createPlanFailed'), 'error')
   } finally {
     savingPlan.value = false
   }
 }
 
+// 防重复提交：验证与示例创建均为变更类 API，进行中禁止重复触发
+const verifyingAccount = ref(false)
+const seedingDemo = ref(false)
+
 async function refreshAccount(accountId: string) {
-  const res = await socialMediaAPI.refreshCapabilities(accountId)
-  if (!res.success) {
-    showMessage(res.error || '验证失败', 'error')
-    return
+  if (verifyingAccount.value) return
+  verifyingAccount.value = true
+  try {
+    const res = await socialMediaAPI.refreshCapabilities(accountId)
+    if (!res.success) {
+      showMessage(res.error || t('socialMedia.msg.verifyFailed'), 'error')
+      return
+    }
+    showMessage(t('socialMedia.msg.capabilitiesRefreshed'))
+    await loadAll()
+  } finally {
+    verifyingAccount.value = false
   }
-  showMessage('账号能力已刷新')
-  await loadAll()
 }
 
 async function seedDemoFlow() {
+  if (seedingDemo.value) return
   if (accounts.value.length === 0) {
-    showMessage('请先绑定至少一个平台账号', 'error')
+    showMessage(t('socialMedia.msg.needAccount'), 'error')
     return
   }
   const account = accounts.value[0]
+  seedingDemo.value = true
   try {
     const master = await socialMediaAPI.createMaster({
       title: '本周品牌内容母版',
@@ -317,7 +332,7 @@ async function seedDemoFlow() {
       facts: [{ source: 'manual', text: '示例事实，需运营人员替换为真实来源。' }],
       source_refs: [{ type: 'manual', label: '运营输入' }],
     })
-    if (!master.success || !master.data?.master_id) throw new Error(master.error || '母版创建失败')
+    if (!master.success || !master.data?.master_id) throw new Error(master.error || t('socialMedia.msg.masterCreateFailed'))
     const variant = await socialMediaAPI.createVariant(master.data.master_id, {
       account_id: account.account_id,
       content_type: account.platform === 'wechat_channels' ? 'video' : 'article',
@@ -328,7 +343,7 @@ async function seedDemoFlow() {
         description: '这是一份待审核的视频号示例描述。',
       },
     })
-    if (!variant.success || !variant.data?.variant_id) throw new Error(variant.error || '平台版本创建失败')
+    if (!variant.success || !variant.data?.variant_id) throw new Error(variant.error || t('socialMedia.msg.variantCreateFailed'))
     await socialMediaAPI.submitReview(variant.data.variant_id)
     await socialMediaAPI.approveVariant(variant.data.variant_id, '示例流程审核通过')
     // 按账号实际支持的能力选发布模式；都不支持（如 stub 连接器）则明确提示，不盲目 fallback
@@ -339,13 +354,15 @@ async function seedDemoFlow() {
         ? 'assisted'
         : null
     if (!publishMode) {
-      throw new Error('该账号暂不支持发布（连接器为 stub，待真实 HTTP 实现后可用）')
+      throw new Error(t('socialMedia.msg.publishUnsupported'))
     }
     await socialMediaAPI.createPublishJob({ variant_id: variant.data.variant_id, publish_mode: publishMode })
-    showMessage('示例草稿已进入发布队列')
+    showMessage(t('socialMedia.msg.demoQueued'))
     await loadAll()
   } catch (error: any) {
-    showMessage(error.message || '示例流程失败', 'error')
+    showMessage(error.message || t('socialMedia.msg.demoFailed'), 'error')
+  } finally {
+    seedingDemo.value = false
   }
 }
 
@@ -356,24 +373,26 @@ function supportedCapabilities(account: SocialAccount): string[] {
 
 function platformLabel(platform: string) {
   const map: Record<string, string> = {
-    wechat_official: '微信公众号',
-    wechat_channels: '微信视频号',
+    wechat_official: 'socialMedia.platform.wechat_official',
+    wechat_channels: 'socialMedia.platform.wechat_channels',
   }
-  return map[platform] || platform || '未知平台'
+  const key = map[platform]
+  return key ? t(key) : (platform || t('socialMedia.platform.unknown'))
 }
 
 function capabilityLabel(capability: string) {
   const map: Record<string, string> = {
-    account_credentials: '凭证绑定',
-    remote_draft: '远端草稿',
-    api_publish: 'API 发布',
-    assisted_publish: '辅助发布',
-    scheduled_publish: '定时',
-    publish_status: '状态回查',
-    api_analytics: '数据同步',
-    data_import: '数据导入',
+    account_credentials: 'socialMedia.capability.account_credentials',
+    remote_draft: 'socialMedia.capability.remote_draft',
+    api_publish: 'socialMedia.capability.api_publish',
+    assisted_publish: 'socialMedia.capability.assisted_publish',
+    scheduled_publish: 'socialMedia.capability.scheduled_publish',
+    publish_status: 'socialMedia.capability.publish_status',
+    api_analytics: 'socialMedia.capability.api_analytics',
+    data_import: 'socialMedia.capability.data_import',
   }
-  return map[capability] || capability
+  const key = map[capability]
+  return key ? t(key) : capability
 }
 
 function capIntent(capability: string) {
@@ -385,17 +404,18 @@ function capIntent(capability: string) {
 
 function statusLabel(status: string) {
   const map: Record<string, string> = {
-    scheduled: '已排期',
-    queued: '待发布',
-    submitted: '平台已受理',
-    published: 'API 已发布',
-    ready_for_manual_publish: '待人工发布',
-    manually_confirmed: '人工确认',
-    status_unknown: '状态未知',
-    failed: '失败',
-    cancelled: '已取消',
+    scheduled: 'socialMedia.publishStatus.scheduled',
+    queued: 'socialMedia.publishStatus.queued',
+    submitted: 'socialMedia.publishStatus.submitted',
+    published: 'socialMedia.publishStatus.published',
+    ready_for_manual_publish: 'socialMedia.publishStatus.ready_for_manual_publish',
+    manually_confirmed: 'socialMedia.publishStatus.manually_confirmed',
+    status_unknown: 'socialMedia.publishStatus.status_unknown',
+    failed: 'socialMedia.publishStatus.failed',
+    cancelled: 'socialMedia.publishStatus.cancelled',
   }
-  return map[status] || status
+  const key = map[status]
+  return key ? t(key) : status
 }
 
 function statusIntent(status: string) {
@@ -407,17 +427,18 @@ function statusIntent(status: string) {
 
 function modeLabel(mode: string) {
   const map: Record<string, string> = {
-    immediate: '立即发布',
-    scheduled: '定时发布',
-    assisted: '辅助发布',
+    immediate: 'socialMedia.publishMode.immediate',
+    scheduled: 'socialMedia.publishMode.scheduled',
+    assisted: 'socialMedia.publishMode.assisted',
   }
-  return map[mode] || mode
+  const key = map[mode]
+  return key ? t(key) : mode
 }
 
 function overviewText(data: Record<string, number>) {
   const entries = Object.entries(data || {})
-  if (entries.length === 0) return '暂无数据'
-  return entries.map(([key, count]) => `${statusLabel(platformLabel(key))}: ${count}`).join('，')
+  if (entries.length === 0) return t('socialMedia.analytics.noData')
+  return entries.map(([key, count]) => `${statusLabel(platformLabel(key))}: ${count}`).join(t('socialMedia.analytics.join'))
 }
 
 onMounted(loadAll)

@@ -76,6 +76,7 @@ export type NotificationErrorCode =
   | 'NOTIFICATION_INVALID_EMAIL'
   | 'NOTIFICATION_TENANT_DISABLED'
   | 'NOTIFICATION_WECOM_APP_UNAVAILABLE'
+  | 'NOTIFICATION_WECOM_BINDING_REQUIRED'
   | 'NOTIFICATION_BIND_STATE_INVALID'
   | 'NOTIFICATION_BIND_FAILED'
   | 'NOTIFICATION_BIND_NOT_IN_SCOPE'
@@ -243,10 +244,10 @@ export const notificationsAPI = {
     request<{ preferences: NotificationPreference[] }>('/preferences'),
 
   /** 企微任务通知开关：启用=创建/启用 wecom_app 偏好行，关闭=停用 */
-  wecomSetPreference: (enabled: boolean) =>
+  wecomSetPreference: (enabled: boolean, auth?: Record<string, string>) =>
     request<NotificationPreference>('/preferences', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...auth },
       body: JSON.stringify({ category: 'task', channel: 'wecom_app', provider: 'wecom_app', enabled }),
     }),
 

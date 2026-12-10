@@ -28,6 +28,8 @@
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.i18n import t
+
 # 各渠道默认分段字节上限（设计 §2.3；session 发送侧会用 adapter 现有配置覆盖）。
 _SOURCE_SEGMENT_LIMITS = {
     'wecom': 2048,
@@ -311,7 +313,7 @@ def _parse_answer_body(rest: str, question: Dict[str, Any], qnum: int) -> Tuple[
         # 携带选项（评审修正：金额/年份等合法数字答案不再被误拒）；服务端
         # selected_keys 非空的结构校验（ask_form）继续保留。
         if not body:
-            return _entry(qid), [f'Q{qnum} 未包含答案内容']
+            return _entry(qid), [t('channels.ask_no_answer', qnum=qnum)]
         return _entry(qid, text=rest_stripped), []
 
     match = _LEADING_SELECTION_RE.match(body)
@@ -319,26 +321,26 @@ def _parse_answer_body(rest: str, question: Dict[str, Any], qnum: int) -> Tuple[
     remainder = rest_stripped[match.end(1):].strip() if match else rest_stripped
 
     if not numbers and not remainder:
-        return _entry(qid), [f'Q{qnum} 未包含答案内容']
+        return _entry(qid), [t('channels.ask_no_answer', qnum=qnum)]
     if numbers:
         if any(n < 1 or n > len(options) for n in numbers):
             bound = f'1-{len(options)}' if options else '无'
-            return _entry(qid), [f'Q{qnum} 的选项编号超出范围（{bound}）']
+            return _entry(qid), [t('channels.ask_option_out_of_range', qnum=qnum, bound=bound)]
     unique_numbers = list(dict.fromkeys(numbers))  # 重复选项去重，按一次计
     keys = [options[n - 1].get('key') for n in unique_numbers]
     keys = [k for k in keys if isinstance(k, str)]
 
     errors: List[str] = []
     if qtype == 'single' and len(unique_numbers) > 1:
-        errors.append(f'Q{qnum} 是单选题，只能选择一项')
+        errors.append(t('channels.ask_single_choice', qnum=qnum))
     if qtype == 'multi':
         max_select = question.get('max_select')
         bound = max_select if isinstance(max_select, int) and max_select > 0 else len(options)
         if len(unique_numbers) > bound:
-            errors.append(f'Q{qnum} 最多选择 {bound} 项')
+            errors.append(t('channels.ask_max_select', qnum=qnum, bound=bound))
     if remainder:
         if question.get('allow_custom_text') is False:
-            errors.append(f'Q{qnum} 不允许自定义输入，请仅回复选项编号')
+            errors.append(t('channels.ask_no_custom_text', qnum=qnum))
     if errors:
         return _entry(qid), errors
     return _entry(qid, selected_keys=keys, text=(remainder if remainder else None)), []
@@ -362,8 +364,7 @@ def _merge_entry(previous: Dict[str, Any], entry: Dict[str, Any]) -> Tuple[Dict[
 
 def _correction_text(errors: List[str]) -> str:
     detail = '\n'.join(f'- {e}' for e in errors)
-    return (f'回复格式未能识别：\n{detail}\n'
-            '请按题号回复（如"Q1：1、3"），也可直接回复文字说明。')
+    return t('channels.ask_correction', detail=detail)
 
 
 def submission_error_text(errors: Any) -> str:
@@ -377,12 +378,12 @@ def submission_error_text(errors: Any) -> str:
         if not isinstance(item, dict):
             continue
         qid = str(item.get('question_id') or 'form')
-        message = str(item.get('message') or item.get('code') or '校验失败')
+        message = str(item.get('message') or item.get('code') or t('channels.ask_validation_failed'))
         prefix = '' if qid == 'form' else f'{qid.upper()}：'
         lines.append(f'- {prefix}{message}')
     if not lines:
-        return '提交的答案未通过校验，请修正后重新回复。'
-    return '提交的答案未通过校验：\n' + '\n'.join(lines) + '\n请修正后直接重新回复即可。'
+        return t('channels.ask_submission_invalid')
+    return t('channels.ask_submission_failed', detail='\n'.join(lines))
 
 
 def parse_reply(text: str, form: Dict[str, Any]) -> Optional[Dict[str, Any]]:

@@ -42,18 +42,26 @@ class ImWebhookAdapterBase:
         return endpoint_parts(url, list(self.provider_hosts))
 
     def render(self, message, target):
+        from src.core.i18n import t
         from .events import render_message_text, runner_alert_detail_link, scheduled_result_link
-        title, body = render_message_text(message['event_type'], message['parameters'])
-        text = f'【AI通知】{title}\n{body}'
+        # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
+        # i18n 设计 §5.1 L5）；缺省回落 get_locale()（HTTP 链路）
+        locale = message.get('_locale')
+        title, body = render_message_text(message['event_type'], message['parameters'],
+                                          locale=locale)
+        text = t('notifications.webhook.prefix', locale=locale) + f'{title}\n{body}'
         # scheduled 终态附免登录结果链接；旧通知回填失败时仍用登录定位符。
         link = scheduled_result_link(message)
+        if message['parameters'].get('weixin_batch_status') and not link:
+            raise ValueError('WEIXIN_SUMMARY_PUBLIC_URL_REQUIRED')
         if link:
-            text += f'\n查看本次执行结果：{link}'
+            text += '\n' + t('notifications.email.result_link', locale=locale, link=link)
         alert_link = runner_alert_detail_link(message)
         if message['event_type'] == 'runner.long_running' and not alert_link:
             raise ValueError('RUNNER_ALERT_PUBLIC_URL_REQUIRED')
         if alert_link:
-            text += f'\n查看告警详情：{alert_link}'
+            text += '\n' + t('notifications.webhook.alert_detail_link', locale=locale,
+                             alert_link=alert_link)
         return {'schema_version': 1, 'notification_ref': message['notification_ref'],
                 'text': text}
 

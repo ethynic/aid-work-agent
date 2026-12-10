@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { open, stat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
-import type { SelectedPackageInput, SelectedPackageSnapshot } from '@aid/local-tool-host-core'
+import type { SelectedOnlineRelease, SelectedPackageInput, SelectedPackageSnapshot } from '@aid/local-tool-host-core'
 
 export class SelectionError extends Error { readonly code = 7 }
 // Match the first-party Host's outer archive budget; expanded payload has a separate limit.
@@ -10,6 +10,7 @@ const MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 interface Selection {
   owner: number; instance: string; key: string; file: FileHandle; source: string
   identity: string; digest: string; size: number; expires: number; valid: boolean
+  onlineRelease?: SelectedOnlineRelease
   snapshot?: SelectedPackageSnapshot; taking?: Promise<SelectedPackageSnapshot>
 }
 const identity = (value: Awaited<ReturnType<FileHandle['stat']>>) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeMs}:${value.ctimeMs}`
@@ -19,7 +20,7 @@ export class RuntimeSelections {
   private readonly selections = new Map<string, Selection>()
   constructor(private readonly home: string, private readonly now = () => Date.now()) {}
 
-  async choose(source: string, owner: number, instance: string, key: string): Promise<{ selection_ref: string; label: string }> {
+  async choose(source: string, owner: number, instance: string, key: string, expected?: { size: number; sha256: string; onlineRelease: SelectedOnlineRelease }): Promise<{ selection_ref: string; label: string }> {
     let file: FileHandle | undefined
     try {
       file = await open(source, 'r')
@@ -33,8 +34,11 @@ export class RuntimeSelections {
       }
       const after = await file.stat()
       if (identity(before) !== identity(after) || size !== before.size || identity(await stat(source)) !== identity(before)) throw new SelectionError('离线包已改变，请重新选择')
+      const digest = hash.digest('hex')
+      if (expected && (expected.size !== size || expected.sha256 !== digest)) throw new SelectionError('下载制品与签名发行记录不匹配')
       const ref = randomUUID()
-      this.selections.set(ref, { owner, instance, key, file, source, identity: identity(before), digest: hash.digest('hex'), size, expires: this.now() + 600_000, valid: true })
+      this.selections.set(ref, { owner, instance, key, file, source, identity: identity(before), digest, size, expires: this.now() + 600_000, valid: true,
+        onlineRelease: expected?.onlineRelease })
       return { selection_ref: ref, label: path.basename(source) }
     } catch (error) {
       await file?.close().catch(() => {})
@@ -76,7 +80,8 @@ export class RuntimeSelections {
       const digest = hash.digest('hex')
       if (!selection.valid || size !== selection.size || digest !== selection.digest || identity(await selection.file.stat()) !== selection.identity || identity(await stat(selection.source)) !== selection.identity) throw new SelectionError('离线包已改变，请重新选择')
       await output.sync(); await output.close(); await rename(temporary, staged)
-      selection.snapshot = { staged_path: staged, size, sha256: digest }
+      selection.snapshot = { staged_path: staged, size, sha256: digest,
+        ...(selection.onlineRelease ? { online_release: selection.onlineRelease } : {}) }
       complete = true
       return { ...selection.snapshot }
     } finally {

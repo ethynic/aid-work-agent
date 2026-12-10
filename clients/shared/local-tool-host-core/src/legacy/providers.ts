@@ -91,38 +91,6 @@ const WEIXIN_WRITE_TOOLS: ReadonlySet<string> = new Set(['weixin_message_send'])
 const WEIXIN_V2_TOOLS = [...WEIXIN_TOOLS, 'weixin_message_send_v2'] as const
 const WEIXIN_V2_WRITE_TOOLS: ReadonlySet<string> = new Set(['weixin_message_send', 'weixin_message_send_v2'])
 
-// 与 wecom CLI 的 TOOL_DEFS（src/mcp/toolDefs.ts，M11b 起 read_session 进 MCP）保持同步
-// ——兼容旧工具及内部恢复，新增批量读取；Agent业务面由云端投影为读/发/批量读三项。
-// search/select 不单独接入（send 类内部已含 search 定位链）；
-// watch_poll/add_customer 不接入（轮询与获客动作不进 runtime 受信面）。
-// 代理任务 P3 增加两个配置工具（契约 §3：受信配置流程专用，不进模型工具集，
-// 可见性控制同 session_directory 先例——由云端投影决定，host core 不维护模型清单）。
-// 写集合按现 CLI OPERATIONS 的 cli.write：三个发送工具为写；probe/unread/
-// read_session 只读（read_session 进会话清角标归 CLI 只读语义，锁屏前置不拦）；
-// config_calibrate 为写（CLI cli.write=true：切会话/写标定缓存），沿既有写工具
-// 语义走锁屏前置与崩溃 unknown，不另造门禁；config_doctor 只读不加。
-const WECOM_TOOLS = [
-  'wecom_probe',
-  'wecom_message_send',
-  'wecom_send_status',
-  'wecom_group_poll',
-  'wecom_send_image',
-  'wecom_send_file',
-  'wecom_read_session',
-  'wecom_read_sessions',
-  'wecom_session_directory',
-  'wecom_config_doctor',
-  'wecom_config_calibrate',
-  'wecom_unread_list',
-] as const
-
-const WECOM_WRITE_TOOLS: ReadonlySet<string> = new Set([
-  'wecom_message_send',
-  'wecom_send_image',
-  'wecom_send_file',
-  'wecom_config_calibrate',
-])
-
 export const TRUSTED_MANIFESTS: Readonly<Record<string, ProviderManifest>> = {
   'runtime-recovery': { provider_key: 'runtime-recovery', provider_id: 'ai.aidwork.runtime-recovery',
     tools: ['runtime_recovery_observe'], execution_target: 'local_required', protocol_version: 1,
@@ -145,27 +113,7 @@ export const TRUSTED_MANIFESTS: Readonly<Record<string, ProviderManifest>> = {
     shared_lock_capable: false,
     write_tools: WEIXIN_WRITE_TOOLS,
   },
-  wecom: {
-    provider_key: 'wecom',
-    provider_id: 'ai.aidwork.wecom',
-    tools: WECOM_TOOLS,
-    execution_target: 'local_required',
-    // v1 受控形态：v2 invocation 在能力门禁处拒绝（PROTOCOL_NOT_SUPPORTED）。
-    // shared_lock_capable=false = 独占桌面锁（与 boss 同机时经 invocationRunner 的
-    // 桌面资源锁互斥排队，不并发控制桌面）
-    protocol_version: 1,
-    shared_lock_capable: false,
-    write_tools: WECOM_WRITE_TOOLS,
-  },
-  xiaohongshu: {
-    provider_key: 'xiaohongshu',
-    provider_id: 'ai.aidwork.xiaohongshu',
-    tools: ['xiaohongshu_login', 'xiaohongshu_open'],
-    execution_target: 'local_required',
-    protocol_version: 1,
-    shared_lock_capable: false,
-    write_tools: new Set(),
-  },
+
 }
 
 const _manifestOverrides: Partial<Record<string, ProviderManifest>> = {}

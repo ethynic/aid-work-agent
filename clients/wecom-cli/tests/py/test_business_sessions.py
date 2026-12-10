@@ -63,12 +63,24 @@ class BusinessSessionsTest(unittest.TestCase):
 
     def test_metadata_resolution_does_not_parse_oversized_bodies(self):
         self.append([msg_row(CONV_S, PEER, 2, 150, text_content('x' * 20000))])
-        with patch.object(drv, '_history_messages', side_effect=AssertionError('resolution parsed message bodies')):
-            resolved = self.read(targets=[{'conversation_id': CONV_S}], limit=1, metadata_only=True)
+        open_ro = drv._open_ro
+        statements = []
+
+        def traced_open(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with patch.object(drv, '_open_ro', traced_open), patch.object(
+                drv, '_history_messages', side_effect=AssertionError('resolution parsed message bodies')):
+            resolved = self.read(targets=[{'name': 'Customer'}, {'name': 'Group'}], limit=1,
+                                 metadata_only=True)
         self.assertTrue(resolved['ok'], resolved)
-        self.assertEqual(resolved['selected_sessions'], [CONV_S])
+        self.assertEqual(resolved['selected_sessions'], sorted([CONV_S, CONV_R1]))
         self.assertEqual(resolved['sessions'], [])
         self.assertEqual(resolved['failed'], [])
+        repeated = [sql for sql in statements if 'FROM message_table' in sql and 'json_each' in sql]
+        self.assertEqual(repeated, [], 'named batch targets reuse the existing conversation IDs')
 
     def test_group_staff_tail_does_not_hide_customer_question(self):
         data = self.read(limit=50)

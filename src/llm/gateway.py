@@ -9,11 +9,14 @@ import asyncio
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
+import httpx
 from loguru import logger
 
 from src.config.settings import settings
 from src.core.text_sanitizer import sanitize_messages
 from .error_detail import describe_exception
+from .errors import ProviderHTTPError
+from .llm_call_logger import provider_content_private
 from .key_pool import KeyPool
 from .providers.base import BaseLLMProvider
 from .providers.deepseek import DeepSeekProvider
@@ -24,6 +27,29 @@ from .providers.zhipu import ZhipuProvider
 
 # 未在 llm.model_max_tokens 配置表中的模型，其默认 max_tokens 兜底值
 DEFAULT_MAX_TOKENS = 16384
+
+# 同 provider 瞬时错误重试（2026-12-01 runner_9e08e018… 事故：单 provider
+# 环境（LLM_PROVIDER=deepseek）failover 不启用，agent 主循环第 37 轮一次
+# DeepSeek 503 直接终结 13 分钟、42.96 积分的执行）。仅针对无副作用的
+# 非流式调用在网关层兜底；失败调用不产生计费，重试是新的物理调用。
+# 流式调用（_stream_with_pool）可能已吐出部分 chunk，不适用本重试。
+_PROVIDER_RETRY_MAX_ATTEMPTS = 3
+_PROVIDER_RETRY_BACKOFF_SECONDS = (2.0, 5.0)  # 第 2、3 次尝试前的退避
+
+
+def _is_transient_provider_error(error: BaseException) -> bool:
+    """网关层同 provider 重试只针对瞬时错误：5xx / 429 / 超时 / 连接失败。
+
+    判定口径窄于 failover.is_retryable_error（那里允许跨 provider 换道，
+    关键词匹配更宽）；同 provider 重试对 4xx（除 429）无意义，不重试。
+    """
+    if isinstance(error, asyncio.TimeoutError):
+        return True
+    if isinstance(error, httpx.ConnectError):
+        return True
+    if isinstance(error, ProviderHTTPError):
+        return error.status_code >= 500 or error.status_code == 429
+    return False
 
 # chat_lite 关闭思考的参数（按目标 provider 区分，三通道统一语义：主链路默认思考开启，lite 关闭）
 _LITE_THINKING_OFF_PARAMS = {
@@ -194,37 +220,48 @@ class LLMGateway:
             )
         call_start = time.time()
         logger.info(f"[LLM] _call_with_pool started, provider={self.provider_name}, fn={fn_name}")
-        
-        try:
-            async with self._key_pool.acquire() as api_key:
-                model_override = self._model_codes.get(self.provider_name)
-                provider = _build_provider(self.provider_name, api_key, model=model_override)
-                method = getattr(provider, fn_name)
-                logger.debug(f"[LLM] Provider built, calling {fn_name}")
-                
-                from src.llm.call_observer import observed_call
-                result = await observed_call(method, provider=self.provider_name,
-                    model=kwargs.get("model") or provider.model, kwargs=kwargs)
-                
+
+        for attempt in range(1, _PROVIDER_RETRY_MAX_ATTEMPTS + 1):
+            try:
+                async with self._key_pool.acquire() as api_key:
+                    model_override = self._model_codes.get(self.provider_name)
+                    provider = _build_provider(self.provider_name, api_key, model=model_override)
+                    method = getattr(provider, fn_name)
+                    logger.debug(f"[LLM] Provider built, calling {fn_name}")
+
+                    from src.llm.call_observer import observed_call
+                    result = await observed_call(method, provider=self.provider_name,
+                        model=kwargs.get("model") or provider.model, kwargs=kwargs)
+
+                    call_duration = time.time() - call_start
+                    logger.info(f"[LLM] _call_with_pool completed, provider={self.provider_name}, fn={fn_name}, duration={call_duration:.2f}s")
+                    return result
+
+            except Exception as e:
                 call_duration = time.time() - call_start
-                logger.info(f"[LLM] _call_with_pool completed, provider={self.provider_name}, fn={fn_name}, duration={call_duration:.2f}s")
-                return result
-                
-        except asyncio.TimeoutError as e:
-            call_duration = time.time() - call_start
-            logger.error(f"[LLM] _call_with_pool timeout, provider={self.provider_name}, fn={fn_name}, duration={call_duration:.2f}s")
-            raise
-        except Exception as e:
-            call_duration = time.time() - call_start
-            # 用 loguru 占位符而非 f-string 嵌入 {e}，避免异常消息含 {"error":...} 时
-            # loguru 内部 message.format() 把 {error} 当占位符解析抛 KeyError，遮蔽原始异常
-            # err 用 describe_exception 提取，避免 httpx.ConnectError 等 str(e) 为空导致日志空白
-            logger.opt(exception=True).error(
-                "[LLM] _call_with_pool error, provider={p}, fn={fn}, duration={d:.2f}s, error: {err}",
-                p=self.provider_name, fn=fn_name, d=call_duration,
-                err=describe_exception(e),
-            )
-            raise
+                # 用 loguru 占位符而非 f-string 嵌入 {e}，避免异常消息含 {"error":...} 时
+                # loguru 内部 message.format() 把 {error} 当占位符解析抛 KeyError，遮蔽原始异常
+                # err 用 describe_exception 提取，避免 httpx.ConnectError 等 str(e) 为空导致日志空白
+                if attempt < _PROVIDER_RETRY_MAX_ATTEMPTS and _is_transient_provider_error(e):
+                    backoff = _PROVIDER_RETRY_BACKOFF_SECONDS[attempt - 1]
+                    logger.warning(
+                        "[LLM] _call_with_pool transient error, retrying, provider={p}, fn={fn}, "
+                        "attempt={a}/{m}, backoff={b:.1f}s, duration={d:.2f}s, error: {err}",
+                        p=self.provider_name, fn=fn_name, a=attempt,
+                        m=_PROVIDER_RETRY_MAX_ATTEMPTS, b=backoff, d=call_duration,
+                        err=describe_exception(e),
+                    )
+                    await asyncio.sleep(backoff)
+                    continue
+                if isinstance(e, asyncio.TimeoutError):
+                    logger.error(f"[LLM] _call_with_pool timeout, provider={self.provider_name}, fn={fn_name}, duration={call_duration:.2f}s")
+                else:
+                    logger.opt(exception=not provider_content_private()).error(
+                        "[LLM] _call_with_pool error, provider={p}, fn={fn}, duration={d:.2f}s, error: {err}",
+                        p=self.provider_name, fn=fn_name, d=call_duration,
+                        err=describe_exception(e),
+                    )
+                raise
 
     async def _stream_with_pool(self, fn_name: str, **kwargs) -> AsyncGenerator[str, None]:
         """
@@ -347,7 +384,7 @@ class LLMGateway:
         except Exception as e:
             chat_duration = time.time() - chat_start
             # 用 loguru 占位符而非 f-string 嵌入 {e}，避免异常消息含 {"error":...} 触发 KeyError
-            logger.opt(exception=True).error(
+            logger.opt(exception=not provider_content_private()).error(
                 "[LLM] chat() failed, duration={d:.2f}s, error: {err}",
                 d=chat_duration, err=describe_exception(e),
             )

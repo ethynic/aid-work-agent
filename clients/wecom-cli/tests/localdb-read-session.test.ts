@@ -15,6 +15,7 @@ import { decodeCursor } from '../src/platform/localdb/messages.js'
 import { readLocalState, writeLocalState } from '../src/platform/localdb/matrix.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
 import { createLocaldbWorkDir } from '../src/platform/localdb/cleanup.js'
+import type { StoredKey } from '../src/platform/localdb/keystore.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const python = join(root, '..', '..', 'venv', 'Scripts', 'python.exe')
@@ -159,6 +160,127 @@ test('实际scan失败在state持久化，第二调用不重扫；doctor时刻�
     await assert.rejects(readLocaldbSession({ name: 'Peer', forced: true }, ctx(), f.current, f.deps),
       (err: unknown) => err instanceof CodedOperationError && err.data?.scan_cache_saved === false)
     assert.ok(events.includes('scan-cache:state_write_failed'))
+  } finally { f.close() }
+})
+
+test('冷缓存并发读只扫描一次，两个调用分别解密自己的工作目录', { ...windows, timeout: 30_000 }, async () => {
+  const f = await fixture(1)
+  try {
+    let stored: StoredKey | null = null
+    let initialReads = 0
+    let scans = 0
+    let clearCount = 0
+    let bothObservedCold!: () => void
+    const cold = new Promise<void>(resolve => { bothObservedCold = resolve })
+    const workDirs = new Set<string>()
+    f.deps.loadKeyFn = async () => {
+      const observed = stored
+      if (++initialReads <= 2) {
+        if (initialReads === 2) bothObservedCold()
+        await cold
+      }
+      return observed
+    }
+    f.deps.detectRunningFn = async () => ({ running: true, pids: [4242], probe: 'ok' })
+    f.deps.saveKeyFn = async keyHex => { stored = { keyHex, savedAt: 'repair' }; return true }
+    f.deps.clearKeyFn = () => { clearCount++; stored = null; return true }
+    f.deps.runPyFn = async (args, opts) => {
+      if (args[0] === 'keyscan') {
+        scans++
+        return { ok: true, data: { ok: true, key_hex: KEY }, raw_last_line: null }
+      }
+      if (args[0] === 'decrypt') workDirs.add(args[3]!)
+      return runLocaldbPy(args, opts)
+    }
+    const reads = await Promise.all([1, 2].map(() => readLocaldbSession({ name: 'Peer' }, ctx(), f.current, f.deps)))
+    assert.equal(scans, 1, '已得到同绑定密钥的后继读取不得重复扫描企微进程')
+    assert.equal(clearCount, 0)
+    assert.equal(workDirs.size, 2)
+    assert.ok(reads.every(read => (read.data!.messages as unknown[]).length === 1))
+    assert.deepEqual(readdirSync(f.deps.workBaseDir!), [])
+  } finally { f.close() }
+})
+
+test('两个读都拒绝旧密钥时，后继读取复用修复结果且不再清除新密钥', { ...windows, timeout: 30_000 }, async () => {
+  const f = await fixture(1)
+  const stale = 'ffeeddccbbaa99887766554433221100' // 合成错误密钥
+  try {
+    let stored: StoredKey | null = { keyHex: stale, savedAt: 'stale' }
+    let failures = 0
+    let scans = 0
+    let clearCount = 0
+    let bothObservedStale!: () => void
+    const rejected = new Promise<void>(resolve => { bothObservedStale = resolve })
+    f.deps.loadKeyFn = async () => stored
+    f.deps.detectRunningFn = async () => ({ running: true, pids: [4242], probe: 'ok' })
+    f.deps.saveKeyFn = async keyHex => { stored = { keyHex, savedAt: 'repair' }; return true }
+    f.deps.clearKeyFn = () => { clearCount++; stored = null; return true }
+    f.deps.runPyFn = async (args, opts) => {
+      if (args[0] === 'keyscan') {
+        scans++
+        return { ok: true, data: { ok: true, key_hex: KEY }, raw_last_line: null }
+      }
+      const result = await runLocaldbPy(args, opts)
+      if (args[0] === 'decrypt' && opts?.stdin === stale) {
+        assert.equal(result.data?.error, 'KEY_VERIFY_FAILED')
+        if (++failures === 2) bothObservedStale()
+        await rejected
+      }
+      return result
+    }
+    const reads = await Promise.all([1, 2].map(() => readLocaldbSession({ name: 'Peer' }, ctx(), f.current, f.deps)))
+    assert.equal(failures, 2)
+    assert.equal(scans, 1)
+    assert.equal(clearCount, 1)
+    assert.equal(stored?.savedAt, 'repair')
+    assert.ok(reads.every(read => (read.data!.messages as unknown[]).length === 1))
+  } finally { f.close() }
+})
+
+test('主窗口版本探测超时在读消息操作中可重试，且已请求的取消优先', windows, async () => {
+  const f = await fixture(1)
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    const pending = await detectInstall()
+    const timeout = { ...pending, pid: null, version: null, version_source: null, process_probe_timed_out: true as const }
+    f.deps.detectInstallFn = async () => timeout
+    f.deps.runPyFn = async () => assert.fail('主窗口运行版本未确认时不执行本地库读取')
+    const operation = createWecomReadSessionOperation({ localdb: f.deps })
+    const result = await operation.execute({ target_name: 'Peer' }, ctx())
+    assert.equal(result.success, false)
+    assert.equal(result.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(result.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(result.effect, 'none')
+    assert.equal(result.retryable, true)
+    assert.match(result.message, /运行版本探测超时（15 秒）.*重试/)
+
+    const controller = new AbortController()
+    f.deps.detectInstallFn = async () => { controller.abort(); return timeout }
+    const cancelled = await operation.execute({ target_name: 'Peer' }, { signal: controller.signal, progress() {} })
+    assert.equal(cancelled.code, 'CANCELLED')
+  } finally { f.close() }
+})
+
+test('候选 PID 版本超时后只扫描已确认 PID，未找到密钥时不写扫描负缓存', windows, async () => {
+  const f = await fixture(1)
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    f.deps.detectInstallFn = async opts => opts?.processPid === 4243
+      ? { ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true }
+      : detectInstall(opts)
+    f.deps.detectRunningFn = async () => ({ running: true, pids: [4242, 4243], probe: 'ok' })
+    f.deps.loadKeyFn = async () => null
+    f.deps.runPyFn = async args => {
+      assert.deepEqual(args.slice(0, 3), ['keyscan', '--pids', '4242'])
+      return { ok: true, data: { ok: false, error: 'KEY_NOT_FOUND' }, raw_last_line: null }
+    }
+    const operation = createWecomReadSessionOperation({ localdb: f.deps })
+    const result = await operation.execute({ target_name: 'Peer' }, ctx())
+    assert.equal(result.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(result.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(result.retryable, true)
+    assert.equal(readLocalState(f.stateDir)!.scan_failure, undefined)
+    assert.deepEqual(readdirSync(f.deps.workBaseDir!), [])
   } finally { f.close() }
 })
 

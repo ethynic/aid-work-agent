@@ -1,5 +1,49 @@
 2026-11-11 插件工具声明与并行领取检查点（契约 2.20，加性清单字段与加性领取参数；依据[设计](runtime-plugin-decoupling-dispatch-design.md)与[计划](../plans/plan-runtime-plugin-decoupling-dispatch.md)）：**签名清单声明**——`runtime-manifest.json`（manifest_version 仍为 1）新增可选字段 `tool_declaration`：`{"version":1,"tools":[{"name":"<manifest tools 内的 tool 名>","parallel":true?}]}`；`version` 必须=1，`tools` 非空且每个 `name` 必须出现在同清单 `tools` 数组内、不得重复；`parallel` 可选布尔，缺省=串行，**仅限只读工具声明（并行作业不取桌面锁；写工具不得标 parallel，第一方生产端自行保证，运行时不做交叉防御）**；整份声明缺失、格式无效或引用未知工具名时按「无声明」处理（视为旧 CLI）。生产端为 CLI `buildManifest()`（BOSS/企微/微信三个第一方 CLI 全部携带，全串行插件也带声明）；消费端为新版 Runtime（旧 Runtime 忽略该字段：验签的索引签名不拒绝未知字段、`version --json` probe 固定键列表不含它，同一签名包在旧 Runtime 安装升级行为不变）。写动作分类沿用清单 `tools[].annotations.readOnlyHint`（缺省按写处理，保守），Runtime 派生写集合必须与既有 TRUSTED_MANIFESTS 写集合对已交付三插件逐工具一致。**Runtime 上报**（生产端 Runtime，消费端服务端）：设备心跳 `capabilities_json` 新增可选 `parallel_tools: {"<provider_key>":["<tool>",...]}`（仅列声明为 parallel 的工具，provider_key 取自 plugin_id 去除 `ai.aidwork.` 前缀；仅统计已验签、启用且带有效声明的商店插件；遗留直配 entry 不参与）与 `declared_tools: {"<provider_key>":["<tool>",...]}`（声明全集，同源过滤），`capabilities` 数组新增能力串 `tool_declarations_v1`（存在任一有效声明时上报）；**声明即调度授权**——声明集合是 Runtime 受信面与服务端派发放行的唯一来源（Runtime 派生不再与历史写死名单取交集；服务端对已上报 `tool_declarations_v1` 的设备，claim 行级放行以 `declared_tools` 为准，未上报声明的旧设备沿服务端既有静态目录回退，行为不变）；**内部命令不声明**——仅被开放命令进程内调用、不经云端派发的辅助工具不进 `tool_declaration`（Runtime 亦不受信、不上报，云端无法派发）；模型可见面（agent 投影定义/计价/可见性）仍由服务端产品面控制，本机制不改变其内容。无声明插件的新版 Runtime 接入表现为「需要升级插件」，该插件不进入执行解析，其他插件照常接单，服务端任务留在队列，插件升级后可继续领取仍有效的任务。**领取接口**（生产端 Runtime，消费端服务端）：`POST /api/local-tools/runtime/claim` 新增可选 query 参数 `parallel_only`（bool，缺省 false）；为 true 时服务端在同一队列同一事务（原 advisory 锁 + `FOR UPDATE SKIP LOCKED`）内选取第一条「并行可领」的 queued 作业：`provider_key IS NOT NULL` 且 `(provider_key, tool_name)` 属于该设备 `capabilities_json.parallel_tools`；`provider_key` 为空的旧聊天链路作业永不并行可领；为 false/缺省时选取规则完全不变（recovery 优先 + created_at FIFO）。**支持协商**：服务端心跳响应新增可选 `"parallel_claim": true`（仅实现 parallel_only 的服务端返回）；Runtime 仅在心跳读到该标记后才发送 `parallel_only`，旧服务端（无标记）下新版 Runtime 行为与现状完全一致。**执行语义**：串行作业保持现状全部互斥（桌面锁、Provider 单飞、领取循环阻塞至完成）；声明 parallel 的作业可与任何作业（含同插件其他命令）并发执行，不取桌面锁，取消/进度/租约/回执/补传/计费沿原通路，Runtime 停止与 drain 等待全部在途调用。**兼容矩阵**：旧 Runtime＋新插件包=原行为；新 Runtime＋旧 CLI=该插件「需要升级插件」；新服务端＋旧 Runtime=无 parallel_only、原行为；新 Runtime＋旧服务端=无 parallel_claim 标记、单任务原行为；双新=并行领取启用。仅升级 CLI 可以，升级 Runtime 必须同时升级所用 CLI 到带声明版本。内部 `runtime-recovery` 不参与声明。本检查点为编码前约定；生产端/消费端示例：CLI manifest `tool_declaration` 样例、心跳 `parallel_tools` 样例与 claim `parallel_only=true` 请求/响应样例由 Phase 1/2 开发智能体在各自包测试 fixture 中冻结并经独立测试核对。2026-11-12 复审修订（契约 2.20 补充）：**执行通道与领取参数同受 parallel_claim 协商控制**——服务端心跳无 parallel_claim 标记时，声明并行的作业同样按串行执行（不与后续串行作业并发），Runtime 全部作业走原串行循环；无并行工具的设备（parallel_tools 全空）即使服务端支持也不发送 parallel_only 长轮询。**串行结束不等待在途长轮询**——解耦模式下并行领取的等待与重试由专职并行领取通道承担：任一时刻至多一个在途 parallel_only 长轮询，跨串行作业复用（串行占用期间主循环不发任何领取请求、只等串行 settle，settle 后立即发空参数领取，串行队列时效不受影响）；通道失败走私有退避、不触碰串行领取退避，DeviceRevoked 沿 fail-loud 停机，在途轮询返回的并行作业照常后台执行，不丢作业、不产生卡租约，drain/shutdown 等待全部在途 runner 与通道退出。**接入驱动**——Runtime 安装白名单由产品发布信任配置（trust roots 覆盖的 provider_id 并集，ai.aidwork. 命名空间）驱动，服务端设备可领 provider 列表并入设备上报 declared_tools 的 provider_key（声明驱动）；连接迁移沿用同一信任配置逐包验签迁移，不限定三家或三条（每条 archive 必过 verifyOfflinePackage，未在信任 providers 里的身份验签必失败，单包失败仅跳过并告警）；无信任配置/无声明的存量设备沿 FIRST_PARTY_PROVIDERS 默认与既有静态目录回退，行为不变。插件负责自身声明，Runtime 负责读取、上报和执行，服务端负责记录并选择任务；契约由本任务主控唯一维护，Phase 开发智能体唯一写代码，独立测试与 CR 只读。
 
+### Runtime 插件签名清单同步
+
+2026-11-20。Device API v1 心跳增加可选字段，清单和回执原有版本沿用。Runtime 是已启用插件的 `capabilities.plugin_manifest_digests` 唯一生产者，例 `{"browser":"sha256:<签名清单摘要>"}`。服务端只在需要补报时返回 `missing_plugin_manifests`，例 `["browser"]`。Runtime 随下一次心跳提供可选 `plugin_manifests`，每个插件键对应原始 `{ "envelope": {…}, "manifest": {…} }`。
+
+Device 心跳处理是服务端同步结果的唯一写入者。验签后按认证设备持久化，Runner 只消费当前已选设备的当前摘要对应的定义，并与原有 `declared_tools` 取交集。旧 Runtime 缺省字段继续原流程，旧服务端无补报请求时新版 Runtime 维持原心跳行为。共同验证覆盖新旧搭配、签名清单切换、未发生变化时省略补报、会话权限和旧插件派发。 [设计](runtime-plugin-decoupling-dispatch-design.md#runtime-自动同步签名清单)
+
+自动同步的工具在模型装配时绑定本次清单摘要，入队事务核对当前设备摘要。Runtime 原领取请求可附带 `plugin_manifest_digests`，与当前执行实例使用同一插件快照。通用插件调用只交给摘要匹配的领取请求，工具权限以实际领取时的设备声明为准。心跳更新当前插件快照时，同一事务结束因停用、卸载、换包或缺少绑定摘要而失效的待领调用，通过既有失败回执说明未执行。已领取的调用沿用原执行和回执。旧静态工具沿用原领取规则。
+
+2026-11-27 启动计时与重复检查优化。唯一实现写入者为本轮 Runtime 开发角色，独立测试与评审按高风险流程执行。Core 插件仓库仍以签名安装和现场完整性复验生成可执行声明，前置校验结果只在同一 Host 内复用。H1、H3、Device、插件清单、库存文件、设备绑定与权限沿用现有版本。日志记录本机阶段用时和受信插件标识，首次成功心跳以既有 Device 响应为准。旧客户端及服务端无迁移要求。[设计](runtime-plugin-host-architecture-design.md#134-能力列表与错误恢复) · [计划](../plans/plan-runtime-plugin-host.md#17-已配对-runtime-启动性能2026-11-27)
+
+2026-11-27 1.6.0 启动连接检查点。Core 与 Runtime Host 唯一实现写入者为本轮开发角色。验签的库存与清单元数据可用于心跳和派发，实际代码边界仍由对应 Host 的首次完整验包、现场文件核对与版本探测控制。单插件不能验证时撤回其可用声明与摘要，终态走原无副作用路径。H1、H3、Device、Provider、权限和本地库存保持原版本，旧插件库存、旧 Runtime 与旧服务端无需迁移。[设计](runtime-plugin-host-architecture-design.md#启动连接与首次使用检查) · [计划](../plans/plan-runtime-plugin-host.md#18-启动连接与首次使用检查2026-11-27)
+
+2026-11-27 后台检查增量。Runtime 开发角色唯一写入 Core 与 Runtime Host 的本机调度，沿原 Device 成功心跳开启一次逐插件完整检查。实际调用与后台检查共享每插件的完整校验，沿现有安全排空和派发撤回逻辑。H1、H3、Device、Provider、清单版本、库存与权限保持原约定。[设计](runtime-plugin-host-architecture-design.md#首次在线后的后台插件检查) · [计划](../plans/plan-runtime-plugin-host.md#181-首次在线后的后台插件检查)
+
+### Runtime 桌面实时画面共同检查点
+
+2026-11-25 · 契约 2.25，加性能力与加性接口，编码前约定。用户在网页上查看某台 Runtime 电脑的实时桌面画面：WebRTC 点对点传输，服务器只转交建连信令，不做画面中转。依据[设计](runtime-screen-stream-design.md)与[计划](../plans/plan-runtime-screen-stream.md)，唯一进度来源为该计划。服务端与 Runtime 的 Host 部分（第 A、B 轮）已实现并通过单元、真实 HTTP 探针与契约测试，未部署、未与真实采集窗口联调；壳的采集窗口、网页未实施。跨网段的内网直连已用验证程序在两台电脑上实测通过（2026-11-27），其余未验证的事实见下文。**wire 候选 0.4（2026-11-28）**：H1 `host-state` 新增可选 `screen`（snake_case：`session_id`、`state`（connecting/streaming/locked/renewing）、`degraded`、`started_at`、`seconds_since_renewal`，顶层仍 `additionalProperties: false`），管理方法新增 `screen.stop`（params 为 `request_key` + `session_id`，走既有 request_key 幂等通道，可重复调用；恢复登记期间照常拒绝）；私有帧新增 `runtime_screen`（version 1，Host→Main 按 action open/send/close，Main→Host 平铺 FromPageMessage 字段加 window-crashed；不受管理参数 4096 字符限制）。旧消费端（0.3 解码）遇带 `screen` 的 host-state 会解码失败并持续重试刷新，状态停留在最后一份好的快照——已用冻结的 0.3 消费端把这一行为固定为契约测试，旧界面的真机表现 Phase 4 实测后回填。
+
+- **与 C01～C12 的关系。** 实时画面不是插件业务调用：不创建 invocation、不占桌面锁、不产生工具调用和计费，不经 Runner 派发，也不新增调度或授权体系（C01、C03）。它由配对该设备的账号本人经用户侧接口发起，Runtime 经设备通道获知并执行（C02）；租户、用户、设备全部取自服务端记录（C08）。采集页没有网络访问，只读，不接收任何输入。
+- **代码现状（事实）。** 设备心跳 `POST /api/local-tools/runtime/heartbeat` 目前更新最近在线时间、版本、能力和清单摘要，响应原有 `success`、`selected`、`server_time`、`parallel_claim`。服务端的处理是一个整体，任一步出错返回 500；Runtime 只在心跳成功后补传旧回执，心跳失败就标记离线并退避（`clients/shared/local-tool-host-core/src/legacy/pollLoop.ts` 的 `heartbeatLoop`）。H1 候选 0.3 的 `host-state` 与管理请求 schema 顶层 `additionalProperties: false`，管理方法是固定枚举。上文「Runtime 插件签名清单同步」也给心跳加了可选字段，与本检查点并存，双方不读取对方的字段。
+- **能力**（生产端：带采集窗口的 Runtime Host；消费端：服务端）。设备心跳的 `capabilities` 数组新增 `screen_stream_v1`，能力体新增可选 `screen_stream: {"version": 1}`。只有带采集窗口的 Runtime 产品形态上报，命令行方式启动的 Host 不上报。设备列表接口 `GET /api/local-tools/devices` 每项新增 `screen_stream: true|false`，由服务端按能力计算，仍不下发能力原始内容。
+- **心跳响应**（生产端：服务端；消费端：新版 Runtime）。新增可选 `screen_stream: {"version": 1}` 表示服务端支持；新增可选 `screen_session: {"id", "state"}`，`pending` 表示有新会话，传画面期间每次心跳都带（这就是 Runtime 画面租约的续期，连续 30 秒拿不到就自行关闭采集），`ended` 表示服务端已结束该会话。**共同语义：心跳成功与否只取决于心跳原有的处理**（设备更新，以及插件签名清单同步）。画面会话的查询放在这些之后单独执行并限时：应用层 0.5 秒，数据库层对锁等待和单条语句各设 400 毫秒上限，等锁的语句由 PostgreSQL 取消、连接立即归还，画面查询不会长时间占用连接。**画面请求不使用业务连接池**：鉴权、画面事务和心跳里的画面查询都走专用的小连接池（环境变量 `SCREEN_DB_POOL_MAX`，缺省 3；第一次用到画面时才创建并一次建满，之后复用；部署时计入 PostgreSQL 连接数预算）。能力里没有 `screen_stream_v1` 的设备不可能有画面会话，服务端不为它查询会话，心跳响应里只有 `screen_stream` 标记。占用闸挂在最外层（租户中间件之前），名额等于画面连接池的上限；拿不到名额立即让出，不碰数据库（接口返回 503，心跳里这一次不带会话通知）。有没有人看画面，业务连接池的容量都相同。出错或超时只记告警，响应里不带会话通知 `screen_session`（表示服务端支持的 `screen_stream` 照常返回）。消费端把缺失或类型不对的画面字段按没有通知处理，唯一的后果是这一次不续期；它不参与心跳成败判断，不改退避，不把设备标成离线，不挡回执补传。旧 Runtime 忽略新字段。
+- **Device API**（生产端：服务端；消费端：Runtime Host）。新增两个设备接口，沿既有设备 Bearer 令牌鉴权：`POST /api/local-tools/runtime/screen/session`（请求 `{session_id, after_seq}`，返回会话状态和编号大于 `after_seq` 的网页信令）与 `POST /api/local-tools/runtime/screen/signal`（请求 `{session_id, type, payload}`，追加一条 Runtime 信令）。Runtime 只处理服务器经设备通道告知的会话，不接收网页直连。不改 claim、permit、result、write-authorize 的任何字段，不改任务领取与任务租约。
+- **用户侧接口**（生产端：服务端；消费端：网页）。四个登录态接口，都校验设备归属：创建会话 `POST /api/local-tools/devices/{id}/screen-sessions`，冲突时 409 并带 `code`（`DEVICE_OFFLINE`、`SCREEN_STREAM_UNSUPPORTED`、`SCREEN_SESSION_ACTIVE`）；读取 `GET /api/local-tools/devices/{id}/screen-sessions/{sid}?after_seq=N`；网页信令 `POST /api/local-tools/devices/{id}/screen-sessions/{sid}/signals`；结束 `POST /api/local-tools/devices/{id}/screen-sessions/{sid}/end`。同一设备同一时间只允许一个未结束的会话。
+- **信令**（Runtime 与网页之间，服务器只转交，按到达顺序编号，会话结束即清空）。Runtime → 网页：`prepared`、`offer`、`candidate`、`status`、`end`；网页 → Runtime：`start`、`answer`、`candidate`、`end`。`status` 的 `state` 取 `connected`、`streaming`、`locked`、`unlocked`、`degraded`、`restored`，`path` 取 `lan` 或 `p2p`。各 `payload` 的精确形状由 Runtime 开发角色（Phase 2）和 Web 开发角色（Phase 3）在接口样例中冻结，并经独立测试核对。**到达顺序**：每条信令是单独的请求，服务器只按到达顺序编号，不保证发送顺序；地址候选先于连接请求到达时，接收方的浏览器因为没有远端描述会拒收（2026-11-27 验证程序实测，新打开的页面因此连不上）。Runtime 发往网页的信令按顺序发，上一条请求返回后才发下一条，`prepared`、`offer` 先于 `candidate`；网页仍须把早到的候选缓存到连接请求处理完再按顺序加入。两端都要做。只下发 STUN 服务器地址（配置里协议不是 `stun` 或 `stuns` 的条目被忽略，不记地址只记条数），不签发任何中转凭据。创建、读取、追加信令等锁超过 1 秒或拿不到占用名额，都返回 503 `SCREEN_STREAM_BUSY`，调用方下次轮询重试。配置节里留空的值按缺省处理，不影响服务启动。握手描述只下发给该会话的双方；日志不记信令内容和来源地址。
+- **H1 管理接口**（生产端：Host；消费端：Runtime 管理界面）。`host-state` 新增可选 `screen`（会话编号、状态、是否已降低画质、开始时间、多少秒没有收到服务器确认），只在有画面会话时出现。管理方法新增 `screen.stop`，参数为会话编号，可重复调用。现有 schema 顶层不允许未知字段、方法是固定枚举，所以这两项必须升 wire 候选版本，同批更新 schema、生产与消费样例、消费 fake、`check.py` 和消费测试。旧严格消费端收到带 `screen` 的状态会被拒绝；`screen` 只在会话期间出现，平时不影响旧消费端。旧界面连接新 Host 且恰逢画面会话时的实际表现，Phase 2 验证后登记。
+- **共享入口的写入者。** 本批要改公共壳和服务端公共模型，文件范围与唯一写入者如下，同一批里其他会话不并行写这些文件。Runtime 开发角色：`contracts/runtime-host/v1`、`clients/shared/local-tool-host-core`、`clients/agent-tool-runtime`、`clients/agent-desktop/electron`（新增隐藏采集窗口、专用 preload 和私有 IPC 消息类型，主窗口权限处理器不变）、`clients/agent-desktop` 的安装器配置（可提权时添加放行 Runtime 程序入站 UDP 的规则，含 UDP 5353；内网直连的前提，2026-11-27 实测）、`frontend/desktop/features/runtime`。服务端开发角色：`src/local_tools`、新增系统表 `local_tool_screen_sessions`、`src/config/settings.py` 与 `configs/config.yaml` 的 `screen_stream` 节；Phase 1 第三次复审后另有 `src/db/database.py`（画面专用连接池与作用域内的借连接路由）和 `src/main.py`（占用闸中间件注册），这两处是启动链路上的共享入口，改动限于这两件事。Web 开发角色：`frontend/web`。契约与 schema 由本任务主控维护，独立测试与代码审查只读。
+- **画面这一路与任务、心跳的共同语义。** 画面会话是 Host 里一段独立的异步流程，异常全部在模块内消化，不向主循环抛出。`screen.stop`、采集窗口崩溃、连接失败、租约到期、因资源不足停止，都只关闭画面会话和采集窗口，不触碰插件进程、任务租约和结果补传。只有设备凭据失效和 Host 退出会停掉全部流程，那是原有行为。资源不足时任务优先：先由编码器自动降载；任务运行中，电脑 CPU 占用达到阈值（暂定 90%）或编码器报受限，连续两次判断都是资源不足就降低画质（改采集轨道的约束）继续观看，降低后仍然资源不足才停止（结束原因 `resource_busy`），任务结束后恢复（2026-11-28 按 4.5 的实测修订判断方式）。整机断网或服务端停止时，任务按原有断网规则处理，画面按租约自行停止。
+- **安全与隐私的共同要求。** 采集只在「确认观看端不是本机」之后开始；确认是本机、无法确认、无法直连时全程不采集。Runtime 的窗口和托盘持续显示正在被远程查看，本机可以拒绝或随时停止。会话表是审计记录，不保存任何画面内容。
+- **兼容矩阵。** 旧 Runtime＋新服务端：不上报能力，入口禁用并提示升级，心跳响应的新字段被忽略，原有工具、任务恢复、回执和计费不变。新 Runtime＋旧服务端：能力照常上报并被原样存储，心跳没有会话通知，永不进入会话。旧网页＋新服务端：忽略新字段。新网页＋旧服务端：没有 `screen_stream` 字段，视为不支持，不显示入口。只升级插件、Runtime 不升级：同第一行。未部署 STUN：只有局域网直连可用。
+- **须交付的证据。** 服务端：旧设备的设备列表响应和心跳响应除新增字段外逐字段不变（对照测试）；画面会话查询报错或超时时心跳仍返回成功且不带会话通知（故障注入）；画面会话行被锁住期间其他设备仍能心跳、接单、提交回执（真实数据库回归）；多场建连同时轮询期间其他设备仍能心跳、接单、提交回执（真实数据库回归）；多台旧 Runtime 同时心跳、接单、提交回执，有无画面轮询结果一致，画面轮询期间业务连接池不被画面请求借用（真实数据库对照回归）；设备归属与租户隔离；同一设备并发创建只成功一个。Runtime：旧服务端下行为不变；命令行方式启动不上报能力；主窗口权限处理器不变，摄像头和麦克风请求被拒；画面模块抛错，或心跳响应缺少、错带画面字段时，主循环照常运行；采集只在确认非同机之后开始；H1 的 schema、样例与消费测试。发布验收项：观看时仍能接单（用真实插件任务，按原有串行、并行规则各验一次）；画面这一路出问题不拖累设备心跳；只升级服务端时，已交付的旧 Runtime 加旧插件组合不变。
+- **已实测与尚未验证的事实。** 内网直连不要求两台电脑在同一个网段：浏览器主动连 Runtime 公布的内网地址，前提是 Runtime 所在电脑放行它的入站 UDP；名字解析不出时，按连接建立后对端的端口判定是否同机（两台电脑跨网段实测，2026-11-27）。降低画质：改采集轨道的约束能让 Runtime 一侧的 CPU 少约一半（单机实测，2026-11-28）；编码器的「因 CPU 受限」信号在 CPU 不够时不出现，所以判断资源不足改看电脑 CPU 占用。尚未验证：同网段和跨网络分别靠什么证据放行（需要真实设备）；产品安装器的放行规则；电脑 CPU 占用的阈值在真实的弱机器上是否合适；与任务并行的真实链路。单机结果和未验证项见[调研报告第 6 节](../research/runtime-screen-stream-feasibility-research.md)。
+- **回滚。** 服务端把 `screen_stream.enabled` 设为 `false`，接口返回 503、入口隐藏，会话表保留。Runtime 不升级就不上报能力。三端可以单独回退。
+
+2026-12-01 Phase 4B 共同检查点。画面信令增补可选探测版本 `network_probe_version: 1`。新版观看页的 `start` 声明该版本，新版 Host 在该会话的 `offer` 回显并可附 `loopback_probe: {port, token, proof_sha256}`。浏览器只请求固定的 `127.0.0.1` 地址，并在既有 `answer` 附上它实际核验得到的可选 `loopback_proof`。Host 是探测凭据、生命周期和同机结论的唯一写入者。只接受当前已授权会话内目标 Host 的匹配证明，命中即用现有 `same_machine` 结束；缺失、浏览器拒绝或超时沿既有非同机证据和采集条件。双方支持探测版本时，已认证且被允许查看目标设备的浏览器可以收到该会话的内网 ICE 候选并验证实际连通，公网出口差异不抑制内网候选。双方任一不支持时沿旧行为。服务端继续按既有授权转发 opaque payload，会话终止后清空信令。H1、Device 心跳、屏幕画面与插件任务的共同约定沿 2.25。开发角色唯一修改 Host、Core、观看页及相应测试，主控审查契约，独立回归后双机验收。[设计](runtime-screen-stream-design.md#phase-4b-内网优先与同机探测) · [计划](../plans/plan-runtime-screen-stream.md#phase-4b-内网优先与同机探测)
+
+### Runtime 产品版本展示共同检查点
+
+2026-12-01。Device API v1 增加可选展示字段。Windows 安装版 Runtime Main 从当前包的 `app.getVersion()` 读取产品版本，通过现有受管 Host 的启动参数传入。受管 Host 是心跳 `capabilities.runtime_product_version` 的唯一生产者，例 `2.0.8`。原 `runtime_version` 继续由 Core 上报。服务端沿当前认证设备的能力快照保存该字段，在 `GET /api/local-tools/devices` 仅投影合法的 `runtime_product_version`，不回传原始快照。网页「连接电脑」使用该值。在未上报产品版本的设备行显示 `—`。新旧服务端和新旧 Runtime 可以分开升级，字段不参与配对、能力准入、任务路由或插件兼容。数据沿现有快照存储，无需迁移。开发角色唯一修改 Main、Host、设备列表 API 与 Web 消费端，独立测试验证真实上报和旧端组合。[设计](runtime-plugin-host-architecture-design.md#设备列表的-runtime-产品版本) · [计划](../plans/plan-runtime-console-updates.md#phase-5k-设备列表显示-runtime-产品版本)
+
+### 企业微信自动聊天逐轮消费共同检查点
+
+2026-12-02。服务端监控负责入站分页和批次输入，核定服务负责成功后推进已处理位置及原始源游标。支持原并行读能力的设备同轮可检查不同会话，同一会话等上一轮结案。已派发的旧回执可以提供原发送证据，入站由随后发起的有效读取交给 Runner。原 Device API、Runtime 能力协商和 CLI 工具协议沿用。原游标、Runner 提交兼容与核定事实见[任务契约](../design/wecom/wecom-proxy-task-contract.md#2026-12-02-自动聊天逐轮消费契约)。
+
 ### 企业微信定时消息发送共同检查点
 
 2026-11-16 · 契约 2.21，服务端内部加性，P1 编码基线。已确认业务规则、记录字段、锁序和状态所有权见 [定时发送 P1 编码契约](../design/wecom/wecom-scheduled-send-design.md#p1-编码契约)。
@@ -18,9 +62,31 @@
 
 2026-11-18 · 契约 2.22 加性工具。微信 CLI 通过签名声明提供串行只读 `weixin_chat_latest`，入参为当前已打开的会话全名。CLI 是 DPAPI 聊天副本的唯一写入者。MCP 回执仅提供同步状态、扫描页数与新增条数，聊天正文与截图留在本机。Runtime 沿用已有声明与派发机制，Agent 入口只向已声明该工具的新设备派发。新版插件停止声明和注册 `weixin_name_resolve`，旧客户端的已交付目录及回执契约继续兼容。
 
-2026-11-17 · 契约 2.22，适用于 `weixin.conversation.v1` 及微信读取工具。微信 CLI 仍在本机 CLI/MCP 提供历史、未读和观察，结果含正文、预览或截图证据的工具不进云端声明。签名清单生产端为 CLI，Runtime 在可信执行及补传处限制正文外发，服务端在派发和结果接纳处识别旧设备的读取请求。Runtime Host 停止启动微信自动回复引擎和上报其会话能力。服务端停发微信会话任务、不再续租或接纳其正文批次，保留已有任务与回执的查阅、停止能力。原协议字段和 BOSS、企微执行能力沿用既有定义。本机旧版本在更新前仍可能尝试外发，停用与升级需要部署。实施与验证见[开发计划 Phase 4](../plans/plan-weixin-cli-remove-ocr.md#phase-4-历史与持续观察)。
+2026-11-17 · 契约 2.22，适用于 `weixin.conversation.v1` 及微信读取工具。微信 CLI 仍在本机 CLI/MCP 提供历史、未读和观察，结果含正文、预览或截图证据的工具不进云端声明。签名清单生产端为 CLI，Runtime 在可信执行及补传处限制正文外发，服务端在派发和结果接纳处识别旧设备的读取请求。Runtime Host 停止启动微信自动回复引擎和上报其会话能力。服务端停发微信会话任务、不再续租或接纳其正文批次，保留已有任务与回执的查阅、停止能力。原协议字段和 BOSS、企微执行能力沿用既有定义。本机旧版本在更新前仍可能尝试外发，停用与升级需要部署。实施与验证见[微信 CLI 设计 §13](../design/weixin/weixin-cli-design.md#13-移除本地-ocr)。
 
-2026-11-17 补充，已签名微信插件以自身清单声明 `weixin_message_send`。Runtime 配对和心跳均消费同一声明，旧直配变体仅用于遗留入口。商店版微信子进程取得配对服务地址，用同一地址下的本机客户端激活绑定访问计费视觉定位。Device API、计费接口和旧 V2 提交回执格式沿用既有协议。见[发送入口收敛计划](../plans/plan-weixin-cli-remove-ocr.md#phase-3c-发送入口收敛)。
+2026-11-17 补充，已签名微信插件以自身清单声明 `weixin_message_send`。Runtime 配对和心跳均消费同一声明，旧直配变体仅用于遗留入口。商店版微信子进程取得配对服务地址，用同一地址下的本机客户端激活绑定访问计费视觉定位。Device API、计费接口和旧 V2 提交回执格式沿用既有协议。见[微信 CLI 设计 §13](../design/weixin/weixin-cli-design.md#13-移除本地-ocr)。
+
+2026-11-23 · 契约 2.23，微信 Agent 点选的单次总结例外。Web 发起端提交确认时显示的 `device_id`，在登录用户与租户范围内核对该设备仍被选定，再基于当前签名声明，创建 `business_kind='weixin_daily_summary'` 的普通串行调用。任务参数为 `target_name`、北京时间日期 `business_date`、`tenant_id` 与一次性 `grant`。服务端是该次允许范围的唯一写入者。设备和旧 CLI 协议沿用，缺少新工具的插件不会收到该任务。
+
+微信 CLI 签名串行只读工具 `weixin_group_daily_summary` 是 UIA 正文的唯一生产者。只调用当前 Runtime 配对服务 `POST /api/local-tools/runtime/weixin-summary`，一次性凭证放 Authorization，正文仅限本次已核对群聊当天文字，上传参数 `tenant_id`、`business_date`、`messages`。专属端点验明匹配运行中的未过期调用后原子消费凭证，正文只在本次请求内使用。创建作业及消耗凭证后调用模型前沿现有积分门禁。反向代理的专属路由直接转发请求体，上限 160 KiB。失败回执及结果的摘要、条数、部分读取标志由 CLI 投影。通用历史、未读、观察和同步工具仍沿既有正文边界。该工具不进入通用 Runner 模型工具集。旧插件和既有其他业务能力沿用原协议。实施见[计划](../plans/plan-weixin-agent.md)。
+
+2026-11-24 · 契约 2.24，多群时间段摘要实施前共同检查点。微信 CLI 增加签名声明 `weixin_group_range_summary`，为串行只读、连接中心专用工具。服务端按当前租户与用户、已确认设备、精确群名、固定时间区间及签名清单摘要创建每群调用。调用示例为 `{target_name, start_at, end_at, tenant_id, grant}`，起止为 UTC RFC 3339 日期时间，范围采用 `[start_at, end_at)`，最长 168 小时。手动请求在生成按钮提交时确定时段，定时任务按计划时刻确定时段。首次手动与定时调用均须通过原生群聊搜索核对唯一目标，即使当前打开同名群。仅用户显式单群重试时，由服务端在签名工具参数中追加可选 `allow_open_group: true`，允许使用用户已打开且通过原生身份核对的目标群。默认仍要求唯一搜索，无法核对时停止读取。一次执行下的各群调用同设备串行领取，失败独立记录。设备心跳和领取格式沿用既有声明机制，旧插件保留当日工具和原调用。新时间段工具需要可信清单声明，不进入通用 Agent 工具集。
+
+微信 CLI 核对唯一群聊后，通过现有配对地址的专属总结端点上传 `{tenant_id, start_at, end_at, messages}`，一次性凭证放 Authorization。服务端绑定运行中调用的设备归属、固定时段与一次性凭证，原子消费后才访问模型。旧端点的 `business_date` 消费形态保持兼容。原文不得写入调用参数、回执、结果历史或日志。回执沿用摘要、消息数和部分覆盖状态，区间模式可附已证实的覆盖起点。仅当时间证据足够时提交消息。服务端持久化群配置、批次身份与排程，摘要沿用逐群调用结果。定时结果通知统一带登录后可访问的批次链接。服务端是批次与凭证的唯一写入者，CLI 是原文的唯一生产者。用户界面及兼容验证见[多群开发计划](../plans/plan-weixin-agent-group-tracking.md)。
+
+### 微信好友申请共同检查点
+
+2026-11-26 · 加性工具接入。微信 CLI 从 0.1.4 的签名清单声明串行写工具 `weixin_friend_add`，参数为 `{identifier: string, verify_message?: string}`，标识沿本机校验，验证语可选，省略时保留微信预填。该能力仅供用户在连接中心手动提交的批次使用。CLI 是微信操作证据唯一生产者，复用本机好友添加和窗口核对。可信成功数据沿用 `request_sent`、`friend_added`、`already_requested`、`already_friend`，且须与原有 `effect` 相符。未确认是否送出用 `effect=unknown`；启动后没有确定回执也按未知处理。
+
+服务端由已认证租户和当前用户绑定选定设备，仅在设备在线且当前受信签名清单明确提供该串行写能力时创建调用。使用独立业务类型 `weixin_friend_batch`、当前签名摘要和逐目标唯一调用标识，绑定同一设备；领取、启动与回执使用原有 Device API。每次点击按幂等键和归属创建批次及逐条调用，设备串行执行。用户主动提交是写入授权，签名工具不进入通用 Agent 工具集。已明确发起、在途、已直接添加或结果未知的相同目标不重复派发；写入结果不明时该目标保留待核对，同一请求不自动重放。业务记录由服务端唯一写入，最终状态按现有可信调用回执归一。上传文件、聊天内容和截图不写入批次历史；验证语仅用于执行。
+
+Device API、全局最低客户端版本和现有运行能力不变。未声明或无法证明当前签名清单的设备只禁用新入口的提交。提供签名清单和单条回执的生产与消费用例，验证首次提交、重复提交、回执丢失、签名摘要变化及旧 Runtime/旧插件仍可使用原能力。实施与验证见[开发计划](../plans/plan-weixin-agent-friend-requests.md)。
+
+### 微信视觉使用设备配对
+
+2026-11-26 · Device API v1 加性接入。微信好友定位使用专用 POST /api/local-tools/runtime/weixin/visual-locate，接受已配对设备凭证；Runtime 仅向受信签名的微信 Provider 注入现有配对身份。服务端核对设备、活跃租户和用户，并由设备记录确定计费归属。端点只接收当前业务窗口裁剪与好友定位输入，固定 GLM-5.3-Flash，调用原模型网关和客户端用量计费。服务端是鉴权、计费用量及租户归属的唯一写入者。上传的截图和定位输入只供该次定位使用。
+
+微信 CLI 从 0.1.5 起优先使用 Runtime 设备调用。缺少配对上下文时维持旧终端客户端绑定。配对调用失败应报告实际错误，避免重复调用或跨租户降级。已经安装的旧 CLI 与旧接口保持原行为。仅升级服务端不改变旧设备、配对、队列、结果和扣费。新版 CLI 的好友查找可用终端参数 --search-only 停在分类结果，不执行添加或提交。现有 MCP 写工具 schema 和申请回执保持原样。兼容矩阵与验收见[开发计划](../plans/plan-weixin-agent-friend-requests.md#phase-3-设备配对视觉与本机只查验收)。
 
 ### 小红书本机网页登录连接器
 
@@ -35,7 +101,7 @@
 2026-11-19 · 小红书线索能力为插件业务 schema v1 加性变更。CLI 是签名工具声明、浏览结果及首条发送事实的唯一生产端。现有可信清单、设备领取流程和 OperationResult 外层沿用，新增工具串行执行。本期只交付 CLI/MCP 能力，无云端模型投影。老插件保留登录和打开能力。共同契约、计划由主控登记，开发智能体写插件，独立测试与审查验证真实入口和兼容。详见[线索场景](../design/xiaohongshu-local-connector-design.md#指定主页线索与首条私信)。
 ### BOSS 筛选容错与本机操作恢复共同检查点
 
-2026-11-12 · 本节登记契约 2.20 的既有事实与 2026-11-18 无人值守恢复增量（代码已实现，Windows 实机验收与正式发版待完成）。适用 BOSS 网页任务。规则见 [筛选输入](../design/recruiting/resume-job-matching-design.md#boss-筛选参数容错)、[恢复交互](agent-application-architecture-design.md#boss-本机操作恢复) 和 [计划](../plans/plan-boss-filter-input-and-local-recovery.md)。
+2026-11-12 · 本节登记契约 2.20 的既有事实与 2026-11-18 无人值守恢复增量（代码已实现，Windows 实机验收与正式发版待完成）。适用 BOSS 网页任务。规则见 [筛选输入](../design/recruiting/resume-job-matching-design.md#boss-筛选参数容错)、[恢复交互](agent-application-architecture-design.md#boss-本机操作恢复)。
 
 - **筛选参数**由 BOSS 服务端代理唯一写入新 invocation 的规范参数，已持久化的调用保持其原绑定及摘要。CLI 在自身入口归一化可选筛选条件，且是业务回执的唯一生产者。Device 请求结构、授权、目标绑定和业务回执外层保持兼容。若 MCP 容错改变公开 schema，BOSS 发布同时生成真实 tools schema 和 manifest 摘要，按现有能力发现及签名包规则验证。服务端传给旧插件的参数始终符合旧 schema。**2026-11-13 决策修订：服务端不做筛选参数归一化**（按工具写字段级判断属写死补丁，原规范参数写入路径否决、实现已回退）；容错由 BOSS CLI 在自身入口实现（插件独立容错），云端按模型原参数传递。**R5 补充（2026-11-13，已实施）：回执跳过证据**——boss_filter 成功回执 `data` 新增可选 `filter_evidence: {version:1, skipped:[{field,path,reason:"invalid_value"}...]}`（version=1；skipped 项以顶层字段名+原数组下标路径定位本请求中被 CLI 清洗跳过的请求项；无跳过时省略）。云端终态逐行核对按 field/path 精确对齐后豁免「CLI 明确跳过」的请求项，其余有效条件核验不变；证据缺失、版本未知或形状异常一律按旧回执处理（不豁免）。为此公开 inputSchema 放宽四处与云端 BossFilterInput 可放行形态对齐（experience/salary/educations/first_degree_only 接受 null、educations 项接受任意字符串；非字符串薪资、数组内 null 项等云端本就拒绝的形态不放宽；educations:null 属「未填写」语义，CLI 静默省略且不出具证据），随发布如实同步真实 tools schema 与 manifest 摘要（provider_version 1.0.1→1.0.2，schema_digest 更新，tool_declaration 不变）；原始请求参数保留不动，证据不改 state/effect 语义、不影响计费。服务端不做任何输入侧归一化；旧 CLI 回执无该字段，行为逐字不变。数字薪资、age min≥50 等在云端 pydantic 即失败，Agent 收到明确校验错误可自纠，不产生核验卡，属范围外。
 - **正常结束的事实**由 Runtime Host/Core 唯一附加。候选 v1 在既有受权结果 `data` 内保留 `_runtime_completion: {version: 1}`，仅适用于声明 `runtime_boss_completion_v1`、并在领取时确认为该能力的 BOSS 调用。只有原可信 Provider 的结构化终态已到达且此次调用相关执行已退出、锁已释放才写入，插件原回执同名字段先剥离。Host 合成错误、取消信号、超时、崩溃、无法确认退出的路径不得写入。服务端核验原设备、领取凭据、原调用、能力与版本，按原幂等入口持久化和消费。结束事实只解除该调用的资源占用，原 `state` / `effect`、原始业务回执和计费依据按原规则保留，迟到可信回执单独核定。该内部证据不得由模型或网页提交。
@@ -43,7 +109,7 @@
 - **既有 Web 手工停止与接续（实施基线）**由 Runner 服务端唯一写入。原 Web/内部 `verify-local` 增加可选 `continue_after_stop: true`，只开放原对话任务的主人，沿原请求 ID 和停稳核验的冻结范围，服务端负责协作停止、必要的受管停止和接续。可选公开动作 `stop_and_continue` 只在服务端可受理时投影。旧入口的请求/响应、已有 v2 观察和 `runtime_recovery_stop_v1` v3 停止证明继续兼容。2026-11-17 R12：接续被拒（如积分不足被 Worker 拒绝）后，重按 stop_and_continue 以尝试序数键发起新接续（第 1 次保留旧固定键兼容存量；在途 accepted 阻断、rejected/consumed 放行），前端按「接续在途单按钮/停稳已核且接续未生效回退完整动作+被拒提示」三态显示。前端仅依据服务端动作和进度展示按钮。停稳后等待结束、未知结果交回原任务，依赖步骤先核对、独立步骤与接续继续（R8）。停稳证明（verified_local_invocations）与迟到可信回执统一消费——恢复检查、结果交接、停止执行三门同权（R9）：点击时 scope 回执已全部可信终态即视为已停稳、直接走同一幂等接续编排，Runtime 在停止动作前以 started 幂等重发最后复判、回执已到不执行受管停止，v3 回执格式与既有纯 stop 行为不变。R10：停止前复判传输中断（响应未送达、执行状态未知）沿既有重试机制有界重发 started（claim_token 幂等），收到明确响应后才决定是否停止——settled/401/403 不执行受管停止、明确放行照常停止，重试耗尽仍无明确响应不执行受管停止、按 stop-unproven 如实回传（宁可少关不误关）；停稳证明覆盖的 cancel_requested 原调用 durable 轮询（判定取 Worker checkpoint envelope，非服务端查询）无回执时立即把效果未知事实交回原任务、不等租约/deadline、不重放，已有回执按既有终态消费，无停稳证明保持等租约。2026-11-18 R13 手工恢复草案（保留作历史对照）：停稳已核且未接续时无论有无阻塞只渲染「继续原任务」同一入口（条件恢复后点击有效，沿用已取得停稳证明并按 R12 序数键重投），服务端投影 `resume_block: {reason: "credit"|"other", code}`（最近一次被拒接续的持久化 error_code，credit 即积分规则拒绝）；未停稳时只渲染可受理的「停止上一步并继续」，不可受理（设备离线/另一任务占用/需升级 Runtime）撤下按钮并投影 `stop_continue_block: {code}` 供前端按实际原因提示（离线→「请在原执行电脑上打开 Runtime 并确认设备在线」）；停稳已证（scope 全部完成判定成立或停稳证明覆盖）的继续入口与受理侧 settled 路径同语义、不依赖设备在线。旧按钮组（verify/stop/resume/end）不作为失败或暂不可用回退（旧服务端无动作列表投影时沿用原四按钮兼容回退，scheduled/取消收敛/派发待核对行按各自矩阵渲染）；接续在途恢复卡让位、已接续/已继续无卡。
 - **无人值守恢复（2026-11-18 已实现，取代手工恢复卡方案）**。业务执行回执仍由 CLI 产生，正常结束与受管停止证明仍由 Runtime 产生。Runner 唯一编排恢复尝试、内部停止、原任务接续或失败收尾。本次自动编排在 Web 对话的受权本机调用上生效，通过服务端 `agent_runner.auto_local_recovery_providers` 配置控制启用范围。默认空清单，当前项目首批仅配置 BOSS。运行时和服务端按通用能力、原调用事实及受权范围判断能否恢复。自动停止复用现有冻结范围、原设备授权、并发栅栏及执行前复核。Phase 7 在 RunnerWeb 现有 RunnerView 增加可选 local_recovery_mode 字段，值 automatic 由 Runner 根据当前任务的已启用配置和持久恢复状态唯一投影。旧 Web 可忽略，缺字段的新 Web 沿既有交互。自动路径只投影进度、终态和原因，草稿及附件保留。独立取消仍沿 Runner 收尾并保留已接管身份。Device API、Runtime/CLI 结果协议无需增加前端状态字段。任务终态、历史、结算及会话占用沿既有 Finalizer 收敛，设备冲突按原未决调用和可信证据解封。失败通知沿 Runner 终态事件和既有渠道，短任务也记录并通知，按原任务终态事件去重。详细决策见[本机操作恢复设计](agent-application-architecture-design.md#boss-本机操作恢复)。
 - **兼容与版本检查点**。本次设计优先消费既有业务回执和受管停止能力，沿用已交付 Device API、既有回执字段、内部幂等和旧工具合同。旧端无相应能力时只进行有证据且可安全执行的恢复，其余在后台限时结束并准确说明原因。若实施确需新增跨端字段或能力，先在本节登记版本、唯一写入者、消费者与旧设备行为，按计划验证后再接入。
-- **升级兼容**。Device API、H1/H3 及全局最低客户端版本保持原接口。缺少新版回执证据时沿已有可信终态和原设备停止证明处理。仅升级服务端时，已交付的旧 Runtime＋旧 BOSS 仍能使用原工具、上报和计费。空筛选值的端侧容错随 CLI 版本提供。验收按 [开发计划](../plans/plan-boss-filter-input-and-local-recovery.md) 跑通旧端组合、新证据和竞态。
+- **升级兼容**。Device API、H1/H3 及全局最低客户端版本保持原接口。缺少新版回执证据时沿已有可信终态和原设备停止证明处理。仅升级服务端时，已交付的旧 Runtime＋旧 BOSS 仍能使用原工具、上报和计费。空筛选值的端侧容错随 CLI 版本提供。验收覆盖旧端组合、新证据和竞态（原开发计划已清理，Git 历史可查）。
 
 2026-11-10 企业微信监控首次启动发送 P0 检查点（契约 2.19，加性服务端事实）：代理任务首次成功启动事务是 `has_started` 和当次目标 `opening_send_status=pending` 的唯一写入入口。旧任务以任一保留目标的 `web_session_id` 证明已启动（包括移除目标）；只在首次启动前允许设置可空的 `opening_message`，因此首次启动即冻结正文，重复启动不改目标或正文。现有企微设备组派发器在组锁内、原回答 Runner 释放占用后，按目标 ID 逐个派发并核定；监控读和普通回答不能越过尚未处理的首启发送。同事务以原用户、设备、内部会话及稳定 `ws1` 目标写 `local_tool_invocations` 并关联原目标，内部 `business_kind='wecom_proxy_opening'`、`business_ref={version:1,task_id,target_id}` 和目标 ID 幂等键仅由该后台路径生成；Runtime 仍接收既有 `wecom_message_send({session,text})`，CLI 按稳定 locator 自带账号绑定核对，无新 Device API 字段、工具 schema、能力串、模型或 Runner。暂停式停止取消未授权项，原运行项继续核定；已知失败不重试，后续目标继续。租约停续沿原 unknown 规则，迟到回执仍是原事实；有可信原回执定位符时仅在同设备/会话发起一条现有 `wecom_send_status` 只读核对，不重放发送，不阻塞后续正常派发。沿用普通发送工具的余额检查和成功回执记账入口，对账仍零价。P0.1 同一 CLI 使用既有双点标定输入点先切换焦点，再执行原标题复制、目标核对和后续文本写入；无新增模型调用或客户端协议变动。实际发行组合须验证旧设备仍能按既有路径完成原操作。独立测试和 CR 只读验证该绑定、重复启动、租户/账号隔离、停止与回执竞态以及旧客户端兼容。
 
@@ -452,11 +518,39 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 
 C09～C11不变：旧任务固定旧设备，不迁移/重放旧结果；停止证明与业务结案不同。pending注册阻止本产品自动/普通start和pair，stop/退出仍可用；真正旧CLI停止需资源证明。注册和凭据写入成功且资源交接后才撤销旧身份；服务不可用、身份无效、保护/权限/并发失败须明确可操作阶段，未知HTTP不能显示成功。旧服务器不支持替换接口时明确升级服务端，不降级误撤。
 
+### 8.3 Runtime 本机执行详情（实施约定，2026-11-29）
+
+维持 H1 `api_major=1` 与旧 `getState` 键集。Host 在 `describe.features` 以 `execution_summary_v1` 协商独立只读请求 `execution.summary`，参数为空。成功结果含当前 `instance_id`、`revision`、在途列表 `active` 和当前设备最近结束项 `recent`。在途项字段为 `invocation_id`、`tool_name`、毫秒时间戳 `started_at` 与 `parallel`。最近项增加毫秒时间戳 `finished_at` 与 `status`（`succeeded`、`failed`、`cancelled`、`unconfirmed`），无记录为 null。H1 的原响应包络和失败码继续适用。原 `state_changed` 事件通知主控刷新。消费者能力缺失、响应超时和格式错误只影响执行详情，按实例和身份隔离迟到结果。
+
+Runtime Host 是执行投影唯一写入者，连接页只读。领取阶段没有可信 Runner 任务标题时取真实工具名并注明为本机工具调用。完成仅表示已有本机结果及回执，遇到效果未知、回执未确认或运行异常展示未确认。摘要不传工具参数、凭据或正文。此增量不调整 Device wire、任务执行和计费语义。
+
+旧版 `/result` 回执可缺省 `phase`。正常执行收到 ACK 后，允许按原成功或失败结果展示。显式未知效果或阶段、已协商且有效的 1.1 回执效果未知或矛盾、写动作 v2 缺少阶段、未获得终态 ACK 仍展示未确认。该判定用于新产生的本机摘要，结果投递、回执内容和已有摘要沿用原存储。
+
+Main 独占未配对服务器偏好。已配对切换使用 H3 私有 `runtime_connection_request` v1 的 `pairing_ready` 动作验证已接收的管理操作和执行都已停稳，读取本机事实。返回继续沿用原连接检查响应，`resources_safe` 为布尔值。检查过期或拒绝时保留原本机连接，目标服务确认后先写好新配置和凭据，再切换生效目录。详见[客户端计划](../plans/plan-runtime-console-updates.md)。
+
+### 8.4 Runtime 桌面占用提示（实施约定，2026-11-29）
+
+Host 以已有桌面互斥锁的实际取得与释放为唯一来源，向当前 Runtime Main 发出 H3 私有 `runtime_desktop_occupancy` v1 帧。字段为 `kind`、`version`、`instance_id`、`sequence`、`occupied`，最后两项分别为当前实例递增整数和布尔值。Main 仅接收当前受管子进程的帧，拒绝旧实例及乱序帧，异常断开时关闭本实例浮层。Main 是 Windows 浮层唯一管理者。此能力沿现有父子进程私有接口协商，缺失时继续执行。H1 严格响应、Device API、任务授权及计费继续沿用原形状。
+
+画面会话继续沿用 `HostState.screen` 与 `screen.stop`。Runtime 壳跨页展示同一会话投影，停止画面与释放桌面锁各自生效。实施与验收见[客户端计划](../plans/plan-runtime-console-updates.md)和[串流计划](../plans/plan-runtime-screen-stream.md)。
+
+只读 `execution.summary` 的串行活动项可带 `desktop_phase`，依次表示实际等待桌面锁 `waiting`、持有 `holding` 或结果回报 `reporting`。缺省保持既有展示。并行项及最近记录不携带该字段。此字段用于本机显示，执行、许可与结果投递继续走现有流程。
+
+### 8.5 Runtime 制品分发与更新索引 v1
+
+已配对 Runtime 经当前服务的 HTTPS 使用原设备 Bearer 认证访问 `GET /api/local-tools/runtime/releases/{channel}/index` 和 `GET /api/local-tools/runtime/releases/{channel}/artifacts/{artifact_id}`。`channel` 为 acceptance 或 production。服务端从有效设备记录取租户及设备身份，为两个入口独立校验发布范围。旧端无需调用新增 API。
+
+索引响应是 `{payload,signature}`，两字段均为标准 Base64，签名为 Ed25519，覆盖解码后的原始 UTF-8 JSON 字节。payload 必填 `schema_version=1`、`product="aid-runtime"`、channel、tenant_id、sequence、expires_at、entries，`device_ids` 可选且仅在非空时限制指定设备。sequence 按同一分发范围递增，expires_at 是 Unix 毫秒整数。每项必填 kind、id、version、artifact_id、filename、platform、bytes、sha256、install_mode。kind 为 runtime 或 plugin，平台 v1 为 win-x64，Runtime 模式 manual，插件模式 plugin。version 为三段式数字版本。artifact_id 等于该制品的小写 SHA-256，filename 为经过约束的独立 EXE 或插件 ZIP 文件名。条目可选最低 Runtime/Host 版本及最高 Runtime 版本，字段为 `min_runtime_version`、`min_host_version`、`max_runtime_version`。
+
+授权的本地发布步骤是索引的唯一写入者。制品按 SHA-256 保存在 `artifacts/<artifact_id>`，当前批准索引按通道及租户分开。仅分发仍在当前有效签名索引中的制品。单制品最多 512 MiB，索引最多 256 项，签名载荷和响应分别最多 384 KiB 和 530 KiB。Main 使用完整的 HTTPS 配对地址，包括配对时使用的部署路径前缀。发行索引和制品请求均拒绝重定向。Main 按产品通道使用随包发布的公钥验证，并核对适用范围、序号、期限以及安装字节，使用只读投影提供给 renderer。插件继续通过 Host 原有包信任、暂存和安装事务。详见[客户端设计](runtime-plugin-host-architecture-design.md#172-发行索引和客户下载)与[计划](../plans/plan-runtime-console-updates.md)。
+
+H3 私有选包快照与 Host 对应的持久暂存记录可选带 `online_release: {plugin_id, version, require_installed}`。Main 从已验签索引下载并校验制品后写入。首装传 `require_installed: false`，手动和自动升级传 `true`。Host 在既有安装队列中核对真实签名包的标识、版本和当前已安装版本。排队期间已卸载的插件不会被本次升级重新安装。普通离线选包沿用缺省行为。H1 管理方法、参数、响应和已保存离线记录维持兼容。
+
 ## 9. 兼容验收矩阵
 
 ### 2026-10-14 用户批准的干净安装增量（2.1）
 
-本节替代第8.2节独立Runtime新版的历史资源核对激活门；旧客户端协议1/2及完整Desktop现有行为保持兼容。唯一进度来源：[干净安装计划](../plans/plan-runtime-clean-install.md)。H1候选0.3、Runner binding语义不变。安装角色唯一维护安装代际与旧进程处置，服务端角色唯一维护Device pairing_protocol=3/DDL，主控维护Main/H3自动注册及消费端。
+本节替代第8.2节独立Runtime新版的历史资源核对激活门；旧客户端协议1/2及完整Desktop现有行为保持兼容。该项已开发完成，记录见 [Runtime 架构设计 §7](runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)（原干净安装计划已清理）。H1候选0.3、Runner binding语义不变。安装角色唯一维护安装代际与旧进程处置，服务端角色唯一维护Device pairing_protocol=3/DDL，主控维护Main/H3自动注册及消费端。
 
 用户明确授权安装/新配对自动停止本产品旧执行、移除旧自启、隔离/清理旧运行状态。新版只迁移有效身份配置及独立验证的兼容插件，不加载旧journal/outbox/session/管理记录决定新启动。旧业务副作用不承诺撤销，云端事实不标成功、不迁移、不重放；旧记录或删除失败不阻断新安装。旧进程须验证产品作用域和当前用户身份，不能批量终止Node或用户其他浏览器。
 
@@ -534,3 +628,15 @@ H3可选automaticConnection只由新版独立Runtime preload开启。Device `/ru
 - 版本3停止证明绑定scope/device/原ID集合/runtime_generation，证据为supervised_device_boundary、resource_scope=managed_provider_pool；消费仅限原BOSS调用，不用于未受管skill-runner/Python。页面是否观察/匹配单列，目标冲突或损坏标记page_target_unavailable，跳过页面观察，仍可提交真实stop proof；不静默换页。仅精确当前版本3显式scope可解自身资源hold。
 - 版本3领取及started同时核验当前冻结scope与数据库时钟截止；过期或被新请求替代的queued stop永不执行物理回收，也不能阻塞新scope领取。迟到回执可保留历史，仅当前精确scope可改变hold。普通业务180秒与v2观察兼容语义不变。
 - 冻结源码通过独立120项（native15、PG27、frontend78）及宽窄屏UI，CR无未解决P0/P1/P2。实际native Job dummy→Host→result API/PG→新意图create/claim/start已验证；跨端夹具的Runner终态不是新增真实Worker结算，不操作真实业务或重启用户系统。唯一进度与结果见BOSS恢复计划Phase10；未部署。
+
+### 企微发送工具原生成员提及检查点
+
+2026-12-07。既有 `wecom_message_send` 新增可选 `mentions: [{user_id}]`，`text` 保持必填。只对群聊非空数组生效，省略和空数组按现有纯文本发送。Agent 装配定义由服务端维护，签名清单中的入参能力由具备该功能的企微 CLI 声明，服务端派发前按设备当前受信清单判定非空请求。缺少声明时只拒绝这一项提及请求，纯文本与原对账入口保持原有行为。非空请求沿已有签名清单摘要绑定、领取、换包失效逻辑，Runtime 按实际运行 Provider 的 MCP 形状作额外校验。继续透传已有工具参数，不改 H1、Device API、租约、计费和授权协议。企微 CLI 是原生富文本与本机回执的唯一写入者。新提及回执核对有序成员 ID 与实际正文，保留旧纯文本和媒体回执兼容。功能代码由本轮开发角色唯一写入，独立测试和主控审查负责共同验收。 [开发计划](../plans/plan-wecom-native-mentions.md)
+
+### 企微签名清单装配 Agent 工具检查点
+
+2026-12-07，实施中。对企微签名清单 `tool_declaration` v1 的工具条目增加可选 `agent` 对象，含 `description` 与 `inputSchema`。字段存在表示允许 Agent 按任务权限使用其模型输入；缺省只维持签名包所声明的 Runtime 调度。保留 MCP 工具原输入与执行语义。CLI 是声明唯一生产者，Runtime 复用既有验签和认证心跳，Runner 从同一设备的受信签名清单装配；不引入设备接口版本或数据库迁移。Agent 定义缺失时工具不进入新模型调用，历史执行与回执仍按原身份和恢复路径处理。原生提及继续绑定清单摘要。应用代码由本轮开发角色统一维护，独立测试核对生产和消费端，主控维护本检查点并亲自审查。 [开发计划](../plans/plan-wecom-native-mentions.md#phase-2-签名清单驱动)
+
+Runner 复用通用插件装配。既有 `tool_declaration` v1 的条目可声明版本化的通用操作角色，供云端任务从当前设备的签名清单解析实际工具名。CLI 维护具体工具与操作映射及执行适配，云端保持原任务绑定、调用权限、游标、持久化调用和回执核对。原生提及遵循通用的清单摘要绑定。旧任务恢复依靠原调用快照，通用路径不按具体插件或工具名前缀选路。
+
+本地工具层的注册、派发及回执只依赖通用生命周期契约。企业微信 Agent 提供业务策略，由应用启动装配，事务内的权限、回执和冻结证据仍在原锁边界校验。BOSS 的静态工具注册及无声明设备的兼容路径继续可用。

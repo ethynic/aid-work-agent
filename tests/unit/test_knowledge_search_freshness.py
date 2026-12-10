@@ -128,33 +128,36 @@ async def test_runner_rebuilds_inventory_before_each_call_including_restored_mes
         Identity(None, None, "session-1"), "run-1", AgentMode.MASTER, "",
         [{"role": "assistant", "tool_calls": [first_call.message_call(), second_call.message_call()]}],
     )
+    # 普通工具执行走 executor.execute（2026-12-02 同步：dispatcher.browser 已移除）
+    executor = SimpleNamespace()
+
+    async def fake_execute(_name, _arguments, context):
+        seen.append(context.knowledge_search_inventory)
+        return result
+
     dispatcher = ToolDispatcher(
         catalog=SimpleNamespace(_get_tools=lambda: [{"name": "knowledge_base_search"}]),
         registry=SimpleNamespace(get_tool=lambda _name: SimpleNamespace(execution_target=None)),
-        executor=None, control_tools=SimpleNamespace(context=ToolExecutionContext(), controls={}), local=SimpleNamespace(),
+        executor=executor, control_tools=SimpleNamespace(context=ToolExecutionContext(), controls={}), local=SimpleNamespace(),
         skills=None, plan_manager=SimpleNamespace(get_plan=lambda _session: None,
                                                    get_next_pending_task=lambda _session: None),
         subagent_config=None, control=SimpleNamespace(command=lambda: None),
     )
     seen = []
 
-    async def fake_execute(_tool, _executor, _call, context):
-        seen.append(context.knowledge_search_inventory)
-        return result
-
-    dispatcher.browser.execute = fake_execute
+    dispatcher.executor.execute = fake_execute
     async for _ in dispatcher._dispatch(state, first_call):
         pass
     state.messages.append({"role": "tool", "tool_call_id": "k1", "content": json.dumps(result)})
     # A checkpoint restore creates a new state and dispatcher; the receipt survives.
     state = ExecutionState.restore(state.checkpoint())
     restored = ToolDispatcher(
-        catalog=dispatcher.catalog, registry=dispatcher.registry, executor=None,
+        catalog=dispatcher.catalog, registry=dispatcher.registry, executor=executor,
         control_tools=SimpleNamespace(context=ToolExecutionContext(), controls={}), local=SimpleNamespace(),
         skills=None, plan_manager=dispatcher.plan_manager, subagent_config=None,
         control=SimpleNamespace(command=lambda: None),
     )
-    restored.browser.execute = fake_execute
+    restored.executor.execute = fake_execute
     async for _ in restored._dispatch(state, second_call):
         pass
     assert seen[0] == (frozenset(), frozenset(), frozenset())

@@ -6,6 +6,8 @@
  * 后端模块 src/saas/api/web_c.py（设计 docs/system/web-c-channel-design.md）。
  */
 
+import { generateUuid } from '@/utils/uuid'
+
 const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/c/web_c`
 
 // ============== 匿名身份持久化（localStorage + cookie 双写，互为兜底） ==============
@@ -21,20 +23,9 @@ function anonCookieKey(configId: string): string {
 }
 
 function generateAnonUid(): string {
-  // crypto.randomUUID 含版本位（4）与 variant 位，匹配后端 anon_ uuid4 校验
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `anon_${crypto.randomUUID()}`
-  }
-  // 兜底：手工拼 uuid4 形态
-  const hex = '0123456789abcdef'
-  let out = ''
-  for (let i = 0; i < 36; i++) {
-    if (i === 8 || i === 13 || i === 18 || i === 23) out += '-'
-    else if (i === 14) out += '4'
-    else if (i === 19) out += hex[(Math.floor(Math.random() * 16) & 0x3) | 0x8]
-    else out += hex[Math.floor(Math.random() * 16)]
-  }
-  return `anon_${out}`
+  // generateUuid 走 RFC 4122 v4 形态（版本位/variant 位），匹配后端 anon_ uuid4 校验；
+  // 旧内核（360 极速浏览器等 Chromium <92）无 crypto.randomUUID，经工具函数兜底
+  return `anon_${generateUuid()}`
 }
 
 function readCookie(name: string): string {
@@ -107,6 +98,24 @@ export function clearStoredSessionId(configId: string): void {
   }
 }
 
+// ============== 标签页级 client_id（跨端并发观测用，不作为安全凭证） ==============
+
+const CLIENT_ID_STORAGE_KEY = 'web_c_client_id'
+let memoryClientId = ''
+
+export function resolveClientId(): string {
+  try {
+    const existing = sessionStorage.getItem(CLIENT_ID_STORAGE_KEY) || ''
+    if (/^wc_cli_[0-9a-f-]{36}$/i.test(existing)) return existing
+    const created = `wc_cli_${generateUuid()}`
+    sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, created)
+    return created
+  } catch {
+    if (!memoryClientId) memoryClientId = `wc_cli_${generateUuid()}`
+    return memoryClientId
+  }
+}
+
 // ============== 身份凭证构建 ==============
 
 export interface IdentityQuery {
@@ -115,24 +124,29 @@ export interface IdentityQuery {
   sig?: string
   name?: string
   uid?: string
+  /** 显式语言参数（设计 §3.2 作用域 B）：URL 带 ?lang= 时随所有 API 请求透传 */
+  lang?: string
 }
 
 /**
  * 从 URL query 提取身份凭证：签名三元组齐备走 ext；仅有 u（无/不全签名）按
  * 「仅 userid 链接」透传，可用性由后端渠道 identity_mode 门控（uid 模式接受，
  * 其余模式 403，由前端提示）；无 u 回退匿名 uid（同样受后端门控）。
+ * ?lang= 显式语言参数一并透传（访客无登录态，语言链见设计 §3.2 作用域 B）。
  */
 export function buildIdentityQuery(configId: string, routeQuery: Record<string, unknown>): IdentityQuery {
+  const lang = typeof routeQuery.lang === 'string' ? routeQuery.lang : ''
   const u = typeof routeQuery.u === 'string' ? routeQuery.u : ''
   if (u) {
     return {
       u,
       ts: typeof routeQuery.ts === 'string' ? routeQuery.ts : '',
       sig: typeof routeQuery.sig === 'string' ? routeQuery.sig : '',
-      name: typeof routeQuery.name === 'string' ? routeQuery.name : ''
+      name: typeof routeQuery.name === 'string' ? routeQuery.name : '',
+      lang: lang || undefined
     }
   }
-  return { uid: resolveAnonUid(configId) }
+  return { uid: resolveAnonUid(configId), lang: lang || undefined }
 }
 
 function identityQueryString(identity: IdentityQuery): string {
@@ -154,10 +168,18 @@ export function identityPath(tenantId: string, configId: string, identity: Ident
 export interface BootstrapResponse {
   success: boolean
   greeting: string
+  /** 服务端解析的 UI 语言（?lang= > agent 默认 > 租户默认 > zh-CN，设计 §3.2 作用域 B） */
+  locale?: string
   /** 附件上传开关（渠道 config，默认 false：隐藏附件按钮，纯文字聊天） */
   allow_attachment?: boolean
   /** 历史会话入口开关（渠道 config，默认 false：不显示右上角「历史会话」按钮） */
   show_history?: boolean
+  /** 页面标题（渠道 config，缺省空串：保持系统默认标题不覆盖） */
+  title?: string
+  /** 副标题（渠道 config，缺省空串：C 端兜底显示「智能助手」） */
+  subtitle?: string
+  /** 自定义 Logo（渠道 config，data URL；空串：系统默认图标） */
+  logo?: string
   identity: { mode: string; channel_user_id: string; display_name?: string | null }
   subagent: { agent_id: string; name: string } | null
   sessions: { session_id: string; subagent_id: string; updated_at: string; last_message_at: string }[]
@@ -191,11 +213,12 @@ export interface ChatResponse {
   status: string
   direct_reply: string | null
   waiting_text?: string
+  queued?: boolean
 }
 
 export function postChat(
   tenantId: string, configId: string, identity: IdentityQuery,
-  body: { text: string; client_request_id: string; attachments: UploadRef[]; session_id?: string; new_session?: boolean }
+  body: { text: string; client_request_id: string; attachments: UploadRef[]; session_id?: string; new_session?: boolean; client_id?: string }
 ): Promise<ChatResponse> {
   return request(identityPath(tenantId, configId, identity, '/chat'), {
     method: 'POST',
@@ -226,15 +249,36 @@ export function cancelRunner(
 export interface RunnerSnapshot {
   runner_id: string
   status: string
-  snapshot: { output?: string; images?: unknown[]; downloadableFiles?: { file_id: string; name?: string; file_name?: string; size?: number; mime_type?: string; download_url?: string }[]; waiting?: Record<string, unknown> }
+  /** progress = Runner 最新一条过程状态（单行文本，public_view 口径），用于流式期间克制的过程呈现 */
+  snapshot: { output?: string; progress?: string; images?: unknown[]; downloadableFiles?: { file_id: string; name?: string; file_name?: string; size?: number; mime_type?: string; download_url?: string }[]; waiting?: Record<string, unknown> }
   result?: { output?: string; images?: unknown[] } | null
   waiting_text?: string
+  /** 终态 cancelled 的取消来源（public_view 白名单透出）：superseded_by_new_message /
+   * superseded_by_other_client = 被新消息或其他端取代；用户主动停止不透出 */
+  cancel_reason?: string
+  /** 发起端标签页标识（public_view 按需透出） */
+  client_id?: string
 }
 
 export function getRunner(
   tenantId: string, configId: string, identity: IdentityQuery, runnerId: string
 ): Promise<{ success: boolean; runner: RunnerSnapshot }> {
   return request(identityPath(tenantId, configId, identity, `/runners/${encodeURIComponent(runnerId)}`))
+}
+
+export interface ActiveRunnerItem {
+  runner_id: string
+  status: string
+  client_id?: string
+  text?: string
+}
+
+/** 会话活跃/排队执行查询：刷新/重进/跨端切回后恢复观察用（无活跃执行时 runner_id 为 null） */
+export function getActiveRunner(
+  tenantId: string, configId: string, identity: IdentityQuery, sessionId: string
+): Promise<{ success: boolean; runner_id: string | null; status: string | null; active_runners?: ActiveRunnerItem[] }> {
+  return request(identityPath(tenantId, configId, identity,
+    `/sessions/${encodeURIComponent(sessionId)}/active-runner`))
 }
 
 export interface SessionSummary {

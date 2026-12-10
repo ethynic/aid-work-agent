@@ -1,10 +1,12 @@
 /** Send-only projection and bounded read-only reconciliation; never invokes a UI driver. */
 import { CodedOperationError, type OpContext } from '../../operations/types.js'
-import { admitLocaldbVersion, hash, prepareDecryptedDbs, unavailable } from './access.js'
+import { admitLocaldbVersion, hash, prepareDecryptedDbs, TransientSnapshotCaptureError, unavailable } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
 import { runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
+import { wechatTitleBase } from './contactScope.js'
+import { resolveFocusConversation } from './unread.js'
 import type { LocaldbReadDeps } from './readSession.js'
 
 export interface SendBaseline {
@@ -19,6 +21,7 @@ export interface SendBaseline {
 export interface TextSendReceipt extends SendBaseline {
   version: 1
   text: string
+  mentionIds?: string[]
   since: number
   until: number
 }
@@ -32,11 +35,40 @@ export interface MediaSendReceipt extends SendBaseline {
 }
 export type SendReceipt = TextSendReceipt | MediaSendReceipt
 
-type Query = (params: string[]) => Promise<Record<string, unknown>>
+export type SendSnapshotQuery = (params: string[]) => Promise<Record<string, unknown>>
+
+/** A bare title needs an unfiltered, unique conversation match with positive WeChat platform evidence. */
+export async function canUsePlainWechatTitle(query: SendSnapshotQuery, name: string, account: string, conversationId: string): Promise<boolean> {
+  try {
+    return await resolveFocusConversation(query, wechatTitleBase(name), account, undefined, undefined, 'wechat-title') === conversationId
+  } catch (error) {
+    // An incomplete or ambiguous lookup leaves the original marked-title route available.
+    if (error instanceof CodedOperationError &&
+        ['TARGET_AMBIGUOUS', 'TARGET_NOT_FOUND', 'LOCALDB_UNAVAILABLE', 'VERSION_UNSUPPORTED'].includes(error.code)) return false
+    throw error
+  }
+}
+
+/** Run the sender's exact query contract on an already prepared workdir. */
+export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: LocaldbReadDeps): SendSnapshotQuery {
+  return async params => {
+    checkCancelled(ctx.signal)
+    const result = await (local.runPyFn ?? runLocaldbPy)(['query', '--workdir', workDir, ...params], { signal: ctx.signal })
+    checkCancelled(ctx.signal)
+    if (!result.ok || !result.data) throw unavailable('本地库子进程未完成')
+    const value = result.data
+    if (value.ok === true) return value
+    if (value.error === 'IDENTITY_UNCONFIRMED') throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
+    if (value.error === 'SCHEMA_UNSUPPORTED') throw new CodedOperationError('VERSION_UNSUPPORTED', '本地库 schema 不支持当前读取')
+    // Do not expose Python payloads: they can contain message text and account identifiers.
+    if (value.error === 'CURSOR_STALE') throw unavailable('发送基线失效，不能确认原发送结果')
+    throw unavailable('本地库查询未完成')
+  }
+}
 
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
-  workPrefix: 'send-baseline' | 'send-verify', fn: (query: Query, sourceId: string) => Promise<T>,
+  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
   forcedVersion = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
@@ -47,24 +79,11 @@ export async function withSendSnapshot<T>(
   const paths = current.dataDir.db_paths!
   const prepared = await prepareDecryptedDbs(
     { message: paths.message, user: paths.user, session: paths.session },
-    { ctx, current, version: admission.version, expected: admission.expected, algorithm: admission.algorithm,
+    { ctx, current, ...admission,
       state, getState, putState, workPrefix, tolerateSessionFailure: true, deps: local },
   )
   try {
-    const query: Query = async params => {
-      checkCancelled(ctx.signal)
-      const result = await (local.runPyFn ?? runLocaldbPy)(['query', '--workdir', prepared.work.dir, ...params], { signal: ctx.signal })
-      checkCancelled(ctx.signal)
-      if (!result.ok || !result.data) throw unavailable('本地库子进程未完成')
-      const value = result.data
-      if (value.ok === true) return value
-      if (value.error === 'IDENTITY_UNCONFIRMED') throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
-      if (value.error === 'SCHEMA_UNSUPPORTED') throw new CodedOperationError('VERSION_UNSUPPORTED', '本地库 schema 不支持当前读取')
-      // Do not expose Python payloads: they can contain message text and account identifiers.
-      if (value.error === 'CURSOR_STALE') throw unavailable('发送基线失效，不能确认原发送结果')
-      throw unavailable('本地库查询未完成')
-    }
-    return await fn(query, prepared.sourceId)
+    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
   } finally {
     if (!prepared.work.cleanup()) (local.logFn ?? logLocaldbEvent)({ type: 'db_fallback', stage: 'send-verify', reason: 'remove_failed' })
   }
@@ -94,11 +113,15 @@ export const SEND_VERIFY_MAX_PAGES = 20
 /** observed 片段窗口行上限（超出部分截断；结果预算在组装侧收敛）。 */
 export const OBSERVED_WINDOW_ROW_CAP = 120
 
+function normalizeSendText(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, local: LocaldbReadDeps): Promise<SendCheck> {
   const current = await (local.probeAccountFn ?? probeCurrentAccount)(ctx)
   checkCancelled(ctx.signal)
   if (current.account !== receipt.account) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '发送凭据与当前账号不匹配')
-  return withSendSnapshot(current, ctx, local, 'send-verify', async (query, sourceId) => {
+  return withSendSnapshot<SendCheck>(current, ctx, local, 'send-verify', async (query, sourceId) => {
     const meta = await query(['--task', 'context', '--account', current.account])
     if (meta.self_user_id !== receipt.account) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '本人身份映射未确认')
     if (sourceId !== receipt.sourceId || meta.schema_version !== receipt.schema) throw unavailable('源库代际已变化，不能确认原发送结果')
@@ -106,6 +129,10 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     let after = receipt.baseline
     let anchor = receipt.anchor
     const matches: number[] = []
+    const expectedText = 'text' in receipt ? normalizeSendText(receipt.text) : null
+    // The stored outbound record can omit one trailing newline from the original send.
+    const textWithoutFinalNewline = expectedText?.endsWith('\n') ? expectedText.slice(0, -1) : null
+    const newlineMatches: number[] = []
     const diagnostic = { pages: 0, rows: 0, untrusted: 0 }
     const observed: Record<string, unknown>[] = []
     let observedTruncated = false
@@ -127,7 +154,19 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
         if (row.sender_id === receipt.account && typeof row.send_time === 'number' &&
             row.send_time >= receipt.since && row.send_time <= receipt.until) {
           if ('text' in receipt) {
-            if ((row.content_type === 0 || row.content_type === 2) && row.trusted === true && row.text === receipt.text) matches.push(after)
+            if (!receipt.mentionIds && (row.content_type === 0 || row.content_type === 2) && row.trusted === true &&
+                typeof row.text === 'string') {
+              const text = normalizeSendText(row.text)
+              if (text === expectedText) matches.push(after)
+              else if (text === textWithoutFinalNewline) newlineMatches.push(after)
+            } else if (receipt.mentionIds && row.content_type === 2 && Array.isArray(row.mention_ids) &&
+                row.mention_ids.length === receipt.mentionIds.length &&
+                receipt.mentionIds.every((id, index) => id === (row.mention_ids as unknown[])[index]) &&
+                typeof row.mention_text === 'string') {
+              const text = normalizeSendText(row.mention_text)
+              // Native send can store one generated separator after the last mention.
+              if (text === expectedText || text === ' ' + expectedText) matches.push(after)
+            }
           } else if (receipt.kind === 'image') {
             if (row.content_type === 101 && (row.attachment as Record<string, unknown> | undefined)?.kind === 'image') matches.push(after)
           } else if (row.content_type === 102 &&
@@ -136,10 +175,11 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
         }
       }
       if (res.messages.length < SEND_VERIFY_PAGE_SIZE) {
-        return matches.length === 1
-          ? { status: 'confirmed', reason: 'matched', ...diagnostic, message_id: matches[0]!, source_generation: sourceGeneration,
+        const candidates = matches.length ? matches : newlineMatches
+        return candidates.length === 1
+          ? { status: 'confirmed', reason: 'matched', ...diagnostic, message_id: candidates[0]!, source_generation: sourceGeneration,
               observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-          : { status: 'unknown', reason: matches.length > 1 ? 'ambiguous' : 'not_observed', ...diagnostic, source_generation: sourceGeneration,
+          : { status: 'unknown', reason: candidates.length > 1 ? 'ambiguous' : 'not_observed', ...diagnostic, source_generation: sourceGeneration,
               observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
       }
       if (res.next_cursor_id !== after || typeof res.next_anchor !== 'string' || !/^[a-f0-9]{64}$/.test(res.next_anchor)) throw unavailable('发送核验分页锚点无效')
@@ -147,5 +187,10 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     }
     return { status: 'unknown', reason: 'scan_limit', ...diagnostic, source_generation: sourceGeneration,
       observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-  }, true)
+  }, true).catch(err => {
+    if (err instanceof TransientSnapshotCaptureError && err.sourceId !== receipt.sourceId) {
+      throw unavailable('源库代际已变化，不能确认原发送结果')
+    }
+    throw err
+  })
 }

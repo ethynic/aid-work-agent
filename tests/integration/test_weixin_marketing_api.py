@@ -25,7 +25,27 @@ from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.integration
 
+
 PREFIX = "/api/weixin-marketing"
+
+
+@pytest.fixture(autouse=True)
+def wxm_allowlist_open_to_tests():
+    """config.yaml 的 weixin_marketing.tenant_allowlist 已配置生产租户
+    （2026-09-09 CR-P1-2 白名单闸门）：run 派发/授权/手动运行预检读真实
+    settings（get_weixin_marketing_config 每调用读 settings.weixin_marketing），
+    随机测试租户一律 409 TENANT_NOT_ALLOWED。统一置空清单（=不限制）；
+    白名单行为用例经 replace(...) 自行覆盖（2026-12-02）。"""
+    from unittest.mock import patch as _patch
+    from src.config.settings import settings as _settings
+
+    node = getattr(_settings, "weixin_marketing", None)
+    if node is not None:
+        # settings.weixin_marketing 是 _AttrDict 包装对象（非 dict），直接 patch 属性
+        with _patch.object(node, "tenant_allowlist", []):
+            yield
+    else:
+        yield
 
 ALL_CLEANUP_TABLES = (
     # 底座表（依赖序，照 tests/unit/desktop_automation/conftest.py）
@@ -80,6 +100,12 @@ def _create_binding(tenant_id: str, user_id: str, *, state: str = "complete") ->
     from src.db.database import get_db_connection
 
     account_id, group_id = str(uuid.uuid4()), str(uuid.uuid4())
+    # 绑定 device_id 同步建 active 设备行：派发链 enqueue 需设备就绪锁
+    # （lock_active_device，2026-11-16 起），无设备行时派发静默 0 条
+    from src.local_tools import repository as lt_repository
+    from src.local_tools.security import sha256_hex
+    device_id = str(lt_repository.create_device(
+        tenant_id, user_id, sha256_hex(f"dev-{uuid.uuid4().hex}"))["id"])
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -88,7 +114,7 @@ def _create_binding(tenant_id: str, user_id: str, *, state: str = "complete") ->
                 (id, tenant_id, user_id, device_id, account_anchor_ref, session_epoch, status)
             VALUES (%s, %s, %s, %s, 'anchor-it', 1, 'active')
             """,
-            (account_id, tenant_id, user_id, str(uuid.uuid4())),
+            (account_id, tenant_id, user_id, device_id),
         )
         cur.execute(
             """
@@ -97,7 +123,7 @@ def _create_binding(tenant_id: str, user_id: str, *, state: str = "complete") ->
                  identity_evidence_ref, identity_version, state, verified_at)
             VALUES (%s, %s, %s, %s, %s, '集成测试群', 'ev-it', '1', %s, NOW())
             """,
-            (group_id, tenant_id, user_id, str(uuid.uuid4()), account_id, state),
+            (group_id, tenant_id, user_id, device_id, account_id, state),
         )
         conn.commit()
     return group_id
@@ -184,6 +210,10 @@ def wxm_adapter():
         get_weixin_marketing_config(),
         enabled=True,
         time_triggers_enabled=True,
+        # 仓库 yaml 现含生产 tenant_allowlist（2026-09-09 CR-P1-2 白名单闸门），
+        # 随机测试租户会被 run/派发/授权拒绝；测试默认空清单（=不限制），
+        # 白名单行为用例经 replace(..., tenant_allowlist=[...]) 自行覆盖（2026-12-02）
+        tenant_allowlist=[],
         max_blocks=20,
         min_interval_seconds=300,
         quotas=WeixinQuotaConfig(window_seconds=3600, tenant_limit=100, task_limit=30,
@@ -273,6 +303,14 @@ def users(tenants):
 
 
 # ==================== 执行链驱动（底座直调，API 面为被测对象）====================
+
+
+def _register_device_row(tenant_id: str, user_id: str) -> str:
+    """直建 active 设备行（交付链 enqueue 需设备就绪锁，2026-11-16 起）"""
+    from src.local_tools import repository as lt_repository
+    from src.local_tools.security import sha256_hex
+    return str(lt_repository.create_device(
+        tenant_id, user_id, sha256_hex(f"dev-{uuid.uuid4().hex}"))["id"])
 
 
 def _claim_and_prepare(tenant_id: str, revision_id: str, device_id: str, occurrence_id: str = None):
@@ -792,7 +830,7 @@ class TestManualRunAndRuns:
         occurrence_id = resp.json()["data"]["occurrence_id"]
 
         # 执行驱动：occurrence → run + deliveries
-        device_id = str(uuid.uuid4())
+        device_id = _register_device_row(tenant_id, user["user_id"])
         prepared = _claim_and_prepare(tenant_id, revision_id, device_id, occurrence_id)
         run_id = str(prepared["run"]["id"])
 
@@ -872,7 +910,7 @@ class TestDeliveriesResolveRetry:
         resp = client.post(f"{PREFIX}/automations/{automation_id}/run", headers=_auth(user), json={})
         assert resp.status_code == 202
         occurrence_id = resp.json()["data"]["occurrence_id"]
-        device_id = str(uuid.uuid4())
+        device_id = _register_device_row(tenant_id, user["user_id"])
         prepared = _claim_and_prepare(tenant_id, revision_id, device_id, occurrence_id)
         from src.desktop_automation import executor
 
@@ -953,7 +991,7 @@ class TestDeliveriesResolveRetry:
         resp = client.post(f"{PREFIX}/automations/{automation_id}/run", headers=_auth(user), json={})
         assert resp.status_code == 202
         occurrence_id = resp.json()["data"]["occurrence_id"]
-        device_id = str(uuid.uuid4())
+        device_id = _register_device_row(tenant_id, user["user_id"])
         prepared = _claim_and_prepare(
             tenant_id, published["revision_id"], device_id, occurrence_id
         )

@@ -1,7 +1,7 @@
 <template>
   <div class="h-full flex flex-col bg-canvas">
     <AppHeader
-      title="任务计划"
+      :title="$t('tasks.taskPlan.title')"
       :is-logged-in="tenantIsLoggedIn"
       :user="headerUser"
       @toggle-sidebar="toggleSidebar"
@@ -14,14 +14,14 @@
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
         </svg>
-        <p class="mt-3 text-sm">正在加载任务…</p>
+        <p class="mt-3 text-sm">{{ $t('tasks.taskPlan.loading') }}</p>
       </div>
     </div>
     <div v-else-if="error && !task" class="flex-1 flex items-center justify-center p-6">
       <div class="w-full max-w-md">
         <div class="bg-white border border-gray-200 rounded-lg p-6 text-center">
           <p class="text-danger-600 text-sm" role="alert">{{ error }}</p>
-          <BaseButton class="mt-4" intent="secondary" size="sm" @click="router.push(`/t/${tenantId}/chat`)">返回工作台</BaseButton>
+          <BaseButton class="mt-4" intent="secondary" size="sm" @click="router.push(`/t/${tenantId}/chat`)">{{ $t('tasks.taskPlan.backToWorkspace') }}</BaseButton>
         </div>
       </div>
     </div>
@@ -34,7 +34,7 @@
           <div class="flex items-start gap-3">
             <button
               class="p-1.5 -mt-0.5 flex-shrink-0 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
-              title="返回"
+              :title="$t('tasks.taskPlan.back')"
               @click="goBack"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -54,7 +54,7 @@
                 </div>
                 <div class="flex items-center gap-2 text-gray-600" v-if="task.next_due_at && task.status === 'active'">
                   <svg class="w-4 h-4 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 20A7 7 0 018.6 6.3C15 4.5 19 7 19 12h4a8 8 0 01-16 0" /></svg>
-                  <span class="truncate">下次执行：{{ formatDateTime(task.next_due_at) }}</span>
+                  <span class="truncate">{{ $t('tasks.taskPlan.nextRun', { time: formatDateTime(task.next_due_at) }) }}</span>
                 </div>
                 <div class="flex items-center gap-2 text-gray-600">
                   <svg class="w-4 h-4 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
@@ -62,11 +62,11 @@
                 </div>
                 <div class="flex items-center gap-2 text-gray-600" v-if="task.last_run_at">
                   <svg class="w-4 h-4 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                  <span class="truncate">上次执行：{{ formatDateTime(task.last_run_at) }}（{{ lastStatusText }}）</span>
+                  <span class="truncate">{{ $t('tasks.taskPlan.lastRun', { time: formatDateTime(task.last_run_at), status: lastStatusText }) }}</span>
                 </div>
                 <div class="flex items-center gap-2 text-gray-600">
                   <svg class="w-4 h-4 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
-                  <span>已执行 {{ task.total_runs }} 次 · 成功 {{ task.success_count }} · 失败 {{ task.fail_count }}</span>
+                  <span>{{ $t('tasks.taskPlan.runStats', { total: task.total_runs, success: task.success_count, failed: task.fail_count }) }}</span>
                 </div>
               </div>
             </div>
@@ -80,22 +80,22 @@
             <p class="font-medium">{{ noticeBanner.title }}</p>
             <p class="mt-0.5 whitespace-pre-wrap">{{ noticeBanner.body }}</p>
           </div>
-          <button class="text-warning-600 hover:text-warning-700 text-xs flex-shrink-0" @click="noticeBanner = null">知道了</button>
+          <button class="text-warning-600 hover:text-warning-700 text-xs flex-shrink-0" @click="noticeBanner = null">{{ $t('tasks.taskPlan.dismiss') }}</button>
         </div>
 
         <!-- 操作区（按状态条件显示，设计 §6） -->
         <div class="bg-white border border-gray-200 rounded-lg p-3 md:p-4 flex flex-wrap items-center gap-2">
-          <BaseButton v-if="task.status === 'active'" intent="secondary" size="sm" :disabled="actionBusy" @click="handlePause">暂停</BaseButton>
-          <BaseButton v-if="task.status === 'paused'" intent="primary" size="sm" :disabled="actionBusy" @click="handleResume">恢复</BaseButton>
+          <BaseButton v-if="task.status === 'active'" intent="secondary" size="sm" :disabled="actionBusy" @click="handlePause">{{ $t('tasks.taskPlan.action.pause') }}</BaseButton>
+          <BaseButton v-if="task.status === 'paused'" intent="primary" size="sm" :disabled="actionBusy" @click="handleResume">{{ $t('tasks.taskPlan.action.resume') }}</BaseButton>
           <!-- §15：active 与因时间窗自动完成的循环任务可手动执行（不受时间窗限制，不改自动计划） -->
-          <BaseButton v-if="canManualTrigger" intent="secondary" size="sm" :disabled="actionBusy" @click="handleTrigger">立即执行一次</BaseButton>
+          <BaseButton v-if="canManualTrigger" intent="secondary" size="sm" :disabled="actionBusy" @click="handleTrigger">{{ $t('tasks.taskPlan.action.triggerOnce') }}</BaseButton>
           <!-- §15（评审 P2）：仅 active/paused 可改期——后端对终态 409，按钮同步隐藏避免填表后才失败 -->
-          <BaseButton v-if="task.status === 'active' || task.status === 'paused'" intent="secondary" size="sm" :disabled="actionBusy" @click="openReschedule">改期</BaseButton>
-          <BaseButton intent="secondary" size="sm" :disabled="actionBusy" @click="openEdit">编辑</BaseButton>
+          <BaseButton v-if="task.status === 'active' || task.status === 'paused'" intent="secondary" size="sm" :disabled="actionBusy" @click="openReschedule">{{ $t('tasks.taskPlan.action.reschedule') }}</BaseButton>
+          <BaseButton intent="secondary" size="sm" :disabled="actionBusy" @click="openEdit">{{ $t('tasks.taskPlan.action.edit') }}</BaseButton>
           <!-- 仅恰好 1 个执行时提供无歧义的顶部取消（评审 P2-12）；多个时行内分别取消 -->
-          <BaseButton v-if="activeRunners.length === 1" intent="danger-ghost" size="sm" :disabled="actionBusy" @click="handleCancelRunner(activeRunners[0].runner_id)">取消当前执行</BaseButton>
+          <BaseButton v-if="activeRunners.length === 1" intent="danger-ghost" size="sm" :disabled="actionBusy" @click="handleCancelRunner(activeRunners[0].runner_id)">{{ $t('tasks.taskPlan.action.cancelCurrent') }}</BaseButton>
           <div class="flex-1"></div>
-          <BaseButton intent="danger-ghost" size="sm" :disabled="actionBusy" @click="handleDelete">删除任务</BaseButton>
+          <BaseButton intent="danger-ghost" size="sm" :disabled="actionBusy" @click="handleDelete">{{ $t('tasks.taskPlan.action.delete') }}</BaseButton>
         </div>
 
         <!-- 当前执行横幅 -->
@@ -105,27 +105,27 @@
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
           </svg>
           <div class="flex-1 min-w-0 text-sm text-primary-800">
-            <p>{{ runnerStatusLabel[activeRunners[0].status] || activeRunners[0].status }}{{ activeRunners.length > 1 ? `（${activeRunners.length} 个执行）` : '' }}，进度在下方执行记录中实时更新。</p>
-            <p v-if="activeRunners.length > 1" class="mt-0.5 text-primary-700">有多个进行中的执行，请在下方执行记录中分别取消。</p>
+            <p>{{ runnerStatusLabel[activeRunners[0].status] || activeRunners[0].status }}{{ activeRunners.length > 1 ? $t('tasks.taskPlan.banner.multiRunSuffix', { count: activeRunners.length }) : '' }}{{ $t('tasks.taskPlan.banner.activeHint') }}</p>
+            <p v-if="activeRunners.length > 1" class="mt-0.5 text-primary-700">{{ $t('tasks.taskPlan.banner.multiRunHint') }}</p>
             <p v-if="waitingText" class="mt-0.5 text-primary-700 truncate">{{ waitingText }}</p>
           </div>
-          <BaseButton v-if="activeRunners.length === 1" intent="secondary" size="sm" :disabled="actionBusy" @click="handleCancelRunner(activeRunners[0].runner_id)">取消执行</BaseButton>
+          <BaseButton v-if="activeRunners.length === 1" intent="secondary" size="sm" :disabled="actionBusy" @click="handleCancelRunner(activeRunners[0].runner_id)">{{ $t('tasks.taskPlan.action.cancelRun') }}</BaseButton>
         </div>
 
         <!-- 执行记录列表（agent_runners 为执行事实，设计 §6） -->
         <div class="bg-white border border-gray-200 rounded-lg">
           <div class="px-4 py-3 border-b border-gray-100 flex items-center gap-2">
-            <h2 class="text-sm font-medium text-gray-700">执行记录</h2>
+            <h2 class="text-sm font-medium text-gray-700">{{ $t('tasks.taskPlan.executions.title') }}</h2>
             <BaseBadge intent="neutral" size="sm">{{ executions.length }}</BaseBadge>
             <div class="flex-1"></div>
             <button class="text-xs text-primary-600 hover:text-primary-700 flex items-center gap-1" :disabled="loadingRunners" @click="reloadRunners">
               <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingRunners }" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-              刷新
+              {{ $t('common.button.refresh') }}
             </button>
           </div>
-          <div v-if="loadingRunners && !executions.length" class="p-6 text-center text-sm text-gray-500">加载执行记录…</div>
+          <div v-if="loadingRunners && !executions.length" class="p-6 text-center text-sm text-gray-500">{{ $t('tasks.taskPlan.executions.loading') }}</div>
           <div v-else-if="!executions.length" class="p-6 text-center text-sm text-gray-500">
-            暂无执行记录，任务到期后自动执行；「立即执行一次」可手动触发。
+            {{ $t('tasks.taskPlan.executions.empty') }}
           </div>
           <div v-else class="divide-y divide-gray-100">
             <div v-for="row in executions" :id="`runner-${row.runner_id}`" :key="row.runner_id" class="px-4 py-3 scroll-mt-24">
@@ -135,9 +135,9 @@
                 <BaseBadge :intent="runnerStatusIntent(row.status)" size="sm">{{ runnerStatusLabel[row.status] || row.status }}</BaseBadge>
                 <span class="text-gray-600">{{ formatDateTime(row.accepted_at) }}</span>
                 <span v-if="row.finished_at" class="text-gray-400">→ {{ formatTime(row.finished_at) }}</span>
-                <span v-if="row.attempt && row.attempt > 1" class="text-gray-400" title="自动恢复回合">第 {{ row.attempt }} 次恢复</span>
-                <span v-if="typeof creditCost(row) === 'number'" class="text-gray-500">{{ creditCost(row) }} 积分</span>
-                <span v-if="row.cancel_requested" class="text-warning-700 text-xs">取消核对中…</span>
+                <span v-if="row.attempt && row.attempt > 1" class="text-gray-400" :title="$t('tasks.taskPlan.executions.attemptTitle')">{{ $t('tasks.taskPlan.executions.attemptSuffix', { n: row.attempt }) }}</span>
+                <span v-if="typeof creditCost(row) === 'number'" class="text-gray-500">{{ $t('tasks.taskPlan.executions.credits', { n: creditCost(row) }) }}</span>
+                <span v-if="row.cancel_requested" class="text-warning-700 text-xs">{{ $t('tasks.taskPlan.executions.cancelVerifying') }}</span>
                 <div class="flex-1"></div>
                 <!-- 行级取消：绑定该行 runner_id，消除「取消最新排队项」歧义（评审 P2-12） -->
                 <button
@@ -145,12 +145,12 @@
                   class="text-xs text-danger-600 hover:text-danger-700 disabled:opacity-50"
                   :disabled="actionBusy"
                   @click="handleCancelRunner(row.runner_id)"
-                >取消</button>
+                >{{ $t('tasks.taskPlan.action.cancel') }}</button>
                 <button
                   v-if="hasExpandableDetail(row)"
                   class="text-xs text-primary-600 hover:text-primary-700"
                   @click="toggleExpand(row.runner_id)"
-                >{{ expanded[row.runner_id] ? '收起' : '查看详情' }}</button>
+                >{{ expanded[row.runner_id] ? $t('tasks.taskPlan.executions.collapse') : $t('tasks.taskPlan.executions.detail') }}</button>
               </div>
               <!-- 失败原因 -->
               <p v-if="row.status === 'failed'" class="mt-1.5 text-sm text-danger-600">
@@ -160,7 +160,7 @@
               <div v-if="executionBodyText(row) && !expanded[row.runner_id]" class="mt-1.5">
                 <p class="text-sm text-gray-600 line-clamp-2 whitespace-pre-wrap">{{ executionSummary(row) }}</p>
                 <p v-if="executionImages(row).length || executionDownloadableFiles(row).length" class="text-xs text-gray-400">
-                  含 {{ executionImages(row).length }} 张图片、{{ executionDownloadableFiles(row).length }} 个文件，点击「查看详情」查看。
+                  {{ $t('tasks.taskPlan.executions.filesHint', { images: executionImages(row).length, files: executionDownloadableFiles(row).length }) }}
                 </p>
               </div>
               <!-- 展开详情：完整文本 + 图片 + 下载文件 + 执行过程 -->
@@ -169,23 +169,23 @@
                 <ImageGallery v-if="executionImages(row).length" :images="executionImages(row)" />
                 <!-- 下载文件卡片（复用聊天页 DownloadFileCard，评审：agent 生成的附件不可下载） -->
                 <div v-if="executionDownloadableFiles(row).length" class="space-y-2">
-                  <p class="text-xs text-gray-400">生成文件（点击下载）</p>
+                  <p class="text-xs text-gray-400">{{ $t('tasks.taskPlan.executions.generatedFiles') }}</p>
                   <!-- download-only：本页未挂载 AttachmentPreviewPanel，图片/Office 一律直接下载 -->
                   <DownloadFileCard v-for="file in executionDownloadableFiles(row)" :key="file.file_id" :file="file" download-only />
                 </div>
                 <details v-if="executionProgress(row).length" class="text-sm">
-                  <summary class="cursor-pointer select-none text-xs text-gray-500">执行过程（{{ executionProgress(row).length }} 步）</summary>
+                  <summary class="cursor-pointer select-none text-xs text-gray-500">{{ $t('tasks.taskPlan.executions.progressSummary', { n: executionProgress(row).length }) }}</summary>
                   <ul class="mt-1 space-y-0.5">
                     <li v-for="(item, index) in executionProgress(row)" :key="index" class="text-xs text-gray-500 whitespace-pre-wrap">{{ item.content }}</li>
                   </ul>
                 </details>
               </div>
-              <p v-else-if="!executionBodyText(row) && row.status === 'completed' && !executionImages(row).length" class="mt-1.5 text-sm text-gray-400">（本次执行无文本与图片输出）</p>
+              <p v-else-if="!executionBodyText(row) && row.status === 'completed' && !executionImages(row).length" class="mt-1.5 text-sm text-gray-400">{{ $t('tasks.taskPlan.executions.noOutput') }}</p>
             </div>
             <!-- 按需加载更早（评审 P2-11：不再一次性拉全量） -->
             <div v-if="runnersHasMore" class="px-4 py-3 text-center">
               <BaseButton intent="secondary" size="sm" :disabled="loadingOlderRunners" @click="loadOlderRunners">
-                {{ loadingOlderRunners ? '加载中…' : '加载更早的执行记录' }}
+                {{ loadingOlderRunners ? $t('common.state.loading') : $t('tasks.taskPlan.executions.loadOlder') }}
               </BaseButton>
             </div>
           </div>
@@ -194,15 +194,15 @@
         <!-- 通知投递状态（设计 §8.4；事件四态：失败可重试 / 待展开 / 空 / 列表，评审 P2-13 + 二轮第 5 项） -->
         <div class="bg-white border border-gray-200 rounded-lg">
           <div class="px-4 py-3 border-b border-gray-100 flex items-center gap-2">
-            <h2 class="text-sm font-medium text-gray-700">通知投递</h2>
-            <span class="text-xs text-gray-400">当前规则：{{ notificationRuleLabel }}</span>
+            <h2 class="text-sm font-medium text-gray-700">{{ $t('tasks.taskPlan.deliveries.title') }}</h2>
+            <span class="text-xs text-gray-400">{{ $t('tasks.taskPlan.deliveries.currentRule', { rule: notificationRuleLabel }) }}</span>
           </div>
-          <div v-if="deliveriesState === 'loading' && !deliveries.length" class="p-6 text-center text-sm text-gray-500">正在加载通知记录…</div>
+          <div v-if="deliveriesState === 'loading' && !deliveries.length" class="p-6 text-center text-sm text-gray-500">{{ $t('tasks.taskPlan.deliveries.loading') }}</div>
           <div v-else-if="deliveriesState === 'error'" class="p-6 text-center text-sm">
-            <p class="text-danger-600" role="alert">通知记录加载失败，请稍后重试。</p>
-            <BaseButton class="mt-3" intent="secondary" size="sm" @click="retryDeliveries">重试</BaseButton>
+            <p class="text-danger-600" role="alert">{{ $t('tasks.taskPlan.deliveries.loadFailed') }}</p>
+            <BaseButton class="mt-3" intent="secondary" size="sm" @click="retryDeliveries">{{ $t('tasks.taskPlan.deliveries.retry') }}</BaseButton>
           </div>
-          <div v-else-if="!deliveries.length" class="p-6 text-center text-sm text-gray-500">暂无通知记录</div>
+          <div v-else-if="!deliveries.length" class="p-6 text-center text-sm text-gray-500">{{ $t('tasks.taskPlan.deliveries.empty') }}</div>
           <div v-else class="divide-y divide-gray-100">
             <div v-for="event in deliveries" :key="event.notification_ref" class="px-4 py-2.5 text-sm">
               <div class="flex items-center gap-2 flex-wrap">
@@ -212,106 +212,106 @@
               <div v-if="event.deliveries.length" class="mt-1 space-y-0.5">
                 <p v-for="d in event.deliveries" :key="d.target_id" class="text-xs text-gray-500">
                   {{ deliveryChannelLabel(d) }} · {{ deliveryStateLabel(d.state) || d.state }}
-                  <span v-if="d.attempts > 1">（第 {{ d.attempts }} 次尝试）</span>
+                  <span v-if="d.attempts > 1">{{ $t('tasks.taskPlan.deliveries.attemptSuffix', { n: d.attempts }) }}</span>
                   <span v-if="d.error_class" class="text-danger-600"> · {{ d.error_class }}</span>
                 </p>
               </div>
               <!-- 待展开（二轮评审第 5 项）：消息已生成但异步展开未完成，deliveries=[]
                    不代表未配置外发；expanded 且无 deliveries 才是"确认无外发" -->
-              <p v-else-if="event.expansion_state === 'pending'" class="mt-1 text-xs text-gray-400">通知投递准备中…</p>
-              <p v-else class="mt-1 text-xs text-gray-400">站内信（未配置外发目标）</p>
+              <p v-else-if="event.expansion_state === 'pending'" class="mt-1 text-xs text-gray-400">{{ $t('tasks.taskPlan.deliveries.preparing') }}</p>
+              <p v-else class="mt-1 text-xs text-gray-400">{{ $t('tasks.taskPlan.deliveries.inAppOnly') }}</p>
             </div>
-            <p v-if="hasPendingDeliveries" class="px-4 py-2 text-xs text-gray-400">有投递进行中，页面打开期间约每 30 秒自动刷新。</p>
+            <p v-if="hasPendingDeliveries" class="px-4 py-2 text-xs text-gray-400">{{ $t('tasks.taskPlan.deliveries.pendingHint') }}</p>
           </div>
         </div>
       </div>
     </div>
 
     <!-- 改期弹窗 -->
-    <BaseModal v-model="rescheduleModal.show" title="修改调度时间" size="sm" accessible>
+    <BaseModal v-model="rescheduleModal.show" :title="$t('tasks.taskPlan.reschedule.title')" size="sm" accessible>
       <div class="space-y-3">
         <div>
-          <label :for="`${uid}-schedule-type`" class="block text-sm text-gray-600 mb-1">调度类型</label>
+          <label :for="`${uid}-schedule-type`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.scheduleType') }}</label>
           <BaseSelect :id="`${uid}-schedule-type`" v-model="rescheduleModal.scheduleType" size="sm">
-            <option value="daily">每天</option>
-            <option value="weekly">每周</option>
-            <option value="monthly">每月</option>
-            <option value="interval">间隔执行</option>
-            <option value="once">一次性</option>
+            <option value="daily">{{ $t('tasks.taskPlan.reschedule.type.daily') }}</option>
+            <option value="weekly">{{ $t('tasks.taskPlan.reschedule.type.weekly') }}</option>
+            <option value="monthly">{{ $t('tasks.taskPlan.reschedule.type.monthly') }}</option>
+            <option value="interval">{{ $t('tasks.taskPlan.reschedule.type.interval') }}</option>
+            <option value="once">{{ $t('tasks.taskPlan.reschedule.type.once') }}</option>
           </BaseSelect>
         </div>
         <div v-if="rescheduleModal.scheduleType === 'daily'" class="grid grid-cols-2 gap-3">
           <div>
-            <label :for="`${uid}-daily-hour`" class="block text-sm text-gray-600 mb-1">小时</label>
+            <label :for="`${uid}-daily-hour`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.hour') }}</label>
             <BaseSelect :id="`${uid}-daily-hour`" v-model="rescheduleModal.hour" size="sm">
-              <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ String(h - 1).padStart(2, '0') }} 时</option>
+              <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ $t('tasks.taskPlan.reschedule.hourUnit', { n: String(h - 1).padStart(2, '0') }) }}</option>
             </BaseSelect>
           </div>
           <div>
-            <label :for="`${uid}-daily-minute`" class="block text-sm text-gray-600 mb-1">分钟</label>
+            <label :for="`${uid}-daily-minute`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.minute') }}</label>
             <BaseSelect :id="`${uid}-daily-minute`" v-model="rescheduleModal.minute" size="sm">
-              <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ String(m - 1).padStart(2, '0') }} 分</option>
+              <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ $t('tasks.taskPlan.reschedule.minuteUnit', { n: String(m - 1).padStart(2, '0') }) }}</option>
             </BaseSelect>
           </div>
         </div>
         <div v-if="rescheduleModal.scheduleType === 'weekly'" class="space-y-3">
           <div>
-            <label :for="`${uid}-weekday`" class="block text-sm text-gray-600 mb-1">星期</label>
+            <label :for="`${uid}-weekday`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.weekday') }}</label>
             <BaseSelect :id="`${uid}-weekday`" v-model="rescheduleModal.dayOfWeek" size="sm">
-              <option value="mon">周一</option><option value="tue">周二</option><option value="wed">周三</option>
-              <option value="thu">周四</option><option value="fri">周五</option><option value="sat">周六</option>
-              <option value="sun">周日</option>
+              <option value="mon">{{ $t('tasks.weekday.mon') }}</option><option value="tue">{{ $t('tasks.weekday.tue') }}</option><option value="wed">{{ $t('tasks.weekday.wed') }}</option>
+              <option value="thu">{{ $t('tasks.weekday.thu') }}</option><option value="fri">{{ $t('tasks.weekday.fri') }}</option><option value="sat">{{ $t('tasks.weekday.sat') }}</option>
+              <option value="sun">{{ $t('tasks.weekday.sun') }}</option>
             </BaseSelect>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label :for="`${uid}-weekly-hour`" class="block text-sm text-gray-600 mb-1">小时</label>
+              <label :for="`${uid}-weekly-hour`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.hour') }}</label>
               <BaseSelect :id="`${uid}-weekly-hour`" v-model="rescheduleModal.hour" size="sm">
-                <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ String(h - 1).padStart(2, '0') }} 时</option>
+                <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ $t('tasks.taskPlan.reschedule.hourUnit', { n: String(h - 1).padStart(2, '0') }) }}</option>
               </BaseSelect>
             </div>
             <div>
-              <label :for="`${uid}-weekly-minute`" class="block text-sm text-gray-600 mb-1">分钟</label>
+              <label :for="`${uid}-weekly-minute`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.minute') }}</label>
               <BaseSelect :id="`${uid}-weekly-minute`" v-model="rescheduleModal.minute" size="sm">
-                <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ String(m - 1).padStart(2, '0') }} 分</option>
+                <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ $t('tasks.taskPlan.reschedule.minuteUnit', { n: String(m - 1).padStart(2, '0') }) }}</option>
               </BaseSelect>
             </div>
           </div>
         </div>
         <div v-if="rescheduleModal.scheduleType === 'monthly'" class="space-y-3">
           <div>
-            <label :for="`${uid}-month-day`" class="block text-sm text-gray-600 mb-1">日期</label>
+            <label :for="`${uid}-month-day`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.monthDay') }}</label>
             <!-- 1-31 完整提供：无对应日期的月份由 cron 调度语义自然跳过（评审 P2-6） -->
             <BaseSelect :id="`${uid}-month-day`" v-model="rescheduleModal.day" size="sm">
-              <option v-for="d in 31" :key="d" :value="String(d)">{{ d }} 日</option>
+              <option v-for="d in 31" :key="d" :value="String(d)">{{ $t('tasks.taskPlan.reschedule.dayUnit', { n: d }) }}</option>
             </BaseSelect>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label :for="`${uid}-monthly-hour`" class="block text-sm text-gray-600 mb-1">小时</label>
+              <label :for="`${uid}-monthly-hour`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.hour') }}</label>
               <BaseSelect :id="`${uid}-monthly-hour`" v-model="rescheduleModal.hour" size="sm">
-                <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ String(h - 1).padStart(2, '0') }} 时</option>
+                <option v-for="h in 24" :key="h - 1" :value="String(h - 1)">{{ $t('tasks.taskPlan.reschedule.hourUnit', { n: String(h - 1).padStart(2, '0') }) }}</option>
               </BaseSelect>
             </div>
             <div>
-              <label :for="`${uid}-monthly-minute`" class="block text-sm text-gray-600 mb-1">分钟</label>
+              <label :for="`${uid}-monthly-minute`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.minute') }}</label>
               <BaseSelect :id="`${uid}-monthly-minute`" v-model="rescheduleModal.minute" size="sm">
-                <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ String(m - 1).padStart(2, '0') }} 分</option>
+                <option v-for="m in 60" :key="m - 1" :value="String(m - 1)">{{ $t('tasks.taskPlan.reschedule.minuteUnit', { n: String(m - 1).padStart(2, '0') }) }}</option>
               </BaseSelect>
             </div>
           </div>
         </div>
         <div v-if="rescheduleModal.scheduleType === 'interval'">
           <!-- §15：间隔只接受整数小时（不低于系统最短间隔），后端为最终校验 -->
-          <label :for="`${uid}-interval-hours`" class="block text-sm text-gray-600 mb-1">间隔（整数小时）</label>
-          <BaseInput :id="`${uid}-interval-hours`" v-model="rescheduleModal.intervalHours" type="number" min="1" step="1" size="sm" placeholder="如 2" />
-          <p class="mt-1 text-xs text-gray-400">须为不低于 {{ limits?.min_interval_hours ?? 1 }} 的整数小时，不支持分钟或小数。</p>
+          <label :for="`${uid}-interval-hours`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.intervalHours') }}</label>
+          <BaseInput :id="`${uid}-interval-hours`" v-model="rescheduleModal.intervalHours" type="number" min="1" step="1" size="sm" :placeholder="$t('tasks.taskPlan.reschedule.intervalPlaceholder')" />
+          <p class="mt-1 text-xs text-gray-400">{{ $t('tasks.taskPlan.reschedule.intervalHint', { min: limits?.min_interval_hours ?? 1 }) }}</p>
           <p v-if="intervalHoursError" class="mt-1 text-xs text-danger-600">{{ intervalHoursError }}</p>
         </div>
         <!-- §15 时间窗：仅循环类型可设起止（once 隐藏）；可只填一端 -->
         <div v-if="rescheduleModal.scheduleType !== 'once'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label :for="`${uid}-window-start`" class="block text-sm text-gray-600 mb-1">有效期起（可选）</label>
+            <label :for="`${uid}-window-start`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.windowStart') }}</label>
             <input
               :id="`${uid}-window-start`"
               v-model="rescheduleModal.windowStart"
@@ -321,7 +321,7 @@
             />
           </div>
           <div>
-            <label :for="`${uid}-window-end`" class="block text-sm text-gray-600 mb-1">有效期止（可选）</label>
+            <label :for="`${uid}-window-end`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.windowEnd') }}</label>
             <input
               :id="`${uid}-window-end`"
               v-model="rescheduleModal.windowEnd"
@@ -329,11 +329,11 @@
               step="1"
               class="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg text-sm text-gray-800 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
             />
-            <p class="mt-1 text-xs text-gray-400">含起点、不含终点；窗口结束后任务自动完成，仍可「立即执行一次」。</p>
+            <p class="mt-1 text-xs text-gray-400">{{ $t('tasks.taskPlan.reschedule.windowHint') }}</p>
           </div>
         </div>
         <div v-if="rescheduleModal.scheduleType === 'once'">
-          <label :for="`${uid}-run-at`" class="block text-sm text-gray-600 mb-1">执行时间（须为未来时间）</label>
+          <label :for="`${uid}-run-at`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.reschedule.runAt') }}</label>
           <input
             :id="`${uid}-run-at`"
             v-model="rescheduleModal.runAt"
@@ -341,25 +341,25 @@
             class="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg text-sm text-gray-800 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
           />
         </div>
-        <p class="text-xs text-gray-400">仅调度规则变更会重算下次执行时间；任务内容不受影响。已暂停任务改期后经「恢复」生效。</p>
+        <p class="text-xs text-gray-400">{{ $t('tasks.taskPlan.reschedule.footerHint') }}</p>
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <BaseButton intent="secondary" size="sm" @click="rescheduleModal.show = false">取消</BaseButton>
-          <BaseButton size="sm" :disabled="actionBusy" @click="handleReschedule">{{ actionBusy ? '保存中…' : '确认修改' }}</BaseButton>
+          <BaseButton intent="secondary" size="sm" @click="rescheduleModal.show = false">{{ $t('common.button.cancel') }}</BaseButton>
+          <BaseButton size="sm" :disabled="actionBusy" @click="handleReschedule">{{ actionBusy ? $t('common.state.saving') : $t('tasks.taskPlan.reschedule.confirm') }}</BaseButton>
         </div>
       </template>
     </BaseModal>
 
     <!-- 编辑任务内容弹窗（不动调度，设计 §6 编辑与调度解耦） -->
-    <BaseModal v-model="editModal.show" title="编辑任务" size="md" accessible>
+    <BaseModal v-model="editModal.show" :title="$t('tasks.taskPlan.edit.title')" size="md" accessible>
       <div class="space-y-3">
         <div>
-          <label :for="`${uid}-edit-name`" class="block text-sm text-gray-600 mb-1">任务名称</label>
-          <BaseInput :id="`${uid}-edit-name`" v-model="editModal.name" size="sm" placeholder="任务名称" />
+          <label :for="`${uid}-edit-name`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.edit.nameLabel') }}</label>
+          <BaseInput :id="`${uid}-edit-name`" v-model="editModal.name" size="sm" :placeholder="$t('tasks.taskPlan.edit.namePlaceholder')" />
         </div>
         <div>
-          <label :for="`${uid}-edit-prompt`" class="block text-sm text-gray-600 mb-1">任务定义（自包含任务描述）</label>
+          <label :for="`${uid}-edit-prompt`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.edit.promptLabel') }}</label>
           <textarea
             :id="`${uid}-edit-prompt`"
             v-model="editModal.taskPrompt"
@@ -368,12 +368,12 @@
           ></textarea>
         </div>
         <div>
-          <label :for="`${uid}-edit-attachment-input`" class="block text-sm text-gray-600 mb-1">附件（创建时固化的受权资源引用）</label>
+          <label :for="`${uid}-edit-attachment-input`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.edit.attachmentsLabel') }}</label>
           <div v-if="editModal.attachments.length || uploadingPlaceholders.length" class="space-y-1">
             <div v-for="(att, index) in editModal.attachments" :key="att.file_id" class="flex items-center gap-2 text-sm text-gray-600 bg-gray-50 rounded px-2.5 py-1.5">
               <svg class="w-4 h-4 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
               <span class="flex-1 truncate">{{ att.name }}</span>
-              <button class="text-danger-600 hover:text-danger-700 text-xs" @click="editModal.attachments.splice(index, 1)">移除</button>
+              <button class="text-danger-600 hover:text-danger-700 text-xs" @click="editModal.attachments.splice(index, 1)">{{ $t('tasks.taskPlan.edit.remove') }}</button>
             </div>
             <!-- 上传中占位（评审二轮第 4 项）：不可移除的传输中条目；失败自动消失 -->
             <div v-for="ph in uploadingPlaceholders" :key="ph.key" class="flex items-center gap-2 text-sm text-gray-400 bg-gray-50 rounded px-2.5 py-1.5">
@@ -381,35 +381,35 @@
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
               </svg>
-              <span class="flex-1 truncate">{{ ph.name }}（上传中…）</span>
+              <span class="flex-1 truncate">{{ ph.name }}{{ $t('tasks.taskPlan.edit.uploadingSuffix') }}</span>
             </div>
           </div>
-          <p v-else class="text-xs text-gray-400">无附件</p>
+          <p v-else class="text-xs text-gray-400">{{ $t('tasks.taskPlan.edit.noAttachments') }}</p>
           <!-- 复用聊天上传能力（POST /api/upload，无会话绑定约束）：上传后组装 AttachmentRef（评审 P2-7） -->
           <div class="mt-2">
             <input :id="`${uid}-edit-attachment-input`" type="file" class="hidden" :disabled="attachmentUploading" @change="handleAddAttachment" />
             <BaseButton intent="secondary" size="sm" :disabled="attachmentUploading"
-              @click="triggerAttachmentPick">{{ attachmentUploading ? '上传中…' : '添加附件' }}</BaseButton>
+              @click="triggerAttachmentPick">{{ attachmentUploading ? $t('tasks.taskPlan.edit.uploadingSuffixBtn') : $t('tasks.taskPlan.edit.addAttachment') }}</BaseButton>
           </div>
         </div>
         <div>
-          <label :for="`${uid}-edit-rule`" class="block text-sm text-gray-600 mb-1">通知规则</label>
+          <label :for="`${uid}-edit-rule`" class="block text-sm text-gray-600 mb-1">{{ $t('tasks.taskPlan.edit.ruleLabel') }}</label>
           <BaseSelect :id="`${uid}-edit-rule`" v-model="editModal.notificationRule" size="sm" :disabled="rulesLoading">
-            <option value="">默认（站内信 + 个人偏好渠道）</option>
+            <option value="">{{ $t('tasks.taskPlan.ruleDefault') }}</option>
             <option v-for="rule in taskRuleOptions" :key="rule.rule_id" :value="rule.rule_id">
               {{ ruleLabel(rule) }}
             </option>
           </BaseSelect>
           <p class="mt-1 text-xs text-gray-400">
-            通知事件：任务完成 / 失败 / 暂停 / 需要处理（以所选规则的事件范围为准）；已生成事件不受后续修改影响。规则由租户管理员在通知规则页配置。
+            {{ $t('tasks.taskPlan.edit.ruleHint') }}
           </p>
         </div>
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <BaseButton intent="secondary" size="sm" @click="editModal.show = false">取消</BaseButton>
+          <BaseButton intent="secondary" size="sm" @click="editModal.show = false">{{ $t('common.button.cancel') }}</BaseButton>
           <!-- 上传中禁用保存（占位项非合法 AttachmentRef，评审二轮第 4 项） -->
-          <BaseButton size="sm" :disabled="actionBusy || attachmentUploading" @click="handleEditSave">{{ actionBusy ? '保存中…' : attachmentUploading ? '附件上传中…' : '保存' }}</BaseButton>
+          <BaseButton size="sm" :disabled="actionBusy || attachmentUploading" @click="handleEditSave">{{ actionBusy ? $t('common.state.saving') : attachmentUploading ? $t('tasks.taskPlan.edit.uploadingSuffixBtn') : $t('common.button.save') }}</BaseButton>
         </div>
       </template>
     </BaseModal>
@@ -432,6 +432,7 @@
  */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
@@ -455,6 +456,7 @@ import { notificationRequest } from '@/notifications/api'
 import { uploadFile } from '@/api/agent'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { useSubagentList } from '@/composables/useSubagentList'
+import { agentDisplayName } from '@/utils/agentName'
 import { renderMarkdown } from '@/utils/markdown'
 import { progressMessages } from '@/utils/runnerMessages'
 import type { ImageRef } from '@/types'
@@ -464,6 +466,7 @@ const router = useRouter()
 const toast = useToast()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, getAuthHeader } = useTenantAuth()
 const { availableSubagents, loadAvailableSubagents } = useSubagentList()
+const { t } = useI18n()
 // 侧栏开关走 TenantLayout 提供的既有契约（AppHeader toggle-sidebar，评审 P2-10）
 const toggleSidebar = inject<() => void>('toggleSidebar', () => {})
 
@@ -540,44 +543,45 @@ function statusText(row: ScheduledTask): string {
 }
 const lastStatusText = computed(() => {
   const value = task.value?.last_status
-  if (!value) return '无记录'
-  return runnerStatusLabel[value] || value
+  if (!value) return t('tasks.taskPlan.lastStatusNone')
+  return runnerStatusLabel.value[value] || value
 })
 
 const profileLabel = computed(() => {
   const profile = task.value?.profile_id
-  if (!profile || profile === 'main') return '主智能体'
+  if (!profile || profile === 'main') return t('tasks.taskPlan.mainAgent')
   const matched = availableSubagents.value.find(agent =>
     agent.agent_id === profile || agent.subagent_type === profile || agent.instance_id === profile)
-  return matched?.display_name || matched?.name || profile
+  if (!matched) return profile
+  return agentDisplayName(matched)
 })
 
 const notificationRuleLabel = computed(() => {
   const ruleId = task.value?.notification_rule_id
   if (ruleId) {
     const rule = taskRuleOptions.value.find(item => item.rule_id === ruleId)
-    return rule ? ruleLabel(rule) : `已选用规则（${ruleId.slice(0, 8)}…）`
+    return rule ? ruleLabel(rule) : t('tasks.taskPlan.ruleSelected', { id: ruleId.slice(0, 8) })
   }
   // 旧列仅存量任务兜底（写入口已下线）：继续按原渠道投递，不在本页编辑
-  if (task.value?.notification_target_id) return '已配置旧通知目标（继续按原渠道投递）'
-  return '默认（站内信 + 个人偏好渠道）'
+  if (task.value?.notification_target_id) return t('tasks.taskPlan.legacyNotifyTarget')
+  return t('tasks.taskPlan.ruleDefault')
 })
 
 // ==================== 执行记录展示 ====================
 
-const runnerStatusLabel: Record<string, string> = {
-  queued: '排队中', running: '执行中', waiting: '等待中', paused: '已暂停',
-  interrupted: '已中断', finalizing: '收尾中', completed: '已完成', failed: '失败', cancelled: '已取消',
-}
-const runnerErrorLabels: Record<string, string> = {
-  CREDIT_BLOCKED: '积分不足', NO_CREDIT: '积分不足',
-  PROFILE_FORBIDDEN: '数字员工不可用',
-  TENANT_FORBIDDEN: '租户不可用或已过期', TENANT_UNAVAILABLE: '租户不可用或已过期', TENANT_EXPIRED: '租户不可用或已过期',
-  RUNNER_ATTEMPT_EXPIRED: '执行超时中断',
-  RUNNER_STORAGE_UNAVAILABLE: '执行记录暂不可用',
-  SCHEDULED_TASK_NOT_ACCEPTABLE: '任务不在可执行状态',
-  TASK_SESSION_CHAT_FORBIDDEN: '任务会话不接受对话输入',
-}
+const runnerStatusLabel = computed<Record<string, string>>(() => ({
+  queued: t('tasks.taskPlan.runnerStatus.queued'), running: t('tasks.taskPlan.runnerStatus.running'), waiting: t('tasks.taskPlan.runnerStatus.waiting'), paused: t('tasks.taskPlan.runnerStatus.paused'),
+  interrupted: t('tasks.taskPlan.runnerStatus.interrupted'), finalizing: t('tasks.taskPlan.runnerStatus.finalizing'), completed: t('tasks.taskPlan.runnerStatus.completed'), failed: t('tasks.taskPlan.runnerStatus.failed'), cancelled: t('tasks.taskPlan.runnerStatus.cancelled'),
+}))
+const runnerErrorLabels = computed<Record<string, string>>(() => ({
+  CREDIT_BLOCKED: t('tasks.taskPlan.runnerError.credit'), NO_CREDIT: t('tasks.taskPlan.runnerError.credit'),
+  PROFILE_FORBIDDEN: t('tasks.taskPlan.runnerError.profileForbidden'),
+  TENANT_FORBIDDEN: t('tasks.taskPlan.runnerError.tenantForbidden'), TENANT_UNAVAILABLE: t('tasks.taskPlan.runnerError.tenantForbidden'), TENANT_EXPIRED: t('tasks.taskPlan.runnerError.tenantForbidden'),
+  RUNNER_ATTEMPT_EXPIRED: t('tasks.taskPlan.runnerError.attemptExpired'),
+  RUNNER_STORAGE_UNAVAILABLE: t('tasks.taskPlan.runnerError.storageUnavailable'),
+  SCHEDULED_TASK_NOT_ACCEPTABLE: t('tasks.taskPlan.runnerError.notAcceptable'),
+  TASK_SESSION_CHAT_FORBIDDEN: t('tasks.taskPlan.runnerError.chatForbidden'),
+}))
 
 function runnerStatusIntent(status: string): 'success' | 'danger' | 'warning' | 'info' | 'neutral' {
   if (status === 'completed') return 'success'
@@ -587,7 +591,7 @@ function runnerStatusIntent(status: string): 'success' | 'danger' | 'warning' | 
   return 'neutral'
 }
 function triggerLabel(row: RunnerView): string {
-  return row.scheduled?.trigger === 'manual' ? '手动' : '定时'
+  return row.scheduled?.trigger === 'manual' ? t('tasks.taskPlan.trigger.manual') : t('tasks.taskPlan.trigger.scheduled')
 }
 function triggerIntent(row: RunnerView): 'primary' | 'neutral' {
   return row.scheduled?.trigger === 'manual' ? 'primary' : 'neutral'
@@ -598,8 +602,8 @@ function creditCost(row: RunnerView): number | undefined {
 }
 function runnerErrorText(row: RunnerView): string {
   const code = row.result?.error_code
-  if (!code) return '执行失败'
-  return runnerErrorLabels[code] || `执行失败（${code}）`
+  if (!code) return t('tasks.taskPlan.runnerError.failed')
+  return runnerErrorLabels.value[code] || t('tasks.taskPlan.runnerError.failedWithCode', { code })
 }
 /** 执行输出主体：终态读 result.output，运行中读快照 output */
 function executionBodyText(row: RunnerView): string {
@@ -641,7 +645,7 @@ function executionDownloadableFiles(row: RunnerView): DownloadableFile[] {
       seen.add(fileId)
       extracted.push({
         file_id: fileId,
-        file_name: String(f.file_name || f.download_file_name || '未命名文件'),
+        file_name: String(f.file_name || f.download_file_name || t('tasks.taskPlan.executions.unnamedFile')),
         file_size: Number(f.file_size) || 0,
         download_url: String(f.download_url || `/api/files/${fileId}/download`),
         mime_type: String(f.mime_type || ''),
@@ -685,8 +689,8 @@ async function loadTask(c: PageContext): Promise<void> {
   } catch (e) {
     if (!isLive(c)) return
     error.value = e instanceof ScheduledTaskRequestError && e.status === 404
-      ? '任务不存在或已被删除。'
-      : '任务加载失败，请稍后重试。'
+      ? t('tasks.taskPlan.error.notFound')
+      : t('tasks.taskPlan.error.loadFailed')
   }
   if (isLive(c)) scheduleDiscovery(c)
 }
@@ -740,7 +744,7 @@ async function loadRunners(c: PageContext, opts: { cursor?: string; append?: boo
     runnersCursor.value = runnersHasMore.value ? page.next_cursor : null
     for (const row of runners.values()) maybeObserve(c, row)
   } catch {
-    if (isLive(c)) toast.error('执行记录加载失败，请稍后刷新。')
+    if (isLive(c)) toast.error(t('tasks.taskPlan.error.runnersLoadFailed'))
   } finally {
     if (isLive(c)) {
       loadingRunners.value = false
@@ -917,9 +921,9 @@ function onVisibilityChange() {
 
 function deliveryEventLabel(eventType: string): string {
   const labels: Record<string, string> = {
-    'task.completed': '任务完成', 'task.failed': '任务失败',
-    'task.paused': '任务暂停', 'task.needs_action': '需要处理',
-    'task.manual_rejected': '手动执行未成功',
+    'task.completed': t('tasks.taskPlan.deliveries.event.taskCompleted'), 'task.failed': t('tasks.taskPlan.deliveries.event.taskFailed'),
+    'task.paused': t('tasks.taskPlan.deliveries.event.taskPaused'), 'task.needs_action': t('tasks.taskPlan.deliveries.event.needsAction'),
+    'task.manual_rejected': t('tasks.taskPlan.deliveries.event.manualRejected'),
   }
   return labels[eventType] || ''
 }
@@ -931,11 +935,11 @@ function deliveryEventIntent(eventType: string): 'success' | 'danger' | 'warning
   return 'neutral'
 }
 function deliveryChannelLabel(d: { channel: string; provider: string }): string {
-  const labels: Record<string, string> = { web_push: '浏览器推送', wecom_bot: '企微机器人', dingtalk_bot: '钉钉机器人', feishu_bot: '飞书机器人' }
+  const labels: Record<string, string> = { web_push: t('tasks.taskPlan.deliveries.channel.webPush'), wecom_bot: t('tasks.taskPlan.deliveries.channel.wecomBot'), dingtalk_bot: t('tasks.taskPlan.deliveries.channel.dingtalkBot'), feishu_bot: t('tasks.taskPlan.deliveries.channel.feishuBot') }
   return labels[d.provider] || labels[d.channel] || `${d.channel}/${d.provider}`
 }
 function deliveryStateLabel(state: string): string {
-  const labels: Record<string, string> = { pending: '投递中', sending: '投递中', delivered: '已投递', failed: '投递失败' }
+  const labels: Record<string, string> = { pending: t('tasks.taskPlan.deliveries.state.pending'), sending: t('tasks.taskPlan.deliveries.state.pending'), delivered: t('tasks.taskPlan.deliveries.state.delivered'), failed: t('tasks.taskPlan.deliveries.state.failed') }
   return labels[state] || ''
 }
 
@@ -1032,13 +1036,13 @@ async function focusRunnerFromQuery(c: PageContext, runnerId: string): Promise<v
       const view = await runnerClient.get(runnerId, headers())
       if (!isLive(c)) return
       if (view.session?.session_id !== task.value?.session_id) {
-        toast.error('指定的执行记录不属于本任务。')
+        toast.error(t('tasks.taskPlan.error.runnerNotInTask'))
         return
       }
       applyRunnerView(view)
       maybeObserve(c, view)
     } catch {
-      if (isLive(c)) toast.error('指定的执行记录不存在或暂不可用。')
+      if (isLive(c)) toast.error(t('tasks.taskPlan.error.runnerNotFound'))
       return
     }
   }
@@ -1056,78 +1060,83 @@ function actionErrorText(e: unknown, fallback: string): string {
 }
 
 async function handlePause() {
+  if (actionBusy.value) return
   const c = ctx
   actionBusy.value = true
   try {
     await pauseScheduledTask(c.taskId)
     if (!isLive(c)) return
-    toast.success('任务已暂停（已受理的执行会继续到结束）')
+    toast.success(t('tasks.taskPlan.toast.paused'))
     notifyScheduledTasksChanged()
     await loadTask(c)
   } catch (e) {
-    if (isLive(c)) toast.error(actionErrorText(e, '暂停失败，请稍后重试。'))
+    if (isLive(c)) toast.error(actionErrorText(e, t('tasks.taskPlan.error.pauseFailed')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
 async function handleResume() {
+  if (actionBusy.value) return
   const c = ctx
   actionBusy.value = true
   try {
     const result = await resumeScheduledTask(c.taskId)
     if (!isLive(c)) return
     // once 过宽限：恢复操作已将任务作废（expired）——如实展示回执（设计 §4.5）
-    if (result?.expired) toast.warning(result.message || '该一次性任务已超过执行宽限，恢复操作已将其作废。')
+    if (result?.expired) toast.warning(result.message || t('tasks.taskPlan.toast.resumeExpired'))
     // §15：时间窗已结束：恢复操作已收尾（completed），不再自动执行
-    else if (result?.completed) toast.warning(result.message || '该任务的执行时间窗已结束，恢复操作已将其收尾。')
-    else toast.success('任务已恢复')
+    else if (result?.completed) toast.warning(result.message || t('tasks.taskPlan.toast.resumeWindowEnded'))
+    else toast.success(t('tasks.taskPlan.toast.resumed'))
     notifyScheduledTasksChanged()
     await loadTask(c)
   } catch (e) {
-    if (isLive(c)) toast.error(actionErrorText(e, '恢复失败，请稍后重试。'))
+    if (isLive(c)) toast.error(actionErrorText(e, t('tasks.taskPlan.error.resumeFailed')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
 async function handleTrigger() {
+  if (actionBusy.value) return
   const c = ctx
   actionBusy.value = true
   try {
     await triggerScheduledTask(c.taskId)
     if (!isLive(c)) return
-    toast.success('已触发执行，稍后由调度循环提交，可在下方执行记录查看进度。')
+    toast.success(t('tasks.taskPlan.toast.triggered'))
     // 短周期探测新 runner 出现（2s×最多 8 次，出现即停），不依赖固定延迟猜测
     startTriggerProbe(c)
   } catch (e) {
-    if (isLive(c)) toast.error(actionErrorText(e, '触发失败：任务不在可执行状态或已有待提交执行。'))
+    if (isLive(c)) toast.error(actionErrorText(e, t('tasks.taskPlan.error.triggerFailed')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
 async function handleDelete() {
+  if (actionBusy.value) return
   const c = ctx
-  if (!window.confirm('确定删除该任务吗？任务会话与执行记录将一并删除，不可恢复。')) return
+  if (!window.confirm(t('tasks.taskPlan.confirmDelete'))) return
   actionBusy.value = true
   try {
     await deleteScheduledTask(c.taskId)
     if (!isLive(c)) return
-    toast.success('任务已删除')
+    toast.success(t('tasks.taskPlan.toast.deleted'))
     notifyScheduledTasksChanged()
     router.push(`/t/${c.tenantId}/chat`)
   } catch (e) {
     // 409 = 有活跃 runner（删除守卫），引导稍后再试
-    if (isLive(c)) toast.error(actionErrorText(e, '任务正在执行，请等当前执行结束后再试。'))
+    if (isLive(c)) toast.error(actionErrorText(e, t('tasks.taskPlan.error.deleteActiveGuard')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
 /** 取消指定执行（行级/顶部唯一 active 入口共用）：runner cancel 专用端点（评审 P2-12） */
 async function handleCancelRunner(runnerId: string) {
+  if (actionBusy.value) return
   const c = ctx
   actionBusy.value = true
   try {
     const updated = await runnerClient.cancel(runnerId, headers())
     if (!isLive(c)) return
     applyRunnerView(updated)
-    toast.success('已请求取消，执行按取消核对语义收尾（状态稍后更新）。')
+    toast.success(t('tasks.taskPlan.toast.cancelRequested'))
   } catch {
-    if (isLive(c)) toast.error('取消请求未成功，请稍后重试。')
+    if (isLive(c)) toast.error(t('tasks.taskPlan.error.cancelFailed'))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
@@ -1150,14 +1159,14 @@ const intervalHoursError = computed(() => {
   if (!raw) {
     const seconds = task.value?.interval_seconds
     if (rescheduleModal.scheduleType === 'interval' && seconds && seconds > 0 && seconds % 3600 !== 0) {
-      return `原间隔 ${Math.round((seconds / 60) * 100) / 100} 分钟不再支持，请输入整数小时`
+      return t('tasks.taskPlan.intervalError.legacyMinutes', { minutes: Math.round((seconds / 60) * 100) / 100 })
     }
     return ''
   }
   const value = Number(raw)
   const min = limits.value?.min_interval_hours ?? 1
-  if (!Number.isInteger(value) || value < 1) return '间隔必须为不低于 1 的整数小时'
-  if (value < min) return `不能低于当前最短间隔 ${min} 小时`
+  if (!Number.isInteger(value) || value < 1) return t('tasks.taskPlan.intervalError.notInteger')
+  if (value < min) return t('tasks.taskPlan.intervalError.belowMin', { min })
   return ''
 })
 
@@ -1211,44 +1220,45 @@ function buildTimeConfig(): Record<string, unknown> {
   if (type === 'once') {
     // datetime-local → 后端契约 "YYYY-MM-DD HH:MM:SS"（北京时间）
     const value = (rescheduleModal.runAt || '').trim()
-    if (!value) throw new Error('请选择一次性任务的执行时间')
+    if (!value) throw new Error(t('tasks.taskPlan.configError.runAtRequired'))
     const normalized = value.replace('T', ' ')
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(normalized)) throw new Error('执行时间格式不正确')
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(normalized)) throw new Error(t('tasks.taskPlan.configError.runAtInvalid'))
     return { run_at: normalized.length === 16 ? normalized + ':00' : normalized }
   }
   // §15 时间窗：循环类型可只填一端；起止同填时前端即时校验先后，后端为最终校验
   const config: Record<string, unknown> = {}
   const startAt = toBackendTime(rescheduleModal.windowStart)
   const endsAt = toBackendTime(rescheduleModal.windowEnd)
-  if (rescheduleModal.windowStart.trim() && !startAt) throw new Error('有效期起格式不正确')
-  if (rescheduleModal.windowEnd.trim() && !endsAt) throw new Error('有效期止格式不正确')
-  if (startAt && endsAt && startAt >= endsAt) throw new Error('有效期起必须早于有效期止')
+  if (rescheduleModal.windowStart.trim() && !startAt) throw new Error(t('tasks.taskPlan.configError.startInvalid'))
+  if (rescheduleModal.windowEnd.trim() && !endsAt) throw new Error(t('tasks.taskPlan.configError.endInvalid'))
+  if (startAt && endsAt && startAt >= endsAt) throw new Error(t('tasks.taskPlan.configError.startAfterEnd'))
   if (startAt) config.start_at = startAt
   if (endsAt) config.ends_at = endsAt
   if (type === 'interval') {
     const raw = rescheduleModal.intervalHours.trim()
-    if (!raw) throw new Error('请输入间隔小时数（须为整数小时）')
+    if (!raw) throw new Error(t('tasks.taskPlan.configError.intervalRequired'))
     const hours = Number(raw)
     const min = limits.value?.min_interval_hours ?? 1
-    if (!Number.isInteger(hours) || hours < 1) throw new Error('间隔必须为整数小时（如 1、2、6）')
-    if (hours < min) throw new Error(`间隔不能低于当前最短间隔 ${min} 小时`)
+    if (!Number.isInteger(hours) || hours < 1) throw new Error(t('tasks.taskPlan.configError.intervalNotInteger'))
+    if (hours < min) throw new Error(t('tasks.taskPlan.configError.intervalBelowMin', { min }))
     config.interval_hours = hours
     return config
   }
   const hour = parseInt(rescheduleModal.hour, 10)
   const minute = parseInt(rescheduleModal.minute, 10)
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error('小时取值须为 0-23')
-  if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error('分钟取值须为 0-59')
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error(t('tasks.taskPlan.configError.hourRange'))
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error(t('tasks.taskPlan.configError.minuteRange'))
   if (type === 'weekly') return { ...config, day_of_week: rescheduleModal.dayOfWeek, hour, minute }
   if (type === 'monthly') {
     const day = parseInt(rescheduleModal.day, 10)
-    if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error('日期取值须为 1-31')
+    if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error(t('tasks.taskPlan.configError.dayRange'))
     return { ...config, day, hour, minute }
   }
   return { ...config, hour, minute }
 }
 
 async function handleReschedule() {
+  if (actionBusy.value) return
   const c = ctx
   actionBusy.value = true
   try {
@@ -1257,14 +1267,14 @@ async function handleReschedule() {
       schedule_type: rescheduleModal.scheduleType, time_config: timeConfig,
     })
     if (!isLive(c)) return
-    toast.success('调度时间已更新')
+    toast.success(t('tasks.taskPlan.toast.scheduleUpdated'))
     notifyScheduledTasksChanged()
     rescheduleModal.show = false
     await loadTask(c)
   } catch (e) {
     if (!isLive(c)) return
     toast.error(e instanceof Error && !(e instanceof ScheduledTaskRequestError) ? e.message
-      : actionErrorText(e, '改期失败，请检查时间配置。'))
+      : actionErrorText(e, t('tasks.taskPlan.error.rescheduleFailed')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 
@@ -1288,15 +1298,15 @@ const attachmentUploading = computed(() => uploadingPlaceholders.value.length > 
 let editModalGeneration = 0
 
 /** 通知规则选项展示：规则名 + 外发渠道摘要（无目标=仅站内信）；渠道名与规则页 PROVIDER_OPTIONS 同口径 */
-const PROVIDER_LABELS: Record<string, string> = {
-  feishu_bot: '飞书群机器人',
-  dingtalk_bot: '钉钉群机器人',
-  wecom_bot: '企微群机器人',
-  smtp: '邮件',
-}
+const PROVIDER_LABELS = computed<Record<string, string>>(() => ({
+  feishu_bot: t('tasks.taskPlan.provider.feishuBot'),
+  dingtalk_bot: t('tasks.taskPlan.provider.dingtalkBot'),
+  wecom_bot: t('tasks.taskPlan.provider.wecomBot'),
+  smtp: t('tasks.taskPlan.provider.smtp'),
+}))
 function ruleLabel(rule: TaskNotifyRule): string {
-  const channels = rule.targets.map(t => PROVIDER_LABELS[t.provider] || t.provider).join('、')
-  return channels ? `${rule.name}（${channels}）` : `${rule.name}（仅站内信）`
+  const channels = rule.targets.map(target => PROVIDER_LABELS.value[target.provider] || target.provider).join('、')
+  return channels ? t('tasks.taskPlan.ruleLabel.withChannels', { name: rule.name, channels }) : t('tasks.taskPlan.ruleLabel.inAppOnly', { name: rule.name })
 }
 
 async function openEdit() {
@@ -1362,7 +1372,7 @@ async function handleAddAttachment(event: Event) {
       })
     }
   } catch (e) {
-    if (isLive(c)) toast.error(e instanceof Error ? e.message : '附件上传失败，请稍后重试。')
+    if (isLive(c)) toast.error(e instanceof Error ? e.message : t('tasks.taskPlan.error.attachmentUploadFailed'))
   } finally {
     // 占位移除与"上传中"判定同源：旧弹窗的上传只清自己代际的占位，
     // 新弹窗的占位不受影响（评审三轮第 1 项：finally 曾递减新弹窗计数
@@ -1372,14 +1382,15 @@ async function handleAddAttachment(event: Event) {
 }
 
 async function handleEditSave() {
+  if (actionBusy.value) return
   const c = ctx
   if (!editModal.name.trim() || !editModal.taskPrompt.trim()) {
-    toast.error('任务名称与任务定义不能为空白')
+    toast.error(t('tasks.taskPlan.edit.nameRequired'))
     return
   }
   // 附件仍在传输中不得保存（占位项不是合法 AttachmentRef，评审二轮第 4 项）
   if (attachmentUploading.value) {
-    toast.error('附件上传中，请等待上传完成后再保存。')
+    toast.error(t('tasks.taskPlan.edit.attachmentUploadingWarn'))
     return
   }
   // 保存前校验上下文仍有效且任务身份一致（评审 P1-1：切换后遗留弹窗不得写入另一任务）
@@ -1404,11 +1415,11 @@ async function handleEditSave() {
     })
     if (!isLive(c)) return
     task.value = updated
-    toast.success('任务已更新（调度时间不受影响）')
+    toast.success(t('tasks.taskPlan.toast.updated'))
     notifyScheduledTasksChanged()
     editModal.show = false
   } catch (e) {
-    if (isLive(c)) toast.error(actionErrorText(e, '保存失败，请稍后重试。'))
+    if (isLive(c)) toast.error(actionErrorText(e, t('tasks.taskPlan.error.saveFailed')))
   } finally { if (isLive(c)) actionBusy.value = false }
 }
 

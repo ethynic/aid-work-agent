@@ -5,7 +5,7 @@ import JobLibrary from '@/components/recruiting/JobLibrary.vue'
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ path: '/recruiting-operator/jobs', params: {} }) }))
 vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/api/recruitingOperator', () => ({
-  MATCH_STATUS_LABELS: {}, createJob: vi.fn(), updateJob: vi.fn(),
+  createJob: vi.fn(), updateJob: vi.fn(),
   getRequirementOptions: vi.fn().mockResolvedValue({ success: false }),
   listJobs: vi.fn().mockResolvedValue({ success: true, data: { items: [{
     id: 'job-1', job_name: '工程师', status: 'active', match_threshold: 70, script_count: 0, categories: [], resume_count: 0, matched_count: 0,

@@ -55,6 +55,38 @@ class LoopWatchdog:
                     attempt.runner_id, type(error).__name__)
         return attempts
 
+    def _dump_thread_stacks(self) -> None:
+        """触发时把全线程 Python 栈 dump 进日志（stderr 再兜底一份）。
+
+        os._exit(1) 会跳过一切收尾，不 dump 则停跳现场永久丢失，只能盲猜
+        阻塞点（2026-12-04 第 3 次同类事故教训，前两次均靠现场复现才定位）。
+        dump 必须在回收执行体之前做：回收耗时期间阻塞线程仍在，栈最完整。
+        """
+        import sys
+        import traceback
+        thread_names = {t.ident: t.name for t in threading.enumerate()}
+        main_tid = threading.main_thread().ident
+        try:
+            frames = sys._current_frames()
+        except Exception:
+            logger.opt(exception=True).warning(
+                'AgentRunner watchdog stack dump unavailable (sys._current_frames failed)')
+            return
+        for tid, frame in frames.items():
+            try:
+                stack = ''.join(traceback.format_stack(frame))
+                logger.error('AgentRunner watchdog stack dump thread={}(tid={}) main={}\n{}',
+                    thread_names.get(tid, '?'), tid, tid == main_tid, stack)
+            except Exception:
+                logger.opt(exception=True).warning(
+                    'AgentRunner watchdog stack dump failed tid={}', tid)
+        try:
+            # faulthandler 兜底：直接写 stderr，覆盖日志管道自身异常的场景
+            import faulthandler
+            faulthandler.dump_traceback()
+        except Exception:
+            pass
+
     def _watch(self):
         while not self._stopping.wait(self.probe_interval):
             try:
@@ -67,12 +99,10 @@ class LoopWatchdog:
             if self._triggered:
                 continue
             self._triggered = True
-            from src.core.temp_logger import tlog
-            tlog("runner看门狗", "事件循环停跳 worker={worker} 阈值={threshold}s，回收执行体后硬退",
-                 worker=self.worker_id, threshold=self.threshold_seconds, level="ERROR")
             logger.error('AgentRunner loop watchdog triggered worker={} threshold={}s; '
                          'reclaiming owned attempts and exiting', self.worker_id,
                          self.threshold_seconds)
+            self._dump_thread_stacks()
             try:
                 reclaimed = self._recover_owned_attempts()
                 logger.warning('AgentRunner watchdog reclaimed attempts={} count={}',

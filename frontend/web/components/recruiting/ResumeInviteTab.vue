@@ -3,10 +3,10 @@
   <div class="space-y-3">
     <!-- 工具行：新增入口 -->
     <div class="flex justify-end">
-      <BaseButton size="sm" @click="openCreateModal">新增邀约</BaseButton>
+      <BaseButton size="sm" @click="openCreateModal">{{ $t('recruiting.invite.add') }}</BaseButton>
     </div>
 
-    <div v-if="loading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">加载中...</div>
+    <div v-if="loading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">{{ $t('common.state.loading') }}</div>
 
     <template v-else>
       <!-- 邀约卡片列表（created_at DESC，最新在上） -->
@@ -18,41 +18,42 @@
         <div class="flex items-start justify-between gap-2 mb-2">
           <div class="flex items-center gap-2 flex-wrap">
             <BaseBadge :intent="invitationStatusIntent(inv.status)">
-              {{ INVITATION_STATUSES[inv.status] || inv.status }}
+              {{ inviteStatusLabel(inv.status) }}
             </BaseBadge>
-            <span class="text-xs text-muted">发起于 {{ formatDate(inv.created_at) }}</span>
+            <span class="text-xs text-muted">{{ $t('recruiting.invite.initiatedAt', { date: formatDate(inv.created_at) }) }}</span>
           </div>
           <div class="flex items-center gap-2 flex-shrink-0">
-            <BaseButton intent="secondary" size="sm" class="whitespace-nowrap text-xs" @click="openEditModal(inv)">编辑</BaseButton>
+            <BaseButton intent="secondary" size="sm" class="whitespace-nowrap text-xs" @click="openEditModal(inv)">{{ $t('common.button.edit') }}</BaseButton>
             <BaseButton
               intent="danger-ghost"
               size="sm"
+              :disabled="deletingInvite"
               class="whitespace-nowrap text-xs"
               @click="handleDelete(inv)"
-            >删除</BaseButton>
+            >{{ $t('common.button.delete') }}</BaseButton>
           </div>
         </div>
         <div class="space-y-1">
           <div class="flex text-sm">
-            <span class="text-muted w-20 flex-shrink-0">面试时间</span>
+            <span class="text-muted w-20 flex-shrink-0">{{ $t('recruiting.invite.field.interviewAt') }}</span>
             <span class="text-default">{{ formatDateTime(inv.interview_at) }}</span>
           </div>
           <div class="flex text-sm">
-            <span class="text-muted w-20 flex-shrink-0">面试官</span>
+            <span class="text-muted w-20 flex-shrink-0">{{ $t('recruiting.invite.field.interviewer') }}</span>
             <span class="text-default">{{ inv.interviewer || '-' }}</span>
           </div>
           <div class="flex text-sm">
-            <span class="text-muted w-20 flex-shrink-0">方式</span>
+            <span class="text-muted w-20 flex-shrink-0">{{ $t('recruiting.invite.field.method') }}</span>
             <span class="text-default">{{ inv.method || '-' }}</span>
           </div>
           <div v-if="inv.notes" class="flex text-sm">
-            <span class="text-muted w-20 flex-shrink-0">备注</span>
+            <span class="text-muted w-20 flex-shrink-0">{{ $t('recruiting.common.remark') }}</span>
             <span class="text-default break-all whitespace-pre-wrap">{{ inv.notes }}</span>
           </div>
         </div>
         <!-- 状态即时流转：下拉直接 PATCH 保存 -->
         <div class="mt-2 pt-2 border-t border-default flex items-center gap-2">
-          <span class="text-xs text-muted">流转状态</span>
+          <span class="text-xs text-muted">{{ $t('recruiting.invite.flowStatus') }}</span>
           <BaseSelect
             :model-value="inv.status"
             size="sm"
@@ -60,20 +61,20 @@
             :disabled="statusSavingId === inv.id"
             @update:model-value="status => handleStatusChange(inv, String(status))"
           >
-            <option v-for="(label, value) in INVITATION_STATUSES" :key="value" :value="value">{{ label }}</option>
+            <option v-for="value in INVITATION_STATUS_KEYS" :key="value" :value="value">{{ inviteStatusLabel(value) }}</option>
           </BaseSelect>
-          <span v-if="statusSavingId === inv.id" class="text-xs text-muted">保存中...</span>
+          <span v-if="statusSavingId === inv.id" class="text-xs text-muted">{{ $t('common.state.saving') }}</span>
         </div>
       </div>
       <div v-if="!invitations.length" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">
-        尚未发起邀约，点击右上角「新增邀约」添加
+        {{ $t('recruiting.invite.empty') }}
       </div>
     </template>
 
     <!-- ============== 企微通知留痕（单候选人推送时关联本简历，created_at DESC） ============== -->
     <div class="pt-2">
-      <div class="text-sm font-semibold text-default mb-2">企微通知留痕</div>
-      <div v-if="notifyLoading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">加载中...</div>
+      <div class="text-sm font-semibold text-default mb-2">{{ $t('recruiting.invite.notify.title') }}</div>
+      <div v-if="notifyLoading" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <div
           v-for="log in notifyLogs"
@@ -82,27 +83,27 @@
         >
           <div class="flex items-center gap-2 flex-wrap mb-1.5">
             <BaseBadge :intent="log.kind === 'pre' ? 'info' : 'success'">
-              {{ log.kind === 'pre' ? '事前知会' : '事后通报' }}
+              {{ log.kind === 'pre' ? $t('recruiting.invite.notify.pre') : $t('recruiting.invite.notify.post') }}
             </BaseBadge>
             <BaseBadge :intent="log.status === 'sent' ? 'neutral' : 'danger'">
-              {{ log.status === 'sent' ? '已发送' : '发送失败' }}
+              {{ log.status === 'sent' ? $t('recruiting.invite.notify.sent') : $t('recruiting.invite.notify.failed') }}
             </BaseBadge>
             <span class="text-xs text-muted">{{ formatDateTime(log.created_at) }}</span>
           </div>
           <p class="text-sm text-muted leading-relaxed whitespace-pre-wrap break-all">{{ notifySummary(log.content) }}</p>
         </div>
         <div v-if="!notifyLogs.length" class="rounded-lg border border-default bg-white p-4 text-muted text-sm">
-          暂无通知记录
+          {{ $t('recruiting.invite.notify.empty') }}
         </div>
       </template>
     </div>
 
     <!-- ============== 新增/编辑邀约弹框 ============== -->
-    <BaseModal v-model="showModal" :title="form.id ? '编辑邀约' : '新增邀约'">
+    <BaseModal v-model="showModal" :title="form.id ? $t('recruiting.invite.editTitle') : $t('recruiting.invite.addTitle')">
       <div class="space-y-4">
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="form-label">面试时间</label>
+            <label class="form-label">{{ $t('recruiting.invite.field.interviewAt') }}</label>
             <input
               v-model="form.interview_at"
               type="datetime-local"
@@ -110,36 +111,36 @@
             />
           </div>
           <div>
-            <label class="form-label">状态</label>
+            <label class="form-label">{{ $t('recruiting.invite.field.status') }}</label>
             <BaseSelect v-model="form.status">
-              <option v-for="(label, value) in INVITATION_STATUSES" :key="value" :value="value">{{ label }}</option>
+              <option v-for="value in INVITATION_STATUS_KEYS" :key="value" :value="value">{{ inviteStatusLabel(value) }}</option>
             </BaseSelect>
           </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="form-label">面试官</label>
-            <BaseInput v-model="form.interviewer" placeholder="如：王经理（选填）" />
+            <label class="form-label">{{ $t('recruiting.invite.field.interviewer') }}</label>
+            <BaseInput v-model="form.interviewer" :placeholder="$t('recruiting.invite.placeholder.interviewer')" />
           </div>
           <div>
-            <label class="form-label">方式</label>
-            <BaseInput v-model="form.method" placeholder="现场/电话/视频面试（选填）" />
+            <label class="form-label">{{ $t('recruiting.invite.field.method') }}</label>
+            <BaseInput v-model="form.method" :placeholder="$t('recruiting.invite.placeholder.method')" />
           </div>
         </div>
         <div>
-          <label class="form-label">备注</label>
+          <label class="form-label">{{ $t('recruiting.common.remark') }}</label>
           <textarea
             v-model="form.notes"
             rows="3"
             class="w-full rounded-lg border border-default bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-            placeholder="候选人确认情况、注意事项等（选填）"
+            :placeholder="$t('recruiting.invite.placeholder.notes')"
           />
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" :disabled="submitting" @click="showModal = false">取消</BaseButton>
+        <BaseButton intent="secondary" :disabled="submitting" @click="showModal = false">{{ $t('common.button.cancel') }}</BaseButton>
         <BaseButton :disabled="submitting" @click="handleSubmit">
-          {{ submitting ? '提交中...' : '保存' }}
+          {{ submitting ? $t('recruiting.common.submitting') : $t('common.button.save') }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -157,6 +158,7 @@
  * - 底部「企微通知留痕」：单候选人推送面试通知时关联本简历的留痕（pre 事前知会 / done 事后通报）
  */
 import { ref, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -169,7 +171,6 @@ import {
   updateInvitation,
   deleteInvitation,
   listResumeNotifyLogs,
-  INVITATION_STATUSES,
   type Invitation,
   type NotifyLog,
 } from '@/api/recruitingOperator'
@@ -180,6 +181,16 @@ const props = defineProps<{
 }>()
 
 const toast = useToast()
+const { t } = useI18n()
+
+// 邀约状态键（顺序即下拉顺序）；文案经 inviteStatusLabel 走 i18n（recruiting.invite.status.*）
+const INVITATION_STATUS_KEYS: readonly string[] = ['pending', 'confirmed', 'done', 'noshow', 'cancelled']
+
+/** 邀约状态标签（未知值原样返回） */
+function inviteStatusLabel(status?: string | null): string {
+  const key = String(status || '')
+  return (INVITATION_STATUS_KEYS as readonly string[]).includes(key) ? t(`recruiting.invite.status.${key}`) : key
+}
 
 // ============== 列表加载 ==============
 
@@ -193,10 +204,10 @@ async function loadInvitations() {
     if (res.success && res.data) {
       invitations.value = res.data.items
     } else {
-      toast.error(res.error || '加载邀约记录失败')
+      toast.error(res.error || t('recruiting.invite.error.loadFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '加载邀约记录异常')
+    toast.error(e.message || t('recruiting.invite.error.loadError'))
   } finally {
     loading.value = false
   }
@@ -206,6 +217,7 @@ async function loadInvitations() {
 
 const showModal = ref(false)
 const submitting = ref(false)
+const deletingInvite = ref(false)
 
 interface InviteFormState {
   id: number
@@ -253,6 +265,7 @@ function buildInterviewAt(): string {
 }
 
 async function handleSubmit() {
+  if (submitting.value) return
   submitting.value = true
   try {
     const interview_at = buildInterviewAt()
@@ -266,11 +279,11 @@ async function handleSubmit() {
         notes: form.value.notes.trim(),
       })
       if (res.success) {
-        toast.success('邀约已更新')
+        toast.success(t('recruiting.invite.toast.updated'))
         showModal.value = false
         await loadInvitations()
       } else {
-        toast.error(res.error || '保存失败')
+        toast.error(res.error || t('recruiting.common.saveFailed'))
       }
     } else {
       // 新增：默认 pending；后端校验非法状态/时间格式转 400
@@ -282,15 +295,15 @@ async function handleSubmit() {
         notes: form.value.notes.trim() || undefined,
       })
       if (res.success) {
-        toast.success('邀约已创建')
+        toast.success(t('recruiting.invite.toast.created'))
         showModal.value = false
         await loadInvitations()
       } else {
-        toast.error(res.error || '保存失败')
+        toast.error(res.error || t('recruiting.common.saveFailed'))
       }
     }
   } catch (e: any) {
-    toast.error(e.message || '保存异常')
+    toast.error(e.message || t('recruiting.common.saveError'))
   } finally {
     submitting.value = false
   }
@@ -309,13 +322,13 @@ async function handleStatusChange(inv: Invitation, nextStatus: string) {
       // 用后端返回的记录原地替换，保持列表顺序
       const idx = invitations.value.findIndex(i => i.id === inv.id)
       if (idx !== -1) invitations.value[idx] = res.data
-      toast.success('状态已更新')
+      toast.success(t('recruiting.resume.toast.statusUpdated'))
     } else {
-      toast.error(res.error || '状态更新失败')
+      toast.error(res.error || t('recruiting.common.statusUpdateFailed'))
       await loadInvitations() // 失败回滚显示
     }
   } catch (e: any) {
-    toast.error(e.message || '状态更新异常')
+    toast.error(e.message || t('recruiting.common.statusUpdateError'))
     await loadInvitations()
   } finally {
     statusSavingId.value = null
@@ -325,17 +338,21 @@ async function handleStatusChange(inv: Invitation, nextStatus: string) {
 // ============== 删除（误录入的邀约） ==============
 
 async function handleDelete(inv: Invitation) {
-  if (!confirm('确定删除这条邀约记录？')) return
+  if (deletingInvite.value) return
+  if (!confirm(t('recruiting.invite.confirm.delete'))) return
+  deletingInvite.value = true
   try {
     const res = await deleteInvitation(inv.id)
     if (res.success) {
-      toast.success('邀约已删除')
+      toast.success(t('recruiting.invite.toast.deleted'))
       await loadInvitations()
     } else {
-      toast.error(res.error || '删除失败')
+      toast.error(res.error || t('recruiting.common.deleteFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '删除异常')
+    toast.error(e.message || t('recruiting.common.deleteError'))
+  } finally {
+    deletingInvite.value = false
   }
 }
 
@@ -351,10 +368,10 @@ async function loadNotifyLogs() {
     if (res.success && res.data) {
       notifyLogs.value = res.data.items
     } else {
-      toast.error(res.error || '加载通知留痕失败')
+      toast.error(res.error || t('recruiting.invite.error.loadNotifyFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '加载通知留痕异常')
+    toast.error(e.message || t('recruiting.invite.error.loadNotifyError'))
   } finally {
     notifyLoading.value = false
   }

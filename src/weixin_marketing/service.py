@@ -203,13 +203,15 @@ def get_revision_row(tenant_id: str, revision_id: str) -> Optional[Dict[str, Any
 def _list_revision_blocks_on(cursor, tenant_id: str, revision_id: str) -> List[Dict[str, Any]]:
     cursor.execute(
         """
-        SELECT position, kind, text_content, url, asset_id, payload_hash
+        SELECT position, kind, text_content, url, asset_id::text AS asset_id, payload_hash
         FROM bs_weixin_marketing_content_blocks
         WHERE tenant_id = %s AND revision_id = %s
         ORDER BY position
         """,
         (tenant_id, revision_id),
     )
+    # asset_id 列为 UUID：读回是 uuid.UUID 对象，content_hash_of 的
+    # json.dumps 无法序列化（图片自动化发布 500），统一转 TEXT 取出
     return [dict(r) for r in cursor.fetchall()]
 
 

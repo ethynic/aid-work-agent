@@ -1,11 +1,11 @@
 <template>
   <div class="space-y-4">
-    <div v-if="loading" class="text-center py-6 text-muted text-sm">加载中...</div>
+    <div v-if="loading" class="text-center py-6 text-muted text-sm">{{ $t('common.state.loading') }}</div>
     <template v-else>
       <!-- 规则勾选 -->
       <div>
-        <label class="text-sm text-muted mb-1 block">启用规则</label>
-        <div v-if="rules.length === 0" class="text-sm text-muted">暂无可选规则</div>
+        <label class="text-sm text-muted mb-1 block">{{ $t('saasTenant.abusePolicyEditor.enableRulesLabel') }}</label>
+        <div v-if="rules.length === 0" class="text-sm text-muted">{{ $t('saasTenant.abusePolicyEditor.noRules') }}</div>
         <div v-else class="space-y-2">
           <div v-for="rule in rules" :key="rule.rule_id" class="border border-default rounded-lg p-3">
             <label class="flex items-start cursor-pointer">
@@ -19,7 +19,7 @@
                 <div class="flex items-center gap-2">
                   <span class="text-sm font-medium text-default">{{ rule.name }}</span>
                   <BaseBadge :intent="rule.type === 'hard' ? 'danger' : 'warning'">
-                    {{ rule.type === 'hard' ? '硬规则' : '软规则' }}
+                    {{ rule.type === 'hard' ? $t('saasTenant.abusePolicyEditor.hardRule') : $t('saasTenant.abusePolicyEditor.softRule') }}
                   </BaseBadge>
                 </div>
                 <div v-if="rule.description" class="text-xs text-muted mt-0.5">{{ rule.description }}</div>
@@ -58,8 +58,8 @@
       <div v-if="error" class="p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ error }}</div>
 
       <div class="flex items-center gap-2">
-        <BaseButton size="sm" :disabled="saving" @click="handleSave">{{ saving ? '保存中...' : '保存策略' }}</BaseButton>
-        <span v-if="isPlatformDefault" class="text-xs text-muted">当前未自定义，生效的是平台默认策略</span>
+        <BaseButton size="sm" :disabled="saving" @click="handleSave">{{ saving ? $t('common.state.saving') : $t('saasTenant.abusePolicyEditor.savePolicy') }}</BaseButton>
+        <span v-if="isPlatformDefault" class="text-xs text-muted">{{ $t('saasTenant.abusePolicyEditor.platformDefaultHint') }}</span>
       </div>
     </template>
   </div>
@@ -67,6 +67,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -86,6 +87,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'saved'): void }>()
 
+const { t } = useI18n()
+
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -101,13 +104,13 @@ function visibleParams(rule: AbuseRule): AbuseRule['params_schema'] {
   return rule.params_schema.filter((f) => !f.phase || f.phase < 2)
 }
 
-// 枚举参数选项中文显示；未映射的枚举键/值回退原始值
-const ENUM_OPTION_LABELS: Record<string, Record<string, string>> = {
-  period: { hour: '每小时', day: '每天' },
-}
-
+// 枚举参数选项按 locale 显示；未映射的枚举键/值回退原始存储值
 function enumOptionLabel(fieldKey: string, opt: string): string {
-  return ENUM_OPTION_LABELS[fieldKey]?.[opt] ?? opt
+  if (fieldKey === 'period') {
+    if (opt === 'hour') return t('saasTenant.abusePolicyEditor.enum.periodHour')
+    if (opt === 'day') return t('saasTenant.abusePolicyEditor.enum.periodDay')
+  }
+  return opt
 }
 
 function isChecked(ruleId: string): boolean {
@@ -154,13 +157,14 @@ async function loadData() {
     }
     isPlatformDefault.value = !!policiesRes.is_platform_default
   } catch (e: any) {
-    error.value = e.message || '加载防滥用策略失败'
+    error.value = e.message || t('saasTenant.abusePolicyEditor.error.loadFailed')
   } finally {
     loading.value = false
   }
 }
 
 async function handleSave() {
+  if (saving.value) return
   saving.value = true
   error.value = ''
   try {
@@ -171,7 +175,7 @@ async function handleSave() {
     isPlatformDefault.value = false
     emit('saved')
   } catch (e: any) {
-    error.value = e.message || '保存失败'
+    error.value = e.message || t('saasTenant.abusePolicyEditor.error.saveFailed')
   } finally {
     saving.value = false
   }

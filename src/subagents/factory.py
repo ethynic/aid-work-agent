@@ -22,7 +22,7 @@ from typing import Optional, TYPE_CHECKING
 
 from loguru import logger
 
-from src.models.subagent import SubagentConfig, extract_llm_config
+from src.models.subagent import SubagentConfig
 
 if TYPE_CHECKING:
     from src.memory.short_term import ShortTermMemory
@@ -235,45 +235,21 @@ class AgentFactory:
     def _load_single_from_db(registry, agent_id: str) -> Optional[SubagentConfig]:
         """从数据库按需加载单个子智能体定义并注册到 registry"""
         from src.db.subagent_definition_db import SubagentDefinitionDB
-        from src.prompts.prompt_resolver import prompt_resolver
 
         row = SubagentDefinitionDB.get_by_agent_id(agent_id)
         if not row:
             logger.debug(f"DB 中无子智能体定义: {agent_id}")
             return None
 
-        prompt_content = prompt_resolver.resolve(
-            scope="subagent", scope_id=agent_id
-        )
-        if not prompt_content:
+        # 构造统一走公共构造器：与 registry.load_from_db 产出完全一致的
+        # config（指纹一致性），字段映射只维护 db_config_builder.py 一处。
+        # （此前本路径漏传 name_i18n/description_i18n，与启动批加载产出不同，
+        # 曾致 Runner PROFILE_CHANGED_AFTER_ACCEPT 间歇性拒单）
+        from src.subagents.db_config_builder import build_db_subagent_config
+        config = build_db_subagent_config(row, agent_id)
+        if config is None:
             logger.warning(f"DB 中有子智能体定义 {agent_id} 但无 system_prompt")
             return None
-
-        _provider, _model_codes = extract_llm_config(row.get("llm_provider"))
-        config = SubagentConfig(
-            name=row["name"],
-            dir_name=agent_id,
-            description=row.get("description", ""),
-            version=row.get("version", "1.0.0"),
-            author=row.get("author") or "unknown",
-            triggers=row.get("triggers", {}),
-            tools=row.get("tools", {}),
-            skills=row.get("skills", {}),
-            context=row.get("context", {}),
-            system_prompt=prompt_content,
-            delegatable_to=row.get("delegatable_to", []),
-            allow_delegation=row.get("allow_delegation", True),
-            llm_provider=_provider,
-            llm_model_codes=_model_codes,
-            enable_thinking=row.get("enable_thinking"),
-            reply_style=row.get("reply_style"),
-            business_pages=row.get("business_pages"),
-            chat_toolbar=row.get("chat_toolbar") or [],
-            upload_accept=row.get("upload_accept"),
-            knowledge_sources=row.get("knowledge_sources") or [],
-            recap=row.get("recap") or {},
-            from_db=True,
-        )
 
         registry.upsert_db_config(config)
         registry._build_indices()

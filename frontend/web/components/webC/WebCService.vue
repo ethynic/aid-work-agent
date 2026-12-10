@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="官网接待客户"
+      :title="t('misc.webc.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -22,7 +22,7 @@
           ]"
           @click="switchTab(tab.key)"
         >
-          {{ tab.label }}
+          {{ t(`misc.webc.tab.${tab.key}`) }}
         </button>
       </div>
     </div>
@@ -35,18 +35,18 @@
           <div class="flex gap-2">
             <BaseInput
               v-model="searchUsername"
-              placeholder="搜索客户名称"
+              :placeholder="t('misc.webc.searchPlaceholder')"
               size="sm"
               clearable
               class="flex-1"
               @keyup.enter="handleSearch"
             />
-            <BaseButton size="sm" @click="handleSearch">搜索</BaseButton>
+            <BaseButton size="sm" @click="handleSearch">{{ $t('common.button.search') }}</BaseButton>
           </div>
           <div v-if="channelList.length > 1" class="mt-2 flex items-center gap-2">
-            <span class="text-xs text-muted shrink-0">渠道</span>
+            <span class="text-xs text-muted shrink-0">{{ t('misc.webc.channel') }}</span>
             <BaseSelect v-model="channelFilter" size="sm" class="flex-1" @change="handleChannelFilterChange">
-              <option value="">全部渠道</option>
+              <option value="">{{ t('misc.webc.allChannels') }}</option>
               <option v-for="c in channelList" :key="c.config_id" :value="c.config_id">{{ c.name }}</option>
             </BaseSelect>
           </div>
@@ -54,39 +54,39 @@
 
         <div class="flex-1 overflow-y-auto">
           <div v-if="loadingUsers" class="flex items-center justify-center h-32">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="userList.length === 0" class="flex items-center justify-center h-32">
-            <span class="text-muted">暂无数据</span>
+            <span class="text-muted">{{ $t('common.state.empty') }}</span>
           </div>
           <div v-else>
             <div
               v-for="user in userList"
-              :key="user.user_id"
+              :key="user.session_id || user.user_id"
               class="p-4 border-b border-default cursor-pointer transition-all"
-              :class="selectedUserId === user.user_id ? 'bg-primary-50 border-l-4 border-l-primary-500' : 'hover:bg-surface-hover'"
+              :class="selectedRowKey === rowKey(user) ? 'bg-primary-50 border-l-4 border-l-primary-500' : 'hover:bg-surface-hover'"
               @click="selectUser(user)"
             >
               <div class="flex items-center gap-3">
                 <img
                   :src="user.avatar_url || defaultAvatar"
                   class="w-11 h-11 rounded-full object-cover bg-gray-100 ring-2 ring-gray-200"
-                  alt="头像"
+                  :alt="t('misc.webc.avatar')"
                 />
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
-                    <span class="font-medium text-default truncate">{{ user.display_name || user.nickname || user.username || '官网访客' }}</span>
+                    <span class="font-medium text-default truncate">{{ user.display_name || user.nickname || user.username || t('misc.webc.guestFallback') }}</span>
                     <span
                       v-if="user.channel_user_id"
                       class="text-xs px-2 py-0.5 rounded-full shrink-0"
-                      :class="String(user.channel_user_id).startsWith('ext_') ? 'bg-primary-50 text-primary-600' : 'bg-gray-100 text-muted'"
+                      :class="isIdentifiedWebCUser(user.channel_user_id) ? 'bg-primary-50 text-primary-600' : 'bg-gray-100 text-muted'"
                       :title="user.channel_user_id"
                     >
-                      {{ String(user.channel_user_id).startsWith('ext_') ? '官网用户' : '匿名访客' }}
+                      {{ isIdentifiedWebCUser(user.channel_user_id) ? t('misc.webc.identifiedUser') : t('misc.webc.anonVisitor') }}
                     </span>
                   </div>
                   <div class="text-xs text-muted mt-1">{{ formatSessionDateRange(user) }}</div>
-                  <div v-if="user.channel_name" class="text-xs text-muted mt-0.5 truncate">渠道：{{ user.channel_name }}</div>
+                  <div v-if="user.channel_name" class="text-xs text-muted mt-0.5 truncate">{{ t('misc.webc.channelLabel', { name: user.channel_name }) }}</div>
                 </div>
               </div>
             </div>
@@ -110,16 +110,16 @@
             <img
               :src="selectedUser.avatar_url || defaultAvatar"
               class="w-10 h-10 rounded-full object-cover bg-gray-100"
-              alt="头像"
+              :alt="t('misc.webc.avatar')"
             />
             <div class="min-w-0">
-              <div class="font-medium text-default truncate">{{ selectedUser.display_name || selectedUser.nickname || selectedUser.username || '官网访客' }}</div>
+              <div class="font-medium text-default truncate">{{ selectedUser.display_name || selectedUser.nickname || selectedUser.username || t('misc.webc.guestFallback') }}</div>
               <div class="text-xs text-muted font-mono break-all whitespace-normal">{{ selectedUser.channel_user_id || selectedUser.user_id }}</div>
-              <div v-if="selectedUser.channel_name" class="text-xs text-muted">渠道：{{ selectedUser.channel_name }}</div>
+              <div v-if="selectedUser.channel_name" class="text-xs text-muted">{{ t('misc.webc.channelLabel', { name: selectedUser.channel_name }) }}</div>
             </div>
             <BaseSelect v-if="sessionList.length > 1" v-model="selectedSessionId" size="sm" class="ml-auto w-56" @change="loadSessionMessages">
               <option v-for="s in sessionList" :key="s.session_id" :value="s.session_id">
-                会话 {{ formatTime(s.updated_at || s.created_at || '') }}
+                {{ t('misc.webc.sessionLabel', { time: formatTime(s.updated_at || s.created_at || '') }) }}
               </option>
             </BaseSelect>
           </div>
@@ -127,13 +127,13 @@
 
         <div class="flex-1 overflow-y-auto p-4" ref="messageContainerRef">
           <div v-if="!selectedUserId" class="flex items-center justify-center h-full">
-            <p class="text-muted">请选择左侧客户查看对话记录</p>
+            <p class="text-muted">{{ t('misc.webc.selectCustomerHint') }}</p>
           </div>
           <div v-else-if="loadingMessages" class="flex items-center justify-center h-full">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="messageList.length === 0" class="flex items-center justify-center h-full">
-            <p class="text-muted">暂无对话记录</p>
+            <p class="text-muted">{{ t('misc.webc.noChatRecords') }}</p>
           </div>
           <div v-else class="space-y-4">
             <div
@@ -155,7 +155,7 @@
                       class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer mb-1"
                       loading="lazy"
                       @click="previewImage(attachmentUrl(att))"
-                      alt="用户图片"
+                      :alt="t('misc.webc.userImage')"
                     />
                     <div v-else class="mt-1">
                       <AttachmentCard :attachment="toAttachmentCard(att)" :download-url="attachmentUrl(att)" />
@@ -169,7 +169,7 @@
                     v-for="img in getAssistantImages(msg)"
                     :key="img.file_id"
                     :src="inlineFileUrl(img.file_id)"
-                    :alt="img.display_name || '图片'"
+                    :alt="img.display_name || t('misc.webc.imageAlt')"
                     loading="lazy"
                     class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer border border-default"
                     @click="previewImage(inlineFileUrl(img.file_id))"
@@ -177,10 +177,12 @@
                 </div>
                 <!-- AI 产出可下载文件 -->
                 <div v-if="msg.role === 'assistant' && getDownloadableFiles(msg).length > 0" class="mt-3 flex flex-wrap gap-2">
+                  <!-- download-only：本页未挂载 AttachmentPreviewPanel，可预览类型点击会静默无响应 -->
                   <DownloadFileCard
                     v-for="file in getDownloadableFiles(msg)"
                     :key="file.file_id"
                     :file="file"
+                    download-only
                   />
                 </div>
               </div>
@@ -191,7 +193,7 @@
 
     <!-- 图片预览遮罩 -->
     <div v-if="previewUrl" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="previewUrl = ''">
-      <img :src="previewUrl" class="max-w-[90vw] max-h-[90vh] rounded-lg" alt="预览" />
+      <img :src="previewUrl" class="max-w-[90vw] max-h-[90vh] rounded-lg" :alt="t('misc.webc.previewAlt')" />
     </div>
 
         <div v-if="selectedUserId" class="p-3 border-t border-default bg-surface">
@@ -207,7 +209,7 @@
 
     <!-- Tab2：统计 -->
     <div v-show="activeTab === 'stats'" class="flex-1 overflow-y-auto p-6 bg-canvas">
-      <div v-if="statsLoading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="statsLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <div class="flex flex-wrap items-center gap-4 mb-6 bg-surface border border-default rounded-lg p-4">
           <div class="flex gap-2">
@@ -218,38 +220,38 @@
               size="sm"
               @click="selectRange(p.key)"
             >
-              {{ p.label }}
+              {{ t(`misc.webc.range.${p.labelKey}`) }}
             </BaseButton>
           </div>
           <div v-if="activeRange === 'custom'" class="flex items-center gap-2">
             <input type="date" v-model="customStartDate" class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            <span class="text-muted text-sm">至</span>
+            <span class="text-muted text-sm">{{ t('misc.webc.dateTo') }}</span>
             <input type="date" v-model="customEndDate" class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            <BaseButton size="sm" @click="applyCustomRange">查询</BaseButton>
+            <BaseButton size="sm" @click="applyCustomRange">{{ t('misc.webc.query') }}</BaseButton>
           </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">会话数</div>
+            <div class="text-muted text-sm">{{ t('misc.webc.statSessions') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ stats.total_sessions ?? 0 }}</div>
           </div>
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">消息数</div>
+            <div class="text-muted text-sm">{{ t('misc.webc.statMessages') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ stats.total_messages ?? 0 }}</div>
           </div>
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">活跃客户数</div>
+            <div class="text-muted text-sm">{{ t('misc.webc.statActiveUsers') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ stats.active_users ?? 0 }}</div>
           </div>
         </div>
 
         <div class="bg-surface border border-default rounded-lg">
-          <div class="px-5 py-3 border-b border-default font-medium text-default">按绑定数字员工</div>
+          <div class="px-5 py-3 border-b border-default font-medium text-default">{{ t('misc.webc.bySubagent') }}</div>
           <div class="table-scroll-wrapper">
             <BaseTable :columns="subagentColumns" :data="stats.by_subagent || []" row-key="subagent_id">
-              <template #subagent_name="{ row }">{{ row.subagent_name || row.subagent_id || '未绑定' }}</template>
-              <template #empty>暂无数据</template>
+              <template #subagent_name="{ row }">{{ row.subagent_name || row.subagent_id || t('misc.webc.unbound') }}</template>
+              <template #empty>{{ $t('common.state.empty') }}</template>
             </BaseTable>
           </div>
         </div>
@@ -258,7 +260,7 @@
 
     <!-- Tab3：留资线索 -->
     <div v-show="activeTab === 'leads'" class="flex-1 overflow-y-auto p-6 bg-canvas">
-      <div v-if="leadsLoading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="leadsLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <div class="flex flex-wrap items-center gap-4 mb-6 bg-surface border border-default rounded-lg p-4">
           <div class="flex gap-2">
@@ -269,21 +271,21 @@
               size="sm"
               @click="selectLeadRange(p.key)"
             >
-              {{ p.label }}
+              {{ t(`misc.webc.range.${p.labelKey}`) }}
             </BaseButton>
           </div>
           <div v-if="leadActiveRange === 'custom'" class="flex items-center gap-2">
             <input type="date" v-model="leadCustomStartDate" class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            <span class="text-muted text-sm">至</span>
+            <span class="text-muted text-sm">{{ t('misc.webc.dateTo') }}</span>
             <input type="date" v-model="leadCustomEndDate" class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            <BaseButton size="sm" @click="applyLeadCustomRange">查询</BaseButton>
+            <BaseButton size="sm" @click="applyLeadCustomRange">{{ t('misc.webc.query') }}</BaseButton>
           </div>
-          <span class="ml-auto text-xs text-muted">过滤基准：留资时间</span>
+          <span class="ml-auto text-xs text-muted">{{ t('misc.webc.filterBasis') }}</span>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">总留资数</div>
+            <div class="text-muted text-sm">{{ t('misc.webc.totalLeads') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ leadStats.total_leads ?? 0 }}</div>
           </div>
           <div
@@ -293,17 +295,17 @@
           >
             <div class="text-muted text-sm">{{ getMethodLabel(m.contact_method) }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ m.count }}</div>
-            <div class="text-xs text-muted mt-1">占比 {{ formatRatio(m.ratio) }}</div>
+            <div class="text-xs text-muted mt-1">{{ t('misc.webc.ratio', { ratio: formatRatio(m.ratio) }) }}</div>
           </div>
         </div>
 
         <div class="bg-surface border border-default rounded-lg">
           <div class="px-5 py-3 border-b border-default flex flex-wrap items-center gap-3">
-            <span class="font-medium text-default">留资线索</span>
+            <span class="font-medium text-default">{{ t('misc.webc.leadsTitle') }}</span>
             <div class="ml-auto flex items-center gap-2">
               <BaseSelect v-model="leadStageFilter" size="sm" class="w-32" @change="loadLeads">
-                <option value="">全部阶段</option>
-                <option v-for="(s, key) in leadStageOptions" :key="key" :value="key">{{ s.label }}</option>
+                <option value="">{{ t('misc.webc.allStages') }}</option>
+                <option v-for="key in Object.keys(leadStageOptions)" :key="key" :value="key">{{ t(`misc.webc.stageName.${key}`) }}</option>
               </BaseSelect>
             </div>
           </div>
@@ -321,9 +323,9 @@
               </template>
               <template #created_at="{ row }">{{ formatTime(row.created_at) }}</template>
               <template #actions="{ row }">
-                <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openLeadDetail(row)">详情</BaseButton>
+                <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openLeadDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
               </template>
-              <template #empty>暂无留资线索</template>
+              <template #empty>{{ t('misc.webc.noLeads') }}</template>
             </BaseTable>
           </div>
           <div class="p-3 border-t border-default flex justify-center">
@@ -339,48 +341,48 @@
     </div>
 
     <!-- 留资线索详情弹框 -->
-    <BaseModal v-model="leadDetailOpen" title="留资线索详情" size="md">
+    <BaseModal v-model="leadDetailOpen" :title="t('misc.webc.leadDetailTitle')" size="md">
       <div v-if="leadDetail" class="space-y-3 text-sm">
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <div class="text-muted text-xs mb-1">客户姓名</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.contactName') }}</div>
             <div class="text-default">{{ leadDetail.contact_name || '-' }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">联系方式</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.contact') }}</div>
             <div class="text-default break-all whitespace-normal">{{ formatLeadContact(leadDetail) }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">留资方式</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.contactMethod') }}</div>
             <div class="text-default">{{ getMethodLabel(leadDetail.contact_method) }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">阶段</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.stage') }}</div>
             <div class="text-default">{{ getStageInfo(leadDetail.stage).label }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">来源</div>
-            <div class="text-default">官网客服</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.source') }}</div>
+            <div class="text-default">{{ t('misc.webc.sourceValue') }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">留资时间</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.leadTime') }}</div>
             <div class="text-default">{{ formatTime(leadDetail.created_at) }}</div>
           </div>
           <div class="col-span-2">
-            <div class="text-muted text-xs mb-1">需求摘要（留资时点）</div>
+            <div class="text-muted text-xs mb-1">{{ t('misc.webc.demandSummary') }}</div>
             <div class="text-default whitespace-pre-wrap">{{ leadDetail.demand_summary || '-' }}</div>
           </div>
           <div class="col-span-2 flex items-center gap-2 pt-3 border-t border-default">
-            <span class="text-muted text-xs">更新阶段</span>
+            <span class="text-muted text-xs">{{ t('misc.webc.updateStage') }}</span>
             <BaseSelect v-model="leadDetailStage" size="sm" class="w-32">
-              <option v-for="(s, key) in leadStageOptions" :key="key" :value="key">{{ s.label }}</option>
+              <option v-for="key in Object.keys(leadStageOptions)" :key="key" :value="key">{{ t(`misc.webc.stageName.${key}`) }}</option>
             </BaseSelect>
-            <BaseButton size="sm" @click="saveLeadStage">保存</BaseButton>
+            <BaseButton size="sm" :disabled="leadStageSaving" @click="saveLeadStage">{{ $t('common.button.save') }}</BaseButton>
           </div>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="leadDetailOpen = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="leadDetailOpen = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -388,6 +390,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -409,11 +412,18 @@ import { inlineFileUrl } from '@/utils/file'
 import type { DownloadableFile, ImageRef } from '@/types'
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
+const { t } = useI18n()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 const messageContainerRef = ref<HTMLElement | null>(null)
 const defaultAvatar = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2JkYmRiZCI+PHBhdGggZD0iTTEyIDEyYTIyIDIyIDAgMSAwIDAtNCAyIDIgMCAwIDAgMCA0em0tNyA3YTcgNyAwIDAgMSAxNCAwIi8+PC9zdmc+'
 
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
+
+/** 实名身份（ext_ 签名链接 / uid_ userid 链接），anon_ 为匿名访客（与后端 _resolve_identity 三种前缀对齐） */
+function isIdentifiedWebCUser(channelUserId: unknown): boolean {
+  const uid = String(channelUserId || '')
+  return uid.startsWith('ext_') || uid.startsWith('uid_')
+}
 const effectiveUser = computed(() => {
   return tenantAdmin.value ? {
     user_id: tenantAdmin.value.user_id,
@@ -431,9 +441,9 @@ function handleLogout() {
 
 // ============== Tab ==============
 const tabs = [
-  { key: 'chat', label: '对话记录' },
-  { key: 'stats', label: '统计' },
-  { key: 'leads', label: '留资线索' },
+  { key: 'chat' },
+  { key: 'stats' },
+  { key: 'leads' },
 ] as const
 const activeTab = ref<'chat' | 'stats' | 'leads'>('chat')
 
@@ -500,12 +510,32 @@ function handleSearch() {
 
 watch(userPage, () => void loadUsers())
 
+/** 行唯一键：会话粒度行（带 session_id）同一用户多行各自可选中 */
+function rowKey(user: WebCCustomer): string {
+  return `${user.user_id}:${user.session_id || ''}`
+}
+const selectedRowKey = computed(() => (selectedUser.value ? rowKey(selectedUser.value) : ''))
+
 async function selectUser(user: WebCCustomer) {
-  if (selectedUserId.value === user.user_id) return
+  if (selectedRowKey.value === rowKey(user)) return
   selectedUser.value = user
   messageList.value = []
   messageTotal.value = 0
   messagePage.value = 1
+  if (user.session_id) {
+    // 行即会话：直接展示该会话；仍拉取该用户会话列表供下拉切换其他会话
+    selectedSessionId.value = user.session_id
+    try {
+      const result = await listWebCCustomerSessions({ user_id: user.user_id, config_id: channelFilter.value || undefined, page: 1, page_size: 50 })
+      sessionList.value = result.sessions || []
+    } catch (e) {
+      console.error('前端日志：官网客户会话列表加载失败', e)
+      sessionList.value = []
+    }
+    await loadSessionMessages()
+    return
+  }
+  // 兜底：无 session_id 的行（理论不出现），沿用按用户取最新会话
   try {
     const result = await listWebCCustomerSessions({ user_id: user.user_id, config_id: channelFilter.value || undefined, page: 1, page_size: 50 })
     sessionList.value = result.sessions || []
@@ -597,7 +627,7 @@ function toAttachmentCard(att: Record<string, unknown>) {
   return {
     type: String(att.type || 'file'),
     media_id: String(att.file_id || ''),
-    file_name: String(att.name || att.file_name || att.file_id || '附件'),
+    file_name: String(att.name || att.file_name || att.file_id || t('misc.webc.attachmentFallback')),
     mime_type: String(att.mime_type || ''),
     file_size: Number(att.size || att.file_size || 0),
     local_path: '',
@@ -606,7 +636,12 @@ function toAttachmentCard(att: Record<string, unknown>) {
 }
 
 function formatSessionDateRange(user: WebCCustomer): string {
-  if (!user.first_session_at && !user.last_session_at) return '暂无会话'
+  if (!user.first_session_at && !user.last_session_at) return t('misc.webc.noSession')
+  if (user.session_id) {
+    // 会话粒度行：显示该会话起止时间（含时分，精确到分钟）
+    if (user.first_session_at === user.last_session_at) return formatTime(user.first_session_at)
+    return `${formatTime(user.first_session_at)} ~ ${formatTime(user.last_session_at)}`
+  }
   if (user.first_session_at === user.last_session_at) return formatDate(user.first_session_at)
   return `${formatDate(user.first_session_at)} ~ ${formatDate(user.last_session_at)}`
 }
@@ -626,11 +661,11 @@ function formatTime(value?: unknown): string {
 
 // ============== 日期段预设（Tab2/Tab3 共用） ==============
 const rangePresets = [
-  { key: 'today', label: '今天' },
-  { key: 'yesterday', label: '昨天' },
-  { key: '7d', label: '近7天' },
-  { key: '30d', label: '近30天' },
-  { key: 'custom', label: '自定义' },
+  { key: 'today', labelKey: 'today' },
+  { key: 'yesterday', labelKey: 'yesterday' },
+  { key: '7d', labelKey: 'last7d' },
+  { key: '30d', labelKey: 'last30d' },
+  { key: 'custom', labelKey: 'custom' },
 ] as const
 
 function presetRange(key: string): { start_date: string; end_date: string } {
@@ -655,10 +690,10 @@ const statsLoaded = ref(false)
 const activeRange = ref<'today' | 'yesterday' | '7d' | '30d' | 'custom'>('30d')
 const customStartDate = ref('')
 const customEndDate = ref('')
-const subagentColumns = [
-  { key: 'subagent_name', label: '数字员工' },
-  { key: 'sessions', label: '会话数' },
-]
+const subagentColumns = computed(() => [
+  { key: 'subagent_name', label: t('misc.webc.col.agent') },
+  { key: 'sessions', label: t('misc.webc.col.sessions') },
+])
 
 async function loadStats() {
   statsLoading.value = true
@@ -702,33 +737,31 @@ const leadDetail = ref<Record<string, unknown> | null>(null)
 const leadDetailStage = ref('')
 
 type BadgeIntent = 'success' | 'primary' | 'danger' | 'info' | 'neutral' | 'warning'
-const leadStageOptions: Record<string, { label: string; intent: BadgeIntent }> = {
-  new: { label: '待跟进', intent: 'info' },
-  contacting: { label: '跟进中', intent: 'warning' },
-  converted: { label: '已转化', intent: 'success' },
-  abandoned: { label: '已放弃', intent: 'neutral' },
+const leadStageOptions: Record<string, { intent: BadgeIntent }> = {
+  new: { intent: 'info' },
+  contacting: { intent: 'warning' },
+  converted: { intent: 'success' },
+  abandoned: { intent: 'neutral' },
 }
-const methodLabels: Record<string, string> = {
-  phone: '手机号',
-  landline: '固话',
-  email: '邮箱',
-  qr: '二维码',
-}
-const leadColumns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'contact_name', label: '客户姓名' },
-  { key: 'phone', label: '联系方式' },
-  { key: 'contact_method', label: '联系方式类型', width: '110px' },
-  { key: 'stage', label: '阶段', width: '90px' },
-  { key: 'created_at', label: '留资时间', width: '160px' },
-  { key: 'actions', label: '操作', width: '90px' },
-]
+const methodKeys = ['phone', 'landline', 'email', 'qr']
+const leadColumns = computed(() => [
+  { key: 'seq', label: t('misc.webc.col.seq'), width: '60px' },
+  { key: 'contact_name', label: t('misc.webc.col.contactName') },
+  { key: 'phone', label: t('misc.webc.col.contact') },
+  { key: 'contact_method', label: t('misc.webc.col.contactType'), width: '110px' },
+  { key: 'stage', label: t('misc.webc.col.stage'), width: '90px' },
+  { key: 'created_at', label: t('misc.webc.col.leadTime'), width: '160px' },
+  { key: 'actions', label: t('misc.webc.col.actions'), width: '90px' },
+])
 
 function getMethodLabel(method: any): string {
-  return methodLabels[String(method)] || String(method)
+  const key = String(method)
+  return methodKeys.includes(key) ? t(`misc.webc.methodName.${key}`) : key
 }
 function getStageInfo(stage: any): { label: string; intent: BadgeIntent } {
-  return leadStageOptions[String(stage)] || { label: String(stage || '-'), intent: 'neutral' }
+  const key = String(stage)
+  if (leadStageOptions[key]) return { label: t(`misc.webc.stageName.${key}`), intent: leadStageOptions[key].intent }
+  return { label: String(stage || '-'), intent: 'neutral' }
 }
 function formatRatio(ratio?: number): string {
   return typeof ratio === 'number' ? `${ratio}%` : '-'
@@ -799,8 +832,12 @@ async function openLeadDetail(row: any) {
   }
 }
 
+// 防重复提交：阶段保存为变更类 API，进行中禁止重复触发
+const leadStageSaving = ref(false)
+
 async function saveLeadStage() {
-  if (!leadDetail.value) return
+  if (!leadDetail.value || leadStageSaving.value) return
+  leadStageSaving.value = true
   try {
     const result = await updateWebCLeadStage(String((leadDetail.value as Record<string, unknown>).lead_id), leadDetailStage.value)
     leadDetail.value = result.lead as unknown as Record<string, unknown>
@@ -808,6 +845,8 @@ async function saveLeadStage() {
     await loadLeadStats()
   } catch (e) {
     console.error('前端日志：官网留资阶段更新失败', e)
+  } finally {
+    leadStageSaving.value = false
   }
 }
 

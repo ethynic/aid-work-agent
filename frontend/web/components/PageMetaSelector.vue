@@ -1,16 +1,16 @@
 <template>
-  <BaseModal v-model="show" title="选择业务页面" size="lg">
+  <BaseModal v-model="show" :title="$t('misc.pageSelector.title')" size="lg">
     <!-- 搜索栏 + AI 推荐按钮 -->
     <div class="flex items-center gap-2 mb-4">
-      <BaseInput v-model="searchQuery" placeholder="搜索页面名称或功能..." size="sm" class="flex-1" />
+      <BaseInput v-model="searchQuery" :placeholder="$t('misc.pageSelector.searchPlaceholder')" size="sm" class="flex-1" />
       <BaseButton size="sm" :disabled="recommending" @click="handleRecommend">
-        {{ recommending ? '推荐中...' : 'AI 推荐' }}
+        {{ recommending ? $t('misc.pageSelector.recommending') : $t('misc.pageSelector.aiRecommend') }}
       </BaseButton>
     </div>
 
     <!-- AI 推荐结果区域 -->
     <div v-if="recommendations.length > 0" class="mb-4 bg-primary-50 rounded-lg p-3">
-      <div class="text-xs font-medium text-primary-700 mb-2">AI 推荐</div>
+      <div class="text-xs font-medium text-primary-700 mb-2">{{ $t('misc.pageSelector.aiRecommend') }}</div>
       <div v-for="rec in recommendations" :key="rec.page_id"
         class="flex items-center justify-between py-1.5 border-b border-primary-100 last:border-0">
         <div class="flex items-center gap-2">
@@ -53,10 +53,10 @@
     </div>
 
     <template #footer>
-      <span class="text-sm text-muted">已选 {{ localSelectedIds.size }} 个页面</span>
+      <span class="text-sm text-muted">{{ $t('misc.pageSelector.selectedCount', { n: localSelectedIds.size }) }}</span>
       <div class="flex gap-2 ml-auto">
-        <BaseButton intent="secondary" @click="show = false">取消</BaseButton>
-        <BaseButton @click="confirmSelect">确认选择</BaseButton>
+        <BaseButton intent="secondary" @click="show = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton @click="confirmSelect">{{ $t('misc.pageSelector.confirmSelect') }}</BaseButton>
       </div>
     </template>
   </BaseModal>
@@ -64,6 +64,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -77,6 +78,8 @@ const props = defineProps<{
   selectedPageIds: string[]
   agentDescription: string
 }>()
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -107,7 +110,7 @@ watch(() => props.modelValue, async (v) => {
         expandedDomains.value = new Set([...new Set(res.data.map(p => p.domain))])
       }
     } catch {
-      alert('页面数据加载失败，请稍后重试')
+      alert(t('misc.pageSelector.loadFailed'))
     }
   }
 })
@@ -137,8 +140,9 @@ const groupedPages = computed(() => {
 
 // AI 推荐
 async function handleRecommend() {
+  if (recommending.value) return
   if (!props.agentDescription.trim()) {
-    alert('请先填写智能体描述')
+    alert(t('misc.pageSelector.needDescription'))
     return
   }
   recommending.value = true
@@ -151,7 +155,7 @@ async function handleRecommend() {
       recommendations.value = res.data.recommended
     }
   } catch {
-    alert('AI 推荐失败，请稍后重试')
+    alert(t('misc.pageSelector.recommendFailed'))
   } finally {
     recommending.value = false
   }
@@ -168,7 +172,7 @@ function toggleSelect(pageId: string) {
 // 确认选择
 function confirmSelect() {
   if (allPages.value.length === 0 && localSelectedIds.value.size > 0) {
-    alert('页面数据加载失败，请关闭后重新打开')
+    alert(t('misc.pageSelector.reloadRequired'))
     return
   }
   const pageMap = new Map(allPages.value.map(p => [p.page_id, p]))

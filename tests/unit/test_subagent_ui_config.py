@@ -90,9 +90,15 @@ class TestServiceCreatePassthrough:
             captured.update(kwargs)
             return {"agent_id": "custom-agent"}
 
+        # create_definition 在 DB create 之后还有「注册 Prompt + 提交 V1」两步，
+        # 走真实 DB 连接，单测层必须一并 mock（否则连接池未初始化直接 RuntimeError）
         with patch.object(svc.SubagentDefinitionDB, "create", side_effect=fake_db_create), \
-             patch.object(svc.SubagentDefinitionDB, "get_by_agent_id", return_value=None):
-            svc.SubagentDefinitionService.create_definition(
+             patch.object(svc.SubagentDefinitionDB, "get_by_agent_id", return_value=None), \
+             patch.object(svc.PromptRegistryService, "register_prompt",
+                          return_value={"id": "prompt-id-1"}), \
+             patch.object(svc.PromptRegistryService, "commit_version",
+                          return_value={"version": {"version": 1}, "dedup": False}):
+            result = svc.SubagentDefinitionService.create_definition(
                 agent_id="custom-agent",
                 name="自定义智能体",
                 system_prompt="prompt",
@@ -102,6 +108,9 @@ class TestServiceCreatePassthrough:
 
         assert captured["chat_toolbar"] == CHAT_TOOLBAR
         assert captured["upload_accept"] == UPLOAD_ACCEPT
+        # 走通全流程：定义创建 + prompt 注册 + V1 提交
+        assert result["prompt_id"] == "prompt-id-1"
+        assert result["version"] == 1
 
 
 # ============== API 请求模型 exclude_unset 语义 ==============

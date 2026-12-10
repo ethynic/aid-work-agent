@@ -68,6 +68,7 @@ class SmartDataAnalysisTool(BaseTool):
         "智能数据分析工具。接收用户的分析需求，服务端自动选表并一次性预加载相关数据，"
         "编排分析步骤（查询、聚合、关联、对比、趋势、透视、计算、可视化等），"
         "一次性完成分析并返回结果摘要和图表文件。"
+        "结果含 data_scope_note 时，向用户说明实际读取范围，任何部分数据的统计都只能按该范围引用。"
         "对同一数据源的多个分析子问题，尽量合并为一次调用完成（不要每个子问题单独调用一次）；"
         "本会话先前调用返回的 reusable_outputs 中的产物（如已合并的宽表）可直接复用，"
         "在 requirement 中注明要复用的 output_var 即可，无需重新分析原始数据。"
@@ -235,10 +236,15 @@ class SmartDataAnalysisTool(BaseTool):
                         identity_notice,
                     )
                 enriched_tables.append(full_meta)
-            # 全部回查通过后才开始物理加载（不做部分加载）
+            # 全部回查通过后才开始物理加载（不做部分加载）；Excel/文件源读取为阻塞
+            # IO，必须走 _load_one_table 的线程池隔离——此前直接 await 在 Runner 事件
+            # 循环里同步跑 pandas.read_excel + 清洗 + 状态落盘，3 万行表阻塞心跳
+            # 超过看门狗 15 秒阈值被误判 interrupted（2026-11-26 agent2 四次中断事故，
+            # tr_runner_55a9601f…）。自动选表分支（_batch_select_and_load）早已隔离，
+            # 显式指定表分支此前漏用。任一表加载失败仍整体显式失败，语义不变。
             for meta in enriched_tables:
                 try:
-                    await analyzer.load_table(meta)
+                    await _load_one_table(analyzer, meta)
                 except Exception as e:
                     logger.opt(exception=True).error(f"[SmartDataAnalysisTool] 加载表失败: {e}")
                     return self._with_identity_notice(

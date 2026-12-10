@@ -110,6 +110,8 @@ def _set_frame_text(tf, text):
 
 
 def _replace_in_frame(tf, find, repl):
+    # 修复二次替换 bug：判定必须基于替换前的原始拼接文本。原实现先逐 run
+    # 替换再拼全文检查残留，当 repl 本身包含 find 时会把替换结果再次替换。
     hits = 0
     for p in tf.paragraphs:
         runs = p.runs
@@ -126,8 +128,7 @@ def _replace_in_frame(tf, find, repl):
             for r in runs:
                 r.text = r.text.replace(find, repl)
         else:
-            # 存在跨 run 边界的命中 -> 合并整段替换（保留首 run 格式）。
-            # 判定必须用替换前的原始文本，否则 repl 含 find 时会误判残留导致二次替换
+            # 存在跨 run 边界的命中 -> 合并整段替换（保留首 run 格式）
             runs[0].text = original.replace(find, repl)
             for r in runs[1:]:
                 r.text = ""

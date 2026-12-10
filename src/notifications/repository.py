@@ -11,6 +11,7 @@ from urllib.parse import quote, urlsplit
 from src.db.database import get_db_connection
 from src.db.encryption import encryption_manager
 
+from .app_routing import APP_CHANNEL_TYPES, APP_TASK_EVENTS, eligible_apps, tenant_apps
 from .authorization import assert_subject_in_tx, resource_in_tx
 from .contracts import (PLATFORM_RUNNER_INSTALLATION_REF, PLATFORM_RUNNER_POLICY_KEY,
                         RULE_EVENT_POLICY_KEY, NotificationError, Subject)
@@ -58,18 +59,8 @@ def _effective_event_types(stored):
     return stored
 
 
-# 渠道事件白名单（评审回炉 P2-5，设计决策 3/§4.3）：企微/飞书应用通知仅投递
-# 任务终态（completed/failed）——waiting_input/paused 等过程事件不推应用卡片，
-# 否则 ask_user 中途提问会绕过「≥5 分钟长任务才通知」的终态门禁；expand
-# 资格判断对白名单内 provider 的 target 在既有偏好/事件集合判定之上 AND 本
-# 白名单，其他渠道不受影响。adapter 渲染层同样只留终态映射（fail loud 兜底）。
-# feishu_app：2026-11-15 决策 7 追加（飞书通知完全复刻企微租户级模式）。
-# dingtalk_app：2026-11-16 决策 7 追加（钉钉通知同模式复刻）。
-PROVIDER_ALLOWED_EVENT_TYPES = {
-    'wecom_app': ('task.completed', 'task.failed'),
-    'feishu_app': ('task.completed', 'task.failed'),
-    'dingtalk_app': ('task.completed', 'task.failed'),
-}
+# 企业应用只外发任务终态和结构化提问。
+PROVIDER_ALLOWED_EVENT_TYPES = dict.fromkeys(APP_CHANNEL_TYPES, APP_TASK_EVENTS)
 
 
 def mask_tenant_configuration(channel, configuration):
@@ -141,6 +132,11 @@ RULE_RECIPIENT_MODES = frozenset({'tenant_admins', 'kf_assignee', 'task_owner'})
 # scheduled.task 规则 conditions.events 值域：4 类任务事件（缺省=全部）
 SCHEDULED_TASK_RULE_EVENTS = ('task.completed', 'task.failed', 'task.paused',
                               'task.needs_action')
+
+
+def task_rule_matches(conditions, event_type):
+    events = (conditions.get('events') or []) if isinstance(conditions, dict) else []
+    return not events or event_type in events
 
 
 class NotificationRepository:
@@ -618,14 +614,17 @@ class NotificationRepository:
 
     def _validate_rule_kf_configs(self, cursor, tenant_id, conditions):
         """kf_config 层条件逐个校验归属本租户：允许渠道 config_id（渠道层，
-        存量语义）或该租户 wecom_kf 渠道 config JSON 内的客服账号 open_kfid
-        （账号级）。"""
+        存量语义）、该租户 wecom_kf 渠道 config JSON 内的客服账号 open_kfid
+        （账号级），或 web_c 渠道 config_id（官网渠道条目，web_c 无账号维度，
+        渠道配置行即语义终点；2026-11-20 起支持）。"""
         ids = conditions.get('kf_config_ids', ())
-        cursor.execute("SELECT config_id, config FROM tenant_channel_configs"
-                       " WHERE tenant_id=%s AND channel_type='wecom_kf'", (tenant_id,))
+        cursor.execute("SELECT config_id, channel_type, config FROM tenant_channel_configs"
+                       " WHERE tenant_id=%s AND channel_type IN ('wecom_kf','web_c')", (tenant_id,))
         valid_ids = set()
         for row in cursor.fetchall():
             valid_ids.add(row['config_id'])
+            if row.get('channel_type') != 'wecom_kf':
+                continue
             try:
                 config = json.loads(row['config']) if isinstance(row['config'], str) else (row['config'] or {})
             except (TypeError, ValueError):
@@ -888,6 +887,12 @@ class NotificationRepository:
             cursor = conn.cursor()
             self.guard(cursor, subject)
             lock_subject(cursor, subject)
+            if body.enabled and body.channel == body.provider == 'wecom_app':
+                cursor.execute("""SELECT 1 FROM notification_targets WHERE scope_key=%s
+                    AND recipient_user_id=%s AND channel='wecom_app' AND provider='wecom_app'
+                    AND state='active' LIMIT 1""", (subject.scope_key, subject.user_id))
+                if not cursor.fetchone():
+                    raise NotificationError('NOTIFICATION_WECOM_BINDING_REQUIRED', 409)
             cursor.execute('''INSERT INTO notification_preferences
                 (scope_key,tenant_id,recipient_user_id,category,channel,provider,enabled,enabled_since)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN clock_timestamp() END)
@@ -943,8 +948,11 @@ class NotificationRepository:
             if not row:
                 return {'target_state': None, 'name': None}
             configuration = unprotect(row['configuration_encrypted'])
-            return {'target_state': row['state'],
-                    'name': (configuration or {}).get('bound_user_name') or None}
+            profile = {'target_state': row['state'],
+                       'name': (configuration or {}).get('bound_user_name') or None}
+            if channel == 'wecom_app' and row['state'] == 'active':
+                profile['needs_phone_verification'] = not (configuration or {}).get('binding_app')
+            return profile
 
     def test(self, subject, body):
         with self.connection_factory() as conn:
@@ -1300,7 +1308,7 @@ class NotificationRepository:
         self._append_delivery(cursor, message, target, route)
         return 'expanded', route
 
-    def _append_delivery(self, cursor, message, target, route):
+    def _append_delivery(self, cursor, message, target, route, app=None):
         """渲染并落一条外发投递行（payload 上限、ON CONFLICT DO NOTHING、
         route 留痕）；适配器不可用或渲染失败不抛错。偏好路由、任务级目标
         快照与任务级规则快照共用同一渲染与落库语义。"""
@@ -1309,12 +1317,14 @@ class NotificationRepository:
                          and self.platform_runner_message(message, message.get('parameters')))):
             return
         adapter = self.registry.get(target['channel'],target['provider'])
-        if (not self.provider_available(adapter, target.get('tenant_id'))
+        if (adapter is None or (app is None and not self.provider_available(adapter, target.get('tenant_id')))
                 or message['schema_version'] not in adapter.capabilities.notification_schema_versions):
             return
         delivery_state,error = 'pending',None
         try:
             payload = adapter.render(message, target)
+            if app is not None:
+                payload['_app_route'] = app.snapshot()
             if len(json.dumps(payload,ensure_ascii=False).encode())>adapter.capabilities.payload_limit:
                 raise ValueError('NOTIFICATION_PAYLOAD_TOO_LARGE')
         except Exception as e:
@@ -1327,15 +1337,18 @@ class NotificationRepository:
             VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(notification_id,target_id) DO NOTHING''',
             ('delivery_'+uuid.uuid4().hex,message['notification_id'],target['target_id'],
              target['binding_version'],protected(payload),delivery_state,error))
-        route.append({'target_id':target['target_id'],'channel':target['channel'],
-                      'provider':target['provider'],'binding_version':target['binding_version']})
+        selected = {'target_id':target['target_id'],'channel':target['channel'],
+                    'provider':target['provider'],'binding_version':target['binding_version']}
+        if app is not None:
+            selected['channel_config_id'] = app.config_id
+        route.append(selected)
 
     def _expand_task_rule_snapshot(self, cursor, message, rule_id, route):
         """任务级规则快照展开（定时任务接入通知规则）：按快照规则取规则级
         targets 投递（替代偏好路由，与 notify_target_id 快照同语义，跳过偏好
         门控）。规则已删除/非本租户、已停用或事件被 conditions.events 过滤时
         仅 route 留痕 skipped——任务已显式选规则，不回退偏好路由。"""
-        cursor.execute('''SELECT rule_id,name,enabled,conditions FROM notification_rules
+        cursor.execute('''SELECT rule_id,name,enabled,conditions,event_type FROM notification_rules
             WHERE rule_id=%s AND tenant_id=%s''', (rule_id, message['tenant_id']))
         rule = cursor.fetchone()
         if not rule:
@@ -1344,15 +1357,19 @@ class NotificationRepository:
         if not rule['enabled']:
             route.append({'rule_id': rule_id, 'skipped': 'rule_disabled'})
             return
-        conditions = rule['conditions'] if isinstance(rule['conditions'], dict) else {}
-        events = conditions.get('events') or []
-        if events and message['event_type'] not in events:
+        if not task_rule_matches(rule['conditions'], message['event_type']):
             route.append({'rule_id': rule_id, 'skipped': 'rule_event_filtered'})
             return
+        batch = (message.get('resource_ref') or {}).get('type') == 'weixin_summary_batch'
+        if batch and rule['event_type'] != SCHEDULED_TASK_RULE_TYPE:
+            route.append({'rule_id': rule_id, 'skipped': 'rule_type_changed'})
+            return
         for target in self._rule_event_targets(cursor, rule, message['tenant_id']):
-            self._append_delivery(cursor, message, target, route)
+            if not batch or target['channel'] == 'im_webhook':
+                self._append_delivery(cursor, message, target, route)
 
     def expand(self):
+        from src.services.locale_resolver import resolve_user_locale
         with self.connection_factory() as conn:
             cursor = conn.cursor()
             cursor.execute('''SELECT *,clock_timestamp() AS database_now FROM notification_messages
@@ -1361,6 +1378,14 @@ class NotificationRepository:
             messages = cursor.fetchall()
             for row in messages:
                 message = dict(row)
+                # 渲染语言注入（i18n 设计 §5.1 L5）：作用域 A 语言链
+                # users.locale > tenants.default_locale > zh-CN（resolve_user_locale
+                # 内置 fail-open）；事件级消息 recipient 为空按租户默认解析。
+                # _locale 为运行时字段（同 _task_result_share_key 的下划线前缀
+                # 约定），仅进 adapter 渲染，落库 UPDATE 只写 expansion_state/
+                # route_snapshot，不会持久化。
+                message['_locale'] = resolve_user_locale(
+                    message.get('recipient_user_id'), message.get('tenant_id'))
                 if message['policy_key'] == PLATFORM_RUNNER_POLICY_KEY:
                     state, route = self._expand_platform_runner_alert(cursor, message)
                     cursor.execute('''UPDATE notification_messages SET expansion_state=%s,
@@ -1398,7 +1423,7 @@ class NotificationRepository:
                     state = 'expanded'
                     try:
                         self.guard(cursor, subject)
-                        resource_in_tx(cursor, message)
+                        task_resource = resource_in_tx(cursor, message, require_current_wait=True)
                     except NotificationError:
                         pass
                     else:
@@ -1460,6 +1485,9 @@ class NotificationRepository:
                             ((message['category'], snapshot_target_id) if snapshot_target_id
                              else (message['category'], subject.scope_key, subject.user_id,
                                    *tenant_cond_params, params_tenant, *tenant_cond_params)))
+                            app_targets = []
+                            app_task = (resource.get('type') in ('runner_result', 'runner_waiting')
+                                        and message['event_type'] in APP_TASK_EVENTS)
                             for target in cursor.fetchall():
                                 if message['policy_key'] == 'explicit_test_target':
                                     ref = message['resource_ref']
@@ -1494,14 +1522,29 @@ class NotificationRepository:
                                         (target['target_id'],message['event_key']))
                                     if cursor.fetchone():
                                         continue
+                                if app_task and target['provider'] in APP_CHANNEL_TYPES:
+                                    if (owned(target, subject)
+                                            and self.registry.get(target['channel'], target['provider']) is not None):
+                                        app_targets.append(target)
+                                    continue
                                 self._append_delivery(cursor, message, target, route)
-                            # 快照目标不存在（已硬删/换租户，主查询未命中）时在路由
-                            # 快照留痕；存在时主循环已按快照语义完成投递（替代偏好
-                            # 路由），此处不再二次展开。
+                            if app_targets:
+                                apps = tenant_apps(cursor, subject.tenant_id,
+                                                   {target['provider'] for target in app_targets})
+                                configurations = {
+                                    target['target_id']: unprotect(target['configuration_encrypted'])
+                                    for target in app_targets
+                                }
+                                choice = next(eligible_apps(cursor, apps, task_resource, app_targets,
+                                                            configurations), None)
+                                if choice:
+                                    app, target, _ = choice
+                                    self._append_delivery(cursor, message, target, route, app=app)
+                            # 快照目标无法投递时留痕。显式选择没有偏好回退。
                             if snapshot_target_id is not None and not any(
                                     item.get('target_id') == snapshot_target_id for item in route):
                                 route.append({'target_id':snapshot_target_id,
-                                              'skipped':'target_not_found'})
+                                              'skipped': 'app_not_eligible' if app_targets else 'target_not_found'})
                 cursor.execute('''UPDATE notification_messages SET expansion_state=%s,route_snapshot=%s::jsonb
                     WHERE notification_id=%s''', (state,json.dumps(route),message['notification_id']))
             conn.commit()
@@ -1546,6 +1589,8 @@ class NotificationRepository:
             cursor.execute('SELECT * FROM notification_targets WHERE target_id=%s', (claim['target_id'],))
             target = cursor.fetchone()
             reason = None
+            task_resource = None
+            configuration = payload = None
             if not message or not target or target['state'] != 'active' or target['binding_version'] != delivery['binding_version']:
                 reason = 'target_changed'
             elif message['expires_at'] <= message['database_now']:
@@ -1575,7 +1620,7 @@ class NotificationRepository:
                     subject = Subject(message['recipient_user_id'],message['tenant_id'])
                     try:
                         self.guard(cursor, subject)
-                        resource_in_tx(cursor, message)
+                        task_resource = resource_in_tx(cursor, message, require_current_wait=True)
                         if target['recipient_user_id'] is None:
                             # 租户级 target：正常路径要求与消息同 scope；平台管理员 global
                             # 兜底副本按事件归属租户放行（与 expand 兜底路由同一边界，
@@ -1613,7 +1658,22 @@ class NotificationRepository:
                             or message['event_type'] not in _effective_event_types(pref['event_types'])):
                         reason = 'preference_changed'
                 adapter = self.registry.get(target['channel'], target['provider'])
-                if not reason and not self.provider_available(adapter, target['tenant_id']):
+                if (not reason and task_resource and 'profile_id' in task_resource
+                        and target['provider'] in APP_CHANNEL_TYPES
+                        and message['event_type'] in APP_TASK_EVENTS):
+                    configuration = unprotect(target['configuration_encrypted'])
+                    payload = unprotect(delivery['rendered_encrypted'])
+                    pin = payload.pop('_app_route', None)
+                    apps = tenant_apps(cursor, target['tenant_id'], {target['provider']})
+                    candidates = apps if pin is None else [app for app in apps if app.snapshot() == pin]
+                    eligible = eligible_apps(cursor, apps, task_resource, [target],
+                                             {target['target_id']: configuration}, candidates=candidates)
+                    choice = next(eligible, None) if adapter is not None else None
+                    if choice:
+                        _, _, configuration = choice
+                    else:
+                        reason = 'app_route_changed'
+                elif not reason and not self.provider_available(adapter, target['tenant_id']):
                     reason = 'provider_disabled'
             if reason:
                 cursor.execute('''UPDATE notification_deliveries SET state=%s,error_class=%s,
@@ -1623,7 +1683,10 @@ class NotificationRepository:
                 conn.commit()
                 return None
             ttl = max(1,int((message['expires_at'] - message['database_now']).total_seconds()))
-            return adapter,unprotect(target['configuration_encrypted']),unprotect(delivery['rendered_encrypted']),ttl
+            if configuration is None:
+                configuration = unprotect(target['configuration_encrypted'])
+                payload = unprotect(delivery['rendered_encrypted'])
+            return adapter, configuration, payload, ttl
 
     def finish(self, claim, result):
         with self.connection_factory() as conn:

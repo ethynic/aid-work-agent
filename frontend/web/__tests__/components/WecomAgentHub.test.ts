@@ -44,11 +44,11 @@ describe('WecomAgentHub（企业微信Agent 三入口合并壳）', () => {
     expect(wrapper.text()).toContain('企业微信Agent')
   })
 
-  it('旧代理路径保持可访问并展示监控配置标签', () => {
+  it('自动聊天配置使用原代理入口，已有书签仍可打开', () => {
     routeState.route = { params: { tenant_id: 't1', tab: 'proxy' } }
     const wrapper = mountHub()
     const tab = wrapper.find('[data-testid="wecom-agent-tab-proxy"]')
-    expect(tab.text()).toBe('监控配置')
+    expect(tab.text()).toBe('自动聊天配置')
     expect(tab.classes()).toContain('bg-primary-50')
     expect(wrapper.find('[data-testid="page-proxy"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="page-conversations"]').exists()).toBe(false)

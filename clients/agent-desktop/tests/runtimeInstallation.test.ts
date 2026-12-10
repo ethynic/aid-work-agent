@@ -91,6 +91,35 @@ test('new pair rotates connection, retains stable pending transaction and reject
     await assert.rejects(rotateRuntimeConnection(f.options, installed.home), /另一个客户端/)
   } finally { f.clean() }
 })
+
+test('a candidate failure cannot move the installation pointer before its protected configuration is ready', async () => {
+  const f = fixture()
+  try {
+    const installed = await prepareRuntimeInstallation(f.options)
+    const pointer = path.join(installed.metadataHome, 'current.json')
+    const original = readFileSync(pointer, 'utf8')
+    let candidate = ''
+    await assert.rejects(rotateRuntimeConnection(f.options, installed.home, async next => {
+      candidate = next
+      assert.equal(readFileSync(pointer, 'utf8'), original)
+      throw new Error('fixture credential write failure')
+    }), /fixture credential write failure/)
+    assert.equal(readFileSync(pointer, 'utf8'), original)
+    assert.notEqual(candidate, installed.home)
+    await assert.rejects(selectRuntimeConnection(f.options, candidate, async () => {
+      throw new Error('fixture failure while resuming the same candidate')
+    }), /same candidate/)
+    assert.equal(readFileSync(pointer, 'utf8'), original)
+    const selected = await selectRuntimeConnection(f.options, candidate, async next => {
+      writeFileSync(path.join(next, 'config.json'), JSON.stringify(f.config))
+      assert.equal(readFileSync(pointer, 'utf8'), original)
+    })
+    assert.equal(selected, candidate)
+    const active = JSON.parse(readFileSync(pointer, 'utf8'))
+    assert.equal(active.home, candidate)
+    assert.equal(active.priorHome, installed.home)
+  } finally { f.clean() }
+})
 test('installer generation changes invalidate previously registered executable tickets', async () => {
   const f = fixture()
   try {

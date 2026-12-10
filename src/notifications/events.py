@@ -5,6 +5,8 @@ import uuid
 from typing import Literal
 
 from pydantic import Field
+
+from src.core.i18n import t
 from .contracts import (PLATFORM_RUNNER_POLICY_KEY, RULE_EVENT_POLICY_KEY,
                         SCHEMA_VERSION, StrictDTO)
 from .repository import protected
@@ -33,11 +35,14 @@ class TerminalParameters(StrictDTO):
     daily_report_link: str | None = Field(default=None, min_length=1, max_length=512)
     daily_report_summary: str | None = Field(default=None, min_length=1, max_length=200)
     daily_report_missing: str | None = Field(default=None, min_length=1, max_length=200)
+    weixin_batch_status: Literal['succeeded', 'partial', 'failed'] | None = None
 
     def model_dump(self, **kwargs):
         parameters = super().model_dump(**kwargs)
         if self.recovery_summary is None:
             parameters.pop('recovery_summary', None)
+        if self.weixin_batch_status is None:
+            parameters.pop('weixin_batch_status', None)
         return parameters
 
 
@@ -203,7 +208,11 @@ class EventRegistry:
 
     def validate(self, event_type, parameters, resource_ref):
         definition=self.definitions.get(event_type)
-        if definition is None or resource_ref.get('type') != definition.resource_type:
+        batch = resource_ref.get('type') == 'weixin_summary_batch'
+        if definition is None or (resource_ref.get('type') != definition.resource_type and not (
+                batch and event_type in ('task.completed', 'task.failed'))):
+            raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
+        if bool(parameters.get('weixin_batch_status')) != batch:
             raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
         if not isinstance(resource_ref.get('id'), str) or not 1<=len(resource_ref['id'])<=256:
             raise ValueError('NOTIFICATION_RESOURCE_INVALID')
@@ -236,116 +245,173 @@ EVENTS.register('lead.captured',EventDefinition('lead_captured',LeadCapturedPara
 EVENTS.register('runner.long_running',EventDefinition('runner_long_running',RunnerLongRunningParameters,'runner_alert'))
 
 
-def _non_work_time_note(now=None):
+def _non_work_time_note(now=None, locale=None):
     """非工作时间提示（设计 §5.1：沿用旧通知侧按服务器时间判断的口径，
     迁入模板渲染；渲染时刻即站内信读取/投递执行时刻）。"""
     from datetime import datetime
     now = now or datetime.now()
     if now.weekday() < 5 and 9 <= now.hour < 18:
         return ''
-    return '当前为非工作时间，请于下一个工作日跟进。'
+    return t('notifications.non_work_time_note', locale=locale)
 
 
-def render_inbox_text(event_type, parameters):
-    """站内信标题与正文按事件模板渲染；仅做纯文本插值，参数已过严格模型。"""
+def weixin_batch_text(parameters, locale=None):
+    state = parameters.get('weixin_batch_status')
+    if state:
+        # 渲染期翻译（i18n 设计 §5.1）：状态码映射 outcome key 后经 t() 取文案
+        outcome = {'succeeded': 'completed', 'partial': 'partial', 'failed': 'failed'}[state]
+        return parameters['task_name'], t(f'notifications.outcome.{outcome}', locale=locale)
+    return None
+
+
+def render_inbox_text(event_type, parameters, locale=None):
+    """站内信标题与正文按事件模板渲染；仅做纯文本插值，参数已过严格模型。
+
+    locale 缺省回落 get_locale()（HTTP 链路）；无 HTTP 上下文（后台展开
+    渲染）由调用方经 message['_locale'] 显式传入（i18n 设计 §5.1 L5）。"""
+    if batch := weixin_batch_text(parameters, locale):
+        return batch
     if event_type in ('task.completed', 'task.failed'):
         # 终态文案按来源区分（评审 P2）：scheduled 生产者必带 task_id，
         # 普通聊天终态不带——不把聊天完成显示成"定时任务"（取代远程 d30901b4
         # 的简化分支：chat 终态退回会话标题，scheduled 终态用任务名）。
-        outcome = '已完成' if parameters['event_kind'] == 'completed' else '执行失败'
+        outcome_key = ('notifications.outcome.completed'
+                       if parameters['event_kind'] == 'completed'
+                       else 'notifications.outcome.failed')
+        outcome = t(outcome_key, locale=locale)
         if parameters.get('task_id'):
-            body = f'定时任务「{parameters.get("task_name") or parameters["session_title"]}」{outcome}。'
+            body = t('notifications.task_terminal.scheduled_body', locale=locale,
+                     task_name=parameters.get('task_name') or parameters['session_title'],
+                     outcome=outcome)
             if parameters.get('daily_report_date'):
-                body += f'\n企微会话日报（{parameters["daily_report_date"]}）：{parameters.get("daily_report_summary") or "见日报页面"}'
+                body += t('notifications.task_terminal.daily_report_line', locale=locale,
+                          date=parameters['daily_report_date'],
+                          summary=parameters.get('daily_report_summary')
+                          or t('notifications.task_terminal.see_daily_report', locale=locale))
                 if parameters.get('daily_report_missing'):
-                    body += f'；未完成：{parameters["daily_report_missing"]}'
+                    body += t('notifications.task_terminal.daily_report_missing_suffix',
+                              locale=locale, missing=parameters['daily_report_missing'])
                 if parameters.get('daily_report_link'):
-                    body += f'\n查看日报：{parameters["daily_report_link"]}'
-            return '定时任务执行结果', body
+                    body += t('notifications.task_terminal.daily_report_link_line',
+                              locale=locale, link=parameters['daily_report_link'])
+            return t('notifications.task_terminal.scheduled_title', locale=locale), body
         name = parameters.get('task_name') or parameters['session_title']
         summary = parameters.get('recovery_summary') or ''
-        return '任务执行结果', f'「{name}」中的任务{outcome}。{summary}'
+        return (t('notifications.task_terminal.chat_title', locale=locale),
+                t('notifications.task_terminal.chat_body', locale=locale,
+                  name=name, outcome=outcome, summary=summary))
     if event_type == 'task.manual_rejected':
-        return '手动执行未成功', (
-            f'「{parameters["task_name"]}」的「立即执行一次」未提交成功：'
-            f'{parameters["reason_label"]}。任务保持已完成状态，可在任务视图重试。')
+        return (t('notifications.manual_rejected.title', locale=locale),
+                t('notifications.manual_rejected.body', locale=locale,
+                  task_name=parameters['task_name'], reason=parameters['reason_label']))
     if event_type == 'task.waiting_input':
-        return '等待你的回答', (
-            f'「{parameters["session_title"]}」中的提问「{parameters["question_title"]}」'
-            f'正在等待你的回答，请前往该会话处理。')
+        return (t('notifications.waiting_input.title', locale=locale),
+                t('notifications.waiting_input.body', locale=locale,
+                  session_title=parameters['session_title'],
+                  question_title=parameters['question_title']))
     if event_type == 'task.paused':
-        return '定时任务已暂停', (
-            f'「{parameters["task_name"]}」已自动暂停：{parameters["reason_label"]}。'
-            f'请处理后前往任务视图手动恢复。')
+        return (t('notifications.paused.title', locale=locale),
+                t('notifications.paused.body', locale=locale,
+                  task_name=parameters['task_name'], reason=parameters['reason_label']))
     if event_type == 'task.needs_action':
-        return '定时任务需要处理', (
-            f'定时任务「{parameters["task_name"]}」{parameters["action_label"]}，'
-            f'处理后执行将自动继续。')
+        return (t('notifications.needs_action.title', locale=locale),
+                t('notifications.needs_action.body', locale=locale,
+                  task_name=parameters['task_name'],
+                  action_label=parameters['action_label']))
     if event_type == 'billing.credit_low':
-        return '积分即将耗尽提醒', (
-            f'「{parameters["tenant_name"]}」近 7 天日均消耗 {parameters["daily_avg_credits"]:.1f} 积分，'
-            f'当前剩余 {parameters["remaining_credits"]:.1f} 积分，'
-            f'预计 {parameters["estimated_days"]} 天内耗尽，请及时充值或续费。')
+        return (t('notifications.billing_credit_low.title', locale=locale),
+                t('notifications.billing_credit_low.body', locale=locale,
+                  tenant_name=parameters['tenant_name'],
+                  daily_avg=f'{parameters["daily_avg_credits"]:.1f}',
+                  remaining=f'{parameters["remaining_credits"]:.1f}',
+                  days=parameters['estimated_days']))
     if event_type == 'billing.tenant_expiry':
-        return '租户有效期即将到期', (
-            f'「{parameters["tenant_name"]}」将于 {parameters["expire_date"]} 到期'
-            f'（剩余 {parameters["days_left"]} 天），请及时续费。')
+        return (t('notifications.billing_tenant_expiry.title', locale=locale),
+                t('notifications.billing_tenant_expiry.body', locale=locale,
+                  tenant_name=parameters['tenant_name'],
+                  expire_date=parameters['expire_date'],
+                  days_left=parameters['days_left']))
     if event_type == 'abuse.rule_triggered':
-        mode = '（观察模式，未拦截）' if parameters.get('observe_mode') else ''
+        mode = (t('notifications.abuse.observe_mode_suffix', locale=locale)
+                if parameters.get('observe_mode') else '')
         # .get 兜底：存量通知的 parameters 缺少新增字段时不让渲染整体失败
-        tenant_prefix = f'租户「{parameters["tenant_name"]}」的' if parameters.get('show_tenant') else ''
+        tenant_prefix = (t('notifications.abuse.tenant_prefix', locale=locale,
+                           tenant_name=parameters['tenant_name'])
+                         if parameters.get('show_tenant') else '')
         window_start, window_end = parameters.get('window_start') or '', parameters.get('window_end') or ''
-        window_txt = f'（{window_start} ~ {window_end}）' if window_start and window_end else ''
-        return '异常消耗告警', (
-            f'{tenant_prefix}反滥用规则「{parameters["rule_name"]}」触发{mode}：'
-            f'{parameters["subject_label"]} 在统计窗口{window_txt}内消耗 {parameters["window_credits"]:.1f} 积分，'
-            f'阈值 {parameters["threshold_credits"]:.1f} 积分。')
+        window_txt = (t('notifications.abuse.window_suffix', locale=locale,
+                        start=window_start, end=window_end)
+                      if window_start and window_end else '')
+        return (t('notifications.abuse.title', locale=locale),
+                t('notifications.abuse.body', locale=locale,
+                  tenant_prefix=tenant_prefix, rule_name=parameters['rule_name'],
+                  mode=mode, subject_label=parameters['subject_label'],
+                  window=window_txt,
+                  window_credits=f'{parameters["window_credits"]:.1f}',
+                  threshold_credits=f'{parameters["threshold_credits"]:.1f}'))
     if event_type == 'leadgen.reply_intent':
-        intent_label = LEADGEN_INTENT_LABELS.get(parameters['intent'], parameters['intent'])
-        return '客户回复意向提醒', (
-            f'获客活动「{parameters["campaign_name"]}」收到 '
-            f'{parameters["company_name"]} {parameters["contact_name"]}'
-            f'（{parameters["contact_email"]}）的回复，判定为「{intent_label}」：'
-            f'{parameters["intent_summary"]}')
+        # 渲染期翻译（i18n 设计 §5.1）：已知 code 走目录，未知 code 回落原值
+        # （LEADGEN_INTENT_LABELS 保留作已知 code 白名单）
+        intent = parameters['intent']
+        intent_label = (t(f'notifications.leadgen_intent.{intent}', locale=locale)
+                        if intent in LEADGEN_INTENT_LABELS else intent)
+        return (t('notifications.leadgen_reply_intent.title', locale=locale),
+                t('notifications.leadgen_reply_intent.body', locale=locale,
+                  campaign_name=parameters['campaign_name'],
+                  company_name=parameters['company_name'],
+                  contact_name=parameters['contact_name'],
+                  contact_email=parameters['contact_email'],
+                  intent_label=intent_label,
+                  intent_summary=parameters['intent_summary']))
     if event_type == 'leadgen.daily_summary':
         p = parameters
         lines = [
-            f'获客活动「{p["campaign_name"]}」{p["summary_date"]} 汇总：',
-            f'新增客户 {p["new_leads"]}、有效联系人 {p["new_contacts"]}；',
-            f'发送 {p["emails_sent"]} 封（失败 {p["emails_failed"]}、退信 {p["emails_bounced"]}）；',
-            f'新回复 {p["new_replies"]} 条（有意向 {p["interested_replies"]} 条）。',
+            t('notifications.leadgen_daily_summary.line1', locale=locale,
+              campaign_name=p['campaign_name'], summary_date=p['summary_date']),
+            t('notifications.leadgen_daily_summary.line2', locale=locale,
+              new_leads=p['new_leads'], new_contacts=p['new_contacts']),
+            t('notifications.leadgen_daily_summary.line3', locale=locale,
+              emails_sent=p['emails_sent'], emails_failed=p['emails_failed'],
+              emails_bounced=p['emails_bounced']),
+            t('notifications.leadgen_daily_summary.line4', locale=locale,
+              new_replies=p['new_replies'], interested_replies=p['interested_replies']),
         ]
         if p['awaiting_review'] > 0:
-            lines.append(f'另有 {p["awaiting_review"]} 封草稿待审阅确认。')
-        return 'AI获客每日汇总', ''.join(lines)
+            lines.append(t('notifications.leadgen_daily_summary.awaiting', locale=locale,
+                           awaiting_review=p['awaiting_review']))
+        return (t('notifications.leadgen_daily_summary.title', locale=locale), ''.join(lines))
     if event_type == 'lead.captured':
         # 优先显示微信昵称（外部可检索的固定标识），对话中提取的姓名作兜底
-        name = (parameters.get('customer_nickname')
-                or parameters.get('contact_name') or '未署名')
-        demand = parameters.get('demand_summary') or '未提供'
-        body = (f'微信客户「{name}」通过{parameters["contact_summary"]} 留资'
-                f'（客服账号 {parameters["kf_account_name"]}），'
-                f'需求摘要：{demand}，请及时跟进。')
+        name = (parameters.get('customer_nickname') or parameters.get('contact_name')
+                or t('notifications.lead_captured.unnamed', locale=locale))
+        demand = (parameters.get('demand_summary')
+                  or t('notifications.lead_captured.no_demand', locale=locale))
+        body = t('notifications.lead_captured.body', locale=locale, name=name,
+                 contact_summary=parameters['contact_summary'],
+                 kf_account_name=parameters['kf_account_name'], demand=demand)
         if parameters.get('previous_captured_at'):
-            body += f'该客户此前已于 {parameters["previous_captured_at"]} 留资，请结合历史需求跟进。'
-        body += _non_work_time_note()
-        return '客户留资提醒', body
+            body += t('notifications.lead_captured.previous_suffix', locale=locale,
+                      previous_captured_at=parameters['previous_captured_at'])
+        body += _non_work_time_note(locale=locale)
+        return (t('notifications.lead_captured.title', locale=locale), body)
     raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
 
 
-def render_message_text(event_type, parameters):
+def render_message_text(event_type, parameters, locale=None):
     """外发渠道统一文本（标题, 正文）；测试事件也走此渲染。"""
     if event_type == 'notification.test':
-        return '通知渠道测试', '这是一条测试通知，收到即表示外发渠道配置有效。'
+        return (t('notifications.test.title', locale=locale),
+                t('notifications.test.body', locale=locale))
     if event_type == 'runner.long_running':
         minutes = parameters['duration_seconds'] // 60
         # 2026-11-13 重工具服务化 §9：池路由退役，不再区分负载池归属。
-        return 'Runner 运行较久', (
-            f'Runner ID：{parameters["runner_id"]}\n'
-            f'租户标识：{parameters.get("tenant_id") or "无"}\n'
-            f'数字员工：{parameters["profile_id"]}\n'
-            + f'本次执行时长：{minutes} 分钟。')
-    return render_inbox_text(event_type, parameters)
+        tenant_label = (parameters.get('tenant_id')
+                        or t('notifications.runner_long_running.tenant_none', locale=locale))
+        return (t('notifications.runner_long_running.title', locale=locale),
+                t('notifications.runner_long_running.body', locale=locale,
+                  runner_id=parameters['runner_id'], tenant_label=tenant_label,
+                  profile_id=parameters['profile_id'], minutes=minutes))
+    return render_inbox_text(event_type, parameters, locale)
 
 
 def runner_alert_detail_link(message):

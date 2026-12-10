@@ -24,6 +24,7 @@
  * deps 注入 isAlive/removeFn（对齐 localdb 组件注入式替身模式）；baseDir 缺省按
  * 环境变量定位，显式 null → 空结果（模拟 LOCALAPPDATA 缺失）。
  */
+import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, rmSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -182,7 +183,8 @@ export function createLocaldbWorkDir(prefix: LocaldbWorkPrefix, workBaseDir?: st
   const base = workBaseDir === undefined ? localdbArtifactsDir() : workBaseDir
   if (!base) return null
   const nowMs = Date.now()
-  const runId = `${prefix}_${nowMs}_${process.pid}`
+  const baseId = `${prefix}_${nowMs}_${process.pid}`
+  const runId = prefix === 'doctor' ? baseId : `${baseId}_${randomUUID()}`
   const dir = join(base, runId)
   const staging = `${dir}.creating-${process.pid}-${nowMs}`
   try {

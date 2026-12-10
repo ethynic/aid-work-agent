@@ -2,6 +2,8 @@
 
 ## 开发进度
 
+2026-11-29，Runtime 2.0.0 客户端改版在 `runtime-optimization` 继续开发，见[设计第 17 节](../system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29)和[专项开发计划](plan-runtime-console-updates.md)。桌面实时画面三端的历史进度与真机验收见[串流计划](plan-runtime-screen-stream.md)。
+
 > **2026-10-30 S1～S5简化开发、独测与CR已通过；S5最新Runtime/插件打包及自有fixture安装升级验收完成，现用客户端未替换。用户后续已授权提交与推送本任务及清理打包临时文件，仍禁止部署、替换当前客户端或恢复监听；第三方B1/B2与v2写路径泛化不随本轮启动。生产签名、真实业务及普通Main自启不在本轮通过范围。**
 >
 > 更新：2026-10-30。简化目标见设计第13节、计划第12节。唯一架构：[Runtime 设计](../system/runtime-plugin-host-architecture-design.md)；当前共同契约2.11；本轮不改wire，旧记录保留原版本。本计划整合旧 M1/M2 及 Runtime M0.4，不再维护独立阶段文档。
@@ -13,6 +15,12 @@
 | U1 | Runtime静默刷新、简化界面、日志入口与未签名发行 | ✅ 完成（2026-11-02） | 0.0.36含截图三项优化，94独测/CR及实际EXE通过；已授权本次提交，未部署 |
 | U1.9 | 连接概览与展开详情的紧凑排列 | ✅ 完成（2026-11-02） | 81回归、独立20项/CR及宽窄视觉通过，已进入037实际包 |
 | U1.10 | 紧凑连接概览Runtime0.0.37交付 | ✅ 完成（2026-11-02） | 24打包测试、独立实际验包/CR及Downloads替换通过；未安装部署 |
+| 恢复 1 | Runtime 异常退出后的启动恢复 | ✅ 完成（2026-11-11） | 启动恢复与复审修复已合入 `master`（`15e97a5e`）。[开发记录及待验收项](plan-runtime-abnormal-exit-recovery.md) |
+| 恢复 2 | 待配对事务与原身份启动解耦 | 📋 待开发 | 独立验证明确失败和结果未知 |
+| 恢复 3 | 实际安装包、兼容与回退验收 | 📋 待开发 | Windows 真机验收待完成，覆盖持续心跳、任务领取和旧结果保留 |
+| 先连接 | 签名清单启动，首次使用插件前完整验证 | ✅ 完成（2026-11-27） | 1.6.1 实装后 3.405 秒上线，微信首验 26.505 秒，独测与评审通过 |
+| 上线后检查 | 首次心跳后逐插件后台核验 | ✅ 完成（2026-11-27） | 独立 81 项及双签名包联调通过，待本机实装 |
+| 启动性能 | 按插件分段计时、复用同进程验签及版本证明 | ✅ 完成（2026-11-27） | 独测 72 项与 CR 通过。1.5.0 实装连接 105.971 / 13.880 秒，首轮文件长尾待处理 |
 | 设计/共享格式 | 当前架构、契约、schema/fixture | ✅ 完成（2026-10-09） | 架构v2.0、格式候选0.3；共同wire冻结另列 |
 | 第一部分 A1 | 共用核心、管理端、CLI与受管入口 | ✅ 完成（2026-10-09） | 实际Host/DPAPI/停止/兼容验证；H1共同冻结待确认 |
 | 第一部分 A2 | 三第一方离线包与安装管理 | ✅ 完成（2026-10-09） | 隔离签名实包、真实安装/重启/MCP验证；正式发行输入另列 |
@@ -45,15 +53,15 @@
 
 2026-10-22复审修复兼容检查点：Runner私有工具代次/累计BIGINT及历史产物退休由同一修复角色负责；snapshot可选history_revision仅为历史更新水位，Web拉取既有历史，旧消费者可忽略，Device/Host不变。实现与独测/CR结论统一见[休眠计划第17节](plan-agent-runner-durable-sleep.md#17-复审修复与验证2026-10-22)，本地Runner/Web独测及CR已通过，未部署；本条不宣称Desktop或真机Runtime已验收。
 
-2026-10-20恢复检查点：按共同契约2.5保持v2纯读独立，新增显式v3停止本Runtime受管旧工具进程的路径，可覆盖无generation且结果永久丢失的存量BOSS调用；不重放原业务，不要求Windows重启。源码与dist已冻结，独立120项及宽窄UI通过，CR无阻断；唯一实现责任、精确范围及结果见[BOSS恢复计划Phase10](plan-boss-resume-next-recovery-fix.md)。旧2.3/v1证据仅历史，未发行或部署。
+2026-10-20恢复检查点：按共同契约2.5保持v2纯读独立，新增显式v3停止本Runtime受管旧工具进程的路径，可覆盖无generation且结果永久丢失的存量BOSS调用；不重放原业务，不要求Windows重启。源码与dist已冻结，独立120项及宽窄UI通过，CR无阻断；唯一实现责任、精确范围及结果见[Runner 增量设计 §5.6](../system/agent-application-architecture-design.md#56-本地调用对账与同会话结束等待2026-10-20增量)（原 BOSS 恢复计划已清理）。旧2.3/v1证据仅历史，未发行或部署。
 
-2026-10-20恢复增量检查点：按[共同契约恢复增量](../system/runner-desktop-runtime-integration-contract.md#2026-10-20-本地未知调用恢复与web结束等待兼容增量)开发Web结束等待、迟到回执对账与设备冲突阻断；唯一代码写入者为恢复开发子智能体，无Runtime客户端或Device wire变更。进度与独立验证唯一记录在[BOSS恢复计划Phase 6～8](plan-boss-resume-next-recovery-fix.md)，本计划仅引用。
+2026-10-20恢复增量检查点：按[共同契约恢复增量](../system/runner-desktop-runtime-integration-contract.md#2026-10-20-本地未知调用恢复与web结束等待兼容增量)开发Web结束等待、迟到回执对账与设备冲突阻断；唯一代码写入者为恢复开发子智能体，无Runtime客户端或Device wire变更。进度与独立验证记录在[Runner 增量设计 §5.6](../system/agent-application-architecture-design.md#56-本地调用对账与同会话结束等待2026-10-20增量)（原 BOSS 恢复计划已清理），本计划仅引用。
 
 2026-10-20共同检查点：按共同契约2.2及[BOSS计划23](desktop-automation/plan-boss-operation-verification-visual-recovery.md#23-runtime配对身份复用纠正2026-10-20)消除额外视觉token配置。主控唯一维护runtimeHost.ts、Desktop Supervisor、BOSS视觉client/localRecovery和版本元数据；backend身份角色唯一维护src/local_tools/api.py、boss_visual_service及必要台账代码。新增设备视觉入口，原H1/H3及配对/claim/permit不改；设备凭据只给受信BOSS，其他Provider隔离。独立TEST/CR后重打包，不部署。
 
-2026-10-14共同检查点：用户批准[干净安装计划](plan-runtime-clean-install.md)，共同契约2.1。安装角色负责安装代际与进程清理，服务端角色负责协议3及数据库，主控负责Main/H3自动激活与renderer。替代新版历史资源恢复门，旧协议1/2不变；验证以该计划为准。
+2026-10-14共同检查点：用户批准干净安装方案（已完成，记录见[Runtime 架构设计 §7](../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)），共同契约2.1。安装角色负责安装代际与进程清理，服务端角色负责协议3及数据库，主控负责Main/H3自动激活与renderer。替代新版历史资源恢复门，旧协议1/2不变；验证记录见该设计。
 
-同日追加安装确认：主控接管NSIS/PowerShell唯一写入，旧客户端运行时确定才退出安装，取消保持旧运行；不改H3/wire/Device。增量验证统一见干净安装计划Phase5。
+同日追加安装确认：主控接管NSIS/PowerShell唯一写入，旧客户端运行时确定才退出安装，取消保持旧运行；不改H3/wire/Device。增量验证记录见[Runtime 架构设计 §7](../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)（干净安装 Phase 5）。
 
 2026-10-12 r7共同检查点：[恢复计划Phase10](plan-runtime-upgrade-recovery.md#phase10-最终交付与服务端状态复核2026-10-12)已交付自助诊断/管理修复/归档新配对；主控维护Core/Runtime/Main和UI，资源角色仅维护资源helper，独立角色只读验证。H1/Device/binding不变，Runtime-only H3可选端口与私有connection v1、续装控制保持单一写入者；实际包和独立验证通过，未部署服务器。
 
@@ -63,13 +71,13 @@
 
 2026-10-12 r4 共同检查点：[恢复计划Phase 4/5](plan-runtime-upgrade-recovery.md)由当前主控唯一维护NSIS、core.dispose、managed-entry和Supervisor/Main；补恢复步骤自足性、无pending免调用、最终目录退出核验及历史记录下空闲管理进程退出。直属Main/Host私有生命周期v1绑定实例与generation；H1、Device、binding和业务结果语义不变，UAC恢复保持原DPAPI/HKCU归属。
 
-2026-10-12 升级退出检查点：[试用包Phase 5](plan-runtime-ui-boss-trial-bundle.md)当前主控唯一维护公共NSIS退出检查和只读诊断；X保留托盘常驻语义，不再允许安装器默认终止旧进程。旧运行marker恢复仍按原停止/未知事实边界，需要现场核验，不改Host/Device wire、许可或自动重放。
+2026-10-12 升级退出检查点：试用包 Phase 5（已完成，记录见[Runtime 架构设计 §7](../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)）当前主控唯一维护公共NSIS退出检查和只读诊断；X保留托盘常驻语义，不再允许安装器默认终止旧进程。旧运行marker恢复仍按原停止/未知事实边界，需要现场核验，不改Host/Device wire、许可或自动重放。
 
-2026-10-12 BOSS 冷启动增量检查点：[试用包计划Phase 4](plan-runtime-ui-boss-trial-bundle.md)登记当前主控唯一写入共享store入口选择及Runtime组合层；可选bootstrapKeys默认兼容，仅BOSS已验签manifest保留冷启动入口，不把doctor未登录当未安装。Device/H1 wire、binding、许可和版本保持。
+2026-10-12 BOSS 冷启动增量检查点：试用包 Phase 4（已完成，记录见[Runtime 架构设计 §7](../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)）登记当前主控唯一写入共享store入口选择及Runtime组合层；可选bootstrapKeys默认兼容，仅BOSS已验签manifest保留冷启动入口，不把doctor未登录当未安装。Device/H1 wire、binding、许可和版本保持。
 
-2026-10-12 共同检查点：[老用户试用组合包](plan-runtime-ui-boss-trial-bundle.md)由当前主控唯一写入公共 Electron main、自启适配/测试及打包白名单/NSIS钩子，复用既有 Host/BOSS。仅登录启动与正常管理 start；不改 wire/binding/许可/core，v2.0与候选0.3保持；未签名验收版独立home，不能冒充正式迁移。
+2026-10-12 共同检查点：老用户试用组合包（已完成，记录见[Runtime 架构设计 §7](../system/runtime-plugin-host-architecture-design.md#7-runtime-ui-与产品壳)）由当前主控唯一写入公共 Electron main、自启适配/测试及打包白名单/NSIS钩子，复用既有 Host/BOSS。仅登录启动与正常管理 start；不改 wire/binding/许可/core，v2.0与候选0.3保持；未签名验收版独立home，不能冒充正式迁移。
 
-2026-10-11 MCP 大结果回传检查点：唯一写入者为 [BOSS/Runtime 修复会话](desktop-automation/plan-boss-card-coordinate-precision.md)，仅修改共享 core `src/legacy/providerManager.ts` 及 Runtime 传输测试/fixture/helper。SDK 1.30.0 的 10MiB 默认接收预算由有限 128MiB 替代，受信内部选项仅可收紧到 1–128MiB；增加脱敏超限诊断，超限关闭与 unknown 禁重放不变。旧构造调用兼容；不改 Device/管理 wire、binding、许可、公共壳、依赖或 H4 新产物协议。契约 v2.0 / wire 候选0.3不变；进度与验证以链接计划 Phase 5 为唯一来源。
+2026-10-11 MCP 大结果回传检查点：唯一写入者为 BOSS/Runtime 修复会话（已完成，记录见[BOSS 原生 CDP 设计 §10.7.1](../design/recruiting/boss-resume-assistant-native-cdp-design.md#1071-推荐列表续筛的-css-输入桥接2026-10-11)），仅修改共享 core `src/legacy/providerManager.ts` 及 Runtime 传输测试/fixture/helper。SDK 1.30.0 的 10MiB 默认接收预算由有限 128MiB 替代，受信内部选项仅可收紧到 1–128MiB；增加脱敏超限诊断，超限关闭与 unknown 禁重放不变。旧构造调用兼容；不改 Device/管理 wire、binding、许可、公共壳、依赖或 H4 新产物协议。契约 v2.0 / wire 候选0.3不变；进度与验证记录见该设计的开发完成记录。
 
 2026-10-11 共同检查点：BOSS 续筛业务契约 v1 见[续筛计划](desktop-automation/plan-boss-screening-continuation.md)。本任务主控独占 `clients/shared/local-tool-host-core/src/legacy/providers.ts`、`providerManager.ts` 的新工具注册、续筛能力前置门禁及对应测试；新增 `boss_resume_next`，原工具兼容，旧 Provider 明确拒绝新工具。不修改管理 wire、binding、许可、公共壳或本计划第二部分。
 
@@ -125,10 +133,12 @@ B2 保留设备私有契约视图、调用版本固定、资源/取消/unknown/�
 | 检查点 | 主导/唯一写入范围 | 当前状态 |
 |---|---|---|
 | H1管理port/wire | Runtime：contracts/runtime-host/v1、core管理producer；Desktop消费验证 | 候选0.3真实两端已验证，未共同登记冻结 |
+| [H1/H3 本机执行详情](../system/runner-desktop-runtime-integration-contract.md#83-runtime-本机执行详情实施约定2026-11-29) | Runtime Host 写入只读摘要，Main 持有首次配对偏好和切换准入 | 已实现并独立验证，见[客户端计划](plan-runtime-console-updates.md#phase-1-服务器持久化和执行详情) |
 | H2设备/workspace/许可 | Desktop主导服务端与共享输入；Runtime消费核验adapter | 未冻结，不自行补协议 |
 | H3公共壳/实例监管 | Desktop：main/preload、选择/监管、package/lock、Node/产品构建和全局入口 | 首期隔离Runtime产品已交付，人工项待验收 |
 | H4插件描述/结果/资源 | Runtime主导，与Device/Runner/Desktop共同验证 | 描述/输出格式已交付；新登记、资源及产物链未完成 |
 | Runtime实现 | core、Host/CLI/bootstrap、三包构建与必要CLI路径、runtime feature | 本批已提交；不由Desktop重建第二套core |
+| [契约 2.25](../system/runner-desktop-runtime-integration-contract.md) Runtime 桌面实时画面 | Runtime开发角色：contracts/runtime-host/v1（升wire候选版本）、core、agent-tool-runtime、agent-desktop/electron的采集窗口与私有IPC、runtime feature；服务端与网页由同一计划的对应开发角色写入 | 编码前约定，未实施；唯一进度见[实时画面计划](plan-runtime-screen-stream.md) |
 
 ## 7. 当前接口与依赖
 
@@ -230,7 +240,7 @@ Phase9连接恢复审计及源码补漏以[恢复计划的状态矩阵](plan-run
 主控唯一修改Runtime页面/Controller及测试、Desktop版本元数据和交付说明；H1/H3/Device及恢复事务语义不变。不支持插件时不误查询、不假刷新，恢复步骤首屏可见且不受检查忙碌禁用；详见[恢复计划Phase11](plan-runtime-upgrade-recovery.md#phase11-实施前共同检查点2026-10-13)。独立真实包故障/恢复交互与审查待完成。
 
 
-2026-10-20恢复纠正（优先于上方历史Phase10完成记录）：按[共同契约2.5](../system/runner-desktop-runtime-integration-contract.md)保留独立纯读，并新增显式停止本Runtime受管旧工具进程的路径，覆盖存量无generation且回执永久丢失的BOSS调用；不重放原业务、不要求Windows重启。独立120项及宽窄UI通过，CR无阻断；唯一进度见[BOSS恢复计划](../plans/plan-boss-resume-next-recovery-fix.md)，未部署。
+2026-10-20恢复纠正（优先于上方历史Phase10完成记录）：按[共同契约2.5](../system/runner-desktop-runtime-integration-contract.md)保留独立纯读，并新增显式停止本Runtime受管旧工具进程的路径，覆盖存量无generation且回执永久丢失的BOSS调用；不重放原业务、不要求Windows重启。独立120项及宽窄UI通过，CR无阻断；完成记录见[Runner 增量设计 §5.6](../system/agent-application-architecture-design.md#56-本地调用对账与同会话结束等待2026-10-20增量)（原 BOSS 恢复计划已清理），未部署。
 
 ## 12. 安装升级简化实施计划（2026-10-30）
 
@@ -434,7 +444,7 @@ Runtime沿原已安装客户端完成替换配对，旧设备revoked/unselected�
 
 **优先级：P1，用户明确要求补齐的必做项；2026-11-02已按第15节实施通用查看导出与Main留存，专用跨层取证及实包仍未完成。** 纳入后续 Runtime 稳定性迭代，具体版本/日期待排，不能因临时脚本已经交付而关闭本项。若延期，必须保留顶部D1～D3待开发状态与未交付原因，不能静默降为可选优化。
 
-设计唯一来源：[Runtime架构第14节](../system/runtime-plugin-host-architecture-design.md#14-客户端内置诊断留存与一键导出2026-10-31待开发)。事故输入：[BOSS隐藏窗口复盘](../incidents/boss-agent2-widget-stuck-hidden-20261030.md)。[临时取证附件](plan-boss-widget-incident-evidence-collection.md)只服务当前事故，不是永久客户端架构。
+设计唯一来源：[Runtime架构第14节](../system/runtime-plugin-host-architecture-design.md#14-客户端内置诊断留存与一键导出2026-10-31待开发)。事故输入：[BOSS隐藏窗口复盘](../incidents/boss-agent2-widget-stuck-hidden-20261030.md)。临时取证附件（已交付，记录见[BOSS 隐藏窗口复盘 §14](../incidents/boss-agent2-widget-stuck-hidden-20261030.md#14-客户机只读取证附件2026-10-31)）只服务当前事故，不是永久客户端架构。
 
 ### 14.1 交付目标与实施顺序
 
@@ -599,3 +609,65 @@ D1和D2形成同一交付闭环：既不能只有按钮没有故障关联字段�
 - 完整交付位于 `%LOCALAPPDATA%/AidWorkBuild/deliveries/AID-Work-Runtime-0.0.37-20261102-140649/`。原脚本ZIP保留原样、无追加重封：同级 `.zip` 为127197656字节，SHA256 `5694233929bb525ba1edf9093f4d4b95af1cbe912a1a909d960a30dc9ce416dd`；6份文件与目录逐项字节、SHA表及旁摘要复核通过。独立实际包报告在 `%TEMP%/aid-runtime037-independent-9uculmnk/`，不为了附报告另造第二套交付ZIP。
 - 新EXE已复制到 `C:/Users/PC/Downloads/AID-Work-Installers-20261102-111012/`；原036核对SHA `652984f2cd29a1df91bf336fdee6e411b11f9fc9990fdbc7e143272b2f421aa2` 后移至该目录的previous-runtime-0.0.36。两个原插件摘要保持，顶层三份安装文件SHA256SUMS已更新；原033/034/035备份不动。当前Runtime四PID及UTC启动时间核对未变，没有安装覆盖、重配对、部署或恢复监听。
 - 验收边界：独立测试和实际包CR通过，真实NSIS安装升级与企微/BOSS业务未执行。仅替换下载文件；用户需要运行新安装器后才会看到037布局。最终交付报告留在上述Temp证据目录。
+
+## 16. 连接与旧执行恢复整改计划（2026-11-10）
+
+[方案](../system/runtime-plugin-host-architecture-design.md#16-连接与旧执行恢复整改2026-11-10) · [0.0.37 复现证据](../incidents/guoteng-runtime-disconnect-20261110.md)。异常退出后的启动恢复已于 2026-11-11 合入 `master`。待配对事务与原身份启动解耦、Windows 真机验收仍待完成。11 月 5 日和 9 日的初次失败缺少 Host 回执，故障原因留待真机对照确认。
+
+| 阶段 | 实施范围 | 放行依据 |
+| --- | --- | --- |
+| 恢复 1 | [Runtime 异常退出后的启动恢复](plan-runtime-abnormal-exit-recovery.md) | 已实现。按进程退出证据确认停稳后，以原配对恢复接单。瞬时查询或解密失败按 10 秒复查，确定性损坏按失效记录归档。显式停止或退出会取消本轮自启。 |
+| 恢复 2 | 保留已提交身份和活动目录，调整待配对事务优先级、明确失败分类和协议 3 幂等续接。 | 有效 HTTPS 身份与旧 HTTP `requested` 并存时，旧事务不接管启动。用户主动注册收到 301 后停止自动重试，等待重新发起。服务端已提交但响应丢失时，有界核对取回同一设备。显式新地址可明确受理或返回忙态，不静默续用旧目标。配对成功后 Host 启动失败独立处理。 |
+| 恢复 3 | 用实际安装包复测国腾组合路径，覆盖旧包升级、覆盖安装、`/Clean`、混合本地记录及回退。 | 原身份恢复场景保持同一设备 ID 和有效凭据，连续至少三个正常心跳且成功领取一次隔离测试任务。无新配对请求、无重复任务或撤销。已有未 ACK 结果按原身份补传。临时网络失败仍自动恢复。界面及诊断区分连接可达与执行可用，报告无凭据。 |
+
+### 16.1 真实 Windows 验证与放行条件
+
+恢复 1 的代码已完成，Windows 真机验收仍按 [Runtime 异常退出恢复开发计划](plan-runtime-abnormal-exit-recovery.md) 执行。
+
+- **分辨失败阶段。** 基线保留 `describe` 返回错误、`describe` 成功但状态待核对、已开始 start 后失败、仅诊断心跳四条对照。实际包必须能区分，模拟挂起或换 GUID 只计分支验证。若 0.0.37 真机复现出额外握手故障，先保存回执并定位，单独评估是否纳入本轮。
+- **诊断包独立验收。** 给验证者实际包的一键导出，要求仅凭该 ZIP 区分握手失败、旧执行待核对、正常循环断网重试、待配对 301，以及诊断单次心跳。再用「活动目录为空，原身份日志在上一个目录」重测，确认仍能看到对应来源的时间线，或明确看到缺失及截断。国腾场景应能通过一个 ZIP 识别运行标记、停稳判断及相关电源事件，无需额外 PowerShell。验证原始 stderr、凭据、配对码和业务内容均不会随包导出。
+- **兼容与回退。** 编码前按共同契约登记 native 本地输出和 DPAPI 记录的生产者、消费方、版本及回退路径。未验证旧版读取新记录时，不把覆盖旧包当成安全回退。回退不得删除执行标记、回执或凭据。已交付 Runtime/BOSS 旧组合继续通过现有 Device API 工作。
+
+两处修复分别验证，停稳修复可独立验收。按项目高风险流程执行开发、独立测试和只读 CodeReview。真机安装仅使用隔离设备或已明确授权的客户机，发布与部署另行授权。
+
+## 17. 已配对 Runtime 启动性能（2026-11-27）
+
+依据[现场记录](../incidents/runtime-paired-startup-delay-20261127.md)和[设计 §13.4](../system/runtime-plugin-host-architecture-design.md#134-能力列表与错误恢复)。Windows 验收版 1.4.0 四插件真实连接基线使用安装成品的受管 Host，沿正常管理 IPC 排空后启动。较快样本的两轮检查分别用时 7.079 和 6.587 秒，首次在线 15.656 秒。慢样本的两轮检查分别用时 62.930 和 9.352 秒，首次在线 77.149 秒。慢样本首轮已安装文件核对分别为 BOSS 27.545 秒（3,741 个文件）、浏览器 24.533 秒（3,641 个）、企业微信 2.812 秒（4,641 个）和微信 1.630 秒（3,556 个）。四个归档验签解包合计 2.539 秒，第二轮现场文件核对合计 2.257 秒。这个慢样本定位了当前可复现的长尾阶段，先前 90 秒的截图启动属于另一轮。
+
+- 在本地日志保留每个插件的归档读入、验签或摘要复验、现场文件、version、doctor 耗时以及首次成功心跳。
+- 同一 Host 复用当前已验证安装的签名与版本证明，省去再次解包和 version。执行前有意保留对最新归档与全部现场文件的实际字节复验，并重跑 doctor。
+- 覆盖无变更启动、相同大小和时间戳的内容变化、归档损坏、导入替换、启动前延迟和原有恢复链路，再用原设备配对测量真实 agent2 首次连接。保持开发分支独立，客户端验收单独记录。
+
+完成记录：`8a20ebef4`。Core 自测 136 项，Host 自测 404 项，原先跳过的可选真实 BOSS MCP 长路径用例用已安装实包补测通过。独立验证 Core 27 项、Host 45 项，编译和导入通过。主控评审通过，验收安装包资源核验和打包测试通过。1.5.0 已在本机保留原配对和四个插件完成升级。首次打开到 agent2 心跳 105.971 秒，普通重开 13.880 秒。慢样本首轮内容核对 92.496 秒，两次都复用了签名和版本检查结果。实测完整分项与测量口径见[故障记录](../incidents/runtime-paired-startup-delay-20261127.md#runtime-150-实装验收)。
+
+## 18. 启动连接与首次使用检查（2026-11-27）
+
+1.5.0 复用签名和版本检查仍保留首轮全文件读取。本轮在初始化仅验证现有 inventory、归档签名 envelope 与现场 manifest，使用签名元数据进行心跳和领取。原机器四个现装插件的元数据只读检查合计 57 毫秒。1.6.0 首次实际调用前完整验包、核对全部现场文件、运行 version 和 doctor，再允许 Provider 执行。异步文件检查按插件单飞，无全局文件检查队列。写许可、桌面锁和写入 journal 保持原边界。
+
+- 验证连续心跳期间插件业务进程和逐文件复验均未运行。受管企业微信的能力由签名工具 schema 推导，旧直配保留能力探测。
+- 验证首验、同会话同插件并发复用、停止后实际使用重新核验、插件隔离、损坏后心跳及补报清单撤回、换包或启用重新核验、旧库存和旧服务端。经真实设备首次成功心跳和用户授权只读工具验证。
+- Core 与 Runtime Host 唯一实现写入者为本轮开发角色。独立 Windows 原生测试和只读评审完成后，由主控组织部署本地验收版。协议、持久库存、权限与服务端版本无需迁移。
+
+开发自测使用 Windows 原生 `npm.cmd run build:main`，Core 和 Host 各运行 `node.exe scripts/run-tests.mjs`，分别通过 138 项和 407 项。Host 跳过了需额外提供真实 BOSS CLI 的长 Unicode 路径用例。Host 定向 24 项覆盖连续心跳、签名企微工具能力、单插件失败隔离、调度清单撤回及写动作确定未执行。独立 Windows Core 38 项、Host 41 项通过，主控用本机已安装的签名 BOSS 插件补测了长 Unicode 路径。真实 Ed25519 临时包独测确认首次成功心跳前未读入插件可执行文件，损坏插件未启动 MCP、回执 effect=none，后续心跳只撤回该插件。主控源码评审通过。
+
+普通重开启用恢复的实现由 Electron Main 开发角色唯一写入。沿用当前用户、产品和 Runtime home 绑定的本地意向格式及原 H1 `start`，保持升级记录、显式停止、卸载和中断恢复语义。验证正常退出后重新打开恢复连接、停止后重新打开保持停止、升级与卸载，以及未完成收尾时不会留下新的正常退出恢复意向。
+
+阶段验收（1.6.0，f60398fa）。Windows 验收版原配对及四份插件库存完整保留。打开时四插件签名元数据检查合计 207 毫秒。进入已停止的执行节点后，手动点启动到 agent2 成功心跳 1.317 秒。连接中心第一次调用微信只核验微信 0.1.6 的归档和 3,556 个现场文件，五个核验阶段合计 29.021 秒。接单到收到 agent2 确认 61.235 秒。演示群生成最近七天摘要，含 15 条可核实的文字，页面标为部分完成。另三个插件未触发全量核验。普通重开的恢复行为由后续 1.6.1 验收。
+
+最终验收（1.6.1，58aa2407）。Windows 原生 TypeScript 检查通过，桌面启动、退出和升级相关 38 项原生测试与 5 项编译后 Main 事件编排补测通过。普通托盘退出后的自动恢复由该编排测试覆盖。Runtime 成品 3,816 个资源文件校验、8 项交付测试及 20 项打包测试通过，ZIP 与安装器 SHA-256 复核通过。真机在保留原 agent2 配对和四个现装插件的条件下，从升级后打开客户端到首个成功心跳 **3.405 秒**，未手动启动，插件元数据阶段合计 207 毫秒。首用微信的归档读取 7 毫秒、完整验签 404 毫秒、3,556 个文件比对 23.594 秒、version 110 毫秒、doctor 2.390 秒，合计 **26.505 秒**。从接单到 agent2 确认 **55.795 秒**。最近七天的演示群摘要使用 21 条核实文字，页面标为部分读取，实际覆盖区间无法确认。其余三个插件没有进入首验。
+
+1.6.1 真机补测。两个插件尚未完整检查时，agent2 仍能派发企业微信会话目录和 Agent 会话的浏览器只读工具分组诊断。企业微信完整首验 31.146 秒，接单至 agent2 确认 36.519 秒，页面返回本地会话目录。浏览器完整首验 26.276 秒，接单至确认 28.407 秒，Agent 收到工具成功结果。Runtime 页面优先显示 Host 提供的具体说明，避免把待检查同时标为「未就绪」。页面回归覆盖待检查、实际失败说明、已就绪和老 Host 无说明的情况。
+
+### 18.1 首次在线后的后台插件检查
+
+成功心跳后按启用插件逐个检查，共用实际首用的单插件校验。已领取任务沿用原派发顺序，可以提升正在检查的插件为必须完成，另一插件可独立开始校验。停止取消纯后台扫描并等待收尾，随后才进入维护或启动下一轮。Runtime Host 和共享 Core 由本轮开发角色唯一实现；协议、插件库存与维护验证保持已有版本。
+
+验证成功心跳先发生、后续心跳与不同插件实际任务持续推进、同一插件未重复完整检查、损坏隔离、正常未就绪诊断，以及停止到再次开始期间检查结果分离。
+
+Windows 原生 `npm.cmd run build:main` 通过。Core 和 Host 各运行 `node.exe scripts/run-tests.mjs`，分别通过 140 和 407 项。Host 跳过需额外提供真实 BOSS CLI 的长 Unicode 路径用例。Host 定向 24 项通过，真实 Host 与本地模拟服务验证首次成功心跳触发、原有早到派发、并行心跳和任务、停止与重启。签名包验证另覆盖慢文件读取、后台和首用复用、取消期间已领取任务继续及损坏隔离。
+
+独立验证通过 Windows Core 40 项、Host 41 项，两端类型检查和编译产物导入通过。另用两个临时 Ed25519 签名包、实际 Host 和本地模拟服务联调。首次成功心跳响应交付前两个插件的现场执行文件均未读取。企微后台读取悬停约 5 秒时完成了第二个心跳，另一个插件独立检查后正常回执，两个插件各执行一次完整检查。企微未登录仍保留签名声明，后台未启动业务 MCP。停止后清除当轮结果。主控代码评审通过，现装 1.6.1 未用于验证本阶段改动。
+
+实装验收（1.7.0，b082b29c5）。Windows 本机正常升级后，既有 agent2 配对配置、设备凭证、四个插件库存文件的摘要一致。首次打开 3.240 秒收到 agent2 成功心跳，BOSS、浏览器、企微分别在打开后 32.810、58.626、88.490 秒完成后台诊断，微信在 111.000 秒完成。通过 Windows 应用入口重开实测 2.163 秒上线，三者分别在 3.787、5.417、7.724 秒完成，微信在 11.114 秒完成。两轮均没有领取业务调用，日志标记为 background。
+
+界面在检查期间显示「等待检查插件」。两轮浏览器均已就绪。BOSS 检出本机调试 Chrome 未运行。企微进程运行中，但插件诊断未通过交互会话判定。真机 Windows 会话为 Console，给独立只读诊断进程提供规范的 SESSIONNAME=Console 时企微检查通过。运行中的 Runtime 未调整环境，企微卡片仍显示「桌面运行条件未满足」。

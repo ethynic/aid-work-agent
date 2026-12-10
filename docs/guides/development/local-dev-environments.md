@@ -77,6 +77,30 @@ Redis 应返回 `PONG`，PostgreSQL 应开始接受连接。沿用旧数据网�
 
 在当前工作区的 API 容器中调试命令行聊天时，进容器执行 `CLI_MODE=true python -m src.main`。
 
+#### 本地时区
+
+本地 Compose 将 API 和 Runner 的进程时区与 PostgreSQL 连接时区都设为 `Asia/Shanghai`。使用本地数据覆盖文件时，PostgreSQL 服务也采用相同的默认时区，复用已有数据卷时仍生效。沿用外部本地数据库时，应用通过 `PGTZ` 为每条新连接指定时区。这样 Python 的本地时间与 PostgreSQL 写入 `TIMESTAMP` 列的时间一致，刚收到心跳的设备可以正确显示在线。
+
+已有容器需要在本地任务结束后，沿用原项目和原 Compose 文件组执行本节的 `up -d --no-build --wait`。Compose 会重新创建配置已变化的服务，复用原数据库卷。`restart` 不会读取新配置。旧的无时区时间戳保留原值，Runtime 下次上报会刷新设备时间。自定义本地覆盖文件应去掉单独设置 `TZ`、`PGTZ` 或 PostgreSQL `timezone` 的旧配置。
+
+核对时从配套 API 容器走应用连接池。以下命令按实际环境替换 Compose 文件组。预期数据库会话为 `Asia/Shanghai`，两个本地时间相差不到 2 秒。
+
+```bash
+docker compose -f docker-compose.local.yml -f docker-compose.local-data.yml exec -T aid-agent-api python - <<'PY'
+from datetime import datetime
+from src.db.database import get_db_connection, init_postgres_pool
+
+init_postgres_pool(1, 1)
+with get_db_connection() as conn:
+    cur = conn.cursor()
+    cur.execute("SELECT current_setting('TimeZone') AS zone, LOCALTIMESTAMP AS local_time")
+    row = cur.fetchone()
+    difference = abs((datetime.now() - row['local_time']).total_seconds())
+    print(f"PostgreSQL session={row['zone']}, difference={difference:.3f}s")
+    assert row['zone'] == 'Asia/Shanghai' and difference < 2
+PY
+```
+
 ## 3. 在容器内自测
 
 **后端。** 从当前仓库根运行，替换示例测试路径。命令复用已有镜像并直接挂载当前源码。普通单测无需启动 API、PostgreSQL 或 Redis，也无需宿主机安装 Python。
@@ -85,11 +109,11 @@ Redis 应返回 `PONG`，PostgreSQL 应开始接受连接。沿用旧数据网�
 docker compose -f docker-compose.dev-tools.yml run --rm python tests/unit/test_models.py -p no:cacheprovider -q
 ```
 
-已有 API 容器挂载当前工作区时，也可以沿用 `bash scripts/dev_test.sh`。浏览器用例按该 [测试脚本](../../../scripts/dev_test.sh) 使用 Redis helper。测试或检查指向其他工作区的结果不得用于当前改动。
+已有 API 容器挂载当前工作区时，也可以沿用 `bash scripts/dev_test.sh`。测试或检查指向其他工作区的结果不得用于当前改动。
 
 可将示例路径换成测试文件、子目录或具体测试节点，用 `-k` 选择用例。默认排除 `e2e` 和 `real_browser`。显式传入 `-m` 会替换默认筛选，需要保留的排除条件应写进表达式，例如 `-m 'tools and not e2e and not real_browser'`。
 
-需要实际浏览器与 Redis helper 时，确认默认名为 `aid-agent-api` 的本地 API 容器正在运行并挂载当前工作区。在能调用该 Docker 引擎的 Bash 中运行 `bash scripts/dev_test.sh -m 'not e2e and real_browser' -p no:cacheprovider -q`。脚本使用该终端的 `python` 核对测试入口，实际测试在容器内运行。
+需要运行标记为 `real_browser` 的用例时，确认默认名为 `aid-agent-api` 的本地 API 容器正在运行并挂载当前工作区。在能调用该 Docker 引擎的 Bash 中运行 `bash scripts/dev_test.sh -m 'not e2e and real_browser' -p no:cacheprovider -q`。脚本使用该终端的 `python` 核对测试入口，实际测试在容器内运行。
 
 **PostgreSQL。** 本地 API 和 Runner 默认连本地业务库。联调已有业务流程时，可以查询本地业务数据，也可以写入本轮专用记录。先核对实际目标是本机容器和预期数据库。有事务的测试可回滚，需要提交的联调记录按确切 ID 及时清理。[测试规范](../../../.claude/rules/testing.md#数据库安全入口)
 
@@ -104,6 +128,12 @@ docker compose -f docker-compose.test-db.yml run --rm sql tests/integration/agen
 ```
 
 首次自动启动专用 PG，之后复用同一个容器。每轮 pytest 连接自己的 `aid_test_*` 库并在结束时清理。测试入口直接使用当前工作区和已有的 `aid-agent-api:latest` 镜像，连接配置已在 Compose 中提供。纯 SQL 路径禁用 Redis，避免等待本地业务 Redis。可用 `docker compose -f docker-compose.test-db.yml ps` 查看状态，用 `docker compose -f docker-compose.test-db.yml up -d --wait postgres` 提前启动。手工验证 SQL 时可在专用 PG 内用 `docker compose -f docker-compose.test-db.yml exec postgres psql -U postgres -d postgres`，按需创建并清理本轮临时库。
+
+导入整个应用（`from src.main import app`）的集成测试在工作区没有 `.env` 时加 `-e QWEN_API_KEYS=local-dev-placeholder`，满足视频供应商的导入配置检查。隔离库脚本将每轮临时库的会话时区设为 `Asia/Shanghai`，测试进程沿用镜像的同一时区，以便比较配对码等不带时区的时间戳。非交互执行时加 `-T`。
+
+```bash
+docker compose -f docker-compose.test-db.yml run --rm -T -e QWEN_API_KEYS=local-dev-placeholder sql tests/integration/test_local_tools_api.py -p no:cacheprovider -q
+```
 
 已有自定义专用测试 PG 时，可通过环境变量 `DATABASE_URL` 显式提供管理连接，再运行 `bash scripts/dev_test.sh --isolated-db <相关测试>`。管理库名为 `postgres`，连接地址须在测试进程的网络命名空间内通过 loopback 访问。日常 SQL 验证直接使用上面的 Compose 入口。
 
@@ -128,7 +158,41 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 ## 4. 指定工作区验证
 
-先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。
+先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。在 Windows 侧创建的 worktree，其 `.git` 文件指向 Windows 路径，WSL 内的 git 无法识别（报 `not a git repository`）。这类工作区在 WSL 里只跑 Docker 和测试，git 操作回到 Windows 终端执行。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。
+
+### 数据分析工具的 PostgreSQL / MySQL 联测
+
+在目标工作区使用第 3 节的专用 PG。PostgreSQL 用例自动建样例。MySQL 8.4 用例额外读取一个隔离的只读库。在 WSL 或 Linux 终端运行以下命令，MySQL 与专用 PG 共用无外网的网络命名空间，数据存于临时内存卷。
+
+```bash
+docker compose -f docker-compose.test-db.yml up -d --wait postgres
+pg_container=$(docker compose -f docker-compose.test-db.yml ps -q postgres)
+docker run --rm -d --name aid-relational-mysql-validation \
+  --network "container:$pg_container" --tmpfs /var/lib/mysql:rw,size=768m \
+  -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4 \
+  --bind-address=127.0.0.1 --mysqlx=0 --skip-name-resolve --innodb-buffer-pool-size=64M
+until docker exec aid-relational-mysql-validation mysqladmin --protocol=tcp -h 127.0.0.1 ping --silent; do sleep 1; done
+docker exec -i aid-relational-mysql-validation mysql <<'SQL'
+CREATE DATABASE aid_relational_test CHARACTER SET utf8mb4;
+CREATE USER 'aid_rel_reader'@'127.0.0.1';
+GRANT SELECT ON aid_relational_test.* TO 'aid_rel_reader'@'127.0.0.1';
+USE aid_relational_test;
+CREATE TABLE `Regional Orders` (region VARCHAR(32), booked DATE, amount DECIMAL(12,2));
+INSERT INTO `Regional Orders` VALUES
+ ('north','2026-11-01',12.50),('north','2026-11-02',7.50),('south','2026-11-01',3.25);
+CREATE TABLE regional_orders LIKE `Regional Orders`;
+INSERT INTO regional_orders SELECT region, booked, IF(region='south',13.25,amount) FROM `Regional Orders`;
+CREATE TABLE limit_exact (n INT);
+CREATE TABLE limit_over (n INT);
+SET SESSION cte_max_recursion_depth = 12000;
+INSERT INTO limit_over WITH RECURSIVE seq AS
+ (SELECT 1 AS n UNION ALL SELECT n+1 FROM seq WHERE n < 10001) SELECT n FROM seq;
+INSERT INTO limit_exact SELECT n FROM limit_over WHERE n <= 10000;
+SQL
+docker compose -f docker-compose.test-db.yml run --rm -T -e AID_TEST_RELATIONAL_MYSQL=1 \
+  sql tests/integration/test_data_analysis_relational.py -p no:cacheprovider -q
+docker stop aid-relational-mysql-validation
+```
 
 ### 只跑自测
 

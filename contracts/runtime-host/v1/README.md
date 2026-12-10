@@ -1,6 +1,6 @@
 # Runtime Host v1：schema 与 fixture
 
-状态：候选交付0.3（2026-10-09），补齐插件列表水位与实际版本展示；**未共同冻结、未接入生产**。架构基线为[共同契约v2.0](../../../docs/system/runner-desktop-runtime-integration-contract.md)。Desktop对候选0.1/0.2的历史审阅不替代本批重新消费验证。
+状态：候选交付0.4（2026-11-28），按[共同契约 2.25](../../../docs/system/runner-desktop-runtime-integration-contract.md)加入桌面实时画面的管理面：host-state 可选 `screen`、管理方法 `screen.stop`；**未共同冻结、未接入生产**。架构基线为[共同契约v2.0](../../../docs/system/runner-desktop-runtime-integration-contract.md)。Desktop对候选0.1/0.2的历史审阅不替代本批重新消费验证。
 
 本批只覆盖管理、插件描述/清单与工具输出内容。H2设备binding、workspace grant、claim/permit与长占用wire仍由既定工作流交付，不替代已有Device API结果/ACK。`.schema.json`是格式来源，无新生产依赖、类型生成框架或第二套任务Agent loop。
 
@@ -8,7 +8,17 @@
 
 2026-10-09用户限定当前第一部分仅Runtime UI＋我们自己的CLI插件安装管理。首期plugins.import实现只接纳支持的第一方离线包；第三方skill返回明确不支持，不执行安装/依赖构建/源码上传。skill的documents/entries/code_map、手册优先AI流程和fixture仍保留，作为第二部分契约，暂不开发。保留这些格式不等于首期可安装skill，UI不显示可用的第三方导入入口。
 
-范围和验收以[Runtime计划](../../../docs/plans/plan-runtime-plugin-host.md#第一部分runtime-ui与第一方cli插件)为准；0.3不开放新的业务能力或第三方安装。
+范围和验收以[Runtime计划](../../../docs/plans/plan-runtime-plugin-host.md#第一部分runtime-ui与第一方cli插件)为准；0.3/0.4不开放新的业务能力或第三方安装。
+
+## 候选0.3迁移到0.4
+
+加性变更（[共同契约 2.25](../../../docs/system/runner-desktop-runtime-integration-contract.md)）：
+
+- host-state 新增可选 `screen`（`{session_id, state: connecting|streaming|locked|renewing, degraded, started_at, seconds_since_renewal}`），只在有画面会话时出现；字段名沿用 host-state 的 snake_case。
+- 管理方法新增 `screen.stop`，params 为 `request_key + session_id`，与其他变更方法共用 request_key 幂等；返回 operation，operation 名为 `screen.stop`。
+- 信令 `status` 的 `state` 取值扩展属 Device API/画面协议（设计 5.4），不在本目录登记。
+
+旧消费端（候选0.3的严格键集合解码）遇到带 `screen` 的新 host-state 会解码失败并持续重试刷新，状态停留在最后一份好的快照；已用冻结副本测试固定该行为。旧消费端不会发出 `screen.stop`，管理方法枚举扩展对它无影响。0.3未冻结未上线，0.4在同目录替代它；api_major/schema_version仍为1，架构契约仍v2.0。
 
 ## 候选0.2迁移到0.3
 
@@ -30,6 +40,7 @@ Host/plugin可见状态变化共用Host revision，每次提交增加水位；de
 |---|---|
 | [management-request](schemas/management-request.schema.json) / [management-response](schemas/management-response.schema.json) | 管理请求、固定回复与管理operation |
 | [host-state](schemas/host-state.schema.json) / [host-event](schemas/host-event.schema.json) | 实例状态与刷新通知 |
+| [desktop-occupancy](schemas/desktop-occupancy.schema.json) | 直属 Host 至 Runtime Main 的 H3 桌面锁占用通知 |
 | [plugin-contract](schemas/plugin-contract.schema.json) | 原始手册/skill入口/代码地图，或MCP工具描述 |
 | [plugin-inventory](schemas/plugin-inventory.schema.json) | 安装、版本、启用与就绪清单 |
 | [tool-output](schemas/tool-output.schema.json) | 执行结果内容、效果、完整性及产物引用 |
@@ -50,11 +61,15 @@ AskForm/AnswerItem/errors DTO 按[结构化提问交互设计](../../../docs/sys
 
 Runtime 客户端可选 H3 bridge3 增加 `diagnoseConnection / reconfigureConnection`，采用 [connection-recovery schema](schemas/connection-recovery.schema.json)。这不是 H1 方法或状态扩展；Desktop 普通产品不暴露该端口。Main 是恢复事务唯一写入者，直属 Host 私有 IPC v1 校验固定 action、当前 instance、request id 与 generation；renderer 不提供 home、可执行文件、凭据、归档路径或旧请求键。
 
+私有 `pairing_ready` 动作等候已经受理的本机管理操作，确认原 Host 停稳后才允许 Main 发起可能撤销旧身份的协议 3 配对。检查只读本机，不接触原服务器或停止当前执行。Main 配对期间在发送点拦截其他变更，H1 `getState` 保持原结构。
+
 `service_verified` 仅表示固定配置中的凭据收到真实服务器心跳响应，检查 POST heartbeat `{}`，不领取任务、不改能力。现有心跳不返回设备编号，不能据此校对编号与 token 的远端归属。`can_preserve` 指当前原配置与凭据可保留；新配对编号以配对响应为准。原身份修复仅归档管理控制文件，业务历史保持生效；新设备恢复先证明资源停止、实际退出 Host 并取得同 home OS lease，再原子归档旧 home。恢复中断由 CurrentUser 保护事务续办，不自动重新消费配对码；无法确认资源时登记绑定 boot/session 的重启核验，不能假造业务 ACK。
 
 请求固定`request_id / method / params`。request_id关联当前连接回复；变更操作另带request_key，Host持久查回同一operation，同键不同意图拒绝。传输重发可换request_id，但沿用request_key，不重复安装或执行依赖。查询不带request_key。
 
 方法：`describe / getState / start / stop / pair / plugins.list / plugins.import / plugins.enable / plugins.disable / plugins.uninstall / operations.get`。变更返回operation，客户端查询状态。无invokeTool、spawn、任意shell或通用文件读取；grants方法等待H2类型。
+
+独立 Runtime Host 通过 `describe.features` 中的 `execution_summary_v1` 提供只读方法 `execution.summary`。请求参数为空，响应遵循[执行摘要 schema](schemas/execution-summary.schema.json)并复用当前实例、修订和 `state_changed` 通知。未提供该能力时客户端继续消费原 `getState`。在途与最近结束项只提供本机工具名等摘要，已确认结果来自现有本机回执链。协议主版本保持 1。
 
 管理回复固定如下字段：
 

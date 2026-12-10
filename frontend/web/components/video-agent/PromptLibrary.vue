@@ -4,7 +4,7 @@
        留用 Tab 行有「升级为模版」按钮（仅租户管理员可见） -->
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="提示词库"
+      :title="$t('videoAgent.title.prompt')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -60,17 +60,18 @@
                 {{ formatTime(row.created_at) }}
               </template>
               <template #actions="{ row }">
-                <BaseButton size="sm" intent="ghost" @click="handleViewDetail(row)">详情</BaseButton>
+                <BaseButton size="sm" intent="ghost" @click="handleViewDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
                 <BaseButton
                   v-if="currentTab === 'kept' && isTenantAdmin"
                   size="sm"
+                  :disabled="promoting"
                   @click="handlePromote(row)"
                 >
-                  升级为模版
+                  {{ $t('videoAgent.prompt.upgrade') }}
                 </BaseButton>
-                <BaseButton size="sm" intent="danger-ghost" @click="handleDelete(row)">删除</BaseButton>
+                <BaseButton size="sm" intent="danger-ghost" :disabled="deletingPrompt" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
               </template>
-              <template #empty>暂无提示词</template>
+              <template #empty>{{ $t('videoAgent.prompt.empty') }}</template>
             </BaseTable>
           </div>
 
@@ -85,24 +86,24 @@
     </main>
 
     <!-- 提示词详情弹框 -->
-    <BaseModal v-model="showDetailModal" title="提示词详情" size="lg">
+    <BaseModal v-model="showDetailModal" :title="$t('videoAgent.prompt.detailTitle')" size="lg">
       <div v-if="currentDetail" class="space-y-3 text-sm">
         <div>
-          <span class="text-muted">类别：</span>
+          <span class="text-muted">{{ $t('videoAgent.prompt.categoryLabel') }}</span>
           <BaseBadge :intent="promptBadgeIntent(currentDetail.category)">
             {{ promptCategoryLabel(currentDetail.category) }}
           </BaseBadge>
         </div>
         <div>
-          <div class="text-muted mb-1">业务层提示词</div>
+          <div class="text-muted mb-1">{{ $t('videoAgent.prompt.business') }}</div>
           <div class="p-2 rounded bg-gray-50 text-default">{{ currentDetail.business_prompt || '-' }}</div>
         </div>
         <div>
-          <div class="text-muted mb-1">工艺层提示词</div>
+          <div class="text-muted mb-1">{{ $t('videoAgent.prompt.craft') }}</div>
           <div class="p-2 rounded bg-gray-50 text-default whitespace-pre-wrap">{{ currentDetail.craft_prompt || '-' }}</div>
         </div>
         <div v-if="currentDetail.model_params">
-          <div class="text-muted mb-1">模型参数</div>
+          <div class="text-muted mb-1">{{ $t('videoAgent.prompt.modelParams') }}</div>
           <div class="p-2 rounded bg-gray-50 text-default">
             <div v-for="(v, k) in currentDetail.model_params" :key="k" class="text-xs">
               <span class="text-muted">{{ k }}:</span> {{ v }}
@@ -111,19 +112,19 @@
         </div>
         <div class="grid grid-cols-2 gap-3 text-xs">
           <div>
-            <span class="text-muted">行业标签：</span>
+            <span class="text-muted">{{ $t('videoAgent.prompt.industryTag') }}</span>
             <span class="text-default">{{ currentDetail.industry_tag || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">场景标签：</span>
+            <span class="text-muted">{{ $t('videoAgent.prompt.sceneTag') }}</span>
             <span class="text-default">{{ currentDetail.scene_tag || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">创建时间：</span>
+            <span class="text-muted">{{ $t('videoAgent.prompt.createdAt') }}</span>
             <span class="text-default">{{ formatTime(currentDetail.created_at) }}</span>
           </div>
           <div v-if="currentDetail.promoted_at">
-            <span class="text-muted">升级时间：</span>
+            <span class="text-muted">{{ $t('videoAgent.prompt.promotedAt') }}</span>
             <span class="text-default">{{ formatTime(currentDetail.promoted_at) }}</span>
           </div>
         </div>
@@ -135,6 +136,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -156,6 +158,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t, te, locale } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 
@@ -183,11 +186,11 @@ async function handleLogout() {
 }
 
 // Tab 切换
-const tabs = [
-  { key: 'kept' as PromptCategory, label: '留用' },
-  { key: 'blacklist' as PromptCategory, label: '黑名单' },
-  { key: 'template' as PromptCategory, label: '模版' },
-]
+const tabs = computed(() => [
+  { key: 'kept' as PromptCategory, label: t('videoAgent.category.kept') },
+  { key: 'blacklist' as PromptCategory, label: t('videoAgent.category.blacklist') },
+  { key: 'template' as PromptCategory, label: t('videoAgent.category.template') },
+])
 const currentTab = ref<PromptCategory>('kept')
 
 // 列表数据
@@ -204,7 +207,7 @@ const { currentPage, pageSize, seqNumber, refresh } = usePageContext(async () =>
     items.value = res.data.items
     total.value = res.data.total
   } else {
-    toast.error(res.error || '加载提示词列表失败')
+    toast.error(res.error || t('videoAgent.prompt.loadFailed'))
   }
 })
 
@@ -220,22 +223,23 @@ onMounted(() => {
 })
 
 const columns = computed(() => [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'business_prompt', label: '业务层提示词' },
-  { key: 'craft_prompt', label: '工艺层提示词' },
-  { key: 'scene_tag', label: '场景', width: '100px' },
-  { key: 'created_at', label: '创建时间', width: '160px' },
-  { key: 'actions', label: '操作', width: currentTab.value === 'kept' && isTenantAdmin.value ? '220px' : '160px' },
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'business_prompt', label: t('videoAgent.prompt.business') },
+  { key: 'craft_prompt', label: t('videoAgent.prompt.craft') },
+  { key: 'scene_tag', label: t('videoAgent.prompt.colScene'), width: '100px' },
+  { key: 'created_at', label: t('videoAgent.prompt.colCreatedAt'), width: '160px' },
+  { key: 'actions', label: t('common.table.actions'), width: currentTab.value === 'kept' && isTenantAdmin.value ? '220px' : '160px' },
 ])
 
-function formatTime(t?: string): string {
-  if (!t) return '-'
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
+function formatTime(ts?: string): string {
+  if (!ts) return '-'
+  return new Date(ts).toLocaleString(locale.value, { hour12: false })
 }
 
 function promptCategoryLabel(c?: PromptCategory): string {
   if (!c) return '-'
-  return { kept: '留用', blacklist: '黑名单', template: '模版' }[c] || c
+  const key = `videoAgent.category.${c}`
+  return te(key) ? t(key) : c
 }
 
 function promptBadgeIntent(c?: PromptCategory): 'success' | 'danger' | 'info' {
@@ -256,40 +260,52 @@ async function handleViewDetail(row: any) {
     if (res.success && res.data) {
       currentDetail.value = res.data
     } else {
-      toast.error(res.error || '加载详情失败')
+      toast.error(res.error || t('videoAgent.prompt.detailFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '加载详情失败')
+    toast.error(e.message || t('videoAgent.prompt.detailFailed'))
   }
 }
 
+// 防重复提交：升级与删除均为变更类 API，进行中禁止重复触发
+const promoting = ref(false)
+const deletingPrompt = ref(false)
+
 async function handlePromote(row: any) {
-  if (!confirm(`确定将此提示词升级为模版？`)) return
+  if (promoting.value) return
+  if (!confirm(t('videoAgent.prompt.promoteConfirm'))) return
+  promoting.value = true
   try {
     const res = await promotePrompt(row.id)
     if (res.success) {
-      toast.success('升级成功')
+      toast.success(t('videoAgent.prompt.promoteSuccess'))
       refresh()
     } else {
-      toast.error(res.error || '升级失败')
+      toast.error(res.error || t('videoAgent.prompt.promoteFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '升级失败')
+    toast.error(e.message || t('videoAgent.prompt.promoteFailed'))
+  } finally {
+    promoting.value = false
   }
 }
 
 async function handleDelete(row: any) {
-  if (!confirm(`确定删除此提示词？`)) return
+  if (deletingPrompt.value) return
+  if (!confirm(t('videoAgent.prompt.deleteConfirm'))) return
+  deletingPrompt.value = true
   try {
     const res = await deletePrompt(row.id)
     if (res.success) {
-      toast.success('删除成功')
+      toast.success(t('videoAgent.prompt.deleteSuccess'))
       refresh()
     } else {
-      toast.error(res.error || '删除失败')
+      toast.error(res.error || t('videoAgent.prompt.deleteFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('videoAgent.prompt.deleteFailed'))
+  } finally {
+    deletingPrompt.value = false
   }
 }
 </script>

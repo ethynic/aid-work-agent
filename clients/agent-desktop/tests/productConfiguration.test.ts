@@ -53,6 +53,19 @@ test('Runtime验收包固定独立身份与数据目录，执行路径只能来�
   } finally { clean(f.root) }
 })
 
+test('optional online trust uses the packaged Runtime profile, leaving old products usable', () => {
+  const f = fixture()
+  try {
+    const file = path.join(f.resourcesPath, 'config/runtime-release-public-key.json')
+    const rawPublicKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')
+    assert.equal(resolveProductConfiguration(f).releasePublicKey, undefined)
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, profile: 'acceptance', publicKey: rawPublicKey }))
+    assert.equal(resolveProductConfiguration(f).releasePublicKey, rawPublicKey)
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, profile: 'production', publicKey: rawPublicKey }))
+    assert.equal(resolveProductConfiguration(f).releasePublicKey, undefined)
+  } finally { clean(f.root) }
+})
+
 test('Desktop受控生产配置保留账户路径并使用原Runtime home', () => {
   const f = fixture('production', 'desktop')
   try {

@@ -5,9 +5,12 @@ SaaS 渠道配置管理 API
 """
 
 import asyncio
+import re
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
+
+from src.api.api_errors import ApiError
 from pydantic import BaseModel, Field
 from loguru import logger
 
@@ -18,10 +21,14 @@ except ImportError:  # psycopg2 未安装（开发/测试场景）
 
 from src.core import master_agent
 from src.saas.api.tenant_auth import require_admin
-from src.saas.db.channel_config_db import ChannelConfigDB
+from src.saas.db.channel_config_db import ChannelConfigDB, NotifyOnlyConflict
 from src.saas.db.subscription_db import SubscriptionDB
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType
-from src.saas.services.channel_factory import ChannelFactory
+from src.saas.services.channel_factory import (
+    ChannelFactory,
+    MEDIA_SWITCH_CHANNEL_TYPES,
+    extract_media_switches,
+)
 from src.services.behavior_log import audit_action
 from src.db.database import get_db_connection
 from src.wechat_mp import config_codec as wechat_mp_codec
@@ -144,6 +151,14 @@ _DINGTALK_NOTIFY_ONLY_REQUIRED_FIELDS = {
         "agent_id": "应用AgentId（在应用详情页获取，工作通知发送必须）",
     }
 }
+# notify_only 保存时保留库内旧值的回调字段（wecom/feishu/dingtalk 同模式）：「仅通知」
+# 表单隐藏这些字段、前端不提交；update 整体覆盖 config 若不回填，库内回调凭据会被
+# 清除，改回 agent_only/both 时须重填。仅通知用途不注册回调链路，保留不影响运行。
+_NOTIFY_ONLY_RETAINED_FIELDS = {
+    _WECOM_CHANNEL_TYPE: ("token", "encoding_aes_key"),
+    _FEISHU_CHANNEL_TYPE: ("verification_token", "encrypt_key"),
+    _DINGTALK_CHANNEL_TYPE: ("token", "encoding_aes_key"),
+}
 
 
 def _generate_web_c_secret() -> str:
@@ -153,9 +168,29 @@ def _generate_web_c_secret() -> str:
     return _secrets.token_hex(32)
 
 
-_WEB_C_IDENTITY_MODES = ("ext", "anon", "both", "uid")
+_WEB_C_IDENTITY_MODES = ("ext", "anon", "uid")
 # web_c config 缺省值（create 时补齐；identity_mode 非法值 400）
 _WEB_C_DEFAULT_GREETING = "您好，我是本公司的智能助手，有什么可以帮您？"
+
+# web_c 自定义 Logo 校验（2026-11-26）：仅 data:image base64（png/jpg/webp/svg），
+# base64 串 ≤140_000 字符（约 100KB 原图）。Logo 为小图标直存 config JSON、
+# 随 bootstrap 下发，不走文件存储/独立下载端点（C 端为免登录页面，避免新增匿名
+# 文件通道）；非法值 400（表单来源，出现非法值即为异常调用，不静默纠正）
+_WEB_C_LOGO_PATTERN = re.compile(
+    r"^data:image/(png|jpe?g|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$")
+_WEB_C_LOGO_MAX_BASE64_LEN = 140_000
+
+
+def _validate_web_c_logo(value) -> str:
+    """校验 web_c 自定义 Logo：合法返回原值，空串/None = 未配置（系统默认图标）。"""
+    logo = str(value or "").strip()
+    if not logo:
+        return ""
+    if len(logo) > _WEB_C_LOGO_MAX_BASE64_LEN:
+        raise ApiError(status_code=400, error="Logo 图片过大，请上传 100KB 以内的图片", error_code="file_too_large")
+    if not _WEB_C_LOGO_PATTERN.match(logo):
+        raise ApiError(status_code=400, error="Logo 仅支持 png/jpg/webp/svg 格式的图片", error_code="invalid_params")
+    return logo
 
 
 def _normalize_web_c_config(config: dict, existing: Optional[dict] = None) -> None:
@@ -164,20 +199,38 @@ def _normalize_web_c_config(config: dict, existing: Optional[dict] = None) -> No
     - channel_secret：缺失/空串/掩码保留旧值（update 场景 existing 传入），
       create 时无旧值则自动生成；伪造防线密钥不由租户表单提供。
     - enabled：缺省 True；greeting：缺省通用文案；allow_attachment：缺省 False
-      （纯文字聊天）；show_history：缺省 False（聊天页不显示历史会话入口）；
-      identity_mode：缺省 both，
+      （纯文字聊天）；show_history：缺省 False（聊天页不显示历史会话入口；
+      仅签名链接模式生效，uid/anon 在 bootstrap 强制 False）；
+      identity_mode：缺省 anon（2026-11-19 起下线「签名 + 匿名」组合模式，
+      仅保留匿名 / 签名 / userid 三种单一模式），
       非法值 400（表单单选来源，出现非法值即为异常调用，不静默纠正）。
+    - title：聊天页 document.title（嵌入小程序 web-view 等容器时导航栏标题）；
+      缺省空串 = 未配置，C 端保持系统默认标题（index.html 的「AID Work Agent」）。
+    - subtitle：聊天页标题下方副标题小字；空串 = C 端兜底显示「智能助手」。
+    - logo：聊天页自定义 Logo（data URL base64，校验见 _validate_web_c_logo）；
+      空串 = 系统默认图标。
     """
     config["enabled"] = bool(config.get("enabled", True))
     config["greeting"] = str(config.get("greeting") or "").strip() or _WEB_C_DEFAULT_GREETING
+    # 页面标题（2026-11-25）：空串 = 未配置，C 端不覆盖默认标题
+    config["title"] = str(config.get("title") or "").strip()
+    # 副标题（2026-11-26）：聊天页标题下方小字；空串 = C 端兜底显示「智能助手」
+    config["subtitle"] = str(config.get("subtitle") or "").strip()
+    # 自定义 Logo（2026-11-26）：data URL base64 直存 config；空串 = 系统默认图标
+    config["logo"] = _validate_web_c_logo(config.get("logo"))
     # 附件上传开关：默认关闭（纯文字聊天）；开启后 C 端显示附件按钮并放行上传
     config["allow_attachment"] = bool(config.get("allow_attachment", False))
     # 历史会话入口开关：默认关闭（聊天页右上角不显示「历史会话」按钮）
     config["show_history"] = bool(config.get("show_history", False))
-    mode = str(config.get("identity_mode") or "both").strip()
+    mode = str(config.get("identity_mode") or "anon").strip()
     if mode not in _WEB_C_IDENTITY_MODES:
-        raise HTTPException(status_code=400, detail="身份模式取值应为 ext / anon / both / uid")
+        raise ApiError(status_code=400, error="身份模式取值应为 ext / anon / uid", error_code="invalid_params")
     config["identity_mode"] = mode
+
+    # 留资归属员工（2026-11-20 方案 2）：留资线索 assigned_to / 通知 kf_assignee
+    # 接收人来源；空串 = 未配置（线索不归属员工，kf_assignee 模式零接收人）。
+    # 归属校验（本租户 + active）在 create/update 处 _validate_web_c_lead_assignee 执行
+    config["lead_assignee_user_id"] = str(config.get("lead_assignee_user_id") or "").strip()
 
     secret = str(config.get("channel_secret") or "").strip()
     if secret.startswith("***"):
@@ -185,6 +238,72 @@ def _normalize_web_c_config(config: dict, existing: Optional[dict] = None) -> No
     if not secret:
         old_secret = str((existing or {}).get("channel_secret") or "").strip()
         config["channel_secret"] = old_secret or _generate_web_c_secret()
+
+
+# web_c 顾问二维码（2026-12-07）：与 kf 客服账号顾问二维码同上限（1MB，前端同款）
+_WEB_C_ADVISOR_QR_MAX_BYTES = 1024 * 1024
+
+
+def _validate_web_c_advisor_qr_bytes(qr_bytes: bytes) -> None:
+    """顾问二维码图片校验：png/jpg 魔数 + 1MB 上限（与 kf 同口径）。"""
+    if len(qr_bytes) > _WEB_C_ADVISOR_QR_MAX_BYTES:
+        raise ApiError(status_code=400, error="顾问二维码图片过大，请上传 1MB 以内的图片", error_code="file_too_large")
+    is_png = qr_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    is_jpg = qr_bytes[:3] == b"\xff\xd8\xff"
+    if not (is_png or is_jpg):
+        raise ApiError(status_code=400, error="顾问二维码仅支持 png/jpg 格式的图片", error_code="invalid_params")
+
+
+async def _apply_web_c_advisor_qr(config: dict, existing_config: Optional[dict],
+                                  tenant_id: str, user_id: Optional[str]) -> None:
+    """web_c 顾问二维码落库前处理（create/update 共用）。
+
+    - 前端携带 advisor_qr_base64（png/jpg，<=1MB，可带 data URL 前缀）时注册进
+      ImageRegistry（source=user_upload、永久 TTL，与 kf 顾问二维码同款复用
+      _register_employee_qr），file_id 落 config.advisor_qr_file_id；base64 键
+      不落库。Runner 侧 channel_context 以 employee_qr_file_id 键注入 kf_config，
+      send_advisor_qr 工具消费（wecom_kf 同名同语义）。
+    - 替换/清空时清理旧资产（旧 file_id 与新值不同即清理，防孤儿附件）。
+    - 未上传时按提交值规整为空串 = 未配置。
+    """
+    old_file_id = str((existing_config or {}).get("advisor_qr_file_id") or "").strip()
+    raw = str(config.pop("advisor_qr_base64", "") or "").strip()
+    new_file_id = str(config.get("advisor_qr_file_id") or "").strip()
+    if raw:
+        # data URL 前缀剥离（前端可能整串 reader.result 传入）
+        if raw.startswith("data:"):
+            comma = raw.find(",")
+            if comma >= 0:
+                raw = raw[comma + 1:]
+        import base64 as _b64
+
+        try:
+            qr_bytes = _b64.b64decode(raw)
+        except Exception as e:
+            raise ApiError(status_code=400, error="顾问二维码 base64 解码失败", error_code="invalid_params") from e
+        _validate_web_c_advisor_qr_bytes(qr_bytes)
+        from src.saas.api.wecom_kf_account import _register_employee_qr
+
+        new_file_id = await _register_employee_qr(tenant_id, qr_bytes, user_id or "")
+    config["advisor_qr_file_id"] = new_file_id
+    if old_file_id and old_file_id != new_file_id:
+        try:
+            from src.saas.api.wecom_kf_account import _cleanup_employee_qr
+
+            await _cleanup_employee_qr(old_file_id)
+        except Exception as e:
+            logger.warning(f"web_c 顾问二维码旧资产清理失败 file_id={old_file_id}: {e}")
+
+
+def _normalize_media_switch_config(channel_type: str, config: dict) -> None:
+    """原地规整媒体识别开关字段（create/update 共用，2026-11-19）。
+
+    支持渠道（wecom/wecom_kf/dingtalk/feishu）将 asr_enabled（缺省 True）/
+    image_recognition_enabled（缺省 False）以规整后的布尔值写回 config，
+    保证存量/前端漏传时落库值确定；非支持渠道不动（不注入无关键）。
+    """
+    switches = extract_media_switches(channel_type, config)
+    config.update(switches)
 
 
 def _notify_usage(channel_type: str, config: dict) -> str:
@@ -199,9 +318,10 @@ def _notify_usage(channel_type: str, config: dict) -> str:
     if not raw:
         return "agent_only"
     if raw not in _NOTIFY_USAGES:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail="通知用途取值应为 agent_only / both / notify_only",
+            error="通知用途取值应为 agent_only / both / notify_only",
+            error_code="invalid_params",
         )
     return raw
 
@@ -257,7 +377,7 @@ def _validate_wechat_mp_custom_token(config: dict) -> str:
 
     返回去空白后的自定义 Token（空串/掩码 *** 开头表示未提供——create 走服务端
     生成、update 保留旧值，与 DB 层掩码保留语义一致）；其余格式不合法
-    （非 3~32 位字母数字）抛 HTTPException(400)。
+    （非 3~32 位字母数字）抛 ApiError(400, invalid_params)。
     """
     custom_token = str((config or {}).get("callback_token") or "").strip()
     if (
@@ -265,9 +385,10 @@ def _validate_wechat_mp_custom_token(config: dict) -> str:
         and not custom_token.startswith("***")
         and not wechat_mp_codec.is_valid_callback_token(custom_token)
     ):
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail="回调 Token 需为 3~32 位字母或数字（公众平台服务器配置 Token 规则）",
+            error="回调 Token 需为 3~32 位字母或数字（公众平台服务器配置 Token 规则）",
+            error_code="invalid_params",
         )
     return "" if custom_token.startswith("***") else custom_token
 
@@ -302,9 +423,10 @@ def _validate_wechat_mp_safe_mode(config: dict, existing_appid: str = "") -> Non
         return
     appid = str(config.get("appid") or "").strip() or str(existing_appid or "").strip()
     if not appid:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail="安全模式需同时提供公众号 AppID（AES 解密接收方校验用）",
+            error="安全模式需同时提供公众号 AppID（AES 解密接收方校验用）",
+            error_code="invalid_params",
         )
 
 
@@ -326,7 +448,7 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
     if body.channel_type not in ("wecom", "wecom_kf", "dingtalk", "feishu",
                                  _WECHAT_MP_CHANNEL_TYPE, _WECOM_APP_NOTIFY_CHANNEL_TYPE,
                                  _WEB_C_CHANNEL_TYPE):
-        raise HTTPException(status_code=400, detail=f"不支持的渠道类型: {body.channel_type}")
+        raise ApiError(status_code=400, error=f"不支持的渠道类型: {body.channel_type}", error_code="invalid_params")
 
     # wecom/feishu/dingtalk 按通知用途分支必填（notify_usage 非法值在此处 400）；其余渠道静态必填表
     if body.channel_type in _NOTIFY_USAGE_CHANNEL_TYPES:
@@ -335,9 +457,10 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
         required = _REQUIRED_FIELDS.get(body.channel_type, {})
         missing = [f"{k}（{v}）" for k, v in required.items() if not body.config.get(k)]
     if missing:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail=f"缺少必填字段: {', '.join(missing)}",
+            error=f"缺少必填字段: {', '.join(missing)}",
+            error_code="invalid_params",
         )
 
     # wechat_mp：appid/original_id 可选（空值规整删除）；original_id 有值才校验 gh_
@@ -348,7 +471,7 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
         _normalize_wechat_mp_config(body.config)
         original_id = str(body.config.get("original_id") or "").strip()
         if original_id and not original_id.startswith("gh_"):
-            raise HTTPException(status_code=400, detail="original_id 格式应为 gh_ 开头的公众号原始 ID")
+            raise ApiError(status_code=400, error="original_id 格式应为 gh_ 开头的公众号原始 ID", error_code="invalid_params")
         custom_token = _validate_wechat_mp_custom_token(body.config)
         if custom_token:
             body.config["callback_token"] = custom_token
@@ -359,37 +482,49 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
     if body.channel_type == _WEB_C_CHANNEL_TYPE:
         body.config = dict(body.config)
         _normalize_web_c_config(body.config)
+        _validate_web_c_lead_assignee(admin["tenant_id"], body.config)
+        await _apply_web_c_advisor_qr(body.config, {}, admin["tenant_id"], admin.get("user_id"))
+
+    # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关）
+    if body.channel_type in MEDIA_SWITCH_CHANNEL_TYPES:
+        body.config = dict(body.config)
+        _normalize_media_switch_config(body.channel_type, body.config)
 
     _validate_channel_subagent(admin["tenant_id"], body.subagent_type)
 
     try:
-        config = ChannelConfigDB.create(
+        config = await asyncio.to_thread(
+            ChannelConfigDB.create,
             tenant_id=admin["tenant_id"],
             channel_type=body.channel_type,
             name=body.name,
             config=body.config,
             subagent_type=body.subagent_type,
         )
+    except NotifyOnlyConflict as e:
+        raise ApiError(status_code=409, error=str(e), error_code="invalid_params") from e
     except Exception as e:
         # IntegrityError 为 DB 部分唯一索引拦截（如 wechat_mp 同租户同 appid 并发创建）
         if IntegrityError is not None and isinstance(e, IntegrityError):
             if body.channel_type == _WECHAT_MP_CHANNEL_TYPE:
-                raise HTTPException(
+                raise ApiError(
                     status_code=409,
-                    detail="该公众号（appid）已在本租户配置过，请编辑现有配置",
+                    error="该公众号（appid）已在本租户配置过，请编辑现有配置",
+                    error_code="invalid_params",
                 )
-            raise HTTPException(
+            raise ApiError(
                 status_code=409,
-                detail=f"渠道配置唯一约束冲突（{body.channel_type}）",
+                error=f"渠道配置唯一约束冲突（{body.channel_type}）",
+                error_code="invalid_params",
             )
         logger.error(f"create channel exception: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=500, detail="创建渠道配置失败")
+        raise ApiError(status_code=500, error="创建渠道配置失败", error_code="internal_error")
 
     if not config:
         # wechat_mp 同租户同 appid 应用层拦截（DB 唯一索引并发兜底走上面 409）
         if body.channel_type == _WECHAT_MP_CHANNEL_TYPE:
-            raise HTTPException(status_code=409, detail="该公众号（appid）已在本租户配置过，请编辑现有配置")
-        raise HTTPException(status_code=500, detail="创建渠道配置失败")
+            raise ApiError(status_code=409, error="该公众号（appid）已在本租户配置过，请编辑现有配置", error_code="invalid_params")
+        raise ApiError(status_code=500, error="创建渠道配置失败", error_code="internal_error")
 
     logger.info(f"Channel config created: {config['config_id']} ({body.channel_type}, subagent={body.subagent_type})")
     config = _attach_wechat_mp_callback_url(request, config)
@@ -411,9 +546,9 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
     existing = ChannelConfigDB.get_by_id(config_id)
 
     if not existing:
-        raise HTTPException(status_code=404, detail="渠道配置不存在")
+        raise ApiError(status_code=404, error="渠道配置不存在", error_code="not_found")
     if existing["tenant_id"] != admin["tenant_id"]:
-        raise HTTPException(status_code=403, detail="无权操作此配置")
+        raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
 
     # wecom_kf：客服账号（kf_account）由 /wecom-kf/accounts 独立接口管理创建/编辑/删除，
     # 渠道保存只更新凭证、等待提示等渠道级配置。保存时以数据库现有 kf_account 为准，
@@ -422,15 +557,24 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
         body.config = dict(body.config)
         body.config["kf_account"] = (existing.get("config") or {}).get("kf_account") or []
 
-    # wecom/feishu：update 同样按通知用途分支必填（notify_only 免填回调字段；
-    # agent_only/both 保持原必填——update 不做字段保留合并，按本次提交的 config
-    # 校验，notify_usage 非法值同样在此 400）
+    # wecom/feishu/dingtalk：update 同样按通知用途分支必填（notify_only 免填回调字段；
+    # agent_only/both 保持原必填，按本次提交的 config 校验，notify_usage 非法值同样
+    # 在此 400）
     missing = _required_fields_missing(existing["channel_type"], body.config)
     if missing:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail=f"缺少必填字段: {', '.join(missing)}",
+            error=f"缺少必填字段: {', '.join(missing)}",
+            error_code="invalid_params",
         )
+
+    # 切到 notify_only：未提交的回调字段保留库内旧值（改回 agent_only/both 免重填）；
+    # 显式提交的值以提交值为准，库内无旧值则不补键
+    if _notify_usage(existing["channel_type"], body.config) == "notify_only":
+        body.config = dict(body.config)
+        for key in _NOTIFY_ONLY_RETAINED_FIELDS[existing["channel_type"]]:
+            if not body.config.get(key) and (existing.get("config") or {}).get(key):
+                body.config[key] = existing["config"][key]
 
     # wechat_mp：appid/original_id 可选（空值规整删除，DB 层缺失回填旧值语义不变）；
     # original_id 有值才校验 gh_ 前缀；callback_token 传入合法明文视为改密
@@ -446,7 +590,7 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
             body.config.pop("callback_token", None)
         original_id = str(body.config.get("original_id") or "").strip()
         if original_id and not original_id.startswith("gh_"):
-            raise HTTPException(status_code=400, detail="original_id 格式应为 gh_ 开头的公众号原始 ID")
+            raise ApiError(status_code=400, error="original_id 格式应为 gh_ 开头的公众号原始 ID", error_code="invalid_params")
         _validate_wechat_mp_safe_mode(
             body.config,
             existing_appid=str((existing.get("config") or {}).get("appid") or ""),
@@ -456,11 +600,23 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
         body.config = dict(body.config)
         # web_c get_by_id 返回明文 config（非敏感字段机制渠道），旧 secret 可直接沿用
         _normalize_web_c_config(body.config, existing.get("config") or {})
+        _validate_web_c_lead_assignee(admin["tenant_id"], body.config)
+        await _apply_web_c_advisor_qr(body.config, existing.get("config") or {},
+                                      admin["tenant_id"], admin.get("user_id"))
+
+    # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关；
+    # 前端漏传/存量旧表单整体覆盖时开关值确定，不会静默丢失）
+    if existing["channel_type"] in MEDIA_SWITCH_CHANNEL_TYPES:
+        body.config = dict(body.config)
+        _normalize_media_switch_config(existing["channel_type"], body.config)
 
     _validate_channel_subagent(admin["tenant_id"], body.subagent_type)
 
     try:
-        success = ChannelConfigDB.update(config_id, body.config, subagent_type=body.subagent_type, name=body.name)
+        success = await asyncio.to_thread(
+            ChannelConfigDB.update, config_id, body.config, subagent_type=body.subagent_type, name=body.name)
+    except NotifyOnlyConflict as e:
+        raise ApiError(status_code=409, error=str(e), error_code="invalid_params") from e
     except Exception as e:
         # wechat_mp appid 变更撞同租户唯一索引 → 友好 409（与 create 对称）
         if (
@@ -468,9 +624,9 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
             and isinstance(e, IntegrityError)
             and existing["channel_type"] == _WECHAT_MP_CHANNEL_TYPE
         ):
-            raise HTTPException(status_code=409, detail="该公众号（appid）已在本租户配置过，请编辑现有配置")
+            raise ApiError(status_code=409, error="该公众号（appid）已在本租户配置过，请编辑现有配置", error_code="invalid_params")
         logger.error(f"update channel exception: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=500, detail="更新渠道配置失败")
+        raise ApiError(status_code=500, error="更新渠道配置失败", error_code="internal_error")
     if success:
         # 配置变更后失效缓存的 adapter，下次回调重建
         # 按 config_id 精确失效（避免清掉同租户同渠道其他 config 的缓存）
@@ -504,9 +660,9 @@ async def delete_channel(config_id: str, request: Request):
     existing = ChannelConfigDB.get_by_id(config_id)
 
     if not existing:
-        raise HTTPException(status_code=404, detail="渠道配置不存在")
+        raise ApiError(status_code=404, error="渠道配置不存在", error_code="not_found")
     if existing["tenant_id"] != admin["tenant_id"]:
-        raise HTTPException(status_code=403, detail="无权操作此配置")
+        raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
 
     success = ChannelConfigDB.delete(config_id)
     if success:
@@ -594,7 +750,7 @@ async def verify_channel(config_id: str, request: Request):
     cfg_masked = ChannelConfigDB.get_by_id(config_id)
     if cfg_masked and cfg_masked.get("channel_type") == _WECHAT_MP_CHANNEL_TYPE:
         if cfg_masked["tenant_id"] != admin["tenant_id"]:
-            raise HTTPException(status_code=403, detail="无权操作此配置")
+            raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
         cfg_data = cfg_masked.get("config") or {}
         config_verified_at = cfg_data.get("config_verified_at")
         result = {
@@ -643,9 +799,9 @@ async def verify_channel(config_id: str, request: Request):
     # 其他渠道走原有 ChannelFactory 路径
     config = cfg_masked
     if not config:
-        raise HTTPException(status_code=404, detail="渠道配置不存在")
+        raise ApiError(status_code=404, error="渠道配置不存在", error_code="not_found")
     if config["tenant_id"] != admin["tenant_id"]:
-        raise HTTPException(status_code=403, detail="无权操作此配置")
+        raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
 
     try:
         adapter = ChannelFactory.create_adapter(config["channel_type"], config["config"])
@@ -667,18 +823,19 @@ async def rotate_wechat_mp_token(config_id: str, request: Request):
     admin = require_admin(request)
     existing = ChannelConfigDB.get_by_id(config_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="渠道配置不存在")
+        raise ApiError(status_code=404, error="渠道配置不存在", error_code="not_found")
     if existing["tenant_id"] != admin["tenant_id"]:
-        raise HTTPException(status_code=403, detail="无权操作此配置")
+        raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
     if existing["channel_type"] != _WECHAT_MP_CHANNEL_TYPE:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail=f"仅 wechat_mp 渠道支持轮换回调 Token，当前渠道类型: {existing['channel_type']}",
+            error=f"仅 wechat_mp 渠道支持轮换回调 Token，当前渠道类型: {existing['channel_type']}",
+            error_code="invalid_params",
         )
 
     new_token = await asyncio.to_thread(ChannelConfigDB.rotate_wechat_mp_token, config_id)
     if not new_token:
-        raise HTTPException(status_code=500, detail="Token 轮换失败")
+        raise ApiError(status_code=500, error="Token 轮换失败", error_code="internal_error")
 
     logger.info(f"wechat_mp 回调 Token 轮换成功: config_id={config_id} tenant={admin['tenant_id']}")
     return {
@@ -699,13 +856,14 @@ async def rotate_web_c_secret(config_id: str, request: Request):
     admin = require_admin(request)
     existing = ChannelConfigDB.get_by_id(config_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="渠道配置不存在")
+        raise ApiError(status_code=404, error="渠道配置不存在", error_code="not_found")
     if existing["tenant_id"] != admin["tenant_id"]:
-        raise HTTPException(status_code=403, detail="无权操作此配置")
+        raise ApiError(status_code=403, error="无权操作此配置", error_code="forbidden")
     if existing["channel_type"] != _WEB_C_CHANNEL_TYPE:
-        raise HTTPException(
+        raise ApiError(
             status_code=400,
-            detail=f"仅 web_c 渠道支持轮换签名密钥，当前渠道类型: {existing['channel_type']}",
+            error=f"仅 web_c 渠道支持轮换签名密钥，当前渠道类型: {existing['channel_type']}",
+            error_code="invalid_params",
         )
 
     new_secret = _generate_web_c_secret()
@@ -713,7 +871,7 @@ async def rotate_web_c_secret(config_id: str, request: Request):
     cfg["channel_secret"] = new_secret
     success = ChannelConfigDB.update(config_id, cfg, subagent_type=existing.get("subagent_type"))
     if not success:
-        raise HTTPException(status_code=500, detail="签名密钥轮换失败")
+        raise ApiError(status_code=500, error="签名密钥轮换失败", error_code="internal_error")
     try:
         await ChannelFactory.invalidate_adapter(
             existing["tenant_id"], existing["channel_type"], config_id=config_id, close=True,
@@ -726,6 +884,21 @@ async def rotate_web_c_secret(config_id: str, request: Request):
         "channel_secret": new_secret,
         "message": "签名密钥已重置，旧签名链接全部失效，请更新官网的签名服务配置",
     }
+
+
+def _validate_web_c_lead_assignee(tenant_id: str, config: dict) -> None:
+    """校验 web_c 留资归属员工：本租户 + active（防跨租户/已删除用户落库）。
+
+    空值 = 未配置，直接放行（清空归属是合法操作）。
+    """
+    user_id = str(config.get("lead_assignee_user_id") or "").strip()
+    if not user_id:
+        return
+    from src.db.models import UserDB
+
+    user = UserDB.get_by_id(user_id) or {}
+    if user.get("tenant_id") != tenant_id or user.get("status") != "active":
+        raise ApiError(status_code=400, error="留资归属员工不存在或非本租户在职用户，请重新选择", error_code="invalid_params")
 
 
 def _validate_channel_subagent(tenant_id: str, subagent_type: Optional[str]) -> None:
@@ -741,11 +914,11 @@ def _validate_channel_subagent(tenant_id: str, subagent_type: Optional[str]) -> 
     if row and row.get("status") == "active":
         return
     if row:
-        raise HTTPException(status_code=400, detail="该数字员工副本已删除，请重新选择")
+        raise ApiError(status_code=400, error="该数字员工副本已删除，请重新选择", error_code="invalid_params")
     with get_db_connection() as conn:
         allowed = SubscriptionDB.get_allowed_subagent_types(conn, tenant_id)
     if subagent_type not in allowed:
-        raise HTTPException(status_code=400, detail="未订阅该数字员工，无法绑定")
+        raise ApiError(status_code=400, error="未订阅该数字员工，无法绑定", error_code="invalid_params")
 
 
 @router.get("/available-subagents")
@@ -758,20 +931,8 @@ async def get_available_subagents(request: Request):
         with get_db_connection() as conn:
             subagent_types = SubscriptionDB.get_allowed_subagent_types(conn, tenant_id)
 
-        # 构建 agent_id -> 中文名 映射（主智能体 main 固定为 CEO智能体）
-        name_map = {"main": "CEO智能体"}
-        registry = master_agent.subagent_registry
-        if registry:
-            registry.load_from_db()
-            for item in registry.get_all_subagents_with_type():
-                name_map[item["agent_id"]] = item.get("name") or item["agent_id"]
-
-        result = [
-            {"agent_id": t, "name": name_map.get(t, t)}
-            for t in subagent_types
-        ]
-
         # 附加本租户数字员工副本实例（base 在订阅内才可见，订阅继承）
+        copy_rows = []
         try:
             from src.db.tenant_agent_instance_db import TenantAgentInstanceDB
             allowed_set = set(subagent_types)
@@ -780,10 +941,33 @@ async def get_available_subagents(request: Request):
                     continue
                 if row.get("base_agent_id") not in allowed_set:
                     continue
-                name = row.get("display_name") or name_map.get(row["base_agent_id"], row["base_agent_id"])
-                result.append({"agent_id": row["agent_id"], "name": f"{name}（副本）"})
+                copy_rows.append(row)
         except Exception as e:
             logger.warning(f"附加租户数字员工副本失败: {e}")
+
+        # 名称解析：租户实例 display_name（含基础员工定制改名）优先，其次注册表/DB 定义
+        registry = master_agent.subagent_registry
+        if registry:
+            registry.load_from_db()
+        from src.saas.services.agent_name_resolver import resolve_agent_names
+        name_map = resolve_agent_names(
+            tenant_id,
+            [*subagent_types, *[row["agent_id"] for row in copy_rows]],
+        )
+        if name_map.get("main", "main") == "main":
+            name_map["main"] = "CEO智能体"
+
+        result = [
+            {"agent_id": t, "name": name_map.get(t, t)}
+            for t in subagent_types
+        ]
+        for row in copy_rows:
+            name = (
+                name_map.get(row["agent_id"])
+                or row.get("display_name")
+                or name_map.get(row["base_agent_id"], row["base_agent_id"])
+            )
+            result.append({"agent_id": row["agent_id"], "name": f"{name}（副本）"})
 
         return {"success": True, "subagents": result}
     except Exception as e:

@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 import {
   downloadViaBlob,
+  downloadViaTicket,
   isMobileBrowser,
   isWeChatBrowser,
   MOBILE_BLOB_DOWNLOAD_MAX_BYTES,
@@ -150,6 +151,70 @@ describe('downloadViaBlob —— fetch + blob 本地下载', () => {
     const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(new Response('gone', { status: 404 }))
     try {
       await expect(downloadViaBlob('/api/files/f2/download', '文件.pdf')).rejects.toThrow('下载失败: 404')
+      expect(clickedAnchors).toHaveLength(0)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+})
+
+describe('downloadViaTicket —— 票据下载与 /api 双前缀防呆', () => {
+  let clickSpy: ReturnType<typeof vi.spyOn>
+  const clickedAnchors: HTMLAnchorElement[] = []
+
+  beforeEach(() => {
+    clickedAnchors.length = 0
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push(this)
+    })
+  })
+
+  afterEach(() => {
+    clickSpy.mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it('含 /api 前缀的 downloadPath：ticket 端点与下载 URL 不出现 /api/api 双前缀', async () => {
+    // 2026-12-08 寻客记录导出事故：API_ROOT='/api' + '/api/lead-scout/...'
+    // 直拼成 /api/api/... 票据端点 404
+    const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ticket: 'tk-1', expires_in: 300 }), { status: 200 }))
+    try {
+      await downloadViaTicket('/api/lead-scout/contacts/export', '导出.xlsx', { run_id: '3' })
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/lead-scout/contacts/export_ticket',
+        expect.objectContaining({ method: 'POST' }))
+      expect(clickedAnchors).toHaveLength(1)
+      const href = clickedAnchors[0].href
+      expect(href).toContain('/api/lead-scout/contacts/export?')
+      expect(href).not.toContain('/api/api/')
+      expect(href).toContain('ticket=tk-1')
+      expect(href).toContain('run_id=3')
+      expect(clickedAnchors[0].download).toBe('导出.xlsx')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('无 /api 前缀的 downloadPath：同样拼到 API_ROOT 下', async () => {
+    const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ticket: 'tk-2' }), { status: 200 }))
+    try {
+      await downloadViaTicket('/files/f1/download')
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/files/f1/download_ticket',
+        expect.objectContaining({ method: 'POST' }))
+      expect(clickedAnchors[0].href).toContain('/api/files/f1/download?ticket=tk-2')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('票据签发失败：抛错且不触发 anchor 下载', async () => {
+    const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404 }))
+    try {
+      await expect(downloadViaTicket('/api/x/export')).rejects.toThrow('Not Found')
       expect(clickedAnchors).toHaveLength(0)
     } finally {
       fetchSpy.mockRestore()

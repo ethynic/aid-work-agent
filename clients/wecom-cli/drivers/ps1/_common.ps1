@@ -14,6 +14,7 @@
 # 注意：本文件含中文，必须以 UTF-8 with BOM 保存（Windows PowerShell 5.1 否则按 GBK 解析报错）。
 
 $script:DriverPs1Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $script:DriverPs1Dir '_window-restore.ps1')
 
 # ---------- Win32 原语（单类承载全部 P/Invoke；Add-Type 幂等） ----------
 
@@ -31,6 +32,11 @@ public class WeComWin32 {
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
@@ -48,6 +54,11 @@ public class WeComWin32 {
     [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
     public struct RECT { public int Left, Top, Right, Bottom; }
     public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT {
+        public uint Length, Flags, ShowCmd;
+        public POINT MinPosition, MaxPosition;
+        public RECT NormalPosition;
+    }
 }
 '@
 }
@@ -83,11 +94,25 @@ function Get-WeComWindowInfo([IntPtr]$Hwnd) {
     [void][WeComWin32]::GetWindowThreadProcessId($Hwnd, [ref]$pidOut)
     $r = New-Object WeComWin32+RECT
     [void][WeComWin32]::GetWindowRect($Hwnd, [ref]$r)
+    $visible = [WeComWin32]::IsWindowVisible($Hwnd)
+    $class = $sbC.ToString()
+    $minimized = $class -eq 'WeWorkWindow' -and [WeComWin32]::IsIconic($Hwnd)
+    $size = $r
+    # 还原尺寸只用于主窗口身份识别，W/H 仍是窗口当前实际几何。
+    if ($class -eq 'WeWorkWindow' -and ($minimized -or -not $visible) -and
+            ($minimized -or ($r.Right - $r.Left) -lt 600 -or ($r.Bottom - $r.Top) -lt 400)) {
+        $placement = New-Object WeComWin32+WINDOWPLACEMENT
+        $placement.Length = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComWin32+WINDOWPLACEMENT])
+        if ([WeComWin32]::GetWindowPlacement($Hwnd, [ref]$placement)) { $size = $placement.NormalPosition }
+        elseif ($minimized) { $size = New-Object WeComWin32+RECT }
+    }
     return [pscustomobject]@{
         Hwnd = $Hwnd.ToInt64()
         Pid = [int64]$pidOut
-        Visible = [WeComWin32]::IsWindowVisible($Hwnd)
-        Class = $sbC.ToString()
+        Visible = $visible
+        Minimized = $minimized
+        MainW = ($size.Right - $size.Left); MainH = ($size.Bottom - $size.Top)
+        Class = $class
         Title = $sbT.ToString()
         X = $r.Left; Y = $r.Top
         W = ($r.Right - $r.Left); H = ($r.Bottom - $r.Top)
@@ -95,15 +120,15 @@ function Get-WeComWindowInfo([IntPtr]$Hwnd) {
 }
 
 function Get-WeComTopLevelWindows {
-    # 枚举 WXWork.exe 进程拥有的全部顶层窗口（含不可见；WeWorkWindow 托盘隐藏态 vis=false）
+    param([uint32[]]$ProcessIds = @(Get-Process -Name 'WXWork' -ErrorAction SilentlyContinue | ForEach-Object Id))
+    if ($ProcessIds.Count -eq 0) { return }
     Initialize-WeComWin32
-    $pids = @(Get-Process -Name 'WXWork' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $wins = New-Object System.Collections.ArrayList
     $cb = [WeComWin32+EnumWindowsProc]{
         param($hWnd, $lParam)
         $pidOut = 0
         [void][WeComWin32]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
-        if ($pids -contains $pidOut) {
+        if ($ProcessIds -contains $pidOut) {
             [void]$wins.Add((Get-WeComWindowInfo $hWnd))
         }
         return $true
@@ -113,49 +138,52 @@ function Get-WeComTopLevelWindows {
 }
 
 function Find-WeComLoginWindow {
-    # 登录二维码页（2026-09-28 真机实测修订：企微 5.0.9 登录窗 class=WeChatLogin，
-    # 实测 300x420 @ 标题「企业微信」——旧启发式只认小尺寸 WeWorkWindow 会漏检报 offline）。
-    # 双类名匹配：WeChatLogin（新版实测）或小尺寸 WeWorkWindow（RPA 时代形态，向后兼容）。
-    foreach ($w in @(Get-WeComTopLevelWindows)) {
+    param($Windows = @(Get-WeComTopLevelWindows))
+    # 新版为 WeChatLogin，旧版为小尺寸 WeWorkWindow。用还原尺寸区分图标态的主窗。
+    foreach ($w in $Windows) {
         if (-not $w.Visible) { continue }
         if ($w.Class -eq 'WeChatLogin' -and $w.W -gt 0) { return $w }
-        if ($w.Class -eq 'WeWorkWindow' -and $w.W -gt 0 -and $w.W -lt 500 -and $w.H -lt 700) { return $w }
+        if ($w.Class -eq 'WeWorkWindow' -and $w.MainW -gt 0 -and $w.MainW -lt 500 -and $w.MainH -lt 700) { return $w }
     }
     return $null
 }
 
+function Test-WeComMainWindow($Window) {
+    return $Window.Class -eq 'WeWorkWindow' -and $Window.Title -eq '企业微信' -and
+        $Window.MainW -ge 600 -and $Window.MainH -ge 400
+}
+
+function Get-WeComMainWindows($Windows, [switch]$NeedsRestore) {
+    $Windows | Where-Object {
+        (Test-WeComMainWindow $_) -and [bool]($_.Minimized -or -not $_.Visible) -eq $NeedsRestore.IsPresent
+    } | Sort-Object { $_.MainW * $_.MainH } -Descending
+}
+
+function Test-WeComMainWindowAmbiguous($Candidates) {
+    return $Candidates.Count -gt 1 -and
+        ($Candidates[0].MainW * $Candidates[0].MainH) -eq ($Candidates[1].MainW * $Candidates[1].MainH)
+}
+
 function Resolve-WeComMainWindow {
-    # 可见 + class WeWorkWindow + 标题「企业微信」+ 主界面尺寸（>=600x400），取面积最大者；
-    # 面积并列最大 → WINDOW_AMBIGUOUS；只有登录小窗 → NOT_LOGGED_IN；无任何 WeWorkWindow → WECOM_NOT_FOUND。
-    # 返回 int64 hwnd（hwnd 动态，调用方每次操作前重新解析）。
     $all = @(Get-WeComTopLevelWindows)
-    $candidates = @($all | Where-Object {
-        $_.Class -eq 'WeWorkWindow' -and $_.Visible -and $_.Title -eq '企业微信' -and $_.W -ge 600 -and $_.H -ge 400
-    })
+    $candidates = @(Get-WeComMainWindows $all)
     if ($candidates.Count -eq 0) {
-        if ($null -ne (Find-WeComLoginWindow)) {
+        if ($null -ne (Find-WeComLoginWindow $all)) {
             Throw-DriverError 'NOT_LOGGED_IN' '检测到企业微信登录二维码窗口（未登录），请先扫码登录后重试'
         }
-        $hidden = @($all | Where-Object {
-            $_.Class -eq 'WeWorkWindow' -and -not $_.Visible -and $_.Title -eq '企业微信' -and $_.W -ge 600 -and $_.H -ge 400
-        } | Sort-Object { $_.W * $_.H } -Descending)
-        if ($hidden.Count -gt 1 -and ($hidden[0].W * $hidden[0].H) -eq ($hidden[1].W * $hidden[1].H)) {
-            Throw-DriverError 'WINDOW_AMBIGUOUS' '多个隐藏企业微信主窗口，无法确认当前窗口'
-        }
-        if ($hidden.Count -gt 0 -and ($hidden.Count -eq 1 -or ($hidden[0].W * $hidden[0].H) -ne ($hidden[1].W * $hidden[1].H))) {
-            [void][WeComWin32]::ShowWindowAsync([IntPtr]$hidden[0].Hwnd, 9)
-            Start-Sleep -Milliseconds 200
-            $candidates = @(Get-WeComTopLevelWindows | Where-Object { $_.Hwnd -eq $hidden[0].Hwnd -and $_.Visible })
+        $candidates = @(Get-WeComMainWindows $all -NeedsRestore)
+        if ($candidates.Count -eq 0) {
+            Throw-DriverError 'WECOM_NOT_FOUND' '未找到已登录的企业微信主窗口，请打开并登录企业微信'
         }
     }
-    if ($candidates.Count -eq 0) {
-        Throw-DriverError 'WECOM_NOT_FOUND' '未找到企业微信主窗口（WXWork.exe 未运行、主窗口不可见或已退到托盘；请先打开并登录企业微信）'
+    if (Test-WeComMainWindowAmbiguous $candidates) {
+        Throw-DriverError 'WINDOW_AMBIGUOUS' '找到多个面积相同的企业微信主窗口候选，无法唯一确定'
     }
-    $sorted = @($candidates | Sort-Object { $_.W * $_.H } -Descending)
-    if ($sorted.Count -gt 1 -and ($sorted[0].W * $sorted[0].H) -eq ($sorted[1].W * $sorted[1].H)) {
-        Throw-DriverError 'WINDOW_AMBIGUOUS' ('找到 ' + $sorted.Count + ' 个面积相同的企业微信主窗口候选，无法唯一确定')
+    $main = $candidates[0]
+    if ($main.Minimized -or -not $main.Visible) {
+        Invoke-WeComWindowRestore $main
     }
-    return [int64]$sorted[0].Hwnd
+    return [int64]$main.Hwnd
 }
 
 function Get-WeComContentChildWindow {
@@ -319,18 +347,27 @@ function Send-WeComText {
     }
 }
 
-function Send-WeComEnter {
-    # PostMessage Enter（VK_RETURN 0x0D，scan 0x1C）。企微内检索触发只能走这条路：
-    # 注入键盘（SendInput/keybd_event）被企微 5.0.9 丢弃（真机实测）。
-    param([Parameter(Mandatory)][int64]$Hwnd)
+function Send-WeComPostedKey {
+    param([int64]$Hwnd, [int]$Vk, [switch]$SkipUpIfDownRejected)
     Initialize-WeComWin32
     $target = [IntPtr]$Hwnd
-    $scan = [WeComWin32]::MapVirtualKeyW(0x0D, 0)
+    $scan = [WeComWin32]::MapVirtualKeyW($Vk, 0)
     $lpDown = [IntPtr](1 -bor ($scan -shl 16))
     $lpUp = [IntPtr](1 -bor ($scan -shl 16) -bor 0xC0000000L)
-    [void][WeComWin32]::PostMessageW($target, 0x0100, [IntPtr]0x0D, $lpDown)
-    Start-Sleep -Milliseconds 30
-    [void][WeComWin32]::PostMessageW($target, 0x0101, [IntPtr]0x0D, $lpUp)
+    $down = [WeComWin32]::PostMessageW($target, 0x0100, [IntPtr]$Vk, $lpDown)
+    $up = $false
+    if ($down -or -not $SkipUpIfDownRejected) {
+        Start-Sleep -Milliseconds 30
+        $up = [WeComWin32]::PostMessageW($target, 0x0101, [IntPtr]$Vk, $lpUp)
+    }
+    return @{ down = $down; up = $up }
+}
+
+function Send-WeComEnter {
+    # 企微检索使用 PostMessage：SendInput/keybd_event 被企微 5.0.9 丢弃（真机实测）。
+    param([Parameter(Mandatory)][int64]$Hwnd, [switch]$PassThru)
+    $result = Send-WeComPostedKey -Hwnd $Hwnd -Vk 0x0D -SkipUpIfDownRejected:$PassThru
+    if ($PassThru) { return $result }
 }
 
 function Send-WeComEscape {
@@ -362,6 +399,26 @@ public class WeComAttach32 {
     [DllImport("user32.dll")] public static extern bool SetKeyboardState(byte[] ks);
 }
 '@
+}
+
+function Set-WeComWindowForeground([int64]$Hwnd) {
+    $target = [IntPtr]$Hwnd
+    $foreground = [WeComWin32]::GetForegroundWindow()
+    if ($foreground -ne $target) {
+        Initialize-WeComAttachInput
+        $current = [WeComAttach32]::GetCurrentThreadId()
+        $pidOut = [uint32]0
+        $thread = [WeComWin32]::GetWindowThreadProcessId($foreground, [ref]$pidOut)
+        $attached = $thread -ne 0 -and $thread -ne $current -and
+            [WeComAttach32]::AttachThreadInput($current, $thread, $true)
+        try {
+            [void][WeComWin32]::BringWindowToTop($target)
+            [void][WeComWin32]::SetForegroundWindow($target)
+        } finally {
+            if ($attached) { [void][WeComAttach32]::AttachThreadInput($current, $thread, $false) }
+        }
+    }
+    return [WeComWin32]::GetForegroundWindow() -eq $target
 }
 
 function Send-WeComAttachChordKey {

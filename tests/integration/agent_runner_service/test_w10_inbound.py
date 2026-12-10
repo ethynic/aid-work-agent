@@ -10,7 +10,7 @@ import psycopg2
 from psycopg2.extras import Json
 import pytest
 
-from src.local_tools import wecom_inbound as inbound
+from src.wecom_conversation import wecom_inbound as inbound
 from .test_storage import storage, attempt
 
 pytestmark = pytest.mark.integration
@@ -25,7 +25,7 @@ def owner(storage,actors,service_database):
     identity = principal.identity
     root = SimpleNamespace(attempt=attempt(row),repository=execution,lock=asyncio.Lock(),_check_usage=lambda:None)
     owner = SimpleNamespace(root=root,state=SimpleNamespace(identity=identity,execution_id=row['runner_id'],resources={}),
-        wecom_device_id=lambda:device,authorize_operation=AsyncMock())
+        bound_product_device=lambda _:device,authorize_operation=AsyncMock())
     service_database.rows('INSERT INTO local_tool_devices(id,tenant_id,user_id,token_hash) VALUES(%s,%s,%s,%s)',
         (device,identity.tenant_id,identity.user_id,'synthetic-device-no-token'))
     try:
@@ -50,9 +50,11 @@ def save(database,owner, *, unknown=False,baseline=False):
     identity = owner.state.identity
     database.rows('''INSERT INTO local_tool_invocations(id,tenant_id,user_id,session_id,device_id,
         tool_name,arguments_json,state,effect,result_json,provider_key,business_kind,business_ref)
-        VALUES(%s,%s,%s,%s,%s,'wecom_read_session','{}','succeeded','none',%s,'wecom','agent_runner',%s)''',
-        (identifier,identity.tenant_id,identity.user_id,identity.session_id,owner.wecom_device_id(),Json(payload),
-         Json({'runner_id':owner.root.attempt.runner_id,'execution_id':owner.state.execution_id})))
+        VALUES(%s,%s,%s,%s,%s,'wecom_read_session',%s,'succeeded','none',%s,'wecom','agent_runner',%s)''',
+        (identifier,identity.tenant_id,identity.user_id,identity.session_id,owner.bound_product_device('wecom'),
+         Json({'session':'native-session'}),Json(payload),
+         Json({'runner_id':owner.root.attempt.runner_id,'execution_id':owner.state.execution_id,
+               'tool_call_id':identifier,'branch':'main','ordinal':0})))
     return payload
 
 
@@ -124,12 +126,12 @@ async def test_database_failure_rolls_back_pending_consumption_and_candidate_tog
 
 @pytest.mark.asyncio
 async def test_unbound_first_read_does_not_cast_none_to_a_device_then_indexes_after_main_bind(owner,service_database):
-    original_device = owner.wecom_device_id
-    owner.wecom_device_id = lambda:None
+    original_device = owner.bound_product_device
+    owner.bound_product_device = lambda _:None
     reread = AsyncMock()
     assert await inbound.before_read(owner,reread) == []
     reread.assert_not_awaited()
-    owner.wecom_device_id = original_device  # The ordinary main read performed the binding.
+    owner.bound_product_device = original_device  # The ordinary main read performed the binding.
     first = save(service_database,owner,unknown=True)
     await inbound.after_read(owner,first,{})
     assert stored(service_database,first['invocation_id'])[inbound.INDEX]['pending'] == [0]
@@ -178,42 +180,73 @@ async def test_successful_empty_read_does_not_write_an_empty_index_or_update_its
     assert before == after and stored(service_database,current['invocation_id']) == current
 
 
-def test_repeated_compaction_retires_closed_unknown_db_read_views_without_erasing_audit_or_unknown_sends(owner,service_database):
+def test_repeated_compaction_retires_closed_unknown_db_read_views_without_erasing_audit_or_unknown_sends(
+        owner, service_database, tmp_path, monkeypatch):
+    from src.config.settings import settings
     from src.core.agent_engine.contracts import AgentMode,ExecutionState,ToolCall,ToolFact
+    from src.local_tools import repository
+    from src.local_tools.plugin_manifests import MANIFEST_DIGESTS
     from src.services.agent_runner.continuous_history import archive_and_compact,KEEP_FACTS
     from src.services.agent_runner.local_invocations import LocalPhase
+    from src.wecom_conversation.operations import READ_MANY
+    from src.wecom_conversation.wecom_flow import recovery_tool
+    from tests.fixtures.runtime_plugin_registry import signed_registry
 
     state = ExecutionState(owner.state.identity,owner.state.execution_id,AgentMode.MASTER,'role',[])
     refs = state.resources.setdefault('local_invocations',{})
     owner.root.envelope = {}
     owner.root.snapshot = {}
-    def append(calls):
+    names = ['wecom_read_sessions', 'wecom_config_calibrate']
+    sign = signed_registry(tmp_path, 'wecom')
+    bundle = sign(
+        {'name': names[0], 'annotations': {'readOnlyHint': True}, 'inputSchema': {'type': 'object',
+            'properties': {'sessions': {'type': 'array'}, 'cursor': {'type': 'string'}, 'limit': {'type': 'integer'}}}},
+        {'name': names[1], 'annotations': {'readOnlyHint': False}, 'inputSchema': {'type': 'object'}})
+    trust = str(tmp_path / 'trust-roots.json')
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    reported = {'capabilities': ['tool_declarations_v1'], 'declared_tools': {'wecom': names},
+                MANIFEST_DIGESTS: {'wecom': bundle['envelope']['manifest_digest']}}
+    verified = repository.touch_device_seen(owner.bound_product_device('wecom'), capabilities=reported,
+        tenant_id=owner.state.identity.tenant_id, plugin_manifests={'wecom': bundle}, plugin_trust_roots=trust)
+    assert not verified.get('missing_plugin_manifests')
+
+    def append(calls, branch='main'):
         records = []
         for identifier,name,args,closed in calls:
             invocation = str(uuid4())
             call = ToolCall(identifier,name,args)
             state.tools[identifier] = ToolFact(call,phase='completed' if closed else 'waiting',
                 result={'success':False,'code':'DB_READ_INTERRUPTED'},result_recorded=closed)
-            phase = LocalPhase(state.execution_id,identifier,'main',0)
-            refs[phase.key(state.execution_id)] = {'tool_call_id':identifier,'invocation_id':invocation}
+            phase = LocalPhase(state.execution_id,identifier,branch,0)
+            reference = {'runner_id': state.execution_id, 'execution_id': state.execution_id,
+                         'tool_call_id': identifier, 'branch': branch, 'ordinal': 0}
+            refs[phase.key(state.execution_id)] = {**reference, 'invocation_id': invocation, 'request': {
+                'provider_key': 'wecom', 'device_id': owner.bound_product_device('wecom'),
+                'tool_name': name, 'arguments': args}}
             if not closed:
                 state.pending.append(call)
             identity = state.identity
-            records.append((invocation,identity.tenant_id,identity.user_id,identity.session_id,owner.wecom_device_id(),
-                name,Json(args),Json({'runner_id':state.execution_id,'execution_id':state.execution_id})))
+            records.append((invocation,identity.tenant_id,identity.user_id,identity.session_id,owner.bound_product_device('wecom'),
+                name,Json(args),Json(reference)))
         with service_database.connect() as connection, connection.cursor() as cursor:
             cursor.executemany('''INSERT INTO local_tool_invocations(id,tenant_id,user_id,session_id,device_id,
                 tool_name,arguments_json,state,effect,result_json,provider_key,business_kind,business_ref)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,'unknown','unknown',NULL,'wecom','agent_runner',%s)''',records)
     append([('unknown-send','wecom_message_send',{'session':'target','text':'possibly sent'},True),
         ('unknown-ui-read','wecom_read_session',{'channel':'ui','target_name':'target'},True),
+        ('unknown-empty-write', names[1], {}, True),
         ('pending-db-read','wecom_read_sessions',{},False)])
+    append([('unknown-generic-plugin', names[0], {}, True)], branch='runtime_plugin')
+    legacy_read = asyncio.run(recovery_tool(state, state.tools['pending-db-read'].call))
+    empty_write = asyncio.run(recovery_tool(state, state.tools['unknown-empty-write'].call))
+    assert legacy_read.operation_role == READ_MANY and empty_write.operation_role is None
     for round_number in range(4):
         append([(f'closed-db-{round_number}-{index}','wecom_read_sessions',{},True) for index in range(40)])
         archive_and_compact(owner.root,state)
-        assert len(state.tools) <= KEEP_FACTS+3 and len(refs) <= KEEP_FACTS+3
-        assert {'unknown-send','unknown-ui-read','pending-db-read'} <= set(state.tools)
+        assert len(state.tools) <= KEEP_FACTS+5 and len(refs) <= KEEP_FACTS+5
+        assert {'unknown-send','unknown-ui-read','unknown-empty-write','unknown-generic-plugin',
+                'pending-db-read'} <= set(state.tools)
     audit = service_database.rows('''SELECT state,effect,result_json FROM local_tool_invocations
-        WHERE device_id=%s AND tool_name='wecom_read_sessions' ''',(owner.wecom_device_id(),))
-    assert len(audit) == 161
+        WHERE device_id=%s AND tool_name='wecom_read_sessions' ''',(owner.bound_product_device('wecom'),))
+    assert len(audit) == 162
     assert all(row['state']=='unknown' and row['effect']=='unknown' and row['result_json'] is None for row in audit)

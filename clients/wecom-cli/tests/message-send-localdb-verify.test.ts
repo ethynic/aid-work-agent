@@ -12,9 +12,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createWecomMessageSendOperation } from '../src/operations/messageSend.js'
 import { CancelledError, CodedOperationError, type OpContext } from '../src/operations/types.js'
@@ -23,16 +23,19 @@ import type { LocaldbReadDeps } from '../src/platform/localdb/readSession.js'
 import { locateDataDir } from '../src/platform/localdb/datadir.js'
 import type { CurrentAccount } from '../src/platform/localdb/identity.js'
 import { writeLocalState } from '../src/platform/localdb/matrix.js'
-import { captureSnapshot } from '../src/platform/localdb/snapshot.js'
+import { captureSnapshot, WAL_HEADER_BYTES } from '../src/platform/localdb/snapshot.js'
+import { fileIdentity } from '../src/platform/localdb/access.js'
 import { createTargetRef, verifyTargetRef } from '../src/platform/targetRef.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { loadSendReceipt } from '../src/platform/sendReceipt.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
+import { sessionLocator } from '../src/platform/localdb/sessions.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const python = join(root, '..', '..', 'venv', 'Scripts', 'python.exe')
 const helper = join(root, 'tests', 'py', 'read_session_fixture.py')
 const SELF = '9007199254740997'
+const PEER = '9007199254740999'
 const KEY = '000102030405060708090a0b0c0d0e0f'
 const VERSION = '5.0.11.6029'
 const windows = { skip: process.platform !== 'win32' }
@@ -57,9 +60,9 @@ interface Fixture {
   close(): void
 }
 
-async function fixture(): Promise<Fixture> {
+async function fixture(setup = 'unread-setup'): Promise<Fixture> {
   const base = mkdtempSync(join(tmpdir(), 'wecom-p2-sendverify-'))
-  execFileSync(python, [helper, base, 'unread-setup'], { windowsHide: true })
+  execFileSync(python, [helper, base, setup], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
   const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
@@ -110,6 +113,37 @@ function silentCtx(signal = new AbortController().signal): OpContext {
 
 const driverArgs = (call: PowerShellScriptOptions): string[] => call.args ?? []
 
+for (const [setup, plainAllowed] of [
+  ['external-unique-setup', true], ['external-internal-setup', false], ['external-group-setup', false],
+  ['external-unknown-platform-setup', false],
+] as const) {
+  test('标记微信的发送仅在全库无同名且已证实微信平台时许可纯标题：' + setup, windows, async () => {
+    const f = await fixture(setup)
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => f.appendTwo() }
+      const crypto = { protect: async (s: string) => Buffer.from(s).toString('base64'),
+        unprotect: async (s: string) => Buffer.from(s, 'base64').toString('utf8') }
+      const accountContext = { keyDir: f.stateDir, account: SELF }
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, accountContext),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, receiptCrypto: crypto,
+        localdbVerifyPoll: { attempts: 1, delayMs: 0 },
+      })
+      const r = await op.execute({ target_name: 'Peer@微信', text: 'synthetic-14' }, silentCtx())
+      assert.equal(r.code, 'OK', JSON.stringify(r))
+      assert.equal(mock.calls.length, 1)
+      const args = driverArgs(mock.calls[0]!)
+      assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
+      assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
+      assert.ok(receipt)
+      assert.equal('allowPlainWechatTitle' in receipt, false, '驱动许可不写入持久化恢复凭据')
+    } finally { f.close() }
+  })
+}
+
 test('db 核验命中：发送 → 本地记录匹配 → applied + verification=local-record + 匹配 message_id', windows, async () => {
   const f = await fixture()
   try {
@@ -149,6 +183,11 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
   try {
     const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
     mock.onSend = () => f.appendTwo()
+    let resolves = 0
+    f.deps.runPyFn = async (args, opts) => {
+      if (args[args.indexOf('--task') + 1] === 'resolve') resolves++
+      return runLocaldbPy(args, opts)
+    }
     const op = createWecomMessageSendOperation({
       runDriverFn: makeRunDriver(mock),
       createRefFn: (name, type, subtitle) => `ref:${name}:${type}:${subtitle}`,
@@ -164,6 +203,63 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     const args = driverArgs(mock.calls[0]!)
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
+    assert.ok(!args.includes('-AllowPlainWechatTitle'))
+    assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
+  } finally { f.close() }
+})
+
+for (const [conversationId, isSelf] of [[`S:${SELF}_${SELF}`, true], [`S:${SELF}_${PEER}`, false]] as const) {
+  test('稳定会话标识决定自会话标题复制方式：' + (isSelf ? '本人' : '同名联系人'), windows, async () => {
+    const f = await fixture()
+    try {
+      if (!isSelf) {
+        f.deps.runPyFn = async (args, opts) => {
+          const result = await runLocaldbPy(args, opts)
+          return args[args.indexOf('--task') + 1] === 'context' && result.data
+            ? { ...result, data: { ...result.data, self_name: 'Peer' } } : result
+        }
+      }
+      const target = { keyDir: f.stateDir, account: SELF }
+      const mock: DriverMock = { calls: [], stages: [new CodedOperationError('UI_CHANGED', 'synthetic title failure', 'none')] }
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, target),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot,
+        localdb: f.deps,
+      })
+      const r = await op.execute({ session: sessionLocator(SELF, conversationId), text: 'synthetic' }, silentCtx())
+      assert.equal(r.code, 'UI_CHANGED', r.message)
+      assert.equal(mock.calls.length, 1)
+      const args = driverArgs(mock.calls[0]!)
+      if (!isSelf) assert.equal(args[args.indexOf('-TargetName') + 1], args[args.indexOf('-SelfName') + 1])
+      assert.equal(args.includes('-SelfConversation'), isSelf)
+    } finally { f.close() }
+  })
+}
+
+test('发送基线探测超时保留旧服务端已知未发错误码，且不调用发送驱动', windows, async () => {
+  const f = await fixture()
+  try {
+    const detectInstall = f.deps.detectInstallFn!
+    f.deps.detectInstallFn = async opts => ({
+      ...await detectInstall(opts), pid: null, version: null, version_source: null, process_probe_timed_out: true,
+    })
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({
+      runDriverFn: makeRunDriver(mock),
+      verifyRefFn: () => ({ name: 'Peer', type: 'other', subtitle: '' }),
+      artifactDirFn: () => f.artifactRoot,
+      localdb: f.deps,
+    })
+    const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic text' }, silentCtx())
+    assert.equal(r.success, false)
+    assert.equal(r.code, 'LOCALDB_UNAVAILABLE')
+    assert.equal(r.data.reason, 'VERSION_PROBE_TIMEOUT')
+    assert.equal(r.effect, 'none')
+    assert.equal(r.retryable, true)
+    assert.match(r.message, /运行版本探测超时（15 秒）.*重试/)
+    assert.equal(mock.calls.length, 0)
   } finally { f.close() }
 })
 
@@ -195,37 +291,77 @@ test('本地库正文不匹配：即使截图核验可能成功也保持 unknown
   } finally { f.close() }
 })
 
-test('本地库快照失败：保持 unknown 供原凭据只读对账', windows, async () => {
-  const f = await fixture()
-  try {
-    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
-    mock.onSend = () => f.appendTwo()
-    let captureCalls = 0
-    const op = createWecomMessageSendOperation({
-      runDriverFn: makeRunDriver(mock),
-      verifyRefFn: () => ({ name: 'Peer', type: 'other', subtitle: '' }),
-      createRefFn: (name, type, subtitle) => `ref:${name}:${type}:${subtitle}`,
-      artifactDirFn: () => f.artifactRoot,
-      localdb: {
-        ...f.deps,
-        // 基线管线成功（每管线按 message/user/session 捕获 3 次：第 1-3 次放行），
-        // 发送后核验管线的快照全部失败（第 4 次起）→ SNAPSHOT_UNSTABLE
-        captureFn: async (db, wal, dir) => {
-          captureCalls++
-          if (captureCalls <= 3) return captureSnapshot(db, wal, dir)
-          return { ok: false, reason: 'copy-failed', detail: 'synthetic-after-send' }
-        },
-      },
-      localdbVerifyPoll: { attempts: 1, delayMs: 1 },
-    })
-    const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic-14' }, silentCtx())
-    assert.equal(r.success, false)
-    assert.equal(r.code, 'EXECUTION_UNKNOWN')
-    assert.equal(r.effect, 'unknown')
-    assert.equal(typeof r.data.receipt_id, 'string')
-    assert.equal(mock.calls.length, 1)
-  } finally { f.close() }
-})
+const unreadableSnapshots: Record<string, typeof captureSnapshot> = {
+  '复制失败': async () => ({ ok: false, reason: 'copy-failed', detail: 'synthetic-after-send' }),
+  'WAL 在位但不可读': (db, _wal, dir) => captureSnapshot(db, `${db}-wal`, dir, {
+    statSize: path => path === db ? statSync(db).size : WAL_HEADER_BYTES,
+    readRange: () => null,
+  }),
+  '主库复读 stat 失败': (db, _wal, dir) => {
+    let dbStats = 0
+    return captureSnapshot(db, null, dir, { statSize: () => ++dbStats === 1 ? statSync(db).size : null })
+  },
+}
+
+for (const [name, captureFailure] of Object.entries(unreadableSnapshots)) {
+  test('本地库快照失败且无法证明并发变化：保持 unknown 供原凭据只读对账，' + name, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      mock.onSend = () => f.appendTwo()
+      let capturesAfterEnter = 0
+      const localdb: LocaldbReadDeps = { ...f.deps, captureFn: async (db, wal, dir) => {
+        if (mock.calls.length > 0 && ++capturesAfterEnter <= 3) return captureFailure(db, wal, dir)
+        return captureSnapshot(db, wal, dir)
+      } }
+      const op = recoverySend(f, mock, { localdb, localdbVerifyPoll: { attempts: 2, delayMs: 1 } })
+      const r = await op.execute({ target_ref: 'ref-peer', text: 'synthetic-14' }, silentCtx())
+      assert.equal(r.success, false)
+      assert.equal(r.code, 'EXECUTION_UNKNOWN')
+      assert.equal(r.effect, 'unknown')
+      assert.equal(typeof r.data.receipt_id, 'string')
+      assert.equal(mock.calls.length, 1)
+      assert.equal(capturesAfterEnter, 3, '读取失败只耗尽本轮的捕获尝试')
+    } finally { f.close() }
+  })
+}
+
+for (const scenario of [
+  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 6 },
+  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 6, error: /未找到唯一匹配/ },
+  { name: '竞争持续', writesRecord: true, raceCaptures: Infinity, expectedCaptures: 6, error: /SNAPSHOT_UNSTABLE/ },
+  { name: '换源库', writesRecord: true, raceCaptures: 3, expectedCaptures: 3, error: /LOCALDB_UNAVAILABLE/, replaceSource: true },
+]) {
+  test('首轮快照发生 WAL 竞争，文本回查且不重发：' + scenario.name, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      if (scenario.writesRecord) mock.onSend = () => f.appendTwo()
+      let capturesAfterEnter = 0
+      const localdb: LocaldbReadDeps = { ...f.deps, captureFn: async (db, wal, dir) => {
+        if (mock.calls.length > 0 && ++capturesAfterEnter <= scenario.raceCaptures) {
+          return { ok: false, reason: 'wal-header-changed', detail: 'synthetic checkpoint', concurrentChange: true }
+        }
+        return captureSnapshot(db, wal, dir)
+      } }
+      if (scenario.replaceSource) {
+        localdb.fileIdentityFn = path => fileIdentity(path) + (mock.calls.length > 0 ? ':replacement' : '')
+      }
+      const operation = recoverySend(f, mock, { localdb, localdbVerifyPoll: { attempts: 2, delayMs: 0 } })
+      const result = await operation.execute({ target_ref: 'ref', text: 'synthetic-14' }, silentCtx())
+      assert.equal(mock.calls.length, 1)
+      assert.equal(capturesAfterEnter, scenario.expectedCaptures)
+      if (!scenario.error) {
+        assert.equal(result.code, 'OK')
+        assert.equal((result.data.verification_detail as { message_id: number }).message_id, 14)
+      } else {
+        assert.equal(result.code, 'EXECUTION_UNKNOWN')
+        assert.equal(result.effect, 'unknown')
+        assert.match(result.message, scenario.error)
+      }
+    } finally { f.close() }
+  })
+}
 
 test('数据库未命中 → EXECUTION_UNKNOWN，不重入发送或补验驱动', windows, async () => {
   const f = await fixture()
@@ -411,12 +547,13 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
   } finally { f.close() }
 })
 
-test('文本发送先核对目标标题才清草稿，Enter 后不再走 OCR 终态', () => {
+test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const clear = src.indexOf('Clear-WeComFocusedInput -Hwnd $mainHwnd')
-  const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd', clear)
-  assert.ok(titleCheck > -1 && clear > titleCheck && enter > clear)
+  const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
+  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', clear)
+  const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
+  assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
   assert.equal(src.includes('Invoke-WeComChatOcr'), false)
   assert.equal(src.includes('Invoke-WeComJev'), false)
 })
@@ -538,6 +675,39 @@ test('凭据丢失、损坏和路径穿越都不当作未发送', windows, async
   } finally { f.close() }
 })
 
+test('文本换行等价才能确认，发后回查和旧格式凭据只读对账均保留其他正文限制', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+    const sentText = '第一行\r\n第二行\r第三行'
+    let rowText = '第一行\n第二行\n第三行'
+    let rowTrusted = true
+    const localdb: LocaldbReadDeps = { ...f.deps, runPyFn: async (params, opts) => {
+      if (params[params.indexOf('--task') + 1] !== 'send-messages') return runLocaldbPy(params, opts)
+      const conv = params[params.indexOf('--conv') + 1]
+      const after = Number(params[params.indexOf('--after-id') + 1])
+      return { ok: true, raw_last_line: '', data: { ok: true, conversation_id: conv, messages: [{
+        message_id: after + 1, conversation_id: conv, sender_id: SELF, content_type: 2,
+        text: rowText, trusted: rowTrusted, send_time: 1700000014,
+      }] } }
+    } }
+    const result = await recoverySend(f, mock, { localdb }).execute({ target_ref: 'ref', text: sentText }, silentCtx())
+    assert.equal(result.code, 'OK', 'equivalent stored line endings must confirm the original send')
+    const receiptId = result.data.receipt_id as string
+    const receipt = await loadSendReceipt(f.artifactRoot, receiptId)
+    assert.equal(receipt.version, 1)
+    assert.ok('text' in receipt && receipt.text === sentText, 'keep the original receipt body and schema')
+    const status = createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb })
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'confirmed')
+    rowText = '第一行\n第二行\n第三行 '
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'unknown')
+    rowText = '第一行\n第二行\n第三行'
+    rowTrusted = false
+    assert.equal((await status.execute({ receipt_id: receiptId }, silentCtx())).data.send_status, 'unknown')
+    assert.equal(mock.calls.length, 1)
+  } finally { f.close() }
+})
+
 test('同文歧义、时间窗外相同文本和扫描上限都保持unknown', windows, async () => {
   const f = await fixture()
   try {
@@ -564,6 +734,49 @@ test('同文歧义、时间窗外相同文本和扫描上限都保持unknown', w
         mode === 'limit' ? 'scan_limit' : mode === 'ambiguous' ? 'ambiguous' : 'not_observed')
       assert.equal(pages, mode === 'limit' ? 20 : 1)
     }
+  } finally { f.close() }
+})
+
+test('回执优先采用唯一精确命中，其次仅接受请求多一个末尾换行的唯一可信出站', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+    const exact = '第一行\n第二行\n'
+    const missingNewline = '第一行\n第二行'
+    type Row = { text: string; sender_id?: string; offset?: number; trusted?: boolean; content_type?: number }
+    let rows: Row[] = [{ text: missingNewline }]
+    const localdb: LocaldbReadDeps = { ...f.deps, runPyFn: async (params, opts) => {
+      if (params[params.indexOf('--task') + 1] !== 'send-messages') return runLocaldbPy(params, opts)
+      const conversation_id = params[params.indexOf('--conv') + 1]
+      const after = Number(params[params.indexOf('--after-id') + 1])
+      const messages = rows.map(({ offset = 0, ...row }, i) => ({
+        message_id: 13 + i, conversation_id, sender_id: SELF, content_type: 2,
+        trusted: true, send_time: 1700000014 + offset, ...row,
+      })).filter(row => row.message_id > after).slice(0, 50)
+      return { ok: true, raw_last_line: '', data: { ok: true, conversation_id, messages,
+        next_cursor_id: messages.at(-1)?.message_id, next_anchor: 'a'.repeat(64) } }
+    } }
+    const result = await recoverySend(f, mock, { localdb }).execute({ target_ref: 'ref', text: exact }, silentCtx())
+    assert.equal(result.code, 'OK', 'a dropped trailing newline confirms the original send without repeating it')
+    const receiptId = result.data.receipt_id as string
+    const status = createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb })
+    const cases: Array<{ rows: Row[]; expected: string; messageId?: number }> = [
+      { rows: [{ text: missingNewline }, ...Array<Row>(49).fill({ text: 'other' }), { text: exact }],
+        expected: 'confirmed', messageId: 63 },
+      { rows: [{ text: missingNewline }, { text: missingNewline }], expected: 'unknown' },
+      { rows: [{ text: exact }, { text: exact }, { text: missingNewline }], expected: 'unknown' },
+      { rows: [{ text: exact + '\n' }, { text: missingNewline + ' ' }, { text: '第一行 第二行' }], expected: 'unknown' },
+      { rows: [{ text: missingNewline, sender_id: 'peer' }, { text: missingNewline, trusted: false },
+        { text: missingNewline, offset: 600 }, { text: missingNewline, content_type: 13 }], expected: 'unknown' },
+      { rows: [{ text: missingNewline }, { text: missingNewline, sender_id: 'peer' }], expected: 'confirmed', messageId: 13 },
+    ]
+    for (const item of cases) {
+      rows = item.rows
+      const check = await status.execute({ receipt_id: receiptId }, silentCtx())
+      assert.equal(check.data.send_status, item.expected, JSON.stringify(rows))
+      assert.equal((check.data.reconciliation as { message_id?: number }).message_id, item.messageId)
+    }
+    assert.equal(mock.calls.length, 1)
   } finally { f.close() }
 })
 
@@ -663,7 +876,12 @@ test('checkpoint处取消或进度回调失败：驱动零调用，原凭据失�
 })
 
 test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同文不使旧凭据确认', windows, async () => {
-  for (const stage of [{ navigate_required: true }, new CodedOperationError('UI_CHANGED', 'synthetic draft exists')]) {
+  const stages = [
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_clipboard_changed），未按 Enter'),
+    { navigate_required: true },
+    new CodedOperationError('UI_CHANGED', '无法确认企业微信输入框已收到完整正文（composer_text_mismatch），未按 Enter'),
+  ]
+  for (const stage of stages) {
     const f = await fixture()
     try {
       const mock: DriverMock = { calls: [], stages: [stage] }
@@ -673,6 +891,11 @@ test('navigate_required或明确发送前拒绝的阶段立刻失效，后续同
         progress: event => { if (event.stage === 'checkpoint') id = event.message.match(/send-[0-9TZ-]+/)![0] },
       })
       assert.equal(r.success, false)
+      assert.equal(r.effect, 'none')
+      assert.equal(mock.calls.length, 1)
+      assert.deepEqual(r.data.localdb_verification, [])
+      assert.equal(Object.hasOwn(r.data, 'receipt_id'), false, '明确未发送时不能返回已经失效的发送凭据')
+      assert.equal(Object.hasOwn(r.data, 'send_status'), false, '明确未发送时不能标为待对账')
       assert.ok(id)
       assert.equal(existsSync(join(f.artifactRoot, id, 'send-receipt.dpapi')), false)
       f.appendTwo()
@@ -714,5 +937,158 @@ test('只读核验期间原阶段已失效：返回confirmed前复核存在性�
       .execute({ receipt_id: id }, silentCtx())
     assert.equal(r.success, false)
     assert.equal(r.data.send_status, 'unknown')
+  } finally { f.close() }
+})
+
+
+for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-group'] as const) {
+  test('mention intent is confirmed only by the same structured recipient: ' + stage, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      mock.onSend = () => execFileSync(python, [helper, f.base, stage], { windowsHide: true })
+      const messageSnapshots: Array<'before Enter' | 'after Enter'> = []
+      f.deps.captureFn = async (db, wal, dir) => {
+        if (basename(db) === 'message.db') messageSnapshots.push(mock.calls.length ? 'after Enter' : 'before Enter')
+        return captureSnapshot(db, wal, dir)
+      }
+      const op = createWecomMessageSendOperation({
+        runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot,
+        localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1, delayMs: 0 },
+      })
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'),
+        mentions: [{ user_id: PEER }, { user_id: PEER }], text: 'mail person@example.invalid' }, silentCtx())
+      const matched = stage === 'append-mention'
+      assert.equal(result.code, matched ? 'OK' : 'EXECUTION_UNKNOWN', JSON.stringify(result))
+      assert.equal(result.effect, matched ? 'applied' : 'unknown')
+      assert.equal(mock.calls.length, 1, 'read-only verification never retries a write')
+      assert.deepEqual(messageSnapshots, ['before Enter', 'after Enter'],
+        'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
+      const args = driverArgs(mock.calls[0]!)
+      assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
+        [{ user_id: PEER, name: 'Peer' }])
+      const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
+      assert.ok('text' in saved)
+      assert.deepEqual(saved.mentionIds, [PEER])
+      const reconciled = await createWecomSendStatusOperation({ artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+        .execute({ receipt_id: result.data.receipt_id as string }, silentCtx())
+      assert.equal(reconciled.data.send_status, matched ? 'confirmed' : 'unknown')
+    } finally { f.close() }
+  })
+}
+
+for (const changed of ['account', 'pid', 'directory', 'message.db', 'user.db', 'session.db'] as const) {
+  test('stable session withholds Enter after its prepared identity or source changed: ' + changed, windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [] }
+      let current = f.current
+      f.deps.probeAccountFn = async () => current
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+      let checkpoint = false
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'), text: 'synthetic', mentions: [] }, {
+        ...silentCtx(), progress: ({ stage }) => {
+          if (stage !== 'checkpoint') return
+          checkpoint = true
+          if (changed === 'account') current = { ...current, account: PEER }
+          else if (changed === 'pid') current = { ...current, windowPid: 4243 }
+          else if (changed === 'directory') current = { ...current, dataDir: { ...current.dataDir, dir: join(f.base, 'other') } }
+          else {
+            const path = join(f.base, SELF, 'Data', changed)
+            renameSync(path, path + '.old')
+            copyFileSync(path + '.old', path)
+          }
+        },
+      })
+      assert.equal(checkpoint, true, 'the original identity must have passed preparation')
+      assert.equal(result.code, changed.endsWith('.db') ? 'SNAPSHOT_UNSTABLE' : 'IDENTITY_UNCONFIRMED')
+      assert.equal(result.effect, 'none')
+      assert.equal(result.data.receipt_id, undefined)
+      assert.equal(result.data.send_status, undefined)
+      assert.deepEqual(mock.calls, [], 'no UI effects can occur on a changed identity/source')
+    } finally { f.close() }
+  })
+}
+
+test('mention requests to a private chat or unobserved member never run the driver', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python })
+    for (const [session, user_id, code] of [[sessionLocator(SELF, 'S:' + SELF + '_' + PEER), PEER, 'INVALID_ARGUMENT'],
+      [sessionLocator(SELF, 'R:project'), '12345678', 'TARGET_NOT_FOUND']] as const) {
+      const result = await op.execute({ session, text: 'reply', mentions: [{ user_id }] }, silentCtx())
+      assert.equal(result.code, code)
+      assert.equal(result.effect, 'none')
+      assert.equal(result.data.receipt_id, undefined)
+    }
+    assert.equal(mock.calls.length, 0)
+  } finally { f.close() }
+})
+
+for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
+  test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
+    const f = await fixture(setup)
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1 } })
+      const session = sessionLocator(SELF, 'R:project')
+      const text = 'mail person@example.invalid'
+      const mentioned = await op.execute({ session, text, mentions: [{ user_id: PEER }] }, silentCtx())
+      assert.equal(mock.calls.length, 0, 'the default search result has an ambiguous title and may contain an unrelated draft')
+      assert.equal(mentioned.code, 'TARGET_AMBIGUOUS')
+      assert.equal(mentioned.effect, 'none')
+      assert.equal(mentioned.data.receipt_id, undefined)
+
+      mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
+      const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
+      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
+      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
+      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
+        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+    } finally { f.close() }
+  })
+}
+
+test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => f.appendTwo() }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 },
+      mentionPythonFn: () => { throw new Error('plain text must not need the mention composer') } })
+    const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    const workdirs: string[] = []
+    f.deps.runPyFn = async (params, opts) => {
+      if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
+        workdirs.push(params[params.indexOf('--workdir') + 1]!)
+      }
+      return runLocaldbPy(params, opts)
+    }
+    const result = await op.execute({ session: target, text: 'synthetic-14', mentions: [] }, silentCtx())
+    assert.equal(result.code, 'OK', result.message)
+    assert.equal(result.data.session, target)
+    assert.equal(result.data.verification, 'local-record')
+    assert.equal(mock.calls.length, 1)
+    assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
+    assert.equal(workdirs.length, 3)
+    assert.equal(workdirs[0], workdirs[1], 'stable metadata and send baseline must query the same workdir')
+    assert.notEqual(workdirs[1], workdirs[2], 'outbound confirmation must open its own fresh workdir')
   } finally { f.close() }
 })

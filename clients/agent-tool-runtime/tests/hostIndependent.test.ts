@@ -18,6 +18,9 @@ import { main } from '../src/cli.js'
 import { appendJournalEntry } from '../src/journal.js'
 import { ResultOutbox, resultOutboxDir } from '../src/resultOutbox.js'
 import { openRuntimeHost } from '../src/runtimeHost.js'
+import { dpapiProtect } from '../src/dpapi.js'
+import { RUNTIME_VERSION } from '../src/config.js'
+import type { RecentExecution } from '@aid/local-tool-host-core'
 import { ManagementError } from '@aid/local-tool-host-core'
 
 function deferred<T>() {
@@ -149,6 +152,30 @@ test('independent: PollLoop drain preserves progress and successful result while
   } finally { await stack.stop() }
 })
 
+test('managed Runtime only restores its own device’s bounded execution summary after reopening', { skip: process.platform !== 'win32' }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'host-execution-detail-'))
+  const stored: RecentExecution = { invocation_id: 'previous-1', tool_name: 'boss_list_jobs', started_at: 1_000,
+    finished_at: 2_000, parallel: false, status: 'succeeded' }
+  try {
+    const metadata = join(home, 'execution-summary-v1.json')
+    const config = join(home, 'config.json')
+    writeFileSync(metadata, JSON.stringify({ version: 1, device_id: 'original', recent: { ...stored, arguments: ['private'], desktop_phase: 'reporting' } }))
+    writeFileSync(join(home, 'credentials.bin'), await dpapiProtect('f'.repeat(64)))
+    writeFileSync(config, JSON.stringify({ server: 'http://127.0.0.1:1', device_id: 'original' }))
+    const review = async (expected: RecentExecution | null) => {
+      const host = await openRuntimeHost({ home, supervisor: 'runtime_app', cleanGeneration: true })
+      try {
+        const reply = await host.request({ request_id: randomUUID(), method: 'execution.summary', params: {} })
+        assert.equal(reply.code, 0)
+        assert.deepEqual(reply.result, { instance_id: host.instanceId, revision: 0, active: [], recent: expected })
+      } finally { await host.dispose() }
+    }
+    await review(stored)
+    writeFileSync(config, JSON.stringify({ server: 'http://127.0.0.1:1', device_id: 'another' }))
+    await review(null)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 test('independent: real managed child uses inherited IPC, excludes missing providers and releases lease only after parent disconnect', { skip: process.platform !== 'win32' }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'host-independent-ipc-'))
   const cloud = new FakeCloud(); await cloud.start(); cloud.issueCode('IPC-INDEPENDENT')
@@ -156,7 +183,8 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
     providers: { weixin: { entry: join(home, 'absent-provider.js') } } }))
   const sourceDir = join(dirname(fileURLToPath(import.meta.url)), '../src')
   const env = { ...process.env, AIDWORK_RUNTIME_HOME: home }
-  const child: ChildProcess = fork(join(sourceDir, 'managed-entry.js'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  const child: ChildProcess = fork(join(sourceDir, 'managed-entry.js'), ['--supervisor=runtime_app', '--runtime-product-version=2.0.8'],
+    { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
   const messages: Array<Record<string, any>> = []
   let diagnostics = ''
   child.on('message', message => messages.push(message as Record<string, any>))
@@ -195,6 +223,11 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
     await finishOperation(await request('start', { request_key: 'independent-start' }))
     const queued = cloud.enqueueInvocation('weixin_probe', {}, { provider: 'weixin' })
     await cloud.waitFor(() => cloud.heartbeatCount(cloud.lastPairToken!) > 0, 10_000, 'empty-host heartbeat')
+    const heartbeat = cloud.lastHeartbeatBody(cloud.lastPairToken!)!
+    assert.equal(heartbeat.runtime_version, RUNTIME_VERSION)
+    const capabilities = heartbeat.capabilities as Record<string, unknown>
+    assert.equal(capabilities.runtime_product_version, '2.0.8', 'Installed product version is distinct from Core protocol version')
+    assert.ok((capabilities.capabilities as string[]).includes('local_v2'))
     await delay(150)
     assert.equal(cloud.getInvocation(queued)?.state, 'queued', 'Missing provider must never claim a queued desktop task')
     const cli = spawn(process.execPath, [join(sourceDir, 'cli.js'), 'unpair'], { env, stdio: ['ignore', 'pipe', 'pipe'] })

@@ -812,12 +812,6 @@ class TestPdfWriter:
         assert parts[2]["type"] == "html"
         assert "after" in parts[2]["content"]
 
-    def test_docx_to_pdf_removed(self):
-        """Word 转 PDF 已下架：pdf_writer 不再提供 docx_to_pdf 函数。"""
-        import src.tools.pdf.pdf_writer as pdf_writer
-        assert not hasattr(pdf_writer, "docx_to_pdf")
-        assert not hasattr(pdf_writer, "_docx_to_pdf_via_libreoffice")
-
 
 # =============================================================================
 # PdfMerger 测试

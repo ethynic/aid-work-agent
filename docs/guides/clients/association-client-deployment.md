@@ -1,11 +1,26 @@
 # 协会客户端（协会信息收集助手）部署手册
 
-> 适用版本：`AssociationClient-1.0.0-win-x64.exe`
+> 适用版本：`AssociationClient-1.2.0-win-x64.exe`（2026-12-05 重打）
 > 关联设计文档：[association-client-design.md](../../tools/association-client-design.md)
 > 目标读者：负责给客户上门部署的运营/实施人员。
 > 生产服务端地址：`https://agent.aidingyi.cn`（注意：`agent2.aidingyi.cn` 是测试环境，**不要给客户用**）
 
 ---
+
+## 版本与打包记录
+
+| 版本 | 打包时间 | 更新内容 | 产物 |
+|------|----------|----------|------|
+| 1.2.0 | 2026-12-05 | 联系电话改为「手机优先、无手机用座机」（Excel 表头改为「联系电话」）；微信搜一搜输入操作按[桌面客户端输入操作实现规范](../development/desktop-client-operation-reliability.md)重做（原子组合键、复制证据链、打开前核实主窗口键盘焦点、识别停靠形态页面），真机连续搜索 50/50；修复 200% 缩放下采集不打开详情页；默认触发改为按键路径。**此前的安装包不含这些修复，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.0-win-x64.exe`（约 258MB）；内含 `association-cli.exe`（约 160MB，包内 RPA 脚本与仓库源码逐字节一致） |
+
+打包命令（Windows，先 CLI 后 GUI）：
+
+```bash
+cd clients/association-client-cli && pyinstaller build.spec --noconfirm --clean   # 产出 dist/association-cli.exe
+cd ../association-client && npm ci && npm run package:win                        # 产出 release/AssociationClient-<version>-win-x64.exe
+```
+
+`pyinstaller` 需在装有项目 `requirements.txt` 与本目录 `requirements.txt` 依赖的 Python 3.11+ 环境中执行（CLI 引用 `src/` 下多个模块）。安装包版本号取自 `clients/association-client/package.json`。
 
 ## 0. ⚠️ 上线前必读（两个已知坑，必须先处理）
 

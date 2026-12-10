@@ -6,7 +6,7 @@
 `runner-monitor`（`python -m src.services.agent_runner.monitor` 每分钟扫描运行告警）。微信 KF 恢复主 API 原渠道入口，
 overlay 不再包含 KF ingress/admission 或 `wecom-kf` profile。
 
-Agent/AgentRunner 架构重构已完成，本清单继续作为各环境发布与核查说明，不是“重构未完成”事项。KF agent2 切换及真机验收已于 2026-10-08 完成，agent3 旧 KF 开关/凭据清理见[恢复计划 Phase 5](../../plans/plan-wecom-kf-channel-restore.md)；其他环境不能据此视为已验收。后续渠道保留原业务，只接入共用 Runner，不新增渠道专属容器。
+Agent/AgentRunner 架构重构已完成，本清单继续作为各环境发布与核查说明，不是“重构未完成”事项。KF agent2 切换及真机验收已于 2026-10-08 完成，agent3 残留旧 KF 开关的清除与重建亦已完成（原恢复计划已清理，Git 历史可查）；其他环境不能据此视为已验收。后续渠道保留原业务，只接入共用 Runner，不新增渠道专属容器。
 
 ## 已部署旧 KF 方案的切换前置
 
@@ -72,6 +72,19 @@ runner-monitor(只读 Runner 状态、写告警/通知/扫描状态, 无HTTP)
   三个变量可在 `.env` 追加（条目格式参考 `deploy/env.sim.example`，形如
   `AGENT_RUNNER_NETWORK=aid-network2`）或命令行 `AGENT_RUNNER_NETWORK=... docker compose ...` 注入。
 
+- 签名插件清单验签（应用读取，非 compose 插值）：主 API 在设备心跳时验签插件清单，Runner 据此做能力门禁与插件工具接入，信任文件由 `AGENT_RUNNER_PLUGIN_TRUST_ROOTS` 指定。空值时只有 `aid-network2`（agent2）回退到仓库内的验收公钥；生产与 agent3 必须在服务器 `.env` 显式配置，否则依赖已验签清单的能力门禁（如 `boss_resume_batch` 的 `age`）对任何插件版本都拒绝：
+
+  ```dotenv
+  AGENT_RUNNER_PLUGIN_TRUST_ROOTS=/app/configs/runtime-plugin-trust/acceptance-roots.json
+  ```
+
+  修改 `.env` 后用 `agent_update.sh recreate` 重建容器才生效（`docker restart` 不重读 env），设备下一次心跳后清单投影写入。核对方法（只读）：
+
+  ```sql
+  SELECT count(*) FILTER (WHERE capabilities_json->'_verified_plugin_manifests' ? 'boss-recruiting')
+  FROM local_tool_devices;
+  ```
+
 ## 1. 前置检查（不启动任何容器）
 
 ### ① 迁移前置：db_update 已含全部 AgentRunner 增量块（assert_schema 只断言不建表）
@@ -88,7 +101,7 @@ Phase 3 的 `execution_started_at`、告警/阈值/扫描状态表须在启动 `
 
 当前迁移工具按 `_db_update_applied.last_datetime` 执行，`file_hash` 仅为兼容旧结构保留的字段；不以文件 hash 变化触发全量重跑。
 
-**核查方法（只读）**：核对当前迁移条目及五张通用表存在；Browser Web 兼容仍要求 `bs_browser_assistance_requests.continuation_id`，controls 不使用 SQL 外键级联。启动断言不等于完成迁移，不能据此跳过数据库准备。
+**核查方法（只读）**：核对当前迁移条目及五张通用表存在，controls 不使用 SQL 外键级联。启动断言不等于完成迁移，不能据此跳过数据库准备。
 
 ### ② 旧主 API 容器补注入 AGENT_RUNNER_API_URL（需 recreate，必检）
 
@@ -153,6 +166,8 @@ docker compose -f docker-compose.prod.yml -f docker-compose.agent-runner.yml con
 - 读取目标库 `max_connections` 与现有连接占用；预算纳入每槽 Worker 业务池上限、监督进程
   1–2 连接、monitor 1–2 连接及 healthcheck 短连接、runner-api、主 API/background 和余量。
   特别核对诺度的 40 连接上限；本地配置解析不能替代目标环境读数。
+  实时画面的专用连接池另按「API 进程数 × `SCREEN_DB_POOL_MAX`（缺省 3）」计入
+  （见[实时画面设计 5.6](../../system/runtime-screen-stream-design.md)）。
 - 正式服不沿用 agent3 的双槽数值：按[容量初评](../../plans/plan-runner-execution-slot-isolation-and-alerts.md#phase-4-正式服容量初评2026-11-06只读尚未部署)先验证 4 槽，再按排队与资源实测决定是否升到 6 槽；扩槽前同时核定每槽内存上限及同机余量。默认每槽 6 GiB 内存上限和业务池 15 连接不能直接乘以目标槽数使用。
 - Worker DB 池上限已由代码按槽并发派生（`并发+2`，2026-11-12 起，无 `DB_POOL_MAX`/`AGENT_RUNNER_DB_POOL_MAX` 配置项）；扩槽时连接预算按 副本×(并发+2+监督 2) 增量核对即可，无需单独配置连接池。
 - 登记已交付 Runtime＋CLI 的实际版本/包及对应旧任务样本，用于“只升级服务端”的原工具、
@@ -213,25 +228,7 @@ assert_schema，compose 并发重建时先断言会撞上未迁移的表/列秒�
 - `runner-monitor`：healthcheck 核对数据库中最近成功扫描时间，超过 3 分钟报告
   `unhealthy`；该状态本身不会触发 Docker 自动重启。进程退出由 restart policy 拉起。
 
-## 5. Browser owner 拓扑说明
-
-- **owner 不是独立进程**：Browser owner 是执行 worker 进程内的应用侧 owner
-  （`src/services/agent_runner/browser_owner.py`），随 runner-worker 双池生命周期存在；
-  `runner-api` 不参与 Browser。
-- **view listener 是同 worker 进程内的 sidecar**（`src/services/agent_runner/browser_sidecar.py`），
-  由 `browser_owner.view_enabled` 装配（`worker.py` RuntimeFactory.open）；主 API 的
-  `browser_view_gateway.py` 才是跨容器观察请求的网关。sidecar 不另起容器。
-- `bind_host/bind_port` 默认 `127.0.0.1:8092`；各 worker 副本位于独立容器网络命名空间，
-  同用该 loopback 端口不会互相冲突，不要求按副本改 `bind_port`。同一容器内端口被占用时，
-  view listener 会在认领前启动失败。
-- 当前默认 `view_enabled: false`，本 overlay 不发布 8092 端口、不注入 Browser env；
-  扩 worker 副本无需为关闭的 view listener 配置端口。若未来启用 Browser view，主 API 的
-  `browser_view_gateway` 会按数据库记录的 `owner_endpoint` 跨容器连接 owner，并以
-  `allowed_endpoints` 校验；`127.0.0.1` 仅指向网关自身，届时须为各 owner 配置可达且可精确
-  区分的地址与允许列表，并核对 listener 的 `bind_host/bind_port`，不能仅靠 Compose 服务名
-  负载均衡来定位持有该 run 的副本。该功能另行验收，不作为默认扩槽门槛。
-
-## 6. 相关文件
+## 5. 相关文件
 
 - overlay：`docker-compose.agent-runner.yml`（根目录）
 - 部署总文档：`docs/guides/deployment/DEPLOYMENT.md`「AgentRunner 分进程部署」一节

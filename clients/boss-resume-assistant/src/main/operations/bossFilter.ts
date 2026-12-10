@@ -208,6 +208,19 @@ export function createBossFilterOperation(
       // 插件独立容错：MCP 严格校验与页面动作之前清洗可选筛选值（与 z.preprocess / CLI 命令同规则），
       // 被跳过的请求项出具 filter_evidence（R5：云端核对豁免依据）
       const sanitized = sanitizeBossFilterInput(args)
+      // 年龄不在页面筛选里设置（改为点击候选人卡片前按卡片年龄匹配）：调用方给出合法 age
+      // 时在连接 Chrome / 触达页面前直接结构化拒绝，不做任何页面动作；
+      // 其余筛选条件一并未执行，由调用方去掉 age 后重试，年龄条件改在首批续筛工具传。
+      if (sanitized.input.age !== undefined) {
+        const refusal = failResult(randomUUID(), 'INVALID_ARGUMENT',
+          '年龄不在页面筛选里设置，未改动页面现有筛选；年龄条件请在首批 boss_resume_batch 传 age（点击候选人卡片前按卡片年龄匹配），续筛自动沿用。其余筛选条件未执行，请去掉 age 后重试',
+          'none', { applied: false })
+        return (ctx.executionReceipt === '1.1'
+          ? attachReceipt1_1(refusal, { step: 'validate_input' })
+          : Promise.resolve(refusal))
+          .then(filterEffect)
+          .then((result) => withFilterInputFacts(result, sanitized))
+      }
       if (!sanitized.hasAnyCondition) {
         const result = zeroInputResult(sanitized)
         // 零输入结构化回执保持既有形态；协商 1.1 时补 step/reason/known_effect

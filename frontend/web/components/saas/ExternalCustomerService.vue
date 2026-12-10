@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="微信接待客户"
+      :title="$t('saasChannel.externalCustomerService.header.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -35,7 +35,7 @@
             :disabled="openingSystemId === sys.system_id"
             @click="handleOpenExternalSystem(sys)"
           >
-            {{ openingSystemId === sys.system_id ? '打开中...' : `${sys.name}` }}
+            {{ openingSystemId === sys.system_id ? $t('saasChannel.externalCustomerService.externalSystem.opening') : sys.name }}
           </BaseButton>
         </div>
       </div>
@@ -47,35 +47,35 @@
       <div class="w-96 border-r border-default bg-surface flex flex-col">
         <!-- 引流员工筛选条件 -->
         <div v-if="referrerFilterName" class="flex items-center gap-2 px-4 py-2 bg-primary-50 border-b border-primary-200 text-sm text-primary-700">
-          <span class="flex-1">{{ referrerFilterName }} 的引流客户（{{ referrerFilterRangeText }}）</span>
-          <BaseButton intent="ghost" size="sm" @click="clearReferrerFilter">清除</BaseButton>
+          <span class="flex-1">{{ $t('saasChannel.externalCustomerService.chat.referrerFilterSummary', { name: referrerFilterName, range: referrerFilterRangeText }) }}</span>
+          <BaseButton intent="ghost" size="sm" @click="clearReferrerFilter">{{ $t('saasChannel.externalCustomerService.chat.clearFilter') }}</BaseButton>
         </div>
         <!-- 搜索栏 -->
         <div class="p-4 border-b border-default">
           <div class="flex gap-2">
             <BaseInput
               v-model="searchUsername"
-              placeholder="搜索用户名"
+              :placeholder="$t('saasChannel.externalCustomerService.chat.searchUsernamePlaceholder')"
               size="sm"
               clearable
               class="w-32"
               @keyup.enter="handleSearch"
             />
             <BaseSelect v-model="selectedKfId" size="sm" class="w-40">
-              <option value="">全部客服账号</option>
+              <option value="">{{ $t('saasChannel.externalCustomerService.chat.allKfAccounts') }}</option>
               <option v-for="kf in kfAccounts" :key="kf.open_kfid" :value="kf.open_kfid">{{ kf.name }}</option>
             </BaseSelect>
-            <BaseButton size="sm" @click="handleSearch">搜索</BaseButton>
+            <BaseButton size="sm" @click="handleSearch">{{ $t('common.button.search') }}</BaseButton>
           </div>
         </div>
 
         <!-- 客户列表 -->
         <div class="flex-1 overflow-y-auto">
           <div v-if="loadingUsers" class="flex items-center justify-center h-32">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="userList.length === 0" class="flex items-center justify-center h-32">
-            <span class="text-muted">暂无数据</span>
+            <span class="text-muted">{{ $t('common.state.empty') }}</span>
           </div>
           <div v-else>
             <div
@@ -89,12 +89,12 @@
                 <img
                   :src="user.avatar_url || defaultAvatar"
                   class="w-12 h-12 rounded-full object-cover bg-gray-100 ring-2 ring-gray-200"
-                  alt="头像"
+                  :alt="$t('saasChannel.externalCustomerService.chat.avatarAlt')"
                 />
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
-                    <span class="font-medium text-default truncate">{{ user.nickname || user.username || '未知用户' }}</span>
-                    <span v-if="user.channel_type === 'wecom_kf' && user.kf_name" class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600 shrink-0 ml-auto">账号：{{ user.kf_name }}</span>
+                    <span class="font-medium text-default truncate">{{ user.nickname || user.username || $t('saasChannel.externalCustomerService.chat.unknownUser') }}</span>
+                    <span v-if="user.channel_type === 'wecom_kf' && user.kf_name" class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600 shrink-0 ml-auto">{{ $t('saasChannel.externalCustomerService.chat.kfAccountLabel', { name: user.kf_name }) }}</span>
                   </div>
                   <div class="text-xs text-muted mt-1">
                     {{ formatSessionDateRange(user) }}
@@ -137,14 +137,14 @@
             <img
               :src="selectedUser.avatar_url || defaultAvatar"
               class="w-10 h-10 rounded-full object-cover bg-gray-100"
-              alt="头像"
+              :alt="$t('saasChannel.externalCustomerService.chat.avatarAlt')"
             />
             <div>
               <div class="flex items-center gap-2">
-                <span class="font-medium text-default">{{ selectedUser.nickname || selectedUser.username || '未知用户' }}</span>
-                <span v-if="selectedUser.channel_type === 'wecom_kf' && selectedUser.kf_name" class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600">账号：{{ selectedUser.kf_name }}</span>
+                <span class="font-medium text-default">{{ selectedUser.nickname || selectedUser.username || $t('saasChannel.externalCustomerService.chat.unknownUser') }}</span>
+                <span v-if="selectedUser.channel_type === 'wecom_kf' && selectedUser.kf_name" class="text-xs px-2 py-0.5 rounded-full bg-primary-50 text-primary-600">{{ $t('saasChannel.externalCustomerService.chat.kfAccountLabel', { name: selectedUser.kf_name }) }}</span>
               </div>
-              <div class="text-xs text-muted">创建于 {{ formatDate(selectedUser.created_at) }}</div>
+              <div class="text-xs text-muted">{{ $t('saasChannel.externalCustomerService.chat.createdAt', { time: formatDate(selectedUser.created_at) }) }}</div>
             </div>
           </div>
         </div>
@@ -156,18 +156,18 @@
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">请选择左侧客户查看聊天记录</p>
+              <p class="text-muted">{{ $t('saasChannel.externalCustomerService.chat.selectCustomerHint') }}</p>
             </div>
           </div>
           <div v-else-if="loadingMessages" class="flex items-center justify-center h-full">
-            <span class="text-muted">加载中...</span>
+            <span class="text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div v-else-if="messageList.length === 0" class="flex items-center justify-center h-full">
             <div class="text-center">
               <svg class="w-16 h-16 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
-              <p class="text-muted">暂无聊天记录</p>
+              <p class="text-muted">{{ $t('saasChannel.externalCustomerService.chat.noMessages') }}</p>
             </div>
           </div>
           <div v-else class="space-y-4">
@@ -185,7 +185,7 @@
               <!-- 撤回徽章：整条撤回 / 部分撤回 -->
               <div v-if="isRecalled(msg) || isPartiallyRecalled(msg)" class="mb-1 px-1">
                 <BaseBadge :intent="isRecalled(msg) ? 'danger' : 'warning'">
-                  {{ isRecalled(msg) ? '已撤回' : '部分已撤回' }}
+                  {{ isRecalled(msg) ? $t('saasChannel.externalCustomerService.message.recalled') : $t('saasChannel.externalCustomerService.message.partiallyRecalled') }}
                 </BaseBadge>
               </div>
               <div class="max-w-[70%] rounded-2xl px-4 py-2 text-sm"
@@ -202,7 +202,7 @@
                     v-if="msg.metadata?.source === 'servicer' && servicerSenderName(msg)"
                     class="text-xs opacity-70 mb-1"
                   >
-                    员工：{{ servicerSenderName(msg) }}
+                    {{ $t('saasChannel.externalCustomerService.message.servicerSender', { name: servicerSenderName(msg) }) }}
                   </div>
                   <div class="whitespace-pre-wrap">
                     {{ msg.metadata?.source === 'servicer' ? servicerMessageText(msg) : msg.content }}
@@ -230,10 +230,10 @@
                         : 'bg-gray-100 text-default hover:bg-gray-200'"
                       @click="onPlayVoice(att)"
                     >
-                      <span v-if="amrPlayer.isLoading(att.media_id)">加载中…</span>
+                      <span v-if="amrPlayer.isLoading(att.media_id)">{{ $t('saasChannel.externalCustomerService.message.voiceLoading') }}</span>
                       <template v-else>
                         <span class="text-base leading-none">{{ amrPlayer.isPlaying(att.media_id) ? '⏸' : '▶' }}</span>
-                        <span>{{ amrPlayer.isPlaying(att.media_id) ? '正在播放' : '点击播放' }}</span>
+                        <span>{{ amrPlayer.isPlaying(att.media_id) ? $t('saasChannel.externalCustomerService.message.playing') : $t('saasChannel.externalCustomerService.message.tapToPlay') }}</span>
                         <span v-if="att.duration" class="text-xs opacity-80">{{ att.duration }}"</span>
                       </template>
                     </button>
@@ -241,7 +241,7 @@
                   <!-- 图片：预览 -->
                   <template v-for="att in getUserAttachments(msg)" :key="'img-' + att.media_id">
                     <div v-if="att.type === 'image'" class="space-y-1">
-                      <img :src="getAttachmentDownloadUrl(att)" class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer" @click="previewImage(getAttachmentDownloadUrl(att))" alt="用户图片" />
+                      <img :src="getAttachmentDownloadUrl(att)" class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer" @click="previewImage(getAttachmentDownloadUrl(att))" :alt="$t('saasChannel.externalCustomerService.message.userImageAlt')" />
                       <div class="text-xs opacity-80">{{ att.file_name }} · {{ formatFileSize(att.file_size) }}</div>
                     </div>
                   </template>
@@ -261,7 +261,7 @@
                 </template>
                 <!-- 用户消息：无内容也无附件 -->
                 <template v-if="msg.role === 'user' && !msg.content && !hasUserAttachment(msg)">
-                  <div class="text-xs opacity-80 italic">[非文本消息]</div>
+                  <div class="text-xs opacity-80 italic">{{ $t('saasChannel.externalCustomerService.message.nonTextMessage') }}</div>
                 </template>
                 <!-- AI 消息：文本 -->
                 <template v-if="msg.role === 'assistant' && msg.content">
@@ -273,7 +273,7 @@
                     v-for="img in getAssistantImages(msg)"
                     :key="img.file_id"
                     :src="inlineFileUrl(img.file_id)"
-                    :alt="img.display_name || '图片'"
+                    :alt="img.display_name || $t('saasChannel.externalCustomerService.message.imageAlt')"
                     loading="lazy"
                     class="max-w-[240px] max-h-[240px] rounded-lg cursor-pointer border border-default"
                     @click="previewImage(inlineFileUrl(img.file_id))"
@@ -323,7 +323,7 @@
 
     <!-- Tab2：引流统计 -->
     <div v-show="activeTab === 'stats'" class="flex-1 overflow-y-auto p-6 bg-canvas">
-      <div v-if="statsLoading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="statsLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <!-- 日期段选择 -->
         <div class="flex flex-wrap items-center gap-4 mb-6 bg-surface border border-default rounded-lg p-4">
@@ -344,42 +344,42 @@
               v-model="customStartDate"
               class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500"
             />
-            <span class="text-muted text-sm">至</span>
+            <span class="text-muted text-sm">{{ $t('saasChannel.externalCustomerService.dateRange.separator') }}</span>
             <input
               type="date"
               v-model="customEndDate"
               class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500"
             />
-            <BaseButton size="sm" @click="applyCustomRange">查询</BaseButton>
+            <BaseButton size="sm" @click="applyCustomRange">{{ $t('saasChannel.externalCustomerService.dateRange.query') }}</BaseButton>
           </div>
-          <span class="ml-auto text-xs text-muted">过滤基准：客户扫码引流发生时间</span>
+          <span class="ml-auto text-xs text-muted">{{ $t('saasChannel.externalCustomerService.stats.filterBasis') }}</span>
         </div>
 
         <!-- 统计卡片 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">总引流数</div>
+            <div class="text-muted text-sm">{{ $t('saasChannel.externalCustomerService.stats.totalReferrals') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ stats.total_referrals ?? 0 }}</div>
           </div>
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">总对话消息数</div>
+            <div class="text-muted text-sm">{{ $t('saasChannel.externalCustomerService.stats.totalMessages') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ stats.total_messages ?? 0 }}</div>
           </div>
         </div>
 
         <!-- 员工维度表格 -->
         <div class="bg-surface border border-default rounded-lg">
-          <div class="px-5 py-3 border-b border-default font-medium text-default">员工引流统计</div>
+          <div class="px-5 py-3 border-b border-default font-medium text-default">{{ $t('saasChannel.externalCustomerService.stats.staffStatsTitle') }}</div>
           <div class="table-scroll-wrapper">
             <BaseTable :columns="referrerColumns" :data="stats.referrers || []" row-key="referrer_user_id">
               <template #referrer_name="{ row }">
-                <span>{{ row.referrer_name || '已删除员工' }}</span>
+                <span>{{ row.referrer_name || $t('saasChannel.externalCustomerService.stats.deletedStaff') }}</span>
               </template>
               <template #referral_count="{ row }">
                 <BaseButton intent="ghost" size="sm" @click="drillIntoReferrer(row)">{{ row.referral_count }}</BaseButton>
               </template>
               <template #ratio="{ row }">{{ formatRatio(row.ratio) }}</template>
-              <template #empty>暂无数据</template>
+              <template #empty>{{ $t('common.state.empty') }}</template>
             </BaseTable>
           </div>
         </div>
@@ -388,7 +388,7 @@
 
     <!-- Tab3：留资线索 -->
     <div v-show="activeTab === 'leads'" class="flex-1 overflow-y-auto p-6 bg-canvas">
-      <div v-if="leadsLoading" class="text-center py-12 text-muted">加载中...</div>
+      <div v-if="leadsLoading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
       <template v-else>
         <!-- 日期段选择 -->
         <div class="flex flex-wrap items-center gap-4 mb-6 bg-surface border border-default rounded-lg p-4">
@@ -409,21 +409,21 @@
               v-model="leadCustomStartDate"
               class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500"
             />
-            <span class="text-muted text-sm">至</span>
+            <span class="text-muted text-sm">{{ $t('saasChannel.externalCustomerService.dateRange.separator') }}</span>
             <input
               type="date"
               v-model="leadCustomEndDate"
               class="block h-8 px-2 rounded-lg border border-default bg-surface text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500"
             />
-            <BaseButton size="sm" @click="applyLeadCustomRange">查询</BaseButton>
+            <BaseButton size="sm" @click="applyLeadCustomRange">{{ $t('saasChannel.externalCustomerService.dateRange.query') }}</BaseButton>
           </div>
-          <span class="ml-auto text-xs text-muted">过滤基准：留资时间（created_at）</span>
+          <span class="ml-auto text-xs text-muted">{{ $t('saasChannel.externalCustomerService.leads.filterBasis') }}</span>
         </div>
 
         <!-- 统计卡片 -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div class="bg-surface border border-default rounded-lg p-5">
-            <div class="text-muted text-sm">总留资数</div>
+            <div class="text-muted text-sm">{{ $t('saasChannel.externalCustomerService.leads.totalLeads') }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ leadStats.total_leads ?? 0 }}</div>
           </div>
           <div
@@ -433,20 +433,20 @@
           >
             <div class="text-muted text-sm">{{ getMethodLabel(m.contact_method) }}</div>
             <div class="text-3xl font-bold text-default mt-1">{{ m.count }}</div>
-            <div class="text-xs text-muted mt-1">占比 {{ formatRatio(m.ratio) }}</div>
+            <div class="text-xs text-muted mt-1">{{ $t('saasChannel.externalCustomerService.leads.ratioLabel', { value: formatRatio(m.ratio) }) }}</div>
           </div>
         </div>
 
         <!-- 按客服账号统计 -->
         <div class="bg-surface border border-default rounded-lg mb-6">
-          <div class="px-5 py-3 border-b border-default font-medium text-default">按客服账号</div>
+          <div class="px-5 py-3 border-b border-default font-medium text-default">{{ $t('saasChannel.externalCustomerService.leads.byKfAccountTitle') }}</div>
           <div class="table-scroll-wrapper">
             <BaseTable :columns="leadKfColumns" :data="leadStats.by_kf_account || []" row-key="channel_chat_id">
               <template #kf_account_name="{ row }">
                 <span>{{ row.kf_account_name || row.channel_chat_id || '-' }}</span>
               </template>
               <template #ratio="{ row }">{{ formatRatio(row.ratio) }}</template>
-              <template #empty>暂无数据</template>
+              <template #empty>{{ $t('common.state.empty') }}</template>
             </BaseTable>
           </div>
         </div>
@@ -454,14 +454,14 @@
         <!-- 线索列表 -->
         <div class="bg-surface border border-default rounded-lg">
           <div class="px-5 py-3 border-b border-default flex flex-wrap items-center gap-3">
-            <span class="font-medium text-default">留资线索</span>
+            <span class="font-medium text-default">{{ $t('saasChannel.externalCustomerService.tabs.leads') }}</span>
             <div class="ml-auto flex items-center gap-2">
               <BaseSelect v-model="leadKfFilter" size="sm" class="w-40">
-                <option value="">全部客服账号</option>
+                <option value="">{{ $t('saasChannel.externalCustomerService.chat.allKfAccounts') }}</option>
                 <option v-for="kf in kfAccounts" :key="kf.open_kfid" :value="kf.open_kfid">{{ kf.name }}</option>
               </BaseSelect>
               <BaseSelect v-model="leadStageFilter" size="sm" class="w-32">
-                <option value="">全部阶段</option>
+                <option value="">{{ $t('saasChannel.externalCustomerService.leads.allStages') }}</option>
                 <option v-for="(s, key) in leadStageOptions" :key="key" :value="key">{{ s.label }}</option>
               </BaseSelect>
             </div>
@@ -483,9 +483,9 @@
               </template>
               <template #created_at="{ row }">{{ formatDate(row.created_at) }}</template>
               <template #actions="{ row }">
-                <BaseButton intent="ghost" size="sm" @click="openLeadDetail(row)">详情</BaseButton>
+                <BaseButton intent="ghost" size="sm" @click="openLeadDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
               </template>
-              <template #empty>暂无留资线索</template>
+              <template #empty>{{ $t('saasChannel.externalCustomerService.leads.emptyLeads') }}</template>
             </BaseTable>
           </div>
           <div class="p-3 border-t border-default">
@@ -501,74 +501,74 @@
     </div>
 
     <!-- 留资线索详情弹框 -->
-    <BaseModal v-model="leadDetailOpen" title="留资线索详情" size="md">
+    <BaseModal v-model="leadDetailOpen" :title="$t('saasChannel.externalCustomerService.leadDetail.title')" size="md">
       <div v-if="leadDetail" class="space-y-3 text-sm">
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <div class="text-muted text-xs mb-1">客户姓名</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.contactName') }}</div>
             <div class="text-default">{{ leadDetail.contact_name || '-' }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">联系方式</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.contactInfo') }}</div>
             <div class="text-default break-all whitespace-normal">{{ formatLeadContact(leadDetail) }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">留资方式</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.contactMethod') }}</div>
             <div class="text-default">{{ getMethodLabel(leadDetail.contact_method) }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">阶段</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.stage') }}</div>
             <div class="text-default">{{ getStageInfo(leadDetail.stage).label }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">客服账号</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.kfAccount') }}</div>
             <div class="text-default">{{ leadDetail.kf_account_name || '-' }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">归属员工</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.assignee') }}</div>
             <div class="text-default">{{ leadDetail.assignee_name || '-' }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">客户意向度</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.leadDetail.intentLevel') }}</div>
             <div class="flex items-center gap-2">
               <BaseBadge :intent="getIntentInfo(leadDetail.intent_level).intent">{{ getIntentInfo(leadDetail.intent_level).label }}</BaseBadge>
             </div>
             <div v-if="leadDetail.intent_reason" class="text-muted text-xs mt-1">{{ leadDetail.intent_reason }}</div>
           </div>
           <div>
-            <div class="text-muted text-xs mb-1">人工服务归属</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.leadDetail.humanOwner') }}</div>
             <div class="text-default">{{ formatServicer(leadDetail) }}</div>
-            <div v-if="leadDetail.last_human_transfer_at" class="text-muted text-xs mt-1">转人工时间：{{ formatDate(leadDetail.last_human_transfer_at) }}</div>
+            <div v-if="leadDetail.last_human_transfer_at" class="text-muted text-xs mt-1">{{ $t('saasChannel.externalCustomerService.leadDetail.transferTime', { time: formatDate(leadDetail.last_human_transfer_at) }) }}</div>
           </div>
           <div class="col-span-2">
-            <div class="text-muted text-xs mb-1">留资时间</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.fields.leadTime') }}</div>
             <div class="text-default">{{ formatDate(leadDetail.created_at) }}</div>
           </div>
           <div class="col-span-2">
-            <div class="text-muted text-xs mb-1">需求摘要（留资时点）</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.leadDetail.demandSummary') }}</div>
             <div class="text-default whitespace-pre-wrap">{{ leadDetail.demand_summary || '-' }}</div>
           </div>
           <div class="col-span-2">
-            <div class="text-muted text-xs mb-1">客户需求（随对话动态更新）</div>
+            <div class="text-muted text-xs mb-1">{{ $t('saasChannel.externalCustomerService.leadDetail.customerDemand') }}</div>
             <div v-if="formatDemandPoints(leadDetail.demand_points).length" class="space-y-1">
               <div v-for="(p, i) in formatDemandPoints(leadDetail.demand_points)" :key="i" class="text-default flex gap-2">
                 <span class="text-muted">{{ i + 1 }}.</span>
                 <span>{{ p }}</span>
               </div>
             </div>
-            <div v-else class="text-muted">暂无（对话进展后由系统自动分析更新）</div>
+            <div v-else class="text-muted">{{ $t('saasChannel.externalCustomerService.leadDetail.demandEmpty') }}</div>
           </div>
           <div class="col-span-2 flex items-center gap-2 pt-3 border-t border-default">
-            <span class="text-muted text-xs">更新阶段</span>
+            <span class="text-muted text-xs">{{ $t('saasChannel.externalCustomerService.leadDetail.updateStage') }}</span>
             <BaseSelect v-model="leadDetailStage" size="sm" class="w-32">
               <option v-for="(s, key) in leadStageOptions" :key="key" :value="key">{{ s.label }}</option>
             </BaseSelect>
-            <BaseButton size="sm" @click="saveLeadStage">保存</BaseButton>
+            <BaseButton size="sm" :disabled="savingLeadStage" @click="saveLeadStage">{{ $t('common.button.save') }}</BaseButton>
           </div>
         </div>
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="leadDetailOpen = false">关闭</BaseButton>
+        <BaseButton intent="secondary" @click="leadDetailOpen = false">{{ $t('common.button.close') }}</BaseButton>
       </template>
     </BaseModal>
   </div>
@@ -597,8 +597,10 @@ import { formatFileSize, inlineFileUrl } from '@/utils/file'
 import type { DownloadableFile } from '@/types'
 import { useToast } from 'vue-toastification'
 import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
+import { useI18n } from 'vue-i18n'
 
 const toast = useToast()
+const { t } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, init, isInitialized, logout: tenantLogout } = useTenantAuth()
 const amrPlayer = useAmrPlayer()
 const { previewAttachment, isPreviewOpen, closePreview } = useAttachmentPreview()
@@ -617,7 +619,7 @@ async function handleOpenExternalSystem(sys: ExternalSystem) {
       toast.warning(result.message)
     }
   } catch (e) {
-    toast.error((e as Error).message || '打开外部系统失败')
+    toast.error((e as Error).message || t('saasChannel.externalCustomerService.errors.openSystemFailed'))
   } finally {
     openingSystemId.value = ''
   }
@@ -642,15 +644,15 @@ const effectiveUser = computed(() => {
 })
 
 // 顶部 Tab 切换
-const allTabs = [
-  { key: 'chat', label: '客户对话记录' },
-  { key: 'stats', label: '引流统计' },
-  { key: 'leads', label: '留资线索' },
-]
 // 有外部系统入口（CRM 按钮来自 API 文档 sso 配置）时，留资线索 tab 与其功能重复，隐藏
-const tabs = computed(() =>
-  externalSystems.value.length > 0 ? allTabs.filter(t => t.key !== 'leads') : allTabs
-)
+const tabs = computed(() => {
+  const allTabs = [
+    { key: 'chat', label: t('saasChannel.externalCustomerService.tabs.chat') },
+    { key: 'stats', label: t('saasChannel.externalCustomerService.tabs.stats') },
+    { key: 'leads', label: t('saasChannel.externalCustomerService.tabs.leads') },
+  ]
+  return externalSystems.value.length > 0 ? allTabs.filter(tab => tab.key !== 'leads') : allTabs
+})
 const activeTab = ref<'chat' | 'stats' | 'leads'>('chat')
 
 // 外部系统按钮晚于用户点击加载完成时，若停在留资线索 tab 则回到对话记录
@@ -666,18 +668,18 @@ const statsLoading = ref(false)
 const activeRange = ref<'today' | 'yesterday' | '7d' | '30d' | 'custom'>('30d')
 const customStartDate = ref('')
 const customEndDate = ref('')
-const rangePresets = [
-  { key: 'today', label: '今天' },
-  { key: 'yesterday', label: '昨天' },
-  { key: '7d', label: '近7天' },
-  { key: '30d', label: '近30天' },
-  { key: 'custom', label: '自定义' },
-]
-const referrerColumns = [
-  { key: 'referrer_name', label: '员工', tooltip: (row: any) => row.referrer_name || '已删除员工' },
-  { key: 'referral_count', label: '引流客户数' },
-  { key: 'ratio', label: '占比' },
-]
+const rangePresets = computed(() => [
+  { key: 'today', label: t('saasChannel.externalCustomerService.dateRange.today') },
+  { key: 'yesterday', label: t('saasChannel.externalCustomerService.dateRange.yesterday') },
+  { key: '7d', label: t('saasChannel.externalCustomerService.dateRange.last7Days') },
+  { key: '30d', label: t('saasChannel.externalCustomerService.dateRange.last30Days') },
+  { key: 'custom', label: t('saasChannel.externalCustomerService.dateRange.custom') },
+])
+const referrerColumns = computed(() => [
+  { key: 'referrer_name', label: t('saasChannel.externalCustomerService.columns.staff'), tooltip: (row: any) => row.referrer_name || t('saasChannel.externalCustomerService.stats.deletedStaff') },
+  { key: 'referral_count', label: t('saasChannel.externalCustomerService.columns.referralCount') },
+  { key: 'ratio', label: t('saasChannel.externalCustomerService.columns.ratio') },
+])
 
 // 引流员工筛选（Tab1 客户列表按员工过滤，来自引流统计下钻）
 const referrerFilterUserId = ref('')
@@ -686,7 +688,7 @@ const referrerFilterName = ref('')
 const referrerFilterStartDate = ref('')
 const referrerFilterEndDate = ref('')
 const referrerFilterRangeText = computed(() => {
-  if (!referrerFilterStartDate.value) return '全部时间'
+  if (!referrerFilterStartDate.value) return t('saasChannel.externalCustomerService.chat.allTime')
   if (referrerFilterStartDate.value === referrerFilterEndDate.value) return referrerFilterStartDate.value
   return `${referrerFilterStartDate.value} ~ ${referrerFilterEndDate.value}`
 })
@@ -724,7 +726,7 @@ const visibleMessages = computed(() =>
 // 系统提示条文案：转人工标记显示简洁提示，其余去掉内容开头的 [xxx] 标记前缀
 function systemHintText(msg: any): string {
   if (msg.metadata?.kind === 'transfer_to_human_marker') {
-    return '已转人工'
+    return t('saasChannel.externalCustomerService.message.transferredToHuman')
   }
   return String(msg.content || '').replace(/^\[[^\]]*\]\s*/, '')
 }
@@ -803,10 +805,10 @@ async function loadUsers() {
         await selectUser(userList.value[0])
       }
     } else {
-      toast.error(res.message || '获取客户列表失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadCustomersFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取客户列表失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadCustomersFailed'))
   } finally {
     loadingUsers.value = false
   }
@@ -819,7 +821,7 @@ async function loadKfAccounts() {
       kfAccounts.value = res.kf_accounts || []
     }
   } catch (e: any) {
-    toast.error(e.message || '获取客服账号列表失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadKfAccountsFailed'))
   }
 }
 
@@ -868,10 +870,10 @@ async function loadUserSessions() {
         await loadSessionMessages()
       }
     } else {
-      toast.error(res.message || '获取会话列表失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadSessionsFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取会话列表失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadSessionsFailed'))
   }
 }
 
@@ -894,10 +896,10 @@ async function loadSessionMessages() {
         }
       })
     } else {
-      toast.error(res.message || '获取聊天记录失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadMessagesFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取聊天记录失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadMessagesFailed'))
   } finally {
     loadingMessages.value = false
   }
@@ -943,11 +945,11 @@ function selectRange(key: string) {
 
 function applyCustomRange() {
   if (!customStartDate.value || !customEndDate.value) {
-    toast.error('请选择起止日期')
+    toast.error(t('saasChannel.externalCustomerService.errors.selectDates'))
     return
   }
   if (customStartDate.value > customEndDate.value) {
-    toast.error('起始日期不能晚于结束日期')
+    toast.error(t('saasChannel.externalCustomerService.errors.startDateAfterEnd'))
     return
   }
   loadReferralStats()
@@ -970,10 +972,10 @@ async function loadReferralStats() {
         referrers: res.referrers || [],
       }
     } else {
-      toast.error(res.message || '获取引流统计失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadReferralStatsFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取引流统计失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadReferralStatsFailed'))
   } finally {
     statsLoading.value = false
   }
@@ -987,7 +989,7 @@ function formatRatio(ratio: number | null | undefined): string {
 // 下钻：点击员工行 → 切回客户对话记录 Tab，客户列表按该员工 + 当前日期段过滤
 function drillIntoReferrer(row: any) {
   referrerFilterUserId.value = row.referrer_user_id || ''
-  referrerFilterName.value = row.referrer_name || '该员工'
+  referrerFilterName.value = row.referrer_name || t('saasChannel.externalCustomerService.stats.unnamedStaff')
   // 快照引流统计 Tab 当前选中的日期段，保证下钻数字与列表条数一致
   if (activeRange.value === 'custom') {
     referrerFilterStartDate.value = customStartDate.value || ''
@@ -1023,48 +1025,52 @@ function clearReferrerFilter() {
 // ==================== 留资线索（Tab3） ====================
 
 // 留资方式与阶段展示映射（与后端 LEAD_STAGES 保持一致）
-const leadStageOptions: Record<string, { label: string; intent: any }> = {
-  new: { label: '待跟进', intent: 'info' },
-  contacting: { label: '跟进中', intent: 'warning' },
-  converted: { label: '已转化', intent: 'success' },
-  abandoned: { label: '已放弃', intent: 'neutral' },
-}
+const leadStageOptions = computed<Record<string, { label: string; intent: any }>>(() => ({
+  new: { label: t('saasChannel.externalCustomerService.stage.new'), intent: 'info' },
+  contacting: { label: t('saasChannel.externalCustomerService.stage.contacting'), intent: 'warning' },
+  converted: { label: t('saasChannel.externalCustomerService.stage.converted'), intent: 'success' },
+  abandoned: { label: t('saasChannel.externalCustomerService.stage.abandoned'), intent: 'neutral' },
+}))
 function getStageInfo(stage: string | null | undefined): { label: string; intent: any } {
-  return leadStageOptions[stage || ''] || { label: stage || '未知', intent: 'neutral' }
+  return leadStageOptions.value[stage || ''] || { label: stage || t('saasChannel.externalCustomerService.stage.unknown'), intent: 'neutral' }
 }
 function getMethodLabel(method: string | null | undefined): string {
-  if (method === 'phone') return '手机号'
-  if (method === 'landline') return '固定电话'
-  if (method === 'email') return '邮箱'
-  if (method === 'qr') return '顾问微信'
+  if (method === 'phone') return t('saasChannel.externalCustomerService.method.phone')
+  if (method === 'landline') return t('saasChannel.externalCustomerService.method.landline')
+  if (method === 'email') return t('saasChannel.externalCustomerService.method.email')
+  if (method === 'qr') return t('saasChannel.externalCustomerService.method.qr')
   return method || '-'
 }
 
 // 其他联系方式（other_contact：[{type, value}]，后端已解密）
-const otherContactTypeLabels: Record<string, string> = { landline: '固定电话', email: '邮箱' }
+function otherContactTypeLabel(type: string | null | undefined): string {
+  if (type === 'landline') return t('saasChannel.externalCustomerService.method.landline')
+  if (type === 'email') return t('saasChannel.externalCustomerService.method.email')
+  return type || ''
+}
 function formatOtherContacts(list: any): string {
   if (!Array.isArray(list) || list.length === 0) return ''
   return list
     .filter((c: any) => c?.value)
-    .map((c: any) => `${otherContactTypeLabels[c?.type] || c?.type || ''}：${c.value}`)
-    .join('；')
+    .map((c: any) => t('saasChannel.externalCustomerService.format.contactItem', { label: otherContactTypeLabel(c?.type) || c?.type || '', value: c.value }))
+    .join(t('saasChannel.externalCustomerService.format.contactJoin'))
 }
 function formatLeadContact(row: any): string {
   const parts: string[] = []
   if (row?.phone) parts.push(row.phone)
   const others = formatOtherContacts(row?.other_contact)
   if (others) parts.push(others)
-  return parts.join('；') || '—'
+  return parts.join(t('saasChannel.externalCustomerService.format.contactJoin')) || '—'
 }
 
 // 客户意向度展示映射（与后端 LeadIntentLevel 枚举保持一致，lead_refresh 分析回写）
-const leadIntentOptions: Record<string, { label: string; intent: any }> = {
-  high: { label: '高', intent: 'danger' },
-  medium: { label: '中', intent: 'warning' },
-  low: { label: '低', intent: 'neutral' },
-}
+const leadIntentOptions = computed<Record<string, { label: string; intent: any }>>(() => ({
+  high: { label: t('saasChannel.externalCustomerService.intent.high'), intent: 'danger' },
+  medium: { label: t('saasChannel.externalCustomerService.intent.medium'), intent: 'warning' },
+  low: { label: t('saasChannel.externalCustomerService.intent.low'), intent: 'neutral' },
+}))
 function getIntentInfo(level: string | null | undefined): { label: string; intent: any } {
-  return leadIntentOptions[level || ''] || { label: '未分析', intent: 'neutral' }
+  return leadIntentOptions.value[level || ''] || { label: t('saasChannel.externalCustomerService.intent.notAnalyzed'), intent: 'neutral' }
 }
 function formatDemandPoints(points: any): string[] {
   if (!Array.isArray(points)) return []
@@ -1073,7 +1079,7 @@ function formatDemandPoints(points: any): string[] {
 function formatServicer(row: any): string {
   const name = row.servicer_name || ''
   const userid = row.transferred_to || ''
-  if (name && userid) return `${name}（${userid}）`
+  if (name && userid) return t('saasChannel.externalCustomerService.format.servicerWithName', { name, userid })
   return name || userid || '-'
 }
 
@@ -1115,11 +1121,11 @@ function selectLeadRange(key: string) {
 
 function applyLeadCustomRange() {
   if (!leadCustomStartDate.value || !leadCustomEndDate.value) {
-    toast.error('请选择起止日期')
+    toast.error(t('saasChannel.externalCustomerService.errors.selectDates'))
     return
   }
   if (leadCustomStartDate.value > leadCustomEndDate.value) {
-    toast.error('起始日期不能晚于结束日期')
+    toast.error(t('saasChannel.externalCustomerService.errors.startDateAfterEnd'))
     return
   }
   leadPage.value = 1
@@ -1137,10 +1143,10 @@ async function loadLeadStats() {
         by_kf_account: res.by_kf_account || [],
       }
     } else {
-      toast.error(res.message || '获取留资统计失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadLeadStatsFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取留资统计失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadLeadStatsFailed'))
   }
 }
 
@@ -1158,10 +1164,10 @@ async function loadLeads() {
       leadList.value = res.leads || []
       leadTotal.value = res.total || 0
     } else {
-      toast.error(res.message || '获取留资线索列表失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadLeadsFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取留资线索列表失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadLeadsFailed'))
   } finally {
     leadsLoading.value = false
   }
@@ -1179,48 +1185,53 @@ async function openLeadDetail(row: any) {
       leadDetailStage.value = res.lead?.stage || ''
       leadDetailOpen.value = true
     } else {
-      toast.error(res.message || '获取线索详情失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.loadLeadDetailFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '获取线索详情失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.loadLeadDetailFailed'))
   }
 }
 
+const savingLeadStage = ref(false)
 async function saveLeadStage() {
+  if (savingLeadStage.value) return
   if (!leadDetail.value) return
   if (leadDetailStage.value === leadDetail.value.stage) return
+  savingLeadStage.value = true
   try {
     const res = await updateLeadStage(leadDetail.value.lead_id, leadDetailStage.value)
     if (res.success) {
-      toast.success('线索阶段已更新')
+      toast.success(t('saasChannel.externalCustomerService.errors.stageUpdated'))
       leadDetailOpen.value = false
       loadLeads()
       loadLeadStats()
     } else {
-      toast.error(res.message || '更新线索阶段失败')
+      toast.error(res.message || t('saasChannel.externalCustomerService.errors.updateStageFailed'))
     }
   } catch (e: any) {
-    toast.error(e.message || '更新线索阶段失败')
+    toast.error(e.message || t('saasChannel.externalCustomerService.errors.updateStageFailed'))
+  } finally {
+    savingLeadStage.value = false
   }
 }
 
-const leadColumns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'contact_name', label: '客户姓名' },
-  { key: 'phone', label: '联系方式' },
-  { key: 'contact_method', label: '留资方式' },
-  { key: 'kf_account_name', label: '客服账号', tooltip: (row: any) => row.kf_account_name || row.channel_chat_id || '-' },
-  { key: 'assignee_name', label: '归属员工', tooltip: (row: any) => row.assignee_name || '-' },
-  { key: 'intent_level', label: '意向度', tooltip: (row: any) => row.intent_reason || '-' },
-  { key: 'stage', label: '阶段' },
-  { key: 'created_at', label: '留资时间' },
-  { key: 'actions', label: '操作' },
-]
-const leadKfColumns = [
-  { key: 'kf_account_name', label: '客服账号', tooltip: (row: any) => row.kf_account_name || row.channel_chat_id || '-' },
-  { key: 'count', label: '留资数' },
-  { key: 'ratio', label: '占比' },
-]
+const leadColumns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'contact_name', label: t('saasChannel.externalCustomerService.fields.contactName') },
+  { key: 'phone', label: t('saasChannel.externalCustomerService.fields.contactInfo') },
+  { key: 'contact_method', label: t('saasChannel.externalCustomerService.fields.contactMethod') },
+  { key: 'kf_account_name', label: t('saasChannel.externalCustomerService.fields.kfAccount'), tooltip: (row: any) => row.kf_account_name || row.channel_chat_id || '-' },
+  { key: 'assignee_name', label: t('saasChannel.externalCustomerService.fields.assignee'), tooltip: (row: any) => row.assignee_name || '-' },
+  { key: 'intent_level', label: t('saasChannel.externalCustomerService.columns.intentLevel'), tooltip: (row: any) => row.intent_reason || '-' },
+  { key: 'stage', label: t('saasChannel.externalCustomerService.fields.stage') },
+  { key: 'created_at', label: t('saasChannel.externalCustomerService.fields.leadTime') },
+  { key: 'actions', label: t('common.table.actions') },
+])
+const leadKfColumns = computed(() => [
+  { key: 'kf_account_name', label: t('saasChannel.externalCustomerService.fields.kfAccount'), tooltip: (row: any) => row.kf_account_name || row.channel_chat_id || '-' },
+  { key: 'count', label: t('saasChannel.externalCustomerService.columns.leadCount') },
+  { key: 'ratio', label: t('saasChannel.externalCustomerService.columns.ratio') },
+])
 
 // 筛选变更 → 重置到第一页重新加载
 watch([leadKfFilter, leadStageFilter], () => {
@@ -1348,7 +1359,7 @@ async function onPlayVoice(att: any) {
   try {
     await amrPlayer.toggle(att.media_id, url)
   } catch (e: any) {
-    toast.error(`语音播放失败: ${e?.message || e}`)
+    toast.error(t('saasChannel.externalCustomerService.errors.voicePlayFailed', { message: e?.message || e }))
   }
 }
 

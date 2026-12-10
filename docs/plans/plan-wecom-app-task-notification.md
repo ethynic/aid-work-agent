@@ -1,13 +1,15 @@
 # 长任务企业微信应用通知 — 开发计划
 
 > 关联设计：[wecom-app-task-notification-design.md](../system/wecom-app-task-notification-design.md)
-> ideas 条目：20261113-1126（docs/ideas.md 渠道集成分区）
+> ideas 条目：20261113-1126、20261130-1312（docs/ideas_finished.md 渠道集成分区）
 > 流程：高风险（身份绑定 + 通知投递，跨通知核心与企微出站）→ 三智能体（开发 → 独立测试 → CR）
 
 ## 开发进度
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
+| 十一轮：通知登录后直达原会话（2026-11-30） | 已答的 `ask_user` 通知继续定位，完成通知保留登录回跳 | ✅ 完成（2026-11-30） | 独测、代码评审和 Web 构建通过，企微客户端复验待发版 |
+| 十轮：主动开启与个人应用通知路由（2026-11-30） | 企微按开关绑定、澄清和失败通知、同渠道仅通知唯一、按智能体单路由 | ✅ 完成（2026-11-30） | 独测、代码评审和前端构建通过，真实应用送达待验收 |
 | Phase 1 | 绑定：users.wecom_userid 字段 + OAuth 绑定回调 + 手机号预填确认 + 解绑 | ✅ 完成（2026-11-13） | 4424f65c + a06c6f70（CR P2：state 绑定发起用户）；26 用例 + notifications 326 + UserDB 回归 283 全绿，vue-tsc 通过；真机 OAuth/企微外呼待部署清单 |
 | Phase 2 | 触发判定：runner 终态 web 会话 + 时长阈值（默认 300s） | ✅ 完成（2026-11-13） | 446ceb05；口径 B：时长门禁仅 source=chat，scheduled 沿用既有通知不收缩；14 用例 + notifications 340 + agent_runner 577（3 失败为宿主机预存）；integration 真 PG 回归 18 skipped 待容器 |
 | Phase 3 | 企微应用 Adapter：textcard 发送、errcode 分类、出站安全 | ✅ 完成（2026-11-13） | 0d0644a8（含 master 同步 8f4e750c）；Adapter+绑定登记接线（幂等 upsert，失败不回滚绑定、响应可见）+TerminalParameters.duration_seconds 时长渲染（其他渠道零影响有专项测试）；99 新增 + 434 回归全绿；integration 真 PG 用例待容器；CR P2 遗留：设计 §4.3 登记事务措辞待 Phase 4 文档修订同步 |
@@ -22,6 +24,30 @@
 | 六轮：企微应用与通知配置合并（2026-11-15，设计 §3 决策 7 追加） | 「企业微信」应用配置加「通知用途」三模式（notify_usage），通知凭据两级回退借用 | 🔧 进行中（开发+单测完成，独立测试/CR 待走） | 详见下方「六轮」节；notifications+channels+channel_config_db+factory+api 用例 1555 过（7 失败经基线核实为 master 预存，与本轮无关）；前端 build + vitest notifications 140 全绿 |
 | 七轮：飞书通知接入（2026-11-15，设计 §3 决策 7 追加） | 飞书通知完全复刻企微租户级模式：飞书渠道通知用途三模式 + 手机号识别绑定（无 OAuth）+ FeishuAppAdapter | 🔧 进行中（开发+单测完成，独立测试/CR 待走） | 详见下方「七轮」节；notifications/channels/factory/db/api 单测全绿（channels 5 失败为宿主机预存环境项：Redis 禁用致 idempotency 2 + kf_account_referral 3，与本轮无关）；前端 build + vitest notifications 148 全绿 |
 | 八轮：钉钉通知接入（2026-11-16，设计 §3 决策 7 追加） | 钉钉通知完全复刻飞书租户级模式：钉钉渠道通知用途三模式（notify_only 需 app_key/app_secret/agent_id 三项）+ 手机号识别绑定（无 OAuth）+ DingTalkAppAdapter（asyncsend_v2 action_card） | 🔧 进行中（开发+单测完成，独立测试/CR 待走） | 详见下方「八轮」节；notifications+channel_config_db+usage_validation+factory 单测 822 全绿；前端 build + vitest notifications 157 全绿 |
+| 九轮：仅通知保存保留回调凭据 + 指引修正（2026-11-23） | 存量企微/飞书/钉钉应用改选「仅通知」保存不再清除库内回调字段，改回免重填；仅通知下接入指引去掉回调配置步骤 | ✅ 完成（2026-11-23） | dd0736fc；详见下方「九轮」节；独立验证通过：后端 37 过、回归 927 过、前端 5 过、build 通过，审查无 P0/P1；本地真实业务库复验三类渠道回切 200；真机未部署 |
+
+## 十一轮：通知登录后直达原会话（2026-11-30，设计 §4.4）
+
+- agent2 记录显示，同一待答通知在 12:52 返回 200，任务继续后于 12:58 返回 404，原会话仍存在。完成通知资源解析返回 200 后进入租户登录，随后走默认首页，原会话定位丢失。
+- 将待答通知的发送资格与历史点击解析区分。测试现有等待校验、历史会话可达、跨账号与租户拦截、会话删除后的结果。
+- 修正通知入口到租户页面的认证初始化和登录回跳。验证带有效凭证的冷打开、退出后登录、目标会话定位及定时任务、平台通知等相邻路径。
+- 独立回归通过 680 项后端单测、171 项前端用例、Web 构建及 Python 编译和导入。专用 PostgreSQL 通过 64 项，已确认的两项历史失败为旧迁移缺列与登出测试调用旧签名。
+- Chromium 使用模拟 HTTP 走查现有登录、实际登录表单、历史待答通知、定时任务与全局门户通知。代码评审核对了登录回跳白名单、接收方与租户权限、原会话实时授权及发送资格。真实企微客户端待发版复验。
+
+## 十轮：主动开启与个人应用通知路由（2026-11-30，设计 §4.0）
+
+- 在企微通知卡片复用既有状态、绑定和偏好接口，验证页面只读、主动开启、已绑定开启、解绑后刷新以及扫码分支。先建通用应用、后建可见范围更窄的两用应用时，普通员工仍经通用应用绑定。
+- 复用 Runner 发布和通知展开，验证结构化等待、短失败、短成功、同一事件只选一个应用及站内和定时任务回归。
+- 在连接中心配置入口验证三类渠道各自的唯一性、冲突提示、租户隔离及并发写入。验证已选应用可达性、成员身份隔离及更换配置后的行为。
+- 在 WSL2 Docker 内运行相关服务端和前端回归、独立 PostgreSQL 验证和 Web 构建，记录审查及验收缺口。
+
+### 验证与审查（2026-11-30）
+
+- 独立容器回归通过 803 项通知及配置单测、53 项渠道工厂及 `ask_user` 相邻用例、165 项前端用例。Web 构建、后端编译与导入检查通过。
+- 专用 PostgreSQL 通过 61 项，其中本轮 15 项全部通过。完整通知集成范围还含两个在基线 `a61368c62` 复现的失败，分别为早期通知迁移缺少后续必需列和登出测试使用旧函数签名。
+- Chromium 使用模拟 HTTP 走查通知设置真实路由，覆盖 1280px 与 375px 下的开启、解绑、刷新与再次开启，以及扫码取消、回调认证和渠道配置冲突提示。
+- 代码评审核对了绑定状态、偏好生效时序、并发配置、任务归属、等待可操作性、单应用路由及外发收件人校验。旧绑定无法通过手机号确认时需要重新授权。真实企微、飞书、钉钉送达待部署验收。
+- 发布后页面调整（2026-11-30）已完成。企微绑定由通知开关统一发起，已绑定时显示解绑。通知前端 160 项测试、Web 构建及 Chromium 桌面和窄屏交互检查通过。
 
 ## 五轮：租户级配置改造（2026-11-13，设计 §3 决策 7）
 
@@ -66,6 +92,14 @@
 - 注册与白名单：service.py 注册 DingTalkAppAdapter；PROVIDER_ALLOWED_EVENT_TYPES 加 'dingtalk_app'（completed/failed）；PreferenceRequest channel/provider 加 dingtalk_app；repository 增 dingtalk_bind_profile（共用 _bind_profile）。
 - 前端：NotificationSettings.vue 徽标改 x/4 可用 + 加钉钉通知行；新增 DingTalkNotifyCard.vue 行组件（逐文件对照 FeishuTaskNotifyCard 复刻改接口——手机号识别自动绑定、未命中行下方提示、suggest 失败 503 静默、解绑后不自动重识别）；ChannelConfig.vue 通知用途单选扩展到 dingtalk（notify_only 联动补填 agent_id 字段、保存剔除 token/encoding_aes_key 旧值、无回调字段需隐藏）；api/notifications.ts 补 dingtalk 绑定/偏好封装与错误码。
 - 已知边界：getbymobile 不返回姓名（绑定姓名快照恒空，设置页显示「已绑定」不带姓名）；asyncsend_v2 异步受理——errcode=0 记 accepted 不代表已送达（getsendresult 本期不查）；钉钉 userid 失效场景少，未知 errcode 统一 permanent 靠手机号重绑兜底；suggest 手机号按库内存量原样传（无 +86 规整），匹配失败提示用户核对手机号。
+
+## 九轮：仅通知保存保留回调凭据与指引修正（2026-11-23，决策 7 修复追加）
+
+- 问题：存量应用（已填回调 Token / EncodingAESKey）改选「仅通知」保存后，前端不提交表单已隐藏的回调字段，update 整体覆盖 config 把库内回调凭据清除；关掉弹窗或刷新后改回「仅智能体接入 / 智能体接入 + 通知」，回调输入框为空，保存报「缺少必填字段: token（回调Token…）」。另外仅通知下顶部「接入步骤」指引无条件显示，仍引导「将下方回调地址填入 URL 栏」，与已隐藏的回调地址区块矛盾。
+- 后端（src/saas/api/channel_config.py）：update 切到 notify_only 时，未提交的回调字段回填库内旧值（`_NOTIFY_ONLY_RETAINED_FIELDS`：wecom token/encoding_aes_key、feishu verification_token/encrypt_key、dingtalk token/encoding_aes_key）；显式提交以提交值为准，库内无旧值不补键；agent_only/both 必填校验不变。仅通知用途不注册回调链路，保留不影响运行；保留逻辑在服务端，已交付旧前端同样受益。
+- 前端（ChannelConfig.vue）：仅通知下接入指引换用 `notifyOnlySteps`（去掉回调配置步骤并说明无需配置回调地址；保留各渠道发送前提——飞书「机器人」能力并发布、成员在可用范围，钉钉「工作通知」接口权限）；保存逻辑不变（隐藏字段不提交，旧值由后端保留），相关注释同步。
+- 验证：tests/unit/api/test_channel_config_usage_validation.py 新增 6 例（先红后绿）；新增 frontend/web/__tests__/components/ChannelConfig.notifyUsage.test.ts 5 例；独立验证（子智能体）复核：后端 37 过、指定回归 927 过、前端 5 过、build 与 compileall/import 通过，变异检验确认新增用例有效，审查无 P0/P1。本地真实业务库（真实路由 + token 鉴权）复验 wecom/feishu/dingtalk 改仅通知后回调字段保留、回切 200；本地真实页面走查仅通知下指引/字段/回调地址显示与保存（仅前端，本地 API 进程为旧代码）。tests/unit/wechat_mp 与 test_kf_account_referral 的失败经基线对比为无库模式预存，与本轮无关。
+- 遗留（预存，非本轮引入）：钉钉 agent_only/both 后端仍必填 token/encoding_aes_key，而表单无这两个输入项——新建钉钉对话接入配置、以及直接以仅通知新建的钉钉配置改回对话接入，都会 400 且无处填写；需另行决策（后端必填表与表单对齐或补表单项）。
 
 ## Phase 1 — 身份绑定（设计 §4.1）
 

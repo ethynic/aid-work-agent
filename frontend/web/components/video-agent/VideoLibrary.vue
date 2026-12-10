@@ -3,7 +3,7 @@
        列表页：显示视频名称、文件大小、创建时间、消耗积分；点击查看提示词溯源 -->
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="视频库"
+      :title="$t('videoAgent.title.video')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -15,10 +15,10 @@
         <div class="page-content">
           <div class="page-toolbar">
             <div class="page-toolbar-left">
-              <h2 class="text-sm text-muted">已留用的视频成果</h2>
+              <h2 class="text-sm text-muted">{{ $t('videoAgent.video.keptTitle') }}</h2>
             </div>
             <div class="page-toolbar-right">
-              <BaseButton size="sm" intent="ghost" @click="refresh">刷新</BaseButton>
+              <BaseButton size="sm" intent="ghost" @click="refresh">{{ $t('common.button.refresh') }}</BaseButton>
             </div>
           </div>
 
@@ -33,7 +33,7 @@
                   :title="row.file_name || row.summary"
                   @click="handleViewDetail(row)"
                 >
-                  {{ row.file_name || row.summary || `视频 #${row.id}` }}
+                  {{ row.file_name || row.summary || $t('videoAgent.video.fallbackName', { id: row.id }) }}
                 </button>
               </template>
               <template #size_bytes="{ row }">
@@ -46,11 +46,11 @@
                 {{ formatTime(row.created_at) }}
               </template>
               <template #actions="{ row }">
-                <BaseButton size="sm" intent="ghost" @click="handleDownload(row)">下载</BaseButton>
-                <BaseButton size="sm" intent="ghost" @click="handleViewDetail(row)">详情</BaseButton>
-                <BaseButton size="sm" intent="danger-ghost" @click="handleDelete(row)">删除</BaseButton>
+                <BaseButton size="sm" intent="ghost" @click="handleDownload(row)">{{ $t('common.button.download') }}</BaseButton>
+                <BaseButton size="sm" intent="ghost" @click="handleViewDetail(row)">{{ $t('common.button.detail') }}</BaseButton>
+                <BaseButton size="sm" intent="danger-ghost" :disabled="deletingVideo" @click="handleDelete(row)">{{ $t('common.button.delete') }}</BaseButton>
               </template>
-              <template #empty>暂无视频</template>
+              <template #empty>{{ $t('videoAgent.video.empty') }}</template>
             </BaseTable>
           </div>
 
@@ -65,8 +65,8 @@
     </main>
 
     <!-- 视频详情弹框（含提示词溯源） -->
-    <BaseModal v-model="showDetailModal" title="视频详情" size="lg">
-      <div v-if="detailLoading" class="text-center py-8 text-muted">加载中...</div>
+    <BaseModal v-model="showDetailModal" :title="$t('videoAgent.video.detailTitle')" size="lg">
+      <div v-if="detailLoading" class="text-center py-8 text-muted">{{ $t('common.state.loading') }}</div>
       <div v-else-if="currentDetail" class="space-y-4">
         <!-- 视频预览 -->
         <div class="rounded-lg overflow-hidden bg-black aspect-video">
@@ -82,45 +82,45 @@
         <!-- 基本信息 -->
         <div class="grid grid-cols-2 gap-3 text-sm">
           <div>
-            <span class="text-muted">文件名：</span>
+            <span class="text-muted">{{ $t('videoAgent.video.fileName') }}</span>
             <span class="text-default">{{ currentDetail.file_name || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">摘要：</span>
+            <span class="text-muted">{{ $t('videoAgent.video.summary') }}</span>
             <span class="text-default">{{ currentDetail.summary || '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">消耗积分：</span>
+            <span class="text-muted">{{ $t('videoAgent.video.creditCost') }}</span>
             <span class="text-default">{{ currentDetail.metadata?.credit_cost ?? '-' }}</span>
           </div>
           <div>
-            <span class="text-muted">创建时间：</span>
+            <span class="text-muted">{{ $t('videoAgent.video.createdAt') }}</span>
             <span class="text-default">{{ formatTime(currentDetail.created_at) }}</span>
           </div>
         </div>
 
         <!-- 提示词溯源 -->
         <div v-if="currentDetail.source_prompt" class="mt-4 p-3 rounded-lg bg-gray-50 border border-default">
-          <div class="text-sm font-medium text-default mb-2">提示词溯源</div>
+          <div class="text-sm font-medium text-default mb-2">{{ $t('videoAgent.video.promptTrace') }}</div>
           <div class="space-y-1 text-xs">
             <div>
-              <span class="text-muted">类别：</span>
+              <span class="text-muted">{{ $t('videoAgent.video.categoryLabel') }}</span>
               <BaseBadge :intent="promptBadgeIntent(currentDetail.source_prompt.category)">
                 {{ promptCategoryLabel(currentDetail.source_prompt.category) }}
               </BaseBadge>
             </div>
             <div>
-              <span class="text-muted">业务层：</span>
+              <span class="text-muted">{{ $t('videoAgent.video.businessLayer') }}</span>
               <span class="text-default">{{ currentDetail.source_prompt.business_prompt || '-' }}</span>
             </div>
             <div>
-              <span class="text-muted">工艺层：</span>
+              <span class="text-muted">{{ $t('videoAgent.video.craftLayer') }}</span>
               <span class="text-default whitespace-pre-wrap">{{ currentDetail.source_prompt.craft_prompt || '-' }}</span>
             </div>
           </div>
         </div>
         <div v-else class="mt-4 p-3 rounded-lg bg-gray-50 border border-default text-xs text-muted">
-          该视频未关联提示词记录
+          {{ $t('videoAgent.video.noPromptRecord') }}
         </div>
       </div>
     </BaseModal>
@@ -130,6 +130,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -150,6 +151,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t, te, locale } = useI18n()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
 
@@ -183,7 +185,7 @@ const { currentPage, pageSize, seqNumber, refresh } = usePageContext(async () =>
     items.value = res.data.items
     total.value = res.data.total
   } else {
-    toast.error(res.error || '加载视频列表失败')
+    toast.error(res.error || t('videoAgent.video.loadFailed'))
   }
 })
 
@@ -191,14 +193,14 @@ onMounted(() => {
   refresh()
 })
 
-const columns = [
-  { key: 'seq', label: '序号', width: '60px' },
-  { key: 'file_name', label: '视频名称' },
-  { key: 'size_bytes', label: '大小', width: '100px' },
-  { key: 'credit_cost', label: '消耗积分', width: '100px' },
-  { key: 'created_at', label: '创建时间', width: '160px' },
-  { key: 'actions', label: '操作', width: '220px' },
-]
+const columns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
+  { key: 'file_name', label: t('videoAgent.video.colName') },
+  { key: 'size_bytes', label: t('videoAgent.video.colSize'), width: '100px' },
+  { key: 'credit_cost', label: t('videoAgent.video.colCreditCost'), width: '100px' },
+  { key: 'created_at', label: t('videoAgent.video.colCreatedAt'), width: '160px' },
+  { key: 'actions', label: t('common.table.actions'), width: '220px' },
+])
 
 function formatFileSize(bytes?: number): string {
   if (!bytes) return '-'
@@ -206,14 +208,15 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-function formatTime(t?: string): string {
-  if (!t) return '-'
-  return new Date(t).toLocaleString('zh-CN', { hour12: false })
+function formatTime(ts?: string): string {
+  if (!ts) return '-'
+  return new Date(ts).toLocaleString(locale.value, { hour12: false })
 }
 
 function promptCategoryLabel(c?: PromptCategory): string {
   if (!c) return '-'
-  return { kept: '留用', blacklist: '黑名单', template: '模版' }[c] || c
+  const key = `videoAgent.category.${c}`
+  return te(key) ? t(key) : c
 }
 
 function promptBadgeIntent(c?: PromptCategory): 'success' | 'danger' | 'info' {
@@ -242,21 +245,30 @@ async function handleViewDetail(row: any) {
     if (res.success && res.data) {
       currentDetail.value = res.data
     } else {
-      toast.error(res.error || '加载详情失败')
+      toast.error(res.error || t('videoAgent.video.detailFailed'))
     }
   } finally {
     detailLoading.value = false
   }
 }
 
+// 防重复提交：删除为变更类 API，进行中禁止重复触发
+const deletingVideo = ref(false)
+
 async function handleDelete(row: any) {
-  if (!confirm(`确定删除视频「${row.file_name || row.summary || row.id}」？`)) return
-  const res = await deleteVideo(row.id)
-  if (res.success) {
-    toast.success('删除成功')
-    refresh()
-  } else {
-    toast.error(res.error || '删除失败')
+  if (deletingVideo.value) return
+  if (!confirm(t('videoAgent.video.confirmDelete', { name: row.file_name || row.summary || row.id }))) return
+  deletingVideo.value = true
+  try {
+    const res = await deleteVideo(row.id)
+    if (res.success) {
+      toast.success(t('videoAgent.video.deleteSuccess'))
+      refresh()
+    } else {
+      toast.error(res.error || t('videoAgent.video.deleteFailed'))
+    }
+  } finally {
+    deletingVideo.value = false
   }
 }
 </script>

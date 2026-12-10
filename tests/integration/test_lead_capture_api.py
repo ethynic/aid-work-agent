@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 from unittest.mock import patch
+from tests.sync_runner import run_coro_sync  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -112,7 +113,7 @@ def _insert_lead(tenant_id: str, *, lead_id=None, phone="13800138000",
 
 def _call(fn, *args, **kwargs):
     import asyncio
-    return asyncio.get_event_loop().run_until_complete(fn(*args, **kwargs))
+    return run_coro_sync(fn(*args, **kwargs))
 
 
 class FakeRequest:

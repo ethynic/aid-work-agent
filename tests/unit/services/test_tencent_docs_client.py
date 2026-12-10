@@ -9,6 +9,7 @@ from src.services.tencent_docs.client import (
     TencentDocsClient,
     TencentDocsError,
     TencentDocsRateLimitError,
+    TencentDocsScopeError,
     TencentDocsUnmarshalError,
 )
 from src.services.tencent_docs.models import (
@@ -103,6 +104,17 @@ class TestErrorMapping:
         async with make_client(handler) as client:
             with pytest.raises(TencentDocsRateLimitError):
                 await client.list_folder()
+
+    @pytest.mark.asyncio
+    async def test_v2_scope_error_maps_to_scope_error(self):
+        # 10017 = Scope 权限不合法（如 async-export 缺 scope.drive.exportable）
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"ret": 10017, "msg": "Request Scope Invalid"})
+        async with make_client(handler) as client:
+            with pytest.raises(TencentDocsScopeError) as exc:
+                await client.start_export("300000000$AAA")
+        assert exc.value.code == 10017
+        assert not exc.value.retryable
 
     @pytest.mark.asyncio
     async def test_v3_unmarshal_error_maps_to_fallback_signal(self):

@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 
 from loguru import logger
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -55,6 +56,9 @@ class ScheduledTaskManager:
 
     def __init__(self):
         self._scheduler: Optional[BackgroundScheduler] = None
+        self._wecom_monitor_wake = None
+        self._wecom_monitor_active = set()
+        self._wecom_monitor_active_lock = threading.Lock()
         self._running = False
         self._lock_value: Optional[str] = None
         # 锁重试接管线程（强杀残留幽灵锁场景）；None=未启动，启动成功后自然退出
@@ -104,6 +108,9 @@ class ScheduledTaskManager:
 
         # 注册系统级定时任务：每日记忆总结
         self._register_system_jobs()
+
+        from src.wecom_conversation.monitor_wake import start_monitor_wake_listener
+        self._wecom_monitor_wake = start_monitor_wake_listener(self._wake_wecom_proxy_monitor)
 
         logger.info("后端日志：定时任务调度器已启动（仅系统级 job；用户任务由 dispatch 循环驱动）")
 
@@ -687,6 +694,13 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册 boss_conversation 投影 job 失败: {e}")
 
+        from src.local_tools.weixin_tracking_schedule import run_tick as run_weixin_tracking_tick
+
+        self._scheduler.add_job(
+            run_weixin_tracking_tick, IntervalTrigger(seconds=15), id="job_system_weixin_tracking",
+            name="Weixin Group Tracking", max_instances=1, coalesce=True,
+        )
+
     def _run_memory_summarizer(self):
         """执行每日记忆总结（APScheduler 回调）"""
         try:
@@ -1032,25 +1046,45 @@ class ScheduledTaskManager:
         if not LOGS_DATABASE_URL or _logs_connection_pool is None:
             return False
 
-        conn = None
-        try:
-            conn = _logs_connection_pool.getconn()
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute("SET statement_timeout = 0")
-            for table in ("obs_spans", "obs_traces", "obs_scores"):
-                cur.execute(f"VACUUM (ANALYZE) {table}")
-            logger.info("后端日志：追踪库 VACUUM ANALYZE 完成")
-            return True
-        except Exception as e:
-            logger.opt(exception=True).error(f"后端日志：追踪库 VACUUM 任务异常: {e}")
-            return False
-        finally:
-            if conn:
-                try:
-                    _logs_connection_pool.putconn(conn, close=True)
-                except Exception:
-                    pass
+        # 本任务每周才执行一次，池内空闲连接可能早已被服务端重启/网络层掐断；
+        # psycopg2 连接池不校验空闲连接活性，直接 getconn 取到死连接会在首条
+        # 语句报 "server closed the connection unexpectedly"。这里按
+        # get_logs_connection 同款模式：失效时关闭旧连接、重取新连接重试。
+        import psycopg2
+
+        max_retries = 2
+        last_error: Exception = None
+        for attempt in range(max_retries):
+            conn = None
+            try:
+                conn = _logs_connection_pool.getconn()
+                conn.autocommit = True
+                cur = conn.cursor()
+                cur.execute("SET statement_timeout = 0")
+                for table in ("obs_spans", "obs_traces", "obs_scores"):
+                    cur.execute(f"VACUUM (ANALYZE) {table}")
+                logger.info("后端日志：追踪库 VACUUM ANALYZE 完成")
+                return True
+            except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+                # 连接级失效（服务端断开/网络掐断）：关闭后重试新连接
+                last_error = e
+                logger.warning(
+                    f"后端日志：追踪库 VACUUM 连接失效（尝试 {attempt + 1}/{max_retries}）: {e}"
+                )
+            except Exception as e:
+                logger.opt(exception=True).error(f"后端日志：追踪库 VACUUM 任务异常: {e}")
+                return False
+            finally:
+                if conn:
+                    try:
+                        # close=True：坏连接不归还池；成功路径关闭也是即用即建（每周一次，代价可忽略）
+                        _logs_connection_pool.putconn(conn, close=True)
+                    except Exception:
+                        pass
+        logger.opt(exception=last_error is not None).error(
+            f"后端日志：追踪库 VACUUM 重试 {max_retries} 次仍失败: {last_error}"
+        )
+        return False
 
     # ===== log/temp 临时主题日志清理回调（每周六全量清空）=====
     def _run_temp_log_cleanup(self):
@@ -1408,19 +1442,20 @@ class ScheduledTaskManager:
 
     # ===== 企微代理设备组登记与独立回调（每组各 10s）=====
     def _load_wecom_proxy_groups(self):
-        """登记有活动目标或停止请求的任务，以及待结算批次的设备组。"""
+        """登记有活动或可恢复目标，以及等待停止或结算的设备组。"""
         from src.db.database import get_db_connection
+        from src.wecom_conversation import proxy_opening, proxy_tasks
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                '''SELECT tenant_id, device_id, wecom_account_id FROM (
+                f'''SELECT tenant_id, device_id, wecom_account_id FROM (
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_tasks t
                       WHERE t.status='running' AND (t.stop_requested=TRUE OR EXISTS (
                             SELECT 1 FROM bs_wecom_proxy_task_sessions s
                              WHERE s.tenant_id=t.tenant_id AND s.task_id=t.id
-                               AND s.status='active'))
+                               AND {proxy_tasks.MONITOR_TARGET_CONDITION}))
                      UNION
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_batches b
@@ -1433,9 +1468,10 @@ class ScheduledTaskManager:
                          AND t.user_id=s.user_id
                        LEFT JOIN local_tool_invocations i ON i.id=s.opening_send_invocation_id
                          AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
+                       LEFT JOIN local_tool_invocations r ON r.id=s.opening_send_reconcile_id
+                         AND r.tenant_id=s.tenant_id AND r.user_id=s.user_id
                       WHERE s.opening_send_status IN ('pending','sending')
-                         OR (s.opening_send_status='unknown' AND
-                             (i.result_json IS NOT NULL OR s.opening_send_reconcile_id IS NOT NULL))
+                         OR {proxy_opening.OPENING_RECONCILIATION_WORK}
                      UNION
                      SELECT s.tenant_id, s.device_id, s.account
                        FROM bs_wecom_scheduled_sends s
@@ -1485,18 +1521,47 @@ class ScheduledTaskManager:
         设计 docs/design/wecom/wecom-conversation-operations-design.md §9.3。
         只在 background_runner 进程跑（调度器有 manager 级 Redis 锁）。
         """
-        loop = asyncio.new_event_loop()
+        with self._wecom_monitor_active_lock:
+            self._wecom_monitor_active.add(group_key)
+        loop = None
         try:
+            loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             from src.wecom_conversation.proxy_monitor import run_tick
-            loop.run_until_complete(run_tick(group_key))
+            if loop.run_until_complete(run_tick(group_key)):
+                self._wake_wecom_proxy_job('dispatch', group_key)
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
         finally:
             try:
-                loop.close()
+                if loop is not None:
+                    loop.close()
             except Exception:
                 pass
+            with self._wecom_monitor_active_lock:
+                self._wecom_monitor_active.discard(group_key)
+
+    def _wake_wecom_proxy_monitor(self, group_key):
+        # APScheduler 会推进被单实例限制跳过的轮询，忙时保留原到期时间。
+        with self._wecom_monitor_active_lock:
+            if group_key not in self._wecom_monitor_active:
+                self._wake_wecom_proxy_job('monitor', group_key)
+
+    def _wake_wecom_proxy_job(self, kind, group_key):
+        """提前同组已注册的作业，保留原定期轮询及单实例限制。"""
+        scheduler = self._scheduler
+        if scheduler is None:
+            return
+        job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:' + ':'.join(group_key))
+        if job is None or job.args != (group_key,):
+            return
+        next_run_time = job.next_run_time
+        now = datetime.now(scheduler.timezone)
+        if next_run_time is not None and next_run_time > now:
+            try:
+                job.modify(next_run_time=now)
+            except JobLookupError:
+                pass  # 设备组登记可能已经注销该任务。
 
     def _run_wecom_proxy_dispatch(self, group_key):
         """单设备企微代理批次派发回调（APScheduler 后台线程执行）。
@@ -1553,6 +1618,9 @@ class ScheduledTaskManager:
         if not self._running:
             return
 
+        if self._wecom_monitor_wake is not None:
+            self._wecom_monitor_wake.stop()
+            self._wecom_monitor_wake = None
         if self._scheduler:
             self._scheduler.shutdown(wait=True)
             self._scheduler = None

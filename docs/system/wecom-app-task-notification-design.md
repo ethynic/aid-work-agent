@@ -29,27 +29,36 @@ BOSS 直聘爬虫等长任务在 web 控制台执行，完成后当前实现会�
 | 4 | 消息形态 | textcard：标题=会话名+任务完成/失败，描述=执行耗时；点击跳控制台会话页 |
 | 5 | 发送通道 | 企微后台独立通知应用（独立 agentid+secret），与渠道对话应用分开 |
 | 6 | 开启方式 | 用户主动开启+绑定后才推；不补发历史任务；全租户通用 |
-| 7 | 应用配置归属 | **租户自备**（2026-11-13 变更，用户否决平台全局配置）：每个租户的企微通知应用凭据互不相同，且后续钉钉/飞书同模式。租户管理员在「连接中心 → 渠道配置」新增「企业微信应用通知」渠道类型（channel_type=`wecom_app_notify`，选择即启用），输入 corp_id/agentid/secret 三项保存（secret 加密落库、回显脱敏，保存即可用不做主动验证）；运行时按 target 所属租户读取配置发送，未配置租户不可绑定/不投递。通知目标 channel 保持 `wecom_app` 不变，redirect_uri 仍为平台全局站点域名。**2026-11-15 渠道合并追加（用户拍板）**：连接中心「企业微信」应用配置（channel_type=`wecom`）增加「通知用途」单选（config 新键 `notify_usage`：`agent_only` 仅智能体接入（缺省，存量行为不变）/ `both` 智能体接入+通知（通知借用此应用凭据发送）/ `notify_only` 仅通知——不接 agent、表单只填 corp_id/agent_id/secret 三项（纯服务端 API 无回调，token/encoding_aes_key 免填））；「企业微信应用通知」类型从新增入口隐藏（存量行保留展示与编辑）；通知凭据解析改为两级回退链：① `wecom_app_notify` 最新一条（存量兼容优先）② `wecom` 且 `notify_usage ∈ {both, notify_only}` 最新一条（字段映射 agent_id→agentid；wecom 类型 secret 明文存储，无需解密）③ 均无 → None；`notify_only` 的 wecom 配置不实例化对话渠道、不注册回调（ChannelFactory `_load_config` 跳过，`notify_usage` 作为配置元键在 adapter 构造前剔除）。前提：通知仅发生在 web 渠道聊天（producer 已判定），企微渠道聊天无通知，合并无体验负担。**2026-11-15 飞书通知接入追加（同模式复刻企微租户级三件套：用途三模式+手机号绑定+通知适配器）**：飞书应用配置（channel_type=`feishu`）同样增加「通知用途」单选（notify_usage 语义同企微，notify_only 只填 app_id/app_secret 两项，verification_token/encrypt_key 免填）；通知凭据按租户读 `feishu` 且 `notify_usage ∈ {both, notify_only}` 的最新一条（notify_usage 缺省 agent_only 的存量配置不参与，存量行为不变；feishu 类型 secret 明文存储），`notify_only` 的 feishu 配置同样不实例化对话渠道；绑定本期**无 OAuth**——仅手机号识别（`contact/v3/users/batch_get_id?user_id_type=open_id` 按登录用户手机号查 open_id，batch_get_id 不返回姓名、姓名快照恒空）+ confirm 服务端二次核实后落库 `users.feishu_open_id`（无绑定弹窗，未命中行下方提示刷新重试）；发送走 `im/v1/messages` msg_type=`interactive` 卡片（content 为卡片 JSON 序列化字符串，button url 回跳语义同企微 textcard）。接口出处（2026-11-15 官方文档查证）：租户访问令牌 `POST /open-apis/auth/v3/tenant_access_token/internal`（token 在 body 参数，[文档](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal)）；手机号查用户 ID `POST /open-apis/contact/v3/users/batch_get_id?user_id_type=open_id`（未命中项无 user_id 字段，[文档](https://open.feishu.cn/document/server-docs/contact-v3/user/batch_get_id)）；发送消息 `POST /open-apis/im/v1/messages?receive_id_type=open_id`（[文档](https://open.feishu.cn/document/server-docs/im-v1/message/create)）；错误码语义（响应 code 字段）：0→accepted；230013（不在可用范围）/230034（receive_id 无效）→target_invalid；230020→retryable 限流；HTTP 429/5xx/网络→retryable；其他 code→permanent。前提：应用需开启机器人能力并发布，成员在应用可用范围。**2026-11-16 钉钉通知接入追加（同模式复刻企微/飞书租户级三件套：用途三模式+手机号绑定+通知适配器）**：钉钉应用配置（channel_type=`dingtalk`）同样增加「通知用途」单选（notify_usage 语义同企微/飞书，notify_only 只填 app_key/app_secret/agent_id 三项——工作通知发送需应用 AgentId，token/encoding_aes_key 免填）；通知凭据按租户读 `dingtalk` 且 `notify_usage ∈ {both, notify_only}` 的最新一条（notify_usage 缺省 agent_only 的存量配置不参与，存量行为不变；borrow 路径 config 缺 agent_id 按未配置；dingtalk 类型 secret 明文存储），`notify_only` 的 dingtalk 配置同样不实例化对话渠道；绑定本期**无 OAuth**——仅手机号识别（`topapi/v2/user/getbymobile` 按登录用户手机号查 userid，getbymobile 不返回姓名、姓名快照恒空；errcode 非 0如 60104 视为未命中）+ confirm 服务端二次核实后落库 `users.dingtalk_userid`（无绑定弹窗，未命中行下方提示刷新重试）；发送走 `topapi/message/corpconversation/asyncsend_v2` 工作通知 msgtype=`action_card`（title 标题 + markdown 说明含时长 + btn_orientation=1 + btn_list「查看结果」action_url 回跳语义同企微 textcard/飞书卡片；agent_id 数字、userid_list 字符串）。接口出处（2026-11-16 官方文档查证）：access_token `GET https://oapi.dingtalk.com/gettoken?appkey=&appsecret=`（expires_in 7200；后续 oapi 接口 token 放 query 参数非 Bearer 头）；手机号查 userid `POST /topapi/v2/user/getbymobile?access_token=`（[文档](https://open.dingtalk.com/document/orgapp/query-the-userid-by-phone-number)）；发送工作通知 `POST /topapi/message/corpconversation/asyncsend_v2?access_token=`（[文档](https://open.dingtalk.com/document/orgapp/asynchronous-send-work-notifications)，**异步受理**：errcode=0 即 accepted（返回 task_id，送达结果 getsendresult 本期不查，诚实语义）；token 失效码 40014→刷新重试一次）；错误码语义（响应 errcode 字段）：0→accepted；60104（找不到该用户）/81013（不在可见范围）→target_invalid；-1/799913（系统繁忙/限频）→retryable；HTTP 429/5xx/网络→retryable；查不到确切码的统一 permanent（钉钉 userid 失效场景少，靠手机号重绑兜底）。token 在 URL query——日志只打接口名与 errcode，不打完整 URL（含 token）。前提：应用需开通工作通知接口权限，出站域名固定 oapi.dingtalk.com |
+| 7 | 应用配置归属 | **租户自备**（2026-11-13 变更，用户否决平台全局配置）：每个租户的企微通知应用凭据互不相同，且后续钉钉/飞书同模式。租户管理员在「连接中心 → 渠道配置」新增「企业微信应用通知」渠道类型（channel_type=`wecom_app_notify`，选择即启用），输入 corp_id/agentid/secret 三项保存（secret 加密落库、回显脱敏，保存即可用不做主动验证）；运行时按 target 所属租户读取配置发送，未配置租户不可绑定/不投递。通知目标 channel 保持 `wecom_app` 不变，redirect_uri 仍为平台全局站点域名。**2026-11-15 渠道合并追加（用户拍板）**：连接中心「企业微信」应用配置（channel_type=`wecom`）增加「通知用途」单选（config 新键 `notify_usage`：`agent_only` 仅智能体接入（缺省，存量行为不变）/ `both` 智能体接入+通知（通知借用此应用凭据发送）/ `notify_only` 仅通知——不接 agent、表单只填 corp_id/agent_id/secret 三项（纯服务端 API 无回调，token/encoding_aes_key 免填））；「企业微信应用通知」类型从新增入口隐藏（存量行保留展示与编辑）；通知凭据解析改为两级回退链：① `wecom_app_notify` 最新一条（存量兼容优先）② `wecom` 且 `notify_usage ∈ {both, notify_only}` 最新一条（字段映射 agent_id→agentid；wecom 类型 secret 明文存储，无需解密）③ 均无 → None；`notify_only` 的 wecom 配置不实例化对话渠道、不注册回调（ChannelFactory `_load_config` 跳过，`notify_usage` 作为配置元键在 adapter 构造前剔除）。前提：通知仅发生在 web 渠道聊天（producer 已判定），企微渠道聊天无通知，合并无体验负担。**2026-11-15 飞书通知接入追加（同模式复刻企微租户级三件套：用途三模式+手机号绑定+通知适配器）**：飞书应用配置（channel_type=`feishu`）同样增加「通知用途」单选（notify_usage 语义同企微，notify_only 只填 app_id/app_secret 两项，verification_token/encrypt_key 免填）；通知凭据按租户读 `feishu` 且 `notify_usage ∈ {both, notify_only}` 的最新一条（notify_usage 缺省 agent_only 的存量配置不参与，存量行为不变；feishu 类型 secret 明文存储），`notify_only` 的 feishu 配置同样不实例化对话渠道；绑定本期**无 OAuth**——仅手机号识别（`contact/v3/users/batch_get_id?user_id_type=open_id` 按登录用户手机号查 open_id，batch_get_id 不返回姓名、姓名快照恒空）+ confirm 服务端二次核实后落库 `users.feishu_open_id`（无绑定弹窗，未命中行下方提示刷新重试）；发送走 `im/v1/messages` msg_type=`interactive` 卡片（content 为卡片 JSON 序列化字符串，button url 回跳语义同企微 textcard）。接口出处（2026-11-15 官方文档查证）：租户访问令牌 `POST /open-apis/auth/v3/tenant_access_token/internal`（token 在 body 参数，[文档](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal)）；手机号查用户 ID `POST /open-apis/contact/v3/users/batch_get_id?user_id_type=open_id`（未命中项无 user_id 字段，[文档](https://open.feishu.cn/document/server-docs/contact-v3/user/batch_get_id)）；发送消息 `POST /open-apis/im/v1/messages?receive_id_type=open_id`（[文档](https://open.feishu.cn/document/server-docs/im-v1/message/create)）；错误码语义（响应 code 字段）：0→accepted；230013（不在可用范围）/230034（receive_id 无效）→target_invalid；230020→retryable 限流；HTTP 429/5xx/网络→retryable；其他 code→permanent。前提：应用需开启机器人能力并发布，成员在应用可用范围。**2026-11-16 钉钉通知接入追加（同模式复刻企微/飞书租户级三件套：用途三模式+手机号绑定+通知适配器）**：钉钉应用配置（channel_type=`dingtalk`）同样增加「通知用途」单选（notify_usage 语义同企微/飞书，notify_only 只填 app_key/app_secret/agent_id 三项——工作通知发送需应用 AgentId，token/encoding_aes_key 免填）；通知凭据按租户读 `dingtalk` 且 `notify_usage ∈ {both, notify_only}` 的最新一条（notify_usage 缺省 agent_only 的存量配置不参与，存量行为不变；borrow 路径 config 缺 agent_id 按未配置；dingtalk 类型 secret 明文存储），`notify_only` 的 dingtalk 配置同样不实例化对话渠道；绑定本期**无 OAuth**——仅手机号识别（`topapi/v2/user/getbymobile` 按登录用户手机号查 userid，getbymobile 不返回姓名、姓名快照恒空；errcode 非 0如 60104 视为未命中）+ confirm 服务端二次核实后落库 `users.dingtalk_userid`（无绑定弹窗，未命中行下方提示刷新重试）；发送走 `topapi/message/corpconversation/asyncsend_v2` 工作通知 msgtype=`action_card`（title 标题 + markdown 说明含时长 + btn_orientation=1 + btn_list「查看结果」action_url 回跳语义同企微 textcard/飞书卡片；agent_id 数字、userid_list 字符串）。接口出处（2026-11-16 官方文档查证）：access_token `GET https://oapi.dingtalk.com/gettoken?appkey=&appsecret=`（expires_in 7200；后续 oapi 接口 token 放 query 参数非 Bearer 头）；手机号查 userid `POST /topapi/v2/user/getbymobile?access_token=`（[文档](https://open.dingtalk.com/document/orgapp/query-the-userid-by-phone-number)）；发送工作通知 `POST /topapi/message/corpconversation/asyncsend_v2?access_token=`（[文档](https://open.dingtalk.com/document/orgapp/asynchronous-send-work-notifications)，**异步受理**：errcode=0 即 accepted（返回 task_id，送达结果 getsendresult 本期不查，诚实语义）；token 失效码 40014→刷新重试一次）；错误码语义（响应 errcode 字段）：0→accepted；60104（找不到该用户）/81013（不在可见范围）→target_invalid；-1/799913（系统繁忙/限频）→retryable；HTTP 429/5xx/网络→retryable；查不到确切码的统一 permanent（钉钉 userid 失效场景少，靠手机号重绑兜底）。token 在 URL query——日志只打接口名与 errcode，不打完整 URL（含 token）。前提：应用需开通工作通知接口权限，出站域名固定 oapi.dingtalk.com。**2026-11-23 仅通知修复追加**：应用配置改选 `notify_only` 保存时，未提交的回调字段保留库内旧值（wecom `token`/`encoding_aes_key`、飞书 `verification_token`/`encrypt_key`、钉钉 `token`/`encoding_aes_key`；显式提交以提交值为准，库内无旧值不补键），改回 `agent_only`/`both` 时无需重填回调凭据；仅通知下前端接入指引不再出现回调配置步骤。 |
 
 ## 四、详细设计
+
+### 4.0 个人应用通知与多应用路由（2026-11-30）
+
+- 通知设置打开、刷新或企微解绑后只读取设置与绑定状态。用户主动打开企微通知时，已有有效绑定可直接启用，未绑定则先按登录用户手机号匹配并在服务端复核，必要时由用户扫码授权。绑定及目标登记成功后启用。通知开关是绑定入口，已绑定时显示「解绑」，解绑停用通知并撤销投递目标。绑定凭据先取企微旧专用应用（如有），再取「仅通知」，最后取最新的「智能体接入 + 通知」。
+- 用户自有的 Web Runner 保留原会话归属校验。普通任务成功仍使用现有时长阈值，任务执行失败和 `ask_user` 等待无需达到阈值。澄清通知复用 `task.waiting_input` 及等待去重，点击返回原会话回答，外发卡片使用简短提示。定时任务的显式规则、站内通知及其它通知类型延续原有规则。
+- 在同一租户内，企业微信、飞书、钉钉各允许保存一个「仅通知」配置。新增或切换产生冲突时返回明确提示，同租户同类型的配置写入串行检查。保留企微旧专用配置作为兜底，存量重复配置按确定的优先序选取，管理员可切出「仅通知」。
+- 普通个人应用通知只选一个已启用、具备有效绑定的应用渠道。按 Runner 的持久化 `profile_id` 精确匹配「智能体接入 + 通知」配置对应的智能体，匹配时优先于「仅通知」。同优先级按企业微信、飞书、钉钉排序，同渠道内同类候选取最新配置。发前复核所选配置和关联智能体，重试沿用所选应用。升级前已展开的投递按原入队目标处理。
+- 应用配置和接收人均按租户校验。企微成员身份限于同企业，旧绑定缺少企业信息时，通过手机号核实所选应用的成员 ID 与已绑定 ID 一致。无法核实时需重新绑定。飞书、钉钉跨应用时，以绑定原应用核实手机号对应的已绑定身份，再在当前应用查询收件人。应用分别缓存访问令牌。[飞书用户身份说明](https://open.feishu.cn/document/platform-overveiw/basic-concepts/user-identity-introduction/introduction)
+
+本节更新原文涉及页面自动绑定、通知事件范围与租户应用回退顺序的描述。
 
 ### 4.1 身份绑定（决策 2）
 
 `users` 表新增 `wecom_userid TEXT`（可空，唯一性按 tenant+userid 应用层校验）。绑定入口在通知设置页：
 
 - **主路径 OAuth**：生成企微 OAuth 授权链接（`open.weixin.qq.com/connect/oauth2/authorize`，应用内打开；PC 端展示二维码链接 `qr/connect`）。回调 `/api/notifications/wecom/bind/callback`：code → `gettoken` + `getuserinfo` 换 userid → 校验成员在通知应用可见范围 → 落库当前登录用户的 `wecom_userid`。state 参数防 CSRF，5 分钟有效期。
-- **兜底手机号预填**：绑定页调 `GET /api/notifications/wecom/bind/suggest`——服务端按当前用户 phone 匹配企微通讯录（`user/get` by mobile，仅查不写），命中则展示"识别到企微账号：{姓名}，确认绑定？"，用户点确认后以服务端换取的 userid 落库（同样走服务端核实，不信任前端输入）。
-- **解绑**：设置页解绑按钮清空 `wecom_userid` 并撤销对应通知 target。
-- 绑定状态展示：已绑定显示企微姓名（缓存于 target 配置），未绑定显示绑定入口。
+- **主动开启时手机号识别**：服务端按当前登录用户的手机号查询企微通讯录。命中时页面请求确认，服务端重新核实并绑定 userid。未命中时可走扫码授权。
+- **解绑**：设置页解绑按钮清空 `wecom_userid`、撤销对应通知 target 并停用企微通知偏好。
+- 绑定状态展示：已绑定显示企微姓名（缓存于 target 配置）和解绑按钮，未绑定时通过通知开关开始绑定。
 
 ### 4.2 触发判定（决策 3）
 
 在既有 `publish_runner_terminal_in_tx`（`src/notifications/producer.py:161`）扩展判定，不改变通知核心：
 
 - 发布范围为 `session_kind=web` 的用户自有 runner（沿用 web push 设计的接入范围口径，来源含 chat 与 scheduled）；
-- 时长门禁：`source=chat` 时要求 `duration_seconds ≥ wecom_task_min_seconds`（配置项，默认 300）；
-- **时长门禁仅作用于 `source=chat`**（2026-11-13 用户拍板口径 B）：scheduled（定时任务）沿用既有通知行为不按时长门禁——定时任务常在用户不在页面时完成，短定时任务的完成通知恰是通知价值场景，不收缩已交付行为；
-- 两条件同时满足才发布 `task.completed/task.failed` 事件（复用现有事件与幂等 event_key；阈值判定在发布前，避免短任务空进通知表）。
+- 时长门禁仅用于 `source=chat` 的 `task.completed` 事件，要求 `duration_seconds ≥ wecom_task_min_seconds`（默认 300）。`task.failed` 和 scheduled 来源通过归属校验后按现有终态事件发布。
+- Web 会话中的结构化 `ask_user` 进入等待时发布 `task.waiting_input`，按 Runner 和等待标识去重。
 - 砍掉页面在线/心跳判定（决策 3 修正）：不做 presence，不引入前端心跳。
 
 ### 4.3 企微应用 Adapter（决策 1/4/5）
@@ -66,9 +75,15 @@ BOSS 直聘爬虫等长任务在 web 控制台执行，完成后当前实现会�
 
 复用 web push 设计已定流程：textcard url 指向 `/notification?ref=...` → 登录核验 `GET /api/notifications/messages/{ref}` → 定位原租户/会话 → 跳转原会话页。前端 `ChatContainer.vue` 的已有会话定位逻辑按 web push 设计 §5 的要求实现（不裸拼 `_sid`）。
 
+#### 登录后直达原会话（2026-11-30）
+
+- 通知入口根据消息所属租户读取对应登录凭证。需要登录时保留经校验的站内通知入口，登录成功后继续解析并打开原会话。已有有效凭证时直接打开原会话。
+- 进入原会话时使用现有 `_load_session` 路径，沿用通知已核验的会话、数字员工和执行标识。冷启动及登录后的导航在正确租户上下文初始化。
+- `ask_user` 的待答资格控制发送。已经发出的通知按原会话及其权限解析，用户答复、任务恢复执行或结束后仍可查看。通知或原会话已删除、账号或租户不匹配时，继续按原授权规则处理。定时任务通知沿用任务视图和当前资源规则。
+
 ### 4.5 开启与偏好（决策 6）
 
-- 通知设置页（复用既有 web push 开关页面骨架）新增"企微任务通知"卡片：未绑定→绑定流程；已绑定→开关（target 已随绑定登记；启用=启用偏好，关闭=停用偏好，解绑=撤销 target）。
+- 通知设置页的企微开关可在未绑定时打开，绑定并登记 target 后启用偏好。已绑定的用户可直接开关或解绑。
 - 开启后新接单任务才纳入；不补发历史（沿用 web push 设计口径）。
 - 企微应用可见范围即天然开关：不在范围内的成员 OAuth/匹配绑定直接失败并提示。
 
@@ -96,4 +111,4 @@ BOSS 直聘爬虫等长任务在 web 控制台执行，完成后当前实现会�
 
 验证：
 - 单测（`./scripts/dev_test.sh <相关测试> -p no:cacheprovider -q`）：触发判定（时长阈值边界/非 web 会话不推）、OAuth 回调换 userid 与 state 校验、手机号预填只读不写、Adapter errcode 分类映射、解绑撤销 target。
-- 真机验收（agent2 测试机打通，用户安排真实企微账号）：绑定 OAuth 全流程 → 发起 >5 分钟任务 → 收到 textcard → 点击回原会话；<5 分钟任务不推；解绑后不再推；"只升级服务端"组合不影响旧客户端。
+- 真机验收由用户安排真实企微账号：开启后完成 OAuth 绑定，验证长任务完成、短任务失败、澄清问询及点击回原会话。短任务成功不推，解绑后刷新不重绑，验证只升级服务端的兼容组合。

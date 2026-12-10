@@ -1,5 +1,41 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-08 监控入站回执唤醒
+
+成功回执提交后，企微通过现有产品结果回调检查仍绑定原在途读取且含新入站候选的并行监控回执。API 进程经实例命名空间内的 Redis 发布同租户、设备和企微账号的调度提示。提示不含消息、游标或回执内容。调度器仅提前该组已登记且空闲的监控任务，实际回执和建批仍由监控按原身份、任务状态和持久游标核对。空读和其他用途不发提示。监控正在运行、提示丢失或 Redis 不可用时沿用已有 10 秒轮询，调度器停机最多等待订阅线程 2 秒。接口、CLI 清单和持久结构均沿用现有版本。
+
+[开发与验证](../../plans/plan-wecom-proxy-event-driven.md#p21-监控入站回执唤醒)
+
+## 2026-12-08 自动聊天建批唤醒派发
+
+监控提交新 `pending` 批次并释放设备组后，唤醒该组现有派发任务。后台仍每 10 秒检查派发与结算。唤醒只影响该设备和企微账号的调度时间。派发沿用原设备组占用、任务停止检查、批次幂等和持久化提交意图。监控空读和观察回执保持原周期。
+
+[开发和验证](../../plans/plan-wecom-proxy-event-driven.md#p20-自动聊天建批后立即派发2026-12-08)
+
+## 2026-12-03 自动聊天暂停检测与原地恢复
+
+恢复 API 沿用现有 Web 路径，请求体加性支持 `mode=probe` 与 `mode=rebaseline`。旧页面无请求体的零发送耗尽恢复继续走原启动衔接。监控与派发分别写入客户端读取和服务端拒单的内部退避，沿用 `monitor_scan`，Web 通过 `monitor_retry` 与 `recovery_actions` 读取投影。自动恢复沿用固定租户、用户、设备、企微账号及会话归属检查。手动从最新消息恢复在既有会话归属锁内核对，未决发送由原核定链路处理。Device API、Runtime 与 CLI wire 保持现有版本。
+
+任务仍在 `running` 时，历史 `halted` 会话升级后进入自动检测。历史 `stopped` 保持停止，用户点击一次启动后进入检测，旧拒单批次按原 ID 和冻结输入续跑。已受理批次沿原 Runner 接续或核定。[设计与验收范围](wecom-proxy-halt-recovery-design.md)
+
+## 2026-12-03 自动聊天暂时读失败恢复
+
+沿用 `wecom_read_sessions` 的受信调用和既有 Runtime 结果协议。CLI 产出 `OperationResult`，Runtime 回传既有 `success/code/effect/data`，服务端从已接受的终态读取 `LOCALDB_UNAVAILABLE` 的 `data.reason`。精确匹配 `VERSION_PROBE_TIMEOUT` 时按暂时错处理。监控仍为游标与读段进度的唯一写入者，在原目标和读位置的事务核对后，用既有 `monitor_scan={purpose,retry_at}` 持久记录下一次可读时刻（Unix 秒）。历史目标的归属核对与状态恢复在同一事务内进行。入站补读在该事务接受；待核对发送的有效观察先恢复原目标，再交由既有发送核定事务，以便保存已确认发送对应的位点。原授权、设备调用、能力协商、发送核定、计费及批次 schema 沿用既有契约。已交付 Runtime 和 CLI 可继续使用。[设计](wecom-conversation-operations-design.md#2026-12-03-自动聊天暂时读失败恢复)
+
+跨任务结案只推进该批的原目标。后续入站持久化时，监控在同租户、同用户、同账号、同稳定会话、同 `source_generation` 的 `succeeded` 批次中，按 `input_snapshot.messages[].msg_id` 匹配待处理候选。成功发送、无需回复及已按现有规则结案的部分发送批次均遵循相同边界。每个目标继续使用自己的游标和已处理位置。
+
+## 2026-12-02 自动聊天逐轮消费契约
+
+服务端持久化内部批次输入扩展 `input_snapshot.read_range={start_cursor,end_cursor}` 和 `input_snapshot.timeline`。两个游标为本轮可信读取的原始工具游标，分段达到页数上限时以当前页游标作为 `end_cursor`。`timeline` 保存同轮读取的原始消息和可核实的本人出站，`messages` 仍只保存待处理入站。缺少扩展字段的历史快照沿原入口恢复。派发器首次保存提交意图时一同冻结 `input_snapshot.reply_policy`，历史已持久化提交沿用原请求，实现幂等恢复。监控唯一写入批次读取范围和时间线，核定服务在成功事务内推进 `wb1_cursor` 和 `processed_position`。进行中的分页用 `monitor_scan` 存续页游标和已有页面消息。失败重读达到分段上限后可用 `monitor_scan.retry_inbound` 保存本次重新读到的原入站，继续查询后续页，主游标保持未提交。等待结案的发送读走 `purpose=observation`，供原调用独立核对。核定服务可在 `send_results[].outbound` 保存已确认的原出站消息供下一轮作为上下文。原 Device API、CLI 与 Runtime 协议保持当前版本。
+
+普通回复续批、失效回执和智能体决定以[逐轮消费设计](wecom-conversation-operations-design.md#2026-12-02-自动聊天按会话逐轮消费)为准。以下是旧 P17 核定历史。
+
+## 2026-12-02 自动聊天发送核定补充
+
+P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动聊天批次核定服务唯一写入。每项 `{invocation_id, receipt_id?, status:'sent'|'not_sent', evidence, text?}` 来自同批的受信发送调用。Runner 的原 `end_json` 保存回复与决定，无需回复可列消息 ID 和简短业务原因。页面按调用 ID、原回执 ID 或唯一文本对应显示已发送或未发送。历史旧数据缺少逐条核定时保留原决策记录。
+
+下轮有效监控读先核旧 `reconcile_hold` 和首次发送未结案记录，使用原回执、原作用域下的核验回执、已归属的消息记录和同账号同会话同设备的唯一可信本人出站证据。并行读取发生在发送完成前时留待下一轮取证，跨页观察等待结束页。在途调用保持该会话原顺序。原调用确认未发送或完整新鲜观测没有出站时，当前运行任务的普通回复和首次发送各可重试一次。多重候选、部分已发、证据不完整或旧任务已停时，原调用结案并保留诊断。新消息缓冲与只读并行规则见[修订设计](wecom-conversation-operations-design.md#2026-12-02-自动聊天持续读入与发送恢复)。原 Device API 和 Runtime 工具协议延续既有语义。
+
 状态：**P1 已冻结（2026-11-08 编码基线）。经设计者三轮评审定稿：首轮五项冲突与 Q1–Q6 裁决落地；二轮修订 needs_reply 分流、停止标志检查点与批次输入快照；终轮删除 `send_effect` 转述字段，规则 3/4 以"发送调用事实＋原回执"分流（无调用或全部证明未发送→重试一次；有调用且任一次无法证明未发送→只读对账）。后续变更须升 schema_version 并登记兼容影响。**
 依据：[设计 §9](wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发)、[开发计划](../../plans/plan-wecom-proxy-event-driven.md)、[共同契约 2.17](../../system/runner-desktop-runtime-integration-contract.md)。
 本文件只冻结跨模块输入/输出 schema、能力协商、身份边界、失败语义与生产消费样例；模块内部实现由 P2–P7 各自细化，不在本文展开。所有新业务结构带 `schema_version:1`，且均为 MCP `structuredContent` 外层 `OperationResult`（`success/code/message/effect/data/retryable/run_id`）中 **`data` 字段内的业务报告**；本文样例直接展示 `data` 内容，外层沿现有 OperationResult 语义不再重复。旧客户端缺新能力只影响代理任务对应环节，不改原 Device wire 字段结构或全局最低版本。
@@ -91,7 +127,9 @@
 
 **状态机要点**：创建后 `stopped`，首次启动为 `initial` 目标建基线（当前水位，历史不算新事件）；`running` 期间拒绝一切编辑；停止＝置 `stop_requested`，等当前 Runner 结束或进入 `waiting` 后任务落 `stopped`；停止期间可改标题/会话/指令，新增目标在编辑加入时由编辑 API 经同一受信读取能力一次性读取记水位（`baseline_origin='edit_join_read'`，保存 `wb1_cursor`＋`source_generation`＋当时水位，后续启动不得覆盖；该读取与监控循环共用同设备/账号串行占用）；软删除或移除目标使对应未决批次（含 `waiting`、`reconcile_hold` 中的未发送批次）转 `ended_by_*`，不得再恢复发送。并发启动仅允许同账号同稳定会话一个 `running` 且目标为 `active` 的归属，冲突在启动时明确报错。
 
-2026-11-09 加性恢复入口：仅 `stopped` 任务中 `halted_reason='zero_send_retry_exhausted'` 的目标可由当前用户明确请求恢复。恢复请求只将目标置 `active`，保留 `halted_reason` 作为待重试标记，不建批；设备离线等启动失败时不会留下停止任务的 `pending` 批占用其他任务。随后原启动 API 核对设备/账号/权限和会话归属成功，在启动事务内新建 `pending/retry_count=0` 批，复制原失败批的冻结 `input_snapshot`、`batch_end_msg_id`、固定 `web_session_id`，使用当前任务的智能体/指令快照，并清除标记；原失败批及回执留作历史。`wb1_cursor`、`source_generation`、`processed_position`、`latest_seen_msg_id` 不变。失败批次无快照或已处理位置已达到批次上界时拒绝恢复；初始空会话的已处理位置可以是 `NULL`，其首条失败消息仍可恢复。同会话已有未决批拒绝启动建批。普通启动不解除 `halted`，其他 `halted` 原因、`reconcile_hold` 不得借此自动重发。仅增加后台与页面 API，不改 Device/Runtime/CLI wire 或既有批次 JSON schema。
+2026-11-09 加性恢复入口：仅 `stopped` 任务中 `halted_reason='zero_send_retry_exhausted'` 的目标可由当前用户明确请求恢复。恢复请求只将目标置 `active`，保留 `halted_reason` 作为待重试标记，不建批；设备离线等启动失败时不会留下停止任务的 `pending` 批占用其他任务。随后原启动 API 核对设备/账号/权限和会话归属成功，在启动事务内新建 `pending/retry_count=0` 批，复制原失败批的冻结 `input_snapshot`、`batch_end_msg_id`、固定 `web_session_id`，使用当前任务的智能体/指令快照，并清除标记；原失败批及回执留作历史。`wb1_cursor`、`source_generation`、`processed_position`、`latest_seen_msg_id` 不变。失败批次无快照或已处理位置已达到批次上界时拒绝恢复；初始空会话的已处理位置可以是 `NULL`，其首条失败消息仍可恢复。同会话已有未决批拒绝启动建批。普通启动将其他 `halted` 目标纳入各自的恢复流程，`reconcile_hold` 仍沿原发送核定处理。仅增加后台与页面 API，不改 Device/Runtime/CLI wire 或既有批次 JSON schema。
+
+只读监控缺回执时，`EXECUTION_UNKNOWN` 或 `TIMEOUT` 的目标继续保留游标、水位及未读消息。运行中的任务由原设备组补读，停止的任务在用户重新启动后补读。停止和读取用途切换可以清理 `monitor_scan` 与在途读槽，已保存的 `wb1_cursor` 始终用于下一次读取，包括此前按旧规则停住的目标。只有缺少已保存游标的目标才进入自动建基线，已失效的原游标由用户确认从最新消息恢复后替换。账号、源代次、会话归属和未决发送仍按既有规则核定。
 
 ### 4.1 Web 任务详情只读投影
 
@@ -135,7 +173,7 @@ Runner 正常结束输出（服务端核定后存 `end_json`，页面据此展�
 - **受信 source：新增内部来源 `wecom_proxy`**（P1 冻结名称）。现有 `chat` 需用户 Bearer token、`scheduled` 为零历史，均不适配；`wecom_proxy` 由服务端内部提交，无用户请求令牌，**非零历史**——按固定 `web_session_id` 加载该会话历史＋活动摘要（区别于 `scheduled` 的 `zero_history` 语义）。
 - **身份核定**：tenant/user 从 `bs_wecom_proxy_tasks` 持久行核定（创建时已认证固定），不经请求参数或模型上下文传入；模型用量与积分按该 tenant/user 记账（与 chat 同语义）。
 - **Web session 登记与恢复**：`web_session_id` 由服务端在任务首次启动建基线时登记（复用现有 Web 会话存储语义）；跨批次、服务端重启、`waiting` 恢复均沿用同一 `web_session_id`；新任务新会话，不复用旧智能体的会话历史。
-- **核对检查点（区分两处）**：`stop_requested` **仅在新批派发与 `waiting` 恢复排队时**核对为 `false`，停止请求不阻断已运行批次；已运行批次（含每次企微工具派发时）仅核对任务未软删、目标仍 `active`、智能体仍有权限，允许其完成至正常结束或进入持久等待。失权即停任务、保留位置与日志，恢复后由用户手动启动。
+- **核对检查点（区分两处）**：`stop_requested` **仅在新批派发与 `waiting` 恢复排队时**核对为 `false`，停止请求不阻断已运行批次；已运行批次（含每次企微工具派发时）仅核对任务未软删、目标仍 `active`、智能体仍有权限，允许其完成至正常结束或进入持久等待。新批的确定性提交拒单触发持久退避。运行中任务在恢复权限后续跑原批次，已停止任务由用户重新启动。已受理批次在企微工具调用前遭遇撤权时，沿原授权检查拒绝本次调用并停止任务，由原发送核定处理已发生的动作。
 - 任务指令经内部 `prompt_augmentations` 追加（现有 Web 网关不接受该字段，属内部受信路径既有机制，不新增 wire）。每批新 `runner_id`；批次创建时冻结 `instruction_snapshot`/`agent_id`/`batch_end_msg_id`，等待恢复沿旧快照，编辑后新指令只用于新批次。
 - 工具装配：仅装配租户有权且该任务选定智能体的工具集＋企微读发（企微调用限定当前目标会话），不改智能体共享 profile；业务提示词不当设备/会话授权，工具调用仍按原 tenant/user、设备与目标校验。
 

@@ -1,7 +1,7 @@
 <template>
   <div class="h-screen flex flex-col bg-gray-50">
     <AppHeader
-      title="工作日报"
+      :title="$t('reports.daily.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -12,13 +12,13 @@
           class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover"
           @click="openPushSettings(); closeMenu()"
         >
-          推送配置
+          {{ $t('reports.daily.menu.pushSettings') }}
         </button>
         <button
           class="w-full text-left px-4 py-2 text-sm text-default hover:bg-surface-hover"
           @click="refresh(); closeMenu()"
         >
-          刷新
+          {{ $t('common.button.refresh') }}
         </button>
       </template>
     </AppHeader>
@@ -29,17 +29,17 @@
         <div class="flex items-center gap-3 mb-4">
           <div class="inline-flex rounded-lg border border-default overflow-hidden">
             <button
-              v-for="t in REPORT_TYPES"
-              :key="t.value"
+              v-for="rt in REPORT_TYPES"
+              :key="rt"
               :class="[
                 'px-4 py-2 text-sm font-medium transition-colors',
-                reportType === t.value
+                reportType === rt
                   ? 'bg-primary-600 text-white'
                   : 'bg-surface text-default hover:bg-surface-hover'
               ]"
-              @click="switchType(t.value)"
+              @click="switchType(rt)"
             >
-              {{ t.label }}
+              {{ $t(`reports.type.${rt}`) }}
             </button>
           </div>
           <input
@@ -52,16 +52,16 @@
           <div v-if="canViewTeam" class="inline-flex rounded-lg border border-default overflow-hidden">
             <button
               v-for="s in SCOPES"
-              :key="s.value"
+              :key="s"
               :class="[
                 'px-4 py-2 text-sm font-medium transition-colors',
-                scope === s.value
+                scope === s
                   ? 'bg-primary-600 text-white'
                   : 'bg-surface text-default hover:bg-surface-hover'
               ]"
-              @click="switchScope(s.value)"
+              @click="switchScope(s)"
             >
-              {{ s.label }}
+              {{ $t(`reports.scope.${s}`) }}
             </button>
           </div>
           <button
@@ -69,22 +69,22 @@
             :disabled="loading || regenerating"
             @click="handleRegenerate"
           >
-            {{ regenerating ? '生成中...' : '重新生成' }}
+            {{ regenerating ? $t('reports.daily.action.regenerating') : $t('reports.daily.action.regenerate') }}
           </button>
         </div>
 
         <!-- 提示：报告类消耗积分 -->
         <div class="mb-4 px-4 py-2 rounded-lg bg-warning-50 border border-warning-200 text-warning-700 text-xs">
           <template v-if="isTeamScope">
-            生成团队{{ typeLabel }}会消耗少量积分。
+            {{ $t('reports.daily.hint.creditCostTeam', { type: typeLabel }) }}
           </template>
           <template v-else>
-            生成{{ typeLabel }}会消耗少量积分。
+            {{ $t('reports.daily.hint.creditCost', { type: typeLabel }) }}
           </template>
         </div>
 
         <!-- 加载状态 -->
-        <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+        <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
         <!-- 无数据 -->
         <div v-else-if="!report" class="text-center py-12 text-muted">
@@ -98,43 +98,43 @@
             <template v-if="isTeamScope">
               <!-- 团队日报指标 -->
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">活跃员工</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.activeUsers') }}</div>
                 <div class="text-2xl font-bold text-default mt-1">
                   {{ report.metrics?.active_user_count ?? 0 }}/{{ report.metrics?.total_users ?? 0 }}
                 </div>
-                <div class="text-xs text-muted mt-1">活跃率 {{ formatPercent(report.metrics?.active_rate) }}</div>
+                <div class="text-xs text-muted mt-1">{{ $t('reports.daily.metric.activeRate', { rate: formatPercent(report.metrics?.active_rate) }) }}</div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">总对话数</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.totalDialogs') }}</div>
                 <div class="text-2xl font-bold text-default mt-1">{{ report.metrics?.total_dialog_count ?? 0 }}</div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">总消耗积分</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.totalCredits') }}</div>
                 <div class="text-2xl font-bold text-default mt-1">{{ formatCredit(report.metrics?.total_credit_cost) }}</div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">总节省时间</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.totalSavedTime') }}</div>
                 <div class="text-2xl font-bold text-success-600 mt-1">
-                  {{ report.metrics?.total_saved_minutes ?? 0 }} <span class="text-sm font-normal">分钟</span>
+                  {{ report.metrics?.total_saved_minutes ?? 0 }} <span class="text-sm font-normal">{{ $t('reports.daily.unit.minutes') }}</span>
                 </div>
               </div>
             </template>
             <template v-else>
               <!-- 个人日报指标 -->
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">{{ typeLabel }}对话数</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.typeDialogs', { type: typeLabel }) }}</div>
                 <div class="text-2xl font-bold text-default mt-1">{{ report.metrics?.dialog_count ?? 0 }}</div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">消耗积分</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.credits') }}</div>
                 <div class="text-2xl font-bold text-default mt-1">{{ formatCredit(report.metrics?.credit_cost) }}</div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">预估节省时间</div>
-                <div class="text-2xl font-bold text-success-600 mt-1">{{ report.metrics?.saved_minutes ?? 0 }} <span class="text-sm font-normal">分钟</span></div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.estimatedSavedTime') }}</div>
+                <div class="text-2xl font-bold text-success-600 mt-1">{{ report.metrics?.saved_minutes ?? 0 }} <span class="text-sm font-normal">{{ $t('reports.daily.unit.minutes') }}</span></div>
               </div>
               <div class="bg-white rounded-xl border border-default p-4">
-                <div class="text-xs text-muted">数字员工数</div>
+                <div class="text-xs text-muted">{{ $t('reports.daily.metric.agentCount') }}</div>
                 <div class="text-2xl font-bold text-default mt-1">{{ Object.keys(report.metrics?.subagent_distribution ?? {}).length }}</div>
               </div>
             </template>
@@ -145,14 +145,14 @@
             v-if="isTeamScope && report?.metrics?.input_truncated"
             class="px-4 py-2 rounded-lg bg-warning-50 border border-warning-200 text-warning-700 text-xs"
           >
-            因数据量较大（{{ report.metrics.input_member_count }} 个成员 / {{ report.metrics.input_dialog_count }} 条对话进入 AI 摘要），仅基于部分代表性对话生成，统计指标已完整聚合。
+            {{ $t('reports.daily.hint.truncated', { members: report.metrics.input_member_count, dialogs: report.metrics.input_dialog_count }) }}
           </div>
 
           <!-- 摘要正文 -->
           <div class="bg-white rounded-xl border border-default p-6">
             <div class="flex items-center justify-between mb-3">
-              <h3 class="text-lg font-semibold text-default">{{ scopeLabel }}{{ typeLabel }}工作摘要</h3>
-              <span v-if="report.cached === false" class="text-xs text-primary-600">新生成</span>
+              <h3 class="text-lg font-semibold text-default">{{ $t('reports.daily.summary.title', { scope: scopeLabel, type: typeLabel }) }}</h3>
+              <span v-if="report.cached === false" class="text-xs text-primary-600">{{ $t('reports.daily.summary.newlyGenerated') }}</span>
             </div>
             <div class="prose prose-sm max-w-none text-default whitespace-pre-wrap">{{ report.summary_text }}</div>
           </div>
@@ -162,7 +162,7 @@
             v-if="!isTeamScope && report.metrics?.subagent_distribution && Object.keys(report.metrics.subagent_distribution).length"
             class="bg-white rounded-xl border border-default p-6"
           >
-            <h3 class="text-lg font-semibold text-default mb-3">数字员工使用</h3>
+            <h3 class="text-lg font-semibold text-default mb-3">{{ $t('reports.daily.summary.agentUsage') }}</h3>
             <div class="space-y-2">
               <div
                 v-for="(count, name) in report.metrics.subagent_distribution"
@@ -186,7 +186,7 @@
             v-if="!isTeamScope && report.metrics?.tool_distribution && Object.keys(report.metrics.tool_distribution).length"
             class="bg-white rounded-xl border border-default p-6"
           >
-            <h3 class="text-lg font-semibold text-default mb-3">工具使用</h3>
+            <h3 class="text-lg font-semibold text-default mb-3">{{ $t('reports.daily.summary.toolUsage') }}</h3>
             <div class="flex flex-wrap gap-2">
               <span
                 v-for="(count, name) in report.metrics.tool_distribution"
@@ -203,7 +203,7 @@
             v-if="isTeamScope && teamUserStatsSorted.length"
             class="bg-white rounded-xl border border-default p-6"
           >
-            <h3 class="text-lg font-semibold text-default mb-3">活跃员工排行</h3>
+            <h3 class="text-lg font-semibold text-default mb-3">{{ $t('reports.daily.summary.activeRanking') }}</h3>
             <div class="table-scroll-wrapper">
               <BaseTable :columns="teamUserColumns" :data="teamUserStatsSorted" row-key="user_id">
                 <template #seq="{ index }">
@@ -222,7 +222,7 @@
                 <template #actions="{ row }">
                   <span class="text-xs text-muted">{{ getUsageLevel(row.dialog_count) }}</span>
                 </template>
-                <template #empty>暂无活跃员工</template>
+                <template #empty>{{ $t('reports.daily.summary.noActiveUsers') }}</template>
               </BaseTable>
             </div>
           </div>
@@ -232,7 +232,7 @@
             v-if="report.metrics?.source_distribution && Object.keys(report.metrics.source_distribution).length"
             class="bg-white rounded-xl border border-default p-6"
           >
-            <h3 class="text-lg font-semibold text-default mb-3">渠道分布</h3>
+            <h3 class="text-lg font-semibold text-default mb-3">{{ $t('reports.daily.summary.channelDistribution') }}</h3>
             <div class="flex flex-wrap gap-2">
               <span
                 v-for="(count, src) in report.metrics.source_distribution"
@@ -246,9 +246,7 @@
 
           <!-- 元数据 -->
           <div class="text-xs text-muted px-2">
-            报告 ID: {{ report.report_id }} · 生成模型: {{ report.model || '-' }} ·
-            消耗积分: {{ formatCredit(report.credit_cost) }} ·
-            生成时间: {{ report.generated_at || '-' }}
+            {{ $t('reports.daily.meta.line', { id: report.report_id, model: report.model || '-', credits: formatCredit(report.credit_cost), time: report.generated_at || '-' }) }}
           </div>
         </div>
       </div>
@@ -264,6 +262,7 @@
 
 <script setup lang="ts">
 import { ref, computed, inject, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import ReportPushSettings from './ReportPushSettings.vue'
@@ -283,6 +282,7 @@ import { formatCredit } from '@/utils/formatCredit'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
+const { t } = useI18n()
 
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
 const effectiveUser = computed(() => {
@@ -301,16 +301,9 @@ function handleLogout() {
   tenantLogout()
 }
 
-const REPORT_TYPES: Array<{ value: ReportType; label: string }> = [
-  { value: 'daily', label: '日报' },
-  { value: 'weekly', label: '周报' },
-  { value: 'monthly', label: '月报' },
-]
+const REPORT_TYPES: ReportType[] = ['daily', 'weekly', 'monthly']
 
-const SCOPES: Array<{ value: 'personal' | 'team'; label: string }> = [
-  { value: 'personal', label: '个人' },
-  { value: 'team', label: '团队' },
-]
+const SCOPES: Array<'personal' | 'team'> = ['personal', 'team']
 
 const reportType = ref<ReportType>('daily')
 const scope = ref<'personal' | 'team'>('personal')
@@ -392,10 +385,10 @@ function handleDateChange(e: Event) {
 }
 
 const typeLabel = computed(() => {
-  return REPORT_TYPES.find((t) => t.value === reportType.value)?.label ?? '日报'
+  return t(`reports.type.${reportType.value}`)
 })
 const scopeLabel = computed(() => {
-  return SCOPES.find((s) => s.value === scope.value)?.label ?? ''
+  return t(`reports.scope.${scope.value}`)
 })
 const isTeamScope = computed(() => scope.value === 'team')
 
@@ -414,11 +407,11 @@ const canViewTeam = computed(() => {
 // 空状态文案
 const emptyStateText = computed(() => {
   if (isTeamScope.value) {
-    return `暂无团队${typeLabel.value}，点击「重新生成」创建。`
+    return t('reports.daily.empty.team', { type: typeLabel.value })
   }
   return selectedDate.value === todayStr
-    ? '今日暂无对话记录，无法生成日报。'
-    : '该日期暂无日报，可点击「重新生成」尝试生成。'
+    ? t('reports.daily.empty.today')
+    : t('reports.daily.empty.date')
 })
 
 // 团队日报活跃员工排行：按 dialog_count DESC 排序
@@ -427,28 +420,28 @@ const teamUserStatsSorted = computed(() => {
   return [...stats].sort((a, b) => b.dialog_count - a.dialog_count)
 })
 
-const teamUserColumns = [
-  { key: 'seq', label: '序号', width: '60px' },
+const teamUserColumns = computed(() => [
+  { key: 'seq', label: t('common.table.seq'), width: '60px' },
   {
     key: 'user',
-    label: '用户',
+    label: t('reports.daily.col.user'),
     width: '240px',
     tooltip: (row: Record<string, any>) => {
       const parts = [row.username || row.user_id, row.phone, row.nickname].filter(Boolean)
       return parts.join(' · ')
     },
   },
-  { key: 'dialog_count', label: '对话数', width: '120px' },
-  { key: 'credit_cost', label: '消耗积分', width: '140px' },
-  { key: 'saved_minutes', label: '节省时间(分)', width: '140px' },
-  { key: 'actions', label: '使用强度', width: '120px' },
-]
+  { key: 'dialog_count', label: t('reports.daily.col.dialogCount'), width: '120px' },
+  { key: 'credit_cost', label: t('reports.daily.col.creditCost'), width: '140px' },
+  { key: 'saved_minutes', label: t('reports.daily.col.savedMinutes'), width: '140px' },
+  { key: 'actions', label: t('reports.daily.col.usageLevel'), width: '120px' },
+])
 
 function getUsageLevel(dialogCount: number): string {
-  if (dialogCount >= 50) return '高频'
-  if (dialogCount >= 20) return '活跃'
-  if (dialogCount >= 5) return '常规'
-  return '少量'
+  if (dialogCount >= 50) return t('reports.daily.usageLevel.high')
+  if (dialogCount >= 20) return t('reports.daily.usageLevel.active')
+  if (dialogCount >= 5) return t('reports.daily.usageLevel.normal')
+  return t('reports.daily.usageLevel.low')
 }
 
 function barWidth(count: number, dist: Record<string, number>): string {
@@ -521,9 +514,10 @@ async function loadReport() {
 }
 
 async function handleRegenerate() {
+  if (regenerating.value) return
   const tip = isTeamScope.value
-    ? `确定重新生成团队${typeLabel.value}？将消耗少量积分。`
-    : `确定重新生成${typeLabel.value}？将消耗少量积分。`
+    ? t('reports.daily.confirm.regenerateTeam', { type: typeLabel.value })
+    : t('reports.daily.confirm.regenerate', { type: typeLabel.value })
   if (!confirm(tip)) return
   regenerating.value = true
   try {
@@ -535,7 +529,7 @@ async function handleRegenerate() {
       personalReport.value = res.data
     }
   } catch (e) {
-    alert(e instanceof Error ? e.message : '重新生成失败')
+    alert(e instanceof Error ? e.message : t('reports.daily.error.regenerateFailed'))
   } finally {
     regenerating.value = false
   }

@@ -8,76 +8,7 @@ from .durable_flow import LocalContinuationRequired, requires_healing, healing_r
 from .lifecycle import local_operation_scope
 
 
-def _wecom_task_device_hint(proxy):
-    """Trusted per-task device from the accepted request data (R05).
-
-    request_data 只能由服务端受信提交写入（Web 网关/调度器均不透传任意字段），
-    经 ToolExecutionContext 到达工具执行；绑定提示不是模型权限。
-    AgentRequestContext 会把 request_data 冻结为 MappingProxyType，
-    判断必须走 Mapping 而不是 dict。
-    """
-    try:
-        from collections.abc import Mapping
-
-        from src.tools.context import current_tool_execution_context
-        context = current_tool_execution_context()
-        data = getattr(context, 'request_data', None)
-        device_id = data.get('wecom_task_device') if isinstance(data, Mapping) else None
-        return str(device_id) if device_id else None
-    except Exception:
-        return None
-
-
-def _accepted_daily_device_hint(operation, tenant_id, user_id, session_id):
-    """Use request data only for the matching durable Runner owner."""
-    from collections.abc import Mapping
-
-    from src.services.agent_runner.wecom_device_binding import accepted_daily_device
-    from src.tools.context import current_tool_execution_context
-
-    context = current_tool_execution_context()
-    owner = operation.owner
-    identity = owner.state.identity
-    if (context is None or context.tenant_id != tenant_id or context.user_id != user_id
-            or context.session_id != session_id or identity.tenant_id != tenant_id
-            or identity.user_id != user_id or identity.session_id != session_id
-            or identity.session_kind != 'web'
-            or identity.source not in ('chat', 'scheduled')
-            or not isinstance(context.request_data, Mapping)):
-        return None
-    return accepted_daily_device(context.request_data)
-
-
-async def _ready_device_by_id(proxy, tenant_id, user_id, device_id, *, require_selected=True):
-    """Resolve the bound device with the same readiness gates as selected-device dispatch."""
-    from datetime import datetime, timezone
-
-    from . import repository
-    from .device_policy import device_ready_error
-
-    devices = await asyncio.to_thread(repository.list_devices, tenant_id, user_id)
-    device = next((item for item in devices if str(item.get('id')) == str(device_id)), None)
-    if device is None:
-        return None, '设备不属于当前账号或已解绑'
-    if device.get('status') != 'active':
-        return None, '设备已停用'
-    ready_error = device_ready_error(device, proxy.name, datetime.now(timezone.utc),
-                                    require_selected=require_selected)
-    if ready_error == 'offline':
-        return None, '设备离线（Runtime 未运行或不可达）'
-    if ready_error == 'unsupported':
-        return None, proxy.unsupported_provider_message
-    return device, None
-
-
 def _known(result, proxy=None):
-    if proxy is not None and getattr(proxy, 'provider_key', None) == 'wecom':
-        from .lifecycle import current_local_operation
-        from .wecom_flow import modern_call
-        operation = current_local_operation()
-        call = operation.owner.state.tools[operation.owner.call_id].call if operation else None
-        if call is not None and modern_call(proxy.name, call.arguments):
-            return result
     from .boss_visual_recovery import cli_owns_recovery
     if cli_owns_recovery(result):
         return result  # Preserve unknown as unknown; local recovery has already finished.
@@ -112,16 +43,7 @@ async def poll_operation(proxy, operation, arguments, *, tenant_id, user_id, ses
     original = await operation.owner.saved_phase(branch=operation.branch,ordinal=operation.ordinal)
     if original is not None:
         request, invocation = original['request'],original['invocation']
-        compared_arguments = arguments
-        from .proxy_tool import WecomSendStatusTool
-        if type(proxy) is WecomSendStatusTool:
-            from .wecom_send_status import SendStatusScopeError, rejected_before_dispatch
-            try:
-                compared_arguments = request['arguments'] if rejected_before_dispatch(invocation, arguments, request) else (
-                    await proxy.native_arguments(tenant_id, user_id, session_id, arguments, request['device_id']))
-            except SendStatusScopeError as error:
-                raise LocalContinuationRequired('LOCAL_PHASE_INTENT_CHANGED', str(invocation['id'])) from error
-        if (request['arguments']!=compared_arguments or request['tool_name']!=proxy.name
+        if (request['arguments']!=arguments or request['tool_name']!=proxy.name
                 or expected_device_id is not None and request['device_id']!=expected_device_id):
             raise LocalContinuationRequired('LOCAL_PHASE_INTENT_CHANGED',str(invocation['id']))
         proxy._push_progress(progress_queue,{'type':'started','invocation_id':str(invocation['id']),
@@ -138,25 +60,7 @@ async def poll_operation(proxy, operation, arguments, *, tenant_id, user_id, ses
     error = proxy._validate_args({key: value for key, value in arguments.items() if key not in {'_boss_target_ref', '_boss_expected_contact_ref'}})
     if error:
         return {'success':False,'code':'INVALID_ARGS','message':error}
-    daily_device = (_accepted_daily_device_hint(operation, tenant_id, user_id, session_id)
-                    if getattr(proxy, 'provider_key', None) == 'wecom' else None)
-    bound_task_device = daily_device or (
-        _wecom_task_device_hint(proxy) if getattr(proxy, 'provider_key', None) == 'wecom' else None)
-    if bound_task_device:
-        # Trusted task device ownership (R05): business-submitted tasks carry the
-        # original device in request_data; refuse instead of silently switching.
-        device, error = await _ready_device_by_id(proxy, tenant_id, user_id,
-                                                 bound_task_device,
-                                                 require_selected=daily_device is None)
-        if device is None:
-            return {'success':False,'code':'DEVICE_UNAVAILABLE','effect':'none',
-                'recovery_action':'connect_original_device',
-                'message':f'本任务绑定的原设备当前不可用（{error or "设备不在线"}）。'
-                          + ('请在原设备启动 Runtime 后再继续；本任务不会改用其他电脑。'
-                             if daily_device else
-                             '请在原设备启动 Runtime 并保持选定后再继续；本任务不会改用其他电脑。')}
-    else:
-        device, error = await proxy._find_ready_device(tenant_id,user_id)
+    device, error = await proxy._find_ready_device(tenant_id, user_id)
     if device is None:
         return {'success':False,'code':'DEVICE_UNAVAILABLE','effect':'none',
             'recovery_action':'connect_original_device',
@@ -180,10 +84,6 @@ async def observed_model(owner, branch, ordinal, *, intent, invoke):
 
 
 async def run_base(proxy, operation, kwargs):
-    if getattr(proxy, 'provider_key', None) == 'wecom':
-        from .wecom_flow import modern_call, run
-        if modern_call(proxy.name, kwargs):
-            return await run(proxy, operation, kwargs)
     from .lifecycle import LocalOperationScope
     from .proxy_tool import BossOverlayInspectTool, BossOverlayDismissTool, settings, OVERLAY_HEAL_TOOL_NAME
     from src.services import overlay_heal_service

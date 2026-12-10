@@ -5,7 +5,7 @@ import copy
 from collections.abc import Mapping
 import shutil
 from loguru import logger
-from src.core.agent_engine import AgentEngine, Outcome
+from src.core.agent_engine import AgentEngine, AgentMode, Outcome
 from src.core.agent_events import make_event
 from src.tools.context import ExecutionContextFactory
 from .attachments import AttachmentAssembler
@@ -26,12 +26,13 @@ from .tools import ToolDispatcher
 
 class ModelAdapter:
     def __init__(self, gateway, defer_names=None, deferred_call_id=None, resource_directory=None,
-                 enable_thinking=None):
+                 enable_thinking=None, plugin_bindings=None):
         self.gateway = gateway
         self.defer_names, self.deferred_call_id = defer_names, deferred_call_id
         self.resource_directory = resource_directory
         # None 走 provider 默认（deepseek 默认开启思考）；False 显式关闭
         self.enable_thinking = enable_thinking
+        self.plugin_bindings = plugin_bindings
 
     @staticmethod
     def _message_has_image_references(message):
@@ -162,7 +163,12 @@ class ModelAdapter:
         return [*messages[:insertion], *additions, *messages[insertion:]] if additions else messages
 
     async def complete(self, state, call_id, tools):
+        from src.local_tools.plugin_tool import PLUGIN_BINDINGS
         from src.services.agent_runner.usage_context import execution_call
+        if self.plugin_bindings:
+            state.resources[PLUGIN_BINDINGS] = self.plugin_bindings
+        else:
+            state.resources.pop(PLUGIN_BINDINGS, None)
         messages = state.messages
         if self.resource_directory is not None and any(
                 self._message_has_image_references(message) for message in messages):
@@ -249,9 +255,15 @@ class RuntimeExecution:
         self.visibility = ProfileResolver(resources.subagent_registry, identity.tenant_id)
         from ..continuous import supported
         self.supports_sleep = getattr(self.control,'durable_owner',False) and supported(identity.source,identity.session_kind)
+        config = resources.subagent_config
+        from src.local_tools.product_policy import product_policies
         self.catalog = ToolCatalog(resources.mode, resources.tool_registry, resources._tool_controls,
             self.visibility, resources.skill_registry, supports_sleep=self.supports_sleep,
-            configured_tools=resources.subagent_config.get_allowed_tools() if resources.subagent_config else ())
+            configured_tools=config.get_allowed_tools() if config else (),
+            allow_local_runtime_tools=config is not None and config.tools.get('allow_local_runtime_tools') is True,
+            excluded_tools=config.get_excluded_tools() if config else (),
+            product_providers=product_policies(),
+            inherit_product_tools=bool(resources.is_master or config and config.tools.get('inherit')))
         self.skills = SkillSession(identity.tenant_id, resources.skill_registry, resources.memory)
         history_source = identity.source if identity.session_kind == "channel" else "chat"
         self.history = SessionHistory(resources.memory, history_source,
@@ -306,22 +318,17 @@ class RuntimeExecution:
         while hasattr(root, 'parent_control'):
             root = root.parent_control
         provider_devices = {}
-        execution = getattr(root, 'envelope', {}).get('execution')
-        if execution is not None and getattr(root, 'durable_owner', False):
-            from ..wecom_device_binding import bound_device
-            device = bound_device(execution, root.attempt.runner_id,
-                {key: getattr(self.identity, key) for key in
-                 ('tenant_id', 'user_id', 'session_id', 'source', 'session_kind')})
+        allow_unselected = set()
+        from src.local_tools.product_policy import product_policies
+        for key, policy in product_policies().items():
+            device, can_use_unselected = policy['execution_device'](root, self.identity, request_data)
             if device is not None:
-                provider_devices['wecom'] = device
-        if 'wecom' not in provider_devices:
-            # Trusted per-task device (business-submitted request_data; not writable
-            # by web/scheduler submitters) so tool visibility matches the dispatch
-            # device instead of the user's currently selected one.
-            hint = request_data.get('wecom_task_device') if isinstance(request_data, Mapping) else None
-            if hint:
-                provider_devices['wecom'] = str(hint)
-        await self.catalog.prime_local_tools(self.identity, provider_devices)
+                provider_devices[key] = device
+                if can_use_unselected:
+                    allow_unselected.add(key)
+        await self.catalog.prime_local_tools(self.identity, provider_devices,
+            include_runtime_plugins=getattr(root, 'durable_owner', False),
+            **({'allow_unselected_providers': allow_unselected} if allow_unselected else {}))
 
     async def run(self, text, user=None, attachments=None, request_context=None,
                   extra_system_prompt=None, continuation=None, defer_names=None,
@@ -353,6 +360,11 @@ class RuntimeExecution:
                 await self._prime_local_tools(request_context.request_data if request_context else None)
                 await asyncio.to_thread(self.skills._ensure_tenant_skills_loaded)
                 await self.visibility.prime()
+            from ..presentation import PLUGIN_TOOL_NAMES
+            plugin_names = self.catalog._plugin_tools | self.history.runtime_plugin_tool_names
+            if plugin_names:
+                self.state.resources[PLUGIN_TOOL_NAMES] = sorted(plugin_names.union(
+                    self.state.resources.get(PLUGIN_TOOL_NAMES, ())))
             if state is None and self.initial_followup_inputs:
                 self.state.followup_messages.extend(copy.deepcopy(self.initial_followup_inputs))
                 for message in self.initial_followup_inputs:
@@ -481,7 +493,8 @@ class RuntimeExecution:
                 registry=self.resources.skill_registry, plan_manager=self.resources.plan_manager,
                 clarification_store=self.clarification, context=tool_context,
                 user_input=text, task_record=task_record,
-                durable_owner=getattr(self.control, "durable_owner", False))
+                durable_owner=getattr(self.control, "durable_owner", False),
+                attachments=self.assembler.attachments)
             local_adapter = LocalToolAdapter(session_id=self.identity.session_id,
                     execution_id=self.state.execution_id, subagent_config=self.resources.subagent_config,
                     llm=self.resources.llm, tool_executor=self.resources.tool_executor,
@@ -502,24 +515,20 @@ class RuntimeExecution:
                 await self.control.save(self.state,'prepared')
                 resources_committed = True
             engine_started = True
-            # 企微会话局部业务适配（设计 §5.1）：受信业务描述仅由服务器构造
-            # （补录/日报计划提交），普通任务不携带；固定顺序由程序保证，
-            # 不进入模型驱动循环。
-            business_descriptor = None
+            # Installed workflows interpret their own server-authored request descriptors.
             if request_context is not None and isinstance(request_context.request_data, Mapping):
-                candidate = request_context.request_data.get('wecom_conversation_business')
-                if isinstance(candidate, Mapping):
-                    business_descriptor = dict(candidate)
-            if business_descriptor is not None:
-                from .wecom_business_flow import run_wecom_business
-                async for event in run_wecom_business(self, business_descriptor, local_adapter,
-                                                      request_context):
-                    yield event
-                return
+                from src.local_tools.product_policy import product_policies
+                for policy in product_policies().values():
+                    candidate = request_context.request_data.get(policy.get('business_descriptor'))
+                    if isinstance(candidate, Mapping) and (workflow := policy.get('run_workflow')):
+                        async for event in workflow(self, dict(candidate), local_adapter, request_context):
+                            yield event
+                        return
             async for event in AgentEngine().run(self.state,
                 ModelAdapter(self.resources.llm, defer_names, deferred_call_id,
                              resource_directory=self.resources.resource_directory,
-                             enable_thinking=self.resources.enable_thinking), dispatcher,
+                             enable_thinking=self.resources.enable_thinking,
+                             plugin_bindings=self.catalog.runtime_plugin_bindings()), dispatcher,
                 self.control, self.observer):
                 if event["type"] == "execution_completed":
                     yield make_event("progress", data="✅ 任务完成，正在生成回复...")

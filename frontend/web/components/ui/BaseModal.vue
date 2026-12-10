@@ -11,7 +11,7 @@
             <button
               v-if="showFullscreen"
               class="w-7 h-7 flex items-center justify-center rounded text-muted hover:text-default hover:bg-surface-hover transition-colors"
-              :title="isFullscreen ? '退出全屏' : '全屏'"
+              :title="isFullscreen ? $t('common.ui.exitFullscreen') : $t('common.ui.fullscreen')"
               @click="toggleFullscreen"
             >
               <svg v-if="!isFullscreen" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -21,7 +21,7 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 14h6v6m10-10h-6V4M14 10l7-7M3 21l7-7"/>
               </svg>
             </button>
-            <button :class="slots.close()" :aria-label="accessible ? '关闭对话框' : undefined" @click="handleCloseClick">
+            <button :class="slots.close()" :aria-label="accessible ? $t('common.ui.closeDialog') : undefined" @click="handleCloseClick">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
               </svg>
@@ -44,17 +44,17 @@
       @click.self="cancelDirtyConfirm"
     >
       <div class="bg-surface rounded-lg shadow-xl w-full max-w-sm p-5">
-        <div class="text-base font-semibold text-default mb-2">未保存的修改</div>
-        <div class="text-sm text-muted mb-5">当前页面有未保存的修改，确定要关闭吗？</div>
+        <div class="text-base font-semibold text-default mb-2">{{ $t('common.ui.dirtyTitle') }}</div>
+        <div class="text-sm text-muted mb-5">{{ $t('common.ui.pageDirtyBody') }}</div>
         <div class="flex justify-end gap-2">
           <button
             class="h-9 px-4 rounded-lg text-sm font-medium border border-default text-default hover:bg-surface-hover"
             @click="cancelDirtyConfirm"
-          >取消</button>
+          >{{ $t('common.button.cancel') }}</button>
           <button
             class="h-9 px-4 rounded-lg text-sm font-medium bg-danger-600 text-white hover:bg-danger-700"
             @click="confirmDiscard"
-          >不保存关闭</button>
+          >{{ $t('common.ui.discardClose') }}</button>
         </div>
       </div>
     </div>

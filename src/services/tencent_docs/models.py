@@ -11,11 +11,14 @@ class TencentDocsCredentials:
     - 个人开发者 Token（开发测试）与 OAuth 换取的用户级 token（多租户）
       均以此结构注入 client，调用方无感。
     - open_id 即 OAuth token 响应中的 user_id 字段。
+    - scope 为 OAuth token 实际授权串（逗号分隔）；手工绑定（personal）为空串
+      = 授权未知，调用方按 fail-open 处理（不据此拦截，真实错误由 API 返回）。
     """
 
     client_id: str
     access_token: str
     open_id: str
+    scope: str = ""
 
 
 @dataclass

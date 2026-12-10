@@ -9,16 +9,16 @@ wecom_userid。
 notifications.wecom_app 节已删除），改为按 target 所属租户读租户渠道配置，
 两级回退链（渠道合并 2026-11-15）：① 连接中心「企业微信应用通知」
 （channel_type=wecom_app_notify，secret 加密落库）最新一条，存量专用配置
-兼容优先；② 企微应用配置（channel_type=wecom）通知用途为 both/notify_only
-的最新一条（借用发送，agent_id→agentid 映射）。adapter 仍按 channel 全局
-单例注册（registry 不变），但"可用性"与"发送凭据"按租户延迟解析：
+兼容优先；② 企微应用配置（channel_type=wecom）优先「仅通知」，同用途取最新
+一条（agent_id→agentid 映射）。实际任务按智能体路由。adapter 仍按 channel
+全局单例注册，可用性与发送凭据按租户解析。
 
 - available_for_tenant(tenant_id) / credentials_for_tenant(tenant_id)：
   repository/expand/binding 的租户感知点调用；无 available_for_tenant 语义的
   全局 available() 恒 False（平台无全局通知应用，不带租户上下文的 gate 一律
   fail-closed）。凭据每次实时读库（租户保存配置立即生效；expand/send 的读取
   频度与实际投递量同阶，非每轮轮询热点）；
-- access_token 按租户缓存（expires_in 提前 300 秒作废），message/send 返回
+- access_token 按租户和应用缓存（expires_in 提前 300 秒作废），message/send 返回
   40014/42001 时强制刷新该租户 token 并重试一次。
 
 - 出站复用 web_push 的 PinnedHTTPSConnection/public_addresses：域名白名单固定
@@ -69,6 +69,14 @@ class WecomAppCredentials:
     agentid: int
     secret: str
 
+    @property
+    def app_identity(self):
+        return f'{self.corp_id}/{self.agentid}'
+
+    @property
+    def token_key(self):
+        return self.tenant_id, self.app_identity, hashlib.sha256(self.secret.encode()).digest()
+
 
 def _credentials_from_channel_config(tenant_id, config, agentid_key):
     """从渠道 config 提取通知凭据（corp_id/agentid/secret 全齐才有效；
@@ -87,12 +95,12 @@ def _credentials_from_channel_config(tenant_id, config, agentid_key):
 
 
 def _default_credentials_source(tenant_id):
-    """默认租户凭据解析（企微应用/通知配置合并后的两级回退链）：
+    """默认绑定凭据优先选择租户通用应用：
 
     ① 连接中心「企业微信应用通知」channel_type=wecom_app_notify 最新一条
        （存量专用配置兼容优先，字段 agentid）；该条存在但凭据不全时继续回退；
-    ② 企微应用配置 channel_type=wecom 中通知用途为 both/notify_only 的最新一条
-       （借用发送，字段映射 agent_id→agentid；wecom 类型敏感字段明文存储）；
+    ② 企业微信通用「仅通知」应用，缺省时取最新的「智能体接入 + 通知」应用
+       （字段映射 agent_id→agentid；wecom 类型敏感字段明文存储）；
     ③ 均无有效凭据返回 None。"""
     from src.saas.db.channel_config_db import ChannelConfigDB
     row = ChannelConfigDB.get_by_tenant_and_type_decrypted(
@@ -124,20 +132,22 @@ def _clip(text, limit):
     return raw[:limit].decode('utf-8', errors='ignore')
 
 
-def _duration_label(seconds):
+def _duration_label(seconds, locale=None):
     """秒 → 人类可读时长（5分32秒 / 1小时 / 1小时1分1秒）；非正整数（缺省/
-    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。"""
+    0=时长未知/类型异常）返回空串由调用方走旧文案兜底。时长单位经 i18n
+    目录渲染（i18n 设计 §5.1 L5）。"""
+    from src.core.i18n import t
     if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds <= 0:
         return ''
     hours, rest = divmod(seconds, 3600)
     minutes, secs = divmod(rest, 60)
     parts = []
     if hours:
-        parts.append(f'{hours}小时')
+        parts.append(f'{hours}{t("notifications.duration.hour_unit", locale=locale)}')
     if minutes:
-        parts.append(f'{minutes}分')
+        parts.append(f'{minutes}{t("notifications.duration.minute_unit", locale=locale)}')
     if secs or not parts:
-        parts.append(f'{secs}秒')
+        parts.append(f'{secs}{t("notifications.duration.second_unit", locale=locale)}')
     return ''.join(parts)
 
 
@@ -153,7 +163,7 @@ class WecomAppAdapter:
     def __init__(self, timeout_seconds=10, credentials_source=None):
         self.timeout_seconds = timeout_seconds
         self._credentials_source = credentials_source or _default_credentials_source
-        # tenant_id -> (access_token, expires_at)
+        # 应用与凭据版本 -> (access_token, expires_at)
         self._tokens = {}
 
     def available(self):
@@ -189,32 +199,47 @@ class WecomAppAdapter:
         return hashlib.sha256(dto.wecom_userid.encode()).hexdigest()
 
     def render(self, message, target):
+        from src.core.i18n import t
+        # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
+        # i18n 设计 §5.1 L5）
+        locale = message.get('_locale')
         parameters = message.get('parameters') if isinstance(message.get('parameters'), dict) else {}
-        title, description = self._textcard_text(message.get('event_type'), parameters)
+        title, description = self._textcard_text(message.get('event_type'), parameters, locale)
         return {'schema_version': 1, 'notification_ref': message['notification_ref'],
                 'title': _clip(title, _TEXTCARD_TITLE_BYTES),
                 'description': _clip(description, _TEXTCARD_DESCRIPTION_BYTES),
-                'url': self._notification_url(message), 'btntxt': '点击查看'}
+                'url': self._notification_url(message),
+                'btntxt': t('notifications.wecom_app.view_button', locale=locale)}
 
     @staticmethod
-    def _textcard_text(event_type, parameters):
-        """textcard 文案（设计 §4.3，评审回炉 P2-5）：企微渠道仅终态通知
-        （PROVIDER_ALLOWED_EVENT_TYPES），只渲染 completed/failed；waiting_input
-        等非终态映射已删除，误接事件 fail loud。会话名快照沿用事件参数
-        （生产者已按 contracts.session_title 清洗），Adapter 不查库；时长取
-        事件参数 duration_seconds（触发判定带入，0/缺省=未知）走旧文案兜底。"""
-        session = parameters.get('session_title') or '任务'
-        duration = _duration_label(parameters.get('duration_seconds'))
+    def _textcard_text(event_type, parameters, locale=None):
+        """渲染任务终态或待答提醒，仅包含会话标题与简要状态。"""
+        from src.core.i18n import t
+        from .events import weixin_batch_text
+
+        if batch := weixin_batch_text(parameters, locale):
+            return batch
+        session = (parameters.get('session_title')
+                   or t('notifications.app.default_session', locale=locale))
+        if event_type == 'task.waiting_input':
+            return (t('notifications.app.waiting.title', locale=locale, session=session),
+                    t('notifications.app.waiting.body', locale=locale))
+        duration = _duration_label(parameters.get('duration_seconds'), locale=locale)
         if event_type == 'task.completed':
-            description = (f'任务已执行 {duration}，点击查看结果。' if duration
-                           else '任务已执行完成，点击查看结果。')
-            return f'{session}相关任务已完成', description
+            description = (t('notifications.app.completed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.completed.body_no_duration', locale=locale))
+            return (t('notifications.app.completed.title', locale=locale, session=session),
+                    description)
         if event_type == 'task.failed':
             if summary := parameters.get('recovery_summary'):
-                return f'{session}相关任务执行失败', summary
-            description = (f'任务已执行 {duration} 后失败，点击查看结果。' if duration
-                           else '任务执行失败，点击查看结果。')
-            return f'{session}相关任务执行失败', description
+                return (t('notifications.app.failed.title', locale=locale, session=session),
+                        summary)
+            description = (t('notifications.app.failed.body', locale=locale, duration=duration)
+                           if duration
+                           else t('notifications.app.failed.body_no_duration', locale=locale))
+            return (t('notifications.app.failed.title', locale=locale, session=session),
+                    description)
         raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
 
     @staticmethod
@@ -261,9 +286,9 @@ class WecomAppAdapter:
                 connection.close()
 
     def _access_token(self, address, credentials):
-        """按租户缓存 access_token（expires_in 提前 300 秒作废）；获取失败返回
+        """按租户和应用缓存 access_token（expires_in 提前 300 秒作废）；获取失败返回
         None。日志只含接口名与 errcode，不含 corpsecret/access_token。"""
-        cached = self._tokens.get(credentials.tenant_id)
+        cached = self._tokens.get(credentials.token_key)
         if cached and cached[1] > time.time():
             return cached[0]
         path = (f'/cgi-bin/gettoken?corpid={quote(credentials.corp_id, safe="")}'
@@ -275,13 +300,13 @@ class WecomAppAdapter:
             logger.warning(f'企微通知应用 gettoken 失败: errcode={data.get("errcode", "N/A") if data else "N/A"}')
             return None
         expires_in = data.get('expires_in')
-        self._tokens[credentials.tenant_id] = (
+        self._tokens[credentials.token_key] = (
             token,
             time.time() + (expires_in if isinstance(expires_in, int) and expires_in > 300 else 7200) - 300)
         return token
 
-    def _invalidate_token(self, tenant_id):
-        self._tokens.pop(tenant_id, None)
+    def _invalidate_token(self, credentials):
+        self._tokens.pop(credentials.token_key, None)
 
     def _exchange(self, address, credentials, body):
         """取 token 并发一次 message/send；token 过期返回 retryable token_expired
@@ -318,10 +343,24 @@ class WecomAppAdapter:
         """发送凭据按 target 配置里的 tenant_id 延迟解析（租户自备）；租户
         无可用凭据（配置已删/不全）按配置类失败不重试。"""
         tenant_id = str((configuration or {}).get('tenant_id') or '').strip()
-        credentials = self.credentials_for_tenant(tenant_id) if tenant_id else None
+        credentials = configuration.get('_app_credentials') if configuration else None
+        if credentials is None and tenant_id:
+            credentials = self.credentials_for_tenant(tenant_id)
         if credentials is None:
             return SendResult('permanent_failure', 'provider_configuration')
         try:
+            if phone := configuration.get('_app_lookup_phone'):
+                from .wecom_bind import WecomClient
+
+                origin = configuration['_app_origin_credentials']
+                userid = configuration['wecom_userid']
+                original_userid = WecomClient(origin, self.timeout_seconds).userid_by_phone(phone)
+                if original_userid != userid:
+                    return SendResult('permanent_failure', 'provider_recipient_unverified')
+                if origin.app_identity != credentials.app_identity:
+                    selected_userid = WecomClient(credentials, self.timeout_seconds).userid_by_phone(phone)
+                    if selected_userid != userid:
+                        return SendResult('permanent_failure', 'provider_recipient_unverified')
             address = public_addresses(self.host)[0]
             body = json.dumps(self._request_body(configuration, payload, credentials),
                               ensure_ascii=False).encode()
@@ -333,8 +372,10 @@ class WecomAppAdapter:
             result = self._exchange(address, credentials, body)
             if result.outcome == 'retryable' and result.error_class == 'token_expired':
                 # 40014/42001：token 失效，强制刷新后重试一次（设计 §4.3）
-                self._invalidate_token(credentials.tenant_id)
+                self._invalidate_token(credentials)
                 result = self._exchange(address, credentials, body)
+            if configuration.get('_app_not_binding_source') and result.outcome == 'target_invalid':
+                return SendResult('permanent_failure', result.error_class)
             return result
         except NotificationError:
             return SendResult('permanent_failure', 'endpoint_forbidden')

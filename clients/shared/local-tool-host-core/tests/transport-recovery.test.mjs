@@ -91,3 +91,97 @@ test('authoritative progress rejection aborts the provider signal before another
   await runInvocation(f.inv, f.deps)
   assert.equal(laterInput, false)
 })
+
+async function settledWrite(t, { v2 = false, receiptVersion, ack = true, result = {} } = {}) {
+  const f = runner(t)
+  const tool = v2 ? 'write_fixture_v2' : 'wecom_message_send'
+  const provider = v2 ? 'isolated' : 'wecom'
+  Object.assign(f.inv, { tool_name: tool, provider, receipt_version: receiptVersion })
+  f.deps.manifests = {
+    [provider]: {
+      provider_key: provider, provider_id: 'fixture', tools: [tool], write_tools: new Set([tool]),
+      protocol_version: v2 ? 2 : 1, shared_lock_capable: v2,
+    },
+  }
+  if (v2) {
+    f.inv.arguments = { protocol_version: 2, request_id: 'request-fixture' }
+    f.deps.api.writeAuthorize = async () => ({
+      permit_id: 'permit-fixture', permit_token: 'synthetic-permit', deadline_at: new Date(Date.now() + 10_000).toISOString(),
+    })
+  }
+  let providerCalls = 0
+  f.deps.providers.get = () => ({ async callTool() {
+    providerCalls++
+    return { success: true, code: 'OK', message: 'fixture succeeded', effect: 'applied', data: null,
+      retryable: false, run_id: 'run-fixture', ...result }
+  } })
+  const receipts = [], statuses = []
+  const receive = endpoint => async (id, payload) => {
+    assert.equal(id, f.inv.invocation_id)
+    assert.deepEqual(statuses, [], 'the summary cannot settle before delivery completes')
+    receipts.push({ endpoint, payload })
+    if (!ack) throw new ApiError(409, 'fixture refused the result')
+  }
+  f.deps.api.result = receive('result')
+  f.deps.api.operationResult = receive('operation-result')
+  f.deps.onLocalResult = status => statuses.push(status)
+  await runInvocation(f.inv, f.deps)
+  assert.equal(providerCalls, 1, 'the normal write result comes from one invocation')
+  assert.equal(receipts.length, 1)
+  return { ...receipts[0], statuses, retainedResult: f.deps.resultOutbox.load(f.inv.invocation_id) }
+}
+
+test('an acknowledged legacy write with no phase must show its actual success', async t => {
+  const { endpoint, payload, statuses, retainedResult } = await settledWrite(t)
+  assert.equal(endpoint, 'result')
+  assert.deepEqual(JSON.parse(JSON.stringify(payload)), { claim_token: 'synthetic-claim', success: true, code: 'OK',
+    message: 'fixture succeeded', effect: 'applied', data: { run_id: 'run-fixture' }, retryable: false })
+  assert.equal(retainedResult, null)
+  assert.deepEqual(statuses, ['succeeded'])
+})
+
+test('legacy write results with explicit unknown evidence remain unconfirmed after ACK', async t => {
+  for (const [name, options] of [
+    ['unknown effect', { result: { effect: 'unknown' } }],
+    ['unknown phase', { result: { phase: 'unknown' } }],
+    ['invalid phase', { result: { phase: 'unexpected' } }],
+    ['non-string phase', { result: { phase: null } }],
+    ['negotiated unknown effect', { receiptVersion: '1.1', result: { data: { receipt_version: '1.1', known_effect: 'unknown' } } }],
+    ['negotiated contradictory effects', { receiptVersion: '1.1', result: { data: { receipt_version: '1.1', known_effect: 'none' } } }],
+  ]) {
+    await t.test(name, async subtest => {
+      const { endpoint, payload, statuses, retainedResult } = await settledWrite(subtest, options)
+      assert.equal(endpoint, 'result')
+      assert.equal(payload.effect, options.result.effect ?? 'applied')
+      assert.deepEqual(payload.data, { ...options.result.data, run_id: 'run-fixture' })
+      assert.equal(Object.hasOwn(payload, 'phase'), false)
+      assert.equal(retainedResult, null)
+      assert.deepEqual(statuses, ['unconfirmed'])
+    })
+  }
+})
+
+test('an unnegotiated receipt cannot make an acknowledged legacy result unconfirmed', async t => {
+  const result = { data: { receipt_version: '1.1', known_effect: 'unknown', business: 'preserved' } }
+  const { payload, statuses } = await settledWrite(t, { result })
+  assert.deepEqual(payload.data, { business: 'preserved', run_id: 'run-fixture' })
+  assert.deepEqual(statuses, ['succeeded'])
+})
+
+test('an unacknowledged result remains unconfirmed and retains its original outbox evidence', async t => {
+  const { endpoint, payload, statuses, retainedResult } = await settledWrite(t, { ack: false })
+  assert.equal(endpoint, 'result')
+  assert.equal(retainedResult.gave_up, true)
+  assert.deepEqual(retainedResult.payload, JSON.parse(JSON.stringify(payload)))
+  assert.deepEqual(statuses, ['unconfirmed'])
+})
+
+test('a v2 write still reports missing phase as unknown through operation-result', async t => {
+  const { endpoint, payload, statuses, retainedResult } = await settledWrite(t, { v2: true })
+  assert.equal(endpoint, 'operation-result')
+  assert.equal(payload.permit_id, 'permit-fixture')
+  assert.equal(payload.effect, 'applied')
+  assert.equal(payload.phase, 'unknown')
+  assert.equal(retainedResult, null)
+  assert.deepEqual(statuses, ['unconfirmed'])
+})

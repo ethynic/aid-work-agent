@@ -35,7 +35,7 @@ def supports_original_invocation(tool):
     return isinstance(tool, LocalToolProxyTool) and type(tool).execute is LocalToolProxyTool.execute
 
 
-async def original_invocation(proxy, operation, device, arguments):
+async def original_invocation(proxy, operation, device, arguments, *, plugin_manifest_digest=None):
     saved = await operation.owner.saved_phase(branch=operation.branch, ordinal=operation.ordinal)
     # Phase 4：工具默认 timeout 不再持久化为健康后台任务的总时限。新绑定的
     # durable invocation 不带 deadline，其生命期由设备活动续租（claim/进度续租，
@@ -47,6 +47,14 @@ async def original_invocation(proxy, operation, device, arguments):
     from src.services.agent_runner.auto_local_recovery import enabled
     provider = getattr(proxy, 'provider_key', None)
     options = {}
+    if getattr(proxy, 'requires_device_declaration', False):
+        options['declared_provider'] = provider
+        options['plugin_manifest_digest'] = proxy.plugin_manifest_digest
+    elif plugin_manifest_digest is not None:
+        options['declared_provider'] = provider
+        options['plugin_manifest_digest'] = plugin_manifest_digest
+    if role := getattr(proxy, 'operation_role', None):
+        options['operation_role'] = role
     if operation.branch == 'main' and operation.ordinal == 0 and enabled(operation.owner, provider):
         options['automatic_provider'] = provider
     return await operation.owner.bind_invocation(branch=operation.branch,

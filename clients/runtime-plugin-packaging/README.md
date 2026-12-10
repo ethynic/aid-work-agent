@@ -1,8 +1,8 @@
 # 第一方 Runtime 离线包格式与打包入口
 
-**Runtime、BOSS 和 WeCom 从源码到最终 ZIP 的操作流程见[完整打包手册](../../docs/guides/deployment/runtime-boss-release-guide.md)。** 手册包含验收签名配置默认路径及 WeCom 便携 Python 准备步骤。
+**Runtime 和 BOSS、企业微信、微信、浏览器的独立打包及交付入口见[统一打包手册](../../docs/guides/deployment/runtime-boss-release-guide.md)。** 手册包含验收签名配置默认路径及企微便携 Python 准备步骤。
 
-此目录仅在构建机运行。客户机接收 `.aidplugin.zip`，验证签名与清单后解包，不运行 npm、pip、Git 或安装 hook。支持 BOSS、微信、企业微信和小红书。工具集合由本次插件 `version --json` 和 `runtime-manifest.json` 产生。Host 可执行范围由 Runtime 的受信策略决定。
+此目录仅在构建机运行。客户机接收 `.aidplugin.zip`，验证签名与清单后解包，不运行 npm、pip、Git 或安装 hook。支持 BOSS、微信、企业微信、浏览器和小红书。工具集合由本次插件 `version --json` 和 `runtime-manifest.json` 产生，Host 按 Runtime 的受信策略执行。
 
 ## 包格式
 
@@ -10,7 +10,9 @@
 
 ## 低层打包器及公钥文件
 
-`package.mjs` 接收已构建的 Provider 源码。`--provider boss`、`--provider wecom`、`--provider weixin` 分别选择一个 Provider，省略会遍历三个。验收公钥登记表在 `trust/acceptance-roots.json`，已交付的公开根快照在 `trust/history/`。登记工具只追加公钥，Provider 范围按实际用途设定。
+`package.mjs` 由发布脚本内部调用，也供隔离测试使用。它接收已构建的 Provider 源码，正式交付入口会显式传入单个 Provider。验收公钥登记表由服务端和打包器共用，已交付的公开根快照在 `trust/history/`。登记工具只追加公钥，Provider 范围按实际用途设定。 [验收公钥登记表](../../configs/runtime-plugin-trust/acceptance-roots.json)
+
+浏览器插件携带锁定版本的 Windows x64 `agent-browser` 执行器及上游许可，运行时使用本机 Chrome。用 `--provider browser --test --test-key-id aid-isolated-<唯一值>` 并传入 `--node` 和独立的 `--output` 构建隔离测试包。生成的测试根只授权 `ai.aidwork.browser`。运行该包需要支持按信任根登记 Provider 和插件工具自声明的 Runtime Host。 [浏览器插件设计](../../docs/tools/browser/browser_tool_rebuild_design.md)
 
 小红书隔离验收包单独选择 `--provider xiaohongshu`。先在 `clients/xiaohongshu-cli` 运行 `npm ci` 与 `npm run build`，再使用固定 Windows x64 Node 22.23.3 运行 `package.mjs --provider xiaohongshu --node <node.exe> --output <新目录> --test --test-key-id aid-isolated-<唯一标识>`。验收 Runtime 必须包含小红书能力并加载该批次的测试公开根。设备运行时使用本机已安装的 Chrome，扫码和会话见 [连接器设计](../../docs/design/xiaohongshu-local-connector-design.md)。
 

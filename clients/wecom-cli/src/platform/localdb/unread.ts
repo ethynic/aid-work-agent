@@ -38,7 +38,7 @@ import { logLocaldbEvent } from './log.js'
 import { checkCancelled, type CurrentAccount } from './identity.js'
 import { formatTimestamp, NON_TEXT_PLACEHOLDER, readableMessageText } from './messages.js'
 import type { LocaldbReadDeps } from './readSession.js'
-import { hasExternalWechatHint } from './contactScope.js'
+import { hasExternalWechatHint, wechatTitleBase } from './contactScope.js'
 
 export interface LocaldbUnreadArgs {
   /** focus 会话名列表（operation 层已校验非空数组；逐个 resolve，失败进 failed） */
@@ -132,12 +132,14 @@ export async function resolveFocusConversation(
   selfUserId: string,
   targetType?: 'contact' | 'group',
   subtitle?: string,
+  nameLookup: 'default' | 'literal' | 'wechat-title' = 'default',
 ): Promise<string> {
-  const name = focus.trim().replace(/@微信$/, '').trim()
+  const externalOnly = nameLookup === 'default' && hasExternalWechatHint(focus, targetType, subtitle)
+  const name = externalOnly ? wechatTitleBase(focus.trim()).trim() : focus.trim()
   if (!name) throw new CodedOperationError('TARGET_NOT_FOUND', '会话名去除 @微信 后缀后为空，无法定位')
-  const externalOnly = hasExternalWechatHint(focus, targetType, subtitle)
   const resolved = await query(['--task', 'resolve', '--name', name, '--account', selfUserId,
-    ...(externalOnly ? ['--external-only'] : [])])
+    ...(externalOnly ? ['--external-only'] : []),
+    ...(nameLookup === 'wechat-title' ? ['--with-peer-platform'] : [])])
   const sources = resolved.sources as Record<string, unknown> | undefined
   const required = targetType === 'contact' || externalOnly ? ['user_table']
     : targetType === 'group' ? ['conversation_table'] : ['user_table', 'conversation_table']
@@ -149,6 +151,7 @@ export async function resolveFocusConversation(
   }
   const candidateIds: string[] = []
   const unresolvedUsers = new Set<string>()
+  const confirmedWechat = new Set<string>()
   for (const raw of Array.isArray(resolved.candidates) ? resolved.candidates : []) {
     if (!raw || typeof raw !== 'object') continue
     const row = raw as Record<string, unknown>
@@ -168,6 +171,7 @@ export async function resolveFocusConversation(
     if (targetType === 'contact' && !id.startsWith('S:')) continue
     if (targetType === 'group' && !id.startsWith('R:')) continue
     if (!candidateIds.includes(id)) candidateIds.push(id)
+    if (id.startsWith('S:') && row.peer_platform === 'wechat') confirmedWechat.add(id)
   }
   if (candidateIds.length === 0 && unresolvedUsers.size > 0 && sources.conversation_table !== 'ok') {
     if (sources.conversation_table === 'schema-unknown') {
@@ -180,6 +184,8 @@ export async function resolveFocusConversation(
   }
   const id = candidateIds[0]
   if (!id) throw new CodedOperationError('TARGET_NOT_FOUND', '完整检索后未找到已识别的目标会话')
+  if (nameLookup === 'wechat-title' && !confirmedWechat.has(id))
+    throw new CodedOperationError('TARGET_NOT_FOUND', '纯姓名缺少个人微信平台证据')
   return id
 }
 
@@ -201,7 +207,7 @@ export async function readLocaldbUnread(
   const prepared = await prepareDecryptedDbs(
     { message: paths.message, user: paths.user, session: paths.session },
     {
-      ctx, current, version: admission.version, expected: admission.expected, algorithm: admission.algorithm,
+      ctx, current, ...admission,
       state, getState, putState, workPrefix: 'unread',
       // 快照语义：focus 单目标解析失败进 failed 部分返回，可选 session 失败不拖垮整个快照
       tolerateSessionFailure: true, deps,

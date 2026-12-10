@@ -49,9 +49,11 @@ export interface AdminPasswordLoginRequest {
 export async function adminPasswordLogin(request: AdminPasswordLoginRequest): Promise<{
   success: boolean
   token?: string
-  user?: { user_id: string; phone: string; username: string; role: string }
+  user?: { user_id: string; phone: string; username: string; role: string; must_change_password?: boolean }
   tenant?: { tenant_id: string; company_name: string; plan: string; status: string; expire_at?: string }
   message?: string
+  /** 机器可读错误码（设计 §5.2，见 src/saas/models/enums.py ErrorCode） */
+  error_code?: string
   expire_warning?: string
 }> {
   const res = await fetch(`${API_BASE}/auth/password_login`, {
@@ -124,7 +126,7 @@ export async function getTenantInfo(): Promise<any> {
   return res.json()
 }
 
-export async function updateTenantInfo(data: { company_name?: string; contact_name?: string; contact_phone?: string; logo_file_id?: string | null }): Promise<any> {
+export async function updateTenantInfo(data: { company_name?: string; contact_name?: string; contact_phone?: string; logo_file_id?: string | null; default_locale?: string | null }): Promise<any> {
   const res = await fetch(`${API_BASE}/tenants/me`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...getSaasAuthHeader() },
@@ -227,6 +229,7 @@ export interface TenantFormData {
   max_users?: number
   expire_at?: string
   logo_file_id?: string | null
+  default_locale?: string | null  // 租户默认 UI 语言（zh-CN/en），null=恢复中文默认；仅编辑模式支持
 }
 
 export async function createTenant(data: TenantFormData): Promise<{
@@ -620,6 +623,17 @@ export async function updateTenantUser(userId: string, data: { username?: string
     body: JSON.stringify(data)
   })
   if (!res.ok) throw new Error('更新用户信息失败')
+  return res.json()
+}
+
+// 管理员重置用户密码：服务端生成临时密码，仅本次响应返回一次
+export async function resetTenantUserPassword(userId: string): Promise<{ success: boolean; temp_password?: string; message?: string; error_code?: string }> {
+  const res = await fetch(`${API_BASE}/users/${userId}/reset_password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getSaasAuthHeader() },
+    body: JSON.stringify({})
+  })
+  if (!res.ok) throw new Error('重置密码请求失败')
   return res.json()
 }
 

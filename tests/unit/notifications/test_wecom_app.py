@@ -347,13 +347,20 @@ class TestRender:
                                        {'session_title': '帮我看下数据', 'event_kind': 'failed'}))
         assert payload['title'] == '帮我看下数据相关任务执行失败'
 
+    def test_waiting_card_prompts_reply_without_exposing_question(self):
+        payload = self._render(message('task.waiting_input', {
+            'session_title': '数据分析', 'question_title': '内部敏感问题',
+        }))
+        assert '提问待回答' in payload['title']
+        assert '返回会话回答' in payload['description']
+        assert '内部敏感问题' not in json.dumps(payload, ensure_ascii=False)
+
     @pytest.mark.parametrize('event_type', [
-        'task.waiting_input', 'task.paused', 'task.needs_action',
+        'task.paused', 'task.needs_action',
         'task.manual_rejected', 'notification.test', 'billing.credit_low',
     ])
     def test_non_terminal_events_unsupported_fail_loud(self, event_type):
-        """评审回炉 P2-5：企微渠道仅终态通知（设计决策 3/§4.3），waiting_input/
-        paused/needs_action/manual_rejected/test 等非终态映射已删除，误接 fail loud。"""
+        """过程状态和非任务事件仍不发送应用通知。"""
         with pytest.raises(ValueError, match='NOTIFICATION_EVENT_UNSUPPORTED'):
             self._render(message(event_type, {'session_title': '日报会话',
                                               'event_kind': 'completed',
@@ -604,18 +611,23 @@ class TestSend:
         assert (result.outcome, result.error_class) == ('permanent_failure', 'provider_configuration')
         assert calls == []  # 未解析到凭据，连 gettoken 都不发
 
-    def test_tenant_token_cached_across_sends(self, monkeypatch):
-        """同一租户两次发送：token 按租户缓存复用（第二次发送不重新 gettoken）。"""
-        calls, state = make_api(monkeypatch, lambda call, state: (200, {'errcode': 0}))
-        adapter = make_adapter()
-        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
-        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
-        assert state['count'] == 1
-
 
 # ============== token 缓存与刷新重试（设计 §4.3） ==============
 
 class TestTokenHandling:
+    def test_two_apps_in_one_tenant_never_share_access_tokens(self, monkeypatch):
+        calls, state = make_api(monkeypatch, lambda call, state: (200, {'errcode': 0}))
+        adapter = make_adapter()
+        dedicated = WecomAppCredentials('t1', CREDENTIALS.corp_id, 1000009, 'another-app-secret')
+        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
+        assert adapter.send(dict(TARGET, _app_credentials=dedicated), TEXTCARD, 20).outcome == 'accepted'
+        assert adapter.send(TARGET, TEXTCARD, 20).outcome == 'accepted'
+        assert state['count'] == 2
+        sends = [(call[1].split('access_token=')[1], json.loads(call[2])['agentid'])
+                 for call in calls if 'message/send' in call[1]]
+        assert sends == [('token_1', CREDENTIALS.agentid), ('token_2', 1000009),
+                         ('token_1', CREDENTIALS.agentid)]
+
     def test_token_cached_across_sends(self, monkeypatch):
         calls, state = make_api(monkeypatch, lambda call, state: (200, {'errcode': 0}))
         adapter = make_adapter()
@@ -747,7 +759,7 @@ def expand_message(event_type):
                                'duration_seconds': 600})
     return {'notification_id': 'notification_1', 'notification_ref': 'ref1',
             'schema_version': 1, 'producer': 'agent_runner', 'event_type': event_type,
-            'event_key': 'evt_1', 'scope_key': 'tenant:t1', 'tenant_id': 't1',
+            'event_key': 'waiting:runner_1:wait1' if waiting else 'terminal:runner_1', 'scope_key': 'tenant:t1', 'tenant_id': 't1',
             'recipient_user_id': 'u1', 'category': 'task', 'priority': 0,
             'policy_key': 'accepted_before_enabled', 'expansion_state': 'pending',
             'route_snapshot': [], 'read_at': None, 'created_at': now,
@@ -769,9 +781,7 @@ def expand_target(channel):
 
 
 class TestExpandProviderEventGate:
-    """企微渠道仅终态通知（设计决策 3/§4.3）：waiting_input 等过程事件即使偏好
-    启用也不产生 delivery；其他渠道与企微终态事件不受影响。五轮（租户级配置）：
-    expand 投递可用性按 target 租户判定——租户未配置通知应用不投递。"""
+    """应用通知路由验证可投递的任务事件与租户配置边界。"""
 
     def _expand(self, event_type, channel='wecom_app', configured=True, target_tenant='t1'):
         repo = NotificationRepository.__new__(NotificationRepository)
@@ -789,9 +799,23 @@ class TestExpandProviderEventGate:
             elif "FROM tenants WHERE tenant_id=%s AND status='active'" in sql:
                 cursor.fetchone = lambda: {'ok': 1}
             elif 'FROM agent_runners' in sql:
-                cursor.fetchone = lambda: {'runner_id': 'runner_1', 'session_id': 'sess_1'}
+                cursor.fetchone = lambda: {
+                    'runner_id': 'runner_1', 'session_id': 'sess_1', 'profile_id': 'main',
+                    'public_snapshot': {'waiting': {'kind': 'clarification', 'form': {'wait_id': 'wait1'}}},
+                }
             elif 'FROM notification_targets' in sql:
-                cursor.fetchall = lambda: [dict(expand_target(channel), tenant_id=target_tenant)]
+                cursor.fetchall = lambda: [dict(expand_target(channel), tenant_id=target_tenant,
+                                                          configuration_encrypted=protected({
+                                                              'binding_app': CREDENTIALS.app_identity,
+                                                          }))]
+            elif 'FROM tenant_channel_configs' in sql:
+                credentials = CREDENTIALS
+                config = {'corp_id': credentials.corp_id, 'agent_id': credentials.agentid, 'secret': credentials.secret}
+                cursor.fetchall = lambda: [{
+                    'config_id': 'chosen_app', 'channel_type': 'wecom', 'subagent_type': None,
+                    'config': json.dumps(dict(config, notify_usage='notify_only')),
+                    'created_at': datetime(2025, 1, 1), 'updated_at': datetime(2025, 1, 1),
+                }] if configured and params[0] == 't1' else []
             elif 'INSERT INTO notification_deliveries' in sql:
                 state['inserted'] += 1
 
@@ -808,8 +832,8 @@ class TestExpandProviderEventGate:
             repo.expand()
         return state['inserted']
 
-    def test_waiting_input_not_delivered_to_enabled_wecom_app_target(self):
-        assert self._expand('task.waiting_input', 'wecom_app') == 0
+    def test_waiting_input_delivered_to_enabled_wecom_app_target(self):
+        assert self._expand('task.waiting_input', 'wecom_app') == 1
 
     def test_waiting_input_still_delivered_to_web_push_target(self):
         assert self._expand('task.waiting_input', 'web_push') == 1

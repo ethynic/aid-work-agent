@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$TargetName,
     [string]$Subtitle = '',
     [string]$Section = '',
+    [switch]$AllowPlainWechatTitle,
     [Parameter(Mandatory)][string]$ImagePath,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir
@@ -29,7 +30,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     }
     $mainHwnd = Resolve-WeComMainWindow
     # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
-    $query = $TargetName -replace '@微信$', ''
+    $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
     Open-WeComNamedChat -Hwnd $mainHwnd -Name $query
     $mainHwnd = Resolve-WeComMainWindow
     $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
@@ -38,7 +39,10 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
     }
     $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint
-    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section)) {
+    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
+        if ($Section -eq 'contact' -and $title -ceq $query) {
+            Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
+        }
         # 无法区分默认搜索结果偏离与缓存标题点偏离；本次拒发，下次重新标定。
         if ($currentPoint.source -eq 'cache' -and (Test-Path -LiteralPath $currentPoint.cache_path)) {
             Remove-Item -LiteralPath $currentPoint.cache_path -Force

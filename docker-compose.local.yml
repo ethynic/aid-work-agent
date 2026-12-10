@@ -8,6 +8,11 @@ x-local-source: &local-source
   bind:
     create_host_path: false
 
+x-local-clock: &local-clock
+  TZ: &local-timezone Asia/Shanghai
+  # TIMESTAMP 字段与 Python 本地时间比较，即使复用 UTC 数据库也要统一连接时区。
+  PGTZ: *local-timezone
+
 services:
   # FastAPI 服务（默认）
   aid-agent-api:
@@ -21,16 +26,22 @@ services:
     image: aid-agent-api:latest
     container_name: aid-agent-api
     restart: unless-stopped
-    user: "0"
+    # uid 1000 = 镜像内 appuser（与 runner gosu 降权后一致）。
+    # 原为 "0"（root）：业务进程在整仓 bind mount 上写的任何文件（plans/、
+    # 容器内前端构建的 dist/ 等）在工作区都变成 root 属主（2026-12-03 根治）。
+    # runner-* 三个服务的 user: "0" 必须保留：它们只影响 entrypoint 外壳，
+    # 业务进程经 gosu appuser 降权，且 fix_tmp.sh 的 tmpfs 权限兜底需要 root。
+    user: "1000:1000"
     ports:
       - "${API_PORT:-8000}:8000"
     env_file:
       - .env
     environment:
-      - SERVER_MODE=fastapi
-      - SERVER_PORT=8000
-      - DEBUG=true
-      - WATCHFILES_FORCE_POLLING=true
+      <<: *local-clock
+      SERVER_MODE: fastapi
+      SERVER_PORT: "8000"
+      DEBUG: "true"
+      WATCHFILES_FORCE_POLLING: "true"
     volumes:
       - *local-source
       - ./.env:/app/.env:ro
@@ -62,6 +73,7 @@ services:
       file: docker-compose.agent-runner.yml
       service: runner-api
     user: "0"
+    environment: *local-clock
     entrypoint: []
     command: [python, -m, src.services.agent_runner.bootstrap, --host, "0.0.0.0", --port, "8091"]
     volumes:
@@ -83,6 +95,7 @@ services:
       file: docker-compose.agent-runner.yml
       service: runner-worker
     user: "0"
+    environment: *local-clock
     entrypoint: []
     command: [python, -m, src.services.agent_runner.supervisor]
     volumes:
@@ -101,6 +114,7 @@ services:
       file: docker-compose.agent-runner.yml
       service: runner-monitor
     user: "0"
+    environment: *local-clock
     entrypoint: []
     command: [python, -m, src.services.agent_runner.monitor]
     volumes:

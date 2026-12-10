@@ -14,8 +14,10 @@ export const definitions = {
   boss: { directory: 'boss-resume-assistant', display_name: 'BOSS 招聘', assets: ['scripts'], ocr: false },
   weixin: { directory: 'weixin-cli', display_name: '微信', assets: ['drivers/ps1'] },
   wecom: { directory: 'wecom-cli', display_name: '企业微信', assets: ['drivers'], localdbPython: true },
+  browser: { directory: 'browser-provider', display_name: '浏览器', assets: ['licenses'] },
   xiaohongshu: { directory: 'xiaohongshu-cli', display_name: '小红书', assets: [] },
 }
+const defaultProviders = ['boss', 'weixin', 'wecom']
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 export function filesUnder(directory, prefix = '') {
@@ -229,7 +231,9 @@ export async function main(argv) {
     signer = { key_id: testKeyId, private_key: pair.privateKey.export({ format: 'pem', type: 'pkcs8' }) }
     const output = resolve(options.output ?? join(root, 'release'))
     mkdirSync(output, { recursive: true })
-    const providers = options.provider === 'xiaohongshu' ? ['ai.aidwork.xiaohongshu']
+    const isolatedProvider = ['browser', 'xiaohongshu'].includes(options.provider) ? options.provider : null
+    const providers = isolatedProvider
+      ? ['ai.aidwork.' + isolatedProvider]
       : ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom']
     writeFileSync(join(output, 'ISOLATED-TEST-TRUST-ROOT.json'), JSON.stringify({ schemaVersion: 1, profile: 'acceptance', roots: [{ test_only: true, key_id: signer.key_id, public_key: pair.publicKey.export({ format: 'pem', type: 'spki' }), providers }] }, null, 2) + '\n', { flag: 'wx' })
     writeFileSync(join(output, 'DEVELOPMENT-ONLY.txt'), 'Isolated development packages. Production trust and release acceptance are not provided. CPython 3.12.10 needs release security review.\n', { flag: 'wx' })
@@ -240,7 +244,7 @@ export async function main(argv) {
     signer = { key_id: metadata.key_id, private_key: readFileSync(resolve(dirname(options.signer), metadata.private_key_path)) }
     createPublicKey(createPrivateKey(signer.private_key)) // validate without writing/logging the private key
   }
-  for (const name of options.provider ? [options.provider] : ['boss', 'weixin', 'wecom']) await buildProvider(name, options, signer)
+  for (const name of options.provider ? [options.provider] : defaultProviders) await buildProvider(name, options, signer)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).catch(error => { console.error('Package build failed:', error.message); process.exitCode = 1 })

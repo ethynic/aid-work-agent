@@ -772,6 +772,40 @@ class TestCheckTextForPlatformSourcePaths:
         blocked, _ = check_text_for_platform_source_paths("cd src && grep -rn download .")
         assert blocked is True
 
+    def test_assignment_rhs_bare_var_not_blocked(self):
+        """赋值右侧裸变量（行尾换行）不命中（2026-12-01 tr_runner_9e08e018…
+        doc-layout-clone 会话真实误拦：heredoc 生成 gen.py 中
+        sources[key] = src 的变量 src 被当作源码目录引用，烧 42.96 积分
+        后模型脱轨、任务失败）"""
+        blocked, _ = check_text_for_platform_source_paths(
+            "cat > gen.py <<'PYEOF'\n"
+            "answers[key] = value\n"
+            "sources[key] = src\n"
+            "\n"
+            "add(\"company\", \"企业名称\")\n"
+            "PYEOF"
+        )
+        assert blocked is False
+
+    def test_assignment_rhs_space_separated_not_blocked(self):
+        """x = src（等号两侧有空格）同样豁免"""
+        blocked, _ = check_text_for_platform_source_paths(
+            "python -c \"x = src\nprint(x)\""
+        )
+        assert blocked is False
+
+    def test_assignment_rhs_no_space_not_blocked(self):
+        """x=src（等号无空格）同样豁免"""
+        blocked, _ = check_text_for_platform_source_paths("python -c \"x=src\nprint(x)\"")
+        assert blocked is False
+
+    def test_assignment_rhs_src_path_still_blocked(self):
+        """赋值右侧指向源码目录（= src/xxx 形态）仍拦截"""
+        blocked, _ = check_text_for_platform_source_paths(
+            "python -c \"p = src/core/agent.py\""
+        )
+        assert blocked is True
+
 
 class TestSkillExecutePlatformSourceGuard:
     @pytest.mark.asyncio

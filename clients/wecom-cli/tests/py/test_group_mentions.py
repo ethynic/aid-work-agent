@@ -1,4 +1,5 @@
 """history 有序文本、结构化提及及用户名映射；仅使用合成 protobuf 与用户库。"""
+import importlib.util
 import os
 import sqlite3
 import tempfile
@@ -64,6 +65,37 @@ class GroupMentionsTest(unittest.TestCase):
         result = self.history([content], **kwargs)
         self.assertTrue(result['ok'], result)
         return result, result['messages'][0]
+
+    def test_send_resolution_requires_evidence_from_the_original_group(self):
+        fx = fixtures.WorkdirFixture(self.tmp.name, 'members')
+        fx.add_message_db([
+            fixtures.msg_row(GROUP, '200', 0, 1700000000, text('sender')),
+            fixtures.msg_row(GROUP, SENDER, 2, 1700000001, mention('201', '当前姓名') + text('reply')),
+            fixtures.msg_row('R:elsewhere', '202', 0, 1700000002, text('elsewhere')),
+            fixtures.msg_row(GROUP, SENDER, 2, 1700000003, mention('203', 'partial') + b'\x0a\x80'),
+        ])
+        fx.add_user_db(USERS + [('202', '只在其他群', '', ''), ('203', '损坏提及', '', '')])
+        result = fx.query(['--task', 'mention-members', '--conv', GROUP, '--name', '201,200,202,203'])
+        self.assertEqual(result['members'], [{'user_id': '201', 'name': '第二成员'},
+                                              {'user_id': '200', 'name': '当前姓名'}])
+
+    def test_codec_uses_a_plain_shell_and_verifies_order_id_and_exact_text(self):
+        path = os.path.join(os.path.dirname(drv.__file__), 'wecom_mention.py')
+        spec = importlib.util.spec_from_file_location('wecom_mention', path)
+        codec = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(codec)
+        seed = 'wecomdraft-test'
+        payload = field(2, 0, 9) + field(8, 2, text(seed)) + field(9, 2, b'')
+        template = b'22 serialization::archive 19 0 0 1 0 %d ' % len(payload) + payload + b'\n'
+        members = [{'user_id': '200', 'name': '同名'}, {'user_id': MAX_USER_ID, 'name': '同名'}]
+        body = ' mail person@example.invalid\r\nUnicode 中文 😀'
+        binary = codec.build(template, seed, members, body)
+        self.assertTrue(codec.verify(binary, members, body.replace('\r\n', '\n')))
+        self.assertFalse(codec.verify(binary, list(reversed(members)), body))
+        self.assertFalse(codec.verify(binary, members, body.strip()))
+        self.assertFalse(codec.verify(binary, [{'user_id': '201', 'name': '同名'}, members[1]], body))
+        with self.assertRaises(ValueError):
+            codec.build(binary, seed, members, body)
 
     def test_plain_and_multiple_text_segments_preserve_whitespace_and_emoji(self):
         result, message = self.one(text('中文😀\n') + text(' \t') + text('尾段'))

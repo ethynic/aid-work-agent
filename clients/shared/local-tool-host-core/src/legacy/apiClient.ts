@@ -6,6 +6,9 @@
  * - 日志绝不输出 token / claim_token。
  */
 
+import type { SignedPluginManifest } from '../plugins/package.js'
+import { SCREEN_SESSION_PATH, SCREEN_SIGNAL_PATH } from '../screen/protocol.js'
+
 export class NetworkError extends Error {
   constructor(message: string, readonly failureKind: 'dns' | 'tls' | 'network' = 'network') {
     super(message)
@@ -78,6 +81,11 @@ export interface HeartbeatResponse {
   server_time?: string
   /** 契约 2.20 支持协商：服务端实现 parallel_only 领取时返回 true；旧服务端缺省 → 视为不支持 */
   parallel_claim?: boolean
+  missing_plugin_manifests?: string[]
+  /** 契约 2.25：服务端支持画面时回带；缺省 = 旧服务端或查询失败（设计 4.4 按缺失处理） */
+  screen_stream?: { version: number }
+  /** 契约 2.25：画面会话通知（pending/streaming/ended）；可能缺失，解析与校验在 screen/protocol */
+  screen_session?: { id: string; state: string }
 }
 
 export interface ClaimedInvocation {
@@ -328,12 +336,20 @@ export class ApiClient {
     if (res.success !== true || res.selected !== true) throw new ApiError(502, '设备选定尚未确认')
   }
 
-  async heartbeat(req: { runtime_version: string; capabilities: Record<string, unknown>; manifest_digest: string }, signal?: AbortSignal): Promise<HeartbeatResponse> {
+  async heartbeat(req: { runtime_version: string; capabilities: Record<string, unknown>; manifest_digest: string;
+    plugin_manifests?: Record<string, SignedPluginManifest> }, signal?: AbortSignal): Promise<HeartbeatResponse> {
     const res = (await this.post('/api/local-tools/runtime/heartbeat', req, { signal })) as Record<string, unknown>
+    const missing = res['missing_plugin_manifests']
+    // 画面字段只做对象形态透传（契约 2.25），深层校验在 screen/protocol；旧服务端/查询失败缺省
+    const screenStream = res['screen_stream']
+    const screenSession = res['screen_session']
     return {
       selected: Boolean(res['selected']),
       server_time: res['server_time'] as string | undefined,
       parallel_claim: res['parallel_claim'] === true,
+      ...(Array.isArray(missing) ? { missing_plugin_manifests: missing.filter((key): key is string => typeof key === 'string') } : {}),
+      ...(screenStream !== null && typeof screenStream === 'object' && !Array.isArray(screenStream) ? { screen_stream: screenStream as { version: number } } : {}),
+      ...(screenSession !== null && typeof screenSession === 'object' && !Array.isArray(screenSession) ? { screen_session: screenSession as { id: string; state: string } } : {}),
     }
   }
 
@@ -344,12 +360,26 @@ export class ApiClient {
     return { selected: res.selected }
   }
 
+  // ----- 设备侧画面接口（设计 5.3，契约 2.25）：错误如实抛出，分类在画面适配层 -----
+
+  /** 取画面会话状态与编号大于 afterSeq 的网页信令 */
+  async postScreenSession(sessionId: string, afterSeq: number, signal?: AbortSignal): Promise<unknown> {
+    return await this.post(SCREEN_SESSION_PATH, { session_id: sessionId, after_seq: afterSeq }, { signal })
+  }
+
+  /** 追加一条 Runtime 信令（成功响应含 seq） */
+  async postScreenSignal(sessionId: string, type: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
+    return await this.post(SCREEN_SIGNAL_PATH, { session_id: sessionId, type, payload }, { signal })
+  }
+
   /** 长轮询领取 invocation（服务端最长 wait 秒；超时返回 null）。
    *  parallelOnly（契约 2.20）：true 时仅领取并行可领作业——仅在心跳读到服务端
    *  parallel_claim 支持标记后才由调用方传入；旧服务端不传该参数（行为不变）。 */
-  async claim(waitSeconds: number, parallelOnly?: boolean, signal?: AbortSignal): Promise<ClaimedInvocation | null> {
+  async claim(waitSeconds: number, parallelOnly?: boolean, signal?: AbortSignal,
+    pluginManifestDigests?: Record<string, string>): Promise<ClaimedInvocation | null> {
     const query = `wait=${waitSeconds}${parallelOnly ? '&parallel_only=true' : ''}`
-    const res = (await this.post(`/api/local-tools/runtime/claim?${query}`, {}, {
+    const res = (await this.post(`/api/local-tools/runtime/claim?${query}`,
+      pluginManifestDigests ? { plugin_manifest_digests: pluginManifestDigests } : {}, {
       timeoutMs: (waitSeconds + 15) * 1000,
       signal,
     })) as Record<string, unknown>

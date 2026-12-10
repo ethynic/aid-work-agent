@@ -48,11 +48,16 @@ function fixture() {
   const metadata = path.join(root, 'metadata'), legacy = path.join(root, 'legacy')
   fs.mkdirSync(metadata); fs.mkdirSync(legacy)
   let home = legacy, starts = 0, stops = 0, state = 'stopped'
+  let stageObstruction
+  let inspect
   const supervisors = new Map()
   const supervisor = () => {
     if (!supervisors.has(home)) {
       const target = home
-      supervisors.set(target, { recoveryManagementRequest: async method => {
+      supervisors.set(target, { connectionInspection: action => {
+        assert.equal(action, 'pairing_ready')
+        return inspect && target === legacy ? inspect() : Promise.resolve({ resources_safe: state === 'stopped' })
+      }, recoveryManagementRequest: async method => {
         if (method === 'getState') {
           let device = {}
           try { device = JSON.parse(fs.readFileSync(path.join(target, 'config.json'), 'utf8')) } catch {}
@@ -67,11 +72,19 @@ function fixture() {
   }
   const options = { metadataHome: metadata, hostEntry: host, legacyHome: legacy, previousHome: null, home: () => home, supervisor,
     beforeChange: async () => { stops++; state = 'stopped' },
-    replaceHome: async target => {
-      home = target ?? path.join(root, 'new-' + randomUUID()); fs.mkdirSync(home, { recursive: true }); return home
+    replaceHome: async (target, prepare) => {
+      const candidate = target ?? path.join(root, 'new-' + randomUUID())
+      fs.mkdirSync(candidate, { recursive: true })
+      if (stageObstruction) fs.mkdirSync(path.join(candidate, 'credentials.bin'))
+      await prepare(candidate)
+      home = candidate
+      return home
     } }
   const instances = []
   return { root, metadata, legacy, get home() { return home }, get starts() { return starts }, get stops() { return stops },
+    set state(value) { state = value },
+    set stageObstruction(value) { stageObstruction = value },
+    set inspect(value) { inspect = value },
     connection() { const c = new RuntimeCleanConnection(options); instances.push(c); return c },
     clean() { for (const c of instances) c.dispose(); assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.match(path.basename(root), /^aid-independent-clean-/); fs.rmSync(root, { recursive: true, force: true }) } }
 }
@@ -92,7 +105,8 @@ test('real loopback response loss resumes after restart without OTP and starts e
     const c = f.connection()
     const reply = await c.reconfigure({ mode: 'register_new', confirmed: true, server: s.url, device_name: 'Independent device', pairing_code: 'ISOLATED-OTP' })
     assert.equal(reply.status, 'action_required'); assert.equal(reply.diagnosis.category, 'CONNECTING')
-    assert.notEqual(f.home, f.legacy); assert.deepEqual(fs.readdirSync(f.home), [])
+    assert.equal(f.home, f.legacy); assert.equal(f.stops, 0)
+    assert.equal(fs.readFileSync(path.join(f.legacy, 'config.json'), 'utf8'), '{broken')
     const receipt = await registration.readCleanRegistration(f.metadata)
     assert.equal(receipt.phase, 'requested'); assert.equal(receipt.request.previous_device_token, undefined)
     assert.equal(JSON.stringify(receipt).includes('ISOLATED-OTP'), false)
@@ -120,7 +134,7 @@ test('committed paired receipt survives exit before local installation and auto 
   } finally { f.clean(); await s.close() }
 })
 
-test('invalid code clears old execution state while a subsequent new code completes automatically', { skip }, async () => {
+test('invalid code leaves the previous home in place while a subsequent new code completes automatically', { skip }, async () => {
   const f = fixture(); let reject = true
   const s = await service(async (req, res) => {
     if (req.url.endsWith('/pair') && reject) { res.statusCode = 400; res.end(JSON.stringify({ detail: 'invalid fixture code' })); return true }
@@ -130,13 +144,161 @@ test('invalid code clears old execution state while a subsequent new code comple
     fs.writeFileSync(path.join(f.legacy, 'host-running.json'), 'broken old state')
     const c = f.connection(), input = { mode: 'new_device', confirmed: true, server: s.url, device_name: 'New code fixture', pairing_code: 'ISOLATED-OTP' }
     const first = await c.reconfigure(input)
-    assert.equal(first.diagnosis.category, 'PAIRING_CODE_INVALID'); assert.notEqual(f.home, f.legacy)
-    assert.deepEqual(fs.readdirSync(f.home), []); assert.equal(f.starts, 0)
+    assert.equal(first.diagnosis.category, 'PAIRING_CODE_INVALID'); assert.equal(f.home, f.legacy)
+    assert.deepEqual(fs.readdirSync(f.home), ['host-running.json']); assert.equal(f.starts, 0)
     reject = false
     const second = await c.reconfigure({ ...input, pairing_code: 'NEW-ISOLATED-OTP' })
     assert.equal(second.status, 'complete'); assert.equal(f.starts, 1)
     assert.equal(await c.registrationBlocksExecution(), false)
   } finally { f.clean(); await s.close() }
+})
+
+test('paired host rejects replacement while executing and keeps the protected old identity after a rejected ticket', { skip }, async () => {
+  const f = fixture()
+  const s = await service(async (_req, res) => { res.statusCode = 400; res.end('{}'); return true })
+  try {
+    const config = JSON.stringify({ server: s.url, device_id: randomUUID(), name: 'Existing paired device' })
+    const credentials = await dpapiProtect('c'.repeat(64))
+    fs.writeFileSync(path.join(f.legacy, 'config.json'), config)
+    fs.writeFileSync(path.join(f.legacy, 'credentials.bin'), credentials)
+    const c = f.connection(), input = { mode: 'register_new', confirmed: true, server: s.url, device_name: 'Replacement', pairing_code: 'REJECTED-FIXTURE' }
+    f.state = 'running'
+    assert.equal((await c.reconfigure(input)).diagnosis.category, 'EXECUTION_ACTIVE')
+    assert.equal(s.calls.length, 0)
+    f.state = 'stopped'
+    assert.equal((await c.reconfigure(input)).diagnosis.category, 'PAIRING_CODE_INVALID')
+    assert.equal(s.calls.length, 1)
+    assert.equal(f.stops, 0)
+    assert.equal(f.home, f.legacy)
+    assert.equal(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8'), config)
+    assert.equal(fs.readFileSync(path.join(f.home, 'credentials.bin'), 'utf8'), credentials)
+    assert.equal(await c.registrationBlocksExecution(), false, 'a rejected replacement should not block starting the original host')
+  } finally { f.clean(); await s.close() }
+})
+
+test('already admitted start with an unfinished marker blocks the pairing ticket while getState still says stopped', { skip, timeout: 20_000 }, async () => {
+  const f = fixture(), old = await service(), target = await service()
+  const { RuntimeHost } = await import(pathToFileURL(path.resolve(desktop, '../shared/local-tool-host-core/dist/index.js')))
+  const { inspectConnectionRecovery } = await import(pathToFileURL(path.join(path.dirname(host), 'connectionRecoveryInspection.js')))
+  const device = randomUUID()
+  let releaseMarker, markerEntered, inspectionEntered
+  const marker = new Promise(resolve => { releaseMarker = resolve })
+  const entering = new Promise(resolve => { markerEntered = resolve })
+  const inspecting = new Promise(resolve => { inspectionEntered = resolve })
+  const oldHome = await RuntimeHost.open({ home: f.legacy, supervisor: 'runtime_app', version: 'fixture',
+    adapter: {
+      device: () => ({ device_id: device }), protect: dpapiProtect, unprotect: dpapiUnprotect,
+      async executionMarker() { markerEntered(); await marker; return {} },
+      async start(connection) { connection('online') }, async stop() {},
+    },
+  })
+  const request = (method, params = {}) => oldHome.request({ request_id: randomUUID(), method, params })
+  try {
+    const config = JSON.stringify({ server: old.url, device_id: device, name: 'Existing paired device' })
+    const credentials = await dpapiProtect('f'.repeat(64))
+    fs.writeFileSync(path.join(f.legacy, 'config.json'), config)
+    fs.writeFileSync(path.join(f.legacy, 'credentials.bin'), credentials)
+    f.inspect = () => {
+      inspectionEntered()
+      return inspectConnectionRecovery(oldHome, f.legacy, process.execPath, 'pairing_ready')
+    }
+    assert.equal((await request('start', { request_key: 'pending-start' })).result.status, 'running')
+    await entering
+    assert.equal(oldHome.getState().state, 'stopped')
+    const c = f.connection()
+    const input = { mode: 'register_new', confirmed: true, server: target.url, device_name: 'Replacement', pairing_code: 'VALID-FIXTURE' }
+    const result = c.reconfigure(input)
+    await inspecting
+    assert.equal(target.calls.length, 0, 'no ticket may reach the server while the admitted mutation is waiting')
+    releaseMarker()
+    assert.equal((await result).diagnosis.category, 'EXECUTION_ACTIVE')
+    assert.equal(oldHome.getState().state, 'running')
+    assert.equal(old.calls.length, 0, 'the local barrier must not inspect the old device over HTTP')
+    assert.equal(target.calls.length, 0)
+    assert.equal(f.home, f.legacy)
+    assert.equal(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8'), config)
+    assert.equal(fs.readFileSync(path.join(f.home, 'credentials.bin'), 'utf8'), credentials)
+    assert.equal((await request('stop', { request_key: 'safe-stop' })).code, 0)
+    assert.equal((await c.reconfigure(input)).status, 'complete', 'a real stop makes the same unused ticket safe')
+    assert.equal(target.calls.filter(call => call.url.endsWith('/pair')).length, 1)
+  } finally {
+    releaseMarker()
+    await request('stop', { request_key: 'cleanup-stop' })
+    await oldHome.dispose()
+    f.clean(); await old.close(); await target.close()
+  }
+})
+
+test('lost response leaves old paired home and can finish the durable exchange after the old execution has stopped', { skip }, async () => {
+  const f = fixture()
+  let accepted
+  const s = await service(async (req, res, body) => {
+    if (!req.url.endsWith('/pair')) return false
+    if (!accepted) {
+      accepted = { id: randomUUID(), registration: body.registration_id }
+      req.socket.destroy()
+    } else {
+      assert.equal(body.code, undefined)
+      assert.equal(body.registration_id, accepted.registration)
+      res.end(JSON.stringify({ success: true, pairing_protocol: 3, registration_completed: true, device_id: accepted.id, device_token: body.registration_token }))
+    }
+    return true
+  })
+  try {
+    const config = JSON.stringify({ server: s.url, device_id: randomUUID(), name: 'Previous paired device' })
+    const credentials = await dpapiProtect('d'.repeat(64))
+    fs.writeFileSync(path.join(f.legacy, 'config.json'), config)
+    fs.writeFileSync(path.join(f.legacy, 'credentials.bin'), credentials)
+    const c = f.connection()
+    assert.equal((await c.reconfigure({ mode: 'register_new', confirmed: true, server: s.url, device_name: 'New device', pairing_code: 'FIXTURE-ONLY' })).diagnosis.category, 'CONNECTING')
+    assert.equal(f.home, f.legacy)
+    assert.equal(f.stops, 0)
+    assert.equal(await c.registrationBlocksExecution(), false)
+    f.state = 'running'
+    await c.resume()
+    assert.equal((await c.registrationStatus()).category, 'EXECUTION_ACTIVE')
+    assert.equal(s.calls.length, 1)
+    assert.equal(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8'), config)
+    assert.equal(fs.readFileSync(path.join(f.home, 'credentials.bin'), 'utf8'), credentials)
+    f.state = 'stopped'
+    await c.resume()
+    assert.equal(await c.registrationStatus(), null)
+    assert.equal(s.calls.length, 2)
+    assert.notEqual(f.home, f.legacy)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8')).device_id, accepted.id)
+    assert.equal(f.starts, 1)
+  } finally { f.clean(); await s.close() }
+})
+
+test('acknowledged pairing survives a candidate credential failure without moving the original connection', { skip }, async () => {
+  const f = fixture(), old = await service(), target = await service()
+  try {
+    const config = JSON.stringify({ server: old.url, device_id: randomUUID(), name: 'Previous paired device' })
+    const credentials = await dpapiProtect('e'.repeat(64))
+    fs.writeFileSync(path.join(f.legacy, 'config.json'), config)
+    fs.writeFileSync(path.join(f.legacy, 'credentials.bin'), credentials)
+    f.stageObstruction = true
+    const c = f.connection()
+    const rejected = await c.reconfigure({ mode: 'register_new', confirmed: true, server: target.url, device_name: 'New device', pairing_code: 'FIXTURE-ONLY' })
+    assert.equal(rejected.status, 'action_required')
+    assert.equal(f.home, f.legacy)
+    assert.equal(f.stops, 0, 'credential staging must finish before touching the original connection')
+    assert.equal(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8'), config)
+    assert.equal(fs.readFileSync(path.join(f.home, 'credentials.bin'), 'utf8'), credentials)
+    const receipt = await registration.readCleanRegistration(f.metadata)
+    assert.equal(receipt.phase, 'paired')
+    assert.ok(receipt.home)
+    f.stageObstruction = false
+    fs.rmdirSync(path.join(receipt.home, 'credentials.bin'))
+    c.dispose()
+    const restarted = f.connection()
+    await restarted.resume()
+    assert.equal(await restarted.registrationStatus(), null)
+    assert.equal(f.home, receipt.home)
+    assert.equal(target.calls.filter(call => call.url.endsWith('/pair')).length, 1)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'config.json'), 'utf8')).device_id, receipt.device_id)
+    assert.equal(f.starts, 1)
+  } finally { f.clean(); await old.close(); await target.close() }
 })
 
 test('legacy protocol 2 replacement is completed and selected without old resource journals', { skip }, async () => {
@@ -216,7 +378,7 @@ test('migration uses real DPAPI and loopback identity check but isolates damaged
   } finally { f.clean(); await s.close() }
 })
 
-test('real owned Node Host is force replaced and the new paired Host starts through its actual IPC port', { skip }, async () => {
+test('real owned idle Node Host closes safely and the new paired Host starts through its actual IPC port', { skip }, async () => {
   const f = fixture(), s = await service(), children = []
   let home = f.legacy, supervisor
   const attach = () => supervisor = new RuntimeSupervisor({ nodeExecutable: process.env.AID_CLEAN_TEST_NODE ?? process.execPath,
@@ -224,9 +386,12 @@ test('real owned Node Host is force replaced and the new paired Host starts thro
     onEvent() {}, onDisconnect() {}, spawnChild(node, args, options) { const child = spawn(node, args, options); children.push(child); return child } })
   attach()
   const c = new RuntimeCleanConnection({ metadataHome: f.metadata, hostEntry: host, legacyHome: f.legacy, previousHome: null,
-    home: () => home, supervisor: () => supervisor, beforeChange: async () => {}, replaceHome: async target => {
-      await supervisor.exitForReplacement()
-      home = target ?? path.join(f.root, 'owned-new-' + randomUUID()); fs.mkdirSync(home, { recursive: true }); attach(); return home
+    home: () => home, supervisor: () => supervisor, beforeChange: async () => {}, replaceHome: async (target, prepare) => {
+      const candidate = target ?? path.join(f.root, 'owned-new-' + randomUUID())
+      fs.mkdirSync(candidate, { recursive: true })
+      await prepare(candidate)
+      await supervisor.closeForConnectionRecovery()
+      home = candidate; attach(); return home
     } })
   try {
     const original = await supervisor.request({ request_id: randomUUID(), method: 'describe', params: {} })

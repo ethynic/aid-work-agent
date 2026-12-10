@@ -141,19 +141,18 @@ def fetch_table_metadata_from_db(
     # 连接器，而非调用租户；该字段不得暴露给 LLM 入参构造的 metadata
     owner_tenant_id = r.get("tenant_id")
     source = meta.get("source")
-    if source:
-        result["source"] = source
-    elif meta.get("connector_id"):
-        result["source"] = {
-            "type": "database",
-            "connector_id": str(meta["connector_id"]),
-            "db_table_name": meta.get("table_name", ""),
-        }
-    elif meta.get("source_info"):
+    from src.services.data_analysis.database_source import read_database_source
+
+    database_source = read_database_source(meta)
+    if database_source:
+        result["source"] = database_source
+    elif isinstance(source, dict) and source:
+        result["source"] = dict(source)
+    elif isinstance(meta.get("source_info"), str) and meta["source_info"]:
         # 尝试从 source_info 解析文件路径
         result["source"] = {
             "type": "excel",
-            "file_path": meta["source_info"],
+            "file_path": meta["source_info"].removeprefix("file:"),
         }
     if isinstance(result.get("source"), dict) and owner_tenant_id:
         result["source"]["owner_tenant_id"] = str(owner_tenant_id)
@@ -389,6 +388,8 @@ class AnalysisAgent:
         # 变量 → 原始表来源集合（None=来源不全/未知）：跟随产物注册传播，
         # 决定新产物 source_table_ids；None 一旦出现持续传播不恢复
         self._var_sources: Dict[str, Optional[set]] = {}
+        self._variable_data_scopes: Dict[str, Dict[str, Dict]] = {}
+        self._used_data_scopes: Dict[str, Dict] = {}
 
         self._total_usage: Dict[str, int] = {
             "prompt_tokens": 0,
@@ -433,6 +434,7 @@ class AnalysisAgent:
 
         summary = ""
         iterations = 0
+        completed_data_tool = False
 
         for iteration in range(MAX_ITERATIONS):
             iterations = iteration + 1
@@ -570,6 +572,8 @@ class AnalysisAgent:
                 tool_span.end_time = time.time()
                 tool_span.duration_ms = int((tool_span.end_time - tool_span.start_time) * 1000)
                 tool_span.success = result.get("success", False)
+                if tool_span.success and tool_name not in SEARCH_METHODS:
+                    completed_data_tool = True
                 tool_span.result = json.dumps(result, ensure_ascii=False)[:500]
                 self._spans.append(tool_span)
 
@@ -591,7 +595,10 @@ class AnalysisAgent:
             summary = content or "分析完成（达到最大迭代次数）"
             logger.warning(f"AnalysisAgent reached MAX_ITERATIONS={MAX_ITERATIONS}")
 
-        return self._build_result(success=True, summary=summary, iterations=iterations, start_time=start_time)
+        return self._build_result(
+            success=True, summary=summary, iterations=iterations, start_time=start_time,
+            include_preloaded_scope=not completed_data_tool,
+        )
 
     async def _execute_tool(self, method_name: str, params: Dict, iteration: int) -> Dict[str, Any]:
         """执行单个工具调用，返回结果字典。
@@ -599,8 +606,14 @@ class AnalysisAgent:
         成功执行后输出 [AnalysisAgent][TOOL] 打点（改进1验证依赖）：重放日志据此
         统计内层工具调用次数，对比改进前后的 load_table / search 探索轮数。
         """
+        scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
         result = await self._dispatch_tool(method_name, params, iteration)
         if result.get("success", False):
+            for scope in result.get("data_scopes", []):
+                scopes[scope["table_id"]] = scope
+            if scopes:
+                self._used_data_scopes.update(scopes)
+                result["data_scopes"] = list(scopes.values())
             logger.info(f"[AnalysisAgent][TOOL] {method_name}")
             # describe memo 缓存失效（追加改进 A）：任何非 describe 工具成功执行都可能
             # 改变可描述的数据面（data_method 改写/新增产物、load_table/load_output 换源），
@@ -691,6 +704,8 @@ class AnalysisAgent:
         # 数据表来源集合传播（设计 §18.7）：原始表操作得 {table_id}；沿用输入变量
         # 集合；merge/append 取并集；任一输入来源未知或并集超上限 → None 持续传播
         source_table_ids = self._propagate_source_table_ids(output_var, method_name, params)
+        data_scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
+        self._variable_data_scopes[output_var] = data_scopes
 
         # 注册到会话产物注册表：同会话后续 analyze_data 可 load_output 复用，
         # 免去重复「加载原始表 → 加工 → 合并」（392 积分事故主因）。
@@ -700,6 +715,7 @@ class AnalysisAgent:
             output_var, method_name, description, rows, columns,
             upstreams=self._extract_source_refs(method_name, params),
             source_table_ids=source_table_ids,
+            data_scopes=list(data_scopes.values()),
         )
 
         step = {
@@ -967,6 +983,8 @@ class AnalysisAgent:
             for ref in e.get("upstreams") or []:
                 sources.append("上游产物" if str(ref) in known_vars else str(ref))
             src_note = f"；来源: {'、'.join(sources[:5])}" if sources else ""
+            if e.get("data_scopes"):
+                src_note += "；" + self._describe_data_scopes(e["data_scopes"])
             lines.append(
                 f"- `{e['var']}`: {e.get('rows', 0)} 行{col_note} — {e.get('description', '')}{src_note}"
             )
@@ -1088,6 +1106,9 @@ class AnalysisAgent:
             if description:
                 info += f"说明: {description}\n"
             info += f"行数: {row_count}, 列数: {col_count}\n"
+            scope = self._table_data_scope(str(table_id))
+            if scope:
+                info += self._describe_data_scopes([scope]) + "\n"
 
             if columns:
                 info += "字段:\n"
@@ -1115,6 +1136,7 @@ class AnalysisAgent:
         error: str = "",
         iterations: int = 0,
         start_time: float = 0,
+        include_preloaded_scope: bool = False,
     ) -> Dict[str, Any]:
         """构建最终返回结果，持久化 trace。"""
         duration_ms = int((time.time() - start_time) * 1000) if start_time else 0
@@ -1170,6 +1192,16 @@ class AnalysisAgent:
             result["reusable_outputs"] = self._new_artifacts
         if error:
             result["error"] = error
+        scopes = list(self._used_data_scopes.values())
+        if include_preloaded_scope and not scopes:
+            # 模型可能直接根据开局清单回答。保留已提供的范围信息，措辞仅约束涉及该表的结果。
+            scopes = list(self._data_scopes_for_refs(sorted(self._loaded_table_ids)).values())
+        if scopes:
+            result["data_scopes"] = scopes
+            note = self._describe_data_scopes(scopes)
+            result["data_scope_note"] = note if self._used_data_scopes else f"预加载时{note}"
+            if success and summary:
+                result["conclusion"] = f"{result['data_scope_note']}\n\n{summary}"
         return result
 
     def _accumulate_usage(self, usage: Dict):
@@ -1380,7 +1412,7 @@ class AnalysisAgent:
                 if str(meta.get("table_id", meta.get("doc_id", ""))) == table_id:
                     # 改进1：表已在开局由系统预加载，列定义已在初始消息清单里——
                     # 再回吐全量 columns 只会重复膨胀上下文，这里只回精简确认
-                    return {
+                    result = {
                         "success": True,
                         "table_id": table_id,
                         "table_name": meta.get("table_name", ""),
@@ -1388,6 +1420,10 @@ class AnalysisAgent:
                         "row_count": meta.get("row_count", 0),
                         "column_count": len(meta.get("columns", [])),
                     }
+                    scope = self._table_data_scope(table_id)
+                    if scope:
+                        result["data_scopes"] = [scope]
+                    return result
             return {"success": True, "table_id": table_id, "message": "表已加载"}
 
         # 先回查当前范围（含名单）：未命中说明表不存在或当前身份不可用，
@@ -1445,8 +1481,12 @@ class AnalysisAgent:
                 }
 
         try:
-            # 加载到 DataAnalyzer
-            loaded_id = await self.analyzer.load_table(table_meta)
+            # 加载到 DataAnalyzer。Excel/文件源读取为阻塞 IO，复用 _load_one_table
+            # 的线程池隔离（与外层 smart_analysis_tool 预加载路径同一防线），避免在
+            # Runner 事件循环里同步跑 pandas.read_excel 阻塞心跳（2026-11-26
+            # agent2 看门狗中断事故同型隐患）；数据库源仍走原生协程。异常语义不变。
+            from src.tools.data_analysis.smart_analysis_tool import _load_one_table
+            loaded_id = await _load_one_table(self.analyzer, table_meta)
 
             self._loaded_table_ids.add(table_id)
             self._var_sources[table_id] = {table_id}
@@ -1465,7 +1505,8 @@ class AnalysisAgent:
                 }
                 columns_info.append(ci)
 
-            return {
+            # 值级清洗报告（如有转换/置空）随工具结果返回，供 LLM 如实交代口径
+            result = {
                 "success": True,
                 "table_id": loaded_id,
                 "table_name": table_meta.get("table_name", ""),
@@ -1475,6 +1516,16 @@ class AnalysisAgent:
                 "columns": columns_info,
                 "hint": f"表已加载，可使用 table_id '{loaded_id}' 作为 source 参数进行分析",
             }
+            loaded_meta = self.analyzer._table_meta.get(loaded_id) or {}
+            if loaded_meta.get("data_scope"):
+                result["data_scopes"] = [loaded_meta["data_scope"]]
+            quality = loaded_meta.get("column_quality") or {}
+            if quality:
+                from src.services.data_analysis.value_cleaner import quality_summary_for_llm
+                summary = quality_summary_for_llm(quality)
+                if summary:
+                    result["column_quality_note"] = summary
+            return result
 
         except Exception as e:
             logger.error(f"load_table failed: {e}")
@@ -1564,7 +1615,9 @@ class AnalysisAgent:
         logger.info(
             f"[AnalysisAgent] load_output 复用产物 {output_var}: {rows} 行 × {len(columns)} 列"
         )
-        return {
+        data_scopes = entry.get("data_scopes") or []
+        self._variable_data_scopes[output_var] = {scope["table_id"]: scope for scope in data_scopes}
+        result = {
             "success": True,
             "output_var": output_var,
             "rows": rows,
@@ -1574,6 +1627,29 @@ class AnalysisAgent:
             "preview": self._df_to_native_rows(df.head(3)),
             "hint": f"已复用本会话历史产物，后续可直接用 output_var '{output_var}' 作为 source 参数",
         }
+        if data_scopes:
+            result["data_scopes"] = data_scopes
+        return result
+
+    def _table_data_scope(self, table_id: str) -> Optional[Dict]:
+        loaded = getattr(self.analyzer, "_table_meta", {}).get(table_id)
+        return loaded.get("data_scope") if isinstance(loaded, dict) else None
+
+    def _data_scopes_for_refs(self, refs: List[str]) -> Dict[str, Dict]:
+        scopes = {}
+        for ref in refs:
+            if ref in self._variable_data_scopes:
+                scopes.update(self._variable_data_scopes[ref])
+            else:
+                scope = self._table_data_scope(ref)
+                if scope:
+                    scopes[ref] = scope
+        return scopes
+
+    @staticmethod
+    def _describe_data_scopes(scopes: List[Dict]) -> str:
+        sources = "、".join(f"「{s['table_name']}」读取的 {s['loaded_rows']:,} 行" for s in scopes)
+        return f"数据库读取达到行数上限，涉及 {sources} 的结果仅覆盖已读取的部分数据，无法据此得到全表统计。"
 
     @staticmethod
     def _extract_source_refs(method_name: str, params: Dict) -> List[str]:
@@ -1596,6 +1672,7 @@ class AnalysisAgent:
         self, output_var: str, method_name: str, description: str, rows: int, columns: List[str],
         upstreams: Optional[List[str]] = None,
         source_table_ids: Optional[List[str]] = None,
+        data_scopes: Optional[List[Dict]] = None,
     ) -> None:
         """中间产物写入会话注册表（容错：失败不影响分析）。
 
@@ -1616,11 +1693,13 @@ class AnalysisAgent:
                 columns=columns,
                 upstreams=upstreams,
                 source_table_ids=source_table_ids,
+                data_scopes=data_scopes,
             ):
                 self._new_artifacts.append({
                     "output_var": output_var,
                     "description": description,
                     "rows": rows,
+                    **({"data_scopes": data_scopes} if data_scopes else {}),
                 })
         except Exception as e:
             logger.warning(f"[AnalysisAgent] 产物注册失败（不影响分析）: {e}")

@@ -3,13 +3,13 @@
   <div class="space-y-3">
     <div class="flex items-center justify-between">
       <div class="text-sm text-muted">
-        共 {{ blocks.length }} / {{ maxBlocks }} 条，按顺序发送
+        {{ $t('weixinMarketing.block.count', { current: blocks.length, max: maxBlocks }) }}
       </div>
       <div class="flex gap-2">
-        <BaseButton size="sm" :disabled="disabled || blocks.length >= maxBlocks" @click="addBlock('text')">加文字</BaseButton>
-        <BaseButton size="sm" intent="secondary" :disabled="disabled || blocks.length >= maxBlocks" @click="addBlock('link')">加网址</BaseButton>
+        <BaseButton size="sm" :disabled="disabled || blocks.length >= maxBlocks" @click="addBlock('text')">{{ $t('weixinMarketing.block.addText') }}</BaseButton>
+        <BaseButton size="sm" intent="secondary" :disabled="disabled || blocks.length >= maxBlocks" @click="addBlock('link')">{{ $t('weixinMarketing.block.addLink') }}</BaseButton>
         <BaseButton size="sm" intent="secondary" :disabled="disabled || blocks.length >= maxBlocks" @click="openAssetLibrary()">
-          加图片<span class="text-xs text-muted ml-1">（素材库）</span>
+          {{ $t('weixinMarketing.block.addImage') }}<span class="text-xs text-muted ml-1">{{ $t('weixinMarketing.block.fromLibrary') }}</span>
         </BaseButton>
       </div>
     </div>
@@ -24,13 +24,13 @@
     >
       <div class="flex items-center gap-2">
         <BaseBadge :intent="block.type === 'text' ? 'primary' : block.type === 'link' ? 'info' : 'warning'">
-          #{{ index + 1 }} {{ block.type === 'text' ? '文字' : block.type === 'link' ? '网址' : '图片' }}
+          #{{ index + 1 }} {{ $t(`weixinMarketing.block.type.${block.type}`) }}
         </BaseBadge>
-        <span class="text-xs text-muted">Alt+↑ / Alt+↓ 调整顺序</span>
+        <span class="text-xs text-muted">{{ $t('weixinMarketing.block.reorderHint') }}</span>
         <span class="flex-spacer"></span>
-        <BaseButton size="sm" intent="ghost" :disabled="disabled || index === 0" @click="moveBlock(index, -1)">上移</BaseButton>
-        <BaseButton size="sm" intent="ghost" :disabled="disabled || index === blocks.length - 1" @click="moveBlock(index, 1)">下移</BaseButton>
-        <BaseButton size="sm" intent="danger-ghost" :disabled="disabled" @click="removeBlock(index)">删除</BaseButton>
+        <BaseButton size="sm" intent="ghost" :disabled="disabled || index === 0" @click="moveBlock(index, -1)">{{ $t('weixinMarketing.block.moveUp') }}</BaseButton>
+        <BaseButton size="sm" intent="ghost" :disabled="disabled || index === blocks.length - 1" @click="moveBlock(index, 1)">{{ $t('weixinMarketing.block.moveDown') }}</BaseButton>
+        <BaseButton size="sm" intent="danger-ghost" :disabled="disabled" @click="removeBlock(index)">{{ $t('common.button.delete') }}</BaseButton>
       </div>
 
       <!-- 文字块 -->
@@ -42,11 +42,11 @@
           :disabled="disabled"
           class="w-full rounded-lg border bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
           :class="fieldError(index) ? 'border-danger-500' : 'border-default'"
-          placeholder="单条消息正文（不支持换行）"
+          :placeholder="$t('weixinMarketing.block.textPlaceholder')"
           @change="e => updateBlock(index, { text_content: (e.target as HTMLInputElement).value } as TextBlockSpec)"
         />
         <div class="flex justify-between text-xs" :class="fieldError(index) ? 'text-danger-600' : 'text-muted'">
-          <span>{{ fieldError(index) || `${block.text_content.length}/${BLOCK_TEXT_MAX_LENGTH} 字符` }}</span>
+          <span>{{ fieldError(index) || $t('weixinMarketing.block.charCount', { current: block.text_content.length, max: BLOCK_TEXT_MAX_LENGTH }) }}</span>
         </div>
       </template>
 
@@ -59,7 +59,7 @@
           :disabled="disabled"
           class="w-full rounded-lg border bg-white px-3 py-2 text-sm text-default focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
           :class="fieldError(index) ? 'border-danger-500' : 'border-default'"
-          placeholder="https://example.com（以 http:// 或 https:// 开头）"
+          :placeholder="$t('weixinMarketing.block.linkPlaceholder')"
           @change="e => updateBlock(index, { url: (e.target as HTMLInputElement).value } as LinkBlockSpec)"
         />
         <div v-if="fieldError(index)" class="text-xs text-danger-600">{{ fieldError(index) }}</div>
@@ -73,9 +73,9 @@
               v-if="objectUrls[block.asset_id]"
               :src="objectUrls[block.asset_id]"
               class="w-full h-full object-contain"
-              alt="图片素材预览"
+              :alt="$t('weixinMarketing.block.imageAlt')"
             />
-            <span v-else class="w-full h-full flex items-center justify-center text-xs text-muted">加载中...</span>
+            <span v-else class="w-full h-full flex items-center justify-center text-xs text-muted">{{ $t('common.state.loading') }}</span>
           </div>
           <div class="flex-1 min-w-0 space-y-1">
             <div class="text-xs text-muted break-all" data-testid="image-asset-id">{{ block.asset_id }}</div>
@@ -85,17 +85,17 @@
             </div>
             <div v-if="fieldError(index)" class="text-xs text-danger-600">{{ fieldError(index) }}</div>
             <div class="flex gap-2">
-              <BaseButton size="sm" intent="ghost" :disabled="disabled" @click="openAssetLibrary(index)">更换图片</BaseButton>
+              <BaseButton size="sm" intent="ghost" :disabled="disabled" @click="openAssetLibrary(index)">{{ $t('weixinMarketing.block.changeImage') }}</BaseButton>
             </div>
           </div>
         </div>
-        <p class="text-xs text-muted">图片块以素材引用发送；被引用素材受删除保护（先在任务中移除引用）。</p>
+        <p class="text-xs text-muted">{{ $t('weixinMarketing.block.imageHint') }}</p>
       </template>
     </div>
 
     <div v-if="!blocks.length" class="empty-state">
       <div class="empty-state-icon">▦</div>
-      <p class="text-sm text-muted">暂无内容块，至少添加 1 条（文字/网址/图片）</p>
+      <p class="text-sm text-muted">{{ $t('weixinMarketing.block.empty') }}</p>
     </div>
     <p v-if="lengthError" class="text-xs text-danger-600">{{ lengthError }}</p>
 
@@ -115,6 +115,7 @@
  * - 上限：maxBlocks（后端 DEFAULT_MAX_BLOCKS=20，超出拒绝新增并在超限时提示）。
  */
 import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import AssetLibrary from './AssetLibrary.vue'
@@ -129,6 +130,8 @@ import {
   type TextBlockSpec,
 } from '@/api/weixinMarketing'
 import { validateBlock } from './weixinDisplay'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   blocks: ContentBlockSpec[]
@@ -182,7 +185,7 @@ watch(
 
 const lengthError = computed(() => {
   if (props.forceOverflow && props.blocks.length > maxBlocks) {
-    return `内容块数量 ${props.blocks.length} 超过上限 ${maxBlocks}，保存前请删除多余条目`
+    return t('weixinMarketing.block.error.overflow', { count: props.blocks.length, max: maxBlocks })
   }
   return ''
 })

@@ -76,31 +76,40 @@ function insideVisibleFrames(snapshot: DomSnapshot, di: number, rect: Rect): boo
   return true
 }
 
+/** Rejections by stage, reported with an unknown membership so a missed badge can be diagnosed from the probe receipt:
+ *  asset = not the user-confirmed icon, structure = ancestry differs, invisible = clipped or outside the viewport,
+ *  geometry = not directly below the avatar. */
+interface BadgeScan { count: number; rejected: Record<'asset' | 'structure' | 'invisible' | 'geometry', number> }
+
 /** User-confirmed orange badge is rendered by the recommend iframe below the root avatar. */
-function avatarBadgeCount(snapshot: DomSnapshot, avatar: Rect, viewport: Rect): number {
-  let count = 0
+function scanAvatarBadges(snapshot: DomSnapshot, avatar: Rect, viewport: Rect): BadgeScan {
+  const scan: BadgeScan = { count: 0, rejected: { asset: 0, structure: 0, invisible: 0, geometry: 0 } }
   for (const [di, doc] of snapshot.documents.entries()) {
     if (di === 0 || !doc.nodes.parentIndex || !doc.nodes.nodeName) continue
     const tags = new Map(indexedValues(doc.nodes.nodeName, 'nodeName')), parents = parentMapOf(doc)!
     for (const node of doc.layout.nodeIndex) {
       if (snapshot.strings[tags.get(node) ?? -1] !== 'IMG' || !classTokens(snapshot, di, node).includes('vip-icon-v2')) continue
       const attrs = attrsOf(snapshot, node, di)
-      if (attrs.get('src') !== AVATAR_VIP_ASSET) continue
+      if (attrs.get('src') !== AVATAR_VIP_ASSET) { scan.rejected.asset++; continue }
       const label = parents.get(node), wrap = label === undefined ? undefined : parents.get(label)
       const filter = wrap === undefined ? undefined : parents.get(wrap), head = filter === undefined ? undefined : parents.get(filter)
       if (label === undefined || wrap === undefined || filter === undefined || head === undefined
         || !classTokens(snapshot, di, label).includes('filter-label-wrap') || !classTokens(snapshot, di, wrap).includes('filter-wrap')
-        || !classTokens(snapshot, di, filter).includes('recommend-filter') || !classTokens(snapshot, di, head).includes('head-wrap')) continue
+        || !classTokens(snapshot, di, filter).includes('recommend-filter') || !classTokens(snapshot, di, head).includes('head-wrap')) {
+        scan.rejected.structure++; continue
+      }
       const badge = screenRect(snapshot, di, node)
-      if (!badge || !contains(viewport, badge) || !insideElementClips(snapshot, di, node, badge) || !insideVisibleFrames(snapshot, di, badge)) continue
+      if (!badge || !contains(viewport, badge) || !insideElementClips(snapshot, di, node, badge) || !insideVisibleFrames(snapshot, di, badge)) {
+        scan.rejected.invisible++; continue
+      }
       const gap = badge[1] - (avatar[1] + avatar[3])
       if (Math.abs(badge[0] + badge[2] / 2 - avatar[0] - avatar[2] / 2) > avatar[2] * 0.4
         || gap < 0 || gap > avatar[3] * 0.65 || badge[2] < avatar[2] * 0.6 || badge[2] > avatar[2] * 1.6
-        || badge[3] < avatar[3] * 0.2 || badge[3] > avatar[3] * 0.8) continue
-      count++
+        || badge[3] < avatar[3] * 0.2 || badge[3] > avatar[3] * 0.8) { scan.rejected.geometry++; continue }
+      scan.count++
     }
   }
-  return count
+  return scan
 }
 
 /** Explicit root avatar state plus the user-confirmed badge immediately below it. */
@@ -140,12 +149,14 @@ export function inspectMembership(snapshot: DomSnapshot): MembershipObservation 
   if (vip && nonVip) return unknown('头像会员状态证据冲突')
   if (nonVip) return { status: 'non_vip', source: 'avatar', evidence: ['导航头像内部明确显示未开通VIP'] }
   const avatar = screenRect(snapshot, 0, avatars[0]!)
-  const badgeCount = avatar && validRect(viewport) && contains(viewport, avatar)
-    && insideElementClips(snapshot, 0, avatars[0]!, avatar) ? avatarBadgeCount(snapshot, avatar, viewport) : 0
-  if (badgeCount > 1) return unknown('头像下方VIP徽标不唯一，无法确认会员状态')
-  if (badgeCount === 1) return { status: 'vip', source: 'avatar', evidence: ['导航头像正下方可见已确认VIP徽标（跨iframe）'] }
+  const scan = avatar && validRect(viewport) && contains(viewport, avatar)
+    && insideElementClips(snapshot, 0, avatars[0]!, avatar) ? scanAvatarBadges(snapshot, avatar, viewport) : undefined
+  if (scan && scan.count > 1) return unknown('头像下方VIP徽标不唯一，无法确认会员状态')
+  if (scan?.count === 1) return { status: 'vip', source: 'avatar', evidence: ['导航头像正下方可见已确认VIP徽标（跨iframe）'] }
   if (vip) return { status: 'vip', source: 'avatar', evidence: ['导航头像内部明确显示VIP状态'] }
-  return unknown('已定位导航头像，但未观察到可靠会员状态；筛选推广徽标不作为依据')
+  return unknown(scan
+    ? `已定位导航头像，但未观察到可靠会员状态；筛选推广徽标不作为依据（徽标核对：通过${scan.count}，非确认图标${scan.rejected.asset}，结构不符${scan.rejected.structure}，不可见${scan.rejected.invisible}，位置不符${scan.rejected.geometry}）`
+    : '已定位导航头像，但头像不在可视区或被裁剪，未核对下方会员徽标')
 }
 
 export function effectiveMembership(observed: MembershipObservation, hint?: MembershipHint): MembershipStatus {

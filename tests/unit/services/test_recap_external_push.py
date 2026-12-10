@@ -17,6 +17,7 @@ from src.services.recap.tasks import RECAP_TASK_ADAPTERS
 from src.services.recap.tasks.external_push import (
     ExternalPushAdapter,
     PushReportTool,
+    _build_system_prompt,
     _build_user_message,
     _collect_context,
     _create_tool_runtime,
@@ -70,6 +71,8 @@ def _meta():
         "auth_mode": "delegate_login",
         "user_token_name": "client_token",
         "external_userid_field": "unionid",
+        # parse_api_meta 会补默认值（_DEFAULT_SUMMARY_FIELDS），此处与真实 meta 形态对齐
+        "summary_fields": "genjinhuizongzhaiyao",
     }
 
 
@@ -590,12 +593,14 @@ class TestGetAgentToken:
             assert _get_agent_token("tenant_x", "pre-sales") == "tok_exact"
             mock_all.assert_not_called()  # 精确命中不再遍历
 
-    def test_fallback_to_tenant_wide(self):
+    def test_no_tenant_wide_fallback(self):
+        """2026-11-24 定版：环境变量按智能体隔离，无租户级兜底
+        （兜底曾把对话内容推到错误的外部系统），未配置即返回 None"""
         with patch("src.db.subagent_env_var.SubagentEnvVarDB.get_vars",
                    return_value=[{"var_name": "OTHER", "var_value": "x"}]), \
-             patch("src.db.subagent_env_var.SubagentEnvVarDB.get_all_vars_for_tenant",
-                   return_value=[{"var_name": "AGENT_TOKEN", "var_value": "tok_wide"}]):
-            assert _get_agent_token("tenant_x", "pre-sales") == "tok_wide"
+             patch("src.db.subagent_env_var.SubagentEnvVarDB.get_all_vars_for_tenant") as mock_all:
+            assert _get_agent_token("tenant_x", "pre-sales") is None
+            mock_all.assert_not_called()  # 不再借用同租户其他智能体的凭证
 
     def test_empty_value_skipped(self):
         with patch("src.db.subagent_env_var.SubagentEnvVarDB.get_vars",
@@ -837,6 +842,93 @@ class TestPushLoop:
             harness.run()
         assert harness.mock_gw.chat_lite.call_count == 1
 
+    def test_empty_response_nudges_and_retries(self):
+        """空响应（无内容无工具调用）不直接终止：计失败一次、注入提醒重试"""
+        harness = PushLoopHarness(responses=[
+            _llm_resp(tool_calls=None, content=""),  # 第 1 轮空响应
+            _llm_resp([_tool_call("report_push_result", {"success": True, "detail": "ok"}, "c1")]),
+        ])
+        with harness:
+            harness.run()
+        assert harness.mock_gw.chat_lite.call_count == 2
+        # 空响应后注入了系统提醒
+        second_messages = harness.mock_gw.chat_lite.call_args_list[1].args[0]
+        assert any(m["role"] == "user" and "没有返回任何内容" in m.get("content", "")
+                   for m in second_messages)
+
+    def test_over_limit_summary_injects_compression_reminder(self):
+        """查询命中超长累计摘要（>1200 字）时，提醒注入滚动压缩指令"""
+        long_summary = "长" * 1500
+        harness = PushLoopHarness(
+            responses=[
+                _llm_resp([_tool_call("http_api", {"url": "https://e/list", "method": "POST"}, "c1")]),
+                _llm_resp([_tool_call("report_push_result", {"success": True, "detail": "ok"}, "c2")]),
+            ],
+            executor_results=[
+                {"success": True, "data": {"Code": 0, "Response": {"data": [{"genjinhuizongzhaiyao": long_summary}]}}},
+            ],
+        )
+        with harness:
+            harness.run()
+        second_messages = harness.mock_gw.chat_lite.call_args_list[1].args[0]
+        reminder = [m for m in second_messages
+                    if m["role"] == "user" and "系统提醒" in m.get("content", "")]
+        assert reminder, "累计摘要提醒未注入"
+        assert "超过 1200 字上限" in reminder[0]["content"]
+        assert "滚动压缩" in reminder[0]["content"]
+
+    def test_within_limit_summary_no_compression_reminder(self):
+        """摘要未超限（≤1200 字）时注入提醒但不含压缩指令"""
+        summary = "短" * 800
+        harness = PushLoopHarness(
+            responses=[
+                _llm_resp([_tool_call("http_api", {"url": "https://e/list", "method": "POST"}, "c1")]),
+                _llm_resp([_tool_call("report_push_result", {"success": True, "detail": "ok"}, "c2")]),
+            ],
+            executor_results=[
+                {"success": True, "data": {"Code": 0, "Response": {"data": [{"genjinhuizongzhaiyao": summary}]}}},
+            ],
+        )
+        with harness:
+            harness.run()
+        second_messages = harness.mock_gw.chat_lite.call_args_list[1].args[0]
+        reminder = [m for m in second_messages
+                    if m["role"] == "user" and "系统提醒" in m.get("content", "")]
+        assert reminder, "累计摘要提醒未注入"
+        assert "滚动压缩" not in reminder[0]["content"]
+
+    def test_system_prompt_contains_summary_length_cap(self):
+        """系统提示词声明摘要全文 1200 字上限与滚动压缩规则"""
+        prompt = _build_system_prompt(_doc(), _meta())
+        assert "总长不得超过 1200 字" in prompt
+        assert "滚动压缩" in prompt
+
+    def test_consecutive_empty_responses_circuit_break_with_diag(self):
+        """连续 3 次空响应熔断（< 8 轮上限）；报错含轮次/链路/finish_reason 诊断"""
+        harness = PushLoopHarness(
+            responses=[_llm_resp(tool_calls=None, content="") for _ in range(4)]
+        )
+        with harness, pytest.raises(
+            RuntimeError,
+            match=r"未收到完成报告.*熔断终止.*最后轮次 3/8.*lite.*finish_reason=stop",
+        ):
+            harness.run()
+        assert harness.mock_gw.chat_lite.call_count == 3
+
+    def test_round_limit_error_contains_exhaustion_diag(self):
+        """轮次耗尽终态在报错中显式标注（与熔断/空响应可区分）"""
+        harness = PushLoopHarness(
+            responses=[
+                _llm_resp([_tool_call("http_api", {"url": "https://e/x"}, f"c{i}")])
+                for i in range(8)
+            ]
+        )
+        with harness, pytest.raises(
+            RuntimeError,
+            match=r"已达轮次上限 8 轮仍未收到 report_push_result.*tool_calls=1",
+        ):
+            harness.run()
+
     def test_invalid_arguments_returns_error_message_and_continues(self):
         harness = PushLoopHarness(
             responses=[
@@ -1037,6 +1129,31 @@ class TestAdapter:
             asyncio.run(ExternalPushAdapter.execute(payload))
             mock_gw.chat_with_tools.assert_not_called()
             mock_gw.chat_lite.assert_not_called()
+
+    def test_unresolved_env_placeholder_downgrades_to_info(self):
+        """login_url 残留 ${APP_ID}（租户未配置推送环境变量）：fail-closed 预期 no-op，
+        降级 info 不进 WARNING 巡检清单（2026-11-26 tenant_aa3c4ef6c4f3 ×62 巡检确认）"""
+        payload = _make_payload()
+        doc = _doc(login_url="https://erp${APP_ID}.aidingyi.cn/api/v1/erp.delegate/login")
+        with patch("src.services.recap.tasks.external_push._collect_context", return_value=_ctx()), \
+             patch("src.services.recap.tasks.external_push._load_tenant_doc", return_value=doc), \
+             patch("src.services.recap.tasks.external_push.logger") as mock_logger, \
+             patch("src.llm.gateway.llm_gateway") as mock_gw:
+            asyncio.run(ExternalPushAdapter.execute(payload))
+            mock_logger.info.assert_called_once()
+            mock_logger.warning.assert_not_called()
+            mock_gw.chat_with_tools.assert_not_called()
+            mock_gw.chat_lite.assert_not_called()
+
+    def test_bad_api_meta_without_placeholder_keeps_warning(self):
+        """无 api-meta 块（文档配置问题，与环境变量无关）：保持 warning"""
+        payload = _make_payload()
+        with patch("src.services.recap.tasks.external_push._collect_context", return_value=_ctx()), \
+             patch("src.services.recap.tasks.external_push._load_tenant_doc",
+                   return_value="# 文档\n无 api-meta 块"), \
+             patch("src.services.recap.tasks.external_push.logger") as mock_logger:
+            asyncio.run(ExternalPushAdapter.execute(payload))
+            mock_logger.warning.assert_called_once()
 
     def test_missing_assignee_phone_aborts_before_llm(self):
         payload = _make_payload()

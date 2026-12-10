@@ -12,7 +12,6 @@ from .usage_repository import UsageRepository
 from .usage_pricing import grouped_cost
 from .transaction_repository import write_history, settle_record
 from .event_repository import EventRepository
-from .application_public_projection import project_terminal_public_state
 
 
 class RunnerFinalizer:
@@ -88,14 +87,17 @@ class RunnerFinalizer:
             if not result or result.get('status') not in ('completed','failed','cancelled'):
                 raise CheckpointFailure('FINALIZATION_INTENT_NOT_SAVED')
             settlement, delta, cost = self._settle(cursor, runner, result)
-            snapshot,result=project_terminal_public_state(cursor,runner,result)
+            snapshot = dict(runner.get('public_snapshot') or {})
             from .usage_projection import usage_in_tx
             snapshot['usage'] = usage_in_tx(cursor,runner,settlement)
             # 已接入 Runner 的渠道以最终合并 owner 写入历史，
             # 避免 Runner 与渠道 process_and_persist 双写 channel_messages。
-            # web_c 消息落库职责由 C 端 API 层承担（web-c-channel-design.md §5.3：
-            # 用户消息 chat 入口落库、assistant 终态由代理层幂等落库），同属此列。
-            if runner['source'] not in ('wecom_kf', 'feishu', 'dingtalk', 'wecom', 'web_c'):
+            # web_c 在 finalize 事务内原子幂等写入本轮 user（排队场景延迟落库）与
+            # completed assistant（含附件投影），确保在释放 session claim 之前对下一条排队消息可见。
+            if runner['source'] == 'web_c':
+                from src.saas.services.web_c_runner_persist import persist_web_c_turn_in_tx
+                persist_web_c_turn_in_tx(cursor, runner, result, snapshot)
+            elif runner['source'] not in ('wecom_kf', 'feishu', 'dingtalk', 'wecom'):
                 write_history(cursor, runner, result)
             cursor.execute('''DELETE FROM agent_runner_session_claims WHERE owner_runner_id=%s
                     AND scope_key=%s AND session_kind=%s AND session_id=%s RETURNING owner_runner_id''',
@@ -118,6 +120,12 @@ class RunnerFinalizer:
             runner = EventRepository.notify_in_tx(cursor,previous,after=runner)
             conn.commit()
         self._after_commit(runner, delta)
+        # web_c 轮后 recap 触发（入口 C，2026-12-07）：web_c 不经渠道
+        # process_and_persist，渠道侧入口 A（session.py）覆盖不到 web_c 轮；
+        # 仅 completed 轮触发，trigger_recap_for_runner 内部吞异常不影响 finalize
+        if runner.get('source') == 'web_c':
+            from src.services.recap.runner import trigger_recap_for_runner
+            trigger_recap_for_runner(runner, result)
         return runner
 
     def finalize_failed(self, attempt, error):
@@ -168,17 +176,7 @@ class RunnerFinalizer:
         cursor.execute('DELETE FROM agent_runner_session_claims WHERE owner_runner_id=%s',(runner['runner_id'],))
         cursor.execute('''UPDATE agent_runner_usage_receipts SET applied=TRUE,applied_at=clock_timestamp()
             WHERE runner_id=%s AND NOT applied''',(runner['runner_id'],))
-        # The projection reads related rows; isolate it so a failure cannot
-        # abort this terminal transaction.
-        cursor.execute('SAVEPOINT finalize_abandon')
-        try:
-            snapshot,_ = project_terminal_public_state(cursor,runner,result)
-            cursor.execute('RELEASE SAVEPOINT finalize_abandon')
-        except Exception:
-            cursor.execute('ROLLBACK TO SAVEPOINT finalize_abandon')
-            logger.opt(exception=True).warning('AgentRunner abandon projection failed runner={}',runner['runner_id'])
-            snapshot = dict(runner.get('public_snapshot') or {})
-            snapshot.pop('browserAssistance',None)
+        snapshot = dict(runner.get('public_snapshot') or {})
         checkpoint = {**(runner.get('checkpoint') or {}),
                       'released_attempt':release_proof(attempt,status,'finalized'),
                       'finalize_abandoned':cause}

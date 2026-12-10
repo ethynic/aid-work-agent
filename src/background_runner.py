@@ -173,9 +173,12 @@ _recap_bg_tasks: set = set()
 
 async def _run():
     """主协程：初始化 → 启调度器 → 启心跳 → 等停机信号 → 优雅关闭。"""
+    from src.application_local_tools import configure_local_tool_products
+
     logger.info("background runner 启动")
 
     _init_resources()
+    configure_local_tool_products()
 
     # 1. APScheduler（线程化，非阻塞）
     from src.scheduler.manager import scheduled_task_manager
@@ -214,6 +217,31 @@ async def _run():
             f"background runner: tencent_docs 导入调度器启动失败（不影响 runner）: {e}",
         )
 
+    # 6b. 乐享知识库导入批次调度（复用 tdoc 调度器注入 Lxkb DB 类；单副本 Redis 锁，
+    # 启动失败不影响 runner）
+    _lxkb_scheduler = None
+    try:
+        from src.core.cache_utils import CacheKeys
+        from src.db.lxkb_import import LxkbImportBatchDB, LxkbImportItemDB
+        from src.services.lexiang_kb.import_service import execute_item as lxkb_execute_item
+        from src.services.tencent_docs.import_scheduler import TdocImportScheduler
+
+        _lxkb_scheduler = TdocImportScheduler(
+            batch_db=LxkbImportBatchDB,
+            item_db=LxkbImportItemDB,
+            # execute_item 必须显式注入：调度器默认懒加载解析到 tdoc 的执行器，
+            # 会让乐享 item 落进 tdoc 逻辑（KeyError / 跨表脏写）
+            execute_item=lxkb_execute_item,
+            lock_prefix=CacheKeys.LXKB_SCHEDULER_LOCK,
+            log_name="乐享知识库导入调度器",
+            task_name="lxkb-import-scheduler",
+        )
+        await _lxkb_scheduler.start()
+    except Exception as e:
+        logger.opt(exception=True).error(
+            f"background runner: 乐享知识库导入调度器启动失败（不影响 runner）: {e}",
+        )
+
     # 7. 租户定制模块调度按需加载（configs/config.yaml tenant_custom_modules 清单
     # 控制；每个工厂返回带 start()/stop() 的调度器，启动失败不影响 runner）
     _optional_schedulers = []
@@ -248,6 +276,19 @@ async def _run():
             f"background runner: 通知调度器启动失败（不影响 runner 主流程）: {e}"
         )
 
+    # 7.5 web_c 终态落库兜底扫描器（访客离线时终态回复/文件无人落库的缺口；
+    # 幂等落库多副本安全，无需 Redis 锁，启动失败不影响 runner）
+    _web_c_persist_sweeper = None
+    try:
+        from src.saas.services.web_c_runner_persist import WebCRunnerPersistSweeper
+
+        _web_c_persist_sweeper = WebCRunnerPersistSweeper()
+        await _web_c_persist_sweeper.start()
+    except Exception as e:
+        logger.opt(exception=True).error(
+            f"background runner: web_c 落库扫描器启动失败（不影响 runner 主流程）: {e}"
+        )
+
     # 8. 定时任务调度循环（Runner 化 v2，设计 §4：到期 pending 重提 + 恢复
     # 驱动 + 到期认领；DB 行锁与 occurrence_key 条件保证多实例安全，无需 Redis 锁；
     # 循环内部自吞单轮异常，启动失败不影响 runner 其他任务）
@@ -270,17 +311,28 @@ async def _run():
             await _task_dispatcher.stop()
         except Exception as e:
             logger.opt(exception=True).error(f"background runner: 定时任务调度循环 stop error: {e}")
+    if _web_c_persist_sweeper is not None:
+        try:
+            await _web_c_persist_sweeper.stop()
+        except Exception as e:
+            logger.opt(exception=True).error(f"background runner: web_c 落库扫描器 stop error: {e}")
     if _notification_dispatcher is not None:
         await _notification_dispatcher.stop()
     if _billing_scheduler is not None:
         await _billing_scheduler.stop()
 
-    # 停机：wechat_mp scheduler → tencent_docs 调度器 → hongtao_shop scheduler → scheduler → DB 池
+    # 停机：wechat_mp scheduler → tencent_docs 调度器 → 乐享调度器 → hongtao_shop scheduler → scheduler → DB 池
     try:
         if _tdoc_scheduler is not None:
             await _tdoc_scheduler.stop()
     except Exception as e:
         logger.opt(exception=True).error(f"background runner: tencent_docs 调度器 stop error: {e}")
+
+    try:
+        if _lxkb_scheduler is not None:
+            await _lxkb_scheduler.stop()
+    except Exception as e:
+        logger.opt(exception=True).error(f"background runner: 乐享知识库导入调度器 stop error: {e}")
 
     try:
         if _wmp_scheduler is not None:

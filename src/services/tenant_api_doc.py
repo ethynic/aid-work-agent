@@ -304,7 +304,7 @@ def load_sso_configs(tenant_id: str) -> List[Dict[str, Any]]:
         cfg = load_sso_config(
             tenant_id,
             name,
-            env_vars=env_map.get(name, env_map.get("*", {})),
+            env_vars=env_map.get(name, {}),
             allowed_skills=skills_map.get(name, []),
         )
         if cfg is None:
@@ -320,6 +320,58 @@ def load_sso_configs(tenant_id: str) -> List[Dict[str, Any]]:
 # ============== 通用模板 fallback 与 ${VAR} 加载期渲染 ==============
 
 
+def _ensure_db_pool() -> None:
+    """skill 脚本子进程惰性初始化 DB 池
+
+    08e40836 起 skill 子进程 sitecustomize 不再启动期初始化 DB 池（改为首个
+    LLM provider 调用时经 _ensure_subprocess_runtime 惰性化），非 LLM 技能
+    命令默认无 DB 池。本模块被技能脚本（load_api_config.py 等）间接用于读
+    subagent_definitions / tenant_agent_instances / subagent_env_vars，这里
+    按既有先例（case_matching_service / sms_cli）惰性补初始化；初始化失败
+    （无 DB 环境的测试等）保持原降级语义，由调用方 try/except 兜底。
+    """
+    try:
+        from src.db.database import get_postgres_pool, init_postgres_pool
+
+        if get_postgres_pool() is None:
+            init_postgres_pool()
+    except Exception as e:
+        logger.debug(f"[tenant_api_doc] 惰性初始化 DB 池失败（按无 DB 环境降级）: {e}")
+
+
+# ============== DB 访问状态追踪（区分「租户未配置」与「配置读取失败」） ==============
+#
+# 2026-11-26 教训：08e40836 把 skill 子进程 DB 池惰性化后，本模块 DB 读静默
+# 降级，load_api_config 的 configured=false 与「租户真没配置」不可区分，
+# 回归被伪装成配置问题排查了半天。此处记录 resolve 期间的 DB 访问失败，
+# load_api_doc_with_status 据此把 db_unavailable 与 no_doc 分开上报。
+
+_db_access_error: Optional[str] = None
+_db_access_warned = False
+
+
+def _record_db_access_error(context: str, error: Exception) -> None:
+    """记录一次 DB 访问失败；每进程首次升 warning（主日志可见），后续 debug 防刷屏"""
+    global _db_access_error, _db_access_warned
+    _db_access_error = f"{context}: {error}"
+    if not _db_access_warned:
+        _db_access_warned = True
+        logger.warning(f"[tenant_api_doc] DB 访问失败（本进程首次告警）: {_db_access_error}")
+    else:
+        logger.debug(f"[tenant_api_doc] DB 访问失败: {_db_access_error}")
+
+
+def reset_db_access_error() -> None:
+    """清空 DB 访问失败标记（resolve 入口调用，避免读到上次调用的残留）"""
+    global _db_access_error
+    _db_access_error = None
+
+
+def get_db_access_error() -> Optional[str]:
+    """返回本进程最近一次 resolve 期间的 DB 访问失败描述；无失败时为 None"""
+    return _db_access_error
+
+
 def _subagent_allowed_skills(subagent_name: str) -> List[str]:
     """子智能体技能白名单（基础技能名，与 SKILL.md name / agent.py 过滤口径一致）
 
@@ -328,6 +380,7 @@ def _subagent_allowed_skills(subagent_name: str) -> List[str]:
     """
     if not subagent_name:
         return []
+    _ensure_db_pool()
     try:
         from src.db.subagent_definition_db import SubagentDefinitionDB
 
@@ -337,7 +390,7 @@ def _subagent_allowed_skills(subagent_name: str) -> List[str]:
             if allowed:
                 return [str(s) for s in allowed]
     except Exception as e:
-        logger.debug(f"[tenant_api_doc] 读取 DB 智能体技能白名单失败 agent={subagent_name}: {e}")
+        _record_db_access_error(f"读取 DB 智能体技能白名单失败 agent={subagent_name}", e)
     try:
         # 用 cached_builtin_subagent_registry（带目录构造 + 进程级缓存），不要用
         # src.subagents.registry.subagent_registry 全局单例——后者无参构造不加载，
@@ -367,6 +420,7 @@ def resolve_doc_text(
     （如 sales-assistant）同样适用。allowed_skills 传入时不再逐智能体查库。
     副本实例先解析为父定义名（文档与技能白名单均按父定义读取）。
     """
+    reset_db_access_error()
     subagent_name = resolve_base_agent_id(tenant_id, subagent_name)
     tenant_doc = load_tenant_doc(tenant_id, subagent_name)
     if tenant_doc is not None:
@@ -404,6 +458,7 @@ def resolve_base_agent_id(tenant_id: str, subagent_name: str) -> str:
     """
     if not subagent_name or not tenant_id:
         return subagent_name
+    _ensure_db_pool()
     try:
         from src.db.tenant_agent_instance_db import TenantAgentInstanceDB
 
@@ -412,15 +467,22 @@ def resolve_base_agent_id(tenant_id: str, subagent_name: str) -> str:
         if row and base and row.get("agent_id") != base:
             return str(base)
     except Exception as e:
-        logger.debug(f"[tenant_api_doc] 解析副本实例父定义失败 tenant={tenant_id}, agent={subagent_name}: {e}")
+        _record_db_access_error(f"解析副本实例父定义失败 tenant={tenant_id}, agent={subagent_name}", e)
     return subagent_name
 
 
 def load_tenant_env_vars(tenant_id: str, subagent_name: str = "") -> Dict[str, str]:
-    """租户环境变量：子智能体精确 -> 租户任意智能体兜底（忽略空值）"""
+    """租户环境变量：仅按子智能体精确读取（忽略空值），无租户级兜底
+
+    2026-11-24 定版：环境变量按智能体隔离，不再用租户内其他智能体的配置
+    兜底——未配置即未配置（副本实例经 resolve_base_agent_id 继承父定义的
+    配置）。此前「租户任意智能体兜底」会把 A 智能体的凭证借给同租户所有
+    未配置的智能体，导致对话内容推到错误的外部系统。
+    """
     db_tid = db_tenant_id(tenant_id)
     base_name = resolve_base_agent_id(tenant_id, subagent_name) if subagent_name else ""
     env_vars: Dict[str, str] = {}
+    _ensure_db_pool()
     try:
         from src.db.subagent_env_var import SubagentEnvVarDB
 
@@ -428,42 +490,31 @@ def load_tenant_env_vars(tenant_id: str, subagent_name: str = "") -> Dict[str, s
             for var in SubagentEnvVarDB.get_vars(db_tid, base_name):
                 if var.get("var_name") and var.get("var_value"):
                     env_vars[var["var_name"]] = var["var_value"]
-        for var in SubagentEnvVarDB.get_all_vars_for_tenant(db_tid):
-            name = var.get("var_name")
-            if name and var.get("var_value") and name not in env_vars:
-                env_vars[name] = var["var_value"]
     except Exception as e:
-        logger.warning(f"[tenant_api_doc] 读取租户环境变量失败 tenant={tenant_id}: {e}")
+        _record_db_access_error(f"读取租户环境变量失败 tenant={tenant_id}", e)
     return env_vars
 
 
 def load_tenant_env_vars_map(tenant_id: str) -> Dict[str, Dict[str, str]]:
-    """一次查询租户全部环境变量，按子智能体分组（结果含 `*` 键为租户级兜底）
+    """一次查询租户全部环境变量，按子智能体分组（智能体隔离，无租户级兜底）
 
-    语义与 load_tenant_env_vars 一致：同一变量子智能体精确配置优先，缺失的用
-    租户任意智能体配置兜底。列表场景批量预取，避免逐智能体 N+1 查询。
+    语义与 load_tenant_env_vars 一致：每个智能体只用自己（或父定义）的配置，
+    不再合并租户级 `*` 兜底。列表场景批量预取，避免逐智能体 N+1 查询。
     """
     grouped: Dict[str, Dict[str, str]] = {}
-    tenant_wide: Dict[str, str] = {}
+    _ensure_db_pool()
     try:
         from src.db.subagent_env_var import SubagentEnvVarDB
 
         for var in SubagentEnvVarDB.get_all_vars_for_tenant(db_tenant_id(tenant_id)):
             name = var.get("var_name")
             value = var.get("var_value")
-            if not name or not value:
-                continue
             agent = var.get("subagent_name") or ""
-            if agent:
-                grouped.setdefault(agent, {})[name] = value
-            tenant_wide.setdefault(name, value)
+            if not name or not value or not agent:
+                continue
+            grouped.setdefault(agent, {})[name] = value
     except Exception as e:
-        logger.warning(f"[tenant_api_doc] 读取租户环境变量失败 tenant={tenant_id}: {e}")
-    for agent, exact in grouped.items():
-        merged = dict(tenant_wide)
-        merged.update(exact)
-        grouped[agent] = merged
-    grouped["*"] = tenant_wide
+        _record_db_access_error(f"读取租户环境变量失败 tenant={tenant_id}", e)
     return grouped
 
 
@@ -485,7 +536,8 @@ def render_doc_placeholders(
     if not doc_text or "${" not in doc_text:
         return doc_text
 
-    # 租户级环境变量（subagent_env_vars）：子智能体精确 -> 租户任意智能体兜底。
+    # 租户级环境变量（subagent_env_vars）：仅按子智能体（副本解析为父定义名）
+    # 精确读取，无租户级兜底（2026-11-24 按智能体隔离定版）。
     # recap 等后台任务无请求上下文（env_vars 不注入 os.environ），必须按 tenant 显式查库
     if env_vars is None:
         env_vars = load_tenant_env_vars(tenant_id, subagent_name)
@@ -532,6 +584,35 @@ def load_rendered_doc(
     if doc is None:
         return None
     return render_doc_placeholders(doc, tenant_id, subagent_name, env_vars=env_vars)
+
+
+def load_api_doc_with_status(
+    tenant_id: str,
+    subagent_name: str,
+) -> Dict[str, Any]:
+    """带状态的接口文档加载入口（技能脚本专用）
+
+    把「租户真没配置」与「配置读取失败（基础设施故障）」区分开：
+    - ok：文档加载且非凭证占位符渲染齐全
+    - db_unavailable：resolve 期间有 DB 访问失败且未能拿到文档——技能脚本
+      子进程 DB 池故障等回归应落到这里，而不是伪装成租户未配置
+      （2026-11-26 08e40836 回归教训）
+    - missing_env_vars：文档就绪但非凭证占位符（如 APP_ID）未渲染齐
+    - no_doc：租户未上传文档、技能白名单无匹配模板，且无 DB 故障
+
+    注意：文档已成功加载时即使有 DB 失败也返回 ok（白名单经内置 registry
+    兜底成功的合法路径），DB 失败仅在「没拿到文档」时才作为原因上报。
+    """
+    doc = load_rendered_doc(tenant_id, subagent_name)
+    unresolved = find_unresolved_placeholders(doc) if doc else []
+    if doc is not None and not unresolved:
+        return {"status": "ok", "content": doc}
+    db_error = get_db_access_error()
+    if db_error:
+        return {"status": "db_unavailable", "content": None, "error": db_error}
+    if doc is not None:
+        return {"status": "missing_env_vars", "content": None, "unresolved": unresolved}
+    return {"status": "no_doc", "content": None}
 
 
 def find_unresolved_placeholders(doc_text: str) -> List[str]:

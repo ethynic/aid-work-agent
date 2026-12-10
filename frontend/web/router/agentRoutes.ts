@@ -13,23 +13,28 @@ export const agentRoutes: RouteRecordRaw[] = [
       { path: '', name: 'tenant-chat', component: () => import('@/components/ChatContainer.vue') },
       { path: 'login', name: 'tenant-login', component: () => import('@/components/saas/TenantLogin.vue') },
       { path: 'reset-password', name: 'tenant-reset-password', component: () => import('@/components/saas/ResetPassword.vue') },
+      { path: 'change-password', name: 'tenant-change-password', component: () => import('@/components/saas/ChangePassword.vue') },
       { path: 'users', name: 'tenant-users', component: () => import('@/components/saas/TenantUserManager.vue') },
       { path: 'knowledge', name: 'tenant-knowledge', component: () => import('@/components/KnowledgeBase.vue') },
       { path: 'knowledge/tdoc-imports', name: 'tenant-knowledge-tdoc-imports', component: () => import('@/components/knowledge/TencentDocsImport.vue') },
+      { path: 'knowledge/lxkb-imports', name: 'tenant-knowledge-lxkb-imports', component: () => import('@/components/knowledge/LexiangImport.vue') },
       { path: 'connections', name: 'tenant-connections', component: () => import('@/components/connections/ConnectionCenter.vue') },
       { path: 'connections/xiaohongshu', name: 'tenant-xiaohongshu', component: () => import('@/components/connections/XiaohongshuConnector.vue') },
       { path: 'connections/external-systems', name: 'tenant-external-systems', component: () => import('@/components/connections/ExternalSystems.vue') },
+      { path: 'connections/email', name: 'tenant-connect-mailbox', component: () => import('@/components/connections/ConnectMailbox.vue') },
       { path: 'channels', name: 'tenant-channels', component: () => import('@/components/saas/ChannelConfig.vue') },
       { path: 'wechat-mp', name: 'tenant-wechat-mp', component: () => import('@/components/saas/WechatMpContent.vue') },
       { path: 'hongtao-shop', name: 'tenant-hongtao-shop', component: () => import('@/components/saas/HongtaoShopSync.vue') },
-      { path: 'lyjy-employment', name: 'tenant-lyjy-employment', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'lyjy-employment', title: '就业数据同步', hasScope: true } },
-      { path: 'sccy-policy', name: 'tenant-sccy-policy', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'sccy-policy', title: '创业政策同步', hasScope: false } },
+      // 页面标题经 titleKey 由组件随 locale 取词（B12-2：路由配置层不存展示中文）
+      { path: 'lyjy-employment', name: 'tenant-lyjy-employment', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'lyjy-employment', titleKey: 'saasMisc.sync.lyjyEmploymentTitle', hasScope: true } },
+      { path: 'sccy-policy', name: 'tenant-sccy-policy', component: () => import('@/components/saas/EmploymentPolicySync.vue'), props: { modulePath: 'sccy-policy', titleKey: 'saasMisc.sync.sccyPolicyTitle', hasScope: false } },
       { path: 'settings', name: 'tenant-settings', component: () => import('@/components/saas/TenantSettings.vue') },
       { path: 'notification-rules', name: 'tenant-notification-rules', component: () => import('@/components/saas/NotificationRules.vue') },
       { path: 'local-tools', name: 'tenant-local-tools', component: () => import('@/components/saas/LocalToolDevices.vue') },
       { path: 'daily-report', name: 'tenant-daily-report', component: () => import('@/components/reports/PersonalDailyReport.vue') },
       // 企业微信Agent 工作区（三入口合并，Tab 切换；旧路径重定向保住收藏与按名跳转）
       { path: 'wecom-agent/:tab(conversations|daily|proxy|scheduled)?', name: 'tenant-wecom-agent', component: () => import('@/components/wecomConversation/WecomAgentHub.vue') },
+      { path: 'weixin-agent', name: 'tenant-weixin-agent', component: () => import('@/components/weixinConversation/WeixinAgent.vue') },
       { path: 'wecom-conversations', name: 'tenant-wecom-conversations', redirect: to => ({ name: 'tenant-wecom-agent', params: { tenant_id: to.params.tenant_id, tab: 'conversations' }, query: to.query }) },
       { path: 'wecom-conversations/daily', name: 'tenant-wecom-daily', redirect: to => ({ name: 'tenant-wecom-agent', params: { tenant_id: to.params.tenant_id, tab: 'daily' } }) },
       { path: 'wecom-conversations/proxy', name: 'tenant-wecom-proxy', redirect: to => ({ name: 'tenant-wecom-agent', params: { tenant_id: to.params.tenant_id, tab: 'proxy' } }) },
@@ -131,6 +136,15 @@ export const agentRoutes: RouteRecordRaw[] = [
           { path: 'contacts', name: '联系人', component: () => import('@/components/aiLeadGen/ContactList.vue') },
           { path: 'emails', name: '邮件记录', component: () => import('@/components/aiLeadGen/EmailList.vue') },
           { path: 'replies', name: '回复记录', component: () => import('@/components/aiLeadGen/ReplyList.vue') },
+        ]
+      },
+      {
+        // AI寻客业务数据页面（只读列表；page_metadata 状态 planned，验收后 published）
+        path: 'ai-lead-scout',
+        name: 'tenant-ai-lead-scout',
+        component: () => import('@/components/BaseBusinessLayout.vue'),
+        children: [
+          { path: 'contacts', name: '寻客记录', component: () => import('@/components/aiLeadScout/ScoutContactList.vue') },
         ]
       },
     ]

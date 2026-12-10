@@ -7,6 +7,7 @@
  * - 点击卡片触发路由跳转
  * - 空状态：返回空数组时渲染「暂无可用的数字员工」提示
  * - 加载态：加载中显示 spinner
+ * - 工作台入口：企业微信Agent / 微信Agent 两张卡片排在数字员工之后，点击跳各自的落地页
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -25,11 +26,13 @@ vi.mock('@/api/subagent', () => ({
 const tenantIsLoggedIn = ref(false)
 const tenantAdmin = ref<TenantAdmin | null>(null)
 const tenantLogout = vi.fn()
+const hiddenMenus = ref<Set<string>>(new Set())
 vi.mock('@/composables/useTenantAuth', () => ({
   useTenantAuth: () => ({
     admin: tenantAdmin,
     isLoggedIn: tenantIsLoggedIn,
     logout: tenantLogout,
+    hiddenMenus,
   }),
 }))
 
@@ -77,6 +80,7 @@ describe('MyDigitalEmployees', () => {
     listSubagentsMock.mockReset()
     tenantIsLoggedIn.value = false
     tenantAdmin.value = null
+    hiddenMenus.value = new Set()
     routePath.value = '/'
     routeParams.value = {}
   })
@@ -102,7 +106,7 @@ describe('MyDigitalEmployees', () => {
     await flushPromises()
 
     // 应只渲染 2 张卡片（main 被过滤）
-    const cards = wrapper.findAll('.group')
+    const cards = wrapper.findAll('[data-testid="agent-card"]')
     expect(cards.length).toBe(2)
     // 不应出现 main 的内容
     expect(wrapper.text()).not.toContain('CEO 智能体')
@@ -127,7 +131,7 @@ describe('MyDigitalEmployees', () => {
 
     await flushPromises()
 
-    const descEl = wrapper.find('.group p.text-sm')
+    const descEl = wrapper.find('[data-testid="agent-card"] p.text-sm')
     expect(descEl.exists()).toBe(true)
     const text = descEl.text()
     // 截断后应为前 30 字 + "..."
@@ -153,7 +157,7 @@ describe('MyDigitalEmployees', () => {
 
     await flushPromises()
 
-    const card = wrapper.find('.group')
+    const card = wrapper.find('[data-testid="agent-card"]')
     expect(card.exists()).toBe(true)
     await card.trigger('click')
 
@@ -177,7 +181,7 @@ describe('MyDigitalEmployees', () => {
 
     await flushPromises()
 
-    const btn = wrapper.find('.group button')
+    const btn = wrapper.find('[data-testid="agent-card"] button')
     expect(btn.exists()).toBe(true)
     await btn.trigger('click')
 
@@ -201,8 +205,9 @@ describe('MyDigitalEmployees', () => {
 
     expect(wrapper.text()).toContain('暂无可用的数字员工')
     expect(wrapper.text()).toContain('请联系管理员开通权限')
-    // 不应有卡片
-    expect(wrapper.findAll('.group').length).toBe(0)
+    // 不应有卡片；无可用数字员工时保持原空状态，工作台入口也不渲染
+    expect(wrapper.findAll('[data-testid="agent-card"]').length).toBe(0)
+    expect(wrapper.findAll('[data-testid="workspace-card"]').length).toBe(0)
   })
 
   it('加载态：listSubagents 未 resolve 时显示加载动画', async () => {
@@ -220,7 +225,7 @@ describe('MyDigitalEmployees', () => {
     // 加载动画存在
     expect(wrapper.find('.animate-spin').exists()).toBe(true)
     // 卡片网格不应渲染
-    expect(wrapper.findAll('.group').length).toBe(0)
+    expect(wrapper.findAll('[data-testid="agent-card"]').length).toBe(0)
   })
 
   it('列表加载失败时降级为空状态（不抛异常）', async () => {
@@ -234,9 +239,12 @@ describe('MyDigitalEmployees', () => {
 
     await flushPromises()
 
-    // 失败后应进入空状态（agents 为 []，loading=false）
-    expect(wrapper.text()).toContain('暂无可用的数字员工')
-    expect(wrapper.findAll('.group').length).toBe(0)
+    // 失败后不抛异常：agents 为 []、loading=false，但展示错误文案而非静默空列表
+    // （组件设计：接口拒绝/异常时 loadError 有值，空状态标题切换为错误信息）
+    expect(wrapper.text()).toContain('网络错误')
+    expect(wrapper.text()).toContain('请刷新重试或重新登录')
+    expect(wrapper.text()).not.toContain('暂无可用的数字员工')
+    expect(wrapper.findAll('[data-testid="agent-card"]').length).toBe(0)
   })
 
   it('普通用户：不渲染「定制提示词」和「API配置」按钮', async () => {
@@ -275,7 +283,7 @@ describe('MyDigitalEmployees', () => {
     await flushPromises()
 
     // 双按钮 + 页面级 API配置 入口
-    const buttons = wrapper.findAll('.group button')
+    const buttons = wrapper.findAll('[data-testid="agent-card"] button')
     expect(buttons.length).toBe(2)
     expect(wrapper.text()).toContain('API配置')
 
@@ -351,5 +359,100 @@ describe('MyDigitalEmployees', () => {
     // 不应出现 a1/a2 的 name 字段
     expect(text).not.toContain('name-a')
     expect(text).not.toContain('name-b')
+  })
+})
+
+describe('MyDigitalEmployees 工作台入口（企业微信Agent / 微信Agent）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    listSubagentsMock.mockReset()
+    tenantIsLoggedIn.value = false
+    tenantAdmin.value = null
+    hiddenMenus.value = new Set()
+    routePath.value = '/'
+    routeParams.value = {}
+    listSubagentsMock.mockResolvedValue({
+      success: true,
+      data: [{ agent_id: 'agent-1', name: '智能体A', description: 'desc' }],
+    })
+  })
+
+  function mountPage() {
+    return mount(MyDigitalEmployees, {
+      global: { provide: { toggleSidebar: () => {} } },
+    })
+  }
+
+  it('两张工作台卡片渲染在数字员工之后，名称沿用侧边栏文案', async () => {
+    listSubagentsMock.mockResolvedValue({
+      success: true,
+      data: [
+        { agent_id: 'agent-1', name: '智能体A', description: 'desc' },
+        { agent_id: 'agent-2', name: '智能体B', description: 'desc' },
+      ],
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid]').map(el => el.attributes('data-testid'))).toEqual([
+      'agent-card',
+      'agent-card',
+      'workspace-card',
+      'workspace-card',
+    ])
+    const cards = wrapper.findAll('[data-testid="workspace-card"]')
+    expect(cards[0].text()).toContain('企业微信Agent')
+    expect(cards[1].text()).toContain('微信 Agent')
+  })
+
+  it('点击卡片或「进入」跳转到各自的命名路由，不进聊天框', async () => {
+    routePath.value = '/t/t1/my-agents'
+    routeParams.value = { tenant_id: 't1' }
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="workspace-card"]')
+    await cards[0].trigger('click')
+    await cards[1].trigger('click')
+    // 按钮自身 @click.stop：只触发一次跳转，不与卡片点击重复
+    await cards[1].find('button').trigger('click')
+
+    expect(routerPush.mock.calls).toEqual([
+      [{ name: 'tenant-wecom-agent', params: { tenant_id: 't1' } }],
+      [{ name: 'tenant-weixin-agent', params: { tenant_id: 't1' } }],
+      [{ name: 'tenant-weixin-agent', params: { tenant_id: 't1' } }],
+    ])
+  })
+
+  it('管理员视角下卡片也只有「进入」一个按钮，没有「定制」「删除」', async () => {
+    tenantAdmin.value = { user_id: 'u1', phone: '', username: 'admin', role: 'tenant_admin' }
+    routePath.value = '/t/t1/my-agents'
+    routeParams.value = { tenant_id: 't1' }
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // 同页的数字员工卡片对管理员是「立即使用 + 定制」双按钮，工作台卡片不受影响
+    expect(wrapper.findAll('[data-testid="agent-card"] button').length).toBe(2)
+
+    const card = wrapper.find('[data-testid="workspace-card"]')
+    const buttons = card.findAll('button')
+    expect(buttons.length).toBe(1)
+    expect(buttons[0].text()).toBe('进入')
+    expect(card.text()).not.toContain('定制')
+    expect(card.text()).not.toContain('删除')
+  })
+
+  it('侧边栏隐藏了对应菜单时，不显示该工作台入口', async () => {
+    hiddenMenus.value = new Set(['wecom_agent'])
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="workspace-card"]')
+    expect(cards.length).toBe(1)
+    expect(cards[0].text()).toContain('微信 Agent')
   })
 })

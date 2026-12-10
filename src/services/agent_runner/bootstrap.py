@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 
 
 def create_app():
+    from src.application_local_tools import configure_local_tool_products
     from src.config.settings import settings
     if settings.agent_runner.enabled:
         if not settings.agent_runner.peers or not settings.agent_runner.web_service_token:
             raise RuntimeError("AGENT_RUNNER_SERVICE_AUTH_REQUIRED")
     from .api import create_app as build_app
+    configure_local_tool_products()
     app = build_app()
 
     @asynccontextmanager

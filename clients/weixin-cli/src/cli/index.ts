@@ -30,10 +30,12 @@ const USAGE = `aid-weixin — 微信操作 CLI / MCP Provider（M2）
                             微信全局搜索好友/群（只读，返回带 target_ref 的结果列表）
   send --domain chat --target-ref <ref> --text <文本>
                             向目标发送 1 条文本消息（写动作，发送后校验，失败不自动重试）
-  add --domain friend --identifier <手机号或微信号> [--verify-message <验证语>] [--json]
+  add --domain friend --identifier <手机号或微信号> [--verify-message <验证语> | --search-only] [--json]
                             提交一条微信好友申请，视觉定位使用服务端计费代理
   read --domain chat-history --target-name <当前会话全名> [--since-days N] [--max-pages N]
                             在本机读取已打开会话的聊天记录
+  read --domain group-history --target-name <当前群聊全名> [--since-days N] [--max-pages N] [--json]
+                            核实已打开的会话为群聊后，在本机读取聊天记录
   read --domain chat-latest --target-name <当前会话全名> [--json]
                             同步本机加密副本，默认以 JSON 返回有序新增消息
   read --domain unread [--name <名>]

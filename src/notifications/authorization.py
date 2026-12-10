@@ -18,7 +18,7 @@ def assert_subject_in_tx(cursor, subject):
     return user
 
 
-def resource_in_tx(cursor, message):
+def resource_in_tx(cursor, message, *, require_current_wait=False):
     subject = Subject(message['recipient_user_id'], message['tenant_id'])
     if subject.scope_key != message['scope_key']:
         raise NotificationError('NOTIFICATION_FORBIDDEN', 403)
@@ -39,6 +39,13 @@ def resource_in_tx(cursor, message):
         if not row:
             raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
         return {**dict(row), 'type': ref['type']}
+    if ref['type'] == 'weixin_summary_batch':
+        cursor.execute('''SELECT id FROM bs_weixin_agent_batches
+                          WHERE id=%s AND tenant_id=%s AND user_id=%s''',
+                       (ref['id'], subject.tenant_id, subject.user_id))
+        if not cursor.fetchone():
+            raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
+        return {'type': ref['type'], 'batch_id': ref['id'], 'tenant_id': subject.tenant_id}
     if ref['type'] == 'scheduled_task':
         # 定时任务暂停通知（Phase 3，设计 §8.2）：任务行存在且归属接收人即可
         # 解析（通知到达时任务必然 paused，用户恢复后点击历史通知不应 404，
@@ -51,12 +58,9 @@ def resource_in_tx(cursor, message):
             raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
         return {**dict(row), 'type': ref['type'], 'tenant_id': subject.tenant_id}
     if ref['type'] == 'runner_waiting':
-        # 提问等待通知（Phase 2，设计 §5.6/§7.1）：runner 仍处于 waiting 且
-        # 归属/入口一致；点击解析后前端带 _load_session 回到会话即可见待答卡片。
-        # scheduled 来源（Phase 3 复核：非提问类等待 needs_action）同为 web
-        # 会话、属主即接收人——system/scheduler actor 不参与归属判定，
-        # 以 runner.user_id 与会话归属为准（租户/用户/会话三方核对）。
-        status_clause = "r.status = 'waiting'"
+        # 历史聊天追问仍指向原会话，只有外发投递与定时任务等待需要当前等待态。
+        historical_question = not require_current_wait and message.get('event_type') == 'task.waiting_input'
+        status_clause = "(r.status = 'waiting' OR r.source = 'chat')" if historical_question else "r.status = 'waiting'"
         actor_clause = "(r.actor_kind='user' AND r.actor_id=%(user)s AND r.source='chat' " \
                        "OR (r.source='scheduled' AND r.user_id=%(user)s))"
     elif ref['type'] == 'runner_result':
@@ -70,16 +74,30 @@ def resource_in_tx(cursor, message):
     # scheduled_task_id（Phase 5 二轮评审第 8 项）：scheduled 来源的 runner 资源
     # 透出所属任务行 id（scheduled_tasks.session_id UNIQUE，子查询至多一行），
     # 通知入口据此直接路由任务视图，不再经任务列表匹配。任务已删除时为 NULL。
-    cursor.execute(f'''SELECT r.runner_id,r.session_id,r.profile_id,s.subagent_id,s.instance_id,s.title,
+    check_wait = (require_current_wait and ref['type'] == 'runner_waiting'
+                  and message.get('event_type') == 'task.waiting_input')
+    wait_snapshot = 'r.public_snapshot,' if check_wait else ''
+    # A reply already accepted by the API can be queued while the runner still
+    # reports waiting. Its notification is no longer actionable.
+    wait_unanswered = 'AND r.resume_control_id IS NULL' if check_wait else ''
+    cursor.execute(f'''SELECT r.runner_id,r.session_id,r.profile_id,s.subagent_id,s.instance_id,s.title,{wait_snapshot}
         (SELECT t.task_id FROM scheduled_tasks t WHERE t.session_id=r.session_id) AS scheduled_task_id
         FROM agent_runners r JOIN chat_sessions s ON s.session_id=r.session_id
         WHERE r.runner_id=%(runner)s AND r.scope_key=%(scope)s
         AND r.tenant_id IS NOT DISTINCT FROM %(tenant)s
         AND r.user_id=%(user)s AND r.session_kind='web' AND {status_clause}
-        AND {actor_clause}
+        AND {actor_clause} {wait_unanswered}
         AND s.user_id=%(user)s AND s.tenant_id IS NOT DISTINCT FROM %(tenant)s''',
         params)
     resource = cursor.fetchone()
     if not resource:
         raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
-    return {**dict(resource), 'tenant_id':subject.tenant_id}
+    resource = dict(resource)
+    if check_wait:
+        from .producer import _clarification_leaf
+
+        leaf = _clarification_leaf((resource.pop('public_snapshot') or {}).get('waiting'))
+        wait_id = (leaf['form'].get('wait_id') or leaf.get('wait_id')) if leaf else None
+        if not wait_id or message['event_key'] != f'waiting:{resource["runner_id"]}:{wait_id}':
+            raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
+    return {**resource, 'tenant_id':subject.tenant_id}

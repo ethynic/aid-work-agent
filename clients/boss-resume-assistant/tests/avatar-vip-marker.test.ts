@@ -99,6 +99,22 @@ test('iframe滚动后按可见位置重测，不沿用旧会员证据', () => {
   assert.equal(inspectMembership(snap).status, 'vip')
 })
 
+test('会员未知时证据带徽标核对分项计数，便于从探查回执定位漏判', () => {
+  const moved = fixture()
+  moved.documents[1]!.layout.bounds[5]![1]! += 100
+  assert.match(inspectMembership(moved).evidence[0]!, /通过0.*位置不符1/)
+  const otherAsset = fixture()
+  otherAsset.strings = otherAsset.strings.map((s) => s === ASSET ? 'https://fixture.invalid/vip-ad.png' : s)
+  assert.match(inspectMembership(otherAsset).evidence[0]!, /非确认图标1/)
+  const hidden = fixture()
+  hidden.strings.push('hidden')
+  hidden.documents[1]!.layout.styles![5]![5] = hidden.strings.length - 1
+  assert.match(inspectMembership(hidden).evidence[0]!, /不可见1/)
+  const wrongStructure = fixture()
+  ;(wrongStructure.documents[1]!.nodes.attributes as number[][])[2] = []
+  assert.match(inspectMembership(wrongStructure).evidence[0]!, /结构不符1/)
+})
+
 test('徽标越出父标签但被overflow裁剪时不可作为会员证据', () => {
   for (const overflow of ['hidden', 'clip', 'auto', 'scroll']) {
     const snap = fixture()
@@ -119,4 +135,5 @@ test('头像本身被主页面祖先裁剪时，不使用下方徽标授予确�
   root.layout.nodeIndex.push(node); root.layout.bounds.push([0, 0, 10, 10])
   root.layout.styles!.push([snap.strings.length - 1])
   assert.equal(inspectMembership(snap).status, 'unknown')
+  assert.match(inspectMembership(snap).evidence[0]!, /头像不在可视区或被裁剪，未核对下方会员徽标/)
 })

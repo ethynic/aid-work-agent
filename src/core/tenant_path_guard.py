@@ -194,9 +194,14 @@ def is_source_storage_reference(text: str) -> bool:
 # `src` 后紧跟 = / , / ) 的形态不命中——python -c / shell 里 src 作为
 # 变量名或函数实参（src='/tmp/x'、shutil.copy(src, dst)、copy(src=...)），
 # 真实误拦案例 2026-10-28（tr_runner_d458a80a…，pptx-vi-gen 会话
-# python -c shutil 拷贝被拦）；路径引用形态（空格/引号/= 后跟 src、
-# cd src、src/ 带斜杠）仍全部命中，赋值值指向源码目录（src=src/core）
-# 由 = 后那个 src 命中，不漏拦。
+# python -c shutil 拷贝被拦）。
+# 赋值右侧裸变量形态（前文 rstrip 后以 = 结尾）不命中——heredoc 生成的
+# Python 代码里 `sources[key] = src`（变量 src 作赋值值、行尾换行），
+# 真实误拦案例 2026-12-01（tr_runner_9e08e018…，doc-layout-clone 会话
+# 烧 42.96 积分后任务失败）。但后随 / 的形态（src=src/core、= src/xxx）
+# 仍命中——赋值值指向源码目录属探测行为，不漏拦。
+# shell 探测形态（cd src、ls src、grep src、"src"）均不属豁免形态，
+# 路径引用形态（空格/引号后跟 src、src/ 带斜杠）仍全部命中。
 _PLATFORM_SRC_RE = re.compile(r"(?<![A-Za-z0-9_-])src(?![A-Za-z0-9_])")
 
 
@@ -222,6 +227,12 @@ def check_text_for_platform_source_paths(text: str) -> Tuple[bool, Optional[str]
             # shell 探测形态（cd src、ls src、src/tools、/app/src）均不属
             # 这三类后继字符，不漏拦；赋值值指向源码目录（src=src/core）
             # 由 = 后的 src 独立命中。
+            continue
+        if text[:match.start()].rstrip().endswith("=") and rest[:1] != "/":
+            # 赋值右侧裸变量形态：x = src、sources[key] = src\n（变量 src
+            # 作赋值值，行尾换行后随字符是 \n 不属上面三类）。真实误拦案例
+            # 2026-12-01（tr_runner_9e08e018…，doc-layout-clone 会话）。
+            # 后随 / 不豁免——= src/xxx 与 src=src/core 一样是源码目录引用。
             continue
         return True, text[max(0, match.start() - 20):match.end() + 40].strip()
     return False, None

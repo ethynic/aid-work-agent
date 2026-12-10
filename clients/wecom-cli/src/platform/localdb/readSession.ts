@@ -68,7 +68,7 @@ export async function readLocaldbSession(
   const prepared = await prepareDecryptedDbs(
     { message: paths.message, user: paths.user, session: paths.session },
     {
-      ctx, current, version: admission.version, expected: admission.expected, algorithm: admission.algorithm,
+      ctx, current, ...admission,
       state, getState, putState, workPrefix: 'read-session',
       tolerateSessionFailure: args.target?.type === 'contact', deps,
     },

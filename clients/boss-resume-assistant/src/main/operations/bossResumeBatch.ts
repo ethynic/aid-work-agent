@@ -17,6 +17,7 @@ import { operationRecoveryFacts, operationRecoveryFailure } from './pageOperatio
  */
 import fsp from 'node:fs/promises'
 import { ResumeBatchReader, type ResumeBatchCheckpoint, type BatchResumeResult } from '../boss/ResumeBatchReader.js'
+import { validateAgeRangeFilter, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
 import { mapExecutorError } from './errorMapping.js'
 import { membershipAccountKey } from '../boss/MembershipInspector.js'
 import { JobSwitcher, FILTER_BUTTON_PATTERN } from '../boss/JobSwitcher.js'
@@ -38,6 +39,8 @@ export interface BossResumeBatchArgs {
   save_dir?: string
   exclude_names?: string[]
   expected_job_name?: string
+  /** 年龄条件（职位要求或用户条件含年龄时必须传，没有年龄条件时不传）：点击候选人卡片进入详情前先按列表卡片年龄匹配，不符合则跳过不点击 */
+  age?: AgeRangeFilter
 }
 
 /** operation 层 limit 上限；MCP schema 用 maximum=3 收紧（每份约 30 秒滚动截图，设计 §14 同 greet） */
@@ -45,7 +48,7 @@ const LIMIT_MAX = 10
 
 /** Capability result: arguments can be passed to the next operation, with limit chosen by the caller. */
 export function buildResumeContinuation(
-  processedNames: string[], excludedNames: string[], jobName: string | null, stopReason: string,
+  processedNames: string[], excludedNames: string[], jobName: string | null, stopReason: string, age?: AgeRangeFilter,
 ) {
   const names = [...new Set([...excludedNames, ...processedNames].map((name) => name.trim()).filter(Boolean))]
   const reason = ['no_matching_candidates', 'recommendations_boundary'].includes(stopReason) ? stopReason
@@ -54,7 +57,7 @@ export function buildResumeContinuation(
   return {
     available, reason,
     tool: available ? 'boss_resume_next' : null,
-    arguments: available ? { exclude_names: names, expected_job_name: jobName } : null,
+    arguments: available ? { exclude_names: names, expected_job_name: jobName, ...(age ? { age } : {}) } : null,
     processed_count: names.length,
     deduplication: 'candidate_name',
     filters_verified: false,
@@ -102,6 +105,10 @@ export function createBossResumeBatchOperation(
           }
           if (args?.save_dir !== undefined && !saveDir) {
             return 'save_dir（拼接图保存目录）不能为空'
+          }
+          if (args?.age !== undefined) {
+            const ageErr = validateAgeRangeFilter(args.age)
+            if (ageErr) return ageErr
           }
           if (continuation && (!Array.isArray(args.exclude_names) || !args.exclude_names.length
             || args.exclude_names.length >= 1000 || args.exclude_names.some((n) => typeof n !== 'string' || !n.trim() || n.length > 30)
@@ -174,7 +181,7 @@ export function createBossResumeBatchOperation(
               },
             })
             const result = await reader.readBatch({ limit, saveDir: saveDir || undefined,
-              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation })
+              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation, age: args.age })
             const failures = result.failures.map(({ execution, itemRef, ...failure }) => ({
               ...failure,
               ...(execution ? { operation_recovery: {
@@ -202,6 +209,8 @@ export function createBossResumeBatchOperation(
               message = '当前筛选条件没有符合的牛人，已停止读取；下方为推荐内容，未读取或打开推荐卡片'
             } else if (result.stop_reason === 'recommendations_boundary') {
               message = `已读取 ${result.resumes.length} 份筛选结果简历，到达推荐内容边界，已停止继续读取`
+            } else if (result.resumes.length === 0 && result.failures.length === 0 && result.skipped_by_age) {
+              message = `完成：可见候选人均不符合年龄条件（跳过 ${result.skipped_by_age} 人），未读取简历`
             } else if (result.resumes.length === 0 && result.failures.length > 0) {
               const first = result.failures[0]!
               message = `完成：未能读取任何简历（尝试 ${result.attempted} 张卡片全部失败，第一个失败：${first.name ?? '未知姓名'}—${first.error}）`
@@ -218,6 +227,10 @@ export function createBossResumeBatchOperation(
               const namesSuspect = seamSuspect.map((r) => r.name).join('、')
               message += `；⚠️ ${seamSuspect.length} 份存在可疑拼接接缝（${namesSuspect}）：拼接图内容可能有重复/缺失，请人工核对拼接图`
             }
+            // 「可见候选人均不符合年龄条件」分支已含跳过数，不重复追加
+            if (result.skipped_by_age && !(result.resumes.length === 0 && result.failures.length === 0)) {
+              message += `；点击前按年龄过滤跳过 ${result.skipped_by_age} 人`
+            }
             return {
               message,
               data: {
@@ -226,9 +239,11 @@ export function createBossResumeBatchOperation(
                 failures,
                 attempted: result.attempted,
                 processed_names: result.processed_names,
+                ...(result.skipped_by_age ? { skipped_by_age: result.skipped_by_age } : {}),
+                ...(args.age ? { age: args.age } : {}),
                 stop_reason: result.stop_reason,
                 job_name: jobName,
-                continuation: buildResumeContinuation(result.processed_names, args.exclude_names ?? [], jobName, result.stop_reason),
+                continuation: buildResumeContinuation(result.processed_names, args.exclude_names ?? [], jobName, result.stop_reason, args.age),
               },
               effect: 'none',
               ...(result.failures.length || result.recovery ? { receipt: {

@@ -18,11 +18,13 @@ from src.services.data_analysis.access_scope import (
     ALLOWED_AGENT_IDS_FIELD,
     normalize_agent_scope_ids,
     read_stored_agent_scope,
+    valid_data_table_condition,
 )
 from src.services.data_analysis.constants import (
     DATA_ANALYSIS_METADATA_SOURCE_TYPE,
     DATA_SOURCE_CATEGORY_DISPLAY_NAME,
 )
+from src.services.data_analysis.database_source import DATABASE_CONNECTOR_ID_SQL, read_database_source
 
 
 def _ensure_data_source_category(cursor, tenant_id: Optional[str]) -> None:
@@ -93,8 +95,8 @@ async def save_schema_to_knowledge(
     description: str,
     columns: List[Dict[str, Any]],
     source_info: str = "",
-    connector_id: Optional[int] = None,
-    source: Optional[str] = None,
+    connector_id: Optional[str] = None,
+    source: Optional[dict] = None,
     allowed_agent_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
@@ -171,24 +173,23 @@ async def save_schema_to_knowledge(
             _ensure_data_source_category(cursor, tenant_id)
             conn.commit()
 
-            # 去重：检查是否已存在同名同源 schema。
-            # 不再限定 source_type：表文档被用户移动到其他栏目后 source_type 被覆盖，
-            # 按标题前缀 + table_name/source_info 判重，避免重复注册（2026-09-20 设计 §4.4）
-            # 注意：documents.metadata 字段类型为 TEXT（存 JSON 字符串），
-            # 需要显式转换为 jsonb 才能使用 ->> 操作符
-            cursor.execute(
-                """
-                SELECT id,
-                       metadata::jsonb->'allowed_agent_ids' AS allowed_agent_ids
-                FROM documents
-                WHERE tenant_id IS NOT DISTINCT FROM %s
-                    AND title = %s
-                    AND metadata::jsonb->>'table_name' = %s
-                    AND metadata::jsonb->>'source_info' = %s
-                """,
-                (tenant_id, f"[数据表] {table_name}", table_name, source_info),
-            )
-            existing = cursor.fetchone()
+            if source and source.get("type") == "database":
+                existing = _find_database_schema(cursor, tenant_id, source, source_info)
+            else:
+                # Excel 沿用同名同源判重，并兼容用户移动过栏目后的表文档。
+                cursor.execute(
+                    """
+                    SELECT id,
+                           metadata::jsonb->'allowed_agent_ids' AS allowed_agent_ids
+                    FROM documents
+                    WHERE tenant_id IS NOT DISTINCT FROM %s
+                        AND title = %s
+                        AND metadata::jsonb->>'table_name' = %s
+                        AND metadata::jsonb->>'source_info' = %s
+                    """,
+                    (tenant_id, f"[数据表] {table_name}", table_name, source_info),
+                )
+                existing = cursor.fetchone()
             if existing:
                 # 重复注册保留已有名单，不借重新上传覆盖/恢复共享；
                 # 异常配置按未配置展示为空名单（原始值仍在 metadata，待管理员修复）
@@ -201,6 +202,7 @@ async def save_schema_to_knowledge(
                 _status, effective_ids = read_stored_agent_scope(
                     {ALLOWED_AGENT_IDS_FIELD: stored_raw}
                 )
+                conn.commit()
                 return {
                     "success": True,
                     "doc_id": existing["id"],
@@ -260,3 +262,40 @@ async def save_schema_to_knowledge(
     except Exception as e:
         logger.opt(exception=True).error(f"保存 schema 到知识库失败: {e}")
         return {"success": False, "error": str(e)}
+
+
+def _find_database_schema(cursor, tenant_id: str, source: dict, source_info: str) -> dict | None:
+    """以连接器和原表判重，串行化注册与删除。"""
+    connector_id = source["connector_id"]
+    cursor.execute(
+        "SELECT id FROM data_connectors WHERE id = %s AND tenant_id = %s FOR UPDATE",
+        (connector_id, tenant_id),
+    )
+    if not cursor.fetchone():
+        raise ValueError("连接器不存在或无权限，请重新选择")
+
+    valid_sql, params = valid_data_table_condition(tenant_id)
+    cursor.execute(
+        f"""
+        SELECT id, metadata::jsonb AS metadata FROM documents
+        WHERE {valid_sql} AND ({DATABASE_CONNECTOR_ID_SQL}) = %s
+        ORDER BY id FOR UPDATE
+        """,
+        (*params, connector_id),
+    )
+    for row in cursor.fetchall():
+        metadata = row["metadata"]
+        stored_source = read_database_source(metadata)
+        original_name = stored_source["db_table_name"]
+        if original_name:
+            matches = original_name == source["db_table_name"]
+        else:
+            matches = stored_source["legacy_source_info"] == source_info
+        if matches:
+            if metadata.get("source") != source:
+                cursor.execute(
+                    "UPDATE documents SET metadata = jsonb_set(metadata::jsonb, '{source}', %s::jsonb)::text WHERE id = %s",
+                    (json.dumps(source, ensure_ascii=False), row["id"]),
+                )
+            return {"id": row["id"], "allowed_agent_ids": metadata.get(ALLOWED_AGENT_IDS_FIELD)}
+    return None

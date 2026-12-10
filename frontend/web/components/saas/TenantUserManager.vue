@@ -1,7 +1,7 @@
 <template>
   <div class="page-container bg-canvas" v-bind="$attrs">
     <AppHeader
-      title="用户管理"
+      :title="$t('saasChannel.tenantUserManager.title')"
       :is-logged-in="effectiveIsLoggedIn"
       :user="effectiveUser"
       @toggle-sidebar="handleToggleSidebar"
@@ -11,17 +11,17 @@
     <div class="page-content p-6">
       <div class="page-toolbar">
           <div class="page-toolbar-left">
-            <BaseInput v-model="searchKeyword" placeholder="搜索用户名/手机号" size="sm" class="w-80" @keyup.enter="handleSearchWrapper(searchKeyword)" />
-            <BaseButton size="sm" @click="handleSearchWrapper(searchKeyword)">搜索</BaseButton>
+            <BaseInput v-model="searchKeyword" :placeholder="$t('saasChannel.tenantUserManager.toolbar.searchPlaceholder')" size="sm" class="w-80" @keyup.enter="handleSearchWrapper(searchKeyword)" />
+            <BaseButton size="sm" @click="handleSearchWrapper(searchKeyword)">{{ $t('common.button.search') }}</BaseButton>
           </div>
           <div class="page-toolbar-right">
-            <BaseButton :disabled="selectedArr.length === 0" intent="danger" @click="handleBatchDelete">批量删除 ({{ selectedArr.length }})</BaseButton>
-            <BaseButton intent="secondary" @click="showImport = true">CSV 导入</BaseButton>
-            <BaseButton @click="openAddUser">添加用户</BaseButton>
+            <BaseButton :disabled="batchDeletingUsers || selectedArr.length === 0" intent="danger" @click="handleBatchDelete">{{ $t('common.button.batchDelete') }} ({{ selectedArr.length }})</BaseButton>
+            <BaseButton intent="secondary" @click="showImport = true">{{ $t('saasChannel.tenantUserManager.toolbar.csvImport') }}</BaseButton>
+            <BaseButton @click="openAddUser">{{ $t('saasChannel.tenantUserManager.toolbar.addUser') }}</BaseButton>
           </div>
         </div>
 
-        <div v-if="loading" class="text-center py-12 text-muted">加载中...</div>
+        <div v-if="loading" class="text-center py-12 text-muted">{{ $t('common.state.loading') }}</div>
 
         <template v-else-if="filteredUsers.length > 0">
           <div class="table-scroll-wrapper">
@@ -49,7 +49,7 @@
               <template #role="{ row }">
                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium"
                   :class="row.role === 'platform_admin' || row.role === 'tenant_admin' ? 'bg-primary-100 text-primary-700' : 'bg-gray-100 text-gray-700'">
-                  {{ row.role == 'platform_admin' ? '平台管理员' : row.role == 'tenant_admin' ? '租户管理员' :  '普通用户' }}
+                  {{ row.role == 'platform_admin' ? $t('saasChannel.tenantUserManager.role.platformAdmin') : row.role == 'tenant_admin' ? $t('saasChannel.tenantUserManager.role.tenantAdmin') :  $t('saasChannel.tenantUserManager.role.user') }}
                 </span>
                 <span v-if="row.source" class="ml-1 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-info-100 text-info-700">
                   {{ getUserSourceInfo(row.source).label }}
@@ -58,34 +58,37 @@
               <template #agent_auth="{ row }">
                 <span v-if="row.role === 'platform_admin' || row.role === 'tenant_admin'"
                   class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-primary-100 text-primary-700">
-                  默认全部
+                  {{ $t('saasChannel.tenantUserManager.agentAuth.allDefault') }}
                 </span>
                 <span v-else-if="row.agent_count > 0"
                   class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-success-100 text-success-700">
-                  {{ row.agent_count }} 个已授权
+                  {{ $t('saasChannel.tenantUserManager.agentAuth.authorizedCount', { count: row.agent_count }) }}
                 </span>
                 <span v-else
                   class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-danger-100 text-danger-700">
-                  未授权
+                  {{ $t('saasChannel.tenantUserManager.agentAuth.notAuthorized') }}
                 </span>
               </template>
               <template #actions="{ row }">
                 <div class="flex gap-2">
                   <template v-if="!row.source">
-                    <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEditDialog(row)">编辑</BaseButton>
-                    <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" @click="handleRemove(row.user_id)">删除</BaseButton>
+                    <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openEditDialog(row)">{{ $t('common.button.edit') }}</BaseButton>
+                    <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="resettingPassword" @click="handleResetPassword(row)">{{ $t('saasChannel.tenantUserManager.actions.resetPassword') }}</BaseButton>
+                    <BaseButton intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs" :disabled="removingUser" @click="handleRemove(row.user_id)">{{ $t('common.button.delete') }}</BaseButton>
                   </template>
-                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openAbusePolicy(row)">防滥用设置</BaseButton>
+                  <BaseButton intent="ghost" size="sm" class="whitespace-nowrap text-xs" @click="openAbusePolicy(row)">{{ $t('saasChannel.tenantUserManager.actions.abuseSettings') }}</BaseButton>
                   <BaseButton
                     v-if="row.status !== 'suspended'"
                     intent="danger-ghost" size="sm" class="whitespace-nowrap text-xs"
+                    :disabled="togglingUserStatus"
                     @click="handleToggleUserStatus(row, 'suspended')"
-                  >停用</BaseButton>
+                  >{{ $t('saasChannel.tenantUserManager.actions.suspend') }}</BaseButton>
                   <BaseButton
                     v-else
                     intent="ghost" size="sm" class="whitespace-nowrap text-xs"
+                    :disabled="togglingUserStatus"
                     @click="handleToggleUserStatus(row, 'active')"
-                  >启用</BaseButton>
+                  >{{ $t('saasChannel.tenantUserManager.actions.enable') }}</BaseButton>
                 </div>
               </template>
             </BaseTable>
@@ -100,14 +103,31 @@
         </template>
 
         <div v-else class="text-center py-12 text-muted">
-          <p class="text-lg mb-2">暂无企业用户</p>
-          <p class="text-sm">点击"添加用户"或"CSV 导入"添加用户</p>
+          <p class="text-lg mb-2">{{ $t('saasChannel.tenantUserManager.empty.noUsers') }}</p>
+          <p class="text-sm">{{ $t('saasChannel.tenantUserManager.empty.hint') }}</p>
         </div>
       </div>
     </div>
 
+    <!-- 重置密码结果弹窗：临时密码仅显示一次 -->
+    <BaseModal v-model="showResetResult" :title="$t('saasChannel.tenantUserManager.resetPassword.resultTitle')" size="md" :close-on-overlay="false">
+      <div class="space-y-4">
+        <p class="text-sm text-default">
+          {{ $t('saasChannel.tenantUserManager.resetPassword.resultFor', { name: resetTargetName }) }}
+        </p>
+        <div class="flex items-center gap-2">
+          <code class="flex-1 px-3 py-2 bg-gray-100 rounded-lg font-mono text-base text-default select-all">{{ resetTempPassword }}</code>
+          <BaseButton intent="secondary" size="md" @click="copyTempPassword">{{ $t('saasChannel.tenantUserManager.resetPassword.copy') }}</BaseButton>
+        </div>
+        <p class="text-xs text-muted">{{ $t('saasChannel.tenantUserManager.resetPassword.resultHint') }}</p>
+      </div>
+      <template #footer>
+        <BaseButton intent="secondary" @click="showResetResult = false">{{ $t('common.button.close') }}</BaseButton>
+      </template>
+    </BaseModal>
+
     <!-- 添加用户弹窗 -->
-    <BaseModal v-model="showAdd" title="添加用户" size="lg">
+    <BaseModal v-model="showAdd" :title="$t('saasChannel.tenantUserManager.toolbar.addUser')" size="lg">
       <!-- Tab 页签 -->
       <div class="mb-4 border-b border-default">
         <div class="flex gap-6">
@@ -115,34 +135,34 @@
             type="button"
             :class="['pb-2 text-sm font-medium border-b-2 transition-colors', activeTab === 'basic' ? 'text-primary-600 border-primary-600' : 'text-muted border-transparent hover:text-default hover:border-hover']"
             @click="activeTab = 'basic'"
-          >基本信息</button>
+          >{{ $t('saasChannel.tenantUserManager.form.basicInfo') }}</button>
           <button
             type="button"
             :class="['pb-2 text-sm font-medium border-b-2 transition-colors', activeTab === 'agents' ? 'text-primary-600 border-primary-600' : 'text-muted border-transparent hover:text-default hover:border-hover']"
             @click="activeTab = 'agents'"
-          >数字员工授权 <span v-if="addForm.role !== 'tenant_admin' && addForm.role !== 'platform_admin' && selectedAgentIds.length > 0" class="ml-1 text-xs">({{ selectedAgentIds.length }})</span></button>
+          >{{ $t('saasChannel.tenantUserManager.agentAuth.header') }} <span v-if="addForm.role !== 'tenant_admin' && addForm.role !== 'platform_admin' && selectedAgentIds.length > 0" class="ml-1 text-xs">({{ selectedAgentIds.length }})</span></button>
         </div>
       </div>
 
       <!-- 基本信息 Tab -->
       <div v-show="activeTab === 'basic'" class="space-y-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">用户名 <span class="text-danger-500">*</span></label>
-          <BaseInput v-model="addForm.username" placeholder="请输入用户名" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.username') }} <span class="text-danger-500">*</span></label>
+          <BaseInput v-model="addForm.username" :placeholder="$t('saasChannel.tenantUserManager.form.usernamePlaceholder')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">手机号 <span class="text-danger-500">*</span></label>
-          <BaseInput v-model="addForm.phone" placeholder="请输入11位手机号" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.phone') }} <span class="text-danger-500">*</span></label>
+          <BaseInput v-model="addForm.phone" :placeholder="$t('saasChannel.tenantUserManager.form.phonePlaceholder')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">部门</label>
-          <BaseInput v-model="addForm.department" placeholder="选填" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.department') }}</label>
+          <BaseInput v-model="addForm.department" :placeholder="$t('saasChannel.tenantUserManager.form.optional')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">角色</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.role') }}</label>
           <BaseSelect v-model="addForm.role">
-            <option value="user">普通用户</option>
-            <option value="tenant_admin">租户管理员</option>
+            <option value="user">{{ $t('saasChannel.tenantUserManager.role.user') }}</option>
+            <option value="tenant_admin">{{ $t('saasChannel.tenantUserManager.role.tenantAdmin') }}</option>
           </BaseSelect>
         </div>
       </div>
@@ -150,11 +170,11 @@
       <!-- 数字员工授权 Tab -->
       <div v-show="activeTab === 'agents'">
         <div v-if="addForm.role === 'tenant_admin' || addForm.role === 'platform_admin'" class="text-sm text-muted">
-          租户管理员默认拥有本租户全部数字员工权限，无需单独授权
+          {{ $t('saasChannel.tenantUserManager.form.tenantAdminHint') }}
         </div>
-        <div v-else-if="loadingAgents" class="text-center py-4 text-muted text-sm">加载中...</div>
+        <div v-else-if="loadingAgents" class="text-center py-4 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else-if="availableAgents.length === 0" class="text-sm text-muted">
-          当前租户未授权任何数字员工
+          {{ $t('saasChannel.tenantUserManager.form.noAgents') }}
         </div>
         <div v-else>
           <div class="flex items-center justify-between mb-2">
@@ -165,9 +185,9 @@
                 @change="toggleAllAgents"
                 class="w-3.5 h-3.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
               />
-              <span class="ml-2">全选 / 取消全选</span>
+              <span class="ml-2">{{ $t('saasChannel.tenantUserManager.form.selectAll') }}</span>
             </label>
-            <span class="text-xs text-muted">已选 {{ selectedAgentIds.length }} / {{ availableAgents.length }}</span>
+            <span class="text-xs text-muted">{{ $t('saasChannel.tenantUserManager.form.selectedCount', { selected: selectedAgentIds.length, total: availableAgents.length }) }}</span>
           </div>
           <div class="space-y-1 py-1">
             <label v-for="agent in availableAgents" :key="agent.agent_id" class="flex items-center p-2 hover:bg-surface-hover rounded cursor-pointer">
@@ -183,7 +203,7 @@
               </div>
               <span class="ml-2 text-xs px-1.5 py-0.5 rounded"
                 :class="agent.type === 'builtin' ? 'bg-info-100 text-info-700' : 'bg-success-100 text-success-700'">
-                {{ agent.type === 'builtin' ? '内置' : '定制' }}
+                {{ agent.type === 'builtin' ? $t('saasChannel.tenantUserManager.form.builtin') : $t('saasChannel.tenantUserManager.form.custom') }}
               </span>
             </label>
           </div>
@@ -192,33 +212,33 @@
 
       <div v-if="addError" class="mt-3 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ addError }}</div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showAdd = false">取消</BaseButton>
-        <BaseButton :disabled="adding" @click="handleAddUser">{{ adding ? '添加中...' : '确认' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showAdd = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="adding" @click="handleAddUser">{{ adding ? $t('saasChannel.tenantUserManager.form.adding') : $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- CSV 导入弹窗 -->
-    <BaseModal v-model="showImport" title="CSV 批量导入" size="md">
+    <BaseModal v-model="showImport" :title="$t('saasChannel.tenantUserManager.import.title')" size="md">
       <div class="mb-4">
-        <p class="text-sm text-muted mb-2">CSV 格式：phone（必填，11位数字）, username（选填）</p>
+        <p class="text-sm text-muted mb-2">{{ $t('saasChannel.tenantUserManager.import.formatHint') }}</p>
         <input type="file" accept=".csv" @change="onFileSelect" ref="fileInput"
           class="w-full text-sm text-muted file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100" />
       </div>
       <div v-if="importResult" class="mb-4 p-3 bg-canvas rounded-lg text-sm">
-        <p class="text-success-600">成功导入：{{ importResult.imported }} / {{ importResult.total }}</p>
+        <p class="text-success-600">{{ $t('saasChannel.tenantUserManager.import.importedCount', { imported: importResult.imported, total: importResult.total }) }}</p>
         <p v-if="importResult.errors?.length" class="text-danger-600 mt-1">
           <span v-for="(err, i) in importResult.errors" :key="i">{{ err }}<br /></span>
         </p>
       </div>
       <div v-if="importError" class="mb-4 p-2 bg-danger-50 border border-danger-200 rounded text-danger-600 text-sm">{{ importError }}</div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showImport = false">关闭</BaseButton>
-        <BaseButton :disabled="!importFile || importing" @click="handleImport">{{ importing ? '导入中...' : '开始导入' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showImport = false">{{ $t('common.button.close') }}</BaseButton>
+        <BaseButton :disabled="!importFile || importing" @click="handleImport">{{ importing ? $t('saasChannel.tenantUserManager.import.importing') : $t('saasChannel.tenantUserManager.import.startImport') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 编辑用户弹窗 -->
-    <BaseModal v-model="showEditDialog" title="编辑用户" size="lg">
+    <BaseModal v-model="showEditDialog" :title="$t('saasChannel.tenantUserManager.form.editTitle')" size="lg">
       <!-- Tab 页签 -->
       <div class="mb-4 border-b border-default">
         <div class="flex gap-6">
@@ -226,30 +246,30 @@
             type="button"
             :class="['pb-2 text-sm font-medium border-b-2 transition-colors', activeTab === 'basic' ? 'text-primary-600 border-primary-600' : 'text-muted border-transparent hover:text-default hover:border-hover']"
             @click="activeTab = 'basic'"
-          >基本信息</button>
+          >{{ $t('saasChannel.tenantUserManager.form.basicInfo') }}</button>
           <button
             type="button"
             :class="['pb-2 text-sm font-medium border-b-2 transition-colors', activeTab === 'agents' ? 'text-primary-600 border-primary-600' : 'text-muted border-transparent hover:text-default hover:border-hover']"
             @click="activeTab = 'agents'"
-          >数字员工授权 <span v-if="editForm.role !== 'platform_admin' && editForm.role !== 'tenant_admin' && selectedAgentIds.length > 0" class="ml-1 text-xs">({{ selectedAgentIds.length }})</span></button>
+          >{{ $t('saasChannel.tenantUserManager.agentAuth.header') }} <span v-if="editForm.role !== 'platform_admin' && editForm.role !== 'tenant_admin' && selectedAgentIds.length > 0" class="ml-1 text-xs">({{ selectedAgentIds.length }})</span></button>
         </div>
       </div>
 
       <!-- 基本信息 Tab -->
       <div v-show="activeTab === 'basic'" class="grid grid-cols-2 gap-4">
         <div>
-          <label class="text-sm text-muted mb-1 block">用户名</label>
-          <BaseInput v-model="editForm.username" placeholder="请输入用户名" />
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.username') }}</label>
+          <BaseInput v-model="editForm.username" :placeholder="$t('saasChannel.tenantUserManager.form.usernamePlaceholder')" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">手机号</label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.phone') }}</label>
           <BaseInput :model-value="editForm.phone" disabled class="bg-gray-50" />
         </div>
         <div>
-          <label class="text-sm text-muted mb-1 block">角色 <span class="text-danger-500">*</span></label>
+          <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.tenantUserManager.form.role') }} <span class="text-danger-500">*</span></label>
           <BaseSelect v-model="editForm.role">
-            <option value="user">普通用户</option>
-            <option value="tenant_admin">租户管理员</option>
+            <option value="user">{{ $t('saasChannel.tenantUserManager.role.user') }}</option>
+            <option value="tenant_admin">{{ $t('saasChannel.tenantUserManager.role.tenantAdmin') }}</option>
           </BaseSelect>
         </div>
       </div>
@@ -257,11 +277,11 @@
       <!-- 数字员工授权 Tab -->
       <div v-show="activeTab === 'agents'">
         <div v-if="editForm.role === 'platform_admin' || editForm.role === 'tenant_admin'" class="text-sm text-muted">
-          租户管理员默认拥有本租户全部数字员工权限，无需单独授权
+          {{ $t('saasChannel.tenantUserManager.form.tenantAdminHint') }}
         </div>
-        <div v-else-if="loadingAgents" class="text-center py-4 text-muted text-sm">加载中...</div>
+        <div v-else-if="loadingAgents" class="text-center py-4 text-muted text-sm">{{ $t('common.state.loading') }}</div>
         <div v-else-if="availableAgents.length === 0" class="text-sm text-muted">
-          当前租户未授权任何数字员工
+          {{ $t('saasChannel.tenantUserManager.form.noAgents') }}
         </div>
         <div v-else>
           <div class="flex items-center justify-between mb-2">
@@ -272,9 +292,9 @@
                 @change="toggleAllAgents"
                 class="w-3.5 h-3.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500"
               />
-              <span class="ml-2">全选 / 取消全选</span>
+              <span class="ml-2">{{ $t('saasChannel.tenantUserManager.form.selectAll') }}</span>
             </label>
-            <span class="text-xs text-muted">已选 {{ selectedAgentIds.length }} / {{ availableAgents.length }}</span>
+            <span class="text-xs text-muted">{{ $t('saasChannel.tenantUserManager.form.selectedCount', { selected: selectedAgentIds.length, total: availableAgents.length }) }}</span>
           </div>
           <div class="space-y-1 py-1">
             <label v-for="agent in availableAgents" :key="agent.agent_id" class="flex items-center p-2 hover:bg-surface-hover rounded cursor-pointer">
@@ -290,7 +310,7 @@
               </div>
               <span class="ml-2 text-xs px-1.5 py-0.5 rounded"
                 :class="agent.type === 'builtin' ? 'bg-info-100 text-info-700' : 'bg-success-100 text-success-700'">
-                {{ agent.type === 'builtin' ? '内置' : '定制' }}
+                {{ agent.type === 'builtin' ? $t('saasChannel.tenantUserManager.form.builtin') : $t('saasChannel.tenantUserManager.form.custom') }}
               </span>
             </label>
           </div>
@@ -301,18 +321,18 @@
         {{ editError }}
       </div>
       <template #footer>
-        <BaseButton intent="secondary" @click="showEditDialog = false">取消</BaseButton>
-        <BaseButton :disabled="savingEdit" @click="handleSaveEdit">{{ savingEdit ? '保存中...' : '保存' }}</BaseButton>
+        <BaseButton intent="secondary" @click="showEditDialog = false">{{ $t('common.button.cancel') }}</BaseButton>
+        <BaseButton :disabled="savingEdit" @click="handleSaveEdit">{{ savingEdit ? $t('common.state.saving') : $t('common.button.save') }}</BaseButton>
       </template>
     </BaseModal>
 
     <!-- 防滥用设置弹窗 -->
-    <BaseModal v-model="showAbusePolicy" :title="`防滥用设置 - ${abuseUser?.username || abuseUser?.nickname || abuseUser?.user_id || ''}`" size="lg">
+    <BaseModal v-model="showAbusePolicy" :title="$t('saasChannel.tenantUserManager.abuse.title', { name: abuseUser?.username || abuseUser?.nickname || abuseUser?.user_id || '' })" size="lg">
       <AbusePolicyEditor
         v-if="showAbusePolicy && abuseUser"
         scope-type="user"
         :scope-id="abuseUser.user_id"
-        @saved="toast.success('用户防滥用策略已保存')"
+        @saved="toast.success($t('saasChannel.tenantUserManager.abuse.savedToast'))"
       />
     </BaseModal>
 </template>
@@ -325,6 +345,7 @@ defineOptions({
   inheritAttrs: false,
 })
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import AppHeader from '@/components/AppHeader.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -335,7 +356,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 import { usePageContext } from '@/composables/usePageContext'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { listTenantUsers, createTenantUser, batchImportUsers, removeTenantUser, updateTenantUser } from '@/api/saasTenant'
+import { listTenantUsers, createTenantUser, batchImportUsers, removeTenantUser, updateTenantUser, resetTenantUserPassword } from '@/api/saasTenant'
 import { updateUserStatus } from '@/api/abuse'
 import AbusePolicyEditor from '@/components/saas/AbusePolicyEditor.vue'
 import { getTenantAvailableUserAgents, getUserAgentPermissions, setUserAgentPermissions, type AgentItem } from '@/api/saasPermissions'
@@ -345,6 +366,7 @@ import { getUserSourceInfo } from '@/api/enums'
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { t } = useI18n()
 const tenantId = computed(() => route.params.tenant_id as string)
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 
@@ -386,16 +408,17 @@ async function handleLogout() {
   router.push(`/t/${tenantId.value}/login`)
 }
 
-const columns = [
+// 列头文案走 i18n，computed 保证语言切换时表头即时刷新
+const columns = computed(() => [
   { key: 'checkbox', label: '', width: '40px' },
-  { key: 'index', label: '序号', width: '60px' },
-  { key: 'username', label: '用户名' },
-  { key: 'phone', label: '手机号' },
-  { key: 'department', label: '部门' },
-  { key: 'role', label: '角色' },
-  { key: 'agent_auth', label: '数字员工授权' },
-  { key: 'actions', label: '操作', width: '240px', thAlign: 'center' as const },
-]
+  { key: 'index', label: t('common.table.seq'), width: '60px' },
+  { key: 'username', label: t('saasChannel.tenantUserManager.form.username') },
+  { key: 'phone', label: t('saasChannel.tenantUserManager.form.phone') },
+  { key: 'department', label: t('saasChannel.tenantUserManager.form.department') },
+  { key: 'role', label: t('saasChannel.tenantUserManager.form.role') },
+  { key: 'agent_auth', label: t('saasChannel.tenantUserManager.agentAuth.header') },
+  { key: 'actions', label: t('common.table.actions'), width: '300px', thAlign: 'center' as const },
+])
 
 const loading = ref(true)
 const users = ref<any[]>([])
@@ -420,7 +443,45 @@ const availableAgents = ref<AgentItem[]>([])
 const selectedAgentIds = ref<string[]>([])
 const loadingAgents = ref(false)
 const savingEdit = ref(false)
+const removingUser = ref(false)
+const togglingUserStatus = ref(false)
+const batchDeletingUsers = ref(false)
 const editError = ref('')
+// 重置密码
+const resettingPassword = ref(false)
+const showResetResult = ref(false)
+const resetTempPassword = ref('')
+const resetTargetName = ref('')
+
+async function handleResetPassword(row: any) {
+  if (resettingPassword.value) return
+  const name = row.username || row.phone || row.user_id
+  if (!confirm(t('saasChannel.tenantUserManager.resetPassword.confirm', { name }))) return
+  resettingPassword.value = true
+  try {
+    const res = await resetTenantUserPassword(row.user_id)
+    if (res.success && res.temp_password) {
+      resetTempPassword.value = res.temp_password
+      resetTargetName.value = name
+      showResetResult.value = true
+    } else {
+      toast.error(res.message || t('saasChannel.tenantUserManager.resetPassword.failed'))
+    }
+  } catch (e: any) {
+    toast.error(e?.message || t('saasChannel.tenantUserManager.resetPassword.failed'))
+  } finally {
+    resettingPassword.value = false
+  }
+}
+
+async function copyTempPassword() {
+  try {
+    await navigator.clipboard.writeText(resetTempPassword.value)
+    toast.success(t('saasChannel.tenantUserManager.resetPassword.copied'))
+  } catch {
+    toast.error(t('saasChannel.tenantUserManager.resetPassword.copyFailed'))
+  }
+}
 
 const total = ref(0)
 const { currentPage, pageSize, searchKeyword, seqNumber, handleSearch } =
@@ -493,7 +554,7 @@ function openEditDialog(user: any) {
       }
     } catch (e) {
       console.error('加载数据失败:', e)
-      editError.value = '加载失败，请重试'
+      editError.value = t('saasChannel.tenantUserManager.message.loadFailed')
     } finally {
       loadingAgents.value = false
     }
@@ -518,9 +579,10 @@ function toggleAllAgents() {
 }
 
 async function handleSaveEdit() {
+  if (savingEdit.value) return
   if (!editForm.value.user_id) return
   if (editForm.value.role !== 'platform_admin' && editForm.value.role !== 'tenant_admin' && selectedAgentIds.value.length === 0) {
-    editError.value = '用户必须至少授权使用1个数字员工'
+    editError.value = t('saasChannel.tenantUserManager.message.agentRequired')
     activeTab.value = 'agents'
     return
   }
@@ -538,7 +600,7 @@ async function handleSaveEdit() {
     if (Object.keys(updates).length > 0) {
       const res = await updateTenantUser(editForm.value.user_id, updates)
       if (!res.success) {
-        editError.value = '保存用户信息失败'
+        editError.value = t('saasChannel.tenantUserManager.message.saveUserFailed')
         savingEdit.value = false
         return
       }
@@ -552,9 +614,9 @@ async function handleSaveEdit() {
 
     showEditDialog.value = false
     await loadUsers()
-    toast.success('保存成功')
+    toast.success(t('saasChannel.tenantUserManager.message.saveSuccess'))
   } catch (e: any) {
-    editError.value = e.message || '保存失败'
+    editError.value = e.message || t('saasChannel.tenantUserManager.message.saveFailed')
   } finally {
     savingEdit.value = false
   }
@@ -586,20 +648,21 @@ async function handleSearchWrapper(keyword: string) {
 }
 
 async function handleAddUser() {
+  if (adding.value) return
   if (!addForm.value.phone) {
-    addError.value = '请填写手机号'
+    addError.value = t('saasChannel.tenantUserManager.message.phoneRequired')
     return
   }
   if (!/^\d{11}$/.test(addForm.value.phone)) {
-    addError.value = '手机号必须为11位数字'
+    addError.value = t('saasChannel.tenantUserManager.message.phoneInvalid')
     return
   }
   if (!addForm.value.username) {
-    addError.value = '请填写用户名'
+    addError.value = t('saasChannel.tenantUserManager.message.usernameRequired')
     return
   }
   if (addForm.value.role !== 'tenant_admin' && addForm.value.role !== 'platform_admin' && selectedAgentIds.value.length === 0) {
-    addError.value = '用户必须至少授权使用1个数字员工'
+    addError.value = t('saasChannel.tenantUserManager.message.agentRequired')
     activeTab.value = 'agents'
     return
   }
@@ -613,15 +676,16 @@ async function handleAddUser() {
     }
     showAdd.value = false
     await loadUsers()
-    toast.success('创建用户成功，密码为空，用户首次登录时，需要点击"忘记密码"进行重置')
+    toast.success(t('saasChannel.tenantUserManager.message.addSuccess'))
   } catch (e: any) {
-    addError.value = e.message || '添加失败'
+    addError.value = e.message || t('saasChannel.tenantUserManager.message.addFailed')
   } finally {
     adding.value = false
   }
 }
 
 async function handleImport() {
+  if (importing.value) return
   if (!importFile.value) return
   importing.value = true
   importError.value = ''
@@ -629,21 +693,25 @@ async function handleImport() {
   try {
     importResult.value = await batchImportUsers(importFile.value)
     await loadUsers()
-    toast.success('导入用户成功，密码为空，用户首次登录时，需要点击"忘记密码"进行重置')
+    toast.success(t('saasChannel.tenantUserManager.message.importSuccess'))
   } catch (e: any) {
-    importError.value = e.message || '导入失败'
+    importError.value = e.message || t('saasChannel.tenantUserManager.message.importFailed')
   } finally {
     importing.value = false
   }
 }
 
 async function handleRemove(userId: string) {
-  if (!confirm('确定要删除此用户吗？')) return
+  if (removingUser.value) return
+  if (!confirm(t('saasChannel.tenantUserManager.message.deleteConfirm'))) return
+  removingUser.value = true
   try {
     await removeTenantUser(userId)
     await loadUsers()
   } catch (e: any) {
-    toast.error(e.message || '删除失败')
+    toast.error(e.message || t('saasChannel.tenantUserManager.message.deleteFailed'))
+  } finally {
+    removingUser.value = false
   }
 }
 
@@ -657,21 +725,26 @@ function openAbusePolicy(user: any) {
 }
 
 async function handleToggleUserStatus(user: any, status: 'active' | 'suspended') {
+  if (togglingUserStatus.value) return
   const name = user.nickname || user.username || user.phone || user.user_id
   const tip = status === 'suspended'
-    ? `确定停用用户「${name}」吗？停用后其 Web 与渠道侧均无法继续使用。`
-    : `确定启用用户「${name}」吗？`
+    ? t('saasChannel.tenantUserManager.message.suspendConfirm', { name })
+    : t('saasChannel.tenantUserManager.message.enableConfirm', { name })
   if (!confirm(tip)) return
+  togglingUserStatus.value = true
   try {
     await updateUserStatus(user.user_id, status)
-    toast.success(status === 'suspended' ? '用户已停用' : '用户已启用')
+    toast.success(status === 'suspended' ? t('saasChannel.tenantUserManager.message.suspended') : t('saasChannel.tenantUserManager.message.enabled'))
     await loadUsers()
   } catch (e: any) {
-    toast.error(e.message || '更新用户状态失败')
+    toast.error(e.message || t('saasChannel.tenantUserManager.message.updateStatusFailed'))
+  } finally {
+    togglingUserStatus.value = false
   }
 }
 
 async function handleBatchDelete() {
+  if (batchDeletingUsers.value) return
   if (selectedArr.value.length === 0) return
   // 批量删除时过滤掉外部用户（source 非空）
   const removable = users.value.filter(
@@ -679,22 +752,25 @@ async function handleBatchDelete() {
   )
   const skipped = selectedArr.value.length - removable.length
   if (removable.length === 0) {
-    toast.error('选中的用户均为外部用户，无法删除')
+    toast.error(t('saasChannel.tenantUserManager.message.allExternal'))
     return
   }
   const tip = skipped > 0
-    ? `选中的 ${selectedArr.value.length} 个用户中，${skipped} 个为外部用户已跳过，确定删除剩余 ${removable.length} 个吗？`
-    : `确定要删除选中的 ${removable.length} 个用户吗？`
+    ? t('saasChannel.tenantUserManager.message.batchDeleteConfirmSkipped', { total: selectedArr.value.length, skipped, removable: removable.length })
+    : t('saasChannel.tenantUserManager.message.batchDeleteConfirm', { count: removable.length })
   if (!confirm(tip)) return
+  batchDeletingUsers.value = true
   try {
     for (const userId of removable.map((u: any) => u.user_id)) {
       await removeTenantUser(userId)
     }
     clearSelection()
     await loadUsers()
-    toast.success('批量删除成功')
+    toast.success(t('saasChannel.tenantUserManager.message.batchDeleteSuccess'))
   } catch (e: any) {
-    toast.error(e.message || '批量删除失败')
+    toast.error(e.message || t('saasChannel.tenantUserManager.message.batchDeleteFailed'))
+  } finally {
+    batchDeletingUsers.value = false
   }
 }
 

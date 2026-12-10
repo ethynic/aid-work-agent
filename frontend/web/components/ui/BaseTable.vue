@@ -22,7 +22,7 @@
       <tbody :class="slots.tbody()">
         <tr v-if="data.length === 0">
           <td :colspan="columns.length" :class="slots.empty()">
-            <slot name="empty">暂无数据</slot>
+            <slot name="empty">{{ $t('common.state.empty') }}</slot>
           </td>
         </tr>
         <tr

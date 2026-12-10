@@ -35,6 +35,7 @@ SOURCE_TYPE_LABELS = {
     "wecom": "企微用户",
     "dingtalk": "钉钉用户",
     "feishu": "飞书用户",
+    "web_c": "官网访客",
 }
 
 _PERIOD_INTERVALS = {"hour": "1 hour", "day": "1 day"}

@@ -7,7 +7,7 @@
 import math
 import json
 import hmac
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
@@ -16,13 +16,22 @@ from psycopg2.extras import Json
 from src.core.cache_utils import invalidate_tenant_cache
 from src.db.client_binding_db import ClientUsageLogDB
 from src.db.database import get_db_connection
-from src.local_tools.catalog import LOCAL_ONLY_WEIXIN_MESSAGE, LOCAL_ONLY_WEIXIN_TOOLS, WEIXIN_CHAT_LATEST
+from src.local_tools.catalog import (
+    LOCAL_ONLY_WEIXIN_MESSAGE, LOCAL_ONLY_WEIXIN_TOOLS, WEIXIN_CHAT_LATEST,
+    WEIXIN_FRIEND_ADD, WEIXIN_FRIEND_BATCH_KIND, WEIXIN_GROUP_RANGE_SUMMARY,
+    WEIXIN_SIGNED_KINDS, WEIXIN_SUMMARY_TOOLS,
+    declared_tools_for_device, get_provider_keys_for_device, parallel_tools_for_device,
+)
 from src.local_tools.pricing import tool_credit_price
+from src.local_tools.product_policy import ReadbackScope, ReadbackStatus, invocation_policy, product_policies, product_policy
+from src.local_tools.plugin_manifests import (
+    MANIFEST_DIGESTS, PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE, PLUGIN_PHASE, VERIFIED_MANIFESTS,
+    client_capabilities, sync_plugin_manifests,
+)
 from src.local_tools.security import sha256_hex
 
 # 终态：写 result 时遇到终态直接幂等返回
 TERMINAL_STATES = ("succeeded", "failed", "cancelled", "unknown", "expired")
-WECOM_SCHEDULED_SEND = 'wecom_scheduled_send'
 
 
 class ResumeContinuationConflict(ValueError):
@@ -35,35 +44,10 @@ class DeviceOperationUnresolved(ValueError):
     """A detached cloud wait grants no permission to reuse an unsettled desktop."""
 
 
-def _send_status_scope(cursor, invocation, *, dispatch=False):
-    if invocation.get('tool_name') != 'wecom_send_status' and invocation.get('business_kind') != 'wecom_send_status':
-        return None
-    from .wecom_send_status import invocation_scope, SendStatusScopeError
-    try:
-        return invocation_scope(cursor, invocation, dispatch=dispatch)
-    except SendStatusScopeError as error:
-        raise DeviceOperationUnresolved('WECOM_SEND_SCOPE_INVALID') from error
-
-
-def _reject_undispatched_send_status(cursor, invocation, expected_state):
-    """Retire only this read before dispatch; do not leave an invalid queued head."""
-    message = '原发送对账来源已失效，未派发只读核对；原发送结果与等待状态保持不变。'
-    result = {'success': False, 'code': 'WECOM_SEND_SCOPE_INVALID', 'message': message,
-              'data': None, 'retryable': False}
-    from .wecom_send_status import no_dispatch_marker, NO_DISPATCH
-    marker = no_dispatch_marker(cursor, invocation)
-    if marker is not None:
-        result[NO_DISPATCH] = marker
-    cursor.execute('''UPDATE local_tool_invocations SET state='failed',effect='none',
-        error_code='WECOM_SEND_SCOPE_INVALID',error_message=%s,result_json=%s,
-        finished_at=COALESCE(finished_at,NOW()),lease_expires_at=NULL
-        WHERE id=%s AND tenant_id=%s AND tool_name='wecom_send_status'
-          AND state=%s AND started_at IS NULL RETURNING id''',
-        (message, Json(result), invocation['id'], invocation['tenant_id'], expected_state))
-    if cursor.fetchone() is not None:
-        cursor.execute('''INSERT INTO local_tool_events (invocation_id,tenant_id,seq,stage,message)
-            SELECT %s,%s,COALESCE(MAX(seq),0)+1,'failed',%s FROM local_tool_events WHERE invocation_id=%s''',
-            (invocation['id'], invocation['tenant_id'], message, invocation['id']))
+def _readback_scope(cursor, invocation, *, pending_state=None) -> ReadbackScope:
+    guard = product_policy(invocation.get('provider_key')).get('readback_scope')
+    return (guard(cursor, invocation, pending_state=pending_state) if guard
+            else ReadbackScope(ReadbackStatus.NOT_APPLICABLE))
 
 
 PREEXECUTION_RESULT_CODES = ('NOT_LOGGED_IN', 'TOOL_NOT_ALLOWED', 'PROVIDER_NOT_AVAILABLE',
@@ -121,10 +105,9 @@ def owned_invocation_ids(execution):
 def operation_completion_known(invocation):
     if invocation.get('state') == 'cancelled' and invocation.get('claimed_at') is None:
         return True
-    if invocation.get('tool_name') == 'wecom_send_status':
-        from .wecom_send_status import no_dispatch_completion_known
-        if no_dispatch_completion_known(invocation):
-            return True
+    proves_completion = product_policy(invocation.get('provider_key')).get('completion_proof')
+    if proves_completion and proves_completion(invocation):
+        return True
     observed = observed_invocation(invocation)
     result = observed.get('result_json') or {}
     return result_proves_completion(result.get('success'),
@@ -158,9 +141,10 @@ def lock_operation_admission(cursor, tenant_id):
 
 
 def assert_device_stop_available(cursor, tenant_id, device_id, *, exclude=None, stop_only=False,
-                                 exclude_ids=None):
+                                 exclude_ids=None, concurrent_read=None):
     """Short admission fence; queued recovery blocks new business, actual live work blocks stop."""
     excluded = sorted(exclude_ids) if exclude_ids else None
+    provider, tool, kind = concurrent_read or (None, None, None)
     cursor.execute("""SELECT i.id FROM local_tool_invocations i
         JOIN local_tool_devices original ON original.id=i.device_id
         JOIN local_tool_devices target ON target.id=%s AND target.tenant_id=i.tenant_id AND target.user_id=i.user_id
@@ -170,13 +154,18 @@ def assert_device_stop_available(cursor, tenant_id, device_id, *, exclude=None, 
             AND original.machine_fingerprint_hash<>'' AND target.machine_fingerprint_hash=original.machine_fingerprint_hash)
           AND ((i.business_kind='agent_runner_recovery' AND i.business_ref->>'version'='3'
                 AND i.state IN ('queued','claimed','running') AND i.deadline_at>NOW())
-            OR (NOT %s AND i.state IN ('claimed','running','cancel_requested')))
-        LIMIT 1""", (device_id, tenant_id, exclude, exclude, excluded, excluded, stop_only))
+            OR (NOT %s AND i.state IN ('claimed','running','cancel_requested')
+                AND (%s IS NULL OR (i.device_id=target.id AND i.provider_key=%s
+                  AND i.tool_name=%s AND i.business_kind=%s
+                  AND i.business_ref->>'parallel'='true') IS NOT TRUE)))
+        LIMIT 1""", (device_id, tenant_id, exclude, exclude, excluded, excluded, stop_only,
+                     provider, provider, tool, kind))
     if cursor.fetchone():
         raise DeviceOperationUnresolved('LOCAL_RECOVERY_BUSY')
 
 
-def assert_device_operations_settled(cursor, tenant_id, device_id, *, observation=None, send_status=None):
+def assert_device_operations_settled(cursor, tenant_id, device_id, *, observation=None, readback_of=None,
+                                     invocation=None):
     if observation is not None:
         if observation.get('version') == 3:
             # The stop scope's own originals (cooperatively cancel_requested) are
@@ -188,6 +177,11 @@ def assert_device_operations_settled(cursor, tenant_id, device_id, *, observatio
         # claims the original unknown operation stopped.
         return
     assert_device_stop_available(cursor, tenant_id, device_id, stop_only=True)
+    allow_parallel = product_policy((invocation or {}).get('provider_key')).get('authorized_parallel_read')
+    if allow_parallel and allow_parallel(cursor, tenant_id, device_id, invocation):
+        # This registered monitor read has no desktop side effect. An unresolved
+        # write stays fenced for every action that can touch the desktop.
+        return
     # Only explicit end-waiting holds participate; legacy unknown history does
     # not unexpectedly quarantine a device. The caller holds the device lock.
     cursor.execute("""SELECT i.id,i.state,i.effect,i.result_json,i.error_code,i.claimed_at,
@@ -216,7 +210,7 @@ def assert_device_operations_settled(cursor, tenant_id, device_id, *, observatio
             held = owned_invocation_ids(checkpoint.get('execution') or {})
         if str(invocation['id']) in checkpoint.get('verified_local_invocations', []):
             continue
-        if send_status is not None and str(invocation['id']) == send_status['send_invocation_id']:
+        if readback_of is not None and str(invocation['id']) == readback_of:
             continue  # Only the revalidated read of this receipt; its original hold remains unchanged.
         if (observation and checkpoint.get('execution', {}).get('execution_id') == observation.get('runner_id')
                 and str(invocation['id']) in observation['original_invocation_ids']):
@@ -420,7 +414,7 @@ def pair_device_from_ticket(
                          replacement_device_id""",
             (ticket["tenant_id"], ticket["user_id"], name, platform, runtime_version,
              token_hash, machine_fingerprint_hash,
-             Json(capabilities) if capabilities is not None else None, target),
+             Json(client_capabilities(capabilities)) if capabilities is not None else None, target),
         )
         device = dict(cursor.fetchone())
         cursor.execute(
@@ -515,7 +509,7 @@ def register_device_from_ticket(
                        CASE WHEN %s IS NOT NULL THEN NOW() END, %s, %s, %s)
                RETURNING *""",
             (tenant, user, name, platform, runtime_version, token_hash,
-             machine_fingerprint_hash, Json(capabilities) if capabilities is not None else None,
+             machine_fingerprint_hash, Json(client_capabilities(capabilities)) if capabilities is not None else None,
              target, str(target) if target is not None else None, registration_id, request_hash, code_hash),
         )
         device = dict(cursor.fetchone())
@@ -676,7 +670,7 @@ def create_device(
                 runtime_version,
                 token_hash,
                 machine_fingerprint_hash,
-                Json(capabilities) if capabilities is not None else None,
+                Json(client_capabilities(capabilities)) if capabilities is not None else None,
             ),
         )
         row = dict(cursor.fetchone())
@@ -691,11 +685,11 @@ def get_device_by_token_hash(token_hash: str) -> Optional[Dict[str, Any]]:
         cursor.execute(
             """
             SELECT id, tenant_id, user_id, name, platform, runtime_version,
-                   capabilities_json, manifest_digest, selected, status, last_seen_at
+                   capabilities_json - %s::text AS capabilities_json, manifest_digest, selected, status, last_seen_at
             FROM local_tool_devices
             WHERE token_hash = %s AND status = 'active'
             """,
-            (token_hash,),
+            (VERIFIED_MANIFESTS, token_hash),
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -718,6 +712,19 @@ def list_devices(tenant_id: str, user_id: str) -> List[Dict[str, Any]]:
         return [dict(r) for r in cursor.fetchall()]
 
 
+def latest_selected_plugin_device_tenant(user_id: str) -> Optional[str]:
+    """Find the owner's most recently seen selected device with a verified manifest cache."""
+    with get_db_connection() as conn, conn.cursor() as cursor:
+        cursor.execute('''SELECT d.tenant_id FROM local_tool_devices d
+            JOIN tenants t ON t.tenant_id=d.tenant_id AND t.status='active'
+            WHERE d.user_id=%s AND d.selected AND d.status='active'
+              AND d.capabilities_json->%s::text <> '{}'::jsonb
+            ORDER BY d.last_seen_at DESC NULLS LAST, d.id
+            LIMIT 1''', (user_id, VERIFIED_MANIFESTS))
+        row = cursor.fetchone()
+        return row['tenant_id'] if row else None
+
+
 def revoke_device(tenant_id: str, user_id: str, device_id: str) -> bool:
     """撤销设备（status=revoked，selected 清除），返回是否命中"""
     with get_db_connection() as conn:
@@ -736,15 +743,64 @@ def revoke_device(tenant_id: str, user_id: str, device_id: str) -> bool:
         return ok
 
 
+# Digest-bearing invocations are leased only to the same signed plugin.
+_PLUGIN_DIGEST_ROW = "(business_ref->>'plugin_manifest_digest' IS NOT NULL)"
+
+
+def _fail_stale_plugin_queue(cursor, tenant_id, device_id, digests):
+    result = {'success': False, 'code': PLUGIN_CHANGED_CODE, 'message': PLUGIN_CHANGED_MESSAGE,
+              'data': None, 'retryable': False}
+    cursor.execute(f'''WITH rejected AS (
+        UPDATE local_tool_invocations
+        SET state='failed', effect='none', error_code=%s, error_message=%s, result_json=%s,
+            finished_at=COALESCE(finished_at,NOW()), lease_expires_at=NULL,
+            arguments_json=CASE WHEN business_kind=%s THEN arguments_json-'verify_message' ELSE arguments_json END
+        WHERE tenant_id=%s AND device_id=%s AND state='queued'
+          AND ((business_kind='agent_runner' AND business_ref->>'branch'=%s) OR business_kind=ANY(%s)
+            OR {_PLUGIN_DIGEST_ROW})
+          AND (business_ref->>'plugin_manifest_digest' IS NULL
+            OR business_ref->>'plugin_manifest_digest' IS DISTINCT FROM (%s::jsonb ->> provider_key))
+        RETURNING id,tenant_id
+    )
+    INSERT INTO local_tool_events (invocation_id,tenant_id,seq,stage,message)
+    SELECT id,tenant_id,COALESCE((SELECT MAX(seq) FROM local_tool_events
+        WHERE invocation_id=rejected.id),0)+1,'failed',%s
+    FROM rejected''', (PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE, Json(result), WEIXIN_FRIEND_BATCH_KIND,
+                       tenant_id, device_id, PLUGIN_PHASE, list(WEIXIN_SIGNED_KINDS),
+                       Json(digests), PLUGIN_CHANGED_MESSAGE))
+
+
 def touch_device_seen(
     device_id: str,
     runtime_version: Optional[str] = None,
     capabilities: Optional[Dict[str, Any]] = None,
     manifest_digest: Optional[str] = None,
+    *,
+    tenant_id: Optional[str] = None,
+    plugin_manifests: Optional[Dict[str, Any]] = None,
+    plugin_trust_roots: str = '',
 ) -> Optional[Dict[str, Any]]:
     """心跳：更新 last_seen / 版本 / 能力 / manifest 摘要，返回最新 selected/status"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        capabilities = client_capabilities(capabilities) or None
+        missing = []
+        digests = (capabilities or {}).get(MANIFEST_DIGESTS)
+        reports_capabilities = tenant_id is not None and bool(capabilities)
+        if reports_capabilities:
+            # Fence the reported snapshot and its queued calls against bind/claim.
+            lock_operation_admission(cursor, tenant_id)
+            cursor.execute('''SELECT capabilities_json FROM local_tool_devices
+                WHERE id=%s AND tenant_id=%s AND status='active' FOR UPDATE''', (device_id, tenant_id))
+            previous = cursor.fetchone()
+            if previous is None:
+                return None
+            previous_capabilities = previous['capabilities_json'] or {}
+            if plugin_trust_roots and isinstance(digests, dict) and digests:
+                capabilities, missing = sync_plugin_manifests(plugin_trust_roots, device_id,
+                    capabilities, previous_capabilities, plugin_manifests)
+            if capabilities == previous['capabilities_json']:
+                capabilities = None  # Keep the existing stored JSON when the signed snapshot is unchanged.
         cursor.execute(
             """
             UPDATE local_tool_devices
@@ -764,8 +820,12 @@ def touch_device_seen(
             ),
         )
         row = cursor.fetchone()
+        if row and reports_capabilities:
+            _fail_stale_plugin_queue(cursor, tenant_id, device_id, digests if isinstance(digests, dict) else {})
         conn.commit()
-        return dict(row) if row else None
+        if not row:
+            return None
+        return {**row, 'missing_plugin_manifests': missing} if missing else dict(row)
 
 
 def select_device(tenant_id: str, user_id: str, device_id: str) -> bool:
@@ -874,18 +934,21 @@ def create_invocation_in_tx(
     if not lock_active_device(cursor, tenant_id, device_id):
         raise DeviceOperationUnresolved('LOCAL_DEVICE_NOT_READY')
     observation = None
-    send_status = None
     if business_kind == 'agent_runner_recovery':
         from .recovery_observation import observation_scope
         observation = observation_scope(cursor, dict(tenant_id=tenant_id,user_id=user_id,session_id=session_id,
             device_id=device_id,tool_name=tool_name,arguments_json=arguments,provider_key=provider_key,business_kind=business_kind,business_ref=business_ref))
         if not observation:
             raise DeviceOperationUnresolved('LOCAL_VERIFICATION_BINDING_INVALID')
-    if tool_name == 'wecom_send_status' or business_kind == 'wecom_send_status':
-        send_status = _send_status_scope(cursor, dict(tenant_id=tenant_id, user_id=user_id, session_id=session_id,
-            device_id=device_id, tool_name=tool_name, arguments_json=arguments, provider_key=provider_key,
-            business_kind=business_kind, business_ref=business_ref))
-    assert_device_operations_settled(cursor, tenant_id, device_id, observation=observation, send_status=send_status)
+    readback = _readback_scope(cursor, dict(tenant_id=tenant_id, user_id=user_id, session_id=session_id,
+        device_id=device_id, tool_name=tool_name, arguments_json=arguments, provider_key=provider_key,
+        business_kind=business_kind, business_ref=business_ref))
+    if readback.status is ReadbackStatus.REJECTED:
+        raise DeviceOperationUnresolved(readback.error_code)
+    assert_device_operations_settled(cursor, tenant_id, device_id, observation=observation,
+        readback_of=readback.original_invocation_id,
+        invocation=dict(provider_key=provider_key, tool_name=tool_name, business_kind=business_kind,
+                        business_ref=business_ref))
     if tool_name == 'boss_resume_next':
         # Lock the parent in the same transaction as insertion. Competing calls
         # cannot fork the cursor, without changing the Runner's own dedupe key.
@@ -1046,13 +1109,21 @@ def expire_stale_claims() -> int:
         cursor.execute(
             """
             UPDATE local_tool_invocations
-            SET state = 'unknown', effect = 'unknown', finished_at = NOW()
+            SET state = CASE WHEN business_kind=%s AND started_at IS NULL THEN 'expired' ELSE 'unknown' END,
+                effect = CASE WHEN business_kind=%s AND started_at IS NULL THEN 'none' ELSE 'unknown' END,
+                arguments_json=CASE WHEN business_kind=%s THEN arguments_json-'verify_message' ELSE arguments_json END,
+                finished_at = NOW()
             WHERE state IN ('claimed', 'running', 'cancel_requested')
               AND lease_expires_at IS NOT NULL
               AND lease_expires_at < NOW()
-            """
+            """, (WEIXIN_FRIEND_BATCH_KIND, WEIXIN_FRIEND_BATCH_KIND, WEIXIN_FRIEND_BATCH_KIND),
         )
         count = cursor.rowcount
+        cursor.execute("""UPDATE local_tool_invocations SET state='expired',effect='none',error_code='RESULT_TIMEOUT',
+                          arguments_json=arguments_json-'verify_message',finished_at=NOW()
+                          WHERE business_kind=%s AND state='queued' AND deadline_at<=clock_timestamp()""",
+                       (WEIXIN_FRIEND_BATCH_KIND,))
+        count += cursor.rowcount
         conn.commit()
         if count:
             logger.warning(f"后端日志：{count} 条本地工具 invocation 租约过期，置为 unknown")
@@ -1091,6 +1162,7 @@ def claim_next(
     expected_invocation_id: Optional[str] = None,
     parallel_only: bool = False,
     parallel_tools: Optional[Dict[str, List[str]]] = None,
+    plugin_manifest_digests: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """领取下一条 queued invocation（事务 + FOR UPDATE SKIP LOCKED 防重复领取）。
 
@@ -1106,9 +1178,9 @@ def claim_next(
     parallel_only（契约 2.20）：True 时仅选取「并行可领」的作业——provider_key 非 NULL
     且 tool_name 属于该设备心跳上报 parallel_tools[provider_key]（jsonb 过滤，映射取自
     设备 capabilities_json，api 层归一后传入）。为 True 但映射缺省/为空时匹配不到任何行。
-    缺省 False 时 SQL 与现状逐字节一致，既有调用方（session_tasks 定向领取等）零影响。
+    缺省 False 时不添加并行过滤，session_tasks 定向领取等沿用既有条件。
     其余行为（advisory 锁、FOR UPDATE SKIP LOCKED、recovery 优先、created_at FIFO、
-    租约、事务）完全不变。
+    租约、事务）完全不变。通用插件要求请求与当前设备的清单摘要都匹配，旧作业沿用入参。
     """
     lane_filter = ""
     params: List[Any] = [device_id, tenant_id]
@@ -1118,35 +1190,70 @@ def claim_next(
     if expected_invocation_id is not None:
         lane_filter += " AND id = %s"
         params.append(expected_invocation_id)
-    provider_filter = ""
-    if provider_keys is not None:
-        provider_filter = " AND (provider_key IS NULL OR provider_key = ANY(%s))"
-        params.append(list(provider_keys))
-    parallel_filter = ""
-    if parallel_only:
-        parallel_filter = (
-            " AND provider_key IS NOT NULL"
-            " AND local_tool_invocations.tool_name = ANY (SELECT jsonb_array_elements_text("
-            "COALESCE(%s::jsonb -> local_tool_invocations.provider_key, '[]'::jsonb)))"
-        )
-        params.append(json.dumps(parallel_tools or {}))
     with get_db_connection() as conn:
         cursor = conn.cursor()
         lock_operation_admission(cursor, tenant_id)
-        if not lock_active_device(cursor, tenant_id, device_id):
+        device_capabilities = None
+        signed_kinds = ','.join(f"'{kind}'" for kind in WEIXIN_SIGNED_KINDS)
+        plugin_row = (f"(business_kind='agent_runner' AND business_ref->>'branch'='{PLUGIN_PHASE}')"
+                      f" OR business_kind IN ({signed_kinds}) OR {_PLUGIN_DIGEST_ROW}")
+        if plugin_manifest_digests:
+            cursor.execute('''SELECT capabilities_json - %s::text AS capabilities_json
+                FROM local_tool_devices WHERE id=%s AND tenant_id=%s AND status='active' FOR SHARE''',
+                (VERIFIED_MANIFESTS, device_id, tenant_id))
+            current_device = cursor.fetchone()
+            if current_device is None:
+                return None
+            device_capabilities = current_device['capabilities_json']
+        elif not lock_active_device(cursor, tenant_id, device_id):
             return None
+        plugin_filter = f" AND ({plugin_row}) IS NOT TRUE"
+        if plugin_manifest_digests:
+            plugin_filter = f""" AND CASE WHEN {plugin_row} THEN
+                business_ref->>'plugin_manifest_digest' = (%s::jsonb ->> provider_key)
+                AND business_ref->>'plugin_manifest_digest' = (%s::jsonb ->> provider_key)
+                ELSE TRUE END"""
+            params.extend((Json(plugin_manifest_digests),
+                           Json((device_capabilities or {}).get(MANIFEST_DIGESTS) or {})))
+        provider_filter = ""
+        if plugin_manifest_digests:
+            provider_filter = f""" AND (provider_key IS NULL OR provider_key = ANY(
+                CASE WHEN {plugin_row} THEN %s::text[] ELSE %s::text[] END))"""
+            params.extend((get_provider_keys_for_device(device_capabilities), provider_keys))
+        elif provider_keys is not None:
+            provider_filter = " AND (provider_key IS NULL OR provider_key = ANY(%s))"
+            params.append(list(provider_keys))
+        parallel_filter = ""
+        if parallel_only:
+            tools_mapping = "%s::jsonb"
+            if plugin_manifest_digests:
+                tools_mapping = f"(CASE WHEN {plugin_row} THEN %s::jsonb ELSE %s::jsonb END)"
+                params.append(json.dumps(parallel_tools_for_device(device_capabilities)))
+            parallel_filter = (
+                " AND provider_key IS NOT NULL"
+                f" AND local_tool_invocations.tool_name NOT IN ('{WEIXIN_GROUP_RANGE_SUMMARY}','{WEIXIN_FRIEND_ADD}')"
+                " AND local_tool_invocations.tool_name = ANY (SELECT jsonb_array_elements_text("
+                f"COALESCE({tools_mapping} -> local_tool_invocations.provider_key, '[]'::jsonb)))"
+            )
+            params.append(json.dumps(parallel_tools or {}))
+        deadline_kinds = [kind for policy in product_policies().values()
+                          for kind, rule in policy.get('invocation_kinds', {}).items()
+                          if rule.get('claim_requires_deadline')]
+        params.append(deadline_kinds)
         cursor.execute(
             f"""
             SELECT * FROM local_tool_invocations
             WHERE state = 'queued' AND device_id = %s AND tenant_id = %s
-              {lane_filter}{provider_filter}{parallel_filter}
+              {lane_filter}{plugin_filter}{provider_filter}{parallel_filter}
+              AND ((business_kind=ANY(%s)) IS NOT TRUE OR deadline_at>=clock_timestamp())
+              AND ((business_kind IN ({signed_kinds})) IS NOT TRUE OR deadline_at>clock_timestamp())
               AND (business_kind IS DISTINCT FROM 'xiaohongshu_connector' OR deadline_at > NOW())
-              AND (business_kind IS DISTINCT FROM 'wecom_proxy_monitor_read' OR deadline_at>=clock_timestamp())
               AND (business_kind IS DISTINCT FROM 'agent_runner_recovery' OR business_ref->>'version' IS DISTINCT FROM '3'
                 OR (deadline_at>NOW() AND EXISTS (SELECT 1 FROM agent_runners r
                   WHERE r.runner_id=local_tool_invocations.business_ref->>'runner_id' AND r.tenant_id=local_tool_invocations.tenant_id
                     AND r.checkpoint->'local_verification'->>'invocation_id'=local_tool_invocations.id::text)))
-            ORDER BY (business_kind='agent_runner_recovery') DESC NULLS LAST,created_at
+            ORDER BY (business_kind='agent_runner_recovery') DESC NULLS LAST,created_at,
+              CASE WHEN business_kind='{WEIXIN_FRIEND_BATCH_KIND}' THEN (business_ref->>'position')::integer ELSE 0 END
             LIMIT 1
             FOR UPDATE SKIP LOCKED
             """,
@@ -1168,12 +1275,8 @@ def claim_next(
             conn.commit()
             return None
         from .recovery_observation import observation_scope, stop_superseded_by_completion, supersede_completed_stop
-        try:
-            send_status = _send_status_scope(cursor, row, dispatch=True)
-        except DeviceOperationUnresolved as error:
-            if row.get('tool_name') != 'wecom_send_status' or str(error) != 'WECOM_SEND_SCOPE_INVALID':
-                raise
-            _reject_undispatched_send_status(cursor, row, 'queued')
+        readback = _readback_scope(cursor, row, pending_state='queued')
+        if readback.status is ReadbackStatus.REJECTED:
             conn.commit()
             return None
         observation = observation_scope(cursor, row, dispatch=True)
@@ -1184,7 +1287,7 @@ def claim_next(
             supersede_completed_stop(row['id'], tenant_id)
             return None
         assert_device_operations_settled(cursor, tenant_id, device_id,
-            observation=observation, send_status=send_status)
+            observation=observation, readback_of=readback.original_invocation_id, invocation=row)
         cursor.execute(
             """
             UPDATE local_tool_invocations
@@ -1201,6 +1304,8 @@ def claim_next(
             (claim_token_hash, lease_seconds, row["id"]),
         )
         invocation = dict(cursor.fetchone())
+        if plugin_manifest_digests:
+            invocation['device_capabilities'] = device_capabilities
         conn.commit()
         return invocation
 
@@ -1216,12 +1321,26 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
         owner = cursor.fetchone()
         if not owner or owner.get('tool_name') in LOCAL_ONLY_WEIXIN_TOOLS:
             return None
-        if owner.get('business_kind') == WECOM_SCHEDULED_SEND:
+        if owner.get('business_kind') in WEIXIN_SIGNED_KINDS and str(owner['device_id']) != device_id:
+            return None
+        if owner.get('business_kind') == WEIXIN_FRIEND_BATCH_KIND:
+            if not lock_selected_device(cursor, tenant_id, owner['user_id'], device_id):
+                return None
+            caps = _device_capabilities_json(cursor, owner) or {}
+            digest = (caps.get(MANIFEST_DIGESTS) or {}).get('weixin')
+            declared = (declared_tools_for_device(caps) or {}).get('weixin', ())
+            if (not digest or digest != (owner.get('business_ref') or {}).get('plugin_manifest_digest')
+                    or WEIXIN_FRIEND_ADD not in declared
+                    or WEIXIN_FRIEND_ADD in parallel_tools_for_device(caps).get('weixin', ())):
+                return None
+        policy = invocation_policy(owner)
+        if policy.get('requires_start_authorization') is True:
             if str(owner['device_id']) != device_id or not lock_active_device(cursor, tenant_id, device_id):
                 return None
-            from src.wecom_conversation.scheduled_delivery import authorize_in_tx
-
-            row = authorize_in_tx(cursor, owner)
+            authorize_start = policy.get('authorize_start')
+            if not callable(authorize_start):
+                raise DeviceOperationUnresolved('LOCAL_START_AUTHORIZATION_UNAVAILABLE')
+            row = authorize_start(cursor, owner)
             conn.commit()
             return row
         if not lock_active_device(cursor, tenant_id, str(owner['device_id'])):
@@ -1229,15 +1348,10 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
         from .recovery_observation import (observation_scope, stop_superseded_by_completion,
             supersede_completed_stop)
         observation = observation_scope(cursor, owner, dispatch=True)
-        try:
-            send_status = _send_status_scope(cursor, owner, dispatch=True)
-        except DeviceOperationUnresolved as error:
-            if owner.get('tool_name') != 'wecom_send_status' or str(error) != 'WECOM_SEND_SCOPE_INVALID':
-                raise
-            if owner.get('state') == 'claimed':
-                _reject_undispatched_send_status(cursor, owner, 'claimed')
+        readback = _readback_scope(cursor, owner, pending_state='claimed')
+        if readback.status is ReadbackStatus.REJECTED:
             conn.commit()
-            return None  # Never acknowledge /started after rejecting its read scope.
+            return None
         if (owner.get('business_kind') == 'agent_runner_recovery'
                 and (owner.get('business_ref') or {}).get('version') == 3):
             if observation is None:
@@ -1247,15 +1361,17 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
                 conn.commit()
                 supersede_completed_stop(owner['id'], tenant_id)
                 return None
-        assert_device_operations_settled(cursor, tenant_id, str(owner['device_id']), observation=observation, send_status=send_status)
+        assert_device_operations_settled(cursor, tenant_id, str(owner['device_id']), observation=observation,
+                                         readback_of=readback.original_invocation_id, invocation=owner)
         cursor.execute(
             """
             UPDATE local_tool_invocations
             SET state = 'running', started_at = NOW()
             WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s AND state = 'claimed'
+              AND ((business_kind=ANY(%s)) IS NOT TRUE OR (deadline_at>clock_timestamp() AND lease_expires_at>clock_timestamp()))
             RETURNING *
             """,
-            (invocation_id, tenant_id, claim_token_hash),
+            (invocation_id, tenant_id, claim_token_hash, list(WEIXIN_SIGNED_KINDS)),
         )
         row = cursor.fetchone()
         conn.commit()
@@ -1265,8 +1381,10 @@ def mark_started(invocation_id: str, tenant_id: str, claim_token_hash: str, *,
             """
             SELECT * FROM local_tool_invocations
             WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s
+              AND (business_kind IS DISTINCT FROM %s OR state <> 'running'
+                   OR (deadline_at>clock_timestamp() AND lease_expires_at>clock_timestamp()))
             """,
-            (invocation_id, tenant_id, claim_token_hash),
+            (invocation_id, tenant_id, claim_token_hash, WEIXIN_FRIEND_BATCH_KIND),
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -1291,7 +1409,7 @@ def append_event(
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT device_id, business_kind FROM local_tool_invocations WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s",
+            "SELECT device_id, provider_key, business_kind FROM local_tool_invocations WHERE id = %s AND tenant_id = %s AND claim_token_hash = %s",
             (invocation_id, tenant_id, claim_token_hash),
         )
         owner = cursor.fetchone()
@@ -1300,7 +1418,7 @@ def append_event(
         # A scheduled claim may be retired and reissued with new credentials.
         # Serialize its update with that transition and reject a stale pre-start renewal.
         claim_fence = (" AND (state <> 'claimed' OR lease_expires_at > clock_timestamp()) FOR UPDATE"
-                       if owner.get('business_kind') == WECOM_SCHEDULED_SEND else "")
+                       if invocation_policy(owner).get('requires_start_authorization') is True else "")
         cursor.execute(
             """
             SELECT state FROM local_tool_invocations
@@ -1363,6 +1481,22 @@ def write_runtime_result(invocation_id, tenant_id, claim_token_hash, success, co
                 False, device_id=device_id)
         return write_result(invocation_id, tenant_id, claim_token_hash, False, code,
             '微信本机同步失败', 'none', None, retryable, device_id=device_id)
+    if invocation and invocation.get('tool_name') in WEIXIN_SUMMARY_TOOLS:
+        from .weixin_summary import normalize_success
+
+        public = normalize_success(data) if success else None
+        if success and (public is None or (public['message_count'] and
+                not (invocation.get('business_ref') or {}).get('grant_consumed'))):
+            code = 'INTERNAL_ERROR'
+        if code not in {'OK', 'UI_CHANGED', 'TARGET_NOT_FOUND', 'TARGET_AMBIGUOUS', 'CONTENT_UNAVAILABLE',
+                        'SUMMARY_COVERAGE_UNAVAILABLE', 'SUMMARY_FAILED', 'CANCELLED', 'BUSY',
+                        'WEIXIN_NOT_FOUND', 'NOT_LOGGED_IN', 'WINDOW_AMBIGUOUS', 'FOREGROUND_LOST',
+                        'EXECUTION_UNKNOWN', 'TOOL_NOT_ALLOWED', 'RESULT_TIMEOUT', 'NO_CREDIT'}:
+            code = 'INTERNAL_ERROR'
+        accepted = success and code == 'OK' and public is not None
+        return write_result(invocation_id, tenant_id, claim_token_hash, accepted, code,
+            '微信总结已完成' if accepted else '微信总结未完成', 'none', public if accepted else None,
+            False, device_id=device_id)
     if invocation and invocation.get('business_kind') == 'agent_runner_recovery':
         from .recovery_observation import write_result as write_observation_result
         return write_observation_result(invocation_id, tenant_id, claim_token_hash, success,
@@ -1419,10 +1553,28 @@ def write_result(
                 or device_id is not None and str(row['device_id']) != str(device_id)):
             conn.commit()
             return None
-        scheduled = row.get('business_kind') == WECOM_SCHEDULED_SEND
+        policy = invocation_policy(row)
+        requires_start_authorization = policy.get('requires_start_authorization') is True
+        friend_request = row.get('business_kind') == WEIXIN_FRIEND_BATCH_KIND
+        if friend_request:
+            from .weixin_friends import CONFIRMED, DEFINITE_FAILURES
+
+            if row['started_at'] is None and (success or code not in DEFINITE_FAILURES):
+                conn.commit()
+                return dict(row)
+            status = data.get('status') if isinstance(data, dict) else None
+            if success and code == 'OK' and isinstance(status, str) and CONFIRMED.get(status) == effect and status in CONFIRMED:
+                data = {'status': status}
+                if status == 'request_sent':
+                    data['confirmed_at'] = datetime.now(timezone.utc).isoformat()
+                message, retryable = '微信好友操作已核实', False
+            else:
+                if success or effect != 'none' or code not in DEFINITE_FAILURES:
+                    code, effect = 'EXECUTION_UNKNOWN', 'unknown'
+                success, message, data, retryable = False, '微信好友申请未确认提交', None, False
         preexecution_failure = (success is False and effect == 'none' and code in PREEXECUTION_RESULT_CODES
                                 and row['state'] == 'claimed')
-        if scheduled and row['started_at'] is None:
+        if requires_start_authorization and row['started_at'] is None:
             if not preexecution_failure:
                 conn.commit()
                 return dict(row)  # No device report can create authorization after its rejection.
@@ -1432,11 +1584,10 @@ def write_result(
             if not cursor.fetchone()['lease_valid']:
                 return None  # An old worker cannot terminate the replacement claim's opportunity.
         prior_result = row.get('result_json')
-        scheduled_late_confirmation = (scheduled and isinstance(prior_result, dict) and '_late_result' not in prior_result
-            and success is True and effect == 'applied' and isinstance(data, dict)
-            and data.get('verification') == 'local-record'
-            and data.get('session') == (row.get('arguments_json') or {}).get('session'))
-        late_result = row['state'] == 'unknown' and (prior_result is None or scheduled_late_confirmation)
+        accept_late = policy.get('accept_late_result')
+        confirms_late = (accept_late and isinstance(prior_result, dict) and '_late_result' not in prior_result
+                         and accept_late(row, success=success, effect=effect, data=data))
+        late_result = row['state'] == 'unknown' and (prior_result is None or confirms_late)
         if row["state"] in TERMINAL_STATES and not late_result:
             # 幂等：已终态重复写返回原状态，不报错
             conn.commit()
@@ -1472,8 +1623,8 @@ def write_result(
         # 计费预判：仅 succeeded 首次落终态。price>0 落台账+扣费；price=0（免费）仅回写占位。
         # 先 ceil 到分再判断，与 insert_tool_usage_row 的台账舍入保持同一数值
         bill_price: Optional[float] = None
-        if success and not scheduled and row.get("credit_cost") is None:
-            bill_price = math.ceil(tool_credit_price(row.get("tool_name")) * 100) / 100
+        if success and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
+            bill_price = math.ceil(tool_credit_price(row.get("tool_name"), provider_key=row.get("provider_key")) * 100) / 100
             if bill_price > 0:
                 balance_after: Optional[float] = None
                 try:
@@ -1559,6 +1710,8 @@ def write_result(
         if bill_price is not None:
             sql += ",\n                credit_cost = %s"
             params.append(bill_price)
+        if friend_request:
+            sql += ",\n                arguments_json = arguments_json-'verify_message'"
         sql += "\n            WHERE id = %s\n            RETURNING *"
         params.append(invocation_id)
         cursor.execute(sql, tuple(params))

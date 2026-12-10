@@ -265,13 +265,20 @@ class TestRender:
                                        {'session_title': '帮我看下数据', 'event_kind': 'failed'}))
         assert payload['title'] == '帮我看下数据相关任务执行失败'
 
+    def test_waiting_card_prompts_reply_without_exposing_question(self):
+        payload = self._render(message('task.waiting_input', {
+            'session_title': '数据分析', 'question_title': '内部敏感问题',
+        }))
+        assert '提问待回答' in payload['title']
+        assert '返回会话回答' in payload['description']
+        assert '内部敏感问题' not in json.dumps(payload, ensure_ascii=False)
+
     @pytest.mark.parametrize('event_type', [
-        'task.waiting_input', 'task.paused', 'task.needs_action',
+        'task.paused', 'task.needs_action',
         'task.manual_rejected', 'notification.test', 'billing.credit_low',
     ])
     def test_non_terminal_events_unsupported_fail_loud(self, event_type):
-        """钉钉渠道仅终态通知（与企微/飞书同口径），waiting_input/test 等非终态
-        映射已删除，误接 fail loud。"""
+        """过程状态和非任务事件仍不发送应用通知。"""
         with pytest.raises(ValueError, match='NOTIFICATION_EVENT_UNSUPPORTED'):
             self._render(message(event_type, {'session_title': '日报会话',
                                               'event_kind': 'completed'}))
@@ -530,8 +537,8 @@ class TestTokenHandling:
         calls, state = make_api(monkeypatch, lambda call, state: (200, {'errcode': 0}))
         adapter = make_adapter()
         assert adapter.send(TARGET, CARD, 20).outcome == 'accepted'
-        cached = adapter._tokens['t1']
-        adapter._tokens['t1'] = (cached[0], cached[1] - 7200)  # 人为推过有效期
+        cached = adapter._tokens[CREDENTIALS.token_key]
+        adapter._tokens[CREDENTIALS.token_key] = (cached[0], cached[1] - 7200)  # 人为推过有效期
         assert adapter.send(TARGET, CARD, 20).outcome == 'accepted'
         assert state['count'] == 2
 
@@ -542,7 +549,7 @@ class TestTokenHandling:
                                  if '/gettoken' in call[1] else (200, {'errcode': 0}))
         adapter = make_adapter()
         assert adapter.send(TARGET, CARD, 20).outcome == 'accepted'
-        assert adapter._tokens['t1'][1] > __import__('time').time() + 6000
+        assert adapter._tokens[CREDENTIALS.token_key][1] > __import__('time').time() + 6000
 
 
 # ============== 凭据不落日志 ==============
@@ -641,7 +648,7 @@ def expand_message(event_type):
                                'duration_seconds': 600})
     return {'notification_id': 'notification_1', 'notification_ref': 'ref1',
             'schema_version': 1, 'producer': 'agent_runner', 'event_type': event_type,
-            'event_key': 'evt_1', 'scope_key': 'tenant:t1', 'tenant_id': 't1',
+            'event_key': 'waiting:runner_1:wait1' if waiting else 'terminal:runner_1', 'scope_key': 'tenant:t1', 'tenant_id': 't1',
             'recipient_user_id': 'u1', 'category': 'task', 'priority': 0,
             'policy_key': 'accepted_before_enabled', 'expansion_state': 'pending',
             'route_snapshot': [], 'read_at': None, 'created_at': now,
@@ -663,8 +670,7 @@ def expand_target(channel):
 
 
 class TestExpandProviderEventGate:
-    """钉钉渠道仅终态通知（对齐企微/飞书白名单）：waiting_input 等过程事件即使偏好
-    启用也不产生 delivery；其他渠道与钉钉终态事件不受影响。"""
+    """应用通知路由验证可投递的任务事件与租户配置边界。"""
 
     def _expand(self, event_type, channel='dingtalk_app', configured=True, target_tenant='t1'):
         repo = NotificationRepository.__new__(NotificationRepository)
@@ -682,9 +688,23 @@ class TestExpandProviderEventGate:
             elif "FROM tenants WHERE tenant_id=%s AND status='active'" in sql:
                 cursor.fetchone = lambda: {'ok': 1}
             elif 'FROM agent_runners' in sql:
-                cursor.fetchone = lambda: {'runner_id': 'runner_1', 'session_id': 'sess_1'}
+                cursor.fetchone = lambda: {
+                    'runner_id': 'runner_1', 'session_id': 'sess_1', 'profile_id': 'main',
+                    'public_snapshot': {'waiting': {'kind': 'clarification', 'form': {'wait_id': 'wait1'}}},
+                }
             elif 'FROM notification_targets' in sql:
-                cursor.fetchall = lambda: [dict(expand_target(channel), tenant_id=target_tenant)]
+                cursor.fetchall = lambda: [dict(expand_target(channel), tenant_id=target_tenant,
+                                                          configuration_encrypted=protected({
+                                                              'binding_app': CREDENTIALS.app_identity,
+                                                          }))]
+            elif 'FROM tenant_channel_configs' in sql:
+                credentials = CREDENTIALS
+                config = {'app_key': credentials.app_key, 'agent_id': credentials.agent_id, 'app_secret': credentials.app_secret}
+                cursor.fetchall = lambda: [{
+                    'config_id': 'chosen_app', 'channel_type': 'dingtalk', 'subagent_type': None,
+                    'config': json.dumps(dict(config, notify_usage='notify_only')),
+                    'created_at': datetime(2025, 1, 1), 'updated_at': datetime(2025, 1, 1),
+                }] if configured and params[0] == 't1' else []
             elif 'INSERT INTO notification_deliveries' in sql:
                 state['inserted'] += 1
 
@@ -701,8 +721,8 @@ class TestExpandProviderEventGate:
             repo.expand()
         return state['inserted']
 
-    def test_waiting_input_not_delivered_to_enabled_dingtalk_app_target(self):
-        assert self._expand('task.waiting_input', 'dingtalk_app') == 0
+    def test_waiting_input_delivered_to_enabled_dingtalk_app_target(self):
+        assert self._expand('task.waiting_input', 'dingtalk_app') == 1
 
     def test_waiting_input_still_delivered_to_web_push_target(self):
         assert self._expand('task.waiting_input', 'web_push') == 1

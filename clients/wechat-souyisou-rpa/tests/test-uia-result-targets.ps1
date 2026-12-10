@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\wechat-souyisou-lib.ps1')
 
 function Assert([bool]$Condition, [string]$Message) {
@@ -50,8 +50,11 @@ Assert ($targets.Count -eq 2) `
 Assert ($targets[0].control_type -eq 'Button' -and $targets[0].top -eq 756) `
     'visible result buttons are preferred and sorted from top to bottom'
 Assert ($targets[1].top -eq 1000) 'second independent result remains available'
-Assert (($targets | ConvertTo-Json -Depth 4) -notmatch [regex]::Escape($matchingName)) `
-    'selected descriptor never carries result text into diagnostics'
+# 描述符的 name 是主脚本按 InvokePattern 重新定位活元素所必需（2026-08-06 起），
+# 且只写入 DPAPI 加密产物、不进明文日志；除此之外不得携带结果标题文本。
+$serializedTargets = @($targets | Select-Object * -ExcludeProperty name) | ConvertTo-Json -Depth 4
+Assert ($serializedTargets -notmatch [regex]::Escape($matchingName)) `
+    'selected descriptor carries no result text into diagnostics except the locating name'
 
 $wrongAssociation = @(Select-WeixinUiaResultTargets `
     @((New-UiaDescriptor ($person + ([string][char]0x8054)+[char]0x7CFB+[char]0x4EBA))) `
@@ -108,21 +111,21 @@ Assert $dpiRejected 'virtualized coordinate context is rejected'
 $mouseEvents = @()
 $guardCalls = 0
 Invoke-SafeMouseClick `
-    { param($up) $script:mouseEvents += $(if($up){'up'}else{'down'}) } `
+    { $script:mouseEvents += 'click'; 'complete' } `
     { $script:guardCalls++; $true }
-Assert (($mouseEvents -join ',') -eq 'down,up') `
-    'one target produces exactly one mouse down/up click'
-Assert ($guardCalls -eq 2) 'foreground is verified immediately around the click'
+Assert (($mouseEvents -join ',') -eq 'click') `
+    'one target produces exactly one paired SendInput click'
+Assert ($guardCalls -eq 1) 'hit target is verified before the paired click is delivered'
 
 $blockedEvents = @()
 $blocked = $false
 try {
     Invoke-SafeMouseClick `
-        { param($up) $script:blockedEvents += $(if($up){'up'}else{'down'}) } `
+        { $script:blockedEvents += 'click'; 'complete' } `
         { $false }
-} catch { $blocked = $_.Exception.Message -eq 'FOREGROUND_LOST' }
+} catch { $blocked = $_.Exception.Message -eq 'CLICK_TARGET_LOST' }
 Assert ($blocked -and $blockedEvents.Count -eq 0) `
-    'failed foreground verification sends no mouse event'
+    'unverified click target sends no mouse event'
 
 $initialExhaustion = New-WeixinUiaCandidateExhaustionRecord 0
 Assert (
@@ -148,5 +151,25 @@ Assert (
     $entryText -match '(?s)if \(-not \$newCount\) \{\s+\$records \+= New-WeixinUiaCandidateExhaustionRecord \$checked' -and
     $entryText -match '(?s)\$status=Get-WeixinCollectStatus.*?Complete-WeixinPluginSession'
 ) 'only UIA exhaustion is recorded and it flows through existing status and normal cleanup'
+
+# 尺寸阈值按窗口 DPI 等比换算（基准 150% = 144 DPI）：真机 200% 缩放下结果卡约
+# 624×303、标题 ListItem 约 540×142，按原阈值会因高度上限被整体排除。
+$dpiScale = [double]192 / 144
+$narrowWindow = [pscustomobject]@{Left=4382;Top=724;Right=5102;Bottom=2278}
+$narrowCardName = $association + $person + ([string][char]0x7406)+[char]0x4E8B
+$narrowCards = @()
+$narrowCards += New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 303 -ClickableX 4742 -ClickableY 1221
+$narrowCards += New-UiaDescriptor $narrowCardName -ControlType ListItem -Left 4462 -Top 1102 -Width 540 -Height 142 -ClickableX 4732 -ClickableY 1173
+Assert (@(Select-WeixinUiaResultTargets $narrowCards $association $person $narrowWindow).Count -eq 0) `
+    'the unscaled thresholds still reject the 200 percent card layout'
+$dpiTargets = @(Select-WeixinUiaResultTargets $narrowCards $association $person $narrowWindow $dpiScale)
+Assert ($dpiTargets.Count -eq 1 -and $dpiTargets[0].control_type -eq 'Button') `
+    'DPI scaled thresholds accept the 200 percent result card and drop its nested title'
+$tallCards = @((New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 420 -ClickableX 4742 -ClickableY 1280))
+Assert (@(Select-WeixinUiaResultTargets $tallCards $association $person $narrowWindow $dpiScale).Count -eq 0) `
+    'DPI scaling still rejects cards taller than the scaled height limit'
+$smallCards = @((New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 624 -Height 90 -ClickableX 4742 -ClickableY 1115))
+Assert (@(Select-WeixinUiaResultTargets $smallCards $association $person $narrowWindow $dpiScale).Count -eq 0) `
+    'DPI scaling still rejects cards shorter than the scaled height floor'
 
 Write-Output 'UIA result target tests passed'

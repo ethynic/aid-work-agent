@@ -155,3 +155,48 @@ class TestLogsDbVacuum:
              patch("src.db.database._logs_connection_pool", pool):
             assert manager._run_logs_db_vacuum() is False
         pool.putconn.assert_called_once_with(conn, close=True)
+
+    def test_stale_connection_retries_with_fresh_conn(self, manager):
+        """首条语句撞到池内死连接（server closed unexpectedly）时，关闭坏连接并重取新连接重试"""
+        import psycopg2
+
+        dead_conn = MagicMock()
+        dead_conn.cursor.return_value.execute.side_effect = psycopg2.OperationalError(
+            "server closed the connection unexpectedly"
+        )
+        good_conn = MagicMock()
+        pool = MagicMock()
+        pool.getconn.side_effect = [dead_conn, good_conn]
+
+        with patch("src.db.database.LOGS_DATABASE_URL", "postgresql://x"), \
+             patch("src.db.database._logs_connection_pool", pool):
+            assert manager._run_logs_db_vacuum() is True
+        # 坏连接与好连接各自关闭归还，未复用死连接
+        assert pool.putconn.call_args_list == [
+            ((dead_conn,), {"close": True}),
+            ((good_conn,), {"close": True}),
+        ]
+        executed = [c.args[0] for c in good_conn.cursor.return_value.execute.call_args_list]
+        assert executed == [
+            "SET statement_timeout = 0",
+            "VACUUM (ANALYZE) obs_spans",
+            "VACUUM (ANALYZE) obs_traces",
+            "VACUUM (ANALYZE) obs_scores",
+        ]
+
+    def test_stale_connection_retry_exhausted_returns_false(self, manager):
+        """重试次数内均为连接级失效时返回 False，坏连接全部关闭不泄漏"""
+        import psycopg2
+
+        pool = MagicMock()
+        conns = [MagicMock() for _ in range(2)]
+        for c in conns:
+            c.cursor.return_value.execute.side_effect = psycopg2.OperationalError("dead")
+        pool.getconn.side_effect = conns
+
+        with patch("src.db.database.LOGS_DATABASE_URL", "postgresql://x"), \
+             patch("src.db.database._logs_connection_pool", pool):
+            assert manager._run_logs_db_vacuum() is False
+        assert pool.putconn.call_count == 2
+        for c in conns:
+            assert ((c,), {"close": True}) in pool.putconn.call_args_list

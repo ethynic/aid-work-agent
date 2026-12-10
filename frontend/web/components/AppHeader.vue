@@ -6,7 +6,7 @@
         v-if="showBack"
         @click="$emit('back')"
         class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-        title="返回"
+        :title="$t('menu.back')"
       >
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
@@ -17,7 +17,7 @@
       <button
         @click="$emit('toggle-sidebar')"
         class="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors flex-shrink-0"
-        title="切换侧边栏"
+        :title="$t('menu.toggleSidebar')"
       >
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" />
@@ -101,16 +101,24 @@
     </div>
 
     <!-- Right Side - Actions -->
-    <div v-if="isLoggedIn" class="flex items-center gap-3 flex-shrink-0">
-      <NotificationBell />
+    <div class="flex items-center gap-3 flex-shrink-0">
+      <!-- 页面级动作插槽（如聊天页宽屏开关），显示在语言切换器左侧 -->
+      <slot name="header-actions"></slot>
+      <!-- 管理后台（/portal）固定中文，不提供语言切换 -->
+      <LanguageSwitcher v-if="!isPortalAdmin" />
+      <NotificationBell v-if="isLoggedIn" />
     </div>
   </header>
 </template>
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useRoute } from 'vue-router'
 import type { AgentItem } from '@/api/saasPermissions'
+import { localizedText } from '@/utils/agentName'
 import NotificationBell from '@/components/notifications/NotificationBell.vue'
+import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
+import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(defineProps<{
   title?: string
@@ -122,6 +130,9 @@ const props = withDefaults(defineProps<{
   availableSubagents?: AgentItem[]
   /** 当前选中的数字员工ID，null 表示主智能体（instance_id） */
   currentSubagentId?: string | null
+  /** 当前加载会话原属数字员工的显示名（该智能体已不在可用列表时由父组件传入；
+   * 存在时优先于"第一个可用智能体"兜底显示，避免取消授权的历史会话冒名显示其他智能体） */
+  sessionAgentLabel?: string | null
 }>(), {
   showBack: false,
 })
@@ -134,6 +145,11 @@ const emit = defineEmits<{
 }>()
 
 const showSubagentDropdown = ref(false)
+const { t } = useI18n()
+const route = useRoute()
+
+// 管理后台（/portal）固定中文，隐藏语言切换器
+const isPortalAdmin = computed(() => route.path.startsWith('/portal'))
 
 
 
@@ -159,10 +175,14 @@ const showReadonlyLabel = computed(() => {
 // 当前选中的数字员工名称
 const currentSubagentName = computed(() => {
   if (props.currentSubagentId == null) {
+    // 会话感知：加载的历史会话原属数字员工已不在可用列表时，显示原智能体名
+    if (props.sessionAgentLabel) {
+      return props.sessionAgentLabel
+    }
     // 检查主智能体是否在可用列表中
     const mainAgent = filteredAvailableSubagents.value.find((s: AgentItem) => s.agent_id === 'main')
     if (mainAgent) {
-      return 'CEO智能体'
+      return t('menu.mainAgent')
     }
     // 主智能体不可用，返回第一个可用智能体的名称或空字符串
     if (filteredAvailableSubagents.value.length > 0) {
@@ -178,10 +198,11 @@ const currentSubagentName = computed(() => {
 })
 
 // TODO: 临时修改 - 屏蔽实例并发控制
-// 优先显示智能体名称而不是实例名称（后端返回的智能体列表不包含instance_name等字段）
-// 未来需要恢复为优先显示实例名称
+// 显示名：多语言映射（后端已收口 fallback 链）按 locale 取值；
+// 原文兜底顺序与侧栏一致（display_name 租户覆盖优先，最后回 agent_id）
 function getAgentDisplayName(agent: AgentItem): string {
-  return agent.name || agent.display_name || agent.instance_name || agent.agent_id
+  const base = agent.display_name || agent.instance_name || agent.name || agent.agent_id
+  return localizedText(base, agent.name_i18n)
 }
 
 // 判断是否为当前选中

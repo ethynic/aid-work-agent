@@ -37,15 +37,22 @@ class SmtpEmailAdapter:
         return hashlib.sha256(('smtp:'+address).encode()).hexdigest()
 
     def render(self, message, target):
+        from src.core.i18n import t
         from .events import render_message_text, scheduled_result_link
-        title, body = render_message_text(message['event_type'], message['parameters'])
+        # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
+        # i18n 设计 §5.1 L5）；缺省回落 get_locale()（HTTP 链路）
+        locale = message.get('_locale')
+        title, body = render_message_text(message['event_type'], message['parameters'],
+                                          locale=locale)
         # scheduled 终态附免登录结果链接；旧通知回填失败时仍用登录定位符。
         link = scheduled_result_link(message)
+        if message['parameters'].get('weixin_batch_status') and not link:
+            raise ValueError('WEIXIN_SUMMARY_PUBLIC_URL_REQUIRED')
         if link:
-            body = f'{body}\n\n查看本次执行结果：{link}'
+            body = f'{body}\n\n{t("notifications.email.result_link", locale=locale, link=link)}'
         return {'schema_version': 1, 'notification_ref': message['notification_ref'],
                 'subject': title,
-                'body': f'{body}\n\n（此邮件由平台自动发送，请勿回复）'}
+                'body': f'{body}\n\n{t("notifications.email.auto_footer", locale=locale)}'}
 
     def _smtp_send(self, server, port, user, password, msg):
         if port == 465:

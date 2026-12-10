@@ -14,6 +14,7 @@
 import { OPERATIONS } from '../../main/operations/index.js'
 import { runCliOperation } from '../render.js'
 import type { OperationResult } from '../../main/operations/types.js'
+import type { AgeRangeFilter } from '../../main/boss/LoadedCandidateNavigation.js'
 
 export interface ResumeBatchCommandOptions {
   /** 读取份数上限（默认 1，最大 10） */
@@ -24,6 +25,7 @@ export interface ResumeBatchCommandOptions {
   continuation?: boolean
   excludeNames?: string[]
   expectedJobName?: string
+  age?: AgeRangeFilter
 }
 
 interface ResumePayloadView {
@@ -64,6 +66,7 @@ export async function resumeBatchCommand(opts: ResumeBatchCommandOptions): Promi
   return runCliOperation(
     OPERATIONS[opts.continuation ? 'boss_resume_next' : 'boss_resume_batch']!.operation,
     { limit, ...(opts.saveDir ? { save_dir: opts.saveDir } : {}),
+      ...(opts.age ? { age: opts.age } : {}),
       ...(opts.continuation ? { exclude_names: opts.excludeNames, expected_job_name: opts.expectedJobName } : {}) },
     { cdpPort: opts.cdpPort, onSuccess },
   )

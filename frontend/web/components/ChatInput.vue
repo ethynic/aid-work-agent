@@ -1,5 +1,5 @@
 <template>
-  <div class="max-w-none md:max-w-4xl mx-auto">
+  <div :class="wideMode ? '' : 'md:max-w-4xl 2xl:max-w-6xl'" class="max-w-none mx-auto">
     <div class="relative">
       <!-- 子智能体快捷按钮（点击将预设消息填入输入框，用户补充后手动发送，避免预设指令不完整直接执行） -->
       <div v-if="quickPrompts && quickPrompts.length > 0" class="mb-2 flex flex-wrap gap-2">
@@ -11,7 +11,7 @@
           class="px-3 py-1.5 bg-white border border-gray-200 rounded-full text-sm text-gray-600 hover:border-primary-300 hover:text-primary-600 transition-all disabled:opacity-50"
           @click="fillQuickPrompt(p.message)"
         >
-          {{ p.label }}
+          {{ p.labelKey ? $t(p.labelKey) : p.label }}
         </button>
       </div>
       <!-- 附件预览区（紧凑样式：小内边距/小图标/28px 移除触区，一行可排更多附件） -->
@@ -26,7 +26,7 @@
             type="button"
             @click="openPreview(file)"
             class="flex items-center gap-1.5 pl-2.5 pr-1 py-1 text-left hover:bg-primary-50 transition-colors min-w-0"
-            :title="`预览 ${file.name}`"
+            :title="$t('chat.input.previewFile', { name: file.name })"
           >
             <FileTypeIcon :kind="detectFileIconKind(file.mime_type, file.name)" class="w-3.5 h-3.5 flex-shrink-0" />
             <span class="text-xs text-gray-600 max-w-32 truncate">{{ file.name }}</span>
@@ -34,20 +34,20 @@
           <span
             v-else
             class="flex items-center gap-1.5 pl-2.5 pr-1 py-1 min-w-0"
-            :title="`上传中：${file.name}`"
+            :title="$t('chat.input.uploadingFile', { name: file.name })"
           >
             <svg class="w-3.5 h-3.5 text-primary-500 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
             </svg>
             <span class="text-xs text-gray-400 max-w-32 truncate">{{ file.name }}</span>
-            <span class="text-xs text-gray-400 flex-shrink-0">上传中...</span>
+            <span class="text-xs text-gray-400 flex-shrink-0">{{ $t('chat.input.uploading') }}</span>
           </span>
           <button
             type="button"
             @click.stop="emit('remove', file)"
             class="flex w-7 h-7 self-center mr-1 items-center justify-center rounded text-gray-400 hover:text-danger-500 hover:bg-danger-50 transition-colors"
-            :title="file.file_id ? '移除附件' : '取消上传'"
+            :title="file.file_id ? $t('chat.input.removeAttachment') : $t('chat.input.cancelUpload')"
           >
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -69,7 +69,7 @@
           @paste="handlePaste"
           @input="autoResize"
           :disabled="disabled"
-          :placeholder="isMobile ? '输入您的问题或任务...' : '输入您的问题或任务，Enter 发送，Shift+Enter 换行，Ctrl+V 粘贴附件'"
+          :placeholder="isMobile ? $t('chat.input.placeholderMobile') : $t('chat.input.placeholder')"
           rows="2"
           inputmode="text"
           class="box-border w-full min-h-[68px] max-h-[160px] px-4 pt-3 pb-1 bg-transparent border-0 text-gray-800 placeholder-gray-400 resize-none outline-none disabled:opacity-50 overflow-y-auto"
@@ -83,7 +83,7 @@
               @click="triggerFileInput"
               :disabled="disabled || isProcessing"
               class="w-8 h-8 rounded-full border border-gray-300 text-gray-500 hover:text-primary-600 hover:border-primary-400 transition-colors disabled:opacity-50 flex items-center justify-center"
-              title="添加附件（也可 Ctrl+V 粘贴）"
+              :title="$t('chat.input.addAttachment')"
             >
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
@@ -106,10 +106,10 @@
           </div>
 
           <div class="flex items-center gap-2">
-            <label class="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer" title="任务会持续运行，直到您停止或遇到需要处理的阻断">
+            <label class="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer" :title="$t('chat.input.continuousTooltip')">
               <input v-model="continuousSelected" type="checkbox" :disabled="disabled || isProcessing"
                 class="accent-primary-600 disabled:cursor-not-allowed" />
-              <span>持续执行</span>
+              <span>{{ $t('chat.input.continuous') }}</span>
             </label>
             <!-- Processing indicator -->
             <span v-if="isProcessing" class="flex items-center gap-1.5 text-primary-500 text-xs">
@@ -117,15 +117,16 @@
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
               </svg>
-              处理中
+              {{ $t('chat.input.processing') }}
             </span>
 
             <!-- Stop Button（处理中替换发送按钮） -->
             <button
               v-if="canStop ?? isProcessing"
               @click="handleStopClick"
-              class="w-9 h-9 rounded-full bg-danger-50 text-danger-600 border border-danger-200 hover:bg-danger-100 transition-colors flex items-center justify-center"
-              title="停止生成"
+              :disabled="stopping"
+              class="w-9 h-9 rounded-full bg-danger-50 text-danger-600 border border-danger-200 hover:bg-danger-100 transition-colors flex items-center justify-center disabled:opacity-50"
+              :title="$t('chat.input.stopTitle')"
             >
               <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                 <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -136,7 +137,7 @@
               v-if="canResume && !isProcessing"
               @click="emit('resume')"
               class="w-9 h-9 rounded-full bg-primary-50 text-primary-600 border border-primary-200 hover:bg-primary-100 transition-colors flex items-center justify-center"
-              title="继续上次任务"
+              :title="$t('chat.input.resumeTitle')"
             >
               <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M8 5v14l11-7z" />
@@ -153,7 +154,7 @@
                   ? 'bg-primary-600 text-white hover:bg-primary-500 shadow-md shadow-primary-500/25'
                   : 'bg-gray-200 text-gray-400 cursor-not-allowed'
               ]"
-              title="发送"
+              :title="$t('chat.input.sendTitle')"
             >
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19V5M5 12l7-7 7 7" />
@@ -161,15 +162,15 @@
             </button>
           </div>
         </div>
-        <p v-if="continuousSelected" class="px-4 pb-2 text-xs text-muted">持续运行按实际用量累计积分，可在任务卡停止。</p>
+        <p v-if="continuousSelected" class="px-4 pb-2 text-xs text-muted">{{ $t('chat.input.continuousCostHint') }}</p>
       </div>
     </div>
-    <BaseModal v-model="showContinuousPrompt" title="是否持续执行？" size="sm" mode="view" accessible :show-fullscreen="false">
-      <p class="text-sm text-default">检测到长期跟进任务。持续任务可在后台休眠并继续，按实际用量累计积分；遇到阻断时会在任务状态中提示您处理。普通任务结束后不会继续监控。</p>
+    <BaseModal v-model="showContinuousPrompt" :title="$t('chat.input.continuousModalTitle')" size="sm" mode="view" accessible :show-fullscreen="false">
+      <p class="text-sm text-default">{{ $t('chat.input.continuousModalBody') }}</p>
       <template #footer>
         <div class="flex flex-wrap justify-end gap-2">
-          <BaseButton intent="secondary" @click="submitMessage(false)">按普通任务发送</BaseButton>
-          <BaseButton @click="submitMessage(true)">持续执行</BaseButton>
+          <BaseButton intent="secondary" @click="submitMessage(false)">{{ $t('chat.input.sendAsNormal') }}</BaseButton>
+          <BaseButton @click="submitMessage(true)">{{ $t('chat.input.continuous') }}</BaseButton>
         </div>
       </template>
     </BaseModal>
@@ -188,6 +189,8 @@ import FileTypeIcon from './FileTypeIcon.vue'
 import BaseButton from './ui/BaseButton.vue'
 import BaseModal from './ui/BaseModal.vue'
 import { suggestsContinuousMode } from '@/utils/continuousIntent'
+import { useI18n } from 'vue-i18n'
+import { useChatWideMode } from '@/composables/useChatWideMode'
 
 interface Props {
   disabled: boolean
@@ -216,6 +219,8 @@ const emit = defineEmits<{
 
 const { isMobile } = useMobile()
 const { openPreview } = useAttachmentPreview()
+const { t } = useI18n()
+const { wideMode } = useChatWideMode()
 const inputText = ref('')
 const continuousSelected = ref(false)
 const showContinuousPrompt = ref(false)
@@ -267,10 +272,17 @@ function handleEnter(e: KeyboardEvent) {
   handleSend()
 }
 
+const stopping = ref(false)
 function handleStopClick() {
   // 防误点确认：取消会导致本轮回复中断并标记为已取消
-  if (confirm('确定要停止生成吗？')) {
+  if (stopping.value) return
+  if (confirm(t('chat.input.confirmStop'))) {
+    stopping.value = true
     emit('stop')
+    // 短暂锁定，防止连续点击触发第二次确认弹窗双发 cancel
+    setTimeout(() => {
+      stopping.value = false
+    }, 1500)
   }
 }
 

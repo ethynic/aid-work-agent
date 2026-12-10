@@ -45,6 +45,12 @@ def main() -> int:
         with admin.cursor() as cur:
             assert_database(cur, 'postgres')
             cur.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
+            # 生产部署的 PG 会话时区为本地（CST），TIMESTAMP/naive 值按本地时钟
+            # 写读（device_policy 的 last_seen 比较、DATE(created_at) 聚合等均
+            # 隐含该假设）。测试 PG 容器默认 Etc/UTC，不显式对齐会让 naive 值
+            # 相差 8 小时（设备判离线、日期聚合翻日）。临时库统一设为
+            # Asia/Shanghai（2026-12-03）。
+            cur.execute(sql.SQL("ALTER DATABASE {} SET timezone TO 'Asia/Shanghai'").format(sql.Identifier(name)))
             created = True
         with closing(psycopg2.connect(target.url, connect_timeout=10)) as conn:
             with conn:

@@ -113,6 +113,50 @@ def _invoke_pre_send(pre_send: Callable[..., Any], delivery_id: str) -> None:
         pre_send()
 
 
+def has_successful_transfer_to_human(tool_messages: Optional[List[Dict[str, Any]]]) -> bool:
+    """检查本轮 tool 消息序列中是否包含成功的 transfer_to_human 调用。
+
+    转人工成功后微信客服会话切到人工状态，任何后续机器人消息会被
+    微信客服接口拒绝（errcode=95018）。此判定有两个消费方：
+    - 渠道层（channel_routes）：拦截 LLM 在 transfer_to_human 之后
+      追加的多余文字回复；
+    - process_and_persist：response_text 为空时区分「转人工成功后的
+      设计性抑制」（降级 info、不 mark_error）与「agent 内部异常
+      吞错返回空串」（保持 WARNING + mark_error）。
+    """
+    if not tool_messages:
+        return False
+    transfer_call_ids = set()
+    for tm in tool_messages:
+        if tm.get("role") == "assistant" and tm.get("tool_calls"):
+            for tc in tm["tool_calls"]:
+                fn = tc.get("function") or {}
+                if fn.get("name") == "transfer_to_human":
+                    call_id = tc.get("id")
+                    if call_id:
+                        transfer_call_ids.add(call_id)
+    if not transfer_call_ids:
+        return False
+    for tm in tool_messages:
+        if tm.get("role") != "tool":
+            continue
+        if tm.get("tool_call_id") not in transfer_call_ids:
+            continue
+        content = tm.get("content")
+        if isinstance(content, str):
+            try:
+                data = json.loads(content)
+            except Exception:
+                continue
+        elif isinstance(content, dict):
+            data = content
+        else:
+            continue
+        if data.get("success") is True:
+            return True
+    return False
+
+
 class ChannelSessionManager:
     """
     渠道会话管理器
@@ -210,8 +254,9 @@ class ChannelSessionManager:
     ) -> str:
         """生成会话ID（包含租户、智能体与渠道会话信息，确保跨租户跨智能体跨客服账号唯一）。
 
-        channel_chat_id 非空时纳入 session_id（如 wecom_kf 的 open_kfid），
-        使同一渠道用户可在不同客服账号/群下建立独立会话；为空时保持历史格式不变。
+        channel_chat_id 非空时纳入 session_id（如 wecom_kf 的 open_kfid、
+        wecom/dingtalk/feishu 应用号），使同一渠道用户可在不同客服账号/群/
+        应用下建立独立会话；为空时保持历史格式不变。
         """
         if channel_chat_id:
             return f"{tenant_id}_{channel_type}_{channel_chat_id}_{channel_user_id}_{subagent_id}"
@@ -227,7 +272,8 @@ class ChannelSessionManager:
     ) -> tuple:
         """构造渠道会话缓存 key 的参数列表。
 
-        channel_chat_id 非空时纳入 key（与 session_id 拆分保持一致），
+        channel_chat_id 非空时纳入 key（与 session_id 拆分保持一致，
+        含 wecom_kf 的 open_kfid 与 wecom/dingtalk/feishu 应用号），
         为空时保持历史 key 不变，避免旧缓存失效与其它渠道行为漂移。
         """
         parts = [tenant_id, channel_type, channel_user_id, subagent_id]
@@ -327,49 +373,19 @@ class ChannelSessionManager:
                 lookup_sql += " AND channel_chat_id = %s"
                 lookup_params = (tenant_id, channel_type, channel_user_id, subagent_id, channel_chat_id)
             else:
-                # 默认会话查找只匹配 chat_id 为空（NULL/空串）的会话：多会话渠道
-                # （web_c 新会话）的额外会话带唯一 chat_id token，不得被默认路径命中
-                lookup_sql += " AND (channel_chat_id IS NULL OR channel_chat_id = '')"
+                # 默认会话查找只匹配 chat_id 为空（NULL/空串）且非额外会话的行：
+                # 多会话渠道（web_c 新会话）的额外会话带 extra_session 标记
+                # （chat_id 恒为空，与 Runner 调用口径一致），不得被默认路径命中
+                lookup_sql += (" AND (channel_chat_id IS NULL OR channel_chat_id = '')"
+                               " AND COALESCE(metadata->>'extra_session', '') <> '1'")
             cursor.execute(lookup_sql, lookup_params)
 
             row = cursor.fetchone()
 
-            if row:
-                # 已有会话：更新最后消息时间，并同步 user_id/username（user_id 可能因
-                # 跨租户复用修复等原因发生变化，需以本次调用方传入的为准）
-                new_user_id = user_info.get("user_id") if user_info else None
-                new_username = user_info.get("name") if user_info else None
-                current_user_id = row.get("user_id")
-                current_username = row.get("username")
-
-                update_fields = ["last_message_at = %s", "updated_at = %s"]
-                update_params: list = [now, now]
-                if new_user_id and new_user_id != current_user_id:
-                    update_fields.append("user_id = %s")
-                    update_params.append(new_user_id)
-                if new_username and new_username != current_username:
-                    update_fields.append("username = %s")
-                    update_params.append(new_username)
-                update_params.append(session_id)
-
-                cursor.execute(
-                    f"UPDATE channel_sessions SET {', '.join(update_fields)} WHERE session_id = %s",
-                    update_params,
-                )
-                conn.commit()
-
-                result = dict(row)
-                if new_user_id and new_user_id != current_user_id:
-                    result["user_id"] = new_user_id
-                if new_username and new_username != current_username:
-                    result["username"] = new_username
-                result["context_data"] = self._parse_json_field(result.get("context_data"), {})
-                result["metadata"] = self._parse_json_field(result.get("metadata"))
-                set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
-                return result
-
-            else:
-                # 创建新会话
+            if not row:
+                # 创建新会话。并发窗口防护：派生 session_id 确定且唯一，并发请求
+                # （如访客页面同时触发 bootstrap + 首条消息）可能同时走到这里，
+                # ON CONFLICT DO NOTHING 后回查已有行，避免唯一约束异常冒泡
                 title = f"{channel_type}会话"
                 if user_info and user_info.get("name"):
                     title = f"{user_info['name']}的{channel_type}会话"
@@ -379,6 +395,7 @@ class ChannelSessionManager:
                     (session_id, tenant_id, channel_type, channel_user_id, subagent_id,
                      channel_chat_id, user_id, username, title, context_data, metadata)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (session_id) DO NOTHING
                     RETURNING created_at, updated_at, last_message_at
                 """, (
                     session_id,
@@ -394,26 +411,72 @@ class ChannelSessionManager:
                     json.dumps(metadata, ensure_ascii=False) if metadata else None,
                 ))
                 ts_row = cursor.fetchone()
-                conn.commit()
 
-                result = {
-                    "session_id": session_id,
-                    "tenant_id": tenant_id,
-                    "channel_type": channel_type,
-                    "channel_user_id": channel_user_id,
-                    "subagent_id": subagent_id,
-                    "channel_chat_id": channel_chat_id,
-                    "user_id": user_info.get("user_id") if user_info else None,
-                    "username": user_info.get("name") if user_info else None,
-                    "title": title,
-                    "context_data": {},
-                    "metadata": metadata,
-                    "created_at": ts_row["created_at"],
-                    "updated_at": ts_row["updated_at"],
-                    "last_message_at": ts_row["last_message_at"],
-                }
-                set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
-                return result
+                if ts_row is not None:
+                    conn.commit()
+                    result = {
+                        "session_id": session_id,
+                        "tenant_id": tenant_id,
+                        "channel_type": channel_type,
+                        "channel_user_id": channel_user_id,
+                        "subagent_id": subagent_id,
+                        "channel_chat_id": channel_chat_id,
+                        "user_id": user_info.get("user_id") if user_info else None,
+                        "username": user_info.get("name") if user_info else None,
+                        "title": title,
+                        "context_data": {},
+                        "metadata": metadata,
+                        "created_at": ts_row["created_at"],
+                        "updated_at": ts_row["updated_at"],
+                        "last_message_at": ts_row["last_message_at"],
+                    }
+                    set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
+                    return result
+
+                # 并发请求已创建同 session_id 会话：ON CONFLICT 判定冲突时对方事务
+                # 必已提交（等锁后判定），回查一定可见；回查后落入下方共有更新分支
+                cursor.execute(
+                    "SELECT * FROM channel_sessions WHERE session_id = %s", (session_id,)
+                )
+                row = cursor.fetchone()
+                conn.commit()
+                if not row:
+                    # 防御兜底：极端场景回查仍无行，显式报错而非静默返回 None
+                    raise RuntimeError(f"[channel_session] 并发创建后回查失败: {session_id}")
+
+            # 已有会话（lookup 命中 或 并发冲突回查命中）：更新最后消息时间，并同步
+            # user_id/username（user_id 可能因跨租户复用修复等原因发生变化，需以
+            # 本次调用方传入的为准）
+            new_user_id = user_info.get("user_id") if user_info else None
+            new_username = user_info.get("name") if user_info else None
+            current_user_id = row.get("user_id")
+            current_username = row.get("username")
+
+            update_fields = ["last_message_at = %s", "updated_at = %s"]
+            update_params: list = [now, now]
+            if new_user_id and new_user_id != current_user_id:
+                update_fields.append("user_id = %s")
+                update_params.append(new_user_id)
+            if new_username and new_username != current_username:
+                update_fields.append("username = %s")
+                update_params.append(new_username)
+            update_params.append(session_id)
+
+            cursor.execute(
+                f"UPDATE channel_sessions SET {', '.join(update_fields)} WHERE session_id = %s",
+                update_params,
+            )
+            conn.commit()
+
+            result = dict(row)
+            if new_user_id and new_user_id != current_user_id:
+                result["user_id"] = new_user_id
+            if new_username and new_username != current_username:
+                result["username"] = new_username
+            result["context_data"] = self._parse_json_field(result.get("context_data"), {})
+            result["metadata"] = self._parse_json_field(result.get("metadata"))
+            set_cached(CacheKeys.CHANNEL_SESSION, *cache_args, value=result, ttl=600)
+            return result
 
     def create_session(
         self,
@@ -422,7 +485,7 @@ class ChannelSessionManager:
         channel_type: str,
         channel_user_id: str,
         tenant_id: str,
-        channel_chat_id: str,
+        channel_chat_id: Optional[str],
         user_info: Optional[Dict[str, Any]] = None,
         subagent_id: str = "",
         metadata: Optional[Dict[str, Any]] = None,
@@ -431,9 +494,11 @@ class ChannelSessionManager:
         按显式 session_id 创建渠道会话（多会话渠道用，如 web_c「新会话」）。
 
         - session_id 由调用方生成并保证唯一（须满足该渠道的归属前缀约定）；
-        - channel_chat_id 必须传唯一 token：与默认 get_or_create 会话区分
-          （默认查找按 chat_id 为空过滤，不会命中本方法创建的会话），
-          同时使缓存 key 按 chat_id 分片、互不覆盖。
+        - channel_chat_id 非空时传唯一 token：缓存 key 按 chat_id 分片互不覆盖，
+          默认 get_or_create 查找（按 chat_id 为空过滤）也不会命中；
+        - channel_chat_id 为空（None/空串）时调用方必须在 metadata 标记
+          extra_session=1 与默认会话区分（默认查找按该标记排除）；此时本方法
+          不写会话缓存（缓存 key 与默认会话相同，写入会互相覆盖，读方直查 DB）。
 
         Returns:
             会话信息字典（含 created_at/updated_at/last_message_at）
@@ -482,10 +547,12 @@ class ChannelSessionManager:
             "updated_at": ts_row["updated_at"],
             "last_message_at": ts_row["last_message_at"],
         }
-        set_cached(CacheKeys.CHANNEL_SESSION,
-                   *self._session_cache_args(tenant_id, channel_type, channel_user_id,
-                                             subagent_id, channel_chat_id),
-                   value=result, ttl=600)
+        # chat_id 为空时缓存 key 与默认会话相同，写入会互相覆盖——不缓存（读方直查 DB）
+        if channel_chat_id:
+            set_cached(CacheKeys.CHANNEL_SESSION,
+                       *self._session_cache_args(tenant_id, channel_type, channel_user_id,
+                                                 subagent_id, channel_chat_id),
+                       value=result, ttl=600)
         return result
 
     def rebind_existing_session_channel_user(
@@ -951,6 +1018,67 @@ class ChannelSessionManager:
         verbose_feedback_config: Optional[VerboseFeedbackConfig] = None,
         prepare_response: Optional[Callable[[str, List[Dict[str, Any]]], Awaitable[Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
+        """渠道消息统一入口：先解析作用域 B 语言（users.locale > agent 默认 > 租户默认 >
+        zh-CN，设计 §3.2）写入请求作用域，处理链内的 t() 固定文案按该语言渲染；
+        结束后恢复原值，不污染外层上下文。"""
+        from src.core.i18n import reset_locale, set_locale_scoped
+        from src.services.locale_resolver import resolve_agent_locale
+
+        # session_id 末段即 subagent（副本实例 ID 纯小写连字符无下划线，
+        # 与 src/services/recap/runner.py 同口径）
+        agent_id = session_id.rsplit("_", 1)[-1] if session_id else None
+        locale = resolve_agent_locale(
+            getattr(agent_user, "user_id", None), tenant_id, agent_id
+        )
+        token = set_locale_scoped(locale)
+        try:
+            return await self._process_and_persist_impl(
+                session_id=session_id,
+                tenant_id=tenant_id,
+                user_content=user_content,
+                agent=agent,
+                send_response=send_response,
+                user_metadata=user_metadata,
+                user_attachments=user_attachments,
+                user_attachments_meta=user_attachments_meta,
+                message_type=message_type,
+                agent_user=agent_user,
+                agent_user_input=agent_user_input,
+                agent_attachments=agent_attachments,
+                record_service=record_service,
+                tool_messages_collected=tool_messages_collected,
+                assistant_metadata=assistant_metadata,
+                agent_extra_system_prompt=agent_extra_system_prompt,
+                send_verbose=send_verbose,
+                verbose_feedback_config=verbose_feedback_config,
+                prepare_response=prepare_response,
+            )
+        finally:
+            reset_locale(token)
+
+    async def _process_and_persist_impl(
+        self,
+        *,
+        session_id: str,
+        tenant_id: str,
+        user_content: str,
+        agent: "Any",
+        send_response: Callable[[str, List[Dict[str, Any]]], Awaitable[bool]],
+        user_metadata: Optional[Dict[str, Any]] = None,
+        user_attachments: Optional[List[Dict[str, Any]]] = None,
+        user_attachments_meta: Optional[List[Dict[str, Any]]] = None,
+        message_type: str = "text",
+        agent_user: Optional[Any] = None,
+        agent_user_input: Optional[str] = None,
+        agent_attachments: Optional[List[Dict[str, Any]]] = None,
+        record_service: Optional[Any] = None,
+        tool_messages_collected: Optional[List[Dict[str, Any]]] = None,
+        assistant_metadata: Optional[Dict[str, Any]] = None,
+        agent_extra_system_prompt: Optional[str] = None,
+        send_verbose: Optional[Callable[[Dict[str, Any], str], Awaitable[Any]]] = None,
+        verbose_feedback_config: Optional[VerboseFeedbackConfig] = None,
+        prepare_response: Optional[Callable[[str, List[Dict[str, Any]]], Awaitable[Dict[str, Any]]]] = None,
+    ) -> Dict[str, Any]:
         """
         统一渠道消息处理路径。覆盖 P0-1（事务化批量写入）+ P0-2（user 写入推迟）+ 异常兜底。
 
@@ -1291,10 +1419,64 @@ class ChannelSessionManager:
                     logger.warning(
                         f"后端日志：error 路径 record_service.mark_error 异常 session={session_id}: {mark_err}"
                     )
-            # 发送非空失败提示（与渠道入口外层兜底文案一致）；adapter 自身故障时
-            # 不能再抛，避免掩盖原始错误
+            # 失败轮用户消息补落库（2026-11-25，设计 runner-interrupt-observability-design.md §3）：
+            # user 写入随 success 批量写推迟到此，processor 异常时若直接 return，
+            # 用户消息在接待页历史永久缺失（聊易 trace 1c300ad9 事故：客户问过
+            # 「重新出一版」无据可查）。与成功路径同构落库 user + 失败占位
+            # assistant（原子事务），占位口径与 _ensure_last_not_orphan_user 一致，
+            # 避免末尾孤立 user；写库失败只记日志，不影响兜底话术发送。
+            # 仅受理后失败轮落库（runner_accepted 由 ChannelRunnerAgent 轮询段打标）：
+            # 受理前拒绝（CHANNEL_ACTOR_FORBIDDEN / CHANNEL_SESSION_MISMATCH 等）
+            # 不得写入会话历史，否则他渠道用户的消息会污染会话上下文。
             try:
-                await send_response("抱歉，处理您的消息时遇到了问题，请稍后重试。", [])
+                _error_user_content = (
+                    result.merged_input if result.was_merged else user_content
+                )
+                if _error_user_content and getattr(result, 'runner_accepted', False):
+                    if result.was_merged and result.merged_from_msgids:
+                        _error_user_metadata = {
+                            "open_kfid": (user_metadata or {}).get("open_kfid", "")
+                            if isinstance(user_metadata, dict) else "",
+                            "merged_from_msgids": result.merged_from_msgids,
+                            "merged_segments": result.merged_segments or [],
+                        }
+                    else:
+                        _error_user_metadata = user_metadata
+                    _error_attachments = (
+                        result.merged_attachments_meta
+                        if result.was_merged and result.merged_attachments_meta is not None
+                        else user_attachments_meta
+                    )
+                    _error_write_ok = self.add_messages_batch_transactional(session_id, tenant_id, [
+                        {
+                            "role": "user",
+                            "content": _error_user_content,
+                            "message_type": message_type,
+                            "attachments": _error_attachments or None,
+                            "metadata": _error_user_metadata,
+                            "created_at": user_received_at,
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "[本次回复生成失败]",
+                            "message_type": "text",
+                        },
+                    ])
+                    if _error_write_ok is None:
+                        logger.warning(
+                            f"后端日志：error 路径用户消息补落库失败（事务回滚）session={session_id}"
+                        )
+            except Exception as persist_err:
+                logger.opt(exception=True).error(
+                    f"后端日志：error 路径用户消息补落库异常 session={session_id}: {persist_err}",
+                )
+            # 发送非空失败提示（与渠道入口外层兜底文案一致）；adapter 自身故障时
+            # 不能再抛，避免掩盖原始错误。文案按请求作用域语言渲染（process_and_persist
+            # 入口已按作用域 B 链 set）
+            try:
+                from src.core.i18n import t
+
+                await send_response(t("channels.process_error"), [])
             except Exception as send_err:
                 logger.opt(exception=True).error(
                     f"后端日志：error 路径失败提示发送异常 session={session_id}: {send_err}",
@@ -1571,18 +1753,28 @@ class ChannelSessionManager:
                     f"后端日志：trace user_message_id 回填失败 session={session_id}: {e}"
                 )
 
-            # response_text 为空（agent 内部异常被吞掉返回空字符串）→ 标记错误状态
+            # response_text 为空：区分两种来源——
+            # 1) 本轮已成功转人工：回复按设计抑制为空（微信客服接口拒收
+            #    后续机器人消息），属预期行为，降级 info 且不 mark_error
+            #    （2026-11-26 巡检：该 WARNING 曾把正常转人工轮误报为
+            #    「agent 返回空响应」并污染错误记录，见 weekly-2026-11-26）；
+            # 2) agent 内部异常被吞掉返回空字符串 → 标记错误状态
             if not response_text:
-                logger.warning(
-                    f"后端日志：agent 返回空响应 session={session_id}，可能内部异常"
-                )
-                if record_service is not None:
-                    try:
-                        record_service.mark_error("agent 返回空响应")
-                    except Exception as mark_err:
-                        logger.warning(
-                            f"后端日志：空响应后 record_service.mark_error 异常: {mark_err}"
-                        )
+                if has_successful_transfer_to_human(tool_messages_collected):
+                    logger.info(
+                        f"后端日志：本轮已成功转人工，回复按设计抑制 session={session_id}"
+                    )
+                else:
+                    logger.warning(
+                        f"后端日志：agent 返回空响应 session={session_id}，可能内部异常"
+                    )
+                    if record_service is not None:
+                        try:
+                            record_service.mark_error("agent 返回空响应")
+                        except Exception as mark_err:
+                            logger.warning(
+                                f"后端日志：空响应后 record_service.mark_error 异常: {mark_err}"
+                            )
 
             # 批量写入成功 → 记录完成
             if record_service is not None:
@@ -1633,6 +1825,10 @@ class ChannelSessionManager:
                         assistant_reply=response_text,
                         round_message_id=user_msg_id,
                         record_service=record_service,
+                        # Runner 路径 AgentResponse（result.response_text）带回当轮
+                        # trace id（tr_<runner_id>）；兼容 Agent 路径为 None，
+                        # trigger_recap 回退 collector 提取
+                        trace_id=getattr(result.response_text, "trace_id", None),
                     )
                 except Exception as e:
                     logger.warning(f"后端日志：recap 触发失败（不影响对话）session={session_id}: {e}")

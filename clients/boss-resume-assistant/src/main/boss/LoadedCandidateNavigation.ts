@@ -5,6 +5,52 @@ import { snapshotNodeVisible } from './SnapshotVisibility.js'
 import { createHash } from 'node:crypto'
 import { membershipAccountKey } from './MembershipInspector.js'
 
+export interface AgeRangeFilter {
+  min?: number
+  max?: number | null
+}
+
+/** 校验候选人卡片年龄筛选范围（16-80岁整数，max=null 表示不限上限，至少提供一端）。 */
+export function validateAgeRangeFilter(age: unknown): string | null {
+  if (!age || typeof age !== 'object' || Array.isArray(age)) return 'age 必须是范围对象，如 {"min":25,"max":35} 或 {"min":25,"max":null}'
+  const obj = age as Record<string, unknown>
+  if (Object.keys(obj).some((k) => !['min', 'max'].includes(k)) || Object.keys(obj).length === 0) {
+    return 'age 仅支持 min/max 字段，且至少提供一端'
+  }
+  const min = obj.min, max = obj.max
+  if (min !== undefined && (typeof min !== 'number' || !Number.isInteger(min) || min < 16 || min > 80)) {
+    return 'age.min 必须是 16 至 80 的整数'
+  }
+  if (max !== undefined && max !== null && (typeof max !== 'number' || !Number.isInteger(max) || max < 16 || max > 80)) {
+    return 'age.max 必须是 16 至 80 的整数或 null'
+  }
+  if (typeof min === 'number' && typeof max === 'number' && max < min) {
+    return 'age.max 不能小于 age.min'
+  }
+  return null
+}
+
+/** 从候选人列表卡片的 base_info（如 "28岁 | 5年 | 本科"）解析整数年龄；解析不到返回 null。 */
+export function parseCandidateAge(cardInfo: CandidateCardInfo | null | undefined): number | null {
+  const base = cardInfo?.base_info?.trim()
+  if (!base) return null
+  for (const part of base.split(/[|｜/·,，]/)) {
+    const m = /^(\d{1,2})\s*岁$/.exec(part.trim())
+    if (m) return Number(m[1])
+  }
+  const fallback = /(?:^|\s)(\d{1,2})\s*岁(?:\s|$)/.exec(base)
+  return fallback ? Number(fallback[1]) : null
+}
+
+/** 判断候选人年龄是否符合年龄筛选条件；未设置筛选时直接返回 true。 */
+export function matchesAgeFilter(age: number | null, filter?: AgeRangeFilter): boolean {
+  if (!filter) return true
+  if (age === null) return false
+  if (filter.min !== undefined && age < filter.min) return false
+  if (filter.max !== undefined && filter.max !== null && age > filter.max) return false
+  return true
+}
+
 export interface CandidateCardInfo {
   base_info: string | null
   salary: string | null

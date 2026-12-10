@@ -112,7 +112,8 @@ function Throw-DriverError($code,$message){ throw "WXDRIVE|$code|$message" }
 function Resolve-WeixinMainWindowHwnd(){ return 123 }
 function Get-WindowIdentityByHwnd($h){ @{ProcessId=42} }
 function Test-WeixinMainIdentity($identity,$h){ $h -eq 123 -and $identity.ProcessId -eq 42 }
-function Get-WeixinNativeTitleInfo($session){ @{title='合成会话';is_group=$true} }
+function Get-WeixinNativeTitleInfo($session){ if (-not $script:hideTitle) { @{title='合成会话';is_group=$true} } }
+function Get-WeixinNativeList($Session,$Id,$Class) { if ($script:hideList) { throw 'no UIA session list' }; return @{} }
 function Get-WeixinNativeSelectedSessionId($session){
     $script:selectionCalls++
     if ($script:sameTitleSwitch -and $script:selectionCalls -gt 1) { return '123:42:17.2' }
@@ -132,6 +133,7 @@ function Get-WeixinNativeRows($session){
     [ordered]@{title='合成会话';is_group=$true;viewport=[ordered]@{left=100;top=200;right=700;bottom=600};rows=$rows}
 }
 function Get-WeixinWindowSnapshot($h){
+    if ($script:captureError) { throw $script:captureError }
     $bitmap=[Drawing.Bitmap]::new(600,400)
     $graphics=[Drawing.Graphics]::FromImage($bitmap)
     $stream=[IO.MemoryStream]::new()
@@ -155,6 +157,12 @@ $script:sameTitleSwitch=$false
 $script:selectionCalls=0
 $session=Get-WeixinCurrentNativeSession -TargetName '合成会话'
 $wrongName=try { Get-WeixinCurrentNativeSession -TargetName '另一个会话' } catch { $_.Exception.Message }
+$script:hideTitle=$true
+$missingTitle=try { Get-WeixinCurrentNativeSession -TargetName '合成会话' } catch { $_.Exception.Message }
+$script:hideList=$true
+$missingList=try { Get-WeixinCurrentNativeSession -TargetName '合成会话' } catch { $_.Exception.Message }
+$script:hideTitle=$false
+$script:hideList=$false
 $wrongSelection=try { Get-WeixinCurrentNativeSession -TargetName '合成会话' -ExpectedSessionIdentity '123:42:17.2' } catch { $_.Exception.Message }
 $script:probeCalls=0
 $script:drift=$false
@@ -166,12 +174,24 @@ $script:drift=$true
 $failure=try { Get-WeixinNativeMessageSnapshot -Session $session } catch { $_.Exception.Message }
 $script:probeCalls=0
 $script:drift=$false
+$expectedView = Get-WeixinNativeRows $session
+$script:probeCalls=0
+$script:drift=$true
+$receiptDrift = Get-WeixinNativeMessageSnapshot -Session $session -ExpectedView $expectedView
+$script:probeCalls=0
+$script:drift=$false
+$receiptStable = Get-WeixinNativeMessageSnapshot -Session $session -ExpectedView $expectedView
+$script:captureError='WINDOW_CAPTURE_FAILED'
+$observationFailed=try { Get-WeixinNativeMessageSnapshot -Session $session } catch { $_.Exception.Message }
+$script:captureError=$null
 $script:selectionCalls=0
 $script:sameTitleSwitch=$true
 $wrongSnapshot=try { Get-WeixinNativeMessageSnapshot -Session $session } catch { $_.Exception.Message }
 ConvertTo-Json -InputObject @{
     observed=$observed;failure=$failure;peer_nickname=$peerNickname;has_evidence=[bool]$result.png
-    wrong_name=$wrongName;wrong_selection=$wrongSelection;wrong_snapshot=$wrongSnapshot;session_identity=$result.session_identity
+    wrong_name=$wrongName;missing_title=$missingTitle;missing_list=$missingList
+    wrong_selection=$wrongSelection;wrong_snapshot=$wrongSnapshot;session_identity=$result.session_identity
+    receipt_drifted=($null -eq $receiptDrift);receipt_sender=$receiptStable.rows[2].sender;observation_failed=$observationFailed
 } -Compress
 `, 'utf8')
       const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script],
@@ -182,11 +202,67 @@ ConvertTo-Json -InputObject @{
       assert.equal(data.peer_nickname, null)
       assert.equal(data.has_evidence, false)
       assert.equal(data.session_identity, '123:42:17.1')
-      assert.match(data.wrong_name, /^WXDRIVE\|UI_CHANGED\|/)
+      assert.equal(data.receipt_drifted, true)
+      assert.equal(data.receipt_sender, 'self')
+      assert.equal(data.observation_failed, 'WINDOW_CAPTURE_FAILED')
+      assert.match(data.wrong_name, /^WXDRIVE\|UI_CHANGED\|.*会话与目标不一致/)
+      assert.match(data.missing_title, /^WXDRIVE\|UI_CHANGED\|.*未读到当前会话标题/)
+      assert.match(data.missing_list, /^WXDRIVE\|UI_CHANGED\|.*无法读取原生会话列表（UIA）/)
       assert.match(data.wrong_selection, /^WXDRIVE\|UI_CHANGED\|.*选中会话/)
       assert.match(data.wrong_snapshot, /^WXDRIVE\|UI_CHANGED\|.*选中会话/)
       assert.match(data.failure, /^WXDRIVE\|UI_CHANGED\|/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+test('receipt reads distinguish a temporarily missing message list from ambiguous lists and changed targets',
+  { skip: process.platform !== 'win32' }, () => {
+    const driver = fileURLToPath(new URL('../../drivers/ps1/native-messages.ps1', import.meta.url)).replaceAll("'", "''")
+    const script = `
+$ErrorActionPreference = 'Stop'
+. '${driver}'
+[void](Add-Type -AssemblyName UIAutomationClient)
+[void](Add-Type -AssemblyName UIAutomationTypes)
+[void](Add-Type -AssemblyName WindowsBase)
+function Throw-DriverError($Code, $Message) { throw $Code }
+function Get-WeixinNativeTitleInfo($Session) { return @{title=$script:title;is_group=$false} }
+function Get-WeixinNativeElements($Handle, $Property, $Value) {
+    if ($Value -ne 'chat_message_list') { throw 'unexpected list' }
+    $element = [pscustomobject]@{
+        Current = @{ProcessId=42;IsOffscreen=$false;ClassName='mmui::RecyclerListView';
+            ControlType=[Windows.Automation.ControlType]::List;BoundingRectangle=[Windows.Rect]::new(0,0,80,80)}
+    }
+    if ($script:copies -gt 0) {
+        $element | Add-Member -MemberType ScriptMethod -Name FindAll -Value { return @() }
+        for ($copy = 0; $copy -lt $script:copies; $copy++) { $element }
+    }
+}
+$session = @{Handle=123;ProcessId=42;Title='target'}
+$script:title='target'
+$script:copies=0
+$strictFailure=try { Get-WeixinNativeRows $session } catch { $_.Exception.Message }
+$missing=Get-WeixinNativeRows $session -AllowUnavailable
+$script:copies=1
+$restored=Get-WeixinNativeRows $session -AllowUnavailable
+$script:copies=2
+$ambiguous=try { Get-WeixinNativeRows $session -AllowUnavailable } catch { $_.Exception.Message }
+$script:copies=0
+$script:title='other'
+$wrong=try { Get-WeixinNativeRows $session -AllowUnavailable } catch { $_.Exception.Message }
+ConvertTo-Json @{
+    strictFailure=$strictFailure;missing=($null -eq $missing);restored=($null -ne $restored)
+    ambiguous=$ambiguous;wrong=$wrong
+} -Compress
+`
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', windowsHide: true })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), {
+      strictFailure: 'UI_CHANGED',
+      missing: true,
+      restored: true,
+      ambiguous: 'UI_CHANGED',
+      wrong: 'UI_CHANGED',
+    })
   })

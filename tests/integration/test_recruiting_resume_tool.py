@@ -913,7 +913,12 @@ class TestBossResumeBatchToolOrchestration:
 
         assert result["success"] is False
         assert result["code"] == "RESUME_PAYLOAD_INVALID"
-        assert result["data"] == {"attempted": None, "failures": []}
+        # data 携带续筛批元数据（2026-11 resume_continuation.batch_metadata：
+        # attempted/continuation/processed_names 等）+ failures 逐卡摘要
+        data = result["data"]
+        assert data["attempted"] is None
+        assert data["failures"] == []
+        assert data["continuation"]["available"] is False
         assert "客户端未返回尝试数" in result["message"]
         assert _count_resumes(ctx["tenant_id"]) == 0
         assert not list(temp_storage_dir.iterdir())
@@ -939,7 +944,9 @@ class TestBossResumeBatchToolOrchestration:
 
         assert result["success"] is False
         assert result["code"] == "RESUME_STORE_FAILED"
-        assert result["data"] is None
+        # data 携带续筛批元数据（2026-11 resume_continuation）而非 None
+        assert isinstance(result["data"], dict)
+        assert result["data"]["processed_names"] == ["李雷", "韩梅梅"]
         serialized = json.dumps(result, ensure_ascii=False)
         assert _TINY_PNG_BASE64 not in serialized
         assert "BATCH_OCR_X" not in serialized

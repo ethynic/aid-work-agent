@@ -11,7 +11,7 @@ import { createWecomMessageSendOperation } from '../../src/operations/messageSen
 import { createTargetRef, verifyTargetRef } from '../../src/platform/targetRef.js'
 
 const cliRoot = fileURLToPath(new URL('../../../', import.meta.url))
-export const fixturePython = join(cliRoot, '..', '..', 'venv', 'Scripts', 'python.exe')
+export const fixturePython = process.env.AID_WECOM_LOCALDB_PYTHON || join(cliRoot, '..', '..', 'venv', 'Scripts', 'python.exe')
 const helper = join(cliRoot, 'tests', 'py', 'group_monitor_fixture.py')
 export function changeGroupFixture(base: string, action: string, data?: Record<string, unknown>): void {
   execFileSync(fixturePython, [helper, base, action, ...(data ? [JSON.stringify(data)] : [])], { windowsHide: true })
@@ -19,8 +19,16 @@ export function changeGroupFixture(base: string, action: string, data?: Record<s
 
 export async function groupMonitorFixture(base: string, setup = true, searchSection = '群聊') {
   if (setup) changeGroupFixture(base, 'setup')
-  const dataDir = await locateDataDir({ cefLogDir: null, candidateRoots: [],
+  const windows = process.platform === 'win32'
+  const dataDir = await locateDataDir({ cefLogDir: null, candidateRoots: windows ? [] : [{ root: base, source: 'documents' }],
     activeAccount: { pid: 4242, message_db: join(base, '9007199254740997', 'Data', 'message.db') } })
+  if (!dataDir.db_paths?.message) throw new Error('synthetic account message database missing')
+  if (!windows) {
+    // The isolated backend tests provide the known synthetic account in lieu of a Win32 process handle.
+    dataDir.source = 'process-handle'
+    dataDir.identity = { ...dataDir.identity, cross_check: 'process-handle-match', identity_confirmed: true,
+      reason: null, process_pid: 4242 }
+  }
   const current: CurrentAccount = { account: '9007199254740997', windowPid: 4242, dataDir }
   const deps: LocaldbReadDeps = { probeAccountFn: async () => current,
     readStateFn: () => ({ mode: 'db', version: '5.0.11.6029', checked_at: 'fixture' }), writeStateFn: () => true,

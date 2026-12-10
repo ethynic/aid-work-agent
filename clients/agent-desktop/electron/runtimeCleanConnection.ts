@@ -1,9 +1,45 @@
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { RuntimeSupervisor } from './runtimeSupervisor.js'
 import type { ConnectionDiagnosis, ConnectionRecoveryResult } from './runtimeConnectionRecovery.js'
 import { resumeRuntimeAtLogin } from './runtimeStartup.js'
-import { lstatSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+
+const defaultRuntimeServer = 'https://agent.aidingyi.cn'
+
+/** Runtime-only preference for the next first pairing, outside any connection home. */
+export class RuntimeServerPreference {
+  private readonly file: string
+  constructor(private readonly directory: string) { this.file = join(directory, 'runtime-server-v1.json') }
+  read(): string {
+    try {
+      const stat = lstatSync(this.file)
+      if (!stat.isFile() || stat.size > 4096) return defaultRuntimeServer
+      const current = JSON.parse(readFileSync(this.file, 'utf8'))
+      if (current?.version === 1) return this.validate(current.server)
+    } catch { /* An old, missing or damaged preference must not hide first pairing. */ }
+    return defaultRuntimeServer
+  }
+  save(value: unknown): string {
+    const server = this.validate(value)
+    const temporary = `${this.file}.${randomUUID()}.tmp`
+    mkdirSync(this.directory, { recursive: true })
+    try {
+      writeFileSync(temporary, JSON.stringify({ version: 1, server }), { flag: 'wx', mode: 0o600 })
+      const descriptor = openSync(temporary, 'r+')
+      try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+      renameSync(temporary, this.file)
+    } finally { rmSync(temporary, { force: true }) }
+    return server
+  }
+  private validate(value: unknown): string {
+    if (typeof value !== 'string' || value.length > 2000 || /[\u0000-\u0020\u007f]/.test(value)) throw new Error('企业服务地址无效')
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('企业服务地址无效')
+    return value.replace(/\/+$/, '')
+  }
+}
 
 /** Read only the active server's public origin; never return credentials or other configuration. */
 export function readRuntimeConnectionInfo(home: string | null): { server: string | null } {
@@ -31,13 +67,17 @@ export class RuntimeCleanConnection {
   constructor(private options: {
     metadataHome: string; hostEntry: string; legacyHome: string; previousHome: string | null
     home(): string; supervisor(): RuntimeSupervisor
-    replaceHome(target?: string): Promise<string>
+    replaceHome(target: string | undefined, prepare: (home: string) => Promise<void>): Promise<string>
     beforeChange(): Promise<void>
     afterChange?(): Promise<void>
   }) {}
   private module(name: string): Promise<Record<string, any>> { return import(pathToFileURL(join(dirname(this.options.hostEntry), name)).href) }
   async registrationBlocksExecution(): Promise<boolean> {
-    try { return !!await (await this.module('cleanRegistration.js')).readCleanRegistration(this.options.metadataHome) }
+    if (this.active) return true
+    try {
+      const registration = await (await this.module('cleanRegistration.js')).readCleanRegistration(this.options.metadataHome)
+      return this.active || !!registration && registration.phase !== 'requested'
+    }
     catch { return false } // Corrupt old registration cannot disable a fresh, unpaired Host.
   }
   async registrationStatus(): Promise<ConnectionDiagnosis | null> { return this.error }
@@ -48,6 +88,7 @@ export class RuntimeCleanConnection {
     if (e.status === 400) return issue('PAIRING_CODE_INVALID', '配对码无效、过期或已使用，请生成新的配对码')
     if (e.status === 401 || e.name === 'DeviceRevokedError') return issue('PAIRING_REQUIRED', '设备授权已失效，请使用新配对码连接')
     if (e.status === 403) return issue('SERVER_FORBIDDEN', '配对身份或服务访问权限不匹配，请检查登录账号和服务地址')
+    if (e.code === 'PAIRING_EXECUTION_ACTIVE') return issue('EXECUTION_ACTIVE', '请先停止当前执行并等待任务收尾，再配对新的连接。原连接资料已保留。')
     if (e.status && e.status >= 500 || e.name === 'NetworkError') return issue('CONNECTING', '企业服务暂时不可连接，网络恢复后会自动继续，无需重复配对')
     if (e.code === 11 && e.message) return issue('LOCAL_SYSTEM_ERROR', e.message)
     return issue('LOCAL_SYSTEM_ERROR', '连接未完成，请检查安装文件、当前用户目录权限和Windows凭据保护')
@@ -72,26 +113,34 @@ export class RuntimeCleanConnection {
         return
       }
       await store.withCleanRegistration(this.options.metadataHome, async () => {
-        await this.prepareHome(store, r)
+        if (r.phase === 'requested') await this.requireStoppedExecution()
         await store.pairCleanRegistration(this.options.metadataHome, r)
         await this.activate(store, r)
       })
     } catch (error) { this.error = this.failure(error) }
     finally { this.active = false; this.schedule() }
   }
-  private async prepareHome(store: Record<string, any>, r: { home: string | null }): Promise<void> {
-    if (r.home) return
-    // Stop the old execution before invalidating its cloud identity. Allocate an
-    // empty management home even if the upcoming HTTP request cannot complete.
-    await this.options.beforeChange()
-    r.home = await this.options.replaceHome()
-    await store.saveCleanRegistration(this.options.metadataHome, r)
+  private async requireStoppedExecution(): Promise<void> {
+    const home = this.options.home()
+    const supervisor = this.options.supervisor()
+    if (!supervisor.instanceId && !readRuntimeConnectionInfo(home).server) return
+    // Protocol 3 can revoke a replaced identity when the ticket commits. Wait
+    // for mutations already admitted by the Host before trusting an idle state.
+    const inspection = await supervisor.connectionInspection('pairing_ready').catch(() => null)
+    if (!inspection?.resources_safe) throw Object.assign(new Error('Runtime执行尚未停稳'), { code: 'PAIRING_EXECUTION_ACTIVE' })
   }
   private async activate(store: Record<string, any>, r: { home: string | null; phase: string }): Promise<void> {
-    await this.options.beforeChange()
-    // Even an installed transaction may need a new supervisor after restart.
-    const home = await this.options.replaceHome(r.home ?? undefined)
-    await store.installCleanRegistration(this.options.metadataHome, r, home)
+    const current = resolve(this.options.home())
+    const installed = r.phase === 'installed' && r.home && resolve(r.home) === current
+    if (!installed) {
+      // A durable receipt can arrive after a previous attempt lost its response.
+      // The original Host may have resumed while the outcome was unconfirmed.
+      await this.requireStoppedExecution()
+      await this.options.replaceHome(r.home ?? undefined, async home => {
+        await store.installCleanRegistration(this.options.metadataHome, r, home)
+        await this.options.beforeChange()
+      })
+    }
     await resumeRuntimeAtLogin(request => this.options.supervisor().recoveryManagementRequest((request as { method: string }).method, (request as { params: Record<string, string> }).params))
     store.finishCleanRegistration(this.options.metadataHome)
     await this.options.afterChange?.()
@@ -127,7 +176,7 @@ export class RuntimeCleanConnection {
         // former enterprise must not prevent registering with the new one.
         if (r && String(input.server).replace(/\/+$/, '') !== r.server.replace(/\/+$/, '')) r = null
         if (r) {
-          await this.prepareHome(store, r)
+          if (r.phase === 'requested') await this.requireStoppedExecution()
           try { await store.pairCleanRegistration(this.options.metadataHome, r) }
           catch (error) {
             const e = error as { code?: string; status?: number; name?: string }
@@ -136,8 +185,8 @@ export class RuntimeCleanConnection {
           }
         }
         if (!r) {
+          await this.requireStoppedExecution()
           r = await store.beginCleanRegistration(this.options.metadataHome, input, [this.options.home(), this.options.previousHome, this.options.legacyHome].filter(Boolean))
-          await this.prepareHome(store, r)
           await store.pairCleanRegistration(this.options.metadataHome, r, input.pairing_code)
         }
         await this.activate(store, r)

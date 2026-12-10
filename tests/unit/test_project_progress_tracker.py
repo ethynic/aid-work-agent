@@ -73,7 +73,7 @@ class TestProjectProgressTrackerSkill(unittest.TestCase):
     def test_subagent_shell_definition(self):
         self.assertTrue(SUBAGENT_MD.exists(), "薄壳子智能体 SUBAGENT.md 不存在")
         fm = _parse_frontmatter(SUBAGENT_MD)
-        self.assertEqual(fm.get("name"), "项目进度管家")
+        self.assertEqual(fm.get("name"), "项目进度管理")
         allowed = re.search(r"allowed:\s*\n\s*-\s*(\S+)", SUBAGENT_MD.read_text(encoding="utf-8"))
         self.assertIsNotNone(allowed, "SUBAGENT.md 缺少 skills.allowed")
         self.assertEqual(allowed.group(1), "project-progress-tracker")

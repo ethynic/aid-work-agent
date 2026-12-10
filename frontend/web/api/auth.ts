@@ -5,6 +5,7 @@
 import { getTenantScopedKey } from './tenantStorage'
 import { prepareLogout } from '@/platform/logoutHooks'
 import { credentialGet, credentialRemove } from '@/platform/credentialStore'
+import { getDisplayLocale } from '@/i18n'
 
 const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/auth`
 
@@ -18,11 +19,15 @@ export interface LoginResponse {
     avatar_url?: string
   }
   message?: string
+  /** 机器可读错误码（设计 §5.2，见 src/saas/models/enums.py ErrorCode） */
+  error_code?: string
 }
 
 export interface SendCodeResponse {
   success: boolean
   message?: string
+  /** 机器可读错误码（invalid_params / internal_error） */
+  error_code?: string
   expires_in?: number
 }
 
@@ -183,6 +188,9 @@ export function getAuthHeader(): Record<string, string> {
   if (tenantId) {
     headers['X-Tenant-Id'] = tenantId
   }
+  // 统一携带解析后的显示语言（后端 LanguageMiddleware 以 X-Language 为事实源；
+  // 与 X-Tenant-Id 同款约定：改 getAuthHeader 一处全站生效）
+  headers['X-Language'] = getDisplayLocale()
   return headers
 }
 
@@ -246,9 +254,13 @@ export interface UnifiedLoginResponse {
   tenant_id?: string
   redirect_url?: string
   message?: string
+  /** 机器可读错误码（取首个错误的 code，设计 §5.2） */
+  error_code?: string
   errors?: Array<{
     field: string
     message: string
+    /** 字段级机器可读错误码（可选） */
+    error_code?: string
   }>
 }
 
@@ -300,6 +312,27 @@ export async function resetPassword(request: ResetPasswordRequest): Promise<{ su
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request)
+  })
+  return res.json()
+}
+
+// ============== 登录态修改本人密码 ==============
+
+export interface ChangePasswordResponse {
+  success: boolean
+  message?: string
+  error_code?: string
+}
+
+/**
+ * 登录态修改本人密码（旧密码 + 新密码，不依赖短信）
+ * 用于管理员重置密码后的强制改密，以及日常改密
+ */
+export async function changePassword(oldPassword: string, newPassword: string): Promise<ChangePasswordResponse> {
+  const res = await fetch(`${API_BASE}/change-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
   })
   return res.json()
 }
