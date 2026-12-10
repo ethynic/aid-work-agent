@@ -6,7 +6,7 @@
 #   2. 当日（前一天 00:00 至当天 00:00）新上传附件打包备份
 #   3. 恢复所需关键配置打包（.env、docker-compose、gunicorn、nginx）
 #   4. 全部备份 rsync 到旧服务器 124.222.3.254（NAS 盘）异地存放
-#   5. 本地与远端数据库/配置备份保留 30 天；附件远端永久保留
+#   5. 本地数据库/配置备份保留 14 天；远端保留 30 天；附件远端永久保留
 #
 # 首次部署时需手动做一次附件全量基线同步（此后每日 tar 均为增量）：
 #   sudo rsync -az --exclude 'tmp' -e "ssh -i /root/.ssh/id_backup_ed25519" \
@@ -40,8 +40,10 @@ REMOTE_KEY="/root/.ssh/id_backup_ed25519"
 REMOTE_PORT="22"
 REMOTE_BASE="/var/www/qb3_upload/backup_from_243"
 
-# 保留天数（附件异地永久保留，不参与清理）
-RETENTION_DAYS=30
+# 保留天数：本地 14 天（磁盘有限，异地 254 NAS 已有更长保留）；
+# 远端 30 天（附件异地永久保留，不参与清理）
+RETENTION_DAYS_LOCAL=14
+RETENTION_DAYS_REMOTE=30
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 DATE="$(date +%Y%m%d)"
@@ -182,8 +184,8 @@ if ssh "${SSH_OPTS[@]}" "${REMOTE_HOST}" "mkdir -p ${REMOTE_BASE}/{db,files,conf
 
     # 远端清理：数据库/配置保留 30 天，附件永久保留
     ssh "${SSH_OPTS[@]}" "${REMOTE_HOST}" \
-        "find ${REMOTE_BASE}/db -name '*.sql.gz' -mtime +${RETENTION_DAYS} -delete; \
-         find ${REMOTE_BASE}/config -name '*.tar.gz' -mtime +${RETENTION_DAYS} -delete" \
+        "find ${REMOTE_BASE}/db -name '*.sql.gz' -mtime +${RETENTION_DAYS_REMOTE} -delete; \
+         find ${REMOTE_BASE}/config -name '*.tar.gz' -mtime +${RETENTION_DAYS_REMOTE} -delete" \
         2>>"${LOG_FILE}" || log "WARN: 远端清理失败（不影响备份）"
 else
     log "ERROR: 无法连接旧服务器 ${REMOTE_HOST}，本次备份未异地传输"
@@ -191,9 +193,9 @@ else
 fi
 
 # ==================== 5. 本地清理 ====================
-DELETED="$(find "${BACKUP_DB_DIR}" "${BACKUP_CONFIG_DIR}" -name '*.gz' -mtime +${RETENTION_DAYS} -delete -print | wc -l)"
-log "本地清理 ${RETENTION_DAYS} 天前过期备份 ${DELETED} 个"
-find "${BACKUP_LOG_DIR}" -name 'backup_*.log' -mtime +${RETENTION_DAYS} -delete
+DELETED="$(find "${BACKUP_DB_DIR}" "${BACKUP_CONFIG_DIR}" -name '*.gz' -mtime +${RETENTION_DAYS_LOCAL} -delete -print | wc -l)"
+log "本地清理 ${RETENTION_DAYS_LOCAL} 天前过期备份 ${DELETED} 个"
+find "${BACKUP_LOG_DIR}" -name 'backup_*.log' -mtime +${RETENTION_DAYS_LOCAL} -delete
 
 # ==================== 汇总 ====================
 TOTAL_SIZE="$(du -sh "${BACKUP_ROOT}" | cut -f1)"
