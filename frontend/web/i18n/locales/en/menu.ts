@@ -24,8 +24,6 @@ export default {
     empty: 'No sessions yet',
     done: 'Completed',
     moreActions: 'More actions',
-    expandMore: 'Show more ({count})',
-    collapseList: 'Show less',
     allSessions: 'All sessions',
     renameTitle: 'Rename session',
     renamePlaceholder: 'Enter session title',
