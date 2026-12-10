@@ -564,7 +564,8 @@ async def _process_target(item, device, *, parallel=False):
         pages, error = await _drain_read(tenant_id, item['user_id'], device, locator,
                                         scan.get('cursor') or item['wb1_cursor'],
                                         account=item['wecom_account_id'], generation=item['source_generation'],
-                                        page_limit=page_limit)
+                                        page_limit=page_limit, include_recent_context=(
+                                            purpose == 'inbound' and not scan.get('messages') and 'retry_inbound' not in scan))
     if error is not None:
         return await _handle_read_failure(item, purpose, error[0], device)
     if purpose == 'observation':
@@ -576,16 +577,24 @@ async def _process_target(item, device, *, parallel=False):
                 if pages[-1].get('has_more') is True and not ready else None)
         await asyncio.to_thread(_record_monitor_scan, item, scan)
         return _READ_OK
+    recent_context = scan.get('recent_context')
+    if not scan.get('messages') and 'retry_inbound' not in scan:
+        for page in pages:
+            if _page_messages(page, locator):
+                recent_context = _page_recent_context(page, locator)
+                break
     messages = [*scan.get('messages', []), *(message for page in pages for message in _page_messages(page, locator))]
     cursor, generation = _final_read_position(pages)
     has_more = pages[-1].get('has_more') is True
     if has_more and len(pages) < page_limit:
         await asyncio.to_thread(_record_monitor_scan, item, {
-            'purpose': purpose, 'cursor': cursor, 'pages': page_count + len(pages), 'messages': messages})
+            'purpose': purpose, 'cursor': cursor, 'pages': page_count + len(pages), 'messages': messages,
+            **({'recent_context': recent_context} if recent_context is not None else {})})
         return _READ_OK
     try:
         outcome = await asyncio.to_thread(
-            _persist_read_result, item, cursor, generation, messages, has_more=has_more)
+            _persist_read_result, item, cursor, generation, messages, has_more=has_more,
+            recent_context=recent_context)
     except proxy_tasks.ConversationServiceError as exc:
         if exc.code == 'PROXY_BATCH_OCCUPIED':
             # 并发下同会话未决批已由他方创建（部分唯一索引判出）：回滚已由
@@ -619,7 +628,8 @@ async def _defer_recoverable_read(item, purpose, code, device, *, checked=True):
     return _ReadOutcome(retry_at=scan['retry_at'], account_failure=bool(scan.get('group_pause')))
 
 
-async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account, generation, page_limit):
+async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account, generation, page_limit,
+                      include_recent_context=False):
     """单目标受信读至末页或本次的页数上限，保留源续页游标。
 
     返回 (页列表, None)；失败返回 (None, (code, message))——单目标 failed 数组
@@ -632,7 +642,8 @@ async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account, g
         if cursor:
             arguments['cursor'] = cursor
         data, call_error = await proxy_api._read_sessions_call(tenant_id, user_id,
-                                                               device, arguments, monitor_account=account)
+            device, arguments, monitor_account=account,
+            include_recent_context=bool(cursor and include_recent_context))
         if call_error is not None:
             return None, _error_parts(call_error)
         error = _read_page_error(data, account)
@@ -643,6 +654,8 @@ async def _drain_read(tenant_id, user_id, device, locator, cursor, *, account, g
         if pages and data['source_generation'] != pages[0]['source_generation']:
             return None, ('CURSOR_STALE', '分页读取期间本地源切换')
         pages.append(data)
+        if include_recent_context and _page_messages(data, locator):
+            include_recent_context = False
         cursor = data['cursor']
         if data.get('has_more') is not True:
             break
@@ -679,6 +692,32 @@ def _final_read_position(pages):
     """本段读取位置是当前页返回的原始续页游标和源库代次。"""
     last = pages[-1] if pages else {}
     return last.get('cursor'), last.get('source_generation')
+
+
+def _page_recent_context(data, locator):
+    if data.get('baseline') is True or data.get('history_truncated') is True:
+        return None
+    for row in data.get('sessions') or []:
+        if isinstance(row, dict) and row.get('session') == locator:
+            recent = row.get('recent_context')
+            break
+    else:
+        return None
+    messages = _page_messages(data, locator)
+    if (not messages or any(type(message.get('msg_id')) is not int or message['msg_id'] <= 0
+                           or message.get('baseline') is True for message in messages)
+            or not isinstance(recent, dict) or recent.get('complete') is not True):
+        return None
+    before = recent.get('before_msg_id')
+    previous = recent.get('messages')
+    if (type(before) is not int or before != min(message['msg_id'] for message in messages)
+            or not isinstance(previous, list) or len(previous) + len(messages) > MONITOR_PAGE_SIZE
+            or any(not isinstance(message, dict) or type(message.get('msg_id')) is not int
+                   or not 0 < message['msg_id'] < before or not isinstance(message.get('text'), str)
+                   or message.get('side') not in ('peer', 'self', 'timeline') for message in previous)
+            or len({message['msg_id'] for message in previous}) != len(previous)):
+        return None
+    return {'before_msg_id': before, 'complete': True, 'messages': previous}
 
 
 def _lock_read_position(db, item):
@@ -756,7 +795,7 @@ def _restore_observation_target(item):
     return True
 
 
-def _persist_read_result(item, cursor, generation, messages, *, has_more):
+def _persist_read_result(item, cursor, generation, messages, *, has_more, recent_context=None):
     """Accept a bounded round or continue looking for new input after failure."""
     from psycopg2.extras import Json
     from src.db.database import get_db_connection
@@ -815,6 +854,8 @@ def _persist_read_result(item, cursor, generation, messages, *, has_more):
             context = [timeline[msg_id] for msg_id in sorted(timeline) if msg_id not in inbound_ids]
             next_scan = {'purpose': 'inbound', 'cursor': cursor, 'retry_inbound': work,
                          'messages': context[-MONITOR_PAGE_SIZE:]}
+            if recent_context is not None:
+                next_scan['recent_context'] = recent_context
             work = []
         elif same_input:
             if failed['retry_count'] or failed['cli_error'] not in proxy_tasks.FRESH_REPLY_RETRY_ERRORS:
@@ -837,6 +878,8 @@ def _persist_read_result(item, cursor, generation, messages, *, has_more):
                     'timeline': list(timeline.values()),
                     'read_range': {'start_cursor': item['wb1_cursor'], 'end_cursor': cursor},
                     'unconfirmed_send': bool(failed and failed['cli_error'] == 'SEND_EFFECT_UNCERTAIN'),
+                    **({'recent_context': recent_context} if recent_context is not None
+                       and recent_context['before_msg_id'] <= work[0]['msg_id'] else {}),
                 },
                 agent_id=item['agent_id'],
                 instruction_snapshot=item['instruction'],

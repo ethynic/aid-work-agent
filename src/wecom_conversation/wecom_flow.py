@@ -209,6 +209,23 @@ async def poll_conversation(role, operation, arguments, identity, device, progre
             tool._push_progress(progress, {'type': 'started', 'invocation_id': str(original['id']),
                                            'text': '正在等待原本机操作'})
             return await tool._poll_invocation(original, identity.tenant_id, progress, durable=True)
+        if role == SEND_TEXT and identity.source == 'wecom_proxy':
+            from .proxy_settlement import confirmed_duplicate_reply
+
+            # A batch Runner finishes each tool before it dispatches the next.
+            # Its durable receipt survives worker recovery and a new model call ID.
+            original, readback = await asyncio.to_thread(confirmed_duplicate_reply, identity.tenant_id,
+                owner.root.attempt.runner_id, arguments.get('session'), arguments.get('text'))
+            if original is not None:
+                await owner.authorize_operation()
+                if original['state'] != 'succeeded':
+                    invocation_id = str(original['id'])
+                    return {'success': False, 'code': 'WECOM_SEND_RECONCILED', 'effect': 'none', 'invocation_id': None,
+                        'message': '上一条发送已确认，本次没有再次发送。',
+                        'data': {'session': arguments['session'], 'send_invocation_id': invocation_id,
+                                 'reconciled_sends': [{'session': arguments['session'], 'invocation_id': invocation_id,
+                                     'send_status': 'confirmed', 'reconciliation': readback}]}}
+                return observer(role, original)._map_terminal(original)
         if device is None:
             return {'success': False, 'code': 'LOCAL_NOT_DISPATCHED', 'effect': 'none',
                     'message': '原设备操作尚未派发'}

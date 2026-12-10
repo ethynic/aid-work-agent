@@ -253,7 +253,7 @@ class AgentFactory:
 
         registry.upsert_db_config(config)
         registry._build_indices()
-        logger.info(f"按需从 DB 加载子智能体: {config.name} (agent_id={agent_id})")
+        logger.debug(f"按需从 DB 加载子智能体: {config.name} (agent_id={agent_id})")
         return config
 
     def list_available_agents(self) -> list:

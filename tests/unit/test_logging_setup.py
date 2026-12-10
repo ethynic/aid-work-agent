@@ -2,10 +2,11 @@
 
 背景（2026-11-03）：loguru 默认 diagnose=True 会在异常堆栈的出错行上标注
 子表达式的实际值（如 `server.login(user, smtp_password)` 行会把密码明文
-写入 error 日志）。生产环境因此泄漏过用户邮箱 SMTP 密码。
+写入日志）。生产环境因此泄漏过用户邮箱 SMTP 密码。
 
 修复：setup_logging 所有 sink 统一 diagnose=False，本测试端到端验证
-敏感值不再进入 error 文件日志。
+敏感值不再进入日志文件（2026-12-10 起 ERROR 不再单独落 error 文件，
+断言对象改为主日志分片）。
 """
 
 import pytest
@@ -45,10 +46,10 @@ def test_error_stack_does_not_leak_sensitive_variables(isolated_log_dir):
 
     logger.complete()
 
-    # 找到当天 error 文件，断言堆栈已落盘但不包含敏感值
-    error_files = list(isolated_log_dir.glob("error_*.log"))
-    assert error_files, "error 日志文件未生成"
-    content = "".join(f.read_text(encoding="utf-8") for f in error_files)
+    # 断言堆栈已落盘到主日志分片，但不包含敏感值
+    main_logs = list(isolated_log_dir.glob("aid-work-agent_*.log"))
+    assert main_logs, "主日志文件未生成"
+    content = "".join(f.read_text(encoding="utf-8") for f in main_logs)
 
-    assert "451 4.3.2" in content, "异常堆栈未写入 error 日志"
-    assert secret not in content, "敏感变量值泄漏进 error 日志"
+    assert "451 4.3.2" in content, "异常堆栈未写入主日志"
+    assert secret not in content, "敏感变量值泄漏进主日志"

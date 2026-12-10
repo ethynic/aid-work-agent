@@ -43,6 +43,45 @@ class BusinessSessionsTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_incremental_recent_context_does_not_change_candidates_or_cursor(self):
+        targets = [{'conversation_id': CONV_R1}]
+        baseline = self.read(targets=targets)
+        self.append([msg_row(CONV_R1, PEER, 2, 104, text_content('new question')),
+                     msg_row(CONV_S, PEER, 2, 105, text_content('other session'))])
+        old = self.read(targets=targets, state=baseline['state'])
+        enriched = self.read(targets=targets, state=baseline['state'], include_recent_context=True)
+        self.assertTrue(enriched['ok'], enriched)
+        recent = enriched['sessions'][0].pop('recent_context')
+        self.assertEqual(recent['before_msg_id'], 5)
+        self.assertIs(recent['complete'], True)
+        self.assertEqual([row['message_id'] for row in recent['messages']], [3, 4])
+        self.assertEqual(enriched, old, 'history must not change the incremental read or cursor')
+
+    def test_context_budgets_never_displace_incremental_message(self):
+        targets = [{'conversation_id': CONV_R1}]
+        self.append([msg_row(CONV_R1, PEER, 2, 104, text_content('x' * 8000)),
+                     msg_row(CONV_R1, PEER, 2, 105, text_content('y' * 8000))])
+        baseline = self.read(targets=targets, limit=1)
+        self.assertTrue(baseline['ok'], baseline)
+        self.append([msg_row(CONV_R1, PEER, 2, 106, text_content('new question'))])
+        enriched = self.read(targets=targets, state=baseline['state'], include_recent_context=True)
+        recent = enriched['sessions'][0].pop('recent_context')
+        self.assertEqual([row['message_id'] for row in recent['messages']], [6], 'only remove oldest rows')
+        self.assertIs(recent['complete'], True)
+        self.assertEqual(enriched, self.read(targets=targets, state=baseline['state']))
+        limited = self.read(targets=targets, state=baseline['state'], limit=1, include_recent_context=True)
+        self.assertEqual(limited, self.read(targets=targets, state=baseline['state'], limit=1))
+
+    def test_recent_context_is_omitted_when_the_newest_prior_message_itself_cannot_fit(self):
+        targets = [{'conversation_id': CONV_R1}]
+        self.append([msg_row(CONV_R1, PEER, 2, 104, text_content('x' * 8000))])
+        baseline = self.read(targets=targets, limit=1)
+        self.append([msg_row(CONV_R1, PEER, 2, 105, text_content('y' * 8000))])
+        plain = self.read(targets=targets, state=baseline['state'])
+        enriched = self.read(targets=targets, state=baseline['state'], include_recent_context=True)
+        self.assertEqual(enriched, plain, 'do not jump across the newest preceding message to return older history')
+        self.assertEqual([row['message_id'] for row in enriched['sessions'][0]['messages']], [6])
+
     def test_platform_is_exact_corp_not_external_guess(self):
         self.assertEqual(drv._sender_platforms(self.fx.dir, [SELF, PEER, '300', 'missing'], SELF),
                          {SELF: 'wecom', PEER: 'wechat', '300': 'unknown', 'missing': 'unknown'})

@@ -1882,7 +1882,7 @@ class ChannelSessionManager:
             downloadable_files: list,
             images: Optional[List[Dict[str, Any]]] = None,
         ) -> bool:
-            logger.info(
+            logger.debug(
                 f"{log_tag} 开始发送回复: reply_to={reply_to}, "
                 f"content_len={len(response_text) if response_text else 0}, "
                 f"images_count={len(images) if images else 0}"

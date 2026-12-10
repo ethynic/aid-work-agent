@@ -7,10 +7,11 @@
 
 清理范围（按文件名中的日期判定）：
 - log/agent/aid-work-agent_YYYYMMDD.log          （loguru 主日志，新分片格式）
-- log/agent/error_YYYYMMDD.log                   （loguru 错误日志，新分片格式）
-- log/agent/agent_session_logs_YYYYMMDD.jsonl    （Agent 会话日志）
 - log/agent/skill_execute_YYYYMMDD.jsonl         （技能执行日志）
 - log/llm/llm_invoke_logs_YYYYMMDD.jsonl         （LLM 调用日志）
+- 遗留格式（不再产生新文件，保留清理模式等存量老化）：
+  error_YYYYMMDD.log（error 文件 sink 已移除，2026-12-10）、
+  agent_session_logs_YYYYMMDD.jsonl（死代码已删，2026-12-10）
 - 兼容旧 loguru rotation 文件：aid-work-agent.log.YYYY-MM-DD_*、error.log.YYYY-MM-DD_*
 
 多 worker 安全：删除操作幂等，多 worker 同时清理最多重复扫描，无数据风险。

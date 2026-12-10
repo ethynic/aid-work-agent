@@ -15,7 +15,7 @@ export const SESSION_RESULT_BYTES = 16 * 1024
 export const DAY_READ_LIMIT = 100
 export interface AttachmentRead { message_id: number; offset?: number; max_bytes?: number }
 export interface SessionReadArgs { sessions?: string[]; cursor?: string; limit?: number; single?: boolean; metadataOnly?: boolean; attachment?: AttachmentRead;
-  date?: string; timezone?: string; include_context?: boolean }
+  date?: string; timezone?: string; include_context?: boolean; include_recent_context?: boolean }
 interface Locator { account: string; conversation_id: string }
 interface Cursor { account: string; generation: string; single: boolean; scope: string[] | null; state: Record<string, unknown>;
   targets?: ({ conversation_id: string } | { name: string })[] | null; requested?: string[] | null }
@@ -46,6 +46,10 @@ export function validateSessionRead(args: SessionReadArgs): string | null {
   if (args.sessions !== undefined && (!Array.isArray(args.sessions) || !args.sessions.length || args.sessions.length > 50 ||
       args.sessions.some(value => typeof value !== 'string' || !value.trim() || value.length > (value.startsWith('ws1.') ? 2048 : 100)))) return 'sessions须为1–50个会话名称或读取返回的会话标识'
   if (args.single && args.sessions?.length !== 1) return '单会话读取须提供一个session'
+  if (args.include_recent_context !== undefined && typeof args.include_recent_context !== 'boolean') return 'include_recent_context须为布尔值'
+  if (args.include_recent_context && (args.single || args.sessions?.length !== 1 ||
+      !args.sessions[0]?.startsWith('ws1.') || typeof args.cursor !== 'string' ||
+      !args.cursor.startsWith('wb1.'))) return '近期前文需要单个稳定会话标识和原增量游标'
   // 日期模式（设计 §4.1，评审 P1-2）：显式 date 或 wd1 日期游标均按日期模式校验
   // （标准续页只传 cursor）；仅单会话；与附件/纯定位分开使用。
   const dayMode = args.date !== undefined
@@ -259,6 +263,22 @@ type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   assertFresh: (ctx: OpContext) => Promise<void>
 }) => Promise<void>
 
+type BusinessMessage = RawMessageRow & {
+  mentions?: unknown[]; mentions_complete?: boolean; sender_name_source?: string; baseline?: boolean
+}
+type RecentContext<T> = { before_msg_id: number; complete: true; messages: T[] }
+type BusinessSession<T> = { conversation_id: string; name: string | null; kind: string; messages: T[];
+  recent_context?: RecentContext<T> }
+
+function normalizeBusinessMessages(rows: BusinessMessage[], account: string, baseline: boolean) {
+  const byId = new Map(rows.map(row => [row.message_id, row]))
+  return normalizeMessages(rows, account).map(message => ({ ...message,
+    mentions: byId.get(message.msg_id)?.mentions ?? [],
+    mentions_complete: byId.get(message.msg_id)?.mentions_complete ?? false,
+    sender_name_source: byId.get(message.msg_id)?.sender_name_source ?? 'unresolved',
+    baseline: byId.get(message.msg_id)?.baseline ?? baseline }))
+}
+
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
   const current = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
@@ -308,7 +328,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     for (;;) {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
-          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir }),
+          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
+          include_recent_context: args.include_recent_context }),
       })
       checkCancelled(ctx.signal)
       const data = raw.data
@@ -333,14 +354,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
           session: sessionLocator(current.account, id), attachment: data.attachment } }
         break
       }
-      const sessions = (data.sessions as { conversation_id: string; messages: RawMessageRow[]; name: string | null; kind: string }[]).map(row => {
-        const byId = new Map(row.messages.map(message => [message.message_id, message as RawMessageRow & { mentions?: unknown[]; mentions_complete?: boolean; sender_name_source?: string; baseline?: boolean }]))
-        return { ...row, session: sessionLocator(current.account, row.conversation_id),
-          messages: normalizeMessages(row.messages, current.account).map(message => ({ ...message,
-            mentions: byId.get(message.msg_id)?.mentions ?? [], mentions_complete: byId.get(message.msg_id)?.mentions_complete ?? false,
-            sender_name_source: byId.get(message.msg_id)?.sender_name_source ?? 'unresolved',
-            baseline: byId.get(message.msg_id)?.baseline ?? data.baseline === true })) }
-      })
+      const rawSessions = data.sessions as BusinessSession<BusinessMessage>[]
+      const sessions: (BusinessSession<ReturnType<typeof normalizeBusinessMessages>[number]> & { session: string })[] =
+        rawSessions.map(({ recent_context: _recent, ...row }) => ({
+        ...row, session: sessionLocator(current.account, row.conversation_id),
+        messages: normalizeBusinessMessages(row.messages, current.account, data.baseline === true),
+        }))
       const encodeCursor = (cursor: Cursor) => 'wb1.' + Buffer.from(JSON.stringify(cursor)).toString('base64url')
       const failed = data.failed as { target?: { conversation_id: string } | { name: string }; code: ErrorCode; stage?: string }[]
       const scope = targets ? [...new Set([...(previous?.scope ?? []), ...(selected ?? sessions.map(row => row.conversation_id))])] : null
@@ -386,7 +405,26 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
         for (const key of ['cursor', 'messages', 'new_messages', 'pending_sessions', 'sessions', 'has_more', 'baseline', 'history_truncated', 'source_generation']) delete result[key]
         result.resolve_only = true
       }
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= SESSION_RESULT_BYTES - 512) {
+      const baseBytes = Buffer.byteLength(JSON.stringify(result), 'utf8')
+      if (baseBytes <= SESSION_RESULT_BYTES - 512) {
+        const row = sessions[0]
+        const recent = rawSessions[0]?.recent_context
+        if (args.include_recent_context && row && recent?.complete === true && Array.isArray(recent.messages)) {
+          const messages = normalizeBusinessMessages(recent.messages, current.account, false)
+          if (messages.length === recent.messages.length) {
+            row.recent_context = { before_msg_id: recent.before_msg_id, complete: true, messages: [] }
+            let available = SESSION_RESULT_BYTES - 512 - Buffer.byteLength(JSON.stringify(result), 'utf8')
+            const kept = new Set<number>()
+            for (const message of [...messages].sort((left, right) => right.msg_id - left.msg_id)) {
+              const cost = Buffer.byteLength(JSON.stringify(message), 'utf8') + (kept.size ? 1 : 0)
+              if (cost > available) break
+              kept.add(message.msg_id)
+              available -= cost
+            }
+            if (available < 0 || (messages.length && !kept.size)) delete row.recent_context
+            else row.recent_context.messages = messages.filter(message => kept.has(message.msg_id))
+          }
+        }
         outcome = { message: args.metadataOnly ? '已定位目标会话' : args.single ? '已读取目标会话' : `已读取${sessions.length}个会话，失败项单列`, data: result }
         break
       }

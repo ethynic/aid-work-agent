@@ -22,6 +22,7 @@
 |---|------|------|------|---------|---------|
 | 20261113-1600 | 测试套件提速（Runtime/CLI/BOSS TS 三包） | 🔧 部分完成（整改完成待 CR） | 挂死 2 文件修复、5 项确定性红+2 项摇摆闭环、boss 全量 14s 全绿、去强制重建；余项留档。 | — | [计划](plans/plan-test-suite-speedup.md) |
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
+| 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
 
 ## 系统功能
 
@@ -71,7 +72,6 @@
 | 20261203-1224 | 企微当前会话只读探测实验 | 🔧 部分完成（已归档待启用） | 保留驱动、测试和接线补丁，正式 CLI 与安装包不含实验入口。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
-| 20261108-1200 | 企业微信代理任务按新消息激活智能体 | 🔧 部分完成（待客户机联测） | 入站回执唤醒已完成，本机读取回执到建批仅 0.03 秒。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261203-1130 | 企微自动聊天停住（Halt）全量自动检测与恢复 | 🔧 部分完成（待真机验收） | 运行中会话自动复检恢复，历史停止任务启动后续跑，页面提供恢复指引。 | [设计](design/wecom/wecom-proxy-halt-recovery-design.md) | [计划](plans/plan-wecom-proxy-halt-recovery.md) |
 | 20261103-1508 | 企微附件原件与持续任务后续优化 | 📋 待开发（用户暂缓） | 附件原件、预览及Runner恢复交互另行实施，不阻塞日志日报。 | [设计边界](design/wecom/wecom-conversation-operations-design.md#8-后置范围与验收原则) | [后续计划](plans/plan-wecom-conversation-followups.md) |
 | 20261105-1100 | 企微群聊长文本粘贴与监控等待修复 | 🔧 部分完成 | agent2 的 GLM 标定与标题复制已真机验证，完整发送待验收。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w23-文本发送标题复制与-glm-标定2026-11-06) |

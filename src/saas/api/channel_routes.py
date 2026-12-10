@@ -137,7 +137,7 @@ def _try_start_kf_pull_task(tenant_id: str, config_id: str, open_kfid: str, adap
     lock_token = uuid.uuid4().hex
     if not redis_client.acquire_lock(lock_key, lock_token, ex=_KF_PULL_LOCK_TTL):
         redis_client.set(_kf_pull_pending_key(tenant_id, open_kfid), True, ex=_KF_PULL_PENDING_TTL)
-        logger.info(f"[wecom_kf] 拉取任务进行中，本次回调仅置pending标记: open_kfid={open_kfid}")
+        logger.debug(f"[wecom_kf] 拉取任务进行中，本次回调仅置pending标记: open_kfid={open_kfid}")
         _kf_tlog(
             "拉取任务进行中跳过新任务: tenant={tenant}, open_kfid={open_kfid}",
             tenant=tenant_id,
@@ -388,7 +388,7 @@ def _normalize_audio_for_asr(
             content = decode_silk_to_wav(content, sample_rate=16000)
             detected_format = "wav"
             detected_sample_rate = 16000
-            logger.info("{} SILK 语音已解码为 WAV: media_id={}", log_tag, log_id)
+            logger.debug("{} SILK 语音已解码为 WAV: media_id={}", log_tag, log_id)
         except Exception as e:
             logger.warning(
                 "{} SILK 解码失败，保留原格式: media_id={}, error={}",
@@ -988,7 +988,7 @@ async def tenant_wecom_callback_get(
 
         try:
             plaintext = adapter.crypto.decrypt(echostr)
-            logger.info(f"[Tenant WeCom] 回调验证成功: tenant={tenant_id}, config={config_id}")
+            logger.debug(f"[Tenant WeCom] 回调验证成功: tenant={tenant_id}, config={config_id}")
             return PlainTextResponse(plaintext)
         except Exception as e:
             logger.error(f"[Tenant WeCom] echostr 解密失败: tenant={tenant_id}, config={config_id}, error={e}")
@@ -1813,7 +1813,7 @@ async def tenant_wecom_kf_callback_get(
             return PlainTextResponse("Invalid signature", status_code=403)
         try:
             plaintext = adapter.crypto.decrypt(echostr)
-            logger.info(f"[Tenant WeCom KF] 回调验证成功: tenant={tenant_id}")
+            logger.debug(f"[Tenant WeCom KF] 回调验证成功: tenant={tenant_id}")
             return PlainTextResponse(plaintext)
         except Exception as e:
             logger.error(f"[Tenant WeCom KF] echostr 解密失败: {e}")
@@ -1830,7 +1830,7 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
     try:
         body = await request.body()
         body_str = body.decode()
-        logger.info(
+        logger.debug(
             f"[Tenant WeCom KF] 收到POST回调: tenant={tenant_id}, config={config_id}, "
             f"body_len={len(body_str)}, query_params={dict(request.query_params)}"
         )
@@ -1889,7 +1889,7 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
         event = callback_root.findtext("Event", "")
         change_type = callback_root.findtext("ChangeType", "")
         open_kfid = callback_root.findtext("OpenKfId", "")
-        logger.info(
+        logger.debug(
             f"[Tenant WeCom KF] 回调解析: event={event}, change_type={change_type}, "
             f"open_kfid={open_kfid}, tenant={tenant_id}"
         )
@@ -1918,11 +1918,11 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
 
         # 消息事件 → 后台异步拉取并处理（同一 open_kfid 去重，进行中仅置 pending 标记）
         if event == "kf_msg_or_event":
-            logger.info(f"[Tenant WeCom KF] 创建后台任务拉取消息: open_kfid={open_kfid}")
+            logger.debug(f"[Tenant WeCom KF] 创建后台任务拉取消息: open_kfid={open_kfid}")
             _try_start_kf_pull_task(tenant_id, config_id, open_kfid, adapter)
         # 会话状态变更 → 更新本地状态
         elif event == "change_type" and change_type == "session_status_change":
-            logger.info(f"[Tenant WeCom KF] 会话状态变更事件: open_kfid={open_kfid}")
+            logger.debug(f"[Tenant WeCom KF] 会话状态变更事件: open_kfid={open_kfid}")
             _kf_tlog(
                 "事件分发→会话状态变更: tenant={tenant}, open_kfid={open_kfid}",
                 tenant=tenant_id,
@@ -1931,7 +1931,7 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
             await _handle_kf_session_status_change(callback_root, tenant_id)
         # 进入会话 → 发送欢迎语
         elif event == "enter_session":
-            logger.info(f"[Tenant WeCom KF] 进入会话事件: open_kfid={open_kfid}")
+            logger.debug(f"[Tenant WeCom KF] 进入会话事件: open_kfid={open_kfid}")
             _kf_tlog(
                 "事件分发→进入会话: tenant={tenant}, open_kfid={open_kfid}",
                 tenant=tenant_id,
@@ -2209,7 +2209,7 @@ async def _process_tenant_wecom_kf_messages(
         from src.models.message import UnifiedResponse
         # from src.core.temp_logger import tlog
 
-        logger.info(
+        logger.debug(
             f"[wecom_kf] 后台处理开始: tenant={tenant_id}, config={config_id}, open_kfid={open_kfid}"
         )
         _kf_tlog(
@@ -2262,7 +2262,7 @@ async def _process_tenant_wecom_kf_messages(
             )
 
         subagent_type = kf_config.get("subagent_type", "")
-        logger.info(f"[wecom_kf] 客服配置: subagent_type={subagent_type}, open_kfid={open_kfid}")
+        logger.debug(f"[wecom_kf] 客服配置: subagent_type={subagent_type}, open_kfid={open_kfid}")
         _kf_tlog(
             "kf_config命中: tenant={tenant}, open_kfid={open_kfid}, subagent_type={subagent_type}, "
             "kf_config_keys={keys}",
@@ -2280,7 +2280,7 @@ async def _process_tenant_wecom_kf_messages(
         sync_retry = 0  # 微信限频（45009/45011）连续重试计数，成功一次即清零
 
         while has_more:
-            logger.info(f"[wecom_kf] sync_msg调用: cursor={cursor[:20]}..., open_kfid={open_kfid}")
+            logger.debug(f"[wecom_kf] sync_msg调用: cursor={cursor[:20]}..., open_kfid={open_kfid}")
             result = await adapter.api_client.sync_msg(open_kfid=open_kfid, cursor=cursor, limit=100, voice_format=1)
             errcode = result.get("errcode", 0)
             errmsg = result.get("errmsg", "")
@@ -2323,7 +2323,7 @@ async def _process_tenant_wecom_kf_messages(
             has_more = result.get("has_more", 0) == 1
             next_cursor = result.get("next_cursor", "")
             total_messages += msg_count
-            logger.info(
+            logger.debug(
                 f"[wecom_kf] sync_msg返回: errcode={errcode}, errmsg={errmsg}, "
                 f"msg_count={msg_count}, has_more={has_more}"
             )
@@ -2612,7 +2612,7 @@ async def _process_tenant_wecom_kf_messages(
             # 同一批次内合并同一用户的连续文本消息，避免逐条回复耗尽 WeCom 5条限额
             merged_msgs = _merge_consecutive_user_messages(valid_msgs)
             if len(merged_msgs) < len(valid_msgs):
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 消息合并: {len(valid_msgs)} -> {len(merged_msgs)}"
                 )
 
@@ -2636,7 +2636,7 @@ async def _process_tenant_wecom_kf_messages(
 
                 # 解析消息
                 unified_msg = await adapter.parse_message(msg)
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 解析消息: msgid={msg_id}, user={unified_msg.user_id}, "
                     f"text_len={len(unified_msg.text or '')}, msgtype={msg.get('msgtype')}"
                 )
@@ -2653,7 +2653,7 @@ async def _process_tenant_wecom_kf_messages(
 
                 # 获取客户信息（昵称、头像）
                 user_info = await adapter.get_user_info(unified_msg.user_id)
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 客户信息: user={unified_msg.user_id}, "
                     f"name={user_info.get('name')}, has_avatar={bool(user_info.get('avatar'))}"
                 )
@@ -2716,7 +2716,7 @@ async def _process_tenant_wecom_kf_messages(
 
                 # 检查会话是否已在人工接待中，避免 AI 重复处理
                 session_metadata = session.get("metadata") or {}
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 会话状态检查: session_id={session_id}, "
                     f"service_state={session_metadata.get('service_state')}, "
                     f"exit_human_timeout_failed_at={session_metadata.get('exit_human_timeout_failed_at', 'N/A')}, "
@@ -2732,7 +2732,7 @@ async def _process_tenant_wecom_kf_messages(
                             actual_state = state_result.get("service_state")
                             if actual_state == 1:
                                 # 微信侧已是智能助手接待，更新本地状态，继续 AI 处理
-                                logger.info(
+                                logger.debug(
                                     f"[wecom_kf] 超时失败会话已恢复为智能助手: "
                                     f"session_id={session_id}"
                                 )
@@ -2771,7 +2771,7 @@ async def _process_tenant_wecom_kf_messages(
                                 continue
                             elif actual_state == 0:
                                 # 微信侧状态为未处理(0)，尝试切回智能助手
-                                logger.info(
+                                logger.debug(
                                     f"[wecom_kf] 超时失败会话微信侧状态=0，"
                                     f"尝试切回智能助手: session_id={session_id}"
                                 )
@@ -2785,7 +2785,7 @@ async def _process_tenant_wecom_kf_messages(
                                         session_id=session_id,
                                         metadata={"service_state": 1},
                                     )
-                                    logger.info(
+                                    logger.debug(
                                         f"[wecom_kf] 超时失败会话已恢复为智能助手: "
                                         f"session_id={session_id}"
                                     )
@@ -2832,7 +2832,7 @@ async def _process_tenant_wecom_kf_messages(
                                     session_id=session_id,
                                     metadata={"service_state": 1},
                                 )
-                                logger.info(
+                                logger.debug(
                                     f"[wecom_kf] 远程状态校准：微信侧已恢复智能助手，继续AI处理: "
                                     f"session_id={session_id}"
                                 )
@@ -2866,7 +2866,7 @@ async def _process_tenant_wecom_kf_messages(
                                         session_id=session_id,
                                         metadata={"service_state": 1},
                                     )
-                                    logger.info(
+                                    logger.debug(
                                         f"[wecom_kf] 远程状态=0，已切回智能助手: "
                                         f"session_id={session_id}"
                                     )
@@ -2959,7 +2959,7 @@ async def _process_tenant_wecom_kf_messages(
                         open_kfid, unified_msg.user_id
                     )
                     remote_service_state = remote_state.get("service_state")
-                    logger.info(
+                    logger.debug(
                         f"[wecom_kf] 远程状态校验: session_id={session_id}, "
                         f"local_service_state={session_metadata.get('service_state')}, "
                         f"remote_service_state={remote_service_state}"
@@ -2984,7 +2984,7 @@ async def _process_tenant_wecom_kf_messages(
                             continue
                         # 远程状态 0(未处理)：可切回智能助手，行为不变
                         if remote_service_state == 0:
-                            logger.info(
+                            logger.debug(
                                 f"[wecom_kf] 远程状态=0，尝试切回智能助手: "
                                 f"session_id={session_id}"
                             )
@@ -2998,7 +2998,7 @@ async def _process_tenant_wecom_kf_messages(
                                     session_id=session_id,
                                     metadata={"service_state": 1},
                                 )
-                                logger.info(
+                                logger.debug(
                                     f"[wecom_kf] 远程状态已恢复为智能助手: "
                                     f"session_id={session_id}"
                                 )
@@ -3082,7 +3082,12 @@ async def _process_tenant_wecom_kf_messages(
 
                 # 保存用户消息
                 msgtype = msg.get("msgtype", "")
-                logger.info(f"[wecom_kf] 收到消息: msgtype={msgtype}, msg keys={list(msg.keys())}, msg={msg}")
+                # INFO 只留边界信号；完整报文（含客户消息原文，属敏感内容）降 DEBUG
+                logger.info(
+                    f"[wecom_kf] 收到消息: msgtype={msgtype}, msgid={msg.get('msgid')}, "
+                    f"user={msg.get('external_userid')}, text_len={len((msg.get('text') or {}).get('content', ''))}"
+                )
+                logger.debug(f"[wecom_kf] 收到消息详情: msg keys={list(msg.keys())}, msg={msg}")
 
                 # 媒体识别开关（2026-11-19）：租户关闭 ASR/图片识别时，语音/图片消息
                 # 与 video/file 同模式处理——节流提示 + 跳过（不下载不识别不进智能体，
@@ -3092,7 +3097,7 @@ async def _process_tenant_wecom_kf_messages(
                     (msgtype == "voice" and not _media_switches.get("asr_enabled", True))
                     or (msgtype == "image" and not _media_switches.get("image_recognition_enabled", False))
                 ):
-                    logger.info(
+                    logger.debug(
                         f"[wecom_kf] 媒体识别已关闭（租户配置），跳过消息: msgid={msg_id}, "
                         f"msgtype={msgtype}"
                     )
@@ -3116,7 +3121,7 @@ async def _process_tenant_wecom_kf_messages(
 
                 user_attachments = []
                 if msgtype in ("image", "voice", "video", "file"):
-                    logger.info(f"[wecom_kf] 检测到多媒体消息，开始下载附件: msgtype={msgtype}")
+                    logger.debug(f"[wecom_kf] 检测到多媒体消息，开始下载附件: msgtype={msgtype}")
                     user_attachments = await _download_and_build_attachments(
                         adapter.api_client, msg, session_id, tenant_id
                     )
@@ -3126,7 +3131,7 @@ async def _process_tenant_wecom_kf_messages(
 
                 # 语音消息：调用阿里云 ASR 转文字
                 if msgtype == "voice" and user_input == "[语音消息]" and user_attachments:
-                    logger.info(f"[微信语音] 匹配到语音分支: msgtype={msgtype}, user_input={user_input}, has_attachments={bool(user_attachments)}")
+                    logger.debug(f"[微信语音] 匹配到语音分支: msgtype={msgtype}, user_input={user_input}, has_attachments={bool(user_attachments)}")
                     audio_content = user_attachments[0].get("content", "")
                     # 优先使用 magic bytes 检测结果（避免 WeCom 错误标记 .mp3）
                     audio_format = user_attachments[0].get("audio_format") \
@@ -3236,11 +3241,11 @@ async def _process_tenant_wecom_kf_messages(
                 # 语音消息：ASR 识别成功后，不再将语音附件传递给 agent，避免 LLM 误以为需要处理语音识别
                 agent_attachments_input = user_attachments if not asr_success else []
                 if asr_success:
-                    logger.info(f"[微信语音] ASR 识别成功，过滤语音附件: user_input={user_input!r}")
+                    logger.debug(f"[微信语音] ASR 识别成功，过滤语音附件: user_input={user_input!r}")
 
                 agent_attachments = _build_attachments_for_agent(agent_attachments_input)
-                logger.info(f"[agent_call] agent_attachments: count={len(agent_attachments)}, items={[{'type': a['type'], 'name': a['name'], 'content_len': len(a['content']), 'mime': a['mime_type']} for a in agent_attachments]}")
-                logger.info(f"[微信消息] 进入会话队列: session_id={session_id}, user_input_len={len(user_input)}")
+                logger.debug(f"[agent_call] agent_attachments: count={len(agent_attachments)}, items={[{'type': a['type'], 'name': a['name'], 'content_len': len(a['content']), 'mime': a['mime_type']} for a in agent_attachments]}")
+                logger.debug(f"[微信消息] 进入会话队列: session_id={session_id}, user_input_len={len(user_input)}")
 
                 # 处理消息 + 持久化（P0-1 / P0-2 统一在 process_and_persist 内完成）
                 # verbose 配置解析（Phase 3，设计 §11）：渠道 config.verbose_feedback
@@ -3378,7 +3383,7 @@ async def _process_tenant_wecom_kf_messages(
                     # Cancellation also settles already observed local summary
                     # usage; Runner billing remains owned by its original path.
                     SessionRecordManager.end_record()
-                logger.info(
+                logger.debug(
                     f"[微信消息] 队列处理返回: status={result.get('status')}, "
                     f"response_text_len={len(result.get('response_text') or '')}"
                 )
@@ -3473,7 +3478,7 @@ async def _persist_kf_servicer_message(
                 )
             else:
                 text = "[语音消息]"
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 语音识别已关闭（租户配置），员工语音落占位符: "
                     f"session_id={session_id}"
                 )
@@ -3758,7 +3763,7 @@ async def _persist_kf_context_customer_message(
                 )
             else:
                 text = "[语音消息]"
-                logger.info(
+                logger.debug(
                     f"[wecom_kf] 语音识别已关闭（租户配置），人工期语音落占位符: "
                     f"session_id={session_id}"
                 )

@@ -296,7 +296,8 @@ def get_pooled_connection(max_retries: int = 2, pool=None, pool_label: str = "�
             cursor.execute("SELECT 1")
             cursor.close()
         except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
-            logger.warning("PostgreSQL {}池连接失效，重新获取 (attempt {}/{}): {}", pool_label, attempt + 1, max_retries, e)
+            # 预期自愈路径（如 idle_session_timeout 掐断闲置池连接），降为 DEBUG 避免日常噪音
+            logger.debug("PostgreSQL {}池连接失效，重新获取 (attempt {}/{}): {}", pool_label, attempt + 1, max_retries, e)
             try:
                 pool.putconn(conn, close=True)
             except Exception:

@@ -50,7 +50,8 @@
       </div>
     </div>
 
-    <!-- 菜单和标签固定，仅当前列表滚动；导航区超高时内部滚动（保底 120px），overflow-hidden 兜底极端矮视口不压到底部用户区 -->
+    <!-- 菜单和标签固定，仅当前列表滚动；导航区超高时内部滚动（保底 120px），overflow-hidden 兜底极端矮视口不压到底部用户区。
+         矮视口收缩优先级：管理菜单区（120px 保底）> 会话面板 > 业务菜单区（72px 保底 ≈ 分隔线 + 1 行） -->
     <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
     <!-- Navigation Menu - 导航菜单区域（超出可视高度时内部滚动） -->
     <div class="flex-initial min-h-[120px] overflow-y-auto p-2 space-y-1">
@@ -230,38 +231,40 @@
 
     <!-- 业务数据 - 扁平 trigger 列表（每个有业务页的数字员工是一级菜单项） -->
     <!-- 手机端暂时隐藏：业务数据页面尚未适配手机端；flyout 在 isMobile=true 时不会触发 -->
-    <!-- 独立滚动区：空间不足时与顶部菜单区、会话面板各自收缩滚动（flex-auto 勿改 flex-1+min-h，会复现 clamp 溢出） -->
-    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-auto min-h-0 overflow-y-auto p-2">
+    <!-- 空间优先级（产品定版 2026-12-10）：矮视口时本区先被压缩，极限压到 1 行（min-h 保底），
+         管理菜单区（min-h-[120px]）与会话面板优先显示；本区是唯一内容量不固定的区，作为弹性区 -->
+    <div v-if="groupedBusinessPages.length > 0 && !props.isMobile" class="flex-auto min-h-[72px] flex flex-col">
+      <!-- 顶部横线分隔：固定不随列表滚动，保持与管理菜单区的视觉区隔（对齐会话区「最近/定时任务」固定栏的做法） -->
       <div class="flex-shrink-0 px-2 py-2">
-        <div class="flex items-center gap-3">
-          <div class="flex-1 h-px bg-gradient-to-r from-transparent via-gray-300 to-transparent"></div>
-        </div>
+        <div class="h-px bg-gradient-to-r from-transparent via-gray-300 to-transparent"></div>
       </div>
 
-      <!-- 各数字员工业务菜单 trigger 列表（flyout 触发器） -->
-      <div class="space-y-1">
-        <button
-          v-for="group in groupedBusinessPages"
-          :key="group.subagent.agent_id"
-          :ref="el => setTriggerRef(group.subagent.agent_id, el)"
-          @mouseenter="openFlyout(group.subagent.agent_id)"
-          @mouseleave="scheduleClose()"
-          @click="toggleFlyout(group.subagent.agent_id)"
-          :aria-expanded="activeFlyout === group.subagent.agent_id"
-          class="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm text-gray-600 hover:bg-gray-50"
-        >
-          <!-- min-w-0 truncate：超长名称单行省略，完整名称靠 title 悬停（flyout/重命名路径展示全名） -->
-          <div class="flex items-center gap-3 min-w-0">
-            <MenuIcon icon="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
-            <span class="min-w-0 truncate" :title="agentDisplayName(group.subagent)">{{ agentDisplayName(group.subagent) }}</span>
-          </div>
-          <svg
-            :class="['w-4 h-4 transition-transform', activeFlyout === group.subagent.agent_id ? 'rotate-90' : '']"
-            fill="none" stroke="currentColor" viewBox="0 0 24 24"
+      <!-- 列表滚动区：仅条目部分滚动，分隔线恒定可见 -->
+      <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
+        <div class="space-y-1">
+          <button
+            v-for="group in groupedBusinessPages"
+            :key="group.subagent.agent_id"
+            :ref="el => setTriggerRef(group.subagent.agent_id, el)"
+            @mouseenter="openFlyout(group.subagent.agent_id)"
+            @mouseleave="scheduleClose()"
+            @click="toggleFlyout(group.subagent.agent_id)"
+            :aria-expanded="activeFlyout === group.subagent.agent_id"
+            class="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm text-gray-600 hover:bg-gray-50"
           >
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-          </svg>
-        </button>
+            <!-- min-w-0 truncate：超长名称单行省略，完整名称靠 title 悬停（flyout/重命名路径展示全名） -->
+            <div class="flex items-center gap-3 min-w-0">
+              <MenuIcon icon="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
+              <span class="min-w-0 truncate" :title="agentDisplayName(group.subagent)">{{ agentDisplayName(group.subagent) }}</span>
+            </div>
+            <svg
+              :class="['w-4 h-4 transition-transform', activeFlyout === group.subagent.agent_id ? 'rotate-90' : '']"
+              fill="none" stroke="currentColor" viewBox="0 0 24 24"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -361,29 +364,7 @@
           </button>
         </div>
 
-        <!-- 展开更多：默认显示10条，点击后在滚动区内展示全部 -->
-        <button
-          v-if="!isSessionListExpanded && filteredSessions.length > sessionDisplayLimit"
-          @click="isSessionListExpanded = true"
-          class="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-gray-500 hover:bg-gray-50 rounded-lg transition-colors"
-        >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-          </svg>
-          <span>{{ $t('menu.sessions.expandMore', { count: filteredSessions.length - sessionDisplayLimit }) }}</span>
-        </button>
-        <button
-          v-else-if="isSessionListExpanded && filteredSessions.length > sessionDisplayLimit"
-          @click="isSessionListExpanded = false"
-          class="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-gray-500 hover:bg-gray-50 rounded-lg transition-colors"
-        >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7" />
-          </svg>
-          <span>{{ $t('menu.sessions.collapseList') }}</span>
-        </button>
-
-        <!-- 全部历史会话链接 -->
+        <!-- 全部历史会话链接（列表固定显示最近 5 条，更多会话走全部会话页） -->
         <button
           v-if="filteredSessions.length > 0"
           @click="goToAllSessions"
@@ -416,7 +397,7 @@
         <div v-else class="space-y-0.5">
             <!-- button：Tab/Enter 键盘可达（评审 P2-10，替代 div+click） -->
             <button
-              v-for="plan in scheduledTasks"
+              v-for="plan in displayedScheduledTasks"
               :key="plan.task_id"
               type="button"
               :class="[
@@ -1348,15 +1329,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', refreshScheduledTasksOnWake)
 })
 
-// 历史会话展示：默认显示前 N 条（桌面 10 / 移动 6），点击「展开更多」后在滚动区内展示全部
-const sessionDisplayLimit = computed(() => (props.isMobile ? 6 : 10))
-const isSessionListExpanded = ref(false)
-const displayedSessions = computed(() => {
-  if (isSessionListExpanded.value) {
-    return filteredSessions.value
-  }
-  return filteredSessions.value.slice(0, sessionDisplayLimit.value)
-})
+// 历史会话/定时任务展示：固定显示最近 5 条（产品定版 2026-12-10，不做展开切换；
+// 桌面/移动统一口径——会话区 5 条 + 「全部历史会话」链接共 6 行，更多走全部会话页）
+const SESSION_DISPLAY_LIMIT = 5
+const displayedSessions = computed(() => filteredSessions.value.slice(0, SESSION_DISPLAY_LIMIT))
+const displayedScheduledTasks = computed(() => scheduledTasks.value.slice(0, SESSION_DISPLAY_LIMIT))
 
 // 会话右击菜单（重命名/删除，桌面右击或移动端「…」按钮触发）
 const sessionContextMenu = ref<{

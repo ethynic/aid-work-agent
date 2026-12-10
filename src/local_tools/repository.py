@@ -1179,7 +1179,8 @@ def expire_stale_claims() -> int:
         count += cursor.rowcount
         conn.commit()
         if count:
-            logger.warning(f"后端日志：{count} 条本地工具 invocation 租约过期，置为 unknown")
+            # 常规恢复路径（容器重启/租约自然过期），INFO 记录便于追溯
+            logger.info(f"后端日志：{count} 条本地工具 invocation 租约过期，置为 unknown")
         return count
 
 

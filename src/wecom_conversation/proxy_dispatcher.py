@@ -125,9 +125,8 @@ async def run_tick(group_key=None):
         except Exception as e:  # noqa: BLE001
             logger.opt(exception=True).error(
                 f'后端日志：企微代理孤儿批重提异常 batch={batch["id"]} {e}')
-    # 同组派发前按当前占用重查：running/孤儿批（含本轮新占用）阻塞同组其余批次
-    busy_groups = {(item['tenant_id'], str(item['device_id']), item['wecom_account_id'])
-                   for item in running + orphans}
+    pending_groups = {(batch['tenant_id'], str(batch['device_id']), batch['wecom_account_id'])
+                      for batch in pending}
     if group_key is not None:
         from . import proxy_opening, scheduled_dispatch
 
@@ -136,26 +135,62 @@ async def run_tick(group_key=None):
             request_dispatch_turn(group_key)
             return
         try:
+            # 核定或释放已提交，重新读取持久占用后再与其他写入仲裁。
+            running_counts, slot_limits = await asyncio.to_thread(_load_reply_slots, group_key, pending_groups)
+            runner_busy = group_key in running_counts
             opening_rows, opening_busy = await proxy_opening.settle_active(group_key)
             scheduled_busy = await scheduled_dispatch.run_tick(
-                group_key, runner_busy=group_key in busy_groups or opening_busy)
+                group_key, runner_busy=runner_busy or opening_busy)
             if opening_busy or scheduled_busy:
                 return
-            if await proxy_opening.run_tick(group_key, runner_busy=group_key in busy_groups, rows=opening_rows):
+            if await proxy_opening.run_tick(group_key, runner_busy=runner_busy, rows=opening_rows):
                 return
         finally:
             lock.release()
-    dispatched = set()
+    elif pending:
+        running_counts, slot_limits = await asyncio.to_thread(_load_reply_slots, None, pending_groups)
+    else:
+        return
     for batch in pending:
         key = (batch['tenant_id'], str(batch['device_id']), batch['wecom_account_id'])
-        if key in busy_groups or key in dispatched:
-            continue  # 同设备/账号组同时只允许一个 Runner（组级占用语义）
+        count = running_counts.get(key, 0)
+        if count >= slot_limits.get(key, 1):
+            continue
         try:
             if await _dispatch_batch(batch, runner_states):
-                dispatched.add(key)
+                running_counts[key] = count + 1
         except Exception as e:  # noqa: BLE001 单批失败不中断整轮
             logger.opt(exception=True).error(
                 f'后端日志：企微代理派发异常 batch={batch["id"]} {e}')
+
+
+def _pilot_groups():
+    from src.config.settings import settings
+
+    return {(group.tenant_id, group.device_id, group.account) for group in settings.wecom_proxy.dual_slot_groups}
+
+
+def _load_reply_slots(group_key, pending_groups):
+    """Read fresh occupancy after settlement. The write transaction rechecks admission."""
+    from src.db.database import get_db_connection
+    from .operations import parallel_monitor_in_tx
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        query = '''SELECT b.tenant_id, t.device_id, t.wecom_account_id, COUNT(*) AS running_count
+                   FROM bs_wecom_proxy_batches b
+                   JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
+                   WHERE b.status=%s'''
+        params = [proxy_tasks.BATCH_RUNNING]
+        if group_key is not None:
+            query += ' AND b.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
+            params.extend(group_key)
+        cursor.execute(query + ' GROUP BY b.tenant_id, t.device_id, t.wecom_account_id', params)
+        counts = {(row['tenant_id'], str(row['device_id']), row['wecom_account_id']): row['running_count']
+                  for row in cursor.fetchall()}
+        limits = {group: 2 for group in pending_groups & _pilot_groups()
+                  if parallel_monitor_in_tx(cursor, group[0], group[1]) is not None}
+        return counts, limits
 
 
 def _load_active_batches(group_key=None):
@@ -286,7 +321,7 @@ async def _post_resume(batch, runner_id, attempt, *, key_prefix):
 # ==================== 派发：核对 → 占用 → 提交 ====================
 
 async def _dispatch_batch(batch, runner_states):
-    """单批派发；返回是否已提交（同组后续批次让位下一轮）。
+    """单批派发；返回是否占用回答槽。
 
     pending 批带 runner_id＝等待恢复来源（P5 重排）：占用取得后恢复原 Runner
     （恢复控制，非新批，契约 §6）；无 runner_id＝新批：置 running＋提交新执行。
@@ -335,7 +370,8 @@ async def _dispatch_batch(batch, runner_states):
             runner = await _submit_runner(batch, submit_text)
         except Exception as error:  # noqa: BLE001
             await _handle_submit_error(batch, error)
-            return False
+            # 未知提交结果保留已取得的槽，当前轮也必须计入。
+            return _is_transient(error)
         runner_id = (runner.get('runner') or {}).get('runner_id')
         await asyncio.to_thread(_record_runner_id, tenant_id, batch['id'], runner_id)
     finally:
@@ -377,6 +413,22 @@ def proxy_monitor_error_parts(error):
     return 'PROXY_READ_FAILED', ''
 
 
+def _reply_slot_available_in_tx(cursor, task):
+    from src.local_tools.repository import lock_active_device
+    from .operations import parallel_monitor_in_tx
+    from .scheduled_sends import group_has_turn_in_tx
+
+    tenant_id, device_id = task['tenant_id'], str(task['device_id'])
+    group = (tenant_id, device_id, task['wecom_account_id'])
+    reply_slots = 1
+    if (group in _pilot_groups() and lock_active_device(cursor, tenant_id, device_id)
+            and parallel_monitor_in_tx(cursor, tenant_id, device_id) is not None):
+        reply_slots = 2
+    return not (proxy_tasks.device_group_busy_in_tx(cursor, task, include_pending_opening=True,
+                                                  reply_slots=reply_slots)
+                or group_has_turn_in_tx(cursor, group, include_queued=True))
+
+
 def _occupy_batch(batch):
     """pending→running（组内占用原子取得；核对失效返回 False，批次保持 pending）。
 
@@ -386,7 +438,6 @@ def _occupy_batch(batch):
     启动，P4 语义）。先锁任务，再用持久组身份取得组锁，最后锁目标与批次。
     """
     from src.db.database import get_db_connection
-    from .scheduled_sends import group_has_turn_in_tx
 
     try:
         with get_db_connection() as conn:
@@ -403,15 +454,16 @@ def _occupy_batch(batch):
                 conn.rollback()
                 return False
             proxy_tasks.lock_device_group_in_tx(cursor, task)
-            group = (task['tenant_id'], str(task['device_id']), task['wecom_account_id'])
-            if (proxy_tasks.device_group_busy_in_tx(cursor, task, include_pending_opening=True)
-                    or group_has_turn_in_tx(cursor, group, include_queued=True)):
+            if not _reply_slot_available_in_tx(cursor, task):
                 conn.rollback()
                 return False
             cursor.execute(
-                '''SELECT status FROM bs_wecom_proxy_task_sessions
-                   WHERE tenant_id=%s AND task_id=%s AND session=%s FOR UPDATE''',
-                (batch['tenant_id'], batch['task_id'], batch['session']))
+                '''SELECT s.status FROM bs_wecom_proxy_task_sessions s
+                   JOIN bs_wecom_proxy_batches b
+                     ON b.tenant_id=s.tenant_id AND b.task_id=s.task_id AND b.session=s.session
+                  WHERE s.tenant_id=%s AND s.task_id=%s AND s.session=%s
+                    AND b.id=%s AND b.status=%s FOR UPDATE OF s,b''',
+                (batch['tenant_id'], batch['task_id'], batch['session'], batch['id'], proxy_tasks.BATCH_PENDING))
             target = cursor.fetchone()
             if target is None or target['status'] != proxy_tasks.TARGET_ACTIVE:
                 conn.rollback()
@@ -639,6 +691,7 @@ def _check_submission_recovery(batch, agent_allowed):
         if task['status'] != proxy_tasks.TASK_RUNNING or task['stop_requested']:
             return
         proxy_tasks._lock_start(cursor, tenant_id, task['wecom_account_id'])
+        proxy_tasks.lock_device_group_in_tx(cursor, task)
         cursor.execute(
             f"""SELECT b.*, s.monitor_scan FROM bs_wecom_proxy_task_sessions s
                   JOIN bs_wecom_proxy_batches b ON b.task_id=s.task_id AND b.tenant_id=s.tenant_id
@@ -680,6 +733,8 @@ def _check_submission_recovery(batch, agent_allowed):
             # accepted Runners return to the normal running/settlement path.
             status = (proxy_tasks.BATCH_RUNNING if accepted and not _runner_waiting_to_resume(accepted)
                       else proxy_tasks.BATCH_PENDING)
+            if status == proxy_tasks.BATCH_RUNNING and not _reply_slot_available_in_tx(cursor, task):
+                return
             cursor.execute(
                 """UPDATE bs_wecom_proxy_batches SET status=%s,cli_error=NULL,finished_at=NULL,
                        runner_id=%s,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=%s AND id=%s""",
@@ -901,21 +956,29 @@ async def _resolve_submit_text(batch, device=None):
 
     - submit_text 非空（孤儿重提/同键重试）：直接原样使用，不重读近期往来、
       不重渲染——"服务端重启从持久事实继续"（设计 §9.3）；
-    - 为空（首次派发，device 可用）：取近期往来（best-effort）渲染并先持久化
-      （独立事务，在 HTTP 提交之前）；
-    - 为空且无 device（首次提交前崩溃的缺陷窗口重建）：现场渲染不带前文并
-      持久化，使后续重提收敛稳定。
+    - 为空：优先用监控冻结的前文，有设备时可用原受信读取补足。渲染后先
+      持久化，使后续重提保持同一输入。
     """
     submit_text = batch.get('submit_text')
     if submit_text:
         return submit_text
+    snapshot = batch.get('input_snapshot') or {}
+    prefix = snapshot.get('recent_context')
+    before_msg_id = _batch_min_msg_id(batch)
+    render_batch = batch
     recent = []
-    if device is not None:
-        before_msg_id = _batch_min_msg_id(batch)
-        if before_msg_id is not None:
-            recent = await _fetch_recent_context(batch['tenant_id'], batch['user_id'],
-                                                 device, batch['session'], before_msg_id)
-    submit_text = render_batch_text(batch, recent)
+    if (before_msg_id is not None and isinstance(prefix, dict) and prefix.get('complete') is True
+            and type(prefix.get('before_msg_id')) is int and prefix['before_msg_id'] <= before_msg_id):
+        timeline = snapshot['timeline']
+        preceding = {message['msg_id']: message for message in (*prefix['messages'], *timeline)
+                     if message['msg_id'] < before_msg_id}
+        recent = [preceding[msg_id] for msg_id in sorted(preceding)[-50:]]
+        render_batch = {**batch, 'input_snapshot': {**snapshot,
+            'timeline': [message for message in timeline if message['msg_id'] >= before_msg_id]}}
+    elif device is not None and before_msg_id is not None:
+        recent = await _fetch_recent_context(batch['tenant_id'], batch['user_id'],
+                                             device, batch['session'], before_msg_id)
+    submit_text = render_batch_text(render_batch, recent)
     await asyncio.to_thread(_persist_submit_text, batch['tenant_id'], batch['id'],
                             submit_text)
     batch['input_snapshot'] = {**(batch.get('input_snapshot') or {}), 'reply_policy': 'ai_decides'}

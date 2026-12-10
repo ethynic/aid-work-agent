@@ -522,6 +522,10 @@ boss_conversation:
   enabled: false
   tenant_allowlist: []
 
+# 企微自动聊天双槽试点。仅匹配 {tenant_id, device_id, account} 的受信设备。
+wecom_proxy:
+  dual_slot_groups: []
+
 # Independent AgentRunner service. Enable only when its API and worker are configured.
 # 服务间凭据统一为 .env 明文 AGENT_RUNNER_WEB_SERVICE_TOKEN（主 API 与 runner-api
 # 共用同一 .env 注入，恒等比较即验证）；config.yaml 不存 token_hash，4 套环境 .env 各自独立。

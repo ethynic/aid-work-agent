@@ -680,8 +680,8 @@ async function handleSave() {
       ...llmFields,
     })
     emit('changed')
+    // 保存成功后停留在详情页，不关闭弹框（用户可能继续调整其他配置）
     showNotice(t('saasMisc.customize.effective'))
-    visible.value = false
   } catch (e: any) {
     errorMsg.value = e.message || t('saasMisc.customize.saveFailed')
   } finally {

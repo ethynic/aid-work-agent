@@ -155,7 +155,7 @@ class SubagentRegistry:
         existing_cfg = self._configs.get(agent_id)
         if existing_cfg is not None and not getattr(existing_cfg, "from_db", False):
             self._overridden_builtins[agent_id] = existing_cfg
-            logger.info(
+            logger.debug(
                 f"DB 定义覆盖内置条目: {agent_id} ({existing_cfg.name} -> {config.name})"
             )
         self._configs[agent_id] = config
@@ -451,21 +451,21 @@ class SubagentRegistry:
             self.upsert_db_config(config)
             effective_agent_ids.add(agent_id)
             loaded += 1
-            logger.info(f"从 DB 加载子智能体: {config.name} (agent_id={agent_id})")
+            logger.debug(f"从 DB 加载子智能体: {config.name} (agent_id={agent_id})")
 
         removed = 0
         # 对账：移除本轮未生效的自定义定义（DB 中已删除、改名或缺失 system_prompt 的旧条目）
         for key in list(self._configs.keys()):
             cfg = self._configs[key]
             if getattr(cfg, "from_db", False) and cfg.dir_name not in effective_agent_ids:
-                logger.info(f"移除未生效的自定义子智能体: {key} (agent_id={cfg.dir_name})")
+                logger.debug(f"移除未生效的自定义子智能体: {key} (agent_id={cfg.dir_name})")
                 del self._configs[key]
                 removed += 1
 
         if loaded > 0 or removed > 0 or restored > 0:
             self._build_indices()
 
-        logger.info(f"SubagentRegistry.load_from_db() 加载了 {loaded} 个子智能体")
+        logger.debug(f"SubagentRegistry.load_from_db() 加载了 {loaded} 个子智能体")
         return loaded
     
     def __len__(self) -> int:

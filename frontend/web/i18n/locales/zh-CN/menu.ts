@@ -26,8 +26,6 @@ export default {
     empty: '暂无会话记录',
     done: '已完成',
     moreActions: '更多操作',
-    expandMore: '展开更多（{count}）',
-    collapseList: '收起',
     allSessions: '全部历史会话',
     renameTitle: '重命名会话',
     renamePlaceholder: '输入会话标题',

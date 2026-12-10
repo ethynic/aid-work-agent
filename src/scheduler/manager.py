@@ -240,6 +240,22 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册渠道去重清理任务失败: {e}")
 
+        # ===== DB 大字段治理（同步，cron 03:40）— 终态 runner checkpoint /
+        # 终态工具回执 result_json 瘦身（2026-12-10 243 磁盘审计，
+        # 见 src/services/db_payload_cleanup.py 模块注释）=====
+        try:
+            self._scheduler.add_job(
+                self._run_db_payload_cleanup,
+                CronTrigger(hour=3, minute=40, timezone="Asia/Shanghai"),
+                id="job_system_db_payload_cleanup",
+                name="DB Payload Cleanup",
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info("后端日志：已注册 DB 大字段治理任务 (cron=03:40)")
+        except Exception as e:
+            logger.error(f"后端日志：注册 DB 大字段治理任务失败: {e}")
+
         # ===== AI 获客邮件打开记录合并（每 10 分钟）=====
         # 像素打点直写 bs_ai_lead_gen_opens，本任务按 message_id 聚合合并回
         # emails.open_count/opens_at（替代技能侧 fetch_opens.py 手动 HTTP 回拉）
@@ -776,6 +792,29 @@ class ScheduledTaskManager:
             )
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：Channel dedup cleanup error: {e}")
+
+    # ===== DB 大字段治理回调（同步，cron 03:40）=====
+    def _run_db_payload_cleanup(self):
+        """终态 runner checkpoint / 终态工具回执 result_json 瘦身（APScheduler 回调）。
+
+        实现见 src/services/db_payload_cleanup.py；保留 psycopg2.OperationalError 降级
+        （与 dedup_cleanup 同模式，DB 抖动时下一周期重试）。
+        """
+        try:
+            import psycopg2
+            from src.services.db_payload_cleanup import run_once
+            result = run_once()
+            if result.get("checkpoints") or result.get("result_json"):
+                logger.info(
+                    f"后端日志：DB payload cleanup cleaned "
+                    f"checkpoints={result.get('checkpoints')} result_json={result.get('result_json')}"
+                )
+        except psycopg2.OperationalError as e:
+            logger.warning(
+                f"后端日志：DB payload cleanup error (DB connection issue, will retry next cycle): {e}"
+            )
+        except Exception as e:
+            logger.opt(exception=True).error(f"后端日志：DB payload cleanup error: {e}")
 
     # ===== AI 获客邮件打开记录合并回调（同步，每 10 分钟）=====
     def _run_lead_opens_sync(self):
@@ -1524,22 +1563,24 @@ class ScheduledTaskManager:
         with self._wecom_monitor_active_lock:
             self._wecom_monitor_active.add(group_key)
         loop = None
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            from src.wecom_conversation.proxy_monitor import run_tick
-            if loop.run_until_complete(run_tick(group_key)):
-                self._wake_wecom_proxy_job('dispatch', group_key)
-        except Exception as e:
-            logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
-        finally:
+        # 后台线程无 HTTP 上下文，显式挂租户归属供日志展示（日志降噪规范 2026-12-10）
+        with logger.contextualize(tenant=group_key[0]):
             try:
-                if loop is not None:
-                    loop.close()
-            except Exception:
-                pass
-            with self._wecom_monitor_active_lock:
-                self._wecom_monitor_active.discard(group_key)
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                from src.wecom_conversation.proxy_monitor import run_tick
+                if loop.run_until_complete(run_tick(group_key)):
+                    self._wake_wecom_proxy_job('dispatch', group_key)
+            except Exception as e:
+                logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
+            finally:
+                try:
+                    if loop is not None:
+                        loop.close()
+                except Exception:
+                    pass
+                with self._wecom_monitor_active_lock:
+                    self._wecom_monitor_active.discard(group_key)
 
     def _wake_wecom_proxy_monitor(self, group_key):
         # APScheduler 会推进被单实例限制跳过的轮询，忙时保留原到期时间。
@@ -1569,18 +1610,20 @@ class ScheduledTaskManager:
         代理任务契约 §5/§6（P6）：核定终态 Runner、释放等待、恢复驱动与派发；
         与监控循环同进程（Q1 单持有者），组级锁互斥见两模块 docstring。
         """
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            from src.wecom_conversation.proxy_dispatcher import run_tick
-            loop.run_until_complete(run_tick(group_key))
-        except Exception as e:
-            logger.opt(exception=True).error(f"后端日志：企微代理派发轮询异常: {e}")
-        finally:
+        # 后台线程无 HTTP 上下文，显式挂租户归属供日志展示（日志降噪规范 2026-12-10）
+        with logger.contextualize(tenant=group_key[0]):
+            loop = asyncio.new_event_loop()
             try:
-                loop.close()
-            except Exception:
-                pass
+                asyncio.set_event_loop(loop)
+                from src.wecom_conversation.proxy_dispatcher import run_tick
+                loop.run_until_complete(run_tick(group_key))
+            except Exception as e:
+                logger.opt(exception=True).error(f"后端日志：企微代理派发轮询异常: {e}")
+            finally:
+                try:
+                    loop.close()
+                except Exception:
+                    pass
 
     async def _video_gen_poll_tick(self):
         """视频生成轮询单次 tick。"""
