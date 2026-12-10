@@ -13,6 +13,7 @@ import shutil
 import time
 import uuid
 import re
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -29,7 +30,11 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as _SATimeoutError
 
 from src.services.data_analysis.database_source import get_connector_config, resolve_database_table_name
-from src.services.data_analysis.db_connector import DatabaseConnector
+from src.services.data_analysis.db_connector import (
+    LOCK_WAIT_SECONDS,
+    DatabaseConnector,
+    big_table_slot,
+)
 
 
 def _safe_state_stem(name: str) -> str:
@@ -197,6 +202,8 @@ class DataAnalyzer:
         self._tables: Dict[str, str] = {}
         self._table_meta: Dict[str, Dict] = {}
         self._table_rows: Dict[str, int] = {}
+        # 变量行数（大表操作识别用，设计 §5.6）：_store/store_dataframe 落盘时记录
+        self._var_rows: Dict[str, int] = {}
         # 任意文件路径 source 逃生开关：生产 analyze_data 路径必须为 False——
         # _resolve_source 的文件路径分支是未经注册表回查的读取面，LLM 可用任意
         # 路径绕过数据表名单。低层测试/内部离线计算可显式开启保持旧行为；
@@ -229,7 +236,10 @@ class DataAnalyzer:
             df = await asyncio.to_thread(self._load_excel, source)
         elif source_type == "database":
             try:
-                df, truncated = await self._load_database(source)
+                result = await self._load_database(source)
+                df = result.frame
+                truncated = result.truncated
+                fallback_reason = result.fallback_reason
             except DatabaseTableLoadError as e:
                 if not e.table_name:
                     e.table_name = metadata.get("table_name") or table_id
@@ -281,8 +291,10 @@ class DataAnalyzer:
         if column_quality:
             metadata["column_quality"] = column_quality
         if truncated:
+            # 大表退回取样必带退回原因（§5.1/§5.6）：说明文案按 reason 区分开头句
             metadata["data_scope"] = {"table_id": table_id, "table_name": metadata.get("table_name") or table_id,
-                                      "loaded_rows": row_count, "truncated": True}
+                                      "loaded_rows": row_count, "truncated": True,
+                                      "reason": fallback_reason}
         self._table_meta[table_id] = metadata
         logger.info(f"[DataAnalyzer] 加载表 {table_id}: {row_count} 行, {column_count} 列")
         return table_id
@@ -290,6 +302,30 @@ class DataAnalyzer:
     def table_rows(self, table_id: str) -> int:
         """已加载表的行数（写盘时记录，不重读数据文件）。"""
         return self._table_rows.get(table_id, 0)
+
+    def source_rows(self, source_ref: str) -> int:
+        """数据源引用的行数（大表操作识别用，设计 §5.6）。
+
+        原始表写盘时记录（_table_rows），变量在 _store/store_dataframe 落盘时
+        记录（_var_rows）；未知引用返回 0（视为小表，不触发门禁）。
+        """
+        if source_ref in self._table_rows:
+            return self._table_rows[source_ref]
+        return self._var_rows.get(source_ref, 0)
+
+    @contextmanager
+    def big_table_guard(self, refs, timeout: int = None):
+        """大表操作互斥（设计 §5.6）：引用的任一数据源超过 1 万行时持有进程内大表锁。
+
+        等锁必须发生在工作线程内（调用方经 asyncio.to_thread 进入），且只包住
+        分析方法本身，后续落盘/导出不在锁内；小表操作直接放行不加锁。
+        """
+        limit = DatabaseConnector.ANALYSIS_ROW_LIMIT
+        if not any(self.source_rows(str(ref)) > limit for ref in refs):
+            yield
+            return
+        with big_table_slot(timeout=LOCK_WAIT_SECONDS if timeout is None else timeout):
+            yield
 
     # ==================== 状态介导（§5.1 去内存驻留） ====================
 
@@ -328,18 +364,65 @@ class DataAnalyzer:
         return path
 
     @staticmethod
-    def _read_state(path: str) -> "pd.DataFrame":
+    def _read_state(path: str, columns: Optional[List[str]] = None) -> "pd.DataFrame":
+        """读状态文件（按列投影，设计 §5.4）；读取列保持状态文件原顺序。
+
+        列子集读取的每列 dtype 与整表读取后再选列完全一致（parquet 按列存取，
+        CSV 逐列推断），读取列不存在时由调用方先按 _source_columns 取交集。
+        """
         if path.endswith(".parquet"):
-            return pd.read_parquet(path)
+            return pd.read_parquet(path, columns=columns)
         # utf-8-sig 与 _write_state 写入侧对称：剥离 BOM，否则首列名残留
         # ﻿ 前缀，后续按列名 merge/aggregate 报 KeyError 或静默丢列
-        return pd.read_csv(path, encoding="utf-8-sig")
+        return pd.read_csv(path, encoding="utf-8-sig", usecols=columns)
+
+    def _source_columns(self, source_ref: str) -> Optional[List[str]]:
+        """状态文件全部列名（按文件原顺序，设计 §5.4）：parquet 读 schema，
+        CSV 只读表头；引用不存在返回 None。
+
+        供错误文案的「可用列」与列投影交集计算使用，不读取数据体。
+        """
+        path = self._variables.get(source_ref) or self._tables.get(source_ref)
+        if path is None:
+            return None
+        if path.endswith(".parquet"):
+            import pyarrow.parquet as pq
+            return list(pq.read_schema(path).names)
+        with open(path, "r", encoding="utf-8-sig") as f:
+            header = f.readline()
+        import csv as _csv
+        return next(_csv.reader([header]))
+
+    def _clip_columns(self, source_ref: str,
+                      columns: Optional[List[str]]) -> Optional[List[str]]:
+        """列投影与状态文件列取交集，按文件原顺序返回；None 表示读全部列。"""
+        if columns is None:
+            return None
+        available = self._source_columns(source_ref)
+        if available is None:
+            return columns
+        wanted = set(columns)
+        return [c for c in available if c in wanted]
+
+    def _read_columns_or_all(self, source_ref: str,
+                             columns: Optional[List[str]]) -> Optional[List[str]]:
+        """to_table 口径的列投影参数（设计 §5.4）：指定的列全部不存在时返回 None
+        （读全部列，旧语义 valid_cols 为空不选列）；部分不存在静默丢弃。"""
+        if not columns:
+            return None
+        available = self._source_columns(source_ref)
+        if available is None:
+            return columns
+        wanted = set(columns)
+        clipped = [c for c in available if c in wanted]
+        return clipped or None
 
     def store_dataframe(self, var_name: str, df: "pd.DataFrame") -> str:
         """仅写工作状态（不写最终产物 CSV）：load_output 复用产物装入分析环境用——
         产物 CSV 已在 temp 登记在册，无需重复落最终产物（§5.5 目录双轨）。"""
         path = self._write_state(df, f"var_{_safe_state_stem(var_name)}")
         self._variables[var_name] = path
+        self._var_rows[var_name] = len(df)
         return path
 
     def _load_excel(self, source: dict) -> Optional[pd.DataFrame]:
@@ -396,6 +479,9 @@ class DataAnalyzer:
             table_name = resolve_database_table_name(source, config)
             if not table_name:
                 raise ValueError("旧数据表缺少可确认的物理表名，请从数据库连接器重新选择原表导入")
+            # 连接器锁按连接器 ID 建键（设计 §5.6），配置里补上 ID 供锁键使用
+            config = dict(config)
+            config["connector_id"] = str(connector_id)
             return DatabaseConnector().load_table(config, table_name)
 
         try:
@@ -415,12 +501,17 @@ class DataAnalyzer:
 
     # ==================== 变量管理 ====================
 
-    def _resolve_source(self, source_ref: str) -> Optional[pd.DataFrame]:
+    def _resolve_source(self, source_ref: str,
+                        columns: Optional[List[str]] = None) -> Optional[pd.DataFrame]:
         """
         解析数据源引用，支持三种方式（按优先级）：
         1. 中间变量名（_variables，状态文件介导）
         2. 原始表 table_id（_tables，状态文件介导）
         3. 文件路径（仅 allow_arbitrary_path_source=True 时可用）
+
+        columns 指定时按列投影读取（设计 §5.4 按列读取）：读取列取与状态文件
+        列的交集、保持文件原顺序；错误文案的「可用列」一律用 _source_columns
+        列数据源全部列。未指定时读全部列，行为与旧版一致。
 
         2026-11-13 重工具服务化 §5.1：状态不再驻留内存——变量/表均落
         parquet（降级 CSV）状态文件，本方法按需读入当前一张表；每次操作
@@ -434,11 +525,13 @@ class DataAnalyzer:
 
         # 优先级 1: 中间变量（状态文件）
         if source_ref in self._variables:
-            return self._read_state(self._variables[source_ref])
+            return self._read_state(self._variables[source_ref],
+                                    self._clip_columns(source_ref, columns))
 
         # 优先级 2: 原始表（状态文件）
         if source_ref in self._tables:
-            return self._read_state(self._tables[source_ref])
+            return self._read_state(self._tables[source_ref],
+                                    self._clip_columns(source_ref, columns))
 
         # 优先级 3: 文件路径（逃生分支，生产路径禁用）
         if self.allow_arbitrary_path_source and os.path.exists(source_ref):
@@ -463,6 +556,7 @@ class DataAnalyzer:
         - 最终产物 CSV 维持 temp 现状（load_output 校验与 7 天清理口径不动）；
         - 禁止把两类产物混到同一目录（清理归属歧义）。"""
         self._variables[var_name] = self._write_state(df, f"var_{_safe_state_stem(var_name)}")
+        self._var_rows[var_name] = len(df)  # 大表操作识别（设计 §5.6）
 
         os.makedirs(self.data_output_dir, exist_ok=True)
         file_path = os.path.join(self.data_output_dir, f"analysis_output_{uuid.uuid4().hex}.csv")
@@ -609,14 +703,23 @@ class DataAnalyzer:
         Returns:
             过滤后的 DataFrame
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：指定输出列时读「输出列 + 过滤列 + 排序列」；
+        # 未指定输出列读全部列（结果要包含全部列，行为与旧版一致）
+        if columns:
+            wanted = [c for c in columns if c]
+            wanted += [f.get("column") for f in (filters or []) if f.get("column")]
+            if sort_by:
+                wanted.append(sort_by)
+            df = self._resolve_source(source, columns=wanted)
+        else:
+            df = self._resolve_source(source)
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 
-        # 过滤
+        # 过滤（报错顺序与旧版一致：过滤错误先于输出列校验）
         df = self._apply_filters(df, filters or [])
 
-        # 列选择
+        # 列选择（输出列全不存在报错；不存在的列静默丢弃）
         if columns:
             valid_cols = [c for c in columns if c in df.columns]
             if not valid_cols:
@@ -656,20 +759,28 @@ class DataAnalyzer:
             sort_order: "asc" | "desc"
             limit: 返回行数上限
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：分组列、聚合列、sort_by；sort_by 作用于聚合结果
+        # 的列（分组列或别名），投影它不改变结果
+        agg_columns = [agg.get("column", "") for agg in aggregations]
+        wanted = [c for c in [*group_by, *agg_columns, sort_by or ""] if c]
+        df = self._resolve_source(source, columns=wanted or None)
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
+        # 错误文案的「可用列」是数据源全部列，不是投影后的列（设计 §5.4）
+        available_columns = self._source_columns(source)
+        if available_columns is None:
+            available_columns = list(df.columns)
 
         # 空 group_by 校验：pandas 会抛出 "No group keys passed!"，对 LLM 不友好
         if not group_by:
             raise ValueError(
-                f"group_by 不能为空，必须提供至少一个分组字段。可用列: {list(df.columns)}"
+                f"group_by 不能为空，必须提供至少一个分组字段。可用列: {available_columns}"
             )
 
         # 校验 group_by 列，错误信息附带可用列名供 LLM 修正
         for col in group_by:
             if col not in df.columns:
-                raise ValueError(f"分组列不存在: {col}。可用列: {list(df.columns)}")
+                raise ValueError(f"分组列不存在: {col}。可用列: {available_columns}")
 
         # 构建聚合映射和别名
         agg_dict: Dict[str, list] = {}
@@ -681,7 +792,7 @@ class DataAnalyzer:
             alias = agg.get("alias", f"{col}_{func}")
 
             if col not in df.columns:
-                raise ValueError(f"聚合列不存在: {col}。可用列: {list(df.columns)}")
+                raise ValueError(f"聚合列不存在: {col}。可用列: {available_columns}")
             if func not in AGG_FUNC_WHITELIST:
                 raise ValueError(f"不支持的聚合函数: {func}，支持: {', '.join(sorted(AGG_FUNC_WHITELIST))}")
 
@@ -810,7 +921,8 @@ class DataAnalyzer:
             values: 值列
             agg_func: 聚合函数
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：index、columns、values
+        df = self._resolve_source(source, columns=[index, columns, values])
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 
@@ -877,7 +989,9 @@ class DataAnalyzer:
             top_n: 返回前 N 个
             baseline_column: 可选基准列（用于计算比率）
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：对比列、数值列、baseline_column（存在才用）
+        wanted = [compare_column, value_column] + ([baseline_column] if baseline_column else [])
+        df = self._resolve_source(source, columns=[c for c in wanted if c])
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 
@@ -929,7 +1043,9 @@ class DataAnalyzer:
             agg_func: 聚合函数
             group_by: 可选分组列
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：日期列、数值列、group_by
+        wanted = [date_column, value_column] + ([group_by] if group_by else [])
+        df = self._resolve_source(source, columns=[c for c in wanted if c])
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 
@@ -994,7 +1110,9 @@ class DataAnalyzer:
             sort_by: 排序列名，不传则默认按聚合值降序（有 value_column 时）或按路径升序
             sort_order: 排序方向 "asc" 或 "desc"，默认 "desc"
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：路径列、value_column（存在才用）、sort_by
+        wanted = [path_column, value_column, sort_by]
+        df = self._resolve_source(source, columns=[c for c in wanted if c])
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 
@@ -1072,7 +1190,9 @@ class DataAnalyzer:
         Returns:
             {"columns": [...], "rows": [[...], ...], "row_count": int, "total_count": int}
         """
-        df = self._resolve_source(source)
+        # 按列读取（设计 §5.4）：指定的列，未指定读全部；指定的列全部不存在时
+        # 读全部列（旧语义：valid_cols 为空不选列）
+        df = self._resolve_source(source, columns=self._read_columns_or_all(source, columns))
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
 

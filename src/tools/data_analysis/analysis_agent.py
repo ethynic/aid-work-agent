@@ -703,7 +703,11 @@ class AnalysisAgent:
             if asyncio.iscoroutinefunction(method):
                 result = await method(**params)
             else:
-                result = await asyncio.to_thread(method, **params)
+                # 大表操作门禁（设计 §5.6）：等锁在工作线程内发生，不阻塞事件循环；
+                # 锁只包住分析方法本身，后面的落盘/导出不在锁内
+                guard_refs = self._big_table_guard_refs(method_name, params)
+                result = await asyncio.to_thread(
+                    self._run_with_big_table_guard, method, params, guard_refs)
 
             # 数据处理方法 → 持久化 + 摘要（落盘阻塞，放线程）
             if method_name in DATA_PROCESSING_METHODS:
@@ -726,6 +730,21 @@ class AnalysisAgent:
         except Exception as e:
             logger.info(f"AnalysisAgent tool execution failed (可恢复): {method_name} - {e}")
             return {"success": False, "error": str(e)}
+
+    def _big_table_guard_refs(self, method_name: str, params: Dict) -> List[str]:
+        """大表操作门禁的引用集合（设计 §5.6）：_extract_source_refs 口径。
+        load_related 按主表 table_id 判定——该方法不在 ALLOWED_METHODS 白名单
+        （analysis_tools_schema.py），模型调用不到，关联表不计入。
+        """
+        if method_name == "load_related":
+            table_id = str(params.get("table_id") or "")
+            return [table_id] if table_id else []
+        return self._extract_source_refs(method_name, params)
+
+    def _run_with_big_table_guard(self, method, params: Dict, refs: List[str]):
+        """在工作线程里持大表锁执行分析方法（设计 §5.6）。"""
+        with self.analyzer.big_table_guard(refs):
+            return method(**params)
 
     async def _ensure_refs_loaded(self, method_name: str, params: Dict) -> None:
         """延迟库表首次被本步工具引用时物理加载（设计 §5.5，只加载一次）。
@@ -861,7 +880,10 @@ class AnalysisAgent:
         download_path = ""
         try:
             source_name = params.get("source", output_var)
-            source_df = self.analyzer._resolve_source(source_name)
+            # 按列读取（设计 §5.4）：与 to_table 相同的投影口径（指定的列全部
+            # 不存在读全部列）；列不存在时导出失败、不影响预览，与旧行为一致
+            source_df = self.analyzer._resolve_source(
+                source_name, columns=self.analyzer._read_columns_or_all(source_name, columns))
             if source_df is not None:
                 os.makedirs(self.analyzer.chart_output_dir, exist_ok=True)
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1779,7 +1801,19 @@ class AnalysisAgent:
     @staticmethod
     def _describe_data_scopes(scopes: List[Dict]) -> str:
         sources = "、".join(f"「{s['table_name']}」读取的 {s['loaded_rows']:,} 行" for s in scopes)
-        return f"数据库读取达到行数上限，涉及 {sources} 的结果仅覆盖已读取的部分数据，无法据此得到全表统计。"
+        # 退回原因决定开头说明（设计 §5.6/大表取数 E 节）：历史条目无 reason 按
+        # over_limit；同一批数据源退回原因一致，多条时按第一条
+        if scopes:
+            reason = scopes[0].get("reason") or "over_limit"
+        else:
+            reason = "over_limit"
+        openings = {
+            "over_limit": "数据库读取达到行数上限",
+            "timeout": "数据库读取超时",
+            "insufficient_memory": "执行环境可用内存不足",
+        }
+        opening = openings.get(reason, openings["over_limit"])
+        return f"{opening}，涉及 {sources} 的结果仅覆盖已读取的部分数据，无法据此得到全表统计。"
 
     @staticmethod
     def _extract_source_refs(method_name: str, params: Dict) -> List[str]:
@@ -1883,7 +1917,9 @@ class AnalysisAgent:
             if method is None:
                 return {"success": False, "error": "方法不存在: describe"}
 
-            result = self._slim_describe_result(method(**params))
+            # 大表操作门禁（设计 §5.6）：本方法在线程内执行，等锁不阻塞事件循环
+            with self.analyzer.big_table_guard(self._extract_source_refs("describe", params)):
+                result = self._slim_describe_result(method(**params))
 
             # 记录步骤
             step = {

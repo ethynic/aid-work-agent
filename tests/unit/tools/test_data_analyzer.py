@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from unittest.mock import patch
 
+from src.services.data_analysis.db_connector import TableLoadResult
 from src.tools.data_analysis.data_analyzer import (
     AGG_FUNC_WHITELIST,
     CHART_THEMES,
@@ -226,7 +227,8 @@ class TestLoadTable:
         df = pd.DataFrame({"a": [1, 2]})
         with patch("src.db.database.get_db_connection", return_value=_Conn()), \
              patch("src.services.data_analysis.database_source.decrypt_password", return_value="pw"), \
-             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table", return_value=(df, False)):
+             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table",
+                   return_value=TableLoadResult(frame=df)):
             table_id = await analyzer.load_table({
                 "table_id": "db1",
                 "source": {
@@ -292,12 +294,13 @@ class TestLoadTableDatetimePreservation:
     @pytest.mark.asyncio
     async def test_load_database_preserves_datetime_column(self, analyzer, monkeypatch):
         """模拟 pd.read_sql 结果：datetime64 列含 NaT，读回仍非空且为 datetime"""
+        from src.services.data_analysis.db_connector import TableLoadResult
 
         async def fake_load_database(source):
-            return pd.DataFrame({
+            return TableLoadResult(frame=pd.DataFrame({
                 "订单号": ["A", "B", "C"],
                 "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
-            }), False
+            }))
 
         monkeypatch.setattr(analyzer, "_load_database", fake_load_database)
         tid = await analyzer.load_table({
@@ -1738,7 +1741,7 @@ class TestLoadTableOffEventLoop:
         df = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
         monkeypatch.setattr(
             "src.services.data_analysis.db_connector.DatabaseConnector.load_table",
-            lambda self, config, table_name: (df, False),
+            lambda self, config, table_name, **kwargs: TableLoadResult(frame=df),
         )
         idents = {}
 
@@ -1851,7 +1854,7 @@ class TestDatabaseLoadFailureClassification:
     def _patch_connector(self, monkeypatch, raiser):
         monkeypatch.setattr(
             "src.services.data_analysis.db_connector.DatabaseConnector.load_table",
-            lambda self, config, table_name: raiser(),
+            lambda self, config, table_name, **kwargs: raiser(),
         )
 
     @pytest.mark.asyncio

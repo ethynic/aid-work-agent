@@ -33,6 +33,9 @@ from src.tools.data_analysis.data_analyzer import DataAnalyzer
 
 pytestmark = pytest.mark.integration
 TABLES = ("regional_orders", "Regional Orders", "limit_exact", "limit_over")
+# Phase 3 大表取数样例（设计 §5.1）：pk_uuid/pk_numeric 为 PostgreSQL 专属
+# （uuid 主键；NUMERIC 主键精度不可靠须走单条路径）
+PHASE3_TABLES = ("pk_big", "pk_varchar", "pk_uuid", "pk_numeric")
 
 
 def _query(statement, values=()):
@@ -74,6 +77,48 @@ def source_config(request):
             _query(sql.SQL("CREATE TABLE {} AS SELECT n FROM generate_series(1, %s) s(n)").format(
                 sql.Identifier(name.string, table_name),
             ), (count,))
+        # Phase 3 大表取数样例：单列主键有间隔、多列、NULL 集中在头 1.2 万行
+        # （第一读取块全为 NULL，检验分块读取后的类型归一）
+        enum_type = sql.Identifier(name.string, "status_enum")
+        _query(sql.SQL("CREATE TYPE {} AS ENUM ('new', 'paid')").format(enum_type))
+        _query(sql.SQL(
+            "CREATE TABLE {} ("
+            " id BIGINT PRIMARY KEY, int_col INTEGER, bigint_col BIGINT,"
+            " float_col DOUBLE PRECISION, decimal_col NUMERIC(12,2),"
+            " char_col CHAR(8), varchar_col VARCHAR(64), date_col DATE,"
+            " ts_col TIMESTAMP, tstz_col TIMESTAMPTZ, bool_col BOOLEAN,"
+            " binary_col BYTEA, json_col JSONB, uuid_col UUID, enum_col {})"
+        ).format(sql.Identifier(name.string, "pk_big"), enum_type))
+        _query(sql.SQL(
+            "INSERT INTO {} SELECT g * 3,"
+            " CASE WHEN g <= 12000 THEN NULL ELSE g END,"
+            " g::bigint * 1000000, g / 7.0, ROUND((g / 3.0)::numeric, 2),"
+            " LEFT('c' || g, 8), '名称-' || g,"
+            " DATE '2024-01-01' + g,"
+            " TIMESTAMP '2024-01-01 00:00:00' + g * INTERVAL '1 minute',"
+            " TIMESTAMPTZ '2024-01-01 00:00:00+00' + g * INTERVAL '1 minute',"
+            " g %% 2 = 1, decode(md5(g::text), 'hex'), json_build_object('n', g),"
+            " md5(g::text)::uuid,"
+            " (CASE WHEN g %% 2 = 0 THEN 'new' ELSE 'paid' END)::{}.status_enum"
+            " FROM generate_series(1, 25001) s(g)"
+        ).format(sql.Identifier(name.string, "pk_big"), sql.Identifier(name.string)))
+        _query(sql.SQL("CREATE TABLE {} (id VARCHAR(32) PRIMARY KEY, val INTEGER)").format(
+            sql.Identifier(name.string, "pk_varchar")))
+        _query(sql.SQL(
+            "INSERT INTO {} SELECT 'k' || g, g FROM generate_series(1, 12001) s(g)"
+        ).format(sql.Identifier(name.string, "pk_varchar")))
+        _query(sql.SQL("CREATE TABLE {} (id UUID PRIMARY KEY, val INTEGER)").format(
+            sql.Identifier(name.string, "pk_uuid")))
+        _query(sql.SQL(
+            "INSERT INTO {} SELECT md5(g::text)::uuid, g FROM generate_series(1, 12001) s(g)"
+        ).format(sql.Identifier(name.string, "pk_uuid")))
+        # NUMERIC 主键：值超过 2^53，验证按无主键路径读取且与整表读取一致（R10）
+        _query(sql.SQL("CREATE TABLE {} (id NUMERIC(20,0) PRIMARY KEY, val INTEGER)").format(
+            sql.Identifier(name.string, "pk_numeric")))
+        _query(sql.SQL(
+            "INSERT INTO {} SELECT 9300000000000000000 + g * 7, g"
+            " FROM generate_series(1, 12001) s(g)"
+        ).format(sql.Identifier(name.string, "pk_numeric")))
         _query(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(name, name))
         _query(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(name, name))
         yield {"db_type": "postgresql", "host": target.host, "port": target.port,
@@ -147,7 +192,12 @@ async def test_connector_portal_to_authorized_runtime(source_config, portal, tmp
     assert _success(client.post(base + "/test", headers=auth))["version"]
     assert client.post(base + "/test", headers=other_auth).status_code == 404
     tables = _success(client.get(base + "/tables", headers=auth))["tables"]
-    assert {t["table_name"] for t in tables} == set(TABLES)
+    expected_tables = set(TABLES) | set(PHASE3_TABLES)
+    if source_config["db_type"] == "mysql":
+        # uuid/numeric 主键为 PostgreSQL 专属样例
+        expected_tables.discard("pk_uuid")
+        expected_tables.discard("pk_numeric")
+    assert {t["table_name"] for t in tables} == expected_tables
     assert client.post(base + "/import", headers=auth, json={"table_names": []}).status_code == 400
     assert client.post(base + "/import", headers=auth, json={"tables": ["not selected"]}).status_code == 400
 
@@ -185,6 +235,10 @@ async def test_connector_portal_to_authorized_runtime(source_config, portal, tmp
     assert rebound_row["source"] == schemas[0]["source"]
 
     analyzer = DataAnalyzer(tenant_id=tenant, workspace_dir=str(tmp_path))
+    # Phase 3 后 limit_over（10001 行 × 1 列）在无主键取数上限内会被完整读取；
+    # 压小无主键上限维持本测「超 1 万行退回取样」场景（设计 §5.1 超限退回）
+    from src.services.data_analysis import db_connector as _dc
+    monkeypatch.setattr(_dc, "NO_PK_CELL_LIMIT", 10_000)
     # A stored scope is evaluated when looking up the registered document.
     _query("UPDATE documents SET metadata = jsonb_set(metadata::jsonb, '{allowed_agent_ids}', %s::jsonb)::text WHERE id = %s",
            (json.dumps(["main"]), docs[1]))
@@ -331,9 +385,9 @@ async def test_auto_select_registers_db_tables_and_loads_on_first_use(
     real_load = DatabaseConnector.load_table
     db_calls = []
 
-    def spy(self, config, table_name):
+    def spy(self, config, table_name, **kwargs):
         db_calls.append(table_name)
-        return real_load(self, config, table_name)
+        return real_load(self, config, table_name, **kwargs)
 
     monkeypatch.setattr(DatabaseConnector, "load_table", spy)
 
@@ -426,3 +480,185 @@ async def test_unreachable_connector_fails_whole_analysis_with_fixed_message(
     assert "data_scopes" not in result
     assert "data_scope_note" not in result
     assert gateway.chat_with_tools.await_count == 1  # 失败后不再调用模型
+
+
+# ============================================================
+# Phase 3（数据分析大表）：§5.1 取数路由与分批 / §5.6 退回取样与说明（真实 PG + MySQL）
+# ============================================================
+
+
+def _read_full(connector, config, table_name, order_by="id"):
+    """pd.read_sql 整表读取（对照基准）。"""
+    engine = connector._create_engine(config)
+    try:
+        with engine.connect() as conn:
+            quoted = conn.dialect.identifier_preparer.quote_identifier(table_name)
+            statement = f"SELECT * FROM {quoted}"
+            if order_by:
+                statement += f" ORDER BY {order_by}"
+            return pd.read_sql(text(statement), conn)
+    finally:
+        engine.dispose()
+
+
+def _assert_same_rows(frame, expected, skip_columns=()):
+    """逐列比较 dtype 与取值；二进制列按字节比较（memoryview 不支持值相等）。"""
+    assert list(frame.columns) == list(expected.columns)
+    for col in frame.columns:
+        assert frame[col].dtype == expected[col].dtype, col
+    left = frame.drop(columns=list(skip_columns)).reset_index(drop=True)
+    right = expected.drop(columns=list(skip_columns)).reset_index(drop=True)
+    pd.testing.assert_frame_equal(left, right, check_exact=False)
+    for col in skip_columns:
+        assert [bytes(v) for v in frame[col]] == [bytes(v) for v in expected[col]], col
+
+
+def _counting_connector(monkeypatch, config):
+    """给 load_table 内建引擎挂 before_cursor_execute 语句计数。"""
+    connector = DatabaseConnector()
+    statements = []
+    engine = connector._create_engine(config)
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    from sqlalchemy import event
+    event.listen(engine, "before_cursor_execute", record)
+    monkeypatch.setattr(
+        DatabaseConnector, "_create_engine", lambda self, cfg: engine)
+    return connector, statements, engine
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+def test_pk_batches_full_read_matches_order_by(source_config, monkeypatch):
+    """有单列主键：小批参数触发多批键集分批，结果与单条 ORDER BY 逐行一致
+    （覆盖整数/bigint/浮点/decimal/定长变长字符串/date/timestamp/带时区
+    timestamp/布尔/二进制/JSON 的 dtype 与取值；NULL 集中在头 1.2 万行）。"""
+    connector, statements, engine = _counting_connector(monkeypatch, source_config)
+    try:
+        result = connector.load_table(source_config, "pk_big",
+                                      cell_limit=1_000_000, batch_rows=8_000)
+    finally:
+        engine.dispose()
+    assert result.truncated is False and result.fallback_reason is None
+    frame = result.frame
+    assert len(frame) == 25001
+    # 对表发出的读取语句：1 条探测 + 4 批（8000×3 + 1001）；反射与估算只查系统
+    # 目录（语句均带 LIMIT），全程没有 COUNT(*)
+    read_statements = [s for s in statements if "LIMIT" in s]
+    assert len(read_statements) == 5
+    assert all("COUNT" not in statement.upper() for statement in statements)
+    _assert_same_rows(frame, _read_full(connector, source_config, "pk_big"),
+                      skip_columns=("binary_col",))
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+def test_varchar_pk_keyset_batches(source_config):
+    """varchar 主键：游标按字符串绑定，分批取回与 ORDER BY 一致。"""
+    connector = DatabaseConnector()
+    result = connector.load_table(source_config, "pk_varchar",
+                                  cell_limit=1_000_000, batch_rows=5_000)
+    assert result.truncated is False and result.fallback_reason is None
+    assert len(result.frame) == 12001
+    _assert_same_rows(result.frame, _read_full(connector, source_config, "pk_varchar"))
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+def test_uuid_pk_keyset_batches(source_config):
+    """uuid 主键（PostgreSQL 专属）：游标保持 uuid 对象绑定。"""
+    connector = DatabaseConnector()
+    result = connector.load_table(source_config, "pk_uuid",
+                                  cell_limit=1_000_000, batch_rows=5_000)
+    assert result.truncated is False and result.fallback_reason is None
+    assert len(result.frame) == 12001
+    _assert_same_rows(result.frame, _read_full(connector, source_config, "pk_uuid"))
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+def test_numeric_pk_single_pass_full_read(source_config):
+    """NUMERIC(20,0) 主键（PostgreSQL 专属）：主键值超过 2^53，精度经 coerce_float
+    不可靠，按无主键路径单条读取且与整表读取逐行一致（R10）。"""
+    connector = DatabaseConnector()
+    result = connector.load_table(source_config, "pk_numeric")
+    assert result.truncated is False and result.fallback_reason is None
+    assert result.path == "single"
+    assert len(result.frame) == 12001
+    _assert_same_rows(result.frame, _read_full(connector, source_config, "pk_numeric"))
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+def test_no_pk_single_pass_matches_plain_read(source_config):
+    """无单列主键：单条语句流式取回 limit_over（10001 行，无主键），与平读一致。"""
+    connector = DatabaseConnector()
+    result = connector.load_table(source_config, "limit_over")
+    assert result.truncated is False and result.fallback_reason is None
+    assert len(result.frame) == 10001
+    expected = _read_full(connector, source_config, "limit_over", order_by="")
+    assert list(result.frame["n"]) == list(expected["n"])
+    assert result.frame["n"].dtype == expected["n"].dtype
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+def test_over_limit_fallback_keeps_sample(source_config):
+    """超限退回（小上限）：返回前 1 万行、原因 over_limit。"""
+    connector = DatabaseConnector()
+    # max_rows = 156000 // 15 = 10400 < 25001
+    result = connector.load_table(source_config, "pk_big",
+                                  cell_limit=156_000, batch_rows=9_000)
+    assert result.truncated is True
+    assert result.fallback_reason == "over_limit"
+    assert len(result.frame) == 10_000
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+def test_timeout_fallback_keeps_sample(source_config, monkeypatch):
+    """超时退回：时限被压到极小时大表读取退回取样，原因 timeout。"""
+    monkeypatch.setattr("src.services.data_analysis.db_connector.BIG_READ_TIMEOUT_SECONDS", 1e-6)
+    connector = DatabaseConnector()
+    result = connector.load_table(source_config, "pk_big",
+                                  cell_limit=1_000_000, batch_rows=8_000)
+    assert result.truncated is True
+    assert result.fallback_reason == "timeout"
+    assert len(result.frame) == 10_000
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+@pytest.mark.asyncio
+async def test_small_table_single_statement_and_reason_scope(
+        source_config, tmp_path, monkeypatch):
+    """小表路径语句数不变（仅 1 条探测）；大表全流程 data_scope 带退回原因。"""
+    connector, statements, engine = _counting_connector(monkeypatch, source_config)
+    try:
+        result = connector.load_table(source_config, "regional_orders")
+        assert result.truncated is False and result.fallback_reason is None
+        assert len(result.frame) == 3
+        # 对表发出的语句只有 1 条探测（默认 schema 的目录查询与改动前一致，不计）
+        read_statements = [s for s in statements if "LIMIT" in s]
+        assert len(read_statements) == 1
+        assert "regional_orders" in read_statements[0]
+        assert all("COUNT" not in statement.upper() for statement in statements)
+    finally:
+        engine.dispose()
+
+    analyzer = DataAnalyzer(tenant_id="t", workspace_dir=str(tmp_path))
+    monkeypatch.setattr(
+        "src.tools.data_analysis.data_analyzer.get_connector_config",
+        lambda connector_id, tenant_id: dict(source_config))
+    # 压小有主键取数上限（调用时读 settings），让 25001 行的 pk_big 触发超限退回
+    from src.config.settings import settings as _app_settings
+    monkeypatch.setattr(_app_settings.data_analysis, "large_table_cell_limit", 156_000)
+    big_id = await analyzer.load_table({
+        "table_id": "doc_big", "table_name": "pk_big",
+        "source": {"type": "database", "connector_id": "c1",
+                   "db_table_name": "pk_big", "owner_tenant_id": "t"},
+    })
+    scope = analyzer._table_meta[big_id]["data_scope"]
+    assert scope["truncated"] is True
+    assert scope["reason"] == "over_limit"
+    assert analyzer.table_rows(big_id) == 10000
+    from src.tools.data_analysis.analysis_agent import AnalysisAgent
+    assert AnalysisAgent._describe_data_scopes([scope]).startswith("数据库读取达到行数上限")
+    # 清洗落盘后按列读取照常可用（§5.4 与加载链路衔接）
+    totals = analyzer.aggregate(big_id, ["int_col"], [
+        {"column": "bigint_col", "function": "count", "alias": "cnt"}])
+    assert len(totals) > 0
