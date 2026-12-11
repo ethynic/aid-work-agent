@@ -205,13 +205,17 @@ class KnowledgeIngestScheduler:
                     item["task_uuid"], result["document_id"], result.get("total_chunks"),
                 )
             else:
-                task_db.mark_failed(
-                    item["id"], result.get("error", "处理失败"), result.get("error_code")
-                )
+                # 任务表 error 列附根因（upload_document 对外只给通用文案，
+                # 根因在 debug 里——配额超限/解析失败等需运营侧可诊断）
+                error_text = result.get("error", "处理失败")
+                debug_text = str(result.get("debug") or "").strip()
+                if debug_text and debug_text != error_text:
+                    error_text = f"{error_text} | 根因: {debug_text[:600]}"
+                task_db.mark_failed(item["id"], error_text, result.get("error_code"))
                 logger.warning(
                     "后端日志：知识库上传任务失败: task={} file={} error_code={} error={}",
                     item["task_uuid"], item["file_filename"],
-                    result.get("error_code"), result.get("error"),
+                    result.get("error_code"), error_text,
                 )
         except Exception as e:  # noqa: BLE001 任务级兜底，绝不拖垮调度循环
             logger.opt(exception=True).error(

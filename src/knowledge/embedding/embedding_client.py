@@ -23,11 +23,21 @@ _RETRYABLE_EXC = (
 
 # 可重试的阿里云业务层错误码前缀：InternalError.* 为服务端内部算力/管线抖动
 # （如 InternalError.Algo.Embedding_pipeline_Error），与请求内容无关，延迟重试即可恢复。
-# 其余业务错误（InvalidApiKey / InvalidParameter / 超限等）重试无意义，直接失败。
+# 其余业务错误（InvalidApiKey / InvalidParameter 等鉴权参数类）重试无意义，直接失败。
 _RETRYABLE_BUSINESS_ERROR_PREFIXES = ("InternalError",)
 
-# 业务错误重试前的等待秒数
+# 可重试的业务层限流关键词（匹配 code+message）：并发嵌入下 TPM 突发限流
+# （Allocated quota exceeded / Throttling.* / rate limit）逐请求抖动出现，
+# 退避后单条重试即可恢复；若为持续性额度耗尽，重试 1 次仍失败则任务失败。
+_RETRYABLE_BUSINESS_ERROR_KEYWORDS = (
+    "allocated quota exceeded",
+    "throttling",
+    "rate limit",
+)
+
+# 业务错误重试前的等待秒数（限流类走更长的退避）
 _BUSINESS_RETRY_DELAY_SECONDS = 2
+_RATE_LIMIT_RETRY_DELAY_SECONDS = 10
 
 # 瞬时错误关键字（兜底匹配未被 isinstance 覆盖的子类或被包装异常）
 _TRANSIENT_KEYWORDS = (
@@ -156,10 +166,21 @@ class TextEmbeddingV3Client:
                 # 逐批转 float32，Python float 只在单批内短暂驻留，不整批积累
                 return np.asarray(embeddings, dtype=np.float32)
 
-        batch_arrays = await asyncio.gather(*(
-            _run_batch(texts[i:i + batch_size])
+        batch_tasks = [
+            asyncio.ensure_future(_run_batch(texts[i:i + batch_size]))
             for i in range(0, len(texts), batch_size)
-        ))
+        ]
+        try:
+            batch_arrays = await asyncio.gather(*batch_tasks)
+        except Exception:
+            # 快速失败：取消其余批次（含在等信号量的），终止孤儿请求继续烧配额
+            # （2026-12-11 诺度：首个批次配额超限失败后，其余 ~4000 批无人取消
+            # 仍并发轰 API，孤儿嵌入白烧百万级 token）
+            for t in batch_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*batch_tasks, return_exceptions=True)
+            raise
 
         if not batch_arrays:
             return np.empty((0, self.dimension), dtype=np.float32)
@@ -203,12 +224,15 @@ class TextEmbeddingV3Client:
         raise last_exc  # type: ignore[misc]
 
     def _call_and_check_with_business_retry(self, texts):
-        """调用 SDK 并校验业务状态码；InternalError 类业务错误延迟重试 1 次
+        """调用 SDK 并校验业务状态码；InternalError/限流类业务错误延迟重试 1 次
 
         _call_dashscope_with_retry 只覆盖 HTTP 传输层瞬时异常；此处补充业务层：
-        阿里云 InternalError.*（如 InternalError.Algo.Embedding_pipeline_Error）
-        是服务端内部抖动，与请求内容无关，延迟 2s 重试 1 次可消除大部分偶发失败。
-        其余业务错误（鉴权/参数/超限等）直接抛出。同步方法，供 to_thread 调用。
+        - InternalError.*（如 InternalError.Algo.Embedding_pipeline_Error）是
+          服务端内部抖动，延迟 2s 重试 1 次可消除大部分偶发失败
+        - 限流类（Allocated quota exceeded / Throttling / rate limit）在并发嵌入
+          下逐请求抖动出现，延迟 10s 重试 1 次恢复；持续性额度耗尽重试仍失败
+          则任务失败（不无限重试烧配额）
+        其余业务错误（鉴权/参数类）直接抛出。同步方法，供 to_thread 调用。
         """
         resp = self._call_dashscope_with_retry(texts)
         if resp.status_code == 200:
@@ -216,14 +240,20 @@ class TextEmbeddingV3Client:
 
         code = str(getattr(resp, "code", "") or "")
         sanitized_msg = sanitize_error_info(resp.message)
-        if not code.startswith(_RETRYABLE_BUSINESS_ERROR_PREFIXES):
+        combined = f"{code} {sanitized_msg}".lower()
+
+        is_rate_limit = any(kw in combined for kw in _RETRYABLE_BUSINESS_ERROR_KEYWORDS)
+        is_internal = code.startswith(_RETRYABLE_BUSINESS_ERROR_PREFIXES)
+        if not (is_rate_limit or is_internal):
             raise Exception(f"Embedding API 失败: {sanitized_msg}")
 
+        retry_delay = _RATE_LIMIT_RETRY_DELAY_SECONDS if is_rate_limit \
+            else _BUSINESS_RETRY_DELAY_SECONDS
         logger.warning(
             f"后端日志：Embedding 业务错误 {code}（阿里云侧瞬时错误），"
-            f"{_BUSINESS_RETRY_DELAY_SECONDS}s 后重试 1 次: {sanitized_msg}"
+            f"{retry_delay}s 后重试 1 次: {sanitized_msg}"
         )
-        time.sleep(_BUSINESS_RETRY_DELAY_SECONDS)
+        time.sleep(retry_delay)
         resp = self._call_dashscope_with_retry(texts)
         if resp.status_code != 200:
             raise Exception(f"Embedding API 失败: {sanitize_error_info(resp.message)}")

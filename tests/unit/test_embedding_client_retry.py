@@ -5,6 +5,8 @@ TextEmbeddingV3Client 重试机制单元测试
 """
 from unittest.mock import patch
 
+import asyncio
+
 import pytest
 import requests.exceptions
 
@@ -60,7 +62,7 @@ def _make_client():
     return TextEmbeddingV3Client(api_key="sk-test-fake-key-for-unit-test")
 
 
-def _make_fake_resp(status_code=200, embeddings=None, code=""):
+def _make_fake_resp(status_code=200, embeddings=None, code="", message="ok"):
     """构造一个最小可用的 fake DashScope 响应对象"""
     return type(
         "R",
@@ -69,7 +71,7 @@ def _make_fake_resp(status_code=200, embeddings=None, code=""):
             "status_code": status_code,
             "output": {"embeddings": [{"embedding": e} for e in (embeddings or [[0.1, 0.2]])]},
             "usage": None,
-            "message": "ok",
+            "message": message,
             "code": code,
         },
     )()
@@ -228,6 +230,59 @@ async def test_embed_batch_business_retry(monkeypatch):
     # float32 精度：0.1 -> 0.10000000149011612，用 approx 比较
     assert embeddings[0].tolist() == pytest.approx([0.1, 0.2, 0.3])
     assert mock_call.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_rate_limit_business_retry(monkeypatch):
+    """限流类业务错误（Allocated quota exceeded）走 10s 退避重试 1 次"""
+    sleeps = []
+    monkeypatch.setattr(
+        "src.knowledge.embedding.embedding_client.time.sleep", sleeps.append
+    )
+    client = _make_client()
+    quota_err = _make_fake_resp(
+        status_code=429, code="Throttling",
+        message="Allocated quota exceeded, please increase your quota limit")
+    fake_resp = _make_fake_resp(embeddings=[[0.1, 0.2, 0.3]])
+    with patch(
+        "src.knowledge.embedding.embedding_client.TextEmbedding.call",
+        side_effect=[quota_err, fake_resp],
+    ) as mock_call:
+        embeddings = await client.embed_batch(["hello"])
+
+    assert embeddings.shape == (1, 3)
+    assert sleeps == [10]  # 限流类走 10s 退避
+    assert mock_call.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_fail_fast_cancels_orphan_batches():
+    """首个批次失败时取消其余批次——不留孤儿请求继续烧配额
+
+    2026-12-11 诺度事故：任务 20:35:52 已失败，其余 ~4000 批协程无人取消
+    仍以 543 批/分钟轰 API 白烧配额。
+    """
+    client = _make_client()
+    started_batches = []
+    cancelled_batches = []
+
+    async def fake_single_batch(texts):
+        started_batches.append(len(texts))
+        try:
+            if len(texts) == 5:  # 第 3 批（25 个文本 -> 10/10/5）立即失败
+                raise Exception("Embedding API 失败: Allocated quota exceeded")
+            await asyncio.sleep(5)  # 不被取消就会挂满 5s（孤儿特征）
+            return [[0.0] * 4] * len(texts)
+        except asyncio.CancelledError:
+            cancelled_batches.append(len(texts))
+            raise
+
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        with pytest.raises(Exception, match="Allocated quota exceeded"):
+            await client.embed_batch(["x"] * 25, concurrency=4)
+
+    assert started_batches == [10, 10, 5]  # 三批都已启动
+    assert 10 in cancelled_batches  # 其余批次被取消，未等满 5s
 
 
 def test_embed_sync_business_retry(monkeypatch):
