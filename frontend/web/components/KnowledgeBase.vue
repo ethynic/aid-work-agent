@@ -323,10 +323,10 @@
         </div>
       </div>
 
-      <div v-if="ingestTasks.length > 0" class="mt-3 p-3 bg-info-50 rounded-lg">
+      <div v-if="visibleIngestTasks.length > 0" class="mt-3 p-3 bg-info-50 rounded-lg">
         <p class="text-sm text-info-600 font-medium mb-2">{{ $t('knowledge.upload.ingestList') }}</p>
         <ul class="text-sm space-y-1.5">
-          <li v-for="task in ingestTasks" :key="task.task_uuid" class="flex items-start gap-2">
+          <li v-for="task in visibleIngestTasks" :key="task.task_uuid" class="flex items-start gap-2">
             <BaseBadge :intent="ingestBadgeIntent(task.status)" class="flex-shrink-0">
               {{ $t(`knowledge.upload.ingestStatus.${task.status}`) }}
             </BaseBadge>
@@ -1095,6 +1095,13 @@ function openUploadModal() {
   uploadSourceType.value = selectedSourceType.value || ''
   uploadSubCategory.value = selectedSubCategory.value || ''
   showUploadModal.value = true
+  // 打开弹框即拉取任务状态：处理中的历史任务继续展示进度（避免关弹框后
+  // 状态停更）；已完成/失败的旧任务不显示，防止误读为本次上传失败
+  refreshIngestTasks().then(() => {
+    if (visibleIngestTasks.value.some(t => t.status === 'pending' || t.status === 'processing')) {
+      startIngestPolling()
+    }
+  })
 }
 
 function openAddCategory() {
@@ -1382,6 +1389,15 @@ function handleCancelUpload() {
 // ---------- 异步上传任务轮询（后台处理大文档，弹框内展示进度） ----------
 const ingestTasks = ref<IngestTask[]>([])
 let ingestPollTimer: ReturnType<typeof setInterval> | null = null
+// 本次会话提交的任务 id：任务列表只展示「本次提交的」+「活动中（排队/处理中）」，
+// 更早的终态任务（如上次失败）不显示，防止用户误读为本次上传失败
+const sessionTaskIds = ref<Set<string>>(new Set())
+
+const visibleIngestTasks = computed(() =>
+  ingestTasks.value.filter(t =>
+    t.status === 'pending' || t.status === 'processing' || sessionTaskIds.value.has(t.task_uuid)
+  )
+)
 
 async function refreshIngestTasks() {
   try {
@@ -1453,6 +1469,9 @@ async function handleUpload() {
         // 同步等待必超 nginx 超时；任务状态在弹框内轮询展示）
         const result = await uploadDocument(file, currentSourceType, currentSubCategory)
         successResults.push(result)
+        if (result?.task_id) {
+          sessionTaskIds.value.add(result.task_id)
+        }
       } catch (error: any) {
         const errorMsg = error.response?.data?.error || error.message || t('knowledge.toast.uploadFailed')
         errorResults.push({ filename: file.name, error: errorMsg })
