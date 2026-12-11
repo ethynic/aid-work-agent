@@ -121,7 +121,7 @@ class TestRegisterSystemJobs:
         import src.wecom_conversation.proxy_dispatcher as proxy_dispatcher
         from src.scheduler.manager import ScheduledTaskManager
 
-        m = ScheduledTaskManager.__new__(ScheduledTaskManager)
+        m = ScheduledTaskManager()
         with patch.object(proxy_dispatcher, "run_tick", AsyncMock()) as tick:
             m._run_wecom_proxy_dispatch(('tenant', 'device', 'account'))
         tick.assert_awaited_once_with(('tenant', 'device', 'account'))
