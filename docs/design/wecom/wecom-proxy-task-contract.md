@@ -1,5 +1,9 @@
 # 企业微信代理任务跨模块契约（P1）
 
+## 2026-12-11 Runner 终态唤醒核定
+
+Runner 在首次进入 `completed`、`failed` 或 `cancelled` 的事务提交后提供可选应用提示。企微自动聊天从原受信 Runner 和冻结的批次核实目标，向服务器实例和 Redis DB 隔离下的 `wecom_proxy_dispatch_wake` 发布 JSON 数组 `[tenant_id,device_id,wecom_account_id]`。消息仅供单持有者调度器提前已登记的派发作业。两个相邻终态允许合并为一次唤醒，忙时等待作业完成后再调度。发布或订阅故障时沿原 10 秒轮询。Runner、企微核定和调度器分别是终态、批次结案及进程内待办标记的唯一写入者。数据库、Device API 和插件协议字段沿用现有版本。 [开发计划](../../plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定)
+
 ## 2026-12-10 同次监控读取的近期前文
 
 兼容扩展 `wecom_read_sessions` 的版本 1 角色。只有已验证的签名工具 schema 声明布尔 `include_recent_context` 时，服务端才可给已有原增量游标、单个稳定目标、用途为入站的监控请求增加 `include_recent_context: true`。例如 `{sessions:["ws1.…"],cursor:"wb1.…",limit:50,include_recent_context:true}`。CLI 是前文的唯一生产者，在同一个已核验的本地快照中读取目标在该页首条增量消息之前的最近消息。

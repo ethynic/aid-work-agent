@@ -121,7 +121,13 @@ async def run_tick(group_key=None):
                 f'后端日志：企微代理运行批处理异常 batch={batch["id"]} {e}')
     for batch in orphans:
         try:
-            await _submit_running_batch(batch)
+            runner_id = await _submit_running_batch(batch)
+            if runner_id:
+                # A terminal hint can arrive before the original submit response was
+                # recorded. The idempotent resubmit restores the binding in this tick.
+                recovered = await asyncio.to_thread(_load_runner_states, [runner_id])
+                if recovered.get(runner_id, {}).get('status') in ('completed', 'failed', 'cancelled'):
+                    await _settle_running_batch({**batch, 'runner_id': runner_id}, recovered)
         except Exception as e:  # noqa: BLE001
             logger.opt(exception=True).error(
                 f'后端日志：企微代理孤儿批重提异常 batch={batch["id"]} {e}')
@@ -396,6 +402,7 @@ async def _submit_running_batch(batch):
     runner_id = (runner.get('runner') or {}).get('runner_id')
     await asyncio.to_thread(_record_runner_id, batch['tenant_id'], batch['id'], runner_id)
     logger.info(f'后端日志：企微代理孤儿批重提成功 batch={batch["id"]} runner={runner_id}')
+    return runner_id
 
 
 def proxy_monitor_error_parts(error):

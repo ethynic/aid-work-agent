@@ -1,4 +1,4 @@
-"""Best-effort wake-up of the scheduled reader after an inbound device receipt."""
+"""Best-effort wake-up hints for the registered WeCom device group jobs."""
 
 import asyncio
 import json
@@ -15,6 +15,35 @@ from .proxy_tasks import MONITOR_TARGET_CONDITION
 def _channel():
     # Pub/Sub itself is shared across Redis logical databases.
     return redis_client.make_key('wecom_proxy_monitor_wake', str(settings.redis.db))
+
+
+def _dispatch_channel():
+    return redis_client.make_key('wecom_proxy_dispatch_wake', str(settings.redis.db))
+
+
+def publish_runner_terminal(runner, connection_factory):
+    """Resolve the original batch even if its submit response has yet to be written back."""
+    from .proxy_dispatcher import PROXY_SERVICE_ID
+
+    if not settings.redis.enabled or runner.get('service_id') != PROXY_SERVICE_ID:
+        return
+    batch_id, sep, _ = runner['client_request_id'].partition(':')
+    if not sep or not batch_id.isdecimal():
+        return
+    with connection_factory() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT t.device_id, t.wecom_account_id
+            FROM bs_wecom_proxy_batches b JOIN bs_wecom_proxy_tasks t
+              ON t.tenant_id=b.tenant_id AND t.id=b.task_id AND t.user_id=b.user_id
+            WHERE b.id=%s AND b.tenant_id=%s AND b.user_id=%s AND b.web_session_id=%s
+              AND b.status='running' AND (b.runner_id IS NULL OR b.runner_id=%s)
+              AND b.id::text || ':' || b.retry_count::text = %s""",
+            (int(batch_id), runner['tenant_id'], runner['user_id'], runner['session_id'],
+             runner['runner_id'], runner['client_request_id']))
+        group = cursor.fetchone()
+    if group:
+        redis_client.publish(_dispatch_channel(), json.dumps(
+            (runner['tenant_id'], str(group['device_id']), group['wecom_account_id'])))
 
 
 def _publish_current_group(row, target_id, locator, data, latest_peer):
@@ -72,8 +101,9 @@ async def publish_inbound_receipt(row, data, arguments):
 class _MonitorWakeListener:
     """Own the Redis subscription in one stoppable background thread."""
 
-    def __init__(self, wake):
+    def __init__(self, wake, dispatch_wake):
         self._wake = wake
+        self._dispatch_wake = dispatch_wake
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._listen, name='wecom-monitor-wake', daemon=True)
         self._thread.start()
@@ -84,6 +114,7 @@ class _MonitorWakeListener:
 
     def _listen(self):
         channel = _channel()
+        dispatch_channel = _dispatch_channel()
         while not self._stop.is_set():
             try:
                 pubsub = redis_client.subscribe(channel)
@@ -94,30 +125,33 @@ class _MonitorWakeListener:
                         if self._stop.is_set():
                             return
                         pubsub.subscribe(channel)
+                        if self._dispatch_wake is not None:
+                            pubsub.subscribe(dispatch_channel)
                         while not self._stop.is_set():
                             message = pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
                             if not self._stop.is_set() and message and message.get('type') == 'message':
-                                self._receive(message.get('data'))
+                                wake = self._dispatch_wake if message.get('channel') == dispatch_channel else self._wake
+                                self._receive(message.get('data'), wake)
             except Exception as error:
                 if not self._stop.is_set():
                     logger.warning('企微监控唤醒订阅中断，继续定期读取 error={}', type(error).__name__)
             self._stop.wait(5)
 
-    def _receive(self, data):
+    def _receive(self, data, wake):
         try:
             group = json.loads(data)
         except (TypeError, ValueError):
             return
         if (isinstance(group, list) and len(group) == 3 and all(isinstance(part, str) and part for part in group)
                 and not self._stop.is_set()):
-            self._wake(tuple(group))
+            wake(tuple(group))
 
 
-def start_monitor_wake_listener(wake):
+def start_monitor_wake_listener(wake, *, dispatch_wake=None):
     if not settings.redis.enabled:
         return None
     try:
-        return _MonitorWakeListener(wake)
+        return _MonitorWakeListener(wake, dispatch_wake)
     except Exception as error:
         logger.warning('企微监控唤醒订阅未启动，继续定期读取 error={}', type(error).__name__)
         return None
