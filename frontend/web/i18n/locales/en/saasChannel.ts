@@ -13,6 +13,8 @@ export default {
         unverified: 'Unverified',
         kfAccountsLabel: 'Kf accounts: ',
         notAdded: 'None added',
+        channelId: 'Channel ID',
+        copyChannelId: 'Click to copy channel ID',
         listSource: 'List Source (QR binding)',
         bound: 'Bound',
         notBoundHint: 'Not bound (click "Edit" to scan and authorize)',
