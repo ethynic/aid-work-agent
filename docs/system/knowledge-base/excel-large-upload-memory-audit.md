@@ -88,6 +88,14 @@ all_embeddings.extend(batch_embeddings)   # List[List[float]]，元素是 Python
 
 「1 分钟传 10 个大 Excel」行为：全部秒回入队排队，串行逐个处理，内存峰值恒为单文档量级；同内容文件第二个起直接 409 拒绝。
 
+## 3.3 客户端限速（2026-12-11 第三轮，官方静态配额确认后）
+
+阿里云官方文档（ext/qwen-llm-rate-limit.md）确认：text-embedding-v3 为**静态限流，不可提额**——RPM 1,800 / TPM 1,200,000（仅输入 token），且按秒级 RPS=30 / **TPS=20,000** 执行。真机实测并发 4 路打到 1.147M TPM（96% 贴线）、~19k tokens/s 贴秒级 TPS 上限，偶发单批被拒。
+
+实现：`embedding_client.py` 进程级滑动窗口限速器 `_EMBED_RATE_LIMITER`，按**字符数保守估算**输入 token（CJK ≈1 字 1 token，英文高估安全），预算 **14,000 tokens/s（70%）**。所有 embed_batch 调用方（上传队列、wechat_mp、内容同步、检索查询向量）共享限速（配额按主账号+模型合并计算）。单笔超预算的批等窗口清空后放行（不死等）。预期 40k chunk 嵌入 ~6min → ~8min，换零 429。
+
+遗留选项：客户批量导入大量文件时可改走 **Batch API**（官方注明不受限流限制），需异步作业架构改造，暂不立项。
+
 ## 4. 验证方案（真机复测项）
 
 1. 单测回归：`tests/unit/` 既有 excel parser / embedding / vector_db 用例全绿

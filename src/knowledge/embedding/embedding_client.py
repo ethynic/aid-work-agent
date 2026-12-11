@@ -5,6 +5,7 @@
 import asyncio
 import re
 import time
+from collections import deque
 from typing import List
 
 import numpy as np
@@ -60,6 +61,49 @@ def _is_transient_error(error: Exception) -> bool:
 
 # 会导致 Embedding API 报错或污染检索的异常字符清洗，统一在 src/core/text_sanitizer.py
 from src.core.text_sanitizer import sanitize_texts as _sanitize_texts
+
+
+class _SlidingWindowRateLimiter:
+    """进程级滑动窗口限速器（按 token 预算节流，asyncio 安全）
+
+    背景：DashScope text-embedding-v3 为静态限流（官方不可提额）：
+    TPM 1,200,000 tokens/分钟，且可能按秒级 TPS=TPM/60 执行——并发嵌入把
+    瞬时速率推到 ~19k tokens/s 时贴着 20k TPS 上限，偶发单批被拒
+    （Allocated quota exceeded，诺度 2026-12-11）。客户端按配额 70% 预算
+    主动限速，稳态远离合限线。
+    """
+
+    def __init__(self, max_tokens_per_sec: float):
+        self._max = max_tokens_per_sec
+        self._events: deque = deque()  # (monotonic_ts, tokens)
+        self._lock = asyncio.Lock()
+
+    async def acquire(self, tokens: float) -> None:
+        """获取 tokens 配额；窗口内余量不足时等待最早事件滑出窗口
+
+        单笔请求超过整秒预算时（如超大 chunk 批），等窗口清空后放行——
+        不可能凑够配额，死等会死循环。
+        """
+        while True:
+            async with self._lock:
+                now = time.monotonic()
+                while self._events and now - self._events[0][0] > 1.0:
+                    self._events.popleft()
+                used = sum(t for _, t in self._events)
+                if used + tokens <= self._max or not self._events:
+                    self._events.append((now, tokens))
+                    return
+                wait = self._events[0][0] + 1.0 - now
+            await asyncio.sleep(max(wait, 0.01))
+
+
+# DashScope 静态配额（ext/qwen-llm-rate-limit.md 文本向量段）：
+# text-embedding-v3 TPM 1.2M（秒级 TPS 20k），按 70% 预算限速
+_EMBED_TPS_BUDGET = 20000 * 0.7  # 14000 tokens/s
+
+# 进程级单例：限流按主账号+模型维度计算，同一进程内所有调用方（知识库上传、
+# wechat_mp、租户内容同步、检索查询向量）共享同一 API Key 配额
+_EMBED_RATE_LIMITER = _SlidingWindowRateLimiter(_EMBED_TPS_BUDGET)
 
 
 def _extract_usage_tokens(resp) -> int:
@@ -161,6 +205,9 @@ class TextEmbeddingV3Client:
         semaphore = asyncio.Semaphore(max(1, concurrency))
 
         async def _run_batch(batch: List[str]) -> "np.ndarray":
+            # 客户端限速：按字符数保守估算输入 token（CJK 约 1 字 1 token，
+            # 英文高估只会更慢不会超限），静态配额 1.2M TPM 下按 70% 预算节流
+            await _EMBED_RATE_LIMITER.acquire(sum(len(t) for t in batch))
             async with semaphore:
                 embeddings = await self._embed_single_batch(batch)
                 # 逐批转 float32，Python float 只在单批内短暂驻留，不整批积累

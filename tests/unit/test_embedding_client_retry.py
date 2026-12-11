@@ -490,3 +490,46 @@ def test_embed_sync_accumulates_last_usage_tokens_from_dict():
 
     assert emb == [0.1, 0.2, 0.3]
     assert client.last_usage_tokens == 9
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_throttles_over_budget():
+    """滑动窗口限速器：窗口内超预算时等待最早事件滑出（诺度 429 限速回归）"""
+    import time as _time
+
+    from src.knowledge.embedding.embedding_client import _SlidingWindowRateLimiter
+
+    limiter = _SlidingWindowRateLimiter(1000)  # 1000 tokens/s 预算
+    await limiter.acquire(800)  # 立即通过
+    t0 = _time.monotonic()
+    await limiter.acquire(800)  # 窗口内已占 800，需等首批滑出
+    elapsed = _time.monotonic() - t0
+    assert 0.3 <= elapsed <= 3.0
+
+    # 窗口滑出后恢复放行
+    await asyncio.sleep(1.1)
+    t0 = _time.monotonic()
+    await limiter.acquire(900)
+    assert _time.monotonic() - t0 < 0.3
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_applies_rate_limit():
+    """embed_batch 经限速器节流：单批超预算时实际耗时被拉长"""
+    client = _make_client()
+    call_times = []
+
+    async def fake_single_batch(texts):
+        call_times.append(_time.monotonic() if (_time := __import__("time")) else 0)
+        return [[0.0] * 4] * len(texts)
+
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        # 每批文本 800 字符（估 800 token），默认预算 14000/s——8 批应一次全放行
+        await client.embed_batch(["a" * 800] * 80, concurrency=4)
+    assert len(call_times) == 8
+
+    # 超预算批：单个 20000 字符批 > 14000 预算，等待窗口清空后放行
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        t0 = __import__("time").monotonic()
+        await client.embed_batch(["b" * 20000], concurrency=4)
+    assert __import__("time").monotonic() - t0 >= 0.9
