@@ -23,6 +23,7 @@
   "errors.not_found": "资源不存在",
   "errors.invalid_params": "请求参数不正确",
   "errors.file_too_large": "文件大小超出限制",
+  "errors.document_too_large": "文档内容过大，请拆分为多个文档分批上传",
   "errors.upload_failed": "文件上传失败，请稍后重试",
   "errors.download_failed": "文件下载失败，请稍后重试",
   "errors.internal_error": "服务器内部错误，请稍后重试",

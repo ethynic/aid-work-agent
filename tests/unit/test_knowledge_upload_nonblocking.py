@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import numpy as np
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -81,6 +82,75 @@ class TestVectorInsertRunsOffLoop:
         vdb.insert_sync = fake_insert_sync
         await vdb.insert([], [])
         assert called is False
+
+
+class TestVectorInsertNumpy:
+    """insert_sync 接受 numpy float32 矩阵：逐页转 Python list 交给 psycopg2，
+    float 对象只在单页内驻留（诺度 2026-12-11 OOM 事故 P0-A 配套）"""
+
+    def _make_vdb(self, module):
+        VectorDBPostgreSQL = module.VectorDBPostgreSQL
+        vdb = VectorDBPostgreSQL.__new__(VectorDBPostgreSQL)
+        vdb.dimension = 4
+        vdb._external_conn = True
+        vdb._pool_conn = MagicMock()
+        vdb._pool_conn.cursor.return_value = MagicMock()
+        return vdb
+
+    def test_numpy_rows_converted_to_python_lists(self):
+        module = _load_real_vector_db()
+        vdb = self._make_vdb(module)
+        emb = np.arange(6 * 4, dtype=np.float32).reshape(6, 4)
+        ids = [10, 11, 12, 13, 14, 15]
+
+        with patch("psycopg2.extras.execute_batch") as mock_batch:
+            vdb.insert_sync(ids, emb)
+
+        # 默认页大小 500 -> 6 行单页一次执行
+        assert mock_batch.call_count == 1
+        rows = mock_batch.call_args_list[0].args[2]
+        assert [r[0] for r in rows] == ids
+        assert isinstance(rows[0][1], list)
+        assert rows[0][1] == [0.0, 1.0, 2.0, 3.0]
+        assert all(isinstance(x, float) for x in rows[0][1])
+
+    def test_legacy_list_passthrough_unchanged(self):
+        """历史 List[List[float]] 输入零转换，原对象透传（行为不回归）"""
+        module = _load_real_vector_db()
+        vdb = self._make_vdb(module)
+        embs = [[0.0] * 4, [1.0] * 4]
+
+        with patch("psycopg2.extras.execute_batch") as mock_batch:
+            vdb.insert_sync([1, 2], embs)
+
+        rows = mock_batch.call_args_list[0].args[2]
+        assert rows[0][1] is embs[0]
+        assert rows[1][1] is embs[1]
+
+    def test_numpy_paged_over_500_rows(self):
+        """超过单页行数时分页执行，float 对象不整批积累"""
+        module = _load_real_vector_db()
+        vdb = self._make_vdb(module)
+        n = 1200
+        emb = np.zeros((n, 4), dtype=np.float32)
+        ids = list(range(n))
+
+        with patch("psycopg2.extras.execute_batch") as mock_batch:
+            vdb.insert_sync(ids, emb)
+
+        expected_calls = (n + module._INSERT_PAGE_SIZE - 1) // module._INSERT_PAGE_SIZE
+        assert mock_batch.call_count == expected_calls
+        total = sum(len(c.args[2]) for c in mock_batch.call_args_list)
+        assert total == n
+
+    def test_numpy_shape_mismatch_raises(self):
+        module = _load_real_vector_db()
+        vdb = self._make_vdb(module)
+        emb = np.zeros((2, 4), dtype=np.float32)
+
+        with patch("psycopg2.extras.execute_batch"):
+            with pytest.raises(ValueError, match="数量不匹配"):
+                vdb.insert_sync([1, 2, 3], emb)
 
 
 class TestUploadPersistRunsOffLoop:

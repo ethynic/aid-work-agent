@@ -557,6 +557,7 @@ class ErrorCode(str, Enum):
     INTERNAL_ERROR = "internal_error"
     # 文件
     FILE_TOO_LARGE = "file_too_large"
+    DOCUMENT_TOO_LARGE = "document_too_large"  # 知识库单文档分块数超限（嵌入前拒绝，见 excel-large-upload-memory-audit.md）
     UPLOAD_FAILED = "upload_failed"
     DOWNLOAD_FAILED = "download_failed"
 

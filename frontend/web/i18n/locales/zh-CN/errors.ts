@@ -14,6 +14,7 @@ export default {
   rate_limited: '操作过于频繁，请稍后重试',
   internal_error: '服务器内部错误，请稍后重试',
   file_too_large: '文件大小超出限制',
+  document_too_large: '文档内容过大，请拆分为多个文档分批上传',
   upload_failed: '文件上传失败，请稍后重试',
   download_failed: '文件下载失败，请稍后重试',
 }

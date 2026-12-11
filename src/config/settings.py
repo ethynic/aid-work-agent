@@ -221,6 +221,11 @@ class StorageConfig(BaseModel):
     base_dir: str = "storage"  # 存储根目录
     # 注意：代码内部使用字节单位，.env 中配置使用 MB 单位
     max_knowledge_file_size: int = 50 * 1024 * 1024  # 知识库文件大小限制（默认 50MB），支持 .env 覆盖
+    # 知识库单文档分块数上限（默认 20000）：超过即拒绝上传并提示拆分。
+    # 动机见 docs/system/knowledge-base/excel-large-upload-memory-audit.md：
+    # 诺度 2026-12-11 事故（40251 chunk 同步嵌入 5-12 分钟 → nginx 超时引发
+    # 重试 → 重复入库重复计费）；同规模历史文档（12194 chunk）保持可传
+    max_knowledge_chunks: int = 20000
     # 2026-11-13 重工具服务化 §6：通用上传 50MB -> 20MB（image_render 参考图解码
     # 留轻容器的观察期保护配套）；知识库文件限制不动，与移动端 blob 下载 10MB
     # 门槛无关联
@@ -1218,6 +1223,11 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
     if os.getenv("STORAGE_MAX_KNOWLEDGE_FILE_SIZE"):
         try:
             yaml_config.setdefault("storage", {})["max_knowledge_file_size"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_FILE_SIZE")) * 1024 * 1024
+        except ValueError:
+            pass
+    if os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"):
+        try:
+            yaml_config.setdefault("storage", {})["max_knowledge_chunks"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"))
         except ValueError:
             pass
     if os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE"):

@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pytest
 import requests.exceptions
 
+import numpy as np
+
 from src.knowledge.embedding.embedding_client import (
     TextEmbeddingV3Client,
     _is_transient_error,
@@ -218,7 +220,13 @@ async def test_embed_batch_business_retry(monkeypatch):
     ) as mock_call:
         embeddings = await client.embed_batch(["hello"])
 
-    assert embeddings == [[0.1, 0.2, 0.3]]
+    # embed_batch 返回 float32 numpy 矩阵（内存形态改造，见
+    # docs/system/knowledge-base/excel-large-upload-memory-audit.md）
+    assert isinstance(embeddings, np.ndarray)
+    assert embeddings.dtype == np.float32
+    assert embeddings.shape == (1, 3)
+    # float32 精度：0.1 -> 0.10000000149011612，用 approx 比较
+    assert embeddings[0].tolist() == pytest.approx([0.1, 0.2, 0.3])
     assert mock_call.call_count == 2
 
 

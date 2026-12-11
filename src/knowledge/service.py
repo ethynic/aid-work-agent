@@ -9,6 +9,8 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
+
+import numpy as np
 from loguru import logger
 from psycopg2 import extras as pg_extras
 
@@ -625,6 +627,26 @@ class KnowledgeBaseService:
             if not chunks:
                 raise ValueError("文档内容为空或无法提取文本")
 
+            # 2.5 大文档准入闸门：分块数超限在嵌入前拒绝（嵌入是本链路成本与
+            # 耗时大头，超限文档同步嵌入 5-12 分钟必超 nginx 超时，用户重试会
+            # 重复入库重复计费；见 docs/system/knowledge-base/excel-large-upload-memory-audit.md）
+            max_chunks = settings.storage.max_knowledge_chunks
+            if len(chunks) > max_chunks:
+                logger.warning(
+                    f"后端日志：文档分块数超限被拒绝: 文件={file_filename}, "
+                    f"chunks={len(chunks)}, max={max_chunks}"
+                )
+                return {
+                    "success": False,
+                    "error_code": "document_too_large",
+                    "error": (
+                        f"文档内容过大（{len(chunks)} 个分块，上限 {max_chunks}），"
+                        "请拆分为多个文档分批上传"
+                    ),
+                    "debug": f"chunks={len(chunks)}, max_knowledge_chunks={max_chunks}",
+                    "document_id": None,
+                }
+
             # 3. 向量化（批量）
             from src.config.settings import get_embedding_api_key
             embedding_api_key = get_embedding_api_key()
@@ -717,7 +739,7 @@ class KnowledgeBaseService:
         sub_category: Optional[str],
         file_path: str,
         chunks: List[Dict[str, Any]],
-        embeddings: List[List[float]],
+        embeddings: "np.ndarray",
         raw_text: Optional[str],
         metadata: Optional[Dict[str, Any]],
         summary: Optional[str],

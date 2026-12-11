@@ -7,6 +7,7 @@ import re
 import time
 from typing import List
 
+import numpy as np
 import requests.exceptions
 from dashscope import TextEmbedding
 from loguru import logger
@@ -122,28 +123,34 @@ class TextEmbeddingV3Client:
         # 最近一次调用累加的 usage tokens（供调用方读取以接入计费）
         self.last_usage_tokens: int = 0
 
-    async def embed_batch(self, texts: List[str], batch_size: int = 10) -> List[List[float]]:
+    async def embed_batch(self, texts: List[str], batch_size: int = 10) -> "np.ndarray":
         """
         批量向量化（自动分批，避免超限）
+
+        返回 float32 numpy 矩阵（N, dimension）：万级 chunk 场景下若以
+        List[List[float]] 整批积累 Python float 对象，40251 chunk x 1024 维
+        约 1.3GB（诺度 2026-12-11 OOM 事故爆点），float32 矩阵仅约 165MB。
+        单向量消费方用 embed()/embed_sync()（返回 Python list，契约不变）。
 
         Args:
             texts: 文本列表
             batch_size: 每批大小，默认 10（API 限制）
 
         Returns:
-            向量列表，每个向量维度为 1024
+            float32 numpy 矩阵，shape=(len(texts), dimension)
         """
         if not texts:
-            return []
+            return np.empty((0, self.dimension), dtype=np.float32)
 
-        all_embeddings = []
-        # 分批处理，每批最多 batch_size 个
+        batch_arrays = []
+        # 分批处理，每批最多 batch_size 个；逐批转 float32，
+        # Python float 只在单批内短暂驻留，不整批积累
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
             batch_embeddings = await self._embed_single_batch(batch)
-            all_embeddings.extend(batch_embeddings)
+            batch_arrays.append(np.asarray(batch_embeddings, dtype=np.float32))
 
-        return all_embeddings
+        return np.vstack(batch_arrays)
 
     def _call_dashscope_with_retry(self, texts):
         """调用 DashScope TextEmbedding.call，含 2 次重试覆盖 keep-alive 死连接
@@ -264,6 +271,6 @@ class TextEmbeddingV3Client:
         return resp.output["embeddings"][0]["embedding"]
 
     async def embed(self, text: str) -> List[float]:
-        """单文本向量化"""
+        """单文本向量化（返回 Python list，与 embed_sync 契约一致）"""
         embeddings = await self.embed_batch([text])
-        return embeddings[0]
+        return embeddings[0].tolist()

@@ -291,13 +291,17 @@ async def upload_document(
             # 清理已保存的文件
             if file_path.exists():
                 file_path.unlink()
+            # 透传 service 侧 error_code（如 document_too_large 属用户可修正的
+            # 请求问题，按 400 返回；其余沿用 upload_failed/500 口径）
+            error_code = result.get("error_code") or "upload_failed"
+            status_code = 400 if error_code == "document_too_large" else 500
             return JSONResponse(
-                status_code=500,
+                status_code=status_code,
                 content={
                     "success": False,
-                    "error_code": "upload_failed",
+                    "error_code": error_code,
                     "error": result.get("error", "处理失败"),
-                    "debug": result.get("error", "")
+                    "debug": result.get("debug", result.get("error", ""))
                 }
             )
 
@@ -406,7 +410,7 @@ async def upload_documents_batch(
                 errors.append({
                     "filename": filename,
                     "error": result.get("error", "处理失败"),
-                    "error_code": "upload_failed"
+                    "error_code": result.get("error_code") or "upload_failed"
                 })
             else:
                 results.append(UploadResponse(

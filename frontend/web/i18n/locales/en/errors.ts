@@ -13,6 +13,7 @@ export default {
   rate_limited: 'Too many requests, please try again later',
   internal_error: 'Internal server error, please try again later',
   file_too_large: 'File exceeds the size limit',
+  document_too_large: 'Document is too large; please split it into multiple smaller documents',
   upload_failed: 'File upload failed, please try again later',
   download_failed: 'File download failed, please try again later',
 }
