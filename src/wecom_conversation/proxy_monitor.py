@@ -806,11 +806,11 @@ def _lock_read_position(db, item):
 def _last_failed_answer(db, item):
     """Return the latest answer only if it failed."""
     db.execute(
-        """SELECT status,batch_end_msg_id,input_snapshot,cli_error,retry_count FROM bs_wecom_proxy_batches
+        """SELECT status,batch_end_msg_id,input_snapshot,cli_error,retry_count,reply_mode FROM bs_wecom_proxy_batches
             WHERE tenant_id=%s AND task_id=%s AND session=%s ORDER BY id DESC LIMIT 1""",
         (item['tenant_id'], item['task_id'], item['session']))
     row = db.fetchone()
-    return row if (row and row['status'] == proxy_tasks.BATCH_FAILED
+    return row if (row and row['status'] == proxy_tasks.BATCH_FAILED and row['cli_error'] != 'WECOM_PROXY_REPLY_REPLACED'
                    and not (row['cli_error'] or '').startswith(proxy_tasks.SUBMIT_REJECTED_PREFIX)) else None
 
 
@@ -825,12 +825,16 @@ def _inbound_handled_by_other_tasks(db, item, generation, messages):
              JOIN bs_wecom_proxy_batches b ON b.tenant_id=t.tenant_id AND b.task_id=t.id
                                           AND b.user_id=t.user_id
              CROSS JOIN LATERAL jsonb_array_elements(b.input_snapshot->'messages') AS inbound(message)
-            WHERE t.tenant_id=%s AND t.user_id=%s AND t.wecom_account_id=%s AND t.id<>%s
-              AND b.session=%s AND b.status='succeeded' AND b.batch_end_msg_id>=%s
+            WHERE t.tenant_id=%s AND t.user_id=%s AND t.wecom_account_id=%s
+              AND b.session=%s AND b.batch_end_msg_id>=%s
               AND b.input_snapshot->>'source_generation'=%s
-              AND inbound.message->'msg_id'=ANY(%s::jsonb[])""",
-        (item['tenant_id'], item['user_id'], item['wecom_account_id'], item['task_id'],
-         item['session'], msg_ids[0], generation, [Json(msg_id) for msg_id in msg_ids]))
+              AND inbound.message->'msg_id'=ANY(%s::jsonb[])
+              AND ((t.id<>%s AND b.status='succeeded') OR (
+                 b.reply_mode='prepare' AND b.status IN ('failed','ended_by_removal','ended_by_delete')
+                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.end_json->'replies') reply
+                      WHERE reply->'inbound_msg_ids' @> jsonb_build_array(inbound.message->'msg_id'))))""",
+        (item['tenant_id'], item['user_id'], item['wecom_account_id'], item['session'], msg_ids[0], generation,
+         [Json(msg_id) for msg_id in msg_ids], item['task_id']))
     return {row['msg_id'] for row in db.fetchall()}
 
 
@@ -937,7 +941,7 @@ def _persist_read_result(item, cursor, generation, messages, *, has_more, recent
                 agent_id=item['agent_id'],
                 instruction_snapshot=item['instruction'],
                 web_session_id=item['web_session_id'],
-                retry_count=retry_count)
+                retry_count=retry_count, reply_mode=failed['reply_mode'] if retry_count and failed else None)
         if not work and not failed and has_more and type((item['monitor_scan'] or {}).get('batch_index')) is int:
             next_scan = {'purpose': 'inbound', 'batch_deferred': True}
         db.execute(

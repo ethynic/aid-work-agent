@@ -5168,3 +5168,8 @@
   remark: "subagent_definitions 增加 identity_mode 字段，数字员工身份模式（assignee_proxy=代理归属员工 / visitor_self=访客本人，AI系统助手短信验证身份拆分）"
   statements: |
     ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS identity_mode TEXT;
+- datetime: "2026-12-11 14:43:34"
+  remark: "企微代理批次记录准备模式与持久回复计划"
+  statements: |
+    ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_mode TEXT;
+    ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_plan JSONB;

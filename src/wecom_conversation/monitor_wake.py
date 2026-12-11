@@ -50,6 +50,31 @@ def publish_runner_terminal(runner, connection_factory):
             (runner['tenant_id'], str(group['device_id']), group['wecom_account_id'])))
 
 
+def publish_prepared_receipt(invocation):
+    """Prompt durable settlement of an original or its scoped status read."""
+    from src.db.database import get_db_connection
+    from .operations import RECONCILIATION_KIND
+    from .proxy_prepared import SEND_KIND
+
+    if not settings.redis.enabled or invocation.get('business_kind') not in {SEND_KIND, RECONCILIATION_KIND}:
+        return
+    reference = invocation.get('business_ref') or {}
+    original_id = reference.get('send_invocation_id') if invocation['business_kind'] == RECONCILIATION_KIND else invocation['id']
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute('''SELECT t.wecom_account_id FROM local_tool_invocations i
+            JOIN bs_wecom_proxy_batches b ON b.id::text=i.business_ref->>'batch_id'
+                AND b.tenant_id=i.tenant_id AND b.user_id=i.user_id
+            JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id AND t.user_id=b.user_id
+            WHERE i.id=%s AND i.tenant_id=%s AND i.user_id=%s AND i.device_id=%s AND i.business_kind=%s
+              AND b.status IN ('running','reconcile_hold')''',
+            (original_id, invocation['tenant_id'], invocation['user_id'], invocation['device_id'], SEND_KIND))
+        task = cursor.fetchone()
+    if task:
+        redis_client.publish(_dispatch_channel(), json.dumps(
+            (invocation['tenant_id'], str(invocation['device_id']), task['wecom_account_id'])))
+
+
 def _publish_current_group(row, target_id, locator, data, latest_peer):
     from src.db.database import get_db_connection
 

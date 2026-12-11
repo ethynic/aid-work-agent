@@ -328,6 +328,7 @@ class RuntimeExecution:
                     allow_unselected.add(key)
         await self.catalog.prime_local_tools(self.identity, provider_devices,
             include_runtime_plugins=getattr(root, 'durable_owner', False),
+            **({'request_data': request_data} if request_data else {}),
             **({'allow_unselected_providers': allow_unselected} if allow_unselected else {}))
 
     async def run(self, text, user=None, attachments=None, request_context=None,

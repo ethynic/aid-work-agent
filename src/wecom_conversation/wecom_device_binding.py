@@ -71,7 +71,7 @@ def assert_proxy_dispatch_in_tx(cursor, row, role, arguments):
     from src.local_tools.repository import DeviceOperationUnresolved
 
     cursor.execute(
-        """SELECT b.status AS batch_status, b.session, b.task_id,
+        """SELECT b.status AS batch_status, b.session, b.task_id, b.reply_mode,
                   t.status AS task_status, t.user_id AS task_user_id,
                   t.agent_id AS task_agent_id, s.status AS target_status
            FROM bs_wecom_proxy_batches b
@@ -87,6 +87,8 @@ def assert_proxy_dispatch_in_tx(cursor, row, role, arguments):
         raise DeviceOperationUnresolved('WECOM_PROXY_BATCH_MISSING')
     if batch['batch_status'] != 'running':
         raise DeviceOperationUnresolved('WECOM_PROXY_QUEUE_NOT_ACQUIRED')
+    if batch.get('reply_mode') == 'prepare' and role not in {READ_ONE, READ_MANY}:
+        raise DeviceOperationUnresolved('WECOM_PROXY_PREPARE_READ_ONLY')
     if batch['task_status'] == 'deleted':
         raise DeviceOperationUnresolved('WECOM_PROXY_TASK_DELETED')
     if batch['target_status'] != 'active':

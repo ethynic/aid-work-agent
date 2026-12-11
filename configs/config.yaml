@@ -513,6 +513,7 @@ boss_conversation:
 wecom_proxy:
   dual_slot_groups: []
   batch_monitor_groups: []
+  prepared_reply_groups: []
 
 # Independent AgentRunner service. Enable only when its API and worker are configured.
 # 服务间凭据统一为 .env 明文 AGENT_RUNNER_WEB_SERVICE_TOKEN（主 API 与 runner-api

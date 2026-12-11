@@ -1,0 +1,819 @@
+"""Prepared replies follow the production runner and signed Runtime paths."""
+
+import asyncio
+import json
+from threading import Event
+from time import monotonic
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+from apscheduler.schedulers.background import BackgroundScheduler
+import pytest
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
+from psycopg2.extras import Json
+
+from src.config.settings import WecomProxyPilotGroup, settings
+from src.core.cache_utils import invalidate_user_cache
+from src.db.database import get_db_connection
+from src.local_tools import repository
+from src.local_tools.api import router as runtime_router, sha256_hex
+from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, sync_plugin_manifests
+from src.scheduler.manager import ScheduledTaskManager
+from src.services.agent_runner.execution_repository import ExecutionRepository
+from src.services.agent_runner.finalizer import RunnerFinalizer
+from src.services.agent_runner.ownership import Attempt
+from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_prepared, proxy_tasks
+from src.wecom_conversation.operations import PROVIDER, READ_MANY, RECONCILE, SEND_TEXT, enqueue_in_tx
+from tests.fixtures.runtime_plugin_registry import signed_registry
+
+from .test_proxy_dispatch_wake import _submit
+from .test_proxy_dispatcher import USER, _batch_row, _grant_agent, _locator, _register, _target_row
+from .test_proxy_reply_slots import _batches, pilot  # noqa: F401
+from .test_proxy_tasks_service import _baseline
+from .test_scheduled_delivery import _claim_device, _execute, _plan, _result, _started, _success, scheduled  # noqa: F401
+from .test_scheduled_delivery import _claim_parallel_monitor, _parallel_read_result
+
+
+@pytest.fixture
+def prepared(pilot, monkeypatch, tmp_path):
+    group, _ = pilot
+    opts = WecomProxyPilotGroup(tenant_id=group[0], device_id=group[1], account=group[2])
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [opts])
+    root = tmp_path / 'prepare-declarations'
+    root.mkdir()
+    mentions = {'type': 'array', 'items': {'type': 'object', 'properties': {'user_id': {'type': 'string'}},
+                                          'required': ['user_id'], 'additionalProperties': False}}
+    schema = {'type': 'object', 'properties': {'session': {'type': 'string'}, 'text': {'type': 'string'},
+                                               'mentions': mentions}, 'required': ['session', 'text'],
+              'additionalProperties': False}
+    tools = [{'name': name, 'description': 'Fixture', 'inputSchema': schema if role == SEND_TEXT else {'type': 'object'},
+              'annotations': {'readOnlyHint': role != SEND_TEXT}}
+             for name, role in (('wecom_message_send', SEND_TEXT), ('wecom_read_sessions', READ_MANY),
+                               ('wecom_send_status', RECONCILE))]
+    agent = {'wecom_message_send': {'description': '签名指引测试：正文邮箱不变，按稳定成员 ID 提及。',
+                                     'inputSchema': schema}}
+    operations = {tool['name']: {'role': role, 'version': 1}
+                  for tool, role in zip(tools, (SEND_TEXT, READ_MANY, RECONCILE))}
+    manifest = signed_registry(root, provider=PROVIDER)(*tools, agent=agent, operations=operations)
+    trust = str(root / 'trust-roots.json')
+    reported = {'providers': [PROVIDER], 'capabilities': ['tool_declarations_v1'],
+                'declared_tools': {PROVIDER: list(operations)},
+                'parallel_tools': {PROVIDER: ['wecom_read_sessions']},
+                'plugin_manifest_digests': {PROVIDER: manifest['envelope']['manifest_digest']}}
+    capabilities, missing = sync_plugin_manifests(trust, group[1], reported, None, {PROVIDER: manifest})
+    assert not missing
+    monkeypatch.setattr(settings.agent_runner, 'plugin_trust_roots', trust)
+    _execute('UPDATE local_tool_devices SET capabilities_json=%s WHERE id=%s', (Json(capabilities), group[1]))
+    _grant_agent(group[0])
+    invalidate_user_cache(USER)
+    monkeypatch.setattr(proxy_dispatcher, '_fetch_recent_context', AsyncMock(return_value=[]))
+
+    async def submit(batch, submit_text):
+        row, _principal = await asyncio.to_thread(_submit, group, batch, submit_text)
+        return {'runner': row}
+
+    monkeypatch.setattr(proxy_dispatcher, '_submit_runner', submit)
+    auth = {'tenant_id': group[0], 'id': group[1], 'user_id': USER, 'capabilities_json': capabilities}
+    monkeypatch.setattr(proxy_api, '_task_device', AsyncMock(return_value=(auth, None)))
+    return group, auth
+
+
+def _terminal(group, batch, replies, *, unanswered=()):
+    batch = _batch_row(group[0], batch['id'])
+    owned = ExecutionRepository().acquire('p28-prepare-fixture', 120)
+    assert owned['runner_id'] == batch['runner_id']
+    return _finish_owned(batch, owned, replies, unanswered)
+
+
+def _finish_owned(batch, owned, replies, unanswered=()):
+    execution = ExecutionRepository()
+    attempt = Attempt(owned['runner_id'], owned['worker_id'], owned['attempt'])
+    output = json.dumps(dict(schema_version=1, batch_id=str(batch['id']), task_id=str(batch['task_id']),
+        session=batch['session'], batch_end_msg_id=batch['batch_end_msg_id'], needs_reply=bool(replies),
+        replies=replies, unanswered=unanswered))
+    execution.stage_finalization(attempt, owned['revision'], {},
+        {'status': 'completed', 'output': output, 'messages': []}, owned['public_snapshot'])
+    return RunnerFinalizer().finalize(attempt)
+
+
+def _reply(body='请联系 service@example.com', ids=None, mentions=None):
+    return {'message_ids': ids or [101], 'text': body, **({'mentions': mentions} if mentions else {})}
+
+
+def _enrich(group, batch, *, extra=False):
+    row = _batch_row(group[0], batch['id'])
+    snapshot = row['input_snapshot']
+    snapshot['messages'][0].update(sender_id='123', mentions=[{'kind': 'user', 'user_id': group[2]}])
+    if extra:
+        snapshot['messages'].append({**snapshot['messages'][0], 'msg_id': 102})
+    _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s,batch_end_msg_id=%s WHERE id=%s',
+             (Json(snapshot), 102 if extra else 101, batch['id']))
+
+
+@pytest.mark.asyncio
+async def test_third_runner_starts_before_first_device_receipt_and_signed_body_is_preserved(prepared):
+    group, auth = prepared
+    batches = _batches(group, range(1, 11))
+    _enrich(group, batches[0])
+    await proxy_dispatcher.run_tick(group)
+    initial = [_batch_row(group[0], batch['id']) for batch in batches]
+    assert [row['reply_mode'] for row in initial[:3]] == ['prepare', 'prepare', None]
+    assert '签名指引测试' in initial[0]['submit_text']
+    assert await _claim_device(auth) is None
+    _terminal(group, batches[0], [_reply(mentions=[{'user_id': '123'}])])
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batches[2]['id'])['runner_id']
+    send = await _claim_device(auth)
+    assert send['arguments'] == {'session': batches[0]['session'], 'text': '请联系 service@example.com',
+                                 'mentions': [{'user_id': '123'}]}
+    await _started(auth, send)
+    await proxy_dispatcher.run_tick(group)
+    assert await _claim_device(auth) is None
+    assert _batch_row(group[0], batches[0]['id'])['status'] == 'running'
+    assert _target_row(group[0], batches[0]['task_id'], batches[0]['session'])['processed_position'] == 100
+    await _result(auth, send, **_success(batches[0]['session']))
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batches[0]['id'])['status'] == 'succeeded'
+    assert _target_row(group[0], batches[0]['task_id'], batches[0]['session'])['processed_position'] == 101
+
+
+@pytest.mark.asyncio
+async def test_prepared_send_uses_existing_authenticated_http_runtime_contract(prepared):
+    group, auth = prepared
+    batch = _batches(group, [22])[0]
+    token = uuid4().hex
+    _execute('UPDATE local_tool_devices SET token_hash=%s WHERE id=%s', (sha256_hex(token), group[1]))
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group)
+    app = FastAPI()
+    app.include_router(runtime_router)
+    base = '/api/local-tools/runtime'
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://localhost') as client:
+        declared = {'plugin_manifest_digests': auth['capabilities_json']['plugin_manifest_digests']}
+        assert (await client.post(base + '/claim?wait=0', json=declared)).status_code == 401
+        headers = {'Authorization': f'Bearer {token}'}
+        response = await client.post(base + '/claim?wait=0', headers=headers, json=declared)
+        assert response.status_code == 200
+        invocation = response.json()
+        path = base + '/invocations/' + invocation['invocation_id']
+        claim = {'claim_token': invocation['claim_token']}
+        assert (await client.post(path + '/started', headers=headers, json=claim)).json()['state'] == 'running'
+        result = {**claim, **_success(batch['session'])}
+        assert (await client.post(path + '/result', headers=headers, json=result)).status_code == 200
+        assert (await client.post(path + '/result', headers=headers, json=result)).status_code == 200
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
+    assert _execute('SELECT 1 FROM client_usage_logs WHERE tenant_id=%s', (group[0],)) == []
+
+
+@pytest.mark.asyncio
+async def test_one_hundred_confirmed_groups_keep_two_preparations_while_writes_are_blocked(prepared):
+    group, auth = prepared
+    batches = _batches(group, range(1, 51)) + _batches(group, range(51, 101))
+    assert len({batch['task_id'] for batch in batches}) == 2  # The normal configuration limit is 50 per task.
+    expected = {}
+    for index, batch in enumerate(batches, 101):
+        snapshot = batch['input_snapshot']
+        snapshot['messages'][0]['msg_id'] = index
+        _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s,batch_end_msg_id=%s WHERE id=%s',
+                 (Json(snapshot), index, batch['id']))
+        expected[batch['session']] = (index, f'reply to original inbound {index}')
+
+    def active_writes():
+        return _execute('''SELECT id,state FROM local_tool_invocations WHERE tenant_id=%s AND business_kind=%s
+            AND state IN ('queued','claimed','running','cancel_requested')''', (group[0], proxy_prepared.SEND_KIND))
+
+    first = None
+    for prepared_count in range(0, 100, 2):
+        await proxy_dispatcher.run_tick(group, lane='prepare')
+        generating = {row['runner_id']: row for row in _execute('''SELECT * FROM bs_wecom_proxy_batches
+            WHERE tenant_id=%s AND status='running' AND reply_mode='prepare' AND reply_plan IS NULL''', (group[0],))}
+        assert len(generating) == 2, f'write backlog stopped replenishing both slots after {prepared_count} plans'
+        execution = ExecutionRepository()
+        for _ in range(2):
+            owned = execution.acquire('p28-100-group-fixture', 120)
+            batch = generating.pop(owned['runner_id'])
+            inbound, body = expected[batch['session']]
+            _finish_owned(batch, owned, [_reply(body, [inbound])])
+        await proxy_dispatcher.run_tick(group, lane='device')
+        if first is None:
+            first = await _claim_device(auth)
+            await _started(auth, first)
+        assert [(str(row['id']), row['state']) for row in active_writes()] == [(first['invocation_id'], 'running')]
+
+    plans = _execute('SELECT session,reply_plan,send_results FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    assert len(plans) == 100 and all(not row['send_results'] for row in plans)
+    assert {row['session']: (row['reply_plan']['replies'][0]['inbound_msg_ids'][0],
+                              row['reply_plan']['replies'][0]['text']) for row in plans} == expected
+    assert await _claim_device(auth) is None
+
+    received = {}
+    invocation = first
+    for _ in range(100):
+        session, body = (invocation['arguments'][field] for field in ('session', 'text'))
+        assert session not in received and body == expected[session][1]
+        assert [(str(row['id']), row['state']) for row in active_writes()] == [(invocation['invocation_id'], 'running')]
+        received[session] = body
+        await _result(auth, invocation, **_success(session))
+        await proxy_dispatcher.run_tick(group, lane='device')
+        if len(received) < 100:
+            invocation = await _claim_device(auth)
+            await _started(auth, invocation)
+
+    assert received == {session: body for session, (_, body) in expected.items()}
+    assert not active_writes() and await _claim_device(auth) is None
+    settled = _execute('''SELECT s.session,s.processed_position,b.status FROM bs_wecom_proxy_task_sessions s
+        JOIN bs_wecom_proxy_batches b ON b.tenant_id=s.tenant_id AND b.task_id=s.task_id AND b.session=s.session
+        WHERE s.tenant_id=%s''', (group[0],))
+    assert {(row['session'], row['processed_position'], row['status']) for row in settled} == {
+        (session, inbound, 'succeeded') for session, (inbound, _) in expected.items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['resume','edit'])
+async def test_stop_preserves_started_proof_and_releases_only_unstarted_tail(prepared, action):
+    group, auth = prepared
+    batch = _batches(group, [31])[0]
+    _enrich(group, batch, extra=True)
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batch, [_reply('first', [101]), _reply('second', [102])])
+    await proxy_dispatcher.run_tick(group)
+    first = await _claim_device(auth)
+    await _started(auth, first)
+    await _result(auth, first, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group)
+    tail = await _claim_device(auth)
+    assert tail['arguments']['text'] == 'second'
+    proxy_tasks.request_stop(group[0], USER, batch['task_id'])
+    with pytest.raises(HTTPException) as refused:
+        await _started(auth, tail)
+    assert refused.value.status_code == 409
+    await proxy_dispatcher.run_tick(group)
+    stored = _batch_row(group[0], batch['id'])
+    assert stored['status'] == 'pending' and stored['send_results'][0]['status'] == 'sent'
+    assert await _claim_device(auth) is None
+    if action == 'edit':
+        proxy_tasks.edit_stopped_task(group[0], USER, batch['task_id'], instruction='新指令')
+    proxy_tasks.complete_start(group[0], USER, batch['task_id'], device_id=group[1], self_user_id=group[2], baselines={})
+    await proxy_dispatcher.run_tick(group)
+    if action == 'edit':
+        assert await _claim_device(auth) is None
+        from src.wecom_conversation.proxy_monitor import _inbound_handled_by_other_tasks
+
+        with get_db_connection() as conn:
+            assert _inbound_handled_by_other_tasks(conn.cursor(), {**batch, 'wecom_account_id': group[2]},
+                                                   'gen-2', [{'msg_id': 101}, {'msg_id': 102}]) == {101}
+    else:
+        resumed = await _claim_device(auth)
+        assert resumed['invocation_id'] not in {first['invocation_id'], tail['invocation_id']}
+        assert resumed['arguments']['text'] == 'second'
+        await _started(auth, resumed)
+        await _result(auth, resumed, **_success(batch['session']))
+        await proxy_dispatcher.run_tick(group)
+        assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
+
+
+@pytest.mark.asyncio
+async def test_uncertain_write_only_reconciles_original_invocation(prepared):
+    group, auth = prepared
+    batch = _batches(group, [51])[0]
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group)
+    send = await _claim_device(auth)
+    await _started(auth, send)
+    receipt = 'send-2026-12-11T06-00-00-000Z'
+    await _result(auth, send, success=False, effect='unknown', code='SEND_VERIFY_UNKNOWN', data={'receipt_id': receipt})
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'reconcile_hold'
+    await proxy_dispatcher.run_tick(group)
+    check = await _claim_device(auth)
+    assert check['tool_name'] == 'wecom_send_status' and check['arguments'] == {'receipt_id': receipt}
+    await _started(auth, check)
+    await _result(auth, check, success=True, effect='none', data={'send_status': 'confirmed'})
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
+    assert await _claim_device(auth) is None
+    assert _execute('SELECT id FROM local_tool_invocations WHERE tenant_id=%s AND business_kind=%s',
+                    (group[0], proxy_prepared.SEND_KIND)) == [{'id': repository.get_invocation(send['invocation_id'], group[0])['id']}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('readback', ['ambiguous', 'failed'])
+async def test_uncertain_finished_write_does_not_block_two_other_signed_writes(prepared, readback):
+    group, auth = prepared
+    first = _batches(group, [55])[0]
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    _terminal(group, first, [_reply('original A')])
+    await proxy_dispatcher.run_tick(group, lane='device')
+    original = await _claim_device(auth)
+    await _started(auth, original)
+
+    second, third = _batches(group, [56, 57])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    assert all(_batch_row(group[0], batch['id'])['runner_id'] for batch in (second, third))
+    _terminal(group, second, [_reply('independent B')])
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert _batch_row(group[0], second['id'])['reply_plan']  # B is ready while A still owns the physical lane.
+    assert await _claim_device(auth) is None
+
+    receipt = 'send-2026-12-11T06-00-00-000Z'
+    await _result(auth, original, success=False, effect='unknown', code='SEND_VERIFY_UNKNOWN', data={'receipt_id': receipt})
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert _batch_row(group[0], first['id'])['status'] == 'reconcile_hold'
+    _terminal(group, third, [_reply('independent C')])
+
+    second_send = await _claim_device(auth)
+    assert second_send['arguments']['text'] == 'independent B'  # No readback or timeout precedes B.
+    await _started(auth, second_send)
+    await _result(auth, second_send, **_success(second['session']))
+    await proxy_dispatcher.run_tick(group, lane='device')
+
+    observation = await _claim_device(auth)
+    assert observation['tool_name'] == 'wecom_send_status' and observation['arguments'] == {'receipt_id': receipt}
+    await _started(auth, observation)
+    if readback == 'ambiguous':
+        await _result(auth, observation, success=True, effect='none', data={
+            'send_status': 'unconfirmed', 'reconciliation': {'reason': 'ambiguous'}})
+    else:
+        await _result(auth, observation, success=False, effect='none', code='LOCALDB_UNAVAILABLE')
+    await proxy_dispatcher.run_tick(group, lane='device')
+
+    third_send = await _claim_device(auth)
+    assert third_send['arguments']['text'] == 'independent C'
+    await _started(auth, third_send)
+    await _result(auth, third_send, **_success(third['session']))
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert [_batch_row(group[0], batch['id'])['status'] for batch in (first, second, third)] == [
+        'reconcile_hold', 'succeeded', 'succeeded']
+    assert [_target_row(group[0], batch['task_id'], batch['session'])['processed_position']
+            for batch in (first, second, third)] == [100, 101, 101]
+    assert _execute("SELECT id::text AS id FROM local_tool_invocations WHERE tenant_id=%s AND business_kind=%s "
+                    "AND business_ref->>'batch_id'=%s", (group[0], proxy_prepared.SEND_KIND, str(first['id']))) == [
+        {'id': original['invocation_id']}]
+    assert await _claim_device(auth) is None
+
+
+@pytest.mark.asyncio
+async def test_stop_and_edit_while_uncertain_retains_proof_and_releases_unanswered_input(prepared):
+    group, auth = prepared
+    batch = _batches(group, [53])[0]
+    _enrich(group, batch, extra=True)
+    _execute('''UPDATE bs_wecom_proxy_batches SET input_snapshot=jsonb_set(input_snapshot,'{source_generation}','"gen-1"')
+                WHERE id=%s''', (batch['id'],))
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batch, [_reply('A', [101]), _reply('B', [102])])
+    await proxy_dispatcher.run_tick(group)
+    send = await _claim_device(auth)
+    await _started(auth, send)
+    await _result(auth, send, success=False, effect='unknown', code='SEND_VERIFY_UNKNOWN',
+                  data={'receipt_id': 'send-2026-12-11T06-00-00-000Z'})
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'reconcile_hold'
+    assert proxy_tasks.request_stop(group[0], USER, batch['task_id'])['status'] == 'stopped'
+    proxy_tasks.edit_stopped_task(group[0], USER, batch['task_id'], instruction='仅根据新口径回复')
+    await proxy_dispatcher.run_tick(group)
+    read = await _claim_device(auth)
+    assert read['tool_name'] == 'wecom_send_status'
+    await _started(auth, read)
+    await _result(auth, read, success=True, effect='none', data={'send_status': 'confirmed'})
+    await proxy_dispatcher.run_tick(group)
+    stored = _batch_row(group[0], batch['id'])
+    assert stored['status'] == 'failed' and stored['cli_error'] == proxy_prepared.REPLACED
+    assert [item['inbound_msg_ids'] for item in stored['end_json']['replies']] == [[101]]
+    assert stored['send_results'][0]['invocation_id'] == send['invocation_id']
+    proxy_tasks.complete_start(group[0], USER, batch['task_id'], device_id=group[1], self_user_id=group[2], baselines={})
+    await proxy_dispatcher.run_tick(group)
+    assert await _claim_device(auth) is None
+    assert _target_row(group[0], batch['task_id'], batch['session'])['processed_position'] == 100
+    with pytest.raises(HTTPException) as stale:
+        await _started(auth, send)
+    assert stale.value.status_code == 404
+    await proxy_monitor.run_tick(group)
+    read = await _claim_parallel_monitor(auth)
+    await _parallel_read_result(auth, read, 'wb1.fresh', 101, 102)
+    assert await proxy_monitor.run_tick(group)
+    fresh, = _execute('SELECT * FROM bs_wecom_proxy_batches WHERE task_id=%s AND id<>%s',
+                      (batch['task_id'], batch['id']))
+    assert fresh['instruction_snapshot'] == '仅根据新口径回复'
+    assert [msg['msg_id'] for msg in fresh['input_snapshot']['messages']] == [102]
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, fresh, [_reply('按新指令回复 B', [102])])
+    await proxy_dispatcher.run_tick(group)
+    replacement = await _claim_device(auth)
+    assert replacement['arguments']['text'] == '按新指令回复 B'
+    await _started(auth, replacement)
+    await _result(auth, replacement, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], fresh['id'])['status'] == 'succeeded'
+    assert _target_row(group[0], batch['task_id'], batch['session'])['processed_position'] == 102
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop_before_terminal', [False, True])
+async def test_terminal_plan_detaches_from_live_capability_and_stop_finishes(prepared, stop_before_terminal):
+    group, auth = prepared
+    batch = _batches(group, [54])[0]
+    await proxy_dispatcher.run_tick(group)
+    _execute("UPDATE local_tool_devices SET status='revoked' WHERE id=%s", (group[1],))
+    if stop_before_terminal:
+        assert not proxy_tasks.request_stop(group[0], USER, batch['task_id'])['stop_settled']
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group)
+    stored = _batch_row(group[0], batch['id'])
+    assert stored['status'] == 'pending' and stored['reply_plan']['replies'][0]['text'] == _reply()['text']
+    assert _execute('SELECT id FROM local_tool_invocations WHERE tenant_id=%s AND business_kind=%s',
+                    (group[0], proxy_prepared.SEND_KIND)) == []
+    if not stop_before_terminal:
+        assert proxy_tasks.request_stop(group[0], USER, batch['task_id'])['stop_settled']
+    assert proxy_tasks.get_task(group[0], USER, batch['task_id'])['status'] == 'stopped'
+
+
+@pytest.mark.asyncio
+async def test_unclaimed_outdated_signed_write_is_retired_without_spending_reply(prepared):
+    group, auth = prepared
+    batch = _batches(group, [55])[0]
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group)
+    stored = _batch_row(group[0], batch['id'])
+    original = stored['reply_plan']['replies'][0]['invocation_id']
+    _execute("UPDATE local_tool_devices SET capabilities_json='{}' WHERE id=%s", (group[1],))
+    await proxy_dispatcher.run_tick(group)
+    cancelled = repository.get_invocation(original, group[0])
+    assert (cancelled['state'], cancelled['effect'], cancelled['error_code']) == ('cancelled', 'none', PLUGIN_CHANGED_CODE)
+    assert _batch_row(group[0], batch['id'])['status'] == 'pending'
+    _execute('UPDATE local_tool_devices SET capabilities_json=%s WHERE id=%s', (Json(auth['capabilities_json']), group[1]))
+    await proxy_dispatcher.run_tick(group)
+    send = await _claim_device(auth)
+    assert send['invocation_id'] != original and send['arguments']['text'] == _reply()['text']
+    await _started(auth, send)
+    await _result(auth, send, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group)
+    settled = _batch_row(group[0], batch['id'])
+    assert settled['status'] == 'succeeded' and settled['runner_id'] == stored['runner_id']
+
+
+@pytest.mark.asyncio
+async def test_legacy_waiting_runner_keeps_send_authority_across_pilot_enable(prepared, monkeypatch):
+    group, _ = prepared
+    enabled = settings.wecom_proxy.prepared_reply_groups
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    old = _batches(group, [71])[0]
+    await proxy_dispatcher.run_tick(group)
+    bound = _batch_row(group[0], old['id'])
+    assert bound['runner_id'] and bound['reply_mode'] is None
+    _execute("UPDATE agent_runners SET status='waiting' WHERE runner_id=%s", (bound['runner_id'],))
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], old['id'])['status'] == 'waiting'
+    with get_db_connection() as conn:
+        proxy_tasks.requeue_waiting_batches_in_tx(conn.cursor(), group[0], task_ids=[old['task_id']])
+        conn.commit()
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', enabled)
+    resume = AsyncMock()
+    monkeypatch.setattr(proxy_dispatcher, '_post_resume', resume)
+    await proxy_dispatcher.run_tick(group)
+    resumed = _batch_row(group[0], old['id'])
+    assert resumed['status'] == 'running' and resumed['reply_mode'] is None
+    assert resumed['runner_id'] == bound['runner_id'] and resumed['submit_text'] == bound['submit_text']
+    resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_legacy_frozen_submit_remains_byte_identical_on_orphan_replay_after_enable(prepared, monkeypatch):
+    group, _ = prepared
+    enabled = settings.wecom_proxy.prepared_reply_groups
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    old = _batches(group, [72])[0]
+    assert proxy_dispatcher._occupy_batch(old)
+    intent = await proxy_dispatcher._resolve_submit_text(_batch_row(group[0], old['id']))
+    frozen = proxy_dispatcher.build_submit_body({**_batch_row(group[0], old['id']), 'device_id': group[1],
+                                                'self_user_id': group[2]}, intent)
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', enabled)
+    await proxy_dispatcher.run_tick(group)
+    resumed = _batch_row(group[0], old['id'])
+    assert resumed['runner_id'] and resumed['reply_mode'] is None
+    stored, = _execute('SELECT input FROM agent_runners WHERE runner_id=%s', (resumed['runner_id'],))
+    for key in ('text', 'prompt_augmentations', 'request_data'):
+        assert stored['input'][key] == frozen[key]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('manual_kind', ['agent_runner', None])
+async def test_manual_fifo_then_scheduled_and_opening_keep_actual_device_turn(prepared, manual_kind):
+    group, auth = prepared
+    batches = _batches(group, [81, 82, 83])
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, batches[0], [_reply()])
+    with get_db_connection() as conn:
+        manual_id = enqueue_in_tx(conn.cursor(), group[0], USER, group[1], SEND_TEXT,
+            {'session': batches[0]['session'], 'text': 'already queued manual'}, batches[0]['web_session_id'],
+            business_kind=manual_kind)
+        conn.commit()
+    _, scheduled_targets = _plan(group)
+    opening = _locator(85, account=group[2])
+    _register(group[0], opening, device=group[1])
+    opening_task = proxy_tasks.create_task(group[0], USER, device_id=group[1], account=group[2], self_user_id=group[2],
+        title='opening', agent_id='agent-a', instruction='reply', sessions=[opening], opening_message='开场白')
+    proxy_tasks.complete_start(group[0], USER, opening_task['id'], device_id=group[1],
+                                self_user_id=group[2], baselines={opening: _baseline()})
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batches[2]['id'])['runner_id'], 'ready preparation must not wait for device priority turns'
+    # Agent-runner calls use the ordinary FIFO, and older unbound calls retain
+    # the existing NULL-kind ordering behind scheduled/opening calls.
+    ordered = ([manual_id, *scheduled_targets, opening] if manual_kind else [*scheduled_targets, opening, manual_id])
+    for expected in (*ordered, batches[0]['session']):
+        await proxy_dispatcher.run_tick(group)
+        actual = await _claim_device(auth)
+        if expected == manual_id:
+            assert actual['invocation_id'] == str(manual_id)
+        else:
+            assert actual['arguments']['session'] == expected
+        await _started(auth, actual)
+        await _result(auth, actual, **_success(actual['arguments']['session']))
+    await proxy_dispatcher.run_tick(group)
+    assert await _claim_device(auth) is None
+    assert _batch_row(group[0], batches[0]['id'])['status'] == 'succeeded'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('turn', ['prepared', 'scheduled', 'opening'])
+async def test_device_turn_is_claimable_while_next_preparation_fetches_context(prepared, monkeypatch, turn):
+    group, auth = prepared
+    first, _, following = _batches(group, [91, 92, 93])
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, first, [_reply()])
+    expected = _device_turn_target(group, first, turn)
+
+    fetching, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(_tenant, _user, _device, locator, _before):
+        assert locator == following['session']
+        fetching.set()
+        await release.wait()
+        return []
+
+    monkeypatch.setattr(proxy_dispatcher, '_fetch_recent_context', fetch)
+    tick = asyncio.create_task(proxy_dispatcher.run_tick(group))
+    try:
+        await asyncio.wait_for(fetching.wait(), 3)
+        invocation = await _claim_device(auth)
+        assert invocation is not None, 'ready device turn waited for another conversation\'s context'
+        assert invocation['arguments']['session'] == expected
+        await _started(auth, invocation)
+        assert _batch_row(group[0], following['id'])['runner_id'] is None
+    finally:
+        release.set()
+        await tick
+
+    assert _batch_row(group[0], following['id'])['runner_id']
+    actual = repository.get_invocation(invocation['invocation_id'], group[0])
+    assert actual['state'] == 'running', 'preparation should not wait for completion of the admitted write'
+
+
+def _device_turn_target(group, first, turn):
+    if turn == 'scheduled':
+        _, targets = _plan(group)
+        return targets[0]
+    if turn == 'opening':
+        target = _locator(94, account=group[2])
+        _register(group[0], target, device=group[1])
+        task = proxy_tasks.create_task(group[0], USER, device_id=group[1], account=group[2], self_user_id=group[2],
+            title='opening', agent_id='agent-a', instruction='reply', sessions=[target], opening_message='开场白')
+        proxy_tasks.complete_start(group[0], USER, task['id'], device_id=group[1], self_user_id=group[2],
+                                   baselines={target: _baseline()})
+        return target
+    return first['session']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('turn', ['prepared', 'scheduled', 'opening'])
+async def test_device_turn_is_claimable_while_prepared_orphan_runner_resubmits(prepared, monkeypatch, turn):
+    group, auth = prepared
+    first, orphan = _batches(group, [95, 96])
+    original = proxy_dispatcher._submit_runner
+    retrying, release = asyncio.Event(), asyncio.Event()
+    submits = []
+
+    async def submit(batch, text):
+        if batch['id'] == orphan['id']:
+            submits.append(proxy_dispatcher.build_submit_body(batch, text))
+            if len(submits) == 1:
+                raise TimeoutError('ordinary initial Runner POST timed out')
+            retrying.set()
+            await release.wait()
+        return await original(batch, text)
+
+    monkeypatch.setattr(proxy_dispatcher, '_submit_runner', submit)
+    await proxy_dispatcher.run_tick(group)
+    frozen = _batch_row(group[0], orphan['id'])
+    assert frozen['status'] == 'running' and frozen['runner_id'] is None and frozen['submit_text']
+    _terminal(group, first, [_reply()])
+    expected = _device_turn_target(group, first, turn)
+
+    tick = asyncio.create_task(proxy_dispatcher.run_tick(group))
+    try:
+        await asyncio.wait_for(retrying.wait(), 3)
+        invocation = await _claim_device(auth)
+        assert invocation is not None, 'ready device turn waited for another Runner to recover'
+        assert invocation['arguments']['session'] == expected
+        await _started(auth, invocation)
+    finally:
+        release.set()
+        await tick
+    assert submits[0] == submits[1]
+    assert _batch_row(group[0], orphan['id'])['runner_id']
+    assert repository.get_invocation(invocation['invocation_id'], group[0])['state'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_reattaching_already_terminal_prepared_orphan_can_deliver_in_same_turn(prepared, monkeypatch):
+    group, auth = prepared
+    batch = _batches(group, [99])[0]
+    original = proxy_dispatcher._submit_runner
+    submitted = []
+
+    async def submit(row, text):
+        accepted = await original(row, text)
+        submitted.append(accepted['runner']['runner_id'])
+        if len(submitted) == 1:
+            raise TimeoutError('accepted Runner response was lost')
+        return accepted
+
+    monkeypatch.setattr(proxy_dispatcher, '_submit_runner', submit)
+    await proxy_dispatcher.run_tick(group)
+    frozen = _batch_row(group[0], batch['id'])
+    assert frozen['runner_id'] is None
+    owned = ExecutionRepository().acquire('terminal-orphan-fixture', 120)
+    assert owned['runner_id'] == submitted[0]
+    _finish_owned(frozen, owned, [_reply()])
+
+    # There is no further timer/notification between recovery and the new claim.
+    await proxy_dispatcher.run_tick(group)
+    assert submitted == [submitted[0], submitted[0]]
+    operation = await _claim_device(auth)
+    assert operation['arguments']['session'] == batch['session']
+    await _started(auth, operation)
+    await _result(auth, operation, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('waiting_on', ['context', 'orphan'])
+async def test_real_scheduler_claims_second_ready_reply_while_a_prepare_waits(prepared, monkeypatch, waiting_on):
+    group, auth = prepared
+    first, second, following = _batches(group, [91, 92, 93])
+    await proxy_dispatcher.run_tick(group)
+    _terminal(group, first, [_reply('first')])
+    _terminal(group, second, [_reply('second')])
+    entered, release = Event(), Event()
+
+    async def block():
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 9)
+
+    if waiting_on == 'context':
+        async def fetch(_tenant, _user, _device, session, _before):
+            assert session == following['session']
+            await block()
+            return []
+
+        monkeypatch.setattr(proxy_dispatcher, '_fetch_recent_context', fetch)
+    else:
+        original = proxy_dispatcher._submit_runner
+        first_attempt = True
+
+        async def submit(batch, text):
+            nonlocal first_attempt
+            assert batch['id'] == following['id']
+            if first_attempt:
+                first_attempt = False
+                raise TimeoutError('ordinary initial Runner POST timed out')
+            await block()
+            return await original(batch, text)
+
+        monkeypatch.setattr(proxy_dispatcher, '_submit_runner', submit)
+        await proxy_dispatcher.run_tick(group)
+        assert _batch_row(group[0], following['id'])['runner_id'] is None
+
+    async def claim_promptly():
+        deadline = monotonic() + 2
+        invocation = await _claim_device(auth)
+        while invocation is None and monotonic() < deadline:
+            await asyncio.sleep(.02)
+            invocation = await _claim_device(auth)
+        return invocation
+
+    manager = ScheduledTaskManager()
+    monkeypatch.setattr(manager, '_load_wecom_proxy_groups', lambda: [group])
+    monkeypatch.setattr(manager, '_register_system_jobs', lambda: None)
+    manager._start_scheduler_locked()
+    try:
+        manager._scheduler.pause()
+        manager._refresh_wecom_proxy_group_jobs()
+        manager._scheduler.get_job('job_system_wecom_proxy_monitor:' + ':'.join(group)).pause()
+        manager._scheduler.resume()
+        assert await asyncio.to_thread(entered.wait, 3)
+        first_write = await claim_promptly()
+        assert first_write is not None, 'first ready write waited for an unrelated preparation job'
+        assert first_write['arguments']['text'] == 'first'
+        await _started(auth, first_write)
+        await _result(auth, first_write, **_success(first['session']))
+        # This is the same registered scheduler wake called by the Redis
+        # receipt subscriber after the protocol's signed result is accepted.
+        manager._wake_wecom_proxy_dispatch(group)
+        second_write = await claim_promptly()
+        assert second_write is not None, 'second ready write waited for an unrelated preparation job'
+        assert second_write['arguments']['text'] == 'second' and not release.is_set()
+        await _started(auth, second_write)
+        await _result(auth, second_write, **_success(second['session']))
+    finally:
+        release.set()
+        await asyncio.to_thread(manager.shutdown)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('run', range(4))
+@pytest.mark.parametrize('mode', ['p24', 'p28'])
+@pytest.mark.parametrize('model_ms,device_ms', [(40,100), (160,80)], ids=['device-bound', 'model-bound'])
+async def test_same_model_and_serial_device_comparison(prepared, monkeypatch, request, mode, run, model_ms, device_ms):
+    """Both paths receive the same ten inputs, model delays and signed desktop-result gates."""
+    group, auth = prepared
+    if mode == 'p24':
+        monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    batches = _batches(group, range(1, 11))
+    by_session = {batch['session']: batch for batch in batches}
+    manager = ScheduledTaskManager()
+    manager._scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+    manager._scheduler.start(paused=True)  # The fixture advances both jobs explicitly at the same events.
+    request.addfinalizer(manager.shutdown)
+    manager._refresh_wecom_proxy_group_jobs()
+    model_delay, write_delay = model_ms / 1000, device_ms / 1000
+    pending_models, receipt_times, generation_times, finished = [], [], [], set()
+    owned_by_session, device_work = {}, None
+    start = monotonic()
+
+    async def dispatch():
+        await asyncio.to_thread(manager._run_wecom_proxy_dispatch, group)
+        if mode == 'p28':
+            await asyncio.to_thread(manager._run_wecom_proxy_prepare, group)
+
+    execution = ExecutionRepository()
+    await dispatch()
+    while len(finished) < len(batches):
+        assert monotonic() - start < 20, 'the group did not drain under the controlled workload'
+        while (owned := execution.acquire('p28-ab-fixture', 120)) is not None:
+            session = owned['session_id']
+            batch = next(item for item in batches if item['web_session_id'] == session)
+            owned_by_session[batch['session']] = owned
+            generation_times.append(monotonic() - start)
+            pending_models.append((monotonic() + model_delay, batch))
+
+        if device_work is None and (invocation := await _claim_device(auth)) is not None:
+            await _started(auth, invocation)
+            device_work = (monotonic() + write_delay, invocation)
+            assert len(_execute("SELECT id FROM local_tool_invocations WHERE tenant_id=%s AND state='running'", (group[0],))) == 1
+
+        if not pending_models and device_work is None:
+            await dispatch()
+            continue
+        next_event = min([at for at, _ in pending_models] + ([device_work[0]] if device_work else []))
+        await asyncio.sleep(max(0, next_event - monotonic()))
+        due_models = [item for item in pending_models if item[0] <= monotonic()]
+        for item in due_models:
+            _, batch = item
+            pending_models.remove(item)
+            owned = owned_by_session[batch['session']]
+            if mode == 'p28':
+                _finish_owned(batch, owned, [_reply()])
+            else:
+                with get_db_connection() as conn:
+                    enqueue_in_tx(conn.cursor(), group[0], USER, group[1], SEND_TEXT,
+                        {'session': batch['session'], 'text': _reply()['text']}, batch['web_session_id'],
+                        business_kind='agent_runner', business_ref={'runner_id': owned['runner_id']})
+                    conn.commit()
+
+        if device_work and device_work[0] <= monotonic():
+            _, invocation = device_work
+            session = invocation['arguments']['session']
+            await _result(auth, invocation, **_success(session))
+            receipt_times.append(monotonic() - start)
+            if mode == 'p24':
+                _finish_owned(by_session[session], owned_by_session[session], [_reply()])
+            assert session not in finished
+            finished.add(session)
+            device_work = None
+        await dispatch()
+
+    assert len(generation_times) == len(receipt_times) == 10
+    if mode == 'p28':
+        assert generation_times[2] < receipt_times[0]
+    else:
+        assert generation_times[2] >= receipt_times[0]
+    assert all(_batch_row(group[0], batch['id'])['status'] == 'succeeded' for batch in batches)
+    print(f'P28 comparison {mode} round={run + 1} model_ms={model_ms} device_ms={device_ms} '
+          f'third_prepare_s={generation_times[2]:.4f} first_receipt_s={receipt_times[0]:.4f} '
+          f'all_receipts_s={receipt_times[-1]:.4f}')

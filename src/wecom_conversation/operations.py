@@ -319,12 +319,15 @@ def product_agent_policy():
     from .wecom_business_flow import run_wecom_business
     from .wecom_send_status import guarded_readback, no_dispatch_completion_known
     from .scheduled_delivery import SEND_KIND, authorize_in_tx, confirms_late_send
+    from . import proxy_prepared
     from .logsink import on_result_accepted
 
     return {PROVIDER: {
         'trusted_sources': {'wecom_proxy'},
         'allows': lambda identity, role: role in (TASK_AGENT_OPERATIONS if identity.source == 'wecom_proxy'
                                                   else TASK_AGENT_OPERATIONS | {DIRECTORY}),
+        'allows_request': proxy_prepared.allows_request,
+        'hide_legacy_device_tools': proxy_prepared.is_prepare_request,
         'execute': execute,
         'business_descriptor': 'wecom_conversation_business',
         'run_workflow': run_wecom_business,
@@ -351,6 +354,10 @@ def product_agent_policy():
                                          'authorize_start': authorize_in_tx,
                                          'bill_on_result': False,
                                          'accept_late_result': confirms_late_send},
+                             proxy_prepared.SEND_KIND: {'requires_start_authorization': True,
+                                                        'authorize_start': proxy_prepared.authorize_start,
+                                                        'bill_on_result': False,
+                                                        'accept_late_result': confirms_late_send},
                              'wecom_proxy_monitor_read': {'claim_requires_deadline': True}},
         'bill_invocation': False,
     }}

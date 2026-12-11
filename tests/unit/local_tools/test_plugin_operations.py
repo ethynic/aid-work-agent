@@ -100,6 +100,20 @@ async def test_product_task_role_grants_stay_narrow(signed_device):
 
 
 @pytest.mark.asyncio
+async def test_prepared_product_turn_keeps_signed_read_and_hides_send(signed_device):
+    active = signed_device('a', {'available_batch': READ_MANY, 'available_write': SEND_TEXT}, selected=True)
+    identity = Identity('tenant', 'user', 'session', source='wecom_proxy', session_kind='web')
+    catalog = make_catalog(configured=('boss_send_to',))
+    definitions = catalog.tool_registry.get_tool_definitions
+    catalog.tool_registry.get_tool_definitions = lambda: [*definitions(), {'name': 'boss_send_to'}]
+    with patch.object(repository, 'list_devices', return_value=[active]):
+        await catalog.prime_local_tools(identity, request_data={'wecom_proxy_batch': {'reply_mode': 'prepare'}})
+        assert {tool['name'] for tool in catalog._get_tools()} == {'available_batch'}
+        await catalog.prime_local_tools(identity)
+        assert {tool['name'] for tool in catalog._get_tools()} == {'available_batch', 'available_write', 'boss_send_to'}
+
+
+@pytest.mark.asyncio
 async def test_unchanged_builtin_profile_gets_signed_definitions_without_legacy_tool_registration(signed_device):
     from pathlib import Path
     from src.subagents.loader import SubagentLoader

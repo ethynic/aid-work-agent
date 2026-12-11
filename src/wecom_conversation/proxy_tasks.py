@@ -77,7 +77,7 @@ MONITOR_SEND_RECOVERY_REASONS = ('zero_send_retry_exhausted', 'runner_failed_aft
 FRESH_REPLY_RETRY_ERRORS = ('zero_send_retry', 'runner_failed', 'runner_cancelled', 'runner_interrupted',
                             'interrupted_resume_exhausted:runner_interrupted', 'SEND_NOT_OBSERVED')
 NON_BLOCKING_SEND_ERRORS = (*FRESH_REPLY_RETRY_ERRORS, *MONITOR_SEND_RECOVERY_REASONS,
-                            'SEND_EFFECT_UNCERTAIN', 'SUPERSEDED_BY_MONITOR')
+                            'SEND_EFFECT_UNCERTAIN', 'SUPERSEDED_BY_MONITOR', 'WECOM_PROXY_REPLY_REPLACED')
 MONITOR_TARGET_CONDITION = "s.status IN ('active','halted')"
 # A first send waiting behind its own session's previous work must leave room
 # for the monitor to settle that work. Other sessions keep their existing turn.
@@ -431,6 +431,7 @@ def device_group_busy_in_tx(cursor, task, *, include_pending_opening, reply_slot
               JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
                                          AND t.user_id=b.user_id
              WHERE t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s AND b.status=%s
+               AND (b.reply_mode IS DISTINCT FROM 'prepare' OR b.reply_plan IS NOT NULL)
              OFFSET %s LIMIT 1)
             UNION ALL
            SELECT 1 FROM bs_wecom_proxy_task_sessions s
@@ -933,7 +934,7 @@ def complete_start(tenant_id, user_id, task_id, *, device_id, self_user_id, base
                     batch_end_msg_id=batch['batch_end_msg_id'],
                     input_snapshot=batch['input_snapshot'], agent_id=task['agent_id'],
                     instruction_snapshot=task['instruction'],
-                    web_session_id=target['web_session_id'])
+                    web_session_id=target['web_session_id'], reply_mode=batch['reply_mode'])
                 cursor.execute(
                     '''UPDATE bs_wecom_proxy_task_sessions SET halted_reason=NULL,
                            halted_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=%s''',
@@ -1014,6 +1015,8 @@ def settle_stop_in_tx(cursor, task):
 
 def request_stop(tenant_id, user_id, task_id):
     """停止：置 stop_requested（running 中允许）；当前无执行时立即落 stopped。"""
+    from .proxy_prepared import stop_unstarted_in_tx
+
     with get_db_connection() as conn:
         cursor = conn.cursor()
         task = _task_for_update(cursor, tenant_id, user_id, task_id)
@@ -1021,6 +1024,7 @@ def request_stop(tenant_id, user_id, task_id):
             raise _err('PROXY_TASK_DELETED', '任务已删除')
         if task['status'] != TASK_RUNNING:
             raise _err('PROXY_STATE_CONFLICT', '任务不在运行中')
+        stop_unstarted_in_tx(cursor, task)
         # This row transition races atomically with the existing /started UPDATE.
         cursor.execute(
             '''UPDATE local_tool_invocations i SET state='cancelled', effect='none', finished_at=NOW()
@@ -1056,7 +1060,8 @@ def end_undecided_batches_in_tx(cursor, tenant_id, task_id, sessions, end_status
     """未决批次（pending/waiting/reconcile_hold）转 ended_by_*，不得再恢复发送。"""
     if end_status not in BATCH_END_STATUSES:
         raise ValueError(f'非法批次结束状态：{end_status}')
-    conditions = ['tenant_id=%s', 'task_id=%s', 'status=ANY(%s)']
+    conditions = ['tenant_id=%s', 'task_id=%s', 'status=ANY(%s)',
+                  "NOT (reply_mode IS NOT DISTINCT FROM 'prepare' AND status='reconcile_hold')"]
     params = [tenant_id, task_id, list(BATCH_UNDECIDED)]
     if sessions:
         conditions.append('session=ANY(%s)')
@@ -1153,6 +1158,10 @@ def edit_stopped_task(tenant_id, user_id, task_id, *, title=None, instruction=No
             fields.append('title=%s')
             params.append(new_title)
         if new_instruction is not None:
+            if new_instruction != task['instruction']:
+                from .proxy_prepared import replace_ready_in_tx
+
+                replace_ready_in_tx(cursor, tenant_id, task_id)
             fields.append('instruction=%s')
             params.append(new_instruction)
         if opening_message is not OPENING_MESSAGE_UNSET:
@@ -1192,7 +1201,7 @@ def soft_delete_task(tenant_id, user_id, task_id):
 # ==================== 批次建行与状态迁移（P5/P6 复用） ====================
 
 def create_batch_in_tx(cursor, tenant_id, user_id, *, task_id, session, batch_end_msg_id,
-                       input_snapshot, agent_id, instruction_snapshot, web_session_id, retry_count=0):
+                       input_snapshot, agent_id, instruction_snapshot, web_session_id, retry_count=0, reply_mode=None):
     """建 pending 批次（冻结上界＋输入快照＋当时指令；P5 监控循环接入）。
 
     同会话仅一个未决批次由部分唯一索引 uq_bs_wecom_proxy_batches_session_undecided
@@ -1204,11 +1213,11 @@ def create_batch_in_tx(cursor, tenant_id, user_id, *, task_id, session, batch_en
         cursor.execute(
             '''INSERT INTO bs_wecom_proxy_batches
                    (tenant_id, user_id, task_id, session, batch_end_msg_id, input_snapshot,
-                    agent_id, instruction_snapshot, web_session_id, retry_count, status)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending') RETURNING *''',
+                    agent_id, instruction_snapshot, web_session_id, retry_count, reply_mode, status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending') RETURNING *''',
             (tenant_id, user_id, task_id, session, batch_end_msg_id,
              Json(input_snapshot) if input_snapshot is not None else None,
-             agent_id, instruction_snapshot, web_session_id, retry_count))
+             agent_id, instruction_snapshot, web_session_id, retry_count, reply_mode))
     except pg_errors.UniqueViolation:
         raise _err('PROXY_BATCH_OCCUPIED',
                    f'该会话已有未决批次，不重复建批：{(session or "")[:60]}') from None
@@ -1265,7 +1274,9 @@ def transition_batch_in_tx(cursor, tenant_id, batch_id, to_status, *, runner_id=
     if batch['status'] == to_status:
         return batch
     allowed = BATCH_TRANSITIONS.get(batch['status'], set())
-    if to_status not in allowed:
+    prepared_resume = (batch.get('reply_mode') == 'prepare' and batch['status'] == BATCH_RECONCILE_HOLD
+                       and to_status == BATCH_PENDING)
+    if to_status not in allowed and not prepared_resume:
         raise _err('PROXY_BATCH_STATE_INVALID',
                    f'批次状态不允许从 {batch["status"]} 迁移到 {to_status}')
     fields = ['status=%s', 'updated_at=CURRENT_TIMESTAMP']

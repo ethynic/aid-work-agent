@@ -300,9 +300,13 @@ async def on_result_accepted(row):
             else:
                 await _handle_read(row)
         elif role == SEND_TEXT:
-            await _handle_send(row)
+            from .monitor_wake import publish_prepared_receipt
+
+            await asyncio.gather(_handle_send(row), asyncio.to_thread(publish_prepared_receipt, row))
         elif role == RECONCILE:
-            await _handle_send_status(row)
+            from .monitor_wake import publish_prepared_receipt
+
+            await asyncio.gather(_handle_send_status(row), asyncio.to_thread(publish_prepared_receipt, row))
     except Exception as error:
         logger.opt(exception=True).warning(
             f'后端日志：企微旁路日志回调失败 invocation={row.get("id")} '

@@ -6081,6 +6081,8 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_batches (
     runner_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     submit_text TEXT,
+    reply_mode TEXT,
+    reply_plan JSONB,
     send_results JSONB NOT NULL DEFAULT '[]'::jsonb,
     end_json JSONB,
     cli_error TEXT,

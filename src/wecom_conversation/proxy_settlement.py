@@ -466,6 +466,28 @@ def _reconcile_target_read(item, pages):
                 ready = False
                 continue
             batch['device_id'] = snapshot['device_id']
+            if batch.get('reply_mode') == 'prepare' and batch.get('reply_plan') is not None:
+                # Prepared sends retain their own ordered intents. A monitor
+                # read can confirm the original but never create a replacement.
+                from . import proxy_prepared
+
+                batch.update(wecom_account_id=task['wecom_account_id'])
+                current_task = owner if foreign else task
+                plan = batch['reply_plan']
+                if foreign and batch['status'] == proxy_tasks.BATCH_PENDING:
+                    proxy_prepared.replace_ready_in_tx(cursor, tenant_id, batch['task_id'], batch_id=batch['id'])
+                    continue
+                _, reply = proxy_prepared._next(plan)
+                send = proxy_prepared._send_row(cursor, batch, reply['invocation_id']) if reply and reply.get('invocation_id') else None
+                if batch['status'] != proxy_tasks.BATCH_RECONCILE_HOLD or not send or not proxy_prepared._apply_send(
+                        cursor, current_task, batch, plan, reply, send, pages=pages,
+                        read_start=proxy_send_recovery.monitor_read_start(cursor, item)):
+                    ready = False
+                elif proxy_prepared._next(plan)[1] is not None and not foreign:
+                    ready = False
+                elif foreign:
+                    proxy_prepared.replace_ready_in_tx(cursor, tenant_id, batch['task_id'], batch_id=batch['id'])
+                continue
             outcomes, all_retryable = _outcomes_for_batch(cursor, batch, item, pages)
             if outcomes is None:
                 ready = False
