@@ -243,7 +243,7 @@ export default {
         logoTooLarge: 'The Logo image is too large; please upload an image within 100KB',
         leadAssignee: 'Lead Capture Assignee',
         leadAssigneeUnset: 'Not set (leads are not assigned to an employee; only the tenant admin receives lead notifications)',
-        leadAssigneeHint: 'When a customer submits a lead via Website Chat, the lead is assigned to this employee; when a notification rule uses "in-app recipient = lead assignee", this employee is notified. Not set by default; configure lead notifications under "Management Menu -> Notification Rules".',
+        leadAssigneeHint: 'When a customer submits a lead via Website Chat, the lead is assigned to this employee; when a notification rule uses "in-app recipient = lead assignee", this employee is notified. The employee\'s phone is used by assignee-proxy agents (pre-sales leads) for delegated login; agents in visitor-self mode do not use this field. Not set by default; configure lead notifications under "Management Menu -> Notification Rules".',
         advisorQrLabel: 'Advisor QR Code',
         advisorQrHint: 'When a customer asks for the advisor\'s WeChat QR code, the agent sends this image with the reply (png/jpg, up to 1MB); if not configured, the agent guides the customer to leave contact details',
         advisorQrRemove: 'Remove',
