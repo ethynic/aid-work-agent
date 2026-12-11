@@ -246,7 +246,7 @@ export default {
         logoTooLarge: 'Logo 图片过大，请上传 100KB 以内的图片',
         leadAssignee: '留资归属员工',
         leadAssigneeUnset: '未设置（留资不归属员工，仅租户管理员可收留资通知）',
-        leadAssigneeHint: '客户在官网客服留资时，线索归属此员工；通知规则「站内信接收人=线索归属员工」时通知该员工。默认未设置，可在「管理菜单 → 通知规则」配置留资通知。',
+        leadAssigneeHint: '客户在官网客服留资时，线索归属此员工；通知规则「站内信接收人=线索归属员工」时通知该员工。该员工的手机号用于代理归属员工类数字员工（售前留资）委托登录登记线索；访客本人（visitor_self）模式的数字员工不使用本字段。默认未设置，可在「管理菜单 → 通知规则」配置留资通知。',
         advisorQrLabel: '顾问二维码',
         advisorQrHint: '客户索要顾问微信二维码时，智能体随回复下发该图片（png/jpg，1MB 以内）；未配置时智能体引导客户留下联系方式',
         advisorQrRemove: '移除',

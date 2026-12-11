@@ -89,7 +89,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（已提交 78327ef4，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
+| 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（78327ef4 + web_c hint 口径对齐，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故；web_c 按指南核对前提并统一留资归属 hint。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
 | 20261106-1145 | wecom_kf 人工超时智能体接管 | 📋 待开发（设计待评审） | 转人工后人工超时限无发言且客户来新消息时，自动结束人工会话切回智能体接待（企业微信状态图 3 只能转 4，无热切换）；含 reason 白名单豁免、接管标记与审计字段、配置字段及前端表单。 | [设计](channel/wecom_kf/wecom_kf_design.md)（§十五） | — |
 | 20261109-2203 | 三渠道入站文件消息支持（飞书/钉钉/企微应用） | 💡 灵感 | 非图片文件输出侧三渠道已具备（textcard/文件消息直发），输入侧缺文件消息分支；机制与图片分支同构（媒体模块已有下载接口），有实际需求时按图片模式补齐。 | — | — |
 | 20261018-0930 | 微信侧大文件交付 OSS 化（>=20MB iOS 下载卡死） | 📋 待开发（讨论稿待决策） | ≤20MB 已走 file 消息直发（d8c18929）；>=20MB 仍卡死，方案为交付文件迁腾讯云 COS + 标准->归档分层 + 按次转积分，含 cp 复制改引用、知识库原始文件是否同迁等待决策点。 | [讨论稿](plans/plan-wecom-large-file-oss-delivery.md) | — |
