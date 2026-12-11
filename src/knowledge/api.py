@@ -72,14 +72,16 @@ def _enqueue_upload_task(
         return None, (
             409,
             "document_ingest_in_progress",
-            f"相同文件「{dup_task['file_filename']}」正在处理中，请稍后在文档列表查看结果",
+            f"相同文件「{dup_task['file_filename']}」正在处理中，请勿重复上传；"
+            "完成后将自动出现在文档列表",
         )
     dup_doc = KnowledgeIngestTaskDB.find_succeeded_active_doc(tenant_id, content_hash)
     if dup_doc:
         return None, (
             409,
             "document_duplicate_exists",
-            f"相同文件已存在于知识库（文档 {dup_doc['doc_id']}），请勿重复上传",
+            f"相同文件已存在于知识库（文档 {dup_doc['doc_id']}），请勿重复上传；"
+            "如需更新内容请先删除原文档",
         )
 
     task = KnowledgeIngestTaskDB.create(

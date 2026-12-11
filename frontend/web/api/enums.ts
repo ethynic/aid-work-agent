@@ -266,6 +266,8 @@ export const API_ERROR_CODES = [
   // 文件
   'file_too_large',
   'document_too_large',
+  'document_ingest_in_progress',
+  'document_duplicate_exists',
   'upload_failed',
   'download_failed',
 ] as const

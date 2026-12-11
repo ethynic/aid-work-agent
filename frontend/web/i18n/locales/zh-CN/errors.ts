@@ -15,6 +15,8 @@ export default {
   internal_error: '服务器内部错误，请稍后重试',
   file_too_large: '文件大小超出限制',
   document_too_large: '文档内容过大，请拆分为多个文档分批上传',
+  document_ingest_in_progress: '相同文件正在处理中，请勿重复上传；完成后将自动出现在文档列表',
+  document_duplicate_exists: '相同文件已存在于知识库，请勿重复上传；如需更新内容请先删除原文档',
   upload_failed: '文件上传失败，请稍后重试',
   download_failed: '文件下载失败，请稍后重试',
 }
