@@ -34,6 +34,13 @@
             <span class="text-sm text-muted">{{ index + 1 }}</span>
             <span v-if="ch.name" class="text-sm font-medium text-default">{{ ch.name }}</span>
             <span class="text-sm text-default">{{ channelTypeLabel(ch.channel_type) }}</span>
+            <!-- 渠道 ID：对接排查（如 C 端 403 核对 config_id）需要，点击复制 -->
+            <button
+              type="button"
+              class="font-mono text-xs text-muted hover:text-default whitespace-nowrap cursor-pointer"
+              :title="$t('saasChannel.channelConfig.list.copyChannelId')"
+              @click="copyText(ch.config_id, 'saasChannel.channelConfig.list.channelId')"
+            >{{ ch.config_id }}</button>
             <BaseBadge :intent="ch.verified ? 'success' : 'warning'">
               {{ ch.verified ? $t('saasChannel.channelConfig.list.verified') : $t('saasChannel.channelConfig.list.unverified') }}
             </BaseBadge>

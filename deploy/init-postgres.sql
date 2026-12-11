@@ -627,6 +627,29 @@ CREATE TABLE IF NOT EXISTS tdoc_credentials (
     UNIQUE(tenant_id, user_id)
 );
 
+-- 知识库异步上传任务队列（诺度 2026-12-11 事故 P1：上传秒回入队，后台逐个处理）
+CREATE TABLE IF NOT EXISTS knowledge_ingest_tasks (
+    id SERIAL PRIMARY KEY,
+    task_uuid TEXT UNIQUE NOT NULL,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT,
+    file_path TEXT NOT NULL,
+    file_filename TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    source_type TEXT,
+    sub_category TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    error_code TEXT,
+    doc_id INTEGER,
+    started_at TIMESTAMP,
+    finished_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_kit_tenant_status ON knowledge_ingest_tasks(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_kit_tenant_hash ON knowledge_ingest_tasks(tenant_id, content_hash);
+
 -- 腾讯文档导入批次表
 CREATE TABLE IF NOT EXISTS tdoc_import_batches (
     batch_id TEXT PRIMARY KEY,

@@ -16,6 +16,8 @@ export default {
         unverified: '未验证',
         kfAccountsLabel: '客服账号：',
         notAdded: '未添加',
+        channelId: '渠道 ID',
+        copyChannelId: '点击复制渠道 ID',
         listSource: '清单源（扫码绑定）',
         bound: '已绑定',
         notBoundHint: '未绑定（点「编辑」扫码授权）',
