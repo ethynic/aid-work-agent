@@ -559,3 +559,17 @@ class ErrorCode(str, Enum):
     FILE_TOO_LARGE = "file_too_large"
     UPLOAD_FAILED = "upload_failed"
     DOWNLOAD_FAILED = "download_failed"
+
+
+class AgentIdentityMode(str, Enum):
+    """数字员工身份模式（wecom_kf 两种接待语义拆分，2026-12-11）
+
+    声明源：SKILL.md frontmatter identity_mode（skill_loader 解析）；
+    定版落库：subagent_definitions.identity_mode；运行期解析：
+    src/services/subagent_identity.py（工具层门禁按此分流）。
+    枚举值在前端 api/enums.ts 同步维护一份（AgentIdentityMode）。
+    """
+    # 代理归属员工：售前咨询——以接待归属员工手机号委托登录，登记访客留资线索
+    ASSIGNEE_PROXY = "assignee_proxy"
+    # 访客本人：AI系统助手——访客短信验证绑定本人手机号后以本人身份操作，归属字段不参与
+    VISITOR_SELF = "visitor_self"

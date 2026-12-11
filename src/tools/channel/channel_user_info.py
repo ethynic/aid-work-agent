@@ -39,8 +39,10 @@ class GetChannelUserInfoTool(BaseTool):
         "- 需要客户微信昵称、头像、性别等渠道侧资料时\n\n"
         "注意事项：\n"
         "- 仅渠道会话（如微信客服）中可用；非渠道会话调用返回失败，请勿重试\n"
-        "- 返回的 assignee_phone（归属员工手机号）仅用于外部系统委托登录，"
-        "严禁向客户展示或用于其他用途"
+        "- 返回的 assignee_phone 是接待归属员工（租户员工）的手机号，"
+        "**不是当前对话用户的手机号**，严禁向客户展示、严禁用于对话用户的身份验证\n"
+        "- assignee_phone 仅限代理归属员工类智能体（售前咨询）做外部系统委托登录使用；"
+        "访客本人类智能体（自动填表）不得使用，身份验证只走短信验证流程"
     )
     usage_guide = ""
     display_name = "渠道客户信息"
@@ -64,6 +66,33 @@ class GetChannelUserInfoTool(BaseTool):
         """微信客服渠道：读 kf context（实时，消息处理时已取好）"""
         info = kf_ctx.get("channel_user_info") or {}
         external_userid = kf_ctx.get("external_userid", "")
+        # 访客本人模式（visitor_self）：微信侧访客即数据主人，归属员工字段不参与，
+        # 不透出给 LLM（防止被误用为对话用户身份做委托登录——2026-12-11 身份串用事故）。
+        # 模式判定提前：visitor_self 下跳过归属员工解析，省一次 users 表查询
+        from src.services.subagent_identity import IDENTITY_MODE_VISITOR_SELF, resolve_identity_mode
+        from src.tools.context import current_tool_execution_context
+
+        ctx = current_tool_execution_context()
+        if resolve_identity_mode(getattr(ctx, "subagent_id", None)) == IDENTITY_MODE_VISITOR_SELF:
+            return {
+                "success": True,
+                "source": "wecom_kf",
+                "channel": "wecom_kf",
+                "user_id": kf_ctx.get("user_id"),
+                "session_id": kf_ctx.get("session_id", ""),
+                "external_userid": external_userid,
+                "nickname": info.get("nickname", ""),
+                "avatar": info.get("avatar", ""),
+                "gender": info.get("gender", 0),
+                "gender_label": _GENDER_LABELS.get(info.get("gender", 0), "未知"),
+                "wx_unionid": info.get("wx_unionid", ""),
+                "assignee_name": None,
+                "assignee_phone": None,
+                "assignee_note": (
+                    "当前智能体为访客本人模式，归属员工字段不适用；"
+                    "对话用户身份验证须走短信验证流程（get_user_phone）"
+                ),
+            }
         result: Dict[str, Any] = {
             "success": True,
             "source": "wecom_kf",

@@ -200,3 +200,46 @@ class TestUsersDbFallbackPath:
             result = await GetChannelUserInfoTool().execute()
 
         assert result["success"] is False
+
+
+class TestVisitorSelfModeGating:
+    """访客本人模式（visitor_self）：归属员工字段不透出给 LLM"""
+
+    @pytest.mark.asyncio
+    async def test_assignee_fields_hidden_in_visitor_self_mode(self):
+        from src.tools.channel.channel_user_info import GetChannelUserInfoTool
+
+        with patch(
+            "src.channels.wecom_kf.context.get_kf_context",
+            return_value=_make_kf_ctx(),
+        ), _patch_user_db({"nickname": "李老师", "username": "lilaoshi", "phone": "13800138000"}), \
+             patch("src.tools.context.current_tool_execution_context",
+                   return_value=MagicMock(subagent_id="auto-form-filler-v2")), \
+             patch("src.services.subagent_identity.resolve_identity_mode",
+                   return_value="visitor_self"):
+            result = await GetChannelUserInfoTool().execute()
+
+        assert result["success"] is True
+        assert result["assignee_name"] is None
+        assert result["assignee_phone"] is None
+        assert "访客本人模式" in result["assignee_note"]
+
+    @pytest.mark.asyncio
+    async def test_assignee_fields_kept_in_assignee_proxy_mode(self):
+        """代理归属员工模式（默认/售前）：行为不回归，assignee 字段照常透出"""
+        from src.tools.channel.channel_user_info import GetChannelUserInfoTool
+
+        with patch(
+            "src.channels.wecom_kf.context.get_kf_context",
+            return_value=_make_kf_ctx(),
+        ), _patch_user_db({"nickname": "李老师", "username": "lilaoshi", "phone": "13800138000"}), \
+             patch("src.tools.context.current_tool_execution_context",
+                   return_value=MagicMock(subagent_id="pre-sales")), \
+             patch("src.services.subagent_identity.resolve_identity_mode",
+                   return_value="assignee_proxy"):
+            result = await GetChannelUserInfoTool().execute()
+
+        assert result["success"] is True
+        assert result["assignee_name"] == "李老师"
+        assert result["assignee_phone"] == "13800138000"
+        assert "assignee_note" not in result

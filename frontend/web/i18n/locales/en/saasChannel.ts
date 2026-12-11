@@ -336,7 +336,7 @@ export default {
         avatarReadFailed: 'Failed to read the avatar',
         ownerUserLabel: 'Owner User',
         selectUser: 'Select a user',
-        ownerUserHint: 'Customers on the WeChat side are attributed to this user after scanning',
+        ownerUserHint: 'Customers on the WeChat side are attributed to this user after scanning. The employee\'s phone is used by assignee-proxy agents (pre-sales leads) for delegated login; agents in visitor-self mode do not use this field',
         bindAgentLabel: 'Bound Digital Employee',
         selectAgent: 'Select a Digital Employee',
         bindAgentHint: 'The Digital Employee used by this customer service account when serving customers',

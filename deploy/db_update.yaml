@@ -5164,3 +5164,7 @@
   remark: "tdoc_import_batches 增加 keep_original 字段，支持导入时同时保留 Word 原件（DOCX 附件）"
   statements: |
     ALTER TABLE tdoc_import_batches ADD COLUMN IF NOT EXISTS keep_original BOOLEAN NOT NULL DEFAULT FALSE;
+- datetime: "2026-12-11 14:00:00"
+  remark: "subagent_definitions 增加 identity_mode 字段，数字员工身份模式（assignee_proxy=代理归属员工 / visitor_self=访客本人，AI系统助手短信验证身份拆分）"
+  statements: |
+    ALTER TABLE subagent_definitions ADD COLUMN IF NOT EXISTS identity_mode TEXT;

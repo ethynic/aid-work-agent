@@ -339,7 +339,7 @@ export default {
         avatarReadFailed: '头像读取失败',
         ownerUserLabel: '归属用户',
         selectUser: '请选择用户',
-        ownerUserHint: '微信侧客户扫码后归属到该用户名下',
+        ownerUserHint: '微信侧客户扫码后归属到该用户名下。该员工的手机号用于代理归属员工类数字员工（售前留资）委托登录登记线索；访客本人（visitor_self）模式的数字员工不使用本字段',
         bindAgentLabel: '绑定数字员工',
         selectAgent: '请选择数字员工',
         bindAgentHint: '该客服账号接待客户时使用的数字员工',
