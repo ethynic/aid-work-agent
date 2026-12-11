@@ -2,6 +2,7 @@
 知识库 API 路由
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ from loguru import logger
 from src.api import auth
 from src.api.api_errors import ApiError
 from src.knowledge.service import knowledge_service
+from src.db.knowledge_ingest import KnowledgeIngestTaskDB
 from src.saas.context import get_current_tenant_id
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType
 from src.config.settings import settings
@@ -43,6 +45,57 @@ class UploadResponse(BaseModel):
     total_chunks: int
     status: str
     message: str
+
+
+def _compute_file_md5(path) -> str:
+    """流式计算文件内容 md5（入队判重，防同文件重复上传/重试风暴）"""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _enqueue_upload_task(
+    tenant_id: str,
+    user_id: Optional[str],
+    file_path,
+    file_filename: str,
+    source_type: Optional[str],
+    sub_category: Optional[str],
+):
+    """内容判重 + 入队；返回 (task, None) 或 (None, (status_code, error_code, error))"""
+    content_hash = _compute_file_md5(file_path)
+
+    dup_task = KnowledgeIngestTaskDB.find_active_duplicate(tenant_id, content_hash)
+    if dup_task:
+        return None, (
+            409,
+            "document_ingest_in_progress",
+            f"相同文件「{dup_task['file_filename']}」正在处理中，请稍后在文档列表查看结果",
+        )
+    dup_doc = KnowledgeIngestTaskDB.find_succeeded_active_doc(tenant_id, content_hash)
+    if dup_doc:
+        return None, (
+            409,
+            "document_duplicate_exists",
+            f"相同文件已存在于知识库（文档 {dup_doc['doc_id']}），请勿重复上传",
+        )
+
+    task = KnowledgeIngestTaskDB.create(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        file_path=str(file_path),
+        file_filename=file_filename,
+        content_hash=content_hash,
+        source_type=source_type,
+        sub_category=sub_category,
+    )
+    logger.info(
+        f"后端日志：知识库上传任务已入队: task={task['task_uuid']}, file={file_filename}, "
+        f"tenant={tenant_id}, hash={content_hash[:12]}"
+    )
+    return task, None
 
 
 class BatchUploadResponse(BaseModel):
@@ -234,8 +287,9 @@ async def upload_document(
     上传知识库文档（单文件）
 
     - 支持格式：docx, xlsx, pptx, pdf, txt, md, json, yaml, yml, log, csv, xml, ini, properties, conf, config
-    - 自动解析、分块、向量化
-    - 返回文档 ID
+    - 异步处理：保存文件 + 内容判重 + 入队后秒回；解析/分块/向量化由后台调度器
+      执行（万行级 Excel 处理 30+ 分钟，同步必超 nginx 超时引发重复上传，
+      见 docs/system/knowledge-base/excel-large-upload-memory-audit.md P1）
     - source_type: 顶级分类代号；sub_category: 直接所属子分类代号（可选）
     """
     # 验证文件格式
@@ -277,44 +331,38 @@ async def upload_document(
 
         logger.info(f"后端日志：文件保存成功: {file_path}")
 
-        # 处理文档
-        result = await knowledge_service.upload_document(
-            file_path=str(file_path),
-            file_filename=file.filename or "unknown",
-            user_id=user_id,
+        # 内容判重 + 入队（秒回；处理由后台调度器执行）
+        task, dup_error = _enqueue_upload_task(
             tenant_id=tenant_id,
+            user_id=str(user_id) if user_id is not None else None,
+            file_path=file_path,
+            file_filename=file.filename or "unknown",
             source_type=source_type,
-            sub_category=sub_category
+            sub_category=sub_category,
         )
-
-        if not result.get("success"):
-            # 清理已保存的文件
+        if dup_error is not None:
+            status_code, error_code, error = dup_error
             if file_path.exists():
                 file_path.unlink()
-            # 透传 service 侧 error_code（如 document_too_large 属用户可修正的
-            # 请求问题，按 400 返回；其余沿用 upload_failed/500 口径）
-            error_code = result.get("error_code") or "upload_failed"
-            status_code = 400 if error_code == "document_too_large" else 500
             return JSONResponse(
                 status_code=status_code,
-                content={
-                    "success": False,
-                    "error_code": error_code,
-                    "error": result.get("error", "处理失败"),
-                    "debug": result.get("debug", result.get("error", ""))
-                }
+                content={"success": False, "error_code": error_code, "error": error}
             )
 
-        return UploadResponse(
-            document_id=result["document_id"],
-            title=result["title"],
-            total_chunks=result["total_chunks"],
-            status="success",
-            message=result["message"]
+        return JSONResponse(
+            status_code=200,
+            content={
+                "success": True,
+                "async": True,
+                "task_id": task["task_uuid"],
+                "status": "pending",
+                "title": file.filename or "unknown",
+                "message": "已提交后台处理，完成后将出现在文档列表",
+            }
         )
 
     except Exception as e:
-        logger.opt(exception=True).error(f"后端日志：文档上传失败: {e}")
+        logger.opt(exception=True).error(f"后端日志：文档上传入队失败: {e}")
         # 清理已保存的文件
         if file_path.exists():
             file_path.unlink()
@@ -327,6 +375,16 @@ async def upload_document(
                 "debug": str(e)
             }
         )
+
+
+@router.get("/ingest/tasks")
+async def list_ingest_tasks(http_request: Request = None, limit: int = 20):
+    """最近上传任务状态（前端轮询排队/处理进度）"""
+    tenant_id = get_current_tenant_id()
+    if not tenant_id:
+        raise ApiError(status_code=401, error="缺少租户上下文", error_code="invalid_params")
+    tasks = KnowledgeIngestTaskDB.list_recent(tenant_id, limit=min(max(limit, 1), 100))
+    return {"success": True, "tasks": tasks}
 
 
 @router.post("/upload/batch", response_model=BatchUploadResponse)
@@ -383,7 +441,7 @@ async def upload_documents_batch(
             })
             continue
 
-        # 保存并处理文件
+        # 保存并入队（与单文件上传同一异步链路：处理由后台调度器执行）
         file_id = f"kb_{uuid.uuid4().hex[:12]}"
         file_path = upload_dir / f"{file_id}{ext}"
 
@@ -393,36 +451,34 @@ async def upload_documents_batch(
 
             logger.info(f"后端日志：文件保存成功: {file_path}")
 
-            # 处理文档
-            result = await knowledge_service.upload_document(
-                file_path=str(file_path),
-                file_filename=filename,
-                user_id=user_id,
+            task, dup_error = _enqueue_upload_task(
                 tenant_id=tenant_id,
+                user_id=str(user_id) if user_id is not None else None,
+                file_path=file_path,
+                file_filename=filename,
                 source_type=source_type,
-                sub_category=sub_category
+                sub_category=sub_category,
             )
-
-            if not result.get("success"):
-                # 清理已保存的文件
+            if dup_error is not None:
+                status_code, error_code, error = dup_error
                 if file_path.exists():
                     file_path.unlink()
                 errors.append({
                     "filename": filename,
-                    "error": result.get("error", "处理失败"),
-                    "error_code": result.get("error_code") or "upload_failed"
+                    "error": error,
+                    "error_code": error_code
                 })
             else:
                 results.append(UploadResponse(
-                    document_id=result["document_id"],
-                    title=result["title"],
-                    total_chunks=result["total_chunks"],
-                    status="success",
-                    message=result["message"]
+                    document_id=0,
+                    title=filename,
+                    total_chunks=0,
+                    status="pending",
+                    message=f"已提交后台处理（任务 {task['task_uuid']}）"
                 ))
 
         except Exception as e:
-            logger.opt(exception=True).error(f"后端日志：文档上传失败: {filename}: {e}")
+            logger.opt(exception=True).error(f"后端日志：文档上传入队失败: {filename}: {e}")
             # 清理已保存的文件
             if file_path.exists():
                 file_path.unlink()

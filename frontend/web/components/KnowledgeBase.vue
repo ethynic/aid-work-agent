@@ -323,6 +323,18 @@
         </div>
       </div>
 
+      <div v-if="ingestTasks.length > 0" class="mt-3 p-3 bg-info-50 rounded-lg">
+        <p class="text-sm text-info-600 font-medium mb-2">{{ $t('knowledge.upload.ingestList') }}</p>
+        <ul class="text-sm space-y-1.5">
+          <li v-for="task in ingestTasks" :key="task.task_uuid" class="flex items-start gap-2">
+            <BaseBadge :intent="ingestBadgeIntent(task.status)" class="flex-shrink-0">
+              {{ $t(`knowledge.upload.ingestStatus.${task.status}`) }}
+            </BaseBadge>
+            <span class="text-default min-w-0 truncate" :title="task.file_filename">{{ task.file_filename }}</span>
+            <span v-if="task.error" class="text-warning-600 min-w-0 truncate" :title="task.error">{{ task.error }}</span>
+          </li>
+        </ul>
+      </div>
       <div v-if="uploadError" class="mt-3 p-3 bg-danger-50 rounded-lg">
         <p class="text-sm text-danger-500">{{ uploadError }}</p>
       </div>
@@ -616,7 +628,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, inject } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, inject } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
@@ -639,8 +651,8 @@ import { usePageContext } from '@/composables/usePageContext'
 import { useTableSelection } from '@/composables/useTableSelection'
 import {
   listDocuments, deleteDocument, uploadDocument, searchDocuments, downloadDocument,
-  moveDocuments, setDocumentDisabled,
-  type DocumentResponse, type SearchResultItem,
+  moveDocuments, setDocumentDisabled, listIngestTasks,
+  type DocumentResponse, type SearchResultItem, type IngestTask,
   listCategories, createCategory, updateCategory, deleteCategory, moveCategory,
   type CategoryResponse,
   getDocumentChunks, type ChunkResponse,
@@ -1367,6 +1379,48 @@ function handleCancelUpload() {
   showUploadModal.value = false
 }
 
+// ---------- 异步上传任务轮询（后台处理大文档，弹框内展示进度） ----------
+const ingestTasks = ref<IngestTask[]>([])
+let ingestPollTimer: ReturnType<typeof setInterval> | null = null
+
+async function refreshIngestTasks() {
+  try {
+    ingestTasks.value = await listIngestTasks(20)
+  } catch {
+    // 轮询失败静默，下一轮重试
+  }
+}
+
+function startIngestPolling() {
+  stopIngestPolling()
+  ingestPollTimer = setInterval(async () => {
+    await refreshIngestTasks()
+    const tasks = ingestTasks.value
+    if (tasks.some(t => t.status === 'succeeded')) {
+      await loadDocuments()
+      await loadCategories()
+    }
+    const hasActive = tasks.some(t => t.status === 'pending' || t.status === 'processing')
+    if (!hasActive) stopIngestPolling()
+  }, 5000)
+}
+
+function stopIngestPolling() {
+  if (ingestPollTimer) {
+    clearInterval(ingestPollTimer)
+    ingestPollTimer = null
+  }
+}
+
+function ingestBadgeIntent(status: string): 'success' | 'danger' | 'info' | 'neutral' {
+  if (status === 'succeeded') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'processing') return 'info'
+  return 'neutral'
+}
+
+onUnmounted(stopIngestPolling)
+
 async function handleUpload() {
   if (isUploading.value) return
   if (selectedFiles.value.length === 0) return
@@ -1395,9 +1449,10 @@ async function handleUpload() {
       uploadProgress.value.currentFileName = file.name
 
       try {
+        // 秒回入队：解析/嵌入由后台调度器执行（大 Excel 处理 30+ 分钟，
+        // 同步等待必超 nginx 超时；任务状态在弹框内轮询展示）
         const result = await uploadDocument(file, currentSourceType, currentSubCategory)
         successResults.push(result)
-        await loadDocuments()
       } catch (error: any) {
         const errorMsg = error.response?.data?.error || error.message || t('knowledge.toast.uploadFailed')
         errorResults.push({ filename: file.name, error: errorMsg })
@@ -1407,22 +1462,17 @@ async function handleUpload() {
     clearSearch()
     selectedFiles.value = []
     currentPage.value = 1
-    await loadDocuments()
-    await loadCategories()
 
     if (successResults.length > 0) {
-      if (successResults.length === totalFiles) {
-        toast.success(t('knowledge.toast.allUploaded', { n: successResults.length }))
-      } else {
-        toast.success(t('knowledge.toast.partialUploaded', { n: successResults.length }))
-      }
+      toast.success(t('knowledge.toast.ingestQueued', { n: successResults.length }))
+      // 立即拉一次任务状态并开始轮询；全部终态时轮询自动停止并刷新列表
+      await refreshIngestTasks()
+      startIngestPolling()
     }
     if (errorResults.length > 0) {
       // 保留弹框打开，让用户能看到每个文件的失败原因（错误详情渲染在弹框内）
       uploadErrors.value = errorResults
       toast.warning(t('knowledge.toast.someUploadFailed', { n: errorResults.length }))
-    } else {
-      showUploadModal.value = false
     }
   } catch (error: any) {
     const errorMsg = error.response?.data?.error || error.message || t('knowledge.toast.uploadFailed')

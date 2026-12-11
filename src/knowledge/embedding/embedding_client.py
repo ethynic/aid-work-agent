@@ -123,33 +123,46 @@ class TextEmbeddingV3Client:
         # 最近一次调用累加的 usage tokens（供调用方读取以接入计费）
         self.last_usage_tokens: int = 0
 
-    async def embed_batch(self, texts: List[str], batch_size: int = 10) -> "np.ndarray":
+    async def embed_batch(
+        self, texts: List[str], batch_size: int = 10, concurrency: int = 4
+    ) -> "np.ndarray":
         """
-        批量向量化（自动分批，避免超限）
+        批量向量化（自动分批 + 批间并发，避免超限）
 
         返回 float32 numpy 矩阵（N, dimension）：万级 chunk 场景下若以
         List[List[float]] 整批积累 Python float 对象，40251 chunk x 1024 维
         约 1.3GB（诺度 2026-12-11 OOM 事故爆点），float32 矩阵仅约 165MB。
         单向量消费方用 embed()/embed_sync()（返回 Python list，契约不变）。
 
+        批间并发（默认 4 路，信号量控制）：串行嵌入 40251 chunk 实测约 22 分钟
+        （~30 chunk/s），并发 4 路压到 ~6 分钟；瞬时网络错误重试逻辑不变。
+
         Args:
             texts: 文本列表
             batch_size: 每批大小，默认 10（API 限制）
+            concurrency: 批间并发数，默认 4
 
         Returns:
-            float32 numpy 矩阵，shape=(len(texts), dimension)
+            float32 numpy 矩阵，shape=(len(texts), dimension)，顺序与输入一致
         """
         if not texts:
             return np.empty((0, self.dimension), dtype=np.float32)
 
-        batch_arrays = []
-        # 分批处理，每批最多 batch_size 个；逐批转 float32，
-        # Python float 只在单批内短暂驻留，不整批积累
-        for i in range(0, len(texts), batch_size):
-            batch = texts[i:i + batch_size]
-            batch_embeddings = await self._embed_single_batch(batch)
-            batch_arrays.append(np.asarray(batch_embeddings, dtype=np.float32))
+        semaphore = asyncio.Semaphore(max(1, concurrency))
 
+        async def _run_batch(batch: List[str]) -> "np.ndarray":
+            async with semaphore:
+                embeddings = await self._embed_single_batch(batch)
+                # 逐批转 float32，Python float 只在单批内短暂驻留，不整批积累
+                return np.asarray(embeddings, dtype=np.float32)
+
+        batch_arrays = await asyncio.gather(*(
+            _run_batch(texts[i:i + batch_size])
+            for i in range(0, len(texts), batch_size)
+        ))
+
+        if not batch_arrays:
+            return np.empty((0, self.dimension), dtype=np.float32)
         return np.vstack(batch_arrays)
 
     def _call_dashscope_with_retry(self, texts):

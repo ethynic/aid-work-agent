@@ -916,6 +916,18 @@ class WecomProxyConfig(BaseModel):
     dual_slot_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
 
 
+class KnowledgeIngestConfig(BaseModel):
+    """知识库异步上传队列（excel-large-upload-memory-audit.md P1）
+
+    上传接口秒回入队，background 容器按并发闸门逐个处理。混部小内存环境
+    （诺度 background 1.5G）单文档处理峰值 ~700MB，默认并发 1；资源充裕
+    的部署可上调。
+    """
+    concurrency: int = 1                 # 同时处理的任务数（内存×并发，默认 1 保混部安全）
+    stale_processing_minutes: int = 90   # processing 超时回收阈值（进程崩溃残留重跑）
+    task_retention_days: int = 7         # 终态任务保留天数（过期清理行 + 失败任务残留文件）
+
+
 class Settings(BaseModel):
     """全局配置"""
     app: AppConfig = Field(default_factory=AppConfig)
@@ -950,6 +962,7 @@ class Settings(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
+    knowledge_ingest: KnowledgeIngestConfig = Field(default_factory=KnowledgeIngestConfig)
 
     # 认证相关配置（从环境变量加载）
     qb_token: str = ""  # 平台管理员超级token（明文，仅用于向后兼容，推荐使用 qb_token_hash）
@@ -1233,6 +1246,17 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
     if os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE"):
         try:
             yaml_config.setdefault("storage", {})["max_general_file_size"] = int(os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE")) * 1024 * 1024
+        except ValueError:
+            pass
+    # 知识库异步上传队列
+    if os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["concurrency"] = int(os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"))
+        except ValueError:
+            pass
+    if os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["stale_processing_minutes"] = int(os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"))
         except ValueError:
             pass
 

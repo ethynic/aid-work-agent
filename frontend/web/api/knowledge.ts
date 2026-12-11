@@ -189,9 +189,11 @@ export async function moveDocuments(
 }
 
 /**
- * 上传知识库文档（单文件）
+ * 上传知识库文档（单文件，异步处理）
+ * 后端保存文件 + 判重 + 入队后秒回：{ success, async, task_id, status: 'pending' }
+ * 解析/嵌入由后台调度器执行，任务状态经 listIngestTasks 轮询
  */
-export async function uploadDocument(file: File, sourceType?: string, subCategory?: string): Promise<UploadResponse> {
+export async function uploadDocument(file: File, sourceType?: string, subCategory?: string): Promise<any> {
   const formData = new FormData()
   formData.append('file', file)
   if (sourceType) {
@@ -212,14 +214,39 @@ export async function uploadDocument(file: File, sourceType?: string, subCategor
   } catch (e) {
     throw new Error('服务器响应异常')
   }
-  // 检查 HTTP 状态码和业务字段
-  // 注意：后端成功时返回 UploadResponse（无 success 字段，有 document_id）
-  //       失败时返回 { success: false, error: "..." }
-  const isSuccess = response.ok && (result.success !== false || result.document_id)
-  if (!isSuccess) {
+  // HTTP 非 2xx 或显式 success=false 均为失败（重复文件 409 亦在此抛出）
+  if (!response.ok || result.success === false) {
     throw new Error(result.error || result.detail || result.message || '上传失败')
   }
   return result
+}
+
+/**
+ * 异步上传任务状态
+ */
+export interface IngestTask {
+  task_uuid: string
+  file_filename: string
+  status: 'pending' | 'processing' | 'succeeded' | 'failed'
+  error?: string | null
+  error_code?: string | null
+  doc_id?: number | null
+  created_at?: string
+  finished_at?: string | null
+}
+
+/**
+ * 查询最近上传任务状态（前端轮询排队/处理进度）
+ */
+export async function listIngestTasks(limit = 20): Promise<IngestTask[]> {
+  const response = await fetch(`${API_BASE}/ingest/tasks?limit=${limit}`, {
+    headers: { ...getAuthHeader() }
+  })
+  if (!response.ok) {
+    throw new Error('查询上传任务失败')
+  }
+  const result = await response.json()
+  return result.tasks || []
 }
 
 /**

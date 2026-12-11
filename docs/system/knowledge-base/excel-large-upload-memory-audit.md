@@ -74,6 +74,20 @@ all_embeddings.extend(batch_embeddings)   # List[List[float]]，元素是 Python
 
 验证：受影响单测全绿（embedding retry、上传闸门新增 3 例、numpy 写入新增 4 例、excel 行级分块、upload sanitize/offloop、vector_db ensure_table、schema_saver、data_analysis agent_scope、knowledge parsers）；隔离库集成回归（knowledge_categories_tree、data_analysis relational/import_wizard）通过；`npm run check:i18n` 通过。
 
+## 3.2 异步上传与并发嵌入（2026-12-11 第二轮 P0+A 实现，待部署）
+
+诺度真机复测（doc 36，40251 chunk）实测：内存峰值 990MB（P0 生效），但**总耗时 31.5 分钟**（嵌入 22min 串行 + 落库 9.3min），nginx 1800s 仍超时——同步 HTTP 对万行级 Excel 结构性不可行，升级为异步上传根治。
+
+| 项 | 实现方式 | 涉及文件 |
+|-----|---------|---------|
+| A 并发嵌入 | `embed_batch` 批间并发 4 路（信号量），嵌入 22min → ~6min；批内重试/计费累加逻辑不变（事件循环内累加天然串行安全） | `src/knowledge/embedding/embedding_client.py` |
+| B1 任务队列 | 新表 `knowledge_ingest_tasks`（db_update.yaml 2026-12-11 20:30 批次 + init-postgres.sql）：pending/processing/succeeded/failed + content_hash 判重 | `src/db/knowledge_ingest.py` |
+| B2 后台调度器 | 单副本 Redis 锁（对齐 tdoc/lxkb 模式）+ 10s 扫描 + 并发闸门（`knowledge_ingest.concurrency` 默认 1，`KNOWLEDGE_INGEST_CONCURRENCY` 可覆盖）+ processing 超时回收（90min）+ 终态任务 7 天清理（仅 unlink 失败残留文件）；处理复用 `upload_document` 全管线（解析→闸门→嵌入→落库→计费） | `src/knowledge/ingest_scheduler.py`、`src/background_runner.py` |
+| B3 API 秒回 | `/api/knowledge/upload` 与 `/upload/batch` 改为保存文件 + md5 判重 + 入队秒回（同 hash 在队/在处理 409 `document_ingest_in_progress`，已成功且文档 active 409 `document_duplicate_exists`）；新增 `GET /api/knowledge/ingest/tasks` 供前端轮询 | `src/knowledge/api.py` |
+| B4 前端轮询 | 上传秒回后弹框内展示任务状态徽章（排队中/处理中/已完成/失败），5s 轮询，成功自动刷新列表；新 error_code 四处登记 | `KnowledgeBase.vue`、`api/knowledge.ts`、两 locale `knowledge.ts` |
+
+「1 分钟传 10 个大 Excel」行为：全部秒回入队排队，串行逐个处理，内存峰值恒为单文档量级；同内容文件第二个起直接 409 拒绝。
+
 ## 4. 验证方案（真机复测项）
 
 1. 单测回归：`tests/unit/` 既有 excel parser / embedding / vector_db 用例全绿
