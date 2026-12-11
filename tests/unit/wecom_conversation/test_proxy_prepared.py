@@ -208,6 +208,10 @@ async def test_one_hundred_confirmed_groups_keep_two_preparations_while_writes_a
     assert {row['session']: (row['reply_plan']['replies'][0]['inbound_msg_ids'][0],
                               row['reply_plan']['replies'][0]['text']) for row in plans} == expected
     assert await _claim_device(auth) is None
+    # The 99 frozen plans are a device queue. Preparation must no longer
+    # deserialize their input/Runner payloads on every wake.
+    remaining = proxy_dispatcher._load_active_batches(group)
+    assert len(remaining) == 1 and remaining[0]['status'] == 'running'
 
     received = {}
     invocation = first

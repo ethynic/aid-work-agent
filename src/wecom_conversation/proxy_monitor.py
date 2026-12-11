@@ -465,7 +465,12 @@ async def _run_targets(items, device, *, parallel, batch=False, receipt_wake=Fal
     if candidates and group_retry_at is None:
         from src.local_tools import repository
         from .proxy_api import MONITOR_MAX_IN_FLIGHT
-        candidates.sort(key=lambda target: not (target['monitor_scan'] or {}).get('batch_deferred'))
+        candidates, singles = await asyncio.to_thread(proxy_batch_read.split_candidates, candidates)
+        for item in singles:
+            outcome = await _process_target(item, device, parallel=True)
+            batch_created |= outcome.batch_created
+        candidates.sort(key=lambda target: (not (target['monitor_scan'] or {}).get('batch_deferred'),
+                                            target['last_checked_at'] or datetime.min.replace(tzinfo=timezone.utc)))
         for chunk in proxy_batch_read.candidate_chunks(candidates, MONITOR_MAX_IN_FLIGHT):
             try:
                 rejected = await asyncio.to_thread(proxy_batch_read.start_batch, chunk)

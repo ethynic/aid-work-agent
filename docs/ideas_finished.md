@@ -243,6 +243,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261212-0700 | 企微多群调度与桌面准备提效 | ✅ 已完成开发，修复锁冲突和监控补位，合并并发快照并精简发送准备。 | [设计](design/wecom/wecom-proxy-task-contract.md#p29-积压期间的监控与派发) | [计划](plans/plan-wecom-proxy-event-driven.md#p29-多群调度与桌面准备提效) |
 | 20261211-1700 | 企微多群批量发现与回复准备 | ✅ 已完成开发，100 群持续双槽准备并串行发送，本地回归通过。 | [设计](design/wecom/wecom-conversation-operations-design.md#多群批量发现与回复准备) | [计划](plans/plan-wecom-proxy-event-driven.md#p28-回复准备与设备发送解耦) |
 | 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |

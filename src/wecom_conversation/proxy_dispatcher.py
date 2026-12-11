@@ -106,11 +106,11 @@ async def run_tick(group_key=None, *, lane='both', wake_delivery=None):
     if not batches and group_key is None:
         return
     runner_states = await asyncio.to_thread(
-        _load_runner_states, [item['runner_id'] for item in batches if item['runner_id']])
+        _load_runner_states, [item['runner_id'] for item in batches if item['runner_id'] and not item['has_plan']])
     running, pending, orphans, prepare_orphans = [], [], [], []
     for batch in batches:
         preparing = batch.get('reply_mode') == proxy_prepared.PREPARE
-        if batch.get('reply_plan') is not None:
+        if batch['has_plan']:
             if lane != 'prepare' and batch['status'] in ('running', 'reconcile_hold'):
                 try:
                     await asyncio.to_thread(proxy_prepared.settle_send, batch)
@@ -177,7 +177,8 @@ async def run_tick(group_key=None, *, lane='both', wake_delivery=None):
                 group_key, runner_busy=runner_busy or opening_busy)
             priority_write = opening_busy or scheduled_busy or await proxy_opening.run_tick(
                 group_key, runner_busy=runner_busy, rows=opening_rows)
-            if prepared_lane and not priority_write and not runner_busy:
+            # A disabled pilot may still have durable plans waiting for delivery.
+            if not priority_write and not runner_busy:
                 await _deliver_ready(group_key)
         finally:
             lock.release()
@@ -207,7 +208,7 @@ def _group(batch):
 
 def _wants_prepare(batch, enabled):
     return batch.get('reply_mode') == proxy_prepared.PREPARE or (enabled and not any(
-        batch.get(field) for field in ('runner_id', 'submit_text', 'started_at', 'retry_count')))
+        batch.get(field) for field in ('runner_id', 'submit_text', 'has_submit_text', 'started_at', 'retry_count')))
 
 
 async def _recover_orphan_runner(batch):
@@ -244,11 +245,9 @@ async def _dispatch_pending(batches, runner_states, running_counts, slot_limits,
 async def _deliver_ready(group_key):
     from jsonschema import ValidationError
 
-    for batch in await asyncio.to_thread(_load_active_batches, group_key):
-        if batch['status'] != 'pending' or batch.get('reply_plan') is None:
-            continue
+    for batch in await asyncio.to_thread(_load_active_batches, group_key, ready_only=True):
         try:
-            if await asyncio.to_thread(proxy_prepared.bind_send, batch):
+            if await asyncio.to_thread(proxy_prepared.bind_send, batch) is not False:
                 return
         except (repository.DeviceOperationUnresolved, ValidationError):
             continue  # Keep the frozen plan until the required signed capability returns.
@@ -296,7 +295,7 @@ def _load_reply_slots(group_key, pending_groups):
         return counts, limits
 
 
-def _load_active_batches(group_key=None):
+def _load_active_batches(group_key=None, *, ready_only=False):
     """running＋可派发 pending 批次（含任务/目标派发核对字段快照）。
 
     pending 仅取任务 running、未 stop_requested、目标 active 的批次（派发前
@@ -307,19 +306,33 @@ def _load_active_batches(group_key=None):
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        query = '''SELECT b.*, t.device_id, t.wecom_account_id, t.status AS task_status,
-                      t.stop_requested, t.self_user_id, s.status AS target_status
+        # The queue contains only scheduling metadata. Occupation returns the
+        # full frozen input, and bind_send re-reads its plan under the task lock.
+        columns = 'b.id,b.tenant_id,b.user_id,b.task_id,t.device_id' if ready_only else '''
+                      b.id,b.tenant_id,b.user_id,b.task_id,b.session,b.status,b.agent_id,b.runner_id,b.reply_mode,
+                      b.reply_plan IS NOT NULL AS has_plan,b.started_at,b.retry_count,b.web_session_id,b.batch_end_msg_id,
+                      CASE WHEN b.status='running' AND b.reply_plan IS NULL THEN b.input_snapshot END AS input_snapshot,
+                      CASE WHEN b.status='running' AND b.reply_plan IS NULL THEN b.instruction_snapshot END AS instruction_snapshot,
+                      CASE WHEN b.status='running' AND b.reply_plan IS NULL THEN b.submit_text END AS submit_text,
+                      b.submit_text IS NOT NULL AS has_submit_text,
+                      t.device_id,t.wecom_account_id,t.status AS task_status,t.stop_requested,t.self_user_id,
+                      s.status AS target_status'''
+        query = f'''SELECT {columns}
                FROM bs_wecom_proxy_batches b
                JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
                LEFT JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=b.tenant_id
                       AND s.task_id=b.task_id AND s.session=b.session
-               WHERE (b.status=%s OR (b.status='reconcile_hold' AND b.reply_mode='prepare' AND b.reply_plan IS NOT NULL)
-                     OR (b.status=%s AND t.status=%s AND t.stop_requested=FALSE
+               WHERE ('''
+        if not ready_only:
+            query += """b.status='running' OR (b.status='reconcile_hold' AND b.reply_mode='prepare' AND b.reply_plan IS NOT NULL)
+                        OR """
+        plan = 'IS NOT NULL' if ready_only else 'IS NULL'
+        query += f'''(b.status=%s AND b.reply_plan {plan} AND t.status=%s AND t.stop_requested=FALSE
                      AND s.status=%s AND NOT EXISTS (
                          SELECT 1 FROM bs_wecom_proxy_task_sessions blocked
                           WHERE blocked.tenant_id=t.tenant_id AND blocked.task_id=t.id
                             AND blocked.status='halted' AND blocked.halted_reason=ANY(%s))))'''
-        params = [proxy_tasks.BATCH_RUNNING, proxy_tasks.BATCH_PENDING, proxy_tasks.TASK_RUNNING,
+        params = [proxy_tasks.BATCH_PENDING, proxy_tasks.TASK_RUNNING,
                   proxy_tasks.TARGET_ACTIVE, list(proxy_tasks.PERMISSION_REJECT_REASONS)]
         if group_key is not None:
             query += ' AND b.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
@@ -614,11 +627,12 @@ def _occupy_batch(batch, *, prepare_only=False):
                 conn.rollback()
                 return False
             proxy_tasks.reset_monitor_read_in_tx(cursor, batch['tenant_id'], batch['task_id'], batch['session'])
-            proxy_tasks.start_batch_in_tx(cursor, batch['tenant_id'], batch['id'])
+            claimed = proxy_tasks.start_batch_in_tx(cursor, batch['tenant_id'], batch['id'])
             if prepare:
                 cursor.execute('UPDATE bs_wecom_proxy_batches SET reply_mode=%s WHERE tenant_id=%s AND id=%s',
                                (proxy_prepared.PREPARE, batch['tenant_id'], batch['id']))
             conn.commit()
+            batch.update(claimed)
             if prepare:
                 batch['reply_mode'] = proxy_prepared.PREPARE
         return True

@@ -2,7 +2,8 @@
 import { basename } from 'node:path'
 import { CodedOperationError, CancelledError, type ErrorCode, type OpContext } from '../../operations/types.js'
 import type { OperationOutcome } from '../../operations/context.js'
-import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailable } from './access.js'
+import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailable,
+  type PreparedDecryptedDbs, type PrepareDecryptedParams } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
 import { runLocaldbPy } from './driver.js'
@@ -271,6 +272,7 @@ type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   workDir: string
   sourceId: string
   context: Record<string, unknown>
+  baseline?: unknown
   assertFresh: (ctx: OpContext) => Promise<void>
 }) => Promise<void>
 
@@ -407,6 +409,45 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
   return { message: '已检查各会话的原游标及增量', data: payload }
 }
 
+// Only in-flight monitor captures are shared. A later read, including a send
+// confirmation, must never reuse a snapshot whose capture has completed.
+type MonitorCapture = {
+  result: Promise<PreparedDecryptedDbs>
+  controller: AbortController
+  readers: number
+  waiting: number
+}
+const monitorCaptures = new WeakMap<LocaldbReadDeps, Map<string, MonitorCapture>>()
+
+async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0], identities: string[],
+  params: PrepareDecryptedParams): Promise<PreparedDecryptedDbs> {
+  const { ctx, current, deps } = params
+  checkCancelled(ctx.signal)
+  const key = JSON.stringify([current.account, current.windowPid, current.dataDir.dir, paths, identities,
+    params.version, params.algorithm, params.expected])
+  const captures = monitorCaptures.get(deps) ?? new Map<string, MonitorCapture>()
+  monitorCaptures.set(deps, captures)
+  let capture = captures.get(key)
+  if (!capture || capture.controller.signal.aborted) {
+    const controller = new AbortController()
+    const result = prepareDecryptedDbs(paths, { ...params, ctx: { ...ctx, signal: controller.signal } })
+      .finally(() => { if (captures.get(key)?.controller === controller) captures.delete(key) })
+    capture = { result, controller, readers: 0, waiting: 0 }
+    captures.set(key, capture)
+  }
+  const shared = capture
+  shared.readers++
+  shared.waiting++
+  const cancel = () => { if (--shared.waiting === 0) shared.controller.abort() }
+  ctx.signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const { work, sourceId } = await shared.result
+    return { sourceId, work: { ...work, cleanup: () => --shared.readers > 0 || work.cleanup() } }
+  } finally {
+    ctx.signal.removeEventListener('abort', cancel)
+  }
+}
+
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
   const current = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
@@ -432,9 +473,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const getFileId = deps.fileIdentityFn ?? fileIdentity
   const sourcePaths = [paths.message, paths.user, paths.session]
   const identities = sourcePaths.map(path => getFileId(path))
-  const { work, sourceId } = await prepareDecryptedDbs(paths, {
+  const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
-  })
+  }
+  const { work, sourceId } = args.monitor_batch
+    ? await monitorSnapshot(paths, identities, params)
+    : await prepareDecryptedDbs(paths, params)
   const assertFresh = async (verificationCtx: OpContext) => {
     const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)
     if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
@@ -444,6 +488,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   let outcome: OperationOutcome | undefined
   let failure: unknown
   try {
+    checkCancelled(ctx.signal)
     const runPy = deps.runPyFn ?? runLocaldbPy
     const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
     if (!meta.ok || meta.data?.ok !== true || meta.data.self_user_id !== current.account || !Number.isSafeInteger(meta.data.schema_version)) {
@@ -453,6 +498,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
         !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
     let limit = args.limit ?? SESSION_READ_LIMIT
+    let baseline
     if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, work.dir, ctx, runPy)
     while (!outcome) {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
@@ -531,6 +577,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
           messages: row?.messages ?? [], new_messages: row?.messages.filter(message => !message.baseline) ?? [] })
       }
       if (args.metadataOnly) {
+        baseline = data.send_baseline
         for (const key of ['cursor', 'messages', 'new_messages', 'pending_sessions', 'sessions', 'has_more', 'baseline', 'history_truncated', 'source_generation']) delete result[key]
         result.resolve_only = true
       }
@@ -560,7 +607,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, assertFresh })
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, baseline, assertFresh })
     await assertFresh(ctx)
   } catch (error) { failure = error }
   finally {

@@ -208,7 +208,7 @@ def _busy(cursor, batch):
 
 
 def bind_send(candidate):
-    """Assign only one automatic write to the shared device queue."""
+    """True if sent to the queue, False to skip this candidate, None if the whole device must wait."""
     from .scheduled_sends import group_has_turn_in_tx
     from .wecom_device_binding import _agent_has_access
 
@@ -217,14 +217,14 @@ def bind_send(candidate):
         cursor = conn.cursor()
         repository.lock_operation_admission(cursor, tenant)
         if not repository.lock_active_device(cursor, tenant, device) or _busy(cursor, candidate):
-            return False
+            return None
         task, batch = _load_owned(cursor, candidate)
         if not batch or batch['status'] != 'pending' or not batch['reply_plan'] or not _ready(task, batch):
             return False
         group = (tenant, device, batch['wecom_account_id'])
         if (group_has_turn_in_tx(cursor, group, include_queued=True)
                 or proxy_tasks.device_group_busy_in_tx(cursor, task, include_pending_opening=True)):
-            return False
+            return None
         if not _agent_has_access(cursor, batch['agent_id'], batch['user_id']):
             cursor.execute('UPDATE bs_wecom_proxy_tasks SET stop_requested=TRUE WHERE id=%s AND tenant_id=%s',
                            (task['id'], tenant))

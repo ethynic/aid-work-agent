@@ -9,6 +9,46 @@ import { changeGroupFixture, groupMonitorFixture } from './helpers/groupMonitorF
 
 const ctx = () => ({ signal: new AbortController().signal, progress() {} })
 
+test('concurrent batches open one snapshot but a later batch observes fresh messages', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-share-'))
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    changeGroupFixture(dir, 'verify-wechat-sender')
+    const op = createWecomReadSessionsOperation(deps)
+    const session = sessionLocator(current.account, 'R:fixture-a')
+    const start = await op.execute({ sessions: [session] }, ctx())
+    const cursor = start.data!.cursor as string
+    const read = (context = ctx()) => op.execute({ monitor_batch: { version: 1, targets: [{ session, cursor }] } }, context)
+    const load = deps.loadKeyFn!
+    let snapshots = 0
+    deps.loadKeyFn = async binding => {
+      snapshots++
+      return load(binding)
+    }
+    const results = await Promise.all([read(), read(), read(), read()])
+    assert.ok(results.every(result => result.success))
+    assert.equal(snapshots, 1)
+    changeGroupFixture(dir, 'append', { text: 'new inbound', conversation_id: 'R:fixture-a' })
+    const fresh = await read()
+    assert.equal(snapshots, 2)
+    assert.match(JSON.stringify(fresh.data), /new inbound/)
+    const controller = new AbortController()
+    deps.loadKeyFn = async binding => {
+      snapshots++
+      await new Promise<void>(resolve => setImmediate(resolve))
+      controller.abort()
+      return load(binding)
+    }
+    const [cancelled, healthy] = await Promise.all([read({ ...ctx(), signal: controller.signal }), read()])
+    assert.equal(snapshots, 3)
+    assert.equal(cancelled.code, 'CANCELLED')
+    assert.equal(healthy.code, 'OK')
+    assert.match(JSON.stringify(healthy.data), /new inbound/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('monitor batch admits a healthy original cursor beside a stale cursor and its continuation works in the old path', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-test-'))
   try {

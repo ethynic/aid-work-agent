@@ -2354,19 +2354,46 @@ def _attach_recent_context(conn, cols, workdir, account, output, limit, account_
 def _monitor_batch_rows(conn, cols, bounds, limit, *, recent=False):
     if not bounds or not limit:
         return []
-    order = 'DESC' if recent else 'ASC'
-    comparison = '<' if recent else '>'
+    if recent:
+        # Prefix history needs the nearest messages, never the entire count.
+        # Collect only ids until each chat can fill its share, then load the
+        # selected payloads. A sparse chat may donate its unused share.
+        depth = {cid: 0 for cid in bounds}
+        share = (limit + len(bounds) - 1) // len(bounds)
+        pending = set(bounds)
+        ranked = []
+        slots = ','.join('?' for _ in bounds)
+        rows = conn.execute(f'''SELECT message_id,conversation_id FROM message_table NOT INDEXED
+            WHERE message_id<? AND conversation_id IN ({slots}) ORDER BY message_id DESC''',
+            (max(bounds.values()), *bounds))
+        for mid, cid in rows:
+            if mid >= bounds[cid] or depth[cid] >= limit:
+                continue
+            depth[cid] += 1
+            ranked.append((depth[cid], -mid))
+            if depth[cid] == share:
+                pending.remove(cid)
+                if not pending:
+                    break
+        selected = sorted(ranked)[:limit]
+        if not selected:
+            return []
+        slots = ','.join('?' for _ in selected)
+        messages = {row[0]: row for row in conn.execute(
+            f'SELECT {cols} FROM message_table NOT INDEXED WHERE message_id IN ({slots})',
+            [-neg_id for _, neg_id in selected])}
+        return [(*messages[-neg_id], level, None) for level, neg_id in selected]
     values = ','.join('(?,?)' for _ in bounds)
     args = [value for pair in bounds.items() for value in pair]
-    common_position = max(bounds.values()) if recent else min(bounds.values())
+    common_position = min(bounds.values())
     # CROSS JOIN keeps the source on the outside of the join. A reordered
     # plain JOIN can scan the same source interval separately for each bound.
     return conn.execute(f'''WITH bounds(cid, position) AS (VALUES {values}),
-        ranked AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY message_id {order}) AS depth,
+        ranked AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY message_id ASC) AS depth,
                    COUNT(*) OVER (PARTITION BY conversation_id) AS total
             FROM message_table NOT INDEXED CROSS JOIN bounds ON conversation_id=cid
-            WHERE message_id {comparison} position AND message_id {comparison} ?)
-        SELECT {cols}, depth, total FROM ranked ORDER BY depth, message_id {order} LIMIT ?''',
+            WHERE message_id > position AND message_id > ?)
+        SELECT {cols}, depth, total FROM ranked ORDER BY depth, message_id ASC LIMIT ?''',
                         (*args, common_position, limit)).fetchall()
 
 
@@ -2636,7 +2663,12 @@ def cmd_sessions(workdir, account, request):
         limit = request.get('limit', 50)
         context_page = []
         history_truncated = False
-        if baseline:
+        if baseline and first and request.get('metadata_only') is True and len(selected_list) == 1:
+            # The stable send only needs the newest row of its resolved chat.
+            context_page = remaining = []
+            rows = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? '
+                                'ORDER BY message_id DESC LIMIT 1' % cols, selected_list).fetchall()
+        elif baseline:
             # Empty synchronized sessions have no startup context and must not delay live-message reads.
             context_ids = {r[0] for r in conn.execute(
                 'SELECT DISTINCT conversation_id FROM message_table NOT INDEXED WHERE message_id<=?',
@@ -2674,6 +2706,10 @@ def cmd_sessions(workdir, account, request):
             result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
             return {**result, 'selected_sessions': selected_list, 'session_details': details}
         if request.get('metadata_only') is True:
+            if first and len(selected_list) == 1:
+                output['send_baseline'] = {'conversation_id': selected_list[0],
+                    'last_message_id': rows[0][0] if rows else 0,
+                    'last_anchor': _message_anchor(rows[0]) if rows else ''}
             for detail in details:
                 if not detail['name']:
                     continue

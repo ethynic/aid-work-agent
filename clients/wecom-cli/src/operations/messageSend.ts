@@ -135,6 +135,7 @@ interface TextSendPreparation {
 interface ResolvedSendSession {
   account: string
   conversationId: string
+  baseline?: unknown
   prepared?: {
     target: TargetRefIdentity
     text: TextSendPreparation
@@ -159,8 +160,10 @@ async function prepareTextSend(
       bound.generation !== hash([sourceId, schema]))) throw groupCursorError()
   const allowPlainWechatTitle = hasExternalWechatHint(target.name, target.type, target.subtitle) &&
     await canUsePlainWechatTitle(query, target.name, account, conversationId)
-  const row = parseConversationRows((await query(['--task', 'conversations'])).conversations)
+  const row = parseConversationRows(resolvedSession?.baseline ? [resolvedSession.baseline] :
+    (await query(['--task', 'conversations'])).conversations)
     .find(c => c.conversation_id === conversationId)
+  if (resolvedSession?.baseline && !row) throw new Error('invalid resolved baseline')
   let mentionMembers: TextSendPreparation['mentionMembers'] = []
   if (mentionIds.length) {
     // The native driver opens a default search result by title before replacing its draft.
@@ -250,7 +253,8 @@ export function createWecomMessageSendOperation(
             const mentionIds = readWecomMentionIds(args.mentions)!
             if (typeof data.title !== 'string' || !data.title.trim() || (mentionIds.length && data.kind !== 'group') ||
                 /^[\s\u0085]*$/.test(args.text)) return
-            const session: ResolvedSendSession = { account: data.self_user_id as string, conversationId: data.conversation_id as string }
+            const session: ResolvedSendSession = { account: data.self_user_id as string,
+              conversationId: data.conversation_id as string, baseline: snapshot.baseline }
             try {
               const ref = createSessionRef(data, data.title)
               const target = verifyRefFn(ref)

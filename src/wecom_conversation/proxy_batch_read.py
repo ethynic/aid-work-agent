@@ -4,9 +4,8 @@ from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
-from psycopg2.extras import Json
-
 from src.config.settings import settings
+from src.db.database import get_db_connection
 
 from .operations import DeviceCall, READ_MANY, enqueue_in_tx, invocation_role, parallel_monitor_in_tx
 
@@ -58,40 +57,97 @@ def candidate_chunks(items, limit):
         yield chunk
 
 
+def _routes(cursor, items):
+    """Leave exceptional reads to the existing per-target recovery path."""
+    first = items[0]
+    scope = (first['tenant_id'], first['wecom_account_id'], [item['session'] for item in items])
+    owners = {item['session']: item['task_id'] for item in items}
+    busy, single = set(), set()
+    cursor.execute("""SELECT b.task_id,b.session,b.status,t.status AS task_status,t.stop_requested,
+                             s.status AS target_status
+        FROM bs_wecom_proxy_batches b
+        JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
+        JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=b.tenant_id AND s.task_id=b.task_id AND s.session=b.session
+        WHERE b.tenant_id=%s AND t.wecom_account_id=%s AND b.session=ANY(%s)
+          AND (b.status IN ('pending','running','waiting','reconcile_hold')
+               OR (b.status='failed' AND b.cli_error IS DISTINCT FROM 'WECOM_PROXY_REPLY_REPLACED'
+                   AND COALESCE(b.cli_error,'') NOT LIKE 'submit_rejected:%%'
+                   AND NOT EXISTS (SELECT 1 FROM bs_wecom_proxy_batches newer
+                       WHERE newer.tenant_id=b.tenant_id AND newer.task_id=b.task_id
+                         AND newer.session=b.session AND newer.id>b.id)))""", scope)
+    for row in cursor.fetchall():
+        session = row['session']
+        if row['status'] == 'running' or (row['status'] in ('pending', 'waiting') and
+                row['task_status'] == 'running' and not row['stop_requested'] and row['target_status'] == 'active'):
+            busy.add(session)
+        elif row['status'] != 'failed' or row['task_id'] == owners[session]:
+            single.add(session)
+    cursor.execute("""SELECT s.session FROM bs_wecom_proxy_task_sessions s
+        JOIN bs_wecom_proxy_tasks t ON t.tenant_id=s.tenant_id AND t.id=s.task_id
+        WHERE s.tenant_id=%s AND t.wecom_account_id=%s AND s.session=ANY(%s)
+          AND s.opening_send_status IN ('pending','sending','unknown','unconfirmed')""", scope)
+    single.update(row['session'] for row in cursor.fetchall())
+    return busy, single
+
+
+def split_candidates(items):
+    with get_db_connection() as conn:
+        busy, single = _routes(conn.cursor(), items)
+    excluded = busy | single
+    single -= busy
+    return ([item for item in items if item['session'] not in excluded],
+            [item for item in items if item['session'] in single])
+
+
+def _lock_candidates(cursor, items):
+    from .proxy_tasks import TASK_SUBMISSION_ALLOWED_SQL
+
+    first = items[0]
+    cursor.execute("""SELECT id,revision FROM bs_wecom_proxy_tasks
+        WHERE tenant_id=%s AND user_id=%s AND device_id=%s AND wecom_account_id=%s
+          AND id=ANY(%s) AND status='running' AND NOT stop_requested ORDER BY id FOR UPDATE""",
+        (first['tenant_id'], first['user_id'], first['device_id'], first['wecom_account_id'],
+         sorted({item['task_id'] for item in items})))
+    revisions = {row['id']: row['revision'] for row in cursor.fetchall()}
+    cursor.execute(f"""SELECT s.id,s.task_id,s.session,s.wb1_cursor,s.source_generation,s.last_checked_at,s.monitor_scan
+        FROM bs_wecom_proxy_task_sessions s
+        WHERE s.tenant_id=%s AND s.task_id=ANY(%s) AND s.id=ANY(%s) AND s.status='active'
+          AND s.monitor_invocation_id IS NULL AND {TASK_SUBMISSION_ALLOWED_SQL}
+        ORDER BY s.task_id,s.id FOR UPDATE""", (first['tenant_id'], list(revisions), [i['target_id'] for i in items]))
+    rows = {row['id']: row for row in cursor.fetchall()}
+    busy, single = _routes(cursor, items)
+    skipped = busy | single
+    return [item for item in items if (row := rows.get(item['target_id'])) and item['session'] not in skipped
+            and all(item[key] == first[key] for key in ('tenant_id', 'user_id', 'device_id', 'wecom_account_id'))
+            and revisions[row['task_id']] == item['task_revision']
+            and all(row[key] == item[key] for key in (
+                'task_id', 'session', 'wb1_cursor', 'source_generation', 'last_checked_at', 'monitor_scan'))]
+
+
 def start_batch(items):
-    from src.db.database import get_db_connection
     from src.local_tools import repository
     from .proxy_api import MONITOR_MAX_IN_FLIGHT, MONITOR_PAGE_SIZE, _active_monitor_reads
-    from .proxy_monitor import _last_failed_answer, _lock_read_position, _read_purpose_in_tx
 
     first = items[0]
     tenant_id, user_id, device_id, account = (first['tenant_id'], first['user_id'], str(first['device_id']),
                                               first['wecom_account_id'])
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        eligible = set()
-        # Take row locks in stable order independently of read fairness order.
-        for item in sorted(items, key=lambda target: (target['task_id'], target['target_id'])):
-            if (item['tenant_id'], item['user_id'], str(item['device_id']), item['wecom_account_id']) != (
-                    tenant_id, user_id, device_id, account):
-                continue
-            if (_lock_read_position(cursor, item) and _read_purpose_in_tx(cursor, item) == 'inbound'
-                    and not _last_failed_answer(cursor, item)):
-                eligible.add(item['target_id'])
-        admitted = [item for item in items if item['target_id'] in eligible]
-        rejected = {item['target_id'] for item in items} - eligible
+        # Match the prepared sender's admission -> device -> task -> target order.
+        repository.lock_operation_admission(cursor, tenant_id)
+        if not repository.lock_active_device(cursor, tenant_id, device_id):
+            return set()
+        operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
+        if operation is None or not batch_enabled((tenant_id, user_id, device_id, account), operation):
+            return set()
+        admitted = _lock_candidates(cursor, items)
+        rejected = {item['target_id'] for item in items} - {item['target_id'] for item in admitted}
         if not admitted:
             return rejected
         targets = [{'session': item['session'], 'cursor': item['wb1_cursor']} for item in admitted]
         arguments = _request(targets, MONITOR_PAGE_SIZE)
         if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
-            return rejected | eligible
-        repository.lock_operation_admission(cursor, tenant_id)
-        if not repository.lock_active_device(cursor, tenant_id, device_id):
-            return rejected
-        operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
-        if operation is None or not batch_enabled((tenant_id, user_id, device_id, account), operation):
-            return rejected
+            return {item['target_id'] for item in items}
         active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
         if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
             return rejected
@@ -101,10 +157,10 @@ def start_batch(items):
         invocation = enqueue_in_tx(cursor, tenant_id, user_id, device_id, READ_MANY, arguments, None,
             business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex, business_ref=binding,
             deadline_at=cursor.fetchone()['deadline'], expected_digest=operation.digest)
-        for index, item in enumerate(admitted):
-            cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=%s,monitor_scan=%s
-                              WHERE tenant_id=%s AND id=%s''',
-                           (invocation, Json({'purpose': 'inbound', 'batch_index': index}), tenant_id, item['target_id']))
+        cursor.execute("""UPDATE bs_wecom_proxy_task_sessions AS s SET monitor_invocation_id=%s,
+            monitor_scan=jsonb_build_object('purpose','inbound','batch_index',bound.idx-1)
+            FROM unnest(%s::bigint[]) WITH ORDINALITY AS bound(id,idx)
+            WHERE s.tenant_id=%s AND s.id=bound.id""", (invocation, binding['batch_targets'], tenant_id))
         conn.commit()
         return rejected
 

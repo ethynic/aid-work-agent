@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from psycopg2.errors import LockNotAvailable
 
 from src.config.settings import WecomProxyPilotGroup, settings
 from src.core.redis_client import redis_client
@@ -234,6 +235,57 @@ async def test_empty_completion_refills_four_slots_without_repolling_the_same_fi
     assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
     count, = _execute('SELECT COUNT(*) AS count FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
     assert count['count'] == 1
+
+
+@pytest.mark.asyncio
+async def test_waiting_answers_do_not_consume_read_capacity(scheduled, monkeypatch, tmp_path):
+    from .test_proxy_dispatcher import _make_batch, _peer
+
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    locators = [_locator(index) for index in range(300)]
+    for offset in range(0, 300, 50):
+        chunk = locators[offset:offset + 50]
+        task = _start(group, {session: _baseline() for session in chunk})
+        if offset < 200:
+            for session in chunk:
+                _make_batch(group[0], task, session, end=101, messages=[_peer(101)])
+    await proxy_monitor.run_tick(group)
+    calls = [await _claim_parallel_monitor(auth) for _ in range(2)]
+    assert {target['session'] for call in calls for target in call['arguments']['monitor_batch']['targets']} == set(locators[200:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batched', [True, False])
+async def test_read_admission_does_not_hold_task_locks_needed_by_concurrent_delivery(
+        scheduled, monkeypatch, tmp_path, batched):
+    from src.local_tools import repository
+
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    if not batched:
+        monkeypatch.setattr(settings.wecom_proxy, 'batch_monitor_groups', [])
+    task = _start(group, {_locator(1): _baseline(), _locator(2): _baseline()})
+    admission = repository.lock_operation_admission
+    locked = []
+
+    def on_admission(cursor, tenant_id):
+        if not locked:
+            # A prepared send that already owns the tenant fence must still be
+            # able to lock the same task before the monitor acquires that fence.
+            with get_db_connection() as other:
+                try:
+                    other.cursor().execute('SELECT id FROM bs_wecom_proxy_tasks WHERE id=%s FOR UPDATE NOWAIT', (task,))
+                except LockNotAvailable as exc:
+                    locked.append(exc.pgcode)
+                else:
+                    locked.append(None)
+        return admission(cursor, tenant_id)
+
+    monkeypatch.setattr(repository, 'lock_operation_admission', on_admission)
+    await proxy_monitor.run_tick(group)
+    assert locked == [None]
+    assert await _claim_parallel_monitor(auth)
 
 
 @pytest.mark.asyncio

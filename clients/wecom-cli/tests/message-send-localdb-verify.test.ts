@@ -1087,8 +1087,7 @@ test('stable session with empty mentions uses the plain-text path and still veri
     assert.equal(result.data.verification, 'local-record')
     assert.equal(mock.calls.length, 1)
     assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
-    assert.equal(workdirs.length, 3)
-    assert.equal(workdirs[0], workdirs[1], 'stable metadata and send baseline must query the same workdir')
-    assert.notEqual(workdirs[1], workdirs[2], 'outbound confirmation must open its own fresh workdir')
+    assert.equal(workdirs.length, 2, 'stable resolution must include the target baseline without listing every chat')
+    assert.notEqual(workdirs[0], workdirs[1], 'outbound confirmation must open its own fresh workdir')
   } finally { f.close() }
 })

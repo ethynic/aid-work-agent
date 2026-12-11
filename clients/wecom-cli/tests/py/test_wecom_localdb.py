@@ -115,6 +115,23 @@ class FixtureMixin:
             conn.close()
 
 
+class MonitorHistoryTest(unittest.TestCase):
+    def test_recent_rows_stop_after_each_chat_has_its_share_and_honor_individual_bounds(self):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        conn.execute(MESSAGE_DDL)
+        conn.executemany('INSERT INTO message_table(conversation_id) VALUES (?)', [('left',), ('right',)] * 5000)
+        cols = ', '.join(drv.QUERY_MESSAGE_COLUMNS)
+        # When both conversations have recent history the query must finish
+        # without visiting their entire backlog.
+        conn.set_progress_handler(lambda: 1, 10000)
+        rows = drv._monitor_batch_rows(conn, cols, {'left': 9995, 'right': 10001}, 5, recent=True)
+        self.assertEqual([r[0] for r in rows], [10000, 9993, 9998, 9991, 9996])
+        conn.set_progress_handler(None, 0)
+        rows = drv._monitor_batch_rows(conn, cols, {'left': 2, 'right': 10001, 'missing': 500}, 5, recent=True)
+        self.assertEqual([r[0] for r in rows], [10000, 1, 9998, 9996, 9994])
+
+
 class WalCksumPureTest(unittest.TestCase):
     """纯函数单测：SQLite 标准 WAL 校验和（字节序分支）。"""
 

@@ -227,6 +227,9 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
     tenant_id, device_id = item['tenant_id'], str(item['device_id'])
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        repository.lock_operation_admission(cursor, tenant_id)
+        if not repository.lock_active_device(cursor, tenant_id, device_id):
+            return
         cursor.execute('''SELECT s.monitor_invocation_id FROM bs_wecom_proxy_tasks t
             JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=t.tenant_id AND s.task_id=t.id
                                               AND s.user_id=t.user_id
@@ -245,9 +248,6 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
             return
         required_purpose = 'inbound' if purpose == 'baseline' else purpose
         if _read_purpose_in_tx(cursor, item) != required_purpose:
-            return
-        repository.lock_operation_admission(cursor, tenant_id)
-        if not repository.lock_active_device(cursor, tenant_id, device_id):
             return
         operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
         if operation is None:
