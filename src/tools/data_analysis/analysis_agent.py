@@ -397,6 +397,9 @@ class AnalysisAgent:
         self._var_sources: Dict[str, Optional[set]] = {}
         self._variable_data_scopes: Dict[str, Dict[str, Dict]] = {}
         self._used_data_scopes: Dict[str, Dict] = {}
+        # 本次分发中隐式触发的延迟加载回执（§5.5/§5.9）：_execute_tool 分发前置空、
+        # 分发成功后并入本次工具结果，失败即丢弃不残留
+        self._pending_load_receipts: List[Dict] = []
 
         self._total_usage: Dict[str, int] = {
             "prompt_tokens": 0,
@@ -635,14 +638,19 @@ class AnalysisAgent:
         成功执行后输出 [AnalysisAgent][TOOL] 打点（改进1验证依赖）：重放日志据此
         统计内层工具调用次数，对比改进前后的 load_table / search 探索轮数。
         """
-        scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
+        # 隐式延迟加载回执只属于本次分发：分发前置空，失败结果不带、也不残留到下一次
+        self._pending_load_receipts.clear()
         result = await self._dispatch_tool(method_name, params, iteration)
+        # 数据范围在分发后取（§5.5）：延迟表在本次分发中才物理加载，分发前取到空；
+        # 分发后的集合包含分发前的（加载只会新增范围）
+        scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
         if result.get("success", False):
             for scope in result.get("data_scopes", []):
                 scopes[scope["table_id"]] = scope
             if scopes:
                 self._used_data_scopes.update(scopes)
                 result["data_scopes"] = list(scopes.values())
+            self._merge_load_receipts(result)
             logger.info(f"[AnalysisAgent][TOOL] {method_name}")
             # describe memo 缓存失效（追加改进 A）：任何非 describe 工具成功执行都可能
             # 改变可描述的数据面（data_method 改写/新增产物、load_table/load_output 换源），
@@ -650,6 +658,26 @@ class AnalysisAgent:
             if method_name != "describe" and self._describe_cache:
                 self._describe_cache.clear()
         return result
+
+    def _merge_load_receipts(self, result: Dict[str, Any]) -> None:
+        """把本次分发中隐式触发的延迟加载回执并入工具结果（设计 §5.9）。
+
+        只并信息键（data_time / data_from_cache / data_note / large_table_note /
+        column_quality_note），已有键不覆盖；取样说明按本次加载的所有带
+        data_scope 的表合并成一句。success/table_id 等结构键不并入。
+        """
+        if not self._pending_load_receipts:
+            return
+        scope_notes: List[Dict] = []
+        for receipt in self._pending_load_receipts:
+            for key in ("data_time", "data_from_cache", "data_note",
+                        "large_table_note", "column_quality_note"):
+                if key in receipt and key not in result:
+                    result[key] = receipt[key]
+            scope_notes.extend(receipt.get("data_scopes") or [])
+        if scope_notes:
+            result["data_scope_note"] = self._describe_data_scopes(scope_notes)
+        self._pending_load_receipts.clear()
 
     async def _dispatch_tool(self, method_name: str, params: Dict, iteration: int) -> Dict[str, Any]:
         """按方法名分发执行（_execute_tool 主体，成功打点在其上层统一收口）。
@@ -755,7 +783,8 @@ class AnalysisAgent:
         """
         for ref in self._extract_source_refs(method_name, params):
             if ref in self._lazy_table_ids:
-                await self._materialize_lazy_table(ref)
+                # 回执暂存待 _execute_tool 分发后并入本次工具结果（§5.9）
+                self._pending_load_receipts.append(await self._materialize_lazy_table(ref))
 
     async def _materialize_lazy_table(self, table_id: str) -> Dict[str, Any]:
         """物理加载开局仅登记元数据的延迟库表，返回与开局预加载一致的精简确认。
@@ -789,6 +818,7 @@ class AnalysisAgent:
         loaded_meta = self.analyzer._table_meta.get(loaded_id) or {}
         if loaded_meta.get("data_scope"):
             result["data_scopes"] = [loaded_meta["data_scope"]]
+            result["data_scope_note"] = self._describe_data_scopes([loaded_meta["data_scope"]])
         quality = loaded_meta.get("column_quality") or {}
         if quality:
             from src.services.data_analysis.value_cleaner import quality_summary_for_llm
