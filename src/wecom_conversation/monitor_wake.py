@@ -21,6 +21,10 @@ def _dispatch_channel():
     return redis_client.make_key('wecom_proxy_dispatch_wake', str(settings.redis.db))
 
 
+def _batch_channel():
+    return redis_client.make_key('wecom_proxy_batch_read_wake', str(settings.redis.db))
+
+
 def publish_runner_terminal(runner, connection_factory):
     """Resolve the original batch even if its submit response has yet to be written back."""
     from .proxy_dispatcher import PROXY_SERVICE_ID
@@ -73,14 +77,37 @@ def _publish_current_group(row, target_id, locator, data, latest_peer):
     redis_client.publish(_channel(), json.dumps((row['tenant_id'], str(row['device_id']), account)))
 
 
+def _publish_batch_group(row, data):
+    from src.db.database import get_db_connection
+
+    account = data.get('self_user_id')
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f'''SELECT 1 FROM bs_wecom_proxy_task_sessions s JOIN bs_wecom_proxy_tasks t
+                  ON t.tenant_id=s.tenant_id AND t.id=s.task_id AND t.user_id=s.user_id
+                 WHERE s.monitor_invocation_id=%s AND s.monitor_scan?'batch_index'
+                   AND t.tenant_id=%s AND t.user_id=%s AND t.device_id=%s AND t.wecom_account_id=%s
+                   AND t.status='running' AND NOT t.stop_requested AND {MONITOR_TARGET_CONDITION} LIMIT 1''',
+                       (row['id'], row['tenant_id'], row['user_id'], row['device_id'], account))
+        present = cursor.fetchone()
+    if present:
+        # An empty completion also releases one of the shared transport slots.
+        redis_client.publish(_batch_channel(), json.dumps((row['tenant_id'], str(row['device_id']), account)))
+
+
 async def publish_inbound_receipt(row, data, arguments):
     """Hint only for an actionable page from the target's still-current parallel read."""
     if not settings.redis.enabled:
         return
     try:
         from .proxy_monitor import _page_messages
+        from .proxy_batch_read import result_entries
 
         ref = row.get('business_ref') or {}
+        if ref.get('parallel') is True and ref.get('monitor_purpose') == 'inbound' and 'batch_targets' in ref:
+            if result_entries(arguments, data) is not None:
+                await asyncio.to_thread(_publish_batch_group, row, data)
+            return
         target_id = ref.get('target_id')
         sessions = arguments.get('sessions')
         if (ref.get('parallel') is not True or ref.get('monitor_purpose') != 'inbound'
@@ -101,9 +128,10 @@ async def publish_inbound_receipt(row, data, arguments):
 class _MonitorWakeListener:
     """Own the Redis subscription in one stoppable background thread."""
 
-    def __init__(self, wake, dispatch_wake):
+    def __init__(self, wake, dispatch_wake, batch_wake):
         self._wake = wake
         self._dispatch_wake = dispatch_wake
+        self._batch_wake = batch_wake
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._listen, name='wecom-monitor-wake', daemon=True)
         self._thread.start()
@@ -114,7 +142,11 @@ class _MonitorWakeListener:
 
     def _listen(self):
         channel = _channel()
-        dispatch_channel = _dispatch_channel()
+        callbacks = {channel: '_wake'}
+        if self._dispatch_wake is not None:
+            callbacks[_dispatch_channel()] = '_dispatch_wake'
+        if self._batch_wake is not None:
+            callbacks[_batch_channel()] = '_batch_wake'
         while not self._stop.is_set():
             try:
                 pubsub = redis_client.subscribe(channel)
@@ -124,13 +156,12 @@ class _MonitorWakeListener:
                     with pubsub:
                         if self._stop.is_set():
                             return
-                        pubsub.subscribe(channel)
-                        if self._dispatch_wake is not None:
-                            pubsub.subscribe(dispatch_channel)
+                        for subscribed in callbacks:
+                            pubsub.subscribe(subscribed)
                         while not self._stop.is_set():
                             message = pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
                             if not self._stop.is_set() and message and message.get('type') == 'message':
-                                wake = self._dispatch_wake if message.get('channel') == dispatch_channel else self._wake
+                                wake = getattr(self, callbacks.get(message.get('channel'), '_wake'))
                                 self._receive(message.get('data'), wake)
             except Exception as error:
                 if not self._stop.is_set():
@@ -147,11 +178,11 @@ class _MonitorWakeListener:
             wake(tuple(group))
 
 
-def start_monitor_wake_listener(wake, *, dispatch_wake=None):
+def start_monitor_wake_listener(wake, *, dispatch_wake=None, batch_wake=None):
     if not settings.redis.enabled:
         return None
     try:
-        return _MonitorWakeListener(wake, dispatch_wake)
+        return _MonitorWakeListener(wake, dispatch_wake, batch_wake)
     except Exception as error:
         logger.warning('企微监控唤醒订阅未启动，继续定期读取 error={}', type(error).__name__)
         return None

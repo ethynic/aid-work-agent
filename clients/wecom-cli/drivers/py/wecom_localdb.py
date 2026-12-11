@@ -2351,10 +2351,128 @@ def _attach_recent_context(conn, cols, workdir, account, output, limit, account_
         suffix.reverse()
 
 
+def _monitor_batch_rows(conn, cols, bounds, limit, *, recent=False):
+    if not bounds or not limit:
+        return []
+    order = 'DESC' if recent else 'ASC'
+    comparison = '<' if recent else '>'
+    values = ','.join('(?,?)' for _ in bounds)
+    args = [value for pair in bounds.items() for value in pair]
+    common_position = max(bounds.values()) if recent else min(bounds.values())
+    # CROSS JOIN keeps the source on the outside of the join. A reordered
+    # plain JOIN can scan the same source interval separately for each bound.
+    return conn.execute(f'''WITH bounds(cid, position) AS (VALUES {values}),
+        ranked AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY message_id {order}) AS depth,
+                   COUNT(*) OVER (PARTITION BY conversation_id) AS total
+            FROM message_table NOT INDEXED CROSS JOIN bounds ON conversation_id=cid
+            WHERE message_id {comparison} position AND message_id {comparison} ?)
+        SELECT {cols}, depth, total FROM ranked ORDER BY depth, message_id {order} LIMIT ?''',
+                        (*args, common_position, limit)).fetchall()
+
+
+def _monitor_batch(conn, cols, workdir, account, request, known):
+    targets = request['monitor_batch']
+    if (not isinstance(targets, list) or not 1 <= len(targets) <= 50 or
+            any(not isinstance(target, dict) or set(target) != {'index', 'conversation_id', 'state'}
+                or type(target['index']) is not int or not 0 <= target['index'] < 50
+                or not isinstance(target['conversation_id'], str) for target in targets)
+            or len({target['index'] for target in targets}) != len(targets)
+            or len({target['conversation_id'] for target in targets}) != len(targets)):
+        return {'ok': False, 'error': 'BAD_ARGS'}
+
+    entries = {target['conversation_id']: {'index': target['index'], 'status': 'ok', 'rows': []} for target in targets}
+    states = {}
+    for target in targets:
+        cid, state = target['conversation_id'], target['state']
+        if cid not in known:
+            entries[cid].update(status='failed', code='TARGET_NOT_FOUND')
+        elif (not isinstance(state, dict) or set(state) - {'after_id', 'anchor', 'retry', 'unresolved', 'context_after', 'start_fence'}
+              or not {'after_id', 'anchor', 'retry', 'unresolved', 'context_after'} <= set(state)
+              or type(state['after_id']) is not int or not 0 <= state['after_id'] <= 9007199254740991
+              or type(state.get('start_fence', state['after_id'])) is not int
+              or not 0 <= state.get('start_fence', state['after_id']) <= state['after_id']
+              or not isinstance(state['anchor'], str)
+              or (not re.fullmatch(r'[0-9a-f]{64}', state['anchor']) if state['after_id'] else state['anchor'] != '')
+              or state['retry'] != {} or state['unresolved'] != {} or state['context_after'] is not None):
+            entries[cid].update(status='failed', code='CURSOR_UNSUPPORTED')
+        else:
+            states[cid] = state
+    anchor_ids = {state['after_id'] for state in states.values() if state['after_id']}
+    anchors = {}
+    if anchor_ids:
+        placeholders = ','.join('?' for _ in anchor_ids)
+        anchors = {row[0]: _message_anchor(row) for row in conn.execute(
+            f'SELECT {cols} FROM message_table NOT INDEXED WHERE message_id IN ({placeholders})', tuple(anchor_ids))}
+    for cid, state in list(states.items()):
+        if state['after_id'] and anchors.get(state['after_id']) != state['anchor']:
+            entries[cid].update(status='failed', code='CURSOR_UNSUPPORTED')
+            del states[cid]
+    if not states:
+        return {'ok': True, 'monitor_batch': list(entries.values())}
+
+    limit = request.get('limit', 50)
+    bounds = {cid: state['after_id'] for cid, state in states.items()}
+    rows = _monitor_batch_rows(conn, cols, bounds, limit + 1)
+    selected = rows[:limit]
+    messages, _ = _history_messages([row[:-2] for row in selected], workdir, account)
+    blocked = set()
+    for row, message in zip(selected, messages):
+        cid = message['conversation_id']
+        if cid in blocked:
+            continue
+        entry = entries[cid]
+        depth, total = row[-2:]
+        if (message.get('sender_platform') == 'unknown' and message.get('sender_id') != account
+                and message.get('content_type') not in CONFIRMED_SYSTEM_TYPES):
+            if not entry['rows']:
+                entry.update(status='failed', code='IDENTITY_UNCONFIRMED')
+            blocked.add(cid)
+            continue
+        if message.get('content_type') in (101, 102):
+            message['attachment'] = _describe_attachment(row[-3], message['content_type'],
+                request.get('account_dir'), message.get('send_time'))
+        message['baseline'] = False
+        entry['rows'].append({'message': message, 'anchor': _message_anchor(row[:-2])})
+        entry['has_more'] = depth < total
+
+    first = {cid: entry['rows'][0]['message']['message_id'] for cid, entry in entries.items() if entry['rows']}
+    if len(rows) > limit and rows[-1][-2] == 1:
+        for cid in states.keys() - first.keys() - blocked:
+            entries[cid]['status'] = 'deferred'
+    if first:
+        try:
+            remaining = max(0, limit - len(selected))
+            prefix_rows = _monitor_batch_rows(conn, cols, first, remaining + 1, recent=True)
+            prefix_budget = prefix_rows[:remaining]
+            prefix_messages, _ = _history_messages([row[:-2] for row in prefix_budget], workdir, account)
+            recent = {cid: [] for cid in first}
+            for row, message in zip(prefix_budget, prefix_messages):
+                cid = message['conversation_id']
+                if message.get('content_type') in (101, 102):
+                    message['attachment'] = _describe_attachment(row[-3], message['content_type'],
+                        request.get('account_dir'), message.get('send_time'))
+                message['baseline'] = message['message_id'] <= states[cid].get('start_fence', states[cid]['after_id'])
+                recent[cid].append(message)
+            known_empty = set(first) - {row[4] for row in prefix_rows} if len(prefix_rows) <= remaining else set()
+            for cid in first:
+                if recent[cid] or cid in known_empty:
+                    entries[cid]['recent_context'] = list(reversed(recent[cid]))
+        except sqlite3.Error:
+            pass  # Optional context never invalidates the verified increment.
+    if len(rows) <= limit or rows[-1][-2] > 1:
+        latest = conn.execute(f'SELECT {cols} FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 1').fetchone()
+        if latest:
+            point = {'after_id': latest[0], 'anchor': _message_anchor(latest)}
+            for cid, state in states.items():
+                if entries[cid]['status'] == 'ok' and not entries[cid]['rows'] and latest[0] > state['after_id']:
+                    entries[cid]['empty_point'] = point
+    return {'ok': True, 'monitor_batch': list(entries.values())}
+
+
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
     if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
-                                                          'attachment', 'include_recent_context'}
+                                                          'attachment', 'include_recent_context', 'monitor_batch'}
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
         return {'ok': False, 'error': 'BAD_ARGS'}
     targets = request.get('targets')
@@ -2390,6 +2508,10 @@ def cmd_sessions(workdir, account, request):
                                      r[0].startswith('S:') and account in r[0][2:].split('_')))
             finally:
                 session_conn.close()
+        if 'monitor_batch' in request:
+            if set(request) - {'monitor_batch', 'limit', 'account_dir'}:
+                return {'ok': False, 'error': 'BAD_ARGS'}
+            return _monitor_batch(conn, cols, workdir, account, request, known)
         failed = []
         selected = set()
         state = request.get('state')

@@ -1,0 +1,187 @@
+"""P27 monitor transport. The original per-session checkpoint remains authoritative."""
+
+from datetime import datetime, timezone
+import json
+from uuid import uuid4
+
+from psycopg2.extras import Json
+
+from src.config.settings import settings
+
+from .operations import DeviceCall, READ_MANY, enqueue_in_tx, invocation_role, parallel_monitor_in_tx
+
+
+BATCH_MAX_TARGETS = 50
+BATCH_MAX_ARGUMENT_BYTES = 64 * 1024
+
+
+def supports_batch(operation):
+    schema = (operation.definition['inputSchema'].get('properties') or {}).get('monitor_batch') or {}
+    version = (schema.get('properties') or {}).get('version') or {}
+    return schema.get('type') == 'object' and (version.get('const') == 1 or version.get('enum') == [1])
+
+
+def batch_enabled(key, operation):
+    tenant, _, device, account = key
+    return (any((group.tenant_id, group.device_id, group.account) == (tenant, device, account)
+                for group in settings.wecom_proxy.batch_monitor_groups)
+            and supports_batch(operation))
+
+
+def batch_candidate(item):
+    scan = item['monitor_scan'] or {}
+    return (item['status'] == 'active' and item['session'].startswith('ws1.') and item['source_generation']
+            and (item['wb1_cursor'] or '').startswith('wb1.') and not item['monitor_invocation_id']
+            and (not scan or scan.get('batch_deferred') is True))
+
+
+def _request(targets, limit):
+    return {'monitor_batch': {'version': 1, 'targets': targets}, 'limit': limit}
+
+
+def candidate_chunks(items, limit):
+    chunk = []
+    # Leave room for the surrounding object and separators of the frozen request.
+    size = 128
+    for item in items:
+        target = {'session': item['session'], 'cursor': item['wb1_cursor']}
+        target_size = len(json.dumps(target, ensure_ascii=False).encode('utf-8')) + 2
+        if chunk and (len(chunk) >= BATCH_MAX_TARGETS or size + target_size > BATCH_MAX_ARGUMENT_BYTES):
+            yield chunk
+            limit -= 1
+            if not limit:
+                return
+            chunk, size = [], 128
+        chunk.append(item)
+        size += target_size
+    if chunk:
+        yield chunk
+
+
+def start_batch(items):
+    from src.db.database import get_db_connection
+    from src.local_tools import repository
+    from .proxy_api import MONITOR_MAX_IN_FLIGHT, MONITOR_PAGE_SIZE, _active_monitor_reads
+    from .proxy_monitor import _last_failed_answer, _lock_read_position, _read_purpose_in_tx
+
+    first = items[0]
+    tenant_id, user_id, device_id, account = (first['tenant_id'], first['user_id'], str(first['device_id']),
+                                              first['wecom_account_id'])
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        eligible = set()
+        # Take row locks in stable order independently of read fairness order.
+        for item in sorted(items, key=lambda target: (target['task_id'], target['target_id'])):
+            if (item['tenant_id'], item['user_id'], str(item['device_id']), item['wecom_account_id']) != (
+                    tenant_id, user_id, device_id, account):
+                continue
+            if (_lock_read_position(cursor, item) and _read_purpose_in_tx(cursor, item) == 'inbound'
+                    and not _last_failed_answer(cursor, item)):
+                eligible.add(item['target_id'])
+        admitted = [item for item in items if item['target_id'] in eligible]
+        rejected = {item['target_id'] for item in items} - eligible
+        if not admitted:
+            return rejected
+        targets = [{'session': item['session'], 'cursor': item['wb1_cursor']} for item in admitted]
+        arguments = _request(targets, MONITOR_PAGE_SIZE)
+        if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
+            return rejected | eligible
+        repository.lock_operation_admission(cursor, tenant_id)
+        if not repository.lock_active_device(cursor, tenant_id, device_id):
+            return rejected
+        operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
+        if operation is None or not batch_enabled((tenant_id, user_id, device_id, account), operation):
+            return rejected
+        active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
+        if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
+            return rejected
+        cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
+                       (DeviceCall(READ_MANY).timeout_seconds,))
+        binding = {'parallel': True, 'monitor_purpose': 'inbound', 'batch_targets': [item['target_id'] for item in admitted]}
+        invocation = enqueue_in_tx(cursor, tenant_id, user_id, device_id, READ_MANY, arguments, None,
+            business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex, business_ref=binding,
+            deadline_at=cursor.fetchone()['deadline'], expected_digest=operation.digest)
+        for index, item in enumerate(admitted):
+            cursor.execute('''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=%s,monitor_scan=%s
+                              WHERE tenant_id=%s AND id=%s''',
+                           (invocation, Json({'purpose': 'inbound', 'batch_index': index}), tenant_id, item['target_id']))
+        conn.commit()
+        return rejected
+
+
+def result_entries(arguments, data):
+    source = arguments.get('monitor_batch')
+    batch = data.get('monitor_batch')
+    if (not isinstance(source, dict) or source.get('version') != 1 or not isinstance(source.get('targets'), list)
+            or not isinstance(batch, dict) or batch.get('version') != 1 or not isinstance(batch.get('targets'), list)):
+        return None
+    entries = {}
+    for row in batch['targets']:
+        if (not isinstance(row, dict) or type(row.get('index')) is not int
+                or not 0 <= row['index'] < len(source['targets']) or row['index'] in entries):
+            return None
+        entries[row['index']] = row
+    return entries
+
+
+def read_batch(item, invocation):
+    from src.local_tools import repository
+    from .proxy_api import _err, _monitor_read_response
+
+    invocation_id = item['monitor_invocation_id']
+
+    def error(code='WECOM_MONITOR_READ_LOST'):
+        return None, _err(409, '批量监控未确认当前会话的读取范围，保留原游标', code), None
+
+    if (not invocation or invocation_role(invocation) != READ_MANY
+            or invocation['business_kind'] != 'wecom_proxy_monitor_read'
+            or invocation['user_id'] != item['user_id'] or str(invocation['device_id']) != str(item['device_id'])):
+        return error()
+    ref = invocation.get('business_ref') or {}
+    binding = ref.get('batch_targets')
+    source = (invocation.get('arguments_json') or {}).get('monitor_batch') or {}
+    targets = source.get('targets')
+    index = item['monitor_scan']['batch_index']
+    if (ref.get('monitor_purpose') != 'inbound' or ref.get('parallel') is not True or source.get('version') != 1
+            or not isinstance(binding, list) or not isinstance(targets, list) or not 0 <= index < len(targets)
+            or len(binding) != len(targets) or binding[index] != item['target_id']
+            or targets[index] != {'session': item['session'], 'cursor': item['wb1_cursor']}):
+        return error()
+    if invocation['state'] not in repository.TERMINAL_STATES:
+        if datetime.now(timezone.utc) >= invocation['deadline_at']:
+            repository.request_cancel(invocation_id, item['tenant_id'])
+        return None, None, str(invocation_id)
+    if invocation['state'] in ('unknown', 'expired', 'cancelled'):
+        return error()
+    result = DeviceCall(READ_MANY)._map_terminal(invocation)
+    data, call_error = _monitor_read_response(result, for_monitor=True)
+    if call_error:
+        return data, call_error, None
+    if data.get('self_user_id') != item['wecom_account_id']:
+        return error('IDENTITY_UNCONFIRMED')
+    generation = data.get('source_generation')
+    if generation != item['source_generation']:
+        return error('CURSOR_STALE')
+    by_index = result_entries(invocation['arguments_json'], data)
+    if by_index is None:
+        return error('PROXY_READ_INVALID')
+    entry = by_index.get(index, {'status': 'deferred'})
+    if entry.get('status') == 'deferred':
+        return {'batch_deferred': True}, None, None
+    if entry.get('status') == 'failed':
+        return {'batch_retry_single': True}, None, None
+    if entry.get('status') != 'ok':
+        return error('PROXY_READ_INVALID')
+    messages = entry.get('messages', [])
+    next_cursor = entry.get('next_cursor')
+    if (not isinstance(messages, list) or len(messages) > 50 or
+            any(not isinstance(msg, dict) or type(msg.get('msg_id')) is not int or msg['msg_id'] <= 0
+                or msg.get('baseline') is True for msg in messages)
+            or len({msg['msg_id'] for msg in messages}) != len(messages)
+            or (next_cursor is not None and (not isinstance(next_cursor, str) or not next_cursor.startswith('wb1.')
+                                            or len(next_cursor) > 16384))
+            or (messages and (not next_cursor or next_cursor == item['wb1_cursor']))):
+        return error('PROXY_READ_INVALID')
+    return {'self_user_id': data['self_user_id'], 'source_generation': generation,
+            'cursor': next_cursor or item['wb1_cursor'], 'has_more': entry.get('has_more') is True,
+            'sessions': [{'session': item['session'], 'messages': messages, 'recent_context': entry.get('recent_context')}]}, None, None

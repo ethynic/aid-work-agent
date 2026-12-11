@@ -1038,18 +1038,7 @@ def request_stop(tenant_id, user_id, task_id):
                     WHERE i.id=s.opening_send_invocation_id AND i.tenant_id=s.tenant_id
                       AND i.user_id=s.user_id AND i.state='cancelled' AND i.effect='none')))''',
             (tenant_id, user_id, task_id))
-        cursor.execute(
-            '''UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
-                 FROM bs_wecom_proxy_task_sessions s
-                WHERE s.tenant_id=%s AND s.user_id=%s AND s.task_id=%s
-                  AND s.monitor_invocation_id=i.id AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
-                  AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued' ''',
-            (tenant_id, user_id, task_id))
-        cursor.execute(
-            '''UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL,monitor_scan=NULL
-                WHERE tenant_id=%s AND user_id=%s AND task_id=%s
-                  AND (monitor_invocation_id IS NOT NULL OR monitor_scan IS NOT NULL)''',
-            (tenant_id, user_id, task_id))
+        reset_monitor_read_in_tx(cursor, tenant_id, task_id)
         cursor.execute(
             '''UPDATE bs_wecom_proxy_tasks SET stop_requested=TRUE, updated_at=CURRENT_TIMESTAMP
                WHERE id=%s RETURNING *''', (task_id,))
@@ -1358,20 +1347,52 @@ def update_processed_position_in_tx(cursor, tenant_id, task_id, session, positio
     return cursor.rowcount > 0
 
 
-def reset_monitor_read_in_tx(cursor, tenant_id, task_id, session):
-    """Invalidate an older read without consuming its result or the legacy buffer."""
+def reset_monitor_read_in_tx(cursor, tenant_id, task_id, session=None, *, queued_only=False):
+    """Detach the selected subscribers and retire queued reads with no remaining owner."""
+    query = """SELECT id,user_id,monitor_invocation_id FROM bs_wecom_proxy_task_sessions
+                WHERE tenant_id=%s AND task_id=%s"""
+    query += (' AND monitor_invocation_id IS NOT NULL' if queued_only else
+              ' AND (monitor_invocation_id IS NOT NULL OR monitor_scan IS NOT NULL)')
+    params = (tenant_id, task_id)
+    if session is not None:
+        query += ' AND session=%s'
+        params += (session,)
+    cursor.execute(query + ' ORDER BY id FOR UPDATE', params)
+    targets = cursor.fetchall()
+    if not targets:
+        return
+    user_id = targets[0]['user_id']
+    linked = list({str(target['monitor_invocation_id']) for target in targets if target['monitor_invocation_id']})
+    queued = []
+    if linked:
+        # Serialize detachment of the last subscribers of a shared read. Each
+        # caller checks the remaining rows after it holds the invocation lock.
+        cursor.execute(
+            """SELECT id FROM local_tool_invocations WHERE tenant_id=%s AND user_id=%s AND id=ANY(%s::uuid[])
+                 AND business_kind='wecom_proxy_monitor_read' AND state='queued' ORDER BY id FOR UPDATE""",
+            (tenant_id, user_id, linked))
+        queued = [str(row['id']) for row in cursor.fetchall()]
+    if queued_only:
+        # Authorization rejection formerly cancelled only queued reads. A read
+        # claimed while waiting for the lock and standalone scan data stay put.
+        queued_ids = set(queued)
+        targets = [target for target in targets if str(target['monitor_invocation_id']) in queued_ids]
+        if not targets:
+            return
     cursor.execute(
-        """UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
-             FROM bs_wecom_proxy_task_sessions s
-            WHERE s.tenant_id=%s AND s.task_id=%s AND s.session=%s
-              AND i.id=s.monitor_invocation_id AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
-              AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued'""",
-        (tenant_id, task_id, session))
-    cursor.execute(
-        """UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL,monitor_scan=NULL
-            WHERE tenant_id=%s AND task_id=%s AND session=%s
-              AND (monitor_invocation_id IS NOT NULL OR monitor_scan IS NOT NULL)""",
-        (tenant_id, task_id, session))
+        """UPDATE bs_wecom_proxy_task_sessions SET monitor_invocation_id=NULL,
+                   monitor_scan=CASE WHEN %s AND (monitor_scan ? 'batch_index') IS NOT TRUE THEN monitor_scan END
+            WHERE tenant_id=%s AND task_id=%s AND id=ANY(%s)""",
+        (queued_only, tenant_id, task_id, [target['id'] for target in targets]))
+    if queued:
+        cursor.execute(
+            f"""UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
+                 WHERE i.tenant_id=%s AND i.user_id=%s AND i.id=ANY(%s::uuid[]) AND i.state='queued'
+                   AND NOT EXISTS (SELECT 1 FROM bs_wecom_proxy_task_sessions s JOIN bs_wecom_proxy_tasks t
+                       ON t.tenant_id=s.tenant_id AND t.id=s.task_id AND t.user_id=s.user_id
+                      WHERE s.tenant_id=i.tenant_id AND s.user_id=i.user_id AND s.monitor_invocation_id=i.id
+                        AND t.status='running' AND NOT t.stop_requested AND {MONITOR_TARGET_CONDITION})""",
+            (tenant_id, user_id, queued))
 
 
 def finish_answer_read_in_tx(cursor, batch):

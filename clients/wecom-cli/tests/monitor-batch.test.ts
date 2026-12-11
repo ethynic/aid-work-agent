@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createWecomReadSessionsOperation } from '../src/operations/readSessions.js'
+import { sessionLocator } from '../src/platform/localdb/sessions.js'
+import { changeGroupFixture, groupMonitorFixture } from './helpers/groupMonitorFixture.js'
+
+const ctx = () => ({ signal: new AbortController().signal, progress() {} })
+
+test('monitor batch admits a healthy original cursor beside a stale cursor and its continuation works in the old path', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-test-'))
+  try {
+    const fixture = await groupMonitorFixture(dir)
+    changeGroupFixture(dir, 'verify-wechat-sender')
+    const op = createWecomReadSessionsOperation(fixture.deps)
+    const left = sessionLocator(fixture.current.account, 'R:fixture-a')
+    const right = sessionLocator(fixture.current.account, 'R:fixture-b')
+    const before = await op.execute({ sessions: [left] }, ctx())
+    assert.equal(before.success, true, before.message)
+    const cursor = before.data?.cursor as string
+    changeGroupFixture(dir, 'append', { text: 'first insertion', conversation_id: 'R:fixture-a' })
+    changeGroupFixture(dir, 'append', { text: 'second insertion', conversation_id: 'R:fixture-a' })
+    const page = await op.execute({ monitor_batch: { version: 1,
+      targets: [{ session: right, cursor }, { session: left, cursor }] }, limit: 1 }, ctx())
+    assert.equal(page.success, true, page.message)
+    const batch = page.data?.monitor_batch as { targets: Array<{ status: string; next_cursor: string;
+      has_more: boolean; messages: Array<{ text: string }> }> }
+    assert.equal(batch.targets[0]?.status, 'failed')
+    const accepted = batch.targets[1]!
+    assert.equal(accepted.status, 'ok', JSON.stringify(accepted))
+    assert.deepEqual(accepted.messages.map(message => message.text), ['first insertion'])
+    assert.equal(accepted.has_more, true)
+    const resumed = await op.execute({ sessions: [left], cursor: accepted.next_cursor }, ctx())
+    assert.equal(resumed.success, true, resumed.message)
+    const sessions = resumed.data?.sessions as Array<{ messages: Array<{ text: string }> }>
+    assert.deepEqual(sessions[0]?.messages.map(message => message.text), ['second insertion'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('both responding groups get their nearest history before one spends the shared result budget', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-context-'))
+  try {
+    const fixture = await groupMonitorFixture(dir)
+    changeGroupFixture(dir, 'verify-wechat-sender')
+    const conversations = ['R:fixture-a', 'R:fixture-b']
+    const op = createWecomReadSessionsOperation(fixture.deps)
+    for (const conversation_id of conversations) {
+      changeGroupFixture(dir, 'append', { text: '前文'.repeat(350), conversation_id, count: 28 })
+    }
+    const targets = await Promise.all(conversations.map(async conversation => {
+      const session = sessionLocator(fixture.current.account, conversation)
+      let result = await op.execute({ sessions: [session] }, ctx())
+      assert.equal(result.success, true, result.message)
+      while (result.data?.has_more) {
+        result = await op.execute({ sessions: [session], cursor: result.data.cursor as string }, ctx())
+        assert.equal(result.success, true, result.message)
+      }
+      return { session, cursor: result.data?.cursor as string }
+    }))
+    for (const conversation_id of conversations) changeGroupFixture(dir, 'append', { text: '新入站', conversation_id })
+    const reply = await op.execute({ monitor_batch: { version: 1, targets } }, ctx())
+    assert.equal(reply.success, true, reply.message)
+    const data = reply.data as { monitor_batch: { targets: Array<{ messages: Array<{ msg_id: number }>;
+      recent_context: { before_msg_id: number; messages: Array<{ msg_id: number }> } }> } }
+    assert.ok(Buffer.byteLength(JSON.stringify(data), 'utf8') <= 16 * 1024)
+    for (const row of data.monitor_batch.targets) {
+      const current = row.messages[0]!.msg_id
+      assert.equal(row.recent_context.before_msg_id, current)
+      const preceding = row.recent_context.messages.map(message => message.msg_id)
+      assert.ok(preceding.length > 0)
+      assert.ok(preceding.every(id => id < current))
+      assert.deepEqual(preceding, [...preceding].sort((a, b) => a - b))
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -18,7 +18,7 @@ from src.services.agent_runner.execution_repository import ExecutionRepository
 from src.services.agent_runner.finalizer import RunnerFinalizer
 from src.services.agent_runner.ownership import Attempt
 from src.services.agent_runner.repository import RunnerRepository
-from src.wecom_conversation import monitor_wake, proxy_dispatcher, proxy_tasks
+from src.wecom_conversation import monitor_wake, proxy_dispatcher, proxy_monitor, proxy_tasks
 
 from .test_proxy_dispatcher import USER
 from .test_proxy_reply_slots import _batches, _statuses, pilot  # noqa: F401
@@ -55,7 +55,8 @@ def _stage_completion(batch, runner_id):
     return attempt
 
 
-def test_terminal_hint_rearms_dispatch_once_after_busy_tick(monkeypatch):
+@pytest.mark.parametrize('kind,module', [('dispatch', proxy_dispatcher), ('monitor', proxy_monitor)])
+def test_terminal_hint_rearms_group_once_after_busy_tick(monkeypatch, kind, module):
     """A terminal observed after the first tick's snapshot must not wait for the poll."""
     manager = ScheduledTaskManager()
     scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
@@ -68,34 +69,89 @@ def test_terminal_hint_rearms_dispatch_once_after_busy_tick(monkeypatch):
     busy, release, followed = Event(), Event(), Event()
     calls = []
 
-    async def tick(key):
-        calls.append(key)
+    async def tick(key, **kwargs):
+        calls.append((key, kwargs))
         if len(calls) == 1:
             busy.set()
             assert release.wait(5)
         else:
             followed.set()
 
-    monkeypatch.setattr(proxy_dispatcher, 'run_tick', tick)
+    monkeypatch.setattr(module, 'run_tick', tick)
     manager._start_scheduler_locked()
     try:
         scheduler.pause()
         manager._refresh_wecom_proxy_group_jobs()
         later = datetime.now(scheduler.timezone) + timedelta(seconds=30)
-        dispatch = scheduler.get_job('job_system_wecom_proxy_dispatch:' + ':'.join(group))
-        other_dispatch = scheduler.get_job('job_system_wecom_proxy_dispatch:' + ':'.join(other))
+        group_job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:' + ':'.join(group))
+        other_job = scheduler.get_job(f'job_system_wecom_proxy_{kind}:' + ':'.join(other))
         for job in scheduler.get_jobs():
             job.modify(next_run_time=later)
-        dispatch.modify(next_run_time=datetime.now(scheduler.timezone))
+        group_job.modify(next_run_time=datetime.now(scheduler.timezone))
         scheduler.resume()
         assert busy.wait(3)
-        manager._wake_wecom_proxy_dispatch(group)
-        manager._wake_wecom_proxy_dispatch(group)
-        assert calls == [group]
+        wake = manager._wake_wecom_proxy_dispatch if kind == 'dispatch' else manager._wake_wecom_proxy_batch_monitor
+        wake(group)
+        wake(group)
+        assert calls == [(group, {})]
         release.set()
         assert followed.wait(2), 'terminal hint lost until the 10-second fallback'
-        assert calls == [group, group]
-        assert other_dispatch.next_run_time == later
+        assert calls == [(group, {}), (group, {'receipt_wake': True} if kind == 'monitor' else {})]
+        assert other_job.next_run_time == later
+    finally:
+        release.set()
+        manager.shutdown()
+
+
+def test_p27_receipt_built_batch_rearms_busy_dispatch(monkeypatch):
+    manager = ScheduledTaskManager()
+    scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+    group = ('tenant', 'device', 'account')
+    monkeypatch.setattr('src.scheduler.manager.BackgroundScheduler', lambda **_kwargs: scheduler)
+    monkeypatch.setattr(manager, '_load_wecom_proxy_groups', lambda: [group])
+    monkeypatch.setattr(manager, '_register_system_jobs', lambda: None)
+
+    busy, release, pending, followed = Event(), Event(), Event(), Event()
+    dispatches = []
+
+    async def dispatch(key):
+        dispatches.append(key)
+        if len(dispatches) == 1:
+            busy.set()
+            assert release.wait(5)
+        else:
+            followed.set()
+
+    async def monitor(key, *, receipt_wake=False):
+        assert key == group and receipt_wake
+        return True
+
+    original_wake = manager._wake_wecom_proxy_dispatch
+
+    def record_wake(key):
+        original_wake(key)
+        pending.set()
+
+    monkeypatch.setattr(proxy_dispatcher, 'run_tick', dispatch)
+    monkeypatch.setattr(proxy_monitor, 'run_tick', monitor)
+    monkeypatch.setattr(manager, '_wake_wecom_proxy_dispatch', record_wake)
+    manager._start_scheduler_locked()
+    try:
+        scheduler.pause()
+        manager._refresh_wecom_proxy_group_jobs()
+        later = datetime.now(scheduler.timezone) + timedelta(seconds=30)
+        for job in scheduler.get_jobs():
+            job.modify(next_run_time=later)
+        job = scheduler.get_job('job_system_wecom_proxy_dispatch:' + ':'.join(group))
+        job.modify(next_run_time=datetime.now(scheduler.timezone))
+        scheduler.resume()
+        assert busy.wait(3)
+        manager._wake_wecom_proxy_batch_monitor(group)
+        assert pending.wait(3)
+        assert dispatches == [group]
+        release.set()
+        assert followed.wait(2), 'P27 batch dispatch waited for fallback poll'
+        assert dispatches == [group, group]
     finally:
         release.set()
         manager.shutdown()

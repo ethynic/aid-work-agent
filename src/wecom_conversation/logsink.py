@@ -151,6 +151,17 @@ async def _handle_read(row):
     data = _data_of(row)
     if data.get('channel') not in (None, 'local-db'):
         return
+    if 'monitor_batch' in arguments:
+        from .proxy_batch_read import result_entries
+
+        entries = result_entries(arguments, data)
+        if entries is None:
+            return
+        targets = arguments['monitor_batch']['targets']
+        data = {**data, 'sessions': [{'session': targets[index]['session'], 'messages': item['messages']}
+                                     for index, item in entries.items()
+                                     if item.get('status') == 'ok' and isinstance(item.get('messages'), list)]}
+        arguments = {**arguments, 'sessions': [target['session'] for target in targets]}
     try:
         await asyncio.to_thread(_register_read_targets, row, data, arguments)
     except Exception as error:

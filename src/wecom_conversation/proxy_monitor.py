@@ -19,11 +19,12 @@ import json
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from time import time as _recovery_clock
 
 from loguru import logger
 
-from . import proxy_settlement, proxy_tasks
+from . import proxy_batch_read, proxy_settlement, proxy_tasks
 from .proxy_api import MONITOR_PAGE_SIZE, READ_MAX_PAGES
 
 # 监控读只核对读取能力（发送核对属 P6 派发路径，契约 §3 启动条件已含三者）
@@ -126,7 +127,7 @@ def _error_parts(error):
 
 # ==================== tick：加载 → 停止收敛 → 等待批重排 → 分组读 ====================
 
-async def run_tick(group_key=None) -> bool:
+async def run_tick(group_key=None, *, receipt_wake=False) -> bool:
     """单设备监控轮：停止收敛、waiting 重排和监控读取。
 
     返回本轮是否提交了新批次。单组/单步异常只记日志不中断整轮，下轮从持久事实继续。
@@ -151,7 +152,7 @@ async def run_tick(group_key=None) -> bool:
     batch_created = False
     for group in _group_items(items).values():
         try:
-            if await _run_group(group):
+            if await _run_group(group, receipt_wake=receipt_wake):
                 batch_created = True
         except Exception as e:  # noqa: BLE001 单组失败不中断其他组
             logger.opt(exception=True).error(f'后端日志：企微代理监控组处理异常: {e}')
@@ -182,7 +183,7 @@ def _load_work_items(group_key=None):
                       t.wecom_account_id, t.agent_id, t.instruction, t.stop_requested, t.revision AS task_revision,
                       s.id AS target_id, s.session, s.web_session_id, s.source_generation,
                       s.status, s.halted_reason,
-                      s.wb1_cursor, s.processed_position, s.last_checked_at,
+                      s.wb1_cursor, s.processed_position, s.last_checked_at, s.idle_read_count,
                       s.monitor_invocation_id, s.monitor_scan
                FROM bs_wecom_proxy_tasks t
                JOIN bs_wecom_proxy_task_sessions s
@@ -278,7 +279,7 @@ def _group_runner_busy(tenant_id, device_id, account):
                 or group_has_turn_in_tx(cursor, (tenant_id, device_id, account), include_queued=True))
 
 
-async def _run_group(items) -> bool:
+async def _run_group(items, *, receipt_wake=False) -> bool:
     """Validate the bound device and choose its declared monitoring path."""
     paused_tasks = {item['task_id'] for item in items if item['status'] == proxy_tasks.TARGET_HALTED
                     and item['halted_reason'] in proxy_tasks.PERMISSION_REJECT_REASONS}
@@ -323,11 +324,13 @@ async def _run_group(items) -> bool:
             if item['target_id'] in changed:
                 item['monitor_scan'] = changed[item['target_id']]
 
-    if parallel_monitor_operation(device.get('capabilities_json')):
+    operation = parallel_monitor_operation(device.get('capabilities_json'))
+    if operation:
         with _group_locks_guard:
             offset = _read_round_offsets.get(key, 0) % len(items)
             _read_round_offsets[key] = (offset + 1) % len(items)
-        return await _run_targets(items[offset:] + items[:offset], device, parallel=True)
+        return await _run_targets(items[offset:] + items[:offset], device, parallel=True,
+                                  batch=proxy_batch_read.batch_enabled(pause_key, operation), receipt_wake=receipt_wake)
     # 派发器确实抢锁失败过才让位；平时等待中的其他会话仍可继续读。
     if dispatch_turn_requested(key):
         if await asyncio.to_thread(_group_has_pending, *key):
@@ -377,7 +380,7 @@ async def _run_group_locked(items, device) -> bool:
     return await _run_targets(items, device, parallel=False)
 
 
-async def _run_targets(items, device, *, parallel) -> bool:
+async def _run_targets(items, device, *, parallel, batch=False, receipt_wake=False) -> bool:
     active_sessions = {item['session'] for item in items if item['status'] == proxy_tasks.TARGET_ACTIVE}
     first = items[0]
     key = (first['tenant_id'], first['user_id'], str(first['device_id']), first['wecom_account_id'])
@@ -387,6 +390,11 @@ async def _run_targets(items, device, *, parallel) -> bool:
     probe_in_flight = False
     batch_created = False
     handled = set()
+    candidates = []
+    batch_invocations = {}
+    # Skip freshly completed empty reads only while a batch receipt is filling
+    # released slots. The regular poll must not depend on the prior write time.
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=10) if batch and receipt_wake else None
     # Consume outstanding results before admitting the next probe.
     for item in sorted(items, key=lambda target: (bool(target['monitor_invocation_id']),
                                                    bool((target['monitor_scan'] or {}).get('group_pause'))),
@@ -405,6 +413,11 @@ async def _run_targets(items, device, *, parallel) -> bool:
                 or (group_retry_at is not None and (probe_in_flight or _recovery_clock() < group_retry_at))):
             continue
         handled.add(locator)
+        if batch and group_retry_at is None and proxy_batch_read.batch_candidate(item):
+            if (cutoff is None or not item['idle_read_count'] or item['last_checked_at'] is None or item['last_checked_at'] <= cutoff
+                    or scan.get('batch_deferred')):
+                candidates.append(item)
+            continue
         try:
             if proxy_tasks.monitor_target_needs_baseline(item):
                 if await asyncio.to_thread(_read_purpose, item) != 'inbound':
@@ -414,7 +427,14 @@ async def _run_targets(items, device, *, parallel) -> bool:
                 else:
                     outcome = await _resume_target_baseline(item, device, parallel=parallel)
             elif item['wb1_cursor']:
-                outcome = await _process_target(item, device, parallel=parallel)
+                if in_flight and type(scan.get('batch_index')) is int:
+                    if in_flight not in batch_invocations:
+                        from src.local_tools import repository
+                        batch_invocations[in_flight] = await asyncio.to_thread(repository.get_invocation, in_flight, item['tenant_id'])
+                    outcome = await _process_target(item, device, parallel=parallel,
+                                                    batch_invocation=batch_invocations[in_flight])
+                else:
+                    outcome = await _process_target(item, device, parallel=parallel)
             else:
                 outcome = await _defer_recoverable_read(item, 'inbound', 'PROXY_CURSOR_MISSING', device)
         except Exception as error:
@@ -435,6 +455,26 @@ async def _run_targets(items, device, *, parallel) -> bool:
             probe_in_flight |= outcome.in_flight is not None
             if outcome.retry_at is not None:
                 group_retry_at = max(group_retry_at, outcome.retry_at)
+    if batch and group_retry_at is None and any(
+            row and row['state'] in ('succeeded', 'failed', 'cancelled', 'unknown', 'expired')
+            for row in batch_invocations.values()):
+        current = await asyncio.to_thread(_load_work_items, (key[0], key[2], key[3]))
+        queued = {item['target_id'] for item in candidates}
+        candidates = [item for item in current if item['user_id'] == key[1] and item['target_id'] not in queued
+                      and (item['monitor_scan'] or {}).get('batch_deferred') and proxy_batch_read.batch_candidate(item)] + candidates
+    if candidates and group_retry_at is None:
+        from src.local_tools import repository
+        from .proxy_api import MONITOR_MAX_IN_FLIGHT
+        candidates.sort(key=lambda target: not (target['monitor_scan'] or {}).get('batch_deferred'))
+        for chunk in proxy_batch_read.candidate_chunks(candidates, MONITOR_MAX_IN_FLIGHT):
+            try:
+                rejected = await asyncio.to_thread(proxy_batch_read.start_batch, chunk)
+            except repository.DeviceOperationUnresolved:
+                break
+            for item in chunk:
+                if item['target_id'] in rejected:
+                    outcome = await _process_target(item, device, parallel=True)
+                    batch_created |= outcome.batch_created
     return batch_created
 
 
@@ -536,7 +576,7 @@ def _read_purpose_in_tx(db, item):
     return 'observation' if observation else 'inbound'
 
 
-async def _process_target(item, device, *, parallel=False):
+async def _process_target(item, device, *, parallel=False, batch_invocation=None):
     """Accept at most one bounded segment from a read begun after the previous answer."""
     tenant_id, locator = item['tenant_id'], item['session']
     purpose = await asyncio.to_thread(_read_purpose, item)
@@ -549,10 +589,20 @@ async def _process_target(item, device, *, parallel=False):
     if purpose is None:
         return _NO_READ
     page_count = scan.get('pages', 0)
-    page_limit = 1 if 'retry_inbound' in scan else READ_MAX_PAGES - page_count
+    batched = type(scan.get('batch_index')) is int and bool(item['monitor_invocation_id'])
+    page_limit = 1 if batched or 'retry_inbound' in scan else READ_MAX_PAGES - page_count
     if parallel or item['monitor_invocation_id']:
-        data, call_error, in_flight = await _proxy_api()._parallel_monitor_read(
-            item, limit=MONITOR_PAGE_SIZE, purpose=purpose)
+        if batched:
+            data, call_error, in_flight = await asyncio.to_thread(proxy_batch_read.read_batch, item, batch_invocation)
+            if data and (data.get('batch_deferred') or data.get('batch_retry_single')):
+                next_scan = {'purpose': 'inbound', **data}
+                if await asyncio.to_thread(_record_monitor_scan, item, next_scan) and data.get('batch_retry_single'):
+                    return await _process_target({**item, 'monitor_invocation_id': None, 'monitor_scan': next_scan}, device,
+                                                 parallel=True)
+                return _READ_OK
+        else:
+            data, call_error, in_flight = await _proxy_api()._parallel_monitor_read(
+                item, limit=MONITOR_PAGE_SIZE, purpose=purpose)
         if data is None and call_error is None:
             return _ReadOutcome(in_flight=in_flight)
         error = (_error_parts(call_error) if call_error is not None
@@ -614,7 +664,10 @@ async def _handle_read_failure(item, purpose, code, device):
     if code not in _TRANSIENT_READ_CODES:
         return await _defer_recoverable_read(item, purpose, code, device)
     if item['monitor_invocation_id']:
-        await asyncio.to_thread(_finish_read_failure, item)
+        if type((item['monitor_scan'] or {}).get('batch_index')) is int:
+            await asyncio.to_thread(_record_monitor_scan, item, None)
+        else:
+            await asyncio.to_thread(_finish_read_failure, item)
     return _NO_READ if code == 'WECOM_MONITOR_READ_LOST' else _READ_FAILED
 
 
@@ -885,6 +938,8 @@ def _persist_read_result(item, cursor, generation, messages, *, has_more, recent
                 instruction_snapshot=item['instruction'],
                 web_session_id=item['web_session_id'],
                 retry_count=retry_count)
+        if not work and not failed and has_more and type((item['monitor_scan'] or {}).get('batch_index')) is int:
+            next_scan = {'purpose': 'inbound', 'batch_deferred': True}
         db.execute(
             """UPDATE bs_wecom_proxy_task_sessions SET pending_inbound=%s,
                        monitor_invocation_id=NULL, monitor_scan=%s, wb1_cursor=%s, source_generation=%s,

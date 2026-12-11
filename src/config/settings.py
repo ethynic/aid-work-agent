@@ -909,6 +909,7 @@ class WecomProxyPilotGroup(BaseModel):
 
 class WecomProxyConfig(BaseModel):
     dual_slot_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
+    batch_monitor_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
 
 
 class Settings(BaseModel):

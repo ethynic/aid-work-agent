@@ -612,19 +612,13 @@ def _pause_rejected_submission(batch, code):
         if target and target['status'] != proxy_tasks.TARGET_REMOVED:
             scan = (None if conflict else proxy_tasks.make_retry_scan(
                 target['monitor_scan'] or {}, reason, _recovery_clock(), purpose='submission'))
+            if reason in proxy_tasks.PERMISSION_REJECT_REASONS:
+                proxy_tasks.reset_monitor_read_in_tx(cursor, batch['tenant_id'], batch['task_id'], queued_only=True)
             cursor.execute(
                 """UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason=%s,
                        halted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,monitor_scan=%s
                     WHERE tenant_id=%s AND id=%s""",
                 (reason, Json(scan) if scan else None, batch['tenant_id'], target['id']))
-            if reason in proxy_tasks.PERMISSION_REJECT_REASONS:
-                cursor.execute(
-                    """UPDATE local_tool_invocations i SET state='cancelled',effect='none',finished_at=NOW()
-                         FROM bs_wecom_proxy_task_sessions s
-                        WHERE s.tenant_id=%s AND s.task_id=%s AND i.id=s.monitor_invocation_id
-                          AND i.tenant_id=s.tenant_id AND i.user_id=s.user_id
-                          AND i.business_kind='wecom_proxy_monitor_read' AND i.state='queued'""",
-                    (batch['tenant_id'], batch['task_id']))
         proxy_tasks.settle_stop_in_tx(cursor, task)
         conn.commit()
     logger.warning(f'后端日志：企微代理提交被拒绝 batch={batch["id"]} code={code}')
