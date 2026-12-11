@@ -242,6 +242,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261212-wecom-self-calibration | 企微自会话标定搜索确认 | ✅ 已完成开发，真机横移后成功，失焦和错会话安全退出。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w51-自会话标定搜索确认2026-12-12) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |

@@ -401,7 +401,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         if (-not [WeComWin32]::IsWindow([IntPtr]$Hwnd)) { throw 'window_changed' }
         if ($Section -notin @('group', 'contact', 'other')) { throw 'section_missing' }
         if (-not (Test-WeComInputPoint $main $Point)) { throw 'input_point_invalid' }
-        if ($Calibration -and -not (Set-WeComWindowForeground $Hwnd)) { throw 'window_changed' }
+        if ($Calibration -and -not $RequireForeground -and -not (Set-WeComWindowForeground $Hwnd)) { throw 'window_changed' }
         # 失败路径可能清缓存，先保留本次使用的双点供下次标定对照。
         try {
             $copyTrace.dpi = [int][WeComWin32]::GetDpiForWindow([IntPtr]$Hwnd)
@@ -799,7 +799,10 @@ function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
     return $null
 }
 
-function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration) {
+function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration, [switch]$SelfCalibration) {
+    if ($SelfCalibration -and -not (Set-WeComWindowForeground $Hwnd)) {
+        Throw-DriverError 'UI_CHANGED' '无法确认企业微信前台窗口，未清理或输入搜索词'
+    }
     $before = Get-WeComWindowInfo ([IntPtr]$Hwnd)
     $beforePanels = @(Get-WeComSearchPanels $before)
     $oldMenus = @($beforePanels | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
@@ -837,7 +840,8 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
         [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
         $panel = Wait-WeComSearchPanel $before 'before_clear_reopen'
     }
-    if (-not $panel -or ($panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd)) {
+    if (-not $panel -or ($panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd) -or
+            ($SelfCalibration -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
     }
     $cleared = if ($foregroundSearchRecovered) {
@@ -857,15 +861,33 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
         $emptyPanel = Wait-WeComSearchPanel $before 'before_query_reopen' -Empty
     }
     if (-not $emptyPanel -or $oldMenus -contains $emptyPanel.Hwnd -or
-            ($foregroundSearchRecovered -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) {
+            (($foregroundSearchRecovered -or $SelfCalibration) -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
     }
     $prior = @(Get-WeComTopLevelWindows | Where-Object {
-        $_.Class -eq 'SearchResultWindow2' -and $_.Visible -and $_.Pid -eq $before.Pid
+        $_.Class -eq 'SearchResultWindow2' -and $_.Visible -and $_.Pid -eq $before.Pid -and
+            (-not $SelfCalibration -or [WeComSearchFocusWin32]::GetAncestor([IntPtr]$_.Hwnd, 3) -eq [IntPtr]$Hwnd)
     })
     if ($prior.Count -ne 0) { Throw-DriverError 'UI_CHANGED' '清空搜索框后仍有结果面板，未输入搜索词' }
     Send-WeComText -Hwnd $Hwnd -Text $Name
     Start-Sleep -Milliseconds 400
+    if ($SelfCalibration) {
+        $overlayHwnd = Wait-WeComWindow -ClassName 'SearchResultWindow2' -TimeoutMs 8000 -MatchWindow {
+            param($Candidate)
+            $overlay = Get-WeComWindowInfo ([IntPtr]$Candidate)
+            $overlay.Visible -and $overlay.Pid -eq $before.Pid -and
+                [WeComSearchFocusWin32]::GetAncestor([IntPtr]$Candidate, 3) -eq [IntPtr]$Hwnd
+        }
+        if ($overlayHwnd -eq 0) { Throw-DriverError 'UI_CHANGED' '本次企微窗口未出现搜索结果，未按 Enter' }
+        $foreground = [WeComWin32]::GetForegroundWindow()
+        if ($foreground -ne [IntPtr]$Hwnd -and $foreground -ne [IntPtr]$overlayHwnd) {
+            Throw-DriverError 'UI_CHANGED' '企微搜索已失去前台焦点，未按 Enter'
+        }
+        $posted = Send-WeComEnter -Hwnd $Hwnd -PassThru
+        if (-not $posted.down -or -not $posted.up) { Throw-DriverError 'UI_CHANGED' '打开自会话的 Enter 投递未确认' }
+        Start-Sleep -Milliseconds 700
+        return
+    }
     $overlayHwnd = Wait-WeComWindow -ClassName 'SearchResultWindow2' -TimeoutMs 8000
     if ($overlayHwnd -eq 0) { Throw-DriverError 'UI_CHANGED' '本次搜索结果面板未出现，未按 Enter' }
     $overlay = Get-WeComWindowInfo ([IntPtr]$overlayHwnd)
@@ -887,15 +909,22 @@ function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir, [switc
         } else { Write-WeComCalibrationTrace 'cache_missing' }
     } catch { Write-WeComCalibrationTrace 'cache_unreadable' }
     $mainHwnd = Resolve-WeComMainWindow
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name $SelfName
-    $mainHwnd = Resolve-WeComMainWindow
+    Open-WeComNamedChat -Hwnd $mainHwnd -Name $SelfName -SelfCalibration
+    $current = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+    if ($current.Class -ne 'WeWorkWindow' -or -not $current.Visible -or
+            [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd) {
+        Throw-DriverError 'UI_CHANGED' '打开自会话后已无法确认前台企微主窗口，未保存坐标'
+    }
     $path = Join-Path $ArtifactDir 'calibration.png'
     [void](Get-WeComWindowSnapshot -Hwnd $mainHwnd -Path $path)
     $point = Get-WeComTitlePoint -Hwnd $mainHwnd -ImagePath $path
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section 'contact' -Point $point -Calibration -RetryUnconfirmed:$TextSend
+    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section 'contact' -Point $point -Calibration -RetryUnconfirmed:$TextSend -RequireForeground
     if (-not [string]::Equals($title, $SelfName, [StringComparison]::Ordinal)) {
         Write-WeComCalibrationTrace 'self_title_mismatch'
         Throw-DriverError 'UI_CHANGED' '自会话标题与本人显示名不一致，未缓存坐标或发送消息'
+    }
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd) {
+        Throw-DriverError 'UI_CHANGED' '自会话标定已失去前台焦点，未保存坐标'
     }
     Save-WeComTitlePoint $point
     Write-WeComCalibrationTrace 'saved' @{

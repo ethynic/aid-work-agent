@@ -2,9 +2,9 @@
 $ErrorActionPreference='Stop'
 . (Join-Path $DriverDir '_send-points.ps1')
 Add-Type -AssemblyName System.Drawing
-Add-Type 'public class WeComWin32 { public static uint Dpi = 96; public static uint GetDpiForWindow(System.IntPtr h) { return Dpi; } }'
+Add-Type 'public class WeComWin32 { public static uint Dpi = 96; public static uint GetDpiForWindow(System.IntPtr h) { return Dpi; } public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)101; } }'
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
-function Get-WeComWindowInfo { param($Hwnd) return @{W=$script:width;H=$script:height} }
+function Get-WeComWindowInfo { param($Hwnd) return @{W=$script:width;H=$script:height;Class='WeWorkWindow';Visible=$true} }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
 function Invoke-RestMethod { param($Uri,$Method,$Headers,$ContentType,$Body,$TimeoutSec)
     $script:modelCalls++

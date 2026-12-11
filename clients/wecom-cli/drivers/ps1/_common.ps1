@@ -217,7 +217,8 @@ function Wait-WeComWindow {
     param(
         [Parameter(Mandatory)][string]$ClassName,
         [int]$TimeoutMs = 10000,
-        [int]$IntervalMs = 250
+        [int]$IntervalMs = 250,
+        [scriptblock]$MatchWindow
     )
     Initialize-WeComWin32
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
@@ -233,7 +234,9 @@ function Wait-WeComWindow {
             return $true
         }
         [void][WeComWin32]::EnumWindows($cb, [IntPtr]::Zero)
-        if ($hit.Count -gt 0) { return [int64]$hit[0] }
+        foreach ($candidate in $hit) {
+            if (-not $MatchWindow -or (& $MatchWindow $candidate)) { return [int64]$candidate }
+        }
         Start-Sleep -Milliseconds $IntervalMs
     }
     return [int64]0
