@@ -156,6 +156,18 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 手动联调 Portal 登录可访问 `/portal/login`，页面验证见 [Portal 测试指南](../../../frontend/web/__tests__/saas-portal-test-guide.md#手动测试用例)。
 
+### 智联招聘 CLI 离线自测
+
+在 Windows 的目标工作区根目录使用本机 Node.js 和 Chrome。新工作区先安装共享键鼠包和 CLI 各自的依赖。
+
+```powershell
+npm.cmd --prefix clients/shared ci
+npm.cmd --prefix clients/zhaopin-cli ci
+npm.cmd --prefix clients/zhaopin-cli test
+```
+
+离线验证使用独立 Chrome 测试配置与合成页面，无需智联账号。命令与诊断见 [智联 CLI 说明](../../../clients/zhaopin-cli/README.md)，登录后验证单列在[开发计划](../../plans/plan-zhaopin-cli.md)。
+
 ## 4. 指定工作区验证
 
 先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。在 Windows 侧创建的 worktree，其 `.git` 文件指向 Windows 路径，WSL 内的 git 无法识别（报 `not a git repository`）。这类工作区在 WSL 里只跑 Docker 和测试，git 操作回到 Windows 终端执行。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。

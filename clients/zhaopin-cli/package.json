@@ -1,0 +1,25 @@
+{
+  "name": "zhaopin-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "zhaopin": "dist/cli/index.js" },
+  "files": ["dist"],
+  "scripts": {
+    "build": "npm --prefix ../shared/win32-native-input run build && tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "cli": "node dist/cli/index.js"
+  },
+  "dependencies": {
+    "@aid/win32-native-input": "file:../shared/win32-native-input",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "ws": "^8.21.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.0"
+  }
+}

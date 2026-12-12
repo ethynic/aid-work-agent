@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| 智联招聘企业端 CLI | [调研](research/zhaopin-cli-20261212.md) | 企业端公开流程、授权边界、BOSS 复用和账号核验重点。 |
 | 企微自动聊天响应时间分布 | [本机分段实测](research/wecom-auto-chat-latency-20261208.md) | 监控回执等待、CLI 发送、模型历史与下一轮释放。 |
 | 企微群聊原生成员提及 | [实验记录](research/wecom-desktop-mentions-20261207.md) | 候选选人、收件对照、剪贴板富格式回粘及生成草稿。 |
 | 企微当前会话只读识别可行性 | [调研](research/wecom-current-session-detection-research.md) | 已在企微 5.0.13.8035 验证有限场景，代码已归档，待另行验证和启用。 |
