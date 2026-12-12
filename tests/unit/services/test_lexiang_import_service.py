@@ -28,34 +28,27 @@ class FakeImportedDocs:
     def get(self, tenant_id, entry_id):
         return self.store.get((tenant_id, entry_id))
 
-    def upsert(self, tenant_id, entry_id, document_id, title, updated_at):
-        self.store[(tenant_id, entry_id)] = {
-            "document_id": document_id, "title": title, "entry_updated_at": updated_at,
-        }
-
 
 class FakeItemsDB:
     def __init__(self):
         self.calls = []
 
-    def mark_succeeded(self, item_id, document_id):
-        self.calls.append(("succeeded", item_id, document_id))
+    def mark_succeeded(self, item, cursor, document_id):
+        assert cursor == "upload_transaction"
+        self.committed_item = item
+        self.calls.append(("succeeded", item["id"], document_id))
 
-    def mark_failed(self, item_id, error_message, retry_delay_seconds=None):
-        self.calls.append(("failed", item_id, error_message, retry_delay_seconds))
+    def mark_failed(self, item, error_message, retry_delay_seconds=None):
+        self.calls.append(("failed", item["id"], error_message, retry_delay_seconds))
 
 
 class FakeBatchesDB:
     def __init__(self):
         self.created = []
-        self.refreshed = []
 
     def create(self, batch_id, tenant_id, user_id, items, error_message=""):
         self.created.append({"batch_id": batch_id, "items": items, "error": error_message})
         return batch_id
-
-    def refresh_progress(self, batch_id):
-        self.refreshed.append(batch_id)
 
 
 class FakeKnowledgeService:
@@ -64,19 +57,20 @@ class FakeKnowledgeService:
         self.deleted = []
         self.categories = set()
         self.upload_result = {"success": True, "document_id": 201}
-        self.delete_result = {"success": True}
 
     async def upload_document(self, file_path, file_filename, user_id=None, tenant_id=None,
-                              source_type=None, sub_category=None):
+                              source_type=None, sub_category=None, *, on_persist):
         self.uploads.append({
             "file_path": file_path, "filename": file_filename, "user_id": user_id,
             "tenant_id": tenant_id, "source_type": source_type,
         })
+        if self.upload_result["success"]:
+            on_persist("upload_transaction", self.upload_result["document_id"])
         return dict(self.upload_result)
 
     async def delete_document(self, doc_id, tenant_id=None, global_view=False):
         self.deleted.append(doc_id)
-        return dict(self.delete_result)
+        raise AssertionError("不能在文档事务以外删除旧版")
 
     def list_categories(self, tenant_id):
         return [{"source_type": s} for s in self.categories]
@@ -160,7 +154,7 @@ def _mk_item(entry_id="e1", entry_type="page", updated_at="2026-12-01T00:00:00Z"
     item = {
         "id": 1, "batch_id": "bx", "tenant_id": "t1", "user_id": "u1",
         "lxkb_entry_id": entry_id, "title": f"标题{entry_id}", "entry_type": entry_type,
-        "updated_at": updated_at,
+        "entry_updated_at": updated_at,
     }
     item.update(kw)
     return item
@@ -235,8 +229,8 @@ async def test_execute_page_success(env, tmp_path):
     assert upload["filename"] == "标题p1.md"
     assert upload["file_path"].endswith(".md")
     # 覆盖更新映射落库
-    assert env.imported.store[("t1", "p1")]["document_id"] == 201
-    assert env.batches_db.refreshed == ["bx"]
+    assert env.items_db.committed_item["lxkb_entry_id"] == "p1"
+    assert env.items_db.committed_item["batch_id"] == "bx"
     # md 内容非空
     with open(upload["file_path"], encoding="utf-8") as f:
         assert "p1" in f.read()
@@ -266,7 +260,7 @@ async def test_execute_file_success(env, tmp_path):
     upload = env.knowledge.uploads[0]
     # 下载文件按原扩展名命名（title + .pdf）
     assert upload["filename"] == "标题f1.pdf"
-    assert env.imported.store[("t1", "f1")]["entry_updated_at"] is None
+    assert env.items_db.committed_item["entry_updated_at"] is None
 
 
 # ------------------------------- execute_item: 失败路径 -------------------------------
@@ -297,13 +291,13 @@ async def test_execute_lexiang_error_marks_failed(env):
     assert "boom" in msg
 
 
-async def test_execute_overwrite_deletes_old_document(env):
-    """覆盖更新：新文档入库成功后删旧文档"""
+async def test_execute_overwrite_in_upload_transaction(env):
+    """替换和回滚在真实 PostgreSQL 测试中验证，业务层不得在事务外删旧。"""
     env.imported.store[("t1", "p1")] = {"document_id": 99, "entry_updated_at": "2025-01-01"}
     env.holder["client"] = FakeClient()
     await execute_item(_mk_item(entry_id="p1", entry_type="page"), credentials=CREDS)
-    assert env.knowledge.deleted == [99]
-    assert env.imported.store[("t1", "p1")]["document_id"] == 201
+    assert env.knowledge.deleted == []
+    assert env.items_db.committed_item["lxkb_entry_id"] == "p1"
 
 
 async def test_execute_scheduler_row_prefers_entry_updated_at(env):
@@ -314,17 +308,17 @@ async def test_execute_scheduler_row_prefers_entry_updated_at(env):
     item["updated_at"] = "2026-12-04 16:00:00"  # 本表行时间戳形态（恒非空）
     item["entry_updated_at"] = "2026-12-01T10:00:00+08:00"
     await execute_item(item, credentials=CREDS)
-    assert env.imported.store[("t1", "p1")]["entry_updated_at"] == "2026-12-01T10:00:00+08:00"
+    assert env.items_db.committed_item["entry_updated_at"] == "2026-12-01T10:00:00+08:00"
 
 
 async def test_execute_overwrite_delete_failure_rolls_back_new_doc(env):
     """P2-4 回归：旧文档删除失败 -> 回滚新导入（避免双份并存）、映射保留旧版、item 失败"""
     env.imported.store[("t1", "p1")] = {"document_id": 99, "entry_updated_at": "2025-01-01"}
-    env.knowledge.delete_result = {"success": False, "error": "referenced"}
+    env.knowledge.upload_result = {"success": False, "error": "覆盖更新失败"}
     env.holder["client"] = FakeClient()
     await execute_item(_mk_item(entry_id="p1", entry_type="page"), credentials=CREDS)
-    # 删除调用：先旧文档 99（失败），再新文档 201（回滚）
-    assert env.knowledge.deleted == [99, 201]
+    # 真实回滚由 PG 测试验证，服务不能重复补删事务内的文档。
+    assert env.knowledge.deleted == []
     assert env.imported.store[("t1", "p1")]["document_id"] == 99
     assert env.items_db.calls[0][0] == "failed"
     assert "覆盖更新失败" in env.items_db.calls[0][2]

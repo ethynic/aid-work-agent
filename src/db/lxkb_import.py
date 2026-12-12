@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 from src.db.database import get_db_connection
+from src.db.knowledge_import import ImportBatches, ImportItems
 
 # item 终态（调度器据此判断批次是否收敛，与 tdoc 调度器共用语义）
 LXKB_ITEM_TERMINAL_STATUSES = ("succeeded", "failed", "skipped")
@@ -81,8 +82,10 @@ class LxkbCredentialDB:
             conn.commit()
 
 
-class LxkbImportBatchDB:
+class LxkbImportBatchDB(ImportBatches):
     """导入批次 CRUD（方法面与 TdocImportBatchDB 对齐，供调度器注入复用）"""
+
+    source = "lxkb"
 
     @staticmethod
     def create(
@@ -169,66 +172,12 @@ class LxkbImportBatchDB:
             )
             return [dict(r) for r in cursor.fetchall()], total
 
-    @staticmethod
-    def claim_queued(limit: int = 10) -> List[Dict[str, Any]]:
-        """调度器领取 queued 批次：原子置 running，返回被领取的批次。跨租户（后台驱动）。"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE lxkb_import_batches SET status = 'running', updated_at = CURRENT_TIMESTAMP
-                WHERE batch_id IN (
-                    SELECT batch_id FROM lxkb_import_batches
-                    WHERE status = 'queued'
-                    ORDER BY created_at ASC LIMIT %s
-                    FOR UPDATE SKIP LOCKED
-                )
-                RETURNING *
-                """,
-                (limit,),
-            )
-            rows = [dict(r) for r in cursor.fetchall()]
-            conn.commit()
-            return rows
 
-    @staticmethod
-    def refresh_progress(batch_id: str) -> Optional[Dict[str, Any]]:
-        """按 items 终态滚动汇总批次计数，items 全终态时收敛批次状态。"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE lxkb_import_batches b SET
-                    success_count = s.n_success,
-                    fail_count = s.n_fail,
-                    skip_count = s.n_skip,
-                    status = CASE
-                        WHEN s.n_open = 0 AND s.n_fail = 0 AND s.n_success > 0 THEN 'succeeded'
-                        WHEN s.n_open = 0 AND s.n_success = 0 AND s.n_fail > 0 THEN 'failed'
-                        WHEN s.n_open = 0 THEN 'partial'
-                        ELSE 'running'
-                    END,
-                    updated_at = CURRENT_TIMESTAMP
-                FROM (
-                    SELECT
-                        COUNT(*) FILTER (WHERE status = 'succeeded') AS n_success,
-                        COUNT(*) FILTER (WHERE status = 'failed') AS n_fail,
-                        COUNT(*) FILTER (WHERE status = 'skipped') AS n_skip,
-                        COUNT(*) FILTER (WHERE status NOT IN ('succeeded', 'failed', 'skipped')) AS n_open
-                    FROM lxkb_import_items WHERE batch_id = %s
-                ) s
-                WHERE b.batch_id = %s
-                RETURNING b.*
-                """,
-                (batch_id, batch_id),
-            )
-            row = cursor.fetchone()
-            conn.commit()
-            return dict(row) if row else None
-
-
-class LxkbImportItemDB:
-    """批次项 CRUD（方法面与 TdocImportItemDB 对齐，供调度器注入复用）"""
+class LxkbImportItemDB(ImportItems):
+    source = "lxkb"
+    table = "lxkb_import_items"
+    external_key = "lxkb_entry_id"
+    external_revision = "entry_updated_at"
 
     @staticmethod
     def list_by_batch(batch_id: str) -> List[Dict[str, Any]]:
@@ -239,111 +188,6 @@ class LxkbImportItemDB:
                 (batch_id,),
             )
             return [dict(r) for r in cursor.fetchall()]
-
-    @staticmethod
-    def claim_due(limit: int = 10) -> List[Dict[str, Any]]:
-        """调度器领取到期 item（pending 且无延迟或退避到期），原子置 running。
-
-        只领取所属批次已处于 running 状态的 item（claim_queued 先行）。
-        """
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE lxkb_import_items SET status = 'running', updated_at = CURRENT_TIMESTAMP
-                WHERE id IN (
-                    SELECT i.id FROM lxkb_import_items i
-                    JOIN lxkb_import_batches b ON b.batch_id = i.batch_id
-                    WHERE i.status = 'pending'
-                      AND b.status = 'running'
-                      AND (i.next_retry_at IS NULL OR i.next_retry_at <= CURRENT_TIMESTAMP)
-                    ORDER BY i.id ASC LIMIT %s
-                    FOR UPDATE SKIP LOCKED
-                )
-                RETURNING *
-                """,
-                (limit,),
-            )
-            rows = [dict(r) for r in cursor.fetchall()]
-            conn.commit()
-            return rows
-
-    @staticmethod
-    def mark_succeeded(item_id: int, document_id: int) -> None:
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE lxkb_import_items
-                SET status = 'succeeded', document_id = %s, error_message = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (document_id, item_id),
-            )
-            conn.commit()
-
-    @staticmethod
-    def mark_failed(item_id: int, error_message: str, retry_delay_seconds: Optional[int] = None) -> None:
-        """标记失败。retry_delay_seconds 非空时保持 pending 并安排退避重试（超最大次数则终态失败）。"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            if retry_delay_seconds is not None:
-                cursor.execute(
-                    """
-                    UPDATE lxkb_import_items
-                    SET status = 'pending',
-                        error_message = %s,
-                        retry_count = retry_count + 1,
-                        next_retry_at = CURRENT_TIMESTAMP + make_interval(secs => %s),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = %s AND retry_count < %s
-                    """,
-                    (error_message, retry_delay_seconds, item_id, _MAX_RETRIES),
-                )
-                if cursor.rowcount > 0:
-                    conn.commit()
-                    return
-                # 达到最大重试次数：终态失败，保留最后一次错误信息
-            cursor.execute(
-                """
-                UPDATE lxkb_import_items
-                SET status = 'failed', error_message = %s, updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (error_message, item_id),
-            )
-            conn.commit()
-
-    @staticmethod
-    def reset_failed_for_retry(batch_id: str) -> int:
-        """重试批次内全部 failed items：重置 pending、清退避时间与错误（retry_count 保留）。"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE lxkb_import_items
-                SET status = 'pending', error_message = NULL, next_retry_at = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE batch_id = %s AND status = 'failed'
-                """,
-                (batch_id,),
-            )
-            reset = cursor.rowcount
-            cursor.execute(
-                """
-                UPDATE lxkb_import_batches
-                SET status = CASE WHEN status IN ('failed', 'partial') THEN 'running' ELSE status END,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE batch_id = %s
-                """,
-                (batch_id,),
-            )
-            conn.commit()
-            return reset
-
-
-_MAX_RETRIES = 5
 
 
 class LxkbImportedDocDB:
@@ -370,28 +214,6 @@ class LxkbImportedDocDB:
                 (tenant_id,),
             )
             return {r["lxkb_entry_id"]: dict(r) for r in cursor.fetchall()}
-
-    @staticmethod
-    def upsert(
-        tenant_id: str, lxkb_entry_id: str, document_id: int,
-        title: str, updated_at: Optional[str],
-    ) -> None:
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO lxkb_imported_docs (
-                    tenant_id, lxkb_entry_id, document_id, title, entry_updated_at
-                ) VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (tenant_id, lxkb_entry_id) DO UPDATE SET
-                    document_id = EXCLUDED.document_id,
-                    title = EXCLUDED.title,
-                    entry_updated_at = EXCLUDED.entry_updated_at,
-                    imported_at = CURRENT_TIMESTAMP
-                """,
-                (tenant_id, lxkb_entry_id, document_id, title, updated_at),
-            )
-            conn.commit()
 
     @staticmethod
     def list_document_ids(tenant_id: str) -> List[int]:

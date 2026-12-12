@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from functools import partial
 from typing import Any, Dict, Optional, Set
 
 from loguru import logger
 
 from src.core.cache_utils import CacheKeys
 from src.db.knowledge_ingest import KnowledgeIngestTaskDB
+from src.db.knowledge_import import keep_import_lease
 
 DRIVER_LOCK_TTL_SECONDS = 300
 LOCK_RETRY_SECONDS = 30
@@ -190,16 +192,17 @@ class KnowledgeIngestScheduler:
         if raw_uid.isdigit():
             user_id = int(raw_uid)
         try:
-            result = await knowledge_service.upload_document(
-                file_path=item["file_path"],
-                file_filename=item["file_filename"],
-                user_id=user_id,
-                tenant_id=item["tenant_id"],
-                source_type=item.get("source_type"),
-                sub_category=item.get("sub_category"),
-            )
+            async with keep_import_lease(task_db, item):
+                result = await knowledge_service.upload_document(
+                    file_path=item["file_path"],
+                    file_filename=item["file_filename"],
+                    user_id=user_id,
+                    tenant_id=item["tenant_id"],
+                    source_type=item.get("source_type"),
+                    sub_category=item.get("sub_category"),
+                    on_persist=partial(task_db.mark_succeeded, item),
+                )
             if result.get("success"):
-                task_db.mark_succeeded(item["id"], result["document_id"])
                 logger.info(
                     "后端日志：知识库上传任务完成: task={} doc_id={} chunks={}",
                     item["task_uuid"], result["document_id"], result.get("total_chunks"),
@@ -211,7 +214,7 @@ class KnowledgeIngestScheduler:
                 debug_text = str(result.get("debug") or "").strip()
                 if debug_text and debug_text != error_text:
                     error_text = f"{error_text} | 根因: {debug_text[:600]}"
-                task_db.mark_failed(item["id"], error_text, result.get("error_code"))
+                await asyncio.to_thread(task_db.mark_failed, item, error_text, result.get("error_code"))
                 logger.warning(
                     "后端日志：知识库上传任务失败: task={} file={} error_code={} error={}",
                     item["task_uuid"], item["file_filename"],
@@ -222,7 +225,7 @@ class KnowledgeIngestScheduler:
                 f"后端日志：知识库上传任务处理异常: task={item['task_uuid']}: {e}"
             )
             try:
-                task_db.mark_failed(item["id"], f"处理异常: {e}", "internal_error")
+                await asyncio.to_thread(task_db.mark_failed, item, f"处理异常: {e}", "internal_error")
             except Exception:  # noqa: BLE001
                 logger.opt(exception=True).error(
                     f"后端日志：知识库上传任务失败状态写回失败: task={item['task_uuid']}"

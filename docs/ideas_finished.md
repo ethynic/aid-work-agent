@@ -7,6 +7,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261212-2053 | 知识库三类导入可靠执行 | ✅ 已完成开发，文件、腾讯文档与乐享导入支持失联接管，防止重复入库记账。 | [设计](system/knowledge-base/excel-large-upload-memory-audit.md) | [计划](plans/plan-knowledge-import-reliability.md) |
 | 20261212-2051 | 受信技能子进程按需访问数据库 | ✅ 已完成开发，表单查号、绑定与委托登录在新进程中按需建池。 | [设计](subagent/auto-form-filler/auto-form-filling-agent-design.md) | [计划](plans/plan-skill-database-bootstrap.md) |
 | 20261203-0858 | 全量测试套件对齐后续修复 | ✅ 已完成开发，修复桌面、知识库和招聘测试并更新两处指引。 | — | [计划](plans/plan-test-suite-alignment-followups.md) |
 | 20261201-1400 | 聊易错误日志排查（11-24~12-01） | ✅ 已完成：窗口 49 条 log_error 全归因，6 项随 3336c9c5 部署闭环，遗留 3 项已修待部署确认。 | [排查文档](deploy/liaoyi/错误日志排查_20261201.md) | — |
