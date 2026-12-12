@@ -79,12 +79,42 @@ class FakeRows:
         return row
 
 
+class FakeDriverCursor:
+    """驱动游标替身：记录经游标执行的语句（pg_settings 原值读取 / SET LOCAL），
+    pg_settings 原值返回 0（不限制）。execute 返回 None，与 psycopg2 真实
+    行为一致（取行另调 fetchone）。"""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def execute(self, stmt, params=None):
+        self.engine.driver_executed.append((stmt, params))
+
+    def fetchone(self):
+        return (self.engine.pg_settings_value,)
+
+    def close(self):
+        pass
+
+
+class FakeDriverConnection:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def cursor(self):
+        return FakeDriverCursor(self.engine)
+
+    def rollback(self):
+        self.engine.driver_rollbacks.append(True)
+
+
 class FakeConnection(Connectable):
     """继承 sqlalchemy Connectable：pandas 按 SQLAlchemy 连接直连读取。"""
 
     def __init__(self, engine):
         self.engine = engine
         self.dialect = SimpleNamespace(name="postgresql")
+        self.connection = SimpleNamespace(driver_connection=FakeDriverConnection(engine))
 
     def execution_options(self, **options):
         self.engine.execution_option_calls.append(options)
@@ -119,6 +149,9 @@ class FakeEngine:
     def __init__(self, script):
         self.script = list(script)
         self.executed = []            # conn.execute 的 (stmt, params)
+        self.driver_executed = []     # 驱动游标的 (stmt, params)
+        self.driver_rollbacks = []    # 驱动连接上的回滚记录
+        self.pg_settings_value = 0    # pg_settings 读出的 statement_timeout 原值（毫秒）
         self.read_sql_statements = []  # 探测语句（pd.read_sql）
         self.connections_opened = 0
         self.execution_option_calls = []

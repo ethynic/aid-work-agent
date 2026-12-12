@@ -663,9 +663,14 @@ class AnalysisAgent:
     def _merge_load_receipts(self, result: Dict[str, Any], refs: List[str]) -> None:
         """把本次调用引用到的表的待交付加载回执并入工具结果（设计 §5.9/§5.13）。
 
-        只并信息键（data_time / data_from_cache / data_note / large_table_note /
-        column_quality_note），已有键不覆盖；取样说明按本次交付的所有带
-        data_scope 的表合并成一句。success/table_id 等结构键不并入。
+        实际交付的回执只有一张表时并入顶层信息键（data_time / data_from_cache /
+        data_note / large_table_note / column_quality_note），已有键不覆盖；
+        两张及以上时各表的字段不再逐键混并（第二轮回修），改为写
+        result["source_receipts"]：按 refs 顺序每张表一条（table_id、table_name
+        加该表回执里实际存在的信息键），不写顶层回执字段，由系统提示第 11 条
+        要求模型按每张表的 data_from_cache / data_time 逐张判断。取样说明按
+        本次交付的所有带 data_scope 的表合并成一句（两种模式相同）。
+        success/table_id 等结构键不并入。
         只处理 refs 里引用到的表：交付后从字典移除不重复送达；其他表的回执
         留在字典里等它们各自被成功使用时补发。循环里直接弹出：同一调用重复
         引用同一张表（自关联/同表拼接）时第二遍取到 None 跳过，回执只并入
@@ -674,15 +679,30 @@ class AnalysisAgent:
         if not self._undelivered_load_receipts:
             return
         scope_notes: List[Dict] = []
+        delivered: List[tuple] = []
         for ref in refs:
             receipt = self._undelivered_load_receipts.pop(ref, None)
             if receipt is None:
                 continue
+            delivered.append((ref, receipt))
+            scope_notes.extend(receipt.get("data_scopes") or [])
+        if not delivered:
+            return
+        if len(delivered) == 1:
+            receipt = delivered[0][1]
             for key in ("data_time", "data_from_cache", "data_note",
                         "large_table_note", "column_quality_note"):
                 if key in receipt and key not in result:
                     result[key] = receipt[key]
-            scope_notes.extend(receipt.get("data_scopes") or [])
+        else:
+            result["source_receipts"] = [
+                {"table_id": table_id, "table_name": receipt.get("table_name", ""),
+                 **{key: receipt[key]
+                    for key in ("data_time", "data_from_cache", "data_note",
+                                "large_table_note", "column_quality_note")
+                    if key in receipt}}
+                for table_id, receipt in delivered
+            ]
         if scope_notes:
             result["data_scope_note"] = self._describe_data_scopes(scope_notes)
 

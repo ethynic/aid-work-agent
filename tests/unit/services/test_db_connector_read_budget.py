@@ -4,6 +4,10 @@
 递减、不用会话级语句）；MySQL 读原值、每批 SET SESSION、三种结束都还原、
 还原失败作废连接；其他方言零额外语句；设置报错只记 warning 不影响加载；
 期限取消错误码到读取超时的映射；小表路径零额外语句；无主键单条路径同样设置。
+
+第二轮回修（§5.13）：PostgreSQL 构造时读出会话 statement_timeout 原值并与
+剩余期限取小（读不到则回滚、停用）；MySQL 原值参与取小；流式取数阶段直接
+抛出的 SQLAlchemy 期限取消到期限时退回取样，其余原样抛出。
 """
 
 import math
@@ -12,6 +16,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from loguru import logger
 from sqlalchemy import Integer
 from sqlalchemy.engine import Connectable
 from sqlalchemy.exc import OperationalError
@@ -59,6 +64,19 @@ class FlipClock:
         return 1000.0 if self.flipped else 0.0
 
 
+class ListClock:
+    """按序返回预设值，耗尽后停在最后一个（精确控制每批的剩余期限）。"""
+
+    def __init__(self, values):
+        self.values = list(values)
+        self.last = self.values[-1] if self.values else 0.0
+
+    def monotonic(self):
+        if self.values:
+            self.last = self.values.pop(0)
+        return self.last
+
+
 class FakeRows:
     def __init__(self, rows, names=("id", "val")):
         self._rows = list(rows)
@@ -82,7 +100,10 @@ class FakeRows:
 
 
 class FakeDriverCursor:
-    """驱动游标替身：记录 SET LOCAL 语句；按引擎开关抛错（设置失败场景）。"""
+    """驱动游标替身：记录经游标执行的语句；按引擎开关抛错（设置失败场景）。
+    execute 返回 None，与 psycopg2 真实行为一致（本项目 2.9.13 实测：
+    execute 返回 NoneType，取行必须另调 fetchone）；fetchone 吐出 pg_settings
+    原值。"""
 
     def __init__(self, engine):
         self.engine = engine
@@ -94,6 +115,9 @@ class FakeDriverCursor:
             error = self.engine.driver_errors.pop(0)
             if error is not None:
                 raise error
+
+    def fetchone(self):
+        return (self.engine.pg_settings_value,)
 
     def close(self):
         self.closed = True
@@ -107,6 +131,9 @@ class FakeDriverConnection:
         cursor = FakeDriverCursor(self.engine)
         self.engine.driver_cursors.append(cursor)
         return cursor
+
+    def rollback(self):
+        self.engine.driver_rollbacks.append(True)
 
 
 class FakeConnection(Connectable):
@@ -171,7 +198,9 @@ class FakeEngine:
         self.driver_executed = []     # 驱动游标的 (stmt, params)
         self.driver_cursors = []
         self.driver_errors = []       # 驱动游标按序抛错（None 占位跳过）
+        self.driver_rollbacks = []    # 驱动连接上的回滚记录
         self.set_errors = []          # SET 会话语句按序抛错（None 占位跳过）
+        self.pg_settings_value = 0    # pg_settings 读出的 statement_timeout 原值（毫秒）
         self.session_variables = (0, 31536000)  # (max_execution_time 毫秒, lock_wait_timeout 秒)
         self.session_select_error = None  # 读会话变量原值就报错（不支持该变量）
         self.read_connections = []
@@ -232,7 +261,7 @@ class _stack:
             p.__exit__(*exc)
 
 
-def _load(engine, clock=None, batch_rows=6_000, cell_limit=1_000_000):
+def _load(engine, clock=None, batch_rows=6_000, cell_limit=1_000_000, big_seconds=None):
     """统一驱动 load_table：替换引擎/反射/read_sql/估算/时钟。"""
     probe = pd.DataFrame(PROBE, columns=["id", "val"])
     patches = [
@@ -246,6 +275,8 @@ def _load(engine, clock=None, batch_rows=6_000, cell_limit=1_000_000):
     if clock is not None:
         patches.append(patch.object(db_connector, "time",
                                     SimpleNamespace(monotonic=clock.monotonic)))
+    if big_seconds is not None:
+        patches.append(patch.object(db_connector, "BIG_READ_TIMEOUT_SECONDS", big_seconds))
     with _stack(patches):
         result = DatabaseConnector().load_table(CONFIG, "orders",
                                                 cell_limit=cell_limit, batch_rows=batch_rows)
@@ -282,7 +313,8 @@ class TestPostgresDeadline:
 
         assert result.truncated is False and result.fallback_reason is None
         assert len(result.frame) == 13_500
-        sets = engine.driver_executed
+        sets = [(stmt, params) for stmt, params in engine.driver_executed
+                if stmt.startswith("SET LOCAL")]
         assert len(sets) == 3
         values = []
         for stmt, params in sets:
@@ -299,11 +331,12 @@ class TestPostgresDeadline:
         """设置语句本身报错：记 warning 后不再尝试，加载照常成功（只用客户端
         期限检查）。"""
         engine = FakeEngine(BATCH_SCRIPT)
-        engine.driver_errors = [RuntimeError("SET LOCAL not permitted")]
+        # 首个 None 占位跳过构造时读 pg_settings 原值的语句，让报错落在 SET LOCAL 上
+        engine.driver_errors = [None, RuntimeError("SET LOCAL not permitted")]
         result, engine = _load(engine)
         assert result.truncated is False and result.fallback_reason is None
         assert len(result.frame) == 13_500
-        assert len(engine.driver_executed) == 1  # 只尝试一次
+        assert len(engine.driver_executed) == 2  # 读原值一次 + SET LOCAL 只尝试一次
         assert engine.read_connections[0].invalidated is False
 
     def test_small_table_has_no_extra_statements(self):
@@ -337,8 +370,71 @@ class TestPostgresDeadline:
         with _stack(patches):
             result = DatabaseConnector().load_table(CONFIG, "orders", cell_limit=1_000_000)
         assert result.truncated is False and result.fallback_reason is None
-        assert len(engine.driver_executed) == 1
-        assert engine.driver_executed[0][0] == "SET LOCAL statement_timeout = %s"
+        assert len(engine.driver_executed) == 2
+        assert engine.driver_executed[1][0] == "SET LOCAL statement_timeout = %s"
+
+
+# ==================== PostgreSQL：客户已有的更短时限不被放宽（第二轮回修） ====================
+
+
+class TestPostgresOriginalDeadline:
+    """§5.13 第二轮回修（问题 1）：构造时经驱动游标读出会话 statement_timeout
+    原值，每批 SET LOCAL 的值为「原值与剩余期限取小」，客户更短的时限不放宽。"""
+
+    # 主键分批三批（6000/6000/1500 行）的 time.monotonic 调用序列：
+    # started / deadline / 各批期限检查 + apply 剩余计算 + 块后检查
+    CLOCK_VALUES = [0.0, 0.06, 0.09, 0.12, 0.15, 0.18, 0.21, 0.24, 0.27, 0.30, 0.33]
+
+    def test_reads_original_and_caps_each_batch(self):
+        """构造时经驱动游标执行一次 pg_settings 读取；原值 100ms 时每批 SET LOCAL
+        不超过 100 且随剩余期限递减到更低（60ms）。"""
+        engine = FakeEngine(BATCH_SCRIPT)
+        engine.pg_settings_value = 100
+        clock = ListClock(self.CLOCK_VALUES)
+        result, engine = _load(engine, clock=clock, big_seconds=0.3)
+
+        assert result.truncated is False and result.fallback_reason is None
+        assert len(result.frame) == 13_500
+        reads = [(stmt, params) for stmt, params in engine.driver_executed
+                 if stmt.startswith("SELECT setting::bigint")]
+        assert reads == [("SELECT setting::bigint FROM pg_settings"
+                          " WHERE name = 'statement_timeout'", None)]
+        sets = [(stmt, params) for stmt, params in engine.driver_executed
+                if stmt.startswith("SET LOCAL")]
+        assert len(sets) == 3
+        values = [params[0] for _, params in sets]
+        assert values == [100, 100, 60]  # min(剩余毫秒, 原值)，仍随剩余期限递减到更低
+        assert all(cursor.closed for cursor in engine.driver_cursors)
+
+    def test_zero_original_uses_remaining_ms(self):
+        """原值 0（不限制）时每批用剩余毫秒，不被原值截断。"""
+        engine = FakeEngine(BATCH_SCRIPT)  # pg_settings_value 默认 0
+        clock = ListClock(self.CLOCK_VALUES)
+        result, engine = _load(engine, clock=clock, big_seconds=0.3)
+
+        assert result.truncated is False and result.fallback_reason is None
+        sets = [(stmt, params) for stmt, params in engine.driver_executed
+                if stmt.startswith("SET LOCAL")]
+        assert [params[0] for _, params in sets] == [240, 150, 60]
+
+    def test_original_read_failure_rolls_back_and_disables(self):
+        """读原值报错：写 warning、回滚一次这条连接的事务、不再发任何 SET LOCAL，
+        加载照常成功（只用客户端期限检查）。"""
+        engine = FakeEngine(BATCH_SCRIPT)
+        engine.driver_errors = [RuntimeError("pg_settings unavailable")]
+        records = []
+        sink = logger.add(lambda msg: records.append(str(msg)), level="WARNING")
+        try:
+            result, engine = _load(engine)
+        finally:
+            logger.remove(sink)
+        assert result.truncated is False and result.fallback_reason is None
+        assert len(result.frame) == 13_500
+        assert engine.driver_rollbacks == [True]
+        assert not [1 for stmt, _ in engine.driver_executed
+                    if stmt.startswith("SET LOCAL")]
+        joined = "".join(records)
+        assert "statement_timeout" in joined
 
 
 # ==================== MySQL：会话变量原值 + SET SESSION + 还原 ====================
@@ -368,6 +464,23 @@ class TestMysqlDeadline:
         # 还原成读到的原值；连接未作废
         assert sets[3][0].startswith("SET SESSION")
         assert sets[3][1] == {"ms": 0, "s": 31536000}
+        assert engine.read_connections[0].invalidated is False
+
+    def test_original_shorter_values_capped_and_restored(self):
+        """原值 (100, 1)（客户更短时限）：每批设置为 (100, 1) 不放宽；结束后仍
+        还原成原值。"""
+        engine = FakeEngine(BATCH_SCRIPT, dialect="mysql")
+        engine.session_variables = (100, 1)
+        result, engine = _load(engine)
+
+        assert result.truncated is False and result.fallback_reason is None
+        sets = _set_statements(engine)
+        assert len(sets) == 4  # 三批 + 还原
+        for stmt, params in sets[:3]:
+            assert stmt == "SET SESSION max_execution_time = :ms, lock_wait_timeout = :s"
+            assert params == {"ms": 100, "s": 1}
+        assert sets[3][0].startswith("SET SESSION")
+        assert sets[3][1] == {"ms": 100, "s": 1}
         assert engine.read_connections[0].invalidated is False
 
     def test_restore_runs_when_statement_fails(self):
@@ -428,6 +541,97 @@ class TestMysqlDeadline:
         # 会话变量没读成，也没有任何 SET
         assert _set_statements(engine) == []
         assert engine.read_connections[0].invalidated is False
+
+
+# ==================== 取数阶段的期限取消直接退回取样（第二轮回修，问题 2） ====================
+
+
+class TestFetchPhaseDeadlineCancellation:
+    """§5.13 第二轮回修（问题 2）：流式读取的取数阶段被取消时异常不经 pandas
+    包装、直接以 SQLAlchemy 异常抛出。已到读取期限的期限类取消退回取样；期限
+    之前出现的（客户自己的更短时限）与非期限类错误原样抛出，不扩大捕获范围。"""
+
+    @staticmethod
+    def _run(error, dialect="postgresql", single=False, raise_immediately=False):
+        """主键分批或单条语句路径：首块正常返回，下一块取数时抛出未包装的
+        SQLAlchemy 异常（raise_immediately=True 时不返回首块直接抛）。"""
+        engine = FakeEngine([], dialect=dialect)
+        clock = FlipClock(flip_in_read=False)
+        if single:
+            probe = pd.DataFrame({"n": list(range(10001))})
+            columns = [{"name": "n", "type": Integer()}]
+            pk = {}
+            first_chunk = pd.DataFrame({"n": list(range(10000))})
+        else:
+            probe = pd.DataFrame(PROBE, columns=["id", "val"])
+            columns = TWO_COLUMNS
+            pk = {"constrained_columns": ["id"]}
+            first_chunk = pd.DataFrame([(i, i * 2) for i in range(1, 6001)],
+                                       columns=["id", "val"])
+
+        def fake_read_sql_query(stmt, conn, params=None, chunksize=None):
+            if raise_immediately:
+                raise error
+            yield first_chunk
+            clock.flipped = True
+            raise error
+
+        patches = [
+            patch.object(DatabaseConnector, "_create_engine", lambda self, config: engine),
+            patch("src.services.data_analysis.db_connector.inspect",
+                  lambda conn=None: _inspector(columns, pk)),
+            patch("pandas.read_sql", lambda stmt, conn, *a, **k: probe),
+            patch("pandas.read_sql_query", fake_read_sql_query),
+            patch.object(DatabaseConnector, "_estimate_row_count",
+                         lambda self, conn, target, schema: -1),
+            patch.object(db_connector, "time", SimpleNamespace(monotonic=clock.monotonic)),
+        ]
+        with _stack(patches):
+            return DatabaseConnector().load_table(CONFIG, "orders",
+                                                  cell_limit=1_000_000, batch_rows=6_000)
+
+    @pytest.mark.parametrize("dialect, error", [
+        ("postgresql", _pg_error("57014")),
+        ("mysql", _mysql_error(3024)),
+    ], ids=["pg-57014", "mysql-3024"])
+    def test_pk_fetch_phase_deadline_at_deadline_falls_back(self, dialect, error):
+        """主键分批：前面的块正常返回，后续块取数时被取消且已到期限 → 退回取样，
+        行数等于探测取样行数。"""
+        result = self._run(error, dialect=dialect)
+        assert result.truncated is True and result.fallback_reason == "timeout"
+        assert result.path == "pk"
+        assert len(result.frame) == 10_000
+
+    @pytest.mark.parametrize("dialect, error", [
+        ("postgresql", _pg_error("57014")),
+        ("mysql", _mysql_error(3024)),
+    ], ids=["pg-57014", "mysql-3024"])
+    def test_single_pass_fetch_phase_deadline_at_deadline_falls_back(self, dialect, error):
+        """单条语句：同一形态的取数阶段取消同样退回取样。"""
+        result = self._run(error, dialect=dialect, single=True)
+        assert result.truncated is True and result.fallback_reason == "timeout"
+        assert result.path == "single"
+        assert len(result.frame) == 10_000
+
+    @pytest.mark.parametrize("dialect, error", [
+        ("postgresql", _pg_error("57014")),
+        ("mysql", _mysql_error(3024)),
+    ], ids=["pg-57014", "mysql-3024"])
+    def test_fetch_phase_deadline_error_before_deadline_raises(self, dialect, error):
+        """期限之前出现的期限类取消（客户自己更短的时限）：原样抛出同一异常。"""
+        with pytest.raises(OperationalError) as excinfo:
+            self._run(error, dialect=dialect, raise_immediately=True)
+        assert excinfo.value is error
+
+    @pytest.mark.parametrize("dialect, error", [
+        ("postgresql", _pg_error("42501")),
+        ("mysql", _mysql_error(1045)),
+    ], ids=["pg-42501", "mysql-1045"])
+    def test_fetch_phase_non_deadline_error_at_deadline_raises(self, dialect, error):
+        """取数阶段的非期限类错误即使已到期限也原样抛出，分类不变。"""
+        with pytest.raises(OperationalError) as excinfo:
+            self._run(error, dialect=dialect)
+        assert excinfo.value is error
 
 
 # ==================== 其他方言 / 期限取消错误映射 ====================

@@ -113,7 +113,7 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 8. 同构多组查询必须合并：同一维度的多组同构查询（如逐个国家、逐个渠道各自过滤 Top N、逐月统计）应合并为一次分组聚合（aggregate 按维度列 group_by）或一次 pivot，仅当分组聚合确实无法表达时才逐组查询；用 N 次单组 query 循环代替一次分组统计是严重的成本浪费
 9. 禁止冗余 describe：工具结果已返回 columns 清单（数据加工结果与开局 schema 目录均含），列名已知时不要用 describe 重复确认；describe 仅用于需要取值分布/统计摘要时，且同一数据源不要重复 describe
 10. ⚠️ 超过 1 万行的大表：不要用 query 取整表明细；条件统计用 aggregate 的 filters 一步完成，禁止先 query 过滤再 aggregate；query 的 limit 是明细行数上限，结果要用于统计时必须不小于匹配行数（回执的 matched_rows）；aggregate 的 limit 是返回的分组数上限，不限制参与聚合的明细行数；merge 关联时用 left_columns/right_columns 只带需要的列
-11. 工具结果带 data_from_cache=true 时，回答里必须注明数据截至 data_time（快照取数时间），不得表述为实时数据
+11. 工具结果带 data_from_cache=true 时，回答里必须注明数据截至 data_time（快照取数时间），不得表述为实时数据；工具结果带 source_receipts 列表时（一次操作用到多张刚加载的表），按其中每张表的 data_from_cache / data_time 逐张判断，是缓存的表各自注明数据截至该表的 data_time
 12. ⚠️ 不支持 filters 的方法（trend、pivot、compare、extract_hierarchy 等）确实需要先过滤时，query 的 limit 必须不小于过滤后的匹配行数；不知道匹配行数就先查一次，回执里的 matched_rows 是匹配总行数，回执显示已截断时按它调大 limit 重新查询，再做统计
 
 ### 出图判定（重要！）

@@ -17,6 +17,7 @@ from sqlalchemy import (
     URL, Column, MetaData, Numeric, Table, bindparam, create_engine, func, inspect,
     literal_column, select, table, text,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.sql import quoted_name
 
 
@@ -195,8 +196,12 @@ class _DbReadDeadline:
     读取连接上 SQLAlchemy 会把普通语句包成服务端游标，直接执行会变成
     DECLARE CURSOR 语法错误）；MySQL 设置 max_execution_time /
     lock_wait_timeout，构造时记下两个会话变量的原值，读取结束时（成功、失败、
-    超时都算）restore 还原，还原失败作废这条连接。方言不支持或设置语句报错时
-    记 warning 后不再尝试，只保留原有的客户端期限检查。小表路径不创建本对象。
+    超时都算）restore 还原，还原失败作废这条连接。实际生效时限是「客户已有
+    有效时限」与「剩余期限」中较小的那个，不放宽客户数据库已有的更短时限
+    （§5.13 第二轮回修）：PostgreSQL 构造时经驱动游标读出会话
+    statement_timeout 原值参与取小，读不到时回滚并停用；MySQL 用读到的两个
+    原值参与取小。方言不支持或设置语句报错时记 warning 后不再尝试，只保留
+    原有的客户端期限检查。小表路径不创建本对象。
     """
 
     def __init__(self, conn):
@@ -204,8 +209,11 @@ class _DbReadDeadline:
         self._dialect = conn.dialect.name
         self._disabled = False
         self._original = None
+        self._pg_original_ms = 0
         if self._dialect == "mysql":
             self._record_mysql_originals()
+        elif self._dialect == "postgresql":
+            self._record_pg_original_ms()
 
     def apply(self, remaining_seconds: float) -> None:
         """把剩余期限交给数据库端；设置失败记 warning 并停用（改用客户端检查）。"""
@@ -243,8 +251,31 @@ class _DbReadDeadline:
                            type(e).__name__)
             self._disabled = True
 
+    def _record_pg_original_ms(self):
+        """读取开始前（任何 SET LOCAL 之前）经驱动游标读出会话 statement_timeout
+        原值（§5.13 第二轮回修）。原值（毫秒，0 表示不限制）参与每批取小。
+        读不到时：驱动游标上的失败语句已让事务进入中止状态，回滚掉这条连接的
+        事务并停用数据库端期限，只保留原有的客户端期限检查。"""
+        cursor = self._conn.connection.driver_connection.cursor()
+        try:
+            # psycopg2 的 execute 返回 None（不是游标自身），取行必须另调 fetchone
+            cursor.execute(
+                "SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'"
+            )
+            row = cursor.fetchone()
+            self._pg_original_ms = int(row[0])
+        except Exception as e:
+            logger.warning("[DatabaseConnector] 读取 PostgreSQL statement_timeout 原值失败"
+                           "（改用客户端检查）: {}", type(e).__name__)
+            self._conn.connection.driver_connection.rollback()
+            self._disabled = True
+        finally:
+            cursor.close()
+
     def _set_pg(self, remaining_seconds: float):
         ms = max(1, math.ceil(remaining_seconds * 1000))
+        if self._pg_original_ms > 0:
+            ms = min(ms, self._pg_original_ms)
         cursor = self._conn.connection.driver_connection.cursor()
         try:
             cursor.execute("SET LOCAL statement_timeout = %s", [ms])
@@ -253,7 +284,11 @@ class _DbReadDeadline:
 
     def _set_mysql(self, remaining_seconds: float):
         ms = max(1, math.ceil(remaining_seconds * 1000))
-        self._set_mysql_vars(ms, max(1, math.ceil(remaining_seconds)))
+        original_ms, original_s = self._original
+        if original_ms > 0:  # 0 表示不限制
+            ms = min(ms, original_ms)
+        s = min(max(1, math.ceil(remaining_seconds)), original_s)
+        self._set_mysql_vars(ms, s)
 
     def _set_mysql_vars(self, ms: int, seconds: int):
         self._conn.execute(text(
@@ -487,6 +522,10 @@ class DatabaseConnector:
         DatabaseError（cause 链），这里还原原始异常再抛，保证加载失败按
         连接类/非连接类分类（§5.5）不变；还原出的异常属于期限取消类且此刻已到
         读取期限时按读取超时退回（语句在库端等锁/执行被数据库端取消）。
+        流式读取的取数阶段被数据库端取消时异常不经 pandas 包装，直接以
+        SQLAlchemy 异常抛出（§5.13 第二轮回修）：属于期限取消类且此刻已到读取
+        期限时同样按读取超时退回；期限之前出现的（客户自己更短的时限）与
+        非期限类错误原样抛出，上层分类不变。
         """
         import pandas as pd
 
@@ -515,6 +554,10 @@ class DatabaseConnector:
                     and time.monotonic() >= deadline:
                 return got, fetched, cursor_value, "timeout"
             raise cause from cause
+        except DBAPIError as e:
+            if _is_deadline_error(e) and time.monotonic() >= deadline:
+                return got, fetched, cursor_value, "timeout"
+            raise
         return got, fetched, cursor_value, None
 
     @staticmethod

@@ -554,7 +554,11 @@ def _pinned_engine(source_config):
 def test_pg_lock_during_read_returns_at_deadline(source_config, monkeypatch):
     """读取阶段表被另一会话 ACCESS EXCLUSIVE 锁住：读取在 3 秒期限处被数据库端
     取消，加载返回取样（原因 timeout）时锁仍未释放，进程内大表锁与连接器锁已
-    让出，归还连接池的连接 statement_timeout 仍为 0（P2-4）。"""
+    让出，归还连接池的连接 statement_timeout 仍为 0（P2-4）。
+
+    数据库端期限必须确实生效（第二轮回修后的回归防护）：读取语句发出前
+    db_deadline 未停用、事务内 statement_timeout 非 0；被挡住的首批语句没有
+    读到任何行（停用时会等锁释放后读到行才由客户端检查退回）。"""
     from psycopg2 import sql
 
     schema = source_config["username"]
@@ -571,6 +575,36 @@ def test_pg_lock_during_read_returns_at_deadline(source_config, monkeypatch):
     pooled = _KeepPoolEngine(engine)
     monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
     connector = DatabaseConnector()
+
+    observed = {}
+    original_apply = db_connector._DbReadDeadline.apply
+
+    def apply_then_look(self, remaining_seconds):
+        original_apply(self, remaining_seconds)
+        if "before" not in observed:
+            # 流式连接上经 SQLAlchemy 执行会被包成服务端游标语句，用驱动游标看
+            cursor = self._conn.connection.driver_connection.cursor()
+            try:
+                cursor.execute("SHOW statement_timeout")
+                observed["before"] = {"disabled": self._disabled,
+                                      "statement_timeout": cursor.fetchone()[0]}
+            finally:
+                cursor.close()
+
+    monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+
+    original_consume = DatabaseConnector._consume_chunks
+
+    def consume_and_record(self, conn, stmt, params, names, ncols, max_rows,
+                           deadline, gate, db_deadline, frames, fetched_in,
+                           pk_index=None):
+        got, fetched_out, cursor_value, reason = original_consume(
+            self, conn, stmt, params, names, ncols, max_rows, deadline, gate,
+            db_deadline, frames, fetched_in, pk_index=pk_index)
+        observed["consume"] = (got, fetched_out, cursor_value, reason)
+        return got, fetched_out, cursor_value, reason
+
+    monkeypatch.setattr(DatabaseConnector, "_consume_chunks", consume_and_record)
 
     release = threading.Event()
     lock_held = threading.Event()
@@ -635,6 +669,11 @@ def test_pg_lock_during_read_returns_at_deadline(source_config, monkeypatch):
     assert result.fallback_reason == "timeout"
     assert result.path == "pk"
     assert len(result.frame) == 10_000
+    # 数据库端期限确实生效：读取语句发出前未停用、事务内 statement_timeout 非 0，
+    # 被挡住的首批语句没读到任何行（停用时会等锁释放后读到行才返回）
+    assert observed["before"]["disabled"] is False
+    assert observed["before"]["statement_timeout"] != "0"
+    assert observed["consume"][1] == 0
     # 归还连接池的读取连接没有 statement_timeout 残留（SET LOCAL 随事务结束失效）
     with engine.connect() as conn:
         assert str(conn.execute(text("SHOW statement_timeout")).scalar()) == "0"
@@ -646,13 +685,44 @@ def test_pg_lock_during_read_returns_at_deadline(source_config, monkeypatch):
 def test_mysql_lock_during_read_returns_at_deadline(source_config, monkeypatch):
     """读取阶段表的元数据锁被排队中的 ALTER 挡住：读取在 3 秒期限处被数据库端
     取消，加载返回取样（原因 timeout）时锁仍未释放，进程锁已让出，归还连接池的
-    连接 lock_wait_timeout / max_execution_time 无残留（P2-4）。"""
+    连接 lock_wait_timeout / max_execution_time 无残留（P2-4）。
+
+    数据库端期限必须确实生效（第二轮回修后的回归防护）：读取语句发出前
+    db_deadline 未停用、会话 max_execution_time 大于 0；被挡住的首批语句没有
+    读到任何行（停用时会等锁释放后读到行才由客户端检查退回）。"""
     _ensure_sales_big(source_config)
     monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
     engine = _pinned_engine(source_config)
     pooled = _KeepPoolEngine(engine)
     monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
     connector = DatabaseConnector()
+
+    observed = {}
+    original_apply = db_connector._DbReadDeadline.apply
+
+    def apply_then_look(self, remaining_seconds):
+        original_apply(self, remaining_seconds)
+        if "before" not in observed:
+            observed["before"] = {
+                "disabled": self._disabled,
+                "max_execution_time": int(self._conn.execute(text(
+                    "SELECT @@session.max_execution_time")).fetchone()[0]),
+            }
+
+    monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+
+    original_consume = DatabaseConnector._consume_chunks
+
+    def consume_and_record(self, conn, stmt, params, names, ncols, max_rows,
+                           deadline, gate, db_deadline, frames, fetched_in,
+                           pk_index=None):
+        got, fetched_out, cursor_value, reason = original_consume(
+            self, conn, stmt, params, names, ncols, max_rows, deadline, gate,
+            db_deadline, frames, fetched_in, pk_index=pk_index)
+        observed["consume"] = (got, fetched_out, cursor_value, reason)
+        return got, fetched_out, cursor_value, reason
+
+    monkeypatch.setattr(DatabaseConnector, "_consume_chunks", consume_and_record)
 
     release = threading.Event()
     lock_held = threading.Event()
@@ -746,9 +816,329 @@ def test_mysql_lock_during_read_returns_at_deadline(source_config, monkeypatch):
     assert result.fallback_reason == "timeout"
     assert result.path == "pk"
     assert len(result.frame) == 10_000
+    # 数据库端期限确实生效：读取语句发出前未停用、会话 max_execution_time 大于 0，
+    # 被挡住的首批语句没读到任何行（停用时会等锁释放后读到行才返回）
+    assert observed["before"]["disabled"] is False
+    assert observed["before"]["max_execution_time"] > 0
+    assert observed["consume"][1] == 0
     # 归还连接池的读取连接没有会话变量残留（用完已还原）
     with engine.connect() as conn:
         row = conn.execute(text(
             "SELECT @@session.lock_wait_timeout, @@session.max_execution_time")).one()
     assert row[0] == 31536000 and row[1] == 0, tuple(row)
     engine.dispose()
+
+
+# ==================== B10 第二轮回修（5.13）：慢取数退回取样 + 客户更短时限 ====================
+#
+# 「慢视图」：基表 12,001 行，第 10,002 行起每行在数据库端慢 6 毫秒（全量读取
+# 12 秒以上），前 10,001 行很快，探测正常通过。视图没有主键，两条路径都走
+# 单条语句流式读取；取消发生在取数阶段（不经 pandas 包装）。
+
+
+def _pg_ensure_slow_view(source_config, base, view, fn):
+    """PostgreSQL 慢视图：基表 + 慢函数 + 视图（夹具 schema 里随夹具清理）。"""
+    from psycopg2 import sql
+
+    schema = source_config["username"]
+    _query(sql.SQL("DROP VIEW IF EXISTS {}.{}").format(
+        sql.Identifier(schema), sql.Identifier(view)))
+    _query(sql.SQL("DROP FUNCTION IF EXISTS {}.{}(BIGINT)").format(
+        sql.Identifier(schema), sql.Identifier(fn)))
+    _pg_ensure_table(
+        source_config, base,
+        "CREATE TABLE {qualified} (id BIGINT PRIMARY KEY, val INTEGER)",
+        "INSERT INTO {qualified} SELECT g, g FROM generate_series(1, 12001) s(g)")
+    _query(sql.SQL(
+        "CREATE FUNCTION {}.{}(v BIGINT) RETURNS BIGINT LANGUAGE plpgsql VOLATILE AS"
+        " $$ BEGIN IF v > 10001 THEN PERFORM pg_sleep(0.006); END IF;"
+        " RETURN v; END $$").format(sql.Identifier(schema), sql.Identifier(fn)))
+    _query(sql.SQL("CREATE VIEW {}.{} AS SELECT id, val, {}.{}(id) AS mark FROM {}.{}").format(
+        sql.Identifier(schema), sql.Identifier(view),
+        sql.Identifier(schema), sql.Identifier(fn),
+        sql.Identifier(schema), sql.Identifier(base)))
+    _query(sql.SQL("GRANT SELECT ON {}.{} TO {}").format(
+        sql.Identifier(schema), sql.Identifier(view), sql.Identifier(schema)))
+
+
+def _mysql_create_slow_view(base, view):
+    """MySQL 慢视图（基表行 id > 10001 时每行 SLEEP 6 毫秒）。"""
+    import pymysql
+
+    _mysql_ensure_table(
+        base,
+        f"CREATE TABLE {base} (id BIGINT PRIMARY KEY, val INTEGER)",
+        f"INSERT INTO {base} (id, val) WITH RECURSIVE seq AS"
+        " (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 12001)"
+        " SELECT g, g FROM seq",
+        BIG_ROWS)
+    conn = pymysql.connect(host="127.0.0.1", port=3306, user="root", password="",
+                           database="aid_relational_test")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP VIEW IF EXISTS `{view}`")
+            cur.execute(f"CREATE VIEW `{view}` AS SELECT id, val,"
+                        f" IF(id > 10001, SLEEP(0.006), 0) AS mark FROM `{base}`")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _mysql_drop_objects(*names):
+    """用例结束删掉本用例在共享库建的视图与基表（失败路径也执行）。"""
+    import pymysql
+
+    conn = pymysql.connect(host="127.0.0.1", port=3306, user="root", password="",
+                           database="aid_relational_test")
+    try:
+        with conn.cursor() as cur:
+            for name in names:
+                cur.execute(f"DROP VIEW IF EXISTS `{name}`")
+                cur.execute(f"DROP TABLE IF EXISTS `{name}`")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+def test_pg_slow_fetch_returns_sample_at_deadline(source_config, monkeypatch):
+    """慢视图取数阶段被期限取消：返回取样（原因 timeout），不抛异常；读取期间
+    事务隔离级别仍是 repeatable read（构造时读原值不改变隔离级别）；加载结束
+    后池里的连接 statement_timeout 仍为 0。
+
+    数据库端期限必须确实生效（第二轮回修后的回归防护）：读取语句发出前
+    db_deadline 未停用、事务内 statement_timeout 非 0；语句是被数据库取消的
+    而不是跑完后由客户端检查发现的——_consume_chunks 返回时累计行数等于
+    第一块的 10,000 行，第二块从未返回（停用时会等满 12,001 行）。"""
+    _pg_ensure_slow_view(source_config, "r2slow_base", "r2slow_v", "r2slow_fn")
+    monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+    engine = _pinned_engine(source_config)
+    pooled = _KeepPoolEngine(engine)
+    monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+    connector = DatabaseConnector()
+
+    observed = {}
+    original_apply = db_connector._DbReadDeadline.apply
+
+    def apply_then_look(self, remaining_seconds):
+        original_apply(self, remaining_seconds)
+        if "before" not in observed:
+            # 流式连接上经 SQLAlchemy 执行会被包成服务端游标语句，用驱动游标看
+            cursor = self._conn.connection.driver_connection.cursor()
+            try:
+                cursor.execute("SHOW transaction_isolation")
+                isolation = cursor.fetchone()[0]
+                cursor.execute("SHOW statement_timeout")
+                observed["before"] = {"disabled": self._disabled,
+                                      "isolation": isolation,
+                                      "statement_timeout": cursor.fetchone()[0]}
+            finally:
+                cursor.close()
+
+    monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+
+    original_consume = DatabaseConnector._consume_chunks
+
+    def consume_and_record(self, conn, stmt, params, names, ncols, max_rows,
+                           deadline, gate, db_deadline, frames, fetched_in,
+                           pk_index=None):
+        got, fetched_out, cursor_value, reason = original_consume(
+            self, conn, stmt, params, names, ncols, max_rows, deadline, gate,
+            db_deadline, frames, fetched_in, pk_index=pk_index)
+        observed["consume"] = (got, fetched_out, cursor_value, reason)
+        return got, fetched_out, cursor_value, reason
+
+    monkeypatch.setattr(DatabaseConnector, "_consume_chunks", consume_and_record)
+
+    try:
+        result = connector.load_table(source_config, "r2slow_v")
+        assert observed["before"]["disabled"] is False
+        assert observed["before"]["isolation"] == "repeatable read"
+        assert observed["before"]["statement_timeout"] != "0"
+        assert observed["consume"][1] == 10_000
+        assert result.truncated is True
+        assert result.fallback_reason == "timeout"
+        assert result.path == "single"
+        assert len(result.frame) == 10_000
+        # 归还连接池的读取连接没有 statement_timeout 残留（SET LOCAL 随事务结束失效）
+        with engine.connect() as conn:
+            assert str(conn.execute(text("SHOW statement_timeout")).scalar()) == "0"
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("source_config", ["mysql"], indirect=True)
+def test_mysql_slow_fetch_returns_sample_at_deadline(source_config, monkeypatch):
+    """慢视图取数阶段被期限取消：返回取样（原因 timeout），不抛异常；结束后
+    池里的连接没有会话期限变量残留。
+
+    数据库端期限必须确实生效（第二轮回修后的回归防护）：读取语句发出前
+    db_deadline 未停用、会话 max_execution_time 大于 0；语句是被数据库取消的
+    而不是跑完后由客户端检查发现的——_consume_chunks 返回时累计行数等于
+    第一块的 10,000 行，第二块从未返回（停用时会等满 12,001 行）。"""
+    config = dict(source_config, username="root")  # 视图结构反射需要 SHOW VIEW
+    monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+    engine = _pinned_engine(config)
+    pooled = _KeepPoolEngine(engine)
+    monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+    connector = DatabaseConnector()
+
+    observed = {}
+    original_apply = db_connector._DbReadDeadline.apply
+
+    def apply_then_look(self, remaining_seconds):
+        original_apply(self, remaining_seconds)
+        if "before" not in observed:
+            observed["before"] = {
+                "disabled": self._disabled,
+                "max_execution_time": int(self._conn.execute(text(
+                    "SELECT @@session.max_execution_time")).fetchone()[0]),
+            }
+
+    monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+
+    original_consume = DatabaseConnector._consume_chunks
+
+    def consume_and_record(self, conn, stmt, params, names, ncols, max_rows,
+                           deadline, gate, db_deadline, frames, fetched_in,
+                           pk_index=None):
+        got, fetched_out, cursor_value, reason = original_consume(
+            self, conn, stmt, params, names, ncols, max_rows, deadline, gate,
+            db_deadline, frames, fetched_in, pk_index=pk_index)
+        observed["consume"] = (got, fetched_out, cursor_value, reason)
+        return got, fetched_out, cursor_value, reason
+
+    monkeypatch.setattr(DatabaseConnector, "_consume_chunks", consume_and_record)
+
+    try:
+        try:
+            _mysql_create_slow_view("r2slow_base", "r2slow_v")
+            result = connector.load_table(config, "r2slow_v")
+            assert observed["before"]["disabled"] is False
+            assert observed["before"]["max_execution_time"] > 0
+            assert observed["consume"][1] == 10_000
+            assert result.truncated is True
+            assert result.fallback_reason == "timeout"
+            assert result.path == "single"
+            assert len(result.frame) == 10_000
+            # 归还连接池的读取连接没有会话变量残留（用完已还原成会话默认值）
+            with engine.connect() as conn:
+                row = conn.execute(text(
+                    "SELECT @@session.max_execution_time, @@session.lock_wait_timeout")).one()
+            assert (int(row[0]), int(row[1])) == (0, 31536000), tuple(row)
+        finally:
+            _mysql_drop_objects("r2slow_v", "r2slow_base")
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+def test_pg_role_short_statement_timeout_still_enforced(source_config, monkeypatch):
+    """角色配置 statement_timeout = 300ms：读取期间实际生效 300ms（不放宽为剩余
+    期限），慢取数被客户时限在读取期限之前取消并抛出 57014，不是放宽后成功。"""
+    from psycopg2 import sql
+    from sqlalchemy.exc import OperationalError
+
+    schema = source_config["username"]
+    engine = None
+    try:
+        _pg_ensure_slow_view(source_config, "r2short_base", "r2short_v", "r2short_fn")
+        # 角色设置只影响之后新建的会话：引擎在此之后创建
+        _query(sql.SQL("ALTER ROLE {} SET statement_timeout = '300ms'").format(
+            sql.Identifier(schema)))
+        monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+        engine = _pinned_engine(source_config)
+        pooled = _KeepPoolEngine(engine)
+        monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+        connector = DatabaseConnector()
+
+        observed = {}
+        original_apply = db_connector._DbReadDeadline.apply
+
+        def apply_then_look(self, remaining_seconds):
+            original_apply(self, remaining_seconds)
+            if "statement_timeout" not in observed:
+                # 流式连接上经 SQLAlchemy 执行会被包成服务端游标语句，用驱动游标看
+                cursor = self._conn.connection.driver_connection.cursor()
+                try:
+                    cursor.execute("SHOW statement_timeout")
+                    observed["statement_timeout"] = cursor.fetchone()[0]
+                finally:
+                    cursor.close()
+                observed["disabled"] = self._disabled
+                observed["pg_original_ms"] = self._pg_original_ms
+
+        monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+        with pytest.raises(OperationalError) as excinfo:
+            connector.load_table(source_config, "r2short_v")
+    finally:
+        _query(sql.SQL("ALTER ROLE {} RESET statement_timeout").format(
+            sql.Identifier(schema)))
+        if engine is not None:
+            engine.dispose()
+    assert observed["statement_timeout"] == "300ms"
+    # 「生效值不超过客户值」依赖我们的设置路径：数据库端期限未停用，
+    # 且构造时从 pg_settings 读到的就是客户的 300ms 原值
+    assert observed["disabled"] is False
+    assert observed["pg_original_ms"] == 300
+    assert excinfo.value.orig.pgcode == "57014"
+
+
+@pytest.mark.parametrize("source_config", ["mysql"], indirect=True)
+def test_mysql_session_short_timeouts_still_enforced(source_config, monkeypatch):
+    """会话配置 max_execution_time=300 / lock_wait_timeout=1（引擎 connect 事件
+    模拟客户配置）：读取期间实际生效即客户的值，慢取数被客户时限在读取期限之前
+    取消并抛出 3024；加载结束后从同一引擎取连接，两个值仍是客户的原值且还是
+    读取用的那条连接（还原成原值，不是作废后新连接的默认值）。"""
+    from sqlalchemy.exc import OperationalError
+
+    config = dict(source_config, username="root")  # 视图结构反射需要 SHOW VIEW
+    engine = None
+    try:
+        _mysql_create_slow_view("r2short_base", "r2short_v")
+        monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+        engine = _pinned_engine(config)
+
+        @event.listens_for(engine, "connect")
+        def _apply_customer_session(dbapi_conn, _record):
+            cur = dbapi_conn.cursor()
+            cur.execute("SET SESSION max_execution_time = 300, lock_wait_timeout = 1")
+            cur.close()
+
+        pooled = _KeepPoolEngine(engine)
+        monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+        connector = DatabaseConnector()
+
+        observed = {}
+        read_dbapi = {}
+        original_apply = db_connector._DbReadDeadline.apply
+
+        def apply_then_look(self, remaining_seconds):
+            original_apply(self, remaining_seconds)
+            if "session" not in observed:
+                observed["session"] = self._conn.execute(text(
+                    "SELECT @@session.max_execution_time, @@session.lock_wait_timeout"
+                )).fetchone()
+                read_dbapi["conn"] = self._conn.connection.dbapi_connection
+                observed["disabled"] = self._disabled
+                observed["original"] = self._original
+
+        monkeypatch.setattr(db_connector._DbReadDeadline, "apply", apply_then_look)
+        with pytest.raises(OperationalError) as excinfo:
+            connector.load_table(config, "r2short_v")
+        assert (int(observed["session"][0]), int(observed["session"][1])) == (300, 1)
+        # 「生效值不超过客户值」依赖我们的设置路径：数据库端期限未停用，
+        # 且构造时读到的原值就是客户配置 (300, 1)
+        assert observed["disabled"] is False
+        assert observed["original"] == (300, 1)
+        assert excinfo.value.orig.args[0] == 3024
+        # 还原成的是客户的原值：同一引擎取出的连接仍是读取用的那条，两个值 300 / 1
+        with engine.connect() as conn:
+            row = conn.execute(text(
+                "SELECT @@session.max_execution_time, @@session.lock_wait_timeout")).one()
+            assert (int(row[0]), int(row[1])) == (300, 1), tuple(row)
+            assert conn.connection.dbapi_connection is read_dbapi["conn"]
+    finally:
+        _mysql_drop_objects("r2short_v", "r2short_base")
+        if engine is not None:
+            engine.dispose()
