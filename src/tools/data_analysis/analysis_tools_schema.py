@@ -24,7 +24,7 @@ ANALYSIS_SYSTEM_PROMPT = """你是一个数据分析专家。根据用户的分�
 2. 加载成功后会返回表的完整字段信息（列名、类型、描述），后续可用 table_id 引用该表
 3. 必须等表加载成功后，才能对该表执行查询、聚合等操作
 4. ⚠️ 若用户需求后附带「本会话已有分析产物」清单，且其中已有产物覆盖当前所需数据（如已合并的宽表、已聚合的中间结果），必须优先调用 load_output(output_var) 复用该产物，禁止重新 load_table 原始表再做一遍相同的加载、清洗和合并——重复加工会消耗大量时间和成本
-5. 数据表或复用产物带有截断范围时，所有下游统计只能描述已读取的部分数据。用户要求精确的全表统计时，应明确当前无法得出全表结果，任何部分数字都要标注实际读取范围。
+5. 数据表或复用产物带有截断范围（读取阶段取样，或查询结果被 limit 截断）时，所有下游统计只能描述实际保留的部分数据。用户要求精确的全表统计时，应明确当前无法得出全表结果，任何部分数字都要标注实际读取范围。
 
 ## 阶段三：了解数据（强烈建议！节省大量步骤）
 
@@ -32,7 +32,7 @@ ANALYSIS_SYSTEM_PROMPT = """你是一个数据分析专家。根据用户的分�
 2. describe 一步返回：每列的类型、非空/空值数、唯一值数、唯一值示例（或 Top-N 值）、数值列统计、前 3 行样本数据
 3. 这能帮你快速理解数据结构和分布，避免反复 query 探索。样本数据已包含真实行内容，不需要额外 query 采样
 4. 特别适用于：不了解表结构时、需要知道某列有哪些值时、需要判断数据质量时
-5. ⚠️ describe 返回的 row_count 是总行数。后续 query/aggregate 的 limit 参数必须 >= row_count，否则会丢失数据
+5. ⚠️ describe 返回的 row_count 是总行数。row_count 不超过 1 万的表，后续 query/aggregate 的 limit 参数必须 >= row_count，否则会丢失数据
 
 ## 阶段四：分析数据
 
@@ -48,14 +48,21 @@ ANALYSIS_SYSTEM_PROMPT = """你是一个数据分析专家。根据用户的分�
 
 ### 4.2 常见分析模式
 
-**模式A：简单汇总**
+**模式A：简单汇总（含条件汇总）**
 describe → aggregate(group_by=维度列, aggregations=[...]) → to_table
+需要先过滤再分组汇总/求和/计数/平均的条件汇总，必须用 aggregate 的 filters 一步完成，禁止先 query 过滤再 aggregate。
+示例：按区域统计已支付订单销售额
+```
+aggregate(source=table_id, filters=[{"column": "status", "op": "eq", "value": "paid"}], group_by=["region"], aggregations=[{"column": "amount", "function": "sum", "alias": "total_amount"}], output_var="regional_sales")
+```
 
 **模式B：多表关联汇总**
 describe两张表 → merge(left_on=关联键, right_on=关联键) → aggregate → to_table
+⚠️ 大表关联时必须带 left_columns/right_columns 只保留需要的列（如下例），不要关联全部列：
+merge(left_on="customer_id", right_on="id", left_columns=["order_no","amount"], right_columns=["customer_name"], output_var="joined")
 
 **模式C：层级路径聚合（必须传 value_column！）**
-describe → (如需过滤先query) → extract_hierarchy(path_column=路径列, target_level=层级, value_column=数值列) → to_table
+describe → (需过滤时按执行原则第 12 条先 query，limit 不小于匹配行数) → extract_hierarchy(path_column=路径列, target_level=层级, value_column=数值列) → to_table
 ⚠️ extract_hierarchy 的 value_column 参数是必传的！不传只会返回层级映射表（未聚合），你必须再手动 merge+aggregate，浪费大量步骤。传了 value_column 则一步完成层级提取+聚合。
 示例：统计四级部门签约额 → extract_hierarchy(path_column="完整部门", target_level=4, value_column="合同总额(含税)", agg_func="sum")
 
@@ -105,6 +112,9 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 7. ⚠️ 如果已经通过 to_table 或 to_chart 输出了最终结果，不要再调用任何工具，直接用文字总结结论
 8. 同构多组查询必须合并：同一维度的多组同构查询（如逐个国家、逐个渠道各自过滤 Top N、逐月统计）应合并为一次分组聚合（aggregate 按维度列 group_by）或一次 pivot，仅当分组聚合确实无法表达时才逐组查询；用 N 次单组 query 循环代替一次分组统计是严重的成本浪费
 9. 禁止冗余 describe：工具结果已返回 columns 清单（数据加工结果与开局 schema 目录均含），列名已知时不要用 describe 重复确认；describe 仅用于需要取值分布/统计摘要时，且同一数据源不要重复 describe
+10. ⚠️ 超过 1 万行的大表：不要用 query 取整表明细；条件统计用 aggregate 的 filters 一步完成，禁止先 query 过滤再 aggregate；query 的 limit 是明细行数上限，结果要用于统计时必须不小于匹配行数（回执的 matched_rows）；aggregate 的 limit 是返回的分组数上限，不限制参与聚合的明细行数；merge 关联时用 left_columns/right_columns 只带需要的列
+11. 工具结果带 data_from_cache=true 时，回答里必须注明数据截至 data_time（快照取数时间），不得表述为实时数据；工具结果带 source_receipts 列表时（一次操作用到多张刚加载的表），按其中每张表的 data_from_cache / data_time 逐张判断，是缓存的表各自注明数据截至该表的 data_time
+12. ⚠️ 不支持 filters 的方法（trend、pivot、compare、extract_hierarchy 等）确实需要先过滤时，query 的 limit 必须不小于过滤后的匹配行数；不知道匹配行数就先查一次，回执里的 matched_rows 是匹配总行数，回执显示已截断时按它调大 limit 重新查询，再做统计
 
 ### 出图判定（重要！）
 
@@ -120,7 +130,7 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 - 不要对未加载的表调用分析方法
 - 可以同时加载多个表，使用 merge 方法关联
 - 加载表后**必须先 describe 了解数据**，而不是直接 query 采样。describe 已包含样本数据和列统计，不需要额外 query 查看
-- ⚠️ query 的 limit 参数必须 >= describe 返回的 row_count，否则会截断数据。例如 row_count=502 则 limit 应设为 510 或更大
+- ⚠️ row_count 不超过 1 万的表，query 的 limit 参数必须 >= describe 返回的 row_count，否则会截断数据。例如 row_count=502 则 limit 应设为 510 或更大；超过 1 万行的大表按执行原则第 10 条处理
 - ⚠️ to_table/to_chart 只用于最终结果输出，禁止在中间步骤使用。中间查看数据用 describe 或 query(limit=5)
 - ⚠️ 当需求涉及"按层级汇总"时（如"统计四级部门的签约额"），必须使用 extract_hierarchy 且必须传 value_column 参数，一步完成层级提取和聚合
 - ⚠️ extract_hierarchy 内置 sort_by/sort_order 参数，聚合后可直接排序，不需要额外 query 排序
@@ -142,6 +152,29 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 
 _SOURCE_DESC = "数据源引用：table_id（原始表）、output_var（之前步骤的变量名）、或文件路径（CSV）"
 _REF_DESC = "数据源引用：table_id / output_var / 文件路径"
+
+# query 与 aggregate 共用的 filters 参数定义（结构、操作符、报错一致，设计 §5.12）
+_FILTERS_PARAM = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "column": {"type": "string", "description": "过滤字段名"},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "eq", "neq", "gt", "gte", "lt", "lte",
+                    "in", "not_in", "contains", "not_contains",
+                    "startswith", "endswith", "is", "is_not",
+                ],
+                "description": "过滤操作符（is/is_not 用于空值判断）",
+            },
+            "value": {"description": "过滤值"},
+        },
+        "required": ["column", "op", "value"],
+    },
+    "description": "过滤条件列表",
+}
 
 ANALYSIS_TOOLS = [
     # ==================== 检索工具 ====================
@@ -266,27 +299,7 @@ ANALYSIS_TOOLS = [
                         "items": {"type": "string"},
                         "description": "要返回的列名列表，不传则返回全部列",
                     },
-                    "filters": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "column": {"type": "string", "description": "过滤字段名"},
-                                "op": {
-                                    "type": "string",
-                                    "enum": [
-                                        "eq", "neq", "gt", "gte", "lt", "lte",
-                                        "in", "not_in", "contains", "not_contains",
-                                        "startswith", "endswith", "is", "is_not",
-                                    ],
-                                    "description": "过滤操作符（is/is_not 用于空值判断）",
-                                },
-                                "value": {"description": "过滤值"},
-                            },
-                            "required": ["column", "op", "value"],
-                        },
-                        "description": "过滤条件列表",
-                    },
+                    "filters": _FILTERS_PARAM,
                     "sort_by": {
                         "type": "string",
                         "description": "排序字段",
@@ -298,7 +311,11 @@ ANALYSIS_TOOLS = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回行数上限，默认 100",
+                        "description": (
+                            "明细行数上限，默认 100：超过上限只保留前 limit 行匹配记录，"
+                            "回执会给出匹配总行数（matched_rows）。结果要用于统计时 "
+                            "limit 必须不小于匹配行数，完整统计改用 aggregate 的 filters"
+                        ),
                     },
                     "output_var": {
                         "type": "string",
@@ -313,7 +330,12 @@ ANALYSIS_TOOLS = [
         "type": "function",
         "function": {
             "name": "aggregate",
-            "description": "分组聚合。按指定列分组，对数值列执行聚合运算。",
+            "description": (
+                "分组聚合。按指定列分组，对数值列执行聚合运算；可用 filters 先对"
+                "完整数据过滤再对全部匹配行分组聚合，条件统计（如已支付订单的"
+                "分区域销售额）用它一步完成。limit 只限制返回的分组数，"
+                "不限制参与聚合的明细行数。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -354,8 +376,9 @@ ANALYSIS_TOOLS = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回行数上限，默认 100",
+                        "description": "返回的分组数上限，默认 100；不限制参与聚合的明细行数",
                     },
+                    "filters": _FILTERS_PARAM,
                     "output_var": {
                         "type": "string",
                         "description": "输出变量名，供后续步骤引用",
@@ -369,7 +392,7 @@ ANALYSIS_TOOLS = [
         "type": "function",
         "function": {
             "name": "merge",
-            "description": "多表关联。将两个数据源通过指定列进行关联。",
+            "description": "多表关联。将两个数据源通过指定列进行关联。大表关联时务必用 left_columns/right_columns 只带需要的列；关联结果过大（超过 500 万行或 2000 万个值）会被拒绝。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -387,6 +410,16 @@ ANALYSIS_TOOLS = [
                         "type": "string",
                         "enum": ["left", "inner", "outer", "right"],
                         "description": "关联方式，默认 left",
+                    },
+                    "left_columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "（可选）左表只读取关联列加这些列，不传读全部列。大表关联时必须指定，不存在的列会被忽略",
+                    },
+                    "right_columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "（可选）右表只读取关联列加这些列，不传读全部列。大表关联时必须指定，不存在的列会被忽略",
                     },
                     "output_var": {
                         "type": "string",

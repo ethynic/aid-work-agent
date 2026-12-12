@@ -188,11 +188,33 @@ SET SESSION cte_max_recursion_depth = 12000;
 INSERT INTO limit_over WITH RECURSIVE seq AS
  (SELECT 1 AS n UNION ALL SELECT n+1 FROM seq WHERE n < 10001) SELECT n FROM seq;
 INSERT INTO limit_exact SELECT n FROM limit_over WHERE n <= 10000;
+-- Phase 3 大表取数样例：单列主键有间隔、多列、NULL 集中在头 1.2 万行
+CREATE TABLE pk_big (
+  id BIGINT PRIMARY KEY, int_col INT, bigint_col BIGINT, float_col DOUBLE,
+  decimal_col DECIMAL(12,2), char_col CHAR(8), varchar_col VARCHAR(64),
+  date_col DATE, ts_col DATETIME, tstz_col TIMESTAMP NULL,
+  bool_col TINYINT(1), binary_col BLOB, json_col JSON);
+SET SESSION cte_max_recursion_depth = 30000;
+INSERT INTO pk_big WITH RECURSIVE seq AS
+ (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 25001)
+ SELECT g*3, IF(g<=12000,NULL,g), g*1000000, g/7, ROUND(g/3, 2),
+        LEFT(CONCAT('c', g), 8), CONCAT('名称-', g),
+        DATE_ADD('2024-01-01', INTERVAL g DAY),
+        TIMESTAMPADD(MINUTE, g, '2024-01-01 00:00:00'),
+        TIMESTAMPADD(MINUTE, g, '2024-01-01 00:00:00'),
+        g % 2, UNHEX(MD5(g)), JSON_OBJECT('n', g)
+ FROM seq;
+CREATE TABLE pk_varchar (id VARCHAR(32) PRIMARY KEY, val INT);
+INSERT INTO pk_varchar WITH RECURSIVE seq AS
+ (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 12001)
+ SELECT CONCAT('k', g), g FROM seq;
 SQL
 docker compose -f docker-compose.test-db.yml run --rm -T -e AID_TEST_RELATIONAL_MYSQL=1 \
   sql tests/integration/test_data_analysis_relational.py -p no:cacheprovider -q
 docker stop aid-relational-mysql-validation
 ```
+
+独立验证文件 `tests/integration/test_data_analysis_large_table_indep.py` 运行时自行创建并在结束时删除 `sales_big`、`comp_pk`。
 
 ### 只跑自测
 

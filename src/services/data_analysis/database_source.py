@@ -19,14 +19,18 @@ DATABASE_CONNECTOR_ID_SQL = """
 
 
 def get_connector_config(connector_id: str, tenant_id: str) -> dict | None:
-    """只读取来源租户名下的连接器，供管理 API 和分析运行时复用。"""
+    """只读取来源租户名下的连接器，供管理 API 和分析运行时复用。
+
+    name（连接器显示名称）供分析运行时在库表连接失败时拼多数据源提示文案，
+    管理路径不读该列，各自按需取用。
+    """
     from src.db.database import get_db_connection
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT db_type, host, port, database_name, username, password_encrypted
+            SELECT name, db_type, host, port, database_name, username, password_encrypted
             FROM data_connectors WHERE id = %s AND tenant_id = %s
             """,
             (connector_id, tenant_id),
