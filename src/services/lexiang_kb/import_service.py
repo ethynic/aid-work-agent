@@ -18,6 +18,7 @@
 import asyncio
 import os
 import uuid
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -192,15 +193,12 @@ async def execute_item(item: Dict[str, Any], credentials: Any = None) -> None:
     user_id = item.get("user_id") or ""
     title = item.get("title") or entry_id
     entry_type = item.get("entry_type") or ""
-    # 调度器行（claim_due RETURNING）同时含两键：entry_updated_at=乐享侧节点更新时间，
-    # updated_at=本表行时间戳——必须优先取 entry_updated_at，否则无变化跳过恒失效
-    entry_updated_at = item.get("entry_updated_at") or item.get("updated_at")
 
     if credentials is None:
         try:
             credentials = get_credentials(tenant_id)
         except CredentialsNotBoundError as e:
-            LxkbImportItemDB.mark_failed(item_id, f"凭据不可用：{e}")
+            await asyncio.to_thread(LxkbImportItemDB.mark_failed, item, f"凭据不可用：{e}")
             return
 
     try:
@@ -227,6 +225,7 @@ async def execute_item(item: Dict[str, Any], credentials: Any = None) -> None:
         ensure_lexiang_category(tenant_id)
 
         result = await knowledge_service.upload_document(
+            on_persist=partial(LxkbImportItemDB.mark_succeeded, item),
             file_path=file_path,
             file_filename=upload_name,
             user_id=user_id or None,
@@ -237,56 +236,24 @@ async def execute_item(item: Dict[str, Any], credentials: Any = None) -> None:
             raise LexiangError(-1, f"知识库入库失败：{result.get('error') or '未知错误'}")
         document_id = int(result["document_id"])
 
-        # 覆盖更新：先建新（上面已成功）再删旧；删旧失败则回滚新文档（避免新旧两份
-        # 并存成孤儿），item 标记失败可重试
-        mapped = LxkbImportedDocDB.get(tenant_id, entry_id)
-        if mapped and mapped.get("document_id"):
-            old_deleted = False
-            try:
-                del_result = await knowledge_service.delete_document(
-                    int(mapped["document_id"]), tenant_id
-                )
-                old_deleted = bool(del_result.get("success"))
-                if not old_deleted:
-                    logger.warning(
-                        f"乐享覆盖更新：旧文档删除未成功 doc_id={mapped['document_id']}: "
-                        f"{del_result.get('error')}"
-                    )
-            except Exception as e:
-                logger.opt(exception=True).warning(
-                    f"乐享覆盖更新：旧文档删除异常 doc_id={mapped['document_id']}: {e}"
-                )
-            if not old_deleted:
-                try:
-                    await knowledge_service.delete_document(document_id, tenant_id)
-                except Exception:
-                    logger.opt(exception=True).error(
-                        f"乐享覆盖回滚失败：新文档删除异常 doc_id={document_id}"
-                        "（与旧文档并存，需人工清理）"
-                    )
-                raise LexiangError(-1, "覆盖更新失败：旧文档删除未成功，已回滚新导入并保留旧版")
-        LxkbImportedDocDB.upsert(tenant_id, entry_id, document_id, title, entry_updated_at)
-
-        LxkbImportItemDB.mark_succeeded(item_id, document_id)
         logger.info(f"乐享知识库导入成功 item_id={item_id} title={title} document_id={document_id}")
 
     except LexiangRateLimitError as e:
         retry_count = int(item.get("retry_count") or 0)
         if retry_count + 1 <= MAX_RETRIES:
             delay = _retry_backoff(retry_count)
-            LxkbImportItemDB.mark_failed(item_id, f"频控限制，将自动重试：{e.message}", retry_delay_seconds=delay)
+            await asyncio.to_thread(LxkbImportItemDB.mark_failed, item, f"频控限制，将自动重试：{e.message}", retry_delay_seconds=delay)
             logger.warning(f"乐享导入频控退避 item_id={item_id} retry={retry_count + 1} delay={delay}s")
         else:
-            LxkbImportItemDB.mark_failed(item_id, f"频控限制，重试 {MAX_RETRIES} 次后放弃：{e.message}")
+            await asyncio.to_thread(LxkbImportItemDB.mark_failed, item, f"频控限制，重试 {MAX_RETRIES} 次后放弃：{e.message}")
             logger.warning(f"乐享导入频控放弃 item_id={item_id}")
     except LexiangError as e:
-        LxkbImportItemDB.mark_failed(item_id, f"导入失败：{e.message}")
+        await asyncio.to_thread(LxkbImportItemDB.mark_failed, item, f"导入失败：{e.message}")
         logger.warning(f"乐享导入失败 item_id={item_id} title={title}: {e}")
     except Exception as e:
         logger.opt(exception=True).error(f"乐享导入失败 item_id={item_id} title={title}: {e}")
-        LxkbImportItemDB.mark_failed(item_id, f"导入失败：{e}")
-    finally:
-        LxkbImportBatchDB.refresh_progress(item["batch_id"])
+        await asyncio.to_thread(LxkbImportItemDB.mark_failed, item, f"导入失败：{e}")
+
 
 
 def _write_text(path: str, text: str) -> None:

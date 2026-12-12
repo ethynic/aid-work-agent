@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| 统一 Agent Run 基础设施取舍 | [七项建议与验证](research/agent-run-infrastructure-20261212.md) | 三类知识库导入恢复、受信技能数据库冷启动及其余五项建议的复用边界。 |
 | 企微自动聊天响应时间分布 | [本机分段实测](research/wecom-auto-chat-latency-20261208.md) | 监控回执等待、CLI 发送、模型历史与下一轮释放。 |
 | 企微群聊原生成员提及 | [实验记录](research/wecom-desktop-mentions-20261207.md) | 候选选人、收件对照、剪贴板富格式回粘及生成草稿。 |
 | 企微当前会话只读识别可行性 | [调研](research/wecom-current-session-detection-research.md) | 已在企微 5.0.13.8035 验证有限场景，代码已归档，待另行验证和启用。 |

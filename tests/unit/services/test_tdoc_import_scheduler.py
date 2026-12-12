@@ -57,7 +57,8 @@ def patched_db(monkeypatch):
                         type("B", (), {"claim_queued": staticmethod(fake_claim_queued),
                                        "get": staticmethod(fake_get_batch_user)}))
     monkeypatch.setattr(sched_mod, "TdocImportItemDB",
-                        type("I", (), {"claim_due": staticmethod(fake_claim_due)}))
+                        type("I", (), {"claim_due": staticmethod(fake_claim_due),
+                                       "renew": staticmethod(lambda item: True)}))
     return calls
 
 
@@ -125,6 +126,49 @@ class TestLifecycle:
 
 @pytest.mark.unit
 class TestScanRound:
+    @pytest.mark.asyncio
+    async def test_waiting_for_local_slot_also_renews_lease(self, patched_db, monkeypatch):
+        """首项长时间占用唯一槽位，已领但未开始的第二项不能因排队而失去执行权。"""
+        monkeypatch.setattr("src.db.knowledge_import.HEARTBEAT_SECONDS", 0.01)
+        monkeypatch.setattr(sched_mod, "ITEM_CONCURRENCY", 1)
+        patched_db["due_items"] = [_make_item(1), _make_item(2)]
+        waiting_renewed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        started = []
+
+        def renew(item):
+            if item["id"] == 2:
+                loop.call_soon_threadsafe(waiting_renewed.set)
+            return True
+
+        async def execute(item):
+            started.append(item["id"])
+            if item["id"] == 1:
+                await asyncio.wait_for(waiting_renewed.wait(), timeout=3)
+
+        monkeypatch.setattr(sched_mod.TdocImportItemDB, "renew", staticmethod(renew), raising=False)
+        await TdocImportScheduler(redis=FakeRedis(), execute_item=execute)._scan_round()
+        assert waiting_renewed.is_set() and started == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_preflight_db_error_skips_only_affected_item(self, patched_db, monkeypatch):
+        """无法核实执行权时不发起外部请求，释放槽位给同轮其他项。"""
+        monkeypatch.setattr(sched_mod, "ITEM_CONCURRENCY", 1)
+        patched_db["due_items"] = [_make_item(1), _make_item(2)]
+        started = []
+
+        def renew(item):
+            if item["id"] == 1:
+                raise RuntimeError("database temporarily unavailable")
+            return True
+
+        async def execute(item):
+            started.append(item["id"])
+
+        monkeypatch.setattr(sched_mod.TdocImportItemDB, "renew", staticmethod(renew))
+        await TdocImportScheduler(redis=FakeRedis(), execute_item=execute)._scan_round()
+        assert started == [2]
+
     @pytest.mark.asyncio
     async def test_claims_and_executes_with_user_id_injected(self, patched_db, monkeypatch):
         executed = []

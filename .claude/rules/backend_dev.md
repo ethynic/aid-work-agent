@@ -126,6 +126,14 @@ before = set(sys.modules.keys()); from src.xxx import yyy
 print([m for m in set(sys.modules) - before if m.startswith('src.')])
 ```
 
+## 技能查库与知识库导入复用
+
+先读[公共组件接入指南](../../docs/guides/development/skill-db-and-knowledge-import.md)。同类问题优先在共享入口修复并补回归，避免在新业务中复制调度器或连接池初始化逻辑。
+
+- 受信 Python 技能首次查库前调用 `src.core.skill_database.ensure_db_pool()`。通过服务间接查库时由服务入口统一处理，保留 `tenant_api_doc` 等已有的错误语义。不要让纯文件命令在启动时依赖数据库。
+- 文件上传复用 `_enqueue_upload_task`。按来源覆盖文档的批量导入参考乐享，复用 `ImportBatches`、`ImportItems`、`TdocImportScheduler` 及 `upload_document(on_persist=...)`。不要把成功写回和计费拆出入库事务。
+- 其他持久化后台任务先对照 `src/db/knowledge_import.py` 中的 `ImportLease` 和 `keep_import_lease`。按业务核实重试是否安全，保留 AgentRunner 和外部动作各自的恢复规则。
+
 ## 全局运行时变更的下游消费方盘点（2026-11-26 教训）
 
 改**全局运行时基础设施**（子进程生命周期、DB 池初始化时机、环境注入、bootstrap/sitecustomize、连接池参数）时，必须盘点所有下游消费方并附进 PR 描述——动机不涉及的模块最易漏。
@@ -138,7 +146,7 @@ grep -rln "get_db_connection\|get_pooled_connection\|tenant_api_doc\|SubagentDef
   src/skills/*/scripts/*.py subagents/*/scripts/*.py
 ```
 
-- 脚本直接 `get_db_connection` → 脚本内惰性 init 兜底（参照 `sms_cli.py`）；经服务层间接读 → 服务层入口兜底（参照 `tenant_api_doc._ensure_db_pool`），不指望脚本作者知道服务层有 DB 读
+- 按上节区分脚本直接查库和经服务间接查库，核对首次访问前已按需建池，尤其检查余额预检、缓存未命中和新进程调用。
 - 新增/修改降级路径 → 降级结果必须与合法业务态可区分（如 `reason: db_unavailable` vs `no_doc`），禁止共用文案静默吞掉
 
 ## Gunicorn 多 Worker 内存隔离

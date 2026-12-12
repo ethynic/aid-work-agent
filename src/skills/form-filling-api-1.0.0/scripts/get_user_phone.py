@@ -59,20 +59,6 @@ def _load_user_models():
     return UserDB
 
 
-def _ensure_db_pool() -> None:
-    """子进程中 PostgreSQL 连接池未继承父进程，需自动初始化
-
-    skill_execute 启动的全新 Python 进程不会继承父进程已初始化的
-    _pg_connection_pool，直接调 verify_sms_code / UserDB 会抛
-    "PostgreSQL 连接池未初始化"。与 sms_cli.py、order_tool.py 等采用
-    相同的懒初始化兜底模式（2026-11-26 技能脚本 DB 访问盘点教训）。
-    """
-    from src.db.database import get_postgres_pool, init_postgres_pool
-
-    if get_postgres_pool() is None:
-        init_postgres_pool()
-
-
 def query_bound_phone():
     """无参模式：返回当前用户已绑定的手机号"""
     user_id = _get_user_id()
@@ -83,11 +69,12 @@ def query_bound_phone():
         return
 
     try:
-        _ensure_db_pool()
+        from src.core.skill_database import ensure_db_pool
+        ensure_db_pool()
         UserDB = _load_user_models()
         user = UserDB.get_by_id(user_id)
-    except Exception as e:
-        _emit({"success": False, "error": f"查询用户信息失败: {e}", "bound": False})
+    except Exception:
+        _emit({"success": False, "error": "查询用户信息失败，请稍后重试", "bound": False})
         return
 
     phone = (user or {}).get("phone") if isinstance(user, dict) else None
@@ -125,12 +112,13 @@ def verify_and_bind():
         return
 
     try:
-        _ensure_db_pool()
+        from src.core.skill_database import ensure_db_pool
+        ensure_db_pool()
         from src.db.models import verify_sms_code
         ok = verify_sms_code(mobile, code)
-    except Exception as e:
+    except Exception:
         _emit({"success": False, "reason": "error",
-               "error": f"验证码校验异常: {e}"})
+               "error": "验证码校验异常，请稍后重试"})
         return
 
     if not ok:
@@ -141,9 +129,9 @@ def verify_and_bind():
     try:
         UserDB = _load_user_models()
         updated = UserDB.update_info(user_id, phone=mobile)
-    except Exception as e:
+    except Exception:
         _emit({"success": False, "reason": "error",
-               "error": f"手机号绑定失败: {e}"})
+               "error": "手机号绑定失败，请稍后重试"})
         return
 
     if not updated:

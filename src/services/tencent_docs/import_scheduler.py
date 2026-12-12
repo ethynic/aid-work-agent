@@ -5,11 +5,9 @@
 - 驱动循环 10s：领 queued 批次置 running -> 领到期 item（跨批次）并发执行
   （Semaphore 2）。同批次 item 的腾讯文档调用经 import_service.throttle_tdoc_call
   全局节流（0.5s 间隔）。
-- 批次收敛：每个 item 执行完 refresh_progress 滚动汇总，items 全终态时批次
+- 批次收敛：每个 item 提交时同事务滚动汇总，items 全终态时批次
   置 succeeded/partial/failed。
-- DB 队列是唯一事实来源：执行中进程崩溃，item 停留 running 会被下一轮…
-  不会自动回收（running 卡死场景低频，重试入口允许手动重置 failed；
-  running 卡死批次可通过重新创建批次兜底，Phase 1 不做 stale 回收）。
+- DB 队列是唯一事实来源：执行中进程崩溃后，下一轮可接管租约过期的 running 项。
 """
 
 from __future__ import annotations
@@ -20,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 
+from src.db.knowledge_import import keep_import_lease
 from src.db.tdoc_import import TdocImportBatchDB, TdocImportItemDB
 
 DRIVER_LOCK_PREFIX = "tdoc_import_scheduler_lock"
@@ -181,7 +180,17 @@ class TdocImportScheduler:
         semaphore = asyncio.Semaphore(ITEM_CONCURRENCY)
 
         async def _run_one(it: Dict[str, Any]) -> None:
-            async with semaphore:
+            # 同轮领取后即续租，排队等本地并发槽的项也不能被其他驱动接管。
+            async with keep_import_lease(self._item_db, it), semaphore:
+                # 等槽期间可能失联并被接管。开始消耗外部配额前再确认本轮执行权。
+                try:
+                    if not await asyncio.to_thread(self._item_db.renew, it):
+                        return
+                except Exception:
+                    logger.opt(exception=True).warning(
+                        f"{self._log_name}执行前续租异常，跳过本轮 item_id={it['id']}"
+                    )
+                    return
                 # item 执行内部消化全部异常并滚动汇总批次进度
                 await self._execute_item(it)
 

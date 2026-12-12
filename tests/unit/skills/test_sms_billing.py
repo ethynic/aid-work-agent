@@ -161,11 +161,16 @@ class TestSendBilling:
         sender.is_available.return_value = True
         blocked = {"success": False, "error": "积分余额不足",
                    "reason": "insufficient_credit"}
+        def check_after_pool_ready(tenant_id):
+            ensure.assert_called_once()
+            return blocked
+
         with patch.dict(mod.os.environ, {"AID_TENANT_ID": "tenant_001"},
                         clear=False), \
              patch.object(mod.sms_manager, "get_sender", return_value=sender), \
              patch.object(mod, "_check_rate_limit", return_value=None), \
-             patch.object(mod, "_check_credit_balance", return_value=blocked), \
+             patch.object(mod, "_ensure_db_pool") as ensure, \
+             patch.object(mod, "_check_credit_balance", side_effect=check_after_pool_ready), \
              patch.object(mod, "send_sms_code") as send_mock, \
              patch("src.db.models.ChatRecordDB") as chat_record_mock:
             result = mod.send_sms(mobile="13800138000")

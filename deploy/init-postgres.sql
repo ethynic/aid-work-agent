@@ -532,6 +532,7 @@ CREATE TABLE IF NOT EXISTS documents (
     height INTEGER,
     mime_type TEXT,
     raw_text TEXT,
+    upload_content_hash TEXT,
     metadata TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -552,6 +553,9 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS external_id TEXT;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'active';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS upload_content_hash TEXT;
+CREATE INDEX IF NOT EXISTS idx_documents_upload_hash ON documents(tenant_id, upload_content_hash)
+    WHERE upload_content_hash IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_tenant ON documents(tenant_id);
@@ -630,6 +634,8 @@ CREATE TABLE IF NOT EXISTS tdoc_credentials (
 -- 知识库异步上传任务队列（诺度 2026-12-11 事故 P1：上传秒回入队，后台逐个处理）
 CREATE TABLE IF NOT EXISTS knowledge_ingest_tasks (
     id SERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
     task_uuid TEXT UNIQUE NOT NULL,
     tenant_id TEXT NOT NULL,
     user_id TEXT,
@@ -670,6 +676,8 @@ CREATE INDEX IF NOT EXISTS idx_tdoc_batches_tenant ON tdoc_import_batches(tenant
 -- 腾讯文档导入批次项表（每篇文档一行）
 CREATE TABLE IF NOT EXISTS tdoc_import_items (
     id BIGSERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
     batch_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
     tdoc_file_id TEXT NOT NULL,
@@ -729,6 +737,8 @@ CREATE INDEX IF NOT EXISTS idx_lxkb_batches_tenant ON lxkb_import_batches(tenant
 -- 乐享知识库导入批次项表（每个知识节点一行）
 CREATE TABLE IF NOT EXISTS lxkb_import_items (
     id BIGSERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
     batch_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
     lxkb_entry_id TEXT NOT NULL,
