@@ -397,9 +397,9 @@ class AnalysisAgent:
         self._var_sources: Dict[str, Optional[set]] = {}
         self._variable_data_scopes: Dict[str, Dict[str, Dict]] = {}
         self._used_data_scopes: Dict[str, Dict] = {}
-        # 本次分发中隐式触发的延迟加载回执（§5.5/§5.9）：_execute_tool 分发前置空、
-        # 分发成功后并入本次工具结果，失败即丢弃不残留
-        self._pending_load_receipts: List[Dict] = []
+        # 待交付的延迟加载回执，按表登记（§5.5/§5.9/§5.13 P2-3）：表 ID → 回执。
+        # 首次操作失败的结果不并入回执，回执留在字典里，该表下次成功使用时补发一次
+        self._undelivered_load_receipts: Dict[str, Dict] = {}
 
         self._total_usage: Dict[str, int] = {
             "prompt_tokens": 0,
@@ -638,19 +638,20 @@ class AnalysisAgent:
         成功执行后输出 [AnalysisAgent][TOOL] 打点（改进1验证依赖）：重放日志据此
         统计内层工具调用次数，对比改进前后的 load_table / search 探索轮数。
         """
-        # 隐式延迟加载回执只属于本次分发：分发前置空，失败结果不带、也不残留到下一次
-        self._pending_load_receipts.clear()
         result = await self._dispatch_tool(method_name, params, iteration)
         # 数据范围在分发后取（§5.5）：延迟表在本次分发中才物理加载，分发前取到空；
         # 分发后的集合包含分发前的（加载只会新增范围）
-        scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
+        refs = self._extract_source_refs(method_name, params)
+        scopes = self._data_scopes_for_refs(refs)
         if result.get("success", False):
             for scope in result.get("data_scopes", []):
                 scopes[scope["table_id"]] = scope
             if scopes:
                 self._used_data_scopes.update(scopes)
                 result["data_scopes"] = list(scopes.values())
-            self._merge_load_receipts(result)
+            # 分发成功才并入本次引用到的表的回执并移除（§5.13 P2-3）；失败时
+            # 不并入不移除，回执留在字典里等该表下次成功使用时补发
+            self._merge_load_receipts(result, refs)
             logger.info(f"[AnalysisAgent][TOOL] {method_name}")
             # describe memo 缓存失效（追加改进 A）：任何非 describe 工具成功执行都可能
             # 改变可描述的数据面（data_method 改写/新增产物、load_table/load_output 换源），
@@ -659,17 +660,24 @@ class AnalysisAgent:
                 self._describe_cache.clear()
         return result
 
-    def _merge_load_receipts(self, result: Dict[str, Any]) -> None:
-        """把本次分发中隐式触发的延迟加载回执并入工具结果（设计 §5.9）。
+    def _merge_load_receipts(self, result: Dict[str, Any], refs: List[str]) -> None:
+        """把本次调用引用到的表的待交付加载回执并入工具结果（设计 §5.9/§5.13）。
 
         只并信息键（data_time / data_from_cache / data_note / large_table_note /
-        column_quality_note），已有键不覆盖；取样说明按本次加载的所有带
+        column_quality_note），已有键不覆盖；取样说明按本次交付的所有带
         data_scope 的表合并成一句。success/table_id 等结构键不并入。
+        只处理 refs 里引用到的表：交付后从字典移除不重复送达；其他表的回执
+        留在字典里等它们各自被成功使用时补发。循环里直接弹出：同一调用重复
+        引用同一张表（自关联/同表拼接）时第二遍取到 None 跳过，回执只并入
+        一次，取样说明的表名不重复。
         """
-        if not self._pending_load_receipts:
+        if not self._undelivered_load_receipts:
             return
         scope_notes: List[Dict] = []
-        for receipt in self._pending_load_receipts:
+        for ref in refs:
+            receipt = self._undelivered_load_receipts.pop(ref, None)
+            if receipt is None:
+                continue
             for key in ("data_time", "data_from_cache", "data_note",
                         "large_table_note", "column_quality_note"):
                 if key in receipt and key not in result:
@@ -677,7 +685,6 @@ class AnalysisAgent:
             scope_notes.extend(receipt.get("data_scopes") or [])
         if scope_notes:
             result["data_scope_note"] = self._describe_data_scopes(scope_notes)
-        self._pending_load_receipts.clear()
 
     async def _dispatch_tool(self, method_name: str, params: Dict, iteration: int) -> Dict[str, Any]:
         """按方法名分发执行（_execute_tool 主体，成功打点在其上层统一收口）。
@@ -783,8 +790,9 @@ class AnalysisAgent:
         """
         for ref in self._extract_source_refs(method_name, params):
             if ref in self._lazy_table_ids:
-                # 回执暂存待 _execute_tool 分发后并入本次工具结果（§5.9）
-                self._pending_load_receipts.append(await self._materialize_lazy_table(ref))
+                # 回执按表登记，待本次分发成功后并入工具结果（§5.9/§5.13 P2-3）；
+                # 分发失败时不并入，该表下次成功使用时补发
+                self._undelivered_load_receipts[ref] = await self._materialize_lazy_table(ref)
 
     async def _materialize_lazy_table(self, table_id: str) -> Dict[str, Any]:
         """物理加载开局仅登记元数据的延迟库表，返回与开局预加载一致的精简确认。
@@ -1332,6 +1340,17 @@ class AnalysisAgent:
             if description:
                 info += f"说明: {description}\n"
             info += f"行数: {row_count}, 列数: {col_count}\n"
+            # 已物理加载的库表带上取数时间与缓存来源（设计 §5.13 P2-1）：显式指定
+            # 表路径开局前已全部加载、模型收不到加载回执，经 _apply_load_receipt 与
+            # 三处加载确认同口径取值；不传 row_count，避免清单带出 large_table_note。
+            # Excel/CSV 来源与尚未加载的延迟表没有取数时间，不出这一行
+            receipt: Dict[str, Any] = {}
+            self._apply_load_receipt(receipt, str(table_id))
+            if receipt.get("data_time"):
+                time_line = f"数据取数时间: {receipt['data_time']}"
+                if receipt.get("data_from_cache"):
+                    time_line += "（数据取自缓存快照，回答中请注明数据截至该时间）"
+                info += time_line + "\n"
             scope = self._table_data_scope(str(table_id))
             if scope:
                 info += self._describe_data_scopes([scope]) + "\n"
@@ -1674,6 +1693,11 @@ class AnalysisAgent:
                     scope = self._table_data_scope(table_id)
                     if scope:
                         result["data_scopes"] = [scope]
+                    # 首次使用失败后模型改显式 load_table（§5.13 P2-3）：把尚未交付
+                    # 的回执并进这次确认（补可读取样说明与清洗说明，已有键不覆盖）
+                    # 并标记已交付，之后的数据方法不再重复补发；无待交付回执时
+                    # （开局预加载的表走这里）为空操作
+                    self._merge_load_receipts(result, [table_id])
                     return result
             return {"success": True, "table_id": table_id, "message": "表已加载"}
 

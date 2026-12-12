@@ -2111,10 +2111,18 @@ class TestLazyDirectUseScopeAndReceipts:
 
     @pytest.mark.asyncio
     async def test_failed_tool_result_has_no_receipt_and_no_residue(self, mock_llm):
-        """加载成功但数据方法失败：失败结果不带回执，下一个成功结果也无残留"""
-        agent, calls = self._make_agent(
-            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"},
-            loader_kwargs={"cache": True})
+        """P2-3（§5.13）：失败结果不带回执；只引用其他表的成功结果不带这张表的
+        回执（B 的结果只带 B 自己的）；这张表下次成功使用时补发；再成功使用不重复。"""
+        agent = _lazy_agent(mock_llm)  # 默认 db_a/db_b 延迟 + tbl_sales 已加载
+        calls = []
+        sampled = _sampled_loader(agent.analyzer, calls, cache=True)
+        large = _sampled_loader(agent.analyzer, calls, truncated=False, row_count=12_000)
+
+        async def mixed_load(meta):
+            tid = str(meta.get("table_id", meta.get("doc_id", "")))
+            return await large(meta) if tid == "db_b" else await sampled(meta)
+
+        agent.analyzer.load_table = AsyncMock(side_effect=mixed_load)
         mock_llm.chat_with_tools.side_effect = [
             _make_llm_response(tool_calls=[
                 _make_tool_call("aggregate", {"source": "db_a", "group_by": ["不存在"],
@@ -2123,24 +2131,42 @@ class TestLazyDirectUseScopeAndReceipts:
                                               "output_var": "agg_bad"}),
             ]),
             _make_llm_response(tool_calls=[
-                _make_tool_call("query", {"source": "db_a", "limit": 5, "output_var": "q1"}),
+                _make_tool_call("query", {"source": "db_b", "limit": 5, "output_var": "q1"}),
             ]),
-            _make_llm_response(content="完成。"),
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg_ok"}),
+            ]),
+            _make_llm_response(tool_calls=[
+                _make_tool_call("query", {"source": "db_a", "limit": 5, "output_var": "q2"}),
+            ]),
         ]
         await agent.run("各区域销售额")
         tool_results = _model_tool_results(mock_llm)
         # 失败结果：加载已发生（calls 里有）但回执与范围都不带
-        assert calls == ["db_a"]
+        assert calls == ["db_a", "db_b"]
         assert tool_results[0]["success"] is False
         for key in ("data_time", "data_from_cache", "data_note",
                     "large_table_note", "column_quality_note", "data_scope_note",
                     "data_scopes"):
             assert key not in tool_results[0]
-        # 下一个成功结果：无上一把的残留回执
+        # 只引用 db_b 的成功结果：带 db_b 自己的全量大表回执，不带 db_a 的缓存回执
         assert tool_results[1]["success"] is True
+        assert "不要用 query 取整表明细" in tool_results[1]["large_table_note"]
+        assert "data_from_cache" not in tool_results[1]
+        assert "data_note" not in tool_results[1]
+        # db_a 下次成功使用时补发自己的缓存回执
+        assert tool_results[2]["success"] is True
+        assert tool_results[2]["data_time"] == EXPECTED_DATA_TIME
+        assert tool_results[2]["data_from_cache"] is True
+        assert tool_results[2]["data_note"].startswith("数据取自缓存快照")
+        # 再成功使用不重复
+        assert tool_results[3]["success"] is True
         for key in ("data_time", "data_from_cache", "data_note",
                     "large_table_note", "column_quality_note"):
-            assert key not in tool_results[1]
+            assert key not in tool_results[3]
 
     @pytest.mark.asyncio
     async def test_receipt_merge_does_not_overwrite_existing_keys(self, mock_llm):
@@ -2149,9 +2175,9 @@ class TestLazyDirectUseScopeAndReceipts:
                             lazy_table_ids={"db_a"})
 
         async def fake_dispatch(method_name, params, iteration):
-            # 模拟分发中触发延迟加载 + 工具结果自带同名键的组合
-            agent._pending_load_receipts.append(
-                {"data_time": "回执时间", "data_note": "回执说明"})
+            # 模拟分发中触发延迟加载 + 工具结果自带同名键的组合（按表登记）
+            agent._undelivered_load_receipts["tbl_sales"] = {
+                "data_time": "回执时间", "data_note": "回执说明"}
             return {"success": True, "data_time": "结果自带时间"}
 
         with patch.object(agent, "_dispatch_tool", new=fake_dispatch):

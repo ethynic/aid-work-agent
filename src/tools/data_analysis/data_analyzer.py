@@ -532,6 +532,8 @@ class DataAnalyzer:
         CSV 只读表头；引用不存在返回 None。
 
         供错误文案的「可用列」与列投影交集计算使用，不读取数据体。
+        CSV 表头用标准解析器取第一条完整记录（设计 §5.13 P2-2）：表头单元格
+        含换行时字段被引号包住，readline 只读到第一条物理行会取到半截列名。
         """
         path = self._variables.get(source_ref) or self._tables.get(source_ref)
         if path is None:
@@ -539,10 +541,10 @@ class DataAnalyzer:
         if path.endswith(".parquet"):
             import pyarrow.parquet as pq
             return list(pq.read_schema(path).names)
-        with open(path, "r", encoding="utf-8-sig") as f:
-            header = f.readline()
         import csv as _csv
-        return next(_csv.reader([header]))
+        # utf-8-sig 与 _write_state 写入侧对称：剥离 BOM，否则首列名残留
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            return next(_csv.reader(f), [])
 
     def _clip_columns(self, source_ref: str,
                       columns: Optional[List[str]]) -> Optional[List[str]]:
