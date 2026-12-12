@@ -325,6 +325,11 @@ def start_batch(items, *, wait_ms=0, priority_candidates=None, probes=()):
         repository.lock_operation_admission(cursor, tenant_id)
         if not repository.lock_active_device(cursor, tenant_id, device_id):
             return set()
+        # Capacity is shared by every chunk and single read on this device.
+        # A full device needs neither task locks nor more admission attempts.
+        active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in items])
+        if active['busy'] >= MONITOR_MAX_IN_FLIGHT:
+            return None
         operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
         if operation is None or not batch_enabled((tenant_id, user_id, device_id, account), operation):
             return set()
@@ -351,8 +356,9 @@ def start_batch(items, *, wait_ms=0, priority_candidates=None, probes=()):
                 del arguments['monitor_batch']['priority_candidates']
         if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
             return {item['target_id'] for item in items}
-        active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
-        if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT or (wait_ms and active['waiting']):
+        if rejected and active['same_session']:
+            active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
+        if active['same_session'] or (wait_ms and active['waiting']):
             return rejected
         # Spend only spare slots and bytes. Never create another invocation for a probe.
         extras = [item for item in locked if item['target_id'] not in normal and item['session'] in preparing]

@@ -547,6 +547,8 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                                                    probes=probes if chunk[-1] is candidates[-1] else ())
             except repository.DeviceOperationUnresolved:
                 break
+            if rejected is None:  # No monitor slot left on this device.
+                break
             for item in chunk:
                 if item['target_id'] in rejected:
                     outcome = await _process_target(item, device, parallel=True)

@@ -301,10 +301,28 @@ async def test_300_sessions_only_recheck_purpose_for_returned_batch_targets(sche
     monkeypatch.setattr(proxy_monitor, '_read_purpose', counted)
     before = proxy_monitor._load_work_items(group)
     elapsed = []
-    for _ in range(3):
-        start = perf_counter()
-        assert await proxy_monitor.run_tick(group) is False
-        elapsed.append(round((perf_counter() - start) * 1000, 1))
+    sql = 0
+    execute = RealDictCursor.execute
+
+    def count_sql(cursor, query, *args, **kwargs):
+        nonlocal sql
+        sql += 1
+        return execute(cursor, query, *args, **kwargs)
+
+    with monkeypatch.context() as spy:
+        attempts = Mock(wraps=proxy_batch_read.start_batch)
+        locks = Mock(wraps=proxy_batch_read._lock_positions)
+        spy.setattr(proxy_batch_read, 'start_batch', attempts)
+        spy.setattr(proxy_batch_read, '_lock_positions', locks)
+        spy.setattr(RealDictCursor, 'execute', count_sql)
+        for _ in range(3):
+            start = perf_counter()
+            assert await proxy_monitor.run_tick(group) is False
+            elapsed.append(round((perf_counter() - start) * 1000, 1))
+    print(f'P44 waiting_ms={elapsed} sql={sql} attempts={attempts.call_count} position_locks={locks.call_count}')
+    # All slots are occupied. Do not lock another 100 chats or retry every chunk.
+    assert attempts.call_count <= len(elapsed)
+    locks.assert_not_called()
     assert proxy_monitor._load_work_items(group) == before
     waiting_checks = len(checks)
     checks.clear()
@@ -332,6 +350,36 @@ async def test_300_sessions_only_recheck_purpose_for_returned_batch_targets(sche
     assert waiting_checks == 0
     assert partial_checks == 1
     assert sorted(checks) == sorted(row['session'] for row in batches)
+
+
+@pytest.mark.asyncio
+async def test_full_monitor_rechecks_capacity_and_conflicts_on_the_next_admission(
+        scheduled, monkeypatch, tmp_path):
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    _start(group, {_locator(i): _baseline() for i in range(6)})
+    items = proxy_monitor._load_work_items(group)
+    assert proxy_batch_read.start_batch(items[:1]) == set()
+    running = await _claim_parallel_monitor(auth)
+    for item in items[1:4]:
+        assert proxy_batch_read.start_batch([item]) == set()
+    # Another worker has claimed the first chat since this candidate snapshot.
+    chunk = [items[0], items[4]]
+    assert proxy_batch_read.start_batch(chunk) is None
+    queued = proxy_monitor._load_work_items(group)[3]['monitor_invocation_id']
+    _execute("UPDATE local_tool_invocations SET deadline_at=clock_timestamp() "
+             "WHERE tenant_id=%s AND id=%s AND state='queued'", (group[0], queued))
+    # An expired queued call no longer occupies a slot. The rejected chat's
+    # conflict must not block the other admitted chat.
+    assert proxy_batch_read.start_batch(chunk) == {items[0]['target_id']}
+    assert proxy_monitor._load_work_items(group)[4]['monitor_invocation_id']
+    assert proxy_batch_read.start_batch(items[5:]) is None
+    await _result(auth, running, success=True, effect='none', data={
+        'self_user_id': group[2], 'source_generation': _baseline()['generation'],
+        'monitor_batch': {'version': 1, 'targets': [{'index': 0, 'status': 'ok'}]}})
+    # The device slot is free even before the next monitor tick consumes the result.
+    assert proxy_batch_read.start_batch(items[5:]) == set()
+    assert proxy_monitor._load_work_items(group)[5]['monitor_invocation_id']
 
 
 @pytest.mark.asyncio
