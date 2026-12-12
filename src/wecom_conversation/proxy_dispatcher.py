@@ -154,17 +154,26 @@ async def run_tick(group_key=None, *, lane='both', wake_delivery=None, wake_moni
         await _recover_orphan_runner(batch)
     if group_key is None and not pending and not prepare_orphans:
         return
-    pending_groups = {(batch['tenant_id'], str(batch['device_id']), batch['wecom_account_id'])
-                      for batch in pending}
-    running_counts, slot_limits = await asyncio.to_thread(_load_reply_slots, group_key, pending_groups)
     prepared_groups = proxy_prepared.pilot_groups()
-    prepared = [batch for batch in pending if _wants_prepare(batch, _group(batch) in prepared_groups)]
+    prepared_lane = group_key in prepared_groups or any(
+        batch.get('reply_mode') == proxy_prepared.PREPARE for batch in batches)
+    prepared, legacy = [], []
+    for batch in pending:
+        if _wants_prepare(batch, _group(batch) in prepared_groups):
+            if lane != 'device':
+                prepared.append(batch)
+        elif lane != 'prepare':
+            legacy.append(batch)
+    pending_groups = {_group(batch) for batch in prepared + legacy}
+    # Prepared device turns check physical occupancy separately. Load runner
+    # slots only for a dispatch candidate or a legacy device occupancy check.
+    running_counts, slot_limits = {}, {}
+    if pending_groups or (group_key is not None and lane != 'prepare' and not prepared_lane):
+        running_counts, slot_limits = await asyncio.to_thread(_load_reply_slots, group_key, pending_groups)
     priority_write = False
     if group_key is not None and lane != 'prepare':
         from . import proxy_opening, scheduled_dispatch
 
-        prepared_lane = group_key in prepared_groups or any(
-            batch.get('reply_mode') == proxy_prepared.PREPARE for batch in batches)
         lock = group_lock(group_key)
         if not lock.acquire(blocking=False):
             request_dispatch_turn(group_key)
@@ -194,12 +203,12 @@ async def run_tick(group_key=None, *, lane='both', wake_delivery=None, wake_moni
                     await _deliver_ready(group_key)
                 finally:
                     lock.release()
-    if recovered_terminal:
+    if recovered_terminal and pending_groups:
         running_counts, slot_limits = await asyncio.to_thread(_load_reply_slots, group_key, pending_groups)
-    if lane != 'device':
+    if prepared:
         await _dispatch_pending(prepared, runner_states, running_counts, slot_limits, prepare_only=lane == 'prepare')
-    if lane != 'prepare' and not priority_write:
-        await _dispatch_pending([batch for batch in pending if batch not in prepared], runner_states, running_counts, slot_limits)
+    if legacy and not priority_write:
+        await _dispatch_pending(legacy, runner_states, running_counts, slot_limits)
 
 
 def _group(batch):

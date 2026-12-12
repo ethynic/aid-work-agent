@@ -5,14 +5,14 @@ import json
 from datetime import datetime, timedelta
 from threading import Event
 from time import monotonic
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from apscheduler.schedulers.background import BackgroundScheduler
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
-from psycopg2.extras import Json
+from psycopg2.extras import Json, RealDictCursor
 
 from src.config.settings import WecomProxyPilotGroup, settings
 from src.core.cache_utils import invalidate_user_cache
@@ -402,6 +402,80 @@ async def test_settlement_during_monitor_receipt_refills_from_the_committed_curs
     # Different file tokens require a follow-up sweep as soon as the ready chat is read.
     sweep = await _claim_parallel_monitor(auth)
     assert {t['session'] for t in sweep['arguments']['monitor_batch']['targets']} == {hot, idle, late}
+
+
+@pytest.mark.asyncio
+async def test_ready_replies_skip_unused_preparation_slots_and_empty_scheduled_queue(prepared, monkeypatch):
+    from src.wecom_conversation import scheduled_dispatch
+
+    group, auth = prepared
+    batches = _batches(group, [1, 2, 3])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    for batch in batches[:2]:
+        _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    _terminal(group, batches[2], [_reply()])
+
+    slots = Mock(wraps=proxy_dispatcher._load_reply_slots)
+    head = Mock(wraps=scheduled_dispatch._head)
+    monkeypatch.setattr(proxy_dispatcher, '_load_reply_slots', slots)
+    monkeypatch.setattr(scheduled_dispatch, '_head', head)
+    execute = RealDictCursor.execute
+    queries = 0
+
+    def counted(cursor, sql, *args, **kwargs):
+        nonlocal queries
+        queries += 1
+        return execute(cursor, sql, *args, **kwargs)
+
+    elapsed = []
+    for batch in batches:
+        with monkeypatch.context() as spy:
+            spy.setattr(RealDictCursor, 'execute', counted)
+            start = monotonic()
+            await proxy_dispatcher.run_tick(group, lane='prepare')
+            await proxy_dispatcher.run_tick(group, lane='device')
+            elapsed.append(round((monotonic() - start) * 1000, 1))
+        call = await _claim_device(auth)
+        assert call['arguments']['session'] == batch['session']
+        await _started(auth, call)
+        await _result(auth, call, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert all(_batch_row(group[0], b['id'])['status'] == 'succeeded' for b in batches)
+    print(f'P46 dispatch_ms={elapsed} sql={queries} slots={slots.call_count} scheduled_heads={head.call_count}')
+    slots.assert_not_called()
+    head.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_due_send_after_empty_scheduled_check_precedes_a_plan_from_disabled_pilot(prepared, monkeypatch):
+    group, auth = prepared
+    batch, = _batches(group, [81])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    due = _locator(82, account=group[2])
+    deliver = proxy_dispatcher._deliver_ready
+
+    async def race(key):
+        # The schedule is committed after the queue looked empty, before
+        # admission of a plan retained across a pilot change.
+        _plan(key, [due])
+        await deliver(key)
+
+    with monkeypatch.context() as spy:
+        spy.setattr(proxy_dispatcher, '_deliver_ready', race)
+        await proxy_dispatcher.run_tick(group, lane='device')
+    assert await _claim_device(auth) is None
+    for session in (due, batch['session']):
+        await proxy_dispatcher.run_tick(group, lane='device')
+        call = await _claim_device(auth)
+        assert call['arguments']['session'] == session
+        await _started(auth, call)
+        await _result(auth, call, **_success(session))
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
 
 
 @pytest.mark.asyncio

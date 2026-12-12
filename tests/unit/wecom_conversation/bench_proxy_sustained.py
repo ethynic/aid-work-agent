@@ -365,3 +365,21 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
               'early', len(early.keys() & ids),
               'write_wait', _stats(started[i] - ready[i] for i in ids),
               'confirmation', _stats(confirmed[i] - arrivals[i] for i in ids))
+
+    # Each combined write shares one pair of timestamps. Count it once for
+    # device utilization, but retain all its inbound messages for latency.
+    intervals = sorted({(started[i], confirmed[i]) for i in arrivals})
+    assert len(intervals) == len(writes)
+    gaps = [right[0] - left[1] for left, right in zip(intervals, intervals[1:])]
+    tails = [released[b['id']] - max(confirmed[i] for reply in b['reply_plan']['replies']
+                                     for i in reply['inbound_msg_ids']) for b in batches]
+    assert min(gaps) >= 0 and min(tails) >= 0
+    mode = 'combined' if combine else 'separate'
+    print('P46', scope, mode, 'write_gap', _stats(gaps), 'gap_total', round(sum(gaps), 3),
+          'last_receipt_to_commit', _stats(tails))
+    stages = (arrivals, observed, acquired, ready, started, confirmed)
+    for label, ids in [('total', arrivals.keys()), ('hot', hot), ('cold', arrivals.keys() - hot)]:
+        assert all(a[i] <= b[i] for a, b in zip(stages, stages[1:]) for i in ids)
+        means = [round(sum(b[i] - a[i] for i in ids) / len(ids), 4) for a, b in zip(stages, stages[1:])]
+        print('P46', scope, mode, label, len(ids), 'mean_discovery_prepare_wait_model_write_wait_receipt', means,
+              'confirmation_p95', _stats(confirmed[i] - arrivals[i] for i in ids)[3])
