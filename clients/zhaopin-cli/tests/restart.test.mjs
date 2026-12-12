@@ -8,6 +8,7 @@ import { resolve, dirname } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { dpapiUnprotect } from '@aid/local-tool-host-core/legacy/dpapi'
+import { decodeProviderResult } from '@aid/local-tool-host-core/legacy/providerResult'
 
 function scene(t) {
   const dist = resolve('dist')
@@ -34,6 +35,35 @@ function scene(t) {
 const first = ['resume-batch','--candidate-refs','A,B,A,C,D','--limit','2']
 const resume = cursor => ['resume-batch','--cursor',cursor,'--limit','1']
 const message = ['send-to','--chat-ref','H','--expected-last','M','--message','private-message','--commit']
+
+for (const partial of [false,true]) {
+  test('Runtime 解码保留' + (partial ? '批读部分结果与续读游标' : '真实状态入口的浏览器断连错误和重试标识'), async t => {
+    const entry = partial ? ['tests/fixture.mjs',scene(t).home] : ['dist/cli/index.js']
+    const client = new Client({name:'runtime-decode',version:'1.0'})
+    t.after(() => client.close())
+    await client.connect(new StdioClientTransport({
+      command:process.execPath, args:[...entry,'mcp','--stdio'], env:{...process.env,ZHAOPIN_CDP_PORT:'1'},
+    }))
+    const reply = await client.callTool(partial
+      ? {name:'zhaopin_resume_batch',arguments:{candidate_refs:['A','B','C'],limit:2}}
+      : {name:'zhaopin_status',arguments:{}})
+    const decoded = decodeProviderResult(reply)
+    const report = decoded.result
+    assert.equal(report.code,partial ? 'PARTIAL_RESULT' : 'CHROME_UNAVAILABLE')
+    assert.equal(decoded.diagnostic,undefined)
+    assert.equal(report.success,false)
+    assert.equal(report.effect,'none')
+    assert.equal(report.retryable,!partial)
+    assert.deepEqual(report,reply.structuredContent)
+    assert.deepEqual(decodeProviderResult({content:reply.content}).result,report)
+    if (partial) {
+      assert.equal(report.data.items[0].summary,'private-summary')
+      assert.equal(report.data.items[1].status,'skipped')
+      assert.equal(report.data.remaining,1)
+      assert.ok(report.data.next_cursor)
+    }
+  })
+}
 
 test('独立进程按有序清单续读，旧游标、换身份和损坏一律零多读', async t => {
   const {run,calls,files} = scene(t)

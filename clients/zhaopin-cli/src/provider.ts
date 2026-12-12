@@ -53,8 +53,9 @@ export async function serve(ctx?: Bindings) {
   const tools = manifest(ctx).tools
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+    // 业务失败也是有效回执。Runtime 会优先按 MCP isError 丢弃业务数据。
     const respond = (value: ReturnType<typeof result>) => ({
-      isError: !value.success, structuredContent: value, content: [{ type: 'text' as const, text: JSON.stringify(value) }],
+      structuredContent: value, content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     })
     if (!tools.some(t => t.name === params.name) || (params.name === status.name && Object.keys(params.arguments ?? {}).length)) {
       return respond(result('INVALID_ARGUMENT', '工具或参数不受支持'))

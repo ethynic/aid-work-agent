@@ -36,6 +36,7 @@
 2. 普通游标、预览和断点按创建时刻保留 24 小时。参考 Host Core [已完成日志回收](../../../clients/shared/local-tool-host-core/src/legacy/completionProof.ts)，本地已确认、已明确拒绝的回执按首次确定结果计 7 天，重复查询不续期。这里的起点为智联查证结果，宿主的 ACK 及补传另由 Runtime 管理。未决记录没有自动失效时间。清理按资源互斥，限制每轮成本，不删除未知、损坏或在用的记录，不因清理故障阻塞无关任务。到期只影响本机历史查证，新的外发仍须核对实际页面基线、已联系状态和授权。
 3. `doctor --json` 提供宿主读取的 `runtime_readiness`，遵守 5 秒探测上限，未连接 Chrome 仍能验包和安装。插件只声明只读状态工具，不把页面可见误报为业务已登录。真实账号走查后逐项开放能力并增发新版。
 4. 沿用[打包手册](../../guides/deployment/runtime-boss-release-guide.md)，单独选择 Zhaopin，核对固定 Node、原生输入、签名清单和迁移后运行。配套验收 Runtime 使用独立版本，离线验证实际商店安装、清单派生和旧插件兼容。无在线发布、部署或改动本机日常安装。
+5. 按[第一方 MCP 规范](../../system/first-party-cli-mcp-provider-standard.md)，可识别的业务失败保留完整的结构化结果及等价文本，使用 `success=false`。Host 会优先处理 MCP 的 `isError=true`，不能给业务失败附加这一标记，否则部分数据和续读游标会丢失。验收须经宿主实际解码。
 
 ## 1. 先交付什么
 

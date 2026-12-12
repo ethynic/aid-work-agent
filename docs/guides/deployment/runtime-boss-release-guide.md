@@ -84,7 +84,7 @@ powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 
 ## 7. 验包与证据
 
 - 每个插件独立签名并验证清单和搬迁后的 version/doctor。BOSS 和智联另验证原生输入模块加载，企微核对便携 Python。
-- 智联只走离线打包，验收签名限定 `ai.aidwork.zhaopin-recruiting`。验包时将 `-TargetRuntimeResources` 指向含该公钥的配套验收 Runtime 的 `resources`。旧版缺少公钥会拒绝智联插件，勿修改已安装的信任文件。0.1.0 仅提供只读状态，未启动调试 Chrome 时允许已安装但诊断未就绪。
+- 智联只走离线打包，验收签名限定 `ai.aidwork.zhaopin-recruiting`。验包时将 `-TargetRuntimeResources` 指向含该公钥的配套验收 Runtime 的 `resources`。旧版缺少公钥会拒绝智联插件，勿修改已安装的信任文件。验收使用 0.1.1，当前仅提供只读状态。未启动调试 Chrome 时允许已安装但诊断未就绪，须验证 Host 调用能保留 `CHROME_UNAVAILABLE` 和 `effect=none`。
 - 插件可用 `-TargetRuntimeResources` 对目标 Runtime 验包。企微省略该参数时会尝试本机标准安装目录中的 Runtime。没有目标时记录 `not_run_no_target`。
 - `build-info.json` 记录源码、版本和验证范围，组件报告保存详细结果。脚本验证独立 ZIP 内容和 SHA-256 后才交付。
 - 安装、配对、真实业务调用和后台部署使用各自的验收记录。

@@ -113,7 +113,11 @@ Phase 2 首次交付只支持同一进程内的同一轮清单恢复。后续先
 | WSL2 Ubuntu 22.04 的 `docker compose -f docker-compose.dev-tools.yml`，运行 `tests/unit/test_config.py tests/unit/local_tools/test_runtime_plugin_tools.py tests/unit/local_tools/test_plugin_operations.py -p no:cacheprovider -q --disable-warnings` | 默认镜像缺 rfc8785，收集失败。临时覆盖 python 镜像为本机已有的 `aid-agent-api:plugin-tools-native-test`，目标工作区挂载到 /app，退出 0，61 项通过，18 条警告 |
 | 已交付 Runtime 2.0.12 与 BOSS 1.2.4 | 核对旧安装器及 3,839 个资源文件，在独立 PluginStore 导入真实 BOSS 签名包，解析 25 个工具。离线服务端接受原签名清单，缓存复核仍为 25 个工具 |
 
-验收版自检按 0.1.0 的只读清单验证。后续真实能力通过验收时，将目标验包脚本中的工具断言同步到下一版清单，继续核对读写标记和真实适配证据。
+验收版自检按只读清单验证。后续真实能力通过验收时，将目标验包脚本中的工具断言同步到下一版清单，继续核对读写标记和真实适配证据。
+
+从 `c9392afbc` 按计划生成 Runtime 2.0.13 与智联 0.1.0。验签和搬迁均通过，离线服务端能同时读取两份签名清单。实包安装到临时 PluginStore 后，经 ProviderSet 调用 `zhaopin_status`，断连时收到 `INTERNAL_ERROR`。定位到 MCP 响应把业务失败标为协议错误。保留原批次供追溯，修复后使用新版本 0.1.1，重新验证 Host 解码、签名清单和装卸。
+
+0.1.1 的两条回归先失败后通过。`npm.cmd --prefix clients/zhaopin-cli test` 自测 43/43。独立复验编译、`Runtime 解码保留` 两项、版本和标准 stdio 两项（含共享契约 9 项）退出 0。复审确认与 BOSS 相同，结构化与纯文本均保留原回执。使用安装器提取的 Host 直接调用构建产物，已收到 `CHROME_UNAVAILABLE`、无副作用和可重试标记。
 
 ## 4. 关键验收用例
 
