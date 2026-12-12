@@ -3,6 +3,12 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import * as login from '../src/platform/localdb/login.js'
 import { probeLoginState, type LocaldbLoginState } from '../src/platform/localdb/login.js'
 import type { PowerShellScriptOptions } from '../src/platform/powershell.js'
 import { probeCurrentAccount } from '../src/platform/localdb/identity.js'
@@ -14,6 +20,75 @@ type Runner = (opts: PowerShellScriptOptions) => Promise<Record<string, unknown>
 /** 固定返回 payload 的 runner 替身 */
 function runnerReturning(payload: Record<string, unknown>): Runner {
   return async () => payload
+}
+
+const windows = { skip: process.platform !== 'win32' }
+
+test('one isolated login process enumerates and checks the executable again for every request, then exits at EOF', windows, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-login-worker-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const driverPath = join(dir, 'localdb-login.ps1')
+  const log = join(dir, 'started')
+  copyFileSync(fileURLToPath(new URL('../../drivers/ps1/localdb-login.ps1', import.meta.url)), driverPath)
+  // Only the loop and its login decision are real. No desktop, process list or clipboard access.
+  writeFileSync(join(dir, '_common.ps1'), `
+$script:round = 0
+function Initialize-WeComWin32 { Add-Content (Join-Path $PSScriptRoot 'started') 'init' }
+function Set-WeComDpiContext {}
+function Get-WeComTopLevelWindows { $script:round++; return @{ Visible = $true; Pid = 40 + $script:round } }
+function Get-WeComMainWindows($Windows) { return $Windows }
+function Test-WeComMainWindowAmbiguous { return $false }
+function Get-Process($Id) { return @{Id = $Id; Path = 'C:\\fixture\\WXWork.exe'} }
+function Get-Item($LiteralPath) { return @{VersionInfo = @{ FileVersion = '5.0.11.' + $script:round }} }
+function Write-DriverJson($Payload) { Write-Output ('DRIVER_JSON: ' + (ConvertTo-Json -Compress -InputObject $Payload)) }
+`)
+  const worker = login.createSendLoginProbe({ driverPath, timeoutMs: 4000 })
+  const signal = new AbortController().signal
+  assert.equal(existsSync(log), false)
+  try {
+    for (const n of [1, 2, 3, 4]) {
+      const result = await worker.probeLoginStateFn(signal)
+      assert.equal(result.window_pid, 40 + n)
+      assert.equal(result.window_version, '5.0.11.' + n)
+    }
+    assert.equal(readFileSync(log, 'utf8').trim(), 'init', 'only one process performed Win32 initialization')
+  } finally { await worker.close() }
+  assert.equal((await worker.probeLoginStateFn(signal)).login_state, 'unknown')
+  const run = (input: string) => spawnSync('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', driverPath, '-ProbeLoop'],
+    { windowsHide: true, input, encoding: 'utf8', timeout: 5000 })
+  const ended = run('probe 1\n')
+  assert.equal(ended.status, 0, 'stdin EOF must release the worker')
+  assert.match(ended.stdout, /"probe_id":1/)
+  const invalid = run('Write-Output unexpected\nprobe 1\n')
+  assert.doesNotMatch(invalid.stdout, /unexpected|DRIVER_JSON/)
+  assert.equal((await probeLoginState({ driverPath })).window_pid, 41, 'the original one-shot entry remains usable')
+})
+
+for (const failure of ['stale', 'exit', 'timeout', 'abort']) {
+  test('failed send login probe must release its worker without reusing previous evidence: ' + failure, windows, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'wecom-login-fault-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const driverPath = join(dir, 'stub.ps1')
+    const response = `Write-Output 'DRIVER_JSON: {"ok":true,"data":{"probe_id":1,"login_state":"online","window_pid":42}}'`
+    const second = failure === 'stale' ? response : failure === 'exit' ? 'exit 1' : 'Start-Sleep -Seconds 20'
+    writeFileSync(driverPath, `param([switch]$ProbeLoop)
+$null = [Console]::In.ReadLine()
+${response}
+$null = [Console]::In.ReadLine()
+${second}
+`)
+    const worker = login.createSendLoginProbe({ driverPath, timeoutMs: 3000 })
+    const controller = new AbortController()
+    try {
+      assert.equal((await worker.probeLoginStateFn(controller.signal)).window_pid, 42)
+      const start = Date.now()
+      const result = worker.probeLoginStateFn(controller.signal)
+      if (failure === 'abort') controller.abort()
+      assert.equal((await result).login_state, 'unknown')
+      assert.ok(Date.now() - start < (failure === 'timeout' ? 6000 : 2500))
+    } finally { await worker.close() }
+  })
 }
 
 test('probeLoginState：三态驱动返回逐一归一（online / need_login / offline）', async () => {

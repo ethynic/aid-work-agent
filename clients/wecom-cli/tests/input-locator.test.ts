@@ -6,7 +6,7 @@ import test from 'node:test'
 for (const suite of [
   { file: 'input-locator-regression.ps1', marker: /PS_INPUT_LOCATOR_OK/ },
   { file: 'send-search-gate-regression.ps1', marker: /PS_SEND_SEARCH_GATE_OK/ },
-  { file: 'title-copy-diagnostics-regression.ps1', marker: /PS_TITLE_COPY_DIAGNOSTICS_OK cases=61\b/ },
+  { file: 'title-copy-diagnostics-regression.ps1', marker: /PS_TITLE_COPY_DIAGNOSTICS_OK cases=69\b/ },
   { file: 'chat-select-clipboard-regression.ps1', marker: /PS_CHAT_SELECT_CLIPBOARD_OK cases=5/ },
   { file: 'send-title-wechat-regression.ps1', marker: /passed: 20 behavior cases, 4 drivers/ },
   { file: 'send-composer-regression.ps1', marker: /PS_SEND_COMPOSER_OK cases=68\b/, timeoutMs: 45_000 },

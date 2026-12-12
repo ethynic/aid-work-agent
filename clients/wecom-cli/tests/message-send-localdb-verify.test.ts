@@ -1067,6 +1067,53 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
   })
 }
 
+test('each stable send owns one login worker and rechecks active-account even after its checkpoint and Enter', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }, { ...SKIP_OK }], onSend: () => f.appendTwo() }
+    const probes: string[][] = []
+    const createLoginProbeFn = () => {
+      const trace: string[] = []
+      const run = probes.push(trace)
+      let checks = 0
+      return {
+        probeLoginStateFn: async () => {
+          trace.push('login')
+          checks++
+          return { login_state: 'online' as const, window_pid: 4242, source: 'localdb-login-driver' as const }
+        },
+        runPyFn: async (params: string[]) => {
+          trace.push(params.join(' '))
+          return { ok: true, raw_last_line: null, data: { ok: true, pid: 4242, message_db: f.current.dataDir.db_paths!.message } }
+        },
+        locateDataDirFn: async () => {
+          trace.push('dir')
+          const switched = (run === 1 && checks === 3) || (run === 3 && checks === 4)
+          return { ...f.current.dataDir, user_id: switched ? PEER : SELF }
+        },
+        close: async () => { trace.push('closed') },
+      }
+    }
+    const deps = { runDriverFn: makeRunDriver(mock), createLoginProbeFn,
+      createRefFn: (name: string, type: string, subtitle?: string) =>
+        createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: (ref: string) => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 } }
+    const args = { session: sessionLocator(SELF, `S:${SELF}_${PEER}`), text: 'synthetic-14' }
+    const op = createWecomMessageSendOperation({ ...deps, localdb: { ...f.deps, probeAccountFn: undefined } })
+    assert.equal((await op.execute(args, silentCtx())).code, 'IDENTITY_UNCONFIRMED')
+    assert.equal(mock.calls.length, 0, 'the pre-Enter account switch forbids any write')
+    assert.equal((await op.execute(args, silentCtx())).code, 'OK')
+    assert.equal((await op.execute(args, silentCtx())).code, 'EXECUTION_UNKNOWN')
+    assert.equal(mock.calls.length, 2, 'a failed post-Enter check cannot trigger another write')
+    assert.deepEqual(probes, [3, 4, 4].map(n => [...Array(n).fill(['login', 'active-account 4242', 'dir']).flat(), 'closed']))
+    const overridden = createWecomMessageSendOperation({ ...deps, localdb: { ...f.deps,
+      probeAccountFn: async () => { throw new CodedOperationError('NOT_LOGGED_IN', 'synthetic') } } })
+    assert.equal((await overridden.execute(args, silentCtx())).code, 'NOT_LOGGED_IN')
+    assert.equal(probes.length, 3, 'an injected account probe must not start a login worker')
+  } finally { f.close() }
+})
+
 for (const invalid of [{ self_user_id: PEER }, { schema_version: null }, { self_name: '' }]) {
   test('stable metadata refuses unproven send identity: ' + Object.keys(invalid)[0], windows, async () => {
     const f = await fixture()

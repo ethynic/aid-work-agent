@@ -15,13 +15,73 @@
  * 登记区（登录态下实跑一次）。
  */
 import { fileURLToPath } from 'node:url'
-import { runPowerShellDriver, type RunPowerShellDriverFn } from '../powershell.js'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { DEFAULT_DRIVER_TIMEOUT_MS, parseDriverOutcome, runPowerShellDriver, type RunPowerShellDriverFn } from '../powershell.js'
 
 /**
  * 驱动脚本路径：dist/src/platform/localdb → 包根 drivers/ps1（ps1 驱动不进 dist，
  * 按源码树定位，与 probe.ts DRIVER_PATH 同一约定；打包登记属组合任务，见开发计划）。
  */
 const LOGIN_DRIVER_PATH = fileURLToPath(new URL('../../../../drivers/ps1/localdb-login.ps1', import.meta.url))
+
+/** One stable send, with serial probes. Only the PowerShell process is reused. */
+export function createSendLoginProbe({ driverPath = LOGIN_DRIVER_PATH, timeoutMs = DEFAULT_DRIVER_TIMEOUT_MS } = {}) {
+  let child: ChildProcessWithoutNullStreams | undefined
+  let exited: Promise<void> | undefined
+  let pending: ((line?: string) => void) | undefined
+  let sequence = 0
+  let closed = false
+  const stop = () => {
+    if (closed) return
+    closed = true
+    pending?.()
+    child?.kill()
+  }
+  const runDriverFn: RunPowerShellDriverFn = async ({ signal }) => {
+    if (closed || signal?.aborted || pending) return {}
+    if (!child) {
+      const worker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', driverPath, '-ProbeLoop'], { windowsHide: true })
+      child = worker
+      exited = new Promise(resolve => worker.once('close', () => { child = undefined; stop(); resolve() }))
+      worker.once('error', stop)
+      worker.stdin.on('error', stop)
+      worker.stderr.resume()
+      const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity })
+      lines.on('error', stop)
+      lines.on('close', stop)
+      lines.on('line', line => {
+        if (!pending) return stop()
+        pending(line)
+        pending = undefined
+      })
+    }
+    const id = ++sequence
+    const timer = setTimeout(stop, timeoutMs)
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      const stdout = await new Promise<string | undefined>(resolve => {
+        pending = resolve
+        child!.stdin.write(`probe ${id}\n`)
+      })
+      if (!stdout || closed) return {}
+      const data = parseDriverOutcome({ stdout, stderr: '', exitCode: 0 })
+      if (data.probe_id !== id) { stop(); return {} }
+      return data
+    } catch {
+      stop()
+      return {}
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+    }
+  }
+  return {
+    probeLoginStateFn: (signal: AbortSignal) => probeLoginState({ signal, runDriverFn }),
+    close: async () => { stop(); await exited },
+  }
+}
 
 /** 登录态四值：online / need_login / offline 由驱动判定，unknown 为 TS 侧失败归并 */
 export const LOCALDB_LOGIN_STATES = ['online', 'need_login', 'offline', 'unknown'] as const

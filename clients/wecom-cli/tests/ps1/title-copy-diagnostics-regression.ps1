@@ -40,6 +40,11 @@ public static class WeComSearchFocusWin32 {
  }
  public static bool FailFocus;
  public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
+  if (thread == 0) {
+   info.hwndActive = (IntPtr)101;
+   info.hwndFocus = TitleClipboard.Mode == "retained-focus-before" ? (IntPtr)404 : (IntPtr)101;
+   return true;
+  }
   if (thread != 1 || info.cbSize != Marshal.SizeOf(typeof(GUITHREADINFO))) throw new ArgumentException();
   info.hwndActive=(IntPtr)101; info.hwndFocus=(IntPtr)303; info.hwndCaret=(IntPtr)303;
   info.rcCaret.Left=15; info.rcCaret.Top=3; info.rcCaret.Right=16; info.rcCaret.Bottom=24;
@@ -86,7 +91,22 @@ $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefin
 $definition = $fn.Extent.Text.Replace('function Get-WeComCopiedTitle', 'function global:Get-WeComCopiedTitle').Replace('[Windows.Forms.Clipboard]', '[TitleClipboard]')
 . ([scriptblock]::Create($definition.Replace('[DateTime]::UtcNow', '[TitleClipboard]::UtcNow')))
 $script:WindowX = 0; $script:WindowY = 0; $script:MoveDuringCapture = $false
-function Get-WeComWindowInfo { param($Hwnd) return @{ X = $script:WindowX; Y = $script:WindowY; W = 1000; H = 800; Pid = 7 } }
+function Get-WeComWindowInfo { param($Hwnd) return @{ Hwnd = 101; X = $script:WindowX; Y = $script:WindowY; W = 1000; H = 800; Pid = 7 } }
+function Initialize-WeComSearchFocusWin32 {}
+function Initialize-WeComForegroundInput { $script:InputInitialized = $true }
+function Enter-WeComTextComposer { param($Main, $Point)
+    Assert-True ($script:InputInitialized -and $Main.Hwnd -eq 101 -and $Point.input_x -eq 620 -and
+        $Point.input_y -eq $script:InputY -and $script:Chords -eq 1 -and $script:IsSelfConversation -and
+        -not $script:IsCalibration -and -not $script:RequireForeground) 'foreground recovery requires the original self composer'
+    [void]$script:ClickOrder.Add('composer-input')
+    if ([TitleClipboard]::Mode -eq 'retained-clipboard-on-click') { [WeComWin32]::Sequence++ }
+    return [TitleClipboard]::Mode -ne 'retained-rejected'
+}
+function Test-WeComTextComposerFocus { param($Main, $Point, $Editor, [switch]$AllowSelection)
+    Assert-True ($script:ClickOrder[-1] -eq 'composer-input' -and -not $AllowSelection) 'the original composer must have a caret'
+    [void]$script:ClickOrder.Add('caret')
+    return [TitleClipboard]::Mode -ne 'retained-caret-lost'
+}
 function Get-WeComWindowCrop { param($Hwnd, $Main, $Region)
     if ($script:CaptureFails) { throw 'private-capture-error' }
     Assert-True ($Hwnd -eq 101 -and $Region.X -eq 400 -and $Region.Y -eq 0 -and
@@ -130,6 +150,7 @@ function Send-WeComTitleDoubleClick { param($Hwnd, $ScreenX, $ScreenY)
         [void]$script:ClickOrder.Add('group-title-double-click')
     } else {
         [void]$script:ClickOrder.Add('contact-title')
+        if ([TitleClipboard]::Mode -eq 'retained-changed-title' -and $script:Chords -eq 1) { [WeComWin32]::Owner = 505 }
     }
     $script:TitleClicks++
 }
@@ -203,8 +224,13 @@ function Start-Sleep { param($Milliseconds)
 }
 function Throw-DriverError { param($Code, $Message) throw ('WECOMDRIVE|' + $Code + '|' + $Message) }
 function Write-DriverLog { param($Message)
-    if ([TitleClipboard]::Mode -eq 'retained-between' -and $Message -match '^title_copy phase=copy_chord_unconfirmed ') {
-        [WeComWin32]::Sequence++
+    if ($Message -match '^title_copy phase=copy_chord_unconfirmed ') {
+        switch ([TitleClipboard]::Mode) {
+            'retained-between' { [WeComWin32]::Sequence++ }
+            'retained-owner-before' { [WeComWin32]::Owner = 505 }
+            'retained-foreground-before' { [WeComWin32]::Foreground = 404 }
+            'retained-moved-before' { $script:WindowX = 100 }
+        }
     }
     if ($script:LogsFail) { throw 'private-diagnostic-error' }
     if ($script:LoseForegroundBeforeCopy -and $Message -match '^title_copy phase=copy_chord_begin ') {
@@ -237,6 +263,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $script:RetryCopy = $RetryCopy.IsPresent
     $script:Logs = New-Object Collections.ArrayList; $script:TitleClicks = 0; $script:Chords = 0
     $script:ClickOrder = New-Object Collections.ArrayList
+    $script:InputInitialized = $false
     $script:InputY = $InputY
     $script:IsGroup = ($Section -eq 'group'); $script:KeepEdit = $KeepEdit; $script:NoEditor = $NoEditor
     $script:ForegroundDenied = $ForegroundDenied.IsPresent; $script:FocusLostBeforeCopy = $FocusLostBeforeCopy.IsPresent
@@ -434,18 +461,32 @@ Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r
     $r.order -ceq 'input,contact-title') 'initial self title cannot repeat a click after losing foreground'
 $r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode retained-success
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.reads -eq 1 -and $r.chords -eq 3 -and
-    $r.order -ceq 'input,contact-title,input,contact-title' -and [TitleClipboard]::Elapsed -ge 2100 -and
+    $r.order -ceq 'input,contact-title,composer-input,caret,contact-title' -and [TitleClipboard]::Elapsed -ge 2100 -and
     [TitleClipboard]::Elapsed -lt 3000) 'a retained self title can be recopied once, inside the original wait, without another click'
 $r = Run-Case $false $true -SelfConversation -AllowRetry -ClipboardMode retained-missed
 Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.chords -eq 3 -and $r.reads -eq 0 -and
     [TitleClipboard]::Elapsed -eq 3000) 'a third missed copy must not extend the existing timeout'
 $r = Run-Case $true $false -SelfConversation -AllowRetry -ClipboardMode retained-foreign
 Assert-True ($r.failure -like '*clipboard_changed*' -and $r.chords -eq 3 -and $r.reads -eq 0) 'a foreign owner after the retained copy cannot supply any title'
-foreach ($mode in @('retained-owner','retained-foreground','retained-focus','retained-moved','retained-between')) {
+foreach ($mode in @('retained-owner','retained-foreground','retained-focus','retained-moved')) {
     $r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode $mode
     $script:WindowX = 0
     Assert-True ($r.failure -and $r.reads -eq 0 -and $r.chords -eq 2) ('never copy a changed selection: ' + $mode)
 }
+foreach ($mode in @('retained-between','retained-owner-before','retained-foreground-before','retained-focus-before','retained-moved-before')) {
+    $r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode $mode
+    $script:WindowX = 0
+    Assert-True ($r.failure -and $r.chords -eq 1 -and $r.order -ceq 'input,contact-title') (
+        'do not click after the original clipboard or window changed: ' + $mode)
+}
+foreach ($mode in @('retained-rejected','retained-caret-lost','retained-clipboard-on-click')) {
+    $r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode $mode
+    Assert-True ($r.failure -and $r.chords -eq 1 -and $r.titleClicks -eq 1 -and $r.order -like '*composer-input*') (
+        'the second title selection requires a verified composer and unchanged clipboard: ' + $mode)
+}
+$r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode retained-changed-title
+Assert-True ($r.failure -like '*clipboard_changed*' -and $r.titleClicks -eq 2 -and $r.chords -eq 1) (
+    'no second copy when the clipboard changes during title selection')
 foreach ($switches in @(@{SelfConversation=$true; RequireForeground=$true}, @{SelfConversation=$true; Calibration=$true}, @{})) {
     $r = Run-Case $false $false -AllowRetry -ClipboardMode retained-success @switches
     Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.chords -eq 2 -and $r.reads -eq 0) (
@@ -453,7 +494,7 @@ foreach ($switches in @(@{SelfConversation=$true; RequireForeground=$true}, @{Se
 }
 $r = Run-Case $false $false -SelfConversation -RetryCopy
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and
-    $r.order -ceq 'input,contact-title,input,contact-title') 'both attempts to copy the self title use the main-window foreground chord'
+    $r.order -ceq 'input,contact-title,composer-input,caret,contact-title') 'the second self copy must confirm the foreground input before selecting the title'
 $r = Run-Case $false $false -Calibration
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 1 -and
     ($r.logs -join ';') -match 'scope=calibration') 'calibration uses the same protected self title copy'
@@ -517,4 +558,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=61'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=69'

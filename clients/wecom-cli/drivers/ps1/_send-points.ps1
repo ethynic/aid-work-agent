@@ -416,6 +416,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         $retainSelfTitle = $SelfConversation -and $RetryUnconfirmed -and $Section -eq 'contact' -and
             -not $RequireForeground -and -not $Calibration
         if ($retainSelfTitle) { $originalOwner = [WeComWin32]::GetClipboardOwner() }
+        $resetSelfComposer = $false
         :copyAttempt for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
                     -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi))) { throw 'window_changed' }
@@ -425,9 +426,30 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $copyTrace.first_change_observed_ms = $null
             $copyTrace.target_hwnd = [IntPtr]$Hwnd
             # 只切换焦点，使上一次群标题留下的编辑框关闭；后续输入仍须先核对标题。
-            [void](Send-WeComClick -Hwnd $Hwnd -ScreenX ([int]($main.X + $Point.input_x)) -ScreenY ([int]($main.Y + $Point.input_y)))
+            if ($resetSelfComposer) {
+                # 本人标题首次复制无新序号，第二轮先确认输入区真正取得光标，再按原方式选标题。
+                Initialize-WeComSearchFocusWin32
+                Initialize-WeComForegroundInput
+                function Assert-SelfCopySourceUnchanged {
+                    if ([WeComWin32]::GetClipboardSequenceNumber() -ne $copyStartSeq -or
+                            [WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
+                }
+                $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
+                $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
+                Assert-SelfCopySourceUnchanged
+                if (-not [WeComSearchFocusWin32]::GetGUIThreadInfo(0, [ref]$info) -or
+                        $info.hwndActive -ne [IntPtr]$Hwnd -or $info.hwndFocus -ne [IntPtr]$Hwnd -or
+                        -not (Enter-WeComTextComposer $main $Point)) { throw 'window_changed' }
+            } else {
+                [void](Send-WeComClick -Hwnd $Hwnd -ScreenX ([int]($main.X + $Point.input_x)) -ScreenY ([int]($main.Y + $Point.input_y)))
+            }
             Start-Sleep -Milliseconds 120
             Write-WeComTitleCopyTrace $clock 'title_ui_begin' $copyTrace
+            if ($resetSelfComposer) {
+                if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
+                        -not (Test-WeComTextComposerFocus $main $Point @{})) { throw 'window_changed' }
+                Assert-SelfCopySourceUnchanged
+            }
             $copyHwnd = [IntPtr]::Zero
             if ($Section -eq 'group') {
                 $copyHwnd = Get-WeComGroupTitleEditWindow -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY -RequireForeground:$RequireForeground
@@ -452,6 +474,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
+            if ($resetSelfComposer) { Assert-SelfCopySourceUnchanged }
             if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
             $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
                 elseif ($SelfConversation -or $Calibration -or $RequireForeground) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
@@ -514,6 +537,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             }
             if ($null -ne $copySeq) { throw 'title_copy_unconfirmed' }
             if ($attempt -lt $maxAttempts) {
+                $resetSelfComposer = $retainSelfTitle
                 Write-WeComTitleCopyTrace $clock 'copy_chord_unconfirmed' $copyTrace -WithFocus
             }
         }

@@ -28,6 +28,7 @@ import { canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySend
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { mapExecutorError } from './errorMapping.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
+import { createSendLoginProbe } from '../platform/localdb/login.js'
 import { resolveFocusConversation } from '../platform/localdb/unread.js'
 import { hasExternalWechatHint } from '../platform/localdb/contactScope.js'
 import { parseConversationRows } from '../platform/localdb/watch.js'
@@ -218,6 +219,7 @@ export function createWecomMessageSendOperation(
     artifactDirFn?: () => string | null
     /** P2 任务 3.4 本地库依赖（LocaldbReadDeps，测试注入 mock；缺省读真实状态/驱动） */
     localdb?: LocaldbReadDeps
+    createLoginProbeFn?: typeof createSendLoginProbe
     /** Internal DB-resolved locator; never accepted from MCP tool arguments. */
     resolvedSession?: ResolvedSendSession
     /** 本地库核验轮询参数（缺省 3 次 × 1s；测试注入 0 延迟） */
@@ -239,7 +241,12 @@ export function createWecomMessageSendOperation(
     execute(args: WecomMessageSendArgs, ctx: OpContext): Promise<OperationResult> {
       const cliStartedAt = deps.resolvedSession?.cliStartedAt ?? Math.round(performance.now())
       if (args && args.session !== undefined) {
-        return (async () => {
+        const stable = typeof args.session === 'string' && args.session.startsWith('ws1.')
+        const login = stable && !local.probeAccountFn ? (deps.createLoginProbeFn ?? createSendLoginProbe)() : undefined
+        const sessionLocal = login
+          ? { ...local, probeAccountFn: (probeCtx: OpContext) => probeCurrentAccount(probeCtx, login) }
+          : local
+        return (async (): Promise<OperationResult> => {
           const readArgs = { sessions: [args.session!], single: true, limit: 1, metadataOnly: true }
           const preparation: { stable?: { ref: string; session: ResolvedSendSession } } = {}
           const createSessionRef = (data: Record<string, unknown>, title: string) => createRefFn(
@@ -251,7 +258,7 @@ export function createWecomMessageSendOperation(
             if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > MAX_TEXT_LENGTH) return 'text须为1–2000字非空消息'
             if (readWecomMentionIds(args.mentions) === null) return 'mentions须为包含有效成员ID的JSON数组'
             return null
-          }, opCtx => readBusinessSessions(readArgs, opCtx, local, args.session!.startsWith('ws1.') ? async (data, snapshot) => {
+          }, opCtx => readBusinessSessions(readArgs, opCtx, sessionLocal, stable ? async (data, snapshot) => {
             const mentionIds = readWecomMentionIds(args.mentions)!
             if (typeof data.title !== 'string' || !data.title.trim() || (mentionIds.length && data.kind !== 'group') ||
                 /^[\s\u0085]*$/.test(args.text)) return
@@ -263,7 +270,7 @@ export function createWecomMessageSendOperation(
               if (target.account !== undefined && target.account !== session.account) {
                 throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新搜索')
               }
-              const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, local), snapshot.sourceId,
+              const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
                 snapshot.context, session.account, target, mentionIds, session)
               session.prepared = { target, text, assertFresh: snapshot.assertFresh }
               preparation.stable = { ref, session }
@@ -288,11 +295,12 @@ export function createWecomMessageSendOperation(
           const conversationId = data.conversation_id as string
           const ref = preparation.stable?.ref ?? createSessionRef(data, data.title)
           const resolvedSession = preparation.stable?.session ?? { account, conversationId }
-          const result = await createWecomMessageSendOperation({ ...deps, resolvedSession: { ...resolvedSession, cliStartedAt } })
+          const result = await createWecomMessageSendOperation({ ...deps, localdb: sessionLocal,
+            resolvedSession: { ...resolvedSession, cliStartedAt } })
             .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
-        })()
+        })().finally(() => login?.close())
       }
       return runWecomOperation(
         'write',

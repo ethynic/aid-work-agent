@@ -243,6 +243,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261212-1018 | 企微单次发送内复用登录探测进程 | ✅ 已完成开发，最终实发 50/50，整批耗时缩短 8.12%。 | [设计](design/wecom/wecom-cli-design.md#p36-单次发送内复用登录探测进程) | [计划](plans/plan-wecom-proxy-event-driven.md#p36-单次发送内复用登录探测进程) |
 | 20261212-0940 | 企微发送准备复用身份查询与核验按需解密 | ✅ 已完成开发，单批实发 50/50，两段均值缩短 5.47%。 | [设计](design/wecom/wecom-cli-design.md#p35-发送准备复用身份查询与核验按需解密) | [计划](plans/plan-wecom-proxy-event-driven.md#p35-发送准备复用身份查询与核验按需解密) |
 | 20261212-0854 | 企微发送分段计时与进程版本核验 | ✅ 已完成开发，减少版本查询启动，最终实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p34-发送分段计时与进程版本核验) | [计划](plans/plan-wecom-proxy-event-driven.md#p34-发送分段计时与进程版本核验) |
 | 20261212-0832 | 企微活跃群优先与短文本输入 | ✅ 已完成开发，500 群模拟活跃目标提前一轮，短正文实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p32p33-活跃群与短文本输入) | [计划](plans/plan-wecom-proxy-event-driven.md#p32p33-活跃群与短文本输入) |
