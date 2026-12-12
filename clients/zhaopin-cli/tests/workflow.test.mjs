@@ -1,17 +1,27 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { after } from 'node:test'
+import { resolve, dirname } from 'node:path'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { execute } from '../dist/commands.js'
+import { Records, StorageError } from '../dist/records.js'
 import { BatchReader, listInbox, listJobs } from '../dist/recruiting.js'
 import { selectJob, fillEditor } from '../dist/input.js'
 import { reply } from '../dist/reply.js'
 
-const scope = { account: 'A', job: 'J', source: 'inbox' }
-const reader = new BatchReader()
+const scope = { enterprise:'E', account: 'A', job: 'J', source: 'inbox' }
+const home = mkdtempSync(resolve('dist','batch-'))
+after(() => {
+  assert.equal(dirname(home), resolve('dist'))
+  rmSync(home, { recursive:true, force:true })
+})
+const reader = new BatchReader(new Records(home))
 const readBatch = reader.read.bind(reader)
 const normal = async (ref, signal) => {
   signal.throwIfAborted()
   return { ...scope, ref, state: 'ready', summary: 'Java' }
 }
-const signal = AbortSignal.timeout(30000)
+const signal = AbortSignal.timeout(120000)
 
 test('10 份中 1 份关闭，1 份重绘恢复，保留其余 9 份且不重开关闭项', async () => {
   const calls = []
@@ -52,10 +62,10 @@ test('归属不符、全部关闭、读取超时和取消不能报完成；坏�
   const wrong = await readBatch(scope, args, async () => ({...scope, state: 'ready', ref: 'x', summary: 'private'}), signal)
   assert.equal(wrong.success, false)
   assert.doesNotMatch(JSON.stringify(wrong), /private/)
-  const denied = await readBatch(scope, args, async ref => ({...scope, ref, state: 'closed'}), signal)
+  const denied = await readBatch(scope, {candidate_refs:['c','d']}, async ref => ({...scope, ref, state: 'closed'}), signal)
   assert.equal(denied.code, 'RESUME_UNAVAILABLE')
   const abort = new AbortController()
-  const cancelled = await readBatch(scope, args, async (ref, s) => {
+  const cancelled = await readBatch(scope, {candidate_refs:['e','b']}, async (ref, s) => {
     if (ref === 'b') abort.abort()
     return normal(ref, s)
   }, abort.signal)
@@ -63,8 +73,10 @@ test('归属不符、全部关闭、读取超时和取消不能报完成；坏�
   assert.equal(cancelled.data.items[0].summary, 'Java')
   assert.equal(cancelled.data.remaining, 1)
   const interrupted = new AbortController()
-  setTimeout(() => interrupted.abort(new DOMException('timeout','TimeoutError')), 40)
-  const timeout = await readBatch(scope, args, async () => new Promise(() => {}), interrupted.signal)
+  const timeout = await readBatch(scope, {candidate_refs:['f']}, async () => {
+    setTimeout(() => interrupted.abort(new DOMException('timeout','TimeoutError')), 40)
+    return new Promise(() => {})
+  }, interrupted.signal)
   assert.equal(timeout.data.stop_reason, 'TIMEOUT')
 })
 
@@ -198,3 +210,79 @@ test('已进入提交阶段，旧同文、未确认气泡或断连一律不能�
     assert.doesNotMatch(JSON.stringify(result), /private|相同消息/)
   }
 })
+
+test('写前存储故障和持久化期间换会话均停止提交，保留其他会话可用', async () => {
+  for (const mode of ['disk','changed']) {
+    let draft = '', persisted = false, count = 0
+    const page = {
+      scope, replyTarget:async ()=>'H',
+      observe:async () => ({ thread:'H', last:persisted ? 'new' : 'M', draft }),
+      fill:async (_, text) => { draft = text },
+      submit:async () => { count++ },
+    }
+    const store = {
+      exclusive:(_, __, run) => run(),
+      get:async () => undefined,
+      put:async () => {
+        if (mode === 'disk') throw new StorageError()
+        persisted = true
+      },
+    }
+    const out = await execute({ page, store }, 'send-to', { chat_ref:'H', expected_last:'M', message:'你好', commit:true }, signal)
+    assert.equal(count,0)
+    assert.equal(out.code, mode === 'disk' ? 'STORAGE_ERROR' : 'STALE_THREAD')
+  }
+})
+
+for (const operation of ['greet','send-to']) {
+  test(operation + ' 写入预记后在提交前中断，只撤本次记录并允许恢复', async () => {
+    const abort = new AbortController()
+    let draft = '', submits = 0, interrupt = true, failObserve = false, last = 'M'
+    const page = {
+      scope:{ ...scope, account:operation, source:'recommend' },
+      greeting:async candidate => ({candidate,thread:'H',last:'M',template:'你好',units:0,contacted:false}),
+      replyTarget:async () => 'H',
+      observe:async () => {
+        if (failObserve) throw Error('页面已断开')
+        return {thread:'H',last,draft}
+      },
+      fill:async (_, text) => { draft = text },
+      submit:async () => { submits++ },
+      evidence:async () => ({thread:'H',after:last,id:'N',fromMe:true,confirmed:true,text:'你好'}),
+    }
+    const store = new Records(home)
+    const ctx = {page,store}
+    const history = []
+    if (operation === 'send-to') {
+      last = 'earlier'
+      const previous = await execute(ctx,operation,{chat_ref:'H',expected_last:last,message:'你好',commit:true},signal)
+      assert.equal(previous.effect,'applied')
+      history.push(previous.data.receipt_ref)
+      last = 'M'
+      draft = ''
+      submits = 0
+    }
+    const put = store.put.bind(store)
+    let ledger
+    store.put = async (key,data) => {
+      await put(key,data)
+      if (key.startsWith('send:') && interrupt) {
+        ledger = key
+        interrupt = false
+        if (operation === 'greet') abort.abort()
+        else failObserve = true
+      }
+    }
+    const args = operation === 'greet'
+      ? {candidate_ref:(await execute(ctx,'greet',{candidate_ref:'A'},signal)).data.candidate_ref,commit:true}
+      : {chat_ref:'H',expected_last:'M',message:'你好',commit:true}
+    const stopped = await execute(ctx,operation,args,abort.signal)
+    assert.equal(stopped.code,operation === 'greet' ? 'CANCELLED' : 'PAGE_UNAVAILABLE')
+    assert.equal(submits,0)
+    assert.deepEqual((await store.get(ledger)).map(row=>row.receipt_ref),history)
+    failObserve = false
+    draft = ''
+    assert.equal((await execute(ctx,operation,args,signal)).effect,'applied')
+    assert.equal(submits,1)
+  })
+}

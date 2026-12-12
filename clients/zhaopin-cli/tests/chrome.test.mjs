@@ -9,9 +9,10 @@ import { resolve, dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import WebSocket, { WebSocketServer } from 'ws'
 import { withPage } from '../dist/cdp.js'
+import { Records } from '../dist/records.js'
 import { inspect } from '../dist/status.js'
-import { listJobs, listInbox, BatchReader } from '../dist/recruiting.js'
-import { selectJob, fillEditor } from '../dist/input.js'
+import { execute } from '../dist/commands.js'
+import { fillEditor } from '../dist/input.js'
 
 test('真实 CLI 观察链只接受同一企业域，敏感 URL 不出现在结果，连接按次释放', async t => {
   let url = 'https://rd6.zhaopin.com/app?private'
@@ -102,28 +103,36 @@ test('隔离 Chrome 读合成页，职位同名仍可定位，批读关闭项后
     }
     while (await evaluate('document.readyState') !== 'complete') await delay(100, undefined, {signal})
     const jobs = await evaluate('[...document.querySelectorAll("button")].map(b=>({job_ref:b.id,name:b.innerText}))')
-    assert.equal(listJobs(jobs, {keyword:'开发'}).length, 2)
     const observe = () => evaluate(`(() => {
       const {x,y}=J2.getBoundingClientRect()
       return {account:'A', selected:document.body.dataset.job, target:document.elementFromPoint(x+3,y+3).id,
         point:{x:x+3,y:y+3,cssW:innerWidth,cssH:innerHeight}}
     })()`)
-    await selectJob(port, 'A', 'J2', observe, signal, async ({x,y},s,verify) => {
+    const click = async ({x,y},s,verify) => {
       await verify()
       await evaluate('document.elementFromPoint(' + x + ',' + y + ').click()')
-    })
-    const scope = {account:'A',job:'J2',source:'inbox'}
+    }
+    const scope = {enterprise:'E',account:'A',job:'J1',source:'inbox'}
+    const pageAdapter = {
+      scope, jobs:async () => ({rows:jobs,exhausted:true}),
+      selection:() => ({port,observe,click}), marksRead:false,
+    }
+    const context = { page:pageAdapter, store:new Records(resolve(profile,'test-state')) }
+    const run = (name,args) => execute(context,name,args,signal)
+    assert.equal((await run('list-jobs',{keyword:'开发'})).data.items.length, 2)
+    assert.equal((await run('select-job',{job_ref:'J2'})).code,'OK')
+    scope.job = await evaluate('document.body.dataset.job')
     const raw = await evaluate('[...document.querySelectorAll("article")].map(a=>({inbox_ref:a.id,kind:a.dataset.kind,unread:true}))')
-    const refs = listInbox(raw, {}).map(row => row.inbox_ref)
-    const read = async ref => {
+    pageAdapter.inbox = async () => ({rows:raw,exhausted:true})
+    const refs = (await run('list-inbox',{job_ref:'J2'})).data.items.map(row => row.inbox_ref)
+    pageAdapter.read = async ref => {
       const summary = await evaluate('document.getElementById(' + JSON.stringify(ref) + ').innerText')
       return { ...scope, job:await evaluate('document.body.dataset.job'), ref, state: summary ? 'ready' : 'closed', summary }
     }
-    const reader = new BatchReader()
-    const first = await reader.read(scope, {candidate_refs: refs, limit:2}, read, signal)
+    const first = await run('resume-batch', {candidate_refs: refs, limit:2})
     assert.equal(first.data.items[0].summary, 'Java')
     assert.equal(first.data.items[1].status, 'skipped')
-    const rest = await reader.read(scope, {cursor:first.data.next_cursor}, read, signal)
+    const rest = await run('resume-batch', {cursor:first.data.next_cursor})
     assert.deepEqual(rest.data.items.map(row => row.summary), ['Go'])
     await evaluate('editor.focus()')
     const state = () => evaluate('({key: editor.id, focused:editor===document.activeElement, value:editor.value})')

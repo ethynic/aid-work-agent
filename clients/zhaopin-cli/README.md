@@ -29,4 +29,29 @@ npm.cmd --prefix clients/zhaopin-cli test
 
 测试需要已安装的 Chrome，默认路径为 `C:/Program Files/Google/Chrome/Application/chrome.exe`，非默认安装可设置 `CHROME_PATH`。测试用独立临时配置、随机调试端口和本机合成页，结束时关闭测试实例并清理其目录。共享 MCP 契约覆盖标准输入输出、并发和取消。
 
-职位与收件过滤、批次续读和回复核对仅提供内部逻辑。批读针对已授权的无副作用快照，一个 BatchReader 维护一轮清单，新清单会替代旧清单，游标不跨进程。点击、编辑器和发送的效果通过合成用例验证，未向真实桌面发送输入。真实接入还需验证原标签与控件归属、已读和计费影响、稳定引用、写前记录和写后对账。
+### 用独立进程复查业务流程
+
+以下命令仅适用于仓库内测试。先完成构建，在包目录下用新的临时目录存放合成记录，第二次调用仍指向同一目录。测试入口通过代码注入合成页面，正式入口无法通过参数或配置切换到测试场景。这里的“提交”只写一条测试调用标记，无真实外发。
+
+```powershell
+Set-Location clients/zhaopin-cli
+$state = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
+node tests/fixture.mjs $state version --json
+node tests/fixture.mjs $state list-jobs --keyword 开发 --json
+node tests/fixture.mjs $state list-inbox --job-ref J --kind greeting --unread-only --json
+$first = node tests/fixture.mjs $state resume-batch --candidate-refs A,B,A,C,D --limit 2 --json | ConvertFrom-Json
+node tests/fixture.mjs $state resume-batch --cursor $first.data.next_cursor --json
+node tests/fixture.mjs $state resume-detail --candidate-ref A --json
+node tests/fixture.mjs $state read-chat --chat-ref H --json
+$sent = node tests/fixture.mjs $state send-to --chat-ref H --expected-last M --message private-message --commit --json | ConvertFrom-Json
+node tests/fixture.mjs $state verify-send --receipt-ref $sent.data.receipt_ref --json
+Get-Content -LiteralPath (Join-Path $state calls)
+```
+
+合成清单中的 B 关闭，首批会返回 `PARTIAL_RESULT` 和退出码 1，其余项按序继续。`tests/restart.test.mjs` 还覆盖独立进程异常退出、竞争、回执丢失、筛选、招呼以及 CLI 与 MCP 交叉续读。可用 `node tests/fixture.mjs $state <命令> --help` 查看业务参数。MCP 测试入口使用同一目录并传 `mcp --stdio`。使用测试数据即可，测试目录用完可删除。
+
+### 恢复边界与接线
+
+- `src/page.ts` 定义受信页面适配。页面负责核实身份、职位、来源、稳定目标与已读或扣量语义，确保列表锚点可观察、核对操作效果。真实接入还需按账号走查结果提供适配、受控目录和授权，逐项启用。点击与编辑器验证仍走共享输入和控件回读，测试没有向真实桌面发送输入。
+- `src/records.ts` 复用共享 Windows 当前用户 DPAPI、按资源区分的命名管道与同目录原子替换。普通列表游标、批读进度和招呼预览有效期 24 小时，过期后不能续用。有效期判定不等于文件已被删除。有效期内重交相同的有序去重清单可找回断点，已保存项仅返回历史状态。正文未保存，必要时显式单份补读。可能置已读的未决项不会自动重开。
+- 外发按会话串行。在提交前保存本次基线和正文摘要哈希，确认后复用，未决只查证。回执独立于普通游标的有效期。存储故障或记录损坏会阻止相关提交，不能靠清空记录重试。最终保留与清理策略须在真实接入前核对。

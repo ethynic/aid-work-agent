@@ -158,7 +158,7 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 ### 智联招聘 CLI 离线自测
 
-在 Windows 的目标工作区根目录使用本机 Node.js 和 Chrome。新工作区先安装共享键鼠包和 CLI 各自的依赖。
+在 Windows x64 的目标工作区根目录使用本机 Node.js 22 或以上版本和 Chrome。新工作区先安装共享工作区和 CLI 各自的依赖。CLI 测试会构建共享键鼠包和 Host Core，使用当前 Windows 用户的 DPAPI 与本机进程锁验证重启恢复，需能运行系统 Windows PowerShell。
 
 ```powershell
 npm.cmd --prefix clients/shared ci

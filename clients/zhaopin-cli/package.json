@@ -7,11 +7,12 @@
   "bin": { "zhaopin": "dist/cli/index.js" },
   "files": ["dist"],
   "scripts": {
-    "build": "npm --prefix ../shared/win32-native-input run build && tsc -p tsconfig.json",
+    "build": "npm --prefix ../shared/win32-native-input run build && npm --prefix ../shared/local-tool-host-core run build && tsc -p tsconfig.json",
     "test": "npm run build && node --test tests/*.test.mjs",
     "cli": "node dist/cli/index.js"
   },
   "dependencies": {
+    "@aid/local-tool-host-core": "file:../shared/local-tool-host-core",
     "@aid/win32-native-input": "file:../shared/win32-native-input",
     "@modelcontextprotocol/sdk": "1.30.0",
     "ws": "^8.21.0",
