@@ -428,6 +428,9 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                 candidates.append(item)
             continue
         try:
+            if 'probe_batch_id' in scan and item['status'] != proxy_tasks.TARGET_ACTIVE:
+                await asyncio.to_thread(_record_monitor_scan, item, None)
+                continue
             if proxy_tasks.monitor_target_needs_baseline(item):
                 if await asyncio.to_thread(_read_purpose, item) != 'inbound':
                     if in_flight:
@@ -441,8 +444,15 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                         from src.local_tools import repository
                         receipt = await asyncio.to_thread(repository.get_invocation, in_flight, item['tenant_id'])
                         batch_invocations[in_flight] = receipt
+                        subscribers = [row for row in items if row['monitor_invocation_id'] == in_flight]
+                        probes = [row for row in subscribers if 'probe_batch_id' in (row['monitor_scan'] or {})]
+                        if probes:
+                            if not receipt or receipt['state'] in repository.TERMINAL_STATES:
+                                await asyncio.to_thread(proxy_batch_read.settle_probes, probes,
+                                                        receipt if batch and group_retry_at is None else None)
+                            elif datetime.now(timezone.utc) >= receipt['deadline_at']:
+                                await asyncio.to_thread(repository.request_cancel, in_flight, item['tenant_id'])
                         if batch and group_retry_at is None and receipt and receipt['state'] == 'succeeded':
-                            subscribers = [row for row in items if row['monitor_invocation_id'] == in_flight]
                             if len(subscribers) > 1:
                                 try:
                                     empty_receipts.update(await asyncio.to_thread(
@@ -450,12 +460,14 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                                 except Exception as error:
                                     logger.warning(f'后端日志：企微监控空回执将逐项处理 error={type(error).__name__}')
                     invocation = batch_invocations[in_flight]
+                    if 'probe_batch_id' in scan:
+                        continue
                     if batch and group_retry_at is None and proxy_batch_read.waiting_for_batch(item, invocation):
                         # Occupied and changed routes still resolve the current purpose per target.
                         if unoccupied is None:
                             pending = [row for row in items if row['monitor_invocation_id']
                                        and row['status'] == proxy_tasks.TARGET_ACTIVE]
-                            ordinary, _ = await asyncio.to_thread(proxy_batch_read.split_candidates, pending)
+                            ordinary, _, _ = await asyncio.to_thread(proxy_batch_read.split_candidates, pending)
                             unoccupied = {row['target_id'] for row in ordinary}
                         if item['target_id'] in unoccupied:
                             continue
@@ -508,7 +520,7 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
     if candidates and group_retry_at is None:
         from src.local_tools import repository
         from .proxy_api import MONITOR_MAX_IN_FLIGHT
-        candidates, singles = await asyncio.to_thread(proxy_batch_read.split_candidates, candidates)
+        candidates, singles, probes = await asyncio.to_thread(proxy_batch_read.split_candidates, candidates)
         for item in singles:
             outcome = await _process_target(item, device, parallel=True)
             batch_created |= outcome.batch_created
@@ -531,7 +543,8 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
         for chunk in proxy_batch_read.candidate_chunks(candidates, MONITOR_MAX_IN_FLIGHT):
             try:
                 rejected = await asyncio.to_thread(proxy_batch_read.start_batch, chunk, wait_ms=wait_ms,
-                                                   priority_candidates=priority_candidates)
+                                                   priority_candidates=priority_candidates,
+                                                   probes=probes if chunk[-1] is candidates[-1] else ())
             except repository.DeviceOperationUnresolved:
                 break
             for item in chunk:

@@ -10,7 +10,7 @@ import pytest
 from src.config.settings import settings
 from src.local_tools import api as runtime
 from src.services.agent_runner.execution_repository import ExecutionRepository
-from src.wecom_conversation import proxy_dispatcher, proxy_monitor, proxy_prepared
+from src.wecom_conversation import proxy_batch_read, proxy_dispatcher, proxy_monitor, proxy_prepared
 
 from .bench_proxy_scheduling import _stats
 from .test_proxy_batch_read import _start
@@ -24,6 +24,7 @@ HOT = (1, 2, 51, 52, 101, 152, 201, 252)
 WAVES = (0, 1.5, 3, 4.5)
 INBOUND_ONLY = os.getenv('WECOM_BENCH_INBOUND_ONLY') == '1'
 READ_MS = int(os.getenv('WECOM_BENCH_READ_MS', '0'))
+WRITE_MS = int(os.getenv('WECOM_BENCH_WRITE_MS', '100'))
 
 
 def _traffic(numbers):
@@ -75,6 +76,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
         _start(group, {s: _baseline(cursor=cursors[s]) for s in list(numbers)[offset:offset + 50]})
     execution = ExecutionRepository()
     observed, acquired, ready, started, confirmed = {}, {}, {}, {}, {}
+    probe_pages, early = {}, {}
     expected = defaultdict(deque)
     last = dict.fromkeys(numbers, 100)
     outbox, emitted, read_back = defaultdict(list), set(), set()
@@ -85,6 +87,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     settled = asyncio.Event()
     waiting = None
     persist = proxy_monitor._persist_read_result
+    settle_probes = getattr(proxy_batch_read, 'settle_probes', None)  # Also replay the pre-probe baseline.
 
     def now():
         return monotonic() - origin
@@ -94,6 +97,14 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
         if result == 'batch':
             observed.update(dict.fromkeys((m['msg_id'] for m in messages if m['side'] == 'peer'), now()))
         return result
+
+    def note_probes(items, invocation):
+        accepted = settle_probes(items, invocation)
+        at = now()  # Only the server's committed decision counts, never the capture time.
+        for session in accepted:
+            for msg_id in probe_pages[str(invocation['id']), session]:
+                early.setdefault(msg_id, at)
+        return accepted
 
     def token(at):
         return f'{len(emitted) * 10 + sum(t <= at for t in WAVES):064x}'
@@ -106,26 +117,36 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
             assert waiting is None
             waiting = call
             return
+        probes = {r['session'] for r in _execute(
+            """SELECT session FROM bs_wecom_proxy_task_sessions
+               WHERE tenant_id=%s AND monitor_invocation_id=%s AND monitor_scan ? 'probe_batch_id'""",
+            (group[0], call['invocation_id']))}
         at = now()
         rows = []
         for index, target in enumerate(request['targets']):
             session = target['session']
             assert target['cursor'] == cursors[session]
-            assert last[session] == 100 or last[session] in confirmed or last[session] in read_back
-            surveyed.add(session)
+            if session not in probes:
+                assert last[session] == 100 or last[session] in confirmed or last[session] in read_back
+                surveyed.add(session)
             messages = [m for m in inbox.get(session, ())
                         if last[session] < m['msg_id'] and arrivals[m['msg_id']] <= at]
             for own in outbox[session]:
                 if own['msg_id'] > last[session]:
                     assert own['msg_id'] not in read_back
-                    read_back.add(own['msg_id'])
+                    if session not in probes:
+                        read_back.add(own['msg_id'])
                     messages.append(own)
             messages.sort(key=lambda m: m['msg_id'])
             entry = {'index': index, 'status': 'ok'}
+            if session in probes:
+                probe_pages[call['invocation_id'], session] = [m['msg_id'] for m in messages if m['side'] == 'peer']
             if messages:
-                last[session] = messages[-1]['msg_id']
-                cursors[session] = f'wb1.next{last[session]}'
-                entry.update(next_cursor=cursors[session], messages=messages)
+                next_cursor = f"wb1.next{messages[-1]['msg_id']}"
+                if session not in probes:
+                    last[session] = messages[-1]['msg_id']
+                    cursors[session] = next_cursor
+                entry.update(next_cursor=next_cursor, messages=messages)
             rows.append(entry)
         reads.append(len(rows))
         empty += sum(not row.get('messages') for row in rows)
@@ -220,7 +241,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                     assert not started.keys() & set(ids)
                     await _started(auth, call)
                     started.update(dict.fromkeys(ids, now()))
-                    active = (now() + .1, call, ids)
+                    active = (now() + WRITE_MS / 1000, call, ids)
             deadlines = [job[0] for job in pending] + ([active[0]] if active else [])
             await asyncio.sleep(max(0, min(deadlines) - now()) if deadlines else .01)
             if active and now() >= active[0]:
@@ -250,10 +271,13 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
         return now()
 
     monkeypatch.setattr(proxy_monitor, '_persist_read_result', note_commit)
+    if settle_probes:
+        monkeypatch.setattr(proxy_batch_read, 'settle_probes', note_probes)
     origin = monotonic()
     _, finish = await asyncio.gather(monitor(), deliver())
     assert surveyed == numbers.keys() and not any(expected.values())
     assert arrivals.keys() == observed.keys() == acquired.keys() == ready.keys() == started.keys() == confirmed.keys()
+    assert all(arrivals[i] <= at <= observed[i] for i, at in early.items())
     batches = _execute('SELECT status,reply_plan FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
     assert all(b['status'] == 'succeeded' for b in batches)
     covered = [i for b in batches for r in b['reply_plan']['replies'] for i in r['inbound_msg_ids']]
@@ -272,7 +296,9 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     overlap = sum(observed[i] < WAVES[1] < confirmed[i] for i in hot)
     assert overlap, 'second wave must arrive before the first hot replies have settled'
     print('P40', scope, 'combined' if combine else 'separate', 'reads', len(reads), 'targets', sum(reads),
-          'read_ms', READ_MS, 'empty', empty, 'deferred', deferred,
+          'read_ms', READ_MS, 'write_ms', WRITE_MS, 'empty', empty, 'deferred', deferred,
+          'probes', len(probe_pages), 'early', len(early),
+          'lead', _stats(observed[i] - at for i, at in early.items()) if early else [],
           'overlap', overlap, 'batches', len(batches), 'writes', len(writes), 'read_back', len(read_back),
           'settled', round(finish, 3), 'drain', round(finish - WAVES[-1], 3),
           'pending_at_stop', sum(at > WAVES[-1] for at in confirmed.values()),
@@ -281,5 +307,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                     'total': _peak(arrivals, confirmed)})
     for label, ids in [('hot', hot), ('cold', arrivals.keys() - hot)]:
         print('P40', scope, label, len(ids), 'discovery', _stats(observed[i] - arrivals[i] for i in ids),
+              'first_seen', _stats(early.get(i, observed[i]) - arrivals[i] for i in ids),
+              'early', len(early.keys() & ids),
               'write_wait', _stats(started[i] - ready[i] for i in ids),
               'confirmation', _stats(confirmed[i] - arrivals[i] for i in ids))

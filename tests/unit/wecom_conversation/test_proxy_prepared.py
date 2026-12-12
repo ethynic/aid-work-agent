@@ -115,6 +115,140 @@ def _enrich(group, batch, *, extra=False):
              (Json(snapshot), 102 if extra else 101, batch['id']))
 
 
+async def _probe_response(group, auth, call, *entries, account=None):
+    await _result(auth, call, success=True, effect='none', data={
+        'self_user_id': account or group[2], 'source_generation': _baseline()['generation'],
+        'monitor_batch': {'version': 1, 'targets': list(entries)}})
+
+
+async def _prepare_probe(prepared, monkeypatch, *, pending=False):
+    from .test_proxy_batch_read import _start
+
+    group, auth = prepared
+    monkeypatch.setattr(settings.wecom_proxy, 'batch_monitor_groups', settings.wecom_proxy.prepared_reply_groups)
+    hot, cold = [_locator(i, account=group[2]) for i in range(2)]
+    task = _start(group, {hot: _baseline()})
+    await proxy_monitor.run_tick(group)
+    await _probe_response(group, auth, await _claim_parallel_monitor(auth), {
+        'index': 0, 'status': 'ok', 'next_cursor': 'wb1.once',
+        'messages': [{'msg_id': 101, 'side': 'peer', 'text': 'first'}]})
+    assert await proxy_monitor.run_tick(group, receipt_wake=True)
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    batch, = _execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    if pending:
+        _terminal(group, batch, [_reply()])
+        await proxy_dispatcher.run_tick(group, lane='prepare')
+        assert _batch_row(group[0], batch['id'])['status'] == 'pending'
+    _start(group, {cold: _baseline()})
+    return hot, cold, task, batch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['occupied', 'pilot_disabled'])
+async def test_unavailable_probe_never_blocks_ordinary_slot(prepared, monkeypatch, case):
+    group, auth = prepared
+    hot, cold, _, _ = await _prepare_probe(prepared, monkeypatch)
+    if case == 'occupied':
+        check = proxy_api._active_monitor_reads
+
+        def occupied(db, tenant, device, sessions):
+            return {**check(db, tenant, device, sessions), 'same_session': hot in sessions, 'busy': 1}
+
+        monkeypatch.setattr(proxy_api, '_active_monitor_reads', occupied)
+    else:
+        monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    await proxy_monitor.run_tick(group)
+    call = await _claim_parallel_monitor(auth)
+    assert call['arguments']['monitor_batch']['targets'] == [{'session': cold, 'cursor': _baseline()['cursor']}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['failed', 'missing_side', 'wrong_account', 'halted', 'stopped', 'self', 'empty'])
+async def test_occupied_probe_releases_without_hint_or_single_read_on_unusable_receipt(prepared, monkeypatch, case):
+    group, auth = prepared
+    hot, _, task, _ = await _prepare_probe(prepared, monkeypatch)
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    assert probe['arguments']['monitor_batch']['targets'][1]['session'] == hot
+    if case == 'halted':
+        _execute("UPDATE bs_wecom_proxy_task_sessions SET status='halted',halted_reason='runner_failed_after_retry' "
+                 "WHERE tenant_id=%s AND task_id=%s", (group[0], task))
+    if case == 'stopped':
+        proxy_tasks.request_stop(group[0], USER, task)
+    msg = {'msg_id': 102, 'side': 'self' if case == 'self' else 'peer', 'text': 'unusable'}
+    if case == 'missing_side':
+        msg.pop('side')
+    extra = {'index': 1, 'status': 'failed' if case == 'failed' else 'ok'}
+    if case not in ('empty', 'failed'):
+        extra.update(next_cursor='wb1.speculative', messages=[msg])
+    await _probe_response(group, auth, probe, {'index': 0, 'status': 'ok'}, extra,
+                          account='other-account' if case == 'wrong_account' else None)
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True)
+    state, = _execute('''SELECT monitor_invocation_id,monitor_scan,wb1_cursor,processed_position
+                         FROM bs_wecom_proxy_task_sessions WHERE tenant_id=%s AND task_id=%s''', (group[0], task))
+    assert state['monitor_invocation_id'] is None and state['monitor_scan'] is None
+    assert state['wb1_cursor'] == _baseline()['cursor'] and state['processed_position'] == 100
+    assert len(_execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['preparing', 'pending', 'released'])
+async def test_occupied_probe_only_schedules_fresh_read_after_reply(prepared, monkeypatch, case):
+    from .test_proxy_batch_read import _start
+
+    group, auth = prepared
+    hot, cold, task, batch = await _prepare_probe(prepared, monkeypatch, pending=case == 'pending')
+    old = _baseline()
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    assert probe['arguments']['monitor_batch']['targets'] == [
+        {'session': cold, 'cursor': old['cursor']}, {'session': hot, 'cursor': 'wb1.once'}]
+    assert not await proxy_monitor.run_tick(group)
+    later = {'msg_id': 102, 'side': 'peer', 'text': 'second'}
+
+    async def release():
+        if case != 'pending':
+            _terminal(group, batch, [_reply()])
+        await proxy_dispatcher.run_tick(group, lane='device')
+        send = await _claim_device(auth)
+        assert send['arguments']['session'] == hot
+        await _started(auth, send)
+        await _result(auth, send, **_success(hot))
+        await proxy_dispatcher.run_tick(group, lane='device')
+
+    if case == 'released':
+        await release()
+    await _probe_response(group, auth, probe, {'index': 0, 'status': 'ok'},
+                          {'index': 1, 'status': 'ok', 'next_cursor': 'wb1.speculative',
+                           'has_more': True, 'messages': [later]})
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True)
+    assert len(_execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))) == 1
+    if case != 'released':
+        row = next(row for row in proxy_monitor._load_work_items(group) if row['session'] == hot)
+        assert row['monitor_scan']['batch_deferred'] and not row['monitor_invocation_id']
+        assert row['wb1_cursor'] == old['cursor'] and row['processed_position'] == 100
+        # Even with another spare slot, the accepted hint must not create more probes.
+        another = _locator(2, account=group[2])
+        _start(group, {another: old})
+        assert not await proxy_monitor.run_tick(group, receipt_wake=True)
+        ordinary = await _claim_parallel_monitor(auth)
+        assert ordinary['arguments']['monitor_batch']['targets'] == [{'session': another, 'cursor': old['cursor']}]
+        await _probe_response(group, auth, ordinary, {'index': 0, 'status': 'ok'})
+        await release()
+        await proxy_monitor.run_tick(group, receipt_wake=True)
+    assert _target_row(group[0], task, hot)['wb1_cursor'] == 'wb1.once'
+    fresh = await _claim_parallel_monitor(auth)
+    assert fresh['arguments']['monitor_batch']['targets'] == [{'session': hot, 'cursor': 'wb1.once'}]
+    own = {'msg_id': 103, 'side': 'self', 'text': 'first answer'}
+    await _probe_response(group, auth, fresh, {'index': 0, 'status': 'ok', 'next_cursor': 'wb1.fresh', 'messages': [later, own]})
+    assert await proxy_monitor.run_tick(group, receipt_wake=True)
+    second, = _execute("SELECT input_snapshot FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND status='pending'",
+                       (group[0],))
+    assert second['input_snapshot']['read_range'] == {'start_cursor': 'wb1.once', 'end_cursor': 'wb1.fresh'}
+    assert second['input_snapshot']['messages'] == [later]
+    assert second['input_snapshot']['timeline'] == [later, own]
+
+
 @pytest.mark.asyncio
 async def test_settlement_during_monitor_receipt_refills_from_the_committed_cursor(prepared, monkeypatch):
     from .test_proxy_batch_read import _start

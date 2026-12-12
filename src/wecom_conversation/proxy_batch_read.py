@@ -88,8 +88,8 @@ def _routes(cursor, items):
     first = items[0]
     scope = (first['tenant_id'], first['wecom_account_id'], [item['session'] for item in items])
     owners = {item['session']: item['task_id'] for item in items}
-    busy, single = set(), set()
-    cursor.execute("""SELECT b.task_id,b.session,b.status,t.status AS task_status,t.stop_requested,
+    busy, single, preparing = set(), set(), set()
+    cursor.execute("""SELECT b.task_id,b.session,b.status,b.reply_mode,t.status AS task_status,t.stop_requested,
                              s.status AS target_status
         FROM bs_wecom_proxy_batches b
         JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
@@ -106,6 +106,8 @@ def _routes(cursor, items):
         if row['status'] == 'running' or (row['status'] in ('pending', 'waiting') and
                 row['task_status'] == 'running' and not row['stop_requested'] and row['target_status'] == 'active'):
             busy.add(session)
+            if row['task_id'] == owners[session] and row['reply_mode'] == 'prepare' and row['status'] != 'waiting':
+                preparing.add(session)
         elif row['status'] != 'failed' or row['task_id'] == owners[session]:
             single.add(session)
     cursor.execute("""SELECT s.session FROM bs_wecom_proxy_task_sessions s
@@ -113,16 +115,17 @@ def _routes(cursor, items):
         WHERE s.tenant_id=%s AND t.wecom_account_id=%s AND s.session=ANY(%s)
           AND s.opening_send_status IN ('pending','sending','unknown','unconfirmed')""", scope)
     single.update(row['session'] for row in cursor.fetchall())
-    return busy, single
+    return busy, single, preparing - single
 
 
 def split_candidates(items):
     with get_db_connection() as conn:
-        busy, single = _routes(conn.cursor(), items)
+        busy, single, preparing = _routes(conn.cursor(), items)
     excluded = busy | single
     single -= busy
     return ([item for item in items if item['session'] not in excluded],
-            [item for item in items if item['session'] in single])
+            [item for item in items if item['session'] in single],
+            [item for item in items if item['session'] in preparing and not item['monitor_scan']])
 
 
 def _wake_idle(items):
@@ -175,7 +178,7 @@ def next_reads(candidates, now, *, changed, waiting, defer_idle=None):
     return [oldest], min(WAIT_MAX_MS, remaining_ms)
 
 
-def _lock_candidates(cursor, items, *, invocation_id=None):
+def _lock_positions(cursor, items, *, invocation_id=None):
     from .proxy_tasks import TASK_SUBMISSION_ALLOWED_SQL
 
     first = items[0]
@@ -185,7 +188,8 @@ def _lock_candidates(cursor, items, *, invocation_id=None):
         (first['tenant_id'], first['user_id'], first['device_id'], first['wecom_account_id'],
          sorted({item['task_id'] for item in items})))
     revisions = {row['id']: row['revision'] for row in cursor.fetchall()}
-    empty_only = "AND s.pending_inbound='[]'::jsonb AND s.halted_reason IS NULL" if invocation_id else ''
+    empty_only = ("AND s.pending_inbound='[]'::jsonb AND s.halted_reason IS NULL"
+                  if invocation_id and 'probe_batch_id' not in first['monitor_scan'] else '')
     cursor.execute(f"""SELECT s.id,s.task_id,s.session,s.wb1_cursor,s.source_generation,s.last_checked_at,s.monitor_scan
         FROM bs_wecom_proxy_task_sessions s
         WHERE s.tenant_id=%s AND s.task_id=ANY(%s) AND s.id=ANY(%s) AND s.status='active'
@@ -193,13 +197,70 @@ def _lock_candidates(cursor, items, *, invocation_id=None):
         ORDER BY s.task_id,s.id FOR UPDATE""",
         (first['tenant_id'], list(revisions), [i['target_id'] for i in items], invocation_id))
     rows = {row['id']: row for row in cursor.fetchall()}
-    busy, single = _routes(cursor, items)
-    skipped = busy | single
-    return [item for item in items if (row := rows.get(item['target_id'])) and item['session'] not in skipped
+    return [item for item in items if (row := rows.get(item['target_id']))
             and all(item[key] == first[key] for key in ('tenant_id', 'user_id', 'device_id', 'wecom_account_id'))
             and revisions[row['task_id']] == item['task_revision']
+            and (row['wb1_cursor'] == item['wb1_cursor'] or 'probe_batch_id' in (item['monitor_scan'] or {}))
             and all(row[key] == item[key] for key in (
-                'task_id', 'session', 'wb1_cursor', 'source_generation', 'last_checked_at', 'monitor_scan'))]
+                'task_id', 'session', 'source_generation', 'last_checked_at', 'monitor_scan'))]
+
+
+def _probe_batches(cursor, items):
+    """After locking task and target, use only the current answer's frozen end.
+
+    A successful answer may have committed while the shared read was in flight.
+    Its own checkpoint must then already match the frozen end.
+    """
+    if not items:
+        return {}
+    cursor.execute("""SELECT s.id, b.id AS batch_id, b.batch_end_msg_id,
+            b.input_snapshot#>>'{read_range,end_cursor}' AS end_cursor
+        FROM bs_wecom_proxy_task_sessions s JOIN bs_wecom_proxy_batches b
+          ON b.tenant_id=s.tenant_id AND b.user_id=s.user_id AND b.task_id=s.task_id AND b.session=s.session
+        WHERE s.tenant_id=%s AND s.user_id=%s AND s.id=ANY(%s)
+          AND s.halted_reason IS NULL AND s.pending_inbound='[]'::jsonb
+          AND b.reply_mode='prepare' AND b.runner_id IS NOT NULL AND b.retry_count=0 AND b.cli_error IS NULL
+          AND b.input_snapshot->>'source_generation'=s.source_generation
+          AND ((b.status IN ('running','pending') AND s.wb1_cursor=b.input_snapshot#>>'{read_range,start_cursor}')
+            OR (b.status='succeeded' AND b.id::text=s.monitor_scan->>'probe_batch_id'
+                AND s.wb1_cursor=b.input_snapshot#>>'{read_range,end_cursor}'))""",
+        (items[0]['tenant_id'], items[0]['user_id'], [item['target_id'] for item in items]))
+    return {row['id']: row for row in cursor.fetchall() if (row['end_cursor'] or '').startswith('wb1.')}
+
+
+def settle_probes(items, invocation):
+    """Only a peer beyond the frozen answer can request a fresh, prioritized read."""
+    from .proxy_prepared import pilot_groups
+
+    first = items[0]
+    tenant = first['tenant_id']
+    matches = {}
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        current = _lock_positions(cursor, items, invocation_id=first['monitor_invocation_id'])
+        if not current:
+            return set()
+        if (invocation and invocation['state'] == 'succeeded'
+                and (tenant, str(first['device_id']), first['wecom_account_id']) in pilot_groups()):
+            batches = _probe_batches(cursor, current)
+            for item in current:
+                scan = item['monitor_scan']
+                batch = batches.get(item['target_id'])
+                if (not batch or batch['batch_id'] != scan['probe_batch_id']
+                        or item['task_revision'] != scan.get('probe_revision')):
+                    continue
+                data, error, _ = read_batch({**item, 'wb1_cursor': batch['end_cursor']}, invocation)
+                if data and not error and data.get('sessions') and any(
+                        m.get('side') == 'peer' and m.get('system') is not True and m['msg_id'] > batch['batch_end_msg_id']
+                        for m in data['sessions'][0]['messages']):
+                    matches[item['target_id']] = item['session']
+        cursor.execute("""UPDATE bs_wecom_proxy_task_sessions
+            SET monitor_invocation_id=NULL, monitor_scan=CASE WHEN id=ANY(%s)
+                THEN '{"purpose":"inbound","batch_deferred":true}'::jsonb END
+            WHERE tenant_id=%s AND id=ANY(%s)""",
+            (list(matches), tenant, [item['target_id'] for item in current]))
+        conn.commit()
+    return set(matches.values())
 
 
 def settle_empty_batch(items, invocation):
@@ -230,7 +291,10 @@ def settle_empty_batch(items, invocation):
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        admitted = _lock_candidates(cursor, empty, invocation_id=invocation['id'])
+        locked = _lock_positions(cursor, empty, invocation_id=invocation['id'])
+        busy, single, _ = _routes(cursor, empty)
+        excluded = busy | single
+        admitted = [item for item in locked if item['session'] not in excluded]
         if not admitted:
             return {}
         ids = [item['target_id'] for item in admitted]
@@ -247,8 +311,9 @@ def settle_empty_batch(items, invocation):
     return {i: pages[i]['priority_matches'] for i in ids}
 
 
-def start_batch(items, *, wait_ms=0, priority_candidates=None):
+def start_batch(items, *, wait_ms=0, priority_candidates=None, probes=()):
     from src.local_tools import repository
+    from .proxy_prepared import pilot_groups
     from .proxy_api import MONITOR_MAX_IN_FLIGHT, MONITOR_PAGE_SIZE, _active_monitor_reads
 
     first = items[0]
@@ -265,8 +330,15 @@ def start_batch(items, *, wait_ms=0, priority_candidates=None):
             return set()
         if wait_ms and not supports_wait(operation):
             return set()
-        admitted = _lock_candidates(cursor, items)
-        rejected = {item['target_id'] for item in items} - {item['target_id'] for item in admitted}
+        extras = []
+        if probes and not wait_ms and (tenant_id, device_id, account) in pilot_groups():
+            extras = probes[:BATCH_MAX_TARGETS - len(items)]
+        locked = _lock_positions(cursor, items + extras)
+        busy, single, preparing = _routes(cursor, items + extras)
+        normal = {item['target_id'] for item in items}
+        excluded = busy | single
+        admitted = [item for item in locked if item['target_id'] in normal and item['session'] not in excluded]
+        rejected = normal - {item['target_id'] for item in admitted}
         if not admitted:
             return rejected
         targets = [{'session': item['session'], 'cursor': item['wb1_cursor']} for item in admitted]
@@ -282,6 +354,24 @@ def start_batch(items, *, wait_ms=0, priority_candidates=None):
         active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
         if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT or (wait_ms and active['waiting']):
             return rejected
+        # Spend only spare slots and bytes. Never create another invocation for a probe.
+        extras = [item for item in locked if item['target_id'] not in normal and item['session'] in preparing]
+        if extras and active['busy'] and _active_monitor_reads(
+                cursor, tenant_id, device_id, [item['session'] for item in extras])['same_session']:
+            extras = []
+        batches = _probe_batches(cursor, extras)
+        scans = [{'purpose': 'inbound', 'batch_index': i} for i in range(len(admitted))]
+        for item in extras:
+            batch = batches.get(item['target_id'])
+            if not batch:
+                continue
+            targets.append({'session': item['session'], 'cursor': batch['end_cursor']})
+            if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
+                targets.pop()
+                continue
+            scans.append({'purpose': 'inbound', 'batch_index': len(admitted),
+                          'probe_batch_id': batch['batch_id'], 'probe_revision': item['task_revision']})
+            admitted.append(item)
         cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
                        (DeviceCall(READ_MANY).timeout_seconds,))
         binding = {'parallel': True, 'monitor_purpose': 'inbound', 'batch_targets': [item['target_id'] for item in admitted]}
@@ -289,9 +379,10 @@ def start_batch(items, *, wait_ms=0, priority_candidates=None):
             business_kind='wecom_proxy_monitor_read', dedupe_key=uuid4().hex, business_ref=binding,
             deadline_at=cursor.fetchone()['deadline'], expected_digest=operation.digest)
         cursor.execute("""UPDATE bs_wecom_proxy_task_sessions AS s SET monitor_invocation_id=%s,
-            monitor_scan=jsonb_build_object('purpose','inbound','batch_index',bound.idx-1)
-            FROM unnest(%s::bigint[]) WITH ORDINALITY AS bound(id,idx)
-            WHERE s.tenant_id=%s AND s.id=bound.id""", (invocation, binding['batch_targets'], tenant_id))
+            monitor_scan=bound.scan
+            FROM unnest(%s::bigint[], %s::jsonb[]) AS bound(id,scan)
+            WHERE s.tenant_id=%s AND s.id=bound.id""",
+            (invocation, binding['batch_targets'], [json.dumps(scan) for scan in scans], tenant_id))
         conn.commit()
         return rejected
 
