@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import AsyncMock
 
 import pytest
@@ -209,6 +210,95 @@ async def test_regular_poll_reads_after_empty_result_recorded_slightly_later_tha
     assert fresh['invocation_id'] != invocation['invocation_id']
     assert set(fresh['arguments']['monitor_batch']) == {'version', 'targets'}
     assert fresh['arguments']['monitor_batch']['targets'] == [{'session': locator, 'cursor': old['cursor']}]
+
+
+@pytest.mark.asyncio
+async def test_300_sessions_only_recheck_purpose_for_returned_batch_targets(scheduled, monkeypatch, tmp_path):
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    old = _baseline()
+    locators = [_locator(i) for i in range(300)]
+    for offset in range(0, 300, 50):
+        _start(group, {session: old for session in locators[offset:offset + 50]})
+
+    def targets(invocation):
+        return invocation['arguments']['monitor_batch']['targets']
+
+    async def complete(invocation, *, active=False):
+        rows = [{'index': index, 'status': 'ok'} for index in range(50)]
+        if active:
+            rows[0].update(next_cursor='wb1.new', messages=[{'msg_id': 101, 'side': 'peer', 'text': 'question'}])
+        await _result(auth, invocation, success=True, effect='none', data={
+            'self_user_id': group[2], 'source_generation': old['generation'],
+            'monitor_batch': {'version': 1, 'targets': rows}})
+
+    assert await proxy_monitor.run_tick(group) is False
+    issued = [await _claim_parallel_monitor(auth) for _ in range(4)]
+    assert {row['session'] for call in issued for row in targets(call)} == set(locators[:200])
+    checks = []
+    original = proxy_monitor._read_purpose
+
+    def counted(item):
+        checks.append(item['session'])
+        return original(item)
+
+    monkeypatch.setattr(proxy_monitor, '_read_purpose', counted)
+    before = proxy_monitor._load_work_items(group)
+    elapsed = []
+    for _ in range(3):
+        start = perf_counter()
+        assert await proxy_monitor.run_tick(group) is False
+        elapsed.append(round((perf_counter() - start) * 1000, 1))
+    assert proxy_monitor._load_work_items(group) == before
+    waiting_checks = len(checks)
+    checks.clear()
+
+    await complete(issued[0], active=True)
+    assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
+    issued.append(await _claim_parallel_monitor(auth))
+    partial_checks = len(checks)
+    await complete(issued[1])
+    assert await proxy_monitor.run_tick(group, receipt_wake=True) is False
+    issued.append(await _claim_parallel_monitor(auth))
+    assert sorted(row['session'] for call in issued for row in targets(call)) == sorted(locators)
+    assert {row['cursor'] for call in issued for row in targets(call)} == {old['cursor']}
+    for call in issued[2:]:
+        await complete(call, active=call is issued[-1])
+    assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
+    batches = _execute('SELECT session FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    assert sorted(row['session'] for row in batches) == sorted(targets(call)[0]['session'] for call in (issued[0], issued[-1]))
+    assert not any(row['monitor_invocation_id'] for row in proxy_monitor._load_work_items(group))
+    print(f'P39 waiting_ms={elapsed} waiting_checks={waiting_checks} partial_checks={partial_checks} total_return_checks={len(checks)}')
+    assert waiting_checks == 0
+    assert partial_checks == 50
+    assert sorted(checks) == sorted(locators)
+
+
+@pytest.mark.asyncio
+async def test_busy_or_misbound_targets_detach_while_the_rest_of_a_running_batch_remains_cancellable(
+        scheduled, monkeypatch, tmp_path):
+    from .test_proxy_dispatcher import _make_batch
+
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    busy, stale, sibling = [_locator(i) for i in range(3)]
+    old = _baseline()
+    task = _start(group, {name: old for name in (busy, stale, sibling)})
+    await proxy_monitor.run_tick(group)
+    call = await _claim_parallel_monitor(auth)
+    _make_batch(group[0], task, busy)
+    _execute('UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor=%s WHERE tenant_id=%s AND session=%s',
+             ('wb1.replaced', group[0], stale))
+    assert await proxy_monitor.run_tick(group) is False
+    rows = {row['session']: row for row in proxy_monitor._load_work_items(group)}
+    assert rows[busy]['monitor_invocation_id'] is None and rows[busy]['wb1_cursor'] == old['cursor']
+    assert rows[stale]['monitor_invocation_id'] is None and rows[stale]['wb1_cursor'] == 'wb1.replaced'
+    assert str(rows[sibling]['monitor_invocation_id']) == call['invocation_id']
+    key = (group[0], call['invocation_id'])
+    _execute('UPDATE local_tool_invocations SET deadline_at=clock_timestamp() WHERE tenant_id=%s AND id=%s', key)
+    assert await proxy_monitor.run_tick(group) is False
+    assert _execute('SELECT state FROM local_tool_invocations WHERE tenant_id=%s AND id=%s', key) == [
+        {'state': 'cancel_requested'}]
 
 
 @pytest.mark.asyncio

@@ -47,7 +47,11 @@ def prepared(pilot, monkeypatch, tmp_path):
     schema = {'type': 'object', 'properties': {'session': {'type': 'string'}, 'text': {'type': 'string'},
                                                'mentions': mentions}, 'required': ['session', 'text'],
               'additionalProperties': False}
-    tools = [{'name': name, 'description': 'Fixture', 'inputSchema': schema if role == SEND_TEXT else {'type': 'object'},
+    monitor = {'type': 'object', 'properties': {'monitor_batch': {'type': 'object', 'properties': {
+        'version': {'const': 1}, 'change_token': {'type': 'string'},
+        'wait_for_change_ms': {'type': 'integer', 'minimum': 1, 'maximum': 55000}}}}}
+    schemas = {SEND_TEXT: schema, READ_MANY: monitor, RECONCILE: {'type': 'object'}}
+    tools = [{'name': name, 'description': 'Fixture', 'inputSchema': schemas[role],
               'annotations': {'readOnlyHint': role != SEND_TEXT}}
              for name, role in (('wecom_message_send', SEND_TEXT), ('wecom_read_sessions', READ_MANY),
                                ('wecom_send_status', RECONCILE))]

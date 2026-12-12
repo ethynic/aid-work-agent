@@ -395,6 +395,7 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
     handled = set()
     candidates = []
     batch_invocations = {}
+    unoccupied = None
     change_detected = False
     priority_order = {}
     # Skip freshly completed empty reads only while a batch receipt is filling
@@ -436,8 +437,18 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                     if in_flight not in batch_invocations:
                         from src.local_tools import repository
                         batch_invocations[in_flight] = await asyncio.to_thread(repository.get_invocation, in_flight, item['tenant_id'])
-                    outcome = await _process_target(item, device, parallel=parallel,
-                                                    batch_invocation=batch_invocations[in_flight])
+                    invocation = batch_invocations[in_flight]
+                    if batch and group_retry_at is None and proxy_batch_read.waiting_for_batch(item, invocation):
+                        # Only a no-op wait may use the group occupancy check. Receipts and
+                        # changed routes still resolve the current purpose per target.
+                        if unoccupied is None:
+                            pending = [row for row in items if row['monitor_invocation_id']
+                                       and row['status'] == proxy_tasks.TARGET_ACTIVE]
+                            ordinary, _ = await asyncio.to_thread(proxy_batch_read.split_candidates, pending)
+                            unoccupied = {row['target_id'] for row in ordinary}
+                        if item['target_id'] in unoccupied:
+                            continue
+                    outcome = await _process_target(item, device, parallel=parallel, batch_invocation=invocation)
                 else:
                     outcome = await _process_target(item, device, parallel=parallel)
             else:

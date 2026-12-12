@@ -253,19 +253,11 @@ def result_entries(arguments, data):
     return entries
 
 
-def read_batch(item, invocation):
-    from src.local_tools import repository
-    from .proxy_api import _err, _monitor_read_response
-
-    invocation_id = item['monitor_invocation_id']
-
-    def error(code='WECOM_MONITOR_READ_LOST'):
-        return None, _err(409, '批量监控未确认当前会话的读取范围，保留原游标', code), None
-
+def _bound_request(item, invocation):
     if (not invocation or invocation_role(invocation) != READ_MANY
             or invocation['business_kind'] != 'wecom_proxy_monitor_read'
             or invocation['user_id'] != item['user_id'] or str(invocation['device_id']) != str(item['device_id'])):
-        return error()
+        return None
     ref = invocation.get('business_ref') or {}
     binding = ref.get('batch_targets')
     source = (invocation.get('arguments_json') or {}).get('monitor_batch') or {}
@@ -275,6 +267,30 @@ def read_batch(item, invocation):
             or not isinstance(binding, list) or not isinstance(targets, list) or not 0 <= index < len(targets)
             or len(binding) != len(targets) or binding[index] != item['target_id']
             or targets[index] != {'session': item['session'], 'cursor': item['wb1_cursor']}):
+        return None
+    return source
+
+
+def waiting_for_batch(item, invocation):
+    if (item['status'] != 'active' or item['monitor_scan'].get('purpose') != 'inbound'
+            or not invocation or invocation['state'] not in ('queued', 'claimed', 'running')
+            or datetime.now(timezone.utc) >= invocation['deadline_at']):
+        return False
+    source = _bound_request(item, invocation)
+    return source is not None and 'wait_for_change_ms' not in source
+
+
+def read_batch(item, invocation):
+    from src.local_tools import repository
+    from .proxy_api import _err, _monitor_read_response
+
+    invocation_id = item['monitor_invocation_id']
+
+    def error(code='WECOM_MONITOR_READ_LOST'):
+        return None, _err(409, '批量监控未确认当前会话的读取范围，保留原游标', code), None
+
+    source = _bound_request(item, invocation)
+    if source is None:
         return error()
     if invocation['state'] not in repository.TERMINAL_STATES:
         if datetime.now(timezone.utc) >= invocation['deadline_at']:
@@ -293,13 +309,13 @@ def read_batch(item, invocation):
         return error('PROXY_READ_INVALID')
     if 'wait_for_change_ms' in source:
         status = data['monitor_batch'].get('change_status')
-        if by_index or status not in ('timeout', 'changed') or len(targets) != 1:
+        if by_index or status not in ('timeout', 'changed') or len(source['targets']) != 1:
             return error('PROXY_READ_INVALID')
         return {'change_status': status, 'change_token': source['change_token']}, None, None
     generation = data.get('source_generation')
     if generation != item['source_generation']:
         return error('CURSOR_STALE')
-    entry = by_index.get(index, {'status': 'deferred'})
+    entry = by_index.get(item['monitor_scan']['batch_index'], {'status': 'deferred'})
     if entry.get('status') == 'deferred':
         return {'batch_deferred': True}, None, None
     if entry.get('status') == 'failed':
