@@ -69,7 +69,7 @@ export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: Locald
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
   workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
-  forcedVersion = false,
+  forcedVersion = false, combineRequiredDecrypts = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
   const getState = local.readStateFn ?? (() => readLocalState(local.stateDir))
@@ -80,7 +80,7 @@ export async function withSendSnapshot<T>(
   const prepared = await prepareDecryptedDbs(
     { message: paths.message, user: paths.user, session: paths.session },
     { ctx, current, ...admission,
-      state, getState, putState, workPrefix, tolerateSessionFailure: true, deps: local },
+      state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts, deps: local },
   )
   try {
     return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
@@ -187,7 +187,7 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     }
     return { status: 'unknown', reason: 'scan_limit', ...diagnostic, source_generation: sourceGeneration,
       observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-  }, true).catch(err => {
+  }, true, 'text' in receipt).catch(err => {
     if (err instanceof TransientSnapshotCaptureError && err.sourceId !== receipt.sourceId) {
       throw unavailable('源库代际已变化，不能确认原发送结果')
     }

@@ -397,6 +397,18 @@ Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r
 $r = Run-Case $false $false -RequireForeground -LoseForegroundBeforeCopy
 Assert-True ($r.failure -like '*window_changed*' -and $r.order -ceq 'input,contact-title' -and
     $r.chords -eq 0 -and $r.reads -eq 0) 'a foreground-required recheck must not post even a legacy copy after losing foreground'
+$r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode generation-before-read
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and $r.reads -eq 1 -and
+    $r.order -ceq 'input,contact-title,input,contact-title') 'initial self title must be copied afresh when its owner republishes before GetText'
+$r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode generation-after-read
+Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and $r.reads -eq 2) (
+    'initial self title must discard a generation invalidated during GetText')
+$r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode foreign-before-read
+Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and $r.reads -eq 0) (
+    'initial self title must stop if a different clipboard owner intervenes')
+$r = Run-Case $false $false -SelfConversation -AllowRetry -ClipboardMode focus-before-read
+Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and
+    $r.order -ceq 'input,contact-title') 'initial self title cannot repeat a click after losing foreground'
 $r = Run-Case $false $false -SelfConversation -RetryCopy
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.chords -eq 2 -and
     $r.order -ceq 'input,contact-title,input,contact-title') 'both attempts to copy the self title use the main-window foreground chord'
@@ -463,4 +475,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=46'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=50'

@@ -483,7 +483,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                     if ($copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
                 }
                 if ($copySeq -ne $observedSeq) {
-                    if (-not $RequireForeground -or $copyHwnd -ne [IntPtr]$Hwnd -or $attempt -ge $maxAttempts) {
+                    # 本人会话首次复制也由 Send-WeComSelfTitleCopy 核对主窗前台和焦点。
+                    if ((-not $RequireForeground -and -not $SelfConversation) -or
+                            $copyHwnd -ne [IntPtr]$Hwnd -or $attempt -ge $maxAttempts) {
                         throw 'clipboard_changed'
                     }
                     Write-WeComTitleCopyTrace $clock 'copy_read_generation_changed' $copyTrace $observedSeq

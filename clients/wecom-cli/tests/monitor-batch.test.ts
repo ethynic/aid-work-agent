@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,6 +8,55 @@ import { sessionLocator } from '../src/platform/localdb/sessions.js'
 import { changeGroupFixture, groupMonitorFixture } from './helpers/groupMonitorFixture.js'
 
 const ctx = () => ({ signal: new AbortController().signal, progress() {} })
+
+test('monitor wait wakes on WAL creation or a pre-registration change without taking a snapshot', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-wait-'))
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    const op = createWecomReadSessionsOperation(deps)
+    const session = sessionLocator(current.account, 'R:fixture-a')
+    const start = await op.execute({ sessions: [session] }, ctx())
+    const targets = [{ session, cursor: start.data!.cursor as string }]
+    const page = await op.execute({ monitor_batch: { version: 1, targets } }, ctx())
+    const token = (page.data!.monitor_batch as { change_token: string }).change_token
+    assert.match(token, /^[0-9a-f]{64}$/)
+    let probes = 0
+    deps.probeAccountFn = async () => {
+      if (++probes === 2) utimesSync(current.dataDir.db_paths!.message!, 1, 1)
+      return current
+    }
+    const interrupted = await op.execute({ monitor_batch: { version: 1, targets } }, ctx())
+    assert.ok(interrupted.success)
+    assert.equal((interrupted.data!.monitor_batch as { change_token?: string }).change_token, undefined)
+    const stable = await op.execute({ monitor_batch: { version: 1, targets } }, ctx())
+    const stableToken = (stable.data!.monitor_batch as { change_token: string }).change_token
+    assert.notEqual(stableToken, token)
+    deps.loadKeyFn = async () => { throw new Error('a change hint must not decrypt a snapshot') }
+    const wait = async (ms: number, context = ctx()) => {
+      const monitor_batch = { version: 1 as const, targets, wait_for_change_ms: ms, change_token: stableToken }
+      const outcome = await op.execute({ monitor_batch }, context)
+      if (!outcome.success) return outcome.code
+      const result = outcome.data!.monitor_batch as { targets: unknown[]; change_status: string }
+      assert.deepEqual(result.targets, [])
+      return result.change_status
+    }
+    assert.equal(await wait(55001), 'INVALID_ARGUMENT')
+    assert.equal(await wait(20), 'timeout')
+    const controller = new AbortController()
+    const cancelled = wait(5000, { ...ctx(), signal: controller.signal })
+    setTimeout(() => controller.abort(), 50)
+    assert.equal(await cancelled, 'CANCELLED')
+    const change = wait(5000)
+    setTimeout(() => writeFileSync(current.dataDir.db_paths!.message! + '-wal', 'new'), 100)
+    assert.equal(await change, 'changed')
+    assert.equal(await wait(1000), 'changed')
+    probes = 0
+    deps.probeAccountFn = async () => ++probes === 1 ? current : { ...current, account: 'changed' }
+    assert.equal(await wait(1000), 'IDENTITY_UNCONFIRMED')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('concurrent batches open one snapshot but a later batch observes fresh messages', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-share-'))

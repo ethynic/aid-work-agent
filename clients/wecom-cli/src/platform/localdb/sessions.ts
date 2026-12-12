@@ -1,5 +1,6 @@
 /** Three-tool DB read facade. Locators identify conversations; they grant no authority. */
-import { basename } from 'node:path'
+import { basename, dirname } from 'node:path'
+import { statSync, watch, type FSWatcher } from 'node:fs'
 import { CodedOperationError, CancelledError, type ErrorCode, type OpContext } from '../../operations/types.js'
 import type { OperationOutcome } from '../../operations/context.js'
 import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailable,
@@ -15,7 +16,8 @@ export const SESSION_RESULT_BYTES = 16 * 1024
 /** 日期模式每页默认条数（设计 §4.1：每页总数默认 100，预算不足可更少并续页）。 */
 export const DAY_READ_LIMIT = 100
 export interface AttachmentRead { message_id: number; offset?: number; max_bytes?: number }
-interface MonitorBatch { version: 1; targets: { session: string; cursor: string }[] }
+interface MonitorBatch { version: 1; targets: { session: string; cursor: string }[]
+  wait_for_change_ms?: number; change_token?: string }
 export interface SessionReadArgs { sessions?: string[]; cursor?: string; limit?: number; single?: boolean; metadataOnly?: boolean; attachment?: AttachmentRead;
   date?: string; timezone?: string; include_context?: boolean; include_recent_context?: boolean; monitor_batch?: MonitorBatch }
 interface Locator { account: string; conversation_id: string }
@@ -49,11 +51,16 @@ export function validateSessionRead(args: SessionReadArgs): string | null {
     const batch = args.monitor_batch
     if (!batch || batch.version !== 1 || !Array.isArray(batch.targets) || !batch.targets.length || batch.targets.length > 50 ||
         Object.keys(args).some(key => !['monitor_batch', 'limit'].includes(key)) ||
-        Object.keys(batch).some(key => !['version', 'targets'].includes(key)) ||
+        Object.keys(batch).some(key => !['version', 'targets', 'wait_for_change_ms', 'change_token'].includes(key)) ||
         batch.targets.some(target => !target || Object.keys(target).some(key => !['session', 'cursor'].includes(key)) ||
           typeof target.session !== 'string' || !target.session.startsWith('ws1.') || target.session.length > 2048 ||
           typeof target.cursor !== 'string' || !target.cursor.startsWith('wb1.') || target.cursor.length > 16384) ||
         new Set(batch.targets.map(target => target.session)).size !== batch.targets.length) return '批量监控须提供独立的稳定会话和各自原游标'
+    if (batch.wait_for_change_ms !== undefined || batch.change_token !== undefined) {
+      if (batch.targets.length !== 1 || !Number.isInteger(batch.wait_for_change_ms) ||
+          batch.wait_for_change_ms! < 1 || batch.wait_for_change_ms! > 55000 ||
+          typeof batch.change_token !== 'string' || !/^[0-9a-f]{64}$/.test(batch.change_token)) return '等待库变化须提供单个原游标、上次变化标记和1–55000毫秒等待时间'
+    }
   }
   if (args.sessions !== undefined && (!Array.isArray(args.sessions) || !args.sessions.length || args.sessions.length > 50 ||
       args.sessions.some(value => typeof value !== 'string' || !value.trim() || value.length > (value.startsWith('ws1.') ? 2048 : 100)))) return 'sessions须为1–50个会话名称或读取返回的会话标识'
@@ -409,9 +416,62 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
   return { message: '已检查各会话的原游标及增量', data: payload }
 }
 
+// A revision is only a wake hint. A missing WAL is a valid revision, but an
+// unreadable file cannot certify that the snapshot stayed unchanged.
+function messageRevision(current: CurrentAccount): string | undefined {
+  const path = current.dataDir.db_paths!.message!
+  try {
+    const files = [path, path + '-wal'].map(name => {
+      const stat = statSync(name, { bigint: true, throwIfNoEntry: false })
+      return stat && [stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size].map(String)
+    })
+    return files[0] && hash([current.account, current.windowPid, path, files])
+  } catch { return undefined }
+}
+
+async function waitForMessageChange(current: CurrentAccount, batch: MonitorBatch, signal: AbortSignal) {
+  const { session, cursor } = batch.targets[0]!
+  const locator = parseSession(session, current.account)
+  const old = decode(cursor, 'wb1.') as Cursor
+  if (!('conversation_id' in locator) || old?.account !== current.account || old.single !== false ||
+      !Array.isArray(old.scope) || old.scope.length !== 1 || old.scope[0] !== locator.conversation_id) {
+    throw new CodedOperationError('CURSOR_UNSUPPORTED', '等待目标与原游标不一致')
+  }
+  checkCancelled(signal)
+  const path = current.dataDir.db_paths!.message!
+  const names = [basename(path).toLowerCase(), basename(path).toLowerCase() + '-wal']
+  return new Promise<'timeout' | 'changed'>((resolve, reject) => {
+    let watcher: FSWatcher | undefined
+    const changed = () => messageRevision(current) !== batch.change_token
+    const timeout = setTimeout(() => finish(changed() ? 'changed' : 'timeout'), batch.wait_for_change_ms)
+    // Some filesystems do not deliver notifications reliably. Stat only the two
+    // source files as a fallback; never open or decrypt them in a wait.
+    const poll = setInterval(() => { if (changed()) finish('changed') }, 1000)
+    const abort = () => finish('cancelled')
+    function finish(status: 'changed' | 'timeout' | 'cancelled') {
+      clearTimeout(timeout)
+      clearInterval(poll)
+      watcher?.close()
+      signal.removeEventListener('abort', abort)
+      if (status === 'cancelled') reject(new CancelledError())
+      else resolve(status)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      watcher = watch(dirname(path), (_, name) => {
+        if (name ? names.includes(name.toLowerCase()) : changed()) finish('changed')
+      })
+      watcher.on('error', () => watcher?.close())
+    } catch { /* Polling remains active when the directory cannot be watched. */ }
+    // Check after subscribing to cover writes between capture and registration.
+    if (changed()) finish('changed')
+  })
+}
+
 // Only in-flight monitor captures are shared. A later read, including a send
 // confirmation, must never reuse a snapshot whose capture has completed.
 type MonitorCapture = {
+  changeToken?: string
   result: Promise<PreparedDecryptedDbs>
   controller: AbortController
   readers: number
@@ -420,7 +480,7 @@ type MonitorCapture = {
 const monitorCaptures = new WeakMap<LocaldbReadDeps, Map<string, MonitorCapture>>()
 
 async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0], identities: string[],
-  params: PrepareDecryptedParams): Promise<PreparedDecryptedDbs> {
+  params: PrepareDecryptedParams): Promise<PreparedDecryptedDbs & { changeToken?: string }> {
   const { ctx, current, deps } = params
   checkCancelled(ctx.signal)
   const key = JSON.stringify([current.account, current.windowPid, current.dataDir.dir, paths, identities,
@@ -430,9 +490,10 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
   let capture = captures.get(key)
   if (!capture || capture.controller.signal.aborted) {
     const controller = new AbortController()
+    const changeToken = messageRevision(current)
     const result = prepareDecryptedDbs(paths, { ...params, ctx: { ...ctx, signal: controller.signal } })
       .finally(() => { if (captures.get(key)?.controller === controller) captures.delete(key) })
-    capture = { result, controller, readers: 0, waiting: 0 }
+    capture = { result, changeToken, controller, readers: 0, waiting: 0 }
     captures.set(key, capture)
   }
   const shared = capture
@@ -442,7 +503,7 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
   ctx.signal.addEventListener('abort', cancel, { once: true })
   try {
     const { work, sourceId } = await shared.result
-    return { sourceId, work: { ...work, cleanup: () => --shared.readers > 0 || work.cleanup() } }
+    return { sourceId, changeToken: shared.changeToken, work: { ...work, cleanup: () => --shared.readers > 0 || work.cleanup() } }
   } finally {
     ctx.signal.removeEventListener('abort', cancel)
   }
@@ -475,13 +536,25 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const identities = sourcePaths.map(path => getFileId(path))
   const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
+    combineRequiredDecrypts: !!prepareSend,
   }
-  const { work, sourceId } = args.monitor_batch
-    ? await monitorSnapshot(paths, identities, params)
-    : await prepareDecryptedDbs(paths, params)
-  const assertFresh = async (verificationCtx: OpContext) => {
+  const verifyAccount = async (verificationCtx: OpContext) => {
     const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)
     if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
+    checkCancelled(verificationCtx.signal)
+  }
+  if (args.monitor_batch?.wait_for_change_ms) {
+    const change_status = await waitForMessageChange(current, args.monitor_batch, ctx.signal)
+    await verifyAccount(ctx)
+    return { message: '已结束等待本地消息库变化', data: { channel: 'local-db', scope: 'current_account_local_synced',
+      navigated: false, self_user_id: current.account, monitor_batch: { version: 1, targets: [], change_status } } }
+  }
+  const prepared: PreparedDecryptedDbs & { changeToken?: string } = args.monitor_batch
+    ? await monitorSnapshot(paths, identities, params)
+    : await prepareDecryptedDbs(paths, params)
+  const { work, sourceId } = prepared
+  const assertFresh = async (verificationCtx: OpContext) => {
+    await verifyAccount(verificationCtx)
     if (sourceId !== identities[0] || sourcePaths.some((path, index) => getFileId(path) !== identities[index])) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '读取期间源库发生替换，原游标未推进')
     checkCancelled(verificationCtx.signal)
   }
@@ -609,6 +682,9 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     }
     if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, baseline, assertFresh })
     await assertFresh(ctx)
+    if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
+      Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })
+    }
   } catch (error) { failure = error }
   finally {
     if (!work.cleanup()) {

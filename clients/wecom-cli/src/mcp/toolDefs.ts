@@ -324,7 +324,10 @@ export const TOOL_DEFS: WecomToolDef[] = [
       include_recent_context: z.boolean().optional().describe('单个稳定会话按原游标增量读取时，在现有预算内附带近期前文'),
       monitor_batch: z.object({ version: z.literal(1), targets: z.array(z.object({
         session: z.string().min(1).max(2048), cursor: z.string().min(1).max(16384),
-      }).strict()).min(1).max(50) }).strict().optional().describe('自动聊天在同一快照内检查最多50个会话及各自原游标'),
+      }).strict()).min(1).max(50),
+      wait_for_change_ms: z.number().int().min(1).max(55000).optional(),
+      change_token: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      }).strict().optional().describe('自动聊天在同一快照内检查最多50个会话及各自原游标，空闲时可用单个原游标及上次返回的 change_token 等待库变化'),
     },
     annotations: { title: '企业微信批量读取', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },

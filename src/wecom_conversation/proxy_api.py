@@ -203,7 +203,9 @@ def _monitor_read_response(result, *, for_monitor=False, context_requested=False
 
 
 def _active_monitor_reads(cursor, tenant_id, device_id, sessions):
-    cursor.execute('''SELECT COUNT(*) AS busy, COALESCE(BOOL_OR(
+    cursor.execute('''SELECT COUNT(*) AS busy,
+        BOOL_OR(arguments_json#>'{monitor_batch,wait_for_change_ms}' IS NOT NULL) AS waiting,
+        COALESCE(BOOL_OR(
         jsonb_exists_any(arguments_json->'sessions', %s::text[]) OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(COALESCE(arguments_json#>'{monitor_batch,targets}', '[]')) AS target
              WHERE target->>'session'=ANY(%s::text[]))), FALSE) AS same_session

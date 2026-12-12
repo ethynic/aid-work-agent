@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import re
 from uuid import uuid4
 
 from src.config.settings import settings
@@ -12,12 +13,22 @@ from .operations import DeviceCall, READ_MANY, enqueue_in_tx, invocation_role, p
 
 BATCH_MAX_TARGETS = 50
 BATCH_MAX_ARGUMENT_BYTES = 64 * 1024
+WAIT_MAX_MS = 55000
+IDLE_RECHECK_SECONDS = 120
 
 
 def supports_batch(operation):
     schema = (operation.definition['inputSchema'].get('properties') or {}).get('monitor_batch') or {}
     version = (schema.get('properties') or {}).get('version') or {}
     return schema.get('type') == 'object' and (version.get('const') == 1 or version.get('enum') == [1])
+
+
+def supports_wait(operation):
+    schema = (operation.definition['inputSchema'].get('properties') or {}).get('monitor_batch') or {}
+    properties = schema.get('properties') or {}
+    duration = properties.get('wait_for_change_ms') or {}
+    return (duration.get('type') == 'integer' and duration.get('maximum', WAIT_MAX_MS) == WAIT_MAX_MS
+            and (properties.get('change_token') or {}).get('type') == 'string')
 
 
 def batch_enabled(key, operation):
@@ -31,7 +42,7 @@ def batch_candidate(item):
     scan = item['monitor_scan'] or {}
     return (item['status'] == 'active' and item['session'].startswith('ws1.') and item['source_generation']
             and (item['wb1_cursor'] or '').startswith('wb1.') and not item['monitor_invocation_id']
-            and (not scan or scan.get('batch_deferred') is True))
+            and (not scan or scan.get('batch_deferred') is True or 'change_token' in scan))
 
 
 def _request(targets, limit):
@@ -99,6 +110,48 @@ def split_candidates(items):
             [item for item in items if item['session'] in single])
 
 
+def _wake_idle(items):
+    """Persist the wake for later pages even when all four read slots fill."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""WITH idle AS (
+            SELECT id FROM bs_wecom_proxy_task_sessions
+            WHERE tenant_id=%s AND id=ANY(%s) AND status='active'
+              AND monitor_invocation_id IS NULL AND monitor_scan ? 'change_token'
+            ORDER BY task_id,id FOR UPDATE)
+            UPDATE bs_wecom_proxy_task_sessions s
+            SET monitor_scan='{"purpose":"inbound","batch_deferred":true}'::jsonb
+            FROM idle WHERE s.id=idle.id AND s.tenant_id=%s RETURNING s.id,s.monitor_scan""",
+            (items[0]['tenant_id'], [item['target_id'] for item in items], items[0]['tenant_id']))
+        changed = {row['id']: row['monitor_scan'] for row in cursor.fetchall()}
+        conn.commit()
+    return [{**item, 'monitor_scan': changed[item['target_id']]} for item in items if item['target_id'] in changed]
+
+
+def next_reads(candidates, now, *, changed, waiting):
+    """Keep the oldest empty proof as the group's bounded wait anchor."""
+    idle, ready = [], []
+    for item in candidates:
+        if (item['monitor_scan'] or {}).get('change_token') and item['last_checked_at']:
+            idle.append(item)
+        else:
+            ready.append(item)
+    if not idle:
+        return ready, 0
+    oldest = idle[0]
+    age = (now - oldest['last_checked_at']).total_seconds()
+    remaining_ms = int((IDLE_RECHECK_SECONDS - age) * 1000)
+    if changed or remaining_ms <= 0:
+        return ready + _wake_idle(idle), 0
+    if ready or waiting:
+        return ready, 0
+    # Finish the backlog first. Different captures during a scan must not
+    # repeatedly preempt later pages when the database is busy.
+    if len({item['monitor_scan']['change_token'] for item in idle}) > 1:
+        return _wake_idle(idle), 0
+    return [oldest], min(WAIT_MAX_MS, remaining_ms)
+
+
 def _lock_candidates(cursor, items):
     from .proxy_tasks import TASK_SUBMISSION_ALLOWED_SQL
 
@@ -124,7 +177,7 @@ def _lock_candidates(cursor, items):
                 'task_id', 'session', 'wb1_cursor', 'source_generation', 'last_checked_at', 'monitor_scan'))]
 
 
-def start_batch(items):
+def start_batch(items, *, wait_ms=0):
     from src.local_tools import repository
     from .proxy_api import MONITOR_MAX_IN_FLIGHT, MONITOR_PAGE_SIZE, _active_monitor_reads
 
@@ -140,16 +193,20 @@ def start_batch(items):
         operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
         if operation is None or not batch_enabled((tenant_id, user_id, device_id, account), operation):
             return set()
+        if wait_ms and not supports_wait(operation):
+            return set()
         admitted = _lock_candidates(cursor, items)
         rejected = {item['target_id'] for item in items} - {item['target_id'] for item in admitted}
         if not admitted:
             return rejected
         targets = [{'session': item['session'], 'cursor': item['wb1_cursor']} for item in admitted]
         arguments = _request(targets, MONITOR_PAGE_SIZE)
+        if wait_ms:
+            arguments['monitor_batch'].update(wait_for_change_ms=wait_ms, change_token=first['monitor_scan']['change_token'])
         if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
             return {item['target_id'] for item in items}
         active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
-        if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
+        if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT or (wait_ms and active['waiting']):
             return rejected
         cursor.execute("SELECT clock_timestamp()+(%s*interval '1 second') AS deadline",
                        (DeviceCall(READ_MANY).timeout_seconds,))
@@ -215,12 +272,17 @@ def read_batch(item, invocation):
         return data, call_error, None
     if data.get('self_user_id') != item['wecom_account_id']:
         return error('IDENTITY_UNCONFIRMED')
-    generation = data.get('source_generation')
-    if generation != item['source_generation']:
-        return error('CURSOR_STALE')
     by_index = result_entries(invocation['arguments_json'], data)
     if by_index is None:
         return error('PROXY_READ_INVALID')
+    if 'wait_for_change_ms' in source:
+        status = data['monitor_batch'].get('change_status')
+        if by_index or status not in ('timeout', 'changed') or len(targets) != 1:
+            return error('PROXY_READ_INVALID')
+        return {'change_status': status, 'change_token': source['change_token']}, None, None
+    generation = data.get('source_generation')
+    if generation != item['source_generation']:
+        return error('CURSOR_STALE')
     entry = by_index.get(index, {'status': 'deferred'})
     if entry.get('status') == 'deferred':
         return {'batch_deferred': True}, None, None
@@ -238,6 +300,8 @@ def read_batch(item, invocation):
                                             or len(next_cursor) > 16384))
             or (messages and (not next_cursor or next_cursor == item['wb1_cursor']))):
         return error('PROXY_READ_INVALID')
+    token = data['monitor_batch'].get('change_token')
     return {'self_user_id': data['self_user_id'], 'source_generation': generation,
+            'change_token': token if isinstance(token, str) and re.fullmatch('[0-9a-f]{64}', token) else None,
             'cursor': next_cursor or item['wb1_cursor'], 'has_more': entry.get('has_more') is True,
             'sessions': [{'session': item['session'], 'messages': messages, 'recent_context': entry.get('recent_context')}]}, None, None

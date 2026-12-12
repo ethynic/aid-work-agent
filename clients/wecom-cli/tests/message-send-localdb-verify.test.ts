@@ -1075,7 +1075,9 @@ test('stable session with empty mentions uses the plain-text path and still veri
       mentionPythonFn: () => { throw new Error('plain text must not need the mention composer') } })
     const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
     const workdirs: string[] = []
+    const decrypts: string[] = []
     f.deps.runPyFn = async (params, opts) => {
+      if (params[0] === 'decrypt') decrypts.push(params[3]!)
       if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
         workdirs.push(params[params.indexOf('--workdir') + 1]!)
       }
@@ -1089,5 +1091,7 @@ test('stable session with empty mentions uses the plain-text path and still veri
     assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
     assert.equal(workdirs.length, 2, 'stable resolution must include the target baseline without listing every chat')
     assert.notEqual(workdirs[0], workdirs[1], 'outbound confirmation must open its own fresh workdir')
+    assert.deepEqual(decrypts, [workdirs[0], workdirs[1], workdirs[1]],
+      'one pre-send process must validate all three required databases, verification isolates its optional session database')
   } finally { f.close() }
 })

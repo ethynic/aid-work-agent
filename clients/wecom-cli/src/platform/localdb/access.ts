@@ -21,7 +21,7 @@ import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResul
 import { loadKey, saveKey, clearKey, refreshCachedKey, type KeyBinding, type StoredKey } from './keystore.js'
 import { captureSnapshot, type CaptureSnapshotResult } from './snapshot.js'
 import { createLocaldbWorkDir, sweepArtifacts, type LocaldbWorkDir } from './cleanup.js'
-import { runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
+import { DEFAULT_LOCALDB_PY_TIMEOUT_MS, runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
 import { logLocaldbEvent, type LocaldbLogEvent } from './log.js'
 import { checkCancelled, type CurrentAccount } from './identity.js'
 
@@ -153,6 +153,7 @@ export interface PrepareDecryptedParams extends VersionAdmission {
    * failed 部分返回，不拖垮整个快照，能力不足由 resolve sources 报告）。
    */
   tolerateSessionFailure: boolean
+  combineRequiredDecrypts?: boolean
   deps: LocaldbAccessDeps
 }
 
@@ -188,9 +189,10 @@ export async function prepareDecryptedDbs(
     if (getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
   }
 
-  const call = async (params: string[], input?: string): Promise<Record<string, unknown>> => {
+  const call = async (params: string[], input?: string, databases = 1): Promise<Record<string, unknown>> => {
     checkCancelled(ctx.signal)
-    const result = await runPy(params, { signal: ctx.signal, ...(input === undefined ? {} : { stdin: input }) })
+    const result = await runPy(params, { signal: ctx.signal, timeoutMs: DEFAULT_LOCALDB_PY_TIMEOUT_MS * databases,
+      ...(input === undefined ? {} : { stdin: input }) })
     checkCancelled(ctx.signal) // runLocaldbPy 已等待 close，随后才允许 finally 清理。
     if (!result.ok || !result.data) throw unavailable('本地库子进程未完成，请检查 Python 环境')
     return result.data
@@ -258,6 +260,7 @@ export async function prepareDecryptedDbs(
     work = (deps.workDirFn ?? (() => createLocaldbWorkDir(workPrefix, deps.workBaseDir)))()
     if (!work) throw unavailable('无法创建本地库临时产物目录')
     const logicals = ['message', 'user', 'session'] as const
+    const pending: string[] = []
     for (const logical of logicals) {
       const path = paths[logical]
       if (!path) {
@@ -283,11 +286,19 @@ export async function prepareDecryptedDbs(
         }
         if (logical === 'message') checkSource()
         if (key === null) key = await recoverKey()
-        const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir, '--runtime']
-        let decrypted = await call(decryptParams, key)
-        if (logical === 'message' && decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
+        // Combine the required databases of one snapshot. The optional session
+        // remains independent so its fallback cannot mask a required failure.
+        pending.push(snapshot.dbSnapshot, snapshot.walSnapshot ?? '-')
+        if (params.combineRequiredDecrypts && (logical === 'message' ||
+            logical === 'user' && paths.session && !params.tolerateSessionFailure)) continue
+        const count = pending.length / 2
+        const decryptParams = ['decrypt', pending[0]!, pending[1]!, work.dir, '--runtime', ...pending.slice(2)]
+        pending.length = 0
+        let decrypted = await call(decryptParams, key, count)
+        if ((logical === 'message' || count > 1 && decrypted.failed_index === 0) &&
+            decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
           key = await recoverKey(existing)
-          decrypted = await call(decryptParams, key)
+          decrypted = await call(decryptParams, key, count)
         }
         if (decrypted.ok !== true) {
           if (decrypted.error === 'SNAPSHOT_UNSTABLE') throw new CodedOperationError('SNAPSHOT_UNSTABLE', '快照内容不可信')

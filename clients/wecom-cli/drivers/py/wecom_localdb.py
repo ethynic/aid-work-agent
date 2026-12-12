@@ -3510,9 +3510,9 @@ def main():
         pid_list, db, max_region, full = parsed
         emit(cmd_keyscan(pid_list, db, max_region, full), keep_hex_fields=('key_hex',))
         return
-    if len(args) >= 4 and args[0] == 'decrypt' and args[4:] in ([], ['--runtime']):
-        db_path, wal_arg, outdir = args[1], args[2], args[3]
-        wal_path = None if wal_arg in ('-', '') else wal_arg
+    if args and args[0] == 'decrypt' and (len(args) == 4 or
+            (len(args) in (5, 7, 9) and args[4] == '--runtime')):
+        sources = args[1:3] + args[5:]
         key_text = sys.stdin.read()
         try:
             mkey = bytes.fromhex(''.join(key_text.split()))
@@ -3523,7 +3523,15 @@ def main():
             emit({'ok': False, 'error': 'BAD_KEY',
                   'detail': '密钥长度须为 16 字节（wxaes128 主密钥），实际 %d 字节' % len(mkey)})
             return
-        emit(cmd_decrypt(db_path, wal_path, outdir, mkey, runtime=len(args) == 5))
+        for index in range(0, len(sources), 2):
+            db_path, wal_arg = sources[index:index + 2]
+            wal_path = None if wal_arg in ('-', '') else wal_arg
+            result = cmd_decrypt(db_path, wal_path, args[3], mkey, runtime=len(args) >= 5)
+            if not result.get('ok'):
+                if len(sources) > 2:
+                    result['failed_index'] = index // 2
+                break
+        emit(result)
         return
     emit({'ok': False, 'error': 'BAD_ARGS',
           'message': '用法：wecom_localdb.py snapshot-verify <wal> | decrypt <db> <wal|-> <outdir> [--runtime]'

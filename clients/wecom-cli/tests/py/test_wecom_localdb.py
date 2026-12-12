@@ -287,6 +287,15 @@ class DecryptTest(FixtureMixin, unittest.TestCase):
         payload, out = run_driver(['decrypt', db_path, wal_arg, outdir], stdin_text=key.hex())
         return payload, out
 
+    def test_combined_decrypt_rejects_a_later_required_database_with_a_bad_wal(self):
+        source, wal = self.write_scenario('combined', b'invalid wal')
+        outdir = self.out_dir('combined')
+        args = ['decrypt', source, '-', outdir, '--runtime', source, wal]
+        failed, _ = run_driver(args, stdin_text=MKEY.hex())
+        self.assertEqual((failed['error'], failed['failed_index']), ('SNAPSHOT_UNSTABLE', 1))
+        stale, _ = run_driver(args, stdin_text=(bytes(16)).hex())
+        self.assertEqual((stale['error'], stale['failed_index']), ('KEY_VERIFY_FAILED', 0))
+
     def expect_rows(self, payload, rows, expect_wal=True):
         self.assertTrue(payload['ok'], payload.get('detail', ''))
         self.assertEqual(payload['integrity'], 'ok')
