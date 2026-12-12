@@ -37,6 +37,7 @@
 | 20261110-2201 | 系统健康真实模型错误率 | 📋 待规划 | 模型网关侧 LLM 调用失败率统计（KeyPool/CircuitBreaker 补失败计数），发现「限流被重试兜住、对话未失败」隐患；替代已删除的同源重复行（2026-11-10） | — | — |
 | 20261113-1000 | Runner 重工具服务化 | 🔧 部分完成（B1 压测达标，验收修复已部署 agent2） | 2026-11-14 真机压测：23 并发混合负载全过（排队 p95 12.9s、DB 34、看门狗零误杀、busy/allowlist/认证/计费扫描达标）；F1 重放接管/F3 取消传播/F4 guard 脚本已修并部署 agent2（f45016ca）、F2 heavy 内存已调 2g、F5 口径登记；B2（analyze_data 远程派发）、验收 7 四工具本地全链路回归、验收 11 真实模板端到端待办。 | [设计](system/runner-heavy-tool-service-design.md) | — |
 | 20261020-recruiting-error-perf | 招聘链路单点错误治理与 Win32 输入性能修复 | 🔧 部分完成 | 单份跳过+多轮CR+读取链路PS全迁Node完成（双通道对照验证），Phase 6 真机观察待做 | [复盘](incidents/recruiting-runtime-filter-timeout-and-resume-blocked-20261020.md) | [计划](plans/plan-recruiting-error-containment-and-input-performance.md) |
+| 20261211-1730 | 知识库大 Excel 上传内存放大审计与优化 | 🔧 部分完成（P0 已部署诺度；A 并发嵌入 + B 异步上传已实现待部署） | 诺度 4.78MB xlsx（561 万字符/40251 chunks）两次 memcg OOM + 重复入库重复计费；P0（numpy 向量 165MB + 准入闸门）已部署诺度复测通过（峰值 990MB 零 OOM，但总耗时 31.5min 仍超 nginx 1800s）；第二轮 A（embed_batch 并发 4 路嵌入 22min→~6min）+ B（上传秒回入队 knowledge_ingest_tasks + 后台调度器并发闸门 1 + md5 判重 + 前端轮询状态）已实现，单测+隔离库集成+i18n+构建全绿。剩余：落库 9.3min 优化（pgvector HNSW 批量）、解析驻留削减。 | [审计与方案](system/knowledge-base/excel-large-upload-memory-audit.md) | — |
 | 20261020-1223 | 腾讯文档知识库导入 | ✅ 已完成开发（待生产部署） | 2026-12-03 真机验收全通（双路径入库）；12-04 扩展支持表格（sheet）与 PDF 类型：原格式导出 XLSX/PDF 复用既有解析入库，sheet 导出实际格式待真机确认。 12-04 增加批次级「保留 Word 原件」开关（tdoc_import_batches.keep_original）：tree 路径在线文档额外导出 DOCX 登记 metadata.original_file，文档列表「下载原件」；12-04 二次导入沿用旧文档现有栏目，不再重置回默认分类。 | — | [计划](plans/plan-tencent-docs-knowledge-import.md) |
 | 20261204-1400 | 乐享知识库导入 | 🔧 部分完成（待部署联调） | Phase 1 已合并 master 7b1870cb：租户级 AK/SK + page/file 导入 + 树浏览，97 单测绿、CR P0/P1/P2 已修；遗留 content 响应形态待真机确认。 | — | [计划](plans/plan-lexiang-kb-import.md) |
 | 20261130-1031 | 金山文档知识库导入（Phase 2A kdocs / 2B WPS365） | 📋 方案已定 | 两体系调研核对完毕（ext/kdocs-integration/ 快照可溯源）；先 kdocs 个人版（复用腾讯沉淀，刷新即失效需 single-flight）后 WPS365；服务商/应用审核为最长前置待发起。 | — | [计划](plans/plan-kdocs-knowledge-import.md) |
@@ -89,6 +90,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（78327ef4 + web_c hint 口径对齐，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故；web_c 按指南核对前提并统一留资归属 hint。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
 | 20261106-1145 | wecom_kf 人工超时智能体接管 | 📋 待开发（设计待评审） | 转人工后人工超时限无发言且客户来新消息时，自动结束人工会话切回智能体接待（企业微信状态图 3 只能转 4，无热切换）；含 reason 白名单豁免、接管标记与审计字段、配置字段及前端表单。 | [设计](channel/wecom_kf/wecom_kf_design.md)（§十五） | — |
 | 20261109-2203 | 三渠道入站文件消息支持（飞书/钉钉/企微应用） | 💡 灵感 | 非图片文件输出侧三渠道已具备（textcard/文件消息直发），输入侧缺文件消息分支；机制与图片分支同构（媒体模块已有下载接口），有实际需求时按图片模式补齐。 | — | — |
 | 20261018-0930 | 微信侧大文件交付 OSS 化（>=20MB iOS 下载卡死） | 📋 待开发（讨论稿待决策） | ≤20MB 已走 file 消息直发（d8c18929）；>=20MB 仍卡死，方案为交付文件迁腾讯云 COS + 标准->归档分层 + 按次转积分，含 cp 复制改引用、知识库原始文件是否同迁等待决策点。 | [讨论稿](plans/plan-wecom-large-file-oss-delivery.md) | — |

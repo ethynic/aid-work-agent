@@ -11,6 +11,9 @@ metadata:
       bins: ["python"]
 # 依赖的工具：自定义数字员工勾选此技能时自动补全（见 subagent_definition_service.apply_skill_requirements）
 requires_tools: [http_api, get_channel_user_info]
+# 身份模式：访客本人——微信侧访客即数据主人，短信验证绑定本人手机号后以其身份操作外部系统；
+# 归属员工字段（assignee_phone 等）不参与本技能任何流程
+identity_mode: visitor_self
 ---
 
 # 自动填表外部系统 API

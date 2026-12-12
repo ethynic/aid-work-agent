@@ -56,6 +56,7 @@ class CacheKeys:
     TDOC_OAUTH_STATE = "tdoc_oauth_state"  # tdoc_oauth_state:{state}（OAuth 回调一次性防 CSRF，值={tenant_id,user_id}，TTL 600s）
     LXKB_TOKEN = "lxkb_token"              # lxkb_token:{tenant_id}（乐享 access_token 缓存，值={access_token}，TTL 7000s；token 接口限 20 次/10 分钟必须缓存）
     LXKB_SCHEDULER_LOCK = "lxkb_scheduler_lock"  # lxkb_scheduler_lock（乐享导入调度器单副本驱动锁，TTL 300s 周期续期）
+    KB_INGEST_SCHEDULER_LOCK = "kb_ingest_scheduler_lock"  # kb_ingest_scheduler_lock（知识库异步上传调度器单副本驱动锁，TTL 300s 周期续期）
     AI_LEAD_GEN_OPENS_SYNC = "ailg_opens_sync"  # ailg_opens_sync:watermark（AI获客打开记录合并已扫描的 opens.id 水位，持久无 TTL）
     # video-agent：精修模式提示词草稿缓存（draft_only=True 时写入，draft_only=False 时优先读取）
     # video_prompt_draft:{session_id} -> PromptResult 序列化 dict（含 business_prompt/craft_prompt/model_params）

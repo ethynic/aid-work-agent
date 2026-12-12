@@ -221,6 +221,11 @@ class StorageConfig(BaseModel):
     base_dir: str = "storage"  # 存储根目录
     # 注意：代码内部使用字节单位，.env 中配置使用 MB 单位
     max_knowledge_file_size: int = 50 * 1024 * 1024  # 知识库文件大小限制（默认 50MB），支持 .env 覆盖
+    # 知识库单文档分块数上限（默认 20000）：超过即拒绝上传并提示拆分。
+    # 动机见 docs/system/knowledge-base/excel-large-upload-memory-audit.md：
+    # 诺度 2026-12-11 事故（40251 chunk 同步嵌入 5-12 分钟 → nginx 超时引发
+    # 重试 → 重复入库重复计费）；同规模历史文档（12194 chunk）保持可传
+    max_knowledge_chunks: int = 20000
     # 2026-11-13 重工具服务化 §6：通用上传 50MB -> 20MB（image_render 参考图解码
     # 留轻容器的观察期保护配套）；知识库文件限制不动，与移动端 blob 下载 10MB
     # 门槛无关联
@@ -929,6 +934,18 @@ class WecomProxyConfig(BaseModel):
     dual_slot_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
 
 
+class KnowledgeIngestConfig(BaseModel):
+    """知识库异步上传队列（excel-large-upload-memory-audit.md P1）
+
+    上传接口秒回入队，background 容器按并发闸门逐个处理。混部小内存环境
+    （诺度 background 1.5G）单文档处理峰值 ~700MB，默认并发 1；资源充裕
+    的部署可上调。
+    """
+    concurrency: int = 1                 # 同时处理的任务数（内存×并发，默认 1 保混部安全）
+    stale_processing_minutes: int = 90   # processing 超时回收阈值（进程崩溃残留重跑）
+    task_retention_days: int = 7         # 终态任务保留天数（过期清理行 + 失败任务残留文件）
+
+
 class Settings(BaseModel):
     """全局配置"""
     app: AppConfig = Field(default_factory=AppConfig)
@@ -964,6 +981,7 @@ class Settings(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
+    knowledge_ingest: KnowledgeIngestConfig = Field(default_factory=KnowledgeIngestConfig)
 
     # 认证相关配置（从环境变量加载）
     qb_token: str = ""  # 平台管理员超级token（明文，仅用于向后兼容，推荐使用 qb_token_hash）
@@ -1239,9 +1257,25 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
             yaml_config.setdefault("storage", {})["max_knowledge_file_size"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_FILE_SIZE")) * 1024 * 1024
         except ValueError:
             pass
+    if os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"):
+        try:
+            yaml_config.setdefault("storage", {})["max_knowledge_chunks"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"))
+        except ValueError:
+            pass
     if os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE"):
         try:
             yaml_config.setdefault("storage", {})["max_general_file_size"] = int(os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE")) * 1024 * 1024
+        except ValueError:
+            pass
+    # 知识库异步上传队列
+    if os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["concurrency"] = int(os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"))
+        except ValueError:
+            pass
+    if os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["stale_processing_minutes"] = int(os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"))
         except ValueError:
             pass
 

@@ -102,6 +102,11 @@ class Skill:
     requires_tools: List[str] = field(default_factory=list)
     requires_recap: List[Dict[str, str]] = field(default_factory=list)
 
+    # 身份模式声明（数字员工语义）：assignee_proxy=代理归属员工（售前留资），
+    # visitor_self=访客本人（短信验证后以访客身份操作，归属字段不参与）。
+    # 勾选了声明 identity_mode 的技能的数字员工，保存时按此定版/校验冲突
+    identity_mode: Optional[str] = None
+
     # 资源文件
     scripts: List[Path] = field(default_factory=list)
     references: List[Path] = field(default_factory=list)
@@ -130,6 +135,7 @@ class Skill:
             ],
             "requires_tools": list(self.requires_tools),
             "requires_recap": [dict(t) for t in self.requires_recap],
+            "identity_mode": self.identity_mode,
             "scripts": [str(p) for p in self.scripts],
             "references": [str(p) for p in self.references],
             "assets": [str(p) for p in self.assets],
@@ -271,6 +277,16 @@ class SkillLoader:
                     "when": str(task.get("when", "every_round")),
                 })
 
+        # 解析身份模式声明（非法值忽略并告警，不阻断技能加载）
+        _VALID_IDENTITY_MODES = ("assignee_proxy", "visitor_self")
+        identity_mode_raw = str(frontmatter.get("identity_mode") or "").strip()
+        identity_mode = identity_mode_raw if identity_mode_raw in _VALID_IDENTITY_MODES else None
+        if identity_mode_raw and not identity_mode:
+            logger.warning(
+                f"技能 {frontmatter.get('name')} 的 identity_mode 值非法: "
+                f"{identity_mode_raw}，有效值 {_VALID_IDENTITY_MODES}，已忽略"
+            )
+
         # 解析 env 环境变量声明
         env_raw = frontmatter.get("env", [])
         env_vars = []
@@ -312,6 +328,7 @@ class SkillLoader:
             dependencies=dependencies,
             requires_tools=requires_tools,
             requires_recap=requires_recap,
+            identity_mode=identity_mode,
             init_script=frontmatter.get("init_script"),
         )
         

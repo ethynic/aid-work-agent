@@ -639,6 +639,40 @@ def _write_http_audit(
         logger.warning(f"http_api 审计日志写入失败: {e}")
 
 
+# 响应中必须脱敏、不允许进入 LLM 上下文的凭证字段。
+# 委托登录 client_token 由 delegate_login.py 托管在会话级缓存，业务接口经
+# ${client_token} 占位符在请求发出前解析——LLM 全程不应看到明文 token。
+# 防绕过（2026-12-11 身份串用事故 CR-B1）：LLM 若不走 delegate_login 直接用
+# http_api 调登录接口，响应中的 client_token 必须脱敏，使其拿不到可用凭证。
+# 已登记边界（2026-12-11 CR 复核）：api-meta `user_token_name` 自定义声明的凭证
+# 字段名（src/services/tenant_api_doc.py）不在此键集——若后续出现配置了自定义
+# token 字段名的租户，需将声明值并入本键集（可从 api-meta 读取注入），当前先按
+# 显式豁免登记，不静默覆盖。另：字符串值内嵌的 token 文本不在脱敏范围（登录
+# 响应为结构化 JSON，实际风险低）。
+_CREDENTIAL_REDACT_KEYS = {"client_token"}
+
+
+def _redact_credential_fields(value: Any) -> List[str]:
+    """递归脱敏响应数据中的凭证字段（原地修改），返回被脱敏的字段名列表"""
+    redacted: List[str] = []
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in list(node.keys()):
+                if str(key).lower() in _CREDENTIAL_REDACT_KEYS:
+                    if node[key] not in (None, ""):
+                        node[key] = "[REDACTED]"
+                        redacted.append(str(key))
+                else:
+                    _walk(node[key])
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(value)
+    return redacted
+
+
 def _parse_response(response: httpx.Response) -> Dict[str, Any]:
     """解析 HTTP 响应
 
@@ -663,6 +697,7 @@ def _parse_response(response: httpx.Response) -> Dict[str, Any]:
     if success:
         try:
             data = response.json()
+            redacted_fields = _redact_credential_fields(data)
             # 业务错误识别：HTTP 2xx 但响应体含 Code 字段且值不为 0/200。
             # 第三方 ERP 等系统用 HTTP 200 承载业务失败（如
             # {"Code": -1, "Error": "非空内容"}）。识别到即标记 success=False
@@ -680,6 +715,12 @@ def _parse_response(response: httpx.Response) -> Dict[str, Any]:
                         result["truncated"] = True
                 else:
                     result["data"] = data
+                if redacted_fields:
+                    result["credential_note"] = (
+                        "响应中的委托登录凭证字段（" + ", ".join(sorted(set(redacted_fields)))
+                        + "）已脱敏；请通过 delegate_login.py 完成委托登录（含身份验证），"
+                        "token 经 ${client_token} 占位符自动解析，不要直接调用登录接口"
+                    )
                 err_text, _ = truncate_text(business_error, limit=500, suffix="")
                 result["error"] = f"业务错误 {err_text}"
                 logger.error(
@@ -707,6 +748,12 @@ def _parse_response(response: httpx.Response) -> Dict[str, Any]:
             else:
                 # 小响应：原样返回原始 JSON 对象，不落盘
                 result["data"] = data
+            if redacted_fields and "credential_note" not in result:
+                result["credential_note"] = (
+                    "响应中的委托登录凭证字段（" + ", ".join(sorted(set(redacted_fields)))
+                    + "）已脱敏；请通过 delegate_login.py 完成委托登录（含身份验证），"
+                    "token 经 ${client_token} 占位符自动解析，不要直接调用登录接口"
+                )
         except Exception:
             text = response.text
             if len(text) > 5000:
@@ -729,6 +776,7 @@ def _parse_response(response: httpx.Response) -> Dict[str, Any]:
         # 后续 error 字段会进一步截断到 500。
         try:
             data = response.json()
+            _redact_credential_fields(data)
             serialized = json.dumps(data, ensure_ascii=False)
             if len(serialized) > 5000:
                 truncated_data, truncated = truncate_text(serialized, limit=5000)

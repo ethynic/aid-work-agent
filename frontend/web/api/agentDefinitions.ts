@@ -37,6 +37,8 @@ export interface AgentDefinition {
   llm_provider: string | null
   llm_model_codes: Record<string, string> | null
   enable_thinking: boolean | null
+  /** 身份模式：assignee_proxy=代理归属员工 / visitor_self=访客本人，null=按技能声明自动 */
+  identity_mode: string | null
   reply_style: string | null
   business_pages: any[] | null
   knowledge_sources: { source_type: string; display_name: string }[]

@@ -5,7 +5,10 @@ PostgreSQL + pgvector
 
 import asyncio
 import json
-from typing import List, Tuple, Optional
+from itertools import islice
+from typing import Iterable, List, Tuple, Optional, Union
+
+import numpy as np
 
 from loguru import logger
 
@@ -21,15 +24,21 @@ import psycopg2.extras
 # 进程级 once 缓存：已确认存在的向量表维度，跳过重复 DDL/探测
 _ensured_dimensions: set = set()
 
+# 向量批量插入的单页行数：numpy 行逐页转 Python list，float 对象只在单页内
+# 驻留（500 x 1024 维 ≈ 500 万字节级 float 对象瞬时占用），不随 chunk 总量增长
+_INSERT_PAGE_SIZE = 500
+
 
 class VectorDatabase:
     """向量数据库接口"""
 
-    async def insert(self, chunk_ids: List[int], embeddings: List[List[float]]) -> None:
+    async def insert(self, chunk_ids: List[int],
+                     embeddings: Union[np.ndarray, List[List[float]]]) -> None:
         """插入向量"""
         raise NotImplementedError
 
-    def insert_sync(self, chunk_ids: List[int], embeddings: List[List[float]]) -> None:
+    def insert_sync(self, chunk_ids: List[int],
+                    embeddings: Union[np.ndarray, List[List[float]]]) -> None:
         """同步插入向量（供工作线程/同步调用方直接使用）"""
         raise NotImplementedError
 
@@ -171,7 +180,8 @@ class VectorDBPostgreSQL(VectorDatabase):
             return self._pool_conn
         return get_pooled_connection()
 
-    async def insert(self, chunk_ids: List[int], embeddings: List[List[float]]) -> None:
+    async def insert(self, chunk_ids: List[int],
+                     embeddings: Union[np.ndarray, List[List[float]]]) -> None:
         """批量插入向量
 
         psycopg2 写入是同步阻塞的，万级 chunk（大 Excel/PDF）会产生数百 MB SQL
@@ -182,8 +192,15 @@ class VectorDBPostgreSQL(VectorDatabase):
             return
         await asyncio.to_thread(self.insert_sync, chunk_ids, embeddings)
 
-    def insert_sync(self, chunk_ids: List[int], embeddings: List[List[float]]) -> None:
-        """同步批量插入向量（供工作线程或同步调用方直接使用）"""
+    def insert_sync(self, chunk_ids: List[int],
+                    embeddings: Union[np.ndarray, List[List[float]]]) -> None:
+        """同步批量插入向量（供工作线程或同步调用方直接使用）
+
+        embeddings 支持 numpy float32 矩阵（embed_batch 新形态）或历史
+        List[List[float]]。分页执行：numpy 行逐页转 Python list 再交给
+        psycopg2 适配（保持与历史 list 输入完全相同的 SQL 形态），float
+        对象只在单页内驻留，万级 chunk 不再整批积累 4118 万个标量。
+        """
         if not chunk_ids:
             return
 
@@ -191,19 +208,19 @@ class VectorDBPostgreSQL(VectorDatabase):
         try:
             cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 
-            # pgvector 使用数组格式 '[1.0, 2.0, ...]'
-            data = [
-                (chunk_id, embedding)
-                for chunk_id, embedding in zip(chunk_ids, embeddings)
-            ]
-
-            # 使用 psycopg2.extras.execute_batch 进行批量插入
+            # pgvector 使用数组格式 '[1.0, 2.0, ...]'；分页构建 + 分页执行
+            rows = self._iter_embedding_rows(chunk_ids, embeddings)
             from psycopg2 import extras
-            extras.execute_batch(
-                cursor,
-                "INSERT INTO chunks_vec (chunk_id, embedding) VALUES (%s, %s)",
-                data
-            )
+            while True:
+                page = list(islice(rows, _INSERT_PAGE_SIZE))
+                if not page:
+                    break
+                extras.execute_batch(
+                    cursor,
+                    "INSERT INTO chunks_vec (chunk_id, embedding) VALUES (%s, %s)",
+                    page,
+                    page_size=len(page),
+                )
 
             if not self._external_conn:
                 conn.commit()
@@ -212,6 +229,31 @@ class VectorDBPostgreSQL(VectorDatabase):
         finally:
             if not self._external_conn:
                 return_pooled_connection(conn)
+
+    @staticmethod
+    def _iter_embedding_rows(chunk_ids: List[int],
+                             embeddings: Union[np.ndarray, List[List[float]]]) -> Iterable[Tuple[int, list]]:
+        """逐行产出 (chunk_id, python list 向量)
+
+        numpy 输入逐行 tolist()（惰性），Python list 输入原样透传（零转换，
+        与历史行为完全一致）。
+        """
+        if isinstance(embeddings, np.ndarray):
+            if embeddings.ndim != 2 or len(chunk_ids) != embeddings.shape[0]:
+                raise ValueError(
+                    f"向量矩阵与 chunk_ids 数量不匹配: ids={len(chunk_ids)}, "
+                    f"embeddings shape={embeddings.shape}"
+                )
+            for chunk_id, row in zip(chunk_ids, embeddings):
+                yield chunk_id, row.tolist()
+        else:
+            if len(chunk_ids) != len(embeddings):
+                raise ValueError(
+                    f"向量与 chunk_ids 数量不匹配: ids={len(chunk_ids)}, "
+                    f"embeddings={len(embeddings)}"
+                )
+            for chunk_id, embedding in zip(chunk_ids, embeddings):
+                yield chunk_id, embedding
 
     async def search(
         self,

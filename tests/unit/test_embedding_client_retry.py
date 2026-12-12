@@ -5,8 +5,12 @@ TextEmbeddingV3Client 重试机制单元测试
 """
 from unittest.mock import patch
 
+import asyncio
+
 import pytest
 import requests.exceptions
+
+import numpy as np
 
 from src.knowledge.embedding.embedding_client import (
     TextEmbeddingV3Client,
@@ -58,7 +62,7 @@ def _make_client():
     return TextEmbeddingV3Client(api_key="sk-test-fake-key-for-unit-test")
 
 
-def _make_fake_resp(status_code=200, embeddings=None, code=""):
+def _make_fake_resp(status_code=200, embeddings=None, code="", message="ok"):
     """构造一个最小可用的 fake DashScope 响应对象"""
     return type(
         "R",
@@ -67,7 +71,7 @@ def _make_fake_resp(status_code=200, embeddings=None, code=""):
             "status_code": status_code,
             "output": {"embeddings": [{"embedding": e} for e in (embeddings or [[0.1, 0.2]])]},
             "usage": None,
-            "message": "ok",
+            "message": message,
             "code": code,
         },
     )()
@@ -218,8 +222,67 @@ async def test_embed_batch_business_retry(monkeypatch):
     ) as mock_call:
         embeddings = await client.embed_batch(["hello"])
 
-    assert embeddings == [[0.1, 0.2, 0.3]]
+    # embed_batch 返回 float32 numpy 矩阵（内存形态改造，见
+    # docs/system/knowledge-base/excel-large-upload-memory-audit.md）
+    assert isinstance(embeddings, np.ndarray)
+    assert embeddings.dtype == np.float32
+    assert embeddings.shape == (1, 3)
+    # float32 精度：0.1 -> 0.10000000149011612，用 approx 比较
+    assert embeddings[0].tolist() == pytest.approx([0.1, 0.2, 0.3])
     assert mock_call.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_rate_limit_business_retry(monkeypatch):
+    """限流类业务错误（Allocated quota exceeded）走 10s 退避重试 1 次"""
+    sleeps = []
+    monkeypatch.setattr(
+        "src.knowledge.embedding.embedding_client.time.sleep", sleeps.append
+    )
+    client = _make_client()
+    quota_err = _make_fake_resp(
+        status_code=429, code="Throttling",
+        message="Allocated quota exceeded, please increase your quota limit")
+    fake_resp = _make_fake_resp(embeddings=[[0.1, 0.2, 0.3]])
+    with patch(
+        "src.knowledge.embedding.embedding_client.TextEmbedding.call",
+        side_effect=[quota_err, fake_resp],
+    ) as mock_call:
+        embeddings = await client.embed_batch(["hello"])
+
+    assert embeddings.shape == (1, 3)
+    assert sleeps == [10]  # 限流类走 10s 退避
+    assert mock_call.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_fail_fast_cancels_orphan_batches():
+    """首个批次失败时取消其余批次——不留孤儿请求继续烧配额
+
+    2026-12-11 诺度事故：任务 20:35:52 已失败，其余 ~4000 批协程无人取消
+    仍以 543 批/分钟轰 API 白烧配额。
+    """
+    client = _make_client()
+    started_batches = []
+    cancelled_batches = []
+
+    async def fake_single_batch(texts):
+        started_batches.append(len(texts))
+        try:
+            if len(texts) == 5:  # 第 3 批（25 个文本 -> 10/10/5）立即失败
+                raise Exception("Embedding API 失败: Allocated quota exceeded")
+            await asyncio.sleep(5)  # 不被取消就会挂满 5s（孤儿特征）
+            return [[0.0] * 4] * len(texts)
+        except asyncio.CancelledError:
+            cancelled_batches.append(len(texts))
+            raise
+
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        with pytest.raises(Exception, match="Allocated quota exceeded"):
+            await client.embed_batch(["x"] * 25, concurrency=4)
+
+    assert started_batches == [10, 10, 5]  # 三批都已启动
+    assert 10 in cancelled_batches  # 其余批次被取消，未等满 5s
 
 
 def test_embed_sync_business_retry(monkeypatch):
@@ -427,3 +490,46 @@ def test_embed_sync_accumulates_last_usage_tokens_from_dict():
 
     assert emb == [0.1, 0.2, 0.3]
     assert client.last_usage_tokens == 9
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_throttles_over_budget():
+    """滑动窗口限速器：窗口内超预算时等待最早事件滑出（诺度 429 限速回归）"""
+    import time as _time
+
+    from src.knowledge.embedding.embedding_client import _SlidingWindowRateLimiter
+
+    limiter = _SlidingWindowRateLimiter(1000)  # 1000 tokens/s 预算
+    await limiter.acquire(800)  # 立即通过
+    t0 = _time.monotonic()
+    await limiter.acquire(800)  # 窗口内已占 800，需等首批滑出
+    elapsed = _time.monotonic() - t0
+    assert 0.3 <= elapsed <= 3.0
+
+    # 窗口滑出后恢复放行
+    await asyncio.sleep(1.1)
+    t0 = _time.monotonic()
+    await limiter.acquire(900)
+    assert _time.monotonic() - t0 < 0.3
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_applies_rate_limit():
+    """embed_batch 经限速器节流：单批超预算时实际耗时被拉长"""
+    client = _make_client()
+    call_times = []
+
+    async def fake_single_batch(texts):
+        call_times.append(_time.monotonic() if (_time := __import__("time")) else 0)
+        return [[0.0] * 4] * len(texts)
+
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        # 每批文本 800 字符（估 800 token），默认预算 14000/s——8 批应一次全放行
+        await client.embed_batch(["a" * 800] * 80, concurrency=4)
+    assert len(call_times) == 8
+
+    # 超预算批：单个 20000 字符批 > 14000 预算，等待窗口清空后放行
+    with patch.object(client, "_embed_single_batch", side_effect=fake_single_batch):
+        t0 = __import__("time").monotonic()
+        await client.embed_batch(["b" * 20000], concurrency=4)
+    assert __import__("time").monotonic() - t0 >= 0.9

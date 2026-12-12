@@ -21,6 +21,46 @@ class SubagentDefinitionService:
     # ========== 技能依赖自动补全 ==========
 
     @staticmethod
+    def resolve_declared_identity_mode(skills: Optional[dict]) -> tuple[Optional[str], List[str]]:
+        """按已勾选技能的 SKILL.md identity_mode 声明推导数字员工身份模式。
+
+        Returns:
+            (声明模式或 None, 冲突技能名列表)。冲突 = 多个技能声明了不同模式，
+            调用方（create/update API）应拒绝保存，除非管理员显式传入一致值。
+        """
+        from src.services.subagent_identity import normalize_identity_mode
+
+        if not isinstance(skills, dict):
+            return None, []
+        allowed = skills.get("allowed") or []
+        if not allowed:
+            return None, []
+
+        try:
+            from src.core.agent import get_master_agent
+
+            registry = get_master_agent().skill_registry
+            if not registry:
+                return None, []
+        except Exception:
+            return None, []
+
+        declared: Dict[str, List[str]] = {}
+        for skill_name in allowed:
+            skill = registry.get_all_skill(skill_name)
+            mode = normalize_identity_mode(getattr(skill, "identity_mode", None))
+            if mode:
+                declared.setdefault(mode, []).append(skill_name)
+
+        if not declared:
+            return None, []
+        if len(declared) == 1:
+            return next(iter(declared)), []
+        # 冲突：返回 None 模式并带回全部声明技能名，由调用方拒绝保存
+        conflicting = [n for names in declared.values() for n in names]
+        return None, conflicting
+
+    @staticmethod
     def apply_skill_requirements(
         tools: Optional[dict],
         skills: Optional[dict],
@@ -123,6 +163,7 @@ class SubagentDefinitionService:
         upload_accept: Optional[str] = None,
         recap: Optional[dict] = None,
         enable_thinking: Optional[bool] = None,
+        identity_mode: Optional[str] = None,
         created_by: Optional[str] = None,
         commit_message: str = "初始版本",
     ) -> Optional[Dict[str, Any]]:
@@ -154,6 +195,7 @@ class SubagentDefinitionService:
             upload_accept=upload_accept,
             recap=recap,
             enable_thinking=enable_thinking,
+            identity_mode=identity_mode,
             created_by=created_by,
         )
         if not definition:

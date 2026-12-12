@@ -179,6 +179,51 @@ def _call_login_api(login_url, mobile, name=None):
     return True, response
 
 
+def _verify_identity_gate(mobile):
+    """身份硬门禁（fail-closed）：mobile 必须等于当前对话用户已短信验证绑定的手机号。
+
+    背景（2026-12-11 身份串用事故）：LLM 曾把 get_channel_user_info 返回的
+    归属员工手机号（assignee_phone）当作对话用户手机号直接委托登录，绕过短信验证，
+    未验证即把客户信息写入外部系统。本门禁把 SKILL.md「mobile 必须取当前对话用户
+    本人手机号」的提示词约定升级为脚本硬校验。
+
+    Returns:
+        None = 校验通过（放行）；dict = 校验失败的 stdout JSON。
+    """
+    user_id = (os.environ.get("AID_USER_ID") or "").strip()
+    if not user_id:
+        return {
+            "success": False,
+            "error": "无法获取当前对话用户身份，委托登录被拒绝",
+            "hint": "无用户上下文（后台调试场景）不支持委托登录；对话内请先完成短信验证流程",
+        }
+    try:
+        from src.db.models import UserDB
+        user = UserDB.get_by_id(user_id)
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"查询当前对话用户绑定手机号失败: {e}",
+            "hint": "请稍后重试；若持续失败请联系管理员检查数据库",
+        }
+    bound_phone = ((user or {}).get("phone") or "").strip() if isinstance(user, dict) else ""
+    if not bound_phone:
+        return {
+            "success": False,
+            "error": "当前对话用户尚未完成手机号短信验证，委托登录被拒绝",
+            "hint": "请先按 SKILL.md 第二步走短信验证流程：请用户提供 11 位手机号 -> "
+                    "sms-verification 技能发送验证码 -> get_user_phone.py verify 完成绑定",
+        }
+    if mobile != bound_phone:
+        return {
+            "success": False,
+            "error": "传入的 mobile 与当前对话用户已验证绑定的手机号不一致，委托登录被拒绝",
+            "hint": "mobile 必须取 get_user_phone.py 返回的当前对话用户本人手机号，"
+                    "不可使用归属员工（assignee_phone）或其他人的手机号",
+        }
+    return None
+
+
 def delegate_login():
     data = _read_input()
     login_url = (data.get("login_url") or "").strip()
@@ -204,6 +249,12 @@ def delegate_login():
     tenant_id = get_tenant_id()
     if not tenant_id:
         _emit({"success": False, "error": "无法获取当前租户 ID"})
+        return
+
+    # 身份硬门禁：先于缓存与登录接口（防止跨身份命中缓存 / 误用他人手机号建号）
+    gate = _verify_identity_gate(mobile)
+    if gate is not None:
+        _emit(gate)
         return
 
     # 1. 缓存命中直接返回（force_refresh 时跳过；login_url 不一致视为未命中）

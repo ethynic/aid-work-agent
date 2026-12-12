@@ -516,7 +516,10 @@ class TestDelegateLogin:
              patch.object(mod, "_write_session_cache") as session_mock, \
              patch.object(mod, "_call_login_api",
                           return_value=(True, dict(_TOKEN_PAYLOAD))), \
-             patch.dict(mod.os.environ, {"AID_SESSION_ID": "sess_001"}, clear=False):
+             patch("src.db.models.UserDB.get_by_id",
+                   return_value={"phone": "13800138000"}), \
+             patch.dict(mod.os.environ, {"AID_SESSION_ID": "sess_001",
+                                         "AID_USER_ID": "user_001"}, clear=False):
             result = _run(mod, mod.delegate_login,
                           {"login_url": _LOGIN_URL, "mobile": "13800138000",
                            "hold_token": True})
@@ -533,7 +536,10 @@ class TestDelegateLogin:
              patch.object(mod, "_write_cache") as write_mock, \
              patch.object(mod, "_write_session_cache") as session_mock, \
              patch.object(mod, "_call_login_api") as login_mock, \
-             patch.dict(mod.os.environ, {"AID_SESSION_ID": "sess_001"}, clear=False):
+             patch("src.db.models.UserDB.get_by_id",
+                   return_value={"phone": "13800138000"}), \
+             patch.dict(mod.os.environ, {"AID_SESSION_ID": "sess_001",
+                                         "AID_USER_ID": "user_001"}, clear=False):
             result = _run(mod, mod.delegate_login,
                           {"login_url": _LOGIN_URL, "mobile": "13800138000"})
 
@@ -555,3 +561,67 @@ class TestDelegateLogin:
                       {"login_url": "http://erp.example.com", "mobile": "13800138000"})
         assert result["success"] is False
         assert "https" in result["error"]
+
+
+class TestDelegateLoginIdentityGate:
+    """身份硬门禁：mobile 必须等于当前对话用户已短信验证绑定的手机号（fail-closed）"""
+
+    def test_no_user_context_rejected(self):
+        mod = _load("delegate_login")
+        with patch.object(mod, "get_tenant_id", return_value="tenant_001"), \
+             patch.dict(mod.os.environ, {}, clear=False):
+            # 确保无 AID_USER_ID
+            mod.os.environ.pop("AID_USER_ID", None)
+            result = _run(mod, mod.delegate_login,
+                          {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        assert result["success"] is False
+        assert "身份" in result["error"]
+
+    def test_unbound_user_rejected_with_sms_hint(self):
+        mod = _load("delegate_login")
+        with patch.object(mod, "get_tenant_id", return_value="tenant_001"), \
+             patch("src.db.models.UserDB.get_by_id", return_value={"phone": ""}), \
+             patch.dict(mod.os.environ, {"AID_USER_ID": "user_001"}, clear=False):
+            result = _run(mod, mod.delegate_login,
+                          {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        assert result["success"] is False
+        assert "短信验证" in result["error"]
+        assert "get_user_phone" in result["hint"]
+
+    def test_mismatched_mobile_rejected(self):
+        """归属员工手机号（assignee_phone）等他人手机号被拒绝"""
+        mod = _load("delegate_login")
+        with patch.object(mod, "get_tenant_id", return_value="tenant_001"), \
+             patch("src.db.models.UserDB.get_by_id",
+                   return_value={"phone": "13900000000"}), \
+             patch.dict(mod.os.environ, {"AID_USER_ID": "user_001"}, clear=False):
+            result = _run(mod, mod.delegate_login,
+                          {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        assert result["success"] is False
+        assert "不一致" in result["error"]
+        assert "assignee_phone" in result["hint"]
+
+    def test_matched_mobile_passes_gate_before_cache(self):
+        """门禁在缓存之前：绑定手机号一致时正常走缓存命中路径"""
+        mod = _load("delegate_login")
+        with patch.object(mod, "get_tenant_id", return_value="tenant_001"), \
+             patch("src.db.models.UserDB.get_by_id",
+                   return_value={"phone": "13800138000"}), \
+             patch.object(mod, "_read_cache", return_value=dict(_TOKEN_PAYLOAD)), \
+             patch.object(mod, "_call_login_api") as login_mock, \
+             patch.dict(mod.os.environ, {"AID_USER_ID": "user_001"}, clear=False):
+            result = _run(mod, mod.delegate_login,
+                          {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        assert result["success"] is True
+        assert result["cached"] is True
+        login_mock.assert_not_called()
+
+    def test_db_error_fails_closed(self):
+        mod = _load("delegate_login")
+        with patch.object(mod, "get_tenant_id", return_value="tenant_001"), \
+             patch("src.db.models.UserDB.get_by_id", side_effect=RuntimeError("db down")), \
+             patch.dict(mod.os.environ, {"AID_USER_ID": "user_001"}, clear=False):
+            result = _run(mod, mod.delegate_login,
+                          {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        assert result["success"] is False
+        assert "失败" in result["error"]
