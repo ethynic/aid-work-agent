@@ -26,8 +26,9 @@ from .tools import ToolDispatcher
 
 class ModelAdapter:
     def __init__(self, gateway, defer_names=None, deferred_call_id=None, resource_directory=None,
-                 enable_thinking=None, plugin_bindings=None):
+                 enable_thinking=None, plugin_bindings=None, publish_draft=None):
         self.gateway = gateway
+        self.publish_draft = publish_draft
         self.defer_names, self.deferred_call_id = defer_names, deferred_call_id
         self.resource_directory = resource_directory
         # None 走 provider 默认（deepseek 默认开启思考）；False 显式关闭
@@ -174,7 +175,8 @@ class ModelAdapter:
                 self._message_has_image_references(message) for message in messages):
             messages = self._resolve_image_references(state)
         messages = await self._tool_attachment_messages(state, messages)
-        with execution_call(state.execution_id, call_id):
+        from src.llm.answer_stream import answer_preview
+        with execution_call(state.execution_id, call_id), answer_preview(self.publish_draft):
             from ..continuous_context import context_prompt
             response = await self.gateway.chat_with_tools(
                 system_prompt=state.system_prompt+context_prompt(state), messages=messages, tools=tools,
@@ -524,8 +526,11 @@ class RuntimeExecution:
                         async for event in workflow(self, dict(candidate), local_adapter, request_context):
                             yield event
                         return
+            web_root = (self.identity.source == 'chat' and self.identity.session_kind == 'web'
+                        and self.state.role != AgentMode.SUBAGENT)
             async for event in AgentEngine().run(self.state,
                 ModelAdapter(self.resources.llm, defer_names, deferred_call_id,
+                             publish_draft=getattr(self.control, 'publish_draft', None) if web_root else None,
                              resource_directory=self.resources.resource_directory,
                              enable_thinking=self.resources.enable_thinking,
                              plugin_bindings=self.catalog.runtime_plugin_bindings()), dispatcher,

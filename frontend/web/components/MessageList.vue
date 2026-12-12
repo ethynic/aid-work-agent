@@ -100,6 +100,17 @@ const displayGreeting = computed(() => {
 })
 
 // 自动滚动到底部
+watch(() => {
+  const last = props.messages[props.messages.length - 1]
+  return last?.draftOutput ?? last?.content
+}, async () => {
+  // 在 Vue 更新正文之前判断阅读位置，翻看前文时不抢滚动。
+  const el = containerRef.value
+  if (!el || !props.followLatest || el.scrollHeight - el.scrollTop - el.clientHeight > 32) return
+  await nextTick()
+  scrollToBottom()
+})
+
 watch(() => props.messages.length, async () => {
   await nextTick()
   scrollToBottom()

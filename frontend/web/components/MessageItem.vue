@@ -70,10 +70,11 @@
 
   <!-- AI消息：全宽，无头像，无缩进 -->
   <div
-    v-else-if="!submitFailure"
+    v-else-if="!submitFailure && !emptyWait"
     class="message-enter-active message-ai-wrapper"
   >
     <div class="message-ai-content">
+      <ExecutionActivity v-if="hasRunnerPresentation" :message="message" />
       <!-- AI 正在输入提示（白框内无内容时显示）；
            verbose 中间提示（Phase 2）原地替换占位文案，不新增聊天气泡 -->
       <div v-if="showInputHint" class="flex items-center gap-2">
@@ -91,21 +92,8 @@
         :auth-headers="authHeaders"
       />
 
-      <!-- 执行中过程反馈：runner 仍在运行时展示最近工具活动，让长执行可见；终态后收起 -->
-      <div v-if="message.runnerActive && hasProgress && !isDebugEnabled" class="mt-2">
-        <div class="space-y-0.5">
-          <div
-            v-for="(msg, index) in liveProgressTail"
-            :key="index"
-            :class="['text-xs py-1 px-2 rounded text-gray-500', getProgressClass(msg)]"
-          >
-            <span class="opacity-80">{{ formatProgressContent(msg) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- 执行详情（仅 debug 模式显示；执行中由上方过程反馈承接，避免重复） -->
-      <div v-if="isDebugEnabled && hasProgress && !message.runnerActive" class="mt-2">
+      <!-- 调试详情独立于普通活动，仍只展示过滤后的公开事件。 -->
+      <div v-if="isDebugEnabled && hasProgress" class="mt-2">
         <button
           @click="toggleExpanded"
           class="flex items-center gap-1 p-2 -m-2 min-w-[44px] min-h-[44px] text-xs text-gray-400 hover:text-gray-600 transition-colors"
@@ -122,6 +110,7 @@
         </button>
 
         <div
+          v-if="isExpanded || !message.runnerActive"
           :class="[
             'mt-1 overflow-hidden transition-all',
             isExpanded ? 'max-h-none' : 'max-h-[96px]'
@@ -165,6 +154,7 @@ import { ref, computed, defineAsyncComponent } from 'vue'
 import type { ChatMessage, AttachmentInfo, InputHintState, ProgressMessage } from '@/types'
 import AttachmentChip from './AttachmentChip.vue'
 import ReplyContent from './chat/ReplyContent.vue'
+import ExecutionActivity from './chat/ExecutionActivity.vue'
 import { getRuntime } from '@/platform/runtime'
 import { useAttachmentPreview } from '@/composables/useAttachmentPreview'
 import { renderMarkdown } from '@/utils/markdown'
@@ -194,10 +184,13 @@ const { t } = useI18n()
 const authHeaders = computed(() => useTenantAuth().getAuthHeader())
 
 const isExpanded = ref(false)
+const hasRunnerPresentation = computed(() => !!props.message.runnerStage
+  || props.message.runnerActive !== undefined || !!(props.message.runnerId && props.message.runnerHistory))
 
 const showInputHint = computed(() => {
   return (
     props.message.role === 'assistant' &&
+    !hasRunnerPresentation.value &&
     props.isProcessing &&
     !props.message.waitingNotice &&
     !props.message.submitFailure &&
@@ -233,14 +226,18 @@ const liveHintText = computed(() => liveVerbose.value?.data || t('chat.message.t
 const hasProgress = computed(() => {
   return props.message.progressMessages && props.message.progressMessages.length > 0
 })
+const emptyWait = computed(() => {
+  const m = props.message
+  return (m.runnerStage === 'waiting' || m.runnerStage === 'paused')
+    && !m.runnerDisconnected && !m.waitingNotice && !m.questionCard && !m.content
+    && !m.images?.length && !m.attachments?.length && !m.downloadableFiles?.length && !hasProgress.value
+})
 const totalCount = computed(() => props.message.progressMessages?.length || 0)
 const displayMessages = computed(() => {
   if (!props.message.progressMessages) return []
   if (isExpanded.value) return props.message.progressMessages
   return props.message.progressMessages.slice(0, 5)
 })
-/** 执行中只展示最近的工具活动，避免长任务把气泡刷屏 */
-const liveProgressTail = computed(() => (props.message.progressMessages || []).slice(-4))
 
 function toggleExpanded() {
   isExpanded.value = !isExpanded.value
@@ -321,6 +318,7 @@ const renderedContent = computed(() => {
 })
 
 const formattedTime = computed<string | null>(() => {
+  if (props.message.runnerActive || props.message.runnerStage === 'sending') return null
   if (!props.message.timestamp) return null
   const date = new Date(props.message.timestamp)
   const month = String(date.getMonth() + 1).padStart(2, '0')

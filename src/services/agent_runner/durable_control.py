@@ -4,6 +4,7 @@ import asyncio
 import copy
 import time
 from datetime import datetime, timezone
+from loguru import logger
 from .ownership import LeaseLost, StopRequested
 from .wait_identity import owned_wait_id
 from src.core.agent_engine.contracts import CheckpointFailure
@@ -16,6 +17,7 @@ class DurableControl:
         self.repository, self.attempt = repository, attempt
         self.revision = row['revision']
         self.snapshot = copy.deepcopy(row['public_snapshot'])
+        self._clear_draft()
         self.lock = asyncio.Lock()
         self.cancel_requested = row['cancel_requested']
         self.pause_requested = row.get('pause_requested',False)
@@ -150,6 +152,10 @@ class DurableControl:
                 plan = await asyncio.to_thread(self.plan_manager.get_plan,state.identity.session_id)
                 self.envelope['business_plan'] = plan.model_dump(mode='json') if plan is not None else None
                 state.plan_ref = plan.plan_id if plan is not None else None
+            # Keep the last preview through usage/llm_call writes so that the
+            # UI never flashes back to an empty reply before content is applied.
+            if boundary not in {'model_usage', 'event'}:
+                self._clear_draft()
             checkpoint, snapshot = self._capture(state)
             row = await asyncio.to_thread(self.repository.save_checkpoint, self.attempt,
                 self.revision, checkpoint, snapshot,
@@ -168,6 +174,25 @@ class DurableControl:
         self.snapshot = copy.deepcopy(row['public_snapshot'])
         self.cancel_requested = row['cancel_requested']
         self.pause_requested = row.get('pause_requested',False)
+
+    def _clear_draft(self):
+        self.snapshot.pop('draft_output', None)
+        self.snapshot.pop('draft_attempt', None)
+
+    async def publish_draft(self, text):
+        """Best-effort UI only. A preview failure must not replay a billed call."""
+        async with self.lock:
+            if not text:
+                self._clear_draft()
+            if self.stopped or self.command():
+                return
+            try:
+                await asyncio.to_thread(self.repository.save_draft, self.attempt, text)
+                if text:
+                    self.snapshot.update(draft_output=text, draft_attempt=self.attempt.number)
+            except Exception as error:
+                logger.warning("Runner 预览更新失败: {}", type(error).__name__)
+
     async def save(self, state, boundary):
         async with self.lock:
             # Capture inside the shared lock; a queued old child snapshot cannot
@@ -214,6 +239,7 @@ class DurableControl:
                 raise LeaseLost('RUNNER_WORKER_STOPPED')
             from .continuous_lifecycle import before_park
             await before_park(self,state)
+            self._clear_draft()
             checkpoint, snapshot = self._capture(state)
             if status == 'paused' and self.pause_requested and not getattr(self,'credit_paused',False):
                 from .recovery_repository import RecoveryRepository
@@ -252,6 +278,7 @@ class DurableControl:
     async def stage(self, state, result):
         async with self.lock:
             self._check_usage()
+            self._clear_draft()
             if state is not None:
                 checkpoint, snapshot = self._capture(state)
             else:

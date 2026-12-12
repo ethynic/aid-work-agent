@@ -144,9 +144,17 @@ export function runnerMessages(row: RunnerView): ChatMessage[] {
     }
   }
   const output = row.result?.output ?? snapshot.output ?? ''
+  const stage = terminal ? row.status
+    : row.cancel_requested ? 'stopping'
+    : row.pause_requested && row.status !== 'paused' ? 'pausing'
+    : row.resume_requested ? 'resuming'
+    : automatic && row.status !== 'finalizing' ? 'recovering' : row.status
+  const draft = stage === 'running' && !row.result && snapshot.draft_output
   const assistant: ChatMessage = { ...common, role: 'assistant', messageId: row.runner_id + (row.execution_mode === 'continuous' || snapshot.history_version === 1 ? ':final' : ':assistant'),
       content: automatic && row.status === 'failed' && !output.trim() ? i18n.global.t('chat.runner.notFinishedFinal') : output, timestamp: finished,
       ...details, images, cancelled: row.status === 'cancelled',
+      runnerStage: stage, runnerAcceptedAt: time(row.accepted_at, NaN), runnerFinishedAt: time(row.finished_at, NaN),
+      ...(draft ? { draftOutput: (row.execution_mode === 'continuous' ? '' : output) + draft } : {}),
       runnerActive: !terminal }
   // 失败详情归到用户消息；已有回复/产物仍保留，不制造空白最终回复框。
   if (row.status !== 'failed' || assistant.content.trim() || images.length

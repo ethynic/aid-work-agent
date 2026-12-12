@@ -392,6 +392,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261212-1640 | Web 会话执行过程与流式正文 | ✅ 已完成开发。会话展示当前动作、可折叠活动和生成中的正文，保留原提问卡。 | [设计](system/web-chat-progress-design.md) / [原型](prototypes/web-chat-progress/index.html) | [计划](plans/plan-web-chat-progress.md) |
 | 20261105-1416 | UI 内嵌帮助文字（P0+P1 批次） | ✅ 已完成开发：新建 HelpExpand 组件，《智能体后台操作指引》P0（定制页/授权矩阵/客服账号/防滥用）+P1（复制副本/栏目移动/回复风格/通知规则）批次全部内嵌页面；同步规范与覆盖位置台账见 frontend_dev.md「UI 内嵌帮助文字同步规范」。 | [前端规范](../.claude/rules/frontend_dev.md) | — |
 | 20261201-0957 | AskUser 多题交互优化 | ✅ 已完成开发，Web 卡片支持必答拦截、单选自动推进及末题提交。 | [设计](system/design-ask-user-interactive-question.md#web-multi-question-ui) | [计划](plans/plan-ask-user-multi-question-ui.md) |
 | 20261109-1628 | 企业微信代理任务详情自动刷新 | ✅ 已完成开发。运行中定时更新会话统计和批次记录。 | [设计](design/wecom/wecom-conversation-operations-design.md#92-页面与任务配置) | [计划](plans/plan-wecom-proxy-event-driven.md#p15-运行中代理任务详情自动刷新) |

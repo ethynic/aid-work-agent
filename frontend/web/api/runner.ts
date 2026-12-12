@@ -44,7 +44,7 @@ export interface RunnerView {
   accepted_at: string
   updated_at: string
   finished_at?: string | null
-  snapshot: RunnerPresentation & { output?: string; images?: ImageRef[]; waiting?: RunnerWait; iteration?: number; business_iterations?: number; history_version?: 1; history_revision?: number;
+  snapshot: RunnerPresentation & { output?: string; draft_output?: string; images?: ImageRef[]; waiting?: RunnerWait; iteration?: number; business_iterations?: number; history_version?: 1; history_revision?: number;
     supplementalInputs?: RunnerSupplementalInput[];
     clarificationQuestions?: { message_id: string; wait_id: string; text: string; created_at: string }[];
     input?: { message_id: string; text: string; attachments: UploadedFile[] } }

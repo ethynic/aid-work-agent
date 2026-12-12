@@ -226,6 +226,27 @@ class ExecutionRepository:
             self._source_dispatch(cursor,row,source_prepared)
             return self._final_dispatch(cursor,attempt,source_prepared)
 
+    def save_draft(self, attempt, text):
+        """Publish a cumulative preview without advancing the execution CAS."""
+        with self.connection_factory() as conn:
+            cursor = conn.cursor()
+            row = lock_runner(cursor, attempt.runner_id, attempt)
+            if (row['status'] != 'running' or row['source'] != 'chat' or row['session_kind'] != 'web'
+                    or row['cancel_requested'] or row.get('pause_requested')):
+                return
+            snapshot = dict(row.get('public_snapshot') or {})
+            if text:
+                snapshot['draft_output'] = text
+                snapshot['draft_attempt'] = attempt.number
+            else:
+                snapshot.pop('draft_output', None)
+                snapshot.pop('draft_attempt', None)
+            cursor.execute("""UPDATE agent_runners SET public_snapshot=%s::jsonb,
+                view_revision=view_revision+1,updated_at=CURRENT_TIMESTAMP WHERE runner_id=%s RETURNING *""",
+                (capped_snapshot_dumps(snapshot), attempt.runner_id))
+            EventRepository.notify_in_tx(cursor, row, after=decoded(cursor.fetchone()))
+            conn.commit()
+
     def save_checkpoint(self, attempt, revision, checkpoint, snapshot=None, *, dispatch=False,
                         source_prepared=None):
         with self.connection_factory() as conn:

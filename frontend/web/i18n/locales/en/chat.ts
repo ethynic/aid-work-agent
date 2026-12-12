@@ -82,6 +82,14 @@ export default {
     toolIncomplete: '{name} incomplete',
     cancelledBadge: 'User cancelled this reply',
   },
+  activity: {
+    recent: 'Recent activity', expand: 'Show activity', collapse: 'Hide activity', sending: 'Sending…',
+    working: 'Working', writing: 'Writing a reply', doing: 'In progress: {name}', continuing: '{name} completed, still working',
+    reconnecting: 'Connection lost, reconnecting', incomplete: 'Incomplete', completed: 'Completed',
+    attempted: 'Started', grouped: '{name} · {count} calls', elapsed: '{time} elapsed', waited: 'Waiting for {time}',
+    seconds: '{n}s', minutes: '{n}m {s}s', hours: '{n}h {m}m',
+    last: 'Last activity {time} ago',
+  },
   list: {
     historyLoading: 'Loading history…',
     viewingOlder: 'Viewing earlier messages',

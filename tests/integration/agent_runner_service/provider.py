@@ -30,6 +30,7 @@ class Reply:
     release: threading.Event | None = None
     arrived: threading.Event = field(default_factory=threading.Event)
     reasoning_content: str | None = None
+    stream_prefix: str = ""
 
 
 @dataclass
@@ -105,6 +106,9 @@ class ProviderPeer:
                             self.respond(409, {"error": "fixture response method mismatch"})
                             return
                     reply.arrived.set()
+                    if reply.stream_prefix and request.get("stream"):
+                        self.stream_reply(reply)
+                        return
                     if reply.release is not None and not reply.release.wait(timeout=45):
                         with peer._lock:
                             peer._errors.append("provider-gate-timeout")
@@ -146,6 +150,25 @@ class ProviderPeer:
                     with peer._lock:
                         peer._errors.append("malformed-provider-request")
                     self.respond(400, {"error": "fixture malformed request"})
+
+            def stream_reply(self, reply):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+
+                def emit(choices, usage=None):
+                    payload = {"id": "fixture-stream", "choices": choices, "usage": usage}
+                    self.wfile.write(("data: " + json.dumps(payload) + "\n\n").encode())
+                    self.wfile.flush()
+
+                emit([{"index": 0, "delta": {"content": reply.stream_prefix}}])
+                if not reply.release.wait(timeout=45):
+                    return
+                emit([{"index": 0, "delta": {"content": reply.content[len(reply.stream_prefix):]},
+                       "finish_reason": "stop"}])
+                emit([], {"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens,
+                          "total_tokens": reply.prompt_tokens + reply.completion_tokens})
+                self.wfile.write(b"data: [DONE]\n\n")
 
             def respond(self, status, payload):
                 data = json.dumps(payload).encode()

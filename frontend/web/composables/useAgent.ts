@@ -522,7 +522,7 @@ export function useAgent() {
       const assistant = state.messages.value.find(message => message.messageId === currentId && message.role === 'assistant')
       state.currentResponse.value = assistant?.content || ''
       state.progressMessages.value = assistant?.progressMessages || []
-      state.inputHintState.value = state.isProcessing.value ? (assistant?.content ? 'responding' : 'thinking') : 'idle'
+      state.inputHintState.value = state.isProcessing.value ? (assistant?.content || assistant?.draftOutput ? 'responding' : 'thinking') : 'idle'
       const verbose = assistant?.verboseMessages || []
       state.liveVerbose.value = state.isProcessing.value && !assistant?.content ? verbose[verbose.length - 1] || null : null
     }
@@ -689,7 +689,11 @@ export function useAgent() {
         }
         else detachRunner(state)
       }, issue => {
-        if (currentRunnerContext(state, row.session.session_id, generation, headers)) runnerError(row.session.session_id, issue)
+        if (currentRunnerContext(state, row.session.session_id, generation, headers)) {
+          const assistant = state.messages.value.find(message => message.runnerId === row.runner_id && message.runnerActive)
+          if (assistant && (issue instanceof TypeError || issue.name === 'AbortError')) assistant.runnerDisconnected = true
+          runnerError(row.session.session_id, issue)
+        }
         else detachRunner(state)
       })
   }
@@ -1436,6 +1440,7 @@ export function useAgent() {
       role: 'assistant' as const,
       clientRequestId: requestId,
       messageId: assistantMessageId,
+      ...(requestId ? { runnerStage: 'sending' as const } : {}),
       content: '',
       timestamp: Date.now(),
       progressMessages: [] as ProgressMessage[]  // 初始化空数组

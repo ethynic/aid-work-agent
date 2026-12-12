@@ -14,6 +14,10 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 
 2026-11-27 后台检查增量。Runtime 开发角色唯一写入 Core 与 Runtime Host 的本机调度，沿原 Device 成功心跳开启一次逐插件完整检查。实际调用与后台检查共享每插件的完整校验，沿现有安全排空和派发撤回逻辑。H1、H3、Device、Provider、清单版本、库存与权限保持原约定。[设计](runtime-plugin-host-architecture-design.md#首次在线后的后台插件检查) · [计划](../plans/plan-runtime-plugin-host.md#181-首次在线后的后台插件检查)
 
+### 企业 Web 正文预览共同检查点
+
+2026-12-12。Runner 公开视图 v1 在现有授权查询的 `snapshot` 内可选提供 `draft_output` 字符串。唯一生产者为企业 Web 会话的 Runner 根执行，唯一新增消费方为 Web 会话消息。沿用现有 attempt 归属、版本和变更通知，预览失效时撤下，不作为历史、回执、结算或恢复依据。无字段时按原 `output` 显示。既有 SSE 信封不携带正文；Device API、Runtime、CLI、插件清单及控制协议均无变更，不要求客户端升级。[设计](web-chat-progress-design.md) · [计划](../plans/plan-web-chat-progress.md)
+
 ### Runtime 桌面实时画面共同检查点
 
 2026-11-25 · 契约 2.25，加性能力与加性接口，编码前约定。用户在网页上查看某台 Runtime 电脑的实时桌面画面：WebRTC 点对点传输，服务器只转交建连信令，不做画面中转。依据[设计](runtime-screen-stream-design.md)与[计划](../plans/plan-runtime-screen-stream.md)，唯一进度来源为该计划。服务端与 Runtime 的 Host 部分（第 A、B 轮）已实现并通过单元、真实 HTTP 探针与契约测试，未部署、未与真实采集窗口联调；壳的采集窗口、网页未实施。跨网段的内网直连已用验证程序在两台电脑上实测通过（2026-11-27），其余未验证的事实见下文。**wire 候选 0.4（2026-11-28）**：H1 `host-state` 新增可选 `screen`（snake_case：`session_id`、`state`（connecting/streaming/locked/renewing）、`degraded`、`started_at`、`seconds_since_renewal`，顶层仍 `additionalProperties: false`），管理方法新增 `screen.stop`（params 为 `request_key` + `session_id`，走既有 request_key 幂等通道，可重复调用；恢复登记期间照常拒绝）；私有帧新增 `runtime_screen`（version 1，Host→Main 按 action open/send/close，Main→Host 平铺 FromPageMessage 字段加 window-crashed；不受管理参数 4096 字符限制）。旧消费端（0.3 解码）遇带 `screen` 的 host-state 会解码失败并持续重试刷新，状态停留在最后一份好的快照——已用冻结的 0.3 消费端把这一行为固定为契约测试，旧界面的真机表现 Phase 4 实测后回填。

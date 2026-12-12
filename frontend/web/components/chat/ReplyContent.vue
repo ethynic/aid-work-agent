@@ -4,7 +4,7 @@
     <div v-if="message.cancelled" class="mb-1">
       <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-warning-100 text-warning-700">{{ $t('chat.message.cancelledBadge') }}</span>
     </div>
-    <div v-if="message.content || !message.cancelled"
+    <div v-if="message.draftOutput || message.content || !message.cancelled"
       class="text-gray-700 leading-relaxed markdown-content prose-sm prose-slate max-w-none"
       v-html="renderedContent"></div>
     <p v-if="message.waitingNotice" class="mt-2 text-sm text-muted" role="status">{{ message.waitingNotice }}</p>
@@ -33,7 +33,7 @@ import { replyFileId, useReplyResources } from '@/utils/replyResources'
 const props = withDefaults(defineProps<{ message: ChatMessage; isProcessing?: boolean }>(), { isProcessing: false })
 const { openPreview } = useAttachmentPreview()
 const { resolver } = useReplyResources()
-const content = computed(() => props.message.content
+const content = computed(() => (props.message.draftOutput ?? props.message.content)
   .replace(/<!--process-->[\s\S]*?<!--\/process-->\n?/g, '')
   .replace(/\n\n\[附件:.*?\]$/s, '')
   .replace(/\n\n【已上传文件路径】[\s\S]*?请使用上述路径读取文件内容。/, ''))

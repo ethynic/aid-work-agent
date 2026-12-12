@@ -228,6 +228,12 @@ def public_runner(row):
         "attempt": row.get("attempt"),
         "result": _public_result(row.get("result")),
     }
+    snapshot = row.get('public_snapshot') or {}
+    if (row['source'] == 'chat' and row['session_kind'] == 'web' and row['status'] == 'running'
+            and not value['cancel_requested'] and not value['pause_requested']
+            and snapshot.get('draft_attempt') == row.get('attempt')
+            and isinstance(snapshot.get('draft_output'), str)):
+        value['snapshot']['draft_output'] = snapshot['draft_output']
     if row["source"] == "scheduled":
         # scheduled 来源公开补充（设计 §5.5）：触发原因来自 input.request_data，
         # 非敏感，运行中即可读（任务视图执行记录不依赖终态消息 metadata）。

@@ -84,6 +84,14 @@ export default {
     toolIncomplete: '{name}未完成',
     cancelledBadge: '用户已取消本轮回复',
   },
+  activity: {
+    recent: '最近活动', expand: '查看过程', collapse: '收起过程', sending: '正在发送…',
+    working: '正在处理', writing: '正在撰写回复', doing: '正在{name}', continuing: '已完成{name}，仍在处理',
+    reconnecting: '连接中断，正在重新连接', incomplete: '未完成', completed: '已完成',
+    attempted: '已发起', grouped: '{name} · {count} 次', elapsed: '已过 {time}', waited: '已等待 {time}',
+    seconds: '{n} 秒', minutes: '{n} 分 {s} 秒', hours: '{n} 小时 {m} 分',
+    last: '最近一次活动在 {time}前',
+  },
   list: {
     historyLoading: '正在加载历史记录…',
     viewingOlder: '正在查看较早记录',

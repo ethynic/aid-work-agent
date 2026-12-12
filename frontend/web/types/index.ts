@@ -80,9 +80,14 @@ export interface ChatMessage {
   waitingNotice?: string
   /** 用户主动取消的轮次（后端持久化于 assistant metadata.cancelled，历史加载时显示"用户取消"标记） */
   cancelled?: boolean
-  /** 所属 runner 仍在执行（queued/running/finalizing）：执行中在气泡下展示最近
-   *  工具活动作为过程反馈，终态后收起（完整执行详情仍仅 debug 模式展开） */
+  /** 未终态也包含等待和暂停，不能仅据此判断正在工作。 */
   runnerActive?: boolean
+  runnerStage?: import('@/api/runner').RunnerStatus | 'sending' | 'stopping' | 'pausing' | 'resuming' | 'recovering'
+  runnerAcceptedAt?: number
+  runnerFinishedAt?: number
+  runnerDisconnected?: boolean
+  /** 只读预览不参与分享、重试、最终消息或历史。 */
+  draftOutput?: string
   /** 提交失败态：用户消息展示，乐观 assistant 仅保留内部提交占位。 */
   submitFailure?: SubmitFailureState
   runnerFailure?: RunnerFailureState

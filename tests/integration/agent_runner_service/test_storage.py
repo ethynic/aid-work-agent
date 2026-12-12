@@ -41,6 +41,29 @@ def attempt(row):
     return Attempt(row["runner_id"], row["worker_id"], row["attempt"])
 
 
+def test_web_preview_changes_only_the_owned_view_and_expires_on_checkpoint(storage, actors):
+    from src.services.agent_runner.public_view import public_runner
+
+    repository, execution, submit = storage
+    submit(actors['a'])
+    row = execution.acquire('preview', 30)
+    owner = attempt(row)
+    execution.save_draft(owner, '第一段')
+    current = repository.get(owner.runner_id)
+    assert public_runner(current)['snapshot']['draft_output'] == '第一段'
+    assert current['checkpoint'] == row['checkpoint'] and current['revision'] == row['revision']
+    assert current['view_revision'] > row['view_revision']
+    assert not current['public_snapshot'].get('output')
+    for inactive in ({'attempt': owner.number + 1}, {'status': 'paused'}, {'cancel_requested': True},
+                     {'source': 'scheduled'}, {'session_kind': 'channel'}):
+        assert 'draft_output' not in public_runner({**current, **inactive})['snapshot']
+    with pytest.raises(LeaseLost):
+        execution.save_draft(Attempt(owner.runner_id, 'other', owner.number), 'not owned')
+    execution.save_checkpoint(owner, row['revision'], row['checkpoint'], {'output': '正式内容'})
+    snapshot = public_runner(repository.get(owner.runner_id))['snapshot']
+    assert snapshot['output'] == '正式内容' and 'draft_output' not in snapshot
+
+
 def test_locked_queue_head_is_not_skipped_by_a_second_worker(storage, actors, service_database):
     repository, execution, submit = storage
     first, _ = submit(actors["a"])

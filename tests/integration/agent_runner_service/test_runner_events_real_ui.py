@@ -54,7 +54,12 @@ def test_actual_built_ui_event_stream_queries_original_worker_then_refresh_detac
         'AGENT_RUNNER_WEB_SERVICE_TOKEN': workers.api._service_token})
     release = threading.Event()
     output = 'Actual event UI original worker result'
-    reply = Reply(content=output, release=release)
+    # Exercise native Qwen tools + stream with a unique locally priced model.
+    model = 'qwen-' + workers.models[0]
+    service_database.rows("""INSERT INTO token_cost_prices(model_name,input_price_per_m,output_price_per_m,
+        cached_input_price_per_m) VALUES (%s,1,2,0.2)""", (model,))
+    workers.environment['QWEN_MODEL_CODE'] = model
+    reply = Reply(content=output, release=release, stream_prefix='Actual event UI')
     marker = workers.provider.register(reply)
     gateway = WebGateway(workers.processes, environment=workers.environment,
         factory='tests.integration.agent_runner_service.runner_events_ui_api:create_app', access_log=False)
@@ -72,7 +77,7 @@ def test_actual_built_ui_event_stream_queries_original_worker_then_refresh_detac
                     args=['--no-sandbox', '--disable-dev-shm-usage'],
                     env={**os.environ, 'TMPDIR': temporary})
                 try:
-                    context = browser.new_context(viewport={'width': 1280, 'height': 1000}, service_workers='block')
+                    context = browser.new_context(locale='zh-CN', viewport={'width': 1280, 'height': 1000}, service_workers='block')
                     context.add_init_script('localStorage.setItem(' + json.dumps('saas_token_' + actor.tenant_id)
                         + ',' + json.dumps(actor.token) + ')')
 
@@ -124,7 +129,21 @@ def test_actual_built_ui_event_stream_queries_original_worker_then_refresh_detac
                     wait_browser(lambda: reply.arrived.is_set())
                     assert runner(service_database, identifier)['status'] == 'running'
                     wait_browser(lambda: any(item.get('runner_status') == 'running' for item in observed))
+                    screenshot = Path('/app/tests/.artifacts/runner-events-real-ui-terminal.png')
+                    screenshot.parent.mkdir(exist_ok=True)
+                    expect(page.get_by_text(reply.stream_prefix, exact=True)).to_be_visible(timeout=10000)
                     page.get_by_title('停止生成', exact=True).wait_for(timeout=10000)
+                    assert runner(service_database, identifier)['status'] == 'running'
+                    page.screenshot(path=str(screenshot.with_name('runner-events-ui-draft.png')))
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    sidebar = page.locator('aside.fixed')
+                    expect(sidebar).to_be_visible()
+                    page.get_by_title('收起侧边栏', exact=True).click()
+                    expect(sidebar).not_to_be_in_viewport()
+                    expect(page.get_by_text(reply.stream_prefix, exact=True)).to_be_visible()
+                    page.screenshot(path=str(screenshot.with_name('runner-events-ui-draft-mobile.png')),
+                                    animations='disabled')
+                    page.set_viewport_size({'width': 1280, 'height': 1000})
                     # Actual refresh re-discovers the original accepted runner and subscribes again.
                     before = len(completed_streams)
                     page.reload()
@@ -145,20 +164,20 @@ def test_actual_built_ui_event_stream_queries_original_worker_then_refresh_detac
                     wait_browser(lambda: len(completed_streams) > before)
                     page.get_by_title('停止生成', exact=True).wait_for(timeout=10000)
                     timing['reattached_before_release'] = monotonic() - beginning
+                    expect(page.get_by_text(reply.stream_prefix, exact=True)).to_have_count(1, timeout=10000)
                     release.set()
                     page.get_by_text(output, exact=True).wait_for(timeout=20000)
                     wait_browser(lambda: any(item.get('runner_status') == 'completed' for item in observed))
                     workers.assert_clean_exit(child)
                     assert_one_committed_completion(service_database, actor, identifier, output)
                     assert page.get_by_text(output, exact=True).count() == 1
+                    assert page.get_by_text(reply.stream_prefix, exact=True).count() == 0
                     assert page.locator('textarea').is_enabled()
                     assert page.get_by_title('停止生成', exact=True).count() == 0
                     assert sum(item['method'] == 'POST' and item['path'] == 'chat/runners' for item in observed) == 1
                     assert not any(item['path'].endswith('/cancel') or 'continuations/' in item['path'] for item in observed)
                     assert len(workers.provider.requests(marker)) == 1 and not workers.provider.errors
                     assert runner(service_database, identifier)['event_seq'] >= 3
-                    screenshot = Path('/app/tests/.artifacts/runner-events-real-ui-terminal.png')
-                    screenshot.parent.mkdir(exist_ok=True)
                     page.screenshot(path=str(screenshot), full_page=True)
                     summary = {'scope': 'real built UI subscription and authoritative GET; GET trigger is not attributed solely to event',
                         'timing_seconds': timing, 'event_200_count': len(completed_streams),
@@ -172,6 +191,7 @@ def test_actual_built_ui_event_stream_queries_original_worker_then_refresh_detac
                     browser.close()
         finally:
             release.set()
+            service_database.rows('DELETE FROM token_cost_prices WHERE model_name=%s', (model,))
             if child is not None:
                 workers.processes.stop(child)
             gateway.close()

@@ -13,6 +13,7 @@ from loguru import logger
 
 from src.config.settings import settings
 from .base import BaseLLMProvider, ensure_chat_completion_shape
+from ..answer_stream import post_chat
 from ..errors import ProviderHTTPError, ProviderResponseInvalid, read_error_body
 from ..error_detail import describe_exception
 from ..llm_call_logger import generate_request_id, log_llm_invoke, provider_response_text
@@ -125,10 +126,9 @@ class QwenProvider(BaseLLMProvider):
 
         try:
             async with httpx.AsyncClient(timeout=300.0) as client:
-                response = await client.post(
-                    self.api_url,
-                    headers=self.headers,
-                    json=request_body,
+                response = await post_chat(
+                    client, self.api_url, headers=self.headers, json_body=request_body,
+                    supports_preview=self.PROVIDER_NAME == 'qwen' and self._is_qwen_model(),
                 )
                 response.raise_for_status()
                 try:
