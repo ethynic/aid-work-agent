@@ -37,7 +37,7 @@ import { decodeGroupCursor, groupCursorError } from '../platform/localdb/groupCu
 import { queryLocaldbGroups } from '../platform/localdb/groups.js'
 import { readBusinessSessions, sessionLocator } from '../platform/localdb/sessions.js'
 import { normalizeMessages, type RawMessageRow } from '../platform/localdb/messages.js'
-import { resolveLocaldbPython } from '../platform/localdb/driver.js'
+import { createSendReadProbe, resolveLocaldbPython } from '../platform/localdb/driver.js'
 import { readWecomMentionIds } from '../platform/wecomMention.js'
 import { hash, TransientSnapshotCaptureError } from '../platform/localdb/access.js'
 
@@ -262,9 +262,11 @@ export function createWecomMessageSendOperation(
       if (args && args.session !== undefined) {
         const stable = typeof args.session === 'string' && args.session.startsWith('ws1.')
         const login = stable && !local.probeAccountFn ? (deps.createLoginProbeFn ?? createSendLoginProbe)() : undefined
-        const sessionLocal = login
-          ? { ...local, probeAccountFn: (probeCtx: OpContext) => probeCurrentAccount(probeCtx, login) }
-          : local
+        const reads = stable && !local.runPyFn ? createSendReadProbe() : undefined
+        const sessionLocal = { ...local, runPyFn: local.runPyFn ?? reads?.runPyFn,
+          probeAccountFn: login
+            ? (probeCtx: OpContext) => probeCurrentAccount(probeCtx, { ...reads, ...login })
+            : local.probeAccountFn }
         return (async (): Promise<OperationResult> => {
           const readArgs = { sessions: [args.session!], single: true, limit: 1, metadataOnly: true }
           const preparation: { stable?: { ref: string; session: ResolvedSendSession } } = {}
@@ -321,7 +323,7 @@ export function createWecomMessageSendOperation(
             .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
-        })().finally(() => login?.close())
+        })().finally(async () => { await Promise.all([login?.close(), reads?.close()]) })
       }
       return runWecomOperation(
         'write',

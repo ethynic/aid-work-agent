@@ -3508,8 +3508,40 @@ def cmd_active_account(pid):
 
 # ---------- 入口（argv 分发；任何错误也输出 JSON 且退出码 0） ----------
 
+def _send_read(seq, request):
+    """One fresh read. No key or write commands on this pipe."""
+    args = request['args']
+    if request['id'] != seq or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValueError()
+    if len(args) == 2 and args[0] == 'active-account' and args[1].isdigit() and int(args[1]) > 0:
+        data = cmd_active_account(int(args[1]))
+    elif len(args) == 5 and args[:2] == ['sessions', '--workdir'] and args[3] == '--account':
+        raw = request['stdin']
+        if len(raw.encode('utf-8')) > 65536:
+            raise ValueError()
+        body = json.loads(raw)
+        if (body.get('metadata_only') is not True or len(body.get('targets', [])) != 1
+                or 'attachment' in body or 'monitor_batch' in body):
+            raise ValueError()
+        data = cmd_sessions(args[2], args[4], body)
+    elif (len(args) >= 5 and args[:2] == ['query', '--workdir'] and args[3] == '--task'
+          and args[4] in ('context', 'send-messages') and args.count('--task') == 1):
+        data = cmd_query(args[1:])
+    else:
+        raise ValueError()
+    emit({'id': seq, 'data': data}, redact=args[0] == 'active-account')
+
+
 def main():
     args = sys.argv[1:]
+    if args == ['send-reads']:
+        for seq, line in enumerate(sys.stdin.buffer, 1):
+            try:
+                _send_read(seq, json.loads(line.decode('utf-8')))
+                sys.stdout.flush()
+            except Exception:
+                return  # End the private pipe without exposing request or result data.
+        return
     if len(args) == 2 and args[0] == 'active-account' and args[1].isdigit() and int(args[1]) > 0:
         emit(cmd_active_account(int(args[1])))
         return

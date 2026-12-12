@@ -2,6 +2,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,6 +44,37 @@ class BusinessSessionsTest(unittest.TestCase):
             insert_messages(conn, rows)
         finally:
             conn.close()
+
+    def test_send_reads_release_files_and_observe_the_next_snapshot_without_restarting(self):
+        with subprocess.Popen([sys.executable, '-I', '-B', drv.__file__, 'send-reads'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8') as child:
+            def read(seq, args, body=None):
+                child.stdin.write(json.dumps({'id': seq, 'args': args, 'stdin': json.dumps(body)}) + '\n')
+                child.stdin.flush()
+                reply = json.loads(child.stdout.readline().split('LOCALDB_JSON: ')[1])
+                self.assertEqual(reply['id'], seq)
+                self.assertTrue(reply['data']['ok'])
+                return reply['data']
+
+            try:
+                args = ['sessions', '--workdir', self.fx.dir, '--account', SELF]
+                request = {'targets': [{'conversation_id': CONV_S}], 'limit': 1, 'metadata_only': True}
+                self.assertEqual(read(1, args, request), self.read(**request))
+                query = ['query', '--workdir', self.fx.dir, '--task', 'context', '--account', SELF]
+                self.assertEqual(read(2, query)['self_name'], 'Staff')
+                self.append([msg_row(CONV_S, SELF, 2, 104, text_content('latest'))])
+                page = read(3, ['query', '--workdir', self.fx.dir, '--task', 'send-messages', '--conv', CONV_S,
+                                '--after-id', '0', '--since', '1', '--until', '105', '--limit', '50'])
+                self.assertEqual(page['messages'][-1]['text'], 'latest')
+                # Windows refuses to move an open SQLite database. No GC or process exit allowed here.
+                for name in os.listdir(self.fx.dir):
+                    path = os.path.join(self.fx.dir, name)
+                    os.rename(path, path + '.next')
+                    os.rename(path + '.next', path)
+                self.assertIsNone(child.poll())
+            finally:
+                child.stdin.close()
+                child.wait(timeout=5)
 
     def test_incremental_recent_context_does_not_change_candidates_or_cursor(self):
         targets = [{'conversation_id': CONV_R1}]
