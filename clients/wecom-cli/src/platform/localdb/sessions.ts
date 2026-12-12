@@ -281,6 +281,7 @@ export async function readSessionDay(
 
 type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   workDir: string
+  windowPid: number
   sourceId: string
   context: Record<string, unknown>
   baseline?: unknown
@@ -711,7 +712,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context, baseline, assertFresh })
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, windowPid: current.windowPid, sourceId, context, baseline, assertFresh })
     await assertFresh(ctx)
     if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
       Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })

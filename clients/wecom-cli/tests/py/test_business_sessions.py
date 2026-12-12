@@ -97,6 +97,27 @@ class BusinessSessionsTest(unittest.TestCase):
         self.assertNotIn('send_context', self.read(targets=targets, limit=1))
         self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
 
+    def test_current_title_requires_both_sources_and_only_the_stable_target_before_type_filtering(self):
+        def unique(cid):
+            data = self.read(targets=[{'conversation_id': cid}], limit=1, metadata_only=True)
+            self.assertEqual(data['failed'], [], 'same name across types must still allow normal navigation')
+            return data['send_context']['unique_title']
+
+        with patch.object(drv, '_query_resolve', wraps=drv._query_resolve) as query:
+            self.assertIs(unique(CONV_R1), True)
+            self.assertEqual(query.call_count, 1, 'reuse the metadata lookup')
+        with sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db')) as db:
+            db.execute("UPDATE user_table SET name='Group' WHERE id='300'")
+        db.close()
+        self.assertIs(unique(CONV_R1), False, 'same-name contact without history still counts')
+        for sources, found in [
+            ({'conversation_table': 'ok', 'user_table': 'unavailable'}, [CONV_R1]),
+            ({'conversation_table': 'ok', 'user_table': 'ok'}, ['R:other']),
+        ]:
+            with patch.object(drv, '_query_resolve', return_value={'sources': sources, 'candidates': [
+                    {'conversation_id': cid, 'source': 'conversation_table'} for cid in found]}):
+                self.assertIs(unique(CONV_R1), False)
+
     def test_verified_wechat_corp_resolves_without_requiring_external_relation_table(self):
         conn = sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db'))
         try:

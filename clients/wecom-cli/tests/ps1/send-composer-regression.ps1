@@ -96,6 +96,10 @@ public static class WeComSearchFocusWin32 {
     }
 }
 public static class WeComForegroundInput {
+    public static uint LastInputTick() {
+        if (WeComWin32.Mode == "state-failed") throw new InvalidOperationException("no state available");
+        return 934;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     public static bool SetCursorPos(int x, int y) { WeComSearchFocusWin32.X = x; WeComSearchFocusWin32.Y = y; return true; }
     public static bool ClientToScreen(IntPtr hwnd, ref POINT point) { return true; }
@@ -284,11 +288,20 @@ function Get-WeComCachedPoints {
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
-function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground)
+function Get-WeComSearchPanels { param($Main)
+    if ([WeComWin32]::Mode -eq 'current-panel') { return @{ Hwnd = 404 } }
+}
+function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, $CurrentChatState)
     [void]$script:Actions.Add('title')
     [void]$script:TitleModes.Add($SelfConversation.IsPresent)
     [void]$script:TitleForegroundModes.Add($RequireForeground.IsPresent)
     [void]$script:TitleRetryModes.Add($RetryUnconfirmed.IsPresent)
+    if ($CurrentChatState) {
+        Assert-True ($RequireForeground -and -not $RetryUnconfirmed) 'reuse needs one protected foreground title read'
+        if ([WeComWin32]::Mode -eq 'current-mismatch') { return $TargetName.ToLowerInvariant() }
+        if ([WeComWin32]::Mode -eq 'current-conflict') { Throw-DriverError 'UI_CHANGED' 'clipboard_changed' }
+        if ([WeComWin32]::Mode -eq 'current-lost') { [WeComSearchFocusWin32]::Front = 404 }
+    }
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
     if ([WeComWin32]::Mode -like 'click-recovery-*') {
         if ($script:TitleModes.Count -eq 1) {
@@ -367,7 +380,8 @@ $TargetName = 'Synthetic group'
 $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
 $singleLineText = "  Exact$([char]0x6D4B)$([char]0x8BD5)$([char]::ConvertFromUtf32(0x1F642)) e$([char]0x0301)  "
-function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message) {
+function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message,
+        [string]$CurrentChatState) {
     if ($PSBoundParameters.ContainsKey('Message')) { $Text = $Message }
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
@@ -391,6 +405,7 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
             '[{"user_id":"9007199254740999","name":"Synthetic mention"}]'))
     }
     [WeComSearchFocusWin32]::Front = 404
+    if ($CurrentChatState -and $Mode -ne 'current-background') { [WeComSearchFocusWin32]::Front = 101 }
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:TitleModes = New-Object Collections.ArrayList
     $script:TitleForegroundModes = New-Object Collections.ArrayList
@@ -472,6 +487,33 @@ if ($MentionOnly) {
 }
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-41,delete,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
+$hint = '7.101.0.0.1117.768.96.934.10'
+$alreadyFront = $expectedActions.Substring('activate,'.Length)
+$r = Run-Case 'current' -CurrentChatState '0'
+Assert-True ($r.result.sent -and $r.result.navigated -and $r.result.current_chat_state -eq '7.101.0.0.1117.768.96.934.12') (
+    'the first send must search and capture post-submit state only')
+$r = Run-Case 'current' -CurrentChatState $hint
+Assert-True ($r.result.sent -and -not $r.result.navigated -and $r.actions -eq $expectedActions.Substring('activate,navigate,'.Length) -and
+    $r.keys -eq '39:256,39:257,13:256,13:257' -and $r.logs -match 'current_chat path=reused elapsed_ms=\d+') (
+    "the exact same group still needs title proof, full readback and one Enter: $($r.failure)")
+$r = Run-Case 'current-mismatch' -CurrentChatState $hint
+Assert-True ($r.result.sent -and $r.result.navigated -and $r.actions -eq ('title,' + $alreadyFront) -and
+    $r.logs -match 'current_chat path=mismatch') 'different case requires search and title proof before touching a draft'
+foreach ($state in @($hint.Replace('7.101','7.102'), $hint.Replace('934','935'), $hint.Replace('934.10','934.11'), $hint.Replace('1117','1170'))) {
+    $r = Run-Case 'current' -CurrentChatState $state
+    Assert-True ($r.result.sent -and $r.result.navigated -and $r.actions -eq $alreadyFront) 'window, geometry, input or clipboard changes require normal navigation'
+}
+foreach ($mode in @('current-background','current-panel','state-failed')) {
+    $r = Run-Case $mode -CurrentChatState $hint
+    $expected = if ($mode -eq 'current-background') { $expectedActions } else { $alreadyFront }
+    Assert-True ($r.result.sent -and $r.result.navigated -and $r.actions -eq $expected) 'no foreground continuity, active search or missing hints use navigation'
+}
+foreach ($mode in @('current-conflict','current-lost')) {
+    $r = Run-Case $mode -CurrentChatState $hint
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -eq 'title' -and -not $r.keys) 'after losing control during title proof, neither navigate nor send'
+}
+$r = Run-Case 'search-caret' -CurrentChatState $hint
+Assert-True ($r.actions -like 'navigate,title,*' -and -not $r.result.sent) 'a caret in the search box is not a composer'
 $normal = Run-Case 'exact'
 Assert-True ($normal.result.sent -and $normal.failure -eq '' -and $normal.reads -eq 1 -and
     $normal.actions -eq $expectedActions -and $normal.keys -eq '39:256,39:257,13:256,13:257' -and
@@ -700,5 +742,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=68'
+Write-Output 'PS_SEND_COMPOSER_OK cases=81'
 Test-WeComMentionReadback

@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
     [switch]$SelfConversation,
+    [string]$CurrentChatState,
     [string]$MentionPython,
     [string]$MentionMembersBase64,
     # 仅供隔离环境中的模拟会话使用。常规 CLI 调用不传此开关。
@@ -208,26 +209,61 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
     }
 }
 
+function Get-WeComCurrentChatState($Main) {
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Main.Hwnd) { return }
+    return ($Main.Pid, $Main.Hwnd, $Main.X, $Main.Y, $Main.W, $Main.H,
+        [WeComWin32]::GetDpiForWindow([IntPtr]$Main.Hwnd), [WeComForegroundInput]::LastInputTick(),
+        [WeComWin32]::GetClipboardSequenceNumber() -join '.')
+}
+
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $navigation = 'search'
+    if ($CurrentChatState) { $originalFront = [WeComWin32]::GetForegroundWindow() }
     $mainHwnd = Resolve-WeComMainWindow
-    Set-WeComTextSendForeground -Hwnd $mainHwnd
-    $point = Get-WeComCachedPoints -Hwnd $mainHwnd
-    $afterColdCalibration = $null -eq $point
-    if ($afterColdCalibration) {
-        $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
+    if ($CurrentChatState -and $CurrentChatState -ne '0' -and $originalFront -eq [IntPtr]$mainHwnd) {
+        $ready = $false
+        try {
+            $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+            $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
+            if ($currentPoint -and @(Get-WeComSearchPanels $main).Count -eq 0) {
+                Initialize-WeComForegroundInput
+                $ready = (Test-WeComTextComposerFocus $main $currentPoint @{}) -and
+                    (Get-WeComCurrentChatState $main) -ceq $CurrentChatState
+            }
+        } catch {}
+        if ($ready) {
+            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
+            if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd -or
+                    -not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
+                Throw-DriverError 'UI_CHANGED' '当前会话标题核对期间窗口变化，未输入或发送消息'
+            }
+            $navigation = if ([string]::Equals($title, $TargetName, [StringComparison]::Ordinal)) { 'reused' } else { 'mismatch' }
+        }
     }
-    $mainHwnd = Resolve-WeComMainWindow
-    # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
-    $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration -CachedTextSend:(-not $afterColdCalibration)
-    $mainHwnd = Resolve-WeComMainWindow
-    $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
-    $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
-    if ($null -eq $currentPoint) {
-        Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
+    if ($navigation -ne 'reused') {
+        Set-WeComTextSendForeground -Hwnd $mainHwnd
+        $point = Get-WeComCachedPoints -Hwnd $mainHwnd
+        $afterColdCalibration = $null -eq $point
+        if ($afterColdCalibration) {
+            $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
+        }
+        $mainHwnd = Resolve-WeComMainWindow
+        # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
+        $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
+        Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration -CachedTextSend:(-not $afterColdCalibration)
+        $mainHwnd = Resolve-WeComMainWindow
+        $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+        $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
+        if ($null -eq $currentPoint) {
+            Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
+        }
+        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
     }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+    if ($CurrentChatState) {
+        try { Write-DriverLog "current_chat path=$navigation elapsed_ms=$($sw.ElapsedMilliseconds)" } catch {}
+    }
     if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -345,10 +381,15 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' 'Enter 未成功投递，未发送消息'
     }
     Write-WeComTextSendTrace $sw $(if ($entered.up) { 'enter_posted' } else { 'enter_up_not_posted' })
+    $nextState = $null
+    if ($CurrentChatState) {
+        try { $nextState = Get-WeComCurrentChatState $main } catch {}
+    }
     $sw.Stop()
     return @{
         navigate_required = $false
-        navigated = $true
+        navigated = $navigation -ne 'reused'
+        current_chat_state = $nextState
         title = $title
         sent = $true
         verified = $false

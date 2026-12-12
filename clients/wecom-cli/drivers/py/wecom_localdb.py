@@ -2745,7 +2745,13 @@ def cmd_sessions(workdir, account, request):
             for detail in details:
                 if not detail['name']:
                     continue
-                found = _query_resolve(workdir, detail['name'], account, known_conversations=known).get('candidates', [])
+                resolved = _query_resolve(workdir, detail['name'], account, known_conversations=known)
+                found = resolved.get('candidates', [])
+                if 'send_context' in output:
+                    # Before filtering by type, even a namesake without history rules out title-only reuse.
+                    output['send_context']['unique_title'] = (
+                        resolved.get('sources') == {'user_table': 'ok', 'conversation_table': 'ok'}
+                        and {r.get('conversation_id') for r in found} == {detail['conversation_id']})
                 if detail['kind'] == 'group':
                     found = [r for r in found if r.get('source') == 'conversation_table']
                 else:

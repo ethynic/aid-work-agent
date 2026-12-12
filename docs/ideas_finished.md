@@ -243,6 +243,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261212-1131 | 企微连续文本发送复用已核对的当前会话 | ✅ 已完成开发，首批实发 50/50，49 次复用，整批缩短 28.04%。 | [设计](design/wecom/wecom-cli-design.md#p38-连续文本发送复用已核对的当前会话) | [计划](plans/plan-wecom-proxy-event-driven.md#p38-连续文本发送复用已核对的当前会话) |
 | 20261212-1059 | 企微文本搜索等待与前台输入初始化 | ✅ 已完成开发，首批实发 50/50，整批耗时缩短 9.79%。 | [设计](design/wecom/wecom-cli-design.md#p37-文本搜索等待与前台输入初始化) | [计划](plans/plan-wecom-proxy-event-driven.md#p37-文本搜索等待与前台输入初始化) |
 | 20261212-1018 | 企微单次发送内复用登录探测进程 | ✅ 已完成开发，最终实发 50/50，整批耗时缩短 8.12%。 | [设计](design/wecom/wecom-cli-design.md#p36-单次发送内复用登录探测进程) | [计划](plans/plan-wecom-proxy-event-driven.md#p36-单次发送内复用登录探测进程) |
 | 20261212-0940 | 企微发送准备复用身份查询与核验按需解密 | ✅ 已完成开发，单批实发 50/50，两段均值缩短 5.47%。 | [设计](design/wecom/wecom-cli-design.md#p35-发送准备复用身份查询与核验按需解密) | [计划](plans/plan-wecom-proxy-event-driven.md#p35-发送准备复用身份查询与核验按需解密) |

@@ -384,7 +384,7 @@ function Save-WeComCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$Sc
 }
 
 function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration,
-    [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground) {
+    [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, [string]$CurrentChatState) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
@@ -397,6 +397,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         main_hwnd = $Hwnd; target_hwnd = [IntPtr]$Hwnd; main_pid = $main.Pid }
     try {
         $copyStartSeq = [WeComWin32]::GetClipboardSequenceNumber()
+        if ($CurrentChatState -and -not $CurrentChatState.EndsWith(".$copyStartSeq")) { throw 'clipboard_changed' }
         $copyTrace.baseline_seq = $copyStartSeq
         if (-not [WeComWin32]::IsWindow([IntPtr]$Hwnd)) { throw 'window_changed' }
         if ($Section -notin @('group', 'contact', 'other')) { throw 'section_missing' }
@@ -415,7 +416,13 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         $maxAttempts = if ($RetryUnconfirmed) { 2 } else { 1 }
         $retainSelfTitle = $SelfConversation -and $RetryUnconfirmed -and $Section -eq 'contact' -and
             -not $RequireForeground -and -not $Calibration
-        if ($retainSelfTitle) { $originalOwner = [WeComWin32]::GetClipboardOwner() }
+        if ($retainSelfTitle -or $CurrentChatState) {
+            $originalOwner = [WeComWin32]::GetClipboardOwner()
+            function Assert-TitleCopySourceUnchanged {
+                if ([WeComWin32]::GetClipboardSequenceNumber() -ne $copyStartSeq -or
+                        [WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
+            }
+        }
         $resetSelfComposer = $false
         :copyAttempt for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
@@ -430,13 +437,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 # 本人标题首次复制无新序号，第二轮先确认输入区真正取得光标，再按原方式选标题。
                 Initialize-WeComSearchFocusWin32
                 Initialize-WeComForegroundInput
-                function Assert-SelfCopySourceUnchanged {
-                    if ([WeComWin32]::GetClipboardSequenceNumber() -ne $copyStartSeq -or
-                            [WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
-                }
                 $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
                 $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
-                Assert-SelfCopySourceUnchanged
+                Assert-TitleCopySourceUnchanged
                 if (-not [WeComSearchFocusWin32]::GetGUIThreadInfo(0, [ref]$info) -or
                         $info.hwndActive -ne [IntPtr]$Hwnd -or $info.hwndFocus -ne [IntPtr]$Hwnd -or
                         -not (Enter-WeComTextComposer $main $Point)) { throw 'window_changed' }
@@ -445,10 +448,10 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             }
             Start-Sleep -Milliseconds 120
             Write-WeComTitleCopyTrace $clock 'title_ui_begin' $copyTrace
-            if ($resetSelfComposer) {
+            if ($resetSelfComposer -or $CurrentChatState) {
                 if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
                         -not (Test-WeComTextComposerFocus $main $Point @{})) { throw 'window_changed' }
-                Assert-SelfCopySourceUnchanged
+                Assert-TitleCopySourceUnchanged
             }
             $copyHwnd = [IntPtr]::Zero
             if ($Section -eq 'group') {
@@ -474,7 +477,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
-            if ($resetSelfComposer) { Assert-SelfCopySourceUnchanged }
+            if ($resetSelfComposer -or $CurrentChatState) { Assert-TitleCopySourceUnchanged }
             if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
             $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
                 elseif ($SelfConversation -or $Calibration -or $RequireForeground) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
@@ -536,6 +539,10 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 Start-Sleep -Milliseconds 75
             }
             if ($null -ne $copySeq) { throw 'title_copy_unconfirmed' }
+            if ($CurrentChatState) {
+                Assert-TitleCopySourceUnchanged
+                return $null
+            }
             if ($attempt -lt $maxAttempts) {
                 $resetSelfComposer = $retainSelfTitle
                 Write-WeComTitleCopyTrace $clock 'copy_chord_unconfirmed' $copyTrace -WithFocus
@@ -553,7 +560,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             Save-WeComCopyFailure ([IntPtr]$Hwnd) $main $Point $copyTrace.dpi $screenX $screenY $copyTrace.scope
         }
     }
-    if ($failure) {
+    if ($failure -and -not $CurrentChatState) {
         try { Clear-WeComCachedTitlePointOnCopyFailure -Point $Point -Failure $failure }
         catch { $failure += ';title_cache_invalidate_failed' }
     }
@@ -614,6 +621,13 @@ function Initialize-WeComForegroundInput {
 using System;
 using System.Runtime.InteropServices;
 public static class WeComForegroundInput {
+    [StructLayout(LayoutKind.Sequential)] private struct LASTINPUTINFO { public uint cbSize, dwTime; }
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+    public static uint LastInputTick() {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+        if (!GetLastInputInfo(ref info)) throw new InvalidOperationException();
+        return info.dwTime;
+    }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();

@@ -137,6 +137,7 @@ for (const [setup, plainAllowed] of [
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
       assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      assert.equal(args.includes('-CurrentChatState'), false, 'special WeChat targets keep normal navigation')
       const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
       assert.ok(receipt)
       assert.equal('allowPlainWechatTitle' in receipt, false, '驱动许可不写入持久化恢复凭据')
@@ -972,6 +973,7 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
       assert.deepEqual(messageSnapshots, ['before Enter', 'after Enter'],
         'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
       const args = driverArgs(mock.calls[0]!)
+      assert.equal(args.includes('-CurrentChatState'), false, 'native mentions must navigate')
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
       const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
@@ -1138,6 +1140,83 @@ for (const invalid of [{ self_user_id: PEER }, { schema_version: null }, { self_
     } finally { f.close() }
   })
 }
+
+test('current chat hint follows only the confirmed stable baseline and is never part of the result', windows, async () => {
+  const f = await fixture()
+  try {
+    const state = '4242.101.0.0.1117.768.96.934.12'
+    const first = { ...SKIP_OK, current_chat_state: state }
+    const saved = join(f.artifactRoot, 'current-chat.json')
+    const mock: DriverMock = { calls: [], stages: [first, { ...first, navigated: false }, first],
+      onSend: () => { if (mock.calls.length < 3) f.appendTwo() } }
+    const op = recoverySend(f, mock, {
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+    })
+    const session = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    const sent = (text: string) => op.execute({ session, text }, silentCtx())
+    const hint = (index: number) => {
+      const args = driverArgs(mock.calls[index]!)
+      return args.includes('-CurrentChatState') ? args[args.indexOf('-CurrentChatState') + 1] : undefined
+    }
+    const initial = await sent('synthetic-14')
+    assert.equal(initial.code, 'OK', initial.message)
+    assert.equal(initial.data.navigated, true)
+    assert.equal(hint(0), '0', 'no previous proof, only collect the window state')
+    const raw = readFileSync(saved, 'utf8')
+    assert.doesNotMatch(raw, /Peer|900719925474099|synthetic|ws1|S:/)
+    const next = await sent('synthetic-16')
+    assert.equal(next.code, 'OK', next.message)
+    assert.equal(hint(1), state)
+    assert.equal(next.data.navigated, false)
+    assert.doesNotMatch(JSON.stringify(next.data), /current_chat_state|unique_title|4242\.101\./)
+    const confirmed = readFileSync(saved, 'utf8')
+    assert.notEqual(confirmed, raw)
+    f.appendTwo()
+    const unknown = await sent('not-written')
+    assert.equal(unknown.code, 'EXECUTION_UNKNOWN')
+    assert.equal(hint(2), '0', 'the same title no longer proves the most recent message')
+    assert.equal(readFileSync(saved, 'utf8'), confirmed, 'an unconfirmed send cannot refresh the hint')
+  } finally { f.close() }
+})
+
+test('current chat hint cannot cross a window, source, session or expiry and never blocks normal navigation', windows, async () => {
+  const f = await fixture()
+  try {
+    const state = '4242.101.-100.0.1117.768.96.934.12'
+    const saved = join(f.artifactRoot, 'current-chat.json')
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK, current_chat_state: state }],
+      onSend: () => { if (mock.calls.length === 1) f.appendTwo() } }
+    const op = recoverySend(f, mock, {
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+    })
+    const session = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    assert.equal((await op.execute({ session, text: 'synthetic-14' }, silentCtx())).code, 'OK')
+    const valid = JSON.parse(readFileSync(saved, 'utf8'))
+    async function expectSearch(target = session) {
+      mock.stages.push(new CodedOperationError('UI_CHANGED', 'stop before input'))
+      const result = await op.execute({ session: target, text: 'check navigation' }, silentCtx())
+      assert.equal(result.code, 'UI_CHANGED', result.message)
+      const args = driverArgs(mock.calls.at(-1)!)
+      assert.equal(args[args.indexOf('-CurrentChatState') + 1], '0')
+    }
+    await expectSearch(sessionLocator(SELF, 'R:project'))
+    for (const override of [{ state: state.replace('4242', '4243') }, { at: valid.at - 61_000 }, { state: 'bad token' }]) {
+      writeFileSync(saved, JSON.stringify({ ...valid, ...override }))
+      await expectSearch()
+    }
+    writeFileSync(saved, JSON.stringify(valid))
+    execFileSync(python, [helper, f.base, 'replace'], { windowsHide: true })
+    await expectSearch()
+    rmSync(saved)
+    mkdirSync(saved)
+    mock.onSend = f.appendTwo
+    mock.stages.push({ ...SKIP_OK, current_chat_state: state })
+    assert.equal((await op.execute({ session, text: 'synthetic-16' }, silentCtx())).code, 'OK',
+      'a hint read/write failure cannot invalidate a confirmed send')
+  } finally { f.close() }
+})
 
 test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
   const f = await fixture()

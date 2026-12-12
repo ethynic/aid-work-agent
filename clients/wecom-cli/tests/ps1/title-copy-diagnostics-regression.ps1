@@ -103,6 +103,7 @@ function Enter-WeComTextComposer { param($Main, $Point)
     return [TitleClipboard]::Mode -ne 'retained-rejected'
 }
 function Test-WeComTextComposerFocus { param($Main, $Point, $Editor, [switch]$AllowSelection)
+    if ($CurrentChatState) { return $script:ClickOrder[-1] -eq 'input' }
     Assert-True ($script:ClickOrder[-1] -eq 'composer-input' -and -not $AllowSelection) 'the original composer must have a caret'
     [void]$script:ClickOrder.Add('caret')
     return [TitleClipboard]::Mode -ne 'retained-caret-lost'
@@ -247,7 +248,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy,
     [switch]$SelfConversation, [switch]$Calibration, [switch]$RequireForeground,
     [switch]$LoseForegroundOnTitleClick, [switch]$LoseForegroundBeforeCopy, [string]$ClipboardMode,
-    [switch]$DropAttachedCopy, [switch]$AllowRetry) {
+    [switch]$DropAttachedCopy, [switch]$AllowRetry, [string]$CurrentChatState) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [WeComWin32]::Foreground = 101
     [TitleClipboard]::Reads = 0
@@ -277,7 +278,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
         else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
     try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:($RetryCopy -or $AllowRetry) `
-            -SelfConversation:$SelfConversation -Calibration:$Calibration -RequireForeground:$RequireForeground }
+            -SelfConversation:$SelfConversation -Calibration:$Calibration -RequireForeground:$RequireForeground -CurrentChatState $CurrentChatState }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -313,6 +314,15 @@ $artifacts = Join-Path ([IO.Path]::GetTempPath()) ('wecom-title-copy-test-' + [G
 [void][IO.Directory]::CreateDirectory($artifacts)
 try {
     Set-Content -LiteralPath $cache -Encoding UTF8 -Value '{"schema":3,"title_x":440,"title_y":38,"divider_x":400,"input_x":620,"input_y":710,"w":1000,"h":800,"dpi":96}'
+    $r = Run-Case $true $false -CachePath $cache -RequireForeground -CurrentChatState '7.101.0.0.1000.800.96.934.10'
+    Assert-True ($r.failure -like '*clipboard_changed*' -and $r.chords -eq 1 -and (Test-Path -LiteralPath $cache)) (
+        'a rejected current-chat proof must preserve the calibration and stop on a foreign clipboard owner')
+    $r = Run-Case $false $false -CachePath $cache -RequireForeground -CurrentChatState '7.101.0.0.1000.800.96.934.9'
+    Assert-True ($r.failure -like '*clipboard_changed*' -and $r.chords -eq 0 -and $r.titleClicks -eq 0) (
+        'a clipboard conflict after eligibility was checked must stop before selecting a title')
+    $r = Run-Case $false $true -CachePath $cache -RequireForeground -CurrentChatState '7.101.0.0.1000.800.96.934.10'
+    Assert-True (-not $r.failure -and -not $r.title -and $r.chords -eq 1 -and (Test-Path -LiteralPath $cache)) (
+        'no fresh copy in the same window may fall back to search without invalidating the cache')
     $r = Run-Case $false $true -CachePath $cache -ArtifactDir $artifacts
     Assert-True ($r.failure -like '*title_copy_unconfirmed*' -and $r.titleClicks -eq 1 -and
         $r.chords -eq 1 -and $r.reads -eq 0 -and ($r.logs -join ';') -match
@@ -558,4 +568,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=69'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=72'

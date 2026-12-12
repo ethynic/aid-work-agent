@@ -4,7 +4,7 @@
  * 目标由本地库唯一解析；驱动搜索并 Enter 打开默认结果，复制标题核对后才清理输入区并发送。
  * Enter 后未知结果仅保留原凭据供 send-status 只读对账，不自动重发。
  */
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runWecomOperation } from './context.js'
@@ -140,9 +140,28 @@ interface ResolvedSendSession {
   baseline?: unknown
   prepared?: {
     target: TargetRefIdentity
+    currentChatPid?: number
     text: TextSendPreparation
     assertFresh: (ctx: OpContext) => Promise<void>
   }
+}
+
+// A hint authorizes only a live title check. It never substitutes for a receipt or identifying the chat.
+const currentChatKey = (plan: SendBaseline, id: number) =>
+  hash([plan.account, plan.sourceId, plan.schema, plan.conversationId, id])
+
+function validChatState(state: unknown, pid: number): state is string {
+  return typeof state === 'string' && state.startsWith(`${pid}.`) &&
+    /^\d{1,10}\.\d{1,20}(?:\.-?\d{1,10}){2}(?:\.\d{1,10}){5}$/.test(state)
+}
+
+function readCurrentChat(path: string, plan: SendBaseline, pid: number, now: number): string {
+  try {
+    const hint = JSON.parse(readFileSync(path, 'utf8'))
+    if (hint.key === currentChatKey(plan, plan.baseline) && now >= hint.at && now - hint.at <= 60_000 &&
+        validChatState(hint.state, pid)) return hint.state
+  } catch { /* missing or unreadable hints use normal navigation */ }
+  return '0'
 }
 
 async function prepareTextSend(
@@ -272,7 +291,9 @@ export function createWecomMessageSendOperation(
               }
               const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
                 snapshot.context, session.account, target, mentionIds, session)
-              session.prepared = { target, text, assertFresh: snapshot.assertFresh }
+              const currentChatPid = snapshot.context.unique_title === true && !mentionIds.length &&
+                !hasExternalWechatHint(target.name, target.type, target.subtitle) ? snapshot.windowPid : undefined
+              session.prepared = { target, text, currentChatPid, assertFresh: snapshot.assertFresh }
               preparation.stable = { ref, session }
             } catch (error) {
               const mapped = mapExecutorError(error)
@@ -365,6 +386,8 @@ export function createWecomMessageSendOperation(
             }
           }
           const preparedSession = deps.resolvedSession?.prepared
+          const currentChatPid = preparedSession?.currentChatPid
+          const currentChatPath = join(root, 'current-chat.json')
           const target = preparedSession?.target ?? verifyRefFn(resolved !== null ? resolved.target_ref : args.target_ref!)
           if (bound && (target.type !== 'group' || target.name !== args.target_name!.trim())) throw groupCursorError()
           // target_ref 账号绑定校验必须在任何 UI 写入前完成。
@@ -453,6 +476,7 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
+                      ...(currentChatPid ? ['-CurrentChatState', readCurrentChat(currentChatPath, plan, currentChatPid, now)] : []),
                       ...(mentionPython ? ['-MentionPython', mentionPython, '-MentionMembersBase64',
                         Buffer.from(JSON.stringify(mentionMembers), 'utf8').toString('base64')] : []),
                       ...(target.type === 'contact' && plan.conversationId === `S:${plan.account}_${plan.account}` ? ['-SelfConversation'] : []),
@@ -490,7 +514,7 @@ export function createWecomMessageSendOperation(
               const dir = join(root, `send-${new Date().toISOString().replace(/[:.]/g, '-')}`)
               mkdirSync(dir, { recursive: true })
               const data = await spawnSendDriver(dir)
-              const navigated = true
+              const navigated = data.navigated !== false
               // 发送动作已完成（driver ok = Enter 已按、无 EXECUTION_UNKNOWN）：此后任何失败
               // 都不能重入发送阶段；本地库未确认保持 EXECUTION_UNKNOWN。
               tracker.completed = 1
@@ -555,6 +579,12 @@ export function createWecomMessageSendOperation(
               }
 
               if (localHit !== null) {
+                if (currentChatPid && validChatState(data.current_chat_state, currentChatPid)) {
+                  try {
+                    writeFileSync(currentChatPath, JSON.stringify({ key: currentChatKey(plan, localHit),
+                      at: (local.now ?? Date.now)(), state: data.current_chat_state }), { mode: 0o600 })
+                  } catch { /* the independent send confirmation is final */ }
+                }
                 finishPhase('verify')
                 // db 核验命中：客户端已记录该出站消息（本地核验），非服务端回执（决策 #47）
                 return {
