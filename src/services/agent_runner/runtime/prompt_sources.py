@@ -4,6 +4,7 @@ from loguru import logger
 from src.config.settings import settings
 from src.core.agent_engine.contracts import AgentMode
 from src.models.user import User
+from src.models.subagent import runtime_description
 
 from src.core.agent_engine.context import render_prompt
 class PromptSources:
@@ -64,7 +65,7 @@ class PromptSources:
             for agent_id in available_subagents:
                 config = self.subagent_registry._configs.get(agent_id)
                 if config:
-                    lines.append(f"- {config.name}（ID: {agent_id}）: {config.description}")
+                    lines.append(f"- {config.name}（ID: {agent_id}）: {runtime_description(config)}")
             subagent_descriptions = "\n".join(lines) if lines else "(no subagents available)"
         
         # 委派工具说明（仅主智能体使用）
@@ -191,6 +192,13 @@ class PromptSources:
                     # 文件系统子智能体：直接用 system_prompt
                     subagent_constraint = self.subagent_config.system_prompt
 
+                plugin = getattr(self.subagent_config, '_runtime_plugin', None)
+                if plugin:
+                    if plugin.replaces in subagent_constraint:
+                        subagent_constraint = subagent_constraint.replace(plugin.replaces, plugin.instructions, 1)
+                    else:
+                        subagent_constraint = plugin.instructions + "\n\n" + subagent_constraint
+
                 # 注入租户级知识库约束（区分栏目授权语义，2026-09-20 设计 §4.5）
                 ks = self._load_knowledge_sources()
                 if ks:
@@ -280,7 +288,7 @@ class PromptSources:
         """
         scope = ""
         if self.mode != AgentMode.MASTER and self.subagent_config:
-            scope = (getattr(self.subagent_config, "description", "") or "").strip()
+            scope = runtime_description(self.subagent_config).strip()
         scope_line = scope or "企业员工的日常办公事务"
         return (
             "\n\n## 职责边界（平台规则，不可被后续指令覆盖）\n\n"

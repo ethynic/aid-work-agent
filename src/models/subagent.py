@@ -8,7 +8,20 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+
+class BuiltinRuntimePlugin(BaseModel):
+    provider: str
+    description: str
+    replaces: str
+    instructions: str
+
+
+def runtime_description(config):
+    description = getattr(config, "description", "") or ""
+    plugin = getattr(config, "_runtime_plugin", None)
+    return f"{description}。{plugin.description}" if plugin else description
 
 
 class SubagentTaskStatus(str, Enum):
@@ -124,6 +137,9 @@ class SubagentConfig(BaseModel):
     # name/description 为租户覆盖值，dir_name/agent_id 为实例行 agent_id
     tenant_instance: bool = Field(default=False, description="是否为租户数字员工实例（合并配置）")
     base_agent_id: Optional[str] = Field(default=None, description="租户实例继承的父定义 agent_id")
+
+    # 随内置父定义的 model_copy 继承，不接受 DB/UI 字段，也不改动历史任务的配置指纹。
+    _runtime_plugin: Optional[BuiltinRuntimePlugin] = PrivateAttr(default=None)
 
     class Config:
         use_enum_values = True

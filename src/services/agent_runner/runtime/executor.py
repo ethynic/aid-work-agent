@@ -256,11 +256,13 @@ class RuntimeExecution:
         from ..continuous import supported
         self.supports_sleep = getattr(self.control,'durable_owner',False) and supported(identity.source,identity.session_kind)
         config = resources.subagent_config
+        plugin = None if resources.is_master else getattr(config, '_runtime_plugin', None)
         from src.local_tools.product_policy import product_policies
         self.catalog = ToolCatalog(resources.mode, resources.tool_registry, resources._tool_controls,
             self.visibility, resources.skill_registry, supports_sleep=self.supports_sleep,
             configured_tools=config.get_allowed_tools() if config else (),
             allow_local_runtime_tools=config is not None and config.tools.get('allow_local_runtime_tools') is True,
+            builtin_runtime_provider=plugin.provider if plugin else None,
             excluded_tools=config.get_excluded_tools() if config else (),
             product_providers=product_policies(),
             inherit_product_tools=bool(resources.is_master or config and config.tools.get('inherit')))

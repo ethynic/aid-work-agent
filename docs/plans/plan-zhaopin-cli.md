@@ -11,6 +11,7 @@
 | Phase 3 | 收件、推荐、简历、会话和续读 | 📋 待开发 | 首批交付，按已验证能力开放 |
 | Phase 4 | 搜索、筛选、单人招呼、回复和查证 | 📋 待开发 | 外发与搜索可独立验收 |
 | Phase 5A | 正式目录、保留策略、Runtime 离线接入和验收包 | ✅ 完成（2026-12-12） | 智联 0.1.1 与 Runtime 2.0.13 验包和隔离实测通过，0.1.0 不交付。旧 BOSS 清单保持 |
+| Phase 5A.2 | 动态工具装配、招聘 Agent 与操作技能 | ✅ 完成（2026-12-12） | 76 项独立回归和 3 项补充探针通过，签名包及合成回执回放通过，CR 通过。在线联调待验 |
 | Phase 5B | 实际业务能力开放和交付 | 📋 待开发 | 真实页面验证后按能力开放，重新打包 |
 
 [调研依据](../research/zhaopin-cli-20261212.md) · [命令和可靠性设计](../design/recruiting/zhaopin-cli-design.md) · [共同契约](../system/runner-desktop-runtime-integration-contract.md) · [输入规范](../guides/development/desktop-client-operation-reliability.md)
@@ -132,6 +133,29 @@ Windows x64 验收配置。两次使用 `clients/agent-desktop/scripts/release-b
 - 2.0.13 的临时 PluginStore 导入 BOSS 1.2.4、智联 0.1.0，升级智联至 0.1.1，重建 PluginStore 后用实际 ProviderSet 调用。Chrome 断连返回可重试的 `CHROME_UNAVAILABLE`，合成企业标签返回 `OK` 且登录未知，合成登录页返回 `LOGIN_REQUIRED`。禁用、重新启用、卸载后检查入口和 BOSS 完整工具集。2.0.12 拒绝智联而保留 BOSS 入口，两个版本均通过 BOSS 启动前校验。
 - 在隔离容器内用实际签名包运行 `sync_plugin_manifests` 和 `load_device_tools`。首次与缓存验签均保留原 25 项 BOSS 工具，增加智联后均为 26 项。未改服务端代码，未进行联网配对或线上心跳。
 - 未执行日常 Windows 安装覆盖、UI 导入、跨 Windows 用户或真实账号操作。Runtime 为未签 Windows 代码的验收安装器，插件使用独立验收签名。未在线发布或部署。拿到账号后按第 1 节适配，验证实际身份和权限、键鼠、已读或扣量、回执，按验证范围更新清单和验包断言，再发行新版插件。
+
+### Phase 5A.2 招聘 Agent 离线验收
+
+从 `130aa4606` 对照现有招聘 Agent、服务端动态清单、Runtime 2.0.13 与 BOSS 1.2.4。按设计第 6.1 节测试先行。验证真实招聘配置、委派可见性、技能加载、选中设备签名与派发、原始错误/部分结果、能力变更、无插件与旧任务恢复。保留自定义员工和非内部渠道边界，不改旧任务样本、API、鉴权或部署配置。
+
+| 离线验证 | 结果 |
+|---|---|
+| 原始配置与本次改动对照 | 用验收信任根读取 BOSS 1.2.4 和智联 0.1.1 两个实际签名包，模拟心跳和缓存复核均识别 25 + 1 项。改动前招聘 Agent 缺智联状态，改动后可见 BOSS 批读和智联状态，未出现其他智联工具 |
+| 主 Agent 和委派执行 | 用真实内置目录加载委派说明，以 `ChildExecution` 继承持久化 Web 上下文，实际执行 `use_skill` 并核对招聘工具。Windows Runtime 2.0.13 的 ProviderSet 在隔离端口得到 `CHROME_UNAVAILABLE`，通过模拟任务存储回放给服务端，校验设备、Provider、清单摘要和错误码 |
+| 待适配能力 | 用 `clients/zhaopin-cli/tests/fixture.mjs` 的合成页面生成 14 项定义并用临时测试密钥签名。用三个合成引用分批读取，首批成功一项、跳过一项，另开进程只读取最后一项。将两份回执按顺序回放给 `RuntimePluginTool`，部分明细和游标均保留。未将测试能力写进交付包或信任配置 |
+
+新增 [3 个招聘用例](../../tests/unit/local_tools/test_recruiting_runtime_plugin.py)在实现前均失败，实现后通过。独测在 WSL2 Ubuntu-22.04 绑定本工作区，使用 `docker-compose.dev-tools.yml` 的 Python 入口和含 rfc8785 的 `aid-agent-api:plugin-tools-native-test` 镜像。下列测试加 `-p no:cacheprovider -q --disable-warnings`，退出 0，76 项通过、18 条警告、无跳过。
+
+```text
+tests/unit/local_tools/{test_recruiting_runtime_plugin,test_runtime_plugin_tools,test_plugin_operations}.py
+tests/unit/services/agent_runner/test_master_upgrade_compatibility.py
+tests/unit/{test_runner_prompt_sources,test_resource_cache_subagent_refresh,test_subagent_registry_override,test_subagent_db_config_builder,test_subagent_assets}.py
+tests/unit/prompts/test_subagent_base_declaration.py
+```
+
+另用临时探针验证同设备多插件和显式排除、切换设备时不派发旧调用、退回旧 BOSS 能力，3 项通过，19 条警告，退出 0。只读审查覆盖内置授权来源、租户实例、委派和工具派发、旧配置指纹及操作手册，未发现阻断项。
+
+以上未连接在线模型、真实任务数据库或客户账号。周一通过 Web 分别实测「检查智联招聘状态」「查看指定职位新投递并续读简历」「只预览一条回复」。对照 Agent 委派、实际设备清单、已读状态和回执。无对应能力时明确说明，不能切换平台。仅在授权测试目标上另测单次提交和查证。
 
 ## 4. 关键验收用例
 

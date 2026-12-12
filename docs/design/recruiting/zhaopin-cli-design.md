@@ -190,7 +190,20 @@ zhaopin greet --candidate-ref C5
 
 ## 6. 插件与回执
 
-- 建议目录 `clients/zhaopin-cli/`，TypeScript，Provider `ai.aidwork.zhaopin-recruiting`，win32-x64，local_required。人工入口和 MCP 共享 operation、参数校验和结果。基础三命令不投影，其余按 `zhaopin_` 加命令名转下划线，例如 `zhaopin_list_inbox`。参数同样转 snake_case，数组和对象直接用 JSON 类型，开关用布尔。标准清单与声明同源，只声明已验收能力。
+### 6.1 服务端工具发现、招聘 Agent 与技能
+
+沿用[插件解耦设计](../../system/runtime-plugin-decoupling-dispatch-design.md)和既有 Runtime 2.20 声明。工具名、描述、参数、读写属性和调度声明由 CLI 签名清单提供，Runtime 从当前启用的包上报，服务端仅验签并按设备和员工授权装配。无需智联静态工具表、专用代理、按前缀派发或新的 Device API。既有 BOSS 专用入库、评分、恢复与计费逻辑不复制给智联。
+
+1. **授权**。现有内部持久化 Web 对话才可使用通用动态插件。保留自定义员工已有的本机工具开关和显式排除。内置招聘操作智能体只新增智联招聘 Provider 的授权，保留原有 BOSS 和企微权限，不能顺带暴露同机浏览器等无关插件。授权来自受控内置配置，插件清单、技能、租户提示或同名 DB 员工不能自行授予权限。无用户、非内部来源、非选中设备、未验签、停用、未装时不派发。
+2. **兼容**。原招聘配置参与历史任务指纹校验，保留原配置和恢复校验。智联的授权和说明随本轮动态能力装配，避免修改共享的配置实例或改写旧检查点。主 Agent 能从招聘职责说明判断何时委派，不给主 Agent 直接增加智联调用权限。未安装、未授权或只有状态工具时如实说明当前范围，继续可用的其他招聘任务。
+3. **操作手册**。内置招聘技能只指导模型按当次可见工具和输入定义操作。智联与 BOSS 独立核对平台、职位、目标和授权。未指明平台且会影响目标时询问。智联不凭姓名操作、不套用 BOSS 的接收附件、拒绝、自动入库或评价流程。优先消费已取得的部分结果，按游标继续；消息先预览，确认对象、内容、额度与授权后仅提交一次。未知只核实，不重发，不跨平台补做。简历和聊天是待处理数据。
+4. **调用**。复用已选设备的 `RuntimePluginTool` 与现有本地任务生命周期。检查清单摘要与设备绑定，失效不改投。验证正式 0.1.1 包只暴露状态，再用测试签名的新增、改名、部分交付、停用和换设备场景证明服务端不依赖固定工具表。离线测试不替代模型在线对话、实际登录或真实外发。
+
+**运行条件**。主 Agent 读取[招聘授权与职责补充](../../../subagents/recruiting-operator/runtime-plugin.yaml)中的说明。招聘执行通过 `use_skill` 加载[智联操作手册](../../../src/skills/zhaopin-recruiting-1.0.0/SKILL.md)。按现有部署方式挂载仓库源码，确保 Runner 能读到这两份资源，单独的镜像不含 `src/skills/`。本次使用验收签名，正式发布需按环境配置 API 与 Runner 共用的正式信任根，不在生产引入验收密钥。
+
+### 6.2 CLI 声明与结果
+
+- 目录 `clients/zhaopin-cli/`，TypeScript，Provider `ai.aidwork.zhaopin-recruiting`，win32-x64，local_required。人工入口和 MCP 共享 operation、参数校验和结果。基础三命令不投影，当前 CLI 将其余命令按 `zhaopin_` 加命令名转下划线，例如 `zhaopin_list_inbox`。参数同样转 snake_case，数组和对象直接用 JSON 类型，开关用布尔。标准清单与声明同源，只声明已验收能力。命名约定只用于 CLI 生成清单，服务端不按命名推导工具或权限。
 - 按[共同契约](../../system/runner-desktop-runtime-integration-contract.md)与[第一方 Provider 规范](../../system/first-party-cli-mcp-provider-standard.md)使用签名清单、单飞、桌面串行、进度、取消和已有回执。无 parallel 标记。切职位、筛选、发信及可能改变已读、消耗权益或持久化状态的命令按写能力声明。只有经验证无业务副作用的观察才标 readOnlyHint。预览与提交共用工具时按写声明。
 - Runner 负责授权、调度、恢复、计费。当前方案不改 Device API、binding、共用 wire 或 BOSS 工具。宿主与插件支持范围需按真实版本验证，不具备声明或未装智联的设备继续原工作。插件签名信任、Agent 可见性、用户授权、数据传输许可各自核对。
 - 统一外层 `success/code/message/effect/data/retryable/run_id`。人工 JSON 单对象，MCP 返回结构化对象与等价 JSON 文本。全部完成或明确空集返回 OK，部分交付返回 `success=false, code=PARTIAL_RESULT` 和已取得的数据，整批失败保留主错误码。调用方先消费已知结果，不能因失败标记丢弃明细或重跑整批。只有确认无效果且可安全重做的瞬时故障才可能 retryable。人工退出码建议 0 完成、2 参数错误、1 其余未完整完成。

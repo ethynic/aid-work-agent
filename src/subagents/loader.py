@@ -50,7 +50,10 @@ from typing import Dict, List, Optional
 from loguru import logger
 import yaml
 
-from src.models.subagent import SubagentConfig
+from src.models.subagent import BuiltinRuntimePlugin, SubagentConfig
+
+
+_BUILTINS = Path(__file__).resolve().parents[2] / "subagents"
 
 
 class SubagentLoader:
@@ -109,6 +112,14 @@ class SubagentLoader:
             config = self.parse_subagent_md(config_file)
             if config:
                 config.dir_name = subdir.name
+                # 只信任随产品交付的内置目录。其他加载目录和同名数据库定义均无此授权。
+                sidecar = _BUILTINS / subdir.name / "runtime-plugin.yaml"
+                if config_file.resolve() == sidecar.with_name(self.CONFIG_FILE) and sidecar.is_file():
+                    try:
+                        data = yaml.safe_load(sidecar.read_text(encoding="utf-8"))
+                        config._runtime_plugin = BuiltinRuntimePlugin.model_validate(data)
+                    except (OSError, ValueError, yaml.YAMLError):
+                        logger.opt(exception=True).error("内置插件授权加载失败，保留原工具 agent={}", subdir.name)
                 # key 用 dir_name（agent_id），显示名仅用于展示、允许重名
                 self.configs[config.dir_name] = config
         

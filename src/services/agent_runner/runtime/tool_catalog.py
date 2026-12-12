@@ -8,7 +8,7 @@ from src.core.agent_engine.contracts import AgentMode
 class ToolCatalog:
     def __init__(self, mode, registry, controls, visibility, skill_registry=None, supports_sleep=False,
                  configured_tools=(), *, allow_local_runtime_tools=False, excluded_tools=(),
-                 product_providers=None, inherit_product_tools=False):
+                 product_providers=None, inherit_product_tools=False, builtin_runtime_provider=None):
         self.mode, self.tool_registry, self._tool_controls = mode, registry, controls
         self._get_available_subagents = visibility.available if visibility is not None else None
         self.skill_registry = skill_registry
@@ -19,6 +19,7 @@ class ToolCatalog:
         from src.local_tools.catalog import expand_agent_aliases
         self._configured_tools = set(expand_agent_aliases(configured_tools))
         self._allow_local_runtime_tools = allow_local_runtime_tools
+        self._builtin_runtime_provider = builtin_runtime_provider
         self._excluded_tools = set(expand_agent_aliases(excluded_tools))
         self._plugin_tools = set()
         self._product_providers = product_providers or {}
@@ -62,7 +63,7 @@ class ToolCatalog:
         from src.config.settings import settings
         root = settings.agent_runner.plugin_trust_roots
         if root:
-            allow_unregistered = (include_runtime_plugins and self._allow_local_runtime_tools and
+            allow_unregistered = (include_runtime_plugins and
                                   identity.source == 'chat' and identity.session_kind == 'web')
             await self._load_plugin_tools(root, selected, devices, overrides,
                                           identity=identity, allow_unregistered=allow_unregistered,
@@ -85,7 +86,9 @@ class ToolCatalog:
             capabilities = device.get('capabilities_json') or {}
             declared = {key: names for key, names in (declared_tools_for_device(capabilities) or {}).items()
                         if overrides.get(key, selected_id) == device_id
-                        and (key in self._product_providers or allow_unregistered and device_id == selected_id)}
+                        and (key in self._product_providers or
+                             allow_unregistered and device_id == selected_id and
+                             (self._allow_local_runtime_tools or key == self._builtin_runtime_provider))}
             for key, definition in await asyncio.to_thread(
                     load_device_tools, root, capabilities, declared, metadata=True):
                 candidates.append((device_id, capabilities, key, definition))

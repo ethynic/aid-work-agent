@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 from loguru import logger
 
-from src.models.subagent import SubagentConfig
+from src.models.subagent import SubagentConfig, runtime_description
 from src.subagents.loader import SubagentLoader
 
 
@@ -321,7 +321,7 @@ class SubagentRegistry:
 
         lines = []
         for agent_id, config in filtered_configs:
-            lines.append(f"- {config.name}（ID: {agent_id}）: {config.description}")
+            lines.append(f"- {config.name}（ID: {agent_id}）: {runtime_description(config)}")
 
         return "\n".join(lines) if lines else "(no subagents available)"
     
@@ -353,7 +353,7 @@ class SubagentRegistry:
             return None
 
         descriptions = "\n".join(
-            f"  - {config.name}（ID: {agent_id}）: {config.description}"
+            f"  - {config.name}（ID: {agent_id}）: {runtime_description(config)}"
             for agent_id, config in subagent_list
         )
         
