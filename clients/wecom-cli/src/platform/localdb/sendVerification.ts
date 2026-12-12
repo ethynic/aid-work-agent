@@ -69,7 +69,7 @@ export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: Locald
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
   workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
-  forcedVersion = false, combineRequiredDecrypts = false,
+  forcedVersion = false, textVerification = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
   const getState = local.readStateFn ?? (() => readLocalState(local.stateDir))
@@ -78,9 +78,9 @@ export async function withSendSnapshot<T>(
   const admission = await admitLocaldbVersion(ctx, current, state, { forced: forcedVersion }, local)
   const paths = current.dataDir.db_paths!
   const prepared = await prepareDecryptedDbs(
-    { message: paths.message, user: paths.user, session: paths.session },
+    { message: paths.message, user: paths.user, session: textVerification ? null : paths.session },
     { ctx, current, ...admission,
-      state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts, deps: local },
+      state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts: textVerification, deps: local },
   )
   try {
     return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)

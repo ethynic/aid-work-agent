@@ -86,6 +86,17 @@ class BusinessSessionsTest(unittest.TestCase):
         self.assertEqual(drv._sender_platforms(self.fx.dir, [SELF, PEER, '300', 'missing'], SELF),
                          {SELF: 'wecom', PEER: 'wechat', '300': 'unknown', 'missing': 'unknown'})
 
+    def test_only_stable_send_metadata_reuses_the_already_checked_identity(self):
+        targets = [{'conversation_id': CONV_S}]
+        with patch.object(drv, '_query_context', wraps=drv._query_context) as query:
+            metadata = self.read(targets=targets, limit=1, metadata_only=True)
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual(metadata['send_context']['self_user_id'], SELF)
+        self.assertEqual(metadata['send_context']['self_name'], 'Staff')
+        self.assertIsInstance(metadata['send_context']['schema_version'], int)
+        self.assertNotIn('send_context', self.read(targets=targets, limit=1))
+        self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
+
     def test_verified_wechat_corp_resolves_without_requiring_external_relation_table(self):
         conn = sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db'))
         try:

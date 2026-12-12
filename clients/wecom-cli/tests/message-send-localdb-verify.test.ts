@@ -215,8 +215,10 @@ for (const [conversationId, isSelf] of [[`S:${SELF}_${SELF}`, true], [`S:${SELF}
       if (!isSelf) {
         f.deps.runPyFn = async (args, opts) => {
           const result = await runLocaldbPy(args, opts)
-          return args[args.indexOf('--task') + 1] === 'context' && result.data
-            ? { ...result, data: { ...result.data, self_name: 'Peer' } } : result
+          if (args[0] === 'sessions' && result.data?.send_context) {
+            result.data.send_context = { ...result.data.send_context, self_name: 'Peer' }
+          }
+          return result
         }
       }
       const target = { keyDir: f.stateDir, account: SELF }
@@ -327,8 +329,9 @@ for (const [name, captureFailure] of Object.entries(unreadableSnapshots)) {
 }
 
 for (const scenario of [
-  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 6 },
-  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 6, error: /未找到唯一匹配/ },
+  // Three raced attempts, then a fresh message + user pair without a session snapshot.
+  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 5 },
+  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 5, error: /未找到唯一匹配/ },
   { name: '竞争持续', writesRecord: true, raceCaptures: Infinity, expectedCaptures: 6, error: /SNAPSHOT_UNSTABLE/ },
   { name: '换源库', writesRecord: true, raceCaptures: 3, expectedCaptures: 3, error: /LOCALDB_UNAVAILABLE/, replaceSource: true },
 ]) {
@@ -1064,6 +1067,31 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
   })
 }
 
+for (const invalid of [{ self_user_id: PEER }, { schema_version: null }, { self_name: '' }]) {
+  test('stable metadata refuses unproven send identity: ' + Object.keys(invalid)[0], windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [] }
+      f.deps.runPyFn = async (params, opts) => {
+        const result = await runLocaldbPy(params, opts)
+        if (params[0] === 'sessions' && result.data?.send_context) {
+          result.data.send_context = { ...result.data.send_context, ...invalid }
+        }
+        return result
+      }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+      const result = await op.execute({ session: sessionLocator(SELF, `S:${SELF}_${PEER}`), text: 'synthetic' }, silentCtx())
+      assert.equal(result.code, 'IDENTITY_UNCONFIRMED')
+      assert.equal(result.effect, 'none')
+      assert.equal(mock.calls.length, 0)
+      assert.doesNotMatch(JSON.stringify(result.data), /send_context|self_name/)
+    } finally { f.close() }
+  })
+}
+
 test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
   const f = await fixture()
   try {
@@ -1076,9 +1104,16 @@ test('stable session with empty mentions uses the plain-text path and still veri
     const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
     const workdirs: string[] = []
     const decrypts: string[] = []
+    const captures: string[] = []
+    const contextDirs: string[] = []
+    f.deps.captureFn = async (db, wal, dir) => {
+      captures.push(basename(db))
+      return captureSnapshot(db, wal, dir)
+    }
     let outerPreparation = 0
     f.deps.runPyFn = async (params, opts) => {
       if (params[0] === 'decrypt') decrypts.push(params[3]!)
+      if (params[params.indexOf('--task') + 1] === 'context') contextDirs.push(params[params.indexOf('--workdir') + 1]!)
       if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
         workdirs.push(params[params.indexOf('--workdir') + 1]!)
       }
@@ -1102,7 +1137,9 @@ test('stable session with empty mentions uses the plain-text path and still veri
     assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
     assert.equal(workdirs.length, 2, 'stable resolution must include the target baseline without listing every chat')
     assert.notEqual(workdirs[0], workdirs[1], 'outbound confirmation must open its own fresh workdir')
-    assert.deepEqual(decrypts, [workdirs[0], workdirs[1], workdirs[1]],
-      'one pre-send process must validate all three required databases, verification isolates its optional session database')
+    assert.deepEqual(contextDirs, [workdirs[1]], 'only post-Enter verification needs an independent context query')
+    assert.deepEqual(decrypts, [workdirs[0], workdirs[1]], 'each snapshot decrypts its required databases once')
+    assert.deepEqual(captures, ['message.db', 'user.db', 'session.db', 'message.db', 'user.db'])
+    assert.doesNotMatch(JSON.stringify(result.data), /send_context|self_name/)
   } finally { f.close() }
 })

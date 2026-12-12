@@ -579,17 +579,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   try {
     checkCancelled(ctx.signal)
     const runPy = deps.runPyFn ?? runLocaldbPy
-    const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
-    if (!meta.ok || meta.data?.ok !== true || meta.data.self_user_id !== current.account || !Number.isSafeInteger(meta.data.schema_version)) {
-      throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前账号与本地消息身份未确认')
-    }
-    const generation = hash([sourceId, meta.data.schema_version])
-    if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
-        !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
     let limit = args.limit ?? SESSION_READ_LIMIT
-    let baseline
-    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, work.dir, ctx, runPy)
-    while (!outcome) {
+    const readPage = async () => {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
           metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
@@ -604,6 +595,30 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
         throw new CodedOperationError(code, '本地库会话读取未完成，原游标未推进；请按原因恢复后继续', 'none',
           { stage: 'read', cause: data?.error ?? 'DRIVER_UNAVAILABLE', recovery_action: 'retry_original_read' })
       }
+      return data
+    }
+    // Stable send preparation can use the identity already checked by sessions.
+    // All cursor reads must verify the source generation before reading a page.
+    let preparedPage = prepareSend && args.metadataOnly && args.single && !args.cursor &&
+      targets?.length === 1 && 'conversation_id' in targets[0]! ? await readPage() : undefined
+    let context: Record<string, unknown> | null
+    if (preparedPage) {
+      context = preparedPage.send_context as Record<string, unknown>
+    } else {
+      const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
+      context = meta.ok ? meta.data : null
+    }
+    if (context?.ok !== true || context.self_user_id !== current.account || !Number.isSafeInteger(context.schema_version)) {
+      throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前账号与本地消息身份未确认')
+    }
+    const generation = hash([sourceId, context.schema_version])
+    if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
+        !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
+    let baseline
+    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, work.dir, ctx, runPy)
+    while (!outcome) {
+      const data = preparedPage ?? await readPage()
+      preparedPage = undefined
       const selected = data.selected_sessions as string[] | undefined
       if (args.attachment) {
         const id = selected?.[0]
@@ -696,7 +711,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, baseline, assertFresh })
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context, baseline, assertFresh })
     await assertFresh(ctx)
     if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
       Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })

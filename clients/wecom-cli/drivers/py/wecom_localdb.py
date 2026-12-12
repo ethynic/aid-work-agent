@@ -2736,6 +2736,8 @@ def cmd_sessions(workdir, account, request):
             result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
             return {**result, 'selected_sessions': selected_list, 'session_details': details}
         if request.get('metadata_only') is True:
+            if first and targets and len(targets) == 1 and 'conversation_id' in targets[0]:
+                output['send_context'] = context
             if first and len(selected_list) == 1:
                 output['send_baseline'] = {'conversation_id': selected_list[0],
                     'last_message_id': rows[0][0] if rows else 0,
