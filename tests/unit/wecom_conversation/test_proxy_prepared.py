@@ -116,6 +116,64 @@ def _enrich(group, batch, *, extra=False):
 
 
 @pytest.mark.asyncio
+async def test_settlement_during_monitor_receipt_refills_from_the_committed_cursor(prepared, monkeypatch):
+    from .test_proxy_batch_read import _start
+
+    group, auth = prepared
+    monkeypatch.setattr(settings.wecom_proxy, 'batch_monitor_groups', settings.wecom_proxy.prepared_reply_groups)
+    hot, idle, late = [_locator(i, account=group[2]) for i in range(3)]
+    task = _start(group, {s: _baseline() for s in (hot, idle, late)})
+
+    async def respond(call, token, entries):
+        await _result(auth, call, success=True, effect='none', data={
+            'self_user_id': group[2], 'source_generation': _baseline()['generation'],
+            'monitor_batch': {'version': 1, 'change_token': token * 64, 'targets': entries}})
+
+    await proxy_monitor.run_tick(group)
+    initial = await _claim_parallel_monitor(auth)
+    assert [t['session'] for t in initial['arguments']['monitor_batch']['targets']] == [hot, idle, late]
+    await respond(initial, 'a', [
+        {'index': 0, 'status': 'ok', 'next_cursor': 'wb1.answered',
+         'messages': [{'msg_id': 101, 'side': 'peer', 'text': 'question'}]},
+        {'index': 1, 'status': 'ok'}, {'index': 2, 'status': 'deferred'}])
+    assert await proxy_monitor.run_tick(group, receipt_wake=True)
+    refill = await _claim_parallel_monitor(auth)
+    assert refill['arguments']['monitor_batch']['targets'] == [{'session': late, 'cursor': _baseline()['cursor']}]
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    batch, = _execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group, lane='device')
+    send = await _claim_device(auth)
+    assert send['arguments']['session'] == hot
+    await _started(auth, send)
+    await _result(auth, send, **_success(hot))
+    await respond(refill, 'b', [{'index': 0, 'status': 'ok'}])
+
+    # Interleave the real device turn after the monitor's first snapshot, before its refill.
+    original = proxy_monitor._process_target
+
+    async def settle_during_read(item, *args, **kwargs):
+        if item['session'] == late:
+            assert _target_row(group[0], task, hot)['wb1_cursor'] == _baseline()['cursor']
+            await proxy_dispatcher.run_tick(group, lane='device')
+            assert _target_row(group[0], task, hot)['wb1_cursor'] == 'wb1.answered'
+        return await original(item, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proxy_monitor, '_process_target', settle_during_read)
+        await proxy_monitor.run_tick(group, receipt_wake=True)
+    current = await _claim_device(auth)
+    assert current, 'a stale refill must not leave the entire group asleep until the next poll'
+    assert current['arguments']['monitor_batch']['targets'] == [{'session': hot, 'cursor': 'wb1.answered'}]
+    await _started(auth, current)
+    await respond(current, 'b', [{'index': 0, 'status': 'ok'}])
+    await proxy_monitor.run_tick(group, receipt_wake=True)
+    # Different file tokens require a follow-up sweep as soon as the ready chat is read.
+    sweep = await _claim_parallel_monitor(auth)
+    assert {t['session'] for t in sweep['arguments']['monitor_batch']['targets']} == {hot, idle, late}
+
+
+@pytest.mark.asyncio
 async def test_third_runner_starts_before_first_device_receipt_and_signed_body_is_preserved(prepared):
     group, auth = prepared
     batches = _batches(group, range(1, 11))

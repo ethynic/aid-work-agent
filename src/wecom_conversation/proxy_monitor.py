@@ -478,13 +478,19 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
             row and row['state'] in ('succeeded', 'failed', 'cancelled', 'unknown', 'expired')
             for row in batch_invocations.values()):
         current = await asyncio.to_thread(_load_work_items, (key[0], key[2], key[3]))
-        queued = {item['target_id'] for item in candidates}
         tasks = {item['task_id'] for item in items}
-        candidates = [item for item in current if item['user_id'] == key[1] and item['target_id'] not in queued
-                      and not item['stop_requested'] and item['task_id'] in tasks
-                      and (change_detected or (item['monitor_scan'] or {}).get('batch_deferred')
-                           or (wait_enabled and (item['monitor_scan'] or {}).get('change_token')))
-                      and proxy_batch_read.batch_candidate(item)] + candidates
+        available = {row['target_id']: row for row in current if row['user_id'] == key[1]
+                     and not row['stop_requested'] and row['task_id'] in tasks and proxy_batch_read.batch_candidate(row)}
+        # A concurrent reply can commit a new cursor while receipts are consumed.
+        # Refresh existing candidates in rotation order before deciding whether idle chats can wait.
+        refreshed = []
+        for item in candidates:
+            row = available.pop(item['target_id'], None)
+            if row and all(row[k] == item[k] for k in ('task_id', 'task_revision', 'session', 'source_generation')):
+                refreshed.append(row)
+        candidates = [row for row in available.values() if change_detected
+                      or (row['monitor_scan'] or {}).get('batch_deferred')
+                      or (wait_enabled and (row['monitor_scan'] or {}).get('change_token'))] + refreshed
     if candidates and group_retry_at is None:
         from src.local_tools import repository
         from .proxy_api import MONITOR_MAX_IN_FLIGHT

@@ -243,6 +243,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261212-1217 | 企微 300 群持续来信与回复积压 | ✅ 已完成开发，修复结案并发时的过期游标，完成持续负载对照。 | [设计](design/wecom/wecom-proxy-task-contract.md#p40-300-群持续来信与回复积压) | [计划](plans/plan-wecom-proxy-event-driven.md#p40-300-群持续来信与回复积压) |
 | 20261212-1158 | 企微 300 群监控与自动回复调度 | ✅ 已完成开发，300 群全活跃首条回执缩短 43.1%，排空未提速。 | [设计](design/wecom/wecom-proxy-task-contract.md#p39-300-群监控与自动回复调度) | [计划](plans/plan-wecom-proxy-event-driven.md#p39-300-群监控与自动回复调度) |
 | 20261212-1131 | 企微连续文本发送复用已核对的当前会话 | ✅ 已完成开发，首批实发 50/50，49 次复用，整批缩短 28.04%。 | [设计](design/wecom/wecom-cli-design.md#p38-连续文本发送复用已核对的当前会话) | [计划](plans/plan-wecom-proxy-event-driven.md#p38-连续文本发送复用已核对的当前会话) |
 | 20261212-1059 | 企微文本搜索等待与前台输入初始化 | ✅ 已完成开发，首批实发 50/50，整批耗时缩短 9.79%。 | [设计](design/wecom/wecom-cli-design.md#p37-文本搜索等待与前台输入初始化) | [计划](plans/plan-wecom-proxy-event-driven.md#p37-文本搜索等待与前台输入初始化) |
