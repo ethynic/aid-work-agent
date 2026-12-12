@@ -5,6 +5,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { probeLoginState, type LocaldbLoginState } from '../src/platform/localdb/login.js'
 import type { PowerShellScriptOptions } from '../src/platform/powershell.js'
+import { probeCurrentAccount } from '../src/platform/localdb/identity.js'
+import { admitLocaldbVersion } from '../src/platform/localdb/access.js'
+import type { DataDirInfo } from '../src/platform/localdb/datadir.js'
 
 type Runner = (opts: PowerShellScriptOptions) => Promise<Record<string, unknown>>
 
@@ -68,6 +71,29 @@ test('probeLoginState：仅在线且无窗口歧义的有效 PID 可用于直接
     { login_state: 'offline', window_pid: 42 },
     { login_state: 'online', window_pid: 42, window_error: 'WINDOW_AMBIGUOUS' },
   ]) {
-    assert.equal((await probeLoginState({ runDriverFn: runnerReturning(payload) })).window_pid, null)
+    const rejected = await probeLoginState({ runDriverFn: runnerReturning({ ...payload, window_version: '5.0.11.6029' }) })
+    assert.equal(rejected.window_pid, null)
+    assert.equal('window_version' in rejected, false)
   }
+})
+
+test('matrix admission uses the verified login PID version once and respects an explicit process detector', async () => {
+  const ctx = { signal: new AbortController().signal, progress() {} }
+  const version = '5.0.11.6029'
+  const current = await probeCurrentAccount(ctx, {
+    probeLoginStateFn: () => probeLoginState({ runDriverFn: runnerReturning({
+      login_state: 'online', window_pid: 42, window_version: version,
+    }) }),
+    runPyFn: async () => ({ ok: true, raw_last_line: null, data: { ok: true, pid: 42, message_db: 'synthetic.db' } }),
+    locateDataDirFn: async () => ({ dir: 'fixture', user_id: 'synthetic', db_paths: { message: 'synthetic.db' },
+      identity: { identity_confirmed: true, process_pid: 42 } } as DataDirInfo),
+  })
+  assert.equal(current.windowVersion, version)
+  assert.equal((await admitLocaldbVersion(ctx, current, null, { forced: true })).version, version)
+  await assert.rejects(admitLocaldbVersion(ctx, { ...current, windowVersion: '1.0.0.1' }, null, { forced: true }),
+    { code: 'VERSION_UNSUPPORTED' })
+  await assert.rejects(admitLocaldbVersion(ctx, current, null, {}, { detectInstallFn: async options => {
+    assert.equal(options?.processPid, 42)
+    throw new Error('process override')
+  } }), /process override/)
 })

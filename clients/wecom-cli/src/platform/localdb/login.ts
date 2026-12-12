@@ -33,6 +33,8 @@ export interface LoginProbeResult {
   source: 'localdb-login-driver'
   /** 复用操作主窗口选择规则得到的 PID；歧义、未登录或驱动失败为空。 */
   window_pid: number | null
+  /** FileVersion of the selected window PID's executable, when accessible. */
+  window_version?: string
   window_error?: string
 }
 
@@ -55,6 +57,7 @@ export async function probeLoginState(deps: ProbeLoginStateDeps = {}): Promise<L
   const driverPath = deps.driverPath ?? LOGIN_DRIVER_PATH
   let state: LocaldbLoginState = 'unknown'
   let windowPid: number | null = null
+  let windowVersion: string | undefined
   let windowError: string | undefined
   try {
     const raw = await runDriverFn({ script: driverPath, signal: deps.signal })
@@ -73,11 +76,13 @@ export async function probeLoginState(deps: ProbeLoginStateDeps = {}): Promise<L
       windowError = 'WINDOW_AMBIGUOUS'
       windowPid = null
     }
+    if (windowPid && typeof payload.window_version === 'string') windowVersion = payload.window_version.trim()
     if ((LOCALDB_LOGIN_STATES as readonly string[]).includes(value)) {
       state = value as LocaldbLoginState
     }
   } catch {
     // 驱动失败（CodedOperationError / CancelledError / spawn 失败等）→ unknown，不抛
   }
-  return { login_state: state, source: 'localdb-login-driver', window_pid: windowPid, ...(windowError ? { window_error: windowError } : {}) }
+  return { login_state: state, source: 'localdb-login-driver', window_pid: windowPid,
+    ...(windowVersion ? { window_version: windowVersion } : {}), ...(windowError ? { window_error: windowError } : {}) }
 }

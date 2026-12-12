@@ -413,6 +413,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 ' input_x=' + $Point.input_x + ' input_y=' + $Point.input_y)
         } catch {}
         $maxAttempts = if ($RetryUnconfirmed) { 2 } else { 1 }
+        $retainSelfTitle = $SelfConversation -and $RetryUnconfirmed -and $Section -eq 'contact' -and
+            -not $RequireForeground -and -not $Calibration
+        if ($retainSelfTitle) { $originalOwner = [WeComWin32]::GetClipboardOwner() }
         :copyAttempt for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
                     -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi))) { throw 'window_changed' }
@@ -461,7 +464,22 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             while ([DateTime]::UtcNow -lt $deadline) {
                 if ($null -eq $copySeq) {
                     $seq = [WeComWin32]::GetClipboardSequenceNumber()
-                    if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+                    if ($seq -eq $beforeCopy) {
+                        # 本人标题两次复制都未产生新序号时，保留选区，在第二次原等待内就地补一次。
+                        if ($retainSelfTitle -and $attempt -eq 2 -and $beforeCopy -eq $copyStartSeq -and
+                                [DateTime]::UtcNow -ge $deadline.AddMilliseconds(-750)) {
+                            $retainSelfTitle = $false
+                            if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
+                                    -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi)) { throw 'window_changed' }
+                            if ([WeComWin32]::GetClipboardSequenceNumber() -ne $beforeCopy) { continue }
+                            if ([WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
+                            if (-not (Send-WeComSelfTitleCopy -MainHwnd $Hwnd)) { throw 'title_copy_failed' }
+                            Write-WeComTitleCopyTrace $clock 'copy_chord_retained' $copyTrace -WithFocus
+                            continue
+                        }
+                        Start-Sleep -Milliseconds 75
+                        continue
+                    }
                     $phase = 'copy_read'
                     $copyOwner = [WeComWin32]::GetClipboardOwner()
                     $ownerPid = [uint32]0

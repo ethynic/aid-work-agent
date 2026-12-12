@@ -26,7 +26,19 @@ try {
 
     $data = @{ login_state = 'online'; window_pid = $null }
     if (Test-WeComMainWindowAmbiguous $candidates) { $data.window_error = 'WINDOW_AMBIGUOUS' }
-    else { $data.window_pid = $candidates[0].Pid }
+    else {
+        $data.window_pid = $candidates[0].Pid
+        # Reuse only the selected process's executable. An unavailable path
+        # or version leaves login intact for the existing PID-specific probe.
+        try {
+            $process = Get-Process -Id $data.window_pid -ErrorAction Stop
+            $path = $process.Path
+            if ($process.Id -eq $data.window_pid -and [IO.Path]::GetFileName($path) -ieq 'WXWork.exe') {
+                $version = (Get-Item -LiteralPath $path -ErrorAction Stop).VersionInfo.FileVersion
+                if ($version) { $data.window_version = $version.Trim() }
+            }
+        } catch {}
+    }
     if (-not $candidates[0].Visible) { $data.window_hidden = $true }
     Write-DriverJson @{ ok = $true; data = $data }
     exit 0

@@ -102,13 +102,15 @@ export async function admitLocaldbVersion(
   opts: { forced?: boolean } = {},
   deps: LocaldbAccessDeps = {},
 ): Promise<VersionAdmission> {
-  const install = await (deps.detectInstallFn ?? detectInstall)({ processPid: current.windowPid })
-  checkCancelled(ctx.signal)
-  if (install.process_probe_timed_out) {
-    throw versionProbeTimeout()
+  let version = current.windowVersion
+  if (!version || deps.detectInstallFn) {
+    const install = await (deps.detectInstallFn ?? detectInstall)({ processPid: current.windowPid })
+    checkCancelled(ctx.signal)
+    if (install.process_probe_timed_out) throw versionProbeTimeout()
+    version = install.pid === current.windowPid && install.version_source === 'process' ? install.version ?? undefined : undefined
   }
-  const version = install.version
-  if (install.pid !== current.windowPid || install.version_source !== 'process' || !version) {
+  checkCancelled(ctx.signal)
+  if (!version) {
     throw new CodedOperationError('VERSION_UNSUPPORTED', '当前操作主窗口版本不满足本地库准入，请运行 doctor --localdb 核对')
   }
   const matrix = (deps.loadMatrixFn ?? loadMatrix)()

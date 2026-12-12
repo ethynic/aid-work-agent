@@ -10,5 +10,5 @@ test('production drivers keep probes read-only and restore only the recognised m
     encoding: 'utf8', windowsHide: true, timeout: 30000,
   })
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
-  assert.match(result.stdout, /PS_TRAY_ESCAPE_OK cases=25/)
+  assert.match(result.stdout, /PS_TRAY_ESCAPE_OK cases=27/)
 })

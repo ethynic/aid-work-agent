@@ -1076,17 +1076,28 @@ test('stable session with empty mentions uses the plain-text path and still veri
     const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
     const workdirs: string[] = []
     const decrypts: string[] = []
+    let outerPreparation = 0
     f.deps.runPyFn = async (params, opts) => {
       if (params[0] === 'decrypt') decrypts.push(params[3]!)
       if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
         workdirs.push(params[params.indexOf('--workdir') + 1]!)
       }
-      return runLocaldbPy(params, opts)
+      const begin = performance.now()
+      const data = await runLocaldbPy(params, opts)
+      if (params[0] === 'sessions') outerPreparation = performance.now() - begin
+      return data
     }
     const result = await op.execute({ session: target, text: 'synthetic-14', mentions: [] }, silentCtx())
     assert.equal(result.code, 'OK', result.message)
     assert.equal(result.data.session, target)
     assert.equal(result.data.verification, 'local-record')
+    const timing = result.data.timing_ms as Record<string, number>
+    assert.equal(timing.total, SKIP_OK.timing_ms.total)
+    const phases = ['prepare', 'receipt', 'precheck', 'driver_wall', 'verify']
+    assert.ok(phases.every(key => Number.isInteger(timing[key]) && timing[key]! >= 0))
+    assert.equal(timing.cli_total, phases.reduce((sum, key) => sum + timing[key]!, 0))
+    assert.ok(outerPreparation > 0 && timing.prepare! >= Math.floor(outerPreparation),
+      'the outer stable session lookup must count towards CLI preparation time')
     assert.equal(mock.calls.length, 1)
     assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
     assert.equal(workdirs.length, 2, 'stable resolution must include the target baseline without listing every chat')

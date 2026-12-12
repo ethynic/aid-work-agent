@@ -135,6 +135,7 @@ interface TextSendPreparation {
 interface ResolvedSendSession {
   account: string
   conversationId: string
+  cliStartedAt?: number
   baseline?: unknown
   prepared?: {
     target: TargetRefIdentity
@@ -236,6 +237,7 @@ export function createWecomMessageSendOperation(
   return {
     name: 'wecom_message_send',
     execute(args: WecomMessageSendArgs, ctx: OpContext): Promise<OperationResult> {
+      const cliStartedAt = deps.resolvedSession?.cliStartedAt ?? Math.round(performance.now())
       if (args && args.session !== undefined) {
         return (async () => {
           const readArgs = { sessions: [args.session!], single: true, limit: 1, metadataOnly: true }
@@ -286,7 +288,7 @@ export function createWecomMessageSendOperation(
           const conversationId = data.conversation_id as string
           const ref = preparation.stable?.ref ?? createSessionRef(data, data.title)
           const resolvedSession = preparation.stable?.session ?? { account, conversationId }
-          const result = await createWecomMessageSendOperation({ ...deps, resolvedSession })
+          const result = await createWecomMessageSendOperation({ ...deps, resolvedSession: { ...resolvedSession, cliStartedAt } })
             .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
@@ -393,6 +395,13 @@ export function createWecomMessageSendOperation(
             let receipt: SendReceipt | undefined
             let receiptId: string | undefined
             const diagnostics: SendCheck[] = []
+            const timing: Record<string, number> = {}
+            let previous = cliStartedAt
+            const finishPhase = (name: string) => {
+              const end = Math.round(performance.now())
+              timing[name] = end - previous
+              previous = end
+            }
             try {
               const spawnSendDriver = async (dir: string): Promise<Record<string, unknown>> => {
                 // A navigation-only stage is retired before the next stage gets its own checkpoint.
@@ -409,6 +418,7 @@ export function createWecomMessageSendOperation(
                   receiptId = undefined
                 }
                 try {
+                  finishPhase('prepare')
                   const now = (local.now ?? Date.now)()
                   const checkpoint: SendReceipt = { ...plan, version: 1, text: args.text,
                     ...(mentionIds.length ? { mentionIds } : {}),
@@ -420,9 +430,11 @@ export function createWecomMessageSendOperation(
                     if (err instanceof CodedOperationError && err.effectOverride === 'unknown') throw err
                     throw new CodedOperationError('INTERNAL_ERROR', '发送前加密凭据未落盘，未调用发送驱动', 'none')
                   }
+                  finishPhase('receipt')
                   opCtx.progress({ stage: 'checkpoint', message: `发送恢复凭据：${receiptId}（结果未知时仅用 send-status 对账，勿重发）` })
                   if (preparedSession) await preparedSession.assertFresh(opCtx)
                   if (opCtx.signal.aborted) throw new CodedOperationError('CANCELLED', '发送前已取消，未调用发送驱动', 'none')
+                  finishPhase('precheck')
                   driverInvoked = true
                   const result = await runDriverFn({
                     script: DRIVER_PATH,
@@ -440,6 +452,7 @@ export function createWecomMessageSendOperation(
                     ],
                     signal: opCtx.signal,
                   })
+                  finishPhase('driver_wall')
                   if (result.navigate_required === true) {
                     retire()
                     throw new CodedOperationError('TARGET_NOT_FOUND', '目标会话未确认，未发送消息', 'none')
@@ -534,11 +547,13 @@ export function createWecomMessageSendOperation(
               }
 
               if (localHit !== null) {
+                finishPhase('verify')
                 // db 核验命中：客户端已记录该出站消息（本地核验），非服务端回执（决策 #47）
                 return {
                   message: `已向「${target.name}」发送消息，本地库核验命中（客户端记录已落库匹配 message_id=${localHit}；仅代表客户端动作已记录，不代表对方已收到）`,
                   data: {
                     ...baseData,
+                    timing_ms: { ...baseData.timing_ms, ...timing, cli_total: previous - cliStartedAt },
                     verification: 'local-record' as const,
                     verification_detail: { method: 'local-record' as const, message_id: localHit,
                       source_generation: hash([plan.sourceId, plan.schema]) },
