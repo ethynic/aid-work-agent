@@ -225,6 +225,30 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
       const b = d.layout.bounds[i], position = s.strings[d.layout.styles?.[i]?.[3] ?? -1]
       if (rect(b) && (position === 'fixed' || position === 'sticky')) top = Math.max(top, offset.y + b[1]! + b[3]! - (d.scrollOffsetY ?? 0))
     }
+    const visibleNamePoint = (node: number, parent: number, wrap: number): ClickPoint | null => {
+      const text = d.layout.bounds[layout.get(node) ?? -1]
+      if (!rect(text)) return null
+      const center = (axis: 0 | 1, origin: number, scroll: number) => {
+        let start = text[axis]!, end = start + text[axis + 2]!
+        for (const owner of [parent, wrap]) {
+          const i = layout.get(owner) ?? -1
+          const overflow = s.strings[d.layout.styles?.[i]?.[axis] ?? -1]
+          if (!['hidden','clip','auto','scroll'].includes(overflow ?? '')) continue
+          const box = d.layout.bounds[i]
+          if (!box) continue
+          start = Math.max(start, box[axis]!)
+          end = Math.min(end, box[axis]! + box[axis + 2]!)
+        }
+        if (start === text[axis] && end === start + text[axis + 2]!) return origin + start + text[axis + 2]! / 2 - scroll
+        if (!(end > start)) return null
+        const value = origin + (start + end) / 2 - scroll
+        // WinMouseClicker rounds the global device point before sending it to native input.
+        const rounded = Math.round(value) - origin + scroll
+        return rounded >= start && rounded < end ? value : null
+      }
+      const x = center(0, offset.x, d.scrollOffsetX ?? 0), y = center(1, offset.y, d.scrollOffsetY ?? 0)
+      return x === null || y === null ? null : { x, y }
+    }
     for (const [node, v] of values) {
       const name = s.strings[v]?.trim(), parent = parents.get(node), wrap = parent === undefined ? undefined : parents.get(parent)
       if (!name || parent === undefined || wrap === undefined || !has(s, di, parent, 'name')
@@ -236,9 +260,7 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
         || !has(s, di, container, 'list-wrap') || !has(s, di, container, 'card-list-wrap')) continue
       const action = actions.get(card), selected = action?.length === 1 ? action[0] : undefined
       const b = selected ? d.layout.bounds[layout.get(selected.node) ?? -1] : undefined
-      const nb = d.layout.bounds[layout.get(node) ?? -1]
-      const namePoint = rect(nb) ? { x: offset.x + nb[0]! + nb[2]! / 2 - (d.scrollOffsetX ?? 0),
-        y: offset.y + nb[1]! + nb[3]! / 2 - (d.scrollOffsetY ?? 0) } : null
+      const namePoint = visibleNamePoint(node, parent, wrap)
       const screen = rect(b) ? [offset.x + b[0]! - (d.scrollOffsetX ?? 0), offset.y + b[1]! - (d.scrollOffsetY ?? 0), b[2]!, b[3]!] : null
       const advantages = advantageSections.get(card)
       const advantage = advantages?.length === 1 && advantages[0] ? advantages[0] : null

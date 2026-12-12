@@ -172,6 +172,31 @@ test('findOverlap / stitchVertical 纯函数：已知平移恢复重叠与总高
   assert.equal(stitched.height, 2 * H - r.overlap)
 })
 
+test('零错配并列时按原图复核：六行色带跨五个接缝不重复像素行', () => {
+  const width = 360, height = 2100, bandBytes = 6 * width * 4
+  const colors = noiseImage(1, height / 6, 42)
+  const base = Buffer.alloc(width * height * 4)
+  for (let i = 0; i < height / 6; i++) {
+    base.fill(colors.subarray(i * 4, i * 4 + 4), i * bandBytes, (i + 1) * bandBytes)
+  }
+  const parts = Array.from({ length: 6 }, (_, i) => segmentOf(base, width, 600, 300, i))
+  const overlaps = parts.slice(1).map((b, i) => findOverlap(parts[i]!, b).overlap)
+  const stitched = stitchVertical(parts, overlaps)
+  assert.equal(stitched.height, height)
+  assert.ok(stitched.data.equals(base))
+  // 仅 alpha 改变，降采样仍然并列，但原图无精确匹配，沿用首个候选。
+  const redraw = withPixelDelta(parts[1]!, 0, 0, 0, 0, 0, -1)
+  assert.deepEqual(findOverlap(parts[0]!, redraw), { overlap: 296, mis: 0 })
+})
+
+test('整片白色的多个重叠高度都完全一致，保留最早的候选', () => {
+  const white = { width: 360, height: 600, data: Buffer.alloc(360 * 600 * 4, 255) }
+  assert.deepEqual(findOverlap(white, white), { overlap: 60, mis: 0 })
+  // 所有接缝都错配时，不能把并列误认为零错配。
+  const black = { ...white, data: Buffer.alloc(white.data.length) }
+  assert.deepEqual(findOverlap(white, black), { overlap: 60, mis: 1 })
+})
+
 test('sameViewAt / stitchParts 调用方契约（Node 通道，无 PS）', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'image-ops-contract-'))
   try {

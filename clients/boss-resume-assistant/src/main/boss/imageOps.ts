@@ -2,7 +2,7 @@
  * 简历读取链路图像处理（2026-10-21 自 cv-segdiff.ps1 / cv-stitch.ps1 迁移，语义 1:1；
  * 2026-10-21 再迁 visual-region-compare.ps1——视觉恢复后关闭控件区域核验）。
  *
- * 职责（与 ps1 完全对应，判定口径不得漂移——决定滚动停止与接缝质量元数据）：
+ * 职责（沿用 ps1 判定口径，2026-12-12 增加零错配并列时的原图复核）：
  *   - PNG 解码/编码：纯 Node 实现（node:zlib inflate/deflate + PNG 滤镜反处理），零第三方依赖
  *     （输入 = CDP 截图 PNG Buffer 与段图文件；输出 = 拼接长图 PNG 文件）。
  *   - downscaleToWidth180：复刻 ps1 CvStitcher/CvSegDiff 的 Downscale（GDI+ Graphics.DrawImage
@@ -435,9 +435,7 @@ export interface OverlapResult {
 }
 
 /**
- * 重叠对齐（cv-stitch.ps1 FindOverlap 1:1）：在降采样图上搜 os ∈ [floor(0.10h), ceil(0.95h)]
- * （hi 钳到 h-1），逐 os 对比「A 底部 os 行 vs B 顶部 os 行」采样错配率，mis 严格更小才更新
- * （并列取先到者，与 ps1 `mis < bestMis` 一致）；o 还原到原图行数并钳到段高。
+ * 重叠对齐：按 cv-stitch.ps1 搜索降采样重叠高度，只有多个零错配候选时才用原图复核。
  */
 export function findOverlap(a: RgbaImage, b: RgbaImage): OverlapResult {
   const sa = downscaleToWidth180(a)
@@ -450,6 +448,7 @@ export function findOverlap(a: RgbaImage, b: RgbaImage): OverlapResult {
   let bestO = lo
   let bestBad = -1
   let bestCompared = 1
+  const zeroMatches: number[] = []
   for (let os = lo; os <= hi; os++) {
     let compared = 0, bad = 0
     for (let y = 0; y < os; y += SAMPLE_Y_STEP) {
@@ -467,17 +466,22 @@ export function findOverlap(a: RgbaImage, b: RgbaImage): OverlapResult {
     // 严格小于才替换（首达并列保留），整数交叉相乘比较避免任何浮点歧义
     const misN = compared > 0 ? bad : 1
     const misD = compared > 0 ? compared : 1
+    if (misN === 0) zeroMatches.push(os)
     if (bestBad < 0 || misN * bestCompared < bestBad * misD) {
       bestBad = misN
       bestCompared = misD
       bestO = os
     }
   }
-  const mis = quantizeRatio(bestBad, bestCompared, 2)
-  let o = mathRoundHalfEven(bestO * a.width / DOWNSCALE_WIDTH)
-  if (o > a.height) o = a.height
-  if (o > b.height) o = b.height
-  return { overlap: o, mis }
+  const rows = (os: number) => Math.min(a.height, b.height, mathRoundHalfEven(os * a.width / DOWNSCALE_WIDTH))
+  if (zeroMatches.length > 1 && a.width === b.width) {
+    // 隔行采样可能把相邻色带判为相同。按原顺序找到首个完整重合的接缝即停止。
+    bestO = zeroMatches.find(os => {
+      const bytes = rows(os) * a.width * 4
+      return a.data.subarray(a.data.length - bytes).equals(b.data.subarray(0, bytes))
+    }) ?? bestO
+  }
+  return { overlap: rows(bestO), mis: quantizeRatio(bestBad, bestCompared, 2) }
 }
 
 /**
