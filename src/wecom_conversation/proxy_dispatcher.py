@@ -89,7 +89,7 @@ def _proxy_api():
 
 # ==================== 单轮编排 ====================
 
-async def run_tick(group_key=None, *, lane='both', wake_delivery=None):
+async def run_tick(group_key=None, *, lane='both', wake_delivery=None, wake_monitor=None):
     """单设备派发轮：核定 → 释放 → 恢复驱动 → 派发。"""
     for candidate in await asyncio.to_thread(_load_submission_recovery, group_key):
         preparing = candidate.get('reply_mode') == proxy_prepared.PREPARE
@@ -113,7 +113,7 @@ async def run_tick(group_key=None, *, lane='both', wake_delivery=None):
         if batch['has_plan']:
             if lane != 'prepare' and batch['status'] in ('running', 'reconcile_hold'):
                 try:
-                    await asyncio.to_thread(proxy_prepared.settle_send, batch)
+                    await asyncio.to_thread(proxy_prepared.settle_send, batch, wake_monitor=wake_monitor)
                     if batch['status'] == 'reconcile_hold':
                         await asyncio.to_thread(proxy_prepared.bind_readback, batch)
                 except repository.DeviceOperationUnresolved:

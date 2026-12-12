@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime, timedelta
 from threading import Event
 from time import monotonic
 from unittest.mock import AsyncMock
@@ -121,7 +122,7 @@ async def _probe_response(group, auth, call, *entries, account=None):
         'monitor_batch': {'version': 1, 'targets': list(entries)}})
 
 
-async def _prepare_probe(prepared, monkeypatch, *, pending=False):
+async def _prepare_probe(prepared, monkeypatch, *, pending=False, multiple=False):
     from .test_proxy_batch_read import _start
 
     group, auth = prepared
@@ -129,9 +130,11 @@ async def _prepare_probe(prepared, monkeypatch, *, pending=False):
     hot, cold = [_locator(i, account=group[2]) for i in range(2)]
     task = _start(group, {hot: _baseline()})
     await proxy_monitor.run_tick(group)
+    messages = [{'msg_id': 101, 'side': 'peer', 'text': 'first'}]
+    if multiple:
+        messages.append({'msg_id': 102, 'side': 'peer', 'text': 'independent'})
     await _probe_response(group, auth, await _claim_parallel_monitor(auth), {
-        'index': 0, 'status': 'ok', 'next_cursor': 'wb1.once',
-        'messages': [{'msg_id': 101, 'side': 'peer', 'text': 'first'}]})
+        'index': 0, 'status': 'ok', 'next_cursor': 'wb1.once', 'messages': messages})
     assert await proxy_monitor.run_tick(group, receipt_wake=True)
     await proxy_dispatcher.run_tick(group, lane='prepare')
     batch, = _execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
@@ -205,6 +208,10 @@ async def test_occupied_probe_only_schedules_fresh_read_after_reply(prepared, mo
         {'session': cold, 'cursor': old['cursor']}, {'session': hot, 'cursor': 'wb1.once'}]
     assert not await proxy_monitor.run_tick(group)
     later = {'msg_id': 102, 'side': 'peer', 'text': 'second'}
+    notices = []
+
+    def wake_monitor(key):
+        notices.append((key, _batch_row(group[0], batch['id'])['status'], _target_row(group[0], task, hot)['wb1_cursor']))
 
     async def release():
         if case != 'pending':
@@ -214,7 +221,9 @@ async def test_occupied_probe_only_schedules_fresh_read_after_reply(prepared, mo
         assert send['arguments']['session'] == hot
         await _started(auth, send)
         await _result(auth, send, **_success(hot))
-        await proxy_dispatcher.run_tick(group, lane='device')
+        await proxy_dispatcher.run_tick(group, lane='device', wake_monitor=wake_monitor)
+        await proxy_dispatcher.run_tick(group, lane='device', wake_monitor=wake_monitor)
+        assert notices == ([] if case == 'released' else [(group, 'succeeded', 'wb1.once')])
 
     if case == 'released':
         await release()
@@ -247,6 +256,94 @@ async def test_occupied_probe_only_schedules_fresh_read_after_reply(prepared, mo
     assert second['input_snapshot']['read_range'] == {'start_cursor': 'wb1.once', 'end_cursor': 'wb1.fresh'}
     assert second['input_snapshot']['messages'] == [later]
     assert second['input_snapshot']['timeline'] == [later, own]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['success', 'no_hint', 'stopped', 'uncertain', 'retry', 'callback_error'])
+async def test_probe_wake_requires_all_prepared_replies_and_is_best_effort(prepared, monkeypatch, case):
+    group, auth = prepared
+    hot, _, task, batch = await _prepare_probe(prepared, monkeypatch, multiple=True)
+    await proxy_monitor.run_tick(group)
+    probe = await _claim_parallel_monitor(auth)
+    extra = {'index': 1, 'status': 'ok'}
+    if case != 'no_hint':
+        extra.update(next_cursor='wb1.next', messages=[{'msg_id': 103, 'side': 'peer', 'text': 'next'}])
+    await _probe_response(group, auth, probe, {'index': 0, 'status': 'ok'}, extra)
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True)
+    _terminal(group, batch, [_reply('first', [101]), _reply('second', [102])])
+    notices = []
+
+    def wake_monitor(key):
+        notices.append(key)
+        if case == 'callback_error':
+            raise RuntimeError('monitor temporarily unavailable')
+
+    async def dispatch():
+        await proxy_dispatcher.run_tick(group, lane='device', wake_monitor=wake_monitor)
+
+    await dispatch()
+    first = await _claim_device(auth)
+    await _started(auth, first)
+    await _result(auth, first, **_success(hot))
+    await dispatch()
+    assert not notices
+    second = await _claim_device(auth)
+    await _started(auth, second)
+    if case == 'callback_error':
+        other, = _batches(group, [44])
+        await proxy_dispatcher.run_tick(group, lane='prepare')
+        _terminal(group, other, [_reply('unrelated')])
+        await proxy_dispatcher.run_tick(group, lane='prepare')
+    if case == 'stopped':
+        proxy_tasks.request_stop(group[0], USER, task)
+    if case == 'uncertain':
+        await _result(auth, second, success=False, effect='unknown', code='SEND_VERIFY_UNKNOWN')
+    elif case == 'retry':
+        await _result(auth, second, success=False, effect='none', code='UI_CHANGED')
+        await dispatch()
+        assert not notices
+        retry = await _claim_device(auth)
+        await _started(auth, retry)
+        await _result(auth, retry, success=False, effect='none', code='UI_CHANGED')
+    else:
+        await _result(auth, second, **_success(hot))
+    await dispatch()
+    assert notices == ([group] if case in ('success', 'callback_error') else [])
+    assert _batch_row(group[0], batch['id'])['status'] == ('reconcile_hold' if case == 'uncertain' else 'succeeded')
+    if case == 'callback_error':
+        next_send = await _claim_device(auth)
+        assert next_send['arguments']['session'] == other['session']
+
+
+@pytest.mark.asyncio
+async def test_dispatch_advances_existing_monitor_for_committed_probe_only(prepared, monkeypatch):
+    group, auth = prepared
+    hot, _, _, batch = await _prepare_probe(prepared, monkeypatch)
+    await proxy_monitor.run_tick(group)
+    await _probe_response(group, auth, await _claim_parallel_monitor(auth), {'index': 0, 'status': 'ok'},
+                          {'index': 1, 'status': 'ok', 'next_cursor': 'wb1.speculative',
+                           'messages': [{'msg_id': 102, 'side': 'peer', 'text': 'later'}]})
+    await proxy_monitor.run_tick(group, receipt_wake=True)
+    _terminal(group, batch, [_reply()])
+    await proxy_dispatcher.run_tick(group, lane='device')
+    send = await _claim_device(auth)
+    await _started(auth, send)
+    await _result(auth, send, **_success(hot))
+    manager = ScheduledTaskManager()
+    scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+    manager._scheduler = scheduler
+    scheduler.start(paused=True)
+    try:
+        manager._refresh_wecom_proxy_group_jobs()
+        monitor = scheduler.get_job('job_system_wecom_proxy_monitor:' + ':'.join(group))
+        monitor.modify(next_run_time=datetime.now(scheduler.timezone) + timedelta(seconds=10))
+        await asyncio.to_thread(manager._run_wecom_proxy_dispatch, group)
+        assert monitor.next_run_time <= datetime.now(scheduler.timezone)
+        await asyncio.to_thread(manager._run_wecom_proxy_monitor, group)
+        fresh = await _claim_parallel_monitor(auth)
+        assert fresh['arguments']['monitor_batch']['targets'] == [{'session': hot, 'cursor': 'wb1.once'}]
+    finally:
+        scheduler.shutdown()
 
 
 @pytest.mark.asyncio

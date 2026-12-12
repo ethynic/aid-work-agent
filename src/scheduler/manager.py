@@ -1735,7 +1735,7 @@ class ScheduledTaskManager:
                     tick = run_tick(group_key, lane='prepare',
                                     wake_delivery=lambda key: self._record_wecom_proxy_wake('dispatch', key))
                 elif self._scheduler and self._scheduler.get_job(_WECOM_PROXY_JOB_PREFIX + 'prepare:' + ':'.join(group_key)):
-                    tick = run_tick(group_key, lane='device')
+                    tick = run_tick(group_key, lane='device', wake_monitor=self._wake_wecom_proxy_batch_monitor)
                 else:
                     tick = run_tick(group_key)
                 loop.run_until_complete(tick)

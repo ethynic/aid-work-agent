@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 
 from jsonschema import ValidationError, validate
+from loguru import logger
 from psycopg2.extras import Json
 
 from src.config.settings import settings
@@ -138,7 +139,8 @@ def _plan(end, batch):
 
 def _load_owned(cursor, batch):
     task = proxy_tasks._task_for_update(cursor, batch['tenant_id'], batch['user_id'], batch['task_id'])
-    cursor.execute('''SELECT b.*,s.status AS target_status,t.device_id,t.wecom_account_id,t.self_user_id
+    cursor.execute('''SELECT b.*,s.status AS target_status,t.device_id,t.wecom_account_id,t.self_user_id,
+        s.monitor_scan @> '{"purpose":"inbound","batch_deferred":true}'::jsonb AS pending_read
         FROM bs_wecom_proxy_batches b JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
         JOIN bs_wecom_proxy_task_sessions s ON s.task_id=b.task_id AND s.tenant_id=b.tenant_id AND s.session=b.session
         WHERE b.id=%s AND b.tenant_id=%s AND b.user_id=%s AND b.reply_mode=%s FOR UPDATE OF b''',
@@ -393,7 +395,7 @@ def _apply_send(cursor, task, batch, plan, reply, send, *, pages=(), read_start=
     return True
 
 
-def settle_send(candidate, *, pages=(), read_start=None):
+def settle_send(candidate, *, pages=(), read_start=None, wake_monitor=None):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         repository.lock_operation_admission(cursor, candidate['tenant_id'])
@@ -422,7 +424,15 @@ def settle_send(candidate, *, pages=(), read_start=None):
                 send = _send_row(cursor, batch, reply['invocation_id'])
         advanced = _apply_send(cursor, task, batch, plan, reply, send, pages=pages, read_start=read_start)
         conn.commit()
-        return advanced
+    # An intermediate send or retry also advances the plan. Only a completed
+    # answer releases the cursor for the pending probe's fresh read.
+    if (wake_monitor and advanced and batch['pending_read'] and batch['status'] == 'running'
+            and _ready(task, batch) and all((r.get('outcome') or {}).get('status') == 'sent' for r in plan['replies'])):
+        try:
+            wake_monitor((batch['tenant_id'], str(batch['device_id']), batch['wecom_account_id']))
+        except Exception as error:
+            logger.warning(f'后端日志：企微回答已结案，监控待下轮复查 error={type(error).__name__}')
+    return advanced
 
 
 def bind_readback(candidate):

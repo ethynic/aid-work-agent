@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import defaultdict, deque
+from contextlib import contextmanager
+from inspect import signature
 import os
 from time import monotonic
 
@@ -10,7 +12,7 @@ import pytest
 from src.config.settings import settings
 from src.local_tools import api as runtime
 from src.services.agent_runner.execution_repository import ExecutionRepository
-from src.wecom_conversation import proxy_batch_read, proxy_dispatcher, proxy_monitor, proxy_prepared
+from src.wecom_conversation import proxy_batch_read, proxy_dispatcher, proxy_monitor, proxy_prepared, proxy_tasks
 
 from .bench_proxy_scheduling import _stats
 from .test_proxy_batch_read import _start
@@ -77,6 +79,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     execution = ExecutionRepository()
     observed, acquired, ready, started, confirmed = {}, {}, {}, {}, {}
     probe_pages, early = {}, {}
+    hinted, released, claimed = {}, {}, {}
     expected = defaultdict(deque)
     last = dict.fromkeys(numbers, 100)
     outbox, emitted, read_back = defaultdict(list), set(), set()
@@ -88,9 +91,40 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     waiting = None
     persist = proxy_monitor._persist_read_result
     settle_probes = getattr(proxy_batch_read, 'settle_probes', None)  # Also replay the pre-probe baseline.
+    finish = proxy_tasks.finish_answer_read_in_tx
+    connect = proxy_prepared.get_db_connection
+    finishing = {}
+    loop = asyncio.get_running_loop()
+    wakes = []
 
     def now():
         return monotonic() - origin
+
+    def note_finish(cursor, batch):
+        finish(cursor, batch)
+        finishing[cursor] = batch['id']
+
+    @contextmanager
+    def timed_connection():
+        # The final device receipt can precede the answer transaction. Timestamp
+        # only the commit that actually releases the frozen position.
+        with connect() as conn:
+            commit = conn.commit
+
+            def timed_commit():
+                commit()
+                batch_id = finishing.pop(conn.cursor(), None)
+                if batch_id is not None:
+                    released[batch_id] = now()
+
+            conn.commit = timed_commit
+            yield conn
+
+    def wake_monitor(key):
+        wakes.append(key)
+        loop.call_soon_threadsafe(wake.set)
+
+    device_options = {'wake_monitor': wake_monitor} if 'wake_monitor' in signature(proxy_dispatcher.run_tick).parameters else {}
 
     def note_commit(item, cursor, generation, messages, **kwargs):
         result = persist(item, cursor, generation, messages, **kwargs)
@@ -101,8 +135,12 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     def note_probes(items, invocation):
         accepted = settle_probes(items, invocation)
         at = now()  # Only the server's committed decision counts, never the capture time.
-        for session in accepted:
-            for msg_id in probe_pages[str(invocation['id']), session]:
+        for item in items:
+            if item['session'] not in accepted:
+                continue
+            ids = probe_pages[str(invocation['id']), item['session']]
+            hinted[item['monitor_scan']['probe_batch_id']] = min(ids)
+            for msg_id in ids:
                 early.setdefault(msg_id, at)
         return accepted
 
@@ -111,6 +149,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
 
     async def serve_read(call):
         nonlocal waiting, empty
+        claim_at = now()
         await _started(auth, call)
         request = call['arguments']['monitor_batch']
         if 'wait_for_change_ms' in request:
@@ -141,6 +180,10 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
             entry = {'index': index, 'status': 'ok'}
             if session in probes:
                 probe_pages[call['invocation_id'], session] = [m['msg_id'] for m in messages if m['side'] == 'peer']
+            else:
+                for message in messages:
+                    if message['side'] == 'peer':
+                        claimed.setdefault(message['msg_id'], claim_at)
             if messages:
                 next_cursor = f"wb1.next{messages[-1]['msg_id']}"
                 if session not in probes:
@@ -228,7 +271,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                                   (group[0], owned['runner_id']))
                 pending.append((now() + .04, batch, owned, plan(batch)))
                 assert len(pending) <= 2
-            await proxy_dispatcher.run_tick(group, lane='device')
+            await proxy_dispatcher.run_tick(group, lane='device', **device_options)
             if active is None and (call := await _claim_device(auth)):
                 if call['tool_name'] == 'wecom_read_sessions':
                     await serve_read(call)
@@ -257,7 +300,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                     outbox[session].append({'msg_id': outbound_id, 'side': 'self', 'text': call['arguments']['text']})
                 active = None
                 if len(confirmed) == len(observed) < len(arrivals):
-                    await proxy_dispatcher.run_tick(group, lane='device')
+                    await proxy_dispatcher.run_tick(group, lane='device', **device_options)
             for job in list(pending):
                 if now() >= job[0]:
                     pending.remove(job)
@@ -266,11 +309,13 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                     for reply in replies:
                         expected[batch['session']].append(reply)
                         ready.update(dict.fromkeys(reply['message_ids'], now()))
-        await proxy_dispatcher.run_tick(group, lane='device')
+        await proxy_dispatcher.run_tick(group, lane='device', **device_options)
         settled.set()
         return now()
 
     monkeypatch.setattr(proxy_monitor, '_persist_read_result', note_commit)
+    monkeypatch.setattr(proxy_tasks, 'finish_answer_read_in_tx', note_finish)
+    monkeypatch.setattr(proxy_prepared, 'get_db_connection', timed_connection)
     if settle_probes:
         monkeypatch.setattr(proxy_batch_read, 'settle_probes', note_probes)
     origin = monotonic()
@@ -278,8 +323,17 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     assert surveyed == numbers.keys() and not any(expected.values())
     assert arrivals.keys() == observed.keys() == acquired.keys() == ready.keys() == started.keys() == confirmed.keys()
     assert all(arrivals[i] <= at <= observed[i] for i, at in early.items())
-    batches = _execute('SELECT status,reply_plan FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    batches = _execute('SELECT id,status,reply_plan FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
     assert all(b['status'] == 'succeeded' for b in batches)
+    assert released.keys() == {b['id'] for b in batches}
+    # One sample per released answer, not per message. Late hints are measured
+    # by first_seen but cannot have caused an earlier settlement wake.
+    samples = [(released[b], i) for b, i in hinted.items() if early[i] < released[b]]
+    assert all(at <= claimed[i] <= observed[i] for at, i in samples)
+    assert wakes == [group] * (len(samples) if device_options else 0)
+    print('P43', scope, 'samples', len(samples), 'wakes', len(wakes),
+          'release_to_claim', _stats(claimed[i] - at for at, i in samples) if samples else [],
+          'release_to_batch', _stats(observed[i] - at for at, i in samples) if samples else [])
     covered = [i for b in batches for r in b['reply_plan']['replies'] for i in r['inbound_msg_ids']]
     assert sorted(covered) == sorted(arrivals)
     writes = _execute('SELECT state FROM local_tool_invocations WHERE tenant_id=%s AND business_kind=%s',
