@@ -854,6 +854,35 @@ class AnalysisAgent:
         # 集合；merge/append 取并集；任一输入来源未知或并集超上限 → None 持续传播
         source_table_ids = self._propagate_source_table_ids(output_var, method_name, params)
         data_scopes = self._data_scopes_for_refs(self._extract_source_refs(method_name, params))
+        # 查询截断（设计 §5.12）：query 结果被 limit 截断时回执告知匹配行数；
+        # 模型没显式传 limit（被默认上限截断）再登记一条数据范围（reason=query_limit），
+        # 沿用 data_scopes 的传播：下游引用继承、结论带说明。显式 limit 视为 Top N、
+        # 前 N 条、预览等主动限定，只在回执里告知，不判成统计不完整
+        query_truncation = df.attrs.get("query_truncation") if method_name == "query" else None
+        truncation_hint = ""
+        if query_truncation:
+            truncation_hint = (
+                f"共匹配 {query_truncation['matched_rows']:,} 行，"
+                f"本次只返回前 {query_truncation['returned_rows']:,} 行（已截断）："
+                "这批数据只覆盖部分匹配记录，不能直接用于全部匹配数据的统计。"
+                "需要完整统计请改用 aggregate 的 filters 一步完成，"
+                "或把 limit 调到不小于匹配行数后重新查询")
+            if "limit" not in params:
+                scope = {
+                    "table_id": output_var,
+                    "table_name": f"查询结果 {output_var}",
+                    "loaded_rows": query_truncation["returned_rows"],
+                    "matched_rows": query_truncation["matched_rows"],
+                    "truncated": True,
+                    "reason": "query_limit",
+                }
+                data_scopes[scope["table_id"]] = scope
+        # 同名变量被新结果覆盖且不再带 query_limit 范围时，撤掉已用范围里的旧条目
+        # （按 reason 精确匹配，不误删同名的原始表取样范围）
+        old_scope = self._used_data_scopes.get(output_var)
+        if (old_scope and old_scope.get("reason") == "query_limit"
+                and data_scopes.get(output_var, {}).get("reason") != "query_limit"):
+            self._used_data_scopes.pop(output_var)
         self._variable_data_scopes[output_var] = data_scopes
 
         # 注册到会话产物注册表：同会话后续 analyze_data 可 load_output 复用，
@@ -908,6 +937,14 @@ class AnalysisAgent:
             unmatched_hint = self._merge_unmatched_hint(merge_info, params.get("how", "left"))
             if unmatched_hint:
                 result["hint"] = f"{hint}。{unmatched_hint}"
+        # 查询截断说明（设计 §5.12）：追加在 hint 末尾，模型据此改用 aggregate 的
+        # filters 或调大 limit；未显式传 limit 的放进工具结果，由 _execute_tool
+        # 合并进已用范围并传播
+        if query_truncation:
+            result["query_truncation"] = query_truncation
+            result["hint"] = f"{result['hint']}。{truncation_hint}"
+            if "limit" not in params:
+                result["data_scopes"] = list(data_scopes.values())
         return result
 
     @staticmethod
@@ -1884,7 +1921,9 @@ class AnalysisAgent:
         if row_count > DatabaseConnector.ANALYSIS_ROW_LIMIT and not loaded_meta.get("data_scope"):
             result["large_table_note"] = (
                 f"该表共 {row_count} 行。不要用 query 取整表明细；"
-                "query/aggregate 的 limit 按分组数或实际需要的行数设置；"
+                "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成，"
+                "不要先 query 过滤再聚合；query 的 limit 是明细行数上限，"
+                "aggregate 的 limit 是返回的分组数上限；"
                 "merge 关联时用 left_columns/right_columns 只带需要的列")
 
     def _data_scopes_for_refs(self, refs: List[str]) -> Dict[str, Dict]:
@@ -1900,20 +1939,31 @@ class AnalysisAgent:
 
     @staticmethod
     def _describe_data_scopes(scopes: List[Dict]) -> str:
-        sources = "、".join(f"「{s['table_name']}」读取的 {s['loaded_rows']:,} 行" for s in scopes)
-        # 退回原因决定开头说明（设计 §5.6/大表取数 E 节）：历史条目无 reason 按
-        # over_limit；同一批数据源退回原因一致，多条时按第一条
-        if scopes:
-            reason = scopes[0].get("reason") or "over_limit"
-        else:
-            reason = "over_limit"
-        openings = {
-            "over_limit": "数据库读取达到行数上限",
-            "timeout": "数据库读取超时",
-            "insufficient_memory": "执行环境可用内存不足",
-        }
-        opening = openings.get(reason, openings["over_limit"])
-        return f"{opening}，涉及 {sources} 的结果仅覆盖已读取的部分数据，无法据此得到全表统计。"
+        # 两类范围各写一句（设计 §5.12）：读取阶段取样（历史条目无 reason 按
+        # over_limit；同一批数据源退回原因一致，多条时按第一条）原句不变；
+        # query_limit（查询被行数上限截断）单独成句
+        sampled = [s for s in scopes if (s.get("reason") or "over_limit") != "query_limit"]
+        query_cut = [s for s in scopes if s.get("reason") == "query_limit"]
+        sentences = []
+        if sampled:
+            sources = "、".join(f"「{s['table_name']}」读取的 {s['loaded_rows']:,} 行" for s in sampled)
+            reason = sampled[0].get("reason") or "over_limit"
+            openings = {
+                "over_limit": "数据库读取达到行数上限",
+                "timeout": "数据库读取超时",
+                "insufficient_memory": "执行环境可用内存不足",
+            }
+            opening = openings.get(reason, openings["over_limit"])
+            sentences.append(
+                f"{opening}，涉及 {sources} 的结果仅覆盖已读取的部分数据，无法据此得到全表统计。")
+        if query_cut:
+            sources = "、".join(
+                f"「{s['table_name']}」保留的 {s['loaded_rows']:,} 行"
+                f"（匹配 {s['matched_rows']:,} 行）" for s in query_cut)
+            sentences.append(
+                f"查询结果按行数上限截断，涉及 {sources} 的结果只覆盖部分匹配记录，"
+                "不能当作全部匹配数据的统计。")
+        return "".join(sentences)
 
     @staticmethod
     def _extract_source_refs(method_name: str, params: Dict) -> List[str]:

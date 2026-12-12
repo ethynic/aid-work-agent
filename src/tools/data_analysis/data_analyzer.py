@@ -904,6 +904,8 @@ class DataAnalyzer:
 
         # 过滤（报错顺序与旧版一致：过滤错误先于输出列校验）
         df = self._apply_filters(df, filters or [])
+        # 匹配行数（过滤后、截断前）：截断回执与数据范围用（设计 §5.12）
+        matched = len(df)
 
         # 列选择（输出列全不存在报错；不存在的列静默丢弃）
         if columns:
@@ -921,6 +923,14 @@ class DataAnalyzer:
 
         # limit
         df = df.head(limit).reset_index(drop=True)
+        # 截断回执（设计 §5.12）：匹配行数超过返回行数时在 attrs 上带出，供
+        # AnalysisAgent 写进工具回执与数据范围（默认 limit 静默截断是本次修复的根因）
+        if len(df) < matched:
+            df.attrs["query_truncation"] = {
+                "matched_rows": int(matched),
+                "returned_rows": int(len(df)),
+                "limit": limit,
+            }
         return df
 
     # ==================== 数据处理层 ====================
@@ -933,9 +943,10 @@ class DataAnalyzer:
         sort_by: Optional[str] = None,
         sort_order: str = "desc",
         limit: int = 100,
+        filters: Optional[List[dict]] = None,
     ) -> pd.DataFrame:
         """
-        分组聚合：groupby + agg + MultiIndex 展平。
+        分组聚合：可选过滤 + groupby + agg + MultiIndex 展平。
 
         Args:
             source: 数据源引用
@@ -943,12 +954,17 @@ class DataAnalyzer:
             aggregations: 聚合操作列表，每项 {"column", "function", "alias"(可选)}
             sort_by: 排序字段
             sort_order: "asc" | "desc"
-            limit: 返回行数上限
+            limit: 返回的分组数上限（只截聚合结果，不限制参与聚合的明细行数）
+            filters: 过滤条件列表，每项 {"column", "op", "value"}。先对完整输入
+                数据过滤，再对全部匹配行分组聚合——条件统计（如已支付订单的
+                分区域销售额）用一步完成，不必先 query 过滤再聚合
         """
-        # 按列读取（设计 §5.4）：分组列、聚合列、sort_by；sort_by 作用于聚合结果
+        # 按列读取（设计 §5.4）：分组列、聚合列、过滤列、sort_by；sort_by 作用于聚合结果
         # 的列（分组列或别名），投影它不改变结果
         agg_columns = [agg.get("column", "") for agg in aggregations]
-        wanted = [c for c in [*group_by, *agg_columns, sort_by or ""] if c]
+        wanted = [c for c in [*group_by, *agg_columns,
+                              *[f.get("column") for f in (filters or []) if f.get("column")],
+                              sort_by or ""] if c]
         df = self._resolve_source(source, columns=wanted or None)
         if df is None:
             raise ValueError(f"数据源不存在: {source}")
@@ -986,6 +1002,10 @@ class DataAnalyzer:
                 agg_dict[col] = []
             agg_dict[col].append(func)
             alias_map[(col, func)] = alias
+
+        # 条件聚合（设计 §5.12）：校验通过后先对完整输入数据过滤，全部匹配行
+        # 参与聚合；报错与 query 的过滤一致（_apply_filters 原本文案）
+        df = self._apply_filters(df, filters or [])
 
         # 执行聚合
         grouped = df.groupby(group_by, dropna=False).agg(agg_dict)
@@ -2037,10 +2057,11 @@ class DataAnalyzer:
         sample_rows = self._df_to_native_rows(df.head(3))
 
         # 大表的样本提示（§5.9）：不再要求 limit >= row_count（会把整表明细存成
-        # 中间结果），改为三条大表规则
+        # 中间结果），改为大表规则（§5.12：区分两个 limit，条件统计一步完成）
         if len(df) > DatabaseConnector.ANALYSIS_ROW_LIMIT:
-            sample_hint = ("以上为前 3 行样本数据，总行数见 row_count。这是大表，"
-                           "不要用 query 取整表明细，limit 按分组数或需要的行数设置")
+            sample_hint = ("以上为前 3 行样本数据，总行数见 row_count。这是大表，不要用 query 取整表明细；"
+                           "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成；"
+                           "query 的 limit 是明细行数上限，aggregate 的 limit 是返回的分组数上限")
         else:
             sample_hint = "以上为前 3 行样本数据，总行数见 row_count。query/filter 时请确保 limit >= row_count"
 

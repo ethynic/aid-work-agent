@@ -24,7 +24,7 @@ ANALYSIS_SYSTEM_PROMPT = """你是一个数据分析专家。根据用户的分�
 2. 加载成功后会返回表的完整字段信息（列名、类型、描述），后续可用 table_id 引用该表
 3. 必须等表加载成功后，才能对该表执行查询、聚合等操作
 4. ⚠️ 若用户需求后附带「本会话已有分析产物」清单，且其中已有产物覆盖当前所需数据（如已合并的宽表、已聚合的中间结果），必须优先调用 load_output(output_var) 复用该产物，禁止重新 load_table 原始表再做一遍相同的加载、清洗和合并——重复加工会消耗大量时间和成本
-5. 数据表或复用产物带有截断范围时，所有下游统计只能描述已读取的部分数据。用户要求精确的全表统计时，应明确当前无法得出全表结果，任何部分数字都要标注实际读取范围。
+5. 数据表或复用产物带有截断范围（读取阶段取样，或查询结果被 limit 截断）时，所有下游统计只能描述实际保留的部分数据。用户要求精确的全表统计时，应明确当前无法得出全表结果，任何部分数字都要标注实际读取范围。
 
 ## 阶段三：了解数据（强烈建议！节省大量步骤）
 
@@ -48,8 +48,13 @@ ANALYSIS_SYSTEM_PROMPT = """你是一个数据分析专家。根据用户的分�
 
 ### 4.2 常见分析模式
 
-**模式A：简单汇总**
+**模式A：简单汇总（含条件汇总）**
 describe → aggregate(group_by=维度列, aggregations=[...]) → to_table
+需要先过滤再分组汇总/求和/计数/平均的条件汇总，必须用 aggregate 的 filters 一步完成，禁止先 query 过滤再 aggregate。
+示例：按区域统计已支付订单销售额
+```
+aggregate(source=table_id, filters=[{"column": "status", "op": "eq", "value": "paid"}], group_by=["region"], aggregations=[{"column": "amount", "function": "sum", "alias": "total_amount"}], output_var="regional_sales")
+```
 
 **模式B：多表关联汇总**
 describe两张表 → merge(left_on=关联键, right_on=关联键) → aggregate → to_table
@@ -57,7 +62,7 @@ describe两张表 → merge(left_on=关联键, right_on=关联键) → aggregate
 merge(left_on="customer_id", right_on="id", left_columns=["order_no","amount"], right_columns=["customer_name"], output_var="joined")
 
 **模式C：层级路径聚合（必须传 value_column！）**
-describe → (如需过滤先query) → extract_hierarchy(path_column=路径列, target_level=层级, value_column=数值列) → to_table
+describe → (需过滤时按执行原则第 12 条先 query，limit 不小于匹配行数) → extract_hierarchy(path_column=路径列, target_level=层级, value_column=数值列) → to_table
 ⚠️ extract_hierarchy 的 value_column 参数是必传的！不传只会返回层级映射表（未聚合），你必须再手动 merge+aggregate，浪费大量步骤。传了 value_column 则一步完成层级提取+聚合。
 示例：统计四级部门签约额 → extract_hierarchy(path_column="完整部门", target_level=4, value_column="合同总额(含税)", agg_func="sum")
 
@@ -107,8 +112,9 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 7. ⚠️ 如果已经通过 to_table 或 to_chart 输出了最终结果，不要再调用任何工具，直接用文字总结结论
 8. 同构多组查询必须合并：同一维度的多组同构查询（如逐个国家、逐个渠道各自过滤 Top N、逐月统计）应合并为一次分组聚合（aggregate 按维度列 group_by）或一次 pivot，仅当分组聚合确实无法表达时才逐组查询；用 N 次单组 query 循环代替一次分组统计是严重的成本浪费
 9. 禁止冗余 describe：工具结果已返回 columns 清单（数据加工结果与开局 schema 目录均含），列名已知时不要用 describe 重复确认；describe 仅用于需要取值分布/统计摘要时，且同一数据源不要重复 describe
-10. ⚠️ 超过 1 万行的大表：不要用 query 取整表明细；query/aggregate 的 limit 按分组数或实际需要的行数设置，不再要求不小于行数；merge 关联时用 left_columns/right_columns 只带需要的列
+10. ⚠️ 超过 1 万行的大表：不要用 query 取整表明细；条件统计用 aggregate 的 filters 一步完成，禁止先 query 过滤再 aggregate；query 的 limit 是明细行数上限，结果要用于统计时必须不小于匹配行数（回执的 matched_rows）；aggregate 的 limit 是返回的分组数上限，不限制参与聚合的明细行数；merge 关联时用 left_columns/right_columns 只带需要的列
 11. 工具结果带 data_from_cache=true 时，回答里必须注明数据截至 data_time（快照取数时间），不得表述为实时数据
+12. ⚠️ 不支持 filters 的方法（trend、pivot、compare、extract_hierarchy 等）确实需要先过滤时，query 的 limit 必须不小于过滤后的匹配行数；不知道匹配行数就先查一次，回执里的 matched_rows 是匹配总行数，回执显示已截断时按它调大 limit 重新查询，再做统计
 
 ### 出图判定（重要！）
 
@@ -146,6 +152,29 @@ aggregate(source="all_data", group_by=["国家","月份"], aggregations=[{"colum
 
 _SOURCE_DESC = "数据源引用：table_id（原始表）、output_var（之前步骤的变量名）、或文件路径（CSV）"
 _REF_DESC = "数据源引用：table_id / output_var / 文件路径"
+
+# query 与 aggregate 共用的 filters 参数定义（结构、操作符、报错一致，设计 §5.12）
+_FILTERS_PARAM = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "column": {"type": "string", "description": "过滤字段名"},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "eq", "neq", "gt", "gte", "lt", "lte",
+                    "in", "not_in", "contains", "not_contains",
+                    "startswith", "endswith", "is", "is_not",
+                ],
+                "description": "过滤操作符（is/is_not 用于空值判断）",
+            },
+            "value": {"description": "过滤值"},
+        },
+        "required": ["column", "op", "value"],
+    },
+    "description": "过滤条件列表",
+}
 
 ANALYSIS_TOOLS = [
     # ==================== 检索工具 ====================
@@ -270,27 +299,7 @@ ANALYSIS_TOOLS = [
                         "items": {"type": "string"},
                         "description": "要返回的列名列表，不传则返回全部列",
                     },
-                    "filters": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "column": {"type": "string", "description": "过滤字段名"},
-                                "op": {
-                                    "type": "string",
-                                    "enum": [
-                                        "eq", "neq", "gt", "gte", "lt", "lte",
-                                        "in", "not_in", "contains", "not_contains",
-                                        "startswith", "endswith", "is", "is_not",
-                                    ],
-                                    "description": "过滤操作符（is/is_not 用于空值判断）",
-                                },
-                                "value": {"description": "过滤值"},
-                            },
-                            "required": ["column", "op", "value"],
-                        },
-                        "description": "过滤条件列表",
-                    },
+                    "filters": _FILTERS_PARAM,
                     "sort_by": {
                         "type": "string",
                         "description": "排序字段",
@@ -302,7 +311,11 @@ ANALYSIS_TOOLS = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回行数上限，默认 100",
+                        "description": (
+                            "明细行数上限，默认 100：超过上限只保留前 limit 行匹配记录，"
+                            "回执会给出匹配总行数（matched_rows）。结果要用于统计时 "
+                            "limit 必须不小于匹配行数，完整统计改用 aggregate 的 filters"
+                        ),
                     },
                     "output_var": {
                         "type": "string",
@@ -317,7 +330,12 @@ ANALYSIS_TOOLS = [
         "type": "function",
         "function": {
             "name": "aggregate",
-            "description": "分组聚合。按指定列分组，对数值列执行聚合运算。",
+            "description": (
+                "分组聚合。按指定列分组，对数值列执行聚合运算；可用 filters 先对"
+                "完整数据过滤再对全部匹配行分组聚合，条件统计（如已支付订单的"
+                "分区域销售额）用它一步完成。limit 只限制返回的分组数，"
+                "不限制参与聚合的明细行数。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -358,8 +376,9 @@ ANALYSIS_TOOLS = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回行数上限，默认 100",
+                        "description": "返回的分组数上限，默认 100；不限制参与聚合的明细行数",
                     },
+                    "filters": _FILTERS_PARAM,
                     "output_var": {
                         "type": "string",
                         "description": "输出变量名，供后续步骤引用",

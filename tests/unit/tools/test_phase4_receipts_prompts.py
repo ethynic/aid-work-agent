@@ -76,7 +76,9 @@ class TestLoadReceipts:
             f"数据取自缓存快照，取数时间 {EXPECTED_DATA_TIME}，回答中请注明数据截至该时间")
         assert result["large_table_note"] == (
             "该表共 12000 行。不要用 query 取整表明细；"
-            "query/aggregate 的 limit 按分组数或实际需要的行数设置；"
+            "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成，"
+            "不要先 query 过滤再聚合；query 的 limit 是明细行数上限，"
+            "aggregate 的 limit 是返回的分组数上限；"
             "merge 关联时用 left_columns/right_columns 只带需要的列")
 
     def test_receipt_fresh_large_table_no_data_note(self):
@@ -193,8 +195,9 @@ class TestSampleHint:
         analyzer.store_dataframe("big", pd.DataFrame({"a": range(10_001)}))
         result = analyzer.describe("big")
         assert result["sample_hint"] == (
-            "以上为前 3 行样本数据，总行数见 row_count。这是大表，"
-            "不要用 query 取整表明细，limit 按分组数或需要的行数设置")
+            "以上为前 3 行样本数据，总行数见 row_count。这是大表，不要用 query 取整表明细；"
+            "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成；"
+            "query 的 limit 是明细行数上限，aggregate 的 limit 是返回的分组数上限")
 
 
 # ==================== C.2 提示词 ====================
@@ -209,7 +212,9 @@ class TestSystemPrompt:
 
     def test_large_table_principle_added(self):
         assert "不要用 query 取整表明细" in ANALYSIS_SYSTEM_PROMPT
-        assert "limit 按分组数或实际需要的行数设置" in ANALYSIS_SYSTEM_PROMPT
+        assert "禁止先 query 过滤再 aggregate" in ANALYSIS_SYSTEM_PROMPT
+        assert "query 的 limit 是明细行数上限" in ANALYSIS_SYSTEM_PROMPT
+        assert "aggregate 的 limit 是返回的分组数上限" in ANALYSIS_SYSTEM_PROMPT
         assert "left_columns/right_columns" in ANALYSIS_SYSTEM_PROMPT
 
     def test_cache_principle_added(self):

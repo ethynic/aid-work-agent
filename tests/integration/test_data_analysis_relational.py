@@ -1257,3 +1257,232 @@ async def test_t4_real_path_cache_and_merge_via_agent_run(source_config, portal,
         if engine is not None:
             engine.dispose()
         cleanup()
+
+
+# ============================================================
+# P1 评审修复（设计 §5.12）：aggregate 带 filters 的条件聚合（真实 PG + MySQL）
+# ============================================================
+
+
+def _p1_create_paid_orders(source_config):
+    """创建条件聚合样例表 paid_orders（2 万行，主键 id）：前 1 万行 east、后 1 万
+    行 west；每区域一半 paid；金额随行号变化（只统计部分匹配行时结果必然不同）。
+    PostgreSQL 建在本用例 schema，MySQL 建在共享库（建删走 root）；调用方必须
+    在结束时删除。返回清理函数。"""
+    if source_config["db_type"] == "postgresql":
+        schema = sql.Identifier(_pg_schema(source_config))
+        _query(sql.SQL("DROP TABLE IF EXISTS {}.paid_orders").format(schema))
+        _query(sql.SQL(
+            "CREATE TABLE {}.paid_orders ("
+            " id BIGINT PRIMARY KEY, region VARCHAR(8), status VARCHAR(8), amount NUMERIC(12,2))"
+        ).format(schema))
+        _query(sql.SQL(
+            "INSERT INTO {}.paid_orders SELECT g,"
+            " CASE WHEN g <= 10000 THEN 'east' ELSE 'west' END,"
+            " CASE WHEN g %% 2 = 1 THEN 'paid' ELSE 'unpaid' END,"
+            " ROUND((g %% 97) * 1.5, 2)"
+            " FROM generate_series(1, 20000) s(g)").format(schema))
+        # 表由 postgres 超管建在角色同名 schema 内，须显式授权（与上方 fixture 同口径）
+        _query(sql.SQL("GRANT SELECT ON {}.paid_orders TO {}").format(
+            schema, sql.Identifier(_pg_schema(source_config))))
+
+        def cleanup():
+            _query(sql.SQL("DROP TABLE IF EXISTS {}.paid_orders").format(schema))
+        return cleanup
+
+    created = []
+    try:
+        with _mysql_admin_engine().begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS paid_orders")
+            conn.exec_driver_sql(
+                "CREATE TABLE paid_orders ("
+                " id BIGINT PRIMARY KEY, region VARCHAR(8), status VARCHAR(8), amount DECIMAL(12,2))")
+            created.append("paid_orders")
+            # pymysql 对驱动级语句也做 % 插值，取模写作 %%
+            conn.exec_driver_sql("SET SESSION cte_max_recursion_depth = 20001")
+            conn.exec_driver_sql(
+                "INSERT INTO paid_orders WITH RECURSIVE seq AS"
+                " (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 20000)"
+                " SELECT g, IF(g <= 10000, 'east', 'west'),"
+                " IF(g %% 2 = 1, 'paid', 'unpaid'), ROUND((g %% 97) * 1.5, 2) FROM seq")
+    except Exception:
+        with _mysql_admin_engine().begin() as conn:
+            for table_name in created:
+                conn.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
+        raise
+
+    def cleanup_mysql():
+        with _mysql_admin_engine().begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS paid_orders")
+    return cleanup_mysql
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+@pytest.mark.asyncio
+async def test_filtered_aggregate_matches_sql_group_by(source_config, portal, tmp_path):
+    """设计 §5.12：2 万行订单表真实加载后 aggregate 带 filters 按区域条件汇总，
+    结果与测试侧直接查库的全量 GROUP BY 对照一致；过滤列既非分组列也非聚合列。"""
+    client, ((tenant, auth), (_other_tenant, _other_auth)) = portal
+    cleanup = _p1_create_paid_orders(source_config)
+    engine = None
+    try:
+        key = _success(client.post("connectors", headers=auth,
+                                   json={**source_config, "name": "Filtered aggregate test"}
+                                   ))["connector"]["id"]
+        doc, meta = _register_one_table(client, auth, tenant, key, "paid_orders")
+        analyzer = DataAnalyzer(tenant_id=tenant, workspace_dir=str(tmp_path))
+        table_id = await analyzer.load_table(meta)
+        # 全量加载（有单列主键，2 万行不退回取样）
+        assert analyzer.table_rows(table_id) == 20000
+        assert not analyzer._table_meta[table_id].get("data_scope")
+
+        result = analyzer.aggregate(table_id, ["region"], [
+            {"column": "amount", "function": "sum", "alias": "total"},
+            {"column": "amount", "function": "count", "alias": "cnt"},
+        ], filters=[{"column": "status", "op": "eq", "value": "paid"}])
+        got = {row.region: (int(row.cnt), float(row.total))
+               for row in result.itertuples(index=False)}
+        assert set(got) == {"east", "west"}
+        assert all(cnt == 5000 for cnt, _ in got.values())
+
+        connector = DatabaseConnector()
+        engine = connector._create_engine(source_config)
+        try:
+            with engine.connect() as conn:
+                quoted = conn.dialect.identifier_preparer.quote_identifier("paid_orders")
+                rows = conn.execute(text(
+                    f"SELECT region, COUNT(*), SUM(amount) FROM {quoted}"
+                    f" WHERE status = 'paid' GROUP BY region"))
+                expected = {row[0]: (int(row[1]), float(row[2])) for row in rows}
+        finally:
+            engine.dispose()
+            engine = None
+        assert got == expected
+
+        # 不带 filters 的行为与旧版一致：全表按区域计数（2 万行，两区域各 1 万）
+        plain = analyzer.aggregate(table_id, ["region"], [
+            {"column": "amount", "function": "count", "alias": "cnt"}])
+        assert {row.region: int(row.cnt) for row in plain.itertuples(index=False)} == {
+            "east": 10000, "west": 10000}
+    finally:
+        if engine is not None:
+            engine.dispose()
+        cleanup()
+
+
+def _p1b_create_probe_orders(source_config):
+    """创建条件聚合探针表 p1b_probe_orders（4000 行，主键 id）：金额全表唯一、
+    status 含 paid/unpaid/refunded/NULL、amount 含 NULL（独立测试子智能体补充，
+    覆盖 5.12 真实库空值与多状态对照；调用方必须在结束时删除）。"""
+    # %% 占位转义：psycopg2 参数化与 pymysql 驱动级语句都会做 % 插值
+    amount_expr = "CASE WHEN g %% 10 = 0 THEN NULL ELSE ROUND(g * 1.07, 2) END"
+    status_expr = ("CASE WHEN g %% 4 = 1 THEN 'paid' WHEN g %% 4 = 2 THEN 'unpaid'"
+                   " WHEN g %% 4 = 3 THEN 'refunded' ELSE NULL END")
+    if source_config["db_type"] == "postgresql":
+        schema = sql.Identifier(_pg_schema(source_config))
+        _query(sql.SQL("DROP TABLE IF EXISTS {}.p1b_probe_orders").format(schema))
+        _query(sql.SQL(
+            "CREATE TABLE {}.p1b_probe_orders ("
+            " id BIGINT PRIMARY KEY, region VARCHAR(8), status VARCHAR(8), amount NUMERIC(12,2))"
+        ).format(schema))
+        _query(sql.SQL(
+            "INSERT INTO {}.p1b_probe_orders SELECT g,"
+            " CASE WHEN g %% 3 = 0 THEN 'east' WHEN g %% 3 = 1 THEN 'west' ELSE 'north' END,"
+            " " + status_expr + ", " + amount_expr +
+            " FROM generate_series(1, 4000) s(g)").format(schema))
+        _query(sql.SQL("GRANT SELECT ON {}.p1b_probe_orders TO {}").format(
+            schema, sql.Identifier(_pg_schema(source_config))))
+
+        def cleanup():
+            _query(sql.SQL("DROP TABLE IF EXISTS {}.p1b_probe_orders").format(schema))
+        return cleanup
+
+    created = []
+    try:
+        with _mysql_admin_engine().begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS p1b_probe_orders")
+            conn.exec_driver_sql(
+                "CREATE TABLE p1b_probe_orders ("
+                " id BIGINT PRIMARY KEY, region VARCHAR(8), status VARCHAR(8), amount DECIMAL(12,2))")
+            created.append("p1b_probe_orders")
+            conn.exec_driver_sql("SET SESSION cte_max_recursion_depth = 4001")
+            # MySQL 的 ROUND 对 DECIMAL 输入与 PG NUMERIC 一致保留两位小数
+            conn.exec_driver_sql(
+                "INSERT INTO p1b_probe_orders WITH RECURSIVE seq AS"
+                " (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 4000)"
+                " SELECT g,"
+                " IF(g %% 3 = 0, 'east', IF(g %% 3 = 1, 'west', 'north')),"
+                " " + status_expr + ", " + amount_expr + " FROM seq")
+    except Exception:
+        with _mysql_admin_engine().begin() as conn:
+            for table_name in created:
+                conn.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
+        raise
+
+    def cleanup_mysql():
+        with _mysql_admin_engine().begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS p1b_probe_orders")
+    return cleanup_mysql
+
+
+@pytest.mark.parametrize("source_config", ("postgresql", "mysql"), indirect=True)
+@pytest.mark.asyncio
+async def test_filtered_aggregate_null_and_multi_status(source_config, portal, tmp_path):
+    """设计 §5.12 补充对照：真实库空值（status/amount NULL）与多状态下的条件聚合，
+    与测试侧直接查库的全量 GROUP BY 对照；覆盖 eq / is(NULL) / in 三类过滤。"""
+    client, ((tenant, auth), (_other_tenant, _other_auth)) = portal
+    cleanup = _p1b_create_probe_orders(source_config)
+    engine = None
+    try:
+        key = _success(client.post("connectors", headers=auth,
+                                   json={**source_config, "name": "P1b probe"}
+                                   ))["connector"]["id"]
+        doc, meta = _register_one_table(client, auth, tenant, key, "p1b_probe_orders")
+        analyzer = DataAnalyzer(tenant_id=tenant, workspace_dir=str(tmp_path))
+        table_id = await analyzer.load_table(meta)
+        assert analyzer.table_rows(table_id) == 4000
+        assert not analyzer._table_meta[table_id].get("data_scope")
+
+        connector = DatabaseConnector()
+        engine = connector._create_engine(source_config)
+        try:
+            with engine.connect() as conn:
+                quoted = conn.dialect.identifier_preparer.quote_identifier("p1b_probe_orders")
+
+                def sql_agg(where):
+                    rows = conn.execute(text(
+                        f"SELECT region, COUNT(amount), SUM(amount) FROM {quoted}"
+                        f" WHERE {where} GROUP BY region"))
+                    return {r[0]: (int(r[1]), float(r[2])) for r in rows}
+
+                # eq：已支付订单（amount NULL 不参与 COUNT/SUM，pandas 与 SQL 一致跳过）
+                got = analyzer.aggregate(table_id, ["region"], [
+                    {"column": "amount", "function": "sum", "alias": "total"},
+                    {"column": "amount", "function": "count", "alias": "cnt"},
+                ], filters=[{"column": "status", "op": "eq", "value": "paid"}])
+                assert {r.region: (int(r.cnt), float(r.total))
+                        for r in got.itertuples(index=False)} == sql_agg("status = 'paid'")
+
+                # is(NULL)：status 为空的订单
+                got2 = analyzer.aggregate(table_id, ["region"], [
+                    {"column": "amount", "function": "sum", "alias": "total"},
+                    {"column": "amount", "function": "count", "alias": "cnt"},
+                ], filters=[{"column": "status", "op": "is", "value": None}])
+                assert {r.region: (int(r.cnt), float(r.total))
+                        for r in got2.itertuples(index=False)} == sql_agg("status IS NULL")
+
+                # in：paid 与 refunded 合并统计
+                got3 = analyzer.aggregate(table_id, ["region"], [
+                    {"column": "amount", "function": "sum", "alias": "total"},
+                    {"column": "amount", "function": "count", "alias": "cnt"},
+                ], filters=[{"column": "status", "op": "in", "value": ["paid", "refunded"]}])
+                assert {r.region: (int(r.cnt), float(r.total))
+                        for r in got3.itertuples(index=False)} == \
+                    sql_agg("status IN ('paid', 'refunded')")
+        finally:
+            engine.dispose()
+            engine = None
+    finally:
+        if engine is not None:
+            engine.dispose()
+        cleanup()

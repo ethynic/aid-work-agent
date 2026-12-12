@@ -753,7 +753,9 @@ class TestReceiptBoundaries:
         agent._apply_load_receipt(result, "tn")
         assert result["large_table_note"] == (
             f"该表共 12345 行。不要用 query 取整表明细；"
-            "query/aggregate 的 limit 按分组数或实际需要的行数设置；"
+            "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成，"
+            "不要先 query 过滤再聚合；query 的 limit 是明细行数上限，"
+            "aggregate 的 limit 是返回的分组数上限；"
             "merge 关联时用 left_columns/right_columns 只带需要的列")
 
     def test_cache_note_text_and_fields(self, tmp_path):
@@ -829,8 +831,9 @@ class TestSampleHintBoundary:
             out = analyzer.describe("t")
             if expect_big:
                 assert out["sample_hint"] == (
-                    "以上为前 3 行样本数据，总行数见 row_count。这是大表，"
-                    "不要用 query 取整表明细，limit 按分组数或需要的行数设置")
+                    "以上为前 3 行样本数据，总行数见 row_count。这是大表，不要用 query 取整表明细；"
+                    "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成；"
+                    "query 的 limit 是明细行数上限，aggregate 的 limit 是返回的分组数上限")
             else:
                 assert out["sample_hint"] == (
                     "以上为前 3 行样本数据，总行数见 row_count。"
@@ -854,6 +857,7 @@ class TestPromptAndSchema:
     def test_two_new_principles_present(self):
         from src.tools.data_analysis.analysis_tools_schema import ANALYSIS_SYSTEM_PROMPT
         assert "超过 1 万行的大表：不要用 query 取整表明细" in ANALYSIS_SYSTEM_PROMPT
+        assert "条件统计用 aggregate 的 filters 一步完成" in ANALYSIS_SYSTEM_PROMPT
         assert "merge 关联时用 left_columns/right_columns 只带需要的列" in ANALYSIS_SYSTEM_PROMPT
         assert "data_from_cache=true" in ANALYSIS_SYSTEM_PROMPT
         assert "不得表述为实时数据" in ANALYSIS_SYSTEM_PROMPT

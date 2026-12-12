@@ -2087,6 +2087,8 @@ class TestLazyDirectUseScopeAndReceipts:
         tool_result = _model_tool_results(mock_llm)[0]
         assert tool_result["data_time"] == EXPECTED_DATA_TIME
         assert "不要用 query 取整表明细" in tool_result["large_table_note"]
+        assert "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成" \
+            in tool_result["large_table_note"]
 
     @pytest.mark.asyncio
     async def test_column_quality_receipt_merged(self, mock_llm):
