@@ -245,6 +245,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261212-2224 | 企微同群连续消息合答 | ✅ 已完成开发，同文合答保留全部指定提及，复用批内校验器。 | [设计](design/wecom/wecom-proxy-task-contract.md#p47-同群连续消息合答) | [计划](plans/plan-wecom-proxy-event-driven.md#p47-同群连续消息合答) |
 | 20261212-2202 | 企微自动回复分段计时与调度优化 | ✅ 已完成开发，按需查询准备名额，减少空定时队列的重复处理。 | [设计](design/wecom/wecom-proxy-task-contract.md#p46-自动回复分段计时与调度优化) | [计划](plans/plan-wecom-proxy-event-driven.md#p46-自动回复分段计时与调度优化) |
 | 20261212-2136 | 企微监控回执增量刷新 | ✅ 已完成开发，批读回执后按同轮版本刷新变化的会话。 | [设计](design/wecom/wecom-proxy-task-contract.md#p45-监控回执增量刷新) | [计划](plans/plan-wecom-proxy-event-driven.md#p45-监控回执增量刷新) |
 | 20261212-2058 | 企微忙群精准复查 | ✅ 已完成开发，设备读满时停止本轮重复申请，释放后按原流程补位。 | [设计](design/wecom/wecom-proxy-task-contract.md#p44-忙群精准复查) | [计划](plans/plan-wecom-proxy-event-driven.md#p44-忙群精准复查) |

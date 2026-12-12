@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 
 from jsonschema import ValidationError, validate
+from jsonschema.validators import validator_for
 from loguru import logger
 from psycopg2.extras import Json
 
@@ -85,25 +86,33 @@ def _allowed_mentions(batch):
             if isinstance(member, str) and member != batch.get('self_user_id')}
 
 
-def _arguments(session, reply, schema):
+def _arguments(session, reply, schema, *, validator=None):
     arguments = {'session': session, 'text': reply['text']}
     if reply.get('mentions'):
         if 'mentions' not in schema.get('properties', {}):
             raise ValidationError('The signed operation does not accept mentions')
         arguments['mentions'] = reply['mentions']
-    validate(instance=arguments, schema=schema)
+    if validator is None:
+        validate(instance=arguments, schema=schema)
+    else:
+        validator.validate(arguments)
     return arguments
 
 
 def _plan(end, batch):
-    """Reject invented recipients/IDs and merge repeats without changing the first reply's text or @s."""
+    """Validate each original reply, then combine equal bodies in first-seen order."""
     if end is None or end['needs_reply'] != bool(end['replies']):
         raise ValueError('invalid reply plan')
     inbound = _scope(batch)
     schema = (batch['input_snapshot'] or {}).get('reply_send_schema')
-    covered, planned = set(), {}
+    covered, planned, merged_mentions = set(), {}, {}
     if len(end['replies']) > len(inbound) or len(end['unanswered']) > len(inbound):
         raise ValueError('too many planned replies')
+    validator = None
+    if schema and len(end['replies']) > 1:
+        cls = validator_for(schema)
+        cls.check_schema(schema)
+        validator = cls(schema)
     members = _allowed_mentions(batch)
     for reply in end['replies']:
         if not isinstance(reply, dict) or set(reply) - {'message_ids', 'text', 'mentions'}:
@@ -115,14 +124,23 @@ def _plan(end, batch):
                        or item['user_id'] not in members for item in mentions)):
             raise ValueError('invalid reply scope')
         if schema:
-            _arguments(batch['session'], {'text': body, 'mentions': mentions}, schema)
+            _arguments(batch['session'], reply, schema, validator=validator)
         text = body.replace('\r\n', '\n').replace('\r', '\n')
         covered.update(ids)
         if text in planned:
-            recorded = planned[text]['inbound_msg_ids']
-            recorded[:] = list(dict.fromkeys((*recorded, *ids)))
+            answer = planned[text]
+            answer['inbound_msg_ids'] = list(dict.fromkeys((*answer['inbound_msg_ids'], *ids)))
+            recipients = merged_mentions.setdefault(text, {})
+            for mention in (*answer['mentions'], *mentions):
+                recipients.setdefault(mention['user_id'], mention)
         else:
             planned[text] = {'inbound_msg_ids': list(dict.fromkeys(ids)), 'text': body, 'mentions': mentions, 'attempt': 0}
+    for text, recipients in merged_mentions.items():
+        answer = planned[text]
+        answer['mentions'] = list(recipients.values())
+        # Each original list may fit the signed limit while their union does not.
+        if validator is not None and answer['mentions']:
+            _arguments(batch['session'], answer, schema, validator=validator)
     if _must_reply(batch, inbound) - covered:
         raise ValueError('explicit mention without reply')
     unanswered = {}

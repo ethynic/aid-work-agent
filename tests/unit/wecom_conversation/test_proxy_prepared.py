@@ -12,6 +12,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from jsonschema.validators import validator_for
 from psycopg2.extras import Json, RealDictCursor
 
 from src.config.settings import WecomProxyPilotGroup, settings
@@ -402,6 +403,103 @@ async def test_settlement_during_monitor_receipt_refills_from_the_committed_curs
     # Different file tokens require a follow-up sweep as soon as the ready chat is read.
     sweep = await _claim_parallel_monitor(auth)
     assert {t['session'] for t in sweep['arguments']['monitor_batch']['targets']} == {hot, idle, late}
+
+
+@pytest.mark.asyncio
+async def test_combined_answer_guidance_is_frozen_only_for_new_multi_message_preparations(monkeypatch):
+    store = Mock()
+    monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', store)
+    batch = {'tenant_id': 'tenant', 'id': 1, 'session': 'group', 'batch_end_msg_id': 102,
+             'input_snapshot': {'messages': [{'msg_id': 101}, {'msg_id': 102}]}}
+    legacy = await proxy_dispatcher._resolve_submit_text(dict(batch))
+    assert legacy == proxy_dispatcher.render_batch_text(batch)
+    batch['reply_mode'] = 'prepare'
+    single = {**batch, 'input_snapshot': {'messages': [{'msg_id': 102}]}}
+    assert await proxy_dispatcher._resolve_submit_text(single) == proxy_dispatcher.render_batch_text(single)
+    text = await proxy_dispatcher._resolve_submit_text(dict(batch))
+    assert 'message_ids' in text and '独立' in text and 'mentions' not in text
+    assert store.call_args.args[-1] == text
+    store.reset_mock()
+    assert await proxy_dispatcher._resolve_submit_text({**batch, 'submit_text': legacy}) == legacy
+    store.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_prepared_equal_answers_keep_all_explicit_members_and_one_send_per_body(prepared):
+    group, auth = prepared
+    batch, = _batches(group, [1])
+    left, right = {'user_id': '123'}, {'user_id': '456'}
+    snapshot = _batch_row(group[0], batch['id'])['input_snapshot']
+    snapshot['messages'] = [{**snapshot['messages'][0], 'msg_id': i, 'sender_id': member, 'sender_name': '同名'}
+                            for i, member in enumerate(('123', '456', '789'), 101)]
+    _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s,batch_end_msg_id=103 WHERE id=%s',
+             (Json(snapshot), batch['id']))
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    original = '第一行\r\n第二行'
+    _terminal(group, batch, [_reply(original, [101], [left]), _reply('独立问题', [103]),
+                             _reply('第一行\n第二行', [102, 101], [right, left])])
+    for arguments in ({'text': original, 'mentions': [left, right]}, {'text': '独立问题'}):
+        await proxy_dispatcher.run_tick(group, lane='device')
+        call = await _claim_device(auth)
+        assert call['arguments'] == {'session': batch['session'], **arguments}
+        await _started(auth, call)
+        await _result(auth, call, **_success(batch['session']))
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert await _claim_device(auth) is None
+    stored = _batch_row(group[0], batch['id'])
+    assert stored['status'] == 'succeeded'
+    assert 'message_ids' in stored['submit_text'] and 'mentions' in stored['submit_text']
+    assert [r['inbound_msg_ids'] for r in stored['reply_plan']['replies']] == [[101, 102], [103]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['foreign', 'extra_field', 'limit', 'unsupported'])
+async def test_prepared_invalid_duplicate_or_excess_mentions_never_send_a_partial_answer(prepared, case):
+    group, auth = prepared
+    batch, = _batches(group, [1])
+    _enrich(group, batch, extra=True)
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    snapshot = _batch_row(group[0], batch['id'])['input_snapshot']
+    snapshot['messages'][1]['sender_id'] = '456'
+    properties = snapshot['reply_send_schema']['properties']
+    if case == 'limit':
+        properties['mentions']['maxItems'] = 1
+    elif case == 'unsupported':
+        del properties['mentions']
+    _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s WHERE id=%s', (Json(snapshot), batch['id']))
+    second = {'foreign': {'user_id': '999'}, 'extra_field': {'user_id': '123', 'unexpected': 1}}
+    _terminal(group, batch, [_reply('共同答复', [101], [{'user_id': '123'}]),
+                             _reply('共同答复', [102], [second.get(case, {'user_id': '456'})])])
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert await _claim_device(auth) is None
+    stored = _batch_row(group[0], batch['id'])
+    assert stored['status'] == 'failed' and stored['reply_plan'] is None and stored['cli_error'] == 'zero_send_retry'
+    assert _target_row(group[0], batch['task_id'], batch['session'])['processed_position'] == 100
+
+
+def test_prepared_single_reply_keeps_the_exact_validated_mention_list():
+    schema = {'properties': {'mentions': {'type': 'array', 'minItems': 2}}}
+    batch = {'session': 'group', 'input_snapshot': {'messages': [{'msg_id': 101, 'sender_id': '123'}],
+                                                   'reply_send_schema': schema}}
+    mentions = [{'user_id': '123'}, {'user_id': '123'}]
+    end = {'needs_reply': True, 'replies': [_reply(mentions=mentions)], 'unanswered': []}
+    reply, = proxy_prepared._plan(end, batch)['replies']
+    assert reply['mentions'] == mentions
+
+
+def test_prepared_plan_checks_frozen_schema_once_for_fifty_equal_answers(monkeypatch):
+    schema = {'type': 'object', 'properties': {'session': {'type': 'string'}, 'text': {'type': 'string'}}}
+    cls = validator_for(schema)
+    check = Mock(wraps=cls.check_schema)
+    monkeypatch.setattr(cls, 'check_schema', check)
+    ids = list(range(101, 151))
+    batch = {'session': 'group', 'input_snapshot': {'messages': [{'msg_id': i} for i in ids],
+                                                   'reply_send_schema': schema}}
+    end = {'needs_reply': True, 'replies': [_reply('同一个答案', [i]) for i in ids], 'unanswered': []}
+    start = monotonic()
+    reply, = proxy_prepared._plan(end, batch)['replies']
+    print(f'P47 plan_ms={(monotonic() - start) * 1000:.2f} schema_checks={check.call_count}')
+    assert reply['inbound_msg_ids'] == ids and check.call_count == 1
 
 
 @pytest.mark.asyncio

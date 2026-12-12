@@ -1154,6 +1154,12 @@ async def _resolve_submit_text(batch, device=None):
     selected = {}
     if batch.get('reply_mode') == proxy_prepared.PREPARE:
         guidance, schema = proxy_prepared.signed_send_contract(device)
+        if len(snapshot.get('messages') or []) > 1:
+            submit_text += ('\n\n遵循任务指令，同一问题的追问、补充或多人可共用同一答案时，'
+                            '用一条回复答全，在 message_ids 中列全对应的原始消息 ID。'
+                            '独立问题、不同结论或需要分别说明的对象分开回复。')
+            if guidance and 'mentions' in schema.get('properties', {}):
+                submit_text += '按插件说明在 mentions 中列全需要提及的成员。'
         submit_text += guidance
         if schema:
             selected['reply_send_schema'] = schema
