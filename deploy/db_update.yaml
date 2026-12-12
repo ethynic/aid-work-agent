@@ -5192,3 +5192,74 @@
     );
     CREATE INDEX IF NOT EXISTS idx_kit_tenant_status ON knowledge_ingest_tasks(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_kit_tenant_hash ON knowledge_ingest_tasks(tenant_id, content_hash);
+
+- datetime: "2026-12-12 20:59:00"
+  remark: "知识库文件、腾讯文档和乐享任务执行归属与文档判重"
+  statements: |
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS upload_content_hash TEXT;
+    CREATE INDEX IF NOT EXISTS idx_documents_upload_hash ON documents(tenant_id, upload_content_hash)
+        WHERE upload_content_hash IS NOT NULL;
+    ALTER TABLE knowledge_ingest_tasks ADD COLUMN IF NOT EXISTS claim_version BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE knowledge_ingest_tasks ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+    ALTER TABLE tdoc_import_items ADD COLUMN IF NOT EXISTS claim_version BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE tdoc_import_items ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+    ALTER TABLE lxkb_import_items ADD COLUMN IF NOT EXISTS claim_version BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE lxkb_import_items ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+
+    -- 旧上传进程可能在文档提交后、任务写回前退出。只认同租户同一上传路径，不能按展示文件名匹配。
+    UPDATE knowledge_ingest_tasks t SET status='succeeded', doc_id=d.id,
+        finished_at=COALESCE(t.finished_at, now()), updated_at=now(), error=NULL, error_code=NULL
+    FROM documents d WHERE t.claim_version=0 AND t.status IN ('processing','pending','failed')
+        AND d.tenant_id=t.tenant_id AND d.file_path=t.file_path AND d.status='active';
+    UPDATE documents d SET upload_content_hash=t.content_hash
+    FROM knowledge_ingest_tasks t WHERE t.status='succeeded' AND d.id=t.doc_id
+        AND d.tenant_id=t.tenant_id AND d.upload_content_hash IS NULL;
+
+    -- 已经成功的内容优先；其余同租户同内容只保留最早的一条旧任务。
+    WITH ranked AS (
+        SELECT id, tenant_id, content_hash, row_number() OVER (PARTITION BY tenant_id,content_hash ORDER BY id) AS n
+        FROM knowledge_ingest_tasks WHERE status IN ('pending','processing') AND claim_version=0
+    )
+    UPDATE knowledge_ingest_tasks t SET status='failed', finished_at=now(), updated_at=now(),
+        error_code='document_duplicate_exists', error='重复上传，已保留同内容文档或在队任务'
+    FROM ranked r WHERE r.id=t.id AND (r.n>1 OR EXISTS (
+        SELECT 1 FROM documents d WHERE d.tenant_id=r.tenant_id
+            AND d.upload_content_hash=r.content_hash AND d.status='active'
+    ));
+    UPDATE knowledge_ingest_tasks SET status='pending', started_at=NULL, updated_at=now()
+        WHERE status='processing' AND claim_version=0;
+    -- 旧外部导入按文档、计费、映射、任务分步提交。只认有效且同版本的映射，
+    -- 未能核实的旧执行不得自动重放。受影响批次和漏收尾批次由新驱动重新汇总。
+    UPDATE tdoc_import_batches b SET status='queued' WHERE status='running' AND (
+        EXISTS (SELECT 1 FROM tdoc_import_items i WHERE i.batch_id=b.batch_id
+                AND i.status='running' AND i.claim_version=0 AND i.lease_until IS NULL)
+        OR NOT EXISTS (SELECT 1 FROM tdoc_import_items i WHERE i.batch_id=b.batch_id
+                       AND i.status IN ('pending','running'))
+    );
+    UPDATE tdoc_import_items i SET status='succeeded', document_id=m.document_id,
+        error_message=NULL, updated_at=now()
+    FROM tdoc_imported_docs m JOIN documents d
+        ON d.tenant_id=m.tenant_id AND d.id=m.document_id AND d.status='active'
+    WHERE i.status='running' AND i.claim_version=0 AND i.lease_until IS NULL
+        AND i.tenant_id=m.tenant_id AND i.tdoc_file_id=m.tdoc_file_id
+        AND i.last_modify_time>0 AND i.last_modify_time=m.last_modify_time;
+    UPDATE tdoc_import_items SET status='failed', updated_at=now(),
+        error_message='旧版导入中断，无法确认是否已入库及计费，请核实后再手动重试'
+    WHERE status='running' AND claim_version=0 AND lease_until IS NULL;
+
+    UPDATE lxkb_import_batches b SET status='queued' WHERE status='running' AND (
+        EXISTS (SELECT 1 FROM lxkb_import_items i WHERE i.batch_id=b.batch_id
+                AND i.status='running' AND i.claim_version=0 AND i.lease_until IS NULL)
+        OR NOT EXISTS (SELECT 1 FROM lxkb_import_items i WHERE i.batch_id=b.batch_id
+                       AND i.status IN ('pending','running'))
+    );
+    UPDATE lxkb_import_items i SET status='succeeded', document_id=m.document_id,
+        error_message=NULL, updated_at=now()
+    FROM lxkb_imported_docs m JOIN documents d
+        ON d.tenant_id=m.tenant_id AND d.id=m.document_id AND d.status='active'
+    WHERE i.status='running' AND i.claim_version=0 AND i.lease_until IS NULL
+        AND i.tenant_id=m.tenant_id AND i.lxkb_entry_id=m.lxkb_entry_id
+        AND NULLIF(btrim(i.entry_updated_at),'') IS NOT NULL AND i.entry_updated_at=m.entry_updated_at;
+    UPDATE lxkb_import_items SET status='failed', updated_at=now(),
+        error_message='旧版导入中断，无法确认是否已入库及计费，请核实后再手动重试'
+    WHERE status='running' AND claim_version=0 AND lease_until IS NULL;

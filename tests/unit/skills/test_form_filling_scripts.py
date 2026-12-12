@@ -41,6 +41,13 @@ pytestmark = [pytest.mark.skills, pytest.mark.unit]
 _SKILL_DIR = Path(__file__).resolve().parents[3] / "src" / "skills" / "form-filling-api-1.0.0" / "scripts"
 
 
+@pytest.fixture(autouse=True)
+def isolate_database_pool():
+    """模型读写由各用例替换，单测只模拟当前进程已建池。"""
+    with patch("src.db.database.get_postgres_pool", return_value=object()):
+        yield
+
+
 def _load(name):
     spec = importlib.util.spec_from_file_location(
         f"{name}_{id(_load)}", _SKILL_DIR / f"{name}.py"
@@ -62,6 +69,15 @@ def _run(mod, func, stdin_data=None):
 # ============== get_user_phone.py ==============
 
 class TestQueryBoundPhone:
+    def test_existing_pool_is_never_replaced_during_phone_lookup(self):
+        mod = _load("get_user_phone")
+        with patch("src.db.database.init_postgres_pool") as init, \
+             patch.object(mod, "_get_user_id", return_value="user_001"), \
+             patch("src.db.models.UserDB.get_by_id", return_value={"phone": "13800138000"}):
+            result = _run(mod, mod.query_bound_phone)
+        assert result["bound"]
+        init.assert_not_called()
+
     def test_bound_returns_phone(self):
         mod = _load("get_user_phone")
         with patch.object(mod, "_get_user_id", return_value="user_001"), \
@@ -565,6 +581,19 @@ class TestDelegateLogin:
 
 class TestDelegateLoginIdentityGate:
     """身份硬门禁：mobile 必须等于当前对话用户已短信验证绑定的手机号（fail-closed）"""
+
+    def test_pool_failure_denies_login_without_leaking_details(self):
+        mod = _load("delegate_login")
+        with patch.dict(mod.os.environ, {"AID_USER_ID": "user_001", "CURRENT_TENANT_ID": "t"}), \
+             patch("src.db.database.get_postgres_pool", return_value=None), \
+             patch("src.db.database.init_postgres_pool", side_effect=RuntimeError("private-detail")) as init, \
+             patch.object(mod, "_read_cache") as cache, patch.object(mod, "_call_login_api") as login:
+            result = _run(mod, mod.delegate_login, {"login_url": _LOGIN_URL, "mobile": "13800138000"})
+        init.assert_called_once()
+        assert not result["success"] and "失败" in result["error"]
+        assert "private-detail" not in str(result)
+        cache.assert_not_called()
+        login.assert_not_called()
 
     def test_no_user_context_rejected(self):
         mod = _load("delegate_login")
