@@ -109,8 +109,10 @@ export interface ResumeReadResult {
   suspectSeams: number[]
 }
 
-/** 回顶防护格数：向上滚 50 格（DeltaY=+120×50）确保从简历顶部开始分段（防护值，多余滚动无害） */
+/** 回顶总预算。分组上滚后画面有变化时，补足余量再取首段。 */
 export const SCROLL_TOP_NOTCHES = 50
+const TOP_PROBE_NOTCHES = 5
+const TOP_CONFIRM_DELAY = 1000
 /** 回顶后等 canvas 重绘稳定（ms）。2026-11-10 提速 Phase 1：定值 1500 → 区间 {500,600} 随机抖动
  *  （固定间隔是可被识别的机器人特征，区间随机化拟人；重绘实测 ~500ms 内完成，500 保底不截早图） */
 export const SCROLL_TOP_SETTLE_DELAY: DelayRange = { min: 500, max: 600 }
@@ -354,11 +356,7 @@ export class ResumeReader {
     const tmpDir = path.join(os.tmpdir(), `boss-cv-${randomUUID()}`)
     await fs.mkdir(tmpDir, { recursive: true })
     try {
-      // 1. 回顶（防护值，多余滚动无害；canvas 虚拟滚动 scrollOffset 不可用，只能盲滚回顶）
-      await this.deps.wheel(120, SCROLL_TOP_NOTCHES)
-      await this.sleep(jitter(SCROLL_TOP_SETTLE_DELAY.min, SCROLL_TOP_SETTLE_DELAY.max))
-
-      // 2. 分段循环（P1 三层到底判定，见类头注释）：
+      // 首段采图时回顶，随后分段循环（P1 三层到底判定，见类头注释）：
       //    截图 → 字节差 ≥ epsilon 直接入列（快路径）；字节差 < epsilon → sameView 像素确认 →
       //    相同则进入确认路径（再滚 5 格 + 等更久 + 再截一张），确认截图仍相同才判到底并丢弃两张
       //    重复截图；不同则说明上次滚动被吞，确认截图入列继续。段数由 parts.length < MAX_SEGMENTS
@@ -371,8 +369,7 @@ export class ResumeReader {
         if (this.deps.signal?.aborted) throw new CancelledError('已取消：分段截图阶段中止')
         if (parts.length >= MAX_SEGMENTS) break // 段数上限：未确认到底，bottomReached=false（调用方警告）
         if (captures >= MAX_CAPTURES) break // 总截图次数安全上限（同上，不静默当到底）
-        // parts.length===0 即首段（capturePart 内走前后双快照校验，见方法注释）
-        const cap = await this.capturePart(tmpDir, captures++, parts.length === 0)
+        const cap = await this.capturePart(tmpDir, captures++)
         let buf = cap.buf
         let file = cap.file
         if (parts.length > 0 && Math.abs(buf.length - prevBytes) < BOTTOM_SIZE_EPSILON) {
@@ -388,7 +385,7 @@ export class ResumeReader {
             await this.deps.wheel(-120, SEGMENT_WHEEL_NOTCHES)
             await this.sleep(BOTTOM_CONFIRM_DELAY)
             // 到底确认路径只在 parts.length ≥ 1 时进入，恒为后续段（截后单快照校验）
-            const cap2 = await this.capturePart(tmpDir, captures++, false)
+            const cap2 = await this.capturePart(tmpDir, captures++)
             const confirmed =
               Math.abs(cap2.buf.length - prevBytes) < BOTTOM_SIZE_EPSILON &&
               (await this.sameViewOrFail(cap2.file, lastFile))
@@ -444,9 +441,37 @@ export class ResumeReader {
     }
   }
 
+  /** 虚拟滚动没有可靠的位置读数。连续三次上滚后整页 PNG 完全相同才提前结束，
+   *  末次延长等待，避免把一次滚轮未生效当作到顶。探测帧只在内存中比较。 */
+  private async captureTop(): Promise<Buffer> {
+    let remaining = SCROLL_TOP_NOTCHES
+    const scrollAndCapture = async (notches: number, confirm = false) => {
+      if (this.deps.signal?.aborted) throw new CancelledError()
+      await this.deps.wheel(120, notches)
+      remaining -= notches
+      await this.sleep(confirm ? TOP_CONFIRM_DELAY : jitter(SCROLL_TOP_SETTLE_DELAY.min, SCROLL_TOP_SETTLE_DELAY.max))
+      if (this.deps.signal?.aborted) throw new CancelledError()
+      const frame = await this.captureFrame(true)
+      if (this.deps.signal?.aborted) throw new CancelledError()
+      return frame
+    }
+    const first = await scrollAndCapture(TOP_PROBE_NOTCHES)
+    const second = await scrollAndCapture(TOP_PROBE_NOTCHES)
+    if (first.equals(second)) {
+      const third = await scrollAndCapture(TOP_PROBE_NOTCHES, true)
+      if (second.equals(third)) return third
+    }
+    return scrollAndCapture(remaining)
+  }
+
+  private async capturePart(tmpDir: string, index: number): Promise<{ buf: Buffer; file: string }> {
+    const buf = index === 0 ? await this.captureTop() : await this.captureFrame(false)
+    const file = path.join(tmpDir, `part-raw-${index}.png`)
+    await fs.writeFile(file, buf)
+    return { buf, file }
+  }
+
   /**
-   * 截一段整页图落盘（文件名按截图次序编号，含到底确认路径的额外截图）。
-   *
    * 快照校验精简（2026-11-10 提速 Phase 2，设计 §3.3 决策 8，原每段截图前后各一次快照校验
    * 实测约 2-5s/份开销）：
    * - 首段（first=true）保留前后双校验——首段是整条链路的几何/遮挡基准：readResume 入口定位的
@@ -458,11 +483,7 @@ export class ResumeReader {
    * 即证明 current===activeRect，两者在首段之后等价。
    * 中止语义不变：画布消失/几何变化/遮挡一律 fail-loud 抛 ResumeReadError。
    */
-  private async capturePart(
-    tmpDir: string,
-    index: number,
-    first: boolean,
-  ): Promise<{ buf: Buffer; file: string }> {
+  private async captureFrame(first: boolean): Promise<Buffer> {
     let current: DeviceRect | null = null
     if (first) {
       const before = await this.deps.snapshot()
@@ -483,9 +504,7 @@ export class ResumeReader {
       throw new ResumeReadError('分段采图期间原简历画布消失或几何已变化，未保存当前截图')
     }
     assertResumeUnobstructed(after, afterRect)
-    const file = path.join(tmpDir, `part-raw-${index}.png`)
-    await fs.writeFile(file, buf)
-    return { buf, file }
+    return buf
   }
 
   /** sameView dep 包装：非取消类异常统一转 ResumeReadError（fail-loud，如 cv-segdiff.ps1 裁剪越界） */
