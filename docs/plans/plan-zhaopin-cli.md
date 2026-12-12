@@ -10,7 +10,7 @@
 | Phase 2B | 跨进程恢复及其余离线业务逻辑 | ✅ 完成（2026-12-12） | 13 个业务命令合成验证，独测 36/36、共享 DPAPI 10/10，恢复误报和误拦截已修复并复审 |
 | Phase 3 | 收件、推荐、简历、会话和续读 | 📋 待开发 | 首批交付，按已验证能力开放 |
 | Phase 4 | 搜索、筛选、单人招呼、回复和查证 | 📋 待开发 | 外发与搜索可独立验收 |
-| Phase 5A | 正式目录、保留策略、Runtime 离线接入和验收包 | 🔧 进行中 | 从 4ba8cbc78 提前开发，先验证只读清单及旧插件兼容 |
+| Phase 5A | 正式目录、保留策略、Runtime 离线接入和验收包 | ✅ 完成（2026-12-12） | 智联 0.1.1 与 Runtime 2.0.13 验包和隔离实测通过，0.1.0 不交付。旧 BOSS 清单保持 |
 | Phase 5B | 实际业务能力开放和交付 | 📋 待开发 | 真实页面验证后按能力开放，重新打包 |
 
 [调研依据](../research/zhaopin-cli-20261212.md) · [命令和可靠性设计](../design/recruiting/zhaopin-cli-design.md) · [共同契约](../system/runner-desktop-runtime-integration-contract.md) · [输入规范](../guides/development/desktop-client-operation-reliability.md)
@@ -118,6 +118,20 @@ Phase 2 首次交付只支持同一进程内的同一轮清单恢复。后续先
 从 `c9392afbc` 按计划生成 Runtime 2.0.13 与智联 0.1.0。验签和搬迁均通过，离线服务端能同时读取两份签名清单。实包安装到临时 PluginStore 后，经 ProviderSet 调用 `zhaopin_status`，断连时收到 `INTERNAL_ERROR`。定位到 MCP 响应把业务失败标为协议错误。保留原批次供追溯，修复后使用新版本 0.1.1，重新验证 Host 解码、签名清单和装卸。
 
 0.1.1 的两条回归先失败后通过。`npm.cmd --prefix clients/zhaopin-cli test` 自测 43/43。独立复验编译、`Runtime 解码保留` 两项、版本和标准 stdio 两项（含共享契约 9 项）退出 0。复审确认与 BOSS 相同，结构化与纯文本均保留原回执。使用安装器提取的 Host 直接调用构建产物，已收到 `CHROME_UNAVAILABLE`、无副作用和可重试标记。
+
+#### 最终验收包
+
+Windows x64 验收配置。两次使用 `clients/agent-desktop/scripts/release-batch.ps1` 按组件先预览后构建，退出 0。ZIP 校验通过。版本、打包时间和更新内容见[智联日志](../guides/deployment/release-logs/zhaopin.md)及 [Runtime 日志](../guides/deployment/release-logs/runtime.md)。
+
+| 批次 | 源码 | 交付 ZIP 的 SHA-256 |
+|---|---|---|
+| AID-Work-Runtime-2.0.13-20261212-103959 | `c9392afbc` | `6fe8464f667b449d8168a4322864d53906d845956cae25c2065fa1f75b5ed24d` |
+| AID-Work-Zhaopin-0.1.1-20261212-105201 | `c61402b71` | `cb174be8bd9b6b8112b928c12e554f04f4c399dd0fea418416caab3e4bcf58a9` |
+
+- 从新旧安装器提取资源，各自核对 3,839 个文件。实际测试与最终交付的内层 `zhaopin-0.1.1.aidplugin.zip` 摘要一致，SHA-256 为 `6ab7757eb6d792d19d3669bf0274cbfacacfd26d60abcb114de3fcdcb371b9cb`。签名、搬迁、原生输入加载、目标清单验签均通过。
+- 2.0.13 的临时 PluginStore 导入 BOSS 1.2.4、智联 0.1.0，升级智联至 0.1.1，重建 PluginStore 后用实际 ProviderSet 调用。Chrome 断连返回可重试的 `CHROME_UNAVAILABLE`，合成企业标签返回 `OK` 且登录未知，合成登录页返回 `LOGIN_REQUIRED`。禁用、重新启用、卸载后检查入口和 BOSS 完整工具集。2.0.12 拒绝智联而保留 BOSS 入口，两个版本均通过 BOSS 启动前校验。
+- 在隔离容器内用实际签名包运行 `sync_plugin_manifests` 和 `load_device_tools`。首次与缓存验签均保留原 25 项 BOSS 工具，增加智联后均为 26 项。未改服务端代码，未进行联网配对或线上心跳。
+- 未执行日常 Windows 安装覆盖、UI 导入、跨 Windows 用户或真实账号操作。Runtime 为未签 Windows 代码的验收安装器，插件使用独立验收签名。未在线发布或部署。拿到账号后按第 1 节适配，验证实际身份和权限、键鼠、已读或扣量、回执，按验证范围更新清单和验包断言，再发行新版插件。
 
 ## 4. 关键验收用例
 
