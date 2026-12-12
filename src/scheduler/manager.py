@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from loguru import logger
@@ -1590,6 +1590,17 @@ class ScheduledTaskManager:
         # Batch receipt wakes use the APScheduler completion event, which runs
         # after the executor releases the job's single-instance slot.
         receipt_wake = self._begin_wecom_proxy_job('monitor', group_key)
+        idle_due = None
+
+        def defer_idle(delay):
+            nonlocal idle_due
+            scheduler = self._scheduler
+            job = scheduler and scheduler.get_job(_WECOM_PROXY_JOB_PREFIX + 'monitor:' + ':'.join(group_key))
+            if not job or job.next_run_time is None:
+                return False
+            idle_due = datetime.now(scheduler.timezone) + timedelta(seconds=delay)
+            return True
+
         loop = None
         # 后台线程无 HTTP 上下文，显式挂租户归属供日志展示（日志降噪规范 2026-12-10）
         with logger.contextualize(tenant=group_key[0]):
@@ -1597,13 +1608,14 @@ class ScheduledTaskManager:
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 from src.wecom_conversation.proxy_monitor import run_tick
-                tick = run_tick(group_key, receipt_wake=True) if receipt_wake else run_tick(group_key)
+                tick = run_tick(group_key, receipt_wake=True, defer_idle=defer_idle) if receipt_wake else run_tick(group_key)
                 if loop.run_until_complete(tick):
                     if receipt_wake:
                         self._wake_wecom_proxy_dispatch(group_key)
                     else:
                         self._wake_wecom_proxy_job('dispatch', group_key)
                         self._record_wecom_proxy_wake('prepare', group_key)
+                return idle_due
             except Exception as e:
                 logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
             finally:
@@ -1656,6 +1668,21 @@ class ScheduledTaskManager:
         kind = job_id.partition(':')[0].removeprefix(_WECOM_PROXY_JOB_PREFIX)
         if kind not in ('monitor', 'dispatch', 'prepare'):
             return
+        # The executor has released max_instances. Keep recording receipts as
+        # pending until the timer is armed so a concurrent wake still wins.
+        scheduler = self._scheduler
+        due = getattr(event, 'retval', None)
+        timer_failed = False
+        if kind == 'monitor' and due is not None and scheduler is not None:
+            try:
+                job = scheduler.get_job(job_id)
+                if job is not None and job.next_run_time is not None and job.next_run_time > due:
+                    job.modify(next_run_time=max(due, datetime.now(scheduler.timezone)))
+            except JobLookupError:
+                pass
+            except Exception as error:
+                timer_failed = True
+                logger.warning(f'后端日志：企微空闲监控提前调度异常，立即唤醒 error={type(error).__name__}')
         # APScheduler emits completion after releasing its single-instance slot.
         # Count overlapping callbacks in case the next tick starts before this listener.
         with self._wecom_proxy_wake_lock:
@@ -1664,8 +1691,7 @@ class ScheduledTaskManager:
                 return
             self._wecom_proxy_active.pop(job_id, None)
             pending = job_id in self._wecom_proxy_pending
-        scheduler = self._scheduler
-        if pending and scheduler is not None:
+        if (pending or timer_failed) and scheduler is not None:
             job = scheduler.get_job(job_id)
             if job is not None:
                 self._wake_wecom_proxy_job(kind, job.args[0])

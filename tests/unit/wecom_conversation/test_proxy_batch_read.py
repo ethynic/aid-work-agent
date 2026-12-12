@@ -6,13 +6,15 @@ import json
 import os
 from pathlib import Path
 from time import perf_counter
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from psycopg2.errors import LockNotAvailable
+from psycopg2.extras import RealDictCursor
 
 from src.config.settings import WecomProxyPilotGroup, settings
 from src.core.redis_client import redis_client
+from src.db import database
 from src.db.database import get_db_connection
 from src.local_tools import api as runtime
 from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, sync_plugin_manifests
@@ -213,6 +215,60 @@ async def test_regular_poll_reads_after_empty_result_recorded_slightly_later_tha
 
 
 @pytest.mark.asyncio
+async def test_300_empty_receipts_cost_one_position_update_per_call(scheduled, monkeypatch, tmp_path):
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    sessions = {_locator(i): i for i in range(300)}
+    for offset in range(0, 300, 50):
+        _start(group, {_locator(i): _baseline(cursor=f'wb1.old-{i}') for i in range(offset, offset + 50)})
+    assert await proxy_monitor.run_tick(group) is False
+
+    queries = updates = 0
+    borrow = Mock(wraps=database.get_pooled_connection)
+    execute = RealDictCursor.execute
+
+    def counted(cursor, sql, *args, **kwargs):
+        nonlocal queries, updates
+        queries += 1
+        if 'UPDATE bs_wecom_proxy_task_sessions' in sql and 'idle_read_count' in sql:
+            updates += 1
+        return execute(cursor, sql, *args, **kwargs)
+
+    expected, elapsed = {}, []
+    for slots in (4, 2):
+        for slot in range(slots):
+            call = await _claim_parallel_monitor(auth)
+            targets = call['arguments']['monitor_batch']['targets']
+            assert len(targets) == 50
+            batch = {'version': 1, 'targets': []}
+            if slot % 2:
+                batch['change_token'] = 'a' * 64
+            for index, target in enumerate(targets):
+                session = target['session']
+                assert session not in expected and target['cursor'] == f'wb1.old-{sessions[session]}'
+                cursor = f'wb1.new-{sessions[session]}'
+                batch['targets'].append({'index': index, 'status': 'ok', 'next_cursor': cursor})
+                expected[session] = (cursor, batch.get('change_token'))
+            await _result(auth, call, success=True, effect='none', data={
+                'self_user_id': group[2], 'source_generation': _baseline()['generation'], 'monitor_batch': batch})
+        with monkeypatch.context() as spy:
+            spy.setattr(database, 'get_pooled_connection', borrow)
+            spy.setattr(RealDictCursor, 'execute', counted)
+            start = perf_counter()
+            assert await proxy_monitor.run_tick(group, receipt_wake=True) is False
+            elapsed.append(round((perf_counter() - start) * 1000, 1))
+
+    rows = proxy_monitor._load_work_items(group)
+    assert len(rows) == len(expected) == 300
+    assert {row['session']: (row['wb1_cursor'], (row['monitor_scan'] or {}).get('change_token'))
+            for row in rows} == expected
+    assert all(row['last_checked_at'] and row['idle_read_count'] == 1 and row['processed_position'] == 100
+               and not row['monitor_invocation_id'] for row in rows)
+    print(f'P41 receipt_ms={elapsed} sql={queries} pool_checkouts={borrow.call_count} position_updates={updates}')
+    assert updates == 6
+
+
+@pytest.mark.asyncio
 async def test_300_sessions_only_recheck_purpose_for_returned_batch_targets(scheduled, monkeypatch, tmp_path):
     group, auth = scheduled
     _enable_signed_batch(group, auth, monkeypatch, tmp_path)
@@ -267,11 +323,60 @@ async def test_300_sessions_only_recheck_purpose_for_returned_batch_targets(sche
     assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
     batches = _execute('SELECT session FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
     assert sorted(row['session'] for row in batches) == sorted(targets(call)[0]['session'] for call in (issued[0], issued[-1]))
-    assert not any(row['monitor_invocation_id'] for row in proxy_monitor._load_work_items(group))
+    rows = proxy_monitor._load_work_items(group)
+    assert not any(row['monitor_invocation_id'] for row in rows)
+    active = {row['session'] for row in batches}
+    assert all(row['wb1_cursor'] == old['cursor'] and row['idle_read_count'] == int(row['session'] not in active)
+               for row in rows)
     print(f'P39 waiting_ms={elapsed} waiting_checks={waiting_checks} partial_checks={partial_checks} total_return_checks={len(checks)}')
     assert waiting_checks == 0
-    assert partial_checks == 50
-    assert sorted(checks) == sorted(locators)
+    assert partial_checks == 1
+    assert sorted(checks) == sorted(row['session'] for row in batches)
+
+
+@pytest.mark.asyncio
+async def test_empty_receipt_rechecks_position_occupancy_and_pending_work_after_snapshot(
+        scheduled, monkeypatch, tmp_path):
+    from src.local_tools import repository
+    from .test_proxy_dispatcher import _make_batch
+
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    old = _baseline()
+    busy, replaced, pending, left, right, stopped = [_locator(i) for i in range(6)]
+    task = _start(group, {name: old for name in (busy, replaced, pending, left, right)})
+    sibling = _start(group, {stopped: old})
+    assert await proxy_monitor.run_tick(group) is False
+    call = await _claim_parallel_monitor(auth)
+    targets = call['arguments']['monitor_batch']['targets']
+    assert len(targets) == 6
+    await _result(auth, call, success=True, effect='none', data={
+        'self_user_id': group[2], 'source_generation': old['generation'], 'monitor_batch': {'version': 1,
+            'targets': [{'index': i, 'status': 'ok', 'next_cursor': 'wb1.new'} for i in range(6)]}})
+
+    get_invocation = repository.get_invocation
+
+    def race(invocation_id, tenant):
+        # Commit other work after the monitor loaded its snapshot, before acceptance.
+        result = get_invocation(invocation_id, tenant)
+        assert str(invocation_id) == call['invocation_id']
+        _make_batch(tenant, task, busy)
+        assert proxy_tasks.request_stop(tenant, USER, sibling)['stop_settled']
+        _execute('UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor=%s WHERE tenant_id=%s AND session=%s',
+                 ('wb1.replaced', tenant, replaced))
+        _execute('UPDATE bs_wecom_proxy_task_sessions SET pending_inbound=%s::jsonb WHERE tenant_id=%s AND session=%s',
+                 (json.dumps([{'msg_id': 101, 'side': 'peer', 'text': 'pending'}]), tenant, pending))
+        return result
+
+    monkeypatch.setattr(repository, 'get_invocation', race)
+    assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
+    rows = _execute('SELECT session,wb1_cursor,idle_read_count FROM bs_wecom_proxy_task_sessions WHERE tenant_id=%s',
+                    (group[0],))
+    assert {row['session']: (row['wb1_cursor'], row['idle_read_count']) for row in rows} == {
+        busy: (old['cursor'], 0), replaced: ('wb1.replaced', 0), pending: (old['cursor'], 0),
+        stopped: (old['cursor'], 0), left: ('wb1.new', 1), right: ('wb1.new', 1)}
+    batches = _execute('SELECT session,batch_end_msg_id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+    assert {row['session']: row['batch_end_msg_id'] for row in batches} == {busy: 100, pending: 101}
 
 
 @pytest.mark.asyncio
@@ -333,6 +438,72 @@ async def test_empty_completion_refills_four_slots_without_repolling_the_same_fi
     assert await proxy_monitor.run_tick(group, receipt_wake=True) is True
     count, = _execute('SELECT COUNT(*) AS count FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
     assert count['count'] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('slow_batch', [False, True])
+async def test_recent_empty_batches_keep_each_proof_until_the_scheduled_sweep(
+        scheduled, monkeypatch, tmp_path, slow_batch):
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path, wait=True)
+    sessions = [_locator(i) for i in range(101 if slow_batch else 51)]
+    for offset in range(0, len(sessions), 50):
+        _start(group, {name: _baseline() for name in sessions[offset:offset + 50]})
+    await proxy_monitor.run_tick(group)
+    for letter in 'ab':
+        call = await _claim_parallel_monitor(auth)
+        entries = [{'index': i, 'status': 'ok', 'next_cursor': f'wb1.{letter}'}
+                   for i, _ in enumerate(call['arguments']['monitor_batch']['targets'])]
+        await _result(auth, call, success=True, effect='none', data={
+            'self_user_id': group[2], 'source_generation': _baseline()['generation'],
+            'monitor_batch': {'version': 1, 'change_token': letter * 64, 'targets': entries}})
+    pending = await _claim_parallel_monitor(auth) if slow_batch else None
+    schedule = Mock(return_value=True)
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True, defer_idle=schedule)
+    schedule.assert_called_once()
+    assert 0 < schedule.call_args.args[0] <= 2
+    rows = proxy_monitor._load_work_items(group)
+    if pending:
+        slow = pending['arguments']['monitor_batch']['targets'][0]['session']
+        slow_row, = [row for row in rows if row['session'] == slow]
+        assert str(slow_row['monitor_invocation_id']) == pending['invocation_id']
+        rows = [row for row in rows if row['session'] != slow]
+        assert len(rows) == 100
+    assert all(not row['monitor_invocation_id'] and row['processed_position'] == 100
+               and row['monitor_scan']['change_token'] == row['wb1_cursor'][-1] * 64 for row in rows)
+    _execute("UPDATE bs_wecom_proxy_task_sessions SET last_checked_at=last_checked_at-interval '2 seconds' "
+             "WHERE tenant_id=%s AND session=%s", (group[0], rows[0]['session']))
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True, defer_idle=schedule)
+    schedule.assert_called_once()  # Later receipts cannot extend the oldest group's deadline.
+    calls = [await _claim_parallel_monitor(auth) for _ in range(2)]
+    assert {target['session']: target['cursor'] for call in calls
+            for target in call['arguments']['monitor_batch']['targets']} == {
+                row['session']: row['wb1_cursor'] for row in rows}
+    if pending:
+        assert slow_row == next(row for row in proxy_monitor._load_work_items(group) if row['session'] == slow)
+
+
+def test_only_a_large_fresh_idle_group_can_defer_monitoring(monkeypatch):
+    monkeypatch.setattr(proxy_batch_read, '_wake_idle', lambda rows: rows)
+    now = datetime.now()
+    idle = [{'last_checked_at': now - timedelta(seconds=1.5),
+             'monitor_scan': {'change_token': 'a' * 64}} for _ in range(51)]
+    schedule = Mock(return_value=True)
+
+    def next_reads(items, changed=False):
+        return proxy_batch_read.next_reads(items, now, changed=changed, waiting=False, defer_idle=schedule)
+
+    ready = [{'monitor_scan': None}, {'monitor_scan': {'batch_deferred': True}}]
+    assert next_reads(idle + ready) == (ready, 0)
+    assert next_reads(idle, changed=True) == (idle, 0)
+    assert next_reads(idle[:50])[1] > 0
+    schedule.assert_not_called()
+    assert next_reads(idle) == ([], 0)
+    schedule.assert_called_once_with(.5)
+    schedule.return_value = False
+    assert next_reads(idle)[1] > 0
+    schedule.side_effect = RuntimeError('scheduler unavailable')
+    assert next_reads(idle)[1] > 0
 
 
 def test_idle_hour_500_sessions_uses_at_least_90_percent_fewer_snapshot_requests(monkeypatch):

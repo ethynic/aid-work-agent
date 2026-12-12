@@ -23,6 +23,7 @@ from .test_scheduled_delivery import _claim_device, _execute, _result, _started,
 HOT = (1, 2, 51, 52, 101, 152, 201, 252)
 WAVES = (0, 1.5, 3, 4.5)
 INBOUND_ONLY = os.getenv('WECOM_BENCH_INBOUND_ONLY') == '1'
+READ_MS = int(os.getenv('WECOM_BENCH_READ_MS', '0'))
 
 
 def _traffic(numbers):
@@ -78,6 +79,8 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     last = dict.fromkeys(numbers, 100)
     outbox, emitted, read_back = defaultdict(list), set(), set()
     surveyed, reads = set(), []
+    scheduled_reads = deque()
+    empty = deferred = 0
     wake = asyncio.Event()
     settled = asyncio.Event()
     waiting = None
@@ -96,7 +99,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
         return f'{len(emitted) * 10 + sum(t <= at for t in WAVES):064x}'
 
     async def serve_read(call):
-        nonlocal waiting
+        nonlocal waiting, empty
         await _started(auth, call)
         request = call['arguments']['monitor_batch']
         if 'wait_for_change_ms' in request:
@@ -125,15 +128,34 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                 entry.update(next_cursor=cursors[session], messages=messages)
             rows.append(entry)
         reads.append(len(rows))
-        await _result(auth, call, success=True, effect='none', data={'self_user_id': group[2],
-            'source_generation': 'gen-1', 'monitor_batch': {'version': 1, 'change_token': token(at), 'targets': rows}})
-        wake.set()
+        empty += sum(not row.get('messages') for row in rows)
+        # Freeze each page and its file token now, even if more messages arrive in flight.
+        data = {'self_user_id': group[2], 'source_generation': 'gen-1',
+                'monitor_batch': {'version': 1, 'change_token': token(at), 'targets': rows}}
+        if READ_MS:
+            scheduled_reads.append((at + READ_MS / 1000, call, data))
+        else:
+            await _result(auth, call, success=True, effect='none', data=data)
+            wake.set()
 
     async def monitor():
         nonlocal waiting
         next_poll = 0
+
+        def defer_idle(delay):
+            nonlocal next_poll, deferred
+            if settled.is_set():
+                return False
+            next_poll = min(next_poll, now() + delay)
+            deferred += 1
+            return True
+
         while True:
             assert now() < 180, (len(emitted), len(read_back))
+            while scheduled_reads and scheduled_reads[0][0] <= now():
+                _, call, data = scheduled_reads.popleft()
+                await _result(auth, call, success=True, effect='none', data=data)
+                wake.set()
             if waiting and waiting['arguments']['monitor_batch']['change_token'] != token(now()):
                 await _result(auth, waiting, success=True, effect='none', data={'self_user_id': group[2],
                     'monitor_batch': {'version': 1, 'targets': [], 'change_status': 'changed'}})
@@ -141,16 +163,17 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
                 wake.set()
             # Once all writes have settled, flush any outstanding reads and sample
             # the final cursors outside the measured delivery interval.
-            if settled.is_set() and not wake.is_set() and read_back == emitted:
-                break
-            if not settled.is_set() and not wake.is_set() and now() < next_poll:
-                await asyncio.sleep(.01)
-                continue
+            if not wake.is_set():
+                if settled.is_set() and not scheduled_reads and read_back == emitted:
+                    break
+                if (settled.is_set() and scheduled_reads) or (not settled.is_set() and now() < next_poll):
+                    await asyncio.sleep(.01)
+                    continue
             regular = now() >= next_poll or settled.is_set()
             if regular:
                 next_poll = now() + 10
             wake.clear()
-            await proxy_monitor.run_tick(group, receipt_wake=not regular)
+            await proxy_monitor.run_tick(group, receipt_wake=not regular, defer_idle=None if regular else defer_idle)
             while True:
                 call = await runtime.runtime_claim(wait=0, parallel_only=True, device=auth, body=runtime.ClaimRequest(
                     plugin_manifest_digests=auth['capabilities_json']['plugin_manifest_digests']))
@@ -249,6 +272,7 @@ async def test_sustained_inbound(prepared, monkeypatch, combine, scope):
     overlap = sum(observed[i] < WAVES[1] < confirmed[i] for i in hot)
     assert overlap, 'second wave must arrive before the first hot replies have settled'
     print('P40', scope, 'combined' if combine else 'separate', 'reads', len(reads), 'targets', sum(reads),
+          'read_ms', READ_MS, 'empty', empty, 'deferred', deferred,
           'overlap', overlap, 'batches', len(batches), 'writes', len(writes), 'read_back', len(read_back),
           'settled', round(finish, 3), 'drain', round(finish - WAVES[-1], 3),
           'pending_at_stop', sum(at > WAVES[-1] for at in confirmed.values()),

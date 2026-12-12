@@ -6,6 +6,8 @@ import json
 import re
 from uuid import uuid4
 
+from loguru import logger
+
 from src.config.settings import settings
 from src.db.database import get_db_connection
 
@@ -16,6 +18,7 @@ BATCH_MAX_TARGETS = 50
 BATCH_MAX_ARGUMENT_BYTES = 64 * 1024
 WAIT_MAX_MS = 55000
 IDLE_RECHECK_SECONDS = 120
+IDLE_MERGE_SECONDS = 2
 
 
 def supports_batch(operation):
@@ -140,7 +143,7 @@ def _wake_idle(items):
     return [{**item, 'monitor_scan': changed[item['target_id']]} for item in items if item['target_id'] in changed]
 
 
-def next_reads(candidates, now, *, changed, waiting):
+def next_reads(candidates, now, *, changed, waiting, defer_idle=None):
     """Keep the oldest empty proof as the group's bounded wait anchor."""
     idle, ready = [], []
     for item in candidates:
@@ -157,6 +160,14 @@ def next_reads(candidates, now, *, changed, waiting):
         return ready + _wake_idle(idle), 0
     if ready or waiting:
         return ready, 0
+    # Keep the original per-chat proofs until the scheduled check. New receipts
+    # can run sooner, but cannot push the oldest proof's deadline forward.
+    if defer_idle and len(idle) > BATCH_MAX_TARGETS and 0 <= age < IDLE_MERGE_SECONDS:
+        try:
+            if defer_idle(IDLE_MERGE_SECONDS - age):
+                return [], 0
+        except Exception as error:
+            logger.warning(f'后端日志：企微空闲监控无法提前调度，继续本轮读取 error={type(error).__name__}')
     # Finish the backlog first. Different captures during a scan must not
     # repeatedly preempt later pages when the database is busy.
     if len({item['monitor_scan']['change_token'] for item in idle}) > 1:
@@ -164,7 +175,7 @@ def next_reads(candidates, now, *, changed, waiting):
     return [oldest], min(WAIT_MAX_MS, remaining_ms)
 
 
-def _lock_candidates(cursor, items):
+def _lock_candidates(cursor, items, *, invocation_id=None):
     from .proxy_tasks import TASK_SUBMISSION_ALLOWED_SQL
 
     first = items[0]
@@ -174,11 +185,13 @@ def _lock_candidates(cursor, items):
         (first['tenant_id'], first['user_id'], first['device_id'], first['wecom_account_id'],
          sorted({item['task_id'] for item in items})))
     revisions = {row['id']: row['revision'] for row in cursor.fetchall()}
+    empty_only = "AND s.pending_inbound='[]'::jsonb AND s.halted_reason IS NULL" if invocation_id else ''
     cursor.execute(f"""SELECT s.id,s.task_id,s.session,s.wb1_cursor,s.source_generation,s.last_checked_at,s.monitor_scan
         FROM bs_wecom_proxy_task_sessions s
         WHERE s.tenant_id=%s AND s.task_id=ANY(%s) AND s.id=ANY(%s) AND s.status='active'
-          AND s.monitor_invocation_id IS NULL AND {TASK_SUBMISSION_ALLOWED_SQL}
-        ORDER BY s.task_id,s.id FOR UPDATE""", (first['tenant_id'], list(revisions), [i['target_id'] for i in items]))
+          AND s.monitor_invocation_id IS NOT DISTINCT FROM %s {empty_only} AND {TASK_SUBMISSION_ALLOWED_SQL}
+        ORDER BY s.task_id,s.id FOR UPDATE""",
+        (first['tenant_id'], list(revisions), [i['target_id'] for i in items], invocation_id))
     rows = {row['id']: row for row in cursor.fetchall()}
     busy, single = _routes(cursor, items)
     skipped = busy | single
@@ -187,6 +200,51 @@ def _lock_candidates(cursor, items):
             and revisions[row['task_id']] == item['task_revision']
             and all(row[key] == item[key] for key in (
                 'task_id', 'session', 'wb1_cursor', 'source_generation', 'last_checked_at', 'monitor_scan'))]
+
+
+def settle_empty_batch(items, invocation):
+    """Commit ordinary empty pages together. All other subscribers keep their individual path."""
+    from psycopg2.extras import Json
+
+    # Only a prefilter: leave message pages to the individual reader without
+    # parsing them twice. read_batch still verifies every accepted position.
+    result = (invocation.get('result_json') or {}).get('data')
+    if not isinstance(result, dict):
+        return {}
+    entries = result_entries(invocation['arguments_json'], result) or {}
+    empty, pages = [], {}
+    for item in items:
+        scan = item['monitor_scan'] or {}
+        index = scan.get('batch_index')
+        if (item['status'] != 'active' or item['halted_reason'] or not item['wb1_cursor']
+                or not item['source_generation'] or type(index) is not int
+                or scan != {'purpose': 'inbound', 'batch_index': index}
+                or index not in entries or entries[index].get('messages')):
+            continue
+        data, error, _ = read_batch(item, invocation)
+        if data and not error and data.get('sessions') and not data['has_more'] and not data['sessions'][0]['messages']:
+            empty.append(item)
+            pages[item['target_id']] = data
+    if len(empty) < 2:
+        return {}
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        admitted = _lock_candidates(cursor, empty, invocation_id=invocation['id'])
+        if not admitted:
+            return {}
+        ids = [item['target_id'] for item in admitted]
+        token = pages[ids[0]]['change_token']
+        scan = Json({'purpose': 'inbound', 'change_token': token}) if token else None
+        cursor.execute("""UPDATE bs_wecom_proxy_task_sessions AS s
+            SET monitor_invocation_id=NULL, monitor_scan=%s, wb1_cursor=bound.next_cursor,
+                updated_at=CURRENT_TIMESTAMP, last_checked_at=CURRENT_TIMESTAMP,
+                idle_read_count=idle_read_count+1
+            FROM unnest(%s::bigint[], %s::text[]) AS bound(id,next_cursor)
+            WHERE s.tenant_id=%s AND s.id=bound.id""",
+            (scan, ids, [pages[i]['cursor'] for i in ids], empty[0]['tenant_id']))
+        conn.commit()
+    return {i: pages[i]['priority_matches'] for i in ids}
 
 
 def start_batch(items, *, wait_ms=0, priority_candidates=None):

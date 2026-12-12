@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -69,7 +70,9 @@ def test_terminal_hint_rearms_group_once_after_busy_tick(monkeypatch, kind, modu
     busy, release, followed = Event(), Event(), Event()
     calls = []
 
-    async def tick(key, **kwargs):
+    async def tick(key, *, defer_idle=None, **kwargs):
+        if kind == 'monitor' and kwargs.get('receipt_wake'):
+            assert callable(defer_idle)
         calls.append((key, kwargs))
         if len(calls) == 1:
             busy.set()
@@ -103,6 +106,50 @@ def test_terminal_hint_rearms_group_once_after_busy_tick(monkeypatch, kind, modu
         manager.shutdown()
 
 
+@pytest.mark.parametrize('case', ['idle', 'earlier', 'receipt', 'timer_error'])
+def test_empty_monitor_delay_only_advances_the_released_job(monkeypatch, case):
+    manager = ScheduledTaskManager()
+    scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
+    group = ('tenant', 'device', 'account')
+    manager._scheduler = scheduler
+    monkeypatch.setattr(manager, '_load_wecom_proxy_groups', lambda: [group])
+    scheduler.start(paused=True)
+    try:
+        manager._refresh_wecom_proxy_group_jobs()
+        job = scheduler.get_job('job_system_wecom_proxy_monitor:' + ':'.join(group))
+        manager._wake_wecom_proxy_batch_monitor(group)
+        now = datetime.now(scheduler.timezone)
+        original = now + timedelta(seconds=.25 if case == 'earlier' else 10)
+        job.modify(next_run_time=original)
+
+        async def tick(key, *, receipt_wake, defer_idle):
+            assert key == group and receipt_wake and defer_idle(2)
+            if case == 'receipt':
+                manager._wake_wecom_proxy_batch_monitor(group)
+
+        monkeypatch.setattr(proxy_monitor, 'run_tick', tick)
+        result = manager._run_wecom_proxy_monitor(group)
+        assert job.next_run_time == original  # Job slot can still be occupied.
+        if case == 'timer_error':
+            modify = type(job).modify
+
+            def fail_delayed(self, *, next_run_time):
+                if next_run_time > datetime.now(scheduler.timezone):
+                    raise RuntimeError('timer unavailable')
+                return modify(self, next_run_time=next_run_time)
+
+            monkeypatch.setattr(type(job), 'modify', fail_delayed)
+        manager._after_wecom_proxy_job(SimpleNamespace(job_id=job.id, retval=result))
+        if case in ('receipt', 'timer_error'):
+            assert job.next_run_time <= datetime.now(scheduler.timezone)
+        elif case == 'earlier':
+            assert job.next_run_time == original
+        else:
+            assert now + timedelta(seconds=2) <= job.next_run_time < now + timedelta(seconds=3)
+    finally:
+        scheduler.shutdown()
+
+
 def test_p27_receipt_built_batch_rearms_busy_dispatch(monkeypatch):
     manager = ScheduledTaskManager()
     scheduler = BackgroundScheduler(timezone='Asia/Shanghai')
@@ -122,7 +169,7 @@ def test_p27_receipt_built_batch_rearms_busy_dispatch(monkeypatch):
         else:
             followed.set()
 
-    async def monitor(key, *, receipt_wake=False):
+    async def monitor(key, *, receipt_wake=False, defer_idle=None):
         assert key == group and receipt_wake
         return True
 

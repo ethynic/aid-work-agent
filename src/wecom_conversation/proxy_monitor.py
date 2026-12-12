@@ -129,7 +129,7 @@ def _error_parts(error):
 
 # ==================== tick：加载 → 停止收敛 → 等待批重排 → 分组读 ====================
 
-async def run_tick(group_key=None, *, receipt_wake=False) -> bool:
+async def run_tick(group_key=None, *, receipt_wake=False, defer_idle=None) -> bool:
     """单设备监控轮：停止收敛、waiting 重排和监控读取。
 
     返回本轮是否提交了新批次。单组/单步异常只记日志不中断整轮，下轮从持久事实继续。
@@ -154,7 +154,7 @@ async def run_tick(group_key=None, *, receipt_wake=False) -> bool:
     batch_created = False
     for group in _group_items(items).values():
         try:
-            if await _run_group(group, receipt_wake=receipt_wake):
+            if await _run_group(group, receipt_wake=receipt_wake, defer_idle=defer_idle):
                 batch_created = True
         except Exception as e:  # noqa: BLE001 单组失败不中断其他组
             logger.opt(exception=True).error(f'后端日志：企微代理监控组处理异常: {e}')
@@ -281,7 +281,7 @@ def _group_runner_busy(tenant_id, device_id, account):
                 or group_has_turn_in_tx(cursor, (tenant_id, device_id, account), include_queued=True))
 
 
-async def _run_group(items, *, receipt_wake=False) -> bool:
+async def _run_group(items, *, receipt_wake=False, defer_idle=None) -> bool:
     """Validate the bound device and choose its declared monitoring path."""
     paused_tasks = {item['task_id'] for item in items if item['status'] == proxy_tasks.TARGET_HALTED
                     and item['halted_reason'] in proxy_tasks.PERMISSION_REJECT_REASONS}
@@ -333,7 +333,8 @@ async def _run_group(items, *, receipt_wake=False) -> bool:
             _read_round_offsets[key] = (offset + 1) % len(items)
         batch = proxy_batch_read.batch_enabled(pause_key, operation)
         return await _run_targets(items[offset:] + items[:offset], device, parallel=True, batch=batch,
-                                  wait_enabled=batch and proxy_batch_read.supports_wait(operation), receipt_wake=receipt_wake)
+                                  wait_enabled=batch and proxy_batch_read.supports_wait(operation),
+                                  receipt_wake=receipt_wake, defer_idle=defer_idle)
     # 派发器确实抢锁失败过才让位；平时等待中的其他会话仍可继续读。
     if dispatch_turn_requested(key):
         if await asyncio.to_thread(_group_has_pending, *key):
@@ -383,7 +384,8 @@ async def _run_group_locked(items, device) -> bool:
     return await _run_targets(items, device, parallel=False)
 
 
-async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=False, receipt_wake=False) -> bool:
+async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=False, receipt_wake=False,
+                       defer_idle=None) -> bool:
     active_sessions = {item['session'] for item in items if item['status'] == proxy_tasks.TARGET_ACTIVE}
     first = items[0]
     key = (first['tenant_id'], first['user_id'], str(first['device_id']), first['wecom_account_id'])
@@ -395,6 +397,7 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
     handled = set()
     candidates = []
     batch_invocations = {}
+    empty_receipts = {}
     unoccupied = None
     change_detected = False
     priority_order = {}
@@ -436,11 +439,19 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                 if in_flight and type(scan.get('batch_index')) is int:
                     if in_flight not in batch_invocations:
                         from src.local_tools import repository
-                        batch_invocations[in_flight] = await asyncio.to_thread(repository.get_invocation, in_flight, item['tenant_id'])
+                        receipt = await asyncio.to_thread(repository.get_invocation, in_flight, item['tenant_id'])
+                        batch_invocations[in_flight] = receipt
+                        if batch and group_retry_at is None and receipt and receipt['state'] == 'succeeded':
+                            subscribers = [row for row in items if row['monitor_invocation_id'] == in_flight]
+                            if len(subscribers) > 1:
+                                try:
+                                    empty_receipts.update(await asyncio.to_thread(
+                                        proxy_batch_read.settle_empty_batch, subscribers, receipt))
+                                except Exception as error:
+                                    logger.warning(f'后端日志：企微监控空回执将逐项处理 error={type(error).__name__}')
                     invocation = batch_invocations[in_flight]
                     if batch and group_retry_at is None and proxy_batch_read.waiting_for_batch(item, invocation):
-                        # Only a no-op wait may use the group occupancy check. Receipts and
-                        # changed routes still resolve the current purpose per target.
+                        # Occupied and changed routes still resolve the current purpose per target.
                         if unoccupied is None:
                             pending = [row for row in items if row['monitor_invocation_id']
                                        and row['status'] == proxy_tasks.TARGET_ACTIVE]
@@ -448,7 +459,10 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                             unoccupied = {row['target_id'] for row in ordinary}
                         if item['target_id'] in unoccupied:
                             continue
-                    outcome = await _process_target(item, device, parallel=parallel, batch_invocation=invocation)
+                    if item['target_id'] in empty_receipts:
+                        outcome = _ReadOutcome(healthy=True, priority_matches=empty_receipts[item['target_id']])
+                    else:
+                        outcome = await _process_target(item, device, parallel=parallel, batch_invocation=invocation)
                 else:
                     outcome = await _process_target(item, device, parallel=parallel)
             else:
@@ -506,7 +520,7 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                           and 'wait_for_change_ms' in (row['arguments_json'].get('monitor_batch') or {})
                           for row in batch_invocations.values())
             candidates, wait_ms = await asyncio.to_thread(proxy_batch_read.next_reads, candidates,
-                datetime.now(timezone.utc), changed=change_detected, waiting=waiting)
+                datetime.now(timezone.utc), changed=change_detected, waiting=waiting, defer_idle=defer_idle)
         if priority_order:
             candidates.sort(key=lambda item: priority_order.get(proxy_batch_read.priority_key(item), len(priority_order)))
         # Let any first-wave receipt order the next free slot. No extra read
