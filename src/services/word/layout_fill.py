@@ -143,6 +143,12 @@ class _UnexpectedSourceText(ValueError):
         self.actual = region.text
 
 
+class _CoordinateError(ValueError):
+    def __init__(self, code, coord):
+        self.code = code
+        self.coord = coord
+
+
 class _DocumentEdits:
     def __init__(self, doc):
         self.doc = doc
@@ -151,8 +157,10 @@ class _DocumentEdits:
         self.match_ranges = []
         self.source_regions = {}
         self.source_cells = {}
+        self.source_coords = {}
         for region in layout_regions(doc):
             address = region.locator
+            self.source_coords[region.coord] = region
             self.source_regions.setdefault(address["where"], []).append(region)
             if address["where"] == "cell":
                 self.source_cells[address["table"], address["row"], address["col"]] = region
@@ -233,6 +241,23 @@ class _DocumentEdits:
 
     def locate(self, locator, value):
         kind = locator.get("kind", "literal")
+        if "coord" in locator:
+            coord = locator["coord"]
+            region = self.source_coords.get(coord) if isinstance(coord, str) else None
+            if region is None:
+                raise _CoordinateError("unknown_coordinate", coord)
+            if not _in_scope(region.locator, locator) or (
+                kind in {"cell", "paragraph"} and kind != region.locator["kind"]
+            ):
+                raise _CoordinateError("coordinate_conflict", coord)
+            if kind == "cell":
+                yield from self.cell(region, locator, value)
+            elif kind == "paragraph":
+                self.check_source(region, locator)
+                yield self.whole(region, value)
+            else:
+                yield from self.search_regions((region,), locator, value)
+            return
         if kind == "cell":
             key = tuple(_index(locator[part]) for part in ("table", "row", "col"))
             region = self.source_cells.get(key)
@@ -253,20 +278,22 @@ class _DocumentEdits:
                     self.check_source(region, locator)
                     yield self.whole(region, value)
             return
-        if kind not in {"literal", "regex", "after_label"}:
-            raise ValueError(f"不支持的定位类型 {kind}")
         where = locator.get("where")
         scopes = [self.source_regions.get(where, [])] if where else self.source_regions.values()
+        regions = (region for scope in scopes for region in scope if _in_scope(region.locator, locator))
+        yield from self.search_regions(regions, locator, value)
+
+    def search_regions(self, regions, locator, value):
+        kind = locator.get("kind", "literal")
+        if kind not in {"literal", "regex", "after_label"}:
+            raise ValueError(f"不支持的定位类型 {kind}")
         seen, contains = set(), locator.get("contains")
-        for regions in scopes:
-            for region in regions:
-                if not _in_scope(region.locator, locator):
+        for region in regions:
+            for paragraph in region.paragraphs:
+                if paragraph._p in seen or (contains and contains not in paragraph.text):
                     continue
-                for paragraph in region.paragraphs:
-                    if paragraph._p in seen or (contains and contains not in paragraph.text):
-                        continue
-                    seen.add(paragraph._p)
-                    yield from self.match(paragraph, region.coord, locator, value)
+                seen.add(paragraph._p)
+                yield from self.match(paragraph, region.coord, locator, value)
 
     def schedule(self, match):
         if match.append_to is not None:
@@ -313,12 +340,16 @@ def _schedule_locator(edits, report, field, index, locator, find_matches):
         candidates = list(find_matches())
     except IndexError:
         candidates = []
+    except _CoordinateError as error:
+        locations = [error.coord] if isinstance(error.coord, str) else []
+        report["errors"].append({"code": error.code, **details, "locations": locations})
+        return None
     except _UnexpectedSourceText as error:
         report["errors"].append({
             "code": "unexpected_source_text", **details, "locations": [error.coord],
             "expected_text": locator["expected_text"], "actual_text": error.actual,
         })
-        return False
+        return None
 
     guarded_count = "expected_count" in locator
     if guarded_count:
@@ -329,7 +360,7 @@ def _schedule_locator(edits, report, field, index, locator, find_matches):
                 "expected_count": expected, "actual_count": len(candidates),
                 "locations": [candidate.coord for candidate in candidates],
             })
-            return False
+            return None
 
     scope = locator.get("scope", "all")
     if not guarded_count and locator.get("kind") in {"cell", "paragraph"}:
@@ -338,17 +369,17 @@ def _schedule_locator(edits, report, field, index, locator, find_matches):
     chosen = candidates[:limit]
     if not chosen and not (guarded_count and expected == 0):
         _unmatched(report, field, index, locator)
-        return False
+        return None
     for match in chosen:
         try:
             edits.schedule(match)
         except OverlappingEdits:
             report["errors"].append({"code": "overlapping_edits", **details, "locations": [match.coord]})
-            return False
+            return None
     report["matches"].append({
         **details, "actual_count": len(candidates), "locations": [candidate.coord for candidate in chosen],
     })
-    return True
+    return len(chosen)
 
 
 def _fields(edits, plan, report):
@@ -363,14 +394,17 @@ def _fields(edits, plan, report):
         if not locators:
             _unmatched(report, key, None, None)
             continue
-        complete = True
+        complete, matched = True, False
         for index, locator in enumerate(locators):
             replacement = _value(locator.get("value", value))
-            if not _schedule_locator(
+            count = _schedule_locator(
                 edits, report, key, index, locator, lambda: edits.locate(locator, replacement)
-            ):
+            )
+            if count is None:
                 complete = False
-        if complete:
+            elif count:
+                matched = True
+        if complete and matched:
             report["fields_filled"] += 1
 
 
@@ -536,7 +570,7 @@ def _verify_and_publish(doc, edits, output, plan, report):
         temporary.unlink(missing_ok=True)
 
 
-def fill_layout(template_path, output_path, plan):
+def fill_layout(template_path, output_path, plan, *, require_writes=False):
     """Fill an authorized sample using resolved values and a JSON-compatible plan."""
     report = {
         "ok": False, "output": None, "fields_total": 0, "fields_filled": 0,
@@ -569,6 +603,10 @@ def fill_layout(template_path, output_path, plan):
         for key in ("missing_required", "unmatched_locators"):
             if report[key]:
                 report["errors"].append({"code": key})
+        if require_writes and not report["errors"] and not (
+            report["tables"] or any(match["locations"] for match in report["matches"])
+        ):
+            report["errors"].append({"code": "no_effective_writes"})
         if not report["errors"]:
             _verify_and_publish(doc, edits, output, plan, report)
     except (BadZipFile, PackageNotFoundError, etree.XMLSyntaxError, OSError) as error:

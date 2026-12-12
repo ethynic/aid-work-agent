@@ -457,6 +457,81 @@ async def test_layout_preflight_exposes_safe_counts_coordinates_and_rejects_wron
 
 
 @pytest.mark.asyncio
+async def test_layout_tool_reports_malformed_coordinate_without_echoing_it(tmp_path):
+    template = tmp_path / "sample.docx"
+    _save_document(template, ["Sample"])
+
+    result = await WordProcessTool().execute(layout_action="fill", template_file=str(template), layout_plan={
+        "fields": [{"key": "target", "value": "New", "locators": [
+            {"text": "Sample", "coord": {"part": "/word/document.xml", "private": "PRIVATE"}},
+        ]}],
+    })
+
+    assert result["success"] is False and "file_path" not in result
+    assert result["diagnostics"] == [{"code": "unknown_coordinate", "field": "target", "index": 0, "locations": []}]
+    assert "PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan", [
+    {"fields": [{"key": "optional", "value": ""}]},
+    {"fields": [{"key": "check", "value": "Verified", "locators": [
+        {"kind": "literal", "coord": "P000", "text": "Absent", "expected_count": 0},
+    ]}]},
+])
+async def test_layout_tool_rejects_plans_without_writes_and_can_retry(tmp_path, plan, monkeypatch):
+    from src.core.storage import get_conversation_dir
+
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    template = tmp_path / "sample.docx"
+    _save_document(template, ["Sample false, Sample zero"])
+    original = template.read_bytes()
+    tool = WordProcessTool()
+    inspected = await tool.execute(template_file=str(template))
+    conversation_dir = get_conversation_dir(tool._file_context().tenant_id)
+    before = set(conversation_dir.glob("*.docx"))
+
+    rejected = await tool.execute(layout_action="fill", template_file=str(template), layout_plan={
+        "template_sha256": inspected["template_sha256"], **plan,
+    })
+
+    assert rejected["success"] is False and "file_path" not in rejected
+    assert rejected["error_codes"] == ["no_effective_writes"] and rejected["fields_filled"] == 0
+    assert set(conversation_dir.glob("*.docx")) == before
+
+    correction = await tool.execute(layout_action="fill", template_file=str(template), layout_plan={
+        "template_sha256": inspected["template_sha256"],
+        "fields": [{"key": "optional", "value": None},
+                   {"key": "flag", "value": False, "locators": [{"coord": "P000", "text": "Sample false"}]},
+                   {"key": "zero", "value": 0, "locators": [{"coord": "P000", "text": "Sample zero"}]}],
+    })
+    assert correction["success"] and correction["fields_filled"] == 2, correction
+    assert Document(correction["file_path"]).paragraphs[0].text == "False, 0"
+    assert template.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_layout_tool_can_remove_sample_rows_without_text_writes(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    template = tmp_path / "sample.docx"
+    doc = Document()
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "Header"
+    table.cell(1, 0).text = "Sample row"
+    doc.save(template)
+    original = template.read_bytes()
+
+    result = await WordProcessTool().execute(layout_action="fill", template_file=str(template), layout_plan={
+        "tables": [{"table_index": 0, "sample_rows": [1], "rows": []}],
+    })
+
+    assert result["success"] and result["fields_filled"] == 0, result
+    assert result["tables"] == [{"table": 0, "rows_before": 2, "rows_after": 1, "items": 0}]
+    assert [row.cells[0].text for row in Document(result["file_path"]).tables[0].rows] == ["Header"]
+    assert template.read_bytes() == original
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("read_request", [
     "请仅读取上传的 Word 文档，看看怎样将这份 Word 文档作为模板。",
     "我只是想读取附件，了解如何把这份 Word 文档作为模板。",

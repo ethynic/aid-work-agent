@@ -194,7 +194,7 @@ def _format_text(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"━━━ 修改（{len(modified)}处）━━━")
         for c in modified:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段：")
+                lines.append(f"\n第{c['index'] + 1}段：")
                 lines.append(f"  -「{c['old_text'][:100]}」")
                 lines.append(f"  +「{c['new_text'][:100]}」")
             elif c["location"] == "table_cell":
@@ -206,7 +206,7 @@ def _format_text(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n━━━ 新增（{len(added)}处）━━━")
         for c in added:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段（新增）：")
+                lines.append(f"\n第{c['index'] + 1}段（新增）：")
                 lines.append(f"  +「{c['new_text'][:100]}」")
             elif c["location"] == "table":
                 lines.append(f"\n表{c['index'] + 1} {c['new_text']}")
@@ -215,7 +215,7 @@ def _format_text(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n━━━ 删除（{len(deleted)}处）━━━")
         for c in deleted:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段（删除）：")
+                lines.append(f"\n第{c['index'] + 1}段（删除）：")
                 lines.append(f"  -「{c['old_text'][:100]}」")
             elif c["location"] == "table":
                 lines.append(f"\n表{c['index'] + 1} {c['old_text']}")
@@ -239,7 +239,7 @@ def _format_markdown(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"## 修改（{len(modified)}处）")
         for c in modified:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ❌ {c['old_text'][:100]}")
                 lines.append(f"- ✅ {c['new_text'][:100]}")
             elif c["location"] == "table_cell":
@@ -251,7 +251,7 @@ def _format_markdown(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n## 新增（{len(added)}处）")
         for c in added:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ✅ {c['new_text'][:100]}")
             elif c["location"] == "table":
                 lines.append(f"\n- ✅ 表{c['index'] + 1} {c['new_text']}")
@@ -260,7 +260,7 @@ def _format_markdown(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n## 删除（{len(deleted)}处）")
         for c in deleted:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ❌ {c['old_text'][:100]}")
             elif c["location"] == "table":
                 lines.append(f"\n- ❌ 表{c['index'] + 1} {c['old_text']}")

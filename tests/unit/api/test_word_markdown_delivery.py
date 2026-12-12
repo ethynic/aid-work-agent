@@ -271,6 +271,132 @@ def test_rest_reports_partial_operation_failure_without_publishing(
     assert list(editable_word.parent.iterdir()) == [editable_word]
 
 
+@pytest.mark.parametrize(("endpoint", "field"), [("modify", "operations"), ("format", "format_operations")])
+def test_rest_rejects_empty_edit_batch_without_publishing(rest_client, editable_word, registered, endpoint, field):
+    original = editable_word.read_bytes()
+    response = rest_client.post(
+        f"/api/word/{endpoint}", json={"file_path": editable_word.stem, field: []}, headers=HEADERS,
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] is False
+    assert result["operations_applied"] == 0 and result["results"] == []
+    assert result["debug"]
+    assert not {"file_path", "file_id", "download_url"} & result.keys()
+    assert not registered
+    assert list(editable_word.parent.iterdir()) == [editable_word]
+    assert editable_word.read_bytes() == original
+
+
+@pytest.mark.parametrize(("operations", "diagnostic", "skipped"), [
+    ([{"type": "set_page_margins"}], "边距", False),
+    ([{"type": "set_font", "scope": "heading1", "bold": True}], "未找到", True),
+    ([
+        {"type": "set_font", "scope": "heading1", "bold": True},
+        {"type": "set_paragraph_format", "scope": "table", "alignment": "center"},
+    ], "未找到", True),
+])
+def test_rest_rejects_ineffective_format_batch_without_publishing(
+    rest_client, editable_word, registered, operations, diagnostic, skipped,
+):
+    original = editable_word.read_bytes()
+    response = rest_client.post("/api/word/format", json={
+        "file_path": editable_word.stem, "format_operations": operations,
+    }, headers=HEADERS)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] is False and result["operations_applied"] == 0
+    assert len(result["results"]) == len(operations)
+    for item in result["results"]:
+        assert item["success"] is False and item.get("skipped", False) is skipped
+        assert diagnostic in item["error"]
+    assert not {"file_path", "file_id", "download_url"} & result.keys()
+    assert not registered
+    assert list(editable_word.parent.iterdir()) == [editable_word]
+    assert editable_word.read_bytes() == original
+
+
+def test_rest_applies_matching_formats_and_skips_missing_headings_and_tables(rest_client, editable_word, registered):
+    original = editable_word.read_bytes()
+    response = rest_client.post("/api/word/format", json={
+        "file_path": editable_word.stem, "format_operations": [
+            {"type": "set_font", "scope": "heading1", "italic": True},
+            {"type": "set_font", "scope": "all", "bold": True},
+            {"type": "set_paragraph_format", "scope": "table", "alignment": "center"},
+        ],
+    }, headers=HEADERS)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] and result["operations_applied"] == 1
+    output, = registered
+    formatted = Document(output["path"])
+    assert [p.text for p in formatted.paragraphs] == ["Draft text", "{{customer}} {{customer}} {{pending}}"]
+    assert all(run.bold is True and run.italic is None for p in formatted.paragraphs for run in p.runs)
+    assert editable_word.read_bytes() == original
+
+
+def test_rest_rejects_unmatched_replacement_without_publishing_and_retries_original(
+    rest_client, editable_word, registered,
+):
+    original = editable_word.read_bytes()
+    request = {"file_path": editable_word.stem, "operations": [
+        {"type": "replace_text", "target": "Draft", "replacement": "Discarded"},
+        {"type": "replace_text", "target": "Absent", "replacement": "Unused"},
+    ]}
+    response = rest_client.post("/api/word/modify", json=request, headers=HEADERS)
+    assert response.status_code == 200
+    failed = response.json()
+    assert failed["success"] is False and failed["operations_applied"] == 1
+    assert failed["results"][1]["replacements"] == 0
+    assert "未找到" in failed["results"][1]["error"]
+    assert not {"file_path", "file_id", "download_url"} & failed.keys()
+    assert not registered
+    assert list(editable_word.parent.iterdir()) == [editable_word]
+
+    request["operations"] = [{"type": "replace_text", "target": "Draft", "replacement": "Published"}]
+    response = rest_client.post("/api/word/modify", json=request, headers=HEADERS)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] and result["operations_applied"] == 1
+    output, = registered
+    assert Path(result["file_path"]) == output["path"]
+    assert Document(output["path"]).paragraphs[0].text == "Published text"
+    assert editable_word.read_bytes() == original
+
+
+def test_rest_formats_markdown_links_without_removing_link_text_or_picture(rest_client, editable_word, registered):
+    from src.services.word.markdown import render_markdown
+
+    logo = editable_word.parent / "logo.png"
+    logo.write_bytes(PNG)
+    url = "https://example.org/guide"
+    doc = render_markdown(
+        f"[*官网*]({url})\n\n更多见[*指南*]({url}) ![标志](logo.png)", image_paths={"logo.png": logo},
+    )
+    doc.save(editable_word)
+    original = editable_word.read_bytes()
+
+    response = rest_client.post("/api/word/format", json={
+        "file_path": editable_word.stem, "format_operations": [{"type": "set_font", "bold": True}],
+    }, headers=HEADERS)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] and result["operations_applied"] == 1
+    output, = registered
+    formatted = Document(output["path"])
+    assert [p.text for p in formatted.paragraphs] == ["官网", "更多见指南 "]
+    for paragraph, label in zip(formatted.paragraphs, ("官网", "指南")):
+        link, = paragraph.hyperlinks
+        assert link.text == label and link.url == url
+        run, = link.runs
+        assert run.bold is True and run.italic is True
+        assert run.underline is True and str(run.font.color.rgb) == "0563C1"
+    drawing, = formatted.inline_shapes
+    relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+    assert formatted.part.related_parts[relationship].blob == PNG
+    assert editable_word.read_bytes() == original
+
+
 def test_rest_markdown_skips_paths_that_require_the_internal_tool_sandbox(
     rest_client, word_storage, registered, monkeypatch,
 ):

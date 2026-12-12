@@ -102,20 +102,21 @@ class PipelineContext:
         self.results: List[Dict] = []
 
 
-TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关的操作都通过本工具处理。
+TOOL_DESCRIPTION = """Word 文档处理工具。已启用 doc-layout-clone 技能处理版式复刻时，遵循该技能的业务流程。
 
-⚠️ 触发规则 — 遇到以下场景必须调用本工具：
+⚠️ 触发规则
+以下其余 Word 处理场景必须调用本工具。
 - 用户要求生成、导出、创建Word文档
 - 用户要求读取、分析、修改、格式化、对比Word文件
 - 用户上传了.docx文件并要求处理
-不要自己生成文件内容，一律交给本工具。工具会自动判断并执行合适的操作。
+由本工具创建所需的 .docx 文件。工具会自动判断并执行合适的操作。
 
 调用要点（参数说明见各字段）：
 - 生成新 Word 使用内建样式。用户指定 Word 文件作为模板或要求保持原版式并替换内容时，走样版复刻，包括占位符模板和有样例的文档。有多个附件时用 template_file 指定模板，其余附件用于补充资料。
 - output_name 不传时从 Markdown 标题推断文件名
 - 模板填充支持多占位符语法（{{变量}}、{变量}、【变量】、[变量]、%变量%）；variables 值可为字符串（普通替换）或数组（表格行循环填充，数组元素为对象、键为字段名）
 - 填充模板前可先用扫描查看模板里有哪些占位符（scan_placeholders，只读操作）
-- 样版复刻走两步：
+- 直接使用本工具复刻 DOCX 时，先 inspect，再 fill，最后用 cp 交付。
   1. word_process(layout_action="inspect", template_file=样版引用)，读取锚点、表结构与 template_sha256。
      回填时优先原样复用 placeholders 中的 locator。若返回 layout_content_file，使用 read 分页回读完整检查结果。
   2. word_process(layout_action="fill", template_file=同一样版引用, layout_plan={
@@ -124,6 +125,7 @@ TOOL_DESCRIPTION = """Word文档处理工具。所有与Word文档(.docx)相关�
      回填后核对 unfilled_placeholders、possible_unfilled_placeholders、sample_residue_locations 和
      suspected_sample_locations。有 diagnostic_content_file 时用 read 分页回读。需要更正时修订计划并重填，再交付。
      整段或整格替换时可直接使用 anchors[].locator，其中包含 expected_text。
+     可用 anchors[].coord 限定目标区域，其他位置参数须与该坐标一致。
      也可使用 cell（table/row/col）、paragraph（index）、after_label（label/stop）定位。
      动态表用 tables:[{table_index,sample_rows,footer_rows,rows:[[{col,value,sample}]],
      total_cells:[{footer_index,col,value,sample}]}]。行列坐标从 0 开始，sample 用于局部替换。
@@ -447,7 +449,7 @@ class WordProcessTool(BaseTool):
 
             name = WordFileHandler.safe_output_name(output_name or f"{source.stem}_filled")
             destination = get_conversation_dir(self._file_context().tenant_id) / f"{uuid4().hex}.docx"
-            report = fill_layout(source, destination, plan)
+            report = fill_layout(source, destination, plan, require_writes=True)
             layout = report["layout"]
             summary = {
                 "fields_filled": report["fields_filled"],
@@ -458,11 +460,15 @@ class WordProcessTool(BaseTool):
                 **self._layout_review_diagnostics(report),
             }
             if not report["ok"]:
+                error_codes = list(dict.fromkeys(error["code"] for error in report["errors"]))
+                message = "样版回填未通过校验，请核对字段和定位计划。"
+                if "no_effective_writes" in error_codes:
+                    message = "样版回填计划没有命中可写位置，也没有动态表格操作。请核对字段值和定位。"
                 return {
                     "success": False, "operation": "layout_fill",
-                    "error": "样版回填未通过校验，请核对字段和定位计划。",
+                    "error": message,
                     **summary,
-                    "error_codes": list(dict.fromkeys(error["code"] for error in report["errors"])),
+                    "error_codes": error_codes,
                     "missing_required": [self._layout_field_name(key) for key in report["missing_required"][:20]],
                     "unmatched_locators": [
                         {"field": self._layout_field_name(item["field"]), "index": item["index"]}
@@ -792,7 +798,7 @@ class WordProcessTool(BaseTool):
             elif location == "table":
                 pos = f"表{c.get('index', 0) + 1}"
             else:
-                pos = f"第{c.get('index', 0)}段"
+                pos = f"第{c.get('index', 0) + 1}段"
             lines.append(f"[{idx}] {c.get('type', '')} | {location} | {pos}")
             if c.get("old_text"):
                 lines.append(f"  - {c['old_text']}")

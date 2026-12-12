@@ -376,6 +376,96 @@ class TestExactPlanning:
         assert saved.sections[0].header.paragraphs[0].text == "New header"
         assert source.read_bytes() == source_bytes
 
+    def test_coord_limits_search_to_the_requested_region_and_supports_merged_cell_aliases(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("Sample")
+        doc.add_paragraph("Sample")
+        table = doc.add_table(rows=1, cols=3)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "Sample"
+        table.cell(0, 2).text = "Sample"
+        doc.sections[0].header.paragraphs[0].text = "Name: Sample"
+        doc.sections[0].footer.paragraphs[0].text = "Sample"
+        doc.save(source)
+        inspected = inspect_layout(source)
+        anchors = {anchor["coord"]: anchor for anchor in inspected["anchors"]}
+
+        result = fill_layout(source, output, {"fields": [
+            {"key": "literal", "value": "New body", "locators": [
+                {"coord": anchors["P000"]["coord"], "text": "Sample"},
+            ]},
+            {"key": "regex", "value": "New cell", "locators": [
+                {"kind": "regex", "coord": "T0 R00 C01", "pattern": "Sam.le", "expected_count": 1},
+            ]},
+            {"key": "label", "value": " New header", "locators": [
+                {"kind": "after_label", "coord": anchors["H0-0"]["coord"], "label": "Name:"},
+            ]},
+            {"key": "whole_cell", "value": "New whole cell", "locators": [
+                {"kind": "cell", "coord": anchors["T0 R00 C02"]["coord"], "expected_text": "Sample"},
+            ]},
+            {"key": "whole_paragraph", "value": "New footer", "locators": [
+                {"kind": "paragraph", "coord": anchors["F0-0"]["coord"], "expected_text": "Sample"},
+            ]},
+        ]})
+
+        assert result["ok"] and result["content_verified"], result
+        assert [item["locations"] for item in result["matches"]] == [
+            ["P000"], ["T0 R00 C01"], ["H0-0"], ["T0 R00 C02"], ["F0-0"],
+        ]
+        saved = Document(output)
+        assert [paragraph.text for paragraph in saved.paragraphs] == ["New body", "Sample"]
+        assert [cell.text for cell in saved.tables[0].rows[0].cells] == ["New cell", "New cell", "New whole cell"]
+        assert saved.sections[0].header.paragraphs[0].text == "Name: New header"
+        assert saved.sections[0].footer.paragraphs[0].text == "New footer"
+
+    @pytest.mark.parametrize(("locator", "code"), [
+        ({"coord": "P010", "text": "Absent", "expected_count": 0}, "unknown_coordinate"),
+        ({"coord": "P000", "where": "body", "paragraph_index": 1, "text": "Sample"}, "coordinate_conflict"),
+        ({"kind": "paragraph", "coord": "P000", "index": 1}, "coordinate_conflict"),
+        ({"kind": "paragraph", "coord": "T0 R00 C00", "index": 0}, "coordinate_conflict"),
+        ({"kind": "cell", "coord": "T0 R00 C00", "table": 0, "row": 0, "col": 1}, "coordinate_conflict"),
+    ])
+    def test_bad_coord_does_not_write_to_other_matches(self, tmp_path, locator, code):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("Sample")
+        doc.add_paragraph("Sample")
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = table.cell(0, 1).text = "Sample"
+        doc.save(source)
+        original = source.read_bytes()
+        output.write_bytes(b"earlier result")
+
+        result = fill_layout(source, output, {"fields": [{
+            "key": "field", "value": "New", "locators": [locator],
+        }]})
+
+        assert result["errors"] == [{"code": code, "field": "field", "index": 0, "locations": [locator["coord"]]}]
+        assert result["output"] is None and output.read_bytes() == b"earlier result"
+        assert source.read_bytes() == original
+
+    def test_zero_match_assertions_do_not_count_as_filled_and_can_accompany_a_write(self, tmp_path):
+        source, output = tmp_path / "source.docx", tmp_path / "result.docx"
+        doc = Document()
+        doc.add_paragraph("Company: Sample")
+        doc.save(source)
+        assertion = {"coord": "P000", "text": "Obsolete text", "expected_count": 0}
+        plan = {"fields": [{"key": "assertion", "value": "Verified", "locators": [assertion]}]}
+
+        check = fill_layout(source, output, plan)
+
+        assert check["ok"] and check["content_verified"] and check["fields_filled"] == 0, check
+        assert check["matches"] == [{"field": "assertion", "index": 0, "actual_count": 0, "locations": []}]
+        assert Document(output).paragraphs[0].text == "Company: Sample"
+
+        plan["fields"].append({"key": "company", "value": "New", "locators": [
+            assertion, {"coord": "P000", "text": "Sample", "expected_count": 1},
+        ]})
+        result = fill_layout(source, output, plan)
+
+        assert result["ok"] and result["fields_filled"] == 1, result
+        assert Document(output).paragraphs[0].text == "Company: New"
+
     @pytest.mark.parametrize("kind", ["literal", "after_label"])
     def test_expected_count_cannot_be_hidden_by_scope_first(self, tmp_path, kind):
         source, output = tmp_path / "source.docx", tmp_path / "result.docx"

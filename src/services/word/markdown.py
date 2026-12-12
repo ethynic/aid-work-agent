@@ -25,7 +25,21 @@ from .markdown_reference import (
 
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_CODE_SPANS = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+# A path component may contain spaces. Keep an escaped blank line or a
+# following Markdown block marker available to the newline repair.
+_PATH_BRACKETS = re.compile(r"""\[[^\[\]\\/:<>"|?*`\r\n]+\]""")
+_PATH_CHAR = r"""[^\s\\/:<>"|?*`\[\]，。；！？、]"""
+_PATH_WORD = rf"(?:{_PATH_CHAR}|{_PATH_BRACKETS.pattern})+"
+_PATH_SEGMENT = rf"{_PATH_WORD}(?:[ \t]+{_PATH_WORD})*"
+_UNC_PREFIX = re.compile(rf"\\\\(?={_PATH_WORD}[\\/])")
+_ESCAPED_BLOCK_START = r"\\n|[|`>]|#{1,6}[ \t]|!\[|[-+*][ \t]|[0-9]+[.)][ \t]"
+_WINDOWS_PATH = re.compile(
+    rf"(?:(?:(?<=\\n)|(?<![A-Za-z0-9]))[A-Za-z]:[\\/]|{_UNC_PREFIX.pattern})"
+    rf"(?:{_PATH_SEGMENT}(?:/|\\(?!n(?:{_ESCAPED_BLOCK_START}))))*(?:{_PATH_WORD})?"
+)
+_LITERAL_NEWLINES = re.compile(rf"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?P<path>{_WINDOWS_PATH.pattern})|\\n")
+_PATH_BEFORE_PROSE = re.compile(r"\.[^\W_]+(?P<break>\\n)[^\s\\/]+$")
+_PROSE_CONTINUATION = re.compile(r"[ \t]+(?=\w)[^\\|]*[.:!?。！？：](?=[ \t]|$)")
 _DIVIDER_CELL = re.compile(r":?[-—–―]+:?")
 _BARE_HTTP_URL = re.compile(r'https?://[^\s<>"，。；]+')
 _ALIGNMENTS = {
@@ -41,18 +55,40 @@ def _code_lines(tokens):
 
 
 def _expand_newlines(line):
-    parts = []
-    end = 0
-    for match in _CODE_SPANS.finditer(line):
-        parts.append(line[end:match.start()].replace("\\n", "\n"))
-        parts.append(match[0])
-        end = match.end()
-    parts.append(line[end:].replace("\\n", "\n"))
-    return "".join(parts)
+    def expand(match):
+        if match[0] == r"\n":
+            return "\n"
+        if match["path"]:
+            boundary = _PATH_BEFORE_PROSE.search(match[0])
+            if boundary and _PROSE_CONTINUATION.match(line, match.end()):
+                start, end = boundary.span("break")
+                return match[0][:start] + "\n" + match[0][end:]
+        return match[0]
+
+    return _LITERAL_NEWLINES.sub(expand, line)
+
+
+def _preserve_path_escapes(state, silent):
+    # Keep escapes that would remove a UNC prefix or a bracketed path separator.
+    pos = state.pos
+    match = _UNC_PREFIX.match(state.src, pos, state.posMax)
+    if not match and state.src.startswith(r"\[", pos):
+        brackets = _PATH_BRACKETS.match(state.src, pos + 1, state.posMax)
+        if brackets and any(
+            path.end() == brackets.end() for path in _WINDOWS_PATH.finditer(state.src, 0, brackets.end())
+        ):
+            match = brackets
+    if not match:
+        return False
+    if not silent:
+        state.pending += state.src[pos:match.end()]
+    state.pos = match.end()
+    return True
 
 
 def _markdown_tokens(text):
     parser = MarkdownIt("commonmark").enable(("table", "strikethrough"))
+    parser.inline.ruler.before("escape", "path_escapes", _preserve_path_escapes)
     text = _CONTROL_CHARACTERS.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     current = parser.parse(text)
     if "\\n" in text:

@@ -405,6 +405,51 @@ class TestWordModifier:
         assert result["operations_applied"] == 1
         assert "Python" in doc.paragraphs[0].text
 
+    @pytest.mark.parametrize(("target_fields", "diagnostic"), [
+        ({}, "非空文本"),
+        ({"target": ""}, "非空文本"),
+        ({"target": "Absent"}, "未找到"),
+    ])
+    @pytest.mark.asyncio
+    async def test_modify_replace_text_requires_a_match_and_retry_uses_original(
+        self, tmp_path, monkeypatch, target_fields, diagnostic,
+    ):
+        from docx import Document
+
+        from src.core.storage import get_conversation_dir
+        from src.tools.word.word_process_tool import WordProcessTool
+
+        monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+        conversation = get_conversation_dir(None)
+        source = conversation / "draft.docx"
+        doc = Document()
+        doc.add_paragraph("Draft text")
+        doc.save(source)
+        original = source.read_bytes()
+
+        tool = WordProcessTool()
+        tool._resolve_task = AsyncMock(side_effect=[
+            {"task": "modify", "params": {"operations": [
+                {"type": "replace_text", "replacement": "Rejected", **target_fields},
+            ]}},
+            {"task": "modify", "params": {"operations": [
+                {"type": "replace_text", "target": "Draft", "replacement": "Published"},
+            ]}},
+        ])
+        failed = await tool.execute(file_paths=[str(source)], context="修改正文")
+        assert failed["success"] is False
+        assert failed["failed_at"] == "modify"
+        assert failed["operations_applied"] == 0
+        assert not {"file_path", "file_id", "download_url"} & failed.keys()
+        assert diagnostic in failed["results"][0]["error"]
+        assert failed["results"][0]["replacements"] == 0
+        assert list(conversation.iterdir()) == [source]
+
+        retry = await tool.execute(file_paths=[str(source)], context="更正替换目标")
+        assert retry["success"] and retry["operations_applied"] == 1
+        assert Document(retry["file_path"]).paragraphs[0].text == "Published text"
+        assert source.read_bytes() == original
+
     @pytest.mark.asyncio
     async def test_modify_replace_text_preserves_inline_logo(self, tmp_path):
         """真实修改入口交付的 DOCX 保留和替换文本共用 run 的 Logo。"""
@@ -456,6 +501,43 @@ class TestWordModifier:
             {"type": "insert_paragraph", "after_index": 0, "text": "Inserted"}
         ])
         assert result["success"] is True
+
+    @pytest.mark.parametrize("first_link", [False, True])
+    def test_replace_paragraph_removes_old_link_text_and_preserves_inline_objects(
+        self, tmp_path, first_link,
+    ):
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from PIL import Image
+
+        from src.services.word.markdown import render_markdown
+        from src.tools.word.word_modifier import batch_modify
+
+        logo = tmp_path / "logo.png"
+        Image.new("RGB", (1, 1), "white").save(logo)
+        lead = "" if first_link else "*旧材料*参见"
+        doc = render_markdown(
+            f"{lead}[*甲公司*](https://example.org) ![标志](logo.png)正文\n\n其他段落",
+            image_paths={"logo.png": logo},
+        )
+        paragraph = doc.paragraphs[0]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        result = batch_modify(doc, [{"type": "replace_paragraph", "index": 0, "text": "新版条款"}])
+        assert result["success"] and result["operations_applied"] == 1
+        output = tmp_path / "modified.docx"
+        doc.save(output)
+        reopened = Document(output)
+        changed, unchanged = reopened.paragraphs
+        assert changed.text == "新版条款"
+        assert not changed.hyperlinks
+        assert changed.alignment == WD_ALIGN_PARAGRAPH.CENTER
+        new_run, = [run for run in changed.runs if run.text]
+        assert new_run.italic is True
+        drawing, = reopened.inline_shapes
+        relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+        assert reopened.part.related_parts[relationship].blob == logo.read_bytes()
+        assert unchanged.text == "其他段落"
 
     def test_delete_paragraph(self):
         from src.tools.word.word_modifier import batch_modify
@@ -523,6 +605,30 @@ class TestWordFormatter:
         doc = Document()
         result = execute_format_op(doc, {"type": "set_page_size", "size": "Invalid"})
         assert result["success"] is False
+
+    @pytest.mark.parametrize(("size", "landscape", "dimensions"), [
+        ("A4", True, (29.7, 21.0)),
+        ("A4", False, (21.0, 29.7)),
+        ("Letter", False, (21.59, 27.94)),
+        ("LETTER", True, (27.94, 21.59)),
+    ])
+    def test_set_page_size_persists_dimensions_and_orientation(self, tmp_path, size, landscape, dimensions):
+        from docx import Document
+        from docx.enum.section import WD_ORIENT
+
+        from src.tools.word.word_formatter import batch_format
+
+        doc = Document()
+        doc.sections[0].orientation = WD_ORIENT.PORTRAIT if landscape else WD_ORIENT.LANDSCAPE
+        result = batch_format(doc, [{
+            "type": "set_page_size", "size": size, "orientation": "landscape" if landscape else "portrait",
+        }])
+        assert result["success"], result
+        path = tmp_path / "page.docx"
+        doc.save(path)
+        section = Document(path).sections[0]
+        assert section.orientation == (WD_ORIENT.LANDSCAPE if landscape else WD_ORIENT.PORTRAIT)
+        assert (section.page_width.cm, section.page_height.cm) == pytest.approx(dimensions, abs=0.002)
 
     def test_unknown_format_op(self):
         from src.tools.word.word_formatter import execute_format_op
@@ -1063,7 +1169,7 @@ class TestWordDiffSpill:
         assert report_view in spilled_text
         assert tail_marker in spilled_text
         # 位置表述与报告对齐（第N段）
-        assert "第7段" in spilled_text
+        assert "第8段" in spilled_text
 
     def test_real_diff_spill_keeps_truncated_tails(self):
         """评审实证复现（真实 word_differ 路径）：>5000 字 diff 落盘后，

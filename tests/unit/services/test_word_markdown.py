@@ -15,6 +15,7 @@ from docx.shared import Inches, Pt
 from lxml import etree
 
 from src.services.word import render_markdown
+from src.services.word.markdown import markdown_image_sources
 
 
 PNG = b64decode(
@@ -182,6 +183,90 @@ def test_code_fences_and_literal_newlines_do_not_emit_extra_page_breaks(tmp_path
     assert any(p.text == "---\na\\nb\n| x | y |" for p in doc.paragraphs)
     assert not doc.tables
     assert len(_part(path, "word/document.xml").xpath("//w:br[@w:type='page']", namespaces=WORD)) == 1
+
+
+def test_windows_paths_keep_separators_in_prose_and_tables(tmp_path):
+    drive = r"C:\new\notes.docx"
+    spaced = r"D:\Program Files (x86)\new"
+    unc = r"\\nas\new\notes.docx"
+    source = (
+        f"本地路径：{drive}，网络路径：{unc}\n\n"
+        f"| 文件 | 文件夹 |\n|---|---|\n| {unc} | {spaced} |"
+    )
+    doc = _round_trip(render_markdown(source), tmp_path / "paths.docx")
+
+    assert doc.paragraphs[0].text == f"本地路径：{drive}，网络路径：{unc}"
+    assert [cell.text for cell in doc.tables[0].rows[1].cells] == [unc, spaced]
+
+
+def test_windows_paths_keep_bracketed_and_dotted_directories(tmp_path):
+    archive = r"C:\[Archive]\new\notes.docx"
+    localized = r"C:\项目档案\new\notes.docx"
+    dotted = r"C:\projects.v2\new folder\notes.docx"
+    source = (
+        f"File: {archive}.\n\n[{archive}](https://example.com/notes)\n\n"
+        f"| File | Other |\n|---|---|\n| {localized} | {dotted} |"
+    )
+    doc = _round_trip(render_markdown(source), tmp_path / "path-directories.docx")
+
+    assert doc.paragraphs[0].text == f"File: {archive}."
+    link = doc.paragraphs[1].hyperlinks[0]
+    assert (link.text, link.url) == (archive, "https://example.com/notes")
+    assert [cell.text for cell in doc.tables[0].rows[1].cells] == [localized, dotted]
+
+
+def test_escaped_newline_after_a_path_still_separates_the_next_sentence(tmp_path):
+    first = r"C:\new\notes.docx"
+    second = r"C:\work\config.ini"
+    source = (
+        rf"File: {first}\nNext step: Open the document."
+        "\n\n"
+        rf"File: {second}\nRead this."
+    )
+    doc = _round_trip(render_markdown(source), tmp_path / "path-instructions.docx")
+
+    assert [paragraph.text for paragraph in doc.paragraphs] == [
+        f"File: {first} Next step: Open the document.",
+        f"File: {second} Read this.",
+    ]
+
+
+def test_windows_path_text_keeps_markdown_emphasis_and_link_labels(tmp_path):
+    drive = r"C:\new\notes_2026.docx"
+    unc = r"\\nas\new\notes_2026.docx"
+    source = f"_{drive}_ [{unc}](https://example.com/notes)\n\n{drive}"
+    doc = _round_trip(render_markdown(source), tmp_path / "formatted-paths.docx")
+
+    paragraph = doc.paragraphs[0]
+    assert paragraph.text == f"{drive} {unc}"
+    assert (paragraph.runs[0].text, paragraph.runs[0].italic) == (drive, True)
+    assert (paragraph.hyperlinks[0].text, paragraph.hyperlinks[0].url) == (unc, "https://example.com/notes")
+    assert doc.paragraphs[1].text == drive
+    assert not doc.paragraphs[1].runs[0].italic
+
+
+def test_escaped_line_boundaries_still_render_tables_and_discover_images(tmp_path):
+    path = r"C:\new\notes.docx"
+    raw_image = r"C:\new\notes.png"
+    source = (
+        rf"# Report\n\nFirst\nSecond: {path}\n- List item\n\n| Item |\n| {path} |\n\n"
+        r"![A photograph](approved)\n\n"
+        rf'<img src="{raw_image}" alt="A diagram">\n\n'
+        r'Code: `![Code](ignored) \new`'
+    )
+    image = tmp_path / "approved.png"
+    image.write_bytes(PNG)
+
+    assert markdown_image_sources(source) == {"approved", raw_image}
+    doc = _round_trip(
+        render_markdown(source, image_paths={"approved": image, raw_image: image}), tmp_path / "report.docx",
+    )
+    assert [paragraph.text for paragraph in doc.paragraphs] == [
+        "Report", f"First Second: {path}", "List item", "", "A photograph", "", r"Code: ![Code](ignored) \new",
+    ]
+    assert doc.paragraphs[2].style.name == "List Paragraph"
+    assert [row.cells[0].text for row in doc.tables[0].rows] == ["Item", path]
+    assert len(doc.inline_shapes) == 2
 
 
 def test_missing_table_divider_is_repaired_without_changing_escaped_pipes():

@@ -4,6 +4,7 @@ Word 文档内容修改
 从 word_ops.py 迁移 modify 操作逻辑。
 """
 
+from copy import deepcopy
 from typing import Any, Dict
 
 from docx import Document
@@ -24,11 +25,13 @@ def batch_modify(doc: Document, operations: list) -> Dict[str, Any]:
     results = [execute_modify_op(doc, op) for op in operations]
     applied = sum(result["success"] for result in results)
     response = {
-        "success": applied == len(results),
+        "success": bool(results) and applied == len(results),
         "operations_applied": applied,
         "results": results,
     }
-    if not response["success"]:
+    if not results:
+        response["error"] = "请至少提供一项修改操作。"
+    elif not response["success"]:
         response["error"] = "部分或全部修改操作失败，请检查逐项结果。"
     return response
 
@@ -66,6 +69,10 @@ def _op_replace_text(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     """
     target = op.get("target", "")
     replacement = op.get("replacement", "")
+    if not isinstance(target, str) or not target:
+        return {"op": "replace_text", "success": False, "replacements": 0,
+                "error": "替换目标必须为非空文本。"}
+
     count = 0
 
     for para in iter_all_paragraphs(doc):
@@ -73,6 +80,9 @@ def _op_replace_text(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
         if runs and target in "".join(r.text for r in runs):
             count += replace_text_cross_run(runs, target, replacement)
 
+    if not count:
+        return {"op": "replace_text", "success": False, "replacements": 0,
+                "error": "未找到要替换的文本，请核对目标原文。"}
     return {"op": "replace_text", "success": True, "replacements": count}
 
 
@@ -122,6 +132,8 @@ def _op_delete_paragraph(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
 
 def _op_replace_paragraph(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     """替换指定段落的内容"""
+    from src.services.word.layout_text import TextGroup
+
     index = int(op.get("index", -1))
     text = op.get("text", "")
     style = op.get("style")
@@ -130,12 +142,33 @@ def _op_replace_paragraph(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
         return {"op": "replace_paragraph", "success": False, "error": f"无效段落索引: {index}"}
 
     para = doc.paragraphs[index]
-    for run in para.runs:
-        run.text = ""
-    if para.runs:
-        para.runs[0].text = text
+    runs = paragraph_text_runs(para)
+    text_group = TextGroup.from_runs(runs)
+    first = runs[0] if runs else None
+    if first is not None and first._element.getparent() is para._element:
+        replacement_run = first
+        replacement = text
     else:
-        para.text = text
+        replacement_run = para.add_run(text)
+        replacement = ""
+        if first is not None:
+            # 新文字使用原首文字的格式，放在原容器之外，避免继承其链接。
+            anchor = first._element
+            while anchor.getparent() is not para._element:
+                anchor = anchor.getparent()
+            anchor.addprevious(replacement_run._element)
+            if first._element.rPr is not None:
+                replacement_run._element.insert(0, deepcopy(first._element.rPr))
+
+    if text_group.text:
+        text_group.schedule(0, len(text_group.text), replacement)
+        for _ in text_group.apply():
+            pass
+
+    for link in para._element.xpath("./w:hyperlink"):
+        # 仅移除纯文本清空后的链接，保留链接内的图片等对象。
+        if not link.xpath("./*[not(self::w:r)] | ./w:r/*[not(self::w:rPr or self::w:t[. = ''])]"):
+            para._element.remove(link)
 
     if style:
         try:
@@ -145,8 +178,8 @@ def _op_replace_paragraph(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
 
     font_spec = {k: v for k, v in op.items() if k in
                  ("font_name", "font_size", "bold", "italic", "underline", "color")}
-    if font_spec and para.runs:
-        StyleManager.apply_font(para.runs[0], font_spec)
+    if font_spec:
+        StyleManager.apply_font(replacement_run, font_spec)
 
     return {"op": "replace_paragraph", "success": True, "index": index}
 
