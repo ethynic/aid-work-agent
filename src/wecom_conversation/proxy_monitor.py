@@ -175,7 +175,7 @@ def _load_running_tasks(group_key=None):
         return [dict(row) for row in cursor.fetchall()]
 
 
-def _load_work_items(group_key=None):
+def _load_work_items(group_key=None, *, previous=None):
     """running 任务＋active 目标（含任务停止标志与位置三事实快照）。"""
     from src.db.database import get_db_connection
 
@@ -186,7 +186,7 @@ def _load_work_items(group_key=None):
                       s.id AS target_id, s.session, s.web_session_id, s.source_generation,
                       s.status, s.halted_reason,
                       s.wb1_cursor, s.processed_position, s.last_checked_at, s.idle_read_count,
-                      s.monitor_invocation_id, s.monitor_scan
+                      s.monitor_invocation_id, s.monitor_scan, t.xmin::text || ':' || s.xmin::text AS row_version
                FROM bs_wecom_proxy_tasks t
                JOIN bs_wecom_proxy_task_sessions s
                  ON s.tenant_id=t.tenant_id AND s.task_id=t.id
@@ -195,6 +195,24 @@ def _load_work_items(group_key=None):
         if group_key is not None:
             query += ' AND t.tenant_id=%s AND t.device_id=%s AND t.wecom_account_id=%s'
             params.extend(group_key)
+        if previous is not None:
+            # Compare both row versions only inside this tick. A concurrent
+            # answer can move a cursor without changing the timestamp.
+            known = {item['target_id']: item for item in previous if not item['monitor_invocation_id']}
+            query += ' AND t.id=ANY(%s) AND s.monitor_invocation_id IS NULL'
+            params.extend([list({item['task_id'] for item in previous}), list(known),
+                           [item['row_version'] for item in known.values()]])
+            cursor.execute(f'''WITH live AS ({query})
+                SELECT live.*, prior.id AS prior_id
+                FROM live FULL JOIN unnest(%s::bigint[], %s::text[]) prior(id,version)
+                  ON live.target_id=prior.id
+                WHERE live.row_version IS DISTINCT FROM prior.version''', params)
+            for row in cursor.fetchall():
+                if row['target_id'] is None:
+                    del known[row['prior_id']]
+                else:
+                    known[row['target_id']] = dict(row)
+            return sorted(known.values(), key=lambda item: (item['task_id'], item['target_id']))
         # An already active monitor gets precedence over a historical halted target.
         cursor.execute(query + " ORDER BY (s.status='active') DESC, t.id, s.id", params)
         return [dict(row) for row in cursor.fetchall()]
@@ -503,10 +521,9 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
     if batch and group_retry_at is None and any(
             row and row['state'] in ('succeeded', 'failed', 'cancelled', 'unknown', 'expired')
             for row in batch_invocations.values()):
-        current = await asyncio.to_thread(_load_work_items, (key[0], key[2], key[3]))
-        tasks = {item['task_id'] for item in items}
+        current = await asyncio.to_thread(_load_work_items, (key[0], key[2], key[3]), previous=items)
         available = {row['target_id']: row for row in current if row['user_id'] == key[1]
-                     and not row['stop_requested'] and row['task_id'] in tasks and proxy_batch_read.batch_candidate(row)}
+                     and not row['stop_requested'] and proxy_batch_read.batch_candidate(row)}
         # A concurrent reply can commit a new cursor while receipts are consumed.
         # Refresh existing candidates in rotation order before deciding whether idle chats can wait.
         refreshed = []

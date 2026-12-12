@@ -224,15 +224,26 @@ async def test_300_empty_receipts_cost_one_position_update_per_call(scheduled, m
     assert await proxy_monitor.run_tick(group) is False
 
     queries = updates = 0
+    work_rows, load_ms = [], []
+    load = proxy_monitor._load_work_items
     borrow = Mock(wraps=database.get_pooled_connection)
     execute = RealDictCursor.execute
+
+    def timed_load(*args, **kwargs):
+        start = perf_counter()
+        rows = load(*args, **kwargs)
+        load_ms.append(round((perf_counter() - start) * 1000, 2))
+        return rows
 
     def counted(cursor, sql, *args, **kwargs):
         nonlocal queries, updates
         queries += 1
         if 'UPDATE bs_wecom_proxy_task_sessions' in sql and 'idle_read_count' in sql:
             updates += 1
-        return execute(cursor, sql, *args, **kwargs)
+        result = execute(cursor, sql, *args, **kwargs)
+        if cursor.description and {'target_id', 'task_revision', 'wb1_cursor'} <= {c.name for c in cursor.description}:
+            work_rows.append(cursor.rowcount)
+        return result
 
     expected, elapsed = {}, []
     for slots in (4, 2):
@@ -254,6 +265,7 @@ async def test_300_empty_receipts_cost_one_position_update_per_call(scheduled, m
         with monkeypatch.context() as spy:
             spy.setattr(database, 'get_pooled_connection', borrow)
             spy.setattr(RealDictCursor, 'execute', counted)
+            spy.setattr(proxy_monitor, '_load_work_items', timed_load)
             start = perf_counter()
             assert await proxy_monitor.run_tick(group, receipt_wake=True) is False
             elapsed.append(round((perf_counter() - start) * 1000, 1))
@@ -265,7 +277,48 @@ async def test_300_empty_receipts_cost_one_position_update_per_call(scheduled, m
     assert all(row['last_checked_at'] and row['idle_read_count'] == 1 and row['processed_position'] == 100
                and not row['monitor_invocation_id'] for row in rows)
     print(f'P41 receipt_ms={elapsed} sql={queries} pool_checkouts={borrow.call_count} position_updates={updates}')
+    print(f'P45 work_rows={work_rows} load_ms={load_ms}')
     assert updates == 6
+    # A receipt must not deserialize unchanged work for the other chats a second time.
+    assert work_rows == [300, 200, 300, 100]
+
+
+@pytest.mark.asyncio
+async def test_receipt_refreshes_other_chat_cursors_and_drops_stale_candidates(scheduled, monkeypatch, tmp_path):
+    from src.local_tools import repository
+
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path)
+    reading, answered, fresh, replaced, stopped, revised, removed = [_locator(i) for i in range(7)]
+    old = _baseline()
+    _start(group, {name: old for name in (reading, answered, fresh, replaced, removed)})
+    stop_task = _start(group, {stopped: old})
+    edit_task = _start(group, {revised: old})
+    assert proxy_batch_read.start_batch(proxy_monitor._load_work_items(group)[:1]) == set()
+    call = await _claim_parallel_monitor(auth)
+    await _result(auth, call, success=True, effect='none', data={
+        'self_user_id': group[2], 'source_generation': old['generation'],
+        'monitor_batch': {'version': 1, 'targets': [{'index': 0, 'status': 'ok'}]}})
+    get_invocation = repository.get_invocation
+
+    def concurrent_commit(invocation_id, tenant):
+        receipt = get_invocation(invocation_id, tenant)
+        # These changes commit after the first group snapshot. A cursor-only
+        # write need not update updated_at.
+        _execute("UPDATE bs_wecom_proxy_task_sessions SET wb1_cursor='wb1.answered' "
+                 "WHERE tenant_id=%s AND session=%s", (tenant, answered))
+        _execute("UPDATE bs_wecom_proxy_task_sessions SET source_generation='gen-2' "
+                 "WHERE tenant_id=%s AND session=%s", (tenant, replaced))
+        _execute("DELETE FROM bs_wecom_proxy_task_sessions WHERE tenant_id=%s AND session=%s", (tenant, removed))
+        _execute("UPDATE bs_wecom_proxy_tasks SET revision=revision+1 WHERE tenant_id=%s AND id=%s", (tenant, edit_task))
+        assert proxy_tasks.request_stop(tenant, USER, stop_task)['stop_settled']
+        return receipt
+
+    monkeypatch.setattr(repository, 'get_invocation', concurrent_commit)
+    assert not await proxy_monitor.run_tick(group, receipt_wake=True)
+    refill = await _claim_parallel_monitor(auth)
+    assert refill['arguments']['monitor_batch']['targets'] == [
+        {'session': answered, 'cursor': 'wb1.answered'}, {'session': fresh, 'cursor': old['cursor']}]
 
 
 @pytest.mark.asyncio
