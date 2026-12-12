@@ -7,8 +7,8 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint GetWindowThreadProcessId(IntPtr hwnd, ref uint pid) { pid=7; return 11; }
-    public static bool OldMenuVisible;
-    public static bool IsWindowVisible(IntPtr hwnd) { return hwnd.ToInt64() == 301 && OldMenuVisible; }
+    public static bool OldMenuVisible, ResultVisible;
+    public static bool IsWindowVisible(IntPtr hwnd) { return hwnd.ToInt64() == 301 ? OldMenuVisible : hwnd.ToInt64() == 202 && ResultVisible; }
     public static IntPtr GetForegroundWindow() { return (IntPtr)WeComSearchFocusWin32.Front; }
 }
 public static class WeComSearchFocusWin32 {
@@ -82,6 +82,13 @@ function Get-Panel([int]$Hwnd,[string]$Class) {
         Y=([WeComSearchFocusWin32]::ScreenY + $script:menuY) }
 }
 function Get-WeComTopLevelWindows {
+    if ($script:actions.Contains('enter')) {
+        $script:timer.ElapsedMilliseconds += $script:probeMs
+        if ($script:state -eq 'probe-error') { throw 'private-probe-error' }
+        if ($script:state -eq 'replacement') { Get-Panel 303 'SearchResultWindow2' }
+        if ($script:state -eq 'menu') { Get-Panel 304 'DuiMenuWnd' }
+        return
+    }
     $cleared = $script:cleared -or [WeComForegroundInput]::SearchCleared
     if ([WeComWin32]::OldMenuVisible) { Get-Panel 301 'DuiMenuWnd' }
     if (($script:staleResult -and $cleared) -or ($script:existingQuery -and -not $cleared) -or
@@ -108,18 +115,46 @@ function Send-WeComPostedKey($Hwnd,$Vk,[switch]$SkipUpIfDownRejected) {
 }
 function Send-WeComText { param($Hwnd,$Text) [void]$script:actions.Add('query');Assert-True ($Text -eq '陆伟') 'must type the requested query' }
 function Test-WeComSearchClipboardEcho { throw 'retired clipboard echo must not run' }
-function Wait-WeComWindow { param($ClassName,$TimeoutMs) [void]$script:actions.Add('wait');if ($script:overlay) {return 202};return 0 }
-function Test-WeComSearchWindowUnchanged { param($Before,$After) return $true }
-function Send-WeComEnter { param($Hwnd) [void]$script:actions.Add('enter') }
-function Start-Sleep { param($Milliseconds) }
-function Invoke-Scenario([switch]$AfterColdCalibration) {
+function Wait-WeComWindow { param($ClassName,$TimeoutMs)
+    $script:queryMs = $script:timer.ElapsedMilliseconds
+    [void]$script:actions.Add('wait');if ($script:overlay) {return 202};return 0
+}
+function Test-WeComSearchWindowUnchanged { param($Before,$After)
+    return -not ($script:actions.Contains('enter') -and $script:state -eq 'moved')
+}
+function Send-WeComEnter { param($Hwnd)
+    [void]$script:actions.Add('enter')
+    if ($script:state -eq 'background') { [WeComSearchFocusWin32]::Front=909 }
+}
+# Only time advances. Never load the real input adapter or touch a desktop.
+$navigation = (Get-Command Open-WeComNamedChat).Definition.Replace('[Diagnostics.Stopwatch]::StartNew()', '$script:timer')
+Set-Item Function:Open-WeComNamedChat ([scriptblock]::Create($navigation))
+function Start-Sleep { param($Milliseconds)
+    Assert-True ($Milliseconds -gt 0) 'expired budgets must not sleep'
+    $script:timer.ElapsedMilliseconds += $Milliseconds
+}
+function Initialize-WeComForegroundInput {
+    if ($script:actions.Contains('query')) {
+        [void]$script:actions.Add('init')
+        $script:timer.ElapsedMilliseconds += $script:initMs
+    }
+}
+function Write-DriverLog($Message) {
+    if ($Message -like 'search_navigation *') { $script:navigationLog = $Message }
+}
+function Invoke-Scenario([switch]$AfterColdCalibration, [switch]$CachedTextSend, [string]$State, [int]$InitMs=125, [int]$ProbeMs=0) {
+    $script:timer = @{ ElapsedMilliseconds = 0 }
+    $script:navigationLog = ''
+    $script:state=$State; $script:initMs=$InitMs; $script:probeMs=$ProbeMs
+    [WeComWin32]::ResultVisible = $State -eq 'visible'
+    [WeComSearchFocusWin32]::Front=101
     $script:actions=[WeComForegroundInput]::Actions; $script:actions.Clear()
     [WeComForegroundInput]::SearchPosted=$false
     [WeComForegroundInput]::SearchCleared=$false
     $script:focusCount=0
     $script:menuDismissedAtFocus=0
     $script:cleared=$false
-    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' -AfterColdCalibration:$AfterColdCalibration } catch { $failure=$_.Exception.Message }
+    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' -AfterColdCalibration:$AfterColdCalibration -CachedTextSend:$CachedTextSend } catch { $failure=$_.Exception.Message }
     return @{failure=$failure;actions=($script:actions -join ',')}
 }
 function Assert-Actions($Result,[string]$Expected,[string]$Why,[switch]$Rejected) {
@@ -134,6 +169,22 @@ $script:menuX=350; $script:menuY=104; $script:panelWidth=434
 $script:overlay=$true; $script:menuAvailable=$true
 $normal='focus,clear,query,wait,enter'
 Assert-Actions (Invoke-Scenario) $normal 'original 200% layout follows the live menu, current caret and fresh result'
+Assert-True ($script:queryMs -eq 400 -and $script:timer.ElapsedMilliseconds -eq 1100 -and -not $script:navigationLog) 'other drivers keep both waits'
+$cached='focus,clear,query,init,wait,enter'
+Assert-Actions (Invoke-Scenario -CachedTextSend) $cached 'initialize during the query wait without another key'
+Assert-True ($script:queryMs -eq 400 -and $script:timer.ElapsedMilliseconds -eq 750 -and
+    $script:navigationLog -ceq 'search_navigation path=closed init_ms=125 query_wait_ms=400 enter_wait_ms=350 elapsed_ms=750') (
+    'only the closed search panel shortens the Enter wait, without logging a query')
+Assert-Actions (Invoke-Scenario -CachedTextSend -InitMs 530) $cached 'a slow input setup does not repeat the query wait'
+Assert-True ($script:queryMs -eq 530 -and $script:timer.ElapsedMilliseconds -eq 880) 'slow setup is charged once'
+foreach ($state in @('visible','replacement','menu','moved','background','probe-error')) {
+    Assert-Actions (Invoke-Scenario -CachedTextSend -State $state -ProbeMs 42) $cached "unconfirmed state keeps the original navigation: $state"
+    Assert-True ($script:timer.ElapsedMilliseconds -eq 1100 -and
+        $script:navigationLog -ceq 'search_navigation path=fallback init_ms=125 query_wait_ms=400 enter_wait_ms=700 elapsed_ms=1100') (
+        "the 700ms budget includes probing when state is uncertain: $state")
+}
+Assert-Actions (Invoke-Scenario -CachedTextSend -State replacement -ProbeMs 390) $cached 'a delayed probe must not cause another wait'
+Assert-True ($script:timer.ElapsedMilliseconds -eq 1140) 'no further sleep once the Enter budget has elapsed'
 
 [WeComSearchFocusWin32]::ScreenX=-1001; [WeComSearchFocusWin32]::ScreenY=64
 [WeComSearchFocusWin32]::X=115; [WeComSearchFocusWin32]::Y=27; [WeComSearchFocusWin32]::Height=19
@@ -173,11 +224,13 @@ $script:overlay=$true; $script:staleResult=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear' 'stale result panel must not reuse an old selection' -Rejected
 $script:staleResult=$false; $script:foreignResult=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'foreign result panel must not Enter' -Rejected
+Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus,clear,query,init,wait' 'warm text navigation must still reject a foreign result' -Rejected
 $script:foreignResult=$false; [WeComSearchFocusWin32]::ForeignOwner=202
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'a result panel owned by a different window must not Enter' -Rejected
 
 [WeComSearchFocusWin32]::ForeignOwner=0
 Assert-Actions (Invoke-Scenario -AfterColdCalibration) $normal 'cold calibration with existing attached proof must not send an extra Ctrl+F'
+Assert-True ($script:queryMs -eq 400 -and $script:timer.ElapsedMilliseconds -eq 1100 -and -not $script:navigationLog) 'cold navigation retains the full budget'
 [WeComWin32]::OldMenuVisible=$true; $script:menuDismisses=$true
 Assert-Actions (Invoke-Scenario -AfterColdCalibration) 'focus,esc,focus,clear,query,wait,enter' (
     'cold calibration must preserve the existing anchored-menu dismissal path')

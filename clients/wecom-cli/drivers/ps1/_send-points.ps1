@@ -843,7 +843,8 @@ function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
     return $null
 }
 
-function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration) {
+function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration, [switch]$CachedTextSend) {
+    if ($CachedTextSend) { $navigation = [Diagnostics.Stopwatch]::StartNew() }
     $before = Get-WeComWindowInfo ([IntPtr]$Hwnd)
     $beforePanels = @(Get-WeComSearchPanels $before)
     $oldMenus = @($beforePanels | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
@@ -909,7 +910,14 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     })
     if ($prior.Count -ne 0) { Throw-DriverError 'UI_CHANGED' '清空搜索框后仍有结果面板，未输入搜索词' }
     Send-WeComText -Hwnd $Hwnd -Text $Name
-    Start-Sleep -Milliseconds 400
+    if ($CachedTextSend) {
+        # 在等待搜索结果时预加载输入类型。后续实际使用前仍按原路径初始化。
+        $queryStart = $navigation.ElapsedMilliseconds
+        try { Initialize-WeComForegroundInput } catch {}
+        $initMs = $navigation.ElapsedMilliseconds - $queryStart
+        if ($initMs -lt 400) { Start-Sleep -Milliseconds (400 - $initMs) }
+        $queryWaitMs = $navigation.ElapsedMilliseconds - $queryStart
+    } else { Start-Sleep -Milliseconds 400 }
     $overlayHwnd = Wait-WeComWindow -ClassName 'SearchResultWindow2' -TimeoutMs 8000
     if ($overlayHwnd -eq 0) { Throw-DriverError 'UI_CHANGED' '本次搜索结果面板未出现，未按 Enter' }
     $overlay = Get-WeComWindowInfo ([IntPtr]$overlayHwnd)
@@ -919,7 +927,26 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
         Throw-DriverError 'UI_CHANGED' '搜索结果面板或主窗口身份变化，未按 Enter'
     }
     Send-WeComEnter -Hwnd $Hwnd
-    Start-Sleep -Milliseconds 700
+    if (-not $CachedTextSend) { Start-Sleep -Milliseconds 700; return }
+
+    # 搜索面板消失仅允许提前开始核对标题，不代表目标已匹配。
+    $enterStart = $navigation.ElapsedMilliseconds
+    Start-Sleep -Milliseconds 350
+    $path = 'fallback'
+    try {
+        if (-not [WeComWin32]::IsWindowVisible([IntPtr]$overlayHwnd) -and
+                @(Get-WeComSearchPanels $before).Count -eq 0 -and
+                (Test-WeComSearchWindowUnchanged $before (Get-WeComWindowInfo ([IntPtr]$Hwnd))) -and
+                [WeComWin32]::GetForegroundWindow() -eq [IntPtr]$Hwnd) { $path = 'closed' }
+    } catch {}
+    if ($path -eq 'fallback') {
+        $remaining = 700 - ($navigation.ElapsedMilliseconds - $enterStart)
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
+    }
+    $elapsed = $navigation.ElapsedMilliseconds
+    try {
+        Write-DriverLog "search_navigation path=$path init_ms=$initMs query_wait_ms=$queryWaitMs enter_wait_ms=$($elapsed - $enterStart) elapsed_ms=$elapsed"
+    } catch {}
 }
 
 function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir, [switch]$TextSend) {
