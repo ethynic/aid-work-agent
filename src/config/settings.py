@@ -698,6 +698,24 @@ class ClientUsageReportConfig(BaseModel):
     })
 
 
+class DataAnalysisConfig(BaseModel):
+    """数据分析大表取数配置（设计 §5.11）。
+
+    - large_table_cell_limit: 有单列主键的表全量精确取回的「值的个数」上限
+      （行数×列数），超过则退回前 1 万行取样并向模型说明。按值的个数计而非
+      行数：内存占用与行列乘积正相关，100 万行 × 20 列与 200 万行 × 10 列
+      同一量级。无主键上限、批大小、加载时限、锁等待等其余数值为代码常量，
+      见 db_connector。
+    - snapshot_ttl_seconds: 短时快照缓存有效期（秒，设计 §5.7）。同一张全量
+      精确取回的大表在有效期内再次加载直接复用 parquet 快照，不连源库。
+    - snapshot_cache_max_gb: 快照缓存 parquet 总量上限（GB），超出按取数时间
+      从旧到新淘汰。
+    """
+    large_table_cell_limit: int = Field(default=20_000_000, gt=0)
+    snapshot_ttl_seconds: int = Field(default=600, gt=0)
+    snapshot_cache_max_gb: int = Field(default=2, gt=0)
+
+
 class BossVisualConfig(BaseModel):
     """Single-image BOSS diagnostic API. New requests freeze server-side fee factor 20; historical rows retain their factor."""
     model: str = "zhipu/GLM-5.3-Flash"
@@ -950,6 +968,7 @@ class Settings(BaseModel):
     client: ClientConfig = Field(default_factory=ClientConfig)
     boss_tool_billing: BossToolBillingConfig = Field(default_factory=BossToolBillingConfig)
     resume_vl: ResumeVLConfig = Field(default_factory=ResumeVLConfig)
+    data_analysis: DataAnalysisConfig = Field(default_factory=DataAnalysisConfig)
     external_push: ExternalPushConfig = Field(default_factory=ExternalPushConfig)
     client_usage_report: ClientUsageReportConfig = Field(default_factory=ClientUsageReportConfig)
     session_history: SessionHistoryConfig = Field(default_factory=SessionHistoryConfig)

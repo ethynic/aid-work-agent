@@ -427,6 +427,19 @@ resume_vl:
   allowed_models:
     - zhipu/GLM-5.3-Flash
 
+data_analysis:
+  # 大表取数（设计 §5.11）：有单列主键的表全量精确取回时按「值的个数」（行数×列数）
+  # 计的上限，超过则只取前 1 万行并向模型说明。按值的个数而非行数计：内存占用与
+  # 行列乘积正相关，100 万行 × 20 列与 200 万行 × 10 列同一量级。无单列主键的表用
+  # 更严的代码常量（400 万个值）；批大小、加载时限、锁等待等其余数值亦为代码常量。
+  large_table_cell_limit: 20000000
+  # 短时快照缓存（设计 §5.7）：同一张全量精确取回的大表在有效期内只读一次源库，
+  # 有效期内再次加载直接复用 parquet 快照，回执注明取数时间。
+  # snapshot_ttl_seconds: 快照有效期（秒）；snapshot_cache_max_gb: 快照缓存 parquet
+  # 总量上限（GB），超出按取数时间从旧到新淘汰。
+  snapshot_ttl_seconds: 600
+  snapshot_cache_max_gb: 2
+
 client_usage_report:
   # 客户端通用用量上报（C 模式，2026-09 客户端计费统一接入 P4）：面向"本地自主执行、
   # 不经服务端下发"的未来客户端，POST /api/client/v1/usage/report 上报事实（命令/参数
