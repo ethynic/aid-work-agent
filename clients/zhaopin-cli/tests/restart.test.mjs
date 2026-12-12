@@ -35,7 +35,7 @@ const first = ['resume-batch','--candidate-refs','A,B,A,C,D','--limit','2']
 const resume = cursor => ['resume-batch','--cursor',cursor,'--limit','1']
 const message = ['send-to','--chat-ref','H','--expected-last','M','--message','private-message','--commit']
 
-test('独立进程按有序清单续读，旧游标、换身份、过期和损坏一律零多读', async t => {
+test('独立进程按有序清单续读，旧游标、换身份和损坏一律零多读', async t => {
   const {run,calls,files} = scene(t)
   const out = run(first,{},1)
   assert.equal(out.data.remaining,2)
@@ -43,7 +43,6 @@ test('独立进程按有序清单续读，旧游标、换身份、过期和损�
   for (const key of ['ENTERPRISE','ACCOUNT','JOB','SOURCE']) {
     assert.equal(run(next,{[key]:'changed'},1).code,'CURSOR_STALE')
   }
-  assert.equal(run(next,{TOMORROW:'yes'},1).code,'CURSOR_STALE')
   const third = run(next)
   assert.deepEqual(third.data.items.map(row=>row.candidate_ref),['C'])
   assert.equal(run(next,{},1).code,'CURSOR_STALE')
@@ -54,6 +53,14 @@ test('独立进程按有序清单续读，旧游标、换身份、过期和损�
   writeFileSync(file,'broken')
   assert.equal(run(first,{},1).code,'STORAGE_ERROR')
   assert.deepEqual(calls(),['A','B','C','D'])
+})
+
+test('隔天重启的过期批次拒绝续读并清理，不能自动打开下一份', t => {
+  const {run,calls,files} = scene(t)
+  const next = resume(run(first,{},1).data.next_cursor)
+  assert.equal(run(next,{TOMORROW:'yes'},1).code,'CURSOR_STALE')
+  assert.deepEqual(calls(),['A','B'])
+  assert.deepEqual(files(),[])
 })
 
 test('回执丢失和中途被杀后重交同一清单，从已持久化项后继续，历史只报状态', t => {

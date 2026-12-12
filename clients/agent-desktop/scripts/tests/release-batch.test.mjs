@@ -159,19 +159,19 @@ test('the public batch refuses combined modes and requires an explicit stable Ru
   assert.match(reject('-Component', 'Boss', '-RuntimeVersion', '2.0.4'), /-RuntimeVersion/)
 })
 
-test('the four plugin plans have independent version paths, IDs and offline verification', () => {
+test('the five plugin plans have independent version paths, IDs and offline verification', () => {
   const runtime = runPlan('-Component', 'Runtime', '-RuntimeVersion', '2.0.4')
   assert.match(runtime.outputDirectory, /[\\/]AID-Work-Releases$/)
   assert.ok(!runtime.outputDirectory.startsWith(process.env.LOCALAPPDATA + '\\AidWorkBuild'))
   const output = resolve(tmpdir(), 'aid release output')
   const before = existsSync(output)
-  for (const [component, version] of [['Boss', '1.2.1'], ['Wecom', '1.3.4'], ['Weixin', '0.1.10'], ['Browser', '0.1.2']]) {
+  for (const [component, version] of [['Boss', '1.2.1'], ['Wecom', '1.3.4'], ['Weixin', '0.1.10'], ['Browser', '0.1.2'], ['Zhaopin','0.1.0']]) {
     const name = component.toLowerCase()
     const plan = runPlan('-Component', component, '-' + component + 'Version', version, '-OutputDirectory', output, '-TargetRuntimeResources', resolve(tmpdir(), 'target'))
     assert.equal(plan.outputDirectory, output, 'Explicit delivery directories must survive planning with spaces')
     assert.equal(plan.batchOutputDirectory, resolve(output, name, version))
     assert.equal(plan.runtime, false)
-    assert.deepEqual(Object.keys(plan).filter(key => ['boss', 'wecom', 'weixin', 'browser'].includes(key) && plan[key]), [name])
+    assert.deepEqual(Object.keys(plan).filter(key => ['boss', 'wecom', 'weixin', 'browser', 'zhaopin'].includes(key) && plan[key]), [name])
     assert.deepEqual(plan.releaseIds, { [name]: name + '-' + version })
     assert.ok(plan.steps.includes('verify-target-runtime'))
     assert.ok(!plan.steps.includes('package-installer'))
@@ -286,10 +286,10 @@ test('the Windows batch entry publishes only the verified current delivery throu
     const git = args => execFileSync('git', ['-C', fixtureRepo, ...args], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' })
     git(['init']); git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'older source'])
     const oldCommit = git(['rev-parse', 'HEAD']).trim()
-    for (const directory of ['weixin-cli', 'browser-provider']) {
+    for (const directory of ['weixin-cli', 'browser-provider', 'zhaopin-cli']) {
       put(resolve(fixtureRepo, 'clients', directory, 'package.json'), '{"version":"1.2.3"}')
     }
-    git(['add', 'clients/weixin-cli', 'clients/browser-provider'])
+    git(['add', 'clients/weixin-cli', 'clients/browser-provider', 'clients/zhaopin-cli'])
     git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'new provider sources'])
     const withNewProviders = git(['rev-parse', 'HEAD']).trim()
     put(resolve(fixtureRepo, 'clients/agent-desktop/package.json'), '{"version":"9.9.9"}')
@@ -337,7 +337,7 @@ test('the Windows batch entry publishes only the verified current delivery throu
     const key = resolve(home, 'AidWorkBuild/release-channels/agent2-acceptance/runtime-release-public-key.json')
     put(key, '{}')
     const fixtureSigners = {}
-    for (const signer of ['cli', 'weixin', 'browser']) {
+    for (const signer of ['cli', 'weixin', 'browser', 'zhaopin']) {
       fixtureSigners[signer] = resolve(home, 'AidWorkBuild/signers', 'acceptance-' + signer + '-v1', 'signer.json')
       put(fixtureSigners[signer], '{}')
     }
@@ -403,7 +403,7 @@ test('the Windows batch entry publishes only the verified current delivery throu
     verifyLocalDelivery(plugin, 'boss')
     assert.equal(readFileSync(resolve(plugin.current, 'boss/signer-path.txt'), 'utf8'), fixtureSigners.cli)
 
-    for (const component of ['Weixin', 'Browser']) {
+    for (const component of ['Weixin', 'Browser', 'Zhaopin']) {
       const provider = component.toLowerCase()
       const unavailable = run('missing-' + provider, { component })
       assert.notEqual(unavailable.status, 0)
@@ -439,4 +439,12 @@ test('the Windows batch entry publishes only the verified current delivery throu
     assert.deepEqual(cleanupWarning.record.artifacts, [cleanupWarning.current])
     assert.match(cleanupWarning.stdout, /fixture cleanup failed/)
   } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test('Zhaopin has its own signer and no online release channel', () => {
+  assert.equal(runPlan('-Component','Zhaopin','-ZhaopinSigner','C:/not-read.json').zhaopin,true)
+  const invalid = spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-File',script,'-Plan',
+    '-Component','Zhaopin','-PublishTo','agent2'],{ encoding:'utf8',windowsHide:true })
+  assert.notEqual(invalid.status,0)
+  assert.match(invalid.stderr,/PublishTo/)
 })

@@ -14,7 +14,7 @@
 2. 做好命令解析、列表与筛选、会话与消息分页、简历读取及写前核对。外发提交前先持久记录，跨进程对同一意图只提交一次。已确认成功复用原结果，未决只读核实，不随普通游标过期。不同企业、职位或独立会话不互相阻塞。
 3. 复用既有系统保护机制和共享输入，保留账户识别与页面副作用的适配边界。未核验的业务工具不在正式清单发布，API 和实际分发仍按原计划。
 
-当前页面契约在 [page.ts](../../../clients/zhaopin-cli/src/page.ts)，业务操作在 [commands.ts](../../../clients/zhaopin-cli/src/commands.ts)。周一从页面核实引用、状态和操作反馈，使用同一套参数与操作逻辑。记录通过 [records.ts](../../../clients/zhaopin-cli/src/records.ts) 复用 Host Core 的 DPAPI CurrentUser 和按资源区分的进程锁。同目录原子替换，游标、批次和招呼预览的 24 小时为逻辑有效期，不能视为已经物理删除。外发记录独立保留。测试目录由测试入口指定，正式目录需按本机调用归属隔离，不向模型暴露路径。
+当前页面契约在 [page.ts](../../../clients/zhaopin-cli/src/page.ts)，业务操作在 [commands.ts](../../../clients/zhaopin-cli/src/commands.ts)。周一从页面核实引用、状态和操作反馈，使用同一套参数与操作逻辑。记录通过 [records.ts](../../../clients/zhaopin-cli/src/records.ts) 复用 Host Core 的 DPAPI CurrentUser 和按资源区分的进程锁。同目录原子替换，游标、批次和招呼预览的 24 小时为逻辑有效期。实际回收随业务调用分批执行，未使用期间不运行后台清理。测试使用独立临时目录。
 
 **跨进程恢复的操作约定**
 
@@ -27,6 +27,15 @@
 | 写入预记后崩溃或提交结果不明 | 重交原意图只查证。另有回执时可用 `verify-send`。当前会话有未决项时，改正文或换基线均不补发。明确拒绝后相同意图复用拒绝回执，允许更正正文后重新核对 |
 
 离线 `greet` 第一次传列表里的 `candidate_ref`。预览结果中 `candidate` 是原对象，`candidate_ref` 是绑定对象、会话、基线、话术与权益的预览引用。提交须将该预览引用传给 `--candidate-ref`，并显式传入 `--commit`。对已发生的动作，重复命令返回同一回执的结果，不能把它计为第二次触达。
+
+### 无账号阶段的 Runtime 与本机存储
+
+本阶段采用[集成契约](../../system/runner-desktop-runtime-integration-contract.md)现有 2.20 插件声明和产品信任配置。智联只写自身清单和业务状态。Runtime 负责验签、安装、调度、设备绑定和结果补传。沿用原有 Device API 与授权边界，不新增协议字段、服务端硬编码工具或设备凭据。验收信任表只追加独立的智联验收公钥，限定 `ai.aidwork.zhaopin-recruiting`，不修改 BOSS 等历史签名者的权限。旧端无智联根时只拒绝该插件。
+
+1. 用户级状态落在 `%LOCALAPPDATA%\AidWork\zhaopin-cli\v1`，独立于安装包、当前目录和插件版本。复用 DPAPI CurrentUser、会话及批次锁。CLI 和 MCP 不接受模型传入存储路径。业务身份继续绑定企业、招聘者、职位和相应来源。正式状态诊断不创建目录或触发清理。
+2. 普通游标、预览和断点按创建时刻保留 24 小时。参考 Host Core [已完成日志回收](../../../clients/shared/local-tool-host-core/src/legacy/completionProof.ts)，本地已确认、已明确拒绝的回执按首次确定结果计 7 天，重复查询不续期。这里的起点为智联查证结果，宿主的 ACK 及补传另由 Runtime 管理。未决记录没有自动失效时间。清理按资源互斥，限制每轮成本，不删除未知、损坏或在用的记录，不因清理故障阻塞无关任务。到期只影响本机历史查证，新的外发仍须核对实际页面基线、已联系状态和授权。
+3. `doctor --json` 提供宿主读取的 `runtime_readiness`，遵守 5 秒探测上限，未连接 Chrome 仍能验包和安装。插件只声明只读状态工具，不把页面可见误报为业务已登录。真实账号走查后逐项开放能力并增发新版。
+4. 沿用[打包手册](../../guides/deployment/runtime-boss-release-guide.md)，单独选择 Zhaopin，核对固定 Node、原生输入、签名清单和迁移后运行。配套验收 Runtime 使用独立版本，离线验证实际商店安装、清单派生和旧插件兼容。无在线发布、部署或改动本机日常安装。
 
 ## 1. 先交付什么
 

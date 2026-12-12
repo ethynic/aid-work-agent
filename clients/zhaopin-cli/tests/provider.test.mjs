@@ -33,6 +33,8 @@ test('version 只声明真实可运行的只读状态，未知参数和未开放
 test('断开 Chrome 时 doctor 独立加载原生模块，报告检查结果与修复提示', () => {
   const { exit, json } = cli('doctor')
   assert.equal(exit, 1)
+  assert.equal(json.runtime_readiness.ready,false)
+  assert.ok(json.runtime_readiness.reason)
   assert.equal(json.code, 'CHROME_UNAVAILABLE')
   assert.equal(json.effect, 'none')
   assert.equal(json.data.native_input, process.platform === 'win32')
@@ -68,4 +70,21 @@ test('不能把相似域名当作企业页，多个标签时在握手前退出�
   const result = await check()
   assert.equal(result.code, 'TARGET_AMBIGUOUS')
   assert.doesNotMatch(JSON.stringify(result), /private|https:/)
+})
+
+test('doctor 在 Runtime 的 5 秒探测期限内结算挂起的本机连接', async t => {
+  const { spawn } = await import('node:child_process')
+  const server = createServer(() => {})
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const child = spawn(process.execPath, [entry, 'doctor','--json'], {
+    env:{...process.env,ZHAOPIN_CDP_PORT:String(server.address().port)}, timeout:5000, windowsHide:true,
+  })
+  let output = ''
+  child.stdout.on('data', bytes => { output += bytes })
+  assert.equal((await once(child,'close'))[0],1)
+  const report = JSON.parse(output)
+  assert.equal(report.code,'TIMEOUT')
+  assert.equal(report.runtime_readiness.ready,false)
 })

@@ -215,6 +215,14 @@
         "ai.aidwork.weixin"
       ],
       "test_only": true
+    },
+    {
+      "test_only": true,
+      "key_id": "aidwork-acceptance-zhaopin-v1",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAlGQ36uuu8vCQhQodCCLVDMYvnQerCVcGyaHvRh3CbwQ=\n-----END PUBLIC KEY-----\n",
+      "providers": [
+        "ai.aidwork.zhaopin-recruiting"
+      ]
     }
   ],
   "profile": "acceptance"

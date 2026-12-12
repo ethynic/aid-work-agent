@@ -40,3 +40,4 @@ export interface Page {
 }
 
 export type Context = { page: Page; store: Records }
+export type Bindings = { page: Page; store?: Records }

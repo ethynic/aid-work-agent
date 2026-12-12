@@ -3,11 +3,12 @@
 # （2026-10-21 实跑两次复现，RM API 实证占用者为 VS Code 文件 watcher）会导致
 # ZIP 写入时的 PermissionDenied——失败时用 Restart Manager 诊断占用者并退避重试。
 param(
-    [ValidateSet('Runtime', 'Boss', 'Wecom', 'Weixin', 'Browser')][string]$Component,
+    [ValidateSet('Runtime', 'Boss', 'Wecom', 'Weixin', 'Browser', 'Zhaopin')][string]$Component,
     [Alias('Profile')][ValidateSet('acceptance', 'production')][string]$ReleaseProfile = 'acceptance',
     [string]$Signer,
     [string]$WeixinSigner,
     [string]$BrowserSigner,
+    [string]$ZhaopinSigner,
     [string]$TrustRoots,
     [string]$ReleasePublicKeyFile,
     [string]$ReleaseId,
@@ -16,6 +17,7 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WecomVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WeixinVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BrowserVersion,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$ZhaopinVersion,
     [string]$LocaldbPythonDirectory,
     [string]$TargetRuntimeResources,
     [string]$SourceRef = 'HEAD',
@@ -30,16 +32,18 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-if (!$Component) { throw '请使用 -Component 指定单个组件：Runtime、Boss、Wecom、Weixin 或 Browser' }
+if (!$Component) { throw '请使用 -Component 指定单个组件：Runtime、Boss、Wecom、Weixin、Browser 或 Zhaopin' }
 $category = $Component.ToLowerInvariant()
 $includeRuntime = $category -eq 'runtime'
 $includeBoss = $category -eq 'boss'
 $includeWecom = $category -eq 'wecom'
 $includeWeixin = $category -eq 'weixin'
 $includeBrowser = $category -eq 'browser'
+$includeZhaopin = $category -eq 'zhaopin'
+if ($includeZhaopin -and $PublishTo) { throw 'Zhaopin 当前仅支持离线交付，不支持 -PublishTo' }
 $includePlugin = !$includeRuntime
 if ($includeRuntime -and !$RuntimeVersion) { throw 'Runtime 打包需要显式传入 -RuntimeVersion，例如 2.0.4' }
-foreach ($option in @('RuntimeVersion', 'BossVersion', 'WecomVersion', 'WeixinVersion', 'BrowserVersion')) {
+foreach ($option in @('RuntimeVersion', 'BossVersion', 'WecomVersion', 'WeixinVersion', 'BrowserVersion', 'ZhaopinVersion')) {
     if ($PSBoundParameters.ContainsKey($option) -and $option -ne "${Component}Version") {
         throw "-$option 不适用于所选组件 $Component"
     }
@@ -49,6 +53,7 @@ $pluginDefinition = (@{
     wecom = @{ directory = 'clients/wecom-cli'; display = 'WeCom'; build = 'build'; version = $WecomVersion; signer = 'Signer'; signerPath = $Signer; acceptanceSigner = 'acceptance-cli-v1' }
     weixin = @{ directory = 'clients/weixin-cli'; display = 'Weixin'; build = 'build:main'; version = $WeixinVersion; signer = 'WeixinSigner'; signerPath = $WeixinSigner; acceptanceSigner = 'acceptance-weixin-v1' }
     browser = @{ directory = 'clients/browser-provider'; display = 'Browser'; build = 'build'; version = $BrowserVersion; signer = 'BrowserSigner'; signerPath = $BrowserSigner; acceptanceSigner = 'acceptance-browser-v1' }
+    zhaopin = @{ directory = 'clients/zhaopin-cli'; display = 'Zhaopin'; build = 'build'; version = $ZhaopinVersion; signer = 'ZhaopinSigner'; signerPath = $ZhaopinSigner; acceptanceSigner = 'acceptance-zhaopin-v1' }
 })[$category]
 $localBuildRoot = Join-Path $env:LOCALAPPDATA 'AidWorkBuild'
 if ($PublishTo -and $ReleaseProfile -ne 'acceptance') { throw '-PublishTo agent2 只支持 acceptance 发行配置' }
@@ -146,6 +151,7 @@ if ($Plan) {
         wecom = $includeWecom; wecomVersion = $pluginVersions['wecom']
         weixin = $includeWeixin; weixinVersion = $pluginVersions['weixin']
         browser = $includeBrowser; browserVersion = $pluginVersions['browser']
+        zhaopin = $includeZhaopin; zhaopinVersion = $pluginVersions['zhaopin']
         runtimeSigning = if (!$includeRuntime) { 'not_selected' } elseif ($Unsigned -or $ReleaseProfile -eq 'acceptance') { 'unsigned' } else { 'signed' }
         versionDefaults = 'Runtime requires RuntimeVersion. An unspecified plugin version is resolved from SourceRef during isolation; Plan does not execute git.'
         sourceRef = $SourceRef; isolated = $true; outputDirectory = $OutputDirectory; batchOutputDirectory = $releaseRoot
@@ -203,7 +209,7 @@ if (!$WorkspacePrepared) {
     }
     $forward = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $workspace 'clients/agent-desktop/scripts/release-batch.ps1'), '-WorkspacePrepared', '-SourceCommit', $commit, '-OutputDirectory', $OutputDirectory)
     foreach ($key in $PSBoundParameters.Keys) {
-        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'WeixinSigner', 'BrowserSigner', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
+        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'WeixinSigner', 'BrowserSigner', 'ZhaopinSigner', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
         if ($key -eq 'Unsigned') { if ($Unsigned) { $forward += '-Unsigned' }; continue }
         $value = $PSBoundParameters[$key]
         if ($key -in @('TrustRoots', 'TargetRuntimeResources')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
@@ -476,7 +482,7 @@ if ($includePlugin) {
     $pluginReportPath = Join-Path $buildRoot 'plugin-verification.json'
     Invoke-Checked $pythonExe @('clients/runtime-plugin-packaging/verify-offline.py', '--directory', $pluginDir,
         '--node', $fixedNode, '--trust-roots', $TrustRoots) | Tee-Object -FilePath $pluginReportPath
-    if ($includeBoss) {
+    if ($includeBoss -or $includeZhaopin) {
         $outerCheck = Join-Path $buildRoot 'plugin-check/outer'
         $payloadCheck = Join-Path $buildRoot 'plugin-check/payload'
         Expand-Archive -LiteralPath $pluginPath -DestinationPath $outerCheck
@@ -516,17 +522,18 @@ $sourceState = @('isolated git archive; packaging-only working tree overlay; exp
 $buildInfo = [ordered]@{
     schemaVersion = 1; batch = $batchName; profile = $ReleaseProfile; component = $Component
     builtAt = (Get-Date).ToString('o'); baseCommit = $sourceBaseCommit; workingTree = $sourceState
-    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $pluginVersions['boss']; wecom = $pluginVersions['wecom']; weixin = $pluginVersions['weixin']; browser = $pluginVersions['browser']; node = $nodeSpec.version }
+    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $pluginVersions['boss']; wecom = $pluginVersions['wecom']; weixin = $pluginVersions['weixin']; browser = $pluginVersions['browser']; zhaopin = $pluginVersions['zhaopin']; node = $nodeSpec.version }
     hostPackageSha256 = $hostSha; buildInputSha256 = if ($runtimeManifest) { $runtimeManifest.buildInputSha256 } else { $null }
     verification = [ordered]@{
         runtimePackage = if ($includeRuntime) { 'passed' } else { 'not_selected' }
         runtimeVerify = if ($includeRuntime) { 'passed' } else { 'not_selected' }
         pluginOffline = if ($includePlugin) { 'passed' } else { 'not_selected' }
-        nativeInputLoad = if ($includeBoss) { 'passed' } else { 'not_selected' }
+        nativeInputLoad = if ($includeBoss -or $includeZhaopin) { 'passed' } else { 'not_selected' }
         bossTargetRuntime = if ($includeBoss) { $targetVerification } else { 'not_selected' }
         wecomTargetRuntime = if ($includeWecom) { $targetVerification } else { 'not_selected' }
         weixinTargetRuntime = if ($includeWeixin) { $targetVerification } else { 'not_selected' }
         browserTargetRuntime = if ($includeBrowser) { $targetVerification } else { 'not_selected' }
+        zhaopinTargetRuntime = if ($includeZhaopin) { $targetVerification } else { 'not_selected' }
         nsisInstallation = 'not_run'; oldInventoryUpgrade = 'not_run'; runtimeUiSmoke = 'not_run'; bossBusiness = 'not_run'; visualRecovery = 'not_run'
     }
 }

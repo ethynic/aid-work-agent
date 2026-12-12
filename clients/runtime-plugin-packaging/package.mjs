@@ -15,6 +15,7 @@ export const definitions = {
   weixin: { directory: 'weixin-cli', display_name: '微信', assets: ['drivers/ps1'] },
   wecom: { directory: 'wecom-cli', display_name: '企业微信', assets: ['drivers'], localdbPython: true },
   browser: { directory: 'browser-provider', display_name: '浏览器', assets: ['licenses'] },
+  zhaopin: { directory: 'zhaopin-cli', display_name: '智联招聘', dist: 'dist', assets: [] },
 }
 const defaultProviders = ['boss', 'weixin', 'wecom']
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -78,8 +79,8 @@ export function copyProviderDriverAssets(source, target) {
 }
 
 /** TypeScript leaves removed modules in dist; stage only files backed by current source. */
-export function copyCurrentProviderDist(source, target) {
-  const compiled = join(source, 'dist/src')
+export function copyCurrentProviderDist(source, target, dist = 'dist/src') {
+  const compiled = join(source, dist)
   cpSync(compiled, target, { recursive: true, filter: file => {
     if (lstatSync(file).isDirectory()) return true
     const path = relative(compiled, file).replace(/\\/g, '/')
@@ -87,8 +88,6 @@ export function copyCurrentProviderDist(source, target) {
     return existsSync(join(source, 'src', path))
   } })
 }
-
-const NATIVE_INPUT_SPEC = 'file:../shared/win32-native-input'
 
 /**
  * 处理 Provider 对第一方原生输入共享包的依赖（`file:../shared/win32-native-input`）。
@@ -99,28 +98,46 @@ const NATIVE_INPUT_SPEC = 'file:../shared/win32-native-input'
  * 需要先构建共享包（dist/），因为 --ignore-scripts 不会执行 prepack。
  */
 export function stageNativeInputDependency(source, stage, options = {}) {
+  return stageSharedDependency(source, stage, options, 'win32-native-input')
+}
+
+function stageSharedDependency(source, stage, options, directory) {
   const pkgPath = join(stage, 'package.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-  const spec = pkg.dependencies?.['@aid/win32-native-input']
+  const name = '@aid/' + directory
+  const spec = pkg.dependencies?.[name]
   if (!spec) return null
-  if (spec !== NATIVE_INPUT_SPEC) throw new Error(`Unsupported @aid/win32-native-input dependency spec: ${spec}`)
-  // source = clients/<provider>（与 package.json 的 file:../shared/win32-native-input 同级解析）
-  const origin = resolve(source, '../shared/win32-native-input')
-  if (!existsSync(join(origin, 'dist/index.js'))) throw new Error('Run npm --prefix clients/shared/win32-native-input build before packaging (dist/index.js missing)')
-  const { name: pkgName, version } = JSON.parse(readFileSync(join(origin, 'package.json'), 'utf8'))
-  const tarball = `${pkgName.replace(/^@/, '').replace('/', '-')}-${version}.tgz`
+  if (spec !== 'file:../shared/' + directory) throw new Error(`Unsupported ${name} dependency spec: ${spec}`)
+  const origin = resolve(source, '../shared', directory)
+  if (!existsSync(join(origin, 'dist/index.js'))) throw new Error(`Run npm --prefix clients/shared/${directory} build before packaging (dist/index.js missing)`)
+  const metadata = JSON.parse(readFileSync(join(origin, 'package.json'), 'utf8'))
+  const tarball = `aid-${directory}-${metadata.version}.tgz`
   // 每次从当前构建产物重新 pack 到临时目录（评审 P2）：同版本源码更新后，源码树残留的
   // 旧 tgz 不得混入发布——签名与摘要只能证明内容完整，证明不了内容是最新的。
   const npm = options.npm_cli && existsSync(options.npm_cli) ? options.npm_cli : 'npm'
   const node = options.node && existsSync(options.node) ? options.node : process.execPath
-  const packDir = mkdtempSync(join(tmpdir(), 'aid-native-input-pack-'))
+  const packDir = mkdtempSync(join(tmpdir(), 'aid-shared-pack-'))
   try {
-    execFileSync(node, [npm, 'pack', '--ignore-scripts', '--no-audit', '--no-fund', `--pack-destination=${packDir}`], { cwd: origin, timeout: 60000, stdio: 'pipe' })
+    let cwd = origin
+    if (pkg.dependencies['@aid/local-tool-host-core']) {
+      cwd = join(packDir, directory)
+      copyCurrentProviderDist(origin, join(cwd, 'dist'), 'dist')
+      if (directory === 'local-tool-host-core') {
+        // Core 在仓库内指向兄弟目录。分发时复用顶层刚打好的同版本原生包。
+        const native = JSON.parse(readFileSync(join(origin, '../win32-native-input/package.json'), 'utf8'))
+        if (metadata.dependencies[native.name] !== 'file:../win32-native-input' || !pkg.dependencies[native.name]) {
+          throw new Error('Missing shared native dependency for Host Core')
+        }
+        metadata.dependencies[native.name] = native.version
+      }
+      writeFileSync(join(cwd, 'package.json'), JSON.stringify(metadata))
+    }
+    execFileSync(node, [npm, 'pack', '--ignore-scripts', '--no-audit', '--no-fund', `--pack-destination=${packDir}`], { cwd, timeout: 60000, stdio: 'pipe' })
     const produced = join(packDir, tarball)
     if (!existsSync(produced)) throw new Error(`npm pack did not produce ${tarball}`)
     cpSync(produced, join(stage, tarball))
   } finally { rmSync(packDir, { recursive: true, force: true }) }
-  pkg.dependencies['@aid/win32-native-input'] = `file:./${tarball}`
+  pkg.dependencies[name] = `file:./${tarball}`
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
   return tarball
 }
@@ -129,11 +146,13 @@ async function buildProvider(name, options, signer) {
   const definition = definitions[name]
   if (!definition) throw new Error('Unknown first-party Provider')
   const source = join(clients, definition.directory)
-  if (!existsSync(join(source, 'dist/src/cli/index.js'))) throw new Error('Build Provider before packaging')
+  const dist = definition.dist ?? 'dist/src'
+  const entry = dist + '/cli/index.js'
+  if (!existsSync(join(source, entry))) throw new Error('Build Provider before packaging')
   const stage = mkdtempSync(join(tmpdir(), 'aid-provider-package-'))
   try {
-    if (name === 'wecom' || name === 'weixin') copyCurrentProviderDist(source, join(stage, 'dist/src'))
-    else cpSync(join(source, 'dist/src'), join(stage, 'dist/src'), { recursive: true })
+    if (['wecom','weixin','zhaopin'].includes(name)) copyCurrentProviderDist(source, join(stage, dist), dist)
+    else cpSync(join(source, dist), join(stage, dist), { recursive: true })
     for (const assets of definition.assets) {
       // BOSS needs approved PowerShell drivers, not developer live probes.
       if (assets === 'scripts') {
@@ -167,12 +186,10 @@ async function buildProvider(name, options, signer) {
     // 首发原生输入共享包依赖：file: 相对路径在临时 stage 无法解析，重写为
     // 仓内 tgz（见 stageNativeInputDependency）；此时锁文件需要 npm 重新生成，
     // 用 install 而不是 ci（其余依赖仍按既有锁定版本解析）
-    const nativeInputTarball = stageNativeInputDependency(source, stage, options)
-    execFileSync(options.node, [npm, nativeInputTarball ? 'install' : 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: stage, timeout: 120000, stdio: 'pipe' })
-    if (nativeInputTarball) {
-      rmSync(join(stage, nativeInputTarball), { force: true })
-      // 重写后的锁文件不回源；manifest 按实际 staged 内容生成
-    }
+    const tarballs = [stageNativeInputDependency(source, stage, options),
+      stageSharedDependency(source, stage, options, 'local-tool-host-core')].filter(Boolean)
+    execFileSync(options.node, [npm, tarballs.length ? 'install' : 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: stage, timeout: 120000, stdio: 'pipe' })
+    for (const file of tarballs) rmSync(join(stage, file))
     // npm creates executable wrapper links; these are unnecessary in a node-entry distribution.
     rmSync(join(stage, 'node_modules/.bin'), { recursive: true, force: true })
     const pkg = JSON.parse(readFileSync(join(stage, 'package.json'), 'utf8'))
@@ -181,10 +198,10 @@ async function buildProvider(name, options, signer) {
     writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
     if (existsSync(join(source, 'provider-manifest.json'))) {
       const identity = JSON.parse(readFileSync(join(source, 'provider-manifest.json'), 'utf8'))
-      identity.entrypoint = ['dist/src/cli/index.js', 'mcp', '--stdio']
+      identity.entrypoint = [entry, 'mcp', '--stdio']
       writeFileSync(join(stage, 'provider-manifest.json'), JSON.stringify(identity, null, 2) + '\n')
     }
-    const reported = JSON.parse(execFileSync(options.node, [join(stage, 'dist/src/cli/index.js'), 'version', '--json'], { cwd: stage, timeout: 30000, encoding: 'utf8' }))
+    const reported = JSON.parse(execFileSync(options.node, [join(stage, entry), 'version', '--json'], { cwd: stage, timeout: 30000, encoding: 'utf8' }))
     const manifest = {
       ...reported, manifest_version: 1, display_name: definition.display_name, description: pkg.description,
       distribution: { platform: 'win32', arch: 'x64', node: { version: '22.23.3', modules_abi: '127' }, required_files: filesUnder(stage) },
@@ -232,6 +249,7 @@ export async function main(argv) {
     mkdirSync(output, { recursive: true })
     const providers = options.provider === 'browser'
       ? ['ai.aidwork.browser']
+      : options.provider === 'zhaopin' ? ['ai.aidwork.zhaopin-recruiting']
       : ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom']
     writeFileSync(join(output, 'ISOLATED-TEST-TRUST-ROOT.json'), JSON.stringify({ schemaVersion: 1, profile: 'acceptance', roots: [{ test_only: true, key_id: signer.key_id, public_key: pair.publicKey.export({ format: 'pem', type: 'spki' }), providers }] }, null, 2) + '\n', { flag: 'wx' })
     writeFileSync(join(output, 'DEVELOPMENT-ONLY.txt'), 'Isolated development packages. Production trust and release acceptance are not provided. CPython 3.12.10 needs release security review.\n', { flag: 'wx' })

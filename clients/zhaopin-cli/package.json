@@ -1,5 +1,6 @@
 {
   "name": "zhaopin-cli",
+  "description": "智联招聘企业端本机 Chrome 只读状态检查",
   "version": "0.1.0",
   "private": true,
   "type": "module",

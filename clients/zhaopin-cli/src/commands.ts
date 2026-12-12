@@ -3,8 +3,8 @@ import { DesktopLockTimeoutError } from '@aid/local-tool-host-core/legacy/deskto
 import { z } from 'zod'
 import { greet, send, verify } from './delivery.js'
 import { selectJob, validText } from './input.js'
-import type { Context, Field, Filter, Snapshot } from './page.js'
-import { day, digest, StorageError } from './records.js'
+import type { Bindings, Context, Field, Filter, Snapshot } from './page.js'
+import { day, digest, Records, StorageError } from './records.js'
 import { batch, BatchReader, inbox, jobs, limit, listInbox, listJobs, ref, resumeDetail, scopeKey } from './recruiting.js'
 import { result, stopCode, within } from './result.js'
 
@@ -160,7 +160,7 @@ const registry = {
 
 export const commands = new Map(Object.entries(registry))
 
-export async function execute(ctx: Context, name: string, input: Record<string, unknown>, cancel: AbortSignal) {
+export async function execute(ctx: Bindings, name: string, input: Record<string, unknown>, cancel: AbortSignal) {
   const handler = commands.get(name)
   if (!handler) return result('INVALID_ARGUMENT', '未知命令')
   const ms = name === 'resume-batch' ? 117000 : ['send-to', 'greet'].includes(name) ? 57000 : 27000
@@ -169,7 +169,10 @@ export async function execute(ctx: Context, name: string, input: Record<string, 
   const signal = AbortSignal.any([cancel, budget.signal])
   try {
     signal.throwIfAborted()
-    return await handler.execute(ctx, name, input, signal)
+    const store = ctx.store ?? new Records()
+    const report = await handler.execute({ page: ctx.page, store }, name, input, signal)
+    if (store instanceof Records && report.code !== 'BUSY') await store.cleanup(signal)
+    return report
   } catch (error) {
     if (error instanceof StorageError) return result('STORAGE_ERROR', '无法安全读写本机记录')
     if (signal.aborted) return result(stopCode(signal), '操作已停止')

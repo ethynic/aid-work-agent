@@ -60,15 +60,26 @@ def main():
             appdata.mkdir()
             env = {key: os.environ[key] for key in ['SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'USERNAME'] if key in os.environ}
             env.update({'PATH': str(windows / 'System32') + ';' + str(windows / 'System32/WindowsPowerShell/v1.0'), 'LOCALAPPDATA': str(appdata), 'APPDATA': str(appdata)})
-            cli = str(stage / 'dist/src/cli/index.js')
+            zhaopin = manifest['provider_id'] == 'ai.aidwork.zhaopin-recruiting'
+            entry = 'dist/cli/index.js' if zhaopin else 'dist/src/cli/index.js'
+            if manifest['entrypoint'] != [entry, 'mcp', '--stdio']:
+                raise ValueError('Unexpected signed CLI entrypoint')
+            if zhaopin:
+                env['ZHAOPIN_CDP_PORT'] = '1'
+            cli = str(stage / entry)
             reported = json.loads(subprocess.check_output([str(args.node.resolve()), cli, 'version', '--json'], cwd=stage, env=env, timeout=30))
             for field in ['provider_id', 'provider_version', 'entrypoint', 'tools', 'schema_digest', 'protocol', 'transport']:
                 if reported[field] != manifest[field]:
                     raise ValueError('Version contract mismatch: ' + field)
-            doctor = subprocess.run([str(args.node.resolve()), cli, 'doctor', '--json'], cwd=stage, env=env, timeout=30, capture_output=True)
+            doctor = subprocess.run([str(args.node.resolve()), cli, 'doctor', '--json'], cwd=stage, env=env, timeout=5 if zhaopin else 30, capture_output=True)
             report = json.loads(doctor.stdout)
             if doctor.returncode not in [0, 1] or not isinstance(report['runtime_readiness']['ready'], bool):
                 raise ValueError('Doctor did not return truthful structured readiness')
+            if zhaopin:
+                if doctor.returncode != 1 or report['runtime_readiness']['ready'] or not report['data']['native_input']:
+                    raise ValueError('Zhaopin must report missing Chrome and load native input')
+                if reported['tool_declaration'] != manifest['tool_declaration']:
+                    raise ValueError('Zhaopin signed tool declaration mismatch')
             if manifest['provider_id'] == 'ai.aidwork.wecom':
                 if (stage / 'ocr-python').exists() or not (stage / 'localdb-python' / 'asset-provenance.json').is_file():
                     raise ValueError('WeCom requires independent localdb-python without OCR payload')

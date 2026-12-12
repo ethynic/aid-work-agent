@@ -56,8 +56,10 @@ test('installation preflight uses the target public roots and Host tools, not th
     assert.equal((await verifyPluginRuntime(home, bossPath, 'boss')).result, 'BOSS_TARGET_RUNTIME_PASS')
     writeFileSync(join(home, 'host/productTrust.js'),
       'export const providerIdsOfTrust = roots => [...new Set(roots.flatMap(root => root.providers))]')
-    for (const provider of ['weixin', 'browser']) {
-      const optionalManifest = { ...manifest, provider_id: 'ai.aidwork.' + provider, tools: [{ name: provider + '_fixture' }] }
+    for (const provider of ['weixin', 'zhaopin', 'browser']) {
+      const target = provider === 'zhaopin' ? 'zhaopin-recruiting' : provider
+      const tools = [{ name: provider === 'zhaopin' ? 'zhaopin_status' : provider + '_fixture', annotations:{ readOnlyHint:true } }]
+      const optionalManifest = { ...manifest, provider_id: 'ai.aidwork.' + target, tools, tool_declaration:{ version:1, tools:tools.map(({name})=>({name})) } }
       const optionalPayload = await zipBytes([['runtime-manifest.json', Buffer.from(JSON.stringify(optionalManifest))], ['index.js', cli]])
       const optional = await createOfflinePackage(optionalPayload, optionalManifest,
         { release_id: 'fixture-' + provider, key_id: trust.key_id, created_at: '2026-11-02T00:00:00Z' },
@@ -65,7 +67,9 @@ test('installation preflight uses the target public roots and Host tools, not th
       const optionalPath = join(home, provider + '.aidplugin.zip'); writeFileSync(optionalPath, optional.archive)
       await assert.rejects(verifyPluginRuntime(home, optionalPath, provider), 'Each plugin needs its own target trust coverage')
       writeFileSync(roots, JSON.stringify({ roots: [{ ...trust, providers: [...trust.providers, optionalManifest.provider_id] }] }))
-      assert.equal((await verifyPluginRuntime(home, optionalPath, provider)).result, provider.toUpperCase() + '_TARGET_RUNTIME_PASS')
+      const targetReport = await verifyPluginRuntime(home, optionalPath, provider)
+      assert.equal(targetReport.result, provider.toUpperCase() + '_TARGET_RUNTIME_PASS')
+      if (provider === 'zhaopin') assert.deepEqual(targetReport.tools,['zhaopin_status'])
     }
     const old = join(home, 'old'); mkdirSync(old)
     const { cpSync } = await import('node:fs'); cpSync(join(home, 'host'), join(old, 'host'), { recursive: true })

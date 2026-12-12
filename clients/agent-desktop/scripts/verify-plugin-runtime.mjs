@@ -6,11 +6,12 @@ import { pathToFileURL } from 'node:url'
 const providerIds = {
   boss: 'ai.aidwork.boss-recruiting', wecom: 'ai.aidwork.wecom',
   weixin: 'ai.aidwork.weixin', browser: 'ai.aidwork.browser',
+  zhaopin: 'ai.aidwork.zhaopin-recruiting',
 }
 
 // Read only the target's public resources. Do not import a plugin or modify its trust store.
 export async function verifyPluginRuntime(resources, packagePath, provider = 'wecom') {
-  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss, wecom, weixin or browser as the target provider')
+  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss, wecom, weixin, browser or zhaopin as the target provider')
   const runtime = existsSync(join(resources, 'runtime/trust-roots.json')) ? join(resources, 'runtime') : resolve(resources)
   const core = join(runtime, 'host/node_modules/@aid/local-tool-host-core')
   const version = JSON.parse(readFileSync(join(core, 'package.json'), 'utf8')).version
@@ -27,12 +28,16 @@ export async function verifyPluginRuntime(resources, packagePath, provider = 'we
   const verified = await verifyOfflinePackage(readFileSync(packagePath), roots, { ...facts, runtime_version: runtimeVersion }, providers)
   if (verified.manifest.provider_id !== providerIds[provider]) throw new Error(`Expected a ${provider} plugin`)
   const report = { result: `${provider.toUpperCase()}_TARGET_RUNTIME_PASS`, resources: runtime, runtimeVersion, hostVersion, coreVersion: version, providerVersion: verified.manifest.provider_version, publisher: verified.envelope.publisher_key_id }
-  if (provider === 'wecom') {
-    if (!verified.declaration) throw new Error('WeCom plugin lacks a valid signed tool declaration')
+  if (provider === 'wecom' || provider === 'zhaopin') {
+    if (!verified.declaration) throw new Error(`${provider} plugin lacks a valid signed tool declaration`)
     const { deriveProviderManifest } = await import(pathToFileURL(join(core, 'dist/legacy/providers.js')).href)
-    const allowed = deriveProviderManifest(verified.manifest).tools
+    const derived = deriveProviderManifest(verified.manifest)
+    const allowed = derived.tools
     const declared = verified.declaration.tools.map(tool => tool.name)
-    if (declared.some(name => !allowed.includes(name))) throw new Error('Target Runtime rejects a signed WeCom tool')
+    if (declared.some(name => !allowed.includes(name))) throw new Error(`Target Runtime rejects a signed ${provider} tool`)
+    if (provider === 'zhaopin' && (allowed.length !== 1 || allowed[0] !== 'zhaopin_status' || derived.write_tools.size)) {
+      throw new Error('Expected the read-only Zhaopin status declaration')
+    }
     report.tools = [...allowed]
   }
   return report

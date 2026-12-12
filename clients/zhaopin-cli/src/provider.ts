@@ -7,7 +7,7 @@ import { result } from './result.js'
 import { inspect, localPort } from './status.js'
 import { z } from 'zod'
 import { commands, execute } from './commands.js'
-import type { Context } from './page.js'
+import type { Bindings } from './page.js'
 
 const version: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const status = {
@@ -25,7 +25,7 @@ function businessTools() {
   }))
 }
 
-export function manifest(ctx?: Context) {
+export function manifest(ctx?: Bindings) {
   const tools = [status, ...(ctx ? businessTools() : [])]
   const canonical = JSON.stringify(tools, (_, value) =>
     value && typeof value === 'object' && !Array.isArray(value)
@@ -41,7 +41,7 @@ export function manifest(ctx?: Context) {
   }
 }
 
-export async function serve(ctx?: Context) {
+export async function serve(ctx?: Bindings) {
   const server = new Server({ name: 'zhaopin-cli', version }, {
     capabilities: { tools: {} },
     instructions: ctx ? '串行调用。外发默认预览，未知结果只查证。'

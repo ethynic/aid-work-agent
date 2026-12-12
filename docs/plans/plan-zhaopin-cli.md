@@ -10,7 +10,8 @@
 | Phase 2B | 跨进程恢复及其余离线业务逻辑 | ✅ 完成（2026-12-12） | 13 个业务命令合成验证，独测 36/36、共享 DPAPI 10/10，恢复误报和误拦截已修复并复审 |
 | Phase 3 | 收件、推荐、简历、会话和续读 | 📋 待开发 | 首批交付，按已验证能力开放 |
 | Phase 4 | 搜索、筛选、单人招呼、回复和查证 | 📋 待开发 | 外发与搜索可独立验收 |
-| Phase 5 | Runtime 接入、兼容验证和打包 | 📋 待开发 | 需补智联发布配置，未发包 |
+| Phase 5A | 正式目录、保留策略、Runtime 离线接入和验收包 | 🔧 进行中 | 从 4ba8cbc78 提前开发，先验证只读清单及旧插件兼容 |
+| Phase 5B | 实际业务能力开放和交付 | 📋 待开发 | 真实页面验证后按能力开放，重新打包 |
 
 [调研依据](../research/zhaopin-cli-20261212.md) · [命令和可靠性设计](../design/recruiting/zhaopin-cli-design.md) · [共同契约](../system/runner-desktop-runtime-integration-contract.md) · [输入规范](../guides/development/desktop-client-operation-reliability.md)
 
@@ -40,7 +41,7 @@
 2. **Phase 3** 先跑通一条投递到一份简历，再加推荐、会话、列表续页及多份读取。按真实接口或控件证据实现，确认单份失败、关闭失败、已读引起重排和部分返回均可恢复。核对返回体长度，内容过大时按条分批，保留未读引用。
 3. **Phase 4** 搜索和筛选逐项回读。外发先实现无副作用预览和写后查证，再接单次提交。以平台授权和专用测试收件人为前提，覆盖真实新消息、历史同文、同事已回复和断连，不向普通求职者做故障注入或重复外发。未能证明已发的样本分别计入未知。
 4. **Phase 5** 核对插件身份、信任配置、签名清单、Agent 开关、设备绑定、桌面互斥、取消、回执与补传。验证新服务端搭配已交付的旧 Runtime 和 BOSS，原接单、恢复、回执与计费不受影响。新设备未安装智联时其他插件正常。若出现共用接口改动，先登记版本、唯一写入者与兼容方案，完成对应检查点和双端样例。
-5. **交付** 按[发行手册](../guides/deployment/runtime-boss-release-guide.md)先扩展现有批次脚本的智联组件、版本日志与签名验包配置，再走计划预览和正式打包。不能用 Boss 名义出包。验包后按 builtAt 登记。部署另需当场明确授权。
+5. **交付** 按[发行手册](../guides/deployment/runtime-boss-release-guide.md)选择 Zhaopin 组件，先预览，再构建并核验目标 Runtime。每次更新使用新版本。验包后按 builtAt 登记。部署另需当场明确授权。
 
 后续涉及候选人资料、外发、共享输入或 Runtime 的实现按高风险流程执行，开发自测、独立测试、只读评审串行进行。每阶段在本计划记录命令、退出状态、版本、实测覆盖和未验证项，再更新索引。
 
@@ -95,7 +96,24 @@ Phase 2 首次交付只支持同一进程内的同一轮清单恢复。后续先
 | 会话与回复 | `chats`、`history`、`replyTarget` 的会话归属、消息方向、基线及已读变化 | 只读历史、预览回复，确认新增消息和已有草稿均能阻止错误提交 |
 | 授权样例触达 | `observe`、`fill`、`greeting`、`submit`、`evidence` 的目标、权益、最早提交点和可查证回执 | 在指定测试对象上分别验证一条回复和一次招呼，只读复查能辨别成功、拒绝与未知 |
 
-正式接线前还要从宿主确定受控目录、调用归属和回执保留策略。先验证当前 Windows 用户，再验证不同系统用户之间不可复用记录。正式清单按已验证的能力启用，Runtime 分发另按 Phase 5 执行。
+本机目录和回执保留策略提前纳入 Phase 5A。真实接线时核实招聘身份和调用归属，跨 Windows 用户不可复用记录另做验证。正式清单按已验证的能力启用。
+
+### Phase 5A 账号到位前的验收
+
+按[设计](../design/recruiting/zhaopin-cli-design.md)补充用户级目录和定期回收测试。覆盖进程重启、过期与未决混存、先后查证、正在使用或损坏记录、目录隔离。按原生 Windows 开发环境验证只读诊断、清单和包内依赖。插件版本 0.1.0，配套验收 Runtime 2.0.13。两者均先运行 Plan，正式构建从已审核的源码提交归档。检查搬迁、原生输入、目标 Runtime 验签、隔离商店和既有 BOSS 兼容，按成品记录时间、摘要和覆盖边界。
+
+验收配置单独登记智联签名者，原 26 个签名者保持不变。只提交公开根。生产信任不变。以下检查于 2026-12-12 在当前分支执行。
+
+| 检查 | 结果 |
+|---|---|
+| `npm.cmd --prefix clients/zhaopin-cli test` | 独测退出 0，41/41。另验预记与已决混存、跨进程在用跳过、坏密文隔离和临时用户目录。挂起诊断约 3.89 秒内报告未就绪 |
+| `npm.cmd --prefix clients/runtime-plugin-packaging test` | 独测退出 0，16/16。另用固定 Node 22.23.3 / ABI127 和临时独立验收签名验证迁移和原生输入加载 |
+| `node --test clients/agent-desktop/scripts/tests/release-batch.test.mjs clients/agent-desktop/scripts/tests/plugin-runtime.test.mjs` | 独测退出 0，14/14。只读评审检查存储、清理、插件入口、目标验证与历史组件分支，无阻断项 |
+| `npm.cmd --prefix clients/agent-desktop run runtime:test:packaging` | 退出 0，21/21，覆盖历史签名者和产品信任 |
+| WSL2 Ubuntu 22.04 的 `docker compose -f docker-compose.dev-tools.yml`，运行 `tests/unit/test_config.py tests/unit/local_tools/test_runtime_plugin_tools.py tests/unit/local_tools/test_plugin_operations.py -p no:cacheprovider -q --disable-warnings` | 默认镜像缺 rfc8785，收集失败。临时覆盖 python 镜像为本机已有的 `aid-agent-api:plugin-tools-native-test`，目标工作区挂载到 /app，退出 0，61 项通过，18 条警告 |
+| 已交付 Runtime 2.0.12 与 BOSS 1.2.4 | 核对旧安装器及 3,839 个资源文件，在独立 PluginStore 导入真实 BOSS 签名包，解析 25 个工具。离线服务端接受原签名清单，缓存复核仍为 25 个工具 |
+
+验收版自检按 0.1.0 的只读清单验证。后续真实能力通过验收时，将目标验包脚本中的工具断言同步到下一版清单，继续核对读写标记和真实适配证据。
 
 ## 4. 关键验收用例
 

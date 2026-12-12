@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { commands, execute } from '../commands.js'
-import type { Context } from '../page.js'
+import type { Bindings } from '../page.js'
 import { manifest, serve } from '../provider.js'
 import { result } from '../result.js'
 import { inspect, localPort } from '../status.js'
@@ -27,7 +27,7 @@ function parameters(args: string[], properties: Record<string, boolean | z.core.
   return input
 }
 
-export async function runCli([command, ...args]: string[], ctx?: Context) {
+export async function runCli([command, ...args]: string[], ctx?: Bindings) {
   if (command === 'mcp' && args.length === 1 && args[0] === '--stdio') return serve(ctx)
   const json = args.includes('--json')
   const known = command && ['version', 'doctor', 'status'].includes(command)
@@ -59,5 +59,8 @@ export async function runCli([command, ...args]: string[], ctx?: Context) {
     console.log(json ? JSON.stringify(info) : info.provider_id + ' ' + info.provider_version)
     return
   }
-  print(await inspect(localPort(), AbortSignal.timeout(27000), command === 'doctor'))
+  const doctor = command === 'doctor'
+  const report = await inspect(localPort(), AbortSignal.timeout(doctor ? 3000 : 27000), doctor)
+  if (doctor) Object.assign(report, { runtime_readiness: { ready: report.success, reason: report.message } })
+  print(report)
 }

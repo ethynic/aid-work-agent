@@ -9,6 +9,7 @@ type Report = ReturnType<typeof result>
 type Receipt = {
   receipt_ref: string; thread: string; last: string; body: string
   kind: 'reply' | 'greet'; status: ReturnType<typeof evidenceStatus>
+  settledAt?: number
 }
 type Preview = Pick<Greeting, 'candidate' | 'thread' | 'last' | 'units'> & {
   owner: string; expires: number; body: string
@@ -30,6 +31,7 @@ function outcome(row: Receipt) {
 async function saveOutcome(ctx: Context, key: string, rows: Receipt[], row: Receipt) {
   const report = outcome(row)
   if (row.status !== 'inconclusive') {
+    row.settledAt ??= ctx.store.now()
     try { await ctx.store.put(key, rows) }
     catch { return result('STORAGE_ERROR', '已有明确结果，本机记录更新失败', report.data, report.effect) }
   }

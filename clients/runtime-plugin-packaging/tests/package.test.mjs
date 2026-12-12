@@ -7,20 +7,22 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import canonicalize from 'canonicalize'
-import { createOfflinePackage, copyCurrentProviderDist, copyProviderScriptAssets, copyProviderDriverAssets, filesUnder, sha256, zipBytes, main, stageNativeInputDependency } from '../package.mjs'
+import { definitions, createOfflinePackage, copyCurrentProviderDist, copyProviderScriptAssets, copyProviderDriverAssets, filesUnder, sha256, zipBytes, main, stageNativeInputDependency } from '../package.mjs'
 
-for (const [provider, removedModule] of [['WeCom', 'cli/addCustomer.js'], ['Weixin', 'platform/liveBridge.js']]) {
+for (const [provider, removedModule] of [['WeCom', 'cli/addCustomer.js'], ['Weixin', 'platform/liveBridge.js'], ['Zhaopin','cli/old.js']]) {
   test(`${provider} staging excludes removed compiled commands even when dist is stale`, () => {
     const root = mkdtempSync(join(tmpdir(), 'aid-provider-stale-dist-'))
     try {
+      const dist = provider === 'Zhaopin' ? definitions.zhaopin.dist : 'dist/src'
+      if (provider === 'Zhaopin') assert.equal(dist,'dist')
       mkdirSync(join(root, 'src/cli'), { recursive: true })
-      mkdirSync(join(root, 'dist/src/cli'), { recursive: true })
+      mkdirSync(join(root,dist,'cli'), { recursive: true })
       writeFileSync(join(root, 'src/cli/index.ts'), 'export {}')
-      writeFileSync(join(root, 'dist/src/cli/index.js'), 'export {}')
-      const removed = join(root, 'dist/src', removedModule)
+      writeFileSync(join(root,dist,'cli/index.js'), 'export {}')
+      const removed = join(root, dist, removedModule)
       mkdirSync(dirname(removed), { recursive: true })
       writeFileSync(removed, 'throw Error("stale")')
-      copyCurrentProviderDist(root, join(root, 'staged'))
+      copyCurrentProviderDist(root, join(root, 'staged'), dist)
       assert.ok(existsSync(join(root, 'staged/cli/index.js')))
       assert.ok(!existsSync(join(root, 'staged', removedModule)))
     } finally { rmSync(root, { recursive: true, force: true }) }

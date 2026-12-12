@@ -1,8 +1,10 @@
 # 第一方 Runtime 离线包格式与打包入口
 
-**Runtime 和 BOSS、企业微信、微信、浏览器的独立打包及交付入口见[统一打包手册](../../docs/guides/deployment/runtime-boss-release-guide.md)。** 手册包含验收签名配置默认路径及企微便携 Python 准备步骤。
+**Runtime 和 BOSS、企业微信、微信、浏览器、智联招聘的独立打包及交付入口见[统一打包手册](../../docs/guides/deployment/runtime-boss-release-guide.md)。** 手册包含验收签名配置默认路径及企微便携 Python 准备步骤。
 
-此目录仅在构建机运行。客户机接收 `.aidplugin.zip`，验证签名与清单后解包，不运行 npm、pip、Git 或安装 hook。支持 BOSS、微信、企业微信和浏览器。工具集合由本次插件 `version --json` 和 `runtime-manifest.json` 产生，Host 按 Runtime 的受信策略执行。
+此目录仅在构建机运行。客户机接收 `.aidplugin.zip`，验证签名与清单后解包，不运行 npm、pip、Git 或安装 hook。工具集合由本次插件 `version --json` 和 `runtime-manifest.json` 产生，Host 按 Runtime 的受信策略执行。
+
+智联招聘由 `-Component Zhaopin` 单独构建。插件使用 `dist/cli/index.js`，携带共享原生输入和 Host Core 运行依赖。独立签名仅授权 `ai.aidwork.zhaopin-recruiting`。运行范围见[智联 CLI 说明](../zhaopin-cli/README.md)。
 
 ## 包格式
 

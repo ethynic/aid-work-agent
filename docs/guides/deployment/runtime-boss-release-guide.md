@@ -11,6 +11,7 @@
 | `Wecom` | `wecom-<版本>.aidplugin.zip` |
 | `Weixin` | `weixin-<版本>.aidplugin.zip` |
 | `Browser` | `browser-<版本>.aidplugin.zip` |
+| `Zhaopin` | `zhaopin-<版本>.aidplugin.zip`，离线验收 |
 
 ## 2. 构建机条件
 
@@ -28,7 +29,7 @@ python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output "$env:LO
 
 - 默认从当前检出的提交 `HEAD` 构建，使用 `-SourceRef` 可指定已核对的其他分支、标签或提交。脚本把 Git 源码归档到临时工作区，只叠加入口列出的打包文件，`build-info.json` 记录实际 `baseCommit`。
 - Runtime 必须显式传入三段式稳定版本 `-RuntimeVersion`，例如 `2.0.4`。Runtime 2.0 修复线只递增补丁位。完整 Desktop、Runtime Host 和 Core 各自维护自己的版本。
-- 插件默认读取归档源码中对应的 `package.json`。也可分别使用 `-BossVersion`、`-WecomVersion`、`-WeixinVersion`、`-BrowserVersion` 覆盖所选插件版本。覆盖只写隔离副本，新内容发布时使用新版本。
+- 插件默认读取归档源码中对应的 `package.json`。也可分别使用 `-BossVersion`、`-WecomVersion`、`-WeixinVersion`、`-BrowserVersion`、`-ZhaopinVersion` 覆盖所选插件版本。覆盖只写隔离副本，新内容发布时使用新版本。
 - `-Plan` 不运行 Git 或 npm，不读取签名配置，不生成文件。未显式指定的插件版本及最终版本目录在实际构建时解析。
 
 ### 版本打包日志
@@ -42,6 +43,7 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 | 企业微信 | [企业微信打包日志](release-logs/wecom.md) |
 | 微信 | [微信打包日志](release-logs/weixin.md) |
 | 浏览器 | [浏览器打包日志](release-logs/browser.md) |
+| 智联招聘 | [智联招聘打包日志](release-logs/zhaopin.md) |
 
 出包前写版本号和本版更新内容。验包通过后，按本批 `build-info.json` 的 `builtAt` 补记实际打包时间（含时区），并提交日志。内容写清用户能看到的变化、修复的问题或交付上的调整。同一版本只维护一条，补发沿用原批次记录。
 
@@ -54,6 +56,7 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 | BOSS、企微 | `configs/runtime-plugin-signers/acceptance-cli-v1/signer.json` | `-Signer` |
 | 微信 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-weixin-v1\signer.json` | `-WeixinSigner` |
 | 浏览器 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-browser-v1\signer.json` | `-BrowserSigner` |
+| 智联招聘 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-zhaopin-v1\signer.json` | `-ZhaopinSigner` |
 
 将 BOSS、企微原有的 `acceptance-cli-v1` 签名配置及对应私钥一起放入项目约定目录，保留配置中私钥文件的相对路径。整个 `configs/runtime-plugin-signers/` 已由 Git 忽略，只留在构建机并继续使用构建账号的文件权限保护。项目路径缺少配置时，脚本兼容原 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式指定的签名配置优先。
 
@@ -69,6 +72,7 @@ powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Wecom
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Weixin
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Browser
+powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Zhaopin
 ```
 
 可在所选命令末尾加 `-Plan` 预览，或用 `-TargetRuntimeResources 'C:\Runtime\resources'` 为插件核验指定 Runtime。
@@ -79,7 +83,8 @@ powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 
 
 ## 7. 验包与证据
 
-- 每个插件独立签名并验证清单和搬迁后的 version/doctor。BOSS 另验证原生输入模块加载，企微核对便携 Python。
+- 每个插件独立签名并验证清单和搬迁后的 version/doctor。BOSS 和智联另验证原生输入模块加载，企微核对便携 Python。
+- 智联只走离线打包，验收签名限定 `ai.aidwork.zhaopin-recruiting`。验包时将 `-TargetRuntimeResources` 指向含该公钥的配套验收 Runtime 的 `resources`。旧版缺少公钥会拒绝智联插件，勿修改已安装的信任文件。0.1.0 仅提供只读状态，未启动调试 Chrome 时允许已安装但诊断未就绪。
 - 插件可用 `-TargetRuntimeResources` 对目标 Runtime 验包。企微省略该参数时会尝试本机标准安装目录中的 Runtime。没有目标时记录 `not_run_no_target`。
 - `build-info.json` 记录源码、版本和验证范围，组件报告保存详细结果。脚本验证独立 ZIP 内容和 SHA-256 后才交付。
 - 安装、配对、真实业务调用和后台部署使用各自的验收记录。

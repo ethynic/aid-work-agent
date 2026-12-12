@@ -168,6 +168,8 @@ npm.cmd --prefix clients/zhaopin-cli test
 
 离线验证使用独立 Chrome 测试配置与合成页面，无需智联账号。命令与诊断见 [智联 CLI 说明](../../../clients/zhaopin-cli/README.md)，登录后验证单列在[开发计划](../../plans/plan-zhaopin-cli.md)。
 
+验证插件装配时，按[打包手册](../deployment/runtime-boss-release-guide.md)预览和构建单独的 Zhaopin 批次。使用验收 Runtime 的独立资源副本与临时插件目录，核实未连接浏览器时的诊断、只读工具清单和历史插件兼容。不要对日常 Runtime 的库存或信任文件做替换。
+
 ## 4. 指定工作区验证
 
 先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。在 Windows 侧创建的 worktree，其 `.git` 文件指向 Windows 路径，WSL 内的 git 无法识别（报 `not a git repository`）。这类工作区在 WSL 里只跑 Docker 和测试，git 操作回到 Windows 终端执行。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。
