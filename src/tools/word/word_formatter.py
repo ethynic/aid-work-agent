@@ -7,28 +7,37 @@ Word 文档格式化
 from typing import Any, Dict
 
 from docx import Document
+from docx.enum.section import WD_ORIENT
 from docx.shared import Cm
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
-from src.tools.word.word_lib import StyleManager, resolve_alignment, PAGE_SIZES
+from src.tools.word.word_lib import PAGE_SIZES, StyleManager, paragraph_text_runs, resolve_alignment
 
 
 def batch_format(doc: Document, operations: list) -> Dict[str, Any]:
     """批量执行多个格式化操作"""
-    results = []
-    for op in operations:
-        result = execute_format_op(doc, op)
-        results.append(result)
-    return {
-        "success": True,
-        "operations_applied": len(results),
+    results = [execute_format_op(doc, op) for op in operations]
+    applied = sum(result["success"] for result in results)
+    failed = any(not result["success"] and not result.get("skipped") for result in results)
+    response = {
+        "success": applied > 0 and not failed,
+        "operations_applied": applied,
         "results": results,
     }
+    if not results:
+        response["error"] = "请至少提供一项格式化操作。"
+    elif failed:
+        response["error"] = "部分或全部格式化操作失败，请检查逐项结果。"
+    elif not applied:
+        response["error"] = "未找到可格式化的目标，请核对作用范围。"
+    return response
 
 
 def execute_format_op(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     """执行单个格式操作"""
+    if not isinstance(op, dict):
+        return {"op": "", "success": False, "error": "格式化操作必须为对象"}
     op_type = op.get("type", "") or op.get("op", "")
 
     try:
@@ -83,15 +92,14 @@ def _fmt_set_font(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
         return {"op": "set_font", "success": False, "error": "未指定任何字体属性"}
 
     for para in paragraphs:
-        for run in para.runs:
-            StyleManager.apply_font(run, font_spec)
-            count += 1
-        if not para.runs and para.text:
-            run = para.add_run(para.text)
-            para.text = ""
+        runs = paragraph_text_runs(para) + [run for run in para.runs if not run.text]
+        for run in runs:
             StyleManager.apply_font(run, font_spec)
             count += 1
 
+    if not count:
+        return {"op": "set_font", "success": False, "skipped": True, "scope": scope, "runs_affected": 0,
+                "error": "未找到可设置字体的目标。"}
     return {"op": "set_font", "success": True, "scope": scope, "runs_affected": count}
 
 
@@ -112,11 +120,17 @@ def _fmt_set_paragraph_format(doc: Document, op: Dict[str, Any]) -> Dict[str, An
         StyleManager.apply_paragraph_format(para, para_spec)
         count += 1
 
+    if not count:
+        return {"op": "set_paragraph_format", "success": False, "skipped": True, "scope": scope,
+                "paragraphs_affected": 0, "error": "未找到可设置格式的段落。"}
     return {"op": "set_paragraph_format", "success": True, "scope": scope, "paragraphs_affected": count}
 
 
 def _fmt_set_page_margins(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     """设置页面边距"""
+    if not any(side in op for side in ("top", "bottom", "left", "right")):
+        return {"op": "set_page_margins", "success": False, "error": "请至少指定一项页面边距。"}
+
     for section in doc.sections:
         if "top" in op:
             section.top_margin = Cm(op["top"])
@@ -135,18 +149,20 @@ def _fmt_set_page_size(doc: Document, op: Dict[str, Any]) -> Dict[str, Any]:
     size = op.get("size", "A4")
     orientation = op.get("orientation", "portrait")
 
-    if size.upper() not in PAGE_SIZES:
+    dimensions = next((value for name, value in PAGE_SIZES.items() if name.casefold() == size.casefold()), None)
+    if dimensions is None:
         return {"op": "set_page_size", "success": False,
                 "error": f"不支持的页面大小: {size}。支持: {', '.join(PAGE_SIZES.keys())}"}
 
-    w, h = PAGE_SIZES[size.upper()]
+    w, h = dimensions
+    section_orientation = WD_ORIENT.PORTRAIT
+    if orientation.lower() == "landscape":
+        w, h = h, w
+        section_orientation = WD_ORIENT.LANDSCAPE
     for section in doc.sections:
-        if orientation.lower() == "landscape":
-            section.page_width = Cm(h)
-            section.page_height = Cm(w)
-        else:
-            section.page_width = Cm(w)
-            section.page_height = Cm(h)
+        section.orientation = section_orientation
+        section.page_width = Cm(w)
+        section.page_height = Cm(h)
 
     return {"op": "set_page_size", "success": True, "size": size, "orientation": orientation}
 

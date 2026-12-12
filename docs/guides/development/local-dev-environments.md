@@ -45,7 +45,7 @@ docker image inspect aid-agent-api:latest --format '{{.Id}}'
 docker build --build-arg APT_MIRROR=https://mirrors.aliyun.com -t aid-agent-api:latest .
 ```
 
-应用镜像包含工具所需的 `rg`、`pandoc`、`soffice`、`ffmpeg` 和 Chromium。工具报缺少二进制时，先确认容器使用的镜像，在容器内用 `command -v <命令>` 或 `--version` 核对。相关工具用途见[工具开发规范](tool-development-spec.md)。
+应用镜像包含工具所需的 `rg`、`soffice`、`ffmpeg` 和 Chromium。Markdown 转 Word 使用 Python 依赖 `markdown-it-py` 和 `python-docx`。工具报缺少二进制时，先确认容器使用的镜像，在容器内用 `command -v <命令>` 或 `--version` 核对。相关工具用途见[工具开发规范](tool-development-spec.md)。
 
 只运行自测时，镜像就绪即可跳到[自测命令](#3-在容器内自测)。需要启动应用时，若 `.env` 不存在或为空，复制 `.env.example` 为 `.env`。PowerShell 和 Bash 均可使用 `cp .env.example .env`。
 

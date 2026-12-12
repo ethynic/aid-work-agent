@@ -17,7 +17,12 @@ def test_capabilities_report_shape():
 
     assert result["success"] is True
     assert "packages" in result
-    assert "commands" in result
+    assert {name: check["command"] for name, check in result["commands"].items()} == {
+        "poppler_pdftoppm": "pdftoppm",
+        "poppler_pdfinfo": "pdfinfo",
+        "libreoffice": "soffice",
+        "libreoffice_alt": "libreoffice",
+    }
     assert result["renderer"] in {"poppler", "pymupdf", "none"}
 
 

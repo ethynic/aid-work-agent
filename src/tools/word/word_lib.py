@@ -10,8 +10,10 @@ Word 工具核心库
 """
 
 import json
+import re
+import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from docx import Document
@@ -89,49 +91,26 @@ def replace_text_cross_run(runs, target: str, replacement: str) -> int:
     替换可能跨越多个 run 的文本。
 
     Word 文档中一个逻辑句子可能被拆分为多个 run（编辑、格式变化等导致），
-    此函数拼接相邻 run 文本进行匹配，然后从后向前修改以保持索引稳定。
+    此函数匹配相邻 run 的原始文本，再局部写回以保留 run 内其他元素。
     """
     if not runs or not target:
         return 0
 
-    concat = ""
-    char_map = []
-    for ri, run in enumerate(runs):
-        for ci, ch in enumerate(run.text):
-            char_map.append((ri, ci))
-            concat += ch
+    from src.services.word.layout_text import TextGroup
 
-    occurrences = []
-    pos = 0
-    while True:
-        idx = concat.find(target, pos)
-        if idx == -1:
-            break
-        occurrences.append(idx)
-        pos = idx + len(target)
+    group = TextGroup.from_runs(runs)
+    if replacement == target:
+        return group.text.count(target)
 
-    if not occurrences:
-        return 0
+    start = group.text.find(target)
+    while start != -1:
+        end = start + len(target)
+        group.schedule(start, end, replacement)
+        start = group.text.find(target, end)
 
-    for occ_idx in reversed(occurrences):
-        end_idx = occ_idx + len(target) - 1
-        run_start = char_map[occ_idx][0]
-        run_end = char_map[end_idx][0]
-        char_start = char_map[occ_idx][1]
-        char_end = char_map[end_idx][1]
-
-        if run_start == run_end:
-            run_text = runs[run_start].text
-            runs[run_start].text = (
-                run_text[:char_start] + replacement + run_text[char_end + 1:]
-            )
-        else:
-            runs[run_start].text = runs[run_start].text[:char_start] + replacement
-            for ri in range(run_start + 1, run_end):
-                runs[ri].text = ""
-            runs[run_end].text = runs[run_end].text[char_end + 1:]
-
-    return len(occurrences)
+    for _ in group.apply():
+        pass
+    return len(group.edits)
 
 
 def iter_all_paragraphs(doc: Document) -> List[Paragraph]:
@@ -307,27 +286,44 @@ class WordFileHandler:
     """Word 文件操作管理"""
 
     @staticmethod
+    def safe_file_stem(name: str) -> str:
+        stem = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', "", name).strip(" .")
+        stem = stem[:80].rstrip(" .") or "word_document"
+        return f"_{stem}" if PureWindowsPath(stem).is_reserved() else stem
+
+    @classmethod
+    def safe_output_name(cls, file_name: str) -> str:
+        name = file_name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if name.lower().endswith(".docx"):
+            name = name[:-5]
+        return f"{cls.safe_file_stem(name)}.docx"
+
+    @staticmethod
     def save_temp(doc: Document, file_name: Optional[str] = None,
                   output_dir: Optional[str] = None) -> Dict[str, Any]:
         """将文档保存到指定目录或用户会话目录。"""
-        if output_dir:
-            save_dir = Path(output_dir)
-        else:
-            save_dir = WordFileHandler.get_session_dir()
-
+        save_dir = Path(output_dir) if output_dir else WordFileHandler.get_session_dir()
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        if not file_name:
-            file_name = f"document_{uuid.uuid4().hex[:8]}.docx"
-        elif not file_name.endswith(".docx"):
-            file_name += ".docx"
+        file_name = WordFileHandler.safe_output_name(file_name) if file_name else f"document_{uuid.uuid4().hex[:8]}.docx"
+        if output_dir:
+            output_path = save_dir / file_name
+            doc.save(str(output_path))
+            return {"file_path": str(output_path.absolute()), "file_name": file_name, "file_size": output_path.stat().st_size}
 
-        output_path = save_dir / file_name
-        doc.save(str(output_path))
-
-        file_size = output_path.stat().st_size
+        # 会话产物使用独立目录，保留 basename 供 cp 默认使用。
+        artifact_dir = Path(tempfile.mkdtemp(prefix="word_", dir=save_dir))
+        output_path = artifact_dir / file_name
+        try:
+            doc.save(str(output_path))
+            file_size = output_path.stat().st_size
+        except Exception:
+            output_path.unlink(missing_ok=True)
+            artifact_dir.rmdir()
+            raise
         return {
             "file_path": str(output_path.absolute()),
+            "file_name": file_name,
             "file_size": file_size,
         }
 

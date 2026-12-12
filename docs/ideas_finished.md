@@ -90,6 +90,7 @@
 |------|------|------|---------|---------|
 | 20261207-1200 | 数据分析时间列被清洗清空修复 | ✅ 已完成开发（已合并 master，未部署）：原生时间列在值清洗时原样保留并补 8 例回归；c69a29b30。 | [复盘](incidents/data-analysis-datetime-column-wiped-20261207.md) | — |
 | 20261205-1824 | 数据分析数据源导入流程优化（统一导入向导） | ✅ 已完成开发（已合并 master）：四步向导、批量审核入库、按字段说明推断；已在 agent3 部署验证。 | [设计](system/design-data-source-import-optimization-design.md) / [交互设计稿](prototypes/data-source-import/index.html) | [开发进度](system/design-data-source-import-optimization-design.md#开发进度) |
+| 20261130-word-markdown | Word Markdown 原生渲染器 | ✅ 已完成开发，内建样式、参考样式提取及编号重启通过 Word 验收。 | [设计](tools/word/word_tool_design.md#13-markdown-转-word-原生渲染) | [计划](plans/plan-word-markdown-renderer.md) |
 | 20261027-2100 | 引擎 Loop 内同步压缩（长任务上下文膨胀根治） | ⛔ 已停止（改动太大）：属共享引擎核心高风险改动，暂不推进；trace 曾实证 50 迭代 prompt 25.7k→181k 无压缩，现状维持 ContextAssembler 入口压缩+自适应预算。 | — | — |
 | 20261109-1441 | 知识库文档禁用/启用 | ✅ 已完成开发，验收通过：documents 加 disabled 列，检索全入口过滤（收口点+模式B/C+数据分析），页面状态列+禁用/启用按钮；11 单测绿+201 回归绿。 | — | — |
 | 20261104-1639 | 知识库多轮检索新鲜度与结果去重 | ✅ 已完成开发，验收通过：工具说明对照无差异，Web 与正式微信 KF 复验通过。 | [设计](system/knowledge-base/knowledge-search-freshness-design.md) | [计划](plans/plan-knowledge-search-freshness.md) |
@@ -317,7 +318,7 @@
 | 20260609-1552 | Excel 工具重构 | ✅ 已完成开发 移除 analyze 和 chart 操作（由数据分析工具替代），增强 read 操作（复制 FileReaderTool 的文档级读取能力）。重构结果已并入总设计（重构专项文档 2026-10-09 清理）。 | [设计](tools/excel/excel_tool_design.md) | — |
 | 20260518-2227 | HTTP API 适配器 | 通用 HTTP API 调用适配器 | [设计](tools/http_api_adapter_design.md) | [指南](guides/development/http_api_skill_developer_guide.md) |
 | 20260519-1036 | 文本文件生成工具 | 文本/Markdown 文件生成与内容写入优化 | 设计 v2（已清理） | — |
-| 20260622-1311 | Pandoc 安装与部署 | word_process 工具的 md_to_word 操作依赖 Pandoc 命令行工具。 | [安装部署指南](guides/development/pandoc-install-guide.md) | — |
+| 20260622-1311 | Pandoc 安装与部署 | 旧版 Markdown 转 Word 的系统依赖及安装记录，已归档。 | [历史安装部署指南](guides/development/archive/pandoc-install-guide.md) | — |
 | 20260622-1416 | 酒店知识库搜索工具（hotel_search） | 仿 attraction_search 新增酒店专项搜索工具，名称优先+向量兜底检索 source_type='hotel_resource'，返回酒店信息+价格明细表（chunk_index=1，… | 设计（已清理） | — |
 | 20260514-1212 | 景点知识库搜索工具（attraction_search） | 旅游顾问子智能体的景点专项搜索工具，纯向量检索 source_type='attraction_resource'。补登记（此前漏登）。2026-05-14 | 设计（已清理） | — |
 | 20260701-2001 | x-to-image 内容转图片服务 | 将文本/Markdown/HTML 渲染为一张尺寸可控的长图(PNG)，Playwright **headless** 全页截图 + Pillow 拼接/截断/体积控制；后续演进 HTML 图片 base64 内联（租户身份 + ImageRegistry）并被企微客服渠道长图复用（演进记录见设计 §13）。 | [设计](tools/x-to-image/x-to-image-design.md) | — |

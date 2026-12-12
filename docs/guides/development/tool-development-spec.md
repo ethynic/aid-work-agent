@@ -22,9 +22,8 @@ LLM 每轮对话都消耗两类工具 token：① **工具 schema**（`descripti
 | 依赖 | 用途 |
 |------|------|
 | **ripgrep (`rg`)** | `grep` 工具的文件内搜索 |
-| **pandoc** | `word_process` 的 `md_to_word` 操作，独立安装的细节见 [Pandoc 安装指南](pandoc-install-guide.md) |
 
-> 说明：这些是**系统级 CLI**，与 Python 虚拟环境无关，venv 内无需 pip 安装。缺失时工具会优雅降级（grep 返回「ripgrep 未安装」，word 转 PDF 等功能不可用），不会导致服务启动失败。
+`rg` 是系统级 CLI。缺失时 `grep` 工具会返回「ripgrep 未安装」。Word 的 Markdown 转换通过 Python 依赖 `markdown-it-py` 和 `python-docx` 完成，两项均在 `requirements.txt` 中声明。 [Word 原生渲染设计](../../tools/word/word_tool_design.md#13-markdown-转-word-原生渲染)
 
 ---
 
