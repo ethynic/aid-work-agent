@@ -7,15 +7,23 @@
 """
 
 import os
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import warnings
 
 import pandas as pd
 import pytest
+from sqlalchemy import create_engine as sa_create_engine
 from sqlalchemy import event, text
 
-from src.services.data_analysis.db_connector import DatabaseConnector
+from src.services.data_analysis import db_connector
+from src.services.data_analysis.db_connector import (
+    DatabaseConnector,
+    big_table_slot,
+    connector_slot,
+)
 from src.tools.data_analysis.analysis_agent import (
     AnalysisAgent,
     fetch_table_metadata_from_db,
@@ -512,3 +520,235 @@ def test_mysql_estimate_from_information_schema(source_config):
     finally:
         engine.dispose()
     assert estimate > 0, estimate
+
+
+# ==================== B9 数据库阻塞期间的读取期限（P2-4） ====================
+
+
+class _KeepPoolEngine:
+    """dispose 记账不清池：load_table 结束后读取连接仍在池里，供检验会话设置
+    没有残留（真实引擎池在 dispose 后取到的是新连接，验不出残留）。"""
+
+    def __init__(self, engine):
+        self._engine = engine
+        self.dispose_calls = 0
+
+    def connect(self):
+        return self._engine.connect()
+
+    def dispose(self):
+        self.dispose_calls += 1
+
+
+def _pinned_engine(source_config):
+    """pool_size=1 的引擎：探测与读取先后复用同一条物理连接，加载结束后从池里
+    取到的就是读取用过的那条连接。"""
+    connector = DatabaseConnector()
+    return sa_create_engine(
+        connector._build_url(source_config),
+        connect_args={"connect_timeout": DatabaseConnector.CONNECT_TIMEOUT},
+        pool_pre_ping=True, pool_size=1, max_overflow=0)
+
+
+@pytest.mark.parametrize("source_config", ["postgresql"], indirect=True)
+def test_pg_lock_during_read_returns_at_deadline(source_config, monkeypatch):
+    """读取阶段表被另一会话 ACCESS EXCLUSIVE 锁住：读取在 3 秒期限处被数据库端
+    取消，加载返回取样（原因 timeout）时锁仍未释放，进程内大表锁与连接器锁已
+    让出，归还连接池的连接 statement_timeout 仍为 0（P2-4）。"""
+    from psycopg2 import sql
+
+    schema = source_config["username"]
+    _pg_ensure_table(
+        source_config, "lock_orders",
+        "CREATE TABLE {qualified} (id BIGINT PRIMARY KEY, val INTEGER)",
+        "INSERT INTO {qualified} SELECT g, g FROM generate_series(1, 12001) s(g)")
+    # ACCESS EXCLUSIVE 的 LOCK TABLE 需要表上的 UPDATE 特权（fixture 只授了 SELECT）
+    _query(sql.SQL("GRANT UPDATE ON {}.{} TO {}").format(
+        sql.Identifier(schema), sql.Identifier("lock_orders"), sql.Identifier(schema)))
+
+    monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+    engine = _pinned_engine(source_config)
+    pooled = _KeepPoolEngine(engine)
+    monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+    connector = DatabaseConnector()
+
+    release = threading.Event()
+    lock_held = threading.Event()
+    read_phase_started = threading.Event()
+    blocker_error = []
+
+    def blocker():
+        conn = None
+        try:
+            # 读取阶段入口（探测连接已关闭）才上锁：锁在探测之前就持有属于
+            # 探测期能力边界，挡不住本用例要验证的批语句期限
+            assert read_phase_started.wait(60), "读取阶段未开始"
+            import psycopg2
+            conn = psycopg2.connect(
+                host=source_config["host"], port=source_config["port"],
+                dbname=source_config["database_name"],
+                user=source_config["username"], password=source_config["password"])
+            cur = conn.cursor()
+            cur.execute(sql.SQL("LOCK TABLE {}.{} IN ACCESS EXCLUSIVE MODE").format(
+                sql.Identifier(schema), sql.Identifier("lock_orders")))
+            lock_held.set()
+            release.wait(120)
+        except Exception as error:  # 就位失败也要放行主流程并记录
+            blocker_error.append(error)
+            lock_held.set()
+        finally:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    original_read = DatabaseConnector._read_pk_batches
+
+    def hold_at_read_start(self, conn, *args, **kwargs):
+        # 读取阶段入口：探测连接已关闭、读取事务已开启，此时上锁才会挡住批语句
+        read_phase_started.set()
+        assert lock_held.wait(60), "阻塞会话未在期限内持锁"
+        return original_read(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(DatabaseConnector, "_read_pk_batches", hold_at_read_start)
+
+    thread = threading.Thread(target=blocker)
+    thread.start()
+    try:
+        result = connector.load_table(source_config, "lock_orders", batch_rows=6_000)
+        assert not release.is_set()  # 加载返回时锁仍未释放
+        # 进程内锁已让出：DB 锁还握着也能立即拿到
+        with big_table_slot(timeout=1):
+            pass
+        with connector_slot(source_config, timeout=1):
+            pass
+    finally:
+        release.set()
+        thread.join(30)
+    assert blocker_error == [], blocker_error
+    assert result.truncated is True
+    assert result.fallback_reason == "timeout"
+    assert result.path == "pk"
+    assert len(result.frame) == 10_000
+    # 归还连接池的读取连接没有 statement_timeout 残留（SET LOCAL 随事务结束失效）
+    with engine.connect() as conn:
+        assert str(conn.execute(text("SHOW statement_timeout")).scalar()) == "0"
+    engine.dispose()
+    assert pooled.dispose_calls >= 1  # 加载路径仍照常 dispose（包装只记账）
+
+
+@pytest.mark.parametrize("source_config", ["mysql"], indirect=True)
+def test_mysql_lock_during_read_returns_at_deadline(source_config, monkeypatch):
+    """读取阶段表的元数据锁被排队中的 ALTER 挡住：读取在 3 秒期限处被数据库端
+    取消，加载返回取样（原因 timeout）时锁仍未释放，进程锁已让出，归还连接池的
+    连接 lock_wait_timeout / max_execution_time 无残留（P2-4）。"""
+    _ensure_sales_big(source_config)
+    monkeypatch.setattr(db_connector, "BIG_READ_TIMEOUT_SECONDS", 3)
+    engine = _pinned_engine(source_config)
+    pooled = _KeepPoolEngine(engine)
+    monkeypatch.setattr(DatabaseConnector, "_create_engine", lambda self, cfg: pooled)
+    connector = DatabaseConnector()
+
+    release = threading.Event()
+    lock_held = threading.Event()
+    read_phase_started = threading.Event()
+    blocker_error = []
+
+    def blocker():
+        holder = alter_conn = helper = None
+        try:
+            # 读取阶段入口（探测连接已关闭）再排元数据锁：锁在探测之前就持有属于
+            # 探测期能力边界，挡不住本用例要验证的批语句期限
+            assert read_phase_started.wait(60), "读取阶段未开始"
+            import pymysql
+            params = dict(host="127.0.0.1", port=3306, user="root", password="",
+                          database="aid_relational_test")
+            holder = pymysql.connect(**params)
+            cur1 = holder.cursor()
+            cur1.execute("SELECT id FROM sales_big LIMIT 1")  # 开事务：持共享元数据锁
+            cur1.fetchall()
+            alter_conn = pymysql.connect(**params)
+            cur2 = alter_conn.cursor()
+            cur2.execute("SELECT CONNECTION_ID()")
+            alter_id = int(cur2.fetchone()[0])
+            cur2.execute("SET SESSION lock_wait_timeout = 300")
+
+            def run_alter():
+                try:
+                    cur2.execute("ALTER TABLE sales_big ADD COLUMN p2_blocker INT")
+                    alter_conn.commit()
+                except Exception:
+                    pass  # 预期被 KILL QUERY 打断
+
+            alter_thread = threading.Thread(target=run_alter, daemon=True)
+            alter_thread.start()
+            helper = pymysql.connect(**params)
+            cur3 = helper.cursor()
+            waited = False
+            until = time.time() + 30
+            while time.time() < until:
+                cur3.execute(
+                    "SELECT state FROM information_schema.processlist WHERE id = %s",
+                    (alter_id,))
+                row = cur3.fetchone()
+                if row and row[0] and "metadata lock" in str(row[0]):
+                    waited = True
+                    break
+                time.sleep(0.2)
+            if not waited:
+                raise RuntimeError("ALTER 未进入元数据锁等待状态")
+            lock_held.set()
+            release.wait(120)
+            cur3.execute(f"KILL QUERY {alter_id}")
+        except Exception as error:  # 就位失败也要放行主流程并记录
+            blocker_error.append(error)
+            lock_held.set()
+        finally:
+            for conn in (holder, alter_conn, helper):
+                if conn is not None:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+    original_read = DatabaseConnector._read_pk_batches
+
+    def hold_at_read_start(self, conn, *args, **kwargs):
+        read_phase_started.set()
+        assert lock_held.wait(60), "阻塞会话未在期限内持锁"
+        return original_read(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(DatabaseConnector, "_read_pk_batches", hold_at_read_start)
+
+    thread = threading.Thread(target=blocker)
+    thread.start()
+    try:
+        result = connector.load_table(source_config, "sales_big", batch_rows=6_000)
+        assert not release.is_set()  # 加载返回时锁仍未释放
+        with big_table_slot(timeout=1):
+            pass
+        with connector_slot(source_config, timeout=1):
+            pass
+    finally:
+        release.set()
+        thread.join(30)
+    assert blocker_error == [], blocker_error
+    assert result.truncated is True
+    assert result.fallback_reason == "timeout"
+    assert result.path == "pk"
+    assert len(result.frame) == 10_000
+    # 归还连接池的读取连接没有会话变量残留（用完已还原）
+    with engine.connect() as conn:
+        row = conn.execute(text(
+            "SELECT @@session.lock_wait_timeout, @@session.max_execution_time")).one()
+    assert row[0] == 31536000 and row[1] == 0, tuple(row)
+    engine.dispose()

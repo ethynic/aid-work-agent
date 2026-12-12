@@ -53,6 +53,21 @@ def _paths(connector=CONNECTOR, table=TABLE, tenant=OWNER):
     return TableSnapshotCache._paths(tenant, connector, table)
 
 
+def _data_path(connector=CONNECTOR, table=TABLE, tenant=OWNER):
+    """当前元信息指向的数据文件路径；元信息不存在或缺 data_file 时返回一个
+    不存在的占位路径。"""
+    return _data_path_from(_paths(connector, table, tenant))
+
+
+def _data_path_from(paths):
+    try:
+        with open(paths["meta"], "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        return os.path.join(paths["dir"], meta["data_file"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return os.path.join(paths["dir"], "__no_data__.parquet")
+
+
 def _db_source(owner=OWNER):
     return {"type": "database", "connector_id": CONNECTOR, "db_table_name": TABLE,
             "owner_tenant_id": owner}
@@ -169,7 +184,7 @@ class TestCacheSafety:
         wrong = "t_evil"
         frame = _rich_frame(11_000)
         TableSnapshotCache.publish(wrong, CONNECTOR, TABLE, frame, {}, time.time())
-        assert os.path.isfile(_paths(tenant=wrong)["parquet"])
+        assert os.path.isfile(_data_path(tenant=wrong))
         seq, loads = _install_loader(monkeypatch, frame, allowed_owner=OWNER)
         lookup_calls = []
         real_lookup = TableSnapshotCache.lookup
@@ -222,7 +237,7 @@ class TestCacheSafety:
         # 调用方租户 OTHER 的分析（状态目录隔离在 B 的 workspace）
         analyzer_b1 = _analyzer("t4-share1", tenant=OTHER, workspace=tmp_path / "b1")
         tid = await analyzer_b1.load_table({"table_id": "doc", "source": _db_source()})
-        assert os.path.isfile(_paths(tenant=OWNER)["parquet"])
+        assert os.path.isfile(_data_path(tenant=OWNER))
         assert os.path.isfile(_paths(tenant=OWNER)["meta"])
         other_snap = _snap_dir(OTHER)
         assert not os.path.isdir(other_snap) or not os.listdir(other_snap)
@@ -247,7 +262,7 @@ class TestCacheSafety:
         with open(_paths()["meta"], "r", encoding="utf-8") as f:
             meta = json.load(f)
         assert set(meta) == {"version", "connector_id", "table_name", "data_time",
-                             "rows", "columns", "column_quality"}
+                             "rows", "columns", "column_quality", "data_file"}
 
 
 # ==================== B3 写穿与硬链接降级 ====================
@@ -260,13 +275,13 @@ class TestCacheHazards:
         _install_loader(monkeypatch, frame)
         analyzer = _analyzer("t4-wt", tenant=OWNER, workspace=tmp_path / "w")
         tid = await analyzer.load_table({"table_id": "doc", "source": _db_source()})
-        paths = _paths()
-        before = open(paths["parquet"], "rb").read()
+        data = _data_path()
+        before = open(data, "rb").read()
         state = analyzer._tables[tid]
-        assert os.stat(state).st_ino == os.stat(paths["parquet"]).st_ino  # 是硬链接
+        assert os.stat(state).st_ino == os.stat(data).st_ino  # 是硬链接
         # 同名状态文件覆盖写不同内容
         analyzer._write_state(pd.DataFrame({"id": [1, 2, 3]}), os.path.basename(state).rsplit(".", 1)[0])
-        after = open(paths["parquet"], "rb").read()
+        after = open(data, "rb").read()
         assert before == after  # 快照内容不变
 
     @pytest.mark.asyncio
@@ -280,14 +295,13 @@ class TestCacheHazards:
         analyzer = _analyzer("t4-wt2", tenant=OWNER, workspace=tmp_path / "w")
         tid = await analyzer.load_table({"table_id": "doc", "source": _db_source()})
         assert analyzer._table_meta[tid]["data_from_cache"] is False
-        paths = _paths()
         monkeypatch.setattr(settings.data_analysis, "snapshot_ttl_seconds", 1)
         time.sleep(1.05)
         tid2 = await analyzer.load_table({"table_id": "doc", "source": _db_source()})
         assert len(loads) == 2  # 未命中重新读库
         assert analyzer._table_meta[tid2]["data_from_cache"] is False
         # 新状态文件是重新发布的快照的硬链接，行数正确
-        assert os.stat(analyzer._tables[tid2]).st_ino == os.stat(paths["parquet"]).st_ino
+        assert os.stat(analyzer._tables[tid2]).st_ino == os.stat(_data_path()).st_ino
         assert len(analyzer._read_state(analyzer._tables[tid2])) == 11_000
 
     @pytest.mark.asyncio
@@ -301,8 +315,8 @@ class TestCacheHazards:
         analyzer2 = _analyzer("t4-copy2", tenant=OWNER, workspace=tmp_path / "w2")
         tid2 = await analyzer2.load_table({"table_id": "doc", "source": _db_source()})
         state = analyzer2._tables[tid2]
-        assert os.stat(state).st_ino != os.stat(_paths()["parquet"]).st_ino  # 复制而非链接
-        assert open(state, "rb").read() == open(_paths()["parquet"], "rb").read()
+        assert os.stat(state).st_ino != os.stat(_data_path()).st_ino  # 复制而非链接
+        assert open(state, "rb").read() == open(_data_path(), "rb").read()
         assert analyzer2._table_meta[tid2]["data_from_cache"] is True
 
     @pytest.mark.asyncio
@@ -330,9 +344,10 @@ class TestCacheHazards:
         tid = await analyzer.load_table({"table_id": "doc", "source": _db_source()})
         state = analyzer._tables[tid]
         digest_before = hashlib.sha256(open(state, "rb").read()).hexdigest()
+        data = _data_path()  # 清理前记下数据文件路径
         # 淘汰当前租户全部快照（模拟容量淘汰 / 过期清理）
         TableSnapshotCache.evict_tenant(OWNER, ttl_seconds=0)
-        assert not os.path.exists(_paths()["parquet"])
+        assert not os.path.exists(data)
         digest_after = hashlib.sha256(open(state, "rb").read()).hexdigest()
         assert digest_before == digest_after
 
@@ -345,59 +360,66 @@ class TestEvictionRules:
         return TableSnapshotCache.publish(OWNER, connector, table, frame, {},
                                           data_time if data_time is not None else time.time())
 
-    def _backdate(self, paths, age_seconds=3600):
-        """发布后把元信息 data_time 改到过去（过期场景用）。"""
+    def _backdate(self, paths, age_seconds=3600, backdate_data=False):
+        """发布后把元信息 data_time 改到过去（过期场景用）；backdate_data 时把
+        数据文件 mtime 一并改旧（未被引用的数据文件按 mtime 残留规则清理）。"""
         with open(paths["meta"], "r", encoding="utf-8") as f:
             meta = json.load(f)
         meta["data_time"] = time.time() - age_seconds
         with open(paths["meta"], "w", encoding="utf-8") as f:
             json.dump(meta, f)
+        if backdate_data:
+            past = time.time() - age_seconds
+            os.utime(_data_path_from(paths), (past, past))
 
     def test_expired_by_data_time_removed(self):
         self._publish()
-        assert os.path.exists(_paths()["parquet"])
-        self._backdate(_paths())
+        data = _data_path()
+        assert os.path.exists(data)
+        self._backdate(_paths(), backdate_data=True)
         TableSnapshotCache.evict()
-        assert not os.path.exists(_paths()["parquet"])
+        assert not os.path.exists(data)
         assert not os.path.exists(_paths()["meta"])
 
     def test_capacity_eviction_oldest_first_with_param(self):
         now = time.time()
-        self._publish("c-a", "ta", 11_000, data_time=now - 300)
-        self._publish("c-b", "tb", 11_000, data_time=now - 200)
-        self._publish("c-c", "tc", 11_000, data_time=now - 100)
-        sizes = {c: os.path.getsize(_paths(c, x)["parquet"])
-                 for c, x in (("c-a", "ta"), ("c-b", "tb"), ("c-c", "tc"))}
+        ra = self._publish("c-a", "ta", 11_000, data_time=now - 300)
+        rb = self._publish("c-b", "tb", 11_000, data_time=now - 200)
+        rc = self._publish("c-c", "tc", 11_000, data_time=now - 100)
+        sizes = {"c-a": os.path.getsize(ra["parquet"]),
+                 "c-b": os.path.getsize(rb["parquet"]),
+                 "c-c": os.path.getsize(rc["parquet"])}
         total = sum(sizes.values())
         cap = total - sizes["c-a"] + 1  # 只容得下两个较新的（临界多 1 字节）
         TableSnapshotCache.evict(max_bytes=cap)
-        assert not os.path.exists(_paths("c-a", "ta")["parquet"])   # 最旧被删
-        assert os.path.exists(_paths("c-b", "tb")["parquet"])
-        assert os.path.exists(_paths("c-c", "tc")["parquet"])
-        assert sum(os.path.getsize(p["parquet"]) for p in
-                   (_paths("c-b", "tb"), _paths("c-c", "tc"))) <= cap
+        assert not os.path.exists(ra["parquet"])   # 最旧被删
+        assert os.path.exists(rb["parquet"])
+        assert os.path.exists(rc["parquet"])
+        assert sum(os.path.getsize(p["parquet"]) for p in (rb, rc)) <= cap
 
     def test_only_parquet_or_only_meta_are_residue(self):
-        self._publish("c-p", "tp")
-        os.remove(_paths("c-p", "tp")["meta"])          # 只有 parquet
-        self._publish("c-m", "tm")
-        os.remove(_paths("c-m", "tm")["parquet"])       # 只有元信息
+        ra = self._publish("c-p", "tp")
+        os.remove(_paths("c-p", "tp")["meta"])       # 只有数据（未被引用）
+        os.utime(ra["parquet"], (time.time() - 3600,) * 2)  # 超过有效期按残留删
+        rb = self._publish("c-m", "tm")
+        os.remove(rb["parquet"])                     # 元信息指向的数据不存在 → 残缺
         TableSnapshotCache.evict()
-        assert not os.path.exists(_paths("c-p", "tp")["parquet"])
+        assert not os.path.exists(ra["parquet"])
         assert not os.path.exists(_paths("c-m", "tm")["meta"])
 
     def test_corrupt_meta_removed_and_not_hit(self):
-        self._publish("c-x", "tx")
+        rx = self._publish("c-x", "tx")
         with open(_paths("c-x", "tx")["meta"], "w", encoding="utf-8") as f:
             f.write("{不是 JSON")
         assert TableSnapshotCache.lookup(OWNER, "c-x", "tx", 600) is None
+        os.utime(rx["parquet"], (time.time() - 3600,) * 2)
         TableSnapshotCache.evict()
-        assert not os.path.exists(_paths("c-x", "tx")["parquet"])
+        assert not os.path.exists(rx["parquet"])
         assert not os.path.exists(_paths("c-x", "tx")["meta"])
 
     def test_stale_tmp_removed_fresh_tmp_kept(self):
         self._publish()
-        stale = _paths()["parquet"] + ".old.tmp"
+        stale = os.path.join(_paths()["dir"], "left.old.tmp")
         fresh = _paths()["meta"] + ".new.tmp"
         open(stale, "w").close()
         open(fresh, "w").close()
@@ -411,33 +433,37 @@ class TestEvictionRules:
     def test_evict_reads_settings(self, monkeypatch):
         from src.config.settings import settings
         self._publish()
-        assert os.path.exists(_paths()["parquet"])
+        data = _data_path()
+        assert os.path.exists(data)
         monkeypatch.setattr(settings.data_analysis, "snapshot_ttl_seconds", 1)
         time.sleep(1.05)
         TableSnapshotCache.evict()  # 不传参数时读配置
-        assert not os.path.exists(_paths()["parquet"])
+        # 元信息过期被删；数据文件转为未引用、mtime 已超过同样小的有效期
+        assert not os.path.exists(data)
+        assert not os.path.exists(_paths()["meta"])
 
     def test_cleanup_tenant_temp_only_current_tenant(self, tmp_path, monkeypatch):
         frame = _rich_frame(11_000)
         # 直接种三份新鲜快照，再把其中两份的 data_time 改到过去
         TableSnapshotCache.publish(OWNER, "c1", "t1", frame, {}, time.time())
-        TableSnapshotCache.publish(OWNER, "c2", "t2", frame, {}, time.time())
-        TableSnapshotCache.publish(OTHER, "c3", "t3", frame, {}, time.time())
-        self._backdate(_paths("c1", "t1"))                      # 当前租户过期
-        self._backdate(_paths("c3", "t3", tenant=OTHER))        # 其他租户过期
+        r2 = TableSnapshotCache.publish(OWNER, "c2", "t2", frame, {}, time.time())
+        r3 = TableSnapshotCache.publish(OTHER, "c3", "t3", frame, {}, time.time())
+        self._backdate(_paths("c1", "t1"), backdate_data=True)          # 当前租户过期
+        self._backdate(_paths("c3", "t3", tenant=OTHER), backdate_data=True)
+        expired = _data_path("c1", "t1")  # 清理前记下数据文件路径
         analyzer = DataAnalyzer(session_id="t4-clean", tenant_id=OWNER,
                                 workspace_dir=str(tmp_path))
         analyzer.cleanup_tenant_temp()
-        assert not os.path.exists(_paths("c1", "t1")["parquet"])   # 当前租户过期被清
-        assert os.path.exists(_paths("c2", "t2")["parquet"])       # 新鲜保留
-        assert os.path.exists(_paths("c3", "t3", tenant=OTHER)["parquet"])  # 其他租户过期不动
+        assert not os.path.exists(expired)                  # 当前租户过期被清
+        assert os.path.exists(r2["parquet"])                # 新鲜保留
+        assert os.path.exists(r3["parquet"])                # 其他租户过期不动
 
     def test_cleanup_state_dir_spares_snapshots(self, tmp_path):
         frame = _rich_frame(11_000)
-        TableSnapshotCache.publish(OWNER, CONNECTOR, TABLE, frame, {}, time.time())
+        rx = TableSnapshotCache.publish(OWNER, CONNECTOR, TABLE, frame, {}, time.time())
         analyzer = _analyzer("t4-state", tenant=OWNER, workspace=tmp_path / "w")
         analyzer.cleanup_state_dir()
-        assert os.path.exists(_paths()["parquet"])
+        assert os.path.exists(rx["parquet"])
         assert os.path.exists(_paths()["meta"])
 
 

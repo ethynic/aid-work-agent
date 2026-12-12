@@ -816,7 +816,10 @@ async def test_snapshot_cache_end_to_end(source_config, portal, tmp_path, monkey
             source = meta["source"]
             paths = TableSnapshotCache._paths(source["owner_tenant_id"],
                                               source["connector_id"], "snapshot_big")
-            assert os.path.isfile(paths["parquet"]) and os.path.isfile(paths["meta"])
+            with open(paths["meta"], "r", encoding="utf-8") as f:
+                data_file = json.load(f)["data_file"]
+            assert os.path.isfile(os.path.join(paths["dir"], data_file))
+            assert os.path.isfile(paths["meta"])
             with open(paths["meta"], "r", encoding="utf-8") as f:
                 snapshot_meta = json.load(f)
             assert snapshot_meta["rows"] == 12000

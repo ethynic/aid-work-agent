@@ -4,6 +4,7 @@
 支持 MySQL 和 PostgreSQL 的远程数据库连接、表结构探测和数据采样。
 """
 
+import math
 import os
 import threading
 import time
@@ -165,6 +166,101 @@ class TableLoadResult:
     path: str = "probe"
 
 
+# 数据库端期限取消的错误形态（§5.13 P2-4）：PostgreSQL SQLSTATE / MySQL errno
+_PG_DEADLINE_SQLSTATES = frozenset({"57014", "55P03"})
+_MYSQL_DEADLINE_ERRNOS = frozenset({3024, 1205})
+
+
+def _is_deadline_error(exc) -> bool:
+    """还原出的执行异常是否数据库端期限取消类（§5.13 P2-4）。
+
+    pandas 把执行期异常包成 DatabaseError，这里的 exc 是还原出的 SQLAlchemy
+    异常，.orig 为驱动异常：psycopg2 的 SQLSTATE 在 pgcode，PyMySQL 的错误码
+    在 args[0]。
+    """
+    orig = getattr(exc, "orig", exc)
+    pgcode = getattr(orig, "pgcode", None)
+    if isinstance(pgcode, str) and pgcode in _PG_DEADLINE_SQLSTATES:
+        return True
+    args = getattr(orig, "args", None)
+    return bool(args) and isinstance(args[0], int) and args[0] in _MYSQL_DEADLINE_ERRNOS
+
+
+class _DbReadDeadline:
+    """把大表读取的剩余期限交给数据库端（§5.13 P2-4）。
+
+    语句在数据库端等锁或执行时调用方拿不到返回，客户端期限检查无从生效；
+    每批语句发出前由 _consume_chunks 调 apply 把剩余期限交给数据库端：
+    PostgreSQL 在读取事务内经驱动游标执行 SET LOCAL statement_timeout（流式
+    读取连接上 SQLAlchemy 会把普通语句包成服务端游标，直接执行会变成
+    DECLARE CURSOR 语法错误）；MySQL 设置 max_execution_time /
+    lock_wait_timeout，构造时记下两个会话变量的原值，读取结束时（成功、失败、
+    超时都算）restore 还原，还原失败作废这条连接。方言不支持或设置语句报错时
+    记 warning 后不再尝试，只保留原有的客户端期限检查。小表路径不创建本对象。
+    """
+
+    def __init__(self, conn):
+        self._conn = conn
+        self._dialect = conn.dialect.name
+        self._disabled = False
+        self._original = None
+        if self._dialect == "mysql":
+            self._record_mysql_originals()
+
+    def apply(self, remaining_seconds: float) -> None:
+        """把剩余期限交给数据库端；设置失败记 warning 并停用（改用客户端检查）。"""
+        if self._disabled or self._dialect not in ("postgresql", "mysql"):
+            return
+        try:
+            if self._dialect == "postgresql":
+                self._set_pg(remaining_seconds)
+            else:
+                self._set_mysql(remaining_seconds)
+        except Exception as e:
+            logger.warning("[DatabaseConnector] 数据库端读取期限设置失败（改用客户端检查）: {}",
+                           type(e).__name__)
+            self._disabled = True
+
+    def restore(self) -> None:
+        """还原 MySQL 会话变量；SET LOCAL 随事务结束自动失效，无需还原。"""
+        if self._original is None:
+            return
+        try:
+            self._set_mysql_vars(*self._original)
+        except Exception as e:
+            logger.warning("[DatabaseConnector] MySQL 会话期限变量还原失败，作废读取连接: {}",
+                           type(e).__name__)
+            self._conn.invalidate()
+
+    def _record_mysql_originals(self):
+        try:
+            row = self._conn.execute(text(
+                "SELECT @@session.max_execution_time, @@session.lock_wait_timeout"
+            )).fetchone()
+            self._original = (int(row[0]), int(row[1]))
+        except Exception as e:
+            logger.warning("[DatabaseConnector] 读取 MySQL 会话期限变量失败（改用客户端检查）: {}",
+                           type(e).__name__)
+            self._disabled = True
+
+    def _set_pg(self, remaining_seconds: float):
+        ms = max(1, math.ceil(remaining_seconds * 1000))
+        cursor = self._conn.connection.driver_connection.cursor()
+        try:
+            cursor.execute("SET LOCAL statement_timeout = %s", [ms])
+        finally:
+            cursor.close()
+
+    def _set_mysql(self, remaining_seconds: float):
+        ms = max(1, math.ceil(remaining_seconds * 1000))
+        self._set_mysql_vars(ms, max(1, math.ceil(remaining_seconds)))
+
+    def _set_mysql_vars(self, ms: int, seconds: int):
+        self._conn.execute(text(
+            "SET SESSION max_execution_time = :ms, lock_wait_timeout = :s"),
+            {"ms": int(ms), "s": int(seconds)})
+
+
 class DatabaseConnector:
     """远程数据库连接器"""
 
@@ -272,13 +368,18 @@ class DatabaseConnector:
                     with engine.connect().execution_options(
                             isolation_level="REPEATABLE READ",
                             yield_per=STREAM_CHUNK_ROWS) as read_conn:
-                        if single_pk:
-                            frame, reason = self._read_pk_batches(
-                                read_conn, target, columns_meta, pk_columns[0],
-                                max_rows, deadline, gate, batch_rows)
-                        else:
-                            frame, reason = self._read_single_pass(
-                                read_conn, target, columns_meta, max_rows, deadline, gate)
+                        db_deadline = _DbReadDeadline(read_conn)
+                        try:
+                            if single_pk:
+                                frame, reason = self._read_pk_batches(
+                                    read_conn, target, columns_meta, pk_columns[0],
+                                    max_rows, deadline, gate, db_deadline, batch_rows)
+                            else:
+                                frame, reason = self._read_single_pass(
+                                    read_conn, target, columns_meta, max_rows, deadline,
+                                    gate, db_deadline)
+                        finally:
+                            db_deadline.restore()
                 if reason is not None:
                     return self._result(table_name, sample, started, path,
                                         truncated=True, reason=reason)
@@ -311,6 +412,7 @@ class DatabaseConnector:
 
     def _read_pk_batches(self, conn, target, columns_meta: List[Dict], pk_name: str,
                          max_rows: int, deadline: float, gate: MemoryGate,
+                         db_deadline: "_DbReadDeadline",
                          batch_rows: Optional[int] = None):
         """按主键升序键集分批读全表（§5.1）。返回 (frame, 退回原因)，取尽原因为 None。"""
         names = [c["name"] for c in columns_meta]
@@ -335,7 +437,7 @@ class DatabaseConnector:
                 params = {"pk_cursor": cursor}
             got, fetched, cursor, reason = self._consume_chunks(
                 conn, stmt, params, names, ncols, max_rows, deadline, gate,
-                frames, fetched, pk_index=pk_index)
+                db_deadline, frames, fetched, pk_index=pk_index)
             if reason is not None:
                 return None, reason
             if got == 0:
@@ -345,14 +447,16 @@ class DatabaseConnector:
         return self._merge_frames(frames, names), None
 
     def _read_single_pass(self, conn, target, columns_meta: List[Dict],
-                          max_rows: int, deadline: float, gate: MemoryGate):
+                          max_rows: int, deadline: float, gate: MemoryGate,
+                          db_deadline: "_DbReadDeadline"):
         """无单列主键：单条语句 LIMIT max_rows + 1，服务端游标流式分块读取（§5.1）。"""
         names = [c["name"] for c in columns_meta]
         ncols = len(names)
         stmt = select(literal_column("*")).select_from(target).limit(max_rows + 1)
         frames = []
         _, _, _, reason = self._consume_chunks(
-            conn, stmt, None, names, ncols, max_rows, deadline, gate, frames, 0)
+            conn, stmt, None, names, ncols, max_rows, deadline, gate,
+            db_deadline, frames, 0)
         if reason is not None:
             return None, reason
         return self._merge_frames(frames, names), None
@@ -371,17 +475,22 @@ class DatabaseConnector:
 
     def _consume_chunks(self, conn, stmt, params, names: List[str], ncols: int,
                         max_rows: int, deadline: float, gate: MemoryGate,
+                        db_deadline: "_DbReadDeadline",
                         frames: List, fetched: int, pk_index: Optional[int] = None):
         """用 pandas 分块读取一条语句（§5.1）：coerce_float 与带时区 UTC 化均与
         pd.read_sql 同口径；块间检查时限与内存，累计超上限即退回。
 
-        返回 (本语句读取行数, 累计行数, 游标原始值, 退回原因)；原因非 None 时
-        frames 可能已部分追加，由调用方丢弃。pandas 会把执行阶段的 SQLAlchemyError
-        包成 DatabaseError（cause 链），这里还原原始异常再抛，保证加载失败按
-        连接类/非连接类分类（§5.5）不变。
+        语句发出前把剩余期限交给数据库端（§5.13 P2-4）：交给数据库的是
+        「deadline - time.monotonic()」，总时限不因分批重置。返回 (本语句读取
+        行数, 累计行数, 游标原始值, 退回原因)；原因非 None 时 frames 可能已
+        部分追加，由调用方丢弃。pandas 会把执行阶段的 SQLAlchemyError 包成
+        DatabaseError（cause 链），这里还原原始异常再抛，保证加载失败按
+        连接类/非连接类分类（§5.5）不变；还原出的异常属于期限取消类且此刻已到
+        读取期限时按读取超时退回（语句在库端等锁/执行被数据库端取消）。
         """
         import pandas as pd
 
+        db_deadline.apply(deadline - time.monotonic())
         got = 0
         cursor_value = None
         try:
@@ -401,7 +510,11 @@ class DatabaseConnector:
                 if not gate.sufficient((fetched + STREAM_CHUNK_ROWS) * ncols):
                     return got, fetched, cursor_value, "insufficient_memory"
         except pd.errors.DatabaseError as e:
-            raise e.__cause__ from e.__cause__
+            cause = e.__cause__
+            if cause is not None and _is_deadline_error(cause) \
+                    and time.monotonic() >= deadline:
+                return got, fetched, cursor_value, "timeout"
+            raise cause from cause
         return got, fetched, cursor_value, None
 
     @staticmethod
