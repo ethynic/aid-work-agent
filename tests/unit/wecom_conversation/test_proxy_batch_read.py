@@ -1,6 +1,7 @@
 """P27 uses the issued device invocation and the existing per-target answer checkpoint."""
 import asyncio
 from datetime import datetime, timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -23,13 +24,15 @@ from .test_proxy_monitor_wake import _SPAWN_RESULT_CALLBACK, _submit_receipt
 from .test_scheduled_delivery import _claim_parallel_monitor, _execute, _result, scheduled  # noqa: F401
 
 
-def _enable_signed_batch(group, auth, monkeypatch, tmp_path, tool=None, *, wait=False):
+def _enable_signed_batch(group, auth, monkeypatch, tmp_path, tool=None, *, wait=False, priority=False):
     name = 'wecom_read_sessions'
     sign = signed_registry(tmp_path, 'wecom')
     properties = {'version': {'const': 1}}
     if wait:
         properties.update(wait_for_change_ms={'type': 'integer', 'minimum': 1, 'maximum': 55000},
                           change_token={'type': 'string'})
+    if priority:
+        properties['priority_candidates'] = {'type': 'array', 'maxItems': 500, 'items': {'type': 'string'}}
     manifest = sign(tool or {'name': name, 'description': 'Monitor', 'annotations': {'readOnlyHint': True},
         'inputSchema': {'type': 'object', 'properties': {'monitor_batch': {'type': 'object',
             'properties': properties}}}}, operations={name: {'role': READ_MANY, 'version': 1}})
@@ -307,30 +310,42 @@ async def test_new_target_and_backlog_progress_while_idle_waits_then_change_wake
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('priority', [False, True])
 async def test_idle_500_sessions_use_one_wait_and_reread_every_original_cursor_on_change_or_timeout(
-        scheduled, monkeypatch, tmp_path):
+        scheduled, monkeypatch, tmp_path, priority):
     group, auth = scheduled
-    _enable_signed_batch(group, auth, monkeypatch, tmp_path, wait=True)
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path, wait=True, priority=priority)
     old = _baseline()
     locators = [_locator(index) for index in range(500)]
+    fingerprints = [sha256(locator.encode()).hexdigest()[:16] for locator in locators]
     for offset in range(0, 500, 50):
         _start(group, {session: old for session in locators[offset:offset + 50]})
 
-    async def settle_scan(token):
+    async def settle_scan(token, *, changed=False):
         seen = []
-        for slots in (4, 4, 2):
+        for turn, slots in enumerate((4, 4, 2), 1):
             for _ in range(slots):
                 invocation = await _claim_parallel_monitor(auth)
                 request = invocation['arguments']['monitor_batch']
                 assert 'wait_for_change_ms' not in request
+                assert len(json.dumps(invocation['arguments']).encode()) <= 65536
+                if changed and turn == 1 and priority:
+                    assert set(request['priority_candidates']) == set(fingerprints)
+                else:
+                    assert 'priority_candidates' not in request
                 seen.extend(request['targets'])
+                # Only a signed request may re-order the remaining pages.
+                hints = {'priority_matches': [fingerprints[498]]} if changed and turn == 1 else {}
                 await _result(auth, invocation, success=True, effect='none', data={
                     'self_user_id': group[2], 'source_generation': old['generation'],
-                    'monitor_batch': {'version': 1, 'change_token': token, 'targets': [
+                    'monitor_batch': {'version': 1, 'change_token': token, **hints, 'targets': [
                         {'index': index, 'status': 'ok'} for index in range(len(request['targets']))]}})
             await proxy_monitor.run_tick(group, receipt_wake=True)
         assert len(seen) == 500 and {row['session'] for row in seen} == set(locators)
         assert {row['cursor'] for row in seen} == {old['cursor']}
+        if changed:
+            turn = [row['session'] for row in seen].index(locators[498]) // 200 + 1
+            assert turn == (2 if priority else 3)
 
     async def settle_wait(token, status):
         invocation = await _claim_parallel_monitor(auth)
@@ -355,10 +370,33 @@ async def test_idle_500_sessions_use_one_wait_and_reread_every_original_cursor_o
     await settle_scan('a' * 64)
     # Even an immediate signal must override the 10s empty-receipt cutoff on
     # every page. The wait itself may never create a reply or advance a cursor.
+    # Fix the order of the previous checks independently of SQL completion order.
+    _execute("""UPDATE bs_wecom_proxy_task_sessions s
+                SET last_checked_at=now()-interval '1 second'+p.idx*interval '1 millisecond'
+                FROM unnest(%s::text[]) WITH ORDINALITY AS p(locator,idx)
+                WHERE s.tenant_id=%s AND s.session=p.locator""", (locators, group[0]))
     await settle_wait('a' * 64, 'changed')
     await proxy_monitor.run_tick(group, receipt_wake=True)
-    await settle_scan('b' * 64)
+    await settle_scan('b' * 64, changed=True)
     assert not _execute('SELECT id FROM bs_wecom_proxy_batches WHERE tenant_id=%s', (group[0],))
+
+
+@pytest.mark.asyncio
+async def test_priority_hints_never_evict_targets_when_the_frozen_request_would_be_too_large(
+        scheduled, monkeypatch, tmp_path):
+    group, auth = scheduled
+    _enable_signed_batch(group, auth, monkeypatch, tmp_path, wait=True, priority=True)
+    old = _baseline(cursor='wb1.' + 'x' * 1100)
+    _start(group, {_locator(index): old for index in range(50)})
+    items = proxy_monitor._load_work_items(group)
+    hints = [sha256(_locator(index).encode()).hexdigest()[:16] for index in range(500)]
+    assert not proxy_batch_read.start_batch(items, priority_candidates=hints)
+    request = (await _claim_parallel_monitor(auth))['arguments']
+    assert len(request['monitor_batch']['targets']) == 50
+    assert 'priority_candidates' not in request['monitor_batch']
+    assert len(json.dumps(request).encode()) <= 65536
+    request['monitor_batch']['priority_candidates'] = hints
+    assert len(json.dumps(request).encode()) > 65536
 
 
 @pytest.mark.asyncio

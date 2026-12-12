@@ -536,9 +536,27 @@ foreach ($case in @(
         'recovery safety gate must leave the composer untouched: ' + $case[0])
 }
 
+$shortActions = 'activate,navigate,title,input-click,ctrl-41,delete,unicode-text,ctrl-41,ctrl-43'
 $r = Run-Case 'exact' -Message $singleLineText
-Assert-True ($r.result.sent -and $r.actions -ceq $expectedActions -and $r.pasteReads -eq 1 -and $r.reads -eq 1) (
-    'a healthy first single-line paste must not enter Unicode recovery')
+Assert-True ($r.result.sent -and $r.actions -ceq $shortActions -and $r.pasteReads -eq 0 -and $r.reads -eq 1 -and
+    [WeComWin32]::Composer -ceq $singleLineText -and $r.keys -eq '39:256,39:257,13:256,13:257') (
+    'short printable Unicode needs an exact copy but no clipboard paste')
+$r = Run-Case 'retry-copy' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.actions -ceq ($shortActions + ',title,input-click,ctrl-41,set-clipboard,ctrl-56,ctrl-41,ctrl-43') -and
+    $r.pasteReads -eq 1 -and $r.reads -eq 1 -and [WeComWin32]::Composer -ceq $singleLineText -and
+    $r.keys -eq '39:256,39:257,13:256,13:257') 'after missing the proof, replace once by verified paste without appending'
+$r = Run-Case 'retry-wrong-title' -Message $singleLineText
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -ceq ($shortActions + ',title') -and
+    -not $r.keys) 'a title change must prevent fallback paste and Enter'
+$r = Run-Case 'wrong-composer' -Message $singleLineText
+Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -ceq $shortActions -and
+    $r.logs -match 'composer_text_mismatch' -and -not $r.keys) 'wrong text cannot trigger a replacement or Enter'
+$r = Run-Case 'retry-unicode-rejected' -Message $singleLineText
+Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -like '*,delete,unicode-text' -and
+    -not $r.keys -and $r.pasteReads -eq 0) 'a partial Unicode delivery is not eligible for fallback'
+
+# Long single-line messages retain the existing paste then Unicode recovery path.
+$singleLineText += ('x' * 128)
 
 $unicodeRetryStart = $expectedActions + ',title,input-click,ctrl-41'
 $unicodeRetryActions = $unicodeRetryStart + ',unicode-text,ctrl-41,ctrl-43'
@@ -682,5 +700,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=64'
+Write-Output 'PS_SEND_COMPOSER_OK cases=68'
 Test-WeComMentionReadback

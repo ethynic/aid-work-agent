@@ -327,6 +327,7 @@ export const TOOL_DEFS: WecomToolDef[] = [
       }).strict()).min(1).max(50),
       wait_for_change_ms: z.number().int().min(1).max(55000).optional(),
       change_token: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      priority_candidates: z.array(z.string().regex(/^[0-9a-f]{16}$/)).min(1).max(500).optional(),
       }).strict().optional().describe('自动聊天在同一快照内检查最多50个会话及各自原游标，空闲时可用单个原游标及上次返回的 change_token 等待库变化'),
     },
     annotations: { title: '企业微信批量读取', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

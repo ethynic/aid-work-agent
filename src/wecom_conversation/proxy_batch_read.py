@@ -1,6 +1,7 @@
 """P27 monitor transport. The original per-session checkpoint remains authoritative."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import re
 from uuid import uuid4
@@ -29,6 +30,17 @@ def supports_wait(operation):
     duration = properties.get('wait_for_change_ms') or {}
     return (duration.get('type') == 'integer' and duration.get('maximum', WAIT_MAX_MS) == WAIT_MAX_MS
             and (properties.get('change_token') or {}).get('type') == 'string')
+
+
+def priority_key(item):
+    return sha256(item['session'].encode('utf-8')).hexdigest()[:16]
+
+
+def _supports_priority(operation):
+    batch = operation.definition['inputSchema']['properties']['monitor_batch']
+    schema = batch['properties'].get('priority_candidates') or {}
+    return (supports_wait(operation) and schema.get('type') == 'array' and schema.get('maxItems') == 500
+            and (schema.get('items') or {}).get('type') == 'string')
 
 
 def batch_enabled(key, operation):
@@ -177,7 +189,7 @@ def _lock_candidates(cursor, items):
                 'task_id', 'session', 'wb1_cursor', 'source_generation', 'last_checked_at', 'monitor_scan'))]
 
 
-def start_batch(items, *, wait_ms=0):
+def start_batch(items, *, wait_ms=0, priority_candidates=None):
     from src.local_tools import repository
     from .proxy_api import MONITOR_MAX_IN_FLIGHT, MONITOR_PAGE_SIZE, _active_monitor_reads
 
@@ -203,6 +215,10 @@ def start_batch(items, *, wait_ms=0):
         arguments = _request(targets, MONITOR_PAGE_SIZE)
         if wait_ms:
             arguments['monitor_batch'].update(wait_for_change_ms=wait_ms, change_token=first['monitor_scan']['change_token'])
+        elif priority_candidates and _supports_priority(operation):
+            arguments['monitor_batch']['priority_candidates'] = priority_candidates
+            if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
+                del arguments['monitor_batch']['priority_candidates']
         if len(json.dumps(arguments, ensure_ascii=False).encode('utf-8')) > BATCH_MAX_ARGUMENT_BYTES:
             return {item['target_id'] for item in items}
         active = _active_monitor_reads(cursor, tenant_id, device_id, [item['session'] for item in admitted])
@@ -301,7 +317,12 @@ def read_batch(item, invocation):
             or (messages and (not next_cursor or next_cursor == item['wb1_cursor']))):
         return error('PROXY_READ_INVALID')
     token = data['monitor_batch'].get('change_token')
+    matches = data['monitor_batch'].get('priority_matches')
+    offered = set(source.get('priority_candidates', ()))
+    hints = tuple(key for key in matches if isinstance(key, str) and key in offered) if (
+        offered and isinstance(matches, list) and len(matches) <= 50) else ()
     return {'self_user_id': data['self_user_id'], 'source_generation': generation,
+            'priority_matches': hints,
             'change_token': token if isinstance(token, str) and re.fullmatch('[0-9a-f]{64}', token) else None,
             'cursor': next_cursor or item['wb1_cursor'], 'has_more': entry.get('has_more') is True,
             'sessions': [{'session': item['session'], 'messages': messages, 'recent_context': entry.get('recent_context')}]}, None, None

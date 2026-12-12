@@ -17,7 +17,7 @@ export const SESSION_RESULT_BYTES = 16 * 1024
 export const DAY_READ_LIMIT = 100
 export interface AttachmentRead { message_id: number; offset?: number; max_bytes?: number }
 interface MonitorBatch { version: 1; targets: { session: string; cursor: string }[]
-  wait_for_change_ms?: number; change_token?: string }
+  wait_for_change_ms?: number; change_token?: string; priority_candidates?: string[] }
 export interface SessionReadArgs { sessions?: string[]; cursor?: string; limit?: number; single?: boolean; metadataOnly?: boolean; attachment?: AttachmentRead;
   date?: string; timezone?: string; include_context?: boolean; include_recent_context?: boolean; monitor_batch?: MonitorBatch }
 interface Locator { account: string; conversation_id: string }
@@ -51,11 +51,15 @@ export function validateSessionRead(args: SessionReadArgs): string | null {
     const batch = args.monitor_batch
     if (!batch || batch.version !== 1 || !Array.isArray(batch.targets) || !batch.targets.length || batch.targets.length > 50 ||
         Object.keys(args).some(key => !['monitor_batch', 'limit'].includes(key)) ||
-        Object.keys(batch).some(key => !['version', 'targets', 'wait_for_change_ms', 'change_token'].includes(key)) ||
+        Object.keys(batch).some(key => !['version', 'targets', 'wait_for_change_ms', 'change_token', 'priority_candidates'].includes(key)) ||
         batch.targets.some(target => !target || Object.keys(target).some(key => !['session', 'cursor'].includes(key)) ||
           typeof target.session !== 'string' || !target.session.startsWith('ws1.') || target.session.length > 2048 ||
           typeof target.cursor !== 'string' || !target.cursor.startsWith('wb1.') || target.cursor.length > 16384) ||
         new Set(batch.targets.map(target => target.session)).size !== batch.targets.length) return '批量监控须提供独立的稳定会话和各自原游标'
+    if (batch.priority_candidates !== undefined && (
+        batch.wait_for_change_ms !== undefined || !Array.isArray(batch.priority_candidates) ||
+        !batch.priority_candidates.length || batch.priority_candidates.length > 500 ||
+        batch.priority_candidates.some(value => typeof value !== 'string' || !/^[0-9a-f]{16}$/.test(value)))) return '批量优先提示仅接受1–500个会话指纹'
     if (batch.wait_for_change_ms !== undefined || batch.change_token !== undefined) {
       if (batch.targets.length !== 1 || !Number.isInteger(batch.wait_for_change_ms) ||
           batch.wait_for_change_ms! < 1 || batch.wait_for_change_ms! > 55000 ||
@@ -331,6 +335,7 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
   if (!valid.size) return { message: '本轮批量监控没有可用的原游标', data: payload }
   const raw = await runPy(['sessions', '--workdir', workdir, '--account', current.account], {
     signal: ctx.signal, stdin: JSON.stringify({ account_dir: current.dataDir.dir, limit,
+      priority_candidates: batch.priority_candidates,
       monitor_batch: Array.from(valid, ([index, target]) => ({ index, ...target })) }),
   })
   checkCancelled(ctx.signal)
@@ -412,6 +417,17 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
     const result = results[entry.index]!
     result.next_cursor = nextCursor(entry.index, entry.empty_point)
     if (!fits()) delete result.next_cursor
+  }
+  // Hints only consume unused bytes after the messages, contexts and cursors.
+  if (batch.priority_candidates && Array.isArray(raw.data.priority_matches)) {
+    const wanted = new Set(batch.priority_candidates)
+    const matches: string[] = []
+    const remaining = SESSION_RESULT_BYTES - 512 - resultBytes() - Buffer.byteLength(',"priority_matches":[]')
+    for (const key of raw.data.priority_matches) {
+      if (matches.length >= 50 || (matches.length + 1) * 19 > remaining) break
+      if (wanted.delete(key)) matches.push(key)
+    }
+    if (matches.length) Object.assign(payload.monitor_batch, { priority_matches: matches })
   }
   return { message: '已检查各会话的原游标及增量', data: payload }
 }
@@ -536,7 +552,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const identities = sourcePaths.map(path => getFileId(path))
   const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
-    combineRequiredDecrypts: !!prepareSend,
+    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch,
   }
   const verifyAccount = async (verificationCtx: OpContext) => {
     const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)

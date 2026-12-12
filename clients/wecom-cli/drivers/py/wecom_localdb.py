@@ -2397,8 +2397,34 @@ def _monitor_batch_rows(conn, cols, bounds, limit, *, recent=False):
                         (*args, common_position, limit)).fetchall()
 
 
+def _monitor_priority_matches(conn, account, known, candidates):
+    """Only return supplied fingerprints, without message bodies or positions."""
+    import base64
+
+    wanted = set(candidates)
+    matches = []
+    rows = conn.execute('SELECT conversation_id FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 256')
+    for (cid,) in rows:
+        if cid not in known:
+            continue
+        # Same compact UTF-8 ws1 encoding as sessionLocator in sessions.ts.
+        locator = json.dumps({'account': account, 'conversation_id': cid}, ensure_ascii=False, separators=(',', ':'))
+        session = b'ws1.' + base64.urlsafe_b64encode(locator.encode('utf-8')).rstrip(b'=')
+        key = hashlib.sha256(session).hexdigest()[:16]
+        if key in wanted:
+            wanted.remove(key)
+            matches.append(key)
+            if not wanted or len(matches) == 50:
+                break
+    return matches
+
+
 def _monitor_batch(conn, cols, workdir, account, request, known):
     targets = request['monitor_batch']
+    candidates = request.get('priority_candidates', [])
+    if (not isinstance(candidates, list) or len(candidates) > 500 or
+            any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{16}', value) for value in candidates)):
+        return {'ok': False, 'error': 'BAD_ARGS'}
     if (not isinstance(targets, list) or not 1 <= len(targets) <= 50 or
             any(not isinstance(target, dict) or set(target) != {'index', 'conversation_id', 'state'}
                 or type(target['index']) is not int or not 0 <= target['index'] < 50
@@ -2493,13 +2519,17 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
             for cid, state in states.items():
                 if entries[cid]['status'] == 'ok' and not entries[cid]['rows'] and latest[0] > state['after_id']:
                     entries[cid]['empty_point'] = point
-    return {'ok': True, 'monitor_batch': list(entries.values())}
+    result = {'ok': True, 'monitor_batch': list(entries.values())}
+    if candidates:
+        result['priority_matches'] = _monitor_priority_matches(conn, account, known, candidates)
+    return result
 
 
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
     if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
-                                                          'attachment', 'include_recent_context', 'monitor_batch'}
+                                                          'attachment', 'include_recent_context', 'monitor_batch', 'priority_candidates'}
+            or ('priority_candidates' in request and 'monitor_batch' not in request)
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
         return {'ok': False, 'error': 'BAD_ARGS'}
     targets = request.get('targets')
@@ -2536,7 +2566,7 @@ def cmd_sessions(workdir, account, request):
             finally:
                 session_conn.close()
         if 'monitor_batch' in request:
-            if set(request) - {'monitor_batch', 'limit', 'account_dir'}:
+            if set(request) - {'monitor_batch', 'limit', 'account_dir', 'priority_candidates'}:
                 return {'ok': False, 'error': 'BAD_ARGS'}
             return _monitor_batch(conn, cols, workdir, account, request, known)
         failed = []

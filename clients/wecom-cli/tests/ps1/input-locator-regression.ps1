@@ -7,7 +7,13 @@ $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
 . (Join-Path $DriverDir '_send-points.ps1')
 $paste = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Send-WeComComposerText' }, $true)
-. ([scriptblock]::Create($paste.Extent.Text))
+class SyntheticUnicodeInput {
+    static [bool] TypePlainUnicode([IntPtr]$Target,[IntPtr]$Focus,[string]$Value) {
+        [void]$script:actions.Add('unicode:'+$Value)
+        return $true
+    }
+}
+. ([scriptblock]::Create($paste.Extent.Text.Replace('[WeComForegroundInput]', '[SyntheticUnicodeInput]')))
 Add-Type @'
 public static class WeComWin32 {
     public static uint GetDpiForWindow(System.IntPtr hwnd) { return 96; }
@@ -18,7 +24,7 @@ public static class WeComWin32 {
 '@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Resolve-WeComMainWindow { return 101 }
-function Get-WeComWindowInfo { param($Hwnd) return @{X=100;Y=200;W=1000;H=800} }
+function Get-WeComWindowInfo { param($Hwnd) return @{Hwnd=101;X=100;Y=200;W=1000;H=800} }
 function Get-WeComCachedPoints { param($Hwnd)
     if ($script:cache) { return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='cache'} }
     return $null
@@ -43,7 +49,7 @@ function Enter-WeComTextComposer { param($Main,$Point)
     [void]$script:actions.Add('click-input')
     return $true
 }
-function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) return $true }
+function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) $Editor.focus=101; return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
 function Test-WeComClipboardSource { param($Sequence,$Owner) return ($Sequence -eq 10 -and $Owner -eq [IntPtr]202) }
 function Wait-WeComPasteClipboardText { param($Expected,$Sequence,$Owner,$Clock)
@@ -83,7 +89,7 @@ try {
     Assert-True ($r.failure -eq '') "cached send should complete: $($r.failure)"
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
     Assert-True (-not $r.coldSearchRecovery) 'a warm target navigation must not opt in to cold search recovery'
-    Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,clipboard:hello,paste,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
+    Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,unicode:hello,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
     Assert-True ($r.actions[0] -eq 'activate' -and $r.actions[1] -eq 'calibrate:Self') 'calibration must use verified self display name after activation'

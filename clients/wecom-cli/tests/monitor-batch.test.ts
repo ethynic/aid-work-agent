@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,39 @@ import { sessionLocator } from '../src/platform/localdb/sessions.js'
 import { changeGroupFixture, groupMonitorFixture } from './helpers/groupMonitorFixture.js'
 
 const ctx = () => ({ signal: new AbortController().signal, progress() {} })
+
+test('one monitor snapshot hints only supplied current-account conversations, newest first', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-priority-'))
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    const op = createWecomReadSessionsOperation(deps)
+    const id = (cid: string, account = current.account) => createHash('sha256')
+      .update(sessionLocator(account, cid)).digest('hex').slice(0, 16)
+    const session = sessionLocator(current.account, 'R:fixture-a')
+    const start = await op.execute({ sessions: [session] }, ctx())
+    const targets = [{ session, cursor: start.data!.cursor as string }]
+    for (const conversation_id of ['R:fixture-a', 'R:fixture-b', 'R:fixture-b']) {
+      changeGroupFixture(dir, 'append', { conversation_id, text: 'synthetic ' + conversation_id })
+    }
+    const read = (priority_candidates: string[]) => {
+      const monitor_batch = { version: 1 as const, targets, priority_candidates }
+      return op.execute({ monitor_batch }, ctx())
+    }
+    const a = id('R:fixture-a'), b = id('R:fixture-b')
+    const result = await read([a, b, id('R:fixture-b', 'other')])
+    assert.ok(result.success, result.message)
+    const batch = result.data!.monitor_batch as { priority_matches: string[]; targets: unknown[] }
+    assert.deepEqual(batch.priority_matches, [b, a])
+    assert.equal(batch.targets.length, 1)
+    assert.doesNotMatch(JSON.stringify(result.data), /fixture-b/)
+    const filtered = await read([a, id('R:fixture-b', 'other')])
+    assert.deepEqual((filtered.data!.monitor_batch as typeof batch).priority_matches, [a])
+    assert.equal((await read([a.repeat(2)])).code, 'INVALID_ARGUMENT')
+    assert.equal((await read(Array(501).fill(a))).code, 'INVALID_ARGUMENT')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('monitor wait wakes on WAL creation or a pre-registration change without taking a snapshot', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-wait-'))

@@ -64,6 +64,7 @@ class _ReadOutcome:
     in_flight: str | None = None
     batch_created: bool = False
     change_detected: bool = False
+    priority_matches: tuple = ()
 
 
 _NO_READ = _ReadOutcome()
@@ -395,6 +396,7 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
     candidates = []
     batch_invocations = {}
     change_detected = False
+    priority_order = {}
     # Skip freshly completed empty reads only while a batch receipt is filling
     # released slots. The regular poll must not depend on the prior write time.
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=10) if batch and receipt_wake else None
@@ -446,6 +448,8 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
             continue
         batch_created |= outcome.batch_created
         change_detected |= outcome.change_detected
+        for matched in outcome.priority_matches:
+            priority_order.setdefault(matched, len(priority_order))
         if outcome.account_failure:
             group_retry_at = max(group_retry_at or 0, outcome.retry_at)
         elif group_retry_at is not None and outcome.healthy:
@@ -486,9 +490,17 @@ async def _run_targets(items, device, *, parallel, batch=False, wait_enabled=Fal
                           for row in batch_invocations.values())
             candidates, wait_ms = await asyncio.to_thread(proxy_batch_read.next_reads, candidates,
                 datetime.now(timezone.utc), changed=change_detected, waiting=waiting)
+        if priority_order:
+            candidates.sort(key=lambda item: priority_order.get(proxy_batch_read.priority_key(item), len(priority_order)))
+        # Let any first-wave receipt order the next free slot. No extra read
+        # and no persistent scheduling state are needed.
+        priority_candidates = None
+        if wait_enabled and change_detected and len(candidates) > MONITOR_MAX_IN_FLIGHT * proxy_batch_read.BATCH_MAX_TARGETS:
+            priority_candidates = [proxy_batch_read.priority_key(item) for item in candidates[:500]]
         for chunk in proxy_batch_read.candidate_chunks(candidates, MONITOR_MAX_IN_FLIGHT):
             try:
-                rejected = await asyncio.to_thread(proxy_batch_read.start_batch, chunk, wait_ms=wait_ms)
+                rejected = await asyncio.to_thread(proxy_batch_read.start_batch, chunk, wait_ms=wait_ms,
+                                                   priority_candidates=priority_candidates)
             except repository.DeviceOperationUnresolved:
                 break
             for item in chunk:
@@ -682,8 +694,8 @@ async def _process_target(item, device, *, parallel=False, batch_invocation=None
     if outcome == 'batch':
         logger.info(f'后端日志：企微代理监控建批 task={item["task_id"]} '
                     f'session={locator[:60]}')
-        return _ReadOutcome(healthy=True, batch_created=True)
-    return _READ_OK
+    return _ReadOutcome(healthy=True, batch_created=outcome == 'batch',
+                        priority_matches=pages[-1].get('priority_matches', ()) if batched else ())
 
 
 async def _handle_read_failure(item, purpose, code, device):
