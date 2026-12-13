@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| 企微 PowerShell 与 Node 原生组件取舍 | [P50 只读对照](research/wecom-node-win32-p50-20261213.md) | 对比跨任务进程复用与进程内登录窗口探测，区分监控和发送收益。 |
 | 企微跨群搜索优化价值 | [P49 分段实测与容量回放](research/wecom-search-navigation-p49-20261213.md) | 搜索框清理成本、适用条件及单账号 300 群收益估算。 |
 | 统一 Agent Run 基础设施取舍 | [七项建议与验证](research/agent-run-infrastructure-20261212.md) | 三类知识库导入恢复、受信技能数据库冷启动及其余五项建议的复用边界。 |
 | 企微自动聊天响应时间分布 | [本机分段实测](research/wecom-auto-chat-latency-20261208.md) | 监控回执等待、CLI 发送、模型历史与下一轮释放。 |

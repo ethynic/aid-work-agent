@@ -16,6 +16,7 @@
     "cli": "npm run build:main && node dist/src/cli/index.js"
   },
   "dependencies": {
+    "@aid/win32-native-input": "file:../shared/win32-native-input",
     "@modelcontextprotocol/sdk": "1.30.0",
     "zod": "4.4.3"
   },

@@ -246,6 +246,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261213-2025 | 企微登录窗口原生探测 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p50-本地库登录窗口原生探测) | [计划](plans/plan-wecom-proxy-event-driven.md#p50-本地库登录窗口原生探测) |
 | 20261213-1956 | 企微空搜索框清理优化 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p49-省略空搜索框清理) | [计划](plans/plan-wecom-proxy-event-driven.md#p49-省略空搜索框清理) |
 | 20261212-2301 | 企微单账号发送开销与模型合答评测 | ✅ 已完成开发，单次发送复用只读进程并验证模型合答质量。 | [设计](design/wecom/wecom-proxy-task-contract.md#p48-单账号发送开销与模型合答评测) | [计划](plans/plan-wecom-proxy-event-driven.md#p48-单账号发送开销与模型合答评测) |
 | 20261212-2224 | 企微同群连续消息合答 | ✅ 已完成开发，同文合答保留全部指定提及，复用批内校验器。 | [设计](design/wecom/wecom-proxy-task-contract.md#p47-同群连续消息合答) | [计划](plans/plan-wecom-proxy-event-driven.md#p47-同群连续消息合答) |

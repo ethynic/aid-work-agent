@@ -17,6 +17,8 @@
 import { fileURLToPath } from 'node:url'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { once } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import { DEFAULT_DRIVER_TIMEOUT_MS, parseDriverOutcome, runPowerShellDriver, type RunPowerShellDriverFn } from '../powershell.js'
 
 /**
@@ -25,7 +27,54 @@ import { DEFAULT_DRIVER_TIMEOUT_MS, parseDriverOutcome, runPowerShellDriver, typ
  */
 const LOGIN_DRIVER_PATH = fileURLToPath(new URL('../../../../drivers/ps1/localdb-login.ps1', import.meta.url))
 
-/** One stable send, with serial probes. Only the PowerShell process is reused. */
+/** One operation, serial requests. Keep synchronous Win32 calls off the provider event loop. */
+export function createNativeLoginProbe(fallback: RunPowerShellDriverFn,
+  url = new URL('./loginNative.js', import.meta.url), timeoutMs = DEFAULT_DRIVER_TIMEOUT_MS) {
+  let worker: Worker | undefined
+  let busy = false
+  let closed = false
+  const stopped = new AbortController()
+  const stopWorker = () => {
+    stopped.abort()
+    void worker?.terminate()
+    worker = undefined
+  }
+  const runDriverFn: RunPowerShellDriverFn = async opts => {
+    if (process.platform !== 'win32' || stopped.signal.aborted) return fallback(opts)
+    const deadline = AbortSignal.timeout(timeoutMs)
+    try {
+      if (!worker) {
+        worker = new Worker(url, { workerData: 'wecom-login', execArgv: [] })
+        worker.once('error', () => stopped.abort())
+        worker.once('exit', () => stopped.abort())
+      }
+      const signal = AbortSignal.any([stopped.signal, deadline, ...(opts.signal ? [opts.signal] : [])])
+      worker.postMessage(null)
+      const [data] = await once(worker, 'message', { signal })
+      if (data && !closed && !opts.signal?.aborted) return data
+    } catch {
+      stopWorker()
+    }
+    if (closed || opts.signal?.aborted || deadline.aborted) return {}
+    return fallback(opts)
+  }
+  return {
+    probeLoginStateFn: async (signal: AbortSignal): Promise<LoginProbeResult> => {
+      if (busy || closed || signal.aborted) return { login_state: 'unknown', source: 'localdb-login-driver', window_pid: null }
+      busy = true
+      try { return await probeLoginState({ signal, runDriverFn }) } finally { busy = false }
+    },
+    close: () => { closed = true; stopWorker() },
+  }
+}
+
+/** Do not hold a worker during the long monitor wait. */
+export async function probeMonitorLoginState(signal: AbortSignal): Promise<LoginProbeResult> {
+  const probe = createNativeLoginProbe(runPowerShellDriver)
+  try { return await probe.probeLoginStateFn(signal) } finally { probe.close() }
+}
+
+/** One stable send, with serial probes. Only native bindings and the fallback process are reused. */
 export function createSendLoginProbe({ driverPath = LOGIN_DRIVER_PATH, timeoutMs = DEFAULT_DRIVER_TIMEOUT_MS } = {}) {
   let child: ChildProcessWithoutNullStreams | undefined
   let exited: Promise<void> | undefined
@@ -77,9 +126,10 @@ export function createSendLoginProbe({ driverPath = LOGIN_DRIVER_PATH, timeoutMs
       signal?.removeEventListener('abort', stop)
     }
   }
+  const native = driverPath === LOGIN_DRIVER_PATH ? createNativeLoginProbe(runDriverFn, undefined, timeoutMs) : undefined
   return {
-    probeLoginStateFn: (signal: AbortSignal) => probeLoginState({ signal, runDriverFn }),
-    close: async () => { stop(); await exited },
+    probeLoginStateFn: native?.probeLoginStateFn ?? ((signal: AbortSignal) => probeLoginState({ signal, runDriverFn })),
+    close: async () => { stop(); native?.close(); await exited },
   }
 }
 

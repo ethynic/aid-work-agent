@@ -8,6 +8,7 @@
  * - 结构体名加 Wni 前缀，避免与同进程其他 koffi 使用方注册的类型冲突。
  */
 import koffi from 'koffi'
+import { win32 } from 'node:path'
 import type { NativeApi, ProcessEntry, Rect } from '../types.js'
 import { openContentViewport } from './contentViewport.js'
 
@@ -52,6 +53,52 @@ const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 const PROCESS_VM_READ = 0x0010
 const PROCESS_BASIC_INFORMATION = 0
 const DESKTOP_GENERIC_ALL = 0x10000000
+
+/** Only load version.dll for consumers of the process image's FileVersion string. */
+function bindFileVersion() {
+  const kernel = koffi.load('kernel32.dll')
+  const version = koffi.load('version.dll')
+  const open = kernel.func('intptr __stdcall OpenProcess(uint32, int, uint32)')
+  const close = kernel.func('int __stdcall CloseHandle(intptr)')
+  const image = kernel.func('int __stdcall QueryFullProcessImageNameW(intptr, uint32, _Out_ uint16_t *, _Inout_ uint32_t *)')
+  const size = version.func('uint32 __stdcall GetFileVersionInfoSizeW(str16, _Out_ uint32_t *)')
+  const read = version.func('int __stdcall GetFileVersionInfoW(str16, uint32, uint32, _Out_ uint8_t *)')
+  const query = version.func('int __stdcall VerQueryValueW(void *, str16, _Out_ void **, _Out_ uint32_t *)')
+  return (pid: number, expectedExe: string): string | undefined => {
+    const handle = open(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if (!handle) return
+    let path: string
+    try {
+      const buffer = Buffer.alloc(32768 * 2)
+      const chars = [buffer.length / 2]
+      if (!image(handle, 0, buffer, chars)) return
+      path = buffer.toString('utf16le', 0, chars[0]! * 2)
+      if (win32.basename(path).toLowerCase() !== expectedExe.toLowerCase()) return
+    } finally { close(handle) }
+    const length = size(path, [0])
+    if (!length) return
+    const info = Buffer.alloc(length)
+    if (!read(path, 0, length, info)) return
+    function field(key: string, unit: number) {
+      const ptr = [null], count = [0]
+      if (!query(info, key, ptr, count) || !ptr[0]) return
+      // VerQueryValueW returns a pointer into info. Only slice the original buffer.
+      const offset = Number(koffi.address(ptr[0]) - koffi.address(info))
+      const end = offset + count[0]! * unit
+      if (offset >= 0 && end <= info.length) return info.subarray(offset, end)
+    }
+    const translation = field('\\VarFileInfo\\Translation', 1)
+    if (translation?.length !== 4) return
+    const code = [0, 2].map(i => translation.readUInt16LE(i).toString(16).padStart(4, '0')).join('')
+    const text = field('\\StringFileInfo\\' + code + '\\FileVersion', 2)
+    return text?.toString('utf16le').replace(/\0+$/, '').trim() || undefined
+  }
+}
+
+let fileVersion: ReturnType<typeof bindFileVersion> | undefined
+export function readProcessFileVersion(pid: number, expectedExe: string): string | undefined {
+  return (fileVersion ??= bindFileVersion())(pid, expectedExe)
+}
 
 /** 创建 koffi 实现的 NativeApi。dll 加载失败或符号缺失会抛错（调用方决定回退）。 */
 export function createKoffiApi(): NativeApi {

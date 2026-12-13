@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as login from '../src/platform/localdb/login.js'
+import { visibleLogin } from '../src/platform/localdb/loginNative.js'
 import { probeLoginState, type LocaldbLoginState } from '../src/platform/localdb/login.js'
 import type { PowerShellScriptOptions } from '../src/platform/powershell.js'
 import { probeCurrentAccount } from '../src/platform/localdb/identity.js'
@@ -23,6 +24,73 @@ function runnerReturning(payload: Record<string, unknown>): Runner {
 }
 
 const windows = { skip: process.platform !== 'win32' }
+
+test('only a complete single visible main-window observation can avoid the login driver', () => {
+  let pid = 41
+  const api = {
+    snapshotProcesses: () => [{ pid, exeName: 'WXWork.exe' }, { pid: 7, exeName: 'other.exe' }],
+    enumWindows: (visit: (hwnd: number) => boolean) => [1, 2].every(visit),
+    getWindowThreadProcessId: (h: number) => ({ pid: h === 1 ? pid : 7, thread: 9 }),
+    isWindowVisible: () => true, isIconic: () => false,
+    getClassName: () => 'WeWorkWindow', getWindowText: () => '企业微信',
+    getWindowRect: () => ({ left: -600, right: 0, top: 10, bottom: 410 }),
+  }
+  const version = (p: number, exe: string) => {
+    assert.equal(exe.toLowerCase(), 'wxwork.exe')
+    return '5.0.11.' + p
+  }
+  for (pid of [41, 52]) {
+    assert.deepEqual(visibleLogin(api, version), { login_state: 'online', window_pid: pid, window_version: '5.0.11.' + pid })
+  }
+  assert.equal(visibleLogin(api, () => undefined), undefined, 'an unreadable process version requires the driver')
+  for (const incomplete of [
+    { getWindowThreadProcessId: () => ({ pid, thread: 9 }) }, // two matching windows, even on the same PID
+    { isWindowVisible: () => false }, { isIconic: () => true }, { getWindowText: () => '企业微信 - 其他' },
+    { getClassName: () => 'WeChatLogin' }, { getWindowRect: () => ({ left: 0, right: 599, top: 0, bottom: 399 }) },
+    { enumWindows: (visit: (h: number) => boolean) => { visit(1); return false } },
+  ]) assert.equal(visibleLogin({ ...api, ...incomplete }, version), undefined)
+})
+
+const fakeWorker = (body: string) => new URL('data:text/javascript,' + encodeURIComponent(
+  "import { parentPort as port } from 'node:worker_threads';" + body))
+
+test('serial native reads share only the worker, preserving fresh evidence and PowerShell fallback', windows, async () => {
+  let fallbacks = 0
+  const worker = login.createNativeLoginProbe(async () => {
+    fallbacks++
+    return { login_state: 'online', window_error: 'WINDOW_AMBIGUOUS' }
+  }, fakeWorker(`let n=0;port.on('message',()=>port.postMessage(++n===2 ? undefined :
+    {login_state:'online', window_pid:40+n, window_version:'5.0.11.'+n}))`))
+  const signal = new AbortController().signal
+  try {
+    const first = worker.probeLoginStateFn(signal)
+    assert.equal((await worker.probeLoginStateFn(signal)).login_state, 'unknown', 'overlap cannot consume the first observation')
+    assert.equal((await first).window_pid, 41)
+    assert.equal((await worker.probeLoginStateFn(signal)).window_error, 'WINDOW_AMBIGUOUS')
+    assert.equal((await worker.probeLoginStateFn(signal)).window_version, '5.0.11.3')
+    assert.equal(fallbacks, 1)
+  } finally { await worker.close() }
+  assert.equal((await worker.probeLoginStateFn(signal)).login_state, 'unknown')
+  assert.equal(fallbacks, 1, 'no new process after close')
+})
+
+test('native module unavailable falls back, cancelled or expired worker cannot start another probe', windows, async () => {
+  let fallbacks = 0
+  const fallback = async () => { fallbacks++; return { login_state: 'need_login' } }
+  for (const mode of ['missing', 'pre-cancel', 'cancel', 'timeout', 'close']) {
+    const ctl = new AbortController()
+    const worker = login.createNativeLoginProbe(fallback, fakeWorker(
+      mode === 'missing' ? "import 'missing-native-input'" : "port.on('message',()=>{})"), mode === 'timeout' ? 30 : 3000)
+    try {
+      if (mode === 'pre-cancel') ctl.abort()
+      const pending = worker.probeLoginStateFn(ctl.signal)
+      if (mode === 'cancel') ctl.abort()
+      if (mode === 'close') await worker.close()
+      assert.equal((await pending).login_state, mode === 'missing' ? 'need_login' : 'unknown')
+      assert.equal(fallbacks, 1)
+    } finally { await worker.close() }
+  }
+})
 
 test('one isolated login process enumerates and checks the executable again for every request, then exits at EOF', windows, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-login-worker-'))

@@ -7,6 +7,7 @@ import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailab
   type PreparedDecryptedDbs, type PrepareDecryptedParams } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
+import { probeMonitorLoginState } from './login.js'
 import { runLocaldbPy } from './driver.js'
 import { normalizeMessages, type RawMessageRow } from './messages.js'
 import type { LocaldbReadDeps } from './readSession.js'
@@ -528,7 +529,10 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
 
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
-  const current = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
+  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch
+    ? (op: OpContext) => probeCurrentAccount(op, { probeLoginStateFn: probeMonitorLoginState })
+    : probeCurrentAccount)
+  const current = await probeAccount(ctx)
   const previous = args.cursor ? decode(args.cursor, 'wb1.') as Cursor : undefined
   let targets = args.sessions?.map(value => parseSession(value, current.account))
   if (previous) {
@@ -556,7 +560,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch,
   }
   const verifyAccount = async (verificationCtx: OpContext) => {
-    const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)
+    const after = await probeAccount(verificationCtx)
     if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
     checkCancelled(verificationCtx.signal)
   }
