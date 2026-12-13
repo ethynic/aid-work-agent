@@ -214,6 +214,37 @@ class TestPlaceholderSyntaxFill:
         assert result["total"] == 1
         assert "".join(r.text for r in paragraph_text_runs(p)) == "详情见官网"
 
+    def test_fill_preserves_inline_image_and_run_controls(self):
+        """名称和标志共用一个 run 时只改名称，保留标志及后续分页。"""
+        from io import BytesIO
+
+        from docx.enum.text import WD_BREAK
+        from PIL import Image
+
+        from src.tools.word.template_manager import fill_template
+
+        logo = BytesIO()
+        Image.new("RGB", (1, 1), "white").save(logo, format="PNG")
+        logo.seek(0)
+        doc = Document()
+        run = doc.add_paragraph().add_run("{{\tname\n}}")
+        run.add_picture(logo)
+        run.add_break(WD_BREAK.PAGE)
+        run.add_text("\t备注\n")
+
+        result = fill_template(doc, {"name": "一\t二\r\n三"})
+
+        assert result["per_variable"] == {"name": 1}
+        assert run.text == "一\t二\n\n三\t备注\n"
+        output = BytesIO()
+        doc.save(output)
+        output.seek(0)
+        reopened = Document(output)
+        drawing, = reopened.inline_shapes
+        relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+        assert reopened.part.related_parts[relationship].blob == logo.getvalue()
+        assert reopened.paragraphs[0].runs[0]._element.xpath("w:br[@w:type='page']")
+
     def test_value_with_xml_special_chars(self):
         """替换值含 XML 特殊字符（<>&）时安全转义，保存重开不损坏"""
         import tempfile
@@ -428,6 +459,48 @@ class TestBlindSpotFill:
 
 class TestFillFeedback:
     """fill_template 返回反馈测试"""
+
+    def test_inserted_placeholder_like_text_is_not_filled_again(self):
+        """只替换原模板的占位符，保留跨 run 值的样式和超链接。"""
+        from src.tools.word.template_manager import fill_template
+        from src.tools.word.word_lib import paragraph_text_runs
+
+        doc = Document()
+        p = doc.add_paragraph()
+        p.add_run("前缀 {{").bold = True
+        hyperlink = parse_xml(
+            '<w:hyperlink %s w:anchor="bookmark1"><w:r><w:rPr><w:i/></w:rPr>'
+            '<w:t>A}} / {{B}}</w:t></w:r></w:hyperlink>' % nsdecls("w")
+        )
+        p._p.append(hyperlink)
+        p.add_run(" 后缀").underline = True
+
+        result = fill_template(doc, {"A": "{{B}}", "B": "final"})
+
+        first, link, last = paragraph_text_runs(p)
+        assert (first.text, first.bold) == ("前缀 {{B}}", True)
+        assert (link.text, link.italic) == (" / final", True)
+        assert (last.text, last.underline) == (" 后缀", True)
+        assert link._element.getparent().get(qn("w:anchor")) == "bookmark1"
+        assert result == {
+            "total": 2,
+            "per_variable": {"A": 1, "B": 1},
+            "unmatched_variables": [],
+            "remaining_placeholders": ["B"],
+        }
+
+    def test_ignored_nested_occurrence_is_not_filled_by_literal_search(self):
+        """同一串只在词法规则认可为独立占位符的位置填充。"""
+        from src.tools.word.template_manager import fill_template
+
+        doc = Document()
+        p = doc.add_paragraph("{{outer [slot]}} / [slot]")
+
+        result = fill_template(doc, {"slot": "filled"})
+
+        assert p.text == "{{outer [slot]}} / filled"
+        assert result["per_variable"] == {"slot": 1}
+        assert result["remaining_placeholders"] == ["outer [slot]"]
 
     def test_unmatched_variables(self):
         """提供了但全文没匹配到的变量进入 unmatched_variables"""
@@ -791,3 +864,42 @@ class TestWordProcessWiring:
         assert result["per_variable"] == {"甲方": 1}
         assert result["unmatched_variables"] == []
         assert result["remaining_placeholders"] == ["乙方"]
+
+    @pytest.mark.asyncio
+    async def test_execute_fill_template_does_not_refill_cloned_rows(self, tmp_path):
+        """循环行按条目及全局值填一次，反馈只计入原模板的命中。"""
+        from unittest.mock import AsyncMock
+
+        from src.tools.word.word_process_tool import WordProcessTool
+
+        doc = Document()
+        doc.add_paragraph("正文 {{B}}")
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "{{#items}}{{A}}{{/items}}"
+        table.cell(0, 1).text = "{{B}}"
+        source = tmp_path / "loop.docx"
+        doc.save(source)
+
+        tool = WordProcessTool()
+        tool._router = AsyncMock()
+        tool._router.route.return_value = {
+            "task": "fill_template",
+            "params": {"variables": {
+                "items": [{"A": "{{B}}", "B": "local"}, {"A": []}],
+                "A": "fallback",
+                "B": "final",
+            }},
+        }
+        result = await tool.execute(context="填充模板", file_paths=[str(source)])
+
+        assert result["success"] is True
+        filled = Document(result["file_path"])
+        assert filled.paragraphs[0].text == "正文 final"
+        assert [[cell.text for cell in row.cells] for row in filled.tables[0].rows] == [
+            ["{{B}}", "local"],
+            ["fallback", "final"],
+        ]
+        assert result["variables_replaced"] == result["total"] == 5
+        assert result["per_variable"] == {"A": 2, "B": 3}
+        assert result["unmatched_variables"] == []
+        assert result["remaining_placeholders"] == ["B"]

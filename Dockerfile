@@ -129,7 +129,6 @@ RUN echo "deb ${APT_MIRROR}/debian/ trixie main non-free-firmware" > /etc/apt/so
     ripgrep \
     fonts-noto-cjk \
     libreoffice-writer \
-    pandoc \
     libglib2.0-0 \
     libnss3 \
     libnspr4 \
@@ -162,7 +161,7 @@ RUN echo "deb ${APT_MIRROR}/debian/ trixie main non-free-firmware" > /etc/apt/so
     && rm -rf /var/lib/apt/lists/*
 
 # 构建时校验文档转换工具与 Node 运行时，避免依赖缺失延迟到运行时才暴露
-RUN soffice --headless --version && pandoc --version && ffmpeg -hide_banner -version | head -1 \
+RUN soffice --headless --version && ffmpeg -hide_banner -version | head -1 \
     && node --version && npm --version
 
 # 创建非 root 用户及 home 目录（Uvicorn control server 需要）
