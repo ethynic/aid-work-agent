@@ -10,6 +10,7 @@ import type { PathLike } from 'node:fs'
 import { join } from 'node:path'
 import {
   bundledPythonNeedsNamespace,
+  createSendReadProbe,
   DEFAULT_LOCALDB_PY_TIMEOUT_MS,
   LOCALDB_JSON_PREFIX,
   LOCALDB_PYTHON_ENV_VAR,
@@ -140,6 +141,59 @@ function makeSpawn(): { spawnFn: LocaldbPySpawnFn; capture: SpawnCapture } {
 }
 
 const resolve = (py: string | null) => () => py
+
+test('send reads recheck each PID and keep decrypt in a separate process', async () => {
+  const { spawnFn, capture } = makeSpawn()
+  const worker = createSendReadProbe({ spawnFn, resolvePythonFn: resolve('py.exe') })
+  assert.equal(capture.spawnCalls, 0)
+  const first = worker.runPyFn(['active-account', '101'])
+  const reader = capture.child
+  assert.deepEqual(capture.args.slice(3), ['send-reads'])
+  reader.emitData('stdout', 'LOCALDB_JSON: {"id":1,')
+  reader.emitData('stdout', '"data":{"pid":101}}\r\n')
+  assert.equal((await first).data?.pid, 101)
+  const decrypt = worker.runPyFn(['decrypt'], { stdin: SECRET_HEX })
+  assert.notEqual(capture.child, reader)
+  assert.deepEqual(capture.child.stdinWritten, [SECRET_HEX])
+  capture.child.emitClose(1)
+  await decrypt
+  const second = worker.runPyFn(['active-account', '202'])
+  assert.equal(capture.spawnCalls, 2)
+  assert.deepEqual(reader.stdinWritten.map(line => JSON.parse(line).args), [['active-account', '101'], ['active-account', '202']])
+  reader.emitData('stdout', 'LOCALDB_JSON: {"id":2,"data":{"pid":202}}\n')
+  assert.equal((await second).data?.pid, 202)
+  const closed = worker.close()
+  reader.emitClose(null)
+  await closed
+  assert.equal((await worker.runPyFn(['active-account', '303'])).ok, false)
+})
+
+for (const fault of ['abort', 'timeout', 'exit', 'sequence', 'pipe', 'eof', 'read_error']) {
+  test('send read failure waits for process exit and cannot reuse old evidence: ' + fault, async () => {
+    const { spawnFn, capture } = makeSpawn()
+    const worker = createSendReadProbe({ spawnFn, resolvePythonFn: resolve('py.exe') })
+    const controller = new AbortController()
+    let done = false
+    const result = worker.runPyFn(['active-account', '101'], {
+      signal: controller.signal, timeoutMs: fault === 'timeout' ? 1 : 1000,
+    }).then(r => { done = true; return r })
+    if (fault === 'abort') controller.abort()
+    if (fault === 'sequence') capture.child.emitData('stdout', 'LOCALDB_JSON: {"id":0,"data":{"pid":101}}\n')
+    if (fault === 'pipe') capture.child.emitStdinError(new Error(SECRET_HEX))
+    if (fault === 'eof') capture.child.stdoutStream.emit('end')
+    if (fault === 'read_error') capture.child.stdoutStream.emit('error', new Error(SECRET_HEX))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(done, false)
+    if (fault !== 'exit') assert.equal(capture.child.killCalls, 1)
+    capture.child.emitClose(1)
+    const failure = await result
+    assert.equal(failure.ok, false)
+    assert.doesNotMatch(JSON.stringify(failure), /101|0011223344556677/)
+    assert.equal((await worker.runPyFn(['active-account', '202'])).ok, false)
+    assert.equal(capture.spawnCalls, 1)
+    await worker.close()
+  })
+}
 
 test('runLocaldbPy：正常流——最后一行 LOCALDB_JSON 解析为 data，args 携带 -I -B + 驱动路径', async () => {
   const { spawnFn, capture } = makeSpawn()

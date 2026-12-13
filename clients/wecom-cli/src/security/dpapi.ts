@@ -7,7 +7,9 @@
  * Node 侧不新造加密，通过 powershell.exe -Command 调 .NET ProtectedData。仅用于
  * 本地库主密钥等小体积凭据，不做通用加密层。
  */
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
 
 export type DpapiRunnerFn = (command: string, stdinText: string) => Promise<string>
 
@@ -80,4 +82,63 @@ export async function protectText(plaintext: string, runFn: DpapiRunnerFn = runD
 
 export async function unprotectText(blobBase64: string, runFn: DpapiRunnerFn = runDpapiCommand): Promise<string> {
   return runFn(UNPROTECT_COMMAND, blobBase64)
+}
+
+/** One capture or stable send. Only the DPAPI process is reused, never a prior result. */
+export function createDpapiSession(signal: AbortSignal, {
+  childPath = fileURLToPath(new URL('./dpapiChild.js', import.meta.url)),
+  fallback = runDpapiCommand, timeoutMs = DPAPI_TIMEOUT_MS,
+} = {}) {
+  let child: ChildProcess | undefined
+  let exited: Promise<void> | undefined
+  let sequence = 0
+  let busy = false
+  const failed = new AbortController()
+  const closed = new AbortController()
+  const stop = async () => {
+    failed.abort()
+    child?.kill()
+    await exited
+  }
+  const runFn: DpapiRunnerFn = async (command, text) => {
+    const encrypt = command === PROTECT_COMMAND
+    if ((!encrypt && command !== UNPROTECT_COMMAND) || busy || signal.aborted || closed.signal.aborted) {
+      throw new Error('DPAPI unavailable')
+    }
+    busy = true
+    const deadline = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(timeoutMs)])
+    try {
+      if (process.platform === 'win32' && !failed.signal.aborted) {
+        const input = Buffer.from(text, encrypt ? 'utf8' : 'base64')
+        try {
+          // Node ignores malformed base64 suffixes. Leave noncanonical data to the original .NET decoder.
+          if (!encrypt && input.toString('base64') !== text) throw new Error('Invalid DPAPI encoding')
+          if (!child) {
+            child = spawn(process.execPath, [childPath], { windowsHide: true,
+              stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' })
+            exited = new Promise(resolve => child!.once('close', () => { failed.abort(); resolve() }))
+            child.on('error', () => failed.abort())
+            child.once('disconnect', () => failed.abort())
+          }
+          const id = ++sequence
+          child.send({ id, encrypt, input }, error => { if (error) failed.abort() })
+          const [reply] = await once(child, 'message', { signal: AbortSignal.any([deadline, failed.signal]) })
+          if (reply?.id !== id || !Buffer.isBuffer(reply.data)) throw new Error('Invalid DPAPI response')
+          try {
+            deadline.throwIfAborted()
+            return reply.data.toString(encrypt ? 'base64' : 'utf8')
+          } finally { reply.data.fill(0) }
+        } catch {
+          await stop()
+        } finally { input.fill(0) }
+      }
+      // Missing native module, abnormal exit or failed call: try the original DPAPI implementation
+      // before treating an existing keystore as unusable. Never retry cancellation or timeout.
+      deadline.throwIfAborted()
+      return await fallback(command, text, deadline)
+    } catch {
+      throw new Error('DPAPI failed')
+    } finally { busy = false }
+  }
+  return { runFn, close: () => { closed.abort(); return stop() } }
 }

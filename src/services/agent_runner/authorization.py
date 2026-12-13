@@ -307,7 +307,7 @@ class RunnerAuthorizer:
         if not batch_ref.isdigit():
             raise RunnerError("WECOM_PROXY_REQUEST_INVALID", 422)
         cursor.execute(
-            """SELECT b.id, b.task_id, b.session, b.web_session_id, b.agent_id,
+            """SELECT b.id, b.task_id, b.session, b.web_session_id, b.agent_id, b.reply_mode,
                       b.tenant_id, b.user_id, t.status AS task_status, t.stop_requested
                FROM bs_wecom_proxy_batches b
                JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
@@ -337,6 +337,9 @@ class RunnerAuthorizer:
         if not session or session["user_id"] != owner_id or session["tenant_id"] != tenant_id:
             raise RunnerError("SESSION_NOT_FOUND", 404)
         if execute:
+            descriptor = (getattr(request, 'request_data', None) or {}).get('wecom_proxy_batch') or {}
+            if not isinstance(descriptor, dict) or descriptor.get('reply_mode') != batch.get('reply_mode'):
+                raise RunnerError('WECOM_PROXY_REQUEST_INVALID', 422)
             cursor.execute(
                 """SELECT status FROM bs_wecom_proxy_task_sessions
                    WHERE tenant_id=%s AND task_id=%s AND session=%s""",

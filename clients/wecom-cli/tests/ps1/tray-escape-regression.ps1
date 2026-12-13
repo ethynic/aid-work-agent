@@ -88,6 +88,14 @@ function Start-Sleep { param($Milliseconds) }
 function Get-WeComLoginWindowBmp { return $null }
 function Get-WeComContentChildWindow { return @() }
 function Write-DriverJson($Value) { return $Value }
+function Get-Process { param($Id)
+    if ($Id -ne 77) { throw 'wrong main PID' }
+    return @{Id = $Id; Path = $script:ExePath}
+}
+function Get-Item { param($LiteralPath)
+    if ($LiteralPath -ne 'C:\fixture\WXWork.exe' -or $script:VersionDenied) { throw 'no file version' }
+    return @{VersionInfo = @{FileVersion = ' 5.0.11.6029 '}}
+}
 function Get-WeComTopLevelWindows {
     foreach ($h in [WeComWin32]::Windows.Keys) { Get-WeComWindowInfo ([IntPtr]$h) }
 }
@@ -126,6 +134,7 @@ function Reset-Scenario {
 }
 
 $script:cases = 0
+$script:ExePath = 'C:\fixture\WXWork.exe'
 Reset-Scenario
 $main = Resolve-WeComMainWindow
 Assert-True ($main -eq 42 -and [WeComWin32]::Restores -eq 0 -and [WeComWin32]::Activations -eq 0) 'normal window keeps its placement and foreground'
@@ -137,6 +146,11 @@ Assert-True ($info.W -eq 160 -and $info.H -eq 28 -and $info.MainW -eq 1100 -and 
 $view = & $runProbe
 $state = & $runLogin
 Assert-True ($view.login_state -eq 'online' -and $view.main_window.w -eq 160 -and $state.data.window_pid -eq 77) 'iconic window is online in both probes, not mistaken for login'
+Assert-True ($state.data.window_version -ceq '5.0.11.6029') 'login must reuse the exact file version of the original window process'
+$script:VersionDenied = $true
+$state = & $runLogin
+Assert-True ($state.data.window_pid -eq 77 -and -not $state.data.window_version) 'denied file version retains the login for a separate process probe'
+$script:VersionDenied = $false
 Assert-True ([WeComWin32]::Restores -eq 0 -and [WeComWin32]::Activations -eq 0) 'reading the iconic window must not restore it'
 $main = Resolve-WeComMainWindow
 Assert-True ($main -eq 42 -and [WeComWin32]::Restores -eq 1 -and [WeComWin32]::Front -eq 42 -and $script:TrayInvokes -eq 0) 'restore and foreground the original minimized window without invoking a tray icon'
@@ -186,7 +200,7 @@ Reset-Scenario
 [WeComWin32]::Windows[43L] = [WeComWin32+Window]::new()
 [WeComWin32]::Windows[43L].Visible = $false
 $state = & $runLogin
-Assert-True ($state.data.login_state -eq 'online' -and $null -eq $state.data.window_pid -and $state.data.window_error -eq 'WINDOW_AMBIGUOUS') 'ambiguous hidden sessions never furnish an account PID'
+Assert-True ($state.data.login_state -eq 'online' -and $null -eq $state.data.window_pid -and -not $state.data.window_version -and $state.data.window_error -eq 'WINDOW_AMBIGUOUS') 'ambiguous hidden sessions never furnish an account PID or file version'
 Assert-Code { Resolve-WeComMainWindow } 'WINDOW_AMBIGUOUS' 'ambiguous hidden windows are not activated'
 Assert-True ([WeComWin32]::Restores -eq 0) 'no restore before a unique main selection'
 

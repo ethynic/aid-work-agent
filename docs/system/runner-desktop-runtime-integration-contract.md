@@ -46,6 +46,16 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 
 2026-12-10。沿用版本 1 读角色。新版企微 CLI 在签名批量读取声明里加可选布尔 `include_recent_context`，是同源快照前文的唯一生产者。服务端按已验证的签名 schema 按需传参并持久化核对过的前文。Runtime 沿原清单上报和回执转发，Device API、游标格式和旧版本的入站读取不变。字段与预算见[企微任务契约](../design/wecom/wecom-proxy-task-contract.md#2026-12-10-同次监控读取的近期前文)。
 
+2026-12-12 P34。沿用企业微信文本发送、回执和本地账号核验契约，CLI 独占产生 timing_ms 中的可选分段毫秒数，total 仍为原桌面驱动自报值。缺少耗时字段不影响领单、计费、恢复或结果判定。进程版本取证为 CLI 内部优化，Runtime、Device API 与签名角色均不变。[设计](../design/wecom/wecom-cli-design.md#p34-发送分段计时与进程版本核验)
+
+2026-12-12 P32、P33。沿用并行只读角色和 monitor_batch v1。签名工具声明可选 priority_candidates 后，服务端作为唯一请求方随批量读取提供候选摘要，企微 CLI 作为唯一生产方返回 priority_matches。仅在本轮安排读取顺序，不扩展权限、变更游标、改变计费或引入新的 Runtime 通道。旧插件不带字段，缺失提示沿原顺序读取。短正文输入在 CLI 内完成，写工具契约不变。[约定](../design/wecom/wecom-proxy-task-contract.md#p32-近期活跃群优先读取)
+
+2026-12-12 P30。沿用并行只读角色 v1、Device API 与 Runtime 现有领单、取消、租约和回执。企微 CLI 在签名 monitor_batch v1 内以可选 wait_for_change_ms、change_token 声明变化等待能力。CLI 独占产生文件变更提示，服务端仅用作唤醒与空闲降频。消息及位置仍由原受信快照和业务核定决定。新参数仅对签名匹配的试点设备启用。旧设备、旧插件及其他工具原样运行。P31 仅合并 CLI 内部本地只读准备，无对外写契约变化。[细则与验收](../design/wecom/wecom-proxy-task-contract.md#p30-变化唤醒与空闲巡检)
+
+2026-12-11 P27。版本 1 `wecom_read_sessions` 新增签名可选 `monitor_batch` v1，服务端按当前设备已核验的签名声明与并行读取授权启用。CLI 是同一可信快照的逐目标结果和兼容单会话 `wb1` 的唯一生产者。企微监控负责原调用、冻结目标和扫描位置，企微核定继续负责业务已处理位置。Runtime 沿当前清单上报和回执转发，Device API 传输保持现行版本。新 CLI 搭配旧服务端继续使用既有参数，旧 CLI 搭配新服务端继续逐目标读取。 [字段与验收](../design/wecom/wecom-proxy-task-contract.md#2026-12-11-批量发现与回复准备)
+
+2026-12-11 P28。回复准备沿用受信 `wecom_proxy` 和固定历史会话。Runner 写终态及模型用量，企微后台写持久回复计划和绑定原调用的业务数据。设备通过现有签名发送角色串行领写，Device API v1 与 Runtime 的回执仍提供执行事实，企微核定方可推进结案。旧企微客户端原路径和旧 BOSS 行为保持兼容。 [授权与证据](../design/wecom/wecom-proxy-task-contract.md#p28-生成发送与核定)
+
 ### 企业微信定时消息发送共同检查点
 
 2026-11-16 · 契约 2.21，服务端内部加性，P1 编码基线。已确认业务规则、记录字段、锁序和状态所有权见 [定时发送 P1 编码契约](../design/wecom/wecom-scheduled-send-design.md#p1-编码契约)。

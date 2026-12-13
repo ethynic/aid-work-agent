@@ -2,6 +2,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,6 +44,37 @@ class BusinessSessionsTest(unittest.TestCase):
             insert_messages(conn, rows)
         finally:
             conn.close()
+
+    def test_send_reads_release_files_and_observe_the_next_snapshot_without_restarting(self):
+        with subprocess.Popen([sys.executable, '-I', '-B', drv.__file__, 'send-reads'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8') as child:
+            def read(seq, args, body=None):
+                child.stdin.write(json.dumps({'id': seq, 'args': args, 'stdin': json.dumps(body)}) + '\n')
+                child.stdin.flush()
+                reply = json.loads(child.stdout.readline().split('LOCALDB_JSON: ')[1])
+                self.assertEqual(reply['id'], seq)
+                self.assertTrue(reply['data']['ok'])
+                return reply['data']
+
+            try:
+                args = ['sessions', '--workdir', self.fx.dir, '--account', SELF]
+                request = {'targets': [{'conversation_id': CONV_S}], 'limit': 1, 'metadata_only': True}
+                self.assertEqual(read(1, args, request), self.read(**request))
+                query = ['query', '--workdir', self.fx.dir, '--task', 'context', '--account', SELF]
+                self.assertEqual(read(2, query)['self_name'], 'Staff')
+                self.append([msg_row(CONV_S, SELF, 2, 104, text_content('latest'))])
+                page = read(3, ['query', '--workdir', self.fx.dir, '--task', 'send-messages', '--conv', CONV_S,
+                                '--after-id', '0', '--since', '1', '--until', '105', '--limit', '50'])
+                self.assertEqual(page['messages'][-1]['text'], 'latest')
+                # Windows refuses to move an open SQLite database. No GC or process exit allowed here.
+                for name in os.listdir(self.fx.dir):
+                    path = os.path.join(self.fx.dir, name)
+                    os.rename(path, path + '.next')
+                    os.rename(path + '.next', path)
+                self.assertIsNone(child.poll())
+            finally:
+                child.stdin.close()
+                child.wait(timeout=5)
 
     def test_incremental_recent_context_does_not_change_candidates_or_cursor(self):
         targets = [{'conversation_id': CONV_R1}]
@@ -85,6 +118,38 @@ class BusinessSessionsTest(unittest.TestCase):
     def test_platform_is_exact_corp_not_external_guess(self):
         self.assertEqual(drv._sender_platforms(self.fx.dir, [SELF, PEER, '300', 'missing'], SELF),
                          {SELF: 'wecom', PEER: 'wechat', '300': 'unknown', 'missing': 'unknown'})
+
+    def test_only_stable_send_metadata_reuses_the_already_checked_identity(self):
+        targets = [{'conversation_id': CONV_S}]
+        with patch.object(drv, '_query_context', wraps=drv._query_context) as query:
+            metadata = self.read(targets=targets, limit=1, metadata_only=True)
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual(metadata['send_context']['self_user_id'], SELF)
+        self.assertEqual(metadata['send_context']['self_name'], 'Staff')
+        self.assertIsInstance(metadata['send_context']['schema_version'], int)
+        self.assertNotIn('send_context', self.read(targets=targets, limit=1))
+        self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
+
+    def test_current_title_requires_both_sources_and_only_the_stable_target_before_type_filtering(self):
+        def unique(cid):
+            data = self.read(targets=[{'conversation_id': cid}], limit=1, metadata_only=True)
+            self.assertEqual(data['failed'], [], 'same name across types must still allow normal navigation')
+            return data['send_context']['unique_title']
+
+        with patch.object(drv, '_query_resolve', wraps=drv._query_resolve) as query:
+            self.assertIs(unique(CONV_R1), True)
+            self.assertEqual(query.call_count, 1, 'reuse the metadata lookup')
+        with sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db')) as db:
+            db.execute("UPDATE user_table SET name='Group' WHERE id='300'")
+        db.close()
+        self.assertIs(unique(CONV_R1), False, 'same-name contact without history still counts')
+        for sources, found in [
+            ({'conversation_table': 'ok', 'user_table': 'unavailable'}, [CONV_R1]),
+            ({'conversation_table': 'ok', 'user_table': 'ok'}, ['R:other']),
+        ]:
+            with patch.object(drv, '_query_resolve', return_value={'sources': sources, 'candidates': [
+                    {'conversation_id': cid, 'source': 'conversation_table'} for cid in found]}):
+                self.assertIs(unique(CONV_R1), False)
 
     def test_verified_wechat_corp_resolves_without_requiring_external_relation_table(self):
         conn = sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db'))

@@ -202,6 +202,20 @@ def _monitor_read_response(result, *, for_monitor=False, context_requested=False
     return data, None
 
 
+def _active_monitor_reads(cursor, tenant_id, device_id, sessions):
+    cursor.execute('''SELECT COUNT(*) AS busy,
+        BOOL_OR(arguments_json#>'{monitor_batch,wait_for_change_ms}' IS NOT NULL) AS waiting,
+        COALESCE(BOOL_OR(
+        jsonb_exists_any(arguments_json->'sessions', %s::text[]) OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(arguments_json#>'{monitor_batch,targets}', '[]')) AS target
+             WHERE target->>'session'=ANY(%s::text[]))), FALSE) AS same_session
+          FROM local_tool_invocations
+         WHERE tenant_id=%s AND device_id=%s AND business_kind='wecom_proxy_monitor_read'
+           AND (state IN ('claimed','running','cancel_requested')
+             OR (state='queued' AND deadline_at>=clock_timestamp()))''', (sessions, sessions, tenant_id, device_id))
+    return cursor.fetchone()
+
+
 def _start_parallel_monitor_read(item, arguments, purpose, scan):
     """Bind one read to the target and original cursor before making it claimable."""
     from uuid import uuid4
@@ -215,6 +229,9 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
     tenant_id, device_id = item['tenant_id'], str(item['device_id'])
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        repository.lock_operation_admission(cursor, tenant_id)
+        if not repository.lock_active_device(cursor, tenant_id, device_id):
+            return
         cursor.execute('''SELECT s.monitor_invocation_id FROM bs_wecom_proxy_tasks t
             JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=t.tenant_id AND s.task_id=t.id
                                               AND s.user_id=t.user_id
@@ -234,19 +251,10 @@ def _start_parallel_monitor_read(item, arguments, purpose, scan):
         required_purpose = 'inbound' if purpose == 'baseline' else purpose
         if _read_purpose_in_tx(cursor, item) != required_purpose:
             return
-        repository.lock_operation_admission(cursor, tenant_id)
-        if not repository.lock_active_device(cursor, tenant_id, device_id):
-            return
         operation = parallel_monitor_in_tx(cursor, tenant_id, device_id)
         if operation is None:
             return
-        cursor.execute('''SELECT COUNT(*) AS busy, COALESCE(BOOL_OR(arguments_json->'sessions' = %s::jsonb), FALSE)
-                         AS same_session FROM local_tool_invocations
-                          WHERE tenant_id=%s AND device_id=%s AND business_kind='wecom_proxy_monitor_read'
-                            AND (state IN ('claimed','running','cancel_requested')
-                              OR (state='queued' AND deadline_at>=clock_timestamp()))''',
-                       (json.dumps(arguments['sessions']), tenant_id, device_id))
-        active = cursor.fetchone()
+        active = _active_monitor_reads(cursor, tenant_id, device_id, arguments['sessions'])
         if active['same_session'] or active['busy'] >= MONITOR_MAX_IN_FLIGHT:
             return
         if purpose == 'inbound' and arguments.get('cursor') and not scan.get('messages') and 'retry_inbound' not in scan:

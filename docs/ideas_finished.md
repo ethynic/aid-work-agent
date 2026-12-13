@@ -246,6 +246,28 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261213-2047 | 企微 DPAPI 原生调用 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p51-企微-dpapi-原生调用) | [计划](plans/plan-wecom-proxy-event-driven.md#p51-企微-dpapi-原生调用) |
+| 20261213-2025 | 企微登录窗口原生探测 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p50-本地库登录窗口原生探测) | [计划](plans/plan-wecom-proxy-event-driven.md#p50-本地库登录窗口原生探测) |
+| 20261213-1956 | 企微空搜索框清理优化 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p49-省略空搜索框清理) | [计划](plans/plan-wecom-proxy-event-driven.md#p49-省略空搜索框清理) |
+| 20261212-2301 | 企微单账号发送开销与模型合答评测 | ✅ 已完成开发，单次发送复用只读进程并验证模型合答质量。 | [设计](design/wecom/wecom-proxy-task-contract.md#p48-单账号发送开销与模型合答评测) | [计划](plans/plan-wecom-proxy-event-driven.md#p48-单账号发送开销与模型合答评测) |
+| 20261212-2224 | 企微同群连续消息合答 | ✅ 已完成开发，同文合答保留全部指定提及，复用批内校验器。 | [设计](design/wecom/wecom-proxy-task-contract.md#p47-同群连续消息合答) | [计划](plans/plan-wecom-proxy-event-driven.md#p47-同群连续消息合答) |
+| 20261212-2202 | 企微自动回复分段计时与调度优化 | ✅ 已完成开发，按需查询准备名额，减少空定时队列的重复处理。 | [设计](design/wecom/wecom-proxy-task-contract.md#p46-自动回复分段计时与调度优化) | [计划](plans/plan-wecom-proxy-event-driven.md#p46-自动回复分段计时与调度优化) |
+| 20261212-2136 | 企微监控回执增量刷新 | ✅ 已完成开发，批读回执后按同轮版本刷新变化的会话。 | [设计](design/wecom/wecom-proxy-task-contract.md#p45-监控回执增量刷新) | [计划](plans/plan-wecom-proxy-event-driven.md#p45-监控回执增量刷新) |
+| 20261212-2058 | 企微忙群精准复查 | ✅ 已完成开发，设备读满时停止本轮重复申请，释放后按原流程补位。 | [设计](design/wecom/wecom-proxy-task-contract.md#p44-忙群精准复查) | [计划](plans/plan-wecom-proxy-event-driven.md#p44-忙群精准复查) |
+| 20261212-2027 | 企微忙群结案后优先复查 | ✅ 已完成开发，结案后提前复查已有来信提示的会话。 | [设计](design/wecom/wecom-proxy-task-contract.md#p43-忙群结案后优先复查) | [计划](plans/plan-wecom-proxy-event-driven.md#p43-忙群结案后优先复查) |
+| 20261212-1837 | 企微高频群后续入站提前发现 | ✅ 已完成开发，批读余位探测后续来信，结案后按实际游标重读。 | [设计](design/wecom/wecom-proxy-task-contract.md#p42-高频群后续入站提前发现) | [计划](plans/plan-wecom-proxy-event-driven.md#p42-高频群后续入站提前发现) |
+| 20261212-1503 | 企微 300 群批量监控空回执处理 | ✅ 已完成开发，合并空回执落库与短时复查，验证 300 群持续负载。 | [设计](design/wecom/wecom-proxy-task-contract.md#p41-300-群批量监控空回执处理) | [计划](plans/plan-wecom-proxy-event-driven.md#p41-300-群批量监控空回执处理) |
+| 20261212-1217 | 企微 300 群持续来信与回复积压 | ✅ 已完成开发，修复结案并发时的过期游标，完成持续负载对照。 | [设计](design/wecom/wecom-proxy-task-contract.md#p40-300-群持续来信与回复积压) | [计划](plans/plan-wecom-proxy-event-driven.md#p40-300-群持续来信与回复积压) |
+| 20261212-1158 | 企微 300 群监控与自动回复调度 | ✅ 已完成开发，300 群全活跃首条回执缩短 43.1%，排空未提速。 | [设计](design/wecom/wecom-proxy-task-contract.md#p39-300-群监控与自动回复调度) | [计划](plans/plan-wecom-proxy-event-driven.md#p39-300-群监控与自动回复调度) |
+| 20261212-1131 | 企微连续文本发送复用已核对的当前会话 | ✅ 已完成开发，首批实发 50/50，49 次复用，整批缩短 28.04%。 | [设计](design/wecom/wecom-cli-design.md#p38-连续文本发送复用已核对的当前会话) | [计划](plans/plan-wecom-proxy-event-driven.md#p38-连续文本发送复用已核对的当前会话) |
+| 20261212-1059 | 企微文本搜索等待与前台输入初始化 | ✅ 已完成开发，首批实发 50/50，整批耗时缩短 9.79%。 | [设计](design/wecom/wecom-cli-design.md#p37-文本搜索等待与前台输入初始化) | [计划](plans/plan-wecom-proxy-event-driven.md#p37-文本搜索等待与前台输入初始化) |
+| 20261212-1018 | 企微单次发送内复用登录探测进程 | ✅ 已完成开发，最终实发 50/50，整批耗时缩短 8.12%。 | [设计](design/wecom/wecom-cli-design.md#p36-单次发送内复用登录探测进程) | [计划](plans/plan-wecom-proxy-event-driven.md#p36-单次发送内复用登录探测进程) |
+| 20261212-0940 | 企微发送准备复用身份查询与核验按需解密 | ✅ 已完成开发，单批实发 50/50，两段均值缩短 5.47%。 | [设计](design/wecom/wecom-cli-design.md#p35-发送准备复用身份查询与核验按需解密) | [计划](plans/plan-wecom-proxy-event-driven.md#p35-发送准备复用身份查询与核验按需解密) |
+| 20261212-0854 | 企微发送分段计时与进程版本核验 | ✅ 已完成开发，减少版本查询启动，最终实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p34-发送分段计时与进程版本核验) | [计划](plans/plan-wecom-proxy-event-driven.md#p34-发送分段计时与进程版本核验) |
+| 20261212-0832 | 企微活跃群优先与短文本输入 | ✅ 已完成开发，500 群模拟活跃目标提前一轮，短正文实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p32p33-活跃群与短文本输入) | [计划](plans/plan-wecom-proxy-event-driven.md#p32p33-活跃群与短文本输入) |
+| 20261212-0758 | 企微变化监控与发送准备 | ✅ 已完成开发，500 群空闲读库批次减少 91.7%，本人会话实发 50/50。 | [设计](design/wecom/wecom-proxy-task-contract.md#p30-变化唤醒与空闲巡检) | [计划](plans/plan-wecom-proxy-event-driven.md#p30p31-变化监控与发送准备) |
+| 20261212-0700 | 企微多群调度与桌面准备提效 | ✅ 已完成开发，修复锁冲突和监控补位，合并并发快照并精简发送准备。 | [设计](design/wecom/wecom-proxy-task-contract.md#p29-积压期间的监控与派发) | [计划](plans/plan-wecom-proxy-event-driven.md#p29-多群调度与桌面准备提效) |
+| 20261211-1700 | 企微多群批量发现与回复准备 | ✅ 已完成开发，100 群持续双槽准备并串行发送，本地回归通过。 | [设计](design/wecom/wecom-conversation-operations-design.md#多群批量发现与回复准备) | [计划](plans/plan-wecom-proxy-event-driven.md#p28-回复准备与设备发送解耦) |
 | 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |
 | 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |

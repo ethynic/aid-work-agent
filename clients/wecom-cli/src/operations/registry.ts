@@ -28,6 +28,7 @@ import { createWecomUnreadListOperation } from './unreadList.js'
 import { createWecomWatchPollOperation } from './watchPoll.js'
 import { createWecomGroupListOperation, createWecomGroupReadOperation, createWecomGroupPollOperation } from './groups.js'
 import type { WecomOperation } from './types.js'
+import type { RunPowerShellDriverFn } from '../platform/powershell.js'
 
 export interface OperationEntry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,11 +40,12 @@ export interface OperationEntry {
   }
 }
 
+const messageSend = createWecomMessageSendOperation()
 export const OPERATIONS: Record<string, OperationEntry> = {
   wecom_probe: { operation: createWecomProbeOperation(), cli: { write: false } },
   wecom_chat_search: { operation: createWecomChatSearchOperation(), cli: { write: false } },
   wecom_chat_select: { operation: createWecomChatSelectOperation(), cli: { write: true } },
-  wecom_message_send: { operation: createWecomMessageSendOperation(), cli: { write: true } },
+  wecom_message_send: { operation: messageSend, cli: { write: true } },
   wecom_send_status: { operation: createWecomSendStatusOperation(), cli: { write: false } },
   wecom_send_image: { operation: createWecomSendImageOperation(), cli: { write: true } },
   wecom_send_file: { operation: createWecomSendFileOperation(), cli: { write: true } },
@@ -65,8 +67,11 @@ export const OPERATION_NAMES = Object.keys(OPERATIONS)
  * tool 名 → entry（toolDefs ↔ registry 一致性守卫）：未注册时 fail-loud 抛错，
  * 供 MCP server 启动期校验（漂移即启动失败，而非运行期 TypeError 裸错发给 Host）。
  */
-export function getOperationEntry(name: string): OperationEntry {
+export function getOperationEntry(name: string, sendDriver?: RunPowerShellDriverFn): OperationEntry {
   const entry = OPERATIONS[name]
   if (!entry) throw new Error(`toolDefs 与 registry 漂移：tool「${name}」未在 OPERATIONS 注册`)
-  return entry
+  // Bind only the default sender. A Provider may already have injected its own operation.
+  return sendDriver && entry.operation === messageSend
+    ? { ...entry, operation: createWecomMessageSendOperation({ runDriverFn: sendDriver }) }
+    : entry
 }

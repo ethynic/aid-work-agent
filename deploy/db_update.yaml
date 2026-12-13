@@ -5192,6 +5192,11 @@
     );
     CREATE INDEX IF NOT EXISTS idx_kit_tenant_status ON knowledge_ingest_tasks(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_kit_tenant_hash ON knowledge_ingest_tasks(tenant_id, content_hash);
+- datetime: "2026-12-12 06:00:00"
+  remark: "企微代理批次记录准备模式与持久回复计划"
+  statements: |
+    ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_mode TEXT;
+    ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_plan JSONB;
 
 - datetime: "2026-12-12 20:59:00"
   remark: "知识库文件、腾讯文档和乐享任务执行归属与文档判重"
