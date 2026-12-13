@@ -33,6 +33,7 @@
 | 20261201-2326 | Runner 技能子进程文档归属 | 📋 待开发 | 纯文件命令需继承可信调用身份，并保持免连数据库。 | [问题与约束](plans/plan-runner-skill-child-document-identity.md#问题与约束) | [计划](plans/plan-runner-skill-child-document-identity.md) |
 | 20261130-word-docx-service | Word DOCX 样版复刻服务 | 🔧 部分完成 | 工具与现用复刻技能并存复审通过，候选技能待业务样版和渠道验收。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
+| 20261213-2120 | 企微桌面驱动复用与 Node 迁移 | 🔧 部分完成 | 已复用发送进程并补齐共享短文本能力，待分步切换 Node。 | [设计](design/wecom/wecom-cli-design.md#p53-桌面驱动复用与-node-迁移) | [计划](plans/plan-wecom-proxy-event-driven.md#p53-桌面驱动复用与-node-迁移) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
 | 20261118-1130 | 教程文档中心 | 🔧 部分完成（待页面冒烟验收） | 开发阶段已完成，Portal 登录后的页面冒烟待验。 | [设计](design/guides-center/guides-center-design.md) | — |
 | 20261110-2032 | 技能目录重复注入去重 | ✅ 已完成开发（已合并 master，模型选型待真机观察） | use_skill 工具 schema 去名单只留使用规则，名单唯一保留系统提示；独立测试回归+CR 通过。模型选型行为待真机观察。master 专属子智能体目录重复不在本轮。 | — | [计划](plans/plan-skill-catalog-injection-dedup.md) |

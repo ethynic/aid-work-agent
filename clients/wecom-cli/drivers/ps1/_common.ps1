@@ -19,13 +19,14 @@ $script:DriverPs1Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # ---------- Win32 原语（单类承载全部 P/Invoke；Add-Type 幂等） ----------
 
 function Initialize-WeComWin32 {
-    if ([type]::GetType('WeComWin32') -ne $null) { return }
+    if ('WeComWin32' -as [type]) { return }
     Add-Type -AssemblyName System.Drawing
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public class WeComWin32 {
+    public static bool DpiReady;
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetShortPathNameW(string path, StringBuilder buffer, uint length);
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -64,11 +65,13 @@ public class WeComWin32 {
 }
 
 function Set-WeComDpiContext {
+    if ([WeComWin32]::DpiReady) { return }
     # PER_MONITOR_AWARE_V2(-4)：保证 GetWindowRect/WindowFromPoint/ScreenToClient/PrintWindow
     # 坐标与截图统一为物理像素，避免多屏/缩放场景坐标系混杂
     if (-not [WeComWin32]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
         throw 'DPI_AWARENESS_FAILED'
     }
+    [WeComWin32]::DpiReady = $true
 }
 
 # ---------- DRIVER_JSON 协议 ----------
@@ -387,7 +390,7 @@ function Send-WeComEscape {
 
 function Initialize-WeComAttachInput {
     # attachstate 所需 P/Invoke（AttachThreadInput/Get/SetKeyboardState/GetCurrentThreadId）；幂等
-    if ([type]::GetType('WeComAttach32') -ne $null) { return }
+    if ('WeComAttach32' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

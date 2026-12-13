@@ -10,6 +10,7 @@
 import koffi from 'koffi'
 import { win32 } from 'node:path'
 import type { NativeApi, ProcessEntry, Rect } from '../types.js'
+import type { KeyboardApi } from '../keyboard.js'
 import { openContentViewport } from './contentViewport.js'
 
 // ---- 结构体（x64 布局）----
@@ -101,7 +102,7 @@ export function readProcessFileVersion(pid: number, expectedExe: string): string
 }
 
 /** 创建 koffi 实现的 NativeApi。dll 加载失败或符号缺失会抛错（调用方决定回退）。 */
-export function createKoffiApi(): NativeApi {
+export function createKoffiApi(): NativeApi & KeyboardApi {
   const user32 = koffi.load('user32.dll')
   const kernel32 = koffi.load('kernel32.dll')
   const ntdll = koffi.load('ntdll.dll')
@@ -118,6 +119,8 @@ export function createKoffiApi(): NativeApi {
   const setCursorPos = user32.func('bool __stdcall SetCursorPos(int x, int y)')
   const windowFromPoint = user32.func('intptr __stdcall WindowFromPoint(WniPOINT pt)')
   const getGUIThreadInfo = user32.func('int32 __stdcall GetGUIThreadInfo(uint32 thread, _Inout_ WniGUIThreadInfo *info)')
+  const getClipboardSequenceNumber = user32.func('uint32 __stdcall GetClipboardSequenceNumber()')
+  const getClipboardOwner = user32.func('intptr __stdcall GetClipboardOwner()')
 
   // 窗口枚举 / 属性
   const enumWindows = user32.func('bool __stdcall EnumWindows(WniEnumWindowsProc *cb, intptr lParam)')
@@ -189,7 +192,7 @@ export function createKoffiApi(): NativeApi {
     }
   }
 
-  const api: NativeApi = {
+  const api: NativeApi & KeyboardApi = {
     setThreadDpiAwarenessContext: (context) => Number(setThreadDpiAwarenessContext(BigInt(context))),
     getThreadDpiAwarenessContext: () => Number(getThreadDpiAwarenessContext()),
     areDpiAwarenessContextsEqual: (a, b) => areDpiAwarenessContextsEqual(BigInt(a), BigInt(b)),
@@ -208,11 +211,29 @@ export function createKoffiApi(): NativeApi {
     setCursorPos: (x, y) => setCursorPos(x, y),
     windowFromPoint: (x, y) => Number(windowFromPoint({ x, y })),
     openContentViewport,
-    getFocusedWindow: () => {
+    getGuiThreadInfo: (threadId = 0) => {
       const info = { cbSize: koffi.sizeof(WniGUIThreadInfo), flags: 0, hwndActive: 0, hwndFocus: 0, hwndCapture: 0,
         hwndMenuOwner: 0, hwndMoveSize: 0, hwndCaret: 0, rcCaret: { left: 0, top: 0, right: 0, bottom: 0 } }
-      if (!getGUIThreadInfo(0, info)) throw new Error('Cannot read keyboard focus; input refused')
-      return Number(info.hwndFocus)
+      if (!getGUIThreadInfo(threadId, info)) return undefined
+      return { active: Number(info.hwndActive), focus: Number(info.hwndFocus),
+        caret: Number(info.hwndCaret), caretRect: info.rcCaret }
+    },
+    getFocusedWindow: () => {
+      const info = api.getGuiThreadInfo()
+      if (!info) throw new Error('Cannot read keyboard focus; input refused')
+      return info.focus
+    },
+    getClipboardState: () => {
+      const sequence = Number(getClipboardSequenceNumber())
+      const owner = Number(getClipboardOwner())
+      if (!sequence || sequence !== Number(getClipboardSequenceNumber())) return undefined
+      return { sequence, owner }
+    },
+    sendKeyInputs: keys => {
+      const inputs = keys.map(key => ({
+        type: INPUT_KEYBOARD, u: { ki: { ...key, time: 0, dwExtraInfo: 0n } },
+      }))
+      return Number(sendInput(inputs.length, inputs, koffi.sizeof(WniINPUT)))
     },
 
     enumWindows: (visit) => enumWindows((hwnd: bigint | number) => visit(Number(hwnd)), 0),

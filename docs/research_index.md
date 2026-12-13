@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| 企微桌面发送驱动原生化 | [P52 原型与覆盖率回放](research/wecom-native-send-p52-20261213.md) | 同机比较两条路径的只读准备耗时，评估跨群覆盖对排队的影响。 |
 | 企微监控与发送的 DPAPI 调用开销 | [P51 进程对照与 300 群回放](research/wecom-dpapi-p51-20261213.md) | 比较 PowerShell、Node 子进程与 Worker 的耗时和故障隔离。 |
 | 企微 PowerShell 与 Node 原生组件取舍 | [P50 只读对照](research/wecom-node-win32-p50-20261213.md) | 对比跨任务进程复用与进程内登录窗口探测，区分监控和发送收益。 |
 | 企微跨群搜索优化价值 | [P49 分段实测与容量回放](research/wecom-search-navigation-p49-20261213.md) | 搜索框清理成本、适用条件及单账号 300 群收益估算。 |

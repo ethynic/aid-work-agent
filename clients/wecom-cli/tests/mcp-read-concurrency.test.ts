@@ -8,6 +8,28 @@ import { getOperationEntry } from '../src/operations/registry.js'
 import { okResult } from '../src/operations/types.js'
 import { NamedMutex } from '../src/platform/namedMutex.js'
 
+test('MCP send driver must not replace the synthetic monitor provider operation', async () => {
+  const entry = getOperationEntry('wecom_message_send')
+  const previous = entry.operation
+  entry.operation = { name: previous.name, execute: async () => okResult(randomUUID(), 'synthetic send', 'applied') }
+  const server = createMcpServer(new NamedMutex('test-send-injection-' + randomUUID()), {
+    runDriverFn: async () => { throw new Error('unexpected driver') }, close: async () => {},
+  })
+  const client = new Client({ name: 'synthetic-monitor', version: '1' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  try {
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    // Whitespace is valid at the MCP boundary but the default operation rejects it before any I/O.
+    const result = await client.callTool({ name: previous.name, arguments: { session: 'fixture', text: ' ' } })
+    assert.equal((result.structuredContent as { code: string }).code, 'OK')
+  } finally {
+    entry.operation = previous
+    await client.close()
+    await server.close()
+  }
+})
+
 test('MCP 并行读与发送重叠，后续发送等窗口释放，配置检查立即 BUSY', { timeout: 10_000 }, async t => {
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
