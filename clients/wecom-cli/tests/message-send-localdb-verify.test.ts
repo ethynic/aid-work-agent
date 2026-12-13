@@ -12,6 +12,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -28,6 +29,7 @@ import { fileIdentity } from '../src/platform/localdb/access.js'
 import { createTargetRef, verifyTargetRef } from '../src/platform/targetRef.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { loadSendReceipt } from '../src/platform/sendReceipt.js'
+import { saveKey } from '../src/platform/localdb/keystore.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
 import { sessionLocator } from '../src/platform/localdb/sessions.js'
 
@@ -1215,6 +1217,60 @@ test('current chat hint cannot cross a window, source, session or expiry and nev
     mock.stages.push({ ...SKIP_OK, current_chat_state: state })
     assert.equal((await op.execute({ session, text: 'synthetic-16' }, silentCtx())).code, 'OK',
       'a hint read/write failure cannot invalidate a confirmed send')
+  } finally { f.close() }
+})
+
+test('stable send uses one private DPAPI process for both key reads and the durable pre-send receipt', windows, async () => {
+  const f = await fixture()
+  const trace: string[] = []
+  const children = channel('child_process')
+  const observe = (message: unknown) => {
+    const child = (message as { process: import('node:child_process').ChildProcess }).process
+    child.once('spawn', () => {
+      if (!child.spawnargs.some(arg => arg.endsWith('dpapiChild.js'))) return
+      trace.push(child.spawnargs.length === 2 ? 'started' : 'extra-args')
+      child.on('message', () => trace.push('protected-data'))
+      child.on('close', () => trace.push('closed'))
+    })
+  }
+  try {
+    const binding = { user_id: SELF, data_dir: f.current.dataDir.dir!, algorithm: 'wxaes128cbc-nonlegacy' }
+    assert.ok(await saveKey({ binding, keyHex: KEY, dir: f.stateDir }))
+    delete f.deps.loadKeyFn
+    f.deps.detectRunningFn = async () => { throw new Error('must not scan a valid cache') }
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => { trace.push('driver'); f.appendTwo() } }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 } })
+    children.subscribe(observe)
+    const target = sessionLocator(SELF, 'S:' + SELF + '_' + PEER)
+    const result = await op.execute({ session: target, text: 'synthetic-14' }, silentCtx())
+    assert.equal(result.code, 'OK')
+    assert.deepEqual(trace, ['started', 'protected-data', 'protected-data', 'driver', 'protected-data', 'closed'])
+    const receipt = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
+    assert.ok('text' in receipt && receipt.text === 'synthetic-14')
+  } finally {
+    children.unsubscribe(observe)
+    f.close()
+  }
+})
+
+test('stable receipt protection cancellation stays pre-dispatch and reports cancellation', windows, async () => {
+  const f = await fixture()
+  try {
+    const controller = new AbortController()
+    f.deps.dpapiRunFn = async () => { controller.abort(); throw new Error('cancelled protection') }
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }), artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+    const session = sessionLocator(SELF, 'S:' + SELF + '_' + PEER)
+    const result = await op.execute({ session, text: 'synthetic-14' }, silentCtx(controller.signal))
+    assert.equal(result.code, 'CANCELLED')
+    assert.equal(result.effect, 'none')
+    assert.equal(result.data.receipt_id, undefined)
+    assert.equal(mock.calls.length, 0)
   } finally { f.close() }
 })
 

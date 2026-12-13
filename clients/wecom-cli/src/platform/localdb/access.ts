@@ -19,6 +19,7 @@ import { detectRunning, type RunningInfo } from './running.js'
 import { isSameVersionSeries, loadMatrix, lookupCompatibleVersionBaseline, lookupVersion, type LocalDbState, type VersionMatrix } from './matrix.js'
 import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResult } from './fingerprint.js'
 import { loadKey, saveKey, clearKey, refreshCachedKey, type KeyBinding, type StoredKey } from './keystore.js'
+import type { DpapiRunnerFn } from '../../security/dpapi.js'
 import { captureSnapshot, type CaptureSnapshotResult } from './snapshot.js'
 import { createLocaldbWorkDir, sweepArtifacts, type LocaldbWorkDir } from './cleanup.js'
 import { DEFAULT_LOCALDB_PY_TIMEOUT_MS, runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
@@ -44,6 +45,7 @@ export interface LocaldbAccessDeps {
   fingerprintFn?: (path: string, expected: DbFingerprintExpected) => DbFingerprintResult
   loadKeyFn?: (binding: KeyBinding) => Promise<StoredKey | null>
   saveKeyFn?: (key: string, binding: KeyBinding) => Promise<boolean>
+  dpapiRunFn?: DpapiRunnerFn
   clearKeyFn?: () => boolean
   runPyFn?: (args: string[], opts?: RunLocaldbPyOpts) => Promise<LocaldbPyResult>
   captureFn?: (db: string, wal: string | null, dir: string) => Promise<CaptureSnapshotResult>
@@ -174,7 +176,9 @@ export async function prepareDecryptedDbs(
   const runPy = deps.runPyFn ?? runLocaldbPy
   const sourceDb = paths.message!
   const binding: KeyBinding = { user_id: current.account, data_dir: current.dataDir.dir!, algorithm: params.algorithm }
-  const readKey = () => (deps.loadKeyFn ?? (b => loadKey({ binding: b, dir: deps.keyDir, preserveOnMismatch: true })))(binding)
+  const crypto = { runFn: deps.dpapiRunFn }
+  const readKey = () => deps.loadKeyFn ? deps.loadKeyFn(binding)
+    : loadKey({ binding, dir: deps.keyDir, preserveOnMismatch: true }, crypto)
   let sourceId: string
   let existing: StoredKey | null
   try {
@@ -234,7 +238,8 @@ export async function prepareDecryptedDbs(
     }
     if (!hit) throw new CodedOperationError('KEY_SCAN_FAILED', `本地库密钥扫描失败${cacheSaved ? '' : '，重试节流状态未保存'}`, 'none', { scan_cache_saved: cacheSaved })
     const found = value!.key_hex as string
-    const saved = await (deps.saveKeyFn ?? ((k, b) => saveKey({ keyHex: k, binding: b, dir: deps.keyDir, signal: ctx.signal })))(found, binding)
+    const saved = await (deps.saveKeyFn ? deps.saveKeyFn(found, binding)
+      : saveKey({ keyHex: found, binding, dir: deps.keyDir, signal: ctx.signal }, crypto))
     checkCancelled(ctx.signal)
     if (!saved) {
       // 当前调用已有经过页1验证的密钥，可继续；不谎称后续进程可复用。

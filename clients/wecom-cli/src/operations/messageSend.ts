@@ -26,6 +26,7 @@ import {
 import { canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
   type SendCheck, type SendSnapshotQuery } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
+import { createDpapiSession, protectText } from '../security/dpapi.js'
 import { mapExecutorError } from './errorMapping.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
 import { createSendLoginProbe } from '../platform/localdb/login.js'
@@ -263,7 +264,9 @@ export function createWecomMessageSendOperation(
         const stable = typeof args.session === 'string' && args.session.startsWith('ws1.')
         const login = stable && !local.probeAccountFn ? (deps.createLoginProbeFn ?? createSendLoginProbe)() : undefined
         const reads = stable && !local.runPyFn ? createSendReadProbe() : undefined
+        const crypto = stable && !local.dpapiRunFn ? createDpapiSession(ctx.signal) : undefined
         const sessionLocal = { ...local, runPyFn: local.runPyFn ?? reads?.runPyFn,
+          dpapiRunFn: local.dpapiRunFn ?? crypto?.runFn,
           probeAccountFn: login
             ? (probeCtx: OpContext) => probeCurrentAccount(probeCtx, { ...reads, ...login })
             : local.probeAccountFn }
@@ -319,11 +322,12 @@ export function createWecomMessageSendOperation(
           const ref = preparation.stable?.ref ?? createSessionRef(data, data.title)
           const resolvedSession = preparation.stable?.session ?? { account, conversationId }
           const result = await createWecomMessageSendOperation({ ...deps, localdb: sessionLocal,
+            receiptCrypto: deps.receiptCrypto ?? (stable ? { protect: text => protectText(text, sessionLocal.dpapiRunFn) } : undefined),
             resolvedSession: { ...resolvedSession, cliStartedAt } })
             .execute({ target_ref: ref, text: args.text, mentions: args.mentions }, ctx)
           result.data.session = sessionLocator(account, conversationId)
           return result
-        })().finally(async () => { await Promise.all([login?.close(), reads?.close()]) })
+        })().finally(async () => { await Promise.all([login?.close(), reads?.close(), crypto?.close()]) })
       }
       return runWecomOperation(
         'write',
@@ -461,6 +465,7 @@ export function createWecomMessageSendOperation(
                     receipt = checkpoint
                   } catch (err) {
                     if (err instanceof CodedOperationError && err.effectOverride === 'unknown') throw err
+                    if (preparedSession) checkCancelled(opCtx.signal)
                     throw new CodedOperationError('INTERNAL_ERROR', '发送前加密凭据未落盘，未调用发送驱动', 'none')
                   }
                   finishPhase('receipt')

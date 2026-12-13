@@ -1,14 +1,55 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createWecomReadSessionsOperation } from '../src/operations/readSessions.js'
 import { sessionLocator } from '../src/platform/localdb/sessions.js'
+import { saveKey } from '../src/platform/localdb/keystore.js'
 import { changeGroupFixture, groupMonitorFixture } from './helpers/groupMonitorFixture.js'
 
 const ctx = () => ({ signal: new AbortController().signal, progress() {} })
+
+test('only a monitor capture needs a DPAPI child, shared readers can cancel independently', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-dpapi-'))
+  const controller = new AbortController()
+  let starts = 0, exits = 0
+  const children = channel('child_process')
+  const observe = (event: unknown) => {
+    const child = (event as { process: import('node:child_process').ChildProcess }).process
+    child.once('spawn', () => {
+      if (!child.spawnargs.some(arg => arg.endsWith('dpapiChild.js'))) return
+      starts++
+      child.on('close', () => exits++)
+      controller.abort()
+    })
+  }
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    const binding = { user_id: current.account, data_dir: current.dataDir.dir!, algorithm: 'wxaes128cbc-nonlegacy' }
+    const key = await deps.loadKeyFn!(binding)
+    assert.ok(await saveKey({ binding, keyHex: key!.keyHex, dir: deps.keyDir }))
+    delete deps.loadKeyFn
+    deps.detectRunningFn = async () => { throw new Error('no scan for a valid cache') }
+    const op = createWecomReadSessionsOperation(deps)
+    const session = sessionLocator(current.account, 'R:fixture-a')
+    children.subscribe(observe)
+    const first = await op.execute({ sessions: [session] }, ctx())
+    assert.equal(starts, 0, 'ordinary reads still use the legacy path')
+    const targets = [{ session, cursor: first.data!.cursor as string }]
+    const monitor_batch = { version: 1 as const, targets }
+    const [cancelled, healthy] = await Promise.all([op.execute({ monitor_batch }, { ...ctx(), signal: controller.signal }),
+      op.execute({ monitor_batch }, ctx())])
+    assert.equal(starts, 1)
+    assert.equal(exits, 1)
+    assert.equal(cancelled.code, 'CANCELLED')
+    assert.equal(healthy.code, 'OK')
+  } finally { children.unsubscribe(observe); rmSync(dir, { recursive: true, force: true }) }
+})
 
 test('one monitor snapshot hints only supplied current-account conversations, newest first', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-priority-'))

@@ -8,6 +8,7 @@ import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailab
 import { readLocalState, writeLocalState } from './matrix.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
 import { probeMonitorLoginState } from './login.js'
+import { createDpapiSession } from '../../security/dpapi.js'
 import { runLocaldbPy } from './driver.js'
 import { normalizeMessages, type RawMessageRow } from './messages.js'
 import type { LocaldbReadDeps } from './readSession.js'
@@ -509,8 +510,11 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
   if (!capture || capture.controller.signal.aborted) {
     const controller = new AbortController()
     const changeToken = messageRevision(current)
-    const result = prepareDecryptedDbs(paths, { ...params, ctx: { ...ctx, signal: controller.signal } })
+    const crypto = deps.dpapiRunFn ? undefined : createDpapiSession(controller.signal)
+    const result = prepareDecryptedDbs(paths, { ...params, ctx: { ...ctx, signal: controller.signal },
+      deps: crypto ? { ...deps, dpapiRunFn: crypto.runFn } : deps })
       .finally(() => { if (captures.get(key)?.controller === controller) captures.delete(key) })
+      .finally(() => crypto?.close())
     capture = { result, changeToken, controller, readers: 0, waiting: 0 }
     captures.set(key, capture)
   }
