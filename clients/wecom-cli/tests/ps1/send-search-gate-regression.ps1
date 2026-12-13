@@ -90,6 +90,17 @@ function Get-WeComTopLevelWindows {
         return
     }
     $cleared = $script:cleared -or [WeComForegroundInput]::SearchCleared
+    if ($script:focusCount -gt 0) { $script:panelChecks++ }
+    if ($script:state -eq 'delayed-hint' -and $script:panelChecks -eq 1) { return }
+    if ($script:state -eq 'old-result' -and $script:focusCount -eq 0) { Get-Panel 202 'SearchResultWindow2' }
+    if ($script:panelChecks -gt 1) {
+        if ($script:state -eq 'replaced-hint') { Get-Panel 303 'DuiMenuWnd'; return }
+        if ($script:state -eq 'lost-focus') { [WeComSearchFocusWin32]::Focus=[IntPtr]909 }
+        if ($script:state -eq 'lost-foreground') { [WeComSearchFocusWin32]::Front=909 }
+        if ($script:state -eq 'caret-shift') { [WeComSearchFocusWin32]::X+=5 }
+        if ($script:state -eq 'late-result') { Get-Panel 202 'SearchResultWindow2' }
+    }
+    if ($script:state -eq 'stale-before-query' -and $script:panelChecks -eq 3) { Get-Panel 202 'SearchResultWindow2' }
     if ([WeComWin32]::OldMenuVisible) { Get-Panel 301 'DuiMenuWnd' }
     if (($script:staleResult -and $cleared) -or ($script:existingQuery -and -not $cleared) -or
             $script:AlreadyVisibleResult) {
@@ -113,7 +124,7 @@ function Send-WeComPostedKey($Hwnd,$Vk,[switch]$SkipUpIfDownRejected) {
     }
     return @{ down=$true;up=$false }
 }
-function Send-WeComText { param($Hwnd,$Text) [void]$script:actions.Add('query');Assert-True ($Text -eq '陆伟') 'must type the requested query' }
+function Send-WeComText { param($Hwnd,$Text) [void]$script:actions.Add('query');Assert-True ($Text -ceq $script:query) 'must type the requested query' }
 function Test-WeComSearchClipboardEcho { throw 'retired clipboard echo must not run' }
 function Wait-WeComWindow { param($ClassName,$TimeoutMs)
     $script:queryMs = $script:timer.ElapsedMilliseconds
@@ -142,7 +153,7 @@ function Initialize-WeComForegroundInput {
 function Write-DriverLog($Message) {
     if ($Message -like 'search_navigation *') { $script:navigationLog = $Message }
 }
-function Invoke-Scenario([switch]$AfterColdCalibration, [switch]$CachedTextSend, [string]$State, [int]$InitMs=125, [int]$ProbeMs=0) {
+function Invoke-Scenario([switch]$AfterColdCalibration, [switch]$CachedTextSend, [string]$State, [int]$InitMs=125, [int]$ProbeMs=0, [string]$Name='陆伟') {
     $script:timer = @{ ElapsedMilliseconds = 0 }
     $script:navigationLog = ''
     $script:state=$State; $script:initMs=$InitMs; $script:probeMs=$ProbeMs
@@ -152,9 +163,11 @@ function Invoke-Scenario([switch]$AfterColdCalibration, [switch]$CachedTextSend,
     [WeComForegroundInput]::SearchPosted=$false
     [WeComForegroundInput]::SearchCleared=$false
     $script:focusCount=0
+    $script:panelChecks=0
+    $script:query=$Name
     $script:menuDismissedAtFocus=0
     $script:cleared=$false
-    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name '陆伟' -AfterColdCalibration:$AfterColdCalibration -CachedTextSend:$CachedTextSend } catch { $failure=$_.Exception.Message }
+    $failure='';try { Open-WeComNamedChat -Hwnd 101 -Name $Name -AfterColdCalibration:$AfterColdCalibration -CachedTextSend:$CachedTextSend } catch { $failure=$_.Exception.Message }
     return @{failure=$failure;actions=($script:actions -join ',')}
 }
 function Assert-Actions($Result,[string]$Expected,[string]$Why,[switch]$Rejected) {
@@ -170,17 +183,17 @@ $script:overlay=$true; $script:menuAvailable=$true
 $normal='focus,clear,query,wait,enter'
 Assert-Actions (Invoke-Scenario) $normal 'original 200% layout follows the live menu, current caret and fresh result'
 Assert-True ($script:queryMs -eq 400 -and $script:timer.ElapsedMilliseconds -eq 1100 -and -not $script:navigationLog) 'other drivers keep both waits'
-$cached='focus,clear,query,init,wait,enter'
-Assert-Actions (Invoke-Scenario -CachedTextSend) $cached 'initialize during the query wait without another key'
+$cached='focus,query,init,wait,enter'
+Assert-Actions (Invoke-Scenario -CachedTextSend) $cached 'a new stable empty search hint needs no select or delete'
 Assert-True ($script:queryMs -eq 400 -and $script:timer.ElapsedMilliseconds -eq 750 -and
-    $script:navigationLog -ceq 'search_navigation path=closed init_ms=125 query_wait_ms=400 enter_wait_ms=350 elapsed_ms=750') (
+    $script:navigationLog -ceq 'search_navigation path=closed init_ms=125 query_wait_ms=400 enter_wait_ms=350 elapsed_ms=750 skip_clear=True') (
     'only the closed search panel shortens the Enter wait, without logging a query')
 Assert-Actions (Invoke-Scenario -CachedTextSend -InitMs 530) $cached 'a slow input setup does not repeat the query wait'
 Assert-True ($script:queryMs -eq 530 -and $script:timer.ElapsedMilliseconds -eq 880) 'slow setup is charged once'
 foreach ($state in @('visible','replacement','menu','moved','background','probe-error')) {
     Assert-Actions (Invoke-Scenario -CachedTextSend -State $state -ProbeMs 42) $cached "unconfirmed state keeps the original navigation: $state"
     Assert-True ($script:timer.ElapsedMilliseconds -eq 1100 -and
-        $script:navigationLog -ceq 'search_navigation path=fallback init_ms=125 query_wait_ms=400 enter_wait_ms=700 elapsed_ms=1100') (
+        $script:navigationLog -ceq 'search_navigation path=fallback init_ms=125 query_wait_ms=400 enter_wait_ms=700 elapsed_ms=1100 skip_clear=True') (
         "the 700ms budget includes probing when state is uncertain: $state")
 }
 Assert-Actions (Invoke-Scenario -CachedTextSend -State replacement -ProbeMs 390) $cached 'a delayed probe must not cause another wait'
@@ -190,6 +203,15 @@ Assert-True ($script:timer.ElapsedMilliseconds -eq 1140) 'no further sleep once 
 [WeComSearchFocusWin32]::X=115; [WeComSearchFocusWin32]::Y=27; [WeComSearchFocusWin32]::Height=19
 $script:menuX=79; $script:menuY=53; $script:panelWidth=217
 Assert-Actions (Invoke-Scenario) $normal 'shifted narrow-navigation layout works outside the old hard-coded range'
+Assert-Actions (Invoke-Scenario -CachedTextSend -Name ('测试群abc' * 8)) $cached 'the whole long group name is typed even on a shifted layout'
+foreach ($state in @('replaced-hint','late-result','stale-before-query','lost-focus','lost-foreground','caret-shift')) {
+    Assert-Actions (Invoke-Scenario -CachedTextSend -State $state) 'focus' "changed evidence before typing must stop: $state" -Rejected
+    [WeComSearchFocusWin32]::Focus=[IntPtr]101; [WeComSearchFocusWin32]::X=115
+}
+$withClear='focus,clear,query,init,wait,enter'
+Assert-Actions (Invoke-Scenario -CachedTextSend -State delayed-hint) $withClear 'a delayed hint still uses normal clearing'
+Assert-Actions (Invoke-Scenario -CachedTextSend -State old-result) $withClear 'a result visible before Ctrl+F requires clearing even when replaced by a hint'
+Assert-True ($script:navigationLog -like '* skip_clear=False') 'the log distinguishes a real clear from an empty search'
 
 [WeComSearchFocusWin32]::Y=700
 Assert-Actions (Invoke-Scenario) 'focus' 'same HWND chat editor caret does not authorize clearing its draft' -Rejected
@@ -199,16 +221,21 @@ Assert-Actions (Invoke-Scenario) 'focus' 'missing caret does not authorize clear
 Assert-Actions (Invoke-Scenario) 'focus' 'caret and key target HWND must agree before clearing' -Rejected
 [WeComSearchFocusWin32]::Focus=[IntPtr]101; [WeComSearchFocusWin32]::ForeignOwner=302
 Assert-Actions (Invoke-Scenario) 'focus' 'same-PID popup owned by another window cannot authorize clearing' -Rejected
+Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus' 'a foreign hint cannot authorize typing without clearing' -Rejected
 [WeComSearchFocusWin32]::ForeignOwner=0; $script:duplicateMenu=$true
 Assert-Actions (Invoke-Scenario) 'focus' 'multiple adjacent menus do not identify the search box' -Rejected
+Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus' 'a generic popup alongside the hint cannot authorize typing' -Rejected
 $script:duplicateMenu=$false
 
 [WeComWin32]::OldMenuVisible=$true; $script:menuDismisses=$false
 Assert-Actions (Invoke-Scenario) 'focus,esc' 'an unchanged pre-existing menu cannot count as Ctrl+F evidence' -Rejected
 $script:menuDismisses=$true
 Assert-Actions (Invoke-Scenario) 'focus,esc,focus,clear,query,wait,enter' 'already open empty search is re-established before clearing'
+[WeComWin32]::OldMenuVisible=$true
+Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus,esc,focus,clear,query,init,wait,enter' 'reopening a generic menu cannot bypass clearing'
 
 $script:existingQuery=$true
+Assert-Actions (Invoke-Scenario -CachedTextSend) $withClear 'a cached locator does not imply an empty query'
 Assert-Actions (Invoke-Scenario) $normal 'existing nonempty query is cleared via its search-result anchor, without Escape'
 $script:reopenAfterClear=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear,focus,query,wait,enter' 'empty hints delayed until refocus can be recovered'
@@ -224,7 +251,7 @@ $script:overlay=$true; $script:staleResult=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear' 'stale result panel must not reuse an old selection' -Rejected
 $script:staleResult=$false; $script:foreignResult=$true
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'foreign result panel must not Enter' -Rejected
-Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus,clear,query,init,wait' 'warm text navigation must still reject a foreign result' -Rejected
+Assert-Actions (Invoke-Scenario -CachedTextSend) 'focus,query,init,wait' 'warm text navigation must still reject a foreign result' -Rejected
 $script:foreignResult=$false; [WeComSearchFocusWin32]::ForeignOwner=202
 Assert-Actions (Invoke-Scenario) 'focus,clear,query,wait' 'a result panel owned by a different window must not Enter' -Rejected
 

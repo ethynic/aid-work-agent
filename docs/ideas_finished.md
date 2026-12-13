@@ -246,6 +246,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261213-1956 | 企微空搜索框清理优化 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p49-省略空搜索框清理) | [计划](plans/plan-wecom-proxy-event-driven.md#p49-省略空搜索框清理) |
 | 20261212-2301 | 企微单账号发送开销与模型合答评测 | ✅ 已完成开发，单次发送复用只读进程并验证模型合答质量。 | [设计](design/wecom/wecom-proxy-task-contract.md#p48-单账号发送开销与模型合答评测) | [计划](plans/plan-wecom-proxy-event-driven.md#p48-单账号发送开销与模型合答评测) |
 | 20261212-2224 | 企微同群连续消息合答 | ✅ 已完成开发，同文合答保留全部指定提及，复用批内校验器。 | [设计](design/wecom/wecom-proxy-task-contract.md#p47-同群连续消息合答) | [计划](plans/plan-wecom-proxy-event-driven.md#p47-同群连续消息合答) |
 | 20261212-2202 | 企微自动回复分段计时与调度优化 | ✅ 已完成开发，按需查询准备名额，减少空定时队列的重复处理。 | [设计](design/wecom/wecom-proxy-task-contract.md#p46-自动回复分段计时与调度优化) | [计划](plans/plan-wecom-proxy-event-driven.md#p46-自动回复分段计时与调度优化) |

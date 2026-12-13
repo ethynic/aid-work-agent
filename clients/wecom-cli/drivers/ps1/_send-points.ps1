@@ -830,7 +830,7 @@ function Get-WeComSearchPanels($Main) {
     }
 }
 
-function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
+function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty, [ref]$FreshHint) {
     # Qt 的 UIA 不暴露搜索编辑器。搜索弹层实时锚在输入框下方，
     # 用同主窗的面板边界和当前 caret 高度判断相邻，不使用主窗固定坐标。
     for ($sample = 0; $sample -lt 5; $sample++) {
@@ -853,7 +853,13 @@ function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
         $panelsTrace = ($panels | ForEach-Object { "$($_.Class)@$($_.Hwnd):$($_.X),$($_.Y),$($_.W),$($_.H)" }) -join ';'
         Write-DriverLog "search_focus phase=$Phase $diagnostics caret_screen=$bounds matches=$($matches.Count) panels=[$panelsTrace]"
     } catch {}
-    if ($matches.Count -eq 1) { return $matches[0] }
+    if ($matches.Count -eq 1) {
+        # 仅首个样本中独立、相邻的搜索提示可用于两次复核。等待中变化的面板仍走原清理路径。
+        if ($FreshHint -and $sample -eq 0 -and $panels.Count -eq 1 -and $matches[0].Class -eq 'DuiMenuWnd') {
+            $FreshHint.Value = "$($matches[0].Hwnd):$($caret.Left),$($caret.Top)"
+        }
+        return $matches[0]
+    }
     return $null
 }
 
@@ -863,7 +869,8 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     $beforePanels = @(Get-WeComSearchPanels $before)
     $oldMenus = @($beforePanels | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
     [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
-    $panel = Wait-WeComSearchPanel $before 'before_clear'
+    $hint = $null
+    $panel = Wait-WeComSearchPanel $before 'before_clear' -FreshHint ([ref]$hint)
     $foregroundSearchRecovered = $false
     if (-not $panel -and $AfterColdCalibration -and
             (Test-WeComSearchWindowUnchanged $before (Get-WeComWindowInfo ([IntPtr]$Hwnd)))) {
@@ -899,7 +906,8 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     if (-not $panel -or ($panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
     }
-    $cleared = if ($foregroundSearchRecovered) {
+    $skipClear = $CachedTextSend -and -not $AfterColdCalibration -and $beforePanels.Count -eq 0 -and $hint
+    $cleared = if ($skipClear) { $true } elseif ($foregroundSearchRecovered) {
         # 原生 Ctrl+F 已建立前台搜索；清理也须投递成套按键，避免旧异步 Ctrl+A 只留下裸 A。
         $clearedWithForeground = [WeComForegroundInput]::KeyPress([IntPtr]$Hwnd, 0x41, $true, [IntPtr]$Hwnd) -and
             [WeComForegroundInput]::KeyPress([IntPtr]$Hwnd, 0x2E, $false, [IntPtr]$Hwnd)
@@ -909,7 +917,11 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     if (-not $cleared) {
         Throw-DriverError 'UI_CHANGED' '搜索框清理键未成功投递，未输入搜索词'
     }
-    $emptyPanel = Wait-WeComSearchPanel $before 'before_query' -Empty
+    $confirmedHint = $null
+    $emptyPanel = Wait-WeComSearchPanel $before 'before_query' -Empty -FreshHint ([ref]$confirmedHint)
+    if ($skipClear -and ($confirmedHint -ne $hint -or [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) {
+        Throw-DriverError 'UI_CHANGED' '搜索提示或焦点已变化，未输入搜索词'
+    }
     if (-not $emptyPanel) {
         # 有的窗口清空查询后会合上结果面板但不自动打开搜索提示。
         [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
@@ -959,7 +971,7 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     }
     $elapsed = $navigation.ElapsedMilliseconds
     try {
-        Write-DriverLog "search_navigation path=$path init_ms=$initMs query_wait_ms=$queryWaitMs enter_wait_ms=$($elapsed - $enterStart) elapsed_ms=$elapsed"
+        Write-DriverLog "search_navigation path=$path init_ms=$initMs query_wait_ms=$queryWaitMs enter_wait_ms=$($elapsed - $enterStart) elapsed_ms=$elapsed skip_clear=$skipClear"
     } catch {}
 }
 
