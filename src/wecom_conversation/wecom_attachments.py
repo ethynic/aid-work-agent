@@ -6,13 +6,61 @@ contain ImageRef or, for automatic replies, a text description without inline by
 
 import asyncio
 import hashlib
+from collections.abc import Mapping
 from io import BytesIO
+from uuid import uuid4
 
 from loguru import logger
 from PIL import Image
 
-from src.core.agent_engine.contracts import CheckpointFailure
+from src.core.agent_engine.contracts import CheckpointFailure, ToolCall
 from src.local_tools.result_images import decode_image_block, register_result_image, stage_result_image
+
+
+def _bound_image_read(identity, runner_id, batch_id):
+    """The HTTP submit can win the race with runner_id writeback. Never wait for that binding."""
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT b.task_id, b.session, t.device_id::text AS device,
+                      b.input_snapshot->'image_read_message_id' AS message_id,
+                      b.input_snapshot->>'image_read_digest' AS digest
+               FROM bs_wecom_proxy_batches b
+               JOIN bs_wecom_proxy_tasks t ON t.tenant_id=b.tenant_id AND t.id=b.task_id
+               JOIN bs_wecom_proxy_task_sessions s ON s.tenant_id=b.tenant_id AND s.task_id=b.task_id
+                    AND s.session=b.session
+               WHERE b.id=%s AND b.tenant_id=%s AND b.user_id=%s AND b.web_session_id=%s
+                 AND b.runner_id=%s AND b.status='running' AND t.status='running'
+                 AND NOT t.stop_requested AND s.status='active'""",
+            (batch_id, identity.tenant_id, identity.user_id, identity.session_id, runner_id))
+        return cursor.fetchone()
+
+
+async def initial_tool_call(state, runner_id, request_data, catalog):
+    from src.local_tools.plugin_tool import RuntimePluginTool
+    from .operations import PROVIDER, READ_ONE
+
+    batch = request_data.get('wecom_proxy_batch')
+    if (state.identity.source != 'wecom_proxy' or not isinstance(batch, Mapping)
+            or type(batch.get('image_read_message_id')) is not int or type(batch.get('batch_id')) is not int):
+        return None
+    row = await asyncio.to_thread(_bound_image_read, state.identity, runner_id, batch['batch_id'])
+    if (not row or not row['digest'] or row['device'] != request_data.get('wecom_task_device')
+            or row['task_id'] != batch.get('task_id') or row['session'] != batch.get('session')
+            or row['message_id'] != batch['image_read_message_id']):
+        return None
+    arguments = {'session': row['session'], 'attachment': {'message_id': row['message_id']}}
+    for name, binding in catalog.runtime_plugin_bindings().items():
+        if binding != [row['device'], PROVIDER, row['digest']]:
+            continue
+        tool = catalog.tool_registry.get_tool(name)
+        if (isinstance(tool, RuntimePluginTool) and tool.operation_role == READ_ONE
+                and tool.validate_parameters(**arguments)
+                and any(item['name'] == name for item in catalog._get_tools())):
+            return ToolCall('call_' + uuid4().hex, name, arguments)
+    return None
 
 
 def _decorative_image(block):

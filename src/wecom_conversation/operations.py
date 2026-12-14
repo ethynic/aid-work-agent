@@ -314,6 +314,7 @@ def execution_device(root, identity, request_data):
 
 
 def product_agent_policy():
+    from .wecom_attachments import initial_tool_call
     from .wecom_flow import can_restore, execute, readonly_db_call, recovery_tool, saved_product_phases
     from .wecom_device_binding import RESOURCE, assert_proxy_dispatch_in_tx, bind_or_validate, bound_device
     from .wecom_business_flow import run_wecom_business
@@ -324,6 +325,7 @@ def product_agent_policy():
 
     return {PROVIDER: {
         'trusted_sources': {'wecom_proxy'},
+        'initial_tool_call': initial_tool_call,
         'allows': lambda identity, role: role in (TASK_AGENT_OPERATIONS if identity.source == 'wecom_proxy'
                                                   else TASK_AGENT_OPERATIONS | {DIRECTORY}),
         'allows_request': proxy_prepared.allows_request,
