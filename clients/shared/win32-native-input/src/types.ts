@@ -22,6 +22,12 @@ export interface Point {
   y: number
 }
 
+/** 临时指针提示，使用 PMv2 物理屏幕坐标。 */
+export interface CursorRing {
+  move(x: number, y: number): void
+  close(): void
+}
+
 /** Per-input UIA top-level Document observation; caller must close in finally. */
 export interface ContentViewport {
   readRect(): Rect
@@ -55,6 +61,7 @@ export interface NativeApi {
   /** GetPhysicalCursorPos：失败返回 undefined */
   getPhysicalCursorPos(): Point | undefined
   setCursorPos(x: number, y: number): boolean
+  createCursorRing?(target: number): CursorRing
   /** WindowFromPoint：返回命中窗口，0=无 */
   windowFromPoint(x: number, y: number): number
 

@@ -574,6 +574,76 @@ function boundChromeWorld(processes) {
 const debugProcess = [{ pid: 3131, exeName: 'chrome.exe', commandLine: 'chrome.exe --remote-debugging-port=9333' }]
 const boundClick = { x: 100, y: 100, cssW: 1920, cssH: 1040, cdpPort: 9333, op: 'click' }
 
+for (const request of [boundClick, { ...boundClick, op: 'drag', dragX: 300, dragY: 200 },
+  { ...boundClick, op: 'wheel', wheelDeltaY: -120, notches: 3 },
+  { ...boundClick, op: 'clickAndType', text: '字' }]) {
+  test(`指针环随已核验的物理坐标移动，不改变输入或等待：${request.op}`, async () => {
+    const { world, win } = boundChromeWorld(debugProcess)
+    const { state, api, sleep } = world
+    if (request.op === 'click') state.cursor = { x: 100, y: 140 }
+    const ctx = { api, sleep, log: () => {} }
+    const start = state.cursor
+    await performPhysicalInput(ctx, request)
+    const original = [state.calls.splice(0), state.sleeps.splice(0)]
+    state.cursor = start
+    const points = [], events = []
+    api.createCursorRing = hwnd => {
+      events.push(['open', hwnd, state.dpi])
+      return {
+        move(x, y) { points.push([x, y, state.cursor.x, state.cursor.y]) },
+        close() { events.push(['close', state.calls.at(-1), state.dpi]) },
+      }
+    }
+    const waits = []
+    await performPhysicalInput({ ...ctx, sleep: async ms => {
+      waits.push([ms, points.length, events.length])
+      await sleep(ms)
+    } }, request)
+    assert.deepEqual([state.calls, state.sleeps], original)
+    assert.deepEqual(events, [['open', win, -4], ['close', request.op === 'wheel' ? 'WHEEL(-120)' : 'LEFTUP', -4]])
+    assert.equal(points.length, Math.max(1, state.calls.filter(c => c.startsWith('setCursor(')).length))
+    for (const [x, y, px, py] of points) assert.deepEqual([x, y], [px, py])
+    const typing = request.op === 'clickAndType' ? 2 : 0
+    assert.ok(waits.slice(0, waits.length - typing).every(([, count, n]) => count > 0 && n === 1))
+    if (typing) assert.ok(waits.slice(-typing).every(([, , n]) => n === 2))
+  })
+}
+
+for (const failure of ['create', 'move', 'close', 'abort', 'drag']) {
+  test(`指针环清理与输入结果互不干扰：${failure}`, async () => {
+    const { world } = boundChromeWorld(debugProcess)
+    const { api, state } = world
+    const controller = new AbortController()
+    const events = []
+    api.createCursorRing = () => {
+      events.push('create')
+      if (failure === 'create') throw new Error('overlay unavailable')
+      return {
+        move() { if (failure === 'move') throw new Error('move failed') },
+        close() {
+          events.push('close')
+          if (failure === 'close' || failure === 'drag') throw new Error('close failed')
+        },
+      }
+    }
+    const ctx = { api, signal: controller.signal, log: () => {}, sleep: async () => {
+      if (failure === 'abort') controller.abort()
+    } }
+    if (failure === 'drag') {
+      state.onBeforeDragStep = () => { state.cursor.x++ }
+      await assert.rejects(performPhysicalInput(ctx, { ...boundClick, op: 'drag', dragX: 300, dragY: 200 }),
+        e => e.kind === 'BOSS_INPUT_UNKNOWN' && !e.message.includes('close failed'))
+    } else if (failure === 'abort') {
+      await assert.rejects(performPhysicalInput(ctx, boundClick), e => e.kind === 'STALE_OBSERVATION')
+    } else {
+      await performPhysicalInput(ctx, boundClick)
+    }
+    assert.deepEqual(events, failure === 'create' ? ['create'] : ['create', 'close'])
+    assert.equal(state.calls.includes('LEFTUP'), failure !== 'abort')
+    assert.equal(state.dpi, -1)
+  })
+}
+
 test('已绑定主窗在前台且光标已就位时只需悬停与按压等待，仍核验观察', async () => {
   const { world } = boundChromeWorld(debugProcess)
   world.state.cursor = { x: 100, y: 140 }

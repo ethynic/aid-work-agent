@@ -34,7 +34,7 @@ import type {
   PhysicalInputResult,
 } from './types.js'
 import { boundFind, boundForeground, findWindowByTitle, requireBoundForeground } from './windows.js'
-import type { ContentViewport } from './types.js'
+import type { ContentViewport, CursorRing } from './types.js'
 
 const HWND_TOP = 0
 const SWP_NOSIZE = 0x0001
@@ -95,6 +95,14 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
 
   let scope: DpiPhysicalScope | undefined
   let content: ContentViewport | undefined
+  let ring: CursorRing | undefined
+  const closeRing = () => {
+    try { ring?.close() } catch { /* 提示清理失败不覆盖输入结果 */ }
+    ring = undefined
+  }
+  const showRing = (x: number, y: number) => {
+    try { ring?.move(x, y) } catch { closeRing() }
+  }
   try {
     scope = DpiPhysicalScope.enter(api)
     let win = 0
@@ -177,18 +185,22 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
     // ---- 光标就位：wheel 单步直移 + 200ms（cv-wheel.ps1 MoveCursor 语义，滚动不拟人）；
     //      点击/拖动/键入走拟人 10 步 + 500ms 悬停（ps1 213~223）----
     await timer.measureAsync('move', async () => {
+      try { ring = api.createCursorRing?.(win) } catch { /* 提示不可用时沿用原序列 */ }
       if (wheeling) {
         moveCursor(api, sx, sy)
+        showRing(sx, sy)
         await sleep(200)
         return
       }
       const cursor = readCursor(api)
       const steps = bound && cursor.x === sx && cursor.y === sy ? 0 : 10
+      if (steps === 0) showRing(cursor.x, cursor.y)
       for (let i = 1; i <= steps; i++) {
         ctx.signal?.throwIfAborted()
         const mx = psInt(cursor.x + (sx - cursor.x) * i / steps)
         const my = psInt(cursor.y + (sy - cursor.y) * i / steps)
         moveCursor(api, mx, my)
+        showRing(mx, my)
         await sleep(25)
       }
       await sleep(500)
@@ -260,6 +272,7 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
             lastY = psInt(sy + (dragEnd!.y - sy) * step / 16)
             if (!target.hit(lastX, lastY)) throw new Error('拖动路径被遮挡')
             moveCursor(api, lastX, lastY)
+            showRing(lastX, lastY)
             await sleep(25)
           }
           target.requireCursor(lastX, lastY)
@@ -273,6 +286,7 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
       // 在 finally 之后）。点击后按住左键输入会变成拖选，绝不能把键入放进本 try。
       if (leftHeld) api.mouseEventLeftUp()
     }
+    closeRing()
 
     // ---- 逐字键入（ps1 258~268）：LEFTUP 之后，点击聚焦稳定 500ms 后 200ms/字 ----
     const text = request.text
@@ -300,6 +314,7 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
     if (error instanceof NativeInputError && error.kind === 'REFUSED') throw error
     throw account(error, scope?.inputStarted ?? false)
   } finally {
+    closeRing()
     // 收尾：DPI 上下文恢复（ps1 finally Dispose）。失败顶替在途异常（ps1 字面语义），
     // 统一收敛为 NativeInputError exit 1；inputStarted 后的消息自带 [BOSS_INPUT_UNKNOWN] 前缀。
     try {

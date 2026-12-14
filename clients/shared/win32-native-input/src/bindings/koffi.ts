@@ -12,6 +12,7 @@ import { win32 } from 'node:path'
 import type { NativeApi, ProcessEntry, Rect } from '../types.js'
 import type { KeyboardApi } from '../keyboard.js'
 import { openContentViewport } from './contentViewport.js'
+import { bindCursorRing } from './cursorRing.js'
 
 // ---- 结构体（x64 布局）----
 
@@ -192,6 +193,7 @@ export function createKoffiApi(): NativeApi & KeyboardApi {
     }
   }
 
+  let createRing: ReturnType<typeof bindCursorRing> | undefined
   const api: NativeApi & KeyboardApi = {
     setThreadDpiAwarenessContext: (context) => Number(setThreadDpiAwarenessContext(BigInt(context))),
     getThreadDpiAwarenessContext: () => Number(getThreadDpiAwarenessContext()),
@@ -209,6 +211,7 @@ export function createKoffiApi(): NativeApi & KeyboardApi {
       return { x: point.x, y: point.y }
     },
     setCursorPos: (x, y) => setCursorPos(x, y),
+    createCursorRing: target => (createRing ??= bindCursorRing(user32))(target),
     windowFromPoint: (x, y) => Number(windowFromPoint({ x, y })),
     openContentViewport,
     getGuiThreadInfo: (threadId = 0) => {
