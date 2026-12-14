@@ -2,7 +2,7 @@
  * 简历读取链路图像处理（2026-10-21 自 cv-segdiff.ps1 / cv-stitch.ps1 迁移，语义 1:1；
  * 2026-10-21 再迁 visual-region-compare.ps1——视觉恢复后关闭控件区域核验）。
  *
- * 职责（沿用 ps1 判定口径，2026-12-12 增加零错配并列时的原图复核）：
+ * 职责（沿用 ps1 降采样与颜色容差，接缝另用原图复核）：
  *   - PNG 解码/编码：纯 Node 实现（node:zlib inflate/deflate + PNG 滤镜反处理），零第三方依赖
  *     （输入 = CDP 截图 PNG Buffer 与段图文件；输出 = 拼接长图 PNG 文件）。
  *   - downscaleToWidth180：复刻 ps1 CvStitcher/CvSegDiff 的 Downscale（GDI+ Graphics.DrawImage
@@ -428,15 +428,46 @@ export const OVERLAP_LO_RATIO = 0.10
 export const OVERLAP_HI_RATIO = 0.95
 
 export interface OverlapResult {
-  /** 原图（未降采样）像素行的重叠行数：o = round(bestO·a.width/180)（银行家舍入），钳到双段高 */
+  /** 两段重叠的原图像素行数 */
   overlap: number
   /** 最优错配率（PS 侧按 F2 量化后输出 mis=xx.xx） */
   mis: number
 }
 
-/**
- * 重叠对齐：按 cv-stitch.ps1 搜索降采样重叠高度，只有多个零错配候选时才用原图复核。
- */
+/** 按原图行复核一个降采样格内的舍入误差，以及最后一滚不足 5% 画面高度的短尾。 */
+function refineOverlap(a: RgbaImage, b: RgbaImage, coarse: OverlapResult): OverlapResult {
+  const height = Math.min(a.height, b.height)
+  const radius = Math.ceil(a.width / DOWNSCALE_WIDTH)
+  const tail = Math.floor(height * OVERLAP_HI_RATIO)
+  const step = Math.max(1, Math.floor(a.width / 32))
+  let best = Infinity, runnerUp = Infinity, result = coarse
+  for (let rows = Math.max(1, Math.min(coarse.overlap - radius, tail)); rows <= height; rows++) {
+    if (rows > coarse.overlap + radius && rows < tail) continue
+    // 每行交错抽列，保留纵向单像素精度。沿用降采样的 RGB 色差容忍度。
+    const offset = (a.height - rows) * a.width * 4
+    let bad = 0, compared = 0
+    for (let y = 0; y < rows; y++) {
+      for (let x = y % step; x < a.width; x += step) {
+        const j = (y * a.width + x) * 4, i = offset + j
+        const d = Math.abs(a.data[i]! - b.data[j]!) + Math.abs(a.data[i + 1]! - b.data[j + 1]!) + Math.abs(a.data[i + 2]! - b.data[j + 2]!)
+        if (d > COLOR_TOL) bad++
+        compared++
+      }
+    }
+    const rate = bad / compared
+    if (rate < best) {
+      runnerUp = best
+      best = rate
+      result = { overlap: rows, mis: quantizeRatio(bad, compared, 2) }
+    } else if (rate < runnerUp) runnerUp = rate
+  }
+  // 仅接受强且唯一的对齐。要求次优错配至少翻倍且拉开 0.25 个百分点，
+  // 避免在空白、近乎无字或平铺重复的画面中凭少数像素扩大接缝。
+  if (result.overlap >= height || best > .01 || runnerUp < Math.max(best * 2, best + .0025)) return coarse
+  return result
+}
+
+/** 先按 cv-stitch.ps1 搜索降采样重叠高度，原图复核保留零错配并列时的精确匹配规则。 */
 export function findOverlap(a: RgbaImage, b: RgbaImage): OverlapResult {
   const sa = downscaleToWidth180(a)
   const sb = downscaleToWidth180(b)
@@ -481,7 +512,8 @@ export function findOverlap(a: RgbaImage, b: RgbaImage): OverlapResult {
       return a.data.subarray(a.data.length - bytes).equals(b.data.subarray(0, bytes))
     }) ?? bestO
   }
-  return { overlap: rows(bestO), mis: quantizeRatio(bestBad, bestCompared, 2) }
+  const coarse = { overlap: rows(bestO), mis: quantizeRatio(bestBad, bestCompared, 2) }
+  return a.width === b.width && zeroMatches.length <= 1 ? refineOverlap(a, b, coarse) : coarse
 }
 
 /**

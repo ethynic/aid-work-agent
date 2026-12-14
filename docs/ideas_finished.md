@@ -180,6 +180,7 @@
 | 20261110-1440 | AI标书助手（bid-doc-generator 技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植+薄壳，兰香园测试包对齐上游，v1.0.2 增轮次预算纪律；10 单测绿。 | [测试基准与实测记录](../tests/fixtures/bid_doc_lxy/README.md) | — |
 | 20261110-1200 | AI获客联系人手机号放开（扩展提示词开关 + 掩码显码审计） | ✅ 已完成开发，验收通过：租户扩展提示词可放开手机号，服务端掩码+点击显码落 user_behavior_logs 审计；12 单测绿。 | — | — |
 | 20261110-1100 | 供应商资质审查（技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植 supplier-qualification-review v1.1.0（四阶段：视觉抽取→真实性审查→外部核查→两份 Word 交付）+薄壳；REG_DEPT 错标修正；8 单测绿。 | — | — |
+| 20261212-0847 | BOSS 简历读取与输入优化 | ✅ 已完成开发。优化回顶和输入，修复高缩放下画布误判与短尾段重复。 | [设计](system/boss-resume-read-speedup-design.md) / [输入](design/recruiting/boss-resume-assistant-native-cdp-design.md) | [计划](plans/plan-boss-resume-read-speedup.md) |
 | 20261110-1003 | BOSS 简历读取链路提速（一期：等待参数与校验精简） | ✅ 已完成开发，验收通过：等待参数 jitter+轮询收紧+首段后快照校验精简（0.3.30 试用包）；快照算法升级与评分并行化留二期。 | [设计](system/boss-resume-read-speedup-design.md) | [计划](plans/plan-boss-resume-read-speedup.md) |
 | 20261109-1603 | 租户数字员工 LLM 提供者定制（移植管理后台配置+租户级开关） | ✅ 已完成开发，验收通过：定制弹框支持指定 LLM 提供者与 Model 覆盖+平台后台「允许修改LLM提供者」租户开关（fail-closed）。 | — | — |
 | 20261108-1110 | AI获客邮件打开追踪（D 项：/api/track 端点） | ✅ 已完成开发，验收通过：像素打点+/api/track/opens 游标回拉+定时合并回写 opens_at/open_count；6 新单测，84 回归绿。 | [方案](plans/plan-ai-lead-gen-open-tracking.md) | — |
