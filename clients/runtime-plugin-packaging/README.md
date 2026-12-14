@@ -16,7 +16,7 @@
 
 ## 微信驱动与企微本地库 Python 资产
 
-微信 Provider 打包 PowerShell 驱动。企微 Provider 使用独立的 `prepare-localdb.py`、`localdb-assets.lock.json` 和 `localdb-python`，包含锁定来源和 SHA256 的 CPython 3.12.10、pycryptodome、tzdata 与 app-local CRT。
+微信 Provider 打包 PowerShell 驱动。企微 Provider 使用独立的 `prepare-localdb.py`、`localdb-assets.lock.json` 和 `localdb-python`，包含锁定来源和 SHA256 的 CPython 3.12.10、pycryptodome、tzdata、Pillow 与 app-local CRT。P57 起，新制备的资产、签包及离线验包均检查 JPEG 与 PNG 解码，旧签名包按原依赖清单校验。
 
 两种资产均在构建机下载并核对来源摘要，MSVC 包还核对 Microsoft Authenticode，仅解包 CAB。企微资产构建、签包及离线验包分别验证包内 AES-CBC、SQLite 和 Asia/Shanghai IANA 日期能力。发行包内 Python 以 `-I -B` 运行，签名 payload 不含 `__pycache__`。`python_bootstrap.py` 保留便携解释器在 Runtime 深路径的兼容处理；开发 checkout 可用仓库 venv，已安装插件依赖包内解释器。
 

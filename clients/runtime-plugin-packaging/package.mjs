@@ -147,7 +147,7 @@ async function buildProvider(name, options, signer) {
       const approved = JSON.parse(readFileSync(join(root, 'localdb-assets.lock.json'), 'utf8'))
       if (JSON.stringify(provenance) !== JSON.stringify(approved)) throw new Error('Local database Python provenance mismatch')
       const paths = filesUnder(localdb).map(file => file.path)
-      if (paths.some(path => /(?:^|\/)(?:rapidocr|onnxruntime|PIL|pillow|opencv|cv2)(?:[\/._-]|$)/i.test(path))) throw new Error('Local database Python contains OCR dependencies')
+      if (paths.some(path => /(?:^|\/)(?:rapidocr|onnxruntime|opencv|cv2)(?:[\/._-]|$)/i.test(path))) throw new Error('Local database Python contains OCR dependencies')
       copyProviderDriverAssets(localdb, join(stage, 'localdb-python'))
       const env = { ...process.env }; delete env.PYTHONHOME; delete env.PYTHONPATH
       execFileSync(join(stage, 'localdb-python/python.exe'), ['-I', '-B', '-c',
@@ -159,6 +159,8 @@ async function buildProvider(name, options, signer) {
         + 'end=(datetime(2026,11,4)+timedelta(days=1)).replace(tzinfo=tz); '
         + 'assert int(end.timestamp())-int(start.timestamp())==86400; print("WECOM_LOCALDB_BUNDLE_OK")'],
       { cwd: stage, env, timeout: 30000 })
+      execFileSync(join(stage, 'localdb-python/python.exe'), ['-I', '-B', join(root, 'check-image.py')],
+        { cwd: stage, env, timeout: 30000 })
     }
     cpSync(join(source, 'package.json'), join(stage, 'package.json'))
     cpSync(join(source, 'package-lock.json'), join(stage, 'package-lock.json'))

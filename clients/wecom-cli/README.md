@@ -168,7 +168,7 @@ Enter 后只读本地库，基线后时间窗内唯一 102 本人出站记录且
 - **Windows（win32-x64）**，已登录且未锁屏的交互桌面会话；
 - 企业微信 Windows 客户端（WXWork.exe）**已登录**（5.0.9 实测）；
 - PowerShell（powershell.exe 在 PATH）；
-- 企微发行包使用独立的 `localdb-python`（便携 Python + pycryptodome + tzdata + app-local CRT），不含 OCR 资产；双点缓存缺失时需要已配置的 GLM 标定代理。
+- 企微发行包使用独立的 `localdb-python`（便携 Python + pycryptodome + tzdata + Pillow + app-local CRT）。Pillow 用于读取缓存图片信息与验证附件，不含 OCR 资产。双点缓存缺失时需要已配置的 GLM 标定代理。
 
 ## 实现记录
 
