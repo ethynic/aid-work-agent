@@ -205,6 +205,68 @@ const DOWN = { deltaY: -120, notches: SEGMENT_WHEEL_NOTCHES }
 const TOP = Array.from({ length: 3 }, () => ({ deltaY: 120, notches: 5 }))
 const EXTRA_PROBES = TOP.length - 1 // 第三次采图复用作首段
 
+/** 同一 iframe 内画布随滚动重新定位，设备坐标来自 2 倍缩放下的几何记录。 */
+function framedCanvas(innerY: number, ownerY: number, id = 42, maskY?: number): DomSnapshot {
+  const canvasNodes = { nodeValue: [-1], nodeName: [2], backendNodeId: [id], contentDocumentIndex: [] }
+  return {
+    strings: ['HTML', 'IFRAME', 'CANVAS', 'DIV', 'role', 'dialog'],
+    documents: [{
+      nodes: { nodeValue: [-1, -1, -1], nodeName: [0, 1, 3], contentDocumentIndex: [-1, 1, -1],
+        parentIndex: [-1, 0, 0], attributes: [[], [], maskY === undefined ? [] : [4, 5]] },
+      layout: { nodeIndex: [0, 1, 2], paintOrders: [0, 1, 2],
+        bounds: [[0, 0, 2826, 2536], [453, ownerY, 1548, 5000], [453, maskY ?? 0, 1548, 1]] },
+    }, {
+      nodes: canvasNodes, layout: { nodeIndex: [0], bounds: [[0, innerY, 1548, 2456]] },
+    }],
+  }
+}
+
+test('同一画布与框架滚动互相抵消差 1px，仍以入口坐标拼接全部分段', async () => {
+  const f = makeFake([1000, 2000, 3000, 3000, 3000])
+  f.readerDeps.snapshot = async () => f.wheels.at(-1)?.deltaY === -120 ? framedCanvas(1666, -1587) : framedCanvas(0, 80)
+  const result = await makeReader(f).readResume()
+  assert.equal(result.segments, 3)
+  assert.equal(result.bottomReached, true)
+  assert.deepEqual(f.stitchCalls[0]!.rect, { x: 453, y: 80, w: 1548, h: 2456 })
+})
+
+for (const [label, changed] of [
+  ['节点被等尺寸画布替换', framedCanvas(0, 80, 43)],
+  ['仅框架上移一像素', framedCanvas(0, 79)],
+  ['仅画布上移一像素', framedCanvas(-1, 80)],
+  ['缺少有效节点标识', framedCanvas(1666, -1587, 0)],
+  ['窗口宽度变化', framedCanvas(1666, -1587)],
+] as const) {
+  test(`分段拒绝：${label}，不保存错误画面`, async () => {
+    const f = makeFake([1000])
+    if (label === '窗口宽度变化') changed.documents[0]!.layout.bounds[0]![2] = 2827
+    f.readerDeps.snapshot = async () => f.wheels.at(-1)?.deltaY === -120 ? changed : framedCanvas(0, 80)
+    await assert.rejects(makeReader(f).readResume(), /画布消失或几何已变化/)
+    assert.equal(f.stitchCalls.length, 0)
+  })
+}
+
+test('逐段补偿偏差不得累积，第二次下滚偏离入口两像素时中止', async () => {
+  const f = makeFake([1000, 2000, 3000])
+  f.readerDeps.snapshot = async () => {
+    const steps = f.wheels.filter(w => w.deltaY < 0).length
+    return framedCanvas(steps * 1666, 80 - steps * 1667)
+  }
+  await assert.rejects(makeReader(f).readResume(), /画布消失或几何已变化/)
+  assert.equal(f.wheels.filter(w => w.deltaY < 0).length, 2)
+  assert.equal(f.stitchCalls.length, 0)
+})
+
+for (const y of [79, 2535]) {
+  test(`偏移一像素后遮罩只覆盖实际画布或原裁剪的边缘（y=${y}）也必须中止`, async () => {
+    const f = makeFake([1000])
+    f.readerDeps.snapshot = async () => f.wheels.at(-1)?.deltaY === -120
+      ? framedCanvas(1666, -1587, 42, y) : framedCanvas(0, 80)
+    await assert.rejects(makeReader(f).readResume(), ResumeObstructedError)
+    assert.equal(f.stitchCalls.length, 0)
+  })
+}
+
 // ---------- locateResumeCanvas ----------
 
 test('locateResumeCanvas：唯一大 canvas → 屏幕 device 区域（owner 偏移 0，真机 727x1237）', () => {

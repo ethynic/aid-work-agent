@@ -323,8 +323,38 @@ export function assertResumeUnobstructed(snap: DomSnapshot, rect: DeviceRect): v
   })
 }
 
+/** 为本次读取记录画布身份和裁剪前的几何，不持有整份快照。 */
+function canvasObservation(snap: DomSnapshot) {
+  const target = resumeCanvasOf(snap)
+  if (!target) return null
+  const { rect, di, ni } = target
+  const doc = snap.documents[di]!
+  const id = doc.nodes.backendNodeId?.[ni]
+  const bounds = doc.layout.bounds[doc.layout.nodeIndex.indexOf(ni)]!
+  const owner = accumulateOwnerOffset(snap, di)
+  return {
+    rect, viewport: viewportOf(snap), id: id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : null,
+    x: owner.x + bounds[0]! - (doc.scrollOffsetX ?? 0), width: bounds[2]!, height: bounds[3]!,
+    innerY: bounds[1]!, ownerY: owner.y, scrollY: doc.scrollOffsetY ?? 0,
+  }
+}
+
+type CanvasObservation = NonNullable<ReturnType<typeof canvasObservation>>
+
+function matchesCanvas(base: CanvasObservation, current: CanvasObservation): boolean {
+  const a = base.rect, b = current.rect
+  if (a.x !== b.x || a.w !== b.w || a.h !== b.h) return false
+  if (base.id === null) return a.y === b.y
+  if (current.id !== base.id || current.viewport.width !== base.viewport.width || current.viewport.height !== base.viewport.height) return false
+  if (a.y === b.y) return true
+  // 内层画布与框架反向移动时，两个坐标取整可能相差一个设备像素。单独挪动画布或窗口不适用。
+  const innerDelta = current.innerY - base.innerY, ownerDelta = current.ownerY - base.ownerY
+  return Math.abs(a.y - b.y) <= 1 && innerDelta * ownerDelta < 0 && Math.abs(innerDelta + ownerDelta) <= 1
+    && base.scrollY === current.scrollY && base.x === current.x && base.width === current.width && base.height === current.height
+}
+
 export class ResumeReader {
-  private activeRect?: DeviceRect
+  private activeCanvas?: CanvasObservation
   private readonly sleep: (ms: number) => Promise<void>
 
   constructor(private readonly deps: ResumeReadDeps) {
@@ -344,14 +374,15 @@ export class ResumeReader {
   async readResume(opts: { saveImageTo?: string } = {}): Promise<ResumeReadResult> {
     if (this.deps.signal?.aborted) throw new CancelledError()
     const snap0 = await this.deps.snapshot()
-    const rect = this.locateCanvas(snap0)
-    if (!rect) {
+    const canvas = canvasObservation(snap0)
+    if (!canvas) {
       throw new ResumeReadError(
         '未找到简历详情画布（页面中无大尺寸 CANVAS）：请先在推荐牛人页点开一个候选人的在线简历详情，再执行读取',
       )
     }
+    const rect = canvas.rect
     assertResumeUnobstructed(snap0, rect)
-    this.activeRect = rect
+    this.activeCanvas = canvas
 
     const tmpDir = path.join(os.tmpdir(), `boss-cv-${randomUUID()}`)
     await fs.mkdir(tmpDir, { recursive: true })
@@ -471,39 +502,19 @@ export class ResumeReader {
     return { buf, file }
   }
 
-  /**
-   * 快照校验精简（2026-11-10 提速 Phase 2，设计 §3.3 决策 8，原每段截图前后各一次快照校验
-   * 实测约 2-5s/份开销）：
-   * - 首段（first=true）保留前后双校验——首段是整条链路的几何/遮挡基准：readResume 入口定位的
-   *   activeRect 在此被证明与当前页面一致，此后各段才可只对 activeRect 比对；
-   * - 后续段（first=false）仅截图后一次校验：滚动是本链路自发行为，段间页面几何不会自变，
-   *   截前快照只会重复证明已知事实；弹窗若在截图前后中途出现，由截后校验（rect 比对 +
-   *   assertResumeUnobstructed 全量执行）拦截，受污染截图不会写盘。
-   * 比较基准：首段截后比对 current（现状语义）；后续段比对 activeRect——首段 after 校验通过
-   * 即证明 current===activeRect，两者在首段之后等价。
-   * 中止语义不变：画布消失/几何变化/遮挡一律 fail-loud 抛 ResumeReadError。
-   */
+  /** 始终与入口基准比较，避免逐段累积偏差。遮挡检查覆盖实际画布和固定裁剪范围的并集。 */
+  private checkFrame(snap: DomSnapshot, error: string): void {
+    const base = this.activeCanvas, current = canvasObservation(snap)
+    if (!base || !current || !matchesCanvas(base, current)) throw new ResumeReadError(error)
+    const a = base.rect, b = current.rect
+    assertResumeUnobstructed(snap, { ...a, y: Math.min(a.y, b.y), h: a.h + Math.abs(a.y - b.y) })
+  }
+
+  /** 回顶与首段保留截图前后双校验，后续段仅在截图后校验，失败不落盘。 */
   private async captureFrame(first: boolean): Promise<Buffer> {
-    let current: DeviceRect | null = null
-    if (first) {
-      const before = await this.deps.snapshot()
-      const found = locateResumeCanvas(before)
-      if (!found || !this.activeRect || Object.keys(this.activeRect).some((key) =>
-        found[key as keyof DeviceRect] !== this.activeRect![key as keyof DeviceRect])) {
-        throw new ResumeReadError('分段采图前原简历画布消失或几何已变化，未继续采集其他页面')
-      }
-      assertResumeUnobstructed(before, found)
-      current = found
-    }
+    if (first) this.checkFrame(await this.deps.snapshot(), '分段采图前原简历画布消失或几何已变化，未继续采集其他页面')
     const buf = await this.deps.captureFullpage()
-    const after = await this.deps.snapshot()
-    const afterRect = locateResumeCanvas(after)
-    const base = current ?? this.activeRect
-    if (!afterRect || !base || Object.keys(base).some((key) =>
-      base[key as keyof DeviceRect] !== afterRect[key as keyof DeviceRect])) {
-      throw new ResumeReadError('分段采图期间原简历画布消失或几何已变化，未保存当前截图')
-    }
-    assertResumeUnobstructed(after, afterRect)
+    this.checkFrame(await this.deps.snapshot(), '分段采图期间原简历画布消失或几何已变化，未保存当前截图')
     return buf
   }
 
