@@ -8,6 +8,7 @@ import socket
 import ssl
 import sys
 import threading
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -256,7 +257,9 @@ async def _parse_isolated(data: bytes, media_type: str, encoding: str | None, fi
             _PARSE_SLOTS.release()
 
 
-async def _fetch(url: str, pdf_limit_bytes: int, page_selection=None) -> dict:
+@asynccontextmanager
+async def stream_public_url(url: str, *, headers: dict[str, str], timeout: float):
+    """Stream a public HTTP response, validating and pinning each redirect hop."""
     current = _validate_url(url)
     for redirect in range(MAX_REDIRECTS + 1):
         ip = await _resolve_public_ip(current)
@@ -266,12 +269,10 @@ async def _fetch(url: str, pdf_limit_bytes: int, page_selection=None) -> dict:
         pinned = current.copy_with(host=ip)
         host = current.netloc.decode("ascii")
         async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=15,
+            trust_env=False, follow_redirects=False, timeout=timeout,
         ) as client:
             async with client.stream(
-                "GET", pinned,
-                headers={"Host": host, "Accept": "text/html,application/pdf", "Accept-Encoding": "identity",
-                         "User-Agent": "AidWorkResearch/1.0"},
+                "GET", pinned, headers={**headers, "Host": host},
                 extensions={"sni_hostname": current.host},
             ) as response:
                 if response.status_code in (301, 302, 303, 307, 308):
@@ -282,36 +283,43 @@ async def _fetch(url: str, pdf_limit_bytes: int, page_selection=None) -> dict:
                         raise _FetchError("too_many_redirects")
                     current = _validate_url(str(current.join(location)))
                     continue
-                if response.status_code != 200:
-                    raise _FetchError(f"http_status_{response.status_code}")
-                if response.headers.get("content-encoding", "identity").lower() not in ("identity", ""):
-                    raise _FetchError("unsupported_content_encoding")
-                media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                if media_type not in ("text/html", "application/xhtml+xml", "application/pdf"):
-                    raise _FetchError("unsupported_content_type")
-                if page_selection is not None and media_type != "application/pdf":
-                    raise _FetchError("pdf_page_selection_requires_pdf")
-                download_limit = pdf_limit_bytes if media_type == "application/pdf" else MAX_DOWNLOAD_BYTES
-                length = response.headers.get("content-length")
-                if length and length.isdigit() and int(length) > download_limit:
-                    raise _FetchError("download_too_large", limit_bytes=download_limit)
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(data) + len(chunk) > download_limit:
-                        raise _FetchError("download_too_large", limit_bytes=download_limit)
-                    data.extend(chunk)
-                final_url = str(current)
-                encoding = response.charset_encoding
-        title, content, pdf_metadata = await _parse_isolated(
-            bytes(data), media_type, encoding, final_url, download_limit, page_selection)
-        kind = "direct_pdf" if media_type == "application/pdf" else "direct_html"
-        return {"success": True, "results": [{
-            "title": title, "url": final_url, "requested_url": url, "content": content,
-            "content_kind": kind, "retrieved_at": datetime.now(timezone.utc).isoformat(),
-            "final_url": final_url, "final_url_verified": True,
-            **pdf_metadata,
-        }], "count": 1}
+                yield response, str(current)
+                return
     raise _FetchError("too_many_redirects")
+
+
+async def _fetch(url: str, pdf_limit_bytes: int, page_selection=None) -> dict:
+    headers = {"Accept": "text/html,application/pdf", "Accept-Encoding": "identity",
+               "User-Agent": "AidWorkResearch/1.0"}
+    async with stream_public_url(url, headers=headers, timeout=15) as (response, final_url):
+        if response.status_code != 200:
+            raise _FetchError(f"http_status_{response.status_code}")
+        if response.headers.get("content-encoding", "identity").lower() not in ("identity", ""):
+            raise _FetchError("unsupported_content_encoding")
+        media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type not in ("text/html", "application/xhtml+xml", "application/pdf"):
+            raise _FetchError("unsupported_content_type")
+        if page_selection is not None and media_type != "application/pdf":
+            raise _FetchError("pdf_page_selection_requires_pdf")
+        download_limit = pdf_limit_bytes if media_type == "application/pdf" else MAX_DOWNLOAD_BYTES
+        length = response.headers.get("content-length")
+        if length and length.isdigit() and int(length) > download_limit:
+            raise _FetchError("download_too_large", limit_bytes=download_limit)
+        data = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(data) + len(chunk) > download_limit:
+                raise _FetchError("download_too_large", limit_bytes=download_limit)
+            data.extend(chunk)
+        encoding = response.charset_encoding
+    title, content, pdf_metadata = await _parse_isolated(
+        bytes(data), media_type, encoding, final_url, download_limit, page_selection)
+    kind = "direct_pdf" if media_type == "application/pdf" else "direct_html"
+    return {"success": True, "results": [{
+        "title": title, "url": final_url, "requested_url": url, "content": content,
+        "content_kind": kind, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "final_url": final_url, "final_url_verified": True,
+        **pdf_metadata,
+    }], "count": 1}
 
 
 def _network_failure(error):

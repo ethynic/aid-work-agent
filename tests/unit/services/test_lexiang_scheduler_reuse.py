@@ -55,6 +55,9 @@ class FakeItemDB:
         items, self.items = self.items[:limit], self.items[limit:]
         return items
 
+    def renew(self, item):
+        return True
+
 
 async def test_injected_db_classes_are_used():
     """注入 Lxkb DB 替身后，扫描轮走注入类而非 tdoc 表"""

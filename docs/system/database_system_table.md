@@ -279,12 +279,19 @@ chunks_vec（向量）      chunks_fts（全文搜索）
 - `total_chunks` — 分块数量
 - `embedding_model` — 使用的嵌入模型
 - `raw_text` — 提取的原始文本
+- `upload_content_hash` — 文件上传的同租户内容判重依据，随有效文档保留。历史任务过期不影响它，未经过该上传入口的文档留空。
 - `summary` — AI 生成的文档摘要
 - `uuid` — 带前缀的业务唯一 ID（如 `doc_abc123def456`）
 - `origin` — 内容来源（默认 `manual_upload`；外部源如 `wechat_mp`，2026-09-14 公众号入知识库 WP1 新增）
 - `external_id` — 外部源规范身份（如公众号 `appid:article_id:item_key`）；`UNIQUE(tenant_id, origin, external_id) WHERE external_id IS NOT NULL` 部分唯一索引防重
 - `status` — 生命周期（默认 `active`；外部源软删除置 `deleted`）
 - `expires_at` — 时效截止时间（NULL=永不过期；仅限制检索，过期仍可管理查看）
+
+#### 导入执行归属
+
+`knowledge_ingest_tasks`、`tdoc_import_items` 和 `lxkb_import_items` 中的 `claim_version` 每次领取递增，`lease_until` 用数据库时间记录到期时刻。续租和写回要求租户、任务、轮次、执行中状态及未过期租约都匹配。成功写回与文档、分块、向量、来源映射、批次汇总及本次用量落账共用事务。详见[开发计划](../plans/plan-knowledge-import-reliability.md)。
+
+旧版腾讯文档和乐享的无租约 `running` 项可能已落账。升级时同租户、同来源、同非空版本的映射指向有效文档才恢复成功。其余旧执行显示失败并提醒核实后手动重试。新版本有领取轮次的任务仍按租约接管。
 
 ### 5.3 `chunks` — 文本块表
 

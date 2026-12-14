@@ -12,6 +12,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -28,6 +29,7 @@ import { fileIdentity } from '../src/platform/localdb/access.js'
 import { createTargetRef, verifyTargetRef } from '../src/platform/targetRef.js'
 import { createWecomSendStatusOperation } from '../src/operations/sendStatus.js'
 import { loadSendReceipt } from '../src/platform/sendReceipt.js'
+import { saveKey } from '../src/platform/localdb/keystore.js'
 import { runLocaldbPy } from '../src/platform/localdb/driver.js'
 import { sessionLocator } from '../src/platform/localdb/sessions.js'
 
@@ -137,6 +139,7 @@ for (const [setup, plainAllowed] of [
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
       assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      assert.equal(args.includes('-CurrentChatState'), false, 'special WeChat targets keep normal navigation')
       const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
       assert.ok(receipt)
       assert.equal('allowPlainWechatTitle' in receipt, false, '驱动许可不写入持久化恢复凭据')
@@ -215,8 +218,10 @@ for (const [conversationId, isSelf] of [[`S:${SELF}_${SELF}`, true], [`S:${SELF}
       if (!isSelf) {
         f.deps.runPyFn = async (args, opts) => {
           const result = await runLocaldbPy(args, opts)
-          return args[args.indexOf('--task') + 1] === 'context' && result.data
-            ? { ...result, data: { ...result.data, self_name: 'Peer' } } : result
+          if (args[0] === 'sessions' && result.data?.send_context) {
+            result.data.send_context = { ...result.data.send_context, self_name: 'Peer' }
+          }
+          return result
         }
       }
       const target = { keyDir: f.stateDir, account: SELF }
@@ -327,8 +332,9 @@ for (const [name, captureFailure] of Object.entries(unreadableSnapshots)) {
 }
 
 for (const scenario of [
-  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 6 },
-  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 6, error: /未找到唯一匹配/ },
+  // Three raced attempts, then a fresh message + user pair without a session snapshot.
+  { name: '后续确认', writesRecord: true, raceCaptures: 3, expectedCaptures: 5 },
+  { name: '未命中', writesRecord: false, raceCaptures: 3, expectedCaptures: 5, error: /未找到唯一匹配/ },
   { name: '竞争持续', writesRecord: true, raceCaptures: Infinity, expectedCaptures: 6, error: /SNAPSHOT_UNSTABLE/ },
   { name: '换源库', writesRecord: true, raceCaptures: 3, expectedCaptures: 3, error: /LOCALDB_UNAVAILABLE/, replaceSource: true },
 ]) {
@@ -969,6 +975,7 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
       assert.deepEqual(messageSnapshots, ['before Enter', 'after Enter'],
         'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
       const args = driverArgs(mock.calls[0]!)
+      assert.equal(args.includes('-CurrentChatState'), false, 'native mentions must navigate')
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
       const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
@@ -1064,6 +1071,209 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
   })
 }
 
+test('each stable send owns one login worker and rechecks active-account even after its checkpoint and Enter', windows, async () => {
+  const f = await fixture()
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }, { ...SKIP_OK }], onSend: () => f.appendTwo() }
+    const probes: string[][] = []
+    const createLoginProbeFn = () => {
+      const trace: string[] = []
+      const run = probes.push(trace)
+      let checks = 0
+      return {
+        probeLoginStateFn: async () => {
+          trace.push('login')
+          checks++
+          return { login_state: 'online' as const, window_pid: 4242, source: 'localdb-login-driver' as const }
+        },
+        runPyFn: async (params: string[]) => {
+          trace.push(params.join(' '))
+          return { ok: true, raw_last_line: null, data: { ok: true, pid: 4242, message_db: f.current.dataDir.db_paths!.message } }
+        },
+        locateDataDirFn: async () => {
+          trace.push('dir')
+          const switched = (run === 1 && checks === 3) || (run === 3 && checks === 4)
+          return { ...f.current.dataDir, user_id: switched ? PEER : SELF }
+        },
+        close: async () => { trace.push('closed') },
+      }
+    }
+    const deps = { runDriverFn: makeRunDriver(mock), createLoginProbeFn,
+      createRefFn: (name: string, type: string, subtitle?: string) =>
+        createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: (ref: string) => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 } }
+    const args = { session: sessionLocator(SELF, `S:${SELF}_${PEER}`), text: 'synthetic-14' }
+    const op = createWecomMessageSendOperation({ ...deps, localdb: { ...f.deps, probeAccountFn: undefined } })
+    assert.equal((await op.execute(args, silentCtx())).code, 'IDENTITY_UNCONFIRMED')
+    assert.equal(mock.calls.length, 0, 'the pre-Enter account switch forbids any write')
+    assert.equal((await op.execute(args, silentCtx())).code, 'OK')
+    assert.equal((await op.execute(args, silentCtx())).code, 'EXECUTION_UNKNOWN')
+    assert.equal(mock.calls.length, 2, 'a failed post-Enter check cannot trigger another write')
+    assert.deepEqual(probes, [3, 4, 4].map(n => [...Array(n).fill(['login', 'active-account 4242', 'dir']).flat(), 'closed']))
+    const overridden = createWecomMessageSendOperation({ ...deps, localdb: { ...f.deps,
+      probeAccountFn: async () => { throw new CodedOperationError('NOT_LOGGED_IN', 'synthetic') } } })
+    assert.equal((await overridden.execute(args, silentCtx())).code, 'NOT_LOGGED_IN')
+    assert.equal(probes.length, 3, 'an injected account probe must not start a login worker')
+  } finally { f.close() }
+})
+
+for (const invalid of [{ self_user_id: PEER }, { schema_version: null }, { self_name: '' }]) {
+  test('stable metadata refuses unproven send identity: ' + Object.keys(invalid)[0], windows, async () => {
+    const f = await fixture()
+    try {
+      const mock: DriverMock = { calls: [], stages: [] }
+      f.deps.runPyFn = async (params, opts) => {
+        const result = await runLocaldbPy(params, opts)
+        if (params[0] === 'sessions' && result.data?.send_context) {
+          result.data.send_context = { ...result.data.send_context, ...invalid }
+        }
+        return result
+      }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+      const result = await op.execute({ session: sessionLocator(SELF, `S:${SELF}_${PEER}`), text: 'synthetic' }, silentCtx())
+      assert.equal(result.code, 'IDENTITY_UNCONFIRMED')
+      assert.equal(result.effect, 'none')
+      assert.equal(mock.calls.length, 0)
+      assert.doesNotMatch(JSON.stringify(result.data), /send_context|self_name/)
+    } finally { f.close() }
+  })
+}
+
+test('current chat hint follows only the confirmed stable baseline and is never part of the result', windows, async () => {
+  const f = await fixture()
+  try {
+    const state = '4242.101.0.0.1117.768.96.934.12'
+    const first = { ...SKIP_OK, current_chat_state: state }
+    const saved = join(f.artifactRoot, 'current-chat.json')
+    const mock: DriverMock = { calls: [], stages: [first, { ...first, navigated: false }, first],
+      onSend: () => { if (mock.calls.length < 3) f.appendTwo() } }
+    const op = recoverySend(f, mock, {
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+    })
+    const session = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    const sent = (text: string) => op.execute({ session, text }, silentCtx())
+    const hint = (index: number) => {
+      const args = driverArgs(mock.calls[index]!)
+      return args.includes('-CurrentChatState') ? args[args.indexOf('-CurrentChatState') + 1] : undefined
+    }
+    const initial = await sent('synthetic-14')
+    assert.equal(initial.code, 'OK', initial.message)
+    assert.equal(initial.data.navigated, true)
+    assert.equal(hint(0), '0', 'no previous proof, only collect the window state')
+    const raw = readFileSync(saved, 'utf8')
+    assert.doesNotMatch(raw, /Peer|900719925474099|synthetic|ws1|S:/)
+    const next = await sent('synthetic-16')
+    assert.equal(next.code, 'OK', next.message)
+    assert.equal(hint(1), state)
+    assert.equal(next.data.navigated, false)
+    assert.doesNotMatch(JSON.stringify(next.data), /current_chat_state|unique_title|4242\.101\./)
+    const confirmed = readFileSync(saved, 'utf8')
+    assert.notEqual(confirmed, raw)
+    f.appendTwo()
+    const unknown = await sent('not-written')
+    assert.equal(unknown.code, 'EXECUTION_UNKNOWN')
+    assert.equal(hint(2), '0', 'the same title no longer proves the most recent message')
+    assert.equal(readFileSync(saved, 'utf8'), confirmed, 'an unconfirmed send cannot refresh the hint')
+  } finally { f.close() }
+})
+
+test('current chat hint cannot cross a window, source, session or expiry and never blocks normal navigation', windows, async () => {
+  const f = await fixture()
+  try {
+    const state = '4242.101.-100.0.1117.768.96.934.12'
+    const saved = join(f.artifactRoot, 'current-chat.json')
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK, current_chat_state: state }],
+      onSend: () => { if (mock.calls.length === 1) f.appendTwo() } }
+    const op = recoverySend(f, mock, {
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+    })
+    const session = sessionLocator(SELF, `S:${SELF}_${PEER}`)
+    assert.equal((await op.execute({ session, text: 'synthetic-14' }, silentCtx())).code, 'OK')
+    const valid = JSON.parse(readFileSync(saved, 'utf8'))
+    async function expectSearch(target = session) {
+      mock.stages.push(new CodedOperationError('UI_CHANGED', 'stop before input'))
+      const result = await op.execute({ session: target, text: 'check navigation' }, silentCtx())
+      assert.equal(result.code, 'UI_CHANGED', result.message)
+      const args = driverArgs(mock.calls.at(-1)!)
+      assert.equal(args[args.indexOf('-CurrentChatState') + 1], '0')
+    }
+    await expectSearch(sessionLocator(SELF, 'R:project'))
+    for (const override of [{ state: state.replace('4242', '4243') }, { at: valid.at - 61_000 }, { state: 'bad token' }]) {
+      writeFileSync(saved, JSON.stringify({ ...valid, ...override }))
+      await expectSearch()
+    }
+    writeFileSync(saved, JSON.stringify(valid))
+    execFileSync(python, [helper, f.base, 'replace'], { windowsHide: true })
+    await expectSearch()
+    rmSync(saved)
+    mkdirSync(saved)
+    mock.onSend = f.appendTwo
+    mock.stages.push({ ...SKIP_OK, current_chat_state: state })
+    assert.equal((await op.execute({ session, text: 'synthetic-16' }, silentCtx())).code, 'OK',
+      'a hint read/write failure cannot invalidate a confirmed send')
+  } finally { f.close() }
+})
+
+test('stable send uses one private DPAPI process for both key reads and the durable pre-send receipt', windows, async () => {
+  const f = await fixture()
+  const trace: string[] = []
+  const children = channel('child_process')
+  const observe = (message: unknown) => {
+    const child = (message as { process: import('node:child_process').ChildProcess }).process
+    child.once('spawn', () => {
+      if (!child.spawnargs.some(arg => arg.endsWith('dpapiChild.js'))) return
+      trace.push(child.spawnargs.length === 2 ? 'started' : 'extra-args')
+      child.on('message', () => trace.push('protected-data'))
+      child.on('close', () => trace.push('closed'))
+    })
+  }
+  try {
+    const binding = { user_id: SELF, data_dir: f.current.dataDir.dir!, algorithm: 'wxaes128cbc-nonlegacy' }
+    assert.ok(await saveKey({ binding, keyHex: KEY, dir: f.stateDir }))
+    delete f.deps.loadKeyFn
+    f.deps.detectRunningFn = async () => { throw new Error('must not scan a valid cache') }
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }], onSend: () => { trace.push('driver'); f.appendTwo() } }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, localdbVerifyPoll: { attempts: 1 } })
+    children.subscribe(observe)
+    const target = sessionLocator(SELF, 'S:' + SELF + '_' + PEER)
+    const result = await op.execute({ session: target, text: 'synthetic-14' }, silentCtx())
+    assert.equal(result.code, 'OK')
+    assert.deepEqual(trace, ['started', 'protected-data', 'protected-data', 'driver', 'protected-data', 'closed'])
+    const receipt = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
+    assert.ok('text' in receipt && receipt.text === 'synthetic-14')
+  } finally {
+    children.unsubscribe(observe)
+    f.close()
+  }
+})
+
+test('stable receipt protection cancellation stays pre-dispatch and reports cancellation', windows, async () => {
+  const f = await fixture()
+  try {
+    const controller = new AbortController()
+    f.deps.dpapiRunFn = async () => { controller.abort(); throw new Error('cancelled protection') }
+    const mock: DriverMock = { calls: [], stages: [] }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }), artifactDirFn: () => f.artifactRoot, localdb: f.deps })
+    const session = sessionLocator(SELF, 'S:' + SELF + '_' + PEER)
+    const result = await op.execute({ session, text: 'synthetic-14' }, silentCtx(controller.signal))
+    assert.equal(result.code, 'CANCELLED')
+    assert.equal(result.effect, 'none')
+    assert.equal(result.data.receipt_id, undefined)
+    assert.equal(mock.calls.length, 0)
+  } finally { f.close() }
+})
+
 test('stable session with empty mentions uses the plain-text path and still verifies from a fresh snapshot', windows, async () => {
   const f = await fixture()
   try {
@@ -1075,20 +1285,43 @@ test('stable session with empty mentions uses the plain-text path and still veri
       mentionPythonFn: () => { throw new Error('plain text must not need the mention composer') } })
     const target = sessionLocator(SELF, `S:${SELF}_${PEER}`)
     const workdirs: string[] = []
+    const decrypts: string[] = []
+    const captures: string[] = []
+    const contextDirs: string[] = []
+    f.deps.captureFn = async (db, wal, dir) => {
+      captures.push(basename(db))
+      return captureSnapshot(db, wal, dir)
+    }
+    let outerPreparation = 0
     f.deps.runPyFn = async (params, opts) => {
+      if (params[0] === 'decrypt') decrypts.push(params[3]!)
+      if (params[params.indexOf('--task') + 1] === 'context') contextDirs.push(params[params.indexOf('--workdir') + 1]!)
       if (params[0] === 'sessions' || ['conversations', 'send-messages'].includes(params[params.indexOf('--task') + 1]!)) {
         workdirs.push(params[params.indexOf('--workdir') + 1]!)
       }
-      return runLocaldbPy(params, opts)
+      const begin = performance.now()
+      const data = await runLocaldbPy(params, opts)
+      if (params[0] === 'sessions') outerPreparation = performance.now() - begin
+      return data
     }
     const result = await op.execute({ session: target, text: 'synthetic-14', mentions: [] }, silentCtx())
     assert.equal(result.code, 'OK', result.message)
     assert.equal(result.data.session, target)
     assert.equal(result.data.verification, 'local-record')
+    const timing = result.data.timing_ms as Record<string, number>
+    assert.equal(timing.total, SKIP_OK.timing_ms.total)
+    const phases = ['prepare', 'receipt', 'precheck', 'driver_wall', 'verify']
+    assert.ok(phases.every(key => Number.isInteger(timing[key]) && timing[key]! >= 0))
+    assert.equal(timing.cli_total, phases.reduce((sum, key) => sum + timing[key]!, 0))
+    assert.ok(outerPreparation > 0 && timing.prepare! >= Math.floor(outerPreparation),
+      'the outer stable session lookup must count towards CLI preparation time')
     assert.equal(mock.calls.length, 1)
     assert.ok(!driverArgs(mock.calls[0]!).includes('-MentionMembersBase64'))
-    assert.equal(workdirs.length, 3)
-    assert.equal(workdirs[0], workdirs[1], 'stable metadata and send baseline must query the same workdir')
-    assert.notEqual(workdirs[1], workdirs[2], 'outbound confirmation must open its own fresh workdir')
+    assert.equal(workdirs.length, 2, 'stable resolution must include the target baseline without listing every chat')
+    assert.notEqual(workdirs[0], workdirs[1], 'outbound confirmation must open its own fresh workdir')
+    assert.deepEqual(contextDirs, [workdirs[1]], 'only post-Enter verification needs an independent context query')
+    assert.deepEqual(decrypts, [workdirs[0], workdirs[1]], 'each snapshot decrypts its required databases once')
+    assert.deepEqual(captures, ['message.db', 'user.db', 'session.db', 'message.db', 'user.db'])
+    assert.doesNotMatch(JSON.stringify(result.data), /send_context|self_name/)
   } finally { f.close() }
 })

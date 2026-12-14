@@ -8,7 +8,7 @@ import json
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Callable, Optional, List, Dict, Any, Tuple
 
 import numpy as np
 from loguru import logger
@@ -28,7 +28,7 @@ from src.knowledge.embedding.embedding_client import TextEmbeddingV3Client, sani
 from src.knowledge.vector_db.vector_db import get_vector_db
 from src.config.settings import settings
 from src.db.database import get_db_connection
-from src.db.models import ChatRecordDB
+from src.db.models import ChatRecordDB, generate_record_id
 from src.db.subagent_knowledge_source_db import SubagentKnowledgeSourceDB
 from src.services.billing import (
     calculate_credit_cost_with_breakdown,
@@ -72,6 +72,7 @@ class KnowledgeBaseService:
             文档摘要字符串
         """
         if not text or not text.strip():
+            self._last_summary_usage = None
             return ""
 
         # 限制输入文本长度，避免超出 LLM 上下文限制
@@ -127,6 +128,7 @@ class KnowledgeBaseService:
         *,
         source_type: str = "knowledge_embedding",
         user_message_prefix: str = "知识库文档向量化+摘要",
+        cursor=None,
     ) -> Optional[Dict[str, Any]]:
         """知识库文档处理独立计费（默认 source_type=knowledge_embedding）
 
@@ -218,7 +220,7 @@ class KnowledgeBaseService:
                     "credits": chat_bd.get("credits", {}),
                 })
 
-        record = ChatRecordDB.create(
+        fields = dict(
             session_id=f"{source_type}_{doc_id}",
             tenant_id=tenant_id,
             user_id=user_id,
@@ -236,6 +238,12 @@ class KnowledgeBaseService:
             usage_breakdown=usage_breakdown,
             status="completed",
         )
+        if cursor is not None:
+            record = ChatRecordDB.create_in_tx(cursor, generate_record_id(), **fields)
+            if total_credit > 0 and not ChatRecordDB.debit_in_tx(cursor, tenant_id, total_credit):
+                raise RuntimeError("知识库计费租户不存在")
+            return record
+        record = ChatRecordDB.create(**fields)
         logger.info(
             f"知识库文档计费: doc_id={doc_id}, tenant={tenant_id}, "
             f"embedding_tokens={embedding_tokens}, llm_tokens={total_tokens}, "
@@ -576,7 +584,9 @@ class KnowledgeBaseService:
         user_id: Optional[int] = None,
         tenant_id: Optional[str] = None,
         source_type: Optional[str] = None,
-        sub_category: Optional[str] = None
+        sub_category: Optional[str] = None,
+        *,
+        on_persist: Optional[Callable] = None,
     ) -> Dict[str, Any]:
         """
         上传并处理文档
@@ -681,23 +691,26 @@ class KnowledgeBaseService:
                 raw_text=parse_result.text,
                 metadata=parse_result.metadata,
                 summary=summary,
+                on_persist=on_persist,
+                embedding_tokens=embedding_usage_tokens,
+                summary_usage=summary_usage,
             )
 
             logger.info(f"后端日志：文档上传成功，doc_id={doc_id}, 文件={file_filename}, chunks={len(chunks)}")
 
-            # 知识库文档处理独立计费（source_type=knowledge_embedding）
-            # 包含 embedding tokens + 摘要 LLM tokens，失败只记日志不影响文档上传
-            try:
-                self._record_knowledge_embedding_billing(
-                    tenant_id=tenant_id,
-                    user_id=str(user_id) if user_id is not None else None,
-                    doc_id=doc_id,
-                    file_filename=file_filename,
-                    embedding_tokens=embedding_usage_tokens,
-                    summary_usage=summary_usage,
-                )
-            except Exception as billing_err:
-                logger.opt(exception=True).error(f"知识库文档计费失败: {billing_err}")
+            # 直接上传保留原有独立计费约定，队列上传已在文档事务内计费。
+            if on_persist is None:
+                try:
+                    self._record_knowledge_embedding_billing(
+                        tenant_id=tenant_id,
+                        user_id=str(user_id) if user_id is not None else None,
+                        doc_id=doc_id,
+                        file_filename=file_filename,
+                        embedding_tokens=embedding_usage_tokens,
+                        summary_usage=summary_usage,
+                    )
+                except Exception as billing_err:
+                    logger.opt(exception=True).error(f"知识库文档计费失败: {billing_err}")
 
             return {
                 "success": True,
@@ -743,6 +756,9 @@ class KnowledgeBaseService:
         raw_text: Optional[str],
         metadata: Optional[Dict[str, Any]],
         summary: Optional[str],
+        on_persist: Optional[Callable] = None,
+        embedding_tokens: int = 0,
+        summary_usage: Optional[Dict[str, Any]] = None,
     ) -> int:
         """同步落库：文档 + chunks + 向量（同一事务）。
 
@@ -814,7 +830,32 @@ class KnowledgeBaseService:
             vector_db = get_vector_db(dimension=1024, conn=conn)
             vector_db.insert_sync(chunk_ids, embeddings)
 
+            # 耗时写入完毕再争用任务行，失去租约则文档、分块、向量全部回滚。
+            old_path = None
+            charged = False
+            if on_persist is not None:
+                old_path = on_persist(cursor, doc_id)
+                record = self._record_knowledge_embedding_billing(
+                    tenant_id=tenant_id, user_id=str(user_id) if user_id is not None else None,
+                    doc_id=doc_id, file_filename=file_filename, embedding_tokens=embedding_tokens,
+                    summary_usage=summary_usage, cursor=cursor,
+                )
+                charged = record is not None and record["credit_cost"] > 0
             conn.commit()
+
+        if charged:
+            from src.core.cache_utils import invalidate_tenant_cache
+            try:
+                invalidate_tenant_cache(tenant_id)
+            except Exception:
+                logger.opt(exception=True).warning("知识库落账后租户缓存失效失败")
+        if old_path and old_path != file_path:
+            from src.core.simulation import skip_disk_delete
+            try:
+                if not skip_disk_delete(old_path, context="knowledge_doc_delete"):
+                    Path(old_path).unlink(missing_ok=True)
+            except Exception:
+                logger.opt(exception=True).warning("知识库覆盖更新后旧文件清理失败")
         return doc_id
 
     def attach_original_file(self, document_id: int, tenant_id: str, file_path: str, filename: str) -> None:

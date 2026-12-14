@@ -23,11 +23,15 @@ class ToolCatalog:
         self._plugin_tools = set()
         self._product_providers = product_providers or {}
         self._inherit_product_tools = inherit_product_tools
+        self._hide_legacy_device_tools = False
 
     async def prime_local_tools(self, identity, provider_devices=None, *, include_runtime_plugins=False,
-                                allow_unselected_providers=()):
+                                allow_unselected_providers=(), request_data=None):
         """Refresh once per activation, using only the actor's reported capabilities."""
         from src.local_tools import catalog, repository
+        self._hide_legacy_device_tools = any(
+            restrict(identity, request_data) for policy in self._product_providers.values()
+            if (restrict := policy.get('hide_legacy_device_tools')))
         if self._plugin_tools:
             self.tool_registry.remove_many(self._plugin_tools)
             self._plugin_tools.clear()
@@ -66,10 +70,11 @@ class ToolCatalog:
                                   identity.source == 'chat' and identity.session_kind == 'web')
             await self._load_plugin_tools(root, selected, devices, overrides,
                                           identity=identity, allow_unregistered=allow_unregistered,
-                                          allow_unselected_providers=allow_unselected_providers)
+                                          allow_unselected_providers=allow_unselected_providers,
+                                          request_data=request_data)
 
     async def _load_plugin_tools(self, root, selected, devices, overrides, *, identity, allow_unregistered,
-                                 allow_unselected_providers):
+                                 allow_unselected_providers, request_data=None):
         from jsonschema.exceptions import SchemaError
         from src.local_tools.catalog import TRUSTED_PROVIDERS, WEIXIN_CONNECTION_CENTER_TOOLS, declared_tools_for_device
         from src.local_tools.plugin_manifests import MANIFEST_DIGESTS, load_device_tools
@@ -102,6 +107,8 @@ class ToolCatalog:
                 if role is None or roles[provider_key, role] != 1:
                     continue
                 if not policy['allows'](identity, role):
+                    continue
+                if (allows_request := policy.get('allows_request')) and not allows_request(identity, role, request_data):
                     continue
                 unrestricted = self._inherit_product_tools or identity.source in policy['trusted_sources']
                 definition = signed_agent_definition(definition, self._configured_tools,
@@ -143,11 +150,15 @@ class ToolCatalog:
         return options
 
     def _visible_definitions(self):
-        from src.local_tools.catalog import project_agent_definitions
+        from src.local_tools.catalog import TRUSTED_PROVIDERS, agent_tools, project_agent_definitions
         # Discovery adds capabilities; it must not hide an existing explicit
         # profile tool (including legacy tools with a cloud-only branch).
         available = None if self._device_tools is None else self._device_tools | self._configured_tools
-        return project_agent_definitions(self.tool_registry.get_tool_definitions(), available)
+        definitions = self.tool_registry.get_tool_definitions()
+        if self._hide_legacy_device_tools:
+            names = {name for key in TRUSTED_PROVIDERS for name in agent_tools(key)}
+            definitions = [item for item in definitions if item['name'] not in names]
+        return project_agent_definitions(definitions, available)
 
     def _get_tools(self) -> List[Dict[str, Any]]:
         """

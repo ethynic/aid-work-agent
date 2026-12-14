@@ -8,9 +8,7 @@ db_update.yaml 2026-12-11 批次）。
 重复计费。上传接口改为秒回入队，后台容器按并发闸门逐个处理；同租户同
 内容 hash 的任务在队/在处理/已存在 active 文档时拒绝重复入队。
 
-DB 队列是唯一事实源：processing 卡死（进程崩溃）由 reset_stale 按
-started_at 超时回收重跑（文件级幂等：重跑会重新解析入库，产生新 doc，
-旧半成品不落库因为事务未提交——upload_document 的落库是单事务）。
+执行中按轮次续租，文档、费用和任务结果同事务提交。过期执行不再允许写回。
 """
 
 from typing import Any, Dict, List, Optional
@@ -18,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 from src.db.database import get_db_connection
+from src.db.knowledge_import import ImportLease
 
 # 任务终态
 TASK_TERMINAL_STATUSES = ("succeeded", "failed")
@@ -26,8 +25,22 @@ TASK_TERMINAL_STATUSES = ("succeeded", "failed")
 TASK_ACTIVE_STATUSES = ("pending", "processing")
 
 
-class KnowledgeIngestTaskDB:
+class DuplicateUpload(Exception):
+    def __init__(self, existing):
+        super().__init__("重复上传")
+        self.existing = existing
+
+
+class KnowledgeIngestTaskDB(ImportLease):
     """knowledge_ingest_tasks CRUD 与队列操作"""
+
+    table = "knowledge_ingest_tasks"
+    running = "processing"
+
+    @classmethod
+    def lease_seconds(cls):
+        from src.config.settings import settings
+        return settings.knowledge_ingest.stale_processing_minutes * 60
 
     @staticmethod
     def create(
@@ -44,6 +57,21 @@ class KnowledgeIngestTaskDB:
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
+            # 同租户同内容串行受理。先看活动任务再查文档，二者转换在同一入库事务内。
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",
+                           (tenant_id, content_hash))
+            cursor.execute("""SELECT id, file_filename FROM knowledge_ingest_tasks
+                WHERE tenant_id=%s AND content_hash=%s AND status=ANY(%s) LIMIT 1""",
+                (tenant_id, content_hash, list(TASK_ACTIVE_STATUSES)))
+            active = cursor.fetchone()
+            if active:
+                raise DuplicateUpload(active)
+            cursor.execute("""SELECT id AS doc_id FROM documents
+                WHERE tenant_id=%s AND upload_content_hash=%s AND status='active' LIMIT 1""",
+                (tenant_id, content_hash))
+            doc = cursor.fetchone()
+            if doc:
+                raise DuplicateUpload(doc)
             task_uuid = f"kit_{_uuid.uuid4().hex[:12]}"
             cursor.execute(
                 """
@@ -62,42 +90,8 @@ class KnowledgeIngestTaskDB:
             conn.commit()
             return row
 
-    @staticmethod
-    def find_active_duplicate(tenant_id: str, content_hash: str) -> Optional[Dict[str, Any]]:
-        """同租户同内容 hash 且仍在队/在处理的任务（入队判重）"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT id, task_uuid, file_filename, status, created_at
-                FROM knowledge_ingest_tasks
-                WHERE tenant_id = %s AND content_hash = %s AND status = ANY(%s)
-                ORDER BY id DESC LIMIT 1
-                """,
-                (tenant_id, content_hash, list(TASK_ACTIVE_STATUSES)),
-            )
-            return cursor.fetchone()
-
-    @staticmethod
-    def find_succeeded_active_doc(tenant_id: str, content_hash: str) -> Optional[Dict[str, Any]]:
-        """同租户同内容 hash 已成功且关联文档仍 active（入队判重）"""
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT t.id, t.task_uuid, t.file_filename, t.doc_id, d.status AS doc_status
-                FROM knowledge_ingest_tasks t
-                JOIN documents d ON d.id = t.doc_id
-                WHERE t.tenant_id = %s AND t.content_hash = %s
-                  AND t.status = 'succeeded' AND d.status = 'active'
-                ORDER BY t.id DESC LIMIT 1
-                """,
-                (tenant_id, content_hash),
-            )
-            return cursor.fetchone()
-
-    @staticmethod
-    def claim_next(slots: int = 1) -> List[Dict[str, Any]]:
+    @classmethod
+    def claim_next(cls, slots: int = 1) -> List[Dict[str, Any]]:
         """领取 pending 任务置 processing（FOR UPDATE SKIP LOCKED 防多副本/多轮并发抢同一行）"""
         if slots <= 0:
             return []
@@ -123,13 +117,14 @@ class KnowledgeIngestTaskDB:
                     """
                     UPDATE knowledge_ingest_tasks
                     SET status = 'processing', started_at = CURRENT_TIMESTAMP,
+                        claim_version=claim_version+1, lease_until=clock_timestamp()+make_interval(secs=>%s),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = %s
                     RETURNING id, task_uuid, tenant_id, user_id, file_path,
                               file_filename, content_hash, source_type,
-                              sub_category, status, started_at
+                              sub_category, status, started_at, claim_version
                     """,
-                    (row["id"],),
+                    (cls.lease_seconds(), row["id"]),
                 )
                 claimed.append(cursor.fetchone())
             conn.commit()
@@ -144,34 +139,21 @@ class KnowledgeIngestTaskDB:
             )
             return int(cursor.fetchone()["n"])
 
-    @staticmethod
-    def mark_succeeded(task_id: int, doc_id: int) -> None:
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE knowledge_ingest_tasks
-                SET status = 'succeeded', doc_id = %s,
-                    finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (doc_id, task_id),
-            )
-            conn.commit()
+    @classmethod
+    def mark_succeeded(cls, item, cur, doc_id):
+        row = cls._finish(item, cur, "status='succeeded',doc_id=%s,finished_at=now()", (doc_id,))
+        if not row:
+            raise RuntimeError("上传执行权已失效")
+        cur.execute("UPDATE documents SET upload_content_hash=%s WHERE id=%s AND tenant_id=%s",
+                    (row["content_hash"], doc_id, row["tenant_id"]))
+        if not cur.rowcount:
+            raise RuntimeError("上传文档与租户不匹配")
 
-    @staticmethod
-    def mark_failed(task_id: int, error: str, error_code: Optional[str] = None) -> None:
+    @classmethod
+    def mark_failed(cls, item, error: str, error_code: Optional[str] = None) -> None:
         with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE knowledge_ingest_tasks
-                SET status = 'failed', error = %s, error_code = %s,
-                    finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (error[:2000], error_code, task_id),
-            )
+            cls._finish(item, conn.cursor(), "status='failed',error=%s,error_code=%s,finished_at=now()",
+                        (error[:2000], error_code))
             conn.commit()
 
     @staticmethod
@@ -184,7 +166,7 @@ class KnowledgeIngestTaskDB:
                 UPDATE knowledge_ingest_tasks
                 SET status = 'pending', started_at = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE status = 'processing'
-                  AND started_at < CURRENT_TIMESTAMP - (%s || ' minutes')::interval
+                  AND COALESCE(lease_until, started_at + (%s || ' minutes')::interval) <= clock_timestamp()
                 """,
                 (str(int(stale_minutes)),),
             )
@@ -223,6 +205,9 @@ class KnowledgeIngestTaskDB:
                 """
                 SELECT file_path FROM knowledge_ingest_tasks
                 WHERE status = 'failed'
+                  AND NOT EXISTS (SELECT 1 FROM documents d
+                      WHERE d.tenant_id=knowledge_ingest_tasks.tenant_id
+                        AND d.file_path=knowledge_ingest_tasks.file_path)
                   AND finished_at < CURRENT_TIMESTAMP - (%s || ' days')::interval
                 """
                 ,

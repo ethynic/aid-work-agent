@@ -6,7 +6,7 @@ import type { LocaldbReadDeps } from '../platform/localdb/readSession.js'
 export function createWecomReadSessionsOperation(local: LocaldbReadDeps = {}): WecomOperation<SessionReadArgs> {
   return { name: 'wecom_read_sessions', execute: (args, ctx) => runWecomOperation('readonly', ctx,
     () => {
-      if (args && typeof args === 'object' && Object.keys(args).some(key => !['sessions', 'cursor', 'limit', 'include_recent_context'].includes(key))) return '批量读取仅接受sessions、cursor、limit、include_recent_context'
+      if (args && typeof args === 'object' && Object.keys(args).some(key => !['sessions', 'cursor', 'limit', 'include_recent_context', 'monitor_batch'].includes(key))) return '批量读取参数无效'
       return validateSessionRead(args)
     }, opCtx => readBusinessSessions(args, opCtx, local)) }
 }

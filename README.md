@@ -54,6 +54,9 @@ aid-work-agent/
 
 需要命令行聊天时，在开发容器的 Bash 中运行 `CLI_MODE=true python -m src.main`。
 验证开发分支或未提交改动时，见[指定工作区验证](docs/guides/development/local-dev-environments.md#4-指定工作区验证)。
+
+开发需要查库的技能或新增知识库导入来源时，先看[公共组件接入指南](docs/guides/development/skill-db-and-knowledge-import.md)，按场景选择已有入口、示例与回归用例。
+
 ### 访问 API
 
 - 健康检查: `GET /health`

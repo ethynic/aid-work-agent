@@ -151,6 +151,17 @@ async def _handle_read(row):
     data = _data_of(row)
     if data.get('channel') not in (None, 'local-db'):
         return
+    if 'monitor_batch' in arguments:
+        from .proxy_batch_read import result_entries
+
+        entries = result_entries(arguments, data)
+        if entries is None:
+            return
+        targets = arguments['monitor_batch']['targets']
+        data = {**data, 'sessions': [{'session': targets[index]['session'], 'messages': item['messages']}
+                                     for index, item in entries.items()
+                                     if item.get('status') == 'ok' and isinstance(item.get('messages'), list)]}
+        arguments = {**arguments, 'sessions': [target['session'] for target in targets]}
     try:
         await asyncio.to_thread(_register_read_targets, row, data, arguments)
     except Exception as error:
@@ -289,9 +300,13 @@ async def on_result_accepted(row):
             else:
                 await _handle_read(row)
         elif role == SEND_TEXT:
-            await _handle_send(row)
+            from .monitor_wake import publish_prepared_receipt
+
+            await asyncio.gather(_handle_send(row), asyncio.to_thread(publish_prepared_receipt, row))
         elif role == RECONCILE:
-            await _handle_send_status(row)
+            from .monitor_wake import publish_prepared_receipt
+
+            await asyncio.gather(_handle_send_status(row), asyncio.to_thread(publish_prepared_receipt, row))
     except Exception as error:
         logger.opt(exception=True).warning(
             f'后端日志：企微旁路日志回调失败 invocation={row.get("id")} '

@@ -15,13 +15,123 @@
  * 登记区（登录态下实跑一次）。
  */
 import { fileURLToPath } from 'node:url'
-import { runPowerShellDriver, type RunPowerShellDriverFn } from '../powershell.js'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { once } from 'node:events'
+import { Worker } from 'node:worker_threads'
+import { DEFAULT_DRIVER_TIMEOUT_MS, parseDriverOutcome, runPowerShellDriver, type RunPowerShellDriverFn } from '../powershell.js'
 
 /**
  * 驱动脚本路径：dist/src/platform/localdb → 包根 drivers/ps1（ps1 驱动不进 dist，
  * 按源码树定位，与 probe.ts DRIVER_PATH 同一约定；打包登记属组合任务，见开发计划）。
  */
 const LOGIN_DRIVER_PATH = fileURLToPath(new URL('../../../../drivers/ps1/localdb-login.ps1', import.meta.url))
+
+/** One operation, serial requests. Keep synchronous Win32 calls off the provider event loop. */
+export function createNativeLoginProbe(fallback: RunPowerShellDriverFn,
+  url = new URL('./loginNative.js', import.meta.url), timeoutMs = DEFAULT_DRIVER_TIMEOUT_MS) {
+  let worker: Worker | undefined
+  let busy = false
+  let closed = false
+  const stopped = new AbortController()
+  const stopWorker = () => {
+    stopped.abort()
+    void worker?.terminate()
+    worker = undefined
+  }
+  const runDriverFn: RunPowerShellDriverFn = async opts => {
+    if (process.platform !== 'win32' || stopped.signal.aborted) return fallback(opts)
+    const deadline = AbortSignal.timeout(timeoutMs)
+    try {
+      if (!worker) {
+        worker = new Worker(url, { workerData: 'wecom-login', execArgv: [] })
+        worker.once('error', () => stopped.abort())
+        worker.once('exit', () => stopped.abort())
+      }
+      const signal = AbortSignal.any([stopped.signal, deadline, ...(opts.signal ? [opts.signal] : [])])
+      worker.postMessage(null)
+      const [data] = await once(worker, 'message', { signal })
+      if (data && !closed && !opts.signal?.aborted) return data
+    } catch {
+      stopWorker()
+    }
+    if (closed || opts.signal?.aborted || deadline.aborted) return {}
+    return fallback(opts)
+  }
+  return {
+    probeLoginStateFn: async (signal: AbortSignal): Promise<LoginProbeResult> => {
+      if (busy || closed || signal.aborted) return { login_state: 'unknown', source: 'localdb-login-driver', window_pid: null }
+      busy = true
+      try { return await probeLoginState({ signal, runDriverFn }) } finally { busy = false }
+    },
+    close: () => { closed = true; stopWorker() },
+  }
+}
+
+/** Do not hold a worker during the long monitor wait. */
+export async function probeMonitorLoginState(signal: AbortSignal): Promise<LoginProbeResult> {
+  const probe = createNativeLoginProbe(runPowerShellDriver)
+  try { return await probe.probeLoginStateFn(signal) } finally { probe.close() }
+}
+
+/** One stable send, with serial probes. Only native bindings and the fallback process are reused. */
+export function createSendLoginProbe({ driverPath = LOGIN_DRIVER_PATH, timeoutMs = DEFAULT_DRIVER_TIMEOUT_MS } = {}) {
+  let child: ChildProcessWithoutNullStreams | undefined
+  let exited: Promise<void> | undefined
+  let pending: ((line?: string) => void) | undefined
+  let sequence = 0
+  let closed = false
+  const stop = () => {
+    if (closed) return
+    closed = true
+    pending?.()
+    child?.kill()
+  }
+  const runDriverFn: RunPowerShellDriverFn = async ({ signal }) => {
+    if (closed || signal?.aborted || pending) return {}
+    if (!child) {
+      const worker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', driverPath, '-ProbeLoop'], { windowsHide: true })
+      child = worker
+      exited = new Promise(resolve => worker.once('close', () => { child = undefined; stop(); resolve() }))
+      worker.once('error', stop)
+      worker.stdin.on('error', stop)
+      worker.stderr.resume()
+      const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity })
+      lines.on('error', stop)
+      lines.on('close', stop)
+      lines.on('line', line => {
+        if (!pending) return stop()
+        pending(line)
+        pending = undefined
+      })
+    }
+    const id = ++sequence
+    const timer = setTimeout(stop, timeoutMs)
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      const stdout = await new Promise<string | undefined>(resolve => {
+        pending = resolve
+        child!.stdin.write(`probe ${id}\n`)
+      })
+      if (!stdout || closed) return {}
+      const data = parseDriverOutcome({ stdout, stderr: '', exitCode: 0 })
+      if (data.probe_id !== id) { stop(); return {} }
+      return data
+    } catch {
+      stop()
+      return {}
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+    }
+  }
+  const native = driverPath === LOGIN_DRIVER_PATH ? createNativeLoginProbe(runDriverFn, undefined, timeoutMs) : undefined
+  return {
+    probeLoginStateFn: native?.probeLoginStateFn ?? ((signal: AbortSignal) => probeLoginState({ signal, runDriverFn })),
+    close: async () => { stop(); native?.close(); await exited },
+  }
+}
 
 /** 登录态四值：online / need_login / offline 由驱动判定，unknown 为 TS 侧失败归并 */
 export const LOCALDB_LOGIN_STATES = ['online', 'need_login', 'offline', 'unknown'] as const
@@ -33,6 +143,8 @@ export interface LoginProbeResult {
   source: 'localdb-login-driver'
   /** 复用操作主窗口选择规则得到的 PID；歧义、未登录或驱动失败为空。 */
   window_pid: number | null
+  /** FileVersion of the selected window PID's executable, when accessible. */
+  window_version?: string
   window_error?: string
 }
 
@@ -55,6 +167,7 @@ export async function probeLoginState(deps: ProbeLoginStateDeps = {}): Promise<L
   const driverPath = deps.driverPath ?? LOGIN_DRIVER_PATH
   let state: LocaldbLoginState = 'unknown'
   let windowPid: number | null = null
+  let windowVersion: string | undefined
   let windowError: string | undefined
   try {
     const raw = await runDriverFn({ script: driverPath, signal: deps.signal })
@@ -73,11 +186,13 @@ export async function probeLoginState(deps: ProbeLoginStateDeps = {}): Promise<L
       windowError = 'WINDOW_AMBIGUOUS'
       windowPid = null
     }
+    if (windowPid && typeof payload.window_version === 'string') windowVersion = payload.window_version.trim()
     if ((LOCALDB_LOGIN_STATES as readonly string[]).includes(value)) {
       state = value as LocaldbLoginState
     }
   } catch {
     // 驱动失败（CodedOperationError / CancelledError / spawn 失败等）→ unknown，不抛
   }
-  return { login_state: state, source: 'localdb-login-driver', window_pid: windowPid, ...(windowError ? { window_error: windowError } : {}) }
+  return { login_state: state, source: 'localdb-login-driver', window_pid: windowPid,
+    ...(windowVersion ? { window_version: windowVersion } : {}), ...(windowError ? { window_error: windowError } : {}) }
 }

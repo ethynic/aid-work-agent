@@ -31,30 +31,23 @@ class FakeImportedDocs:
     def get(self, tenant_id, file_id):
         return self.store.get((tenant_id, file_id))
 
-    def upsert(self, tenant_id, file_id, document_id, title, last_modify_time):
-        self.store[(tenant_id, file_id)] = {
-            "document_id": document_id, "title": title, "last_modify_time": last_modify_time,
-        }
-
 
 class FakeItemsDB:
     def __init__(self):
         self.calls = []
 
-    def mark_succeeded(self, item_id, document_id):
-        self.calls.append(("succeeded", item_id, document_id))
+    def mark_succeeded(self, item, cursor, document_id):
+        assert cursor == "upload_transaction"
+        self.committed_item = item
+        self.calls.append(("succeeded", item["id"], document_id))
 
-    def mark_failed(self, item_id, error_message, retry_delay_seconds=None):
-        self.calls.append(("failed", item_id, error_message, retry_delay_seconds))
-
-    def refresh_progress(self, batch_id):
-        self.calls.append(("refresh", batch_id))
+    def mark_failed(self, item, error_message, retry_delay_seconds=None):
+        self.calls.append(("failed", item["id"], error_message, retry_delay_seconds))
 
 
 class FakeBatchesDB:
     def __init__(self):
         self.created = []
-        self.refreshed = []
         self.keep_original = False
 
     def create(self, batch_id, tenant_id, user_id, items, error_message="", keep_original=False):
@@ -65,9 +58,6 @@ class FakeBatchesDB:
     def get(self, batch_id, tenant_id=None):
         return {"batch_id": batch_id, "keep_original": self.keep_original}
 
-    def refresh_progress(self, batch_id):
-        self.refreshed.append(batch_id)
-
 
 class FakeKnowledgeService:
     def __init__(self):
@@ -76,7 +66,6 @@ class FakeKnowledgeService:
         self.originals = []
         self.categories = set()
         self.upload_result = {"success": True, "document_id": 101}
-        self.delete_result = {"success": True}
         # doc_id -> 文档详情（get_document_detail 返回值）；缺省 None = 文档不存在
         self.docs = {}
         # 模拟子分类已被删除等非法场景
@@ -86,21 +75,19 @@ class FakeKnowledgeService:
         self.originals.append({"doc": document_id, "path": file_path, "name": filename})
 
     async def upload_document(self, file_path, file_filename, user_id=None, tenant_id=None,
-                              source_type=None, sub_category=None):
+                              source_type=None, sub_category=None, *, on_persist):
         self.uploads.append({
             "file_path": file_path, "filename": file_filename, "user_id": user_id,
             "tenant_id": tenant_id, "source_type": source_type,
             "sub_category": sub_category,
         })
+        if self.upload_result["success"]:
+            on_persist("upload_transaction", self.upload_result["document_id"])
         return dict(self.upload_result)
 
     async def delete_document(self, doc_id, tenant_id=None, global_view=False):
-        # 模拟真实租户作用域：已登记且租户不匹配的文档删除失败
-        doc = self.docs.get(doc_id)
-        if doc is not None and doc.get("tenant_id") != tenant_id:
-            return {"success": False, "error": "文档不存在"}
         self.deleted.append(doc_id)
-        return dict(self.delete_result)
+        raise AssertionError("不能在文档事务以外删除旧版")
 
     def list_categories(self, tenant_id):
         return [{"source_type": s} for s in self.categories]
@@ -276,7 +263,8 @@ class TestCreateBatch:
             {"file_id": "F2", "title": "B", "doc_type": "doc", "last_modify_time": 1},
         ])
         assert result["success"] is False
-        assert "导出兜底" in result["error"]
+        assert "2 篇无法直接读取内容" in result["error"]
+        assert "需要先导出成文件" in result["error"] and "今日还剩 1 次" in result["error"]
         assert not env["batches"].created  # 整批拒绝，不落库
 
     @pytest.mark.asyncio
@@ -368,9 +356,9 @@ class TestExecuteItem:
         assert os.path.exists(upload["file_path"])
         with open(upload["file_path"], encoding="utf-8") as f:
             assert f.read() == "# 标题\n"
-        # 无旧映射：不删旧文档，写入映射
+        # 来源映射随上传事务写入，真实替换和回滚由 test_knowledge_import_reliability 覆盖
         assert env["ks"].deleted == []
-        assert env["imported"].store[("t1", "300000000$AAA")]["document_id"] == 101
+        assert env["items"].committed_item["tdoc_file_id"] == "300000000$AAA"
 
     @pytest.mark.asyncio
     async def test_export_fallback_uploads_docx(self, env, monkeypatch):
@@ -398,14 +386,14 @@ class TestExecuteItem:
         assert env["ks"].uploads[0]["filename"] == "测试文档.xlsx"
 
     @pytest.mark.asyncio
-    async def test_overwrite_deletes_old_after_new_created(self, env, monkeypatch):
+    async def test_overwrite_delegates_to_upload_transaction(self, env, monkeypatch):
         env["imported"].store[("t1", "300000000$AAA")] = {
             "document_id": 9, "title": "旧版", "last_modify_time": 50,
         }
         monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
         await execute_item(_make_item(), CREDS)
-        assert env["ks"].deleted == [9]
-        assert env["imported"].store[("t1", "300000000$AAA")]["document_id"] == 101
+        assert env["ks"].deleted == []
+        assert env["items"].committed_item["tdoc_file_id"] == "300000000$AAA"
 
     @pytest.mark.asyncio
     async def test_reimport_keeps_moved_category(self, env, monkeypatch):
@@ -421,7 +409,7 @@ class TestExecuteItem:
         upload = env["ks"].uploads[0]
         assert upload["source_type"] == "product_manual"
         assert upload["sub_category"] is None
-        assert env["ks"].deleted == [9]
+        assert env["ks"].deleted == []
 
     @pytest.mark.asyncio
     async def test_reimport_keeps_moved_sub_category(self, env, monkeypatch):
@@ -593,10 +581,10 @@ class TestExecuteItem:
         assert env["ks"].originals == []
 
     @pytest.mark.asyncio
-    async def test_batch_progress_refreshed_in_finally(self, env, monkeypatch):
+    async def test_batch_identity_forwarded_to_commit(self, env, monkeypatch):
         monkeypatch.setattr(svc_mod, "fetch_document_with_fallback", _fake_fetch_tree)
         await execute_item(_make_item(), CREDS)
-        assert "tdocb_x" in env["batches"].refreshed
+        assert env["items"].committed_item["batch_id"] == "tdocb_x"
 
     @pytest.mark.asyncio
     async def test_empty_markdown_fails(self, env, monkeypatch):

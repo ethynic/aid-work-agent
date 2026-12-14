@@ -384,7 +384,7 @@ function Save-WeComCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$Sc
 }
 
 function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration,
-    [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground) {
+    [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, [string]$CurrentChatState) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
@@ -397,6 +397,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
         main_hwnd = $Hwnd; target_hwnd = [IntPtr]$Hwnd; main_pid = $main.Pid }
     try {
         $copyStartSeq = [WeComWin32]::GetClipboardSequenceNumber()
+        if ($CurrentChatState -and -not $CurrentChatState.EndsWith(".$copyStartSeq")) { throw 'clipboard_changed' }
         $copyTrace.baseline_seq = $copyStartSeq
         if (-not [WeComWin32]::IsWindow([IntPtr]$Hwnd)) { throw 'window_changed' }
         if ($Section -notin @('group', 'contact', 'other')) { throw 'section_missing' }
@@ -413,6 +414,16 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 ' input_x=' + $Point.input_x + ' input_y=' + $Point.input_y)
         } catch {}
         $maxAttempts = if ($RetryUnconfirmed) { 2 } else { 1 }
+        $retainSelfTitle = $SelfConversation -and $RetryUnconfirmed -and $Section -eq 'contact' -and
+            -not $RequireForeground -and -not $Calibration
+        if ($retainSelfTitle -or $CurrentChatState) {
+            $originalOwner = [WeComWin32]::GetClipboardOwner()
+            function Assert-TitleCopySourceUnchanged {
+                if ([WeComWin32]::GetClipboardSequenceNumber() -ne $copyStartSeq -or
+                        [WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
+            }
+        }
+        $resetSelfComposer = $false
         :copyAttempt for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             if (($RequireForeground -or $attempt -gt 1) -and ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
                     -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi))) { throw 'window_changed' }
@@ -422,9 +433,26 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $copyTrace.first_change_observed_ms = $null
             $copyTrace.target_hwnd = [IntPtr]$Hwnd
             # 只切换焦点，使上一次群标题留下的编辑框关闭；后续输入仍须先核对标题。
-            [void](Send-WeComClick -Hwnd $Hwnd -ScreenX ([int]($main.X + $Point.input_x)) -ScreenY ([int]($main.Y + $Point.input_y)))
+            if ($resetSelfComposer) {
+                # 本人标题首次复制无新序号，第二轮先确认输入区真正取得光标，再按原方式选标题。
+                Initialize-WeComSearchFocusWin32
+                Initialize-WeComForegroundInput
+                $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
+                $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
+                Assert-TitleCopySourceUnchanged
+                if (-not [WeComSearchFocusWin32]::GetGUIThreadInfo(0, [ref]$info) -or
+                        $info.hwndActive -ne [IntPtr]$Hwnd -or $info.hwndFocus -ne [IntPtr]$Hwnd -or
+                        -not (Enter-WeComTextComposer $main $Point)) { throw 'window_changed' }
+            } else {
+                [void](Send-WeComClick -Hwnd $Hwnd -ScreenX ([int]($main.X + $Point.input_x)) -ScreenY ([int]($main.Y + $Point.input_y)))
+            }
             Start-Sleep -Milliseconds 120
             Write-WeComTitleCopyTrace $clock 'title_ui_begin' $copyTrace
+            if ($resetSelfComposer -or $CurrentChatState) {
+                if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
+                        -not (Test-WeComTextComposerFocus $main $Point @{})) { throw 'window_changed' }
+                Assert-TitleCopySourceUnchanged
+            }
             $copyHwnd = [IntPtr]::Zero
             if ($Section -eq 'group') {
                 $copyHwnd = Get-WeComGroupTitleEditWindow -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY -RequireForeground:$RequireForeground
@@ -449,6 +477,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $phase = 'copy_chord'
             $beforeCopy = [WeComWin32]::GetClipboardSequenceNumber()
             Write-WeComTitleCopyTrace $clock 'copy_chord_begin' $copyTrace $beforeCopy -WithFocus
+            if ($resetSelfComposer -or $CurrentChatState) { Assert-TitleCopySourceUnchanged }
             if ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) { throw 'window_changed' }
             $copyPosted = if ($copyHwnd -ne [IntPtr]$Hwnd) { Send-WeComTitleEditChord -MainHwnd $Hwnd -EditHwnd $copyHwnd -Vk 0x43 }
                 elseif ($SelfConversation -or $Calibration -or $RequireForeground) { Send-WeComSelfTitleCopy -MainHwnd $Hwnd }
@@ -461,7 +490,22 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             while ([DateTime]::UtcNow -lt $deadline) {
                 if ($null -eq $copySeq) {
                     $seq = [WeComWin32]::GetClipboardSequenceNumber()
-                    if ($seq -eq $beforeCopy) { Start-Sleep -Milliseconds 75; continue }
+                    if ($seq -eq $beforeCopy) {
+                        # 本人标题两次复制都未产生新序号时，保留选区，在第二次原等待内就地补一次。
+                        if ($retainSelfTitle -and $attempt -eq 2 -and $beforeCopy -eq $copyStartSeq -and
+                                [DateTime]::UtcNow -ge $deadline.AddMilliseconds(-750)) {
+                            $retainSelfTitle = $false
+                            if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
+                                    -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi)) { throw 'window_changed' }
+                            if ([WeComWin32]::GetClipboardSequenceNumber() -ne $beforeCopy) { continue }
+                            if ([WeComWin32]::GetClipboardOwner() -ne $originalOwner) { throw 'clipboard_changed' }
+                            if (-not (Send-WeComSelfTitleCopy -MainHwnd $Hwnd)) { throw 'title_copy_failed' }
+                            Write-WeComTitleCopyTrace $clock 'copy_chord_retained' $copyTrace -WithFocus
+                            continue
+                        }
+                        Start-Sleep -Milliseconds 75
+                        continue
+                    }
                     $phase = 'copy_read'
                     $copyOwner = [WeComWin32]::GetClipboardOwner()
                     $ownerPid = [uint32]0
@@ -483,7 +527,9 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                     if ($copyOwner -ne [WeComWin32]::GetClipboardOwner()) { throw 'clipboard_changed' }
                 }
                 if ($copySeq -ne $observedSeq) {
-                    if (-not $RequireForeground -or $copyHwnd -ne [IntPtr]$Hwnd -or $attempt -ge $maxAttempts) {
+                    # 本人会话首次复制也由 Send-WeComSelfTitleCopy 核对主窗前台和焦点。
+                    if ((-not $RequireForeground -and -not $SelfConversation) -or
+                            $copyHwnd -ne [IntPtr]$Hwnd -or $attempt -ge $maxAttempts) {
                         throw 'clipboard_changed'
                     }
                     Write-WeComTitleCopyTrace $clock 'copy_read_generation_changed' $copyTrace $observedSeq
@@ -493,7 +539,12 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 Start-Sleep -Milliseconds 75
             }
             if ($null -ne $copySeq) { throw 'title_copy_unconfirmed' }
+            if ($CurrentChatState) {
+                Assert-TitleCopySourceUnchanged
+                return $null
+            }
             if ($attempt -lt $maxAttempts) {
+                $resetSelfComposer = $retainSelfTitle
                 Write-WeComTitleCopyTrace $clock 'copy_chord_unconfirmed' $copyTrace -WithFocus
             }
         }
@@ -509,7 +560,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             Save-WeComCopyFailure ([IntPtr]$Hwnd) $main $Point $copyTrace.dpi $screenX $screenY $copyTrace.scope
         }
     }
-    if ($failure) {
+    if ($failure -and -not $CurrentChatState) {
         try { Clear-WeComCachedTitlePointOnCopyFailure -Point $Point -Failure $failure }
         catch { $failure += ';title_cache_invalidate_failed' }
     }
@@ -570,6 +621,13 @@ function Initialize-WeComForegroundInput {
 using System;
 using System.Runtime.InteropServices;
 public static class WeComForegroundInput {
+    [StructLayout(LayoutKind.Sequential)] private struct LASTINPUTINFO { public uint cbSize, dwTime; }
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+    public static uint LastInputTick() {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+        if (!GetLastInputInfo(ref info)) throw new InvalidOperationException();
+        return info.dwTime;
+    }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -772,7 +830,7 @@ function Get-WeComSearchPanels($Main) {
     }
 }
 
-function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
+function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty, [ref]$FreshHint) {
     # Qt 的 UIA 不暴露搜索编辑器。搜索弹层实时锚在输入框下方，
     # 用同主窗的面板边界和当前 caret 高度判断相邻，不使用主窗固定坐标。
     for ($sample = 0; $sample -lt 5; $sample++) {
@@ -795,16 +853,24 @@ function Wait-WeComSearchPanel($Main, [string]$Phase, [switch]$Empty) {
         $panelsTrace = ($panels | ForEach-Object { "$($_.Class)@$($_.Hwnd):$($_.X),$($_.Y),$($_.W),$($_.H)" }) -join ';'
         Write-DriverLog "search_focus phase=$Phase $diagnostics caret_screen=$bounds matches=$($matches.Count) panels=[$panelsTrace]"
     } catch {}
-    if ($matches.Count -eq 1) { return $matches[0] }
+    if ($matches.Count -eq 1) {
+        # 仅首个样本中独立、相邻的搜索提示可用于两次复核。等待中变化的面板仍走原清理路径。
+        if ($FreshHint -and $sample -eq 0 -and $panels.Count -eq 1 -and $matches[0].Class -eq 'DuiMenuWnd') {
+            $FreshHint.Value = "$($matches[0].Hwnd):$($caret.Left),$($caret.Top)"
+        }
+        return $matches[0]
+    }
     return $null
 }
 
-function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration) {
+function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCalibration, [switch]$CachedTextSend) {
+    if ($CachedTextSend) { $navigation = [Diagnostics.Stopwatch]::StartNew() }
     $before = Get-WeComWindowInfo ([IntPtr]$Hwnd)
     $beforePanels = @(Get-WeComSearchPanels $before)
     $oldMenus = @($beforePanels | Where-Object Class -eq 'DuiMenuWnd' | ForEach-Object Hwnd)
     [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
-    $panel = Wait-WeComSearchPanel $before 'before_clear'
+    $hint = $null
+    $panel = Wait-WeComSearchPanel $before 'before_clear' -FreshHint ([ref]$hint)
     $foregroundSearchRecovered = $false
     if (-not $panel -and $AfterColdCalibration -and
             (Test-WeComSearchWindowUnchanged $before (Get-WeComWindowInfo ([IntPtr]$Hwnd)))) {
@@ -840,7 +906,8 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     if (-not $panel -or ($panel.Class -eq 'DuiMenuWnd' -and $oldMenus -contains $panel.Hwnd)) {
         Throw-DriverError 'UI_CHANGED' '无法证明搜索框获得焦点，未清理草稿或输入搜索词'
     }
-    $cleared = if ($foregroundSearchRecovered) {
+    $skipClear = $CachedTextSend -and -not $AfterColdCalibration -and $beforePanels.Count -eq 0 -and $hint
+    $cleared = if ($skipClear) { $true } elseif ($foregroundSearchRecovered) {
         # 原生 Ctrl+F 已建立前台搜索；清理也须投递成套按键，避免旧异步 Ctrl+A 只留下裸 A。
         $clearedWithForeground = [WeComForegroundInput]::KeyPress([IntPtr]$Hwnd, 0x41, $true, [IntPtr]$Hwnd) -and
             [WeComForegroundInput]::KeyPress([IntPtr]$Hwnd, 0x2E, $false, [IntPtr]$Hwnd)
@@ -850,7 +917,11 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     if (-not $cleared) {
         Throw-DriverError 'UI_CHANGED' '搜索框清理键未成功投递，未输入搜索词'
     }
-    $emptyPanel = Wait-WeComSearchPanel $before 'before_query' -Empty
+    $confirmedHint = $null
+    $emptyPanel = Wait-WeComSearchPanel $before 'before_query' -Empty -FreshHint ([ref]$confirmedHint)
+    if ($skipClear -and ($confirmedHint -ne $hint -or [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) {
+        Throw-DriverError 'UI_CHANGED' '搜索提示或焦点已变化，未输入搜索词'
+    }
     if (-not $emptyPanel) {
         # 有的窗口清空查询后会合上结果面板但不自动打开搜索提示。
         [void](Focus-WeComSearchBox -MainHwnd $Hwnd)
@@ -865,7 +936,14 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     })
     if ($prior.Count -ne 0) { Throw-DriverError 'UI_CHANGED' '清空搜索框后仍有结果面板，未输入搜索词' }
     Send-WeComText -Hwnd $Hwnd -Text $Name
-    Start-Sleep -Milliseconds 400
+    if ($CachedTextSend) {
+        # 在等待搜索结果时预加载输入类型。后续实际使用前仍按原路径初始化。
+        $queryStart = $navigation.ElapsedMilliseconds
+        try { Initialize-WeComForegroundInput } catch {}
+        $initMs = $navigation.ElapsedMilliseconds - $queryStart
+        if ($initMs -lt 400) { Start-Sleep -Milliseconds (400 - $initMs) }
+        $queryWaitMs = $navigation.ElapsedMilliseconds - $queryStart
+    } else { Start-Sleep -Milliseconds 400 }
     $overlayHwnd = Wait-WeComWindow -ClassName 'SearchResultWindow2' -TimeoutMs 8000
     if ($overlayHwnd -eq 0) { Throw-DriverError 'UI_CHANGED' '本次搜索结果面板未出现，未按 Enter' }
     $overlay = Get-WeComWindowInfo ([IntPtr]$overlayHwnd)
@@ -875,7 +953,26 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
         Throw-DriverError 'UI_CHANGED' '搜索结果面板或主窗口身份变化，未按 Enter'
     }
     Send-WeComEnter -Hwnd $Hwnd
-    Start-Sleep -Milliseconds 700
+    if (-not $CachedTextSend) { Start-Sleep -Milliseconds 700; return }
+
+    # 搜索面板消失仅允许提前开始核对标题，不代表目标已匹配。
+    $enterStart = $navigation.ElapsedMilliseconds
+    Start-Sleep -Milliseconds 350
+    $path = 'fallback'
+    try {
+        if (-not [WeComWin32]::IsWindowVisible([IntPtr]$overlayHwnd) -and
+                @(Get-WeComSearchPanels $before).Count -eq 0 -and
+                (Test-WeComSearchWindowUnchanged $before (Get-WeComWindowInfo ([IntPtr]$Hwnd))) -and
+                [WeComWin32]::GetForegroundWindow() -eq [IntPtr]$Hwnd) { $path = 'closed' }
+    } catch {}
+    if ($path -eq 'fallback') {
+        $remaining = 700 - ($navigation.ElapsedMilliseconds - $enterStart)
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
+    }
+    $elapsed = $navigation.ElapsedMilliseconds
+    try {
+        Write-DriverLog "search_navigation path=$path init_ms=$initMs query_wait_ms=$queryWaitMs enter_wait_ms=$($elapsed - $enterStart) elapsed_ms=$elapsed skip_clear=$skipClear"
+    } catch {}
 }
 
 function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir, [switch]$TextSend) {

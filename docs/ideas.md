@@ -30,7 +30,10 @@
 |---|------|------|------|---------|---------|
 | 20261209-1600 | 智能体职责边界规则（平台层统一注入） | ✅ 已完成开发（待部署） | 正向白名单收口替代不可穷尽的负面清单：`_build_scope_rule` 与语言规则同位注入，全智能体（master/文件版/DB 自定义）零配置生效，scope 取各智能体 description；含批量遍历知识库禁令与数据分析等固有业务流程豁免；14+123 单测绿。 | [设计](system/agent-scope-rule-design.md) | — |
 | 20261203-1520 | 密码管理去短信依赖（管理员重置） | 🔧 部分完成 | 第一层管理员重置已实现（临时密码+首登强制改密+登录态改密页），渠道重置链接/扫码免密登录为后续阶段。 | — | — |
+| 20261201-2326 | Runner 技能子进程文档归属 | 📋 待开发 | 纯文件命令需继承可信调用身份，并保持免连数据库。 | [问题与约束](plans/plan-runner-skill-child-document-identity.md#问题与约束) | [计划](plans/plan-runner-skill-child-document-identity.md) |
+| 20261130-word-docx-service | Word DOCX 样版复刻服务 | 🔧 部分完成 | 工具与现用复刻技能并存复审通过，候选技能待业务样版和渠道验收。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
+| 20261213-2120 | 企微桌面驱动复用与 Node 迁移 | 🔧 部分完成 | 已复用发送进程并补齐共享短文本能力，待分步切换 Node。 | [设计](design/wecom/wecom-cli-design.md#p53-桌面驱动复用与-node-迁移) | [计划](plans/plan-wecom-proxy-event-driven.md#p53-桌面驱动复用与-node-迁移) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
 | 20261118-1130 | 教程文档中心 | 🔧 部分完成（待页面冒烟验收） | 开发阶段已完成，Portal 登录后的页面冒烟待验。 | [设计](design/guides-center/guides-center-design.md) | — |
 | 20261110-2032 | 技能目录重复注入去重 | ✅ 已完成开发（已合并 master，模型选型待真机观察） | use_skill 工具 schema 去名单只留使用规则，名单唯一保留系统提示；独立测试回归+CR 通过。模型选型行为待真机观察。master 专属子智能体目录重复不在本轮。 | — | [计划](plans/plan-skill-catalog-injection-dedup.md) |
@@ -70,6 +73,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261209-1158 | 数据分析支持百万行数据库表 | 🔧 部分完成 | 清洗快速路径、执行框架、大表取数、缓存与关联已完成，集成验收中。 | [设计](system/design-data-analysis-large-table-design.md) | — |
 | 20261203-1224 | 企微当前会话只读探测实验 | 🔧 部分完成（已归档待启用） | 保留驱动、测试和接线补丁，正式 CLI 与安装包不含实验入口。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |

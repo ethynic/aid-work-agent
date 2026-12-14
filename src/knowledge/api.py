@@ -18,7 +18,7 @@ from loguru import logger
 from src.api import auth
 from src.api.api_errors import ApiError
 from src.knowledge.service import knowledge_service
-from src.db.knowledge_ingest import KnowledgeIngestTaskDB
+from src.db.knowledge_ingest import DuplicateUpload, KnowledgeIngestTaskDB
 from src.saas.context import get_current_tenant_id
 from src.saas.models.enums import BehaviorAction, BehaviorResourceType
 from src.config.settings import settings
@@ -67,32 +67,25 @@ def _enqueue_upload_task(
     """内容判重 + 入队；返回 (task, None) 或 (None, (status_code, error_code, error))"""
     content_hash = _compute_file_md5(file_path)
 
-    dup_task = KnowledgeIngestTaskDB.find_active_duplicate(tenant_id, content_hash)
-    if dup_task:
+    try:
+        task = KnowledgeIngestTaskDB.create(
+            tenant_id=tenant_id, user_id=user_id, file_path=str(file_path),
+            file_filename=file_filename, content_hash=content_hash,
+            source_type=source_type, sub_category=sub_category,
+        )
+    except DuplicateUpload as exc:
+        existing = exc.existing
+        if "doc_id" in existing:
+            return None, (
+                409, "document_duplicate_exists",
+                f"相同文件已存在于知识库（文档 {existing['doc_id']}），请勿重复上传；"
+                "如需更新内容请先删除原文档",
+            )
         return None, (
-            409,
-            "document_ingest_in_progress",
-            f"相同文件「{dup_task['file_filename']}」正在处理中，请勿重复上传；"
+            409, "document_ingest_in_progress",
+            f"相同文件「{existing['file_filename']}」正在处理中，请勿重复上传；"
             "完成后将自动出现在文档列表",
         )
-    dup_doc = KnowledgeIngestTaskDB.find_succeeded_active_doc(tenant_id, content_hash)
-    if dup_doc:
-        return None, (
-            409,
-            "document_duplicate_exists",
-            f"相同文件已存在于知识库（文档 {dup_doc['doc_id']}），请勿重复上传；"
-            "如需更新内容请先删除原文档",
-        )
-
-    task = KnowledgeIngestTaskDB.create(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        file_path=str(file_path),
-        file_filename=file_filename,
-        content_hash=content_hash,
-        source_type=source_type,
-        sub_category=sub_category,
-    )
     logger.info(
         f"后端日志：知识库上传任务已入队: task={task['task_uuid']}, file={file_filename}, "
         f"tenant={tenant_id}, hash={content_hash[:12]}"

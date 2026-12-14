@@ -155,6 +155,74 @@ const failResult = (error: string, rawLastLine: string | null = null): LocaldbPy
   error,
 })
 
+/** A single stable send owns this serial pipe. Other commands retain their one-shot stdin. */
+export function createSendReadProbe(deps: RunLocaldbPyDeps = {}) {
+  let child: LocaldbPyChild | undefined
+  let exited: Promise<void> | undefined
+  let pending: ((line?: string) => void) | undefined
+  let closed = false
+  let sequence = 0
+  const stop = () => {
+    if (closed) return
+    closed = true
+    pending?.()
+    child?.kill()
+  }
+  const close = async () => { stop(); await exited }
+  const runPyFn = async (args: string[], opts: RunLocaldbPyOpts = {}): Promise<LocaldbPyResult> => {
+    if (closed || opts.signal?.aborted || pending) return failResult('发送只读通道不可用')
+    if (args[0] !== 'active-account' && args[0] !== 'sessions' &&
+        !(args[0] === 'query' && args[3] === '--task' && (args[4] === 'context' || args[4] === 'send-messages'))) {
+      return runLocaldbPy(args, opts, deps)
+    }
+    const id = ++sequence
+    const timer = setTimeout(stop, opts.timeoutMs ?? DEFAULT_LOCALDB_PY_TIMEOUT_MS)
+    opts.signal?.addEventListener('abort', stop, { once: true })
+    try {
+      if (!child) {
+        const python = (deps.resolvePythonFn ?? resolveLocaldbPython)()
+        if (!python) return failResult('未找到本地库 Python 解释器')
+        const worker = (deps.spawnFn ?? defaultSpawn)(python,
+          ['-I', '-B', deps.driverPath ?? PY_DRIVER_PATH, 'send-reads'], {})
+        child = worker
+        exited = new Promise(resolve => worker.on('close', () => { child = undefined; stop(); resolve() }))
+        worker.on('error', stop)
+        worker.stdin?.once('error', stop)
+        worker.stdout?.on('error', stop)
+        worker.stdout?.on('end', stop)
+        worker.stderr?.on('error', stop)
+        worker.stderr?.on('data', () => {})
+        worker.stdout?.setEncoding('utf8')
+        let buffer = ''
+        worker.stdout?.on('data', chunk => {
+          if (!pending) return stop()
+          buffer += chunk
+          if (!buffer.includes('\n')) return
+          pending(buffer)
+          pending = undefined
+          buffer = ''
+        })
+      }
+      const line = await new Promise<string | undefined>(resolve => {
+        pending = resolve
+        child!.stdin!.write(JSON.stringify({ id, args, stdin: args[0] === 'sessions' ? opts.stdin : undefined }) + '\n')
+      })
+      if (closed || !line?.startsWith(LOCALDB_JSON_PREFIX)) throw new Error()
+      const reply = JSON.parse(line.slice(LOCALDB_JSON_PREFIX.length))
+      if (reply.id !== id || !reply.data || typeof reply.data !== 'object' || Array.isArray(reply.data)) throw new Error()
+      return { ok: true, data: reply.data, raw_last_line: null }
+    } catch {
+      // A failed/cancelled read cannot release its snapshot until the process exits.
+      await close()
+      return failResult('发送只读通道未完成')
+    } finally {
+      clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', stop)
+    }
+  }
+  return { runPyFn, close }
+}
+
 /** 从 stdout 提取最后一行 LOCALDB_JSON（剥 BOM 与行尾空白；无 → null） */
 function extractLastJsonLine(stdout: string): string | null {
   const lines = stdout.split(/\r?\n/)

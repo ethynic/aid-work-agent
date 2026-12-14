@@ -7,6 +7,8 @@ AnalysisAgent 单元测试（mock LLM）
 
 import json
 import os
+from datetime import datetime
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1017,11 +1019,13 @@ class TestPreloadInstructionAndSlimLoad:
     """预加载表开局明示禁重复 search/load；已加载表 load_table 只回精简确认。"""
 
     def test_build_user_message_preload_instruction(self, agent):
-        """已加载表清单前必须带明确指令：预加载完成、清单内 search/load 属于错误"""
+        """登记表清单前必须带明确指令：登记就绪、首次使用自动加载、清单内 search 属于错误
+        （Phase 2 §5.5 措辞：库表延迟加载后不再宣称全部「已预加载完成」）"""
         msg = agent._build_user_message("按区域统计销售额")
-        assert "以下 1 张表已由系统预加载完成并附完整字段结构" in msg
+        assert "以下 1 张表已由系统登记就绪并附完整字段结构" in msg
         assert "（表名/列名/类型/说明）" in msg
-        assert "对清单内的表调用 load_table 或 search_data_tables 属于错误" in msg
+        assert "自动加载" in msg
+        assert "对清单内的表调用 search_data_tables 属于错误" in msg
         assert "仅当确实需要清单外的表时才允许" in msg
 
     def test_build_tables_info_renders_nonempty_enum_only(self, mock_llm):
@@ -1515,3 +1519,720 @@ class TestAgentScopePlumbing:
         with patch("src.db.database.get_db_connection") as mock_conn:
             assert ag_anon._fetch_documents_metadata([9078]) == {}
         mock_conn.assert_not_called()
+
+
+# ============================================================
+# Phase 2（数据分析大表）：§5.2 事件循环隔离 / §5.5 延迟加载与整体失败 / §5.10 清理
+# ============================================================
+
+
+def _db_meta_a():
+    return {"table_id": "db_a", "table_name": "订单", "description": "订单数据",
+            "columns": [{"name": "region", "data_type": "text"}, {"name": "amount", "data_type": "number"}],
+            "source": {"type": "database", "connector_id": "c1", "db_table_name": "orders",
+                       "owner_tenant_id": "t1"}}
+
+
+def _db_meta_b():
+    return {"table_id": "db_b", "table_name": "库存", "description": "库存数据",
+            "columns": [{"name": "sku", "data_type": "text"}],
+            "source": {"type": "database", "connector_id": "c2", "db_table_name": "stock",
+                       "owner_tenant_id": "t1"}}
+
+
+def _excel_meta_sales():
+    return {"table_id": "tbl_sales", "table_name": "销售数据", "description": "销售",
+            "columns": [{"name": "region", "data_type": "text"}],
+            "source": {"type": "excel", "file_path": "sales.xlsx"}}
+
+
+def _lazy_agent(mock_llm, analyzer=None, metas=None, lazy_table_ids=None):
+    """开局登记数据库表（延迟加载）+ Excel 表（开局已加载）的 AnalysisAgent。
+
+    默认 2 张数据库表（不同连接器）+ 1 张 Excel 表；单数据源场景传
+    metas=[_db_meta_a(), _excel_meta_sales()] 与 lazy_table_ids={"db_a"}。
+    """
+    analyzer = analyzer or _loaded_analyzer()
+    if metas is None:
+        metas = [_db_meta_a(), _db_meta_b(), _excel_meta_sales()]
+    if lazy_table_ids is None:
+        lazy_table_ids = {"db_a", "db_b"}
+    return AnalysisAgent(
+        llm_gateway=mock_llm, analyzer=analyzer, analysis_id="t_lazy",
+        tables_metadata=metas, lazy_table_ids=lazy_table_ids,
+    )
+
+
+def _fake_loader(analyzer, calls):
+    """模拟物理加载：登记状态文件并记录调用次数（供断言「只加载一次」）。"""
+    from unittest.mock import AsyncMock as _AM  # noqa: F401
+
+    async def fake_load_table(meta):
+        tid = str(meta.get("table_id", meta.get("doc_id", "")))
+        calls.append(tid)
+        df = pd.DataFrame({"region": ["华东", "华北"], "amount": [1, 2]})
+        analyzer._tables[tid] = analyzer._write_state(df, f"table_{tid}")
+        analyzer._table_rows[tid] = len(df)
+        analyzer._table_meta[tid] = dict(meta)
+        return tid
+
+    return fake_load_table
+
+
+class TestLazyDatabaseTableLoading:
+    """§5.5：自动选表的数据库表开局只登记元数据，首次被数据方法/describe 引用
+    或模型显式 load_table 时才物理加载，且只加载一次。"""
+
+    def test_lazy_registration_at_startup(self, mock_llm):
+        """开局：库表进延迟集合、文件表进已加载集合；schema 清单仍包含全部登记表"""
+        agent = _lazy_agent(mock_llm)
+        assert agent._lazy_table_ids == {"db_a", "db_b"}
+        assert agent._loaded_table_ids == {"tbl_sales"}
+        msg = agent._build_user_message("按区域统计")
+        assert "订单" in msg and "库存" in msg  # 元数据不需要读源库，清单照常渲染
+        assert "自动加载" in msg
+
+    @pytest.mark.asyncio
+    async def test_data_method_triggers_lazy_load_once(self, mock_llm):
+        agent = _lazy_agent(mock_llm)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(side_effect=_fake_loader(agent.analyzer, calls))
+        r1 = await agent._execute_tool(
+            "aggregate", {"source": "db_a", "group_by": ["region"],
+                          "aggregations": [{"column": "amount", "function": "sum", "alias": "amount"}],
+                          "output_var": "agg1"}, 1)
+        assert r1["success"] is True
+        assert calls == ["db_a"]  # 恰好一次
+        r2 = await agent._execute_tool("query", {"source": "db_a", "limit": 5, "output_var": "q2"}, 2)
+        assert r2["success"] is True
+        assert calls == ["db_a"]  # 再次引用不重复加载
+        # 登记表清单不被加载行为改写
+        assert {m["table_id"] for m in agent.tables_metadata} == {"db_a", "db_b", "tbl_sales"}
+        # 血缘与已加载集合与开局预加载的表一致
+        assert agent._var_sources["agg1"] == {"db_a"}
+        assert "db_a" in agent._loaded_table_ids and "db_a" not in agent._lazy_table_ids
+
+    @pytest.mark.asyncio
+    async def test_merge_refs_trigger_lazy_load(self, mock_llm):
+        """merge 的 left_ref/right_ref 同样触发延迟加载"""
+        agent = _lazy_agent(mock_llm)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(side_effect=_fake_loader(agent.analyzer, calls))
+        result = await agent._execute_tool(
+            "merge", {"left_ref": "tbl_sales", "right_ref": "db_a",
+                      "left_on": "region", "right_on": "region", "output_var": "m1"}, 1)
+        assert result["success"] is True
+        assert calls == ["db_a"]
+
+    @pytest.mark.asyncio
+    async def test_describe_triggers_lazy_load_once(self, mock_llm):
+        agent = _lazy_agent(mock_llm)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(side_effect=_fake_loader(agent.analyzer, calls))
+        result = await agent._dispatch_tool("describe", {"source": "db_a"}, 1)
+        assert result["success"] is True
+        assert calls == ["db_a"]
+        await agent._dispatch_tool("describe", {"source": "db_a"}, 2)
+        assert calls == ["db_a"]
+
+    @pytest.mark.asyncio
+    async def test_explicit_load_table_materializes_with_slim_confirm(self, mock_llm):
+        """模型显式 load_table 延迟表：物理加载后返回与开局预加载一致的精简确认，
+        不走回查与等价产物拦截"""
+        agent = _lazy_agent(mock_llm)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(side_effect=_fake_loader(agent.analyzer, calls))
+        with patch.object(agent, "_fetch_single_table_metadata",
+                          side_effect=AssertionError("延迟表不应回查名单")):
+            result = await agent._handle_load_table("db_a")
+        assert result["success"] is True
+        assert "columns" not in result  # 精简确认：列结构已在开局清单
+        assert result["row_count"] == 2
+        assert agent.analyzer.load_table.await_count == 1
+        assert "db_a" in agent._loaded_table_ids
+        assert "db_a" not in agent._lazy_table_ids
+        assert agent._var_sources["db_a"] == {"db_a"}
+
+    @pytest.mark.asyncio
+    async def test_tables_used_lists_only_physically_loaded(self, mock_llm):
+        """analysis_meta.tables_used 只列物理加载过的表（未用到的延迟表不计入）"""
+        agent = _lazy_agent(mock_llm)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(side_effect=_fake_loader(agent.analyzer, calls))
+        await agent._execute_tool("describe", {"source": "db_a"}, 1)
+        result = agent._build_result(True, "ok")
+        tables_used = set(result["analysis_meta"]["tables_used"])
+        assert "db_a" in tables_used and "tbl_sales" in tables_used
+        assert "db_b" not in tables_used
+
+    @pytest.mark.asyncio
+    async def test_search_and_list_show_registered_tables_loaded(self, mock_llm):
+        """模型可见的 loaded 标志 = 物理加载 ∪ 延迟登记（§5.5）：延迟库表在
+        search/list 里显示已加载，避免模型被「load_table 加载」提示引向逐张
+        显式加载（绕开延迟加载，还会把本不该读的坏表读出来触发整体失败）；
+        查看清单本身不触发物理加载，未登记的表仍是 False。"""
+        agent = _lazy_agent(mock_llm)
+        agent.analyzer.load_table = AsyncMock()
+
+        # search_data_tables：命中延迟库表与一张未登记表
+        fake_retriever = MagicMock()
+        fake_retriever.retrieve = AsyncMock(return_value=[
+            {"doc_id": "db_a", "score": 0.9}, {"doc_id": "other", "score": 0.8},
+        ])
+        agent._retriever = fake_retriever
+        with patch.object(agent, "_fetch_documents_metadata", return_value={
+            "db_a": {"title": "[数据表] 订单", "summary": "订单数据",
+                     "metadata": {"table_name": "订单", "columns": [{"name": "region"}]}},
+            "other": {"title": "[数据表] 其他", "summary": "",
+                      "metadata": {"table_name": "其他", "columns": []}},
+        }):
+            search = await agent._handle_search_data_tables("订单")
+        loaded_by_id = {r["table_id"]: r["loaded"] for r in search["results"]}
+        assert loaded_by_id["db_a"] is True       # 延迟登记（未物理加载）
+        assert loaded_by_id["other"] is False     # 未登记
+        agent.analyzer.load_table.assert_not_awaited()
+
+        # list_data_tables：传给列表查询的是物理加载 ∪ 延迟登记
+        rows = [
+            {"table_id": "db_a", "table_name": "订单", "loaded": True},
+            {"table_id": "other", "table_name": "其他", "loaded": False},
+        ]
+        with patch("src.tools.data_analysis.analysis_agent.query_data_tables_list",
+                   return_value=rows) as mock_list:
+            listed = await agent._handle_list_data_tables("")
+        # 第 4 个位置参数为 loaded_table_ids：tbl_sales 已加载 + db_a/db_b 延迟登记
+        assert set(mock_list.call_args.args[3]) == {"tbl_sales", "db_a", "db_b"}
+        assert {t["table_id"]: t["loaded"] for t in listed["tables"]} == {
+            "db_a": True, "other": False}
+        agent.analyzer.load_table.assert_not_awaited()
+
+
+class TestDatabaseLoadFailureWholeAnalysis:
+    """§5.5（用户确认硬要求）：库表加载失败 → 本次分析立即整体失败，固定文案，
+    不再调用模型、不换表凑结果；失败结果只含 success/error/conclusion 与 analysis_meta。"""
+
+    def _fail_loader(self, agent, exc):
+        async def fail_load(meta):
+            raise exc
+        agent.analyzer.load_table = AsyncMock(side_effect=fail_load)
+
+    @pytest.mark.asyncio
+    async def test_lazy_connection_failure_stops_analysis(self, mock_llm):
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        # 单数据源：固定文案不带名称（多数据源文案见 test_multi_source_message_includes_connector_name）
+        agent = _lazy_agent(mock_llm, metas=[_db_meta_a(), _excel_meta_sales()],
+                            lazy_table_ids={"db_a"})
+        self._fail_loader(agent, DatabaseTableLoadError(
+            "connection refused", connection_failure=True, source_name="销售库"))
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(content="", tool_calls=[
+                _make_tool_call("query", {"source": "db_a", "limit": 5}),
+            ]),
+            _make_llm_response(content="不应到达"),
+        ]
+        result = await agent.run("分析订单")
+        assert result["success"] is False
+        assert result["error"] == "数据库无法连接，暂时无法分析"  # 单数据源不带名称
+        assert result["conclusion"] == result["error"]
+        assert "artifacts" not in result
+        assert "reusable_outputs" not in result
+        assert "data_scopes" not in result
+        assert "data_scope_note" not in result
+        assert result["analysis_meta"]["trace_id"] == "t_lazy"
+        assert mock_llm.chat_with_tools.await_count == 1  # 失败后不再调用模型
+
+    @pytest.mark.asyncio
+    async def test_non_connection_failure_message(self, mock_llm):
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        agent = _lazy_agent(mock_llm)
+        self._fail_loader(agent, DatabaseTableLoadError(
+            'relation "orders" does not exist', connection_failure=False, table_name="订单"))
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(content="", tool_calls=[
+                _make_tool_call("query", {"source": "db_a"}),
+            ]),
+        ]
+        result = await agent.run("分析订单")
+        assert result["success"] is False
+        assert result["error"] == "数据表「订单」无法读取，暂时无法分析"
+        assert "orders" not in result["error"] and "relation" not in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_multi_source_message_includes_connector_name(self, mock_llm):
+        """涉及两个数据库数据源时文案带连不上的数据源显示名称"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        agent = _lazy_agent(mock_llm)
+        self._fail_loader(agent, DatabaseTableLoadError(
+            "connection refused", connection_failure=True, source_name="销售库"))
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(content="", tool_calls=[
+                _make_tool_call("query", {"source": "db_a"}),
+            ]),
+        ]
+        result = await agent.run("分析订单与库存")
+        assert result["error"] == "数据库无法连接（数据源：销售库），暂时无法分析"
+
+    @pytest.mark.asyncio
+    async def test_explicit_load_table_failure_stops_analysis(self, mock_llm):
+        """模型显式 load_table 延迟表失败 → 同样整体失败"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        agent = _lazy_agent(mock_llm, metas=[_db_meta_a(), _excel_meta_sales()],
+                            lazy_table_ids={"db_a"})
+        self._fail_loader(agent, DatabaseTableLoadError(
+            "timeout", connection_failure=True, source_name="销售库"))
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(content="", tool_calls=[
+                _make_tool_call("load_table", {"table_id": "db_a"}),
+            ]),
+        ]
+        result = await agent.run("加载订单表")
+        assert result["success"] is False
+        assert result["error"] == "数据库无法连接，暂时无法分析"
+        assert mock_llm.chat_with_tools.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_file_source_load_failure_stays_tool_level(self, mock_llm):
+        """非数据库来源的加载失败行为不变：单工具失败隔离，分析继续"""
+        agent = _lazy_agent(mock_llm)
+
+        async def fail_load(meta):
+            raise ValueError("源数据不存在或无法读取")
+
+        agent.analyzer.load_table = AsyncMock(side_effect=fail_load)
+        new_file_meta = {"table_id": "file_x", "table_name": "附件表",
+                         "columns": [{"name": "a", "data_type": "text"}],
+                         "source": {"type": "excel", "file_path": "missing.xlsx"}}
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(content="", tool_calls=[
+                _make_tool_call("load_table", {"table_id": "file_x"}),
+            ]),
+            _make_llm_response(content="完成"),
+        ]
+        with patch.object(agent, "_fetch_single_table_metadata", return_value=new_file_meta):
+            result = await agent.run("分析")
+        assert result["success"] is True  # 分析未被文件源失败整体打断
+        assert mock_llm.chat_with_tools.await_count == 2
+
+
+class TestOffLoopDispatch:
+    """§5.2：数据方法与 describe 在线程执行，阻塞期间事件循环保持心跳。"""
+
+    @staticmethod
+    async def _run_with_heartbeat(coro):
+        import asyncio as _asyncio
+        import time as _time
+        ticks = []
+
+        async def heartbeat():
+            while True:
+                await _asyncio.sleep(0.01)
+                ticks.append(_time.time())
+
+        hb = _asyncio.create_task(heartbeat())
+        result = await coro
+        hb.cancel()
+        try:
+            await hb
+        except _asyncio.CancelledError:
+            pass
+        return result, ticks
+
+    @pytest.mark.asyncio
+    async def test_data_method_keeps_event_loop_alive(self, mock_llm):
+        import time as _time
+
+        analyzer = _loaded_analyzer()
+        agent = AnalysisAgent(mock_llm, analyzer, "t_offloop_q", tables_metadata=_sample_metadata())
+        real_query = analyzer.query
+
+        def slow_query(**kwargs):
+            _time.sleep(0.5)
+            return real_query(**kwargs)
+
+        analyzer.query = slow_query
+        result, ticks = await self._run_with_heartbeat(
+            agent._dispatch_tool("query", {"source": "tbl_sales", "limit": 5, "output_var": "q1"}, 1))
+        assert result["success"] is True
+        assert len(ticks) >= 10  # 0.5 秒阻塞期间 10ms 心跳至少跳 10 次
+
+    @pytest.mark.asyncio
+    async def test_describe_keeps_event_loop_alive(self, mock_llm):
+        import time as _time
+
+        analyzer = _loaded_analyzer()
+        agent = AnalysisAgent(mock_llm, analyzer, "t_offloop_d", tables_metadata=_sample_metadata())
+        real_describe = analyzer.describe
+
+        def slow_describe(**kwargs):
+            _time.sleep(0.5)
+            return real_describe(**kwargs)
+
+        analyzer.describe = slow_describe
+        result, ticks = await self._run_with_heartbeat(
+            agent._dispatch_tool("describe", {"source": "tbl_sales"}, 1))
+        assert result["success"] is True
+        assert len(ticks) >= 10
+
+
+class TestLoadOutputExpiry:
+    """§5.10：产物 CSV 已被过期清理时，load_output 提示「已过期，请重新分析」，
+    并保留 load_table 原始表的兜底提示。"""
+
+    @pytest.mark.asyncio
+    async def test_expired_artifact_message(self, mock_llm):
+        agent = AnalysisAgent(
+            mock_llm, _loaded_analyzer(), "t_expired",
+            tables_metadata=[], tenant_id="t1", session_id="sess1", agent_id="main",
+        )
+        entry = {
+            "var": "old_wide", "csv_file": "analysis_output_" + "0" * 32 + ".csv",
+            "description": "", "rows": 3, "columns": ["a"], "source_table_ids": ["9078"],
+        }
+        with patch.object(agent, "_session_artifacts", return_value=[entry]), \
+                patch("src.tools.data_analysis.analysis_agent.filter_available_table_ids",
+                      return_value={"9078"}):
+            result = agent._handle_load_output("old_wide")
+        assert result["success"] is False
+        assert "已过期" in result["error"]
+        assert "重新分析" in result["error"]
+        assert "load_table 原始表" in result["error"]
+
+
+# ============================================================
+# Tests: 延迟库表被直接引用时的取样说明与加载回执（评审问题 1）
+# ============================================================
+
+FIXED_EPOCH = 1765400000.0
+EXPECTED_DATA_TIME = datetime.fromtimestamp(FIXED_EPOCH).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _sampled_loader(analyzer, calls, *, truncated=True, cache=False, quality=False,
+                    row_count=None):
+    """模拟延迟库表物理加载（退回取样口径）：登记状态文件与 _table_rows/_table_meta，
+    data_scope 形状照 data_analyzer.py 落盘口径；可选快照缓存/列质量/大表行数。"""
+
+    def register(meta):
+        tid = str(meta.get("table_id", meta.get("doc_id", "")))
+        df = pd.DataFrame({"region": ["华东", "华北"] * 15,
+                           "amount": [float(i) for i in range(30)]})
+        analyzer._tables[tid] = analyzer._write_state(df, f"table_{tid}")
+        analyzer._table_rows[tid] = row_count or len(df)
+        m = dict(meta)
+        m["data_time"] = FIXED_EPOCH
+        m["data_from_cache"] = cache
+        if truncated:
+            m["data_scope"] = {"table_id": tid, "table_name": meta.get("table_name", tid),
+                               "loaded_rows": len(df), "truncated": True, "reason": "over_limit"}
+        if quality:
+            m["column_quality"] = {"amount": {"converted": 3, "dtype": "number"}}
+        analyzer._table_meta[tid] = m
+        calls.append(tid)
+        return tid
+
+    async def fake_load_table(meta):
+        return register(meta)
+
+    return fake_load_table
+
+
+def _model_tool_results(mock_llm):
+    """模型最后一轮看到的工具结果（role=tool 消息内容原样 JSON）。"""
+    messages = mock_llm.chat_with_tools.call_args_list[-1].kwargs["messages"]
+    return [json.loads(m["content"]) for m in messages if m.get("role") == "tool"]
+
+
+class TestLazyDirectUseScopeAndReceipts:
+    """评审问题 1：延迟取样表被数据方法/describe 直接引用后立即总结时，
+    取样说明（模型可见工具结果 / data_scope_note / 结论前缀）与 Phase 4 加载回执不丢。"""
+
+    def _make_agent(self, mock_llm, metas=None, lazy=None, loader_kwargs=None):
+        agent = _lazy_agent(mock_llm, metas=metas, lazy_table_ids=lazy)
+        calls = []
+        agent.analyzer.load_table = AsyncMock(
+            side_effect=_sampled_loader(agent.analyzer, calls, **(loader_kwargs or {})))
+        return agent, calls
+
+    @pytest.mark.asyncio
+    async def test_direct_aggregate_keeps_scope_note(self, mock_llm):
+        """延迟取样表 → aggregate 一次 → 立即总结：三处取样说明齐备"""
+        agent, calls = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg1"}),
+            ]),
+            _make_llm_response(content="各区域合计如上。"),
+        ]
+        result = await agent.run("各区域销售额")
+        # 最终结果：data_scope_note 与结论前缀
+        assert "data_scope_note" in result
+        assert result["conclusion"].startswith(result["data_scope_note"])
+        assert "订单" in result["data_scope_note"]
+        # 模型看到的聚合工具结果：结构化范围 + 可读说明；回执结构键不并入
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_scopes"][0]["table_id"] == "db_a"
+        assert "仅覆盖已读取" in tool_result["data_scope_note"]
+        assert "table_id" not in tool_result and "message" not in tool_result
+        assert "row_count" not in tool_result
+        # 范围登记与物理加载恰好一次
+        assert "db_a" in agent._used_data_scopes
+        assert calls == ["db_a"]
+
+    @pytest.mark.asyncio
+    async def test_direct_describe_keeps_scope_note(self, mock_llm):
+        """延迟取样表 → describe → 立即总结：同 aggregate 场景"""
+        agent, calls = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("describe", {"source": "db_a"}),
+            ]),
+            _make_llm_response(content="该表结构如上。"),
+        ]
+        result = await agent.run("看看订单表")
+        assert "data_scope_note" in result
+        assert result["conclusion"].startswith(result["data_scope_note"])
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_scopes"][0]["table_id"] == "db_a"
+        assert "仅覆盖已读取" in tool_result["data_scope_note"]
+        assert "db_a" in agent._used_data_scopes
+        assert calls == ["db_a"]
+
+    @pytest.mark.asyncio
+    async def test_merge_of_two_lazy_tables_covers_both(self, mock_llm):
+        """merge 左右都是延迟取样表 → 立即总结：说明覆盖两张表"""
+        agent, calls = self._make_agent(mock_llm)  # 默认 db_a/db_b 都延迟
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("merge", {"left_ref": "db_a", "right_ref": "db_b",
+                                          "left_on": "region", "right_on": "region",
+                                          "output_var": "m1"}),
+            ]),
+            _make_llm_response(content="关联完成。"),
+        ]
+        result = await agent.run("关联订单与库存")
+        assert "data_scope_note" in result
+        assert "订单" in result["data_scope_note"] and "库存" in result["data_scope_note"]
+        assert result["conclusion"].startswith(result["data_scope_note"])
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert {s["table_id"] for s in tool_result["data_scopes"]} == {"db_a", "db_b"}
+        # 可读说明一句话覆盖两张表
+        assert "订单" in tool_result["data_scope_note"] and "库存" in tool_result["data_scope_note"]
+        assert {"db_a", "db_b"} <= set(agent._used_data_scopes)
+        assert calls == ["db_a", "db_b"]
+
+    @pytest.mark.asyncio
+    async def test_append_of_lazy_tables_covers_sources(self, mock_llm):
+        """append 多张延迟取样表（sources 列表引用口径）→ 立即总结：说明覆盖全部来源"""
+        agent, calls = self._make_agent(mock_llm)  # 默认 db_a/db_b 都延迟
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("append", {"sources": ["db_a", "db_b"], "output_var": "ap1"}),
+            ]),
+            _make_llm_response(content="拼接完成。"),
+        ]
+        result = await agent.run("拼接订单与库存")
+        assert "data_scope_note" in result
+        assert "订单" in result["data_scope_note"] and "库存" in result["data_scope_note"]
+        assert result["conclusion"].startswith(result["data_scope_note"])
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert {s["table_id"] for s in tool_result["data_scopes"]} == {"db_a", "db_b"}
+        assert "订单" in tool_result["data_scope_note"] and "库存" in tool_result["data_scope_note"]
+        assert calls == ["db_a", "db_b"]
+
+    @pytest.mark.asyncio
+    async def test_cache_receipt_merged_into_aggregate(self, mock_llm):
+        """快照缓存的延迟表直接聚合：结果并入 data_time/data_from_cache/data_note"""
+        agent, _ = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"},
+            loader_kwargs={"cache": True})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg1"}),
+            ]),
+            _make_llm_response(content="完成。"),
+        ]
+        await agent.run("各区域销售额")
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_time"] == EXPECTED_DATA_TIME
+        assert tool_result["data_from_cache"] is True
+        assert tool_result["data_note"].startswith("数据取自缓存快照")
+
+    @pytest.mark.asyncio
+    async def test_large_full_load_receipt_merged(self, mock_llm):
+        """全量加载的大表（超 1 万行、未截断）直接聚合：结果带 data_time 与 large_table_note"""
+        agent, _ = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"},
+            loader_kwargs={"truncated": False, "row_count": 12_000})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg1"}),
+            ]),
+            _make_llm_response(content="完成。"),
+        ]
+        await agent.run("各区域销售额")
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_time"] == EXPECTED_DATA_TIME
+        assert "不要用 query 取整表明细" in tool_result["large_table_note"]
+        assert "条件统计（过滤后分组、求和、计数等）用 aggregate 的 filters 一步完成" \
+            in tool_result["large_table_note"]
+
+    @pytest.mark.asyncio
+    async def test_column_quality_receipt_merged(self, mock_llm):
+        """有列质量报告的延迟表直接聚合：column_quality_note 带出"""
+        agent, _ = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"},
+            loader_kwargs={"quality": True})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg1"}),
+            ]),
+            _make_llm_response(content="完成。"),
+        ]
+        await agent.run("各区域销售额")
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert "值级清洗报告" in tool_result["column_quality_note"]
+
+    @pytest.mark.asyncio
+    async def test_failed_tool_result_has_no_receipt_and_no_residue(self, mock_llm):
+        """P2-3（§5.13）：失败结果不带回执；只引用其他表的成功结果不带这张表的
+        回执（B 的结果只带 B 自己的）；这张表下次成功使用时补发；再成功使用不重复。"""
+        agent = _lazy_agent(mock_llm)  # 默认 db_a/db_b 延迟 + tbl_sales 已加载
+        calls = []
+        sampled = _sampled_loader(agent.analyzer, calls, cache=True)
+        large = _sampled_loader(agent.analyzer, calls, truncated=False, row_count=12_000)
+
+        async def mixed_load(meta):
+            tid = str(meta.get("table_id", meta.get("doc_id", "")))
+            return await large(meta) if tid == "db_b" else await sampled(meta)
+
+        agent.analyzer.load_table = AsyncMock(side_effect=mixed_load)
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["不存在"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg_bad"}),
+            ]),
+            _make_llm_response(tool_calls=[
+                _make_tool_call("query", {"source": "db_b", "limit": 5, "output_var": "q1"}),
+            ]),
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "db_a", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg_ok"}),
+            ]),
+            _make_llm_response(tool_calls=[
+                _make_tool_call("query", {"source": "db_a", "limit": 5, "output_var": "q2"}),
+            ]),
+        ]
+        await agent.run("各区域销售额")
+        tool_results = _model_tool_results(mock_llm)
+        # 失败结果：加载已发生（calls 里有）但回执与范围都不带
+        assert calls == ["db_a", "db_b"]
+        assert tool_results[0]["success"] is False
+        for key in ("data_time", "data_from_cache", "data_note",
+                    "large_table_note", "column_quality_note", "data_scope_note",
+                    "data_scopes"):
+            assert key not in tool_results[0]
+        # 只引用 db_b 的成功结果：带 db_b 自己的全量大表回执，不带 db_a 的缓存回执
+        assert tool_results[1]["success"] is True
+        assert "不要用 query 取整表明细" in tool_results[1]["large_table_note"]
+        assert "data_from_cache" not in tool_results[1]
+        assert "data_note" not in tool_results[1]
+        # db_a 下次成功使用时补发自己的缓存回执
+        assert tool_results[2]["success"] is True
+        assert tool_results[2]["data_time"] == EXPECTED_DATA_TIME
+        assert tool_results[2]["data_from_cache"] is True
+        assert tool_results[2]["data_note"].startswith("数据取自缓存快照")
+        # 再成功使用不重复
+        assert tool_results[3]["success"] is True
+        for key in ("data_time", "data_from_cache", "data_note",
+                    "large_table_note", "column_quality_note"):
+            assert key not in tool_results[3]
+
+    @pytest.mark.asyncio
+    async def test_receipt_merge_does_not_overwrite_existing_keys(self, mock_llm):
+        """回执只并缺失键：结果已有的同名键不被覆盖"""
+        agent = _lazy_agent(mock_llm, metas=[_db_meta_a(), _excel_meta_sales()],
+                            lazy_table_ids={"db_a"})
+
+        async def fake_dispatch(method_name, params, iteration):
+            # 模拟分发中触发延迟加载 + 工具结果自带同名键的组合（按表登记）
+            agent._undelivered_load_receipts["tbl_sales"] = {
+                "data_time": "回执时间", "data_note": "回执说明"}
+            return {"success": True, "data_time": "结果自带时间"}
+
+        with patch.object(agent, "_dispatch_tool", new=fake_dispatch):
+            result = await agent._execute_tool(
+                "query", {"source": "tbl_sales", "limit": 5, "output_var": "q1"}, 1)
+        assert result["data_time"] == "结果自带时间"
+        assert result["data_note"] == "回执说明"
+
+    @pytest.mark.asyncio
+    async def test_preloaded_sampled_table_direct_aggregate_keeps_scope_note(self, mock_llm):
+        """对照（行为不变）：开局已加载的取样表直接聚合后总结仍有说明；
+        工具结果只有结构化 data_scopes，无可读说明（非延迟流程不动）"""
+        analyzer = _loaded_analyzer()
+        analyzer._table_rows["tbl_sales"] = 6
+        analyzer._table_meta["tbl_sales"] = {
+            "table_name": "销售数据",
+            "data_scope": {"table_id": "tbl_sales", "table_name": "销售数据",
+                           "loaded_rows": 6, "truncated": True, "reason": "over_limit"},
+        }
+        agent = AnalysisAgent(mock_llm, analyzer, "t_scope_preload",
+                              tables_metadata=_sample_metadata())
+        agent.analyzer.load_table = AsyncMock(
+            side_effect=AssertionError("非延迟流程不应触发物理加载"))
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("aggregate", {"source": "tbl_sales", "group_by": ["region"],
+                                              "aggregations": [{"column": "amount", "function": "sum",
+                                                                "alias": "amount"}],
+                                              "output_var": "agg1"}),
+            ]),
+            _make_llm_response(content="完成。"),
+        ]
+        result = await agent.run("各区域销售额")
+        assert "data_scope_note" in result
+        assert result["conclusion"].startswith(result["data_scope_note"])
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_scopes"][0]["table_id"] == "tbl_sales"
+        assert "data_scope_note" not in tool_result
+        assert "data_time" not in tool_result
+
+    @pytest.mark.asyncio
+    async def test_explicit_load_table_confirm_has_scope_note(self, mock_llm):
+        """对照：显式 load_table 延迟取样表的确认带 data_scopes 与可读说明"""
+        agent, calls = self._make_agent(
+            mock_llm, metas=[_db_meta_a(), _excel_meta_sales()], lazy={"db_a"})
+        mock_llm.chat_with_tools.side_effect = [
+            _make_llm_response(tool_calls=[
+                _make_tool_call("load_table", {"table_id": "db_a"}),
+            ]),
+            _make_llm_response(content="已加载。"),
+        ]
+        result = await agent.run("分析订单表")
+        tool_result = _model_tool_results(mock_llm)[0]
+        assert tool_result["data_scopes"][0]["table_id"] == "db_a"
+        assert "仅覆盖已读取" in tool_result["data_scope_note"]
+        assert "db_a" in agent._used_data_scopes
+        assert "data_scope_note" in result
+        assert calls == ["db_a"]

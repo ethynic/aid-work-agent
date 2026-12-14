@@ -11,7 +11,7 @@ import pytest
 pytestmark = pytest.mark.integration
 
 from src.db.database import get_db_connection
-from src.db.knowledge_ingest import KnowledgeIngestTaskDB
+from src.db.knowledge_ingest import DuplicateUpload, KnowledgeIngestTaskDB
 
 
 @pytest.fixture()
@@ -42,6 +42,12 @@ def _create_doc(tenant_id: str, doc_id: int, status: str = "active"):
         conn.commit()
 
 
+def _finish(item, doc_id):
+    with get_db_connection() as conn:
+        KnowledgeIngestTaskDB.mark_succeeded(item, conn.cursor(), doc_id)
+        conn.commit()
+
+
 class TestIngestQueue:
     async def test_create_and_active_duplicate(self, tenant_id):
         task = KnowledgeIngestTaskDB.create(
@@ -50,28 +56,28 @@ class TestIngestQueue:
         assert task["status"] == "pending"
         assert task["task_uuid"].startswith("kit_")
 
-        dup = KnowledgeIngestTaskDB.find_active_duplicate(tenant_id, "hashA")
-        assert dup is not None and dup["id"] == task["id"]
-        # 其他 hash / 其他租户不命中
-        assert KnowledgeIngestTaskDB.find_active_duplicate(tenant_id, "hashB") is None
-        assert KnowledgeIngestTaskDB.find_active_duplicate("tenant_other", "hashA") is None
+        with pytest.raises(DuplicateUpload) as dup:
+            KnowledgeIngestTaskDB.create(tenant_id, "u1", "/tmp/a2", "a", "hashA")
+        assert dup.value.existing["id"] == task["id"]
+        assert KnowledgeIngestTaskDB.create(tenant_id, "u1", "/tmp/b", "b", "hashB")
+        # 其他租户在并发受理专项中用独立命名空间验证。
 
     async def test_succeeded_with_active_doc_blocks_dedup(self, tenant_id):
         _create_doc(tenant_id, 9001, status="active")
-        task = KnowledgeIngestTaskDB.create(
+        KnowledgeIngestTaskDB.create(
             tenant_id=tenant_id, user_id="u1", file_path="/tmp/b.xlsx",
             file_filename="b.xlsx", content_hash="hashB", source_type="file")
-        KnowledgeIngestTaskDB.mark_succeeded(task["id"], 9001)
-
-        dup = KnowledgeIngestTaskDB.find_succeeded_active_doc(tenant_id, "hashB")
-        assert dup is not None and dup["doc_id"] == 9001
+        _finish(KnowledgeIngestTaskDB.claim_next()[0], 9001)
+        with pytest.raises(DuplicateUpload) as dup:
+            KnowledgeIngestTaskDB.create(tenant_id, "u1", "/tmp/b2", "b", "hashB")
+        assert dup.value.existing["doc_id"] == 9001
 
         # 文档被删（不存在）后不再拦截
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM documents WHERE id = 9001")
             conn.commit()
-        assert KnowledgeIngestTaskDB.find_succeeded_active_doc(tenant_id, "hashB") is None
+        assert KnowledgeIngestTaskDB.create(tenant_id, "u1", "/tmp/b3", "b", "hashB")
 
     async def test_claim_marks_processing_and_counts(self, tenant_id):
         t1 = KnowledgeIngestTaskDB.create(
@@ -96,8 +102,8 @@ class TestIngestQueue:
         task = KnowledgeIngestTaskDB.create(
             tenant_id=tenant_id, user_id="u1", file_path="/tmp/e.xlsx",
             file_filename="e.xlsx", content_hash="hashE", source_type="file")
-        KnowledgeIngestTaskDB.claim_next(1)
-        KnowledgeIngestTaskDB.mark_failed(task["id"], "文档内容过大", "document_too_large")
+        item = KnowledgeIngestTaskDB.claim_next(1)[0]
+        KnowledgeIngestTaskDB.mark_failed(item, "文档内容过大", "document_too_large")
 
         with get_db_connection() as conn:
             cursor = conn.cursor()
@@ -122,14 +128,15 @@ class TestIngestQueue:
 
     async def test_cleanup_expired_returns_only_failed_files(self, tenant_id):
         _create_doc(tenant_id, 9002, status="active")
-        ok = KnowledgeIngestTaskDB.create(
+        KnowledgeIngestTaskDB.create(
             tenant_id=tenant_id, user_id="u1", file_path="/tmp/ok.xlsx",
             file_filename="ok.xlsx", content_hash="hashF", source_type="file")
-        bad = KnowledgeIngestTaskDB.create(
+        KnowledgeIngestTaskDB.create(
             tenant_id=tenant_id, user_id="u1", file_path="/tmp/bad.xlsx",
             file_filename="bad.xlsx", content_hash="hashG", source_type="file")
-        KnowledgeIngestTaskDB.mark_succeeded(ok["id"], 9002)
-        KnowledgeIngestTaskDB.mark_failed(bad["id"], "boom", "internal_error")
+        success, failed = KnowledgeIngestTaskDB.claim_next(2)
+        _finish(success, 9002)
+        KnowledgeIngestTaskDB.mark_failed(failed, "boom", "internal_error")
 
         # 把两条任务的 finished_at 拨到 8 天前
         with get_db_connection() as conn:

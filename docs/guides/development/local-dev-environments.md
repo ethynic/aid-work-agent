@@ -45,7 +45,7 @@ docker image inspect aid-agent-api:latest --format '{{.Id}}'
 docker build --build-arg APT_MIRROR=https://mirrors.aliyun.com -t aid-agent-api:latest .
 ```
 
-应用镜像包含工具所需的 `rg`、`pandoc`、`soffice`、`ffmpeg` 和 Chromium。工具报缺少二进制时，先确认容器使用的镜像，在容器内用 `command -v <命令>` 或 `--version` 核对。相关工具用途见[工具开发规范](tool-development-spec.md)。
+应用镜像包含工具所需的 `rg`、`soffice`、`ffmpeg` 和 Chromium。Markdown 转 Word 使用 Python 依赖 `markdown-it-py` 和 `python-docx`。工具报缺少二进制时，先确认容器使用的镜像，在容器内用 `command -v <命令>` 或 `--version` 核对。相关工具用途见[工具开发规范](tool-development-spec.md)。
 
 只运行自测时，镜像就绪即可跳到[自测命令](#3-在容器内自测)。需要启动应用时，若 `.env` 不存在或为空，复制 `.env.example` 为 `.env`。PowerShell 和 Bash 均可使用 `cp .env.example .env`。
 
@@ -156,6 +156,10 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 手动联调 Portal 登录可访问 `/portal/login`，页面验证见 [Portal 测试指南](../../../frontend/web/__tests__/saas-portal-test-guide.md#手动测试用例)。
 
+### Windows 企微 CLI
+
+首次在新工作区验证企微 CLI，先安装 `clients/shared` 工作区依赖并构建 `win32-native-input`，再安装和检查企微 CLI。共享包变更后需重新构建，命令见[企微 CLI 开发说明](../../../clients/wecom-cli/README.md#开发)。
+
 ## 4. 指定工作区验证
 
 先定位目标工作区，核对 `git rev-parse HEAD` 和 `git status --short`。在 Windows 侧创建的 worktree，其 `.git` 文件指向 Windows 路径，WSL 内的 git 无法识别（报 `not a git repository`）。这类工作区在 WSL 里只跑 Docker 和测试，git 操作回到 Windows 终端执行。需要测试另一个分支的提交时，可以在当前仓库根用 `git worktree add --detach ../aid-work-review my-feature` 创建独立 checkout。需要验证未提交改动时，直接使用包含改动的那个工作区。
@@ -188,11 +192,33 @@ SET SESSION cte_max_recursion_depth = 12000;
 INSERT INTO limit_over WITH RECURSIVE seq AS
  (SELECT 1 AS n UNION ALL SELECT n+1 FROM seq WHERE n < 10001) SELECT n FROM seq;
 INSERT INTO limit_exact SELECT n FROM limit_over WHERE n <= 10000;
+-- Phase 3 大表取数样例：单列主键有间隔、多列、NULL 集中在头 1.2 万行
+CREATE TABLE pk_big (
+  id BIGINT PRIMARY KEY, int_col INT, bigint_col BIGINT, float_col DOUBLE,
+  decimal_col DECIMAL(12,2), char_col CHAR(8), varchar_col VARCHAR(64),
+  date_col DATE, ts_col DATETIME, tstz_col TIMESTAMP NULL,
+  bool_col TINYINT(1), binary_col BLOB, json_col JSON);
+SET SESSION cte_max_recursion_depth = 30000;
+INSERT INTO pk_big WITH RECURSIVE seq AS
+ (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 25001)
+ SELECT g*3, IF(g<=12000,NULL,g), g*1000000, g/7, ROUND(g/3, 2),
+        LEFT(CONCAT('c', g), 8), CONCAT('名称-', g),
+        DATE_ADD('2024-01-01', INTERVAL g DAY),
+        TIMESTAMPADD(MINUTE, g, '2024-01-01 00:00:00'),
+        TIMESTAMPADD(MINUTE, g, '2024-01-01 00:00:00'),
+        g % 2, UNHEX(MD5(g)), JSON_OBJECT('n', g)
+ FROM seq;
+CREATE TABLE pk_varchar (id VARCHAR(32) PRIMARY KEY, val INT);
+INSERT INTO pk_varchar WITH RECURSIVE seq AS
+ (SELECT 1 AS g UNION ALL SELECT g+1 FROM seq WHERE g < 12001)
+ SELECT CONCAT('k', g), g FROM seq;
 SQL
 docker compose -f docker-compose.test-db.yml run --rm -T -e AID_TEST_RELATIONAL_MYSQL=1 \
   sql tests/integration/test_data_analysis_relational.py -p no:cacheprovider -q
 docker stop aid-relational-mysql-validation
 ```
+
+独立验证文件 `tests/integration/test_data_analysis_large_table_indep.py` 运行时自行创建并在结束时删除 `sales_big`、`comp_pk`。
 
 ### 只跑自测
 

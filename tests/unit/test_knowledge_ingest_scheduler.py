@@ -38,7 +38,13 @@ def _make_task_item(task_id=1, task_uuid="kit_abc", tenant_id="t1", user_id="42"
         "source_type": "file",
         "sub_category": None,
         "status": "processing",
+        "claim_version": 2,
     }
+
+
+async def _commit_upload(**kwargs):
+    kwargs["on_persist"]("cursor", 36)
+    return {"success": True, "document_id": 36, "total_chunks": 10}
 
 
 class TestProcessTask:
@@ -51,10 +57,10 @@ class TestProcessTask:
         item = _make_task_item()
 
         with patch("src.knowledge.service.knowledge_service.upload_document",
-                   new=AsyncMock(return_value={"success": True, "document_id": 36, "total_chunks": 10})):
+                   new=_commit_upload):
             await scheduler._process_task(item)
 
-        db.mark_succeeded.assert_called_once_with(1, 36)
+        db.mark_succeeded.assert_called_once_with(item, "cursor", 36)
         db.mark_failed.assert_not_called()
 
     @pytest.mark.asyncio
@@ -68,7 +74,7 @@ class TestProcessTask:
                                                "error": "文档内容过大"})):
             await scheduler._process_task(item)
 
-        db.mark_failed.assert_called_once_with(1, "文档内容过大", "document_too_large")
+        db.mark_failed.assert_called_once_with(item, "文档内容过大", "document_too_large")
         db.mark_succeeded.assert_not_called()
 
     @pytest.mark.asyncio
@@ -83,7 +89,7 @@ class TestProcessTask:
 
         db.mark_failed.assert_called_once()
         args = db.mark_failed.call_args.args
-        assert args[0] == 1
+        assert args[0] == item
         assert "boom" in args[1]
         assert args[2] == "internal_error"
 
@@ -127,7 +133,7 @@ class TestScanRoundGate:
 
         with patch("src.config.settings.settings") as mock_settings, \
              patch("src.knowledge.service.knowledge_service.upload_document",
-                   new=AsyncMock(return_value={"success": True, "document_id": 9, "total_chunks": 1})):
+                   new=_commit_upload):
             mock_settings.knowledge_ingest.concurrency = 2
             mock_settings.knowledge_ingest.stale_processing_minutes = 90
             mock_settings.knowledge_ingest.task_retention_days = 7
@@ -138,7 +144,7 @@ class TestScanRoundGate:
                 await asyncio.gather(*list(scheduler._inflight), return_exceptions=True)
 
         db.claim_next.assert_called_once_with(2)
-        db.mark_succeeded.assert_called_once_with(7, 9)
+        db.mark_succeeded.assert_called_once_with(db.claim_next.return_value[0], "cursor", 36)
 
 
 class TestEnqueueDedup:
@@ -152,8 +158,8 @@ class TestEnqueueDedup:
         f.write_bytes(b"data")
         dup = {"id": 5, "task_uuid": "kit_dup", "file_filename": "大表.xlsx", "status": "processing"}
 
-        with patch.object(kb_api.KnowledgeIngestTaskDB, "find_active_duplicate", return_value=dup), \
-             patch.object(kb_api.KnowledgeIngestTaskDB, "create") as mock_create:
+        with patch.object(kb_api.KnowledgeIngestTaskDB, "create",
+                          side_effect=kb_api.DuplicateUpload(dup)) as mock_create:
             task, err = kb_api._enqueue_upload_task(
                 tenant_id="t1", user_id="u1", file_path=f, file_filename="大表.xlsx",
                 source_type="file", sub_category=None)
@@ -161,7 +167,7 @@ class TestEnqueueDedup:
         assert task is None
         assert err[0] == 409
         assert err[1] == "document_ingest_in_progress"
-        mock_create.assert_not_called()
+        mock_create.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_rejects_existing_active_doc(self, tmp_path):
@@ -172,9 +178,8 @@ class TestEnqueueDedup:
         dup_doc = {"id": 3, "task_uuid": "kit_done", "file_filename": "大表.xlsx",
                    "doc_id": 36, "doc_status": "active"}
 
-        with patch.object(kb_api.KnowledgeIngestTaskDB, "find_active_duplicate", return_value=None), \
-             patch.object(kb_api.KnowledgeIngestTaskDB, "find_succeeded_active_doc", return_value=dup_doc), \
-             patch.object(kb_api.KnowledgeIngestTaskDB, "create") as mock_create:
+        with patch.object(kb_api.KnowledgeIngestTaskDB, "create",
+                          side_effect=kb_api.DuplicateUpload(dup_doc)) as mock_create:
             task, err = kb_api._enqueue_upload_task(
                 tenant_id="t1", user_id="u1", file_path=f, file_filename="大表.xlsx",
                 source_type="file", sub_category=None)
@@ -182,7 +187,7 @@ class TestEnqueueDedup:
         assert task is None
         assert err[0] == 409
         assert err[1] == "document_duplicate_exists"
-        mock_create.assert_not_called()
+        mock_create.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_enqueue_ok_content_hash_is_md5(self, tmp_path):
@@ -193,9 +198,7 @@ class TestEnqueueDedup:
         f.write_bytes(b"unique-content")
         created = {"task_uuid": "kit_new", "file_filename": "大表.xlsx"}
 
-        with patch.object(kb_api.KnowledgeIngestTaskDB, "find_active_duplicate", return_value=None), \
-             patch.object(kb_api.KnowledgeIngestTaskDB, "find_succeeded_active_doc", return_value=None), \
-             patch.object(kb_api.KnowledgeIngestTaskDB, "create", return_value=created) as mock_create:
+        with patch.object(kb_api.KnowledgeIngestTaskDB, "create", return_value=created) as mock_create:
             task, err = kb_api._enqueue_upload_task(
                 tenant_id="t1", user_id="u1", file_path=f, file_filename="大表.xlsx",
                 source_type="file", sub_category=None)

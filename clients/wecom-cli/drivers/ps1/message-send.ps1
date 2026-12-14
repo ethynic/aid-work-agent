@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
     [switch]$SelfConversation,
+    [string]$CurrentChatState,
     [string]$MentionPython,
     [string]$MentionMembersBase64,
     # 仅供隔离环境中的模拟会话使用。常规 CLI 调用不传此开关。
@@ -78,18 +79,21 @@ function Send-WeComComposerText($Main, $Point, $Editor, [string]$Text, $Clock, $
         Write-WeComTextSendTrace $Clock 'composer_retry_select_not_posted' $Trace -WithFocus
         Throw-DriverError 'UI_CHANGED' '无法选中企业微信输入区原正文，未再次粘贴或按 Enter'
     }
-    if ($Replace -and $Text -notmatch '[\p{Cc}\u2028\u2029]') {
-        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_begin' $Trace -WithFocus
-        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
-            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_focus_lost' $Trace -WithFocus
-            Throw-DriverError 'UI_CHANGED' '无法确认恢复时企业微信原输入区仍有焦点，未按 Enter'
+    $singleLine = $Text -notmatch '[\p{Cc}\u2028\u2029]'
+    $unicodeFirst = $singleLine -and $Text.Length -le 128 -and $Text -notmatch '\p{Cf}'
+    if ($singleLine -and ($unicodeFirst -ne $Replace.IsPresent)) {
+        $phase = if ($Replace) { 'composer_retry_unicode' } else { 'composer_unicode' }
+        Write-WeComTextSendTrace $Clock ($phase + '_begin') $Trace -WithFocus
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection:$Replace)) {
+            Write-WeComTextSendTrace $Clock ($phase + '_focus_lost') $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '无法确认企业微信原输入区仍有焦点，未按 Enter'
         }
         if (-not [WeComForegroundInput]::TypePlainUnicode([IntPtr]$Main.Hwnd, [IntPtr]$Editor.focus, $Text)) {
-            Write-WeComTextSendTrace $Clock 'composer_retry_unicode_not_posted' $Trace -WithFocus
-            Throw-DriverError 'UI_CHANGED' '恢复正文的 Unicode 按键未完整投递，未按 Enter'
+            Write-WeComTextSendTrace $Clock ($phase + '_not_posted') $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '正文的 Unicode 按键未完整投递，未按 Enter'
         }
         Start-Sleep -Milliseconds 500
-        Write-WeComTextSendTrace $Clock 'composer_retry_unicode_posted' $Trace -WithFocus
+        Write-WeComTextSendTrace $Clock ($phase + '_posted') $Trace -WithFocus
         return
     }
     # 不立即恢复剪贴板，以免企微异步 paste handler 读到旧内容。
@@ -205,26 +209,61 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
     }
 }
 
+function Get-WeComCurrentChatState($Main) {
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Main.Hwnd) { return }
+    return ($Main.Pid, $Main.Hwnd, $Main.X, $Main.Y, $Main.W, $Main.H,
+        [WeComWin32]::GetDpiForWindow([IntPtr]$Main.Hwnd), [WeComForegroundInput]::LastInputTick(),
+        [WeComWin32]::GetClipboardSequenceNumber() -join '.')
+}
+
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $navigation = 'search'
+    if ($CurrentChatState) { $originalFront = [WeComWin32]::GetForegroundWindow() }
     $mainHwnd = Resolve-WeComMainWindow
-    Set-WeComTextSendForeground -Hwnd $mainHwnd
-    $point = Get-WeComCachedPoints -Hwnd $mainHwnd
-    $afterColdCalibration = $null -eq $point
-    if ($afterColdCalibration) {
-        $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
+    if ($CurrentChatState -and $CurrentChatState -ne '0' -and $originalFront -eq [IntPtr]$mainHwnd) {
+        $ready = $false
+        try {
+            $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+            $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
+            if ($currentPoint -and @(Get-WeComSearchPanels $main).Count -eq 0) {
+                Initialize-WeComForegroundInput
+                $ready = (Test-WeComTextComposerFocus $main $currentPoint @{}) -and
+                    (Get-WeComCurrentChatState $main) -ceq $CurrentChatState
+            }
+        } catch {}
+        if ($ready) {
+            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
+            if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd -or
+                    -not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
+                Throw-DriverError 'UI_CHANGED' '当前会话标题核对期间窗口变化，未输入或发送消息'
+            }
+            $navigation = if ([string]::Equals($title, $TargetName, [StringComparison]::Ordinal)) { 'reused' } else { 'mismatch' }
+        }
     }
-    $mainHwnd = Resolve-WeComMainWindow
-    # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
-    $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
-    Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration
-    $mainHwnd = Resolve-WeComMainWindow
-    $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
-    $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
-    if ($null -eq $currentPoint) {
-        Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
+    if ($navigation -ne 'reused') {
+        Set-WeComTextSendForeground -Hwnd $mainHwnd
+        $point = Get-WeComCachedPoints -Hwnd $mainHwnd
+        $afterColdCalibration = $null -eq $point
+        if ($afterColdCalibration) {
+            $point = Invoke-WeComCalibration -SelfName $SelfName -ArtifactDir $ArtifactDir -TextSend
+        }
+        $mainHwnd = Resolve-WeComMainWindow
+        # 搜索默认结果直接 Enter；本地库已在任何 UI 写入前唯一解析目标。
+        $query = if ($Section -eq 'contact') { $TargetName -replace ' ?@微信$', '' } else { $TargetName }
+        Open-WeComNamedChat -Hwnd $mainHwnd -Name $query -AfterColdCalibration:$afterColdCalibration -CachedTextSend:(-not $afterColdCalibration)
+        $mainHwnd = Resolve-WeComMainWindow
+        $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+        $currentPoint = Get-WeComCachedPoints -Hwnd $mainHwnd
+        if ($null -eq $currentPoint) {
+            Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
+        }
+        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
     }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+    if ($CurrentChatState) {
+        try { Write-DriverLog "current_chat path=$navigation elapsed_ms=$($sw.ElapsedMilliseconds)" } catch {}
+    }
     if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -317,7 +356,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
                 Throw-DriverError 'UI_CHANGED' '重试时无法点击原输入区，未按 Enter'
             }
             Start-Sleep -Milliseconds 300
-            # 首次粘贴或复制可能未落地，只替换一次原输入区正文。
+            # 首次输入或复制可能未落地，复核后只替换一次原输入区正文。
             Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace -Replace
             if (-not (Confirm-WeComComposerText @composerProof -Attempt 2)) {
                 Throw-DriverError 'UI_CHANGED' '无法确认企业微信输入框已收到完整正文（composer_copy_unconfirmed），未按 Enter'
@@ -342,10 +381,15 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' 'Enter 未成功投递，未发送消息'
     }
     Write-WeComTextSendTrace $sw $(if ($entered.up) { 'enter_posted' } else { 'enter_up_not_posted' })
+    $nextState = $null
+    if ($CurrentChatState) {
+        try { $nextState = Get-WeComCurrentChatState $main } catch {}
+    }
     $sw.Stop()
     return @{
         navigate_required = $false
-        navigated = $true
+        navigated = $navigation -ne 'reused'
+        current_chat_state = $nextState
         title = $title
         sent = $true
         verified = $false

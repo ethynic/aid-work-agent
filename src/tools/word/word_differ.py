@@ -1,7 +1,7 @@
 """
 Word 文档对比
 
-基于 difflib 实现段落级文本对比。
+对比正文段落及顶层表格单元格文本。
 """
 
 import difflib
@@ -86,8 +86,8 @@ def diff(file_path_old: str, file_path_new: str,
                 })
 
     # 表格对比
-    old_tables = _extract_tables_text(doc_old)
-    new_tables = _extract_tables_text(doc_new)
+    old_tables = doc_old.tables
+    new_tables = doc_new.tables
     for t_idx in range(max(len(old_tables), len(new_tables))):
         if t_idx >= len(old_tables):
             changes.append({
@@ -95,19 +95,18 @@ def diff(file_path_old: str, file_path_new: str,
                 "location": "table",
                 "index": t_idx,
                 "old_text": "",
-                "new_text": f"新增表格 ({len(doc_new.tables[t_idx].rows)}行)",
+                "new_text": f"新增表格 ({len(new_tables[t_idx].rows)}行)",
             })
         elif t_idx >= len(new_tables):
             changes.append({
                 "type": "deleted",
                 "location": "table",
                 "index": t_idx,
-                "old_text": f"删除表格 ({len(doc_old.tables[t_idx].rows)}行)",
+                "old_text": f"删除表格 ({len(old_tables[t_idx].rows)}行)",
                 "new_text": "",
             })
         else:
-            table_changes = _diff_tables(doc_old.tables[t_idx], doc_new.tables[t_idx], t_idx)
-            changes.extend(table_changes)
+            changes.extend(_diff_tables(old_tables[t_idx], new_tables[t_idx], t_idx))
 
     # 生成报告
     summary = _generate_summary(changes)
@@ -120,11 +119,6 @@ def diff(file_path_old: str, file_path_new: str,
         "change_count": len(changes),
         "summary": summary,
     }
-
-
-def _extract_tables_text(doc: Document) -> List[str]:
-    return [" | ".join(cell.text.strip() for cell in row.cells)
-            for table in doc.tables for row in table.rows]
 
 
 def _diff_tables(table_old, table_new, table_idx: int) -> List[Dict]:
@@ -174,7 +168,7 @@ def _generate_summary(changes: List[Dict]) -> str:
         parts.append(f"{deleted}处删除")
 
     if not parts:
-        return "两个文档完全相同，无差异"
+        return "正文段落和顶层表格单元格文本未发现差异"
     return f"共发现{len(changes)}处差异：" + "，".join(parts)
 
 
@@ -200,7 +194,7 @@ def _format_text(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"━━━ 修改（{len(modified)}处）━━━")
         for c in modified:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段：")
+                lines.append(f"\n第{c['index'] + 1}段：")
                 lines.append(f"  -「{c['old_text'][:100]}」")
                 lines.append(f"  +「{c['new_text'][:100]}」")
             elif c["location"] == "table_cell":
@@ -212,15 +206,19 @@ def _format_text(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n━━━ 新增（{len(added)}处）━━━")
         for c in added:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段（新增）：")
+                lines.append(f"\n第{c['index'] + 1}段（新增）：")
                 lines.append(f"  +「{c['new_text'][:100]}」")
+            elif c["location"] == "table":
+                lines.append(f"\n表{c['index'] + 1} {c['new_text']}")
 
     if deleted:
         lines.append(f"\n━━━ 删除（{len(deleted)}处）━━━")
         for c in deleted:
             if c["location"] == "paragraph":
-                lines.append(f"\n第{c['index']}段（删除）：")
+                lines.append(f"\n第{c['index'] + 1}段（删除）：")
                 lines.append(f"  -「{c['old_text'][:100]}」")
+            elif c["location"] == "table":
+                lines.append(f"\n表{c['index'] + 1} {c['old_text']}")
 
     return '\n'.join(lines)
 
@@ -241,7 +239,7 @@ def _format_markdown(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"## 修改（{len(modified)}处）")
         for c in modified:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ❌ {c['old_text'][:100]}")
                 lines.append(f"- ✅ {c['new_text'][:100]}")
             elif c["location"] == "table_cell":
@@ -253,14 +251,18 @@ def _format_markdown(changes: List[Dict], old_name: str, new_name: str) -> str:
         lines.append(f"\n## 新增（{len(added)}处）")
         for c in added:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ✅ {c['new_text'][:100]}")
+            elif c["location"] == "table":
+                lines.append(f"\n- ✅ 表{c['index'] + 1} {c['new_text']}")
 
     if deleted:
         lines.append(f"\n## 删除（{len(deleted)}处）")
         for c in deleted:
             if c["location"] == "paragraph":
-                lines.append(f"\n**第{c['index']}段**：")
+                lines.append(f"\n**第{c['index'] + 1}段**：")
                 lines.append(f"- ❌ {c['old_text'][:100]}")
+            elif c["location"] == "table":
+                lines.append(f"\n- ❌ 表{c['index'] + 1} {c['old_text']}")
 
     return '\n'.join(lines)

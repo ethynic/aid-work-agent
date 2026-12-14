@@ -5,7 +5,6 @@ Word 文档处理工具单元测试
 """
 
 import pytest
-import re
 from unittest.mock import AsyncMock, MagicMock, patch
 from pathlib import Path
 
@@ -406,6 +405,92 @@ class TestWordModifier:
         assert result["operations_applied"] == 1
         assert "Python" in doc.paragraphs[0].text
 
+    @pytest.mark.parametrize(("target_fields", "diagnostic"), [
+        ({}, "非空文本"),
+        ({"target": ""}, "非空文本"),
+        ({"target": "Absent"}, "未找到"),
+    ])
+    @pytest.mark.asyncio
+    async def test_modify_replace_text_requires_a_match_and_retry_uses_original(
+        self, tmp_path, monkeypatch, target_fields, diagnostic,
+    ):
+        from docx import Document
+
+        from src.core.storage import get_conversation_dir
+        from src.tools.word.word_process_tool import WordProcessTool
+
+        monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+        conversation = get_conversation_dir(None)
+        source = conversation / "draft.docx"
+        doc = Document()
+        doc.add_paragraph("Draft text")
+        doc.save(source)
+        original = source.read_bytes()
+
+        tool = WordProcessTool()
+        tool._resolve_task = AsyncMock(side_effect=[
+            {"task": "modify", "params": {"operations": [
+                {"type": "replace_text", "replacement": "Rejected", **target_fields},
+            ]}},
+            {"task": "modify", "params": {"operations": [
+                {"type": "replace_text", "target": "Draft", "replacement": "Published"},
+            ]}},
+        ])
+        failed = await tool.execute(file_paths=[str(source)], context="修改正文")
+        assert failed["success"] is False
+        assert failed["failed_at"] == "modify"
+        assert failed["operations_applied"] == 0
+        assert not {"file_path", "file_id", "download_url"} & failed.keys()
+        assert diagnostic in failed["results"][0]["error"]
+        assert failed["results"][0]["replacements"] == 0
+        assert list(conversation.iterdir()) == [source]
+
+        retry = await tool.execute(file_paths=[str(source)], context="更正替换目标")
+        assert retry["success"] and retry["operations_applied"] == 1
+        assert Document(retry["file_path"]).paragraphs[0].text == "Published text"
+        assert source.read_bytes() == original
+
+    @pytest.mark.asyncio
+    async def test_modify_replace_text_preserves_inline_logo(self, tmp_path):
+        """真实修改入口交付的 DOCX 保留和替换文本共用 run 的 Logo。"""
+        from io import BytesIO
+        from unittest.mock import AsyncMock
+
+        from docx import Document
+        from PIL import Image
+
+        from src.tools.word.word_process_tool import WordProcessTool
+
+        logo = BytesIO()
+        Image.new("RGB", (1, 1), "white").save(logo, format="PNG")
+        logo.seek(0)
+        doc = Document()
+        para = doc.add_paragraph()
+        run = para.add_run("Dr")
+        run.bold = True
+        run.add_picture(logo)
+        para.add_run("aft Draft")
+        path = tmp_path / "logo.docx"
+        doc.save(path)
+
+        tool = WordProcessTool()
+        tool._resolve_task = AsyncMock(return_value={
+            "task": "modify",
+            "params": {"operations": [
+                {"type": "replace_text", "target": "Draft", "replacement": "A\tB\r\nC"},
+            ]},
+        })
+        result = await tool.execute(file_paths=[str(path)], context="替换文档中的 Draft")
+
+        assert result["success"] is True
+        assert result["operations_applied"] == 1
+        modified = Document(result["file_path"])
+        first_run, second_run = modified.paragraphs[0].runs
+        assert (first_run.text, first_run.bold, second_run.text) == ("A\tB\n\nC", True, " A\tB\n\nC")
+        drawing, = modified.inline_shapes
+        relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+        assert modified.part.related_parts[relationship].blob == logo.getvalue()
+
     def test_insert_paragraph(self):
         from src.tools.word.word_modifier import batch_modify
         from docx import Document
@@ -416,6 +501,43 @@ class TestWordModifier:
             {"type": "insert_paragraph", "after_index": 0, "text": "Inserted"}
         ])
         assert result["success"] is True
+
+    @pytest.mark.parametrize("first_link", [False, True])
+    def test_replace_paragraph_removes_old_link_text_and_preserves_inline_objects(
+        self, tmp_path, first_link,
+    ):
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from PIL import Image
+
+        from src.services.word.markdown import render_markdown
+        from src.tools.word.word_modifier import batch_modify
+
+        logo = tmp_path / "logo.png"
+        Image.new("RGB", (1, 1), "white").save(logo)
+        lead = "" if first_link else "*旧材料*参见"
+        doc = render_markdown(
+            f"{lead}[*甲公司*](https://example.org) ![标志](logo.png)正文\n\n其他段落",
+            image_paths={"logo.png": logo},
+        )
+        paragraph = doc.paragraphs[0]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        result = batch_modify(doc, [{"type": "replace_paragraph", "index": 0, "text": "新版条款"}])
+        assert result["success"] and result["operations_applied"] == 1
+        output = tmp_path / "modified.docx"
+        doc.save(output)
+        reopened = Document(output)
+        changed, unchanged = reopened.paragraphs
+        assert changed.text == "新版条款"
+        assert not changed.hyperlinks
+        assert changed.alignment == WD_ALIGN_PARAGRAPH.CENTER
+        new_run, = [run for run in changed.runs if run.text]
+        assert new_run.italic is True
+        drawing, = reopened.inline_shapes
+        relationship = drawing._inline.graphic.graphicData.pic.blipFill.blip.embed
+        assert reopened.part.related_parts[relationship].blob == logo.read_bytes()
+        assert unchanged.text == "其他段落"
 
     def test_delete_paragraph(self):
         from src.tools.word.word_modifier import batch_modify
@@ -483,6 +605,30 @@ class TestWordFormatter:
         doc = Document()
         result = execute_format_op(doc, {"type": "set_page_size", "size": "Invalid"})
         assert result["success"] is False
+
+    @pytest.mark.parametrize(("size", "landscape", "dimensions"), [
+        ("A4", True, (29.7, 21.0)),
+        ("A4", False, (21.0, 29.7)),
+        ("Letter", False, (21.59, 27.94)),
+        ("LETTER", True, (27.94, 21.59)),
+    ])
+    def test_set_page_size_persists_dimensions_and_orientation(self, tmp_path, size, landscape, dimensions):
+        from docx import Document
+        from docx.enum.section import WD_ORIENT
+
+        from src.tools.word.word_formatter import batch_format
+
+        doc = Document()
+        doc.sections[0].orientation = WD_ORIENT.PORTRAIT if landscape else WD_ORIENT.LANDSCAPE
+        result = batch_format(doc, [{
+            "type": "set_page_size", "size": size, "orientation": "landscape" if landscape else "portrait",
+        }])
+        assert result["success"], result
+        path = tmp_path / "page.docx"
+        doc.save(path)
+        section = Document(path).sections[0]
+        assert section.orientation == (WD_ORIENT.LANDSCAPE if landscape else WD_ORIENT.PORTRAIT)
+        assert (section.page_width.cm, section.page_height.cm) == pytest.approx(dimensions, abs=0.002)
 
     def test_unknown_format_op(self):
         from src.tools.word.word_formatter import execute_format_op
@@ -637,7 +783,7 @@ class TestMdToWord:
         assert Path(result["file_path"]).exists()
 
     def test_convert_with_ignored_template_name(self):
-        """传入旧模板名称时静默忽略，使用 Pandoc 默认样式"""
+        """旧命名模板继续使用内置参考样式。"""
         from src.tools.word.md_to_word import convert, save_as
 
         doc = convert("# Test", template="nonexistent")
@@ -645,88 +791,23 @@ class TestMdToWord:
         assert Path(result["file_path"]).exists()
         assert result["file_size"] > 0
 
+    def test_convert_file_preserves_content_and_metadata(self, tmp_path):
+        from docx import Document
 
-# =============================================================================
-# _find_pandoc 测试
-# =============================================================================
+        from src.tools.word.md_to_word import convert_file, save_as
 
-class TestFindPandoc:
-    """Pandoc 可执行文件定位测试"""
+        source = tmp_path / "input.md"
+        source.write_text("# 摘要\n\n```text\n代码示例", encoding="utf-8")
+        doc = convert_file(str(source), title="测试报告", author="项目组")
+        result = save_as(doc, file_name="report.docx", output_dir=str(tmp_path))
 
-    def test_find_pandoc_in_path(self):
-        """PATH 中存在 pandoc 时返回该路径"""
-        from src.tools.word.md_to_word import _find_pandoc
-
-        with patch("shutil.which", return_value="/usr/bin/pandoc"):
-            assert _find_pandoc() == "/usr/bin/pandoc"
-
-    def test_find_pandoc_not_installed_raises_with_guide(self):
-        """Pandoc 未安装时抛 FileNotFoundError，并附带安装指引（Fail loud）。
-
-        WHY：避免 subprocess 抛出难以理解的 [WinError 2]，
-        让 Agent/用户直接看到缺失依赖与解决路径，而不是陷入无意义重试。
-        """
-        from src.tools.word.md_to_word import _find_pandoc
-
-        with patch("shutil.which", return_value=None), \
-             patch("pathlib.Path.exists", return_value=False):
-            with pytest.raises(FileNotFoundError) as exc_info:
-                _find_pandoc()
-
-        msg = str(exc_info.value)
-        assert "Pandoc" in msg
-        assert "pandoc-install-guide" in msg
-
-
-class TestNormalizeMarkdown:
-    """Markdown 规范化测试"""
-
-    def test_normalize_literal_newlines(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "Line1\\nLine2\\nLine3"
-        result = normalize_markdown(text)
-        assert result == "Line1\nLine2\nLine3"
-
-    def test_normalize_literal_newlines_preserve_code_block(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "text\\n```python\\nprint('a\\nb')\\n```\\nmore"
-        result = normalize_markdown(text)
-        # 代码块内的 \\n 不替换
-        assert "print('a\\nb')" in result
-
-    def test_normalize_unclosed_code_block(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "```\ncode without closing"
-        result = normalize_markdown(text)
-        assert result.endswith("```")
-
-    def test_normalize_missing_table_separator(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "| A | B |\n| 1 | 2 |"
-        result = normalize_markdown(text)
-        lines = result.split('\n')
-        # 第二行应该是分隔行
-        assert re.match(r'^\|[\s\-:|]+$', lines[1])
-
-    def test_normalize_block_spacing(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "paragraph\n# Heading\nparagraph"
-        result = normalize_markdown(text)
-        # 标题前后应该有空行
-        assert "\n\n# Heading\n\n" in result
-
-    def test_normalize_hr_to_newpage(self):
-        from src.tools.word.md_to_word import normalize_markdown
-
-        text = "above\n---\nbelow"
-        result = normalize_markdown(text)
-        assert "\\newpage" in result
-        assert "---" not in result.split('\n')
+        output = Path(result["file_path"])
+        assert output == tmp_path / "report.docx"
+        reopened = Document(output)
+        assert [p.text for p in reopened.paragraphs] == ["摘要", "代码示例"]
+        assert reopened.paragraphs[0].style.name == "Heading 1"
+        assert reopened.core_properties.title == "测试报告"
+        assert reopened.core_properties.author == "项目组"
 
 
 # =============================================================================
@@ -794,6 +875,18 @@ class TestWordLibCore:
 
         count = replace_text_cross_run(doc.paragraphs[0].runs, "NotFound", "X")
         assert count == 0
+
+    def test_replace_text_cross_run_matches_controls_and_ignores_empty_target(self):
+        from docx import Document
+
+        from src.tools.word.word_lib import replace_text_cross_run
+
+        para = Document().add_paragraph("A\tB\nA\tB")
+        assert replace_text_cross_run(para.runs, "", "X") == 0
+        assert para.text == "A\tB\nA\tB"
+        assert replace_text_cross_run(para.runs, "\t", ":") == 2
+        assert replace_text_cross_run(para.runs, "B\nA", "\r\n") == 1
+        assert para.text == "A:\n\n:B"
 
     def test_file_handler_save_temp(self):
         from src.tools.word.word_lib import WordFileHandler
@@ -1076,7 +1169,7 @@ class TestWordDiffSpill:
         assert report_view in spilled_text
         assert tail_marker in spilled_text
         # 位置表述与报告对齐（第N段）
-        assert "第7段" in spilled_text
+        assert "第8段" in spilled_text
 
     def test_real_diff_spill_keeps_truncated_tails(self):
         """评审实证复现（真实 word_differ 路径）：>5000 字 diff 落盘后，

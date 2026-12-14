@@ -98,10 +98,21 @@ class TestSendSms:
     def billing_identity(self, monkeypatch):
         """计费身份 fail-closed（billing_audit.md §4.5）要求 AID_* env 存在，
         否则 send_sms 在身份闸门直接拒绝，轮不到被测的频控/发送路径。
-        余额预检走真实 get_db_connection（无池时异常降级放行，符合实现语义）。"""
+        余额预检独立验证，本组只替换其数据库依赖。"""
         monkeypatch.setenv("AID_TENANT_ID", "tenant-unit-test")
         monkeypatch.setenv("AID_USER_ID", "user-unit-test")
         monkeypatch.setenv("AID_SESSION_ID", "session-unit-test")
+        conn = MagicMock()
+        conn.__enter__.return_value.cursor.return_value.fetchone.return_value = {"credit_balance": 10}
+        monkeypatch.setattr("src.db.database.get_db_connection", lambda: conn)
+
+    def test_database_startup_error_blocks_send_and_hides_details(self, qb_code_empty):
+        with _sender_available_patch(), \
+             patch.object(sms_cli, "_ensure_db_pool", side_effect=RuntimeError("private-detail")), \
+             patch.object(sms_cli, "send_sms_code") as send:
+            result = sms_cli.send_sms(mobile="13800138000")
+        assert not result["success"] and "private-detail" not in str(result)
+        send.assert_not_called()
 
     @patch.object(sms_cli, "send_sms_code", return_value=True)
     def test_send_success_with_sender_available(
@@ -318,6 +329,14 @@ class TestSendSms:
 
 class TestVerifySms:
     """verify_sms 函数测试"""
+
+    def test_pool_failure_is_distinct_from_incorrect_code(self, qb_code_empty):
+        with patch.object(sms_cli, "_ensure_db_pool", side_effect=RuntimeError("private-detail")), \
+             patch.object(sms_cli, "verify_sms_code") as verify:
+            result = sms_cli.verify_sms(mobile="13800138000", code="123456")
+        assert not result["success"] and result["reason"] == "db_unavailable"
+        assert "private-detail" not in str(result)
+        verify.assert_not_called()
 
     @patch.object(sms_cli, "verify_sms_code", return_value=True)
     def test_verify_success(

@@ -197,8 +197,12 @@ tests/            node:test，全部 mock（绝不触达真实企微窗口）
 
 ## 开发
 
+在 Windows 的 `clients/wecom-cli` 目录使用 Node.js 22。首次检出或共享依赖变化时先安装共享工作区依赖，修改共享组件源码后重新构建它。
+
 ```
-npm install
+npm --prefix ../shared ci
+npm --prefix ../shared/win32-native-input run build
+npm ci
 npm run typecheck   # tsc --noEmit
 npm test            # build + node --test（全 mock，不需要真实企微）
 ```

@@ -17,6 +17,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { TOOL_DEFS } from './toolDefs.js'
 import { providerVersion } from './manifest.js'
 import { getOperationEntry } from '../operations/registry.js'
+import { createMcpSendDriver } from '../platform/sendDriver.js'
 import { failResult, type OperationResult } from '../operations/types.js'
 import { NamedMutex, resolveMutexScope } from '../platform/namedMutex.js'
 import { redactSensitive } from '../security/redaction.js'
@@ -122,7 +123,7 @@ export async function runExclusive<T extends OperationResult>(
   return failResult(randomUUID(), 'BUSY', busyMessage, 'none')
 }
 
-export function createMcpServer(mutex: NamedMutex): McpServer {
+export function createMcpServer(mutex: NamedMutex, sender?: ReturnType<typeof createMcpSendDriver>): McpServer {
   const server = new McpServer(
     { name: 'aid-wecom', version: providerVersion() },
     { instructions: INSTRUCTIONS },
@@ -131,7 +132,7 @@ export function createMcpServer(mutex: NamedMutex): McpServer {
 
   for (const def of TOOL_DEFS) {
     // 启动期一致性校验：toolDef 未注册 operation 时此处直接 throw，进程启动失败（fail-loud）
-    const { operation, cli } = getOperationEntry(def.name)
+    const { operation, cli } = getOperationEntry(def.name, sender?.runDriverFn)
     server.registerTool(
       def.name,
       {
@@ -180,15 +181,16 @@ export function createMcpServer(mutex: NamedMutex): McpServer {
   return server
 }
 
-export async function startMcpServer(): Promise<void> {
+export async function startMcpServer(sender = createMcpSendDriver()): Promise<void> {
   const mutex = new NamedMutex(resolveMutexScope())
-  const server = createMcpServer(mutex)
+  const server = createMcpServer(mutex, sender)
   const transport = new StdioServerTransport()
-  // Host 关闭 stdin（transport close）时退出进程，不留孤儿
-  transport.onclose = () => {
-    logLine('stdin closed, exiting')
-    process.exit(0)
+  // The stdio transport's close callback alone does not observe host EOF.
+  const shutdown = () => {
+    void sender.close().finally(() => process.exit(0))
   }
+  process.stdin.once('end', shutdown)
+  transport.onclose = shutdown
   await server.connect(transport)
   logLine(`aid-wecom MCP server started (tools=${TOOL_DEFS.length}, mutex_scope=${mutex.scope})`)
 }

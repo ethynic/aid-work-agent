@@ -17,6 +17,7 @@
 | 文档 | 内容 |
 |------|------|
 | [.claude/rules/backend_dev.md](.claude/rules/backend_dev.md) | 后端开发规范，日志、错误处理、异步/Gunicorn、API 命名规范 |
+| [受信技能与知识库导入接入指南](docs/guides/development/skill-db-and-knowledge-import.md) | 新增技能查库、文件上传、外部知识库导入或后台任务恢复时先读。优先复用 `ensure_db_pool`、`ImportLease` 和现有调度器。 |
 | [.claude/rules/frontend_dev.md](.claude/rules/frontend_dev.md) | 前端开发规范 |
 | [.claude/rules/testing.md](.claude/rules/testing.md) | 测试目录结构、分层规则、Fixtures、运行命令 |
 | [.claude/rules/architecture.md](.claude/rules/architecture.md) | 系统架构、核心组件、扩展点 |

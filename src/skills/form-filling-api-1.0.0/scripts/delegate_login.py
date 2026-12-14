@@ -198,12 +198,14 @@ def _verify_identity_gate(mobile):
             "hint": "无用户上下文（后台调试场景）不支持委托登录；对话内请先完成短信验证流程",
         }
     try:
+        from src.core.skill_database import ensure_db_pool
+        ensure_db_pool()
         from src.db.models import UserDB
         user = UserDB.get_by_id(user_id)
-    except Exception as e:
+    except Exception:
         return {
             "success": False,
-            "error": f"查询当前对话用户绑定手机号失败: {e}",
+            "error": "查询当前对话用户绑定手机号失败",
             "hint": "请稍后重试；若持续失败请联系管理员检查数据库",
         }
     bound_phone = ((user or {}).get("phone") or "").strip() if isinstance(user, dict) else ""

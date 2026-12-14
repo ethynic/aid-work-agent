@@ -19,9 +19,10 @@ import { detectRunning, type RunningInfo } from './running.js'
 import { isSameVersionSeries, loadMatrix, lookupCompatibleVersionBaseline, lookupVersion, type LocalDbState, type VersionMatrix } from './matrix.js'
 import { checkDbFingerprint, type DbFingerprintExpected, type DbFingerprintResult } from './fingerprint.js'
 import { loadKey, saveKey, clearKey, refreshCachedKey, type KeyBinding, type StoredKey } from './keystore.js'
+import type { DpapiRunnerFn } from '../../security/dpapi.js'
 import { captureSnapshot, type CaptureSnapshotResult } from './snapshot.js'
 import { createLocaldbWorkDir, sweepArtifacts, type LocaldbWorkDir } from './cleanup.js'
-import { runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
+import { DEFAULT_LOCALDB_PY_TIMEOUT_MS, runLocaldbPy, type LocaldbPyResult, type RunLocaldbPyOpts } from './driver.js'
 import { logLocaldbEvent, type LocaldbLogEvent } from './log.js'
 import { checkCancelled, type CurrentAccount } from './identity.js'
 
@@ -44,6 +45,7 @@ export interface LocaldbAccessDeps {
   fingerprintFn?: (path: string, expected: DbFingerprintExpected) => DbFingerprintResult
   loadKeyFn?: (binding: KeyBinding) => Promise<StoredKey | null>
   saveKeyFn?: (key: string, binding: KeyBinding) => Promise<boolean>
+  dpapiRunFn?: DpapiRunnerFn
   clearKeyFn?: () => boolean
   runPyFn?: (args: string[], opts?: RunLocaldbPyOpts) => Promise<LocaldbPyResult>
   captureFn?: (db: string, wal: string | null, dir: string) => Promise<CaptureSnapshotResult>
@@ -102,13 +104,15 @@ export async function admitLocaldbVersion(
   opts: { forced?: boolean } = {},
   deps: LocaldbAccessDeps = {},
 ): Promise<VersionAdmission> {
-  const install = await (deps.detectInstallFn ?? detectInstall)({ processPid: current.windowPid })
-  checkCancelled(ctx.signal)
-  if (install.process_probe_timed_out) {
-    throw versionProbeTimeout()
+  let version = current.windowVersion
+  if (!version || deps.detectInstallFn) {
+    const install = await (deps.detectInstallFn ?? detectInstall)({ processPid: current.windowPid })
+    checkCancelled(ctx.signal)
+    if (install.process_probe_timed_out) throw versionProbeTimeout()
+    version = install.pid === current.windowPid && install.version_source === 'process' ? install.version ?? undefined : undefined
   }
-  const version = install.version
-  if (install.pid !== current.windowPid || install.version_source !== 'process' || !version) {
+  checkCancelled(ctx.signal)
+  if (!version) {
     throw new CodedOperationError('VERSION_UNSUPPORTED', '当前操作主窗口版本不满足本地库准入，请运行 doctor --localdb 核对')
   }
   const matrix = (deps.loadMatrixFn ?? loadMatrix)()
@@ -153,6 +157,7 @@ export interface PrepareDecryptedParams extends VersionAdmission {
    * failed 部分返回，不拖垮整个快照，能力不足由 resolve sources 报告）。
    */
   tolerateSessionFailure: boolean
+  combineRequiredDecrypts?: boolean
   deps: LocaldbAccessDeps
 }
 
@@ -171,7 +176,9 @@ export async function prepareDecryptedDbs(
   const runPy = deps.runPyFn ?? runLocaldbPy
   const sourceDb = paths.message!
   const binding: KeyBinding = { user_id: current.account, data_dir: current.dataDir.dir!, algorithm: params.algorithm }
-  const readKey = () => (deps.loadKeyFn ?? (b => loadKey({ binding: b, dir: deps.keyDir, preserveOnMismatch: true })))(binding)
+  const crypto = { runFn: deps.dpapiRunFn }
+  const readKey = () => deps.loadKeyFn ? deps.loadKeyFn(binding)
+    : loadKey({ binding, dir: deps.keyDir, preserveOnMismatch: true }, crypto)
   let sourceId: string
   let existing: StoredKey | null
   try {
@@ -188,9 +195,10 @@ export async function prepareDecryptedDbs(
     if (getFileId(sourceDb) !== sourceId) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '捕获期间源库被替换')
   }
 
-  const call = async (params: string[], input?: string): Promise<Record<string, unknown>> => {
+  const call = async (params: string[], input?: string, databases = 1): Promise<Record<string, unknown>> => {
     checkCancelled(ctx.signal)
-    const result = await runPy(params, { signal: ctx.signal, ...(input === undefined ? {} : { stdin: input }) })
+    const result = await runPy(params, { signal: ctx.signal, timeoutMs: DEFAULT_LOCALDB_PY_TIMEOUT_MS * databases,
+      ...(input === undefined ? {} : { stdin: input }) })
     checkCancelled(ctx.signal) // runLocaldbPy 已等待 close，随后才允许 finally 清理。
     if (!result.ok || !result.data) throw unavailable('本地库子进程未完成，请检查 Python 环境')
     return result.data
@@ -230,7 +238,8 @@ export async function prepareDecryptedDbs(
     }
     if (!hit) throw new CodedOperationError('KEY_SCAN_FAILED', `本地库密钥扫描失败${cacheSaved ? '' : '，重试节流状态未保存'}`, 'none', { scan_cache_saved: cacheSaved })
     const found = value!.key_hex as string
-    const saved = await (deps.saveKeyFn ?? ((k, b) => saveKey({ keyHex: k, binding: b, dir: deps.keyDir, signal: ctx.signal })))(found, binding)
+    const saved = await (deps.saveKeyFn ? deps.saveKeyFn(found, binding)
+      : saveKey({ keyHex: found, binding, dir: deps.keyDir, signal: ctx.signal }, crypto))
     checkCancelled(ctx.signal)
     if (!saved) {
       // 当前调用已有经过页1验证的密钥，可继续；不谎称后续进程可复用。
@@ -258,6 +267,7 @@ export async function prepareDecryptedDbs(
     work = (deps.workDirFn ?? (() => createLocaldbWorkDir(workPrefix, deps.workBaseDir)))()
     if (!work) throw unavailable('无法创建本地库临时产物目录')
     const logicals = ['message', 'user', 'session'] as const
+    const pending: string[] = []
     for (const logical of logicals) {
       const path = paths[logical]
       if (!path) {
@@ -283,11 +293,19 @@ export async function prepareDecryptedDbs(
         }
         if (logical === 'message') checkSource()
         if (key === null) key = await recoverKey()
-        const decryptParams = ['decrypt', snapshot.dbSnapshot, snapshot.walSnapshot ?? '-', work.dir, '--runtime']
-        let decrypted = await call(decryptParams, key)
-        if (logical === 'message' && decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
+        // Combine the required databases of one snapshot. The optional session
+        // remains independent so its fallback cannot mask a required failure.
+        pending.push(snapshot.dbSnapshot, snapshot.walSnapshot ?? '-')
+        if (params.combineRequiredDecrypts && (logical === 'message' ||
+            logical === 'user' && paths.session && !params.tolerateSessionFailure)) continue
+        const count = pending.length / 2
+        const decryptParams = ['decrypt', pending[0]!, pending[1]!, work.dir, '--runtime', ...pending.slice(2)]
+        pending.length = 0
+        let decrypted = await call(decryptParams, key, count)
+        if ((logical === 'message' || count > 1 && decrypted.failed_index === 0) &&
+            decrypted.error === 'KEY_VERIFY_FAILED' && existing !== null) {
           key = await recoverKey(existing)
-          decrypted = await call(decryptParams, key)
+          decrypted = await call(decryptParams, key, count)
         }
         if (decrypted.ok !== true) {
           if (decrypted.error === 'SNAPSHOT_UNSTABLE') throw new CodedOperationError('SNAPSHOT_UNSTABLE', '快照内容不可信')

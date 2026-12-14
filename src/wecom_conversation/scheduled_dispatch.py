@@ -18,6 +18,11 @@ def _refresh_group(group):
     with get_db_connection() as conn:
         cursor = conn.cursor()
         proxy_tasks.lock_device_group_in_tx(cursor, schedules._group_task(group))
+        # With no execution history there is nothing to retire, finalize or
+        # reconcile. Other writes still recheck scheduled priority at admission.
+        cursor.execute('SELECT 1 FROM bs_wecom_scheduled_sends WHERE ' + GROUP_MATCH + ' LIMIT 1', group)
+        if not cursor.fetchone():
+            return False
         delivery.retire_in_tx(cursor, GROUP_MATCH + ' AND deadline_at<clock_timestamp()',
                               group, 'expired', 'SEND_WINDOW_EXPIRED')
         cursor.execute('''SELECT s.id,s.tenant_id,
@@ -43,6 +48,7 @@ def _refresh_group(group):
         except Exception:
             logger.opt(exception=True).error(f'后端日志：核定企微定时发送失败 execution={row["id"]} tenant={row["tenant_id"]}')
     _finalize_once(group)
+    return True
 
 
 def _finalize_once(group):
@@ -147,7 +153,8 @@ async def run_tick(group, *, runner_busy):
     """True reserves the queue turn for a scheduled send or its live hold."""
     from . import proxy_api
 
-    await asyncio.to_thread(_refresh_group, group)
+    if not await asyncio.to_thread(_refresh_group, group):
+        return False
     head, pending = await asyncio.to_thread(_head, group)
     if runner_busy:
         return pending
