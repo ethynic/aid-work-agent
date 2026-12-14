@@ -248,6 +248,7 @@ interface JobBase {
   notes?: string
   status: 'active' | 'paused'
   match_threshold: number
+  greeting_mode?: 'immediate' | 'ranked' | null
   job_requirements?: JobRequirements | null
   script_count: number
   created_at?: string
@@ -288,6 +289,7 @@ export interface CreateJobRequest {
   notes?: string
   status?: 'active' | 'paused'
   match_threshold?: number
+  greeting_mode?: 'immediate' | 'ranked'
   job_requirements?: JobRequirements
 }
 
@@ -296,6 +298,7 @@ export interface UpdateJobRequest {
   notes?: string
   status?: 'active' | 'paused'
   match_threshold?: number
+  greeting_mode?: 'immediate' | 'ranked'
   /** 传 {} 清空全部要求（存 NULL）；不传该键表示不修改 */
   job_requirements?: JobRequirements
 }

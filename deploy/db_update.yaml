@@ -5268,3 +5268,9 @@
     UPDATE lxkb_import_items SET status='failed', updated_at=now(),
         error_message='旧版导入中断，无法确认是否已入库及计费，请核实后再手动重试'
     WHERE status='running' AND claim_version=0 AND lease_until IS NULL;
+
+- datetime: "2026-12-14 16:00:00"
+  remark: "BOSS 职位自动打招呼方式和已评分批次，旧任务保持 NULL"
+  statements: |
+    ALTER TABLE IF EXISTS bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS greeting_mode TEXT;
+    ALTER TABLE local_tool_invocations ADD COLUMN IF NOT EXISTS boss_ranking JSONB;

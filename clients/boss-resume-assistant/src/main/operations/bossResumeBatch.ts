@@ -17,7 +17,7 @@ import { operationRecoveryFacts, operationRecoveryFailure } from './pageOperatio
  */
 import fsp from 'node:fs/promises'
 import { ResumeBatchReader, type ResumeBatchCheckpoint, type BatchResumeResult } from '../boss/ResumeBatchReader.js'
-import { validateAgeRangeFilter, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
+import { loadedCandidates, validateAgeRangeFilter, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
 import { mapExecutorError } from './errorMapping.js'
 import { membershipAccountKey } from '../boss/MembershipInspector.js'
 import { JobSwitcher, FILTER_BUTTON_PATTERN } from '../boss/JobSwitcher.js'
@@ -39,6 +39,9 @@ export interface BossResumeBatchArgs {
   save_dir?: string
   exclude_names?: string[]
   expected_job_name?: string
+  ranked?: { job_id: string; contact_limit: number; screen_limit?: number; segment_size?: number; segment_limit?: number }
+  ranked_scope?: string
+  exclude_cards?: string[]
   /** 年龄条件（职位要求或用户条件含年龄时必须传，没有年龄条件时不传）：点击候选人卡片进入详情前先按列表卡片年龄匹配，不符合则跳过不点击 */
   age?: AgeRangeFilter
 }
@@ -75,10 +78,17 @@ export function createBossResumeBatchOperation(
       const limit = args?.limit ?? (continuation ? 3 : 1)
       const saveDir = (args?.save_dir ?? '').trim()
       const checkpoint: ResumeBatchCheckpoint = {}
+      let rankedScope = args.ranked_scope
+      const rankedHistory = () => rankedScope
+        ? { ranked_scope: rankedScope, processed_cards: [...checkpoint.processedCards ?? []] } : {}
       const payloads = new Map<BatchResumeResult, Record<string, unknown>>()
       const payloadFor = (resume: BatchResumeResult, job: string | null): Record<string, unknown> => {
         let payload = payloads.get(resume)
-        if (!payload) { payload = buildResumePayload(resume.name, job, resume.readResult, 'dom'); payloads.set(resume, payload) }
+        if (!payload) {
+          payload = buildResumePayload(resume.name, job, resume.readResult, 'dom')
+          if (resume.cardKey) payload.card_key = resume.cardKey
+          payloads.set(resume, payload)
+        }
         return payload
       }
       const partialResults = (): ReceiptPartialItem[] => {
@@ -128,7 +138,7 @@ export function createBossResumeBatchOperation(
             // 本 op 待跟进同样改造。
             // 已打开的简历详情弹层不算错页：boss_resume_detail 读完不关详情，ResumeBatchReader
             // 入口会先 Escape 关掉残留弹层再点卡片（关不掉 fail-loud，防止把残留简历误记到卡片姓名下）。
-            const probe = await session.snapshot()
+            const probe = await session.snapshot(args.ranked ? RESUME_SNAPSHOT_OPTIONS : undefined)
             if (!probe.strings.some((s) => FILTER_BUTTON_PATTERN.test(s.trim()))) {
               throw new CodedOperationError(
                 'WRONG_PAGE',
@@ -139,6 +149,14 @@ export function createBossResumeBatchOperation(
             const jobBox = new JobSwitcher({ snapshot: session.snapshot, click: session.click }).locateJobBox(probe)
             const jobName = jobBox.name ?? null
             const account = membershipAccountKey(probe)
+            if (args.ranked) {
+              const currentScope = loadedCandidates(probe)[0]?.rankedScope
+              if ((currentScope && rankedScope && currentScope !== rankedScope) || (continuation && !rankedScope)) {
+                throw new CodedOperationError('UI_CHANGED', '原账号、职位或筛选范围变化，停止按评分筛选')
+              }
+              rankedScope ??= currentScope ?? undefined
+              if (!rankedScope) throw new CodedOperationError('UI_CHANGED', '无法核对原筛选范围，未读取')
+            }
             if (originalAccount && account && account !== originalAccount) throw new CodedOperationError('UI_CHANGED', '恢复后原账号已变化，保留已读资料，不改读其他账号候选人')
             originalAccount ??= account ?? undefined
             if (originalJob !== undefined && originalJob !== jobName) throw new CodedOperationError('JOB_CHANGED', '恢复后职位已变化，保留已读资料，不改读新职位候选人')
@@ -181,7 +199,8 @@ export function createBossResumeBatchOperation(
               },
             })
             const result = await reader.readBatch({ limit, saveDir: saveDir || undefined,
-              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation, age: args.age })
+              rankedScope, excludeCards: args.exclude_cards,
+              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation || !!args.ranked, age: args.age })
             const failures = result.failures.map(({ execution, itemRef, ...failure }) => ({
               ...failure,
               ...(execution ? { operation_recovery: {
@@ -243,6 +262,7 @@ export function createBossResumeBatchOperation(
                 ...(args.age ? { age: args.age } : {}),
                 stop_reason: result.stop_reason,
                 job_name: jobName,
+                ...rankedHistory(),
                 continuation: buildResumeContinuation(result.processed_names, args.exclude_names ?? [], jobName, result.stop_reason, args.age),
               },
               effect: 'none',
@@ -257,6 +277,7 @@ export function createBossResumeBatchOperation(
             if (checkpoint.resumes?.length) {
               const mapped = mapExecutorError(error)
               throw new CodedOperationError(mapped.code, mapped.message, {
+                ...rankedHistory(),
                 resumes: checkpoint.resumes.map(r => payloadFor(r, originalJob ?? null)),
                 failures: failuresForResult(), attempted: checkpoint.attempted ?? 0,
                 processed_names: [...checkpoint.processedNames ?? []], job_name: originalJob,
@@ -280,7 +301,7 @@ export function createBossResumeBatchOperation(
             verification: { status: 'inconclusive', evidence: ['恢复连接尚未完成，保留已读取成果'] } })
         facts.error = { code: result.code, source: 'prepared', summary: result.message.slice(0, 1000) }
         const partial = okResult(result.run_id, `已读取 ${checkpoint.resumes.length} 份；剩余工作尚未完成：${result.message}`, 'none', {
-          ...result.data, operation_recovery: facts,
+          ...result.data, ...rankedHistory(), operation_recovery: facts,
           resumes: checkpoint.resumes.map(item => payloadFor(item, originalJob ?? null)),
           failures: failuresForResult(), processed_names: [...checkpoint.processedNames ?? []],
           attempted: checkpoint.attempted ?? 0, job_name: originalJob,

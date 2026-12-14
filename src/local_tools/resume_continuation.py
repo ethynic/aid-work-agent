@@ -240,18 +240,27 @@ async def prepare_next(kwargs, operation=None):
         'expected_job_name': job.strip(), '_resume_expected_device_id': str(parent['device_id']),
         '_resume_history_version': 2}
     canonical.update(inherited_age(arguments))
+    from .ranked_greeting import inherited_ranked
+    canonical.update(inherited_ranked(arguments, data))
     if operation is not None:
         canonical = await operation.owner.complete_phase(branch='resume.next.request', ordinal=operation.ordinal,
             intent=intent, result=canonical)
     return {**{k: v for k, v in kwargs.items() if k.startswith('_')}, **canonical}, None
 
 
-def duplicate_failure(payload, excluded, seen, expected_job=None):
+def duplicate_failure(payload, excluded, seen, expected_job=None, arguments=None):
     """Gate BEFORE any model/fee/store work, also covering a faulty Provider."""
     if not isinstance(payload, dict):
         return None
     name = str(payload.get('candidate_name') or '').strip()
-    if name and (name in excluded or name in seen):
+    if arguments and arguments.get('ranked'):
+        from .ranked_greeting import DIGEST
+        key = payload.get('card_key')
+        if (not isinstance(key, str) or not DIGEST.fullmatch(key) or key in seen
+                or key in arguments.get('exclude_cards', ())):
+            return {'name': name, 'error': '原卡片标识缺失或重复，不识别、不计费'}
+        seen.add(key)
+    elif name and (name in excluded or name in seen):
         return {'name': name, 'error': '已处理候选人，已跳过重复识别、计费和入库'}
     if expected_job and payload.get('job_name') != expected_job:
         return {'name': name or None, 'error': '候选人职位与原筛选职位不符，已跳过识别和计费'}

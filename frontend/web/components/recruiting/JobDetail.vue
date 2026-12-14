@@ -56,6 +56,10 @@
               <span class="text-default">{{ $t('recruiting.job.detail.thresholdValue', { score: job.match_threshold }) }}</span>
               <span class="text-xs text-muted">{{ $t('recruiting.job.detail.thresholdHint') }}</span>
             </div>
+            <div class="flex items-start gap-2 text-sm">
+              <span class="text-muted w-20 flex-shrink-0">{{ $t('recruiting.job.greeting.label') }}</span>
+              <span class="text-default">{{ $t('recruiting.job.greeting.' + (job.greeting_mode || 'unset')) }}</span>
+            </div>
             <div class="pt-3 border-t border-default">
               <div class="text-sm font-medium text-default mb-2">{{ $t('recruiting.job.detail.requirements') }}</div>
               <div v-if="requirementsGroups.length" class="space-y-4">

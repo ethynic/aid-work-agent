@@ -115,6 +115,7 @@ class TestBossJobsListTool:
         recruiting_job_service.update_job(
             ctx["tenant_id"], php["id"],
             job_requirements={"experience": "3-5年", "educations": ["本科"], "salary": "10-20K"},
+            greeting_mode="ranked",
         )
         recruiting_job_service.create_job(ctx["tenant_id"], job_name="Java后端工程师", status="paused")
 
@@ -138,6 +139,8 @@ class TestBossJobsListTool:
         assert item["job_id"] == php["id"]
         assert item["status"] == "active"
         assert item["match_threshold"] == 70
+        assert item["greeting_mode"] == "ranked"
+        assert "仅在用户授权" in r["data"]["greeting_rules"]
         assert item["job_requirements"] == {
             "experience": "3-5年", "educations": ["本科"], "salary": "10-20K",
         }

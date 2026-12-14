@@ -13,6 +13,13 @@
  * CLI/operation 层的上限（10）不变。
  */
 import { z } from 'zod'
+import { rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
+
+const ranked = z.object({
+  job_id: z.string().uuid(), contact_limit: z.number().int().positive(),
+  screen_limit: z.number().int().positive().optional(), segment_size: z.number().int().positive().optional(),
+  segment_limit: z.number().int().positive().optional(),
+}).strict().optional()
 import { sanitizeBossFilterInput } from '../main/operations/bossFilterSanitize.js'
 
 /**
@@ -137,10 +144,10 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
   {
     name: 'boss_greet_selected',
     title: '向选定卡片打招呼',
-    description: '仅向用户明确选定的单个同名候选人打招呼（外部写动作）。Agent根据用户口语与之前展示的编号/card_info唯一对应，将原工具回执的name和candidate_ref原样传入。不得编造引用、猜选、退回姓名-only或详情页绕过；无法唯一对应继续询问。引用过期先boss_lookup_candidates刷新并重新确认对象。effect=unknown禁止重试。',
+    description: '按评分模式仅按云端分段回执的原引用逐人发送。人工名单仅向用户明确选定的单个同名候选人打招呼（外部写动作）。Agent根据用户口语与之前展示的编号/card_info唯一对应，将原工具回执的name和candidate_ref原样传入。不得编造引用、猜选、退回姓名-only或详情页绕过；无法唯一对应继续询问。引用过期先boss_lookup_candidates刷新并重新确认对象。effect=unknown禁止重试。',
     zodShape: {
       name: z.string().trim().min(1).max(30).describe('用户选定的卡片姓名'),
-      candidate_ref: z.string().length(91).regex(/^boss-card-v1:\d{13}:[a-f0-9]{64}$/).describe('原卡片工具回执中的精确引用，用户不必输入该引用'),
+      candidate_ref: z.union([z.string().length(91).regex(/^boss-card-v1:\d{13}:[a-f0-9]{64}$/), z.string().regex(rankedReference)]).describe('原卡片工具回执中的精确引用，用户不必输入该引用'),
     },
     annotations: { title: '向选定卡片打招呼', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -342,6 +349,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       'processed_names包括失败尝试；stop_reason为本批停止原因，no_progress/search_limit不代表全列表读完。' +
       '只读：无外部写副作用；但每份简历滚动借用真实鼠标约 30 秒，操作期间勿动鼠标、勿遮挡 Chrome 窗口。',
     zodShape: {
+      ranked,
       limit: z.number().int().min(1).max(3).default(1).describe('本次调用最多读取1～3份，省略为1；不是整项任务总量，实际成功数可能更少'),
       save_dir: z.string().min(1).optional().describe('可选：拼接长图保存目录（每份存 <姓名>.png）；缺省不保留图片'),
       age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
@@ -359,6 +367,9 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       'available=false表示不能直接续读，reason说明原因；无进展或搜索上限不等于全列表读完。旧版本拒绝新工具。',
     zodShape: {
       limit: z.number().int().min(1).max(3).default(3).describe('本次最多读取1～3份，省略为3；不是任务总量，按剩余份数设置'),
+      ranked,
+      ranked_scope: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      exclude_cards: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(999).optional(),
       exclude_names: z.array(z.string().trim().min(1).max(30)).min(1).max(999).describe('本轮累计已尝试姓名，包含成功与失败项；来自上一批continuation.arguments，累计到1000停止'),
       expected_job_name: z.string().trim().min(1).max(100).describe('原页面职位的精确名称；与当前页面不符时拒绝读取'),
       age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()

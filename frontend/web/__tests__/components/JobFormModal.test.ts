@@ -32,6 +32,22 @@ beforeEach(() => {
 afterEach(() => wrapper?.unmount())
 
 describe('职位筛选模板表单', () => {
+  it('岗位可保存两种方式，旧岗位编辑其他字段时不自动选择', async () => {
+    open({})
+    expect(wrapper.findAll('input[name="greeting-mode"]:checked')).toHaveLength(0)
+    await wrapper.get('input[value="ranked"]').setValue(true)
+    await save()
+    await flushPromises()
+    expect(mocks.update.mock.calls[0][1]).toMatchObject({ greeting_mode: 'ranked', job_requirements: {} })
+    wrapper.unmount()
+    wrapper = mount(JobFormModal, { props: { modelValue: true, job: { ...job(), greeting_mode: 'ranked' } }, global: { stubs: { Teleport: true } } })
+    expect(wrapper.get('input[name="greeting-mode"]:checked').attributes('value')).toBe('ranked')
+    await wrapper.get('input[value="immediate"]').setValue(true)
+    await save()
+    await flushPromises()
+    expect(mocks.update.mock.calls[1][1].greeting_mode).toBe('immediate')
+  })
+
   it('新增保存普通多选、薪资范围及 VIP 选项，评分关键词独立', async () => {
     open()
     await wrapper.get('#job-name').setValue('开发工程师')

@@ -26,6 +26,9 @@ export default {
     statusUpdateError: 'Status update error',
   },
   job: {
+    greeting: { label: 'Greeting method', immediate: 'Greet as soon as qualified', ranked: 'Greet by score, highest first', unset: 'Not set',
+      hint: 'Applies only when the task authorizes automatic greetings. By default, each group of 20 resumes yields up to 5 qualified contacts in score order. You can specify other limits in the task.',
+    },
     status: {
       active: 'Open',
       paused: 'Paused',

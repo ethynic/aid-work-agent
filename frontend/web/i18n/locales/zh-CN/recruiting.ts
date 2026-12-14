@@ -29,6 +29,9 @@ export default {
     statusUpdateError: '状态更新异常',
   },
   job: {
+    greeting: { label: '打招呼方式', immediate: '合格立即打招呼', ranked: '按评分从高到低打招呼', unset: '未设置',
+      hint: '仅在任务允许自动打招呼时生效。按评分模式默认每筛完 20 份，最多联系 5 位合格者。任务可另指定数量。',
+    },
     status: {
       active: '在招',
       paused: '暂停',

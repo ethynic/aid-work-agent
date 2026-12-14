@@ -14,6 +14,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import test from 'node:test'
 import { loadedSnapshot, type Card } from './loadedCandidateFixture.js'
+import { loadedCandidates } from '../src/main/boss/LoadedCandidateNavigation.js'
+import { withLocalRecovery } from '../src/main/boss/localOperationRecovery.js'
+import { CodedOperationError } from '../src/main/operations/types.js'
+import { ResumeReader } from '../src/main/boss/ResumeReader.js'
 import { detailSnap } from './detailGreetFixture.js'
 import {
   ResumeBatchReader,
@@ -168,4 +172,50 @@ test('checkpoint 续跑沿用年龄跳过计数，不重复累计', async () => 
   assert.deepEqual(second.resumes.map((r) => r.name), ['刘草威'])
   assert.equal(second.skipped_by_age, 2, '恢复续跑沿用 checkpoint 计数，不重复累计已跳过者')
   assert.equal(batch.f.clicks.length, 1, '同一候选人绝不重复点击读取')
+})
+
+test('分段筛选按原卡片排重，同名新卡可读；范围变化不得点击', async () => {
+  const cards = [ { name:'同名', y:230, geekId:'first', baseInfo:'28岁' }, {name:'同名', y:510, geekId:'second', baseInfo:'28岁'} ]
+  const loaded = loadedCandidates(loadedSnapshot(cards))
+  const fake = makeAgeReader(cards)
+  const rankedScope = loaded[0]!.rankedScope!
+  const result = await fake.reader().readBatch({limit:1, excludeNames:['同名'], rankedScope, excludeCards:[loaded[0]!.cardKey!]})
+  assert.equal(result.resumes[0]?.cardKey,loaded[1]!.cardKey)
+  assert.equal(fake.f.clicks.length,1)
+  assert.ok(fake.f.clicks[0]!.y > 510)
+  const blocked = await fake.reader().readBatch({limit:1, rankedScope:'b'.repeat(64)})
+  assert.equal(blocked.stop_reason,'page_operation_failed')
+  assert.match(blocked.failures[0]!.error,/范围/)
+  assert.equal(fake.f.clicks.length,1)
+})
+
+test('分段回执在重连失败时保留已读原卡和范围，不能把中断当作正常段尾', async () => {
+  const cards = [{name:'同名', y:230, geekId:'original', baseInfo:'28岁'}]
+  const source = loadedCandidates(loadedSnapshot(cards))[0]!
+  const { deps } = makeAgeReader(cards)
+  const original = ResumeReader.prototype.readResume
+  let connections = 0
+  const session: BossSession = {
+    snapshot: async () => { const snap = await deps.snapshot(); snap.strings.push('筛选'); return snap },
+    click: deps.click, clickBrowse: async () => {}, clickAndType: async () => {},
+    pressEscape: async () => { throw new Error('CDP request timed out: Input.dispatchMouseEvent') },
+    mouseWheel: async () => {}, captureFullpage: deps.captureFullpage,
+    getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},
+  }
+  try {
+    ResumeReader.prototype.readResume = async () => ({ segments:1, bottomReached:true, width:760, height:2400,
+      imageBuffer:Buffer.from('fake-stitched-png'), seamMis:[], suspectSeams:[] })
+    const operation = createBossResumeBatchOperation(async () => {
+      if (++connections === 1) return session
+      throw new CodedOperationError('NOT_LOGGED_IN', 'offline fixture')
+    })
+    const result = await withLocalRecovery(operation, {env:{}, sleep:async () => {}}).execute(
+      { limit: 2, ranked: {job_id:'11111111-1111-4111-8111-111111111111', contact_limit:1} },
+      { signal:new AbortController().signal, progress() {} })
+    assert.equal(connections,2)
+    assert.equal(result.data.stop_reason,'page_operation_failed')
+    assert.equal((result.data.resumes as {card_key:string}[])[0]!.card_key,source.cardKey)
+    assert.equal(result.data.ranked_scope,source.rankedScope)
+    assert.deepEqual(result.data.processed_cards,[source.cardKey])
+  } finally { ResumeReader.prototype.readResume = original }
 })

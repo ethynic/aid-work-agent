@@ -345,7 +345,9 @@ class LocalToolProxyTool(BaseTool):
                 'message': '该筛选引用已有后续批次，请使用最新结果；原调用未完成时先等待，不重读',
                 'data': {'latest_invocation_id': conflict.invocation_id}, 'invocation_id': None}
         except repository.DeviceOperationUnresolved as error:
+            from .ranked_greeting import MESSAGE, STOP
             messages = {
+                STOP: MESSAGE,
                 PLUGIN_CHANGED_CODE: PLUGIN_CHANGED_MESSAGE,
                 'LOCAL_DEVICE_NOT_SELECTED': '已选 Runtime 发生变化，本次操作未派发。',
                 'LOCAL_DEVICE_OFFLINE': '原执行设备离线，未派发；请保持原 Runtime 在线。',
@@ -1244,7 +1246,8 @@ class BossGreetSelectedInput(BaseModel):
     model_config = {"extra": "forbid", "strict": True}
     name: str = Field(..., min_length=1, max_length=30,
         description="用户明确选定卡片的姓名（原工具回执）")
-    candidate_ref: str = Field(..., min_length=91, max_length=91, pattern=r"^boss-card-v1:\d{13}:[a-f0-9]{64}$",
+    candidate_ref: str = Field(..., min_length=91, max_length=182,
+        pattern=r"^(boss-card-v1:\d{13}:[a-f0-9]{64}|boss-ranked-v1:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}:[a-f0-9]{64}:[a-f0-9]{64})$",
         description="工具回执对应卡片的精确引用；由Agent传入，用户不必提供")
 
     @field_validator("name")
@@ -1260,12 +1263,27 @@ class BossGreetSelectedTool(LocalToolProxyTool):
     visual_recovery_policy = "observe_only"
     display_name = "BOSS 向选定卡片打招呼"
     description = (
-        "向用户明确选定的单张同名卡片打招呼（外部写动作，单次固定1人）。"
+        "按评分分段时仅原样执行最新data.ranking指定的单人参数，禁止猜测、改序、改用姓名。"
+        "人工名单场景向用户明确选定的单张同名卡片打招呼（外部写动作，单次固定1人）。"
         "Agent将用户口语选择结合已展示编号/card_info唯一对应，传原卡片name及candidate_ref，"
         "不要求用户精确复述信息。无法唯一对应则继续询问，禁止猜选、编造引用、"
         "退回name-only或greet-detail绕过。引用过期用boss_lookup_candidates只读刷新后重新对应；"
         "不能证明仍是原选定对象则再确认。effect=unknown禁止重试。"
     )
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        if args['candidate_ref'].startswith('boss-ranked-v1:') and not _declares_batch_field(device, 'ranked'):
+            return _ranked_unavailable()
+        return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
+
+    async def _poll_invocation(self, invocation, tenant_id, progress_queue, *, durable=False):
+        result = await super()._poll_invocation(invocation, tenant_id, progress_queue, durable=durable)
+        ref = (invocation.get('arguments_json') or {}).get('candidate_ref', '')
+        if ref.startswith('boss-ranked-v1:') and result.get('success'):
+            from .ranked_greeting import after_greeting
+            step = await asyncio.to_thread(after_greeting, invocation)
+            return {**result, 'data': {**(result.get('data') or {}), 'ranking': step}}
+        return result
+
     InputModel = BossGreetSelectedInput
     timeout_seconds = 600
     heal_eligible = True
@@ -1539,6 +1557,12 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return defaults
 
 
+GREETING_RULES = """## 岗位自动打招呼补充规则
+- 本条明确区分人工名单与授权自动模式。上文名单、重名选择规则只适用于人工流程；按评分模式仅按云端分段回执逐人调用 boss_greet_selected，不要求再次人工点名。设置方式后不重复询问方式，缺少自动发送意图或数量上限时不能发送。按钮打招呼不含另发聊天消息。
+- 岗位自动打招呼方式见 boss_jobs_list.greeting_mode，仅在用户授权本轮自动联系且明确总人数上限后生效。immediate 为合格立即打招呼，ranked 为按评分从高到低打招呼。只筛选或人工名单优先，均不启用 ranked，不对人工名单外的候选人递补。未设置沿用原确认流程。
+- 按评分模式仅在原推荐列表执行。首批 boss_resume_batch 传 ranked={job_id:职位库ID,contact_limit:用户授权的总联系人数}，另指定总筛选份数传 screen_limit。默认每段筛 20 份、最多联系 5 位，可按用户指令传 segment_size 和 segment_limit。首批 limit 取 3、段大小、总筛选数中的最小值。后续只按最新 data.ranking 的 tool 和 arguments 原样逐次调用 boss_resume_next 或 boss_greet_selected，不能改序、重开首批、提前发送、按姓名群发、切换页面、收藏或查浏览历史。段内合格者分高优先，同分按读取顺序，已沟通或明确缺失时按服务端下一步递补。ranking.tool 为空或失败即停止，实际发送数以 contacted 为准。未知结果先核对，不重试，不降级。仅点击平台打招呼，不另发聊天话术。"""
+
+
 class BossJobsListTool(LocalToolProxyTool):
     """云端查询「职位管理」职位库（混合模式，设计 §5.1 数据层）。
 
@@ -1555,8 +1579,9 @@ class BossJobsListTool(LocalToolProxyTool):
     name = "boss_jobs_list"
     display_name = "BOSS 查询职位库"
     description = (
+        "自动联系前先查岗位，配置了方式的岗位按greeting_rules执行。仅筛选、人工批准名单不自动联系，未配置按原确认流程。"
         "查询云端「职位管理」里的在招职位（status=active，暂停职位不返回）：每个职位返回 "
-        "job_id/job_name/match_threshold/job_requirements（普通/VIP完整配置）及filter_defaults"
+        "job_id/job_name/match_threshold/greeting_mode（immediate合格立即、ranked按分数降序、空为未配置，均需当次授权）/job_requirements（普通/VIP完整配置）及filter_defaults"
         "（ordinary/vip是页面筛选的执行默认值；age是年龄条件，不属于页面VIP筛选、不受会员状态影响，按设备能力在boss_resume_batch或boss_filter传age），"
         "resume_count/matched_count（该职位简历数与匹配数）。先查boss_filter_options确认当前账号权益与精确选项，"
         "将默认值和聊天覆盖合并，同维度只传一次；salary手填范围只能映射页面档位时须汇报实际范围。"
@@ -1599,6 +1624,7 @@ class BossJobsListTool(LocalToolProxyTool):
                 "job_name": job["job_name"],
                 "status": job["status"],
                 "match_threshold": job.get("match_threshold"),
+                **({"greeting_mode": job["greeting_mode"]} if job.get("greeting_mode") else {}),
                 "job_requirements": job.get("job_requirements"),
                 "filter_defaults": _job_filter_defaults(job.get("job_requirements")),
                 "resume_count": job.get("resume_count", 0),
@@ -1630,7 +1656,8 @@ class BossJobsListTool(LocalToolProxyTool):
             "success": True,
             "code": None,
             "message": f"当前在招职位 {len(items)} 个：{names}",
-            "data": {"jobs": items, "options": options},
+            "data": {"jobs": items, "options": options,
+                     **({"greeting_rules": GREETING_RULES} if any(j.get("greeting_mode") for j in items) else {})},
         }
 
 
@@ -1863,8 +1890,26 @@ class BossResumeDetailTool(LocalToolProxyTool):
         return {**result, "data": {**recovery, **summary}, "message": message}
 
 
+class RankedGreetingInput(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    job_id: str = Field(pattern=r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+    contact_limit: int = Field(gt=0, description="用户明确授权的总联系人数上限")
+    screen_limit: Optional[int] = Field(None, gt=0, description="用户另指定的总筛选份数")
+    segment_size: int = Field(20, gt=0)
+    segment_limit: int = Field(5, gt=0)
+
+
+def _ranked_unavailable():
+    return dict(success=False, code='RANKED_CAPABILITY_REQUIRED', effect='none',
+                message='当前设备未声明按评分分段打招呼能力，未派发；仅此模式需要新版 BOSS 插件，禁止改用姓名或立即发送')
+
+
 def _device_declares_card_age_filter(device) -> bool:
-    """设备已验签插件清单是否声明 boss_resume_batch 的 age 入参（能力上报协商，无版本号门禁）。
+    return _declares_batch_field(device, 'age')
+
+
+def _declares_batch_field(device, field) -> bool:
+    """设备已验签插件清单是否声明 boss_resume_batch 的指定入参（能力上报协商，无版本号门禁）。
 
     用法同 weixin_tracking.check_device：清单缺失、格式异常或验签失败由 load_device_tools
     自行处理并返回空清单，此处按未声明处理，旧插件与无清单设备不会收到该参数。
@@ -1877,7 +1922,7 @@ def _device_declares_card_age_filter(device) -> bool:
         if provider == 'boss-recruiting' and tool.get('name') == 'boss_resume_batch':
             schema = tool.get('inputSchema') if isinstance(tool.get('inputSchema'), dict) else {}
             properties = schema.get('properties') if isinstance(schema.get('properties'), dict) else {}
-            return 'age' in properties
+            return field in properties
     return False
 
 
@@ -1897,6 +1942,8 @@ class BossResumeBatchTool(LocalToolProxyTool):
     visual_recovery_policy = "readonly"
     display_name = "BOSS 批量读取简历入库"
     description = (
+        "仅在岗位 greeting_mode=ranked 且用户授权自动联系并明确总上限时，首批传 ranked。"
+        "默认每段20份最多联系5位，limit不超过首段份数和总筛选份数，严格按data.ranking.tool和arguments逐步执行。"
         "在用户本机 BOSS 直聘「推荐牛人」页逐个点开牛人卡片批量读取简历（滚动截图拼接，云端识别），"
         "结果逐份自动存入简历库，返回紧凑摘要列表（不含图片与简历全文）。"
         "前置：已在推荐牛人页；不改变当前职位或筛选条件。只读取当前视口，没有历史排除，重复调用可能重读。"
@@ -1920,6 +1967,14 @@ class BossResumeBatchTool(LocalToolProxyTool):
             le=3,
             description="本次调用最多读取的份数，1～3，省略为1；不是整项任务总量。返回成功数可能少于该值",
         )
+        ranked: Annotated[Optional[Dict[str, Any]], WithJsonSchema(RankedGreetingInput.model_json_schema())] = Field(
+            None, description="只用于用户已授权的按评分分段任务，禁止用于仅筛选或人工名单")
+
+        @field_validator("ranked")
+        @classmethod
+        def ranked_config(cls, value):
+            return RankedGreetingInput.model_validate(value).model_dump(exclude_none=True, exclude_unset=True)
+
         age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
             None,
             description="年龄条件（职位要求或用户条件含年龄时必须传；16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
@@ -1945,6 +2000,17 @@ class BossResumeBatchTool(LocalToolProxyTool):
         # 旧插件与无清单设备不会收到该参数（能力上报协商，无版本号门禁）。
         # 未确认能力时不引导「去掉 age 继续」：那会读入年龄范围外的候选人并按份计费，
         # 且续筛会继承「无年龄」。页面滑块设备（探查 supported_fields 含 age）才指向 boss_filter。
+        if "ranked" in args and args["ranked"] is None:
+            args = {k: v for k, v in args.items() if k != "ranked"}
+        if args.get("ranked") is not None:
+            if not _declares_batch_field(device, 'ranked'):
+                return _ranked_unavailable()
+            try:
+                RankedGreetingInput.model_validate(args["ranked"])
+            except ValueError:
+                return dict(success=False, code='INVALID_ARGS', effect='none', message='职位及分段人数无效，未派发')
+            if not session_id:
+                return dict(success=False, code='NO_IDENTITY', effect='none', message='按评分任务需要原会话')
         if args.get("age") and not _device_declares_card_age_filter(device):
             return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
                 "message": "当前设备未能确认 BOSS 插件支持在读取时按年龄筛选，未读取候选人。"
@@ -1984,11 +2050,14 @@ class BossResumeBatchTool(LocalToolProxyTool):
             return {**result, "data": result.get("data") if result.get("code") == "STALE_CONTINUATION" else public_recovery_metadata(result) or None}
 
         data = result.get("data") or {}
+        from .ranked_greeting import check_ranked_page, finish_batch
+        if failure := await check_ranked_page(kwargs, data):
+            return {**result, **failure}
         metadata = batch_metadata(result, kwargs)
         resumes = data.get("resumes")
         terminal = filter_terminal_result(result, metadata)
         if terminal is not None:
-            return terminal
+            return await finish_batch(kwargs, result, terminal)
         if resumes == [] and data.get('stop_reason') in ('no_progress', 'search_limit', 'viewport_complete') and not data.get('failures'):
             return {**result, 'data': {**metadata, 'resumes': [], 'failures': []},
                 'message': '当前列表未找到更多未处理候选人；已停止，请检查列表或调整条件'}
@@ -2031,10 +2100,11 @@ class BossResumeBatchTool(LocalToolProxyTool):
         # 逐份串行「VL 评估→姓名门→扣费→入库→回写评分→进度」（v2 设计 §4.2，决策⑤）：
         # 单份任何环节失败捕获记录，不中断循环（尽量多收简历）
         summaries: List[Dict[str, Any]] = []
+        ordinals = []
         excluded = set(kwargs.get('exclude_names') or [])
         seen = set()
         for idx, payload in enumerate(resumes):
-            duplicate = duplicate_failure(payload, excluded, seen, kwargs.get('expected_job_name'))
+            duplicate = duplicate_failure(payload, excluded, seen, kwargs.get('expected_job_name'), kwargs)
             if duplicate:
                 failures.append(duplicate)
                 continue
@@ -2074,6 +2144,7 @@ class BossResumeBatchTool(LocalToolProxyTool):
                 logger.opt(exception=True).error(f"后端日志：boss_resume_batch 第 {idx + 1} 份入库失败: {e}")
                 failures.append({"name": name, "error": "简历入库失败（数据库或存储异常）"})
                 continue
+            ordinals.append(idx)
             summaries.append({
                 "resume_id": record["id"],
                 "candidate_name": record.get("candidate_name"),
@@ -2124,7 +2195,8 @@ class BossResumeBatchTool(LocalToolProxyTool):
         # 基类在 effect=unknown 时已给 message 追加「实际效果未知」提示，覆写摘要时必须保留
         if UNKNOWN_EFFECT_NOTICE in (result.get("message") or ""):
             message = f"{message}；{UNKNOWN_EFFECT_NOTICE}"
-        return {**result, "data": {**metadata, "resumes": summaries, "failures": failures}, "message": message}
+        return await finish_batch(kwargs, result, {**result,
+            "data": {**metadata, "resumes": summaries, "failures": failures}, "message": message}, ordinals=ordinals)
 
 
 class BossResumeNextTool(BossResumeBatchTool):

@@ -51,6 +51,16 @@
           </BaseSelect>
         </div>
       </div>
+      <fieldset>
+        <legend class="form-label">{{ $t('recruiting.job.greeting.label') }}</legend>
+        <div class="flex flex-wrap gap-x-6 gap-y-2">
+          <label v-for="mode in greetingModes" :key="mode" class="flex items-center gap-1.5 text-sm text-default">
+            <input v-model="form.greeting_mode" type="radio" name="greeting-mode" :value="mode" />
+            {{ $t('recruiting.job.greeting.' + mode) }}
+          </label>
+        </div>
+        <p class="mt-1 text-xs text-muted">{{ $t('recruiting.job.greeting.hint') }}</p>
+      </fieldset>
       <div>
         <label for="job-notes" class="form-label">
           {{ $t('recruiting.job.detail.notes') }}
@@ -301,9 +311,11 @@ interface JobFormState extends RequirementsFormState {
   job_name: string
   notes: string
   status: 'active' | 'paused'
+  greeting_mode?: 'immediate' | 'ranked'
   match_threshold: string
 }
 
+const greetingModes = ['immediate', 'ranked'] as const
 const submitting = ref(false)
 
 function emptyForm(): JobFormState {
@@ -354,6 +366,7 @@ watch(
       notes: job.notes || '',
       status: job.status,
       match_threshold: String(job.match_threshold ?? DEFAULT_MATCH_THRESHOLD),
+      greeting_mode: job.greeting_mode ?? undefined,
       ...requirementsToForm(reqs),
     }
     initialForm.value = JSON.stringify(form.value)
@@ -391,6 +404,7 @@ async function handleSubmit() {
         notes: form.value.notes.trim(),
         status: form.value.status,
         match_threshold: threshold,
+        greeting_mode: form.value.greeting_mode,
         job_requirements: Object.keys(requirements).length ? requirements : {},
       })
       handleResult(res, isEdit.value)
@@ -400,6 +414,7 @@ async function handleSubmit() {
         notes: form.value.notes.trim() || undefined,
         status: form.value.status,
         match_threshold: threshold,
+        greeting_mode: form.value.greeting_mode,
         job_requirements: Object.keys(requirements).length ? requirements : undefined,
       })
       handleResult(res, isEdit.value)

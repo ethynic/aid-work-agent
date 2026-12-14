@@ -505,6 +505,7 @@ class CreateJobRequest(BaseModel):
     notes: Optional[str] = Field(None, description="职位备注（技术栈/团队说明等）")
     status: Optional[str] = Field(None, description="职位状态：active=正常可选（默认）/ paused=暂停存档")
     match_threshold: Optional[int] = Field(None, description="匹配及格线 0-100（默认 70，服务层校验取值范围）")
+    greeting_mode: Optional[str] = Field(None, description="自动打招呼方式 immediate / ranked，不代表发送授权")
     job_requirements: Optional[Dict[str, Any]] = Field(
         None,
         description="职位筛选模板：experiences/educations/job_statuses 多选、salary_range 手填 K 范围、vip_filters 高级筛选；兼容旧 experience/salary。keywords 为评分关键词，不是 BOSS 牛人关键词",
@@ -516,6 +517,7 @@ class UpdateJobRequest(BaseModel):
     notes: Optional[str] = Field(None, description="职位备注")
     status: Optional[str] = Field(None, description="职位状态：active/paused")
     match_threshold: Optional[int] = Field(None, description="匹配及格线 0-100（服务层校验取值范围）")
+    greeting_mode: Optional[str] = Field(None, description="自动打招呼方式 immediate / ranked，不代表发送授权")
     job_requirements: Optional[Dict[str, Any]] = Field(
         None, description="结构化职位要求（结构校验同创建；传 {} 清空）"
     )
@@ -593,6 +595,7 @@ async def create_job(req: CreateJobRequest, request: Request):
                 status=req.status,
                 match_threshold=req.match_threshold,
                 job_requirements=req.job_requirements,
+                greeting_mode=req.greeting_mode,
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)
@@ -637,6 +640,7 @@ async def update_job(job_id: str, req: UpdateJobRequest, request: Request):
                 status=req.status,
                 match_threshold=req.match_threshold,
                 job_requirements=req.job_requirements,
+                greeting_mode=req.greeting_mode,
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)

@@ -475,6 +475,14 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 
 ## 8. 实现前共同检查点
 
+### BOSS 分段评分发送 v1（2026-12-14，H4 加性扩展，未发布）
+
+唯一写入者为 [BOSS 排序工作流](../plans/desktop-automation/plan-boss-ranked-greeting.md)。沿现有服务端代理、已验签插件清单和 BOSS Provider，Device API、Runtime、授权、计费、资源仲裁与回执状态不变。只在清单声明 boss_resume_batch.ranked 时启用新模式。旧客户端不下发新模式，原筛选、人工和详情发送继续，不能降级为按姓名发送。
+
+- boss_resume_batch 可选 ranked 包含岗位 UUID job_id、总联系人数 contact_limit、可选筛选总份数 screen_limit、每段份数 segment_size（20）、每段人数 segment_limit（5），数量均为正整数。boss_resume_next 由服务端沿原游标、设备和授权继承，附原账号、职位和可见筛选范围摘要 ranked_scope、已处理卡片摘要 exclude_cards。插件逐份返回 card_key，processed_cards 汇总本批已处理的卡片（含单卡失败与年龄跳过），重连中断时保留原范围与已读成果。以上标识均为 SHA-256 摘要，不回传原平台标识。
+- 服务端按实际入库分数、读取顺序和剩余名额生成唯一下一步。boss_greet_selected 沿原 name + candidate_ref 单人写，扩展引用 boss-ranked-v1:<批次UUID>:<范围摘要>:<卡片摘要>。服务端在原调用事务复核排序和已发事实，插件现查原卡唯一性与范围、点击前复核、点击后核对同卡继续沟通。明确未发才允许递补，未知、撤权或超时依原机制停下核对。原人工 boss-card-v1 语义不变。回退前结束或核对在途新模式操作，保留其批次记录。
+
+
 两份计划共用同一登记项；仅完成本文不代表下列项已完成。
 
 每项实施记录以主导工作流的计划为唯一进度来源，另一计划引用；共同契约记录语义和兼容决议，不复制双方开发日志。

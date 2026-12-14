@@ -1002,6 +1002,10 @@ def create_invocation_in_tx(
         readback_of=readback.original_invocation_id,
         invocation=dict(provider_key=provider_key, tool_name=tool_name, business_kind=business_kind,
                         business_ref=business_ref))
+    if (tool_name == 'boss_greet_selected' and str(arguments.get('candidate_ref')).startswith('boss-ranked-v1:')
+            or tool_name in ('boss_resume_batch', 'boss_resume_next') and arguments.get('ranked')):
+        from .ranked_greeting import authorize
+        authorize(cursor, (tenant_id, user_id, session_id, device_id), tool_name, arguments)
     if tool_name == 'boss_resume_next':
         # Lock the parent in the same transaction as insertion. Competing calls
         # cannot fork the cursor, without changing the Runner's own dedupe key.
@@ -1012,6 +1016,8 @@ def create_invocation_in_tx(
             (arguments.get('continue_from'), tenant_id, user_id, session_id, device_id))
         parent = cursor.fetchone()
         parent = observed_invocation(dict(parent)) if parent else {}
+        if (parent.get('arguments_json') or {}).get('ranked') and not arguments.get('ranked'):
+            raise DeviceOperationUnresolved('RANKED_ACTION_CHANGED')
         if parent.get('state') != 'succeeded' or parent.get('effect') != 'none':
             raise ValueError('INVALID_CONTINUATION')
         cursor.execute("""SELECT id,business_kind,dedupe_key,state,effect,result_json,error_code FROM local_tool_invocations

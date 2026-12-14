@@ -33,6 +33,9 @@ def dispatch_rejection_result(reason):
     from src.local_tools.plugin_manifests import PLUGIN_CHANGED_CODE, PLUGIN_CHANGED_MESSAGE
     message = ('该筛选引用已有后续批次，请使用最新结果；本次未派发。' if stale else
                '原设备未就绪或仍有待核对操作，本次未派发；请检查原设备及回执。')
+    if str(reason) == 'RANKED_ACTION_CHANGED':
+        from src.local_tools.ranked_greeting import MESSAGE
+        message = MESSAGE
     if str(reason) == PLUGIN_CHANGED_CODE:
         message = PLUGIN_CHANGED_MESSAGE
     return {'success': False, 'code': 'STALE_CONTINUATION' if stale else str(reason),

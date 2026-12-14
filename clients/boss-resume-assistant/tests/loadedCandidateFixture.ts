@@ -1,7 +1,7 @@
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
 
-export interface Card { name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
-export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number): DomSnapshot {
+export interface Card { geekId?: string; name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
+export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number, emptyTip = false, selectedFilter?: string): DomSnapshot {
   const strings = [''], str = (s: string) => { let i = strings.indexOf(s); if (i < 0) { i = strings.length; strings.push(s) }; return i }
   function doc(width: number, height: number) {
     const values: number[] = [], tags: number[] = [], parents: number[] = [], attrs: number[][] = [], frames: number[] = []
@@ -23,14 +23,29 @@ export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number
   const selector=inner.add('DIV',head,'job-selecter-wrap',[250,scroll+20,300,30])
   const label=inner.add('SPAN',selector,'ui-dropmenu-label',[250,scroll+20,300,30])
   inner.add('#text',label,'',[250,scroll+20,300,30],'PHP 开发工程师 _ 上海 15-30K')
+  if (selectedFilter) {
+    const filter = inner.add('DIV',head,'recommend-filter',[250,scroll+60,300,30])
+    for (const option of ['本科','大专']) {
+      const optionNode = inner.add('DIV',filter,selectedFilter === option ? 'option active' : 'option',[250,scroll+60,90,30])
+      inner.add('#text',optionNode,'',[250,scroll+60,90,30],option)
+    }
+  }
   for (const [ci, c] of cards.entries()) {
     if (ci === boundaryAfter) {
       const marker=inner.add('DIV',list,'card-item',[30,c.y-250,730,100])
       const component=inner.add('DIV',marker,'mome-main-ui',[30,c.y-250,730,100])
+      if (emptyTip) {
+        const tip=inner.add('DIV',component,'tip-inner',[30,c.y-220,730,50])
+        inner.add('#text',tip,'',[30,c.y-220,730,30],'暂无符合牛人，更换筛选范围试试')
+      }
       const divider=inner.add('DIV',component,'recommend-mome-ui',[30,c.y-250,730,100])
       inner.add('#text',divider,'',[30,c.y-250,730,30],'暂无符合牛人，为你推荐')
     }
     const card = inner.add('DIV',list,'card-item',[30,c.y,730,220],'',c.hidden)
+    if (c.geekId) {
+      const anchor = inner.add('DIV',card,'card-inner',[30,c.y,730,220])
+      inner.d.nodes.attributes[anchor]!.push(str('data-geekid'),str(c.geekId))
+    }
     const row = inner.add('DIV',card,'row name-wrap',[80,c.y+20,500,40]), name = inner.add('SPAN',row,'name',[80,c.y+20,80,30])
     inner.add('#text',name,'',[80,c.y+20,80,30],c.name)
     for (const [klass,text] of [['base-info',c.baseInfo],['expect-wrap',c.expectation]]) if (text) {

@@ -127,7 +127,9 @@ export class GreetExecutor {
     const seekAttempts = new Map<string, number>()
     let seekingName: string | null = null
     let seekingIdentity: string | null = null
-    const identity = (c: ReturnType<typeof loadedCandidates>[number]): string => JSON.stringify([c.identityDigest,c.cardInfo])
+    const ranked = opts.selection?.candidate_ref.startsWith('boss-ranked-v1:')
+    const identity = (c: ReturnType<typeof loadedCandidates>[number]): string =>
+      ranked ? JSON.stringify([c.rankedScope,c.cardKey,c.name]) : JSON.stringify([c.identityDigest,c.cardInfo])
     const confirm = (name: string) => {
       greeted++
       this.state.confirmed({ name, greeted: true }, '原目标卡片明确翻转为继续沟通')
@@ -170,7 +172,7 @@ export class GreetExecutor {
         if (selection && selected?.buttonText !== GREET_TEXT && selected?.buttonText !== CONTINUE_TEXT) throw new GreetError('指定候选人当前没有可用打招呼按钮，已停止，请重新查询状态')
         if (pending) for (const name of pending) {
           if (checkpoint.current && name !== checkpoint.current.name) continue
-          const matches = loaded.filter((c) => c.name === name && (!selected || c.identityDigest === selected.identityDigest))
+          const matches = loaded.filter((c) => c.name === name && (!selected || (ranked ? c.cardKey === selected.cardKey : c.identityDigest === selected.identityDigest)))
           if (matches.length > 1) {
             ambiguousNames.push({name,candidates:matches.map((c,i)=>candidateOption(c,i+1))})
             pending.delete(name)
@@ -192,7 +194,7 @@ export class GreetExecutor {
         }
         // Full-DOM identity index precedes the viewport/boundary test: a matching card may be ABOVE a visible fallback boundary.
         const indexedTarget = pending || selected ? loaded.filter((c) => (!pending || pending.has(c.name))
-          && (!selected || c.identityDigest === selected.identityDigest)
+          && (!selected || (ranked ? c.cardKey === selected.cardKey : c.identityDigest === selected.identityDigest))
           && (!seekingName || (c.name === seekingName && identity(c) === seekingIdentity)) && !c.excluded && c.buttonText === GREET_TEXT && c.point)
           .sort((a, b) => Number(candidateButtonVisible(b)) - Number(candidateButtonVisible(a))
             || Math.abs(a.point!.y - (a.top + a.bottom) / 2) - Math.abs(b.point!.y - (b.top + b.bottom) / 2))[0] : undefined

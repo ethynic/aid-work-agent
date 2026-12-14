@@ -1369,6 +1369,7 @@ CREATE TABLE IF NOT EXISTS local_tool_invocations (
     claim_token_hash TEXT,
     lease_expires_at TIMESTAMP,
     result_json JSONB,
+    boss_ranking JSONB,
     error_code TEXT,
     error_message TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

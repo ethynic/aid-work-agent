@@ -74,6 +74,8 @@ def continuation_arguments(row, node, call_id, arguments, load_parent,
     if history_version == 2:
         canonical['_resume_history_version'] = 2
     canonical.update(inherited_age(previous))
+    from src.local_tools.ranked_greeting import inherited_ranked
+    canonical.update(inherited_ranked(previous, data))
     main = LocalPhase(node['execution_id'], call_id, 'main', 0)
     ref = (node.get('resources', {}).get('local_invocations') or {}).get(main.key(row['runner_id'])) or {}
     if (saved.get('result') != canonical

@@ -97,12 +97,14 @@ export interface BatchCard {
   namePoint: ClickPoint | null
   /** 该行「打招呼」按钮的 y（device px，卡片去重 key 与排序用） */
   greetButtonY: number
+  cardKey?: string
 }
 
 export interface BatchResumeResult {
   /** 候选人姓名（卡片 DOM 配对唯一来源；与识别文本的交叉校验在云端做） */
   name: string
   readResult: ResumeReadResult
+  cardKey?: string
   itemRef?: string
 }
 
@@ -157,13 +159,14 @@ export interface ResumeBatchCheckpoint {
   resumes?: BatchResumeResult[]
   failures?: BatchResumeFailure[]
   processedNames?: Set<string>
+  processedCards?: Set<string>
   anonymousRows?: Set<number>
   attempted?: number
   /** 本批次累计的点击前年龄过滤跳过数（恢复续跑时沿用，与 attempted 同口径） */
   skippedByAge?: number
   scrollRounds?: number
   execution?: PageExecution
-  current?: { name: string; reference: string | null; itemRef?: string; sourceIdentity?: string; phase: 'open' | 'read' | 'close'; failureStart: number; nativeWindowRefusals?: number }
+  current?: { name: string; cardKey?: string; reference: string | null; itemRef?: string; sourceIdentity?: string; phase: 'open' | 'read' | 'close'; failureStart: number; nativeWindowRefusals?: number }
 }
 
 /** 点卡片后轮询等详情 canvas 出现的总超时（ms）。真机 ~600ms 出现，轮询容错 */
@@ -277,7 +280,7 @@ export class ResumeBatchReader {
    * 已安全收尾的单人读取失败可继续；打开重试耗尽、直接输入异常或无法收尾则保留成果并返回recovery
    * （弹层挡住列表没法点下一张）。signal 取消抛 CancelledError（已读的份数不返回，由调用方按 CANCELLED 处理）。
    */
-  async readBatch(opts: { limit: number; saveDir?: string; excludeNames?: string[]; scanMore?: boolean; age?: AgeRangeFilter }): Promise<{
+  async readBatch(opts: { limit: number; saveDir?: string; excludeNames?: string[]; rankedScope?: string; excludeCards?: string[]; scanMore?: boolean; age?: AgeRangeFilter }): Promise<{
     resumes: BatchResumeResult[]
     failures: BatchResumeFailure[]
     attempted: number
@@ -291,11 +294,20 @@ export class ResumeBatchReader {
     const resumes = checkpoint.resumes ??= []
     const failures = checkpoint.failures ??= []
     const processedNames = checkpoint.processedNames ??= new Set<string>()
-    const excluded = new Set(opts.excludeNames ?? [])
+    const ranked = !!opts.rankedScope
+    const excluded = new Set(ranked ? opts.excludeCards : opts.excludeNames)
+    const usedCards = checkpoint.processedCards ??= new Set<string>()
+    type Source = ReturnType<typeof loadedCandidates>[number]
+    // Bind a ranked read directly to the loaded structural card (including namesakes).
+    const rankedCards = (loaded: Source[]): BatchCard[] => loaded
+      .filter(c => !c.excluded && c.cardKey && c.buttonText === GREET_TEXT && candidateButtonVisible(c)
+        && c.namePoint && c.namePoint.y >= c.top + 8 && c.namePoint.y <= c.bottom - 8)
+      .map(c => ({name:c.name, namePoint:c.namePoint!, cardKey:c.cardKey!, greetButtonY:c.point!.y}))
+      .sort((a,b) => a.greetButtonY - b.greetButtonY)
     const anonymousRows = checkpoint.anonymousRows ??= new Set<number>()
     const seekAttempts = new Map<string, number>(), unavailableThisRun = new Set<string>()
     const seekIdentities = new Map<string,string>()
-    const sourceIdentity = (c: ReturnType<typeof loadedCandidates>[number]) => JSON.stringify([c.name,c.identityDigest,c.scopeDigest,c.cardInfo])
+    const sourceIdentity = (c: ReturnType<typeof loadedCandidates>[number]) => JSON.stringify([c.name,c.identityDigest,c.scopeDigest,c.cardInfo,ranked ? c.cardKey : null])
     let scrollRounds = checkpoint.scrollRounds ?? 0
     let stopReason = 'viewport_complete'
     let attempted = checkpoint.attempted ?? 0
@@ -350,10 +362,11 @@ export class ResumeBatchReader {
       if (pending.phase === 'close') checkpoint.current = undefined
       else {
         processedNames.delete(pending.name)
+        if (pending.cardKey) usedCards.delete(pending.cardKey)
         // A clipped name is still a loaded card. Preserve its original binding
         // across window resize/scroll instead of rebinding a same-name replacement.
         currentName = pending.name
-        const sources = loadedCandidates(initial).filter(c => c.name === pending.name && !c.excluded)
+        const sources = loadedCandidates(initial).filter(c => c.name === pending.name && !c.excluded && (!ranked || c.cardKey === pending.cardKey))
         if (sources.length !== 1 || pending.reference && !resolveCandidateReference(initial,pending.name,pending.reference)
           || pending.sourceIdentity && sourceIdentity(sources[0]!) !== pending.sourceIdentity) {
           throw new ResumeBatchError('恢复后原未完成候选来源缺失或已变化，保留原绑定，未点击同名替代卡片')
@@ -364,15 +377,25 @@ export class ResumeBatchReader {
     batchLoop: for (;;) {
       if (this.deps.signal?.aborted) throw new CancelledError(`已取消：已读取 ${resumes.length} 份简历后中止`)
       if (resumes.length >= limit) { stopReason = 'limit_reached'; break }
-      if (excluded.size + processedNames.size >= 1000) { stopReason = 'history_limit'; break }
+      if (excluded.size + (ranked ? usedCards : processedNames).size >= 1000) { stopReason = 'history_limit'; break }
       // 拟人节奏：相邻卡片间留间隔（含失败重试路径），降低风控事件节流风险
       if (attempted > 0) await this.sleep(jitter(CARD_PACE_DELAY.min, CARD_PACE_DELAY.max))
       const snap = await this.deps.snapshot()
       const viewport = viewportOf(snap)
-      const cards = this.locateCards(snap)
       const loaded = loadedCandidates(snap)
+      if (ranked && loaded.some(c => c.rankedScope !== opts.rankedScope)) {
+        throw new ResumeBatchError('原账号、职位或筛选范围变化，未继续读取')
+      }
+      if (ranked && loaded.some(c => !c.excluded && c.buttonText === GREET_TEXT && !c.cardKey)) {
+        throw new ResumeBatchError('未能确认原卡片标识，已停止按评分筛选')
+      }
+      const cards = ranked ? rankedCards(loaded) : this.locateCards(snap)
+      const done = (name: string, cardKey?: string | null) => ranked
+        ? !cardKey || usedCards.has(cardKey) || excluded.has(cardKey)
+        : processedNames.has(name) || excluded.has(name)
       for (const [name,identity] of seekIdentities) {
-        const matches = loaded.filter(c => c.name === name && !c.excluded)
+        const matches = loaded.filter(c => c.name === name && !c.excluded
+          && (!ranked || sourceIdentity(c) === identity))
         if (matches.length !== 1 || sourceIdentity(matches[0]!) !== identity) {
           if (resumeName === name) throw new ResumeBatchError('恢复定位期间原候选卡片已变化，未使用同名替代卡片')
           unavailableThisRun.add(name)
@@ -403,10 +426,11 @@ export class ResumeBatchReader {
       if (opts.age) {
         for (const c of loaded) {
           if (c.excluded || (resumeName && c.name === resumeName)) continue
-          if (processedNames.has(c.name) || excluded.has(c.name) || unavailableThisRun.has(c.name)) continue
+          if (done(c.name,c.cardKey) || unavailableThisRun.has(c.name)) continue
           const candidateAge = parseCandidateAge(c.cardInfo)
           if (!matchesAgeFilter(candidateAge, opts.age)) {
             processedNames.add(c.name)
+            if (ranked) usedCards.add(c.cardKey!)
             skippedByAge += 1
             batchLog(`卡片[${c.name}] 年龄不符（${candidateAge === null ? '未解析到年龄' : `${candidateAge}岁`}），跳过不点击`)
           }
@@ -414,21 +438,22 @@ export class ResumeBatchReader {
       }
       // key = name ?? `row@${按钮y}`：无名卡按行去重；同名牛人跳过（推荐流极少重复，重复时不重读同一人）。
       // 取卡即标记 key 已处理（含失败路径）——否则失败的卡会被下一轮重复选中，死循环
-      const card = resumeName ? cards.find(c => c.name === resumeName) : cards.find((c) => c.name
-        ? !processedNames.has(c.name) && !excluded.has(c.name) && !unavailableThisRun.has(c.name)
+      const card = resumeName ? cards.find(c => c.name === resumeName && (!ranked || c.cardKey === pending?.cardKey)) : cards.find((c) => c.name
+        ? !done(c.name,c.cardKey) && !unavailableThisRun.has(c.name)
         : !anonymousRows.has(c.greetButtonY))
       const hiddenTarget = loaded.find(c => !c.excluded && c.buttonText === GREET_TEXT && c.point
-        && (resumeName ? c.name === resumeName : !processedNames.has(c.name) && !excluded.has(c.name) && !unavailableThisRun.has(c.name))
+        && (resumeName ? c.name === resumeName && (!ranked || c.cardKey === pending?.cardKey) : !done(c.name,c.cardKey) && !unavailableThisRun.has(c.name))
         && (!candidateButtonVisible(c) || !c.namePoint || c.namePoint.y < c.top + 8 || c.namePoint.y > c.bottom - 8))
       if (!card && hiddenTarget) {
-        const tries = seekAttempts.get(hiddenTarget.name) ?? 0
+        const seekKey = ranked ? hiddenTarget.cardKey! : hiddenTarget.name
+        const tries = seekAttempts.get(seekKey) ?? 0
         if (this.deps.scroll && tries < 3 && hiddenTarget.bottom > hiddenTarget.top
           && hiddenTarget.point!.x > hiddenTarget.left && hiddenTarget.point!.x < hiddenTarget.right) {
           const event = candidateScrollEvent(snap, hiddenTarget.point!.y - (hiddenTarget.top + hiddenTarget.bottom) / 2)
           if (this.deps.signal?.aborted) throw new CancelledError('已取消：候选卡片定位中止')
           await this.input(() => this.deps.scroll!(event.x,event.y,event.deltaY))
           seekIdentities.set(hiddenTarget.name,sourceIdentity(hiddenTarget))
-          seekAttempts.set(hiddenTarget.name,tries+1)
+          seekAttempts.set(seekKey,tries+1)
           await this.sleep(1200)
           continue // A fresh snapshot must prove both the name anchor and action are visible.
         }
@@ -440,7 +465,7 @@ export class ResumeBatchReader {
         continue
       }
       if (resumeName && !card) throw new ResumeBatchError('恢复后原未完成候选人尚不可定位，未跳过该人或改读其他人')
-      if (resumeName && cards.filter(c => c.name === resumeName).length !== 1) throw new ResumeBatchError('恢复后原未完成候选人姓名有歧义，未改读其他人')
+      if (resumeName && !ranked && cards.filter(c => c.name === resumeName).length !== 1) throw new ResumeBatchError('恢复后原未完成候选人姓名有歧义，未改读其他人')
       if (!card) {
         if (resultState.stopReason) { stopReason = resultState.stopReason; break }
         if (!opts.scanMore) break
@@ -469,12 +494,16 @@ export class ResumeBatchReader {
         anonymousRows.clear()
         continue
       }
-      if (card.name && loaded.filter(c => c.name === card.name && !c.excluded).length > 1) {
+      if (card.name && loaded.filter(c => !c.excluded && (ranked ? c.cardKey === card.cardKey : c.name === card.name)).length > 1) {
         unavailableThisRun.add(card.name)
         this.execution = { attemptsUsed: 1, ordinaryRetriesUsed: 0, stage: 'postcheck', inputStatus: 'not_started',
           verification: { status: 'unmet', evidence: ['同名卡片来源不唯一；未点击、未标记已处理'] } }
         pushFailure(card.name,'同名候选卡片无法唯一绑定，已保留为未处理')
         continue
+      }
+      if (card.cardKey) {
+        usedCards.add(card.cardKey)
+        seekIdentities.delete(card.name!)
       }
       if (card.name) processedNames.add(card.name)
       else anonymousRows.add(card.greetButtonY)
@@ -493,9 +522,9 @@ export class ResumeBatchReader {
       currentName = card.name
       if (!continuingItem) {
         this.execution = { attemptsUsed: 1, ordinaryRetriesUsed: 0, stage: 'prepared', inputStatus: 'not_started', verification: { status: 'inconclusive', evidence: [] } }
-        const bound = loadedCandidates(snap).filter(candidate => candidate.name === card.name && !candidate.excluded)
-        const reference = bound.length === 1 ? candidateReference(bound[0]!) : null
-        checkpoint.current = { name: card.name, reference, itemRef: reference ?? 'attempt:' + attempted,
+        const bound = loaded.filter(candidate => candidate.name === card.name && !candidate.excluded && (!ranked || candidate.cardKey === card.cardKey))
+        const reference = !ranked && bound.length === 1 ? candidateReference(bound[0]!) : null
+        checkpoint.current = { name: card.name, cardKey: card.cardKey, reference, itemRef: reference ?? 'attempt:' + attempted,
           ...(bound.length === 1 ? { sourceIdentity: sourceIdentity(bound[0]!) } : {}),
           phase: 'open', failureStart: failures.length }
       }
@@ -532,12 +561,12 @@ export class ResumeBatchReader {
           let pt = card.namePoint
           let clickViewport = viewport
           if (retrySnap) {
-            const cardsNow = this.locateCards(retrySnap)
+            const cardsNow = ranked ? rankedCards(loadedCandidates(retrySnap)) : this.locateCards(retrySnap)
             if (checkpoint.current?.reference && !resolveCandidateReference(retrySnap, card.name, checkpoint.current.reference)) {
               throw new ResumeBatchError('重试前原候选卡片已变化，未点击同名替代卡片')
             }
-            const freshCard = cardsNow.find((candidate) => candidate.name === card.name)
-            const freshSources = loadedCandidates(retrySnap).filter(c => c.name === card.name && !c.excluded)
+            const freshCard = cardsNow.find((candidate) => candidate.name === card.name && (!ranked || candidate.cardKey === card.cardKey))
+            const freshSources = loadedCandidates(retrySnap).filter(c => c.name === card.name && !c.excluded && (!ranked || c.cardKey === card.cardKey))
             if (freshCard && (freshSources.length !== 1 || checkpoint.current?.sourceIdentity
               && sourceIdentity(freshSources[0]!) !== checkpoint.current.sourceIdentity)) {
               throw new ResumeBatchError('重试前原候选来源不唯一或已变化，未点击同名替代卡片')
@@ -652,7 +681,7 @@ export class ResumeBatchReader {
         `卡片[${name}] 已读取拼接图（${result.segments} 段` +
           `${result.bottomReached ? '，已到底' : '，未到底'}；${result.width}x${result.height}）`,
       )
-      resumes.push({ name, readResult: result, itemRef: checkpoint.current?.itemRef })
+      resumes.push({ name, ...(card.cardKey ? { cardKey: card.cardKey } : {}), readResult: result, itemRef: checkpoint.current?.itemRef })
       checkpoint.current!.phase = 'close'
       const closed = await this.tryCloseDetail()
       processedNames.add(name)

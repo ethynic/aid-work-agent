@@ -80,6 +80,7 @@ def init_recruiting_job_tables(conn) -> None:
             notes TEXT,
             status TEXT NOT NULL DEFAULT 'active',
             match_threshold INT NOT NULL DEFAULT 70,
+            greeting_mode TEXT,
             job_requirements JSONB,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -96,6 +97,7 @@ def init_recruiting_job_tables(conn) -> None:
     cursor.execute(
         "ALTER TABLE bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS job_requirements JSONB"
     )
+    cursor.execute("ALTER TABLE bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS greeting_mode TEXT")
     # bs_recruiting_operator_job_scripts：职位沟通话术（删职位级联删话术）
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS bs_recruiting_operator_job_scripts (
@@ -399,7 +401,7 @@ def list_jobs(tenant_id: str) -> List[Dict[str, Any]]:
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT id, tenant_id, job_name, notes, status, match_threshold, job_requirements,
+            SELECT id, tenant_id, job_name, notes, status, match_threshold, greeting_mode, job_requirements,
                    created_at, updated_at
             FROM bs_recruiting_operator_jobs
             WHERE tenant_id = %s
@@ -444,7 +446,7 @@ def get_job(tenant_id: str, job_id: str) -> Optional[Dict[str, Any]]:
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT id, tenant_id, job_name, notes, status, match_threshold, job_requirements,
+            SELECT id, tenant_id, job_name, notes, status, match_threshold, greeting_mode, job_requirements,
                    created_at, updated_at
             FROM bs_recruiting_operator_jobs
             WHERE id = %s AND tenant_id = %s
@@ -467,6 +469,7 @@ def create_job(
     status: Optional[str] = None,
     match_threshold: Optional[int] = None,
     job_requirements: Optional[Dict[str, Any]] = None,
+    greeting_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """创建职位（tenant_id+job_name 唯一，重名抛 JobServiceError），返回含空话术的完整详情。
 
@@ -481,6 +484,8 @@ def create_job(
     if threshold_val is None:
         threshold_val = DEFAULT_MATCH_THRESHOLD
     requirements_val = _validate_job_requirements(job_requirements)
+    if greeting_mode not in (None, "immediate", "ranked"):
+        raise JobServiceError("打招呼方式须为 immediate 或 ranked")
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -494,13 +499,13 @@ def create_job(
             cursor.execute(
                 """
                 INSERT INTO bs_recruiting_operator_jobs
-                    (tenant_id, job_name, notes, status, match_threshold, job_requirements)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                    (tenant_id, job_name, notes, status, match_threshold, greeting_mode, job_requirements)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, tenant_id, job_name, notes, status, match_threshold,
-                          job_requirements, created_at, updated_at
+                          greeting_mode, job_requirements, created_at, updated_at
                 """,
                 (
-                    tenant_id, name, notes, status_val, threshold_val,
+                    tenant_id, name, notes, status_val, threshold_val, greeting_mode,
                     psycopg2.extras.Json(requirements_val) if requirements_val else None,
                 ),
             )
@@ -524,6 +529,7 @@ def update_job(
     status: Optional[str] = None,
     match_threshold: Optional[int] = None,
     job_requirements: Optional[Dict[str, Any]] = None,
+    greeting_mode: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """更新职位（仅传的字段，updated_at=NOW()），返回更新后详情（含话术）；不存在返回 None。
 
@@ -532,7 +538,7 @@ def update_job(
     重名 / 空名称 / 非法取值 / 无待更新字段抛 JobServiceError。
     """
     job_uuid = _to_uuid(job_id, "job_id")
-    if all(v is None for v in (job_name, notes, status, match_threshold, job_requirements)):
+    if all(v is None for v in (job_name, notes, status, match_threshold, greeting_mode, job_requirements)):
         raise JobServiceError("无待更新字段")
 
     name: Optional[str] = None
@@ -543,6 +549,8 @@ def update_job(
     status_val = _validate_job_status(status)
     threshold_val = _validate_match_threshold(match_threshold)
     requirements_val = _validate_job_requirements(job_requirements)
+    if greeting_mode not in (None, "immediate", "ranked"):
+        raise JobServiceError("打招呼方式须为 immediate 或 ranked")
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -571,6 +579,9 @@ def update_job(
         if threshold_val is not None:
             sets.append("match_threshold = %s")
             params.append(threshold_val)
+        if greeting_mode is not None:
+            sets.append("greeting_mode = %s")
+            params.append(greeting_mode)
         if requirements_val is not None:
             sets.append("job_requirements = %s")
             # 传 {} 表示清空要求（存 NULL）
@@ -581,7 +592,7 @@ def update_job(
             f"UPDATE bs_recruiting_operator_jobs SET {', '.join(sets)} "
             "WHERE id = %s AND tenant_id = %s "
             "RETURNING id, tenant_id, job_name, notes, status, match_threshold, "
-            "job_requirements, created_at, updated_at",
+            "greeting_mode, job_requirements, created_at, updated_at",
             params,
         )
         row = cursor.fetchone()
