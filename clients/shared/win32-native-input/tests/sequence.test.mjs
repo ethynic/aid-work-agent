@@ -571,6 +571,60 @@ function boundChromeWorld(processes) {
   return { world, win, rw }
 }
 
+const debugProcess = [{ pid: 3131, exeName: 'chrome.exe', commandLine: 'chrome.exe --remote-debugging-port=9333' }]
+const boundClick = { x: 100, y: 100, cssW: 1920, cssH: 1040, cdpPort: 9333, op: 'click' }
+
+test('已绑定主窗在前台且光标已就位时只需悬停与按压等待，仍核验观察', async () => {
+  const { world } = boundChromeWorld(debugProcess)
+  world.state.cursor = { x: 100, y: 140 }
+  let verified = 0
+  await performPhysicalInput({ api: world.api, sleep: world.sleep, log: () => {},
+    verifyObservation: async () => { verified++ } }, boundClick)
+  assert.equal(verified, 1)
+  assert.equal(world.state.calls.some(c => /attach|bringToTop|setForeground/.test(c)), false)
+  assert.equal(world.state.setCursorPosCount, 0)
+  assert.deepEqual(world.state.sleeps, [500, 70])
+  assert.deepEqual(world.state.calls.filter(c => c.startsWith('LEFT')), ['LEFTDOWN', 'LEFTUP'])
+})
+
+for (const scenario of ['最小化', '同进程弹窗前台', '其他进程前台']) {
+  test(`绑定主窗${scenario}时仍需激活并等待`, async () => {
+    const { world, win } = boundChromeWorld(debugProcess)
+    if (scenario === '最小化') world.state.windows.get(win).minimized = true
+    else world.state.foreground = world.addWindow({ owner: win, pid: scenario === '同进程弹窗前台' ? 3131 : 9999,
+      rect: { left: 0, top: 0, right: 10, bottom: 10 } })
+    await runClick(world, boundClick)
+    if (scenario === '最小化') assert.ok(world.state.calls.includes(`showWindow(${win},9)`))
+    assert.ok(world.state.calls.includes(`setForeground(${win})`))
+    assert.equal(world.state.sleeps[0], 400)
+    assert.equal(world.state.setCursorPosCount, 10)
+    assert.ok(world.state.calls.includes('LEFTUP'))
+  })
+}
+
+for (const change of ['失焦', '光标移开']) {
+  test(`绑定光标已就位，异步观察期间${change}仍在按下前拒绝`, async () => {
+    const { world } = boundChromeWorld(debugProcess)
+    world.state.cursor = { x: 100, y: 140 }
+    await assert.rejects(performPhysicalInput({ api: world.api, sleep: world.sleep, log: () => {},
+      verifyObservation: async () => {
+        if (change === '失焦') world.state.foreground = 0
+        else world.state.cursor.x++
+      } }, boundClick), error => error.kind === 'STALE_OBSERVATION')
+    assert.ok(!world.state.calls.includes('LEFTDOWN'))
+    assert.equal(world.state.contentClosed, 1)
+  })
+}
+
+test('绑定点击移动中取消，停止后续移位且不按下', async () => {
+  const { world } = boundChromeWorld(debugProcess)
+  const controller = new AbortController()
+  await assert.rejects(performPhysicalInput({ api: world.api, log: () => {}, signal: controller.signal,
+    sleep: async ms => { if (ms === 25) controller.abort() } }, boundClick), error => error.kind === 'STALE_OBSERVATION')
+  assert.equal(world.state.setCursorPosCount, 1)
+  assert.ok(!world.state.calls.includes('LEFTDOWN'))
+})
+
 test('绑定widget隐藏：不探测、不等待辅助窗口，按内容区输入', async () => {
   const { world, win, rw } = boundChromeWorld([{ pid: 3131, exeName: 'chrome.exe', commandLine: 'chrome.exe --remote-debugging-port=9333' }])
   world.state.windows.get(rw).visible = false

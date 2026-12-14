@@ -4,7 +4,7 @@
  *
  * 与 ps1 的对应关系：
  * - 绑定模式（cdpPort>0）：按 cmdline 唯一性定位调试 Chrome → BossWindowExperiment.Find(pid) →
- *   Foreground(win) → 400ms → RequireForeground(win)；非绑定：EnumWindows 标题关键字找窗。
+ *   必要时 Foreground(win) → 400ms，再 RequireForeground(win)；非绑定：EnumWindows 标题关键字找窗。
  * - 非绑定窗口最小化则 SW_RESTORE+400ms；AttachThreadInput 挂前台线程抬前台 → 解挂 → 400ms。
  * - 坐标换算：唯一顶层 Document 的物理矩形按 CssW/CssH 比例映射。
  * - 落点守卫：WindowFromPoint 根窗不是原主窗 → 抬窗（HWND_TOP）+300ms+复核一次，
@@ -107,9 +107,10 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
       if (bound) {
         const pid = findBrowserPidByDebugPort(api, request.cdpPort!)
         win = boundFind(api, pid)
-        boundForeground(api, win)
-        await sleep(400)
-        requireBoundForeground(api, win)
+        if (api.getForegroundWindow() !== win || api.isIconic(win)) {
+          boundForeground(api, win)
+          await sleep(400)
+        }
       } else {
         win = customTarget ? customTarget.win : findWindowByTitle(api, request.titleKeyword ?? 'BOSS直聘 - Google Chrome')
         if (win === 0) {
@@ -182,9 +183,11 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
         return
       }
       const cursor = readCursor(api)
-      for (let i = 1; i <= 10; i++) {
-        const mx = psInt(cursor.x + (sx - cursor.x) * i / 10)
-        const my = psInt(cursor.y + (sy - cursor.y) * i / 10)
+      const steps = bound && cursor.x === sx && cursor.y === sy ? 0 : 10
+      for (let i = 1; i <= steps; i++) {
+        ctx.signal?.throwIfAborted()
+        const mx = psInt(cursor.x + (sx - cursor.x) * i / steps)
+        const my = psInt(cursor.y + (sy - cursor.y) * i / steps)
         moveCursor(api, mx, my)
         await sleep(25)
       }

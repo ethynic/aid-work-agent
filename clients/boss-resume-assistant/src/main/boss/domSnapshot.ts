@@ -19,6 +19,8 @@ export interface DomSnapshot {
 export interface DomDocument {
   nodes: {
     nodeValue: SparseOrDense<number>
+    /** CDP 后端节点标识，旧快照可能缺失。按 nodeIndex 索引，不使用 layout 索引。 */
+    backendNodeId?: number[]
     /** 原生 INPUT/TEXTAREA 当前值；RareStringData 中 -1 表示空值。 */
     inputValue?: SparseOrDense<number>
     contentDocumentIndex: SparseOrDense<number>

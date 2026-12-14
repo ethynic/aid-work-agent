@@ -160,17 +160,17 @@ test('independent: popup appearing during capture discards the image instead of 
 test('independent: popup appearing after a segment scroll is caught by the post-capture check and never stitched', async () => {
   let blocked = false
   const clear = fixture(), obstruction = fixture({ where: 'root', paint: 51 })
-  const h = readerHarness(() => blocked ? obstruction : clear, undefined, count => { if (count === 2) blocked = true })
+  const h = readerHarness(() => blocked ? obstruction : clear, undefined, count => { if (count === 4) blocked = true })
   await assert.rejects(h.reader.readResume(), ResumeReadError)
   // Phase 2（设计 §3.3 决策 8）：后续段无截前快照，弹窗由截后校验拦截——该帧被拍摄但即弃，绝不入列/拼接
-  assert.deepEqual(h.counts(), { captures: 2, wheels: 2, stitches: 0 })
+  assert.deepEqual(h.counts(), { captures: 4, wheels: 4, stitches: 0 })
 })
 
 test('independent: a genuinely short, unobstructed resume can still confirm bottom using repeated pixels', async () => {
   const snap = fixture(), h = readerHarness(() => snap)
   const result = await h.reader.readResume()
   assert.equal(result.bottomReached, true); assert.equal(result.segments, 1)
-  assert.equal(h.counts().captures, 3); assert.equal(h.counts().stitches, 1)
+  assert.equal(h.counts().captures, 5); assert.equal(h.counts().stitches, 1)
 })
 
 test('independent: paint metadata is an explicit read-only snapshot option and stays off by default', async () => {

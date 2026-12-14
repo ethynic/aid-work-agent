@@ -4,6 +4,7 @@ import { DetailGreetExecutor, type DetailGreetDeps } from '../src/main/boss/Deta
 import { loadedSnapshot, type Card } from './loadedCandidateFixture.js'
 import { detailSnap } from './detailGreetFixture.js'
 import { WinClickError } from '../src/main/input/WinMouseClicker.js'
+import { indexedValues } from '../src/main/boss/domSnapshot.js'
 
 const NAME = '合成目标'
 function loadedNavigation(opts: {
@@ -33,6 +34,47 @@ function loadedNavigation(opts: {
     sleep: async () => {},
   }
   return { deps, wheels, clicks }
+}
+
+function clippedTarget(nameWidth: number, overflowX = 'hidden') {
+  const h = loadedNavigation({ y: 400, initialScroll: 100, freeze: true })
+  const snapshot = h.deps.snapshot
+  h.deps.snapshot = async () => {
+    const s = await snapshot()
+    if (h.clicks.length) return s
+    const d = s.documents[1]!
+    for (const [node, attrs] of indexedValues(d.nodes.attributes, 'attributes')) {
+      const cls = s.strings[attrs[1] ?? -1]
+      if (cls !== 'name' && cls !== 'row name-wrap') continue
+      const i = d.layout.nodeIndex.indexOf(node)
+      // Text [80,160) × [420,450). The other axis overflows without clipping.
+      d.layout.bounds[i] = cls === 'name' ? [80, 420, nameWidth, 4] : [80, 440, 4, 30]
+      const axis = cls === 'name' ? 0 : 1
+      d.layout.styles![i]![axis] = s.strings.push(axis === 0 ? overflowX : 'clip') - 1
+    }
+    return s
+  }
+  return h
+}
+
+test('open detail uses only the clipped name text, preserving owner offset and document scroll', async () => {
+  const h = clippedTarget(20)
+  await new DetailGreetExecutor(h.deps).openDetail({ name: NAME })
+  assert.deepEqual(h.clicks, [{ x: 290, y: 385 }])
+})
+
+test('open detail keeps the original text center on an axis with visible overflow', async () => {
+  const h = clippedTarget(20, 'visible')
+  await new DetailGreetExecutor(h.deps).openDetail({ name: NAME })
+  assert.deepEqual(h.clicks, [{ x: 320, y: 385 }])
+})
+
+for (const width of [0, 1]) {
+  test(`open detail refuses a name with no safe rounded midpoint (width ${width})`, async () => {
+    const h = clippedTarget(width)
+    await assert.rejects(new DetailGreetExecutor(h.deps).openDetail({ name: NAME }), /未找到/)
+    assert.equal(h.clicks.length, 0)
+  })
 }
 
 test('independent: opening a loaded target above the viewport scrolls upward instead of scanning down', async () => {

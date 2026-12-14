@@ -507,34 +507,31 @@ export class ResumeBatchReader {
         throw new ResumeBatchError('原候选来源在继续读取前已变化，未点击替代卡片')
       }
 
-      // 1. 点击姓名节点打开详情，轮询等大 canvas 出现（真机 ~600ms）。
-      //    首击偶发被吞（真机 2026-08-17 实证重击即开）→ 整个 OPEN_POLL_TIMEOUT 窗口内
-      //    最多 OPEN_CLICK_ATTEMPTS 次（防风控：不无限重点）。
+      // 1. 画布可能先于操作列和经历概览出现；已有画布时保留本轮等待，不关闭或重击。
       let rect: DeviceRect | null = null
       let lastSnap: DomSnapshot | null = null
       const clickSequence: string[] = []
       const openAttempts = Math.max(1, Math.ceil(OPEN_POLL_TIMEOUT / OPEN_POLL_INTERVAL))
       for (let i = 0; i < openAttempts && !rect; i++) {
-        if (i % OPEN_RECLICK_AFTER === 0 && i / OPEN_RECLICK_AFTER < OPEN_CLICK_ATTEMPTS
-          && (i === 0 || this.execution.ordinaryRetriesUsed === 0)) {
+        const clickDue = i % OPEN_RECLICK_AFTER === 0 && i / OPEN_RECLICK_AFTER < OPEN_CLICK_ATTEMPTS
+          && (i === 0 || this.execution.ordinaryRetriesUsed === 0)
+        const browse = (checkpoint.current?.nativeWindowRefusals ?? 0) >= 2
+          && !!checkpoint.current?.reference && !!this.deps.clickBrowse
+        const retrySnap = clickDue && (i > 0 || browse) ? await this.deps.snapshot() : null
+        if (retrySnap) {
+          if (inspectRecommendationResults(retrySnap).stopReason === 'no_matching_candidates' || excludedRecommendationName(retrySnap, card.name)) {
+            stopReason = 'recommendations_boundary'; break batchLoop
+          }
+          lastSnap = retrySnap
+          if (DetailGreetExecutor.detailReady(retrySnap)) {
+            rect = locateResumeCanvas(retrySnap)
+            break
+          }
+        }
+        if (clickDue && (!retrySnap || !locateResumeCanvas(retrySnap))) {
           let pt = card.namePoint
           let clickViewport = viewport
-          const browse = (checkpoint.current?.nativeWindowRefusals ?? 0) >= 2
-            && !!checkpoint.current?.reference && !!this.deps.clickBrowse
-          if (i > 0 || browse) {
-            let retrySnap = await this.deps.snapshot()
-            if (inspectRecommendationResults(retrySnap).stopReason === 'no_matching_candidates' || excludedRecommendationName(retrySnap, card.name)) {
-              stopReason = 'recommendations_boundary'; break batchLoop
-            }
-            lastSnap = retrySnap; rect = DetailGreetExecutor.detailReady(retrySnap) ? locateResumeCanvas(retrySnap) : null
-            if (rect) break
-            if (locateResumeCanvas(retrySnap)) {
-              if (!await this.tryCloseDetail()) {
-                stopReason = 'detail_not_closed'; needsRecovery('重试前残留详情未关闭，未点击背景候选人', 'unmet'); break batchLoop
-              }
-              retrySnap = await this.deps.snapshot()
-            }
-            lastSnap = retrySnap
+          if (retrySnap) {
             const cardsNow = this.locateCards(retrySnap)
             if (checkpoint.current?.reference && !resolveCandidateReference(retrySnap, card.name, checkpoint.current.reference)) {
               throw new ResumeBatchError('重试前原候选卡片已变化，未点击同名替代卡片')
@@ -546,13 +543,12 @@ export class ResumeBatchReader {
               throw new ResumeBatchError('重试前原候选来源不唯一或已变化，未点击同名替代卡片')
             }
             if (!freshCard?.namePoint) {
-              // 原卡片在重试前从列表消失（推荐流刷新/列表更新）：无残留详情（上方已关），
-              // 本份记失败后回到批次主循环——即使当前视口已无卡片，也复用主循环既有的
-              // 滚动、无进展与列表边界判断寻找后续候选人，不在此额外设空卡片门禁；
-              // 「禁止使用旧坐标」原则不变：不再点击原卡片
+              // 全列表仍有原姓名与卡片已经消失的原因不同，均不复用旧坐标。
               pushFailure(
                 card.name,
-                '点击后详情未打开，重试前原候选人卡片已从列表消失（列表已更新）',
+                freshSources.length > 0
+                  ? '点击后详情未打开，重试时列表中仍有该候选人，但姓名不在可操作区'
+                  : '点击后详情未打开，重试前原候选人卡片已从列表消失（列表已更新）',
                 `重试快照剩余 ${cardsNow.length} 张卡片，回到主循环继续`,
               )
               checkpoint.current = undefined
@@ -563,10 +559,10 @@ export class ResumeBatchReader {
           }
           if (i > 0) { this.execution.ordinaryRetriesUsed = 1; this.execution.attemptsUsed = 2 }
           clickSequence.push(`(${pt.x},${pt.y})姓名点`)
-          if (browse) {
+          if (browse && retrySnap) {
             // Fresh snapshot above proved the same candidate. CDP consumes CSS
             // px, not DOMSnapshot device bounds; use actual root geometry.
-            const { sx, sy } = this.rootCssScale(lastSnap!)
+            const { sx, sy } = this.rootCssScale(retrySnap)
             const cssPoint = { x: pt.x / sx, y: pt.y / sy }
             await this.input(() => this.deps.clickBrowse!(cssPoint))
           } else await this.input(() => this.deps.click(pt, clickViewport))
@@ -585,12 +581,13 @@ export class ResumeBatchReader {
         const canvasNote = canvases.length > 0
           ? `页面 CANVAS 尺寸：${canvases.map((c) => `${c.w}x${c.h}`).join('、')}`
           : '页面无 CANVAS 节点'
-        const nearMiss = canvases.some((c) => c.w >= 250 && c.h >= 250)
+        const hasCanvas = lastSnap && locateResumeCanvas(lastSnap)
+        const nearMiss = !hasCanvas && canvases.some((c) => c.w >= 250 && c.h >= 250)
         const { minW, minH } = canvasMinSize(viewport)
         pushFailure(
           card.name,
-          '点击卡片后简历详情未打开（未出现简历画布）',
-          `点击序列 ${clickSequence.join('→')}；${OPEN_POLL_TIMEOUT}ms 内未检出 >${minW}x${minH} 画布；` +
+          hasCanvas ? '简历画布已出现，但详情操作列或经历概览超时未就绪' : '点击卡片后简历详情未打开（未出现简历画布）',
+          `点击序列 ${clickSequence.join('→')}；${OPEN_POLL_TIMEOUT}ms 内未检出${hasCanvas ? '完整详情' : ` >${minW}x${minH} 画布`}；` +
             `${canvasNote}${nearMiss ? '；存在接近阈值的大画布，疑似详情实际已打开' : ''}`,
         )
         // 详情可能实际已打开但画布判定未命中（真机 2026-08-18：572 高画布被阈值卡掉）——
