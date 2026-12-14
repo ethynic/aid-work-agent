@@ -2660,6 +2660,18 @@ def cmd_sessions(workdir, account, request):
                 selected.add(cid)
                 if key in state['unresolved']:
                     state['retry'][cid] = state['unresolved'].pop(key)
+        if request.get('attachment') is not None:
+            # Exact attachment reads have no timeline page. Keep unresolved targets
+            # on the same identity-checked response so the caller can report resolve errors.
+            selected_list = sorted(selected)
+            if not selected_list:
+                result = {'ok': True, 'failed': failed}
+            elif request.get('metadata_only') or not first or len(selected_list) != 1 or failed:
+                return {'ok': False, 'error': failed[0]['code'] if failed else 'BAD_ARGS'}
+            else:
+                result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
+            return {**result, 'selected_sessions': selected_list,
+                    'self_user_id': context['self_user_id'], 'schema_version': context['schema_version']}
         if not selected:
             state['context_after'] = None
             return {'ok': True, 'sessions': [], 'pending_sessions': [], 'failed': failed,
@@ -2730,11 +2742,6 @@ def cmd_sessions(workdir, account, request):
                   'state': state, 'has_more': baseline and len(remaining) > len(context_page) or not baseline and len(rows) > limit,
                   'baseline': baseline, 'history_truncated': history_truncated, 'self_user_id': account,
                   'selected_sessions': selected_list, 'session_details': details}
-        if request.get('attachment') is not None:
-            if request.get('metadata_only') or request.get('state') is not None or len(selected_list) != 1 or failed:
-                return {'ok': False, 'error': failed[0]['code'] if failed else 'BAD_ARGS'}
-            result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
-            return {**result, 'selected_sessions': selected_list, 'session_details': details}
         if request.get('metadata_only') is True:
             if first and targets and len(targets) == 1 and 'conversation_id' in targets[0]:
                 output['send_context'] = context

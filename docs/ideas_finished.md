@@ -246,6 +246,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261214-1425 | 企微附件按消息取图提速 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p59-附件读取提速) | [计划](plans/plan-wecom-proxy-event-driven.md#p59-附件读取提速) |
 | 20261214-1350 | 企微识图提示词与调度评估 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p58-企微识图提示词与调度评估) | [计划](plans/plan-wecom-proxy-event-driven.md#p58-企微识图提示词与调度评估) |
 | 20261214-1317 | 企微群聊图片识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p57-企微图片识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p57-企微图片识别) |
 | 20261213-2047 | 企微 DPAPI 原生调用 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p51-企微-dpapi-原生调用) | [计划](plans/plan-wecom-proxy-event-driven.md#p51-企微-dpapi-原生调用) |
