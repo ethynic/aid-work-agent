@@ -54,6 +54,8 @@ def _is_transient_provider_error(error: BaseException) -> bool:
 # chat_lite 关闭思考的参数（按目标 provider 区分，三通道统一语义：主链路默认思考开启，lite 关闭）
 _LITE_THINKING_OFF_PARAMS = {
     "deepseek": {"thinking": {"type": "disabled"}},
+    # deepseek_qn 与 deepseek 同为 DeepSeek 协议，关思考参数一致
+    "deepseek_qn": {"thinking": {"type": "disabled"}},
     "qwen": {"enable_thinking": False},
     "zhipu": {"reasoning_effort": "low"},
 }
@@ -72,6 +74,8 @@ def _build_key_pool(provider_name: str) -> KeyPool:
         cfg = settings.llm.zhipu
     elif provider_name == "deepseek":
         cfg = settings.llm.deepseek
+    elif provider_name == "deepseek_qn":
+        cfg = settings.llm.deepseek_qn
     elif provider_name == "moonshot":
         cfg = settings.llm.moonshot
     else:
@@ -117,6 +121,13 @@ def _build_provider(provider_name: str, api_key: str, model: Optional[str] = Non
             model=model or settings.llm.deepseek.model,
             base_url=settings.llm.deepseek.base_url,
         )
+    elif provider_name == "deepseek_qn":
+        # DeepSeek 协议经七牛云兼容端点，复用 DeepSeekProvider
+        return DeepSeekProvider(
+            api_key=api_key,
+            model=model or settings.llm.deepseek_qn.model,
+            base_url=settings.llm.deepseek_qn.base_url,
+        )
     elif provider_name == "moonshot":
         return MoonshotProvider(
             api_key=api_key,
@@ -143,6 +154,7 @@ class LLMGateway:
         "qwen": QwenProvider,
         "zhipu": ZhipuProvider,
         "deepseek": DeepSeekProvider,
+        "deepseek_qn": DeepSeekProvider,
         "moonshot": MoonshotProvider,
     }
 
@@ -714,6 +726,8 @@ class LLMGateway:
             return settings.llm.zhipu.model
         elif self.provider_name == "deepseek":
             return settings.llm.deepseek.model
+        elif self.provider_name == "deepseek_qn":
+            return settings.llm.deepseek_qn.model
         elif self.provider_name == "moonshot":
             return settings.llm.moonshot.model
         return "unknown"

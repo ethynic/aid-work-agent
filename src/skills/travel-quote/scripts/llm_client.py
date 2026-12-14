@@ -135,13 +135,16 @@ def call_llm(prompt: str, *, timeout: float = 300.0,
             content = _extract_content(result, task, provider, model)
             _log_llm_call(task, provider, model, prompt, started, True)
             return content
-        elif provider == 'deepseek':
+        elif provider in ('deepseek', 'deepseek_qn'):
+            # deepseek_qn：DeepSeek 协议经七牛云兼容端点，与官方 deepseek 同分支
             import httpx
-            keys = settings.llm.deepseek.get_effective_keys()
+            cfg = getattr(settings.llm, provider)
+            keys = cfg.get_effective_keys()
             if not keys:
                 raise ValueError("DeepSeek API key 未配置")
-            model = model_override or getattr(settings.llm.deepseek, 'model', None) or 'deepseek-flash'
-            base_url = getattr(settings.llm.deepseek, 'base_url', None) or 'https://api.deepseek.com'
+            model = model_override or getattr(cfg, 'model', None) or 'deepseek-flash'
+            base_url = getattr(cfg, 'base_url', None) or (
+                'https://api.deepseek.com' if provider == 'deepseek' else 'https://api.qnaigc.com/v1')
             api_url = f"{base_url.rstrip('/')}/chat/completions"
             # 兜底关思考：调用方 _llm_kwargs 已按生效 provider 处理，此处兜底防漏（evaluate 等
             # 未传 extra_body 的调用点在 deepseek 思考开启时会烧穿小 max_tokens）
