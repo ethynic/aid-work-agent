@@ -141,6 +141,19 @@ Windows Node 24，工作目录 `clients/boss-resume-assistant`，`AID_BOSS_AUTO_
 
 本地交付 1.2.7。按打包手册先执行 `release-batch.ps1 -Component Boss -BossVersion 1.2.7 -TargetRuntimeResources <本机Runtime资源目录> -Plan`，再移除 `-Plan` 构建，均退出 0。交付包的源码提交为 `efca1a49c`。离线验签、原生模块加载、Runtime 0.2.25 兼容性和 ZIP SHA-256 通过。解包后 `ResumeReader.js`、`ResumeBatchReader.js`、`imageOps.js`、`toolDefs.js` 的 SHA-256 与通过测试的工作区构建一致。版本仅覆盖隔离副本，源码版本号不变。见[打包日志](../guides/deployment/release-logs/boss.md)。
 
+### 1.2.7 隔离安装与异常处理补验（2026-12-14）
+
+在 Windows 本机使用已安装 Runtime 0.2.25 自带的 Node、PluginStore、公开信任配置和 probePlugin，将交付的签名包导入空的临时运行目录。安装后就绪，禁用后无法解析或启动，重新启用并重建插件存储实例后仍可核验执行入口。只读诊断通过，版本为 1.2.7，声明 25 个工具。随后卸载并清理临时目录，退出 0。没有替换日常插件、操作桌面安装界面、重启日常 Runtime 或执行安装后的批量业务读取。
+
+设置 `AID_BOSS_AUTO_CHROME=0` 和 `AID_WIN32_REAL_INPUT=0`，分别在共享输入和 BOSS 客户端目录执行以下定向测试，退出码均为 0。66 项和 82 项通过，无跳过。BOSS 的 82 项属于前述全量回归的子集。
+
+```powershell
+node --test --test-reporter=tap tests/sequence.test.mjs tests/keyboard.test.mjs tests/widget-hidden-independent.test.mjs
+node --test --test-reporter=tap dist/tests/win-mouse-clicker.test.js dist/tests/widget-hidden-recovery.test.js dist/tests/widget-hidden-recovery-independent.test.js dist/tests/independent-recovery-boundaries.test.js dist/tests/visual-recovery.test.js dist/tests/browser-page-recovery.test.js dist/tests/operations-progress-cancel.test.js
+```
+
+这些测试覆盖视口、前台或焦点变化时的拒绝、取消及异常恢复。检查本机当日可用的 Runtime 日志，未找到与历史两次 `STALE_OBSERVATION` 对应的事件。两次具体原因仍未确认。此项验证没有评估平台识别效果。
+
 ## 二期预登记（本期交付后评估）
 
 1. 拼接对齐算法升级（特征匹配）+ 滚动步长回 8 格：预期再省 2-3s/份
