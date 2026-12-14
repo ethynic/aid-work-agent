@@ -42,7 +42,7 @@ import { PagePostconditionError } from '../operations/pageOperation.js'
 import { excludedRecommendationName, inspectRecommendationResults, type RecommendationStopReason } from './RecommendationResultBoundary.js'
 import { WinClickError } from '../input/WinMouseClicker.js'
 import { BusinessOperationState } from './BusinessOperationState.js'
-import { loadedCandidates, candidateButtonVisible, candidateScrollEvent, frameViewport, candidateReference, resolveCandidateReference } from './LoadedCandidateNavigation.js'
+import { loadedCandidates, candidateButtonVisible, candidateScrollEvent, frameViewport, candidateReference, resolveCandidateReference, rootHtmlScale } from './LoadedCandidateNavigation.js'
 
 export class DetailGreetError extends Error {
   constructor(message: string) {
@@ -289,9 +289,10 @@ export class DetailGreetExecutor {
       const b = document.layout.bounds[layoutIndex]
       if (b && b.length === 4) containerBounds = [b[0]!, b[1]!, b[2]!, b[3]!]
     }
-    // 宽度/高度守卫：操作列是 canvas 右侧窄列（真机 ≈300×150 device px）；上爬后容器接近
-    // 整页尺寸说明页面结构不符预期（爬到列表/弹层大容器），fail-loud 拒绝按该容器消歧
-    if (containerBounds && (containerBounds[2] > 500 || containerBounds[3] > 600)) {
+    // 操作列上限按 CSS 尺寸判断；比例不可靠时沿用设备像素上限。定位与点击保留原始 bounds。
+    const scale = rootHtmlScale(snap)
+    if (containerBounds && (containerBounds[2] / (scale?.sx ?? 1) > 500 || containerBounds[3] / (scale?.sy ?? 1) > 600
+      || (scale && containerBounds[2] >= scale.vp.width && containerBounds[3] >= scale.vp.height))) {
       throw new DetailGreetError(
         `详情操作列未定位到：容器几何异常（${Math.round(containerBounds[2])}x${Math.round(containerBounds[3])}，` +
           '操作列应为 canvas 右侧窄列），页面结构可能已变化，请人工查看页面',
