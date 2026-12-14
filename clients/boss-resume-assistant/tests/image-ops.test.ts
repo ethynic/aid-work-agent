@@ -180,6 +180,79 @@ test('设备宽 1548 的三段简历：常规接缝取整和 85 行短尾均不�
   assert.ok(stitched.data.equals(base))
 })
 
+for (const pattern of [20, 17, '非周期文字'] as const) {
+  test(`相似的局部内容误导降采样时仍可找回 1833 行重叠：${pattern}`, () => {
+    const width = 1548, height = 2456, step = 623, total = height + step
+    const base = Buffer.alloc(width * total * 4, 255)
+    const rnd = mulberry32(42)
+    const ink = Buffer.from([42, 42, 42, 255])
+    if (pattern === '非周期文字') {
+      // 行距、行宽与字块内的横画都不同，白底留空。
+      for (let top = 20; top < total - 24; top += 30 + Math.floor(rnd() * 26)) {
+        const right = 100 + Math.floor(rnd() * (width - 160))
+        for (let x = 40; x < right; x += 20) {
+          const strokes = 1 + Math.floor(rnd() * 6)
+          for (let i = 0; i < strokes; i++) {
+            const y = top + Math.floor(rnd() * 17)
+            base.fill(ink, (y * width + x) * 4, (y * width + x + 16) * 4)
+          }
+        }
+      }
+    } else {
+      for (let y = 0; y < total; y += pattern) {
+        const color = Buffer.from([rnd() * 256, rnd() * 256, rnd() * 256, 255])
+        base.fill(color, y * width * 4, Math.min(total, y + pattern) * width * 4)
+      }
+    }
+    // 末尾 292 行与下一屏开头局部相似，但左栏不同，不应取代有完整原图证据的长接缝。
+    base.copy(base, (height - 292) * width * 4, step * width * 4, (step + 292) * width * 4)
+    const left = pattern === '非周期文字' ? 55 : 227
+    for (let y = height - 292; y < height; y++) base.fill(ink, y * width * 4, (y * width + left) * 4)
+    const a = segmentOf(base, width, height, step, 0), b = segmentOf(base, width, height, step, 1)
+    for (let i = step * width * 4; i < a.data.length; i += 4 * 499) a.data[i] = a.data[i]! ^ 255
+    const seam = findOverlap(a, b)
+    assert.deepEqual(seam, { overlap: 1833, mis: 0 })
+    assert.ok(stitchVertical([a, b], [seam.overlap]).data.equals(base))
+  })
+}
+
+/** 20 行色带的不同局部在 RGB 容差内近似，只有真实平移才逐字节一致。 */
+function similarBands(width: number, height: number, color: number[], period = Infinity): Buffer {
+  const base = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y += 20) {
+    const band = (y / 20) % period
+    const rgba = Buffer.from([...color.map(n => n * band % 256), 255])
+    base.fill(rgba, y * width * 4, Math.min(y + 20, height) * width * 4)
+  }
+  return base
+}
+
+for (const start of [1666, 1667]) {
+  test(`抽样零错配并列：第二屏起点 ${start}，短尾唯一精确匹配时不重复正文`, () => {
+    const width = 1548, height = 2456
+    const base = similarBands(width, height + 1752, [83, 139, 229])
+    const parts = [0, start, 1752].map(y => segmentOf(base, width, height, y, 1))
+    const seams = parts.slice(1).map((b, i) => findOverlap(parts[i]!, b))
+    assert.deepEqual(seams, [{ overlap: height - start, mis: 0 }, { overlap: height - (1752 - start), mis: 0 }])
+    assert.ok(stitchVertical(parts, seams.map(s => s.overlap)).data.equals(base))
+  })
+}
+
+test('抽样零错配并列：常规接缝仅在 RGBA 全等时以 951 行替代 211 行', () => {
+  const width = 760, height = 1237, step = 286
+  const base = similarBands(width, height + step, [69, 89, 173])
+  const a = segmentOf(base, width, height, step, 0), b = segmentOf(base, width, height, step, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 951, mis: 0 })
+  assert.deepEqual(findOverlap(a, withPixelDelta(b, 0, 0, 0, 0, 0, -1)), { overlap: 211, mis: 0 })
+})
+
+test('原图周期为 2100 行，270 和 2370 行都精确匹配时保持粗定位', () => {
+  const width = 1548, height = 2456
+  const base = similarBands(width, height + 1752, [83, 139, 229], 105)
+  const a = segmentOf(base, width, height, 1666, 1), b = segmentOf(base, width, height, 1752, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 267, mis: 0.27 })
+})
+
 test('末段轻微重绘后仍按已知平移拼接，保留尾段末行', () => {
   const width = 760, height = 1264, step = 39
   const base = baseResumeLike(width, height + step)

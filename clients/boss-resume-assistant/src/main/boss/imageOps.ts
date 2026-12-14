@@ -434,15 +434,18 @@ export interface OverlapResult {
   mis: number
 }
 
-/** 按原图行复核一个降采样格内的舍入误差，以及最后一滚不足 5% 画面高度的短尾。 */
+/** 按原图行复核正常重叠范围、降采样初选附近及最后一滚不足 5% 的短尾。 */
 function refineOverlap(a: RgbaImage, b: RgbaImage, coarse: OverlapResult): OverlapResult {
   const height = Math.min(a.height, b.height)
   const radius = Math.ceil(a.width / DOWNSCALE_WIDTH)
-  const tail = Math.floor(height * OVERLAP_HI_RATIO)
+  const start = Math.max(1, Math.min(coarse.overlap - radius, Math.floor(height * OVERLAP_LO_RATIO)))
   const step = Math.max(1, Math.floor(a.width / 32))
+  const maxPerRow = Math.ceil(a.width / step)
+  const zeroMatches: number[] = []
   let best = Infinity, runnerUp = Infinity, result = coarse
-  for (let rows = Math.max(1, Math.min(coarse.overlap - radius, tail)); rows <= height; rows++) {
-    if (rows > coarse.overlap + radius && rows < tail) continue
+  candidates: for (let rows = start; rows <= height; rows++) {
+    // 最优错配率上限为 1%，次优只在 2% 以内影响判定。即使剩余采样全部正确也超限时跳过。
+    const maxBad = rows * maxPerRow * .02
     // 每行交错抽列，保留纵向单像素精度。沿用降采样的 RGB 色差容忍度。
     const offset = (a.height - rows) * a.width * 4
     let bad = 0, compared = 0
@@ -453,13 +456,26 @@ function refineOverlap(a: RgbaImage, b: RgbaImage, coarse: OverlapResult): Overl
         if (d > COLOR_TOL) bad++
         compared++
       }
+      if (bad > maxBad) continue candidates
     }
     const rate = bad / compared
+    if (bad === 0) zeroMatches.push(rows)
     if (rate < best) {
       runnerUp = best
       best = rate
       result = { overlap: rows, mis: quantizeRatio(bad, compared, 2) }
     } else if (rate < runnerUp) runnerUp = rate
+  }
+  // 抽样容差会把相近色带判成并列。只有完整 RGBA 唯一匹配且非整屏才可消歧。
+  if (zeroMatches.length > 1) {
+    let exact = 0
+    for (const rows of zeroMatches) {
+      const bytes = rows * a.width * 4
+      if (!a.data.subarray(a.data.length - bytes).equals(b.data.subarray(0, bytes))) continue
+      if (exact || rows === height) return coarse
+      exact = rows
+    }
+    return exact ? { overlap: exact, mis: 0 } : coarse
   }
   // 仅接受强且唯一的对齐。要求次优错配至少翻倍且拉开 0.25 个百分点，
   // 避免在空白、近乎无字或平铺重复的画面中凭少数像素扩大接缝。
