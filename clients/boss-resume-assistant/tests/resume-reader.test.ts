@@ -2,7 +2,7 @@
  * ResumeReader 单测：在线简历读取链路（定位 canvas → 回顶 → 分段截图到底 → 拼接 → 返回拼接长图）。
  * fake 注入 snapshot/captureFullpage/wheel/sameView/stitch（参照 job-switcher.test.ts 风格）。
  *
- * P1 到底判定（2026-09-02 真机假到底加固）：字节差 ≥ BOTTOM_SIZE_EPSILON 快路径直接入列（不调
+ * 到底判定：字节差 ≥ BOTTOM_SIZE_EPSILON 时严格比较画布原始像素（不调
  * sameView）；字节差 < epsilon 调 sameView 像素确认；像素相同再滚一次 + 等更久再截一张，仍相同
  * （连续两次相同）才确认到底并丢弃两张重复截图；不同则滚动被吞恢复，确认截图入列继续。
  * 2026-09-17 去 OCR 化：读取结果只含拼接长图与截图/拼接元信息，无任何文本字段
@@ -33,6 +33,7 @@ import {
   type ResumeReadDeps,
 } from '../src/main/boss/ResumeReader.js'
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
+import { encodePng } from '../src/main/boss/imageOps.js'
 
 /**
  * 构造 snapshot：根视口默认 1249x1277（doc0，owner 偏移 0），可用 viewport 覆盖（自适应门槛测试用）。
@@ -171,6 +172,7 @@ function makeFake(captureSizes: number[]): Fake {
     wheel: async (deltaY, notches) => {
       f.wheels.push({ deltaY, notches })
     },
+    canvasPixels: buf => buf, // 脚本化字节数测试直接用假帧表示画布内容
     sameView: async (a, b) => {
       f.sameViewCalls.push({ a, b })
       if (f.sameViewError) throw f.sameViewError
@@ -396,7 +398,47 @@ test('回顶：即使三帧完全相同，确认帧截后被遮挡也不得作�
   assert.equal(f.stitchCalls.length, 0)
 })
 
-// ---------- readResume 主链路（P1 到底判定 = 字节快路径 + sameView 像素确认 + 连续两次相同） ----------
+// ---------- readResume 主链路（按整页字节差选择画布比对方式，连续两次相同才确认到底） ----------
+
+for (const scenario of ['外部变化', '仅补滚时外部变化', '补滚恢复正文', '补滚截图时取消'] as const) {
+  test(`整页 PNG 大差异只按画布原始像素判重：${scenario}`, async () => {
+    const width = 400, height = 300
+    const data = Buffer.alloc(width * height * 4, 255)
+    const png = () => encodePng({ data, width, height })
+    const first = png()
+    for (let i = 0; i < width * 10; i++) data[4 * i] = (i * i) % 251 // 顶部栏在画布外
+    const outside = png()
+    data[4 * (269 * width + 319)] = 0 // 画布右下角仅一个色道改变，不能被降采样吞掉
+    const tail = png()
+    assert.ok(outside.length - first.length >= 200 && tail.length - first.length >= 200)
+    const recovered = scenario === '补滚恢复正文'
+    const cancel = scenario === '补滚截图时取消'
+    const frames = [first, cancel || scenario === '仅补滚时外部变化' ? first : outside, recovered ? tail : outside]
+    const f = makeFake([1000])
+    delete f.readerDeps.canvasPixels // 真实 PNG 解码与裁剪
+    f.readerDeps.snapshot = async () => canvasSnap({ viewport: [width, height], canvases: [[40, 20, 280, 250]] })
+    f.readerDeps.captureFullpage = async () => frames[Math.min(2, f.wheels.filter(w => w.deltaY < 0).length)]!
+    if (cancel) {
+      const controller = new AbortController()
+      const capture = f.readerDeps.captureFullpage
+      f.readerDeps.captureFullpage = async () => {
+        const frame = await capture()
+        if (frame === outside) controller.abort()
+        return frame
+      }
+      await assert.rejects(makeReader(f, { signal: controller.signal }).readResume(), { name: 'CancelledError' })
+      assert.deepEqual(f.wheels, [...TOP, DOWN, DOWN])
+      assert.equal(f.stitchCalls.length, 0)
+      assert.equal(existsSync(path.dirname(f.sameViewCalls[0]!.a)), false)
+      return
+    }
+    const result = await makeReader(f).readResume()
+    assert.equal(result.bottomReached, true)
+    assert.equal(result.segments, recovered ? 2 : 1)
+    assert.deepEqual(f.wheels.filter(w => w.deltaY < 0), Array(recovered ? 4 : 2).fill(DOWN))
+    if (recovered) assert.match(f.stitchCalls[0]!.parts[1]!, /part-raw-2\.png$/)
+  })
+}
 
 test('正常 3 段：第 4 段字节相同 → sameView 确认 → 再滚再截仍相同 → 确认到底（丢弃 2 张重复截图）', async () => {
   const f = makeFake([1000, 2000, 3000, 3000, 3000]) // 第 4/5 次截图与第 3 段相同
@@ -511,12 +553,15 @@ test('②b 字节相同但像素不同（canvas 重绘噪声）→ 不判到底�
   assert.equal(f.sameViewCalls.length, 3)
 })
 
-test('③ 快路径：字节差 ≥ epsilon 的相邻段不调 sameView（省一次 PS 调用）', async () => {
-  // 每段字节差 500 ≥ BOTTOM_SIZE_EPSILON=200 → 永不触发像素确认；并入 MAX_SEGMENTS 边界用例
-  const sizes = Array.from({ length: 30 }, (_, i) => 1000 + i * 500)
+test('③ 字节差 ≥ epsilon 的相邻段严格比较画布，不调 sameView', async () => {
+  // 恰好达到阈值，每段均有新内容。持续滚动时，上一入列段的原始画布不应反复解码。
+  const sizes = Array.from({ length: 30 }, (_, i) => 1000 + i * 200)
   const f = makeFake(sizes)
+  let crops = 0
+  f.readerDeps.canvasPixels = buf => { crops++; return buf }
   const res = await makeReader(f).readResume()
-  assert.equal(f.sameViewCalls.length, 0) // 快路径：字节差足够大，直接判「不同」
+  assert.equal(f.sameViewCalls.length, 0)
+  assert.equal(crops, MAX_SEGMENTS)
   assert.equal(res.segments, MAX_SEGMENTS)
   assert.equal(res.bottomReached, false)
 })
@@ -560,6 +605,39 @@ test('取消（signal 在到底确认路径中触发）：确认滚动前检查�
   assert.equal(f.captures.length, EXTRA_PROBES + 2)
 })
 
+for (const stage of ['补滚等待', '补滚比对相同', '补滚比对不同', '拼接前', '拼接中'] as const) {
+  test(`取消读取（${stage}）：不再滚动、启动拼接或保存长图`, async () => {
+    const f = makeFake([1000, 1000, 1000])
+    const controller = new AbortController()
+    const saveImageTo = path.join(os.tmpdir(), `boss-cv-cancel-${randomUUID()}.png`)
+    const { sameView, stitch } = f.readerDeps
+    f.readerDeps.sleep = async () => {
+      if (stage === '补滚等待' && f.wheels.length === TOP.length + 2) controller.abort()
+    }
+    f.readerDeps.sameView = async (a, b) => {
+      await sameView(a, b)
+      if (f.sameViewCalls.length < 2) return true
+      if (stage === '补滚比对相同' || stage === '补滚比对不同') controller.abort()
+      return stage !== '补滚比对不同'
+    }
+    f.readerDeps.onProgress = () => { if (stage === '拼接前') controller.abort() }
+    f.readerDeps.stitch = async (...args) => {
+      if (stage === '拼接中') controller.abort()
+      return stitch(...args)
+    }
+    try {
+      await assert.rejects(makeReader(f, { signal: controller.signal }).readResume({ saveImageTo }), { name: 'CancelledError' })
+      assert.deepEqual(f.wheels, [...TOP, DOWN, DOWN])
+      if (stage === '补滚等待') assert.equal(f.captures.length, EXTRA_PROBES + 2)
+      assert.equal(f.stitchCalls.length, stage === '拼接中' ? 1 : 0)
+      assert.equal(existsSync(saveImageTo), false)
+      assert.equal(existsSync(path.dirname(f.sameViewCalls[0]!.a)), false)
+    } finally {
+      await fs.rm(saveImageTo, { force: true })
+    }
+  })
+}
+
 test('saveImageTo：拼接图被复制到目标路径（内容一致）', async () => {
   const f = makeFake([1000, 1000, 1000])
   const saveTo = path.join(os.tmpdir(), `boss-cv-save-${randomUUID()}.png`)
@@ -579,7 +657,7 @@ test(`⑥ 段数上限 MAX_SEGMENTS=${MAX_SEGMENTS}：一直不到底时最多 $
   assert.equal(res.segments, MAX_SEGMENTS)
   assert.equal(res.bottomReached, false) // 未确认到底：调用方必须警告可能截断，绝不静默当完整简历
   assert.equal(f.captures.length, EXTRA_PROBES + MAX_SEGMENTS)
-  assert.equal(f.sameViewCalls.length, 0) // 快路径：字节差 ≥ epsilon 不调 sameView
+  assert.equal(f.sameViewCalls.length, 0) // 字节差 ≥ epsilon 不调容差比对
   assert.equal(f.stitchCalls[0]!.parts.length, MAX_SEGMENTS)
   assert.deepEqual(res.suspectSeams, []) // fake 默认接缝错配率 0.08 < 阈值
   // 最后一段入库后不再多滚：回顶 + 每段后滚 15 次

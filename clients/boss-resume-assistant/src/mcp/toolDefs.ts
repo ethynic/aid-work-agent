@@ -8,7 +8,8 @@
  * 用 zod v4 toJSONSchema 生成 list_tools 的 inputSchema）。
  *
  * 写动作硬上限在 schema 层收紧（设计 §14）：greet 单次最大 3、accept 最大 1、reject 固定 1；
- * resume_batch 因单份约 37-40 秒滚动截图（2026-11-10 提速一期推算值，真机验收后复核）也收紧到 3；
+ * resume_batch 上限 3。2026-12-14 本机首批 3 份耗时 53.76 秒，含打开、滚动、拼接和关闭。
+ * 实际耗时随设备和简历长度变化，完整样本见 docs/plans/plan-boss-resume-read-speedup.md。
  * CLI/operation 层的上限（10）不变。
  */
 import { z } from 'zod'

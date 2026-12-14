@@ -26,8 +26,8 @@
  * scrollOffset 判断滚动/到底。P0 用「相邻两段整页 PNG 字节数差 < 200 即到底」，但 2026-09-02 真机
  * 发现假到底：滚动被吞（Win32 滚轮事件偶发失效，重试即成功）或 canvas 懒加载未跟上时相邻截图也
  * 相同 ≠ 真到底，两份真机简历都在 3-4 段处被误判、底部「专业技能」被切半。P1 加固为三层：
- *   ① 字节差 ≥ BOTTOM_SIZE_EPSILON → 直接判「不同」（快路径，跳过像素比对）；
- *   ② 字节差 < epsilon → sameView dep（scripts/cv-segdiff.ps1）裁剪 canvas 区域做像素级同画面确认；
+ *   ① 字节差 ≥ BOTTOM_SIZE_EPSILON → 仅当画布原始像素完全一致才判相同，排除画布外变化；
+ *   ② 字节差 < epsilon → sameView 裁剪 canvas 区域做容差比对；
  *   ③ 像素相同不立即判到底——再滚一次、等更久（懒加载留时间）再截一张，仍相同才确认到底
  *     （连续两次相同），否则说明上次滚动被吞，把确认截图入列继续。
  *
@@ -54,6 +54,7 @@ import {
 import { viewportOf, FILTER_SNAPSHOT_OPTIONS } from './FilterSetter.js'
 import { snapshotNodeVisible } from './SnapshotVisibility.js'
 import { frameViewport } from './LoadedCandidateNavigation.js'
+import { cropRect, decodePng } from './imageOps.js'
 import { jitter, type DelayRange } from './timing.js'
 import { CancelledError } from '../operations/types.js'
 
@@ -74,9 +75,10 @@ export interface ResumeReadDeps {
   captureFullpage(): Promise<Buffer>
   /** Win32 滚轮（真实实现经 WinMouseClicker.wheel 走 native FFI；deltaY<0 向下，单位=格×120） */
   wheel(deltaY: number, notches: number): Promise<void>
-  /** 像素级同画面确认（真实实现调 scripts/cv-segdiff.ps1）：比对两段整页截图的 canvas 区域
-   *  是否同一画面。只在相邻段字节差 < BOTTOM_SIZE_EPSILON 时被调（快路径跳过 PS 调用） */
+  /** 相邻段字节差 < BOTTOM_SIZE_EPSILON 时，按画布区域容差比对 */
   sameView(a: string, b: string): Promise<boolean>
+  /** 大字节差时提取画布原始 RGBA，默认从整页 PNG 按设备坐标裁剪 */
+  canvasPixels?(buf: Buffer, rect: DeviceRect): Buffer
   /** 裁剪 + 重叠对齐 + 垂直拼接（真实实现调 scripts/cv-stitch.ps1） */
   stitch(
     parts: string[],
@@ -126,7 +128,7 @@ export const SEGMENT_WHEEL_NOTCHES = 5
 /** 滚动后等 canvas WASM 重绘（ms）。太早截图会拿到上一段内容。2026-11-10 提速 Phase 1：
  *  定值 900 → 区间 {500,600} 随机抖动（固定间隔是机器人特征，拟人化；重绘下限经真机 ~500ms 校准） */
 export const SEGMENT_REPAINT_DELAY: DelayRange = { min: 500, max: 600 }
-/** 相邻段整页 PNG 字节数差 < 200 → 候选「相同」，需 sameView 像素级确认（快路径：差 ≥ 200 直接判不同） */
+/** 整页 PNG 字节差低于阈值时允许容差比对，其余只认画布原始像素全等 */
 export const BOTTOM_SIZE_EPSILON = 200
 /** 到底确认路径的额外等待（ms）：比常规重绘等待更久，给 canvas 懒加载留时间（假到底主因之一）。
  *  2026-11-10 提速 Phase 1：1800 → 1000（保持定值语义不变——确认路径判到底必须稳，
@@ -341,6 +343,16 @@ function canvasObservation(snap: DomSnapshot) {
 
 type CanvasObservation = NonNullable<ReturnType<typeof canvasObservation>>
 
+interface CapturedPart {
+  buf: Buffer
+  file: string
+  pixels?: Buffer
+}
+
+function canvasPixels(buf: Buffer, { x, y, w, h }: DeviceRect): Buffer {
+  return cropRect(decodePng(buf), x, y, w, h).data
+}
+
 function matchesCanvas(base: CanvasObservation, current: CanvasObservation): boolean {
   const a = base.rect, b = current.rect
   if (a.x !== b.x || a.w !== b.w || a.h !== b.h) return false
@@ -361,6 +373,10 @@ export class ResumeReader {
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
   }
 
+  private checkCancelled(message?: string): void {
+    if (this.deps.signal?.aborted) throw new CancelledError(message)
+  }
+
   /** 定位简历 canvas（代理到模块级 locateResumeCanvas，便于单测/operation 前置校验复用） */
   locateCanvas(snap: DomSnapshot): DeviceRect | null {
     return locateResumeCanvas(snap)
@@ -372,7 +388,7 @@ export class ResumeReader {
    * 任何一步失败抛 ResumeReadError / CancelledError（fail-loud），临时目录在 finally 清理。
    */
   async readResume(opts: { saveImageTo?: string } = {}): Promise<ResumeReadResult> {
-    if (this.deps.signal?.aborted) throw new CancelledError()
+    this.checkCancelled()
     const snap0 = await this.deps.snapshot()
     const canvas = canvasObservation(snap0)
     if (!canvas) {
@@ -388,55 +404,52 @@ export class ResumeReader {
     await fs.mkdir(tmpDir, { recursive: true })
     try {
       // 首段采图时回顶，随后分段循环（P1 三层到底判定，见类头注释）：
-      //    截图 → 字节差 ≥ epsilon 直接入列（快路径）；字节差 < epsilon → sameView 像素确认 →
+      //    截图 → 按整页字节差选择严格或容差画布比对 →
       //    相同则进入确认路径（再滚 5 格 + 等更久 + 再截一张），确认截图仍相同才判到底并丢弃两张
       //    重复截图；不同则说明上次滚动被吞，确认截图入列继续。段数由 parts.length < MAX_SEGMENTS
       //    控制，总截图次数另设 MAX_CAPTURES 安全上限（防确认路径死循环）。
       const parts: string[] = []
-      let prevBytes = -1
+      let previous: CapturedPart | undefined
       let bottomReached = false
       let captures = 0
       for (;;) {
-        if (this.deps.signal?.aborted) throw new CancelledError('已取消：分段截图阶段中止')
+        this.checkCancelled('已取消：分段截图阶段中止')
         if (parts.length >= MAX_SEGMENTS) break // 段数上限：未确认到底，bottomReached=false（调用方警告）
         if (captures >= MAX_CAPTURES) break // 总截图次数安全上限（同上，不静默当到底）
-        const cap = await this.capturePart(tmpDir, captures++)
-        let buf = cap.buf
-        let file = cap.file
-        if (parts.length > 0 && Math.abs(buf.length - prevBytes) < BOTTOM_SIZE_EPSILON) {
-          const lastFile = parts[parts.length - 1]!
-          const same = await this.sameViewOrFail(file, lastFile)
+        let cap = await this.capturePart(tmpDir, captures++)
+        if (previous) {
+          const same = await this.sameViewOrFail(cap, previous, rect)
           if (same) {
             // 疑似到底 → 确认路径：再滚一次（同段距）+ 等更久（懒加载）+ 再截一张
-            if (this.deps.signal?.aborted) throw new CancelledError('已取消：分段截图阶段中止')
+            this.checkCancelled('已取消：分段截图阶段中止')
             if (captures >= MAX_CAPTURES) {
-              await fs.rm(file, { force: true })
+              await fs.rm(cap.file, { force: true })
               break
             }
             await this.deps.wheel(-120, SEGMENT_WHEEL_NOTCHES)
             await this.sleep(BOTTOM_CONFIRM_DELAY)
+            this.checkCancelled()
             // 到底确认路径只在 parts.length ≥ 1 时进入，恒为后续段（截后单快照校验）
             const cap2 = await this.capturePart(tmpDir, captures++)
-            const confirmed =
-              Math.abs(cap2.buf.length - prevBytes) < BOTTOM_SIZE_EPSILON &&
-              (await this.sameViewOrFail(cap2.file, lastFile))
+            const confirmed = await this.sameViewOrFail(cap2, previous, rect)
+            this.checkCancelled()
             if (confirmed) {
               // 连续两次相同 → 真到底：丢弃两张重复截图（本张 + 确认截图）
-              await fs.rm(file, { force: true })
+              await fs.rm(cap.file, { force: true })
               await fs.rm(cap2.file, { force: true })
               bottomReached = true
               break
             }
             // 确认截图与上一段不同 → 上次滚动被吞（真机已知「重试即成功」）：
             // 丢弃第一张重复截图，确认截图入列代替它，继续正常循环
-            await fs.rm(file, { force: true })
-            buf = cap2.buf
-            file = cap2.file
+            await fs.rm(cap.file, { force: true })
+            cap = cap2
           }
         }
-        parts.push(file)
-        prevBytes = buf.length
+        parts.push(cap.file)
+        previous = cap
         if (parts.length >= MAX_SEGMENTS) break // 已满段：后面不允许再截图，不再滚动（滚了也白滚）
+        this.checkCancelled()
         await this.deps.wheel(-120, SEGMENT_WHEEL_NOTCHES)
         await this.sleep(jitter(SEGMENT_REPAINT_DELAY.min, SEGMENT_REPAINT_DELAY.max))
       }
@@ -446,9 +459,12 @@ export class ResumeReader {
 
       // 3. 拼接（scripts/cv-stitch.ps1：按 canvas device 区域裁剪 + 颜色容差重叠对齐 + 垂直拼接），
       //    取回每接缝错配率 seamMis（质量元信息，mis 大的接缝内容可能重复/缺失）。
+      this.checkCancelled()
       this.deps.onProgress?.('stitch', { segments: parts.length })
+      this.checkCancelled()
       const stitchedFile = path.join(tmpDir, 'stitched.png')
       const { width, height, seamMis } = await this.deps.stitch(parts, rect, stitchedFile)
+      this.checkCancelled()
       if (opts.saveImageTo) {
         await fs.copyFile(stitchedFile, opts.saveImageTo)
       }
@@ -495,10 +511,12 @@ export class ResumeReader {
     return scrollAndCapture(remaining)
   }
 
-  private async capturePart(tmpDir: string, index: number): Promise<{ buf: Buffer; file: string }> {
+  private async capturePart(tmpDir: string, index: number): Promise<CapturedPart> {
     const buf = index === 0 ? await this.captureTop() : await this.captureFrame(false)
+    this.checkCancelled()
     const file = path.join(tmpDir, `part-raw-${index}.png`)
     await fs.writeFile(file, buf)
+    this.checkCancelled()
     return { buf, file }
   }
 
@@ -518,14 +536,20 @@ export class ResumeReader {
     return buf
   }
 
-  /** sameView dep 包装：非取消类异常统一转 ResumeReadError（fail-loud，如 cv-segdiff.ps1 裁剪越界） */
-  private async sameViewOrFail(a: string, b: string): Promise<boolean> {
+  /** 候选和补滚帧都与上一入列段比较。按需缓存裁剪结果，避免重复解码。 */
+  private async sameViewOrFail(a: CapturedPart, b: CapturedPart, rect: DeviceRect): Promise<boolean> {
     try {
-      return await this.deps.sameView(a, b)
+      if (Math.abs(a.buf.length - b.buf.length) < BOTTOM_SIZE_EPSILON) {
+        return await this.deps.sameView(a.file, b.file)
+      }
+      const pixels = this.deps.canvasPixels ?? canvasPixels
+      a.pixels ??= pixels(a.buf, rect)
+      b.pixels ??= pixels(b.buf, rect)
+      return a.pixels.equals(b.pixels)
     } catch (err) {
       if (err instanceof CancelledError) throw err
       throw new ResumeReadError(
-        `像素级同画面比对失败（${a} vs ${b}）：${err instanceof Error ? err.message : String(err)}`,
+        `像素级同画面比对失败（${a.file} vs ${b.file}）：${err instanceof Error ? err.message : String(err)}`,
       )
     }
   }
