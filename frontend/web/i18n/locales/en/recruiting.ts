@@ -136,7 +136,7 @@ export default {
       },
       hint: {
         threshold: 'Resume score ≥ this line means "Match", default 70',
-        ordinary: 'Leave unchecked or blank for no limit; experience, education and job-seeking status support multi-select.',
+        ordinary: 'Leave blank for no limit. Age and activity are checked on candidate cards without VIP. Selecting activity includes only candidates showing one of the selected statuses.',
         legacySalary: 'Legacy salary conditions cannot be converted to a range automatically and will be kept as-is; clear it or switch to a manual range.',
         salaryRange: 'Fill only one end; if the BOSS page only offers tiers, execution will explain the mapping difference.',
         vip: 'VIP filter templates can be saved. Execution depends on the membership benefits of the logged-in BOSS account. Advanced conditions are skipped for non-members; the agent will ask first when membership status is unknown.',

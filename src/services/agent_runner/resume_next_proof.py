@@ -9,7 +9,7 @@ import hashlib
 from uuid import UUID
 
 from src.core.agent_engine.contracts import CheckpointFailure
-from src.local_tools.resume_continuation import _names, batch_metadata, failed_attempt_names, inherited_age
+from src.local_tools.resume_continuation import _names, batch_metadata, failed_attempt_names, inherited_card_filters
 from .contracts import canonical_json
 from .local_invocations import LocalPhase
 
@@ -20,7 +20,7 @@ def continuation_arguments(row, node, call_id, arguments, load_parent,
 
     exclude_names 与派发时 prepare_next 的合成口径一致：父批名单 + 沿同一游标
     「失败且可重试」历史尝试已标记的候选人（load_attempts 注入读取，恢复证明
-    时排除当前调用自身记录——其派发时尚不存在）。age 同样只沿父调用可信历史
+    时排除当前调用自身记录——其派发时尚不存在）。age 与 activity 同样只沿父调用可信历史
     继承。两处不一致即拒绝。
     """
     def reject():
@@ -73,7 +73,7 @@ def continuation_arguments(row, node, call_id, arguments, load_parent,
                  '_resume_expected_device_id': str(parent['device_id'])}
     if history_version == 2:
         canonical['_resume_history_version'] = 2
-    canonical.update(inherited_age(previous))
+    canonical.update(inherited_card_filters(previous))
     from src.local_tools.ranked_greeting import inherited_ranked
     canonical.update(inherited_ranked(previous, data))
     main = LocalPhase(node['execution_id'], call_id, 'main', 0)

@@ -166,6 +166,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-0934 | BOSS 年龄与活跃度普通筛选 | ✅ 已完成开发，年龄上下限移至普通筛选，按姓名旁活跃度多选匹配，支持在线。 | [设计](design/recruiting/resume-job-matching-design.md#22-boss-卡片普通筛选) | [计划](plans/desktop-automation/plan-boss-card-activity-filter.md) |
 | 20261214-1450 | BOSS 岗位按评分打招呼 | ✅ 已完成开发，按段筛选后在推荐列表按合格分数降序打招呼，默认每段筛 20 份选 5 人。 | [设计](design/recruiting/resume-job-matching-design.md#52-boss-岗位打招呼方式与按分数排序) / [调研](research/boss-ranked-greeting-20261214.md) | [计划](plans/desktop-automation/plan-boss-ranked-greeting.md) |
 | 20261201-2256 | 数据分析关系数据库接入 | ✅ 已完成开发，PostgreSQL 与 MySQL 真库交测通过。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) / [审计](audit/data-analysis-relational-readiness.md) | [计划](plans/plan-data-analysis-relational-readiness.md) |
 | 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |

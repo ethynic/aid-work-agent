@@ -975,7 +975,7 @@ class BossFilterTool(LocalToolProxyTool):
         "在用户本机 BOSS 直聘「推荐牛人」页设置筛选条件（旧三维或页面动态行，至少一项）。"
         "替换语义：先清除原筛选，再设置提供的维度，未提供的维度不保留。"
         "先用 boss_filter_options 查询当前账号页面，将职位默认条件与聊天补充条件合并，用户当轮要求优先；"
-        "性别、活跃度、求职状态等用 filters 精确行设置，无需先入库。扩展条件须传查询结果 invocation_id 为 options_ref。"
+        "活跃度只在 boss_resume_batch 或 boss_open_detail 传 activity，不用页面筛选，不依赖会员。性别、求职状态等用 filters 精确行设置，无需先入库。扩展条件须传查询结果 invocation_id 为 options_ref。"
         "仅提交探查中可匹配的行与精确选项；未匹配或不可读的条件跳过（年龄条件除外），简要告知后继续简历筛选，无需确认忽略。"
         "全部条件未匹配时不调用本工具或清除原筛选，按当前页面结果继续并说明；跳过条件仍保留在原有职位评分要求中。"
         "发生档位映射时返回 substitutions，必须说明实际档位；不可把未解析说成页面不存在。"
@@ -1140,7 +1140,7 @@ class BossFilterOptionsTool(LocalToolProxyTool):
         "（如 15k-20k、5年以上、本科及以上）映射成页面实际存在的精确档位后再调 boss_filter。"
         "部分行不可读时返回已识别rows及unreadable_rows，probe_complete=false不阻塞已识别条件；"
         "只提交rows中可匹配的条件，未匹配项跳过并继续任务，不要求用户刷新或确认忽略，不编造不可读行的数量、名称或原因。"
-        "rows里的年龄行不是页面筛选项：年龄条件不在这里匹配，也不受会员状态影响；supported_fields 含 age 时在 boss_filter 传 age，"
+        "活跃度在 boss_resume_batch 或 boss_open_detail 传 activity，不按页面 VIP 条件处理。rows里的年龄行不是页面筛选项：年龄条件不在这里匹配，也不受会员状态影响；supported_fields 含 age 时在 boss_filter 传 age，"
         "不含时在 boss_resume_batch 传 age。"
         "扩展筛选使用本工具成功结果的 invocation_id 作为 boss_filter.options_ref；未解析不等于页面不存在。"
         "前置：已在推荐牛人页（不在时先 boss_goto recommend）"
@@ -1271,7 +1271,7 @@ class BossGreetSelectedTool(LocalToolProxyTool):
         "不能证明仍是原选定对象则再确认。effect=unknown禁止重试。"
     )
     async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
-        if args['candidate_ref'].startswith('boss-ranked-v1:') and not _declares_batch_field(device, 'ranked'):
+        if args['candidate_ref'].startswith('boss-ranked-v1:') and not _declares_card_field(device, 'boss_resume_batch', 'ranked'):
             return _ranked_unavailable()
         return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
@@ -1504,7 +1504,12 @@ def _job_option_description(job: Dict[str, Any], resume_count: int, matched_coun
         dims.append(salary)
     if reqs.get("job_statuses"):
         dims.append("、".join(reqs["job_statuses"]))
-    if any(value not in (None, "", False, [], {}) for value in (reqs.get("vip_filters") or {}).values()):
+    defaults = _job_filter_defaults(reqs)
+    if age := defaults.get("age"):
+        dims.append(f"{age.get('min', 16)}–{age.get('max') or '不限'}岁")
+    if defaults.get("activity"):
+        dims.append("、".join(defaults["activity"]))
+    if defaults["vip"]:
         dims.append("含VIP专享条件")
     req_part = f"要求 {'/'.join(dims)}" if dims else "要求未配置"
     return f"{req_part} · 简历 {resume_count} · 匹配 {matched_count}"
@@ -1523,7 +1528,7 @@ def _salary_range_text(value: Dict[str, Any]) -> str:
 def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """仅投影执行默认值；页面能力和会员资格仍由当次探查决定。
 
-    age 单独投影：年龄条件不属于页面 VIP 筛选，不随会员权益取舍（职位库把它归在高级条件里）。
+    age 和 activity 沿用旧模板存储路径，单独投影，不随会员权益取舍。
     """
     reqs = reqs or {}
     ordinary: Dict[str, Any] = {}
@@ -1540,7 +1545,7 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         ordinary["salary"] = _salary_range_text(reqs["salary_range"]) if reqs.get("salary_range") else reqs["salary"]
     vip_req = reqs.get("vip_filters") or {}
     vip: Dict[str, Any] = {}
-    labels = {"activity": "活跃度[单选]", "gender": "性别", "not_viewed": "近期没有看过", "not_exchanged": "是否与同事交换简历", "job_hopping": "跳槽频率[单选]", "schools": "院校", "boss_keywords": "牛人关键词"}
+    labels = {"gender": "性别", "not_viewed": "近期没有看过", "not_exchanged": "是否与同事交换简历", "job_hopping": "跳槽频率[单选]", "schools": "院校", "boss_keywords": "牛人关键词"}
     vip_rows = []
     for key, label in labels.items():
         value = vip_req.get(key)
@@ -1554,10 +1559,15 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     defaults: Dict[str, Any] = {"ordinary": ordinary, "vip": vip}
     if vip_req.get("age"):
         defaults["age"] = vip_req["age"]
+    activity = vip_req.get("activity")
+    if activity and activity != "不限":
+        defaults["activity"] = activity if isinstance(activity, list) else [activity]
     return defaults
 
 
 GREETING_RULES = """## 岗位自动打招呼补充规则
+- 以下卡片条件规则适用于本轮所有筛选，替代上文活跃度用页面 filters 的旧规则。职位 filter_defaults.age 和 filter_defaults.activity 均是普通条件，历史 vip_filters 仅为存储位置。用户当轮指令优先，不因这两项询问会员或跳过条件。仅对实际要设置的其他高级条件确认权益。
+- 有活跃度要求时，首批 boss_resume_batch（含 ranked）或逐人筛选的每次 boss_open_detail 必须传 activity 数组，续筛自动继承。多选按卡片标签精确匹配任一项，同时满足年龄。若年龄不在页面设置，同时传 age。不得把活跃度传给 boss_filter，不得省略后继续读取。opened=false 且 skipped_by 时只跳过该人，继续下一位，不读详情、不打招呼、不占读取名额。无活跃度要求沿用原年龄规则，只有年龄条件时按原流程在 boss_resume_batch 或 boss_filter 传 age。人工点名不套用岗位筛选。
 - 本条明确区分人工名单与授权自动模式。上文名单、重名选择规则只适用于人工流程；按评分模式仅按云端分段回执逐人调用 boss_greet_selected，不要求再次人工点名。设置方式后不重复询问方式，缺少自动发送意图或数量上限时不能发送。按钮打招呼不含另发聊天消息。
 - 岗位自动打招呼方式见 boss_jobs_list.greeting_mode，仅在用户授权本轮自动联系且明确总人数上限后生效。immediate 为合格立即打招呼，ranked 为按评分从高到低打招呼。只筛选或人工名单优先，均不启用 ranked，不对人工名单外的候选人递补。未设置沿用原确认流程。
 - 按评分模式仅在原推荐列表执行。首批 boss_resume_batch 传 ranked={job_id:职位库ID,contact_limit:用户授权的总联系人数}，另指定总筛选份数传 screen_limit。默认每段筛 20 份、最多联系 5 位，可按用户指令传 segment_size 和 segment_limit。首批 limit 取 3、段大小、总筛选数中的最小值。后续只按最新 data.ranking 的 tool 和 arguments 原样逐次调用 boss_resume_next 或 boss_greet_selected，不能改序、重开首批、提前发送、按姓名群发、切换页面、收藏或查浏览历史。段内合格者分高优先，同分按读取顺序，已沟通或明确缺失时按服务端下一步递补。ranking.tool 为空或失败即停止，实际发送数以 contacted 为准。未知结果先核对，不重试，不降级。仅点击平台打招呼，不另发聊天话术。"""
@@ -1582,10 +1592,10 @@ class BossJobsListTool(LocalToolProxyTool):
         "自动联系前先查岗位，配置了方式的岗位按greeting_rules执行。仅筛选、人工批准名单不自动联系，未配置按原确认流程。"
         "查询云端「职位管理」里的在招职位（status=active，暂停职位不返回）：每个职位返回 "
         "job_id/job_name/match_threshold/greeting_mode（immediate合格立即、ranked按分数降序、空为未配置，均需当次授权）/job_requirements（普通/VIP完整配置）及filter_defaults"
-        "（ordinary/vip是页面筛选的执行默认值；age是年龄条件，不属于页面VIP筛选、不受会员状态影响，按设备能力在boss_resume_batch或boss_filter传age），"
+        "（ordinary/vip是页面筛选的执行默认值；activity 是卡片活跃度多选，在 boss_resume_batch 或 boss_open_detail 传，不走页面 VIP；age是年龄条件，不属于页面VIP筛选、不受会员状态影响，按设备能力在boss_resume_batch或boss_filter传age），"
         "resume_count/matched_count（该职位简历数与匹配数）。先查boss_filter_options确认当前账号权益与精确选项，"
         "将默认值和聊天覆盖合并，同维度只传一次；salary手填范围只能映射页面档位时须汇报实际范围。"
-        "模板中的VIP条件不证明当前账号有会员；身份未知则询问用户，非VIP跳过高级条件并告知。"
+        "仅实际要设置其他高级条件且身份未知时询问用户，非VIP跳过高级条件并告知。"
         "并附与 jobs 同序的 data.options（key=job_id/label=job_name/description=要求与统计摘要）"
         "——data.options 可直接用于向用户渲染编号选择列表。"
         "「筛选简历」入口先用它确认职位与要求；查 BOSS 页面职位请用 boss_list_jobs，两者区分"
@@ -1905,11 +1915,11 @@ def _ranked_unavailable():
 
 
 def _device_declares_card_age_filter(device) -> bool:
-    return _declares_batch_field(device, 'age')
+    return _declares_card_field(device, 'boss_resume_batch', 'age')
 
 
-def _declares_batch_field(device, field) -> bool:
-    """设备已验签插件清单是否声明 boss_resume_batch 的指定入参（能力上报协商，无版本号门禁）。
+def _declares_card_field(device, tool_name, field) -> bool:
+    """设备已验签插件清单是否声明卡片工具的指定入参（能力上报协商，无版本号门禁）。
 
     用法同 weixin_tracking.check_device：清单缺失、格式异常或验签失败由 load_device_tools
     自行处理并返回空清单，此处按未声明处理，旧插件与无清单设备不会收到该参数。
@@ -1919,11 +1929,38 @@ def _declares_batch_field(device, field) -> bool:
     signed = load_device_tools(settings.agent_runner.plugin_trust_roots, capabilities,
                                {'boss-recruiting': declared.get('boss-recruiting')})
     for provider, tool in signed:
-        if provider == 'boss-recruiting' and tool.get('name') == 'boss_resume_batch':
+        if provider == 'boss-recruiting' and tool.get('name') == tool_name:
             schema = tool.get('inputSchema') if isinstance(tool.get('inputSchema'), dict) else {}
             properties = schema.get('properties') if isinstance(schema.get('properties'), dict) else {}
             return field in properties
     return False
+
+
+class BossCardFilterInput(BaseModel):
+    activity: Optional[List[recruiting_job_service.CardActivity]] = Field(
+        None, min_length=1, description="筛选时按姓名旁活跃度精确匹配任一标签，未标注跳过。职位或用户有活跃度要求时必须传，无需 VIP。")
+    age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
+        None,
+        description="年龄条件（批量筛选或按活跃度逐人筛选时，职位要求或用户条件含年龄时必须传；16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
+            "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；没有年龄条件时不传。不受会员状态影响。"
+            "若同次 boss_filter_options 返回的 supported_fields 含 age，年龄改在 boss_filter 传 age，不在本工具传",
+    )
+
+    @field_validator("age")
+    @classmethod
+    def json_age(cls, value):
+        if value is None:
+            return None
+        normalized = BossCardAgeRangeInput(**value).model_dump(exclude_unset=True)
+        # 插件侧 age.min 不接受 null（只有 max=null 表示不限上限）：显式 min=null 等同于不传，下发前去掉
+        if normalized.get("min") is None:
+            normalized.pop("min", None)
+        return normalized
+
+
+def _card_filter_unavailable(field):
+    return dict(success=False, code="FILTER_CAPABILITY_REQUIRED", effect="none",
+                message=f"当前 BOSS 插件未声明按{field}筛选的能力，未打开候选人。请升级插件后重试，不要去掉条件继续。")
 
 
 class BossResumeBatchTool(LocalToolProxyTool):
@@ -1949,6 +1986,7 @@ class BossResumeBatchTool(LocalToolProxyTool):
         "前置：已在推荐牛人页；不改变当前职位或筛选条件。只读取当前视口，没有历史排除，重复调用可能重读。"
         "limit 是单批容量，不是用户任务总份数。返回 data.resumes（成功入库及评分摘要）、failures（失败项）、"
         "attempted（卡片尝试数）、stop_reason（本批停止原因），以及 continuation。"
+        "职位或当轮含活跃度时必须传 activity（包括 ranked），不依赖会员。"
         "职位要求或用户条件含年龄时必须传 age（16-80整数，max=null 不限上限，至少一端）：在点击候选人卡片进入详情页前先按列表卡片年龄匹配，"
         "不符合跳过不点击；没有年龄条件时不传。该筛选不受会员状态影响。设备插件未确认支持该能力时明确失败不下发，"
         "此时不要去掉 age 继续读取，先告知用户本机暂时无法按年龄筛选。"
@@ -1960,7 +1998,7 @@ class BossResumeBatchTool(LocalToolProxyTool):
         "每份约30秒，借用真实鼠标；识别按份计费，筛选不包含打招呼或发送消息。"
     )
 
-    class InputModel(BaseModel):
+    class InputModel(BossCardFilterInput):
         limit: Optional[int] = Field(
             None,
             ge=1,
@@ -1975,24 +2013,6 @@ class BossResumeBatchTool(LocalToolProxyTool):
         def ranked_config(cls, value):
             return RankedGreetingInput.model_validate(value).model_dump(exclude_none=True, exclude_unset=True)
 
-        age: Optional[Annotated[Dict[str, Any], WithJsonSchema(BossCardAgeRangeInput.model_json_schema())]] = Field(
-            None,
-            description="年龄条件（职位要求或用户条件含年龄时必须传；16-80整数，max=null 不限上限，至少提供一端），如 {\"min\": 25, \"max\": 35}、{\"max\": 40} 或 {\"min\": 25, \"max\": null}。"
-                "设置后在点击候选人卡片进入详情页前先按列表卡片年龄匹配，不符合则跳过不点击；没有年龄条件时不传。不受会员状态影响。"
-                "若同次 boss_filter_options 返回的 supported_fields 含 age，年龄改在 boss_filter 传 age，不在本工具传",
-        )
-
-        @field_validator("age")
-        @classmethod
-        def json_age(cls, value):
-            if value is None:
-                return None
-            normalized = BossCardAgeRangeInput(**value).model_dump(exclude_unset=True)
-            # 插件侧 age.min 不接受 null（只有 max=null 表示不限上限）：显式 min=null 等同于不传，下发前去掉
-            if normalized.get("min") is None:
-                normalized.pop("min", None)
-            return normalized
-
     timeout_seconds = 600
 
     async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
@@ -2000,10 +2020,9 @@ class BossResumeBatchTool(LocalToolProxyTool):
         # 旧插件与无清单设备不会收到该参数（能力上报协商，无版本号门禁）。
         # 未确认能力时不引导「去掉 age 继续」：那会读入年龄范围外的候选人并按份计费，
         # 且续筛会继承「无年龄」。页面滑块设备（探查 supported_fields 含 age）才指向 boss_filter。
-        if "ranked" in args and args["ranked"] is None:
-            args = {k: v for k, v in args.items() if k != "ranked"}
+        args = {k: v for k, v in args.items() if k not in ("ranked", "activity") or v is not None}
         if args.get("ranked") is not None:
-            if not _declares_batch_field(device, 'ranked'):
+            if not _declares_card_field(device, 'boss_resume_batch', 'ranked'):
                 return _ranked_unavailable()
             try:
                 RankedGreetingInput.model_validate(args["ranked"])
@@ -2011,6 +2030,8 @@ class BossResumeBatchTool(LocalToolProxyTool):
                 return dict(success=False, code='INVALID_ARGS', effect='none', message='职位及分段人数无效，未派发')
             if not session_id:
                 return dict(success=False, code='NO_IDENTITY', effect='none', message='按评分任务需要原会话')
+        if args.get("activity") and not _declares_card_field(device, self.name, "activity"):
+            return _card_filter_unavailable("活跃度")
         if args.get("age") and not _device_declares_card_age_filter(device):
             return {"success": False, "code": "FILTER_CAPABILITY_REQUIRED", "effect": "none",
                 "message": "当前设备未能确认 BOSS 插件支持在读取时按年龄筛选，未读取候选人。"
@@ -2209,7 +2230,7 @@ class BossResumeNextTool(BossResumeBatchTool):
         '按姓名去重，可能跳过同名不同人，不提供跨轮全局候选人去重。'
         '引用串行消费，过期引用返回 STALE_CONTINUATION，不重复派发。'
         'limit 是单批容量；输出与 boss_resume_batch 相同，每次 continuation.arguments 是下一批引用。'
-        '年龄沿用本轮首批 boss_resume_batch 的 age（续筛参数自动继承，不单独设置）。'
+        '年龄和活跃度沿用本轮首批 boss_resume_batch 的 age 和 activity（续筛参数自动继承，不单独设置）。'
         'continuation.available=false 时停止推进，reason 表明原因；无进展不等于全列表读完。'
         'no_matching_candidates为当前条件无匹配；recommendations_boundary为无更多匹配，补充推荐不读取。'
         '读取并识别入库，不打招呼或发送消息；每份约30秒并按份计识别费。'
@@ -2232,7 +2253,7 @@ class BossResumeNextTool(BossResumeBatchTool):
 # 默认 boss_close_detail（评分入库后等人工审核）；明确直接模式才启用boss_greet_detail。
 
 
-class BossOpenDetailInput(BaseModel):
+class BossOpenDetailInput(BossCardFilterInput):
     name: str = Field(
         ..., min_length=1, max_length=30,
         description="候选人姓名（精确，与推荐列表卡片姓名一致）",
@@ -2247,12 +2268,20 @@ class BossOpenDetailTool(LocalToolProxyTool):
     display_name = "BOSS 打开简历详情"
     description = (
         "打开指定姓名候选人的简历详情（推荐牛人页按姓名找人并点开，保持详情打开）。"
+        "逐人筛选有活跃度条件时传 activity，并传适用的卡片年龄 age，人工点名不套用岗位条件。opened=false 且 skipped_by 时跳过该人，不读取或联系。"
         "默认流程：boss_open_detail → boss_resume_detail评分入库 → boss_close_detail，等待人工审核。"
         "只有用户明确选择评分合格后立即打招呼，才调boss_greet_detail(greet_in_detail=true)。"
         "前置：已在推荐牛人页。打开借用真实鼠标，期间勿动鼠标"
     )
     InputModel = BossOpenDetailInput
     timeout_seconds = 300
+
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        args = {k: v for k, v in args.items() if v is not None}
+        for field, label in (("activity", "活跃度"), ("age", "年龄")):
+            if args.get(field) and not _declares_card_field(device, self.name, field):
+                return _card_filter_unavailable(label)
+        return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
 
 class BossGreetDetailInput(BaseModel):

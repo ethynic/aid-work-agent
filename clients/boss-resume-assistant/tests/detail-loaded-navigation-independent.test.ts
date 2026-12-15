@@ -140,3 +140,16 @@ test('independent: a guarded name click retains prior scroll input facts but can
   assert.equal(executor.openDetailExecution.inputStatus, 'attempted')
   assert.equal((await executor.verifyOpenDetail()).status, 'inconclusive')
 })
+
+test('单人详情按同一张卡片的年龄和状态筛选，不符时保持列表，人工点名仍可打开', async () => {
+  const h = loadedNavigation({ y: 180 })
+  const snapshot = h.deps.snapshot
+  h.deps.snapshot = async () => h.clicks.length ? snapshot()
+    : loadedSnapshot([{ name: NAME, y: 180, activity: '在线', baseInfo: '28岁' }])
+  const exec = new DetailGreetExecutor(h.deps)
+  assert.equal((await exec.openDetail({ name: NAME, activity: ['本周活跃'] })).skippedBy, 'activity')
+  assert.equal((await exec.openDetail({ name: NAME, activity: ['在线'], age: { max: 25 } })).skippedBy, 'age')
+  assert.equal(h.clicks.length, 0)
+  await exec.openDetail({ name: NAME })
+  assert.equal(h.clicks.length, 1)
+})

@@ -475,6 +475,12 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 
 ## 8. 实现前共同检查点
 
+### BOSS 卡片活跃度 v1（2026-12-15，H4 加性扩展，未发布）
+
+[卡片筛选工作流](../plans/desktop-automation/plan-boss-card-activity-filter.md)统一维护 BOSS Provider 和服务端消费端。推荐列表读取入口 `boss_resume_batch` 和立即模式的 `boss_open_detail` 以已验签工具声明协商可选 `activity` 字符串数组。仅启用对应条件时检查，缺能力明确提示并在读取前返回。续筛由服务端继承，历史无此字段调用和回执继续兼容。状态只作本次选卡依据，不纳入身份、授权或写入凭证。Device API、Runtime、计费、现有权限与恢复协议不变。回退前核对在途带条件任务。
+
+立即模式的 `boss_open_detail` 同时可声明 `age`，与已有批量卡片年龄范围含义一致。按入口独立协商，既有插件的无条件调用不变。
+
 ### BOSS 分段评分发送 v1（2026-12-14，H4 加性扩展，未发布）
 
 唯一写入者为 [BOSS 排序工作流](../plans/desktop-automation/plan-boss-ranked-greeting.md)。沿现有服务端代理、已验签插件清单和 BOSS Provider，Device API、Runtime、授权、计费、资源仲裁与回执状态不变。只在清单声明 boss_resume_batch.ranked 时启用新模式。旧客户端不下发新模式，原筛选、人工和详情发送继续，不能降级为按姓名发送。

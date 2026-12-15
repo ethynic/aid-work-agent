@@ -51,6 +51,28 @@ export function matchesAgeFilter(age: number | null, filter?: AgeRangeFilter): b
   return true
 }
 
+export const CARD_ACTIVITIES = ['在线', '刚刚活跃', '今日活跃', '3日内活跃', '本周活跃', '本月活跃'] as const
+
+export interface CardFilters {
+  age?: AgeRangeFilter
+  activity?: string[]
+}
+
+export function validateCardFilters(filters: CardFilters): string | null {
+  const { age, activity } = filters
+  if (activity !== undefined && (!Array.isArray(activity) || !activity.length
+    || activity.some(value => !CARD_ACTIVITIES.some(label => label === value)))) {
+    return 'activity 必须是非空的卡片活跃度标签数组'
+  }
+  return age !== undefined ? validateAgeRangeFilter(age) : null
+}
+
+export function skippedByCardFilter(card: LoadedCandidate | undefined, filters: CardFilters): 'age' | 'activity' | null {
+  if (filters.age && !matchesAgeFilter(parseCandidateAge(card?.cardInfo), filters.age)) return 'age'
+  if (filters.activity && (!card?.activity || !filters.activity.includes(card.activity))) return 'activity'
+  return null
+}
+
 export interface CandidateCardInfo {
   base_info: string | null
   salary: string | null
@@ -65,6 +87,8 @@ export interface LoadedCandidate {
   name: string
   advantage: string | null
   cardInfo: CandidateCardInfo
+  /** 瞬时状态，不能放入 cardInfo 或候选人引用。 */
+  activity?: string | null
   /** Opaque identity fingerprint; no position, active status or action label participates. */
   identityDigest: string | null
   scopeDigest?: string | null
@@ -309,7 +333,15 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
         return []
       })
       const cardKey = rankedScope && ids.length === 1 ? digest([rankedScope,ids[0]]) : null
-      out.push({ name, advantage, cardInfo, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
+      // 只看本行实际排版的状态标记。在线是无文本图片，空标签和歧义均视为无法确认。
+      const labels = descendants(wrap).filter(n => rect(d.layout.bounds[layout.get(n) ?? -1]))
+        .flatMap(n => {
+          if (has(s,di,n,'online-marker') && s.strings[tags.get(n) ?? -1] === 'IMG') return ['在线']
+          if (has(s,di,n,'active-text')) return [textOf(n)]
+          return []
+        }).filter(Boolean)
+      const activity = labels.length === 1 ? labels[0]! : null
+      out.push({ name, advantage, cardInfo, activity, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
         excluded: excludedRecommendationNode(s, di, node), documentIndex: di,
         buttonText: selected?.text ?? null, point: screen ? { x: screen[0]! + screen[2]! / 2, y: screen[1]! + screen[3]! / 2 } : null,
         buttonBounds: screen, namePoint, top, bottom, left, right })

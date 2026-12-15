@@ -1,6 +1,6 @@
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
 
-export interface Card { geekId?: string; name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
+export interface Card { activity?: string; hiddenActivity?: boolean; geekId?: string; name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
 export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number, emptyTip = false, selectedFilter?: string): DomSnapshot {
   const strings = [''], str = (s: string) => { let i = strings.indexOf(s); if (i < 0) { i = strings.length; strings.push(s) }; return i }
   function doc(width: number, height: number) {
@@ -48,6 +48,11 @@ export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number
     }
     const row = inner.add('DIV',card,'row name-wrap',[80,c.y+20,500,40]), name = inner.add('SPAN',row,'name',[80,c.y+20,80,30])
     inner.add('#text',name,'',[80,c.y+20,80,30],c.name)
+    if (c.activity === '在线') inner.add('IMG',row,'online-marker',[165,c.y+20,92,40],'',c.hiddenActivity)
+    else if (c.activity !== undefined) {
+      const status = inner.add('SPAN',row,'active-text',[165,c.y+20,100,30],'',c.hiddenActivity)
+      inner.add('#text',status,'',[165,c.y+20,100,30],c.activity)
+    }
     for (const [klass,text] of [['base-info',c.baseInfo],['expect-wrap',c.expectation]]) if (text) {
       const section=inner.add('DIV',card,klass!,[80,c.y+55,500,30])
       inner.add('#text',section,'',[80,c.y+55,500,30],text)

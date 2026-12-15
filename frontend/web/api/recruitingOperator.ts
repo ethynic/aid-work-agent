@@ -220,7 +220,7 @@ export interface JobRequirements {
 
 export interface JobVipFilters {
   age?: { min?: number; max?: number | null }
-  activity?: string
+  activity?: string[] | string // 兼容历史单选
   gender?: string
   not_viewed?: string
   not_exchanged?: string

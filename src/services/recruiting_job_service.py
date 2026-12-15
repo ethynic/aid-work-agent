@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import uuid as uuid_module
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, get_args
 
 import psycopg2
 import psycopg2.extras
@@ -44,8 +44,9 @@ _REQUIREMENTS_LIST_KEYS = ("experiences", "educations", "job_statuses", "keyword
 REQUIREMENT_EXPERIENCE_OPTIONS = ["在校/应届", "26年毕业", "27年毕业", "27年后毕业", "1年以内", "1-3年", "3-5年", "5-10年", "10年以上"]
 REQUIREMENT_EDUCATION_OPTIONS = ["初中及以下", "中专/中技", "高中", "大专", "本科", "硕士", "博士"]
 REQUIREMENT_JOB_STATUS_OPTIONS = ["离职-随时到岗", "在职-暂不考虑", "在职-考虑机会", "在职-月内到岗"]
+CardActivity = Literal["在线", "刚刚活跃", "今日活跃", "3日内活跃", "本周活跃", "本月活跃"]
 VIP_FILTER_OPTIONS = {
-    "activity": ["刚刚活跃", "今日活跃", "3日内活跃", "本周活跃", "本月活跃"],
+    "activity": list(get_args(CardActivity)),  # 沿用旧职位模板的存储与候选项路径，执行时独立于会员条件。
     "gender": ["男", "女"],
     "not_viewed": ["近14天没有"],
     "not_exchanged": ["近一个月没有"],
@@ -246,7 +247,7 @@ def _validate_vip_filters(value: Any) -> Dict[str, Any]:
                 raise JobServiceError(f"{field} 必须为布尔值")
             if val:
                 result[key] = True
-        elif key in ("schools", "boss_keywords"):
+        elif key in ("schools", "boss_keywords") or (key == "activity" and isinstance(val, list)):
             values = _validate_string_list(val, field)
             if any(v not in VIP_FILTER_OPTIONS[key] for v in values):
                 raise JobServiceError(f"{field} 包含不支持的选项")

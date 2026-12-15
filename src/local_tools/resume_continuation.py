@@ -21,6 +21,11 @@ def filter_terminal_result(result, metadata):
     """Explicit empty matches are a normal stop, never a recognition/store request."""
     data = result.get('data') or {}
     reason = data.get('stop_reason')
+    if (reason == 'viewport_complete' and metadata['continuation']['available']
+            and (metadata.get('skipped_by_age') or metadata.get('skipped_by_activity'))
+            and data.get('resumes') == [] and not data.get('failures')):
+        return {**result, 'data': {**metadata, 'resumes': [], 'failures': []},
+            'message': '当前列表没有符合卡片条件的候选人，未读取简历。仍需筛选时按 continuation 调用 boss_resume_next'}
     if reason not in FILTER_TERMINAL_REASONS:
         return None
     if result.get('effect') != 'none':
@@ -156,6 +161,8 @@ def batch_metadata(result, arguments=None):
         available = True
     from .boss_visual_recovery import public_recovery_metadata
     return {**public_recovery_metadata(result), 'continuation_id': result.get('invocation_id'),
+        **{key: data[key] for key in ('skipped_by_activity', 'skipped_by_age')
+           if type(data.get(key)) is int and data[key] > 0},
         'processed_names': _names(data, {}), 'stop_reason': data.get('stop_reason'),
         'job_name': data.get('job_name'), 'attempted': data.get('attempted'),
         'continuation': {'available': available, 'reason': reason or 'missing_context',
@@ -169,9 +176,9 @@ def error(code, message):
     return {'success': False, 'code': code, 'message': message, 'data': None}
 
 
-def inherited_age(arguments):
-    """续筛沿可信历史继承的年龄条件：只取父调用 arguments_json 的 age（由 BossResumeBatchTool
-    入参校验产生，父调用本身是续筛时其 age 同样源自本轮首批的校验结果），不读模型传入的
+def inherited_card_filters(arguments):
+    """续筛沿可信历史继承卡片条件：只取父调用 arguments_json 的 age 和 activity（由 BossResumeBatchTool
+    入参校验产生，父调用本身是续筛时其条件同样源自本轮首批的校验结果），不读模型传入的
     kwargs（boss_resume_next 不向模型开放该参数）。
 
     派发（prepare_next）与设备读完后的续筛证明（resume_next_proof.continuation_arguments）
@@ -179,7 +186,11 @@ def inherited_age(arguments):
     LOCAL_RESUME_CONTINUATION_PROOF_INVALID 中断。
     """
     age = arguments.get('age')
-    return {'age': age} if isinstance(age, dict) and age else {}
+    activity = arguments.get('activity')
+    filters = {'age': age} if isinstance(age, dict) and age else {}
+    if isinstance(activity, list) and activity:
+        filters['activity'] = activity
+    return filters
 
 
 async def prepare_next(kwargs, operation=None):
@@ -239,7 +250,7 @@ async def prepare_next(kwargs, operation=None):
     canonical = {'continue_from': parent_id, 'limit': limit, 'exclude_names': names,
         'expected_job_name': job.strip(), '_resume_expected_device_id': str(parent['device_id']),
         '_resume_history_version': 2}
-    canonical.update(inherited_age(arguments))
+    canonical.update(inherited_card_filters(arguments))
     from .ranked_greeting import inherited_ranked
     canonical.update(inherited_ranked(arguments, data))
     if operation is not None:

@@ -219,3 +219,66 @@ test('分段回执在重连失败时保留已读原卡和范围，不能把中�
     assert.deepEqual(result.data.processed_cards,[source.cardKey])
   } finally { ResumeReader.prototype.readResume = original }
 })
+
+test('按姓名旁在线图与灰字精确多选，年龄取交集，跳过不占名额', async () => {
+  const batch = makeAgeReader([
+    { name: '甲先生', y: 140, baseInfo: '22岁', activity: '在线' },
+    { name: '乙先生', y: 310, baseInfo: '28岁', activity: '本周活跃' },
+    { name: '丙先生', y: 480, baseInfo: '28岁', activity: '在线' },
+    { name: '丁先生', y: 650, baseInfo: '30岁', activity: '刚刚活跃' },
+  ])
+  const result = await batch.reader().readBatch({ limit: 2, age: { min: 25 }, activity: ['在线', '刚刚活跃'] })
+  assert.deepEqual(result.resumes.map(r => r.name), ['丙先生', '丁先生'])
+  assert.equal(batch.f.clicks.length, 2)
+  assert.equal(result.attempted, 2)
+  assert.equal(result.skipped_by_activity, 1)
+  assert.equal(result.skipped_by_age, 1)
+  assert.equal(result.processed_names.length, 4)
+})
+
+test('活跃度缺失、隐藏或只在优势中出现时不点击，状态变化保留引用', async () => {
+  const card = { name: '甲先生', y: 160, baseInfo: '28岁', advantage: '在线' }
+  const batch = makeAgeReader([card, { ...card, name: '乙先生', y: 350, activity: '在线', hiddenActivity: true },
+    { ...card, name: '丙先生', y: 540, activity: '' }])
+  const result = await batch.reader().readBatch({ limit: 1, activity: ['在线'] })
+  assert.equal(batch.f.clicks.length, 0)
+  assert.equal(result.skipped_by_activity, 3)
+  const digest = (activity: string) => loadedCandidates(loadedSnapshot([{ ...card, activity }]))[0]!.identityDigest
+  assert.ok(digest('在线'))
+  assert.equal(digest('在线'), digest('刚刚活跃'))
+})
+
+test('重试时状态已变化，不能再点原卡片，继续读取下一张', async () => {
+  const batch = makeAgeReader([
+    { name: '甲先生', y: 160, baseInfo: '28岁', activity: '在线' },
+    { name: '乙先生', y: 350, baseInfo: '28岁', activity: '在线' },
+  ])
+  const click = batch.deps.click
+  let missed = false
+  batch.deps.click = async (pt, vp) => {
+    if (!missed) { missed = true; return }
+    await click(pt, vp)
+  }
+  batch.onSnapshot(cards => { if (missed) cards[0]!.activity = '刚刚活跃' })
+  const result = await batch.reader().readBatch({ limit: 1, activity: ['在线'] })
+  assert.deepEqual(result.resumes.map(r => r.name), ['乙先生'])
+  assert.equal(result.skipped_by_activity, 1)
+  assert.equal(result.failures.length, 0)
+})
+
+test('分段筛选同名卡片按独立标识跳过，仅为匹配者使用名额', async () => {
+  const cards = [
+    { name: '同名', y: 160, geekId: 'first', activity: '本周活跃' },
+    { name: '同名', y: 350, geekId: 'second', activity: '在线' },
+  ]
+  const sources = loadedCandidates(loadedSnapshot(cards))
+  const batch = makeAgeReader(cards)
+  const checkpoint: ResumeBatchCheckpoint = {}
+  batch.deps.checkpoint = checkpoint
+  const result = await batch.reader().readBatch({ limit: 1, rankedScope: sources[0]!.rankedScope!, activity: ['在线'] })
+  assert.equal(result.resumes[0]?.cardKey, sources[1]!.cardKey)
+  assert.deepEqual([...checkpoint.processedCards!], sources.map(c => c.cardKey))
+  assert.equal(result.attempted, 1)
+  assert.equal(result.skipped_by_activity, 1)
+  assert.equal(batch.f.clicks.length, 1)
+})

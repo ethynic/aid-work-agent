@@ -59,7 +59,11 @@ describe('职位筛选模板表单', () => {
     await wrapper.get('#job-salary-min').setValue('15')
     await wrapper.get('#job-salary-max').setValue('25')
     await wrapper.get('#job-age-min').setValue('25')
-    await wrapper.get('#job-vip-activity').setValue('今日活跃')
+    const ordinary = wrapper.get('[aria-labelledby="job-ordinary-title"]')
+    expect(ordinary.find('#job-age-min').exists()).toBe(true)
+    expect(ordinary.find('#job-age-max').exists()).toBe(true)
+    await ordinary.get('input[value="在线"]').setValue(true)
+    await option('今日活跃').setValue(true)
     await wrapper.get('#job-vip-gender').setValue('男')
     await wrapper.get('#job-vip-not_viewed').setValue('近14天没有')
     await wrapper.get('#job-vip-not_exchanged').setValue('近一个月没有')
@@ -74,11 +78,22 @@ describe('职位筛选模板表单', () => {
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ job_requirements: {
       experiences: ['在校/应届', '26年毕业'], educations: ['高中', '本科'], job_statuses: ['离职-随时到岗'],
       salary_range: { min: 15, max: 25 }, keywords: ['Linux', 'MySQL'],
-      vip_filters: { age: { min: 25, max: null }, activity: '今日活跃', gender: '男', not_viewed: '近14天没有',
+      vip_filters: { age: { min: 25, max: null }, activity: ['在线', '今日活跃'], gender: '男', not_viewed: '近14天没有',
         not_exchanged: '近一个月没有', job_hopping: '5年少于3份', schools: ['985', 'QS 100'], first_degree_only: true, boss_keywords: ['HTML'] },
     } }))
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.text()).toContain('执行取决于当前登录的 BOSS 账号会员权益')
+  })
+
+  it('旧岗位单选可回填，点不限只清除活跃度', async () => {
+    open({ vip_filters: { age: { max: 35 }, activity: '本周活跃' } })
+    expect((option('本周活跃').element as HTMLInputElement).checked).toBe(true)
+    await option('在线').setValue(true)
+    const field = wrapper.findAll('fieldset').find(field => field.text().includes('本周活跃'))!
+    await field.get('input').setValue(true)
+    await save()
+    await flushPromises()
+    expect(mocks.update.mock.calls[0][1].job_requirements).toEqual({ vip_filters: { age: { max: 35 } } })
   })
 
   it('编辑回填新字段，清空全部要求以 {} 更新', async () => {
@@ -167,7 +182,8 @@ describe('筛选模板 helper', () => {
   it('详情分普通、VIP、评分组并展示全部配置', () => {
     const groups = requirementGroups({ experiences: ['26年毕业', '1年以内'], job_statuses: ['离职-随时到岗'], salary_range: { min: 15 }, vip_filters: { age: { min: 25, max: null }, activity: '今日活跃', gender: '男', not_viewed: '近14天没有', not_exchanged: '近一个月没有', schools: ['985'], first_degree_only: true, job_hopping: '5年少于3份', boss_keywords: ['GIT'] }, keywords: ['评分词'], notes: '要求备注' })
     expect(groups.map(group => group.title)).toEqual(['普通筛选', 'VIP 专享筛选', '评分补充'])
-    expect(groups[1].entries).toHaveLength(9)
+    expect(groups[0].entries).toEqual(expect.arrayContaining([['年龄', '25–不限岁'], ['活跃度', '今日活跃']]))
+    expect(groups[1].entries).toHaveLength(7)
     expect(groups[1].entries).toContainEqual(['牛人关键词', 'GIT'])
     expect(groups[2].entries).toContainEqual(['加分关键词', '评分词'])
   })

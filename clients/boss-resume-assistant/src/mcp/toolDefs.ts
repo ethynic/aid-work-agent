@@ -13,7 +13,11 @@
  * CLI/operation 层的上限（10）不变。
  */
 import { z } from 'zod'
-import { rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
+import { CARD_ACTIVITIES, rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
+
+const activity = z.array(z.enum(CARD_ACTIVITIES)).min(1).optional()
+  .describe('点击前按姓名旁活跃度精确匹配任一所选标签，无标记或不匹配则跳过，无需 VIP')
+const cardAge = z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
 
 const ranked = z.object({
   job_id: z.string().uuid(), contact_limit: z.number().int().positive(),
@@ -352,7 +356,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       ranked,
       limit: z.number().int().min(1).max(3).default(1).describe('本次调用最多读取1～3份，省略为1；不是整项任务总量，实际成功数可能更少'),
       save_dir: z.string().min(1).optional().describe('可选：拼接长图保存目录（每份存 <姓名>.png）；缺省不保留图片'),
-      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+      activity,
+      age: cardAge
         .describe('年龄条件：职位要求或用户条件含年龄时必须传（点击候选人卡片进入详情前先按列表卡片上的年龄匹配，不符合则跳过不点击；如25-35岁传{min:25,max:35}，25岁以上传{min:25,max:null}），没有年龄条件时不传；不受会员状态影响'),
     },
     // 入库为外部写（runtime 受信写集合含 resume_batch，契约 2.20 注解审计对齐）
@@ -372,7 +377,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       exclude_cards: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(999).optional(),
       exclude_names: z.array(z.string().trim().min(1).max(30)).min(1).max(999).describe('本轮累计已尝试姓名，包含成功与失败项；来自上一批continuation.arguments，累计到1000停止'),
       expected_job_name: z.string().trim().min(1).max(100).describe('原页面职位的精确名称；与当前页面不符时拒绝读取'),
-      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+      activity,
+      age: cardAge
         .describe('可选：年龄沿用本轮首批 boss_resume_batch 的 age（续筛参数自动继承，无需改动）；点击候选人卡片前先匹配卡片年龄，不符合则跳过不点击'),
       continue_from: z.string().uuid().optional().describe('云端历史引用，仅用于可信历史关联'),
     },
@@ -389,6 +395,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '默认boss_open_detail → boss_resume_detail评分入库 → boss_close_detail，等待人工审核名单；用户明确选择直接打招呼才启用boss_greet_detail。' +
       '前置：已在推荐牛人页（不在时先 boss_goto recommend）。点击与找人滚动借用真实鼠标，期间勿动鼠标。',
     zodShape: {
+      activity,
+      age: cardAge.describe('按卡片年龄筛选，人工点名不套用岗位条件'),
       name: z.string().min(1).max(30).describe('候选人姓名（精确，与推荐列表卡片姓名 trim 全等）'),
     },
     // 只切换显示的详情页，无外部写副作用（runtime 受信写集合不含 open_detail，契约 2.20 注解审计对齐）
