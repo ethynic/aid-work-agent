@@ -115,7 +115,7 @@ def _greeted(cursor, row, data):
     ranked_id = None
     if isinstance(ref, str) and ref.startswith('boss-ranked-v1:'):
         _, batch, _, card = ref.split(':')
-        cursor.execute("""SELECT boss_ranking, created_at FROM local_tool_invocations
+        cursor.execute("""SELECT boss_ranking FROM local_tool_invocations
             WHERE tenant_id=%s AND user_id=%s AND session_id=%s AND device_id=%s AND id=%s""",
             (tenant, user, row['session_id'], row['device_id'], batch))
         state = cursor.fetchone()
@@ -123,16 +123,6 @@ def _greeted(cursor, row, data):
         ranked_id = next((i['resume_id'] for i in items if i['key']==card and i['name']==args['name']), None)
         if not ranked_id:
             return
-        ranking = state['boss_ranking']
-        config = ranking['config']
-        if (ranking['screened'] == len(items) == 20 and config.get('screen_limit') == 20
-                and config.get('segment_size', 20) == 20 and config.get('segment_limit', 5) == 5
-                and config['contact_limit'] == 5):
-            # Every decision in this segment points back to this same completed batch.
-            cursor.execute("""UPDATE bs_recruiting_operator_boss_polls SET batch_id=%s
-                WHERE tenant_id=%s AND user_id=%s AND job_id=%s AND device_id=%s AND enabled
-                AND scope='ranked20' AND enabled_at<=%s AND batch_id IS NULL""",
-                (batch, tenant, user, config['job_id'], row['device_id'], state['created_at']))
     for item in confirmed:
         if not isinstance(item, dict) or item.get('greeted') is not True:
             continue

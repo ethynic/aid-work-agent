@@ -353,14 +353,11 @@ export async function createJob(req: CreateJobRequest): Promise<ApiDetailRespons
 
 export interface BossPollSettings {
   enabled: boolean
-  scope: 'ranked20' | 'window'
   channel: 'wechat' | 'phone' | 'both'
-  window_hours: number
   interval_minutes: number
 }
 
 export interface BossPoll extends BossPollSettings {
-  bound: boolean
   available: boolean
   device_name?: string | null
 }

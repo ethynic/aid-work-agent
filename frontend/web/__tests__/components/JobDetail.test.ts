@@ -18,7 +18,7 @@ vi.mock('vue-router', () => ({
 vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }))
 
 const savePoll = vi.fn()
-const initial = { enabled: false, scope: 'ranked20', channel: 'wechat', window_hours: 24, interval_minutes: 15 }
+const initial = { enabled: false, channel: 'wechat', interval_minutes: 15 }
 const getJobMock = vi.fn()
 const listResumesMock = vi.fn()
 
@@ -65,22 +65,25 @@ describe('JobDetail 挂载冒烟', () => {
     })
   })
 
-  it('跟进默认关闭，切回测试范围只允许微信，保存时防重复提交', async () => {
+  it('默认关闭，仅设置申请渠道和检查间隔，开启后每人固定跟进 24 小时，保存防重复提交', async () => {
     const wrapper = mount(JobDetail)
     await flushPromises()
     const panel = wrapper.get('[data-test="boss-poll"]')
     expect(panel.get('[role=switch]').attributes('aria-checked')).toBe('false')
     await panel.get('[role=switch]').trigger('click')
-    const [scope, channel] = panel.findAll('select')
-    await scope.setValue('window')
-    await channel.setValue('both')
-    await scope.setValue('ranked20')
-    expect(channel.attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('开启后')
+    expect(panel.text()).toContain('24 小时')
+    expect(panel.findAll('select')).toHaveLength(1)
+    expect(panel.findAll('input[type=number]')).toHaveLength(1)
+    await panel.get('select').setValue('both')
+    await panel.get('input[name="interval"]').setValue('1440')
+    await panel.get('form').trigger('submit')
+    expect(savePoll).not.toHaveBeenCalled()
     await panel.get('input[name="interval"]').setValue('5')
     savePoll.mockResolvedValue({ success: true, data: { ...initial, enabled: true, available: true } })
     await Promise.all([panel.get('form').trigger('submit'), panel.get('form').trigger('submit')])
     expect(savePoll).toHaveBeenCalledTimes(1)
-    expect(savePoll).toHaveBeenCalledWith('job-1', { ...initial, enabled: true, interval_minutes: 5 })
+    expect(savePoll).toHaveBeenCalledWith('job-1', { enabled: true, channel: 'both', interval_minutes: 5 })
   })
 
   it('加载职位详情并渲染基本信息 tab', async () => {
