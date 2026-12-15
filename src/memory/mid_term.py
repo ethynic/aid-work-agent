@@ -113,6 +113,27 @@ def count_text_tokens(text: str) -> int:
     return _count_text_tokens_impl(text)
 
 
+def _metadata_dict(value: Any) -> Dict[str, Any]:
+    """把消息 metadata 归一化为 dict（兼容 str / dict / None / 非对象 JSON）。
+
+    DB 层 chat_messages.metadata / channel_messages.metadata 为 TEXT（JSON 字符串），
+    各仓库（HistoryRepository / CompressionSessionRepository / MessageDB）解析口径
+    不一：可能返回 JSON 字符串、已解析 dict，甚至双编码字符串或数组等非对象 JSON。
+    统一降级为空 dict，保留消息正文，绝不因工具名等辅助字段缺失导致压缩链路失败
+    （2026-12-14 生产事故：tool 消息 metadata 为 str，_format_messages_for_prompt
+    调 .get() 抛 AttributeError，压缩持续跳过，DeepSeek 前缀缓存失效、积分暴涨）。
+    """
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
 # ============== 数据类（v3.1 Phase 3）==============
 
 
@@ -564,20 +585,24 @@ class ContextCompressionService:
             )
             return []
 
+        # metadata 统一规范化：所有仓库来源（HistoryRepository/CompressionSessionRepository/
+        # MessageDB）在此边界归一为 dict，兼容 DB 返回的 JSON 字符串、已解析 dict 与空值；
+        # 非对象 JSON 降级为空 dict。下游（_format_messages_for_prompt 等所有消费点）
+        # 不再需要各自解析，也不因 metadata 类型异常导致整个压缩失败。
         # tool_calls 还原：DB 层把 tool_calls 存在 metadata 里（写入见 session.py:826-827），
         # 但压缩后续逻辑（_drop_orphan_tool_messages / _split_messages TAIL 对齐）检查的是
         # 顶层 tool_calls 字段。这里统一还原，与主流程 short_term.py:149 / agent.py:1227 一致。
         # 不还原会导致所有 tool 消息被判为孤儿删除，COMPRESS 区内容流失，压缩死循环。
         for m in messages:
+            # 仅当 metadata 非 dict（JSON 字符串 / 非对象 JSON）时才归一化；
+            # 缺省键与已是 dict 的消息保持原形态，不改变返回结构
+            if m.get("metadata") is not None and not isinstance(m.get("metadata"), dict):
+                m["metadata"] = _metadata_dict(m.get("metadata"))
+            meta = m.get("metadata")
+            meta = meta if isinstance(meta, dict) else {}
             if m.get("role") != "assistant" or m.get("tool_calls"):
                 continue
-            meta = m.get("metadata")
-            if isinstance(meta, str):
-                try:
-                    meta = json.loads(meta)
-                except Exception:
-                    meta = {}
-            if isinstance(meta, dict) and meta.get("tool_calls"):
+            if meta.get("tool_calls"):
                 m["tool_calls"] = meta["tool_calls"]
         return messages
 
@@ -700,15 +725,7 @@ class ContextCompressionService:
         tc = msg.get("tool_calls")
         if tc:
             return tc
-        meta = msg.get("metadata")
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta)
-            except Exception:
-                return []
-        if isinstance(meta, dict):
-            return meta.get("tool_calls") or []
-        return []
+        return _metadata_dict(msg.get("metadata")).get("tool_calls") or []
 
     @staticmethod
     def _is_safe_split_point(msg: Optional[Dict[str, Any]]) -> bool:
@@ -799,15 +816,7 @@ class ContextCompressionService:
             if i in orphan_indices:
                 m = dict(m)
                 # 读取工具名（兼容 metadata 为 dict / JSON 字符串 / None）
-                tool_name = ""
-                meta = m.get("metadata")
-                if isinstance(meta, str):
-                    try:
-                        meta = json.loads(meta)
-                    except Exception:
-                        meta = {}
-                if isinstance(meta, dict):
-                    tool_name = meta.get("tool_name") or ""
+                tool_name = _metadata_dict(m.get("metadata")).get("tool_name") or ""
                 m["role"] = "assistant"
                 if tool_name:
                     m["content"] = f"[工具结果:{tool_name}] {m.get('content') or ''}"
@@ -921,7 +930,9 @@ class ContextCompressionService:
                 content = json.dumps(content, ensure_ascii=False)
             content = sanitize_text(str(content))
             if role == "tool":
-                tool_name = (msg.get("metadata") or {}).get("tool_name") or "tool"
+                # metadata 兼容 JSON 字符串 / dict / None（见 _metadata_dict），
+                # 缺失工具名时降级为 "tool"，不影响摘要构建
+                tool_name = _metadata_dict(msg.get("metadata")).get("tool_name") or "tool"
                 lines.append(f"[{idx}] tool({tool_name}): {content}")
             elif role == "assistant" and msg.get("tool_calls"):
                 calls_desc = "; ".join(

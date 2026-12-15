@@ -859,3 +859,23 @@ class ContextCompressedEvent:
 ## 附录 B：参考链接
 
 完整参考链接见原业界方案调研报告（已删除，2026-10-12 文档清理）。
+
+## 附录 C：2026-12-14 metadata TEXT 格式事故修复
+
+**现象**：正式服企微代理长会话（消息数超 200）触发压缩后，单批积分从平均 1.65 涨到 13.90（8.41 倍）。日志五次 `ContextCompression skipped_due_to_error` → `AttributeError: 'str' object has no attribute 'get'`（`_format_messages_for_prompt`）。
+
+**根因**：`chat_messages.metadata` 为 TEXT 列（JSON 字符串）。Runner 的 `HistoryRepository.read_web()` 不解析 metadata 原样返回（`read_channel` 有解析，web/channel 口径不对称）。压缩模块 `_load_messages` 只对 assistant 消息解析 metadata（还原 tool_calls），tool 消息仍携带字符串；`_format_messages_for_prompt` 用 `(msg.get("metadata") or {}).get("tool_name")` 读取工具名时对 str 调 `.get()` 抛异常。压缩持续跳过 → 历史窗口随新消息整体滑动 → DeepSeek 前缀缓存大面积失效（命中率 92.8% → 4.8%）→ 未缓存输入按 50 倍价格计费。任务本身全部执行成功，无重试、无重复计费。
+
+**修复（metadata 统一在数据边界归一化为 dict）**：
+
+| 位置 | 改动 |
+|------|------|
+| `HistoryRepository.read_web` / `read_channel` | 仓库边界统一解析 metadata 为 dict（复用 `_decode_json_field`），非对象 JSON（数组/双编码字符串）降级 `{}`；web/channel 口径对齐 |
+| `mid_term._load_messages` | 全消息 metadata 归一化（非 dict 时经 `_metadata_dict` 解析），缺省键与已是 dict 的消息保持原形态；assistant tool_calls 还原逻辑不变 |
+| `mid_term._metadata_dict`（新增 helper） | 兼容 JSON 字符串 / dict / None / 非法 JSON / 非对象 JSON，统一降级空 dict，保留消息正文，绝不因工具名缺失导致压缩失败；`_extract_tool_calls` / `_drop_orphan_tool_messages` / `_format_messages_for_prompt` 四处消费点复用 |
+| `MessageDB.list_by_session` | metadata 解析容错（非法 JSON / 非对象 JSON 降级 `{}`），compression 默认路径（`get_compression_service()`，source=chat）可达 |
+| `history.py _load_channel_history` | 补与 web 分支同款的 str metadata 解析兜底 |
+
+**触发与恢复机制不变**：消息数/Token 双阈值触发、工具调用配对边界对齐、压缩失败跳过本轮下轮重试均保留。已超 200 条的存量会话无需任何人工干预，修复部署后下一次执行时 `check_threshold` 按未压缩消息数重新触发压缩，自动恢复。
+
+**回归测试**：`tests/unit/test_mid_term/test_metadata_str_compatibility.py`（16 例）——真实 DB TEXT 格式（str metadata）摘要提示词构建、230+ 条 str metadata 消息端到端压缩、仓库边界解析、非法/非对象 JSON 降级。存量 mid_term 套件 393 例全过。
