@@ -1,6 +1,7 @@
 import { BusinessOperationState, withBusinessRecovery } from '../boss/BusinessOperationState.js'
 import { ChatOpenExecutor } from '../boss/ChatOpenExecutor.js'
 import { greetingBadge, inspectGreeting } from '../boss/ChatReadExecutor.js'
+import type { ClickPoint } from '../boss/domSnapshot.js'
 import { FILTER_SNAPSHOT_OPTIONS, viewportOf } from '../boss/FilterSetter.js'
 import type { GreetingTarget } from '../boss/LoadedCandidateNavigation.js'
 import { ensureChatPage, type BossSession } from './bossContext.js'
@@ -21,6 +22,10 @@ export interface FollowupEvidence {
   existing?: Exchange
 }
 
+function inViewport(point: ClickPoint, viewport: ReturnType<typeof viewportOf>) {
+  return point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height
+}
+
 export async function checkFollowup(session: BossSession, ctx: OpContext, target: Followup, exchange?: Exchange,
   evidence: FollowupEvidence = { replied: false, expires_at: Infinity }, state = new BusinessOperationState()) {
   const intent = { name: exchange ? 'boss_send_to' : 'boss_read_chat', target: target.name,
@@ -38,7 +43,8 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
     await opener.open({contact:target.name})
     const before = await snapshot()
     state.bindContact(before,ctx.expectedContactRef)
-    const observed = inspectGreeting(before,target,exchange,evidence.replied || badge)
+    const knownReply = evidence.replied || badge
+    const observed = inspectGreeting(before,target,exchange,knownReply)
     const replied = observed.replied
     evidence.replied = replied
     if (evidence.sent) {
@@ -51,23 +57,36 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
       data:{replied}, effect:'none' as const }
     const viewport = viewportOf(before)
     const point = 'point' in observed ? observed.point : undefined
-    if (!point || point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height) {
+    if (!point || !inViewport(point,viewport)) {
       return { message:'按钮禁用、已申请或无法安全定位，未点击', data:{replied,status:'disabled'}, effect:'none' as const }
     }
     if (Date.now() >= evidence.expires_at) return { message:'跟进时间已过，未操作',
       data:{replied,status:'not_sent'},effect:'none' as const }
     if (ctx.signal.aborted) throw new CodedOperationError('CANCELLED','操作已取消')
     await state.input(()=>session.click(point,viewport),true)
-    for (let i=0;i<6 && !ctx.signal.aborted;i++) {
+    let confirmationClicked = false
+    let polls = 0
+    while (polls < 6 && !ctx.signal.aborted) {
+      polls++
       await new Promise(resolve=>setTimeout(resolve,350))
       const after = await snapshot()
       state.bindContact(after)
-      const result = inspectGreeting(after,target,exchange,replied)
+      const result = inspectGreeting(after,target,exchange,knownReply)
       if (result.replied && result.confirmations > observed.confirmations) {
         evidence.sent?.push(exchange)
         state.confirmed({ exchange }, '原会话新增本渠道交换确认')
         return { message:'已确认发送交换申请',data:{replied,status:'requested'},effect:'applied' as const }
       }
+      if (confirmationClicked) continue
+      if (evidence.sent && result.confirmed.some(key=>!evidence.sent!.includes(key))) break
+      if (!('confirmPoint' in result) || !result.confirmPoint) continue
+      if (ctx.signal.aborted || Date.now() >= evidence.expires_at) break
+      const confirm = result.confirmPoint
+      const currentViewport = viewportOf(after)
+      if (!inViewport(confirm,currentViewport)) continue
+      await state.input(()=>session.click(confirm,currentViewport),true)
+      confirmationClicked = true
+      polls = 0 // Even a late prompt needs a full post-click receipt check.
     }
     throw new CodedOperationError('EXECUTION_UNKNOWN','已尝试点击，未核实申请发送，请人工核对，不重复操作')
   })
