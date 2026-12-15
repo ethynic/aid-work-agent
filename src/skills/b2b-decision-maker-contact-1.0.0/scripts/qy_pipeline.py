@@ -41,7 +41,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qiyeku_crawl import fetch, parse_list, parse_detail, AdaptiveGate, verify_proxy_tunnel  # noqa: E402
+from qiyeku_crawl import fetch, parse_list, parse_detail, AdaptiveGate, verify_proxy_tunnel, probe_url_status  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HUANGYE_INDEX = "https://www.qiyeku.cn/huangye/"
@@ -158,8 +158,16 @@ def discover_list_urls(args):
     """发现阶段：省/行业匹配 → 列表页 URL（含分页）。失败打印候选并返回 None。"""
     idx_html = fetch(HUANGYE_INDEX)
     if len(idx_html) < 5000:
-        print(f"[discover] 黄页索引抓取失败 len={len(idx_html)}（反爬/网络），"
-              f"可配 AID_SCRAPE_PROXY 出口或稍后重试")
+        # 区分两种失败形态（2026-12-15 生产 trace 实证：www.qiyeku.cn 主机整体
+        # 不可达时，配任何代理出口都无效，误导 LLM 反复重试/清空代理）
+        status = probe_url_status(HUANGYE_INDEX)
+        if status in ("000", ""):
+            print(f"[discover] 黄页索引主机不可达（{HUANGYE_INDEX} 连接层无响应 http=000，"
+                  f"换出口无效），勿重试本命令：换数据源（b2b168/likuso/11467），"
+                  f"或用 multi_source_crawl.py --lists 直接传列表页 URL")
+        else:
+            print(f"[discover] 黄页索引抓取失败 len={len(idx_html)}（http={status}，"
+                  f"限流/反爬），降速重试或配 AID_SCRAPE_PROXY 出口")
         return None
     prov_url, prov_hint = pick_province(parse_provinces(idx_html), args.city)
     if not prov_url:
@@ -169,7 +177,12 @@ def discover_list_urls(args):
 
     prov_html = fetch("https://www.qiyeku.cn" + prov_url)
     if len(prov_html) < 5000:
-        print(f"[discover] 省份页抓取失败 len={len(prov_html)}")
+        status = probe_url_status("https://www.qiyeku.cn" + prov_url)
+        if status in ("000", ""):
+            print(f"[discover] 省份页主机不可达（http=000，换出口无效），"
+                  f"换数据源或用 multi_source_crawl.py --lists 传列表页 URL")
+        else:
+            print(f"[discover] 省份页抓取失败 len={len(prov_html)}（http={status}，限流/反爬）")
         return None
     hits, ind_hint = pick_industries(parse_industries(prov_html), args.industry)
     if not hits:

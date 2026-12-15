@@ -71,5 +71,7 @@ python scripts/qiyeku_mass_crawl.py --lists <qiyeku列表.txt> --industry <行�
 ## 6. 反爬纪律
 
 - b2b168：详情页并发 `--workers 8~12`（2026-12-02 workbuddy 实测 8-12 worker 抓 3000+ 页通过）；每轮 ≤40 列表页；列表页被限流（返回非 UTF-8/429）时换 qiyeku 或搜索通道，不硬抓。
+- 单源时长：单源单轮连续抓取 ≤10 分钟（2026-12-15 生产 trace 实证：19 分钟连续高频抓取把 b2b168 打进限流，后半程列表页大量 len=0）；单轮内连续多页 len=0 立即换源轮转（`hourly_b2b_crawl.py` 双通道已内置），不硬刷。
+- 代理纪律：`AID_SCRAPE_PROXY` 已配置时严禁命令行内联清空（`AID_SCRAPE_PROXY= python ...`）转直连；discover 报「主机不可达 http=000」时换出口无效（源站主机死亡），唯一出路是换数据源或传 `--lists`。
 - qiyeku：详情页并发可到 24（2026-12-04 workbuddy 实测 24 worker 连抓 6 万页通过）；列表页温和（≤12 并发或串行，连抓异常时冷却 60s）；出现无「法人」字段模板页 = 该源被限流信号，换数据源不硬刷。
 - 所有导入必须过 `import_closed_loop.py`：E.164 校验、`1[3-9]\d{9}` 手机闸门、闭环三要素校验。不编造、不猜号。
