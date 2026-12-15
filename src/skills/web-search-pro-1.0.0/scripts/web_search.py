@@ -50,6 +50,7 @@ import sys
 import time
 import urllib.parse
 from html import unescape
+from pathlib import Path
 
 # 效率层：请求节流 / 风控冷却 / LLM 缓存（与 pipeline.py 共用同一份落盘状态）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -144,6 +145,62 @@ _proxy_failures = {}  # proxy -> 熔断截止时间戳（进程级，量级仅�
 _baidu_warm_cookies = {}  # proxy -> 预热 cookie（key=None 为直连路径）
 
 
+# ---- 代理出口/反向隧道 tlog（独立落盘 log/temp/websearch-tunnel.log） ----
+# 背景：百度通道出口走 WEBSEARCH_BAIDU_PROXY（151/46 反向隧道，socat 18080/18081），
+# 常见故障是「SSH 会话活但通道 0 字节」及出口被目标站风控。本模块把消费侧证据
+# （连接失败熔断、回落直连、出口池恢复、成功里程碑）独立落盘，与 qiyeku-tunnel
+# 同款自落盘实现——技能脚本是独立子进程（CWD 可能是 /tmp），不 import
+# src.core.temp_logger，按脚本位置解析项目根，不可写时回落 /tmp。
+_TUNNEL_TOPIC = "websearch-tunnel"
+_tlog_dir = None
+_proxy_stat = {"ok": 0, "fail": 0}
+_all_cooling_since = None
+
+
+def _tlog(topic, message, level="INFO"):
+    """独立子进程版 tlog：绝对路径落盘，失败静默（临时日志不影响主流程）。"""
+    global _tlog_dir
+    try:
+        if _tlog_dir is None:
+            candidates = [Path(__file__).resolve().parents[4] / "log" / "temp",
+                          Path("/tmp") / "log" / "temp"]
+            for cand in candidates:
+                try:
+                    cand.mkdir(parents=True, exist_ok=True)
+                    probe = cand / ".tlog_write_probe"
+                    probe.touch()
+                    probe.unlink()
+                    _tlog_dir = cand
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+        if _tlog_dir is None:
+            return
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {level:<8} | {message}\n"
+        with open(_tlog_dir / f"{topic}.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _log_proxy_fail(channel, label, exc_name):
+    """经代理请求连接层失败（熔断回落直连前）：逐条记 ERROR。"""
+    _proxy_stat["fail"] += 1
+    _tlog(_TUNNEL_TOPIC,
+          f"proxy fetch FAIL {channel} via {label} {exc_name} "
+          f"ok={_proxy_stat['ok']} fail={_proxy_stat['fail']}，熔断 10 分钟回落直连",
+          level="ERROR")
+
+
+def _log_proxy_ok(label):
+    """经代理成功：计数，每 100 条记里程碑（出口持续可用证据）。"""
+    _proxy_stat["ok"] += 1
+    if _proxy_stat["ok"] % 100 == 0:
+        _tlog(_TUNNEL_TOPIC,
+              f"proxy fetch x100 milestone: ok={_proxy_stat['ok']} fail={_proxy_stat['fail']} "
+              f"via {label}（最近 100 条内出口持续可用）")
+
+
 def _proxy_label(proxy):
     """errors 展示用代理标识：去 BasicAuth 凭据，仅保留 host:port。"""
     try:
@@ -155,13 +212,21 @@ def _proxy_label(proxy):
 
 def _next_baidu_proxy():
     """轮换返回一个未熔断的百度代理；无配置或全部熔断中返回 None（直连）。"""
-    global _proxy_cursor
+    global _proxy_cursor, _all_cooling_since
     if not BAIDU_PROXIES:
         return None
     now = time.time()
     alive = [p for p in BAIDU_PROXIES if _proxy_failures.get(p, 0) <= now]
     if not alive:
+        # 全部出口熔断中：只在状态切换时记一条，避免每次搜索重复刷日志
+        if _all_cooling_since is None:
+            _all_cooling_since = now
+            _tlog(_TUNNEL_TOPIC, "所有代理出口熔断中，baidu 通道回落直连（隧道可能整体故障）")
         return None
+    if _all_cooling_since is not None:
+        _tlog(_TUNNEL_TOPIC,
+              f"代理出口池恢复（熔断 {now - _all_cooling_since:.0f}s 后）")
+        _all_cooling_since = None
     proxy = alive[_proxy_cursor % len(alive)]
     _proxy_cursor += 1
     return proxy
@@ -1420,6 +1485,7 @@ def search(query, limit=8, engine="auto", verify=True, companies_only=False):
             # 登记本次请求时间戳：让紧随其后的 SERP 跳转解析（HEAD）与本组共享
             # 最小间隔，避免「搜索刚完就零间隔连发几十个 HEAD」。
             efficiency.throttle.wait(group)
+            proxy_used = ch_proxy
             try:
                 # 移动端引擎（baidu_m）用移动 UA，否则用桌面 UA
                 hdrs = MOBILE_HEADERS if spec.get("mobile") else DEFAULT_HEADERS
@@ -1434,6 +1500,7 @@ def search(query, limit=8, engine="auto", verify=True, companies_only=False):
                     # （本次搜索内不再走代理；后续搜索轮换自动避开该出口）
                     errors.append(f"{name}: 代理连接失败"
                                   f"（{type(pe).__name__}, {_proxy_label(ch_proxy)}），回落直连")
+                    _log_proxy_fail(name, _proxy_label(ch_proxy), type(pe).__name__)
                     _mark_proxy_failed(ch_proxy)
                     ch_proxy = None
                     html = fetch_raw(url, verify=verify, headers=hdrs,
@@ -1448,6 +1515,8 @@ def search(query, limit=8, engine="auto", verify=True, companies_only=False):
                     efficiency.throttle.cooldown(group)
                     break
                 parsed = spec["parse"](html, verify=verify)
+                if proxy_used:
+                    _log_proxy_ok(_proxy_label(proxy_used))
                 clean, noise = _split_noise(parsed)
                 # 反分词漂移：剔除只命中通用词、丢了品牌核的漂移结果
                 filtered = _filter_relevant(clean, brand, key_terms, generic_terms)
