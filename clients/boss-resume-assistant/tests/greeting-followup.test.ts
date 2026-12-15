@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildChatSnapshot, conversationItem, type FixtureNode } from './chatReadFixture.js'
 import { loadedSnapshot } from './loadedCandidateFixture.js'
+import { createBossFollowupBatchOperation } from '../src/main/operations/bossFollowupBatch.js'
 import { createBossGreetOperation } from '../src/main/operations/bossGreet.js'
 import { avatarDigest, loadedCandidates } from '../src/main/boss/LoadedCandidateNavigation.js'
 import { membershipAccountKey } from '../src/main/boss/MembershipInspector.js'
@@ -12,7 +13,7 @@ import type { BossSession } from '../src/main/operations/bossContext.js'
 const name = '离线测试'
 const job = '研发'
 const src = 'https://example.invalid/avatar.jpg'
-function fixture(opts: { disabled?: boolean; reverse?: boolean; duplicate?: boolean; account?: string
+function fixture(opts: { badge?: number; disabled?: boolean; reverse?: boolean; duplicate?: boolean; account?: string
   stale?: boolean; requested?: string; overlay?: boolean; otherJob?: boolean } = {}) {
   const node = (cls: string, y: number, children: FixtureNode[] = [], x=700): FixtureNode =>
     ({ tag: 'DIV', cls, bounds: [x,y,90,20], children })
@@ -20,7 +21,7 @@ function fixture(opts: { disabled?: boolean; reverse?: boolean; duplicate?: bool
     node(cls, y, [{ tag:'#text',text,bounds:[x,y,80,20] }], x)
   const image = (url: string, cls='image-square', x=260, y=300): FixtureNode =>
     ({ tag:'IMG', cls, attrs:{src:url}, bounds:[x,y,20,20] })
-  const item = conversationItem({ y:290, name, selected:true })
+  const item = conversationItem({ y:290, name, selected:true, count:opts.badge })
   item.children!.push(image(src), label('source-job',job,320,312))
   const me = node('item-myself',420,[label('text-content','你好',420)])
   const them = node('item-friend',500,[label('text-content','谢谢',opts.reverse ? 395 : 500),
@@ -94,6 +95,75 @@ test('each channel requires a new same-conversation system confirmation; wrong p
   assert.equal((await lost.send.execute({to:name,followup,exchange:'wechat'},ctx)).effect,'unknown')
   assert.deepEqual(lost.clicks,[690])
 })
+test('batch preserves a verified badge after selection, skips unconfirmed and expired rows, only requests WeChat',async()=>{
+  let reads = 0
+  const clicks: number[] = []
+  const factory = async()=>({
+    snapshot:async()=>fixture({reverse:true, badge:reads++===0 ? 1 : undefined,
+      requested:clicks.length ? '已发送换微信申请' : undefined}),
+    getUrl:async()=>'https://www.zhipin.com/web/chat/index',
+    click:async(p:{y:number})=>{clicks.push(p.y)},close:async()=>{},
+  } as unknown as BossSession)
+  const target = { ...followup, expires_at:Date.now()+60000, replied:false }
+  const op=createBossFollowupBatchOperation(factory)
+  const result=await op.execute({items:[target,{...target,resume_id:2,account:'f'.repeat(64)},
+    {...target,resume_id:3,job:'过期',expires_at:1}],channel:'wechat'},ctx)
+  assert.equal(result.effect,'partial')
+  assert.deepEqual(clicks,[690])
+  assert.deepEqual(result.data.items,[
+    {resume_id:1,replied:true,wechat:'requested'},
+    {resume_id:2,replied:false,wechat:'not_sent',issue:'unverified'},
+    {resume_id:3,replied:false,wechat:'not_sent',issue:'expired'},
+  ])
+  assert.match(result.message,/未核验 2/)
+  assert.equal((await op.execute({items:[target,target],channel:'wechat'},ctx)).code,'INVALID_ARGUMENT')
+})
+
+test('either existing application blocks all automatic exchange, including the opposite channel',async()=>{
+  const clicks: number[] = []
+  const factory = async()=>({
+    snapshot:async()=>fixture({requested:'已发送换电话申请'}),
+    getUrl:async()=>'https://www.zhipin.com/web/chat/index',
+    click:async(p:{y:number})=>{clicks.push(p.y)},close:async()=>{},
+  } as unknown as BossSession)
+  const target = { ...followup, expires_at:Date.now()+60000, replied:false }
+  const result = await createBossFollowupBatchOperation(factory).execute({items:[target],channel:'wechat'},ctx)
+  assert.deepEqual(clicks,[])
+  assert.deepEqual(result.data.items,[{resume_id:1,replied:true,wechat:'not_sent',existing:'phone'}])
+})
+
+test('both channels allow the first confirmed request in this round only',async()=>{
+  const clicks: number[] = []
+  const factory = async()=>({
+    snapshot:async()=>fixture({requested:clicks.length===2?'已发送换电话申请':clicks.length?'已发送换微信申请':undefined}),
+    getUrl:async()=>'https://www.zhipin.com/web/chat/index',
+    click:async(p:{y:number})=>{clicks.push(p.y)},close:async()=>{},
+  } as unknown as BossSession)
+  const target = { ...followup, expires_at:Date.now()+60000, replied:false }
+  const result = await createBossFollowupBatchOperation(factory).execute({items:[target],channel:'both'},ctx)
+  assert.deepEqual(clicks,[690,650])
+  assert.deepEqual(result.data.items,[{resume_id:1,replied:true,wechat:'requested',phone:'requested'}])
+})
+
+test('single chat preserves the original badge, disabled follow-up can later rely on prior proof',async()=>{
+  let first = true
+  let clicked = false
+  const factory = async()=>({
+    snapshot:async()=>{
+      const badge = first ? 1 : undefined
+      first=false
+      return fixture({reverse:true,badge,requested:clicked?'已发送换微信申请':undefined})
+    },
+    getUrl:async()=>'https://www.zhipin.com/web/chat/index',
+    click:async()=>{clicked=true},close:async()=>{},
+  } as unknown as BossSession)
+  const read=await createBossReadChatOperation(factory).execute({followup},ctx)
+  assert.equal(read.data.replied,true)
+  assert.equal(clicked,false)
+  const result=await createBossSendToOperation(factory).execute({to:name,followup,reply_verified:true,exchange:'wechat'},ctx)
+  assert.equal(result.effect,'applied')
+})
+
 test('message cannot be mixed into an exchange',async()=>{
   const s=session()
   assert.equal((await s.send.execute({to:name,followup,exchange:'phone',message:'x'},ctx)).code,'INVALID_ARGUMENT')

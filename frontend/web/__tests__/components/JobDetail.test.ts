@@ -17,11 +17,15 @@ vi.mock('vue-router', () => ({
 
 vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }))
 
+const savePoll = vi.fn()
+const initial = { enabled: false, scope: 'ranked20', channel: 'wechat', window_hours: 24, interval_minutes: 15 }
 const getJobMock = vi.fn()
 const listResumesMock = vi.fn()
 
 vi.mock('@/api/recruitingOperator', () => ({
   JOB_SCRIPT_CATEGORIES: ['初次开场', '了解摸底', '追问细节', '邀约推进'],
+  getBossPoll: async () => ({ success: true, data: { ...initial, available: true, device_name: '测试机' } }),
+  saveBossPoll: (...args: unknown[]) => savePoll(...args),
   getJob: (...args: unknown[]) => getJobMock(...args),
   listResumes: (...args: unknown[]) => listResumesMock(...args),
   // CRUD 桩（冒烟测试不触发）
@@ -59,6 +63,24 @@ describe('JobDetail 挂载冒烟', () => {
         total: 1, page: 1, page_size: 20,
       },
     })
+  })
+
+  it('跟进默认关闭，切回测试范围只允许微信，保存时防重复提交', async () => {
+    const wrapper = mount(JobDetail)
+    await flushPromises()
+    const panel = wrapper.get('[data-test="boss-poll"]')
+    expect(panel.get('[role=switch]').attributes('aria-checked')).toBe('false')
+    await panel.get('[role=switch]').trigger('click')
+    const [scope, channel] = panel.findAll('select')
+    await scope.setValue('window')
+    await channel.setValue('both')
+    await scope.setValue('ranked20')
+    expect(channel.attributes('disabled')).toBeDefined()
+    await panel.get('input[name="interval"]').setValue('5')
+    savePoll.mockResolvedValue({ success: true, data: { ...initial, enabled: true, available: true } })
+    await Promise.all([panel.get('form').trigger('submit'), panel.get('form').trigger('submit')])
+    expect(savePoll).toHaveBeenCalledTimes(1)
+    expect(savePoll).toHaveBeenCalledWith('job-1', { ...initial, enabled: true, interval_minutes: 5 })
   })
 
   it('加载职位详情并渲染基本信息 tab', async () => {

@@ -5281,3 +5281,21 @@
     ALTER TABLE IF EXISTS bs_recruiting_operator_resumes
         ADD COLUMN IF NOT EXISTS boss_target JSONB,
         ADD COLUMN IF NOT EXISTS boss_followup JSONB;
+
+- datetime: "2026-12-15 10:45:00"
+  remark: "BOSS 主动招呼有限轮询，按操作者、岗位与设备绑定，默认关闭"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_recruiting_operator_boss_polls (
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        job_id UUID NOT NULL,
+        device_id UUID NOT NULL,
+        enabled BOOLEAN NOT NULL,
+        scope TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        window_hours INT NOT NULL,
+        interval_minutes INT NOT NULL,
+        enabled_at TIMESTAMP NOT NULL DEFAULT LOCALTIMESTAMP,
+        batch_id UUID,
+        PRIMARY KEY (tenant_id,user_id,job_id)
+    );

@@ -37,7 +37,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import re
+from uuid import UUID
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -45,6 +47,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from src.local_tools import boss_poll
 from src.saas.context import get_current_tenant_id
 from src.api.auth import get_current_user
 from src.services import recruiting_resume_service as resume_service
@@ -622,6 +625,32 @@ async def get_job(job_id: str, request: Request):
     except Exception as e:
         logger.opt(exception=True).error(f"职位详情查询失败: {e}")
         return _error_response("职位详情查询失败", str(e))
+
+
+@router.get("/jobs/{job_id}/boss-poll")
+async def get_boss_poll(job_id: UUID, request: Request):
+    return await _boss_poll(request, job_id)
+
+
+@router.put("/jobs/{job_id}/boss-poll")
+async def set_boss_poll(job_id: UUID, request: Request, body: boss_poll.PollSettings):
+    return await _boss_poll(request, job_id, body)
+
+
+async def _boss_poll(request, job_id, body=None):
+    tenant, user = _require_tenant(), get_current_user(request)
+    if not tenant or not user or not user.get("user_id"):
+        return _error_response("无法确认当前用户", "Missing poll owner", 403)
+    try:
+        scope = tenant, user['user_id'], str(job_id)
+        data = await asyncio.to_thread(boss_poll.get, *scope) if body is None else await asyncio.to_thread(
+            boss_poll.save, *scope, body)
+        return {"success": True, "data": data}
+    except ValueError as error:
+        return _error_response(str(error), "Invalid poll settings", 400)
+    except Exception as error:
+        logger.error("BOSS 跟进设置操作失败，error={}", type(error).__name__)
+        return _error_response("跟进设置操作失败", type(error).__name__)
 
 
 @router.patch("/jobs/{job_id}")

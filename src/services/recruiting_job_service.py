@@ -99,6 +99,22 @@ def init_recruiting_job_tables(conn) -> None:
         "ALTER TABLE bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS job_requirements JSONB"
     )
     cursor.execute("ALTER TABLE bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS greeting_mode TEXT")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bs_recruiting_operator_boss_polls (
+            tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            job_id UUID NOT NULL,
+            device_id UUID NOT NULL,
+            enabled BOOLEAN NOT NULL,
+            scope TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            window_hours INT NOT NULL,
+            interval_minutes INT NOT NULL,
+            enabled_at TIMESTAMP NOT NULL DEFAULT LOCALTIMESTAMP,
+            batch_id UUID,
+            PRIMARY KEY (tenant_id,user_id,job_id)
+        );
+    """)
     # bs_recruiting_operator_job_scripts：职位沟通话术（删职位级联删话术）
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS bs_recruiting_operator_job_scripts (
@@ -616,6 +632,10 @@ def delete_job(tenant_id: str, job_id: str) -> bool:
             (job_uuid, tenant_id),
         )
         script_rows = cursor.rowcount
+        cursor.execute(
+            "DELETE FROM bs_recruiting_operator_boss_polls WHERE job_id = %s AND tenant_id = %s",
+            (job_uuid, tenant_id),
+        )
         cursor.execute(
             "DELETE FROM bs_recruiting_operator_jobs WHERE id = %s AND tenant_id = %s",
             (job_uuid, tenant_id),

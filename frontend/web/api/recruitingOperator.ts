@@ -351,6 +351,33 @@ export async function createJob(req: CreateJobRequest): Promise<ApiDetailRespons
   return res.json()
 }
 
+export interface BossPollSettings {
+  enabled: boolean
+  scope: 'ranked20' | 'window'
+  channel: 'wechat' | 'phone' | 'both'
+  window_hours: number
+  interval_minutes: number
+}
+
+export interface BossPoll extends BossPollSettings {
+  bound: boolean
+  available: boolean
+  device_name?: string | null
+}
+
+export async function getBossPoll(jobId: string): Promise<ApiDetailResponse<BossPoll>> {
+  const res = await fetch(`${API_BASE}/recruiting-operator/jobs/${jobId}/boss-poll`, { headers: getAuthHeader() })
+  return res.json()
+}
+
+export async function saveBossPoll(jobId: string, body: BossPollSettings): Promise<ApiDetailResponse<BossPoll>> {
+  const res = await fetch(`${API_BASE}/recruiting-operator/jobs/${jobId}/boss-poll`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+    body: JSON.stringify(body),
+  })
+  return res.json()
+}
+
 export async function getJob(jobId: string): Promise<ApiDetailResponse<JobDetail>> {
   const res = await fetch(`${API_BASE}/recruiting-operator/jobs/${jobId}`, {
     headers: { ...getAuthHeader() },

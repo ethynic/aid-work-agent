@@ -15,10 +15,11 @@
 import { z } from 'zod'
 import { CARD_ACTIVITIES, rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
 
-const followup = z.object({
+const followupTarget = z.object({
   resume_id: z.number().int().positive(), name: z.string().min(1), job: z.string().min(1),
   account: z.string().regex(/^[a-f0-9]{64}$/), avatar: z.string().regex(/^[a-f0-9]{64}$/),
-}).strict().optional().describe('服务端已核验的招呼简历绑定，跟进时打开并复核会话')
+}).strict()
+const followup = followupTarget.optional().describe('服务端已核验的招呼简历绑定，跟进时打开并复核会话')
 const activity = z.array(z.enum(CARD_ACTIVITIES)).min(1).optional()
   .describe('点击前按姓名旁活跃度精确匹配任一所选标签，无标记或不匹配则跳过，无需 VIP')
 const cardAge = z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
@@ -204,6 +205,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     zodShape: {
       to: z.string().min(1).describe('联系人姓名（精确，与会话列表/头部姓名 trim 全等）'),
       followup,
+      reply_verified: z.boolean().optional().describe('服务端已核验原简历回复'),
       exchange: z.enum(['phone','wechat']).optional().describe('仅明确授权时，与 followup 一同传入，单渠道申请交换，不附正文'),
       message: z.string().min(1).optional().describe('要发送的消息内容'),
       dry_run: z.boolean().default(false).describe('只输入不点发送（测试链路，默认 false 真发送）'),
@@ -222,6 +224,16 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       dry_run: z.boolean().default(false).describe('只输入不点发送（测试链路，默认 false 真发送）'),
     },
     annotations: { title: '向当前会话发送消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: 'boss_followup_batch',
+    title: '按后台主动招呼记录检查回复和申请交换',
+    description: '限后台授权的一次批量操作。逐人核验身份、未读角标或已确认回复，仅申请授权渠道。',
+    zodShape: {
+      channel: z.enum(['phone','wechat','both']),
+      items: z.array(followupTarget.extend({ replied: z.boolean(), expires_at: z.number().int().positive() })).min(1).max(5),
+    },
+    annotations: { title: '批量跟进', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: 'boss_read_chat',

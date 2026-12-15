@@ -99,7 +99,7 @@ class ToolCatalog:
         roles = Counter((provider, operation_role(definition)) for _, _, provider, definition in candidates)
         for device_id, capabilities, provider_key, definition in candidates:
             name = definition['name']
-            if name in WEIXIN_CONNECTION_CENTER_TOOLS or name in self._excluded_tools:
+            if name == 'boss_followup_batch' or name in WEIXIN_CONNECTION_CENTER_TOOLS or name in self._excluded_tools:
                 continue
             policy = self._product_providers.get(provider_key)
             if policy:

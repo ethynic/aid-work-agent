@@ -21,7 +21,7 @@ async function freePort(): Promise<number> {
   return port
 }
 
-test('mcp-conformance 套件全项通过', async () => {
+test('mcp-conformance 套件全项通过，含批量跟进工具', async () => {
   const suiteUrl = new URL('../../../shared/mcp-conformance/suite.mjs', import.meta.url)
   // 类型与 clients/shared/mcp-conformance/suite.d.ts 对齐（.mjs 动态 import 不走 TS 模块解析，这里显式声明）
   interface CheckResult {
@@ -65,6 +65,7 @@ test('mcp-conformance 套件全项通过', async () => {
       'boss_interview_demo',
       'boss_send_to',
       'boss_send_current',
+      'boss_followup_batch',
       'boss_read_chat',
       'boss_open_chat',
       'boss_overlay_inspect',
@@ -100,7 +101,7 @@ test('mcp-conformance 套件全项通过', async () => {
   assert.ok(report.passed >= 8, `应至少 8 项检查（实际 ${report.passed}）`)
 })
 
-test('mcp-conformance 套件 CLI 模式可独立运行', async () => {
+test('mcp-conformance 套件 CLI 模式独立校验全部 26 个工具', async () => {
   const { execFileSync } = await import('node:child_process')
   const suitePath = path.resolve(DIST_ROOT, '..', '..', 'shared', 'mcp-conformance', 'suite.mjs')
   const port = await freePort()
@@ -112,7 +113,7 @@ test('mcp-conformance 套件 CLI 模式可独立运行', async () => {
       '--require-base',
       path.join(DIST_ROOT, '..', 'package.json'),
       '--expect-tools',
-      'boss_recovery_probe,boss_filter,boss_clear_filter,boss_goto,boss_greet,boss_lookup_candidates,boss_greet_selected,boss_accept_resume,boss_reject_current,boss_interview_demo,boss_send_to,boss_send_current,boss_read_chat,boss_open_chat,boss_overlay_inspect,boss_overlay_dismiss,boss_list_jobs,boss_select_job,boss_filter_options,boss_resume_detail,boss_resume_batch,boss_resume_next,boss_open_detail,boss_greet_detail,boss_close_detail',
+      'boss_recovery_probe,boss_filter,boss_clear_filter,boss_goto,boss_greet,boss_lookup_candidates,boss_greet_selected,boss_accept_resume,boss_reject_current,boss_interview_demo,boss_send_to,boss_send_current,boss_followup_batch,boss_read_chat,boss_open_chat,boss_overlay_inspect,boss_overlay_dismiss,boss_list_jobs,boss_select_job,boss_filter_options,boss_resume_detail,boss_resume_batch,boss_resume_next,boss_open_detail,boss_greet_detail,boss_close_detail',
       '--call',
       'boss_goto:{"target":"chat"}',
       '--invalid',

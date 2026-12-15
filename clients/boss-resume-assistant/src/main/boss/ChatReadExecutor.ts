@@ -489,8 +489,7 @@ function listContactNames(ctx: DocCtx): string[] {
   }))]
 }
 
-/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
-export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat') {
+function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
   const doc = snapshot.documents[0]
   if (!doc || membershipAccountKey(snapshot) !== target.account) throw new ChatReadError('原招呼账号无法核验')
   const ctx = buildCtx(snapshot, doc)
@@ -510,28 +509,45 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
   const items = conversationItemNodes(ctx)
   const selected = items.filter(n=>hasClass(ctx,n,'selected'))
   const matches = items.filter(n=>readItemName(ctx,n) === target.name)
+  if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
+      || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+  return { doc, ctx, visible, nodes, text, field, sameAvatar, selected, item: matches[0] }
+}
+
+/** Capture the exact candidate's badge before opening the conversation clears it. */
+export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
+  const {ctx, item} = greetingIdentity(snapshot,target)
+  return item !== undefined && locateUnreadItems(ctx).some(row=>row.nodeIndex === item && row.count > 0)
+}
+
+/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
+export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat',
+  knownReply = false) {
+  const {doc, ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target)
   const area = findClassDiv(ctx,'conversation-message')
-  if (matches.length !== 1 || selected.length !== 1 || selected[0] !== matches[0]
-      || readContactName(ctx) !== target.name || field('source-job', selected[0]) !== target.job
-      || field('position-name') !== target.job || !sameAvatar(selected[0]!,true)
+  if (item === undefined || selected.length !== 1 || selected[0] !== item
+      || readContactName(ctx) !== target.name || field('position-name') !== target.job
       || area.count !== 1 || !visible(area.nodeIndex)) throw new ChatReadError('候选人、职位或选中会话无法唯一核验')
 
   const messages = readMessages(ctx,area.nodeIndex)
   const first = messages.findIndex(m=>m.sender === 'me')
-  const replied = first >= 0 && messages.slice(first+1).some(m=>m.sender === 'them')
+  const replied = knownReply || first >= 0 && messages.slice(first+1).some(m=>m.sender === 'them')
   const friends = nodes('item-friend',area.nodeIndex).filter(n=>nodes('text-content',n).length)
-  if (replied && (!friends.length || !friends.every(n=>sameAvatar(n,false)))) {
+  if (replied && ((!knownReply && !friends.length) || !friends.every(n=>sameAvatar(n,false)))) {
     throw new ChatReadError('对方消息与原候选人身份不一致')
   }
-  const channel = exchange === 'phone' ? '电话' : '微信'
-  const confirmations = messages.filter(m=>m.sender === 'system' && [
+  const count = (channel: string) => messages.filter(m=>m.sender === 'system' && [
     '已发送换'+channel+'申请','已发送交换'+channel+'申请','你已向对方发起交换'+channel+'请求',
     '已向对方发送交换'+channel+'请求','已交换'+channel,
   ].includes(m.text)).length
-  const observation = { replied, confirmations }
+  const counts = { phone:count('电话'), wechat:count('微信') }
+  const confirmed = (['phone','wechat'] as const).filter(key=>counts[key]>0)
+  const confirmations = exchange ? counts[exchange] : 0
+  const observation = { replied, confirmations, confirmed }
   if (!exchange || !replied || confirmations) return observation
   const groups = nodes('operate-exchange-left')
   if (groups.length !== 1) return observation
+  const channel = exchange === 'phone' ? '电话' : '微信'
   const buttons = nodes('operate-btn',groups[0]).filter(n=>text(n) === '换'+channel
     && nodes('operate-icon-item',groups[0]).some(item=>isWithin(ctx,n,item)))
   if (buttons.length !== 1) return observation

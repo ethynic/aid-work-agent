@@ -981,6 +981,8 @@ def create_invocation_in_tx(
     owners enable verify_binding to reject a key bound to a different request.
     The caller owns authorization, execution fencing and transaction rollback.
     """
+    if tool_name == 'boss_followup_batch' and business_kind != 'boss_greeting_poll':
+        raise DeviceOperationUnresolved('BOSS_FOLLOWUP_UNAVAILABLE')
     if verify_binding and (not business_kind or not dedupe_key):
         raise ValueError("LOCAL_INVOCATION_BINDING_REQUIRES_DEDUPE")
     lock_operation_admission(cursor, tenant_id)
@@ -1325,6 +1327,12 @@ def claim_next(
         if not row:
             conn.commit()
             return None
+        if row.get('tool_name') == 'boss_followup_batch':
+            from . import boss_poll
+            if not boss_poll.reserve(cursor, row):
+                request_cancel_in_tx(cursor, row['id'], tenant_id)
+                conn.commit()
+                return None
         if row.get('tool_name') in LOCAL_ONLY_WEIXIN_TOOLS:
             # Retire stale queued reads before issuing credentials to any Runtime.
             result = {'success': False, 'code': 'TOOL_NOT_ALLOWED', 'message': LOCAL_ONLY_WEIXIN_MESSAGE,
@@ -1785,6 +1793,9 @@ def write_result(
         params.append(invocation_id)
         cursor.execute(sql, tuple(params))
         updated = dict(cursor.fetchone())
+        if updated.get('business_kind') == 'boss_greeting_poll':
+            from . import boss_poll
+            boss_poll.record(cursor, observed_invocation(updated))
         if updated.get('tool_name') in ('boss_greet', 'boss_greet_detail', 'boss_greet_selected',
                                          'boss_read_chat', 'boss_send_to'):
             from .boss_followup import record

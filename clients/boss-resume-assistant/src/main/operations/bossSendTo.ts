@@ -27,6 +27,7 @@ export interface BossSendToArgs {
   message?: string
   followup?: Followup
   exchange?: Exchange
+  reply_verified?: boolean
   /** 只输入不点发送（测试链路），默认 false 真发送 */
   dry_run?: boolean
 }
@@ -56,7 +57,8 @@ export function createBossSendToOperation(
           return null
         },
         async (session, tracker) => {
-          if (args.followup && args.exchange) return checkFollowup(session,ctx,args.followup,args.exchange)
+          if (args.followup && args.exchange) return checkFollowup(session,ctx,args.followup,args.exchange,
+            { replied: args.reply_verified === true, expires_at: Infinity })
           const intent = { name: 'boss_send_to', goal: '向指定联系人发送原消息', expected: '同一会话编辑区清空且新增同文出站消息', operationClass: 'external_effect' as const, target: to.trim() }
           return withBusinessRecovery(state, intent, async () => {
           await ensureChatPage(session, ctx)

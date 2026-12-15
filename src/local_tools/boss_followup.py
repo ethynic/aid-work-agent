@@ -18,6 +18,7 @@ def original_intent(tool, saved):
         return saved
     args = dict(saved)
     bound = args.pop('followup')
+    args.pop('reply_verified', None)
     if not isinstance(bound, dict) or type(bound.get('resume_id')) is not int:
         return None
     if tool == 'boss_send_to' and bound.get('name') != args.get('to'):
@@ -60,11 +61,12 @@ def list_followups(tenant, user, after):
 def resolve(tenant, user, rid):
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"SELECT boss_target FROM bs_recruiting_operator_resumes WHERE {_BOUND} AND id=%s",
+        cursor.execute(f"SELECT boss_target,boss_followup FROM bs_recruiting_operator_resumes WHERE {_BOUND} AND id=%s",
                        (tenant, user, rid))
         row = cursor.fetchone()
     if row and valid_target(row['boss_target']):
-        return dict({k:v for k,v in row['boss_target'].items() if k != 'card'}, resume_id=rid)
+        return dict({k:v for k,v in row['boss_target'].items() if k != 'card'}, resume_id=rid,
+                    **({'reply_verified': True} if row['boss_followup'].get('replied_at') else {}))
 
 
 def reserve(cursor, tenant, user, tool, args, invocation_id):
@@ -78,12 +80,12 @@ def reserve(cursor, tenant, user, tool, args, invocation_id):
     if (not valid_target(target, recommendation=False) or
             (tool == 'boss_read_chat' and set(args) != {'followup'}) or
             (tool == 'boss_send_to' and (channel not in CHANNELS or args.get('to') != target['name']
-                or set(args) != {'followup', 'exchange', 'to'}))):
+                or set(args)-{'reply_verified'} != {'followup', 'exchange', 'to'}))):
         raise DeviceOperationUnresolved(STOP)
     cursor.execute(f"""SELECT boss_followup FROM bs_recruiting_operator_resumes
         WHERE {_BOUND} AND id=%s AND boss_target-'card'=%s FOR UPDATE""", (tenant, user, rid, Json(target)))
     row = cursor.fetchone()
-    if not row:
+    if not row or args.get('reply_verified') and not row['boss_followup'].get('replied_at'):
         raise DeviceOperationUnresolved(STOP)
     if not channel:
         return
@@ -113,7 +115,7 @@ def _greeted(cursor, row, data):
     ranked_id = None
     if isinstance(ref, str) and ref.startswith('boss-ranked-v1:'):
         _, batch, _, card = ref.split(':')
-        cursor.execute("""SELECT boss_ranking FROM local_tool_invocations
+        cursor.execute("""SELECT boss_ranking, created_at FROM local_tool_invocations
             WHERE tenant_id=%s AND user_id=%s AND session_id=%s AND device_id=%s AND id=%s""",
             (tenant, user, row['session_id'], row['device_id'], batch))
         state = cursor.fetchone()
@@ -121,6 +123,16 @@ def _greeted(cursor, row, data):
         ranked_id = next((i['resume_id'] for i in items if i['key']==card and i['name']==args['name']), None)
         if not ranked_id:
             return
+        ranking = state['boss_ranking']
+        config = ranking['config']
+        if (ranking['screened'] == len(items) == 20 and config.get('screen_limit') == 20
+                and config.get('segment_size', 20) == 20 and config.get('segment_limit', 5) == 5
+                and config['contact_limit'] == 5):
+            # Every decision in this segment points back to this same completed batch.
+            cursor.execute("""UPDATE bs_recruiting_operator_boss_polls SET batch_id=%s
+                WHERE tenant_id=%s AND user_id=%s AND job_id=%s AND device_id=%s AND enabled
+                AND scope='ranked20' AND enabled_at<=%s AND batch_id IS NULL""",
+                (batch, tenant, user, config['job_id'], row['device_id'], state['created_at']))
     for item in confirmed:
         if not isinstance(item, dict) or item.get('greeted') is not True:
             continue

@@ -2126,6 +2126,21 @@ CREATE TABLE IF NOT EXISTS work_report_preferences (
 -- =================== 招聘操作智能体（recruiting-operator）===================
 -- 简历库：保存从 BOSS 直聘 CLI 采集的候选人简历（截图图片 file_id 引用、OCR 全文、
 -- 基本信息 JSONB、关联职位、获取日期）。与 deploy/db_update.sql 2026-08-16 条目保持一致。
+CREATE TABLE IF NOT EXISTS bs_recruiting_operator_boss_polls (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    job_id UUID NOT NULL,
+    device_id UUID NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    scope TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    window_hours INT NOT NULL,
+    interval_minutes INT NOT NULL,
+    enabled_at TIMESTAMP NOT NULL DEFAULT LOCALTIMESTAMP,
+    batch_id UUID,
+    PRIMARY KEY (tenant_id,user_id,job_id)
+);
+
 CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     id SERIAL PRIMARY KEY,
     tenant_id TEXT NOT NULL,

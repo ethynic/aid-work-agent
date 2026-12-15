@@ -346,7 +346,11 @@ class LocalToolProxyTool(BaseTool):
                 bound = await asyncio.to_thread(resolve, tenant_id, user_id, rid)
                 if not bound or sending and args['to'] != bound['name']:
                     raise repository.DeviceOperationUnresolved(STOP)
+                bound = dict(bound)
+                replied = bound.pop('reply_verified', False)
                 args = {'followup': bound, **({k:args[k] for k in ('to','exchange')} if sending else {})}
+                if sending and replied and _declares_card_field(device, self.name, 'reply_verified'):
+                    args['reply_verified'] = True
             if operation is not None:
                 from src.local_tools.durable_flow import original_invocation
                 invocation = await original_invocation(self, operation, device, args,
