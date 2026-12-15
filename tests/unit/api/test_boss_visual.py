@@ -110,6 +110,64 @@ def test_original_image_and_pixel_frame_reach_provider_once(api):
     assert "990" not in json.dumps(kwargs)  # DOM ground truth never leaks to the model.
 
 
+@pytest.mark.parametrize("base_url,configured,reply_model", [
+    ("https://open.bigmodel.cn/api/paas/v4", "GLM-5.3-Flash", "GLM-5.3-Flash"),
+    ("https://api.qnaigc.com/v1", "z-ai/glm-5.3-flash", "GLM-5.3-Flash"),
+    ("https://api.qnaigc.com/v1", "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash"),
+    ("https://api.qnaigc.com/v1", "z-ai/glm-5.3-flash", "wrong-model"),
+])
+def test_gateway_alias_keeps_short_billing_model_and_settles_once(api, monkeypatch, base_url, configured, reply_model):
+    import httpx
+    from src.llm.gateway import LLMGateway
+
+    monkeypatch.setattr(visual.settings.llm.zhipu, "api_keys", ["fixture"])
+    monkeypatch.setattr(visual.settings.llm.zhipu, "base_url", base_url)
+    monkeypatch.setattr(visual.settings.llm.zhipu, "model", configured)
+    monkeypatch.setattr(visual.TokenCostPriceDB, "get_by_model_name",
+                        lambda model: PRICE if model == "GLM-5.3-Flash" else None)
+    monkeypatch.setattr("src.llm.providers.zhipu.log_llm_invoke", lambda **kwargs: None)
+    requests = []
+
+    async def send(client, url, **kwargs):
+        requests.append((url, kwargs["json"]["model"]))
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "model": reply_model, "choices": [{"message": {"content": json.dumps(DIAGNOSIS)}}],
+            "usage": {"prompt_tokens": 9000, "completion_tokens": 1000}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    api[2].side_effect = LLMGateway.chat_direct.__get__(visual.llm_gateway)
+    body = payload()
+    result = post(api, body)
+    assert requests == [(base_url + "/chat/completions", configured)]
+    if reply_model == "wrong-model":
+        assert result.status_code == 502
+        assert api[1][api[3].tenant_id, body["request_id"]]["status"] == "model_unknown"
+        return
+    assert result.status_code == 200
+    assert api[2].call_args.args == ("zhipu", "GLM-5.3-Flash")
+    assert result.json()["receipt"]["model"] == "GLM-5.3-Flash"
+    assert result.json()["receipt"]["credit_cost"] == "0.20"
+    assert post(api, body).json() == result.json()
+    api[2].assert_awaited_once()
+
+
+@pytest.mark.parametrize("configured,reply,provider", [
+    ("z-ai/glm-5.3-flash", "another/glm-5.3-flash", "zhipu"),
+    ("z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash", "qwen"),
+    ("z-ai/glm-5", "z-ai/glm-5.3-flash", "zhipu"),
+])
+def test_gateway_model_mismatch_never_settles_or_replays(api, monkeypatch, configured, reply, provider):
+    monkeypatch.setattr(visual.settings.llm.zhipu, "model", configured)
+    api[2].return_value.update(model=reply, provider=provider)
+    body = payload()
+    assert post(api, body).status_code == 502
+    if configured == "z-ai/glm-5":
+        assert api[2].call_args.args == ("zhipu", "GLM-5.3-Flash")
+    assert api[1][api[3].tenant_id, body["request_id"]]["status"] == "model_unknown"
+    post(api, body)
+    api[2].assert_awaited_once()
+
+
 def test_same_id_changed_goal_rejected_before_model(api):
     body = payload()
     assert post(api, body).status_code == 200

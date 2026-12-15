@@ -305,7 +305,7 @@ async def evaluate_resume(
             # 温度 0.1：结构化评审要确定性（与 recruiting_match_service 同取向）
             async def invoke():
                 return await llm_gateway.chat_direct(
-                    provider_name, model, messages=messages, temperature=0.1)
+                    provider_name, model, messages=messages, temperature=0.1, use_glm_alias=True)
             response = (await model_call(attempt-1, invoke)
                 if model_call is not None else await invoke())
         except Exception as e:  # noqa: BLE001 LLM 异常统一走重试，最终转 ResumeVLError

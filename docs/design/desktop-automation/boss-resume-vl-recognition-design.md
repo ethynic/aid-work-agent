@@ -84,6 +84,7 @@ TS 363 用例绿）。payload 契约不变：`candidate_name`（必填）+ `job_
 
 - `resolve_model_spec(model_param)`：不变（provider/model 语法 + `settings.resume_vl.allowed_models`
   白名单，缺省 `zhipu/GLM-5.3-Flash`）。
+- 与[视觉诊断](../recruiting/boss-overlay-heal-design.md)共用同一模型的网关标识映射。配置为 `z-ai/glm-5.3-flash` 时用该全名请求同一模型。白名单、每份简历的识别计费和姓名核验不变。
 - `slice_stitched_image(png_base64)`：不变（带高 1800 / 重叠 400 / ≤2400 整图单发 / ≤10 带）。
 - `recognize_resume_text`（全文转写）→ **改为 `evaluate_resume(bands, candidate_name, job_ctx, model_param)`**：
   - 输入：横带图 + **期望姓名 candidate_name（决策⑨，提示词明示「先核对简历姓名」）** +

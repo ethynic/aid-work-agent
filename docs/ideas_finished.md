@@ -7,6 +7,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-1456 | BOSS 启动与登录后恢复 | ✅ 已完成开发，修复推荐页就绪、登录后内容区识别和视觉模型兼容问题。 | [设计](design/recruiting/boss-overlay-heal-design.md) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
 | 20261215-1152 | Windows 短路径兼容 | ✅ 已完成开发，修复 BOSS 本机缓存、浏览器上传和 Runtime 实例锁的短路径问题。 | [设计](design/recruiting/boss-overlay-heal-design.md) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
 | 20261212-2053 | 知识库三类导入可靠执行 | ✅ 已完成开发，文件、腾讯文档与乐享导入支持失联接管，防止重复入库记账。 | [设计](system/knowledge-base/excel-large-upload-memory-audit.md) | [计划](plans/plan-knowledge-import-reliability.md) |
 | 20261212-2051 | 受信技能子进程按需访问数据库 | ✅ 已完成开发，表单查号、绑定与委托登录在新进程中按需建池。 | [设计](subagent/auto-form-filler/auto-form-filling-agent-design.md) | [计划](plans/plan-skill-database-bootstrap.md) |

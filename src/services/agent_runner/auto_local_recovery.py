@@ -257,6 +257,9 @@ def failure_summary(failure, checkpoint):
         ('原设备未在恢复期限内返回可用结果。' if code == 'LOCAL_RECOVERY_DEADLINE'
          else '本机操作未能自动恢复。'),
         '检查原设备后可在本会话重新发起。'))
+    if code == 'NOT_LOGGED_IN' and failure.get('provider') == 'boss-recruiting':
+        reason = 'BOSS 直聘页面要求登录。'
+        action = '请在原设备的 Chrome 窗口登录 BOSS 直聘，然后在本会话重新发起。'
     if code in _UNKNOWN_CODES or code == 'LOCAL_RECOVERY_DEADLINE':
         reason += ' 未确认的操作没有自动重做。'
     root = checkpoint.get('execution') or {}

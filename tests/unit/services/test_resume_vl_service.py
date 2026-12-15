@@ -178,6 +178,48 @@ class TestEvaluateResume:
         assert r["model"] == "GLM-5.3-Flash"
         assert gw.chat_direct.await_args.args == ("zhipu", "GLM-5.3-Flash")
 
+    @pytest.mark.parametrize("base_url,configured,expected,reply", [
+        ("https://open.bigmodel.cn/api/paas/v4", "GLM-5.3-Flash", "GLM-5.3-Flash", "GLM-5.3-Flash"),
+        ("https://api.qnaigc.com/v1", "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash"),
+        ("https://api.qnaigc.com/v1", "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash", "wrong-model"),
+        ("https://api.qnaigc.com/v1", "z-ai/glm-5", "GLM-5.3-Flash", "GLM-5.3-Flash"),
+        ("https://api.qnaigc.com/v1", "other/glm-5.3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash"),
+    ])
+    async def test_vl_gateway_routes_only_same_model_without_changing_runner_identity(
+        self, monkeypatch, base_url, configured, expected, reply,
+    ):
+        import httpx
+        from src.llm import call_observer
+
+        cfg = resume_vl_service.settings.llm.zhipu
+        monkeypatch.setattr(cfg, "base_url", base_url)
+        monkeypatch.setattr(cfg, "model", configured)
+        monkeypatch.setattr(cfg, "api_keys", ["fixture"])
+        monkeypatch.setattr("src.llm.providers.zhipu.log_llm_invoke", lambda **kwargs: None)
+        requests, observations = [], []
+
+        async def send(client, url, **kwargs):
+            requests.append((url, kwargs["json"]["model"]))
+            return httpx.Response(200, request=httpx.Request("POST", url), json={
+                "model": reply, "choices": [{"message": {"content": _eval_json()}}]})
+
+        async def observe(method, *, provider, model, kwargs):
+            observations.append((provider, model))
+            return await method(**kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", send)
+        monkeypatch.setattr(call_observer, "observed_call", observe)
+        expected_request = (base_url + "/chat/completions", expected)
+        if reply == "wrong-model":
+            with pytest.raises(ResumeVLError, match="unparseable"):
+                await resume_vl_service.evaluate_resume(["AAAA"], "王宣广")
+            assert requests == [expected_request, expected_request]
+            return
+        result = await resume_vl_service.evaluate_resume(["AAAA"], "王宣广")
+        assert requests == [expected_request]
+        assert observations == [("zhipu", "GLM-5.3-Flash")]
+        assert result["model"] == "GLM-5.3-Flash"
+
     async def test_prompt_contains_expected_name_and_job_context(self, monkeypatch):
         """决策⑨：期望姓名传入提示词（模型先读姓名）；职位上下文拼入评分指令"""
         gw = _make_gateway(_eval_json())

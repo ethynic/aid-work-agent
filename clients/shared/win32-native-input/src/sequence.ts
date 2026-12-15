@@ -17,7 +17,7 @@
  *   异常 → STALE_OBSERVATION（exit 2）；REFUSED 等价 ps1 的 exit 2 直退（不经过 catch 改写）；
  *   DPI 上下文失败绝不静默回退。
  */
-import { NativeInputError } from './errors.js'
+import { ContentDocumentCountError, NativeInputError } from './errors.js'
 import {
   DpiPhysicalScope,
   ContentTarget,
@@ -142,7 +142,25 @@ export async function performPhysicalInput(ctx: SequenceContext, request: Physic
     await timer.measureAsync('discover', async () => {
       ctx.signal?.throwIfAborted()
       if (bound) requireBoundForeground(api, win)
-      content = api.openContentViewport(win)
+      // Chrome may expose no Document until the first UIA query wakes accessibility.
+      // Only re-observe a bound window here, before any cursor or button event.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          content = api.openContentViewport(win)
+          break
+        } catch (error) {
+          if (!bound || !(error instanceof ContentDocumentCountError) || error.visible !== 0 || attempt >= 4) throw error
+          log(`[boss-input-discovery] phase=retry attempt=${attempt} visible=0 offscreen=${error.offscreen}`)
+        }
+        await sleep(100)
+        ctx.signal?.throwIfAborted()
+        await ctx.verifyObservation?.()
+        ctx.signal?.throwIfAborted()
+        if (api.getForegroundWindow() !== win || api.isIconic(win)
+          || boundFind(api, findBrowserPidByDebugPort(api, request.cdpPort!)) !== win) {
+          throw new Error('Bound Chrome window changed; input refused')
+        }
+      }
       target = new ContentTarget(api, win, content, request.cssW, request.cssH)
       const point = target.point(request.x, request.y)
       sx = point.x

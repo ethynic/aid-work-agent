@@ -66,6 +66,15 @@ def _lite_thinking_off_params(provider_name: str) -> Dict[str, Any]:
     return dict(_LITE_THINKING_OFF_PARAMS.get(provider_name, {}))
 
 
+def glm_request_model(provider_name: str, model: str) -> str:
+    """仅识别已配置的同一 GLM Flash 网关标识，不跟随主模型切换。"""
+    if provider_name == "zhipu" and model.casefold() == "glm-5.3-flash":
+        configured = settings.llm.zhipu.model
+        if configured.casefold() == "z-ai/glm-5.3-flash":
+            return configured
+    return model
+
+
 def _build_key_pool(provider_name: str) -> KeyPool:
     """根据 provider 配置构建 KeyPool"""
     if provider_name == "qwen":
@@ -536,6 +545,7 @@ class LLMGateway:
         tool_choice: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
+        use_glm_alias: bool = False,
         **kwargs
     ) -> Dict[str, Any]:
         """指定 provider + model 直连调用（指定即专用，不参与主链路 failover）。
@@ -559,7 +569,11 @@ class LLMGateway:
         key_pool = _build_key_pool(provider_name)
         try:
             async with key_pool.acquire() as api_key:
-                provider = _build_provider(provider_name, api_key, model=model)
+                # 仅物理请求使用网关标识。Runner 的授权、价格和回执必须与冻结的逻辑模型一致。
+                request_model = glm_request_model(provider_name, model) if use_glm_alias else model
+                provider = _build_provider(provider_name, api_key, model=request_model)
+                if request_model != model:
+                    kwargs["logical_model"] = model
                 from src.llm.call_observer import observed_call
                 result = await observed_call(provider.chat, provider=provider_name, model=model,
                     kwargs=dict(messages=messages, tools=tools, tool_choice=tool_choice,
