@@ -20,6 +20,7 @@ import { ResumeBatchReader, type ResumeBatchCheckpoint, type BatchResumeResult }
 import { loadedCandidates, validateCardFilters, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
 import { mapExecutorError } from './errorMapping.js'
 import { membershipAccountKey } from '../boss/MembershipInspector.js'
+import { ensureExpectedCity } from '../boss/CityFilter.js'
 import { JobSwitcher, FILTER_BUTTON_PATTERN } from '../boss/JobSwitcher.js'
 import { viewportOf } from '../boss/FilterSetter.js'
 import { buildResumePayload, wheelCenter, sameViewAt, stitchParts } from './bossResumeDetail.js'
@@ -175,6 +176,10 @@ export function createBossResumeBatchOperation(
               message: `逐个打开简历并读取（借用真实鼠标滚动，请勿移动）0/${limit}`,
             })
             const reader = new ResumeBatchReader({
+              ensureCity: (initial, click) => ensureExpectedCity({ ...session, click, signal: ctx.signal }, jobName ?? undefined, {
+                initial, city: jobBox.city, account,
+                verifyOnly: continuation || !!args.ranked_scope || !!checkpoint.current || !!checkpoint.attempted,
+              }),
               checkpoint,
               snapshot: () => session.snapshot(RESUME_SNAPSHOT_OPTIONS),
               click: (point, viewport) => session.click(point, viewport),

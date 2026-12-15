@@ -10,6 +10,7 @@
  * 夹具：loadedSnapshot 提供带 base_info 年龄的卡片；click 切 canvas 态、Escape 切回列表态
  * （参照 resume-batch.test.ts 的状态机 fake 与 candidate-scroll-recovery.test.ts 的 loadedSnapshot 用法）。
  */
+import { withLoadedCity } from './cityFixture.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import test from 'node:test'
@@ -116,10 +117,7 @@ test('设置 age：可见卡片全被年龄跳过时不滚动，operation 回执
   const deps = batch.deps
   const session: BossSession = {
     snapshot: async () => {
-      const snap = await deps.snapshot()
-      // 操作层前置校验需要「筛选」工具栏文案（探查字符串表即可）
-      if (!snap.strings.includes('筛选')) snap.strings.push('筛选')
-      return snap
+      return withLoadedCity(await deps.snapshot())
     },
     click: deps.click, clickBrowse: async () => {}, clickAndType: async () => {},
     pressEscape: deps.pressEscape,
@@ -196,7 +194,7 @@ test('分段回执在重连失败时保留已读原卡和范围，不能把中�
   const original = ResumeReader.prototype.readResume
   let connections = 0
   const session: BossSession = {
-    snapshot: async () => { const snap = await deps.snapshot(); snap.strings.push('筛选'); return snap },
+    snapshot: async () => withLoadedCity(await deps.snapshot()),
     click: deps.click, clickBrowse: async () => {}, clickAndType: async () => {},
     pressEscape: async () => { throw new Error('CDP request timed out: Input.dispatchMouseEvent') },
     mouseWheel: async () => {}, captureFullpage: deps.captureFullpage,

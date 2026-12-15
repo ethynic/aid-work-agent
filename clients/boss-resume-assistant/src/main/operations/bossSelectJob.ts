@@ -1,3 +1,5 @@
+import { membershipAccountKey } from '../boss/MembershipInspector.js'
+import { ensureExpectedCity } from '../boss/CityFilter.js'
 import { isBossPage } from '../boss/PageNavigator.js'
 import { runVerifiedPageOperation } from './pageOperation.js'
 /**
@@ -33,7 +35,7 @@ export function createBossSelectJobOperation(
         sessionFactory,
         () => (jobName ? null : 'job_name（职位名）不能为空'),
         async (session, tracker, perf) => {
-          const verified = await runVerifiedPageOperation({ name: 'boss_select_job', goal: '切换当前招聘职位', expected: '当前职位框精确等于目标且下拉已收起', operationClass: 'page_state', target: jobName }, async (attempt) => {
+          const verified = await runVerifiedPageOperation({ name: 'boss_select_job', goal: '切换当前招聘职位', expected: '当前职位框精确等于目标且已确认本城市期望筛选', operationClass: 'page_state', target: jobName }, async (attempt) => {
             if (!isBossPage(await session.getUrl(), 'recommend')) throw new CodedOperationError('WRONG_PAGE', '当前不在推荐牛人页面，请先用 boss_goto recommend')
             // Phase 5 快照热点分段（TS/CDP 侧）：选职位与列职位同源（JobSwitcher），快照按用途计段
             const probe = await perf.time('snapshot:precheck', () => session.snapshot())
@@ -49,8 +51,10 @@ export function createBossSelectJobOperation(
               signal: ctx.signal,
             })
             ctx.progress({ stage: 'execute', message: `切换到职位「${jobName}」` })
-            await switcher.selectJob({ jobName })
-            attempt.verified({status: 'met', evidence: [`当前职位框已验证为${jobName}且下拉收起`]})
+            const { city } = await switcher.selectJob({ jobName })
+            await ensureExpectedCity({ ...session, click: (...args) => attempt.input(() => session.click(...args)),
+              signal: ctx.signal }, jobName, { city, account: membershipAccountKey(probe) })
+            attempt.verified({status: 'met', evidence: [`当前职位框已验证为${jobName}且已确认本城市期望筛选`]})
             tracker.completed = 1
             return {
               message: `完成：已切换到职位「${jobName}」`,

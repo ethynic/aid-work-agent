@@ -1,4 +1,5 @@
 /** A stable canvas and repeated pixels do not prove that screenshots contain the resume. */
+import { withListCity } from './cityFixture.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -217,7 +218,7 @@ async function batchOperationScenario(kind: 'first_blocked' | 'second_blocked' |
   const session: BossSession = {
     snapshot: async () => {
       const snap = detail ? detailSnap({ name: names[current]!, state: 'greet', canvasNameOnly: true, decoyRows: rows }) : listSnap(rows)
-      snap.strings.push('筛选'); return snap
+      return withListCity(snap)
     },
     click: async point => { current = Math.abs(point.y - 138) < Math.abs(point.y - 322) ? 0 : 1; clickedNames.push(names[current]!); detail = true },
     pressEscape: async () => { escapes.push(names[current]!); detail = false },

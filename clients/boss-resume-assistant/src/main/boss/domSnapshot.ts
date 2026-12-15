@@ -23,6 +23,8 @@ export interface DomDocument {
     backendNodeId?: number[]
     /** 原生 INPUT/TEXTAREA 当前值；RareStringData 中 -1 表示空值。 */
     inputValue?: SparseOrDense<number>
+    /** RareBooleanData：只列出当前勾选的原生 INPUT 的节点索引。 */
+    inputChecked?: { index: number[] }
     contentDocumentIndex: SparseOrDense<number>
     /** DOMSnapshot 恒返回的父节点索引（nodeIndex → parent nodeIndex），探针的容器级消歧用 */
     parentIndex?: SparseOrDense<number>

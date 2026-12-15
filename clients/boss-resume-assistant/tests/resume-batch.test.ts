@@ -1,3 +1,4 @@
+import { withListCity } from './cityFixture.js'
 import { structuralListSnapshot } from './structuralListFixture.js'
 import { createBossResumeBatchOperation } from '../src/main/operations/bossResumeBatch.js'
 import { emptyRecommendations } from './recommendationBoundaryFixture.js'
@@ -878,7 +879,7 @@ test('批次成功facts透传实际click/Escape输入，不写死not_started', a
   ResumeReader.prototype.readResume = async () => ({ segments: 1, bottomReached: true, width: 760, height: 2400,
     imageBuffer: STITCHED_PNG, seamMis: [], suspectSeams: [] })
   const session: BossSession = {
-    snapshot: deps.snapshot, click: deps.click, pressEscape: deps.pressEscape,
+    snapshot: async () => withListCity(await deps.snapshot()), click: deps.click, pressEscape: deps.pressEscape,
     clickBrowse: async () => { assert.fail('不应使用其他点击通道') }, clickAndType: async () => { assert.fail('不应键入') },
     mouseWheel: async () => {}, captureFullpage: deps.captureFullpage,
     getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},
@@ -983,7 +984,7 @@ for (const code of ['NOT_LOGGED_IN', 'UI_CHANGED', 'CANCELLED'] as const) {
     const controller = new AbortController()
     let connections = 0
     const session: BossSession = {
-      snapshot: deps.snapshot, click: deps.click,
+      snapshot: async () => withListCity(await deps.snapshot()), click: deps.click,
       pressEscape: async () => { throw new Error('CDP request timed out: Input.dispatchMouseEvent') },
       clickBrowse: async () => {}, clickAndType: async () => {}, mouseWheel: async () => {},
       captureFullpage: deps.captureFullpage, getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},

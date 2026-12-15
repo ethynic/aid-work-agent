@@ -1,3 +1,4 @@
+import { withCity } from './cityFixture.js'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -19,7 +20,7 @@ import { withLocalRecovery } from '../src/main/boss/localOperationRecovery.js'
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
 
 const entry = 'https://www.zhipin.com/web/chat/recommend'
-const snapshot: DomSnapshot = { documents: [], strings: ['筛选'] }
+
 
 // Exercise the real factory, context guards and disk binding CAS. Only Chrome
 // transport and job/filter input primitives are replaced; no browser is launched.
@@ -40,7 +41,7 @@ async function fixture(t: TestContext, saved?: BrowserPageContext) {
     viewport: { width: 800, height: 600 },
     created: 0, closed: 0, job: 'Default job', selected: [] as string[], filters: [] as unknown[],
     pendingAttach: [] as boolean[], createUrl: entry, loadingSnapshots: 0, snapshots: 0, navigations: [] as NavTarget[],
-    onSnapshot: undefined as (() => void) | undefined, toolbar: '筛选', jobReadable: true,
+    onSnapshot: undefined as (() => void) | undefined, toolbar: '筛选', jobReadable: true, cityChecked: true,
     applyResult: { applied: true, skippedFilters: [], substitutions: [], filterCount: 1,
       appliedRows: [], firstDegreeOnly: false,
       membership: { status: 'unknown', source: 'unknown', evidence: [] } } as FilterApplyResult }
@@ -68,13 +69,17 @@ async function fixture(t: TestContext, saved?: BrowserPageContext) {
   t.mock.method(CdpGateway.prototype, 'captureDomSnapshot', async () => {
     state.snapshots++
     state.onSnapshot?.()
-    return state.loadingSnapshots-- > 0 ? { documents: [], strings: [] } : { ...snapshot, strings: [state.toolbar] }
+    if (state.loadingSnapshots-- > 0) return { documents: [], strings: [] }
+    const snapshot = withCity(undefined, { job: state.job + ' _ 苏州 5-6K', checked: state.cityChecked })
+    snapshot.strings[snapshot.strings.indexOf('筛选')] = state.toolbar
+    return snapshot
   })
   t.mock.method(CdpGateway.prototype, 'close', async () => { state.closed++ })
   const clickMock = t.mock.method(WinMouseClicker.prototype, 'click', async () => { assert.fail('factory must not send unguarded native input') })
-  t.mock.method(JobSwitcher.prototype, 'locateJobBox', (snap: DomSnapshot) => {
+  const locate = JobSwitcher.prototype.locateJobBox
+  t.mock.method(JobSwitcher.prototype, 'locateJobBox', function (this: JobSwitcher, snap: DomSnapshot) {
     if (!snap.strings.length || !state.jobReadable) throw new JobSwitchError('fixture toolbar still loading')
-    return { name: state.job, city: '', salary: '', point: { x: 0, y: 0 }, pending: false }
+    return locate.call(this, snap)
   })
   t.mock.method(JobSwitcher.prototype, 'selectJob', async (args: { jobName: string }) => {
     state.selected.push(args.jobName); state.job = args.jobName; return { switched: true }
@@ -211,6 +216,20 @@ test('missing target rebuilds the saved job and effective filters on the same op
     assert.deepEqual(f.state.filters, [spec])
     assert.equal(binding.page_context?.managed_profile_dir, saved.managed_profile_dir)
   } finally { await session.close() }
+})
+
+test('恢复职位后城市条件未选中，必须先处理城市，不能越过它恢复其他条件', async t => {
+  const f = await fixture(t, { entry_url: entry, job_name: 'Original job', filters: { clear: true } })
+  f.state.missing = true
+  f.state.cityChecked = false
+  f.clickMock.mock.mockImplementation(async p => {
+    assert.deepEqual(p, { x: 640, y: 30 })
+    throw new Error('模拟城市入口不可点击')
+  })
+  await assert.rejects(defaultSessionFactory(f.ctx), /模拟城市入口不可点击/)
+  assert.deepEqual(f.state.selected, ['Original job'])
+  assert.deepEqual(f.state.filters, [])
+  assert.equal(f.clickMock.mock.callCount(), 1)
 })
 
 test('login dependency preserves the rebuilt target and resumes it after login without opening another page', async t => {
