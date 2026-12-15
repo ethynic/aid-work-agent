@@ -57,6 +57,27 @@ test('the signed declaration and public MCP list retain upstream tools and exclu
   assert.deepEqual(doctor, { success: true, runtime_readiness: { ready: true } })
 })
 
+test('upload checks the staged file across Windows aliases and rejects junctions before launching a browser', { skip: process.platform !== 'win32' }, async t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'browser 中文 staging-'))
+  t.after(() => rmSync(fixture, { recursive: true, force: true }))
+  const upload = join(fixture, 'AID-Work', 'browser-uploads')
+  mkdirSync(upload, { recursive: true })
+  const file = join(upload, '测试 附件.txt')
+  writeFileSync(file, 'fixture')
+  symlinkSync(upload, join(fixture, 'link'), 'junction')
+  const [shortHome, shortFile] = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $fs=New-Object -ComObject Scripting.FileSystemObject; $fs.GetFolder($env:FIXTURE).ShortPath; $fs.GetFile($env:FILE).ShortPath'],
+    { env: { ...process.env, FIXTURE: fixture, FILE: file }, encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)
+  if (shortFile.toLowerCase() === file.toLowerCase()) return t.skip('volume does not provide 8.3 names')
+  for (const LOCALAPPDATA of [fixture, shortHome]) {
+    const client = await connect(t, { LOCALAPPDATA })
+    // A rejected final command proves validation got past the upload without dispatching it.
+    const check = path => call(client, 'batch', { commands: [['upload', '#file', path], ['screenshot']] })
+    for (const path of [file, shortFile]) assert.match((await check(path)).message, /agent_browser_screenshot/)
+    assert.doesNotMatch((await check(join(fixture, 'link', '测试 附件.txt'))).message, /agent_browser_screenshot/)
+  }
+})
+
 test('headed Chrome reads and operates on a page, reports batch outcomes, and uploads only staged files', { timeout: 60000 }, async t => {
   const fixture = mkdtempSync(join(tmpdir(), 'aid-browser-test-files-'))
   const uploadDir = join(fixture, 'AID-Work', 'browser-uploads')

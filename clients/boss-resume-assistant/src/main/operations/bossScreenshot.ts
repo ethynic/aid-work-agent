@@ -1,7 +1,8 @@
 /** 实验采图：只采当前 BOSS 页面，不导航、不滚动、不执行恢复动作。 */
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { defaultSessionFactory, runBossOperation, type BossSessionFactory } from './bossContext.js'
 import type { BossOperation } from './types.js'
 
@@ -16,6 +17,19 @@ export function pngMetadata(image: Buffer): { width: number; height: number; sha
   return { width, height, sha256: createHash('sha256').update(image).digest('hex'), space: 'page_image_px' }
 }
 
+function outputIdentity(path: string): string {
+  const file = resolve(path)
+  if (process.platform === 'win32') {
+    try { return realpathSync.native(file).toLowerCase() }
+    catch {
+      // A new output has no native name yet, but its parent may have an 8.3 alias.
+      try { return join(realpathSync.native(dirname(file)), basename(file)).toLowerCase() }
+      catch { /* writeFile reports an inaccessible destination */ }
+    }
+  }
+  return file.toLowerCase()
+}
+
 export function createBossScreenshotOperation(sessionFactory: BossSessionFactory = defaultSessionFactory): BossOperation<{ output: string; snapshot_output?: string }> {
   return {
     name: 'boss_screenshot',
@@ -24,7 +38,7 @@ export function createBossScreenshotOperation(sessionFactory: BossSessionFactory
         () => {
           if (typeof args.output !== 'string' || !args.output.trim()) return 'screenshot 需要 --output <PNG路径>'
           if (args.snapshot_output !== undefined && (typeof args.snapshot_output !== 'string' || !args.snapshot_output.trim())) return '--snapshot-output 需要JSON文件路径'
-          if (args.snapshot_output && resolve(args.output).toLowerCase() === resolve(args.snapshot_output).toLowerCase()) return '截图与快照不能写入同一文件'
+          if (args.snapshot_output && outputIdentity(args.output) === outputIdentity(args.snapshot_output)) return '截图与快照不能写入同一文件'
           return null
         },
         async (session) => {

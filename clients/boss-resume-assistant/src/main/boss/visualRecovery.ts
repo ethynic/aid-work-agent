@@ -1,9 +1,9 @@
 /** Bound observation/input primitives; localOperationRecovery owns orchestration. */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { captureWindow, clickWindow, WindowCaptureError, type WindowCaptureBudget, type WindowObservation } from '../input/windowExperiment.js'
 import { CancelledError, CodedOperationError } from '../operations/types.js'
@@ -11,6 +11,7 @@ import type { BossSession } from '../operations/bossContext.js'
 import { pngMetadata } from '../operations/bossScreenshot.js'
 import { regionExactEqualFiles } from './imageOps.js'
 import { visualDiagnose, VisualDiagnoseError } from './visualDiagnoseClient.js'
+import { ensureCacheDirectory, LocalCacheError } from './cacheDirectory.js'
 
 export type VisualContext = Record<string, unknown>
 export interface VisualInspectArgs { request_id?: string; visual_context?: VisualContext; retrieve_only?: boolean; observation_mode?: 'page' | 'window' }
@@ -75,6 +76,24 @@ function actionOf(record: RecordData, image?: Buffer): Action | undefined {
 async function compareRegion(original: string, fresh: string, region: { x: number; y: number; width: number; height: number }): Promise<boolean> {
   return regionExactEqualFiles(original, fresh, { x: region.x, y: region.y, w: region.width, h: region.height }, readFileSync)
 }
+function cacheFile(directory: string, name: string): string {
+  const path = join(directory, name)
+  const entry = lstatSync(path, { throwIfNoEntry: false })
+  if (entry && !entry.isFile()) throw new LocalCacheError('视觉缓存路径不是普通本机文件')
+  return path
+}
+function cacheError(error: unknown): never {
+  if ((error as NodeJS.ErrnoException)?.path) throw new LocalCacheError('本机视觉缓存读写失败')
+  throw error
+}
+async function readRecord(directory: string): Promise<RecordData> {
+  const text = await readFile(cacheFile(directory, 'record.json'), 'utf8')
+  try {
+    const record = JSON.parse(text) as RecordData
+    if (UUID.test(record?.recovery_ref)) return record
+  } catch { /* Never include JSON fragments from a local observation in a receipt. */ }
+  throw new LocalCacheError('本机视觉缓存记录损坏')
+}
 export class VisualRecovery {
   private readonly root: string
   private readonly now: () => number
@@ -94,11 +113,9 @@ export class VisualRecovery {
   }
   private async locked<T>(id: string, fn: (directory: string) => Promise<T>): Promise<T> {
     const directory = this.directory(id)
-    await mkdir(this.root, { recursive: true, mode: 0o700 })
-    if ((await lstat(this.root)).isSymbolicLink() || (await realpath(this.root)).toLowerCase() !== resolve(this.root).toLowerCase()) invalid('视觉缓存目录不是普通本机目录')
     await mkdir(directory, { recursive: true, mode: 0o700 })
-    if ((await lstat(directory)).isSymbolicLink() || (await realpath(directory)).toLowerCase() !== resolve(directory).toLowerCase()) invalid('视觉请求目录不是普通本机目录')
-    const path = join(directory, 'lock'), token = randomUUID()
+    if (!(await lstat(directory)).isDirectory()) throw new LocalCacheError('视觉请求目录不是普通本机目录')
+    const path = cacheFile(directory, 'lock'), token = randomUUID()
     let lock
     for (let attempt = 0; attempt < 2; attempt++) {
       try { lock = await open(path, 'wx'); break }
@@ -137,27 +154,28 @@ export class VisualRecovery {
   }
   private async cleanupExpiredImages(): Promise<void> {
     try {
-      if ((await lstat(this.root)).isSymbolicLink()) return
       const entries = await readdir(this.root, { withFileTypes: true })
       // Bound housekeeping and stay within this cache's UUID directories; never traverse links or recursively delete.
       for (const entry of entries.filter(e => e.isDirectory() && !e.isSymbolicLink() && UUID.test(e.name) && (existsSync(join(this.root, e.name, 'page.png')) || existsSync(join(this.root, e.name, 'fresh.png')))).slice(0, 100)) {
         const directory = this.directory(entry.name)
         try {
-          if ((await realpath(directory)).toLowerCase() !== resolve(directory).toLowerCase()) continue
-          const record = JSON.parse(await readFile(join(directory, 'record.json'), 'utf8')) as RecordData
+          if (!(await lstat(directory)).isDirectory()) continue
+          const record = await readRecord(directory)
           const capturedAt = Date.parse(record.captured_at)
           if (Number.isFinite(capturedAt) && this.now() - capturedAt > MAX_AGE) await this.removeImages(directory)
         } catch { /* A partial/unavailable record does not authorize deleting other files. */ }
       }
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    } catch { /* An unavailable listing must not prevent access to this request. */ }
   }
   async inspect(args: VisualInspectArgs, session: BossSession, signal: AbortSignal, budget: WindowCaptureBudget = { repositionsUsed: 0 }): Promise<Record<string, unknown>> {
     const error = validateVisualArgs(args); if (error) invalid(error)
     const id = args.request_id!.toLowerCase()
+    ensureCacheDirectory(this.root, '视觉缓存目录')
     await this.cleanupExpiredImages()
     return this.locked(id, async directory => {
       let record: RecordData | undefined
-      try { record = JSON.parse(await readFile(join(directory, 'record.json'), 'utf8')) as RecordData } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+      try { record = await readRecord(directory) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+      const page = cacheFile(directory, 'page.png')
       if (record?.browser_target_ref && record.browser_target_ref !== session.browserTargetRef) throw stale('观察请求与原操作的浏览器绑定不一致')
       if (record && args.observation_mode !== undefined && args.observation_mode !== (record.observation_mode ?? 'page')) invalid('同一 request_id 的 observation_mode 不能改变')
       if (record && args.visual_context && JSON.stringify(record.context) !== JSON.stringify(args.visual_context)) invalid('同一 request_id 的操作上下文不能改变')
@@ -171,13 +189,14 @@ export class VisualRecovery {
         let image: Buffer, windowObservation: WindowObservation | undefined
         if (mode === 'window') {
           if (!targetId || !session.activateTarget) throw new CodedOperationError('UI_CHANGED', '当前会话不能激活绑定 BOSS 标签，未观察其他窗口')
+          cacheFile(directory, 'page.png.json')
           let stage = 'window_activate'
           try {
             await session.activateTarget()
             if (signal.aborted) throw new CancelledError()
             stage = 'window_capture'
             const used = budget.repositionsUsed
-            try { windowObservation = await (this.deps.captureWindow ?? captureWindow)(join(directory, 'page.png'), session.cdpPort ?? 9222, undefined, { budget, signal }) }
+            try { windowObservation = await (this.deps.captureWindow ?? captureWindow)(page, session.cdpPort ?? 9222, undefined, { budget, signal }) }
             finally {
               // Invalidate old observations even when the one reposition attempt has an uncertain result.
               if (budget.repositionsUsed > used) await this.geometryEpoch(session.browserTargetRef, true)
@@ -185,7 +204,7 @@ export class VisualRecovery {
             stage = 'window_identity'
             if (!windowObservation.window.process_started_at || !Number.isFinite(Date.parse(windowObservation.window.process_started_at))) throw new CodedOperationError('UI_CHANGED', '窗口观察缺少 Chrome 进程创建身份')
             stage = 'window_read'
-            image = await readFile(join(directory, 'page.png'))
+            image = await readFile(page)
           } catch (error) {
             if (error instanceof CancelledError || signal.aborted) throw new CancelledError()
             const code = error instanceof CodedOperationError ? error.code : 'INTERNAL_ERROR'
@@ -200,7 +219,7 @@ export class VisualRecovery {
         const metadata = pngMetadata(image)
         if (await session.getUrl() !== url || await session.getTargetId?.() !== targetId || mode === 'page' && !sameMetrics(metrics, await metricsOf(session))) throw stale('截图期间页面或视口已切换，请重新观察')
         record = { request_id: id, recovery_ref: randomUUID(), url, captured_at: windowObservation?.captured_at ?? new Date(this.now()).toISOString(), context: args.visual_context!, image: { width: metadata.width, height: metadata.height }, target_id: targetId, page_metrics: metrics, observation_mode: mode, window_observation: windowObservation, browser_target_ref: session.browserTargetRef, geometry_epoch: await this.geometryEpoch(session.browserTargetRef) }
-        if (mode === 'page') await writeFile(join(directory, 'page.png'), image, { flag: 'wx', mode: 0o600 })
+        if (mode === 'page') await writeFile(page, image, { flag: 'wx', mode: 0o600 })
         await this.save(directory, record)
       }
       if (signal.aborted) throw new CancelledError()
@@ -209,11 +228,12 @@ export class VisualRecovery {
       let response: { status: number; body: unknown }
       if (previous && object(previous.body) && previous.body.state === 'completed') response = previous
       else {
-        const firstDispatch = !!record && this.now() - Date.parse(record.captured_at) <= MAX_AGE && existsSync(join(directory, 'page.png')) && !existsSync(join(directory, 'dispatched')) && !args.retrieve_only
+        const firstDispatch = !!record && this.now() - Date.parse(record.captured_at) <= MAX_AGE && !existsSync(join(directory, 'dispatched')) && !args.retrieve_only
+        const imageBytes = firstDispatch ? await readFile(page) : undefined
         if (firstDispatch) await writeFile(join(directory, 'dispatched'), '', { flag: 'wx', mode: 0o600 })
         try {
-          response = await (this.deps.diagnose ?? visualDiagnose)(firstDispatch
-            ? { requestId: id, apiVersion: 2, imageBytes: await readFile(join(directory, 'page.png')), context: record!.context, capturedAt: record!.captured_at, windowObservation: record!.window_observation, signal }
+          response = await (this.deps.diagnose ?? visualDiagnose)(imageBytes
+            ? { requestId: id, apiVersion: 2, imageBytes, context: record!.context, capturedAt: record!.captured_at, windowObservation: record!.window_observation, signal }
             : { requestId: id, apiVersion: 2, retrieveOnly: true, signal })
         } catch (error) {
           if (error instanceof VisualDiagnoseError && !error.receiptUnknown) {
@@ -236,9 +256,9 @@ export class VisualRecovery {
           result.recovery_action_error = consumed ? 'ALREADY_CONSUMED' : 'STALE_OBSERVATION'
           return result
         }
-        const image = record.image ? undefined : await readFile(join(directory, 'page.png'))
+        const image = record.image ? undefined : await readFile(page)
         if (actionOf(record, image)) {
-          const ref = join(this.root, `${record.recovery_ref}.ref`)
+          const ref = cacheFile(this.root, `${record.recovery_ref}.ref`)
           try { await writeFile(ref, id, { flag: 'wx', mode: 0o600 }) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e }
           result.recovery_ref = record.recovery_ref
         } else if (object(response.body) && response.body.state === 'completed') {
@@ -247,14 +267,19 @@ export class VisualRecovery {
         }
       }
       return result
-    })
+    }).catch(cacheError)
   }
   async dismiss(ref: string, session: BossSession, signal: AbortSignal, budget: WindowCaptureBudget = { repositionsUsed: 0 }): Promise<Record<string, unknown>> {
     if (!UUID.test(ref)) invalid('无效 recovery_ref')
+    ensureCacheDirectory(this.root, '视觉缓存目录')
     let id: string
-    try { id = await readFile(join(this.root, `${ref.toLowerCase()}.ref`), 'utf8') } catch { throw stale('视觉恢复引用不存在，请重新诊断') }
+    try { id = await readFile(cacheFile(this.root, `${ref.toLowerCase()}.ref`), 'utf8') }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw stale('视觉恢复引用不存在，请重新诊断')
+      cacheError(error)
+    }
     return this.locked(id, async directory => {
-      const record = JSON.parse(await readFile(join(directory, 'record.json'), 'utf8')) as RecordData
+      const record = await readRecord(directory)
       if (record.recovery_ref !== ref.toLowerCase()) invalid('视觉恢复引用不匹配')
       if (record.browser_target_ref && record.browser_target_ref !== session.browserTargetRef) throw stale('恢复引用与原操作的浏览器绑定不一致')
       if (signal.aborted) throw new CancelledError()
@@ -263,7 +288,12 @@ export class VisualRecovery {
       if (existsSync(join(directory, 'consumed'))) throw new CodedOperationError('UI_CHANGED', '视觉恢复引用已消费，不重复输入', { recovery_action_error: 'ALREADY_CONSUMED', input_status: 'not_started' })
       if (age < 0 || age > MAX_AGE) { await this.removeImages(directory); throw stale('视觉观察已过期，请重新诊断') }
       let original: Buffer
-      try { original = await readFile(join(directory, 'page.png')) } catch { throw stale('原观察图片已清理，请重新诊断') }
+      const page = cacheFile(directory, 'page.png')
+      try { original = await readFile(page) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw stale('原观察图片已清理，请重新诊断')
+        throw error
+      }
       const action = actionOf(record, original)
       if (!action) throw new CodedOperationError('UI_CHANGED', '保存的诊断没有可执行的鼠标关闭建议', { recovery_action_error: 'NO_VALID_ACTION', input_status: 'not_started' })
       const url = await session.getUrl()
@@ -273,13 +303,16 @@ export class VisualRecovery {
       const mode = record.observation_mode ?? 'page'
       const a = pngMetadata(original)
       let metrics: PageMetrics | undefined, inputPoint: { x: number; y: number } | undefined
+      const freshPath = cacheFile(directory, 'fresh.png')
       try {
         if (mode === 'window') {
+          cacheFile(directory, 'page.png.json')
+          cacheFile(directory, 'fresh.png.json')
           if (!record.window_observation || !session.activateTarget) throw stale('缺少原窗口绑定，未执行输入')
           await session.activateTarget()
           if (signal.aborted) throw new CancelledError()
           let freshWindow: WindowObservation
-          try { freshWindow = await (this.deps.captureWindow ?? captureWindow)(join(directory, 'fresh.png'), session.cdpPort ?? 9222, undefined, { budget, signal, allowReposition: false }) }
+          try { freshWindow = await (this.deps.captureWindow ?? captureWindow)(freshPath, session.cdpPort ?? 9222, undefined, { budget, signal, allowReposition: false }) }
           catch { throw stale('无法重新确认绑定窗口或前景，请重新观察') }
           const before = record.window_observation, after = freshWindow
           if (before.cdp_port !== after.cdp_port || !sameWindow(before, after)) throw stale('窗口身份或几何已改变，未执行输入')
@@ -292,8 +325,8 @@ export class VisualRecovery {
             const fresh = await session.captureFullpage(), b = pngMetadata(fresh)
             if (a.width !== b.width || a.height !== b.height) throw stale('视口尺寸已改变，未执行输入')
             const region = { x: Math.max(0, Math.min(a.width - Math.min(32, a.width), Math.floor(action.point.x) - 16)), y: Math.max(0, Math.min(a.height - Math.min(32, a.height), Math.floor(action.point.y) - 16)), width: Math.min(32, a.width), height: Math.min(32, a.height) }
-            const freshPath = join(directory, 'fresh.png'); await writeFile(freshPath, fresh, { mode: 0o600 })
-            if (!await (this.deps.compare ?? compareRegion)(join(directory, 'page.png'), freshPath, region)) throw stale('关闭控件已变化，未执行点击')
+            await writeFile(freshPath, fresh, { mode: 0o600 }).catch(cacheError)
+            if (!await (this.deps.compare ?? compareRegion)(page, freshPath, region)) throw stale('关闭控件已变化，未执行点击')
             inputPoint = { x: action.point.x * (metrics?.width ?? a.width) / a.width, y: action.point.y * (metrics?.height ?? a.height) / a.height }
           }
         }
@@ -316,7 +349,7 @@ export class VisualRecovery {
       } finally { await this.removeImages(directory) }
       try { await sleep(this.deps.settleMs ?? 800, undefined, { signal }) } catch { throw new CodedOperationError('CANCELLED', '关闭输入已投递，等待渲染期间取消；请重新观察', { input_status: 'attempted', recovery_ref: ref, request_id: id }) }
       return { recovery_ref: ref, request_id: id, input_status: 'attempted', action_kind: action.kind, space: mode === 'window' ? 'window_image_px' : 'page_image_px', input_space: mode === 'window' ? 'window_image_px' : 'cdp_css_px', ...(inputPoint ? { input_point: inputPoint } : {}), target_label: action.target_label }
-    })
+    }).catch(cacheError)
   }
 }
 

@@ -25,7 +25,7 @@ export interface PowerShellScriptOptions {
 function systemRoot(): string {
   const root = process.env.SystemRoot ?? process.env.SYSTEMROOT
   if (process.platform !== 'win32' || !root || !/^[a-z]:\\[^\x00-\x1f"<>|?*:]+$/i.test(root) || path.win32.resolve(root) !== root) throw new Error('POWERSHELL_UNAVAILABLE')
-  ordinaryPath(root, true)
+  ordinaryPath(root, true, true)
   return root
 }
 
@@ -38,10 +38,13 @@ function localAbsolute(file: string): boolean {
   return /^[a-z]:\\[^\x00-\x1f"<>|?*:]+$/i.test(file) && path.win32.resolve(file) === file
 }
 
-function ordinaryPath(file: string, directory = false): void {
+function ordinaryPath(file: string, directory = false, system = false): void {
   const stat = lstatSync(file)
+  // The component walk follows links but preserves 8.3 aliases in TEMP and
+  // plugin paths. Require the native canonical path for the system executable.
+  const actual = system ? realpathSync.native(file) : realpathSync(file)
   if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())
-    || path.resolve(realpathSync.native(file)).toLowerCase() !== path.resolve(file).toLowerCase()) {
+    || path.resolve(actual).toLowerCase() !== path.resolve(file).toLowerCase()) {
     throw new Error('POWERSHELL_UNSAFE_PATH')
   }
 }
@@ -91,7 +94,7 @@ export async function execPowerShellScript(script: string, args: string[], optio
   try {
     executable = options.executable ?? trustedPowerShell()
     if (!localAbsolute(executable)) throw new Error('POWERSHELL_UNSAFE_PATH')
-    ordinaryPath(executable)
+    ordinaryPath(executable, false, true)
     const name = path.basename(script)
     if (!Object.hasOwn(dependencies, name) || !localAbsolute(script)) throw new Error('POWERSHELL_SCRIPT_NOT_ALLOWED')
     ordinaryPath(path.dirname(script), true)
