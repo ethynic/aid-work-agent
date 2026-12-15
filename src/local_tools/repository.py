@@ -1048,6 +1048,9 @@ def create_invocation_in_tx(
     )
     row = cursor.fetchone()
     if row is not None:
+        if tool_name in ('boss_send_to', 'boss_read_chat') and ('followup' in arguments or 'exchange' in arguments):
+            from .boss_followup import reserve
+            reserve(cursor, tenant_id, user_id, tool_name, arguments, str(row["id"]))
         return str(row["id"])
     # The conflicting insert must have committed before DO NOTHING returns.
     # Lock the actual fact before comparing its complete immutable binding.
@@ -1686,7 +1689,10 @@ def write_result(
         # 计费预判：仅 succeeded 首次落终态。price>0 落台账+扣费；price=0（免费）仅回写占位。
         # 先 ceil 到分再判断，与 insert_tool_usage_row 的台账舍入保持同一数值
         bill_price: Optional[float] = None
-        if success and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
+        exchange = row.get('tool_name') == 'boss_send_to' and (row.get('arguments_json') or {}).get('exchange')
+        chargeable = not exchange or (effect == 'applied' and isinstance(data, dict)
+            and data.get('status') == 'requested' and data.get('replied') is True)
+        if success and chargeable and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
             bill_price = math.ceil(tool_credit_price(row.get("tool_name"), provider_key=row.get("provider_key")) * 100) / 100
             if bill_price > 0:
                 balance_after: Optional[float] = None
@@ -1779,6 +1785,10 @@ def write_result(
         params.append(invocation_id)
         cursor.execute(sql, tuple(params))
         updated = dict(cursor.fetchone())
+        if updated.get('tool_name') in ('boss_greet', 'boss_greet_detail', 'boss_greet_selected',
+                                         'boss_read_chat', 'boss_send_to'):
+            from .boss_followup import record
+            record(cursor, observed_invocation(updated))
         conn.commit()
 
     if billed_tenant_id:

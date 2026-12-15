@@ -87,6 +87,7 @@ export function createBossResumeBatchOperation(
         let payload = payloads.get(resume)
         if (!payload) {
           payload = buildResumePayload(resume.name, job, resume.readResult, 'dom')
+          if (resume.greetingTarget) payload.boss_target = resume.greetingTarget
           if (resume.cardKey) payload.card_key = resume.cardKey
           payloads.set(resume, payload)
         }

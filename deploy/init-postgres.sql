@@ -2145,6 +2145,8 @@ CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     match_summary TEXT,
     match_status TEXT,
     key_info JSONB,
+    boss_target JSONB,
+    boss_followup JSONB,
     fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP

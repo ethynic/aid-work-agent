@@ -55,6 +55,9 @@ async def execute_domain(proxy, operation, kwargs):
     if type(proxy) is BossInterviewNotifyTool:
         return await notify_result(proxy,operation,kwargs)
     arguments = {key: value for key, value in kwargs.items() if not key.startswith('_')}
+    if type(proxy) is BossSendToTool and any(k in arguments for k in ('exchange','followup_resume_id','followup')):
+        from .overlay_flow import run_base
+        return await run_base(proxy, operation, kwargs)
     branch = cloud_read_branch(type(proxy), arguments)
     if branch:
         return await read_original(operation.owner, branch=branch, intent=arguments,

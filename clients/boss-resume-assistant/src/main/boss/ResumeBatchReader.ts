@@ -104,6 +104,7 @@ export interface BatchResumeResult {
   /** 候选人姓名（卡片 DOM 配对唯一来源；与识别文本的交叉校验在云端做） */
   name: string
   readResult: ResumeReadResult
+  greetingTarget?: import('./LoadedCandidateNavigation.js').GreetingTarget
   cardKey?: string
   itemRef?: string
 }
@@ -703,7 +704,7 @@ export class ResumeBatchReader {
         `卡片[${name}] 已读取拼接图（${result.segments} 段` +
           `${result.bottomReached ? '，已到底' : '，未到底'}；${result.width}x${result.height}）`,
       )
-      resumes.push({ name, ...(card.cardKey ? { cardKey: card.cardKey } : {}), readResult: result, itemRef: checkpoint.current?.itemRef })
+      resumes.push({ name, ...(bound.length === 1 && bound[0]?.greetingTarget ? { greetingTarget: bound[0].greetingTarget } : {}), ...(card.cardKey ? { cardKey: card.cardKey } : {}), readResult: result, itemRef: checkpoint.current?.itemRef })
       checkpoint.current!.phase = 'close'
       const closed = await this.tryCloseDetail()
       processedNames.add(name)

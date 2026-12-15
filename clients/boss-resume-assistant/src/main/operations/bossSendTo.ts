@@ -1,3 +1,4 @@
+import { checkFollowup, validFollowup, type Followup, type Exchange } from './bossFollowup.js'
 import { BusinessOperationState, withBusinessRecovery } from '../boss/BusinessOperationState.js'
 /**
  * boss_send_to operation（设计 §10.6）：向指定联系人发送消息（写动作）。
@@ -23,7 +24,9 @@ export interface BossSendToArgs {
   /** 目标联系人姓名 */
   to: string
   /** 发送的消息内容 */
-  message: string
+  message?: string
+  followup?: Followup
+  exchange?: Exchange
   /** 只输入不点发送（测试链路），默认 false 真发送 */
   dry_run?: boolean
 }
@@ -45,10 +48,15 @@ export function createBossSendToOperation(
         sessionFactory,
         () => {
           if (!to.trim()) return 'to（联系人姓名）不能为空'
+          if (args.exchange !== undefined || args.followup !== undefined) {
+            return validFollowup(args.followup) && args.followup.name === to && args.message === undefined && !dryRun
+              && (args.exchange === 'phone' || args.exchange === 'wechat') ? null : '申请交换须提供原简历身份及单个渠道，不能附正文或 dry_run'
+          }
           if (!message.trim()) return 'message（消息内容）不能为空'
           return null
         },
         async (session, tracker) => {
+          if (args.followup && args.exchange) return checkFollowup(session,ctx,args.followup,args.exchange)
           const intent = { name: 'boss_send_to', goal: '向指定联系人发送原消息', expected: '同一会话编辑区清空且新增同文出站消息', operationClass: 'external_effect' as const, target: to.trim() }
           return withBusinessRecovery(state, intent, async () => {
           await ensureChatPage(session, ctx)
@@ -87,7 +95,7 @@ export function createBossSendToOperation(
           })
         },
       )
-      if (ctx.recoveryContinuation) ctx.recoveryContinuation.resume = run
+      if (!args?.followup && ctx.recoveryContinuation) ctx.recoveryContinuation.resume = run
       return run(ctx)
     },
   }

@@ -5274,3 +5274,10 @@
   statements: |
     ALTER TABLE IF EXISTS bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS greeting_mode TEXT;
     ALTER TABLE local_tool_invocations ADD COLUMN IF NOT EXISTS boss_ranking JSONB;
+
+- datetime: "2026-12-15 10:00:00"
+  remark: "BOSS 简历跟进绑定及招呼、回复、交换申请状态，未核验历史记录保留 NULL"
+  statements: |
+    ALTER TABLE IF EXISTS bs_recruiting_operator_resumes
+        ADD COLUMN IF NOT EXISTS boss_target JSONB,
+        ADD COLUMN IF NOT EXISTS boss_followup JSONB;

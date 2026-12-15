@@ -28,6 +28,9 @@ import {
   indexedValues,
   parentMapOf,
 } from './domSnapshot.js'
+import { attrsOf, membershipAccountKey } from './MembershipInspector.js'
+import { avatarDigest, type GreetingTarget } from './LoadedCandidateNavigation.js'
+import { boundsCenter } from './domSnapshot.js'
 import { snapshotNodeVisible } from './SnapshotVisibility.js'
 
 export interface ChatMessage {
@@ -484,6 +487,73 @@ function listContactNames(ctx: DocCtx): string[] {
     const name = readItemName(ctx, n)
     return name === null ? [] : [name]
   }))]
+}
+
+/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
+export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat') {
+  const doc = snapshot.documents[0]
+  if (!doc || membershipAccountKey(snapshot) !== target.account) throw new ChatReadError('原招呼账号无法核验')
+  const ctx = buildCtx(snapshot, doc)
+  const visible = (n: number) => snapshotNodeVisible(snapshot, 0, n)
+  const nodes = (token: string, root?: number) => [...ctx.classes.keys()].filter(n =>
+    hasClass(ctx,n,token) && (root === undefined || isWithin(ctx,n,root)) && visible(n))
+  const text = (n: number) => textsInSubtree(ctx,n).filter(t => visible(t.nodeIndex)).map(t=>t.text).join('').trim()
+  const field = (token: string, root?: number) => {
+    const matches = nodes(token,root)
+    return matches.length === 1 ? text(matches[0]!) : null
+  }
+  const sameAvatar = (root: number, selected: boolean) => {
+    const images = [...ctx.tags].filter(([n,tag]) => tag === 'IMG' && isWithin(ctx,n,root) && visible(n)
+      && (selected ? hasClass(ctx,n,'image-square') : climbToClass(ctx,n,'figure',MAX_CLIMB) !== null))
+    return images.length === 1 && avatarDigest(attrsOf(snapshot,images[0]![0]).get('src') ?? '') === target.avatar
+  }
+  const items = conversationItemNodes(ctx)
+  const selected = items.filter(n=>hasClass(ctx,n,'selected'))
+  const matches = items.filter(n=>readItemName(ctx,n) === target.name)
+  const area = findClassDiv(ctx,'conversation-message')
+  if (matches.length !== 1 || selected.length !== 1 || selected[0] !== matches[0]
+      || readContactName(ctx) !== target.name || field('source-job', selected[0]) !== target.job
+      || field('position-name') !== target.job || !sameAvatar(selected[0]!,true)
+      || area.count !== 1 || !visible(area.nodeIndex)) throw new ChatReadError('候选人、职位或选中会话无法唯一核验')
+
+  const messages = readMessages(ctx,area.nodeIndex)
+  const first = messages.findIndex(m=>m.sender === 'me')
+  const replied = first >= 0 && messages.slice(first+1).some(m=>m.sender === 'them')
+  const friends = nodes('item-friend',area.nodeIndex).filter(n=>nodes('text-content',n).length)
+  if (replied && (!friends.length || !friends.every(n=>sameAvatar(n,false)))) {
+    throw new ChatReadError('对方消息与原候选人身份不一致')
+  }
+  const channel = exchange === 'phone' ? '电话' : '微信'
+  const confirmations = messages.filter(m=>m.sender === 'system' && [
+    '已发送换'+channel+'申请','已发送交换'+channel+'申请','你已向对方发起交换'+channel+'请求',
+    '已向对方发送交换'+channel+'请求','已交换'+channel,
+  ].includes(m.text)).length
+  const observation = { replied, confirmations }
+  if (!exchange || !replied || confirmations) return observation
+  const groups = nodes('operate-exchange-left')
+  if (groups.length !== 1) return observation
+  const buttons = nodes('operate-btn',groups[0]).filter(n=>text(n) === '换'+channel
+    && nodes('operate-icon-item',groups[0]).some(item=>isWithin(ctx,n,item)))
+  if (buttons.length !== 1) return observation
+  const button = buttons[0]!
+  const bounds = boundsOf(ctx,button)
+  if (!bounds || bounds[2] <= 0 || bounds[3] <= 0) return observation
+  const point = boundsCenter(bounds)
+  const order = doc.layout.paintOrders?.[ctx.layoutIndex.get(button)!]
+  for (const [n,i] of ctx.layoutIndex) {
+    const b = boundsOf(ctx,n)
+    if (!b || point.x < b[0] || point.x >= b[0]+b[2] || point.y < b[1] || point.y >= b[1]+b[3] || !visible(n)) continue
+    if (isWithin(ctx,button,n)) {
+      const attrs = attrsOf(snapshot,n)
+      if (hasClass(ctx,n,'disabled') || attrs.has('disabled') || attrs.get('aria-disabled') === 'true'
+          || snapshot.strings[doc.layout.styles?.[i]?.[8] ?? -1] === 'none') return observation
+    } else if (!isWithin(ctx,n,button) && (order === undefined || (doc.layout.paintOrders?.[i] ?? order) >= order)) {
+      return observation
+    }
+  }
+  point.x -= doc.scrollOffsetX ?? 0
+  point.y -= doc.scrollOffsetY ?? 0
+  return { ...observation, point }
 }
 
 export class ChatReadExecutor {

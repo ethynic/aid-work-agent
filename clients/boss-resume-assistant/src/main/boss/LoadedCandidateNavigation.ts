@@ -83,7 +83,23 @@ export interface CandidateCardInfo {
   advantage: string | null
 }
 
+export interface GreetingTarget {
+  name: string
+  job: string
+  account: string
+  avatar: string
+  card: string
+}
+
+export function avatarDigest(src: string): string | null {
+  try {
+    const path = new URL(src, 'https://www.zhipin.com').pathname
+    return path.length > 1 ? digest(path) : null
+  } catch { return null }
+}
+
 export interface LoadedCandidate {
+  greetingTarget?: GreetingTarget
   name: string
   advantage: string | null
   cardInfo: CandidateCardInfo
@@ -341,7 +357,12 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
           return []
         }).filter(Boolean)
       const activity = labels.length === 1 ? labels[0]! : null
-      out.push({ name, advantage, cardInfo, activity, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
+      const avatar = avatarSources.length === 1 ? avatarDigest(avatarSources[0]!) : null
+      const job = jobs.length === 1 ? jobs[0]!.split(' _ ')[0]?.trim() : null
+      const cardDigest = account && ids.length === 1 ? digest([account,ids[0]]) : identityDigest
+      const greetingTarget = account && avatar && job && cardDigest
+        ? { name, account, avatar, job, card: cardDigest } : undefined
+      out.push({ name, advantage, cardInfo, activity, greetingTarget, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
         excluded: excludedRecommendationNode(s, di, node), documentIndex: di,
         buttonText: selected?.text ?? null, point: screen ? { x: screen[0]! + screen[2]! / 2, y: screen[1]! + screen[3]! / 2 } : null,
         buttonBounds: screen, namePoint, top, bottom, left, right })

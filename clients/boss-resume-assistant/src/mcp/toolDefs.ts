@@ -15,6 +15,10 @@
 import { z } from 'zod'
 import { CARD_ACTIVITIES, rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
 
+const followup = z.object({
+  resume_id: z.number().int().positive(), name: z.string().min(1), job: z.string().min(1),
+  account: z.string().regex(/^[a-f0-9]{64}$/), avatar: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict().optional().describe('服务端已核验的招呼简历绑定，跟进时打开并复核会话')
 const activity = z.array(z.enum(CARD_ACTIVITIES)).min(1).optional()
   .describe('点击前按姓名旁活跃度精确匹配任一所选标签，无标记或不匹配则跳过，无需 VIP')
 const cardAge = z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
@@ -199,7 +203,9 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '前置要求：当前在沟通页（不在时自动跳转）；联系人存在且可达，否则报错。',
     zodShape: {
       to: z.string().min(1).describe('联系人姓名（精确，与会话列表/头部姓名 trim 全等）'),
-      message: z.string().min(1).describe('要发送的消息内容'),
+      followup,
+      exchange: z.enum(['phone','wechat']).optional().describe('仅明确授权时，与 followup 一同传入，单渠道申请交换，不附正文'),
+      message: z.string().min(1).optional().describe('要发送的消息内容'),
       dry_run: z.boolean().default(false).describe('只输入不点发送（测试链路，默认 false 真发送）'),
     },
     annotations: { title: '打开联系人会话并发送消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -227,6 +233,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '不匹配时报错（会话存在但未打开请先切换；不存在则返回可用联系人名单）——本工具绝不自动切换会话。' +
       '前置要求：当前已在沟通页（不在时返回 WRONG_PAGE，请先 boss_goto chat，不自动跳转）且已打开一个会话。',
     zodShape: {
+      followup,
       contact: z.string().min(1).max(30).optional().describe(
         '可选：联系人姓名。校验当前打开的会话是否为该联系人；不匹配时报错并列出可用联系人，绝不自动切换会话',
       ),

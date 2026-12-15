@@ -1,6 +1,6 @@
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
 
-export interface Card { activity?: string; hiddenActivity?: boolean; geekId?: string; name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
+export interface Card { avatar?: string; activity?: string; hiddenActivity?: boolean; geekId?: string; name: string; y: number; sent?: boolean; hidden?: boolean; advantage?: string; baseInfo?: string; expectation?: string }
 export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number, emptyTip = false, selectedFilter?: string): DomSnapshot {
   const strings = [''], str = (s: string) => { let i = strings.indexOf(s); if (i < 0) { i = strings.length; strings.push(s) }; return i }
   function doc(width: number, height: number) {
@@ -42,6 +42,10 @@ export function loadedSnapshot(cards: Card[], scroll = 0, boundaryAfter?: number
       inner.add('#text',divider,'',[30,c.y-250,730,30],'暂无符合牛人，为你推荐')
     }
     const card = inner.add('DIV',list,'card-item',[30,c.y,730,220],'',c.hidden)
+    if (c.avatar) {
+      const img = inner.add('IMG',card,'avatar',[32,c.y,30,30])
+      inner.d.nodes.attributes[img]!.push(str('src'),str(c.avatar))
+    }
     if (c.geekId) {
       const anchor = inner.add('DIV',card,'card-inner',[30,c.y,730,220])
       inner.d.nodes.attributes[anchor]!.push(str('data-geekid'),str(c.geekId))

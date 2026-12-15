@@ -55,7 +55,15 @@ export interface ResumeImage {
 }
 
 /** 列表项（轻量，不含 ocr_text） */
+type BossExchangeStatus = 'requested' | 'unknown' | 'disabled' | 'not_sent'
+
 export interface ResumeListItem {
+  boss_followup?: {
+    greeted_at: string
+    replied_at?: string
+    phone?: BossExchangeStatus
+    wechat?: BossExchangeStatus
+  } | null
   id: number
   tenant_id?: string
   user_id?: string

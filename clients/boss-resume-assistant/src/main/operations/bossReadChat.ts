@@ -1,3 +1,4 @@
+import { checkFollowup, validFollowup, type Followup } from './bossFollowup.js'
 import { isBossPage } from '../boss/PageNavigator.js'
 import { runVerifiedPageOperation } from './pageOperation.js'
 /**
@@ -24,6 +25,7 @@ import { CodedOperationError, type BossOperation, type OperationResult, type OpC
 
 export interface BossReadChatArgs {
   /** 可选：联系人姓名——校验当前打开的会话是否是该联系人（trim 全等）；不匹配报错并列出可用联系人 */
+  followup?: Followup
   contact?: string
 }
 
@@ -39,12 +41,14 @@ export function createBossReadChatOperation(
         ctx,
         sessionFactory,
         () => {
+          if (args?.followup !== undefined && (!validFollowup(args.followup) || rawContact !== undefined)) return '跟进核验须单独提供已确认的原简历身份'
           if (rawContact !== undefined && (typeof rawContact !== 'string' || !rawContact.trim())) {
             return 'contact（联系人姓名）若提供必须是非空字符串'
           }
           return null
         },
         async (session) => {
+          if (args?.followup) return checkFollowup(session,ctx,args.followup)
           const intent = { name: 'boss_read_chat', goal: '读取当前会话消息及未读清单', expected: '会话身份已确认且消息容器唯一可读', operationClass: 'readonly' as const, target: rawContact?.trim() }
           const verified = await runVerifiedPageOperation(intent, async (attempt) => {
             // 前置校验：必须已在沟通页（只读能力不自动跳转，与 send-to 的 ensureChatPage 有意不同）

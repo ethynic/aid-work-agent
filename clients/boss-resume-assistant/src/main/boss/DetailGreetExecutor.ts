@@ -71,7 +71,7 @@ export interface DetailOpenExecution {
   verification: DetailOpenVerification
 }
 
-export interface DetailGreetCheckpoint { attempted?: boolean; confirmed?: boolean; candidateRef?: string }
+export interface DetailGreetCheckpoint { target?: import('./LoadedCandidateNavigation.js').GreetingTarget; attempted?: boolean; confirmed?: boolean; candidateRef?: string }
 
 export interface DetailGreetDeps {
   checkpoint?: DetailGreetCheckpoint
@@ -414,7 +414,7 @@ export class DetailGreetExecutor {
         detailState = DetailGreetExecutor.locateGreetState(snap, DetailGreetExecutor.locateActionBar(snap))
       }
       if (!checkpoint.confirmed && (card?.buttonText === CONTINUE_TEXT || detailState?.alreadyGreeted)) {
-        this.state.confirmed({ name, greeted: true }, '恢复后原候选人已明确翻转为继续沟通')
+        this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '恢复后原候选人已明确翻转为继续沟通')
         checkpoint.confirmed = true
       }
       if (checkpoint.confirmed) {
@@ -457,7 +457,7 @@ export class DetailGreetExecutor {
       // 幂等：按钮已是「继续沟通」，不点击，直接关闭详情
       await this.step('detail:close', () => this.closeDetailAfterGreet())
       if (checkpoint.attempted) {
-        if (!checkpoint.confirmed) this.state.confirmed({ name, greeted: true }, '恢复后原详情操作列明确翻转为继续沟通')
+        if (!checkpoint.confirmed) this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '恢复后原详情操作列明确翻转为继续沟通')
         checkpoint.confirmed = true
         return { greeted: true }
       }
@@ -469,6 +469,7 @@ export class DetailGreetExecutor {
     }
     const cards = loadedCandidates(snap).filter(c => c.name === name && !c.excluded)
     if (cards.length === 1) checkpoint.candidateRef ??= candidateReference(cards[0]!) ?? undefined
+    if (cards.length === 1) checkpoint.target = cards[0]?.greetingTarget
     checkpoint.attempted = true
     await this.state.input(() => this.deps.click(state.point!, viewportOf(snap)), true)
     // 点击后校验：轮询按钮翻转为「继续沟通」（与列表按钮同状态机）
@@ -503,7 +504,7 @@ export class DetailGreetExecutor {
           '打招呼可能未生效（unknown，不要重试），请人工查看页面',
       )
     }
-    this.state.confirmed({ name, greeted: true }, '当前详情操作列明确翻转为继续沟通')
+    this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '当前详情操作列明确翻转为继续沟通')
     checkpoint.confirmed = true
     await this.step('detail:close', () => this.closeDetailAfterGreet())
     return { greeted: true }

@@ -284,6 +284,8 @@ class LocalToolProxyTool(BaseTool):
         # 3. 下发 + 轮询终态
         result = await self._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
 
+        if args.get("followup_resume_id"):
+            return result
         from .boss_visual_recovery import cli_owns_recovery, is_visual_failure, recover_operation, recovery_arguments
         from .execution_receipts import has_receipt_effect_conflict
         if has_receipt_effect_conflict(result):
@@ -326,6 +328,25 @@ class LocalToolProxyTool(BaseTool):
         from src.local_tools.lifecycle import current_local_operation
         operation = current_local_operation()
         try:
+            if self.name in ('boss_read_chat', 'boss_send_to') and any(
+                    k in args for k in ('followup_resume_id', 'exchange', 'followup')):
+                from .boss_followup import STOP, resolve
+                rid = args.get('followup_resume_id')
+                sending = self.name == 'boss_send_to'
+                if (type(rid) is not int or set(args) != (
+                        {'to', 'exchange', 'followup_resume_id'} if sending else {'followup_resume_id'})
+                        or sending and args.get('exchange') not in ('phone', 'wechat')):
+                    return dict(success=False, code='INVALID_ARGS', effect='none',
+                                message='跟进仅传 followup_resume_id；交换申请另传 to 和 exchange，不附消息或其他参数')
+                if (not _declares_card_field(device, self.name, 'followup')
+                        or sending and not _declares_card_field(device, self.name, 'exchange')):
+                    return dict(success=False, code='LOCAL_DEVICE_UNSUPPORTED', effect='none',
+                                message='当前插件未声明招呼跟进能力，未执行，请升级 BOSS 插件')
+                plugin_manifest_digest = device['capabilities_json']['plugin_manifest_digests'][self.provider_key]
+                bound = await asyncio.to_thread(resolve, tenant_id, user_id, rid)
+                if not bound or sending and args['to'] != bound['name']:
+                    raise repository.DeviceOperationUnresolved(STOP)
+                args = {'followup': bound, **({k:args[k] for k in ('to','exchange')} if sending else {})}
             if operation is not None:
                 from src.local_tools.durable_flow import original_invocation
                 invocation = await original_invocation(self, operation, device, args,
@@ -336,7 +357,7 @@ class LocalToolProxyTool(BaseTool):
                     LocalInvocationService().enqueue,
                     tenant_id=tenant_id, user_id=user_id, device_id=str(device["id"]),
                     tool_name=self.name, arguments=args, session_id=session_id,
-                    provider_key=self.invocation_provider_key,
+                    provider_key=self.provider_key if plugin_manifest_digest else self.invocation_provider_key,
                     **({'business_ref': {'plugin_manifest_digest': plugin_manifest_digest}}
                        if plugin_manifest_digest is not None else {}),
                 )
@@ -346,7 +367,9 @@ class LocalToolProxyTool(BaseTool):
                 'data': {'latest_invocation_id': conflict.invocation_id}, 'invocation_id': None}
         except repository.DeviceOperationUnresolved as error:
             from .ranked_greeting import MESSAGE, STOP
+            from . import boss_followup
             messages = {
+                boss_followup.STOP: boss_followup.MESSAGE,
                 STOP: MESSAGE,
                 PLUGIN_CHANGED_CODE: PLUGIN_CHANGED_MESSAGE,
                 'LOCAL_DEVICE_NOT_SELECTED': '已选 Runtime 发生变化，本次操作未派发。',
@@ -530,6 +553,11 @@ class LocalToolProxyTool(BaseTool):
             "data": result_json.get("data"),
             "invocation_id": str(invocation.get("id")),
         }
+        if (self.name in ('boss_greet','boss_greet_detail','boss_greet_selected')
+                and isinstance(base['data'], dict) and isinstance(base['data'].get('confirmed_items'), list)):
+            base['data'] = {**base['data'], 'confirmed_items': [
+                {k:v for k,v in item.items() if k != 'boss_target'} if isinstance(item, dict) else item
+                for item in base['data']['confirmed_items']]}
         if project_data := product_policy(invocation.get('provider_key') or self.provider_key).get('terminal_data'):
             base['data'] = project_data(original, base['data'])
 
@@ -1566,6 +1594,7 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 GREETING_RULES = """## 岗位自动打招呼补充规则
+- 跟进已招呼简历时用 boss_jobs_list(include_followups=true)，有 next_after_resume_id 则用 after_resume_id 继续。逐人 boss_read_chat(followup_resume_id=resume_id) 只读检查，禁止因只读请求发送申请。只有用户明确要求交换且核验 replied=true 后，才调用 boss_send_to(to=候选人姓名,followup_resume_id=resume_id,exchange=phone 或 wechat)，不传正文。两项均要求时按渠道依次调用，已申请或结果未知的渠道不重复，禁用或身份不符跳过。只报告申请状态，不声称已获得联系方式。
 - 以下卡片条件规则适用于本轮所有筛选，替代上文活跃度用页面 filters 的旧规则。职位 filter_defaults.age 和 filter_defaults.activity 均是普通条件，历史 vip_filters 仅为存储位置。用户当轮指令优先，不因这两项询问会员或跳过条件。仅对实际要设置的其他高级条件确认权益。
 - 有活跃度要求时，首批 boss_resume_batch（含 ranked）或逐人筛选的每次 boss_open_detail 必须传 activity 数组，续筛自动继承。多选按卡片标签精确匹配任一项，同时满足年龄。若年龄不在页面设置，同时传 age。不得把活跃度传给 boss_filter，不得省略后继续读取。opened=false 且 skipped_by 时只跳过该人，继续下一位，不读详情、不打招呼、不占读取名额。无活跃度要求沿用原年龄规则，只有年龄条件时按原流程在 boss_resume_batch 或 boss_filter 传 age。人工点名不套用岗位筛选。
 - 本条明确区分人工名单与授权自动模式。上文名单、重名选择规则只适用于人工流程；按评分模式仅按云端分段回执逐人调用 boss_greet_selected，不要求再次人工点名。设置方式后不重复询问方式，缺少自动发送意图或数量上限时不能发送。按钮打招呼不含另发聊天消息。
@@ -1589,6 +1618,7 @@ class BossJobsListTool(LocalToolProxyTool):
     name = "boss_jobs_list"
     display_name = "BOSS 查询职位库"
     description = (
+        "跟进已招呼简历传 include_followups=true（分页 after_resume_id），仅查跟进清单。"
         "自动联系前先查岗位，配置了方式的岗位按greeting_rules执行。仅筛选、人工批准名单不自动联系，未配置按原确认流程。"
         "查询云端「职位管理」里的在招职位（status=active，暂停职位不返回）：每个职位返回 "
         "job_id/job_name/match_threshold/greeting_mode（immediate合格立即、ranked按分数降序、空为未配置，均需当次授权）/job_requirements（普通/VIP完整配置）及filter_defaults"
@@ -1604,7 +1634,8 @@ class BossJobsListTool(LocalToolProxyTool):
     timeout_seconds = 30
 
     class InputModel(BaseModel):
-        pass
+        include_followups: StrictBool = False
+        after_resume_id: int = Field(0, ge=0)
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
         from .lifecycle import current_local_operation
@@ -1620,6 +1651,13 @@ class BossJobsListTool(LocalToolProxyTool):
             return {"success": False, "code": "NO_IDENTITY",
                     "message": "无法确定用户身份，请重新登录后再试"}
         try:
+            if kwargs.get('include_followups') is True:
+                from .boss_followup import list_followups
+                user_id = kwargs.get('_trusted_user_id')
+                if not user_id:
+                    return dict(success=False, code='NO_IDENTITY', message='无法确定用户身份')
+                data = await asyncio.to_thread(list_followups, tenant_id, user_id, kwargs.get('after_resume_id', 0))
+                return dict(success=True, effect='none', data=data, message='已读取当前用户的招呼跟进清单')
             # list_jobs 已附 resume_count/matched_count（内部调共享 count_job_resumes），
             # 无需再单独查一次统计（Phase 5 下沉共享后消除重复查询）
             jobs = await asyncio.to_thread(recruiting_job_service.list_jobs, tenant_id)
@@ -2506,6 +2544,7 @@ class BossSendToTool(LocalToolProxyTool):
     visual_recovery_policy = "observe_only"
     display_name = "BOSS 向联系人发消息"
     description = (
+        "仅用户明确要求且已确认回复时，可改传 to、followup_resume_id 和 exchange 单独申请交换，不传其他参数。"
         "在用户本机 BOSS 直聘「沟通」页打开指定联系人的会话（统一会话切换：已在目标会话零点击/"
         "搜索找人/会话列表兜底，头部身份校验防串会话，返回 via 路径），逐字输入消息并发送（外部写动作；"
         "dry_run=true 只输入不发送）。话术模式：不传 message 而传 script_title（「职位管理」里的话术标题）时，"
@@ -2515,6 +2554,8 @@ class BossSendToTool(LocalToolProxyTool):
     timeout_seconds = 300
 
     class InputModel(BaseModel):
+        followup_resume_id: Optional[int] = Field(None, gt=0)
+        exchange: Optional[Literal['phone', 'wechat']] = None
         to: str = Field(..., min_length=1, max_length=30, description="联系人姓名（搜索关键词）")
         message: Optional[str] = Field(None, max_length=2000, description="最终消息全文（话术占位符已替换完毕）")
         script_title: Optional[str] = Field(
@@ -2534,6 +2575,8 @@ class BossSendToTool(LocalToolProxyTool):
         return await self._execute_legacy(**kwargs)
 
     async def _execute_legacy(self, **kwargs) -> Dict[str, Any]:
+        if 'exchange' in kwargs or 'followup_resume_id' in kwargs or 'followup' in kwargs:
+            return await super().execute(**kwargs)
         tenant_id = kwargs.get("_trusted_tenant_id")
         script_title = (kwargs.get("script_title") or "").strip()
         if script_title:
@@ -2659,6 +2702,7 @@ class BossSendCurrentTool(LocalToolProxyTool):
 
 
 class BossReadChatInput(BaseModel):
+    followup_resume_id: Optional[int] = Field(None, gt=0, description="单独传此参数，打开已招呼简历对应的会话核验回复，不发送申请")
     contact: Optional[str] = Field(
         None, min_length=1, max_length=30,
         description="可选：联系人姓名，校验当前打开的会话是否为该联系人；不匹配时报错并列出可用联系人，绝不自动切换会话",
