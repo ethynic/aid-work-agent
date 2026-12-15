@@ -117,6 +117,8 @@ interface BatchResumeFailure {
 }
 
 export interface ResumeBatchDeps {
+  /** 等残留详情关闭，且仍未打开任何候选人时，一批只核对一次。 */
+  ensureCity?(initial: DomSnapshot, click: ResumeBatchDeps['click']): Promise<DomSnapshot>
   /** Invocation-local progress only; no session or snapshot is retained. */
   checkpoint?: ResumeBatchCheckpoint
   /** 采集 fresh DOMSnapshot（每次点击前重新采集，禁止复用旧坐标） */
@@ -369,6 +371,9 @@ export class ResumeBatchReader {
       // Closing a resumed read changes the visible document. The old detail
       // snapshot cannot establish that its unfinished list card disappeared.
       initial = await this.deps.snapshot()
+    }
+    if (this.deps.ensureCity) {
+      initial = await this.deps.ensureCity(initial, (point, viewport) => this.input(() => this.deps.click(point, viewport)))
     }
     if (pending) {
       // The last failure described the interrupted stage, not a permanently skipped candidate.

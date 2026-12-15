@@ -75,6 +75,8 @@ export interface FilterSetterDeps {
   snapshot(): Promise<DomSnapshot>
   /** Win32 真实鼠标点击（viewport 为页面截图尺寸，device px） */
   click(point: ClickPoint, viewport: { width: number; height: number }): Promise<void>
+  /** 账号、会员校验通过后，先确保已选本城市，再展开普通筛选。 */
+  ensureCity?(initial: DomSnapshot): Promise<DomSnapshot>
   /** 协作式取消信号：入口检查一次，触发即抛 CancelledError */
   signal?: AbortSignal
   /** 可注入 sleep（测试） */
@@ -378,7 +380,8 @@ export class FilterSetter {
     }
 
     // 1. 开面板（已打开则跳过——面板开着时再点「筛选」会把它关掉）
-    let snap = await this.ensurePanelOpen(initial)
+    const ready = this.deps.ensureCity ? await this.deps.ensureCity(initial) : initial
+    let snap = await this.ensurePanelOpen(ready)
 
     // 所有条件先验证再清除：不支持的新增维度不能把已有筛选清空后才失败。
     const substitutions: Array<{ row: string; requested: string; matched: string }> = []
@@ -1315,7 +1318,7 @@ export class FilterSetter {
     return band
   }
 
-  private toGlobalPoint(snap: DomSnapshot, hit: VisibleHit): ClickPoint {
+  toGlobalPoint(snap: DomSnapshot, hit: VisibleHit): ClickPoint {
     const offset = accumulateOwnerOffset(snap, hit.documentIndex)
     const c = boundsCenter(hit.bounds)
     const doc = snap.documents[hit.documentIndex]!

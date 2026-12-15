@@ -147,7 +147,7 @@ export class JobSwitcher {
    * 切换到指定职位名（精确匹配）：打开职位下拉 → 唯一定位目标项 → 点击 → 校验职位框文本已变更。
    * 成功返回 { switched: true }；匹配 0/多个、或点击后未生效都抛 JobSwitchError（绝不盲点）。
    */
-  async selectJob(opts: { jobName: string }): Promise<{ switched: boolean }> {
+  async selectJob(opts: { jobName: string }): Promise<{ switched: boolean; city: string }> {
     if (this.deps.signal?.aborted) throw new CancelledError()
     const jobName = opts.jobName
     if (!jobName) throw new JobSwitchError('职位名不能为空')
@@ -181,7 +181,7 @@ export class JobSwitcher {
     // 校验切换成功：点击后下拉收起、推荐列表 iframe 重新加载（新职位牛人），
     // 职位框/筛选会从 doc2 暂时消失——轮询等待 iframe 重载完（职位框重新出现且文本=目标）再判定。
     await this.verifySwitched(jobName)
-    return { switched: true }
+    return { switched: true, city: matches[0]!.city }
   }
 
   /**
@@ -253,7 +253,7 @@ export class JobSwitcher {
    */
   locateJobBox(
     snap: DomSnapshot,
-  ): { point: ClickPoint | null; name: string | null; count: number; nodeIndex: number | null } {
+  ): { point: ClickPoint | null; name: string | null; count: number; nodeIndex: number | null; documentIndex?: number; city?: string } {
     const viewport = viewportOf(snap)
 
     // 1. 找「筛选」按钮锚点：遍历 strings，trim 后匹配 FILTER_BUTTON_PATTERN，取视口内最上方可见的
@@ -282,7 +282,7 @@ export class JobSwitcher {
     }
 
     // 2. 找职位框候选：遍历所有 document 的 nodeValue，匹配 JOB_TEXT_PATTERN 且有 bounds
-    const hits: Array<{ point: ClickPoint; name: string; nodeIndex: number }> = []
+    const hits: Array<{ point: ClickPoint; name: string; nodeIndex: number; documentIndex: number; city: string }> = []
     snap.documents.forEach((document, documentIndex) => {
       let offset: { x: number; y: number }
       try {
@@ -306,12 +306,12 @@ export class JobSwitcher {
         if (x <= 0 || x > viewport.width || y <= 0 || y > viewport.height) continue // 视口外
         if (Math.abs(y - filterPoint!.y) > JOB_BOX_Y_BAND) continue // 不与筛选同行
         if (x >= filterPoint!.x) continue // 不在筛选左侧
-        hits.push({ point: { x: Math.round(x), y: Math.round(y) }, name: m[1]!, nodeIndex })
+        hits.push({ point: { x: Math.round(x), y: Math.round(y) }, name: m[1]!, city: m[2]!, documentIndex, nodeIndex })
       }
     })
 
     if (hits.length === 1) {
-      return { point: hits[0]!.point, name: hits[0]!.name, count: 1, nodeIndex: hits[0]!.nodeIndex }
+      return { ...hits[0]!, count: 1 }
     }
     return { point: null, name: null, count: hits.length, nodeIndex: null }
   }
