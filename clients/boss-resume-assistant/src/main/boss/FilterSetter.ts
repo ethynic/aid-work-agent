@@ -541,6 +541,11 @@ export class FilterSetter {
     await this.sleep(800)
   }
 
+  /** 页面就绪及登录标识与筛选工具栏共用可见性规则，排除后台 iframe 和视口外文本。 */
+  viewportTextHits(snap: DomSnapshot, matches: (text: string) => boolean): VisibleHit[] {
+    return this.visibleHits(snap, matches).filter(hit => this.hitInViewport(snap, hit))
+  }
+
   private hitInViewport(snap: DomSnapshot, hit: VisibleHit): boolean {
     const viewport = viewportOf(snap)
     const b = this.nodeGlobalBounds(snap, hit.documentIndex, hit.nodeIndex)

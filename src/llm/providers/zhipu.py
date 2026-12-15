@@ -57,6 +57,7 @@ class ZhipuProvider(BaseLLMProvider):
         tool_choice: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 16384,
+        logical_model: Optional[str] = None,
         **kwargs
     ) -> Dict[str, Any]:
         """
@@ -120,6 +121,13 @@ class ZhipuProvider(BaseLLMProvider):
                 ensure_chat_completion_shape(result, display_name="智谱GLM")
 
             parsed = self._parse_response(result)
+            # Runner 会用授权模型写入回执，必须在覆盖前核对网关实际返回的身份。
+            if logical_model is not None and "model" in result:
+                reported = result["model"]
+                if not isinstance(reported, str) or reported.casefold() not in {
+                    logical_model.casefold(), self.model.casefold(),
+                }:
+                    raise ProviderResponseInvalid("智谱GLM返回的模型与请求不一致")
 
             # 后端日志：记录LLM调用
             duration_ms = (time.perf_counter() - start_time) * 1000

@@ -25,6 +25,22 @@ function sessionAt(url: string, snaps: DomSnapshot[] = [fixture]) {
 }
 const context = () => ({ signal: new AbortController().signal, progress: () => {} })
 
+test('筛选探查遇到明确登录跳转或可见扫码登录页时不点击、不要求自动重试', async () => {
+  const login: DomSnapshot = { strings: ['', 'BOSS直聘APP扫码登录', '筛选'],
+    documents: [{ nodes: { nodeValue: [0, 1], contentDocumentIndex: [] },
+      layout: { nodeIndex: [0, 1], bounds: [[0, 0, 1600, 900], [750, 230, 260, 40]] } }] }
+  for (const url of ['https://www.zhipin.com/web/chat/recommend', 'https://www.zhipin.com/web/user/login',
+    'https://www.zhipin.com/web/user/']) {
+    const f = sessionAt(url, [login])
+    const result = await createBossFilterOptionsOperation(f.factory).execute({}, context())
+    assert.equal(result.code, 'NOT_LOGGED_IN')
+    assert.equal(result.effect, 'none')
+    assert.equal(result.retryable, false)
+    assert.equal(f.calls.click, 0)
+    assert.equal(f.calls.close, 1)
+  }
+})
+
 test('筛选及探查在错误页看到完整后台会员面板也必须零输入并释放session', async () => {
   for (const url of ['https://www.zhipin.com/web/chat/user-center', 'https://www.zhipin.com/web/chat/index',
     'https://www.zhipin.com/web/chat/recommend/other', 'https://www.zhipin.com.evil.example/web/chat/recommend', 'invalid-url']) {

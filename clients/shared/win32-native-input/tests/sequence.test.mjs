@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ContentDocumentCountError } from '../dist/errors.js'
 import {
   DpiPhysicalScope,
   findBrowserPidByDebugPort,
@@ -573,6 +574,50 @@ function boundChromeWorld(processes) {
 
 const debugProcess = [{ pid: 3131, exeName: 'chrome.exe', commandLine: 'chrome.exe --remote-debugging-port=9333' }]
 const boundClick = { x: 100, y: 100, cssW: 1920, cssH: 1040, cdpPort: 9333, op: 'click' }
+
+test('首次UIA零文档时在原窗复核观测，文档就绪后仅点击一次', async () => {
+  const { world, win } = boundChromeWorld(debugProcess)
+  const open = world.api.openContentViewport
+  const events = []
+  world.api.openContentViewport = hwnd => {
+    assert.equal(hwnd, win)
+    events.push('open')
+    if (events.length === 1) throw new ContentDocumentCountError(0, 1)
+    return open(hwnd)
+  }
+  await performPhysicalInput({ api: world.api, sleep: world.sleep, log: () => {},
+    verifyObservation: async () => { events.push('check') } }, boundClick)
+  assert.deepEqual(events, ['open', 'check', 'open', 'check'])
+  assert.deepEqual(world.state.calls.filter(c => c.startsWith('LEFT')), ['LEFTDOWN', 'LEFTUP'])
+  assert.equal(world.state.contentClosed, 1)
+})
+
+for (const reason of ['多文档', '持续零文档', '取消', '切窗', '同进程新增主窗', '页面变化', 'COM失败']) {
+  test(`UIA观测${reason}时停止，未移动光标或投递输入`, async () => {
+    const { world } = boundChromeWorld(debugProcess)
+    let reads = 0
+    const abort = new AbortController()
+    world.api.openContentViewport = () => {
+      reads++
+      if (reason === 'COM失败') throw new Error('UIA HRESULT failure')
+      throw new ContentDocumentCountError(reason === '多文档' ? 2 : 0, 0)
+    }
+    const sleep = async ms => {
+      await world.sleep(ms)
+      if (reason === '取消') abort.abort()
+      if (reason === '切窗') world.state.foreground = 0
+      if (reason === '同进程新增主窗') world.addWindow({ title: 'BOSS', cls: 'Chrome_WidgetWin_1', pid: 3131 })
+    }
+    await assert.rejects(performPhysicalInput({ api: world.api, log: () => {}, signal: abort.signal, sleep,
+      verifyObservation: async () => { if (reason === '页面变化') throw new Error('viewport changed') } },
+    boundClick), error => error.kind === 'STALE_OBSERVATION')
+    if (reason === '持续零文档') assert.ok(reads > 1 && reads <= 5)
+    else assert.equal(reads, 1)
+    if (['多文档', 'COM失败'].includes(reason)) assert.deepEqual(world.state.sleeps, [])
+    assert.equal(world.state.setCursorPosCount, 0)
+    assert.ok(!world.state.calls.includes('LEFTDOWN'))
+  })
+}
 
 test('已绑定主窗在前台且光标已就位时只需悬停与按压等待，仍核验观察', async () => {
   const { world } = boundChromeWorld(debugProcess)

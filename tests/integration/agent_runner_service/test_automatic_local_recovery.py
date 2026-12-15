@@ -114,6 +114,9 @@ def test_configured_real_worker_retries_only_safe_local_failures(workers, ordina
         assert notices[0]['event_type'] == 'task.failed'
         summary = unprotect(notices[0]['parameters_encrypted'])['recovery_summary']
         assert ('登录' if outcome == 'login' else 'BUSY') in summary
+        if outcome == 'login':
+            assert 'BOSS' in summary and 'Chrome' in summary
+            assert '原设备尚未登录' not in summary
         followup = accept(workers.api, actor, workers.provider.register(Reply(content='same-session-new-task')))
         second, _ = workers.start()
         assert terminal(service_database, followup['runner_id'])['result']['output'] == 'same-session-new-task'
