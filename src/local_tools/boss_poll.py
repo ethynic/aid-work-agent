@@ -18,17 +18,16 @@ KIND = 'boss_greeting_poll'
 
 class PollSettings(BaseModel):
     enabled: StrictBool = False
-    scope: Literal['ranked20', 'window'] = 'ranked20'
+    scope: Literal['ranked20', 'window'] = 'window'
     channel: Literal['wechat', 'phone', 'both'] = 'wechat'
     window_hours: int = Field(24, ge=1, le=24)
-    interval_minutes: int = Field(15, ge=1)
+    interval_minutes: int = Field(15, ge=1, lt=1440)
 
     @model_validator(mode='after')
     def validate_scope(self):
-        if self.scope == 'ranked20' and self.channel != 'wechat':
-            raise ValueError('测试批次仅申请微信')
-        if self.interval_minutes >= self.window_hours * 60:
-            raise ValueError('轮询间隔必须短于窗口')
+        # A legacy form can still turn polling off, but cannot expand a limited grant.
+        if self.enabled and (self.scope != 'window' or self.window_hours != 24):
+            raise ValueError('请刷新页面，确认开启后跟进所有新招呼 24 小时')
         return self
 
 
@@ -50,9 +49,11 @@ def _digest(device):
 
 
 def _settings(cursor, tenant, user, job):
+    # Old batch-only or short-window schedules require a fresh opt-in.
     cursor.execute("""SELECT p.*,d.name AS device_name FROM bs_recruiting_operator_boss_polls p
         LEFT JOIN local_tool_devices d ON d.id=p.device_id AND d.tenant_id=p.tenant_id AND d.user_id=p.user_id
-        WHERE p.tenant_id=%s AND p.user_id=%s AND p.job_id=%s""", (tenant, user, job))
+        WHERE p.tenant_id=%s AND p.user_id=%s AND p.job_id=%s
+        AND p.scope='window' AND p.window_hours=24""", (tenant, user, job))
     return cursor.fetchone()
 
 
@@ -63,7 +64,7 @@ def get(tenant, user, job):
         device = _device(cursor, tenant, user)
         same = not row or not row['enabled'] or device and device['id'] == row['device_id']
         return dict(**PollSettings.model_validate(dict(row or {})).model_dump(),
-            bound = bool(row and row['batch_id']), available=bool(same and _digest(device)),
+            available=bool(same and _digest(device)),
             device_name = row['device_name'] if row and row['enabled'] else (device or {}).get('name'))
 
 
@@ -84,14 +85,15 @@ def save(tenant, user, job, body):
             if not cursor.fetchone():
                 raise ValueError('职位不存在或未启用')
             cursor.execute("""INSERT INTO bs_recruiting_operator_boss_polls AS p
-                (tenant_id,user_id,job_id,device_id,enabled,scope,channel,window_hours,interval_minutes)
-                VALUES (%s,%s,%s,%s,true,%s,%s,%s,%s)
+                (tenant_id,user_id,job_id,device_id,enabled,scope,channel,window_hours,interval_minutes,enabled_at)
+                VALUES (%s,%s,%s,%s,true,'window',%s,24,%s,clock_timestamp())
                 ON CONFLICT (tenant_id,user_id,job_id) DO UPDATE SET
                 enabled=true,device_id=excluded.device_id,scope=excluded.scope,channel=excluded.channel,
                 window_hours=excluded.window_hours,interval_minutes=excluded.interval_minutes,
-                batch_id=CASE WHEN p.enabled AND p.scope=excluded.scope THEN p.batch_id END,
-                enabled_at=CASE WHEN p.enabled AND p.scope=excluded.scope THEN p.enabled_at ELSE LOCALTIMESTAMP END""",
-                (*scope, device['id'], body.scope, body.channel, body.window_hours, body.interval_minutes))
+                batch_id=NULL,
+                enabled_at=CASE WHEN p.enabled AND p.scope='window' AND p.window_hours=24
+                    THEN p.enabled_at ELSE excluded.enabled_at END""",
+                (*scope, device['id'], body.channel, body.interval_minutes))
         else:
             cursor.execute("""UPDATE bs_recruiting_operator_boss_polls SET enabled=false,batch_id=NULL
                 WHERE tenant_id=%s AND user_id=%s AND job_id=%s""", scope)
@@ -106,8 +108,6 @@ def save(tenant, user, job, body):
 
 def _eligible(cursor, schedule):
     tenant, user, job, device = (schedule[k] for k in ('tenant_id', 'user_id', 'job_id', 'device_id'))
-    if schedule['scope'] == 'ranked20' and not schedule['batch_id']:
-        return []
     cursor.execute("""SELECT 1 FROM users u JOIN tenants t ON t.tenant_id=%s
         JOIN bs_recruiting_operator_jobs j ON j.tenant_id=t.tenant_id
         WHERE u.user_id=%s AND j.id=%s AND j.status='active' AND u.status='active'
@@ -118,21 +118,20 @@ def _eligible(cursor, schedule):
     # Oldest observation first prevents a busy first page starving later candidates.
     cursor.execute(f"""SELECT id,boss_target,boss_followup,
         floor(extract(epoch FROM ((boss_followup->>'greeted_at')::timestamp
-            + %s*interval '1 hour')::timestamptz)*1000)::bigint AS expires_at
+            + interval '24 hours')::timestamptz)*1000)::bigint AS expires_at
         FROM bs_recruiting_operator_resumes WHERE {boss_followup._BOUND} AND job_id=%s
-        AND (boss_followup->>'greeted_at')::timestamp > LOCALTIMESTAMP-%s*interval '1 hour'
+        AND (boss_followup->>'greeted_at')::timestamp >= %s
+        AND (boss_followup->>'greeted_at')::timestamp > statement_timestamp()::timestamp-interval '24 hours'
         AND coalesce(boss_followup->>'checked_at',boss_followup->>'greeted_at')::timestamp
-             <= LOCALTIMESTAMP-%s*interval '1 minute'
+             <= statement_timestamp()::timestamp-%s*interval '1 minute'
         AND NOT (boss_followup ? 'existing')
         AND coalesce(boss_followup->>'phone','not_sent') IN ('disabled','not_sent')
         AND coalesce(boss_followup->>'wechat','not_sent') IN ('disabled','not_sent')
         AND EXISTS (SELECT 1 FROM local_tool_invocations i
             WHERE i.id=(boss_followup->>'greeting_invocation')::uuid AND i.tenant_id=%s
-            AND i.user_id=%s AND i.device_id=%s AND i.tool_name IN ('boss_greet','boss_greet_detail','boss_greet_selected')
-            AND (%s='window' OR i.arguments_json->>'candidate_ref' LIKE %s))
+            AND i.user_id=%s AND i.device_id=%s AND i.tool_name IN ('boss_greet','boss_greet_detail','boss_greet_selected'))
         ORDER BY (boss_followup->>'checked_at')::timestamp NULLS FIRST,id LIMIT 5 FOR UPDATE""",
-        (schedule['window_hours'], tenant, user, job, schedule['window_hours'], schedule['interval_minutes'],
-         tenant, user, device, schedule['scope'], f"boss-ranked-v1:{schedule['batch_id']}:%"))
+        (tenant, user, job, schedule['enabled_at'], schedule['interval_minutes'], tenant, user, device))
     return [dict({k:v for k, v in row['boss_target'].items() if k != 'card'},
             resume_id = row['id'], expires_at=row['expires_at'], replied=bool(row['boss_followup'].get('replied_at')))
             for row in cursor.fetchall() if boss_followup.valid_target(row['boss_target'])]
@@ -166,7 +165,7 @@ def run_tick():
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""SELECT tenant_id,user_id,job_id FROM bs_recruiting_operator_boss_polls
-            WHERE enabled AND (scope='window' OR batch_id IS NOT NULL)""")
+            WHERE enabled AND scope='window' AND window_hours=24""")
         scopes = [(r['tenant_id'], r['user_id'], r['job_id']) for r in cursor.fetchall()]
     for scope in scopes:
         try:

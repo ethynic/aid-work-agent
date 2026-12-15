@@ -1,4 +1,4 @@
-"""A signed, serial device follows only the five confirmed winners of this user's batch."""
+"""A signed, serial device follows new greetings for 24 hours, five at a time."""
 import uuid
 
 import pytest
@@ -22,13 +22,16 @@ def test_settings_require_signed_device_and_owner(users, monkeypatch):
     assert response.status_code == 200
     config = response.json()['data']
     assert not config['enabled'] and not config['available']
-    assert config['window_hours'] == 24 and config['interval_minutes'] == 15
+    assert config['interval_minutes'] == 15
     assert client.put(job_url, headers=auth, json={'enabled':True}).status_code == 400
-    assert client.put(job_url, headers=auth, json={'enabled':True, 'channel':'both'}).status_code == 422
+    assert client.put(job_url, headers=auth, json={'enabled':True, 'channel':'both'}).status_code == 400
+    for options in ({'scope':'ranked20'}, {'scope':'window', 'window_hours':12}, {'interval_minutes':1440}):
+        assert client.put(job_url, headers=auth, json={'enabled':True, **options}).status_code == 422
+    assert client.put(job_url, headers=auth, json={'enabled':False, 'scope':'ranked20'}).status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_ranked_poll_window_and_partial_exchange(users, tmp_path, monkeypatch):
+async def test_all_new_greetings_until_expiry_or_exchange(users, tmp_path, monkeypatch):
     from tests.unit.local_tools.test_boss_card_age_filter import signed_boss_registry
     from src.config.settings import settings
     from src.db.database import get_db_connection
@@ -61,12 +64,9 @@ async def test_ranked_poll_window_and_partial_exchange(users, tmp_path, monkeypa
             'declared_tools':{poll.PROVIDER:[poll.TOOL]}, 'plugin_manifest_digests':digests}
     repo.touch_device_seen(device, tenant_id=tenant, capabilities=caps,
         plugin_manifests = {poll.PROVIDER:bundle}, plugin_trust_roots=path)
-    assert poll.save(*scope, poll.PollSettings(enabled=True))['channel'] == 'wechat'
     with pytest.raises(repo.DeviceOperationUnresolved):
         repo.create_invocation(*identity, device, poll.TOOL, {}, session)
     assert not poll.get(tenant, users[1]['user_id'], job['id'])['enabled']
-    with pytest.raises(ValueError):
-        poll.PollSettings(enabled=True, channel='both')
 
     def claim():
         return repo.claim_next(device, tenant, 'test', 60, plugin_manifest_digests=digests)
@@ -80,12 +80,27 @@ async def test_ranked_poll_window_and_partial_exchange(users, tmp_path, monkeypa
         receipt(iid, data, effect)
         return repo.get_invocation(iid, tenant)
 
-    def age(field, minutes):
+    def advance(minutes):
+        # Move every timestamp together so a greeting keeps its order relative to enabling.
         with get_db_connection() as conn:
-            conn.cursor().execute("""UPDATE bs_recruiting_operator_resumes
-                SET boss_followup=boss_followup||jsonb_build_object(%s::text,LOCALTIMESTAMP-%s*interval '1 minute')
-                WHERE tenant_id=%s AND job_id=%s AND boss_followup IS NOT NULL""", (field, minutes, tenant, job['id']))
+            cursor = conn.cursor()
+            cursor.execute("""UPDATE bs_recruiting_operator_boss_polls
+                SET enabled_at=enabled_at-%s*interval '1 minute'
+                WHERE tenant_id=%s AND user_id=%s AND job_id=%s""", (minutes, *scope))
+            cursor.execute("""UPDATE bs_recruiting_operator_resumes
+                SET boss_followup=boss_followup||jsonb_strip_nulls(jsonb_build_object(
+                    'greeted_at',(boss_followup->>'greeted_at')::timestamp-%s*interval '1 minute',
+                    'checked_at',(boss_followup->>'checked_at')::timestamp-%s*interval '1 minute'))
+                WHERE tenant_id=%s AND user_id=%s AND job_id=%s AND boss_followup IS NOT NULL""",
+                (minutes, minutes, *scope))
             conn.commit()
+
+    def greet(index, candidate_ref=None):
+        name = '候选'+str(index)
+        tool = 'boss_greet_selected' if candidate_ref else 'boss_greet'
+        args = dict(name=name, candidate_ref=candidate_ref) if candidate_ref else dict(names=[name])
+        return run(tool, args, dict(greeted=1, greeted_names=[name],
+            confirmed_items=[dict(name=name, greeted=True, boss_target=targets[name])]), 'applied')
 
     config = dict(job_id=job['id'], contact_limit=5, screen_limit=20)
     trusted = dict(_trusted_tenant_id=tenant, _trusted_user_id=owner, _session_id=session)
@@ -109,6 +124,8 @@ async def test_ranked_poll_window_and_partial_exchange(users, tmp_path, monkeypa
             prepared, error = await prepare_next({**trusted, **step['arguments']})
             assert not error
             args = {k:v for k, v in prepared.items() if not k.startswith('_')}
+    greet(14)  # Before enabling, even though the ranking is already in progress.
+    assert poll.save(*scope, poll.PollSettings(enabled=True))['channel'] == 'wechat'
     for i in reversed(range(15, 20)):
         name = '候选'+str(i)
         assert step['arguments']['name'] == name
@@ -116,65 +133,97 @@ async def test_ranked_poll_window_and_partial_exchange(users, tmp_path, monkeypa
             confirmed_items = [dict(name=name, greeted=True, boss_target=targets[name])]), 'applied')
         step = ranked_greeting.after_greeting(row)
     assert step['contacted'] == 5 and step['tool'] is None
-    run('boss_greet', dict(names=['候选0']), dict(greeted=1, greeted_names=['候选0'],
-        confirmed_items = [dict(name='候选0', greeted=True, boss_target=targets['候选0'])]), 'applied')
-    age('greeted_at', 16)
+    # A second, shorter ranking and the direct and manually selected paths all count.
+    args = dict(ranked=dict(job_id=job['id'], contact_limit=1, screen_limit=1), limit=1)
+    row = run('boss_resume_batch', args, dict(job_name=job['job_name'], ranked_scope='b'*64,
+        stop_reason='limit_reached', resumes=[dict(candidate_name='候选13', card_key=targets['候选13']['card'])]))
+    result = await ranked_greeting.finish_batch({**trusted, **args}, BossResumeBatchTool()._map_terminal(row),
+        dict(success=True, message='已读', data=dict(resumes=[dict(candidate_name='候选13', match_score=88,
+            match_status='matched', resume_id=ids[13], job_id=job['id'])])))
+    greet(13, result['data']['ranking']['arguments']['candidate_ref'])
+    run('boss_greet_detail', dict(name='候选0', greet_in_detail=True), dict(name='候选0', greeted=True,
+        confirmed_items=[dict(name='候选0', greeted=True, boss_target=targets['候选0'])]), 'applied')
+    greet(1, 'boss-card-v1:1797331200000:' + targets['候选1']['card'])
+    poll.run_tick()
+    assert not claim()
+    advance(16)
+    # Saving while enabled must retain the original start time.
+    poll.save(*scope, poll.PollSettings(enabled=True, interval_minutes=10))
     busy = repo.create_invocation(*identity, device, 'boss_read_chat', {}, session)
     poll.run_tick()
     assert repo.request_cancel(busy, tenant)
     assert not claim()
-    poll.run_tick()
-    poll.run_tick()
-    first = claim()
-    assert first['tool_name'] == poll.TOOL
-    batch = first['arguments_json']
-    assert batch['channel'] == 'wechat' and {item['resume_id'] for item in batch['items']} == set(ids[-5:])
-    receipt(str(first['id']), dict(items=[dict(resume_id=i, replied=False, wechat='not_sent') for i in ids[-5:]]))
+    other_greetings = [ids[0], ids[1], ids[13]]
+    for page in (other_greetings + ids[-5:-3], ids[-3:]):
+        poll.run_tick()
+        poll.run_tick()
+        first = claim()
+        assert first['tool_name'] == poll.TOOL
+        batch = first['arguments_json']
+        assert batch['channel'] == 'wechat' and [item['resume_id'] for item in batch['items']] == page
+        receipt(str(first['id']), dict(items=[dict(resume_id=i, replied=True, wechat='not_sent', existing='phone')
+            if i in other_greetings else dict(resume_id=i, replied=False, wechat='not_sent') for i in page]))
     poll.run_tick()
     assert not claim()
-    age('checked_at', 16)
+    advance(11)
     poll.run_tick()
     second = claim()
     assert second['arguments_json']['channel'] == 'wechat'
+    assert [item['resume_id'] for item in second['arguments_json']['items']] == ids[-5:]
     receipt(str(second['id']), dict(items=[dict(resume_id=i, replied=True, wechat=status) for i, status in
         zip(ids[-5:], ('requested', 'disabled', 'not_sent', 'unknown', 'requested'))]), 'partial')
     status = resumes.get_resume(tenant, ids[-1])['boss_followup']
     assert status['replied_at'] and status['wechat'] == 'requested' and 'phone' not in status
-    age('checked_at', 16)
+    advance(11)
     poll.run_tick()
     third = claim()
     assert {i['resume_id'] for i in third['arguments_json']['items']} == set(ids[-4:-2])
     assert all(i['replied'] for i in third['arguments_json']['items'])
     receipt(str(third['id']), dict(items=[dict(resume_id=i, replied=True, wechat='disabled') for i in ids[-4:-2]]))
-    age('greeted_at', 1441)
-    age('checked_at', 16)
+    advance(1440 - 16 - 11 - 11 - 1)
     poll.run_tick()
-    assert not claim()
-    poll.save(*scope, poll.PollSettings(enabled=False))
-    # Formal mode includes this job's earlier greetings, but respects cancellation
-    # and must not keep selecting the same first page of five.
-    for i in range(1, 7):
-        name = '候选'+str(i)
-        run('boss_greet', dict(names=[name]), dict(greeted=1, greeted_names=[name],
-            confirmed_items = [dict(name=name, greeted=True, boss_target=targets[name])]), 'applied')
     with get_db_connection() as conn:
-        conn.cursor().execute("""UPDATE bs_recruiting_operator_resumes
-            SET boss_followup=boss_followup||jsonb_build_object('greeted_at',LOCALTIMESTAMP-interval '16 minute')
-            WHERE tenant_id=%s AND job_id=%s AND id=ANY(%s)""", (tenant, job['id'], ids[1:7]))
-        conn.commit()
-    window = poll.PollSettings(enabled=True, scope='window', channel='phone')
-    poll.save(*scope, window)
+        cursor = conn.cursor()
+        cursor.execute("""SELECT 1 FROM local_tool_invocations WHERE tenant_id=%s AND user_id=%s
+            AND business_kind=%s AND state='queued'""", (*identity, poll.KIND))
+        assert cursor.fetchone()  # Still eligible at 23h59.
+    advance(1)
+    assert not claim()  # Expired between dispatch and claim.
+    poll.run_tick()
+    assert not claim()
+    greet(2)
+    advance(16)
     poll.run_tick()
     poll.save(*scope, poll.PollSettings(enabled=False))
     assert not claim()
-    poll.save(*scope, window)
-    for page in (ids[1:6], ids[6:7]):
+    greet(3)
+    poll.save(*scope, poll.PollSettings(enabled=True, channel='phone'))
+    for i in range(4, 10):
+        greet(i)
+    advance(16)
+    # No catch-up for greetings from before shutdown or while switched off.
+    for page in (ids[4:9], ids[9:10]):
         poll.run_tick()
         row = claim()
         assert row['arguments_json']['channel'] == 'phone'
         assert [i['resume_id'] for i in row['arguments_json']['items']] == page
         receipt(str(row['id']), dict(items=[dict(resume_id=i, replied=True, phone='not_sent', existing='wechat') for i in page]))
-    age('checked_at', 16)
+    advance(16)
+    poll.run_tick()
+    assert not claim()
+    # A stored grant for fewer people or fewer hours cannot silently become broader.
+    greet(10)
+    advance(16)
+    for legacy_scope, hours in (('ranked20', 24), ('window', 12)):
+        with get_db_connection() as conn:
+            conn.cursor().execute("""UPDATE bs_recruiting_operator_boss_polls
+                SET scope=%s,window_hours=%s WHERE tenant_id=%s AND user_id=%s AND job_id=%s""",
+                (legacy_scope, hours, *scope))
+            conn.commit()
+        assert not poll.get(*scope)['enabled']
+        poll.run_tick()
+        assert not claim()
+    poll.save(*scope, poll.PollSettings(enabled=True))
     poll.run_tick()
     assert not claim()
     jobs.delete_job(tenant, job['id'])

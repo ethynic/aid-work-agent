@@ -10,25 +10,14 @@
         : t('recruiting.job.poll.unavailable') }}</p>
       <div v-if="poll.enabled" class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <label class="space-y-1 min-w-0">
-          <span>{{ t('recruiting.job.poll.scope') }}</span>
-          <BaseSelect v-model="poll.scope" :disabled="saving" @update:model-value="setScope">
-            <option value="ranked20">{{ t(poll.bound ? 'recruiting.job.poll.locked' : 'recruiting.job.poll.ranked20') }}</option>
-            <option value="window">{{ t('recruiting.job.poll.window') }}</option>
-          </BaseSelect>
-        </label>
-        <label class="space-y-1 min-w-0">
           <span>{{ t('recruiting.job.poll.channel') }}</span>
-          <BaseSelect v-model="poll.channel" :disabled="saving || poll.scope === 'ranked20'">
+          <BaseSelect v-model="poll.channel" :disabled="saving">
             <option v-for="key in ['wechat', 'phone', 'both']" :key="key" :value="key">{{ t('recruiting.job.poll.' + key) }}</option>
           </BaseSelect>
         </label>
         <label class="space-y-1">
-          <span>{{ t('recruiting.job.poll.hours') }}</span>
-          <BaseInput v-model="hours" type="number" min="1" max="24" required :disabled="saving" />
-        </label>
-        <label class="space-y-1">
           <span>{{ t('recruiting.job.poll.minutes') }}</span>
-          <BaseInput v-model="minutes" name="interval" type="number" min="1" :max="Number(hours)*60-1" required :disabled="saving" />
+          <BaseInput v-model="minutes" name="interval" type="number" min="1" max="1439" required :disabled="saving" />
         </label>
       </div>
       <BaseButton type="submit" size="sm" :disabled="saving || (poll.enabled && (!poll.available || !valid))">
@@ -54,21 +43,14 @@ const props = defineProps<{ jobId: string }>()
 const { t } = useI18n()
 const toast = useToast()
 const poll = ref<BossPoll>()
-const hours = ref('')
 const minutes = ref('')
 const saving = ref(false)
 const failed = ref(false)
-const valid = computed(() => Number.isInteger(Number(hours.value)) && Number(hours.value) >= 1 && Number(hours.value) <= 24
-  && Number.isInteger(Number(minutes.value)) && Number(minutes.value) >= 1 && Number(minutes.value) < Number(hours.value)*60)
+const valid = computed(() => Number.isInteger(Number(minutes.value)) && Number(minutes.value) >= 1 && Number(minutes.value) < 1440)
 
 function apply(data: BossPoll) {
   poll.value = data
-  hours.value = String(data.window_hours)
   minutes.value = String(data.interval_minutes)
-}
-
-function setScope(value: string) {
-  if (poll.value && value === 'ranked20') poll.value.channel = 'wechat'
 }
 
 onMounted(async () => {
@@ -85,9 +67,8 @@ async function save() {
   if (!poll.value || saving.value || (poll.value.enabled && (!valid.value || !poll.value.available))) return
   saving.value = true
   try {
-    const { enabled, scope, channel, window_hours, interval_minutes } = poll.value
-    const res = await saveBossPoll(props.jobId, { enabled, scope, channel,
-      window_hours: enabled ? Number(hours.value) : window_hours,
+    const { enabled, channel, interval_minutes } = poll.value
+    const res = await saveBossPoll(props.jobId, { enabled, channel,
       interval_minutes: enabled ? Number(minutes.value) : interval_minutes })
     if (res.success && res.data) {
       apply(res.data)
