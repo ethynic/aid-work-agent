@@ -166,6 +166,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-1042 | BOSS 主动招呼批量轮询 | ✅ 已完成开发，按主动招呼时间和角标批量跟进，后台配置时限、频率与渠道。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
 | 20261215-1013 | BOSS 招呼后回复与联系方式交换 | ✅ 已完成开发，按简历记录招呼与回复，分别跟踪电话和微信交换请求。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-followup.md) |
 | 20261215-0934 | BOSS 年龄与活跃度普通筛选 | ✅ 已完成开发，年龄上下限移至普通筛选，按姓名旁活跃度多选匹配，支持在线。 | [设计](design/recruiting/resume-job-matching-design.md#22-boss-卡片普通筛选) | [计划](plans/desktop-automation/plan-boss-card-activity-filter.md) |
 | 20261214-1450 | BOSS 岗位按评分打招呼 | ✅ 已完成开发，按段筛选后在推荐列表按合格分数降序打招呼，默认每段筛 20 份选 5 人。 | [设计](design/recruiting/resume-job-matching-design.md#52-boss-岗位打招呼方式与按分数排序) / [调研](research/boss-ranked-greeting-20261214.md) | [计划](plans/desktop-automation/plan-boss-ranked-greeting.md) |
