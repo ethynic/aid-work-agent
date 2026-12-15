@@ -720,6 +720,12 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册 boss_conversation 投影 job 失败: {e}")
 
+        from src.local_tools.boss_poll import run_tick as run_boss_poll_tick
+        self._scheduler.add_job(
+            run_boss_poll_tick, IntervalTrigger(minutes=1), id="job_system_boss_followup",
+            name="BOSS Greeting Follow-up", max_instances=1, coalesce=True,
+        )
+
         from src.local_tools.weixin_tracking_schedule import run_tick as run_weixin_tracking_tick
 
         self._scheduler.add_job(

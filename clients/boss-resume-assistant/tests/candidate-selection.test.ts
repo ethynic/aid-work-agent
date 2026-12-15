@@ -125,3 +125,48 @@ test('公开发送后的画布或断连不能被标记为无副作用可重试',
     assert.equal(clicks,1);assert.equal(fake.counts().closed,1)
   }
 })
+
+test('排序引用不受人工 30 分钟限制，远处高分先于近处同名者；换人或补充推荐零点击', async () => {
+  const cards = people.map((c,i) => ({...c, geekId: 'private-id-' + i}))
+  const snap = loadedSnapshot(cards)
+  const refs = loadedCandidates(snap).map(c =>
+    'boss-ranked-v1:11111111-1111-4111-8111-111111111111:' + c.rankedScope + ':' + c.cardKey)
+  assert.ok(!refs.join('').includes('private-id'))
+  assert.ok(resolveCandidateReference(snap, '张测试', refs[1]!, Date.now()+3600000))
+  assert.equal(resolveCandidateReference(loadedSnapshot(cards,0,0,true), '张测试', refs[1]!), null)
+  const filtered = loadedCandidates(loadedSnapshot(cards,0,undefined,false,'本科'))[0]!
+  const changedFilter = loadedCandidates(loadedSnapshot(cards,0,undefined,false,'大专'))[0]!
+  assert.notEqual(filtered.rankedScope, changedFilter.rankedScope)
+  const changedAccount = structuredClone(snap)
+  changedAccount.strings[changedAccount.strings.indexOf('https://example.com/test-account.png')] = 'other-account'
+  assert.equal(resolveCandidateReference(changedAccount,'张测试',refs[1]!),null)
+  let scroll = 0
+  const clicks: number[] = []
+  for (const i of [1,0]) {
+    await new GreetExecutor({ snapshot: async () => loadedSnapshot(cards,scroll), sleep: async () => {},
+      scroll: async delta => { scroll += delta }, click: async point => {
+        const index = cards.findIndex(c => Math.abs(c.y + 80 - scroll - point.y) < 10)
+        clicks.push(index)
+        cards[index]!.sent = true
+      } }).greetVisible({ names:['张测试'], selection:{name:'张测试',candidate_ref:refs[i]!} })
+  }
+  assert.deepEqual(clicks,[1,0])
+  const changed = cards.map(c => ({ ...c, sent: false, geekId: 'replaced' }))
+  const fake = fakeSession(changed)
+  const missing = await createBossGreetSelectedOperation(async()=>fake.session)
+    .execute({name:'张测试',candidate_ref:refs[0]!},context())
+  assert.equal(missing.effect, 'none')
+  assert.deepEqual(missing.data.missing_names, ['张测试'])
+  assert.equal(fake.counts().inputs, 0)
+  // The same target may become contacted between the probe and the final pre-click check.
+  let first = true
+  fake.session.snapshot = async () => {
+    if (first) { first = false; return snap }
+    return loadedSnapshot(cards)
+  }
+  const contacted = await createBossGreetSelectedOperation(async()=>fake.session)
+    .execute({name:'张测试',candidate_ref:refs[0]!},context())
+  assert.equal(contacted.effect, 'none')
+  assert.equal(contacted.data.already_greeted, true)
+  assert.equal(fake.counts().inputs, 0)
+})

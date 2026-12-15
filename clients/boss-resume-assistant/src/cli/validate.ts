@@ -29,6 +29,7 @@ const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   interview: ['remark'],
   'send-to': ['message', 'dry-run'],
   'send-current': ['message', 'dry-run'],
+  'followup-batch': ['file','exchange'],
   'read-chat': [], // 无专属 flag（只带 0-1 个可选姓名位置参数）
   'open-chat': [], // 无专属 flag（必带 1 个姓名位置参数；缺失/空白在 command 层 fail-loud）
   'list-jobs': [],
@@ -62,6 +63,7 @@ const COMMAND_POSITIONALS: Readonly<Record<string, number>> = {
   goto: 1, // goto recommend|chat
   'send-to': 1, // send-to <姓名>
   'select-job': 1, // select-job <职位名>
+  'followup-batch': 0,
   'read-chat': 1, // read-chat [姓名]（可选，缺省读当前会话）
   'open-chat': 1, // open-chat <姓名>（必填）
   'open-detail': 1, // open-detail <姓名>（必填；缺失在 command 层 fail-loud，与 open-chat 同款）
@@ -168,6 +170,12 @@ export function validateCommandArgs(command: string | undefined, args: ParsedArg
     const parsed = parseGreetNames(raw)
     if (!parsed.ok) return parsed
     if (parsed.names.some((name) => name.length > 30)) return { ok: false, message: '每个姓名最多 30 字' }
+  }
+  if (command === 'followup-batch') {
+    const file = args.flags.get('file')
+    if (typeof file !== 'string' || !file.trim() || !['phone','wechat','both'].includes(String(args.flags.get('exchange')))) {
+      return { ok:false, message:'followup-batch 须提供 --file 和明确授权的 --exchange wechat|phone|both' }
+    }
   }
   if (command === 'greet-selected') {
     const name = args.positional[1]

@@ -198,6 +198,8 @@ export function createBossResumeDetailOperation(
               )
             }
             // job_name：推荐牛人页职位框的当前职位（JobSwitcher.locateJobBox 复用；非推荐页为 null，契约可选）
+            const candidates = loadedCandidates(probe).filter(c => c.name === nameParam && !c.excluded)
+            const target = candidates.length === 1 ? candidates[0]?.greetingTarget : undefined
             const jobBox = new JobSwitcher({ snapshot: session.snapshot, click: session.click }).locateJobBox(probe)
             const viewport = viewportOf(probe)
             const reader = new ResumeReader({
@@ -239,7 +241,7 @@ export function createBossResumeDetailOperation(
                 seamWarn,
               // 云端入库契约 payload（handoff §2）：candidate_name 必填，name_source='param'（姓名=显式入参），
               // 其余可选；额外元信息云端按需忽略
-              data: buildResumePayload(candidateName, jobBox.name, result, 'param'),
+              data: { ...buildResumePayload(candidateName, jobBox.name, result, 'param'), ...(target ? { boss_target: target } : {}) },
               effect: 'none' as const,
             }
           }, ctx.previousPageExecution)

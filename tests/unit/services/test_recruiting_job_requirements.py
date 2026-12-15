@@ -64,6 +64,7 @@ def test_legacy_and_one_sided_ranges_are_supported(requirements):
     {"vip_filters": {"age": {"min": 15}}}, {"vip_filters": {"age": {"max": 46}}},
     {"vip_filters": {"age": {"min": 25.5}}}, {"vip_filters": {"age": {"min": False}}},
     {"vip_filters": {"age": {"max": None}}}, {"vip_filters": {"age": {"min": 40, "max": 20}}},
+    {"vip_filters": {"activity": ["在线", "不限"]}}, {"vip_filters": {"activity": ["昨天"]}},
     {"vip_filters": {"first_degree_only": True}},
     {"vip_filters": {"schools": ["不限"], "first_degree_only": True}},
     {"vip_filters": {"first_degree_only": "true"}},
@@ -152,3 +153,10 @@ async def test_api_create_and_detail_preserve_full_template(monkeypatch, no_data
     assert created["data"]["job_requirements"] == loaded["data"]["job_requirements"] == full_requirements()
     assert cursor.execute.call_args_list[1].args[1][-1].adapted == full_requirements()
     assert cursor.execute.call_args_list[2].args[1] == (JOB_ID, "tenant-a")
+
+
+def test_activity_accepts_multiple_card_labels_and_clears_unlimited():
+    assert service._validate_job_requirements({
+        "vip_filters": {"activity": ["在线", "本周活跃", "在线"]},
+    }) == {"vip_filters": {"activity": ["在线", "本周活跃"]}}
+    assert service._validate_job_requirements({"vip_filters": {"activity": []}}) == {}

@@ -30,7 +30,7 @@ def write_resume(cursor, row, intent):
             candidate_name=intent['candidate_name'], job_name=intent.get('job_name'),
             job_id=intent.get('job_id'), candidate_info=intent.get('candidate_info'),
             images=intent['images'], resume_summary=intent.get('resume_summary'),
-            source='boss', fetched_at=intent.get('fetched_at'), remark=intent.get('remark'))
+            source='boss', boss_target=intent.get('boss_target'), fetched_at=intent.get('fetched_at'), remark=intent.get('remark'))
         # The original DAL owns the full record; the phase only needs its stable
         # reference and the existing small tool display fields.
         return {'applied': True, 'resume_id': record['id'],

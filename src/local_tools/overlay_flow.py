@@ -43,7 +43,8 @@ async def poll_operation(proxy, operation, arguments, *, tenant_id, user_id, ses
     original = await operation.owner.saved_phase(branch=operation.branch,ordinal=operation.ordinal)
     if original is not None:
         request, invocation = original['request'],original['invocation']
-        if (request['arguments']!=arguments or request['tool_name']!=proxy.name
+        from .boss_followup import original_intent
+        if (original_intent(proxy.name, request['arguments']) != arguments or request['tool_name']!=proxy.name
                 or expected_device_id is not None and request['device_id']!=expected_device_id):
             raise LocalContinuationRequired('LOCAL_PHASE_INTENT_CHANGED',str(invocation['id']))
         proxy._push_progress(progress_queue,{'type':'started','invocation_id':str(invocation['id']),
@@ -94,6 +95,8 @@ async def run_base(proxy, operation, kwargs):
     original = await poll_operation(proxy,operation,arguments,tenant_id=tenant_id,user_id=user_id,
         session_id=session_id,progress_queue=progress,
         expected_device_id=kwargs.get('_resume_expected_device_id'))
+    if arguments.get('followup_resume_id'):
+        return original
     from .boss_visual_recovery import cli_owns_recovery, is_visual_failure, recover_operation, recovery_arguments
     from .execution_receipts import has_receipt_effect_conflict
     if has_receipt_effect_conflict(original):

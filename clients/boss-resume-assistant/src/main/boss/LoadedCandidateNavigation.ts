@@ -51,6 +51,28 @@ export function matchesAgeFilter(age: number | null, filter?: AgeRangeFilter): b
   return true
 }
 
+export const CARD_ACTIVITIES = ['在线', '刚刚活跃', '今日活跃', '3日内活跃', '本周活跃', '本月活跃'] as const
+
+export interface CardFilters {
+  age?: AgeRangeFilter
+  activity?: string[]
+}
+
+export function validateCardFilters(filters: CardFilters): string | null {
+  const { age, activity } = filters
+  if (activity !== undefined && (!Array.isArray(activity) || !activity.length
+    || activity.some(value => !CARD_ACTIVITIES.some(label => label === value)))) {
+    return 'activity 必须是非空的卡片活跃度标签数组'
+  }
+  return age !== undefined ? validateAgeRangeFilter(age) : null
+}
+
+export function skippedByCardFilter(card: LoadedCandidate | undefined, filters: CardFilters): 'age' | 'activity' | null {
+  if (filters.age && !matchesAgeFilter(parseCandidateAge(card?.cardInfo), filters.age)) return 'age'
+  if (filters.activity && (!card?.activity || !filters.activity.includes(card.activity))) return 'activity'
+  return null
+}
+
 export interface CandidateCardInfo {
   base_info: string | null
   salary: string | null
@@ -61,13 +83,33 @@ export interface CandidateCardInfo {
   advantage: string | null
 }
 
+export interface GreetingTarget {
+  name: string
+  job: string
+  account: string
+  avatar: string
+  card: string
+}
+
+export function avatarDigest(src: string): string | null {
+  try {
+    const path = new URL(src, 'https://www.zhipin.com').pathname
+    return path.length > 1 ? digest(path) : null
+  } catch { return null }
+}
+
 export interface LoadedCandidate {
+  greetingTarget?: GreetingTarget
   name: string
   advantage: string | null
   cardInfo: CandidateCardInfo
+  /** 瞬时状态，不能放入 cardInfo 或候选人引用。 */
+  activity?: string | null
   /** Opaque identity fingerprint; no position, active status or action label participates. */
   identityDigest: string | null
   scopeDigest?: string | null
+  rankedScope?: string | null
+  cardKey?: string | null
   excluded: boolean
   documentIndex: number
   buttonText: string | null
@@ -91,7 +133,15 @@ export function candidateReference(c: LoadedCandidate, issuedAt = Date.now()): s
   return digest ? `boss-card-v1:${issuedAt}:${digest}` : null
 }
 
+export const rankedReference = /^boss-ranked-v1:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:([a-f0-9]{64}):([a-f0-9]{64})$/
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
 export function resolveCandidateReference(s: DomSnapshot, name: string, ref: string, now = Date.now()): LoadedCandidate | null {
+  const ranked = rankedReference.exec(ref)
+  if (ranked) {
+    const cards = loadedCandidates(s).filter(c => c.rankedScope === ranked[1] && c.cardKey === ranked[2])
+    return cards.length === 1 && !cards[0]!.excluded && cards[0]!.name === name ? cards[0]! : null
+  }
   const match = ref.length === 91 ? /^boss-card-v1:(\d{13}):([a-f0-9]{64})$/.exec(ref) : null
   if (!match || Number(match[1]) > now || now - Number(match[1]) > CANDIDATE_REF_TTL_MS) return null
   const cards = loadedCandidates(s).filter(c => c.name === name && !c.excluded && candidateReference(c,Number(match[1])) === ref)
@@ -176,6 +226,13 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
     }).map(n => (s.strings[nodeValues.get(n) ?? -1] ?? '').trim())
       .filter(text => /^.+? _ \S+ .+$/.test(text))
     const scope = account && jobs.length === 1 ? JSON.stringify([account,jobs[0]]) : null
+    // Bind only to the actual account, job and visible filter selections, never scroll position.
+    const filters = heads.flatMap(descendants).filter(n => has(s,di,n,'recommend-filter'))
+    const selectedFilters = filters.flatMap(descendants)
+      .filter(n => has(s,di,n,'option') && has(s,di,n,'active') || has(s,di,n,'check-box') && has(s,di,n,'checked'))
+      .map(n => [classOf(s,di,n), textOf(n)])
+    const rankedScope = scope ? digest([scope, filters.map(textOf), selectedFilters]) : null
+    const attributes = new Map(indexedValues(d.nodes.attributes,'attributes'))
     const actions = new Map<number, Array<{ text: string; node: number }>>()
     const advantageSections = new Map<number, string[]>()
     const valueMap = new Map(values)
@@ -284,7 +341,28 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
       const hasDescription = Object.values(cardInfo).some(v => Array.isArray(v) ? v.length > 0 : !!v)
       const identityDigest = scope && hasDescription ? createHash('sha256')
         .update(JSON.stringify({ scope,name,cardInfo,avatarSources })).digest('hex') : null
-      out.push({ name, advantage, cardInfo, identityDigest, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
+      const ids = nodes.filter(n => has(s,di,n,'card-inner')).flatMap(n => {
+        const attrs = attributes.get(n) ?? []
+        for (let i = 0; i < attrs.length; i += 2) {
+          if (s.strings[attrs[i]!] === 'data-geekid') return s.strings[attrs[i+1]!] || []
+        }
+        return []
+      })
+      const cardKey = rankedScope && ids.length === 1 ? digest([rankedScope,ids[0]]) : null
+      // 只看本行实际排版的状态标记。在线是无文本图片，空标签和歧义均视为无法确认。
+      const labels = descendants(wrap).filter(n => rect(d.layout.bounds[layout.get(n) ?? -1]))
+        .flatMap(n => {
+          if (has(s,di,n,'online-marker') && s.strings[tags.get(n) ?? -1] === 'IMG') return ['在线']
+          if (has(s,di,n,'active-text')) return [textOf(n)]
+          return []
+        }).filter(Boolean)
+      const activity = labels.length === 1 ? labels[0]! : null
+      const avatar = avatarSources.length === 1 ? avatarDigest(avatarSources[0]!) : null
+      const job = jobs.length === 1 ? jobs[0]!.split(' _ ')[0]?.trim() : null
+      const cardDigest = account && ids.length === 1 ? digest([account,ids[0]]) : identityDigest
+      const greetingTarget = account && avatar && job && cardDigest
+        ? { name, account, avatar, job, card: cardDigest } : undefined
+      out.push({ name, advantage, cardInfo, activity, greetingTarget, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
         excluded: excludedRecommendationNode(s, di, node), documentIndex: di,
         buttonText: selected?.text ?? null, point: screen ? { x: screen[0]! + screen[2]! / 2, y: screen[1]! + screen[3]! / 2 } : null,
         buttonBounds: screen, namePoint, top, bottom, left, right })

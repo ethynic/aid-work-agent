@@ -42,7 +42,10 @@ import { PagePostconditionError } from '../operations/pageOperation.js'
 import { excludedRecommendationName, inspectRecommendationResults, type RecommendationStopReason } from './RecommendationResultBoundary.js'
 import { WinClickError } from '../input/WinMouseClicker.js'
 import { BusinessOperationState } from './BusinessOperationState.js'
-import { loadedCandidates, candidateButtonVisible, candidateScrollEvent, frameViewport, candidateReference, resolveCandidateReference, rootHtmlScale } from './LoadedCandidateNavigation.js'
+import { loadedCandidates, candidateButtonVisible, candidateScrollEvent, frameViewport, candidateReference, resolveCandidateReference, rootHtmlScale, skippedByCardFilter, type CardFilters } from './LoadedCandidateNavigation.js'
+
+type OpenDetailOptions = CardFilters & { name: string; onSearchProgress?: (screens: number) => void }
+type OpenDetailOutcome = { name: string; opened?: false; stopReason?: RecommendationStopReason; skippedBy?: 'age' | 'activity' }
 
 export class DetailGreetError extends Error {
   constructor(message: string) {
@@ -68,7 +71,7 @@ export interface DetailOpenExecution {
   verification: DetailOpenVerification
 }
 
-export interface DetailGreetCheckpoint { attempted?: boolean; confirmed?: boolean; candidateRef?: string }
+export interface DetailGreetCheckpoint { target?: import('./LoadedCandidateNavigation.js').GreetingTarget; attempted?: boolean; confirmed?: boolean; candidateRef?: string }
 
 export interface DetailGreetDeps {
   checkpoint?: DetailGreetCheckpoint
@@ -411,7 +414,7 @@ export class DetailGreetExecutor {
         detailState = DetailGreetExecutor.locateGreetState(snap, DetailGreetExecutor.locateActionBar(snap))
       }
       if (!checkpoint.confirmed && (card?.buttonText === CONTINUE_TEXT || detailState?.alreadyGreeted)) {
-        this.state.confirmed({ name, greeted: true }, '恢复后原候选人已明确翻转为继续沟通')
+        this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '恢复后原候选人已明确翻转为继续沟通')
         checkpoint.confirmed = true
       }
       if (checkpoint.confirmed) {
@@ -454,7 +457,7 @@ export class DetailGreetExecutor {
       // 幂等：按钮已是「继续沟通」，不点击，直接关闭详情
       await this.step('detail:close', () => this.closeDetailAfterGreet())
       if (checkpoint.attempted) {
-        if (!checkpoint.confirmed) this.state.confirmed({ name, greeted: true }, '恢复后原详情操作列明确翻转为继续沟通')
+        if (!checkpoint.confirmed) this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '恢复后原详情操作列明确翻转为继续沟通')
         checkpoint.confirmed = true
         return { greeted: true }
       }
@@ -466,6 +469,7 @@ export class DetailGreetExecutor {
     }
     const cards = loadedCandidates(snap).filter(c => c.name === name && !c.excluded)
     if (cards.length === 1) checkpoint.candidateRef ??= candidateReference(cards[0]!) ?? undefined
+    if (cards.length === 1) checkpoint.target = cards[0]?.greetingTarget
     checkpoint.attempted = true
     await this.state.input(() => this.deps.click(state.point!, viewportOf(snap)), true)
     // 点击后校验：轮询按钮翻转为「继续沟通」（与列表按钮同状态机）
@@ -500,7 +504,7 @@ export class DetailGreetExecutor {
           '打招呼可能未生效（unknown，不要重试），请人工查看页面',
       )
     }
-    this.state.confirmed({ name, greeted: true }, '当前详情操作列明确翻转为继续沟通')
+    this.state.confirmed({ name, greeted: true, ...(checkpoint.target ? { boss_target: checkpoint.target } : {}) }, '当前详情操作列明确翻转为继续沟通')
     checkpoint.confirmed = true
     await this.step('detail:close', () => this.closeDetailAfterGreet())
     return { greeted: true }
@@ -572,7 +576,7 @@ export class DetailGreetExecutor {
    * 找不到人 fail-loud 并列出当前屏可见姓名。入口先关闭残留详情弹层（ResumeBatchReader 同源防错配）。
    * 成功后详情保持打开（供 boss_resume_detail 读取），本方法不读取不关闭。
    */
-  async openDetail(opts: { name: string; onSearchProgress?: (screens: number) => void }): Promise<{ name: string; opened?: false; stopReason?: RecommendationStopReason }> {
+  async openDetail(opts: OpenDetailOptions): Promise<OpenDetailOutcome> {
     this.openExecution = { attemptsUsed: this.deps.previousExecution?.attemptsUsed ?? 0, ordinaryRetriesUsed: this.deps.previousExecution?.ordinaryRetriesUsed ?? 0, inputStatus: 'not_started', stage: 'prepared', verification: { status: 'inconclusive', evidence: ['尚未点击目标卡片'] } }
     this.clickedName = undefined
     this.residualCleared = false
@@ -582,7 +586,7 @@ export class DetailGreetExecutor {
     }
   }
 
-  private async openDetailImpl(opts: { name: string; onSearchProgress?: (screens: number) => void }): Promise<{ name: string; opened?: false; stopReason?: RecommendationStopReason }> {
+  private async openDetailImpl(opts: OpenDetailOptions): Promise<OpenDetailOutcome> {
     if (this.deps.signal?.aborted) throw new CancelledError('已取消：打开简历详情尚未开始')
     const target = opts.name.trim()
     // 起点防残留（ResumeBatchReader 同源）：带着已打开的详情弹层点卡片，弹层挡住列表且打开
@@ -641,7 +645,8 @@ export class DetailGreetExecutor {
       if (points.length > 1) throw new DetailGreetError('原候选人卡片姓名不唯一，未点击任何候选人')
       const targetPoint = points[0]?.point
       if (targetPoint) {
-        const stopReason = await this.openTargetDetail(target, targetPoint, snap)
+        const stopReason = await this.openTargetDetail(target, targetPoint, snap, opts)
+        if (stopReason === 'age' || stopReason === 'activity') return { name: target, opened: false, skippedBy: stopReason }
         return stopReason ? { name: target, opened: false, stopReason } : { name: target }
       }
       // 当前屏没有目标 → 滚动加载继续找（滚动/到底判定与 GreetExecutor 定向模式同源）
@@ -695,10 +700,16 @@ export class DetailGreetExecutor {
     return structuredClone(verification)
   }
 
-  private async openTargetDetail(target: string, point: ClickPoint, initial: DomSnapshot): Promise<RecommendationStopReason | null> {
+  private async openTargetDetail(target: string, point: ClickPoint, initial: DomSnapshot, filters: CardFilters): Promise<RecommendationStopReason | 'age' | 'activity' | null> {
     let snap = initial
     for (;;) {
       if (this.deps.signal?.aborted) throw new CancelledError('已取消：打开简历详情输入尚未开始')
+      if (filters.age || filters.activity) {
+        // 首次点击和重试均按本次快照判断，不能沿用滚动前或上次点击前的状态。
+        const cards = loadedCandidates(snap).filter(c => !c.excluded && c.name === target)
+        const skippedBy = skippedByCardFilter(cards.length === 1 ? cards[0] : undefined, filters)
+        if (skippedBy) return skippedBy
+      }
       const viewport = viewportOf(snap)
       const priorInputStatus = this.openExecution.inputStatus
       this.openExecution.stage = 'input'

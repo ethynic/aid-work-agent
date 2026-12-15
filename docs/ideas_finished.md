@@ -167,6 +167,11 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-1319 | BOSS 交换联系方式确认与回执 | ✅ 已完成开发，修正电话和微信的遮挡判断、二次确认和申请去重。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
+| 20261215-1042 | BOSS 主动招呼批量轮询 | ✅ 已完成开发，按主动招呼时间和角标批量跟进，后台配置时限、频率与渠道。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
+| 20261215-1013 | BOSS 招呼后回复与联系方式交换 | ✅ 已完成开发，按简历记录招呼与回复，分别跟踪电话和微信交换请求。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-followup.md) |
+| 20261215-0934 | BOSS 年龄与活跃度普通筛选 | ✅ 已完成开发，年龄上下限移至普通筛选，按姓名旁活跃度多选匹配，支持在线。 | [设计](design/recruiting/resume-job-matching-design.md#22-boss-卡片普通筛选) | [计划](plans/desktop-automation/plan-boss-card-activity-filter.md) |
+| 20261214-1450 | BOSS 岗位按评分打招呼 | ✅ 已完成开发，按段筛选后在推荐列表按合格分数降序打招呼，默认每段筛 20 份选 5 人。 | [设计](design/recruiting/resume-job-matching-design.md#52-boss-岗位打招呼方式与按分数排序) / [调研](research/boss-ranked-greeting-20261214.md) | [计划](plans/desktop-automation/plan-boss-ranked-greeting.md) |
 | 20261201-2256 | 数据分析关系数据库接入 | ✅ 已完成开发，PostgreSQL 与 MySQL 真库交测通过。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) / [审计](audit/data-analysis-relational-readiness.md) | [计划](plans/plan-data-analysis-relational-readiness.md) |
 | 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |
 | 20261119-1501 | b2b-lead-research 上游 v1.1.0 合并（国内社媒渠道 + 澄清范围 + 脱敏） | ✅ 已完成开发，验收通过：新增国内社媒 7 渠道+brief 渠道范围澄清+脱敏上游信息；不引入 pack_tools/outreach-pack 文件契约；78 单测绿+前端构建过。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |

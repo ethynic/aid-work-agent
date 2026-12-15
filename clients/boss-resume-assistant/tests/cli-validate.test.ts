@@ -85,6 +85,14 @@ test('位置参数放行：goto/send-to/select-job 恰好 1 个位置参数 → 
   assert.equal(v(['select-job', '前端开发']).ok, true)
 })
 
+test('followup-batch 必须显式授权单次范围，拒绝意外的参数', () => {
+  const args = ['followup-batch','--file','one.json','--exchange','wechat']
+  assert.equal(v(args).ok,true)
+  for (const invalid of [args.slice(0,1),args.slice(0,3),[...args,'--all'],[...args,'其他人'],[...args.slice(0,4),'any']]) {
+    assert.equal(v(invalid).ok,false)
+  }
+})
+
 // ---------- read-chat（0-1 个可选姓名位置参数，无专属 flag） ----------
 
 test('read-chat 裸命令 / 带姓名 → ok（姓名是可选位置参数）', () => {

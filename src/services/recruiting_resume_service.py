@@ -62,7 +62,7 @@ _MIME_EXT_MAP = {
 _LIST_COLUMNS = (
     "id, tenant_id, user_id, candidate_name, job_id, job_name, candidate_info, images, "
     "source, status, match_score, match_summary, match_status, "
-    "remark, fetched_at, created_at, updated_at"
+    "remark, fetched_at, created_at, updated_at, boss_followup"
 )
 
 
@@ -114,6 +114,8 @@ def init_recruiting_operator_tables(conn) -> None:
             match_summary TEXT,
             match_status TEXT,
             key_info JSONB,
+            boss_target JSONB,
+            boss_followup JSONB,
             remark TEXT,
             fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -121,6 +123,11 @@ def init_recruiting_operator_tables(conn) -> None:
         )
     """)
     # 老库幂等加列（新库 CREATE 已带列，此处 no-op；match_* / key_info Phase 1 只建列不写值）
+    cursor.execute("""
+        ALTER TABLE bs_recruiting_operator_resumes
+        ADD COLUMN IF NOT EXISTS boss_target JSONB,
+        ADD COLUMN IF NOT EXISTS boss_followup JSONB
+    """)
     cursor.execute(
         "ALTER TABLE bs_recruiting_operator_resumes ADD COLUMN IF NOT EXISTS job_id UUID"
     )
@@ -208,6 +215,10 @@ def _parse_json_field(val: Any) -> Any:
 def _row_to_resume(row) -> Dict[str, Any]:
     """行记录转 dict，JSONB 字段兜底解析（candidate_info/images/key_info），job_id 转字符串"""
     item = dict(row)
+    item.pop("boss_target", None)
+    if item.get("boss_followup"):
+        item["boss_followup"] = {k: v for k, v in item["boss_followup"].items()
+                                 if k in ("greeted_at", "replied_at", "phone", "wechat")}
     item["candidate_info"] = _parse_json_field(item.get("candidate_info")) or {}
     item["images"] = _parse_json_field(item.get("images")) or []
     item["key_info"] = _parse_json_field(item.get("key_info"))
@@ -294,6 +305,7 @@ def create_resume_record_in_tx(
     job_name: Optional[str] = None, job_id: Optional[str] = None,
     candidate_info: Optional[Dict[str, Any]] = None, images: Optional[List[Dict[str,str]]] = None,
     ocr_text: Optional[str] = None, resume_summary: Optional[str] = None,
+    boss_target: Optional[Dict[str, str]] = None,
     source: str = 'manual', remark: Optional[str] = None, fetched_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Insert prepared references using the caller's transaction; no file IO or commit.
@@ -320,8 +332,8 @@ def create_resume_record_in_tx(
         """
         INSERT INTO bs_recruiting_operator_resumes
             (tenant_id, user_id, candidate_name, job_id, job_name, candidate_info, images,
-             ocr_text, resume_summary, source, status, remark, fetched_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP))
+             ocr_text, resume_summary, source, status, remark, fetched_at, boss_target)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP), %s)
         RETURNING *
         """,
         (
@@ -329,6 +341,7 @@ def create_resume_record_in_tx(
             psycopg2.extras.Json(candidate_info) if candidate_info is not None else None,
             psycopg2.extras.Json(merged_images),
             ocr_text, resume_summary, source, remark, fetched_at_dt,
+            psycopg2.extras.Json(boss_target) if boss_target else None,
         ),
     )
     row = cursor.fetchone()
@@ -347,6 +360,7 @@ def create_resume_record(
     resume_summary: Optional[str] = None,
     images: Optional[List[Dict[str, str]]] = None,
     images_base64: Optional[List[Dict[str, str]]] = None,
+    boss_target: Optional[Dict[str, str]] = None,
     source: str = "manual",
     fetched_at: Optional[str] = None,
     remark: Optional[str] = None,
@@ -398,7 +412,8 @@ def create_resume_record(
         record = create_resume_record_in_tx(conn.cursor(),tenant_id,user_id,
             candidate_name=candidate_name,job_name=job_name,job_id=job_uuid,
             candidate_info=candidate_info,images=merged_images,ocr_text=ocr_text,
-            resume_summary=resume_summary,source=source,remark=remark,fetched_at=fetched_at)
+            resume_summary=resume_summary,source=source,remark=remark,fetched_at=fetched_at,
+            boss_target=boss_target)
         conn.commit()
 
     logger.info(f"简历入库: tenant={tenant_id}, candidate={candidate_name}, "
@@ -681,7 +696,11 @@ def prepare_resume_record_from_tool_result(
     # 职位关联解析（§4.1）：带 job_id 校验租户后直用；只带 job_name 精确匹配；绝不自动创建职位
     job_id, job_name, job_warning = _resolve_job_link(tenant_id, payload.get("job_id"), job_name)
 
+    from src.local_tools.boss_followup import valid_target
+    target = payload.get("boss_target")
     return dict(candidate_name=candidate_name, job_name=job_name, job_id=job_id,
+        **({"boss_target": target} if valid_target(target) and target['name'] == candidate_name
+            and target['job'] == job_name else {}),
         candidate_info=basic_info, ocr_text=ocr_text,
         resume_summary=_first_str(payload, ("resume_summary",)),
         images_base64=images_base64, fetched_at=_first_str(payload, ("fetched_at",)),

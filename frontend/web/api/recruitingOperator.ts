@@ -55,7 +55,15 @@ export interface ResumeImage {
 }
 
 /** 列表项（轻量，不含 ocr_text） */
+type BossExchangeStatus = 'requested' | 'unknown' | 'disabled' | 'not_sent'
+
 export interface ResumeListItem {
+  boss_followup?: {
+    greeted_at: string
+    replied_at?: string
+    phone?: BossExchangeStatus
+    wechat?: BossExchangeStatus
+  } | null
   id: number
   tenant_id?: string
   user_id?: string
@@ -220,7 +228,7 @@ export interface JobRequirements {
 
 export interface JobVipFilters {
   age?: { min?: number; max?: number | null }
-  activity?: string
+  activity?: string[] | string // 兼容历史单选
   gender?: string
   not_viewed?: string
   not_exchanged?: string
@@ -248,6 +256,7 @@ interface JobBase {
   notes?: string
   status: 'active' | 'paused'
   match_threshold: number
+  greeting_mode?: 'immediate' | 'ranked' | null
   job_requirements?: JobRequirements | null
   script_count: number
   created_at?: string
@@ -288,6 +297,7 @@ export interface CreateJobRequest {
   notes?: string
   status?: 'active' | 'paused'
   match_threshold?: number
+  greeting_mode?: 'immediate' | 'ranked'
   job_requirements?: JobRequirements
 }
 
@@ -296,6 +306,7 @@ export interface UpdateJobRequest {
   notes?: string
   status?: 'active' | 'paused'
   match_threshold?: number
+  greeting_mode?: 'immediate' | 'ranked'
   /** 传 {} 清空全部要求（存 NULL）；不传该键表示不修改 */
   job_requirements?: JobRequirements
 }
@@ -336,6 +347,33 @@ export async function createJob(req: CreateJobRequest): Promise<ApiDetailRespons
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
     body: JSON.stringify(req),
+  })
+  return res.json()
+}
+
+export interface BossPollSettings {
+  enabled: boolean
+  scope: 'ranked20' | 'window'
+  channel: 'wechat' | 'phone' | 'both'
+  window_hours: number
+  interval_minutes: number
+}
+
+export interface BossPoll extends BossPollSettings {
+  bound: boolean
+  available: boolean
+  device_name?: string | null
+}
+
+export async function getBossPoll(jobId: string): Promise<ApiDetailResponse<BossPoll>> {
+  const res = await fetch(`${API_BASE}/recruiting-operator/jobs/${jobId}/boss-poll`, { headers: getAuthHeader() })
+  return res.json()
+}
+
+export async function saveBossPoll(jobId: string, body: BossPollSettings): Promise<ApiDetailResponse<BossPoll>> {
+  const res = await fetch(`${API_BASE}/recruiting-operator/jobs/${jobId}/boss-poll`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+    body: JSON.stringify(body),
   })
   return res.json()
 }

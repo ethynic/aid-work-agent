@@ -32,6 +32,7 @@ const EXPECTED_TOOLS = [
   'boss_interview_demo',
   'boss_send_to',
   'boss_send_current',
+  'boss_followup_batch',
   'boss_read_chat',
   'boss_open_chat',
   'boss_overlay_inspect',
@@ -110,7 +111,7 @@ test('initialize：serverInfo + instructions（含关键前提与写动作上限
   }
 })
 
-test('list_tools：25 个 tool，名称与 annotations 正确', async () => {
+test('list_tools：26 个 tool，名称与 annotations 正确', async () => {
   const client = await startClient([CLI, 'mcp', '--stdio', '--cdp-port', String(await freePort())])
   try {
     const { tools } = await client.listTools()
@@ -120,6 +121,9 @@ test('list_tools：25 个 tool，名称与 annotations 正确', async () => {
     assert.equal(byName.get('boss_goto')!.annotations?.readOnlyHint, true)
     // interview_demo 沿用 runtime 受信写集合的历史归类为写（契约 2.20 注解审计对齐）
     assert.equal(byName.get('boss_interview_demo')!.annotations?.readOnlyHint, false)
+    assert.equal(byName.get('boss_followup_batch')!.annotations?.readOnlyHint, false)
+    assert.equal(byName.get('boss_followup_batch')!.annotations?.idempotentHint, false)
+    assert.equal(byName.get('boss_followup_batch')!.annotations?.openWorldHint, true)
     assert.equal(byName.get('boss_greet')!.annotations?.readOnlyHint, false)
     assert.equal(byName.get('boss_greet')!.annotations?.openWorldHint, true)
     assert.equal(byName.get('boss_greet')!.annotations?.idempotentHint, false)
