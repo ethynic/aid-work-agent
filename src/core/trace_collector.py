@@ -24,6 +24,9 @@ class SpanRecord:
     end_time: Optional[float] = None
     result: Optional[str] = None
     success: bool = True
+    # 失败时的单行错误摘要（提取自 result JSON 的 error/error_code 字段），
+    # 落库到 obs_spans.error_message，免去排查时逐个翻 output JSON
+    error_message: Optional[str] = None
     status: Optional[str] = None  # Incomplete/parked spans are not successful completions.
     duration_ms: int = 0
     # LLM 调用专用字段（仅 generation span 使用）
@@ -34,6 +37,16 @@ class SpanRecord:
     # 上下文压缩专用字段（仅 context_compressed span 使用，Phase 7 §7.1）
     # 前端根据 span_type='context_compressed' 渲染为紫色独立 span
     compression_info: Optional[Dict] = None
+
+
+def _extract_error_message(result) -> Optional[str]:
+    """从失败结果中提取单行错误摘要（obs_spans.error_message 用），超长截断。"""
+    if isinstance(result, dict):
+        err = result.get('error') or result.get('error_code') or result.get('message')
+        if err:
+            text = str(err).strip().replace('\r', ' ').replace('\n', ' | ')
+            return text[:500] or None
+    return None
 
 
 @dataclass
@@ -188,6 +201,7 @@ class TraceCollector:
             span.success = False
             span.status = 'failed'
             span.result = json.dumps({'error_code': code, 'execution_stopped': True})
+            span.error_message = str(code).strip().replace('\n', ' | ')[:500] or None
         self._active_spans.clear()
 
     def on_llm_failure(self, fact: dict):
@@ -221,6 +235,7 @@ class TraceCollector:
                 result=json.dumps(summary, ensure_ascii=False),
                 duration_ms=duration_ms,
                 success=False,
+                error_message=str(summary.get("error_code") or "LLM_CALL_FAILED"),
             ))
             self.trace.tags.append("llm_error")
         except Exception as e:
@@ -259,6 +274,7 @@ class TraceCollector:
                     'waiting', 'paused', 'interrupted', 'cancelled'} else 'failed'
                 if span.result is None:
                     span.result = json.dumps({'execution_stopped': True, 'status': span.status})
+                    span.error_message = f"execution_stopped: {span.status}"
         self._active_spans.clear()
 
         # 异步持久化
@@ -321,6 +337,7 @@ class TraceCollector:
             self.trace.spans.append(span)
             if not success:
                 self.trace.tags.append("tool_error")
+                span.error_message = _extract_error_message(result)
             return
 
         ended_ts = event.get("ended_ts")
@@ -332,6 +349,7 @@ class TraceCollector:
         span.success = success
         if not success:
             self.trace.tags.append("tool_error")
+            span.error_message = _extract_error_message(result)
         del self._active_spans[key]
 
     def _handle_llm_call(self, event: dict):

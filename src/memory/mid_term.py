@@ -194,6 +194,12 @@ _PROVIDER_DEFAULTS = {
         "api_key_env": "DEEPSEEK_API_KEYS",  # 项目使用复数形式，逗号分隔
         "default_model": "deepseek-flash",
     },
+    # DeepSeek 协议经七牛云兼容端点（与主链路 deepseek_qn 槽位同名同环境变量前缀）
+    "deepseek_qn": {
+        "base_url": "https://api.qnaigc.com/v1",
+        "api_key_env": "DEEPSEEK_QN_API_KEYS",
+        "default_model": "deepseek-v4.1-flash",
+    },
     "qwen": {
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "api_key_env": "QWEN_API_KEYS",
@@ -211,6 +217,7 @@ _PROVIDER_DEFAULTS = {
 # 摘要是概括任务，思考 token 与正文共享 max_tokens 预算，思考开启会烧穿预算致 content 为空）
 _THINKING_OFF_PARAMS = {
     "deepseek": {"thinking": {"type": "disabled"}},
+    "deepseek_qn": {"thinking": {"type": "disabled"}},
     "qwen": {"enable_thinking": False},
     "zhipu": {"reasoning_effort": "low"},
 }

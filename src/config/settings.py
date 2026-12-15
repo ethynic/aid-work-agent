@@ -19,7 +19,9 @@ load_dotenv()
 
 
 # 受支持的 LLM provider 名称（与 gateway.PROVIDERS / config.yaml llm.* 保持一致）
-_LLM_PROVIDERS = ("qwen", "zhipu", "deepseek")
+# deepseek_qn：DeepSeek 协议经七牛云兼容端点（api.qnaigc.com），与官方 deepseek 槽位
+# 独立配置，专用于多 DeepSeek 兼容供应商的 failover 链（如 deepseek_qn/deepseek）
+_LLM_PROVIDERS = ("qwen", "zhipu", "deepseek", "deepseek_qn")
 # 公开别名：模块外（如 API 层校验）统一 import 此名，不引用私有成员
 LLM_PROVIDERS = _LLM_PROVIDERS
 
@@ -159,6 +161,8 @@ class LLMConfig(BaseModel):
     qwen: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     zhipu: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     deepseek: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
+    # DeepSeek 协议经七牛云兼容端点（与官方 deepseek 槽独立，供 failover 链使用）
+    deepseek_qn: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     # Moonshot（Kimi）：首期仅供客户端代理端点按 model 白名单显式路由（如 kimi-k3 视觉定位），
     # 不参与 LLM_PROVIDER 主链路默认值，见 docs/design/weixin/weixin-cli-billing.md
     moonshot: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
@@ -1102,6 +1106,15 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
         ds_cfg["model"] = os.getenv("DEEPSEEK_MODEL_CODE")
     if os.getenv("DEEPSEEK_BASE_URL"):
         ds_cfg["base_url"] = os.getenv("DEEPSEEK_BASE_URL")
+
+    # DeepSeek 经七牛云（deepseek_qn 槽位，failover 链用）
+    dsn_cfg = yaml_config.setdefault("llm", {}).setdefault("deepseek_qn", {})
+    if os.getenv("DEEPSEEK_QN_API_KEYS"):
+        dsn_cfg["api_keys"] = os.getenv("DEEPSEEK_QN_API_KEYS")
+    if os.getenv("DEEPSEEK_QN_MODEL_CODE"):
+        dsn_cfg["model"] = os.getenv("DEEPSEEK_QN_MODEL_CODE")
+    if os.getenv("DEEPSEEK_QN_BASE_URL"):
+        dsn_cfg["base_url"] = os.getenv("DEEPSEEK_QN_BASE_URL")
 
     # Qwen
     qwen_cfg = yaml_config.setdefault("llm", {}).setdefault("qwen", {})
