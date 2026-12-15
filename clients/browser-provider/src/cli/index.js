@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -58,13 +58,18 @@ function localFiles(files) {
   if (!process.env.LOCALAPPDATA || !Array.isArray(files) || files.length === 0) return false
   const base = resolve(process.env.LOCALAPPDATA, 'AID-Work', 'browser-uploads')
   try {
-    if (realpathSync.native(base).toLowerCase() !== base.toLowerCase()) return false
+    // Node's component walk resolves symlinks and junctions but preserves 8.3
+    // names. Use native long names only for containment, after rejecting links.
+    if (realpathSync(base).toLowerCase() !== base.toLowerCase()) return false
+    const canonical = realpathSync.native(base)
+    const volume = parse(base).root.toLowerCase()
     return files.every(file => {
       if (typeof file !== 'string' || !isAbsolute(file) || file.split(/[\\/]/).includes('..')) return false
       const path = resolve(file)
-      const within = relative(base, path)
-      if (!within || isAbsolute(within) || within === '..' || within.startsWith('..' + sep) || within.includes(':')) return false
-      return realpathSync.native(path).toLowerCase() === path.toLowerCase() && statSync(path).isFile()
+      if (parse(path).root.toLowerCase() !== volume || path.slice(volume.length).includes(':')) return false
+      if (realpathSync(path).toLowerCase() !== path.toLowerCase()) return false
+      const within = relative(canonical, realpathSync.native(path))
+      return !!within && !isAbsolute(within) && within !== '..' && !within.startsWith('..' + sep) && statSync(path).isFile()
     })
   } catch {
     return false
