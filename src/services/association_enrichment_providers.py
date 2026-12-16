@@ -1193,6 +1193,45 @@ class ProjectAssociationProviders:
                     kind="list_text_empty_retry",
                     summary="搜索列表为空，重发组合键重试",
                 )
+        # RPA 失败不再被当成「未搜索到」：列表为空的既有重试跑完后，按最后一次
+        # payload 判定。非 ok / 会话未关闭与 collect 路径（_run_wechat_collect_once）
+        # 同口径抛 WechatRpaError，批量层才能中止整批并保存部分结果，而不是把
+        # 每个角色都白跑一遍。只有 ok 且会话已关闭、列表仍为空才走 list_text_empty。
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            error_code = (
+                str(payload.get("error_code"))
+                if isinstance(payload, dict)
+                and re.fullmatch(r"[A-Z][A-Z0-9_]+", str(payload.get("error_code")))
+                else "WECHAT_RPA_RESPONSE_INVALID"
+            )
+            failure_stage = (
+                str(payload.get("stage"))
+                if isinstance(payload, dict)
+                and re.fullmatch(r"[a-z][a-z0-9_]+", str(payload.get("stage")))
+                else "unknown"
+            )
+            self._audit(
+                association=association_name,
+                stage=f"微信搜领导·{role}",
+                kind="wechat_failed",
+                summary=error_code,
+                detail={"rpa_stage": failure_stage},
+            )
+            raise WechatRpaError(
+                error_code, stage=failure_stage, session_fatal=True
+            )
+        if not payload.get("session_closed"):
+            self._audit(
+                association=association_name,
+                stage=f"微信搜领导·{role}",
+                kind="wechat_failed",
+                summary="WECHAT_SESSION_NOT_CLOSED",
+            )
+            raise WechatRpaError(
+                "WECHAT_SESSION_NOT_CLOSED",
+                stage=str(payload.get("stage") or "cleanup"),
+                session_fatal=True,
+            )
         if not list_text.strip():
             self._audit(
                 association=association_name,

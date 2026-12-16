@@ -272,4 +272,65 @@ Assert (Test-WeixinDetailOpened 'before-hash' 'after-hash') `
 Assert ((Get-WeixinCollectStatus $null $false 3 10 3) -eq 'inconclusive') `
     'all unreadable candidates have a successful inconclusive content outcome'
 
+# ---- Close-WeixinStalePluginWindows：会话开始清理残留插件窗口 ----
+# 逐步不可见：WM_CLOSE 后第一拍仍可见、第二拍起不可见 → 全部已请求关闭、无残留。
+$stepwisePolls = 0
+$stepwise = Close-WeixinStalePluginWindows @([int64]300, [int64]301) `
+    { param($h) $true } `
+    { param($h) ($script:stepwisePolls++) -eq 0 } `
+    { param($ms) }
+Assert (($stepwise.close_requested -join ',') -eq '300,301') `
+    'stepwise cleanup requests close on every stale hwnd'
+Assert ($stepwise.still_visible.Count -eq 0) `
+    'stepwise cleanup reports no stale window left visible'
+Assert ($stepwisePolls -ge 4) `
+    'stepwise cleanup polls every hwnd until all turn invisible'
+
+# 立即不可见：请求发出后第一拍就不可见 → 无超时等待。
+$instant = Close-WeixinStalePluginWindows @([int64]302) `
+    { param($h) $true } `
+    { $false } `
+    { param($ms) }
+Assert (($instant.close_requested -join ',') -eq '302' -and
+    $instant.still_visible.Count -eq 0) `
+    'an instantly hidden stale window closes with a single request'
+
+# 请求被拒绝：不轮询、不算残留，只进拒绝列表。
+$rejected = Close-WeixinStalePluginWindows @([int64]303) `
+    { param($h) $false } `
+    { $true } `
+    { param($ms) }
+Assert (($rejected.close_rejected -join ',') -eq '303' -and
+    $rejected.close_requested.Count -eq 0 -and
+    $rejected.still_visible.Count -eq 0) `
+    'a refused close request is reported without waiting for the timeout'
+
+# 超时仍可见：一次 WM_CLOSE 后等满超时窗口，仍可见的进入残留列表。
+$timeoutCloseRequests = 0
+$timeout = Close-WeixinStalePluginWindows @([int64]304) `
+    { param($h) $script:timeoutCloseRequests++; $true } `
+    { $true } `
+    { param($ms) } `
+    -TimeoutMilliseconds 100 -PollMilliseconds 10
+Assert (($timeout.still_visible -join ',') -eq '304' -and $timeoutCloseRequests -eq 1) `
+    'a stale window that never hides is reported still visible after one bounded wait'
+
+# 空输入：不关任何窗口、不抛错。
+$emptyStale = Close-WeixinStalePluginWindows @() `
+    { param($h) throw 'no hwnd must be closed' } `
+    { $true } `
+    { param($ms) }
+Assert ($emptyStale.close_requested.Count -eq 0 -and
+    $emptyStale.close_rejected.Count -eq 0 -and
+    $emptyStale.still_visible.Count -eq 0) `
+    'empty stale input closes nothing'
+
+# 注入的关闭请求抛异常也不外抛（停止/超时残留清理绝不能反过来弄死会话）。
+$throwing = Close-WeixinStalePluginWindows @([int64]305) `
+    { param($h) throw 'close failed' } `
+    { $true } `
+    { param($ms) }
+Assert ($throwing.close_requested.Count -eq 0 -and $throwing.still_visible.Count -eq 0) `
+    'a failing close request never propagates'
+
 Write-Output 'window session behavior tests passed'

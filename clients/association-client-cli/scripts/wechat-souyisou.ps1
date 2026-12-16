@@ -352,7 +352,10 @@ public static class WechatSouyisouWin32 {
         function Get-WeixinUiaResultDescriptors(
             [int64]$Hwnd,
             [object]$WindowRect,
-            [double]$SizeScale = 1.0
+            [double]$SizeScale = 1.0,
+            # 搜索查询词：透传给 Select-WeixinUiaResultTargets 排除用查询词
+            # 生成的分区标题/分类入口（见 lib 内注释）。
+            [string]$SearchQuery
         ) {
             if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
             $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
@@ -392,7 +395,7 @@ public static class WechatSouyisouWin32 {
             }
             if (-not (& $pluginGuard)) { throw 'FOREGROUND_LOST' }
             @(Select-WeixinUiaResultTargets $descriptors `
-                $AssociationName $PersonName $WindowRect $SizeScale)
+                $AssociationName $PersonName $WindowRect $SizeScale $SearchQuery)
         }
         # 按名字+控件类型重新定位结果卡片的「活」UIA 元素（Chromium 元素会失效，需现取），
         # 供 InvokePattern.Invoke() 触发点击——绕开鼠标投递的前台抢占。
@@ -559,6 +562,7 @@ public static class WechatSouyisouWin32 {
             overlay_ms=$null; entry_ms=$null; plugin_ms=$null; activate_ok=$false
             panel_foreground=$false
             focus_restored=0; focus_ms=$null; natural_fg_ms=$null; hosting=$null
+            stale_plugin_closed=$null; stale_plugin_remaining=$null
         }
         # F1：主窗口线程键盘焦点读取与判定。真机实测：执行过搜索的搜一搜页关闭后
         # hwndFocus 变 0，前台虽是主窗口但 Ctrl+F 不被处理；UIA SetFocus 可恢复。
@@ -818,6 +822,31 @@ public static class WechatSouyisouWin32 {
             Get-TrustedForegroundIdentity -RequirePlugin
         }
                 & $assertWorkBudget 90000
+        # 会话开始先清理残留的搜一搜窗口：批量采集「停止」或超时时上层直接结束本
+        # 进程，finally 的窗口清理不执行，搜一搜窗口残留；微信复用残留窗口不新开，
+        # 下面的打开状态机必因「找不到新插件窗口」失败（SOUYISOU_WINDOW_UNTRUSTED）。
+        # 关闭后的主窗口键盘焦点恢复由 $ensureMainKeyboardFocus（F1）处理。
+        if ($preexistingPluginHwnds.Count -gt 0) {
+            $staleCloseResult = Close-WeixinStalePluginWindows `
+                @($preexistingPluginHwnds) $requestCloseWindow `
+                { param($staleHwnd) [bool]([WechatSouyisouWin32]::IsWindowVisible([IntPtr]$staleHwnd)) } `
+                { param($ms) Start-Sleep -Milliseconds $ms }
+            $openDiagnostics.stale_plugin_closed = @($staleCloseResult.close_requested).Count
+            $openDiagnostics.stale_plugin_remaining = @($staleCloseResult.still_visible).Count
+            # 关闭失败而残留的窗口重新计入基线（关闭只尽力一次，不另加处理），
+            # 打开状态机仍只认不在基线里的新插件窗口，UNTRUSTED 失败路径不变。
+            $preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()
+            foreach ($visibleWindow in (& $enumVisibleWindowsAll)) {
+                $visibleIdentity = Get-WindowIdentityByHwnd ([int64]$visibleWindow.Hwnd)
+                if (
+                    $null -ne $visibleIdentity -and
+                    [int64]$visibleIdentity.Hwnd -ne [int64]$main.Hwnd -and
+                    (Test-WeixinForegroundIdentity $visibleIdentity ([int64]$main.Hwnd))
+                ) {
+                    [void]$preexistingPluginHwnds.Add([int64]$visibleIdentity.Hwnd)
+                }
+            }
+        }
         # 打开阶段（状态机 + LimitedTrustedOpen）的失败要报 stage=open，不再沿用 activate。
         $stage = 'open'
         $pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2
@@ -1304,7 +1333,7 @@ public static class WechatSouyisouWin32 {
             try {
                 $viewportHash = Get-BitmapSha256 $viewport
                 $points = @(Get-WeixinUiaResultDescriptors `
-                    $pluginHwnd.ToInt64() $rect $resultSizeScale)
+                    $pluginHwnd.ToInt64() $rect $resultSizeScale $query)
                 Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] collect detail: points=$($points.Count) checked=$checked scrolls=$scrolls uiaRecovery=$uiaEnumerationRecoveryAttempts person=$PersonName assoc=$AssociationName"
             } finally { $viewport.Dispose() }
             if (-not $points.Count) {
@@ -1838,6 +1867,22 @@ public static class WechatSouyisouWin32 {
                 click_diagnostics=if ($clickDiagnostics -and $clickDiagnostics.Count){
                     @($clickDiagnostics)
                 }else{$null}
+                # 失败进度只保留脱敏摘要（阶段/原因/长度/哈希），不带正文；
+                # $records 未定义（早期失败）按空集合处理。窗口会话只记句柄与
+                # 计数，定位「列表/详情在哪个 hwnd、关没关掉」。
+                records=if ($records) {
+                    @(ConvertTo-SafeDiagnosticRecords $records)
+                } else { @() }
+                window_session=@{
+                    list_hwnd=if ($windowSession) {[int64]$windowSession.ListHwnd}else{[int64]0}
+                    current_hwnd=if ($windowSession) {[int64]$windowSession.CurrentHwnd}else{[int64]0}
+                    owned_plugin_hwnds=if ($windowSession) {
+                        @($windowSession.OwnedPluginHwnds | ForEach-Object {[int64]$_})
+                    } else { @() }
+                    list_is_window=if ($windowSession -and [int64]$windowSession.ListHwnd -ne 0) {
+                        [bool]([WechatSouyisouWin32]::IsWindow([IntPtr][int64]$windowSession.ListHwnd))
+                    } else { $false }
+                }
                 captured_at=[DateTimeOffset]::Now.ToString('o')
             }
             $failureArtifactRef = $failureArtifact.artifact_ref

@@ -1766,6 +1766,43 @@ Assert (
     $stabilityText.Contains('copy_summary = $copySummaryPayload') -and
     $stabilityText.Contains("Join-Path `$roundDirectory 'result.json'")
 ) 'every stability round records the full diagnostics objects and archives the raw stdout json'
+# ---- D/B：残留插件窗口清理、查询词分区标题排除与失败工件诊断（源码契约） ----
+Assert ($libText -match 'function Close-WeixinStalePluginWindows') `
+    'stale window cleanup lives in the shared library as an injected-scriptblock helper'
+$staleCloseIndex = $entryText.IndexOf(
+    'Close-WeixinStalePluginWindows', [StringComparison]::Ordinal)
+$trustedOpenIndex = $entryText.IndexOf(
+    '$pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2',
+    [StringComparison]::Ordinal)
+$firstBaselineIndex = $entryText.IndexOf(
+    '$preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()',
+    [StringComparison]::Ordinal)
+$secondBaselineIndex = $entryText.IndexOf(
+    '$preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()',
+    $firstBaselineIndex + 1, [StringComparison]::Ordinal)
+Assert (
+    $staleCloseIndex -gt $firstBaselineIndex -and
+    $secondBaselineIndex -gt $staleCloseIndex -and
+    $trustedOpenIndex -gt $secondBaselineIndex
+) 'stale plugin windows are closed before the trusted open and the baseline is recomputed in between'
+Assert ($entryText -match 'stale_plugin_closed=' -and $entryText -match 'stale_plugin_remaining=') `
+    'open diagnostics record the stale close and remaining counts'
+Assert ($entryText -match '\$pluginHwnd\.ToInt64\(\) \$rect \$resultSizeScale \$query') `
+    'the search query reaches the UIA descriptor pass-through for section-title exclusion'
+Assert ($libText -match '\$name\.StartsWith\(\$normalizedSearchQuery, \[StringComparison\]::Ordinal\)') `
+    'the lib excludes query-prefixed section titles by whitespace-stripped prefix'
+Assert (
+    $entryText -match 'ConvertTo-SafeDiagnosticRecords \$records' -and
+    $entryText -match 'window_session=@\{\s*list_hwnd=' -and
+    $entryText -match 'list_is_window='
+) 'the failure artifact carries sanitized records and window session handles'
+$staleHelperText = [regex]::Match(
+    $libText,
+    '(?s)function Close-WeixinStalePluginWindows.*?\r\n\}').Value
+Assert ($staleHelperText -match '\} catch \{\}' -and
+    $staleHelperText -match 'still_visible = @\(\$stillVisible\)') `
+    'stale window cleanup never raises and reports three handle lists'
+
 $cliScriptsDir = Join-Path (Split-Path -Parent $root) 'association-client-cli\scripts'
 foreach ($scriptName in @('wechat-souyisou.ps1','wechat-souyisou-lib.ps1','extract-mobile.ps1')) {
     $rpaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root ('scripts\' + $scriptName))).Hash

@@ -172,4 +172,23 @@ $smallCards = @((New-UiaDescriptor $narrowCardName -Left 4430 -Top 1070 -Width 6
 Assert (@(Select-WeixinUiaResultTargets $smallCards $association $person $narrowWindow $dpiScale).Count -eq 0) `
     'DPI scaling still rejects cards shorter than the scaled height floor'
 
+# 分区标题排除（真机 4.2.1.10 实测）：搜一搜用查询词生成「<查询词> - 账号」式
+# 分区/分类入口，名字同时含协会名和人名、几何也合法，双词与几何筛选都拦不住；
+# 传查询词时按「去空白名字以去空白查询词开头」排除，不传时行为完全不变。
+$searchQuery = "$association $person"
+$accountSuffix = ([string][char]0x8D26) + [char]0x53F7
+$queryTitleName = "$association $person - $accountSuffix"
+$queryTitleDescriptor = New-UiaDescriptor $queryTitleName -ControlType ListItem `
+    -Left 2100 -Top 750 -Width 616 -Height 51 -ClickableX 2408 -ClickableY 775
+Assert (@(Select-WeixinUiaResultTargets `
+    @($queryTitleDescriptor) $association $person $windowRect).Count -eq 1) `
+    'a query-derived section title remains selectable when no search query is supplied'
+Assert (@(Select-WeixinUiaResultTargets `
+    @($queryTitleDescriptor) $association $person $windowRect 1.0 $searchQuery).Count -eq 0) `
+    'a query-derived section title is excluded by the search query prefix'
+$normalCardName = 'Notice ' + $association + ' ' + $person + ([string][char]0x8054)+[char]0x7CFB+[char]0x4EBA
+Assert (@(Select-WeixinUiaResultTargets `
+    @((New-UiaDescriptor $normalCardName)) $association $person $windowRect 1.0 $searchQuery).Count -eq 1) `
+    'a normal result card not starting with the query stays selected'
+
 Write-Output 'UIA result target tests passed'

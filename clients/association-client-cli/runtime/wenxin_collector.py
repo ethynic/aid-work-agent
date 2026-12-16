@@ -9,7 +9,9 @@ wenxin-reuse-session-anti-captcha）：
 - connect_over_cdp 复用常开调试浏览器(9222)，**禁止** launch 新实例
   （频繁新开 2 个就触发验证码）
 - textarea.ci-textarea 回车发送
-- .cosd-markdown-content 取最新回答，文本连续 1.5s 不变判完成
+- .cosd-markdown-content 取最新回答，排除 .ai-follow-up 容器内的「追问建议」
+  块（改版后追问块比正文晚 0.5~1s 出现，不排除会取到追问句误判完成），
+  文本连续 1.5s 不变判完成
 - 文心无需登录；首次若弹验证码，返回 note=captcha 由上层决定
 - 每个协会开新 tab 拿全新会话（旧会话上下文变长会降准）；先开新 tab 并就绪、
   再关旧 wenxin tab，始终至少留一个 tab，浏览器常驻不关。新 tab 复用同一
@@ -34,6 +36,22 @@ QUERY_TMPL = (
 START_WAIT_SECONDS = 20    # 等新回答开始
 STABLE_TICKS = 3           # 连续 3 次(每 0.5s)文本不变判完成
 MAX_TOTAL_SECONDS = 90     # 单题等文本稳定的总超时上限
+
+# 文心页面改版（真机 2026-12-16）：每条回答有两个 .cosd-markdown-content——
+# 正文在 .ai-markdown 容器内，「追问建议」块在 .ai-follow-up 容器内，且比正文
+# 晚 0.5~1s 出现（正文停止增长后才渲染）。旧逻辑取最后一个块，会在正文刚稳定
+# 时翻到追问句（30 余字），连续 1.5s 不变即误判完成、把追问建议当回答返回。
+# 计数与取文统一用排除法过滤 .ai-follow-up 内的块：容器类名将来再变时自然
+# 退回旧的「取最后一个」行为，不需要额外兜底分支。
+_ANSWER_COUNT_JS = (
+    "() => Array.from(document.querySelectorAll('.cosd-markdown-content'))"
+    ".filter(el => !el.closest('.ai-follow-up')).length"
+)
+_ANSWER_TEXT_JS = (
+    "() => {const els = Array.from(document.querySelectorAll('.cosd-markdown-content'))"
+    ".filter(el => !el.closest('.ai-follow-up'));"
+    "const el = els[els.length - 1]; return el ? el.innerText.trim() : '';}"
+)
 
 # 文心偶发「规划/拒答」型回答（真机 2026-08-26：银行保险资产管理业协会首次
 # 回答输出 replan JSON 拒答；同一会话原样重发同一提示词，第二次即给出完整
@@ -73,12 +91,10 @@ async def _send_and_wait(page, query: str, before_count: int) -> tuple[str, int,
     if captcha:
         return "", before_count, "captcha"
 
-    # 2) 等新回答开始（.cosd-markdown-content 数量增加）
+    # 2) 等新回答开始（回答块数量增加，.ai-follow-up 追问块不计入）
     started = False
     for _ in range(int(START_WAIT_SECONDS * 2)):
-        after = await page.evaluate(
-            "() => document.querySelectorAll('.cosd-markdown-content').length"
-        )
+        after = await page.evaluate(_ANSWER_COUNT_JS)
         if after > before_count:
             started = True
             break
@@ -91,10 +107,7 @@ async def _send_and_wait(page, query: str, before_count: int) -> tuple[str, int,
     stable = 0
     ticks = 0
     while ticks < MAX_TOTAL_SECONDS * 2:
-        cur = await page.evaluate(
-            "() => {const els = document.querySelectorAll('.cosd-markdown-content');"
-            "const el = els[els.length - 1]; return el ? el.innerText.trim() : '';}"
-        )
+        cur = await page.evaluate(_ANSWER_TEXT_JS)
         if cur and cur == last and len(cur) > 20:
             stable += 1
             if stable >= STABLE_TICKS:
@@ -107,9 +120,7 @@ async def _send_and_wait(page, query: str, before_count: int) -> tuple[str, int,
 
     if not last:
         return "", before_count, "empty_answer"
-    count = await page.evaluate(
-        "() => document.querySelectorAll('.cosd-markdown-content').length"
-    )
+    count = await page.evaluate(_ANSWER_COUNT_JS)
     return last, count, ""
 
 

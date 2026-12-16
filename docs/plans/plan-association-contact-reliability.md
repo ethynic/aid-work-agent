@@ -1,12 +1,13 @@
 # 协会信息采集客户端：联系电话座机降级与微信输入可靠性计划
 
 > 关联设计：[协会信息收集客户端设计](../tools/association-client-design.md) · [协会官网优先资料补全设计](../tools/association-profile-enrichment-design.md) · [桌面客户端输入操作实现规范](../guides/development/desktop-client-operation-reliability.md)
-> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`）
+> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`；Phase 4 开始前已快进到 master `dadebcca1`）
 
 ## 开发进度
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
+| Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判 | 🔧 进行中 | 独立测试 Python 263 passed、PowerShell 离线三套通过（`test-static` 400 断言），CR 无 P0/P1（3 条 P2 见 Phase 4 节）；真机：文心正文 2/2、残留窗口后 search `captured`、详情路径 `checked=2 failures=0`；全量 50 家运行结果待补 |
 | Phase 1 | 联系电话：手机优先、无手机用座机（Python 全链路 + 微信 Judge + 测试） | ✅ 完成（2026-12-04） | Python 关联 16 个测试文件 330 passed；PowerShell 5.1 离线 `test-static` 248 断言及 uia-result-targets、window-session 通过；独立测试与 CR 完成（1 条 P1、3 条 P2 已修）；真机微信验收与出包当时未做，后随 Phase 3 完成；遗留见下 |
 | Phase 2 | 微信搜一搜输入操作可靠性（SendInput 原子组合键、复制证据链、焦点确认、去除裸 Alt+Tab） | ✅ 完成（2026-12-05） | 提交 1b48676c5、7a0ad6402、eada5cddf、be73aea53、0bf491403；PowerShell 离线三套通过（`test-static` 391 断言），每轮独立测试与 CR 未留 P0/P1（累计修 2 条挂死 P1 及若干 P2）；真机默认配置连续搜索 50/50（p50 5.7s、最长 6.7s，每轮核实关键词与复制），另按键路径 5/5；默认触发定为 keys。未覆盖：停靠形态在后续 60 轮内未出现（识别逻辑只有探测证据）、collect/详情路径未压测；UIA 焦点恢复分支在正式入口未被触发，后经脚本副本验证 3/3（见第 13 条） |
 | Phase 3 | 真机微信只查验收、重打 `association-cli.exe` 与安装包 | ✅ 完成（2026-12-05） | 提交 734cc6733（结果卡尺寸阈值按窗口 DPI 换算）。最终代码真机复测：连续搜索 10/10，详情页采集 2 轮各打开 2 个详情并复制（failures=0），另 1 轮无匹配结果卡安全结束。合并前回归：Python 242 passed、Electron 3 passed、PowerShell 离线三套通过（`test-static` 393 断言；离线测试已改用独立临时目录，模拟失败行不再写进真机诊断日志）。出包：`association-cli.exe` 160,177,752 字节（SHA256 `5d50c7e3493707ef363f7dc4b3f42f742c00c7fe0820cc784a31afef615f868a`，包内 6 个脚本与仓库逐字节一致）、`AssociationClient-1.2.0-win-x64.exe` 258,016,359 字节（解包核对内含同一 CLI）；两处 CLI `--help` 冒烟通过。未实际安装并启动 GUI；其余未覆盖项见文末 |
@@ -76,6 +77,22 @@
 - **输入与提交**：轮询等搜索框渲染；`SetValue` 并逐字读回；提交前确认插件在前台（失焦时激活一次）且搜索框持有键盘焦点（否则 `SetFocus`，仍不行则带命中校验点击）；发原子 Enter 后核实提交（搜索框失去键盘焦点或落地页「搜索」按钮消失），1.5s 仍未提交且按钮仍在时用「搜索」按钮 `Invoke` 再试一次，仍不成立才失败；可整体重开的失败先关插件窗口、Esc 收面板再重开一次。
 - **诊断**：成功输出与 failure artifact 携带打开、输入提交、复制三组诊断（只含计数、布尔、枚举、毫秒，不含查询文本），供真机压测定位根因。
 - **稳定性压测**：新增开发工具 `clients/wechat-souyisou-rpa/tests/stability-search.ps1`（不打包），每轮以独立进程走正式入口 `-Command search -Execute`，默认连续搜 50 个全国性行业协会名（+「秘书长」），逐条核对退出码、`ok`/`session_closed`/`captured`、解密后的列表正文包含该关键词、50 条正文互不相同，汇总每轮触发路径、`Ctrl+F` 次数、提交方式与耗时。任一失败即取失败工件定位根因并修复，直至 50/50。
+
+## Phase 4：全量真机运行暴露的缺陷（2026-12-16）
+
+用 1.2.0 交付版 exe 在命令行跑内置 50 家清单（`stability-search.ps1`，本地临时服务端），前 5 家即暴露三处让整批拿不到数据的问题。均先在真机复现并确认根因，再修复：
+
+| 问题 | 现象与根因（真机事实） | 修复 |
+|------|------|------|
+| 文心采集取到「追问建议」 | 文心页面改版后每条回答有 2 个 `.cosd-markdown-content`：正文在 `.ai-entry-block.ai-markdown`，追问块在 `.ai-entry-block.ai-follow-up`，比正文晚 0.5~1s 出现。旧逻辑取最后一个块，正文刚稳定就翻到 30 余字的追问句并判完成，导致第 1 步提取为空、拿不到官网、第 2 步被跳过（3/3 家复现） | `runtime/wenxin_collector.py` 的计数与取文统一排除 `.ai-follow-up` 内的块（排除法，容器类名再变时退回旧行为） |
+| 停止后每次搜索必败，且被当成「未搜索到」 | 停止/超时直接结束 RPA 子进程，`finally` 的窗口清理不执行；下一次会话只认不在基线里的新插件窗口，而微信复用残留窗口不新开，必报 `SOUYISOU_WINDOW_UNTRUSTED`（当日 15 次）。Python `search` 路径不检查 `ok`/`session_closed`，记成列表为空后继续跑完整批 | 入口脚本打开前关闭基线里的残留插件窗口并重算基线（lib 新增 `Close-WeixinStalePluginWindows`，诊断记 `stale_plugin_closed/remaining`）；`wechat_search_leader_name` 对非 ok 或会话未关闭的 payload 抛 `WechatRpaError(session_fatal=True)`，由批量层中止并保存部分结果 |
+| 详情路径整条查询作废 | 结果页底部的分区标题「<查询词> - 账号」（ListItem，名字同时含协会名和人名）被当成结果卡；点击后在同一标签页跳到分类页、列表页被替换，随后的 `Ctrl+W` 关掉整个窗口，抛 `RECOVERY_FAILED`（当日 9 个进入详情路径的会话 6 次） | `Select-WeixinUiaResultTargets` 新增可选的 `$SearchQuery`，名字以去空白查询词开头的候选排除；失败工件补 `records`（脱敏摘要）与 `window_session`（句柄） |
+
+真机验证（修复后）：文心对 2 家提问返回正文（437、527 字）；人为留下残留窗口后 `search` 6.5s `captured`（`stale_plugin_closed=1`，结束无残留）；「中国钢铁工业协会 姜维」详情路径 `checked=2 failures=0`，不再抛 `RECOVERY_FAILED`。
+
+未修复、另行处理（全量运行中同时观察到）：官网打开即二次跳转无容错（`Execution context was destroyed`，实测 `www.chinaisa.org.cn`）；官网领导页搜索空转；`collect --server-url` 不传给 `llm-judge` 子进程；Excel 无失败原因列、处理时间为 UTC、官网列格式不一；9222 共享浏览器里任一挂死标签都会让 `connect_over_cdp` 超时 30s；开发态（非 exe）`-UseProjectLlm` 的 judge 回退本地大模型配置。
+
+遗留（P2，不阻断）：`collect_query` 新开标签页后的首次计数仍用未过滤表达式（空标签页两种口径均为 0）；非 ok payload 的首次重试审计文案仍是「搜索列表为空」；残留窗口较多时会话开始耗时线性增加，`close_rejected` 未进入口诊断。
 
 ## 预存问题处理
 
