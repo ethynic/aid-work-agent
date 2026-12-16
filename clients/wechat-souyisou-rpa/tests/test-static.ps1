@@ -1164,6 +1164,30 @@ try {
     Assert ($landlineResult.matched -eq $true -and
         $landlineResult.mobile -eq '010-12345678' -and
         $landlineResult.phone_type -eq 'landline') 'helper outputs normalized landline with phone type'
+    # 缺陷回归：最终汇总只持有列表座机时，工件必须带 source 指回列表正文，
+    # 否则 records 无正文（uia_candidates_unavailable）、复核找不到证据而丢座机。
+    $listPageEvidence = '秘书处联系人王承展 电话（010）1234 5678'
+    $listPageArtifact = Protect-EvidenceArtifact $artifactDir @{
+        kind='result_page_unbounded';association_name='测试协会';person_name='王承展'
+        text=$listPageEvidence;links=@();captured_at=[DateTimeOffset]::Now.ToString('o')
+    }
+    $listLandlineArtifact = Protect-EvidenceArtifact $artifactDir @{
+        kind='collect_result';status='found'
+        source='result_page_unbounded';list_artifact_id=$listPageArtifact.artifact_id
+        records=@(New-WeixinUiaCandidateExhaustionRecord 0)
+        found_result=[pscustomobject]@{
+            matched=$true;person_name='王承展';mobile='（010）1234 5678'
+            evidence_quote=$listPageEvidence;confidence=1.0;reason='llm_landline_binding'
+            phone_type='landline';normalized_phone='010-12345678'
+        }
+    }
+    $listLandlineOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $extractScript `
+        -ArtifactPath $listLandlineArtifact.artifact_ref -AssociationName '测试协会' -PersonName '王承展'
+    Assert ($LASTEXITCODE -eq 0) 'list landline without detail text reviews against the list artifact'
+    $listLandlineExtraction = $listLandlineOutput | ConvertFrom-Json
+    Assert ($listLandlineExtraction.matched -eq $true -and
+        $listLandlineExtraction.mobile -eq '010-12345678' -and
+        $listLandlineExtraction.phone_type -eq 'landline') 'list-sourced landline survives final artifact review'
 } finally {
     if (Test-Path -LiteralPath $artifactDir) { Remove-Item -LiteralPath $artifactDir -Recurse -Force }
 }
@@ -1262,8 +1286,8 @@ Assert (
     $entryText -match "source='result_page_unbounded';list_artifact_id=\`$artifact\.artifact_id\s+list_judge_status=\`$listJudgeStatus\s+list_judge_reason_code=\`$listJudgeReasonCode"
 ) 'direct list hit artifact retains safe judge diagnostics'
 Assert (
-    $entryText -match "kind='collect_result';status=\`$status;checked=\`$checked;failures=\`$failures\s+list_artifact_id=\`$artifact\.artifact_id\s+records=\`$records"
-) 'detail result links its unbounded list artifact'
+    $entryText -match "kind='collect_result';status=\`$status;checked=\`$checked;failures=\`$failures\s+source=Get-WeixinFoundResultSource\s+\`$foundJudge\s+\`$landlineJudge\s+\`$landlineFromList\s+list_artifact_id=\`$artifact\.artifact_id\s+records=\`$records"
+) 'detail result links its unbounded list artifact and derives the source from list origin'
 Assert ($entryText -match "source='result_page_unbounded'") 'found list result retains evidence source contract'
 Assert ($entryText -match 'Test-NewOcrViewportHash \$ocrHashes \$candidateOcrHash') 'duplicate ocr viewport stops'
 Assert (
@@ -1721,6 +1745,15 @@ $annotatedMobileJudge = Invoke-EvidenceJudge '王承展 18511597486' '协会' '�
 Assert ($annotatedMobileJudge.matched -and
     $annotatedMobileJudge.phone_type -eq 'mobile' -and
     $annotatedMobileJudge.normalized_phone -eq '18511597486') 'evidence judge annotates mobile hits with phone type'
+# ---- 最终汇总 source：仅当生效判定是「来自列表的座机备选」时才标列表来源 ----
+$listLandlineJudge = Invoke-DeterministicJudge '秘书处联系人王承展 电话 010-12345678' '王承展'
+$detailMobileJudge = Invoke-DeterministicJudge '王承展 18511597486' '王承展'
+Assert ($listLandlineJudge.phone_type -eq 'landline') 'fixture list judge is a landline hit'
+Assert ($detailMobileJudge.phone_type -eq 'mobile') 'fixture detail judge is a mobile hit'
+Assert ((Get-WeixinFoundResultSource $null $listLandlineJudge $true) -eq 'result_page_unbounded') 'effective list landline labels the final result with the list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $null $listLandlineJudge $false)) 'landline held only from details keeps records-based review without a list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $detailMobileJudge $listLandlineJudge $true)) 'a detail mobile hit overrides the list landline and drops the list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $null $null $false)) 'no effective hit carries no source label'
 $extractScriptText = Get-Content -LiteralPath (Join-Path $root 'scripts\extract-mobile.ps1') -Encoding UTF8 -Raw
 Assert ($extractScriptText -match 'normalized_phone' -and
     $extractScriptText -match 'phone_type=') 'extract-mobile outputs normalized phone and phone type'
@@ -1731,6 +1764,8 @@ Assert ($entryText -match '\$effectiveJudge = if \(\$foundJudge\) \{ \$foundJudg
     $entryText -match 'Get-WeixinCollectStatus\s+`\s*\$effectiveJudge' -and
     $entryText -match 'found_result=if\(\$effectiveJudge\)\{\$effectiveJudge\}else\{\$null\}'
 ) 'final collect result prefers the mobile hit and falls back to the held landline'
+Assert ($entryText -match '\$landlineJudge = \$listJudge\s+\$landlineFromList = \$true') 'the list landline fallback records its list origin for the final source label'
+Assert ($entryText -match 'source=Get-WeixinFoundResultSource\s+\$foundJudge\s+\$landlineJudge\s+\$landlineFromList\s+list_artifact_id=') 'final summary labels the source through the lib list-origin decision'
 Assert ($entryText -match 'phone_type=\$\(if\(\$effectiveJudge\)') 'collect done diag reports phone type'
 foreach ($diagLine in @($entryText -split '\r?\n' | Where-Object { $_ -match 'wechat_diag\.log' })) {
     Assert ($diagLine -notmatch '\$point\.name|point_name') 'plaintext diag log never carries the locating point name'

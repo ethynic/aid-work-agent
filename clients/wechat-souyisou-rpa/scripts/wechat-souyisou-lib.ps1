@@ -219,6 +219,21 @@ function Get-WeixinCollectStatus {
     return 'inconclusive'
 }
 
+# 最终汇总工件的来源标记：仅当生效判定是「来自列表的座机备选」时，
+# 标记 result_page_unbounded，extract-mobile 据此复核列表工件正文；
+# 详情阶段判出的座机/手机仍靠 records 正文复核，不标列表来源。
+function Get-WeixinFoundResultSource {
+    param(
+        [AllowNull()][object]$FoundJudge,
+        [AllowNull()][object]$LandlineJudge,
+        [bool]$LandlineFromList
+    )
+    if (-not $LandlineFromList) { return $null }
+    if ($FoundJudge) { return $null }
+    if (-not $LandlineJudge) { return $null }
+    return 'result_page_unbounded'
+}
+
 function Wait-WeixinDetailSettled {
     param(
         [Parameter(Mandatory)][scriptblock]$ForegroundGuard,

@@ -7,7 +7,7 @@
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
-| Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判 | 🔧 进行中 | 独立测试 Python 263 passed、PowerShell 离线三套通过（`test-static` 400 断言），CR 无 P0/P1（3 条 P2 见 Phase 4 节）；真机：文心正文 2/2、残留窗口后 search `captured`、详情路径 `checked=2 failures=0`；全量 50 家运行结果待补 |
+| Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判、列表座机命中在收尾工件丢失 | 🔧 进行中 | 独立测试 Python 263 passed、PowerShell 离线三套通过（`test-static` 400→408 断言），CR 无 P0/P1（P2 见 Phase 4 节）；真机：文心正文 2/2、残留窗口后 search `captured`、详情路径 `checked=2 failures=0`、座机命中经 `extract-mobile.ps1` 复核通过；前三处提交 38c45b61c。第四处独立测试：PowerShell 离线三套通过（新断言在改动前失败）、Python 回归 85 passed 与 `test_llm_judge` 18 passed，CR 无 P0/P1。重建 exe 首次全量跑到第 7 家因第四处缺陷停止，最终全量 50 家结果待补 |
 | Phase 1 | 联系电话：手机优先、无手机用座机（Python 全链路 + 微信 Judge + 测试） | ✅ 完成（2026-12-04） | Python 关联 16 个测试文件 330 passed；PowerShell 5.1 离线 `test-static` 248 断言及 uia-result-targets、window-session 通过；独立测试与 CR 完成（1 条 P1、3 条 P2 已修）；真机微信验收与出包当时未做，后随 Phase 3 完成；遗留见下 |
 | Phase 2 | 微信搜一搜输入操作可靠性（SendInput 原子组合键、复制证据链、焦点确认、去除裸 Alt+Tab） | ✅ 完成（2026-12-05） | 提交 1b48676c5、7a0ad6402、eada5cddf、be73aea53、0bf491403；PowerShell 离线三套通过（`test-static` 391 断言），每轮独立测试与 CR 未留 P0/P1（累计修 2 条挂死 P1 及若干 P2）；真机默认配置连续搜索 50/50（p50 5.7s、最长 6.7s，每轮核实关键词与复制），另按键路径 5/5；默认触发定为 keys。未覆盖：停靠形态在后续 60 轮内未出现（识别逻辑只有探测证据）、collect/详情路径未压测；UIA 焦点恢复分支在正式入口未被触发，后经脚本副本验证 3/3（见第 13 条） |
 | Phase 3 | 真机微信只查验收、重打 `association-cli.exe` 与安装包 | ✅ 完成（2026-12-05） | 提交 734cc6733（结果卡尺寸阈值按窗口 DPI 换算）。最终代码真机复测：连续搜索 10/10，详情页采集 2 轮各打开 2 个详情并复制（failures=0），另 1 轮无匹配结果卡安全结束。合并前回归：Python 242 passed、Electron 3 passed、PowerShell 离线三套通过（`test-static` 393 断言；离线测试已改用独立临时目录，模拟失败行不再写进真机诊断日志）。出包：`association-cli.exe` 160,177,752 字节（SHA256 `5d50c7e3493707ef363f7dc4b3f42f742c00c7fe0820cc784a31afef615f868a`，包内 6 个脚本与仓库逐字节一致）、`AssociationClient-1.2.0-win-x64.exe` 258,016,359 字节（解包核对内含同一 CLI）；两处 CLI `--help` 冒烟通过。未实际安装并启动 GUI；其余未覆盖项见文末 |
@@ -80,15 +80,18 @@
 
 ## Phase 4：全量真机运行暴露的缺陷（2026-12-16）
 
-用 1.2.0 交付版 exe 在命令行跑内置 50 家清单（`stability-search.ps1`，本地临时服务端），前 5 家即暴露三处让整批拿不到数据的问题。均先在真机复现并确认根因，再修复：
+用 1.2.0 交付版 exe 在命令行跑内置 50 家清单（`stability-search.ps1`，本地临时服务端），前 5 家即暴露三处让整批拿不到数据的问题；修复后重建 exe 再跑，前 7 家又暴露第四处（此前被第三处掩盖）。均先在真机复现并确认根因，再修复：
 
 | 问题 | 现象与根因（真机事实） | 修复 |
 |------|------|------|
 | 文心采集取到「追问建议」 | 文心页面改版后每条回答有 2 个 `.cosd-markdown-content`：正文在 `.ai-entry-block.ai-markdown`，追问块在 `.ai-entry-block.ai-follow-up`，比正文晚 0.5~1s 出现。旧逻辑取最后一个块，正文刚稳定就翻到 30 余字的追问句并判完成，导致第 1 步提取为空、拿不到官网、第 2 步被跳过（3/3 家复现） | `runtime/wenxin_collector.py` 的计数与取文统一排除 `.ai-follow-up` 内的块（排除法，容器类名再变时退回旧行为） |
 | 停止后每次搜索必败，且被当成「未搜索到」 | 停止/超时直接结束 RPA 子进程，`finally` 的窗口清理不执行；下一次会话只认不在基线里的新插件窗口，而微信复用残留窗口不新开，必报 `SOUYISOU_WINDOW_UNTRUSTED`（当日 15 次）。Python `search` 路径不检查 `ok`/`session_closed`，记成列表为空后继续跑完整批 | 入口脚本打开前关闭基线里的残留插件窗口并重算基线（lib 新增 `Close-WeixinStalePluginWindows`，诊断记 `stale_plugin_closed/remaining`）；`wechat_search_leader_name` 对非 ok 或会话未关闭的 payload 抛 `WechatRpaError(session_fatal=True)`，由批量层中止并保存部分结果 |
 | 详情路径整条查询作废 | 结果页底部的分区标题「<查询词> - 账号」（ListItem，名字同时含协会名和人名）被当成结果卡；点击后在同一标签页跳到分类页、列表页被替换，随后的 `Ctrl+W` 关掉整个窗口，抛 `RECOVERY_FAILED`（当日 9 个进入详情路径的会话 6 次） | `Select-WeixinUiaResultTargets` 新增可选的 `$SearchQuery`，名字以去空白查询词开头的候选排除；失败工件补 `records`（脱敏摘要）与 `window_session`（句柄） |
+| 列表命中的座机在收尾工件丢失 | 列表判定命中座机只记备选并继续进详情；详情循环结束后的最终汇总工件不带 `source`，`extract-mobile.ps1` 只在 `source -eq 'result_page_unbounded'` 时复核列表正文，否则只能遍历 `records[].text`。没进到详情（结果卡标题不同时含协会名和人名）时记录无正文，抛 `ARTIFACT_FOUND_RESULT_INVALID`，Python 报 `WECHAT_ARTIFACT_READ_FAILED`，座机被丢、角色显示「检索失败」（重建 exe 后前 7 家 3 家中招） | lib 新增 `Get-WeixinFoundResultSource`；入口记录座机备选是否来自列表判定，最终汇总工件仅在这种情况写 `source='result_page_unbounded'`，走既有列表正文复核，`extract-mobile.ps1` 不变 |
 
-真机验证（修复后）：文心对 2 家提问返回正文（437、527 字）；人为留下残留窗口后 `search` 6.5s `captured`（`stale_plugin_closed=1`，结束无残留）；「中国钢铁工业协会 姜维」详情路径 `checked=2 failures=0`，不再抛 `RECOVERY_FAILED`。
+真机验证（修复后）：文心对 2 家提问返回正文（437、527 字）；人为留下残留窗口后 `search` 6.5s `captured`（`stale_plugin_closed=1`，结束无残留）；「中国钢铁工业协会 姜维」详情路径 `checked=2 failures=0`，不再抛 `RECOVERY_FAILED`；「中国钢铁工业协会 白苗」座机命中工件带 `source`，`extract-mobile.ps1` 复核通过。重建 exe 首次全量跑到第 7 家：文心 7/7、官网 7 家尝试 2 家打不开、`RECOVERY_FAILED` 与 `SOUYISOU_WINDOW_UNTRUSTED` 均为 0，每家 76~147s。
+
+打包观察：用 master 代码重建的 `association-cli.exe`（含四处修复，SHA256 `bbb734c0d5e15fa173edf22d122cac4352a2f9c5ee3d4445e646882187ac528f`，包内 6 个脚本与仓库逐字节一致）为 223,506,743 字节（1.2.0 为 160,177,752），多出的 61MB 全部是 `pymupdf`——`src.*` 的导入链在 12/05 之后新引入，协会采集用不到；`build.spec` 的 `excludes` 未排除，另行处理。
 
 未修复、另行处理（全量运行中同时观察到）：官网打开即二次跳转无容错（`Execution context was destroyed`，实测 `www.chinaisa.org.cn`）；官网领导页搜索空转；`collect --server-url` 不传给 `llm-judge` 子进程；Excel 无失败原因列、处理时间为 UTC、官网列格式不一；9222 共享浏览器里任一挂死标签都会让 `connect_over_cdp` 超时 30s；开发态（非 exe）`-UseProjectLlm` 的 judge 回退本地大模型配置。
 

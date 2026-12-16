@@ -1121,6 +1121,8 @@ public static class WechatSouyisouWin32 {
         # 列表/详情先采到的座机命中先记为备选，不早停；全部搜完仍无手机号时，
         # 才以座机作为 found_result（手机优先，无手机用座机）。
         $landlineJudge = $null
+        # 座机备选是否来自列表判定：最终汇总据此决定 source 标记。
+        $landlineFromList = $false
         if ($UseProjectLlm) {
             if ($CliExe) {
                 # 打包：cli exe 内含 python + ProxyLLMGateway，不依赖客户机 python
@@ -1213,6 +1215,7 @@ public static class WechatSouyisouWin32 {
                 if ([string]$listJudge.phone_type -eq 'landline') {
                     # 座机只记为备选，不早停：继续进详情找手机号。
                     $landlineJudge = $listJudge
+                    $landlineFromList = $true
                 } else {
                     $detailArtifact = Protect-EvidenceArtifact $ArtifactDirectory @{
                         kind='collect_result';status='found';checked=0;failures=0
@@ -1764,6 +1767,7 @@ public static class WechatSouyisouWin32 {
             $effectiveJudge $recoveryEvidenceUnavailable $checked $Limit $failures
         $detailArtifact=Protect-EvidenceArtifact $ArtifactDirectory @{
             kind='collect_result';status=$status;checked=$checked;failures=$failures
+            source=Get-WeixinFoundResultSource $foundJudge $landlineJudge $landlineFromList
             list_artifact_id=$artifact.artifact_id
             records=$records
             list_judge_status=if ($listJudgeStatus){$listJudgeStatus}else{$null}
