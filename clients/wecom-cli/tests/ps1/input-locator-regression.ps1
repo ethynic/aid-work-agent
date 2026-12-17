@@ -29,10 +29,9 @@ function Get-WeComCachedPoints { param($Hwnd)
     if ($script:cache) { return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='cache'} }
     return $null
 }
-function Invoke-WeComCalibration { param($SelfName,$ArtifactDir,[switch]$TextSend)
+function Invoke-WeComCalibration { param($SelfName,$ArtifactDir)
     [void]$script:actions.Add('calibrate:'+$SelfName)
     if ($CalibrationFails) { Throw-DriverError 'UI_CHANGED' 'synthetic calibration failure' }
-    Assert-True $TextSend.IsPresent 'only the text-send calibration precedes the optional cold search recovery'
     $script:cache=$true
     return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='glm'}
 }
@@ -51,6 +50,7 @@ function Enter-WeComTextComposer { param($Main,$Point)
     return $true
 }
 function Test-WeComTextComposerFocus { param($Main,$Point,$Editor,[switch]$AllowSelection) $Editor.focus=101; return $true }
+function Test-WeComComposerEmpty { [void]$script:actions.Add('confirm-empty'); return $true }
 function Set-Clipboard { param($Value) [void]$script:actions.Add('clipboard:'+$Value) }
 function Test-WeComClipboardSource { param($Sequence,$Owner) return ($Sequence -eq 10 -and $Owner -eq [IntPtr]202) }
 function Wait-WeComPasteClipboardText { param($Expected,$Sequence,$Owner,$Clock)
@@ -91,7 +91,7 @@ try {
     Assert-True ($r.failure -eq '') "cached send should complete: $($r.failure)"
     Assert-True (@($r.actions | Where-Object {$_ -like 'calibrate:*'}).Count -eq 0) 'valid cache must skip model calibration'
     Assert-True ($script:cachedTextNavigation -and -not $r.coldSearchRecovery) 'only a cached text send may shorten navigation'
-    Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,clear,unicode:hello,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
+    Assert-True (($r.actions -join ',') -eq 'activate,search:Peer,copy-title,click-input,confirm-empty,unicode:hello,verify-composer,close-selection,enter') 'foreground and title must be confirmed before input, and the composer before Enter'
     $r=Run-Scenario $false 'Peer' ('line1'+[Environment]::NewLine+'line2')
     Assert-True ($r.failure -eq '') 'missing cache should calibrate and then send'
     Assert-True ($r.actions[0] -eq 'activate' -and $r.actions[1] -eq 'calibrate:Self') 'calibration must use verified self display name after activation'

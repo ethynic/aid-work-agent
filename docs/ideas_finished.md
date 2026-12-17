@@ -280,6 +280,8 @@
 | 20261212-0700 | 企微多群调度与桌面准备提效 | ✅ 已完成开发，修复锁冲突和监控补位，合并并发快照并精简发送准备。 | [设计](design/wecom/wecom-proxy-task-contract.md#p29-积压期间的监控与派发) | [计划](plans/plan-wecom-proxy-event-driven.md#p29-多群调度与桌面准备提效) |
 | 20261211-1700 | 企微多群批量发现与回复准备 | ✅ 已完成开发，100 群持续双槽准备并串行发送，本地回归通过。 | [设计](design/wecom/wecom-conversation-operations-design.md#多群批量发现与回复准备) | [计划](plans/plan-wecom-proxy-event-driven.md#p28-回复准备与设备发送解耦) |
 | 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
+| 20261203-1224 | 企微当前会话只读核对 | ✅ 已完成开发，发送前优先核对实时会话 ID，读不到时回退标题。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
+| 20261217-1631 | 企微标定与消息发送剪贴板恢复 | ✅ 已完成开发，标定和发送前重新复制核对，保留用户草稿，发送后只对账。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w51-剪贴板变化与输入恢复) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |
 | 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |
 | 20261207-1600 | 企微群聊原生成员提及 | ✅ 已完成开发，签名工具装配、本地实发及草稿回读恢复通过。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-native-mentions.md) |

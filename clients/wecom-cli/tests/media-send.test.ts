@@ -22,7 +22,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const python = join(root, '..', '..', 'venv', 'Scripts', 'python.exe')
 const helper = join(root, 'tests', 'py', 'read_session_fixture.py')
 const SELF = '9007199254740997'
-const VERSION = '5.0.11.6029'
+const VERSION = '5.0.13.8035'
 const ctx = (): OpContext => ({ signal: new AbortController().signal, progress: () => {} })
 const crypto = { protect: async (s: string) => Buffer.from(s).toString('base64'),
   unprotect: async (s: string) => Buffer.from(s, 'base64').toString('utf8') }
@@ -32,7 +32,7 @@ async function fixture() {
   execFileSync(python, [helper, base, 'unread-setup'], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
-  const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
+  const current: CurrentAccount = { account: SELF, windowPid: 4242, windowVersion: VERSION, dataDir: data }
   const stateDir = join(base, 'state')
   writeLocalState({ mode: 'db', version: VERSION, checked_at: 'fixture-epoch' }, stateDir)
   const deps: LocaldbReadDeps = {
@@ -113,6 +113,7 @@ test('图片唯一 101 出站记录才确认客户端记录，不声称原图片
     assert.equal(x.calls.length, 1)
     assert.match(x.calls[0]!.script, /send-image\.ps1$/)
     assert.ok(x.calls[0]!.args!.includes('-SelfName'))
+    assert.ok(x.calls[0]!.args!.includes('-SessionDigest'), 'image sends must also verify the resolved session')
     assert.ok(!x.calls[0]!.args!.includes('-ImageHash'))
     const status = createWecomSendStatusOperation({ artifactDirFn: () => x.f.artifacts, localdb: x.local, receiptCrypto: crypto })
     const checked = await status.execute({ receipt_id: x.result.data.receipt_id as string }, ctx())
