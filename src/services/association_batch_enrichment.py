@@ -122,11 +122,15 @@ class AssociationBatchResult(list["AssociationEnrichmentRow"]):
         *,
         aborted: bool = False,
         abort_error_code: str | None = None,
+        abort_reason: str | None = None,
         stopped: bool = False,
     ):
         super().__init__(rows)
         self.aborted = aborted
         self.abort_error_code = abort_error_code
+        # 熔断原因：credit_guard（余额不足）/ session_error（微信 RPA 会话级错误），
+        # 供客户端按原因给出对应提示（充值后重跑 / 直接重跑）
+        self.abort_reason = abort_reason
         # 用户主动停止（客户端「停止」按钮写停止文件）：已完成行保留，
         # 未处理行标记为 stopped
         self.stopped = stopped
@@ -167,6 +171,20 @@ def _stopped_row(association_name: str) -> "AssociationEnrichmentRow":
         association_name=association_name,
         processing_status="stopped",
         errors=["user_stopped"],
+        processed_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def _aborted_row(association_name: str, error_code: str) -> "AssociationEnrichmentRow":
+    """未处理（批次熔断）的占位行。
+
+    真机教训：会话级错误/余额不足中止后，未开始的协会如果不在结果里，
+    客户端会把它们当已完成清空输入框，未处理名单凭空消失。
+    """
+    return AssociationEnrichmentRow(
+        association_name=association_name,
+        processing_status="aborted",
+        errors=[f"aborted:{error_code}"],
         processed_at=datetime.now(timezone.utc).isoformat(),
     )
 
@@ -617,6 +635,9 @@ class AssociationBatchEnricher:
                     )
                     rows.aborted = True
                     rows.abort_error_code = error_code
+                    rows.abort_reason = "credit_guard"
+                    for rest_name in names[index + 1:]:
+                        _record(_aborted_row(rest_name, error_code))
                     self._progress(
                         f"[{association_name}] 余额不足停止采集"
                         f"（{error_code}），充值后重新运行即可继续"
@@ -631,6 +652,9 @@ class AssociationBatchEnricher:
                 self._report_row_final(exc.row)
                 rows.aborted = True
                 rows.abort_error_code = exc.error.error_code
+                rows.abort_reason = "session_error"
+                for rest_name in names[index + 1:]:
+                    _record(_aborted_row(rest_name, exc.error.error_code))
                 break
             except Exception as exc:
                 _record(

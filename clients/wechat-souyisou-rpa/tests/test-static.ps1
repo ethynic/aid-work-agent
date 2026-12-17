@@ -20,6 +20,24 @@ foreach ($file in @($entry,$lib)) {
 $entryText = Get-Content -LiteralPath $entry -Encoding UTF8 -Raw
 Assert ($entryText -notmatch '(?im)\$pid\s*=') 'must not overwrite PowerShell read-only $PID'
 Assert ($entryText -notmatch '(?im)^\s*\$keys\s*=\s*@\{') 'virtual key map must not shadow Invoke-SafeKeyChord Keys parameter'
+# list_judge OUT 诊断行的 reason 是大模型判定理由，会原样引用网页上的联系
+# 电话；写入前必须把连续 5 位及以上数字串替换成固定占位。
+$listJudgeOutIndex = $entryText.IndexOf('list_judge OUT:', [StringComparison]::Ordinal)
+Assert ($listJudgeOutIndex -ge 0) 'list_judge OUT diagnostic line exists'
+$listJudgeOutLineStart = $entryText.LastIndexOf('Add-Content', $listJudgeOutIndex, [StringComparison]::Ordinal)
+$listJudgeOutLineEnd = $entryText.IndexOf("`r`n", $listJudgeOutIndex, [StringComparison]::Ordinal)
+$listJudgeOutLine = $entryText.Substring($listJudgeOutLineStart, $listJudgeOutLineEnd - $listJudgeOutLineStart)
+Assert (
+    $listJudgeOutLineStart -ge 0 -and $listJudgeOutLineEnd -gt $listJudgeOutLineStart -and
+    $listJudgeOutLine.Contains('reason=$listJudgeDiagReason') -and
+    -not $listJudgeOutLine.Contains('$($listJudge.reason)')
+) 'list_judge OUT diagnostic writes the digit-masked reason'
+$maskCodeStart = $entryText.LastIndexOf('$listJudgeDiagReason = ', $listJudgeOutLineStart, [StringComparison]::Ordinal)
+Assert (
+    $maskCodeStart -ge 0 -and
+    $entryText.Substring($maskCodeStart, $listJudgeOutLineStart - $maskCodeStart).Contains(
+        "[regex]::Replace([string]`$listJudge.reason, '\d{5,}', '#####')")
+) 'list_judge OUT diagnostic masks digit runs of 5 or more in the reason'
 Assert ((Get-Content -LiteralPath $lib -Encoding UTF8 -Raw) -match `
     '\$Checked\s+-ge\s+\$Limit\s+-and\s+\$Failures\s+-eq\s+0') `
     'not_found requires every limited detail to succeed'

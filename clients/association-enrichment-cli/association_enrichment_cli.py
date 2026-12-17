@@ -86,13 +86,15 @@ async def run(args: argparse.Namespace) -> dict[str, object]:
     output = write_enrichment_workbook(rows, args.output)
     failed_count = sum(row.processing_status == "failed" for row in rows)
     batch_aborted = bool(getattr(rows, "aborted", False))
-    aborted_count = (len(names) - len(rows)) + (1 if batch_aborted else 0)
+    # 熔断时未开始的协会在 rows 里是 aborted 占位行（partial jsonl/Excel 都有），
+    # 按状态计数：实际尝试过 = complete/partial/failed，未处理 = aborted
+    aborted_count = sum(row.processing_status == "aborted" for row in rows)
     business_failed = failed_count > 0 or batch_aborted
     return {
         "ok": not business_failed,
         "business_status": "failed" if business_failed else "completed",
         "association_count": len(names),
-        "processed_count": len(rows),
+        "processed_count": len(rows) - aborted_count,
         "aborted_count": aborted_count,
         "abort_error_code": getattr(rows, "abort_error_code", None),
         "complete_count": sum(row.processing_status == "complete" for row in rows),

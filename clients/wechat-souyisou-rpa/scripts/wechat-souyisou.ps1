@@ -1189,7 +1189,10 @@ public static class WechatSouyisouWin32 {
         $mobileCandidates = @(Get-MobileCandidates $text)
         Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] list_judge IN: person=$PersonName text_len=$($text.Length) mobile_candidates=$($mobileCandidates.Count) has_judge=$([bool]$judge) assoc=$AssociationName"
         $listJudge = Invoke-EvidenceJudge $text $AssociationName $PersonName $judge
-        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] list_judge OUT: matched=$($listJudge.matched) inconclusive=$($listJudge.inconclusive) reason=$($listJudge.reason) person=$PersonName"
+        # 判定理由会原样引用网页上的联系电话，写入诊断日志前把连续 5 位及
+        # 以上数字串替换成固定占位（其余文字保留）。
+        $listJudgeDiagReason = [regex]::Replace([string]$listJudge.reason, '\d{5,}', '#####')
+        Add-Content -Path "$env:TEMP\wechat_diag.log" -Value "[$([DateTimeOffset]::Now.ToString('HH:mm:ss'))] list_judge OUT: matched=$($listJudge.matched) inconclusive=$($listJudge.inconclusive) reason=$listJudgeDiagReason person=$PersonName"
             if ($listJudge.token_usage) { $llmUsages += $listJudge.token_usage }
             $listJudgeStatus = if ($listJudge.matched) {
                 'matched'

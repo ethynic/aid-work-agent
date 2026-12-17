@@ -194,13 +194,17 @@ async def test_cleanup_failure_keeps_verified_mobile_and_stops_batch():
     assert calls == ["陈戟"]
     assert rows.aborted is True
     assert rows.abort_error_code == "PLUGIN_CLOSE_TIMEOUT"
-    assert [row.association_name for row in rows] == ["测试协会"]
+    assert rows.abort_reason == "session_error"
+    assert [row.association_name for row in rows] == ["测试协会", "不得继续协会"]
     assert rows[0].values["secretary_general_mobile"] == "18512345678"
     assert "wechat:秘书长" in rows[0].sources
     assert any(
         error == "wechat:秘书长:PLUGIN_CLOSE_TIMEOUT:cleanup"
         for error in rows[0].errors
     )
+    # 未开始的协会必须以 aborted 占位行存在（errors 带错误码），不能凭空消失
+    assert rows[1].processing_status == "aborted"
+    assert rows[1].errors == ["aborted:PLUGIN_CLOSE_TIMEOUT"]
 
 
 @pytest.mark.asyncio
@@ -272,6 +276,96 @@ async def test_last_association_session_failure_is_explicitly_aborted():
     assert len(rows) == 2
     assert rows.aborted is True
     assert rows.abort_error_code == "SESSION_CLEANUP_FAILED"
+    assert rows.abort_reason == "session_error"
+    # 中止发生在最后一家：不产生多余占位行
+    assert [row.association_name for row in rows] == ["正常协会", "最后协会"]
+
+
+@pytest.mark.asyncio
+async def test_session_abort_records_remaining_associations_as_aborted(tmp_path):
+    """会话级错误中止：剩余协会全部记为 aborted 占位行（partial jsonl 和
+    Excel 都有），abort_reason 标 session_error，已完成行保持原状态。
+
+    真机教训：第 33 家 FOREGROUND_LOST 中止后，剩余 17 家在事件和 Excel
+    里都不存在，GUI 收到 complete 把输入框清空，未处理名单凭空消失。
+    """
+    from src.services.association_batch_enrichment import WechatRpaError
+
+    final_reports = []
+
+    class _Reporter:
+        def __call__(self, _message):
+            pass
+
+        def report_final(self, association, status):
+            final_reports.append((association, status))
+
+    async def resolve(_name):
+        return "https://example.cn"
+
+    async def collect(_url, _headless, **kwargs):
+        return {"secretary_general_name": "秘书甲"}
+
+    async def fallback(_name):
+        return {"address": "北京市"}
+
+    async def wechat(association, _person, _role):
+        if association == "中断协会":
+            raise WechatRpaError(
+                "FOREGROUND_LOST",
+                stage="chord",
+                session_fatal=True,
+            )
+        return "18612345678"
+
+    enricher = AssociationBatchEnricher(
+        official_site_resolver=resolve,
+        official_profile_collector=collect,
+        fallback_profile_provider=fallback,
+        wechat_mobile_provider=wechat,
+        progress_reporter=_Reporter(),
+    )
+    partial_path = tmp_path / "result.xlsx.partial.jsonl"
+
+    rows = await enricher.enrich_many(
+        ["前协会", "中断协会", "后协会一", "后协会二"],
+        partial_path=partial_path,
+    )
+
+    assert rows.aborted is True
+    assert rows.abort_error_code == "FOREGROUND_LOST"
+    assert rows.abort_reason == "session_error"
+    assert [row.association_name for row in rows] == [
+        "前协会", "中断协会", "后协会一", "后协会二",
+    ]
+    # 已完成行保持原有状态与数据
+    assert rows[0].processing_status == "partial"
+    assert rows[0].values["secretary_general_mobile"] == "18612345678"
+    assert rows[1].processing_status == "partial"
+    # 剩余协会都是 aborted 占位行，errors 带中止错误码
+    assert rows[2].processing_status == "aborted"
+    assert rows[2].errors == ["aborted:FOREGROUND_LOST"]
+    assert rows[3].processing_status == "aborted"
+    assert rows[3].errors == ["aborted:FOREGROUND_LOST"]
+    # 占位行不触发 report_final（与 stopped 行一致，只上报真实处理过的行）
+    assert [name for name, _status in final_reports] == ["前协会", "中断协会"]
+    # partial jsonl 每行都落盘（含 aborted 占位行）
+    lines = partial_path.read_text(encoding="utf-8").strip().splitlines()
+    assert [json.loads(line)["processing_status"] for line in lines] == [
+        "partial", "partial", "aborted", "aborted",
+    ]
+    # Excel 同样包含 aborted 占位行
+    output = write_enrichment_workbook(rows, tmp_path / "result.xlsx")
+    workbook = load_workbook(output, data_only=True)
+    try:
+        worksheet = workbook.active
+        table_rows = list(worksheet.iter_rows(values_only=True))
+        header = list(table_rows[0])
+        status_column = header.index("处理状态")
+        statuses = [row[status_column] for row in table_rows[1:]]
+    finally:
+        workbook.close()
+    assert statuses == ["partial", "partial", "aborted", "aborted"]
 
 
 def test_excel_contains_business_and_audit_columns_but_error_is_redacted(tmp_path):
@@ -1198,13 +1292,16 @@ async def test_credit_guard_stops_batch_before_next_association():
     rows = await enricher.enrich_many(["协会一", "协会二", "协会三"])
 
     assert guard_calls and len(guard_calls) == 2  # 第二个协会开始前拦停
-    assert [r.association_name for r in rows] == ["协会一", "协会二"]
+    assert [r.association_name for r in rows] == ["协会一", "协会二", "协会三"]
     assert rows[0].processing_status == "partial"
     assert rows[1].processing_status == "aborted"
     assert "credit_guard:NO_CREDIT" in rows[1].errors
     assert rows.aborted is True
     assert rows.abort_error_code == "NO_CREDIT"
-    # 协会三未处理
+    assert rows.abort_reason == "credit_guard"
+    # 守卫拦停时未开始的协会也记为 aborted 占位行（errors 带 aborted 前缀）
+    assert rows[2].processing_status == "aborted"
+    assert rows[2].errors == ["aborted:NO_CREDIT"]
 
 
 @pytest.mark.asyncio

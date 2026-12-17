@@ -199,6 +199,29 @@ def _make_credit_guard(server_url: str, access_token: str):
 
     return _guard
 
+
+def _abort_error_message(
+    abort_reason: Optional[str],
+    error_code: Optional[str],
+    remaining: list,
+) -> str:
+    """批次熔断提示文案：按原因措辞，未处理协会逐个列出。
+
+    真机教训：旧文案写死「充值后重新运行」，但会话级错误与余额无关，
+    误导用户去充值。
+    """
+    remaining_text = "、".join(remaining) or "无"
+    if abort_reason == "credit_guard":
+        return (
+            f"余额不足，批次已停止（{error_code}），"
+            f"未处理协会：{remaining_text}；充值后重新运行即可继续"
+        )
+    return (
+        f"批次已停止（{error_code}），"
+        f"未处理协会：{remaining_text}；重新运行即可继续"
+    )
+
+
 async def cmd_collect(args: argparse.Namespace) -> int:
     """协会信息收集主流程。"""
     access_token = get_access_token()
@@ -300,7 +323,7 @@ async def cmd_collect(args: argparse.Namespace) -> int:
 
         rows = await enricher.enrich_many(names, partial_path=partial_path)
         if rows.aborted:
-            # 余额不足等批次熔断：明确提示 + 服务端遥测，充值后重跑即可
+            # 余额不足/会话错误等批次熔断：明确提示 + 服务端遥测
             remaining = [
                 r.association_name
                 for r in rows
@@ -309,9 +332,8 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             emit_error(
                 association="",
                 error_code=rows.abort_error_code or "BATCH_ABORTED",
-                message=(
-                    f"批次已停止（{rows.abort_error_code}），"
-                    f"未处理协会：{'、'.join(remaining) or '无'}；充值后重新运行即可继续"
+                message=_abort_error_message(
+                    rows.abort_reason, rows.abort_error_code, remaining
                 ),
                 session_fatal=True,
             )
@@ -346,6 +368,34 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             )
             return 2
 
+        if rows.aborted:
+            # 批次熔断：不发 complete（前端会显示「收集完成」并清空输入框，
+            # 未处理名单凭空消失），改发 stopped 回填未处理协会；退出码 3 不变
+            completed = [
+                r.association_name
+                for r in rows
+                if r.processing_status in ("complete", "partial")
+            ]
+            failed = [
+                r.association_name for r in rows if r.processing_status == "failed"
+            ]
+            remaining = [
+                r.association_name for r in rows if r.processing_status == "aborted"
+            ]
+            emit_log(
+                "INFO",
+                f"批次已停止：完成 {len(completed)}、失败 {len(failed)}、"
+                f"未处理 {len(remaining)}，部分结果已保存",
+            )
+            emit_stopped(
+                session_id=session_id,
+                completed=completed,
+                failed=failed,
+                remaining=remaining,
+                output=output,
+            )
+            return 3
+
         # 真实总消耗 = 任务前余额 - 任务后余额（含微信 judge 子进程的消耗）
         balance_after = _query_balance(server_url, access_token)
         total_consumed = round(balance_before - balance_after, 2) if balance_before is not None and balance_after is not None else reporter.total_consumed
@@ -354,7 +404,6 @@ async def cmd_collect(args: argparse.Namespace) -> int:
         complete_count = sum(1 for r in rows if r.processing_status == "complete")
         partial_count = sum(1 for r in rows if r.processing_status == "partial")
         failed_count = sum(1 for r in rows if r.processing_status == "failed")
-        aborted_count = sum(1 for r in rows if r.processing_status == "aborted")
 
         emit_complete(
             session_id=session_id,
@@ -365,13 +414,10 @@ async def cmd_collect(args: argparse.Namespace) -> int:
                 "complete": complete_count,
                 "partial": partial_count,
                 "failed": failed_count,
-                "aborted": aborted_count,
             },
         )
 
-        # 退出码：全部成功 0，部分失败 2，全失败 1，余额不足熔断 3
-        if rows.aborted:
-            return 3
+        # 退出码：全部成功 0，部分失败 2，全失败 1（熔断 3 已在上方提前返回）
         if failed_count == len(rows):
             return 1
         if failed_count > 0:
