@@ -188,7 +188,7 @@ async function prepareTextSend(
   if (resolvedSession?.baseline && !row) throw new Error('invalid resolved baseline')
   let mentionMembers: TextSendPreparation['mentionMembers'] = []
   if (mentionIds.length) {
-    // The native driver opens a default search result by title before replacing its draft.
+    // The native driver opens a default search result by title before composing a mention.
     const titleConversation = await resolveFocusConversation(query, target.name, account, undefined, undefined, 'literal')
     if (titleConversation !== conversationId) {
       throw new CodedOperationError('TARGET_NOT_FOUND', '会话名称未唯一指向原群，未发送成员提及', 'none')

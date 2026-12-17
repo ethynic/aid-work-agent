@@ -553,13 +553,17 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
   } finally { f.close() }
 })
 
-test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
+test('文本发送先核对目标标题和空草稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
-  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', clear)
+  const empty = src.indexOf('Test-WeComComposerEmpty $main $currentPoint $editor')
+  const text = src.indexOf('Send-WeComComposerText $main $currentPoint $editor')
+  const mention = src.indexOf('Set-WeComMentionComposer $main $currentPoint $editor')
+  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', text)
   const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
-  assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
+  assert.ok(titleCheck > -1 && empty > titleCheck && mention > empty && text > empty)
+  assert.equal(src.includes('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E'), false)
+  assert.ok(confirm > text && enter > confirm && enter > mention)
   assert.equal(src.includes('Invoke-WeComChatOcr'), false)
   assert.equal(src.includes('Invoke-WeComJev'), false)
 })
