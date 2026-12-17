@@ -291,6 +291,23 @@ function Get-WeComCachedPoints {
     return @{ x = $titleX; y = 38; divider_x = 400; input_x = 762; input_y = 634; source = 'cache' }
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
+function Test-WeComMainWindow { return $true }
+function Get-WeComTopLevelWindows {
+    Get-WeComWindowInfo
+    if ([WeComWin32]::Mode -eq 'live-other-window' -or
+        ([WeComWin32]::Mode -eq 'live-panel' -and $script:Actions.Contains('live'))) {
+        @{ Hwnd = 202; Visible = $true; Pid = 7; W = 900; H = 650; Class = 'OtherWindow' }
+    }
+}
+function Invoke-WeComLiveSessionProbe {
+    $repeat = $script:Actions.Contains('live')
+    [void]$script:Actions.Add('live')
+    if ($repeat -and $FallbackTitle) { return 'timeout' }
+    if ([WeComWin32]::Mode -eq 'live-unavailable') { return 'unknown' }
+    if ([WeComWin32]::Mode -eq 'live-lost-focus') { [WeComSearchFocusWin32]::Front = 404 }
+    if ([WeComWin32]::Mode -eq 'live-mismatch' -or [WeComWin32]::Copies -gt 0) { return 'mismatch:cache' }
+    return 'match:cache'
+}
 function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
 function Get-WeComSearchPanels { param($Main)
     if ([WeComWin32]::Mode -eq 'current-panel') { return @{ Hwnd = 404 } }
@@ -306,6 +323,7 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
         if ([WeComWin32]::Mode -eq 'current-conflict') { return $null }
         if ([WeComWin32]::Mode -eq 'current-lost') { [WeComSearchFocusWin32]::Front = 404 }
     }
+    if ($FallbackTitle -and ($CheckLive -or [WeComWin32]::Copies -gt 0)) { return $FallbackTitle }
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
     if ([WeComWin32]::Mode -like 'click-recovery-*') {
         if ($script:TitleModes.Count -eq 1) {
@@ -319,7 +337,6 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
     }
     return $TargetName
 }
-function Test-WeComSendTitleMatch { param($Title, $Expected, $Section) return $Title -ceq $Expected }
 function Invoke-WeComMentionCodec($Python, $Request) {
     Assert-True ($Request.text -ceq $Text -and $Request.members.Count -eq 1 -and
         $Request.members[0].user_id -eq '9007199254740999') 'the full body and exact member ID must reach the codec'
@@ -361,6 +378,9 @@ function Get-WeComCopyFocusTrace($Copy) {
     return 'focus_hwnd=101 caret_hwnd=101'
 }
 function Write-DriverLog { param($Msg)
+    if ([WeComWin32]::Mode -eq 'live-before-click' -and $Msg -like 'text_send phase=composer_click_begin *') {
+        [WeComSearchFocusWin32]::Front = 404
+    }
     if ([WeComWin32]::Mode -eq 'diagnostic-log-failed') { throw 'scrub-me-private-text' }
     if (([WeComWin32]::Mode -eq 'paste-clipboard-generation-changed' -or
             ([WeComWin32]::Mode -eq 'retry-clipboard-changed' -and [WeComWin32]::Pastes -eq 1)) -and
@@ -387,7 +407,14 @@ $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
 $singleLineText = "  Exact$([char]0x6D4B)$([char]0x8BD5)$([char]::ConvertFromUtf32(0x1F642)) e$([char]0x0301)  "
 function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message,
-        [string]$CurrentChatState) {
+        [string]$CurrentChatState, [switch]$CheckLive, [string]$FallbackTitle, [switch]$AllowPlainWechatTitle) {
+    if ($FallbackTitle) { $Section = 'contact'; $TargetName = 'Peer@微信' }
+    if ($CheckLive -or $Mode -like '*live-*') {
+        $SessionPython = 'synthetic'
+        $SessionPid = 7
+        $SessionScope = 'a' * 64
+        $SessionDigest = 'b' * 64
+    }
     if ($PSBoundParameters.ContainsKey('Message')) { $Text = $Message }
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
@@ -413,7 +440,7 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     }
     $script:original = [WeComWin32]::Composer
     [WeComSearchFocusWin32]::Front = 404
-    if ($CurrentChatState -and $Mode -ne 'current-background') { [WeComSearchFocusWin32]::Front = 101 }
+    if ($MediaDriver -or ($CurrentChatState -and $Mode -ne 'current-background')) { [WeComSearchFocusWin32]::Front = 101 }
     $script:Actions = [WeComWin32]::Actions; $script:Actions.Clear()
     $script:TitleModes = New-Object Collections.ArrayList
     $script:TitleForegroundModes = New-Object Collections.ArrayList
@@ -504,6 +531,54 @@ if ($MentionOnly) {
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
 $hint = '7.101.0.0.1117.768.96.934.10'
+foreach ($mode in @('live-match','mention-live-match')) {
+    $r = Run-Case $mode
+    Assert-True ($r.result.sent -and $r.actions -like 'activate,navigate,live,input-click,*' -and
+        $r.actions -notmatch 'title' -and $r.keys -eq '39:256,39:257,13:256,13:257') (
+        'fresh live session proof replaces only title copy, including native mentions')
+}
+foreach ($state in @('', $hint)) {
+    $r = Run-Case 'live-mismatch' -CurrentChatState $state
+    Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'title|input-click' -and
+        -not $r.keys) 'neither a matching title nor an eligible current-chat hint may override another session ID'
+}
+$r = Run-Case 'live-other-window'
+Assert-True ($r.result.sent -and $r.actions -eq $expectedActions) 'another visible chat window makes the last opened session unreliable'
+$r = Run-Case 'live-unavailable'
+Assert-True ($r.result.sent -and $r.actions -eq $expectedActions.Replace('title','live,title')) 'an unreadable ID must still require a fresh copied title'
+$r = Run-Case 'live-panel'
+Assert-True ($r.result.sent -and $r.actions -eq $expectedActions.Replace('title','live,title')) 'a second window during the probe requires title proof'
+$r = Run-Case 'first-read-change' -CheckLive
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -like '*ctrl-43,live' -and
+    $r.actions -notmatch 'title' -and -not $r.keys) 're-check ID after an interrupted read and never send on a changed target'
+$r = Run-Case 'live-lost-focus'
+Assert-True (-not $r.result.sent -and $r.actions -notmatch 'input-click' -and -not $r.keys) 'a moved foreground invalidates the matching live ID'
+function Test-MediaDraft([string]$MediaDriver) {
+    # Execute the real driver up to the clipboard write, never touching a system clipboard.
+    $source = [IO.File]::ReadAllText((Join-Path $DriverDir $MediaDriver))
+    $start = $source.IndexOf('$sw = [Diagnostics.Stopwatch]')
+    $body = [scriptblock]::Create($source.Substring($start, $source.IndexOf('$clipOk =') - $start) + "return 'ready'")
+    function Send-WeComClick { throw 'unverified click' }
+    function Clear-WeComFocusedInput { throw 'draft deletion' }
+    $r = Run-Case 'existing-draft' -CheckLive
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -eq 'navigate,live,input-click,ctrl-24,ctrl-23' -and
+        [WeComWin32]::Composer -ceq 'private-existing' -and -not $r.keys) ("preserve existing drafts before media paste: $MediaDriver " + $r.failure)
+    $r = Run-Case 'exact'
+    Assert-True ($r.result -eq 'ready' -and $r.actions -eq 'navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41') 'only a proven empty editor allows a media paste'
+}
+Test-MediaDraft 'send-image.ps1'
+Test-MediaDraft 'send-file.ps1'
+foreach ($mode in @('first-read-change','live-before-click')) {
+    $r = Run-Case $mode -CheckLive -FallbackTitle 'Peer @微信'
+    Assert-True ($r.result.sent -and $r.actions -like '*live,*live,title,input-click,*' -and $r.keys -eq '39:256,39:257,13:256,13:257') (
+        "an ID timeout on retry must use the normal external-contact title rules: $mode " + $r.failure)
+}
+$r = Run-Case 'first-read-change' -CheckLive -FallbackTitle 'Peer' -AllowPlainWechatTitle
+Assert-True ($r.result.sent -and $r.reads -eq 2) 'explicit permission for a plain contact title survives a probe timeout'
+$r = Run-Case 'first-read-change' -CheckLive -FallbackTitle 'Peer'
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and -not $r.keys) 'do not relax a required WeChat suffix'
+$r = Run-Case 'first-read-change' -FallbackTitle 'Peer @微信'
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and -not $r.keys) 'two actual copies must still agree exactly'
 $alreadyFront = $expectedActions.Substring('activate,'.Length)
 $r = Run-Case 'existing-draft'
 Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and [WeComWin32]::Composer -ceq 'private-existing' -and
@@ -772,5 +847,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=84'
+Write-Output 'PS_SEND_COMPOSER_OK cases=102'
 Test-WeComMentionReadback

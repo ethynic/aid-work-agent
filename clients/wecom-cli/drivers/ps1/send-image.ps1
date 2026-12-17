@@ -4,6 +4,10 @@ param(
     [string]$Subtitle = '',
     [string]$Section = '',
     [switch]$AllowPlainWechatTitle,
+    [string]$SessionPython,
+    [int]$SessionPid,
+    [string]$SessionScope,
+    [string]$SessionDigest,
     [Parameter(Mandatory)][string]$ImagePath,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir
@@ -38,8 +42,11 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     if ($null -eq $currentPoint) {
         Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
     }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint
-    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
+    $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+    $title = if ($sessionMatched) { $TargetName } else {
+        Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint
+    }
+    if (-not $sessionMatched -and -not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
         }
@@ -47,14 +54,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         if ($currentPoint.source -eq 'cache' -and (Test-Path -LiteralPath $currentPoint.cache_path)) {
             Remove-Item -LiteralPath $currentPoint.cache_path -Force
         }
-        Throw-DriverError 'TARGET_NOT_FOUND' ('搜索默认会话标题「' + $title + '」与目标不一致，未输入或发送消息')
+        Throw-DriverError 'TARGET_NOT_FOUND' '搜索默认会话标题与目标不一致，未输入或发送消息'
     }
-    $screenX = [int]($main.X + $currentPoint.input_x)
-    $screenY = [int]($main.Y + $currentPoint.input_y)
-    [void](Send-WeComClick -Hwnd $mainHwnd -ScreenX $screenX -ScreenY $screenY)
+    if (-not (Enter-WeComTextComposer $main $currentPoint)) {
+        Throw-DriverError 'UI_CHANGED' '无法点击企业微信前台输入区，未输入或发送消息'
+    }
     Start-Sleep -Milliseconds 300
-    if (-not (Clear-WeComFocusedInput -Hwnd $mainHwnd)) {
-        Throw-DriverError 'UI_CHANGED' '输入区清理键未成功投递，未输入或发送消息'
+    if (-not (Test-WeComComposerEmpty $main $currentPoint @{})) {
+        Throw-DriverError 'UI_CHANGED' '输入区有草稿或无法确认空白，已保留原内容，未发送消息'
     }
     # 剪贴板图片由企微异步读取；覆盖后不立即恢复。
     $clipOk = $false

@@ -603,6 +603,58 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
 }
 
 
+function Invoke-WeComLiveSessionProbe($SessionPython, $SessionPid, $SessionScope, $SessionDigest) {
+    $program = Join-Path $PSScriptRoot '..\py\wecom_session_match.py'
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $SessionPython
+    $start.Arguments = '-I -B "' + $program + '" ' + $SessionPid + ' ' + $SessionScope + ' ' + $SessionDigest
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $child.WaitForExit(4000)) { $child.Kill(); return 'timeout' }
+        if ($child.ExitCode -eq 0) { return $child.StandardOutput.ReadToEnd().Trim() }
+    } finally { $child.Dispose() }
+}
+
+function Test-WeComSingleSessionWindow($Main) {
+    # 草稿查询只指向最近打开的会话。排除其他聊天窗口和未关闭的搜索面板。
+    $windows = @(Get-WeComTopLevelWindows -ProcessIds @($Main.Pid) | Where-Object {
+        $_.Visible -and $_.Class -notin @('TitleBarWindow','PerryShadowWnd') -and
+            (($_.W -gt 1 -and $_.H -gt 1) -or [WeComWin32]::IsIconic([IntPtr]$_.Hwnd))
+    })
+    return $windows.Count -eq 1 -and $windows[0].Hwnd -eq $Main.Hwnd
+}
+
+function Test-WeComLiveSession($Main, [string]$SessionPython, [int]$SessionPid, [string]$SessionScope, [string]$SessionDigest) {
+    if (-not $SessionPython) { return $false }
+    if ($Main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $result = 'unknown'
+    try {
+        if ([WeComWin32]::GetForegroundWindow() -eq [IntPtr]$Main.Hwnd -and (Test-WeComMainWindow $Main)) {
+            if (-not (Test-WeComSingleSessionWindow $Main)) { $result = 'multiple_windows' }
+            else {
+                $reply = Invoke-WeComLiveSessionProbe $SessionPython $SessionPid $SessionScope $SessionDigest
+                if ($reply -cmatch '^(?:(?:match|mismatch):(?:cache|scan)|timeout)$') { $result = $reply }
+                if ($result -like 'match:*' -and -not (Test-WeComSingleSessionWindow $Main)) { $result = 'multiple_windows' }
+            }
+        }
+    } catch { $result = 'unknown' }
+    try { Write-DriverLog "session_check result=$result elapsed_ms=$($clock.ElapsedMilliseconds)" } catch {}
+    if ($result -like 'mismatch:*') {
+        Throw-DriverError 'TARGET_NOT_FOUND' '当前会话与目标不一致，未发送'
+    }
+    if ($result -notlike 'match:*') { return $false }
+    if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Main.Hwnd -or
+            -not (Test-WeComSearchWindowUnchanged $Main (Get-WeComWindowInfo ([IntPtr]$Main.Hwnd)))) {
+        Throw-DriverError 'UI_CHANGED' '会话核对期间主窗口变化，未发送'
+    }
+    return $true
+}
+
 function Test-WeComTitleMatch {
     param([string]$Title, [string]$Expected, [switch]$RequireWechat, [switch]$Group)
     if ($Group) { return [string]::Equals($Title, $Expected, [StringComparison]::Ordinal) }
@@ -788,6 +840,21 @@ function Enter-WeComTextComposer($Main, $Point) {
     if ([WeComSearchFocusWin32]::GetAncestor($hit, 2) -ne $hwnd -or
             -not [WeComForegroundInput]::SetCursorPos($screen.X, $screen.Y)) { return $false }
     return [WeComForegroundInput]::LeftClick($hwnd, $screen.X, $screen.Y)
+}
+
+function Test-WeComComposerEmpty($Main, $Point, $Editor) {
+    # 用原来全选、删除的时间核对文首、文末与全选后的光标。无复制结果不能证明没有草稿。
+    $start = $null
+    foreach ($key in @(0x24, 0x23, 0x41)) {
+        if (-not (Send-WeComTextComposerKey $Main $Point $Editor $key -Control)) {
+            Throw-DriverError 'UI_CHANGED' '无法核对原输入区的草稿，未输入或发送消息'
+        }
+        Start-Sleep -Milliseconds 150
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor)) { return $false }
+        if ($null -eq $start) { $start = $Editor.position }
+        elseif ($start.X -ne $Editor.position.X -or $start.Y -ne $Editor.position.Y) { return $false }
+    }
+    return $true
 }
 
 function Test-WeComTextComposerFocus($Main, $Point, $Editor, [switch]$AllowSelection) {

@@ -10,6 +10,7 @@
  * ref 正常发送 / probe 身份失败按自身错误码透传不静默 / 标题核对先于清草稿。
  */
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { channel } from 'node:diagnostics_channel'
@@ -62,20 +63,20 @@ interface Fixture {
   close(): void
 }
 
-async function fixture(setup = 'unread-setup'): Promise<Fixture> {
+async function fixture(setup = 'unread-setup', version = VERSION): Promise<Fixture> {
   const base = mkdtempSync(join(tmpdir(), 'wecom-p2-sendverify-'))
   execFileSync(python, [helper, base, setup], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
   const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
   const stateDir = join(base, 'state')
-  writeLocalState({ mode: 'db', version: VERSION, checked_at: 'fixture-epoch' }, stateDir)
+  writeLocalState({ mode: 'db', version, checked_at: 'fixture-epoch' }, stateDir)
   const deps: LocaldbReadDeps = {
     probeAccountFn: async () => current,
     detectInstallFn: async opts => ({ installed: true, pid: opts?.processPid ?? 4242,
-      exe_path: 'C:\\synthetic\\WXWork.exe', install_dir: 'C:\\synthetic', version: VERSION,
+      exe_path: 'C:\\synthetic\\WXWork.exe', install_dir: 'C:\\synthetic', version,
       version_source: 'process', process_started_at: null, upgrade_signals: [] }),
-    loadMatrixFn: () => ({ entries: { [VERSION]: { status: 'validated', algorithm: 'wxaes128cbc-nonlegacy',
+    loadMatrixFn: () => ({ entries: { [version]: { status: 'validated', algorithm: 'wxaes128cbc-nonlegacy',
       page_size: 4096, db_magic: readFileSync(data.db_paths!.message!).subarray(0, 8).toString('hex') } } }),
     loadKeyFn: async () => ({ keyHex: KEY, savedAt: 'fixture' }),
     stateDir, keyDir: stateDir, workBaseDir: join(base, 'work'), logFn: () => true,
@@ -207,6 +208,7 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
     assert.ok(!args.includes('-AllowPlainWechatTitle'))
+    assert.equal(args.includes('-SessionDigest'), false, 'unsupported process versions must retain title checks')
     assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
@@ -953,7 +955,7 @@ test('只读核验期间原阶段已失效：返回confirmed前复核存在性�
 
 for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-group'] as const) {
   test('mention intent is confirmed only by the same structured recipient: ' + stage, windows, async () => {
-    const f = await fixture()
+    const f = await fixture('unread-setup', '5.0.13.8035')
     try {
       const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
       mock.onSend = () => execFileSync(python, [helper, f.base, stage], { windowsHide: true })
@@ -980,6 +982,10 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
         'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args.includes('-CurrentChatState'), false, 'native mentions must navigate')
+      assert.equal(args[args.indexOf('-SessionPid') + 1], '4242')
+      assert.equal(args[args.indexOf('-SessionScope') + 1], createHash('sha256').update(SELF).digest('hex'))
+      assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.equal(args.includes('R:project'), false, 'use the stable target without passing its raw ID')
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
       const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)

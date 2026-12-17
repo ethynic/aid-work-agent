@@ -4,6 +4,10 @@ param(
     [string]$Subtitle = '',
     [string]$Section = '',
     [switch]$AllowPlainWechatTitle,
+    [string]$SessionPython,
+    [int]$SessionPid,
+    [string]$SessionScope,
+    [string]$SessionDigest,
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
@@ -38,21 +42,6 @@ function Test-WeComMessageTextEqual([string]$Expected, [string]$Actual) {
     # 只归一化 Windows / Qt 换行表示，保留其他字符、大小写和空白。
     return [string]::Equals($Expected.Replace("`r`n", "`n").Replace("`r", "`n"),
         $Actual.Replace("`r`n", "`n").Replace("`r", "`n"), [StringComparison]::Ordinal)
-}
-
-function Test-WeComComposerEmpty($Main, $Point, $Editor) {
-    # 用原来全选、删除的时间核对文首、文末与全选后的光标。无复制结果不能证明没有草稿。
-    $start = $null
-    foreach ($key in @(0x24, 0x23, 0x41)) {
-        if (-not (Send-WeComTextComposerKey $Main $Point $Editor $key -Control)) {
-            Throw-DriverError 'UI_CHANGED' '无法核对原输入区的草稿，未输入或发送消息'
-        }
-        Start-Sleep -Milliseconds 150
-        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor)) { return $false }
-        if ($null -eq $start) { $start = $Editor.position }
-        elseif ($start.X -ne $Editor.position.X -or $start.Y -ne $Editor.position.Y) { return $false }
-    }
-    return $true
 }
 
 function Test-WeComClipboardSource([uint32]$Sequence, [IntPtr]$Owner) {
@@ -244,6 +233,26 @@ function Get-WeComCurrentChatState($Main) {
         [WeComWin32]::GetClipboardSequenceNumber() -join '.')
 }
 
+function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace, $Phase) {
+    if (Test-WeComLiveSession $Main $SessionPython $SessionPid $SessionScope $SessionDigest) { return $PreviousTitle }
+    try {
+        $actual = Get-WeComCopiedTitle -Hwnd $Main.Hwnd -Section $Section -Point $Point `
+            -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
+    } catch {
+        Write-WeComTextSendTrace $Clock ($Phase + '_title_unconfirmed') $Trace -WithFocus
+        Throw-DriverError 'UI_CHANGED' '无法复核原会话标题，未按 Enter'
+    }
+    # 首次依靠 ID 时还没有真实标题。首次复制按目标规则核对，后续复制必须与之完全相等。
+    $same = if ($PreviousTitle) { $actual -ceq $PreviousTitle } else {
+        Test-WeComSendTitleMatch -Title $actual -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle
+    }
+    if (-not $same) {
+        Write-WeComTextSendTrace $Clock ($Phase + '_title_mismatch') $Trace -WithFocus
+        Throw-DriverError 'TARGET_NOT_FOUND' '会话标题与原目标不一致，未按 Enter'
+    }
+    return $actual
+}
+
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $navigation = 'search'
@@ -261,8 +270,11 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             }
         } catch {}
         if ($ready) {
-            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
-                -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
+            $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+            $title = if ($sessionMatched) { $TargetName } else {
+                Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                    -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
+            }
             if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd -or
                     -not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
                 Throw-DriverError 'UI_CHANGED' '当前会话标题核对期间窗口变化，未输入或发送消息'
@@ -287,12 +299,15 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         if ($null -eq $currentPoint) {
             Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
         }
-        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+        $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+        $title = if ($sessionMatched) { $TargetName } else {
+            Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+        }
     }
     if ($CurrentChatState) {
         try { Write-DriverLog "current_chat path=$navigation elapsed_ms=$($sw.ElapsedMilliseconds)" } catch {}
     }
-    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
+    if (-not $sessionMatched -and -not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         Write-WeComTextSendTrace $sw 'title_mismatch'
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -303,6 +318,8 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         }
         Throw-DriverError 'TARGET_NOT_FOUND' '搜索默认会话标题与目标不一致，未输入或发送消息'
     }
+    $copiedTitle = if (-not $sessionMatched) { $title }
+    Add-Type -AssemblyName System.Windows.Forms
     Initialize-WeComForegroundInput
     $dpi = [WeComWin32]::GetDpiForWindow([IntPtr]$mainHwnd)
     $focusTrace = @{ scope = 'target'; main_hwnd = $mainHwnd; target_hwnd = [IntPtr]$mainHwnd; main_pid = $main.Pid;
@@ -319,17 +336,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '首次点击输入区前无法恢复原企业微信窗口，未输入或发送消息'
         }
-        try {
-            $recoveredTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
-                -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
-        } catch {
-            Write-WeComTextSendTrace $sw 'composer_click_title_unconfirmed' $focusTrace -WithFocus
-            Throw-DriverError 'UI_CHANGED' '恢复前台后无法确认原会话标题，未输入或发送消息'
-        }
-        if ($recoveredTitle -cne $title) {
-            Write-WeComTextSendTrace $sw 'composer_click_title_mismatch' $focusTrace -WithFocus
-            Throw-DriverError 'TARGET_NOT_FOUND' '恢复前台后会话标题已变化，未输入或发送消息'
-        }
+        $copiedTitle = Confirm-WeComTextSession $main $currentPoint $copiedTitle $sw $focusTrace 'composer_click'
         if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $dpi)) {
             Write-WeComTextSendTrace $sw 'composer_click_foreground_rejected' $focusTrace -WithFocus
             Throw-DriverError 'UI_CHANGED' '复核标题后原企业微信窗口已变化，未输入或发送消息'
@@ -363,17 +370,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
                 Write-WeComTextSendTrace $sw 'composer_retry_focus_lost' $focusTrace -WithFocus
                 Throw-DriverError 'UI_CHANGED' '正文复制无结果且输入区焦点已变化，未按 Enter'
             }
-            try {
-                $retryTitle = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
-                    -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
-            } catch {
-                Write-WeComTextSendTrace $sw 'composer_retry_title_unconfirmed' $focusTrace -WithFocus
-                Throw-DriverError 'UI_CHANGED' '重试时无法确认会话标题，未按 Enter'
-            }
-            if ($retryTitle -cne $title) {
-                Write-WeComTextSendTrace $sw 'composer_retry_title_mismatch' $focusTrace -WithFocus
-                Throw-DriverError 'TARGET_NOT_FOUND' '重试时会话标题已变化，未按 Enter'
-            }
+            $copiedTitle = Confirm-WeComTextSession $main $currentPoint $copiedTitle $sw $focusTrace 'composer_retry'
             if ([WeComWin32]::GetDpiForWindow([IntPtr]$mainHwnd) -ne $dpi -or
                     -not (Enter-WeComTextComposer $main $currentPoint)) {
                 Write-WeComTextSendTrace $sw 'composer_retry_click_rejected' $focusTrace -WithFocus

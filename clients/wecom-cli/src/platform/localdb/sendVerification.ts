@@ -1,8 +1,9 @@
 /** Send-only projection and bounded read-only reconciliation; never invokes a UI driver. */
+import { createHash } from 'node:crypto'
 import { CodedOperationError, type OpContext } from '../../operations/types.js'
 import { admitLocaldbVersion, hash, prepareDecryptedDbs, TransientSnapshotCaptureError, unavailable } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
-import { runLocaldbPy } from './driver.js'
+import { resolveLocaldbPython, runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
 import { wechatTitleBase } from './contactScope.js'
@@ -16,6 +17,16 @@ export interface SendBaseline {
   anchor: string
   sourceId: string
   schema: number
+}
+
+/** Internal comparison only. Do not pass account or conversation IDs on process command lines. */
+export function sessionProbeArgs(plan: SendBaseline, pid: number, version?: string): string[] {
+  if (version !== '5.0.13.8035') return []
+  const python = resolveLocaldbPython()
+  if (!python) return []
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+  return ['-SessionPython', python, '-SessionPid', String(pid),
+    '-SessionScope', digest(plan.account), '-SessionDigest', digest(plan.conversationId)]
 }
 
 export interface TextSendReceipt extends SendBaseline {
@@ -68,7 +79,7 @@ export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: Locald
 
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
-  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
+  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string, version: string) => Promise<T>,
   forcedVersion = false, textVerification = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
@@ -83,7 +94,7 @@ export async function withSendSnapshot<T>(
       state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts: textVerification, deps: local },
   )
   try {
-    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
+    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId, admission.version)
   } finally {
     if (!prepared.work.cleanup()) (local.logFn ?? logLocaldbEvent)({ type: 'db_fallback', stage: 'send-verify', reason: 'remove_failed' })
   }
