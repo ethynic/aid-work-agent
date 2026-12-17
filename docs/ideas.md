@@ -20,6 +20,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261216-2212 | Embedding 模型迁移（v3 → qwen3.7-text-embedding） | 📋 待开发（设计完成待评审） | 存量 6.7M token 重嵌入约 3.3 元定案全量重嵌入；阶段 0 需真机验证老 SDK 入口兼容性，硬前置还有 token_cost_prices 单价行。 | [设计](system/knowledge-base/embedding-model-qwen37-migration-design.md) | — |
 | 20261113-1600 | 测试套件提速（Runtime/CLI/BOSS TS 三包） | 🔧 部分完成（整改完成待 CR） | 挂死 2 文件修复、5 项确定性红+2 项摇摆闭环、boss 全量 14s 全绿、去强制重建；余项留档。 | — | [计划](plans/plan-test-suite-speedup.md) |
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
 | 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
@@ -91,10 +92,11 @@
 
 ## 渠道集成
 
-> 本区覆盖企业微信（客服 wecom_kf / 应用）、钉钉、飞书渠道接入。
+> 本区覆盖企业微信（客服 wecom_kf / 应用）、钉钉、飞书、个人微信 RPA（wechat_rpa）渠道接入。
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261216-1130 | wechat_rpa 微信渠道（个人微信 RPA） | 📋 待开发（设计待评审） | 连接器（wechat_rpa_connector，顶层独立目录）+ 渠道适配器双组件接入个人微信：群/单聊监控、触发判定、知识库回答、计费审计与风控限频；Phase 1 仅触发式回复，主动发消息分档灰度。 | [设计](weixin/wechat-rpa-channel-design.md) | — |
 | 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（78327ef4 + web_c hint 口径对齐，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故；web_c 按指南核对前提并统一留资归属 hint。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
 | 20261106-1145 | wecom_kf 人工超时智能体接管 | 📋 待开发（设计待评审） | 转人工后人工超时限无发言且客户来新消息时，自动结束人工会话切回智能体接待（企业微信状态图 3 只能转 4，无热切换）；含 reason 白名单豁免、接管标记与审计字段、配置字段及前端表单。 | [设计](channel/wecom_kf/wecom_kf_design.md)（§十五） | — |
 | 20261109-2203 | 三渠道入站文件消息支持（飞书/钉钉/企微应用） | 💡 灵感 | 非图片文件输出侧三渠道已具备（textcard/文件消息直发），输入侧缺文件消息分支；机制与图片分支同构（媒体模块已有下载接口），有实际需求时按图片模式补齐。 | — | — |
