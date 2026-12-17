@@ -1,14 +1,15 @@
 # 协会信息采集客户端：联系电话座机降级与微信输入可靠性计划
 
 > 关联设计：[协会信息收集客户端设计](../tools/association-client-design.md) · [协会官网优先资料补全设计](../tools/association-profile-enrichment-design.md) · [桌面客户端输入操作实现规范](../guides/development/desktop-client-operation-reliability.md)
-> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`；Phase 4 开始前已快进到 master `dadebcca1`）
+> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`；Phase 4 开始前已快进到 master `dadebcca1`；Phase 5 开始前已合入 master `8987666fc`，仅文档）
 
 ## 开发进度
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
 | Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判、列表座机命中在收尾工件丢失 | ✅ 完成（2026-12-16） | 提交 38c45b61c（前三处）、24137b954（第四处）。独立测试：Python 263 passed、回归 85 passed 与 `test_llm_judge` 18 passed，PowerShell 离线三套通过（`test-static` 400→408 断言，新断言在改动前失败）；CR 无 P0/P1。真机全量 50 家（最终 exe，SHA256 `bbb734c0…`）：complete 3、partial 47；150 个角色中姓名找到 107，电话 61（手机 38、座机 23）；`RECOVERY_FAILED`、`SOUYISOU_WINDOW_UNTRUSTED`、`WECHAT_ARTIFACT_READ_FAILED` 均为 0；每家 58~416s。中途键鼠被碰一次致 `FOREGROUND_LOST` 中止，续跑完成。遗留见 Phase 4 节 |
-| Phase 5 | 重打 `association-cli.exe` 所在安装包、合并 master | 📋 待开发（版本号待确认） | 修复已在分支并真机验证；GUI 安装包仍是 1.2.0（不含四处修复），待确认版本号后重打并登记打包日志，合并 master 待人工确认 |
+| Phase 5 | 批次中止后未处理协会丢失、提示误报；诊断日志联系电话打码 | ✅ 完成（2026-12-17） | 提交 346918471。独立测试：相关 13 个测试文件 240 passed、受影响 5 个文件 120 passed，新断言在改动前失败；PowerShell 离线三套通过（`test-static` 411 断言）；CR 无 P0/P1（1 条 P2 已修：`association-enrichment-cli` 汇总改按状态计数）。真机（重建 exe，SHA256 `7c90a0bc…`，包内 6 个脚本与仓库逐字节一致）：3 家批次在「检索手机号」会话被点微信主窗口后退出码 3，提示列出剩余 2 家，`stopped` 事件带未处理名单，结果表 3 行（1 partial、2 aborted），无残留窗口；20 家回归退出码 0、微信 RPA 0 失败；诊断日志中电话已打码 |
+| Phase 6 | 重打 `association-cli.exe` 所在安装包、合并 master | 📋 待开发（版本号待确认） | Phase 4、5 的修复已在分支并真机验证；GUI 安装包仍是 1.2.0，待确认版本号后重打并登记打包日志，合并 master 待人工确认 |
 | Phase 1 | 联系电话：手机优先、无手机用座机（Python 全链路 + 微信 Judge + 测试） | ✅ 完成（2026-12-04） | Python 关联 16 个测试文件 330 passed；PowerShell 5.1 离线 `test-static` 248 断言及 uia-result-targets、window-session 通过；独立测试与 CR 完成（1 条 P1、3 条 P2 已修）；真机微信验收与出包当时未做，后随 Phase 3 完成；遗留见下 |
 | Phase 2 | 微信搜一搜输入操作可靠性（SendInput 原子组合键、复制证据链、焦点确认、去除裸 Alt+Tab） | ✅ 完成（2026-12-05） | 提交 1b48676c5、7a0ad6402、eada5cddf、be73aea53、0bf491403；PowerShell 离线三套通过（`test-static` 391 断言），每轮独立测试与 CR 未留 P0/P1（累计修 2 条挂死 P1 及若干 P2）；真机默认配置连续搜索 50/50（p50 5.7s、最长 6.7s，每轮核实关键词与复制），另按键路径 5/5；默认触发定为 keys。未覆盖：停靠形态在后续 60 轮内未出现（识别逻辑只有探测证据）、collect/详情路径未压测；UIA 焦点恢复分支在正式入口未被触发，后经脚本副本验证 3/3（见第 13 条） |
 | Phase 3 | 真机微信只查验收、重打 `association-cli.exe` 与安装包 | ✅ 完成（2026-12-05） | 提交 734cc6733（结果卡尺寸阈值按窗口 DPI 换算）。最终代码真机复测：连续搜索 10/10，详情页采集 2 轮各打开 2 个详情并复制（failures=0），另 1 轮无匹配结果卡安全结束。合并前回归：Python 242 passed、Electron 3 passed、PowerShell 离线三套通过（`test-static` 393 断言；离线测试已改用独立临时目录，模拟失败行不再写进真机诊断日志）。出包：`association-cli.exe` 160,177,752 字节（SHA256 `5d50c7e3493707ef363f7dc4b3f42f742c00c7fe0820cc784a31afef615f868a`，包内 6 个脚本与仓库逐字节一致）、`AssociationClient-1.2.0-win-x64.exe` 258,016,359 字节（解包核对内含同一 CLI）；两处 CLI `--help` 冒烟通过。未实际安装并启动 GUI；其余未覆盖项见文末 |
@@ -98,9 +99,20 @@
 
 未修复、另行处理（全量运行中同时观察到）：官网打开即二次跳转无容错（`Execution context was destroyed`，实测 `www.chinaisa.org.cn`）；官网领导页搜索空转；`collect --server-url` 不传给 `llm-judge` 子进程；Excel 无失败原因列、处理时间为 UTC、官网列格式不一（采集失败的 13 家保留无协议头的 `www.` 形式）；9222 共享浏览器里任一挂死标签都会让 `connect_over_cdp` 超时 30s；开发态（非 exe）`-UseProjectLlm` 的 judge 回退本地大模型配置。
 
-全量运行新暴露、未修复：① 批层因会话级错误中止时只保存当前协会，未开始的协会不进结果文件，提示却写「未处理协会：无；充值后重新运行即可继续」（本次实际剩余 17 家，且与余额无关），CLI 退出码 3；② 一次 `FOREGROUND_LOST` 即中止整批（collect 路径既有设计，会话清理成功后下一家本可继续）；③ 打开阶段的非致命失败（如 `CLIPBOARD_CAPTURE_FAILED`）该角色不重试，直接记「检索失败」；④ 文心偶发跳到百度安全验证页，查询记为 `answer_not_started`（第 1 步 3 次、第 4 步 4 次），发送后的验证码检测没拦到，且验证码页 URL 不含 `wenxin`、不会被下一次查询关闭而遗留在浏览器；⑤ 官网采集 13/50 家失败：`net::ERR_BLOCKED_BY_CLIENT` 14 次（通常由浏览器扩展拦截引起，未确认）、证书错误 5 次、超时 4 次、二次跳转 2 次、解析异常 2 次。
+全量运行新暴露（① 已于 Phase 5 修复，其余未修复）：① 批层因会话级错误中止时只保存当前协会，未开始的协会不进结果文件，提示却写「未处理协会：无；充值后重新运行即可继续」（本次实际剩余 17 家，且与余额无关），CLI 退出码 3；② 一次 `FOREGROUND_LOST` 即中止整批（collect 路径既有设计，会话清理成功后下一家本可继续）；③ 打开阶段的非致命失败（如 `CLIPBOARD_CAPTURE_FAILED`）该角色不重试，直接记「检索失败」；④ 文心偶发跳到百度安全验证页，查询记为 `answer_not_started`（第 1 步 3 次、第 4 步 4 次），发送后的验证码检测没拦到，且验证码页 URL 不含 `wenxin`、不会被下一次查询关闭而遗留在浏览器；⑤ 官网采集 13/50 家失败：`net::ERR_BLOCKED_BY_CLIENT` 14 次（通常由浏览器扩展拦截引起，未确认）、证书错误 5 次、超时 4 次、二次跳转 2 次、解析异常 2 次。
 
 遗留（P2，不阻断）：`collect_query` 新开标签页后的首次计数仍用未过滤表达式（空标签页两种口径均为 0）；非 ok payload 的首次重试审计文案仍是「搜索列表为空」；残留窗口较多时会话开始耗时线性增加，`close_rejected` 未进入口诊断。
+
+## Phase 5：批次中止后的未处理名单（2026-12-17）
+
+| 问题 | 现象与根因（真机事实） | 修复 |
+|------|------|------|
+| 中止后未处理协会消失、提示误报 | 批层两个中止分支（credit guard、`AssociationBatchAborted`）只保存当前协会，未开始的协会不进 partial jsonl 和 Excel；CLI 提示写死「充值后重新运行即可继续」，且中止后仍发 `complete` 事件——GUI 的 `handleCompleteEvent` 会显示「收集完成」并清空输入框 | 批层把未开始的协会记为 `aborted` 占位行（errors `aborted:<错误码>`），`AssociationBatchResult` 增加 `abort_reason`；CLI 提示按原因措辞并列出未处理名单，中止后改发 `stopped` 事件（GUI 既有的 `handleStoppedEvent` 标记未处理并回填输入框），退出码 3 不变，`complete` 的 summary 去掉恒为 0 的 `aborted` 键；`association-enrichment-cli` 的汇总改按状态计数 |
+| 明文诊断日志带联系电话 | `list_judge OUT` 行把大模型判定理由原样写入 `%TEMP%\wechat_diag.log`，理由里引用网页上的电话（12/16 全量运行写入 82 行）；证据工件本身是 DPAPI 加密的 | 写入前把连续 5 位及以上数字替换为 `#####`（两份脚本同步） |
+
+真机验证（重建 exe，223,509,056 字节，SHA256 `7c90a0bcb10eaa9fe790b89383a1f788051f3991cbe9c6e1eb76274fcdd2a91d`）：用脚本在 RPA 会话期间向微信主窗口发一次真实鼠标单击。单击落在「搜姓名」会话时，该会话 32s 后报 `FOREGROUND_LOST`，批层按「列表为空」自动重试成功，批次继续；落在「检索手机号」会话时批次中止：退出码 3，提示「批次已停止（FOREGROUND_LOST），未处理协会：中华全国律师协会、中国医药企业管理协会；重新运行即可继续」，`stopped` 事件 `completed=[中国注册会计师协会]`、`remaining=[其余 2 家]`，无 `complete` 事件，结果表 3 行（partial、aborted、aborted），无残留搜一搜窗口。20 家回归（09:39~10:28）：退出码 0，complete 1、partial 19，微信 RPA 0 失败，文心第 1 步 20/20；60 个角色中手机 11、座机 11、无电话 24、姓名未找到 14。
+
+观察（未处理）：同一批 20 家与 12/16 的结果逐角色对比，60 个角色中 47 个一致、7 个姓名找到与否不同、6 个姓名相同但电话不同——两次运行的姓名与电话结果本身会变。GUI 未实际启动验证，界面表现依据 `app.js` 代码核对（`error` → `stopped` → 退出码 3：标记未处理并回填输入框，最终状态标签为既有的「异常退出」）。
 
 ## 预存问题处理
 
