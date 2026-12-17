@@ -62,6 +62,25 @@ class ResumeVLModelError(ValueError):
     """请求指定的模型不合法（非 provider/model 格式或不在白名单），接口层转 422"""
 
 
+_GLM_FLASH_CANONICAL = "GLM-5.3-Flash"
+_GLM_FLASH_QINIU_ALIAS = "z-ai/glm-5.3-flash"
+
+
+def _canonical_glm_flash_spec(spec: str) -> str:
+    """归一 GLM Flash 模型拼写：七牛代理别名 z-ai/glm-5.3-flash（含 provider/ 前缀）
+    统一为计费模型名 GLM-5.3-Flash，其余原样返回。
+
+    物理请求由 gateway._build_provider 的 glm_request_model 统一映射，这里只保证
+    白名单比较与计费模型名落在原拼写。
+    """
+    folded = spec.casefold()
+    if folded == _GLM_FLASH_QINIU_ALIAS:
+        return _GLM_FLASH_CANONICAL
+    if folded.endswith("/" + _GLM_FLASH_QINIU_ALIAS):
+        return spec[: -len(_GLM_FLASH_QINIU_ALIAS)] + _GLM_FLASH_CANONICAL
+    return spec
+
+
 def resolve_model_spec(model_param: Optional[str] = None) -> Tuple[str, str]:
     """解析 VL 识别的目标模型为 (provider, model)。
 
@@ -73,6 +92,8 @@ def resolve_model_spec(model_param: Optional[str] = None) -> Tuple[str, str]:
     - 不合法抛 ResumeVLModelError（ValueError 子类，接口层转 422，与入参校验错误统一）。
     """
     spec = (model_param or "").strip() or settings.resume_vl.model
+    # 七牛代理别名先归一：白名单比较与返回的计费模型名都落在 GLM-5.3-Flash
+    spec = _canonical_glm_flash_spec(spec)
     allowed = [a.strip() for a in (settings.resume_vl.allowed_models or [])]
     # 缺省/显式等于配置默认的模型免白名单（配置本身即授权）：运维改了 model 忘同步
     # allowed_models 时，缺省调用不至于全部 422；显式指定其他模型仍受白名单约束
