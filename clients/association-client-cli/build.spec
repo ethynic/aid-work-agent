@@ -72,6 +72,10 @@ a = Analysis(
         "matplotlib",
         "PIL",
         "numpy",
+        # pymupdf 由 src.services.web_search 的导入链带入（只在网页搜索处理 PDF 时
+        # 懒加载），协会采集走不到，却让 exe 多出约 61MB
+        "fitz",
+        "pymupdf",
     ],
     cipher=block_cipher,
 )
