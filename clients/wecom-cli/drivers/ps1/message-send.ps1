@@ -168,6 +168,20 @@ function Confirm-WeComComposerText([int64]$Hwnd, $Main, $Point, $Editor, [string
                     throw 'clipboard changed'
                 }
                 $seq = $nextSeq
+                if (-not $ReadDraft) {
+                    # 同一次正文复制可能分批发布格式。首次读前等原所有者的序号稳定，读后不得跨代。
+                    do {
+                        Start-Sleep -Milliseconds 40
+                        if ([DateTime]::UtcNow -ge $deadline -or [WeComWin32]::GetClipboardOwner() -ne $owner) {
+                            throw 'clipboard changed'
+                        }
+                        $nextSeq = [WeComWin32]::GetClipboardSequenceNumber()
+                        if ($nextSeq -eq $seq) { break }
+                        $seq = $nextSeq
+                    } while ($true)
+                    $phase = 'composer_copy_focus_lost'
+                    if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) { throw 'composer focus lost' }
+                }
             }
             Write-WeComTextSendTrace $Clock 'composer_clipboard_read_begin' $copyTrace $seq
             $phase = 'composer_clipboard_changed'

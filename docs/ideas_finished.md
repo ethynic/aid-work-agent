@@ -257,6 +257,8 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261218-0855 | 企微发送前正文复制核对 | ✅ 已完成开发 | 核对普通正文前确认企微剪贴板序号稳定。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w52-普通正文复制后等待序号稳定) |
+| 20261214-1525 | 企微单图回复计划投递 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p61-企微单图回复计划投递) | [计划](plans/plan-wecom-proxy-event-driven.md#p61-企微单图回复计划投递) |
 | 20261214-1445 | 企微单图提前识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p60-企微单图提前识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p60-企微单图提前识别) |
 | 20261214-1425 | 企微附件按消息取图提速 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p59-附件读取提速) | [计划](plans/plan-wecom-proxy-event-driven.md#p59-附件读取提速) |
 | 20261214-1350 | 企微识图提示词与调度评估 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p58-企微识图提示词与调度评估) | [计划](plans/plan-wecom-proxy-event-driven.md#p58-企微识图提示词与调度评估) |

@@ -33,8 +33,10 @@ def operations(device):
     return device_operations(device, PROVIDER)
 
 
-def required(device, role):
-    operation = require_operation(device, PROVIDER, role)
+def required(device, role, *, verified=None):
+    operation = require_operation(device, PROVIDER, role) if verified is None else verified.get(role)
+    if operation is None:
+        raise PluginOperationUnavailable(role)
     if role in READ_OPERATIONS | {DIRECTORY, RECONCILE, INSPECT_SETUP, POLL_GROUP}:
         annotations = operation.definition.get('annotations')
         if not isinstance(annotations, dict) or annotations.get('readOnlyHint') is not True:

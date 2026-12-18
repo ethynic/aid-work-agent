@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint Sequence;
+    public static bool Publishing;
     public static long Owner;
     public static int Reads;
     public static int PasteReads;
@@ -178,6 +179,7 @@ public static class WeComForegroundInput {
             if (WeComWin32.Mode == "copy-not-posted") return false;
             WeComWin32.Sequence++;
             WeComWin32.Owner = WeComWin32.Mode == "foreign-clipboard" ? 404 : 202;
+            WeComWin32.Publishing = WeComWin32.Mode.StartsWith("publishing-");
             string text = WeComWin32.Composer.Replace("\r\n", "\n").Replace("\r", "\n");
             switch (WeComWin32.Mode) {
                 case "empty-copy": text = ""; break;
@@ -238,6 +240,7 @@ public static class ComposerClipboard {
             return WeComWin32.Text;
         }
         WeComWin32.Reads++;
+        if (WeComWin32.Publishing || WeComWin32.Mode == "same-owner-during-read") WeComWin32.Sequence++;
         if (WeComWin32.Mode.StartsWith("mention-")) {
             if (WeComWin32.Owner != 202) {
                 WeComWin32.ForeignReads++;
@@ -360,6 +363,17 @@ function Set-Clipboard { param($Value)
     if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
 }
 function Start-Sleep { param($Milliseconds)
+    if ([WeComWin32]::Publishing) {
+        # Each copy publishes more formats before its Unicode snapshot is stable.
+        [WeComWin32]::Sequence += 9
+        if ([WeComWin32]::Mode -eq 'publishing-continuously') {
+            [ComposerClipboard]::UtcNow = [ComposerClipboard]::UtcNow.AddMilliseconds($Milliseconds)
+            return
+        }
+        if ([WeComWin32]::Mode -eq 'publishing-takeover') { [WeComWin32]::Owner = 404 }
+        if ([WeComWin32]::Mode -eq 'publishing-focus-lost') { [WeComSearchFocusWin32]::Front = 404 }
+        [WeComWin32]::Publishing = $false
+    }
     if ($Milliseconds -eq 75 -and [WeComWin32]::Reads -eq 1) {
         switch ([WeComWin32]::Mode) {
             'first-copy-empty-new-generation' { [WeComWin32]::Sequence++ }
@@ -417,6 +431,7 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     }
     if ($PSBoundParameters.ContainsKey('Message')) { $Text = $Message }
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
+    [WeComWin32]::Publishing = $false
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Pastes = 0; [WeComWin32]::PastePrepared = $false
@@ -679,6 +694,18 @@ foreach ($case in @(
 }
 
 $shortActions = 'activate,navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41,unicode-text,ctrl-41,ctrl-43'
+$r = Run-Case 'publishing-text' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.actions -ceq $shortActions -and $r.reads -eq 1 -and
+    $r.logs -match 'composer_text_confirmed[^;]*seq=20 ' -and $r.keys -eq '39:256,39:257,13:256,13:257') (
+    'one copy publishing several formats should yield one stable full-text read and one Enter')
+foreach ($mode in @('publishing-takeover','publishing-focus-lost','publishing-continuously')) {
+    $r = Run-Case $mode -Message $singleLineText
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.reads -eq 0 -and -not $r.keys) (
+        'only a stable clipboard from the original focused composer can supply evidence: ' + $mode)
+}
+$r = Run-Case 'same-owner-during-read' -Message $singleLineText
+Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.reads -eq 2 -and -not $r.keys) (
+    'after a read starts, even the same owner cannot replace its generation')
 $r = Run-Case 'exact' -Message $singleLineText
 Assert-True ($r.result.sent -and $r.actions -ceq $shortActions -and $r.pasteReads -eq 0 -and $r.reads -eq 1 -and
     [WeComWin32]::Composer -ceq $singleLineText -and $r.keys -eq '39:256,39:257,13:256,13:257') (
@@ -847,5 +874,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=102'
+Write-Output 'PS_SEND_COMPOSER_OK cases=107'
 Test-WeComMentionReadback
