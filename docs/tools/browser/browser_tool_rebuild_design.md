@@ -22,6 +22,8 @@ AID 第一方离线包随包交付原版 Windows x64 执行器和许可。插件
 
 隔离验收的上传文件由本机用户放入 `%LOCALAPPDATA%\AID-Work\browser-uploads`。`agent_browser_upload` 和批处理中的 `upload` 都使用原生参数，执行前检查文件位于该目录内。批处理回执保留原生逐项结果和未执行项的位置，供 AID 判断下一步。 [Provider 输入与结果规范](../../system/first-party-cli-mcp-provider-standard.md#52-输入)
 
+Windows 上的上传目录与文件可以分别使用长名和 8.3 短名。校验时排除符号链接与目录联接，再按实际路径判断归属。继续拒绝目录穿越、目录外文件和数据流。
+
 截图通过独立的 `agent_browser_screenshot` 保存到插件临时目录。批处理保留页面操作和等待，拒绝指定下载输出路径的等待选项。需要打开新标签页时使用显式传入 HTTP(S) 地址的 `agent_browser_tab_new`，由插件检查地址。
 
 本机先验证隔离的验收 Runtime。由仓库当前 Host 构建验收实例，使用单独的运行目录及仅覆盖浏览器插件的临时 Ed25519 测试根。已安装的 0.0.38 Host 按三种既有插件固定信任范围，本轮保留其安装资源和配对状态。

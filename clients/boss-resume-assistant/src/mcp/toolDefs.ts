@@ -8,10 +8,27 @@
  * 用 zod v4 toJSONSchema 生成 list_tools 的 inputSchema）。
  *
  * 写动作硬上限在 schema 层收紧（设计 §14）：greet 单次最大 3、accept 最大 1、reject 固定 1；
- * resume_batch 因单份约 37-40 秒滚动截图（2026-11-10 提速一期推算值，真机验收后复核）也收紧到 3；
+ * resume_batch 上限 3。2026-12-14 本机首批 3 份耗时 53.76 秒，含打开、滚动、拼接和关闭。
+ * 实际耗时随设备和简历长度变化，完整样本见 docs/plans/plan-boss-resume-read-speedup.md。
  * CLI/operation 层的上限（10）不变。
  */
 import { z } from 'zod'
+import { CARD_ACTIVITIES, rankedReference } from '../main/boss/LoadedCandidateNavigation.js'
+
+const followupTarget = z.object({
+  resume_id: z.number().int().positive(), name: z.string().min(1), job: z.string().min(1),
+  account: z.string().regex(/^[a-f0-9]{64}$/), avatar: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
+const followup = followupTarget.optional().describe('服务端已核验的招呼简历绑定，跟进时打开并复核会话')
+const activity = z.array(z.enum(CARD_ACTIVITIES)).min(1).optional()
+  .describe('点击前按姓名旁活跃度精确匹配任一所选标签，无标记或不匹配则跳过，无需 VIP')
+const cardAge = z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+
+const ranked = z.object({
+  job_id: z.string().uuid(), contact_limit: z.number().int().positive(),
+  screen_limit: z.number().int().positive().optional(), segment_size: z.number().int().positive().optional(),
+  segment_limit: z.number().int().positive().optional(),
+}).strict().optional()
 import { sanitizeBossFilterInput } from '../main/operations/bossFilterSanitize.js'
 
 /**
@@ -136,10 +153,10 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
   {
     name: 'boss_greet_selected',
     title: '向选定卡片打招呼',
-    description: '仅向用户明确选定的单个同名候选人打招呼（外部写动作）。Agent根据用户口语与之前展示的编号/card_info唯一对应，将原工具回执的name和candidate_ref原样传入。不得编造引用、猜选、退回姓名-only或详情页绕过；无法唯一对应继续询问。引用过期先boss_lookup_candidates刷新并重新确认对象。effect=unknown禁止重试。',
+    description: '按评分模式仅按云端分段回执的原引用逐人发送。人工名单仅向用户明确选定的单个同名候选人打招呼（外部写动作）。Agent根据用户口语与之前展示的编号/card_info唯一对应，将原工具回执的name和candidate_ref原样传入。不得编造引用、猜选、退回姓名-only或详情页绕过；无法唯一对应继续询问。引用过期先boss_lookup_candidates刷新并重新确认对象。effect=unknown禁止重试。',
     zodShape: {
       name: z.string().trim().min(1).max(30).describe('用户选定的卡片姓名'),
-      candidate_ref: z.string().length(91).regex(/^boss-card-v1:\d{13}:[a-f0-9]{64}$/).describe('原卡片工具回执中的精确引用，用户不必输入该引用'),
+      candidate_ref: z.union([z.string().length(91).regex(/^boss-card-v1:\d{13}:[a-f0-9]{64}$/), z.string().regex(rankedReference)]).describe('原卡片工具回执中的精确引用，用户不必输入该引用'),
     },
     annotations: { title: '向选定卡片打招呼', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -187,7 +204,10 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '前置要求：当前在沟通页（不在时自动跳转）；联系人存在且可达，否则报错。',
     zodShape: {
       to: z.string().min(1).describe('联系人姓名（精确，与会话列表/头部姓名 trim 全等）'),
-      message: z.string().min(1).describe('要发送的消息内容'),
+      followup,
+      reply_verified: z.boolean().optional().describe('服务端已核验原简历回复'),
+      exchange: z.enum(['phone','wechat']).optional().describe('仅明确授权时，与 followup 一同传入，单渠道申请交换，不附正文'),
+      message: z.string().min(1).optional().describe('要发送的消息内容'),
       dry_run: z.boolean().default(false).describe('只输入不点发送（测试链路，默认 false 真发送）'),
     },
     annotations: { title: '打开联系人会话并发送消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -206,6 +226,16 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     annotations: { title: '向当前会话发送消息', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
+    name: 'boss_followup_batch',
+    title: '按后台主动招呼记录检查回复和申请交换',
+    description: '限后台授权的一次批量操作。逐人核验身份、未读角标或已确认回复，仅申请授权渠道。',
+    zodShape: {
+      channel: z.enum(['phone','wechat','both']),
+      items: z.array(followupTarget.extend({ replied: z.boolean(), expires_at: z.number().int().positive() })).min(1).max(5),
+    },
+    annotations: { title: '批量跟进', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
     name: 'boss_read_chat',
     title: '读取会话消息与未读清单',
     description:
@@ -215,6 +245,7 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '不匹配时报错（会话存在但未打开请先切换；不存在则返回可用联系人名单）——本工具绝不自动切换会话。' +
       '前置要求：当前已在沟通页（不在时返回 WRONG_PAGE，请先 boss_goto chat，不自动跳转）且已打开一个会话。',
     zodShape: {
+      followup,
       contact: z.string().min(1).max(30).optional().describe(
         '可选：联系人姓名。校验当前打开的会话是否为该联系人；不匹配时报错并列出可用联系人，绝不自动切换会话',
       ),
@@ -341,9 +372,11 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       'processed_names包括失败尝试；stop_reason为本批停止原因，no_progress/search_limit不代表全列表读完。' +
       '只读：无外部写副作用；但每份简历滚动借用真实鼠标约 30 秒，操作期间勿动鼠标、勿遮挡 Chrome 窗口。',
     zodShape: {
+      ranked,
       limit: z.number().int().min(1).max(3).default(1).describe('本次调用最多读取1～3份，省略为1；不是整项任务总量，实际成功数可能更少'),
       save_dir: z.string().min(1).optional().describe('可选：拼接长图保存目录（每份存 <姓名>.png）；缺省不保留图片'),
-      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+      activity,
+      age: cardAge
         .describe('年龄条件：职位要求或用户条件含年龄时必须传（点击候选人卡片进入详情前先按列表卡片上的年龄匹配，不符合则跳过不点击；如25-35岁传{min:25,max:35}，25岁以上传{min:25,max:null}），没有年龄条件时不传；不受会员状态影响'),
     },
     // 入库为外部写（runtime 受信写集合含 resume_batch，契约 2.20 注解审计对齐）
@@ -358,9 +391,13 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       'available=false表示不能直接续读，reason说明原因；无进展或搜索上限不等于全列表读完。旧版本拒绝新工具。',
     zodShape: {
       limit: z.number().int().min(1).max(3).default(3).describe('本次最多读取1～3份，省略为3；不是任务总量，按剩余份数设置'),
+      ranked,
+      ranked_scope: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      exclude_cards: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(999).optional(),
       exclude_names: z.array(z.string().trim().min(1).max(30)).min(1).max(999).describe('本轮累计已尝试姓名，包含成功与失败项；来自上一批continuation.arguments，累计到1000停止'),
       expected_job_name: z.string().trim().min(1).max(100).describe('原页面职位的精确名称；与当前页面不符时拒绝读取'),
-      age: z.object({ min: z.number().int().min(16).max(80).optional(), max: z.number().int().min(16).max(80).nullable().optional() }).strict().optional()
+      activity,
+      age: cardAge
         .describe('可选：年龄沿用本轮首批 boss_resume_batch 的 age（续筛参数自动继承，无需改动）；点击候选人卡片前先匹配卡片年龄，不符合则跳过不点击'),
       continue_from: z.string().uuid().optional().describe('云端历史引用，仅用于可信历史关联'),
     },
@@ -377,6 +414,8 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
       '默认boss_open_detail → boss_resume_detail评分入库 → boss_close_detail，等待人工审核名单；用户明确选择直接打招呼才启用boss_greet_detail。' +
       '前置：已在推荐牛人页（不在时先 boss_goto recommend）。点击与找人滚动借用真实鼠标，期间勿动鼠标。',
     zodShape: {
+      activity,
+      age: cardAge.describe('按卡片年龄筛选，人工点名不套用岗位条件'),
       name: z.string().min(1).max(30).describe('候选人姓名（精确，与推荐列表卡片姓名 trim 全等）'),
     },
     // 只切换显示的详情页，无外部写副作用（runtime 受信写集合不含 open_detail，契约 2.20 注解审计对齐）

@@ -1,3 +1,4 @@
+import { withCity } from './cityFixture.js'
 import { structuralListSnapshot } from './structuralListFixture.js'
 /**
  * operations 参数校验 fail-fast + 错误映射全路径 + effect/retryable 语义。
@@ -357,7 +358,7 @@ test('批量与续筛透传 DOMRects/可见性样式/paintOrder；缺失几何�
     snap.documents[0]!.layout.bounds[2] = [500, 200, 300, 24]
     const f = fakeFactory([snap])
     const requested: Array<unknown> = []
-    f.session.snapshot = async (opts) => { requested.push(opts); return snap }
+    f.session.snapshot = async (opts) => { requested.push(opts); return withCity(snap, { job: '', filter: false, x: 800, y: 200 }) }
     let scrolls = 0
     let closed = 0
     f.session.mouseWheel = async () => { scrolls++ }

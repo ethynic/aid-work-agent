@@ -28,6 +28,9 @@ import {
   indexedValues,
   parentMapOf,
 } from './domSnapshot.js'
+import { attrsOf, membershipAccountKey } from './MembershipInspector.js'
+import { avatarDigest, type GreetingTarget } from './LoadedCandidateNavigation.js'
+import { boundsCenter } from './domSnapshot.js'
 import { snapshotNodeVisible } from './SnapshotVisibility.js'
 
 export interface ChatMessage {
@@ -484,6 +487,115 @@ function listContactNames(ctx: DocCtx): string[] {
     const name = readItemName(ctx, n)
     return name === null ? [] : [name]
   }))]
+}
+
+function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
+  const doc = snapshot.documents[0]
+  if (!doc || membershipAccountKey(snapshot) !== target.account) throw new ChatReadError('原招呼账号无法核验')
+  const ctx = buildCtx(snapshot, doc)
+  const visible = (n: number) => snapshotNodeVisible(snapshot, 0, n)
+  const nodes = (token: string, root?: number) => [...ctx.classes.keys()].filter(n =>
+    hasClass(ctx,n,token) && (root === undefined || isWithin(ctx,n,root)) && visible(n))
+  const text = (n: number) => textsInSubtree(ctx,n).filter(t => visible(t.nodeIndex)).map(t=>t.text).join('').trim()
+  const field = (token: string, root?: number) => {
+    const matches = nodes(token,root)
+    return matches.length === 1 ? text(matches[0]!) : null
+  }
+  const sameAvatar = (root: number, selected: boolean) => {
+    const images = [...ctx.tags].filter(([n,tag]) => tag === 'IMG' && isWithin(ctx,n,root) && visible(n)
+      && (selected ? hasClass(ctx,n,'image-square') : climbToClass(ctx,n,'figure',MAX_CLIMB) !== null))
+    return images.length === 1 && avatarDigest(attrsOf(snapshot,images[0]![0]).get('src') ?? '') === target.avatar
+  }
+  const items = conversationItemNodes(ctx)
+  const selected = items.filter(n=>hasClass(ctx,n,'selected'))
+  const matches = items.filter(n=>readItemName(ctx,n) === target.name)
+  if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
+      || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+  return { ctx, visible, nodes, text, field, sameAvatar, selected, item: matches[0] }
+}
+
+/** Capture the exact candidate's badge before opening the conversation clears it. */
+export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
+  const {ctx, item} = greetingIdentity(snapshot,target)
+  return item !== undefined && locateUnreadItems(ctx).some(row=>row.nodeIndex === item && row.count > 0)
+}
+
+/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
+export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat',
+  knownReply = false) {
+  const {ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target)
+  const area = findClassDiv(ctx,'conversation-message')
+  if (item === undefined || selected.length !== 1 || selected[0] !== item
+      || readContactName(ctx) !== target.name || field('position-name') !== target.job
+      || area.count !== 1 || !visible(area.nodeIndex)) throw new ChatReadError('候选人、职位或选中会话无法唯一核验')
+
+  const messages = readMessages(ctx,area.nodeIndex)
+  const first = messages.findIndex(m=>m.sender === 'me')
+  const replied = knownReply || first >= 0 && messages.slice(first+1).some(m=>m.sender === 'them')
+  const friends = nodes('item-friend',area.nodeIndex).filter(n=>nodes('text-content',n).length)
+  if (replied && ((!knownReply && !friends.length) || !friends.every(n=>sameAvatar(n,false)))) {
+    throw new ChatReadError('对方消息与原候选人身份不一致')
+  }
+  const count = (channel: '电话' | '微信') => messages.filter(m=>m.sender === 'system' && [
+    '已发送换'+channel+'申请','已发送交换'+channel+'申请','你已向对方发起交换'+channel+'请求',
+    '已向对方发送交换'+channel+'请求','已交换'+channel,'请求交换'+channel+'已发送',
+    ...(channel === '电话' ? ['请求交换手机已发送','请求交换手机号已发送','请求交换手机号码已发送'] : []),
+  ].includes(m.text)).length
+  const counts = { phone:count('电话'), wechat:count('微信') }
+  const confirmed = (['phone','wechat'] as const).filter(key=>counts[key]>0)
+  const confirmations = exchange ? counts[exchange] : 0
+  const observation = { replied, confirmations, confirmed }
+  if (!exchange || !replied || confirmations) return observation
+  const groups = nodes('operate-exchange-left')
+  if (groups.length !== 1) return observation
+  const channel = exchange === 'phone' ? '电话' : '微信'
+  const buttons = nodes('operate-btn',groups[0]).filter(n=>text(n) === '换'+channel
+    && nodes('operate-icon-item',groups[0]).some(item=>isWithin(ctx,n,item)))
+  if (buttons.length !== 1) return observation
+  const button = buttons[0]!
+  // A visible prompt precludes starting an exchange. Only the post-click observer may use its primary button.
+  const prompts = nodes('exchange-tooltip',groups[0]).filter(n=>ctx.layoutIndex.has(n))
+  if (!prompts.length) return { ...observation, point:exchangePoint(ctx,button) }
+  const owner = ctx.parents?.get(button)
+  const prompt = prompts[0]!
+  if (prompts.length !== 1 || owner === undefined || !hasClass(ctx,owner,'operate-icon-item')
+      || ctx.parents?.get(prompt) !== owner) return observation
+  const questions = nodes('text',prompt)
+  if (questions.length !== 1 || ctx.parents?.get(questions[0]!) !== prompt) return observation
+  const question = text(questions[0]!)
+  const labels = exchange === 'phone' ? ['电话','手机号','手机号码'] : ['微信']
+  if (!labels.some(label=>question === '确定与对方交换'+label+'吗？')) return observation
+  const boxes = nodes('btn-box',prompt)
+  const primary = nodes('boss-btn-primary',prompt)
+  if (boxes.length !== 1 || primary.length !== 1 || ctx.parents?.get(boxes[0]!) !== prompt
+      || ctx.parents?.get(primary[0]!) !== boxes[0] || !hasClass(ctx,primary[0]!,'boss-btn')
+      || text(primary[0]!) !== '确定') return observation
+  return { ...observation, confirmPoint:exchangePoint(ctx,primary[0]!) }
+}
+
+function exchangePoint(ctx: DocCtx, button: number) {
+  const {snapshot, document:doc} = ctx
+  const bounds = boundsOf(ctx,button)
+  if (!bounds || bounds[2] <= 0 || bounds[3] <= 0) return
+  const point = boundsCenter(bounds)
+  const order = doc.layout.paintOrders?.[ctx.layoutIndex.get(button)!]
+  const pointerNone = (i: number) => snapshot.strings[doc.layout.styles?.[i]?.[8] ?? -1] === 'none'
+  // The tooltip floats outside its item. Ancestor restrictions apply even when their boxes miss the point.
+  for (let n: number | undefined = button; n !== undefined && n >= 0; n = ctx.parents?.get(n)) {
+    const attrs = attrsOf(snapshot,n)
+    if (hasClass(ctx,n,'disabled') || attrs.has('disabled') || attrs.get('aria-disabled') === 'true'
+        || pointerNone(ctx.layoutIndex.get(n) ?? -1)) return
+    if (ctx.parents?.get(n) === n) break
+  }
+  for (const [n,i] of ctx.layoutIndex) {
+    const b = boundsOf(ctx,n)
+    if (!b || point.x < b[0] || point.x >= b[0]+b[2] || point.y < b[1] || point.y >= b[1]+b[3]) continue
+    if (pointerNone(i) || !snapshotNodeVisible(snapshot,0,n) || isWithin(ctx,button,n) || isWithin(ctx,n,button)) continue
+    if (order === undefined || (doc.layout.paintOrders?.[i] ?? order) >= order) return
+  }
+  point.x -= doc.scrollOffsetX ?? 0
+  point.y -= doc.scrollOffsetY ?? 0
+  return point
 }
 
 export class ChatReadExecutor {

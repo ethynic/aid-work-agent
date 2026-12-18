@@ -5268,3 +5268,34 @@
     UPDATE lxkb_import_items SET status='failed', updated_at=now(),
         error_message='旧版导入中断，无法确认是否已入库及计费，请核实后再手动重试'
     WHERE status='running' AND claim_version=0 AND lease_until IS NULL;
+
+- datetime: "2026-12-14 16:00:00"
+  remark: "BOSS 职位自动打招呼方式和已评分批次，旧任务保持 NULL"
+  statements: |
+    ALTER TABLE IF EXISTS bs_recruiting_operator_jobs ADD COLUMN IF NOT EXISTS greeting_mode TEXT;
+    ALTER TABLE local_tool_invocations ADD COLUMN IF NOT EXISTS boss_ranking JSONB;
+
+- datetime: "2026-12-15 10:00:00"
+  remark: "BOSS 简历跟进绑定及招呼、回复、交换申请状态，未核验历史记录保留 NULL"
+  statements: |
+    ALTER TABLE IF EXISTS bs_recruiting_operator_resumes
+        ADD COLUMN IF NOT EXISTS boss_target JSONB,
+        ADD COLUMN IF NOT EXISTS boss_followup JSONB;
+
+- datetime: "2026-12-15 10:45:00"
+  remark: "BOSS 主动招呼有限轮询，按操作者、岗位与设备绑定，默认关闭"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_recruiting_operator_boss_polls (
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        job_id UUID NOT NULL,
+        device_id UUID NOT NULL,
+        enabled BOOLEAN NOT NULL,
+        scope TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        window_hours INT NOT NULL,
+        interval_minutes INT NOT NULL,
+        enabled_at TIMESTAMP NOT NULL DEFAULT LOCALTIMESTAMP,
+        batch_id UUID,
+        PRIMARY KEY (tenant_id,user_id,job_id)
+    );

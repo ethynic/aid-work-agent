@@ -12,6 +12,12 @@ export type NativeInputFailureKind =
   /** 窗口未找到 / 参数非法 / 其他非守卫失败 */
   | 'FAILED'
 
+export class ContentDocumentCountError extends Error {
+  constructor(readonly visible: number, readonly offscreen: number) {
+    super(`Expected exactly one visible browser content document; found ${visible}; offscreen=${offscreen}; input refused`)
+  }
+}
+
 export class NativeInputError extends Error {
   /** 对应 win-click.ps1 退出码（1/2），供调用方映射既有通道语义 */
   readonly exitCode: 1 | 2

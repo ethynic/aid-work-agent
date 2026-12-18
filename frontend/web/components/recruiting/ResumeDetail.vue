@@ -97,6 +97,20 @@
               </div>
             </div>
 
+            <div v-if="detail.boss_followup" class="rounded-lg border border-default bg-white p-4 text-sm space-y-1">
+              <div>{{ $t('recruiting.resume.detail.followup.greeted', { date: formatDate(detail.boss_followup.greeted_at) }) }}</div>
+              <div>{{ detail.boss_followup.replied_at
+                ? $t('recruiting.resume.detail.followup.replied', { date: formatDate(detail.boss_followup.replied_at) })
+                : $t('recruiting.resume.detail.followup.pending') }}</div>
+              <div class="flex flex-wrap gap-3 text-muted">
+                <span v-for="channel in (['phone', 'wechat'] as const)" :key="channel">
+                  {{ $t(`recruiting.resume.detail.followup.${channel}`, {
+                    status: $t(`recruiting.resume.detail.followup.${detail.boss_followup[channel] || 'not_sent'}`),
+                  }) }}
+                </span>
+              </div>
+            </div>
+
             <!-- 状态切换（即时保存） -->
             <div class="rounded-lg border border-default bg-white p-4 flex items-center gap-3">
               <span class="text-sm font-semibold text-default">{{ $t('recruiting.resume.detail.status') }}</span>

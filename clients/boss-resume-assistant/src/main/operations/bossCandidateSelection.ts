@@ -1,6 +1,6 @@
 /** Separate tool names prevent older Providers from stripping an identity constraint and greeting by name. */
 import { GreetExecutor } from '../boss/GreetExecutor.js'
-import { candidateOption, candidateScrollEvent, loadedCandidates, resolveCandidateReference, hasLoadedRecommendationList } from '../boss/LoadedCandidateNavigation.js'
+import { rankedReference, candidateOption, candidateScrollEvent, loadedCandidates, resolveCandidateReference, hasLoadedRecommendationList } from '../boss/LoadedCandidateNavigation.js'
 import { FILTER_SNAPSHOT_OPTIONS } from '../boss/FilterSetter.js'
 import { inspectRecommendationResults } from '../boss/RecommendationResultBoundary.js'
 import { locateResumeCanvas } from '../boss/ResumeReader.js'
@@ -43,7 +43,7 @@ export function createBossGreetSelectedOperation(factory: BossSessionFactory = d
     const checkpoint: import('../boss/GreetExecutor.js').GreetCheckpoint = {}
     const run = (ctx: import('./types.js').OpContext): Promise<import('./types.js').OperationResult> => runBossOperation({kind:'write',name:'boss_greet_selected'},ctx,factory,()=>{
       if (typeof args?.name!=='string'||!args.name.trim()||args.name.length>30) return 'name必须是非空姓名（最多30字符）'
-      if (typeof args?.candidate_ref!=='string'||args.candidate_ref.length!==91||!/^boss-card-v1:\d{13}:[a-f0-9]{64}$/.test(args.candidate_ref)) return '必须提供候选卡片回执中的有效candidate_ref，不能只传姓名'
+      if (typeof args?.candidate_ref!=='string'||(!rankedReference.test(args.candidate_ref) && (args.candidate_ref.length!==91||!/^boss-card-v1:\d{13}:[a-f0-9]{64}$/.test(args.candidate_ref)))) return '必须提供候选卡片回执中的有效candidate_ref，不能只传姓名'
       return null
     },async(session,tracker)=>{
       return withBusinessRecovery(state, { name: 'boss_greet_selected', goal: '向原候选引用的候选人打招呼',
@@ -52,6 +52,11 @@ export function createBossGreetSelectedOperation(factory: BossSessionFactory = d
       const name=args.name.trim(),probe=await session.snapshot(FILTER_SNAPSHOT_OPTIONS)
       if (locateResumeCanvas(probe)) throw new CodedOperationError('WRONG_PAGE','请先关闭简历详情，再在推荐牛人列表按候选引用打招呼')
       const selected=resolveCandidateReference(probe,name,args.candidate_ref)
+      const ranked = rankedReference.exec(args.candidate_ref)
+      if (!selected && ranked && !checkpoint.current && loadedCandidates(probe).some(c => c.rankedScope === ranked[1])) {
+        return {message:'原卡片缺失、重复或不属于当前筛选结果，已跳过，未按姓名替代',effect:'none',
+          data:{greeted:0,missing_names:[name],greeted_names:[]}}
+      }
       if (!selected) throw new CodedOperationError('UI_CHANGED','候选引用已过期或身份、账号、职位不匹配，未发送；请只读重新查询，不退回姓名发送')
       if (ctx.signal.aborted) throw new CancelledError()
       if (selected.buttonText==='继续沟通' && !checkpoint.current) return {message:'该候选人已经打过招呼，本次未重复发送',effect:'none',data:{greeted:0,already_greeted:true,greeted_names:[]}}
@@ -59,7 +64,11 @@ export function createBossGreetSelectedOperation(factory: BossSessionFactory = d
         scroll:(delta,snap)=>{const e=candidateScrollEvent(snap,delta);return session.mouseWheel(e.x,e.y,e.deltaY)},
         signal:ctx.signal,onProgress:done=>{tracker.completed=done;ctx.progress({stage:'execute',current:done,total:1,message:'已向选定候选人打招呼'})}})
       const result=await executor.greetVisible({names:[name],limit:1,selection:{name,candidate_ref:args.candidate_ref}})
-          tracker.completed=result.greeted
+      tracker.completed=result.greeted
+      if (ranked && !checkpoint.current && result.alreadyContactedNames?.includes(name)) {
+        return {message:'该候选人已经打过招呼，本次未重复发送',effect:'none',
+          data:{greeted:0,already_greeted:true,greeted_names:[]}}
+      }
       return {message:result.greeted===1?'已向用户选定的候选人打招呼':'未向指定候选人发送招呼，请重新查询候选卡片',
         data:{greeted:result.greeted,greeted_names:result.greetedNames??[],missing_names:result.missingNames??[],
           ...(result.stopReason ? {stop_reason:result.stopReason} : {})}}

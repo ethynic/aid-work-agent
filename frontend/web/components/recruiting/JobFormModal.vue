@@ -51,6 +51,16 @@
           </BaseSelect>
         </div>
       </div>
+      <fieldset>
+        <legend class="form-label">{{ $t('recruiting.job.greeting.label') }}</legend>
+        <div class="flex flex-wrap gap-x-6 gap-y-2">
+          <label v-for="mode in greetingModes" :key="mode" class="flex items-center gap-1.5 text-sm text-default">
+            <input v-model="form.greeting_mode" type="radio" name="greeting-mode" :value="mode" />
+            {{ $t('recruiting.job.greeting.' + mode) }}
+          </label>
+        </div>
+        <p class="mt-1 text-xs text-muted">{{ $t('recruiting.job.greeting.hint') }}</p>
+      </fieldset>
       <div>
         <label for="job-notes" class="form-label">
           {{ $t('recruiting.job.detail.notes') }}
@@ -124,15 +134,7 @@
             {{ $t('recruiting.job.form.hint.salaryRange') }}
           </p>
         </fieldset>
-      </section>
-      <section aria-labelledby="job-vip-title" class="rounded-lg border border-default p-4 space-y-4">
-        <h4 id="job-vip-title" class="text-sm font-medium text-default">
-          {{ $t('recruiting.job.section.vip') }}
-        </h4>
-        <p class="text-xs text-warning-700">
-          {{ $t('recruiting.job.form.hint.vip') }}
-        </p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="job-age-min" class="form-label">
               {{ $t('recruiting.job.form.field.ageMin') }}
@@ -145,6 +147,16 @@
             </label>
             <BaseInput id="job-age-max" v-model="form.age_max" type="number" min="16" max="45" step="1" :placeholder="$t('recruiting.common.unlimited')" />
           </div>
+        </div>
+      </section>
+      <section aria-labelledby="job-vip-title" class="rounded-lg border border-default p-4 space-y-4">
+        <h4 id="job-vip-title" class="text-sm font-medium text-default">
+          {{ $t('recruiting.job.section.vip') }}
+        </h4>
+        <p class="text-xs text-warning-700">
+          {{ $t('recruiting.job.form.hint.vip') }}
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div v-for="field in vipSingleFields" :key="field.key">
             <label :for="`job-vip-${field.key}`" class="form-label">
               {{ $t(field.labelKey) }}{{ $t('recruiting.job.form.singleSuffix') }}
@@ -301,9 +313,11 @@ interface JobFormState extends RequirementsFormState {
   job_name: string
   notes: string
   status: 'active' | 'paused'
+  greeting_mode?: 'immediate' | 'ranked'
   match_threshold: string
 }
 
+const greetingModes = ['immediate', 'ranked'] as const
 const submitting = ref(false)
 
 function emptyForm(): JobFormState {
@@ -320,16 +334,18 @@ const multiFields = [
   { key: 'experiences' as const, labelKey: 'recruiting.job.form.field.experiences' },
   { key: 'educations' as const, labelKey: 'recruiting.job.form.field.educations' },
   { key: 'job_statuses' as const, labelKey: 'recruiting.job.form.field.jobStatuses' },
+  { key: 'activity' as const, labelKey: 'recruiting.job.form.field.activity' },
 ]
 const vipSingleFields = [
-  { key: 'activity' as const, labelKey: 'recruiting.job.form.field.activity' },
   { key: 'gender' as const, labelKey: 'recruiting.job.form.field.gender' },
   { key: 'not_viewed' as const, labelKey: 'recruiting.job.form.field.notViewed' },
   { key: 'not_exchanged' as const, labelKey: 'recruiting.job.form.field.notExchanged' },
   { key: 'job_hopping' as const, labelKey: 'recruiting.job.form.field.jobHopping' },
 ]
-function multiOptions(key: 'experiences' | 'educations' | 'job_statuses'): string[] {
-  const options = key === 'experiences' ? requirementOptions.value.experiences || requirementOptions.value.experience : requirementOptions.value[key] || []
+function multiOptions(key: 'experiences' | 'educations' | 'job_statuses' | 'activity'): string[] {
+  const source = requirementOptions.value
+  const options = key === 'activity' ? source.vip_filters?.activity || []
+    : key === 'experiences' ? source.experiences || source.experience : source[key] || []
   return [...new Set([...options, ...form.value[key]])].filter(value => value !== '不限')
 }
 watch(() => form.value.schools.length, length => { if (!length) form.value.first_degree_only = false })
@@ -354,6 +370,7 @@ watch(
       notes: job.notes || '',
       status: job.status,
       match_threshold: String(job.match_threshold ?? DEFAULT_MATCH_THRESHOLD),
+      greeting_mode: job.greeting_mode ?? undefined,
       ...requirementsToForm(reqs),
     }
     initialForm.value = JSON.stringify(form.value)
@@ -391,6 +408,7 @@ async function handleSubmit() {
         notes: form.value.notes.trim(),
         status: form.value.status,
         match_threshold: threshold,
+        greeting_mode: form.value.greeting_mode,
         job_requirements: Object.keys(requirements).length ? requirements : {},
       })
       handleResult(res, isEdit.value)
@@ -400,6 +418,7 @@ async function handleSubmit() {
         notes: form.value.notes.trim() || undefined,
         status: form.value.status,
         match_threshold: threshold,
+        greeting_mode: form.value.greeting_mode,
         job_requirements: Object.keys(requirements).length ? requirements : undefined,
       })
       handleResult(res, isEdit.value)

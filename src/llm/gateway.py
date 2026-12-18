@@ -54,6 +54,8 @@ def _is_transient_provider_error(error: BaseException) -> bool:
 # chat_lite 关闭思考的参数（按目标 provider 区分，三通道统一语义：主链路默认思考开启，lite 关闭）
 _LITE_THINKING_OFF_PARAMS = {
     "deepseek": {"thinking": {"type": "disabled"}},
+    # deepseek_qn 与 deepseek 同为 DeepSeek 协议，关思考参数一致
+    "deepseek_qn": {"thinking": {"type": "disabled"}},
     "qwen": {"enable_thinking": False},
     "zhipu": {"reasoning_effort": "low"},
 }
@@ -64,6 +66,15 @@ def _lite_thinking_off_params(provider_name: str) -> Dict[str, Any]:
     return dict(_LITE_THINKING_OFF_PARAMS.get(provider_name, {}))
 
 
+def glm_request_model(provider_name: str, model: str) -> str:
+    """仅识别已配置的同一 GLM Flash 网关标识，不跟随主模型切换。"""
+    if provider_name == "zhipu" and model.casefold() == "glm-5.3-flash":
+        configured = settings.llm.zhipu.model
+        if configured.casefold() == "z-ai/glm-5.3-flash":
+            return configured
+    return model
+
+
 def _build_key_pool(provider_name: str) -> KeyPool:
     """根据 provider 配置构建 KeyPool"""
     if provider_name == "qwen":
@@ -72,6 +83,8 @@ def _build_key_pool(provider_name: str) -> KeyPool:
         cfg = settings.llm.zhipu
     elif provider_name == "deepseek":
         cfg = settings.llm.deepseek
+    elif provider_name == "deepseek_qn":
+        cfg = settings.llm.deepseek_qn
     elif provider_name == "moonshot":
         cfg = settings.llm.moonshot
     else:
@@ -106,9 +119,16 @@ def _build_provider(provider_name: str, api_key: str, model: Optional[str] = Non
             base_url=settings.llm.qwen.base_url,
         )
     elif provider_name == "zhipu":
+        # 统一 GLM Flash 网关标识映射：主链路 chat / chat_with_tools / stream /
+        # lite 跨 provider / failover / chat_direct 全部经此处构建 Provider，
+        # plain 拼写（GLM-5.3-Flash）在七牛代理配置（z-ai/glm-5.3-flash）下自动
+        # 映射，避免逐调用点补 use_glm_alias 补丁再遗漏（2026-12-15 只修了
+        # chat_direct，2026-12-17 企微标定走 gateway.chat 链路再度踩坑）。
+        # 计费名不变：zhipu 解析响应不带 model 字段，调用方回退
+        # gateway.get_model_name()（model_codes 冻结的逻辑模型名）。
         return ZhipuProvider(
             api_key=api_key,
-            model=model or settings.llm.zhipu.model,
+            model=glm_request_model(provider_name, model or settings.llm.zhipu.model),
             base_url=settings.llm.zhipu.base_url,
         )
     elif provider_name == "deepseek":
@@ -116,6 +136,13 @@ def _build_provider(provider_name: str, api_key: str, model: Optional[str] = Non
             api_key=api_key,
             model=model or settings.llm.deepseek.model,
             base_url=settings.llm.deepseek.base_url,
+        )
+    elif provider_name == "deepseek_qn":
+        # DeepSeek 协议经七牛云兼容端点，复用 DeepSeekProvider
+        return DeepSeekProvider(
+            api_key=api_key,
+            model=model or settings.llm.deepseek_qn.model,
+            base_url=settings.llm.deepseek_qn.base_url,
         )
     elif provider_name == "moonshot":
         return MoonshotProvider(
@@ -143,6 +170,7 @@ class LLMGateway:
         "qwen": QwenProvider,
         "zhipu": ZhipuProvider,
         "deepseek": DeepSeekProvider,
+        "deepseek_qn": DeepSeekProvider,
         "moonshot": MoonshotProvider,
     }
 
@@ -524,6 +552,7 @@ class LLMGateway:
         tool_choice: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
+        use_glm_alias: bool = False,
         **kwargs
     ) -> Dict[str, Any]:
         """指定 provider + model 直连调用（指定即专用，不参与主链路 failover）。
@@ -547,7 +576,11 @@ class LLMGateway:
         key_pool = _build_key_pool(provider_name)
         try:
             async with key_pool.acquire() as api_key:
-                provider = _build_provider(provider_name, api_key, model=model)
+                # 仅物理请求使用网关标识。Runner 的授权、价格和回执必须与冻结的逻辑模型一致。
+                request_model = glm_request_model(provider_name, model) if use_glm_alias else model
+                provider = _build_provider(provider_name, api_key, model=request_model)
+                if request_model != model:
+                    kwargs["logical_model"] = model
                 from src.llm.call_observer import observed_call
                 result = await observed_call(provider.chat, provider=provider_name, model=model,
                     kwargs=dict(messages=messages, tools=tools, tool_choice=tool_choice,
@@ -714,6 +747,8 @@ class LLMGateway:
             return settings.llm.zhipu.model
         elif self.provider_name == "deepseek":
             return settings.llm.deepseek.model
+        elif self.provider_name == "deepseek_qn":
+            return settings.llm.deepseek_qn.model
         elif self.provider_name == "moonshot":
             return settings.llm.moonshot.model
         return "unknown"

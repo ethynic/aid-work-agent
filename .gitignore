@@ -188,3 +188,4 @@ ext_package/
 .agents/skills/dev-workflow/
 .agents/skills/phased-dev-review/
 .claude/skills/dev-workflow/
+.workbuddy/

@@ -88,6 +88,16 @@ function Wait-WeComMentionCaret($Main, $Point, $Editor, $ReferenceCaret, [string
     return $null
 }
 
+function Read-WeComMentionDraft($CopyArgs, $EmptyCaret) {
+    $CopyArgs.Attempt = 1
+    $proof = Confirm-WeComComposerText @CopyArgs -AllowClipboardChangeRetry
+    if ($null -eq $proof -and (Wait-WeComMentionCaret $CopyArgs.Main $CopyArgs.Point $CopyArgs.Editor $EmptyCaret 'copyable' 450 '回读成员提及时')) {
+        $CopyArgs.Attempt = 2
+        $proof = Confirm-WeComComposerText @CopyArgs
+    }
+    return $proof
+}
+
 function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string]$Python,
                                 [string]$MembersBase64, $Clock, $Trace) {
     $members = @((ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString(
@@ -95,29 +105,21 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
     $copyArgs = @{ Hwnd = $Main.Hwnd; Main = $Main; Point = $Point; Editor = $Editor;
         Clock = $Clock; Trace = $Trace; Attempt = 1; ReadDraft = $true }
 
-    if (-not (Test-WeComTextComposerFocus $Main $Point $Editor)) {
-        Throw-DriverError 'UI_CHANGED' '成员提及输入前无法确认原编辑器，未发送'
-    }
-    if (-not (Send-WeComTextComposerKey $Main $Point $Editor 0x41 -Control)) {
-        Throw-DriverError 'UI_CHANGED' '无法全选原群输入区以替换草稿，未发送成员提及'
-    }
-
     $seed = 'wecomdraft' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $request = @{ members = $members; text = $Text }
     $generated = $null
     $emptyCaret = $null
     try {
-        # 用新模板替换原群草稿。选区和光标只用于定位，全文回读证明旧内容已被替换。
-        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection) -or
+        # 输入前已核对空草稿，仍须回读本次模板。
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor) -or
             -not [WeComForegroundInput]::TypePlainUnicode([IntPtr]$Main.Hwnd, [IntPtr]$Editor.focus, $seed)) {
             Throw-DriverError 'UI_CHANGED' '企微模板草稿替换未确认，未发送'
         }
         if (-not (Wait-WeComMentionCaret $Main $Point $Editor $null 'ready' 1000 '替换模板后')) {
             Throw-DriverError 'UI_CHANGED' '无法回读企微模板草稿，未发送'
         }
-        $copyArgs.Attempt = 1
         $copyArgs.RequireRich = $true
-        $template = Confirm-WeComComposerText @copyArgs
+        $template = Read-WeComMentionDraft $copyArgs $null
         if ($null -eq $template -or $template.Text -cne $seed) {
             Throw-DriverError 'UI_CHANGED' '无法确认企微模板仅包含本次草稿，未发送'
         }
@@ -127,8 +129,14 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
         $request.seed = $seed
         $generated = Invoke-WeComMentionCodec $Python $request
         Write-WeComTextSendTrace $Clock 'mention_template_verified' $Trace -WithFocus
-        if (-not (Test-WeComClipboardSource $template.Sequence $template.Owner) -or
-            -not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
+        if (-not (Test-WeComClipboardSource $template.Sequence $template.Owner)) {
+            $template = Confirm-WeComComposerText @copyArgs
+            if ($null -eq $template -or $template.Text -cne $seed -or
+                [Convert]::ToBase64String($template.Rich) -cne $request.archive) {
+                Throw-DriverError 'UI_CHANGED' '无法重新确认本次模板，已保留输入区，未发送'
+            }
+        }
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
             Throw-DriverError 'UI_CHANGED' '企微模板草稿来源或原输入区已变化，未发送'
         }
         $templateCaret = Get-WeComMentionCaret $Main $Point $Editor
@@ -144,45 +152,39 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
 
         $richObject = [Windows.Forms.DataObject]::new()
         $richObject.SetData('WeWork Message', $false, [IO.MemoryStream]::new([Convert]::FromBase64String($generated)))
-        [Windows.Forms.Clipboard]::SetDataObject($richObject, $true)
-        $sequence = [WeComWin32]::GetClipboardSequenceNumber()
-        $owner = [WeComWin32]::GetClipboardOwner()
-        $deadline = [DateTime]::UtcNow.AddMilliseconds(1300)
-        $matches = $false
-        do {
-            if (-not (Test-WeComClipboardSource $sequence $owner)) { break }
-            $bytes = Get-WeComMentionClipboardBytes ([Windows.Forms.Clipboard]::GetDataObject())
-            if ($null -ne $bytes -and [Convert]::ToBase64String($bytes) -ceq $generated) {
-                $matches = $true
-                break
-            }
-            Start-Sleep -Milliseconds 75
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if (-not $matches) {
-            Throw-DriverError 'UI_CHANGED' '成员提及剪贴板未确认，未发送'
-        }
         $proof = $null
         for ($attempt = 1; $attempt -le 2; $attempt++) {
+            $matches = $false
+            try {
+                [Windows.Forms.Clipboard]::SetDataObject($richObject, $true)
+                $sequence = [WeComWin32]::GetClipboardSequenceNumber()
+                $owner = [WeComWin32]::GetClipboardOwner()
+                $deadline = [DateTime]::UtcNow.AddMilliseconds(1300)
+                do {
+                    if (-not (Test-WeComClipboardSource $sequence $owner)) { break }
+                    $bytes = Get-WeComMentionClipboardBytes ([Windows.Forms.Clipboard]::GetDataObject())
+                    if ($null -ne $bytes -and [Convert]::ToBase64String($bytes) -ceq $generated) {
+                        $matches = $true
+                        break
+                    }
+                    Start-Sleep -Milliseconds 75
+                } while ([DateTime]::UtcNow -lt $deadline)
+            } catch { Write-WeComTextSendTrace $Clock 'mention_clipboard_unavailable' }
             $caret = Get-WeComMentionCaret $Main $Point $Editor
-            if ($caret.State -ne 'ready' -or $caret.Left -ne $emptyCaret.Left -or $caret.Top -ne $emptyCaret.Top -or
-                -not (Test-WeComClipboardSource $sequence $owner) -or
-                -not (Send-WeComTextComposerKey $Main $Point $Editor 0x56 -Control)) {
-                Throw-DriverError 'UI_CHANGED' '原输入区或成员提及剪贴板已变化，未发送'
+            if ($caret.State -ne 'ready' -or $caret.Left -ne $emptyCaret.Left -or $caret.Top -ne $emptyCaret.Top) {
+                Throw-DriverError 'UI_CHANGED' '原输入区已变化，未发送'
             }
-            $arrived = Wait-WeComMentionCaret $Main $Point $Editor $emptyCaret 'filled' 1200 '粘贴成员提及后'
-            if ($null -eq $arrived) {
-                # A retry is safe only if the original empty caret and the same
-                # clipboard still agree. An uncertain caret never gets another key.
+            if (-not $matches -or -not (Test-WeComClipboardSource $sequence $owner)) {
+                Write-WeComTextSendTrace $Clock ('mention_clipboard_unconfirmed_' + $attempt)
                 continue
             }
-            $copyArgs.Attempt = 1
-            # 替换的是一次失效的剪贴板采样，已贴入的富文本留在原编辑器内。
-            $proof = Confirm-WeComComposerText @copyArgs -AllowClipboardChangeRetry
-            if ($null -eq $proof -and
-                (Wait-WeComMentionCaret $Main $Point $Editor $emptyCaret 'copyable' 450 '回读成员提及草稿时')) {
-                $copyArgs.Attempt = 2
-                $proof = Confirm-WeComComposerText @copyArgs
+            if (-not (Send-WeComTextComposerKey $Main $Point $Editor 0x56 -Control)) {
+                Throw-DriverError 'UI_CHANGED' '成员提及粘贴失败，未发送'
             }
+            $arrived = Wait-WeComMentionCaret $Main $Point $Editor $emptyCaret 'filled' 1200 '粘贴成员提及后'
+            if ($null -eq $arrived -and $attempt -eq 1 -and
+                (Test-WeComComposerEmpty $Main $Point $Editor)) { continue }
+            $proof = Read-WeComMentionDraft $copyArgs $emptyCaret
             break
         }
         if ($null -eq $proof) { Throw-DriverError 'UI_CHANGED' '无法回读成员提及草稿，未发送' }

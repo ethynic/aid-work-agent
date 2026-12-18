@@ -162,14 +162,147 @@ test('findOverlap / stitchVertical 纯函数：已知平移恢复重叠与总高
   const a = segmentOf(base, W, H, step, 0)
   const b = segmentOf(base, W, H, step, 1)
   const r = findOverlap(a, b)
-  // 降采样盒相位差使真对齐处 mis 不恒为 0（真机密文区真对齐 ~0.03，同量级）
-  assert.ok(r.mis <= 0.2, `mis=${r.mis}`)
-  // bestO 量化到原图行：o = round(bestO*727/180)，与真重叠 540 差 ≤ 8（ps1 口径 ~4px 精度）
-  assert.ok(Math.abs(r.overlap - (H - step)) <= 8, `overlap=${r.overlap}`)
+  assert.deepEqual(r, { overlap: H - step, mis: 0 })
   const stitched = stitchVertical([a, b], [r.overlap])
   assert.equal(stitched.width, W)
-  // 总高 = 2H - ovl（ovl 有 ~4px 量化，与 ps1 口径一致，不恒等于 H+step）
-  assert.equal(stitched.height, 2 * H - r.overlap)
+  assert.equal(stitched.height, H + step)
+  assert.ok(stitched.data.equals(base))
+})
+
+test('设备宽 1548 的三段简历：常规接缝取整和 85 行短尾均不重复正文', () => {
+  const width = 1548, height = 2456
+  const base = baseResumeLike(width, 4208)
+  const parts = [0, 1667, 1752].map(y => segmentOf(base, width, height, y, 1))
+  const seams = parts.slice(1).map((part, i) => findOverlap(parts[i]!, part))
+  assert.deepEqual(seams, [{ overlap: 789, mis: 0 }, { overlap: 2371, mis: 0 }])
+  const stitched = stitchVertical(parts, seams.map(s => s.overlap))
+  assert.equal(stitched.height, 4208)
+  assert.ok(stitched.data.equals(base))
+})
+
+for (const pattern of [20, 17, '非周期文字'] as const) {
+  test(`相似的局部内容误导降采样时仍可找回 1833 行重叠：${pattern}`, () => {
+    const width = 1548, height = 2456, step = 623, total = height + step
+    const base = Buffer.alloc(width * total * 4, 255)
+    const rnd = mulberry32(42)
+    const ink = Buffer.from([42, 42, 42, 255])
+    if (pattern === '非周期文字') {
+      // 行距、行宽与字块内的横画都不同，白底留空。
+      for (let top = 20; top < total - 24; top += 30 + Math.floor(rnd() * 26)) {
+        const right = 100 + Math.floor(rnd() * (width - 160))
+        for (let x = 40; x < right; x += 20) {
+          const strokes = 1 + Math.floor(rnd() * 6)
+          for (let i = 0; i < strokes; i++) {
+            const y = top + Math.floor(rnd() * 17)
+            base.fill(ink, (y * width + x) * 4, (y * width + x + 16) * 4)
+          }
+        }
+      }
+    } else {
+      for (let y = 0; y < total; y += pattern) {
+        const color = Buffer.from([rnd() * 256, rnd() * 256, rnd() * 256, 255])
+        base.fill(color, y * width * 4, Math.min(total, y + pattern) * width * 4)
+      }
+    }
+    // 末尾 292 行与下一屏开头局部相似，但左栏不同，不应取代有完整原图证据的长接缝。
+    base.copy(base, (height - 292) * width * 4, step * width * 4, (step + 292) * width * 4)
+    const left = pattern === '非周期文字' ? 55 : 227
+    for (let y = height - 292; y < height; y++) base.fill(ink, y * width * 4, (y * width + left) * 4)
+    const a = segmentOf(base, width, height, step, 0), b = segmentOf(base, width, height, step, 1)
+    for (let i = step * width * 4; i < a.data.length; i += 4 * 499) a.data[i] = a.data[i]! ^ 255
+    const seam = findOverlap(a, b)
+    assert.deepEqual(seam, { overlap: 1833, mis: 0 })
+    assert.ok(stitchVertical([a, b], [seam.overlap]).data.equals(base))
+  })
+}
+
+/** 20 行色带的不同局部在 RGB 容差内近似，只有真实平移才逐字节一致。 */
+function similarBands(width: number, height: number, color: number[], period = Infinity): Buffer {
+  const base = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y += 20) {
+    const band = (y / 20) % period
+    const rgba = Buffer.from([...color.map(n => n * band % 256), 255])
+    base.fill(rgba, y * width * 4, Math.min(y + 20, height) * width * 4)
+  }
+  return base
+}
+
+for (const start of [1666, 1667]) {
+  test(`抽样零错配并列：第二屏起点 ${start}，短尾唯一精确匹配时不重复正文`, () => {
+    const width = 1548, height = 2456
+    const base = similarBands(width, height + 1752, [83, 139, 229])
+    const parts = [0, start, 1752].map(y => segmentOf(base, width, height, y, 1))
+    const seams = parts.slice(1).map((b, i) => findOverlap(parts[i]!, b))
+    assert.deepEqual(seams, [{ overlap: height - start, mis: 0 }, { overlap: height - (1752 - start), mis: 0 }])
+    assert.ok(stitchVertical(parts, seams.map(s => s.overlap)).data.equals(base))
+  })
+}
+
+test('抽样零错配并列：常规接缝仅在 RGBA 全等时以 951 行替代 211 行', () => {
+  const width = 760, height = 1237, step = 286
+  const base = similarBands(width, height + step, [69, 89, 173])
+  const a = segmentOf(base, width, height, step, 0), b = segmentOf(base, width, height, step, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 951, mis: 0 })
+  assert.deepEqual(findOverlap(a, withPixelDelta(b, 0, 0, 0, 0, 0, -1)), { overlap: 211, mis: 0 })
+})
+
+test('原图周期为 2100 行，270 和 2370 行都精确匹配时保持粗定位', () => {
+  const width = 1548, height = 2456
+  const base = similarBands(width, height + 1752, [83, 139, 229], 105)
+  const a = segmentOf(base, width, height, 1666, 1), b = segmentOf(base, width, height, 1752, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 267, mis: 0.27 })
+})
+
+test('末段轻微重绘后仍按已知平移拼接，保留尾段末行', () => {
+  const width = 760, height = 1264, step = 39
+  const base = baseResumeLike(width, height + step)
+  const a = segmentOf(base, width, height, step, 0), b = segmentOf(base, width, height, step, 1)
+  for (let i = 0; i < b.data.length; i += 4 * 499) b.data[i] = b.data[i]! ^ 255
+  const seam = findOverlap(a, b)
+  assert.deepEqual(seam, { overlap: height - step, mis: 0 })
+  const stitched = stitchVertical([a, b], [seam.overlap])
+  assert.ok(stitched.data.equals(Buffer.concat([base.subarray(0, step * width * 4), b.data])))
+})
+
+test('短尾段与其他重叠高度同为周期图，不扩大原有重叠删去内容', () => {
+  const width = 360, height = 600
+  const band = noiseImage(width, 10, 17)
+  const base = Buffer.alloc(width * 2 * height * 4).fill(band)
+  const a = segmentOf(base, width, height, 20, 0), b = segmentOf(base, width, height, 20, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 60, mis: 0 })
+})
+
+test('白底上仅一条短线，不足以证明两张图几乎全部重叠', () => {
+  const width = 720, height = 1200
+  const base = Buffer.alloc(width * (height + 33) * 4, 255)
+  base.fill(0, (260 * width + 300) * 4, (260 * width + 400) * 4)
+  const a = segmentOf(base, width, height, 33, 0), b = segmentOf(base, width, height, 33, 1)
+  assert.deepEqual(findOverlap(a, b), { overlap: 120, mis: 0 })
+})
+
+test('零错配并列时按原图复核：六行色带跨五个接缝不重复像素行', () => {
+  const width = 360, height = 2100, bandBytes = 6 * width * 4
+  const colors = noiseImage(1, height / 6, 42)
+  const base = Buffer.alloc(width * height * 4)
+  for (let i = 0; i < height / 6; i++) {
+    base.fill(colors.subarray(i * 4, i * 4 + 4), i * bandBytes, (i + 1) * bandBytes)
+  }
+  const parts = Array.from({ length: 6 }, (_, i) => segmentOf(base, width, 600, 300, i))
+  const overlaps = parts.slice(1).map((b, i) => findOverlap(parts[i]!, b).overlap)
+  const stitched = stitchVertical(parts, overlaps)
+  assert.equal(stitched.height, height)
+  assert.ok(stitched.data.equals(base))
+  // 仅 alpha 改变，降采样仍然并列，但原图无精确匹配，沿用首个候选。
+  const redraw = withPixelDelta(parts[1]!, 0, 0, 0, 0, 0, -1)
+  assert.deepEqual(findOverlap(parts[0]!, redraw), { overlap: 296, mis: 0 })
+})
+
+test('整片白色的多个重叠高度都完全一致，保留最早的候选', () => {
+  const white = { width: 360, height: 600, data: Buffer.alloc(360 * 600 * 4, 255) }
+  assert.deepEqual(findOverlap(white, white), { overlap: 60, mis: 0 })
+  // 所有接缝都错配时，不能把并列误认为零错配。
+  const black = { ...white, data: Buffer.alloc(white.data.length) }
+  assert.deepEqual(findOverlap(white, black), { overlap: 60, mis: 1 })
 })
 
 test('sameViewAt / stitchParts 调用方契约（Node 通道，无 PS）', async () => {

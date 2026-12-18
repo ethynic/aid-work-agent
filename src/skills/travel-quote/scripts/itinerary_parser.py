@@ -22,7 +22,7 @@ def _llm_kwargs(task: str, max_tokens: int, timeout: float = 60.0) -> Dict[str, 
         # 非 deepseek 而实际走 deepseek 时未关闭推理、推理模型返回空白 content
         from llm_client import get_effective_provider
         ep = get_effective_provider()
-        if ep == "deepseek":
+        if ep in ("deepseek", "deepseek_qn"):
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
             _debug_log(f"[itinerary_parser._llm_kwargs] task={task} effective_provider={ep} -> thinking DISABLED")
         else:

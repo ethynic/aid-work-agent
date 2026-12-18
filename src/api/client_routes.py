@@ -60,6 +60,20 @@ CLIENT_MODEL_PROVIDER_MAP: Dict[str, str] = {
     "GLM-5.3-Flash": "zhipu",  # WeCom 标题坐标一次性视觉标定
 }
 
+# 七牛代理别名（物理请求名）与计费模型名（价目表/台账）归一：
+# 客户端两种拼写都要能用；归一后白名单、价目查询、计费台账均落在
+# GLM-5.3-Flash，物理请求由 gateway._build_provider 的 glm_request_model
+# 统一映射为 z-ai/glm-5.3-flash。
+_GLM_FLASH_CANONICAL = "GLM-5.3-Flash"
+_GLM_FLASH_QINIU_ALIAS = "z-ai/glm-5.3-flash"
+
+
+def _canonical_client_model(model: Optional[str]) -> Optional[str]:
+    """客户端模型名归一：七牛代理别名拼写统一为计费模型名，其余原样返回。"""
+    if model and model.strip().casefold() == _GLM_FLASH_QINIU_ALIAS:
+        return _GLM_FLASH_CANONICAL
+    return model
+
 # 按 model 缓存专用网关实例（KeyPool 级并发控制需跨请求复用）
 _model_gateways: Dict[str, LLMGateway] = {}
 
@@ -72,6 +86,8 @@ def _get_model_gateway(model: str) -> LLMGateway:
     2. model 必须在 token_cost_prices 有非零定价行——单价缺失时
        calculate_credit_cost 返回 0 等于免单，必须拒绝。
     """
+    # 七牛代理别名先归一为计费模型名：白名单、价目查询、网关冻结名、计费台账全落原名
+    model = _canonical_client_model(model) or model
     provider = CLIENT_MODEL_PROVIDER_MAP.get(model)
     if not provider:
         raise HTTPException(status_code=400, detail=f"MODEL_NOT_ALLOWED: 模型 {model} 不在客户端可用白名单")
@@ -332,7 +348,10 @@ async def llm_chat(
     """
     _check_credit(binding)
 
-    gateway = _get_model_gateway(req.model) if req.model else llm_gateway
+    # 客户端模型名归一（z-ai/glm-5.3-flash 别名拼写 → 计费模型名），白名单网关与
+    # 思考参数判断都用归一后的名字
+    canonical_model = _canonical_client_model(req.model) if req.model else None
+    gateway = _get_model_gateway(canonical_model) if canonical_model else llm_gateway
 
     try:
         # CLI 侧不透传思考参数：GLM-5.3-Flash 强制思考，标题定位使用 max；其他模型沿用关闭思考。
@@ -343,7 +362,7 @@ async def llm_chat(
             temperature=req.temperature,
             max_tokens=req.max_tokens,
             response_format=req.response_format,
-            **({"reasoning_effort": "max"} if req.model == "GLM-5.3-Flash" else {"enable_thinking": False}),
+            **({"reasoning_effort": "max"} if canonical_model == "GLM-5.3-Flash" else {"enable_thinking": False}),
         )
     except Exception as e:
         logger.opt(exception=True).error(f"客户端LLM代理调用失败 binding={binding.binding_id}: {e}")

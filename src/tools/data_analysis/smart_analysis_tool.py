@@ -88,6 +88,7 @@ class SmartDataAnalysisTool(BaseTool):
         #    - 无上下文 ≠ main：有租户无身份时仅共享表 + 诊断提示，不冒充主智能体；
         #      无租户不查询全表（与现状一致）
         tenant_id = None
+        user_id = None
         subagent_id = None
         agent_id = None  # 数据表名单执行身份：None=身份未知（仅共享）
         context = None
@@ -105,6 +106,7 @@ class SmartDataAnalysisTool(BaseTool):
                 if context.tenant_id:
                     # 请求级可信执行上下文优先于进程级租户变量（冲突场景以可信为准）
                     tenant_id = context.tenant_id
+                user_id = context.user_id
                 agent_id = context.subagent_id or MAIN_AGENT_ID
                 # session_id 以服务端工具执行上下文为准（LLM 参数可幻觉/被注入，
                 # 且是产物注册表路径成分，不可信值会导致复用错位或路径异常）；
@@ -326,6 +328,7 @@ class SmartDataAnalysisTool(BaseTool):
                     analysis_id=analysis_id,
                     tables_metadata=tables_metadata,
                     tenant_id=tenant_id,
+                    user_id=user_id,
                     subagent_id=subagent_id,
                     session_id=session_id,
                     export_only_mode=export_only_mode,

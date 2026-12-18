@@ -51,6 +51,28 @@ export function matchesAgeFilter(age: number | null, filter?: AgeRangeFilter): b
   return true
 }
 
+export const CARD_ACTIVITIES = ['在线', '刚刚活跃', '今日活跃', '3日内活跃', '本周活跃', '本月活跃'] as const
+
+export interface CardFilters {
+  age?: AgeRangeFilter
+  activity?: string[]
+}
+
+export function validateCardFilters(filters: CardFilters): string | null {
+  const { age, activity } = filters
+  if (activity !== undefined && (!Array.isArray(activity) || !activity.length
+    || activity.some(value => !CARD_ACTIVITIES.some(label => label === value)))) {
+    return 'activity 必须是非空的卡片活跃度标签数组'
+  }
+  return age !== undefined ? validateAgeRangeFilter(age) : null
+}
+
+export function skippedByCardFilter(card: LoadedCandidate | undefined, filters: CardFilters): 'age' | 'activity' | null {
+  if (filters.age && !matchesAgeFilter(parseCandidateAge(card?.cardInfo), filters.age)) return 'age'
+  if (filters.activity && (!card?.activity || !filters.activity.includes(card.activity))) return 'activity'
+  return null
+}
+
 export interface CandidateCardInfo {
   base_info: string | null
   salary: string | null
@@ -61,13 +83,33 @@ export interface CandidateCardInfo {
   advantage: string | null
 }
 
+export interface GreetingTarget {
+  name: string
+  job: string
+  account: string
+  avatar: string
+  card: string
+}
+
+export function avatarDigest(src: string): string | null {
+  try {
+    const path = new URL(src, 'https://www.zhipin.com').pathname
+    return path.length > 1 ? digest(path) : null
+  } catch { return null }
+}
+
 export interface LoadedCandidate {
+  greetingTarget?: GreetingTarget
   name: string
   advantage: string | null
   cardInfo: CandidateCardInfo
+  /** 瞬时状态，不能放入 cardInfo 或候选人引用。 */
+  activity?: string | null
   /** Opaque identity fingerprint; no position, active status or action label participates. */
   identityDigest: string | null
   scopeDigest?: string | null
+  rankedScope?: string | null
+  cardKey?: string | null
   excluded: boolean
   documentIndex: number
   buttonText: string | null
@@ -91,7 +133,15 @@ export function candidateReference(c: LoadedCandidate, issuedAt = Date.now()): s
   return digest ? `boss-card-v1:${issuedAt}:${digest}` : null
 }
 
+export const rankedReference = /^boss-ranked-v1:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:([a-f0-9]{64}):([a-f0-9]{64})$/
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
 export function resolveCandidateReference(s: DomSnapshot, name: string, ref: string, now = Date.now()): LoadedCandidate | null {
+  const ranked = rankedReference.exec(ref)
+  if (ranked) {
+    const cards = loadedCandidates(s).filter(c => c.rankedScope === ranked[1] && c.cardKey === ranked[2])
+    return cards.length === 1 && !cards[0]!.excluded && cards[0]!.name === name ? cards[0]! : null
+  }
   const match = ref.length === 91 ? /^boss-card-v1:(\d{13}):([a-f0-9]{64})$/.exec(ref) : null
   if (!match || Number(match[1]) > now || now - Number(match[1]) > CANDIDATE_REF_TTL_MS) return null
   const cards = loadedCandidates(s).filter(c => c.name === name && !c.excluded && candidateReference(c,Number(match[1])) === ref)
@@ -176,6 +226,13 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
     }).map(n => (s.strings[nodeValues.get(n) ?? -1] ?? '').trim())
       .filter(text => /^.+? _ \S+ .+$/.test(text))
     const scope = account && jobs.length === 1 ? JSON.stringify([account,jobs[0]]) : null
+    // Bind only to the actual account, job and visible filter selections, never scroll position.
+    const filters = heads.flatMap(descendants).filter(n => has(s,di,n,'recommend-filter'))
+    const selectedFilters = filters.flatMap(descendants)
+      .filter(n => has(s,di,n,'option') && has(s,di,n,'active') || has(s,di,n,'check-box') && has(s,di,n,'checked'))
+      .map(n => [classOf(s,di,n), textOf(n)])
+    const rankedScope = scope ? digest([scope, filters.map(textOf), selectedFilters]) : null
+    const attributes = new Map(indexedValues(d.nodes.attributes,'attributes'))
     const actions = new Map<number, Array<{ text: string; node: number }>>()
     const advantageSections = new Map<number, string[]>()
     const valueMap = new Map(values)
@@ -225,6 +282,30 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
       const b = d.layout.bounds[i], position = s.strings[d.layout.styles?.[i]?.[3] ?? -1]
       if (rect(b) && (position === 'fixed' || position === 'sticky')) top = Math.max(top, offset.y + b[1]! + b[3]! - (d.scrollOffsetY ?? 0))
     }
+    const visibleNamePoint = (node: number, parent: number, wrap: number): ClickPoint | null => {
+      const text = d.layout.bounds[layout.get(node) ?? -1]
+      if (!rect(text)) return null
+      const center = (axis: 0 | 1, origin: number, scroll: number) => {
+        let start = text[axis]!, end = start + text[axis + 2]!
+        for (const owner of [parent, wrap]) {
+          const i = layout.get(owner) ?? -1
+          const overflow = s.strings[d.layout.styles?.[i]?.[axis] ?? -1]
+          if (!['hidden','clip','auto','scroll'].includes(overflow ?? '')) continue
+          const box = d.layout.bounds[i]
+          if (!box) continue
+          start = Math.max(start, box[axis]!)
+          end = Math.min(end, box[axis]! + box[axis + 2]!)
+        }
+        if (start === text[axis] && end === start + text[axis + 2]!) return origin + start + text[axis + 2]! / 2 - scroll
+        if (!(end > start)) return null
+        const value = origin + (start + end) / 2 - scroll
+        // WinMouseClicker rounds the global device point before sending it to native input.
+        const rounded = Math.round(value) - origin + scroll
+        return rounded >= start && rounded < end ? value : null
+      }
+      const x = center(0, offset.x, d.scrollOffsetX ?? 0), y = center(1, offset.y, d.scrollOffsetY ?? 0)
+      return x === null || y === null ? null : { x, y }
+    }
     for (const [node, v] of values) {
       const name = s.strings[v]?.trim(), parent = parents.get(node), wrap = parent === undefined ? undefined : parents.get(parent)
       if (!name || parent === undefined || wrap === undefined || !has(s, di, parent, 'name')
@@ -236,9 +317,7 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
         || !has(s, di, container, 'list-wrap') || !has(s, di, container, 'card-list-wrap')) continue
       const action = actions.get(card), selected = action?.length === 1 ? action[0] : undefined
       const b = selected ? d.layout.bounds[layout.get(selected.node) ?? -1] : undefined
-      const nb = d.layout.bounds[layout.get(node) ?? -1]
-      const namePoint = rect(nb) ? { x: offset.x + nb[0]! + nb[2]! / 2 - (d.scrollOffsetX ?? 0),
-        y: offset.y + nb[1]! + nb[3]! / 2 - (d.scrollOffsetY ?? 0) } : null
+      const namePoint = visibleNamePoint(node, parent, wrap)
       const screen = rect(b) ? [offset.x + b[0]! - (d.scrollOffsetX ?? 0), offset.y + b[1]! - (d.scrollOffsetY ?? 0), b[2]!, b[3]!] : null
       const advantages = advantageSections.get(card)
       const advantage = advantages?.length === 1 && advantages[0] ? advantages[0] : null
@@ -262,7 +341,28 @@ export function loadedCandidates(s: DomSnapshot): LoadedCandidate[] {
       const hasDescription = Object.values(cardInfo).some(v => Array.isArray(v) ? v.length > 0 : !!v)
       const identityDigest = scope && hasDescription ? createHash('sha256')
         .update(JSON.stringify({ scope,name,cardInfo,avatarSources })).digest('hex') : null
-      out.push({ name, advantage, cardInfo, identityDigest, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
+      const ids = nodes.filter(n => has(s,di,n,'card-inner')).flatMap(n => {
+        const attrs = attributes.get(n) ?? []
+        for (let i = 0; i < attrs.length; i += 2) {
+          if (s.strings[attrs[i]!] === 'data-geekid') return s.strings[attrs[i+1]!] || []
+        }
+        return []
+      })
+      const cardKey = rankedScope && ids.length === 1 ? digest([rankedScope,ids[0]]) : null
+      // 只看本行实际排版的状态标记。在线是无文本图片，空标签和歧义均视为无法确认。
+      const labels = descendants(wrap).filter(n => rect(d.layout.bounds[layout.get(n) ?? -1]))
+        .flatMap(n => {
+          if (has(s,di,n,'online-marker') && s.strings[tags.get(n) ?? -1] === 'IMG') return ['在线']
+          if (has(s,di,n,'active-text')) return [textOf(n)]
+          return []
+        }).filter(Boolean)
+      const activity = labels.length === 1 ? labels[0]! : null
+      const avatar = avatarSources.length === 1 ? avatarDigest(avatarSources[0]!) : null
+      const job = jobs.length === 1 ? jobs[0]!.split(' _ ')[0]?.trim() : null
+      const cardDigest = account && ids.length === 1 ? digest([account,ids[0]]) : identityDigest
+      const greetingTarget = account && avatar && job && cardDigest
+        ? { name, account, avatar, job, card: cardDigest } : undefined
+      out.push({ name, advantage, cardInfo, activity, greetingTarget, identityDigest, cardKey, rankedScope, scopeDigest: scope ? createHash('sha256').update(scope).digest('hex') : null,
         excluded: excludedRecommendationNode(s, di, node), documentIndex: di,
         buttonText: selected?.text ?? null, point: screen ? { x: screen[0]! + screen[2]! / 2, y: screen[1]! + screen[3]! / 2 } : null,
         buttonBounds: screen, namePoint, top, bottom, left, right })
@@ -296,17 +396,25 @@ export function candidateButtonVisible(c: LoadedCandidate): boolean {
   return !!b && b[0]! >= c.left && b[0]! + b[2]! <= c.right && b[1]! >= c.top + 8 && b[1]! + b[3]! <= c.bottom - 8
 }
 
-/** Bridge only mouse-wheel input from fresh snapshot device geometry to CDP CSS pixels. */
-export function candidateScrollEvent(s: DomSnapshot, deltaY: number): { x: number; y: number; deltaY: number } {
-  const d = s.documents[0], invalid = (): never => { throw new Error('列表缺少有效根 HTML CSS 几何，未发送滚动') }
-  if (!d?.nodes.nodeName || !d.layout.clientRects || !Number.isFinite(deltaY)) return invalid()
+/** 同一根 HTML 节点的设备像素与 CSS 像素比，仅在两轴一致且匹配视口时可用。 */
+export function rootHtmlScale(s: DomSnapshot) {
+  const d = s.documents[0]
+  if (!d?.nodes.nodeName || !d.layout.clientRects) return null
   const html = indexedValues(d.nodes.nodeName, 'nodeName').filter(([, v]) => s.strings[v] === 'HTML')
-  if (html.length !== 1) return invalid()
+  if (html.length !== 1) return null
   const i = d.layout.nodeIndex.indexOf(html[0]![0]), b = d.layout.bounds[i], css = d.layout.clientRects[i], vp = viewportOf(s)
   if (!rect(b) || !rect(css) || Math.abs(b[0]!) > .01 || Math.abs(b[1]!) > .01
     || Math.abs(css[0]!) > .01 || Math.abs(css[1]!) > .01 || Math.abs(b[2]! - vp.width) > .01
-    || Math.abs(b[3]! - vp.height) > .01 || (d.scrollOffsetX ?? 0) !== 0 || (d.scrollOffsetY ?? 0) !== 0) return invalid()
+    || Math.abs(b[3]! - vp.height) > .01 || (d.scrollOffsetX ?? 0) !== 0 || (d.scrollOffsetY ?? 0) !== 0) return null
   const sx = b[2]! / css[2]!, sy = b[3]! / css[3]!
-  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx <= 0 || sy <= 0 || Math.abs(sx - sy) > Math.max(sx, sy) * .001) return invalid()
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx <= 0 || sy <= 0 || Math.abs(sx - sy) > Math.max(sx, sy) * .001) return null
+  return { vp, sx, sy }
+}
+
+/** Bridge only mouse-wheel input from fresh snapshot device geometry to CDP CSS pixels. */
+export function candidateScrollEvent(s: DomSnapshot, deltaY: number): { x: number; y: number; deltaY: number } {
+  const scale = rootHtmlScale(s)
+  if (!scale || !Number.isFinite(deltaY)) throw new Error('列表缺少有效根 HTML CSS 几何，未发送滚动')
+  const { vp, sx, sy } = scale
   return { x: vp.width * .55 / sx, y: vp.height * .65 / sy, deltaY: deltaY / sy }
 }

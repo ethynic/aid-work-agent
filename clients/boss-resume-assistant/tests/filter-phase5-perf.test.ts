@@ -7,6 +7,7 @@
  *
  * stderr 断言模式复用 boss-context-perf.test.ts（临时接管 process.stderr.write）。
  */
+import { withCity } from './cityFixture.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
@@ -209,7 +210,7 @@ test('boss_filter 失败核验：[boss-perf] 行含 filter:verify:fallback 段',
     }
     return false
   }
-  const session = stateSession('https://www.zhipin.com/web/chat/recommend', () => state, async (p) => {
+  const session = stateSession('https://www.zhipin.com/web/chat/recommend', () => state === panel ? withCity(panel) : state === badgeWrong ? withCity(state, { filter: false }) : state, async (p) => {
     if (pointNear(state, '清除', p) || pointNear(state, '筛选·2', p) || pointNear(state, '筛选', p)) { state = panel; return }
     if (pointNear(state, '20-50K', p)) { state = selectedPanel; return }
     if (pointNear(state, '确定', p)) { state = badgeWrong; return }

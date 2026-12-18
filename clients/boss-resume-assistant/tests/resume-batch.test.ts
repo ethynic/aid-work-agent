@@ -1,3 +1,4 @@
+import { withListCity } from './cityFixture.js'
 import { structuralListSnapshot } from './structuralListFixture.js'
 import { createBossResumeBatchOperation } from '../src/main/operations/bossResumeBatch.js'
 import { emptyRecommendations } from './recommendationBoundaryFixture.js'
@@ -28,8 +29,12 @@ import {
   type BatchCard,
   type ResumeBatchDeps,
   OPEN_CLICK_ATTEMPTS,
+  OPEN_POLL_INTERVAL,
+  OPEN_POLL_TIMEOUT,
+  OPEN_RECLICK_AFTER,
 } from '../src/main/boss/ResumeBatchReader.js'
 import { buildResumePayload } from '../src/main/operations/bossResumeDetail.js'
+import { encodePng } from '../src/main/boss/imageOps.js'
 import { withLocalRecovery } from '../src/main/boss/localOperationRecovery.js'
 import { CodedOperationError } from '../src/main/operations/types.js'
 import { ResumeReader, type DeviceRect, type ResumeReadResult } from '../src/main/boss/ResumeReader.js'
@@ -446,6 +451,23 @@ test('locateCards：无打招呼按钮 → 空数组（readBatch 首轮会转 Re
 
 // ---------- readBatch 主链路 ----------
 
+test('批量读取整页 PNG 大差异：画布外变化不应将重复末段送进拼接', async () => {
+  const { deps, reader, f } = makeBatch([ROW1])
+  const width = 1249, height = 1277
+  const data = Buffer.alloc(width * height * 4, 255)
+  const first = encodePng({ data, width, height })
+  for (let i = 0; i < width * 10; i++) data[4 * i] = i % 251
+  const outside = encodePng({ data, width, height })
+  assert.ok(outside.length - first.length >= 200)
+  deps.captureFullpage = async () => f.wheels.at(-1)!.deltaY < 0 ? outside : first
+  const result = await reader().readBatch({ limit: 1 })
+  assert.deepEqual(result.failures, [])
+  assert.equal(result.resumes[0]!.readResult.bottomReached, true)
+  assert.equal(f.stitchCalls[0]!.parts.length, 1)
+  assert.equal(f.wheels.filter(w => w.deltaY < 0).length, 2)
+  assert.equal(f.sameViewCalls.length, 0)
+})
+
 test('① 正常 2 份（limit 2）：逐卡点击/关闭顺序、resumes 姓名与契约 payload base64 + name_source=dom', async () => {
   const { reader, f } = makeBatch([ROW1, ROW2])
   const result = await reader().readBatch({ limit: 2 })
@@ -507,6 +529,80 @@ test('② DOM 姓名配对失败（无名卡）→ 不点击直接记 failure（
   assert.match(result.failures[0]!.error, /boss_resume_detail/)
   assert.equal(f.clicks.length, 0) // 2026-09-10 起姓名点=唯一点击点，配不出姓名不点击（反正不入库）
   assert.equal(f.escapes, 0) // 没开过详情，无需关闭
+})
+
+function delayedOverview(readyAt: number, closeFail = false) {
+  const h = makeBatch([ROW1, ROW2], [{ closeFail }])
+  const snapshot = h.deps.snapshot
+  const partial = detailSnap({ name: ROW1.name!, state: 'greet', canvasNameOnly: true, showOverview: false })
+  let elapsed = 0
+  h.deps.sleep = async ms => { if (ms === OPEN_POLL_INTERVAL && !h.f.escapes) elapsed += ms }
+  h.deps.snapshot = async () => h.f.clicks.length === 1 && !h.f.escapes && elapsed < readyAt ? partial : snapshot()
+  return { ...h, elapsed: () => elapsed }
+}
+
+test('首击画布已出现，经历概览在最后一次轮询就绪时仍只读原卡片，不抢先关闭或重击', async () => {
+  const h = delayedOverview(OPEN_POLL_TIMEOUT)
+  const reader = h.reader()
+  const result = await reader.readBatch({ limit: 1 })
+  assert.equal(h.elapsed(), OPEN_POLL_TIMEOUT)
+  assert.equal(h.f.clicks.length, 1)
+  assert.equal(h.f.escapes, 1)
+  assert.equal(reader.batchExecution.ordinaryRetriesUsed, 0)
+  assert.deepEqual(result.resumes.map(r => r.name), [ROW1.name])
+})
+
+for (const closeFail of [false, true]) {
+  test(`画布已出现但详情始终不完整，耗尽原预算后${closeFail ? '关闭失败停批' : '关闭后继续下一人'}`, async () => {
+    const h = delayedOverview(Infinity, closeFail)
+    const result = await h.reader().readBatch({ limit: 1 })
+    assert.equal(h.elapsed(), OPEN_POLL_TIMEOUT)
+    assert.match(result.failures[0]!.error, /画布已出现.*未就绪/)
+    assert.equal(h.f.clicks.length, closeFail ? 1 : 2)
+    assert.equal(result.stop_reason, closeFail ? 'detail_not_closed' : 'limit_reached')
+    assert.deepEqual(result.resumes.map(r => r.name), closeFail ? [] : [ROW2.name])
+    if (closeFail) assert.equal(h.f.captures, 0)
+  })
+}
+
+test('慢加载越过重试点后仍响应取消，不触发重击或关闭', async () => {
+  const h = delayedOverview(Infinity)
+  const controller = new AbortController()
+  h.deps.signal = controller.signal
+  let polls = 0
+  h.deps.sleep = async ms => { if (ms === OPEN_POLL_INTERVAL && ++polls > OPEN_RECLICK_AFTER) controller.abort() }
+  await assert.rejects(h.reader().readBatch({ limit: 1 }), { name: 'CancelledError' })
+  assert.equal(h.f.escapes, 0)
+  assert.equal(h.f.clicks.length, 1)
+  assert.equal(h.f.captures, 0)
+})
+
+test('无画布且列表偏移，只有刷新后姓名仍可点时才按新坐标重试', async () => {
+  const moved = { ...ROW1, buttonY: 514 }
+  const h = makeBatch([ROW1], [{ openTimeout: true, refreshList: [moved] }])
+  const result = await h.reader().readBatch({ limit: 1 })
+  assert.deepEqual(h.f.clicks, [{ x: 342, y: 138 }, { x: 342, y: 506 }])
+  assert.deepEqual(result.resumes.map(r => r.name), [ROW1.name])
+})
+
+test('慢加载重试前快照出现推荐边界，停止批次且不点击背景列表', async () => {
+  const h = delayedOverview(Infinity)
+  const snapshot = h.deps.snapshot
+  let openedPolls = 0
+  h.deps.snapshot = async () => h.f.clicks.length && ++openedPolls > OPEN_RECLICK_AFTER ? emptyRecommendations() : snapshot()
+  const result = await h.reader().readBatch({ limit: 1 })
+  assert.equal(result.stop_reason, 'recommendations_boundary')
+  assert.equal(h.f.clicks.length, 1)
+  assert.equal(h.f.escapes, 0)
+  assert.equal(h.f.captures, 0)
+})
+
+test('列表仍有原候选人但姓名移出可操作区，准确说明原因且不重击旧坐标', async () => {
+  const h = makeBatch([ROW1], [{ openTimeout: true, refreshList: [{ ...ROW1, buttonY: 1550 }] }])
+  const result = await h.reader().readBatch({ limit: 1 })
+  assert.equal(h.f.clicks.length, 1)
+  assert.match(result.failures[0]!.error, /姓名.*可操作区/)
+  assert.doesNotMatch(result.failures[0]!.error, /从列表消失/)
 })
 
 test('③ 打开失败但详情可关闭（列表仍可操作）→ 记失败后继续下一人，不进恢复', async () => {
@@ -783,7 +879,7 @@ test('批次成功facts透传实际click/Escape输入，不写死not_started', a
   ResumeReader.prototype.readResume = async () => ({ segments: 1, bottomReached: true, width: 760, height: 2400,
     imageBuffer: STITCHED_PNG, seamMis: [], suspectSeams: [] })
   const session: BossSession = {
-    snapshot: deps.snapshot, click: deps.click, pressEscape: deps.pressEscape,
+    snapshot: async () => withListCity(await deps.snapshot()), click: deps.click, pressEscape: deps.pressEscape,
     clickBrowse: async () => { assert.fail('不应使用其他点击通道') }, clickAndType: async () => { assert.fail('不应键入') },
     mouseWheel: async () => {}, captureFullpage: deps.captureFullpage,
     getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},
@@ -888,7 +984,7 @@ for (const code of ['NOT_LOGGED_IN', 'UI_CHANGED', 'CANCELLED'] as const) {
     const controller = new AbortController()
     let connections = 0
     const session: BossSession = {
-      snapshot: deps.snapshot, click: deps.click,
+      snapshot: async () => withListCity(await deps.snapshot()), click: deps.click,
       pressEscape: async () => { throw new Error('CDP request timed out: Input.dispatchMouseEvent') },
       clickBrowse: async () => {}, clickAndType: async () => {}, mouseWheel: async () => {},
       captureFullpage: deps.captureFullpage, getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},

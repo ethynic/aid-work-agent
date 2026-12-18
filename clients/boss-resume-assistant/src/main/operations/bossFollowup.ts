@@ -1,0 +1,93 @@
+import { BusinessOperationState, withBusinessRecovery } from '../boss/BusinessOperationState.js'
+import { ChatOpenExecutor } from '../boss/ChatOpenExecutor.js'
+import { greetingBadge, inspectGreeting } from '../boss/ChatReadExecutor.js'
+import type { ClickPoint } from '../boss/domSnapshot.js'
+import { FILTER_SNAPSHOT_OPTIONS, viewportOf } from '../boss/FilterSetter.js'
+import type { GreetingTarget } from '../boss/LoadedCandidateNavigation.js'
+import { ensureChatPage, type BossSession } from './bossContext.js'
+import { CodedOperationError, type OpContext } from './types.js'
+
+export type Followup = Omit<GreetingTarget, 'card'> & { resume_id: number }
+export type Exchange = 'phone' | 'wechat'
+
+export function validFollowup(f?: Followup): f is Followup {
+  return !!f && Number.isInteger(f.resume_id) && f.resume_id > 0 && !!f.name?.trim() && !!f.job?.trim()
+    && /^[a-f0-9]{64}$/.test(f.account) && /^[a-f0-9]{64}$/.test(f.avatar)
+}
+
+export interface FollowupEvidence {
+  replied: boolean
+  expires_at: number
+  sent?: Exchange[]
+  existing?: Exchange
+}
+
+function inViewport(point: ClickPoint, viewport: ReturnType<typeof viewportOf>) {
+  return point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height
+}
+
+export async function checkFollowup(session: BossSession, ctx: OpContext, target: Followup, exchange?: Exchange,
+  evidence: FollowupEvidence = { replied: false, expires_at: Infinity }, state = new BusinessOperationState()) {
+  const intent = { name: exchange ? 'boss_send_to' : 'boss_read_chat', target: target.name,
+    goal: exchange ? '核实回复后申请交换联系方式' : '核实招呼后是否回复',
+    expected: exchange ? '当前候选人会话新增本渠道申请确认' : '同一会话消息方向可核实',
+    operationClass: exchange ? 'external_effect' as const : 'readonly' as const }
+  return withBusinessRecovery(state,intent,async()=>{
+    await ensureChatPage(session,ctx)
+    const snapshot = () => session.snapshot({ ...FILTER_SNAPSHOT_OPTIONS, includePaintOrder:true,
+      computedStyles:[...FILTER_SNAPSHOT_OPTIONS.computedStyles,'pointer-events'] })
+    const badge = greetingBadge(await snapshot(),target)
+    const opener = new ChatOpenExecutor({ snapshot, click:session.click, clickAndType:session.clickAndType,
+      mouseWheel:session.mouseWheel, pressEscape:session.pressEscape, clearInput:session.clearInput,
+      ordinaryRetry:()=>state.retry(), signal:ctx.signal })
+    await opener.open({contact:target.name})
+    const before = await snapshot()
+    state.bindContact(before,ctx.expectedContactRef)
+    const knownReply = evidence.replied || badge
+    const observed = inspectGreeting(before,target,exchange,knownReply)
+    const replied = observed.replied
+    evidence.replied = replied
+    if (evidence.sent) {
+      // In a batch, only the first request of this same two-channel round may already be present.
+      evidence.existing = observed.confirmed.find(key=>!evidence.sent!.includes(key))
+      if (evidence.existing) return { message:'会话已有交换记录，未申请',
+        data:{replied,status:'not_sent'},effect:'none' as const }
+    }
+    if (!exchange || !replied) return { message: replied ? '已确认对方回复' : '未观察到招呼后的对方回复',
+      data:{replied}, effect:'none' as const }
+    const viewport = viewportOf(before)
+    const point = 'point' in observed ? observed.point : undefined
+    if (!point || !inViewport(point,viewport)) {
+      return { message:'按钮禁用、已申请或无法安全定位，未点击', data:{replied,status:'disabled'}, effect:'none' as const }
+    }
+    if (Date.now() >= evidence.expires_at) return { message:'跟进时间已过，未操作',
+      data:{replied,status:'not_sent'},effect:'none' as const }
+    if (ctx.signal.aborted) throw new CodedOperationError('CANCELLED','操作已取消')
+    await state.input(()=>session.click(point,viewport),true)
+    let confirmationClicked = false
+    let polls = 0
+    while (polls < 6 && !ctx.signal.aborted) {
+      polls++
+      await new Promise(resolve=>setTimeout(resolve,350))
+      const after = await snapshot()
+      state.bindContact(after)
+      const result = inspectGreeting(after,target,exchange,knownReply)
+      if (result.replied && result.confirmations > observed.confirmations) {
+        evidence.sent?.push(exchange)
+        state.confirmed({ exchange }, '原会话新增本渠道交换确认')
+        return { message:'已确认发送交换申请',data:{replied,status:'requested'},effect:'applied' as const }
+      }
+      if (confirmationClicked) continue
+      if (evidence.sent && result.confirmed.some(key=>!evidence.sent!.includes(key))) break
+      if (!('confirmPoint' in result) || !result.confirmPoint) continue
+      if (ctx.signal.aborted || Date.now() >= evidence.expires_at) break
+      const confirm = result.confirmPoint
+      const currentViewport = viewportOf(after)
+      if (!inViewport(confirm,currentViewport)) continue
+      await state.input(()=>session.click(confirm,currentViewport),true)
+      confirmationClicked = true
+      polls = 0 // Even a late prompt needs a full post-click receipt check.
+    }
+    throw new CodedOperationError('EXECUTION_UNKNOWN','已尝试点击，未核实申请发送，请人工核对，不重复操作')
+  })
+}

@@ -358,6 +358,7 @@ class AnalysisAgent:
         analysis_id: str,
         tables_metadata: Optional[List[Dict]] = None,
         tenant_id: Optional[str] = None,
+        user_id: Optional[str] = None,
         subagent_id: Optional[str] = None,
         session_id: Optional[str] = None,
         export_only_mode: bool = False,
@@ -369,6 +370,8 @@ class AnalysisAgent:
         self.analysis_id = analysis_id
         self.tables_metadata = tables_metadata or []
         self.tenant_id = tenant_id
+        # 追踪记录归属用户（ToolExecutionContext 可信来源），缺失时 trace 落空串
+        self.user_id = user_id
         self.subagent_id = subagent_id
         # 数据表名单执行身份：由可信 ToolExecutionContext 映射后传入
         #（subagent_id 非空即该子智能体，为空映射 main）；None=身份未知仅共享，
@@ -1415,8 +1418,8 @@ class AnalysisAgent:
         trace = TraceRecord(
             trace_id=self.analysis_id,
             session_id=self.analysis_id,
-            tenant_id="",
-            user_id="",
+            tenant_id=self.tenant_id or "",
+            user_id=self.user_id or "",
             subagent_id=None,
             input=self._steps[0].get("description", "")[:500] if self._steps else "",
             source_type="data_analysis",

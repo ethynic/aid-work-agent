@@ -1456,13 +1456,21 @@ class MessageDB:
             for row in cursor.fetchall():
                 result = dict(row)
                 if result.get("metadata"):
-                    metadata = json.loads(result["metadata"])
-                    # 将 progressMessages 中的 data 字段转换为 content 字段（与前端和实时数据格式一致）
-                    if metadata.get("progressMessages") and isinstance(metadata["progressMessages"], list):
-                        for pm in metadata["progressMessages"]:
-                            if "data" in pm:
-                                pm["content"] = pm.pop("data")
-                    result["metadata"] = metadata
+                    # metadata 为 TEXT 列：容忍非法 JSON 与非对象 JSON（数组/双编码字符串），
+                    # 降级为 {}，不因单行 metadata 异常导致整个消息列表加载/压缩失败
+                    try:
+                        metadata = json.loads(result["metadata"])
+                    except (ValueError, TypeError):
+                        metadata = {}
+                    if isinstance(metadata, dict):
+                        # 将 progressMessages 中的 data 字段转换为 content 字段（与前端和实时数据格式一致）
+                        if metadata.get("progressMessages") and isinstance(metadata["progressMessages"], list):
+                            for pm in metadata["progressMessages"]:
+                                if "data" in pm:
+                                    pm["content"] = pm.pop("data")
+                        result["metadata"] = metadata
+                    else:
+                        result["metadata"] = {}
                 messages.append(result)
 
             # 写入缓存（TTL 60 秒，消息变化频率较高）

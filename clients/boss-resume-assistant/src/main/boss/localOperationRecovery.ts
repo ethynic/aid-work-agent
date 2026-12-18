@@ -71,6 +71,8 @@ function admit(name: string, result: OperationResult): Admitted | undefined {
 export function withLocalRecovery<Args>(operation: BossOperation<Args>, deps: LocalRecoveryDeps = {}): BossOperation<Args> {
   if (!LOCAL_RECOVERY_POLICIES[operation.name]) return operation
   return { name: operation.name, async execute(args, ctx) {
+    // A follow-up must never fall back to generic chat recovery or replay an exchange.
+    if (dict(args).followup && ['boss_read_chat','boss_send_to'].includes(operation.name)) return operation.execute(args,ctx)
     const continuation: NonNullable<OpContext['recoveryContinuation']> = {}
     const executionCtx = { ...ctx, recoveryContinuation: continuation, windowCaptureBudget: ctx.windowCaptureBudget ?? { repositionsUsed: 0 } }
     let original: OperationResult

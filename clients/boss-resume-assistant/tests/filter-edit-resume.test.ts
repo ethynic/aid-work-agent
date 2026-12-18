@@ -1,3 +1,4 @@
+import { withCity } from './cityFixture.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -101,7 +102,7 @@ function scriptedSessions(mode: 'draft_failure' | 'commit_lost' | 'cancel', abor
         snapshots[id] = snapshots[id]! + 1
         if (mode === 'commit_lost' && id === 0 && clicks[id]! >= 3) throw new PanelScrollError('提交后快照暂不可读')
         if (mode === 'commit_lost' && id > 0 && snapshots[id] === 1) return resumeRead ?? closed(1)
-        return page
+        return page === top ? withCity(top, { filterX: 2200 }) : page
       },
       click: async () => {
         clicks[id] = clicks[id]! + 1
@@ -191,7 +192,7 @@ test('certified zero input at clear is not reported as edited draft, even with a
   immediateTimers(t)
   let calls = 0
   const session: BossSession = {
-    getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', snapshot: async () => top,
+    getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', snapshot: async () => withCity(top),
     click: async () => { calls++; throw new WinClickError('render widget hidden', 2) },
     mouseWheel: async () => {}, clickBrowse: async () => {}, clickAndType: async () => {}, pressEscape: async () => {},
     captureFullpage: async () => Buffer.alloc(0), close: async () => {},
@@ -225,7 +226,7 @@ test('one CLI invocation repositions and runs the real fresh setter through both
       assert.equal(ctx.previousPageExecution!.ordinaryRetriesUsed, 0)
       assert.equal(budget.repositionsUsed, 1)
     }
-    let page = id === 0 ? beforeMove : done
+    let page = withCity(id === 0 ? beforeMove : done, { filter: false, y: 60 })
     return {
       getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', getTargetId: async () => targetId,
       snapshot: async () => { snapshots[id] = snapshots[id]! + 1; events.push('snapshot:' + id); return page },

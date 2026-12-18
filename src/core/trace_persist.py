@@ -253,7 +253,7 @@ def _do_persist(trace):
                             %s, %s, %s, %s,
                             %s, %s, %s, %s,
                             to_timestamp(%s), to_timestamp(%s), %s, %s,
-                            NULL, NOW())
+                            %s, NOW())
                     ON CONFLICT (span_id) DO NOTHING
                 """, (
                     span.span_id, trace.trace_id, span.span_type, span.name,
@@ -267,6 +267,7 @@ def _do_persist(trace):
                     span.start_time, span.end_time,
                     span.duration_ms,
                     span.status or ('completed' if span.success else 'failed'),
+                    getattr(span, 'error_message', None),
                 ))
 
             if runner_summary:

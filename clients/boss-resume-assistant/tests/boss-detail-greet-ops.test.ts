@@ -16,6 +16,7 @@ import type { BossSession } from '../src/main/operations/bossContext.js'
 import type { OpContext } from '../src/main/operations/types.js'
 import type { DomSnapshot } from '../src/main/boss/domSnapshot.js'
 import { WinClickError } from '../src/main/input/WinMouseClicker.js'
+import { loadedSnapshot } from './loadedCandidateFixture.js'
 import { closedListSnap, detailSnap, listSnap } from './detailGreetFixture.js'
 
 function silentCtx(): OpContext {
@@ -198,4 +199,13 @@ test('close-detail：详情打开 → Escape 关闭成功', async () => {
   assert.equal(r.effect, 'none')
   assert.equal(r.data.was_open, true)
   assert.match(r.message, /已关闭/)
+})
+
+test('逐人筛选未命中返回可继续的明确跳过回执，既不报页面故障也不打开', async () => {
+  const f = fakeFactory(RECOMMEND_URL, [loadedSnapshot([{ name: NAME, y: 180, activity: '本周活跃' }])])
+  const r = await createBossOpenDetailOperation(f.factory).execute({ name: NAME, activity: ['在线'] }, silentCtx())
+  assert.equal(r.success, true)
+  assert.equal(r.effect, 'none')
+  assert.deepEqual(r.data, { name: NAME, opened: false, skipped_by: 'activity' })
+  assert.equal(f.calls.includes('click'), false)
 })

@@ -91,6 +91,19 @@ describe('ResumeDetail 挂载冒烟', () => {
     expect(wrapper.text()).toContain('OCR 全文')
   })
 
+  it('招呼跟进区分电话申请与待核对的微信申请，不能当作已获得联系方式', async () => {
+    getResumeMock.mockResolvedValue({ success: true, data: { ...RESUME_FIXTURE,
+      boss_followup: { greeted_at: '2026-12-15T10:00:00', replied_at: '2026-12-15T11:00:00',
+        phone: 'requested', wechat: 'unknown' } } })
+    const wrapper = mount(ResumeDetail)
+    await flushPromises()
+    expect(wrapper.text()).toContain('已打招呼')
+    expect(wrapper.text()).toContain('已回复')
+    expect(wrapper.text()).toContain('换电话 · 已申请')
+    expect(wrapper.text()).toContain('换微信 · 待核对')
+    expect(wrapper.text()).not.toContain('已获得')
+  })
+
   it('渲染四个 tab（简历详情/匹配评估/沟通记录/邀约信息）', async () => {
     getResumeMock.mockResolvedValue({ success: true, data: { ...RESUME_FIXTURE } })
     const wrapper = mount(ResumeDetail)

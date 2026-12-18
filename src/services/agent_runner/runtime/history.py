@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 from typing import Any, List, Dict, Tuple
 from loguru import logger
 from src.config.settings import settings
@@ -120,6 +121,15 @@ class SessionHistory:
                 role = msg["role"]
                 content = msg["content"] or ""
                 meta = msg.get("metadata") or {}
+                # 与 web 分支同款兜底：仓库已统一解析，此处防御 str/非 dict 形态，
+                # 避免 meta.get() 抛异常导致整段渠道历史加载失败
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except Exception:
+                        meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
                 if role == "tool":
                     history.append({
                         "role": "tool",

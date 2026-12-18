@@ -701,6 +701,7 @@ events/outbox/audit/quota 等系统生成行 `user_id` 可 NULL。DDL 三处同�
   request_id/target_version/payload_hash/epoch/resource；token 只存 hash；
   quota_reservation 持 R9 预留凭据）。
 - 2026-10-27 WeCom未知入站恢复：原读取结果的私有`_wecom_inbound`只保存本批待处理位置，`_wecom_recovered`保存可重投影的恢复候选；客户端原文/迟到事实不改。`idx_lt_inv_wecom_inbound_pending`仅索引当前有待处理项的WeCom读取，按租户、用户、会话、原Runner/执行、设备及创建顺序有界扫描；消费后记录退出部分索引，不新增队列表。对应[W10计划](../plans/plan-wecom-cli-group-chat-experiment.md#w10-真机前综合收敛2026-10-27)。
+- `local_tool_invocations.boss_ranking` JSONB 可空。仅 BOSS 按分数任务使用，云端在本批评分入库后写一次，保存当前段评分、原范围摘要及已用额度。发送结果沿原单人调用回执核对。
 - `local_tool_invocations` v2 扩列：`provider_key`（NULL=旧聊天链路任何设备可领；非 NULL
   需设备能力含该 provider）、`business_kind`（'desktop_automation'）、`business_ref`、
   `dedupe_key`（部分唯一索引 (tenant_id, business_kind, dedupe_key) 幂等）、`deadline_at`

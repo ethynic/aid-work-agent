@@ -17,9 +17,10 @@ import { operationRecoveryFacts, operationRecoveryFailure } from './pageOperatio
  */
 import fsp from 'node:fs/promises'
 import { ResumeBatchReader, type ResumeBatchCheckpoint, type BatchResumeResult } from '../boss/ResumeBatchReader.js'
-import { validateAgeRangeFilter, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
+import { loadedCandidates, validateCardFilters, type AgeRangeFilter } from '../boss/LoadedCandidateNavigation.js'
 import { mapExecutorError } from './errorMapping.js'
 import { membershipAccountKey } from '../boss/MembershipInspector.js'
+import { ensureExpectedCity } from '../boss/CityFilter.js'
 import { JobSwitcher, FILTER_BUTTON_PATTERN } from '../boss/JobSwitcher.js'
 import { viewportOf } from '../boss/FilterSetter.js'
 import { buildResumePayload, wheelCenter, sameViewAt, stitchParts } from './bossResumeDetail.js'
@@ -39,8 +40,12 @@ export interface BossResumeBatchArgs {
   save_dir?: string
   exclude_names?: string[]
   expected_job_name?: string
+  ranked?: { job_id: string; contact_limit: number; screen_limit?: number; segment_size?: number; segment_limit?: number }
+  ranked_scope?: string
+  exclude_cards?: string[]
   /** 年龄条件（职位要求或用户条件含年龄时必须传，没有年龄条件时不传）：点击候选人卡片进入详情前先按列表卡片年龄匹配，不符合则跳过不点击 */
   age?: AgeRangeFilter
+  activity?: string[]
 }
 
 /** operation 层 limit 上限；MCP schema 用 maximum=3 收紧（每份约 30 秒滚动截图，设计 §14 同 greet） */
@@ -48,7 +53,7 @@ const LIMIT_MAX = 10
 
 /** Capability result: arguments can be passed to the next operation, with limit chosen by the caller. */
 export function buildResumeContinuation(
-  processedNames: string[], excludedNames: string[], jobName: string | null, stopReason: string, age?: AgeRangeFilter,
+  processedNames: string[], excludedNames: string[], jobName: string | null, stopReason: string, age?: AgeRangeFilter, activity?: string[],
 ) {
   const names = [...new Set([...excludedNames, ...processedNames].map((name) => name.trim()).filter(Boolean))]
   const reason = ['no_matching_candidates', 'recommendations_boundary'].includes(stopReason) ? stopReason
@@ -57,7 +62,7 @@ export function buildResumeContinuation(
   return {
     available, reason,
     tool: available ? 'boss_resume_next' : null,
-    arguments: available ? { exclude_names: names, expected_job_name: jobName, ...(age ? { age } : {}) } : null,
+    arguments: available ? { exclude_names: names, expected_job_name: jobName, ...(age ? { age } : {}), ...(activity ? { activity } : {}) } : null,
     processed_count: names.length,
     deduplication: 'candidate_name',
     filters_verified: false,
@@ -75,10 +80,18 @@ export function createBossResumeBatchOperation(
       const limit = args?.limit ?? (continuation ? 3 : 1)
       const saveDir = (args?.save_dir ?? '').trim()
       const checkpoint: ResumeBatchCheckpoint = {}
+      let rankedScope = args.ranked_scope
+      const rankedHistory = () => rankedScope
+        ? { ranked_scope: rankedScope, processed_cards: [...checkpoint.processedCards ?? []] } : {}
       const payloads = new Map<BatchResumeResult, Record<string, unknown>>()
       const payloadFor = (resume: BatchResumeResult, job: string | null): Record<string, unknown> => {
         let payload = payloads.get(resume)
-        if (!payload) { payload = buildResumePayload(resume.name, job, resume.readResult, 'dom'); payloads.set(resume, payload) }
+        if (!payload) {
+          payload = buildResumePayload(resume.name, job, resume.readResult, 'dom')
+          if (resume.greetingTarget) payload.boss_target = resume.greetingTarget
+          if (resume.cardKey) payload.card_key = resume.cardKey
+          payloads.set(resume, payload)
+        }
         return payload
       }
       const partialResults = (): ReceiptPartialItem[] => {
@@ -106,10 +119,8 @@ export function createBossResumeBatchOperation(
           if (args?.save_dir !== undefined && !saveDir) {
             return 'save_dir（拼接图保存目录）不能为空'
           }
-          if (args?.age !== undefined) {
-            const ageErr = validateAgeRangeFilter(args.age)
-            if (ageErr) return ageErr
-          }
+          const filterError = validateCardFilters(args)
+          if (filterError) return filterError
           if (continuation && (!Array.isArray(args.exclude_names) || !args.exclude_names.length
             || args.exclude_names.length >= 1000 || args.exclude_names.some((n) => typeof n !== 'string' || !n.trim() || n.length > 30)
             || typeof args.expected_job_name !== 'string' || !args.expected_job_name.trim() || args.expected_job_name.trim().length > 100)) {
@@ -128,7 +139,7 @@ export function createBossResumeBatchOperation(
             // 本 op 待跟进同样改造。
             // 已打开的简历详情弹层不算错页：boss_resume_detail 读完不关详情，ResumeBatchReader
             // 入口会先 Escape 关掉残留弹层再点卡片（关不掉 fail-loud，防止把残留简历误记到卡片姓名下）。
-            const probe = await session.snapshot()
+            const probe = await session.snapshot(args.ranked ? RESUME_SNAPSHOT_OPTIONS : undefined)
             if (!probe.strings.some((s) => FILTER_BUTTON_PATTERN.test(s.trim()))) {
               throw new CodedOperationError(
                 'WRONG_PAGE',
@@ -139,6 +150,14 @@ export function createBossResumeBatchOperation(
             const jobBox = new JobSwitcher({ snapshot: session.snapshot, click: session.click }).locateJobBox(probe)
             const jobName = jobBox.name ?? null
             const account = membershipAccountKey(probe)
+            if (args.ranked) {
+              const currentScope = loadedCandidates(probe)[0]?.rankedScope
+              if ((currentScope && rankedScope && currentScope !== rankedScope) || (continuation && !rankedScope)) {
+                throw new CodedOperationError('UI_CHANGED', '原账号、职位或筛选范围变化，停止按评分筛选')
+              }
+              rankedScope ??= currentScope ?? undefined
+              if (!rankedScope) throw new CodedOperationError('UI_CHANGED', '无法核对原筛选范围，未读取')
+            }
             if (originalAccount && account && account !== originalAccount) throw new CodedOperationError('UI_CHANGED', '恢复后原账号已变化，保留已读资料，不改读其他账号候选人')
             originalAccount ??= account ?? undefined
             if (originalJob !== undefined && originalJob !== jobName) throw new CodedOperationError('JOB_CHANGED', '恢复后职位已变化，保留已读资料，不改读新职位候选人')
@@ -157,6 +176,10 @@ export function createBossResumeBatchOperation(
               message: `逐个打开简历并读取（借用真实鼠标滚动，请勿移动）0/${limit}`,
             })
             const reader = new ResumeBatchReader({
+              ensureCity: (initial, click) => ensureExpectedCity({ ...session, click, signal: ctx.signal }, jobName ?? undefined, {
+                initial, city: jobBox.city, account,
+                verifyOnly: continuation || !!args.ranked_scope || !!checkpoint.current || !!checkpoint.attempted,
+              }),
               checkpoint,
               snapshot: () => session.snapshot(RESUME_SNAPSHOT_OPTIONS),
               click: (point, viewport) => session.click(point, viewport),
@@ -181,7 +204,8 @@ export function createBossResumeBatchOperation(
               },
             })
             const result = await reader.readBatch({ limit, saveDir: saveDir || undefined,
-              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation, age: args.age })
+              rankedScope, excludeCards: args.exclude_cards,
+              excludeNames: args.exclude_names?.map((n) => n.trim()), scanMore: continuation || !!args.ranked, age: args.age, activity: args.activity })
             const failures = result.failures.map(({ execution, itemRef, ...failure }) => ({
               ...failure,
               ...(execution ? { operation_recovery: {
@@ -209,6 +233,8 @@ export function createBossResumeBatchOperation(
               message = '当前筛选条件没有符合的牛人，已停止读取；下方为推荐内容，未读取或打开推荐卡片'
             } else if (result.stop_reason === 'recommendations_boundary') {
               message = `已读取 ${result.resumes.length} 份筛选结果简历，到达推荐内容边界，已停止继续读取`
+            } else if (result.resumes.length === 0 && result.failures.length === 0 && result.skipped_by_activity) {
+              message = `完成：无符合卡片条件的候选人，未读取简历（活跃度跳过 ${result.skipped_by_activity} 人，年龄跳过 ${result.skipped_by_age ?? 0} 人）`
             } else if (result.resumes.length === 0 && result.failures.length === 0 && result.skipped_by_age) {
               message = `完成：可见候选人均不符合年龄条件（跳过 ${result.skipped_by_age} 人），未读取简历`
             } else if (result.resumes.length === 0 && result.failures.length > 0) {
@@ -228,6 +254,9 @@ export function createBossResumeBatchOperation(
               message += `；⚠️ ${seamSuspect.length} 份存在可疑拼接接缝（${namesSuspect}）：拼接图内容可能有重复/缺失，请人工核对拼接图`
             }
             // 「可见候选人均不符合年龄条件」分支已含跳过数，不重复追加
+            if (result.skipped_by_activity && (result.resumes.length || result.failures.length)) {
+              message += `；点击前按活跃度过滤跳过 ${result.skipped_by_activity} 人`
+            }
             if (result.skipped_by_age && !(result.resumes.length === 0 && result.failures.length === 0)) {
               message += `；点击前按年龄过滤跳过 ${result.skipped_by_age} 人`
             }
@@ -241,9 +270,12 @@ export function createBossResumeBatchOperation(
                 processed_names: result.processed_names,
                 ...(result.skipped_by_age ? { skipped_by_age: result.skipped_by_age } : {}),
                 ...(args.age ? { age: args.age } : {}),
+                ...(result.skipped_by_activity ? { skipped_by_activity: result.skipped_by_activity } : {}),
+                ...(args.activity ? { activity: args.activity } : {}),
                 stop_reason: result.stop_reason,
                 job_name: jobName,
-                continuation: buildResumeContinuation(result.processed_names, args.exclude_names ?? [], jobName, result.stop_reason, args.age),
+                ...rankedHistory(),
+                continuation: buildResumeContinuation(result.processed_names, args.exclude_names ?? [], jobName, result.stop_reason, args.age, args.activity),
               },
               effect: 'none',
               ...(result.failures.length || result.recovery ? { receipt: {
@@ -257,6 +289,7 @@ export function createBossResumeBatchOperation(
             if (checkpoint.resumes?.length) {
               const mapped = mapExecutorError(error)
               throw new CodedOperationError(mapped.code, mapped.message, {
+                ...rankedHistory(),
                 resumes: checkpoint.resumes.map(r => payloadFor(r, originalJob ?? null)),
                 failures: failuresForResult(), attempted: checkpoint.attempted ?? 0,
                 processed_names: [...checkpoint.processedNames ?? []], job_name: originalJob,
@@ -280,7 +313,7 @@ export function createBossResumeBatchOperation(
             verification: { status: 'inconclusive', evidence: ['恢复连接尚未完成，保留已读取成果'] } })
         facts.error = { code: result.code, source: 'prepared', summary: result.message.slice(0, 1000) }
         const partial = okResult(result.run_id, `已读取 ${checkpoint.resumes.length} 份；剩余工作尚未完成：${result.message}`, 'none', {
-          ...result.data, operation_recovery: facts,
+          ...result.data, ...rankedHistory(), operation_recovery: facts,
           resumes: checkpoint.resumes.map(item => payloadFor(item, originalJob ?? null)),
           failures: failuresForResult(), processed_names: [...checkpoint.processedNames ?? []],
           attempted: checkpoint.attempted ?? 0, job_name: originalJob,

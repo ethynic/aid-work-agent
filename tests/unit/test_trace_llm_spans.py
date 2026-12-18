@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from src.core.trace_collector import TraceCollector
+from src.core.trace_collector import TraceCollector, _llm_prefix_fingerprint, _short_hash
 
 pytestmark = pytest.mark.unit
 
@@ -262,3 +262,77 @@ def test_tool_result_orphan_falls_back_to_zero_width_without_timing():
     assert span.duration_ms == 0
     assert before <= span.end_time <= after
     assert span.start_time == pytest.approx(span.end_time)
+
+
+# ---- 前缀指纹（跨轮缓存失配排查，2026-12-17） ----
+
+def test_fingerprint_structure_and_system_prompt_hash():
+    fp = _llm_prefix_fingerprint('sys', [{'role': 'user', 'content': 'hello'}])
+    assert fp['system_prompt_hash'] == _short_hash('sys')
+    assert len(fp['chain']) == 1 and len(fp['chain'][0]) == 8
+    assert fp['spec'] == 'u:5'
+    assert fp['hostname'] and isinstance(fp['pid'], int)
+
+
+def test_fingerprint_chain_is_order_sensitive():
+    a = _llm_prefix_fingerprint('sys', [{'role': 'user', 'content': '1'},
+                                        {'role': 'assistant', 'content': '2'}])
+    b = _llm_prefix_fingerprint('sys', [{'role': 'assistant', 'content': '2'},
+                                        {'role': 'user', 'content': '1'}])
+    assert a['chain'] != b['chain']
+
+
+def test_fingerprint_locates_first_divergent_message():
+    """链式哈希的核心用途：对比两轮 chain，第一个分歧下标 = 前缀失配的第一条消息。"""
+    common = [{'role': 'user', 'content': 'q1'}, {'role': 'assistant', 'content': 'a1'}]
+    turn1 = _llm_prefix_fingerprint('sys', common + [{'role': 'user', 'content': 'q2'}])
+    # 第 2 条消息（下标 1）内容变了：chain[0] 应保持一致，chain[1] 起分歧
+    turn2 = _llm_prefix_fingerprint('sys', common[:1] + [{'role': 'assistant', 'content': 'CHANGED'},
+                                                         {'role': 'user', 'content': 'q2'}])
+    assert turn1['chain'][0] == turn2['chain'][0]
+    assert turn1['chain'][1] != turn2['chain'][1]
+    assert turn1['spec'].split(',')[1] == 'a:2'
+    assert turn2['spec'].split(',')[1] == 'a:7'
+
+
+def test_fingerprint_covers_tool_calls_and_non_string_content():
+    msgs = [{'role': 'assistant', 'content': '',
+             'tool_calls': [{'id': 'c1', 'function': {'name': 'search', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': [{'type': 'text', 'text': 'r'}]}]
+    fp1 = _llm_prefix_fingerprint('sys', msgs)
+    msgs_changed = json.loads(json.dumps(msgs))
+    msgs_changed[0]['tool_calls'][0]['function']['arguments'] = '{"q":1}'
+    fp2 = _llm_prefix_fingerprint('sys', msgs_changed)
+    # tool_calls 变化必须反映在链上（进入 prompt 的字段全部参与哈希）
+    assert fp1['chain'] != fp2['chain']
+    assert fp1['spec'] == 'a:0,t:{}'.format(len(json.dumps(msgs[1]['content'], ensure_ascii=False)))
+
+
+def test_fingerprint_chain_capped_at_limit():
+    from src.core.trace_collector import _PREFIX_CHAIN_MAX
+    msgs = [{'role': 'user', 'content': str(i)} for i in range(_PREFIX_CHAIN_MAX + 50)]
+    fp = _llm_prefix_fingerprint('sys', msgs)
+    assert len(fp['chain']) == _PREFIX_CHAIN_MAX
+
+
+def test_lean_and_full_spans_both_carry_prefix_fingerprint():
+    collector = _collector()
+    collector.on_event(_llm_event(0))
+    collector.on_event(_llm_event(1))
+    collector.on_complete(None)
+
+    generations = [s for s in collector.trace.spans if s.span_type == 'generation']
+    lean_payload = json.loads(generations[0].tool_args)
+    full_payload = json.loads(generations[1].tool_args)
+
+    assert lean_payload['summary_only'] is True
+    fp = lean_payload['prefix_fingerprint']
+    assert fp['system_prompt_hash'] == _short_hash('sys')
+    assert len(fp['chain']) == 1 and fp['spec'] == 'u:100'
+
+    # 全量 span 原始键不受影响，仅追加指纹键
+    assert 'messages' in full_payload and 'summary_only' not in full_payload
+    full_fp = full_payload['prefix_fingerprint']
+    assert len(full_fp['chain']) == 2
+    # 前缀一致性：第 2 次调用的 chain[0] 应与第 1 次的 chain[0] 相同（首条消息相同）
+    assert full_fp['chain'][0] == fp['chain'][0]

@@ -1,7 +1,7 @@
 /**
  * wecom_message_send：本地库准入/基线 → 企微双点坐标标定及无 OCR 导航/发送 → 本地库唯一出站记录核验。
  * 缺双点缓存时驱动从已验证的本人显示名搜索自会话，GLM 一次定位两个点，复制标题全等后缓存。
- * 目标由本地库唯一解析；驱动搜索并 Enter 打开默认结果，复制标题核对后才清理输入区并发送。
+ * 目标由本地库唯一解析；驱动搜索并 Enter 打开默认结果，核对会话和空草稿后才输入并发送。
  * Enter 后未知结果仅保留原凭据供 send-status 只读对账，不自动重发。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -23,7 +23,7 @@ import {
   validateTargetSelector,
   type ResolvedByNameTarget,
 } from './navigate.js'
-import { canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
+import { sessionProbeArgs, canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
   type SendCheck, type SendSnapshotQuery } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { createDpapiSession, protectText } from '../security/dpapi.js'
@@ -129,6 +129,7 @@ const MAX_TEXT_LENGTH = 2000
 
 interface TextSendPreparation {
   plan: SendBaseline
+  sessionArgs: string[]
   selfName: string
   mentionMembers: { user_id: string; name: string }[]
   allowPlainWechatTitle: boolean
@@ -167,7 +168,7 @@ function readCurrentChat(path: string, plan: SendBaseline, pid: number, now: num
 
 async function prepareTextSend(
   query: SendSnapshotQuery, sourceId: string, context: Record<string, unknown>, account: string, target: TargetRefIdentity,
-  mentionIds: string[], resolvedSession?: ResolvedSendSession, bound?: ReturnType<typeof decodeGroupCursor>,
+  pid: number, version: string, mentionIds: string[], resolvedSession?: ResolvedSendSession, bound?: ReturnType<typeof decodeGroupCursor>,
 ): Promise<TextSendPreparation> {
   const { self_user_id: sender, self_name: selfName, schema_version: schema } = context
   if (typeof sender !== 'string' || sender !== account || !Number.isSafeInteger(schema) || typeof selfName !== 'string' || !selfName.trim()) {
@@ -188,7 +189,7 @@ async function prepareTextSend(
   if (resolvedSession?.baseline && !row) throw new Error('invalid resolved baseline')
   let mentionMembers: TextSendPreparation['mentionMembers'] = []
   if (mentionIds.length) {
-    // The native driver opens a default search result by title before replacing its draft.
+    // The native driver opens a default search result by title before composing a mention.
     const titleConversation = await resolveFocusConversation(query, target.name, account, undefined, undefined, 'literal')
     if (titleConversation !== conversationId) {
       throw new CodedOperationError('TARGET_NOT_FOUND', '会话名称未唯一指向原群，未发送成员提及', 'none')
@@ -204,8 +205,8 @@ async function prepareTextSend(
   const baseline = row?.last_message_id ?? 0
   const anchor = row?.last_anchor ?? ''
   if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
-  return { plan: { account, conversationId, baseline, anchor, sourceId, schema: schema as number },
-    selfName, mentionMembers, allowPlainWechatTitle }
+  const plan = { account, conversationId, baseline, anchor, sourceId, schema: schema as number }
+  return { plan, sessionArgs: sessionProbeArgs(plan, pid, version), selfName, mentionMembers, allowPlainWechatTitle }
 }
 
 /** 本地库核验轮询参数（P0：发送后落库延迟未实测，缺省 3 次 × 1s；测试可注入 0 延迟） */
@@ -295,7 +296,7 @@ export function createWecomMessageSendOperation(
                 throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新搜索')
               }
               const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
-                snapshot.context, session.account, target, mentionIds, session)
+                snapshot.context, session.account, target, snapshot.windowPid, snapshot.windowVersion, mentionIds, session)
               const currentChatPid = snapshot.context.unique_title === true && !mentionIds.length &&
                 !hasExternalWechatHint(target.name, target.type, target.subtitle) ? snapshot.windowPid : undefined
               session.prepared = { target, text, currentChatPid, assertFresh: snapshot.assertFresh }
@@ -414,14 +415,14 @@ export function createWecomMessageSendOperation(
           const planLocaldb = async (): Promise<TextSendPreparation> => {
             const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
             checkCancelled(opCtx.signal)
-            return withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId) => {
+            return withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId, version) => {
               const context = await query(['--task', 'context', '--account', current.account])
-              return prepareTextSend(query, sourceId, context, current.account, target, mentionIds, deps.resolvedSession, bound)
+              return prepareTextSend(query, sourceId, context, current.account, target, current.windowPid, version, mentionIds, deps.resolvedSession, bound)
             }, deps.resolvedSession !== undefined)
           }
 
           // —— 本地库方案：基线 → 发送 → 本地库核验 —— //
-          const { plan, selfName, mentionMembers, allowPlainWechatTitle } = preparedSession?.text ?? await planLocaldb()
+          const { plan, sessionArgs, selfName, mentionMembers, allowPlainWechatTitle } = preparedSession?.text ?? await planLocaldb()
           checkCancelled(opCtx.signal)
           opCtx.progress({ stage: 'execute', message: `本地库发送基线已记录（「${target.name}」max message_id=${plan.baseline}）` })
           const mentionPython = mentionIds.length ? (deps.mentionPythonFn ?? resolveLocaldbPython)() : null
@@ -483,6 +484,7 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
+                      ...sessionArgs,
                       ...(currentChatPid ? ['-CurrentChatState', readCurrentChat(currentChatPath, plan, currentChatPid, now)] : []),
                       ...(mentionPython ? ['-MentionPython', mentionPython, '-MentionMembersBase64',
                         Buffer.from(JSON.stringify(mentionMembers), 'utf8').toString('base64')] : []),

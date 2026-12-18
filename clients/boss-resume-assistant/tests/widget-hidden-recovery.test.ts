@@ -1,3 +1,4 @@
+import { withLoadedCity } from './cityFixture.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -79,9 +80,8 @@ for (const scale of [1.25, 1.5, 2]) test(`readonly card fallback reconnects and 
     snapshot: async () => {
       if (detail) return detailSnap({ name: '测试甲', state: 'greet', canvasNameOnly: true })
       const snap = loadedSnapshot([{ name: '测试甲', y: physical >= 2 ? 190 : 160, baseInfo: '30岁本科' }])
-      snap.strings.push('筛选')
       snap.documents[0]!.layout.clientRects = snap.documents[0]!.layout.bounds.map(b => b.map((v, i) => i < 2 ? 0 : v / scale))
-      return snap
+      return withLoadedCity(snap)
     },
     click: async () => { physical++; throw hidden() },
     clickBrowse: async point => { browsed++; assert.deepEqual(point, { x: 320 / scale, y: 265 / scale }); detail = true },

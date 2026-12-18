@@ -142,4 +142,4 @@ BOSS 直聘「推荐牛人」页的年龄筛选控件是双端可拖动的横向
 ## 不在本计划范围
 
 - 删除 `FilterSetter` 的滑块实现。
-- 打招呼（`boss_greet`）与单份详情读取（`boss_open_detail` / `boss_resume_detail`）的年龄过滤，二者按姓名定向，不经过列表筛选。
+- 原方案未覆盖定向打招呼与单份详情读取。2026-12-15 [卡片普通筛选计划](plan-boss-card-activity-filter.md)补充立即模式的 `boss_open_detail` 点击前检查，`boss_resume_detail` 仍只读已打开的详情，人工点名操作不变。

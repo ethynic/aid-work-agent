@@ -1,7 +1,8 @@
 <template>
   <div class="h-full overflow-y-auto p-2 md:p-4 bg-gray-50" ref="containerRef">
     <div :class="wideMode ? 'max-w-none' : 'max-w-4xl 2xl:max-w-6xl'" class="mx-auto space-y-4 md:space-y-6 px-2 md:px-4">
-      <div v-if="history" class="flex flex-wrap items-center gap-2 text-sm text-muted" :aria-label="$t('chat.list.historyLoading')">
+      <!-- 历史分窗状态条：仅在加载中/可往前翻/正在查看较早/出错时显示，全部加载完隐藏 -->
+      <div v-if="history && (history.loading || history.older || history.hasMore || history.error)" class="flex flex-wrap items-center gap-2 text-sm text-muted" :aria-label="$t('chat.list.historyLoading')">
         <p role="status" class="min-w-0 flex-1">{{ history.loading ? $t('chat.list.historyLoading') : history.older ? $t('chat.list.viewingOlder') : $t('chat.list.showingRecent') }}</p>
         <BaseButton v-if="history.hasMore" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'older')">{{ $t('chat.list.older') }}</BaseButton>
         <BaseButton v-if="history.older || history.error" intent="secondary" size="sm" :disabled="history.loading" @click="$emit('history', 'latest')">{{ $t('chat.list.latest') }}</BaseButton>

@@ -116,6 +116,24 @@ def verify_proxy_tunnel():
     return ok, msg + f" [log: {log_path}]"
 
 
+def probe_url_status(url, timeout=15):
+    """探测 URL 连接层状态码，用于区分「主机不可达」与「限流/反爬」。
+
+    返回 curl 的 %{http_code}：000 = 连接层无响应（DNS/超时/RST，换任何出口都无效，
+    只能换源或传 --lists）；2xx/3xx = 通道可达，失败是限流/反爬（降速或代理出口）。
+    """
+    cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+           "-m", str(timeout), "-A", UA, url]
+    proxy = os.environ.get("AID_SCRAPE_PROXY", "").strip()
+    if proxy:
+        cmd[1:1] = ["-x", proxy]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        return (r.stdout or "").strip()
+    except Exception:
+        return "000"
+
+
 def _log_fetch_result(url, proxy, ok, rc, length, dur_s):
     """抓取期经代理的结果流：失败逐条记 ERROR，成功每 100 条记里程碑。"""
     masked = mask_proxy(proxy)

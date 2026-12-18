@@ -171,8 +171,12 @@ class LocalRecoveryProof:
                     current_invocation_id=ref.get('invocation_id'))
             except CheckpointFailure as error:
                 raise RunnerError('LOCAL_RESUME_CONTINUATION_PROOF_INVALID',409) from error
-        if (ref.get('request') or {}).get('arguments')!=arguments:
+        from src.local_tools.boss_followup import original_intent
+        saved_arguments = (ref.get('request') or {}).get('arguments')
+        if original_intent(cls.name, saved_arguments) != arguments:
             raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409)
+        # Subsequent ownership checks must still match the complete bound device request.
+        arguments = saved_arguments
         original_device = ref['request']['device_id']
         # R9 停稳证明（契约「停止与接续」）：v3 停稳回执合并的已核范围，
         # 恢复检查与自有回执完成证据同权消费。

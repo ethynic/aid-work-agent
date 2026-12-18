@@ -105,7 +105,8 @@ test('window capture fixed failure reasons and numeric geometry survive recovery
 
 test('all 22 business entries share local ownership and the two primitives cannot recursively recover', async () => {
   assert.equal(Object.keys(LOCAL_RECOVERY_POLICIES).length, 22)
-  assert.equal(Object.keys(OPERATIONS).length, 25)
+  assert.equal(Object.keys(OPERATIONS).length, 26)
+  assert.equal(LOCAL_RECOVERY_POLICIES.boss_followup_batch, undefined, '批量交换不能整批自动重试')
   const primitive: BossOperation<Dict> = { name: 'boss_overlay_inspect', async execute() { throw Error('not called') } }
   assert.equal(withLocalRecovery(primitive), primitive)
   for (const name of Object.keys(LOCAL_RECOVERY_POLICIES)) {

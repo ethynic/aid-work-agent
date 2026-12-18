@@ -55,6 +55,9 @@ async def execute_domain(proxy, operation, kwargs):
     if type(proxy) is BossInterviewNotifyTool:
         return await notify_result(proxy,operation,kwargs)
     arguments = {key: value for key, value in kwargs.items() if not key.startswith('_')}
+    if type(proxy) is BossSendToTool and any(k in arguments for k in ('exchange','followup_resume_id','followup')):
+        from .overlay_flow import run_base
+        return await run_base(proxy, operation, kwargs)
     branch = cloud_read_branch(type(proxy), arguments)
     if branch:
         return await read_original(operation.owner, branch=branch, intent=arguments,
@@ -72,6 +75,7 @@ async def execute_domain(proxy, operation, kwargs):
 async def resume_result(proxy, operation, kwargs, *, batch):
     from .overlay_flow import run_base
     from .resume_flow import process_item
+    from .ranked_greeting import check_ranked_page, finish_batch
     from .boss_visual_recovery import public_recovery_metadata
     from src.tools.context import current_tool_execution_context
     from .resume_continuation import (prepare_next, batch_metadata, duplicate_failure,
@@ -89,9 +93,11 @@ async def resume_result(proxy, operation, kwargs, *, batch):
     metadata = batch_metadata(original, kwargs) if batch else public_recovery_metadata(original)
     payloads = data.get('resumes') if batch and isinstance(data, dict) else [data]
     if batch:
+        if failure := await check_ranked_page(kwargs, data):
+            return {**original, **failure}
         terminal = filter_terminal_result(original, metadata)
         if terminal is not None:
-            return terminal
+            return await finish_batch(kwargs, original, terminal)
     if batch and payloads == [] and data.get('stop_reason') in ('no_progress', 'search_limit', 'viewport_complete') and not data.get('failures'):
         return {**original, 'data': {**metadata, 'resumes': [], 'failures': []},
             'message': '当前列表未找到更多未处理候选人；已停止，请检查列表或调整条件'}
@@ -103,10 +109,11 @@ async def resume_result(proxy, operation, kwargs, *, batch):
             'data': {**metadata, 'failures': failures}}
     failures = [dict(f) for f in (data.get('failures') or []) if isinstance(f, dict)] if batch else []
     summaries = []
+    ordinals = []
     excluded = set(kwargs.get('exclude_names') or [])
     seen = set()
     for ordinal, payload in enumerate(payloads):
-        duplicate = duplicate_failure(payload, excluded, seen, kwargs.get('expected_job_name')) if batch else None
+        duplicate = duplicate_failure(payload, excluded, seen, kwargs.get('expected_job_name'), kwargs) if batch else None
         if duplicate:
             failures.append(duplicate)
             continue
@@ -125,6 +132,7 @@ async def resume_result(proxy, operation, kwargs, *, batch):
             continue
         summary = outcome['data']
         summaries.append(summary)
+        ordinals.append(ordinal)
         if batch:
             proxy._push_progress(kwargs.get('_progress_queue'), {'type': 'progress',
                 'invocation_id': original['invocation_id'],
@@ -138,7 +146,8 @@ async def resume_result(proxy, operation, kwargs, *, batch):
             message += f"；{stop_note}"
         if failures:
             message += f"；已跳过 {len(failures)} 份"
-        return {**original, 'data': {**metadata, 'resumes': summaries, 'failures': failures}, 'message': message}
+        return await finish_batch(kwargs, original, {**original,
+            'data': {**metadata, 'resumes': summaries, 'failures': failures}, 'message': message}, ordinals=ordinals)
     summary = summaries[0]
     message = f"简历已存入简历库：{summary['candidate_name']}"
     if summary.get('job_name'):

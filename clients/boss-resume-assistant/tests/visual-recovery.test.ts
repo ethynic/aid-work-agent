@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -48,6 +48,37 @@ test('visual recovery uses the saved backend suggestion once and leaves success 
     await assert.rejects(recovery.dismiss(String(result.recovery_ref), s.session, signal), /已消费/)
     assert.equal(s.clicks, 1)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('missing image before dispatch leaves the request eligible after local repair', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'boss-recovery-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const s = session(), args = { request_id: id, visual_context: context }
+  let calls = 0
+  const recovery = new VisualRecovery({ root, diagnose: async opts => {
+    if (++calls === 1) throw new VisualDiagnoseError('not submitted', id)
+    assert.deepEqual(opts.imageBytes, png)
+    return response()
+  } })
+  await assert.rejects(recovery.inspect(args, s.session, signal), /not submitted/)
+  const page = join(root, id, 'page.png')
+  await rm(page)
+  await assert.rejects(recovery.inspect(args, s.session, signal), { code: 'INTERNAL_ERROR', message: /缓存读写/ })
+  assert.equal(calls, 1)
+  assert.equal(existsSync(join(root, id, 'dispatched')), false)
+  await writeFile(page, png)
+  assert.equal(typeof (await recovery.inspect(args, s.session, signal)).recovery_ref, 'string')
+  assert.equal(calls, 2)
+})
+
+test('fresh screenshot write failure is local, not a changed page, and issues no input', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'boss-recovery-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const s = session(), recovery = new VisualRecovery({ root, diagnose: async () => response() })
+  const result = await recovery.inspect({ request_id: id, visual_context: context }, s.session, signal)
+  s.session.captureFullpage = async () => { await mkdir(join(root, id, 'fresh.png')); return png }
+  await assert.rejects(recovery.dismiss(String(result.recovery_ref), s.session, signal), { code: 'INTERNAL_ERROR', message: /缓存读写/ })
+  assert.equal(s.clicks, 0)
 })
 
 test('unknown receipts retrieve with the same request identity without another screenshot or model dispatch', async () => {
