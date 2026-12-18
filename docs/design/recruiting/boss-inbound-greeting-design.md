@@ -1,0 +1,179 @@
+# BOSS 牛人主动打招呼处理（设计）
+
+> 关联：[开发计划](../../plans/desktop-automation/plan-boss-inbound-greeting.md) · [真机探查](../../research/boss-inbound-greeting-probe-20261218.md)
+> 复用的既有能力：筛选简历入库（`boss_resume_detail` 的识别、评分、入库链路）、招呼跟进（`bossFollowup.ts` 的会话身份核验与交换申请）。
+
+## 1. 背景与目标
+
+客户需求：牛人（候选人）在 BOSS 直聘上主动向我们打招呼后，目前要人工逐个点开看简历、回复、交换联系方式。希望智能体代劳。
+
+目标：
+
+1. 在沟通页按职位筛选「牛人发起」会话，逐个打开读取在线简历，走现有「识别 → 评分 → 入库」流程，入库来源标记为「牛人主动」。
+2. 评分达标的牛人，自动发送该职位预先保存的一句话，随后申请交换微信与电话。
+3. 后台有处理记录的会话不再处理；我方已回复过的会话不再处理。
+4. 智能体入口：招聘智能体的提示按钮增加「筛选主动打招呼的牛人」。
+5. 处理前必须先选好职位。沟通页左上角的职位下拉默认是「全部职位」。
+
+## 2. 范围
+
+- 只处理沟通页「牛人发起」标签下的会话。「我发起」沿用现有的筛选简历 → 打招呼 → 监控回复后交换流程，本设计不改。
+- 一轮处理对应一个账号、一台设备、一个职位。
+- 先做单份粒度（一次调用处理一个牛人）。批量合并留待真机耗时明确后再评估。
+
+## 3. 用户流程
+
+1. 用户点提示按钮，或直接说「帮我筛选主动打招呼的牛人」。
+2. 智能体确认职位。租户有多个职位时必须让用户选定，不能默认取第一个。同时展示该职位「主动应答」话术原文，说明「达标即原样发送，并申请交换微信、电话」。职位没有配置「主动应答」话术时，告知本次只筛选入库、不回复。
+3. `boss_inbound_scan`：在沟通页选好职位和「牛人发起」，返回待处理名单。后台已有处理记录的会话不出现在名单里。
+4. 对名单逐人调用 `boss_inbound_read`：打开会话，核验确属牛人主动且我方未回复，再读在线简历，识别、评分、入库，来源记为「牛人主动」。我方已回复过的直接跳过，不读简历、不扣费。
+5. 评分达标的调用 `boss_inbound_reply`：原样发送「主动应答」话术，然后申请交换微信、申请交换电话。每份简历至多回复一次。
+6. 智能体汇总：入库 N 份、达标 M 份、已回复 K 人、跳过及失败原因。
+
+一次运行内，职位与话术在步骤 2 确认一次，其后达标者自动回复，不逐人再问。
+
+## 4. 页面事实与操作约束
+
+来自 [真机探查](../../research/boss-inbound-greeting-probe-20261218.md)：
+
+- 职位下拉（`chat-top-job`）与发起方标签下拉都要用 Win32 真实鼠标点击，CDP 合成点击无效。列表项文本形如 `职位名 _ 城市 薪资`，已关闭职位带「（关闭）」。
+- 选中职位后会话区变为「未选中联系人」，之后的会话都要重新点开。
+- 会话列表项 `DIV.geek-item` 含姓名、职位、时间、未读徽章、头像。真实鼠标点击才打开会话。
+- 消息里 `牛人{姓名}向您发起了沟通` 的系统行标记牛人主动；我方消息 sender 为 `me`。
+- 会话右栏「在线简历」真实鼠标点击后弹出浮层，简历在 iframe 的大画布里，URL 不变，Esc 关闭。`ResumeReader` 按最大可见画布定位，可以直接复用。
+- `open-chat` 的搜索入口在当前页面不可用，本链路一律走列表点击。
+
+## 5. CLI 能力
+
+三个 operation 注册方式与现有 operation 一致：`operations/index.ts`、`cli/index.ts`、`cli/validate.ts`、`mcp/toolDefs.ts`，页面操作走 `runVerifiedPageOperation`。
+
+### 5.1 boss_inbound_scan（只读，借用真实鼠标）
+
+入参：`job_name`（职位名）、`limit`（返回上限，默认 10）。
+
+步骤：
+
+1. `ensureChatPage`。读职位下拉标签，不等于 `job_name` 时真实鼠标点开下拉，找「 _ 」前文本等于 `job_name` 的项，必须唯一，再点击。读回标签确认。没有或有多项时报 `UI_CHANGED`，并列出可选职位。
+2. 读发起方标签，不是「牛人发起」时点开，点「牛人发起」标签，读回确认。
+3. 快照会话列表，每个可见条目产出姓名、职位、时间、未读数、头像摘要、账号摘要。
+
+输出 `data.items[]`：`{ name, job, time?, unread?, candidate_ref, boss_target: { name, job, account, avatar } }`，以及 `data.selection = { job, label: '牛人发起' }`。`boss_target` 只含摘要，服务端入库用，不进模型上下文。
+
+`effect` 恒为 `none`。处理后页面保持所选职位与「牛人发起」标签，不自动还原。
+
+### 5.2 boss_inbound_read（只读，借用真实鼠标）
+
+入参：`name`、`candidate_ref`、`job_name`。
+
+步骤：
+
+1. `ensureChatPage`，核对并恢复职位与标签选择（被改动时按 5.1 重新选）。
+2. 按引用在列表里定位唯一会话（见 5.4）。找不到报 `NO_MATCHING_CANDIDATES`，提示会话已不在当前名单。
+3. 条目在视口外先滚动列表。真实鼠标点击条目打开会话。
+4. 核验身份：选中项即目标，头部姓名等于 `name`，头部职位等于 `job_name`，头像与账号摘要一致。任一不符报 `UI_CHANGED`，不读简历。
+5. 判定消息：没有「牛人{姓名}向您发起了沟通」系统行，且首条非系统消息不是对方发的，返回 `skipped: 'not_inbound'`。存在我方消息，返回 `skipped: 'already_replied'`。两种情况 `effect` 为 `none`，不读简历。
+6. 真实鼠标点击「在线简历」，等待浮层。找不到大画布返回 `skipped: 'no_online_resume'`。
+7. `ResumeReader` 分段截图拼接，随后 Esc 关闭浮层。读取中途失败也要 Esc 收尾。
+8. 返回 `buildResumePayload(name, job_name, result, 'param')`，附 `boss_target` 与 `inbound: { initiated: 'candidate', replied: false }`。
+
+`effect` 恒为 `none`。
+
+### 5.3 boss_inbound_reply（写，external_effect）
+
+入参由服务端组装，模型不直接提供正文：`followup: { name, job, account, avatar }`、`message`（话术原文）、`exchange`（`both`、`wechat`、`phone`，默认 `both`）。
+
+步骤：
+
+1. `ensureChatPage`，`ChatOpenExecutor.open({ contact: name })` 打开会话。
+2. 用 5.2 第 4、5 步的同一核验确认身份、牛人主动、我方未回复。不通过返回 `replied: false` 与原因，`effect` 为 `none`，不发送。
+3. `ChatSendExecutor.sendMessage` 发送 `message`，按既有口径核实（编辑区清空且新增同文出站消息）。
+4. 消息确认发出后，按微信、电话顺序逐个调用 `checkFollowup(…, channel, { replied: true, … })`：会话已打开所以零点击，身份再核验一次，点击「换微信」「换电话」，处理确认弹层，核实新增系统回执。
+5. 任一步结果未知即停止后续步骤，不重复输入。
+
+输出 `data`：`{ replied: true, message: 'sent' | 'not_sent' | 'unknown', wechat: 状态, phone: 状态, issue? }`，渠道状态取 `requested`、`disabled`、`not_sent`、`unknown`、`skipped`。消息未发出时渠道为 `skipped`。`effect`：消息已发出为 `applied`，未发出为 `none`，消息结果未知为 `unknown`。
+
+### 5.4 候选人引用 candidate_ref
+
+与推荐页的 `boss-card-v1` 同构：`boss-inbound-v1:<13 位签发时间>:<64 位摘要>`，摘要为 sha256(JSON [签发时间, 姓名, 职位, 头像摘要, 账号摘要])，有效期 30 分钟。`boss_inbound_read` 在点击前按引用对当前列表重新求摘要，必须恰好匹配一条。同名牛人靠引用区分。
+
+## 6. 服务端
+
+### 6.1 工具与模型入参
+
+| 工具 | 模型入参 | 说明 |
+|---|---|---|
+| `boss_inbound_scan` | `job_id`、`limit`（1–50，默认 10） | 校验职位属于本租户，取职位名下发 CLI。结果里去掉 `boss_target`，只给模型 `pending[]: { name, time?, unread?, candidate_ref }` 与 `processed` 数量 |
+| `boss_inbound_read` | `job_id`、`name`、`candidate_ref` | 下发 CLI。成功且带简历图时走 6.3；`skipped` 时返回 `INBOUND_SKIPPED` 与原因 |
+| `boss_inbound_reply` | `resume_id`、`exchange`（默认 `both`） | 服务端按 6.4 解析身份与话术后下发，模型不接触正文 |
+
+`job_id` 对应的职位名必须与沟通页职位下拉里的职位名一致。这是现有筛选简历链路的同一约定：职位库的职位名与 BOSS 职位名相同。不一致时扫描会报找不到职位并列出可选项。
+
+### 6.2 已处理判定
+
+扫描结果逐条查询本账号（`tenant_id`、`user_id` 相同）的简历：`source = 'boss_inbound'`，且 `boss_target` 的姓名、职位、头像摘要、账号摘要四项全等。查到即视为已处理，不进名单，不再次打开会话。
+
+### 6.3 入库与标记
+
+复用 `process_item`（姓名门 → 扣简历识别费 → 入库 → 回写评分），新增两处：
+
+- 来源为 `boss_inbound`。`recruiting_writers.write_resume` 的 `source` 改为取 `intent` 里的值，缺省仍是 `boss`。
+- 入库同一事务写入 `boss_followup = { inbound_at, inbound_invocation }`，并保存 CLI 核验过的四元组 `boss_target`。牛人主动的简历不依赖职位关联结果来保存身份，未关联职位时也要能判定已处理。
+
+legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `resume_result`）同口径。返回给模型的摘要与 `boss_resume_detail` 相同，另带 `source: 'boss_inbound'`。
+
+### 6.4 自动应答与防重复
+
+派发前（`_dispatch_and_wait`，与招呼跟进的解析块并列）：
+
+1. 取简历行，要求 `source = 'boss_inbound'`、`boss_followup` 含 `inbound_at`、`boss_target` 四元组完整。否则拒绝。
+2. 要求评分状态为达标。否则拒绝，提示未达标不回复。
+3. 要求该职位话术库「主动应答」分类下按 `sort_order, id` 排序的第一条存在。没有则拒绝，提示先去职位管理配置。正文含 `{{` 也拒绝，主动应答不支持占位符。
+4. 回复状态检查见下。通过后组装 CLI 入参，清单未声明 `boss_inbound_reply` 的设备不派发，提示升级 BOSS 插件。
+
+预留与回执写在 `boss_followup.py`，与 `_BOUND` 并列一个 `_INBOUND` 条件（`source = 'boss_inbound'` 且含 `inbound_at`）：
+
+- 预留（入队事务内）：`reply_status` 为 `sent` 时拒绝。为 `unknown` 时，仅当原调用从未到达设备（已取消、失败或过期且 `effect = none`）才允许，否则拒绝。放行后写入 `reply_status = 'unknown'`、`reply_invocation`。
+- 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。消息 `not_sent` 且 `effect = none` 时写 `not_sent`，允许之后重试。其余保持 `unknown`。
+- 渠道：`requested` 写 `requested`；`effect = none` 时按 `disabled` 或 `not_sent` 写；其余保持预留时的 `unknown`。
+
+`boss_inbound` 的简历不进入招呼跟进与轮询：`_BOUND`、`boss_poll` 都限定 `source = 'boss'` 且有已确认的招呼记录。
+
+### 6.5 计费
+
+- 读简历按份收简历识别费，口径与 `boss_resume_detail` 相同：姓名门通过后扣，未读到简历或未通过不扣。
+- 回复与交换沿用 `boss_send_to` 的现有计费口径，不新增价目。开发时核对 `pricing.py`。
+
+### 6.6 能力协商与兼容
+
+三个新工具由插件清单声明。设备清单未声明对应工具时不派发，返回明确提示「需要升级 BOSS 插件」，判定方式同 `_declares_card_field`。旧插件的原有工具、任务恢复、结果上报不受影响；缺少新能力只影响牛人主动这一项功能。
+
+## 7. 数据与配置变更
+
+- `RESUME_SOURCES` 增加 `boss_inbound`。前端来源标签显示「牛人主动」，列表徽章与详情元信息同步。
+- `SCRIPT_CATEGORIES` 末尾追加「主动应答」，前端 `JOB_SCRIPT_CATEGORIES` 同步。该分类在职位管理里照常增删改，只有排序第一条会被自动发送。
+- 不新增表和列。处理记录、回复状态都放在简历行已有的 `boss_followup` JSONB 里。
+
+## 8. 失败语义与安全
+
+- 身份核验不过（重名、头像、账号、职位不符）时不点击、不发送，报 `UI_CHANGED`。
+- 消息或交换申请点击后未核实，报 `EXECUTION_UNKNOWN`，不自动重试，提示人工核对。预留状态保证同一份简历不会被回复两次。
+- 简历读取失败或姓名门不过：不入库、不扣费。因为没有产生记录，下次扫描仍在名单内。
+- 牛人未开放在线简历：返回 `no_online_resume`，不入库。
+- 模型不能改写话术，也不能向未达标的简历发送。
+- 所有点击都是真实鼠标，执行期间用户不能动鼠标，沿用既有规则。
+- 真机上的发送、换电话、换微信属于真实写动作，验证前必须取得用户对具体牛人的明确授权。
+
+## 9. 不在本次范围
+
+- 批量合并：一次调用读取多个牛人。
+- 「我发起」监控回复后交换的流程优化。
+- 我方在 BOSS 上人工回复过、后台没有简历记录的会话：每次扫描仍会打开一次会话确认（不读简历、不扣费），靠 `limit` 取最近若干条来控制范围。积累明显后再考虑独立的会话处理记录表。
+- 处理完成后自动还原沟通页的职位与标签选择。
+- 旧插件增加新功能，必须升级插件。
+
+## 10. 验证
+
+- CLI：三个 operation 的 node:test，用脱敏后的快照夹具覆盖选职位、选标签、列表引用、身份核验、三种跳过、读取与 Esc 收尾、回复的分步回执。
+- 服务端：真实 PostgreSQL 集成测试覆盖已处理过滤、来源标记、`boss_followup` 写入、未达标与无话术拒绝、重复回复拒绝、`unknown` 预留、渠道回执、旧设备未声明能力。
+- 前端：来源标签、话术分类、提示按钮的组件测试与构建。
+- 真机：只读部分（扫描、读取）在用户已登录的 BOSS 页面验证；写动作部分单独取得授权后验证。
