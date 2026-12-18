@@ -48,6 +48,11 @@ elif action == 'append':
                      (SELF if item.get('self') else PEER, item.get('conversation_id', 'R:fixture-a'), 2,
                       item.get('send_time', int(time.time())), content))
     encrypted(base, 'message')
+elif action == 'recall-last':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('UPDATE message_table SET content_type=1011,flag=32,content=NULL '
+                     'WHERE message_id=(SELECT MAX(message_id) FROM message_table)')
+    encrypted(base, 'message')
 elif action == 'replace':
     encrypted(base, 'message', replace=True)
 elif action == 'reuse-name':

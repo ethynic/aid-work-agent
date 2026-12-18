@@ -2445,6 +2445,29 @@ def _monitor_priority_matches(conn, account, known, candidates):
     return matches
 
 
+def _is_recall(content_type, flag):
+    return content_type == 1011 and flag == 32
+
+
+def _session_control(message):
+    return (message.get('content_type') in CONFIRMED_SYSTEM_TYPES
+            or _is_recall(message.get('content_type'), message.get('flag')))
+
+
+def _wb1_anchor(row):
+    # Multiple idle targets may share the same global high-water mark.
+    return _message_anchor(row), row[4] if _is_recall(row[5], row[7]) else None
+
+
+def _wb1_anchor_matches(anchor, state, cid):
+    # A recall replaces the text in place. Keep the original lower bound only
+    # for an explicitly bound session, never for a missing or unrelated row.
+    if anchor is None:
+        return False
+    digest, recalled_in = anchor
+    return digest == state['anchor'] or (cid is not None and recalled_in == cid)
+
+
 def _monitor_batch(conn, cols, workdir, account, request, known):
     targets = request['monitor_batch']
     candidates = request.get('priority_candidates', [])
@@ -2480,10 +2503,10 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
     anchors = {}
     if anchor_ids:
         placeholders = ','.join('?' for _ in anchor_ids)
-        anchors = {row[0]: _message_anchor(row) for row in conn.execute(
+        anchors = {row[0]: _wb1_anchor(row) for row in conn.execute(
             f'SELECT {cols} FROM message_table NOT INDEXED WHERE message_id IN ({placeholders})', tuple(anchor_ids))}
     for cid, state in list(states.items()):
-        if state['after_id'] and anchors.get(state['after_id']) != state['anchor']:
+        if state['after_id'] and not _wb1_anchor_matches(anchors.get(state['after_id']), state, cid):
             entries[cid].update(status='failed', code='CURSOR_UNSUPPORTED')
             del states[cid]
     if not states:
@@ -2508,7 +2531,7 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
             blocked.add(cid)
             continue
         if (message.get('sender_platform') == 'unknown' and message.get('sender_id') != account
-                and message.get('content_type') not in CONFIRMED_SYSTEM_TYPES):
+                and not _session_control(message)):
             if not entry['rows']:
                 entry.update(status='failed', code='IDENTITY_UNCONFIRMED')
             blocked.add(cid)
@@ -2635,7 +2658,9 @@ def cmd_sessions(workdir, account, request):
         after_id = state['after_id']
         if not first and after_id:
             anchor_row = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=?' % cols, (after_id,)).fetchone()
-            if anchor_row is None or _message_anchor(anchor_row) != state['anchor']:
+            cid = (targets[0].get('conversation_id') if targets and len(targets) == 1
+                   and isinstance(targets[0], dict) else None)
+            if anchor_row is None or not _wb1_anchor_matches(_wb1_anchor(anchor_row), state, cid):
                 return {'ok': False, 'error': 'CURSOR_STALE'}
         global_latest = conn.execute('SELECT %s FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 1' % cols).fetchone()
         def before_point(message_id):
@@ -2881,15 +2906,15 @@ def cmd_sessions(workdir, account, request):
         for session in output['sessions']:
             last_self = max((m['message_id'] for m in session['messages']
                              if m.get('sender_id') == account
-                             and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES), default=-1)
+                             and not _session_control(m)), default=-1)
             candidates = [m['message_id'] for m in session['messages']
                           if m.get('sender_id') != account and m.get('sender_platform') == 'wechat'
                           and (session['kind'] == 'group' or m['message_id'] > last_self)
-                          and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES]
+                          and not _session_control(m)]
             unknown = [m['message_id'] for m in session['messages']
                        if m.get('sender_id') != account and m.get('sender_platform') == 'unknown'
                        and (session['kind'] == 'group' or m['message_id'] > last_self)
-                       and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES]
+                       and not _session_control(m)]
             if candidates or unknown:
                 output['pending_sessions'].append({'conversation_id': session['conversation_id'],
                     'message_ids': candidates, 'unknown_sender_message_ids': unknown,
