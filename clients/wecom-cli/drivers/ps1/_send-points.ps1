@@ -495,6 +495,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
             $copySeq = $null
             $copyOwner = [IntPtr]::Zero
+            $resampling = $false
             while ([DateTime]::UtcNow -lt $deadline) {
                 if ($null -eq $copySeq) {
                     $seq = [WeComWin32]::GetClipboardSequenceNumber()
@@ -527,7 +528,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                     $copySeq = $seq
                 }
                 if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
-                        ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
+                        (($RequireForeground -or $resampling) -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
                 Write-WeComTitleCopyTrace $clock 'copy_read_begin' $copyTrace $copySeq
                 $observedSeq = [WeComWin32]::GetClipboardSequenceNumber()
                 $sameOwner = $copyOwner -eq [WeComWin32]::GetClipboardOwner()
@@ -545,11 +546,26 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 if (-not $sameOwner -or $copySeq -ne $observedSeq) {
                     $reason = if ($sameOwner) { 'copy_read_generation_changed' } else { 'copy_owner_changed' }
                     Write-WeComTitleCopyTrace $clock $reason $copyTrace $observedSeq
+                    # 本人标题可能分批发布格式。丢弃旧读数，仅在原所有者未变时重新采样一代。
+                    if ($Calibration -and $CalibrationName -and $sameOwner -and -not $resampling) {
+                        $copySeq = $observedSeq
+                        $resampling = $true
+                        continue
+                    }
                     if ($attempt -lt $maxAttempts) { continue copyAttempt }
                     throw 'clipboard_changed'
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title)) {
-                    if ($attempt -gt 1) { Write-WeComTitleCopyTrace $clock 'copy_recovered' $copyTrace $copySeq }
+                    if ($resampling) {
+                        if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
+                            -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi)) { throw 'window_changed' }
+                        if ([DateTime]::UtcNow -ge $deadline -or
+                            -not [string]::Equals($title, $CalibrationName, [StringComparison]::Ordinal)) {
+                            if ($attempt -lt $maxAttempts) { continue copyAttempt }
+                            throw 'clipboard_changed'
+                        }
+                    }
+                    if ($resampling -or $attempt -gt 1) { Write-WeComTitleCopyTrace $clock 'copy_recovered' $copyTrace $copySeq }
                     return $title
                 }
                 Write-WeComTitleCopyTrace $clock 'copy_empty' $copyTrace $copySeq
