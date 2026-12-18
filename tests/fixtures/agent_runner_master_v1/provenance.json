@@ -1,6 +1,6 @@
 {
-  "commit": "d40ae6849270d7b4a5fe9b6251de8fce993bf593",
-  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at d40ae6849270d7b4a5fe9b6251de8fce993bf593)",
+  "commit": "0583049e6d1089c9d26013ae32992ade69608030",
+  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at 0583049e6d1089c9d26013ae32992ade69608030)",
   "files": {
     "runtime_manifest.py": {
       "source": "src/services/agent_runner/runtime_manifest.py",
@@ -11,5 +11,5 @@
       "sha256": "3c17f8ebccd6a6c02023064ad17859b7c23f170793e8ef32b5bf5b247f86ae05"
     }
   },
-  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix): the screening prompt now routes the age condition to boss_resume_batch regardless of BOSS membership; runtime_manifest.py frozen bytes unchanged (legacy hash algorithm). Refreshed again for Phase 4 (inbound greeting): recruiting-operator whitelist gains boss_inbound_scan/read/reply and the inbound-greeting workflow section; runtime_manifest.py frozen bytes unchanged. Refreshed again for Phase 4 CR follow-up: the inbound-greeting workflow now states the hard precondition that boss_inbound_reply may only be called after the user explicitly approves job + verbatim auto-reply script + send-and-exchange, and never on implied consent. Refreshed again for the reply_script follow-up: the inbound-greeting workflow sources the auto-reply script from boss_inbound_scan's reply_script (null = not configured, screening only), ordering scan -> script confirmation -> read/store -> reply."
+  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix) and again 2026-12-18 for the inbound-greeting work (plan-boss-inbound-greeting.md Phase 4): recruiting-operator gains boss_inbound_scan/read/reply and the inbound-greeting workflow, which takes the auto-reply script from boss_inbound_scan's reply_script and calls boss_inbound_reply only after the user explicitly approves job + verbatim script + send-and-exchange. runtime_manifest.py frozen bytes unchanged."
 }
