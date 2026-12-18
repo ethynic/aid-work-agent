@@ -76,6 +76,61 @@ class BusinessSessionsTest(unittest.TestCase):
                 child.stdin.close()
                 child.wait(timeout=5)
 
+    def voice_table(self, rows=()):
+        conn = sqlite3.connect(self.path)
+        try:
+            conn.execute('CREATE TABLE IF NOT EXISTS msg_voice2text(message_id INTEGER PRIMARY KEY, text TEXT)')
+            conn.executemany('INSERT INTO msg_voice2text VALUES(?, ?)', rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_voice_uses_server_id_not_local_id_or_payload_and_preserves_history_anchor(self):
+        target = [{'conversation_id': CONV_R1}]
+        self.voice_table([(5, 'wrong local id'), (9007199254740993, '  @张三 订单号 A67  '), (0, 'invalid')])
+        self.append([msg_row(CONV_R1, PEER, 16, 104, text_content('not speech'), server_id='9007199254740993'),
+                     msg_row(CONV_R1, PEER, 16, 105, b'opaque', server_id='0'),
+                     msg_row(CONV_R1, PEER, 16, 106, b'opaque', server_id='903')])
+        base = self.read(targets=target)
+        voice, invalid, missing = base['sessions'][0]['messages'][-3:]
+        self.assertEqual((voice['text'], voice['trusted'], voice['mentions']),
+                         ('[语音转文字] @张三 订单号 A67', True, []))
+        for row in (invalid, missing):
+            self.assertEqual((row['text'], row['trusted']), ('[语音未转写]', False))
+        self.voice_table([(903, 'late history')])
+        self.append([msg_row(CONV_R1, PEER, 2, 107, text_content('new'))])
+        session = self.read(targets=target, state=base['state'], include_recent_context=True)['sessions'][0]
+        self.assertEqual([m['text'] for m in session['messages']], ['new'])
+        self.assertEqual(session['recent_context']['messages'][-1]['text'], '[语音转文字] late history')
+
+    @patch.object(drv.time, 'time', return_value=110)
+    def test_live_voice_keeps_single_cursor_until_transcript_or_deadline(self, clock):
+        target = [{'conversation_id': CONV_R1}]
+        self.voice_table([(904, '  ')])
+        start = self.read(targets=target)['state']
+        self.append([msg_row(CONV_R1, PEER, 16, 105, server_id='903'),
+                     msg_row(CONV_R1, PEER, 2, 106, text_content('next')),
+                     msg_row(CONV_R1, PEER, 16, 107, server_id='904')])
+        held = self.read(targets=target, state=start, limit=1)
+        self.assertEqual((held['sessions'], held['has_more'], held['state']), ([], False, start))
+        self.voice_table([(903, 'late')])
+        result = self.read(targets=target, state=start)
+        self.assertEqual([m['text'] for m in result['sessions'][0]['messages']], ['[语音转文字] late', 'next'])
+        self.assertFalse(result['has_more'])
+        clock.return_value = 127
+        expired = self.read(targets=target, state=result['state'])
+        self.assertEqual([m['text'] for m in expired['sessions'][0]['messages']], ['[语音未转写]'])
+        self.assertFalse(self.read(targets=target, state=expired['state'])['sessions'])
+
+    @patch.object(drv.time, 'time', return_value=110)
+    def test_no_voice_table_does_not_delay_normal_reads(self, _clock):
+        target = [{'conversation_id': CONV_R1}]
+        start = self.read(targets=target)['state']
+        self.append([msg_row(CONV_R1, PEER, 16, 105, server_id='903'),
+                     msg_row(CONV_R1, PEER, 2, 106, text_content('next'))])
+        result = self.read(targets=target, state=start)
+        self.assertEqual([m['text'] for m in result['sessions'][0]['messages']], ['[语音未转写]', 'next'])
+
     def test_incremental_recent_context_does_not_change_candidates_or_cursor(self):
         targets = [{'conversation_id': CONV_R1}]
         baseline = self.read(targets=targets)
