@@ -987,6 +987,10 @@ def render_batch_text(batch, recent_messages=None):
     return '\n'.join(lines)
 
 
+# Freeze the audience rule with the first submit so retries keep the same Runner digest.
+_NEW_REPLY_POLICY = {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral'}
+
+
 def reply_discipline_augmentation(batch):
     """回复纪律（内部受信追加，代理任务契约 §6 prompt_augmentations）。
 
@@ -1035,7 +1039,21 @@ def build_submit_body(batch, submit_text=None):
     submit_text 为持久化提交意图（契约 §4，2026-11-08 评审补充）；缺省时按
     冻结字段现场渲染（不带近期往来——近期往来随首次派发持久化，不在幂等键
     生命周期内重读）。"""
-    image_id = (batch.get('input_snapshot') or {}).get('image_read_message_id')
+    snapshot = batch.get('input_snapshot') or {}
+    image_id = snapshot.get('image_read_message_id')
+    discipline = proxy_prepared.prompt(batch) if batch.get('reply_mode') == 'prepare' else reply_discipline_augmentation(batch)
+    if snapshot.get('audience_policy') == 'platform_neutral':
+        discipline += (
+            '\n本批逐条判断服务对象，以下规则优先于默认平台偏好。sender_platform 中 wechat 表示微信，wecom 表示企业微信。\n'
+            '1. 任务指令明确限定服务对象或平台时，严格遵守。范围外的消息即使是业务提问也不回复，列入 unanswered。'
+            '例如仅服务微信用户时排除 wecom，仅服务企业微信用户时排除 wechat。\n'
+            '2. 任务指令没有限定平台时，同等处理微信和企业微信用户的业务提问。不得仅凭平台推断同事身份或忽略提问。'
+            '结合内容和上下文区分提问、补充和闲聊。'
+            '历史批次的 unanswered 只记录当时判断，不代表本批服务范围，不沿用按平台忽略提问的旧结论。')
+        if batch.get('reply_mode') != 'prepare':
+            discipline += (
+                '\n决定回复且完成必要的信息核对后，必须实际调用发送工具，拿到工具结果后才生成结案 JSON。'
+                '严禁用 JSON 代替发送或自行填写虚构回执。')
     return {
         'source': PROXY_SERVICE_ID,
         'session': {'kind': 'web', 'session_id': batch['web_session_id']},
@@ -1047,7 +1065,7 @@ def build_submit_body(batch, submit_text=None):
         'instance_id': None,
         'prompt_augmentations': [
             batch.get('instruction_snapshot') or '',
-            proxy_prepared.prompt(batch) if batch.get('reply_mode') == 'prepare' else reply_discipline_augmentation(batch),
+            discipline,
         ],
         'request_data': {
             # 受信业务描述（仅服务端构造，契约 §6；工具派发门按批次核定）
@@ -1127,7 +1145,7 @@ def _persist_submit_text(tenant_id, batch_id, submit_text, *, reply_send_schema=
             '''UPDATE bs_wecom_proxy_batches SET submit_text=%s,
                    input_snapshot=COALESCE(input_snapshot,'{}'::jsonb) || %s,
                    updated_at=CURRENT_TIMESTAMP WHERE id=%s AND tenant_id=%s''',
-            (submit_text, Json({'reply_policy': 'ai_decides',
+            (submit_text, Json({**_NEW_REPLY_POLICY,
                                 **({'image_read_message_id': image_read_message_id,
                                     'image_read_digest': image_read_digest} if image_read_message_id else {}),
                                 **({'reply_send_schema': reply_send_schema} if reply_send_schema else {})}),
@@ -1227,5 +1245,5 @@ async def _resolve_submit_text(batch, device=None):
         if schema:
             selected['reply_send_schema'] = schema
     await asyncio.to_thread(_persist_submit_text, batch['tenant_id'], batch['id'], submit_text, **selected)
-    batch['input_snapshot'] = {**snapshot, 'reply_policy': 'ai_decides', **selected}
+    batch['input_snapshot'] = {**snapshot, **_NEW_REPLY_POLICY, **selected}
     return submit_text
