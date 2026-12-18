@@ -363,14 +363,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     }
     Start-Sleep -Milliseconds 300
     $editor = @{}
-    if (-not (Test-WeComComposerEmpty $main $currentPoint $editor)) {
+    if ($MentionMembersBase64 -and ($Section -ne 'group' -or -not $MentionPython)) {
+        Throw-DriverError 'UI_CHANGED' '成员提及仅支持已确认企微群，未发送'
+    }
+    if (-not (Clear-WeComComposerDraft $main $currentPoint $editor)) {
         Write-WeComTextSendTrace $sw 'composer_not_empty'
-        Throw-DriverError 'UI_CHANGED' '输入区有草稿或无法确认空白，已保留原内容，未发送消息'
+        Throw-DriverError 'UI_CHANGED' '无法确认输入区已清空，未发送消息'
     }
     if ($MentionMembersBase64) {
-        if ($Section -ne 'group' -or -not $MentionPython) {
-            Throw-DriverError 'UI_CHANGED' '成员提及仅支持已确认企微群，未发送'
-        }
         Set-WeComMentionComposer $main $currentPoint $editor $Text $MentionPython $MentionMembersBase64 $sw $focusTrace
     } else {
         Send-WeComComposerText $main $currentPoint $editor $Text $sw $focusTrace

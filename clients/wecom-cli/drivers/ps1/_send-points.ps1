@@ -842,6 +842,16 @@ function Enter-WeComTextComposer($Main, $Point) {
     return [WeComForegroundInput]::LeftClick($hwnd, $screen.X, $screen.Y)
 }
 
+function Clear-WeComComposerDraft($Main, $Point, $Editor) {
+    # 仅首次输入前允许清稿。发送中的重试仍只检查是否为空。
+    if (Test-WeComComposerEmpty $Main $Point $Editor) { return $true }
+    if (-not (Send-WeComTextComposerKey $Main $Point $Editor 0x41 -Control)) { return $false }
+    Start-Sleep -Milliseconds 150
+    if (-not (Send-WeComTextComposerKey $Main $Point $Editor 0x2E -AllowSelection)) { return $false }
+    Start-Sleep -Milliseconds 150
+    return (Test-WeComComposerEmpty $Main $Point $Editor)
+}
+
 function Test-WeComComposerEmpty($Main, $Point, $Editor) {
     # 用原来全选、删除的时间核对文首、文末与全选后的光标。无复制结果不能证明没有草稿。
     $start = $null

@@ -60,8 +60,8 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         Throw-DriverError 'UI_CHANGED' '无法点击企业微信前台输入区，未输入或发送消息'
     }
     Start-Sleep -Milliseconds 300
-    if (-not (Test-WeComComposerEmpty $main $currentPoint @{})) {
-        Throw-DriverError 'UI_CHANGED' '输入区有草稿或无法确认空白，已保留原内容，未发送消息'
+    if (-not (Clear-WeComComposerDraft $main $currentPoint @{})) {
+        Throw-DriverError 'UI_CHANGED' '无法确认输入区已清空，未发送消息'
     }
     # 剪贴板图片由企微异步读取；覆盖后不立即恢复。
     $clipOk = $false
