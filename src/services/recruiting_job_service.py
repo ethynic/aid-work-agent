@@ -363,9 +363,11 @@ def _attach_script_views(job: Dict[str, Any], scripts: List[Dict[str, Any]]) -> 
 
 # ============== 职位 CRUD ==============
 
-def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
+def count_job_resumes(tenant_id: str, owner_user_id: Optional[str] = None) -> Dict[str, Dict[str, int]]:
     """统计各职位已入库简历数与已匹配数（按 job_id 关联，租户隔离）。
 
+    owner_user_id 非 None（普通账号）只统计本人简历，与简历列表口径一致
+    （职位卡「简历 N · 匹配 M」按可见范围展示）。
     未关联职位（job_id 为 NULL）的简历不计入任何职位；matched = match_status='matched'。
     调用方：list_jobs（前端列表「简历 N · 匹配 M」统计）与 boss_jobs_list 工具
     （设计 §5.1 选择交互数据层）。2026-08-17 Phase 5：从 src/local_tools/proxy_tool.py
@@ -373,16 +375,21 @@ def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
     """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = ["tenant_id = %s", "job_id IS NOT NULL"]
+        params: list = [tenant_id]
+        if owner_user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(owner_user_id)
         cursor.execute(
-            """
+            f"""
             SELECT job_id,
                    COUNT(*) AS resume_count,
                    COUNT(*) FILTER (WHERE match_status = 'matched') AS matched_count
             FROM bs_recruiting_operator_resumes
-            WHERE tenant_id = %s AND job_id IS NOT NULL
+            WHERE {" AND ".join(conditions)}
             GROUP BY job_id
             """,
-            (tenant_id,),
+            params,
         )
         return {
             str(row["job_id"]): {
@@ -393,8 +400,11 @@ def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
         }
 
 
-def list_jobs(tenant_id: str) -> List[Dict[str, Any]]:
-    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数）；空职位库返回空列表"""
+def list_jobs(tenant_id: str, owner_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数）；空职位库返回空列表。
+
+    owner_user_id 非 None（普通账号）简历/匹配统计只按本人可见范围计算（透传 count_job_resumes）。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -423,8 +433,8 @@ def list_jobs(tenant_id: str) -> List[Dict[str, Any]]:
         for row in cursor.fetchall():
             stats.setdefault(str(row["job_id"]), {})[row["category"]] = row["cnt"]
 
-    # 简历统计（Phase 5：列表带「简历 N · 匹配 M」）
-    resume_stats = count_job_resumes(tenant_id)
+    # 简历统计（Phase 5：列表带「简历 N · 匹配 M」；按账号可见范围计算）
+    resume_stats = count_job_resumes(tenant_id, owner_user_id=owner_user_id)
 
     for job in jobs:
         per_cat = stats.get(job["id"], {})

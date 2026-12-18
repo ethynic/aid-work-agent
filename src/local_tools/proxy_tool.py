@@ -59,6 +59,7 @@ from src.services import (
     recruiting_resume_timeline_service,
     resume_vl_service,
 )
+from src.services.recruiting_resume_service import resolve_owner_user_id
 from src.tools.base import BaseTool, ExecutionTarget
 
 ONLINE_THRESHOLD_SECONDS = 30  # last_seen_at 距今 ≤30s 视为在线（与 api.py 一致）
@@ -1381,7 +1382,10 @@ class BossInterviewNotifyTool(LocalToolProxyTool):
             name = str((candidates[0] or {}).get("name") or "").strip()
             if name:
                 try:
-                    resume_id = await asyncio.to_thread(_find_resume_id_by_name, tenant_id, name)
+                    resume_id = await asyncio.to_thread(
+                        _find_resume_id_by_name, tenant_id, name,
+                        resolve_owner_user_id(kwargs.get("_trusted_user_id")),
+                    )
                 except Exception as e:  # noqa: BLE001 简历解析失败不影响通知推送
                     logger.opt(exception=True).error(
                         f"后端日志：boss_interview_notify 解析候选人简历失败（不阻塞推送）: {e}"
@@ -1569,8 +1573,12 @@ class BossJobsListTool(LocalToolProxyTool):
                     "message": "无法确定用户身份，请重新登录后再试"}
         try:
             # list_jobs 已附 resume_count/matched_count（内部调共享 count_job_resumes），
-            # 无需再单独查一次统计（Phase 5 下沉共享后消除重复查询）
-            jobs = await asyncio.to_thread(recruiting_job_service.list_jobs, tenant_id)
+            # 无需再单独查一次统计（Phase 5 下沉共享后消除重复查询）；
+            # 统计按当前账号可见简历范围（普通账号只统计本人简历）
+            jobs = await asyncio.to_thread(
+                recruiting_job_service.list_jobs, tenant_id,
+                owner_user_id=resolve_owner_user_id(kwargs.get("_trusted_user_id")),
+            )
         except Exception as e:  # noqa: BLE001 基础设施异常转用户可读文案，不把 psycopg2 原文抛给 LLM
             logger.opt(exception=True).error(f"后端日志：boss_jobs_list 查询职位库失败: {e}")
             return {"success": False, "code": "FAILED",
@@ -2288,20 +2296,23 @@ def _truncate_key_info(key_info: Any) -> Optional[Dict[str, Any]]:
     return truncated
 
 
-def _resume_match_brief(tenant_id: str, candidate_name: str) -> Optional[Dict[str, Any]]:
+def _resume_match_brief(
+    tenant_id: str, candidate_name: str, owner_user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """按姓名定位简历（同名多条取最新），取评分结果 + OCR 摘录。无简历返回 None。
 
+    owner_user_id 非 None（普通账号）只在本人简历内定位（管理员 None = 全租户）。
     返回 {resume_id, match_score, key_info（截断版）, ocr_excerpt}；
     match_score / key_info 为 None 表示该简历未评分（评分失败留 NULL 的设计 §3 兜底路径）。
     """
     data = recruiting_resume_service.list_resumes(
-        tenant_id, keyword=candidate_name, page=1, page_size=5
+        tenant_id, keyword=candidate_name, page=1, page_size=5, owner_user_id=owner_user_id
     )
     items = data.get("items") or []
     exact = [r for r in items if r.get("candidate_name") == candidate_name] or items
     if not exact:
         return None
-    full = recruiting_resume_service.get_resume(tenant_id, exact[0]["id"])
+    full = recruiting_resume_service.get_resume(tenant_id, exact[0]["id"], owner_user_id=owner_user_id)
     if not full:
         return None
     return {
@@ -2312,14 +2323,17 @@ def _resume_match_brief(tenant_id: str, candidate_name: str) -> Optional[Dict[st
     }
 
 
-def _find_resume_id_by_name(tenant_id: str, candidate_name: str) -> Optional[int]:
+def _find_resume_id_by_name(
+    tenant_id: str, candidate_name: str, owner_user_id: Optional[str] = None
+) -> Optional[int]:
     """按姓名定位简历 id（list_resumes 关键词搜索 + 精确名优先 + 同名取最新），无简历返回 None。
 
+    owner_user_id 非 None（普通账号）只在本人简历内定位（同名取最新也只取本人范围内的最新）。
     _resume_match_brief 的轻量版：boss_send_to 发送成功后回写沟通记录只用 resume_id，
     不取评分/摘录，避免多查一次 get_resume。
     """
     data = recruiting_resume_service.list_resumes(
-        tenant_id, keyword=candidate_name, page=1, page_size=5
+        tenant_id, keyword=candidate_name, page=1, page_size=5, owner_user_id=owner_user_id
     )
     items = data.get("items") or []
     # 精确同名优先；列表按 created_at DESC 返回，exact[0] 即「精确名优先 + 同名取最新」
@@ -2348,11 +2362,14 @@ async def _writeback_send_to_comm_log(kwargs: Dict[str, Any], result: Dict[str, 
         message = (kwargs.get("message") or "").strip()
         if not tenant_id or not candidate_name or not message:
             return
-        resume_id = await asyncio.to_thread(_find_resume_id_by_name, tenant_id, candidate_name)
+        owner_user_id = resolve_owner_user_id(kwargs.get("_trusted_user_id"))
+        resume_id = await asyncio.to_thread(
+            _find_resume_id_by_name, tenant_id, candidate_name, owner_user_id
+        )
         if not resume_id:
-            # 简历库里没有该姓名：静默跳过（发送已成功，不能因无简历报错）
+            # 当前账号可见范围内没有该姓名：静默跳过（发送已成功，不能因无简历报错）
             logger.debug(
-                f"后端日志：boss_send_to 回写沟通记录跳过（简历库无该姓名）"
+                f"后端日志：boss_send_to 回写沟通记录跳过（当前账号可见范围内无该姓名）"
                 f"tenant={tenant_id} to={candidate_name}"
             )
             return
@@ -2418,7 +2435,10 @@ class BossSendToTool(LocalToolProxyTool):
             )
             if err:
                 return {"success": False, "code": "NOT_FOUND", "message": err}
-            brief = await asyncio.to_thread(_resume_match_brief, tenant_id, kwargs["to"])
+            brief = await asyncio.to_thread(
+                _resume_match_brief, tenant_id, kwargs["to"],
+                resolve_owner_user_id(kwargs.get("_trusted_user_id")),
+            )
             result: Dict[str, Any] = {
                 "success": False,
                 "code": "SCRIPT_NEEDS_FILL",

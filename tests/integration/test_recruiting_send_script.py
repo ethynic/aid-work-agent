@@ -452,3 +452,51 @@ class TestScriptJobScoping:
         ))
         assert r_a["code"] == "SCRIPT_NEEDS_FILL"
         assert r_a["script"]["job_name"] == "PHP开发工程师（Laravel）"
+
+
+class TestScriptOwnerScope:
+    """按账号可见：话术模式取简历摘录只命中当前账号可见范围（普通账号本人，管理员全租户）"""
+
+    def _seed_other_user_resume(self, ctx):
+        """简历归 user_b（他账号），发起人 ctx["user_id"] 为 user_a"""
+        from src.services import recruiting_resume_service
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b,
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="八年 Laravel 经验，主导过日活十万级 SaaS。",
+        )
+
+    def test_regular_user_no_excerpt_from_others_resume(self, temp_tenant_with_user):
+        """普通账号：可见范围内无该姓名 → 不带摘录（resume_hint 引导）"""
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        self._seed_other_user_resume(ctx)
+        r = _call(BossSendToTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+            to="张三丰", script_title="开场·技术栈匹配",
+        ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert "resume_excerpt" not in r
+        assert "张三丰" in r["resume_hint"]
+
+    def test_admin_excerpt_from_tenant_all(self, temp_tenant_with_user):
+        """管理员（is_tenant_admin 判定 role=tenant_admin）：可见全租户 → 命中他账号简历摘录"""
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        self._seed_other_user_resume(ctx)
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            r = _call(BossSendToTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                to="张三丰", script_title="开场·技术栈匹配",
+            ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["resume_excerpt"].startswith("八年 Laravel 经验")

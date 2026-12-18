@@ -48,6 +48,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261218-1018 | BOSS 简历库按账号可见 | 🔧 部分完成 | 管理员全量可见，普通账号仅见本人采集或录入的简历。 | — | [计划](plans/plan-recruiting-resume-library-visibility.md) |
 | 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（待真机验收） | workbuddy 新包移植：Contact Pack v1 文件包 + 四层寻人漏斗；campaign 落租户存储，巡检执行器 bridge web-search-pro，已挂 ai-lead-gen；14 单测绿+容器冒烟过。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
 | 20261013-1700 | BOSS操作验证与GLM视觉异常恢复 | 🔧 部分完成（原任务续做独立验证通过，待真机） | 页面CLI排障后按原目标续做已独立验证，待新版Runtime真机验收。 | [设计](design/recruiting/boss-overlay-heal-design.md) / [原需求](plans/desktop-automation/plan-boss-job-vip-entitlements.md#glm-obstacle-recovery) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
 | 20261015-1726 | 招聘智能体、Runtime与BOSS待优化项 | 📋 待评估 | 保留原审查编号，登记当前视觉恢复计划之外的候选优化与用户反馈。 | — | [待优化清单](plans/desktop-automation/boss-recruiting-optimization-backlog.md) |

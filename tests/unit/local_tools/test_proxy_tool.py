@@ -125,11 +125,12 @@ class TestBossJobsListCloudMode:
         )
         with patch("src.local_tools.proxy_tool.recruiting_job_service.list_jobs",
                    return_value=jobs) as mock_list, \
+             patch("src.local_tools.proxy_tool.resolve_owner_user_id", return_value=None), \
              patch(f"{REPO}.list_devices") as mock_devices, \
              patch(f"{REPO}.create_invocation") as mock_create:
             result = await BossJobsListTool().execute(**_kwargs())
         assert result["success"] is True
-        mock_list.assert_called_once_with(TENANT)
+        mock_list.assert_called_once_with(TENANT, owner_user_id=None)
         mock_devices.assert_not_called()
         mock_create.assert_not_called()
         # paused 过滤：只返回 active
@@ -148,7 +149,8 @@ class TestBossJobsListCloudMode:
                        {"id": "job-2", "job_name": "Java后端", "status": "paused",
                         "match_threshold": 75, "job_requirements": None,
                         "resume_count": 0, "matched_count": 0},
-                   )):
+                   )), \
+             patch("src.local_tools.proxy_tool.resolve_owner_user_id", return_value=None):
             result = await BossJobsListTool().execute(**_kwargs())
         assert result["success"] is True
         assert result["data"]["jobs"] == []

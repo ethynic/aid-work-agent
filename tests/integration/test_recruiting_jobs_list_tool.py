@@ -15,6 +15,7 @@ boss_jobs_list 为混合模式工具（注册在 LOCAL_PROXY_TOOL_CLASSES 但 ex
 """
 
 import uuid as uuid_module
+from unittest.mock import patch
 
 import pytest
 
@@ -217,3 +218,44 @@ class TestBossJobsListTool:
         item = next(j for j in r["data"]["jobs"] if j["job_id"] == php["id"])
         assert item["resume_count"] == 0
         assert item["matched_count"] == 0
+
+
+class TestBossJobsListOwnerScope:
+    """boss_jobs_list 统计按当前账号可见简历范围（普通账号本人，管理员全租户）"""
+
+    def test_regular_user_stats_scoped_to_own(self, temp_tenant_with_user):
+        """同一职位下 a、b 各有一份简历：普通账号 a 统计 1，管理员统计 2"""
+        from src.local_tools.proxy_tool import BossJobsListTool
+        from src.services import recruiting_job_service, recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        php = recruiting_job_service.create_job(ctx["tenant_id"], job_name="PHP开发工程师（Laravel）")
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="甲的候选人", job_id=php["id"],
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="乙的候选人", job_id=php["id"],
+        )
+
+        # 普通账号（库中无此用户 → 非管理员）：只统计自己的 1 份
+        r = _call(BossJobsListTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"]
+        ))
+        assert r["success"] is True
+        item = r["data"]["jobs"][0]
+        assert item["resume_count"] == 1
+        assert item["matched_count"] == 0
+        assert "简历 1" in r["data"]["options"][0]["description"]
+
+        # 管理员（is_tenant_admin 判定 role=tenant_admin）：统计全部 2 份
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            r = _call(BossJobsListTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"]
+            ))
+        item = r["data"]["jobs"][0]
+        assert item["resume_count"] == 2
+        assert "简历 2" in r["data"]["options"][0]["description"]

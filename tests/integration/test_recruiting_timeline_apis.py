@@ -303,7 +303,7 @@ class TestCommLogAPIs:
         _insert_comm_log(ctx["tenant_id"], resume_id, "in", "第二条", datetime(2026, 8, 2, 9, 0, 0))
         _insert_comm_log(ctx["tenant_id"], resume_id, "out", "第三条", datetime(2026, 8, 3, 9, 0, 0))
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_comm_logs(resume_id, request=None)))
 
         assert response["success"] is True
@@ -331,7 +331,7 @@ class TestCommLogAPIs:
             pytest.skip("无法创建测试租户B")
         tenant_id_b = tenant_b["tenant_id"]
         try:
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 response = _unpack(_call(recruiting_operator.list_comm_logs(resume_id_a, request=None)))
 
             # 简历本身不属 B 租户 → 404，绝不泄露 A 租户沟通内容
@@ -356,7 +356,7 @@ class TestCommLogAPIs:
         resume_id = _insert_resume(ctx["tenant_id"], ctx["user_id"])
         log_id = _insert_comm_log(ctx["tenant_id"], resume_id, "out", "待删除", datetime(2026, 8, 1))
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.delete_comm_log(log_id, request=None)))
 
         assert response["success"] is True
@@ -387,7 +387,7 @@ class TestCommLogAPIs:
             pytest.skip("无法创建测试租户B")
         tenant_id_b = tenant_b["tenant_id"]
         try:
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 response = _unpack(_call(recruiting_operator.delete_comm_log(log_id_a, request=None)))
 
             assert response["success"] is False
@@ -530,7 +530,7 @@ class TestInvitationAPIs:
 
         # 仅改状态 + 面试官（method/notes/时间不传 → 保持）
         patch_req = recruiting_operator.UpdateInvitationRequest(status="confirmed", interviewer="王面试官")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(
                 recruiting_operator.update_invitation(invitation_id, patch_req, request=None)))
 
@@ -569,7 +569,7 @@ class TestInvitationAPIs:
 
         # 空串 = 置 NULL（不修改是 None=不传；清空必须是空串）
         patch_req = recruiting_operator.UpdateInvitationRequest(interview_at="   ")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(
                 recruiting_operator.update_invitation(invitation_id, patch_req, request=None)))
 
@@ -590,7 +590,7 @@ class TestInvitationAPIs:
         invitation_id = created["data"]["id"]
 
         patch_req = recruiting_operator.UpdateInvitationRequest()
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(
                 recruiting_operator.update_invitation(invitation_id, patch_req, request=None)))
 
@@ -610,7 +610,7 @@ class TestInvitationAPIs:
         invitation_id = created["data"]["id"]
 
         patch_req = recruiting_operator.UpdateInvitationRequest(status="flying")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(
                 recruiting_operator.update_invitation(invitation_id, patch_req, request=None)))
 
@@ -643,7 +643,7 @@ class TestInvitationAPIs:
         tenant_id_b = tenant_b["tenant_id"]
         try:
             patch_req = recruiting_operator.UpdateInvitationRequest(status="done")
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 list_resp = _unpack(_call(recruiting_operator.list_invitations(resume_id_a, request=None)))
                 patch_resp = _unpack(_call(
                     recruiting_operator.update_invitation(invitation_id_a, patch_req, request=None)))
@@ -692,7 +692,7 @@ class TestInvitationAPIs:
                 recruiting_operator.create_invitation(resume_id, req, request=None)))
         invitation_id = created["data"]["id"]
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.delete_invitation(invitation_id, request=None)))
 
         assert response["success"] is True
@@ -729,7 +729,7 @@ class TestInvitationAPIs:
             pytest.skip("无法创建测试租户B")
         tenant_id_b = tenant_b["tenant_id"]
         try:
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 response = _unpack(_call(
                     recruiting_operator.delete_invitation(invitation_id_a, request=None)))
 
@@ -785,7 +785,7 @@ class TestResumeNotifyLogsAPI:
         # 不关联该简历的留痕（多候选人推送）→ 不出现在结果里
         _insert_notify_log(ctx["tenant_id"], None, "done", "【多候选人通报】...")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resume_notify_logs(resume_id, request=None)))
 
         assert response["success"] is True
@@ -816,7 +816,7 @@ class TestResumeNotifyLogsAPI:
             pytest.skip("无法创建测试租户B")
         tenant_id_b = tenant_b["tenant_id"]
         try:
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 response = _unpack(_call(
                     recruiting_operator.list_resume_notify_logs(resume_id_a, request=None)))
 
@@ -837,7 +837,7 @@ class TestResumeNotifyLogsAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resume_notify_logs(99999999, request=None)))
 
         assert response["success"] is False

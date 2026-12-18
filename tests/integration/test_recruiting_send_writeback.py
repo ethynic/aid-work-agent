@@ -249,3 +249,41 @@ class TestSendToWriteback:
         assert r["code"] == "INVALID_ARGS"
         device_execute.assert_not_awaited()
         assert _comm_log_count(ctx["tenant_id"]) == 0
+
+
+class TestWritebackOwnerScope:
+    """按账号可见：发送后回写只落在当前账号可见范围（普通账号他人简历不回写，管理员全租户）"""
+
+    def test_regular_user_skips_others_resume(self, temp_tenant_with_user):
+        """简历归 user_b，发送人 user_a（普通账号）→ 不回写他人简历"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三丰",
+        )
+        r = _send_to(ctx, "张三丰", "您好，聊聊？", _device_success_payload(to="张三丰"))
+        assert r["success"] is True
+        assert recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], record["id"]) == []
+
+    def test_admin_writes_back_to_others_resume(self, temp_tenant_with_user):
+        """管理员（is_tenant_admin 判定 role=tenant_admin）→ 回写他账号的简历"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三丰",
+        )
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            r = _send_to(ctx, "张三丰", "您好，聊聊？", _device_success_payload(to="张三丰"))
+        assert r["success"] is True
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], record["id"])
+        assert len(logs) == 1
+        assert logs[0]["content"] == "您好，聊聊？"

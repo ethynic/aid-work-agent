@@ -34,6 +34,11 @@
 所有 API 必须遵循租户隔离规范（[backend_dev.md SaaS 租户隔离规范]）：
 - 通过 get_current_tenant_id() 取租户
 - 所有查询带 tenant_id 过滤
+
+按账号可见（2026-12）：简历端点经 _resume_owner_user_id 计算可见范围并透传服务层——
+管理员（tenant_admin / platform_admin，含平台管理员代管租户）本租户全部可见，
+普通账号（role='user'）仅本人采集或录入的简历（user_id 为空的无归属简历仅管理员可见），
+范围外的简历及子资源一律按「不存在」404 处理（与跨租户口径一致）。
 """
 from __future__ import annotations
 
@@ -47,6 +52,7 @@ from pydantic import BaseModel, Field
 
 from src.saas.context import get_current_tenant_id
 from src.api.auth import get_current_user
+from src.saas.permissions.checker import is_tenant_admin
 from src.services import recruiting_resume_service as resume_service
 from src.services import recruiting_job_service as job_service
 from src.services import recruiting_match_service as match_service
@@ -98,6 +104,16 @@ def _require_tenant() -> Optional[str]:
     """获取当前租户 ID（SaaS 模式下必填）"""
     tenant_id = get_current_tenant_id()
     return tenant_id
+
+
+def _resume_owner_user_id(request: Request) -> Optional[str]:
+    """简历可见范围。
+
+    管理员（tenant_admin / platform_admin，含平台管理员代管租户）返回 None = 本租户全部可见；
+    普通账号返回自身 user_id = 仅本人采集或录入的简历，范围外的简历按不存在处理。
+    """
+    user = get_current_user(request)
+    return None if is_tenant_admin(user) else user["user_id"]
 
 
 # ============== 请求模型 ==============
@@ -157,11 +173,12 @@ async def list_resumes(
     fetched_at_from: Optional[str] = Query(None, description="获取日期起（YYYY-MM-DD 或 ISO）"),
     fetched_at_to: Optional[str] = Query(None, description="获取日期止（YYYY-MM-DD 或 ISO）"),
 ):
-    """简历列表（分页 + 筛选，轻量不含 ocr_text，按 created_at DESC）"""
+    """简历列表（分页 + 筛选，轻量不含 ocr_text，按 created_at DESC；按账号可见）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
+        owner_user_id = _resume_owner_user_id(request)
 
         try:
             data = resume_service.list_resumes(
@@ -169,6 +186,7 @@ async def list_resumes(
                 page=page, page_size=page_size, keyword=keyword, job_name=job_name,
                 job_id=job_id, status=status,
                 fetched_at_from=fetched_at_from, fetched_at_to=fetched_at_to,
+                owner_user_id=owner_user_id,
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)
@@ -181,12 +199,14 @@ async def list_resumes(
 
 @router.get("/resumes/jobs")
 async def list_resume_jobs(request: Request):
-    """该租户已录入的 distinct 职位列表（筛选下拉用）"""
+    """该租户已录入的 distinct 职位列表（筛选下拉用；按账号可见范围）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        jobs = resume_service.list_distinct_jobs(tenant_id)
+        jobs = resume_service.list_distinct_jobs(
+            tenant_id, owner_user_id=_resume_owner_user_id(request)
+        )
         return {"success": True, "data": {"jobs": jobs}}
     except Exception as e:
         logger.opt(exception=True).error(f"简历职位列表查询失败: {e}")
@@ -230,12 +250,14 @@ async def create_resume(req: CreateResumeRequest, request: Request):
 
 @router.get("/resumes/{resume_id}")
 async def get_resume(resume_id: int, request: Request):
-    """简历详情（含 ocr_text / images / candidate_info）"""
+    """简历详情（含 ocr_text / images / candidate_info；按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        record = resume_service.get_resume(tenant_id, resume_id)
+        record = resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        )
         if record is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         return {"success": True, "data": record}
@@ -262,6 +284,7 @@ async def update_resume(resume_id: int, req: UpdateResumeRequest, request: Reque
                 candidate_info=req.candidate_info,
                 status=req.status,
                 remark=req.remark,
+                owner_user_id=_resume_owner_user_id(request),
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)
@@ -276,12 +299,14 @@ async def update_resume(resume_id: int, req: UpdateResumeRequest, request: Reque
 
 @router.delete("/resumes/{resume_id}")
 async def delete_resume(resume_id: int, request: Request):
-    """删除简历（仅删除库记录，不删除底层图片文件）"""
+    """删除简历（仅删除库记录，不删除底层图片文件；按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if not resume_service.delete_resume(tenant_id, resume_id):
+        if not resume_service.delete_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ):
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         return {"success": True}
     except Exception as e:
@@ -298,7 +323,9 @@ async def re_evaluate_resume(resume_id: int, request: Request):
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         result = await match_service.re_evaluate(tenant_id, resume_id)
         return {"success": True, "data": result}
@@ -344,12 +371,14 @@ class UpdateInvitationRequest(BaseModel):
 
 @router.get("/resumes/{resume_id}/comm-logs")
 async def list_comm_logs(resume_id: int, request: Request):
-    """某简历的沟通记录列表（created_at DESC）"""
+    """某简历的沟通记录列表（created_at DESC；按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         items = timeline_service.list_comm_logs(tenant_id, resume_id)
         return {"success": True, "data": {"items": items}}
@@ -360,12 +389,14 @@ async def list_comm_logs(resume_id: int, request: Request):
 
 @router.post("/resumes/{resume_id}/comm-logs")
 async def create_comm_log(resume_id: int, req: CreateCommLogRequest, request: Request):
-    """补录一条沟通记录（操作人取当前登录用户）"""
+    """补录一条沟通记录（操作人取当前登录用户；按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
 
         user = get_current_user(request)
@@ -389,12 +420,14 @@ async def create_comm_log(resume_id: int, req: CreateCommLogRequest, request: Re
 
 @router.delete("/comm-logs/{log_id}")
 async def delete_comm_log(log_id: int, request: Request):
-    """删除一条沟通记录（仅本租户）"""
+    """删除一条沟通记录（仅本租户；按账号可见，他人简历下的记录按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if not timeline_service.delete_comm_log(tenant_id, log_id):
+        if not timeline_service.delete_comm_log(
+            tenant_id, log_id, owner_user_id=_resume_owner_user_id(request)
+        ):
             return _error_response("沟通记录不存在", f"log_id={log_id} not found", 404)
         return {"success": True}
     except Exception as e:
@@ -404,12 +437,14 @@ async def delete_comm_log(log_id: int, request: Request):
 
 @router.get("/resumes/{resume_id}/invitations")
 async def list_invitations(resume_id: int, request: Request):
-    """某简历的邀约记录列表（created_at DESC，一简历可多次邀约）"""
+    """某简历的邀约记录列表（created_at DESC，一简历可多次邀约；按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         items = timeline_service.list_invitations(tenant_id, resume_id)
         return {"success": True, "data": {"items": items}}
@@ -420,12 +455,14 @@ async def list_invitations(resume_id: int, request: Request):
 
 @router.post("/resumes/{resume_id}/invitations")
 async def create_invitation(resume_id: int, req: CreateInvitationRequest, request: Request):
-    """发起一条邀约记录"""
+    """发起一条邀约记录（按账号可见，范围外按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
 
         try:
@@ -455,6 +492,7 @@ async def update_invitation(invitation_id: int, req: UpdateInvitationRequest, re
                 tenant_id, invitation_id,
                 interview_at=req.interview_at, interviewer=req.interviewer,
                 method=req.method, status=req.status, notes=req.notes,
+                owner_user_id=_resume_owner_user_id(request),
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)
@@ -469,12 +507,14 @@ async def update_invitation(invitation_id: int, req: UpdateInvitationRequest, re
 
 @router.delete("/invitations/{invitation_id}")
 async def delete_invitation(invitation_id: int, request: Request):
-    """删除一条邀约记录（仅本租户，误录入的邀约可删除）"""
+    """删除一条邀约记录（仅本租户，误录入的邀约可删除；按账号可见，他人简历下的按不存在处理）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if not timeline_service.delete_invitation(tenant_id, invitation_id):
+        if not timeline_service.delete_invitation(
+            tenant_id, invitation_id, owner_user_id=_resume_owner_user_id(request)
+        ):
             return _error_response("邀约记录不存在", f"invitation_id={invitation_id} not found", 404)
         return {"success": True}
     except Exception as e:
@@ -484,12 +524,14 @@ async def delete_invitation(invitation_id: int, request: Request):
 
 @router.get("/resumes/{resume_id}/notify-logs")
 async def list_resume_notify_logs(resume_id: int, request: Request):
-    """某简历的企微通知留痕列表（kind=pre 事前知会 / done 事后通报，created_at DESC，最近 20 条）"""
+    """某简历的企微通知留痕列表（kind=pre 事前知会 / done 事后通报，created_at DESC，最近 20 条；按账号可见）"""
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        if resume_service.get_resume(tenant_id, resume_id) is None:
+        if resume_service.get_resume(
+            tenant_id, resume_id, owner_user_id=_resume_owner_user_id(request)
+        ) is None:
             return _error_response("简历不存在", f"resume_id={resume_id} not found", 404)
         items = notify_service.list_notify_logs_by_resume(tenant_id, resume_id)
         return {"success": True, "data": {"items": items}}
@@ -539,12 +581,17 @@ class UpdateJobScriptRequest(BaseModel):
 
 @router.get("/jobs")
 async def list_jobs(request: Request):
-    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数；空职位库返回空列表）"""
+    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数；空职位库返回空列表。
+
+    简历/匹配统计按当前账号可见范围计算（普通账号只统计本人简历）。）
+    """
     try:
         tenant_id = _require_tenant()
         if not tenant_id:
             return _error_response("租户 ID 缺失", "tenant_id is None", 400)
-        jobs = job_service.list_jobs(tenant_id)
+        jobs = job_service.list_jobs(
+            tenant_id, owner_user_id=_resume_owner_user_id(request)
+        )
         return {"success": True, "data": {"items": jobs}}
     except Exception as e:
         logger.opt(exception=True).error(f"职位列表查询失败: {e}")

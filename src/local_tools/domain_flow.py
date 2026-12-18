@@ -163,10 +163,13 @@ async def notify_result(proxy,operation,kwargs):
     resume_id = None
     if binding is None and len(candidates)==1:
         from .proxy_tool import _find_resume_id_by_name
+        # 留痕关联与 legacy 路径同口径：普通账号只在本人可见简历内定位（管理员全租户）
+        from src.services.recruiting_resume_service import resolve_owner_user_id
         name = str((candidates[0] or {}).get('name') or '').strip()
         if name:
             try:
-                resume_id = await asyncio.to_thread(_find_resume_id_by_name,tenant_id,name)
+                resume_id = await asyncio.to_thread(_find_resume_id_by_name,tenant_id,name,
+                    resolve_owner_user_id(kwargs.get('_trusted_user_id')))
             except Exception as error:
                 if (getattr(error,'authoritative_storage_failure',False)
                         or getattr(error,'tool_continuation_required',False)):
