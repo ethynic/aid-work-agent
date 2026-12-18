@@ -23,7 +23,7 @@ const getJobMock = vi.fn()
 const listResumesMock = vi.fn()
 
 vi.mock('@/api/recruitingOperator', () => ({
-  JOB_SCRIPT_CATEGORIES: ['初次开场', '了解摸底', '追问细节', '邀约推进'],
+  JOB_SCRIPT_CATEGORIES: ['初次开场', '了解摸底', '追问细节', '邀约推进', '主动应答'],
   getBossPoll: async () => ({ success: true, data: { ...initial, available: true, device_name: '测试机' } }),
   saveBossPoll: (...args: unknown[]) => savePoll(...args),
   getJob: (...args: unknown[]) => getJobMock(...args),
@@ -110,6 +110,36 @@ describe('JobDetail 挂载冒烟', () => {
     await wrapper.findAll('button').filter(b => b.text() === '关联简历(1)')[0].trigger('click')
     expect(wrapper.text()).toContain('张三')
     expect(wrapper.text()).not.toContain('该职位暂无关联简历')
+  })
+
+  it('沟通话术 tab 渲染「主动应答」分类徽标（牛人自动应答取材分类）', async () => {
+    const wrapper = mount(JobDetail)
+    await flushPromises()
+    await wrapper.findAll('button').filter(b => b.text() === '沟通话术(1)')[0].trigger('click')
+    expect(wrapper.text()).toContain('初次开场')
+    expect(wrapper.text()).not.toContain('主动应答')
+    wrapper.unmount()
+
+    const withAutoReply = {
+      ...JOB_FIXTURE,
+      script_count: 2,
+      scripts: [
+        { id: 's1', job_id: 'job-1', category: '初次开场', title: '开场', content: '您好', sort_order: 0 },
+        { id: 's2', job_id: 'job-1', category: '主动应答', title: '主动回复', content: '看了您的经历很匹配', sort_order: 0 },
+      ],
+      script_groups: [
+        { category: '初次开场', scripts: [{ id: 's1', job_id: 'job-1', category: '初次开场', title: '开场', content: '您好', sort_order: 0 }] },
+        { category: '主动应答', scripts: [{ id: 's2', job_id: 'job-1', category: '主动应答', title: '主动回复', content: '看了您的经历很匹配', sort_order: 0 }] },
+      ],
+    }
+    getJobMock.mockResolvedValue({ success: true, data: withAutoReply })
+    const auto = mount(JobDetail)
+    await flushPromises()
+    expect(auto.text()).toContain('沟通话术(2)')
+    await auto.findAll('button').filter(b => b.text() === '沟通话术(2)')[0].trigger('click')
+    expect(auto.text()).toContain('主动应答')
+    expect(auto.text()).toContain('看了您的经历很匹配')
+    auto.unmount()
   })
 
   it('基本信息显示普通、VIP 与评分三组完整条件', async () => {

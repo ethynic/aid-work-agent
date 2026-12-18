@@ -253,24 +253,26 @@ export async function scrollInboundListToTop(deps: InboundScrollDeps): Promise<D
 }
 
 /**
- * 定位目标条目并保证完整进入列表可视区：第一次解析就要求目标在当前 DOM 窗口内；找不到
- * （窗口化列表被滚到靠后时靠上条目被挤出窗口，真机常态）先回顶再解析一次，仍找不到才抛
- * NO_MATCHING_CANDIDATES。目标已在窗口里时不回顶：按方向逐格滚动（向下 -120 / 向上 +120，
- * 落点取列表可视区中部），每格后重新快照并按引用重新定位（窗口化列表下标不可靠）。
- * 超过 24 格仍见不到抛 UI_CHANGED；中途引用解析失败（条目被重排丢出）同样抛 UI_CHANGED。
+ * 定位目标条目并保证完整进入列表可视区（定位方式由 resolver 决定，引用/四元组共用滚动骨架）：
+ * 第一次解析就要求目标在当前 DOM 窗口内；找不到（窗口化列表被滚到靠后时靠上条目被挤出窗口，
+ * 真机常态）先回顶再解析一次，仍找不到才抛 missingError(snap)。目标已在窗口里时不回顶：
+ * 按方向逐格滚动（向下 -120 / 向上 +120，落点取列表可视区中部），每格后重新快照并重新定位
+ * （窗口化列表下标不可靠）。超过 24 格仍见不到抛 UI_CHANGED；中途解析失败（条目被重排丢出）
+ * 同样抛 UI_CHANGED。
  */
-export async function scrollInboundItemIntoView(
+async function scrollInboundIntoView(
   deps: InboundScrollDeps,
   name: string,
-  ref: string,
+  resolve: (snap: DomSnapshot) => InboundConversation | null,
+  missingError: (snap: DomSnapshot) => CodedOperationError,
 ): Promise<{ item: InboundConversation; viewport: { width: number; height: number } }> {
   const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   // 逐格滚动中途的严格重定位（初始解析与回顶后解析不走这里）：中途丢失多为窗口化重排把
   // 条目挤出 DOM 窗口的暂时性异常（条目大概率仍在名单里），按 UI_CHANGED 报页面异常，
-  // 重试同引用会先回顶再解析；NO_MATCHING_CANDIDATES 保留给回顶后仍找不到的真缺席（设计 §5.2）
+  // 重试同引用会先回顶再解析；引用缺席码（NO_MATCHING_CANDIDATES）保留给回顶后仍找不到的真缺席（设计 §5.2）
   const resolveStrict = async () => {
     const snap = await deps.snapshot()
-    const item = resolveInboundReference(snap, name, ref)
+    const item = resolve(snap)
     if (!item) {
       throw new CodedOperationError(
         'UI_CHANGED',
@@ -281,17 +283,12 @@ export async function scrollInboundItemIntoView(
   }
   // 第一次解析宽松：找不到先回顶（目标被挤出窗口是常态），回顶后仍找不到才算不在名单
   const firstSnap = await deps.snapshot()
-  let item = resolveInboundReference(firstSnap, name, ref)
+  let item = resolve(firstSnap)
   let snap = firstSnap
   if (!item) {
     snap = await scrollInboundListToTop(deps)
-    item = resolveInboundReference(snap, name, ref)
-    if (!item) {
-      throw new CodedOperationError(
-        'NO_MATCHING_CANDIDATES',
-        `会话「${name}」已不在当前「牛人发起」名单（回顶后仍未找到，可能已被处理、列表已刷新或引用过期）：请重新执行 boss_inbound_scan 获取新名单`,
-      )
-    }
+    item = resolve(snap)
+    if (!item) throw missingError(snap)
   }
   for (let notches = 0; ; notches++) {
     if (deps.signal?.aborted) throw new CancelledError()
@@ -315,6 +312,59 @@ export async function scrollInboundItemIntoView(
     snap = next.snap
     item = next.item
   }
+}
+
+/**
+ * 按引用定位并滚动条目入可视区（boss_inbound_read，设计 §5.2）：见 scrollInboundIntoView；
+ * 回顶后仍找不到抛 NO_MATCHING_CANDIDATES（真缺席）。
+ */
+export async function scrollInboundItemIntoView(
+  deps: InboundScrollDeps,
+  name: string,
+  ref: string,
+): Promise<{ item: InboundConversation; viewport: { width: number; height: number } }> {
+  return scrollInboundIntoView(deps, name,
+    (snap) => resolveInboundReference(snap, name, ref),
+    () => new CodedOperationError(
+      'NO_MATCHING_CANDIDATES',
+      `会话「${name}」已不在当前「牛人发起」名单（回顶后仍未找到，可能已被处理、列表已刷新或引用过期）：请重新执行 boss_inbound_scan 获取新名单`,
+    ))
+}
+
+/**
+ * 按身份四元组解析当前窗口内唯一会话（boss_inbound_reply，设计 §5.3）：姓名、职位、账号摘要、
+ * 头像摘要全等的条目恰好一条才返回；0 条或不止一条返回 null（同名或同摘要撞车时无法区分，
+ * 交由调用方报 UI_CHANGED，绝不盲点）。
+ */
+export function matchInboundTarget(snap: DomSnapshot, target: InboundBossTarget): InboundConversation[] {
+  return inboundConversations(snap).filter((item) =>
+    item.boss_target.name === target.name && item.boss_target.job === target.job
+    && item.boss_target.account === target.account && item.boss_target.avatar === target.avatar)
+}
+
+/**
+ * 按身份四元组定位并滚动条目入可视区（引用 30 分钟就过期，回复可能发生在读取之后很久，
+ * 所以定位不靠 candidate_ref）：见 scrollInboundIntoView。找不到或不止一条都报 UI_CHANGED
+ * （不输入、不发送），与引用定位的 NO_MATCHING_CANDIDATES 语义区分。
+ */
+export async function scrollInboundTargetIntoView(
+  deps: InboundScrollDeps,
+  target: InboundBossTarget,
+): Promise<{ item: InboundConversation; viewport: { width: number; height: number } }> {
+  return scrollInboundIntoView(deps, target.name,
+    (snap) => {
+      const matches = matchInboundTarget(snap, target)
+      return matches.length === 1 ? matches[0]! : null
+    },
+    (snap) => {
+      const matches = matchInboundTarget(snap, target).length
+      return new CodedOperationError(
+        'UI_CHANGED',
+        matches > 1
+          ? `会话「${target.name}」（${target.job}）在当前列表匹配到 ${matches} 个身份四元组全等条目，无法唯一定位：不输入不发送，请人工查看页面`
+          : `会话「${target.name}」（${target.job}）不在当前「牛人发起」名单（回顶后仍未找到，可能已被处理或列表已刷新）：不输入不发送，请人工查看页面`,
+      )
+    })
 }
 
 /** 条目完整落在列表可视区内（四边都在列表矩形内；列表本身在视口内时即完整可见）。 */

@@ -286,6 +286,24 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     annotations: { title: '读取牛人主动会话简历', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'boss_inbound_reply',
+    title: '回复牛人主动会话并申请交换',
+    description:
+      '在 BOSS 直聘「沟通」页对已核验的牛人主动会话原样发送职位管理里配置的「主动应答」话术' +
+      '（正文由服务端按简历关联职位解析后随调用下发），随后按微信→电话顺序' +
+      '申请交换联系方式（真实写动作）。按身份四元组唯一定位会话，发送前再次核验牛人主动且我方' +
+      '未回复；非牛人主动（not_inbound）或我方已回复（already_replied）时不发送任何内容。' +
+      '每份简历至多回复一次；任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复' +
+      '输入或盲发。仅对评分达标、已关联职位且配置了「主动应答」话术的牛人主动简历使用。',
+    zodShape: {
+      // 服务端派发前解析后随调用下发的参数（Runtime 原样交给 MCP tools/call，按本 shape 校验）
+      followup: followupTarget.describe('服务端按简历行 boss_target 组装的简历身份绑定（含 resume_id）'),
+      message: z.string().min(1).max(2000).describe('要原样发送的话术正文（服务端解析的「主动应答」话术原文）'),
+      exchange: z.enum(['both', 'wechat', 'phone']).optional().describe('申请交换的渠道：both=微信+电话 / wechat / phone；缺省 both'),
+    },
+    annotations: { title: '回复牛人主动会话并申请交换', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
     name: 'boss_open_chat',
     title: '打开指定联系人的会话',
     description:

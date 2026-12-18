@@ -373,7 +373,7 @@ class LocalToolProxyTool(BaseTool):
             from .ranked_greeting import MESSAGE, STOP
             from . import boss_followup
             messages = {
-                boss_followup.STOP: boss_followup.MESSAGE,
+                boss_followup.STOP: boss_followup.stop_message(self.name),
                 STOP: MESSAGE,
                 PLUGIN_CHANGED_CODE: PLUGIN_CHANGED_MESSAGE,
                 'LOCAL_DEVICE_NOT_SELECTED': '已选 Runtime 发生变化，本次操作未派发。',
@@ -3153,6 +3153,129 @@ class BossInboundReadTool(BossInboundToolBase):
         return {**result, "data": {**recovery, **summary}, "message": message}
 
 
+# 牛人主动回复的派发前拒绝（boss-inbound-greeting 设计 §6.4）：来源/达标/职位/话术不满足
+_REPLY_BLOCKED_CODE = "REPLY_NOT_ALLOWED"
+# 「主动应答」话术正文长度上限：与 CLI bossInboundReply.ts 的 MESSAGE_MAX_LENGTH、
+# mcp/toolDefs.ts 里 boss_inbound_reply message 的 max(2000) 同口径，且同为 UTF-16 码元
+# 计数（JS 字符串 length）——emoji 等增补平面字符 1 码点占 2 码元，按码点计数会出现
+# 「服务端放行、CLI 入口拒收」的区间。超长话术必须在派发前拒绝并给出业务原因，
+# 否则每次回复都会在 CLI 协议层被拒（模型看到 -32602 而非原因）
+_REPLY_SCRIPT_MAX_LENGTH = 2000
+
+
+def _reply_blocked(message: str) -> Dict[str, Any]:
+    return {"success": False, "code": _REPLY_BLOCKED_CODE, "effect": "none",
+            "invocation_id": None, "data": None, "message": message}
+
+
+class BossInboundReplyTool(BossInboundToolBase):
+    """BOSS 牛人主动回复（外部写动作，boss-inbound-greeting 设计 §5.3/§6.4）：对达标的牛人主动
+    简历原样发送「主动应答」话术并按渠道申请交换联系方式。
+
+    模型只提供 resume_id 与 exchange（缺省 both）；话术正文由服务端按简历关联职位的
+    「主动应答」分类解析，模型不能改写、不能向未达标简历发送。派发前解析（legacy 与 durable
+    两条流程都经过 _dispatch_and_wait）：能力声明 → 来源与处理记录 → 回复状态（每份至多回复
+    一次；unknown 交给预留判断）→ 达标 → 已关联职位且话术存在（正文为空或含 {{ 占位符拒绝），
+    任一不满足即拒绝且不建 invocation。回复状态的预留/回执写在 boss_followup.py。
+    """
+
+    name = "boss_inbound_reply"
+    # 真实写动作：与 boss_send_to 同款 observe_only——任一步未知即停，绝不重放（CLI 同策略）
+    visual_recovery_policy = "observe_only"
+    display_name = "BOSS 牛人主动回复"
+    description = (
+        "对评分达标的「牛人主动」简历，在用户本机 BOSS 直聘沟通页按身份四元组唯一定位其会话，"
+        "原样发送该职位「主动应答」分类下的第一条话术（正文由服务端解析，不接受 message 输入），"
+        "随后按微信→电话顺序申请交换联系方式（真实写动作）。仅对来源为牛人主动、评分达标、"
+        "已关联职位且已配置「主动应答」话术的简历可用；每份简历至多回复一次。发送前再次核验"
+        "牛人主动且我方未回复；非牛人主动（not_inbound）或我方已回复（already_replied）时不发送"
+        "任何内容。任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复输入或盲发。"
+        "借用真实鼠标约 10-30 秒，期间勿动鼠标"
+    )
+    timeout_seconds = 300
+
+    class InputModel(BaseModel):
+        resume_id: int = Field(
+            ..., gt=0,
+            description="简历库简历 ID（boss_inbound_read 入库返回的 resume_id）",
+        )
+        exchange: Literal['both', 'wechat', 'phone'] = Field(
+            'both',
+            description="申请交换的渠道：both=微信+电话（缺省）/ wechat / phone",
+        )
+
+        @model_validator(mode="after")
+        def _fill_default_exchange(self) -> "BossInboundReplyTool.InputModel":
+            # 缺省渠道写回 fields_set：normalize_provided_parameters 会带上它，durable 恢复时
+            # 模型入参（含缺省值）与 original_intent 投影逐键相等，不会误判意图变化
+            self.exchange = self.exchange or 'both'
+            return self
+
+    def _validate_args(self, args: Dict[str, Any]) -> Optional[str]:
+        # 真实链路的入参恒为模型入参（durable 走基类 execute → run_base）
+        if type(args.get("resume_id")) is not int or args.get("resume_id", 0) <= 0:
+            return "resume_id 必须是正整数（boss_inbound_read 入库返回的简历 ID）"
+        if args.get("exchange", "both") not in ("both", "wechat", "phone"):
+            return "exchange 只支持 both | wechat | phone（缺省 both）"
+        return None
+
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        # 下发前解析（设计 §6.4）：模型入参 { resume_id, exchange } → CLI 入参
+        # { followup, message, exchange }；任一不满足即返回失败，不建 invocation。
+        # 能力声明与清单摘要在解析前无条件核对（真实链路的入参恒为模型入参）。
+        if not _declares_inbound_tool(device, self.name):
+            return {"success": False, "code": "LOCAL_DEVICE_UNSUPPORTED", "effect": "none",
+                    "message": _INBOUND_UNSUPPORTED_MESSAGE}
+        plugin_manifest_digest = (device.get("capabilities_json") or {}).get(
+            "plugin_manifest_digests", {}).get(self.provider_key)
+        if not plugin_manifest_digest:
+            return {"success": False, "code": "LOCAL_DEVICE_UNSUPPORTED", "effect": "none",
+                    "message": _INBOUND_UNSUPPORTED_MESSAGE}
+        from src.local_tools import boss_followup
+        rid = args.get("resume_id")
+        if type(rid) is not int or rid <= 0:
+            return {"success": False, "code": "INVALID_ARGS", "effect": "none",
+                    "message": "resume_id 必须是正整数（boss_inbound_read 入库返回的简历 ID）；未派发"}
+        record = await asyncio.to_thread(boss_followup.resolve_inbound, tenant_id, user_id, rid)
+        if record is None:
+            return _reply_blocked(
+                "原记录不是「牛人主动」入库或缺少处理记录，无法回复；请核对原记录（先经 "
+                "boss_inbound_scan / boss_inbound_read 处理）")
+        status = record["boss_followup"]
+        if status.get("reply_status") == "sent":
+            return _reply_blocked("该简历已回复过（每份简历至多回复一次），未派发")
+        if record["match_status"] != "matched":
+            return _reply_blocked(
+                f"该简历未达标（match_status={record.get('match_status') or '未评分'}），"
+                "不自动回复；只对达标（matched）的牛人主动简历回复")
+        job_id = record.get("job_id")
+        if not job_id:
+            return _reply_blocked("该简历未关联职位，无法定位「主动应答」话术；请先在简历库完成职位关联")
+        script = await asyncio.to_thread(
+            recruiting_job_service.first_inbound_reply_script, tenant_id, str(job_id))
+        if script is None:
+            return _reply_blocked("该职位未配置「主动应答」话术；请先在职位管理里配置后再回复")
+        content = (script.get("content") or "").strip()
+        if not content or "{{" in content:
+            return _reply_blocked(
+                "「主动应答」话术正文为空或含 {{ 占位符，不支持自动发送；"
+                "请先在职位管理里改成成品话术")
+        if len(content.encode("utf-16-le")) // 2 > _REPLY_SCRIPT_MAX_LENGTH:
+            return _reply_blocked(
+                f"「主动应答」话术超过 {_REPLY_SCRIPT_MAX_LENGTH} 字，不支持自动发送；"
+                "请先在职位管理里缩短")
+        exchange = args.get("exchange") or "both"
+        target = {k: v for k, v in record["boss_target"].items() if k != "card"}
+        args = {"followup": {**target, "resume_id": rid},
+                "message": content, "exchange": exchange}
+        # 调用绑定设备已验签插件的清单摘要（与招呼跟进的交换申请同一做法，设计 §6.4）。
+        # 显式调用 LocalToolProxyTool 实现：MRO 上的 BossInboundToolBase._dispatch_and_wait
+        # 是 scan/read 的模型入参解析，不接受 plugin_manifest_digest。
+        return await LocalToolProxyTool._dispatch_and_wait(
+            self, tenant_id, user_id, session_id, device, args, progress_queue,
+            plugin_manifest_digest=plugin_manifest_digest)
+
+
 # ============== 弹层自愈原语（2026-08-31，仅供云端自愈编排内部调用，不进 SUBAGENT 白名单） ==============
 
 
@@ -3260,6 +3383,7 @@ LOCAL_PROXY_TOOL_CLASSES = (
     BossOpenChatTool,
     BossInboundScanTool,
     BossInboundReadTool,
+    BossInboundReplyTool,
     BossOverlayInspectTool,
     BossOverlayDismissTool,
     WeixinChatLatestTool,

@@ -208,8 +208,8 @@ export async function reEvaluateResume(resumeId: number): Promise<ApiDetailRespo
 
 // ============== 职位库类型 ==============
 
-/** 话术分类（固定四值，顺序即展示顺序） */
-export const JOB_SCRIPT_CATEGORIES = ['初次开场', '了解摸底', '追问细节', '邀约推进'] as const
+/** 话术分类（固定值，顺序即展示顺序；「主动应答」为牛人自动应答取材分类，与后端 SCRIPT_CATEGORIES 同步） */
+export const JOB_SCRIPT_CATEGORIES = ['初次开场', '了解摸底', '追问细节', '邀约推进', '主动应答'] as const
 
 export type JobScriptCategory = (typeof JOB_SCRIPT_CATEGORIES)[number]
 

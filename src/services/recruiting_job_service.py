@@ -27,8 +27,10 @@ from loguru import logger
 
 from src.db.database import get_db_connection
 
-# 话术分类（固定四值，顺序即前端分组展示顺序）
-SCRIPT_CATEGORIES = ("初次开场", "了解摸底", "追问细节", "邀约推进")
+# 话术分类（固定值，顺序即前端分组展示顺序）。「主动应答」固定在末尾：
+# recruiting_match_service._OPENING_CATEGORY 取第一个分类（「初次开场」）不受影响；
+# 牛人自动应答只取「主动应答」分类下按既有加载顺序的第一条（boss-inbound-greeting §7）
+SCRIPT_CATEGORIES = ("初次开场", "了解摸底", "追问细节", "邀约推进", "主动应答")
 
 # 职位状态（active=正常可选/筛选 / paused=暂停存档；仅本库展示控制，不与 BOSS 页面同步）
 JOB_STATUSES = ("active", "paused")
@@ -365,6 +367,28 @@ def _load_job_scripts(conn, tenant_id: str, job_id: str) -> List[Dict[str, Any]]
         (job_id, tenant_id),
     )
     return [_row_to_script(row) for row in cursor.fetchall()]
+
+
+def first_inbound_reply_script(tenant_id: str, job_id: str) -> Optional[Dict[str, Any]]:
+    """职位「主动应答」分类下按既有加载顺序（sort_order, created_at）的第一条话术。
+
+    牛人自动应答（boss_inbound_reply）按此取正文原样发送；没有配置返回 None，
+    由调用方拒绝并提示先在职位管理里配置。租户隔离。
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tenant_id, job_id, category, title, content, sort_order, created_at, updated_at
+            FROM bs_recruiting_operator_job_scripts
+            WHERE job_id = %s AND tenant_id = %s AND category = %s
+            ORDER BY sort_order ASC, created_at ASC
+            LIMIT 1
+            """,
+            (job_id, tenant_id, SCRIPT_CATEGORIES[-1]),
+        )
+        row = cursor.fetchone()
+    return _row_to_script(row) if row else None
 
 
 def _attach_script_views(job: Dict[str, Any], scripts: List[Dict[str, Any]]) -> Dict[str, Any]:

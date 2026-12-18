@@ -111,6 +111,7 @@ export default {
         explore: 'Discovery',
         followup: 'Follow-up',
         invite: 'Interview invite',
+        autoReply: 'Auto reply',
       },
     },
     form: {

@@ -60,6 +60,7 @@ test('manifest 字段完整（标准 §6）', () => {
       'boss_list_jobs',
       'boss_followup_batch',
       'boss_inbound_read',
+      'boss_inbound_reply',
       'boss_inbound_scan',
       'boss_read_chat',
       'boss_recovery_probe',
@@ -79,7 +80,7 @@ test('manifest 字段完整（标准 §6）', () => {
       'boss_close_detail',
     ].sort(),
   )
-  assert.equal(m.tools.length, 28)
+  assert.equal(m.tools.length, 29)
   for (const tool of m.tools) {
     assert.ok(tool.title.length > 0 && tool.description.length > 0)
     assert.equal(tool.inputSchema.type, 'object')
@@ -87,7 +88,7 @@ test('manifest 字段完整（标准 §6）', () => {
   }
 })
 
-test('签名清单注解派生写集合含批量跟进（15 项，契约 2.20 注解审计防回归）', () => {
+test('签名清单注解派生写集合含批量跟进与牛人主动回复（16 项，契约 2.20 注解审计防回归）', () => {
   const runtimeWriteTools = [
     'boss_filter',
     'boss_clear_filter',
@@ -100,6 +101,7 @@ test('签名清单注解派生写集合含批量跟进（15 项，契约 2.20 �
     'boss_send_to',
     'boss_followup_batch',
     'boss_send_current',
+    'boss_inbound_reply',
     'boss_select_job',
     'boss_resume_detail',
     'boss_resume_batch',
@@ -141,7 +143,7 @@ test('写动作硬上限进入 schema（设计 §14）：greet 最大 3 / accept
   assert.equal(contactBinding?.type, 'string')
   assert.equal((reject.inputSchema.required as string[] | undefined)?.includes('_boss_expected_contact_ref') ?? false, false)
   assert.equal((reject.inputSchema.required as string[] | undefined)?.includes('_boss_target_ref') ?? false, false)
-  assert.equal(TOOL_NAMES.length, 28)
+  assert.equal(TOOL_NAMES.length, 29)
 })
 
 test('boss_filter 放宽四处进入真实 manifest schema（R5）：digest 随公开 schema 更新', () => {
@@ -168,6 +170,6 @@ test('version --json 输出与 buildManifest/computeSchemaDigest 同源', () => 
   const parsed = JSON.parse(out)
   assert.equal(parsed.schema_digest, computeSchemaDigest())
   assert.equal(parsed.provider_id, 'ai.aidwork.boss-recruiting')
-  assert.equal(parsed.tools.length, 28)
+  assert.equal(parsed.tools.length, 29)
   assert.deepEqual(parsed.tool_declaration, buildManifest().tool_declaration)
 })

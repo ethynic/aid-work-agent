@@ -75,10 +75,12 @@ TRUSTED_PROVIDERS: Dict[str, Dict[str, Any]] = {
             "boss_open_detail",
             "boss_greet_detail",
             "boss_close_detail",
-            # 牛人主动处理只读两件（2026-12-18，boss_inbound_scan 扫描名单 / boss_inbound_read 读取入库），
+            # 牛人主动处理（2026-12-18，boss_inbound_scan 扫描名单 / boss_inbound_read 读取入库；
+            # boss_inbound_reply 原样回复并申请交换，真实写动作），
             # 设备执行；插件清单需声明对应工具才派发（能力协商见 boss-inbound-greeting-design §6.6）
             "boss_inbound_scan",
             "boss_inbound_read",
+            "boss_inbound_reply",
         ],
     },
     # 微信 Provider 的云端静态目录。保留 v2 许可发送；微信正文读取仅在本机提供。

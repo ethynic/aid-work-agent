@@ -15,8 +15,9 @@ export const LOCAL_RECOVERY_POLICIES: Readonly<Record<string, Policy>> = Object.
   boss_close_detail: 'page_state', boss_interview_demo: 'page_state',
   boss_filter_options: 'readonly', boss_lookup_candidates: 'readonly', boss_read_chat: 'readonly',
   boss_list_jobs: 'readonly', boss_resume_detail: 'readonly', boss_resume_batch: 'readonly', boss_resume_next: 'readonly',
-  // 牛人主动（2026-12，boss-inbound-greeting Phase 2）：scan 改页面选择、read 读取返回结果
-  boss_inbound_scan: 'page_state', boss_inbound_read: 'readonly',
+  // 牛人主动（2026-12，boss-inbound-greeting Phase 2/3）：scan 改页面选择、read 读取返回结果、
+  // reply 真实写动作（与 send_to 同款 observe_only：任一步未知即停，绝不重放）
+  boss_inbound_scan: 'page_state', boss_inbound_read: 'readonly', boss_inbound_reply: 'observe_only',
   boss_greet: 'observe_only', boss_greet_selected: 'observe_only', boss_greet_detail: 'observe_only',
   boss_accept_resume: 'observe_only', boss_reject_current: 'observe_only', boss_send_to: 'observe_only', boss_send_current: 'observe_only',
 })

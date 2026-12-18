@@ -114,6 +114,7 @@ export default {
         explore: '了解摸底',
         followup: '追问细节',
         invite: '邀约推进',
+        autoReply: '主动应答',
       },
     },
     form: {

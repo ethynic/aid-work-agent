@@ -18,6 +18,7 @@ import json,secrets,sys,time
 from pathlib import Path
 from src.db.database import init_postgres_pool,close_postgres_pool
 from src.local_tools import repository
+from src.local_tools.plugin_manifests import MANIFEST_DIGESTS
 from src.local_tools.security import sha256_hex
 init_postgres_pool()
 try:
@@ -62,7 +63,11 @@ try:
     for ordinal,step in enumerate(script):
         if not wait_until(lambda:(root/f'{ordinal}-claim').exists()): break
         claim_hash=sha256_hex(secrets.token_urlsafe(32))
-        invocation=wait_until(lambda:repository.claim_next(str(device['id']),tenant,claim_hash,90))
+        # Real Runtimes heartbeat their signed plugin digests and claim digest-bearing
+        # rows with them; the fictional desktop mirrors that same claim contract.
+        digests=capabilities.get(MANIFEST_DIGESTS)
+        invocation=wait_until(lambda:repository.claim_next(str(device['id']),tenant,claim_hash,90,
+            plugin_manifest_digests=digests or None))
         if not invocation: break
         assert invocation['tool_name']==step['tool_name'], 'FICTIONAL_DEVICE_UNEXPECTED_TOOL'
         identifier=str(invocation['id'])

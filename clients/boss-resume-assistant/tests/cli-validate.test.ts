@@ -317,6 +317,25 @@ test('inbound-read：--name/--ref/--job 齐备且引用格式合法 → ok；缺
   assert.equal(v(['inbound-read', '--name', '张三', '--ref', ref, '--job', '  ']).ok, false)
 })
 
+test('inbound-reply：四元组+正文齐备 → ok；缺项/摘要格式错/正文含占位符/渠道非法 → 拒绝', () => {
+  const quad = ['--resume-id', '42', '--name', '张三', '--job', '嵌入式软件工程师',
+    '--account', 'a'.repeat(64), '--avatar', 'b'.repeat(64)]
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好，方便交换联系方式吗']).ok, true)
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好', '--exchange', 'wechat']).ok, true)
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好', '--exchange', 'phone']).ok, true)
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好', '--exchange', 'both', '--dry-run']).ok, true)
+  assert.equal(v(['inbound-reply', ...quad]).ok, false)
+  assert.equal(v(['inbound-reply', '--resume-id', '0', '--name', '张三', '--job', '嵌入式软件工程师',
+    '--account', 'a'.repeat(64), '--avatar', 'b'.repeat(64), '--message', '正文']).ok, false)
+  assert.equal(v(['inbound-reply', ...quad, '--avatar', 'c'.repeat(63), '--message', '正文']).ok, false)
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好{{name}}']).ok, false)
+  assert.equal(v(['inbound-reply', ...quad, '--message', 'x'.repeat(2001)]).ok, false)
+  assert.equal(v(['inbound-reply', ...quad, '--message', '您好', '--exchange', 'email']).ok, false)
+  const r = v(['inbound-reply', ...quad, '--message', '您好', '--channel', 'wechat'])
+  assert.equal(r.ok, false)
+  if (!r.ok) assert.match(r.message, /不认识的参数 --channel/)
+})
+
 // ---------- parseGreetNames（index.ts greet case 取值共用同一函数） ----------
 
 test('parseGreetNames：split → trim，半角/全角逗号都支持', () => {

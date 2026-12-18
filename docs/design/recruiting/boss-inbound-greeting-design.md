@@ -102,6 +102,10 @@
 
 输出 `data`：`{ replied, message: 'sent' | 'not_sent' | 'unknown' | 'dry_run', wechat: 状态, phone: 状态, issue? }`，渠道状态取 `requested`、`disabled`、`not_sent`、`unknown`、`skipped`。消息未发出时渠道为 `skipped`。`effect`：消息已发出或任一渠道已申请为 `applied`；都没发生为 `none`；消息或某个已点击的渠道结果未知为 `unknown`。
 
+操作中途抛错时返回的是失败结果，`data` 里没有上述字段，但带 `confirmed_items`：只有消息已确认发出后才会出现 `{ contact, sent: true }`。服务端回执据此识别「已发出、后续步骤失败」（见 6.4）。
+
+`mcp/toolDefs.ts` 里本工具的入参形状必须与服务端下发的一致，即 `followup`、`message`、`exchange`。Runtime 把调用参数原样交给 CLI 的 MCP 工具，SDK 按该形状校验；形状不符时调用在入口被拒，操作根本不会执行。直接调用 operation 的测试覆盖不到这一层，由恢复契约测试逐工具校验。
+
 ### 5.4 候选人引用 candidate_ref
 
 与推荐页的 `boss-card-v1` 同构：`boss-inbound-v1:<13 位签发时间>:<64 位摘要>`，摘要为 sha256(JSON [签发时间, 姓名, 职位, 头像摘要, 账号摘要])，有效期 30 分钟。`boss_inbound_read` 在点击前按引用对当前列表重新求摘要，必须恰好匹配一条。同名牛人靠引用区分。
@@ -142,11 +146,11 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 
 预留与回执写在 `boss_followup.py`，与 `_BOUND` 并列一个 `_INBOUND` 条件（`source = 'boss_inbound'` 且含 `inbound_at`）：
 
-- 预留（入队事务内）：`reply_status` 为 `sent` 时拒绝。为 `unknown` 时，仅当原调用从未到达设备（已取消、失败或过期且 `effect = none`）才允许，否则拒绝。放行后写入 `reply_status = 'unknown'`、`reply_invocation`，并把本次要申请的渠道写成 `unknown` 与对应的 `*_invocation`。
-- 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。消息 `not_sent` 且 `effect = none` 时写 `not_sent`，允许之后重试。其余保持 `unknown`。
-- 渠道：`requested` 写 `requested`；`effect = none` 时按 `disabled` 或 `not_sent` 写；回执明确给出 `skipped`（本次没轮到）时写 `not_sent`；其余保持预留时的 `unknown`。
+- 预留（入队事务内）：`reply_status` 为 `sent` 时拒绝。为 `unknown` 时，仅当原调用从未到达设备（已取消、失败或过期且 `effect = none`）才允许，否则拒绝。放行后写入 `reply_status = 'unknown'`、`reply_invocation`，并把本次要申请的渠道写成 `unknown` 与对应的 `*_invocation`。被拒绝时不建调用，提示「该简历的自动回复已发出或已有未决调用；未派发，请先核对原记录」。
+- 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。调用失败但 `confirmed_items` 含已确认的发送事实（消息发出后、后续步骤失败）时同样按 `sent` 记录，做法与招呼跟进读 `confirmed_items` 一致。终态回执 `effect = none` 时写 `not_sent`，允许之后重试：这包括 CLI 核验不过，也包括设备领取后在输入前失败。其余保持 `unknown`。
+- 渠道：回执明确给出的状态直接落库，`requested`、`disabled`、`not_sent` 各写各的；`skipped`（本次没轮到）写 `not_sent`；`unknown` 或未给出时保持预留时的 `unknown`。渠道状态是单次回执里的事实，不看整体 `effect`：消息发出后某渠道禁用时整体是 `applied`，该渠道仍是 `disabled`。
 
-`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时按同一解析重新导出并比对；话术在两次之间被改过会判定意图变化而不发送。
+`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时据此比对意图。话术在下发时解析并固化进已绑定的调用，之后修改话术不影响进行中的这次调用，恢复时也不会重新解析。
 
 `boss_inbound` 的简历不进入招呼跟进与轮询：`_BOUND`、`boss_poll` 都限定 `source = 'boss'` 且有已确认的招呼记录。
 
@@ -154,6 +158,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 
 - 读简历按份收简历识别费，口径与 `boss_resume_detail` 相同：姓名门通过后扣，未读到简历或未通过不扣。
 - 回复按 `boss_send_to` 同价：价目表增加 `boss_inbound_reply`，取值与 `boss_send_to` 相同，一条消息加两个交换申请算一次调用。`pricing.py` 是唯一取价口，不需要改；`settings.py` 与 `configs/config.yaml` 同步。
+- 消息没有发出的调用不收费：CLI 核验不过，或设备领取后在输入前失败，回执都是 `effect = none`，不扣费。失败结果不计费沿用既有口径，包括消息已发出但后续步骤失败的情况。
 
 ### 6.6 能力协商与兼容
 
@@ -169,6 +174,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 
 - 身份核验不过（重名、头像、账号、职位不符）时不点击、不发送，报 `UI_CHANGED`。
 - 消息或交换申请点击后未核实，报 `EXECUTION_UNKNOWN`，不自动重试，提示人工核对。预留状态保证同一份简历不会被回复两次。
+- 没有任何副作用的失败（回执 `effect = none`）记为未发送，可以直接重新调用，不扣费。结果未知的调用不会被再次派发。
 - 简历读取失败或姓名门不过：不入库、不扣费。因为没有产生记录，下次扫描仍在名单内。
 - 牛人未开放在线简历：返回 `no_online_resume`，不入库。
 - 模型不能改写话术，也不能向未达标的简历发送。
@@ -189,6 +195,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 ## 10. 验证
 
 - CLI：三个 operation 的 node:test，用脱敏后的快照夹具覆盖选职位、选标签、列表引用、身份核验、三种跳过、读取与 Esc 收尾、回复的分步回执。
-- 服务端：真实 PostgreSQL 集成测试覆盖已处理过滤、来源标记、`boss_followup` 写入、未达标与无话术拒绝、重复回复拒绝、`unknown` 预留、渠道回执、旧设备未声明能力。
+- 服务端：真实 PostgreSQL 集成测试覆盖已处理过滤、来源标记、`boss_followup` 写入、未达标与无话术拒绝、重复回复拒绝、`unknown` 预留、渠道回执、旧设备未声明能力；回执用例用 CLI 真实返回的形状（核验不是成功结果加 `effect = none`，不是失败结果），覆盖不扣费与失败后可重试。
+- 恢复契约测试逐工具校验：CLI 工具定义的入参形状能接受各自的调用参数，且不丢键、不改值。
 - 前端：来源标签、话术分类、提示按钮的组件测试与构建。
 - 真机：只读部分（扫描、读取）在用户已登录的 BOSS 页面验证；写动作部分单独取得授权后验证。

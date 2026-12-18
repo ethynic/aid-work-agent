@@ -190,3 +190,94 @@ def test_actual_inbound_read_skipped_stays_unstored_and_unbilled(
     assert service_database.rows('SELECT 1 FROM client_usage_logs WHERE tenant_id=%s',
                                  (actor.tenant_id,)) == []
     assert not workers.provider.errors
+
+
+REPLY_SCRIPT = '您好，看了您的经历很匹配，方便交换联系方式聊聊吗'
+
+
+def test_actual_inbound_reply_binds_cli_args_records_receipt_and_blocks_second(
+        workers, recruiting_domain, service_database):
+    """真实 boss_inbound_reply 端到端（写动作）：阶段参数恰为 CLI 入参（话术正文=该职位
+    「主动应答」第一条原文，exchange 缺省 both 由 InputModel 缺省填充），预留写入 unknown，
+    回执落库（reply_status/reply_at、渠道、出站沟通记录一条），按 boss_send_to 同价计费一次；
+    同一简历第二次调用在派发前被拒，不再建 invocation。"""
+    actor, _profile = recruiting_domain
+    from src.services import recruiting_resume_service
+    candidate = '虚构待回复' + uuid.uuid4().hex[:12]
+    job_name = '虚构主动职位-' + uuid.uuid4().hex[:8]
+    job = recruiting_job_service.create_job(actor.tenant_id, job_name=job_name)
+    created = recruiting_job_service.create_script(actor.tenant_id, job['id'], category='主动应答',
+                                                   title='主动开场', content=REPLY_SCRIPT)
+    assert created is not None
+    account, avatar = 'aa' * 32, 'bb' * 32
+    target = {'name': candidate, 'job': job_name, 'account': account, 'avatar': avatar}
+    stored = recruiting_resume_service.create_resume_record(
+        actor.tenant_id, actor.user_id, candidate_name=candidate, job_name=job_name,
+        job_id=job['id'], source='boss_inbound', boss_target=target,
+        boss_followup={'inbound_invocation': 'fixture-inbound'})
+    service_database.rows("UPDATE bs_recruiting_operator_resumes SET match_status='matched', "
+                          "match_score=82 WHERE id=%s AND tenant_id=%s",
+                          (stored['id'], actor.tenant_id))
+    arguments = {'resume_id': stored['id']}
+    marker = workers.provider.register(
+        tool_reply('boss_inbound_reply', arguments, call_id='reply-call-1'),
+        tool_reply('boss_inbound_reply', arguments, call_id='reply-call-2'),
+        Reply(content='fictional-reply-final-output'))
+    steps = [{'tool_name': 'boss_inbound_reply', 'result': {
+        'success': True, 'effect': 'applied',
+        'data': {'replied': True, 'message': 'sent', 'wechat': 'requested', 'phone': 'requested'}}}]
+    capabilities = declared_inbound_device(workers, 'boss_inbound_reply')
+    with ScriptedDesktop(workers, actor, steps, capabilities=capabilities) as desktop:
+        desktop.allow_claim(0)
+        accepted = accept(workers.api, actor, marker)
+        process, _ = workers.start()
+        desktop.claimed(0)
+        desktop.allow_result(0)
+        desktop.completed(0)
+        workers.assert_clean_exit(process)
+    finished = terminal(service_database, accepted['runner_id'])
+    assert finished['status'] == 'completed' and finished['settlement_status'] == 'settled'
+
+    # 阶段参数恰为 CLI 入参：模型入参 resume_id/exchange 经派发前解析（来源、达标、职位话术）
+    bound = service_database.rows(
+        'SELECT tool_name, arguments_json FROM local_tool_invocations WHERE session_id=%s',
+        (actor.session_id,))
+    assert len(bound) == 1 and bound[0]['tool_name'] == 'boss_inbound_reply'
+    assert decoded(bound[0]['arguments_json']) == {
+        'followup': {**target, 'resume_id': stored['id']},
+        'message': REPLY_SCRIPT, 'exchange': 'both'}
+
+    # 回执落库：reply_status/reply_at、两渠道 requested、出站沟通记录恰一条（内容=话术原文）
+    rows = service_database.rows(
+        'SELECT boss_followup FROM bs_recruiting_operator_resumes WHERE id=%s', (stored['id'],))
+    followup = decoded(rows[0]['boss_followup'])
+    assert followup['reply_status'] == 'sent' and followup['reply_at']
+    assert followup['wechat'] == 'requested' and followup['phone'] == 'requested'
+    invocation_row = service_database.rows(
+        'SELECT id FROM local_tool_invocations WHERE session_id=%s', (actor.session_id,))
+    assert followup['reply_invocation'] == str(invocation_row[0]['id'])
+    logs = service_database.rows(
+        'SELECT direction, channel, content, user_id FROM bs_recruiting_operator_resume_comm_logs '
+        'WHERE resume_id=%s AND tenant_id=%s ORDER BY id', (stored['id'], actor.tenant_id))
+    assert logs == [{'direction': 'out', 'channel': 'boss', 'content': REPLY_SCRIPT,
+                     'user_id': actor.user_id}]
+
+    # 计费：与 boss_send_to 同价，恰好一次；invocation 行本身不计费
+    fees = service_database.rows(
+        'SELECT model, credit_cost FROM client_usage_logs WHERE tenant_id=%s', (actor.tenant_id,))
+    assert fees == [{'model': 'boss_inbound_reply', 'credit_cost': Decimal('1.00')}]
+    invocations = service_database.rows(
+        'SELECT credit_cost FROM local_tool_invocations WHERE session_id=%s', (actor.session_id,))
+    # 写动作按 boss_send_to 同价 1.0 计费，实扣金额回写 invocation 行（对账双向一致）
+    assert len(invocations) == 1 and invocations[0]['credit_cost'] == Decimal('1.00')
+
+    # 第二次调用在派发前被拒（每份简历至多回复一次），结果回给模型，没有第二行 invocation
+    tools_fact = decoded(finished['checkpoint'])['execution']['tools']
+    first = tools_fact['reply-call-1']['result']
+    second = tools_fact['reply-call-2']['result']
+    assert first['success'] is True
+    assert second['success'] is False and second['code'] == 'REPLY_NOT_ALLOWED'
+    assert '至多回复一次' in second['message']
+    assert len(bound) == 1
+    assert not workers.provider.errors
+
