@@ -36,12 +36,17 @@
 
 来自 [真机探查](../../research/boss-inbound-greeting-probe-20261218.md)：
 
-- 职位下拉（`chat-top-job`）与发起方标签下拉都要用 Win32 真实鼠标点击，CDP 合成点击无效。列表项文本形如 `职位名 _ 城市 薪资`，已关闭职位带「（关闭）」。
-- 选中职位后会话区变为「未选中联系人」，之后的会话都要重新点开。
-- 会话列表项 `DIV.geek-item` 含姓名、职位、时间、未读徽章、头像。真实鼠标点击才打开会话。
+- 职位下拉（`chat-top-job`）与发起方标签下拉都要用 Win32 真实鼠标点击，CDP 合成点击无效。职位项文本形如 `职位名 _ 城市 薪资`，已关闭职位带「（关闭）」，当前项带 `LI.active`。选中职位后标签显示整项文字，会话区变为「未选中联系人」。
+- 职位与「牛人发起」标签同时生效。页面提示列表只展示近 30 天的联系人，DOM 里保留一个 40 条的窗口。
+- 会话列表项 `DIV.geek-item` 含姓名、职位、时间、未读数、头像。真实鼠标点击才打开会话。
+- 列表滚动：CDP 合成滚轮无效，真实滚轮每格 333 像素。列表是窗口化的，向下滚约 6 格后整窗重排，条目下标会变。
+- 会话头部 `name-box` 是姓名，`position-name` 是当前沟通职位，与列表项 `source-job`、系统行「沟通的职位-{职位名}」一致。
 - 消息里 `牛人{姓名}向您发起了沟通` 的系统行标记牛人主动；我方消息 sender 为 `me`。
-- 会话右栏「在线简历」真实鼠标点击后弹出浮层，简历在 iframe 的大画布里，URL 不变，Esc 关闭。`ResumeReader` 按最大可见画布定位，可以直接复用。
+- 「在线简历」在头部 `resume-btn-online`。真实鼠标点击后打开 `boss-dialog` 弹层，简历在 iframe 的大画布里，URL 不变。滚动是外层容器的真实滚动，画布跟随滚动，中间位置时上沿有 1 像素裁剪差。滚动后 Esc 关不掉浮层，要用浮层内的关闭按钮。
+- 右上角账号区（`top-profile-logout`）点了会跳到个人中心，任何操作都不得点击。
 - `open-chat` 的搜索入口在当前页面不可用，本链路一律走列表点击。
+
+各区域的类名与嵌套见探查报告附录。
 
 ## 5. CLI 能力
 
@@ -53,11 +58,11 @@
 
 步骤：
 
-1. `ensureChatPage`。读职位下拉标签，不等于 `job_name` 时真实鼠标点开下拉，找「 _ 」前文本等于 `job_name` 的项，必须唯一，再点击。读回标签确认。没有或有多项时报 `UI_CHANGED`，并列出可选职位。
-2. 读发起方标签，不是「牛人发起」时点开，点「牛人发起」标签，读回确认。
-3. 快照会话列表，每个可见条目产出姓名、职位、时间、未读数、头像摘要、账号摘要。
+1. `ensureChatPage`。读职位下拉标签（`dropmenu-label.chat-select-job`），「 _ 」前的文字不等于 `job_name` 时真实鼠标点开下拉，找「 _ 」前文本等于 `job_name` 的项，必须唯一，再点击。读回标签确认。没有或有多项时报 `UI_CHANGED`，并列出可选职位的完整文字。
+2. 读发起方标签（`chat-label-more` 下拉框的 `ui-dropmenu-label`），不是「牛人发起」时点开，点 `more-label` 下的「牛人发起」，读回确认。已是「牛人发起」时不做任何点击。
+3. 快照会话列表，每个条目产出姓名、职位、时间、未读数、头像摘要、账号摘要。
 
-输出 `data.items[]`：`{ name, job, time?, unread?, candidate_ref, boss_target: { name, job, account, avatar } }`，以及 `data.selection = { job, label: '牛人发起' }`。`boss_target` 只含摘要，服务端入库用，不进模型上下文。
+输出 `data.items[]`：`{ name, job, time?, unread?, candidate_ref, boss_target: { name, job, account, avatar } }`，取列表当前窗口的全部条目，由服务端过滤已处理后再截取 `limit` 条。另有 `data.selection = { job, label: '牛人发起' }`。`boss_target` 只含摘要，服务端入库用，不进模型上下文。
 
 `effect` 恒为 `none`。处理后页面保持所选职位与「牛人发起」标签，不自动还原。
 
@@ -69,12 +74,13 @@
 
 1. `ensureChatPage`，核对并恢复职位与标签选择（被改动时按 5.1 重新选）。
 2. 按引用在列表里定位唯一会话（见 5.4）。找不到报 `NO_MATCHING_CANDIDATES`，提示会话已不在当前名单。
-3. 条目在视口外先滚动列表。真实鼠标点击条目打开会话。
-4. 核验身份：选中项即目标，头部姓名等于 `name`，头部职位等于 `job_name`，头像与账号摘要一致。任一不符报 `UI_CHANGED`，不读简历。
+3. 条目不在列表可视区内时，用真实滚轮逐格滚动列表，每格之后重新快照并按引用重新定位，直到条目完整进入可视区。超过 24 格仍未见到报 `UI_CHANGED`。真实鼠标点击条目打开会话。
+4. 核验身份：选中项即目标，头部 `name-box` 等于 `name`，头部 `position-name` 等于 `job_name`，头像与账号摘要一致。任一不符报 `UI_CHANGED`，不读简历。
 5. 判定消息：没有「牛人{姓名}向您发起了沟通」系统行，且首条非系统消息不是对方发的，返回 `skipped: 'not_inbound'`。存在我方消息，返回 `skipped: 'already_replied'`。两种情况 `effect` 为 `none`，不读简历。
 6. 真实鼠标点击「在线简历」，等待浮层。找不到大画布返回 `skipped: 'no_online_resume'`。
-7. `ResumeReader` 分段截图拼接，随后 Esc 关闭浮层。读取中途失败也要 Esc 收尾。
-8. 返回 `buildResumePayload(name, job_name, result, 'param')`，附 `boss_target` 与 `inbound: { initiated: 'candidate', replied: false }`。
+7. `ResumeReader` 分段截图拼接。沟通页浮层里画布在中间滚动位置有 1 像素的裁剪高度差，`matchesCanvas` 放行这一种差异，其余条件不变。
+8. 真实鼠标点击浮层内的关闭按钮 `close-btn`，验证大画布消失。关闭失败时再按 Esc。读取中途失败也要关闭浮层。
+9. 返回 `buildResumePayload(name, job_name, result, 'param')`，附 `boss_target` 与 `inbound: { initiated: 'candidate', replied: false }`。读取后不还原列表滚动位置。
 
 `effect` 恒为 `none`。
 
@@ -161,6 +167,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 牛人未开放在线简历：返回 `no_online_resume`，不入库。
 - 模型不能改写话术，也不能向未达标的简历发送。
 - 所有点击都是真实鼠标，执行期间用户不能动鼠标，沿用既有规则。
+- 不点击右上角账号区，定位时按类名排除 `top-profile-logout`。
 - 真机上的发送、换电话、换微信属于真实写动作，验证前必须取得用户对具体牛人的明确授权。
 
 ## 9. 不在本次范围
@@ -168,7 +175,8 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 批量合并：一次调用读取多个牛人。
 - 「我发起」监控回复后交换的流程优化。
 - 我方在 BOSS 上人工回复过、后台没有简历记录的会话：每次扫描仍会打开一次会话确认（不读简历、不扣费），靠 `limit` 取最近若干条来控制范围。积累明显后再考虑独立的会话处理记录表。
-- 处理完成后自动还原沟通页的职位与标签选择。
+- 处理完成后自动还原沟通页的职位、标签与列表滚动位置。
+- 近 30 天以外的会话，页面本身不展示。
 - 旧插件增加新功能，必须升级插件。
 
 ## 10. 验证
