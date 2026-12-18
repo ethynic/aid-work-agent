@@ -191,9 +191,18 @@ function Set-WeComMentionComposer($Main, $Point, $Editor, [string]$Text, [string
         $request.action = 'verify'
         # 核对已经完整获取的快照，剪贴板此后换手不影响快照内容。
         $request.archive = [Convert]::ToBase64String($proof.Rich)
-        if ((Invoke-WeComMentionCodec $Python $request) -cne 'verified' -or
-            -not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
-            Throw-DriverError 'UI_CHANGED' '原输入区提及成员或正文不一致，未发送'
+        $verification = Invoke-WeComMentionCodec $Python $request
+        if ($verification -ceq 'body_mismatch') {
+            Write-WeComTextSendTrace $Clock 'mention_body_mismatch'
+            Throw-DriverError 'UI_CHANGED' '原输入区提及消息正文不一致，未发送'
+        }
+        if ($verification -cne 'verified') {
+            Write-WeComTextSendTrace $Clock 'mention_member_mismatch'
+            Throw-DriverError 'UI_CHANGED' '原输入区提及成员 ID、数量或顺序不一致，未发送'
+        }
+        if (-not (Test-WeComTextComposerFocus $Main $Point $Editor -AllowSelection)) {
+            Write-WeComTextSendTrace $Clock 'mention_focus_lost' $Trace -WithFocus
+            Throw-DriverError 'UI_CHANGED' '提及核对后原输入区焦点已变化，未发送'
         }
         Write-WeComTextSendTrace $Clock 'mention_draft_verified' $Trace -WithFocus
     } catch {

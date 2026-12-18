@@ -78,13 +78,20 @@ def _newlines(text):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
-def verify(archive, members, text):
+def verification_result(archive, members, text):
     parts = _parts(_read_archive(archive)[2])
-    if len(parts) != len(members) + 1 or not isinstance(parts[-1], str) or _newlines(parts[-1]) != _newlines(text):
-        return False
-    return all(isinstance(part, dict) and part['kind'] == 'user' and
-               part['user_id'] == member['user_id'] and part['name'] == member['name']
-               for part, member in zip(parts[:-1], members))
+    # WeCom may replace directory names with group aliases on paste.
+    if len(parts) != len(members) + 1 or not all(
+            isinstance(part, dict) and part['kind'] == 'user' and part['user_id'] == member['user_id']
+            for part, member in zip(parts[:-1], members)):
+        return 'member_mismatch'
+    if not isinstance(parts[-1], str) or _newlines(parts[-1]) != _newlines(text):
+        return 'body_mismatch'
+    return 'verified'
+
+
+def verify(archive, members, text):
+    return verification_result(archive, members, text) == 'verified'
 
 
 def main():
@@ -98,7 +105,7 @@ def main():
             raise ValueError('encoded content failed verification')
         print(base64.b64encode(encoded).decode('ascii'))
     elif request['action'] == 'verify':
-        print('verified' if verify(archive, members, text) else 'mismatch')
+        print(verification_result(archive, members, text))
     else:
         raise ValueError('unknown request')
 
