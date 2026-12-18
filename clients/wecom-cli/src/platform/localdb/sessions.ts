@@ -315,7 +315,7 @@ type MonitorBatchResult = { index: number; status: MonitorBatchSource['status'];
   recent_context?: RecentContext<ReturnType<typeof normalizeBusinessMessages>[number]> }
 
 async function readMonitorBatch(batch: MonitorBatch, limit: number, current: CurrentAccount, generation: string,
-  workdir: string, ctx: OpContext, runPy: typeof runLocaldbPy): Promise<OperationOutcome> {
+  prepared: PreparedDecryptedDbs & { changeToken?: string }, ctx: OpContext, runPy: typeof runLocaldbPy): Promise<OperationOutcome> {
   const valid = new Map<number, { conversation_id: string; state: Cursor['state'] }>()
   const seen = new Set<string>()
   const results: MonitorBatchResult[] = batch.targets.map(({ session, cursor }, index) => {
@@ -337,7 +337,7 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
   const payload = { channel: 'local-db', scope: 'current_account_local_synced', navigated: false,
     self_user_id: current.account, source_generation: generation, monitor_batch: { version: 1, targets: results } }
   if (!valid.size) return { message: '本轮批量监控没有可用的原游标', data: payload }
-  const raw = await runPy(['sessions', '--workdir', workdir, '--account', current.account], {
+  const raw = await runPy(['sessions', '--workdir', prepared.work.dir, '--account', current.account], {
     signal: ctx.signal, stdin: JSON.stringify({ account_dir: current.dataDir.dir, limit,
       priority_candidates: batch.priority_candidates,
       monitor_batch: Array.from(valid, ([index, target]) => ({ index, ...target })) }),
@@ -348,6 +348,8 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
     const code = error === 'IDENTITY_UNCONFIRMED' ? error : error === 'SCHEMA_UNSUPPORTED' ? 'VERSION_UNSUPPORTED' : 'LOCALDB_UNAVAILABLE'
     throw new CodedOperationError(code, '批量监控读取失败，保留原游标', 'none')
   }
+  // 转写超时时源库可能没有新写入，本次读取不能作为等待库变化的依据。
+  if (raw.data.voice_pending === true) delete prepared.changeToken
   const entries = raw.data.monitor_batch as MonitorBatchSource[]
   function nextCursor(index: number, point: { after_id: number; anchor: string }) {
     const target = valid.get(index)!
@@ -630,7 +632,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
         !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
     let baseline
-    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, work.dir, ctx, runPy)
+    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, prepared, ctx, runPy)
     while (!outcome) {
       const data = preparedPage ?? await readPage()
       preparedPage = undefined

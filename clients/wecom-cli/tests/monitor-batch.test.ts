@@ -84,6 +84,45 @@ test('one monitor snapshot hints only supplied current-account conversations, ne
   }
 })
 
+test('pending voice holds only its group without an empty cursor or change wait, then resumes in order', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-voice-'))
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    changeGroupFixture(dir, 'verify-wechat-sender')
+    changeGroupFixture(dir, 'voice-table')
+    const op = createWecomReadSessionsOperation(deps)
+    const targets: { session: string; cursor: string }[] = []
+    for (const cid of ['R:fixture-a', 'R:fixture-b']) {
+      const session = sessionLocator(current.account, cid)
+      const start = await op.execute({ sessions: [session] }, ctx())
+      targets.push({ session, cursor: start.data!.cursor as string })
+    }
+    changeGroupFixture(dir, 'voice')
+    changeGroupFixture(dir, 'append', { text: 'same group' })
+    changeGroupFixture(dir, 'append', { text: 'other group', conversation_id: 'R:fixture-b' })
+    type Page = { targets: { messages?: { text: string; kind: string; parse_trusted: boolean }[]; next_cursor?: string }[]; change_token?: string }
+    const read = async () => {
+      const page = await op.execute({ monitor_batch: { version: 1, targets } }, ctx())
+      assert.equal(page.code, 'OK')
+      return page.data!.monitor_batch as Page
+    }
+    const held = await read()
+    assert.deepEqual(held.targets[0], { index: 0, status: 'ok' })
+    assert.equal(held.change_token, undefined)
+    assert.equal(held.targets[1]!.messages![0]!.text, 'other group')
+    targets[1]!.cursor = held.targets[1]!.next_cursor!
+    changeGroupFixture(dir, 'transcribe')
+    const ready = await read()
+    const messages = ready.targets[0]!.messages!
+    assert.deepEqual(messages.map(m => m.text), ['[语音转文字] 合成语音', 'same group'])
+    assert.equal(messages[0]!.kind, 'voice')
+    assert.equal(messages[0]!.parse_trusted, true)
+    assert.equal(ready.targets[1]!.messages, undefined)
+    targets[0]!.cursor = ready.targets[0]!.next_cursor!
+    assert.equal((await read()).targets[0]!.messages, undefined)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('monitor wait wakes on WAL creation or a pre-registration change without taking a snapshot', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-batch-wait-'))
   try {

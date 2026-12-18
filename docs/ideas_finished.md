@@ -257,6 +257,7 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
 | 20261218-0912 | 企微目标会话清稿后发送 | ✅ 已完成开发 | 文本、群提及、图片和文件在核对目标后清空旧草稿再发送。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w53-目标会话清稿后发送) |
 | 20261218-0855 | 企微发送前正文复制核对 | ✅ 已完成开发 | 核对普通正文前确认企微剪贴板序号稳定。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w52-普通正文复制后等待序号稳定) |
 | 20261214-1525 | 企微单图回复计划投递 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p61-企微单图回复计划投递) | [计划](plans/plan-wecom-proxy-event-driven.md#p61-企微单图回复计划投递) |

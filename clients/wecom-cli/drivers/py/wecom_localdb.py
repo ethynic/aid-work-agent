@@ -1566,7 +1566,32 @@ def _annotate_senders(messages, workdir, account=None):
     return messages
 
 
-def _history_messages(rows, workdir, account=None):
+def _voice_transcripts(conn, messages, account, waiting):
+    """企微转写表的 message_id 对应原消息 server_id，不是本地游标。"""
+    voices = [m for m in messages if m['content_type'] == 16]
+    if not voices:
+        return
+    for message in voices:
+        message['text'] = '[语音未转写]'
+    ids = {m['server_id'] for m in voices if re.fullmatch('[1-9][0-9]*', m['server_id'] or '')}
+    if not ids or not {'message_id', 'text'}.issubset(_table_columns(conn, 'msg_voice2text')):
+        return
+    slots = ','.join('?' for _ in ids)
+    texts = {str(key): value.strip() for key, value in conn.execute(
+        f'SELECT message_id, text FROM msg_voice2text WHERE message_id IN ({slots})', tuple(ids))
+        if isinstance(value, str)}
+    now = time.time()
+    for message in voices:
+        text = texts.get(message['server_id'])
+        if text:
+            message['text'] = '[语音转文字] ' + text
+            message['trusted'] = True
+        elif (waiting is not None and message['sender_id'] != account
+              and isinstance(message['send_time'], int) and 0 <= now - message['send_time'] < 20):
+            waiting.add(message['message_id'])
+
+
+def _history_messages(conn, rows, workdir, account=None, *, waiting=None):
     projected = []
     user_ids = set()
     for row in rows:
@@ -1599,6 +1624,7 @@ def _history_messages(rows, workdir, account=None):
         message['mentions'] = mentions
         message['mentions_complete'] = complete
         messages.append(message)
+    _voice_transcripts(conn, messages, account, waiting)
     _annotate_senders(messages, workdir, account)
     return messages, naming_incomplete
 
@@ -1617,7 +1643,7 @@ def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None
     selected = rows[:limit]
     if after_id is None:
         selected.reverse()
-    messages, incomplete = _history_messages(selected, workdir, account)
+    messages, incomplete = _history_messages(conn, selected, workdir, account)
     # Keep a complete bounded JSON message for the model, rather than truncating
     # its JSON/text after a cursor was advanced. Large single rows fail loudly.
     total = 0
@@ -1663,7 +1689,7 @@ def _query_history(conn, conv, limit, since, until, workdir=None, account=None):
     sql += ' ORDER BY send_time DESC, message_id DESC LIMIT ?'
     params.append(limit + 1)
     rows = conn.execute(sql, params).fetchall()
-    messages, naming_incomplete = _history_messages(reversed(rows[:limit]), workdir, account)
+    messages, naming_incomplete = _history_messages(conn, reversed(rows[:limit]), workdir, account)
     return {'ok': True, 'task': 'history', 'conversation_id': conv,
             'messages': messages, 'count': len(messages), 'has_more': len(rows) > limit,
             'invalid_time_count': invalid_time_count, 'naming_incomplete': naming_incomplete}
@@ -1745,7 +1771,7 @@ def _query_day_messages(conn, conv, limit, *, date, tz_name, include_context, st
     rows = conn.execute(sql, params).fetchall()
     has_more = len(rows) > limit
     page = rows[:limit]
-    messages, naming_incomplete = _history_messages(page, workdir, account)
+    messages, naming_incomplete = _history_messages(conn, page, workdir, account)
     invalid_time_count = conn.execute(
         'SELECT COUNT(*) FROM message_table NOT INDEXED WHERE conversation_id = ? AND NOT (%s)'
         % valid_time, (conv,)).fetchone()[0]
@@ -2325,7 +2351,7 @@ def _attach_recent_context(conn, cols, workdir, account, output, limit, account_
         if rows and not remaining:
             return
         rows.reverse()
-        messages, _ = _history_messages(rows, workdir, account)
+        messages, _ = _history_messages(conn, rows, workdir, account)
         for row, message in zip(rows, messages):
             if message.get('content_type') in (101, 102):
                 message['attachment'] = _describe_attachment(
@@ -2467,7 +2493,8 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
     bounds = {cid: state['after_id'] for cid, state in states.items()}
     rows = _monitor_batch_rows(conn, cols, bounds, limit + 1)
     selected = rows[:limit]
-    messages, _ = _history_messages([row[:-2] for row in selected], workdir, account)
+    waiting = set()
+    messages, _ = _history_messages(conn, [row[:-2] for row in selected], workdir, account, waiting=waiting)
     blocked = set()
     for row, message in zip(selected, messages):
         cid = message['conversation_id']
@@ -2475,6 +2502,11 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
             continue
         entry = entries[cid]
         depth, total = row[-2:]
+        if message['message_id'] in waiting:
+            # 同群顺序不变，留给下一次正常调度，不触发立即翻页。
+            entry['has_more'] = False
+            blocked.add(cid)
+            continue
         if (message.get('sender_platform') == 'unknown' and message.get('sender_id') != account
                 and message.get('content_type') not in CONFIRMED_SYSTEM_TYPES):
             if not entry['rows']:
@@ -2497,7 +2529,7 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
             remaining = max(0, limit - len(selected))
             prefix_rows = _monitor_batch_rows(conn, cols, first, remaining + 1, recent=True)
             prefix_budget = prefix_rows[:remaining]
-            prefix_messages, _ = _history_messages([row[:-2] for row in prefix_budget], workdir, account)
+            prefix_messages, _ = _history_messages(conn, [row[:-2] for row in prefix_budget], workdir, account)
             recent = {cid: [] for cid in first}
             for row, message in zip(prefix_budget, prefix_messages):
                 cid = message['conversation_id']
@@ -2517,9 +2549,11 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
         if latest:
             point = {'after_id': latest[0], 'anchor': _message_anchor(latest)}
             for cid, state in states.items():
-                if entries[cid]['status'] == 'ok' and not entries[cid]['rows'] and latest[0] > state['after_id']:
+                if cid not in blocked and entries[cid]['status'] == 'ok' and not entries[cid]['rows'] and latest[0] > state['after_id']:
                     entries[cid]['empty_point'] = point
     result = {'ok': True, 'monitor_batch': list(entries.values())}
+    if waiting:
+        result['voice_pending'] = True
     if candidates:
         result['priority_matches'] = _monitor_priority_matches(conn, account, known, candidates)
     return result
@@ -2776,8 +2810,12 @@ def cmd_sessions(workdir, account, request):
         stopped_context = None
         context_points = {}
         blocked_context = set()
-        parsed_messages, _ = _history_messages(rows[:limit], workdir, account)
+        waiting = set() if not baseline and len(selected) == 1 else None
+        parsed_messages, _ = _history_messages(conn, rows[:limit], workdir, account, waiting=waiting)
         for row, message in zip(rows[:limit], parsed_messages):
+            if waiting and message['message_id'] in waiting:
+                output['has_more'] = False
+                break
             if message.get('content_type') in (101, 102):
                 message['attachment'] = _describe_attachment(row[-1], message['content_type'],
                     request.get('account_dir'), message.get('send_time'))
@@ -3063,7 +3101,7 @@ def cmd_directory(workdir, account, request):
                 cols = ', '.join(QUERY_MESSAGE_COLUMNS)
                 rows = msg.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? '
                                    'ORDER BY message_id DESC LIMIT ?' % cols, (cid, limit)).fetchall()
-                messages, _ = _history_messages(list(reversed(rows)), workdir, account)
+                messages, _ = _history_messages(msg, list(reversed(rows)), workdir, account)
                 preview = [{'msg_id': row.get('message_id'), 'send_time': row.get('send_time'),
                             'sender_name': (row.get('sender_name') or '')[:100],
                             'sender_platform': row.get('sender_platform', 'unknown'),

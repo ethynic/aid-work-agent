@@ -24,6 +24,19 @@ if action == 'setup':
         conn.executemany('INSERT INTO conversation_table VALUES(?,?)', [('R:fixture-a', '合成群甲'), ('R:fixture-b', '合成群乙')])
     for logical in ('message', 'user', 'session'):
         encrypted(base, logical)
+elif action == 'voice-table':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('CREATE TABLE msg_voice2text(message_id INTEGER PRIMARY KEY, text TEXT)')
+    encrypted(base, 'message')
+elif action == 'voice':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('INSERT INTO message_table(sender_id,conversation_id,content_type,send_time,server_id) VALUES(?,?,?,?,?)',
+                     (PEER, 'R:fixture-a', 16, int(time.time()), '9007199254740993'))
+    encrypted(base, 'message')
+elif action == 'transcribe':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('INSERT INTO msg_voice2text VALUES(?,?)', (9007199254740993, '合成语音'))
+    encrypted(base, 'message')
 elif action == 'append':
     item = json.loads(sys.argv[3])
     content = text_content(item['text'])
