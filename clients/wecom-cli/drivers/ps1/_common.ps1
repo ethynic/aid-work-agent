@@ -167,7 +167,7 @@ function Test-WeComMainWindowAmbiguous($Candidates) {
         ($Candidates[0].MainW * $Candidates[0].MainH) -eq ($Candidates[1].MainW * $Candidates[1].MainH)
 }
 
-function Resolve-WeComMainWindow {
+function Resolve-WeComMainWindow([switch]$NoRestore) {
     $all = @(Get-WeComTopLevelWindows)
     $candidates = @(Get-WeComMainWindows $all)
     if ($candidates.Count -eq 0) {
@@ -183,7 +183,7 @@ function Resolve-WeComMainWindow {
         Throw-DriverError 'WINDOW_AMBIGUOUS' '找到多个面积相同的企业微信主窗口候选，无法唯一确定'
     }
     $main = $candidates[0]
-    if ($main.Minimized -or -not $main.Visible) {
+    if (-not $NoRestore -and ($main.Minimized -or -not $main.Visible)) {
         Invoke-WeComWindowRestore $main
     }
     return [int64]$main.Hwnd

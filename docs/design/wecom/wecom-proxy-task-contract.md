@@ -231,7 +231,7 @@ P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动�
 
 ## 2. CLI 配置检查工具契约（P2 落点）
 
-新增两个 wecom provider 受信 MCP 工具，与既有 `aid-wecom doctor --localdb` / `aid-wecom calibrate` 子命令同逻辑、同实现，只补结构化本地入口；**不加入 Agent 模型工具集**，不改原发送、读取、OCR 边界与三业务工具 schema。
+两个 wecom provider 受信 MCP 工具复用 `aid-wecom doctor --localdb` 与 `aid-wecom calibrate` 的基础能力。P63 起配置标定按 §2.2 优先复用坐标。**不加入 Agent 模型工具集**，不改原发送、读取、OCR 边界与三业务工具 schema。
 
 ### 2.1 `wecom_config_doctor` v1
 
@@ -264,8 +264,8 @@ P17 新增 `bs_wecom_proxy_batches.send_results`，缺省空数组，由自动�
 
 ### 2.2 `wecom_config_calibrate` v1
 
-- 输入：无参数。执行与 `aid-wecom calibrate` 相同的身份预核＋双点标定（独占运行，走 CLI 既有互斥）。
-- 真机创建检查必须能访问标定服务。按共同契约 2.18，新版 Desktop Runtime 从现有配对配置取得服务端地址和设备凭据，注入受信 WeCom Provider；CLI 通过设备鉴权的专用标定 API 请求 GLM。用户无需另配服务域名或直连 Token。旧已交付插件的 Runtime 旧变量透传和服务端原路径均保留；标定失败仍不创建任务。
+- 输入：无参数。沿用本人身份预核和 CLI 互斥。[P63](wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) 在本次进程及几何核对通过时返回有效缓存的双点。需要重新定位时先用本人会话 ID 核对，读不到或存在多个窗口时可回退到复制标题，明确不符则停止。手动 `aid-wecom calibrate` 仍可强制重标。
+- 重新定位时必须能访问标定服务。按共同契约 2.18，新版 Desktop Runtime 从现有配对配置取得服务端地址和设备凭据，注入受信 WeCom Provider，CLI 通过设备鉴权的专用标定 API 请求 GLM。用户无需另配服务域名或直连 Token。旧已交付插件的 Runtime 旧变量透传和服务端原路径均保留，标定失败仍不创建任务。
 - 结果：`OperationResult.data` 内：
 
 ```json
