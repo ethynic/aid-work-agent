@@ -7,8 +7,8 @@
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
 | Phase 0 | 真机探查与设计 | ✅ 完成（2026-12-18） | 只读探查与 Phase 1 首批补验完成，页面已还原；剩「换电话」「换微信」点击后的文案与回执，需写动作授权后补验。结论与页面结构摘录见探查报告 |
-| Phase 1 | CLI 只读：`boss_inbound_scan`、`boss_inbound_read` | 📋 待开发 | — |
-| Phase 2 | 服务端扫描与入库：工具、来源「牛人主动」、已处理过滤 | 📋 待开发 | — |
+| Phase 1 | CLI 只读：`boss_inbound_scan`、`boss_inbound_read` | ✅ 完成（2026-12-18） | `15bb32627`。相关 9 个测试文件与包内全量 100 个文件通过；真机只读验证通过（扫描回顶、已回复跳过、逐格滚动读取、浮层关闭）；CR 无 P0/P1 |
+| Phase 2 | 服务端扫描与入库：工具、来源「牛人主动」、已处理过滤 | 🔧 进行中 | — |
 | Phase 3 | 自动应答：话术分类「主动应答」、`boss_inbound_reply`、预留与回执 | 📋 待开发 | — |
 | Phase 4 | 接入与交付：智能体指引、提示按钮、能力协商验证、打包与发布日志 | 📋 待开发 | — |
 
@@ -61,6 +61,14 @@
 
 验收：相关集成与单元测试通过；`npm run build` 通过；只升级服务端、插件保持旧版本时，原有 BOSS 工具的测试不受影响。
 
+开发入口（2026-12-18 核对源码）：
+
+- 工具类沿 `BossReadChatTool` 的写法放在 `proxy_tool.py`，名字同步进 `manifest.py` 的 `LOCAL_PROXY_TOOL_NAMES` 与 `catalog.py` 的 `boss-recruiting` 工具清单。
+- durable 路径：`execute` 里 `current_local_operation()` 非空时走 `domain_flow.execute_domain`。`boss_inbound_scan` 是 `run_base` 拿到结果后过滤已处理并截取 `limit`；`boss_inbound_read` 走 `resume_result`。
+- `prepare_resume_record_from_tool_result` 只在 `boss_target` 带 `card` 且职位一致时保留身份。牛人主动是四元组，要在 `resume_flow.process_item` 里单独校验并随 `write_resume` 写入。
+- `boss_inbound_read` 的 `_tool_credit_price` 与 `boss_resume_detail` 相同，按份识别费预检；`boss_inbound_scan` 免费。
+- 能力声明检查照 `_declares_card_field` 的做法，按工具名查设备已验签的插件清单。
+
 ## Phase 3：自动应答
 
 1. 话术分类「主动应答」：`SCRIPT_CATEGORIES` 末尾追加，前端 `JOB_SCRIPT_CATEGORIES`、分类标签与文案同步；确认 `list_jobs` 的分类排序和「初次开场」取值不受影响。
@@ -75,7 +83,8 @@
 1. `subagents/recruiting-operator/SUBAGENT.md` 增加「牛人主动处理」：工具链、职位与话术一次确认、未配置话术时只筛选入库、不对未达标或已回复者发送。
 2. 提示按钮「筛选主动打招呼的牛人」：`quickPrompts.ts`、`sessionGreetings.ts`、`chat` 文案与测试。
 3. CLI 的 `AGENTS.md` 工具清单、插件版本号、打包日志登记。
-4. 兼容验证：未声明新工具的旧插件下，原有 BOSS 功能正常，新工具给出升级提示。
+4. 核对 Runtime 宿主侧工具清单：`clients/shared/local-tool-host-core/src/legacy/providers.ts` 的 `BOSS_TOOLS` 与 `tests/pluginDeclaration.test.mjs`、`clients/agent-tool-runtime/tests/providers.test.ts` 是否需要同步新工具（商店插件以自己的签名声明为准，开发时先核对再决定是否改动）。
+5. 兼容验证：未声明新工具的旧插件下，原有 BOSS 功能正常，新工具给出升级提示。
 
 ## 风险与待确认
 
