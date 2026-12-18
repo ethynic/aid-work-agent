@@ -48,6 +48,7 @@
 7. 新增 `boss_inbound_scan`、`boss_inbound_read` 两个 operation，注册到 `operations/index.ts`、`cli/index.ts`、`cli/validate.ts`、`mcp/toolDefs.ts`，并同步 manifest 工具数。
 8. 候选人引用 `boss-inbound-v1` 的签发与解析，有效期 30 分钟。
 9. 测试：按探查报告附录的页面结构搭脱敏夹具，覆盖选职位、选标签、回顶、引用定位、逐格滚动、身份不符、三种跳过、读取成功与浮层关闭。
+10. 恢复契约：两个 operation 登记 `LOCAL_RECOVERY_POLICIES`（scan 为 `page_state`，read 为 `readonly`，与 `operationClass` 一致）。Phase 1 提交时漏了这一项，Phase 2 独立测试跑恢复契约测试时发现，随 Phase 2 补齐。
 
 验收：`bash scripts/test-bounded.sh` 通过；真机只读验证扫描与读取各成功一次，读取后浮层已关闭、页面无残留改动。
 
@@ -64,10 +65,11 @@
 开发入口（2026-12-18 核对源码）：
 
 - 工具类沿 `BossReadChatTool` 的写法放在 `proxy_tool.py`，名字同步进 `manifest.py` 的 `LOCAL_PROXY_TOOL_NAMES` 与 `catalog.py` 的 `boss-recruiting` 工具清单。
-- durable 路径：`execute` 里 `current_local_operation()` 非空时走 `domain_flow.execute_domain`。`boss_inbound_scan` 是 `run_base` 拿到结果后过滤已处理并截取 `limit`；`boss_inbound_read` 走 `resume_result`。
-- `prepare_resume_record_from_tool_result` 只在 `boss_target` 带 `card` 且职位一致时保留身份。牛人主动是四元组，要在 `resume_flow.process_item` 里单独校验并随 `write_resume` 写入。
-- `boss_inbound_read` 的 `_tool_credit_price` 与 `boss_resume_detail` 相同，按份识别费预检；`boss_inbound_scan` 免费。
+- durable 路径：`execute` 里 `current_local_operation()` 非空时走 `domain_flow.execute_domain`。`boss_inbound_scan` 是 `run_base` 拿到结果后过滤已处理并截取 `limit`；`boss_inbound_read` 走 `domain_flow.inbound_read_result`（`run_base` 后调用 `process_item`，来源 `boss_inbound`）。阶段参数恰好是 CLI 参数：scan 只有 `job_name`，`limit` 与 `job_id` 不进阶段；read 是 `name`、`candidate_ref`、`job_name`，恢复时按同一推导重新导出。
+- `prepare_resume_record_from_tool_result` 只在 `boss_target` 带 `card` 且职位一致时保留身份。牛人主动是四元组，在 `resume_flow.process_item` 扣识别费之前单独校验，入库时回填。
+- `boss_inbound_read` 的 `_tool_credit_price` 与 `boss_resume_detail` 相同，按份识别费预检；`boss_inbound_scan` 免费。covered 识别费归属证明（`domain_usage.py`、`resume_model_proof.py`）把 `boss_inbound_read` 一并纳入。
 - 能力声明检查照 `_declares_card_field` 的做法，按工具名查设备已验签的插件清单。
+- 恢复契约：服务端工具的 `visual_recovery_policy` 与 CLI 的 `operationClass` 同名（scan `page_state`，read `readonly`）。`tests/integration/test_boss_recovery_producer_contract.py` 只在 CLI 已构建的工作区里运行，其中 `HOST_ONLY_DECLARED` 显式登记了既有的两个不进该契约的名字（`boss_followup_batch`、`boss_recovery_probe`）。
 
 ## Phase 3：自动应答
 
@@ -84,11 +86,16 @@
 2. 提示按钮「筛选主动打招呼的牛人」：`quickPrompts.ts`、`sessionGreetings.ts`、`chat` 文案与测试。
 3. CLI 的 `AGENTS.md` 工具清单、插件版本号、打包日志登记。
 4. 核对 Runtime 宿主侧工具清单：`clients/shared/local-tool-host-core/src/legacy/providers.ts` 的 `BOSS_TOOLS` 与 `tests/pluginDeclaration.test.mjs`、`clients/agent-tool-runtime/tests/providers.test.ts` 是否需要同步新工具（商店插件以自己的签名声明为准，开发时先核对再决定是否改动）。
-5. 兼容验证：未声明新工具的旧插件下，原有 BOSS 功能正常，新工具给出升级提示。
+5. 白名单开放后移除 `tests/unit/tools/test_local_tool_auto_assembly.py` 对 `boss_inbound_scan`、`boss_inbound_read` 的豁免，并同步 `tests/unit/test_agent_local_tool_registration.py` 的 `BOSS_TOOLS` 集合。
+6. 兼容验证：未声明新工具的旧插件下，原有 BOSS 功能正常，新工具给出升级提示。
 
 ## 风险与待确认
 
 - 列表窗口化重排与画布 1 像素裁剪差已在开发后真机复验：列表滚下后扫描会回顶，读完靠下条目后读靠上的已回复会话会回顶并跳过，读取后浮层已关闭。执行途中页面缩放被改成 90% 时输入守卫拒绝一次，重新调用成功，详见探查报告。
+- `BossInboundReadTool._execute_legacy` 与 `BossResumeDetailTool._execute_legacy` 重复了「评估 → 扣费 → 入库 → 摘要」约百行，两处都要改时容易漏改，待后续抽成公共函数。
+- `_row_to_resume` 对外不返回 `boss_followup` 里的 `inbound_at`、`inbound_invocation`（库内完整）。Phase 3 的回复判定直接读库，不受影响；后台需要展示处理记录时再放开。
+- CLI 判断「我方已回复」只认带文字的我方消息。只发过图片或卡片的会话会被当作未回复，Phase 3 的自动回复要考虑这一点。
+- durable 的 `boss_inbound_scan` 没有单独跑真实链路测试，与 `boss_inbound_read` 共用同一套阶段参数机制，过滤与截取由 legacy 集成测试覆盖。
 - 话术分类追加后，职位详情里话术的默认分类仍是「初次开场」，自动发送只取「主动应答」的第一条，界面需让用户看得懂。
 - Phase 3 的真机写动作验证依赖用户授权。未授权前该阶段只能完成单测与只读核验，进度表如实登记。
 

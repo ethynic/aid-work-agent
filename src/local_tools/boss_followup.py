@@ -33,6 +33,26 @@ def valid_target(target, *, recommendation=True):
             and all(re.fullmatch('[a-f0-9]{64}', target[k]) for k in digests))
 
 
+def filter_processed_targets(tenant, user, targets):
+    """牛人主动扫描的已处理判定（设计 §6.2）：一条 SQL 取出已有入库记录的身份四元组。
+
+    本租户本用户下 source='boss_inbound' 且 boss_target 与任一扫描条目精确相等的行，
+    即视为已处理。返回匹配的四元组列表（由调用方按条目比对），不逐条查库。
+    """
+    targets = [t for t in targets if valid_target(t, recommendation=False)]
+    if not targets:
+        return []
+    placeholders = ','.join(['%s'] * len(targets))
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT boss_target FROM bs_recruiting_operator_resumes
+                WHERE tenant_id=%s AND user_id=%s AND source='boss_inbound'
+                AND boss_target IN ({placeholders})""",
+            (tenant, user, *[Json(t) for t in targets]))
+        return [dict(row['boss_target']) for row in cursor.fetchall()]
+
+
 # Never follow a renamed/reassigned résumé using its old identity.
 _BOUND = """tenant_id=%s AND user_id=%s AND source='boss'
     AND boss_followup->>'greeted_at' IS NOT NULL

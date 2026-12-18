@@ -64,7 +64,10 @@ export function createBossInboundReadOperation(
       const sleep = opts?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
       const intent = {
         name: 'boss_inbound_read',
-        operationClass: 'page_state' as const,
+        // 读取并返回结果（boss_resume_detail 同类）：与 retainedReadCleanupFailure 产出的
+        // result_kind 'business_result' 同属 readonly 策略，服务端 visual_recovery_policy
+        // 亦为 "readonly"，恢复事实才能被两侧 admit。
+        operationClass: 'readonly' as const,
         target: name,
         goal: '打开牛人主动会话并核验后读取在线简历',
         expected: '身份四元组核验一致、牛人主动且我方未回复，拼接图已产生且简历浮层已关闭',

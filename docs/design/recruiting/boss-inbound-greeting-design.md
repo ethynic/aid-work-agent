@@ -50,7 +50,7 @@
 
 ## 5. CLI 能力
 
-三个 operation 注册方式与现有 operation 一致：`operations/index.ts`、`cli/index.ts`、`cli/validate.ts`、`mcp/toolDefs.ts`，页面操作走 `runVerifiedPageOperation`。
+三个 operation 注册方式与现有 operation 一致：`operations/index.ts`、`cli/index.ts`、`cli/validate.ts`、`mcp/toolDefs.ts`，页面操作走 `runVerifiedPageOperation`。两个只读 operation 都登记 `LOCAL_RECOVERY_POLICIES`：`boss_inbound_scan` 是 `page_state`，`boss_inbound_read` 是 `readonly`，与各自的 `operationClass` 一致；服务端工具的 `visual_recovery_policy` 取同名值。失败时由 CLI 本地恢复接管，服务端不做第二轮恢复，契约由 `test_boss_recovery_producer_contract` 校验（该测试只在 CLI 已构建的工作区里运行）。
 
 ### 5.1 boss_inbound_scan（只读，借用真实鼠标）
 

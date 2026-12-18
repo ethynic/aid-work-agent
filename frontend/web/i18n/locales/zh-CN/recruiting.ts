@@ -239,6 +239,7 @@ export default {
     },
     source: {
       boss: 'CLI 入库',
+      boss_inbound: '牛人主动',
       manual: '页面补录',
     },
     match: {

@@ -13,6 +13,8 @@ LOCAL_PROXY_TOOL_NAMES = frozenset({
     "boss_open_detail", "boss_greet_detail", "boss_close_detail",
     "boss_send_to", "boss_send_current", "boss_interview_notify",
     "boss_read_chat", "boss_open_chat",
+    # 牛人主动处理（boss_inbound_scan / boss_inbound_read，2026-12-18 Phase 2 只读两件）
+    "boss_inbound_scan", "boss_inbound_read",
     "boss_overlay_inspect", "boss_overlay_dismiss",
     WEIXIN_CHAT_LATEST,
 })

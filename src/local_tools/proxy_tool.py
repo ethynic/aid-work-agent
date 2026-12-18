@@ -1978,6 +1978,126 @@ def _declares_card_field(device, tool_name, field) -> bool:
     return False
 
 
+# ============== 牛人主动处理（boss_inbound_scan / boss_inbound_read，设计 §6） ==============
+
+# 已验签清单未声明牛人主动工具时的统一文案（能力协商，无版本号门禁）
+_INBOUND_UNSUPPORTED_MESSAGE = (
+    "当前 BOSS 插件未声明牛人主动处理能力，未执行，请升级 BOSS 插件"
+)
+
+# boss_inbound_read skipped 三种原因的模型可读说明（不读简历、不扣费、不入库）
+_INBOUND_SKIPPED_REASONS = {
+    "not_inbound": "该会话不是牛人主动发起",
+    "already_replied": "我方已回复过该会话",
+    "no_online_resume": "对方未开放在线简历",
+}
+
+
+def _declares_inbound_tool(device, tool_name) -> bool:
+    """设备已验签插件清单是否声明牛人主动工具本体（判定方式同 _declares_card_field）。
+
+    清单缺失、格式异常或验签失败由 load_device_tools 自行处理并返回空清单，此处按
+    未声明处理：旧插件（静态目录回退过闸）与无清单设备都不会派发牛人主动工具。
+    """
+    capabilities = device.get("capabilities_json") or {}
+    declared = catalog.declared_tools_for_device(capabilities) or {}
+    signed = load_device_tools(settings.agent_runner.plugin_trust_roots, capabilities,
+                               {'boss-recruiting': declared.get('boss-recruiting')})
+    return any(provider == 'boss-recruiting' and tool.get('name') == tool_name
+               for provider, tool in signed)
+
+
+def _inbound_target_of(payload):
+    """核验牛人主动 payload 的身份四元组（设计 §6.3，须在扣识别费前通过）。
+
+    CLI 核验过的 boss_target 只含摘要（name/job/account/avatar，无 card），既有
+    prepare_resume_record_from_tool_result 只保留带 card 的完整身份，四元组会在这里
+    之外被丢弃，因此单独核验后由调用方随入库显式带上。返回 (target, None) 或 (None, 中文原因)。
+    """
+    from .boss_followup import valid_target
+    target = payload.get("boss_target")
+    if not valid_target(target, recommendation=False):
+        return None, "简历结果缺少身份四元组（boss_target 需含 name/job/account/avatar 四项）"
+    if (target["name"] != str(payload.get("candidate_name") or "").strip()
+            or target["job"] != payload.get("job_name")):
+        return None, "身份四元组与候选人姓名/职位不一致（boss_target 与 payload 姓名或职位不符）"
+    return target, None
+
+
+def inbound_skipped_result(result, skipped):
+    """boss_inbound_read skipped → INBOUND_SKIPPED：未读简历、未扣费、未入库。
+
+    data 只含 skipped 原因，绝不含 boss_target 与图片（图片字节不进模型上下文）。
+    """
+    reason = _INBOUND_SKIPPED_REASONS.get(skipped) or f"原因未知（{skipped}）"
+    return {
+        "success": False,
+        "code": "INBOUND_SKIPPED",
+        "effect": result.get("effect"),
+        "data": {"skipped": skipped},
+        "message": f"已跳过，未读取简历、未扣费、未入库：{reason}",
+        "invocation_id": result.get("invocation_id"),
+    }
+
+
+async def finalize_inbound_scan(kwargs, result):
+    """boss_inbound_scan 结果处理（legacy 与 durable 两条路径共用）。
+
+    CLI 失败：code/message 原样透传，data 只保留恢复元信息（与 boss_resume_detail 一致）。
+    CLI 成功：按本租户本用户既有入库（source='boss_inbound' 且 boss_target 四元组全等，
+    一条 SQL，不逐条查库）过滤已处理，按页面原顺序截取 limit 条；返回给模型的 data 只含
+    { job_name, pending[{ name, time?, unread, candidate_ref }], total, processed }，
+    boss_target 只用于服务端判定，绝不进模型上下文。
+    """
+    from .boss_visual_recovery import public_recovery_metadata
+    recovery = public_recovery_metadata(result)
+    if not result.get("success"):
+        return {**result, "data": recovery or None}
+    data = result.get("data")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {"success": False, "code": "RESUME_PAYLOAD_INVALID",
+                "message": "CLI 扫描结果缺少 items 数组，未返回名单",
+                "effect": result.get("effect"), "data": recovery or None,
+                "invocation_id": result.get("invocation_id")}
+    selection = data.get("selection") if isinstance(data.get("selection"), dict) else {}
+    job_name = selection.get("job")
+    items = [it for it in items if isinstance(it, dict)]
+    targets = [it["boss_target"] for it in items if isinstance(it.get("boss_target"), dict)]
+    processed = set()
+    if targets:
+        from .boss_followup import filter_processed_targets
+        rows = await asyncio.to_thread(filter_processed_targets,
+            kwargs.get("_trusted_tenant_id"), kwargs.get("_trusted_user_id"), targets)
+        processed = {tuple(sorted(t.items())) for t in rows}
+    pending = []
+    for item in items:
+        target = item.get("boss_target")
+        if isinstance(target, dict) and tuple(sorted(target.items())) in processed:
+            continue
+        entry = {"name": item.get("name"), "candidate_ref": item.get("candidate_ref")}
+        if item.get("time") is not None:
+            entry["time"] = item["time"]
+        if item.get("unread") is not None:
+            entry["unread"] = item["unread"]
+        pending.append(entry)
+    total = len(items)
+    untouched = len(pending)
+    # limit 是模型入参（默认 10），不进 durable 阶段；过滤后按原顺序截取
+    pending = pending[:kwargs.get("limit") or 10]
+    prefix = f"{job_name}：" if job_name else ""
+    if untouched:
+        message = f"{prefix}待处理 {len(pending)} 人（列表共 {total} 条，已处理 {total - untouched} 条）"
+    else:
+        message = f"{prefix}当前没有待处理的牛人主动会话（列表共 {total} 条）"
+    # 基类在 effect=unknown 时已给 message 追加「实际效果未知」提示，覆写摘要时必须保留
+    if UNKNOWN_EFFECT_NOTICE in (result.get("message") or "") and UNKNOWN_EFFECT_NOTICE not in message:
+        message = f"{message}；{UNKNOWN_EFFECT_NOTICE}"
+    return {**result, "data": {"job_name": job_name, "pending": pending,
+                               "total": total, "processed": total - untouched},
+            "message": message}
+
+
 class BossCardFilterInput(BaseModel):
     activity: Optional[List[recruiting_job_service.CardActivity]] = Field(
         None, min_length=1, description="筛选时按姓名旁活跃度精确匹配任一标签，未标注跳过。职位或用户有活跃度要求时必须传，无需 VIP。")
@@ -2749,6 +2869,290 @@ class BossOpenChatTool(LocalToolProxyTool):
     InputModel = BossOpenChatInput
 
 
+class BossInboundToolBase(LocalToolProxyTool):
+    """牛人主动（boss_inbound_scan / boss_inbound_read）共用基座（设计 §6.1/§6.6）。
+
+    durable 阶段参数恰为 CLI 参数，且每次都能由模型入参确定性重新导出
+    （job_id → 本租户职位名），恢复时重新导出与保存的参数完全相等。
+    注意：工具实例是共享单例，禁止把每次调用的状态存 self；tenant/user 一律取 _trusted_*。
+    """
+
+    visual_recovery_policy = "readonly"
+
+    async def _find_ready_device(self, tenant_id, user_id):
+        device, error = await super()._find_ready_device(tenant_id, user_id)
+        if device is None and error == self.unsupported_provider_message:
+            # 声明接管调度授权的设备缺本工具时，闸门只会给出「不支持 BOSS」通用文案；
+            # 若同一设备可跑既有 BOSS 工具（provider 本身就绪），放行到 _dispatch_and_wait
+            # 的能力声明检查，统一返回牛人主动升级提示（§6.6）。
+            from src.local_tools.device_policy import device_ready_error
+            from datetime import timezone
+            devices = await asyncio.to_thread(repository.list_devices, tenant_id, user_id)
+            selected = next((d for d in devices if d.get("selected") and d.get("status") == "active"), None)
+            if selected is not None and device_ready_error(
+                    selected, "boss_read_chat", datetime.now(timezone.utc)) is None:
+                return selected, None
+        return device, error
+
+    async def derive_phase_arguments(self, kwargs):
+        """模型入参 → durable 阶段参数。返回 (phase_kwargs, None) 或 (None, 失败结果)。
+
+        job_id 每次按本租户职位库重新解析为职位名（与「我发起」链路同一约定：职位库职位名
+        = BOSS 沟通页职位名）；scan 的 limit 不进阶段，结果后处理时从模型入参取。
+        下划线开头的受信注入参数（_trusted_*/_session_id/_progress_queue 等）原样保留。
+        """
+        phase = {key: value for key, value in kwargs.items() if key.startswith("_")}
+        try:
+            _, job_name = await asyncio.to_thread(
+                recruiting_resume_service._lookup_job_id,
+                kwargs.get("_trusted_tenant_id"), kwargs.get("job_id"))
+        except ValueError as e:
+            return None, {"success": False, "code": "INVALID_ARGS", "effect": "none",
+                          "message": f"{e}；未派发"}
+        phase["job_name"] = job_name
+        if self.name == "boss_inbound_read":
+            phase["name"] = kwargs.get("name")
+            phase["candidate_ref"] = kwargs.get("candidate_ref")
+        return phase, None
+
+    def _validate_args(self, args: Dict[str, Any]) -> Optional[str]:
+        # 兼容两种参数形状：legacy/模型入参（job_id 等，job_name 缺省跳过）与
+        # durable 阶段参数（CLI 形状，job_name 必须非空）
+        if "job_name" in args and not str(args.get("job_name") or "").strip():
+            return "job_name 不能为空：请传本租户职位库中的职位名（与 BOSS 沟通页职位下拉名一致）"
+        return None
+
+    async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
+        # legacy 与 durable 两条流程都经过此处：模型入参先解析成本租户职位名转成 CLI 参数；
+        # 下发前按设备已验签插件清单核对牛人主动能力声明（判定方式同 _declares_card_field，
+        # 旧插件与无清单设备都算未声明），未声明不派发、不建 invocation。
+        if args.get("job_name") is None:
+            try:
+                _, job_name = await asyncio.to_thread(
+                    recruiting_resume_service._lookup_job_id, tenant_id, args.get("job_id"))
+            except ValueError as e:
+                return {"success": False, "code": "INVALID_ARGS", "effect": "none",
+                        "message": f"{e}；未派发"}
+            args = ({"name": args.get("name"), "candidate_ref": args.get("candidate_ref"),
+                     "job_name": job_name} if self.name == "boss_inbound_read"
+                    else {"job_name": job_name})
+        if not _declares_inbound_tool(device, self.name):
+            return {"success": False, "code": "LOCAL_DEVICE_UNSUPPORTED", "effect": "none",
+                    "message": _INBOUND_UNSUPPORTED_MESSAGE}
+        return await super()._dispatch_and_wait(tenant_id, user_id, session_id, device, args, progress_queue)
+
+
+class BossInboundScanTool(BossInboundToolBase):
+    """BOSS 牛人主动扫描：沟通页选职位 + 「牛人发起」标签，返回待处理名单（只读，设计 §5.1/§6.2）。"""
+
+    name = "boss_inbound_scan"
+    # scan 改页面选择（职位下拉/发起方标签），与 CLI 恢复事实 operationClass 'page_state' 同策略
+    visual_recovery_policy = "page_state"
+    display_name = "BOSS 牛人主动扫描"
+    description = (
+        "在用户本机 BOSS 直聘「沟通」页选定指定职位并发起方标签切到「牛人发起」，扫描当前会话列表，"
+        "返回牛人主动打招呼的待处理名单（姓名/时间/未读数/candidate_ref 引用），"
+        "本后台已处理过的牛人自动剔除不重复出现。"
+        "job_id 传职位管理里的职位 ID，职位名须与 BOSS 沟通页职位下拉名一致；"
+        "limit 为本次最多返回的待处理人数（按最近优先截取）。"
+        "返回 pending 为空时说明当前没有待处理的牛人主动会话。"
+        "拿到名单后对每人调用 boss_inbound_read 读取简历入库。"
+        "扫描过程借用真实鼠标约 10-30 秒（选职位/选标签/列表回顶），期间勿动鼠标"
+    )
+
+    class InputModel(BaseModel):
+        job_id: str = Field(
+            ..., pattern=r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+            description="职位管理里的职位 ID（UUID），必须是本租户职位",
+        )
+        limit: int = Field(
+            10, ge=1, le=50,
+            description="本次最多返回的待处理人数，1-50，省略为 10",
+        )
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        from .lifecycle import current_local_operation
+        operation = current_local_operation()
+        if operation is not None:
+            from .domain_flow import execute_domain
+            return await execute_domain(self, operation, kwargs)
+        result = await super().execute(**kwargs)
+        return await finalize_inbound_scan(kwargs, result)
+
+
+class BossInboundReadTool(BossInboundToolBase):
+    """BOSS 牛人主动读取入库：按引用打开牛人主动会话，核验身份后读在线简历，
+    云端识别、评分、入库并记录处理标记（只读，设计 §5.2/§6.3/§6.5）。
+
+    计费口径与 boss_resume_detail 相同：按份简历识别费，姓名门通过后扣；
+    skipped 三种原因不读简历、不扣费、不入库。
+    """
+
+    name = "boss_inbound_read"
+    display_name = "BOSS 牛人主动读取入库"
+    description = (
+        "在用户本机 BOSS 直聘「沟通」页按 candidate_ref 引用定位牛人主动会话（引用来自 "
+        "boss_inbound_scan 返回的名单，30 分钟内有效），核验确属牛人发起且我方未回复后，"
+        "打开「在线简历」读取（滚动截图拼接，云端识别），识别、评分并自动存入简历库"
+        "（来源记为「牛人主动」），返回紧凑摘要（不含图片与简历全文）。"
+        "name/candidate_ref 必须原样来自 boss_inbound_scan 同一条名单；job_id 为本租户职位 ID。"
+        "不是牛人主动发起（not_inbound）、我方已回复（already_replied）或对方未开放在线简历"
+        "（no_online_resume）时直接跳过，不读简历、不扣费、不入库。"
+        "每份约 1-2 分钟，借用真实鼠标（列表滚动定位/点开会话/读简历/关浮层），期间勿动鼠标；"
+        "识别按份计费"
+    )
+    timeout_seconds = 600
+
+    class InputModel(BaseModel):
+        job_id: str = Field(
+            ..., pattern=r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+            description="职位管理里的职位 ID（UUID），必须是本租户职位",
+        )
+        name: str = Field(
+            ..., min_length=1, max_length=30,
+            description="候选人姓名，原样取自 boss_inbound_scan 名单同一条目",
+        )
+        candidate_ref: str = Field(
+            ..., pattern=r'^boss-inbound-v1:\d{13}:[a-f0-9]{64}$',
+            description="boss_inbound_scan 返回的候选人引用（30 分钟内有效），在列表中唯一定位该会话",
+        )
+
+    def _tool_credit_price(self) -> float:
+        # 与 boss_resume_detail 同口径：按份识别费预检；实际扣费仍由既有识别费链路负责
+        return resume_recognition_price()
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        from .lifecycle import current_local_operation
+        operation = current_local_operation()
+        if operation is not None:
+            from .domain_flow import execute_domain
+            return await execute_domain(self, operation, kwargs)
+        return await self._execute_legacy(**kwargs)
+
+    async def _execute_legacy(self, **kwargs) -> Dict[str, Any]:
+        tenant_id = kwargs.get("_trusted_tenant_id")
+        user_id = kwargs.get("_trusted_user_id")
+        session_id = kwargs.get("_session_id")
+        result = await super().execute(**kwargs)
+        from .boss_visual_recovery import public_recovery_metadata
+        recovery = public_recovery_metadata(result)
+
+        # CLI 失败/非 success：message/code 透传（message 已带失败原因），不落库；
+        # data 一律只留恢复元信息：图片字节绝不进 LLM 上下文（覆盖所有返回路径）
+        if not result.get("success"):
+            return {**result, "data": recovery or None}
+
+        payload = result.get("data")
+        if not isinstance(payload, dict):
+            payload = {}
+        skipped = payload.get("skipped")
+        if skipped:
+            return inbound_skipped_result(result, skipped)
+        # 姓名门前置校验（同 boss_resume_detail）：无姓名不进 VL，转入库契约校验语义 fail-loud
+        if not (payload.get("candidate_name") or "").strip():
+            logger.error("后端日志：boss_inbound_read payload 缺 candidate_name，不进 VL 评估")
+            return {
+                "success": False,
+                "code": "RESUME_PAYLOAD_INVALID",
+                "message": "payload 缺 candidate_name：姓名唯一来源=非截图识别，缺省不评估不入库",
+                "effect": result.get("effect"),
+                "data": recovery or None,
+                "invocation_id": result.get("invocation_id"),
+            }
+        # 身份四元组核验（设计 §6.3）：必须在扣识别费之前，不过则不入库不扣费
+        target, target_error = _inbound_target_of(payload)
+        if target_error:
+            logger.error(f"后端日志：boss_inbound_read 身份四元组核验未通过: {target_error}")
+            return {
+                "success": False,
+                "code": "RESUME_PAYLOAD_INVALID",
+                "message": target_error,
+                "effect": result.get("effect"),
+                "data": recovery or None,
+                "invocation_id": result.get("invocation_id"),
+            }
+        error_code, error_message, evaluation = await _evaluate_resume_via_vl(
+            tenant_id, payload,
+            invocation_id=result.get("invocation_id"),
+            session_id=session_id, user_id=user_id,
+        )
+        if error_code:
+            # fail-loud：评估失败/姓名门不过不入库不扣费（识别费在姓名门通过后才扣）
+            logger.error(
+                f"后端日志：boss_inbound_read 云端评估未通过 code={error_code} "
+                f"candidate={payload.get('candidate_name')}"
+            )
+            return {
+                "success": False,
+                "code": error_code,
+                "message": error_message,
+                "effect": result.get("effect"),
+                "data": recovery or None,
+                "invocation_id": result.get("invocation_id"),
+            }
+        # 姓名门通过 → 按份扣简历识别费（评分成功=服务交付，其后入库失败不退）
+        await _bill_resume_recognition(
+            tenant_id, user_id, session_id, result.get("invocation_id")
+        )
+        try:
+            record = await asyncio.to_thread(
+                recruiting_resume_service.create_resume_record_from_tool_result,
+                tenant_id, user_id, payload, "boss_inbound",
+                boss_target=target,
+                boss_followup={"inbound_invocation": str(result.get("invocation_id"))},
+            )
+        except recruiting_resume_service.ResumePayloadError as e:
+            logger.error(f"后端日志：boss_inbound_read 结果入库失败 payload 不符契约: {e}")
+            return {
+                "success": False,
+                "code": "RESUME_PAYLOAD_INVALID",
+                "message": f"{e}",
+                "effect": result.get("effect"),
+                "data": recovery or None,
+                "invocation_id": result.get("invocation_id"),
+            }
+        except Exception as e:
+            logger.opt(exception=True).error(f"后端日志：boss_inbound_read 结果入库失败: {e}")
+            return {
+                "success": False,
+                "code": "RESUME_STORE_FAILED",
+                "message": "简历读取成功但入库失败，请稍后重试或联系管理员",
+                "effect": result.get("effect"),
+                "data": recovery or None,
+                "invocation_id": result.get("invocation_id"),
+            }
+        logger.info(
+            f"后端日志：boss_inbound_read 入库成功 resume_id={record['id']} "
+            f"candidate={record.get('candidate_name')} images={len(record.get('images') or [])} "
+            f"summary_len={len(record.get('resume_summary') or '')}"
+        )
+        # 返回给 LLM 的 data 只含紧凑摘要（与 boss_resume_detail 同款，另带来源标记；
+        # 图片字节/简历全文/boss_target 绝不进上下文，完整内容到简历库页面看）
+        summary = {
+            "resume_id": record["id"],
+            "candidate_name": record.get("candidate_name"),
+            "job_name": record.get("job_name"),
+            "job_id": record.get("job_id"),
+            "image_count": len(record.get("images") or []),
+            "summary_preview": (record.get("resume_summary") or "")[:80],
+            "source": "boss_inbound",
+        }
+        message = f"简历已存入简历库：{summary['candidate_name']}"
+        if summary["job_name"]:
+            message += f" · {summary['job_name']}"
+        message += f" · {summary['image_count']} 张截图"
+        if record.get("job_warning"):
+            summary["warning"] = record["job_warning"]
+            message += f"；{record['job_warning']}"
+        _apply_match_fields(
+            summary,
+            await _match_fields_from_evaluation(evaluation, tenant_id, record),
+        )
+        if UNKNOWN_EFFECT_NOTICE in (result.get("message") or "") and UNKNOWN_EFFECT_NOTICE not in message:
+            message = f"{message}；{UNKNOWN_EFFECT_NOTICE}"
+        return {**result, "data": {**recovery, **summary}, "message": message}
+
+
 # ============== 弹层自愈原语（2026-08-31，仅供云端自愈编排内部调用，不进 SUBAGENT 白名单） ==============
 
 
@@ -2854,6 +3258,8 @@ LOCAL_PROXY_TOOL_CLASSES = (
     BossSendCurrentTool,
     BossReadChatTool,
     BossOpenChatTool,
+    BossInboundScanTool,
+    BossInboundReadTool,
     BossOverlayInspectTool,
     BossOverlayDismissTool,
     WeixinChatLatestTool,

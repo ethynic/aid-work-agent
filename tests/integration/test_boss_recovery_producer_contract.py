@@ -27,7 +27,13 @@ PRODUCERS = [
     ('boss_resume_detail', 'BossResumeDetailTool'), ('boss_resume_batch', 'BossResumeBatchTool'),
     ('boss_resume_next', 'BossResumeNextTool'), ('boss_open_detail', 'BossOpenDetailTool'),
     ('boss_greet_detail', 'BossGreetDetailTool'), ('boss_close_detail', 'BossCloseDetailTool'),
+    # 牛人主动只读两件（2026-12，Phase 1 CLI 声明、Phase 2 服务端接入）
+    ('boss_inbound_scan', 'BossInboundScanTool'), ('boss_inbound_read', 'BossInboundReadTool'),
 ]
+# CLI 声明但不进入「domain 命令恢复生产者契约」的两个既有名字（master 亦然，
+# 无对应服务端 proxy 类）：boss_followup_batch 为定时批量核验任务，
+# boss_recovery_probe 为 Host 恢复专用只读观察。
+HOST_ONLY_DECLARED = {'boss_followup_batch', 'boss_recovery_probe'}
 NODE_PRODUCERS = r"""
 import { CodedOperationError } from './dist/src/main/operations/types.js';
 import { TOOL_DEFS } from './dist/src/mcp/toolDefs.js';
@@ -55,6 +61,8 @@ const cases = [
  ['bossOpenDetail','createBossOpenDetailOperation',{name:'合成甲'}],
  ['bossGreetDetail','createBossGreetDetailOperation',{name:'合成甲',greet_in_detail:true}],
  ['bossCloseDetail','createBossCloseDetailOperation',{}],
+ ['bossInboundScan','createBossInboundScanOperation',{job_name:'合成职位'},'index'],
+ ['bossInboundRead','createBossInboundReadOperation',{name:'合成甲',job_name:'合成职位',candidate_ref:`boss-inbound-v1:${Date.now()}:${'a'.repeat(64)}`},'index'],
 ];
 const output = {}, local = {};
 for (const [module,exported,args,page='recommend',continuation=false] of cases) {
@@ -90,7 +98,7 @@ def actual_cli_receipts():
 
 def test_every_advertised_domain_command_has_a_tested_recovery_producer(actual_cli_receipts):
     expected = {name for name, _ in PRODUCERS}
-    assert set(actual_cli_receipts['declared']) == expected
+    assert set(actual_cli_receipts['declared']) == expected | HOST_ONLY_DECLARED
     assert set(actual_cli_receipts['output']) == expected
 
 

@@ -236,6 +236,7 @@ export default {
     },
     source: {
       boss: 'CLI Import',
+      boss_inbound: 'Candidate Initiated',
       manual: 'Manual Entry',
     },
     match: {

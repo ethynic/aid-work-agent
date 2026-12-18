@@ -42,8 +42,8 @@ export interface ApiMutationResponse {
 /** 状态：new新简历/viewed已查看/shortlisted有意向/interviewed已约面/rejected不合适 */
 export type ResumeStatus = 'new' | 'viewed' | 'shortlisted' | 'interviewed' | 'rejected'
 
-/** 来源：boss=CLI 入库 / manual=页面补录 */
-export type ResumeSource = 'boss' | 'manual'
+/** 来源：boss=CLI 入库 / boss_inbound=牛人主动 CLI 入库 / manual=页面补录 */
+export type ResumeSource = 'boss' | 'boss_inbound' | 'manual'
 
 /** 匹配状态（简历-职位匹配）：matched 达标 / unmatched 接近或未关联 / rejected 不匹配 */
 export type MatchStatus = 'matched' | 'unmatched' | 'rejected'

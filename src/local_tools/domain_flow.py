@@ -9,9 +9,11 @@ from .durable_flow import LocalContinuationRequired
 
 def domain_classes():
     from .proxy_tool import (BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool,
-        BossJobsListTool, BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool)
+        BossJobsListTool, BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool,
+        BossInboundScanTool, BossInboundReadTool)
     return (BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool, BossJobsListTool,
-        BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool)
+        BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool,
+        BossInboundScanTool, BossInboundReadTool)
 
 
 def supports_owned_device_class(cls):
@@ -51,7 +53,9 @@ async def recover_owned_tool(proxy, operation, progress_queue, *, arguments):
 
 async def execute_domain(proxy, operation, kwargs):
     from .cloud_flow import read_original, send_message
-    from .proxy_tool import BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool, BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool
+    from .proxy_tool import (BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool,
+        BossSendToTool, BossSendCurrentTool, BossInterviewNotifyTool,
+        BossInboundScanTool, BossInboundReadTool)
     if type(proxy) is BossInterviewNotifyTool:
         return await notify_result(proxy,operation,kwargs)
     arguments = {key: value for key, value in kwargs.items() if not key.startswith('_')}
@@ -67,9 +71,60 @@ async def execute_domain(proxy, operation, kwargs):
             return {'success': False, 'code': 'INVALID_ARGS',
                 'message': '缺少 message（最终消息全文）；或改用 script_title 话术模式'}
         return await send_message(proxy, operation, kwargs, write_back=type(proxy) is BossSendToTool)
+    if type(proxy) in (BossInboundScanTool, BossInboundReadTool):
+        # 牛人主动：durable 阶段参数恰为 CLI 参数，且每次可由模型入参确定性重新导出
+        # （job_id → 本租户职位名；limit 不进阶段，scan 后处理时从模型入参取）
+        phase_kwargs, failure = await proxy.derive_phase_arguments(kwargs)
+        if failure:
+            return failure
+        if type(proxy) is BossInboundScanTool:
+            return await inbound_scan_result(proxy, operation, kwargs, phase_kwargs)
+        return await inbound_read_result(proxy, operation, phase_kwargs)
     if type(proxy) not in (BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool):
         raise LocalContinuationRequired('LOCAL_DOMAIN_CONTINUATION_REQUIRED')
     return await resume_result(proxy, operation, kwargs, batch=type(proxy) in (BossResumeBatchTool, BossResumeNextTool))
+
+
+async def inbound_scan_result(proxy, operation, model_kwargs, phase_kwargs):
+    """durable：run_base（阶段参数=CLI 参数）后共用 legacy 同一结果处理
+    （过滤已处理 + 按 limit 截取，boss_target 不进模型上下文）。"""
+    from .overlay_flow import run_base
+    from .proxy_tool import finalize_inbound_scan
+    original = await run_base(proxy, operation, phase_kwargs)
+    return await finalize_inbound_scan(model_kwargs, original)
+
+
+async def inbound_read_result(proxy, operation, phase_kwargs):
+    """durable：skipped → INBOUND_SKIPPED；带简历图时走 process_item（source='boss_inbound'，
+    身份四元组核验与 boss_followup 处理记录在扣费前/入库同事务内完成）。"""
+    from .overlay_flow import run_base
+    from .proxy_tool import inbound_skipped_result
+    from .resume_flow import process_item
+    from .boss_visual_recovery import public_recovery_metadata
+    from src.tools.context import current_tool_execution_context
+    original = await run_base(proxy, operation, phase_kwargs)
+    if not original.get('success'):
+        return {**original, 'data': public_recovery_metadata(original) or None}
+    payload = original.get('data')
+    if isinstance(payload, dict) and payload.get('skipped'):
+        return inbound_skipped_result(original, payload['skipped'])
+    context = current_tool_execution_context()
+    ref = await operation.owner.saved_phase(branch=operation.branch, ordinal=operation.ordinal)
+    metadata = public_recovery_metadata(original)
+    outcome = await process_item(operation.owner, tenant_id=context.tenant_id,
+        execution_id=context.agent_execution_id, tool_call_id=context.tool_call_id,
+        invocation_id=original['invocation_id'], device_id=ref['request']['device_id'],
+        item_ordinal=0, payload=payload if isinstance(payload, dict) else {}, source='boss_inbound')
+    if not outcome['success']:
+        return {**original, **outcome, 'data': metadata or None}
+    summary = outcome['data']
+    message = f"简历已存入简历库：{summary['candidate_name']}"
+    if summary.get('job_name'):
+        message += f" · {summary['job_name']}"
+    message += f" · {summary['image_count']} 张截图"
+    if summary.get('warning'):
+        message += '；' + summary['warning']
+    return {**original, 'data': {**metadata, **summary}, 'message': message}
 
 
 async def resume_result(proxy, operation, kwargs, *, batch):
