@@ -111,9 +111,8 @@
 - `_row_to_resume` 对外不返回 `boss_followup` 里的 `inbound_at`、`inbound_invocation`（库内完整）。Phase 3 的回复判定直接读库，不受影响；后台需要展示处理记录时再放开。
 - CLI 判断「我方已回复」只认带文字的我方消息。只发过图片或卡片的会话会被当作未回复；Phase 3 的自动回复在发送前会再核验一次，核验不过不发送、不扣费。
 - 失败结果不计费是既有口径，牛人主动回复沿用：消息已发出但后续步骤失败的那一次不收费。
-- 职位详情里还没有说明「主动应答」只有排序第一条会被自动发送，已列入 Phase 4 任务 7。
-- durable 的 `boss_inbound_scan` 没有单独跑真实链路测试，与 `boss_inbound_read` 共用同一套阶段参数机制，过滤与截取由 legacy 集成测试覆盖。
-- 话术分类追加后，职位详情里话术的默认分类仍是「初次开场」，自动发送只取「主动应答」的第一条，界面需让用户看得懂。
+- durable 路径的扫描、读取、回复各有真实链路测试（`tests/integration/agent_runner_service/test_local_inbound_flow.py`）；已处理过滤与截取的分支由 legacy 集成测试覆盖。
+- 职位详情里话术的默认分类仍是「初次开场」，自动发送只取「主动应答」排序第一条，分组标题下已有一行说明。
 - Phase 3 的真机写动作验证依赖用户授权。未授权前该阶段只能完成单测与只读核验，进度表如实登记。
 - `tests/integration/agent_runner_service` 全目录在本机有 46 个失败和 6 个错误，分布在 23 个文件。已在 `origin/master`（`ab755e2e9`）的独立工作区跑同样这 23 个文件核对：失败数与逐文件分布完全一致，属既有问题（runner 表迁移一致性、微信注册夹具、心跳类用例等），与本分支无关。这些文件不计入本任务的通过范围。
 - `tests/unit/services/agent_runner` 全目录在本机 pytest 全部通过，但进程退出码是 87：`usage_context.py` 的既有退出守卫在解释器退出时调用 `os._exit(87)`，`origin/master` 上同样如此。判断结果看 pytest 汇总行，不要把这个退出码当成失败去追。
