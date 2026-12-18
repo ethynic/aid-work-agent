@@ -195,6 +195,41 @@ def test_actual_inbound_read_skipped_stays_unstored_and_unbilled(
 REPLY_SCRIPT = '您好，看了您的经历很匹配，方便交换联系方式聊聊吗'
 
 
+def test_actual_inbound_scan_returns_reply_script(workers, recruiting_domain, service_database):
+    """durable scan：回给模型的结果带 reply_script（该职位「主动应答」排序第一条原文），
+    智能体据此把话术原文展示给用户并取得明确同意。"""
+    actor, _profile = recruiting_domain
+    job_name = '虚构主动职位-' + uuid.uuid4().hex[:8]
+    job = recruiting_job_service.create_job(actor.tenant_id, job_name=job_name)
+    created = recruiting_job_service.create_script(actor.tenant_id, job['id'], category='主动应答',
+                                                   title='主动开场', content=REPLY_SCRIPT)
+    assert created is not None
+    arguments = {'job_id': job['id'], 'limit': 5}
+    marker = workers.provider.register(
+        tool_reply('boss_inbound_scan', arguments, call_id='scan-call'),
+        Reply(content='fictional-scan-final-output'))
+    steps = [{'tool_name': 'boss_inbound_scan', 'result': {
+        'success': True, 'effect': 'none',
+        'data': {'selection': {'job': job_name, 'label': '牛人发起'}, 'items': []}}}]
+    capabilities = declared_inbound_device(workers, 'boss_inbound_scan')
+    with ScriptedDesktop(workers, actor, steps, capabilities=capabilities) as desktop:
+        desktop.allow_claim(0)
+        accepted = accept(workers.api, actor, marker)
+        process, _ = workers.start()
+        desktop.claimed(0)
+        desktop.allow_result(0)
+        desktop.completed(0)
+        workers.assert_clean_exit(process)
+    finished = terminal(service_database, accepted['runner_id'])
+    assert finished['status'] == 'completed' and finished['settlement_status'] == 'settled'
+    result = decoded(finished['checkpoint'])['execution']['tools']['scan-call']['result']
+    assert result['success'] is True
+    assert result['data']['pending'] == []
+    assert result['data']['reply_script'] == {'title': '主动开场', 'content': REPLY_SCRIPT}
+    assert 'boss_target' not in json.dumps(result, ensure_ascii=False)
+    assert not workers.provider.errors
+
+
 def test_actual_inbound_reply_binds_cli_args_records_receipt_and_blocks_second(
         workers, recruiting_domain, service_database):
     """真实 boss_inbound_reply 端到端（写动作）：阶段参数恰为 CLI 入参（话术正文=该职位

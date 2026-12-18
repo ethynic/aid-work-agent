@@ -275,6 +275,7 @@ export default {
     recruiting: {
       summary: '在您本机已登录的 BOSS 直聘上执行招聘操作，支持筛选简历、打招呼、接收简历、标记不合适等。',
       filterResume: '帮我筛选简历',
+      filterInbound: '筛选主动打招呼的牛人',
       organizeTasks: '帮我整理招聘任务',
     },
     video: {

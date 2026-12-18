@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.local_tools.proxy_tool import BossInboundReadTool, BossInboundScanTool, LocalToolProxyTool
-from src.services import recruiting_resume_service as resume_service
+from src.services import recruiting_job_service, recruiting_resume_service as resume_service
 
 pytestmark = pytest.mark.integration
 
@@ -376,6 +376,82 @@ class TestInboundScanFilter:
             ))
         assert result["data"]["processed"] == 0
         assert [p["name"] for p in result["data"]["pending"]] == ["刘草威"]
+
+    def test_reply_script_first_by_sort_order(self, temp_tenant_with_user, temp_storage_dir):
+        """「主动应答」分类下按既有加载顺序（sort_order, created_at）取第一条话术原文随扫描返回"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构主动职位")
+        recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                             title="第二条", content="第二条内容", sort_order=1)
+        recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                             title="第一条", content="第一条内容", sort_order=0)
+        fake = _cli_success(_scan_result(["刘草威"]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+            result = _call(BossInboundScanTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                job_id=job["id"], limit=5,
+            ))
+        assert result["success"] is True
+        assert result["data"]["reply_script"] == {"title": "第一条", "content": "第一条内容"}
+        assert "boss_target" not in json.dumps(result, ensure_ascii=False)
+
+    def test_reply_script_null_without_script(self, temp_tenant_with_user, temp_storage_dir):
+        """职位没有配置「主动应答」话术 → reply_script 为 null"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构无话术职位")
+        fake = _cli_success(_scan_result(["刘草威"]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+            result = _call(BossInboundScanTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                job_id=job["id"],
+            ))
+        assert result["success"] is True
+        assert result["data"]["reply_script"] is None
+
+    def test_reply_script_tenant_isolated(self, temp_tenant_with_user, temp_storage_dir):
+        """另一个租户用同一 job_id 查不到话术 → reply_script 为 null（租户隔离）"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构主动职位")
+        recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                             title="第一条", content="第一条内容", sort_order=0)
+        from src.db.database import get_db_connection
+        from src.saas.db.tenant_db import TenantDB
+        other_code = f"T{uuid.uuid4().hex[:6].upper()}"
+        other = TenantDB.create(company_name=f"扫描话术隔离-{other_code}", tenant_code=other_code,
+                                contact_name="测试", contact_phone="13800000000")
+        assert other, "无法创建第二测试租户"
+        other_tenant = other["tenant_id"]
+        try:
+            fake = _cli_success(_scan_result(["刘草威"]))
+
+            async def fake_execute(self, **kwargs):
+                return fake
+
+            with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+                result = _call(BossInboundScanTool().execute(
+                    _trusted_tenant_id=other_tenant, _trusted_user_id=ctx["user_id"],
+                    job_id=job["id"],
+                ))
+            assert result["success"] is True
+            assert result["data"]["reply_script"] is None
+        finally:
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM bs_recruiting_operator_resumes WHERE tenant_id = %s", (other_tenant,))
+                conn.commit()
+            TenantDB.delete(other_tenant)
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM tenants WHERE tenant_id = %s", (other_tenant,))
+                conn.commit()
 
     def test_cli_failure_passthrough(self, temp_tenant_with_user):
         """CLI 失败：code/message 透传，data 不含 items 原文"""

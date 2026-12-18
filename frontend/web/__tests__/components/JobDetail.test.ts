@@ -139,6 +139,14 @@ describe('JobDetail 挂载冒烟', () => {
     await auto.findAll('button').filter(b => b.text() === '沟通话术(2)')[0].trigger('click')
     expect(auto.text()).toContain('主动应答')
     expect(auto.text()).toContain('看了您的经历很匹配')
+    // 「主动应答」分组标题下有行为说明（自动发送本分类排序第一条；不支持 {{ }} 占位符），
+    // 说明只在「主动应答」分组渲染（结构化定位，不随其他分组出现）
+    const hints = auto.findAll('[data-test="auto-reply-hint"]')
+    expect(hints.length).toBe(1)
+    expect(hints[0]!.text()).toContain('牛人主动打招呼且评分达标时')
+    expect(hints[0]!.text()).toContain('自动原样发送本分类排序第一条')
+    expect(hints[0]!.text()).toContain('{{ }}')
+    expect(hints[0]!.text()).toContain('不支持')
     auto.unmount()
   })
 

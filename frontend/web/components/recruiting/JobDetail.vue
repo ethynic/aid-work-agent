@@ -97,6 +97,11 @@
               <BaseBadge :intent="categoryIntent(group.category)">{{ scriptCategoryLabel(group.category) }}</BaseBadge>
               <span class="text-xs text-muted">{{ $t('recruiting.common.countItems', { count: group.scripts.length }) }}</span>
             </div>
+            <p
+              v-if="group.category === '主动应答'"
+              data-test="auto-reply-hint"
+              class="text-xs text-muted mb-3"
+            >{{ $t('recruiting.job.script.autoReplyHint') }}</p>
             <div class="space-y-3">
               <div
                 v-for="script in group.scripts"

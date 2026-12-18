@@ -123,8 +123,9 @@ class TestRegistrationAndInputs:
         for cls in (BossInboundScanTool, BossInboundReadTool):
             assert cls.display_name and cls.description
         assert "真实鼠标" in BossInboundScanTool.description or "真实鼠标" in BossInboundReadTool.description
-        # Phase 3 才有的回复能力不得出现在描述里
-        assert "boss_inbound_reply" not in BossInboundScanTool.description
+        # Phase 4：scan 描述必须说明 reply_script 语义（含 null=未配置，只筛选入库）
+        assert "reply_script" in BossInboundScanTool.description
+        assert "只筛选入库" in BossInboundScanTool.description
         assert "boss_inbound_reply" not in BossInboundReadTool.description
 
 
@@ -241,12 +242,14 @@ class TestCapabilityGate:
                    return_value=[("boss-recruiting", {"name": "boss_inbound_scan", "inputSchema": {}})]), \
              patch("src.services.recruiting_resume_service._lookup_job_id",
                    return_value=("uuid", "虚构职位")), \
-             patch("src.local_tools.service.LocalInvocationService.enqueue",
+             patch("src.services.recruiting_job_service.first_inbound_reply_script",
+                   MagicMock(return_value=None)),              patch("src.local_tools.service.LocalInvocationService.enqueue",
                    side_effect=fake_enqueue):
             result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID))
         assert result["success"] is True, result
         assert captured["tool_name"] == "boss_inbound_scan"
         assert captured["arguments"] == {"job_name": "虚构职位"}
+        assert result["data"]["reply_script"] is None
 
 
 # ============== boss_inbound_scan 结果后处理 ==============
@@ -259,13 +262,15 @@ class TestScanPostprocessing:
         items = [_item("刘草威"), _item("张三丰"), _item("王五")]
         fake = _cli_success(_scan_payload(items))
         processed = [_target("张三丰")]
+        script = {"title": "主动开场", "content": "您好，方便聊聊吗"}
+        lookup = MagicMock(return_value=script)
 
         async def fake_execute(self, **kwargs):
             return fake
 
         with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)), \
              patch("src.local_tools.boss_followup.filter_processed_targets",
-                   return_value=processed):
+                   return_value=processed),              patch("src.services.recruiting_job_service.first_inbound_reply_script", lookup):
             result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID, limit=2))
         assert result["success"] is True
         assert result["data"] == {
@@ -276,7 +281,9 @@ class TestScanPostprocessing:
                          "candidate_ref": "boss-inbound-v1:1730000000000:王五"}],
             "total": 3,
             "processed": 1,
+            "reply_script": script,
         }
+        lookup.assert_called_once_with("tenant_inbound", JOB_ID)
         serialized = json.dumps(result, ensure_ascii=False)
         assert "boss_target" not in serialized
         assert ACCOUNT_A not in serialized and AVATAR_A not in serialized
@@ -291,11 +298,13 @@ class TestScanPostprocessing:
 
         with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)), \
              patch("src.local_tools.boss_followup.filter_processed_targets",
-                   return_value=[_target("刘草威")]):
+                   return_value=[_target("刘草威")]),              patch("src.services.recruiting_job_service.first_inbound_reply_script",
+                   MagicMock(return_value=None)):
             result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID))
         assert result["success"] is True
         assert result["data"]["pending"] == []
         assert result["data"]["processed"] == 1
+        assert result["data"]["reply_script"] is None
         assert "没有待处理" in result["message"]
 
     async def test_cli_failure_passthrough_without_items(self):
@@ -306,13 +315,31 @@ class TestScanPostprocessing:
                          "images": [{"base64": "x"}]},
                 "invocation_id": "inv-f"}
 
+        lookup = MagicMock()
+
         async def fake_execute(self, **kwargs):
             return fake
 
-        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)),              patch("src.services.recruiting_job_service.first_inbound_reply_script", lookup):
             result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID))
         assert result["success"] is False and result["code"] == "UI_CHANGED"
         assert result["data"] == {"visual_recovery": {"schema_version": 1, "owner": "cli"}}
+        assert "reply_script" not in (result.get("data") or {})
+        lookup.assert_not_called()
+
+    async def test_items_missing_payload_has_no_reply_script(self):
+        """CLI 成功但缺少 items 数组 → RESUME_PAYLOAD_INVALID，不附带 reply_script"""
+        fake = _cli_success({"selection": {"job": "虚构职位", "label": "牛人发起"}})
+        lookup = MagicMock()
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)),              patch("src.services.recruiting_job_service.first_inbound_reply_script", lookup):
+            result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID))
+        assert result["success"] is False and result["code"] == "RESUME_PAYLOAD_INVALID"
+        assert "reply_script" not in (result.get("data") or {})
+        lookup.assert_not_called()
 
 
 # ============== boss_inbound_read skipped 处理 ==============

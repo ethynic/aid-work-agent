@@ -2046,7 +2046,8 @@ async def finalize_inbound_scan(kwargs, result):
     CLI 失败：code/message 原样透传，data 只保留恢复元信息（与 boss_resume_detail 一致）。
     CLI 成功：按本租户本用户既有入库（source='boss_inbound' 且 boss_target 四元组全等，
     一条 SQL，不逐条查库）过滤已处理，按页面原顺序截取 limit 条；返回给模型的 data 只含
-    { job_name, pending[{ name, time?, unread, candidate_ref }], total, processed }，
+    { job_name, pending[{ name, time?, unread, candidate_ref }], total, processed, reply_script }，
+    reply_script 是该职位「主动应答」分类排序第一条话术原文（title/content），null=未配置；
     boss_target 只用于服务端判定，绝不进模型上下文。
     """
     from .boss_visual_recovery import public_recovery_metadata
@@ -2085,6 +2086,13 @@ async def finalize_inbound_scan(kwargs, result):
     untouched = len(pending)
     # limit 是模型入参（默认 10），不进 durable 阶段；过滤后按原顺序截取
     pending = pending[:kwargs.get("limit") or 10]
+    # 该职位「主动应答」分类排序第一条话术原文随名单返回（只读）：
+    # 智能体据此把话术原文展示给用户并取得明确同意；null = 未配置，本次只筛选入库。
+    reply_script = None
+    script = await asyncio.to_thread(recruiting_job_service.first_inbound_reply_script,
+        kwargs.get("_trusted_tenant_id"), kwargs.get("job_id"))
+    if script:
+        reply_script = {"title": script.get("title"), "content": script.get("content")}
     prefix = f"{job_name}：" if job_name else ""
     if untouched:
         message = f"{prefix}待处理 {len(pending)} 人（列表共 {total} 条，已处理 {total - untouched} 条）"
@@ -2094,7 +2102,8 @@ async def finalize_inbound_scan(kwargs, result):
     if UNKNOWN_EFFECT_NOTICE in (result.get("message") or "") and UNKNOWN_EFFECT_NOTICE not in message:
         message = f"{message}；{UNKNOWN_EFFECT_NOTICE}"
     return {**result, "data": {"job_name": job_name, "pending": pending,
-                               "total": total, "processed": total - untouched},
+                               "total": total, "processed": total - untouched,
+                               "reply_script": reply_script},
             "message": message}
 
 
@@ -2956,6 +2965,9 @@ class BossInboundScanTool(BossInboundToolBase):
         "job_id 传职位管理里的职位 ID，职位名须与 BOSS 沟通页职位下拉名一致；"
         "limit 为本次最多返回的待处理人数（按最近优先截取）。"
         "返回 pending 为空时说明当前没有待处理的牛人主动会话。"
+        "返回里的 reply_script 是该职位「主动应答」分类排序第一条话术原文（title/content），"
+        "为 null 表示该职位没有配置「主动应答」话术，本次只筛选入库、不回复；"
+        "把 reply_script 原文展示给用户并取得明确同意后，才对评分达标者调用 boss_inbound_reply。"
         "拿到名单后对每人调用 boss_inbound_read 读取简历入库。"
         "扫描过程借用真实鼠标约 10-30 秒（选职位/选标签/列表回顶），期间勿动鼠标"
     )
