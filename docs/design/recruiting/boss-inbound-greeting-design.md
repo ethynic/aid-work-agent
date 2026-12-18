@@ -54,7 +54,7 @@
 
 ### 5.1 boss_inbound_scan（只读，借用真实鼠标）
 
-入参：`job_name`（职位名）、`limit`（返回上限，默认 10）。
+入参：`job_name`（职位名）。`limit` 是服务端工具的入参，CLI 不截断。
 
 步骤：
 
