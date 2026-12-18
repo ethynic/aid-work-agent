@@ -456,6 +456,36 @@ class TestNotifyResumeLink:
         assert result["success"] is True
         assert push.await_args.kwargs["resume_id"] is None
 
+    async def test_tool_regular_user_resolves_only_own_resume(self, temp_tenant, monkeypatch):
+        """按账号可见：单候选人命中他账号简历 → 普通账号解析 None；管理员仍解析到"""
+        from src.local_tools import proxy_tool
+        from src.services import recruiting_resume_service
+
+        record = recruiting_resume_service.create_resume_record(
+            temp_tenant, "u_owner_b", candidate_name="常晓飞",
+        )
+        push = AsyncMock(return_value={"pushed": True, "log_id": 13})
+        monkeypatch.setattr(proxy_tool.recruiting_notify_service, "push_interview_notify", push)
+
+        # 普通账号 u_a（库中无此用户 → 非管理员）：可见范围内无该姓名 → resume_id=None
+        result = await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_regular_a",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "常晓飞"}],
+        )
+        assert result["success"] is True
+        assert push.await_args.kwargs["resume_id"] is None
+
+        # 管理员（role=tenant_admin）：全租户可见 → 解析到他人简历
+        monkeypatch.setattr(
+            "src.db.models.UserDB.get_by_id",
+            lambda user_id: {"user_id": user_id, "role": "tenant_admin"},
+        )
+        await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_admin",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "常晓飞"}],
+        )
+        assert push.await_args.kwargs["resume_id"] == record["id"]
+
 
 class TestNotifyToolExecute:
     async def test_no_identity(self):
