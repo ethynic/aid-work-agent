@@ -88,17 +88,19 @@
 
 ### 5.3 boss_inbound_reply（写，external_effect）
 
-入参由服务端组装，模型不直接提供正文：`followup: { name, job, account, avatar }`、`message`（话术原文）、`exchange`（`both`、`wechat`、`phone`，默认 `both`）。
+入参由服务端组装，模型不直接提供正文：`followup: { resume_id, name, job, account, avatar }`、`message`（话术原文）、`exchange`（`both`、`wechat`、`phone`，默认 `both`）。另有 `dry_run`（默认 `false`，服务端不下发，只在 CLI 联调时使用）。
+
+定位靠身份四元组，不用 `candidate_ref`：引用 30 分钟就过期，回复可能发生在读取之后很久。
 
 步骤：
 
-1. `ensureChatPage`，`ChatOpenExecutor.open({ contact: name })` 打开会话。
-2. 用 5.2 第 4、5 步的同一核验确认身份、牛人主动、我方未回复。不通过返回 `replied: false` 与原因，`effect` 为 `none`，不发送。
-3. `ChatSendExecutor.sendMessage` 发送 `message`，按既有口径核实（编辑区清空且新增同文出站消息）。
-4. 消息确认发出后，按微信、电话顺序逐个调用 `checkFollowup(…, channel, { replied: true, … })`：会话已打开所以零点击，身份再核验一次，点击「换微信」「换电话」，处理确认弹层，核实新增系统回执。
-5. 任一步结果未知即停止后续步骤，不重复输入。
+1. `ensureChatPage`，用 5.1 的同款选择器核对并恢复职位与「牛人发起」标签。按四元组在列表里唯一定位（找不到先回顶），滚入可视区后真实鼠标点开，轮询核验。
+2. 用 5.2 第 4、5 步的同一核验确认身份、牛人主动、我方未回复。不通过返回 `replied: false` 与原因（`not_inbound` 或 `already_replied`），`message` 为 `not_sent`，渠道为 `skipped`，`effect` 为 `none`，不输入、不发送。
+3. `ChatSendExecutor.sendMessage` 发送 `message`，按既有口径核实（编辑区清空且新增同文出站消息）。`dry_run` 时只输入：核实编辑区内容等于话术后清空并核实已清空，不点发送，`message` 记 `dry_run`。
+4. 消息确认发出后，按微信、电话顺序逐个调用 `checkFollowup(…, channel, { replied: true, expires_at: Infinity, sent: [] })`：会话已打开所以零点击，身份再核验一次，点击「换微信」「换电话」，处理确认弹层，核实新增系统回执。
+5. 任一步结果未知即停止后续步骤，不重复输入。没轮到的渠道报 `skipped`。
 
-输出 `data`：`{ replied: true, message: 'sent' | 'not_sent' | 'unknown', wechat: 状态, phone: 状态, issue? }`，渠道状态取 `requested`、`disabled`、`not_sent`、`unknown`、`skipped`。消息未发出时渠道为 `skipped`。`effect`：消息已发出为 `applied`，未发出为 `none`，消息结果未知为 `unknown`。
+输出 `data`：`{ replied, message: 'sent' | 'not_sent' | 'unknown' | 'dry_run', wechat: 状态, phone: 状态, issue? }`，渠道状态取 `requested`、`disabled`、`not_sent`、`unknown`、`skipped`。消息未发出时渠道为 `skipped`。`effect`：消息已发出或任一渠道已申请为 `applied`；都没发生为 `none`；消息或某个已点击的渠道结果未知为 `unknown`。
 
 ### 5.4 候选人引用 candidate_ref
 
@@ -135,21 +137,23 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 
 1. 取简历行，要求 `source = 'boss_inbound'`、`boss_followup` 含 `inbound_at`、`boss_target` 四元组完整。否则拒绝。
 2. 要求评分状态为达标。否则拒绝，提示未达标不回复。
-3. 要求该职位话术库「主动应答」分类下按 `sort_order, id` 排序的第一条存在。没有则拒绝，提示先去职位管理配置。正文含 `{{` 也拒绝，主动应答不支持占位符。
-4. 回复状态检查见下。通过后组装 CLI 入参，清单未声明 `boss_inbound_reply` 的设备不派发，提示升级 BOSS 插件。
+3. 要求简历已关联职位，且该职位话术库「主动应答」分类下按既有加载顺序（`sort_order`、`created_at`）的第一条存在。没有则拒绝，提示先去职位管理配置。正文为空或含 `{{` 也拒绝，主动应答不支持占位符。
+4. 回复状态检查见下。通过后组装 CLI 入参，清单未声明 `boss_inbound_reply` 的设备不派发，提示升级 BOSS 插件。调用绑定设备已验签插件的清单摘要，做法与招呼跟进的交换申请相同。
 
 预留与回执写在 `boss_followup.py`，与 `_BOUND` 并列一个 `_INBOUND` 条件（`source = 'boss_inbound'` 且含 `inbound_at`）：
 
-- 预留（入队事务内）：`reply_status` 为 `sent` 时拒绝。为 `unknown` 时，仅当原调用从未到达设备（已取消、失败或过期且 `effect = none`）才允许，否则拒绝。放行后写入 `reply_status = 'unknown'`、`reply_invocation`。
+- 预留（入队事务内）：`reply_status` 为 `sent` 时拒绝。为 `unknown` 时，仅当原调用从未到达设备（已取消、失败或过期且 `effect = none`）才允许，否则拒绝。放行后写入 `reply_status = 'unknown'`、`reply_invocation`，并把本次要申请的渠道写成 `unknown` 与对应的 `*_invocation`。
 - 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。消息 `not_sent` 且 `effect = none` 时写 `not_sent`，允许之后重试。其余保持 `unknown`。
-- 渠道：`requested` 写 `requested`；`effect = none` 时按 `disabled` 或 `not_sent` 写；其余保持预留时的 `unknown`。
+- 渠道：`requested` 写 `requested`；`effect = none` 时按 `disabled` 或 `not_sent` 写；回执明确给出 `skipped`（本次没轮到）时写 `not_sent`；其余保持预留时的 `unknown`。
+
+`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时按同一解析重新导出并比对；话术在两次之间被改过会判定意图变化而不发送。
 
 `boss_inbound` 的简历不进入招呼跟进与轮询：`_BOUND`、`boss_poll` 都限定 `source = 'boss'` 且有已确认的招呼记录。
 
 ### 6.5 计费
 
 - 读简历按份收简历识别费，口径与 `boss_resume_detail` 相同：姓名门通过后扣，未读到简历或未通过不扣。
-- 回复与交换沿用 `boss_send_to` 的现有计费口径，不新增价目。开发时核对 `pricing.py`。
+- 回复按 `boss_send_to` 同价：价目表增加 `boss_inbound_reply`，取值与 `boss_send_to` 相同，一条消息加两个交换申请算一次调用。`pricing.py` 是唯一取价口，不需要改；`settings.py` 与 `configs/config.yaml` 同步。
 
 ### 6.6 能力协商与兼容
 
@@ -168,6 +172,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 简历读取失败或姓名门不过：不入库、不扣费。因为没有产生记录，下次扫描仍在名单内。
 - 牛人未开放在线简历：返回 `no_online_resume`，不入库。
 - 模型不能改写话术，也不能向未达标的简历发送。
+- 「我方已回复」只认带文字的我方消息。只发过图片或卡片的会话会被当作未回复，回复前会再核验一次，核验不过不发送。
 - 所有点击都是真实鼠标，执行期间用户不能动鼠标，沿用既有规则。用户也不能按住 Ctrl：真实滚轮遇到 Ctrl 会改变页面缩放，输入守卫随即拒绝后续输入并报 `UI_CHANGED`（无副作用，浮层照常关闭），重新调用即可。缩放变化后拼接图宽度跟着变（100% 时 1460，90% 时 1314），不需要特殊处理。
 - 不点击右上角账号区，定位时按类名排除 `top-profile-logout`。
 - 真机上的发送、换电话、换微信属于真实写动作，验证前必须取得用户对具体牛人的明确授权。
