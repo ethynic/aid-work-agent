@@ -30,6 +30,8 @@ const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'send-to': ['message', 'dry-run'],
   'send-current': ['message', 'dry-run'],
   'followup-batch': ['file','exchange'],
+  'inbound-scan': ['job'],
+  'inbound-read': ['name', 'ref', 'job'],
   'read-chat': [], // 无专属 flag（只带 0-1 个可选姓名位置参数）
   'open-chat': [], // 无专属 flag（必带 1 个姓名位置参数；缺失/空白在 command 层 fail-loud）
   'list-jobs': [],
@@ -175,6 +177,27 @@ export function validateCommandArgs(command: string | undefined, args: ParsedArg
     const file = args.flags.get('file')
     if (typeof file !== 'string' || !file.trim() || !['phone','wechat','both'].includes(String(args.flags.get('exchange')))) {
       return { ok:false, message:'followup-batch 须提供 --file 和明确授权的 --exchange wechat|phone|both' }
+    }
+  }
+  // 牛人主动（Phase 1）：职位 ≤100 字；姓名 ≤30 字；引用必须是扫描返回的 boss-inbound-v1 全格式
+  if (command === 'inbound-scan') {
+    const job = args.flags.get('job')
+    if (typeof job !== 'string' || !job.trim() || job.length > 100) {
+      return { ok: false, message: 'inbound-scan 需要 --job <职位名>（非空，最多 100 字，与沟通页职位下拉「 _ 」前文本一致）' }
+    }
+  }
+  if (command === 'inbound-read') {
+    const name = args.flags.get('name')
+    if (typeof name !== 'string' || !name.trim() || name.length > 30) {
+      return { ok: false, message: 'inbound-read 需要 --name <姓名>（非空，最多 30 字，与扫描名单一致）' }
+    }
+    const ref = args.flags.get('ref')
+    if (typeof ref !== 'string' || !/^boss-inbound-v1:\d{13}:[a-f0-9]{64}$/.test(ref)) {
+      return { ok: false, message: 'inbound-read 需要 --ref <candidate_ref>（boss_inbound_scan 返回的引用，不可手写或按姓名猜选）' }
+    }
+    const job = args.flags.get('job')
+    if (typeof job !== 'string' || !job.trim() || job.length > 100) {
+      return { ok: false, message: 'inbound-read 需要 --job <职位名>（非空，最多 100 字，与扫描时的职位一致）' }
     }
   }
   if (command === 'greet-selected') {

@@ -58,6 +58,8 @@ const USAGE = `BOSS 招聘操作 CLI
   send-to <姓名> --message <消息> [--dry-run]   打开「姓名」会话（统一切换：already/搜索/列表兜底+身份校验）→ 输入并发送（默认真发送；--dry-run 只输入不发送；期间勿动鼠标）
   send-current --message <消息> [--dry-run]     向当前已选会话输入并发送消息（前提已选会话；默认真发送；--dry-run 只输入不发送；期间勿动鼠标）
   followup-batch --file <JSON> --exchange wechat|phone|both  执行一次后台授权的主动招呼跟进（真实申请）
+  inbound-scan --job <职位名>   扫描沟通页「牛人发起」主动打招呼名单（只读；选职位与标签借用真实鼠标，期间勿动鼠标）
+  inbound-read --name <姓名> --ref <candidate_ref> --job <职位名>   打开一个牛人主动会话，核验后读取在线简历（只读；点击/滚动借用真实鼠标约 30 秒，期间勿动鼠标）
   read-chat [姓名]   读取当前会话消息（谁发了什么+时间+已读）与全部未读会话清单（只读）
   open-chat <姓名>   切换到指定联系人的会话（已在目标会话零点击；优先搜索找人，失败回退点击会话列表，视口外自动滚动；无外部写副作用，但搜索/列表点击与输入借用真实鼠标，期间勿动鼠标；打开后可 read-chat）
   list-jobs                    列出当前招聘者的所有职位（打开职位下拉解析；只读，但借用真实鼠标点开下拉，期间勿动鼠标）
@@ -292,6 +294,18 @@ async function main(): Promise<number> {
       if (cdpPort === 'invalid') return 2
       const { followupBatchCommand } = await import('./commands/followupBatch.js')
       return followupBatchCommand(flagString(args,'file')!,flagString(args,'exchange')!,cdpPort)
+    }
+    case 'inbound-scan': {
+      const cdpPort = parseCdpPort(args)
+      if (cdpPort === 'invalid') return 2
+      const { inboundScanCommand } = await import('./commands/inboundScan.js')
+      return inboundScanCommand({ job: flagString(args, 'job'), cdpPort })
+    }
+    case 'inbound-read': {
+      const cdpPort = parseCdpPort(args)
+      if (cdpPort === 'invalid') return 2
+      const { inboundReadCommand } = await import('./commands/inboundRead.js')
+      return inboundReadCommand({ name: flagString(args, 'name'), ref: flagString(args, 'ref'), job: flagString(args, 'job'), cdpPort })
     }
     case 'read-chat': {
       const cdpPort = parseCdpPort(args)

@@ -253,6 +253,39 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     annotations: { title: '读取会话消息与未读清单', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'boss_inbound_scan',
+    title: '扫描牛人主动打招呼名单',
+    description:
+      '在 BOSS 直聘「沟通」页选定职位并切到「牛人发起」标签，返回主动向我方打招呼的候选人名单' +
+      '（姓名/职位/时间/未读数/candidate_ref 与服务端入库用身份摘要）。' +
+      'job_name 必须与沟通页职位下拉的职位名一致（「 _ 」前文本精确匹配）；匹配 0 或多个会报错并列出可选项。' +
+      '只读：不打开会话、不读简历；选职位与标签借用真实鼠标约 3-6 秒，期间勿动鼠标。' +
+      '返回列表当前窗口的全部条目，由服务端过滤已处理后再截取；引用 30 分钟内有效，' +
+      '对同一会话用 boss_inbound_read 打开。前置：不在沟通页时自动先跳转。',
+    zodShape: {
+      job_name: z.string().min(1).max(100).describe('目标职位名（精确，沟通页职位下拉「 _ 」前文本，与职位库职位名一致）'),
+    },
+    annotations: { title: '扫描牛人主动打招呼名单', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'boss_inbound_read',
+    title: '读取牛人主动会话简历',
+    description:
+      '打开「牛人发起」名单中的一个会话：按 candidate_ref 唯一定位（同名牛人靠引用区分；过期或已不在名单返回 ' +
+      'NO_MATCHING_CANDIDATES，提示重新扫描），核验身份四元组、牛人主动且我方未回复后读取在线简历' +
+      '（滚动分段截图拼接，文本由云端多模态模型识别）。' +
+      '非牛人主动返回 skipped=not_inbound；我方已回复返回 skipped=already_replied；未开放在线简历返回 ' +
+      'skipped=no_online_resume——三种都不读简历、不入库、不扣费。' +
+      '成功返回与 boss_resume_detail 同契约的拼接长图，另带 boss_target 与 inbound 标记（来源=牛人主动）。' +
+      '列表视口外自动逐格滚动（真实滚轮），点击/滚动借用真实鼠标约 30 秒，期间勿动鼠标；读完自动关闭简历浮层。',
+    zodShape: {
+      name: z.string().min(1).max(30).describe('候选人姓名（与 boss_inbound_scan 名单一致）'),
+      candidate_ref: z.string().regex(/^boss-inbound-v1:\d{13}:[a-f0-9]{64}$/).describe('boss_inbound_scan 返回的引用；不可按姓名猜选'),
+      job_name: z.string().min(1).max(100).describe('职位名（与扫描一致；页面选择被改动时自动核对并恢复）'),
+    },
+    annotations: { title: '读取牛人主动会话简历', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'boss_open_chat',
     title: '打开指定联系人的会话',
     description:

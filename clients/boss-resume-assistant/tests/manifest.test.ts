@@ -45,7 +45,7 @@ test('manifest 字段完整（标准 §6）', () => {
   assert.equal(m.min_mcp_protocol_version, '2024-11-05')
   assert.equal(m.schema_digest, computeSchemaDigest())
   // tool 名单与 runtime TRUSTED_MANIFESTS['boss-recruiting'] 一致（含 boss_recovery_probe，
-  // 2026-10-20 本地恢复；详情页打招呼三件套 2026-09-28）
+  // 2026-10-20 本地恢复；详情页打招呼三件套 2026-09-28；牛人主动 scan/read 2026-12-18）
   assert.deepEqual(
     m.tools.map((t) => t.name).sort(),
     [
@@ -59,6 +59,8 @@ test('manifest 字段完整（标准 §6）', () => {
       'boss_interview_demo',
       'boss_list_jobs',
       'boss_followup_batch',
+      'boss_inbound_read',
+      'boss_inbound_scan',
       'boss_read_chat',
       'boss_recovery_probe',
       'boss_open_chat',
@@ -77,7 +79,7 @@ test('manifest 字段完整（标准 §6）', () => {
       'boss_close_detail',
     ].sort(),
   )
-  assert.equal(m.tools.length, 26)
+  assert.equal(m.tools.length, 28)
   for (const tool of m.tools) {
     assert.ok(tool.title.length > 0 && tool.description.length > 0)
     assert.equal(tool.inputSchema.type, 'object')
@@ -139,7 +141,7 @@ test('写动作硬上限进入 schema（设计 §14）：greet 最大 3 / accept
   assert.equal(contactBinding?.type, 'string')
   assert.equal((reject.inputSchema.required as string[] | undefined)?.includes('_boss_expected_contact_ref') ?? false, false)
   assert.equal((reject.inputSchema.required as string[] | undefined)?.includes('_boss_target_ref') ?? false, false)
-  assert.equal(TOOL_NAMES.length, 26)
+  assert.equal(TOOL_NAMES.length, 28)
 })
 
 test('boss_filter 放宽四处进入真实 manifest schema（R5）：digest 随公开 schema 更新', () => {
@@ -166,6 +168,6 @@ test('version --json 输出与 buildManifest/computeSchemaDigest 同源', () => 
   const parsed = JSON.parse(out)
   assert.equal(parsed.schema_digest, computeSchemaDigest())
   assert.equal(parsed.provider_id, 'ai.aidwork.boss-recruiting')
-  assert.equal(parsed.tools.length, 26)
+  assert.equal(parsed.tools.length, 28)
   assert.deepEqual(parsed.tool_declaration, buildManifest().tool_declaration)
 })

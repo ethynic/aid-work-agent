@@ -17,6 +17,8 @@ import { createBossSendToOperation } from './bossSendTo.js'
 import { createBossSendCurrentOperation } from './bossSendCurrent.js'
 import { createBossFollowupBatchOperation } from './bossFollowupBatch.js'
 import { createBossReadChatOperation } from './bossReadChat.js'
+import { createBossInboundScanOperation } from './bossInboundScan.js'
+import { createBossInboundReadOperation } from './bossInboundRead.js'
 import { createBossOpenChatOperation } from './bossOpenChat.js'
 import { createBossListJobsOperation } from './bossListJobs.js'
 import { createBossSelectJobOperation } from './bossSelectJob.js'
@@ -55,6 +57,9 @@ export const OPERATIONS: Record<string, OperationEntry> = {
   boss_send_current: { operation: createBossSendCurrentOperation(), cli: { write: true } },
   boss_followup_batch: { operation: createBossFollowupBatchOperation(), cli: { write: true } },
   boss_read_chat: { operation: createBossReadChatOperation(), cli: { write: false } },
+  // 牛人主动打招呼 Phase 1（设计 §5.1/§5.2）：沟通页「牛人发起」扫描与单人读取，均只读
+  boss_inbound_scan: { operation: createBossInboundScanOperation(), cli: { write: false } },
+  boss_inbound_read: { operation: createBossInboundReadOperation(), cli: { write: false } },
   boss_open_chat: { operation: createBossOpenChatOperation(), cli: { write: false } },
   boss_list_jobs: { operation: createBossListJobsOperation(), cli: { write: false } },
   boss_select_job: { operation: createBossSelectJobOperation(), cli: { write: true } },

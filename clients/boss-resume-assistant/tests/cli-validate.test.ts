@@ -290,6 +290,33 @@ test('close-detail 裸命令 → ok；带位置参数或未知 flag → 拒绝',
   if (!r.ok) assert.match(r.message, /不认识的参数 --force/)
 })
 
+// ---------- 牛人主动（inbound-scan / inbound-read，boss-inbound-v1 引用白名单） ----------
+
+test('inbound-scan：--job 非空 ≤100 字 → ok；缺失/空白/超长/未知 flag → 拒绝', () => {
+  assert.equal(v(['inbound-scan', '--job', '嵌入式软件工程师']).ok, true)
+  assert.equal(v(['inbound-scan', '--job', 'x'.repeat(100)]).ok, true)
+  assert.equal(v(['inbound-scan']).ok, false)
+  assert.equal(v(['inbound-scan', '--job', '  ']).ok, false)
+  assert.equal(v(['inbound-scan', '--job', 'x'.repeat(101)]).ok, false)
+  assert.equal(v(['inbound-scan', '嵌入式软件工程师']).ok, false)
+  const r = v(['inbound-scan', '--job-name', '嵌入式软件工程师'])
+  assert.equal(r.ok, false)
+  if (!r.ok) assert.match(r.message, /不认识的参数 --job-name/)
+})
+
+test('inbound-read：--name/--ref/--job 齐备且引用格式合法 → ok；缺项或引用格式错 → 拒绝', () => {
+  const ref = 'boss-inbound-v1:1766000000000:' + 'a'.repeat(64)
+  assert.equal(v(['inbound-read', '--name', '张三', '--ref', ref, '--job', '嵌入式软件工程师']).ok, true)
+  assert.equal(v(['inbound-read', '--name', 'x'.repeat(30), '--ref', ref, '--job', '嵌入式软件工程师']).ok, true)
+  assert.equal(v(['inbound-read', '--ref', ref, '--job', '嵌入式软件工程师']).ok, false)
+  assert.equal(v(['inbound-read', '--name', 'x'.repeat(31), '--ref', ref, '--job', '嵌入式软件工程师']).ok, false)
+  for (const bad of ['boss-card-v1:1766000000000:' + 'a'.repeat(64), 'boss-inbound-v1:176600000000:abc', '手写的引用']) {
+    assert.equal(v(['inbound-read', '--name', '张三', '--ref', bad, '--job', '嵌入式软件工程师']).ok, false)
+  }
+  assert.equal(v(['inbound-read', '--name', '张三', '--ref', ref]).ok, false)
+  assert.equal(v(['inbound-read', '--name', '张三', '--ref', ref, '--job', '  ']).ok, false)
+})
+
 // ---------- parseGreetNames（index.ts greet case 取值共用同一函数） ----------
 
 test('parseGreetNames：split → trim，半角/全角逗号都支持', () => {
