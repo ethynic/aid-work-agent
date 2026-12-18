@@ -586,7 +586,7 @@ class LLMGateway:
                     kwargs=dict(messages=messages, tools=tools, tool_choice=tool_choice,
                                 temperature=temperature, max_tokens=max_tokens, **kwargs))
         except Exception as e:
-            logger.opt(exception=True).error(
+            logger.opt(exception=not provider_content_private()).error(
                 "[LLM] chat_direct() failed, provider={p}, model={m}, error: {err}",
                 p=provider_name, m=model, err=describe_exception(e),
             )

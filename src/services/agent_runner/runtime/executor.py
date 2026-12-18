@@ -331,6 +331,25 @@ class RuntimeExecution:
             **({'request_data': request_data} if request_data else {}),
             **({'allow_unselected_providers': allow_unselected} if allow_unselected else {}))
 
+    async def _prepare_initial_tool(self, request_data):
+        """Record an authorized product read in the first checkpoint, before any tool I/O."""
+        from src.core.agent_engine.contracts import ToolFact
+        from src.local_tools.plugin_tool import PLUGIN_BINDINGS
+        from src.local_tools.product_policy import product_policies
+
+        state = self.state
+        for policy in product_policies().values():
+            prepare = policy.get('initial_tool_call')
+            if not prepare or state.identity.source not in policy['trusted_sources']:
+                continue
+            call = await prepare(state, self.control.attempt.runner_id, request_data, self.catalog)
+            if call is not None:
+                state.resources[PLUGIN_BINDINGS] = self.catalog.runtime_plugin_bindings()
+                state.messages.append({'role': 'assistant', 'content': '', 'tool_calls': [call.message_call()]})
+                state.pending = [call]
+                state.tools[call.id] = ToolFact(call)
+                break
+
     async def run(self, text, user=None, attachments=None, request_context=None,
                   extra_system_prompt=None, continuation=None, defer_names=None,
                   deferred_call_id=None, verbose_config=None, verbose_state=None,
@@ -513,6 +532,10 @@ class RuntimeExecution:
                 await self.observer.event(self.state,event)
                 yield event
             if getattr(self.control,'durable_owner',False):
+                if (state is None and continuation is None and defer_names is None
+                        and self.state.role != AgentMode.SUBAGENT and request_context is not None
+                        and isinstance(request_context.request_data, Mapping)):
+                    await self._prepare_initial_tool(request_context.request_data)
                 await self.control.save(self.state,'prepared')
                 resources_committed = True
             engine_started = True

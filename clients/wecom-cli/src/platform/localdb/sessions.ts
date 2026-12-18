@@ -534,7 +534,8 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
 
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
-  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch
+  const attachmentRead = args.single === true && !!args.attachment && !args.cursor
+  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch || attachmentRead
     ? (op: OpContext) => probeCurrentAccount(op, { probeLoginStateFn: probeMonitorLoginState })
     : probeCurrentAccount)
   const current = await probeAccount(ctx)
@@ -562,7 +563,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const identities = sourcePaths.map(path => getFileId(path))
   const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
-    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch,
+    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch || attachmentRead,
   }
   const verifyAccount = async (verificationCtx: OpContext) => {
     const after = await probeAccount(verificationCtx)
@@ -575,9 +576,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     return { message: '已结束等待本地消息库变化', data: { channel: 'local-db', scope: 'current_account_local_synced',
       navigated: false, self_user_id: current.account, monitor_batch: { version: 1, targets: [], change_status } } }
   }
+  const crypto = attachmentRead && !deps.dpapiRunFn ? createDpapiSession(ctx.signal) : undefined
   const prepared: PreparedDecryptedDbs & { changeToken?: string } = args.monitor_batch
     ? await monitorSnapshot(paths, identities, params)
-    : await prepareDecryptedDbs(paths, params)
+    : crypto
+      ? await prepareDecryptedDbs(paths, { ...params, deps: { ...deps, dpapiRunFn: crypto.runFn } }).finally(crypto.close)
+      : await prepareDecryptedDbs(paths, params)
   const { work, sourceId } = prepared
   const assertFresh = async (verificationCtx: OpContext) => {
     await verifyAccount(verificationCtx)
@@ -607,13 +611,14 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       }
       return data
     }
-    // Stable send preparation can use the identity already checked by sessions.
+    // Attachments and stable send preparation can use the identity already checked by sessions.
     // All cursor reads must verify the source generation before reading a page.
-    let preparedPage = prepareSend && args.metadataOnly && args.single && !args.cursor &&
-      targets?.length === 1 && 'conversation_id' in targets[0]! ? await readPage() : undefined
+    const preparedSend = prepareSend && args.metadataOnly && args.single && !args.cursor &&
+      targets?.length === 1 && 'conversation_id' in targets[0]!
+    let preparedPage = attachmentRead || preparedSend ? await readPage() : undefined
     let context: Record<string, unknown> | null
     if (preparedPage) {
-      context = preparedPage.send_context as Record<string, unknown>
+      context = attachmentRead ? preparedPage : preparedPage.send_context as Record<string, unknown>
     } else {
       const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
       context = meta.ok ? meta.data : null

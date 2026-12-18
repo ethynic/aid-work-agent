@@ -86,7 +86,11 @@ class AttachmentTest(unittest.TestCase):
 
     def test_mapped_image_accepts_reencoded_cache_and_actual_format(self):
         mid, path, raw = self.add_image()
-        result = self.attachment(mid)
+        with patch.object(drv, '_conversation_display_names', side_effect=AssertionError('unexpected timeline read')):
+            result = self.attachment(mid)
+        self.assertEqual(result['self_user_id'], SELF)
+        self.assertIs(type(result['schema_version']), int)
+        self.assertNotIn('self_name', result)
         item = result['attachment']
         self.assertEqual(item['status'], 'available')
         self.assertEqual(item['image']['mimeType'], 'image/png')

@@ -28,9 +28,9 @@ _private_call = ContextVar('private_llm_provider_call', default=False)
 
 
 @contextmanager
-def private_provider_call():
+def private_provider_call(*, observe_usage=False):
     """Process model input in memory; provider logging retains usage metadata only."""
-    token = _private_call.set(True)
+    token = _private_call.set('observed' if observe_usage else 'private')
     try:
         yield
     finally:
@@ -38,7 +38,12 @@ def private_provider_call():
 
 
 def provider_content_private():
-    return _private_call.get()
+    return bool(_private_call.get())
+
+
+def skip_private_observation():
+    """Preserve legacy private calls outside Runner accounting unless explicitly opted in."""
+    return _private_call.get() == 'private'
 
 
 def provider_response_text(text):

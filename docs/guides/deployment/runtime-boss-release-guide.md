@@ -22,7 +22,7 @@
 python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output "$env:LOCALAPPDATA\AidWorkBuild\assets\localdb-python-final" --cache "$env:LOCALAPPDATA\AidWorkBuild\assets\downloads"
 ```
 
-准备脚本要求新输出目录，按锁文件验证资产及 SQLite、AES 和上海时区。其余组件无需此资产。
+准备脚本要求新输出目录，按锁文件验证资产及 SQLite、AES、上海时区和 Pillow 图片解码。P57 起，企微读取缓存图片需要 Pillow，仍不携带 OCR 引擎和模型。已有旧版便携 Python 时，先把上面的输出目录改为新目录，再将同一路径传给 `release-batch.ps1 -LocaldbPythonDirectory`，无需覆盖旧资产。其余组件无需此资产。
 
 ## 3. 出包前核对源码与版本
 

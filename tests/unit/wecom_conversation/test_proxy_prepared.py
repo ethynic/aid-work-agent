@@ -26,7 +26,7 @@ from src.services.agent_runner.execution_repository import ExecutionRepository
 from src.services.agent_runner.finalizer import RunnerFinalizer
 from src.services.agent_runner.ownership import Attempt
 from src.wecom_conversation import proxy_api, proxy_dispatcher, proxy_monitor, proxy_prepared, proxy_tasks
-from src.wecom_conversation.operations import PROVIDER, READ_MANY, RECONCILE, SEND_TEXT, enqueue_in_tx
+from src.wecom_conversation.operations import PROVIDER, READ_MANY, READ_ONE, RECONCILE, SEND_TEXT, enqueue_in_tx
 from tests.fixtures.runtime_plugin_registry import signed_registry
 
 from .test_proxy_dispatch_wake import _submit
@@ -38,7 +38,7 @@ from .test_scheduled_delivery import _claim_parallel_monitor, _parallel_read_res
 
 
 @pytest.fixture
-def prepared(pilot, monkeypatch, tmp_path):
+def prepared(pilot, monkeypatch, tmp_path, request):
     group, _ = pilot
     opts = WecomProxyPilotGroup(tenant_id=group[0], device_id=group[1], account=group[2])
     monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [opts])
@@ -61,6 +61,21 @@ def prepared(pilot, monkeypatch, tmp_path):
                                      'inputSchema': schema}}
     operations = {tool['name']: {'role': role, 'version': 1}
                   for tool, role in zip(tools, (SEND_TEXT, READ_MANY, RECONCILE))}
+    ordinary = getattr(request, 'param', None)
+    if ordinary:
+        monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+        monkeypatch.setattr(settings.wecom_proxy, 'dual_slot_groups', [])
+        attachment = {'type': 'object', 'properties': {'message_id': {'type': 'integer'}}, 'required': ['message_id']}
+        properties = {'session': {'type': 'string'}}
+        if ordinary != 'no_attachment':
+            properties['attachment'] = {'anyOf': [attachment, {'type': 'null'}]}
+        read = {'description': '读取会话', 'inputSchema': {'type': 'object', 'properties': properties}}
+        tools.append({'name': 'wecom_read_session', **read, 'annotations': {'readOnlyHint': True}})
+        agent['wecom_read_session'] = read
+        operations['wecom_read_session'] = {'role': READ_ONE, 'version': 1}
+        if ordinary == 'no_reconcile':
+            tools = [tool for tool in tools if tool['name'] != 'wecom_send_status']
+            del operations['wecom_send_status']
     manifest = signed_registry(root, provider=PROVIDER)(*tools, agent=agent, operations=operations)
     trust = str(root / 'trust-roots.json')
     reported = {'providers': [PROVIDER], 'capabilities': ['tool_declarations_v1'],
@@ -115,6 +130,125 @@ def _enrich(group, batch, *, extra=False):
         snapshot['messages'].append({**snapshot['messages'][0], 'msg_id': 102})
     _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s,batch_end_msg_id=%s WHERE id=%s',
              (Json(snapshot), 102 if extra else 101, batch['id']))
+
+
+def _with_image(group, batch, *, extra=None):
+    snapshot = _batch_row(group[0], batch['id'])['input_snapshot']
+    message = snapshot['messages'][0]
+    message.update(text='[图片]', content_type=101, kind='image', parse_trusted=False,
+                   attachment={'status': 'available', 'kind': 'image', 'mime_type': 'image/png', 'size_bytes': 1200})
+    if extra:
+        snapshot['messages'].append(dict(message, msg_id=102) if extra == 'image'
+                                    else {'msg_id': 102, 'side': 'peer', 'text': extra})
+    _execute('UPDATE bs_wecom_proxy_batches SET input_snapshot=%s,batch_end_msg_id=%s WHERE id=%s',
+             (Json(snapshot), 102 if extra else 101, batch['id']))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', ['ordinary'], indirect=True)
+async def test_single_image_prepares_only_its_own_reply_and_releases_ordinary_group_after_receipt(prepared):
+    group, auth = prepared
+    image, text = _batches(group, [1, 2])
+    _with_image(group, image, extra='哪里错了？')
+    await proxy_dispatcher.run_tick(group, lane='device')
+    first = _batch_row(group[0], image['id'])
+    assert first['reply_mode'] == 'prepare' and first['input_snapshot']['image_read_message_id'] == 101
+    assert '哪里错了？' in first['submit_text'] and '签名指引测试' in first['submit_text']
+    assert not _batch_row(group[0], text['id'])['runner_id']
+    assert await _claim_device(auth) is None
+    _terminal(group, image, [_reply('请检查错误码', [101, 102])])
+    await proxy_dispatcher.run_tick(group, lane='prepare')
+    assert _batch_row(group[0], image['id'])['status'] == 'pending'
+    assert not _batch_row(group[0], text['id'])['runner_id']
+    assert not proxy_dispatcher._occupy_batch(text, auth), 'a ready plan retains the ordinary slot'
+    await proxy_dispatcher.run_tick(group, lane='device')
+    send = await _claim_device(auth)
+    assert send['arguments'] == {'session': image['session'], 'text': '请检查错误码'}
+    assert _target_row(group[0], image['task_id'], image['session'])['processed_position'] == 100
+    assert not _batch_row(group[0], text['id'])['runner_id']
+    await _started(auth, send)
+    await _result(auth, send, **_success(image['session']))
+    await proxy_dispatcher.run_tick(group, lane='device')
+    assert _target_row(group[0], image['task_id'], image['session'])['processed_position'] == 102
+    following = _batch_row(group[0], text['id'])
+    assert following['runner_id'] and following['reply_mode'] is None
+    assert await _claim_device(auth) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', ['ordinary'], indirect=True)
+async def test_waiting_image_resumes_only_after_the_other_ordinary_image_releases_its_slot(prepared, monkeypatch):
+    group, _ = prepared
+    first, second = _batches(group, [5, 6])
+    for batch in first, second:
+        _with_image(group, batch)
+    await proxy_dispatcher.run_tick(group)
+    frozen = _batch_row(group[0], first['id'])
+    assert frozen['reply_mode'] == 'prepare' and not _batch_row(group[0], second['id'])['runner_id']
+    _execute("UPDATE agent_runners SET status='waiting' WHERE runner_id=%s", (frozen['runner_id'],))
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], second['id'])['runner_id']
+    with get_db_connection() as conn:
+        proxy_tasks.requeue_waiting_batches_in_tx(conn.cursor(), group[0], task_ids=[first['task_id']])
+        conn.commit()
+    resume = AsyncMock()
+    monkeypatch.setattr(proxy_dispatcher, '_post_resume', resume)
+    await proxy_dispatcher.run_tick(group)
+    resume.assert_not_awaited()
+    assert _batch_row(group[0], first['id'])['status'] == 'pending'
+    assert not proxy_dispatcher._occupy_batch(first, prepare_only=True), 'stale slot counts cannot admit a second runner'
+    _terminal(group, second, [], unanswered=[{'msg_id': 101, 'reason': '表情'}])
+    await proxy_dispatcher.run_tick(group)
+    resumed = _batch_row(group[0], first['id'])
+    assert resumed['runner_id'] == frozen['runner_id'] and resumed['reply_mode'] == 'prepare'
+    resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', ['ordinary'], indirect=True)
+async def test_dual_slot_pilot_keeps_legacy_images_alongside_a_legacy_writer(prepared, monkeypatch):
+    group, _ = prepared
+    monkeypatch.setattr(settings.wecom_proxy, 'dual_slot_groups', [
+        WecomProxyPilotGroup(tenant_id=group[0], device_id=group[1], account=group[2])])
+    text, image = _batches(group, [7, 8])
+    _with_image(group, image)
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], text['id'])['runner_id']
+    row = _batch_row(group[0], image['id'])
+    assert row['runner_id'] and row['reply_mode'] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', ['ordinary'], indirect=True)
+async def test_single_sticker_can_finish_without_a_write_outside_pilot(prepared):
+    group, auth = prepared
+    batch, = _batches(group, [3])
+    _with_image(group, batch)
+    await proxy_dispatcher.run_tick(group)
+    first = _batch_row(group[0], batch['id'])
+    assert first['reply_mode'] == 'prepare'
+    _, marker, guidance = first['submit_text'].partition('attachment.status=ignored')
+    assert marker and '纯表情或贴纸' in guidance and '不得要求重发' in guidance
+    assert '提及按本批回复规则判断' in guidance and '其他文字' in guidance
+    assert 'needs_reply=false' in guidance and 'unanswered' in guidance
+    _terminal(group, batch, [], unanswered=[{'msg_id': 101, 'reason': '表情'}])
+    await proxy_dispatcher.run_tick(group)
+    assert _batch_row(group[0], batch['id'])['status'] == 'succeeded'
+    assert await _claim_device(auth) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prepared,case', [('no_attachment', 'old'), ('no_reconcile', 'old'),
+                                          ('ordinary', 'multiple'), ('ordinary', 'retry')], indirect=['prepared'])
+async def test_image_does_not_change_old_device_multiple_or_retried_runner_mode(prepared, case):
+    group, _ = prepared
+    batch, = _batches(group, [4])
+    _with_image(group, batch, extra='image' if case == 'multiple' else None)
+    if case == 'retry':
+        _execute('UPDATE bs_wecom_proxy_batches SET retry_count=1 WHERE id=%s', (batch['id'],))
+    await proxy_dispatcher.run_tick(group)
+    row = _batch_row(group[0], batch['id'])
+    assert row['runner_id'] and row['reply_mode'] is None
 
 
 async def _probe_response(group, auth, call, *entries, account=None):
@@ -553,6 +687,7 @@ async def test_due_send_after_empty_scheduled_check_precedes_a_plan_from_disable
     _terminal(group, batch, [_reply()])
     await proxy_dispatcher.run_tick(group, lane='prepare')
     monkeypatch.setattr(settings.wecom_proxy, 'prepared_reply_groups', [])
+    monkeypatch.setattr(settings.wecom_proxy, 'dual_slot_groups', [])
     due = _locator(82, account=group[2])
     deliver = proxy_dispatcher._deliver_ready
 
@@ -745,9 +880,12 @@ async def test_stop_preserves_started_proof_and_releases_only_unstarted_tail(pre
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', [None, 'ordinary'], indirect=True)
 async def test_uncertain_write_only_reconciles_original_invocation(prepared):
     group, auth = prepared
     batch = _batches(group, [51])[0]
+    if not settings.wecom_proxy.prepared_reply_groups:
+        _with_image(group, batch)
     await proxy_dispatcher.run_tick(group)
     _terminal(group, batch, [_reply()])
     await proxy_dispatcher.run_tick(group)
@@ -1098,9 +1236,12 @@ async def test_device_turn_is_claimable_while_prepared_orphan_runner_resubmits(p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prepared', [None, 'ordinary'], indirect=True)
 async def test_reattaching_already_terminal_prepared_orphan_can_deliver_in_same_turn(prepared, monkeypatch):
     group, auth = prepared
     batch = _batches(group, [99])[0]
+    if not settings.wecom_proxy.prepared_reply_groups:
+        _with_image(group, batch)
     original = proxy_dispatcher._submit_runner
     submitted = []
 

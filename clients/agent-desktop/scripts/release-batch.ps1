@@ -183,6 +183,8 @@ if (!$WorkspacePrepared) {
         if ($includeWecom) {
             $dayProbe = & (Join-Path $LocaldbPythonDirectory 'python.exe') -I -B -c "from zoneinfo import ZoneInfo; ZoneInfo('Asia/Shanghai'); print('TZDATA_OK')"
             if ($LASTEXITCODE -ne 0 -or $dayProbe -notmatch 'TZDATA_OK') { throw '嵌入式 Python 缺少日期/IANA 能力（tzdata）；请先运行 clients/runtime-plugin-packaging/prepare-localdb.py 刷新 localdb-python-final 资产后重试' }
+            & (Join-Path $LocaldbPythonDirectory 'python.exe') -I -B (Join-Path $repo 'clients/runtime-plugin-packaging/check-image.py')
+            if ($LASTEXITCODE -ne 0) { throw '嵌入式 Python 缺少图片解码能力（Pillow）；请先运行 clients/runtime-plugin-packaging/prepare-localdb.py 刷新 localdb-python-final 资产后重试' }
         }
     }
     $commit = & git -C $repo rev-parse --verify "$SourceRef^{commit}"
@@ -197,7 +199,7 @@ if (!$WorkspacePrepared) {
     if ($LASTEXITCODE -ne 0) { throw '源码归档失败' }
     Expand-SourceArchive $archive $workspace
     # Only the packaging implementation under review is overlaid; business WIP is never copied.
-    foreach ($relative in @('clients/agent-desktop/scripts/release-batch.ps1', 'clients/agent-desktop/scripts/verify-plugin-runtime.mjs', 'clients/agent-desktop/scripts/tests/release-batch.test.mjs', 'clients/agent-desktop/scripts/tests/plugin-runtime.test.mjs', 'clients/runtime-plugin-packaging/package.mjs', 'clients/runtime-plugin-packaging/tests/package.test.mjs', 'clients/agent-desktop/scripts/package-runtime-win.mjs', 'clients/agent-desktop/scripts/verify-runtime-package.mjs', 'clients/agent-desktop/electron/releasePolicy.ts', 'clients/agent-desktop/tests/releasePolicy.test.ts', 'clients/agent-desktop/assets/runtime.ico')) {
+    foreach ($relative in @('clients/agent-desktop/scripts/release-batch.ps1', 'clients/agent-desktop/scripts/verify-plugin-runtime.mjs', 'clients/agent-desktop/scripts/tests/release-batch.test.mjs', 'clients/agent-desktop/scripts/tests/plugin-runtime.test.mjs', 'clients/runtime-plugin-packaging/package.mjs', 'clients/runtime-plugin-packaging/localdb-assets.lock.json', 'clients/runtime-plugin-packaging/check-image.py', 'clients/runtime-plugin-packaging/prepare-localdb.py', 'clients/runtime-plugin-packaging/verify-offline.py', 'clients/runtime-plugin-packaging/tests/package.test.mjs', 'clients/agent-desktop/scripts/package-runtime-win.mjs', 'clients/agent-desktop/scripts/verify-runtime-package.mjs', 'clients/agent-desktop/electron/releasePolicy.ts', 'clients/agent-desktop/tests/releasePolicy.test.ts', 'clients/agent-desktop/assets/runtime.ico')) {
         New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $workspace $relative)) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination (Join-Path $workspace $relative) -Force
     }

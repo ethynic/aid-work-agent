@@ -555,10 +555,10 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
   } finally { f.close() }
 })
 
-test('文本发送先核对目标标题和空草稿，回读正文后才能 Enter，终态不走 OCR', () => {
+test('文本发送先核对目标并清稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const empty = src.indexOf('Test-WeComComposerEmpty $main $currentPoint $editor')
+  const empty = src.indexOf('Clear-WeComComposerDraft $main $currentPoint $editor')
   const text = src.indexOf('Send-WeComComposerText $main $currentPoint $editor')
   const mention = src.indexOf('Set-WeComMentionComposer $main $currentPoint $editor')
   const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', text)

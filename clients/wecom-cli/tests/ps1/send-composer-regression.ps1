@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class WeComWin32 {
     public static uint Sequence;
+    public static bool Publishing;
     public static long Owner;
     public static int Reads;
     public static int PasteReads;
@@ -143,7 +144,8 @@ public static class WeComForegroundInput {
         }
         if (vk == 0x2E) {
             if (WeComWin32.Mode == "mention-old-delete-rejected") return false;
-            if (WeComWin32.Mode == "mention-old-delete-dropped") return true;
+            // Delete at the end of a draft cannot remove it if Ctrl+A was lost.
+            if (!WeComWin32.Selected || WeComWin32.Mode == "draft-delete-dropped" || WeComWin32.Mode == "mention-old-delete-dropped") return true;
             WeComWin32.Composer = ""; WeComWin32.ComposerRich = null; WeComWin32.Selected = false;
             if (WeComWin32.Mode == "mention-old-clear-settles") WeComWin32.MentionClearTransientSamples = 1;
         }
@@ -178,6 +180,7 @@ public static class WeComForegroundInput {
             if (WeComWin32.Mode == "copy-not-posted") return false;
             WeComWin32.Sequence++;
             WeComWin32.Owner = WeComWin32.Mode == "foreign-clipboard" ? 404 : 202;
+            WeComWin32.Publishing = WeComWin32.Mode.StartsWith("publishing-");
             string text = WeComWin32.Composer.Replace("\r\n", "\n").Replace("\r", "\n");
             switch (WeComWin32.Mode) {
                 case "empty-copy": text = ""; break;
@@ -238,6 +241,7 @@ public static class ComposerClipboard {
             return WeComWin32.Text;
         }
         WeComWin32.Reads++;
+        if (WeComWin32.Publishing || WeComWin32.Mode == "same-owner-during-read") WeComWin32.Sequence++;
         if (WeComWin32.Mode.StartsWith("mention-")) {
             if (WeComWin32.Owner != 202) {
                 WeComWin32.ForeignReads++;
@@ -360,6 +364,17 @@ function Set-Clipboard { param($Value)
     if ([WeComWin32]::Mode -eq 'lost-before-paste') { [WeComSearchFocusWin32]::Front = 404 }
 }
 function Start-Sleep { param($Milliseconds)
+    if ([WeComWin32]::Publishing) {
+        # Each copy publishes more formats before its Unicode snapshot is stable.
+        [WeComWin32]::Sequence += 9
+        if ([WeComWin32]::Mode -eq 'publishing-continuously') {
+            [ComposerClipboard]::UtcNow = [ComposerClipboard]::UtcNow.AddMilliseconds($Milliseconds)
+            return
+        }
+        if ([WeComWin32]::Mode -eq 'publishing-takeover') { [WeComWin32]::Owner = 404 }
+        if ([WeComWin32]::Mode -eq 'publishing-focus-lost') { [WeComSearchFocusWin32]::Front = 404 }
+        [WeComWin32]::Publishing = $false
+    }
     if ($Milliseconds -eq 75 -and [WeComWin32]::Reads -eq 1) {
         switch ([WeComWin32]::Mode) {
             'first-copy-empty-new-generation' { [WeComWin32]::Sequence++ }
@@ -417,13 +432,14 @@ function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerF
     }
     if ($PSBoundParameters.ContainsKey('Message')) { $Text = $Message }
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 0; [WeComWin32]::Reads = 0; [WeComWin32]::PasteReads = 0; [WeComWin32]::Copies = 0
+    [WeComWin32]::Publishing = $false
     if ($Mode -eq 'paste-clipboard-same-generation') { [WeComWin32]::Text = $Text; [WeComWin32]::Owner = 404 }
     [WeComWin32]::Mode = $Mode; [WeComWin32]::GeometryChanged = $false; [WeComWin32]::Keys.Clear()
     [WeComWin32]::Pastes = 0; [WeComWin32]::PastePrepared = $false
     [WeComWin32]::MentionCopies = 0; [WeComWin32]::MentionSelections = 0; [WeComWin32]::ForeignReads = 0; [WeComWin32]::SearchFocused = $false
     [WeComWin32]::MentionClearTransientSamples = 0
     [WeComWin32]::Rich = $null; [WeComWin32]::ComposerRich = $null
-    [WeComWin32]::Composer = if ($Mode -eq 'existing-draft') { 'private-existing' } else { '' }
+    [WeComWin32]::Composer = if ($Mode -in @('existing-draft','draft-delete-dropped','live-mismatch')) { 'private-existing' } else { '' }
     [WeComWin32]::Selected = $false
     if ($Mode -like 'mention-*') {
         [WeComWin32]::Composer = ''
@@ -461,8 +477,10 @@ function Test-WeComMentionReadback {
     $replaceActions = 'activate,navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41,unicode-text,ctrl-41,ctrl-43,delete,ctrl-56,ctrl-41,ctrl-43'
     foreach ($mode in @('mention-old-short', 'mention-old-lines', 'mention-old-spaces', 'mention-old-native')) {
         $r = Run-Case $mode
-        Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and [WeComWin32]::Composer -ceq $script:original -and
-            $r.actions -notmatch 'unicode-text|delete|ctrl-56' -and -not $r.keys) ('preserve the original draft: ' + $mode)
+        Assert-True ($r.result.sent -and $r.actions -like '*delete,*unicode-text,*' -and
+            [WeComWin32]::Composer -ceq '@Synthetic mention Exact body' -and
+            [Convert]::ToBase64String([WeComWin32]::ComposerRich) -ceq 'AQ==' -and
+            $r.keys -eq '39:256,39:257,13:256,13:257') ('only the new mention and body may replace an old draft: ' + $mode)
     }
     foreach ($mode in @('mention-empty', 'mention-old-clear-settles')) {
         $r = Run-Case $mode
@@ -540,7 +558,7 @@ foreach ($mode in @('live-match','mention-live-match')) {
 foreach ($state in @('', $hint)) {
     $r = Run-Case 'live-mismatch' -CurrentChatState $state
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'title|input-click' -and
-        -not $r.keys) 'neither a matching title nor an eligible current-chat hint may override another session ID'
+        -not $r.keys -and [WeComWin32]::Composer -ceq 'private-existing') 'a different session ID must protect the other draft even with a matching title or hint'
 }
 $r = Run-Case 'live-other-window'
 Assert-True ($r.result.sent -and $r.actions -eq $expectedActions) 'another visible chat window makes the last opened session unreliable'
@@ -561,8 +579,14 @@ function Test-MediaDraft([string]$MediaDriver) {
     function Send-WeComClick { throw 'unverified click' }
     function Clear-WeComFocusedInput { throw 'draft deletion' }
     $r = Run-Case 'existing-draft' -CheckLive
-    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.actions -eq 'navigate,live,input-click,ctrl-24,ctrl-23' -and
-        [WeComWin32]::Composer -ceq 'private-existing' -and -not $r.keys) ("preserve existing drafts before media paste: $MediaDriver " + $r.failure)
+    Assert-True ($r.result -eq 'ready' -and $r.actions -like 'navigate,live,input-click,*delete,ctrl-24,ctrl-23,ctrl-41' -and
+        [WeComWin32]::Composer -ceq '' -and -not $r.keys) ("remove the confirmed draft before media paste: $MediaDriver " + $r.failure)
+    $r = Run-Case 'draft-delete-dropped'
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and [WeComWin32]::Composer -ceq 'private-existing' -and
+        -not $r.keys) "a stale draft must prevent media paste: $MediaDriver"
+    $r = Run-Case 'live-mismatch'
+    Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'input-click|delete' -and
+        [WeComWin32]::Composer -ceq 'private-existing') "a different session must keep its draft: $MediaDriver"
     $r = Run-Case 'exact'
     Assert-True ($r.result -eq 'ready' -and $r.actions -eq 'navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41') 'only a proven empty editor allows a media paste'
 }
@@ -580,9 +604,14 @@ Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and -not $r.keys)
 $r = Run-Case 'first-read-change' -FallbackTitle 'Peer @微信'
 Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and -not $r.keys) 'two actual copies must still agree exactly'
 $alreadyFront = $expectedActions.Substring('activate,'.Length)
-$r = Run-Case 'existing-draft'
+foreach ($bodyText in @($Text,$singleLineText)) {
+    $r = Run-Case 'existing-draft' -Message $bodyText
+    Assert-True ($r.result.sent -and [WeComWin32]::Composer -ceq $bodyText -and
+        $r.keys -eq '39:256,39:257,13:256,13:257') 'only the requested text may be submitted after clearing the draft'
+}
+$r = Run-Case 'draft-delete-dropped'
 Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and [WeComWin32]::Composer -ceq 'private-existing' -and
-    $r.actions -notmatch 'delete|ctrl-56|unicode-text' -and -not $r.keys) 'an unrelated draft must survive and prevent Enter'
+    $r.actions -notmatch 'ctrl-56|unicode-text' -and -not $r.keys) 'a dropped Delete must stop before writing or sending text'
 $r = Run-Case 'current' -CurrentChatState '0'
 Assert-True ($r.result.sent -and $r.result.navigated -and $r.result.current_chat_state -eq '7.101.0.0.1117.768.96.934.12') (
     'the first send must search and capture post-submit state only')
@@ -679,6 +708,18 @@ foreach ($case in @(
 }
 
 $shortActions = 'activate,navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41,unicode-text,ctrl-41,ctrl-43'
+$r = Run-Case 'publishing-text' -Message $singleLineText
+Assert-True ($r.result.sent -and $r.actions -ceq $shortActions -and $r.reads -eq 1 -and
+    $r.logs -match 'composer_text_confirmed[^;]*seq=20 ' -and $r.keys -eq '39:256,39:257,13:256,13:257') (
+    'one copy publishing several formats should yield one stable full-text read and one Enter')
+foreach ($mode in @('publishing-takeover','publishing-focus-lost','publishing-continuously')) {
+    $r = Run-Case $mode -Message $singleLineText
+    Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.reads -eq 0 -and -not $r.keys) (
+        'only a stable clipboard from the original focused composer can supply evidence: ' + $mode)
+}
+$r = Run-Case 'same-owner-during-read' -Message $singleLineText
+Assert-True ($r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and $r.reads -eq 2 -and -not $r.keys) (
+    'after a read starts, even the same owner cannot replace its generation')
 $r = Run-Case 'exact' -Message $singleLineText
 Assert-True ($r.result.sent -and $r.actions -ceq $shortActions -and $r.pasteReads -eq 0 -and $r.reads -eq 1 -and
     [WeComWin32]::Composer -ceq $singleLineText -and $r.keys -eq '39:256,39:257,13:256,13:257') (
@@ -847,5 +888,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=102'
+Write-Output 'PS_SEND_COMPOSER_OK cases=113'
 Test-WeComMentionReadback
