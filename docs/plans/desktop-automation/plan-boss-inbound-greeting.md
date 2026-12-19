@@ -107,6 +107,7 @@
 - CLI 的 `AGENTS.md` 没有逐个工具的清单（只有分层说明和一条历史基线备注），不需要随新工具同步。
 - 插件 1.3.0 的验包只核验了本机 Runtime 2.0.10，`build-info.json` 里 `bossBusiness` 为 `not_run`。真实业务调用与真机写动作留待授权后验证，未上架 agent2。
 - 合并前把关（2026-12-19）：与 `feat/resume-library-visibility` 试合并无冲突，双方都改过 `proxy_tool.py`、`domain_flow.py`、`recruiting_operator.py`、`recruiting_job_service.py`、`recruiting_resume_service.py`。组合状态上 PostgreSQL 集成 279 通过、CLI 相关 7 个测试文件通过，在临时工作区验证后已删除。
+- 合并前把关（2026-12-20，评审修复后）：与 `feat/resume-library-visibility` 试合并仍无冲突。组合状态（本分支 `a9431c6c6` + 可见性分支代码）上 CLI 12 个测试文件通过、`tests/unit/local_tools` 1308 通过 8 跳过、`tests/unit/services/agent_runner` 621 通过、PostgreSQL 集成 17 个文件 340 通过。首轮 1 个失败不是本分支的问题：可见性分支的图片权限修复让 master 既有用例（匿名下载简历图片）失效，已在可见性分支调整为带身份下载（`22b471a50`），同步后复跑 4 个相关文件 25 通过。临时工作区验证后已删除。
 
 ## 评审修复（2026-12-19 评审，2026-12-20 修复）
 
