@@ -282,6 +282,7 @@ export default {
       notLinked: '未关联',
       viewJob: '查看职位',
       noImage: '无简历图片',
+      imageUnavailable: '简历图片加载失败或无权查看',
       imageN: '第 {index} 张',
       openOriginal: '新窗口看原图',
       basicInfo: '基本信息',

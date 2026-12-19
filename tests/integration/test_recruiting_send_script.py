@@ -500,3 +500,179 @@ class TestScriptOwnerScope:
             ))
         assert r["code"] == "SCRIPT_NEEDS_FILL"
         assert r["resume_excerpt"].startswith("八年 Laravel 经验")
+
+
+class TestScriptExactNameMatch:
+    """按姓名自动关联只在可见范围内取精确同名（评审修复 2026-12-20）：
+
+    旧实现模糊包含 + 精确为空回退全部模糊结果，普通账号只有「张三丰」时
+    对「张三」取话术摘要会把「张三丰」的简历摘录带给 LLM。
+    """
+
+    def _seed_similar_names(self, ctx):
+        """乙账号有「张三」，甲（ctx 用户）只有「张三丰」"""
+        from src.services import recruiting_resume_service
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b,
+            candidate_name="张三", job_name="PHP开发工程师（Laravel）",
+            ocr_text="乙账号张三的简历正文。",
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="八年 Laravel 经验，主导过日活十万级 SaaS。",
+        )
+
+    def test_similar_name_no_brief_leak(self, temp_tenant_with_user):
+        """甲向「张三」取话术摘要：可见范围无精确同名 → 不带任何简历摘要（不回退到张三丰）"""
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        self._seed_similar_names(ctx)
+        r = _call(BossSendToTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+            to="张三", script_title="开场·技术栈匹配",
+        ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["match_score"] is None
+        assert r["key_info"] is None
+        assert "resume_excerpt" not in r
+        # 明确引导「简历库暂无该姓名」，而不是静默回退到近似名摘要
+        assert "张三" in r["resume_hint"]
+        assert "八年 Laravel 经验" not in json.dumps(r, ensure_ascii=False)
+
+    def test_exact_name_still_has_excerpt(self, temp_tenant_with_user):
+        """对照：甲对本人精确同名「张三丰」→ 照常带简历摘录"""
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        self._seed_similar_names(ctx)
+        r = _call(BossSendToTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+            to="张三丰", script_title="开场·技术栈匹配",
+        ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["resume_excerpt"].startswith("八年 Laravel 经验")
+
+    def test_admin_cross_account_exact_name(self, temp_tenant_with_user):
+        """管理员在两个账号范围内：对「张三」能精确取到乙账号简历摘录"""
+        from src.local_tools.proxy_tool import BossSendToTool
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b,
+            candidate_name="张三", job_name="PHP开发工程师（Laravel）",
+            ocr_text="乙账号张三的简历正文。",
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="八年 Laravel 经验，主导过日活十万级 SaaS。",
+        )
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            r = _call(BossSendToTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                to="张三", script_title="开场·技术栈匹配",
+            ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["resume_excerpt"].startswith("乙账号张三的简历正文")
+
+    def test_latest_exact_match_among_duplicates(self, temp_tenant_with_user):
+        """甲有两条「张三丰」→ 摘录取最新一条（created_at DESC, id DESC）"""
+        from src.local_tools.proxy_tool import BossSendToTool
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="旧简历正文第一版。",
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="最新简历正文第二版。",
+        )
+        r = _call(BossSendToTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+            to="张三丰", script_title="开场·技术栈匹配",
+        ))
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["resume_excerpt"].startswith("最新简历正文第二版")
+
+
+class _StubScriptOwner:
+    """durable 话术读取分支的最小 owner 桩：saved_domain 恒未存（首跑），
+    complete_phase 原样回传结果（与 read_original 的纯读语义对齐）。"""
+
+    async def saved_domain(self, *, branch, ordinal):
+        return None
+
+    async def complete_phase(self, *, branch, ordinal, intent, result):
+        return result
+
+
+class TestDurableScriptExactNameMatch:
+    """durable（domain_flow read_original → cloud.script 分支）路径同口径"""
+
+    def _durable_script(self, ctx, to):
+        from types import SimpleNamespace
+        from src.local_tools import domain_flow
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        owner = _StubScriptOwner()
+        operation = SimpleNamespace(owner=owner)
+        kwargs = {
+            "_trusted_tenant_id": ctx["tenant_id"], "_trusted_user_id": ctx["user_id"],
+            "to": to, "script_title": "开场·技术栈匹配",
+        }
+        return _call(domain_flow.execute_domain(BossSendToTool(), operation, kwargs))
+
+    def test_durable_similar_name_no_brief_leak(self, temp_tenant_with_user):
+        """durable 话术读取：甲对「张三」→ 可见范围无精确同名，不带简历摘要"""
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b,
+            candidate_name="张三", job_name="PHP开发工程师（Laravel）",
+            ocr_text="乙账号张三的简历正文。",
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="八年 Laravel 经验，主导过日活十万级 SaaS。",
+        )
+        r = self._durable_script(ctx, "张三")
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["match_score"] is None
+        assert r["key_info"] is None
+        assert "resume_excerpt" not in r
+
+    def test_durable_exact_name_has_excerpt(self, temp_tenant_with_user):
+        """对照：durable 话术读取对精确同名「张三丰」带本人简历摘录"""
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        _seed_php_job(ctx)
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"],
+            candidate_name="张三丰", job_name="PHP开发工程师（Laravel）",
+            ocr_text="八年 Laravel 经验，主导过日活十万级 SaaS。",
+        )
+        r = self._durable_script(ctx, "张三丰")
+        assert r["code"] == "SCRIPT_NEEDS_FILL"
+        assert r["resume_excerpt"].startswith("八年 Laravel 经验")

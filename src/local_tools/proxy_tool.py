@@ -2470,20 +2470,19 @@ def _truncate_key_info(key_info: Any) -> Optional[Dict[str, Any]]:
 def _resume_match_brief(
     tenant_id: str, candidate_name: str, owner_user_id: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
-    """按姓名定位简历（同名多条取最新），取评分结果 + OCR 摘录。无简历返回 None。
+    """按姓名定位简历（可见范围内精确同名才定位，同名多条取最新），取评分结果 + OCR 摘录。
 
-    owner_user_id 非 None（普通账号）只在本人简历内定位（管理员 None = 全租户）。
-    返回 {resume_id, match_score, key_info（截断版）, ocr_excerpt}；
+    无精确同名返回 None（不回退到模糊近似名结果，避免「张三」误关联「张三丰」，
+    评审修复 2026-12-20）。owner_user_id 非 None（普通账号）只在本人简历内定位
+    （管理员 None = 全租户）。返回 {resume_id, match_score, key_info（截断版）, ocr_excerpt}；
     match_score / key_info 为 None 表示该简历未评分（评分失败留 NULL 的设计 §3 兜底路径）。
     """
-    data = recruiting_resume_service.list_resumes(
-        tenant_id, keyword=candidate_name, page=1, page_size=5, owner_user_id=owner_user_id
+    latest = recruiting_resume_service.latest_resume_by_exact_name(
+        tenant_id, candidate_name, owner_user_id=owner_user_id
     )
-    items = data.get("items") or []
-    exact = [r for r in items if r.get("candidate_name") == candidate_name] or items
-    if not exact:
+    if not latest:
         return None
-    full = recruiting_resume_service.get_resume(tenant_id, exact[0]["id"], owner_user_id=owner_user_id)
+    full = recruiting_resume_service.get_resume(tenant_id, latest["id"], owner_user_id=owner_user_id)
     if not full:
         return None
     return {
@@ -2497,19 +2496,17 @@ def _resume_match_brief(
 def _find_resume_id_by_name(
     tenant_id: str, candidate_name: str, owner_user_id: Optional[str] = None
 ) -> Optional[int]:
-    """按姓名定位简历 id（list_resumes 关键词搜索 + 精确名优先 + 同名取最新），无简历返回 None。
+    """按姓名定位简历 id（可见范围内精确同名才关联 + 同名取最新），无同名返回 None。
 
+    不回退到模糊近似名结果（避免「张三」误关联「张三丰」，评审修复 2026-12-20）。
     owner_user_id 非 None（普通账号）只在本人简历内定位（同名取最新也只取本人范围内的最新）。
     _resume_match_brief 的轻量版：boss_send_to 发送成功后回写沟通记录只用 resume_id，
-    不取评分/摘录，避免多查一次 get_resume。
+    不取评分/摘录。
     """
-    data = recruiting_resume_service.list_resumes(
-        tenant_id, keyword=candidate_name, page=1, page_size=5, owner_user_id=owner_user_id
+    latest = recruiting_resume_service.latest_resume_by_exact_name(
+        tenant_id, candidate_name, owner_user_id=owner_user_id
     )
-    items = data.get("items") or []
-    # 精确同名优先；列表按 created_at DESC 返回，exact[0] 即「精确名优先 + 同名取最新」
-    exact = [r for r in items if r.get("candidate_name") == candidate_name] or items
-    return exact[0]["id"] if exact else None
+    return latest["id"] if latest else None
 
 
 async def _writeback_send_to_comm_log(kwargs: Dict[str, Any], result: Dict[str, Any]) -> None:

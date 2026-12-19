@@ -319,6 +319,49 @@ def resolve_owner_user_id(user_id: Optional[str]) -> Optional[str]:
     return None if is_tenant_admin(user) else user_id
 
 
+def resume_file_visible(
+    tenant_id: Optional[str], file_id: str, *, owner_user_id: Optional[str] = None
+) -> Optional[bool]:
+    """GET /api/files 投递前校验 file_id 是否落在简历可见范围内（只读，评审修复 2026-12-20）。
+
+    返回语义：
+    - 没有任何简历引用该文件 → None（非简历文件，调用方保持原投递行为不变）
+    - 有简历引用 → True（当前身份可见）/ False（不可见，调用方按文件不存在拒绝）
+
+    可见范围口径与简历列表一致：owner_user_id 为 None（管理员）= 全部可见；
+    非 None（普通账号，含匿名占位）仅匹配 user_id（user_id 为空的无归属简历仅管理员可见）。
+    tenant_id 为 None（无租户上下文）：owner_user_id 为 None 视为已认证管理员的全局视图
+    （与中间件对 platform_admin 无 X-Tenant-Id 时保持全局视图语义一致）→ 可见；
+    其余（匿名占位、无租户上下文的普通账号——简历是租户功能）无法确认可见范围 → 不可见。
+    匿名请求由调用方传非 None 的永不匹配占位（见 src/main._ensure_resume_file_visible），
+    绝不能落成 owner_user_id=None 被当成管理员。
+    """
+    ref = psycopg2.extras.Json([{"file_id": file_id}])
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        conditions = "images @> %s::jsonb"
+        params: list = [ref]
+        if tenant_id is not None:
+            conditions += " AND tenant_id = %s"
+            params.append(tenant_id)
+        cursor.execute(
+            f"SELECT 1 FROM bs_recruiting_operator_resumes WHERE {conditions} LIMIT 1",
+            params,
+        )
+        if cursor.fetchone() is None:
+            return None  # 非简历文件：保持原有投递行为
+        if tenant_id is None:
+            return owner_user_id is None  # 无租户上下文：仅已认证管理员按全局语义可见
+        if owner_user_id is None:
+            return True  # 管理员：本租户全部可见
+        cursor.execute(
+            "SELECT 1 FROM bs_recruiting_operator_resumes "
+            "WHERE tenant_id = %s AND images @> %s::jsonb AND user_id = %s LIMIT 1",
+            (tenant_id, ref, owner_user_id),
+        )
+        return cursor.fetchone() is not None
+
+
 # ============== 简历 CRUD 服务 ==============
 
 def create_resume_record_in_tx(
@@ -514,6 +557,34 @@ def list_resumes(
         items = [_row_to_resume(row) for row in cursor.fetchall()]
 
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+def latest_resume_by_exact_name(
+    tenant_id: str, candidate_name: str, *, owner_user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """可见范围内按精确姓名（区分大小写全等）取最新一份简历（列表轻量行），无同名返回 None。
+
+    智能体工具的自动关联专用（发消息回写沟通记录、话术模式取简历摘要、单人通知留痕）：
+    与 list_resumes(keyword=...) 的模糊包含搜索（列表页产品功能，保持不变）不同，
+    自动关联必须精确同名才关联，避免「张三」误关联到「张三丰」（评审修复 2026-12-20，
+    取代旧的模糊搜索 + 精确为空回退全部模糊结果的口径）。
+    owner_user_id 非 None（普通账号）只在本人简历内取（管理员 None = 全租户），
+    同名多条取 created_at DESC, id DESC 的最新一条。
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        conditions = "tenant_id = %s AND candidate_name = %s"
+        params: list = [tenant_id, candidate_name]
+        if owner_user_id is not None:
+            conditions += " AND user_id = %s"
+            params.append(owner_user_id)
+        cursor.execute(
+            f"SELECT {_LIST_COLUMNS} FROM bs_recruiting_operator_resumes "
+            f"WHERE {conditions} ORDER BY created_at DESC, id DESC LIMIT 1",
+            params,
+        )
+        row = cursor.fetchone()
+        return _row_to_resume(row) if row else None
 
 
 def list_distinct_jobs(tenant_id: str, owner_user_id: Optional[str] = None) -> List[str]:

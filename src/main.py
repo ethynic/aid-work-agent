@@ -1034,8 +1034,37 @@ def _get_file_info(file_id: str) -> dict | None:
     return resolve_delivery_file_info(file_id, cached or None)
 
 
+def _ensure_resume_file_visible(request: Request, file_id: str) -> None:
+    """简历图片按简历可见范围校验（评审修复 2026-12-20）。
+
+    非简历文件（没有任何简历引用）不受影响；被简历引用且当前身份不可见时按
+    文件不存在 404，不泄露存在性（可见范围判定与 src/api/recruiting_operator
+    简历端点同口径：管理员全租户，普通账号仅本人）。身份三态：
+    - 匿名（无用户上下文）→ 传永不匹配的空串占位（绝不能落成 owner_user_id=None
+      被服务层当成管理员），无法确认可见范围，被简历引用的文件一律拒绝；
+    - 已认证管理员（owner_user_id=None）→ 无租户上下文时按全局视图语义可见；
+    - 普通账号 → 仅本人简历（无租户上下文同样拒绝：简历是租户功能）。
+
+    同步 DB 查询：调用方（async 路由）须经 asyncio.to_thread 调用本函数。
+    """
+    from src.saas.context import get_current_tenant_id
+    from src.saas.permissions.checker import is_tenant_admin
+    from src.services import recruiting_resume_service
+
+    user = auth.get_current_user(request)
+    if user is None:
+        owner_user_id = ""  # 匿名占位：永不匹配任何 user_id
+    else:
+        owner_user_id = None if is_tenant_admin(user) else user["user_id"]
+    visible = recruiting_resume_service.resume_file_visible(
+        get_current_tenant_id(), file_id, owner_user_id=owner_user_id
+    )
+    if visible is False:
+        raise HTTPException(status_code=404, detail="文件不存在或已过期")
+
+
 @app.get("/api/files/{file_id}")
-async def serve_file(file_id: str):
+async def serve_file(file_id: str, request: Request):
     """
     内联方式提供文件（用于浏览器预览图片/PDF等）
     """
@@ -1047,6 +1076,9 @@ async def serve_file(file_id: str):
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="文件不存在或已过期")
 
+    # async 路由不直接跑同步 DB 查询（backend_dev.md）：丢线程池执行（to_thread 会复制上下文变量）
+    await asyncio.to_thread(_ensure_resume_file_visible, request, file_id)
+
     return FileResponse(
         path=str(file_path),
         media_type=file_info["mime_type"],
@@ -1056,7 +1088,7 @@ async def serve_file(file_id: str):
 
 
 @app.get("/api/files/{file_id}/download")
-async def download_file(file_id: str):
+async def download_file(file_id: str, request: Request):
     """
     以附件方式下载文件
     """
@@ -1067,6 +1099,9 @@ async def download_file(file_id: str):
     file_path = Path(file_info["path"])
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="文件不存在或已过期")
+
+    # async 路由不直接跑同步 DB 查询（backend_dev.md）：丢线程池执行（to_thread 会复制上下文变量）
+    await asyncio.to_thread(_ensure_resume_file_visible, request, file_id)
 
     return FileResponse(
         path=str(file_path),

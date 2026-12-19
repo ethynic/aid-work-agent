@@ -287,3 +287,185 @@ class TestWritebackOwnerScope:
         logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], record["id"])
         assert len(logs) == 1
         assert logs[0]["content"] == "您好，聊聊？"
+
+
+class TestWritebackExactNameMatch:
+    """按姓名自动关联只在可见范围内取精确同名（评审修复 2026-12-20）：
+
+    旧实现 list_resumes(keyword) 模糊包含 + 精确为空回退全部模糊结果，
+    普通账号只有「张三丰」时向「张三」发消息会把沟通记录错挂到「张三丰」。
+    """
+
+    def test_similar_name_never_writeback(self, temp_tenant_with_user):
+        """乙账号有「张三」、甲只有「张三丰」：甲向「张三」发消息成功 → 不回写"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三",
+        )
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        r = _send_to(ctx, "张三", "您好，聊聊？", _device_success_payload(to="张三"))
+        assert r["success"] is True
+        # 既不写他人「张三」（不可见），也不模糊挂到本人「张三丰」
+        assert recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], b_record["id"]) == []
+        assert recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], own["id"]) == []
+        assert _comm_log_count(ctx["tenant_id"]) == 0
+
+    def test_exact_name_still_writeback(self, temp_tenant_with_user):
+        """对照：甲对本人精确同名「张三丰」发消息 → 照常回写"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        r = _send_to(ctx, "张三丰", "您好", _device_success_payload(to="张三丰"))
+        assert r["success"] is True
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], own["id"])
+        assert len(logs) == 1 and logs[0]["content"] == "您好"
+
+    def test_duplicate_exact_names_takes_latest(self, temp_tenant_with_user):
+        """甲有两条「张三丰」→ 取最新一条回写（created_at DESC, id DESC）"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        latest = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        r = _send_to(ctx, "张三丰", "您好", _device_success_payload(to="张三丰"))
+        assert r["success"] is True
+        assert _comm_log_count(ctx["tenant_id"]) == 1
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], latest["id"])
+        assert len(logs) == 1
+
+    def test_admin_links_across_accounts_exact_name(self, temp_tenant_with_user):
+        """管理员在两个账号范围内：向「张三」发消息能精确关联到乙账号的「张三」，
+        且不会挂到甲的「张三丰」"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三",
+        )
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            r = _send_to(ctx, "张三", "您好，聊聊？", _device_success_payload(to="张三"))
+        assert r["success"] is True
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], b_record["id"])
+        assert len(logs) == 1 and logs[0]["content"] == "您好，聊聊？"
+        assert recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], own["id"]) == []
+
+
+class _StubSendOwner:
+    """durable 发消息路径的最小 owner 桩：saved_domain 恒未存（首跑），
+    commit_postprocess 对 comm_binding 直接执行 writer 取绑定值；
+    对 comm_log 用真实连接执行 write_comm_log 落库（与 RunnerLocalLifecycle
+    的 owner 事务语义对齐：writer 拿 cursor/row/intent）。"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    async def saved_domain(self, *, branch, ordinal):
+        return None
+
+    async def commit_postprocess(self, *, branch, ordinal, intent, writer):
+        if branch == "send.comm_log":
+            from src.db.database import get_db_connection
+
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                result = writer(cursor, {"tenant_id": self.ctx["tenant_id"], "user_id": self.ctx["user_id"]}, intent)
+                conn.commit()
+            return result
+        return writer(None, None, None)
+
+
+class TestDurableSendWriteback:
+    """durable（cloud_flow.send_message）路径同口径：精确同名才回写沟通记录"""
+
+    def _durable_send(self, ctx, to, message):
+        from types import SimpleNamespace
+        from src.local_tools import cloud_flow
+        from src.local_tools.proxy_tool import BossSendToTool
+
+        payload = _device_success_payload(to=to)
+        owner = _StubSendOwner(ctx)
+        operation = SimpleNamespace(owner=owner)
+        kwargs = {
+            "_trusted_tenant_id": ctx["tenant_id"], "_trusted_user_id": ctx["user_id"],
+            "to": to, "message": message,
+        }
+        with patch.object(cloud_flow, "run_base", new=AsyncMock(return_value=payload)):
+            return _call(cloud_flow.send_message(
+                BossSendToTool(), operation, kwargs, write_back=True,
+            ))
+
+    def test_durable_similar_name_not_written_back(self, temp_tenant_with_user):
+        """乙账号有「张三」、甲只有「张三丰」：durable 发消息成功 → 不回写任何简历"""
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三",
+        )
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        result = self._durable_send(ctx, "张三", "您好，聊聊？")
+        assert result["success"] is True
+        assert _comm_log_count(ctx["tenant_id"]) == 0
+
+    def test_durable_exact_name_writes_comm_log(self, temp_tenant_with_user):
+        """对照：durable 发消息对精确同名「张三丰」回写沟通记录（真实 write_comm_log 落库）"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        result = self._durable_send(ctx, "张三丰", "durable 回写对照消息")
+        assert result["success"] is True
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], own["id"])
+        assert len(logs) == 1 and logs[0]["content"] == "durable 回写对照消息"
+
+    def test_durable_admin_links_across_accounts(self, temp_tenant_with_user):
+        """管理员 durable 发消息：精确关联到乙账号的「张三」，不挂甲的「张三丰」"""
+        from src.services import recruiting_resume_service
+        from src.services import recruiting_resume_timeline_service
+
+        ctx = temp_tenant_with_user
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="张三",
+        )
+        own = recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], ctx["user_id"], candidate_name="张三丰",
+        )
+        with patch(
+            "src.db.models.UserDB.get_by_id",
+            return_value={"user_id": ctx["user_id"], "role": "tenant_admin"},
+        ):
+            result = self._durable_send(ctx, "张三", "管理员精确关联")
+        assert result["success"] is True
+        logs = recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], b_record["id"])
+        assert len(logs) == 1 and logs[0]["content"] == "管理员精确关联"
+        assert recruiting_resume_timeline_service.list_comm_logs(ctx["tenant_id"], own["id"]) == []
