@@ -9,7 +9,7 @@
 | Phase 3 | 独立测试与 CodeReview（旧基线 `feat/boss-card-age-filter`） | ✅ 完成（2026-12-18） | 集成 224 通过（基线 211 + 新增 13）、相关单测 900+ 通过、启动检查三项通过；CR 无 P0/P1；16 个历史/环境失败经基线对照确认无关 |
 | Phase 4 | 移植到 master 基线并重新回归 | ✅ 完成（2026-12-18） | 分支 `feat/resume-library-visibility`（基于 origin/master `5ba94b9e9`，提交 `60252452b`，源码自动合并无冲突）；招聘集成 224 通过、跟进/轮询集成 4 通过 1 跳过、`tests/unit/local_tools` 1264 通过 8 跳过、compileall/import/app 导入通过。环境遗留：本机镜像缺 `rfc8785`，`test_plugin_operations.py`、`test_runtime_plugin_tools.py` 收集失败（与本次无关，需按环境手册重建镜像） |
 | Phase 5 | 合并前同步 master 并回归 | ✅ 完成（2026-12-19） | 合入 origin/master `93b9cb203`（合并提交 `1f357ed8f`，无冲突，仅 `docs/ideas_finished.md` 自动合并）；合并后招聘集成 7 个文件 157 通过、`tests/unit/local_tools/test_proxy_tool.py` 28 通过，退出码均为 0 |
-| Phase 6 | 评审修复：简历图片按可见范围校验、按姓名自动关联改精确同名 | ✅ 完成（2026-12-20） | 开发（含一次回炉）→ 独立测试 → 只读 CR 通过，无 P0/P1。独立测试：图片可见范围 10、近似姓名 76、招聘回归 98、文件路由回归 43 + 64、`tests/unit/local_tools` 1268 通过 8 跳过、前端 12 通过；compileall、`import src.main`、前端构建与 i18n 检查通过 |
+| Phase 6 | 评审修复：简历图片按可见范围校验、按姓名自动关联改精确同名 | ✅ 完成（2026-12-20） | 开发（含一次回炉）→ 独立测试 → 只读 CR 通过，无 P0/P1。独立测试：图片可见范围 10、近似姓名 76、招聘回归 98、文件路由回归 43 + 64、`tests/unit/local_tools` 1268 通过 8 跳过、前端 12 通过；compileall、`import src.main`、前端构建与 i18n 检查通过。合并前组合验证（与 `feat/boss-inbound-greeting` 的合并结果）：PostgreSQL 集成 17 个文件 340 用例通过（其中 1 个 master 既有用例按新口径调整后复跑，见问题 5） |
 
 ## 评审修复（2026-12-19 评审，2026-12-20 修复）
 
@@ -22,6 +22,7 @@
 - **匿名消费方核对**：`recruiting_notify_service`（企微通知只发文本，无图片 URL）、`recruiting_resume_timeline_service` 均不外发简历图片的 `/api/files/...` 地址；前端仅 `ResumeDetail.vue` 渲染简历图片（列表页只显示张数）。无合法的匿名简历图片消费方。
 - **前端改动**：`ResumeDetail.vue` 预览改为带 `Authorization` 头 fetch blob 后用对象 URL 展示（卸载/重载时统一 revoke；加载失败的主图区与缩略图降级提示，不白屏不静默），下载改为带鉴权头 fetch blob 后复用 `frontend/web/utils/download.ts` 的 `downloadViaBlob` 保存；`zh-CN`/`en` 新增 `recruiting.resume.detail.imageUnavailable` 文案。职位详情、数据看板等非简历页面的图片直链不动。
 - **测试**：新增 `tests/integration/test_recruiting_file_visibility.py`（10 用例：他人 manual/boss/boss_inbound 图片与无归属简历图片 404、本人与管理员 200、已登录管理员无租户上下文 200、匿名简历图片 404、非简历文件普通用户与匿名保持 200、共享文件任一可见引用即可见），修复前拒绝用例全失败（路由当时尚无 request 鉴权链路），修复后 10 通过；`ResumeDetail.test.ts` 覆盖预览/下载带 Authorization 头、404 降级、卸载释放，12 用例通过。
+- **master 既有用例的调整**：合并前组合验证（2026-12-20，与 `feat/boss-inbound-greeting` 的合并结果）暴露出 master 既有用例 `tests/integration/agent_runner_service/test_local_resume_flow.py::test_actual_detail_vl_covered_fee_insert_match_and_shared_image_delivery` 仍按旧行为匿名下载简历图片并断言 200，组合状态下 1 失败 / 339 通过。该用例验证的是「落盘的简历图片能经文件路由原样投递」，与本修复的预期不冲突，只改测试：下载探针 `file_download_probe.py` 挂上与 `src/main.py` 相同的 `TenantContextMiddleware`，用例改为断言匿名 404、简历所属账号（真实 token + `X-Tenant-Id`）200 且字节一致。调整前在本分支单独复现为 404 失败，调整后 `test_local_resume_flow.py` 与 `test_shared_worker_artifacts.py` 共 6 通过（非简历文件的匿名投递仍为 200）；同步到合并结果后复跑 `test_local_resume_flow.py`、`test_shared_worker_artifacts.py`、`test_local_inbound_flow.py`、`test_recruiting_file_visibility.py` 共 25 通过。这次调整顺带补上了真实中间件链路的覆盖：此前的可见范围用例直接替换 `get_current_tenant_id`，不经过中间件；现在验证了普通账号经真实 `TenantContextMiddleware` 能取到本人简历图片。
 - **遗留风险**：每次 `/api/files` 投递多一次只读查询（含匿名的非简历公开文件），文件投递从此依赖数据库可用；`bs_recruiting_operator_resumes.images` 没有索引，`images @> %s::jsonb` 在已登录请求里是本租户范围内的扫描、匿名请求里是跨全部租户的扫描——当前数据量下可接受，数据量上来后再评估给 `images` 建 GIN 索引（本次不做迁移）。没有「已登录普通账号但无租户上下文」的用例（服务层该分支返回不可见，逻辑直接）。
 
 ### 问题 6 [P2] 权限过滤后可能误关联近似姓名
