@@ -72,14 +72,30 @@ public static class WeComForegroundInput {
 }
 public static class TitleClipboard {
  public static int Reads = 0;
+ public static int PerCopyReads;
  public static string Mode;
  public static int Elapsed;
  public static DateTime UtcNow {
-  get { return Mode != null && Mode.StartsWith("retained-") ? DateTime.MinValue.AddMilliseconds(Elapsed) : DateTime.UtcNow; }
+  get { return Mode != null && (Mode.StartsWith("retained-") || Mode == "phased-expired") ? DateTime.MinValue.AddMilliseconds(Elapsed) : DateTime.UtcNow; }
  }
  public static string GetText(object format) {
   if (format == null || format.ToString() != "UnicodeText") throw new ArgumentException();
   Reads++;
+  if (Mode.StartsWith("phased-")) {
+   PerCopyReads++;
+   if (Mode == "phased-before") return WeComWin32.Text;
+   if (PerCopyReads == 1 || Mode == "phased-continuous") {
+    WeComWin32.Sequence += 2;
+    if (Mode == "phased-foreign") WeComWin32.Owner = 404;
+    if (Mode == "phased-focus") WeComWin32.Foreground = 404;
+    return "invalidated-title";
+   }
+   if (Mode == "phased-busy" && PerCopyReads == 2) throw new InvalidOperationException();
+   if (Mode == "phased-focus-late") WeComWin32.Foreground = 404;
+   if (Mode == "phased-dpi-late") WeComWin32.Dpi = 192;
+   if (Mode == "phased-expired") Elapsed += 1501;
+   return Mode == "phased-wrong" ? "peer" : WeComWin32.Text;
+  }
   if (Reads == 1 &&
       (Mode == "generation-after-read" || Mode == "foreign-after-read" || Mode == "focus-after-read")) {
    WeComWin32.Sequence += 2;
@@ -184,7 +200,9 @@ function Add-TestTitleChord { param($Vk)
         [WeComWin32]::Text = 'Peer'
         [WeComWin32]::Owner = if ($script:RemoteTakeover -or
             ([TitleClipboard]::Mode -eq 'reopen' -and $script:Chords -lt 3)) { 404 } else { 202 }
-        [WeComWin32]::Sequence++
+        [TitleClipboard]::PerCopyReads = 0
+        if ([TitleClipboard]::Mode -like 'phased-*') { [WeComWin32]::Sequence += 10 }
+        else { [WeComWin32]::Sequence++ }
     }
     return $true
 }
@@ -257,6 +275,10 @@ function Write-DriverLog { param($Message)
     if ($script:LogsFail) { throw 'private-diagnostic-error' }
     if ($script:LoseForegroundBeforeCopy -and $Message -match '^title_copy phase=copy_chord_begin ') {
         [WeComWin32]::Foreground = 404
+    }
+    if ([TitleClipboard]::Mode -eq 'phased-before' -and $Message -match '^title_copy phase=copy_read_begin ' -and
+        [WeComWin32]::Sequence -eq 10 + 12 * $script:Chords - 2) {
+        [WeComWin32]::Sequence += 2
     }
     if ([TitleClipboard]::Mode -like '*-before-read' -and $Message -match '^title_copy phase=copy_read_begin .* copy_attempt=1\b') {
         [WeComWin32]::AdvanceSequenceOnNextSample = $true
@@ -334,10 +356,31 @@ $rejected = $false
 try { [void](Focus-WeComSearchBox -MainHwnd 101) } catch { $rejected = $_.Exception.Message -like 'WECOMDRIVE|UI_CHANGED|*' }
 Assert-True ($rejected -and [WeComForegroundInput]::Closed -eq 0 -and [WeComForegroundInput]::Searches -eq 0) (
     'never close or search through an unrelated focused child')
+foreach ($mode in @('phased-before','phased-during','phased-busy')) {
+    $r = Run-Case $false $false -Calibration -ClipboardMode $mode
+    $expectedReads = switch ($mode) { 'phased-before' { 1 } 'phased-during' { 2 } 'phased-busy' { 3 } }
+    Assert-True ($r.title -ceq 'Peer' -and $r.chords -eq 1 -and $r.reads -eq $expectedReads -and
+        ($r.logs -join ';') -match 'copy_read_begin[^;]*seq=20 .*copy_read_generation_changed[^;]*seq=22 .*copy_read_end[^;]*seq=22 .*copy_recovered' -and
+        ($r.logs -join ';') -notmatch 'invalidated-title|Peer') (
+        "calibration must discard the first sample and read the exact self name on a stable generation ($mode)")
+}
+foreach ($mode in @('phased-wrong','phased-continuous','phased-foreign','phased-expired')) {
+    $r = Run-Case $false $false -Calibration -ClipboardMode $mode
+    $expectedReads = if ($mode -eq 'phased-foreign') { 3 } else { 6 }
+    Assert-True ($r.failure -like '*clipboard_changed*' -and $null -eq $r.title -and $r.chords -eq 3 -and
+        $r.reads -eq $expectedReads) "an untrusted title cannot be used or retried indefinitely ($mode)"
+}
+foreach ($mode in @('phased-focus','phased-focus-late','phased-dpi-late')) {
+    $r = Run-Case $false $false -Calibration -ClipboardMode $mode
+    [WeComWin32]::Dpi = 96
+    $expectedReads = if ($mode -eq 'phased-focus') { 1 } else { 2 }
+    Assert-True ($r.failure -like '*window_changed*' -and $null -eq $r.title -and $r.chords -eq 1 -and
+        $r.reads -eq $expectedReads) "a change in the foreground or DPI must stop calibration recovery ($mode)"
+}
 $r = Run-Case $false $false -Calibration -ClipboardMode generation-after-read
-Assert-True ($r.title -ceq 'Peer' -and $r.titleClicks -eq 2 -and $r.chords -eq 2 -and $r.reads -eq 2 -and
-    ($r.logs -join ';') -match 'copy_read_generation_changed.*copy_recovered[^;]*copy_attempt=2') (
-    'standalone calibration must discard a stale title and recover through a fresh selection')
+Assert-True ($r.title -ceq 'Peer' -and $r.titleClicks -eq 1 -and $r.chords -eq 1 -and $r.reads -eq 2 -and
+    ($r.logs -join ';') -match 'copy_read_generation_changed.*copy_recovered[^;]*copy_attempt=1') (
+    'standalone calibration must discard an invalidated sample before taking another, independent of sequence delta')
 $r = Run-Case $false $false -Calibration -ClipboardMode reopen
 Assert-True ($r.title -ceq 'Peer' -and $r.chords -eq 3 -and $r.order -ceq 'input,contact-title,input,contact-title,reopen,input,contact-title') (
     'a final self chat reopen must precede the last fresh selection')
@@ -615,4 +658,4 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=78'
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=88'

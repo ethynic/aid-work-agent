@@ -20,7 +20,7 @@ export interface SendBaseline {
 }
 
 /** Internal comparison only. Do not pass account or conversation IDs on process command lines. */
-export function sessionProbeArgs(plan: SendBaseline, pid: number, version?: string): string[] {
+export function sessionProbeArgs(plan: Pick<SendBaseline, 'account' | 'conversationId'>, pid: number, version?: string): string[] {
   if (version !== '5.0.13.8035') return []
   const python = resolveLocaldbPython()
   if (!python) return []

@@ -84,6 +84,39 @@ test('one monitor snapshot hints only supplied current-account conversations, ne
   }
 })
 
+test('recall at a saved wb1 boundary preserves the next question for both single and batch reads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wecom-recall-'))
+  try {
+    const { deps, current } = await groupMonitorFixture(dir)
+    changeGroupFixture(dir, 'verify-wechat-sender')
+    const op = createWecomReadSessionsOperation(deps)
+    const session = sessionLocator(current.account, 'R:fixture-a')
+    const read = (cursor?: string) => op.execute({ sessions: [session], cursor }, ctx())
+    const first = await read()
+    changeGroupFixture(dir, 'append', { text: 'about to be recalled' })
+    const before = await read(first.data!.cursor as string)
+    const cursor = before.data!.cursor as string
+    changeGroupFixture(dir, 'recall-last')
+    changeGroupFixture(dir, 'append', { text: 'recalled before being read' })
+    changeGroupFixture(dir, 'recall-last')
+    changeGroupFixture(dir, 'append', { text: 'actual question' })
+    type Page = { messages: { msg_id: number; side: string; text: string }[] }
+    const after = await read(cursor)
+    assert.equal(after.code, 'OK')
+    const messages = (after.data!.sessions as Page[])[0]!.messages
+    assert.deepEqual(messages.map(m => m.side), ['timeline', 'peer'])
+    assert.equal(messages[1]!.text, 'actual question')
+    const pending = after.data!.pending_sessions as { message_ids: number[] }[]
+    assert.deepEqual(pending[0]!.message_ids, [messages[1]!.msg_id])
+    const batch = await op.execute({ monitor_batch: { version: 1, targets: [{ session, cursor }] } }, ctx())
+    const target = (batch.data!.monitor_batch as { targets: (Page & { next_cursor: string })[] }).targets[0]!
+    assert.deepEqual(target.messages, messages)
+    for (const next of [target.next_cursor, after.data!.cursor as string]) {
+      assert.deepEqual((await read(next)).data!.sessions, [], 'new question is processed once')
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('pending voice holds only its group without an empty cursor or change wait, then resumes in order', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wecom-voice-'))
   try {

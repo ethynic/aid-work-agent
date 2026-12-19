@@ -540,6 +540,34 @@ async def test_settlement_during_monitor_receipt_refills_from_the_committed_curs
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('reply_mode', [None, 'prepare'])
+async def test_new_reply_instructions_override_platform_bias_without_changing_old_submissions(monkeypatch, reply_mode):
+    monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', Mock())
+    batch = {'tenant_id': 'tenant', 'id': 1, 'task_id': 2, 'session': 'group', 'batch_end_msg_id': 102,
+             'agent_id': 'assistant', 'web_session_id': 'web', 'device_id': 'device', 'reply_mode': reply_mode,
+             'instruction_snapshot': '只回答业务相关的问题',
+             'input_snapshot': {'messages': [{'msg_id': 102, 'sender_platform': 'wecom'}]}}
+    text = await proxy_dispatcher._resolve_submit_text(batch)
+    old = {**batch, 'submit_text': text, 'input_snapshot': {'reply_policy': 'ai_decides'}}
+    before = proxy_dispatcher.build_submit_body(old, text)['prompt_augmentations']
+    prompts = proxy_dispatcher.build_submit_body(batch, text)['prompt_augmentations']
+    assert prompts[0] == before[0] == batch['instruction_snapshot']
+    assert 'sender_platform' not in before[1], 'a replay must retain the old Runner request digest'
+    assert 'sender_platform' in prompts[1] and '不得' in prompts[1] and '同事' in prompts[1]
+    assert '同等' in prompts[1] and '明确限定' in prompts[1] and '业务' in prompts[1]
+    assert '范围外' in prompts[1] and '不回复' in prompts[1] and 'unanswered' in prompts[1]
+    assert 'wechat' in prompts[1] and 'wecom' in prompts[1] and '默认优先服务微信客户' not in prompts[1]
+    assert '历史批次的 unanswered' in prompts[1] and '不沿用按平台忽略提问的旧结论' in prompts[1]
+    assert '严禁用 JSON 代替发送' not in before[1]
+    if reply_mode == 'prepare':
+        assert '不调用发送工具' in prompts[1] and '必须实际调用发送工具' not in prompts[1]
+    else:
+        assert '完成必要的信息核对后，必须实际调用发送工具' in prompts[1]
+        assert '拿到工具结果后才生成结案 JSON' in prompts[1] and '严禁用 JSON 代替发送' in prompts[1]
+        assert '若调用结果未知' in prompts[1] and '不得补发' in prompts[1]
+
+
+@pytest.mark.asyncio
 async def test_combined_answer_guidance_is_frozen_only_for_new_multi_message_preparations(monkeypatch):
     store = Mock()
     monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', store)

@@ -348,7 +348,8 @@ function Invoke-WeComMentionCodec($Python, $Request) {
         Assert-True ($Request.seed -ceq [WeComWin32]::Composer -and $Request.archive -ceq 'AA==') 'only the exact newly entered plain template may reach the codec'
         return 'AQ=='
     }
-    if ($Request.archive -cne 'AQ==') { return 'mismatch' }
+    if ($Request.archive -cne 'AQ==') { return 'member_mismatch' }
+    if ([WeComWin32]::Mode -eq 'mention-wrong-body') { return 'body_mismatch' }
     if ([WeComWin32]::Mode -eq 'mention-change-after-proof') {
         [WeComWin32]::Owner = 404
         [WeComWin32]::Sequence++
@@ -523,7 +524,7 @@ function Test-WeComMentionReadback {
         [WeComWin32]::Pastes -eq 1 -and [WeComWin32]::MentionCopies -eq 1 -and [WeComWin32]::ForeignReads -eq 0) (
         'a complete stable proof remains valid if the clipboard changes while its captured archive is verified: ' + $r.failure)
     foreach ($mode in @('mention-twice', 'mention-other-control', 'mention-window-moved', 'mention-focus-after-proof',
-            'mention-wrong-draft')) {
+            'mention-wrong-draft', 'mention-wrong-body')) {
         $r = Run-Case $mode
         Assert-True ($null -eq $r.result -and $r.failure -like 'WECOMDRIVE|UI_CHANGED|*' -and -not $r.keys -and
             [WeComWin32]::Pastes -eq 1 -and [WeComWin32]::ForeignReads -eq 0 -and
@@ -535,11 +536,20 @@ function Test-WeComMentionReadback {
             Assert-True ($r.logs -match 'composer_clipboard_changed[^;]*copy_attempt=1.*composer_clipboard_changed[^;]*copy_attempt=2') (
                 'a second lost snapshot must stop without a third verification attempt')
         }
-        if ($mode -eq 'mention-wrong-draft') {
+        if ($mode -in @('mention-wrong-draft', 'mention-wrong-body')) {
             Assert-True ($null -ne [WeComWin32]::ComposerRich) 'cleanup must preserve a draft that failed exact rich verification'
         }
+        if ($mode -eq 'mention-wrong-draft') {
+            Assert-True ($r.logs -match 'phase=mention_member_mismatch ' -and $r.failure -match '成员 ID') 'report member mismatch without the member identity'
+        }
+        if ($mode -eq 'mention-wrong-body') {
+            Assert-True ($r.logs -match 'phase=mention_body_mismatch ' -and $r.failure -match '正文') 'report body mismatch without draft text'
+        }
+        if ($mode -eq 'mention-focus-after-proof') {
+            Assert-True ($r.logs -match 'phase=mention_focus_lost ' -and $r.failure -match '焦点') 'focus loss after a valid proof is not a content mismatch'
+        }
     }
-    Write-Output 'PS_MENTION_CLIPBOARD_OK cases=9'
+    Write-Output 'PS_MENTION_CLIPBOARD_OK cases=10'
 }
 
 if ($MentionOnly) {

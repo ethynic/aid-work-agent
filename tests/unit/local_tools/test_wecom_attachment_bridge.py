@@ -216,6 +216,44 @@ async def test_proxy_skips_transparent_sticker_and_static_emoji_without_triggeri
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('answer,expected', [
+    ('实拍一件灰色圆领卫衣', 'available'), ('[表情]', 'ignored'), (TimeoutError(), 'unreadable'),
+])
+async def test_large_photo_emoji_verdict_requires_a_second_read_of_the_same_image(
+        assets, tmp_path, monkeypatch, proxy_state, answer, expected):
+    stream = BytesIO()
+    Image.new('RGB', (1152, 1536), 'grey').save(stream, 'PNG')
+    raw = receipt(stream.getvalue())
+    vl = AsyncMock(side_effect=['[表情]', answer])
+    monkeypatch.setattr('src.tools.image.image_read_tool.ImageReadTool._call_vl', vl)
+    result = await materialize(raw, proxy_state, tmp_path)
+    assert await materialize(raw, proxy_state, tmp_path) == result
+    assert vl.await_count == 2, 'a cached verdict must not trigger another billable call'
+    first, second = vl.await_args_list
+    assert first.args[3] == second.args[3] and first.args[2] != second.args[2]
+    assert all('商品' in call.args[2] and '完整报错原文' in call.args[2] for call in (first, second))
+    attachment = result['data']['attachment']
+    assert attachment['status'] == expected
+    if expected == 'available':
+        assert attachment['description'] == answer
+    if expected == 'unreadable':
+        assert attachment['error_code'] == 'ATTACHMENT_VISION_UNAVAILABLE'
+    assert 'image' not in attachment
+
+
+@pytest.mark.asyncio
+async def test_large_ordinary_photo_costs_one_vision_call(assets, tmp_path, monkeypatch, proxy_state):
+    stream = BytesIO()
+    Image.new('RGB', (768, 1024), 'white').save(stream, 'PNG')
+    vl = AsyncMock(return_value='白色运动鞋')
+    monkeypatch.setattr('src.tools.image.image_read_tool.ImageReadTool._call_vl', vl)
+    result = await materialize(receipt(stream.getvalue()), proxy_state, tmp_path)
+    assert result['data']['attachment']['description'] == '白色运动鞋'
+    vl.assert_awaited_once()
+    assert '实拍' in vl.await_args.args[2] and '无字' in vl.await_args.args[2]
+
+
+@pytest.mark.asyncio
 async def test_proxy_recognition_failure_is_bounded_and_does_not_mask_runner_control(
         assets, tmp_path, monkeypatch, proxy_state):
     vl = AsyncMock(side_effect=[asyncio.CancelledError(), CheckpointFailure(), TimeoutError('secret')])

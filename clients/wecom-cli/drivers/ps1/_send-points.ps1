@@ -46,7 +46,7 @@ function Get-WeComCachedPoints([int64]$Hwnd) {
             -not (Test-WeComCalibrationGeometry $main $point $dpi)) { return $null }
     return @{ x = [int]$point.title_x; y = [int]$point.title_y; divider_x = [int]$point.divider_x;
         input_x = [int]$point.input_x; input_y = [int]$point.input_y;
-        cache_path = $path; source = 'cache' }
+        w = $main.W; h = $main.H; dpi = $dpi; cache_path = $path; source = 'cache' }
 }
 
 function Get-WeComTitlePoint([int64]$Hwnd, [string]$ImagePath) {
@@ -495,6 +495,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
             $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
             $copySeq = $null
             $copyOwner = [IntPtr]::Zero
+            $resampling = $false
             while ([DateTime]::UtcNow -lt $deadline) {
                 if ($null -eq $copySeq) {
                     $seq = [WeComWin32]::GetClipboardSequenceNumber()
@@ -527,7 +528,7 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                     $copySeq = $seq
                 }
                 if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
-                        ($RequireForeground -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
+                        (($RequireForeground -or $resampling) -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
                 Write-WeComTitleCopyTrace $clock 'copy_read_begin' $copyTrace $copySeq
                 $observedSeq = [WeComWin32]::GetClipboardSequenceNumber()
                 $sameOwner = $copyOwner -eq [WeComWin32]::GetClipboardOwner()
@@ -545,11 +546,26 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 if (-not $sameOwner -or $copySeq -ne $observedSeq) {
                     $reason = if ($sameOwner) { 'copy_read_generation_changed' } else { 'copy_owner_changed' }
                     Write-WeComTitleCopyTrace $clock $reason $copyTrace $observedSeq
+                    # 本人标题可能分批发布格式。丢弃旧读数，仅在原所有者未变时重新采样一代。
+                    if ($Calibration -and $CalibrationName -and $sameOwner -and -not $resampling) {
+                        $copySeq = $observedSeq
+                        $resampling = $true
+                        continue
+                    }
                     if ($attempt -lt $maxAttempts) { continue copyAttempt }
                     throw 'clipboard_changed'
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title)) {
-                    if ($attempt -gt 1) { Write-WeComTitleCopyTrace $clock 'copy_recovered' $copyTrace $copySeq }
+                    if ($resampling) {
+                        if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
+                            -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi)) { throw 'window_changed' }
+                        if ([DateTime]::UtcNow -ge $deadline -or
+                            -not [string]::Equals($title, $CalibrationName, [StringComparison]::Ordinal)) {
+                            if ($attempt -lt $maxAttempts) { continue copyAttempt }
+                            throw 'clipboard_changed'
+                        }
+                    }
+                    if ($resampling -or $attempt -gt 1) { Write-WeComTitleCopyTrace $clock 'copy_recovered' $copyTrace $copySeq }
                     return $title
                 }
                 Write-WeComTitleCopyTrace $clock 'copy_empty' $copyTrace $copySeq
@@ -1089,7 +1105,22 @@ function Open-WeComNamedChat([int64]$Hwnd, [string]$Name, [switch]$AfterColdCali
     } catch {}
 }
 
-function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir) {
+function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir, [switch]$ReuseCache,
+        [string]$SessionPython, [int]$SessionPid, [string]$SessionScope, [string]$SessionDigest) {
+    if ($ReuseCache) {
+        $mainHwnd = Resolve-WeComMainWindow -NoRestore
+        if ((Get-WeComWindowInfo ([IntPtr]$mainHwnd)).Pid -ne $SessionPid) {
+            Throw-DriverError 'UI_CHANGED' '标定前企业微信主进程已变化'
+        }
+        $cached = Get-WeComCachedPoints -Hwnd $mainHwnd
+        if ($cached) {
+            Write-WeComCalibrationTrace 'cache_hit' @{
+                title_x = $cached.x; title_y = $cached.y; input_x = $cached.input_x; input_y = $cached.input_y;
+                divider_x = $cached.divider_x; w = $cached.w; h = $cached.h; dpi = $cached.dpi
+            }
+            return $cached
+        }
+    }
     try {
         $cachePath = Get-WeComPointCachePath
         if (Test-Path -LiteralPath $cachePath) {
@@ -1100,13 +1131,36 @@ function Invoke-WeComCalibration([string]$SelfName, [string]$ArtifactDir) {
     $mainHwnd = Resolve-WeComMainWindow
     Open-WeComNamedChat -Hwnd $mainHwnd -Name $SelfName
     $mainHwnd = Resolve-WeComMainWindow
+    $matched = $false
+    if ($ReuseCache) {
+        $main = Get-WeComWindowInfo ([IntPtr]$mainHwnd)
+        if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '标定时企业微信主进程已变化' }
+        $matched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+    }
     $path = Join-Path $ArtifactDir 'calibration.png'
     [void](Get-WeComWindowSnapshot -Hwnd $mainHwnd -Path $path)
     $point = Get-WeComTitlePoint -Hwnd $mainHwnd -ImagePath $path
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section 'contact' -Point $point -Calibration -CalibrationName $SelfName
-    if (-not [string]::Equals($title, $SelfName, [StringComparison]::Ordinal)) {
-        Write-WeComCalibrationTrace 'self_title_mismatch'
-        Throw-DriverError 'UI_CHANGED' '自会话标题与本人显示名不一致，未缓存坐标或发送消息'
+    if ($matched) {
+        # ID 只核实本人会话。新输入点须实际取得编辑光标，不能清稿或试输。
+        Initialize-WeComSearchFocusWin32
+        Initialize-WeComForegroundInput
+        if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$mainHwnd) $main $point.dpi) -or
+                -not (Enter-WeComTextComposer $main $point)) {
+            Throw-DriverError 'UI_CHANGED' '标定窗口已变化或无法点击输入区，未缓存坐标'
+        }
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-WeComTextComposerFocus $main $point @{})) {
+            if ($wait.ElapsedMilliseconds -ge 500) { Throw-DriverError 'UI_CHANGED' '未确认标定输入区焦点，未缓存坐标' }
+            Start-Sleep -Milliseconds 25
+        }
+        $matched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+    }
+    if (-not $matched) {
+        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section 'contact' -Point $point -Calibration -CalibrationName $SelfName
+        if (-not [string]::Equals($title, $SelfName, [StringComparison]::Ordinal)) {
+            Write-WeComCalibrationTrace 'self_title_mismatch'
+            Throw-DriverError 'UI_CHANGED' '自会话标题与本人显示名不一致，未缓存坐标或发送消息'
+        }
     }
     Save-WeComTitlePoint $point
     Write-WeComCalibrationTrace 'saved' @{

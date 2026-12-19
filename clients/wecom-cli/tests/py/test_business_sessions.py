@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from test_localdb_query import (drv, WorkdirFixture, SELF, PEER, CONV_S, CONV_R1,
@@ -324,6 +325,33 @@ class BusinessSessionsTest(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(self.read(state=first['state'], limit=50)['error'], 'CURSOR_STALE')
+
+    def test_recall_exception_requires_an_exact_target_and_intact_row_with_both_markers(self):
+        target = {'conversation_id': CONV_R1}
+        first = self.read(targets=[target])
+        state = first['state']
+        with closing(sqlite3.connect(self.path)) as conn:
+            def change(ct, flag):
+                conn.execute('UPDATE message_table SET content_type=?, flag=?, content=NULL WHERE message_id=?',
+                             (ct, flag, state['after_id']))
+                conn.commit()
+
+            def rejected(cid, point):
+                self.assertEqual(self.read(targets=[{'conversation_id': cid}], state=point)['error'], 'CURSOR_STALE')
+                entry = self.read(monitor_batch=[{'index': 0, 'conversation_id': cid, 'state': point}])['monitor_batch'][0]
+                self.assertEqual(entry['code'], 'CURSOR_UNSUPPORTED')
+
+            change(1011, 32)
+            self.assertTrue(self.read(targets=[target], state=state)['ok'])
+            self.assertEqual(self.read(state=state)['error'], 'CURSOR_STALE')
+            rejected(CONV_S, state)
+            rejected(CONV_R1, {**state, 'anchor': 'bad'})
+            for ct, flag in [(1011, 0), (2, 32)]:
+                change(ct, flag)
+                rejected(CONV_R1, state)
+            conn.execute('DELETE FROM message_table WHERE message_id=?', (state['after_id'],))
+            conn.commit()
+            rejected(CONV_R1, state)
 
     def test_baseline_pages_old_sessions_and_keeps_arrivals_during_initial_scan(self):
         old_conv = 'S:%s_500' % SELF

@@ -301,6 +301,8 @@ type BusinessSession<T> = { conversation_id: string; name: string | null; kind: 
 function normalizeBusinessMessages(rows: BusinessMessage[], account: string, baseline: boolean) {
   const byId = new Map(rows.map(row => [row.message_id, row]))
   return normalizeMessages(rows, account).map(message => ({ ...message,
+    ...(message.content_type === 1011 && message.flag === 32
+      ? { side: 'timeline' as const, kind: 'system' as const, system: true, text: '[消息已撤回]' } : {}),
     mentions: byId.get(message.msg_id)?.mentions ?? [],
     mentions_complete: byId.get(message.msg_id)?.mentions_complete ?? false,
     sender_name_source: byId.get(message.msg_id)?.sender_name_source ?? 'unresolved',
