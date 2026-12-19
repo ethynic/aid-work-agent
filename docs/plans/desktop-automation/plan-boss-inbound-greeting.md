@@ -105,6 +105,7 @@
 - 提示按钮与职位详情说明的窄屏观感没有实际查看（容器内无法登录查看）。按钮容器是 `flex-wrap`，说明是一行次要文字。
 - CLI 的 `AGENTS.md` 没有逐个工具的清单（只有分层说明和一条历史基线备注），不需要随新工具同步。
 - 插件 1.3.0 的验包只核验了本机 Runtime 2.0.10，`build-info.json` 里 `bossBusiness` 为 `not_run`。真实业务调用与真机写动作留待授权后验证，未上架 agent2。
+- 合并前把关（2026-12-19）：与 `feat/resume-library-visibility` 试合并无冲突，双方都改过 `proxy_tool.py`、`domain_flow.py`、`recruiting_operator.py`、`recruiting_job_service.py`、`recruiting_resume_service.py`。组合状态上 PostgreSQL 集成 279 通过、CLI 相关 7 个测试文件通过，在临时工作区验证后已删除。
 
 ## 风险与待确认
 
@@ -118,6 +119,7 @@
 - Phase 3 的真机写动作验证依赖用户授权。未授权前该阶段只能完成单测与只读核验，进度表如实登记。
 - `tests/integration/agent_runner_service` 全目录在本机有 46 个失败和 6 个错误，分布在 23 个文件。已在 `origin/master`（`ab755e2e9`）的独立工作区跑同样这 23 个文件核对：失败数与逐文件分布完全一致，属既有问题（runner 表迁移一致性、微信注册夹具、心跳类用例等），与本分支无关。这些文件不计入本任务的通过范围。
 - `tests/unit/services/agent_runner` 全目录在本机 pytest 全部通过，但进程退出码是 87：`usage_context.py` 的既有退出守卫在解释器退出时调用 `os._exit(87)`，`origin/master` 上同样如此。判断结果看 pytest 汇总行，不要把这个退出码当成失败去追。
+- `tests/unit/tools` 全目录在本机容器内有 56 个失败，分布在 8 个文件（表快照缓存、景点搜索封面图、Excel 模板 AI 等，均与招聘无关）。已在 `origin/master`（`93b9cb203`）同环境核对，失败清单逐条一致，属既有问题。本任务相关的 `test_local_tool_auto_assembly.py` 通过；此前登记的单元通过数只覆盖 `local_tools` 与该文件。
 
 ## 提交约定
 
