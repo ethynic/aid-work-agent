@@ -8,6 +8,7 @@
 | Phase 2 | 智能体工具层：按姓名取简历、职位库统计按可见范围 | ✅ 完成（2026-12-18） | legacy 三处与 durable 流两处（独立测试补修）同口径 |
 | Phase 3 | 独立测试与 CodeReview（旧基线 `feat/boss-card-age-filter`） | ✅ 完成（2026-12-18） | 集成 224 通过（基线 211 + 新增 13）、相关单测 900+ 通过、启动检查三项通过；CR 无 P0/P1；16 个历史/环境失败经基线对照确认无关 |
 | Phase 4 | 移植到 master 基线并重新回归 | ✅ 完成（2026-12-18） | 分支 `feat/resume-library-visibility`（基于 origin/master `5ba94b9e9`，提交 `60252452b`，源码自动合并无冲突）；招聘集成 224 通过、跟进/轮询集成 4 通过 1 跳过、`tests/unit/local_tools` 1264 通过 8 跳过、compileall/import/app 导入通过。环境遗留：本机镜像缺 `rfc8785`，`test_plugin_operations.py`、`test_runtime_plugin_tools.py` 收集失败（与本次无关，需按环境手册重建镜像） |
+| Phase 5 | 合并前同步 master 并回归 | ✅ 完成（2026-12-19） | 合入 origin/master `93b9cb203`（合并提交 `1f357ed8f`，无冲突，仅 `docs/ideas_finished.md` 自动合并）；合并后招聘集成 7 个文件 157 通过、`tests/unit/local_tools/test_proxy_tool.py` 28 通过，退出码均为 0 |
 
 ## 背景与目标
 
