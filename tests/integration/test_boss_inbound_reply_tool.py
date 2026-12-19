@@ -16,6 +16,8 @@
 测试数据全部为虚构姓名与摘要；不连接 Chrome。
 """
 
+import hashlib
+import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -192,6 +194,32 @@ def _call(coro):
         loop.close()
 
 
+def _reply_dispatch(tenant_id, user_id, args):
+    """派发打桩（与 TestDispatchPrecheck 同款）：只截获最终 CLI 入参，不建 invocation。"""
+    device = {"id": "dev-x", "selected": True, "status": "active",
+              "capabilities_json": {"provider_id": "ai.aidwork.boss-recruiting",
+                                    "declared_tools": {"boss-recruiting": ["boss_inbound_reply"]},
+                                    "plugin_manifest_digests": {"boss-recruiting": "sha256:" + "c" * 64}}}
+    tool = BossInboundReplyTool()
+    with patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True), \
+         patch.object(LocalToolProxyTool, "_dispatch_and_wait",
+                      new=AsyncMock(return_value={"success": True, "data": {}})) as base:
+        result = _call(tool._dispatch_and_wait(tenant_id, user_id, None, device, args, None))
+    return result, base
+
+
+def _script_token(job_id, content=SCRIPT):
+    return hashlib.sha256(f"{str(uuid.UUID(str(job_id)))}\n{content}".encode("utf-8")).hexdigest()
+
+
+def _invocation_count(tenant_id):
+    from src.db.database import get_db_connection
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) AS n FROM local_tool_invocations WHERE tenant_id=%s", (tenant_id,))
+        return cursor.fetchone()["n"]
+
+
 # ============== 派发前解析（真实简历行） ==============
 
 
@@ -202,7 +230,11 @@ class TestDispatchPrecheck:
                                       "declared_tools": {"boss-recruiting": ["boss_inbound_reply"]},
                                       "plugin_manifest_digests": {"boss-recruiting": "sha256:" + "c" * 64}}}
 
-    def _dispatch(self, tenant_id, user_id, args):
+    def _dispatch(self, tenant_id, user_id, args, *, token_job=None, token_content=SCRIPT):
+        # script_token 缺省按 token_job 职位与标准正文计算（评审修复问题 1 后的合法模型入参）；
+        # 个别用例显式不传以覆盖派发层兜底拒绝。
+        if token_job is not None and "script_token" not in args:
+            args = {**args, "script_token": _script_token(token_job, token_content)}
         tool = BossInboundReplyTool()
         with patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True), \
              patch.object(LocalToolProxyTool, "_dispatch_and_wait",
@@ -214,7 +246,8 @@ class TestDispatchPrecheck:
         tenant_id, user_id = tenant_user
         job = _create_job_with_script(tenant_id)
         rid = _create_inbound_resume(tenant_id, user_id, job["id"])
-        result, base = self._dispatch(tenant_id, user_id, {"resume_id": rid, "exchange": "wechat"})
+        result, base = self._dispatch(tenant_id, user_id, {"resume_id": rid, "exchange": "wechat"},
+                                      token_job=job["id"])
         assert result["success"] is True
         cli_args = base.await_args.args[5]
         assert cli_args == {"followup": {**_target(), "resume_id": rid},
@@ -240,7 +273,8 @@ class TestDispatchPrecheck:
         assert result["success"] is False and "未配置「主动应答」话术" in result["message"]
         job_tpl = _create_job_with_script(tenant_id, "虚构占位话术职位", script="你好{{name}}")
         rid_tpl = _create_inbound_resume(tenant_id, user_id, job_tpl["id"])
-        result, base = self._dispatch(tenant_id, user_id, {"resume_id": rid_tpl})
+        result, base = self._dispatch(tenant_id, user_id, {"resume_id": rid_tpl},
+                                      token_job=job_tpl["id"], token_content="你好{{name}}")
         assert result["success"] is False and "{{" in result["message"]
         assert base.await_count == 0
 
@@ -553,3 +587,148 @@ class TestRecord:
         followup = _followup_of(tenant_id, rid)
         assert followup["reply_status"] == "unknown"  # 消息结果未知：保持 unknown
         assert followup["phone"] == "not_sent"  # skipped 明确 → not_sent
+
+
+# ============== 话术 token（评审修复问题 1：用户确认的话术不可被替换） ==============
+
+
+class TestScriptToken:
+    """派发前核对 reply_script.token：扫描展示 → 回复派发之间话术被编辑/换序、或 token
+    属于别的职位时，以 REPLY_SCRIPT_CHANGED 拒绝（effect none、不建 invocation、不预留）。"""
+
+    def test_matching_token_dispatches_and_cli_args_stay_unchanged(self, tenant_user):
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "exchange": "wechat",
+                                        "script_token": _script_token(job["id"])})
+        assert result["success"] is True, result.get("message")
+        cli_args = base.await_args.args[5]
+        # CLI 入参形状不变：token 只做服务端派发前校验，不进 { followup, message, exchange }
+        assert cli_args == {"followup": {**_target(), "resume_id": rid},
+                            "message": SCRIPT, "exchange": "wechat"}
+        assert "script_token" not in json.dumps(cli_args)
+
+    def test_edited_content_rejected_without_invocation(self, tenant_user):
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        script = recruiting_job_service.first_inbound_reply_script(tenant_id, job["id"])
+        recruiting_job_service.update_script(tenant_id, script["id"], content="同事改过的话术")
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "script_token": _script_token(job["id"])})
+        assert result["success"] is False and result["code"] == "REPLY_SCRIPT_CHANGED"
+        assert result["effect"] == "none" and "重新" in result["message"]
+        assert base.await_count == 0
+        assert _invocation_count(tenant_id) == 0
+        assert "reply_status" not in _followup_of(tenant_id, rid)
+
+    def test_reordered_script_rejected(self, tenant_user):
+        """另一条话术升为排序第一条 → 与用户确认的不一致，拒绝"""
+        tenant_id, user_id = tenant_user
+        job = recruiting_job_service.create_job(tenant_id, job_name="虚构换序职位")
+        created = recruiting_job_service.create_script(tenant_id, job["id"], category="主动应答",
+                                                       title="第一条", content=SCRIPT, sort_order=1)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        recruiting_job_service.create_script(tenant_id, job["id"], category="主动应答",
+                                             title="新第一条", content="新正文", sort_order=0)
+        recruiting_job_service.update_script(tenant_id, created["id"], sort_order=2)
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "script_token": _script_token(job["id"])})
+        assert result["success"] is False and result["code"] == "REPLY_SCRIPT_CHANGED"
+        assert base.await_count == 0 and _invocation_count(tenant_id) == 0
+
+    def test_token_of_other_job_rejected(self, tenant_user):
+        tenant_id, user_id = tenant_user
+        job_a = _create_job_with_script(tenant_id)
+        job_b = _create_job_with_script(tenant_id, "虚构另一职位")
+        rid = _create_inbound_resume(tenant_id, user_id, job_a["id"])
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "script_token": _script_token(job_b["id"])})
+        assert result["success"] is False and result["code"] == "REPLY_SCRIPT_CHANGED"
+        assert base.await_count == 0
+
+    def test_missing_token_rejected_at_dispatch(self, tenant_user):
+        """派发层兜底：入参缺 token（未经 InputModel 的调用）同样拒绝，不派发"""
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        result, base = _reply_dispatch(tenant_id, user_id, {"resume_id": rid})
+        assert result["success"] is False and result["code"] == "REPLY_SCRIPT_CHANGED"
+        assert base.await_count == 0 and _invocation_count(tenant_id) == 0
+
+    def test_missing_or_malformed_token_fails_args_validation(self, tenant_user):
+        """入参校验：script_token 必填且为 64 位十六进制（模型入参层与 _validate_args 同步）"""
+        from pydantic import ValidationError
+        tool = BossInboundReplyTool()
+        assert tool._validate_args({"resume_id": 1, "script_token": "a" * 64}) is None
+        assert tool._validate_args({"resume_id": 1}) is not None
+        assert tool._validate_args({"resume_id": 1, "script_token": "ZZZZ"}) is not None
+        assert tool._validate_args({"resume_id": 1, "script_token": "a" * 63}) is not None
+        with pytest.raises(ValidationError):
+            tool.InputModel.model_validate({"resume_id": 1})
+        with pytest.raises(ValidationError):
+            tool.InputModel.model_validate({"resume_id": 1, "script_token": "短"})
+        parsed = tool.InputModel.model_validate({"resume_id": 1, "script_token": "b" * 64})
+        assert parsed.script_token == "b" * 64
+
+
+# ============== 改绑职位（评审修复问题 2：B 岗话术不得发给 A 岗会话） ==============
+
+
+class TestJobMismatch:
+    """原会话职位（boss_target->>'job'）必须与简历当前职位（job_name）一致：改绑过职位的
+    简历拒绝自动回复（REPLY_NOT_ALLOWED，effect none），不影响其他简历。"""
+
+    def test_rebound_resume_rejected_and_unbound_control_dispatches(self, tenant_user):
+        tenant_id, user_id = tenant_user
+        job_a = _create_job_with_script(tenant_id)
+        job_b = _create_job_with_script(tenant_id, "虚构改绑职位")
+        rid = _create_inbound_resume(tenant_id, user_id, job_a["id"])
+        assert resume_service.update_resume(tenant_id, rid, job_id=job_b["id"]) is not None
+        rebound = resume_service.get_resume(tenant_id, rid)
+        assert rebound["job_name"] == "虚构改绑职位"
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "script_token": _script_token(job_b["id"])})
+        assert result["success"] is False and result["code"] == "REPLY_NOT_ALLOWED"
+        assert "不一致" in result["message"]
+        assert base.await_count == 0 and _invocation_count(tenant_id) == 0
+        assert "reply_status" not in _followup_of(tenant_id, rid)
+        # 对照：未改绑的简历照常派发
+        rid_ok = _create_inbound_resume(tenant_id, user_id, job_a["id"])
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid_ok, "script_token": _script_token(job_a["id"])})
+        assert result["success"] is True, result.get("message")
+
+    def test_reserve_after_resolve_rejects_rebound_row(self, tenant_user):
+        """解析通过后、入队前被改绑：预留加锁 SELECT 按 job_name=boss_target->>'job' 收紧 →
+        失配抛 STOP，invocation 插入一并回滚（无残留行）"""
+        tenant_id, user_id = tenant_user
+        job_a = _create_job_with_script(tenant_id)
+        job_b = _create_job_with_script(tenant_id, "虚构改绑职位")
+        rid = _create_inbound_resume(tenant_id, user_id, job_a["id"])
+        assert boss_followup.resolve_inbound(tenant_id, user_id, rid) is not None
+        resume_service.update_resume(tenant_id, rid, job_id=job_b["id"])
+        mismatch = boss_followup.resolve_inbound(tenant_id, user_id, rid)
+        assert mismatch == {"job_mismatch": True}
+        device = _create_device(tenant_id, user_id)
+        args = {"followup": {**_target(), "resume_id": rid}, "message": SCRIPT, "exchange": "both"}
+        with pytest.raises(repository.DeviceOperationUnresolved):
+            _create_invocation(tenant_id, user_id, device, args)
+        assert _invocation_count(tenant_id) == 0
+
+    def test_unbound_resume_still_rejected_without_job(self, tenant_user):
+        """job_name 为空（未关联/清除关联职位）仍走既有「未关联职位」拒绝，不落 job_mismatch：
+        「可能改绑过职位」的提示只适用于 job_name 非空且与原会话职位不一致的行"""
+        tenant_id, user_id = tenant_user
+        job_a = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job_a["id"])
+        # PATCH 空串语义：清除关联，job_id 与 job_name 一并置 NULL
+        assert resume_service.update_resume(tenant_id, rid, job_id="") is not None
+        record = boss_followup.resolve_inbound(tenant_id, user_id, rid)
+        assert record is not None and "job_mismatch" not in record
+        result, base = _reply_dispatch(tenant_id, user_id,
+                                       {"resume_id": rid, "script_token": _script_token(uuid.uuid4())})
+        assert result["success"] is False and "未关联职位" in result["message"]
+        assert base.await_count == 0

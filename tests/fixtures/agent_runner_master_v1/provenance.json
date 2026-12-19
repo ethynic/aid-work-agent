@@ -8,8 +8,8 @@
     },
     "recruiting-operator/SUBAGENT.md": {
       "source": "subagents/recruiting-operator/SUBAGENT.md",
-      "sha256": "3c17f8ebccd6a6c02023064ad17859b7c23f170793e8ef32b5bf5b247f86ae05"
+      "sha256": "3b35e5ad4f0c9c34111ac41f6942f0ab70bae90a1a5f2dcdcda881636e6013bc"
     }
   },
-  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix) and again 2026-12-18 for the inbound-greeting work (plan-boss-inbound-greeting.md Phase 4): recruiting-operator gains boss_inbound_scan/read/reply and the inbound-greeting workflow, which takes the auto-reply script from boss_inbound_scan's reply_script and calls boss_inbound_reply only after the user explicitly approves job + verbatim script + send-and-exchange. runtime_manifest.py frozen bytes unchanged."
+  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix), 2026-12-18 for the inbound-greeting work (plan-boss-inbound-greeting.md Phase 4), and 2026-12-19 for the review fixes: recruiting-operator gains boss_inbound_scan/read/reply and the inbound-greeting workflow, which takes the auto-reply script from boss_inbound_scan's reply_script and calls boss_inbound_reply only after the user explicitly approves job + verbatim script + send-and-exchange; the 2026-12-19 refresh adds passing reply_script.token through as script_token and re-running boss_inbound_scan + re-consent on REPLY_SCRIPT_CHANGED. commit still points at 0583049e6d (re-stamp after the review-fix commit). runtime_manifest.py frozen bytes unchanged."
 }

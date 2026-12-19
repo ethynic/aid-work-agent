@@ -91,10 +91,15 @@ def _model_proof(row,state,fact,key,phase):
 
 
 def validate_domain_phases(row,state,fact,cls,arguments):
-    from src.local_tools.proxy_tool import BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool,BossSendToTool,BossSendCurrentTool
+    # BossInboundReadTool 的 durable 阶段与 boss_resume_detail 同一套 resume.* 分支
+    # （评审 2026-12-19：scan/read 恢复缺口——can_restore 意图比对放行后，这里也要认它）；
+    # BossInboundScanTool 没有 domain 阶段，走 heal-only 空集分支即可。
+    from src.local_tools.proxy_tool import (BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool,
+        BossSendToTool,BossSendCurrentTool,BossInboundReadTool)
     phases = state.resources.get('local_domain_phases') or {}
     relevant = [(key,phase) for key,phase in phases.items() if phase.get('tool_call_id')==fact.call.id]
-    if cls not in (BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool,BossSendToTool,BossSendCurrentTool):
+    if cls not in (BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool,BossSendToTool,
+                   BossSendCurrentTool,BossInboundReadTool):
         return all(phase['branch'].startswith('heal.') for _,phase in relevant)
     if cls is BossResumeNextTool:
         from .resume_next_proof import continuation_arguments

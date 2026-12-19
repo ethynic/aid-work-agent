@@ -114,11 +114,16 @@ async def inbound_read_result(proxy, operation, phase_kwargs):
     outcome = await process_item(operation.owner, tenant_id=context.tenant_id,
         execution_id=context.agent_execution_id, tool_call_id=context.tool_call_id,
         invocation_id=original['invocation_id'], device_id=ref['request']['device_id'],
-        item_ordinal=0, payload=payload if isinstance(payload, dict) else {}, source='boss_inbound')
+        item_ordinal=0, payload=payload if isinstance(payload, dict) else {}, source='boss_inbound',
+        user_id=context.user_id)
     if not outcome['success']:
         return {**original, **outcome, 'data': metadata or None}
     summary = outcome['data']
-    message = f"简历已存入简历库：{summary['candidate_name']}"
+    if summary.get('already_stored'):
+        # 查重命中（评审修复问题 3）：返回既有简历摘要，未重复识别和计费
+        message = f"该牛人简历已在简历库（此前已处理），未重复识别和计费：{summary['candidate_name']}"
+    else:
+        message = f"简历已存入简历库：{summary['candidate_name']}"
     if summary.get('job_name'):
         message += f" · {summary['job_name']}"
     message += f" · {summary['image_count']} 张截图"

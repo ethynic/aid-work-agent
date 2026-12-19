@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import uuid as uuid_module
@@ -389,6 +390,18 @@ def first_inbound_reply_script(tenant_id: str, job_id: str) -> Optional[Dict[str
         )
         row = cursor.fetchone()
     return _row_to_script(row) if row else None
+
+
+def inbound_reply_script_token(job_id: str, script: Dict[str, Any]) -> str:
+    """扫描返回话术的内容指纹：sha256(规范 job_id + '\n' + strip 后正文)。
+
+    语义是「用户确认的是这个职位 + 这段正文」：boss_inbound_reply 派发前按当前首条话术
+    重算并比对（评审修复问题 1），扫描展示与回复派发之间话术被编辑/换序、或简历改绑职位
+    时指纹失配，拒绝派发。正文取 strip 后的 content，与回复实际下发的口径一致。
+    """
+    normalized_job_id = str(uuid_module.UUID(str(job_id)))
+    content = str((script or {}).get("content") or "").strip()
+    return hashlib.sha256(f"{normalized_job_id}\n{content}".encode("utf-8")).hexdigest()
 
 
 def _attach_script_views(job: Dict[str, Any], scripts: List[Dict[str, Any]]) -> Dict[str, Any]:

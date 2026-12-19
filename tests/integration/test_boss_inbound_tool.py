@@ -11,6 +11,7 @@
 测试数据全部为虚构姓名与摘要。
 """
 
+import hashlib
 import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -170,6 +171,22 @@ def billed(monkeypatch):
 
     monkeypatch.setattr("src.local_tools.proxy_tool.resume_recognition_price", lambda: 1.0)
     monkeypatch.setattr("src.local_tools.proxy_tool._bill_resume_recognition", fake_bill)
+    return counter
+
+
+@pytest.fixture
+def vl_counter(monkeypatch):
+    """给 _stub_vl 的 VL 评估再包一层计数（「第二次不再识别」断言用）"""
+    from src.services import resume_vl_service
+
+    counter = MagicMock()
+    current = resume_vl_service.evaluate_resume
+
+    async def counting(*args, **kwargs):
+        counter()
+        return await current(*args, **kwargs)
+
+    monkeypatch.setattr(resume_vl_service, "evaluate_resume", counting)
     return counter
 
 
@@ -395,9 +412,48 @@ class TestInboundScanFilter:
                 _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
                 job_id=job["id"], limit=5,
             ))
+        expected_token = hashlib.sha256(
+            f"{str(uuid.UUID(job['id']))}\n第一条内容".encode("utf-8")).hexdigest()
         assert result["success"] is True
-        assert result["data"]["reply_script"] == {"title": "第一条", "content": "第一条内容"}
+        assert result["data"]["reply_script"] == {"title": "第一条", "content": "第一条内容",
+                                                  "token": expected_token}
         assert "boss_target" not in json.dumps(result, ensure_ascii=False)
+
+    def test_reply_script_token_tracks_content_change(self, temp_tenant_with_user, temp_storage_dir):
+        """reply_script.token = sha256(规范 job_id + '\n' + strip 正文)：正文编辑后 token 变化；
+        换序后第一条换人 token 同步变化；正文两端空白按 strip 后口径参与指纹"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构主动职位")
+        created = recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                                       title="第一条", content="  第一条内容  ", sort_order=0)
+        fake = _cli_success(_scan_result(["刘草威"]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        def scan_reply_script():
+            with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+                return _call(BossInboundScanTool().execute(
+                    _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                    job_id=job["id"],
+                ))["data"]["reply_script"]
+
+        script = scan_reply_script()
+        expected = hashlib.sha256(f"{str(uuid.UUID(job['id']))}\n第一条内容".encode("utf-8")).hexdigest()
+        assert script["content"] == "第一条内容" and script["token"] == expected
+        # 同事在职位管理编辑正文 → token 变化
+        recruiting_job_service.update_script(ctx["tenant_id"], created["id"], content="改后的正文")
+        changed = scan_reply_script()
+        assert changed["content"] == "改后的正文" and changed["token"] != expected
+        # 换序：另一条升为排序第一条 → token 是新第一条的指纹
+        other = recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                                     title="新第一条", content="新正文", sort_order=0)
+        recruiting_job_service.update_script(ctx["tenant_id"], created["id"], sort_order=1)
+        swapped = scan_reply_script()
+        swapped_expected = hashlib.sha256(
+            f"{str(uuid.UUID(job['id']))}\n新正文".encode("utf-8")).hexdigest()
+        assert swapped["title"] == "新第一条" and swapped["token"] == swapped_expected != expected
+        assert swapped["token"] != changed["token"]
 
     def test_reply_script_null_without_script(self, temp_tenant_with_user, temp_storage_dir):
         """职位没有配置「主动应答」话术 → reply_script 为 null"""
@@ -470,3 +526,223 @@ class TestInboundScanFilter:
             ))
         assert result["success"] is False and result["code"] == "UI_CHANGED"
         assert result["data"] is None
+
+
+# ============== 旧名单查重（评审修复问题 3：同一牛人不得重复入库、重复扣识别费） ==============
+
+
+class TestInboundReadDedup:
+    def _read(self, ctx, name):
+        # 每次读取用独立 invocation id（真实链路每次调用各一个 invocation）：
+        # 查重排除的是「本次 invocation」自己的行，两次读取互不排除
+        self._seq = getattr(self, "_seq", 0) + 1
+        fake = {**_cli_success(_read_payload(name, target=_target(name))),
+                "invocation_id": f"inv-dedup-{self._seq}"}
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+            return _call(BossInboundReadTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                job_id=JOB_ID, name=name, candidate_ref=_ref(name), _session_id=None,
+            ))
+
+    def test_second_read_of_same_target_skips_vl_fee_and_store(
+        self, temp_tenant_with_user, temp_storage_dir, billed, vl_counter
+    ):
+        """同一四元组第二次 read（另一 invocation）：VL 不再调用、识别费只记一次、库里只有一行、
+        返回同一 resume_id 且 already_stored=True"""
+        ctx = temp_tenant_with_user
+        name = "周重复"
+        first = self._read(ctx, name)
+        assert first["success"] is True
+        assert billed.call_count == 1 and vl_counter.call_count == 1
+        second = self._read(ctx, name)
+        assert second["success"] is True, second.get("message")
+        assert second["data"]["already_stored"] is True
+        assert second["data"]["resume_id"] == first["data"]["resume_id"]
+        assert second["data"]["candidate_name"] == name
+        assert vl_counter.call_count == 1, "第二次读取不得再进 VL 识别"
+        assert billed.call_count == 1, "识别费只记一次"
+        assert _count_resumes(ctx["tenant_id"]) == 1
+
+    def test_retry_after_first_vl_failure_stores_normally(
+        self, temp_tenant_with_user, temp_storage_dir, billed, monkeypatch
+    ):
+        """首次识别失败未入库 → 查不到行，重试照常识别、计费、入库（可重试）"""
+        from src.services import resume_vl_service
+
+        ctx = temp_tenant_with_user
+        name = "吴失败"
+        calls = {"n": 0}
+
+        async def flaky(bands, candidate_name, job_ctx=None, model_param=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise resume_vl_service.ResumeVLError("首次识别失败（测试注入）")
+            return {
+                "name_seen": candidate_name,
+                "resume_summary": f"{candidate_name}：后端工程师（VL stub）",
+                "score": 82, "match_summary": "经验匹配",
+                "key_info": {"education": "本科"}, "model": "GLM-5.3-Flash", "usage": None,
+            }
+
+        monkeypatch.setattr(resume_vl_service, "evaluate_resume", flaky)
+        first = self._read(ctx, name)
+        assert first["success"] is False and first["code"] == "RESUME_VL_FAILED"
+        assert calls["n"] == 1 and billed.call_count == 0
+        assert _count_resumes(ctx["tenant_id"]) == 0
+        second = self._read(ctx, name)
+        assert second["success"] is True
+        assert calls["n"] == 2 and billed.call_count == 1
+        assert _count_resumes(ctx["tenant_id"]) == 1
+        assert "already_stored" not in second["data"]
+
+    def test_concurrent_store_during_vl_not_rebilled_or_restored(
+        self, temp_tenant_with_user, temp_storage_dir, billed, monkeypatch
+    ):
+        """VL 期间另一调用已入库同一四元组 → 计费前复查命中：不再扣费、不再入库、返回既有简历"""
+        from src.services import resume_vl_service
+
+        ctx = temp_tenant_with_user
+        name = "郑并发"
+        other_target = _target(name)
+
+        async def racer(bands, candidate_name, job_ctx=None, model_param=None):
+            resume_service.create_resume_record(
+                ctx["tenant_id"], ctx["user_id"], candidate_name=name, job_name="虚构主动职位",
+                source="boss_inbound", boss_target=other_target,
+                boss_followup={"inbound_invocation": "other-invocation"},
+                images_base64=[{"data": _TINY_PNG_BASE64, "name": "r.png", "mime_type": "image/png"}],
+            )
+            return {
+                "name_seen": candidate_name, "resume_summary": f"{candidate_name}：测试（VL stub）",
+                "score": 82, "match_summary": "经验匹配",
+                "key_info": {"education": "本科"}, "model": "GLM-5.3-Flash", "usage": None,
+            }
+
+        monkeypatch.setattr(resume_vl_service, "evaluate_resume", racer)
+        result = self._read(ctx, name)
+        assert result["success"] is True, result.get("message")
+        assert result["data"]["already_stored"] is True
+        stored = _get_raw_resume(ctx["tenant_id"], result["data"]["resume_id"])
+        assert stored is not None and stored["boss_followup"]["inbound_invocation"] == "other-invocation"
+        assert billed.call_count == 0, "既有行已入库：本次不得再扣识别费"
+        assert _count_resumes(ctx["tenant_id"]) == 1
+
+
+# ============== durable 同一 invocation 重入（评审修复问题 3：恢复语义） ==============
+
+
+class _PhaseMemoryOwner:
+    """最小 durable 阶段语义：阶段事实存内存，commit 的 writer 打真实库。
+
+    与 Runner 的 LocalPhaseRepository 同一口径——已保存的阶段直接复用其结果，
+    不再执行 writer（fee 不重复扣、insert 不重复插），请求按 intent 逐键核验。
+    """
+
+    def __init__(self, tenant_id, user_id, session_id):
+        self.phases = {}
+        self.row = {"tenant_id": tenant_id, "user_id": user_id, "session_id": session_id}
+
+    async def saved_domain(self, branch, ordinal):
+        return self.phases.get((branch, ordinal))
+
+    async def complete_phase(self, branch, ordinal, intent, result):
+        self.phases[(branch, ordinal)] = {"request": intent, "phase": "completed", "result": result}
+        return result
+
+    async def model_phase(self, branch, ordinal, intent, invoke, purpose=None):
+        return await invoke()
+
+    async def commit_domain(self, branch, ordinal, intent, writer):
+        saved = self.phases.get((branch, ordinal))
+        if saved is not None:
+            return saved["result"]
+        from src.db.database import get_db_connection
+
+        with get_db_connection() as conn:
+            result = writer(conn.cursor(), self.row, intent)
+            conn.commit()
+        self.phases[(branch, ordinal)] = {"request": intent, "phase": "completed", "result": result}
+        return result
+
+
+def _fees_of(tenant_id):
+    from src.db.database import get_db_connection
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT model, credit_cost FROM client_usage_logs WHERE tenant_id=%s "
+                       "AND model='boss_resume_recognition'", (tenant_id,))
+        return [{"model": r["model"], "credit_cost": float(r["credit_cost"])} for r in cursor.fetchall()]
+
+
+class TestProcessItemSameInvocationReentry:
+    @pytest.fixture(autouse=True)
+    def _stub_durable_vl(self, monkeypatch):
+        """durable 链路的 evaluate_resume 带 model_call 形参（经 owner.model_phase 计费路由）；
+        本用例只钉阶段语义，VL 桩直接给 82 分。"""
+        from src.services import resume_vl_service
+
+        async def fake_evaluate(bands, candidate_name, job_ctx=None, model_param=None, model_call=None):
+            return {
+                "name_seen": candidate_name,
+                "resume_summary": f"{candidate_name}：全栈工程师（VL stub）",
+                "score": 82, "match_summary": "经验匹配",
+                "key_info": {"education": "本科"}, "model": "GLM-5.3-Flash", "usage": None,
+            }
+
+        monkeypatch.setattr(resume_vl_service, "evaluate_resume", fake_evaluate)
+
+    def _run(self, owner, ctx, name, invocation_id="inv-reentry"):
+        from src.local_tools.resume_flow import process_item
+        return _call(process_item(
+            owner, tenant_id=ctx["tenant_id"], execution_id="exec-reentry", tool_call_id="call-reentry",
+            invocation_id=invocation_id, device_id="dev-reentry", item_ordinal=0,
+            payload=_read_payload(name, target=_target(name)), source="boss_inbound",
+            user_id=ctx["user_id"]))
+
+    def test_same_invocation_reentry_replays_saved_phases_and_completes_match(
+        self, temp_tenant_with_user, temp_storage_dir, monkeypatch
+    ):
+        """同一 invocation 跑完 process_item 后重入：查重排除本次 invocation，不得把自己
+        刚入库的行当成重复提前返回；已保存的 policy/evaluation/fee/insert 复用（识别费
+        只记一次、库中一行），match 补齐完成。覆盖「insert 已提交、match 未提交」状态
+        （去掉 match 阶段事实后重入）。"""
+        monkeypatch.setattr("src.local_tools.pricing.resume_recognition_price", lambda: 1.0)
+        ctx = temp_tenant_with_user
+        name = "孙重入"
+        owner = _PhaseMemoryOwner(ctx["tenant_id"], ctx["user_id"], "session-reentry")
+        first = self._run(owner, ctx, name)
+        assert first["success"] is True, first.get("message")
+        assert "already_stored" not in first["data"]
+        resume_id = first["data"]["resume_id"]
+        assert len(_fees_of(ctx["tenant_id"])) == 1
+        # 完整跑完后用同一 invocation 再跑一次：阶段全部复用，结果一致
+        second = self._run(owner, ctx, name)
+        assert second["success"] is True and second["data"]["resume_id"] == resume_id
+        assert second["data"]["match_score"] == first["data"]["match_score"]
+        assert len(_fees_of(ctx["tenant_id"])) == 1, "同一 invocation 重入不得重复扣识别费"
+        assert _count_resumes(ctx["tenant_id"]) == 1
+        # insert 已提交、match 未提交：去掉 match 阶段事实后重入 → match 补齐
+        del owner.phases[("resume.match", 0)]
+        third = self._run(owner, ctx, name)
+        assert third["success"] is True and third["data"]["resume_id"] == resume_id
+        assert third["data"]["match_score"] == 82
+        assert _count_resumes(ctx["tenant_id"]) == 1
+        assert len(_fees_of(ctx["tenant_id"])) == 1
+
+    def test_reentry_with_other_invocation_returns_already_stored(
+        self, temp_tenant_with_user, temp_storage_dir, monkeypatch
+    ):
+        """另一 invocation 重入同一四元组（跨调用重复）→ 查重命中 already_stored，
+        不再走 fee/insert/match 阶段"""
+        monkeypatch.setattr("src.local_tools.pricing.resume_recognition_price", lambda: 1.0)
+        ctx = temp_tenant_with_user
+        name = "周跨调用"
+        owner = _PhaseMemoryOwner(ctx["tenant_id"], ctx["user_id"], "session-reentry")
+        first = self._run(owner, ctx, name, invocation_id="inv-cross-1")
+        assert first["success"] is True
+        second = self._run(owner, ctx, name, invocation_id="inv-cross-2")
+        assert second["success"] is True and second["data"]["already_stored"] is True
+        assert second["data"]["resume_id"] == first["data"]["resume_id"]
+        assert len(_fees_of(ctx["tenant_id"])) == 1
+        assert _count_resumes(ctx["tenant_id"]) == 1

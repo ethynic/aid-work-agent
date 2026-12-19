@@ -161,6 +161,7 @@ context:
 - **职位必须先确定**：租户有多个职位时让用户选定，不默认取第一个。
 - **话术一次展示**：话术原文取自 boss_inbound_scan 返回的 reply_script（该职位「主动应答」分类排序第一条），展示给用户并说明「评分达标即原样发送，并申请交换微信、电话」；reply_script 为 null 表示该职位没有配置「主动应答」话术，告知本次只筛选入库、不回复，不要换其他话术绕过。
 - **发送必须显式同意**：boss_inbound_scan 与 boss_inbound_read 可以先做；boss_inbound_reply 必须等用户对「职位 + reply_script 展示的『主动应答』话术原文 + 评分达标即原样发送并申请交换微信、电话」明确同意之后才能调用。用户没有明确同意时（只说了筛选、没有回应话术、或只同意筛选入库），只做到读取入库并汇总，不调用 boss_inbound_reply，也不要替用户默认同意。
+- **script_token 原样传递**：调用 boss_inbound_reply 时把本轮 boss_inbound_scan 返回的 reply_script.token 原样作为 script_token 传入；返回 REPLY_SCRIPT_CHANGED 表示职位或话术已变化（如同事编辑了话术、调整了排序），与用户确认的不一致，必须重新执行 boss_inbound_scan、展示当前话术并重新取得用户同意，不得换其他话术绕过。
 - **边界**：只对评分达标（matched）的牛人主动简历调用 boss_inbound_reply；已处理过的不会出现在名单里，我方已回复过的会自动跳过，不要绕过这些判定。
 - **unknown 不重试**：boss_inbound_reply 返回 unknown 或 EXECUTION_UNKNOWN 时绝不重试，提示用户打开 BOSS 直聘人工核对；返回「已回复过」类拒绝时如实说明。
 - **结束汇总**：入库 N 份、达标 M 份、已回复 K 人、跳过及失败原因。

@@ -107,6 +107,22 @@
 - 插件 1.3.0 的验包只核验了本机 Runtime 2.0.10，`build-info.json` 里 `bossBusiness` 为 `not_run`。真实业务调用与真机写动作留待授权后验证，未上架 agent2。
 - 合并前把关（2026-12-19）：与 `feat/resume-library-visibility` 试合并无冲突，双方都改过 `proxy_tool.py`、`domain_flow.py`、`recruiting_operator.py`、`recruiting_job_service.py`、`recruiting_resume_service.py`。组合状态上 PostgreSQL 集成 279 通过、CLI 相关 7 个测试文件通过，在临时工作区验证后已删除。
 
+## 评审修复（2026-12-19 评审，2026-12-20 修复）
+
+CodeReview 在牛人主动链路上报 4 个问题，本轮逐条修复（测试先行，服务端 + durable + CLI）：
+
+1. **用户确认的话术可能被替换（P1）**：扫描只返回话术原文，回复时只凭 `resume_id` 重新取首条话术，同事编辑正文或调整排序后会把改动后的话术当作用户确认的发出。修复：`reply_script` 增加 `token = sha256(规范 job_id + '\n' + strip 正文)`；`boss_inbound_reply` 模型入参增加必填 `script_token`，派发前与当前首条话术重算的指纹比对，失配返回 `REPLY_SCRIPT_CHANGED`（effect none、不建 invocation、不预留、不扣费，只暂停这份简历），提示重新扫描、重新展示话术并重新取得同意。token 不进 CLI 入参（`{followup, message, exchange}` 形状不变，恢复契约测试仍过）；恢复语义新增 `boss_followup.intent_matches`，比对前剔除 `script_token`，`overlay_flow.poll_operation` 与 `local_recovery` 两处改走它，避免误判 `LOCAL_PHASE_INTENT_CHANGED`。智能体指引与夹具副本同步（`commit` 字段待提交后补记）。
+2. **简历改绑职位后会把 B 岗话术发给 A 岗候选人（P1）**：PATCH 改绑只更新 `job_id/job_name`，`match_status` 与 `boss_target`（A 岗会话）原样保留，回复时用旧达标结果 + B 岗话术 + A 岗会话派发。修复：`resolve_inbound` 依据「职位名租户内唯一、改绑回填 canonical job_name」判定 `boss_target->>'job' ≠ job_name` 时返回 `job_mismatch`，派发前以 `REPLY_NOT_ALLOWED` 拒绝（文案提示核对简历）；`_reserve_inbound_reply` 的加锁 SELECT 增加 `AND job_name=boss_target->>'job'`（与 `_BOUND` 同一做法），解析通过后、入队前被改绑也抛 `STOP`。扫描过滤（`filter_processed_targets`）不改。
+3. **旧名单可重复入库并重复扣识别费（P1）**：扫描只在结果里过滤已处理，30 分钟内从另一份名单再发一次 `boss_inbound_read` 会再识别、再扣费、再插一行。修复：`boss_followup.find_stored_inbound`（四元组全等、排除本次 invocation、取最新一条），legacy 与 durable 在识别前、扣费前各查一次，命中直接返回既有摘要 `already_stored=True`；排除本次 invocation 保证同一调用恢复重入（insert 已提交、match 未提交）不会把自己刚入库的行当成重复提前返回，match 照常补齐。首次失败未入库时查不到行，照常识别计费入库。不加迁移、不加唯一索引；并发靠「处理前查重 + 计费前复查」把窗口压到最小，残余窗口登记为遗留风险。
+4. **同名不同头像能唯一定位却在点击后被拒（P2，CLI）**：定位按引用/四元组唯一命中，但 `inspectInbound` 复用的 `greetingIdentity` 按「同名必须唯一」抛错，read/reply 都在点击一次后报 `UI_CHANGED`，发送后的交换核验同因失败。修复：`greetingIdentity` 增加可选 inbound 模式——同名条目按 `source-job` + 头像摘要收窄，恰好一条才通过；四元组完全重复、收窄后 0 条、点开选中的不是目标、头部姓名/职位不符、账号不符仍安全退出（不点击不输入不发送，`opener.open` 之后仍核验选中项与头部）；旧跟进（我发起）保持「同名必须唯一」不变。`inspectInbound` 与 `boss_inbound_reply` 的 `checkFollowup` 传 inbound 模式，`boss_inbound_scan`/`boss_inbound_read`/旧跟进调用点不变。
+
+测试（先写后改，服务端修复前 11 个用例失败已核实；CLI 同名 read 用例在实现回退版下以「目标姓名重名或原职位、头像不符」失败已核实）：`tests/integration/test_boss_inbound_tool.py`（含同一 invocation 两次 `process_item` 的真实库重入用例：阶段复用、识别费只记一次、match 可补齐）、`test_boss_inbound_reply_tool.py`、`tests/integration/agent_runner_service/test_local_inbound_flow.py`（回复带 token、改绑拒绝、两次独立 invocation 只入库计费一次）、`tests/unit/local_tools/test_boss_inbound_reply_tool.py`（intent_matches 与新入参契约）、CLI `tests/inbound-read.test.ts`、`tests/boss-inbound-reply.test.ts`（同名命中、选错对象与头部职位不符安全退出）。
+
+**评审中新发现并修复的缺口（第二轮回炉，2026-12-19）**：`boss_inbound_scan` / `boss_inbound_read` 跨 attempt 的 durable 恢复预检（`LocalRecoveryProof.can_restore` → `original_intent`）会把模型入参（`job_id/limit/name/candidate_ref`）与已绑定调用的阶段参数（`job_name/...`，经 `derive_phase_arguments` 从模型入参转换而来）直接比较，恒不等 → resume 控制被 `LOCAL_PHASE_INTENT_CHANGED` 拒绝。触发条件：这两个工具的 durable 调用所在 attempt 中断（进程被杀或租约过期）后发起恢复；影响：牛人主动扫描/读取的 durable 调用一旦中断即无法恢复，runner 停在 interrupted。属本分支 Phase 1/2 遗留（两个工具只在本分支，此前没有跨 attempt 恢复测试，第一轮评审修复新写用例时暴露）。修复：`BossInboundToolBase` 抽出同步类方法 `resolve_phase_arguments(cls, tenant_id, args)`（模型入参 → 阶段参数的同步核心推导，`derive_phase_arguments` 改为经 `asyncio.to_thread` 调它，行为不变）；`can_restore` 仅对这两个类先用同一推导把模型入参换算成阶段参数再走 `intent_matches`，`ValueError`（职位不存在/非本租户）按既有写法转 `LOCAL_PHASE_INTENT_CHANGED`，其余工具路径不变。第二段：意图比对放行后，read 的恢复仍被 `RECOVERY_TOOL_VERIFICATION_REQUIRED` 拒绝，原因是 `domain_recovery.validate_domain_phases` 的 domain 工具元组只有 5 个老工具，read 的 `resume.*` 阶段被当成非领域分支；修复为把 `BossInboundReadTool` 并入该元组（与 `boss_resume_detail` 走同一套阶段校验），scan 没有领域阶段，走既有的空集分支。测试（先写后改，修复前 scan/read 两个恢复用例以恢复被拒失败已核实）：`test_local_inbound_flow.py` 的 `test_actual_inbound_scan_recovers_after_interrupt`（scan 中断后恢复接续原调用）、`test_actual_inbound_read_resumes_match_after_insert_committed`（read 的 insert 提交后恢复补齐 match，第一轮撤下后加回）、
+`test_actual_inbound_scan_resume_rejected_when_job_resolves_to_another_name`（反例：中断后职位改名，恢复时重导出另一职位名 → resume 控制被 `LOCAL_PHASE_INTENT_CHANGED` 拒绝，runner 停在 interrupted、不新派发）。
+
+**第二轮回炉其他结论（2026-12-19）**：`resolve_inbound` 只在简历已关联职位（`job_name` 非空）且与原会话职位不一致时判 `job_mismatch`；`job_name` 为空（未关联/清除关联）继续走派发前既有的「未关联职位」拒绝（避免把清除关联误报成「可能改绑过职位」），用例 `test_unbound_resume_still_rejected_without_job` 改为构造 `PATCH job_id=''` 清除关联的行并断言「未关联职位」文案。设计文档 §6.1/§6.4 已写明「`script_token` 只是服务端派发前校验、不进 CLI 入参与已绑定调用；恢复比对经 `intent_matches` 剔除 `script_token`」。
+
 ## 风险与待确认
 
 - 列表窗口化重排与画布 1 像素裁剪差已在开发后真机复验：列表滚下后扫描会回顶，读完靠下条目后读靠上的已回复会话会回顶并跳过，读取后浮层已关闭。执行途中页面缩放被改成 90% 时输入守卫拒绝一次，重新调用成功，详见探查报告。
@@ -119,6 +135,7 @@
 - Phase 3 的真机写动作验证依赖用户授权。未授权前该阶段只能完成单测与只读核验，进度表如实登记。
 - `tests/integration/agent_runner_service` 全目录在本机有 46 个失败和 6 个错误，分布在 23 个文件。已在 `origin/master`（`ab755e2e9`）的独立工作区跑同样这 23 个文件核对：失败数与逐文件分布完全一致，属既有问题（runner 表迁移一致性、微信注册夹具、心跳类用例等），与本分支无关。这些文件不计入本任务的通过范围。
 - `tests/unit/services/agent_runner` 全目录在本机 pytest 全部通过，但进程退出码是 87：`usage_context.py` 的既有退出守卫在解释器退出时调用 `os._exit(87)`，`origin/master` 上同样如此。判断结果看 pytest 汇总行，不要把这个退出码当成失败去追。
+- 读取入库查重的并发残余窗口：两个独立的 `boss_inbound_read` 对同一身份四元组并发执行，且都通过了各自的「计费前复查」时，仍可能入库两行、扣两次识别费。本次按「处理前查重 + 计费前复查」把窗口压到「查重 → 计费 → 入库提交」之间，没有加数据库迁移或唯一索引；要彻底消除需要唯一约束加冲突转 `already_stored` 的失败语义设计，留待后续决定。
 - `tests/unit/tools` 全目录在本机容器内有 56 个失败，分布在 8 个文件（表快照缓存、景点搜索封面图、Excel 模板 AI 等，均与招聘无关）。已在 `origin/master`（`93b9cb203`）同环境核对，失败清单逐条一致，属既有问题。本任务相关的 `test_local_tool_auto_assembly.py` 通过；此前登记的单元通过数只覆盖 `local_tools` 与该文件。
 
 ## 提交约定

@@ -258,7 +258,8 @@ class TestCapabilityGate:
 class TestScanPostprocessing:
     async def test_filters_processed_and_slices_limit(self):
         """已处理（本租户本用户 boss_inbound 且四元组全等）被过滤，按原顺序截取 limit；
-        返回给模型的 data 不含 boss_target"""
+        返回给模型的 data 不含 boss_target；reply_script 带 token（评审修复问题 1）"""
+        from src.services.recruiting_job_service import inbound_reply_script_token
         items = [_item("刘草威"), _item("张三丰"), _item("王五")]
         fake = _cli_success(_scan_payload(items))
         processed = [_target("张三丰")]
@@ -281,7 +282,7 @@ class TestScanPostprocessing:
                          "candidate_ref": "boss-inbound-v1:1730000000000:王五"}],
             "total": 3,
             "processed": 1,
-            "reply_script": script,
+            "reply_script": {**script, "token": inbound_reply_script_token(JOB_ID, script)},
         }
         lookup.assert_called_once_with("tenant_inbound", JOB_ID)
         serialized = json.dumps(result, ensure_ascii=False)

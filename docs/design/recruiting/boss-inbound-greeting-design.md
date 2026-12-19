@@ -117,17 +117,21 @@
 
 | 工具 | 模型入参 | 说明 |
 |---|---|---|
-| `boss_inbound_scan` | `job_id`、`limit`（1–50，默认 10） | 校验职位属于本租户，取职位名下发 CLI。结果里去掉 `boss_target`，只给模型 `pending[]: { name, time?, unread?, candidate_ref }`、`processed` 数量，以及 `reply_script`：该职位「主动应答」分类按加载顺序第一条的标题与正文，没有配置时为 `null` |
+| `boss_inbound_scan` | `job_id`、`limit`（1–50，默认 10） | 校验职位属于本租户，取职位名下发 CLI。结果里去掉 `boss_target`，只给模型 `pending[]: { name, time?, unread?, candidate_ref }`、`processed` 数量，以及 `reply_script`：该职位「主动应答」分类按加载顺序第一条的标题、正文与 `token`（`sha256(规范 job_id + '\n' + strip 正文)`，用户确认的是「这个职位 + 这段正文」），没有配置时为 `null` |
 | `boss_inbound_read` | `job_id`、`name`、`candidate_ref` | 下发 CLI。成功且带简历图时走 6.3；`skipped` 时返回 `INBOUND_SKIPPED` 与原因 |
-| `boss_inbound_reply` | `resume_id`、`exchange`（默认 `both`） | 服务端按 6.4 解析身份与话术后下发，模型不接触正文 |
+| `boss_inbound_reply` | `resume_id`、`script_token`、`exchange`（默认 `both`） | `script_token` 原样取自本轮 `boss_inbound_scan` 返回的 `reply_script.token`，只在派发前比对，不进 CLI 入参；服务端按 6.4 解析身份与话术后下发，模型不接触正文 |
 
 `job_id` 对应的职位名必须与沟通页职位下拉里的职位名一致。这是现有筛选简历链路的同一约定：职位库的职位名与 BOSS 职位名相同。不一致时扫描会报找不到职位并列出可选项。
+
+scan/read 的 durable 阶段参数恰为 CLI 参数（`job_id` 解析为本租户职位名，read 另带 `name`/`candidate_ref`），由 `BossInboundToolBase.resolve_phase_arguments` 同步推导，派发侧 `derive_phase_arguments` 与恢复预检（`LocalRecoveryProof.can_restore`）共用同一推导：恢复时把模型入参按当前职位库重导成阶段参数再比对，重导不一致（含职位已改名/已删除）按意图已变化拒绝恢复（评审修复 2026-12-19）。
 
 ### 6.2 已处理判定
 
 扫描结果逐条查询本账号（`tenant_id`、`user_id` 相同）的简历：`source = 'boss_inbound'`，且 `boss_target` 的姓名、职位、头像摘要、账号摘要四项全等。查到即视为已处理，不进名单，不再次打开会话。
 
 ### 6.3 入库与标记
+
+同一身份四元组的入库查重（评审修复 2026-12-19）：扫描过滤只覆盖扫描口径，30 分钟内引用仍有效、我方也没发过消息时，同一牛人可能从另一份名单再发一次 `boss_inbound_read`。因此在识别前与扣识别费前各查一次库（`source='boss_inbound'` 且 `boss_target` 四元组全等，排除本次 invocation），命中即直接返回既有简历摘要（`already_stored`），不识别、不扣费、不入库；排除本次 invocation 保证同一调用恢复重入（如 insert 已提交、match 未提交）不会把自己刚入库的行当成重复，已保存的 fee/insert/match 阶段照常续跑。首次失败未入库时查不到行，照常识别计费入库（可重试）。并发靠「处理前查重 + 计费前复查」把窗口压到最小，残余窗口（两调用同时通过计费前复查）为遗留风险。
 
 复用 `process_item`（姓名门 → 扣简历识别费 → 入库 → 回写评分），新增两处：
 
@@ -140,9 +144,9 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 
 派发前（`_dispatch_and_wait`，与招呼跟进的解析块并列）：
 
-1. 取简历行，要求 `source = 'boss_inbound'`、`boss_followup` 含 `inbound_at`、`boss_target` 四元组完整。否则拒绝。
+1. 取简历行，要求 `source = 'boss_inbound'`、`boss_followup` 含 `inbound_at`、`boss_target` 四元组完整。否则拒绝。同时要求原会话职位与简历当前职位一致（`boss_target->>'job' = job_name`；评审修复 2026-12-19：改绑过职位的简历旧达标结果、新职位话术、旧会话三者错位，拒绝自动回复并提示核对简历），预留的加锁查询按同一条件收紧，解析通过后、入队前被改绑同样拦下。
 2. 要求评分状态为达标。否则拒绝，提示未达标不回复。
-3. 要求简历已关联职位，且该职位话术库「主动应答」分类下按既有加载顺序（`sort_order`、`created_at`）的第一条存在。没有则拒绝，提示先去职位管理配置。正文为空或含 `{{` 也拒绝，主动应答不支持占位符。
+3. 要求简历已关联职位，且该职位话术库「主动应答」分类下按既有加载顺序（`sort_order`、`created_at`）的第一条存在。没有则拒绝，提示先去职位管理配置。正文为空或含 `{{` 也拒绝，主动应答不支持占位符。派发前把当前首条话术按 §6.1 的口径重算 `token` 与模型入参 `script_token` 比对（评审修复 2026-12-19）：失配返回 `REPLY_SCRIPT_CHANGED`，说明扫描展示与回复派发之间话术被编辑/换序（或简历改绑职位），与用户确认的不一致，不发送、不建 invocation，由智能体重新扫描、重新展示当前话术并重新取得同意，只暂停这一份简历的回复。
 4. 回复状态检查见下。通过后组装 CLI 入参，清单未声明 `boss_inbound_reply` 的设备不派发，提示升级 BOSS 插件。调用绑定设备已验签插件的清单摘要，做法与招呼跟进的交换申请相同。
 
 预留与回执写在 `boss_followup.py`，与 `_BOUND` 并列一个 `_INBOUND` 条件（`source = 'boss_inbound'` 且含 `inbound_at`）：
@@ -151,7 +155,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。调用失败但 `confirmed_items` 含已确认的发送事实（消息发出后、后续步骤失败）时同样按 `sent` 记录，做法与招呼跟进读 `confirmed_items` 一致。终态回执 `effect = none` 时写 `not_sent`，允许之后重试：这包括 CLI 核验不过，也包括设备领取后在输入前失败。其余保持 `unknown`。
 - 渠道：回执明确给出的状态直接落库，`requested`、`disabled`、`not_sent` 各写各的；`skipped`（本次没轮到）写 `not_sent`；`unknown` 或未给出时保持预留时的 `unknown`。渠道状态是单次回执里的事实，不看整体 `effect`：消息发出后某渠道禁用时整体是 `applied`，该渠道仍是 `disabled`。
 
-`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时据此比对意图。话术在下发时解析并固化进已绑定的调用，之后修改话术不影响进行中的这次调用，恢复时也不会重新解析。
+`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时据此比对意图（经 `intent_matches`：`script_token` 只是服务端派发前校验入参，不进 CLI 入参与已绑定调用的保存参数，也不参与投影，恢复比对前剔除，评审修复 2026-12-19）。话术在下发时解析并固化进已绑定的调用，之后修改话术不影响进行中的这次调用，恢复时也不会重新解析。
 
 `boss_inbound` 的简历不进入招呼跟进与轮询：`_BOUND`、`boss_poll` 都限定 `source = 'boss'` 且有已确认的招呼记录。
 

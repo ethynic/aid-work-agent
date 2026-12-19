@@ -52,6 +52,15 @@ def valid_target(target, *, recommendation=True):
             and all(re.fullmatch('[a-f0-9]{64}', target[k]) for k in digests))
 
 
+def intent_matches(tool, saved, arguments):
+    """恢复时的意图比对（original_intent 的恢复入口）：boss_inbound_reply 的模型入参含
+    script_token（派发前校验用，不进 CLI 入参与 original_intent 投影），比对前剔除；
+    其余工具照旧逐键比较。"""
+    if tool == 'boss_inbound_reply' and isinstance(arguments, dict):
+        arguments = {key: value for key, value in arguments.items() if key != 'script_token'}
+    return original_intent(tool, saved) == arguments
+
+
 def filter_processed_targets(tenant, user, targets):
     """牛人主动扫描的已处理判定（设计 §6.2）：一条 SQL 取出已有入库记录的身份四元组。
 
@@ -70,6 +79,38 @@ def filter_processed_targets(tenant, user, targets):
                 AND boss_target IN ({placeholders})""",
             (tenant, user, *[Json(t) for t in targets]))
         return [dict(row['boss_target']) for row in cursor.fetchall()]
+
+
+def find_stored_inbound(tenant, user, target, *, exclude_invocation=None):
+    """牛人主动读取入库前的查重（评审修复问题 3）：与 filter_processed_targets 同一口径
+    （source='boss_inbound' 且 boss_target 四元组全等）取最新一条已入库行，排除指定
+    invocation（同一调用恢复时不得把自己刚入库的行当成重复）。首次失败未入库时查不到行，
+    返回 None（允许重试识别）。返回摘要字段，绝不含图片与简历全文。
+    """
+    if not valid_target(target, recommendation=False):
+        return None
+    excluded = "AND boss_followup->>'inbound_invocation' <> %s" if exclude_invocation else ""
+    params = [tenant, user, Json(target)]
+    if exclude_invocation:
+        params.append(str(exclude_invocation))
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"""SELECT id AS resume_id, candidate_name, job_name, job_id,
+                COALESCE(jsonb_array_length(images), 0) AS image_count,
+                resume_summary, match_score, match_status, match_summary
+            FROM bs_recruiting_operator_resumes
+            WHERE tenant_id=%s AND user_id=%s AND source='boss_inbound' AND boss_target=%s
+            {excluded}
+            ORDER BY id DESC LIMIT 1""", params)
+        row = cursor.fetchone()
+    if not row:
+        return None
+    stored = dict(row)
+    stored['resume_id'] = int(stored['resume_id'])
+    stored['job_id'] = str(stored['job_id']) if stored.get('job_id') is not None else None
+    stored['image_count'] = int(stored.get('image_count') or 0)
+    stored['summary_preview'] = (stored.pop('resume_summary') or '')[:80]
+    return stored
 
 
 # Never follow a renamed/reassigned résumé using its old identity.
@@ -91,14 +132,19 @@ _INBOUND = """tenant_id=%s AND user_id=%s AND source='boss_inbound'
 
 def resolve_inbound(tenant, user, rid):
     """牛人主动回复的派发前解析（设计 §6.4）：返回简历行的回复判定字段；
-    非牛人主动来源、缺 inbound_at 处理记录或身份四元组不完整时返回 None。"""
+    非牛人主动来源、缺 inbound_at 处理记录或身份四元组不完整时返回 None；
+    四元组有效但简历已关联职位且其当前职位名（改绑时回填 canonical job_name）与原会话
+    职位不一致时返回 {'job_mismatch': True}，由调用方拒绝；job_name 为空（未关联/清除
+    关联）不判失配，由调用方走既有的「未关联职位」拒绝。"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"""SELECT boss_target, boss_followup, match_status, job_id
+        cursor.execute(f"""SELECT boss_target, boss_followup, match_status, job_id, job_name
             FROM bs_recruiting_operator_resumes WHERE {_INBOUND} AND id=%s""", (tenant, user, rid))
         row = cursor.fetchone()
     if not row or not valid_target(row['boss_target'], recommendation=False):
         return None
+    if row.get('job_name') and row['job_name'] != row['boss_target'].get('job'):
+        return {'job_mismatch': True}
     return dict(row)
 
 
@@ -180,8 +226,11 @@ def _reserve_inbound_reply(cursor, tenant, user, args, invocation_id):
     rid = bound['resume_id']
     if not valid_target(target, recommendation=False):
         raise DeviceOperationUnresolved(STOP)
+    # job_name=boss_target->>'job'（评审修复问题 2，与 _BOUND 同一做法）：解析通过后、
+    # 入队前被改绑职位的行在此被拦下（锁内复核，失配抛 STOP 回滚）。
     cursor.execute(f"""SELECT boss_followup FROM bs_recruiting_operator_resumes
-        WHERE {_INBOUND} AND id=%s AND boss_target-'card'=%s FOR UPDATE""", (tenant, user, rid, Json(target)))
+        WHERE {_INBOUND} AND id=%s AND boss_target-'card'=%s
+        AND job_name=boss_target->>'job' FOR UPDATE""", (tenant, user, rid, Json(target)))
     row = cursor.fetchone()
     if not row:
         raise DeviceOperationUnresolved(STOP)

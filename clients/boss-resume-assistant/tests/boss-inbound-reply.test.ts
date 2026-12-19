@@ -428,3 +428,102 @@ test('恢复绑定不符：expectedContactRef 属于其他会话 → UI_CHANGED�
   assert.deepEqual(clickYs(s.clicks), [455], '只有条目点击，发送前身份核验拒绝')
   assert.equal(st.typed, false, '未输入任何文字')
 })
+
+// ---------- 同名不同头像（评审修复问题 4：reply 全链路身份核验按四元组收窄） ----------
+
+const TWIN_SRC_A = 'https://img.example.com/geek/twin-a.jpg'
+const TWIN_SRC_B = 'https://img.example.com/geek/twin-b.jpg'
+
+/** 同名两条（目标 A y=400 / 另一同名 B y=640，头像摘要不同） */
+const twinList = (selected: boolean, height = 760): FixtureNode => ({
+  tag: 'DIV', cls: 'user-list b-scroll-stable', bounds: [416, 392, 600, height], children: [
+    inboundConversationItem({ y: 400, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_A, time: '10:37', unread: 1, selected }),
+    inboundConversationItem({ y: 640, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_B }),
+  ],
+})
+
+/** 打开会话页（几何与 conversationPage 一致），列表换成同名两条、目标 A 选中。
+ *  B 放 y=900（与李四同位）：既在列表尾部又不遮交换确认按钮的落点（exchangePoint 遮挡核验）。 */
+const twinConversationPage = (st: ReplyState): DomSnapshot => {
+  const messages: FixtureNode[] = [
+    systemMessage(`牛人${INBOUND_NAME}向您发起了沟通`, 320),
+    systemMessage(`12月18日 沟通的职位-${INBOUND_JOB}`, 370),
+    friendNode('您好，我对这个职位很感兴趣，方便聊聊吗', 420, TWIN_SRC_A),
+    ...(st.sent ? [myselfMessage(MSG, 520)] : []),
+    ...(st.wechatConfirmed ? [systemMessage('已发送换微信申请', 560)] : []),
+    ...(st.phoneConfirmed ? [systemMessage('已发送换电话申请', 610)] : []),
+  ]
+  const area = conversationArea(messages)
+  area.bounds = [640, 180, 600, 440]
+  const wrapper = area.children![0]!
+  wrapper.bounds = [640, 180, 600, 440]
+  return buildChatSnapshot([
+    accountRegion(),
+    jobDropdown(INBOUND_TARGET_JOB_LABEL),
+    labelDropdown('牛人发起'),
+    { tag: 'DIV', cls: 'user-list b-scroll-stable', bounds: [416, 392, 600, 200], children: [
+      inboundConversationItem({ y: 400, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_A, time: '10:37', unread: 1, selected: true }),
+      inboundConversationItem({ y: 900, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_B }),
+    ] },
+    chatHeader({ name: INBOUND_NAME, job: INBOUND_JOB }),
+    area,
+    { tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [548, 1120, 650, 80],
+      children: st.typed && !st.sent ? [text(MSG, 600, 1140, 500, 20)] : [] },
+    text('发送', 1086, 1215, 120, 36),
+    node('operate-exchange-left', 700, [
+      exchangeButton({ text: '换微信', y: 740, tip: st.wechatClicked && !st.wechatConfirmed }),
+      exchangeButton({ text: '换电话', y: 800, tip: st.phoneClicked && !st.phoneConfirmed }),
+    ]),
+  ])
+}
+
+test('同名不同头像：reply 唯一定位目标并发送，发送后的交换核验按四元组通过', async () => {
+  const st = freshState()
+  const s = replySession(st, {
+    page: twinConversationPage,
+    listPage: (s) => buildChatSnapshot([
+      accountRegion(), jobDropdown(INBOUND_TARGET_JOB_LABEL), labelDropdown('牛人发起'), twinList(false),
+    ]),
+  })
+  const r = await createOp(s.factory).execute(
+    { followup: followupOf(twinConversationPage, st), message: MSG }, silentCtx())
+  assert.equal(r.success, true, r.message)
+  assert.equal(r.effect, 'applied')
+  assert.equal(r.data.message, 'sent')
+  assert.equal(r.data.wechat, 'requested')
+  assert.equal(r.data.phone, 'requested')
+  // 点击序列与单目标场景一致：条目 → 发送 → 换微信 → 微信确认 → 换电话 → 电话确认
+  assert.deepEqual(clickYs(s.clicks), [455, 1233, 750, 680, 810, 740])
+})
+
+test('同名不同头像且点开后选中的是另一同名条目 → UI_CHANGED，未输入未发送', async () => {
+  const st = freshState()
+  // 打开的是另一同名条目 B（选中 B、头部姓名/职位同名同职位，仅头像可区分）
+  const wrongOpen: Page = (s) => buildChatSnapshot([
+    accountRegion(), jobDropdown(INBOUND_TARGET_JOB_LABEL), labelDropdown('牛人发起'),
+    { tag: 'DIV', cls: 'user-list b-scroll-stable', bounds: [416, 392, 600, 760], children: [
+      inboundConversationItem({ y: 400, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_A }),
+      inboundConversationItem({ y: 900, name: INBOUND_NAME, job: INBOUND_JOB, avatar: TWIN_SRC_B, selected: true }),
+    ] },
+    chatHeader({ name: INBOUND_NAME, job: INBOUND_JOB }),
+    conversationArea([
+      systemMessage(`牛人${INBOUND_NAME}向您发起了沟通`, 320),
+      systemMessage(`12月18日 沟通的职位-${INBOUND_JOB}`, 370),
+      friendNode('您好，我对这个职位很感兴趣，方便聊聊吗', 420, TWIN_SRC_B),
+    ]),
+  ])
+  const s = replySession(st, {
+    page: wrongOpen,
+    listPage: (s) => buildChatSnapshot([
+      accountRegion(), jobDropdown(INBOUND_TARGET_JOB_LABEL), labelDropdown('牛人发起'), twinList(false),
+    ]),
+  })
+  const r = await createOp(s.factory).execute(
+    { followup: followupOf(twinConversationPage, st), message: MSG }, silentCtx())
+  assert.equal(r.success, false)
+  assert.equal(r.code, 'UI_CHANGED')
+  assert.equal(r.effect, 'none')
+  assert.deepEqual(clickYs(s.clicks), [455], '只有条目一次点击')
+  assert.equal(st.typed, false, '未输入任何文字')
+  assert.equal(st.sent, false, '未点发送')
+})

@@ -454,3 +454,85 @@ test('逐格滚动 1 格后目标被窗口化重排挤出 DOM 窗口 → UI_CHAN
   // 只有 4 次选择点击（职位框/职位项/标签框/牛人发起），条目与在线简历按钮均未点击
   assert.equal(clicks.length, 4)
 })
+
+// ---------- 同名不同头像（评审修复问题 4：身份核验按四元组收窄，不再按「同名必须唯一」） ----------
+
+const TWIN_NAME = '同名牛人'
+const TWIN_AVATAR_A = 'https://img.example.com/geek/twin-a.jpg'
+const TWIN_AVATAR_B = 'https://img.example.com/geek/twin-b.jpg'
+const twinItem = (y: number, avatarSrc: string, selected = false) =>
+  inboundConversationItem({ y, name: TWIN_NAME, job: JOB, avatar: avatarSrc, time: '10:37', unread: 1, selected })
+
+/** 同名两条（A 在 y=400 / B 在 y=640）的页面，opened 时 A 或 B 选中并带头部与消息 */
+function twinPage(opts: { selected?: 'A' | 'B'; headerJob?: string; overlay?: InboundPageOpts['overlay'] } = {}): DomSnapshot {
+  const opened = opts.selected !== undefined
+  const items = opened
+    ? [twinItem(400, TWIN_AVATAR_A, opts.selected === 'A'), twinItem(640, TWIN_AVATAR_B, opts.selected === 'B')]
+    : [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)]
+  return inboundSnapshot({
+    jobLabel: INBOUND_TARGET_JOB_LABEL,
+    items,
+    ...(opened ? {
+      header: { name: TWIN_NAME, job: opts.headerJob ?? JOB, resumeBtn: true },
+      messages: inboundMessages({ name: TWIN_NAME }),
+      ...(opts.overlay ? { overlay: opts.overlay } : {}),
+    } : {}),
+  })
+}
+
+function twinReadSession(opts: { selected?: 'A' | 'B'; headerJob?: string; overlay?: InboundPageOpts['overlay']; frame?: Buffer } = {}) {
+  return scriptedInboundSession((clickCount) => {
+    switch (clickCount) {
+      case 0: return inboundSnapshot({ jobLabel: '全部职位', labelValue: '我发起', items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+      case 1: return inboundSnapshot({ jobLabel: '全部职位', labelValue: '我发起', jobDropdown: true, items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+      case 2: return inboundSnapshot({ jobLabel: INBOUND_TARGET_JOB_LABEL, labelValue: '我发起', items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+      case 3: return inboundSnapshot({ jobLabel: INBOUND_TARGET_JOB_LABEL, labelValue: '我发起', labelPanel: true, items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+      case 4: return twinPage({})
+      case 5: return twinPage({ selected: opts.selected ?? 'A', headerJob: opts.headerJob })
+      case 6: return twinPage({ selected: opts.selected ?? 'A', headerJob: opts.headerJob, overlay: opts.overlay })
+      default: return twinPage({ selected: opts.selected ?? 'A', headerJob: opts.headerJob })
+    }
+  }, { captureFullpage: opts.frame })
+}
+
+test('列表里两条同名不同头像：read 按引用唯一定位目标并成功读取（核验按四元组收窄同名条目）', async () => {
+  const framePng = encodePng({ data: Buffer.alloc(410 * 340 * 4, 200), width: 410, height: 340 })
+  const { factory, clicks } = twinReadSession({ selected: 'A', overlay: { closeBtn: true, canvas: CANVAS_BOUNDS }, frame: framePng })
+  const refSnap = inboundSnapshot({ items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+  const target = inboundConversations(refSnap)[0]!
+  const r = await execute(createBossInboundReadOperation(factory, noSleep), {
+    name: TWIN_NAME, candidate_ref: inboundReference(target.boss_target), job_name: JOB,
+  })
+  assert.equal(r.success, true, r.message)
+  assert.equal(r.data.skipped, undefined)
+  assert.deepEqual(r.data.boss_target, target.boss_target)
+  // 条目点击落在 A（y=400），随后在线简历与浮层关闭各一次
+  assert.deepEqual(clicks[4], { x: 436 + 560 / 2, y: 400 + 110 / 2 })
+  assert.equal(clicks.length, 7)
+})
+
+test('同名不同头像且点开后选中的是另一同名条目 → UI_CHANGED 安全退出：不读简历、不点在线简历', async () => {
+  const { factory, clicks } = twinReadSession({ selected: 'B' })
+  const refSnap = inboundSnapshot({ items: [twinItem(400, TWIN_AVATAR_A), twinItem(640, TWIN_AVATAR_B)] })
+  const target = inboundConversations(refSnap)[0]!
+  const r = await execute(createBossInboundReadOperation(factory, noSleep), {
+    name: TWIN_NAME, candidate_ref: inboundReference(target.boss_target), job_name: JOB,
+  })
+  assert.equal(r.success, false)
+  assert.equal(r.code, 'UI_CHANGED')
+  assert.equal(r.data.skipped, undefined)
+  // 条目已点击（第 5 次），但身份核验不过：在线简历按钮从未点击
+  assert.equal(clicks.length, 5)
+})
+
+test('头部职位不符（姓名一致）→ UI_CHANGED 安全退出，不读简历', async () => {
+  const { factory, clicks } = twinReadSession({ selected: 'A', headerJob: '别的职位' })
+  const refSnap = inboundSnapshot({ items: [twinItem(400, TWIN_AVATAR_A)] })
+  const target = inboundConversations(refSnap)[0]!
+  const r = await execute(createBossInboundReadOperation(factory, noSleep), {
+    name: TWIN_NAME, candidate_ref: inboundReference(target.boss_target), job_name: JOB,
+  })
+  assert.equal(r.success, false)
+  assert.equal(r.code, 'UI_CHANGED')
+  assert.equal(clicks.length, 5)
+})

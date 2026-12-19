@@ -33,6 +33,7 @@ settings.boss_tool_billing.resume_recognition_price；客户端文本不可信�
 
 import asyncio
 import json
+import re
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
@@ -2040,6 +2041,27 @@ def inbound_skipped_result(result, skipped):
     }
 
 
+def inbound_already_stored_result(result, recovery, stored):
+    """牛人主动读取查重命中（评审修复问题 3）：返回既有简历摘要 + already_stored，
+    不识别、不扣费、不入库。data 只含摘要字段，绝不含图片与 boss_target。"""
+    summary = {**recovery, "resume_id": stored["resume_id"],
+               "candidate_name": stored["candidate_name"], "job_name": stored["job_name"],
+               "job_id": stored["job_id"], "image_count": stored["image_count"],
+               "summary_preview": stored["summary_preview"], "source": "boss_inbound",
+               "already_stored": True,
+               "match_score": stored["match_score"], "match_status": stored["match_status"],
+               "match_summary": stored["match_summary"]}
+    if summary["match_score"] is None:
+        summary["match_note"] = "未评分"
+    message = f"该牛人简历已在简历库（此前已处理），未重复识别、未重复计费：{summary['candidate_name']}"
+    if summary["job_name"]:
+        message += f" · {summary['job_name']}"
+    # 基类在 effect=unknown 时已给 message 追加「实际效果未知」提示，覆写摘要时必须保留
+    if UNKNOWN_EFFECT_NOTICE in (result.get("message") or "") and UNKNOWN_EFFECT_NOTICE not in message:
+        message = f"{message}；{UNKNOWN_EFFECT_NOTICE}"
+    return {**result, "data": summary, "message": message}
+
+
 async def finalize_inbound_scan(kwargs, result):
     """boss_inbound_scan 结果处理（legacy 与 durable 两条路径共用）。
 
@@ -2088,11 +2110,15 @@ async def finalize_inbound_scan(kwargs, result):
     pending = pending[:kwargs.get("limit") or 10]
     # 该职位「主动应答」分类排序第一条话术原文随名单返回（只读）：
     # 智能体据此把话术原文展示给用户并取得明确同意；null = 未配置，本次只筛选入库。
+    # token 是「职位 + 正文」的内容指纹（评审修复问题 1）：回复派发前据此核对
+    # 用户确认的话术未被编辑/换序（BossInboundReplyTool._dispatch_and_wait）。
     reply_script = None
     script = await asyncio.to_thread(recruiting_job_service.first_inbound_reply_script,
         kwargs.get("_trusted_tenant_id"), kwargs.get("job_id"))
     if script:
-        reply_script = {"title": script.get("title"), "content": script.get("content")}
+        reply_script = {"title": script.get("title"), "content": script.get("content"),
+                        "token": recruiting_job_service.inbound_reply_script_token(
+                            kwargs.get("job_id"), script)}
     prefix = f"{job_name}：" if job_name else ""
     if untouched:
         message = f"{prefix}待处理 {len(pending)} 人（列表共 {total} 条，已处理 {total - untouched} 条）"
@@ -2903,25 +2929,39 @@ class BossInboundToolBase(LocalToolProxyTool):
                 return selected, None
         return device, error
 
+    @classmethod
+    def resolve_phase_arguments(cls, tenant_id, args):
+        """模型入参 → durable 阶段参数的同步核心推导（恰为 CLI 参数）。
+
+        job_id 每次按本租户职位库重新解析为职位名（与「我发起」链路同一约定：职位库职位名
+        = BOSS 沟通页职位名）；scan 的 limit 不进阶段，结果后处理时从模型入参取；read 额外
+        带 name/candidate_ref。职位不存在或非本租户抛 ValueError。派发侧
+        derive_phase_arguments 与恢复预检（agent_runner.local_recovery.can_restore）共用
+        同一推导：恢复时保存的阶段参数必须能由模型入参重导，重导不一致即意图已变化。
+        """
+        _, job_name = recruiting_resume_service._lookup_job_id(tenant_id, args.get("job_id"))
+        phase = {"job_name": job_name}
+        if cls.name == "boss_inbound_read":
+            phase["name"] = args.get("name")
+            phase["candidate_ref"] = args.get("candidate_ref")
+        return phase
+
     async def derive_phase_arguments(self, kwargs):
         """模型入参 → durable 阶段参数。返回 (phase_kwargs, None) 或 (None, 失败结果)。
 
-        job_id 每次按本租户职位库重新解析为职位名（与「我发起」链路同一约定：职位库职位名
-        = BOSS 沟通页职位名）；scan 的 limit 不进阶段，结果后处理时从模型入参取。
-        下划线开头的受信注入参数（_trusted_*/_session_id/_progress_queue 等）原样保留。
+        核心推导见 resolve_phase_arguments（同步、与恢复预检共用）；本方法补充保留
+        下划线开头的受信注入参数（_trusted_*/_session_id/_progress_queue 等），并把
+        ValueError 转成不派发的失败结果。
         """
         phase = {key: value for key, value in kwargs.items() if key.startswith("_")}
         try:
-            _, job_name = await asyncio.to_thread(
-                recruiting_resume_service._lookup_job_id,
-                kwargs.get("_trusted_tenant_id"), kwargs.get("job_id"))
+            resolved = await asyncio.to_thread(
+                self.resolve_phase_arguments, kwargs.get("_trusted_tenant_id"),
+                {key: value for key, value in kwargs.items() if not key.startswith("_")})
         except ValueError as e:
             return None, {"success": False, "code": "INVALID_ARGS", "effect": "none",
                           "message": f"{e}；未派发"}
-        phase["job_name"] = job_name
-        if self.name == "boss_inbound_read":
-            phase["name"] = kwargs.get("name")
-            phase["candidate_ref"] = kwargs.get("candidate_ref")
+        phase.update(resolved)
         return phase, None
 
     def _validate_args(self, args: Dict[str, Any]) -> Optional[str]:
@@ -3083,6 +3123,18 @@ class BossInboundReadTool(BossInboundToolBase):
                 "data": recovery or None,
                 "invocation_id": result.get("invocation_id"),
             }
+        # 旧名单查重（评审修复问题 3）：同一四元组此前已入库（另一份名单又发一次 read）时
+        # 直接返回既有摘要，不再识别、不再扣费、不再入库；排除本次 invocation。
+        from src.local_tools import boss_followup as boss_followup_module
+        invocation_id = str(result.get("invocation_id"))
+        stored = await asyncio.to_thread(
+            boss_followup_module.find_stored_inbound, tenant_id, user_id, target,
+            exclude_invocation=invocation_id)
+        if stored is not None:
+            logger.info(
+                f"后端日志：boss_inbound_read 查重命中，跳过识别与计费 resume_id={stored['resume_id']} "
+                f"candidate={stored['candidate_name']}")
+            return inbound_already_stored_result(result, recovery, stored)
         error_code, error_message, evaluation = await _evaluate_resume_via_vl(
             tenant_id, payload,
             invocation_id=result.get("invocation_id"),
@@ -3102,6 +3154,16 @@ class BossInboundReadTool(BossInboundToolBase):
                 "data": recovery or None,
                 "invocation_id": result.get("invocation_id"),
             }
+        # 计费前复查（评审修复问题 3）：两个调用并行识别同一牛人时，后到者不得再扣费入库；
+        # 同样排除本次 invocation，并行窗口收敛到「查重 → 计费」之间。
+        stored = await asyncio.to_thread(
+            boss_followup_module.find_stored_inbound, tenant_id, user_id, target,
+            exclude_invocation=invocation_id)
+        if stored is not None:
+            logger.info(
+                f"后端日志：boss_inbound_read 计费前查重命中，跳过计费与入库 "
+                f"resume_id={stored['resume_id']} candidate={stored['candidate_name']}")
+            return inbound_already_stored_result(result, recovery, stored)
         # 姓名门通过 → 按份扣简历识别费（评分成功=服务交付，其后入库失败不退）
         await _bill_resume_recognition(
             tenant_id, user_id, session_id, result.get("invocation_id")
@@ -3167,6 +3229,9 @@ class BossInboundReadTool(BossInboundToolBase):
 
 # 牛人主动回复的派发前拒绝（boss-inbound-greeting 设计 §6.4）：来源/达标/职位/话术不满足
 _REPLY_BLOCKED_CODE = "REPLY_NOT_ALLOWED"
+# 用户确认的话术已变化（评审修复问题 1）：派发前 token 失配时的专用拒绝码，
+# 与 REPLY_NOT_ALLOWED（范围类拒绝）区分，提示智能体重新扫描并重新取得同意
+REPLY_SCRIPT_CHANGED = "REPLY_SCRIPT_CHANGED"
 # 「主动应答」话术正文长度上限：与 CLI bossInboundReply.ts 的 MESSAGE_MAX_LENGTH、
 # mcp/toolDefs.ts 里 boss_inbound_reply message 的 max(2000) 同口径，且同为 UTF-16 码元
 # 计数（JS 字符串 length）——emoji 等增补平面字符 1 码点占 2 码元，按码点计数会出现
@@ -3175,8 +3240,8 @@ _REPLY_BLOCKED_CODE = "REPLY_NOT_ALLOWED"
 _REPLY_SCRIPT_MAX_LENGTH = 2000
 
 
-def _reply_blocked(message: str) -> Dict[str, Any]:
-    return {"success": False, "code": _REPLY_BLOCKED_CODE, "effect": "none",
+def _reply_blocked(message: str, code: str = _REPLY_BLOCKED_CODE) -> Dict[str, Any]:
+    return {"success": False, "code": code, "effect": "none",
             "invocation_id": None, "data": None, "message": message}
 
 
@@ -3201,7 +3266,9 @@ class BossInboundReplyTool(BossInboundToolBase):
         "随后按微信→电话顺序申请交换联系方式（真实写动作）。仅对来源为牛人主动、评分达标、"
         "已关联职位且已配置「主动应答」话术的简历可用；每份简历至多回复一次。发送前再次核验"
         "牛人主动且我方未回复；非牛人主动（not_inbound）或我方已回复（already_replied）时不发送"
-        "任何内容。任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复输入或盲发。"
+        "任何内容。script_token 原样取自本轮 boss_inbound_scan 返回的 reply_script.token，"
+        "服务端据此核对话术未被改动，不一致时返回 REPLY_SCRIPT_CHANGED（须重新扫描并重新取得同意）。"
+        "任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复输入或盲发。"
         "借用真实鼠标约 10-30 秒，期间勿动鼠标"
     )
     timeout_seconds = 300
@@ -3210,6 +3277,10 @@ class BossInboundReplyTool(BossInboundToolBase):
         resume_id: int = Field(
             ..., gt=0,
             description="简历库简历 ID（boss_inbound_read 入库返回的 resume_id）",
+        )
+        script_token: str = Field(
+            ..., pattern=r'^[a-f0-9]{64}$',
+            description="原样取自本轮 boss_inbound_scan 返回的 reply_script.token",
         )
         exchange: Literal['both', 'wechat', 'phone'] = Field(
             'both',
@@ -3229,6 +3300,9 @@ class BossInboundReplyTool(BossInboundToolBase):
             return "resume_id 必须是正整数（boss_inbound_read 入库返回的简历 ID）"
         if args.get("exchange", "both") not in ("both", "wechat", "phone"):
             return "exchange 只支持 both | wechat | phone（缺省 both）"
+        token = args.get("script_token")
+        if not isinstance(token, str) or not re.fullmatch(r'[a-f0-9]{64}', token):
+            return "script_token 必须原样取自本轮 boss_inbound_scan 返回的 reply_script.token"
         return None
 
     async def _dispatch_and_wait(self, tenant_id, user_id, session_id, device, args, progress_queue):
@@ -3253,6 +3327,11 @@ class BossInboundReplyTool(BossInboundToolBase):
             return _reply_blocked(
                 "原记录不是「牛人主动」入库或缺少处理记录，无法回复；请核对原记录（先经 "
                 "boss_inbound_scan / boss_inbound_read 处理）")
+        if record.get("job_mismatch"):
+            # 评审修复问题 2：A 岗会话的简历被改绑到 B 岗后，旧达标结果/旧话术/旧会话
+            # 三者错位，绝不能把 B 岗话术发给 A 岗候选人；只拒绝这份简历的回复。
+            return _reply_blocked(
+                "简历当前关联职位与原会话职位不一致（可能改绑过职位），不自动回复；请核对简历")
         status = record["boss_followup"]
         if status.get("reply_status") == "sent":
             return _reply_blocked("该简历已回复过（每份简历至多回复一次），未派发")
@@ -3267,6 +3346,15 @@ class BossInboundReplyTool(BossInboundToolBase):
             recruiting_job_service.first_inbound_reply_script, tenant_id, str(job_id))
         if script is None:
             return _reply_blocked("该职位未配置「主动应答」话术；请先在职位管理里配置后再回复")
+        # 用户确认的话术不可被替换（评审修复问题 1）：派发前按当前首条话术重算指纹，与扫描
+        # 返回给用户确认的 token 比对。失配说明话术被编辑/换序或简历已改绑职位，拒绝本次回复
+        # （只影响这份简历，不建 invocation、不预留、不扣费），由智能体重新扫描、重新展示
+        # 当前话术并重新取得同意。
+        expected_token = recruiting_job_service.inbound_reply_script_token(str(job_id), script)
+        if args.get("script_token") != expected_token:
+            return _reply_blocked(
+                "该职位的『主动应答』话术或简历职位已变化，与用户确认的不一致，未发送；"
+                "请重新执行 boss_inbound_scan，展示当前话术并重新取得同意", REPLY_SCRIPT_CHANGED)
         content = (script.get("content") or "").strip()
         if not content or "{{" in content:
             return _reply_blocked(

@@ -204,7 +204,8 @@ export function createBossInboundReplyOperation(
           for (const channel of channels) {
             if (unknown) { statuses[channel] = 'skipped'; continue }
             try {
-              const result = await checkFollowup(session, ctx, followup!, channel, evidence, state)
+              // inbound=true：交换核验按身份四元组收窄同名条目（评审修复问题 4）
+              const result = await checkFollowup(session, ctx, followup!, channel, evidence, state, true)
               if (result.effect === 'applied') {
                 statuses[channel] = 'requested'
                 tracker.completed++

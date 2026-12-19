@@ -80,29 +80,39 @@ class TestRegistrationAndInputs:
 
     def test_input_model_bounds_and_default(self):
         with pytest.raises(ValidationError):
-            BossInboundReplyTool.InputModel(resume_id=0)
+            BossInboundReplyTool.InputModel(resume_id=0, script_token="a" * 64)
         with pytest.raises(ValidationError):
-            BossInboundReplyTool.InputModel(resume_id="x")
+            BossInboundReplyTool.InputModel(resume_id="x", script_token="a" * 64)
         with pytest.raises(ValidationError):
-            BossInboundReplyTool.InputModel(resume_id=1, exchange="email")
-        assert BossInboundReplyTool.InputModel(resume_id=1).exchange == "both"
-        assert BossInboundReplyTool.InputModel(resume_id=1, exchange="phone").exchange == "phone"
+            BossInboundReplyTool.InputModel(resume_id=1, script_token="a" * 64, exchange="email")
+        # script_token 必填（评审修复问题 1）：缺失或格式不对在入参层即拒
+        with pytest.raises(ValidationError):
+            BossInboundReplyTool.InputModel(resume_id=1)
+        with pytest.raises(ValidationError):
+            BossInboundReplyTool.InputModel(resume_id=1, script_token="短")
+        assert BossInboundReplyTool.InputModel(resume_id=1, script_token="a" * 64).exchange == "both"
+        assert BossInboundReplyTool.InputModel(resume_id=1, script_token="a" * 64,
+                                               exchange="phone").exchange == "phone"
 
     def test_default_exchange_enters_fields_set(self):
         """缺省 exchange 经 after-validator 写回 fields_set：恢复时模型入参（含缺省值）
-        与 original_intent 投影逐键相等（设计 §6.4）"""
+        与 original_intent 投影逐键相等（设计 §6.4）；script_token 不参与投影"""
         tool = BossInboundReplyTool()
-        assert normalize_provided_parameters(tool, {"resume_id": 7}) == {"resume_id": 7, "exchange": "both"}
-        assert normalize_provided_parameters(tool, {"resume_id": 7, "exchange": "wechat"}) == \
-            {"resume_id": 7, "exchange": "wechat"}
+        assert normalize_provided_parameters(tool, {"resume_id": 7, "script_token": "a" * 64}) == \
+            {"resume_id": 7, "script_token": "a" * 64, "exchange": "both"}
+        assert normalize_provided_parameters(tool, {"resume_id": 7, "script_token": "a" * 64,
+                                                    "exchange": "wechat"}) == \
+            {"resume_id": 7, "script_token": "a" * 64, "exchange": "wechat"}
 
     def test_validate_args(self):
         tool = BossInboundReplyTool()
-        assert tool._validate_args({"resume_id": 3}) is None
-        assert tool._validate_args({"resume_id": 3, "exchange": "wechat"}) is None
-        assert tool._validate_args({"resume_id": 0}) is not None
-        assert tool._validate_args({"resume_id": "3"}) is not None
-        assert tool._validate_args({"resume_id": 3, "exchange": "email"}) is not None
+        assert tool._validate_args({"resume_id": 3, "script_token": "a" * 64}) is None
+        assert tool._validate_args({"resume_id": 3, "script_token": "a" * 64, "exchange": "wechat"}) is None
+        assert tool._validate_args({"resume_id": 0, "script_token": "a" * 64}) is not None
+        assert tool._validate_args({"resume_id": "3", "script_token": "a" * 64}) is not None
+        assert tool._validate_args({"resume_id": 3, "script_token": "a" * 64, "exchange": "email"}) is not None
+        assert tool._validate_args({"resume_id": 3}) is not None
+        assert tool._validate_args({"resume_id": 3, "script_token": "ZZ"}) is not None
 
     def test_price_matches_send_to(self):
         from src.local_tools.pricing import tool_credit_price
@@ -114,8 +124,18 @@ class TestRegistrationAndInputs:
 
 
 class TestDispatchPrecheck:
-    async def _dispatch(self, monkeypatch, *, declared=True, record=None, script=SCRIPT):
-        """构造通过/未通过各解析分支的最小调用；返回 (result, enqueue 调用 spy)。"""
+    async def _dispatch(self, monkeypatch, *, declared=True, record=None, script=SCRIPT,
+                        token=None, wrong_token=False):
+        """构造通过/未通过各解析分支的最小调用；返回 (result, enqueue 调用 spy)。
+
+        token 缺省按当前话术正文计算（正确 token）；wrong_token=True 时传入错误 token，
+        覆盖派发前指纹比对（评审修复问题 1）。"""
+        from src.services import recruiting_job_service
+        if token is None:
+            token = (recruiting_job_service.inbound_reply_script_token(JOB_ID, {"content": script})
+                     if script is not None else "a" * 64)
+        if wrong_token:
+            token = "b" * 64
         tool = BossInboundReplyTool()
         device = _device(declared=declared)
         patcher, enqueue = _enqueue_spy()
@@ -130,7 +150,7 @@ class TestDispatchPrecheck:
              patch.object(LocalToolProxyTool, "_dispatch_and_wait",
                           new=AsyncMock(return_value={"success": True, "data": {}})) as base:
             result = await tool._dispatch_and_wait(TENANT, USER, None, device,
-                                                   {"resume_id": 7}, None)
+                                                   {"resume_id": 7, "script_token": token}, None)
         return result, enqueue, base
 
     async def test_undeclared_tool_never_dispatches(self, monkeypatch):
@@ -211,13 +231,19 @@ class TestDispatchPrecheck:
     async def test_reserve_stop_uses_reply_specific_message(self, monkeypatch):
         """预留拒绝（STOP）时返回回复专用文案，不复用招呼跟进的通用文案"""
         from src.local_tools import repository
+        from src.services import recruiting_job_service
+        token = recruiting_job_service.inbound_reply_script_token(JOB_ID, {"content": SCRIPT})
         tool = BossInboundReplyTool()
         device = _device()
         patcher, enqueue = _enqueue_spy()
         enqueue.side_effect = repository.DeviceOperationUnresolved(boss_followup.STOP)
-        with patcher,              patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True),              patch("src.local_tools.boss_followup.resolve_inbound", MagicMock(return_value=_record())),              patch("src.services.recruiting_job_service.first_inbound_reply_script",
+        with patcher, \
+             patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True), \
+             patch("src.local_tools.boss_followup.resolve_inbound", MagicMock(return_value=_record())), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_script",
                    MagicMock(return_value={"id": "s1", "category": "主动应答", "title": "开场", "content": SCRIPT})):
-            result = await tool._dispatch_and_wait(TENANT, USER, None, device, {"resume_id": 7}, None)
+            result = await tool._dispatch_and_wait(TENANT, USER, None, device,
+                                                   {"resume_id": 7, "script_token": token}, None)
         assert result["success"] is False
         assert result["code"] == boss_followup.STOP
         assert result["message"] == boss_followup.REPLY_MESSAGE
@@ -226,7 +252,19 @@ class TestDispatchPrecheck:
         assert boss_followup.stop_message("boss_send_to") == boss_followup.MESSAGE
         assert boss_followup.stop_message("boss_inbound_reply") == boss_followup.REPLY_MESSAGE
 
+    async def test_wrong_script_token_rejected_before_dispatch(self, monkeypatch):
+        """token 与当前话术不符（编辑/换序/别的职位）→ REPLY_SCRIPT_CHANGED，不建 invocation；
+        文案提示重新扫描并重新取得同意"""
+        result, enqueue, base = await self._dispatch(monkeypatch, record=_record(), wrong_token=True)
+        assert result["success"] is False
+        assert result["code"] == proxy_tool.REPLY_SCRIPT_CHANGED
+        assert result["effect"] == "none" and result["invocation_id"] is None
+        assert "重新取得同意" in result["message"]
+        assert enqueue.call_count == 0 and base.await_count == 0
+
     async def test_exchange_passthrough(self, monkeypatch):
+        from src.services import recruiting_job_service
+        token = recruiting_job_service.inbound_reply_script_token(JOB_ID, {"content": SCRIPT})
         tool = BossInboundReplyTool()
         device = _device()
         with patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True), \
@@ -236,7 +274,8 @@ class TestDispatchPrecheck:
              patch.object(LocalToolProxyTool, "_dispatch_and_wait",
                           new=AsyncMock(return_value={"success": True, "data": {}})) as base:
             await tool._dispatch_and_wait(TENANT, USER, None, device,
-                                          {"resume_id": 7, "exchange": "wechat"}, None)
+                                          {"resume_id": 7, "script_token": token,
+                                           "exchange": "wechat"}, None)
         assert base.await_args.args[5]["exchange"] == "wechat"
 
 
@@ -272,3 +311,49 @@ class TestOriginalIntent:
         saved_send = {"followup": bound, "to": "刘草威", "exchange": "wechat"}
         assert boss_followup.original_intent("boss_send_to", saved_send) == \
             {"to": "刘草威", "exchange": "wechat", "followup_resume_id": 42}
+
+
+# ============== intent_matches（评审修复问题 1 的恢复语义） ==============
+
+
+class TestIntentMatches:
+    """恢复时的意图比对走 intent_matches：script_token 不参与比对（模型入参比保存的调用
+    多这一个键不得误判 LOCAL_PHASE_INTENT_CHANGED），其余键变化仍视为意图变化。"""
+
+    SAVED = {"followup": {**_target(), "resume_id": 7}, "message": SCRIPT, "exchange": "both"}
+
+    def test_saved_without_token_matches_model_args_with_token(self):
+        arguments = {"resume_id": 7, "exchange": "both", "script_token": "a" * 64}
+        assert boss_followup.intent_matches("boss_inbound_reply", self.SAVED, arguments) is True
+
+    def test_default_exchange_missing_in_model_args_still_matches(self):
+        # 恢复入参缺 exchange 缺省（模型没传）时与投影逐键相等仍成立
+        assert boss_followup.intent_matches("boss_inbound_reply", self.SAVED, {"resume_id": 7}) is False
+        saved = {"followup": {**_target(), "resume_id": 7}, "message": SCRIPT}
+        arguments = {"resume_id": 7, "exchange": "both", "script_token": "a" * 64}
+        # 保存入参无 exchange → 投影只有 resume_id；模型入参带 exchange → 不同意图（与原口径一致）
+        assert boss_followup.intent_matches("boss_inbound_reply", saved, arguments) is False
+        assert boss_followup.intent_matches("boss_inbound_reply", saved,
+                                            {"resume_id": 7, "script_token": "a" * 64}) is True
+
+    def test_resume_id_or_exchange_change_is_different_intent(self):
+        base = {"resume_id": 7, "exchange": "both", "script_token": "a" * 64}
+        assert boss_followup.intent_matches("boss_inbound_reply", self.SAVED,
+                                            {**base, "resume_id": 8}) is False
+        assert boss_followup.intent_matches("boss_inbound_reply", self.SAVED,
+                                            {**base, "exchange": "wechat"}) is False
+
+    def test_non_reply_tools_unchanged(self):
+        bound = {**_target(), "resume_id": 42}
+        saved_read = {"followup": bound}
+        assert boss_followup.intent_matches("boss_read_chat", saved_read,
+                                            {"followup_resume_id": 42}) is True
+        assert boss_followup.intent_matches("boss_read_chat", saved_read,
+                                            {"followup_resume_id": 43}) is False
+        saved_send = {"followup": bound, "to": "刘草威", "exchange": "wechat"}
+        assert boss_followup.intent_matches("boss_send_to", saved_send,
+                                            {"to": "刘草威", "exchange": "wechat",
+                                             "followup_resume_id": 42}) is True
+        # 非 boss_inbound_reply 工具的入参即便带 script_token 键也照旧逐键比较（不剔除）
+        assert boss_followup.intent_matches("boss_read_chat", saved_read,
+                                            {"followup_resume_id": 42, "script_token": "a" * 64}) is False

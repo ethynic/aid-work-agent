@@ -490,7 +490,7 @@ function listContactNames(ctx: DocCtx): string[] {
   }))]
 }
 
-function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
+function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, inbound = false) {
   const doc = snapshot.documents[0]
   if (!doc || membershipAccountKey(snapshot) !== target.account) throw new ChatReadError('原招呼账号无法核验')
   const ctx = buildCtx(snapshot, doc)
@@ -510,21 +510,35 @@ function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'c
   const items = conversationItemNodes(ctx)
   const selected = items.filter(n=>hasClass(ctx,n,'selected'))
   const matches = items.filter(n=>readItemName(ctx,n) === target.name)
-  if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
-      || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
-  return { ctx, visible, nodes, text, field, sameAvatar, selected, item: matches[0] }
+  let item: number | undefined
+  if (inbound) {
+    // 牛人主动流程（评审修复问题 4）：同名条目按「职位 + 头像摘要」（身份四元组的列表侧
+    // 两个可读分量）收窄，恰好一条才通过。同名同职位同头像完全重复（收窄后不止一条）或
+    // 收窄后 0 条（职位/头像不符）都拒绝——不点击不输入不发送，安全退出。
+    const same = matches.filter(n=>field('source-job', n) === target.job && sameAvatar(n, true))
+    if (same.length !== 1) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+    item = same[0]
+  } else {
+    // 旧跟进（我发起）保持原口径：同名必须恰好一条，再核职位与头像。
+    if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
+        || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+    item = matches[0]
+  }
+  return { ctx, visible, nodes, text, field, sameAvatar, selected, item }
 }
 
-/** Capture the exact candidate's badge before opening the conversation clears it. */
-export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
-  const {ctx, item} = greetingIdentity(snapshot,target)
+/** Capture the exact candidate's badge before opening the conversation clears it.
+ *  inbound=true 时按身份四元组收窄（牛人主动回复的交换核验复用，见 greetingIdentity）。 */
+export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, inbound = false) {
+  const {ctx, item} = greetingIdentity(snapshot,target,inbound)
   return item !== undefined && locateUnreadItems(ctx).some(row=>row.nodeIndex === item && row.count > 0)
 }
 
-/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
+/** Follow-up observations stay local. Never return message text, avatar URLs or contact details.
+ *  inbound=true 时按身份四元组收窄同名条目（牛人主动流程），旧跟进仍按「同名必须唯一」。 */
 export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat',
-  knownReply = false) {
-  const {ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target)
+  knownReply = false, inbound = false) {
+  const {ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target,inbound)
   const area = findClassDiv(ctx,'conversation-message')
   if (item === undefined || selected.length !== 1 || selected[0] !== item
       || readContactName(ctx) !== target.name || field('position-name') !== target.job
@@ -575,15 +589,16 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
 }
 
 /**
- * 牛人主动会话核验（设计 §5.2，boss_inbound_read 用）：复用 greetingIdentity 同一套身份核验
- * （列表同名恰好一条、职位与头像摘要相符、账号摘要相符、选中项即目标、头部姓名与职位一致、
- * 消息区唯一可见），不通过抛 ChatReadError。通过后判定：
+ * 牛人主动会话核验（设计 §5.2，boss_inbound_read / boss_inbound_reply 用）：复用
+ * greetingIdentity 的身份核验（inbound 模式：同名条目按职位 + 头像摘要收窄，恰好一条；
+ * 账号摘要相符、选中项即目标、头部姓名与职位一致、消息区唯一可见），不通过抛
+ * ChatReadError（调用方转 UI_CHANGED，安全退出不点击不输入）。通过后判定：
  * - initiated：消息里存在「牛人{姓名}向您发起了沟通」的 system 行（行内姓名与目标全等）；
  *   没有该行时看首条非 system 消息是否对方（them）发的。
  * - replied：存在 sender 为 me 的消息。
  */
 export function inspectInbound(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>): { initiated: boolean; replied: boolean } {
-  const { ctx, visible, field, selected, item } = greetingIdentity(snapshot, target)
+  const { ctx, visible, field, selected, item } = greetingIdentity(snapshot, target, true)
   const area = findClassDiv(ctx, 'conversation-message')
   if (item === undefined || selected.length !== 1 || selected[0] !== item
       || readContactName(ctx) !== target.name || field('position-name') !== target.job
