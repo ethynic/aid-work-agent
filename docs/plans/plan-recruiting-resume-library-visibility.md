@@ -10,6 +10,7 @@
 | Phase 4 | 移植到 master 基线并重新回归 | ✅ 完成（2026-12-18） | 分支 `feat/resume-library-visibility`（基于 origin/master `5ba94b9e9`，提交 `60252452b`，源码自动合并无冲突）；招聘集成 224 通过、跟进/轮询集成 4 通过 1 跳过、`tests/unit/local_tools` 1264 通过 8 跳过、compileall/import/app 导入通过。环境遗留：本机镜像缺 `rfc8785`，`test_plugin_operations.py`、`test_runtime_plugin_tools.py` 收集失败（与本次无关，需按环境手册重建镜像） |
 | Phase 5 | 合并前同步 master 并回归 | ✅ 完成（2026-12-19） | 合入 origin/master `93b9cb203`（合并提交 `1f357ed8f`，无冲突，仅 `docs/ideas_finished.md` 自动合并）；合并后招聘集成 7 个文件 157 通过、`tests/unit/local_tools/test_proxy_tool.py` 28 通过，退出码均为 0 |
 | Phase 6 | 评审修复：简历图片按可见范围校验、按姓名自动关联改精确同名 | ✅ 完成（2026-12-20） | 开发（含一次回炉）→ 独立测试 → 只读 CR 通过，无 P0/P1。独立测试：图片可见范围 10、近似姓名 76、招聘回归 98、文件路由回归 43 + 64、`tests/unit/local_tools` 1268 通过 8 跳过、前端 12 通过；compileall、`import src.main`、前端构建与 i18n 检查通过。合并前组合验证（与 `feat/boss-inbound-greeting` 的合并结果）：PostgreSQL 集成 17 个文件 340 用例通过（其中 1 个 master 既有用例按新口径调整后复跑，见问题 5） |
+| Phase 7 | 评审修复后同步 master 并合并 | ✅ 完成（2026-12-21） | 先合入 origin/master `f476a9170`（无冲突）。master 候选提交（含 `3ed5c3769`）上启动检查通过，CLI 12 个测试文件、`tests/unit/local_tools` 1308 通过 8 跳过、`tests/unit/services/agent_runner` 625 通过、PostgreSQL 集成 18 个文件 343 通过。用户确认后合并进 master，部署验证待指示 |
 
 ## 评审修复（2026-12-19 评审，2026-12-20 修复）
 
