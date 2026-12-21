@@ -16,6 +16,7 @@ from src.services.official_site_browser_collector import (
     _guard_main_frame_navigation,
     collect_official_pages_with_browser_driver,
     collect_official_pages_with_playwright,
+    resolve_entry_target,
 )
 
 
@@ -645,8 +646,8 @@ async def test_playwright_wrapper_uses_cdp_and_always_closes(monkeypatch):
         await collect_official_pages_with_playwright(
             ENTRY, DOMAIN, headless=False,
         )
-    # 复用 9222 常驻 CDP 浏览器，不再 launch 新 chromium（打包 exe 无 chromium）
-    assert connected == ["http://localhost:9222"]
+    # 复用 9333 常驻 CDP 浏览器（协会专用端口，不与 BOSS 简历助手共用 9222）
+    assert connected == ["http://localhost:9333"]
     assert browser.closed is True
 
 
@@ -1096,3 +1097,508 @@ async def test_activate_preserves_original_locator_index_after_visible_filtering
 
     assert await driver.activate(navigation_target, previous) == changed
     assert clicked == [303]
+
+
+# ============ D：首页加载后立刻脚本二次跳转，_state() 重试而非冒泡 ============
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context_error",
+    [
+        RuntimeError("Execution context was destroyed, most likely because of a navigation"),
+        RuntimeError("Error: Cannot find context with specified id"),
+    ],
+)
+async def test_playwright_open_retries_state_read_after_context_destroyed_redirect(
+    context_error,
+):
+    waits = []
+
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, milliseconds):
+            waits.append(milliseconds)
+
+    good = state(ENTRY, "跳转后首页", "跳转落地页的正文", (target("协会介绍"),))
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=1_000,
+    )
+    driver._state = AsyncMock(side_effect=[context_error, good, good, good])
+
+    result = await driver.open(ENTRY)
+
+    assert result.content == "跳转落地页的正文"
+    # 首次读状态失败后等 250ms 重读成功，随后进入正常稳定确认轮
+    assert waits == [250, 250]
+    assert driver._state.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_playwright_open_reraises_unrelated_state_errors():
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, _milliseconds):
+            raise AssertionError("unrelated error must not trigger a retry wait")
+
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=1_000,
+    )
+    driver._state = AsyncMock(side_effect=RuntimeError("DOM cannot be read"))
+
+    with pytest.raises(RuntimeError, match="DOM cannot be read"):
+        await driver.open(ENTRY)
+    driver._state.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_playwright_open_raises_last_error_when_context_never_recovers():
+    """_state() 持续报上下文销毁：等待按次数计（恰好 poll_count 次
+    wait_for_timeout），预算耗尽后抛最后一次异常，与读取耗时无关。"""
+    waits = []
+
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, milliseconds):
+            waits.append(milliseconds)
+
+    context_error = RuntimeError(
+        "Execution context was destroyed, most likely because of a navigation"
+    )
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=1_000,
+    )
+    driver._state = AsyncMock(side_effect=[context_error] * 10)
+
+    with pytest.raises(RuntimeError, match="Execution context was destroyed"):
+        await driver.open(ENTRY)
+
+    # poll_count=4：每次重读消耗 1 次等待预算，共 4 次等待；第 5 次读状态
+    # 时预算耗尽、抛最后一次异常（等待 ≤ poll_count，读取 = poll_count + 1）
+    assert waits == [250, 250, 250, 250]
+    assert driver._state.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_playwright_open_polling_budget_is_shared_across_reads():
+    """goto 后的轮询阶段共用等待预算：中途读成功一次后再次持续报上下文
+    销毁，总等待仍恰好 poll_count 次（旧实现按「外层循环 × 重读次数」叠加）。"""
+    waits = []
+
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, milliseconds):
+            waits.append(milliseconds)
+
+    context_error = RuntimeError(
+        "Execution context was destroyed, most likely because of a navigation"
+    )
+    good = state(ENTRY, "首页", "跳转后的正文", (target("协会介绍"),))
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=1_000,
+    )
+    driver._state = AsyncMock(
+        side_effect=[context_error, context_error, good] + [context_error] * 10
+    )
+
+    with pytest.raises(RuntimeError, match="Execution context was destroyed"):
+        await driver.open(ENTRY)
+
+    # 预算 4 次：初读重试 2 次拿到状态 + 外层 1 轮（等 250ms + 重读消耗最后
+    # 1 次预算后仍销毁、抛最后一次异常）——共 4 次等待、5 次读取
+    assert waits == [250, 250, 250, 250]
+    assert driver._state.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_playwright_open_polling_budget_counts_waits_not_read_wall_clock():
+    """占位内容一直不变、每次读取模拟 600ms 耗时：等待次数仍恰好 poll_count，
+    读取本身的耗时不再像旧墙钟实现那样挤占等待窗口。"""
+    waits = []
+    reads = {"count": 0}
+    read_cost_seconds = 0.6
+
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, milliseconds):
+            waits.append(milliseconds)
+
+    placeholder = state(
+        ENTRY, "首页", "正在加载系统资源", (target("京ICP备12345678号-1"),),
+    )
+
+    async def slow_state():
+        # 模拟真实读取开销（逐个取菜单属性 + body 文本），不占用等待预算
+        reads["count"] += 1
+        return placeholder
+
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=9_000,  # poll_count = 36
+    )
+    driver._state = slow_state
+
+    result = await driver.open(ENTRY)
+
+    assert result == placeholder
+    # 预算按次数计：占位不满足返回条件时恰好等满 poll_count 次
+    assert waits == [250] * 36
+    assert reads["count"] == 36 + 1
+    # 模拟总耗时（读取 + 等待）远超旧墙钟预算 9s，仍不减少等待次数——
+    # 证明读取耗时不再影响等待机会
+    simulated_seconds = reads["count"] * read_cost_seconds + sum(waits) / 1000
+    assert simulated_seconds > 9.0
+
+
+@pytest.mark.asyncio
+async def test_playwright_open_good_stable_state_returns_after_single_confirm_wait():
+    """状态一直良好且导航数量稳定：只做稳定性确认所需的最少等待
+    （连续两轮数量一致即返回，不耗满预算）。"""
+    waits = []
+
+    class FakePage:
+        async def goto(self, _url, **_kwargs):
+            return None
+
+        async def wait_for_timeout(self, milliseconds):
+            waits.append(milliseconds)
+
+    good = state(ENTRY, "首页", "协会正文", (target("协会介绍"),))
+    driver = browser_collector_module.PlaywrightNavigationDriver(
+        FakePage(), navigation_timeout_ms=1_000,  # poll_count = 4
+    )
+    driver._state = AsyncMock(side_effect=[good, good])
+
+    result = await driver.open(ENTRY)
+
+    assert result == good
+    # 首轮读到位后仅等一次 250ms 复读确认数量稳定
+    assert waits == [250]
+    assert driver._state.await_count == 2
+
+
+# ============ E：入口整站 302 到新域名时采纳新域名继续采集 ============
+
+
+class _RedirectDriver:
+    """open 一律返回落地页状态的假 driver（模拟整站 302）。"""
+
+    def __init__(self, landing_state):
+        self._landing = landing_state
+        self.opened_urls = []
+
+    async def open(self, url):
+        self.opened_urls.append(url)
+        return self._landing
+
+    async def activate(self, _target, _state):
+        return None
+
+
+def test_resolve_entry_target_keeps_in_domain_landing():
+    landing_url = "https://www.example.org/app/index.html"
+    resolved = resolve_entry_target(
+        ENTRY, DOMAIN, landing_url, "首页", "正文", "测试协会"
+    )
+    assert resolved == (landing_url, DOMAIN)
+
+
+def test_resolve_entry_target_adopts_new_domain_when_association_named():
+    resolved = resolve_entry_target(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        "https://www.mei.net.cn/",
+        "中国机械工业联合会机经网",
+        "欢迎访问",
+        "中国机械工业联合会",
+    )
+    assert resolved == ("https://www.mei.net.cn/", "www.mei.net.cn")
+
+
+def test_resolve_entry_target_matches_name_after_stripping_all_whitespace():
+    # 标题里的协会名被排版拆行（含空白）时，按去空白后的串匹配
+    resolved = resolve_entry_target(
+        ENTRY,
+        DOMAIN,
+        "https://www.new-example.org/",
+        "中国机械工业\n联合会 机经网",
+        "正文",
+        "中国机械工业联合会",
+    )
+    assert resolved == ("https://www.new-example.org/", "www.new-example.org")
+
+
+def test_resolve_entry_target_rejects_off_domain_without_name_match():
+    resolved = resolve_entry_target(
+        ENTRY,
+        DOMAIN,
+        "https://www.mei.net.cn/",
+        "机经网",
+        "与协会无关的正文",
+        "中国机械工业联合会",
+    )
+    assert resolved is None
+
+
+def test_resolve_entry_target_requires_association_name():
+    resolved = resolve_entry_target(
+        ENTRY,
+        DOMAIN,
+        "https://www.mei.net.cn/",
+        "中国机械工业联合会机经网",
+        "正文",
+        "",
+    )
+    assert resolved is None
+
+
+@pytest.mark.asyncio
+async def test_browser_driver_adopts_redirect_to_new_domain():
+    """旧域名 302 到新域名且页面含协会名 → 采集继续、回调带新域名、审计发出。"""
+    new_entry = "https://www.mei.net.cn/"
+    landing = state(
+        new_entry,
+        "中国机械工业联合会机经网",
+        "中国机械工业联合会机经网首页正文",
+        (),
+    )
+    driver = _RedirectDriver(landing)
+    events = []
+    adopted = []
+
+    pages = await collect_official_pages_with_browser_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        audit_callback=lambda **event: events.append(event),
+        association_name="中国机械工业联合会",
+        entry_adopted_callback=lambda url, domain: adopted.append((url, domain)),
+    )
+
+    assert [str(page.url) for page in pages] == [new_entry]
+    assert adopted == [(new_entry, "www.mei.net.cn")]
+    redirects = [event for event in events if event["kind"] == "web_redirect"]
+    assert len(redirects) == 1
+    assert redirects[0]["stage"] == "官网采集"
+    assert redirects[0]["summary"] == "官网入口跳转到新域名"
+    assert redirects[0]["detail"] == {
+        "from": "https://www.cmif.org.cn/",
+        "url": new_entry,
+    }
+    # 审计摘要不落 URL（与既有审计约定一致）
+    assert "https://" not in redirects[0]["summary"]
+
+
+@pytest.mark.asyncio
+async def test_browser_driver_adopts_subpages_on_new_domain():
+    """采纳新域名后，同域导航照常展开（direct 直开 + include）。"""
+    new_entry = "https://www.mei.net.cn/"
+    leaders_url = "https://www.mei.net.cn/leaders.html"
+    landing = state(
+        new_entry,
+        "中国机械工业联合会机经网",
+        "中国机械工业联合会机经网首页正文",
+        (target("协会领导", "/leaders.html"),),
+    )
+    leaders = state(leaders_url, "协会领导", "秘书长为王建琪", ())
+
+    class _RedirectWithNavDriver(_RedirectDriver):
+        def __init__(self):
+            super().__init__(landing)
+            self._states = {leaders_url: leaders}
+
+        async def open(self, url):
+            self.opened_urls.append(url)
+            return self._states.get(url, self._landing)
+
+    driver = _RedirectWithNavDriver()
+
+    pages = await collect_official_pages_with_browser_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        association_name="中国机械工业联合会",
+    )
+
+    assert [str(page.url) for page in pages] == [new_entry, leaders_url]
+    # 首次打开仍是旧入口（采纳发生在落地页读取之后），领导页则在新域名上直开
+    assert driver.opened_urls[0] == "https://www.cmif.org.cn/"
+    assert leaders_url in driver.opened_urls
+
+
+@pytest.mark.asyncio
+async def test_browser_driver_keeps_in_domain_landing_page_as_entry():
+    """落地页仍在原域名内（如跳到同域子页）：入口替换为落地页 URL 继续采集。"""
+    landing_url = "https://www.example.org/app/index.html"
+    leaders_url = "https://www.example.org/leaders.html"
+    landing = state(
+        landing_url,
+        "协会首页",
+        "落地页正文",
+        (target("协会领导", "/leaders.html"),),
+    )
+    leaders = state(leaders_url, "协会领导", "秘书长为王建琪", ())
+
+    class _LandingDriver:
+        def __init__(self):
+            self.opened_urls = []
+            self._states = {landing_url: landing, leaders_url: leaders}
+
+        async def open(self, url):
+            self.opened_urls.append(url)
+            return self._states.get(url, landing)
+
+        async def activate(self, _target, _state):
+            return None
+
+    driver = _LandingDriver()
+
+    pages = await collect_official_pages_with_browser_driver(
+        ENTRY, DOMAIN, driver,
+    )
+
+    assert [str(page.url) for page in pages] == [landing_url, leaders_url]
+    # 首次打开仍是入口，同域直开基于落地页 URL 解析相对 href
+    assert driver.opened_urls == [ENTRY, leaders_url]
+
+
+@pytest.mark.asyncio
+async def test_browser_driver_rejects_redirect_without_association_name():
+    landing = state(
+        "https://www.mei.net.cn/", "机经网", "与协会无关的正文", ()
+    )
+
+    with pytest.raises(ValueError, match="not trusted or empty"):
+        await collect_official_pages_with_browser_driver(
+            "https://www.cmif.org.cn/",
+            "www.cmif.org.cn",
+            _RedirectDriver(landing),
+            association_name="中国机械工业联合会",
+        )
+
+
+@pytest.mark.asyncio
+async def test_browser_driver_does_not_adopt_without_association_name():
+    """association_name 为空 → 不采纳，保持既有「不可信」错误。"""
+    landing = state(
+        "https://www.mei.net.cn/",
+        "中国机械工业联合会机经网",
+        "中国机械工业联合会正文",
+        (),
+    )
+
+    with pytest.raises(ValueError, match="not trusted or empty"):
+        await collect_official_pages_with_browser_driver(
+            "https://www.cmif.org.cn/",
+            "www.cmif.org.cn",
+            _RedirectDriver(landing),
+        )
+
+
+@pytest.mark.asyncio
+async def test_playwright_wrapper_guard_follows_adopted_entry(monkeypatch):
+    """采纳新域名后 route guard 放行新域名导航，第三个域名的跨域导航仍拦截。"""
+    handled = []
+
+    class FakePageContext:
+        async def route(self, pattern, handler):
+            assert pattern == "**/*"
+            handled.append(handler)
+
+    page = SimpleNamespace(context=FakePageContext())
+
+    class FakeBrowser:
+        def __init__(self):
+            self.closed = False
+
+        async def new_page(self):
+            return page
+
+        async def close(self):
+            self.closed = True
+
+    browser = FakeBrowser()
+
+    class FakePlaywright:
+        def __init__(self):
+            self.chromium = SimpleNamespace(
+                connect_over_cdp=self.connect_over_cdp
+            )
+
+        async def connect_over_cdp(self, endpoint_url):
+            assert endpoint_url == "http://localhost:9333"
+            return browser
+
+    class FakeContext:
+        async def __aenter__(self):
+            return FakePlaywright()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "playwright.async_api",
+        SimpleNamespace(async_playwright=lambda: FakeContext()),
+    )
+
+    collect = AsyncMock(return_value=[])
+
+    async def fake_collect(entry_url, verified_domain, driver, **kwargs):
+        assert entry_url == ENTRY
+        assert verified_domain == DOMAIN
+        # 模拟官网采集在入口打开后采纳了新域名
+        kwargs["entry_adopted_callback"]("https://www.mei.net.cn/", "www.mei.net.cn")
+        return []
+
+    collect.side_effect = fake_collect
+    monkeypatch.setattr(
+        browser_collector_module,
+        "collect_official_pages_with_browser_driver",
+        collect,
+    )
+
+    result = await collect_official_pages_with_playwright(
+        ENTRY, DOMAIN, headless=False,
+    )
+
+    assert result == []
+    assert len(handled) == 1
+
+    class FakeRoute:
+        def __init__(self, url):
+            self.request = SimpleNamespace(
+                url=url,
+                frame=SimpleNamespace(parent_frame=None),
+                is_navigation_request=lambda: True,
+            )
+            self.calls = []
+
+        async def abort(self):
+            self.calls.append("abort")
+
+        async def continue_(self):
+            self.calls.append("continue")
+
+    adopted_route = FakeRoute("https://www.mei.net.cn/about")
+    await handled[0](adopted_route)
+    assert adopted_route.calls == ["continue"]
+
+    third_domain_route = FakeRoute("https://evil.example/leaders")
+    await handled[0](third_domain_route)
+    assert third_domain_route.calls == ["abort"]
+
+    original_domain_route = FakeRoute("https://www.example.org/leaders")
+    await handled[0](original_domain_route)
+    assert original_domain_route.calls == ["abort"]
+    assert browser.closed is True
+    collect.assert_awaited_once()

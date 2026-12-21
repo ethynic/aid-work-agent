@@ -156,3 +156,17 @@ def test_looks_like_replan_detects_wenxin_refusal_answers():
     assert looks_like_replan(normal_answer) is False
     assert looks_like_replan("") is False
     assert looks_like_replan(None) is False
+
+
+def test_repo_root_points_at_repository_root():
+    """_REPO_ROOT 必须指向仓库根（src.* 常量依赖所在）：本脚本在
+    <仓库>/clients/association-client-cli/scripts/ 下，仓库根是 parents[3]。
+    算错成 parents[2] 会指向 clients/，独立运行 wenxin_collect.py 时
+    runtime.wenxin_collector 的 src.services.* import 直接失败。
+    """
+    wenxin = _load_wenxin()
+
+    assert (wenxin._REPO_ROOT / "src" / "services" /
+            "association_browser_endpoint.py").is_file(), (
+        "_REPO_ROOT 未指向仓库根，独立运行时 src.* 不可 import"
+    )

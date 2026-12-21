@@ -1,6 +1,6 @@
 # 协会客户端（协会信息收集助手）部署手册
 
-> 适用版本：`AssociationClient-1.2.1-win-x64.exe`（2026-12-17 打包）
+> 适用版本：`AssociationClient-1.2.2-win-x64.exe`（2026-12-21 打包）
 > 关联设计文档：[association-client-design.md](../../tools/association-client-design.md)
 > 目标读者：负责给客户上门部署的运营/实施人员。
 > 生产服务端地址：`https://agent.aidingyi.cn`（注意：`agent2.aidingyi.cn` 是测试环境，**不要给客户用**）
@@ -11,6 +11,7 @@
 
 | 版本 | 打包时间 | 更新内容 | 产物 |
 |------|----------|----------|------|
+| 1.2.2 | 2026-12-21 13:51 | 修复官网步骤打不开：① 新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`ERR_BLOCKED_BY_CLIENT`，50 家清单里 9 家受影响），启动浏览器时已关闭该自动升级；② 改用专用调试端口 9333，不再借用 BOSS 简历助手的浏览器；③ 浏览器探测加入系统自带的 Edge 与注册表登记的路径，找不到或起不来浏览器时批次直接报 `BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY` 停止，不再跳过官网照常扣积分；④ 首页加载后立即跳转的官网（钢铁工业协会）和整站换域名的官网（机械工业联合会）现在能正常采集。**1.2.1 及更早版本在新版 Chrome 上只有 http 的官网全部打不开，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.2-win-x64.exe`（约 259 MB，SHA256 `1294f17eb82216f8190846c60f8ee6a125b1c49897af857821ff2dc7b4cae464`）；内含 `association-cli.exe`（161,209,759 字节，SHA256 `1d0100447f0ea560333216b4cfd6a4fa640ac1d44bee4d469a4860bb6f61c9e7`，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.2.1 | 2026-12-17 10:45 | 修复批量采集拿不到数据的问题：文心页面改版后第 1 步取到的是「追问建议」而非回答（拿不到官网）；停止后再跑每次搜索必败且被当成「未搜索到」；搜一搜详情页误把分区标题当结果卡，整条查询作废；列表页判出的座机在收尾时丢失。批次因微信会话错误或余额不足中止时，未处理的协会进结果表并回填输入框，提示按原因措辞。诊断日志里的联系电话打码。CLI 排除用不到的 `pymupdf`，体积回到约 161MB。**1.2.0 不含这些修复：当前文心页面下第 1 步取不到基础信息，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.1-win-x64.exe`（约 259MB）；内含 `association-cli.exe`（约 161MB，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.2.0 | 2026-12-05 | 联系电话改为「手机优先、无手机用座机」（Excel 表头改为「联系电话」）；微信搜一搜输入操作按[桌面客户端输入操作实现规范](../development/desktop-client-operation-reliability.md)重做（原子组合键、复制证据链、打开前核实主窗口键盘焦点、识别停靠形态页面），真机连续搜索 50/50；修复 200% 缩放下采集不打开详情页；默认触发改为按键路径。**此前的安装包不含这些修复，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.0-win-x64.exe`（约 258MB）；内含 `association-cli.exe`（约 160MB，包内 RPA 脚本与仓库源码逐字节一致） |
 
@@ -92,24 +93,27 @@ AssociationClient-1.0.0-win-x64.exe（NSIS 安装包，约 218MB）
 | 依赖 | 用途 | 关键要求 |
 |------|------|---------|
 | **个人微信 PC 版 4.0+** | 搜一搜 RPA 取证手机号 | 必须是**个人微信**（`...\Tencent\Weixin\Weixin.exe`），**不是企业微信**；旧版 `Tencent\WeChat\WeChat.exe` 路径会被拒绝；**必须已登录**，停在聊天列表页 |
-| **Google Chrome**（**推荐，无需 Python**）<br>**或** Playwright Chromium | 文心批量问答 + 协会官网抓取，都复用同一个常驻 Chrome（CDP 端口 9222） | 见 2.3，二选一 |
+| **浏览器**：Google Chrome 或 Microsoft Edge | 文心批量问答 + 协会官网抓取，都复用协会客户端自己启动的常驻浏览器（调试端口 **9333**，与 BOSS 简历助手的 9222 互不影响） | 见 2.3。两者都没有时客户端报 `BROWSER_NOT_FOUND` 并停止，不会继续运行 |
 
-### 2.3 浏览器二选一（重要，决定要不要装 Python）
+### 2.3 浏览器（Chrome 或 Edge，有一个即可，不需要 Python）
 
-CLI 启动采集时会启动一个开了调试端口的 Chrome（端口 9222），文心问答和官网抓取都连这个浏览器。**这个 Chrome 来自两个来源之一**（代码：`runtime/wenxin_browser.py:_chrome_candidates`）：
+CLI 启动采集时会启动一个开了调试端口的浏览器（端口 **9333**），文心问答和官网抓取都连这个浏览器。**查找顺序**（代码：`runtime/wenxin_browser.py:_chrome_candidates`）：
 
-- **方案 A（推荐，零 Python）—— 装 Google Chrome**：系统装了 Chrome 即可，CLI 优先用系统 Chrome。**客户机器不需要装 Python。**
-- **方案 B（备选，需要 Python 3.11+）—— 运行 `install-playwright.cmd`**：脚本会 `pip install playwright` + `playwright install chromium`（下载约 150MB）。**这条路线必须先装 Python 3.11+**，因为 `pip`/`playwright` 命令依赖系统 Python。
+1. 系统 Google Chrome：默认安装路径，或注册表 `App Paths\chrome.exe` 登记的路径。
+2. 系统 Microsoft Edge：Windows 10/11 自带，默认路径或注册表 `App Paths\msedge.exe`。
+3. Playwright 自带 Chromium（`%LOCALAPPDATA%\ms-playwright\chromium-*`），一般只有开发机才有。
 
-> 结论：**为了不折腾，让客户机器装一个 Google Chrome 即可**，别走 Playwright 路线。Playwright 的浏览器只是「系统没装 Chrome」时的兜底。
->
-> 注意：`runtime/playwright_check.py` 里的 `ensure_playwright_chromium()` 是**死代码，采集流程并不会调用它**；实际调用的是 `ensure_wenxin_browser()`，后者同时接受系统 Chrome 和 Playwright Chromium。所以装 Chrome 完全够用。
+三者都找不到时，批次立即停止并提示「未找到可用的浏览器」，不会带着缺失的步骤继续运行。**客户机器只要有 Chrome 或 Edge 其中一个即可，不需要装 Python。**
+
+> HTTPS 优先：1.2.2 起启动浏览器时会关闭 Chrome / Edge 的「HTTPS 优先」自动升级。不关闭时，只有 http 的协会官网会被浏览器自动改写成 https 并拦截，日志里是 `ERR_BLOCKED_BY_CLIENT`（1.2.1 及更早版本在新版 Chrome 上有此问题，50 家清单里 9 家受影响）。
+
+> 端口说明：1.2.1 及更早版本用的是 9222，与 BOSS 简历助手的调试浏览器同端口；两个产品在同一台机器上运行时，协会客户端会借用对方的浏览器，采集时还会拦截该浏览器里其他标签页的部分请求。1.2.2 起改用 9333。升级后第一次运行会新开一个协会客户端专用的浏览器窗口，属正常现象，采集结束后它会保留，下次直接复用。
 
 ### 2.4 不需要的依赖（别给客户多装）
 
 | 不需要 | 原因 |
 |--------|------|
-| Python 3.11+ | CLI exe 内已打包解释器；只有走 Playwright 方案装浏览器时才需要系统 Python |
+| Python 3.11+ | CLI exe 内已打包解释器；浏览器用系统的 Chrome 或 Edge，任何情况下都不需要系统 Python |
 | Tesseract / traineddata | 协会客户端不用本地 OCR；OCR 走服务端 PaddleOCR 代理（`/api/client/v1/ocr/parse`）。`boss-resume-assistant` 里的 `chi_sim.traineddata` 是**另一个产品**的，与本客户端无关 |
 | 本地大模型 API Key | 文心/DeepSeek 调用都走服务端代理，用租户积分计费，客户机器无需任何 key |
 
@@ -127,10 +131,10 @@ CLI 启动采集时会启动一个开了调试端口的 Chrome（端口 9222）�
 
 ### 步骤 2：安装并登录外部软件
 
-1. **安装 Google Chrome**（推荐）。从官网下载安装即可，不用登录 Google 账号。
+1. **确认机器上有 Google Chrome 或 Microsoft Edge**（Windows 10/11 自带 Edge，一般无需另装）。
 2. **安装个人微信 PC 版 4.0+**，用客户的微信扫码登录，**停在聊天列表页**（不要停在某个聊天会话里，也不要停在搜一搜页）。
 
-> 若客户机器确实没有 Chrome 且无法联网下载 Chrome，才走方案 B：装 Python 3.11+ → 在安装目录找 `install-playwright.cmd` 双击运行（下载约 150MB Chromium）。正常情况用方案 A。
+> 客户机器既没有 Chrome 也没有 Edge 时，安装 Google Chrome 或 Microsoft Edge 任一即可。旧手册里的 `install-playwright.cmd` 路线（需要 Python）已不再需要。
 
 ### 步骤 3：启动客户端并激活
 
@@ -279,6 +283,7 @@ curl -s -X POST "$SERVER/api/saas/tenants/" \
 | `%APPDATA%\association-client\wenxin-chrome-profile\` | 文心/官网用的独立 Chrome 用户目录 | 与客户日常 Chrome 隔离 |
 | `%LOCALAPPDATA%\AidWorkAgent\wechat-souyisou-rpa\artifacts\` | 微信 RPA 取证结果（DPAPI 加密的 `.dpapi`） | 手机号证据留存 |
 | `%TEMP%\wechat_diag.log` | 微信 RPA 诊断日志（已脱敏） | 排查搜一搜问题先看这里 |
+| `%LOCALAPPDATA%\AidWorkAgent\association-client\logs\app.log` | CLI 运行日志：每家协会每一步的进度和失败原因 | 排查「某一步没执行」「官网没打开」先看这里 |
 | 安装目录 `resources\cli\association-cli.exe` | 打包好的 CLI | 可单独命令行调用排障 |
 
 机器指纹 `machine_id` = `sha256(主板序列号|CPU ID|磁盘序列号)[:32]`（Windows 用 PowerShell WMI 采集）。**当前 MVP 只采集不强制校验**，换硬件不会导致不可用；token 理论上可跨机器（如需硬件强绑定是 Phase 2 工作）。
@@ -331,6 +336,18 @@ curl -s -X POST "$SERVER/api/saas/tenants/" \
 **Q：采集跑到一半停了，日志里有 `FOREGROUND_LOST`？**
 A：微信搜一搜 RPA 要求严格前台焦点。采集期间不要动鼠标键盘、不要切窗口、不要锁屏、不要断 RDP。微信窗口要保持前台、不能最小化。重新开始这批即可。
 
+**Q：一点「开始收集」就提示「未找到可用的浏览器」（`BROWSER_NOT_FOUND`）？**
+A：机器上既没有 Google Chrome 也没有 Microsoft Edge。安装其中任意一个后重新运行。
+
+**Q：提示「浏览器已启动但调试端口未就绪」（`WENXIN_BROWSER_NOT_READY`）？**
+A：9333 端口被其他程序占用，或系统策略禁用了浏览器调试。关闭本工具后重试，仍不行就重启电脑。
+
+**Q：某一家协会没有打开官网？**
+A：打开 `%LOCALAPPDATA%\AidWorkAgent\association-client\logs\app.log`，找这家协会的第 2 步：
+- 「【2/4】跳过官网采集（未获取到官网URL）」：第 1 步没拿到官网网址（例如文心被验证码拦住），第 2 步没有执行；
+- 「【2/4】官网采集失败（网址）：原因」：执行了但没采到。原因里的 `ERR_CONNECTION_*`、`Timeout`、`Server error` 多为对方网站或网络问题；`ERR_BLOCKED_BY_CLIENT` 且网址是 `http://` 开头，说明用的是 1.2.1 或更早版本，升级到 1.2.2；
+- 两种都没有：批次在更早的位置就结束了，看日志末尾的 `error` 事件。
+
 **Q：文心偶尔报验证码（captcha）？**
 A：属于正常风控。客户端会自动降级到 DeepSeek 兜底，不影响整体流程；复用同一个常驻 Chrome 会话能显著降低验证码频率。
 
@@ -353,7 +370,7 @@ A：① 确认服务端地址填的是 `https://agent.aidingyi.cn`（不是 agen
 - [ ] `AssociationClient-1.0.0-win-x64.exe` 安装包（U 盘 / 网盘）
 - [ ] **已为该客户租户生成好的激活码** `AC-XXXXXXXXXXXX`（上门前在后台生成，记下来）
 - [ ] 确认该租户**已充值且积分充足**
-- [ ] Google Chrome 安装包（备用，客户机器没装 Chrome 时用）
+- [ ] Google Chrome 或 Edge 安装包（备用，客户机器两者都没有时用）
 - [ ] 微信 PC 版安装包（备用）
 - [ ] 本手册（重点看第 0 节两个坑 + 第 3.4 节使用注意）
 
@@ -367,7 +384,8 @@ A：① 确认服务端地址填的是 `https://agent.aidingyi.cn`（不是 agen
 | CLI 入口 | `clients/association-client-cli/main.py` |
 | 服务端地址解析 | `clients/association-client-cli/runtime/config.py:71` |
 | GUI 激活页默认地址（坑 1） | `clients/association-client/src/index.html:32` |
-| 浏览器探测（系统 Chrome / Playwright） | `clients/association-client-cli/runtime/wenxin_browser.py:28` |
+| 浏览器探测与启动（系统 Chrome → Edge → Playwright Chromium） | `clients/association-client-cli/runtime/wenxin_browser.py` |
+| 调试端口常量（9333） | `src/services/association_browser_endpoint.py` |
 | 客户端激活接口 | `src/api/client_routes.py:87` |
 | 激活码生成 / 管理 API | `src/saas/api/client_activation_mgmt.py` |
 | 充值 API | `src/saas/api/billing_recharges.py` |

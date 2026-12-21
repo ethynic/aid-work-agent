@@ -46,6 +46,21 @@ from runtime.progress_reporter import (  # noqa: E402
     emit_stopped,
 )
 from runtime.proxy_gateway import NoCreditError, ProxyLLMGateway  # noqa: E402
+from src.services.association_browser_endpoint import CDP_URL  # noqa: E402
+
+
+# wenxin_browser 错误码 → 给最终用户看的友好文案（emit_error 的 message）。
+# 文案要能自助排查：没装浏览器说装哪个；端口起不来给重启路径。
+_BROWSER_FAILURE_MESSAGES = {
+    "BROWSER_NOT_FOUND": (
+        "未找到可用的浏览器。打开文心和协会官网都需要浏览器，"
+        "请安装 Google Chrome 或 Microsoft Edge 后重新运行。"
+    ),
+    "WENXIN_BROWSER_NOT_READY": (
+        "浏览器已启动但调试端口未就绪，可能被其他程序占用或被系统策略禁用。"
+        "请关闭本工具后重试，仍不行请重启电脑。"
+    ),
+}
 
 
 # ============== activate 命令 ==============
@@ -285,15 +300,34 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             audit_callback=_audit_to_log,
         )
 
-        # 第1步改走文心联网采集，需要常开调试浏览器(9222)。失败仅警告——
-        # providers.search_profile 会 fallback 到 DeepSeek 兜底，不致命。
+        # 第1步文心联网采集和第2步官网采集都依赖常开调试浏览器(9333)。浏览器
+        # 不可用时批次直接失败——此前仅打 WARNING 继续跑，客户机没装浏览器时
+        # 官网采集被静默跳过、积分照扣，用户不知道原因。
         try:
             from runtime.wenxin_browser import ensure_wenxin_browser
 
             await ensure_wenxin_browser()
-            emit_log("INFO", "文心采集浏览器已就绪(localhost:9222)")
+            emit_log("INFO", f"文心采集浏览器已就绪({CDP_URL})")
         except Exception as exc:
-            emit_log("WARNING", f"文心浏览器未就绪，第1步将降级为 DeepSeek 直出：{exc}")
+            message = str(exc)
+            # wenxin_browser 的错误以「CODE: 文案」开头（BROWSER_NOT_FOUND /
+            # WENXIN_BROWSER_NOT_READY），映射成给最终用户看的友好文案；
+            # 不带错误码前缀的意外异常用稳定码 WENXIN_BROWSER_UNAVAILABLE，
+            # 原始文本附在文案里（码与文案不脱节）。
+            match = re.match(r"([A-Z][A-Z0-9_]+):", message)
+            if match:
+                error_code = match.group(1)
+                friendly = _BROWSER_FAILURE_MESSAGES.get(error_code, message)
+            else:
+                error_code = "WENXIN_BROWSER_UNAVAILABLE"
+                friendly = f"浏览器启动失败：{message}"
+            emit_error(
+                association="",
+                error_code=error_code,
+                message=friendly,
+                session_fatal=True,
+            )
+            return 1
 
         from src.services.association_batch_enrichment import (
             AssociationBatchEnricher,

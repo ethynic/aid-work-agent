@@ -338,3 +338,76 @@ def test_leadership_markers():
     assert looks_like_leadership_page(shell) is False
     # 两个弱标记同时出现算
     assert looks_like_leadership_page(pad + "会长：张三 副会长：李四 理事若干") is True
+
+
+# ============ E：入口整站 302 到新域名时采纳新域名继续搜索 ============
+
+
+@pytest.mark.asyncio
+async def test_leadership_search_adopts_redirect_to_new_domain():
+    """旧域名 302 到新域名且页面含协会名 → 采纳新域名、回调通知、领导页照常命中。"""
+    new_home = _state(
+        "https://www.mei.net.cn/",
+        "中国机械工业联合会机经网",
+        "中国机械工业联合会机经网欢迎页正文。",
+        {"关于我们": "/about"},
+    )
+    about = _state(
+        "https://www.mei.net.cn/about", "关于我们", "本会简介。",
+        {"现任领导": "/about/leaders"},
+    )
+    leaders = _state(
+        "https://www.mei.net.cn/about/leaders",
+        "现任领导",
+        "中国机械工业联合会第X届理事会名单正文。" * 25
+        + "会长：张会长\n秘书长：王建琪\n副会长：李副会长",
+    )
+    driver = _ScriptedDriver(
+        {
+            "https://www.cmif.org.cn/": new_home,
+            "/about": about,
+            "/about/leaders": leaders,
+        },
+        {},
+    )
+    gateway = _PickFirstGateway({"机经网": [0], "关于我们": [0]})
+    adopted = []
+
+    found = await search_leadership_pages_with_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        gateway,
+        association_name="中国机械工业联合会",
+        entry_adopted_callback=lambda url, domain: adopted.append((url, domain)),
+    )
+
+    assert adopted == [("https://www.mei.net.cn/", "www.mei.net.cn")]
+    assert len(found) == 1
+    assert str(found[0].url) == "https://www.mei.net.cn/about/leaders"
+    assert "王建琪" in found[0].content
+
+
+@pytest.mark.asyncio
+async def test_leadership_search_ignores_redirect_without_association_name():
+    """落地页不含协会名 → 不采纳、不回调，保持既有行为（不新增抛错）。"""
+    new_home = _state(
+        "https://www.mei.net.cn/",
+        "机经网",
+        "与协会无关的欢迎正文。",
+        {"关于我们": "/about"},
+    )
+    driver = _ScriptedDriver({"https://www.cmif.org.cn/": new_home}, {})
+    adopted = []
+
+    found = await search_leadership_pages_with_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        _PickFirstGateway({}),
+        association_name="中国机械工业联合会",
+        entry_adopted_callback=lambda url, domain: adopted.append((url, domain)),
+    )
+
+    assert found == []
+    assert adopted == []

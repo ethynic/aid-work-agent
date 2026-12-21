@@ -766,3 +766,18 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
   搜一搜窗口 DPI ÷ 144 换算（`Select-WeixinUiaResultTargets -SizeScale`）。
 - 真机结果：连续搜索 50/50（每轮核实关键词与复制），最终代码复测 10/10；焦点恢复分支经脚本副本 3/3；
   详情页采集冒烟通过。已重打 `AssociationClient-1.2.0-win-x64.exe`。未覆盖项见计划文档文末。
+
+**Phase 7（官网步骤打不开，2026-12-21）**：
+- 根因一：新版 Chrome / Edge 的「HTTPS 优先」把只有 http 的协会官网改写成 https 并拦截
+  （`net::ERR_BLOCKED_BY_CLIENT`），12/16、12/17 两轮 50 家里 9 家因此打不开官网。采集器自己启动
+  浏览器后用 `connect_over_cdp` 接管，拿不到 Playwright `launch` 时自带的禁用项；现在启动参数显式禁用
+  `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`。
+- 根因二：调试浏览器固定连 9222，与 BOSS 简历助手共用；浏览器探测只有 3 个 Chrome 固定路径，找不到时
+  只打警告，整批照常运行并扣积分。现在改用专用端口 9333，探测加入系统 Edge 与注册表 `App Paths`，
+  找不到或起不来浏览器时批次直接失败（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`）。
+- 根因三：采集器在首页脚本二次跳转（钢铁工业协会）时立即读页面状态而失败；入口 302 到新域名
+  （机械工业联合会 → 机经网）时只认原域名。现在 `open()` 在共用的等待预算内重读，入口跳转到别的域名
+  且落地页含协会名时采纳新域名继续采集（审计 `web_redirect`），主采集与领导页搜索共用判断，
+  资料抽取按采纳后的域名校验页面。
+- 真机（Chrome 158、Edge 156）：前 5 家官网 4/5 打开（石化网站故障），此前失败的 11 家 11/11 不再被拦；
+  Edge 启动路径可用。已重打 `AssociationClient-1.2.2-win-x64.exe`。未覆盖项见计划文档文末。

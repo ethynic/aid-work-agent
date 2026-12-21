@@ -310,6 +310,15 @@ class ProjectAssociationProviders:
         domain = urlparse(entry_url).hostname
         if not domain:
             raise ValueError("OFFICIAL_SITE_URL_INVALID")
+        # 官网旧域名整站 302 到新域名时，采集器会采纳新域名继续采集（回调带
+        # 采纳后的入口与域名）。页面 URL 落在新域名上，extract_association_
+        # profile 逐页校验 verified_domain，传旧域名会判 UNVERIFIED_INPUT、
+        # 全部字段拿不到——后续提取与审计一律用采纳后的域名。
+        adopted = {"domain": domain}
+
+        def on_entry_adopted(_adopted_url: str, adopted_domain: str) -> None:
+            adopted["domain"] = adopted_domain
+
         pages = await collect_official_pages_with_playwright(
             entry_url,
             domain,
@@ -318,19 +327,22 @@ class ProjectAssociationProviders:
             max_navigation_attempts=20,
             navigation_timeout_ms=10_000,
             audit_callback=self._audit,
+            association_name=association_name,
+            entry_adopted_callback=on_entry_adopted,
         )
+        trusted_domain = adopted["domain"]
         # 主提取抛异常（如 PROFILE_SCHEMA_INVALID）不应拖垮整步——页面已采到，
         # 领导页兜底提取仍可产出秘书长。真机教训：家具协会曾因 schema 异常
         # 整个 Step2 报错，损失全部官网字段。
         try:
             result = await extract_association_profile(
-                pages, domain, gateway=self._gateway
+                pages, trusted_domain, gateway=self._gateway
             )
             if result.status != "success" and result.reason_code in {
                 "STRICT_JSON_INVALID", "PROFILE_SCHEMA_INVALID", "INVALID_EVIDENCE",
             }:
                 result = await extract_association_profile(
-                    pages, domain, gateway=self._gateway
+                    pages, trusted_domain, gateway=self._gateway
                 )
         except Exception:
             result = None
@@ -376,11 +388,11 @@ class ProjectAssociationProviders:
             )
             try:
                 focused = await self._extract_leadership(
-                    leadership_pages[:2], domain
+                    leadership_pages[:2], trusted_domain
                 )
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 self._audit(
-                    association=domain,
+                    association=trusted_domain,
                     stage="官网领导独立提取",
                     kind="official_leadership_failed",
                     summary=(str(exc) if re.fullmatch(r"[A-Z][A-Z0-9_]+", str(exc)) else type(exc).__name__),
@@ -398,6 +410,8 @@ class ProjectAssociationProviders:
                     search_leadership_pages_with_playwright,
                 )
 
+                # 注意：这里保持传原始 entry_url / domain——搜索函数自己会
+                # 打开入口并按同一规则采纳新域名，不需要外部代劳。
                 found_pages = await search_leadership_pages_with_playwright(
                     entry_url,
                     domain,
@@ -407,7 +421,7 @@ class ProjectAssociationProviders:
                 )
             except Exception as exc:
                 self._audit(
-                    association=domain,
+                    association=trusted_domain,
                     stage="领导页搜索",
                     kind="leadership_search_failed",
                     summary=type(exc).__name__,
@@ -419,13 +433,13 @@ class ProjectAssociationProviders:
                     # 这里全量交给提取器——真机教训（人口学会）：取前 3 会把
                     # 「秘书长在第 3 页」的翻页尾部页挤掉。
                     focused_search = await self._extract_leadership(
-                        found_pages, domain
+                        found_pages, trusted_domain
                     )
                 except (
                     KeyError, TypeError, ValueError, json.JSONDecodeError
                 ) as exc:
                     self._audit(
-                        association=domain,
+                        association=trusted_domain,
                         stage="官网领导独立提取",
                         kind="official_leadership_failed",
                         summary=(str(exc) if re.fullmatch(r"[A-Z][A-Z0-9_]+", str(exc)) else type(exc).__name__),
@@ -446,10 +460,10 @@ class ProjectAssociationProviders:
         # official_secretary_miss，SQL 可按协会/官网域名聚合统计）
         if not values.get("secretary_general_name"):
             self._audit(
-                association=association_name or domain,
+                association=association_name or trusted_domain,
                 stage="官网采集",
                 kind="official_secretary_miss",
-                summary=f"官网未拿到秘书长：{domain}",
+                summary=f"官网未拿到秘书长：{trusted_domain}",
                 detail={
                     "official_url": entry_url,
                     "association_name": association_name,
@@ -546,7 +560,7 @@ class ProjectAssociationProviders:
     ) -> dict | None:
         """进程内对文心发送任意 query，返回 {ok, answer, note} 或 None。
 
-        用 exe 内嵌的 playwright 连接 9222 常驻浏览器（由 ensure_wenxin_browser
+        用 exe 内嵌的 playwright 连接 9333 常驻浏览器（由 ensure_wenxin_browser
         保证就绪）。不再 spawn 外部 python——PyInstaller onefile 打包后无客户机
         python 可用，进程内调用让打包 exe 真正自包含（客户机零安装）。任何失败
         返回 None——文心只是优化信息源，不可让它拖垮整步。

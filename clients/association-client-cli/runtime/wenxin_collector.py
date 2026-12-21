@@ -6,8 +6,8 @@ python，进程内调用改用 exe 内嵌的 playwright，客户机零安装。
 
 机制（2026-08-07 已验证，见 scripts/probe-wenxin-batch.py + memory
 wenxin-reuse-session-anti-captcha）：
-- connect_over_cdp 复用常开调试浏览器(9222)，**禁止** launch 新实例
-  （频繁新开 2 个就触发验证码）
+- connect_over_cdp 复用常开调试浏览器(9333 协会专用端口)，**禁止** launch
+  新实例（频繁新开 2 个就触发验证码）
 - textarea.ci-textarea 回车发送
 - .cosd-markdown-content 取最新回答，排除 .ai-follow-up 容器内的「追问建议」
   块（改版后追问块比正文晚 0.5~1s 出现，不排除会取到追问句误判完成），
@@ -17,7 +17,7 @@ wenxin-reuse-session-anti-captcha）：
   再关旧 wenxin tab，始终至少留一个 tab，浏览器常驻不关。新 tab 复用同一
   profile/cookie 会话，不会像新开浏览器那样触发验证码
 
-9222 常驻浏览器由 runtime/wenxin_browser.py 的 ensure_wenxin_browser() 保证。
+9333 常驻浏览器由 runtime/wenxin_browser.py 的 ensure_wenxin_browser() 保证。
 scripts/wenxin_collect.py 是本模块的 stdin/stdout IO 入口（开发期 probe 用）。
 """
 
@@ -26,7 +26,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-CDP_URL = "http://localhost:9222"
+# 协会客户端专用调试端口常量（9222 与 BOSS 简历助手同端口，不能共用）
+from src.services.association_browser_endpoint import CDP_URL
 QUERY_TMPL = (
     "给出{name}的以下信息:地址、邮箱、官网网址、主管单位、单位等级、"
     "会员数量、分支机构数量、公众号名称、品牌会议连续次数，"
@@ -127,7 +128,7 @@ async def _send_and_wait(page, query: str, before_count: int) -> tuple[str, int,
 async def collect_query(query: str) -> dict[str, Any]:
     """对文心发送任意 query，返回 {ok, answer, note}。
 
-    query 进、answer 文本出，不绑定提问模板。复用 9222 常驻浏览器（由
+    query 进、answer 文本出，不绑定提问模板。复用 9333 常驻浏览器（由
     runtime/wenxin_browser.ensure_wenxin_browser 保证）。collect_one 用
     QUERY_TMPL 调本函数。
 
@@ -149,7 +150,7 @@ async def collect_query(query: str) -> dict[str, Any]:
         ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
         # 每个协会开新 tab 拿全新会话（旧会话上下文变长，联网回答易失准）。
         # 先开新 tab 并就绪，再关旧 wenxin tab —— 始终至少留一个 tab，不整关浏览器。
-        # 只关 URL 含 wenxin 的旧 tab，不碰官网采集等其他域页面（同一 9222 浏览器）。
+        # 只关 URL 含 wenxin 的旧 tab，不碰官网采集等其他域页面（同一 9333 浏览器）。
         stale_pages = [p for p in ctx.pages if "wenxin" in (p.url or "")]
         page = await ctx.new_page()
         await page.goto("https://wenxin.baidu.com/", wait_until="domcontentloaded", timeout=30000)

@@ -19,8 +19,13 @@ import json
 import sys
 from pathlib import Path
 
-# 独立运行 / importlib 加载时，把 clients/association-client-cli/ 加到 path，
-# 使 runtime.wenxin_collector 可 import（CLI 主进程已自带此路径，无需处理）。
+# 独立运行 / importlib 加载时，把项目根目录与 clients/association-client-cli/
+# 加到 path，使 runtime.wenxin_collector（及其 src.* 常量依赖）可 import
+# （CLI 主进程已自带这两个路径，无需处理）。本文件在 <仓库>/clients/
+# association-client-cli/scripts/ 下，仓库根是 parents[3]。
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))

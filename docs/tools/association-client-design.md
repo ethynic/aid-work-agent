@@ -948,6 +948,8 @@ if __name__ == "__main__":
 
 > **2026-08-07 更新（基础信息联网化）**：第1步 `search_profile` 改为「文心一言（wenxin.baidu.com）联网采集协会基础信息原文 → DeepSeek 解析成结构化字段」。文心是**网页信息源**（Playwright attach 常开调试浏览器 9222 采集 wenxin 页面，反风控铁律见 memory `wenxin-reuse-session-anti-captcha`：复用单一常开浏览器会话连续提问不触发验证码，频繁新开才会），**不是 LLM provider**——不引入文心 API、无文心计费；只有 DeepSeek 解析那步走 `ProxyLLMGateway` → `/api/client/v1/llm/chat` 计费。官网 URL 从文心原文的"官网网址"提取，不再靠 DeepSeek 训练知识猜，根治官网幻觉。文心失败（浏览器未就绪/验证码/超时）时 fallback 原 DeepSeek 直出。
 
+> **2026-12-21 更新（采集浏览器）**：调试浏览器改用协会客户端专用端口 **9333**（常量在 `src/services/association_browser_endpoint.py`），不再与 BOSS 简历助手的 9222 共用。CLI 启动采集时自己启动浏览器（系统 Chrome → 系统 Edge → Playwright Chromium，含注册表 `App Paths` 登记的路径），启动参数显式禁用 `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`：新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`net::ERR_BLOCKED_BY_CLIENT`），Playwright 的这组默认参数只在它自己 `launch` 时生效，`connect_over_cdp` 接管时不会带上。找不到或起不来浏览器时批次直接失败（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`），不再只打警告后跳过官网继续扣积分。详见[开发计划](../plans/plan-association-contact-reliability.md#phase-7官网步骤打不开2026-12-21)。
+
 **官网 URL 来源**：第1步 `search_profile` 让 DeepSeek 直接返回 `official_website` 字段。`resolve_official_site` 方法（原 Tavily 搜索兜底）已从 `ProjectAssociationProviders` 删除；`AssociationBatchEnricher.official_site_resolver` 注入项改为**可选**（默认 `None`），`enrich_one` 里仅在传入 resolver 且 `search_profile` 未返回官网 URL 时才调用。客户端 CLI 构造 enricher 时**不传** `official_site_resolver`，官网 URL 完全依赖 `search_profile` 的 DeepSeek 输出。
 
 **计费影响**：所有 LLM 调用都是普通 chat（走 gateway → 代理 → 计费），不涉及搜索 API、不涉及 `enable_search`，链路最简单。Tavily 的 Key、配置在协会收集场景下不再需要。
@@ -1450,7 +1452,7 @@ nsis:
 2. Electron → spawn cli.exe collect --associations "中国黄金协会" --output ...
 3. CLI 启动 AssociationBatchEnricher.enrich_one("中国黄金协会")
 4. 步骤1：search_profile（文心联网采集原文 → DeepSeek 解析）
-   - 进程内 await runtime.wenxin_collector.collect_one → attach 常开调试浏览器(9222) → 文心一言联网采集协会基础信息原文
+   - 进程内 await runtime.wenxin_collector.collect_one → attach 常开调试浏览器(9333) → 文心一言联网采集协会基础信息原文
      （含"官网网址：..."），根治 DeepSeek 不联网直出官网的幻觉
    - ProxyLLMGateway.chat() → POST /api/client/v1/llm/chat
      → 服务端 llm_gateway(DeepSeek) 按原文解析成结构化字段 → 扣积分（×10）→ 返回

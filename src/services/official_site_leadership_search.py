@@ -18,6 +18,7 @@ import re
 from time import monotonic
 from typing import Callable
 
+from src.services.association_browser_endpoint import CDP_URL
 from src.services.association_profile_extractor import (
     VerifiedOfficialPage,
     _parse_json_object,
@@ -27,6 +28,7 @@ from src.services.official_site_browser_collector import (
     BrowserPageState,
     UNSAFE_NAVIGATION_ACTION_TERMS,
     _guard_main_frame_navigation,
+    resolve_entry_target,
 )
 from src.services.official_site_page_collector import _normalized_same_domain_url
 
@@ -237,6 +239,7 @@ async def search_leadership_pages_with_driver(
     max_total_clicks: int = MAX_TOTAL_CLICKS,
     deadline_seconds: float = SEARCH_DEADLINE_SECONDS,
     audit_callback: Callable[..., None] | None = None,
+    entry_adopted_callback: Callable[[str, str], None] | None = None,
 ) -> list[VerifiedOfficialPage]:
     """从官网入口逐层点击寻找领导页，返回内容含领导标记的页面列表。"""
     if max_depth < 1 or max_total_clicks < 1 or deadline_seconds < 1:
@@ -254,6 +257,30 @@ async def search_leadership_pages_with_driver(
     entry_state = await asyncio.wait_for(
         driver.open(entry_url), timeout=max(0.001, deadline - monotonic())
     )
+    # 官网旧域名整站 302 到新域名时采纳新域名继续搜索（与官网采集同规则，
+    # 见 resolve_entry_target）；不可采纳时保持原行为（try_include 自然
+    # 返回 False），不新增抛错。
+    resolved_target = resolve_entry_target(
+        entry_url,
+        verified_domain,
+        entry_state.url,
+        entry_state.title,
+        entry_state.content,
+        association_name,
+    )
+    if resolved_target is not None:
+        adopted_entry, adopted_domain = resolved_target
+        if adopted_domain != verified_domain:
+            audit(
+                stage="领导页搜索",
+                kind="web_redirect",
+                summary="官网入口跳转到新域名",
+                detail={"from": entry_url, "url": adopted_entry},
+            )
+            if entry_adopted_callback is not None:
+                entry_adopted_callback(adopted_entry, adopted_domain)
+        entry_url = adopted_entry
+        verified_domain = adopted_domain
     # 入口页本身就是领导页（小型官网首页直接挂领导班子）
     found: list[VerifiedOfficialPage] = []
     visited = {entry_state.fingerprint}
@@ -504,21 +531,29 @@ async def search_leadership_pages_with_playwright(
     navigation_timeout_ms: int = 10_000,
     audit_callback: Callable[..., None] | None = None,
 ) -> list[VerifiedOfficialPage]:
-    """Playwright 实现：复用常驻 CDP 浏览器(9222)，跨域导航由 route guard 拦截。"""
+    """Playwright 实现：复用常驻 CDP 浏览器(9333)，跨域导航由 route guard 拦截。"""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.connect_over_cdp("http://localhost:9222")
+        browser = await playwright.chromium.connect_over_cdp(CDP_URL)
         try:
             page = await browser.new_page()
+
+            # guard 的信任域可更新：官网入口整站 302 到新域名被采纳后，放行
+            # 新域名上的导航（第三个域名的跨域导航仍然拦截）。
+            trusted = {"entry_url": entry_url, "verified_domain": verified_domain}
 
             async def guard_navigation(route):
                 await _guard_main_frame_navigation(
                     route,
                     route.request,
-                    entry_url=entry_url,
-                    verified_domain=verified_domain,
+                    entry_url=trusted["entry_url"],
+                    verified_domain=trusted["verified_domain"],
                 )
+
+            def adopt_entry(adopted_url: str, adopted_domain: str) -> None:
+                trusted["entry_url"] = adopted_url
+                trusted["verified_domain"] = adopted_domain
 
             await page.context.route("**/*", guard_navigation)
             from src.services.official_site_browser_collector import (
@@ -535,6 +570,7 @@ async def search_leadership_pages_with_playwright(
                 gateway,
                 association_name=association_name,
                 audit_callback=audit_callback,
+                entry_adopted_callback=adopt_entry,
             )
         finally:
             await browser.close()

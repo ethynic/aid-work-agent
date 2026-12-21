@@ -7,9 +7,10 @@
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
+| Phase 7 | 官网步骤打不开：禁用浏览器「HTTPS 优先」、专用调试端口、浏览器探测与明确报错、首页二次跳转与换域名容错 | ✅ 完成（2026-12-21） | 独立测试 358 passed；CR 共 9 处已修（3 条 P1：采纳的域名未用于资料抽取；`wenxin_collect.py` 仓库根路径算错；Chrome 158 的 HTTPS 优先拦截 http 官网）。真机：前 5 家 4/5（石化网站故障），此前失败的 11 家 11/11 不再被拦，Edge 启动路径可用。安装包 `AssociationClient-1.2.2-win-x64.exe`（SHA256 `1294f17e…e464`）。遗留见文末；未合并 master |
 | Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判、列表座机命中在收尾工件丢失 | ✅ 完成（2026-12-16） | 提交 38c45b61c（前三处）、24137b954（第四处）。独立测试：Python 263 passed、回归 85 passed 与 `test_llm_judge` 18 passed，PowerShell 离线三套通过（`test-static` 400→408 断言，新断言在改动前失败）；CR 无 P0/P1。真机全量 50 家（最终 exe，SHA256 `bbb734c0…`）：complete 3、partial 47；150 个角色中姓名找到 107，电话 61（手机 38、座机 23）；`RECOVERY_FAILED`、`SOUYISOU_WINDOW_UNTRUSTED`、`WECHAT_ARTIFACT_READ_FAILED` 均为 0；每家 58~416s。中途键鼠被碰一次致 `FOREGROUND_LOST` 中止，续跑完成。遗留见 Phase 4 节 |
 | Phase 5 | 批次中止后未处理协会丢失、提示误报；诊断日志联系电话打码 | ✅ 完成（2026-12-17） | 提交 346918471。独立测试：相关 13 个测试文件 240 passed、受影响 5 个文件 120 passed，新断言在改动前失败；PowerShell 离线三套通过（`test-static` 411 断言）；CR 无 P0/P1（1 条 P2 已修：`association-enrichment-cli` 汇总改按状态计数）。真机（重建 exe，SHA256 `7c90a0bc…`，包内 6 个脚本与仓库逐字节一致）：3 家批次在「检索手机号」会话被点微信主窗口后退出码 3，提示列出剩余 2 家，`stopped` 事件带未处理名单，结果表 3 行（1 partial、2 aborted），无残留窗口；20 家回归退出码 0、微信 RPA 0 失败；诊断日志中电话已打码 |
-| Phase 6 | 重打 `association-cli.exe` 所在安装包、合并 master | 🔧 部分完成（安装包已重打，未合并 master） | `build.spec` 排除 `fitz`/`pymupdf`（扫描包内 4517 个模块：无顶层引用，仅网页搜索模块在函数内懒加载，协会采集走不到）；CLI 161,124,589 字节（SHA256 `4acd75eb798e2f1bc9c9b48e2fed6f93cbbd48ff917558977c10e34055f25c61`，包内 6 个脚本与仓库逐字节一致，`--help`、`llm-judge`、`collect` 冒烟通过；未用该 exe 重跑采集）。安装包 `AssociationClient-1.2.1-win-x64.exe` 258,948,767 字节（SHA256 `e199b5d07195efb9fba4cbd3928188907decb61aa698737dc392b8019825c438`，2026-12-17 10:45 打包），解包核对包内 CLI 与 `app.asar` 的 CRC、大小同构建产物一致，应用文件版本 1.2.1；未实际安装并启动 GUI。合并 master 待用户确认 |
+| Phase 6 | 重打 `association-cli.exe` 所在安装包、合并 master | ✅ 完成（2026-12-21） | 随 `b49b6e5a5` 合并 master（`e5e294a74`）。`build.spec` 排除 `fitz`/`pymupdf`（扫描包内 4517 个模块：无顶层引用，仅网页搜索模块在函数内懒加载，协会采集走不到）；CLI 161,124,589 字节（SHA256 `4acd75eb798e2f1bc9c9b48e2fed6f93cbbd48ff917558977c10e34055f25c61`，包内 6 个脚本与仓库逐字节一致，`--help`、`llm-judge`、`collect` 冒烟通过；未用该 exe 重跑采集）。安装包 `AssociationClient-1.2.1-win-x64.exe` 258,948,767 字节（SHA256 `e199b5d07195efb9fba4cbd3928188907decb61aa698737dc392b8019825c438`，2026-12-17 10:45 打包），解包核对包内 CLI 与 `app.asar` 的 CRC、大小同构建产物一致，应用文件版本 1.2.1；未实际安装并启动 GUI。 |
 | Phase 1 | 联系电话：手机优先、无手机用座机（Python 全链路 + 微信 Judge + 测试） | ✅ 完成（2026-12-04） | Python 关联 16 个测试文件 330 passed；PowerShell 5.1 离线 `test-static` 248 断言及 uia-result-targets、window-session 通过；独立测试与 CR 完成（1 条 P1、3 条 P2 已修）；真机微信验收与出包当时未做，后随 Phase 3 完成；遗留见下 |
 | Phase 2 | 微信搜一搜输入操作可靠性（SendInput 原子组合键、复制证据链、焦点确认、去除裸 Alt+Tab） | ✅ 完成（2026-12-05） | 提交 1b48676c5、7a0ad6402、eada5cddf、be73aea53、0bf491403；PowerShell 离线三套通过（`test-static` 391 断言），每轮独立测试与 CR 未留 P0/P1（累计修 2 条挂死 P1 及若干 P2）；真机默认配置连续搜索 50/50（p50 5.7s、最长 6.7s，每轮核实关键词与复制），另按键路径 5/5；默认触发定为 keys。未覆盖：停靠形态在后续 60 轮内未出现（识别逻辑只有探测证据）、collect/详情路径未压测；UIA 焦点恢复分支在正式入口未被触发，后经脚本副本验证 3/3（见第 13 条） |
 | Phase 3 | 真机微信只查验收、重打 `association-cli.exe` 与安装包 | ✅ 完成（2026-12-05） | 提交 734cc6733（结果卡尺寸阈值按窗口 DPI 换算）。最终代码真机复测：连续搜索 10/10，详情页采集 2 轮各打开 2 个详情并复制（failures=0），另 1 轮无匹配结果卡安全结束。合并前回归：Python 242 passed、Electron 3 passed、PowerShell 离线三套通过（`test-static` 393 断言；离线测试已改用独立临时目录，模拟失败行不再写进真机诊断日志）。出包：`association-cli.exe` 160,177,752 字节（SHA256 `5d50c7e3493707ef363f7dc4b3f42f742c00c7fe0820cc784a31afef615f868a`，包内 6 个脚本与仓库逐字节一致）、`AssociationClient-1.2.0-win-x64.exe` 258,016,359 字节（解包核对内含同一 CLI）；两处 CLI `--help` 冒烟通过。未实际安装并启动 GUI；其余未覆盖项见文末 |
@@ -99,7 +100,7 @@
 
 未修复、另行处理（全量运行中同时观察到）：官网打开即二次跳转无容错（`Execution context was destroyed`，实测 `www.chinaisa.org.cn`）；官网领导页搜索空转；`collect --server-url` 不传给 `llm-judge` 子进程；Excel 无失败原因列、处理时间为 UTC、官网列格式不一（采集失败的 13 家保留无协议头的 `www.` 形式）；9222 共享浏览器里任一挂死标签都会让 `connect_over_cdp` 超时 30s；开发态（非 exe）`-UseProjectLlm` 的 judge 回退本地大模型配置。
 
-全量运行新暴露（① 已于 Phase 5 修复，其余未修复）：① 批层因会话级错误中止时只保存当前协会，未开始的协会不进结果文件，提示却写「未处理协会：无；充值后重新运行即可继续」（本次实际剩余 17 家，且与余额无关），CLI 退出码 3；② 一次 `FOREGROUND_LOST` 即中止整批（collect 路径既有设计，会话清理成功后下一家本可继续）；③ 打开阶段的非致命失败（如 `CLIPBOARD_CAPTURE_FAILED`）该角色不重试，直接记「检索失败」；④ 文心偶发跳到百度安全验证页，查询记为 `answer_not_started`（第 1 步 3 次、第 4 步 4 次），发送后的验证码检测没拦到，且验证码页 URL 不含 `wenxin`、不会被下一次查询关闭而遗留在浏览器；⑤ 官网采集 13/50 家失败：`net::ERR_BLOCKED_BY_CLIENT` 14 次（通常由浏览器扩展拦截引起，未确认）、证书错误 5 次、超时 4 次、二次跳转 2 次、解析异常 2 次。
+全量运行新暴露（① 已于 Phase 5 修复，其余未修复）：① 批层因会话级错误中止时只保存当前协会，未开始的协会不进结果文件，提示却写「未处理协会：无；充值后重新运行即可继续」（本次实际剩余 17 家，且与余额无关），CLI 退出码 3；② 一次 `FOREGROUND_LOST` 即中止整批（collect 路径既有设计，会话清理成功后下一家本可继续）；③ 打开阶段的非致命失败（如 `CLIPBOARD_CAPTURE_FAILED`）该角色不重试，直接记「检索失败」；④ 文心偶发跳到百度安全验证页，查询记为 `answer_not_started`（第 1 步 3 次、第 4 步 4 次），发送后的验证码检测没拦到，且验证码页 URL 不含 `wenxin`、不会被下一次查询关闭而遗留在浏览器；⑤ 官网采集 13/50 家失败：`net::ERR_BLOCKED_BY_CLIENT` 14 次（原因已于 Phase 7 查明：借用 BOSS 助手的调试浏览器）、证书错误 5 次、超时 4 次、二次跳转 2 次、解析异常 2 次。
 
 遗留（P2，不阻断）：`collect_query` 新开标签页后的首次计数仍用未过滤表达式（空标签页两种口径均为 0）；非 ok payload 的首次重试审计文案仍是「搜索列表为空」；残留窗口较多时会话开始耗时线性增加，`close_rejected` 未进入口诊断。
 
@@ -113,6 +114,44 @@
 真机验证（重建 exe，223,509,056 字节，SHA256 `7c90a0bcb10eaa9fe790b89383a1f788051f3991cbe9c6e1eb76274fcdd2a91d`）：用脚本在 RPA 会话期间向微信主窗口发一次真实鼠标单击。单击落在「搜姓名」会话时，该会话 32s 后报 `FOREGROUND_LOST`，批层按「列表为空」自动重试成功，批次继续；落在「检索手机号」会话时批次中止：退出码 3，提示「批次已停止（FOREGROUND_LOST），未处理协会：中华全国律师协会、中国医药企业管理协会；重新运行即可继续」，`stopped` 事件 `completed=[中国注册会计师协会]`、`remaining=[其余 2 家]`，无 `complete` 事件，结果表 3 行（partial、aborted、aborted），无残留搜一搜窗口。20 家回归（09:39~10:28）：退出码 0，complete 1、partial 19，微信 RPA 0 失败，文心第 1 步 20/20；60 个角色中手机 11、座机 11、无电话 24、姓名未找到 14。
 
 观察（未处理）：同一批 20 家与 12/16 的结果逐角色对比，60 个角色中 47 个一致、7 个姓名找到与否不同、6 个姓名相同但电话不同——两次运行的姓名与电话结果本身会变。GUI 未实际启动验证，界面表现依据 `app.js` 代码核对（`error` → `stopped` → 退出码 3：标记未处理并回填输入框，最终状态标签为既有的「异常退出」）。
+
+## Phase 7：官网步骤打不开（2026-12-21）
+
+用户把 1.2.1 交给同事安装测试，反馈前 5 家「都没有打开官网」。同事机器的日志尚未拿到，本机先按同一份清单（钢铁、煤炭、机械工业联合会、石化、轻工）复现并逐层定位。下表是 12/17 本机 20 家运行里前 5 家第 2 步的结果与查明的原因：
+
+| 协会 | 12/17 第 2 步 | 原因 | 归属 |
+|------|------|------|------|
+| 中国钢铁工业协会 | 2 秒内失败，`Execution context was destroyed` | 首页 `goto` 返回后 0.5 秒内脚本跳转到 `/gxportal/xfgl/portal/index.html`，采集器在 try 外立即读页面状态 | 采集器 |
+| 中国煤炭工业协会 | 成功（62s） | — | — |
+| 中国机械工业联合会 | 5 秒内失败，`browser entry page is not trusted or empty` | `www.cmif.org.cn` 用 302 整站跳到新域名 `www.mei.net.cn`（标题「中国机械工业联合会机经网」），采集器只认原域名 | 采集器 |
+| 中国石油和化学工业联合会 | 2 秒内失败，`ERR_CONNECTION_CLOSED` | `https` 直接连不上（`http` 返回 500「Server error」），新开的浏览器里同样打不开 | 对方网站 |
+| 中国轻工业联合会 | 成功（15s） | — | — |
+
+查明的原因（按影响范围从大到小）：
+
+- **Chrome 的「HTTPS 优先」拦截只有 http 的官网。** 12/16、12/17 两轮 50 家里第 2 步最终失败的 14 家中，9 家（船舶、医疗器械、化学制药、房地产、连锁经营、渔业、家具、造纸、汽车）报 `net::ERR_BLOCKED_BY_CLIENT`，入口全是 `http://`，50 家里没有一个 http 入口成功过。对照实验（Chrome 158.0.8127.108，2026-12-21）：客户端自己启动的浏览器会把 http 导航自动升级成 https，站点没有 https 时拦截回退（CDP `Network.loadingFailed` 的 `blockedReason=other`）；换成全新临时 profile、去掉各个启动参数都不变。Playwright 自己 `launch` 浏览器时默认带 `--disable-features=…,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable`（`chromiumSwitches.ts`，注释 “Keep HTTP navigations and routes on HTTP, including with HTTPS-First balanced mode”），所以用 Playwright 直接启动的「干净 Chrome」里 http 正常。此前据此把拦截归因于借用的浏览器，是错的。只禁用 `HttpsUpgrades` 无效，两项都要禁。
+- **借用了别的产品的浏览器。** 客户端固定连 `localhost:9222`，端口上有浏览器就复用。本机自 12/14 起运行着 BOSS 简历助手的调试 Chrome（`C:\chrome-debug`，`clients/boss-resume-assistant` 用同一端口），12/16、12/17 的全量运行实际都在它里面打开官网。采集器还在共享的 browser context 上注册导航拦截，会影响该浏览器里的其他标签页。
+- **找不到浏览器时静默继续。** 安装包不带浏览器，只探测 3 个固定路径的 Chrome 和 Playwright 自带 Chromium；找不到时只打一条警告，整批照常运行并扣积分，第 2 步因没拿到官网被跳过（界面显示「【2/4】跳过官网采集（未获取到官网URL）」）或连接失败。不探测 Windows 自带的 Edge。同事机器只有 Edge 时在 1.2.1 上就是这个表现。
+- 采集器两处缺陷：首页脚本二次跳转（钢铁）、旧域名整站 302（机械），见上表。
+- 其余 3 家是对方网站问题：石化 `https` 连不上；旅游 `https` 证书无效（`ERR_CERT_AUTHORITY_INVALID`）；快递 `https` 超时 10s。
+
+修复：
+
+- 启动浏览器时禁用 `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`，保持 http 官网可直接导航（`runtime/wenxin_browser.py`；Playwright 的默认参数在 `connect_over_cdp` 接管自己启动的浏览器时不会带上）。
+- 协会客户端改用专用调试端口 9333（`src/services/association_browser_endpoint.py`），不再复用其他产品的浏览器。
+- 浏览器探测加 Edge 和注册表 `App Paths`；找不到或起不来浏览器时批次立即报错退出（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`），不再静默降级。
+- `PlaywrightNavigationDriver.open()` 对「刚加载完就跳转」重读：慢页轮询与重读共用最多 `poll_count` 次 250ms 等待，最坏耗时与改动前一致（第一版用墙钟截止，读取页面的耗时会挤占慢页等待窗口，评审时改回）。
+- 入口跳转到别的域名且落地页含协会名时，采纳新域名继续采集（审计 `web_redirect`）；主采集与领导页搜索共用同一判断，导航拦截同步放行新域名。
+
+真机验证（2026-12-21，本机 Chrome 158.0.8127.108、Edge 156.0.4314.58）：
+
+- 官网步骤单独运行（源码，协会客户端专用 9333 浏览器，每家最多 8 页）：前 5 家 4/5 打开——钢铁 91s / 2 页（此前 2 秒内失败）、煤炭 17s / 3 页、机械 50s / 5 页（采纳 `www.mei.net.cn`）、轻工 32s / 8 页；石化 `http` 返回 500、`https` 连接被关闭，对方网站故障。
+- 此前失败的 11 家（每家最多 4 页）：11/11 不再被拦截。渔业 4 页（含组织机构）、造纸 4 页、快递 3 页（含组织架构）、旅游 4 页、房地产 1 页（中房网，91s）、家具经采纳 `cnfa.com.cn` 后 2 页；船舶「网站升级中」、化学制药「系统维护中」、医疗器械根路径 404、连锁经营 502、汽车「即将上线」占位页，都是对方网站当前的状态。
+- Edge 启动路径：`ensure_wenxin_browser()` 用系统 Edge 启动（临时 profile、9444 端口），Playwright 接管正常，https 与 http 官网都能打开。
+- 打包后的 1.2.2 CLI（本地桩服务器，不扣积分）：启动、浏览器守卫、第 1 步文心、第 2 步官网（钢铁，91s，解析出秘书长与办公室主任）通过。其余 4 家没有在打包 exe 上跑完：`--no-wechat` 实际不生效（见文末遗留），第 3 步打开微信搜一搜时窗口校验未通过（`SOUYISOU_WINDOW_UNTRUSTED:open`），批次按设计停止。
+- `BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY` 在打包 exe 上的实际触发没有验证，只有单元测试覆盖。
+
+遗留：同事机器的实际原因需要他的 `%LOCALAPPDATA%\AidWorkAgent\association-client\logs\app.log` 才能确认（看开头是否有「文心浏览器未就绪」，每家是「【2/4】跳过官网采集」还是「【2/4】官网采集失败（…）：原因」）。
 
 ## 预存问题处理
 
@@ -135,4 +174,8 @@
 - 只打开标题同时包含协会名和人名的结果卡；没有匹配卡片时安全结束，结果为 `not_found` 或 `inconclusive`。
 - 错焦点安全退出、「搜索」按钮 `Invoke` 兜底、剪贴板被外部进程接管等分支只有离线测试覆盖。
 - 安装包只做了内容核对与 CLI `--help` 冒烟，没有实际安装并启动 GUI。
+- `--no-wechat`（`clients/association-client-cli/main.py`）只定义了参数，没有代码读取，实际不生效：带上它第 3、4 步照常执行。
+- 微信主窗口收进托盘或前台被占用时，第 3 步在打开搜一搜时以 `SOUYISOU_WINDOW_UNTRUSTED:open` 停止整批，提示仍是「重新运行即可继续」，没有指出需要先打开微信主窗口。2026-12-21 本机 10:25–10:28 另有成功的 RPA 记录，之后 3 次运行共 6 个尝试都停在 open 阶段安全退出（没有输入搜索词），原因未进一步定位。
+- 禁用「HTTPS 优先」的两个特性名只在 Chrome 158、Edge 156 上验证；本机 Chrome 159 已下载待更新，未验证。
+- Phase 7 没有重跑微信搜一搜，微信步骤仍是 12/17 的验证结果（RPA 脚本本轮未改，包内 6 个脚本与仓库逐字节一致）。
 

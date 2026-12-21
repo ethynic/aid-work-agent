@@ -8,7 +8,9 @@ from hashlib import sha256
 import re
 from time import monotonic
 from typing import Callable, Protocol
+from urllib.parse import urlparse
 
+from src.services.association_browser_endpoint import CDP_URL
 from src.services.association_profile_extractor import (
     MAX_PAGE_COUNT,
     MAX_TOTAL_CONTENT_CHARS,
@@ -176,6 +178,42 @@ def _target_business_priority(target: BrowserNavigationTarget) -> int:
     )
 
 
+def resolve_entry_target(
+    entry_url: str,
+    verified_domain: str,
+    state_url: str,
+    state_title: str,
+    state_content: str,
+    association_name: str,
+) -> tuple[str, str] | None:
+    """判定入口打开后的落地页可否继续采集，返回 (规范化入口 URL, 可信域名)。
+
+    落地页仍在可信域名内 → (落地页规范化 URL, verified_domain)。落地页被整站
+    302 到新域名时（真机：www.cmif.org.cn → www.mei.net.cn，「中国机械工业
+    联合会机经网」），把「标题+正文」与协会名各自去掉全部空白后正文里包含
+    协会名，即认为跳转目标仍是该协会官网 → (落地页规范化 URL, 落地页主机名)，
+    由调用方采纳新域名继续采集。其余情况返回 None。
+    """
+    in_domain = _normalized_same_domain_url(state_url, entry_url, verified_domain)
+    if in_domain is not None:
+        return (in_domain, verified_domain)
+    if not association_name.strip():
+        return None
+    landing_host = urlparse(state_url).hostname
+    if not landing_host:
+        return None
+    needle = "".join(association_name.split())
+    haystack = "".join(f"{state_title}{state_content}".split())
+    if not needle or needle not in haystack:
+        return None
+    normalized_landing = _normalized_same_domain_url(
+        state_url, state_url, landing_host
+    )
+    if normalized_landing is None:
+        return None
+    return (normalized_landing, landing_host)
+
+
 async def collect_official_pages_with_browser_driver(
     entry_url: str,
     verified_domain: str,
@@ -185,6 +223,8 @@ async def collect_official_pages_with_browser_driver(
     max_total_chars: int = MAX_TOTAL_CONTENT_CHARS,
     max_navigation_attempts: int = 36,
     audit_callback: Callable[..., None] | None = None,
+    association_name: str = "",
+    entry_adopted_callback: Callable[[str, str], None] | None = None,
 ) -> list[VerifiedOfficialPage]:
     """从入口自动嗅探并点击高价值导航，输出提取器可直接消费的页面。"""
     if (
@@ -224,12 +264,30 @@ async def collect_official_pages_with_browser_driver(
         driver.open(normalized_entry),
         timeout=max(0.001, entry_deadline - monotonic()),
     )
-    if (
-        _normalized_same_domain_url(entry_state.url, normalized_entry, verified_domain)
-        is None
-        or not entry_state.content.strip()
-    ):
+    resolved_target = resolve_entry_target(
+        entry_url,
+        verified_domain,
+        entry_state.url,
+        entry_state.title,
+        entry_state.content,
+        association_name,
+    )
+    if resolved_target is None or not entry_state.content.strip():
         raise ValueError("browser entry page is not trusted or empty")
+    adopted_entry, adopted_domain = resolved_target
+    if adopted_domain != verified_domain:
+        # 旧域名整站 302 到新域名：采纳新域名继续采集，后续同域判断/导航
+        # 预算全部换到新域名（route guard 由 entry_adopted_callback 放行）。
+        audit(
+            stage="官网采集",
+            kind="web_redirect",
+            summary="官网入口跳转到新域名",
+            detail={"from": normalized_entry, "url": adopted_entry},
+        )
+        if entry_adopted_callback is not None:
+            entry_adopted_callback(adopted_entry, adopted_domain)
+    normalized_entry = adopted_entry
+    verified_domain = adopted_domain
 
     page_order: list[str] = []
     page_titles: dict[str, str] = {}
@@ -431,6 +489,12 @@ class PlaywrightNavigationDriver:
 
     # SPA 加载占位文案（出现在正文开头时视为页面未渲染完成，继续轮询）
     _LOADING_MARKERS = ("正在加载", "加载中", "请稍候", "载入中", "loading…", "loading...")
+    # 页面脚本二次跳转瞬间读 DOM 的报错特征（真机：chinaisa.org.cn 首页
+    # domcontentloaded 后 0.5s 内脚本跳到 portal index，title/DOM 读取全抛）
+    _CONTEXT_DESTROYED_MARKERS = (
+        "Execution context was destroyed",
+        "Cannot find context with specified id",
+    )
 
     @classmethod
     def _is_loading_placeholder(cls, content: str) -> bool:
@@ -535,6 +599,11 @@ class PlaywrightNavigationDriver:
             navigation_targets=tuple(targets),
         )
 
+    @staticmethod
+    def _is_context_destroyed(exc: Exception) -> bool:
+        text = str(exc)
+        return any(marker in text for marker in PlaywrightNavigationDriver._CONTEXT_DESTROYED_MARKERS)
+
     async def open(self, url: str) -> BrowserPageState:
         recovered_state = None
         try:
@@ -566,9 +635,35 @@ class PlaywrightNavigationDriver:
                 raise exc
             recovered_state = candidate_state
         poll_count = max(0, min(self._navigation_timeout_ms, 9_000) // 250)
-        state = recovered_state or await self._state()
+        # goto 之后的整个阶段（慢页轮询 + 上下文销毁重读）共用一份等待预算：
+        # 最多 poll_count 次 wait_for_timeout(250)，等待次数 ≤ poll_count、
+        # 状态读取次数 ≤ poll_count + 1，最坏耗时与旧实现一致。不用墙钟截止：
+        # 每次读取本身有耗时（逐个取菜单属性 + body 文本），慢 SPA 一次读取
+        # 可达数百 ms，墙钟会把有效等待窗口挤没（冶金教育学会首页菜单 8s 才
+        # 渲染，按读取次数计数才不受读取快慢影响）。
+        waits_left = poll_count
+
+        async def read_state() -> BrowserPageState:
+            """读页面状态；脚本二次跳转销毁执行上下文时按等待预算重读。
+
+            首页加载后立刻脚本二次跳转（真机：chinaisa.org.cn）会让 goto
+            返回后的第一次 _state() 抛 Execution context was destroyed——
+            此时页面还在，消耗 1 次等待预算等 250ms 重读即可，不让异常冒泡。
+            预算耗尽仍读不到时抛最后一次的异常；其他异常照旧冒泡。
+            """
+            nonlocal waits_left
+            while True:
+                try:
+                    return await self._state()
+                except Exception as exc:
+                    if not self._is_context_destroyed(exc) or waits_left <= 0:
+                        raise
+                    waits_left -= 1
+                    await self._page.wait_for_timeout(250)
+
+        state = recovered_state or await read_state()
         prev_nav_count = -1
-        for _attempt in range(poll_count):
+        while waits_left > 0:
             # 慢 SPA 等待窗口 9s；内容仍是加载占位（真机：冶金教育学会
             # 「正在加载系统资源」占位 + 1 个备案链接，菜单 8s 才渲染）时
             # 继续等菜单渲染
@@ -586,8 +681,9 @@ class PlaywrightNavigationDriver:
                 if len(state.navigation_targets) == prev_nav_count:
                     return state
                 prev_nav_count = len(state.navigation_targets)
+            waits_left -= 1
             await self._page.wait_for_timeout(250)
-            state = await self._state()
+            state = await read_state()
         return state
 
     async def activate(
@@ -863,12 +959,15 @@ async def collect_official_pages_with_playwright(
     max_navigation_attempts: int = 36,
     navigation_timeout_ms: int = 8_000,
     audit_callback: Callable[..., None] | None = None,
+    association_name: str = "",
+    entry_adopted_callback: Callable[[str, str], None] | None = None,
 ) -> list[VerifiedOfficialPage]:
-    """复用常驻 CDP 浏览器(localhost:9222)采集官网，避免 launch 新 chromium。
+    """复用常驻 CDP 浏览器采集官网，避免 launch 新 chromium。
 
     打包 exe 不带 chromium 二进制，``launch`` 会报 Executable doesn't exist。
-    改为 ``connect_over_cdp`` 复用 ``ensure_wenxin_browser`` 拉起的有头 Chrome。
-    ``headless`` 参数在 attach 模式下不生效（常驻 Chrome 为有头窗口），保留仅为兼容调用链。
+    改为 ``connect_over_cdp`` 复用 ``ensure_wenxin_browser`` 拉起的有头浏览器
+    （端口见 src/services/association_browser_endpoint.py）。
+    ``headless`` 参数在 attach 模式下不生效（常驻浏览器为有头窗口），保留仅为兼容调用链。
     """
     if not isinstance(headless, bool):
         raise ValueError("headless must be an explicit boolean")
@@ -881,18 +980,30 @@ async def collect_official_pages_with_playwright(
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
-        # 复用 ensure_wenxin_browser 拉起的常驻 CDP 浏览器(localhost:9222)，
+        # 复用 ensure_wenxin_browser 拉起的常驻 CDP 浏览器(9333)，
         # 避免 launch 新 chromium——打包 exe 不带 chromium 二进制会 launch 失败。
-        browser = await playwright.chromium.connect_over_cdp("http://localhost:9222")
+        browser = await playwright.chromium.connect_over_cdp(CDP_URL)
         try:
             page = await browser.new_page()
+            # guard 的信任域可更新：官网入口整站 302 到新域名被采纳后，放行
+            # 新域名上的导航（第三个域名的跨域导航仍然拦截）。
+            trusted = {"entry_url": entry_url, "verified_domain": verified_domain}
+
             async def guard_navigation(route):
                 await _guard_main_frame_navigation(
                     route,
                     route.request,
-                    entry_url=entry_url,
-                    verified_domain=verified_domain,
+                    entry_url=trusted["entry_url"],
+                    verified_domain=trusted["verified_domain"],
                 )
+
+            def adopt_entry(adopted_url: str, adopted_domain: str) -> None:
+                trusted["entry_url"] = adopted_url
+                trusted["verified_domain"] = adopted_domain
+                # 同步通知外部回调：调用方（如 collect_official_profile）需要
+                # 采纳后的域名做后续提取与审计
+                if entry_adopted_callback is not None:
+                    entry_adopted_callback(adopted_url, adopted_domain)
 
             await page.context.route("**/*", guard_navigation)
             driver = PlaywrightNavigationDriver(
@@ -907,6 +1018,8 @@ async def collect_official_pages_with_playwright(
                 max_total_chars=max_total_chars,
                 max_navigation_attempts=max_navigation_attempts,
                 audit_callback=audit_callback,
+                association_name=association_name,
+                entry_adopted_callback=adopt_entry,
             )
         finally:
             await browser.close()
