@@ -212,13 +212,22 @@ def create_comm_log(
     return record
 
 
-def delete_comm_log(tenant_id: str, log_id: int) -> bool:
-    """删除一条沟通记录（仅本租户），返回是否删除成功"""
+def delete_comm_log(tenant_id: str, log_id: int, owner_user_id: Optional[str] = None) -> bool:
+    """删除一条沟通记录（仅本租户），返回是否删除成功。
+
+    owner_user_id 非 None（普通账号）只删本人简历下的记录，他人的一律删不到（False，调用方转 404）。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = "id = %s AND tenant_id = %s"
+        params: list = [log_id, tenant_id]
+        if owner_user_id is not None:
+            conditions += (" AND resume_id IN (SELECT id FROM bs_recruiting_operator_resumes "
+                           "WHERE tenant_id = %s AND user_id = %s)")
+            params.extend([tenant_id, owner_user_id])
         cursor.execute(
-            "DELETE FROM bs_recruiting_operator_resume_comm_logs WHERE id = %s AND tenant_id = %s",
-            (log_id, tenant_id),
+            f"DELETE FROM bs_recruiting_operator_resume_comm_logs WHERE {conditions}",
+            params,
         )
         conn.commit()
         return cursor.rowcount > 0
@@ -286,9 +295,11 @@ def update_invitation(
     method: Optional[str] = None,
     status: Optional[str] = None,
     notes: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """更新邀约（仅传的字段：interview_at/interviewer/method/status/notes），updated_at=NOW()。
 
+    owner_user_id 非 None（普通账号）只更新本人简历下的邀约，他人的一律按不存在处理（None，调用方转 404）。
     None 视为未传（不修改该字段）；status 非法 / 无待更新字段抛 ValueError；
     记录不存在或非本租户返回 None。
     """
@@ -322,9 +333,14 @@ def update_invitation(
 
         sets.append("updated_at = NOW()")
         params.extend([invitation_id, tenant_id])
+        where = "id = %s AND tenant_id = %s"
+        if owner_user_id is not None:
+            where += (" AND resume_id IN (SELECT id FROM bs_recruiting_operator_resumes "
+                      "WHERE tenant_id = %s AND user_id = %s)")
+            params.extend([tenant_id, owner_user_id])
         cursor.execute(
             f"UPDATE bs_recruiting_operator_resume_invitations SET {', '.join(sets)} "
-            "WHERE id = %s AND tenant_id = %s RETURNING *",
+            f"WHERE {where} RETURNING *",
             params,
         )
         row = cursor.fetchone()
@@ -336,17 +352,24 @@ def update_invitation(
     return _row_to_timeline_item(row)
 
 
-def delete_invitation(tenant_id: str, invitation_id: int) -> bool:
+def delete_invitation(tenant_id: str, invitation_id: int, owner_user_id: Optional[str] = None) -> bool:
     """删除一条邀约记录（仅本租户），返回是否删除成功。
 
     API 已暴露删除入口（DELETE /invitations/{invitation_id}，误录入的邀约可删除；
     正常流转仍用状态位：cancelled/noshow）。
+    owner_user_id 非 None（普通账号）只删本人简历下的邀约，他人的一律删不到（False，调用方转 404）。
     """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = "id = %s AND tenant_id = %s"
+        params: list = [invitation_id, tenant_id]
+        if owner_user_id is not None:
+            conditions += (" AND resume_id IN (SELECT id FROM bs_recruiting_operator_resumes "
+                           "WHERE tenant_id = %s AND user_id = %s)")
+            params.extend([tenant_id, owner_user_id])
         cursor.execute(
-            "DELETE FROM bs_recruiting_operator_resume_invitations WHERE id = %s AND tenant_id = %s",
-            (invitation_id, tenant_id),
+            f"DELETE FROM bs_recruiting_operator_resume_invitations WHERE {conditions}",
+            params,
         )
         conn.commit()
         return cursor.rowcount > 0

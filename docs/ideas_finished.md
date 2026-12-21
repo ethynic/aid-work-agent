@@ -170,6 +170,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261218-1018 | BOSS 简历库按账号可见 | ✅ 已完成开发，管理员全量可见，普通账号仅见本人简历；2026-12-21 合并 master，待部署验证。 | — | [计划](plans/plan-recruiting-resume-library-visibility.md) |
 | 20261215-1401 | BOSS 开启后全量跟进 | ✅ 已完成开发，所有模式按开启后成功招呼时间跟进 24 小时，已有结果即退出。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
 | 20261215-1319 | BOSS 交换联系方式确认与回执 | ✅ 已完成开发，修正电话和微信的遮挡判断、二次确认和申请去重。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
 | 20261215-1042 | BOSS 主动招呼批量轮询 | ✅ 已完成开发，按主动招呼时间和角标批量跟进，后台配置时限、频率与渠道。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |

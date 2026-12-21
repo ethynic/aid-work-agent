@@ -279,6 +279,7 @@ export default {
       notLinked: 'Not linked',
       viewJob: 'View Job',
       noImage: 'No resume image',
+      imageUnavailable: 'Failed to load resume image or no access',
       imageN: 'Image {index}',
       openOriginal: 'Open original in new tab',
       basicInfo: 'Basic Info',
