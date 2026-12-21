@@ -259,6 +259,7 @@
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
 | 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
+| 20261221-1143 | 企微回复计划兼容成员 ID 字符串 | ✅ 已完成开发 | 仅接受对应入站发言人的十进制字符串 ID，保留原发送校验。 | [设计](design/wecom/wecom-proxy-task-contract.md#p70-回复计划成员-id-兼容) | [计划](plans/plan-wecom-proxy-event-driven.md#p70-回复计划成员-id-兼容) |
 | 20261221-1142 | 企微稳定会话按 ID 发送 | ✅ 已完成开发 | 发送时优先确认窗口会话 ID，仅在无法取得时使用唯一名称。 | [设计](design/wecom/wecom-cli-design.md#p69-稳定会话按-id-发送) | [计划](plans/plan-wecom-proxy-event-driven.md#p69-稳定会话按-id-发送) |
 | 20261218-1828 | 企微撤回续读与群聊判断修正 | ✅ 已完成开发 | 撤回后继续监控，同等处理企微提问，减少商品图误判。 | [设计](design/wecom/wecom-proxy-task-contract.md#p68-撤回续读与群聊判断修正) | [计划](plans/plan-wecom-proxy-event-driven.md#p68-撤回续读与群聊判断修正) |
 | 20261218-1619 | 企微本人标定标题分批发布 | ✅ 已完成开发 | 针对同一所有者分批发布剪贴板内容，核验稳定的新读数。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-proxy-event-driven.md#p65-本人标定标题分批发布) |
