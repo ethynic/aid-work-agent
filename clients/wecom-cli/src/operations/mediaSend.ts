@@ -148,7 +148,7 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
             '-TargetName', expectedName, '-Subtitle', target.subtitle, '-Section', target.type,
             kind === 'image' ? '-ImagePath' : '-FilePath', path,
             '-SelfName', selfName, '-ArtifactDir', dir,
-            ...sessionProbeArgs(receipt, live.windowPid, live.windowVersion),
+            ...sessionProbeArgs(receipt, live.windowPid),
             ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
           ], signal: opCtx.signal })
           if (data.sent !== true) throw new CodedOperationError('EXECUTION_UNKNOWN', '驱动未确认 Enter 投递，结果未知', 'unknown')

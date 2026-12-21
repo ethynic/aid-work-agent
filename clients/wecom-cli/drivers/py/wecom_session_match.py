@@ -1,4 +1,4 @@
-"""Compare only the live draft query binding of the verified WXWork 5.0.13.8035 main process."""
+"""Compare only the live draft query binding when the WXWork process and statement layout match."""
 import ctypes
 import hashlib
 import importlib.util

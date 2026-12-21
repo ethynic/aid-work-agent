@@ -208,7 +208,8 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
     assert.ok(!args.includes('-AllowPlainWechatTitle'))
-    assert.equal(args.includes('-SessionDigest'), false, 'unsupported process versions must retain title checks')
+    assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('S:' + SELF + '_' + PEER).digest('hex'),
+      'a name resolved on another admitted version still has an ID to verify')
     assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
@@ -1055,7 +1056,7 @@ test('mention requests to a private chat or unobserved member never run the driv
 
 for (const setup of ['mention-renamed', 'mention-same-group-title', 'mention-same-contact-title'] as const) {
   test('stable group mentions honor the live ID despite a renamed or ambiguous title: ' + setup, windows, async () => {
-    const f = await fixture(setup, '5.0.13.8035')
+    const f = await fixture(setup, setup === 'mention-renamed' ? '5.0.13.8023' : '5.0.13.8035')
     try {
       const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }],
         onSend: () => execFileSync(python, [helper, f.base, 'append-mention'], { windowsHide: true }) }
@@ -1079,7 +1080,8 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
   test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
     const f = await fixture(setup)
     try {
-      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      const noId = () => new CodedOperationError('TARGET_AMBIGUOUS', 'live ID unavailable', 'none')
+      const mock: DriverMock = { calls: [], stages: [noId(), noId()] }
       const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
         createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
         verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
@@ -1088,15 +1090,18 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
       const session = sessionLocator(SELF, 'R:project')
       const text = 'mail person@example.invalid'
       const mentioned = await op.execute({ session, text, mentions: [{ user_id: PEER }] }, silentCtx())
-      assert.equal(mock.calls.length, 0, 'the default search result has an ambiguous title and may contain an unrelated draft')
       assert.equal(mentioned.code, 'TARGET_AMBIGUOUS')
       assert.equal(mentioned.effect, 'none')
       assert.equal(mentioned.data.receipt_id, undefined)
 
-      mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
       const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
       assert.equal(plain.code, 'TARGET_AMBIGUOUS', plain.message)
-      assert.equal(mock.calls.length, 0, 'even a plain reply needs a unique title when live IDs are unsupported')
+      assert.equal(plain.effect, 'none')
+      assert.equal(mock.calls.length, 2)
+      for (const call of mock.calls) {
+        assert.ok(driverArgs(call).includes('-SessionDigest'))
+        assert.ok(driverArgs(call).includes('-RequireSessionId'), 'no fallback to an ambiguous title if probing fails')
+      }
     } finally { f.close() }
   })
 }
