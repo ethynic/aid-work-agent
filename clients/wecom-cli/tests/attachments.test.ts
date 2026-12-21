@@ -2,11 +2,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createWecomReadSessionOperation } from '../src/operations/readSession.js'
+import { runLocaldbPy } from '../src/platform/localdb/driver.js'
 import { TOOL_DEFS } from '../src/mcp/toolDefs.js'
 import { createWecomReadSessionsOperation } from '../src/operations/readSessions.js'
 import { fixturePython, groupMonitorFixture } from './helpers/groupMonitorFixture.js'
@@ -92,8 +93,23 @@ test('null attachment is an ordinary timeline read through MCP schema and native
 test('explicit image read transports actual bytes with detected format, not a client path', windows, async () => {
   const f = await fixture()
   try {
-    const r = await f.op.execute({ session: '合成群甲', attachment: { message_id: f.ids.image_message_id } }, ctx())
+    const timeline = await f.op.execute({ session: '合成群甲' }, ctx())
+    assert.equal(timeline.success, true)
+    let probes = 0
+    const commands: string[] = []
+    f.deps.probeAccountFn = async () => { probes++; return f.current }
+    f.deps.runPyFn = async (args, options) => {
+      commands.push(args[0]!)
+      return runLocaldbPy(args, options)
+    }
+    const r = await f.op.execute({ session: timeline.data.session as string,
+      attachment: { message_id: f.ids.image_message_id } }, ctx())
     assert.equal(r.success, true, r.message)
+    assert.deepEqual(commands, ['decrypt', 'sessions'], 'one combined snapshot and no duplicate identity query')
+    assert.equal(probes, 2, 'verify current account again after reading the attachment')
+    assert.equal(r.data.source_generation, timeline.data.source_generation)
+    assert.equal(r.data.session, timeline.data.session)
+    assert.deepEqual(Object.keys(r.data).sort(), ['attachment', 'channel', 'navigated', 'session', 'source_generation'])
     const a = r.data.attachment as Record<string, unknown>
     assert.equal(a.status, 'available')
     assert.equal(a.mime_type, 'image/png', 'cache extension is .jpg but the actual image is PNG')
@@ -104,6 +120,32 @@ test('explicit image read transports actual bytes with detected format, not a cl
     assert.ok(!JSON.stringify(r.data).includes(f.current.dataDir.dir!))
     assert.equal(r.data.cursor, undefined)
     assert.equal(r.data.new_messages, undefined)
+  } finally { f.close() }
+})
+
+test('attachment identity, schema, final account and cancellation checks withhold bytes and clean up', windows, async () => {
+  const f = await fixture()
+  try {
+    for (const fault of ['identity', 'schema', 'switch', 'cancel']) {
+      const controller = new AbortController()
+      let work = ''
+      f.deps.probeAccountFn = async () => fault === 'switch' && work ? { ...f.current, account: 'other' } : f.current
+      f.deps.runPyFn = async (args, options) => {
+        const result = await runLocaldbPy(args, options)
+        if (args[0] === 'sessions') {
+          work = args[args.indexOf('--workdir') + 1]!
+          if (fault === 'identity') result.data!.self_user_id = 'other'
+          if (fault === 'schema') delete result.data!.schema_version
+          if (fault === 'cancel') controller.abort()
+        }
+        return result
+      }
+      const r = await f.op.execute({ session: '合成群甲', attachment: { message_id: f.ids.image_message_id } },
+        { ...ctx(), signal: controller.signal })
+      assert.equal(r.code, fault === 'cancel' ? 'CANCELLED' : 'IDENTITY_UNCONFIRMED', fault)
+      assert.equal(r.data.attachment, undefined)
+      assert.ok(work && !existsSync(work))
+    }
   } finally { f.close() }
 })
 
@@ -120,6 +162,9 @@ test('missing attachment remains one readable status; neighboring chat and curso
     assert.equal((timeline.data.messages as unknown[]).length, 3)
     const missing = await f.op.execute({ session: 'missing attachment conversation', attachment: { message_id: f.ids.image_message_id } }, ctx())
     assert.equal(missing.code, 'TARGET_NOT_FOUND', 'target resolution failure must not masquerade as an unavailable database')
+    assert.equal(missing.data.stage, 'resolve')
+    assert.equal(missing.data.recovery_action, 'resolve_original_session')
+    assert.equal(missing.data.attachment, undefined)
   } finally { f.close() }
 })
 

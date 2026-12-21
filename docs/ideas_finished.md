@@ -40,7 +40,7 @@
 | 20261023-1226 | wecom CLI 三工具与持续恢复 | ✅ 已完成开发；打包兼容复核完成，旧包验签/MCP、长路径及CR通过。 | [设计](design/wecom/wecom-cli-design.md#12-持续监控端到端收敛2026-10-27) | [开发计划](plans/plan-wecom-cli-group-chat-experiment.md) |
 | 20261013-1434 | 结构化提问交互（ask_user 提问卡片） | ✅ 已完成开发；选项焦点白屏已修，独立48项/CR、构建及原卡片实测通过。 | [设计](system/design-ask-user-interactive-question.md) | — |
 | 20261030-1710 | 追踪库保留清理调度化（obs_* 表保留 30 天） | ✅ 已完成并部署 243：每日 01:30 分批删 30 天前 obs_* 数据 + 周日 VACUUM（82ea04b2），生产实测连续 3 天正常执行，存量已收敛。 | [设计 §8](infrastructure/observability-design.md) | — |
-| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)、[12-03 报告](audit/weekly-2026-12-03.md)、[12-10 报告](audit/weekly-2026-12-10.md)） | — |
+| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)、[12-03 报告](audit/weekly-2026-12-03.md)、[12-10 报告](audit/weekly-2026-12-10.md)、[12-17 报告](audit/weekly-2026-12-17.md)） | — |
 | 20261029-1800 | agent3 在线开发环境拆库启用 | ✅ 已完成：agent3 独立库 aid_work_agent3/logs3（自 agent2 复制）+ runner 容器名参数化 + background3 + test2dev.sh 整库单向同步（d928fc4b），部署验证通过。 | [部署现状 §5.2](deploy/服务器部署现状.md) | — |
 | 20261026-1744 | 测试入口隔离与 Runtime 断言 | ✅ 已完成开发，支持一键复用本地专用 PostgreSQL 运行 SQL 测试。 | [设计](design/devtools/test-database-isolation-design.md) | — |
 | 20261026-1130 | 调度器幽灵锁自愈修复（发版强杀后后台调度器永久罢工） | ✅ 已完成并发布 243：三调度器与 manager 抢锁失败改循环重试自愈（f3410aa1），47 用例+1649 回归通过，CR 无 P0/P1。 | [事故复盘](incidents/scheduler-ghost-lock-stall-20261021.md) | — |
@@ -257,6 +257,20 @@
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
+| 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
+| 20261221-1143 | 企微回复计划兼容成员 ID 字符串 | ✅ 已完成开发 | 仅接受对应入站发言人的十进制字符串 ID，保留原发送校验。 | [设计](design/wecom/wecom-proxy-task-contract.md#p70-回复计划成员-id-兼容) | [计划](plans/plan-wecom-proxy-event-driven.md#p70-回复计划成员-id-兼容) |
+| 20261221-1142 | 企微稳定会话按 ID 发送 | ✅ 已完成开发 | 发送时优先确认窗口会话 ID，仅在无法取得时使用唯一名称。 | [设计](design/wecom/wecom-cli-design.md#p69-稳定会话按-id-发送) | [计划](plans/plan-wecom-proxy-event-driven.md#p69-稳定会话按-id-发送) |
+| 20261218-1828 | 企微撤回续读与群聊判断修正 | ✅ 已完成开发 | 撤回后继续监控，同等处理企微提问，减少商品图误判。 | [设计](design/wecom/wecom-proxy-task-contract.md#p68-撤回续读与群聊判断修正) | [计划](plans/plan-wecom-proxy-event-driven.md#p68-撤回续读与群聊判断修正) |
+| 20261218-1619 | 企微本人标定标题分批发布 | ✅ 已完成开发 | 针对同一所有者分批发布剪贴板内容，核验稳定的新读数。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-proxy-event-driven.md#p65-本人标定标题分批发布) |
+| 20261218-1604 | 企微群提及按成员 ID 核验 | ✅ 已完成开发 | 允许企微改用群内别名，保留有序 ID 与正文核验。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-proxy-event-driven.md#p64-群提及按成员-id-核验) |
+| 20261218-0912 | 企微目标会话清稿后发送 | ✅ 已完成开发 | 文本、群提及、图片和文件在核对目标后清空旧草稿再发送。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w53-目标会话清稿后发送) |
+| 20261218-0855 | 企微发送前正文复制核对 | ✅ 已完成开发 | 核对普通正文前确认企微剪贴板序号稳定。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w52-普通正文复制后等待序号稳定) |
+| 20261214-1525 | 企微单图回复计划投递 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p61-企微单图回复计划投递) | [计划](plans/plan-wecom-proxy-event-driven.md#p61-企微单图回复计划投递) |
+| 20261214-1445 | 企微单图提前识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p60-企微单图提前识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p60-企微单图提前识别) |
+| 20261214-1425 | 企微附件按消息取图提速 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p59-附件读取提速) | [计划](plans/plan-wecom-proxy-event-driven.md#p59-附件读取提速) |
+| 20261214-1350 | 企微识图提示词与调度评估 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p58-企微识图提示词与调度评估) | [计划](plans/plan-wecom-proxy-event-driven.md#p58-企微识图提示词与调度评估) |
+| 20261214-1317 | 企微群聊图片识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p57-企微图片识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p57-企微图片识别) |
 | 20261213-2047 | 企微 DPAPI 原生调用 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p51-企微-dpapi-原生调用) | [计划](plans/plan-wecom-proxy-event-driven.md#p51-企微-dpapi-原生调用) |
 | 20261213-2025 | 企微登录窗口原生探测 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p50-本地库登录窗口原生探测) | [计划](plans/plan-wecom-proxy-event-driven.md#p50-本地库登录窗口原生探测) |
 | 20261213-1956 | 企微空搜索框清理优化 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p49-省略空搜索框清理) | [计划](plans/plan-wecom-proxy-event-driven.md#p49-省略空搜索框清理) |
@@ -280,6 +294,8 @@
 | 20261212-0700 | 企微多群调度与桌面准备提效 | ✅ 已完成开发，修复锁冲突和监控补位，合并并发快照并精简发送准备。 | [设计](design/wecom/wecom-proxy-task-contract.md#p29-积压期间的监控与派发) | [计划](plans/plan-wecom-proxy-event-driven.md#p29-多群调度与桌面准备提效) |
 | 20261211-1700 | 企微多群批量发现与回复准备 | ✅ 已完成开发，100 群持续双槽准备并串行发送，本地回归通过。 | [设计](design/wecom/wecom-conversation-operations-design.md#多群批量发现与回复准备) | [计划](plans/plan-wecom-proxy-event-driven.md#p28-回复准备与设备发送解耦) |
 | 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
+| 20261203-1224 | 企微当前会话只读核对 | ✅ 已完成开发，发送前优先核对实时会话 ID，读不到时回退标题。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
+| 20261217-1631 | 企微标定与消息发送剪贴板恢复 | ✅ 已完成开发，标定和发送前重新复制核对，保留用户草稿，发送后只对账。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w51-剪贴板变化与输入恢复) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |
 | 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |
 | 20261207-1600 | 企微群聊原生成员提及 | ✅ 已完成开发，签名工具装配、本地实发及草稿回读恢复通过。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-native-mentions.md) |

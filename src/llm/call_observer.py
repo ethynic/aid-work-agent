@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 from typing import Protocol
 
-from .llm_call_logger import provider_content_private
+from .llm_call_logger import skip_private_observation
 
 
 class CallObserver(Protocol):
@@ -85,7 +85,7 @@ def release_child_process(environment):
 
 async def observed_call(method, *, provider, model, kwargs, owner='llm', purpose='llm'):
     observer = _observer.get()
-    if observer is None or provider_content_private():
+    if observer is None or skip_private_observation():
         return await method(**kwargs)
     return await observer.call(method, provider=provider, model=model, kwargs=kwargs,
                                owner=owner, purpose=_purpose.get() if owner=='llm' and _purpose.get() else purpose)

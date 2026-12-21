@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type 'public class WeComWin32 { public static uint Dpi = 96; public static uint GetDpiForWindow(System.IntPtr h) { return Dpi; } }'
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
-function Get-WeComWindowInfo { param($Hwnd) return @{W=$script:width;H=$script:height} }
+function Get-WeComWindowInfo { param($Hwnd) return @{Hwnd=101;Pid=4321;W=$script:width;H=$script:height} }
 function Throw-DriverError { param($Code,$Message) throw ('WECOMDRIVE|'+$Code+'|'+$Message) }
 function Invoke-RestMethod { param($Uri,$Method,$Headers,$ContentType,$Body,$TimeoutSec)
     $script:modelCalls++
@@ -19,9 +19,12 @@ function Write-DriverLog { param($Message)
     [void]$script:logs.Add($Message)
 }
 function Open-WeComNamedChat { param($Hwnd,$Name) $script:searched=$Name }
-function Resolve-WeComMainWindow { return 101 }
+function Resolve-WeComMainWindow { param([switch]$NoRestore)
+    if (-not $NoRestore) { $script:mayRestore++ }
+    return 101 }
 function Get-WeComWindowSnapshot { param($Hwnd,$Path) Copy-Item -LiteralPath $script:shot -Destination $Path;return @(0,0,1000,800) }
 function Get-WeComCopiedTitle { param($Hwnd,$Section,$Point)
+    $script:copies++
     return $script:copied }
 $oldLocal=$env:LOCALAPPDATA;$oldUrl=$env:AID_WECOM_SERVER_URL;$oldToken=$env:AID_WECOM_SERVER_TOKEN
 $oldRuntimeUrl=$env:AIDWORK_RUNTIME_SERVER;$oldRuntimeToken=$env:AIDWORK_RUNTIME_DEVICE_TOKEN
@@ -65,6 +68,11 @@ try {
     $grown=Get-WeComCachedPoints -Hwnd 101
     Assert-True ($grown.source -eq 'cache' -and $grown.x -eq 440 -and $grown.y -eq 38 -and
         $grown.input_x -eq 620 -and $grown.input_y -eq 710 -and $grown.divider_x -eq 400 -and $script:modelCalls -eq 1) 'external contact sidebar width growth keeps the original points and divider without GLM'
+    $reuse = Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir -ReuseCache -SessionPid 4321
+    Assert-True ($reuse.w -eq 1360 -and $reuse.h -eq 800 -and $reuse.dpi -eq 96 -and $reuse.source -eq 'cache' -and
+        -not $script:mayRestore -and -not $script:searched -and -not $script:copies -and $script:modelCalls -eq 1) 'config uses valid points without restoring, navigating, copying or calling the model'
+    $failure='';try{Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir -ReuseCache -SessionPid 111 | Out-Null}catch{$failure=$_.Exception.Message}
+    Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*' -and -not $script:searched) 'changed process must not borrow the prior identity'
     $script:width=900
     Assert-True ($null -eq (Get-WeComCachedPoints -Hwnd 101)) 'width shrink invalidates both points'
     $script:width=1000
@@ -122,6 +130,37 @@ try {
     $script:copied = 'Self'
     $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
     Assert-True ($ok.input_y -eq 720) 'log failure must not block verified calibration'
+    $script:failLog = $false
+    function Test-WeComLiveSession($Main,$SessionPython,$SessionPid,$SessionScope,$SessionDigest) {
+        $answer=$script:answers.Dequeue()
+        if ($answer -eq 'wrong') { Throw-DriverError 'TARGET_NOT_FOUND' 'wrong id' }
+        return $answer -eq 'match'
+    }
+    function Test-WeComTitleWindowUnchanged { return $script:unchanged }
+    function Initialize-WeComSearchFocusWin32 {}
+    function Initialize-WeComForegroundInput {}
+    function Enter-WeComTextComposer { $script:clicked++; return $true }
+    function Test-WeComTextComposerFocus { return $script:focused }
+    $cfg=@{SelfName='Self'; ArtifactDir=$dir; ReuseCache=$true; SessionPid=4321; SessionPython='fixture'; SessionScope='scope'; SessionDigest='self'}
+    foreach ($case in 'wrong','changed','focus','layout','match','unavailable') {
+        Set-Content -LiteralPath $point.cache_path -Encoding UTF8 -Value $legacy
+        $script:unchanged=$case -ne 'layout'
+        $script:focused=$case -ne 'focus'
+        $script:answers=[Collections.Queue]::new()
+        $script:answers.Enqueue($(if ($case -in 'wrong','unavailable') { $case } else { 'match' }))
+        $script:answers.Enqueue($(if ($case -eq 'changed') { 'wrong' } else { 'match' }))
+        $script:copies=0; $script:clicked=0; $script:modelCalls=0
+        $failure='';try{$result=Invoke-WeComCalibration @cfg}catch{$failure=$_.Exception.Message}
+        if ($case -in 'match','unavailable') {
+            Assert-True (-not $failure -and $result.input_y -eq 720 -and (Get-WeComCachedPoints -Hwnd 101)) "cold config must save validated points: $case $failure"
+            Assert-True ($script:copies -eq [int]($case -eq 'unavailable')) 'only an unavailable read may use title fallback'
+            if ($case -eq 'match') { Assert-True ($script:clicked -eq 1 -and $script:answers.Count -eq 0) 'matched session needs an input focus check and a fresh ID before save' }
+        } else {
+            Assert-True ($failure -like 'WECOMDRIVE|*' -and $script:copies -eq 0 -and
+                (Get-Content -LiteralPath $point.cache_path -Encoding UTF8) -ceq $legacy) "unsafe evidence must not replace cache or downgrade to title: $case"
+            if ($case -eq 'wrong') { Assert-True ($script:modelCalls -eq 0) 'wrong ID must stop before sending a screenshot' }
+        }
+    }
     $layouts = @(
         @{width=1920;height=1080;dpi=96;divider=320;inputY=1000},
         @{width=2560;height=1440;dpi=144;divider=480;inputY=1280},

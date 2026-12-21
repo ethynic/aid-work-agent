@@ -865,6 +865,10 @@ def test_gate_allows_authorized_agent_dispatch(tenant_id):
     _grant_agent(tenant_id)
     assert _gate_call(tenant_id, batch, 'wecom_read_session',
                       {'session': locator, 'limit': 10}) is None
+    attachment = {'message_id': batch['batch_end_msg_id']}
+    assert _gate_call(tenant_id, batch, 'read_one', {'session': locator, 'attachment': attachment}) is None
+    assert _gate_call(tenant_id, batch, 'read_one',
+                      {'session': _locator(2), 'attachment': attachment}) == 'WECOM_PROXY_SESSION_SCOPE'
     assert _gate_call(tenant_id, batch, 'wecom_message_send',
                       {'session': locator, 'text': 'hi'}) is None
     assert _task_row(tenant_id, task['id'])['stop_requested'] is False
@@ -880,6 +884,8 @@ def test_gate_rejects_revoked_agent_stops_task_no_advance(tenant_id):
     # 只读类企微调用同样被门拦截（门覆盖读调用）
     assert _gate_call(tenant_id, batch, 'wecom_read_session',
                       {'session': locator, 'limit': 10}) == 'WECOM_PROXY_AGENT_REVOKED'
+    assert _gate_call(tenant_id, batch, 'read_one',
+                      {'session': locator, 'attachment': {'message_id': 101}}) == 'WECOM_PROXY_AGENT_REVOKED'
     assert _gate_call(tenant_id, batch, 'wecom_message_send',
                       {'session': locator, 'text': 'x'}) == 'WECOM_PROXY_AGENT_REVOKED'
     # 失权即停：stop_requested 已置位（批次运行中保留位置，沿 P4 语义收敛）

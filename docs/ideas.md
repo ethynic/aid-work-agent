@@ -24,6 +24,7 @@
 | 20261113-1600 | 测试套件提速（Runtime/CLI/BOSS TS 三包） | 🔧 部分完成（整改完成待 CR） | 挂死 2 文件修复、5 项确定性红+2 项摇摆闭环、boss 全量 14s 全绿、去强制重建；余项留档。 | — | [计划](plans/plan-test-suite-speedup.md) |
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
 | 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
+| 20261221-1130 | 实发形态重放修复跨轮前缀缓存失配 | 🔧 已完成开发（待部署验证） | 2026-12-21 指纹插桩定位实锤：时间戳前缀（48 字符）+ prompt_augmentations 不落库致每轮重建前缀失配（企微代理会话轮首 71~91%，叠加服务端 0% 命中单笔 13~16 积分）；wire 形态存主 user 消息 metadata + 重建重放 + P0-3 标记豁免，27 单测绿。 | [排查手册 §7](incidents/llm-prefix-cache-mismatch-credit-investigation-20261217.md) | — |
 
 ## 系统功能
 
@@ -76,7 +77,6 @@
 |---|------|------|------|---------|---------|
 | 20261216-1418 | 协会客户端全量运行阻断缺陷修复 | 🔧 部分完成（1.2.1 安装包已重打，未合并 master） | 阻断缺陷与批次中止处理已修复，打进 1.2.1 安装包并真机验证，待合并 master。 | [设计](tools/association-client-design.md) | [计划](plans/plan-association-contact-reliability.md) |
 | 20261209-1158 | 数据分析支持百万行数据库表 | 🔧 部分完成 | 清洗快速路径、执行框架、大表取数、缓存与关联已完成，集成验收中。 | [设计](system/design-data-analysis-large-table-design.md) | — |
-| 20261203-1224 | 企微当前会话只读探测实验 | 🔧 部分完成（已归档待启用） | 保留驱动、测试和接线补丁，正式 CLI 与安装包不含实验入口。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
 | 20261203-1130 | 企微自动聊天停住（Halt）全量自动检测与恢复 | 🔧 部分完成（待真机验收） | 运行中会话自动复检恢复，历史停止任务启动后续跑，页面提供恢复指引。 | [设计](design/wecom/wecom-proxy-halt-recovery-design.md) | [计划](plans/plan-wecom-proxy-halt-recovery.md) |

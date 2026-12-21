@@ -10,6 +10,7 @@
  * ref 正常发送 / probe 身份失败按自身错误码透传不静默 / 标题核对先于清草稿。
  */
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { channel } from 'node:diagnostics_channel'
@@ -62,20 +63,20 @@ interface Fixture {
   close(): void
 }
 
-async function fixture(setup = 'unread-setup'): Promise<Fixture> {
+async function fixture(setup = 'unread-setup', version = VERSION): Promise<Fixture> {
   const base = mkdtempSync(join(tmpdir(), 'wecom-p2-sendverify-'))
   execFileSync(python, [helper, base, setup], { windowsHide: true })
   const data = await locateDataDir({ cefLogDir: null, candidateRoots: [],
     activeAccount: { pid: 4242, message_db: join(base, SELF, 'Data', 'message.db') } })
   const current: CurrentAccount = { account: SELF, windowPid: 4242, dataDir: data }
   const stateDir = join(base, 'state')
-  writeLocalState({ mode: 'db', version: VERSION, checked_at: 'fixture-epoch' }, stateDir)
+  writeLocalState({ mode: 'db', version, checked_at: 'fixture-epoch' }, stateDir)
   const deps: LocaldbReadDeps = {
     probeAccountFn: async () => current,
     detectInstallFn: async opts => ({ installed: true, pid: opts?.processPid ?? 4242,
-      exe_path: 'C:\\synthetic\\WXWork.exe', install_dir: 'C:\\synthetic', version: VERSION,
+      exe_path: 'C:\\synthetic\\WXWork.exe', install_dir: 'C:\\synthetic', version,
       version_source: 'process', process_started_at: null, upgrade_signals: [] }),
-    loadMatrixFn: () => ({ entries: { [VERSION]: { status: 'validated', algorithm: 'wxaes128cbc-nonlegacy',
+    loadMatrixFn: () => ({ entries: { [version]: { status: 'validated', algorithm: 'wxaes128cbc-nonlegacy',
       page_size: 4096, db_magic: readFileSync(data.db_paths!.message!).subarray(0, 8).toString('hex') } } }),
     loadKeyFn: async () => ({ keyHex: KEY, savedAt: 'fixture' }),
     stateDir, keyDir: stateDir, workBaseDir: join(base, 'work'), logFn: () => true,
@@ -207,6 +208,7 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
     assert.ok(!args.includes('-AllowPlainWechatTitle'))
+    assert.equal(args.includes('-SessionDigest'), false, 'unsupported process versions must retain title checks')
     assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
@@ -553,13 +555,17 @@ test('账号匹配 target_ref：核对通过正常发送（local-record 命中�
   } finally { f.close() }
 })
 
-test('文本发送先核对目标标题才清草稿，回读正文后才能 Enter，终态不走 OCR', () => {
+test('文本发送先核对目标并清稿，回读正文后才能 Enter，终态不走 OCR', () => {
   const src = readFileSync(fileURLToPath(new URL('../../drivers/ps1/message-send.ps1', import.meta.url)), 'utf8')
   const titleCheck = src.indexOf('Test-WeComSendTitleMatch -Title $title')
-  const clear = src.indexOf('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E')
-  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', clear)
+  const empty = src.indexOf('Clear-WeComComposerDraft $main $currentPoint $editor')
+  const text = src.indexOf('Send-WeComComposerText $main $currentPoint $editor')
+  const mention = src.indexOf('Set-WeComMentionComposer $main $currentPoint $editor')
+  const confirm = src.indexOf('Confirm-WeComComposerText @composerProof -Attempt 1', text)
   const enter = src.indexOf('Send-WeComEnter -Hwnd $mainHwnd -PassThru', confirm)
-  assert.ok(titleCheck > -1 && clear > titleCheck && confirm > clear && enter > confirm)
+  assert.ok(titleCheck > -1 && empty > titleCheck && mention > empty && text > empty)
+  assert.equal(src.includes('Send-WeComTextComposerKey $main $currentPoint $editor 0x2E'), false)
+  assert.ok(confirm > text && enter > confirm && enter > mention)
   assert.equal(src.includes('Invoke-WeComChatOcr'), false)
   assert.equal(src.includes('Invoke-WeComJev'), false)
 })
@@ -949,7 +955,7 @@ test('只读核验期间原阶段已失效：返回confirmed前复核存在性�
 
 for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-group'] as const) {
   test('mention intent is confirmed only by the same structured recipient: ' + stage, windows, async () => {
-    const f = await fixture()
+    const f = await fixture('unread-setup', '5.0.13.8035')
     try {
       const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
       mock.onSend = () => execFileSync(python, [helper, f.base, stage], { windowsHide: true })
@@ -976,6 +982,10 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
         'a stable locator shares its preparation snapshot and requires a fresh post-Enter snapshot')
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args.includes('-CurrentChatState'), false, 'native mentions must navigate')
+      assert.equal(args[args.indexOf('-SessionPid') + 1], '4242')
+      assert.equal(args[args.indexOf('-SessionScope') + 1], createHash('sha256').update(SELF).digest('hex'))
+      assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.equal(args.includes('R:project'), false, 'use the stable target without passing its raw ID')
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
       const saved = await loadSendReceipt(f.artifactRoot, result.data.receipt_id as string)
@@ -1043,6 +1053,28 @@ test('mention requests to a private chat or unobserved member never run the driv
   } finally { f.close() }
 })
 
+for (const setup of ['mention-renamed', 'mention-same-group-title', 'mention-same-contact-title'] as const) {
+  test('stable group mentions honor the live ID despite a renamed or ambiguous title: ' + setup, windows, async () => {
+    const f = await fixture(setup, '5.0.13.8035')
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }],
+        onSend: () => execFileSync(python, [helper, f.base, 'append-mention'], { windowsHide: true }) }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1 } })
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'),
+        text: 'mail person@example.invalid', mentions: [{ user_id: PEER }] }, silentCtx())
+      assert.equal(result.code, 'OK', result.message)
+      const args = mock.calls[0]!.args!
+      assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.equal(args.includes('-RequireSessionId'), setup !== 'mention-renamed',
+        'an ambiguous title must never authorize an edit when the live ID is unavailable')
+    } finally { f.close() }
+  })
+}
+
 for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
   test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
     const f = await fixture(setup)
@@ -1063,10 +1095,8 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
 
       mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
       const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
-      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
-      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
-      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
-        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+      assert.equal(plain.code, 'TARGET_AMBIGUOUS', plain.message)
+      assert.equal(mock.calls.length, 0, 'even a plain reply needs a unique title when live IDs are unsupported')
     } finally { f.close() }
   })
 }

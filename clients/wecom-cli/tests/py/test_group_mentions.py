@@ -90,10 +90,24 @@ class GroupMentionsTest(unittest.TestCase):
         members = [{'user_id': '200', 'name': '同名'}, {'user_id': MAX_USER_ID, 'name': '同名'}]
         body = ' mail person@example.invalid\r\nUnicode 中文 😀'
         binary = codec.build(template, seed, members, body)
+        contacts = [{'user_id': '200', 'name': '公司-同名'}, {'user_id': MAX_USER_ID, 'name': '部门-同名'}]
+        self.assertTrue(codec.verify(binary, contacts, body), '企微重写展示名时仍应按原生 ID 放行')
         self.assertTrue(codec.verify(binary, members, body.replace('\r\n', '\n')))
         self.assertFalse(codec.verify(binary, list(reversed(members)), body))
         self.assertFalse(codec.verify(binary, members, body.strip()))
         self.assertFalse(codec.verify(binary, [{'user_id': '201', 'name': '同名'}, members[1]], body))
+        self.assertEqual(codec.verification_result(binary, members, body.strip()), 'body_mismatch')
+        self.assertEqual(codec.verification_result(binary, contacts[:1], body), 'member_mismatch')
+
+        def copied(parts):
+            payload = field(8, 2, parts + text(body))
+            return b'22 serialization::archive 19 0 0 1 0 %d ' % len(payload) + payload + b'\n'
+
+        self.assertTrue(codec.verify(copied(mention('200')), contacts[:1], body))
+        for unexpected in (mention('0', '同名'), mention('201', '同名'), text('@同名')):
+            self.assertEqual(codec.verification_result(copied(unexpected), members[:1], body), 'member_mismatch')
+        with self.assertRaises(ValueError):
+            codec.verify(copied(segment(5, field(2, 2, '同名'.encode('utf-8')))), members[:1], body)
         with self.assertRaises(ValueError):
             codec.build(binary, seed, members, body)
 

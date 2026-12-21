@@ -164,12 +164,18 @@ class UserDB:
 
     @staticmethod
     def get_by_phone_in_tenant(phone: str, tenant_id: str) -> Optional[Dict[str, Any]]:
-        """根据手机号和租户ID获取用户（用于检查租户内手机号是否重复）"""
+        """根据手机号和租户ID获取用户（用于检查租户内手机号是否重复）
+
+        仅查内部用户（source IS NULL），与用户管理列表口径一致：
+        渠道自动建号的用户（企微/钉钉/飞书，agent_user_builder 会回写手机号）
+        不应挡住管理员添加同手机号的内部用户（2026-12-18 租户反馈）。
+        """
         placeholder = "%s"
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f"SELECT * FROM users WHERE phone = {placeholder} AND tenant_id = {placeholder}",
+                f"SELECT * FROM users WHERE phone = {placeholder} AND tenant_id = {placeholder} "
+                f"AND source IS NULL",
                 (phone, tenant_id)
             )
             row = cursor.fetchone()
@@ -177,12 +183,17 @@ class UserDB:
 
     @staticmethod
     def get_by_username_in_tenant(username: str, tenant_id: str) -> Optional[Dict[str, Any]]:
-        """根据用户名和租户ID获取用户（用于检查租户内用户名是否重复）"""
+        """根据用户名和租户ID获取用户（用于检查租户内用户名是否重复）
+
+        仅查内部用户（source IS NULL），与手机号查重及用户管理列表口径一致
+        （渠道用户用户名为「企微用户xxxx」等自动生成格式，不参与查重）。
+        """
         placeholder = "%s"
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f"SELECT * FROM users WHERE username = {placeholder} AND tenant_id = {placeholder}",
+                f"SELECT * FROM users WHERE username = {placeholder} AND tenant_id = {placeholder} "
+                f"AND source IS NULL",
                 (username, tenant_id)
             )
             row = cursor.fetchone()

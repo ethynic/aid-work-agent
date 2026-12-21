@@ -119,9 +119,16 @@ def _build_provider(provider_name: str, api_key: str, model: Optional[str] = Non
             base_url=settings.llm.qwen.base_url,
         )
     elif provider_name == "zhipu":
+        # 统一 GLM Flash 网关标识映射：主链路 chat / chat_with_tools / stream /
+        # lite 跨 provider / failover / chat_direct 全部经此处构建 Provider，
+        # plain 拼写（GLM-5.3-Flash）在七牛代理配置（z-ai/glm-5.3-flash）下自动
+        # 映射，避免逐调用点补 use_glm_alias 补丁再遗漏（2026-12-15 只修了
+        # chat_direct，2026-12-17 企微标定走 gateway.chat 链路再度踩坑）。
+        # 计费名不变：zhipu 解析响应不带 model 字段，调用方回退
+        # gateway.get_model_name()（model_codes 冻结的逻辑模型名）。
         return ZhipuProvider(
             api_key=api_key,
-            model=model or settings.llm.zhipu.model,
+            model=glm_request_model(provider_name, model or settings.llm.zhipu.model),
             base_url=settings.llm.zhipu.base_url,
         )
     elif provider_name == "deepseek":
@@ -579,7 +586,7 @@ class LLMGateway:
                     kwargs=dict(messages=messages, tools=tools, tool_choice=tool_choice,
                                 temperature=temperature, max_tokens=max_tokens, **kwargs))
         except Exception as e:
-            logger.opt(exception=True).error(
+            logger.opt(exception=not provider_content_private()).error(
                 "[LLM] chat_direct() failed, provider={p}, model={m}, error: {err}",
                 p=provider_name, m=model, err=describe_exception(e),
             )

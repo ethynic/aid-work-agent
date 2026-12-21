@@ -72,8 +72,11 @@ def main():
             if manifest['provider_id'] == 'ai.aidwork.wecom':
                 if (stage / 'ocr-python').exists() or not (stage / 'localdb-python' / 'asset-provenance.json').is_file():
                     raise ValueError('WeCom requires independent localdb-python without OCR payload')
-                if any(token in file.lower() for file in before for token in ('rapidocr', 'onnxruntime', 'pillow', '/pil/', 'chat_ocr.py', 'add_customer_result.py')):
+                if any(token in file.lower() for file in before for token in ('rapidocr', 'onnxruntime', 'opencv', '/cv2/', 'chat_ocr.py', 'add_customer_result.py')):
                     raise ValueError('WeCom payload contains OCR assets')
+                subprocess.run([str(stage / 'localdb-python/python.exe'), '-I', '-B', str(ROOT / 'check-image.py'),
+                                str(stage / 'localdb-python/asset-provenance.json')],
+                               cwd=stage, env=env, check=True, timeout=30)
                 code = ('from Crypto.Cipher import AES; import sqlite3; '
                         'encrypted=AES.new(bytes(16),AES.MODE_CBC,bytes(16)).encrypt(bytes(16)); '
                         'assert encrypted.hex()=="66e94bd4ef8a2c3b884cfa59ca342b2e"; '

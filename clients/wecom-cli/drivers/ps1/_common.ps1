@@ -167,7 +167,7 @@ function Test-WeComMainWindowAmbiguous($Candidates) {
         ($Candidates[0].MainW * $Candidates[0].MainH) -eq ($Candidates[1].MainW * $Candidates[1].MainH)
 }
 
-function Resolve-WeComMainWindow {
+function Resolve-WeComMainWindow([switch]$NoRestore) {
     $all = @(Get-WeComTopLevelWindows)
     $candidates = @(Get-WeComMainWindows $all)
     if ($candidates.Count -eq 0) {
@@ -183,7 +183,7 @@ function Resolve-WeComMainWindow {
         Throw-DriverError 'WINDOW_AMBIGUOUS' '找到多个面积相同的企业微信主窗口候选，无法唯一确定'
     }
     $main = $candidates[0]
-    if ($main.Minimized -or -not $main.Visible) {
+    if (-not $NoRestore -and ($main.Minimized -or -not $main.Visible)) {
         Invoke-WeComWindowRestore $main
     }
     return [int64]$main.Hwnd
@@ -469,8 +469,10 @@ function Test-WeComSearchWindowUnchanged($Before, $After) {
 function Focus-WeComSearchBox {
     # Ctrl+F 是搜索框聚焦原语；调用方用 caret 确认搜索框焦点。
     param([Parameter(Mandatory)][int64]$MainHwnd)
-    if (-not (Send-WeComAttachChordKey -Hwnd $MainHwnd -Vk 0x46)) {
-        Throw-DriverError 'UI_CHANGED' 'attachstate Ctrl+F 聚焦搜索框失败，已中止且未清除当前输入'
+    # 前台编辑器可能还有用户草稿。避免异步投递的 Ctrl 状态提前释放而写入裸 f。
+    Initialize-WeComForegroundInput
+    if (-not [WeComForegroundInput]::KeyPress([IntPtr]$MainHwnd, 0x46, $true, [IntPtr]$MainHwnd)) {
+        Throw-DriverError 'UI_CHANGED' 'Ctrl+F 聚焦搜索框失败，已中止且未清除当前输入'
     }
     Start-Sleep -Milliseconds 150
     return 'shortcut'

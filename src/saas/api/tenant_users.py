@@ -196,10 +196,11 @@ async def batch_import_users(request: Request, file: UploadFile = File(...), ten
     if not users_to_import:
         return {"success": False, "message": "没有有效数据", "errors": errors}
 
-    # 检查租户内手机号和用户名是否重复
+    # 检查租户内手机号和用户名是否重复（仅内部用户口径，与单个添加一致；
+    # 渠道自动建号用户 source 非空且列表不可见，不应挡 CSV 导入）
     existing_phones = set()
     existing_usernames = set()
-    current_result = UserDB.list_by_tenant(tenant_id, page_size=10000)
+    current_result = UserDB.list_users(page=1, page_size=10000, tenant_id=tenant_id)
     for u in current_result["users"]:
         if u.get("phone"):
             existing_phones.add(u["phone"])

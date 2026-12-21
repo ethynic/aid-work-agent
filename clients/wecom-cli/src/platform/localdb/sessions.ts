@@ -284,6 +284,7 @@ export async function readSessionDay(
 type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   workDir: string
   windowPid: number
+  windowVersion: string
   sourceId: string
   context: Record<string, unknown>
   baseline?: unknown
@@ -300,6 +301,8 @@ type BusinessSession<T> = { conversation_id: string; name: string | null; kind: 
 function normalizeBusinessMessages(rows: BusinessMessage[], account: string, baseline: boolean) {
   const byId = new Map(rows.map(row => [row.message_id, row]))
   return normalizeMessages(rows, account).map(message => ({ ...message,
+    ...(message.content_type === 1011 && message.flag === 32
+      ? { side: 'timeline' as const, kind: 'system' as const, system: true, text: '[消息已撤回]' } : {}),
     mentions: byId.get(message.msg_id)?.mentions ?? [],
     mentions_complete: byId.get(message.msg_id)?.mentions_complete ?? false,
     sender_name_source: byId.get(message.msg_id)?.sender_name_source ?? 'unresolved',
@@ -314,7 +317,7 @@ type MonitorBatchResult = { index: number; status: MonitorBatchSource['status'];
   recent_context?: RecentContext<ReturnType<typeof normalizeBusinessMessages>[number]> }
 
 async function readMonitorBatch(batch: MonitorBatch, limit: number, current: CurrentAccount, generation: string,
-  workdir: string, ctx: OpContext, runPy: typeof runLocaldbPy): Promise<OperationOutcome> {
+  prepared: PreparedDecryptedDbs & { changeToken?: string }, ctx: OpContext, runPy: typeof runLocaldbPy): Promise<OperationOutcome> {
   const valid = new Map<number, { conversation_id: string; state: Cursor['state'] }>()
   const seen = new Set<string>()
   const results: MonitorBatchResult[] = batch.targets.map(({ session, cursor }, index) => {
@@ -336,7 +339,7 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
   const payload = { channel: 'local-db', scope: 'current_account_local_synced', navigated: false,
     self_user_id: current.account, source_generation: generation, monitor_batch: { version: 1, targets: results } }
   if (!valid.size) return { message: '本轮批量监控没有可用的原游标', data: payload }
-  const raw = await runPy(['sessions', '--workdir', workdir, '--account', current.account], {
+  const raw = await runPy(['sessions', '--workdir', prepared.work.dir, '--account', current.account], {
     signal: ctx.signal, stdin: JSON.stringify({ account_dir: current.dataDir.dir, limit,
       priority_candidates: batch.priority_candidates,
       monitor_batch: Array.from(valid, ([index, target]) => ({ index, ...target })) }),
@@ -347,6 +350,8 @@ async function readMonitorBatch(batch: MonitorBatch, limit: number, current: Cur
     const code = error === 'IDENTITY_UNCONFIRMED' ? error : error === 'SCHEMA_UNSUPPORTED' ? 'VERSION_UNSUPPORTED' : 'LOCALDB_UNAVAILABLE'
     throw new CodedOperationError(code, '批量监控读取失败，保留原游标', 'none')
   }
+  // 转写超时时源库可能没有新写入，本次读取不能作为等待库变化的依据。
+  if (raw.data.voice_pending === true) delete prepared.changeToken
   const entries = raw.data.monitor_batch as MonitorBatchSource[]
   function nextCursor(index: number, point: { after_id: number; anchor: string }) {
     const target = valid.get(index)!
@@ -533,7 +538,8 @@ async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0],
 
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
-  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch
+  const attachmentRead = args.single === true && !!args.attachment && !args.cursor
+  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch || attachmentRead
     ? (op: OpContext) => probeCurrentAccount(op, { probeLoginStateFn: probeMonitorLoginState })
     : probeCurrentAccount)
   const current = await probeAccount(ctx)
@@ -561,7 +567,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const identities = sourcePaths.map(path => getFileId(path))
   const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
-    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch,
+    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch || attachmentRead,
   }
   const verifyAccount = async (verificationCtx: OpContext) => {
     const after = await probeAccount(verificationCtx)
@@ -574,9 +580,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     return { message: '已结束等待本地消息库变化', data: { channel: 'local-db', scope: 'current_account_local_synced',
       navigated: false, self_user_id: current.account, monitor_batch: { version: 1, targets: [], change_status } } }
   }
+  const crypto = attachmentRead && !deps.dpapiRunFn ? createDpapiSession(ctx.signal) : undefined
   const prepared: PreparedDecryptedDbs & { changeToken?: string } = args.monitor_batch
     ? await monitorSnapshot(paths, identities, params)
-    : await prepareDecryptedDbs(paths, params)
+    : crypto
+      ? await prepareDecryptedDbs(paths, { ...params, deps: { ...deps, dpapiRunFn: crypto.runFn } }).finally(crypto.close)
+      : await prepareDecryptedDbs(paths, params)
   const { work, sourceId } = prepared
   const assertFresh = async (verificationCtx: OpContext) => {
     await verifyAccount(verificationCtx)
@@ -592,7 +601,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     const readPage = async () => {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
-          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
+          metadata_only: args.metadataOnly, prepare_send: preparedSend || undefined,
+          attachment: args.attachment, account_dir: current.dataDir.dir,
           include_recent_context: args.include_recent_context }),
       })
       checkCancelled(ctx.signal)
@@ -606,13 +616,14 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       }
       return data
     }
-    // Stable send preparation can use the identity already checked by sessions.
+    // Attachments and stable send preparation can use the identity already checked by sessions.
     // All cursor reads must verify the source generation before reading a page.
-    let preparedPage = prepareSend && args.metadataOnly && args.single && !args.cursor &&
-      targets?.length === 1 && 'conversation_id' in targets[0]! ? await readPage() : undefined
+    const preparedSend = prepareSend && args.metadataOnly && args.single && !args.cursor &&
+      targets?.length === 1 && 'conversation_id' in targets[0]!
+    let preparedPage = attachmentRead || preparedSend ? await readPage() : undefined
     let context: Record<string, unknown> | null
     if (preparedPage) {
-      context = preparedPage.send_context as Record<string, unknown>
+      context = attachmentRead ? preparedPage : preparedPage.send_context as Record<string, unknown>
     } else {
       const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
       context = meta.ok ? meta.data : null
@@ -624,7 +635,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
         !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
     let baseline
-    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, work.dir, ctx, runPy)
+    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, prepared, ctx, runPy)
     while (!outcome) {
       const data = preparedPage ?? await readPage()
       preparedPage = undefined
@@ -720,7 +731,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, windowPid: current.windowPid, sourceId, context, baseline, assertFresh })
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, windowPid: current.windowPid,
+      windowVersion: admission.version, sourceId, context, baseline, assertFresh })
     await assertFresh(ctx)
     if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
       Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })

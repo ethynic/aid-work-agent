@@ -5,12 +5,61 @@
 所有 input/output 数据完整保存，不截断。
 """
 
+import hashlib
+import os
+import socket
 import time
 import uuid
 import json
 from typing import Optional, Dict, List
 from dataclasses import dataclass, field
 from loguru import logger
+
+# 前缀指纹链长上限：超过则只保留前 512 条（失配定位主要看前缀起始段）
+_PREFIX_CHAIN_MAX = 512
+
+
+def _short_hash(text: str) -> str:
+    return hashlib.sha1(text.encode('utf-8', 'ignore')).hexdigest()[:8]
+
+
+def _llm_prefix_fingerprint(system_prompt, messages) -> Dict:
+    """LLM 输入前缀指纹（跨轮缓存失配排查，2026-12-17）。
+
+    背景：DeepSeek 前缀缓存按请求前缀精确匹配，跨轮前缀任一消息内容/顺序
+    变化都会导致整段历史按未缓存价计费（单轮 10+ 积分）。obs span 只存
+    summary，无法定位失配消息，这里对每次 llm_call 记录：
+    - system_prompt_hash：系统提示词哈希（失配在 system 段即可发现）
+    - chain：逐消息链式哈希 h[i]=H(h[i-1]+message_i)，对比相邻两轮找到
+      第一个分歧下标，即前缀失配的第一条消息
+    - spec：逐消息 "role首字母:content长度" 串，辅助区分「内容变」与「消息增删」
+    - hostname/pid：worker 进程标识（内存窗口 vs DB 重建切换排查）
+
+    只存哈希与长度，不存内容，无敏感信息泄露；整字典序列化哈希涵盖
+    tool_calls/tool_call_id/reasoning_content 等所有进入 prompt 的字段。
+    """
+    chain: List[str] = []
+    spec: List[str] = []
+    prev = ''
+    for m in (messages or [])[:_PREFIX_CHAIN_MAX]:
+        if isinstance(m, dict):
+            role = str(m.get('role') or '?')
+            content = m.get('content')
+            content_len = len(content) if isinstance(content, str) else len(
+                json.dumps(content, ensure_ascii=False, default=str)) if content is not None else 0
+            item_hash = _short_hash(json.dumps(m, ensure_ascii=False, sort_keys=True, default=str))
+        else:
+            role, content_len, item_hash = '?', 0, _short_hash(str(m))
+        prev = _short_hash(prev + item_hash)
+        chain.append(prev)
+        spec.append(f"{role[:1]}:{content_len}")
+    return {
+        'system_prompt_hash': _short_hash(system_prompt or ''),
+        'chain': chain,
+        'spec': ','.join(spec),
+        'hostname': socket.gethostname(),
+        'pid': os.getpid(),
+    }
 
 
 @dataclass
@@ -384,6 +433,11 @@ class TraceCollector:
         }
         if tools:
             llm_input["tools"] = tools
+        # 前缀指纹：完整输入 span 也带上，与精简 span 字段口径一致（只加键不改原结构）
+        try:
+            llm_input["prefix_fingerprint"] = _llm_prefix_fingerprint(system_prompt, messages)
+        except Exception as fe:
+            logger.debug(f"prefix fingerprint build failed: {fe}")
 
         span = SpanRecord(
             span_id=f"sp_{uuid.uuid4().hex[:16]}",
@@ -425,6 +479,14 @@ class TraceCollector:
             'messages_chars': sum(len(str(item.get('content') or '')) for item in messages
                                   if isinstance(item, dict)),
         }
+        # 前缀指纹：完整输入被精简掉后，链式哈希保留跨轮失配定位能力
+        try:
+            summary['prefix_fingerprint'] = (
+                payload.get('prefix_fingerprint')
+                or _llm_prefix_fingerprint(payload.get('system_prompt'), messages)
+            )
+        except Exception:
+            pass
         span.tool_args = json.dumps(summary, ensure_ascii=False)
 
     def _handle_context_compressed(self, event: dict):

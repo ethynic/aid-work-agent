@@ -44,6 +44,21 @@ def write_history(cursor, runner, result):
                          if scheduled.get(key) is not None}
             if projected:
                 user_metadata['scheduled'] = projected
+    # 实发形态（2026-12-21 前缀缓存失配修复）：装配阶段记录的时间戳前缀、
+    # prompt_augmentations、附件注入不落库会导致下一轮重建与实发前缀失配，
+    # DeepSeek 缓存从上一轮用户消息起全失效。存进主 user 消息 metadata，
+    # 重建读出口经 replay_wire_group 复现；内容保持原文（展示/审计不受影响）。
+    wire_user = (execution.get('resources') or {}).get('wire_user') or {}
+    if isinstance(wire_user, dict):
+        wire_content = wire_user.get('content')
+        if isinstance(wire_content, str) and wire_content and wire_content != runner['input']['text']:
+            user_metadata['wire_content'] = wire_content
+        wire_augs = wire_user.get('augmentations')
+        if isinstance(wire_augs, list) and wire_augs:
+            user_metadata['wire_augmentations'] = [a for a in wire_augs if isinstance(a, str) and a]
+        wire_injection = wire_user.get('injection')
+        if isinstance(wire_injection, str) and wire_injection:
+            user_metadata['wire_injection'] = wire_injection
     messages = [{'role':'user','content':runner['input']['text'],
                  'attachments':runner['input'].get('attachments',[]),
                  'metadata':user_metadata}]

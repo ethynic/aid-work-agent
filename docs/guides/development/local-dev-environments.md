@@ -158,6 +158,8 @@ docker compose -f docker-compose.dev-tools.yml run --rm web-dev
 
 ### Windows 企微 CLI
 
+验证图片附件时使用[打包手册](../deployment/runtime-boss-release-guide.md#2-构建机条件)中的便携 Python，避免宿主机已安装的 Pillow 掩盖交付缺失。离线解码检查可运行 `& "<便携目录>/python.exe" -I -B clients/runtime-plugin-packaging/check-image.py`。使用真实群样本只读取获准的会话和消息，不把原图、用户标识或完整工具结果写入测试夹具。
+
 首次在新工作区验证企微 CLI，先安装 `clients/shared` 工作区依赖并构建 `win32-native-input`，再安装和检查企微 CLI。共享包变更后需重新构建，命令见[企微 CLI 开发说明](../../../clients/wecom-cli/README.md#开发)。
 
 ## 4. 指定工作区验证
